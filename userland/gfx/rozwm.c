@@ -81,6 +81,7 @@ static int focus = -1;              /* wins[]-এর index */
 static int next_id = 1;
 static int listen_fd = -1;
 static int mx, my, mbuttons;
+static int mouse_mods;                    /* ধাপ ২৭ক-৩: শেষ মাউস-ঘটনার Shift/Ctrl/Alt (GFX_MOD) */
 static int running = 1;
 static int utc_offset_min;
 static gfx_surface *wallpaper;
@@ -1372,12 +1373,40 @@ static void render_rect(int x, int y, int w, int h)
     gfx_present_rect(x, y, w, h);
 }
 
-/* ধাপ ২৭ক: Print Screen = পুরো পর্দা, Alt+Print Screen = সামনের উইন্ডো (কার্সর বাদ) */
+/* ধাপ ২৭ক: Print Screen = পুরো পর্দা, Alt+Print Screen = সামনের উইন্ডো (কার্সর বাদ)
+ * ধাপ ২৭ক-৩: rozwm শুধু ছবিটা তুলে /tmp-এ (মেমোরি — সাথে সাথে) রাখে; PNG বানানো, সেভ আর USB-তে
+ * কপি করে পেছনের `screenshot --from` প্রসেস। আগে rozwm নিজে করত — পেনড্রাইভ ধীর বা খারাপ হলে
+ * পুরো ডেস্কটপ আটকে যেত। শেষ হলে সে /tmp/.rozshot-N.res-এ ফল লেখে, rozwm সেটা দেখায়।
+ * চেপে রাখলে কী বারবার আসে — ১.৫ সেকেন্ডে একটাই। */
+static long shot_last_ms;
+static int shot_seq, shot_wait[8], shot_nwait;
+
+static void shot_poll(void)
+{
+    int i;
+    for (i = 0; i < shot_nwait;) {
+        char res[64], msg[200];
+        FILE *f;
+        snprintf(res, sizeof(res), "/tmp/.rozshot-%d.res", shot_wait[i]);
+        f = fopen(res, "r");
+        if (!f) { i++; continue; }
+        msg[0] = 0;
+        if (fgets(msg, sizeof(msg), f)) msg[strcspn(msg, "\r\n")] = 0;
+        fclose(f);
+        unlink(res);
+        set_osd(msg[0] ? msg : "Screenshot saved");
+        shot_wait[i] = shot_wait[--shot_nwait];
+    }
+}
+
 static void take_screenshot(int window_only)
 {
-    int x = 0, y = 0, w = W, h = H, r;
-    char path[256], usb[256], msg[200];
+    int x = 0, y = 0, w = W, h = H, r = -1;
+    char path[96] = "", cmd[200];
     gfx_surface *sub;
+    long now = now_ms();
+    if (shot_last_ms && now - shot_last_ms < 1500) { shot_last_ms = now; return; }
+    shot_last_ms = now;
     if (window_only && focus >= 0 && wins[focus].used && !wins[focus].minimized) {
         outer_rect(&wins[focus], &x, &y, &w, &h);
         if (x < 0) { w += x; x = 0; }
@@ -1391,16 +1420,35 @@ static void take_screenshot(int window_only)
     shot_nocursor = 0;
     sub = w > 0 && h > 0 ? gfx_surface_new(w, h) : NULL;
     if (sub) {
+        FILE *f;
+        int32_t hd[3];
         gfx_blit(sub, 0, 0, S, x, y, w, h);
-        r = gfx_save_screenshot(sub, path, sizeof(path), usb, sizeof(usb));
+        shot_seq++;
+        snprintf(path, sizeof(path), "/tmp/.rozshot-%d-%d.raw", (int)getpid(), shot_seq);
+        f = fopen(path, "wb");
+        if (f) {
+            int row;
+            hd[0] = 0x48535a52;                          /* "RZSH" */
+            hd[1] = w;
+            hd[2] = h;
+            r = fwrite(hd, sizeof(hd), 1, f) == 1 ? 0 : -1;
+            for (row = 0; row < h && r == 0; row++)
+                if (fwrite(sub->px + (size_t)row * sub->stride, 4, (size_t)w, f) != (size_t)w) r = -1;
+            if (fclose(f) != 0) r = -1;
+        }
         gfx_surface_free(sub);
-    } else r = -1;
-    if (r == 0) {
-        const char *b = strrchr(path, '/');
-        snprintf(msg, sizeof(msg), "Screenshot saved: %s%s", b ? b + 1 : path, usb[0] ? " (also on the USB stick)" : "");
-    } else snprintf(msg, sizeof(msg), "Screenshot could not be saved");
+    }
     dmg_full = 1;
-    set_osd(msg);
+    if (r == 0) {
+        int id = (int)getpid() * 1000 + shot_seq % 1000;
+        snprintf(cmd, sizeof(cmd), "exec screenshot --from %s --result /tmp/.rozshot-%d.res", path, id);
+        spawn(cmd);
+        if (shot_nwait < 8) shot_wait[shot_nwait++] = id;
+        set_osd("Screenshot taken - saving...");
+    } else {
+        if (path[0]) unlink(path);
+        set_osd("Screenshot could not be saved (/tmp is full?)");
+    }
 }
 
 static void render(void)
@@ -1438,8 +1486,11 @@ static int window_at(int x, int y)
 static void send_mouse(int idx, int type, int button_or_wheel)
 {
     struct window *w = &wins[idx];
+    uint32_t keep = msg_extra;
+    msg_extra = (keep & 0xFF) | ((uint32_t)(mouse_mods & 0xFF) << 8);   /* ধাপ ২৭ক-৩: modifier সাথে */
     send_msg(w->cl, WM_MOUSE, (uint32_t)w->id, mx - w->x, my - w->y, mbuttons, button_or_wheel,
              (uint32_t)type, NULL);
+    msg_extra = keep;
 }
 
 static void request_close(int idx)
@@ -1549,6 +1600,7 @@ static void taskbar_click(int x, int y, int button)
 static void mouse_event(const gfx_event *ev)
 {
     int oldx = mx, oldy = my, idx;
+    mouse_mods = ev->mods;                      /* ধাপ ২৭ক-৩ */
     if (ev->type == GFX_EV_MOUSE_MOVE || ev->type == GFX_EV_MOUSE_DOWN || ev->type == GFX_EV_MOUSE_UP) {
         mx = ev->x; my = ev->y;
     }
@@ -1933,7 +1985,9 @@ int main(int argc, char **argv)
                 mouse_event(&ev);
             }
         }
-        if (osd[0] && now_ms() > osd_until) set_osd("");   /* ধাপ ২৭ক */
+        if (shot_nwait) shot_poll();                    /* ধাপ ২৭ক-৩: পেছনের সেভ শেষ হলো কিনা */
+        if (shot_nwait && now_ms() - shot_last_ms > 120000) shot_nwait = 0;   /* সেভকারী সাড়া দেয়নি */
+        if (osd[0] && now_ms() > osd_until && !shot_nwait) set_osd("");   /* ধাপ ২৭ক */
         /* [X]-এর পর সাড়া না দেওয়া অ্যাপ */
         for (i = 0; i < MAXWIN; i++) {
             if (wins[i].used && wins[i].close_at && t > wins[i].close_at) {

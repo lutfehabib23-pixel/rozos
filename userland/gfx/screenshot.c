@@ -7,7 +7,11 @@
  * ডেস্কটপ আর টেক্সট কনসোল দুটোতেই চলে: /dev/fb0 পড়ে (mmap নয় — তাতে কনসোল আঁকা থামত)।
  * ফাইল: /home/Pictures/Screenshots/screenshot-YYYY-MM-DD-HHMMSS.png, আর দ্বিতীয় USB
  * পেনড্রাইভ (FAT/exFAT) লাগানো থাকলে তার rozOS-screenshots/-এ কপি (librozgfx-এর
- * gfx_save_screenshot)। ডেস্কটপে Print Screen / Alt+Print Screen চাপলেও একই কাজ (rozwm)। */
+ * gfx_save_screenshot)। ডেস্কটপে Print Screen / Alt+Print Screen চাপলেও একই কাজ (rozwm)।
+ *
+ * ধাপ ২৭ক-৩: `screenshot --from RAW --result RES` — rozwm-এর তোলা ছবি (/tmp-এ "RZSH" w h আর
+ * পিক্সেল) পেছনে বসে PNG করা, সেভ, USB-তে কপি; ফলের এক লাইন RES-এ (rozwm দেখায়)। এতে
+ * পেনড্রাইভ ধীর/খারাপ হলেও ডেস্কটপ আটকায় না। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +21,37 @@
 #include <sys/ioctl.h>
 #include <sys/fb.h>
 #include <rozgfx.h>
+
+/* ধাপ ২৭ক-৩: rozwm-এর তোলা ছবি থেকে */
+static int from_raw(const char *raw, const char *res)
+{
+    FILE *f = fopen(raw, "rb"), *r;
+    int32_t hd[3];
+    gfx_surface *s = NULL;
+    char saved[256], usb[256], dir[256], msg[300];
+    int row, ok = 0, had_stick;
+    if (f && fread(hd, sizeof(hd), 1, f) == 1 && hd[0] == 0x48535a52 && hd[1] > 0 && hd[2] > 0 &&
+        hd[1] <= 16384 && hd[2] <= 16384 && (s = gfx_surface_new(hd[1], hd[2])) != NULL) {
+        ok = 1;
+        for (row = 0; row < hd[2] && ok; row++)
+            if (fread(s->px + (size_t)row * s->stride, 4, (size_t)hd[1], f) != (size_t)hd[1]) ok = 0;
+    }
+    if (f) fclose(f);
+    unlink(raw);
+    had_stick = gfx_usb_stick_dir(dir, sizeof(dir)) == 0;
+    if (!ok || gfx_save_screenshot(s, saved, sizeof(saved), usb, sizeof(usb)) != 0) {
+        snprintf(msg, sizeof(msg), "Screenshot could not be saved");
+        ok = 0;
+    } else {
+        const char *b = strrchr(saved, '/');
+        snprintf(msg, sizeof(msg), "Screenshot saved: %s%s", b ? b + 1 : saved,
+                 usb[0] ? " (also on the USB stick)" : had_stick ? " - the USB stick did not take the copy" : "");
+    }
+    if (s) gfx_surface_free(s);
+    r = fopen(res, "w");
+    if (r) { fprintf(r, "%s\n", msg); fclose(r); }
+    return ok ? 0 : 1;
+}
 
 static void usage(void)
 {
@@ -33,6 +68,7 @@ int main(int argc, char **argv)
     gfx_surface *s;
     unsigned char *row;
     char saved[256], usb[256];
+    if (argc == 5 && !strcmp(argv[1], "--from") && !strcmp(argv[3], "--result")) return from_raw(argv[2], argv[4]);
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-d") && i + 1 < argc) delay = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];

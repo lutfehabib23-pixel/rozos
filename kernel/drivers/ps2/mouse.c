@@ -12,6 +12,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <rozos/keyboard.h>
 #include <rozos/mouse.h>
 #include <rozos/ps2.h>
 #include <arch/x86_64/pic.h>
@@ -73,6 +74,8 @@ static void handle_packet(void)
         e.dy = -dy;
         e.buttons = buttons;
         e.wheel = 0;
+        e.mods = (uint8_t)(keyboard_modifiers() & 7);   /* ধাপ ২৭ক-৩ */
+        e.pad = 0;
         if (packet_size == 4) {
             int8_t z = (int8_t)(packet[3] << 4) >> 4;   /* নিচের ৪ বিট, signed */
             e.wheel = z;

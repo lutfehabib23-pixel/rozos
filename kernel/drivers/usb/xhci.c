@@ -64,7 +64,7 @@
 enum {
     TRB_NORMAL = 1, TRB_SETUP = 2, TRB_DATA = 3, TRB_STATUS = 4, TRB_LINK = 6, TRB_NOOP = 8,
     TRB_ENABLE_SLOT = 9, TRB_DISABLE_SLOT = 10, TRB_ADDRESS = 11, TRB_CONFIG_EP = 12,
-    TRB_EVAL_CTX = 13, TRB_RESET_EP = 14, TRB_SET_DEQ = 16,
+    TRB_EVAL_CTX = 13, TRB_RESET_EP = 14, TRB_STOP_EP = 15, TRB_SET_DEQ = 16,
     TRB_EV_TRANSFER = 32, TRB_EV_CMD = 33, TRB_EV_PORT = 34
 };
 #define CC_SUCCESS 1
@@ -111,6 +111,8 @@ struct usb_dev {
     /* ধাপ ২৪ঘ: গতি মাপা (kmon usbstat) */
     uint64_t st_cmds, st_rd, st_wr, st_bytes, st_ns, st_max_ns, st_lock_ns, st_lock_max_ns;
     uint64_t st_timeouts, st_stalls, st_errors, st_last_ms;
+    uint64_t st_sense, st_retries, st_resets;   /* ধাপ ২৭ক-৩: কারণ জানা, আবার চেষ্টা, reset recovery */
+    uint8_t last_sense[3];                      /* key, ASC, ASCQ */
     /* HID */
     int iin, queued;
     uint8_t last[8];
@@ -420,10 +422,12 @@ static int add_endpoint(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t 
 
 /* ================= mass storage (পেন ড্রাইভ) ================= */
 
-static int bot(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len)
+/* ধাপ ২৭ক-৩: Bulk-Only এক দফা। ফেরত: 0 ঠিক, 1 = কমান্ড ব্যর্থ (CSW status 1 — REQUEST
+ * SENSE দিয়ে কারণ জানতে হবে), -EIO/-ETIMEDOUT = transport-এর গোলমাল (reset recovery লাগে),
+ * -ENODEV = খুলে নেওয়া। data_phys: ডেটার জায়গা (sense আলাদা জায়গায়, যাতে লেখার ডেটা না মোছে) */
+static int bot_once(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len, uint64_t data_phys)
 {
     uint8_t *cbw = d->buf, *csw = d->buf + 512;
-    uint64_t data_phys = d->buf_phys + VMM_PAGE_SIZE;
     int cc, tries;
     if (d->gone) return -ENODEV;
     memset(cbw, 0, 31);
@@ -436,26 +440,105 @@ static int bot(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32
     cbw[14] = (uint8_t)cdblen;
     memcpy(cbw + 15, cdb, (size_t)cdblen);
     cc = transfer(d, d->bout, d->buf_phys, 31, 5000);
-    if (cc == -ETIMEDOUT) d->st_timeouts++;
+    if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
     if (cc == CC_STALL) { d->st_stalls++; clear_halt(d, d->bout, d->bout_addr); return -EIO; }
     if (cc != CC_SUCCESS) return -EIO;
     if (len) {
         cc = transfer(d, in ? d->bin : d->bout, data_phys, len, 10000);
-        if (cc == -ETIMEDOUT) d->st_timeouts++;
+        if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
         if (cc == CC_STALL) { d->st_stalls++; clear_halt(d, in ? d->bin : d->bout, in ? d->bin_addr : d->bout_addr); }
         else if (cc != CC_SUCCESS && cc != CC_SHORT) return -EIO;
     }
     for (tries = 0; tries < 2; tries++) {
         memset(csw, 0, 13);
         cc = transfer(d, d->bin, d->buf_phys + 512, 13, 5000);
-        if (cc == -ETIMEDOUT) d->st_timeouts++;
+        if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
         if (cc == CC_STALL) { d->st_stalls++; clear_halt(d, d->bin, d->bin_addr); continue; }
         break;
     }
     if (cc != CC_SUCCESS && cc != CC_SHORT) return -EIO;
     if (csw[0] != 'U' || csw[1] != 'S' || csw[2] != 'B' || csw[3] != 'S') return -EIO;
-    if (csw[12] != 0) return -EIO;              /* ১ = কমান্ড ব্যর্থ, ২ = phase error */
+    if (csw[12] == 1) return 1;                 /* কমান্ড ব্যর্থ — কারণ জানতে হবে */
+    if (csw[12] != 0) return -EIO;              /* ২ = phase error → reset recovery */
     return 0;
+}
+
+/* আগের মতো: 0 ঠিক, নইলে -EIO (INQUIRY ইত্যাদি — msc_setup) */
+static int bot(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len)
+{
+    int r = bot_once(d, cdb, cdblen, in, len, d->buf_phys + VMM_PAGE_SIZE);
+    return r == 0 ? 0 : r == -ENODEV ? -ENODEV : -EIO;
+}
+
+/* ধাপ ২৭ক-৩: endpoint থামানো (সময় পেরোনো TD ফেলে দিতে) — তারপর dequeue এখনকার enq-এ */
+static void stop_ep(struct usb_dev *d, int dci)
+{
+    struct usb_ep *ep = &d->ep[dci];
+    command(d->hc, 0, 0, 0, (TRB_STOP_EP << 10) | ((uint32_t)d->slot << 24) | ((uint32_t)dci << 16), NULL);
+    command(d->hc, (uint32_t)((ep->ring.phys + ep->ring.enq * 16) | ep->ring.cycle),
+            (uint32_t)((ep->ring.phys + ep->ring.enq * 16) >> 32), 0,
+            (TRB_SET_DEQ << 10) | ((uint32_t)d->slot << 24) | ((uint32_t)dci << 16), NULL);
+}
+
+/* ধাপ ২৭ক-৩: Bulk-Only "Reset Recovery" (USB MSC BOT স্পেক ৫.৩.৪) — Mass Storage Reset, তারপর
+ * দুই endpoint-এর halt মোছা। এটা না থাকায় একবার গোলমাল হলে পরের সব কমান্ড ব্যর্থ হত (হ্যাং) */
+static void bot_reset_recovery(struct usb_dev *d)
+{
+    d->st_resets++;
+    stop_ep(d, d->bin);
+    stop_ep(d, d->bout);
+    control(d, 0x21, 0xFF, 0, d->iface, 0, NULL);
+    clear_halt(d, d->bin, d->bin_addr);
+    clear_halt(d, d->bout, d->bout_addr);
+    timer_sleep_ms(50);
+}
+
+/* ধাপ ২৭ক-৩: পড়া/লেখার কমান্ড — ব্যর্থ হলে কারণ (REQUEST SENSE) জেনে আবার চেষ্টা:
+ *   NOT READY (2) — একটু থেমে; UNIT ATTENTION (6) — সাথে সাথে; MEDIUM/HARDWARE (3/4) — আরেকবার;
+ *   ILLEGAL REQUEST (5), DATA PROTECT (7) — চেষ্টা বৃথা। transport-এর গোলমাল → reset recovery।
+ * মোট ৪ দফা। প্রথম কয়েকটা ঘটনা বুট-লগে (kernel.log) লেখা থাকে। */
+static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len)
+{
+    static int reported;
+    int attempt, r = -EIO;
+    for (attempt = 0; attempt < 4; attempt++) {
+        if (attempt) d->st_retries++;
+        r = bot_once(d, cdb, cdblen, in, len, d->buf_phys + VMM_PAGE_SIZE);
+        if (r == 0 || r == -ENODEV) return r;
+        if (r == 1) {
+            uint8_t sc[6] = { 0x03, 0, 0, 0, 18, 0 }, *sd = d->buf + 1024;
+            int key = -1;
+            d->st_sense++;
+            memset(sd, 0, 18);
+            if (bot_once(d, sc, 6, 1, 18, d->buf_phys + 1024) == 0) {
+                key = sd[2] & 0x0F;
+                d->last_sense[0] = (uint8_t)key;
+                d->last_sense[1] = sd[12];
+                d->last_sense[2] = sd[13];
+            }
+            if (reported < 8) {
+                reported++;
+                kprintf("[usb] /dev/%s: %s at sector %u failed, sense %x/%02x/%02x%s\n", d->bdev.name,
+                        cdb[0] == 0x2A ? "write" : cdb[0] == 0x28 ? "read" : "command",
+                        (unsigned)((cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5]),
+                        key < 0 ? 0xF : key, sd[12], sd[13], attempt < 3 ? " - trying again" : "");
+            }
+            if (key == 5) return -EINVAL;
+            if (key == 7) return -EROFS;
+            if (key == 2) timer_sleep_ms(200);
+            else if (key == 3 || key == 4 || key < 0) timer_sleep_ms(50);
+            continue;
+        }
+        /* transport-এর গোলমাল বা সময় পেরোনো */
+        if (reported < 8) {
+            reported++;
+            kprintf("[usb] /dev/%s: %s (%d) - resetting the drive\n", d->bdev.name,
+                    r == -ETIMEDOUT ? "no answer" : "transfer error", r);
+        }
+        bot_reset_recovery(d);
+        if (d->gone) return -ENODEV;
+    }
+    return r == 1 ? -EIO : r;
 }
 
 static uint8_t *msc_data(struct usb_dev *d) { return d->buf + VMM_PAGE_SIZE; }
@@ -504,7 +587,7 @@ static int scsi_rw(struct usb_dev *d, int write, uint64_t lba, uint32_t count, u
         if (write) memcpy(msc_data(d), buf, (size_t)n * ss);
         {
             uint64_t c0 = timer_uptime_ns(), dt;
-            err = bot(d, cdb, 10, !write, n * ss);
+            err = msc_cmd(d, cdb, 10, !write, n * ss);    /* ধাপ ২৭ক-৩: কারণ জেনে আবার চেষ্টা */
             dt = timer_uptime_ns() - c0;
             d->st_cmds++;
             if (write) d->st_wr++; else d->st_rd++;
@@ -1160,6 +1243,7 @@ void usb_stat_dump(int reset)
         if (reset) {
             d->st_cmds = d->st_rd = d->st_wr = d->st_bytes = d->st_ns = d->st_max_ns = 0;
             d->st_lock_ns = d->st_lock_max_ns = d->st_timeouts = d->st_stalls = d->st_errors = 0;
+            d->st_sense = d->st_retries = d->st_resets = 0;   /* ধাপ ২৭ক-৩ */
             continue;
         }
         kprintf("/dev/%s  %s  (%s)\n", d->bdev.name, d->product,
@@ -1176,6 +1260,10 @@ void usb_stat_dump(int reset)
                 (unsigned long long)(d->st_lock_max_ns / 1000000));
         kprintf("  timeouts %llu, stalls %llu, failed commands %llu\n", (unsigned long long)d->st_timeouts,
                 (unsigned long long)d->st_stalls, (unsigned long long)d->st_errors);
+        /* ধাপ ২৭ক-৩ */
+        kprintf("  drive said no %llu times (last sense %x/%02x/%02x), tried again %llu, resets %llu\n",
+                (unsigned long long)d->st_sense, d->last_sense[0], d->last_sense[1], d->last_sense[2],
+                (unsigned long long)d->st_retries, (unsigned long long)d->st_resets);
     }
     /* ধাপ ২৫ক: কিবোর্ড/মাউস কতক্ষণ সেবা পায়নি (বড় হলে = তখন মাউস আটকে ছিল) */
     if (reset) hid_gap_max_ms = usbd_skips = 0;

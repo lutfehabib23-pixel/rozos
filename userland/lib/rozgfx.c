@@ -791,9 +791,10 @@ int gfx_save_bmp(const gfx_surface *s, const char *path)
 }
 
 /* ================= PNG লেখা (ধাপ ১৯ঘ) =================
- * 8-বিট RGB (alpha লেখা হয় না), filter 0। deflate: fixed Huffman, আর মিল খোঁজা হয় শুধু দুই
- * জায়গায় — আগের পিক্সেল (দূরত্ব 3) আর ওপরের সারি (দূরত্ব = সারির মাপ)। আঁকা ছবিতে (একই রঙের
- * বড় জায়গা) এতেই অনেক ছোট হয়; ফটো প্রায় আসল মাপেই থাকে। কোনো বাইরের লাইব্রেরি লাগে না। */
+ * 8-বিট RGB (alpha লেখা হয় না)। deflate: fixed Huffman। কোনো বাইরের লাইব্রেরি লাগে না।
+ * ধাপ ২৭ক-৩: প্রতি সারিতে PNG filter বাছাই (None/Sub/Up/Average/Paeth — যেটায় বাইটগুলো শূন্যের
+ * সবচেয়ে কাছে) আর পুরো ৩২ KiB window-এ hash chain দিয়ে মিল খোঁজা (আগে শুধু দুই জায়গায়:
+ * আগের পিক্সেল আর ওপরের সারি) — screenshot অনেক ছোট হয়, ফটোও কিছুটা। */
 
 struct png_out { uint8_t *b; size_t n, cap; uint32_t bits; int nbits; int err; };
 
@@ -899,33 +900,85 @@ int gfx_save_png(const gfx_surface *s, const char *path)
     if (s->w <= 0 || s->h <= 0 || rowlen > 32768) { errno = EINVAL; return -1; }
     raw = (uint8_t *)malloc(n);
     if (!raw) return -1;
-    for (y = 0; y < s->h; y++) {
-        uint8_t *d = raw + (size_t)y * rowlen;
-        const uint32_t *px = s->px + (size_t)y * s->stride;
-        *d++ = 0;                                          /* filter: নেই */
-        for (x = 0; x < s->w; x++) {
-            *d++ = (uint8_t)GFX_R(px[x]); *d++ = (uint8_t)GFX_G(px[x]); *d++ = (uint8_t)GFX_B(px[x]);
+    {
+        size_t bpr = rowlen - 1;
+        uint8_t *cur = (uint8_t *)malloc(bpr), *prev = (uint8_t *)calloc(bpr, 1), *best = (uint8_t *)malloc(bpr),
+                *t = (uint8_t *)malloc(bpr);
+        if (!cur || !prev || !best || !t) { free(cur); free(prev); free(best); free(t); free(raw); return -1; }
+        for (y = 0; y < s->h; y++) {
+            uint8_t *d = raw + (size_t)y * rowlen;
+            const uint32_t *px = s->px + (size_t)y * s->stride;
+            unsigned long bestsum = ~0ul;
+            int ft, bestf = 0;
+            for (x = 0; x < s->w; x++) {
+                cur[x * 3] = (uint8_t)GFX_R(px[x]); cur[x * 3 + 1] = (uint8_t)GFX_G(px[x]); cur[x * 3 + 2] = (uint8_t)GFX_B(px[x]);
+            }
+            for (ft = 0; ft < 5; ft++) {                   /* ২৭ক-৩: সবচেয়ে ভালো filter */
+                unsigned long sum = 0;
+                size_t j;
+                for (j = 0; j < bpr; j++) {
+                    int a = j >= 3 ? cur[j - 3] : 0, up = prev[j], c = j >= 3 ? prev[j - 3] : 0, v;
+                    if (ft == 0) v = cur[j];
+                    else if (ft == 1) v = cur[j] - a;
+                    else if (ft == 2) v = cur[j] - up;
+                    else if (ft == 3) v = cur[j] - ((a + up) >> 1);
+                    else {
+                        int pp = a + up - c, pa = abs(pp - a), pb = abs(pp - up), pc = abs(pp - c);
+                        v = cur[j] - (pa <= pb && pa <= pc ? a : pb <= pc ? up : c);
+                    }
+                    t[j] = (uint8_t)v;
+                    sum += (unsigned long)((int8_t)t[j] < 0 ? -(int8_t)t[j] : (int8_t)t[j]);
+                }
+                if (sum < bestsum) { bestsum = sum; bestf = ft; memcpy(best, t, bpr); }
+            }
+            *d++ = (uint8_t)bestf;
+            memcpy(d, best, bpr);
+            memcpy(prev, cur, bpr);
         }
+        free(cur); free(prev); free(best); free(t);
     }
     memset(&o, 0, sizeof(o));
     po_byte(&o, 0x78);                                     /* zlib হেডার */
     po_byte(&o, 0x01);
     po_bits(&o, 1, 1);                                     /* শেষ ব্লক */
     po_bits(&o, 1, 2);                                     /* fixed Huffman */
-    for (i = 0; i < n;) {
-        int best = 0, bd = 0, k;
-        size_t ds[2];
-        ds[0] = 3;
-        ds[1] = rowlen;
-        for (k = 0; k < 2; k++) {
-            size_t d = ds[k];
-            int l = 0;
-            if (i < d) continue;
-            while (l < 258 && i + (size_t)l < n && raw[i + l] == raw[i + l - d]) l++;
-            if (l > best) { best = l; bd = (int)d; }
+    {
+        /* ২৭ক-৩: hash chain (৩ বাইট → আগের অবস্থান), ৩২ KiB window, ৩২ ধাপ */
+        int32_t *head = (int32_t *)malloc(65536 * sizeof(int32_t)), *prv = (int32_t *)malloc(32768 * sizeof(int32_t));
+        if (!head || !prv) { free(head); free(prv); free(raw); free(o.b); errno = ENOMEM; return -1; }
+        for (i = 0; i < 65536; i++) head[i] = -1;
+#define PNG_HASH(p) ((((uint32_t)(p)[0] << 10) ^ ((uint32_t)(p)[1] << 5) ^ (p)[2]) & 65535u)
+        for (i = 0; i < n;) {
+            int best = 0, bd = 0;
+            size_t maxl = n - i < 258 ? n - i : 258;
+            if (i + 3 <= n) {
+                uint32_t h = PNG_HASH(raw + i);
+                int32_t c = head[h];
+                int chain = 32;
+                while (c >= 0 && chain-- > 0 && i - (size_t)c < 32768) {
+                    const uint8_t *p = raw + c, *q = raw + i;
+                    if (p[best] == q[best]) {
+                        size_t l = 0;
+                        while (l < maxl && p[l] == q[l]) l++;
+                        if ((int)l > best) { best = (int)l; bd = (int)(i - (size_t)c); if (l == maxl) break; }
+                    }
+                    c = prv[c & 32767];
+                }
+            }
+            if (best >= 3) {
+                size_t e = i + (size_t)best;
+                po_match(&o, best, bd);
+                for (; i < e; i++) {
+                    if (i + 3 <= n) { uint32_t h = PNG_HASH(raw + i); prv[i & 32767] = head[h]; head[h] = (int32_t)i; }
+                }
+            } else {
+                if (i + 3 <= n) { uint32_t h = PNG_HASH(raw + i); prv[i & 32767] = head[h]; head[h] = (int32_t)i; }
+                po_lit(&o, raw[i++]);
+            }
         }
-        if (best >= 3) { po_match(&o, best, bd); i += (size_t)best; }
-        else po_lit(&o, raw[i++]);
+#undef PNG_HASH
+        free(head);
+        free(prv);
     }
     po_lit(&o, 256);                                       /* ব্লকের শেষ */
     if (o.nbits) po_bits(&o, 0, 8 - o.nbits);
@@ -1370,7 +1423,7 @@ static void parse_keys(int final)
 
 static void read_mouse(void)
 {
-    struct { int32_t x, y, dx, dy; uint8_t buttons; int8_t wheel; uint8_t pad[2]; } m[16];
+    struct { int32_t x, y, dx, dy; uint8_t buttons; int8_t wheel; uint8_t mods, pad; } m[16];
     ssize_t n = read(mouse_fd, m, sizeof(m));
     int i, cnt = n > 0 ? (int)(n / (ssize_t)sizeof(m[0])) : 0;
     for (i = 0; i < cnt; i++) {
@@ -1378,6 +1431,8 @@ static void read_mouse(void)
         int changed = (m[i].buttons ^ mouse_buttons) & 7, b;
         memset(&e, 0, sizeof(e));
         e.x = m[i].x; e.y = m[i].y; e.dx = m[i].dx; e.dy = m[i].dy;
+        /* ধাপ ২৭ক-৩: কার্নেল Shift 1/Ctrl 2/Alt 4 → GFX_MOD */
+        e.mods = ((m[i].mods & 1) ? GFX_MOD_SHIFT : 0) | ((m[i].mods & 2) ? GFX_MOD_CTRL : 0) | ((m[i].mods & 4) ? GFX_MOD_ALT : 0);
         mouse_x = m[i].x; mouse_y = m[i].y;
         if (m[i].dx || m[i].dy) {
             e.type = GFX_EV_MOUSE_MOVE;
@@ -1420,7 +1475,8 @@ static void wm_to_event(const struct wm_msg *m)
         e.buttons = m->c;
         if (e.type == GFX_EV_MOUSE_WHEEL) e.wheel = m->d;
         else e.button = m->d;
-        if (e.type == GFX_EV_MOUSE_DOWN) e.clicks = (int)m->reserved;   /* ধাপ ২৭ক: rozwm-এর ডাবল-ক্লিক */
+        if (e.type == GFX_EV_MOUSE_DOWN) e.clicks = (int)(m->reserved & 0xFF);   /* ধাপ ২৭ক: rozwm-এর ডাবল-ক্লিক */
+        e.mods = (int)((m->reserved >> 8) & 0xFF);       /* ধাপ ২৭ক-৩: Ctrl/Shift+ক্লিক, Ctrl+চাকা */
         mouse_x = m->a; mouse_y = m->b; mouse_buttons = m->c;
         break;
     case WM_CLOSE:

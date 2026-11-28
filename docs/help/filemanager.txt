@@ -16,6 +16,23 @@ Help pages, Icons, Temp). Right: the folder - name, size, type.
   Ctrl+C / Ctrl+X   copy / cut          Ctrl+V                 paste here
   Ctrl+N            new folder          Ctrl+T                 terminal here
   F5                read again          a letter               jump to a name
+  Ctrl+click        add / remove one    Shift+click            select a range
+  Ctrl+A            select all          Shift+arrows           grow the selection
+  Esc               keep only the row under the cursor (or cancel a copy)
+
+== Many files at once (phase 27a-3) ==
+Select several names (Ctrl+click, Shift+click, Ctrl+A), then Copy / Cut /
+Delete / Paste work on all of them. The status bar shows "N selected"
+and their size. Rename works on one name only.
+While a copy, move or delete runs, a panel shows (like Windows):
+percent done, the file now being copied, speed (MB/s), time remaining
+and items remaining. Cancel (or Esc) stops it; a half-copied file is
+removed. If a name already exists you are asked: Yes = replace,
+No = skip this one, Cancel = stop.
+On a USB stick (/mnt/...) the last data is written to the stick at the
+end ("writing the last data to the drive..."); wait for "Copied N items".
+If the stick keeps failing (I/O error) the copy stops and says so -
+see [[usb]] and `dmesg | grep usb`.
 Opening: folders go inside; .c .h .txt .md .conf and other text go to
 [[code]]; pictures to [[imgview]]; programs run in a terminal window.
 File > Open with Code opens anything as text.

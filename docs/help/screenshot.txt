@@ -4,7 +4,11 @@
 == Keys ==
   Print Screen        the whole screen
   Alt+Print Screen    only the window in front (with its title bar)
-On the desktop a small message at the top right says the file name.
+On the desktop a small message at the top right says "Screenshot taken -
+saving...", then the file name. The picture is saved in the background
+(phase 27a-3), so the desktop never stops while it is written. Pressing
+the key many times quickly makes one picture (wait about 2 seconds).
+A full screen picture is now about 50-300 KB (compressed PNG), not 5 MB.
 In the text console (no desktop) Print Screen works too - the kernel
 saves the picture and prints where it went.
 

@@ -41,4 +41,16 @@ Everything is polled every 8-20 ms. While a pen drive is busy (one
 command can take 2-3 seconds) the mouse and keyboard keep working:
 `usbstat` shows "longest pause" and how often the busy controller was
 skipped.
+
+== When a stick says no (phase 27a-3) ==
+If a stick refuses a read or write, rozOS asks it why (REQUEST SENSE),
+waits a little and tries again (up to 4 times). If the stick stops
+answering, rozOS resets it (Bulk-Only reset) and tries again.
+`dmesg | grep usb` shows lines like
+  [usb] /dev/sdb: write at sector 123 failed, sense 3/0c/00 - trying again
+`usbstat` shows "drive said no N times (last sense k/aa/qq), tried again
+N, resets N". A write that still fails stays in the cache and is tried
+again later; after 3 failures it is given up and the lost size is printed.
+Sense key 7 = the stick is write-protected, 3 = medium error (worn
+flash), 2 = not ready, 6 = unit attention (just reset or changed).
 See [[disks]], [[mount]], [[filemanager]].

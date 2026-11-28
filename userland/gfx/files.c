@@ -55,8 +55,14 @@ static char cwd[512], addr[512];
 static char hist[16][512];
 static int nhist;
 static int show_hidden;
-static char clip_path[512];
+static char clip_path[512];                     /* প্রথম জিনিস (আগের মতো; "আছে কিনা" দেখতে) */
 static int clip_cut;
+/* ধাপ ২৭ক-৩: একসাথে অনেক বাছাই — mk[i] = বাছা, sel = এখনকার (ফোকাস), anchor = Shift-এর শুরু;
+ * clipboard-এ অনেক পথ */
+static unsigned char mk[MAXENT];
+static int anchor = -1;
+static char **clipv;
+static int nclip;
 static char status_msg[200];
 static ui_ctx U;
 static pid_t child_pid;                         /* ধাপ ১৯ছ: চলমান lockdlg */
@@ -173,6 +179,9 @@ static void read_dir(const char *keep)
     qsort(E, (size_t)ne, sizeof(E[0]), ent_cmp);
     if (keep)
         for (i = 0; i < ne; i++) if (!strcmp(E[i].name, keep)) sel = i;
+    memset(mk, 0, sizeof(mk));                   /* ধাপ ২৭ক-৩ */
+    if (sel >= 0) mk[sel] = 1;
+    anchor = sel;
     if (top > ne) top = 0;
     snprintf(addr, sizeof(addr), "%s", cwd);
 }
@@ -315,9 +324,161 @@ static void open_entry(int i, int with_code)
     else if (E[i].kind == 'p') run_in_terminal(p);
 }
 
+/* ---------- ধাপ ২৭ক-৩: কাজের অগ্রগতি — Windows 11-এর মতো ----------
+ * কপি/সরানো/মোছার সময় উইন্ডোর মাঝে একটা প্যানেল: কতটা হলো (%), কোন ফাইল, গতি, কত সময় বাকি,
+ * কত জিনিস বাকি, আর Cancel (বা Esc)। আগে শুধু নিচের লাইনে "Copying ... KB"। */
+static struct {
+    int active, cancel, top_items;
+    const char *verb;                            /* "Copying" / "Moving" / "Deleting" */
+    unsigned long long total, done;              /* বাইট */
+    int items, items_done;
+    long start, last;
+    char cur[256], from[160], to[160];
+} job;
+
+static int marked_count(void)
+{
+    int i, n = 0;
+    for (i = 0; i < ne; i++) n += mk[i] ? 1 : 0;
+    return n;
+}
+
+static void mark_only(int i)
+{
+    memset(mk, 0, sizeof(mk));
+    if (i >= 0 && i < ne) mk[i] = 1;
+}
+
+static void count_tree(const char *p, unsigned long long *bytes, int *items)
+{
+    struct stat st;
+    if (lstat(p, &st) != 0) return;
+    (*items)++;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(p);
+        struct dirent *de;
+        if (!d) return;
+        while ((de = readdir(d))) {
+            char c[700];
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            join(c, sizeof(c), p, de->d_name);
+            count_tree(c, bytes, items);
+        }
+        closedir(d);
+    } else {
+        *bytes += (unsigned long long)st.st_size;
+    }
+}
+
+static void fmt_bytes(char *o, size_t n, unsigned long long b)
+{
+    if (b < 1024) snprintf(o, n, "%llu bytes", b);
+    else if (b < 1024ull * 1024) snprintf(o, n, "%.1f KB", (double)b / 1024);
+    else if (b < 1024ull * 1024 * 1024) snprintf(o, n, "%.1f MB", (double)b / (1024 * 1024));
+    else snprintf(o, n, "%.2f GB", (double)b / (1024.0 * 1024 * 1024));
+}
+
+static void fmt_time(char *o, size_t n, long sec)
+{
+    if (sec < 60) snprintf(o, n, "about %ld second%s", sec < 1 ? 1 : sec, sec == 1 ? "" : "s");
+    else if (sec < 3600) snprintf(o, n, "about %ld min %ld s", sec / 60, sec % 60);
+    else snprintf(o, n, "about %ld h %ld min", sec / 3600, (sec % 3600) / 60);
+}
+
+static void job_draw(int force)
+{
+    const struct ui_theme *t = ui_theme_get();
+    gfx_surface *s = U.s;
+    long now = gfx_ticks_ms(), el;
+    int w = 500, h = 232, x, y, pct, bx, by;
+    unsigned long long speed;
+    char a[400], b1[48], b2[48];
+    gfx_event ev;
+    if (!job.active) return;
+    if (!force && now - job.last < 150) return;
+    job.last = now;
+    if (w > U.w - 20) w = U.w - 20;
+    x = (U.w - w) / 2;
+    y = (U.h - h) / 2;
+    pct = job.total ? (int)(job.done * 100 / job.total) : job.items ? job.items_done * 100 / job.items : 0;
+    if (pct > 100) pct = 100;
+    el = now - job.start;
+    speed = el > 0 ? job.done * 1000ull / (unsigned long long)el : 0;
+    ui_panel(s, x, y, w, h, t->face, 1);
+    gfx_gradient_v(s, x + 3, y + 3, w - 6, 26, t->title_a1, t->title_a2);
+    snprintf(a, sizeof(a), "%s %d item%s", job.verb, job.top_items, job.top_items == 1 ? "" : "s");
+    gfx_text(s, NULL, x + 12, y + 8, a, GFX_WHITE);
+    gfx_set_clip(s, x + 4, y + 30, w - 8, h - 34);
+    if (job.to[0]) snprintf(a, sizeof(a), "from %s  to  %s", job.from, job.to);
+    else snprintf(a, sizeof(a), "in %s", job.from);
+    gfx_text(s, NULL, x + 16, y + 38, a, t->text_dim);
+    snprintf(a, sizeof(a), "%d%% complete", pct);
+    gfx_text(s, NULL, x + 16, y + 62, a, t->text);
+    ui_progress(s, x + 16, y + 84, w - 32, 20, pct);
+    snprintf(a, sizeof(a), "Name: %s", job.cur);
+    gfx_text(s, NULL, x + 16, y + 114, a, t->text);
+    if (job.total && speed && el >= 1000) {
+        fmt_time(b1, sizeof(b1), (long)((job.total - (job.done < job.total ? job.done : job.total)) / speed));
+        snprintf(a, sizeof(a), "Time remaining: %s", b1);
+    } else snprintf(a, sizeof(a), "Time remaining: calculating...");
+    gfx_text(s, NULL, x + 16, y + 136, a, t->text);
+    fmt_bytes(b1, sizeof(b1), speed);
+    if (job.total) {
+        fmt_bytes(b2, sizeof(b2), job.total - (job.done < job.total ? job.done : job.total));
+        snprintf(a, sizeof(a), "Speed: %s/s     Items remaining: %d (%s)", b1, job.items - job.items_done > 0 ?
+                 job.items - job.items_done : 0, b2);
+    } else snprintf(a, sizeof(a), "Items remaining: %d", job.items - job.items_done > 0 ? job.items - job.items_done : 0);
+    gfx_text(s, NULL, x + 16, y + 158, a, t->text);
+    gfx_reset_clip(s);
+    bx = x + w - 110;
+    by = y + h - 40;
+    ui_button(s, bx, by, 94, 28, job.cancel ? "Stopping..." : "Cancel", UI_NORMAL);
+    gfx_present_rect(x, y, w, h);
+    while (gfx_poll_event(&ev, 0)) {             /* কাজের ফাঁকে: Cancel, Esc, [X] */
+        if (ev.type == GFX_EV_MOUSE_DOWN && ev.x >= bx && ev.x < bx + 94 && ev.y >= by && ev.y < by + 28) job.cancel = 1;
+        else if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_ESC) job.cancel = 1;
+        else if (ev.type == GFX_EV_CLOSE) job.cancel = 1;
+    }
+}
+
+/* list-এর পথগুলোর মোট মাপ গুনে কাজ শুরু */
+static void job_begin(const char *verb, char *const *list, int n, const char *to)
+{
+    int i;
+    const char *b;
+    memset(&job, 0, sizeof(job));
+    job.active = 1;
+    job.verb = verb;
+    job.top_items = n;
+    if (n > 0) {
+        snprintf(job.from, sizeof(job.from), "%s", list[0]);
+        b = strrchr(job.from, '/');
+        if (b && b != job.from) job.from[b - job.from] = '\0';
+        else if (b) job.from[1] = '\0';
+    }
+    snprintf(job.to, sizeof(job.to), "%s", to ? to : "");
+    snprintf(job.cur, sizeof(job.cur), "counting...");
+    job.start = gfx_ticks_ms();
+    job_draw(1);
+    for (i = 0; i < n; i++) count_tree(list[i], &job.total, &job.items);
+    job.start = gfx_ticks_ms();
+    job_draw(1);
+}
+
+static void job_end(void)
+{
+    job.active = 0;
+    ui_redraw(&U);
+}
+
 static int remove_tree(const char *p)
 {
     struct stat st;
+    if (job.active) {                            /* ধাপ ২৭ক-৩ */
+        if (job.cancel) { errno = ECANCELED; return -1; }
+        job.items_done++;
+        job_draw(0);
+    }
     if (lstat(p, &st) != 0) return -1;
     if (S_ISDIR(st.st_mode)) {
         DIR *d = opendir(p);
@@ -354,6 +515,11 @@ static void copy_progress(const char *name, unsigned long long done, unsigned lo
 {
     char t[300];
     long now = gfx_ticks_ms();
+    if (job.active) {                            /* ধাপ ২৭ক-৩: বড় প্যানেল */
+        snprintf(job.cur, sizeof(job.cur), "%s", name);
+        job_draw(0);
+        return;
+    }
     if (now - copy_last_draw < 250) return;
     copy_last_draw = now;
     if (size) snprintf(t, sizeof(t), "Copying %.60s ... %llu of %llu KB (%llu%%)", name, done / 1024, size / 1024,
@@ -380,17 +546,21 @@ static int copy_file(const char *src, const char *dst)
     if (out < 0) { close(in); return -1; }
     copy_progress(base, 0, (unsigned long long)st.st_size);
     while ((n = read(in, buf, bsz)) > 0) {
+        if (job.cancel) { errno = ECANCELED; n = -1; break; }   /* ধাপ ২৭ক-৩ */
         if (write(out, buf, (size_t)n) != n) { n = -1; break; }
         done += (unsigned long long)n;
         copy_done_total += (unsigned long long)n;
+        job.done += (unsigned long long)n;
         copy_progress(base, done, (unsigned long long)st.st_size);
     }
     {
         int e = errno;
         close(in);
-        close(out);
+        if (close(out) != 0 && n >= 0) { e = errno; n = -1; }   /* ধাপ ২৭ক-৩: লেখার ভুল close-এ আসতে পারে */
+        if (n < 0) unlink(dst);                  /* অর্ধেক-লেখা ফাইল রাখা নয় */
         errno = e;
     }
+    if (job.active) job.items_done++;
     if (n >= 0 && rozlock_is_protected(src)) rozlock_protect(dst, 1);   /* ধাপ ১৯ছ: লক-ফাইলের কপিও মোছা-রোধী */
     return n < 0 ? -1 : 0;
 }
@@ -408,16 +578,22 @@ static int copy_tree(const char *src, const char *dst)
             return -1;
         }
         if (mkdir(dst, 0755) != 0 && errno != EEXIST) return -1;
+        if (job.active) job.items_done++;        /* ধাপ ২৭ক-৩ */
         d = opendir(src);
         if (!d) return -1;
         while ((de = readdir(d))) {
             char a[700], b[700];
+            if (job.cancel) { rc = -1; errno = ECANCELED; break; }
             if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
             join(a, sizeof(a), src, de->d_name);
             join(b, sizeof(b), dst, de->d_name);
-            if (copy_tree(a, b) < 0) rc = -1;
+            if (copy_tree(a, b) < 0) { rc = -1; if (job.cancel || errno == EIO || errno == ENOSPC) break; }
         }
-        closedir(d);
+        {
+            int e = errno;
+            closedir(d);
+            errno = e;
+        }
         return rc;
     }
     return copy_file(src, dst);
@@ -470,75 +646,169 @@ static void do_rename(void)
     read_dir(name);
 }
 
+/* ধাপ ২৭ক-৩: বাছাই করা সব (না থাকলে এখনকার একটা) — পুরো পথ, malloc করা তালিকা */
+static int selected_paths(char ***out)
+{
+    int i, n = 0, cnt = marked_count();
+    char **v;
+    if (!cnt && sel >= 0 && sel < ne) { mark_only(sel); cnt = 1; }
+    if (!cnt) return 0;
+    v = (char **)calloc((size_t)cnt, sizeof(char *));
+    if (!v) return 0;
+    for (i = 0; i < ne && n < cnt; i++) {
+        char p[700];
+        if (!mk[i]) continue;
+        join(p, sizeof(p), cwd, E[i].name);
+        v[n] = strdup(p);
+        if (v[n]) n++;
+    }
+    *out = v;
+    return n;
+}
+
+static void free_paths(char **v, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) free(v[i]);
+    free(v);
+}
+
 static void do_delete(void)
 {
-    char m[600], p[700];
-    if (sel < 0) return;
-    if (E[sel].locked) {                         /* ধাপ ১৯ছ */
-        ui_msgbox("Delete", "A locked folder cannot be deleted.\nUnlock it first.", UI_MB_OK | UI_MB_WARN);
-        return;
+    char m[600], **v = NULL;
+    int n, i, ok = 0, k;
+    if (sel < 0 && !marked_count()) return;
+    for (i = 0; i < ne; i++) {
+        if ((mk[i] || (i == sel && !marked_count())) && E[i].locked) {   /* ধাপ ১৯ছ */
+            ui_msgbox("Delete", "A locked folder cannot be deleted.\nUnlock it first.", UI_MB_OK | UI_MB_WARN);
+            return;
+        }
     }
-    snprintf(m, sizeof(m), E[sel].isdir ? "Delete the folder \"%s\"\nand everything in it?" : "Delete \"%s\"?",
-             E[sel].name);
-    if (ui_msgbox("Delete", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) return;
-    join(p, sizeof(p), cwd, E[sel].name);
-    if (remove_tree(p) != 0) {
-        if (errno == EPERM) snprintf(m, sizeof(m), "Cannot delete everything:\nthere is a locked folder inside.\nUnlock it first.");
-        else snprintf(m, sizeof(m), "Cannot delete:\n%s", strerror(errno));
-        ui_msgbox("Delete", m, UI_MB_OK | UI_MB_ERROR);
+    n = selected_paths(&v);
+    if (!n) return;
+    if (n == 1) {
+        for (k = 0; k < ne && !mk[k]; k++) {}
+        snprintf(m, sizeof(m), k < ne && E[k].isdir ? "Delete the folder \"%s\"\nand everything in it?" : "Delete \"%s\"?",
+                 k < ne ? E[k].name : "");
     } else {
-        snprintf(status_msg, sizeof(status_msg), "Deleted %s", E[sel].name);
+        snprintf(m, sizeof(m), "Delete these %d items\n(folders with everything in them)?", n);
     }
+    if (ui_msgbox("Delete", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) { free_paths(v, n); return; }
+    job_begin("Deleting", v, n, NULL);
+    for (i = 0; i < n; i++) {
+        const char *b = strrchr(v[i], '/');
+        snprintf(job.cur, sizeof(job.cur), "%s", b ? b + 1 : v[i]);
+        if (remove_tree(v[i]) != 0) {
+            if (job.cancel) break;
+            if (errno == EPERM) snprintf(m, sizeof(m), "Cannot delete everything:\nthere is a locked folder inside.\nUnlock it first.");
+            else snprintf(m, sizeof(m), "Cannot delete %s:\n%s", b ? b + 1 : v[i], strerror(errno));
+            ui_msgbox("Delete", m, UI_MB_OK | UI_MB_ERROR);
+            break;
+        }
+        ok++;
+    }
+    job_end();
+    if (job.cancel) snprintf(status_msg, sizeof(status_msg), "Stopped - deleted %d of %d", ok, n);
+    else snprintf(status_msg, sizeof(status_msg), "Deleted %d item%s", ok, ok == 1 ? "" : "s");
+    free_paths(v, n);
     {
         int keep = sel;
         read_dir(NULL);
         sel = keep < ne ? keep : ne - 1;
+        mark_only(sel);
+        anchor = sel;
     }
 }
 
 static void do_copy(int cut)
 {
-    if (sel < 0) return;
-    if (cut && E[sel].locked) {                  /* ধাপ ১৯ছ: সরানো নয় (কপি চলে — কপিও লক থাকে) */
-        ui_msgbox("Cut", "A locked folder cannot be moved.\nUnlock it first, or use Copy.", UI_MB_OK | UI_MB_WARN);
-        return;
+    int i, n;
+    if (sel < 0 && !marked_count()) return;
+    for (i = 0; i < ne && cut; i++) {
+        if ((mk[i] || (i == sel && !marked_count())) && E[i].locked) {   /* ধাপ ১৯ছ: সরানো নয় (কপি চলে — কপিও লক থাকে) */
+            ui_msgbox("Cut", "A locked folder cannot be moved.\nUnlock it first, or use Copy.", UI_MB_OK | UI_MB_WARN);
+            return;
+        }
     }
-    join(clip_path, sizeof(clip_path), cwd, E[sel].name);
+    free_paths(clipv, nclip);
+    clipv = NULL;
+    nclip = 0;
+    n = selected_paths(&clipv);
+    if (!n) return;
+    nclip = n;
+    snprintf(clip_path, sizeof(clip_path), "%s", clipv[0]);
     clip_cut = cut;
-    snprintf(status_msg, sizeof(status_msg), "%s %s - now Paste (Ctrl+V) in another folder",
-             cut ? "Cut" : "Copied", E[sel].name);
+    if (n == 1) {
+        const char *b = strrchr(clipv[0], '/');
+        snprintf(status_msg, sizeof(status_msg), "%s %s - now Paste (Ctrl+V) in another folder", cut ? "Cut" : "Copied",
+                 b ? b + 1 : clipv[0]);
+    } else {
+        snprintf(status_msg, sizeof(status_msg), "%s %d items - now Paste (Ctrl+V) in another folder", cut ? "Cut" : "Copied", n);
+    }
 }
 
 static void do_paste(void)
 {
-    char dst[700], name[256], m[700];
+    char dst[700], name[256], m[900], first[256] = "";
     const char *b;
-    int rc;
-    if (!clip_path[0]) { snprintf(status_msg, sizeof(status_msg), "Nothing to paste"); return; }
-    b = strrchr(clip_path, '/');
-    snprintf(name, sizeof(name), "%s", b ? b + 1 : clip_path);
-    join(dst, sizeof(dst), cwd, name);
-    if (!strcmp(dst, clip_path)) {
-        if (clip_cut) return;                    /* একই জায়গায় সরানো = কিছু নয় */
-        snprintf(name, sizeof(name), "copy of %s", b ? b + 1 : clip_path);
+    int rc = 0, i, done = 0, skipped = 0, stop = 0;
+    long t0;
+    if (!nclip) { snprintf(status_msg, sizeof(status_msg), "Nothing to paste"); return; }
+    t0 = gfx_ticks_ms();
+    job_begin(clip_cut ? "Moving" : "Copying", clipv, nclip, cwd);
+    for (i = 0; i < nclip && !stop; i++) {
+        b = strrchr(clipv[i], '/');
+        snprintf(name, sizeof(name), "%s", b ? b + 1 : clipv[i]);
         join(dst, sizeof(dst), cwd, name);
+        if (!strcmp(dst, clipv[i])) {
+            if (clip_cut) { skipped++; continue; }   /* একই জায়গায় সরানো = কিছু নয় */
+            snprintf(name, sizeof(name), "copy of %s", b ? b + 1 : clipv[i]);
+            join(dst, sizeof(dst), cwd, name);
+        }
+        if (access(dst, F_OK) == 0) {
+            int r;
+            snprintf(m, sizeof(m), "\"%s\" already exists here.\nReplace it?\n\nYes = replace,  No = skip this one,  Cancel = stop", name);
+            r = ui_msgbox("Paste", m, UI_MB_YESNOCANCEL | UI_MB_WARN);
+            job_draw(1);
+            if (r == UI_CANCEL) break;
+            if (r != UI_YES) { skipped++; continue; }
+            remove_tree(dst);
+        }
+        snprintf(job.cur, sizeof(job.cur), "%s", name);
+        if (clip_cut) rc = move_path(clipv[i], dst);
+        else rc = copy_tree(clipv[i], dst);
+        if (rc != 0) {
+            if (job.cancel) break;
+            snprintf(m, sizeof(m), "%s failed: %s\n%s%s", clip_cut ? "Moving" : "Copying", name, strerror(errno),
+                     errno == EIO ? "\n\nThe drive did not accept the data (see `dmesg`)." : "");
+            ui_msgbox("Paste", m, UI_MB_OK | UI_MB_ERROR);
+            stop = 1;
+            break;
+        }
+        if (!first[0]) snprintf(first, sizeof(first), "%s", name);
+        done++;
     }
-    if (access(dst, F_OK) == 0) {
-        snprintf(m, sizeof(m), "\"%s\" already exists here.\nReplace it?", name);
-        if (ui_msgbox("Paste", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) return;
-        remove_tree(dst);
+    if (!strncmp(cwd, "/mnt/", 5)) {             /* ধাপ ২৭ক-৩: পেনড্রাইভে সত্যিই লেখা শেষ হোক */
+        snprintf(job.cur, sizeof(job.cur), "writing the last data to the drive...");
+        job_draw(1);
+        sync();
     }
-    if (clip_cut) {
-        rc = move_path(clip_path, dst);
-        if (rc == 0) clip_path[0] = '\0';
-    } else {
-        rc = copy_tree(clip_path, dst);
+    job_end();
+    {
+        char sz[48];
+        long secs = (gfx_ticks_ms() - t0 + 500) / 1000;
+        fmt_bytes(sz, sizeof(sz), job.done);
+        if (job.cancel) snprintf(status_msg, sizeof(status_msg), "Stopped - %d of %d done", done, nclip);
+        else snprintf(status_msg, sizeof(status_msg), "%s %d item%s (%s) in %ld s%s", clip_cut ? "Moved" : "Copied", done,
+                      done == 1 ? "" : "s", sz, secs, skipped ? " - some were skipped" : "");
     }
-    if (rc != 0) {
-        snprintf(m, sizeof(m), "Paste failed:\n%s", strerror(errno));
-        ui_msgbox("Paste", m, UI_MB_OK | UI_MB_ERROR);
+    if (clip_cut && !job.cancel && !stop) {
+        free_paths(clipv, nclip);
+        clipv = NULL;
+        nclip = 0;
+        clip_path[0] = '\0';
     }
-    read_dir(name);
+    read_dir(first[0] ? first : NULL);
 }
 
 static void size_text(char *out, size_t n, const struct ent *e)
@@ -609,7 +879,8 @@ static void terminal_here(void)
 enum {
     A_OPEN = 1, A_CODE, A_RUN, A_NEWDIR, A_NEWFILE, A_RENAME, A_DELETE, A_PROPS, A_QUIT,
     A_COPY, A_CUT, A_PASTE, A_REFRESH, A_HIDDEN, A_BACK, A_UP, A_HOME, A_ROOT, A_TERM, A_ABOUT,
-    A_LOCK, A_HIDE                               /* ধাপ ১৯ছ */
+    A_LOCK, A_HIDE,                              /* ধাপ ১৯ছ */
+    A_SELALL                                     /* ধাপ ২৭ক-৩ */
 };
 static const struct ui_menuitem file_items[] = {
     { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Run in terminal", NULL, A_RUN },
@@ -619,7 +890,8 @@ static const struct ui_menuitem file_items[] = {
     { "-", NULL, 0 }, { "Terminal here", "Ctrl+T", A_TERM }, { "Close", "Ctrl+Q", A_QUIT }
 };
 static const struct ui_menuitem edit_items[] = {
-    { "Copy", "Ctrl+C", A_COPY }, { "Cut", "Ctrl+X", A_CUT }, { "Paste", "Ctrl+V", A_PASTE }
+    { "Copy", "Ctrl+C", A_COPY }, { "Cut", "Ctrl+X", A_CUT }, { "Paste", "Ctrl+V", A_PASTE },
+    { "-", NULL, 0 }, { "Select all", "Ctrl+A", A_SELALL }      /* ধাপ ২৭ক-৩ */
 };
 static struct ui_menuitem view_items[] = {
     { "Refresh", "F5", A_REFRESH }, { "[ ] Hidden files", NULL, A_HIDDEN }
@@ -629,7 +901,7 @@ static const struct ui_menuitem go_items[] = {
 };
 static const struct ui_menuitem help_items[] = { { "About Files", "F1", A_ABOUT } };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 14 }, { "Edit", edit_items, 3 }, { "View", view_items, 2 },
+    { "File", file_items, 14 }, { "Edit", edit_items, 5 }, { "View", view_items, 2 },
     { "Go", go_items, 4 }, { "Help", help_items, 1 }
 };
 
@@ -659,11 +931,16 @@ static void action(int a)
     case A_TERM: terminal_here(); break;
     case A_LOCK: do_lock(); break;
     case A_HIDE: do_hide(); break;
+    case A_SELALL:                               /* ধাপ ২৭ক-৩ */
+        memset(mk, 1, (size_t)ne);
+        if (sel < 0 && ne) sel = 0;
+        break;
     case A_ABOUT:
         ui_msgbox("About Files",
                   "Files - the rozOS file manager (phase 14b)\n\n"
                   "Double-click or Enter: open   Backspace: up\n"
                   "F2 rename   Del delete   Ctrl+C/X/V copy/cut/paste\n"
+                  "Ctrl+click / Shift+click / Ctrl+A: select several   Esc: none\n"
                   "Ctrl+N new folder   Ctrl+T terminal here   F5 refresh\n"
                   "Right-click: menu (Lock/Unlock, Hide/Unhide ...)   Ctrl+L lock/unlock\n"
                   "Source: /usr/src/gfx/files.c",
@@ -796,14 +1073,33 @@ static void frame(void)
     if (ui_hover(&U, lx, ly, lw, lh)) {
         if (U.wheel) top += U.wheel * 3;
         if (U.pressed) {
-            int r = (U.my - ly - 2) / ROW_H + top;
-            sel = r < ne ? r : -1;
+            int r = (U.my - ly - 2) / ROW_H + top, i2;
             U.focus = 0;                         /* লেখার ঘর থেকে ফোকাস সরানো */
-            if (U.dclick && sel >= 0) open_entry(sel, 0);
+            /* ধাপ ২৭ক-৩: Ctrl+ক্লিক = যোগ/বাদ, Shift+ক্লিক = পরিসর, শুধু ক্লিক = একটাই */
+            if (r < 0 || r >= ne) {
+                sel = -1;
+                mark_only(-1);
+                anchor = -1;
+            } else if (U.mods & GFX_MOD_CTRL) {
+                mk[r] = !mk[r];
+                sel = r;
+                anchor = r;
+            } else if ((U.mods & GFX_MOD_SHIFT) && anchor >= 0 && anchor < ne) {
+                int a0 = anchor < r ? anchor : r, a1 = anchor < r ? r : anchor;
+                mark_only(-1);
+                for (i2 = a0; i2 <= a1; i2++) mk[i2] = 1;
+                sel = r;
+            } else {
+                if (!(U.dclick && mk[r])) mark_only(r);
+                sel = r;
+                anchor = r;
+                if (U.dclick) open_entry(sel, 0);
+            }
         }
         if (U.rpressed) {                        /* ধাপ ১৯ছ: ডান-ক্লিক মেনু (আগে সরাসরি Properties) */
             int r = (U.my - ly - 2) / ROW_H + top, a;
             sel = r >= 0 && r < ne ? r : -1;
+            if (sel >= 0 && !mk[sel]) { mark_only(sel); anchor = sel; }   /* ধাপ ২৭ক-৩: বাছাইয়ের বাইরে = শুধু এটা */
             if (sel >= 0) {
                 struct ui_menuitem m[16];
                 int n = 0, lk = E[sel].locked, dir = E[sel].isdir;
@@ -812,9 +1108,9 @@ static void frame(void)
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 m[n].label = "Copy"; m[n].shortcut = "Ctrl+C"; m[n++].id = A_COPY;
                 m[n].label = "Cut"; m[n].shortcut = "Ctrl+X"; m[n++].id = lk ? -1 : A_CUT;
-                m[n].label = "Paste"; m[n].shortcut = "Ctrl+V"; m[n++].id = clip_path[0] ? A_PASTE : -1;
+                m[n].label = "Paste"; m[n].shortcut = "Ctrl+V"; m[n++].id = nclip ? A_PASTE : -1;
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
-                m[n].label = "Rename..."; m[n].shortcut = "F2"; m[n++].id = lk ? -1 : A_RENAME;
+                m[n].label = "Rename..."; m[n].shortcut = "F2"; m[n++].id = lk || marked_count() > 1 ? -1 : A_RENAME;
                 m[n].label = "Delete"; m[n].shortcut = "Del"; m[n++].id = lk ? -1 : A_DELETE;
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 if (dir) { m[n].label = "Lock..."; m[n].shortcut = NULL; m[n++].id = A_LOCK; }
@@ -837,12 +1133,27 @@ static void frame(void)
     if (U.key && !U.focus) {
         int k = U.key;
         U.key = 0;
+        int moved = 1;
         if (k == GFX_KEY_DOWN) sel = sel + 1 < ne ? sel + 1 : sel;
         else if (k == GFX_KEY_UP) sel = sel > 0 ? sel - 1 : 0;
         else if (k == GFX_KEY_PAGE_DOWN) sel = sel + rows < ne ? sel + rows : ne - 1;
         else if (k == GFX_KEY_PAGE_UP) sel = sel - rows > 0 ? sel - rows : 0;
         else if (k == GFX_KEY_HOME) sel = ne ? 0 : -1;
         else if (k == GFX_KEY_END) sel = ne - 1;
+        else moved = 0;
+        if (moved && sel >= 0) {                 /* ধাপ ২৭ক-৩: Shift+তীর = পরিসর বাড়ানো */
+            if ((U.mods & GFX_MOD_SHIFT) && anchor >= 0 && anchor < ne) {
+                int a0 = anchor < sel ? anchor : sel, a1 = anchor < sel ? sel : anchor, i2;
+                mark_only(-1);
+                for (i2 = a0; i2 <= a1; i2++) mk[i2] = 1;
+            } else {
+                mark_only(sel);
+                anchor = sel;
+            }
+        }
+        if (moved) {
+            /* তীর/PgUp/Home ইত্যাদি — ওপরেই হলো */
+        } else if (k == 27) { mark_only(sel); anchor = sel; }   /* ধাপ ২৭ক-৩: Esc = বাছাই শুধু এখনকারটা */
         else if (k == '\n') open_entry(sel, 0);
         else if (k == '\b') go_up();
         else if (k == 14) do_new(1);             /* Ctrl+N */
@@ -866,11 +1177,12 @@ static void frame(void)
         struct ent *e = &E[top + i];
         int ry = ly + 2 + i * ROW_H;
         char sz[32];
-        if (top + i == sel) gfx_fill_rect(s, lx + 2, ry, lw - 4, ROW_H, t->select);
+        if (mk[top + i]) gfx_fill_rect(s, lx + 2, ry, lw - 4, ROW_H, t->select);   /* ধাপ ২৭ক-৩: সব বাছাই */
+        if (top + i == sel) gfx_rect(s, lx + 2, ry, lw - 5, ROW_H - 1, mk[top + i] ? GFX_WHITE : t->select);
         ui_draw_icon(s, lx + 8, ry + 3, 16, e->image, e->kind);
         gfx_set_clip(s, lx + 2, ly + 2, lw - 220, lh - 4);
         gfx_text(s, NULL, lx + 30, ry + 3, e->disp ? e->disp : e->name,
-                 top + i == sel ? GFX_WHITE : e->hidden ? t->text_dim : t->field_text);   /* ধাপ ১৯ছ */
+                 mk[top + i] ? GFX_WHITE : e->hidden ? t->text_dim : t->field_text);   /* ধাপ ১৯ছ */
         gfx_set_clip(s, lx + 2, ly + 2, lw - 4, lh - 4);
         size_text(sz, sizeof(sz), e);
         gfx_text(s, NULL, lx + lw - 210, ry + 3, sz, t->text_dim);
@@ -882,8 +1194,15 @@ static void frame(void)
     /* অবস্থা-লাইন */
     {
         char st[300], sz[32];
+        int nm = marked_count();
         if (status_msg[0]) snprintf(st, sizeof(st), "%s", status_msg);
-        else if (sel >= 0 && sel < ne) {
+        else if (nm > 1) {                       /* ধাপ ২৭ক-৩ */
+            unsigned long long tot = 0;
+            int j, nd = 0;
+            for (j = 0; j < ne; j++) if (mk[j]) { if (E[j].isdir) nd++; else tot += (unsigned long long)E[j].size; }
+            fmt_bytes(sz, sizeof(sz), tot);
+            snprintf(st, sizeof(st), "%d items  |  %d selected  (%s in files%s)", ne, nm, sz, nd ? ", plus folders" : "");
+        } else if (sel >= 0 && sel < ne) {
             size_text(sz, sizeof(sz), &E[sel]);
             snprintf(st, sizeof(st), "%d items  |  %s  -  %s  %s", ne, E[sel].disp ? E[sel].disp : E[sel].name, E[sel].type,
                      E[sel].isdir ? "" : sz);

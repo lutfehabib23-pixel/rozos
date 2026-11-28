@@ -368,6 +368,7 @@ static void apply_event(ui_ctx *u, const gfx_event *ev)
         break;
     case GFX_EV_MOUSE_DOWN:
         u->mx = ev->x; u->my = ev->y; u->buttons = ev->buttons;
+        u->mods = ev->mods;                      /* ধাপ ২৭ক-৩: Ctrl/Shift+ক্লিক */
         if (ev->button == GFX_BUTTON_LEFT) {
             u->pressed = 1;
             /* ধাপ ২৭ক: ডেস্কটপে rozwm নিজেই মাপে (ঘটনা আসার মুহূর্তে) — অ্যাপ ব্যস্ত থাকলেও ঠিক।
@@ -398,6 +399,7 @@ static void apply_event(ui_ctx *u, const gfx_event *ev)
         break;
     case GFX_EV_MOUSE_WHEEL:
         u->wheel = ev->wheel;
+        u->mods = ev->mods;                      /* ধাপ ২৭ক-৩: Ctrl+চাকা = zoom (rozpdf, rozword) */
         u->had_input = 1;
         break;
     case GFX_EV_CLOSE:

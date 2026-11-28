@@ -28,7 +28,8 @@ struct mouse_event {
     int32_t dx, dy;         /* নড়াচড়া (dy: নিচে = ধনাত্মক) */
     uint8_t buttons;        /* MOUSE_BUTTON_* */
     int8_t  wheel;          /* চাকা: ঋণাত্মক = ওপরে, ধনাত্মক = নিচে */
-    uint8_t pad[2];
+    uint8_t mods;           /* ধাপ ২৭ক-৩: ঘটনার মুহূর্তে চাপা Shift 1 / Ctrl 2 / Alt 4 (Ctrl+ক্লিক ইত্যাদি) */
+    uint8_t pad;
 };
 int mouse_poll_event(int queue, struct mouse_event *out);   /* থাকলে 1 */
 int mouse_has_wheel(void);

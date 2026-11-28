@@ -39,6 +39,7 @@ struct cache_entry {
     int valid;
     int dirty;                       /* ধাপ ২৫খ: ডিস্কে এখনো লেখা হয়নি */
     uint64_t dirty_ms;               /* কখন থেকে dirty */
+    uint8_t fails;                   /* ধাপ ২৭ক-৩: লেখা কতবার ব্যর্থ (৩ হলে তবেই বাদ) */
     uint32_t hnext;                  /* hash-এর পরের এন্ট্রি (index + 1; 0 = শেষ) */
 };
 
@@ -191,6 +192,7 @@ static void hash_remove(struct cache_entry *e)
 static void cache_drop(struct cache_entry *e)
 {
     if (!e->valid) return;
+    e->fails = 0;
     if (e->dirty) {
         e->dirty = 0;
         dirty_count--;
@@ -223,6 +225,7 @@ static void mark_dirty(struct cache_entry *e)
 
 static void mark_clean(struct cache_entry *e)
 {
+    e->fails = 0;
     if (e->dirty) {
         e->dirty = 0;
         dirty_count--;
@@ -565,11 +568,11 @@ static int flush_one_run(struct block_device *only)
     if (n * ss == CHUNK_SIZE && !flush_buf) {
         flush_buf = (uint8_t *)kmalloc(BIG_WRITE);   /* না পেলে এক chunk করে */
     }
-    if (n * ss == CHUNK_SIZE && flush_buf) {
+    if (n * ss == CHUNK_SIZE && flush_buf && !first->fails) {   /* ২৭ক-৩: আগে ব্যর্থ হলে একা */
         uint64_t l2;
         while (run < FLUSH_RUN) {
             struct cache_entry *e = cache_find(dev, first->chunk + run);
-            if (!e || !e->dirty || chunk_sectors(dev, first->chunk + run, &l2) * ss != CHUNK_SIZE) {
+            if (!e || !e->dirty || e->fails || chunk_sectors(dev, first->chunk + run, &l2) * ss != CHUNK_SIZE) {
                 break;
             }
             run++;
@@ -586,23 +589,37 @@ static int flush_one_run(struct block_device *only)
     dev->writes++;
     wb.commands++;
     wb.chunks += run;
+    /* ধাপ ২৭ক-২-এর পরে (২৭ক-৩): ব্যর্থ লেখা সাথে সাথে ফেলে দেওয়া নয় — পরে আবার (একা),
+     * তিনবার ব্যর্থ হলে তবেই বাদ। প্রতিটা চেষ্টার ভেতরে USB নিজেও কারণ জেনে আবার চেষ্টা করে। */
+    if (err < 0) {
+        uint32_t lost = 0;
+        wb.errors++;
+        for (i = 0; i < run; i++) {
+            struct cache_entry *e = cache_find(dev, first->chunk + i);
+            if (!e) {
+                continue;
+            }
+            if (++e->fails >= 3) {
+                cache_drop(e);                       /* বারবার চেষ্টা করে আটকে না থাকা */
+                lost++;
+            } else {
+                e->dirty_ms = timer_uptime_ms();     /* একটু পরে আবার */
+            }
+        }
+        wb.lost_chunks += lost;
+        if (lost) {
+            kprintf("[block] /dev/%s: writing cached data failed 3 times (error %d), %u KiB lost\n", dev->name, err,
+                    (unsigned)(lost * CHUNK_SIZE / 1024));
+        } else {
+            kprintf("[block] /dev/%s: writing cached data failed (error %d) - will try again\n", dev->name, err);
+        }
+        return err;
+    }
     for (i = 0; i < run; i++) {
         struct cache_entry *e = cache_find(dev, first->chunk + i);
-        if (!e) {
-            continue;
-        }
-        if (err < 0) {
-            cache_drop(e);                           /* বারবার চেষ্টা করে আটকে না থাকা */
-        } else {
+        if (e) {
             mark_clean(e);
         }
-    }
-    if (err < 0) {
-        wb.lost_chunks += run;
-        wb.errors++;
-        kprintf("[block] /dev/%s: writing cached data failed (error %d), %u KiB lost\n", dev->name, err,
-                (unsigned)(run * CHUNK_SIZE / 1024));
-        return err;
     }
     return 1;
 }
