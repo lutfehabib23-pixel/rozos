@@ -116,6 +116,13 @@ struct usb_dev {
     uint8_t last[8];
     int held;                            /* শেষ চাপা কী (usage) — নিজে থেকে পুনরাবৃত্তি */
     uint64_t held_at, repeat_at;
+    /* ধাপ ২৫গ: মাউস report protocol-এ (চাকা boot protocol-এ আসে না) — report descriptor থেকে */
+    int hid_rlen;                        /* report descriptor-এর মাপ (HID descriptor থেকে) */
+    int mlayout;                         /* 1 = নিচের ঘরগুলো ঠিক আছে */
+    int mrid;                            /* report ID (0 = নেই) */
+    int mbtn_off, mbtn_n;                /* বোতাম ১.. — বিট অবস্থান (report ID-এর পরে), কয়টা */
+    int mx_off, mx_sz, my_off, my_sz, mw_off, mw_sz;   /* X, Y, চাকা (মাপ 0 = নেই) */
+    int rep_len;                         /* interrupt transfer-এর মাপ */
 };
 
 struct xhci {
@@ -264,6 +271,7 @@ static int command(struct xhci *hc, uint32_t d0, uint32_t d1, uint32_t d2, uint3
  * ৮ ms পরপর। hid_in_wait: HID সেবার ভেতরের control()/wait_ep আবার HID-এ না ঢোকে। */
 static void hid_service_hc(struct xhci *hc);
 static uint64_t hid_last_ms, hid_gap_max_ms;
+static uint64_t usbd_skips;               /* ধাপ ২৫গ: ব্যস্ত controller এড়ানো (kmon usbstat) */
 static struct xhci *msc_busy_hc;
 static int hid_in_wait;
 static uint64_t hid_wait_ms;
@@ -684,6 +692,89 @@ static void kbd_report(struct usb_dev *d, const uint8_t *r)
     memcpy(d->last, r, 8);
 }
 
+/* ধাপ ২৫গ: report-এর off বিট থেকে sz বিট (LSB আগে); sgn = চিহ্নসহ */
+static int hid_bits(const uint8_t *r, int len, int off, int sz, int sgn)
+{
+    uint32_t v = 0;
+    int i;
+    if (sz <= 0 || sz > 32 || off < 0 || (off + sz + 7) / 8 > len) return 0;
+    for (i = 0; i < sz; i++)
+        if (r[(off + i) >> 3] & (1u << ((off + i) & 7))) v |= 1u << i;
+    if (sgn && sz < 32 && (v & (1u << (sz - 1)))) v |= ~0u << sz;
+    return (int)v;
+}
+
+/* ধাপ ২৫গ: মাউসের report descriptor পড়ে X/Y/চাকা/বোতামের জায়গা খোঁজা। প্রথম যে report-এ
+ * X আর Y আছে সেটাই (report ID সহ); না বুঝলে mlayout = 0 (boot protocol, আগের মতো) */
+static void mouse_setup_layout(struct usb_dev *d)
+{
+    uint8_t *r;
+    int n = d->hid_rlen, i = 0, nus = 0, k;
+    uint32_t page = 0, rsize = 0, rcount = 0, rid = 0, umin = 0, umax = 0, usages[16];
+    int have_min = 0, have_max = 0, chosen = -1, bx = -1, bn = 0, x = -1, xs = 0, y = -1, ys = 0, w = -1, ws = 0;
+    static int16_t off[256];
+    if (n <= 0 || n > 1024) return;
+    r = (uint8_t *)kmalloc((size_t)n);
+    if (!r) return;
+    if (control(d, 0x81, 6, 0x2200, d->iface, (uint16_t)n, r) < 0) { kfree(r); return; }
+    memset(off, 0, sizeof(off));
+    while (i < n) {
+        uint8_t b = r[i];
+        int sz = b & 3, type = (b >> 2) & 3, tag = b >> 4;
+        uint32_t v = 0;
+        int32_t sv;
+        if (b == 0xFE) { if (i + 1 >= n) break; i += 3 + r[i + 1]; continue; }   /* long item */
+        if (sz == 3) sz = 4;
+        if (i + 1 + sz > n) break;
+        for (k = 0; k < sz; k++) v |= (uint32_t)r[i + 1 + k] << (8 * k);
+        sv = sz == 1 ? (int8_t)v : sz == 2 ? (int16_t)v : (int32_t)v;
+        (void)sv;
+        i += 1 + sz;
+        if (type == 1) {                              /* global */
+            if (tag == 0) page = v;
+            else if (tag == 7) rsize = v;
+            else if (tag == 8) rid = v & 255;
+            else if (tag == 9) rcount = v;
+        } else if (type == 2) {                       /* local */
+            uint32_t u = sz == 4 ? v : (page << 16) | v;
+            if (tag == 0 && nus < 16) usages[nus++] = u;
+            else if (tag == 1) { umin = u; have_min = 1; }
+            else if (tag == 2) { umax = u; have_max = 1; }
+        } else if (type == 0) {                       /* main */
+            if (tag == 8 && rsize <= 32 && rcount <= 64) {   /* Input */
+                if (!(v & 1) && (v & 2)) {            /* ডেটা, variable */
+                    for (k = 0; k < (int)rcount; k++) {
+                        uint32_t u = nus ? usages[k < nus ? k : nus - 1]
+                                         : (have_min ? umin + (uint32_t)k : 0);
+                        int o = off[rid] + k * (int)rsize;
+                        if (have_max && !nus && u > umax) u = 0;
+                        if (chosen >= 0 && (int)rid != chosen) continue;
+                        if (u == 0x10030 && x < 0) { x = o; xs = (int)rsize; chosen = (int)rid; }
+                        else if (u == 0x10031 && y < 0) { y = o; ys = (int)rsize; }
+                        else if (u == 0x10038 && w < 0) { w = o; ws = (int)rsize; }
+                        else if ((u >> 16) == 9 && (u & 0xFFFF) >= 1 && (u & 0xFFFF) <= 3) {
+                            if (bx < 0) bx = o - (int)((u & 0xFFFF) - 1) * (int)rsize;
+                            if ((int)(u & 0xFFFF) > bn) bn = (int)(u & 0xFFFF);
+                        }
+                    }
+                }
+                off[rid] = (int16_t)(off[rid] + (int)(rsize * rcount));
+            }
+            nus = 0;
+            have_min = have_max = 0;
+        }
+    }
+    kfree(r);
+    if (x < 0 || y < 0 || xs < 2 || ys < 2) return;   /* বোঝা গেল না — boot protocol */
+    d->mrid = chosen;
+    d->mx_off = x; d->mx_sz = xs;
+    d->my_off = y; d->my_sz = ys;
+    d->mw_off = w; d->mw_sz = w >= 0 ? ws : 0;
+    d->mbtn_off = bx < 0 ? 0 : bx;
+    d->mbtn_n = bx < 0 ? 0 : bn;
+    d->mlayout = 1;
+}
+
 static void hid_service(struct usb_dev *d)
 {
     struct usb_ep *ep = &d->ep[d->iin];
@@ -698,15 +789,28 @@ static void hid_service(struct usb_dev *d)
     d->queued = 0;
     if (ep->cc == CC_SUCCESS || ep->cc == CC_SHORT) {
         if (d->kind == 2) kbd_report(d, rep);
-        else {
+        else if (d->mlayout) {                       /* ধাপ ২৫গ: report protocol */
+            const uint8_t *r = rep;
+            int len = d->rep_len - (int)ep->residual, b, btn = 0;
+            if (d->mrid) {
+                if (len < 1 || rep[0] != d->mrid) goto next;   /* অন্য report (যেমন media কী) */
+                r++;
+                len--;
+            }
+            for (b = 0; b < d->mbtn_n && b < 3; b++)
+                if (hid_bits(r, len, d->mbtn_off + b, 1, 0)) btn |= 1 << b;
+            mouse_inject(hid_bits(r, len, d->mx_off, d->mx_sz, 1), hid_bits(r, len, d->my_off, d->my_sz, 1), (uint8_t)btn,
+                         d->mw_sz ? -hid_bits(r, len, d->mw_off, d->mw_sz, 1) : 0);
+        } else {
             int8_t dx = (int8_t)rep[1], dy = (int8_t)rep[2], wh = ep->mps > 3 ? (int8_t)rep[3] : 0;
             mouse_inject(dx, dy, rep[0] & 7, -wh);
         }
     } else if (ep->cc == CC_STALL) {
         clear_halt(d, d->iin, (uint8_t)(0x80 | (d->iin / 2)));
     }
-    memset(rep, 0, 8);
-    transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)(ep->mps > 8 ? 8 : ep->mps), 0);
+next:
+    memset(rep, 0, 64);
+    transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)(d->rep_len > 0 ? d->rep_len : (ep->mps > 8 ? 8 : ep->mps)), 0);
     d->queued = 1;
 }
 
@@ -845,6 +949,8 @@ static int enumerate(struct xhci *hc, int port)
             for (off = 0; off + 2 <= total && cfg[off] >= 2; off += cfg[off]) {
                 uint8_t *p = cfg + off;
                 if (p[1] == 4) in_if = p[2] == d->iface && p[3] == 0;
+                else if (p[1] == 0x21 && in_if && p[0] >= 9 && p[6] == 0x22)   /* ধাপ ২৫গ: HID descriptor */
+                    d->hid_rlen = p[7] | (p[8] << 8);
                 else if (p[1] == 5 && in_if) {
                     uint8_t addr = p[2], attr = p[3], ivl = p[6];
                     uint16_t mps = (uint16_t)(p[4] | (p[5] << 8));
@@ -871,14 +977,19 @@ static int enumerate(struct xhci *hc, int port)
             return 0;
         }
     } else {
-        control(d, 0x21, 0x0B, 0, d->iface, 0, NULL);   /* SET_PROTOCOL(boot) */
+        /* ধাপ ২৫গ: মাউস — report descriptor বুঝতে পারলে report protocol (চাকা সহ), নইলে boot */
+        if (d->kind == 3) mouse_setup_layout(d);
+        control(d, 0x21, 0x0B, d->mlayout ? 1 : 0, d->iface, 0, NULL);   /* SET_PROTOCOL(report/boot) */
         control(d, 0x21, 0x0A, 0, d->iface, 0, NULL);   /* SET_IDLE(0) */
+        d->rep_len = d->ep[d->iin].mps > 8 ? 8 : d->ep[d->iin].mps;
+        if (d->mlayout) d->rep_len = d->ep[d->iin].mps > 64 ? 64 : d->ep[d->iin].mps;
         if (d->iin) {
-            transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)(d->ep[d->iin].mps > 8 ? 8 : d->ep[d->iin].mps), 0);
+            transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)d->rep_len, 0);
             d->queued = 1;
         }
-        kprintf("[usb] port %d: USB %s \"%s\" (%s)\n", port, d->kind == 2 ? "keyboard" : "mouse",
-                d->product[0] ? d->product : "?", speed_name(d->speed));
+        kprintf("[usb] port %d: USB %s \"%s\" (%s)%s\n", port, d->kind == 2 ? "keyboard" : "mouse",
+                d->product[0] ? d->product : "?", speed_name(d->speed),
+                d->kind != 3 ? "" : d->mlayout ? (d->mw_sz ? ", wheel" : ", no wheel") : ", boot protocol");
     }
     return 0;
 fail:
@@ -1067,8 +1178,9 @@ void usb_stat_dump(int reset)
                 (unsigned long long)d->st_stalls, (unsigned long long)d->st_errors);
     }
     /* ধাপ ২৫ক: কিবোর্ড/মাউস কতক্ষণ সেবা পায়নি (বড় হলে = তখন মাউস আটকে ছিল) */
-    if (reset) hid_gap_max_ms = 0;
-    else if (hid_last_ms) kprintf("keyboard/mouse: longest pause %llu ms\n", (unsigned long long)hid_gap_max_ms);
+    if (reset) hid_gap_max_ms = usbd_skips = 0;
+    else if (hid_last_ms) kprintf("keyboard/mouse: longest pause %llu ms (busy controller skipped %llu times)\n",
+                                  (unsigned long long)hid_gap_max_ms, (unsigned long long)usbd_skips);
     /* ধাপ ২৫খ: write-back cache — কতগুলো ছোট লেখা জমে কয়টা বড় কমান্ড হলো */
     if (reset) {
         block_wb_reset_stats();
@@ -1101,7 +1213,15 @@ static int usbd(void *arg)
         uint64_t now = timer_uptime_ms();
         for (h = 0; h < nhc; h++) {
             struct xhci *hc = &hcs[h];
-            kmutex_lock(&hc->lock);
+            /* ধাপ ২৫গ: পেন ড্রাইভ এই controller ধরে আছে (একটা কমান্ডই কখনো ২-৩ সেকেন্ড) —
+             * অপেক্ষা না করে পরেরটায়; এর মাউস/কিবোর্ড scsi_rw/wait_ep-এর ভেতরেই সেবা পায়।
+             * আগে এখানে আটকে থাকত, তাই অন্য controller-এর মাউসও থেমে যেত। */
+            if (!kmutex_trylock(&hc->lock)) {
+                usbd_skips++;
+                for (i = 0; i < MAX_DEVS; i++)
+                    if (devs[i].used && !devs[i].gone && devs[i].hc == hc && devs[i].kind >= 2) hid = 1;
+                continue;
+            }
             for (i = 0; i < MAX_DEVS; i++) {
                 struct usb_dev *d = &devs[i];
                 if (d->used && !d->gone && d->hc == hc && d->kind >= 2) hid = 1;

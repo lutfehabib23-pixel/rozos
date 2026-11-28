@@ -572,6 +572,25 @@ void kmutex_lock(struct kmutex *m)
     cpu_irq_restore(flags);
 }
 
+int kmutex_trylock(struct kmutex *m)
+{
+    struct thread *self = current;
+    uint64_t flags;
+    int ok = 0;
+    if (!self) {
+        m->depth++;
+        return 1;
+    }
+    flags = cpu_irq_save();
+    if (!m->owner || m->owner == self) {
+        m->owner = self;
+        m->depth++;
+        ok = 1;
+    }
+    cpu_irq_restore(flags);
+    return ok;
+}
+
 void kmutex_unlock(struct kmutex *m)
 {
     uint64_t flags = cpu_irq_save();

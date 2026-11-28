@@ -17,7 +17,7 @@
 #include <rozui.h>
 #include "pdf.h"
 
-#define VERSION "1.0"
+#define VERSION "1.0.1"
 #define GAP 12
 #define TOOL_H 30
 #define STATUS_H 22
@@ -552,7 +552,10 @@ static void toolbar(void)
     int x = 4, y = UI_MENUBAR_H + 3, h = TOOL_H - 6;
     char lab[64];
     gfx_fill_rect(U.s, 0, UI_MENUBAR_H, U.w, TOOL_H, t->menubar);
-    if (ui_do_tool(&U, x, y, 30, h, "open", 'f', NULL)) do_action(M_OPEN);
+    if (ui_do_tool(&U, x, y, 30, h, "open", 'f', NULL)) {
+        do_action(M_OPEN);
+        layout();          /* ১.০.১: নতুন দলিলের পাতার মাপ — নইলে পুরোনো page_top[] দিয়ে নতুন npages পড়ে ক্র্যাশ */
+    }
     x += 36;
     if (ui_do_button(&U, x, y, 28, h, "<")) do_action(M_PREV);
     x += 30;

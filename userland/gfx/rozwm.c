@@ -1592,7 +1592,8 @@ static void mouse_event(const gfx_event *ev)
     }
     if (ev->type == GFX_EV_MOUSE_MOVE || ev->type == GFX_EV_MOUSE_WHEEL) {
         idx = window_at(mx, my);
-        if (idx >= 0 && idx == focus) {
+        /* ধাপ ২৫গ: চাকা কার্সরের নিচের উইন্ডোতে (সামনের না হলেও — Windows-এর মতো) */
+        if (idx >= 0 && (idx == focus || ev->type == GFX_EV_MOUSE_WHEEL)) {
             struct window *w = &wins[idx];
             if (mx >= w->x && mx < w->x + w->w && my >= w->y && my < w->y + w->h)
                 send_mouse(idx, ev->type, ev->type == GFX_EV_MOUSE_WHEEL ? ev->wheel : 0);

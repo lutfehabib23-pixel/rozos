@@ -46,7 +46,7 @@ const struct ksym ksym_table[] = {
     KSYM(block_register), KSYM(block_register_partition), KSYM(partition_scan), KSYM(block_find),
     KSYM(block_read), KSYM(block_write), KSYM(block_device_count), KSYM(block_device_at),
     /* শিডিউলার */
-    KSYM(sched_yield), KSYM(kmutex_lock), KSYM(kmutex_unlock),
+    KSYM(sched_yield), KSYM(kmutex_lock), KSYM(kmutex_unlock), KSYM(kmutex_trylock),
 };
 
 const size_t ksym_count = sizeof(ksym_table) / sizeof(ksym_table[0]);

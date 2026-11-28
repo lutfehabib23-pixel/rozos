@@ -627,6 +627,25 @@ static int do_vfs_close(int fd)
     return 0;
 }
 
+/* ধাপ ২৫গ: ডিভাইস, pipe আর socket-এর fd — vfs_lock একেবারে না নিয়ে।
+ * কেন: বড় ফাইল কপির সময় লেখক vfs_lock ধরে পেন ড্রাইভে লেখে (একটা কমান্ডই কখনো ২-৩
+ * সেকেন্ড); তখন rozwm /dev/mouse পড়তে বা poll() করতে গিয়ে ঐ lock-এর জন্য দাঁড়িয়ে থাকত —
+ * কার্সর আর ডেস্কটপ থেমে যেত। কার্নেল এক CPU-তে non-preemptive: fd টেবিল দেখা আর
+ * refs বাড়ানোর মাঝে অন্য থ্রেড চলে না, আর close() fd সরিয়ে দেয় ঘুমানোর আগেই। */
+static int stream_vnode(const struct vnode *vn)
+{
+    return vn && (vn->type == VNODE_CHARDEV || vn->type == VNODE_SOCKET || vn->type == VNODE_FIFO);
+}
+
+/* description ছেড়ে দেওয়া — শেষটা হলে (vnode ছাড়তে হয়) তবেই lock */
+static void file_put_nolock(struct file *f)
+{
+    if (f->refs > 1) { f->refs--; return; }
+    LOCK();
+    file_put(f);
+    UNLOCK();
+}
+
 /* ডিভাইস পড়া/লেখা lock ছাড়া (ফাইল-description ধরে রেখে), বাকি সব lock-এর ভেতরে */
 static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
 {
@@ -635,6 +654,20 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
     uint64_t off;
     int64_t n;
 
+    f = get_file(fd);                        /* ধাপ ২৫গ: দ্রুত পথ */
+    if (f && f->refs > 0 && stream_vnode(f->vn)) {
+        int acc = f->flags & O_ACCMODE;
+        vn = f->vn;
+        if (rbuf ? (acc == O_WRONLY || !vn->ops->read) : (acc == O_RDONLY || !vn->ops->write || (vn->flags & VN_IMMUTABLE)))
+            goto slow;                           /* ভুলের ফেরত মান আগের পথেই */
+        f->refs++;
+        off = f->offset;
+        n = rbuf ? vn->ops->read(vn, off, rbuf, len) : vn->ops->write(vn, off, wbuf, len);
+        if (n > 0 && vn->type == VNODE_CHARDEV) f->offset = off + (uint64_t)n;
+        file_put_nolock(f);
+        return n;
+    }
+slow:
     LOCK();
     f = get_file(fd);
     if (!f) {
@@ -1103,6 +1136,17 @@ int vfs_poll_fd(int fd, int events)
     struct file *f;
     struct vnode *vn;
     int r, acc;
+    f = get_file(fd);                        /* ধাপ ২৫গ: ডিভাইস/pipe/socket — lock ছাড়া (do_rw দেখুন) */
+    if (f && f->refs > 0 && stream_vnode(f->vn)) {
+        vn = f->vn;
+        acc = f->flags & O_ACCMODE;
+        f->refs++;
+        r = (vn->ops && vn->ops->poll) ? vn->ops->poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
+        file_put_nolock(f);
+        if (acc == O_WRONLY) r &= ~VFS_POLLIN;
+        if (acc == O_RDONLY) r &= ~VFS_POLLOUT;
+        return r;
+    }
     LOCK();
     f = get_file(fd);
     if (!f) {

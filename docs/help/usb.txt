@@ -33,6 +33,12 @@ commands unplug devices - rozOS notices within a second.
 
 == Limits ==
 No USB hubs yet: plug devices straight into the computer's ports (in
-QEMU they are). Keyboards/mice use the simple "boot" protocol - extra
-keys (volume, media) are ignored. Everything is polled every 8-20 ms.
+QEMU they are). Keyboards use the simple "boot" protocol - extra keys
+(volume, media) are ignored. Mice (phase 25c) use their own report
+layout, so the scroll wheel works (the boot log says "wheel"); a mouse
+rozOS cannot read that way falls back to "boot protocol" (no wheel).
+Everything is polled every 8-20 ms. While a pen drive is busy (one
+command can take 2-3 seconds) the mouse and keyboard keep working:
+`usbstat` shows "longest pause" and how often the busy controller was
+skipped.
 See [[disks]], [[mount]], [[filemanager]].

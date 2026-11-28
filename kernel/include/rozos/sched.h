@@ -116,6 +116,8 @@ struct kmutex {
 #define KMUTEX_INIT(n) { NULL, 0, (n), 0, 0 }
 
 void kmutex_lock(struct kmutex *m);
+/* ধাপ ২৫গ: অপেক্ষা না করে নেওয়ার চেষ্টা — 1 = নেওয়া গেল (নিজের হাতে থাকলেও), 0 = অন্যের হাতে */
+int kmutex_trylock(struct kmutex *m);
 void kmutex_unlock(struct kmutex *m);
 /* ধাপ ২৫ক: ছেড়ে দিয়ে, কেউ অপেক্ষায় থাকলে তাকে একবার চলতে দেওয়া (sched_yield)।
  * যে থ্রেড lock বারবার ছেড়ে সঙ্গে সঙ্গে আবার নেয় (USB-তে হাজার হাজার লেখা), তার জন্য —
