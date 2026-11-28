@@ -1,5 +1,6 @@
 /* rozOS — কার্নেলের printf বাস্তবায়ন (heap ছাড়া, পোর্টেবল C) */
 
+#include <rozos/klog.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
@@ -245,10 +246,10 @@ int kvprintf(const char *fmt, va_list ap)
     o.size = sizeof(buf);
     o.len = 0;
     o.pos = 0;
-    o.flush = tty_write;
+    o.flush = kout_write;                /* ধাপ ২৭ক-২: লগ (/dev/kmsg, kernel.log) + পর্দা, বা capture */
     n = format_into(&o, fmt, ap);
     if (o.pos) {
-        tty_write(buf, o.pos);
+        kout_write(buf, o.pos);
     }
     return n;
 }

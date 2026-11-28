@@ -1,0 +1,29 @@
+# logs - what the kernel said, and one file to send when something breaks
+(phase 27a-2)
+
+== dmesg ==
+  `dmesg`          everything the kernel printed since this boot
+  `dmesg -p 1`     the boot before this one (2, 3, 4: older boots)
+  `dmesg | grep usb`   only the USB lines
+
+== /var/log/kernel.log ==
+The same messages, written to the disk every 2 seconds and once more
+right before Restart / Shut down - so the last lines before a shutdown
+are kept. The last 5 boots are kept:
+  kernel.log (this boot), kernel.log.1 (the one before) ... kernel.log.4
+On the ISO pen drive this folder is kept ([[persistence]]).
+
+== rozlog - collect everything ==
+  `rozlog`         writes /var/log/rozlog-2026-11-29-021208.txt with:
+                   version, memory, mounts, processes, USB devices,
+                   usbstat, disks, df, network (net, nic, netlog), lspci,
+                   memory (pmm, heap), interrupts, ps, bootlog, dmesg
+  `rozlog -n`      the same, without copying to a USB stick
+  `rozlog -o f.txt`  your own file name
+With a second USB stick (FAT32 or exFAT) plugged in, rozlog copies the
+file and all kernel.log files to rozOS-logs/ on it. Take that stick to
+Windows and send the files. See [[screenshot]] for pictures of the screen.
+
+The kernel monitor's own output (kmon commands) is not written to the
+log; rozlog asks the kernel for usbstat, nic ... directly.
+See [[kmon]], [[usb]].

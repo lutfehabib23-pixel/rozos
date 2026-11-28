@@ -22,6 +22,7 @@
 #include <rozos/ps2.h>
 #include <rozos/printf.h>
 #include <rozos/buildinfo.h>
+#include <rozos/klog.h>
 
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
@@ -181,7 +182,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.27.0-phase27a", "phase27a", "x86_64", "(none)"
+        "rozOS", "rozos", "0.27.1-phase27a2", "phase27a2", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -375,6 +376,26 @@ static int64_t sys_getrandom(struct interrupt_frame *f, uint64_t ubuf, uint64_t 
 #define REBOOT_POWER_OFF 0x4321FEDCu
 #define REBOOT_HALT      0xCDEF0123u
 
+/* ধাপ ২৭ক-২: rozlog — kmon-এর একটা পড়ার-কমান্ড (usbstat, nic, ps ...) চালিয়ে লেখা ফেরত */
+static int64_t sys_kcmd(struct interrupt_frame *f, uint64_t ucmd, uint64_t ubuf, uint64_t len,
+                        uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char cmd[128];
+    char *kb;
+    int n;
+    (void)f; (void)a4; (void)a5; (void)a6;
+    if (copy_string_from_user(cmd, (const char *)(uintptr_t)ucmd, sizeof(cmd)) < 0) return -EFAULT;
+    if (len > 512 * 1024) len = 512 * 1024;
+    if (!len) return 0;
+    kb = (char *)kmalloc((size_t)len);
+    if (!kb) return -ENOMEM;
+    n = kmon_capture(cmd, kb, (size_t)len);
+    if (n < 0) { kfree(kb); return -EINVAL; }
+    if (copy_to_user((void *)(uintptr_t)ubuf, kb, (size_t)n) < 0) { kfree(kb); return -EFAULT; }
+    kfree(kb);
+    return n;
+}
+
 static int64_t sys_reboot(struct interrupt_frame *f, uint64_t m1, uint64_t m2, uint64_t cmd,
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -385,12 +406,15 @@ static int64_t sys_reboot(struct interrupt_frame *f, uint64_t m1, uint64_t m2, u
     if ((uint32_t)cmd != REBOOT_RESTART && (uint32_t)cmd != REBOOT_POWER_OFF && (uint32_t)cmd != REBOOT_HALT) {
         return -EINVAL;
     }
+    /* ধাপ ২৭ক-২: বার্তা আগে, তারপর kernel.log-এ লিখে sync — বন্ধের মুহূর্তটাও লগে থাকে */
+    if ((uint32_t)cmd == REBOOT_RESTART) kprintf("\n[rozOS] restarting...\n");
+    else if ((uint32_t)cmd == REBOOT_POWER_OFF) kprintf("\n[rozOS] power off\n");
+    else kprintf("\n[rozOS] halting\n");
+    klog_flush();
     block_sync(NULL);
     if ((uint32_t)cmd == REBOOT_RESTART) {
-        kprintf("\n[rozOS] restarting...\n");
         machine_restart();                       /* ধাপ ২৪ক: ACPI/0xCF9/8042/triple fault */
     } else if ((uint32_t)cmd == REBOOT_POWER_OFF) {
-        kprintf("\n[rozOS] power off\n");
         acpi_poweroff();
         kprintf("[rozOS] ACPI power off failed - it is now safe to turn off the computer\n");
     } else {
@@ -463,6 +487,7 @@ void sys_proc_register(void)
     syscall_register(SYS_setsid, sys_setsid, "setsid");
     syscall_register(SYS_getsid, sys_getsid, "getsid");
     syscall_register(SYS_reboot, sys_reboot, "reboot");
+    syscall_register(SYS_rozos_kcmd, sys_kcmd, "kcmd");          /* ধাপ ২৭ক-২ */
     syscall_register(SYS_getrandom, sys_getrandom, "getrandom");
     syscall_register(SYS_rozos_kmon, sys_rozos_kmon, "rozos_kmon");
     syscall_register(SYS_sysinfo, sys_sysinfo, "sysinfo");              /* ধাপ ১৯চ */

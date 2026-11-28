@@ -28,6 +28,7 @@
 #include <rozos/acpi.h>
 #include <rozos/vfs.h>
 #include <rozos/kshot.h>
+#include <rozos/klog.h>
 #include <rozos/shm.h>
 #include <rozos/errno.h>
 #include <rozos/sched.h>
@@ -1057,7 +1058,7 @@ static void run_command(int argc, char **argv)
     } else if (!strcmp(cmd, "bootlog")) {
         size_t bl;                               /* ধাপ ২৪ক: শান্ত বুটের পুরো লেখা */
         const char *b = tty_bootlog(&bl);
-        tty_write(b, bl);
+        kout_write(b, bl);                       /* ধাপ ২৭ক-২: rozlog-এর capture-এও */
     } else if (!strcmp(cmd, "netlog")) {
         net_log_dump(argc > 1 && !strcmp(argv[1], "dhcp"));   /* ধাপ ২২ঘ/ঙ */
     } else if (!strcmp(cmd, "ps")) {
@@ -1099,12 +1100,16 @@ static void run_command(int argc, char **argv)
         __asm__ __volatile__("ud2");
     } else if (!strcmp(cmd, "reboot")) {
         kprintf("rebooting...\n");
+        klog_write("[kmon] reboot\n", 14);       /* ধাপ ২৭ক-২ */
+        klog_flush();
         block_sync(NULL);                        /* ধাপ ২৫খ: cache-এর জমা লেখা আগে */
         cpu_cli();
         machine_restart();                       /* ধাপ ২৪ক */
         kprintf("reset failed - halting\n");
         cpu_halt_forever();
     } else if (!strcmp(cmd, "halt")) {
+        klog_write("[kmon] halt\n", 12);         /* ধাপ ২৭ক-২: kmon-এর লেখা লগে যায় না, তাই আলাদা */
+        klog_flush();
         block_sync(NULL);                        /* ধাপ ২৫খ */
         kprintf("halted.\n");
         cpu_halt_forever();
@@ -1149,8 +1154,32 @@ static void kmon_loop(void)
     }
 }
 
+/* ধাপ ২৭ক-২: rozlog — একটা পড়ার-কমান্ড চালিয়ে তার লেখা out-এ (পর্দায় নয়); ফেরত মাপ বা -1 */
+int kmon_capture(const char *cmdline, char *out, size_t size)
+{
+    static const char *const allowed[] = { "bootlog", "usbstat", "nic", "netlog", "net", "disks", "df",
+                                           "mount", "ps", "pmm", "heap", "lspci", "shm", "date",
+                                           "irq", "acpi", "apic", NULL };
+    char line[KMON_LINE_MAX];
+    char *argv[KMON_MAX_ARGS];
+    int argc, i, ok = 0;
+    size_t n;
+    strncpy(line, cmdline, sizeof(line) - 1);
+    line[sizeof(line) - 1] = 0;
+    argc = split_args(line, argv, KMON_MAX_ARGS);
+    if (argc < 1) return -1;
+    for (i = 0; allowed[i]; i++) if (!strcmp(argv[0], allowed[i])) ok = 1;
+    if (!strcmp(argv[0], "usbstat") && argc > 1) ok = 0;    /* reset নয় */
+    if (!ok) return -1;
+    kprintf_capture_begin(out, size);
+    run_command(argc, argv);
+    n = kprintf_capture_end();
+    return (int)n;
+}
+
 void kmon_run(void)
 {
+    klog_mute(sched_current());          /* ধাপ ২৭ক-২: kmon-এর লেখা kernel.log-এ নয় */
     session_mode = 0;
     for (;;) {
         kmon_loop();
@@ -1163,7 +1192,9 @@ int kmon_session(void)
         return -1;                       /* একসাথে একটাই */
     }
     session_mode = 1;
+    klog_mute(sched_current());          /* ধাপ ২৭ক-২ */
     kmon_loop();
+    klog_mute(NULL);
     session_mode = 0;
     return 0;
 }

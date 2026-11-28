@@ -13,6 +13,9 @@ ROZ_NORETURN void kmon_run(void);
 
 /* ধাপ ৭: shell-এর /bin/kmon থেকে (কার্নেল-থ্রেডে) — "exit" দিলে ফেরে; একসাথে একটাই, নইলে -1 */
 int kmon_session(void);
+/* ধাপ ২৭ক-২: পড়ার-কমান্ড (usbstat, nic, ps ...) চালিয়ে লেখা out-এ; -1 = চলবে না */
+#include <stddef.h>
+int kmon_capture(const char *cmdline, char *out, size_t size);
 
 /* কিবোর্ড বা serial থেকে একটি কী (অপেক্ষা করে) */
 int kmon_getkey(void);

@@ -2252,6 +2252,21 @@ static void test_phase17c(void)
 
 /* ধাপ ২৫খ: block layer write-back — ছোট/বড়/অসমান লেখা সাথে সাথে পড়া যায়, মাঝখানে বদল
  * হারায় না, fsync()/sync() ডিস্কে পাঠায় (ext2-এ, /home) */
+/* ধাপ ২৭ক-২: /dev/kmsg (dmesg) আর rozos_kcmd (rozlog) */
+static void test_phase27a2(void)
+{
+    static char b[8192];
+    int fd = open("/dev/kmsg", O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, b, sizeof(b) - 1) : -1;
+    long k;
+    if (fd >= 0) close(fd);
+    if (n > 0) b[n] = 0;
+    check(n > 0 && strstr(b, "rozOS") != NULL, "/dev/kmsg has the kernel messages");
+    k = rozos_kcmd("pmm", b, sizeof(b));
+    check(k > 0, "rozos_kcmd(\"pmm\") returns kmon's text");
+    check(rozos_kcmd("reboot", b, sizeof(b)) < 0, "rozos_kcmd refuses reboot");
+}
+
 /* ধাপ ২৭ক: screenshot — /dev/fb0 পড়ে PNG (ফ্রেমবাফার না থাকলে বাদ) */
 static void test_phase27a(void)
 {
@@ -2369,6 +2384,7 @@ int main(int argc, char **argv)
     test_phase17c();
     test_phase25b();
     test_phase27a();
+    test_phase27a2();
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
 }

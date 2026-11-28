@@ -32,6 +32,7 @@
 #include <rozos/acpi.h>
 #include <rozos/vfs.h>
 #include <rozos/kshot.h>
+#include <rozos/klog.h>
 #include <rozos/devfs.h>
 #include <rozos/fbdev.h>
 #include <rozos/shm.h>
@@ -62,7 +63,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.27.0-phase27a"
+#define ROZOS_VERSION "0.27.1-phase27a2"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -950,10 +951,12 @@ static void init_vfs(void)
     } else {
         print_ok("devfs mounted on /dev");
         fbdev_init();                        /* ধাপ ১৩: /dev/fb0 */
+        klog_dev_init();                     /* ধাপ ২৭ক-২: /dev/kmsg */
     }
     automount_disks();                       /* ধাপ ২৪গ */
     usb_storage_ready();                     /* ধাপ ১৫খ: পেন ড্রাইভ এখন /mnt/usb-তে */
     kshot_start();                           /* ধাপ ২৭ক: টেক্সট কনসোলে Print Screen */
+    klog_start();                            /* ধাপ ২৭ক-২: /var/log/kernel.log */
 }
 
 void kmain(void)

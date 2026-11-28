@@ -560,10 +560,11 @@ static void draw_menu(void)
             int a = sub_app(i);
             if (a >= 0) {
                 int iy = sub_y + 4 + i * ITEM_H;
-                char lbl[64];
-                /* ধাপ ১৪খ: নামের আগে ছোট আইকন (ছবি থাকলে ছবি) */
-                snprintf(lbl, sizeof(lbl), "   %s", apps[a].name);
-                ui_menu_item(S, sub_x + 4, iy, SUB_W - 8, ITEM_H, lbl, i == sub_hover);
+                /* ধাপ ১৪খ: নামের আগে ছোট আইকন (ছবি থাকলে ছবি); ধাপ ২৭ক-২: আইকন আর নামের মাঝে ফাঁক —
+                 * আগে নামের আগে তিনটা ফাঁকা অক্ষর ছিল, আনুপাতিক ফন্টে তা আইকনের সমানই চওড়া */
+                ui_menu_item(S, sub_x + 4, iy, SUB_W - 8, ITEM_H, "", i == sub_hover);
+                gfx_text(S, NULL, sub_x + 9 + 16 + 8, iy + (ITEM_H - 16) / 2, apps[a].name,
+                         i == sub_hover ? GFX_WHITE : T->text);
                 ui_draw_icon(S, sub_x + 9, iy + (ITEM_H - 16) / 2, 16, apps[a].icon,
                              !strcmp(apps[a].icon, "code") ? 'e' : !strcmp(apps[a].icon, "files") ? 'f'
                              : apps[a].window ? 'g' : 't');
@@ -990,6 +991,9 @@ static int ctx_mouse(int type, int x, int y)
 
 /* ---------- আঁকা ---------- */
 
+/* ধাপ ২৭ক-২: শিরোনামের আইকন — নিচে সংজ্ঞা */
+static void win_icon(const char *t, const char **img, char *kind);
+
 static void draw_window(int idx)
 {
     struct window *w = &wins[idx];
@@ -1001,7 +1005,12 @@ static void draw_window(int idx)
     /* শিরোনাম-ফিতা */
     gfx_gradient_v(S, w->x, w->y - TITLE_H, w->w, TITLE_H - 2,
                    active ? T->title_a1 : T->title_i1, active ? T->title_a2 : T->title_i2);
-    ui_icon(S, w->x + 4, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, 'p', T->text);
+    {                                            /* ধাপ ২৭ক-২: প্রোগ্রামের নিজের আইকন (taskbar-এর মতো) */
+        const char *img;
+        char kind;
+        win_icon(w->title, &img, &kind);
+        ui_draw_icon(S, w->x + 4, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, 16, img, kind);
+    }
     {
         char t[64];
         int maxc = (w->w - 24 - 3 * 24 - 8) / 8;
@@ -1088,6 +1097,7 @@ static int win_pin(int i)
 /* উইন্ডোর আইকন শিরোনাম দেখে (চেনা না গেলে সাধারণ প্রোগ্রাম-চিহ্ন) */
 static void win_icon(const char *t, const char **img, char *kind)
 {
+    int a;
     static const struct { const char *m, *img; char k; } map[] = {
         { "Paint", "paint", 'g' }, { "Calculator", "calculator", 'g' }, { "Images", "images", 'g' },
         { "Help", "help", 'e' }, { "Settings", "settings", 's' }, { "Terminal", "terminal", 't' },
@@ -1097,6 +1107,12 @@ static void win_icon(const char *t, const char **img, char *kind)
     size_t i;
     for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
         if (title_is(t, map[i].m) || strstr(t, map[i].m)) { *img = map[i].img; *kind = map[i].k; return; }
+    for (a = 0; a < napps; a++)                  /* ধাপ ২৭ক-২: Start মেনুর .app-এর icon: (rozword, rozpdf, গেম ...) */
+        if (apps[a].icon[0] && apps[a].name[0] && strstr(t, apps[a].name)) {
+            *img = apps[a].icon;
+            *kind = apps[a].window ? 'g' : 't';
+            return;
+        }
     *img = "program";
     *kind = 'p';
 }

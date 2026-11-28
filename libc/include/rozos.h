@@ -45,6 +45,8 @@ long rozos_usb_list(char *buf, unsigned long len);   /* ধাপ ১৫খ: lsu
 long rozos_mounts(char *buf, unsigned long len);   /* "ডিভাইস পথ ফাইলসিস্টেম\n" সারি */
 /* ধাপ ২৪গ: ডিস্কে লেখা চালু (on=1)/বন্ধ; mount করা partition আবার mount হয়। -1 + errno (EBUSY = খোলা ফাইল) */
 int  rozos_diskwrite(const char *dev, int on);
+/* ধাপ ২৭ক-২: kmon-এর পড়ার-কমান্ড (usbstat, nic, ps, bootlog ...) চালিয়ে তার লেখা buf-এ; লেখা বাইট বা -1 */
+long rozos_kcmd(const char *cmd, char *buf, unsigned long len);
 /* ধাপ ১৯চ: চলমান প্রসেস — প্রতি সারি "pid ppid state cpu_ms threads mem_kib name\n" (লেখা বাইট) */
 long rozos_proc_list(char *buf, unsigned long len);
 
