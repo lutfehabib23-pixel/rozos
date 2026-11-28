@@ -128,6 +128,12 @@ const char *gfx_image_error(void);               /* ধাপ ১৪: শেষ 
 gfx_surface *gfx_load_image_stb(const unsigned char *data, long size);   /* ভেতরের কাজে */
 int gfx_save_bmp(const gfx_surface *s, const char *path);   /* 0 = ঠিক আছে */
 int gfx_save_png(const gfx_surface *s, const char *path);   /* ধাপ ১৯ঘ: PNG (RGB, alpha নয়); 0 = ঠিক আছে */
+/* ধাপ ২৭ক: screenshot সেভ — /home/Pictures/Screenshots/screenshot-YYYY-MM-DD-HHMMSS.png
+ * (সময় /etc/rozos.conf-এর utc_offset), দ্বিতীয় USB পেনড্রাইভ (FAT/exFAT, বুটের নয়) থাকলে
+ * তার rozOS-screenshots/-এও কপি, তারপর sync। saved/usb = পথ ("" = হয়নি); 0 = ঠিক আছে */
+int gfx_save_screenshot(const gfx_surface *s, char *saved, size_t saved_size, char *usb, size_t usb_size);
+/* দ্বিতীয় পেনড্রাইভের mount পথ (উপরের নিয়মে) — out-এ; 0 = আছে, -1 = নেই */
+int gfx_usb_stick_dir(char *out, size_t size);
 
 /* ---------- বিটম্যাপ ফন্ট (PSF) ---------- */
 typedef struct gfx_font gfx_font;
@@ -186,7 +192,8 @@ enum {
     GFX_KEY_HOME, GFX_KEY_END, GFX_KEY_PAGE_UP, GFX_KEY_PAGE_DOWN,
     GFX_KEY_INSERT, GFX_KEY_DELETE,
     GFX_KEY_F1, GFX_KEY_F2, GFX_KEY_F3, GFX_KEY_F4, GFX_KEY_F5, GFX_KEY_F6,
-    GFX_KEY_F7, GFX_KEY_F8, GFX_KEY_F9, GFX_KEY_F10, GFX_KEY_F11, GFX_KEY_F12
+    GFX_KEY_F7, GFX_KEY_F8, GFX_KEY_F9, GFX_KEY_F10, GFX_KEY_F11, GFX_KEY_F12,
+    GFX_KEY_PRINT                  /* ধাপ ২৭ক: Print Screen (rozwm নিজে নেয় — screenshot) */
 };
 /* ধাপ ১৮ক: শুধু GFX_EV_KEY_DOWN/UP-এ আসে (modifier আর lock কী নিজেরাই কী) */
 enum {
@@ -212,6 +219,7 @@ typedef struct gfx_event {
     int wheel;
     int mods;                      /* ধাপ ১৪: GFX_KEY: GFX_MOD_SHIFT/ALT/CTRL (তীর ইত্যাদির সাথে) */
     int repeat;                    /* ধাপ ১৮ক: GFX_EV_KEY_DOWN — auto-repeat */
+    int clicks;                    /* ধাপ ২৭ক: MOUSE_DOWN — 1 একবার, 2 ডাবল-ক্লিক (rozwm মাপে); 0 = অজানা */
 } gfx_event;
 #define GFX_MOD_SHIFT 1
 #define GFX_MOD_ALT   2

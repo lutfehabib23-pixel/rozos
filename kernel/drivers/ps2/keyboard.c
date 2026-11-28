@@ -13,6 +13,7 @@
 #include <arch/x86_64/pic.h>
 #include <arch/x86_64/io.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/kshot.h>
 
 #define KBD_BUFFER_SIZE 256     /* 2-এর ঘাত হতে হবে */
 #define KBD_CMD_SET_LEDS 0xED
@@ -153,6 +154,7 @@ static int raw_code(uint8_t code, int ext)
         case 0x51: return KEY_PAGE_DOWN;
         case 0x52: return KEY_INSERT;
         case 0x53: return KEY_DELETE;
+        case 0x37: return KEY_PRINT;           /* ধাপ ২৭ক */
         default: return 0;                     /* PrintScreen-এর ভুয়া shift, Win কী ... */
         }
     }
@@ -166,6 +168,7 @@ static int raw_code(uint8_t code, int ext)
     case 0x46: return KEY_SCROLLLOCK;
     case 0x57: return KEY_F11;
     case 0x58: return KEY_F12;
+    case 0x54: return KEY_PRINT;               /* ধাপ ২৭ক: Alt+Print Screen (SysRq) */
     default: break;
     }
     if (code >= 0x3B && code <= 0x44) return KEY_F1 + (code - 0x3B);
@@ -234,6 +237,7 @@ static void handle_extended(uint8_t code, int released)
     case 0x51: key = KEY_PAGE_DOWN; break;
     case 0x52: key = KEY_INSERT; break;
     case 0x53: key = KEY_DELETE; break;
+    case 0x37: key = KEY_PRINT; kshot_key(); break;   /* ধাপ ২৭ক: Print Screen */
     default: break;
     }
     if (key) {
@@ -297,6 +301,7 @@ static void handle_scancode(uint8_t sc)
     if (code >= 0x3B && code <= 0x44) { push_key(KEY_F1 + (code - 0x3B)); return; }
     if (code == 0x57) { push_key(KEY_F11); return; }
     if (code == 0x58) { push_key(KEY_F12); return; }
+    if (code == 0x54) { kshot_key(); push_key(KEY_PRINT); return; }   /* ধাপ ২৭ক: Alt+Print Screen */
 
     /* keypad, NumLock বন্ধ */
     if (code >= 0x47 && code <= 0x53 && !(mods & KEYMOD_NUM)) {

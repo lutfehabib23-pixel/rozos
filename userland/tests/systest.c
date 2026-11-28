@@ -2252,6 +2252,23 @@ static void test_phase17c(void)
 
 /* ধাপ ২৫খ: block layer write-back — ছোট/বড়/অসমান লেখা সাথে সাথে পড়া যায়, মাঝখানে বদল
  * হারায় না, fsync()/sync() ডিস্কে পাঠায় (ext2-এ, /home) */
+/* ধাপ ২৭ক: screenshot — /dev/fb0 পড়ে PNG (ফ্রেমবাফার না থাকলে বাদ) */
+static void test_phase27a(void)
+{
+    char *argv[] = { "screenshot", "-o", "/tmp/.systest-shot.png", NULL };
+    unsigned char sig[8] = { 0 };
+    int st = -1, fd;
+    if (access("/dev/fb0", F_OK) != 0) {
+        check(1, "screenshot (no framebuffer - skipped)");
+        return;
+    }
+    check(run("/bin/screenshot", argv, &st) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0, "screenshot -o writes a file");
+    fd = open("/tmp/.systest-shot.png", O_RDONLY);
+    if (fd >= 0) { read(fd, sig, 8); close(fd); }
+    check(sig[0] == 0x89 && sig[1] == 'P' && sig[2] == 'N' && sig[3] == 'G', "screenshot is a PNG");
+    unlink("/tmp/.systest-shot.png");
+}
+
 static void test_phase25b(void)
 {
     const char *path = "/home/.systest-25b";
@@ -2351,6 +2368,7 @@ int main(int argc, char **argv)
     test_phase17b();
     test_phase17c();
     test_phase25b();
+    test_phase27a();
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
 }

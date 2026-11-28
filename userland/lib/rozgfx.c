@@ -1420,6 +1420,7 @@ static void wm_to_event(const struct wm_msg *m)
         e.buttons = m->c;
         if (e.type == GFX_EV_MOUSE_WHEEL) e.wheel = m->d;
         else e.button = m->d;
+        if (e.type == GFX_EV_MOUSE_DOWN) e.clicks = (int)m->reserved;   /* ধাপ ২৭ক: rozwm-এর ডাবল-ক্লিক */
         mouse_x = m->a; mouse_y = m->b; mouse_buttons = m->c;
         break;
     case WM_CLOSE:
@@ -1615,4 +1616,123 @@ long gfx_ticks_ms(void) { return rozos_now_ms(); }
 void gfx_sleep_ms(int ms)
 {
     if (ms > 0) usleep((unsigned long)ms * 1000UL);
+}
+
+
+/* ================= ধাপ ২৭ক: screenshot সেভ ================= */
+
+#include <time.h>
+#include <sys/stat.h>
+
+static void mkdir_p(const char *path)
+{
+    char t[256];
+    size_t i;
+    snprintf(t, sizeof(t), "%s", path);
+    for (i = 1; t[i]; i++)
+        if (t[i] == '/') { t[i] = 0; mkdir(t, 0755); t[i] = '/'; }
+    mkdir(t, 0755);
+}
+
+/* /etc/rozos.conf-এর utc_offset=+06:00 → সেকেন্ড (ডেস্কটপের ঘড়ির মতো) */
+static long conf_utc_offset(void)
+{
+    char line[200];
+    long sec = 0;
+    FILE *f = fopen("/etc/rozos.conf", "r");
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (!strncmp(line, "utc_offset=", 11)) {
+            const char *p = line + 11;
+            int sign = 1, h = 0, m = 0;
+            if (*p == '-') { sign = -1; p++; } else if (*p == '+') p++;
+            while (*p >= '0' && *p <= '9') h = h * 10 + (*p++ - '0');
+            if (*p == ':') { p++; while (*p >= '0' && *p <= '9') m = m * 10 + (*p++ - '0'); }
+            sec = sign * (h * 3600L + m * 60L);
+        }
+    }
+    fclose(f);
+    return sec;
+}
+
+static void disk_of(const char *src, char *out, size_t n)
+{
+    size_t l = strlen(src);
+    while (l > 0 && src[l - 1] >= '0' && src[l - 1] <= '9') l--;
+    if (l >= n) l = n - 1;
+    memcpy(out, src, l);
+    out[l] = 0;
+}
+
+int gfx_usb_stick_dir(char *out, size_t size)
+{
+    static char buf[4096];
+    char root[32] = "", src[64], path[200], fs[32], kind[32], d[32];
+    long n = rozos_mounts(buf, sizeof(buf) - 1);
+    const char *p;
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    for (p = buf; *p; ) {                              /* "/"-এর ডিস্ক (বুটের পেনড্রাইভ) */
+        if (sscanf(p, "%63s %199s %31s %31s", src, path, fs, kind) == 4 && !strcmp(path, "/"))
+            disk_of(src, root, sizeof(root));
+        p = strchr(p, '\n');
+        if (!p) break;
+        p++;
+    }
+    for (p = buf; *p; ) {
+        if (sscanf(p, "%63s %199s %31s %31s", src, path, fs, kind) == 4 && !strncmp(path, "/mnt/usb", 8) &&
+            (!strcmp(fs, "fat") || !strcmp(fs, "exfat"))) {
+            disk_of(src, d, sizeof(d));
+            if (!root[0] || strcmp(d, root)) {
+                snprintf(out, size, "%s", path);
+                return 0;
+            }
+        }
+        p = strchr(p, '\n');
+        if (!p) break;
+        p++;
+    }
+    return -1;
+}
+
+static int copy_file(const char *from, const char *to)
+{
+    char b[65536];
+    int in = open(from, O_RDONLY), out, ok = 1;
+    ssize_t r;
+    if (in < 0) return -1;
+    out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) { close(in); return -1; }
+    while ((r = read(in, b, sizeof(b))) > 0)
+        if (write(out, b, (size_t)r) != r) { ok = 0; break; }
+    if (r < 0) ok = 0;
+    close(in);
+    if (close(out) < 0) ok = 0;
+    return ok ? 0 : -1;
+}
+
+int gfx_save_screenshot(const gfx_surface *s, char *saved, size_t saved_size, char *usb, size_t usb_size)
+{
+    char name[64], path[256], dir[256];
+    time_t t = time(NULL) + conf_utc_offset();
+    struct tm *tm = gmtime(&t);
+    if (saved_size) saved[0] = 0;
+    if (usb_size) usb[0] = 0;
+    if (!s || !tm) return -1;
+    snprintf(name, sizeof(name), "screenshot-%04d-%02d-%02d-%02d%02d%02d.png", tm->tm_year + 1900, tm->tm_mon + 1,
+             tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
+    mkdir_p("/home/Pictures/Screenshots");
+    snprintf(path, sizeof(path), "/home/Pictures/Screenshots/%s", name);
+    if (gfx_save_png(s, path) != 0) return -1;
+    if (saved_size) snprintf(saved, saved_size, "%s", path);
+    if (gfx_usb_stick_dir(dir, sizeof(dir)) == 0) {
+        char up[400];
+        size_t l = strlen(dir);
+        snprintf(dir + l, sizeof(dir) - l, "/rozOS-screenshots");
+        mkdir(dir, 0755);
+        snprintf(up, sizeof(up), "%s/%s", dir, name);
+        if (copy_file(path, up) == 0 && usb_size) snprintf(usb, usb_size, "%s", up);
+    }
+    sync();                                            /* পেনড্রাইভ খুলে নিলেও থাকে */
+    return 0;
 }

@@ -22,6 +22,12 @@
 == In the menu ([[menu]]) ==
   arrows choose, `Enter` start, type to search, `q` quit; [[mouse]] too
 
+== Anywhere ==
+  `Print Screen`       save the screen as PNG; `Alt+Print Screen` only the
+                     window in front ([[screenshot]])
+  double-click         open (Files, file dialogs, desktop icons), select a
+                     word (Code, rozword), title bar = maximize / restore
+
 == In QEMU on the host ([[qemu]]) ==
   `Ctrl+A` then `X`    quit QEMU (serial terminal)
   `Ctrl+A` `Ctrl+A`    send one Ctrl+A to rozOS

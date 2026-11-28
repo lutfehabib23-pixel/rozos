@@ -21,7 +21,8 @@ enum key_special {
     KEY_INSERT,
     KEY_DELETE,
     KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
-    KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12
+    KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12,
+    KEY_PRINT                      /* ধাপ ২৭ক: Print Screen (Alt-এর সাথে = SysRq) */
 };
 
 /* ধাপ ১৮ক: কাঁচা কী-ঘটনা (/dev/keyev, গেমের জন্য) — চাপা আর ছাড়া দুটোই।

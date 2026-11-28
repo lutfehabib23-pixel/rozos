@@ -27,6 +27,7 @@
 #include <rozos/heap.h>
 #include <rozos/acpi.h>
 #include <rozos/vfs.h>
+#include <rozos/kshot.h>
 #include <rozos/shm.h>
 #include <rozos/errno.h>
 #include <rozos/sched.h>
@@ -886,6 +887,7 @@ static void cmd_help(void)
             "  net            network cards, addresses and counters\n"
             "  nic            network driver details: chip, registers, link, init log\n"
             "  usbstat [reset] USB disk speed: commands, time, waits, errors\n"
+            "  screenshot      save the screen as PNG (/home/Pictures/Screenshots, + USB stick)\n"
             "  bootlog        everything the kernel printed while booting (quiet boot)\n"
             "  netlog [dhcp]  network events, DHCP frames, last 32 frames, DHCP counters\n"
             "  echo <text>    print text\n"
@@ -1047,6 +1049,11 @@ static void run_command(int argc, char **argv)
         cmd_nic();                               /* ধাপ ২২ */
     } else if (!strcmp(cmd, "usbstat")) {
         usb_stat_dump(argc > 1 && !strcmp(argv[1], "reset"));   /* ধাপ ২৪ঘ */
+    } else if (!strcmp(cmd, "screenshot")) {
+        char a[160], b[200];                     /* ধাপ ২৭ক: পর্দা → PNG */
+        int r = kshot_save(a, sizeof(a), b, sizeof(b));
+        if (r == 0) kprintf("saved %s\n%s%s%s", a, b[0] ? "copied to " : "", b, b[0] ? "\n" : "");
+        else kprintf("screenshot: cannot save (error %d)\n", r);
     } else if (!strcmp(cmd, "bootlog")) {
         size_t bl;                               /* ধাপ ২৪ক: শান্ত বুটের পুরো লেখা */
         const char *b = tty_bootlog(&bl);

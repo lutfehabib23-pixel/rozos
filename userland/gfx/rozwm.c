@@ -148,6 +148,8 @@ static void title_button_rect(const struct window *w, int which, int *bx, int *b
 static long now_ms(void) { return gfx_ticks_ms(); }
 
 /* ---------- ক্লায়েন্টকে বার্তা (কখনো আটকে নয়) ---------- */
+static uint32_t msg_extra;                        /* ধাপ ২৭ক: পরের বার্তার reserved */
+
 static void send_msg(struct client *c, uint32_t type, uint32_t win, int a, int b, int cc, int d,
                      uint32_t flags, const char *text)
 {
@@ -157,6 +159,7 @@ static void send_msg(struct client *c, uint32_t type, uint32_t win, int a, int b
     m.type = type; m.win = win;
     m.a = a; m.b = b; m.c = cc; m.d = d;
     m.flags = flags;
+    m.reserved = msg_extra;                       /* ধাপ ২৭ক: MOUSE_DOWN-এ ক্লিকের সংখ্যা */
     if (text) strncpy(m.text, text, sizeof(m.text) - 1);
     send(c->fd, &m, sizeof(m), MSG_DONTWAIT);     /* ভরা থাকলে বাদ — rozwm থামে না */
 }
@@ -1284,9 +1287,41 @@ static const char *const arrow[] = {
     "#.#  #..#   ", "##    #..#  ", "      #..#  ", "       ##   "
 };
 
+/* ধাপ ২৭ক: ছোট বার্তা (screenshot সেভ হলো) — প্যানেলের নিচে ডানে, ৪ সেকেন্ড */
+static char osd[200];
+static long osd_until;
+static int shot_nocursor;
+
+static void osd_rect(int *x, int *y, int *w, int *h)
+{
+    *w = gfx_text_width(NULL, osd) + 20;
+    *h = 26;
+    *x = W - *w - 8;
+    *y = PANEL_H + 8;
+}
+
+static void draw_osd(void)
+{
+    int x, y, w, h;
+    if (!osd[0]) return;
+    osd_rect(&x, &y, &w, &h);
+    ui_panel(S, x, y, w, h, T->face, 1);
+    gfx_text(S, NULL, x + 10, y + 5, osd, T->text);
+}
+
+static void set_osd(const char *t)
+{
+    int x, y, w, h;
+    if (osd[0]) { osd_rect(&x, &y, &w, &h); damage(x, y, w, h); }
+    snprintf(osd, sizeof(osd), "%s", t);
+    osd_until = now_ms() + 4000;
+    if (osd[0]) { osd_rect(&x, &y, &w, &h); damage(x, y, w, h); }
+}
+
 static void draw_cursor(void)
 {
     int i, j;
+    if (shot_nocursor) return;
     for (j = 0; j < 19; j++)
         for (i = 0; i < 12; i++) {
             char c = arrow[j][i];
@@ -1315,9 +1350,41 @@ static void render_rect(int x, int y, int w, int h)
     draw_menu();
     draw_ctx();                                  /* ধাপ ১৯চ */
     draw_tooltip();                              /* ধাপ ২১ */
+    draw_osd();                                  /* ধাপ ২৭ক */
     draw_cursor();
     gfx_reset_clip(S);
     gfx_present_rect(x, y, w, h);
+}
+
+/* ধাপ ২৭ক: Print Screen = পুরো পর্দা, Alt+Print Screen = সামনের উইন্ডো (কার্সর বাদ) */
+static void take_screenshot(int window_only)
+{
+    int x = 0, y = 0, w = W, h = H, r;
+    char path[256], usb[256], msg[200];
+    gfx_surface *sub;
+    if (window_only && focus >= 0 && wins[focus].used && !wins[focus].minimized) {
+        outer_rect(&wins[focus], &x, &y, &w, &h);
+        if (x < 0) { w += x; x = 0; }
+        if (y < 0) { h += y; y = 0; }
+        if (x + w > W) w = W - x;
+        if (y + h > H) h = H - y;
+    }
+    if (osd[0]) { osd[0] = 0; }                    /* আগের বার্তা ছবিতে না আসে */
+    shot_nocursor = 1;
+    render_rect(0, 0, W, H);
+    shot_nocursor = 0;
+    sub = w > 0 && h > 0 ? gfx_surface_new(w, h) : NULL;
+    if (sub) {
+        gfx_blit(sub, 0, 0, S, x, y, w, h);
+        r = gfx_save_screenshot(sub, path, sizeof(path), usb, sizeof(usb));
+        gfx_surface_free(sub);
+    } else r = -1;
+    if (r == 0) {
+        const char *b = strrchr(path, '/');
+        snprintf(msg, sizeof(msg), "Screenshot saved: %s%s", b ? b + 1 : path, usb[0] ? " (also on the USB stick)" : "");
+    } else snprintf(msg, sizeof(msg), "Screenshot could not be saved");
+    dmg_full = 1;
+    set_osd(msg);
 }
 
 static void render(void)
@@ -1585,7 +1652,9 @@ static void mouse_event(const gfx_event *ev)
             }
             if (mx >= w->x && mx < w->x + w->w && my >= w->y && my < w->y + w->h) {
                 drag = DRAG_CONTENT; drag_win = idx;
+                msg_extra = ev->button == GFX_BUTTON_LEFT ? (dbl ? 2u : 1u) : 0u;   /* ধাপ ২৭ক */
                 send_mouse(idx, GFX_EV_MOUSE_DOWN, ev->button);
+                msg_extra = 0;
             }
         }
         return;
@@ -1831,7 +1900,9 @@ int main(int argc, char **argv)
             else if (cli_index[k] >= 0 && clients[cli_index[k]].used) read_client(&clients[cli_index[k]]);
         }
         while (gfx_poll_event(&ev, 0)) {
-            if (ev.type == GFX_EV_KEY) {
+            if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_PRINT) {
+                take_screenshot((ev.mods & GFX_MOD_ALT) != 0);   /* ধাপ ২৭ক */
+            } else if (ev.type == GFX_EV_KEY) {
                 if (menu_open && ev.key == GFX_KEY_ESC) open_menu(0);
                 else if (focus >= 0 && wins[focus].used)
                     send_msg(wins[focus].cl, WM_KEY, (uint32_t)wins[focus].id, ev.key, ev.mods, 0, 0, 0, NULL);
@@ -1846,6 +1917,7 @@ int main(int argc, char **argv)
                 mouse_event(&ev);
             }
         }
+        if (osd[0] && now_ms() > osd_until) set_osd("");   /* ধাপ ২৭ক */
         /* [X]-এর পর সাড়া না দেওয়া অ্যাপ */
         for (i = 0; i < MAXWIN; i++) {
             if (wins[i].used && wins[i].close_at && t > wins[i].close_at) {

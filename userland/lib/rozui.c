@@ -370,7 +370,13 @@ static void apply_event(ui_ctx *u, const gfx_event *ev)
         u->mx = ev->x; u->my = ev->y; u->buttons = ev->buttons;
         if (ev->button == GFX_BUTTON_LEFT) {
             u->pressed = 1;
-            if (u->now - u->last_click < 450 && abs(ev->x - u->last_cx) < 5 && abs(ev->y - u->last_cy) < 5) {
+            /* ধাপ ২৭ক: ডেস্কটপে rozwm নিজেই মাপে (ঘটনা আসার মুহূর্তে) — অ্যাপ ব্যস্ত থাকলেও ঠিক।
+             * আগে শুধু অ্যাপের নিজের সময় দেখা হত: প্রথম ক্লিকের পর আঁকতে দেরি হলে দ্বিতীয়টা
+             * ৪৫০ ms পেরিয়ে যেত, ডাবল-ক্লিক ধরা পড়ত না। */
+            if (ev->clicks) {
+                u->dclick = ev->clicks >= 2;
+                u->last_click = 0;
+            } else if (u->now - u->last_click < 450 && abs(ev->x - u->last_cx) < 5 && abs(ev->y - u->last_cy) < 5) {
                 u->dclick = 1;
                 u->last_click = 0;
             } else {
