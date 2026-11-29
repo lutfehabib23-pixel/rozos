@@ -1066,7 +1066,7 @@ static const struct ui_menuitem go_items[] = {
 };
 static const struct ui_menuitem help_items[] = { { "About Files", "F1", A_ABOUT } };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 15 }, { "Edit", edit_items, 5 }, { "View", view_items, 11 },
+    { "File", file_items, 15 }, { "Edit", edit_items, 5 }, { "View", view_items, 10 },
     { "Go", go_items, 4 }, { "Help", help_items, 1 }
 };
 

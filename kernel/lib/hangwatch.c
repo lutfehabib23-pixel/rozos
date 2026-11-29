@@ -28,6 +28,7 @@ static int shown;                                /* পর্দায় লে
 static char line1[160], line2[160], line3[160];
 static char saved1[160], saved2[160], saved3[160];
 static volatile int have_event;
+static volatile int armed;                       /* ধাপ ২৮গ-২: init চালু হওয়ার পরে তবেই পাহারা */
 static uint64_t event_secs;
 
 static const char *tname(struct thread *t)
@@ -40,6 +41,12 @@ static void hook(uint64_t ticks)
     uint64_t now = timer_uptime_ms(), sw = sched_switch_count();
     int stuck, usb;
     (void)ticks;
+    if (!armed) {                                /* বুটে (persistence-এর ফাইল হালনাগাদ ইত্যাদি) কার্নেল
+                                                  * ইচ্ছে করেই অনেকক্ষণ একটানা কাজ করে — সেটা "আটকে যাওয়া" নয় */
+        last_change_ms = now;
+        last_switches = sw;
+        return;
+    }
     if (sw != last_switches || !last_change_ms) {
         last_switches = sw;
         last_change_ms = now;
@@ -93,6 +100,12 @@ static int hangwatch_main(void *arg)
         }
     }
     return 0;
+}
+
+/* ধাপ ২৮গ-২: /bin/init চালু হওয়ার পরে main.c ডাকে */
+void hangwatch_arm(void)
+{
+    armed = 1;
 }
 
 void hangwatch_start(void)

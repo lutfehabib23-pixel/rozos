@@ -63,7 +63,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.28.3-phase28d1"
+#define ROZOS_VERSION "0.28.4-phase28c2"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -378,6 +378,7 @@ static void init_processes(void)
 
 /* কার্নেলের command line-এ word আছে কিনা (স্পেস দিয়ে আলাদা শব্দ) */
 void hangwatch_start(void);                  /* ধাপ ২৭ক-৪: kernel/lib/hangwatch.c */
+void hangwatch_arm(void);                    /* ধাপ ২৮গ-২: বুট শেষে পাহারা শুরু */
 
 static int cmdline_has(const char *word)
 {
@@ -1077,5 +1078,6 @@ void kmain(void)
 
     tty_bootlog_close();                 /* ধাপ ২৪ক: bootlog শুধু বুটের লেখা রাখে */
     start_init();
+    hangwatch_arm();                     /* ধাপ ২৮গ-২: এখন থেকে পাহারা (বুটের লম্বা কাজে ভুল সতর্কতা নয়) */
     kmon_run();
 }

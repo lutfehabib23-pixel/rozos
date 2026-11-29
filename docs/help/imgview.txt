@@ -23,4 +23,17 @@ F2 (rename), Del (delete - it asks first), F5 (read the folder again).
 The clipboard is the same as in [[filemanager|Files]] and on the
 [[desktop]]: copy a picture here and paste it in Files or on the desktop,
 or the other way round.
+== Many pictures, Rename all (phase 28c-2) ==
+One click selects, double-click (or Enter) opens. Ctrl+click adds or
+removes a picture, Shift+click selects a range, Ctrl+A all, Esc clears.
+Cut, Copy and Delete work on all selected pictures (Delete asks once).
+"Rename all..." (right-click, or F2 with several selected) renames the
+selected pictures - or all pictures of the folder when one or none is
+selected - into a numbered series, in name order:
+  Habib#000  ->  Habib#001.jpg, Habib#002.png, Habib#003.jpg ...
+  Trip_00001 ->  Trip_00001, Trip_00002 ...   (as many digits as zeros)
+  Trip_05    ->  Trip_05, Trip_06 ...         (a number other than 0 = start)
+  Holiday    ->  Holiday001, Holiday002 ...   (no digits = 3 digits)
+Every picture keeps its own extension. If a new name is already used by
+another file in the folder, nothing is renamed.
 Source: /usr/src/gfx/imgview.c. See [[graphics]].

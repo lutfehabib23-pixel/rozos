@@ -17,7 +17,11 @@
  * ধাপ ২৮গ: থাম্বনেইলে ডান-ক্লিক মেনু — Open, Cut, Copy, Paste, Rename..., Delete...
  *   (Ctrl+X/C/V, F2, Del)। clipboard Files আর ডেস্কটপের সাথে একই (/tmp/.rozfiles-clip):
  *   এখানে Copy করে Files-এ বা ডেস্কটপে Paste, উল্টোটাও। Paste/Rename = `files --paste/--rename`,
- *   Delete = `deldlg` (জিজ্ঞেস করে) — শেষ হলে ফোল্ডার আবার পড়া হয়। */
+ *   Delete = `deldlg` (জিজ্ঞেস করে) — শেষ হলে ফোল্ডার আবার পড়া হয়।
+ * ধাপ ২৮গ-২: একবার ক্লিক = বাছাই, ডাবল-ক্লিক/Enter = খোলা; Ctrl+ক্লিক = যোগ/বাদ, Shift+ক্লিক =
+ *   পরিসর, Ctrl+A = সব, Esc = বাছাই মোছা (একটা থাকলে বন্ধ)। বাছাই করা সবগুলোতে Cut/Copy/Delete।
+ *   "Rename all...": Habib#000 → Habib#001, Habib#002 ... (শূন্য যতগুলো, ততো ঘর; শেষের সংখ্যা
+ *   শূন্য না হলে সেখান থেকে) — বাছাই করা একাধিক থাকলে সেগুলো, নইলে ফোল্ডারের সব ছবি। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +31,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <errno.h>
 #include <signal.h>
 #include <rozgfx.h>
 #include <rozui.h>
@@ -117,18 +122,41 @@ static pid_t helper_pid;                         /* চলমান files --past
 static char keep_name[256];                      /* শেষ হলে কোনটা বাছাই থাকবে */
 static char msg[200];
 
-enum { M_OPEN = 1, M_CUT, M_COPY, M_PASTE, M_RENAME, M_DELETE, M_REFRESH };
+enum { M_OPEN = 1, M_CUT, M_COPY, M_PASTE, M_RENAME, M_DELETE, M_REFRESH, M_RENALL, M_SELALL };
+
+/* ধাপ ২৮গ-২: একাধিক বাছাই */
+static unsigned char mk[MAX_FILES];
+static int anchor = -1;
+
+static int marked_count(void)
+{
+    int i, n = 0;
+    for (i = 0; i < nfiles; i++) n += mk[i] != 0;
+    return n;
+}
+
+static void mark_only(int i)
+{
+    memset(mk, 0, sizeof(mk));
+    if (i >= 0 && i < MAX_FILES) mk[i] = 1;
+}
 
 static int folder_mode(void) { return folder[0] == '/'; }   /* "(3 files)" তালিকায় Paste নেই */
 
 static void clip_write(int cut, const char *path)
 {
     FILE *f = fopen(CLIP_FILE, "w");
+    int i, n = 0;
     if (!f) { snprintf(msg, sizeof(msg), "Cannot write the clipboard"); return; }
-    fprintf(f, "%s\n%s\n", cut ? "cut" : "copy", path);
+    fprintf(f, "%s\n", cut ? "cut" : "copy");
+    /* ধাপ ২৮গ-২: বাছাই করা সব (একটার বেশি হলে), নইলে এই একটা */
+    if (marked_count() > 1) {
+        for (i = 0; i < nfiles; i++) if (mk[i]) { fprintf(f, "%s\n", files[i]); n++; }
+    } else { fprintf(f, "%s\n", path); n = 1; }
     fclose(f);
-    snprintf(msg, sizeof(msg), "%s %s - Paste here, in Files or on the desktop", cut ? "Cut" : "Copied",
-             strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
+    if (n > 1) snprintf(msg, sizeof(msg), "%s %d pictures - Paste here, in Files or on the desktop", cut ? "Cut" : "Copied", n);
+    else snprintf(msg, sizeof(msg), "%s %s - Paste here, in Files or on the desktop", cut ? "Cut" : "Copied",
+                  strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
 }
 
 static int clip_has(void)
@@ -164,10 +192,75 @@ static int reread(int old_sel)
     int i;
     if (!folder_mode()) return old_sel;
     open_folder(folder);
+    memset(mk, 0, sizeof(mk));                   /* ধাপ ২৮গ-২ */
     for (i = 0; i < nfiles; i++)
         if (keep_name[0] && !strcmp(base_name(files[i]), keep_name)) return i;
     if (old_sel >= nfiles) old_sel = nfiles - 1;
     return old_sel < 0 ? 0 : old_sel;
+}
+
+/* ধাপ ২৮গ-২: "Rename all" — নাম+সংখ্যা: শেষের অঙ্কগুলো = ঘর (Habib#000 → ৩ ঘর, ১ থেকে);
+ * অঙ্ক না থাকলে ৩ ঘর যোগ। প্রতিটার নিজের এক্সটেনশন থাকে। আগে অস্থায়ী নামে, তারপর আসল নামে
+ * (যাতে নতুন নাম পুরোনো কোনোটার সাথে মিলে গেলেও কিছু না হারায়)। */
+static void rename_all(void)
+{
+    char pat[200], title[80], pre[200], q[700], (*newp)[600] = NULL, (*tmpp)[600] = NULL;
+    int idx[MAX_FILES], n = 0, i, j, width = 3, start = 1, bad = 0, done = 0;
+    size_t L;
+    if (!folder_mode() || !nfiles) return;
+    if (marked_count() > 1) { for (i = 0; i < nfiles; i++) if (mk[i]) idx[n++] = i; }
+    else for (i = 0; i < nfiles; i++) idx[n++] = i;
+    snprintf(title, sizeof(title), "Rename %d pictures (%s)", n, marked_count() > 1 ? "the selected ones" : "all in this folder");
+    pat[0] = 0;                                  /* খালি — নিজের নাম লেখো */
+    if (!ui_inputbox(title, "New name (zeros = digits, Habib#000 = Habib#001, #002 ...):", pat, sizeof(pat)) || !pat[0]) return;
+    if (strchr(pat, '/')) { ui_msgbox("Rename all", "A name cannot contain '/'.", UI_MB_OK | UI_MB_ERROR); return; }
+    /* শেষের অঙ্কের সারি */
+    L = strlen(pat);
+    j = (int)L;
+    while (j > 0 && pat[j - 1] >= '0' && pat[j - 1] <= '9') j--;
+    snprintf(pre, sizeof(pre), "%.*s", j, pat);
+    if (j < (int)L) {
+        width = (int)L - j;
+        start = atoi(pat + j);
+        if (start <= 0) start = 1;
+    }
+    newp = malloc((size_t)n * sizeof(*newp));
+    tmpp = malloc((size_t)n * sizeof(*tmpp));
+    if (!newp || !tmpp) { free(newp); free(tmpp); return; }
+    for (i = 0; i < n; i++) {
+        const char *b = base_name(files[idx[i]]), *dot = strrchr(b, '.');
+        struct stat st;
+        int k, mine = 0;
+        snprintf(newp[i], sizeof(newp[i]), "%s/%s%0*d%s", folder, pre, width, start + i, dot ? dot : "");
+        snprintf(tmpp[i], sizeof(tmpp[i]), "%s/.rozren-%d-%d%s", folder, (int)getpid(), i, dot ? dot : "");
+        /* নতুন নামটা আগে থেকে আছে আর সেটা এই দলের কোনো ছবি নয় → থামা */
+        if (stat(newp[i], &st) == 0) {
+            for (k = 0; k < n; k++) if (!strcmp(files[idx[k]], newp[i])) mine = 1;
+            if (!mine) {
+                snprintf(q, sizeof(q), "\"%s\" already exists in this folder.\nNothing was renamed - choose another name.",
+                         base_name(newp[i]));
+                ui_msgbox("Rename all", q, UI_MB_OK | UI_MB_ERROR);
+                free(newp); free(tmpp);
+                return;
+            }
+        }
+    }
+    for (i = 0; i < n; i++) if (rename(files[idx[i]], tmpp[i]) != 0) { bad = i + 1; break; }
+    if (bad) {                                   /* প্রথম ধাপেই সমস্যা — যা সরানো হয়েছিল ফেরত */
+        for (i = 0; i < bad - 1; i++) rename(tmpp[i], files[idx[i]]);
+        snprintf(q, sizeof(q), "Cannot rename %s:\n%s\nNothing was renamed.", base_name(files[idx[bad - 1]]), strerror(errno));
+        ui_msgbox("Rename all", q, UI_MB_OK | UI_MB_ERROR);
+        free(newp); free(tmpp);
+        return;
+    }
+    for (i = 0; i < n; i++) if (rename(tmpp[i], newp[i]) == 0) done++;
+    sync();
+    snprintf(keep_name, sizeof(keep_name), "%s", base_name(newp[0]));
+    snprintf(msg, sizeof(msg), done == n ? "Renamed %d pictures: %s ... %s" : "Renamed %d pictures - some failed (%s ... %s)",
+             done, base_name(newp[0]), base_name(newp[n - 1]));
+    free(newp); free(tmpp);
+    memset(mk, 0, sizeof(mk));
+    reread(0);
 }
 
 static void do_cmd(int c, int sel)
@@ -189,7 +282,20 @@ static void do_cmd(int c, int sel)
         run_helper("files", "--rename", f);
         break;
     case M_DELETE:
-        if (f) run_helper("deldlg", f, NULL);
+        if (marked_count() > 1) {                /* ধাপ ২৮গ-২: অনেকগুলো — একবার জিজ্ঞেস করে */
+            char q[160];
+            int i, n = marked_count(), done = 0;
+            snprintf(q, sizeof(q), "Delete %d pictures?\n\nThey are removed from the disk (there is no recycle bin).", n);
+            if (ui_msgbox("Delete", q, UI_MB_YESNO | UI_MB_WARN) != UI_YES) break;
+            for (i = 0; i < nfiles; i++) if (mk[i] && unlink(files[i]) == 0) done++;
+            sync();
+            reread(sel);
+            memset(mk, 0, sizeof(mk));
+            snprintf(msg, sizeof(msg), done == n ? "Deleted %d pictures" : "Deleted %d pictures - some could not be deleted", done);
+        } else if (f) run_helper("deldlg", f, NULL);
+        break;
+    case M_RENALL:
+        rename_all();
         break;
     }
 }
@@ -382,10 +488,12 @@ int main(int argc, char **argv)
             /* ধাপ ২৮গ: শর্টকাট */
             if (k == 24 || k == 3) { do_cmd(k == 24 ? M_CUT : M_COPY, sel); k = 0; }   /* Ctrl+X / Ctrl+C */
             else if (k == 22) { do_cmd(M_PASTE, sel); k = 0; }                         /* Ctrl+V */
-            else if (k == GFX_KEY_F2) { do_cmd(M_RENAME, sel); k = 0; }
+            else if (k == GFX_KEY_F2) { do_cmd(marked_count() > 1 ? M_RENALL : M_RENAME, sel); k = 0; }   /* ২৮গ-২ */
             else if (k == GFX_KEY_DELETE) { do_cmd(M_DELETE, sel); k = 0; }
             else if (k == GFX_KEY_F5) { sel = reread(sel); k = 0; }
             /* কী */
+            if (k == 1 && nfiles) { memset(mk, 1, (size_t)nfiles); k = 0; }            /* ২৮গ-২: Ctrl+A */
+            if (k == GFX_KEY_ESC && marked_count() > 1) { mark_only(sel); k = 0; }      /* ২৮গ-২: আগে বাছাই মোছা */
             if (k == 'q' || k == GFX_KEY_ESC) ui_quit(&ui);
             else if (nfiles > 0) {
                 if (k == GFX_KEY_RIGHT) sel++;
@@ -400,7 +508,14 @@ int main(int argc, char **argv)
                 if (sel < 0) sel = 0;
                 if (sel >= nfiles) sel = nfiles - 1;
                 if (k == GFX_KEY_RIGHT || k == GFX_KEY_LEFT || k == GFX_KEY_DOWN || k == GFX_KEY_UP ||
-                    k == GFX_KEY_HOME || k == GFX_KEY_END) want_sel_visible = 1;
+                    k == GFX_KEY_HOME || k == GFX_KEY_END) {
+                    want_sel_visible = 1;
+                    if ((ui.mods & GFX_MOD_SHIFT) && anchor >= 0 && anchor < nfiles) {   /* ২৮গ-২: Shift+তীর */
+                        int a0 = anchor < sel ? anchor : sel, a1 = anchor < sel ? sel : anchor, q2;
+                        memset(mk, 0, sizeof(mk));
+                        for (q2 = a0; q2 <= a1; q2++) mk[q2] = 1;
+                    } else { mark_only(sel); anchor = sel; }
+                }
             }
             if (ui.wheel) scroll += ui.wheel * 60;
             if (want_sel_visible && nfiles > 0) {
@@ -418,7 +533,7 @@ int main(int argc, char **argv)
                 int cx = gx + (i % cols) * CELL_W, cy = gy + (i / cols) * CELL_H - scroll;
                 char name[40];
                 if (cy + CELL_H < gy || cy > gy + gh) continue;
-                if (i == sel) gfx_fill_rect(s, cx + 2, cy + 2, CELL_W - 4, CELL_H - 4, T->select);
+                if (mk[i] || (i == sel && !marked_count())) gfx_fill_rect(s, cx + 2, cy + 2, CELL_W - 4, CELL_H - 4, T->select);
                 else if (ui_hover(&ui, cx, cy, CELL_W, CELL_H) && ui.my >= gy && ui.my < gy + gh)
                     gfx_fill_rect(s, cx + 2, cy + 2, CELL_W - 4, CELL_H - 4, T->face_hover);
                 ui_sunken(s, cx + (CELL_W - THUMB_W) / 2 - 3, cy + 6, THUMB_W + 6, THUMB_H + 6, GFX_RGB(20, 20, 24));
@@ -431,9 +546,23 @@ int main(int argc, char **argv)
                 }
                 short_name(name, sizeof(name), base_name(files[i]), (CELL_W - 8) / 8);
                 ui_label_center(s, cx, cy + THUMB_H + 14, CELL_W, 16, name, T->text);
+                if (i == sel && marked_count() > 1) gfx_rect(s, cx + 2, cy + 2, CELL_W - 5, CELL_H - 5, GFX_WHITE);
+                /* ধাপ ২৮গ-২: ক্লিক = বাছাই, ডাবল-ক্লিক = খোলা, Ctrl/Shift = একাধিক */
                 if (ui.my >= gy && ui.my < gy + gh && ui_clicked(&ui, cx, cy, CELL_W, CELL_H)) {
-                    sel = cur = i;
-                    viewing = 1;
+                    if (ui.mods & GFX_MOD_CTRL) {
+                        if (!marked_count() && sel >= 0 && sel < nfiles) mk[sel] = 1;
+                        mk[i] = !mk[i];
+                        sel = anchor = i;
+                    } else if ((ui.mods & GFX_MOD_SHIFT) && anchor >= 0 && anchor < nfiles) {
+                        int a0 = anchor < i ? anchor : i, a1 = anchor < i ? i : anchor, q2;
+                        memset(mk, 0, sizeof(mk));
+                        for (q2 = a0; q2 <= a1; q2++) mk[q2] = 1;
+                        sel = i;
+                    } else {
+                        if (!(ui.dclick && mk[i])) mark_only(i);
+                        sel = anchor = i;
+                        if (ui.dclick) { cur = i; viewing = 1; }
+                    }
                     ui_redraw(&ui);
                 }
             }
@@ -447,8 +576,9 @@ int main(int argc, char **argv)
                     if (ui.mx >= cx && ui.mx < cx + CELL_W && ui.my >= cy && ui.my < cy + CELL_H) hit = i;
                 }
                 if (hit >= 0) {
-                    struct ui_menuitem m[8];
+                    struct ui_menuitem m[10];
                     int n = 0;
+                    if (!mk[hit]) mark_only(hit);       /* ২৮গ-২: বাছাইয়ের বাইরে = শুধু এটা */
                     sel = hit;
                     m[n].label = "Open"; m[n].shortcut = "Enter"; m[n++].id = M_OPEN;
                     m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
@@ -456,17 +586,23 @@ int main(int argc, char **argv)
                     m[n].label = "Copy"; m[n].shortcut = "Ctrl+C"; m[n++].id = M_COPY;
                     m[n].label = "Paste"; m[n].shortcut = "Ctrl+V"; m[n++].id = folder_mode() && clip_has() ? M_PASTE : -1;
                     m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
-                    m[n].label = "Rename..."; m[n].shortcut = "F2"; m[n++].id = M_RENAME;
+                    m[n].label = "Rename..."; m[n].shortcut = "F2"; m[n++].id = marked_count() > 1 ? -1 : M_RENAME;
+                    m[n].label = "Rename all..."; m[n].shortcut = NULL; m[n++].id = folder_mode() ? M_RENALL : -1;
                     m[n].label = "Delete..."; m[n].shortcut = "Del"; m[n++].id = M_DELETE;
                     a = ui_popup_menu(m, n, ui.mx, ui.my);
                 } else {
-                    struct ui_menuitem m[2];
+                    struct ui_menuitem m[5];
                     m[0].label = "Paste"; m[0].shortcut = "Ctrl+V"; m[0].id = folder_mode() && clip_has() ? M_PASTE : -1;
-                    m[1].label = "Refresh"; m[1].shortcut = "F5"; m[1].id = M_REFRESH;
-                    a = ui_popup_menu(m, 2, ui.mx, ui.my);
+                    m[1].label = "Select all"; m[1].shortcut = "Ctrl+A"; m[1].id = nfiles ? M_SELALL : -1;   /* ২৮গ-২ */
+                    m[2].label = "Rename all..."; m[2].shortcut = NULL; m[2].id = folder_mode() && nfiles ? M_RENALL : -1;
+                    m[3].label = "-"; m[3].shortcut = NULL; m[3].id = 0;
+                    m[4].label = "Refresh"; m[4].shortcut = "F5"; m[4].id = M_REFRESH;
+                    memset(mk, 0, sizeof(mk));
+                    a = ui_popup_menu(m, 5, ui.mx, ui.my);
                 }
                 if (a == M_OPEN) { cur = sel; viewing = 1; ui_redraw(&ui); }
                 else if (a == M_REFRESH) sel = reread(sel);
+                else if (a == M_SELALL) memset(mk, 1, (size_t)nfiles);
                 else if (a > 0) do_cmd(a, sel);
                 ui_redraw(&ui);
             }
@@ -493,10 +629,13 @@ int main(int argc, char **argv)
                 int done = 0;
                 for (i = 0; i < nfiles; i++) if (thumb_state[i]) done++;
                 if (msg[0] && !ui.pressed) snprintf(info, sizeof(info), " %s", msg);   /* ধাপ ২৮গ */
+                else if (marked_count() > 1)                                           /* ধাপ ২৮গ-২ */
+                    snprintf(info, sizeof(info), " %d pictures   %d selected   Ctrl+C / Ctrl+X / Del, right-click: Rename all",
+                             nfiles, marked_count());
                 else if (done < nfiles)
                     snprintf(info, sizeof(info), " %d pictures   loading %d/%d ...", nfiles, done, nfiles);
                 else
-                    snprintf(info, sizeof(info), " %d pictures   click or Enter: open   arrows: choose   right-click: copy, rename, delete"
+                    snprintf(info, sizeof(info), " %d pictures   double-click or Enter: open   arrows: choose   Ctrl/Shift+click: more   right-click: menu"
                              "   Esc / q: quit", nfiles);
                 if (ui.pressed) msg[0] = 0;
             }
