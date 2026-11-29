@@ -20,6 +20,16 @@ Help pages, Icons, Temp). Right: the folder - name, size, type.
   Ctrl+A            select all          Shift+arrows           grow the selection
   Esc               keep only the row under the cursor (or cancel a copy)
 
+== Views, columns, sorting (phase 28b) ==
+View > List (Ctrl+1): Name, Date modified, Size, Type. Click a column
+heading to sort by it; click again for the other order (^ = A-Z / old
+first, v = Z-A / new or big first). Folders always stay on top.
+View > Thumbnails (Ctrl+2): small pictures of images, big icons for the
+rest; arrows move in the grid, all mouse and keys work as in List.
+Drag the line right of the places panel to make it wider or narrower.
+The view, the sort and the panel width are kept in ~/.rozfiles.conf.
+Dates are local time (utc_offset in /etc/rozos.conf, see [[time]]).
+
 == Many files at once (phase 27a-3) ==
 Select several names (Ctrl+click, Shift+click, Ctrl+A), then Copy / Cut /
 Delete / Paste work on all of them. The status bar shows "N selected"
