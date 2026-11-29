@@ -13,7 +13,11 @@
  *   থাম্বনেইলে: ক্লিক বা Enter = বড় করে দেখা, তীর = বাছাই সরানো, চাকা/PgUp/PgDn = স্ক্রল,
  *               "Folder..." = অন্য ফোল্ডার, Esc = বন্ধ
  *   বড় ছবিতে: Back বা Esc/Backspace = থাম্বনেইলে ফেরা; q সবসময় বন্ধ
- *   থাম্বনেইল একটা একটা করে লোড হয় (উইন্ডো সাথে সাথে আসে)। */
+ *   থাম্বনেইল একটা একটা করে লোড হয় (উইন্ডো সাথে সাথে আসে)।
+ * ধাপ ২৮গ: থাম্বনেইলে ডান-ক্লিক মেনু — Open, Cut, Copy, Paste, Rename..., Delete...
+ *   (Ctrl+X/C/V, F2, Del)। clipboard Files আর ডেস্কটপের সাথে একই (/tmp/.rozfiles-clip):
+ *   এখানে Copy করে Files-এ বা ডেস্কটপে Paste, উল্টোটাও। Paste/Rename = `files --paste/--rename`,
+ *   Delete = `deldlg` (জিজ্ঞেস করে) — শেষ হলে ফোল্ডার আবার পড়া হয়। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +25,9 @@
 #include <strings.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <signal.h>
 #include <rozgfx.h>
 #include <rozui.h>
 
@@ -93,9 +100,98 @@ static void add_dir(const char *dir)
 
 static void open_folder(const char *dir)
 {
+    char cwd[400];
     clear_files();
-    snprintf(folder, sizeof(folder), "%s", dir);
+    /* ধাপ ২৮গ: সবসময় পুরো পথ ("." নয়) — Paste/Files-এর জন্য */
+    if (dir[0] != '/' && getcwd(cwd, sizeof(cwd))) {
+        if (!strcmp(dir, ".")) snprintf(folder, sizeof(folder), "%s", cwd);
+        else snprintf(folder, sizeof(folder), "%s/%s", strcmp(cwd, "/") ? cwd : "", dir);
+    } else snprintf(folder, sizeof(folder), "%s", dir);
     add_dir(folder);
+}
+
+/* ================= ধাপ ২৮গ: Cut/Copy/Paste/Rename/Delete ================= */
+static const char *base_name(const char *p);
+#define CLIP_FILE "/tmp/.rozfiles-clip"          /* Files আর ডেস্কটপের সাথে ভাগ করা */
+static pid_t helper_pid;                         /* চলমান files --paste / --rename / deldlg */
+static char keep_name[256];                      /* শেষ হলে কোনটা বাছাই থাকবে */
+static char msg[200];
+
+enum { M_OPEN = 1, M_CUT, M_COPY, M_PASTE, M_RENAME, M_DELETE, M_REFRESH };
+
+static int folder_mode(void) { return folder[0] == '/'; }   /* "(3 files)" তালিকায় Paste নেই */
+
+static void clip_write(int cut, const char *path)
+{
+    FILE *f = fopen(CLIP_FILE, "w");
+    if (!f) { snprintf(msg, sizeof(msg), "Cannot write the clipboard"); return; }
+    fprintf(f, "%s\n%s\n", cut ? "cut" : "copy", path);
+    fclose(f);
+    snprintf(msg, sizeof(msg), "%s %s - Paste here, in Files or on the desktop", cut ? "Cut" : "Copied",
+             strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
+}
+
+static int clip_has(void)
+{
+    struct stat st;
+    return stat(CLIP_FILE, &st) == 0 && st.st_size > 5;
+}
+
+static void run_helper(const char *prog, const char *a1, const char *a2)
+{
+    pid_t p;
+    if (helper_pid > 0) return;                  /* একটা শেষ হোক আগে */
+    p = fork();
+    if (p == 0) {
+        execlp(prog, prog, a1, a2, (char *)NULL);
+        _exit(127);
+    }
+    if (p > 0) helper_pid = p;
+}
+
+/* helper শেষ হলে 1 (তখন ফোল্ডার আবার পড়তে হবে) */
+static int helper_done(void)
+{
+    int st;
+    if (helper_pid <= 0) return 0;
+    if (waitpid(helper_pid, &st, WNOHANG) == helper_pid) { helper_pid = 0; return 1; }
+    return 0;
+}
+
+/* ফোল্ডার আবার পড়া; আগের নাম পেলে সেটাই বাছাই, নইলে কাছের ঘর */
+static int reread(int old_sel)
+{
+    int i;
+    if (!folder_mode()) return old_sel;
+    open_folder(folder);
+    for (i = 0; i < nfiles; i++)
+        if (keep_name[0] && !strcmp(base_name(files[i]), keep_name)) return i;
+    if (old_sel >= nfiles) old_sel = nfiles - 1;
+    return old_sel < 0 ? 0 : old_sel;
+}
+
+static void do_cmd(int c, int sel)
+{
+    const char *f = sel >= 0 && sel < nfiles ? files[sel] : NULL;
+    keep_name[0] = 0;
+    switch (c) {
+    case M_CUT: if (f) clip_write(1, f); break;
+    case M_COPY: if (f) clip_write(0, f); break;
+    case M_PASTE:
+        if (!folder_mode()) { snprintf(msg, sizeof(msg), "Paste needs a folder - use Folder..."); break; }
+        if (!clip_has()) { snprintf(msg, sizeof(msg), "Nothing to paste - Copy or Cut something first"); break; }
+        if (f) snprintf(keep_name, sizeof(keep_name), "%s", base_name(f));
+        run_helper("files", "--paste", folder);
+        break;
+    case M_RENAME:
+        if (!f) break;
+        snprintf(keep_name, sizeof(keep_name), "%s", base_name(f));
+        run_helper("files", "--rename", f);
+        break;
+    case M_DELETE:
+        if (f) run_helper("deldlg", f, NULL);
+        break;
+    }
 }
 
 static const char *base_name(const char *p)
@@ -273,6 +369,22 @@ int main(int argc, char **argv)
             pending = load_next_thumb();
             if (pending) ui_redraw(&ui);
 
+            /* ধাপ ২৮গ: helper (Paste/Rename/Delete) শেষ → আবার পড়া */
+            ui.tick_ms = helper_pid > 0 ? 300 : 0;
+            if (helper_done()) {
+                char was[256];
+                snprintf(was, sizeof(was), "%s", keep_name);
+                sel = reread(sel);
+                snprintf(keep_name, sizeof(keep_name), "%s", was);
+                want_sel_visible = 1;
+                snprintf(msg, sizeof(msg), "%d pictures", nfiles);
+            }
+            /* ধাপ ২৮গ: শর্টকাট */
+            if (k == 24 || k == 3) { do_cmd(k == 24 ? M_CUT : M_COPY, sel); k = 0; }   /* Ctrl+X / Ctrl+C */
+            else if (k == 22) { do_cmd(M_PASTE, sel); k = 0; }                         /* Ctrl+V */
+            else if (k == GFX_KEY_F2) { do_cmd(M_RENAME, sel); k = 0; }
+            else if (k == GFX_KEY_DELETE) { do_cmd(M_DELETE, sel); k = 0; }
+            else if (k == GFX_KEY_F5) { sel = reread(sel); k = 0; }
             /* কী */
             if (k == 'q' || k == GFX_KEY_ESC) ui_quit(&ui);
             else if (nfiles > 0) {
@@ -327,6 +439,37 @@ int main(int argc, char **argv)
             }
             if (nfiles == 0) ui_label_center(s, 0, gy, W - 16, gh, "No pictures in this folder.", T->text_dim);
             gfx_reset_clip(s);
+            /* ধাপ ২৮গ: ডান-ক্লিক — ছবির ওপর হলে সেটার মেনু, ফাঁকা জায়গায় Paste/Refresh */
+            if (ui.rpressed && ui.my >= gy && ui.my < gy + gh && ui.mx < W - 16) {
+                int hit = -1, a;
+                for (i = 0; i < nfiles; i++) {
+                    int cx = gx + (i % cols) * CELL_W, cy = gy + (i / cols) * CELL_H - scroll;
+                    if (ui.mx >= cx && ui.mx < cx + CELL_W && ui.my >= cy && ui.my < cy + CELL_H) hit = i;
+                }
+                if (hit >= 0) {
+                    struct ui_menuitem m[8];
+                    int n = 0;
+                    sel = hit;
+                    m[n].label = "Open"; m[n].shortcut = "Enter"; m[n++].id = M_OPEN;
+                    m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
+                    m[n].label = "Cut"; m[n].shortcut = "Ctrl+X"; m[n++].id = M_CUT;
+                    m[n].label = "Copy"; m[n].shortcut = "Ctrl+C"; m[n++].id = M_COPY;
+                    m[n].label = "Paste"; m[n].shortcut = "Ctrl+V"; m[n++].id = folder_mode() && clip_has() ? M_PASTE : -1;
+                    m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
+                    m[n].label = "Rename..."; m[n].shortcut = "F2"; m[n++].id = M_RENAME;
+                    m[n].label = "Delete..."; m[n].shortcut = "Del"; m[n++].id = M_DELETE;
+                    a = ui_popup_menu(m, n, ui.mx, ui.my);
+                } else {
+                    struct ui_menuitem m[2];
+                    m[0].label = "Paste"; m[0].shortcut = "Ctrl+V"; m[0].id = folder_mode() && clip_has() ? M_PASTE : -1;
+                    m[1].label = "Refresh"; m[1].shortcut = "F5"; m[1].id = M_REFRESH;
+                    a = ui_popup_menu(m, 2, ui.mx, ui.my);
+                }
+                if (a == M_OPEN) { cur = sel; viewing = 1; ui_redraw(&ui); }
+                else if (a == M_REFRESH) sel = reread(sel);
+                else if (a > 0) do_cmd(a, sel);
+                ui_redraw(&ui);
+            }
             {
                 int page = gh, maxpos = total - gh > 0 ? total - gh : 0, pos = scroll;
                 if (ui_do_vscroll(&ui, W - 16, gy, 16, gh, &pos, total > gh ? total : gh, page)) scroll = pos;
@@ -349,11 +492,13 @@ int main(int argc, char **argv)
             {
                 int done = 0;
                 for (i = 0; i < nfiles; i++) if (thumb_state[i]) done++;
-                if (done < nfiles)
+                if (msg[0] && !ui.pressed) snprintf(info, sizeof(info), " %s", msg);   /* ধাপ ২৮গ */
+                else if (done < nfiles)
                     snprintf(info, sizeof(info), " %d pictures   loading %d/%d ...", nfiles, done, nfiles);
                 else
-                    snprintf(info, sizeof(info), " %d pictures   click or Enter: open   arrows: choose   Esc / q: quit",
-                             nfiles);
+                    snprintf(info, sizeof(info), " %d pictures   click or Enter: open   arrows: choose   right-click: copy, rename, delete"
+                             "   Esc / q: quit", nfiles);
+                if (ui.pressed) msg[0] = 0;
             }
             ui_statusbar(s, 0, H - INFO_H, W, INFO_H, info);
         }

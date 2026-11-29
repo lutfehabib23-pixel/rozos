@@ -16,4 +16,11 @@ to see it big. Wheel / PgUp / PgDn / the scroll bar move the list;
 Left/right (or Space, the < > buttons) = previous/next picture of the
 folder, + - zoom (or the wheel), 0 = fit. Back, Esc or Backspace returns
 to the thumbnails; q quits.
+== Copy, cut, paste, rename, delete (phase 28c) ==
+Right-click a thumbnail: Open, Cut, Copy, Paste, Rename..., Delete...
+Right-click empty space: Paste, Refresh. Keys: Ctrl+X, Ctrl+C, Ctrl+V,
+F2 (rename), Del (delete - it asks first), F5 (read the folder again).
+The clipboard is the same as in [[filemanager|Files]] and on the
+[[desktop]]: copy a picture here and paste it in Files or on the desktop,
+or the other way round.
 Source: /usr/src/gfx/imgview.c. See [[graphics]].
