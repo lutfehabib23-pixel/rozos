@@ -68,6 +68,7 @@ uint64_t fb_height(void);
 int fb_region(uint64_t *virt, uint64_t *bytes);
 uint16_t fb_bpp(void);
 void     fb_put_cell(uint32_t col, uint32_t row, char ch, uint8_t fg, uint8_t bg);
+void     fb_debug_line(uint32_t row, const char *text);   /* ধাপ ২৭ক-৪: hangwatch */
 void     fb_draw_cursor(uint32_t col, uint32_t row, uint8_t color);
 void     fb_clear(uint8_t bg);
 /* ধাপ ১৩: /dev/fb0 (drivers/console/fbdev.c) */

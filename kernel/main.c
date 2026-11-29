@@ -63,7 +63,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.27.2-phase27a3"
+#define ROZOS_VERSION "0.27.3-phase27a4"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -377,6 +377,8 @@ static void init_processes(void)
 }
 
 /* কার্নেলের command line-এ word আছে কিনা (স্পেস দিয়ে আলাদা শব্দ) */
+void hangwatch_start(void);                  /* ধাপ ২৭ক-৪: kernel/lib/hangwatch.c */
+
 static int cmdline_has(const char *word)
 {
     const char *c = bootinfo()->cmdline;
@@ -957,6 +959,9 @@ static void init_vfs(void)
     usb_storage_ready();                     /* ধাপ ১৫খ: পেন ড্রাইভ এখন /mnt/usb-তে */
     kshot_start();                           /* ধাপ ২৭ক: টেক্সট কনসোলে Print Screen */
     klog_start();                            /* ধাপ ২৭ক-২: /var/log/kernel.log */
+    if (!cmdline_has("nohangwatch")) {
+        hangwatch_start();                   /* ধাপ ২৭ক-৪: আটকে গেলে পর্দার ওপরে কারণ */
+    }
 }
 
 void kmain(void)

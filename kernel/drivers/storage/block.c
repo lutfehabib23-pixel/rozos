@@ -53,6 +53,7 @@ static struct thread *flusher;
 static uint8_t *flush_buf;             /* পাশাপাশি chunk জোড়া লাগানোর জায়গা (BIG_WRITE) */
 static struct block_wb_stats wb;       /* kmon usbstat/disks */
 static struct kmutex block_lock = KMUTEX_INIT("block");   /* ধাপ ৬; ২৫খ-এ ওপরে আনা */
+struct thread *block_lock_owner(void) { return block_lock.owner; }   /* ধাপ ২৭ক-৪: hangwatch */
 
 /* ---------- নিবন্ধন ---------- */
 
@@ -544,10 +545,16 @@ static int flush_one_run(struct block_device *only)
     uint32_t ss, n, run = 1;
     size_t i;
     int err;
+    uint64_t now_ms = timer_uptime_ms();
 
     for (i = 0; i < CACHE_ENTRIES; i++) {
         struct cache_entry *e = &cache[i];
         if (!e->valid || !e->dirty || (only && e->dev != only)) {
+            continue;
+        }
+        /* ধাপ ২৭ক-৪: আগে ব্যর্থ লেখা ২ সেকেন্ড পরে তবেই আবার — আগে সাথে সাথে পরপর তিনবার
+         * চেষ্টা হতো (প্রতিটায় USB-র নিজের অপেক্ষা), তাতে সিস্টেম অনেকক্ষণ আটকে থাকত */
+        if (e->fails && now_ms - e->dirty_ms < 2000) {
             continue;
         }
         if (!first || (uintptr_t)e->dev < (uintptr_t)first->dev ||
@@ -598,6 +605,10 @@ static int flush_one_run(struct block_device *only)
             struct cache_entry *e = cache_find(dev, first->chunk + i);
             if (!e) {
                 continue;
+            }
+            /* ২৭ক-৪: লেখা-নিষেধ (-EROFS), ভুল অনুরোধ (-EINVAL) বা খুলে নেওয়া — আবার চেষ্টা বৃথা */
+            if (err == -EROFS || err == -EINVAL || err == -ENODEV) {
+                e->fails = 2;
             }
             if (++e->fails >= 3) {
                 cache_drop(e);                       /* বারবার চেষ্টা করে আটকে না থাকা */

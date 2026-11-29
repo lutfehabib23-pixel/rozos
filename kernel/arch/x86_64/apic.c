@@ -179,9 +179,12 @@ static void error_handler(struct interrupt_frame *f)
     lapic_eoi();
 }
 
+volatile uint64_t timer_irq_rip, timer_irq_cs;   /* ধাপ ২৭ক-৪: hangwatch — বাধা পাওয়া কোড কোথায় */
+
 static void timer_handler(struct interrupt_frame *f)
 {
-    (void)f;
+    timer_irq_rip = f->rip;
+    timer_irq_cs = f->cs;
     timer_core_tick();
     lapic_eoi();
 }

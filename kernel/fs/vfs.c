@@ -50,6 +50,7 @@ struct vfs_fdtable {
 static struct vfs_fdtable kernel_fdt;
 static struct vfs_fdtable *(*fdt_hook)(void);
 static struct kmutex vfs_lock = KMUTEX_INIT("vfs");
+struct thread *vfs_lock_owner(void) { return vfs_lock.owner; }   /* ধাপ ২৭ক-৪: hangwatch */
 
 #define LOCK()   kmutex_lock(&vfs_lock)
 #define UNLOCK() kmutex_unlock(&vfs_lock)

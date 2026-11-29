@@ -112,6 +112,7 @@ struct usb_dev {
     uint64_t st_cmds, st_rd, st_wr, st_bytes, st_ns, st_max_ns, st_lock_ns, st_lock_max_ns;
     uint64_t st_timeouts, st_stalls, st_errors, st_last_ms;
     uint64_t st_sense, st_retries, st_resets;   /* ধাপ ২৭ক-৩: কারণ জানা, আবার চেষ্টা, reset recovery */
+    uint64_t sick_ms, st_fastfail;              /* ধাপ ২৭ক-৪: পরপর গোলমালের পরে ৩ s সাথে সাথে EIO */
     uint8_t last_sense[3];                      /* key, ASC, ASCQ */
     /* HID */
     int iin, queued;
@@ -334,16 +335,23 @@ static int get_desc(struct usb_dev *d, uint8_t type, uint8_t index, uint16_t lan
 }
 
 /* ---------- bulk / interrupt (Normal TRB, পেজ ধরে ভাগ) ---------- */
+/* ধাপ ২৭ক-৪: একটা TRB কত বাইট — ৬৪ KiB-এর সীমা না পেরিয়ে (xHCI 4.11.7.1; বাফার পাশাপাশি
+ * physical পাতায়, dma()-র pmm_alloc_contiguous)। আগে ৪ KiB পাতা ধরে ভাগ হতো: ২৭ KB লেখা = ৭ TRB */
+static uint32_t trb_piece(uint64_t at, uint32_t left)
+{
+    uint32_t n = (uint32_t)(0x10000 - (at & 0xFFFF));
+    return n > left ? left : n;
+}
+
 static int transfer(struct usb_dev *d, int dci, uint64_t phys, uint32_t len, uint64_t ms)
 {
     struct usb_ep *ep = &d->ep[dci];
-    uint32_t off = 0, ntrb = 0, o;
+    uint32_t off = 0, ntrb = 0, o, mps = ep->mps ? ep->mps : 512;
     ep->done = 0;
     /* ধাপ ২৪ঙ: পুরো TD ring-এর শেষে না আঁটলে আগে No-Op TRB দিয়ে শুরুতে ঘুরে আসা —
      * তাহলে TD কখনো Link পেরোয় না (chain বিটের ওপরও পুরো নির্ভর নয়) */
     for (o = 0; o < len || (len == 0 && ntrb == 0);) {
-        uint32_t n = (uint32_t)(VMM_PAGE_SIZE - ((phys + o) & (VMM_PAGE_SIZE - 1)));
-        if (n > len - o) n = len - o;
+        uint32_t n = trb_piece(phys + o, len - o);
         ntrb++;
         o += n;
         if (!n) break;
@@ -352,11 +360,16 @@ static int transfer(struct usb_dev *d, int dci, uint64_t phys, uint32_t len, uin
         while (ep->ring.enq != 0) ring_push(&ep->ring, 0, 0, 0, (TRB_NOOP << 10));
     }
     do {
-        uint32_t n = (uint32_t)(VMM_PAGE_SIZE - ((phys + off) & (VMM_PAGE_SIZE - 1)));
+        uint32_t n = trb_piece(phys + off, len - off), rest, tds;
         int last;
-        if (n > len - off) n = len - off;
         last = off + n >= len;
-        ring_push(&ep->ring, (uint32_t)(phys + off), (uint32_t)((phys + off) >> 32), n,
+        /* ধাপ ২৭ক-৪: TD Size (বিট ২১:১৭) = এই TRB-এর পরে আর কয়টা packet বাকি (সর্বোচ্চ ৩১),
+         * শেষ TRB-এ ০। আগে সবসময় ০ ছিল — QEMU মানে না, আসল কন্ট্রোলার (B550-এর USB 2.0
+         * পোর্ট) তখন বহু-TRB লেখা মাঝপথে থামিয়ে দিত: ৩ KB ফাইল কপি হতো, ২৭ KB-তে EIO */
+        rest = len - off - n;
+        tds = last ? 0 : (rest + mps - 1) / mps;
+        if (tds > 31) tds = 31;
+        ring_push(&ep->ring, (uint32_t)(phys + off), (uint32_t)((phys + off) >> 32), n | (tds << 17),
                   (TRB_NORMAL << 10) | (1u << 2) | (last ? (1u << 5) : (1u << 4)));
         off += n;
     } while (off < len);
@@ -497,14 +510,53 @@ static void bot_reset_recovery(struct usb_dev *d)
  *   NOT READY (2) — একটু থেমে; UNIT ATTENTION (6) — সাথে সাথে; MEDIUM/HARDWARE (3/4) — আরেকবার;
  *   ILLEGAL REQUEST (5), DATA PROTECT (7) — চেষ্টা বৃথা। transport-এর গোলমাল → reset recovery।
  * মোট ৪ দফা। প্রথম কয়েকটা ঘটনা বুট-লগে (kernel.log) লেখা থাকে। */
+/* ধাপ ২৭ক-৪: hangwatch-এর জন্য — এখন কোন USB কমান্ড চলছে (টাইমার ইন্টারাপ্ট থেকে পড়া হয়) */
+static volatile struct {
+    const char *dev;
+    uint32_t lba, sectors;
+    int write, attempt;
+    uint64_t start_ms;                           /* 0 = কিছু চলছে না */
+} usb_watch;
+
+int usb_watch_text(char *out, size_t size)
+{
+    uint64_t st = usb_watch.start_ms, now = timer_uptime_ms();
+    if (!st || now < st || now - st < 5000) return 0;
+    ksnprintf(out, size, "USB /dev/%s: %s sector %u (%u sectors) waiting %u s, attempt %d",
+              usb_watch.dev ? usb_watch.dev : "?", usb_watch.write ? "write" : "read",
+              (unsigned)usb_watch.lba, (unsigned)usb_watch.sectors, (unsigned)((now - st) / 1000),
+              usb_watch.attempt + 1);
+    return 1;
+}
+
 static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len)
 {
     static int reported;
-    int attempt, r = -EIO;
+    int attempt, r = -EIO, transport = 0;
+    uint64_t t0 = timer_uptime_ms();
+    /* ধাপ ২৭ক-৪: একটু আগেই স্টিক বারবার সাড়া দেয়নি — আবার ২০ সেকেন্ড অপেক্ষা না করে সাথে
+     * সাথে EIO (cache-এর অনেকগুলো লেখা পরপর এলে আগে প্রতিটায় মিনিটখানেক আটকে থাকত) */
+    if (d->sick_ms && t0 - d->sick_ms < 3000) {
+        d->st_fastfail++;
+        return -EIO;
+    }
+    usb_watch.dev = d->bdev.name;
+    usb_watch.lba = (uint32_t)((cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5]);
+    usb_watch.sectors = (uint32_t)((cdb[7] << 8) | cdb[8]);
+    usb_watch.write = cdb[0] == 0x2A;
+    usb_watch.start_ms = t0;
     for (attempt = 0; attempt < 4; attempt++) {
-        if (attempt) d->st_retries++;
+        usb_watch.attempt = attempt;
+        if (attempt) {
+            d->st_retries++;
+            if (timer_uptime_ms() - t0 > 20000) break;   /* ২৭ক-৪: একটা কমান্ডে মোট ২০ s-এর বেশি নয় */
+        }
         r = bot_once(d, cdb, cdblen, in, len, d->buf_phys + VMM_PAGE_SIZE);
-        if (r == 0 || r == -ENODEV) return r;
+        if (r == 0 || r == -ENODEV) {
+            if (r == 0) d->sick_ms = 0;
+            usb_watch.start_ms = 0;
+            return r;
+        }
         if (r == 1) {
             uint8_t sc[6] = { 0x03, 0, 0, 0, 18, 0 }, *sd = d->buf + 1024;
             int key = -1;
@@ -523,8 +575,8 @@ static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, ui
                         (unsigned)((cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5]),
                         key < 0 ? 0xF : key, sd[12], sd[13], attempt < 3 ? " - trying again" : "");
             }
-            if (key == 5) return -EINVAL;
-            if (key == 7) return -EROFS;
+            if (key == 5) { usb_watch.start_ms = 0; return -EINVAL; }
+            if (key == 7) { usb_watch.start_ms = 0; return -EROFS; }
             if (key == 2) timer_sleep_ms(200);
             else if (key == 3 || key == 4 || key < 0) timer_sleep_ms(50);
             continue;
@@ -536,9 +588,19 @@ static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, ui
                     r == -ETIMEDOUT ? "no answer" : "transfer error", r);
         }
         bot_reset_recovery(d);
-        if (d->gone) return -ENODEV;
+        if (d->gone) { usb_watch.start_ms = 0; return -ENODEV; }
+        if (++transport >= 2) {                  /* ২৭ক-৪: দুবার সাড়া নেই — এখন আর নয় */
+            d->sick_ms = timer_uptime_ms();
+            if (reported < 8) {
+                reported++;
+                kprintf("[usb] /dev/%s: the drive is not answering - giving up on this %s\n", d->bdev.name,
+                        cdb[0] == 0x2A ? "write" : "command");
+            }
+            break;
+        }
     }
-    return r == 1 ? -EIO : r;
+    usb_watch.start_ms = 0;
+    return r == 1 ? -EIO : r < 0 ? r : -EIO;
 }
 
 static uint8_t *msc_data(struct usb_dev *d) { return d->buf + VMM_PAGE_SIZE; }
@@ -1244,6 +1306,7 @@ void usb_stat_dump(int reset)
             d->st_cmds = d->st_rd = d->st_wr = d->st_bytes = d->st_ns = d->st_max_ns = 0;
             d->st_lock_ns = d->st_lock_max_ns = d->st_timeouts = d->st_stalls = d->st_errors = 0;
             d->st_sense = d->st_retries = d->st_resets = 0;   /* ধাপ ২৭ক-৩ */
+            d->st_fastfail = 0;                             /* ধাপ ২৭ক-৪ */
             continue;
         }
         kprintf("/dev/%s  %s  (%s)\n", d->bdev.name, d->product,
@@ -1264,6 +1327,8 @@ void usb_stat_dump(int reset)
         kprintf("  drive said no %llu times (last sense %x/%02x/%02x), tried again %llu, resets %llu\n",
                 (unsigned long long)d->st_sense, d->last_sense[0], d->last_sense[1], d->last_sense[2],
                 (unsigned long long)d->st_retries, (unsigned long long)d->st_resets);
+        if (d->st_fastfail) kprintf("  gave up at once %llu times (drive was not answering)\n",
+                                    (unsigned long long)d->st_fastfail);   /* ধাপ ২৭ক-৪ */
     }
     /* ধাপ ২৫ক: কিবোর্ড/মাউস কতক্ষণ সেবা পায়নি (বড় হলে = তখন মাউস আটকে ছিল) */
     if (reset) hid_gap_max_ms = usbd_skips = 0;

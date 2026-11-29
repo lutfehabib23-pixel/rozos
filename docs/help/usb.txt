@@ -53,4 +53,16 @@ N, resets N". A write that still fails stays in the cache and is tried
 again later; after 3 failures it is given up and the lost size is printed.
 Sense key 7 = the stick is write-protected, 3 = medium error (worn
 flash), 2 = not ready, 6 = unit attention (just reset or changed).
+(phase 27a-4) If the stick does not answer twice, rozOS gives up on that
+write ("the drive is not answering") and for 3 seconds answers the next
+writes at once with an I/O error, so the desktop does not stop for minutes.
+A failed cached write is tried again after 2 seconds, not at once.
+
+== hangwatch: when everything stops (phase 27a-4) ==
+If the kernel stops switching tasks for 3 seconds, or a USB command waits
+more than 5 seconds, red lines appear at the very top of the screen (also
+over the desktop): which thread, the code address (rip), which USB sector,
+and who holds the file system locks. Take a photo of them. If the system
+runs again, the same lines are in `dmesg | grep -A3 hangwatch`.
+Boot option `nohangwatch` turns it off.
 See [[disks]], [[mount]], [[filemanager]].

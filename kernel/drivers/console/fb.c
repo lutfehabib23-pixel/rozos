@@ -138,6 +138,21 @@ static void fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t c
     }
 }
 
+/* ধাপ ২৭ক-৪: hangwatch — ডেস্কটপ (গ্রাফিক্স মোড) চললেও পর্দার ওপরে এক লাইন লেখা।
+ * টাইমার ইন্টারাপ্ট থেকে ডাকা হয়, তাই কোনো lock নয়; সারির বাকিটা লাল পটভূমিতে ভরা */
+void fb_debug_line(uint32_t row, const char *text)
+{
+    int saved = fb_graphics;
+    uint32_t c = 0;
+    if (!fb_ready || row >= rows) return;
+    fb_graphics = 0;
+    for (; c < cols; c++) {
+        char ch = *text ? *text++ : ' ';
+        fb_put_cell(c, row, ch, 15, 4);
+    }
+    fb_graphics = saved;
+}
+
 void fb_put_cell(uint32_t col, uint32_t row, char ch, uint8_t fg, uint8_t bg)
 {
     const uint8_t *glyph;

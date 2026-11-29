@@ -18,5 +18,6 @@ int usb_init(void);                              /* পাওয়া কন্
 int64_t usb_list(char *buf, size_t len);
 void usb_storage_ready(void);
 void usb_stat_dump(int reset);                   /* ধাপ ২৪ঘ: kmon usbstat [reset] */                     /* main.c: "/" mount হয়েছে — এখন auto-mount */
+int  usb_watch_text(char *out, size_t size);    /* ধাপ ২৭ক-৪: ৫ s-এর বেশি আটকে থাকা USB কমান্ড (hangwatch) */
 
 #endif
