@@ -816,7 +816,14 @@ static void launch_icon(int i)
         spawn(cmd);
         return;
     }
-    snprintf(cmd, sizeof(cmd), "%s '%s'", u->kind == UK_DIR ? "files" : u->kind == UK_IMAGE ? "imgview" : "code", u->path);
+    /* ধাপ ২৮ঘ: লেখার ফাইল (.txt .md .log .conf .ini .csv) Notepad-এ, বাকি Code-এ */
+    {
+        const char *dot = strrchr(u->path, '.');
+        int note = dot && (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".md") || !strcasecmp(dot, ".log") ||
+                           !strcasecmp(dot, ".conf") || !strcasecmp(dot, ".ini") || !strcasecmp(dot, ".csv"));
+        snprintf(cmd, sizeof(cmd), "%s '%s'", u->kind == UK_DIR ? "files" : u->kind == UK_IMAGE ? "imgview" :
+                 note ? "notepad" : "code", u->path);
+    }
     spawn(cmd);
 }
 
@@ -954,7 +961,7 @@ static void ctx_do(int id)
         unique_name(path, sizeof(path), "New text file", ".txt");
         fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
         if (fd >= 0) close(fd);
-        snprintf(cmd, sizeof(cmd), "code '%s'", path);
+        snprintf(cmd, sizeof(cmd), "notepad '%s'", path);   /* ধাপ ২৮ঘ: আগে Code */
         spawn(cmd);
         break;
     }

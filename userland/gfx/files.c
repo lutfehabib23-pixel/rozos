@@ -126,6 +126,9 @@ static void classify(struct ent *e)
     if (has_ext(n, ".pdf")) {                    /* ধাপ ২৬খ: PDF (rozpkg install rozpdf) */
         e->kind = 'd'; e->image = "file"; e->type = "PDF document"; return;
     }
+    if (has_ext(n, ".log") || has_ext(n, ".ini") || has_ext(n, ".csv")) {   /* ধাপ ২৮ঘ: Notepad-এ খোলে */
+        e->kind = 'd'; e->image = "file"; e->type = "Text"; return;
+    }
     if (has_ext(n, ".txt") || has_ext(n, ".md") || has_ext(n, ".conf") || has_ext(n, ".app") ||
         has_ext(n, ".mk") || has_ext(n, ".sh") || !strcmp(n, "Makefile") || has_ext(n, ".S") || has_ext(n, ".ld")) {
         e->kind = 'd'; e->image = "file"; e->type = "Text"; return;
@@ -374,6 +377,13 @@ static void check_child(void)
     }
 }
 
+/* ধাপ ২৮ঘ */
+static int is_notepad_file(const char *n)
+{
+    return has_ext(n, ".txt") || has_ext(n, ".md") || has_ext(n, ".log") || has_ext(n, ".conf") ||
+           has_ext(n, ".ini") || has_ext(n, ".csv");
+}
+
 static void open_entry(int i, int with_code)
 {
     char p[700];
@@ -395,6 +405,8 @@ static void open_entry(int i, int with_code)
         else ui_msgbox("Files", "To read PDF files, install the PDF reader:\n\n    rozpkg install rozpdf",
                        UI_MB_OK | UI_MB_INFO);
     }
+    /* ধাপ ২৮ঘ: লেখার ফাইল (.txt .md .log .conf .ini .csv) → Notepad (বড় ফাইলও খোলে); with_code 2 = Notepad-এ */
+    else if (with_code == 2 || (!with_code && is_notepad_file(E[i].name))) launch2("notepad", p);
     else if (with_code || E[i].kind == 'c' || E[i].kind == 'd') launch2("code", p);
     else if (E[i].kind == 'i') launch2("imgview", p);
     else if (E[i].kind == 'p') run_in_terminal(p);
@@ -1025,14 +1037,15 @@ static void terminal_here(void)
 
 /* ---------- মেনু ---------- */
 enum {
-    A_OPEN = 1, A_CODE, A_RUN, A_NEWDIR, A_NEWFILE, A_RENAME, A_DELETE, A_PROPS, A_QUIT,
+    A_OPEN = 1, A_CODE, A_NOTEPAD, A_RUN, A_NEWDIR, A_NEWFILE, A_RENAME, A_DELETE, A_PROPS, A_QUIT,
     A_COPY, A_CUT, A_PASTE, A_REFRESH, A_HIDDEN, A_BACK, A_UP, A_HOME, A_ROOT, A_TERM, A_ABOUT,
     A_LOCK, A_HIDE,                              /* ধাপ ১৯ছ */
     A_SELALL,                                    /* ধাপ ২৭ক-৩ */
     A_VLIST, A_VTHUMB, A_SNAME, A_SDATE, A_SSIZE, A_STYPE   /* ধাপ ২৮খ */
 };
 static const struct ui_menuitem file_items[] = {
-    { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Run in terminal", NULL, A_RUN },
+    { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Open with Notepad", NULL, A_NOTEPAD },
+    { "Run in terminal", NULL, A_RUN },
     { "-", NULL, 0 }, { "New folder...", "Ctrl+N", A_NEWDIR }, { "New file...", NULL, A_NEWFILE },
     { "Rename...", "F2", A_RENAME }, { "Delete", "Del", A_DELETE }, { "Properties", NULL, A_PROPS },
     { "Lock / Unlock...", "Ctrl+L", A_LOCK }, { "Hide / Unhide", NULL, A_HIDE },
@@ -1053,7 +1066,7 @@ static const struct ui_menuitem go_items[] = {
 };
 static const struct ui_menuitem help_items[] = { { "About Files", "F1", A_ABOUT } };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 14 }, { "Edit", edit_items, 5 }, { "View", view_items, 11 },
+    { "File", file_items, 15 }, { "Edit", edit_items, 5 }, { "View", view_items, 11 },
     { "Go", go_items, 4 }, { "Help", help_items, 1 }
 };
 
@@ -1088,6 +1101,7 @@ static void action(int a)
     switch (a) {
     case A_OPEN: open_entry(sel, 0); break;
     case A_CODE: if (sel >= 0 && !E[sel].isdir) open_entry(sel, 1); break;
+    case A_NOTEPAD: if (sel >= 0 && !E[sel].isdir && !E[sel].locked) open_entry(sel, 2); break;   /* ধাপ ২৮ঘ */
     case A_RUN:
         if (sel >= 0 && !E[sel].isdir) { char p[700]; join(p, sizeof(p), cwd, E[sel].name); run_in_terminal(p); }
         break;
@@ -1431,6 +1445,7 @@ static void frame(void)
                 int n = 0, lk = E[sel].locked, dir = E[sel].isdir;
                 m[n].label = lk ? "Unlock..." : "Open"; m[n].shortcut = "Enter"; m[n++].id = A_OPEN;
                 if (!dir && !lk) { m[n].label = "Open with Code"; m[n].shortcut = NULL; m[n++].id = A_CODE; }
+                if (!dir && !lk) { m[n].label = "Open with Notepad"; m[n].shortcut = NULL; m[n++].id = A_NOTEPAD; }
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 m[n].label = "Copy"; m[n].shortcut = "Ctrl+C"; m[n++].id = A_COPY;
                 m[n].label = "Cut"; m[n].shortcut = "Ctrl+X"; m[n++].id = lk ? -1 : A_CUT;

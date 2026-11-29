@@ -1,0 +1,41 @@
+# Notepad - text editor with tabs, for very big files too (phase 28d)
+  `notepad`             a new empty tab
+  `notepad a.txt b.log` each file in its own tab
+Also: Start > Tools > Notepad. Double-click a .txt .md .log .conf .ini or
+.csv file in [[filemanager|Files]] or on the [[desktop]]; "Open with
+Notepad" in the right-click menu opens any file. "New text file" on the
+desktop opens Notepad.
+
+== Tabs ==
+  Ctrl+N or Ctrl+T or [+]   new tab          Ctrl+W or [x]   close tab
+  Ctrl+Tab / Ctrl+Shift+Tab next / previous tab
+A * before the name = not saved yet. Closing asks "Save changes?".
+
+== Keys ==
+  Ctrl+O open     Ctrl+S save     F12 save as     Ctrl+Q exit
+  Ctrl+Z undo     Ctrl+Y redo     (undo goes back word by word)
+  Ctrl+X/C/V cut/copy/paste       Del delete      Ctrl+A select all
+  F5 time and date                arrows, Home/End, PgUp/PgDn,
+  Ctrl+arrows = word, Ctrl+Home/End = start/end, Shift = select
+Mouse: click, drag to select, double-click = word, wheel = scroll,
+right-click = Undo, Cut, Copy, Paste, Delete, Select all.
+
+== Big files (up to 2 GB and more) ==
+A big file opens at once: only the part on the screen is read from the
+disk (8 MB cache). Lines are counted in the background - the status bar
+says "Counting lines 43%" and shows "Ln ?" until it is done. Editing a
+2 GB file is instant too (the changes are kept as a list of pieces).
+Saving writes NAME.rozsave~ first and renames it at the end, so the old
+file is safe if something goes wrong (for example "no space left").
+Files smaller than 16 MB are read into memory; after saving a bigger
+file its undo history starts again.
+A line longer than 64 KB is shown in pieces of 64 KB.
+
+== Status bar ==
+Ln, Col | lines | size | Windows (CRLF) or Unix (LF) | UTF-8 (or UTF-8
+BOM) | read-only. View > Line ends sets what Enter writes. A file you may
+not write opens read-only: use Save as.
+
+Coming in phase 28d-2: Find/Replace, Go to line, word wrap, zoom, font,
+other encodings, Bangla typing, and the tabs coming back after a restart.
+Source: /usr/src/gfx/notepad.c

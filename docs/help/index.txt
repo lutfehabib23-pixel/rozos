@@ -54,6 +54,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[signals]]         Ctrl+C, process groups    [[pty]] PTYs and Unix sockets
   [[rozui]]           widgets for your own programs: buttons, menus, dialogs
   [[code]]            Code - the graphical C editor   [[filemanager]] Files
+  [[notepad]]         Notepad - text editor with tabs, opens 2 GB files at once
   [[icons]]           put your own pictures on the icons
   [[rozlock]]         lock a folder with a secret (encrypted); hide and show
 
