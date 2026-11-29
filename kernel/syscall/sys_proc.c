@@ -182,7 +182,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.27.3-phase27a4", "phase27a4", "x86_64", "(none)"
+        "rozOS", "rozos", "0.28.0-phase28a", "phase28a", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -240,8 +240,9 @@ static int64_t sys_clock_gettime(struct interrupt_frame *f, uint64_t clk, uint64
     (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (clk == CLOCK_REALTIME) {
-        ts.tv_sec = clock_unix_time();
-        ts.tv_nsec = (int64_t)(ns % 1000000000ULL);
+        int64_t ms = clock_unix_time_ms();       /* ধাপ ২৮ক: সংশোধিত সময়, মিলিসেকেন্ড পর্যন্ত */
+        ts.tv_sec = ms / 1000;
+        ts.tv_nsec = (ms % 1000) * 1000000 + (int64_t)(ns % 1000000ULL);
     } else if (clk == CLOCK_MONOTONIC) {
         ts.tv_sec = (int64_t)(ns / 1000000000ULL);
         ts.tv_nsec = (int64_t)(ns % 1000000000ULL);
@@ -254,6 +255,20 @@ static int64_t sys_clock_gettime(struct interrupt_frame *f, uint64_t clk, uint64
 /* ধাপ ৭: /bin/kmon — kmon আলাদা কার্নেল-থ্রেডে চলে (কার্নেলের fd টেবিল ও cwd নিয়ে),
  * ডাকা প্রসেস "exit" না দেওয়া পর্যন্ত ঘুমিয়ে থাকে */
 static struct thread *kmon_waiter;
+
+/* ধাপ ২৮ক: clock_settime (227) — শুধু CLOCK_REALTIME; RTC-তে লেখা হয় না (Windows-এর ঘড়ি
+ * অক্ষত থাকে), প্রতি বুটে init আবার ঠিক করে (rtc=local / NTP) */
+static int64_t sys_clock_settime(struct interrupt_frame *f, uint64_t clk, uint64_t uts, uint64_t a3,
+                                 uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct linux_timespec ts;
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (clk != CLOCK_REALTIME) return -EINVAL;
+    if (copy_from_user(&ts, (const void *)(uintptr_t)uts, sizeof(ts)) < 0) return -EFAULT;
+    if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000) return -EINVAL;
+    clock_set_unix_ms(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    return 0;
+}
 static volatile int kmon_busy, kmon_done;
 
 static int kmon_thread(void *arg)
@@ -507,6 +522,7 @@ void sys_proc_register(void)
     syscall_register(SYS_uname, sys_uname, "uname");
     syscall_register(SYS_arch_prctl, sys_arch_prctl, "arch_prctl");
     syscall_register(SYS_clock_gettime, sys_clock_gettime, "clock_gettime");
+    syscall_register(227, sys_clock_settime, "clock_settime");      /* ধাপ ২৮ক */
     proc_signal_init();                          /* ধাপ ১৬খ-১: rt_sigaction … sigaltstack, alarm */
     futex_init();                                /* ধাপ ১৬খ-২ */
 }

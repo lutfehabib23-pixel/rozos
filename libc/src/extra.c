@@ -764,7 +764,15 @@ int pselect(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct timespec 
 
 /* ================= sys/time.h, utime.h ================= */
 
-int settimeofday(const struct timeval *tv, const void *tz) { (void)tv; (void)tz; errno = EPERM; return -1; }
+int settimeofday(const struct timeval *tv, const void *tz)   /* ধাপ ২৮ক */
+{
+    struct timespec ts;
+    (void)tz;
+    if (!tv) return 0;
+    ts.tv_sec = tv->tv_sec;
+    ts.tv_nsec = tv->tv_usec * 1000;
+    return clock_settime(CLOCK_REALTIME, &ts);
+}
 
 int utimes(const char *path, const struct timeval tv[2])
 {

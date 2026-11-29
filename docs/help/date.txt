@@ -7,4 +7,5 @@ The time zone comes from $TZ, else from the first line of /etc/TZ,
 else it is UTC. Set Bangladesh time for good:  `echo Asia/Dhaka > /etc/TZ`
 (or TZ="<+06>-6"; rules with summer time work too: EST5EDT,M3.2.0,M11.1.0).
 The kernel reads the clock once at boot (from the bootloader) and counts
-timer ticks after that.   Back to [[programs]].
+timer ticks after that; `rozntp` and Settings > Date & Time can set it
+(phase 28a, see [[time]]).   Back to [[programs]].

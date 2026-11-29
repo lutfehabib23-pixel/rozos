@@ -42,6 +42,57 @@ static int conf_wants_desktop(void)
     return desktop;
 }
 
+/* ধাপ ২৮ক: /etc/rozos.conf-এর একটা মান (না থাকলে def) */
+static void conf_value(const char *key, char *out, size_t size, const char *def)
+{
+    FILE *f = fopen("/etc/rozos.conf", "r");
+    char line[160];
+    size_t kl = strlen(key);
+    snprintf(out, size, "%s", def);
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        if (!strncmp(line, key, kl) && line[kl] == '=') {
+            line[strcspn(line, "\r\n")] = 0;
+            snprintf(out, size, "%s", line + kl + 1);
+        }
+    }
+    fclose(f);
+}
+
+/* ধাপ ২৮ক: পিসির ঘড়ি (RTC) স্থানীয় সময়ে থাকলে (Windows) — rtc=local — কার্নেলের ঘড়ি
+ * থেকে utc_offset বাদ, তবেই সত্যিকার UTC। তারপর পেছনে rozntp (নেট পেলে ঠিক সময়, আর
+ * rtc= নিজে ঠিক করে রাখে)। ntp=off দিলে নেট থেকে নয়। */
+static void setup_clock(void)
+{
+    char v[32], ntp[16];
+    struct stat st;
+    conf_value("rtc", v, sizeof(v), "utc");
+    if (!strcmp(v, "local")) {
+        char o[32];
+        int hh = 0, mm = 0, sign = 1;
+        const char *p = o;
+        struct timespec ts;
+        conf_value("utc_offset", o, sizeof(o), "+00:00");
+        if (*p == '-') { sign = -1; p++; } else if (*p == '+') p++;
+        sscanf(p, "%d:%d", &hh, &mm);
+        if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+            ts.tv_sec -= sign * (hh * 3600L + mm * 60L);
+            clock_settime(CLOCK_REALTIME, &ts);
+        }
+    }
+    conf_value("ntp", ntp, sizeof(ntp), "on");
+    if (strcmp(ntp, "off") != 0 && stat("/bin/rozntp", &st) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            static char *const argv[] = { "rozntp", "-b", NULL };
+            int fd = open("/dev/null", O_RDWR);
+            if (fd >= 0) { dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
+            execve("/bin/rozntp", argv, shell_envp);
+            _exit(127);
+        }
+    }
+}
+
 /* serial-এ shell (ডেস্কটপ চলার সময়) */
 static pid_t start_serial_shell(void)
 {
@@ -140,6 +191,7 @@ int main(int argc, char **argv)
         return 1;
     }
     apply_console_font();
+    setup_clock();                               /* ধাপ ২৮ক */
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {
         int r = run_desktop();
         if (r > 0) printf("\ninit: the desktop ended (code %d) - text console\n", r);

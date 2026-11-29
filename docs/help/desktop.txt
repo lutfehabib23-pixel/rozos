@@ -42,6 +42,13 @@ Phase 24a: files and folders also have Delete... - it asks "Are you
 sure...?" and deletes only after Yes (a folder with everything in it).
 A locked folder cannot be deleted: Unlock it first. (The helper is
 `deldlg PATH`; Files has the same Delete on its toolbar.)
+Phase 28a: your own files and folders also have Cut, Copy and Rename...;
+folders have "Paste into folder", and the empty desktop shows Paste when
+something was copied. The clipboard is shared with [[filemanager|Files]]:
+copy on the desktop, paste in Files, and the other way round (a paste
+shows the same progress panel as Files; helpers `files --paste DIR`,
+`files --rename PATH`). A locked folder can be copied, not cut or renamed.
+Click the clock at the top right for a calendar (see [[time]]).
 
 == Windows ==
 Drag the title bar to move, drag the bottom-right corner to resize,

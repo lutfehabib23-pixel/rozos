@@ -6,13 +6,29 @@
 #include <rozos/timer.h>
 #include <rozos/printf.h>
 
+/* ধাপ ২৮ক: clock_settime দিয়ে সংশোধন (NTP, বা RTC স্থানীয় সময়ে থাকলে) — মিলিসেকেন্ডে */
+static int64_t clock_delta_ms;
+
 int64_t clock_unix_time(void)
 {
+    return clock_unix_time_ms() / 1000;
+}
+
+int64_t clock_unix_time_ms(void)
+{
     int64_t boot = bootinfo()->boot_unix_time;
-    if (boot <= 0) {
+    if (boot <= 0 && !clock_delta_ms) {
         return 0;
     }
-    return boot + (int64_t)(timer_uptime_ms() / 1000);
+    if (boot < 0) boot = 0;
+    return boot * 1000 + (int64_t)timer_uptime_ms() + clock_delta_ms;
+}
+
+void clock_set_unix_ms(int64_t ms)
+{
+    int64_t boot = bootinfo()->boot_unix_time;
+    if (boot < 0) boot = 0;
+    clock_delta_ms = ms - (boot * 1000 + (int64_t)timer_uptime_ms());
 }
 
 /* Howard Hinnant-এর "days from civil"-এর উল্টো: 1970-01-01 থেকে দিন → তারিখ */

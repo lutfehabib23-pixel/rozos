@@ -1,0 +1,26 @@
+# time - the clock, Dhaka time, internet time (phase 28a)
+The desktop clock shows local time: UTC plus utc_offset from
+/etc/rozos.conf (Dhaka = +06:00). Click it for a calendar.
+
+== Why the clock was 6 hours ahead ==
+A PC that also runs Windows keeps its own clock (the RTC) in local time.
+rozOS read it as UTC and then added +06:00 again (23:42 became 05:42).
+Now:
+  - at every start, when the network is up, `rozntp` asks a time server
+    (time.google.com, pool.ntp.org ...) and sets the right time
+  - if the PC clock was wrong by exactly utc_offset, rozntp saves
+    rtc=local in /etc/rozos.conf, so the next start is right even
+    without network (init subtracts utc_offset)
+The PC clock itself is never changed, so Windows stays right.
+
+== Settings > Date & Time ==
+  Time zone      - / + (half hours), or the Dhaka button
+  The PC's own clock   keeps local time (Windows) / keeps UTC
+  Internet time  on/off at every start, "Update now"
+  Set by hand    2026-11-29 23:45 then Set (until the next start)
+
+== Commands ==
+  `rozntp`          set the time from the internet, say how wrong it was
+  `rozntp -n`       only show      `rozntp SERVER`   your own server
+  `date`            see [[date]]
+In /etc/rozos.conf: utc_offset=+06:00, rtc=local|utc, ntp=on|off.

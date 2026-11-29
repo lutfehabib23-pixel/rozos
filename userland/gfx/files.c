@@ -720,6 +720,79 @@ static void do_delete(void)
     }
 }
 
+/* ধাপ ২৮ক: ভাগ করা clipboard — /tmp/.rozfiles-clip: প্রথম লাইন "copy" বা "cut", তারপর
+ * প্রতি লাইনে একটা পুরো পথ। ডেস্কটপ (rozwm), Files আর Images একই ফাইল পড়ে-লেখে, তাই
+ * এক জায়গায় Copy করে অন্য জায়গায় Paste করা যায়। */
+#define CLIP_FILE "/tmp/.rozfiles-clip"
+static long clip_mtime = -1;
+
+static void clip_save(void)
+{
+    FILE *f = fopen(CLIP_FILE, "w");
+    int i;
+    struct stat st;
+    if (!f) return;
+    fprintf(f, "%s\n", clip_cut ? "cut" : "copy");
+    for (i = 0; i < nclip; i++) fprintf(f, "%s\n", clipv[i]);
+    fclose(f);
+    if (stat(CLIP_FILE, &st) == 0) clip_mtime = (long)st.st_mtime;
+}
+
+/* অন্য প্রোগ্রাম বদলালে আবার পড়া (না থাকলে খালি) */
+static void clip_load(void)
+{
+    struct stat st;
+    FILE *f;
+    char line[700];
+    int cap = 0;
+    if (stat(CLIP_FILE, &st) < 0) {
+        if (clip_mtime != -1 || nclip) {
+            free_paths(clipv, nclip);
+            clipv = NULL;
+            nclip = 0;
+            clip_path[0] = '\0';
+        }
+        clip_mtime = -1;
+        return;
+    }
+    if ((long)st.st_mtime == clip_mtime) return;
+    clip_mtime = (long)st.st_mtime;
+    f = fopen(CLIP_FILE, "r");
+    if (!f) return;
+    free_paths(clipv, nclip);
+    clipv = NULL;
+    nclip = 0;
+    clip_path[0] = '\0';
+    clip_cut = 0;
+    if (fgets(line, sizeof(line), f)) clip_cut = !strncmp(line, "cut", 3);
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0]) continue;
+        if (nclip >= cap) {
+            char **nv;
+            cap = cap ? cap * 2 : 16;
+            nv = (char **)realloc(clipv, (size_t)cap * sizeof(char *));
+            if (!nv) break;
+            clipv = nv;
+        }
+        clipv[nclip] = strdup(line);
+        if (!clipv[nclip]) break;
+        nclip++;
+    }
+    fclose(f);
+    if (nclip) snprintf(clip_path, sizeof(clip_path), "%s", clipv[0]);
+}
+
+static void clip_clear(void)
+{
+    free_paths(clipv, nclip);
+    clipv = NULL;
+    nclip = 0;
+    clip_path[0] = '\0';
+    unlink(CLIP_FILE);
+    clip_mtime = -1;
+}
+
 static void do_copy(int cut)
 {
     int i, n;
@@ -738,6 +811,7 @@ static void do_copy(int cut)
     nclip = n;
     snprintf(clip_path, sizeof(clip_path), "%s", clipv[0]);
     clip_cut = cut;
+    clip_save();                                 /* ধাপ ২৮ক: ডেস্কটপ/Images-ও দেখবে */
     if (n == 1) {
         const char *b = strrchr(clipv[0], '/');
         snprintf(status_msg, sizeof(status_msg), "%s %s - now Paste (Ctrl+V) in another folder", cut ? "Cut" : "Copied",
@@ -753,6 +827,7 @@ static void do_paste(void)
     const char *b;
     int rc = 0, i, done = 0, skipped = 0, stop = 0;
     long t0;
+    clip_load();                                 /* ধাপ ২৮ক: হয়তো ডেস্কটপ বা Images-এ কপি করা */
     if (!nclip) { snprintf(status_msg, sizeof(status_msg), "Nothing to paste"); return; }
     t0 = gfx_ticks_ms();
     job_begin(clip_cut ? "Moving" : "Copying", clipv, nclip, cwd);
@@ -803,10 +878,7 @@ static void do_paste(void)
                       done == 1 ? "" : "s", sz, secs, skipped ? " - some were skipped" : "");
     }
     if (clip_cut && !job.cancel && !stop) {
-        free_paths(clipv, nclip);
-        clipv = NULL;
-        nclip = 0;
-        clip_path[0] = '\0';
+        clip_clear();                            /* ২৮ক: সরানো শেষ — ভাগ করা ফাইলও মোছা */
     }
     read_dir(first[0] ? first : NULL);
 }
@@ -963,6 +1035,7 @@ static void frame(void)
     const struct ui_theme *t = ui_theme_get();
     gfx_surface *s = U.s;
     int W = U.w, H = U.h, a, x, y, ly, lh, lx, lw, rows, i, saved_key = 0, saved_mods = 0;
+    clip_load();                                 /* ধাপ ২৮ক: অন্য প্রোগ্রামের Copy/Cut */
     if (U.pressed || U.key) status_msg[0] = '\0';    /* নতুন কাজে পুরোনো বার্তা মুছে যায় */
     /* লেখার ঘরে টাইপ চলছে: কী মেনুর শর্টকাটে নয়, ঘরেই যাবে (Delete যেন ফাইল না মোছে) */
     if (U.focus) { saved_key = U.key; saved_mods = U.mods; U.key = 0; }
@@ -1211,10 +1284,54 @@ static void frame(void)
     }
 }
 
+/* ধাপ ২৮ক: ডেস্কটপ (rozwm) আর Images-এর জন্য ছোট কাজ — নিজের ছোট উইন্ডোতে, শেষে বেরিয়ে যায়:
+ *   files --paste DIR    ভাগ করা clipboard DIR-এ (অগ্রগতির প্যানেল, নাম মিললে প্রশ্ন)
+ *   files --rename PATH  নতুন নাম চেয়ে বদলানো */
+static int helper_main(const char *what, const char *arg)
+{
+    if (!strcmp(what, "--paste")) {
+        if (gfx_init_window("Paste", 540, 260) < 0) return 1;
+        ui_init(&U);
+        snprintf(cwd, sizeof(cwd), "%s", arg);
+        clip_load();
+        if (!nclip) {
+            ui_msgbox("Paste", "Nothing to paste - Copy or Cut something first.", UI_MB_OK | UI_MB_INFO);
+        } else {
+            gfx_clear(U.s, ui_theme_get()->window_bg);
+            do_paste();
+            if (strncmp(status_msg, "Copied", 6) && strncmp(status_msg, "Moved", 5) && strncmp(status_msg, "Stopped", 7))
+                ui_msgbox("Paste", status_msg, UI_MB_OK | UI_MB_INFO);
+        }
+    } else if (!strcmp(what, "--rename")) {
+        char dir[512], name[256], old[256], b[700];
+        const char *sl = strrchr(arg, '/');
+        if (!sl) return 1;
+        snprintf(dir, sizeof(dir), "%.*s", (int)(sl - arg) ? (int)(sl - arg) : 1, arg);
+        snprintf(old, sizeof(old), "%s", sl + 1);
+        snprintf(name, sizeof(name), "%s", old);
+        if (gfx_init_window("Rename", 460, 170) < 0) return 1;
+        ui_init(&U);
+        gfx_clear(U.s, ui_theme_get()->window_bg);
+        if (ui_inputbox("Rename", "New name:", name, sizeof(name)) && name[0] && strcmp(name, old)) {
+            join(b, sizeof(b), dir, name);
+            if (strchr(name, '/')) ui_msgbox("Rename", "A name cannot contain '/'.", UI_MB_OK | UI_MB_ERROR);
+            else if (access(b, F_OK) == 0) ui_msgbox("Rename", "That name is already used.", UI_MB_OK | UI_MB_ERROR);
+            else if (move_path(arg, b) != 0) {
+                char m[600];
+                snprintf(m, sizeof(m), "Cannot rename:\n%s", strerror(errno));
+                ui_msgbox("Rename", m, UI_MB_OK | UI_MB_ERROR);
+            }
+        }
+    } else return 2;
+    gfx_quit();
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *start = argc > 1 ? argv[1] : NULL;
     char title[96];
+    if (argc > 2 && (!strcmp(argv[1], "--paste") || !strcmp(argv[1], "--rename"))) return helper_main(argv[1], argv[2]);
     if (gfx_init_window("Files", 880, 600) < 0) {
         perror("files: no screen");
         return 1;

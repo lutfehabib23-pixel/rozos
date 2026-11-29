@@ -14,6 +14,8 @@ struct clock_tm {
 };
 
 int64_t clock_unix_time(void);                  /* 0 = অজানা */
+int64_t clock_unix_time_ms(void);               /* ধাপ ২৮ক: মিলিসেকেন্ডে */
+void    clock_set_unix_ms(int64_t ms);          /* ধাপ ২৮ক: clock_settime (NTP / rtc=local) */
 void    clock_to_tm(int64_t t, struct clock_tm *tm);
 /* "2026-11-20 06:30:00 UTC" */
 void    clock_format(int64_t t, char *buf, size_t size);

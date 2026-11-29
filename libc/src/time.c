@@ -660,12 +660,16 @@ int clock_getres(clockid_t clk, struct timespec *ts)
     return 0;
 }
 
+/* ধাপ ২৮ক: কার্নেলের ঘড়ি বসানো (RTC-তে লেখা হয় না) */
+long __syscall6(long n, long a, long b, long c, long d, long e, long f);
 int clock_settime(clockid_t clk, const struct timespec *ts)
 {
-    (void)clk;
-    (void)ts;
-    errno = EPERM;                              /* RTC-তে লেখা এখনো নেই */
-    return -1;
+    long r = __syscall6(227, (long)clk, (long)ts, 0, 0, 0, 0);
+    if (r < 0) {
+        errno = (int)-r;
+        return -1;
+    }
+    return 0;
 }
 
 int clock_nanosleep(clockid_t clk, int flags, const struct timespec *req, struct timespec *rem)

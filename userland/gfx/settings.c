@@ -42,9 +42,9 @@
 #define MAXAPP      96
 #define MAXROW      128
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PROC, S_DISKS, S_NET, S_FONTS, S_COUNT };   /* ধাপ ২৩ক: Fonts */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PROC, S_DISKS, S_NET, S_FONTS, S_TIME, S_COUNT };   /* ২৩ক Fonts, ২৮ক Date & Time */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Processes", "Disks", "Network",
-                                               "Fonts" };
+                                               "Fonts", "Date & Time" };
 static int section, nav_top;
 static char status[200];
 
@@ -738,6 +738,147 @@ static void page_fonts(ui_ctx *u, int x, int y, int w, int h)
     }
 }
 
+/* ================= Date & Time (ধাপ ২৮ক) ================= */
+
+static long off_seconds(const char *off)
+{
+    int sign = off[0] == '-' ? -1 : 1, hh = 0, mm = 0;
+    sscanf(off + (off[0] == '+' || off[0] == '-'), "%d:%d", &hh, &mm);
+    return sign * (hh * 3600L + mm * 60L);
+}
+
+static void fmt_off(long s, char *out, size_t n)
+{
+    long a = s < 0 ? -s : s;
+    snprintf(out, n, "%c%02ld:%02ld", s < 0 ? '-' : '+', a / 3600, a / 60 % 60);
+}
+
+static int time_inited, ntp_on = 1, rtc_local, ntp_asked;
+static char manual[40];
+
+static void page_time(ui_ctx *u, int x, int y, int w, int h)
+{
+    const struct ui_theme *T = ui_theme_get();
+    char off[16], v[32], line[200], when[80];
+    time_t now = time(NULL);
+    struct tm tm;
+    long os;
+    int yy = y + 4, old;
+    FILE *f;
+    (void)h;
+    conf_get("utc_offset", off, sizeof(off), "+00:00");
+    os = off_seconds(off);
+    if (!time_inited) {
+        time_inited = 1;
+        conf_get("ntp", v, sizeof(v), "on");
+        ntp_on = strcmp(v, "off") != 0;
+        conf_get("rtc", v, sizeof(v), "utc");
+        rtc_local = !strcmp(v, "local");
+    }
+    now += os;
+    gmtime_r(&now, &tm);
+    strftime(when, sizeof(when), "%H:%M:%S", &tm);
+    {
+        static gfx_font *big;
+        if (!big) big = gfx_font_system(0, 40);
+        gfx_text(u->s, big, x, yy, when, T->text);
+    }
+    strftime(when, sizeof(when), "%A, %d %B %Y", &tm);
+    snprintf(line, sizeof(line), "%s   (UTC%s)", when, off);
+    ui_label(u->s, x, yy + 56, line, T->text);
+    yy += 92;
+
+    /* সময় অঞ্চল */
+    ui_groupbox(u->s, x, yy, w - 10, 62, "Time zone (offset from UTC)");
+    ui_label(u->s, x + 12, yy + 28, off, T->text);
+    {
+        long ns = os;
+        if (ui_do_button(u, x + 90, yy + 22, 34, 26, "-")) ns -= 1800;
+        if (ui_do_button(u, x + 128, yy + 22, 34, 26, "+")) ns += 1800;
+        if (ns != os && ns >= -12 * 3600 && ns <= 14 * 3600) {
+            fmt_off(ns, off, sizeof(off));
+            if (conf_set("utc_offset", off) == 0)
+                snprintf(status, sizeof(status), "Time zone UTC%s saved - the desktop clock follows within a minute", off);
+        }
+    }
+    if (ui_do_button(u, x + 176, yy + 22, 160, 26, "Dhaka (UTC+06:00)")) {
+        if (conf_set("utc_offset", "+06:00") == 0) snprintf(status, sizeof(status), "Time zone: Dhaka, UTC+06:00");
+    }
+    yy += 74;
+
+    /* পিসির ঘড়ি (RTC) */
+    ui_groupbox(u->s, x, yy, w - 10, 84, "The PC's own clock (RTC)");
+    old = rtc_local;
+    ui_do_radio(u, x + 12, yy + 24, "keeps local time (Windows on the same PC does this)", &rtc_local, 1);
+    ui_do_radio(u, x + 12, yy + 50, "keeps UTC (Linux, QEMU)", &rtc_local, 0);
+    if (old != rtc_local) {
+        struct timespec ts;
+        /* এখনই ঠিক করা: local হলে ঘড়ি থেকে offset বাদ, utc হলে যোগ */
+        if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+            ts.tv_sec += rtc_local ? -os : os;
+            clock_settime(CLOCK_REALTIME, &ts);
+        }
+        conf_set("rtc", rtc_local ? "local" : "utc");
+        snprintf(status, sizeof(status), "Saved rtc=%s - the clock is corrected now and at every start",
+                 rtc_local ? "local" : "utc");
+    }
+    yy += 96;
+
+    /* ইন্টারনেট থেকে */
+    ui_groupbox(u->s, x, yy, w - 10, 92, "Internet time");
+    if (ui_do_check(u, x + 12, yy + 24, "Set the time from the internet at every start", &ntp_on))
+        conf_set("ntp", ntp_on ? "on" : "off");
+    if (ui_do_button(u, x + 12, yy + 52, 120, 28, "Update now")) {
+        const char *argv[2] = { "rozntp", NULL };
+        unlink("/tmp/.rozntp");
+        ui_launch(argv, NULL);
+        ntp_asked = 1;
+        snprintf(status, sizeof(status), "Asking a time server...");
+    }
+    line[0] = 0;
+    if ((f = fopen("/tmp/.rozntp", "r")) != NULL) {
+        char srv[64];
+        long long t = 0, d = 0;
+        if (fscanf(f, "ok %63s %lld %lld", srv, &t, &d) == 3) {
+            time_t lt = (time_t)t + os;
+            struct tm t2;
+            gmtime_r(&lt, &t2);
+            strftime(when, sizeof(when), "%H:%M", &t2);
+            snprintf(line, sizeof(line), "last update %s from %s (was off by %lld s)", when, srv, d);
+            if (ntp_asked) { ntp_asked = 0; snprintf(status, sizeof(status), "The clock is now right (%s)", srv); }
+        } else {
+            snprintf(line, sizeof(line), "no answer from a time server (network?)");
+            if (ntp_asked) { ntp_asked = 0; snprintf(status, sizeof(status), "No answer from a time server"); }
+        }
+        fclose(f);
+    } else if (!ntp_asked) {
+        snprintf(line, sizeof(line), "not updated from the internet in this session");
+    }
+    ui_label(u->s, x + 146, yy + 58, line, T->text_dim);
+    yy += 104;
+
+    /* হাতে বসানো */
+    ui_label(u->s, x, yy + 6, "Set by hand (local):", T->text);
+    if (!manual[0]) {
+        strftime(manual, sizeof(manual), "%Y-%m-%d %H:%M", &tm);
+    }
+    ui_do_textbox(u, x + 170, yy, 170, manual, sizeof(manual));
+    if (ui_do_button(u, x + 350, yy, 70, 28, "Set")) {
+        struct tm m;
+        memset(&m, 0, sizeof(m));
+        if (sscanf(manual, "%d-%d-%d %d:%d", &m.tm_year, &m.tm_mon, &m.tm_mday, &m.tm_hour, &m.tm_min) == 5) {
+            struct timespec ts;
+            m.tm_year -= 1900;
+            m.tm_mon -= 1;
+            ts.tv_sec = timegm(&m) - os;
+            ts.tv_nsec = 0;
+            if (clock_settime(CLOCK_REALTIME, &ts) == 0)
+                snprintf(status, sizeof(status), "Clock set (until the next start - the PC clock is not changed)");
+            else snprintf(status, sizeof(status), "Could not set the clock");
+        } else snprintf(status, sizeof(status), "Write it like 2026-11-29 23:45");
+    }
+}
+
 /* ================= main ================= */
 
 int main(int argc, char **argv)
@@ -746,7 +887,7 @@ int main(int argc, char **argv)
     int i;
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "processes", "disks", "network",
-                                                   "fonts" };
+                                                   "fonts", "time" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -772,7 +913,7 @@ int main(int argc, char **argv)
         }
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
-        ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET ? 1000 : 0;
+        ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ? 1000 : 0;
         switch (section) {
         case S_WALL: page_wallpaper(&ui, px, py, pw, ph); break;
         case S_ICONS: page_icons(&ui, px, py, pw, ph); break;
@@ -781,6 +922,7 @@ int main(int argc, char **argv)
         case S_DISKS: page_disks(&ui, px, py, pw, ph); break;
         case S_NET: page_network(&ui, px, py, pw, ph); break;
         case S_FONTS: page_fonts(&ui, px, py, pw, ph); break;
+        case S_TIME: page_time(&ui, px, py, pw, ph); break;
         }
         ui_statusbar(ui.s, 0, H - 26, W, 26, status);
         /* লেখার ঘর কী নিলে ui.key = 0 হয়ে যায় — তাই শেষে দেখা */

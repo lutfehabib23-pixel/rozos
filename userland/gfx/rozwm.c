@@ -827,7 +827,8 @@ enum { CX_NEWTEXT = 1, CX_NEWFOLDER, CX_ADDICON, CX_WALLPAPER, CX_SETTINGS, CX_R
        CX_OPEN, CX_REMOVE, CX_SHOWFILES,
        CX_LOCK, CX_UNLOCK, CX_HIDE, CX_SHOWHIDDEN,                   /* ধাপ ১৯ছ */
        CX_ABOUT,                                                      /* ধাপ ২১ */
-       CX_DELETE };                                                   /* ধাপ ২৪ক */
+       CX_DELETE,                                                     /* ধাপ ২৪ক */
+       CX_CUT, CX_COPY, CX_PASTE, CX_PASTE_IN, CX_RENAME };           /* ধাপ ২৮ক */
 struct ctxitem { const char *label; int id; };
 static const struct ctxitem ctx_desktop[] = {
     { "New text file", CX_NEWTEXT }, { "New folder", CX_NEWFOLDER }, { "-", 0 },
@@ -836,18 +837,27 @@ static const struct ctxitem ctx_desktop[] = {
 };
 static const struct ctxitem ctx_builtin[] = { { "Open", CX_OPEN } };
 static const struct ctxitem ctx_app[] = { { "Open", CX_OPEN }, { "Remove from desktop", CX_REMOVE } };
+/* ধাপ ২৮ক: নিজের ফাইল/ফোল্ডারে Cut, Copy, Paste (ফোল্ডারের ভেতরে), Rename... */
 static const struct ctxitem ctx_file[] = { { "Open", CX_OPEN }, { "Show in Files", CX_SHOWFILES }, { "-", 0 },
-                                           { "Delete...", CX_DELETE } };
+                                           { "Cut", CX_CUT }, { "Copy", CX_COPY }, { "-", 0 },
+                                           { "Rename...", CX_RENAME }, { "Delete...", CX_DELETE } };
 /* ধাপ ১৯ছ: ফোল্ডার আর লক করা ফোল্ডার; সবশেষে Hide/Unhide যোগ হয় (ctx_show) */
 static const struct ctxitem ctx_dir[] = { { "Open", CX_OPEN }, { "Show in Files", CX_SHOWFILES }, { "-", 0 },
+                                          { "Cut", CX_CUT }, { "Copy", CX_COPY }, { "Paste into folder", CX_PASTE_IN },
+                                          { "-", 0 }, { "Rename...", CX_RENAME },
                                           { "Lock...", CX_LOCK }, { "Delete...", CX_DELETE } };
 /* ধাপ ২৪ক: তালা দেওয়া ফোল্ডারেও Delete... — deldlg বলে দেয় যে আগে Unlock করতে হবে */
 static const struct ctxitem ctx_locked[] = { { "Unlock...", CX_UNLOCK }, { "Show in Files", CX_SHOWFILES }, { "-", 0 },
+                                             { "Copy", CX_COPY }, { "-", 0 },   /* ২৮ক: তালা থাকলে সরানো নয়, কপি চলে */
                                              { "Delete...", CX_DELETE }, { "-", 0 } };
-static struct ctxitem ctx_dyn[12];
+static struct ctxitem ctx_dyn[20];
+#define CLIP_FILE "/tmp/.rozfiles-clip"          /* ধাপ ২৮ক: Files-এর সাথে ভাগ করা clipboard */
 #define CTX_W 190
 static const struct ctxitem *ctx_items;
 static int ctx_n, ctx_open, ctx_x, ctx_y, ctx_h, ctx_hover = -1, ctx_icon = -1;
+/* ধাপ ২৮ক: মেনু যে ক্লিকে খুলল, তার বোতাম ছাড়া কোনো আইটেম চালাবে না — নিচের দিকের আইকনে
+ * মেনু ওপরে সরে কার্সরের নিচে আসে, আগে তখন ছাড়ার মুহূর্তেই (যেমন) Delete... চালু হয়ে যেত */
+static int ctx_skip_up, ctx_px, ctx_py;
 
 static int ctx_row_y(int r)
 {
@@ -867,9 +877,19 @@ static void ctx_show(int x, int y, int icon)
     ctx_close();
     ctx_icon = icon;
     if (icon < 0) {
-        ctx_n = (int)(sizeof(ctx_desktop) / sizeof(ctx_desktop[0]));
-        memcpy(ctx_dyn, ctx_desktop, sizeof(ctx_desktop));
-        if (desk_show_hidden) ctx_dyn[7].label = "Hide hidden icons";
+        int i, k = 0;
+        struct stat cst;
+        int have_clip = stat(CLIP_FILE, &cst) == 0;
+        for (i = 0; i < (int)(sizeof(ctx_desktop) / sizeof(ctx_desktop[0])); i++) {
+            ctx_dyn[k] = ctx_desktop[i];
+            if (ctx_dyn[k].id == CX_SHOWHIDDEN && desk_show_hidden) ctx_dyn[k].label = "Hide hidden icons";
+            k++;
+            if (ctx_desktop[i].id == CX_NEWFOLDER && have_clip) {   /* ২৮ক: কিছু কপি করা থাকলে */
+                ctx_dyn[k].label = "Paste";
+                ctx_dyn[k++].id = CX_PASTE;
+            }
+        }
+        ctx_n = k;
         ctx_items = ctx_dyn;
     }
     else if (icon < NICONS) { ctx_items = ctx_builtin; ctx_n = 1; }
@@ -877,7 +897,7 @@ static void ctx_show(int x, int y, int icon)
         const struct uicon *u = &uicons[icon - NICONS];
         const struct ctxitem *src = u->kind == UK_APP ? ctx_app : u->kind == UK_DIR ? ctx_dir :
                                     u->kind == UK_LOCKED ? ctx_locked : ctx_file;
-        int n = u->kind == UK_APP ? 2 : u->kind == UK_DIR ? 5 : u->kind == UK_LOCKED ? 5 : 4;   /* ধাপ ২৪ক: +Delete */
+        int n = u->kind == UK_APP ? 2 : u->kind == UK_DIR ? 10 : u->kind == UK_LOCKED ? 7 : 8;   /* ২৪ক Delete, ২৮ক Cut/Copy/... */
         memcpy(ctx_dyn, src, sizeof(ctx_dyn[0]) * (size_t)n);
         if (src[n - 1].label[0] != '-') { ctx_dyn[n].label = "-"; ctx_dyn[n++].id = 0; }
         ctx_dyn[n].label = u->hidden ? "Unhide" : "Hide";
@@ -887,6 +907,9 @@ static void ctx_show(int x, int y, int icon)
     }
     ctx_open = 1;
     ctx_hover = -1;
+    ctx_skip_up = 1;
+    ctx_px = x;
+    ctx_py = y;
     ctx_h = ctx_row_y(ctx_n) - ctx_y + 4;
     ctx_x = x + CTX_W > W ? W - CTX_W : x;
     ctx_y = y + ctx_h > H - TASK_H ? H - TASK_H - ctx_h : y;
@@ -961,6 +984,31 @@ static void ctx_do(int id)
         break;
     case CX_SHOWHIDDEN: desk_show_hidden = !desk_show_hidden; break;
     case CX_ABOUT: spawn("about"); break;
+    case CX_CUT:                                 /* ধাপ ২৮ক: ভাগ করা clipboard-এ লেখা */
+    case CX_COPY:
+        if (ic >= NICONS && uicons[ic - NICONS].kind != UK_APP) {
+            FILE *f = fopen(CLIP_FILE, "w");
+            if (f) {
+                fprintf(f, "%s\n%s\n", id == CX_CUT ? "cut" : "copy", uicons[ic - NICONS].path);
+                fclose(f);
+            }
+        }
+        break;
+    case CX_PASTE:
+        spawn("files --paste '" DESKTOP_DIR "'");
+        break;
+    case CX_PASTE_IN:
+        if (ic >= NICONS && uicons[ic - NICONS].kind == UK_DIR) {
+            snprintf(cmd, sizeof(cmd), "files --paste '%s'", uicons[ic - NICONS].path);
+            spawn(cmd);
+        }
+        break;
+    case CX_RENAME:
+        if (ic >= NICONS && uicons[ic - NICONS].kind != UK_APP && uicons[ic - NICONS].kind != UK_LOCKED) {
+            snprintf(cmd, sizeof(cmd), "files --rename '%s'", uicons[ic - NICONS].path);
+            spawn(cmd);
+        }
+        break;
     case CX_DELETE:                              /* ধাপ ২৪ক: "Are you sure?" তারপর মোছা */
         if (ic >= NICONS && uicons[ic - NICONS].kind != UK_APP) {
             snprintf(cmd, sizeof(cmd), "deldlg '%s'", uicons[ic - NICONS].path);
@@ -982,6 +1030,12 @@ static int ctx_mouse(int type, int x, int y)
             if (ctx_items[i].label[0] != '-' && y >= ctx_row_y(i) && y < ctx_row_y(i) + ITEM_H) r = i;
     if (r != ctx_hover) { ctx_hover = r; damage(ctx_x, ctx_y, CTX_W, ctx_h); }
     if (type == GFX_EV_MOUSE_DOWN && !in) { ctx_close(); return 0; }    /* বাইরে ক্লিক: বন্ধ, ক্লিক চলবে */
+    if (ctx_skip_up && (abs(x - ctx_px) > 4 || abs(y - ctx_py) > 4)) ctx_skip_up = 0;   /* ২৮ক: সরেছে = বাছাই */
+    if (type == GFX_EV_MOUSE_DOWN) ctx_skip_up = 0;
+    if (type == GFX_EV_MOUSE_UP && ctx_skip_up) {                     /* ২৮ক: খোলার ক্লিকেরই ছাড়া */
+        ctx_skip_up = 0;
+        return 1;
+    }
     if (type == GFX_EV_MOUSE_UP && in && r >= 0) {
         int id = ctx_items[r].id;
         ctx_close();
@@ -1670,7 +1724,11 @@ static void mouse_event(const gfx_event *ev)
             taskbar_click(mx, my, ev->button);
             return;
         }
-        if (my < PANEL_H) return;
+        if (my < PANEL_H) {
+            /* ধাপ ২৮ক: ঘড়িতে ক্লিক → ক্যালেন্ডার (তারিখ, মাস, Date & Time সেটিং) */
+            if (mx > W - 200 && ev->button == GFX_BUTTON_LEFT) spawn("calendar");
+            return;
+        }
         idx = window_at(mx, my);
         if (idx < 0) {
             int ic = icon_at(mx, my);
