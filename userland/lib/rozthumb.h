@@ -42,6 +42,12 @@ int rozthumb_pending(void);
 /* EXIF orientation (১..৮) অনুযায়ী ঘোরানো নতুন surface (পুরোনোটা ছাড়ে); ফাইলের orientation */
 gfx_surface *rozthumb_orient(gfx_surface *s, int orientation);
 int rozthumb_file_orientation(const char *path);
+/* ধাপ ২৮চ-৩: ইউজার এইমাত্র কিছু করল (চাকা, ক্লিক, কী) — পেছনের থ্রেড ২০০ ms থামে */
+void rozthumb_busy(void);
+/* নতুন থাম্বনেইল তৈরি হলে বাড়ে — বদলায়নি তো আবার আঁকার দরকার নেই */
+unsigned rozthumb_generation(void);
+/* maxw×maxh-এ মসৃণ করে ছোট করা কপি (একবার বানিয়ে মনে রাখে) — Files-এর ছোট ঘরের জন্য */
+const gfx_surface *rozthumb_peek_fit(const char *path, long size, long mtime, int maxw, int maxh, int *state);
 /* dir-এর ভেতরের সব থাম্বনেইল ভুলে যাওয়া (RAM আর ডিস্ক) — যেমন ফোল্ডারে তালা দেওয়ার পরে */
 void rozthumb_forget_dir(const char *dir);
 /* গণনা: RAM-এ কয়টা, তার মধ্যে কয়টা ডিস্ক-ক্যাশ থেকে, EXIF থেকে, পুরো ছবি খুলে */

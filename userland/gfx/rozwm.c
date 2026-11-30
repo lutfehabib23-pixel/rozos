@@ -773,7 +773,10 @@ static void draw_icons(void)
             const struct uicon *u = &uicons[i - NICONS];
             char k = u->kind == UK_DIR ? 'f' : u->kind == UK_IMAGE ? 'i' : u->kind == UK_FILE ? 'd' :
                      u->kind == UK_LOCKED ? 'l' : u->window ? 'g' : 't';
-            ui_draw_icon(S, x + 20, y + 6, 32, u->kind == UK_IMAGE ? u->path : u->kind == UK_LOCKED ? "locked-folder" : u->image, k);
+            /* ধাপ ২৮চ-৩: নিজের ফাইল/ফোল্ডারে ধরনের আইকন (folder, text-file, pdf-file … — help icons) */
+            const char *img = u->kind == UK_IMAGE ? u->path : u->kind == UK_LOCKED ? "locked-folder" :
+                              u->kind == UK_DIR ? "folder" : u->kind == UK_FILE ? ui_file_icon(u->label, 0, 0, NULL) : u->image;
+            ui_draw_icon(S, x + 20, y + 6, 32, img, k);
         }
         /* ধাপ ১৯চ: লম্বা নাম কেটে */
         snprintf(lbl, sizeof(lbl), "%s", icon_label(i));

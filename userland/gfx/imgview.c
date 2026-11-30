@@ -604,6 +604,20 @@ int main(int argc, char **argv)
                 want_sel_visible = 1;
                 snprintf(msg, sizeof(msg), "%d pictures", nfiles);
             }
+            /* ধাপ ২৮চ-৩: ইউজার কিছু করলে পেছনের থ্রেড থামে; কিছুই না বদলালে (শুধু অপেক্ষার tick,
+             * নতুন থাম্বনেইল আসেনি) আঁকা আর পর্দায় পাঠানো বাদ — লোডের সময় ল্যাগ কমে */
+            {
+                static unsigned last_gen;
+                static int lmx = -1, lmy = -1;
+                unsigned gen = rozthumb_generation();
+                int input = k || ui.pressed || ui.released || ui.rpressed || ui.wheel || ui.resized ||
+                            ui.mx != lmx || ui.my != lmy;
+                lmx = ui.mx;
+                lmy = ui.my;
+                if (input) rozthumb_busy();
+                if (!input && gen == last_gen && helper_pid <= 0 && pending) { ui.skip_present = 1; continue; }
+                last_gen = gen;
+            }
             /* ধাপ ২৮গ: শর্টকাট */
             if (k == 24 || k == 3) { do_cmd(k == 24 ? M_CUT : M_COPY, sel); k = 0; }   /* Ctrl+X / Ctrl+C */
             else if (k == 22) { do_cmd(M_PASTE, sel); k = 0; }                         /* Ctrl+V */

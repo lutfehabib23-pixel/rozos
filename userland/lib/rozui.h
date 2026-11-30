@@ -91,6 +91,9 @@ void ui_icon(gfx_surface *s, int x, int y, char kind, uint32_t color);
 /* ধাপ ১৪খ: আইকন — ছবি (/usr/share/icons/<image>.png ইত্যাদি) থাকলে ছবি, না থাকলে
  * size ≥ 24 হলে 3D বাক্সে আঁকা চিহ্ন, ছোট হলে শুধু চিহ্ন। image NULL/"" = সরাসরি চিহ্ন */
 void ui_draw_icon(gfx_surface *s, int x, int y, int size, const char *image, char kind);
+/* ধাপ ২৮চ-৩: ফাইলের নাম দেখে আইকনের নাম — আলাদা ধরনের ছবি (pdf-file, text-file, …) থাকলে
+ * সেটা, নইলে সাধারণটা (file / folder); kind-এ আঁকা চিহ্ন (ছবি না থাকলে)। help icons */
+const char *ui_file_icon(const char *name, int isdir, int exec, char *kind);
 gfx_surface *ui_icon_image(const char *image, int size);   /* ছবি (cache-এ); না পেলে NULL */
 void ui_progress(gfx_surface *s, int x, int y, int w, int h, int percent);
 void ui_groupbox(gfx_surface *s, int x, int y, int w, int h, const char *title);
@@ -136,6 +139,8 @@ typedef struct ui_ctx {
     int tb_cur, tb_off, drag_off;
     const struct ui_menu *mb;
     int mb_n, mb_x, mb_y, mb_open, mb_item;
+    /* ধাপ ২৮চ-৩: 1 = এই ফ্রেমে কিছু বদলায়নি — পর্দায় পাঠানো নয় (আগের ছবিই থাকে); পরের ফ্রেমে নিজে 0 */
+    int skip_present;
 } ui_ctx;
 
 void ui_init(ui_ctx *u);                 /* gfx_init / gfx_init_window-এর পরে */

@@ -60,4 +60,9 @@ the right way (EXIF orientation), in the thumbnails and in the big view.
 In the big view the next and the previous picture are opened in the
 background too (up to 5 pictures, about 256 MB), so <- and -> change at
 once; until a picture is ready its thumbnail is shown large.
+Phase 28f-3: while you scroll, click or type, the background thread
+pauses for a moment, files are read in 256 KB pieces (other programs are
+not held up), and the window is drawn again only when a new thumbnail
+arrived - less lag while a folder loads. Files shows smooth thumbnails
+too (scaled once with averaging).
 Source: /usr/src/gfx/imgview.c. See [[graphics]].

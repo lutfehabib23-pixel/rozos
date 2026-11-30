@@ -15,6 +15,7 @@
 #include "rozthumb.h"
 #include "rozjpegdc.h"
 #include <pthread.h>
+#include <sched.h>
 
 #define RAM_CAP     (96L * 1024 * 1024)     /* RAM-এ থাম্বনেইল (~২৫০০টা) */
 #define DISK_CAP    (256LL * 1024 * 1024)   /* ইউজারের চাওয়া: ২৫৬ MB */
@@ -31,6 +32,8 @@ struct ent {
     gfx_surface *s;
     unsigned char state;
     long used_ms;
+    gfx_surface *fs;                            /* ২৮চ-৩: অন্য মাপে মসৃণ করে ছোট করা (Files) */
+    int fw, fh;
 };
 
 static struct ent *bucket[NBUCKET];
@@ -45,6 +48,8 @@ static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 struct job { char *path; long size, mtime; };
 static struct job jobs[NJOB];
 static int njob, inflight, worker_up;
+static volatile long busy_ms;                   /* ২৮চ-৩: শেষ কবে ইউজার কিছু করল */
+static volatile unsigned generation;            /* ২৮চ-৩: নতুন থাম্বনেইল এলে বাড়ে */
 
 /* ---------- চাবি ---------- */
 static uint64_t key_of(const char *path, long size, long mtime)
@@ -90,6 +95,7 @@ static void ram_trim(void)
         ram_bytes -= (long)old->s->w * old->s->h * 4;
         gfx_surface_free(old->s);
         old->s = NULL;
+        if (old->fs) { gfx_surface_free(old->fs); old->fs = NULL; }
         old->state = ROZTHUMB_NONE;
         n_ram--;
     }
@@ -362,6 +368,7 @@ static gfx_surface *build_thumb(const char *path, long size, long mtime, int *sr
             long tl = 0;
             /* প্রথম ১২৮ KB — EXIF; JPEG হলে বাকিটাও (DC পথের জন্য) */
             while (got < EXIF_READ && (r = read(fd, b + got, (size_t)(EXIF_READ - got))) > 0) got += r;
+            /* ২৮চ-৩: বাকিটা ২৫৬ KB করে (নিচে) — একবারে বড় পড়া কার্নেলের ফাইল-lock ধরে রাখে */
             jpeg = got > 4 && b[0] == 0xFF && b[1] == 0xD8;
             if (jpeg) {
                 rozjpeg_exif(b, got, &orient, &th, &tl);
@@ -370,7 +377,10 @@ static gfx_surface *build_thumb(const char *path, long size, long mtime, int *sr
                     gfx_surface_free(img);
                 }
                 if (!t && want > EXIF_READ) {
-                    while (got < want && (r = read(fd, b + got, (size_t)(want - got))) > 0) got += r;
+                    while (got < want && (r = read(fd, b + got, (size_t)(want - got > 262144 ? 262144 : want - got))) > 0) {
+                        got += r;
+                        if (gfx_ticks_ms() - busy_ms < 200) usleep(20000);   /* ইউজার কাজ করছে — জায়গা দেওয়া */
+                    }
                     {
                         int w, h;
                         unsigned char *rgb;
@@ -409,7 +419,7 @@ static int store(const char *path, long size, long mtime, gfx_surface *t, int sr
     struct ent *e = find(path, size, mtime, 1);
     if (!e) { if (t) gfx_surface_free(t); return ROZTHUMB_BAD; }
     if (e->state == ROZTHUMB_OK) { if (t) gfx_surface_free(t); return ROZTHUMB_OK; }
-    if (!t) { e->state = ROZTHUMB_BAD; return ROZTHUMB_BAD; }
+    if (!t) { e->state = ROZTHUMB_BAD; generation++; return ROZTHUMB_BAD; }
     e->s = t;
     e->state = ROZTHUMB_OK;
     e->used_ms = gfx_ticks_ms();
@@ -419,6 +429,7 @@ static int store(const char *path, long size, long mtime, gfx_surface *t, int sr
     else if (src == 2) n_exif++;
     else if (src == 3) n_dc++;
     else n_full++;
+    generation++;
     ram_trim();
     return ROZTHUMB_OK;
 }
@@ -430,6 +441,8 @@ static void *worker(void *arg)
         struct job j;
         gfx_surface *t;
         int src;
+        /* ২৮চ-৩: ইউজার এইমাত্র কিছু করেছে (স্ক্রল, ক্লিক, কী) — ২০০ ms থেমে থাকা: CPU একটাই */
+        while (gfx_ticks_ms() - busy_ms < 200) usleep(30000);
         pthread_mutex_lock(&mu);
         while (!njob) pthread_cond_wait(&cv, &mu);
         j = jobs[--njob];                        /* শেষে চাওয়া আগে — পর্দায় যা এখন */
@@ -441,6 +454,7 @@ static void *worker(void *arg)
         inflight--;
         pthread_mutex_unlock(&mu);
         free(j.path);
+        sched_yield();                           /* ২৮চ-৩: প্রতিটার পরে UI-কে সুযোগ */
     }
     return NULL;
 }
@@ -537,6 +551,46 @@ int rozthumb_make(const char *path, long size, long mtime)
     return st;
 }
 
+/* ধাপ ২৮চ-৩: ইউজার কাজ করছে — থ্রেড একটু থামবে */
+void rozthumb_busy(void)
+{
+    busy_ms = gfx_ticks_ms();
+}
+
+unsigned rozthumb_generation(void)
+{
+    return generation;
+}
+
+/* ধাপ ২৮চ-৩: maxw×maxh-এ ঢোকানো মসৃণ (ক্ষেত্রফলের গড়) কপি — একবার বানিয়ে মনে রাখা */
+const gfx_surface *rozthumb_peek_fit(const char *path, long size, long mtime, int maxw, int maxh, int *state)
+{
+    struct ent *e;
+    const gfx_surface *r = NULL;
+    int st = ROZTHUMB_NONE;
+    pthread_mutex_lock(&mu);
+    e = find(path, size, mtime, 0);
+    if (e) {
+        e->used_ms = gfx_ticks_ms();
+        st = e->state;
+        if (st == ROZTHUMB_OK) {
+            if (e->s->w <= maxw && e->s->h <= maxh) r = e->s;
+            else {
+                if (!e->fs || e->fw != maxw || e->fh != maxh) {
+                    if (e->fs) gfx_surface_free(e->fs);
+                    e->fs = fit(e->s, maxw, maxh);
+                    e->fw = maxw;
+                    e->fh = maxh;
+                }
+                r = e->fs ? e->fs : e->s;
+            }
+        }
+    }
+    pthread_mutex_unlock(&mu);
+    if (state) *state = st;
+    return r;
+}
+
 void rozthumb_forget_dir(const char *dir)
 {
     char d[300], p[600], pre[600];
@@ -556,6 +610,7 @@ void rozthumb_forget_dir(const char *dir)
                 e->s = NULL;
                 e->state = ROZTHUMB_NONE;
                 n_ram--;
+                if (e->fs) { gfx_surface_free(e->fs); e->fs = NULL; }
             }
     }
     pthread_mutex_unlock(&mu);

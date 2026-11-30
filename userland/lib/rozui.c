@@ -282,6 +282,72 @@ gfx_surface *ui_icon_image(const char *image, int size)
     return img;
 }
 
+/* ধাপ ২৮চ-৩: ফাইলের ধরনের আইকন — নির্দিষ্ট ছবি না থাকলে সাধারণটায় ফেরা */
+static int icon_file_exists(const char *name)
+{
+    static const char *const ext[] = { ".png", ".bmp", ".jpg", ".gif", ".tga", ".ppm" };
+    static struct { char name[24]; signed char ok; } known[48];
+    static int nknown;
+    char path[160];
+    int i, ok = 0;
+    for (i = 0; i < nknown; i++) if (!strcmp(known[i].name, name)) return known[i].ok;
+    for (i = 0; i < 6 && !ok; i++) {
+        snprintf(path, sizeof(path), "/usr/share/icons/%s%s", name, ext[i]);
+        ok = access(path, R_OK) == 0;
+    }
+    if (nknown < 48) {
+        snprintf(known[nknown].name, sizeof(known[0].name), "%s", name);
+        known[nknown++].ok = (signed char)ok;
+    }
+    return ok;
+}
+
+static int ext_in(const char *name, const char *const *list)
+{
+    const char *dot = strrchr(name, '.');
+    int i;
+    if (!dot || dot == name) return 0;
+    for (i = 0; list[i]; i++) if (!strcasecmp(dot, list[i])) return 1;
+    return 0;
+}
+
+const char *ui_file_icon(const char *name, int isdir, int exec, char *kind)
+{
+    static const char *const c_x[] = { ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", NULL };
+    static const char *const img_x[] = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".ppm", ".pgm", ".tga", ".webp", NULL };
+    static const char *const txt_x[] = { ".txt", ".md", ".log", ".conf", ".ini", ".csv", ".cfg", NULL };
+    static const char *const pdf_x[] = { ".pdf", NULL };
+    static const char *const doc_x[] = { ".docx", ".doc", ".rwd", ".odt", ".rtf", NULL };
+    static const char *const sheet_x[] = { ".xlsx", ".xls", ".ods", NULL };
+    static const char *const arc_x[] = { ".zip", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".7z", ".rar", ".rozlock", NULL };
+    static const char *const app_x[] = { ".app", NULL };
+    static const char *const scr_x[] = { ".sh", ".lua", ".py", ".pl", ".mk", ".S", ".ld", NULL };
+    static const char *const web_x[] = { ".html", ".htm", ".css", ".js", ".json", ".xml", NULL };
+    static const char *const aud_x[] = { ".mp3", ".wav", ".ogg", ".flac", ".m4a", NULL };
+    static const char *const vid_x[] = { ".mp4", ".mkv", ".avi", ".webm", ".mov", NULL };
+    static const char *const font_x[] = { ".ttf", ".otf", ".psf", NULL };
+    const char *want = NULL, *base = "file";
+    char k = 'd';
+    if (isdir) { if (kind) *kind = 'f'; return "folder"; }
+    if (ext_in(name, c_x)) { base = "c-file"; k = 'c'; }
+    else if (ext_in(name, img_x)) { base = "image-file"; k = 'i'; }
+    else if (ext_in(name, txt_x)) want = "text-file";
+    else if (ext_in(name, pdf_x)) want = "pdf-file";
+    else if (ext_in(name, doc_x)) want = "doc-file";
+    else if (ext_in(name, sheet_x)) want = "sheet-file";
+    else if (ext_in(name, arc_x)) want = "archive-file";
+    else if (ext_in(name, app_x)) want = "app-file";
+    else if (ext_in(name, scr_x) || !strcmp(name, "Makefile")) want = "script-file";
+    else if (ext_in(name, web_x)) want = "web-file";
+    else if (ext_in(name, aud_x)) want = "audio-file";
+    else if (ext_in(name, vid_x)) want = "video-file";
+    else if (ext_in(name, font_x)) want = "font-file";
+    else if (exec) { base = "program"; k = 'p'; }
+    if (kind) *kind = k;
+    if (want && icon_file_exists(want)) return want;
+    return base;
+}
+
 void ui_draw_icon(gfx_surface *s, int x, int y, int size, const char *image, char kind)
 {
     gfx_surface *img = ui_icon_image(image, size);
@@ -460,6 +526,10 @@ static void end_frame(ui_ctx *u)
     if (!last_frame || last_frame->w != u->w || last_frame->h != u->h) {
         if (last_frame) gfx_surface_free(last_frame);
         last_frame = gfx_surface_new(u->w, u->h);
+    }
+    if (u->skip_present) {                       /* ধাপ ২৮চ-৩: কিছু বদলায়নি — আগের ছবিই থাকুক */
+        u->skip_present = 0;
+        return;
     }
     if (last_frame) gfx_blit(last_frame, 0, 0, u->s, 0, 0, u->w, u->h);
     gfx_present();

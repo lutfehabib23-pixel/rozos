@@ -1,15 +1,43 @@
-# Icons with pictures (phase 14b)
+# Icons with pictures (phase 14b, full list phase 28f-3)
 Every icon is drawn by rozOS, but a picture in /usr/share/icons takes
-its place: name.png (with transparency), .bmp, .jpg, .gif, .tga or
-.ppm, any size (scaled to 32x32 on the desktop, 16x16 elsewhere).
-  Desktop      terminal files code calculator paint images help
-  Files        folder file c-file image-file program
-  Toolbars     back up home new-folder rename delete copy paste
-               new open save compile run find
-  Start menu   the "icon:" line of a .app file in /usr/share/apps,
-               e.g.  icon: code   (or a full path: icon: /home/me/x.png)
-Example:  `cp /home/pics/folder.png /usr/share/icons/`  then restart
-Files (pictures are read once per program). For the desktop icons:
-Start > Restart, or `textmode` and `desktop`.
+its place: NAME.png (with transparency), .bmp, .jpg, .gif, .tga or
+.ppm, any size - 64x64 PNG is best (scaled to 32x32 on the desktop,
+16x16 in menus, lists and toolbars). Names: small letters, digits, - _ .
+only (no spaces, no "(1)"). A name without a picture keeps the drawn
+symbol, so a pack does not need every name.
+
+== Desktop and taskbar ==
+  terminal  files  code  calculator  paint  images  help
+== Files and the desktop: kinds of files ==
+  folder  locked-folder  file  program  c-file  image-file
+  text-file     .txt .md .log .conf .ini .csv .cfg
+  pdf-file      .pdf
+  doc-file      .docx .doc .rwd .odt .rtf
+  sheet-file    .xlsx .xls .ods
+  archive-file  .zip .tar .gz .tgz .xz .bz2 .7z .rar
+  app-file      .app (desktop shortcuts as files)
+  script-file   .sh .lua .py .pl .mk .S .ld Makefile
+  web-file      .html .htm .css .js .json .xml
+  audio-file    .mp3 .wav .ogg .flac .m4a
+  video-file    .mp4 .mkv .avi .webm .mov
+  font-file     .ttf .otf .psf
+  (phase 28f-3: a kind without its own picture uses "file")
+== Toolbars ==
+  Files   back  up  home  new-folder  rename  delete  copy  paste  terminal
+  Code    new  open  save  compile  run  find
+== Start menu and window titles ==
+  the "icon:" line of a .app file in /usr/share/apps, e.g.  icon: code
+  (or a full path: icon: /home/me/x.png). Names used now:
+  settings  about  edit  notepad  doc  snake  tetris  platformer
+  stars  breakout  files  code  help
+
+== Install a whole pack (from Windows, in WSL) ==
+  cp /mnt/c/Users/USER/Downloads/icon/*.png ~/rozOS/sysroot/usr/share/icons/
+  cd ~/rozOS && make CROSS= && make CROSS= disk-update && make CROSS= iso
+Inside rozOS (until the next ISO update):
+  `cp /mnt/usb/icon/*.png /usr/share/icons/`  then restart Files (pictures
+are read once per program). For the desktop icons: Start > Restart, or
+`textmode` and `desktop`.
 In your own program: `ui_draw_icon(s, x, y, 32, "myicon", 'p');` -
-the picture if it exists, otherwise the drawn symbol ([[rozui]]).
+the picture if it exists, otherwise the drawn symbol ([[rozui]]);
+`ui_file_icon(name, isdir, exec, &kind)` picks the kind name for a file.

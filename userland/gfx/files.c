@@ -104,7 +104,7 @@ static int has_ext(const char *n, const char *e)
     return a > b && !strcasecmp(n + a - b, e);
 }
 
-static void classify(struct ent *e)
+static void classify_base(struct ent *e)
 {
     const char *n = e->name;
     if (e->isdir) { e->kind = 'f'; e->image = "folder"; e->type = "Folder"; return; }
@@ -134,6 +134,13 @@ static void classify(struct ent *e)
     }
     if (e->mode & 0111) { e->kind = 'p'; e->image = "program"; e->type = "Program"; return; }
     e->kind = 'd'; e->image = "file"; e->type = "File";
+}
+
+/* ধাপ ২৮চ-৩: ধরনের আইকন — text-file, pdf-file, doc-file … (ছবি থাকলে; নইলে আগের file/folder) */
+static void classify(struct ent *e)
+{
+    classify_base(e);
+    if (!e->locked) e->image = ui_file_icon(e->name, e->isdir, (e->mode & 0111) != 0, NULL);
 }
 
 static void free_ents(void)
@@ -1269,13 +1276,13 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
             int tst = ROZTHUMB_BAD;
             if (e->kind == 'i' && e->size <= 40L * 1024 * 1024) {
                 join(full, sizeof(full), cwd, e->name);
-                th = rozthumb_peek(full, e->size, e->mtime, &tst);
+                th = rozthumb_peek_fit(full, e->size, e->mtime, THUMB_W, THUMB_H, &tst);   /* ২৮চ-৩: মসৃণ ছোট */
                 /* ২৮চ-২: পেছনের থ্রেডে — দেখা ঘর চাইলে তালিকার ওপরে ওঠে */
                 if (tst == ROZTHUMB_NONE || tst == ROZTHUMB_PENDING) { rozthumb_request(full, e->size, e->mtime); loaded = 1; }
             }
             if (th) {
                 int tw = th->w, thh = th->h, bx, by;
-                if (tw > THUMB_W || thh > THUMB_H) {               /* ১২৮×১০০ → ১০০×৭৬-এ */
+                if (tw > THUMB_W || thh > THUMB_H) {               /* (peek_fit-এর পরে হয় না — নিরাপত্তা) */
                     if (tw * THUMB_H > thh * THUMB_W) { thh = thh * THUMB_W / tw; tw = THUMB_W; }
                     else { tw = tw * THUMB_H / thh; thh = THUMB_H; }
                 }
@@ -1303,18 +1310,36 @@ static void frame(void)
     gfx_surface *s = U.s;
     int W = U.w, H = U.h, a, x, y, ly, lh, lx, lw, rows, i, saved_key = 0, saved_mods = 0;
     clip_load();                                 /* ধাপ ২৮ক: অন্য প্রোগ্রামের Copy/Cut */
+    /* ধাপ ২৮চ-৩: ইউজার কিছু করলে থাম্বনেইলের থ্রেড থামে; Thumbnails-এ শুধু অপেক্ষার tick আর
+     * নতুন থাম্বনেইল আসেনি — আঁকা/পাঠানো বাদ (Files-এর পুরো উইন্ডো আঁকা ভারী) */
+    {
+        static unsigned last_gen;
+        static int lmx = -1, lmy = -1;
+        unsigned gen = rozthumb_generation();
+        int input = U.key || U.pressed || U.released || U.rpressed || U.wheel || U.resized || U.mx != lmx || U.my != lmy ||
+                    U.mb_open;
+        lmx = U.mx;
+        lmy = U.my;
+        if (input) rozthumb_busy();
+        if (view_thumbs && !input && gen == last_gen && !U.focus && !child_pid && rozthumb_pending()) {
+            U.skip_present = 1;
+            return;
+        }
+        last_gen = gen;
+    }
     if (U.pressed || U.key) status_msg[0] = '\0';    /* নতুন কাজে পুরোনো বার্তা মুছে যায় */
     /* লেখার ঘরে টাইপ চলছে: কী মেনুর শর্টকাটে নয়, ঘরেই যাবে (Delete যেন ফাইল না মোছে) */
-    if (U.focus) { saved_key = U.key; saved_mods = U.mods; U.key = 0; }
-    view_items[1].label = show_hidden ? "[x] Hidden files" : "[ ] Hidden files";
-    view_items[3].label = view_thumbs ? "( ) List" : "(o) List";             /* ধাপ ২৮খ */
-    view_items[4].label = view_thumbs ? "(o) Thumbnails" : "( ) Thumbnails";
-    if (!U.focus && (U.mods & GFX_MOD_CTRL) && (U.key == '1' || U.key == '2')) {
+    /* ধাপ ২৮খ; ২৮চ-৩: Ctrl+1/Ctrl+2 লেখার ঘরে (Location) কার্সর থাকলেও — এটা লেখা নয় */
+    if ((U.mods & GFX_MOD_CTRL) && (U.key == '1' || U.key == '2')) {
         view_thumbs = U.key == '2';
         top = 0;
         prefs_save();
         U.key = 0;
     }
+    if (U.focus) { saved_key = U.key; saved_mods = U.mods; U.key = 0; }
+    view_items[1].label = show_hidden ? "[x] Hidden files" : "[ ] Hidden files";
+    view_items[3].label = view_thumbs ? "( ) List" : "(o) List";             /* ধাপ ২৮খ */
+    view_items[4].label = view_thumbs ? "(o) Thumbnails" : "( ) Thumbnails";
     a = ui_menubar(&U, 0, 0, W, menus, 5);
     if (U.focus && !U.mb_open) { U.key = saved_key; U.mods = saved_mods; }
     if (a) action(a);

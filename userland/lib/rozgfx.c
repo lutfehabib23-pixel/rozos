@@ -656,10 +656,21 @@ static uint8_t *read_file(const char *path, long *size)
     n = ftell(f);
     fseek(f, 0, SEEK_SET);
     b = (uint8_t *)malloc(n > 0 ? (size_t)n : 1);
-    if (b && n > 0 && fread(b, 1, (size_t)n, f) != (size_t)n) {
-        free(b);
-        b = NULL;
-        errno = EIO;
+    if (b && n > 0) {
+        /* ধাপ ২৮চ-৩: ২৫৬ KB করে — একবারে বড় পড়া কার্নেলের ফাইল-lock অনেকক্ষণ ধরে রাখত (অন্য
+         * প্রোগ্রাম, যেমন Files, তখন আটকে থাকত) */
+        long got = 0;
+        while (got < n) {
+            size_t want = (size_t)(n - got) > 262144 ? 262144 : (size_t)(n - got);
+            size_t r = fread(b + got, 1, want, f);
+            if (!r) break;
+            got += (long)r;
+        }
+        if (got != n) {
+            free(b);
+            b = NULL;
+            errno = EIO;
+        }
     }
     fclose(f);
     *size = n;
