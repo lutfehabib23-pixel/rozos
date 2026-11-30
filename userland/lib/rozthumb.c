@@ -1,4 +1,7 @@
-/* rozOS — librozthumb: থাম্বনেইলের RAM + ডিস্ক ক্যাশ আর EXIF (ধাপ ২৮চ-১) — rozthumb.h দেখো */
+/* rozOS — librozthumb: থাম্বনেইলের RAM + ডিস্ক ক্যাশ আর EXIF (ধাপ ২৮চ-১) — rozthumb.h দেখো
+ * ধাপ ২৮চ-২: পেছনের worker-থ্রেড (rozthumb_request — শেষে চাওয়া আগে, তাই দেখা ছবি আগে),
+ * EXIF না থাকলে JPEG-এর DC থেকে ১/৮ মাপ (rozjpegdc.c — পুরো ছবি খোলার চেয়ে বহুগুণ দ্রুত),
+ * EXIF orientation (ফোনের খাড়া ছবি ঠিক দিকে)। ক্যাশ ফাইল এখন "RZT2" (ঘোরানো)। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,11 +13,16 @@
 #include <sys/stat.h>
 #include "rozgfx.h"
 #include "rozthumb.h"
+#include "rozjpegdc.h"
+#include <pthread.h>
 
 #define RAM_CAP     (96L * 1024 * 1024)     /* RAM-এ থাম্বনেইল (~২৫০০টা) */
 #define DISK_CAP    (256LL * 1024 * 1024)   /* ইউজারের চাওয়া: ২৫৬ MB */
 #define NBUCKET     4096
 #define EXIF_READ   (128 * 1024)
+#define DC_MAX      (64L * 1024 * 1024)      /* এর বড় JPEG-এ DC পথ নয় */
+#define NJOB        4096
+#define ST_PENDING  3                         /* ভেতরের: worker-এর তালিকায় */
 
 struct ent {
     struct ent *next;
@@ -29,6 +37,14 @@ static struct ent *bucket[NBUCKET];
 static long ram_bytes;
 static int n_ram, n_disk, n_exif, n_full;
 static long long disk_bytes = -1;               /* -1 = এখনো গোনা হয়নি */
+static int n_dc;                                /* ২৮চ-২: DC পথে তৈরি */
+
+/* ধাপ ২৮চ-২: থ্রেড — mu: hash table, গণনা, কাজের তালিকা; dmu: ডিস্ক-ক্যাশের হিসাব */
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER, dmu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+struct job { char *path; long size, mtime; };
+static struct job jobs[NJOB];
+static int njob, inflight, worker_up;
 
 /* ---------- চাবি ---------- */
 static uint64_t key_of(const char *path, long size, long mtime)
@@ -109,63 +125,56 @@ static gfx_surface *fit(const gfx_surface *img, int bw, int bh)
     return t;
 }
 
-/* ---------- EXIF-এর ভেতরের ছোট JPEG (IFD1: 0x0201 অবস্থান, 0x0202 মাপ) ---------- */
-static unsigned rd16(const unsigned char *p, int le) { return le ? (unsigned)(p[0] | p[1] << 8) : (unsigned)(p[0] << 8 | p[1]); }
-static unsigned long rd32(const unsigned char *p, int le)
+/* ---------- ধাপ ২৮চ-২: EXIF orientation অনুযায়ী ঘোরানো/উল্টানো (নতুন surface, পুরোনোটা ছাড়া) ---------- */
+gfx_surface *rozthumb_orient(gfx_surface *s, int o)
 {
-    return le ? (unsigned long)p[0] | (unsigned long)p[1] << 8 | (unsigned long)p[2] << 16 | (unsigned long)p[3] << 24
-              : (unsigned long)p[0] << 24 | (unsigned long)p[1] << 16 | (unsigned long)p[2] << 8 | (unsigned long)p[3];
+    gfx_surface *t;
+    int x, y, w, h, swap;
+    if (!s || o < 2 || o > 8) return s;
+    swap = o >= 5;
+    w = swap ? s->h : s->w;
+    h = swap ? s->w : s->h;
+    t = gfx_surface_new(w, h);
+    if (!t) return s;
+    for (y = 0; y < s->h; y++)
+        for (x = 0; x < s->w; x++) {
+            int nx, ny;
+            switch (o) {
+            case 2: nx = s->w - 1 - x; ny = y; break;                 /* আয়না */
+            case 3: nx = s->w - 1 - x; ny = s->h - 1 - y; break;      /* ১৮০° */
+            case 4: nx = x; ny = s->h - 1 - y; break;
+            case 5: nx = y; ny = x; break;
+            case 6: nx = s->h - 1 - y; ny = x; break;                 /* ৯০° ডানে */
+            case 7: nx = s->h - 1 - y; ny = s->w - 1 - x; break;
+            default: nx = y; ny = s->w - 1 - x; break;                /* 8: ৯০° বাঁয়ে */
+            }
+            t->px[(size_t)ny * t->stride + nx] = s->px[(size_t)y * s->stride + x];
+        }
+    gfx_surface_free(s);
+    return t;
 }
 
-static gfx_surface *exif_thumb(const unsigned char *b, long n)
+/* ফাইলের EXIF orientation (না থাকলে 1) — Images-এর বড় ছবির জন্যও */
+int rozthumb_file_orientation(const char *path)
 {
-    long p = 2;
-    if (n < 4 || b[0] != 0xFF || b[1] != 0xD8) return NULL;
-    while (p + 4 <= n) {
-        int m;
-        long len;
-        if (b[p] != 0xFF) return NULL;
-        m = b[p + 1];
-        if (m == 0xFF) { p++; continue; }
-        if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { p += 2; continue; }
-        if (m == 0xDA || m == 0xD9) return NULL;           /* ছবির ডেটা শুরু — EXIF নেই */
-        len = (long)(b[p + 2] << 8 | b[p + 3]);
-        if (len < 2) return NULL;
-        if (m == 0xE1 && len >= 16 && p + 10 <= n && !memcmp(b + p + 4, "Exif\0\0", 6)) {
-            const unsigned char *t = b + p + 10;
-            long tl = len - 8, ifd0, ifd1, next;
-            unsigned cnt, i;
-            unsigned long off = 0, ln = 0;
-            int le;
-            if (p + 10 + tl > n) tl = n - (p + 10);
-            if (tl < 8) return NULL;
-            le = t[0] == 'I';
-            ifd0 = (long)rd32(t + 4, le);
-            if (ifd0 < 8 || ifd0 + 2 > tl) return NULL;
-            cnt = rd16(t + ifd0, le);
-            next = ifd0 + 2 + (long)cnt * 12;
-            if (next + 4 > tl) return NULL;
-            ifd1 = (long)rd32(t + next, le);
-            if (ifd1 < 8 || ifd1 + 2 > tl) return NULL;
-            cnt = rd16(t + ifd1, le);
-            for (i = 0; i < cnt; i++) {
-                const unsigned char *e = t + ifd1 + 2 + (long)i * 12;
-                unsigned tag;
-                if (e + 12 > t + tl) break;
-                tag = rd16(e, le);
-                if (tag == 0x0201) off = rd32(e + 8, le);
-                else if (tag == 0x0202) ln = rd32(e + 8, le);
-            }
-            if (off && ln && (long)(off + ln) <= tl) return gfx_load_image_stb(t + off, (long)ln);
-            return NULL;
-        }
-        p += 2 + len;
+    unsigned char *b;
+    int fd, o = 1;
+    ssize_t r;
+    const unsigned char *th;
+    long tl;
+    if ((fd = open(path, O_RDONLY)) < 0) return 1;
+    b = (unsigned char *)malloc(EXIF_READ);
+    if (b) {
+        r = read(fd, b, EXIF_READ);
+        if (r > 4) rozjpeg_exif(b, (long)r, &o, &th, &tl);
+        free(b);
     }
-    return NULL;
+    close(fd);
+    return o;
 }
 
 /* ---------- ডিস্ক-ক্যাশ ---------- */
-/* ফাইল: "RZT1" | u16 w | u16 h | u16 পথের মাপ | i64 size | i64 mtime | পথ | w*h*3 RGB */
+/* ফাইল: "RZT2" (২৮চ-১-এ "RZT1") | u16 w | u16 h | u16 পথের মাপ | i64 size | i64 mtime | পথ | w*h*3 RGB */
 static void cache_dir(char *out, size_t n)
 {
     const char *home = getenv("HOME");
@@ -202,7 +211,7 @@ static gfx_surface *disk_load(const char *path, long size, long mtime)
     cache_file(f, sizeof(f), path, size, mtime);
     fd = open(f, O_RDONLY);
     if (fd < 0) return NULL;
-    if (read(fd, h, 18) != 18 || memcmp(h, "RZT1", 4)) goto out;
+    if (read(fd, h, 18) != 18 || memcmp(h, "RZT2", 4)) goto out;   /* ২৮চ-২: RZT1 = না-ঘোরানো, নতুন করে */
     w = h[4] | h[5] << 8;
     hh = h[6] | h[7] << 8;
     pl = h[8] | h[9] << 8;
@@ -290,7 +299,9 @@ static void disk_save(const char *path, long size, long mtime, const gfx_surface
     long long sz = size, mt = mtime;
     int fd, x, y;
     if (private_path(path) || pl > 4096) return;
+    pthread_mutex_lock(&dmu);
     if (disk_bytes < 0) disk_trim();
+    pthread_mutex_unlock(&dmu);
     cache_dir(d, sizeof(d));
     {
         char parent[300];
@@ -301,7 +312,7 @@ static void disk_save(const char *path, long size, long mtime, const gfx_surface
     }
     buf = (unsigned char *)malloc(n);
     if (!buf) return;
-    memcpy(buf, "RZT1", 4);
+    memcpy(buf, "RZT2", 4);
     buf[4] = (unsigned char)s->w; buf[5] = (unsigned char)(s->w >> 8);
     buf[6] = (unsigned char)s->h; buf[7] = (unsigned char)(s->h >> 8);
     buf[8] = (unsigned char)pl; buf[9] = (unsigned char)(pl >> 8);
@@ -320,63 +331,210 @@ static void disk_save(const char *path, long size, long mtime, const gfx_surface
     snprintf(tmp, sizeof(tmp), "%s.%d", f, (int)getpid());
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) {
-        if (write(fd, buf, n) == (ssize_t)n && close(fd) == 0 && rename(tmp, f) == 0) disk_bytes += (long long)n;
-        else unlink(tmp);
+        int ok = write(fd, buf, n) == (ssize_t)n;
+        if (close(fd) != 0) ok = 0;
+        if (ok && rename(tmp, f) == 0) {
+            pthread_mutex_lock(&dmu);
+            disk_bytes += (long long)n;
+            if (disk_bytes > DISK_CAP) disk_trim();
+            pthread_mutex_unlock(&dmu);
+        } else unlink(tmp);
     }
     free(buf);
-    if (disk_bytes > DISK_CAP) disk_trim();
+}
+
+/* ---------- তৈরি (lock ছাড়া — worker বা ডাকা থ্রেডে) ---------- */
+/* src: 1 ডিস্ক-ক্যাশ, 2 EXIF, 3 JPEG-DC, 4 পুরো ছবি */
+static gfx_surface *build_thumb(const char *path, long size, long mtime, int *src)
+{
+    gfx_surface *t = NULL, *img;
+    int fd, orient = 1, jpeg = 0;
+    *src = 0;
+    if (!private_path(path) && (t = disk_load(path, size, mtime)) != NULL) { *src = 1; return t; }
+    fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        long want = size > 0 && size <= DC_MAX ? size : EXIF_READ;
+        unsigned char *b = (unsigned char *)malloc((size_t)(want > EXIF_READ ? want : EXIF_READ));
+        if (b) {
+            long got = 0;
+            ssize_t r;
+            const unsigned char *th = NULL;
+            long tl = 0;
+            /* প্রথম ১২৮ KB — EXIF; JPEG হলে বাকিটাও (DC পথের জন্য) */
+            while (got < EXIF_READ && (r = read(fd, b + got, (size_t)(EXIF_READ - got))) > 0) got += r;
+            jpeg = got > 4 && b[0] == 0xFF && b[1] == 0xD8;
+            if (jpeg) {
+                rozjpeg_exif(b, got, &orient, &th, &tl);
+                if (th && (img = gfx_load_image_stb(th, tl)) != NULL) {
+                    if (img->w >= 64) { t = fit(img, ROZTHUMB_W, ROZTHUMB_H); *src = 2; }
+                    gfx_surface_free(img);
+                }
+                if (!t && want > EXIF_READ) {
+                    while (got < want && (r = read(fd, b + got, (size_t)(want - got))) > 0) got += r;
+                    {
+                        int w, h;
+                        unsigned char *rgb;
+                        if (rozjpeg_dc(b, got, &w, &h, &rgb)) {
+                            gfx_surface *dc = gfx_surface_new(w, h);
+                            if (dc) {
+                                int i;
+                                for (i = 0; i < w * h; i++)
+                                    dc->px[(size_t)(i / w) * dc->stride + i % w] = GFX_RGB(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
+                                t = fit(dc, ROZTHUMB_W, ROZTHUMB_H);
+                                gfx_surface_free(dc);
+                                if (t) *src = 3;
+                            }
+                            free(rgb);
+                        }
+                    }
+                }
+            }
+            free(b);
+        }
+        close(fd);
+    }
+    if (!t && (img = gfx_load_image(path)) != NULL) {         /* progressive JPEG, PNG, BMP ... */
+        t = fit(img, ROZTHUMB_W, ROZTHUMB_H);
+        gfx_surface_free(img);
+        if (t) *src = 4;
+    }
+    if (t && orient > 1) t = rozthumb_orient(t, orient);
+    if (t) disk_save(path, size, mtime, t);
+    return t;
+}
+
+/* mu হাতে রেখে: তৈরি হওয়াটা বসানো */
+static int store(const char *path, long size, long mtime, gfx_surface *t, int src)
+{
+    struct ent *e = find(path, size, mtime, 1);
+    if (!e) { if (t) gfx_surface_free(t); return ROZTHUMB_BAD; }
+    if (e->state == ROZTHUMB_OK) { if (t) gfx_surface_free(t); return ROZTHUMB_OK; }
+    if (!t) { e->state = ROZTHUMB_BAD; return ROZTHUMB_BAD; }
+    e->s = t;
+    e->state = ROZTHUMB_OK;
+    e->used_ms = gfx_ticks_ms();
+    ram_bytes += (long)t->w * t->h * 4;
+    n_ram++;
+    if (src == 1) n_disk++;
+    else if (src == 2) n_exif++;
+    else if (src == 3) n_dc++;
+    else n_full++;
+    ram_trim();
+    return ROZTHUMB_OK;
+}
+
+static void *worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct job j;
+        gfx_surface *t;
+        int src;
+        pthread_mutex_lock(&mu);
+        while (!njob) pthread_cond_wait(&cv, &mu);
+        j = jobs[--njob];                        /* শেষে চাওয়া আগে — পর্দায় যা এখন */
+        inflight++;
+        pthread_mutex_unlock(&mu);
+        t = build_thumb(j.path, j.size, j.mtime, &src);
+        pthread_mutex_lock(&mu);
+        store(j.path, j.size, j.mtime, t, src);
+        inflight--;
+        pthread_mutex_unlock(&mu);
+        free(j.path);
+    }
+    return NULL;
 }
 
 /* ---------- API ---------- */
 const gfx_surface *rozthumb_peek(const char *path, long size, long mtime, int *state)
 {
-    struct ent *e = find(path, size, mtime, 0);
-    if (!e) { if (state) *state = ROZTHUMB_NONE; return NULL; }
-    e->used_ms = gfx_ticks_ms();
-    if (state) *state = e->state;
-    return e->state == ROZTHUMB_OK ? e->s : NULL;
+    struct ent *e;
+    const gfx_surface *r = NULL;
+    int st = ROZTHUMB_NONE;
+    pthread_mutex_lock(&mu);
+    e = find(path, size, mtime, 0);
+    if (e) {
+        e->used_ms = gfx_ticks_ms();
+        st = e->state;
+        if (st == ROZTHUMB_OK) r = e->s;
+    }
+    pthread_mutex_unlock(&mu);
+    if (state) *state = st;
+    return r;
+}
+
+void rozthumb_request(const char *path, long size, long mtime)
+{
+    struct ent *e;
+    pthread_mutex_lock(&mu);
+    e = find(path, size, mtime, 1);
+    if (e && e->state == ST_PENDING) {           /* আগেই চাওয়া — তালিকার ওপরে তোলা (এখন দেখা যাচ্ছে) */
+        int k;
+        for (k = njob - 1; k >= 0; k--)
+            if (jobs[k].size == size && jobs[k].mtime == mtime && !strcmp(jobs[k].path, path)) {
+                struct job jj = jobs[k];
+                memmove(jobs + k, jobs + k + 1, (size_t)(njob - k - 1) * sizeof(jobs[0]));
+                jobs[njob - 1] = jj;
+                break;
+            }
+    } else if (e && e->state == ROZTHUMB_NONE) {
+        char *p = strdup(path);
+        if (p) {
+            if (njob == NJOB) {                  /* ভরা — সবচেয়ে পুরোনো চাওয়া বাদ (আবার চাওয়া যাবে) */
+                struct ent *o = find(jobs[0].path, jobs[0].size, jobs[0].mtime, 0);
+                if (o && o->state == ST_PENDING) o->state = ROZTHUMB_NONE;
+                free(jobs[0].path);
+                memmove(jobs, jobs + 1, (NJOB - 1) * sizeof(jobs[0]));
+                njob--;
+            }
+            jobs[njob].path = p;
+            jobs[njob].size = size;
+            jobs[njob].mtime = mtime;
+            njob++;
+            e->state = ST_PENDING;
+            if (!worker_up) {
+                pthread_t th;
+                if (pthread_create(&th, NULL, worker, NULL) == 0) { pthread_detach(th); worker_up = 1; }
+            }
+            pthread_cond_signal(&cv);
+        }
+    }
+    pthread_mutex_unlock(&mu);
+    if (!worker_up) {                            /* থ্রেড না হলে এখানেই (আগের মতো) */
+        pthread_mutex_lock(&mu);
+        if (njob) { free(jobs[njob - 1].path); njob--; }
+        if (e && e->state == ST_PENDING) e->state = ROZTHUMB_NONE;
+        pthread_mutex_unlock(&mu);
+        rozthumb_make(path, size, mtime);
+    }
+}
+
+int rozthumb_pending(void)
+{
+    int n;
+    pthread_mutex_lock(&mu);
+    n = njob + inflight;
+    pthread_mutex_unlock(&mu);
+    return n;
 }
 
 int rozthumb_make(const char *path, long size, long mtime)
 {
-    struct ent *e = find(path, size, mtime, 1);
-    gfx_surface *img, *t = NULL;
-    if (!e) return ROZTHUMB_BAD;
-    if (e->state != ROZTHUMB_NONE) return e->state;
-    e->used_ms = gfx_ticks_ms();
-    /* ১. ডিস্ক-ক্যাশ */
-    if (!private_path(path) && (t = disk_load(path, size, mtime)) != NULL) {
-        n_disk++;
-    } else {
-        /* ২. JPEG হলে EXIF-এর ছোট ছবি — পুরো ছবি খোলার চেয়ে বহুগুণ দ্রুত */
-        int fd = open(path, O_RDONLY);
-        if (fd >= 0) {
-            unsigned char *b = (unsigned char *)malloc(EXIF_READ);
-            if (b) {
-                ssize_t r = read(fd, b, EXIF_READ);
-                if (r > 4 && b[0] == 0xFF && b[1] == 0xD8 && (img = exif_thumb(b, (long)r)) != NULL) {
-                    if (img->w >= 64) { t = fit(img, ROZTHUMB_W, ROZTHUMB_H); n_exif++; }
-                    gfx_surface_free(img);
-                }
-                free(b);
-            }
-            close(fd);
-        }
-        /* ৩. পুরো ছবি */
-        if (!t && (img = gfx_load_image(path)) != NULL) {
-            t = fit(img, ROZTHUMB_W, ROZTHUMB_H);
-            gfx_surface_free(img);
-            if (t) n_full++;
-        }
-        if (t) disk_save(path, size, mtime, t);
-    }
-    if (!t) { e->state = ROZTHUMB_BAD; return ROZTHUMB_BAD; }
-    e->s = t;
-    e->state = ROZTHUMB_OK;
-    ram_bytes += (long)t->w * t->h * 4;
-    n_ram++;
-    ram_trim();
-    return ROZTHUMB_OK;
+    struct ent *e;
+    gfx_surface *t;
+    int src, st;
+    pthread_mutex_lock(&mu);
+    e = find(path, size, mtime, 1);
+    if (!e) { pthread_mutex_unlock(&mu); return ROZTHUMB_BAD; }
+    if (e->state == ROZTHUMB_OK || e->state == ROZTHUMB_BAD) { st = e->state; pthread_mutex_unlock(&mu); return st; }
+    e->state = ST_PENDING;                       /* worker যেন একই সাথে না বানায় */
+    pthread_mutex_unlock(&mu);
+    t = build_thumb(path, size, mtime, &src);
+    pthread_mutex_lock(&mu);
+    e->state = ROZTHUMB_NONE;
+    st = store(path, size, mtime, t, src);
+    pthread_mutex_unlock(&mu);
+    return st;
 }
 
 void rozthumb_forget_dir(const char *dir)
@@ -388,6 +546,7 @@ void rozthumb_forget_dir(const char *dir)
     int b;
     snprintf(pre, sizeof(pre), "%s/", dir);
     L = strlen(pre);
+    pthread_mutex_lock(&mu);
     for (b = 0; b < NBUCKET; b++) {
         struct ent *e;
         for (e = bucket[b]; e; e = e->next)
@@ -399,6 +558,7 @@ void rozthumb_forget_dir(const char *dir)
                 n_ram--;
             }
     }
+    pthread_mutex_unlock(&mu);
     cache_dir(d, sizeof(d));
     if ((dd = opendir(d)) == NULL) return;
     while ((de = readdir(dd)) != NULL) {
@@ -408,7 +568,7 @@ void rozthumb_forget_dir(const char *dir)
         if (!strstr(de->d_name, ".rzt")) continue;
         snprintf(p, sizeof(p), "%s/%s", d, de->d_name);
         if ((fd = open(p, O_RDONLY)) < 0) continue;
-        if (read(fd, h, 26) == 26 && !memcmp(h, "RZT1", 4)) {
+        if (read(fd, h, 26) == 26 && (!memcmp(h, "RZT1", 4) || !memcmp(h, "RZT2", 4))) {
             pl = h[8] | h[9] << 8;
             pp = (char *)malloc((size_t)pl + 1);
             if (pp && read(fd, pp, (size_t)pl) == pl) {
@@ -420,13 +580,17 @@ void rozthumb_forget_dir(const char *dir)
         if (fd >= 0) close(fd);
     }
     closedir(dd);
+    pthread_mutex_lock(&dmu);
     disk_bytes = -1;
+    pthread_mutex_unlock(&dmu);
 }
 
 void rozthumb_stats(int *in_ram, int *from_disk, int *from_exif, int *from_full)
 {
+    pthread_mutex_lock(&mu);
     if (in_ram) *in_ram = n_ram;
     if (from_disk) *from_disk = n_disk;
     if (from_exif) *from_exif = n_exif;
-    if (from_full) *from_full = n_full;
+    if (from_full) *from_full = n_full + n_dc;   /* ২৮চ-২: DC-ও "খুলে বানানো" */
+    pthread_mutex_unlock(&mu);
 }

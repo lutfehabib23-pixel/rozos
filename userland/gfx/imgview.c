@@ -33,6 +33,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
+#include <pthread.h>
 #include <rozgfx.h>
 #include <rozui.h>
 #include <rozthumb.h>
@@ -319,19 +320,145 @@ static const char *base_name(const char *p)
 
 /* ধাপ ২৮চ-১: একটা থাম্বনেইল তৈরি — আগে পর্দায় দেখা ঘরগুলো (first..last), তারপর বাকিগুলো
  * ক্রমে; আর বাকি থাকলে 1। ছোট করার কাজ (make_thumb) librozthumb-এ গেছে */
+/* ধাপ ২৮চ-২: তৈরি এখন পেছনের থ্রেডে (rozthumb_request) — উইন্ডো একটুও থামে না। প্রতি ফ্রেমে
+ * দেখা ঘরগুলো চাওয়া (তালিকার ওপরে ওঠে), তালিকা প্রায় খালি হলে বাকিগুলো থেকে ১৬টা; ফেরত:
+ * এখনো কাজ বাকি থাকলে 1 (তখন একটু পরে আবার আঁকা) */
 static int load_next_thumb(int first, int last)
 {
-    int i, st, pass;
-    for (pass = 0; pass < 2; pass++)
-        for (i = pass ? 0 : first; i < (pass ? nfiles : last + 1) && i < nfiles; i++) {
-            if (i < 0) continue;
+    int i, st, added = 0;
+    if (rozthumb_pending() < 8)
+        for (i = 0; i < nfiles && added < 16; i++) {
+            if (i >= first && i <= last) continue;
             rozthumb_peek(files[i], fsize[i], fmtime[i], &st);
-            if (st == ROZTHUMB_NONE) {
-                rozthumb_make(files[i], fsize[i], fmtime[i]);
-                return 1;
-            }
+            if (st == ROZTHUMB_NONE) { rozthumb_request(files[i], fsize[i], fmtime[i]); added++; }
         }
+    for (i = last; i >= first; i--) {            /* শেষে চাওয়া আগে হয় — তাই নিচ থেকে ওপরে চাওয়া */
+        if (i < 0 || i >= nfiles) continue;
+        rozthumb_peek(files[i], fsize[i], fmtime[i], &st);
+        if (st == ROZTHUMB_NONE || st == ROZTHUMB_PENDING) rozthumb_request(files[i], fsize[i], fmtime[i]);
+    }
+    return rozthumb_pending() > 0 || added > 0;
+}
+
+/* ================= ধাপ ২৮চ-২: বড় ছবি আগে থেকে (prefetch) =================
+ * পেছনের থ্রেড এখনকার ছবি, তারপর পরের আর আগেরটা খুলে RAM-এ রাখে (সর্বোচ্চ ৫টা, ~২৫৬ MB) —
+ * ← → চাপলে সাথে সাথে বদলায়। চাবি = পথ (ফোল্ডার আবার পড়লেও টেকে)। EXIF orientation মানা হয়।
+ * না হওয়া পর্যন্ত থাম্বনেইল বড় করে দেখায়। */
+#define PF_N   5
+#define PF_CAP (256L * 1024 * 1024)
+static struct { char *path; gfx_surface *s; int state; } pf[PF_N];   /* state 0 খালি, 1 খোলা হচ্ছে, 2 আছে, 3 পড়া যায়নি */
+static char *pf_want[3];
+static pthread_mutex_t pf_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pf_cv = PTHREAD_COND_INITIALIZER;
+static int pf_up;
+
+static int pf_wanted(const char *p)
+{
+    int k;
+    for (k = 0; k < 3; k++) if (pf_want[k] && !strcmp(pf_want[k], p)) return 1;
     return 0;
+}
+
+static int pf_find(const char *p)
+{
+    int k;
+    for (k = 0; k < PF_N; k++) if (pf[k].path && !strcmp(pf[k].path, p)) return k;
+    return -1;
+}
+
+static long pf_bytes(void)
+{
+    long b = 0;
+    int k;
+    for (k = 0; k < PF_N; k++) if (pf[k].s) b += (long)pf[k].s->w * pf[k].s->h * 4;
+    return b;
+}
+
+static void pf_drop(int k)
+{
+    if (pf[k].s) gfx_surface_free(pf[k].s);
+    free(pf[k].path);
+    pf[k].path = NULL;
+    pf[k].s = NULL;
+    pf[k].state = 0;
+}
+
+static void *pf_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        char *path = NULL;
+        int k, slot = -1;
+        gfx_surface *img;
+        pthread_mutex_lock(&pf_mu);
+        for (;;) {                               /* চাওয়া তালিকার প্রথম যেটা এখনো নেই */
+            for (k = 0; k < 3 && !path; k++)
+                if (pf_want[k] && pf_find(pf_want[k]) < 0) path = strdup(pf_want[k]);
+            if (path) break;
+            pthread_cond_wait(&pf_cv, &pf_mu);
+        }
+        for (k = 0; k < PF_N; k++) if (!pf[k].path) { slot = k; break; }
+        if (slot < 0)                            /* চাওয়া নয় এমন একটা সরানো */
+            for (k = 0; k < PF_N; k++) if (pf[k].state != 1 && !pf_wanted(pf[k].path)) { pf_drop(k); slot = k; break; }
+        if (slot < 0) { free(path); pthread_cond_wait(&pf_cv, &pf_mu); pthread_mutex_unlock(&pf_mu); continue; }
+        pf[slot].path = path;
+        pf[slot].state = 1;
+        pthread_mutex_unlock(&pf_mu);
+        img = gfx_load_image(path);              /* ধীর কাজ — lock ছাড়া */
+        if (img) img = rozthumb_orient(img, rozthumb_file_orientation(path));
+        pthread_mutex_lock(&pf_mu);
+        pf[slot].s = img;
+        pf[slot].state = img ? 2 : 3;
+        /* মেমোরি বেশি হলে চাওয়া নয় এমনগুলো ছাড়া */
+        for (k = 0; k < PF_N && pf_bytes() > PF_CAP; k++)
+            if (k != slot && pf[k].state >= 2 && !pf_wanted(pf[k].path)) pf_drop(k);
+        pthread_mutex_unlock(&pf_mu);
+    }
+    return NULL;
+}
+
+/* এখনকার ছবি cur: চাওয়া = cur, পরেরটা, আগেরটা (সেই ক্রমে) */
+static void pf_request(int cur)
+{
+    int k, idx[3];
+    idx[0] = cur;
+    idx[1] = nfiles > 1 ? (cur + 1) % nfiles : -1;
+    idx[2] = nfiles > 2 ? (cur + nfiles - 1) % nfiles : -1;
+    pthread_mutex_lock(&pf_mu);
+    for (k = 0; k < 3; k++) {
+        free(pf_want[k]);
+        pf_want[k] = idx[k] >= 0 ? strdup(files[idx[k]]) : NULL;
+    }
+    if (!pf_up) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, pf_worker, NULL) == 0) { pthread_detach(th); pf_up = 1; }
+    }
+    pthread_cond_signal(&pf_cv);
+    pthread_mutex_unlock(&pf_mu);
+}
+
+/* এখনকার ছবি: 2 = আছে (*out), 1 = খোলা হচ্ছে, 3 = পড়া যায়নি। থ্রেড না থাকলে এখানেই খোলা */
+static int pf_get(const char *path, gfx_surface **out)
+{
+    int k, st;
+    *out = NULL;
+    pthread_mutex_lock(&pf_mu);
+    k = pf_find(path);
+    st = k >= 0 ? pf[k].state : 1;
+    if (st == 2) *out = pf[k].s;
+    if (!pf_up && k < 0) {                       /* থ্রেড নেই — আগের মতো সরাসরি */
+        int slot;
+        for (slot = 0; slot < PF_N && pf[slot].path; slot++) {}
+        if (slot == PF_N) { pf_drop(0); slot = 0; }
+        pf[slot].path = strdup(path);
+        pf[slot].s = gfx_load_image(path);
+        if (pf[slot].s) pf[slot].s = rozthumb_orient(pf[slot].s, rozthumb_file_orientation(path));
+        pf[slot].state = pf[slot].s ? 2 : 3;
+        st = pf[slot].state;
+        *out = pf[slot].s;
+    }
+    pthread_mutex_unlock(&pf_mu);
+    return st;
 }
 
 /* নামটা ঘরের চওড়ায় কাটা */
@@ -390,15 +517,26 @@ int main(int argc, char **argv)
 
         if (viewing && nfiles > 0) {
             /* ================= বড় ছবি (আগের ভিউয়ার) ================= */
-            int dw, dh, pct, ah = H - TOP_H - INFO_H;
-            if (loaded != cur) {
-                gfx_surface_free(img);
-                img = gfx_load_image(files[cur]);
+            int dw, dh, pct, ah = H - TOP_H - INFO_H, pst;
+            if (loaded != cur) {                 /* ২৮চ-২: পেছনের থ্রেডে, আগে-পরেরটাসহ */
+                pf_request(cur);
                 loaded = cur;
                 zoom = 0;
             }
+            pst = pf_get(files[cur], &img);
+            ui.tick_ms = pst == 1 ? 100 : 0;
             gfx_clear(s, GFX_RGB(30, 30, 34));
-            if (img) {
+            if (pst == 1) {                      /* খোলা হচ্ছে — থাম্বনেইল বড় করে */
+                int tst;
+                const gfx_surface *t = rozthumb_peek(files[cur], fsize[cur], fmtime[cur], &tst);
+                if (t) {
+                    int tw = W - 20, th = t->h * (W - 20) / t->w;
+                    if (th > ah - 10) { th = ah - 10; tw = t->w * th / t->h; }
+                    gfx_blit_scaled(s, (W - tw) / 2, TOP_H + (ah - th) / 2, tw, th, t);
+                }
+                snprintf(info, sizeof(info), " %s  opening...  (%d/%d)   <- -> next   Esc back   q quit ",
+                         base_name(files[cur]), cur + 1, nfiles);
+            } else if (img) {
                 if (zoom == 0) {
                     pct = 100;
                     if (img->w * pct / 100 > W - 20) pct = (W - 20) * 100 / img->w;
@@ -456,10 +594,8 @@ int main(int argc, char **argv)
                 int r0 = scroll / CELL_H, r1 = (scroll + gh) / CELL_H;
                 pending = load_next_thumb(r0 * cols, (r1 + 1) * cols - 1);
             }
-            if (pending) ui_redraw(&ui);
-
-            /* ধাপ ২৮গ: helper (Paste/Rename/Delete) শেষ → আবার পড়া */
-            ui.tick_ms = helper_pid > 0 ? 300 : 0;
+            /* ধাপ ২৮গ: helper (Paste/Rename/Delete) শেষ → আবার পড়া; ২৮চ-২: থ্রেডের কাজ চললে ১০০ ms পরপর আঁকা */
+            ui.tick_ms = helper_pid > 0 ? 300 : pending ? 100 : 0;
             if (helper_done()) {
                 char was[256];
                 snprintf(was, sizeof(was), "%s", keep_name);
@@ -631,7 +767,12 @@ int main(int argc, char **argv)
             ui_statusbar(s, 0, H - INFO_H, W, INFO_H, info);
         }
     }
-    gfx_surface_free(img);
+    {                                            /* ২৮চ-২: prefetch-এর ছবি (img এদেরই একটা) */
+        int k;
+        pthread_mutex_lock(&pf_mu);
+        for (k = 0; k < PF_N; k++) if (pf[k].state != 1) pf_drop(k);
+        pthread_mutex_unlock(&pf_mu);
+    }
     clear_files();
     gfx_quit();
     return 0;

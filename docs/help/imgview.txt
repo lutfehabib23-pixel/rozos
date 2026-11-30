@@ -51,4 +51,13 @@ Privacy: pictures in hidden folders (names starting with a dot) are not
 cached on the disk, and locking a folder ([[rozlock]]) removes the
 cached thumbnails of the pictures inside it.
 Files uses the same cache ([[filemanager]]).
+Phase 28f-2: thumbnails are made by a background thread, so the window
+never stops (scroll and click while they come). JPEGs without the small
+EXIF picture are read at 1/8 size (only the average colour of every 8x8
+block) - many times faster than opening the whole photo; progressive
+JPEGs, PNG and the rest are still opened fully. Phone photos are turned
+the right way (EXIF orientation), in the thumbnails and in the big view.
+In the big view the next and the previous picture are opened in the
+background too (up to 5 pictures, about 256 MB), so <- and -> change at
+once; until a picture is ready its thumbnail is shown large.
 Source: /usr/src/gfx/imgview.c. See [[graphics]].

@@ -1270,12 +1270,8 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
             if (e->kind == 'i' && e->size <= 40L * 1024 * 1024) {
                 join(full, sizeof(full), cwd, e->name);
                 th = rozthumb_peek(full, e->size, e->mtime, &tst);
-                if (tst == ROZTHUMB_NONE && !loaded) {
-                    loaded = 1;
-                    rozthumb_make(full, e->size, e->mtime);
-                    th = rozthumb_peek(full, e->size, e->mtime, &tst);
-                }
-                if (tst == ROZTHUMB_NONE) loaded = 1;              /* বাকি আছে: আবার আঁকা লাগবে */
+                /* ২৮চ-২: পেছনের থ্রেডে — দেখা ঘর চাইলে তালিকার ওপরে ওঠে */
+                if (tst == ROZTHUMB_NONE || tst == ROZTHUMB_PENDING) { rozthumb_request(full, e->size, e->mtime); loaded = 1; }
             }
             if (th) {
                 int tw = th->w, thh = th->h, bx, by;
@@ -1297,7 +1293,8 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
         ui_label_center(s, cx, cy + THUMB_H + 14, CELL_W, 20, nm,
                         mk[idx] ? GFX_WHITE : e->hidden ? t->text_dim : t->field_text);
     }
-    if (loaded) ui_redraw(&U);
+    /* ২৮চ-২: থ্রেড কাজ করছে — ১০০ ms পরপর আবার আঁকা (lockdlg চললে তার নিজের tick) */
+    if (!child_pid) U.tick_ms = loaded || rozthumb_pending() ? 100 : 0;
 }
 
 static void frame(void)
@@ -1576,6 +1573,7 @@ static void frame(void)
     ui_sunken(s, lx, ly, lw, lh, t->field);
     gfx_set_clip(s, lx + 2, ly + 2, lw - 4, lh - 4);
     if (view_thumbs) draw_thumbs(s, t, lx, ly, lw, lh);
+    else if (!child_pid) U.tick_ms = 0;          /* ২৮চ-২: List-এ থাম্বনেইলের জন্য আঁকা নয় */
     for (i = 0; !view_thumbs && i <= rows && top + i < ne; i++) {
         struct ent *e = &E[top + i];
         int ry = ly + 2 + i * ROW_H;

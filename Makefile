@@ -152,7 +152,7 @@ ROZGFX_SRCS  := userland/lib/rozgfx.c userland/lib/rozgfx_ttf.c userland/lib/roz
 ROZGFX_OBJS  := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZGFX_SRCS))
 ROZGFX_A     := $(USER_BUILD)/lib/librozgfx.a
 # ধাপ ১৪: rozui (3D UI) — rozgfx-এর ওপর
-ROZUI_SRCS   := userland/lib/rozui.c userland/lib/rozbn.c userland/lib/rozthumb.c        # ধাপ ২৩গ: rozbn = অভ্র phonetic; ২৮চ-১: rozthumb
+ROZUI_SRCS   := userland/lib/rozui.c userland/lib/rozbn.c userland/lib/rozthumb.c userland/lib/rozjpegdc.c   # ধাপ ২৩গ: rozbn = অভ্র phonetic; ২৮চ-১/২: rozthumb, rozjpegdc
 ROZUI_OBJS   := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZUI_SRCS))
 ROZUI_A      := $(USER_BUILD)/lib/librozui.a
 # ধাপ ১৮ক: librozgame (গেম লুপ, ইনপুট, sprite, সংঘর্ষ) — rozgfx-এর ওপর
