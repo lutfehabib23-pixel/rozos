@@ -35,6 +35,7 @@
 #include <signal.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozthumb.h>
 
 #define MAX_FILES 512
 #define CELL_W    150
@@ -45,8 +46,9 @@
 #define INFO_H    28
 
 static char *files[MAX_FILES];
-static gfx_surface *thumbs[MAX_FILES];
-static unsigned char thumb_state[MAX_FILES];     /* 0 লোড হয়নি, 1 আছে, 2 পড়া যায়নি */
+/* ধাপ ২৮চ-১: থাম্বনেইল এখন librozthumb-এ (RAM + ডিস্ক-ক্যাশ + EXIF) — এখানে শুধু চাবি:
+ * মাপ আর বদলের সময় (ফোল্ডার আবার পড়লেও যেগুলো বদলায়নি সেগুলো সাথে সাথে দেখায়) */
+static long fsize[MAX_FILES], fmtime[MAX_FILES];
 static int nfiles;
 static char folder[512] = "/usr/share/images";
 
@@ -71,9 +73,7 @@ static void clear_files(void)
     int i;
     for (i = 0; i < nfiles; i++) {
         free(files[i]);
-        gfx_surface_free(thumbs[i]);
-        thumbs[i] = NULL;
-        thumb_state[i] = 0;
+        fsize[i] = fmtime[i] = 0;
     }
     nfiles = 0;
 }
@@ -82,7 +82,11 @@ static void add_file(const char *p)
 {
     if (nfiles >= MAX_FILES) return;
     files[nfiles] = strdup(p);
-    if (files[nfiles]) nfiles++;
+    if (files[nfiles]) {
+        struct stat st;
+        if (stat(p, &st) == 0) { fsize[nfiles] = (long)st.st_size; fmtime[nfiles] = (long)st.st_mtime; }
+        nfiles++;
+    }
 }
 
 static void add_dir(const char *dir)
@@ -101,6 +105,13 @@ static void add_dir(const char *dir)
     }
     closedir(d);
     qsort(files + first, (size_t)(nfiles - first), sizeof(files[0]), cmp_name);
+    {                                            /* ধাপ ২৮চ-১: থাম্বনেইলের চাবি */
+        int i;
+        for (i = first; i < nfiles; i++) {
+            struct stat st;
+            if (stat(files[i], &st) == 0) { fsize[i] = (long)st.st_size; fmtime[i] = (long)st.st_mtime; }
+        }
+    }
 }
 
 static void open_folder(const char *dir)
@@ -306,51 +317,20 @@ static const char *base_name(const char *p)
     return s ? s + 1 : p;
 }
 
-/* বড় ছবি থেকে থাম্বনেইল: অনুপাত ঠিক রেখে, ক্ষেত্রফলের গড় নিয়ে ছোট করা (ঝকঝকে) */
-static gfx_surface *make_thumb(const gfx_surface *img)
+/* ধাপ ২৮চ-১: একটা থাম্বনেইল তৈরি — আগে পর্দায় দেখা ঘরগুলো (first..last), তারপর বাকিগুলো
+ * ক্রমে; আর বাকি থাকলে 1। ছোট করার কাজ (make_thumb) librozthumb-এ গেছে */
+static int load_next_thumb(int first, int last)
 {
-    int tw = THUMB_W, th = THUMB_H, x, y;
-    gfx_surface *t;
-    if (img->w * th > img->h * tw) th = img->h * tw / img->w; else tw = img->w * th / img->h;
-    if (tw < 1) tw = 1;
-    if (th < 1) th = 1;
-    if (img->w <= tw && img->h <= th) { tw = img->w; th = img->h; }
-    t = gfx_surface_new(tw, th);
-    if (!t) return NULL;
-    for (y = 0; y < th; y++) {
-        int y0 = y * img->h / th, y1 = (y + 1) * img->h / th;
-        if (y1 <= y0) y1 = y0 + 1;
-        for (x = 0; x < tw; x++) {
-            int x0 = x * img->w / tw, x1 = (x + 1) * img->w / tw, sx, sy, n = 0;
-            unsigned long r = 0, g = 0, b = 0;
-            if (x1 <= x0) x1 = x0 + 1;
-            for (sy = y0; sy < y1; sy += (y1 - y0 > 4 ? (y1 - y0) / 4 : 1))
-                for (sx = x0; sx < x1; sx += (x1 - x0 > 4 ? (x1 - x0) / 4 : 1)) {
-                    uint32_t c = img->px[(size_t)sy * img->stride + sx];
-                    r += GFX_R(c); g += GFX_G(c); b += GFX_B(c);
-                    n++;
-                }
-            t->px[(size_t)y * t->stride + x] = GFX_RGB(r / n, g / n, b / n);
-        }
-    }
-    return t;
-}
-
-/* লোড না হওয়া প্রথম থাম্বনেইল লোড করা; আর বাকি থাকলে 1 */
-static int load_next_thumb(void)
-{
-    int i;
-    for (i = 0; i < nfiles; i++) {
-        if (thumb_state[i] == 0) {
-            gfx_surface *img = gfx_load_image(files[i]);
-            if (img) {
-                thumbs[i] = make_thumb(img);
-                gfx_surface_free(img);
+    int i, st, pass;
+    for (pass = 0; pass < 2; pass++)
+        for (i = pass ? 0 : first; i < (pass ? nfiles : last + 1) && i < nfiles; i++) {
+            if (i < 0) continue;
+            rozthumb_peek(files[i], fsize[i], fmtime[i], &st);
+            if (st == ROZTHUMB_NONE) {
+                rozthumb_make(files[i], fsize[i], fmtime[i]);
+                return 1;
             }
-            thumb_state[i] = thumbs[i] ? 1 : 2;
-            return 1;
         }
-    }
     return 0;
 }
 
@@ -472,7 +452,10 @@ int main(int argc, char **argv)
             if (gx < 4) gx = 4;
 
             /* একটা থাম্বনেইল লোড (প্রতি ফ্রেমে একটা — উইন্ডো সাড়া দিতে থাকে) */
-            pending = load_next_thumb();
+            {                                    /* ২৮চ-১: দেখা সারিগুলো আগে */
+                int r0 = scroll / CELL_H, r1 = (scroll + gh) / CELL_H;
+                pending = load_next_thumb(r0 * cols, (r1 + 1) * cols - 1);
+            }
             if (pending) ui_redraw(&ui);
 
             /* ধাপ ২৮গ: helper (Paste/Rename/Delete) শেষ → আবার পড়া */
@@ -537,11 +520,13 @@ int main(int argc, char **argv)
                 else if (ui_hover(&ui, cx, cy, CELL_W, CELL_H) && ui.my >= gy && ui.my < gy + gh)
                     gfx_fill_rect(s, cx + 2, cy + 2, CELL_W - 4, CELL_H - 4, T->face_hover);
                 ui_sunken(s, cx + (CELL_W - THUMB_W) / 2 - 3, cy + 6, THUMB_W + 6, THUMB_H + 6, GFX_RGB(20, 20, 24));
-                if (thumb_state[i] == 1) {
-                    gfx_surface *t = thumbs[i];
+                const gfx_surface *t;
+                int tst;
+                t = rozthumb_peek(files[i], fsize[i], fmtime[i], &tst);   /* ধাপ ২৮চ-১ */
+                if (t) {
                     gfx_blit(s, cx + (CELL_W - t->w) / 2, cy + 9 + (THUMB_H - t->h) / 2, t, 0, 0, -1, -1);
                 } else {
-                    ui_label_center(s, cx, cy + 9, CELL_W, THUMB_H, thumb_state[i] == 2 ? "(cannot read)" : "loading...",
+                    ui_label_center(s, cx, cy + 9, CELL_W, THUMB_H, tst == ROZTHUMB_BAD ? "(cannot read)" : "loading...",
                                     T->text_dim);
                 }
                 short_name(name, sizeof(name), base_name(files[i]), (CELL_W - 8) / 8);
@@ -627,7 +612,11 @@ int main(int argc, char **argv)
             ui_label(s, 106, 10, folder, T->text);
             {
                 int done = 0;
-                for (i = 0; i < nfiles; i++) if (thumb_state[i]) done++;
+                for (i = 0; i < nfiles; i++) {
+                    int tst;
+                    rozthumb_peek(files[i], fsize[i], fmtime[i], &tst);
+                    if (tst != ROZTHUMB_NONE) done++;
+                }
                 if (msg[0] && !ui.pressed) snprintf(info, sizeof(info), " %s", msg);   /* ধাপ ২৮গ */
                 else if (marked_count() > 1)                                           /* ধাপ ২৮গ-২ */
                     snprintf(info, sizeof(info), " %d pictures   %d selected   Ctrl+C / Ctrl+X / Del, right-click: Rename all",

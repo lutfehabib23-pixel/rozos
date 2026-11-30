@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozthumb.h>                           /* ধাপ ২৮চ-১ */
 #include <rozos.h>                              /* ধাপ ২৪গ: rozos_mounts */
 #include <rozlock.h>
 #include <signal.h>
@@ -52,8 +53,6 @@ struct ent {
     int hidden;                 /* .hidden তালিকায় (Hidden files চালু থাকলে দেখায়, ঝাপসা) */
     char *disp;                 /* দেখানো নাম (লক করা: ".rozlock" ছাড়া) */
     long mtime;                 /* ধাপ ২৮খ: শেষ বদল (UNIX সময়) */
-    gfx_surface *th;            /* ধাপ ২৮খ: থাম্বনেইল (ছবি হলে, দেখা দিলে তবেই লোড) */
-    unsigned char ths;          /* 0 লোড হয়নি, 1 আছে, 2 পড়া যায়নি / ছবি নয় */
 };
 
 /* ধাপ ২৮খ: ভিউ, সাজানো, বাঁ প্যানেলের চওড়া — $HOME/.rozfiles.conf-এ থাকে */
@@ -140,7 +139,7 @@ static void classify(struct ent *e)
 static void free_ents(void)
 {
     int i;
-    for (i = 0; i < ne; i++) { free(E[i].name); free(E[i].disp); if (E[i].th) gfx_surface_free(E[i].th); }
+    for (i = 0; i < ne; i++) { free(E[i].name); free(E[i].disp); }   /* থাম্বনেইল librozthumb-এর (২৮চ-১) */
     ne = 0;
 }
 
@@ -734,6 +733,75 @@ static void do_rename(void)
     read_dir(name);
 }
 
+/* ধাপ ২৮চ-১: "Rename all" — নাম+সংখ্যা (Images-এর মতো): শেষের অঙ্কগুলো = ঘর (Habib#000 →
+ * Habib#001, #002 …; সংখ্যা ০ হলে ১ থেকে, নইলে সেখান থেকে; অঙ্ক না থাকলে ৩ ঘর)। একাধিক বাছাই
+ * থাকলে সেগুলো, নইলে ফোল্ডারের সব ফাইল — এখনকার সাজানোর ক্রমে; ফোল্ডার আর তালাবন্ধ বাদ।
+ * এক্সটেনশন থাকে। আগে অস্থায়ী নামে, তারপর আসল নামে; বাইরের ফাইলের নামের সাথে মিললে কিছুই নয়। */
+static void rename_all(void)
+{
+    char pat[200], title[100], pre[200], m[700], (*newp)[700] = NULL, (*tmpp)[700] = NULL, (*oldp)[700] = NULL;
+    int *idx, n = 0, i, j, width = 3, start = 1, bad = 0, done = 0, multi = marked_count() > 1;
+    size_t L;
+    idx = (int *)malloc((size_t)(ne ? ne : 1) * sizeof(int));
+    if (!idx) return;
+    for (i = 0; i < ne; i++)
+        if ((!multi || mk[i]) && !E[i].isdir && !E[i].locked) idx[n++] = i;
+    if (!n) { free(idx); ui_msgbox("Rename all", "There are no files to rename here (folders are not renamed).", UI_MB_OK | UI_MB_INFO); return; }
+    snprintf(title, sizeof(title), "Rename %d files (%s)", n, multi ? "the selected ones" : "all in this folder");
+    pat[0] = 0;
+    if (!ui_inputbox(title, "New name (zeros = digits, Habib#000 = Habib#001, #002 ...):", pat, sizeof(pat)) || !pat[0]) {
+        free(idx);
+        return;
+    }
+    if (strchr(pat, '/')) { free(idx); ui_msgbox("Rename all", "A name cannot contain '/'.", UI_MB_OK | UI_MB_ERROR); return; }
+    L = strlen(pat);
+    j = (int)L;
+    while (j > 0 && pat[j - 1] >= '0' && pat[j - 1] <= '9') j--;
+    snprintf(pre, sizeof(pre), "%.*s", j, pat);
+    if (j < (int)L) { width = (int)L - j; start = atoi(pat + j); if (start <= 0) start = 1; }
+    newp = malloc((size_t)n * sizeof(*newp));
+    tmpp = malloc((size_t)n * sizeof(*tmpp));
+    oldp = malloc((size_t)n * sizeof(*oldp));
+    if (!newp || !tmpp || !oldp) goto out;
+    for (i = 0; i < n; i++) {
+        const char *dot = strrchr(E[idx[i]].name, '.');
+        char nm[300];
+        if (dot == E[idx[i]].name) dot = NULL;              /* ".bashrc" — পুরোটা নাম */
+        join(oldp[i], sizeof(oldp[i]), cwd, E[idx[i]].name);
+        snprintf(nm, sizeof(nm), "%s%0*d%s", pre, width, start + i, dot ? dot : "");
+        join(newp[i], sizeof(newp[i]), cwd, nm);
+        snprintf(nm, sizeof(nm), ".rozren-%d-%d", (int)getpid(), i);
+        join(tmpp[i], sizeof(tmpp[i]), cwd, nm);
+    }
+    for (i = 0; i < n; i++) {
+        if (access(newp[i], F_OK) == 0) {
+            int k, mine = 0;
+            for (k = 0; k < n; k++) if (!strcmp(oldp[k], newp[i])) mine = 1;
+            if (!mine) {
+                snprintf(m, sizeof(m), "\"%s\" already exists in this folder.\nNothing was renamed - choose another name.",
+                         strrchr(newp[i], '/') + 1);
+                ui_msgbox("Rename all", m, UI_MB_OK | UI_MB_ERROR);
+                goto out;
+            }
+        }
+    }
+    for (i = 0; i < n; i++) if (rename(oldp[i], tmpp[i]) != 0) { bad = i + 1; break; }
+    if (bad) {
+        int e = errno;
+        for (i = 0; i < bad - 1; i++) rename(tmpp[i], oldp[i]);
+        snprintf(m, sizeof(m), "Cannot rename %s:\n%s\nNothing was renamed.", strrchr(oldp[bad - 1], '/') + 1, strerror(e));
+        ui_msgbox("Rename all", m, UI_MB_OK | UI_MB_ERROR);
+        goto out;
+    }
+    for (i = 0; i < n; i++) if (rename(tmpp[i], newp[i]) == 0) done++;
+    sync();
+    snprintf(status_msg, sizeof(status_msg), done == n ? "Renamed %d files: %s ... %s" : "Renamed %d files - some failed (%s ... %s)",
+             done, strrchr(newp[0], '/') + 1, strrchr(newp[n - 1], '/') + 1);
+    read_dir(strrchr(newp[0], '/') + 1);
+out:
+    free(idx); free(newp); free(tmpp); free(oldp);
+}
+
 /* ধাপ ২৭ক-৩: বাছাই করা সব (না থাকলে এখনকার একটা) — পুরো পথ, malloc করা তালিকা */
 static int selected_paths(char ***out)
 {
@@ -1041,13 +1109,15 @@ enum {
     A_COPY, A_CUT, A_PASTE, A_REFRESH, A_HIDDEN, A_BACK, A_UP, A_HOME, A_ROOT, A_TERM, A_ABOUT,
     A_LOCK, A_HIDE,                              /* ধাপ ১৯ছ */
     A_SELALL,                                    /* ধাপ ২৭ক-৩ */
-    A_VLIST, A_VTHUMB, A_SNAME, A_SDATE, A_SSIZE, A_STYPE   /* ধাপ ২৮খ */
+    A_VLIST, A_VTHUMB, A_SNAME, A_SDATE, A_SSIZE, A_STYPE,  /* ধাপ ২৮খ */
+    A_RENALL                                     /* ধাপ ২৮চ-১ */
 };
 static const struct ui_menuitem file_items[] = {
     { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Open with Notepad", NULL, A_NOTEPAD },
     { "Run in terminal", NULL, A_RUN },
     { "-", NULL, 0 }, { "New folder...", "Ctrl+N", A_NEWDIR }, { "New file...", NULL, A_NEWFILE },
-    { "Rename...", "F2", A_RENAME }, { "Delete", "Del", A_DELETE }, { "Properties", NULL, A_PROPS },
+    { "Rename...", "F2", A_RENAME }, { "Rename all...", NULL, A_RENALL }, { "Delete", "Del", A_DELETE },
+    { "Properties", NULL, A_PROPS },
     { "Lock / Unlock...", "Ctrl+L", A_LOCK }, { "Hide / Unhide", NULL, A_HIDE },
     { "-", NULL, 0 }, { "Terminal here", "Ctrl+T", A_TERM }, { "Close", "Ctrl+Q", A_QUIT }
 };
@@ -1066,7 +1136,7 @@ static const struct ui_menuitem go_items[] = {
 };
 static const struct ui_menuitem help_items[] = { { "About Files", "F1", A_ABOUT } };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 15 }, { "Edit", edit_items, 5 }, { "View", view_items, 10 },
+    { "File", file_items, 16 }, { "Edit", edit_items, 5 }, { "View", view_items, 10 },
     { "Go", go_items, 4 }, { "Help", help_items, 1 }
 };
 
@@ -1107,7 +1177,8 @@ static void action(int a)
         break;
     case A_NEWDIR: do_new(1); break;
     case A_NEWFILE: do_new(0); break;
-    case A_RENAME: do_rename(); break;
+    case A_RENAME: if (marked_count() > 1) rename_all(); else do_rename(); break;   /* ২৮চ-১: একাধিকে F2 */
+    case A_RENALL: rename_all(); break;
     case A_DELETE: do_delete(); break;
     case A_PROPS: do_props(); break;
     case A_QUIT: ui_quit(&U); break;
@@ -1178,36 +1249,6 @@ static int hit_index(int mx, int my)
     return r >= 0 && r < ne ? r : -1;
 }
 
-/* বড় ছবি থেকে থাম্বনেইল (Images-এর মতো: অনুপাত ঠিক রেখে গড় নিয়ে ছোট) */
-static gfx_surface *make_thumb(const gfx_surface *img)
-{
-    int tw = THUMB_W, th = THUMB_H, x, y;
-    gfx_surface *t;
-    if (img->w * th > img->h * tw) th = img->h * tw / img->w; else tw = img->w * th / img->h;
-    if (tw < 1) tw = 1;
-    if (th < 1) th = 1;
-    if (img->w <= tw && img->h <= th) { tw = img->w; th = img->h; }
-    t = gfx_surface_new(tw, th);
-    if (!t) return NULL;
-    for (y = 0; y < th; y++) {
-        int y0 = y * img->h / th, y1 = (y + 1) * img->h / th;
-        if (y1 <= y0) y1 = y0 + 1;
-        for (x = 0; x < tw; x++) {
-            int x0 = x * img->w / tw, x1 = (x + 1) * img->w / tw, sx, sy, n = 0;
-            unsigned long rr = 0, g = 0, b = 0;
-            if (x1 <= x0) x1 = x0 + 1;
-            for (sy = y0; sy < y1; sy += (y1 - y0 > 4 ? (y1 - y0) / 4 : 1))
-                for (sx = x0; sx < x1; sx += (x1 - x0 > 4 ? (x1 - x0) / 4 : 1)) {
-                    uint32_t cc = img->px[(size_t)sy * img->stride + sx];
-                    rr += GFX_R(cc); g += GFX_G(cc); b += GFX_B(cc);
-                    n++;
-                }
-            t->px[(size_t)y * t->stride + x] = GFX_RGB(rr / n, g / n, b / n);
-        }
-    }
-    return t;
-}
-
 static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly, int lw, int lh)
 {
     int i, loaded = 0;
@@ -1221,24 +1262,35 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
         if (cy > ly + lh) break;
         if (mk[idx]) gfx_fill_rect(s, cx + 2, cy + 2, CELL_W - 4, CELL_H - 4, t->select);
         if (idx == sel) gfx_rect(s, cx + 2, cy + 2, CELL_W - 5, CELL_H - 5, mk[idx] ? GFX_WHITE : t->select);
-        /* ছবি: দেখা দিলে তবেই লোড, প্রতি ফ্রেমে একটা (উইন্ডো সাড়া দিতে থাকে) */
-        if (e->kind == 'i' && e->ths == 0 && !loaded) {
-            loaded = 1;
-            join(full, sizeof(full), cwd, e->name);
-            if (e->size > 40L * 1024 * 1024) e->ths = 2;
-            else {
-                gfx_surface *img = gfx_load_image(full);
-                if (img) { e->th = make_thumb(img); gfx_surface_free(img); }
-                e->ths = e->th ? 1 : 2;
+        /* ছবি: দেখা দিলে তবেই, প্রতি ফ্রেমে একটা তৈরি (উইন্ডো সাড়া দিতে থাকে)। ধাপ ২৮চ-১:
+         * librozthumb — RAM-এ থাকলে সাথে সাথে (ফোল্ডার আবার পড়লেও), নইলে ডিস্ক-ক্যাশ/EXIF */
+        {
+            const gfx_surface *th = NULL;
+            int tst = ROZTHUMB_BAD;
+            if (e->kind == 'i' && e->size <= 40L * 1024 * 1024) {
+                join(full, sizeof(full), cwd, e->name);
+                th = rozthumb_peek(full, e->size, e->mtime, &tst);
+                if (tst == ROZTHUMB_NONE && !loaded) {
+                    loaded = 1;
+                    rozthumb_make(full, e->size, e->mtime);
+                    th = rozthumb_peek(full, e->size, e->mtime, &tst);
+                }
+                if (tst == ROZTHUMB_NONE) loaded = 1;              /* বাকি আছে: আবার আঁকা লাগবে */
             }
-        }
-        if (e->kind == 'i' && e->ths == 1 && e->th) {
-            int bx = cx + (CELL_W - e->th->w) / 2, by = cy + 8 + (THUMB_H - e->th->h) / 2;
-            gfx_blit(s, bx, by, e->th, 0, 0, -1, -1);
-            gfx_rect(s, bx - 1, by - 1, e->th->w + 2, e->th->h + 2, t->dark);
-        } else {
-            ui_draw_icon(s, cx + (CELL_W - 48) / 2, cy + 8 + (THUMB_H - 48) / 2, 48, e->image, e->kind);
-            if (e->kind == 'i' && e->ths == 0) loaded = 1;   /* বাকি আছে: আবার আঁকা লাগবে */
+            if (th) {
+                int tw = th->w, thh = th->h, bx, by;
+                if (tw > THUMB_W || thh > THUMB_H) {               /* ১২৮×১০০ → ১০০×৭৬-এ */
+                    if (tw * THUMB_H > thh * THUMB_W) { thh = thh * THUMB_W / tw; tw = THUMB_W; }
+                    else { tw = tw * THUMB_H / thh; thh = THUMB_H; }
+                }
+                bx = cx + (CELL_W - tw) / 2;
+                by = cy + 8 + (THUMB_H - thh) / 2;
+                if (tw == th->w && thh == th->h) gfx_blit(s, bx, by, th, 0, 0, -1, -1);
+                else gfx_blit_scaled(s, bx, by, tw, thh, th);
+                gfx_rect(s, bx - 1, by - 1, tw + 2, thh + 2, t->dark);
+            } else {
+                ui_draw_icon(s, cx + (CELL_W - 48) / 2, cy + 8 + (THUMB_H - 48) / 2, 48, e->image, e->kind);
+            }
         }
         if ((int)strlen(name) > maxc) snprintf(nm, sizeof(nm), "%.*s..", maxc - 2, name);
         else snprintf(nm, sizeof(nm), "%s", name);
@@ -1452,6 +1504,7 @@ static void frame(void)
                 m[n].label = "Paste"; m[n].shortcut = "Ctrl+V"; m[n++].id = nclip ? A_PASTE : -1;
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 m[n].label = "Rename..."; m[n].shortcut = "F2"; m[n++].id = lk || marked_count() > 1 ? -1 : A_RENAME;
+                m[n].label = "Rename all..."; m[n].shortcut = NULL; m[n++].id = A_RENALL;   /* ধাপ ২৮চ-১ */
                 m[n].label = "Delete"; m[n].shortcut = "Del"; m[n++].id = lk ? -1 : A_DELETE;
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 if (dir) { m[n].label = "Lock..."; m[n].shortcut = NULL; m[n++].id = A_LOCK; }

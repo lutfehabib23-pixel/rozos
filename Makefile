@@ -152,7 +152,7 @@ ROZGFX_SRCS  := userland/lib/rozgfx.c userland/lib/rozgfx_ttf.c userland/lib/roz
 ROZGFX_OBJS  := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZGFX_SRCS))
 ROZGFX_A     := $(USER_BUILD)/lib/librozgfx.a
 # ধাপ ১৪: rozui (3D UI) — rozgfx-এর ওপর
-ROZUI_SRCS   := userland/lib/rozui.c userland/lib/rozbn.c        # ধাপ ২৩গ: rozbn = অভ্র phonetic
+ROZUI_SRCS   := userland/lib/rozui.c userland/lib/rozbn.c userland/lib/rozthumb.c        # ধাপ ২৩গ: rozbn = অভ্র phonetic; ২৮চ-১: rozthumb
 ROZUI_OBJS   := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZUI_SRCS))
 ROZUI_A      := $(USER_BUILD)/lib/librozui.a
 # ধাপ ১৮ক: librozgame (গেম লুপ, ইনপুট, sprite, সংঘর্ষ) — rozgfx-এর ওপর
@@ -182,7 +182,7 @@ CA_PEM       := $(BUILD)/ssl/certs.pem
 # (debug তথ্য ছাড়া কপি — libbearssl.a 4.5 MB থেকে অনেক ছোট হয়)
 DEV_LIBS     := $(BUILD)/devlib/librozhttp.a $(BUILD)/devlib/librozgfx.a $(BUILD)/devlib/librozui.a $(BUILD)/devlib/librozgame.a $(BUILD)/devlib/librozcref.a $(BUILD)/devlib/librozlock.a $(if $(HAVE_BEARSSL),$(BUILD)/devlib/libbearssl.a) \
                 $(if $(wildcard ports/lua/src/lua.h),$(BUILD)/devlib/liblua.a) $(if $(wildcard ports/zlib/src/zlib.h),$(BUILD)/devlib/libz.a)
-DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
+DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
 
 # ধাপ ১১: kernel-এর সোর্স rozOS-এর /usr/src/rozos-এ — ভেতরে `make` (pdpmake + tcc) দিয়ে বিল্ড।
 # সেখানকার Makefile হোস্টে toolchain/gen-kernel-mk.sh বানায় (ফাইলের তালিকা এখানের সাথে মেলে)।

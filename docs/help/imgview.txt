@@ -36,4 +36,19 @@ selected - into a numbered series, in name order:
   Holiday    ->  Holiday001, Holiday002 ...   (no digits = 3 digits)
 Every picture keeps its own extension. If a new name is already used by
 another file in the folder, nothing is renamed.
+== Fast thumbnails (phase 28f-1) ==
+Thumbnails are kept in three places, fastest first:
+  1. memory - after Paste, Delete or Rename the pictures that did not
+     change show at once (they are not made again)
+  2. a cache on the disk: ~/.cache/thumbnails (about 38 KB each, at most
+     256 MB; the oldest go first). The second time a folder opens, all
+     thumbnails come from here in a few seconds.
+  3. made new: phone and camera JPEGs carry a small picture inside (EXIF)
+     - it is used, so the big photo is not decoded; other pictures are
+     decoded once and then kept in the cache.
+The pictures you see are made first, then the rest.
+Privacy: pictures in hidden folders (names starting with a dot) are not
+cached on the disk, and locking a folder ([[rozlock]]) removes the
+cached thumbnails of the pictures inside it.
+Files uses the same cache ([[filemanager]]).
 Source: /usr/src/gfx/imgview.c. See [[graphics]].

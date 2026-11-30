@@ -572,6 +572,38 @@ static int rl_begin(struct rl *s, const char *secret, const uint8_t *hdr_in)
     return 0;
 }
 
+/* ধাপ ২৮চ-১: তালা দেওয়া ফোল্ডারের ছবির থাম্বনেইল ($HOME/.cache/thumbnails-এর .rzt ফাইল, তাতে মূল পথ
+ * লেখা থাকে — librozthumb) মুছে ফেলা; নইলে তালার পরেও ছবির ছোট রূপ দেখা যেত */
+static void forget_thumbs(const char *dir)
+{
+    char d[300], p[600], pre[RL_PATH + 2];
+    const char *home = getenv("HOME");
+    DIR *dd;
+    struct dirent *de;
+    size_t L;
+    snprintf(d, sizeof(d), "%s/.cache/thumbnails", home && home[0] ? home : "/home");
+    snprintf(pre, sizeof(pre), "%s/", dir);
+    L = strlen(pre);
+    if ((dd = opendir(d)) == NULL) return;
+    while ((de = readdir(dd)) != NULL) {
+        unsigned char h[26];
+        char *pp;
+        int fd, pl, del = 0;
+        if (!strstr(de->d_name, ".rzt")) continue;
+        snprintf(p, sizeof(p), "%s/%s", d, de->d_name);
+        if ((fd = open(p, O_RDONLY)) < 0) continue;
+        if (read(fd, h, 26) == 26 && !memcmp(h, "RZT1", 4)) {
+            pl = h[8] | h[9] << 8;
+            pp = (char *)malloc((size_t)pl + 1);
+            if (pp && read(fd, pp, (size_t)pl) == pl) { pp[pl] = 0; del = !strncmp(pp, pre, L); }
+            free(pp);
+        }
+        close(fd);
+        if (del) unlink(p);
+    }
+    closedir(dd);
+}
+
 int rozlock_lock(const char *dir, const char *secret, rozlock_progress_fn cb, void *ctx,
                  char *out, size_t outlen)
 {
@@ -636,6 +668,7 @@ int rozlock_lock(const char *dir, const char *secret, rozlock_progress_fn cb, vo
     if (out) snprintf(out, outlen, "%s", final);
     r = wipe_tree(abs, 0) < 0 ? ROZLOCK_EPARTIAL : 0;
     if (was_hidden) { rozhide_set(abs, 0); rozhide_set(final, 1); }
+    forget_thumbs(abs);                          /* ধাপ ২৮চ-১: ভেতরের ছবির ছোট রূপও বাইরে নয় */
     return r;
 }
 

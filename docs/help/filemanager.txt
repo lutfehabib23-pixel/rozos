@@ -30,6 +30,16 @@ Drag the line right of the places panel to make it wider or narrower.
 The view, the sort and the panel width are kept in ~/.rozfiles.conf.
 Dates are local time (utc_offset in /etc/rozos.conf, see [[time]]).
 
+== Rename all (phase 28f-1) ==
+File > Rename all... (or right-click; F2 with several selected) renames
+the selected files - or all files of the folder when one or none is
+selected - into a numbered series, in the order they are sorted now:
+  Habib#000 -> Habib#001.jpg, Habib#002.txt ...  (as many digits as zeros)
+  Trip_05   -> Trip_05, Trip_06 ...    Holiday -> Holiday001, Holiday002 ...
+Every file keeps its own extension; folders and locked folders are not
+renamed. If a new name is already used by another file, nothing changes.
+Thumbnails come from the shared fast cache - see [[imgview]].
+
 == Many files at once (phase 27a-3) ==
 Select several names (Ctrl+click, Shift+click, Ctrl+A), then Copy / Cut /
 Delete / Paste work on all of them. The status bar shows "N selected"
