@@ -31,5 +31,29 @@ The first save asks for the folder and name (a file dialog). A name
 ending in .png saves PNG (small for drawings), .bmp saves BMP; the
 default is drawing.png. Before quitting, opening or New, unsaved changes
 are offered for saving. Making the window bigger makes the paper bigger.
+
+== Phase 28e: more like Windows Paint ==
+  Menu        Edit: Cut, Copy, Paste, Paste from..., Delete selection, Select all
+              Image: Rotate left / 180, Resize and Skew (Ctrl+W), Crop to
+                selection, Invert colours;  File: Image properties (Ctrl+E)
+              View: Zoom in/out, 100%, Gridlines (Ctrl+G)
+              Colours: Edit colours..., Transparent selection
+  New tools   Select (k), Airbrush (a), Magnifier (z); shapes: rounded
+              rectangle, triangle, right triangle, diamond, pentagon,
+              hexagon, arrow, star
+Select: drag a box; drag inside it to move it, Ctrl+drag to copy it;
+Ctrl+X/C/V, Del, Ctrl+A; Enter or Esc (or another tool) places it.
+"Clear" under the Select tool (or Colours > Transparent selection) leaves
+colour 2 out when the selection is placed. With a selection, Flip,
+Rotate, Resize/Skew and Invert change only the selection. Copy/paste
+works between two Paint windows (/tmp/.rozpaint-clip).
+Shapes: outline, filled, or outline with colour 2 inside (the three
+boxes under the sizes). Hold Shift for a square, circle or 45-degree line.
+Zoom 25% - 800%: Ctrl+wheel (keeps the point under the mouse), Ctrl+PgUp
+/ Ctrl+PgDn, Ctrl+0; the Magnifier zooms in (left) or out (right); grid
+lines from 400%. Edit colours: red/green/blue or hex, and 10 custom
+colours shown next to the palette (kept in $HOME/.rozpaint.conf).
+Esc still quits when nothing is selected or typed.
+
 Look at the result with [[imgview]]. Source: /usr/src/gfx/paint.c.
 See [[graphics]], [[rozgfx]] (gfx_save_png).

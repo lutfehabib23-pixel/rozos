@@ -14,7 +14,10 @@
  *   - Save নিরাপদ: NAME.rozsave~-এ লিখে fsync, তারপর আসল নামে rename।
  * Undo/Redo: টুকরোর তালিকার ছবি (snapshot) — টানা টাইপ এক ধাপ।
  * লাইনের শেষ: Windows (CRLF) বা Unix (LF) — যা ছিল তাই থাকে; UTF-8 BOM থাকলে রাখে।
- * পরে (২৮ঘ-২): Find/Replace, Go to, Word wrap, Zoom, Font, encoding, আগের ট্যাব ফেরা, বাংলা। */
+ * ২৮ঘ-২: Find/Replace (বড় ফাইলে পেছনে, Esc থামায়), Go to line, Word wrap, Zoom, Font,
+ * UTF-16 পড়া-লেখা, লাইনের শেষ রূপান্তর, আগের ট্যাব ফেরা (সেভ না করা লেখাসহ), বাংলা টাইপ
+ * (Ctrl+Space, অভ্র) ও যুক্তাক্ষর, Recent files। পছন্দ $HOME/.notepad.conf-এ,
+ * ট্যাব $HOME/.cache/notepad/-এ। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,9 +28,12 @@
 #include <errno.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <strings.h>
 #ifndef NOTEPAD_TEST
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozbn.h>
 #else
 long gfx_ticks_ms(void);
 #endif
@@ -67,6 +73,8 @@ typedef struct doc {
     int group;                  /* ১ = টাইপের ধারায় (নতুন snapshot নয়) */
     long last_ms;
     int crlf, bom, readonly;
+    int enc;                    /* ২৮ঘ-২: 0 UTF-8, 1 UTF-16 LE, 2 UTF-16 BE (খোলা ও Save) */
+    int eol_conv;               /* ২৮ঘ-২: বড় ফাইলে Save-এর সময় লাইনের শেষ বদল: 1 → LF, 2 → CRLF */
     /* দেখা */
     uint64_t cur, anc, top;
     int want_col, hcol;
@@ -442,8 +450,95 @@ static uint64_t char_align(doc *d, uint64_t off)
     return off;
 }
 
-/* যে পর্দা-সারিতে off — তার শুরু */
+/* ---------- ঘর (কলাম): ট্যাব, UTF-8, বাংলা; Word wrap (২৮ঘ-২) ---------- */
+static int wrap_cols;                             /* > 0 = Word wrap: এক সারিতে এত ঘর */
+#ifndef NOTEPAD_TEST
+static gfx_font *mono;                            /* লেখার ফন্ট (Zoom/Font বদলালে নতুন) */
+static int cw = 8, chh = 16;
+/* বাংলা (ASCII-র বাইরের) অক্ষর কত ঘর নেয় — Code-এর bn_cells-এর মতো: অংশের শুরু থেকে এই অক্ষর
+ * পর্যন্ত shaping-এ কত চওড়া (যুক্তাক্ষর সরু, কার/রেফ ০ ঘর); ফল cache-এ */
+static int bn_cells_buf(const char *b, int n, int i)
+{
+    static struct { unsigned key; short cells; short gen; } cache[1024];
+    static int gen = 1, last_cw = -1;
+    static const gfx_font *last_f;
+    char tmp[600];
+    int s = i, nx = i + 1, k, wa, wb, slot;
+    unsigned h = 2166136261u;
+    if (!mono || !gfx_font_is_ttf(mono)) return 1;
+    if (cw != last_cw || mono != last_f) { last_cw = cw; last_f = mono; gen++; }
+    while (s > 0 && (unsigned char)b[s - 1] >= 0x80 && i - s < 500) s--;
+    while (nx < n && is_cont((unsigned char)b[nx])) nx++;
+    if (nx - s >= (int)sizeof(tmp)) return 1;
+    for (k = s; k < nx; k++) h = (h ^ (unsigned char)b[k]) * 16777619u;
+    h = (h ^ (unsigned)(i - s)) * 16777619u;
+    slot = (int)(h % 1024);
+    if (cache[slot].gen == (short)gen && cache[slot].key == h) return cache[slot].cells;
+    memcpy(tmp, b + s, (size_t)(i - s));
+    tmp[i - s] = 0;
+    wa = i > s ? gfx_text_width(mono, tmp) : 0;
+    memcpy(tmp, b + s, (size_t)(nx - s));
+    tmp[nx - s] = 0;
+    wb = gfx_text_width(mono, tmp);
+    cache[slot].key = h;
+    cache[slot].gen = (short)gen;
+    cache[slot].cells = (short)((wb + cw / 2) / cw - (wa + cw / 2) / cw);
+    if (cache[slot].cells < 0) cache[slot].cells = 0;
+    return cache[slot].cells;
+}
+#else
+static int bn_cells_buf(const char *b, int n, int i) { (void)b; (void)n; (void)i; return 1; }
+#endif
+
+/* b[i]-এর অক্ষরের পরে কোন কলাম (c = আগের কলাম) */
+static int cell_next(const char *b, int n, int i, int c)
+{
+    unsigned char ch = (unsigned char)b[i];
+    if (ch == '\t') return (c / TABW + 1) * TABW;
+    if (is_cont(ch)) return c;
+    if (ch >= 0x80) return c + bn_cells_buf(b, n, i);
+    return c + 1;
+}
+
+/* Word wrap: [rs, e) সারিটা wrap_cols ঘরে না আঁটলে কোথায় ভাঙবে (শেষ ফাঁকা জায়গার পরে, নইলে
+ * যেখানে উপচায়); আঁটলে e */
+static uint64_t wrap_break(doc *d, uint64_t rs, uint64_t e)
+{
+    static char buf[ROWMAX];
+    uint64_t n, i, lastsp = 0;
+    int c = 0;
+    if (wrap_cols <= 0 || e <= rs) return e;
+    n = doc_read(d, rs, buf, e - rs > ROWMAX ? ROWMAX : e - rs);
+    for (i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)buf[i];
+        int nc;
+        if (is_cont(ch)) continue;
+        nc = cell_next(buf, (int)n, (int)i, c);
+        if (nc > wrap_cols && i > 0) return rs + (lastsp ? lastsp : i);
+        c = nc;
+        if (ch == ' ' || ch == '\t') lastsp = i + 1;
+    }
+    return e;
+}
+
+static uint64_t row_next(doc *d, uint64_t rs, uint64_t *end, int *last);
+static uint64_t row_start_nowrap(doc *d, uint64_t off);
+
+/* যে পর্দা-সারিতে off — তার শুরু (Word wrap হলে লাইনের ভেতরের ভাঙা সারি ধরে) */
 static uint64_t row_start(doc *d, uint64_t off)
+{
+    uint64_t rs = row_start_nowrap(d, off), e, nx;
+    int last, guard = 0;
+    if (wrap_cols <= 0) return rs;
+    for (;;) {
+        nx = row_next(d, rs, &e, &last);
+        if (last || nx > off || nx <= rs || ++guard > 100000) return rs;
+        rs = nx;
+    }
+}
+
+/* লাইনের (বা ৬৪ KB টুকরোর) শুরু — wrap ছাড়া */
+static uint64_t row_start_nowrap(doc *d, uint64_t off)
 {
     int64_t nl = prev_nl(d, off);
     uint64_t ls;
@@ -473,15 +568,25 @@ static uint64_t row_next(doc *d, uint64_t rs, uint64_t *end, int *last)
         if (o + n - rs > ROWMAX) n = rs + ROWMAX - o;
         q = (char *)memchr(buf, '\n', (size_t)n);
         if (q) {
-            uint64_t nlp = o + (uint64_t)(q - buf);
+            uint64_t nlp = o + (uint64_t)(q - buf), b;
             *end = nlp;
             if (nlp > rs && doc_byte(d, nlp - 1) == '\r') (*end)--;
+            b = wrap_break(d, rs, *end);                    /* ২৮ঘ-২: Word wrap */
+            if (b < *end) { *end = b; return b; }
             return nlp + 1;
         }
         o += n;
     }
-    if (o >= d->len) { *end = d->len; *last = 1; return d->len; }
+    if (o >= d->len) {
+        uint64_t b = wrap_break(d, rs, d->len);
+        if (b < d->len) { *end = b; return b; }
+        *end = d->len; *last = 1; return d->len;
+    }
     *end = char_align(d, rs + ROWMAX);
+    {
+        uint64_t b = wrap_break(d, rs, *end);
+        if (b < *end) *end = b;
+    }
     return *end;
 }
 
@@ -512,6 +617,84 @@ static int64_t total_lines(doc *d)
     int i;
     for (i = 0; i < d->npc; i++) { if (d->pc[i].nl < 0) return -1; c += d->pc[i].nl; }
     return c + 1;
+}
+
+/* ২৮ঘ-২ (Go to): ফাইলের [a, b)-তে k-তম (১ থেকে) '\n'-এর অবস্থান; না থাকলে -1 */
+static int64_t file_kth_nl(doc *d, uint64_t a, uint64_t b, int64_t k)
+{
+    while (a < b) {
+        uint32_t blk = (uint32_t)(a / BLK), bn;
+        uint64_t bs = (uint64_t)blk * BLK, be = bs + BLK < b ? bs + BLK : b;
+        const char *p;
+        if (a == bs && be == bs + BLK && d->indexed) {          /* পুরো ব্লক: সূচি দেখে লাফ */
+            int64_t c = (int64_t)(d->nlpre[blk + 1] - d->nlpre[blk]);
+            if (c < k) { k -= c; a = be; continue; }
+        }
+        p = file_block(d, blk, &bn);
+        if (!p) return -1;
+        {
+            uint64_t i;
+            for (i = a - bs; i < be - bs && i < bn; i++)
+                if (p[i] == '\n' && --k == 0) return (int64_t)(bs + i);
+        }
+        a = be;
+    }
+    return -1;
+}
+
+/* লাইন L (০ থেকে)-এর শুরু; লাইন গোনা শেষ না হলে -1; L বেশি হলে শেষ লাইনের শুরু */
+static int64_t line_offset(doc *d, int64_t L)
+{
+    uint64_t a = 0;
+    int64_t c = 0;
+    int i;
+    if (L <= 0) return 0;
+    for (i = 0; i < d->npc; i++) {
+        piece *p = &d->pc[i];
+        if (p->nl < 0) return -1;
+        if (c + p->nl >= L) {
+            int64_t k = L - c, q = -1;
+            if (p->src) {
+                const char *b = d->add + p->off, *e = b + p->len, *x = b;
+                while (x < e && (x = (const char *)memchr(x, '\n', (size_t)(e - x))) != NULL) {
+                    if (--k == 0) { q = x - b; break; }
+                    x++;
+                }
+            } else {
+                int64_t f = file_kth_nl(d, p->off, p->off + p->len, k);
+                if (f >= 0) q = f - (int64_t)p->off;
+            }
+            if (q < 0) return -1;
+            return (int64_t)(a + (uint64_t)q + 1);
+        }
+        c += p->nl;
+        a += p->len;
+    }
+    return (int64_t)row_start_nowrap(d, d->len);
+}
+
+/* ---------- UTF-16 (২৮ঘ-২) ---------- */
+#define UTF16_MAX (64u * 1024 * 1024)     /* এর বড় UTF-16 ফাইল খোলা হয় না (পুরোটা UTF-8-এ বদলাতে হয়) */
+
+/* UTF-16 (be = বড়-প্রান্ত) → UTF-8; ফেরত বাইট সংখ্যা */
+static uint64_t utf16_to_utf8(const unsigned char *in, uint64_t n, int be, char *out)
+{
+    uint64_t i = 0, o = 0;
+    while (i + 1 < n) {
+        unsigned u = be ? (unsigned)(in[i] << 8 | in[i + 1]) : (unsigned)(in[i + 1] << 8 | in[i]);
+        i += 2;
+        if (u >= 0xD800 && u < 0xDC00 && i + 1 < n) {
+            unsigned l = be ? (unsigned)(in[i] << 8 | in[i + 1]) : (unsigned)(in[i + 1] << 8 | in[i]);
+            if (l >= 0xDC00 && l < 0xE000) { u = 0x10000 + ((u - 0xD800) << 10) + (l - 0xDC00); i += 2; }
+            else u = 0xFFFD;
+        } else if (u >= 0xD800 && u < 0xE000) u = 0xFFFD;
+        if (u < 0x80) out[o++] = (char)u;
+        else if (u < 0x800) { out[o++] = (char)(0xC0 | u >> 6); out[o++] = (char)(0x80 | (u & 63)); }
+        else if (u < 0x10000) { out[o++] = (char)(0xE0 | u >> 12); out[o++] = (char)(0x80 | (u >> 6 & 63)); out[o++] = (char)(0x80 | (u & 63)); }
+        else { out[o++] = (char)(0xF0 | u >> 18); out[o++] = (char)(0x80 | (u >> 12 & 63));
+               out[o++] = (char)(0x80 | (u >> 6 & 63)); out[o++] = (char)(0x80 | (u & 63)); }
+    }
+    return o;
 }
 
 /* ---------- খোলা ---------- */
@@ -558,6 +741,42 @@ static doc *doc_open(const char *path, char *err, size_t errn)
         d->bom = 1;
         d->fbase = 3;
     }
+    /* ২৮ঘ-২: UTF-16 (BOM FF FE / FE FF) — পুরোটা UTF-8-এ বদলে মেমোরিতে; Save আবার UTF-16-এ */
+    if (hn >= 2 && (((unsigned char)head[0] == 0xFF && (unsigned char)head[1] == 0xFE) ||
+                    ((unsigned char)head[0] == 0xFE && (unsigned char)head[1] == 0xFF))) {
+        int be = (unsigned char)head[0] == 0xFE;
+        unsigned char *raw;
+        char *b;
+        uint64_t n = d->fsize - 2, o;
+        if (d->fsize > UTF16_MAX) {
+            snprintf(err, errn, "%s is a UTF-16 file bigger than 64 MB -\nonly smaller UTF-16 files can be opened", path);
+            close(d->fd); free(d); return NULL;
+        }
+        raw = (unsigned char *)malloc((size_t)n + 1);
+        b = (char *)malloc((size_t)n * 2 + 4);
+        if (!raw || !b || pread(d->fd, raw, (size_t)n, 2) != (ssize_t)n) {
+            snprintf(err, errn, "Cannot read %s", path);
+            free(raw); free(b); close(d->fd); free(d); return NULL;
+        }
+        o = utf16_to_utf8(raw, n, be, b);
+        free(raw);
+        close(d->fd);
+        d->fd = -1;
+        d->enc = be ? 2 : 1;
+        d->readonly = access(path, W_OK) != 0;
+        d->add = b; d->alen = o; d->acap = n * 2 + 4;
+        if (o) {
+            pc_reserve(d, 1);
+            d->pc[0].src = 1; d->pc[0].off = 0; d->pc[0].len = o; d->pc[0].nl = count_nl_mem(b, o);
+            d->npc = 1;
+        }
+        d->len = o;
+        {
+            char *q = (char *)memchr(b, '\n', (size_t)(o < 65536 ? o : 65536));
+            d->crlf = q && q > b && q[-1] == '\r';
+        }
+        return d;
+    }
     {
         char *q = (char *)memchr(head, '\n', (size_t)hn);
         d->crlf = q && q > head && q[-1] == '\r';
@@ -590,6 +809,61 @@ static doc *doc_open(const char *path, char *err, size_t errn)
     return d;
 }
 
+/* ২৮ঘ-২: Save-এর সময় বদল — লাইনের শেষ (eol_conv) তারপর UTF-16 (enc)। টুকরোর সীমায় আধা '\r' বা
+ * আধা UTF-8 অক্ষর পরের টুকরোর জন্য রেখে দেওয়া হয় (carry)। ফল conv_buf-এ। */
+static char conv_buf[(1 << 20) * 4 + 64];
+static char conv_carry[8];
+static int conv_ncarry;
+static uint64_t convert_out(doc *d, const char *in, uint64_t n, int final)
+{
+    static char work[(1 << 20) + 16], eol[(1 << 20) * 2 + 32];
+    const char *src = work;
+    uint64_t sn, i, o = 0;
+    memcpy(work, conv_carry, (size_t)conv_ncarry);     /* আগের টুকরোর বাকি অংশ আগে */
+    memcpy(work + conv_ncarry, in, (size_t)n);
+    sn = n + (uint64_t)conv_ncarry;
+    conv_ncarry = 0;
+    if (d->eol_conv) {                                  /* CRLF → LF (1) বা সব → CRLF (2) */
+        uint64_t e = 0;
+        for (i = 0; i < sn; i++) {
+            char c = work[i];
+            if (c == '\r') {
+                if (i + 1 < sn) { if (work[i + 1] == '\n') continue; eol[e++] = c; continue; }
+                if (!final) { conv_carry[conv_ncarry++] = c; continue; }   /* পরের টুকরো '\n' দিয়ে শুরু হতে পারে */
+                eol[e++] = c;
+                continue;
+            }
+            if (c == '\n' && d->eol_conv == 2) eol[e++] = '\r';
+            eol[e++] = c;
+        }
+        src = eol;
+        sn = e;
+    }
+    if (!d->enc) { memcpy(conv_buf, src, (size_t)sn); return sn; }
+    i = 0;                                              /* UTF-8 → UTF-16 */
+    while (i < sn) {
+        unsigned char c = (unsigned char)src[i];
+        unsigned u;
+        int len = c < 0xC0 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+        if (i + (uint64_t)len > sn) {                   /* আধা অক্ষর: পরের টুকরোর সাথে */
+            if (!final) { while (i < sn && conv_ncarry < 7) conv_carry[conv_ncarry++] = src[i++]; break; }
+            len = 1;
+        }
+        if (len == 1) u = c < 0x80 ? c : 0xFFFD;
+        else if (len == 2) u = (unsigned)(c & 31) << 6 | (src[i + 1] & 63);
+        else if (len == 3) u = (unsigned)(c & 15) << 12 | (unsigned)(src[i + 1] & 63) << 6 | (src[i + 2] & 63);
+        else u = (unsigned)(c & 7) << 18 | (unsigned)(src[i + 1] & 63) << 12 | (unsigned)(src[i + 2] & 63) << 6 | (src[i + 3] & 63);
+        i += (uint64_t)len;
+        if (u >= 0x10000) {
+            unsigned hi = 0xD800 + ((u - 0x10000) >> 10), lo = 0xDC00 + ((u - 0x10000) & 0x3FF);
+            if (d->enc == 1) { conv_buf[o++] = (char)(hi & 255); conv_buf[o++] = (char)(hi >> 8); conv_buf[o++] = (char)(lo & 255); conv_buf[o++] = (char)(lo >> 8); }
+            else { conv_buf[o++] = (char)(hi >> 8); conv_buf[o++] = (char)(hi & 255); conv_buf[o++] = (char)(lo >> 8); conv_buf[o++] = (char)(lo & 255); }
+        } else if (d->enc == 1) { conv_buf[o++] = (char)(u & 255); conv_buf[o++] = (char)(u >> 8); }
+        else { conv_buf[o++] = (char)(u >> 8); conv_buf[o++] = (char)(u & 255); }
+    }
+    return o;
+}
+
 /* নিরাপদ Save: tmp-এ লিখে rename; progress(pct) মাঝে মাঝে ডাকা হয় */
 static int doc_save(doc *d, const char *path, void (*progress)(int), char *err, size_t errn)
 {
@@ -600,11 +874,19 @@ static int doc_save(doc *d, const char *path, void (*progress)(int), char *err, 
     snprintf(tmp, sizeof(tmp), "%s.rozsave~", path);
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) { snprintf(err, errn, "Cannot write %s:\n%s", path, strerror(errno)); return -1; }
-    if (d->bom && write(fd, "\xEF\xBB\xBF", 3) != 3) goto fail;
+    conv_ncarry = 0;
+    if (d->enc == 0 && d->bom && write(fd, "\xEF\xBB\xBF", 3) != 3) goto fail;
+    if (d->enc && write(fd, d->enc == 1 ? "\xFF\xFE" : "\xFE\xFF", 2) != 2) goto fail;
     while (o < d->len) {
         uint64_t n = doc_read(d, o, buf, sizeof(buf)), w = 0;
-        while (w < n) {
-            ssize_t r = write(fd, buf + w, (size_t)(n - w));
+        const char *out = buf;
+        uint64_t on = n;
+        if (d->eol_conv || d->enc) {                     /* ২৮ঘ-২: লাইনের শেষ / UTF-16-এ বদলে লেখা */
+            on = convert_out(d, buf, n, o + n >= d->len);
+            out = conv_buf;
+        }
+        while (w < on) {
+            ssize_t r = write(fd, out + w, (size_t)(on - w));
             if (r <= 0) goto fail;
             w += (uint64_t)r;
         }
@@ -633,17 +915,27 @@ fail:
 static ui_ctx U;
 static doc *tabs[MAXTAB];
 static int ntab, act, tab_off;
-static gfx_font *mono;
-static int cw = 8, chh = 16;
 static char status_msg[200];
 static int show_status = 1;
+/* ২৮ঘ-২ */
+static int word_wrap, zoom = 100, font_px, remember_tabs = 1;
+static char font_path[256];                      /* খালি = সিস্টেমের সমান-চওড়া ফন্ট */
+#define NRECENT 8
+static char recent[NRECENT][512];
+static char recent_label[NRECENT][80];
+static rozbn_comp bcomp;                         /* বাংলা টাইপের চলতি শব্দ */
+static gfx_font *own_font;                       /* নিজে খোলা ফন্ট (ছাড়তে হয়) */
 
 enum {
     A_NEW = 1, A_OPEN, A_SAVE, A_SAVEAS, A_SAVEALL, A_CLOSE, A_QUIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_DEL, A_SELALL, A_TIME,
-    A_STATUS, A_CRLF, A_LF, A_ABOUT
+    A_STATUS, A_CRLF, A_LF, A_ABOUT,
+    /* ২৮ঘ-২ */
+    A_FIND, A_FINDNEXT, A_FINDPREV, A_REPLACE, A_GOTO, A_WRAP, A_FONT, A_ZOOMIN, A_ZOOMOUT, A_ZOOM0,
+    A_ENC8, A_ENC8BOM, A_ENC16LE, A_ENC16BE, A_REMEMBER, A_BANGLA, A_RECENTCLR,
+    A_RECENT0 = 100                               /* A_RECENT0 + i = Recent files-এর i */
 };
-static const struct ui_menuitem file_items[] = {
+static struct ui_menuitem file_items[9 + 2 + NRECENT + 1] = {
     { "New tab", "Ctrl+N", A_NEW }, { "Open...", "Ctrl+O", A_OPEN }, { "-", NULL, 0 },
     { "Save", "Ctrl+S", A_SAVE }, { "Save as...", "F12", A_SAVEAS }, { "Save all", NULL, A_SAVEALL }, { "-", NULL, 0 },
     { "Close tab", "Ctrl+W", A_CLOSE }, { "Exit", "Ctrl+Q", A_QUIT }
@@ -651,17 +943,31 @@ static const struct ui_menuitem file_items[] = {
 static const struct ui_menuitem edit_items[] = {
     { "Undo", "Ctrl+Z", A_UNDO }, { "Redo", "Ctrl+Y", A_REDO }, { "-", NULL, 0 },
     { "Cut", "Ctrl+X", A_CUT }, { "Copy", "Ctrl+C", A_COPY }, { "Paste", "Ctrl+V", A_PASTE },
-    { "Delete", "Del", A_DEL }, { "-", NULL, 0 }, { "Select all", "Ctrl+A", A_SELALL }, { "Time/Date", "F5", A_TIME }
+    { "Delete", "Del", A_DEL }, { "-", NULL, 0 }, { "Select all", "Ctrl+A", A_SELALL }, { "Time/Date", "F5", A_TIME },
+    { "-", NULL, 0 }, { "Find...", "Ctrl+F", A_FIND }, { "Find next", "F3", A_FINDNEXT },
+    { "Find previous   Shift+F3", NULL, A_FINDPREV }, { "Replace...", "Ctrl+R", A_REPLACE }, { "Go to line...", "Ctrl+G", A_GOTO }
+};
+static struct ui_menuitem format_items[] = {
+    { "[ ] Word wrap", NULL, A_WRAP }, { "Font...", NULL, A_FONT }, { "-", NULL, 0 },
+    { "[ ] Bangla typing   Ctrl+Space", NULL, A_BANGLA }
 };
 static struct ui_menuitem view_items[] = {
     { "[x] Status bar", NULL, A_STATUS }, { "-", NULL, 0 },
-    { "Line ends: Windows (CRLF)", NULL, A_CRLF }, { "Line ends: Unix (LF)", NULL, A_LF }
+    { "Line ends: Windows (CRLF)", NULL, A_CRLF }, { "Line ends: Unix (LF)", NULL, A_LF },
+    { "-", NULL, 0 },
+    { "Zoom in   Ctrl+=", NULL, A_ZOOMIN }, { "Zoom out   Ctrl+-", NULL, A_ZOOMOUT }, { "Restore zoom   Ctrl+0", NULL, A_ZOOM0 },
+    { "-", NULL, 0 },
+    { "Save as UTF-8", NULL, A_ENC8 }, { "Save as UTF-8 with BOM", NULL, A_ENC8BOM },
+    { "Save as UTF-16 LE", NULL, A_ENC16LE }, { "Save as UTF-16 BE", NULL, A_ENC16BE },
+    { "-", NULL, 0 }, { "[x] Remember open tabs", NULL, A_REMEMBER }
 };
 static const struct ui_menuitem help_items[] = { { "About Notepad", "F1", A_ABOUT } };
-static const struct ui_menu menus[] = {
-    { "File", file_items, 9 }, { "Edit", edit_items, 10 }, { "View", view_items, 4 }, { "Help", help_items, 1 }
+static struct ui_menu menus[] = {
+    { "File", file_items, 9 }, { "Edit", edit_items, 16 }, { "Format", format_items, 4 }, { "View", view_items, 15 },
+    { "Help", help_items, 1 }
 };
 
+static void add_recent(const char *p);             /* ২৮ঘ-২ */
 static doc *D(void) { return act >= 0 && act < ntab ? tabs[act] : NULL; }
 static int dirty(doc *d) { return d->id != d->saved_id; }
 
@@ -684,6 +990,7 @@ static void open_path(const char *p)
     /* একটাই খালি অপরিবর্তিত Untitled থাকলে সেটার জায়গায় */
     if (ntab == 1 && !tabs[0]->path[0] && !tabs[0]->len && !dirty(tabs[0])) { doc_free(tabs[0]); ntab = 0; }
     add_tab(d);
+    if (access(p, F_OK) == 0) add_recent(p);              /* ২৮ঘ-২ */
 }
 
 static void sel_range(doc *d, uint64_t *a, uint64_t *b)
@@ -725,12 +1032,7 @@ static int col_of(doc *d, uint64_t rs, uint64_t off)
     static char buf[ROWMAX];
     uint64_t n = off > rs ? doc_read(d, rs, buf, off - rs) : 0, i;
     int c = 0;
-    for (i = 0; i < n; i++) {
-        unsigned char ch = (unsigned char)buf[i];
-        if (is_cont(ch)) continue;
-        if (ch == '\t') c = (c / TABW + 1) * TABW;
-        else c++;
-    }
+    for (i = 0; i < n; i++) c = cell_next(buf, (int)n, (int)i, c);   /* ২৮ঘ-২: বাংলার ঘর */
     return c;
 }
 
@@ -744,8 +1046,12 @@ static uint64_t off_at_col(doc *d, uint64_t rs, uint64_t re, int col)
         unsigned char ch = (unsigned char)buf[i];
         int nc;
         if (is_cont(ch)) continue;
-        nc = ch == '\t' ? (c / TABW + 1) * TABW : c + 1;
-        if (nc > col) return (col - c) * 2 >= nc - c ? (i + 1 < n ? rs + i + 1 : re) : rs + i;
+        nc = cell_next(buf, (int)n, (int)i, c);          /* ২৮ঘ-২: বাংলার ঘর */
+        if (nc > col) {
+            uint64_t nx = i + 1;
+            while (nx < n && is_cont((unsigned char)buf[nx])) nx++;
+            return (col - c) * 2 >= nc - c ? (nx < n ? rs + nx : re) : rs + i;
+        }
         c = nc;
     }
     if (n > i) i = n;
@@ -857,6 +1163,595 @@ static void select_word(doc *d)
     d->cur = b;
 }
 
+static int ask_close(doc *d);
+
+/* ======================= ২৮ঘ-২ ======================= */
+
+/* ---------- পছন্দ: $HOME/.notepad.conf ---------- */
+static const char *home_dir(void) { const char *h = getenv("HOME"); return h && h[0] ? h : "/home"; }
+
+static void save_conf(void)
+{
+    char p[300];
+    FILE *f;
+    int i;
+    snprintf(p, sizeof(p), "%s/.notepad.conf", home_dir());
+    f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "# rozOS Notepad\nwrap=%d\nstatus=%d\nzoom=%d\nsize=%d\nremember=%d\nfont=%s\n",
+            word_wrap, show_status, zoom, font_px, remember_tabs, font_path);
+    for (i = 0; i < NRECENT; i++) if (recent[i][0]) fprintf(f, "recent=%s\n", recent[i]);
+    fclose(f);
+}
+
+static void load_conf(void)
+{
+    char p[300], line[600];
+    FILE *f;
+    int nr = 0;
+    snprintf(p, sizeof(p), "%s/.notepad.conf", home_dir());
+    f = fopen(p, "r");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        char *v = strchr(line, '=');
+        size_t n = strlen(line);
+        if (n && line[n - 1] == '\n') line[--n] = 0;
+        if (!v) continue;
+        *v++ = 0;
+        if (!strcmp(line, "wrap")) word_wrap = atoi(v) != 0;
+        else if (!strcmp(line, "status")) show_status = atoi(v) != 0;
+        else if (!strcmp(line, "zoom")) zoom = atoi(v);
+        else if (!strcmp(line, "size")) font_px = atoi(v);
+        else if (!strcmp(line, "remember")) remember_tabs = atoi(v) != 0;
+        else if (!strcmp(line, "font")) snprintf(font_path, sizeof(font_path), "%s", v);
+        else if (!strcmp(line, "recent") && nr < NRECENT && v[0]) snprintf(recent[nr++], sizeof(recent[0]), "%s", v);
+    }
+    fclose(f);
+    if (zoom < 30 || zoom > 500) zoom = 100;
+    if (font_px < 0 || font_px > 96) font_px = 0;
+}
+
+/* ---------- Recent files (File মেনুর নিচে) ---------- */
+static void rebuild_file_menu(void)
+{
+    int n = 9, i, k = 0;
+    for (i = 0; i < NRECENT; i++) {
+        const char *b;
+        if (!recent[i][0]) continue;
+        if (!k) { file_items[n].label = "-"; file_items[n].shortcut = NULL; file_items[n++].id = 0; }
+        b = strrchr(recent[i], '/');
+        snprintf(recent_label[i], sizeof(recent_label[i]), "%d  %s", k + 1, b ? b + 1 : recent[i]);
+        file_items[n].label = recent_label[i];
+        file_items[n].shortcut = NULL;
+        file_items[n++].id = A_RECENT0 + i;
+        k++;
+    }
+    if (k) { file_items[n].label = "Clear recent list"; file_items[n].shortcut = NULL; file_items[n++].id = A_RECENTCLR; }
+    menus[0].n = n;
+}
+
+static void add_recent(const char *p)
+{
+    int i, j;
+    if (!p || !p[0] || !strncmp(p, "/tmp/", 5)) return;
+    for (i = 0; i < NRECENT - 1 && strcmp(recent[i], p); i++) {}
+    for (j = i; j > 0; j--) memcpy(recent[j], recent[j - 1], sizeof(recent[0]));
+    snprintf(recent[0], sizeof(recent[0]), "%s", p);
+    rebuild_file_menu();
+    save_conf();
+}
+
+/* ---------- ফন্ট আর Zoom ---------- */
+static int sys_mono_px(void)
+{
+    FILE *f = fopen("/etc/rozos.conf", "r");
+    char line[160];
+    int px = 15;
+    if (!f) return px;
+    while (fgets(line, sizeof(line), f))
+        if (!strncmp(line, "mono_font_size=", 15) && atoi(line + 15) > 4) px = atoi(line + 15);
+    fclose(f);
+    return px;
+}
+
+static void apply_font(void)
+{
+    int px = (font_px > 0 ? font_px : sys_mono_px()) * zoom / 100;
+    gfx_font *f = NULL;
+    if (px < 6) px = 6;
+    if (px > 120) px = 120;
+    if (gfx_have_freetype()) f = font_path[0] ? gfx_font_load_ttf(font_path, px, 1) : gfx_font_system(1, px);
+    if (!f) {
+        if (font_path[0]) snprintf(status_msg, sizeof(status_msg), "Cannot load the font %s", font_path);
+        f = zoom == 100 && !font_path[0] ? gfx_font_mono() : NULL;
+        if (!f) f = gfx_font_mono();
+    }
+    if (own_font && own_font != f) gfx_font_free(own_font);
+    own_font = f != gfx_font_mono() ? f : NULL;
+    mono = f;
+    cw = gfx_font_width(mono);
+    chh = gfx_font_height(mono) + 2;
+    if (cw < 4) cw = 8;
+}
+
+static void set_zoom(int z)
+{
+    if (z < 30) z = 30;
+    if (z > 500) z = 500;
+    if (z == zoom && mono) return;
+    zoom = z;
+    apply_font();
+    snprintf(status_msg, sizeof(status_msg), "Zoom %d%%", zoom);
+    save_conf();
+}
+
+/* Format > Font: ফন্ট আর মাপ বাছাই (নিজের ছোট লুপে) */
+static void font_dialog(void)
+{
+    static char names[40][64], paths[40][256];
+    const char *items[41];
+    static const int sizes_px[] = { 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48 };
+    char sz_txt[16][8];
+    const char *sz_items[16];
+    int nf = 1, sel = 0, top = 0, ssel = 5, stop = 0, i, done = 0, nsz = (int)(sizeof(sizes_px) / sizeof(sizes_px[0]));
+    DIR *dir = opendir("/usr/share/fonts");
+    gfx_font *pv = NULL;
+    int pv_sel = -1, pv_px = -1;
+    snprintf(names[0], sizeof(names[0]), "System monospace (Settings)");
+    paths[0][0] = 0;
+    if (dir) {
+        struct dirent *e;
+        while ((e = readdir(dir)) && nf < 40) {
+            size_t n = strlen(e->d_name);
+            if (n < 5 || (strcasecmp(e->d_name + n - 4, ".ttf") && strcasecmp(e->d_name + n - 4, ".otf"))) continue;
+            snprintf(paths[nf], sizeof(paths[nf]), "/usr/share/fonts/%s", e->d_name);
+            snprintf(names[nf], sizeof(names[nf]), "%.*s", (int)(n - 4), e->d_name);
+            if (font_path[0] && !strcmp(paths[nf], font_path)) sel = nf;
+            nf++;
+        }
+        closedir(dir);
+    }
+    for (i = 0; i < nf; i++) items[i] = names[i];
+    {
+        int cur = font_px > 0 ? font_px : sys_mono_px();
+        for (i = 0; i < nsz; i++) {
+            snprintf(sz_txt[i], sizeof(sz_txt[i]), "%d", sizes_px[i]);
+            sz_items[i] = sz_txt[i];
+            if (sizes_px[i] == cur) ssel = i;
+        }
+    }
+    while (!done && ui_run(&U)) {
+        const struct ui_theme *t = ui_theme_get();
+        int w = 520, h = 380, x = (U.w - w) / 2, y = (U.h - h) / 2;
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        ui_panel(U.s, x, y, w, h, t->window_bg, 1);
+        gfx_fill_rect(U.s, x + 2, y + 2, w - 4, 24, t->title_a1);
+        ui_label(U.s, x + 10, y + 6, "Font", t->text);
+        ui_label(U.s, x + 12, y + 34, "Font:", t->text);
+        ui_label(U.s, x + 340, y + 34, "Size:", t->text);
+        ui_do_list(&U, x + 12, y + 54, 316, 190, items, nf, &sel, &top);
+        ui_do_list(&U, x + 340, y + 54, 80, 190, sz_items, nsz, &ssel, &stop);
+        if (sel != pv_sel || sizes_px[ssel] != pv_px) {
+            if (pv) gfx_font_free(pv);
+            pv = paths[sel][0] ? gfx_font_load_ttf(paths[sel], sizes_px[ssel], 1) : gfx_font_system(1, sizes_px[ssel]);
+            pv_sel = sel;
+            pv_px = sizes_px[ssel];
+        }
+        ui_sunken(U.s, x + 12, y + 254, w - 24, 76, t->field);
+        gfx_set_clip(U.s, x + 14, y + 256, w - 28, 72);
+        gfx_text(U.s, pv ? pv : mono, x + 20, y + 262, "The quick brown fox 0123 {}[]", t->field_text);
+        gfx_text(U.s, pv ? pv : mono, x + 20, y + 262 + (pv ? gfx_font_height(pv) : 16) + 6, "আমার সোনার বাংলা", t->field_text);
+        gfx_reset_clip(U.s);
+        if (ui_do_button(&U, x + w - 200, y + h - 40, 88, 28, "OK") || U.key == '\n') {
+            snprintf(font_path, sizeof(font_path), "%s", paths[sel]);
+            font_px = sizes_px[ssel] == sys_mono_px() && !paths[sel][0] ? 0 : sizes_px[ssel];
+            zoom = 100;
+            apply_font();
+            save_conf();
+            done = 1;
+        }
+        if (ui_do_button(&U, x + w - 100, y + h - 40, 88, 28, "Cancel") || U.key == GFX_KEY_ESC || U.closing) {
+            U.closing = 0;
+            done = 1;
+        }
+    }
+    if (pv) gfx_font_free(pv);
+}
+
+/* ---------- খোঁজা / বদল ---------- */
+static int fb_open, fb_repl_on, fb_case, fb_focus;
+static char fb_find[256], fb_repl[256];
+static struct { int on, dir, all; doc *d; uint64_t pos, start, done; int wrapped, follow; long count, t0; } sr;
+#define SR_CH (1u << 20)
+
+static int fold(int c) { return !fb_case && c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+static int match_at(const char *b, const char *nd, int nl)
+{
+    int i;
+    for (i = 0; i < nl; i++) if (fold((unsigned char)b[i]) != fold((unsigned char)nd[i])) return 0;
+    return 1;
+}
+
+/* buf-এ: dir > 0 — শুরু [0, lim) এর মধ্যে প্রথমটা; dir < 0 — শেষটা; না পেলে -1 */
+static int64_t buf_find(const char *b, uint64_t n, const char *nd, int nl, int dir, uint64_t lim)
+{
+    uint64_t i, last;
+    if ((uint64_t)nl > n) return -1;
+    last = n - (uint64_t)nl;                        /* শেষ সম্ভাব্য শুরু */
+    if (lim <= last) last = lim ? lim - 1 : 0;
+    if (lim == 0) return -1;
+    if (dir > 0) {
+        int f0 = fold((unsigned char)nd[0]);
+        for (i = 0; i <= last; i++) if (fold((unsigned char)b[i]) == f0 && match_at(b + i, nd, nl)) return (int64_t)i;
+    } else {
+        for (i = last + 1; i-- > 0;) if (match_at(b + i, nd, nl)) return (int64_t)i;
+    }
+    return -1;
+}
+
+static void find_begin(int dir, int all)
+{
+    doc *d = D();
+    uint64_t a, b;
+    if (!d) return;
+    if (!fb_find[0]) { fb_open = 1; fb_focus = 1; return; }
+    sel_range(d, &a, &b);
+    memset(&sr, 0, sizeof(sr));
+    sr.on = 1;
+    sr.dir = dir;
+    sr.all = all;
+    sr.d = d;
+    sr.t0 = gfx_ticks_ms();
+    sr.pos = all ? 0 : dir > 0 ? b : a;
+    sr.start = sr.pos;
+    if (all) {
+        if (check_ro(d)) { sr.on = 0; return; }
+        undo_point(d, 0);
+    }
+}
+
+/* ছোট দলিলে Replace all এক বারে: পুরো লেখা নতুন করে */
+static int replace_all_small(doc *d)
+{
+    uint64_t n = d->len, i = 0, o = 0, cur = d->cur;
+    int nl = (int)strlen(fb_find), rl = (int)strlen(fb_repl);
+    char *in, *out;
+    long cnt = 0;
+    uint64_t cap;
+    if (n > (64u << 20)) return -1;
+    in = (char *)malloc((size_t)n + 1);
+    if (!in) return -1;
+    doc_read(d, 0, in, n);
+    cap = rl > nl ? n + (n / (uint64_t)(nl ? nl : 1) + 1) * (uint64_t)(rl - nl) + 16 : n + 16;
+    out = (char *)malloc((size_t)cap);
+    if (!out) { free(in); return -1; }
+    while (i < n) {
+        if (i + (uint64_t)nl <= n && fold((unsigned char)in[i]) == fold((unsigned char)fb_find[0]) && match_at(in + i, fb_find, nl)) {
+            if (i < d->cur) cur = cur + (uint64_t)rl - (uint64_t)nl;
+            memcpy(out + o, fb_repl, (size_t)rl);
+            o += (uint64_t)rl;
+            i += (uint64_t)nl;
+            cnt++;
+        } else out[o++] = in[i++];
+    }
+    if (cnt) {
+        doc_delete(d, 0, d->len);
+        if (o && doc_insert(d, 0, out, o) < 0) snprintf(status_msg, sizeof(status_msg), "Not enough memory");
+        d->cur = d->anc = cur > d->len ? d->len : cur;
+    }
+    free(in);
+    free(out);
+    snprintf(status_msg, sizeof(status_msg), "Replaced %ld %s", cnt, cnt == 1 ? "time" : "times");
+    return 0;
+}
+
+/* পেছনে খোঁজার এক ধাপ (প্রতি ফ্রেমে ~৩০ ms) */
+static void find_step(void)
+{
+    static char buf[SR_CH + 512];
+    doc *d = sr.d;
+    int nl = (int)strlen(fb_find), rl = (int)strlen(fb_repl);
+    long t0 = gfx_ticks_ms();
+    if (!sr.on) return;
+    if (d != D()) { sr.on = 0; return; }                 /* ট্যাব বদলালে থামা */
+    if (sr.all && d->len <= (64u << 20)) {               /* ছোট: এক বারে */
+        sr.on = 0;
+        if (replace_all_small(d) == 0) return;
+        snprintf(status_msg, sizeof(status_msg), "Not enough memory to replace");
+        return;
+    }
+    while (sr.on && gfx_ticks_ms() - t0 < 30) {
+        int64_t m = -1;
+        if (sr.dir > 0) {
+            uint64_t want = SR_CH + (uint64_t)nl - 1, got;
+            if (sr.pos + (uint64_t)nl > d->len) {
+                if (!sr.all && !sr.wrapped && sr.start > 0) { sr.wrapped = 1; sr.pos = 0; continue; }
+                sr.on = 0;
+                break;
+            }
+            got = doc_read(d, sr.pos, buf, want);
+            m = buf_find(buf, got, fb_find, nl, 1, SR_CH);
+            if (m >= 0) {
+                m += (int64_t)sr.pos;
+                if (sr.wrapped && (uint64_t)m >= sr.start) { sr.on = 0; m = -1; break; }
+            } else {
+                sr.pos += SR_CH;
+                sr.done += SR_CH;
+                if (sr.wrapped && sr.pos >= sr.start) { sr.on = 0; break; }
+            }
+        } else {
+            uint64_t lo = sr.pos > SR_CH ? sr.pos - SR_CH : 0, hi = sr.pos + (uint64_t)nl - 1, got;
+            if (hi > d->len) hi = d->len;
+            if (sr.pos == 0 || hi <= lo) {
+                if (!sr.wrapped && sr.start < d->len) { sr.wrapped = 1; sr.pos = d->len; continue; }
+                sr.on = 0;
+                break;
+            }
+            got = doc_read(d, lo, buf, hi - lo);
+            m = buf_find(buf, got, fb_find, nl, -1, sr.pos - lo);
+            if (m >= 0) {
+                m += (int64_t)lo;
+                if (sr.wrapped && (uint64_t)m < sr.start) { sr.on = 0; m = -1; break; }
+            } else {
+                sr.done += sr.pos - lo;
+                sr.pos = lo;
+                if (lo == 0) {
+                    if (!sr.wrapped && sr.start < d->len) { sr.wrapped = 1; sr.pos = d->len; }
+                    else sr.on = 0;
+                }
+            }
+        }
+        if (m >= 0) {
+            if (sr.all) {                                /* বড় ফাইলে Replace all — টুকরো ধরে */
+                doc_delete(d, (uint64_t)m, (uint64_t)nl);
+                if (rl) doc_insert(d, (uint64_t)m, fb_repl, (uint64_t)rl);
+                sr.pos = (uint64_t)m + (uint64_t)rl;
+                sr.count++;
+                if (sr.count >= 50000) {
+                    snprintf(status_msg, sizeof(status_msg), "Replaced %ld times - stopped (too many for a big file; run again)", sr.count);
+                    sr.on = 0;
+                    return;
+                }
+                continue;
+            }
+            d->anc = (uint64_t)m;
+            d->cur = (uint64_t)m + (uint64_t)nl;
+            d->want_col = -1;
+            d->group = 0;
+            sr.on = 0;
+            sr.follow = 1;
+            status_msg[0] = 0;
+            return;
+        }
+    }
+    if (!sr.on) {
+        if (sr.all) snprintf(status_msg, sizeof(status_msg), "Replaced %ld %s", sr.count, sr.count == 1 ? "time" : "times");
+        else snprintf(status_msg, sizeof(status_msg), "Cannot find \"%.60s\"", fb_find);
+    }
+}
+
+static void replace_one(void)
+{
+    doc *d = D();
+    uint64_t a, b;
+    int nl = (int)strlen(fb_find);
+    char tmp[256];
+    if (!d || !fb_find[0]) { fb_open = fb_repl_on = 1; fb_focus = 1; return; }
+    sel_range(d, &a, &b);
+    if (b - a == (uint64_t)nl && doc_read(d, a, tmp, (uint64_t)nl) == (uint64_t)nl && match_at(tmp, fb_find, nl)) {
+        type_text(d, fb_repl, strlen(fb_repl), 0);
+        d->group = 0;
+    }
+    find_begin(1, 0);
+}
+
+/* ---------- Go to line ---------- */
+static void goto_line(void)
+{
+    doc *d = D();
+    char b[32], pr[80];
+    int64_t T, L, o;
+    if (!d) return;
+    T = total_lines(d);
+    if (T < 0) { snprintf(status_msg, sizeof(status_msg), "Still counting lines - try Go to again in a moment"); return; }
+    snprintf(b, sizeof(b), "%lld", (long long)(nl_before(d, d->cur) + 1));
+    snprintf(pr, sizeof(pr), "Line number (1 - %lld):", (long long)T);
+    if (!ui_inputbox("Go to line", pr, b, sizeof(b))) return;
+    L = atoll(b);
+    if (L < 1) L = 1;
+    if (L > T) L = T;
+    o = line_offset(d, L - 1);
+    if (o < 0) { snprintf(status_msg, sizeof(status_msg), "Still counting lines - try again in a moment"); return; }
+    d->cur = d->anc = (uint64_t)o;
+    d->want_col = -1;
+    d->group = 0;
+    sr.follow = 1;
+}
+
+/* ---------- লাইনের শেষ রূপান্তর ---------- */
+static void mark_dirty(doc *d) { d->saved_id = ~0u; }
+
+static void convert_eol(doc *d, int to_crlf)
+{
+    uint64_t n = d->len, i, o = 0, cur = d->cur;
+    char *in, *out;
+    if (check_ro(d)) return;
+    if (n > (32u << 20)) {                              /* বড়: Save-এর সময় */
+        d->eol_conv = to_crlf ? 2 : 1;
+        mark_dirty(d);
+        snprintf(status_msg, sizeof(status_msg), "All line ends become %s when you save", to_crlf ? "CRLF" : "LF");
+        return;
+    }
+    in = (char *)malloc((size_t)n + 1);
+    out = (char *)malloc((size_t)n * 2 + 2);
+    if (!in || !out) { free(in); free(out); snprintf(status_msg, sizeof(status_msg), "Not enough memory"); return; }
+    doc_read(d, 0, in, n);
+    for (i = 0; i < n; i++) {
+        if (i == d->cur) cur = o;
+        if (in[i] == '\r' && i + 1 < n && in[i + 1] == '\n') continue;
+        if (in[i] == '\n' && to_crlf) out[o++] = '\r';
+        out[o++] = in[i];
+    }
+    if (d->cur >= n) cur = o;
+    if (o != n || memcmp(in, out, (size_t)n)) {
+        undo_point(d, 0);
+        doc_delete(d, 0, d->len);
+        if (o) doc_insert(d, 0, out, o);
+        d->cur = d->anc = cur > d->len ? d->len : cur;
+        snprintf(status_msg, sizeof(status_msg), "All line ends are now %s (Ctrl+Z undoes)", to_crlf ? "CRLF (Windows)" : "LF (Unix)");
+    }
+    free(in);
+    free(out);
+}
+
+/* ---------- আগের ট্যাব ফেরা: $HOME/.cache/notepad/ ---------- */
+static void cache_dir(char *p, size_t n)
+{
+    snprintf(p, n, "%s/.cache", home_dir());
+    mkdir(p, 0755);
+    snprintf(p, n, "%s/.cache/notepad", home_dir());
+    mkdir(p, 0755);
+}
+
+static int doc_write_raw(doc *d, const char *path)
+{
+    static char buf[1 << 20];
+    uint64_t o = 0;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    while (o < d->len) {
+        uint64_t n = doc_read(d, o, buf, sizeof(buf)), w = 0;
+        while (w < n) {
+            ssize_t r = write(fd, buf + w, (size_t)(n - w));
+            if (r <= 0) { close(fd); unlink(path); return -1; }
+            w += (uint64_t)r;
+        }
+        o += n;
+    }
+    close(fd);
+    return 0;
+}
+
+#define SESSION_BIG (256u << 20)                       /* এর বড় সেভ-না-করা লেখা ফেরা যায় না — জিজ্ঞেস করা হয় */
+
+/* সব ট্যাব লিখে রাখা; 1 = ঠিক আছে (বেরোনো যায়) */
+static int save_session(void)
+{
+    char dir[300], p[400], tp[400];
+    FILE *f;
+    int i;
+    long stamp = (long)time(NULL);
+    cache_dir(dir, sizeof(dir));
+    snprintf(tp, sizeof(tp), "%s/session.tmp", dir);
+    f = fopen(tp, "w");
+    if (!f) return 0;
+    fprintf(f, "rozos-notepad-session 1\nactive %d\n", act);
+    for (i = 0; i < ntab; i++) {
+        doc *d = tabs[i];
+        char cf[400] = "-";
+        if (!dirty(d) && !d->path[0]) continue;             /* খালি Untitled */
+        if (dirty(d)) {
+            if (d->len > SESSION_BIG) { act = i; if (!ask_close(d)) { fclose(f); unlink(tp); return 0; } if (!d->path[0]) continue; }
+            else {
+                snprintf(cf, sizeof(cf), "%s/tab-%ld-%d.txt", dir, stamp, i);
+                if (doc_write_raw(d, cf) < 0) { act = i; if (!ask_close(d)) { fclose(f); unlink(tp); return 0; } snprintf(cf, sizeof(cf), "-"); }
+            }
+        }
+        fprintf(f, "%d\t%d\t%d\t%d\t%llu\t%llu\t%s\t%s\n", strcmp(cf, "-") != 0, d->crlf, d->bom, d->enc,
+                (unsigned long long)d->cur, (unsigned long long)d->top, cf, d->path[0] ? d->path : "-");
+    }
+    fclose(f);
+    snprintf(p, sizeof(p), "%s/session.txt", dir);
+    if (rename(tp, p) < 0) { unlink(p); rename(tp, p); }
+    sync();
+    return 1;
+}
+
+/* session.txt-এ নেই এমন পুরোনো tab-*.txt মোছা (সব ট্যাব বন্ধের পরে) */
+static void clean_cache(void)
+{
+    char dir[300], p[400], line[1200];
+    char *keep = NULL;
+    size_t kn = 0;
+    FILE *f;
+    DIR *dd;
+    struct dirent *e;
+    snprintf(dir, sizeof(dir), "%s/.cache/notepad", home_dir());
+    snprintf(p, sizeof(p), "%s/session.txt", dir);
+    f = fopen(p, "r");
+    if (f) {
+        while (fgets(line, sizeof(line), f)) {
+            char *n = (char *)realloc(keep, kn + strlen(line) + 1);
+            if (!n) break;
+            keep = n;
+            memcpy(keep + kn, line, strlen(line) + 1);
+            kn += strlen(line);
+        }
+        fclose(f);
+    }
+    dd = opendir(dir);
+    if (dd) {
+        while ((e = readdir(dd)))
+            if (!strncmp(e->d_name, "tab-", 4) && (!keep || !strstr(keep, e->d_name))) {
+                snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+                unlink(p);
+            }
+        closedir(dd);
+    }
+    free(keep);
+}
+
+static void restore_session(void)
+{
+    char p[400], line[1200], e[700];
+    FILE *f;
+    int want_act = 0, first = ntab;
+    snprintf(p, sizeof(p), "%s/.cache/notepad/session.txt", home_dir());
+    f = fopen(p, "r");
+    if (!f) return;
+    if (!fgets(line, sizeof(line), f) || strncmp(line, "rozos-notepad-session", 21)) { fclose(f); return; }
+    while (fgets(line, sizeof(line), f)) {
+        char *fl[8];
+        int k = 0, dirty_tab;
+        char *q = line;
+        doc *d;
+        size_t n = strlen(line);
+        if (n && line[n - 1] == '\n') line[--n] = 0;
+        if (!strncmp(line, "active ", 7)) { want_act = atoi(line + 7); continue; }
+        while (k < 8) { fl[k++] = q; q = strchr(q, '\t'); if (!q) break; *q++ = 0; }
+        if (k < 8) continue;
+        dirty_tab = atoi(fl[0]);
+        if (dirty_tab) {
+            d = doc_open(fl[6], e, sizeof(e));
+            if (!d) continue;
+            if (strcmp(fl[7], "-")) {
+                struct stat st;
+                snprintf(d->path, sizeof(d->path), "%s", fl[7]);
+                d->readonly = stat(fl[7], &st) == 0 && access(fl[7], W_OK) != 0;
+            } else d->path[0] = 0;
+            set_title(d);
+            d->crlf = atoi(fl[1]);
+            d->bom = atoi(fl[2]);
+            d->enc = atoi(fl[3]);
+            mark_dirty(d);
+        } else {
+            if (!strcmp(fl[7], "-")) continue;
+            d = doc_open(fl[7], e, sizeof(e));
+            if (!d) continue;
+        }
+        d->cur = d->anc = strtoull(fl[4], NULL, 10);
+        d->top = strtoull(fl[5], NULL, 10);
+        if (d->cur > d->len) d->cur = d->anc = d->len;
+        if (d->top > d->len) d->top = 0;
+        d->top = row_start(d, d->top);
+        add_tab(d);
+    }
+    fclose(f);
+    if (ntab > first) act = first + (want_act < ntab - first ? want_act : 0);
+}
+
 /* ---------- Save / বন্ধ ---------- */
 static void save_progress(int pct)
 {
@@ -885,6 +1780,7 @@ static int save_doc(doc *d, int as)
     }
     snprintf(d->path, sizeof(d->path), "%s", path);
     set_title(d);
+    add_recent(path);                                    /* ২৮ঘ-২ */
     d->saved_id = d->id;
     d->readonly = 0;
     d->group = 0;
@@ -986,19 +1882,69 @@ static void action(int a)
         type_text(d, t, strlen(t), 0);
         break;
     }
-    case A_STATUS: show_status = !show_status; break;
+    case A_STATUS: show_status = !show_status; save_conf(); break;
     case A_CRLF: case A_LF: {
-        /* নতুন Enter কেমন হবে আর Save-এ কেমন থাকবে — আগের লাইনগুলো বদলায় না (পরে: রূপান্তর) */
+        /* নতুন Enter কেমন হবে আর Save-এ কেমন থাকবে; ২৮ঘ-২: চাইলে আগের লাইনগুলোও বদলানো */
         d->crlf = a == A_CRLF;
         snprintf(status_msg, sizeof(status_msg), "New lines will end with %s", d->crlf ? "CRLF (Windows)" : "LF (Unix)");
+        if (d->len && !d->readonly &&
+            ui_msgbox("Line ends", d->crlf ? "Change all the existing line ends to Windows (CRLF) too?"
+                                           : "Change all the existing line ends to Unix (LF) too?",
+                      UI_MB_YESNO | UI_MB_QUESTION) == UI_YES)
+            convert_eol(d, d->crlf);
         break;
     }
     case A_ABOUT:
         ui_msgbox("About Notepad", "Notepad for rozOS (phase 28d)\n\nTabs, undo/redo, and very big files:\n"
-                  "a 2 GB file opens at once - only what you see is read.\n\nCtrl+N new tab, Ctrl+W close, Ctrl+Tab next tab.",
+                  "a 2 GB file opens at once - only what you see is read.\n\nCtrl+N new tab, Ctrl+W close, Ctrl+Tab next tab.\n"
+                  "Ctrl+F find, F3 / Shift+F3 next / previous, Ctrl+R replace, Ctrl+G go to line.\n"
+                  "Ctrl+= / Ctrl+- / Ctrl+0 (or Ctrl+wheel) zoom, Format > Word wrap, Font.\n"
+                  "Ctrl+Space: Bangla typing (Avro phonetic).\n"
+                  "Open tabs - even unsaved ones - come back next time (View > Remember open tabs).",
                   UI_MB_OK | UI_MB_INFO);
         break;
+    /* ২৮ঘ-২ */
+    case A_FIND: fb_open = 1; fb_repl_on = 0; fb_focus = 1; break;
+    case A_REPLACE: fb_open = 1; fb_repl_on = 1; fb_focus = 1; break;
+    case A_FINDNEXT: find_begin(U.mods & GFX_MOD_SHIFT ? -1 : 1, 0); break;
+    case A_FINDPREV: find_begin(-1, 0); break;
+    case A_GOTO: goto_line(); break;
+    case A_WRAP: word_wrap = !word_wrap; d->hcol = 0; d->top = row_start(d, d->top); sr.follow = 1; save_conf(); break;
+    case A_FONT: font_dialog(); break;
+    case A_ZOOMIN: set_zoom(zoom + 10); break;
+    case A_ZOOMOUT: set_zoom(zoom - 10); break;
+    case A_ZOOM0: set_zoom(100); break;
+    case A_ENC8: case A_ENC8BOM: case A_ENC16LE: case A_ENC16BE:
+        d->enc = a == A_ENC16LE ? 1 : a == A_ENC16BE ? 2 : 0;
+        d->bom = a == A_ENC8BOM;
+        mark_dirty(d);
+        snprintf(status_msg, sizeof(status_msg), "Will be saved as %s", a == A_ENC8 ? "UTF-8" : a == A_ENC8BOM ? "UTF-8 with BOM" :
+                 a == A_ENC16LE ? "UTF-16 LE" : "UTF-16 BE");
+        break;
+    case A_REMEMBER: remember_tabs = !remember_tabs; save_conf(); break;
+    case A_BANGLA:
+        rozbn_reset(&bcomp);
+        snprintf(status_msg, sizeof(status_msg), rozbn_toggle() ? "Bangla typing (Avro phonetic) - Ctrl+Space for English"
+                                                                : "English typing - Ctrl+Space for Bangla");
+        break;
+    case A_RECENTCLR: memset(recent, 0, sizeof(recent)); rebuild_file_menu(); save_conf(); break;
+    default:
+        if (a >= A_RECENT0 && a < A_RECENT0 + NRECENT && recent[a - A_RECENT0][0]) {
+            char p[512];
+            snprintf(p, sizeof(p), "%s", recent[a - A_RECENT0]);
+            if (access(p, F_OK) != 0) {
+                char m[600];
+                snprintf(m, sizeof(m), "%s is not there any more.", p);
+                ui_msgbox("Notepad", m, UI_MB_OK | UI_MB_WARN);
+            } else open_path(p);
+        }
+        break;
     }
+}
+
+static const char *enc_name(doc *d)
+{
+    return d->enc == 1 ? "UTF-16 LE" : d->enc == 2 ? "UTF-16 BE" : d->bom ? "UTF-8 BOM" : "UTF-8";
 }
 
 /* ---------- একটা ফ্রেম ---------- */
@@ -1011,13 +1957,16 @@ static void frame(void)
     const struct ui_theme *t = ui_theme_get();
     gfx_surface *s = U.s;
     doc *d;
-    int W = U.w, H = U.h, a, ty, ex, ey, ew, eh, rows, cols, i, nvis, k, shift, ctrl;
+    int W = U.w, H = U.h, a, ty, ex, ey, ew, eh, rows, cols, i, nvis, k, shift, ctrl, fbh;
     char line[600];
     uint64_t pos;
     static int dragging;
 
     view_items[0].label = show_status ? "[x] Status bar" : "[ ] Status bar";
-    a = ui_menubar(&U, 0, 0, W, menus, 4);
+    view_items[14].label = remember_tabs ? "[x] Remember open tabs" : "[ ] Remember open tabs";   /* ২৮ঘ-২ */
+    format_items[0].label = word_wrap ? "[x] Word wrap" : "[ ] Word wrap";
+    format_items[3].label = rozbn_mode() ? "[x] Bangla typing   Ctrl+Space" : "[ ] Bangla typing   Ctrl+Space";
+    a = ui_menubar(&U, 0, 0, W, menus, 5);
     if (a) action(a);
     d = D();
     gfx_fill_rect(s, 0, UI_MENUBAR_H, W, H - UI_MENUBAR_H, t->window_bg);
@@ -1054,17 +2003,75 @@ static void frame(void)
     if (!d) return;
 
     /* ---- লেখার জায়গা ---- */
-    ex = 0; ey = ty + TAB_H; ew = W - 16; eh = H - ey - (show_status ? STATUS_H : 0);
+    fbh = fb_open ? (fb_repl_on ? 62 : 32) : 0;         /* ২৮ঘ-২: খোঁজার ফিতা */
+    ex = 0; ey = ty + TAB_H; ew = W - 16; eh = H - ey - (show_status ? STATUS_H : 0) - fbh;
     rows = (eh - 8) / chh;
     if (rows < 1) rows = 1;
     if (rows > MAXROWS) rows = MAXROWS;
     cols = (ew - 12) / cw;
     if (cols < 1) cols = 1;
+    wrap_cols = word_wrap ? cols : 0;                    /* ২৮ঘ-২ */
+    if (word_wrap) d->hcol = 0;
     shift = U.mods & GFX_MOD_SHIFT;
     ctrl = U.mods & GFX_MOD_CTRL;
 
+    /* ---- ২৮ঘ-২: খোঁজা/বদলের ফিতা (কী নেওয়ার আগে — লেখার ঘরে ফোকাস থাকলে কী সেখানে যায়) ---- */
+    if (fb_open) {
+        int by = ey + eh, bx = 8, tw = W - 440;
+        if (tw > 320) tw = 320;
+        if (tw < 120) tw = 120;
+        ui_panel(s, 0, by, W, fbh, t->face, 1);
+        ui_label(s, bx, by + 8, "Find", t->text);
+        if (fb_focus) { ui_focus_next(&U); fb_focus = 0; }
+        if (ui_do_textbox(&U, bx + 64, by + 4, tw, fb_find, sizeof(fb_find)) == 2) find_begin(shift ? -1 : 1, 0);
+        if (ui_do_button(&U, bx + 72 + tw, by + 4, 64, 24, "Next")) find_begin(1, 0);
+        if (ui_do_button(&U, bx + 140 + tw, by + 4, 80, 24, "Previous")) find_begin(-1, 0);
+        ui_do_check(&U, bx + 228 + tw, by + 8, "Match case", &fb_case);
+        if (ui_do_button(&U, W - 30, by + 4, 24, 24, "x")) { fb_open = 0; sr.on = 0; }
+        if (fb_repl_on) {
+            ui_label(s, bx, by + 38, "Replace", t->text);
+            ui_do_textbox(&U, bx + 64, by + 34, tw, fb_repl, sizeof(fb_repl));
+            if (ui_do_button(&U, bx + 72 + tw, by + 34, 64, 24, "Replace")) replace_one();
+            if (ui_do_button(&U, bx + 140 + tw, by + 34, 96, 24, "Replace all")) find_begin(1, 1);
+        } else if (ui_do_button(&U, bx + 228 + tw + 110, by + 4, 72, 24, "Replace...")) fb_repl_on = 1;
+        d = D();
+        if (!d) return;
+    }
+
     /* ---- কী ---- */
     k = U.key;
+    if (k && sr.on) {                                    /* খোঁজা চলছে: শুধু Esc */
+        if (k == GFX_KEY_ESC) { sr.on = 0; snprintf(status_msg, sizeof(status_msg), "Stopped"); }
+        k = 0;
+    }
+    if (k && rozbn_is_toggle_key(k, U.mods)) {           /* ২৮ঘ-২: Ctrl+Space = বাংলা/ইংরেজি */
+        action(A_BANGLA);
+        k = 0;
+    }
+    if (k && ctrl && !shift && (k == '=' || k == '+')) { set_zoom(zoom + 10); k = 0; }
+    else if (k && ctrl && k == '-') { set_zoom(zoom - 10); k = 0; }
+    else if (k && ctrl && k == '0') { set_zoom(100); k = 0; }
+    else if (k == GFX_KEY_ESC) { if (fb_open) { fb_open = 0; } k = 0; }
+    else if (k == GFX_KEY_F3) { find_begin(shift ? -1 : 1, 0); k = 0; }
+    if (k && rozbn_mode() && !ctrl && !(U.mods & GFX_MOD_ALT) && k >= 32 && k < 127) {   /* ২৮ঘ-২: অভ্র — শব্দটা আবার বাংলা করে বসানো */
+        int del = 0, had = bcomp.rlen > 0;
+        char ins[256];
+        if (rozbn_key(&bcomp, k, &del, ins, sizeof(ins))) {
+            status_msg[0] = 0;
+            if (!check_ro(d)) {
+                size_t il = strlen(ins);
+                undo_point(d, 1);
+                if (!had && has_sel(d)) del_sel(d);
+                if ((uint64_t)del > d->cur) del = (int)d->cur;
+                if (del) { doc_delete(d, d->cur - (uint64_t)del, (uint64_t)del); d->cur -= (uint64_t)del; }
+                if (il && doc_insert(d, d->cur, ins, il) == 0) d->cur += il;
+                d->anc = d->cur;
+                d->want_col = -1;
+            }
+            k = 0;
+            sr.follow = 1;
+        }
+    } else if (k) rozbn_reset(&bcomp);
     if (k) {
         int moved = 1, keep_col = 0;
         uint64_t old = d->cur;
@@ -1109,13 +2116,17 @@ static void frame(void)
             }
         } else if (k == GFX_KEY_DELETE) {
             action(A_DEL);
-        } else if (k == '\t' || (k >= 32 && k < 127 && !ctrl)) {
+        } else if (k == '\t' || (k >= 32 && k < 127 && !ctrl && !(U.mods & GFX_MOD_ALT))) {
             char c = (char)k;
             type_text(d, &c, 1, k != ' ' && k != '\t');   /* শব্দ ধরে undo (Windows-এর মতো) */
         } else if (k == 20) action(A_NEW);        /* Ctrl+T (Ctrl+N মেনুতে) */
     }
 
     /* ---- মাউস ---- */
+    if (U.wheel && (U.mods & GFX_MOD_CTRL) && ui_hover(&U, ex, ey, ew, eh)) {   /* ২৮ঘ-২: Ctrl+চাকা = Zoom */
+        set_zoom(zoom + (U.wheel < 0 ? 10 : -10));
+        U.wheel = 0;
+    }
     if (U.wheel && ui_hover(&U, ex, ey, ew, eh)) {
         int n = U.wheel * 3;
         while (n > 0) { uint64_t re; int l; uint64_t nx = row_next(d, d->top, &re, &l); if (l) break; d->top = nx; n--; }
@@ -1139,6 +2150,7 @@ static void frame(void)
 
     if (U.pressed && ui_hover(&U, ex, ey, ew, eh)) {
         int r = (U.my - ey - 4) / chh, c = (U.mx - ex - 6 + cw / 2) / cw + d->hcol;
+        rozbn_reset(&bcomp);                             /* ২৮ঘ-২: ক্লিকে বাংলা শব্দ শেষ */
         if (r >= nvis) r = nvis - 1;
         if (r < 0) r = 0;
         d->cur = off_at_col(d, vis_rs[r], vis_re[r], c < 0 ? 0 : c);
@@ -1173,8 +2185,9 @@ static void frame(void)
         if (r > 0) action(r);
     }
 
-    /* কার্সর দেখা জায়গায় রাখা (কী/মাউসে বদলালে) */
-    if (k || U.pressed || dragging) {
+    /* কার্সর দেখা জায়গায় রাখা (কী/মাউসে বদলালে; ২৮ঘ-২: খোঁজা/Go to/বাংলা) */
+    if (k || U.pressed || dragging || sr.follow) {
+        sr.follow = 0;
         uint64_t crs = row_start(d, d->cur);
         int ccol;
         if (crs < d->top) d->top = crs;
@@ -1190,6 +2203,7 @@ static void frame(void)
         ccol = col_of(d, crs, d->cur);
         if (ccol < d->hcol) d->hcol = ccol > 4 ? ccol - 4 : 0;
         if (ccol >= d->hcol + cols) d->hcol = ccol - cols + 5;
+        if (word_wrap) d->hcol = 0;
         /* আবার সারি বানানো (top বদলাতে পারে) */
         {
             uint64_t rs = d->top;
@@ -1214,37 +2228,45 @@ static void frame(void)
         sel_range(d, &s0, &s1);
         for (i = 0; i < nvis; i++) {
             uint64_t rs = vis_rs[i], re = vis_re[i], n = re > rs ? doc_read(d, rs, raw, re - rs) : 0, j;
-            int c = 0, y = ey + 4 + i * chh, o = 0, scol = -1, ecol = -1;
-            /* বাছাইয়ের কলাম */
+            int c = 0, y = ey + 4 + i * chh, scol = -1, ecol = -1, seg = -1, seg_col = 0, seg_kind = 0;
+            /* বাছাইয়ের কলাম — আগে দাগ, তারপর লেখা */
             if (s1 > s0 && s0 <= re && s1 > rs) {
-                scol = s0 <= rs ? 0 : -2;
-                ecol = -2;
-            }
-            for (j = 0; j < n && c < d->hcol + cols + 1; j++) {
-                unsigned char ch = (unsigned char)raw[j];
-                int nc;
-                if (scol == -2 && rs + j == s0) scol = c;
-                if (ecol == -2 && rs + j == s1) ecol = c;
-                if (is_cont(ch)) { if (c - 1 >= d->hcol && o > 0 && o < (int)sizeof(line) - 2) line[o++] = (char)ch; continue; }
-                nc = ch == '\t' ? (c / TABW + 1) * TABW : c + 1;
-                while (c < nc) {
-                    if (c >= d->hcol && c < d->hcol + cols && o < (int)sizeof(line) - 5)
-                        line[o++] = ch == '\t' ? ' ' : (ch < 32 || ch == 127) ? '?' : (char)ch;
-                    else if (c >= d->hcol && c < d->hcol + cols) {}
-                    c++;
-                    if (ch != '\t') break;
+                scol = s0 <= rs ? 0 : col_of(d, rs, s0);
+                ecol = s1 >= re ? col_of(d, rs, re) + (s1 > re ? 1 : 0) : col_of(d, rs, s1);
+                {
+                    int x0 = scol - d->hcol, x1 = ecol - d->hcol;
+                    if (x0 < 0) x0 = 0;
+                    if (x1 > cols + 1) x1 = cols + 1;
+                    if (x1 > x0) gfx_fill_rect(s, ex + 6 + x0 * cw, y, (x1 - x0) * cw, chh, t->select);
                 }
             }
-            line[o] = 0;
-            if (scol == -2) scol = c;
-            if (ecol == -2) ecol = s1 > re ? c + 1 : c;
-            if (scol >= 0 && ecol > scol) {
-                int x0 = scol - d->hcol, x1 = ecol - d->hcol;
-                if (x0 < 0) x0 = 0;
-                if (x1 > cols + 1) x1 = cols + 1;
-                if (x1 > x0) gfx_fill_rect(s, ex + 6 + x0 * cw, y, (x1 - x0) * cw, chh, t->select);
+            /* ২৮ঘ-২: লেখা টুকরো ধরে আঁকা — ASCII একসাথে, বাংলা (ASCII-র বাইরের) অংশ পুরোটা একবারে
+             * (যুক্তাক্ষর ঠিক থাকে), যার যার কলামে; ঘরের মাপ cell_next থেকে (কার্সরের সাথে মেলে) */
+            for (j = 0; j <= n; j++) {
+                unsigned char ch = j < n ? (unsigned char)raw[j] : 0;
+                int kind, nc;
+                if (j < n && is_cont(ch)) continue;
+                kind = j >= n ? 3 : ch >= 0x80 ? 1 : (ch == '\t' || ch < 32 || ch == 127) ? 2 : 0;
+                if (c > d->hcol + cols + 1) kind = 3;          /* দেখার বাইরে: আগের টুকরো এঁকে থামা */
+                if (seg >= 0 && (kind != seg_kind || kind == 2)) {         /* আগের টুকরো আঁকা */
+                    int from = seg, cl = seg_col, len = (int)j - seg;
+                    if (seg_kind == 0 && cl < d->hcol) { int sk = d->hcol - cl; if (sk > len) sk = len; from += sk; len -= sk; cl += sk; }
+                    if (seg_kind == 0 && len > cols + 2) len = cols + 2;
+                    if (len > (int)sizeof(line) - 1) len = (int)sizeof(line) - 1;
+                    if (len > 0) {
+                        memcpy(line, raw + from, (size_t)len);
+                        line[len] = 0;
+                        gfx_text(s, mono, ex + 6 + (cl - d->hcol) * cw, y, line, t->field_text);
+                    }
+                    seg = -1;
+                }
+                if (kind == 3 || c > d->hcol + cols + 1) break;
+                nc = cell_next(raw, (int)n, (int)j, c);
+                if (kind == 2) {
+                    if (ch != '\t' && c >= d->hcol) gfx_text(s, mono, ex + 6 + (c - d->hcol) * cw, y, "?", t->text_dim);
+                } else if (seg < 0) { seg = (int)j; seg_col = c; seg_kind = kind; }
+                c = nc;
             }
-            if (line[0]) gfx_text(s, mono, ex + 6, y, line, t->field_text);
         }
         /* কার্সর */
         if (U.blink || k) {
@@ -1275,31 +2297,46 @@ static void frame(void)
             index_step(tabs[i], i == act ? 40 : 10);
             if (!tabs[i]->indexed) U.tick_ms = 1;
         }
+    if (sr.on) {                                         /* ২৮ঘ-২: পেছনে খোঁজা */
+        find_step();
+        if (sr.on) U.tick_ms = 1;
+        else ui_redraw(&U);
+    }
 
     /* ---- স্ট্যাটাস ---- */
     if (show_status) {
-        char ln[48], tl[48], sz[32];
+        char ln[48], tl[48], sz[32], extra[64];
         int64_t L = nl_before(d, d->cur), T = total_lines(d);
-        uint64_t rs = row_start(d, d->cur);
+        uint64_t rs = row_start_nowrap(d, d->cur);       /* ২৮ঘ-২: Col = লাইনের (wrap-এর সারির নয়) */
+        int ow = wrap_cols;
+        snprintf(extra, sizeof(extra), "%s", rozbn_mode() ? "  |  Bangla" : "");
+        if (zoom != 100) snprintf(extra, sizeof(extra), "  |  %d%%%s", zoom, rozbn_mode() ? "  |  Bangla" : "");
+        if (d->eol_conv) strncat(extra, d->eol_conv == 2 ? "  |  -> CRLF on save" : "  |  -> LF on save", sizeof(extra) - strlen(extra) - 1);
+        wrap_cols = 0;
         pos = d->len;
         if (L >= 0) snprintf(ln, sizeof(ln), "Ln %lld, Col %d", (long long)L + 1, col_of(d, rs, d->cur) + 1);
         else snprintf(ln, sizeof(ln), "Ln ?, Col %d", col_of(d, rs, d->cur) + 1);
+        wrap_cols = ow;
         if (T >= 0) snprintf(tl, sizeof(tl), "%lld lines", (long long)T);
         else snprintf(tl, sizeof(tl), "Counting lines %d%%", d->fsize ? (int)(d->idx_pos * 100 / d->fsize) : 0);
         if (pos < 1024) snprintf(sz, sizeof(sz), "%llu bytes", (unsigned long long)pos);
         else if (pos < 1024 * 1024) snprintf(sz, sizeof(sz), "%.1f KB", pos / 1024.0);
         else if (pos < 1024ULL * 1024 * 1024) snprintf(sz, sizeof(sz), "%.1f MB", pos / 1048576.0);
         else snprintf(sz, sizeof(sz), "%.2f GB", pos / 1073741824.0);
-        if (status_msg[0]) snprintf(line, sizeof(line), "%s", status_msg);
+        if (sr.on) {                                     /* ২৮ঘ-২ */
+            uint64_t tot = d->len ? d->len : 1;
+            snprintf(line, sizeof(line), "%s... %d%%  (Esc stops)", sr.all ? "Replacing" : "Searching",
+                     (int)((sr.all ? sr.pos : sr.done) * 100 / tot > 100 ? 100 : (sr.all ? sr.pos : sr.done) * 100 / tot));
+        } else if (status_msg[0]) snprintf(line, sizeof(line), "%s", status_msg);
         else if (has_sel(d)) {
             uint64_t x0, x1;
             sel_range(d, &x0, &x1);
-            snprintf(line, sizeof(line), "%s  |  %llu selected  |  %s  |  %s  |  %s  |  %s%s", ln,
+            snprintf(line, sizeof(line), "%s  |  %llu selected  |  %s  |  %s  |  %s  |  %s%s%s", ln,
                      (unsigned long long)(x1 - x0), tl, sz, d->crlf ? "Windows (CRLF)" : "Unix (LF)",
-                     d->bom ? "UTF-8 BOM" : "UTF-8", d->readonly ? "  |  read-only" : "");
+                     enc_name(d), d->readonly ? "  |  read-only" : "", extra);
         } else
-            snprintf(line, sizeof(line), "%s  |  %s  |  %s  |  %s  |  %s%s", ln, tl, sz, d->crlf ? "Windows (CRLF)" : "Unix (LF)",
-                     d->bom ? "UTF-8 BOM" : "UTF-8", d->readonly ? "  |  read-only" : "");
+            snprintf(line, sizeof(line), "%s  |  %s  |  %s  |  %s  |  %s%s%s", ln, tl, sz, d->crlf ? "Windows (CRLF)" : "Unix (LF)",
+                     enc_name(d), d->readonly ? "  |  read-only" : "", extra);
         ui_statusbar(s, 0, H - STATUS_H, W, STATUS_H, line);
     }
     {
@@ -1324,6 +2361,10 @@ int main(int argc, char **argv)
     cw = gfx_font_width(mono);
     chh = gfx_font_height(mono) + 2;
     if (cw < 4) cw = 8;
+    load_conf();                                         /* ২৮ঘ-২: পছন্দ, ফন্ট, Recent, আগের ট্যাব */
+    if (zoom != 100 || font_px || font_path[0]) apply_font();
+    rebuild_file_menu();
+    if (remember_tabs) restore_session();
     for (i = 1; i < argc; i++) {
         char p[512];
         if (argv[i][0] != '/') {
@@ -1334,17 +2375,30 @@ int main(int argc, char **argv)
         open_path(p);
     }
     if (!ntab) add_tab(doc_open(NULL, e, sizeof(e)));
-    act = argc > 1 ? 0 : act;
+    if (argc > 1) {                                      /* কমান্ডে দেওয়া প্রথম ফাইলটাই সামনে */
+        char p[512];
+        int j;
+        if (argv[1][0] != '/') {
+            char cwd[400];
+            if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
+            snprintf(p, sizeof(p), "%s/%s", strcmp(cwd, "/") ? cwd : "", argv[1]);
+        } else snprintf(p, sizeof(p), "%s", argv[1]);
+        for (j = 0; j < ntab; j++) if (!strcmp(tabs[j]->path, p)) act = j;
+    }
     while (ui_run(&U)) {
         frame();
         if (U.closing) {
             int ok = 1;
-            for (i = 0; i < ntab && ok; i++) { act = i; ok = ask_close(tabs[i]); }
+            if (remember_tabs) ok = save_session();       /* ২৮ঘ-২: জিজ্ঞেস না করে সব ট্যাব রেখে বেরোনো */
+            else
+                for (i = 0; i < ntab && ok; i++) { act = i; ok = ask_close(tabs[i]); }
             if (ok) ui_quit(&U);
             U.closing = 0;
         }
     }
     for (i = 0; i < ntab; i++) doc_free(tabs[i]);
+    if (remember_tabs) clean_cache();
+    if (own_font) gfx_font_free(own_font);
     gfx_quit();
     return 0;
 }

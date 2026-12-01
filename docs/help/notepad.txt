@@ -1,4 +1,4 @@
-# Notepad - text editor with tabs, for very big files too (phase 28d)
+# Notepad - text editor with tabs, for very big files too (phase 28d, 28d-2)
   `notepad`             a new empty tab
   `notepad a.txt b.log` each file in its own tab
 Also: Start > Tools > Notepad. Double-click a .txt .md .log .conf .ini or
@@ -36,6 +36,38 @@ Ln, Col | lines | size | Windows (CRLF) or Unix (LF) | UTF-8 (or UTF-8
 BOM) | read-only. View > Line ends sets what Enter writes. A file you may
 not write opens read-only: use Save as.
 
-Coming in phase 28d-2: Find/Replace, Go to line, word wrap, zoom, font,
-other encodings, Bangla typing, and the tabs coming back after a restart.
+== Find, Replace, Go to (phase 28d-2) ==
+  Ctrl+F find (a bar at the bottom)   F3 / Shift+F3 next / previous
+  Ctrl+R replace: Replace (one) and Replace all     Ctrl+G go to line
+  Match case: tick it in the bar.   Esc closes the bar.
+Searching a big file runs in the background ("Searching... 37%");
+Esc stops it. Replace all is one undo step. (Ctrl+H is Ctrl+Backspace
+- delete a word - so Replace is Ctrl+R.)
+
+== Look ==
+  Format > Word wrap      long lines continue on the next row
+  Format > Font...        any font in /usr/share/fonts and its size
+  Ctrl+= / Ctrl+- / Ctrl+0, or Ctrl+wheel: zoom 30% - 500%
+  View > Status bar
+Your choices are kept in $HOME/.notepad.conf.
+
+== Bangla ==
+Ctrl+Space (or Format > Bangla typing) switches to Bangla typing
+(Avro phonetic, like everywhere in rozOS): "amar sonar bangla" becomes
+আমার সোনার বাংলা. Joined letters (যুক্তাক্ষর) are drawn correctly and the
+cursor follows them. See [[bangla]].
+
+== Encodings and line ends ==
+UTF-16 files (with a BOM) open and are saved back as UTF-16 (up to 64
+MB). View > "Save as UTF-8 / UTF-8 with BOM / UTF-16 LE / UTF-16 BE"
+chooses how the next save writes the file. View > Line ends asks
+whether to change all the existing line ends too (files over 32 MB are
+changed while saving).
+
+== Tabs come back; Recent files ==
+Closing Notepad keeps every tab - also unsaved text - and they open
+again next time, like on Windows 11 (kept in $HOME/.cache/notepad/).
+Turn it off with View > Remember open tabs; then closing asks
+"Save changes?" as before. File menu: the last 8 files; "Clear recent
+list" empties it.
 Source: /usr/src/gfx/notepad.c
