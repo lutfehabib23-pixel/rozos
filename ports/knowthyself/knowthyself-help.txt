@@ -1,0 +1,26 @@
+Know Thyself 1.3 - rozOS edition (rozOS.org)
+=============================================
+
+A small freeware self-reflection questionnaire by Lutfe Habib Tarun,
+first released 18 September 2000, now rewritten in C for rozOS.
+Five questions, four answers each. It is not a clinical assessment.
+
+Start it:   Start > Games > Know Thyself     or     knowthyself
+
+Keys
+  A B C D    choose: Not particularly / To some extent / No / Yes
+  Esc        skip the question and move forward
+  P          previous question
+  F1         help
+  Ctrl+O     appearance: rozOS dark (default), Default gray, White
+  Ctrl+X     exit (also Alt+F4 or the close button; it asks first)
+
+Results
+  A or C after a question -> "Thanks. You are a normal human being."
+  B or D                  -> "Sorry. You may have an inferiority complex."
+  Finish on the last question shows the summary: normal, concern and
+  skipped answers.
+
+Install and build
+  rozpkg install knowthyself
+  source: /usr/src/knowthyself   (make = TCC, make CC=gcc, make install)
