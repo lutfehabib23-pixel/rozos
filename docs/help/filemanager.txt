@@ -49,6 +49,13 @@ percent done, the file now being copied, speed (MB/s), time remaining
 and items remaining. Cancel (or Esc) stops it; a half-copied file is
 removed. If a name already exists you are asked: Yes = replace,
 No = skip this one, Cancel = stop.
+Phase 28g: Paste now runs in the background - in its own small window
+("Copying 3 items", with the percent also in its title and on the
+taskbar), so you can keep using Files, open other folders, or start
+another paste while it copies. The open folder fills in as files arrive,
+and the window closes by itself when the copy is done ("Paste finished"
+in the status bar). Pasting on the desktop opens the same window.
+Delete still shows its panel inside Files.
 On a USB stick (/mnt/...) the last data is written to the stick at the
 end ("writing the last data to the drive..."); wait for "Copied N items".
 If the stick keeps failing (I/O error) the copy stops and says so -

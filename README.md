@@ -4,10 +4,10 @@
 
 **A 64-bit, self-hosting operating system for x86_64, written from scratch in C and assembly.**
 
-rozOS boots with Limine (BIOS and UEFI) into its own kernel and a small graphical desktop. It includes a C compiler, a text editor, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
+rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.23.2-phase23c**).
-> It runs in QEMU. Real hardware has not been tested yet.
+> Status: hobby / educational OS, under active development (current: **0.28.9-phase28g**).
+> It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network), booted from a USB pen drive with persistent storage.
 
 ---
 
@@ -15,26 +15,30 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a small graphica
 
 | Area | What exists today |
 |---|---|
-| **Boot** | Limine, BIOS + UEFI, ISO and GPT disk image, boot menu with several kernels (`kinstall`), rozOS logo fading in on a black screen before the desktop |
-| **Kernel** | x86_64 long mode, GDT/IDT, PIC/PIT, PMM + VMM (4-level paging), kernel heap, preemptive multitasking, threads (`clone`, `futex`, TLS), `fork`/`exec`/`wait`, Linux-like syscall ABI |
+| **Boot** | Limine, BIOS + UEFI, ISO and GPT disk image, boot menu with several kernels (`kinstall`), rozOS logo fading in on a black screen before the desktop, quiet boot with a boot log (`bootdebug` shows everything) |
+| **Live USB with persistence** | write the ISO to a pen drive; the first boot creates an ext2 "rozOS-persist" area after the first 1 GiB, and from then on your files and settings survive reboots and ISO updates (`nopersist`, `persistreset`, a "live" menu entry) |
+| **Kernel** | x86_64 long mode, GDT/IDT, PIC/PIT and I/O APIC/LAPIC, PMM + VMM (4-level paging), kernel heap, preemptive multitasking, threads (`clone`, `futex`, TLS), `fork`/`exec`/`wait`, Linux-like syscall ABI, loadable kernel modules, a hang watchdog that shows where the system is stuck |
 | **Processes** | process groups and sessions, Ctrl+C to the foreground job, real signal handlers (`sigaction`, SA_SIGINFO, SA_RESTART, masks, `sigsuspend`, `sigaltstack`, `alarm`/`setitimer`, SIGCHLD, SIGWINCH, catching SIGSEGV/SIGFPE) |
-| **Filesystems** | VFS, ext2 (read/write root), FAT32 (boot partition), devfs, tmpfs, initrd (the whole system on the ISO, a 5 MB rescue system on the disk); `rename()`, `mount`/`umount`; immutable files |
-| **IPC** | pipes, `poll`, shared memory (`shm_open` + `mmap MAP_SHARED`), PTYs, Unix domain sockets |
-| **Drivers** | PCI, ACPI, PS/2 keyboard and mouse, serial, VGA/framebuffer console with PSF2 fonts, AHCI (SATA) and NVMe disks, USB (xHCI: pen drives, keyboards, mice, hot-plug), e1000/e1000e and Realtek RTL8111/8168 network |
-| **Network** | lwIP TCP/IP, DHCP, DNS, BSD sockets, BearSSL TLS (HTTPS) |
-| **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthread — exact printf, wchar/UTF-8, locale, iconv, regex, getopt_long, time zones, full libm, select/readv; Lua and zlib build unchanged with the in-OS tcc |
+| **Filesystems** | VFS, ext2 (read/write root), FAT16/32, exFAT (read/write), NTFS (read-only), devfs, tmpfs, initrd (the whole system on the ISO, a 5 MB rescue system on the disk); `rename()`, `mount`/`umount`, automatic mounting of internal and USB disks under `/mnt`, immutable files; write-back block cache (16 MB) with `sync` |
+| **IPC** | pipes, `poll`, `select`, shared memory (`shm_open` + `mmap MAP_SHARED`), PTYs, Unix domain sockets |
+| **Drivers** | PCI, ACPI (power off, restart), PS/2 keyboard and mouse, serial, VGA/framebuffer console with PSF2 fonts, AHCI (SATA) and NVMe disks, USB xHCI (pen drives with error recovery, keyboards, mice with wheel, hot-plug), e1000/e1000e and Realtek RTL8111/8168 network |
+| **Network** | lwIP TCP/IP (256 KiB TCP window), DHCP, DNS, BSD sockets, BearSSL TLS 1.2 (HTTPS), clock sync over the internet (`rozntp`, SNTP) |
+| **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthread — exact printf, wchar/UTF-8, locale, iconv, regex, getopt_long, time zones (e.g. Asia/Dhaka), full libm, select/readv, `clock_settime`; C++-ready headers; Lua and zlib build unchanged with the in-OS tcc |
 | **Kernel modules** | `insmod`/`lsmod`/`rmmod`: ELF relocatable `.ko` files (gcc or the in-OS tcc), exported-symbol table, example `/lib/modules/hello.ko` |
-| **Toolchain in the OS** | TinyCC (`tcc`), `make` (pdpmake), Code (graphical) and `edit` (terminal, F10 menu) editors, Lua 5.4 (`lua`, `liblua.a`), zlib (`gzip`/`gunzip`, `libz.a`) |
-| **Packages** | `rozpkg`, which downloads C libraries over HTTPS (or from a local folder) and links them; packages: cJSON, **SQLite 3** (`sqlite3` shell, `-lsqlite3`) |
-| **Security** | folder lock: right-click > Lock... encrypts a folder into one file (ChaCha20-Poly1305, key from PBKDF2-SHA256), undeletable while locked (immutable flag, `chattr`/`lsattr`); hide/unhide without renaming (`.hidden`); `rozlock` command and *librozlock* |
-| **Graphics** | `/dev/fb0`, *librozgfx* (shapes, smooth TrueType text via FreeType with Inter / JetBrains Mono system fonts and stb_truetype, BMP/PNG/JPEG via stb_image) |
-| **Games** | *librozgame*: fixed-step game loop, real key press/release (`/dev/keyev`), fast image drawing (row-classified sprites, memcpy for opaque rows), sprite sheets and animation, scaling (fit / integer / native, optional bilinear), high-quality photo resize, collisions, TrueType text, menus, best scores, camera (follow, bounds, shake), text-file tile maps with move-and-slide, particles; Lua games with `luagame`; **Snake**, **Breakout**, **Tetris**, **Platformer** (own levels as `.map` text files) and **Star catcher** (Lua), with source in `/usr/src/games` and starter templates (`edit --new game`) |
-| **Widgets** | *librozui*: immediate-mode buttons, check boxes, text boxes, lists, scroll bars, menu bars with shortcuts, message boxes, input and file dialogs; icons can be replaced by pictures |
-| **Desktop** | **rozwm** compositing window manager: flicker-free damage-based drawing, movable/resizable windows with minimise/maximise/close, Start menu, taskbar, clock; **rozterm** terminal windows (VT100, scrollback, copy and paste, blinking cursor); dark 3D theme (Ebony, Obsidian, Onyx, Jet Black) |
-| **Desktop apps** | **Code** (graphical C editor: menus, syntax colours, compile and run with tcc, clickable errors), **Files** (file manager with right-click menu, lock/unlock, hide/unhide), **Settings** (wallpaper, desktop icons, memory, processes, disks, network, fonts), calculator, paint, image viewer, font viewer |
-| **Shell** | `rozsh`: pipes, redirection, `&&`/`||`, job control, history; about 50 own programs in `/bin` plus about 70 classic Unix tools from **sbase** (grep, sed, sort, head, tail, find, xargs, cut, tr, sha256sum ...) |
-| **C reference** | Turbo C-style help for C: the language and every function of `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<strings.h>`, `<ctype.h>`, `<math.h>`, `<time.h>`, and POSIX - `<unistd.h>`, `<fcntl.h>`, `<sys/*.h>`, `<signal.h>`, `<pthread.h>`, sockets, `<termios.h>`, `<regex.h>`, `<wchar.h>`, `<locale.h>`, `<iconv.h>` ..., and the rozOS libraries `<rozgfx.h>`, `<rozui.h>`, `<rozgame.h>`, `<rozhttp.h>`, `<rozos.h>`, `<rozlock.h>` plus guides to Lua (C API and the `game` module), zlib and SQLite (440 pages) with syntax, explanation and a runnable example; Ctrl+F1 on a word in Code or `edit`, the `crefview` window (Copy / Try it), and `cref` in a terminal; every example is compiled and run by `make cref-check` |
-| **Docs** | 114 built-in help pages (`help`, `help desktop`, `help syscalls`, …) |
+| **Toolchain in the OS** | TinyCC (`tcc`), `make` (pdpmake), **GCC 15.3 / G++ and binutils 2.46** as packages (`rozpkg install binutils gcc`), Lua 5.4 (`lua`, `liblua.a`), zlib (`gzip`/`gunzip`, `libz.a`); a host cross toolchain `x86_64-rozos` can be built with `toolchain/build-rozos-toolchain.sh` |
+| **Packages** | `rozpkg` (`update`, `search`, `install`, `remove`, `upgrade` …) downloads `.tar`/`.tar.gz` packages over HTTPS from a GitHub release (or from a local folder): cJSON, **SQLite 3**, **binutils**, **GCC/G++**, **rozword** (word processor), **rozpdf** (PDF reader), **knowthyself** (questionnaire game) |
+| **Security** | folder lock: right-click > Lock... encrypts a folder into one file (ChaCha20-Poly1305, key from PBKDF2-SHA256), undeletable while locked (immutable flag, `chattr`/`lsattr`); hide/unhide without renaming (`.hidden`); `rozlock` command and *librozlock*; internal disks without a rozOS partition are read-only until you allow writing (Settings > Disks) |
+| **Graphics** | `/dev/fb0`, *librozgfx* (shapes, smooth TrueType text via FreeType with 19 bundled fonts, **Bengali text with joined letters** via kb_text_shape, BMP/PNG/JPEG/GIF loading via stb_image, PNG saving); *librozthumb*: fast picture thumbnails (EXIF previews, a DC-only JPEG decoder, RAM and disk cache, background thread) |
+| **Bengali (বাংলা)** | Avro phonetic typing everywhere (Ctrl+Space, "বা/EN" in the tray), correct conjuncts in windows, Code, Notepad and rozword |
+| **Games** | *librozgame*: fixed-step game loop, real key press/release (`/dev/keyev`), fast image drawing, sprite sheets and animation, scaling, collisions, TrueType text, menus, best scores, camera, text-file tile maps, particles; Lua games with `luagame`; **Snake**, **Breakout**, **Tetris**, **Platformer** and **Star catcher** (Lua), with source in `/usr/src/games` and starter templates (`edit --new game`) |
+| **Widgets** | *librozui*: immediate-mode buttons, check boxes, radio buttons, sliders, text boxes, lists, scroll bars, menu bars with shortcuts, pop-up menus, message boxes, input, password and file dialogs, progress bars; icons can be replaced by pictures, with per-file-type icons (`help icons`) |
+| **Desktop** | **rozwm** compositing window manager: flicker-free damage-based drawing, movable/resizable windows with minimise/maximise/close and program icons in title bars, double-click, Start menu with icons, taskbar with pinned apps and a tray (network, Bangla/English, sound), clock with a calendar; desktop icons for your own files with right-click Open / Cut / Copy / Paste / Rename / Delete / Lock; **Print Screen** screenshots (PNG, also copied to a second USB stick); **rozterm** terminal windows (VT100, scrollback, copy and paste) |
+| **Desktop apps** | **Code** (C/C++ editor: syntax colours, compile and run with tcc or gcc/g++, clickable errors, Ctrl+F1 help), **Files** (list and thumbnail views, sort by column, multi-select, copy/move with a progress window that runs in the background, Rename all, lock/unlock, hide/unhide), **Notepad** (tabs, files up to 2 GB, find/replace, go to line, word wrap, zoom, fonts, UTF-16, tabs come back after a restart), **Paint** (Windows-like: selection with move/copy/paste/crop, airbrush, magnifier, 11 shapes, zoom 25–800 %, resize/skew, rotate, edit colours), **Images** (thumbnails, multi-select, Rename all, fast next/previous), **Settings** (wallpaper, desktop icons, date & time, fonts, memory, processes, disks, network), calculator, calendar, font viewer, About |
+| **Office (packages)** | **rozword**: word processor with tables, pictures, headers/footers, Bengali, opening and saving Word `.docx` and exporting PDF; **rozpdf**: PDF reader (embedded fonts, images, search, copy text) |
+| **Logs** | kernel log in `/var/log/kernel.log` (last 5 boots), `dmesg`, `rozlog` (collects everything into one file, also onto a USB stick), `usbstat` |
+| **Shell** | `rozsh`: pipes, redirection, `&&`/`||`, job control, history; about 60 own programs in `/bin` plus about 70 classic Unix tools from **sbase** (grep, sed, sort, head, tail, find, xargs, cut, tr, sha256sum ...) |
+| **C reference** | Turbo C-style help: the C language, every function of the standard and POSIX headers, the rozOS libraries, C++ basics, and guides to Lua, zlib and SQLite (467 pages) with syntax, explanation and a runnable example; Ctrl+F1 on a word in Code or `edit`, the `crefview` window (Copy / Try it), and `cref` in a terminal; every example is compiled and run by `make cref-check` |
+| **Docs** | 124 built-in help pages (`help`, `help desktop`, `help notepad`, `help syscalls`, …) |
 
 ---
 
@@ -59,6 +63,9 @@ cd rozOS
 ./toolchain/get-lua.sh         # Lua 5.4  (/bin/lua, liblua)
 ./toolchain/get-zlib.sh        # zlib     (gzip, gunzip, libz)
 ./toolchain/get-sbase.sh       # sbase    (grep, sed, sort, head, tail ...)
+./toolchain/get-freetype.sh    # FreeType (smooth fonts)
+./toolchain/get-kbts.sh        # kb_text_shape (Bengali joined letters)
+./toolchain/get-fonts.sh       # desktop fonts (OFL)
 make check-tools               # every line should say "ok"
 ```
 
@@ -72,28 +79,36 @@ Other targets:
 
 | Command | Effect |
 |---|---|
+| `make CROSS= disk-update` | put the new build onto the existing disk image (keeps your files) |
 | `make run-uefi` | boot through UEFI (OVMF) |
 | `make run-serial` | no window; you get a shell in this terminal |
-| `make iso` / `make run-iso` | build or boot the live ISO |
+| `make CROSS= iso` / `make run-iso` | build or boot the live ISO (`rozos.iso`) |
 | `make usb` | `build/usb/`: copy it to a FAT32 pen drive to boot a real PC (UEFI, Secure Boot off) - `help real-hardware` |
 | `make run USB=1` | also attach USB: a 64 MiB pen drive (mounted on `/mnt/usb`), keyboard, mouse; `USB_DEV=/dev/sdX` = a real pen drive via usbipd |
 | `make run NVME=1` | also attach a 64 MiB NVMe SSD (`mount /dev/nvmea /mnt/nvme`) |
+| `make disk-grow DISK_MIB=2048` | make the disk image bigger |
 | `make disk-reset` | recreate the disk image from scratch (**erases** files you made inside rozOS) |
 | `make clean` | remove build output |
 
 KVM is off by default (see *Known issues*). Turn it on with `make run KVM=1`. Memory is set with `QEMU_MEM=2G`.
 
+### On a real PC
+Write `rozos.iso` to a USB pen drive **as a raw image** (balenaEtcher, or Rufus in "DD image" mode), turn Secure Boot off, and boot from the stick. The first boot prepares the persistence area (this takes a while once); after that your files are kept. See `help real-hardware` and `help persistence`.
+
 ### Inside rozOS
 ```
 help            index of all help pages
-systest         self-test (191 checks should pass)
+systest         self-test (250 checks should pass)
+files           file manager;  notepad, paint, imgview, settings
+code hello.c    graphical editor (F5 runs);  edit hello.c in a terminal
+tcc hello.c -o hello && ./hello
+rozpkg install binutils gcc     then  g++ hello.cpp -o hello
+rozpkg install rozword rozpdf   word processor and PDF reader
 snake, breakout, tetris, platformer   games (Start > Games); help rozgame to write your own
 luagame /usr/share/games/stars.lua    a game in Lua (help luagame)
 cref printf     C reference in the terminal; crefview, or Ctrl+F1 in Code/edit
-lsusb           USB devices; pen drives appear on /mnt/usb
-code hello.c    graphical editor (F5 runs);  edit hello.c in a terminal
-files           file manager
-tcc hello.c -o hello && ./hello
+lsusb           USB devices; pen drives appear under /mnt
+rozntp          set the clock from the internet
 textmode        leave the desktop for the text console;  desktop  to go back
 ```
 
@@ -103,21 +118,22 @@ textmode        leave the desktop for the text console;  desktop  to go back
 
 ```
 kernel/        the kernel
-  arch/x86_64/   GDT, IDT, ISRs, paging, PIT, syscall entry
+  arch/x86_64/   GDT, IDT, ISRs, paging, APIC, PIT, syscall entry
   mm/            physical/virtual memory, heap, shared memory
-  proc/          processes, scheduler, ELF loader
-  fs/            VFS, ext2, FAT, devfs, pipes
-  drivers/       PS/2, serial, framebuffer/console, PTY, AHCI, e1000, rtl8168
+  proc/          processes, scheduler, threads, signals, ELF loader
+  fs/            VFS, ext2, FAT, exFAT, NTFS, devfs, tmpfs, pipes
+  drivers/       PS/2, serial, framebuffer/console, PTY, AHCI, NVMe, xHCI/USB, e1000, rtl8168
   net/           lwIP port, BSD sockets, Unix sockets
+  lib/           printf, klog, random (ChaCha20), modules, hang watchdog
   syscall/       system calls (Linux x86_64 numbers where possible)
 libc/          rozlibc: headers + sources + crt0
 userland/      init, shell, coreutils, editor, net tools, gfx apps, games, rozwm, rozterm, libraries
-sysroot/       files copied as-is to the root disk (/etc, /usr/share, apps, fonts)
+sysroot/       files copied as-is to the root disk (/etc, /usr/share, apps, icons, fonts)
 modules/       example kernel modules (built into /lib/modules/*.ko)
 docs/help/     the built-in help pages (plain text, [[links]])
 docs/cref/     the C reference pages (checked with make cref-check)
-ports/         build glue for TinyCC, pdpmake, BearSSL, packages
-toolchain/     host scripts: disk image, boot menu, fetchers, font converter, game art
+ports/         build glue for TinyCC, pdpmake, BearSSL, fonts, rozword, rozpdf, knowthyself, packages
+toolchain/     host scripts: disk image, boot menu, fetchers, cross toolchain, font converter, game art
 config.mk      build settings (CROSS, KVM, QEMU flags, memory)
 ```
 
@@ -128,13 +144,15 @@ config.mk      build settings (CROSS, KVM, QEMU flags, memory)
 Contributions of all sizes are welcome: bug reports, help pages, drivers, ported programs.
 
 **Good places to start**
-- **Desktop:** more apps (settings, text viewer, games), drag and drop in Files, Bengali text shaping, icon pictures (`/usr/share/icons`).
-- **Drivers:** USB hubs, Wi-Fi and 2.5G network cards, interrupt-driven xHCI/NVMe/AHCI, NTFS/exFAT reading.
-- **Kernel:** SMP (use all CPU cores), job control (Ctrl+Z, `fg`/`bg`), more exported symbols for modules.
-- **libc:** shared libraries, per-thread signal masks, eventually musl compatibility.
-- **Toolchain:** binutils + GCC (C++) running inside rozOS.
+- **Sound:** an Intel HD Audio (HDA) driver (the test PC has a Realtek ALC887 codec).
+- **Kernel:** SMP (use all CPU cores - see the plan in the project notes), copy-on-write `fork`, MSI interrupts, IPv6.
+- **Install:** a safe installer for an internal SSD/NVMe; USB Attached SCSI (UAS) for faster USB 3 sticks.
+- **Network apps:** TLS 1.3, a web browser (NetSurf is the first choice), an e-mail client (IMAP/SMTP), LAN file sharing.
+- **Drivers:** USB hubs, Wi-Fi and 2.5G network cards, interrupt-driven xHCI/NVMe/AHCI, NTFS compressed files.
+- **Desktop:** drag and drop, Bengali in the terminal and `edit`, more icons (`/usr/share/icons`, see `help icons`).
+- **libc:** shared libraries, `posix_spawn`, per-thread signal masks.
 - **Bug:** under KVM, the in-OS kernel build hit a #GP at `iretq` (error 0x18). It is now caught and logged - help find the root cause.
-- **Hardware testing:** boot the ISO on a real PC and report what happens.
+- **Hardware testing:** boot the ISO on your PC and report what happens (`rozlog` collects the logs onto a USB stick).
 
 **How to contribute**
 1. Fork, create a branch (`git checkout -b feature/my-thing`).
@@ -145,22 +163,25 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 **Code style**
 - C99 (kernel freestanding, `-ffreestanding`), 4-space indent, braces on the same line.
 - Keep the kernel self-contained: no host headers, no dynamic allocation in IRQ context.
+- Keep sources buildable by the in-OS TinyCC where possible.
 - Do not remove existing features; extend them.
 - Source comments are mostly in Bengali (বাংলা). English comments are equally welcome.
 
 ---
 
 ## Known issues
-- KVM: an `iretq` #GP fault was seen during the in-OS kernel build. Since 0.15 it is caught and logged (and a damaged GDT is repaired) instead of panicking; KVM stays off by default until confirmed.
-- No `SIGWINCH`; resize a terminal window, then press Ctrl+L in the editor.
-- User signal handlers are not yet invoked (only default / ignore).
+- KVM: an `iretq` #GP fault was seen during the in-OS kernel build. It is caught and logged (and a damaged GDT is repaired) instead of panicking; KVM stays off by default until confirmed. (A similar fault on AMD CPUs was found and fixed in phase 19k.)
+- Only one CPU core is used (SMP is planned).
+- No sound driver yet (the speaker icon in the tray shows "x").
+- TLS is 1.2 only (BearSSL); most servers still accept it.
 - `kmon` (kernel monitor) works only on the text console or serial line.
-- Bengali is shown with joined letters in window text (phase 23b) and typed with Avro phonetic (Ctrl+Space, phase 23c) in Code and text fields; the terminal comes later.
+- On an ISO pen drive `kinstall` cannot add kernels (the ISO is read-only); use the disk image or wait for the SSD installer.
+- Bengali is not yet shown in the terminal or in `edit`.
 
 ---
 
 ## Safety on real hardware
-rozOS has not been tested much on real PCs yet. To protect your data, on a real computer every internal disk without a rozOS partition (for example your Windows SSD) is **read-only**; add `diskwrite` to the kernel command line to change that.
+To protect your data, on a real computer every internal disk without a rozOS partition (for example your Windows SSD) is **read-only**; allow writing per disk in Settings > Disks (or add `diskwrite` to the kernel command line).
 
 ## License
 rozOS is released under the [MIT License](LICENSE). Third-party components keep their own licenses (below).
@@ -173,15 +194,21 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 | [TinyCC](https://repo.or.cz/tinycc.git) | C compiler (fetched) | LGPL-2.1 |
 | [pdpmake](https://frippery.org/make/) | make (fetched) | public domain |
 | [BearSSL](https://bearssl.org) | TLS (fetched) | MIT |
+| [Lua](https://www.lua.org) | scripting, `luagame` (fetched) | MIT |
+| [zlib](https://zlib.net) | gzip, PNG, .docx, packages (fetched) | zlib |
+| [sbase](https://core.suckless.org/sbase/) | Unix tools (fetched) | MIT |
+| [GCC](https://gcc.gnu.org) / [binutils](https://www.gnu.org/software/binutils/) | C/C++ compilers inside rozOS (packages) | GPL-3.0 (runtime exceptions) |
+| [SQLite](https://sqlite.org) | database (package) | public domain |
+| [cJSON](https://github.com/DaveGamble/cJSON) | JSON (package) | MIT |
 | [stb_truetype / stb_image](https://github.com/nothings/stb) | fonts, images | MIT / public domain |
-| [DejaVu fonts](https://dejavu-fonts.github.io) | UI and console fonts | Bitstream Vera / DejaVu license |
 | [FreeType](https://freetype.org) | smooth font rendering (`./toolchain/get-freetype.sh`) | FreeType License (BSD-style) |
 | [kb_text_shape](https://github.com/JimmyLefevre/kb) | Bengali shaping (`./toolchain/get-kbts.sh`) | zlib |
 | [libavrophonetic](https://github.com/mugli/libavrophonetic) | Avro Classic Phonetic rules (`userland/lib/rozbn_rules.h`) | MIT |
+| [DejaVu fonts](https://dejavu-fonts.github.io) | UI and console fonts | Bitstream Vera / DejaVu license |
 | Inter, JetBrains Mono, Fira Code, Noto Sans/Serif (+ Bengali), Roboto, Open Sans, Source Sans 3 / Serif 4, Hind Siliguri, Tiro Bangla | desktop fonts (`./toolchain/get-fonts.sh`) | SIL Open Font License 1.1 |
 
 ---
 
 ## বাংলায় সংক্ষেপে
 
-rozOS একটি শূন্য থেকে বানানো ৬৪-বিট অপারেটিং সিস্টেম। এর ভেতরেই C কম্পাইলার, এডিটর, নেটওয়ার্ক আর প্যাকেজ ম্যানেজার আছে, তাই rozOS-এর ভেতর থেকেই rozOS-এর কোড লেখা ও বিল্ড করা যায়। বাংলা বা ইংরেজি যে কোনো ভাষায় issue আর pull request পাঠাতে পারেন। নতুন contributor-দের স্বাগতম!
+rozOS একটি শূন্য থেকে বানানো ৬৪-বিট অপারেটিং সিস্টেম। এর ভেতরেই C/C++ কম্পাইলার, এডিটর, নেটওয়ার্ক আর প্যাকেজ ম্যানেজার আছে, তাই rozOS-এর ভেতর থেকেই rozOS-এর কোড লেখা ও বিল্ড করা যায়। ডেস্কটপে Files, Notepad, Paint, Images, Settings, আর প্যাকেজ হিসেবে rozword (Word ফাইল খোলা ও সেভ) আর rozpdf আছে; বাংলা টাইপ (অভ্র, Ctrl+Space) আর যুক্তাক্ষর সব জানালায় চলে। আসল পিসিতে পেন ড্রাইভ থেকে চলে, ফাইল থেকে যায় (persistence)। বাংলা বা ইংরেজি যে কোনো ভাষায় issue আর pull request পাঠাতে পারেন। নতুন contributor-দের স্বাগতম!

@@ -479,6 +479,8 @@ static void fmt_time(char *o, size_t n, long sec)
     else snprintf(o, n, "about %ld h %ld min", sec / 3600, (sec % 3600) / 60);
 }
 
+static int helper_mode;                          /* ২৮ছ: files --paste — পুরো উইন্ডোটাই অগ্রগতির জানালা */
+
 static void job_draw(int force)
 {
     const struct ui_theme *t = ui_theme_get();
@@ -494,6 +496,7 @@ static void job_draw(int force)
     if (w > U.w - 20) w = U.w - 20;
     x = (U.w - w) / 2;
     y = (U.h - h) / 2;
+    if (helper_mode) { x = y = 0; w = U.w; h = U.h; }    /* ২৮ছ: নিজের উইন্ডো জুড়ে */
     pct = job.total ? (int)(job.done * 100 / job.total) : job.items ? job.items_done * 100 / job.items : 0;
     if (pct > 100) pct = 100;
     el = now - job.start;
@@ -502,6 +505,17 @@ static void job_draw(int force)
     gfx_gradient_v(s, x + 3, y + 3, w - 6, 26, t->title_a1, t->title_a2);
     snprintf(a, sizeof(a), "%s %d item%s", job.verb, job.top_items, job.top_items == 1 ? "" : "s");
     gfx_text(s, NULL, x + 12, y + 8, a, GFX_WHITE);
+    if (helper_mode) {                           /* ২৮ছ: টাস্কবারে/শিরোনামে শতাংশ (ছোট করে রাখলেও দেখা যায়) */
+        static long last_title;
+        static int last_pct = -1;
+        if (pct != last_pct && (now - last_title > 1000 || force)) {
+            char tt[96];
+            snprintf(tt, sizeof(tt), "%d%% - %s", pct, a);
+            gfx_set_title(tt);
+            last_title = now;
+            last_pct = pct;
+        }
+    }
     gfx_set_clip(s, x + 4, y + 30, w - 8, h - 34);
     if (job.to[0]) snprintf(a, sizeof(a), "from %s  to  %s", job.from, job.to);
     else snprintf(a, sizeof(a), "in %s", job.from);
@@ -641,7 +655,10 @@ static int copy_file(const char *src, const char *dst)
     copy_progress(base, 0, (unsigned long long)st.st_size);
     while ((n = read(in, buf, bsz)) > 0) {
         if (job.cancel) { errno = ECANCELED; n = -1; break; }   /* ধাপ ২৭ক-৩ */
-        if (write(out, buf, (size_t)n) != n) { n = -1; break; }
+        {
+            ssize_t w = write(out, buf, (size_t)n);
+            if (w != n) { if (w >= 0) errno = ENOSPC; n = -1; break; }   /* ২৮ছ: আধা লেখা = জায়গা নেই (আগে ভুল বার্তা) */
+        }
         done += (unsigned long long)n;
         copy_done_total += (unsigned long long)n;
         job.done += (unsigned long long)n;
@@ -1046,6 +1063,66 @@ static void do_paste(void)
     read_dir(first[0] ? first : NULL);
 }
 
+/* ---------- ২৮ছ: পেছনে পেস্ট — আলাদা "files --paste DIR" উইন্ডোতে (Windows-এর কপির জানালার মতো);
+ * Files চলতে থাকে, একসাথে কয়েকটা কপি চলতে পারে; লক্ষ্য ফোল্ডার খোলা থাকলে তালিকা মাঝে মাঝে আবার পড়া ---------- */
+#define MAX_BG 8
+static pid_t bg_pid[MAX_BG];
+static char bg_dst[MAX_BG][512];
+static long bg_last_read;
+
+static int bg_running(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MAX_BG; i++) n += bg_pid[i] > 0;
+    return n;
+}
+
+static void paste_bg(void)
+{
+    int slot = -1, i;
+    pid_t pid;
+    clip_load();
+    if (!nclip) { snprintf(status_msg, sizeof(status_msg), "Nothing to paste"); return; }
+    for (i = 0; i < MAX_BG; i++) if (bg_pid[i] <= 0) { slot = i; break; }
+    if (slot < 0) { do_paste(); return; }        /* অনেক কাজ চলছে: আগের মতো এখানেই */
+    pid = fork();
+    if (pid < 0) { do_paste(); return; }         /* আলাদা প্রসেস না হলে আগের মতো এখানেই */
+    if (pid == 0) {
+        int fd;
+        for (fd = 3; fd < 64; fd++) close(fd);
+        execlp("files", "files", "--paste", cwd, (char *)NULL);
+        _exit(127);
+    }
+    bg_pid[slot] = pid;
+    snprintf(bg_dst[slot], sizeof(bg_dst[slot]), "%s", cwd);
+    snprintf(status_msg, sizeof(status_msg), "%s %d item%s in the background - see its window", clip_cut ? "Moving" : "Copying",
+             nclip, nclip == 1 ? "" : "s");
+    bg_last_read = gfx_ticks_ms();
+}
+
+static void check_bg(void)
+{
+    int i, st, here = 0, ended = 0;
+    long now = gfx_ticks_ms();
+    for (i = 0; i < MAX_BG; i++) {
+        if (bg_pid[i] <= 0) continue;
+        if (!strcmp(bg_dst[i], cwd)) here = 1;
+        if (waitpid(bg_pid[i], &st, WNOHANG) == bg_pid[i]) {
+            bg_pid[i] = 0;
+            ended = 1;
+            if (WIFEXITED(st) && WEXITSTATUS(st) == 127) do_paste();   /* "files" চালানো যায়নি: এখানেই */
+            else if (!bg_running()) snprintf(status_msg, sizeof(status_msg), "Paste finished");
+        }
+    }
+    if (ended || (here && now - bg_last_read > 1500)) {   /* নতুন ফাইলগুলো আসতে দেখা যায় */
+        char keep[256] = "";
+        if (sel >= 0 && sel < ne) snprintf(keep, sizeof(keep), "%s", E[sel].name);
+        bg_last_read = now;
+        if (ended || here) read_dir(keep[0] ? keep : NULL);
+    }
+    if (bg_running() && (U.tick_ms == 0 || U.tick_ms > 500)) U.tick_ms = 500;
+}
+
 static void size_text(char *out, size_t n, const struct ent *e)
 {
     if (e->isdir) snprintf(out, n, "-");
@@ -1191,7 +1268,7 @@ static void action(int a)
     case A_QUIT: ui_quit(&U); break;
     case A_COPY: do_copy(0); break;
     case A_CUT: do_copy(1); break;
-    case A_PASTE: do_paste(); break;
+    case A_PASTE: paste_bg(); break;                /* ২৮ছ: পেছনে */
     case A_REFRESH: read_dir(sel >= 0 && sel < ne ? E[sel].name : NULL); break;
     case A_HIDDEN: show_hidden = !show_hidden; read_dir(NULL); break;
     case A_VLIST: case A_VTHUMB:                 /* ধাপ ২৮খ */
@@ -1366,7 +1443,7 @@ static void frame(void)
     x += 6;
     if (ui_do_tool(&U, x, y, 64, TOOL_H - 6, "copy", 'd', "Copy")) do_copy(0);
     x += 66;
-    if (ui_do_tool(&U, x, y, 70, TOOL_H - 6, "paste", 'v', "Paste")) do_paste();
+    if (ui_do_tool(&U, x, y, 70, TOOL_H - 6, "paste", 'v', "Paste")) paste_bg();   /* ২৮ছ */
     x += 76;
     if (x + 100 < W && ui_do_tool(&U, x, y, 96, TOOL_H - 6, "terminal", 't', "Terminal")) terminal_here();
     /* ঠিকানা */
@@ -1654,8 +1731,9 @@ static void frame(void)
 static int helper_main(const char *what, const char *arg)
 {
     if (!strcmp(what, "--paste")) {
-        if (gfx_init_window("Paste", 540, 260) < 0) return 1;
+        if (gfx_init_window("Paste", 520, 236) < 0) return 1;   /* ২৮ছ: শুধু অগ্রগতির জানালা */
         ui_init(&U);
+        helper_mode = 1;
         snprintf(cwd, sizeof(cwd), "%s", arg);
         clip_load();
         if (!nclip) {
@@ -1707,7 +1785,9 @@ int main(int argc, char **argv)
     go(start, 0);
     while (ui_run(&U)) {
         check_child();                           /* ধাপ ১৯ছ */
+        check_bg();                              /* ২৮ছ: পেছনের পেস্ট */
         frame();
+        if (bg_running() && (U.tick_ms == 0 || U.tick_ms > 500)) U.tick_ms = 500;
         snprintf(title, sizeof(title), "%s - Files", cwd);
         {
             static char last[96];
