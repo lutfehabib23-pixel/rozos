@@ -332,14 +332,17 @@ static void net_setup_irqs(void)
         if (!d->pci || !d->irq_enable || !d->irq_ack) continue;
         idt_register_handler(vec, net_isr);
         d->irq_vector = vec;                       /* ISR-এর আগে, যাতে প্রথম ইন্টারাপ্টও গোনা হয় */
-        if (pci_enable_msi(d->pci, vec, lapic_id()) != 0) {
-            d->irq_vector = 0;
-            net_event("%s: no MSI - polled every 1 ms", d->name);
-            continue;
+        {
+            int kind = pci_enable_msi_any(d->pci, vec, lapic_id());   /* ধাপ ২০ঙ-২: MSI-X-ও */
+            if (kind < 0) {
+                d->irq_vector = 0;
+                net_event("%s: no MSI - polled every 1 ms", d->name);
+                continue;
+            }
+            d->irq_enable(d, 1);
+            nics[i].chk_ms = timer_uptime_ms();
+            net_event("%s: interrupts on (%s vector 0x%x)", d->name, kind == 2 ? "MSI-X" : "MSI", vec);
         }
-        d->irq_enable(d, 1);
-        nics[i].chk_ms = timer_uptime_ms();
-        net_event("%s: interrupts on (MSI vector 0x%x)", d->name, vec);
     }
 }
 

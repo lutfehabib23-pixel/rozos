@@ -60,7 +60,9 @@ void    pci_disable_aspm(const struct pci_device *d);
 /* ধাপ ২০ঙ: MSI — ডিভাইস সরাসরি apic_id-র LAPIC-এ vector পাঠায় (IOAPIC/ACPI routing লাগে না);
  * INTx বন্ধ হয়। 0 = চালু, -1 = MSI capability নেই */
 int     pci_enable_msi(const struct pci_device *d, uint8_t vector, uint32_t apic_id);
-void    pci_disable_msi(const struct pci_device *d);
+void    pci_disable_msi(const struct pci_device *d);   /* MSI আর MSI-X দুটোই বন্ধ */
+int     pci_enable_msix(const struct pci_device *d, uint8_t vector, uint32_t apic_id);   /* ধাপ ২০ঙ-২ */
+int     pci_enable_msi_any(const struct pci_device *d, uint8_t vector, uint32_t apic_id); /* 1 MSI, 2 MSI-X, -1 নেই */
 
 const char *pci_class_name(uint8_t class_code, uint8_t subclass);
 

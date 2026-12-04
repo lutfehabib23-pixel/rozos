@@ -56,6 +56,7 @@ struct thread {
     int in_relax;                        /* ধাপ ২০গ: sched_relax-এ ঘুরে অপেক্ষা (Performance-এ "waiting") */
     int ev_wait;                         /* ধাপ ২০ঘ: sched_wait_event-এ ঘুমিয়ে (ঘটনা এলে জাগবে) */
     uint64_t ev_seen;                    /* ধাপ ২০ঘ: শেষবার দেখা ঘটনা-নম্বর (ev_gen) */
+    volatile uint64_t *wq;               /* ধাপ ২০ঙ-২: sched_wq_wait-এ এই গণনার জন্য ঘুমিয়ে */
     struct process *proc;
     struct thread *next;                 /* সব থ্রেডের তালিকা */
 };
@@ -114,6 +115,12 @@ void sched_thread_counts(unsigned *all, unsigned *user);
 void sched_event(void);
 void sched_wait_event(uint64_t max_ms);
 uint64_t sched_event_count(void);
+/* ধাপ ২০ঙ-২: নির্দিষ্ট অপেক্ষার সারি — sched_event সবাইকে জাগায়, এটা শুধু এই গণনার অপেক্ষমাণদের।
+ *   uint64_t seen = gen;  (আগে)  →  শর্ত দেখা  →  না হলে sched_wq_wait(&gen, seen, ms)
+ *   উৎপাদক (ইন্টারাপ্টেও): অবস্থা বদলে sched_wq_wake(&gen)
+ * seen-এর পরে gen বদলে থাকলে সাথে সাথে ফেরে — সংকেত হারায় না। IF = 1 করে ফেরে। */
+void sched_wq_wait(volatile uint64_t *gen, uint64_t seen, uint64_t max_ms);
+void sched_wq_wake(volatile uint64_t *gen);
 ROZ_NORETURN void sched_thread_exit(void);
 
 /* অপেক্ষার লুপের জন্য (আগের cpu_sti_hlt()-এর জায়গায়): IF = 0 অবস্থায় ডাকা হয়,

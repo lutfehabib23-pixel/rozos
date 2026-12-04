@@ -33,6 +33,8 @@
 #include <rozos/mouse.h>
 #include <rozos/devfs.h>
 #include <arch/x86_64/cpu.h>
+#include <arch/x86_64/idt.h>
+#include <arch/x86_64/apic.h>
 
 #define MAX_HC      4
 #define MAX_DEVS    32
@@ -145,6 +147,12 @@ struct xhci {
     uint8_t port_failed[256];
     struct kmutex lock;
     int index;
+    /* ধাপ ২০ঙ-২: ইন্টারাপ্ট (MSI)। irq_vec 0 = polling (আগের মতো) */
+    struct pci_device *pci;
+    int irq_vec;
+    volatile uint64_t irqs;               /* কতবার ইন্টারাপ্ট এল */
+    uint64_t evs;                         /* handle_events কতগুলো ঘটনা পড়ল */
+    uint64_t chk_ms, chk_evs, chk_irqs;   /* ইন্টারাপ্ট সত্যি আসছে কিনা পাহারা */
 };
 
 static struct xhci hcs[MAX_HC];
@@ -165,10 +173,27 @@ static uint64_t dma(struct xhci *hc, uint64_t pages)
     return p;
 }
 
-static void idle_wait(void)
+/* ধাপ ২০ঙ-২: কমান্ড/ট্রান্সফার শেষের অপেক্ষা। আগে CPU 0 sched_yield দিয়ে ঘুরত (পেন ড্রাইভে কপির সময়
+ * প্রায় পুরো CPU 0) — এখন ইন্টারাপ্ট চালু থাকলে ঘুম: controller ঘটনা লিখে MSI পাঠায় → xhci_isr →
+ * sched_event() → জাগা। সর্বোচ্চ ৪ ms (ইন্টারাপ্ট হারালেও শুধু দেরি)। IF = 0 অবস্থায় ডাকা হলে আগের পথ। */
+static int irqs_enabled_now(void)
 {
-    if (sched_can_sleep()) sched_yield();
-    else cpu_pause();
+    uint64_t f;
+    __asm__ __volatile__("pushfq; popq %0" : "=r"(f));
+    return (f & 0x200) != 0;
+}
+
+static volatile uint64_t usb_wq;                 /* ISR বাড়ায় — USB-র অপেক্ষমাণরাই শুধু জাগে */
+
+static void idle_wait(struct xhci *hc, uint64_t seen)
+{
+    if (!sched_can_sleep()) {
+        cpu_pause();
+    } else if (hc && hc->irq_vec && irqs_enabled_now()) {
+        sched_wq_wait(&usb_wq, seen, 4);
+    } else {
+        sched_yield();
+    }
 }
 
 static int ring_init(struct xhci *hc, struct ring *r)
@@ -247,6 +272,7 @@ static void handle_events(struct xhci *hc)
             hc->ev_ccs ^= 1;
         }
         any = 1;
+        hc->evs++;                               /* ধাপ ২০ঙ-২: ইন্টারাপ্ট-পাহারার জন্য */
     }
     if (any) w64(hc->rt, 0x20 + 0x18, (hc->ev_phys + (uint64_t)hc->ev_deq * 16) | (1u << 3));
 }
@@ -259,11 +285,12 @@ static int command(struct xhci *hc, uint32_t d0, uint32_t d1, uint32_t d2, uint3
     at = ring_push(&hc->cmd, d0, d1, d2, d3);
     ring_doorbell(hc, 0, 0);
     for (;;) {
+        uint64_t seen = usb_wq;                  /* ধাপ ২০ঙ-২: দেখার আগে — সংকেত হারায় না */
         handle_events(hc);
         if (hc->cmd_done && hc->cmd_trb == at) break;
         if (hc->cmd_done) hc->cmd_done = 0;      /* অন্য (পুরোনো) কমান্ডের উত্তর */
         if (timer_uptime_ms() > end) return -ETIMEDOUT;
-        idle_wait();
+        idle_wait(hc, seen);
     }
     if (slot_out) *slot_out = hc->cmd_slot;
     return (int)hc->cmd_cc;
@@ -283,7 +310,7 @@ static int wait_ep(struct xhci *hc, struct usb_ep *ep, uint64_t ms)
 {
     uint64_t end = timer_uptime_ms() + ms;
     while (!ep->done) {
-        uint64_t now;
+        uint64_t now, seen = usb_wq;             /* ধাপ ২০ঙ-২ */
         handle_events(hc);
         if (ep->done) break;
         now = timer_uptime_ms();
@@ -295,7 +322,7 @@ static int wait_ep(struct xhci *hc, struct usb_ep *ep, uint64_t ms)
             hid_in_wait = 0;
             if (ep->done) break;
         }
-        idle_wait();
+        idle_wait(hc, seen);
     }
     return (int)ep->cc;
 }
@@ -1211,11 +1238,85 @@ static void bios_handoff(struct xhci *hc)
     }
 }
 
+/* ---------- ধাপ ২০ঙ-২: ইন্টারাপ্ট (MSI) ----------
+ * ISR শুধু জানায় (IMAN.IP আর USBSTS.EINT মোছা, EOI, sched_event) — event ring আগের মতো থ্রেডে,
+ * hc->lock ধরে পড়া হয় (handle_events), তাই নতুন race নেই। cmdline `usbpoll` = আগের polling। */
+#define XHCI_MSI_VECTOR 0x48                     /* 0x48 + controller নম্বর */
+int kernel_cmdline_has(const char *word);        /* main.c */
+
+static void xhci_isr(struct interrupt_frame *f)
+{
+    int h = (int)f->vector - XHCI_MSI_VECTOR;
+    if (h >= 0 && h < nhc && hcs[h].irq_vec) {
+        struct xhci *hc = &hcs[h];
+        hc->irqs++;
+        w32(hc->rt, 0x20 + 0x00, 0x3);           /* IMAN: IP মোছা (RW1C), IE চালু থাকে */
+        w32(hc->op, OP_USBSTS, 1u << 3);         /* EINT মোছা (RW1C) */
+    }
+    lapic_eoi();
+    /* শুধু USB-র অপেক্ষমাণ (wait_ep/command, usbd) — সবাইকে নয়; কী/মাউসের ডেটা বাফারে ঢুকলে
+     * push_key/handle_packet নিজেরাই sched_event ডাকে */
+    sched_wq_wake(&usb_wq);
+}
+
+static void xhci_irq_off(struct xhci *hc)
+{
+    hc->irq_vec = 0;
+    w32(hc->rt, 0x20 + 0x00, 0x1);               /* IE বন্ধ, IP মোছা */
+    w32(hc->op, OP_USBCMD, r32(hc->op, OP_USBCMD) & ~(1u << 2));
+    if (hc->pci) pci_disable_msi(hc->pci);
+}
+
+static void xhci_irq_on(struct xhci *hc)
+{
+    uint8_t vec = (uint8_t)(XHCI_MSI_VECTOR + hc->index);
+    if (!hc->pci || hc->index >= 8) return;
+    idt_register_handler(vec, xhci_isr);
+    hc->chk_ms = timer_uptime_ms();
+    hc->chk_evs = hc->evs;
+    hc->chk_irqs = hc->irqs;
+    {
+        int kind = pci_enable_msi_any(hc->pci, vec, lapic_id());
+        if (kind < 0) {
+            kprintf("[usb] controller %d: no MSI - polling\n", hc->index);
+            return;
+        }
+        kprintf("[usb] controller %d: interrupts on (%s vector 0x%x)\n", hc->index, kind == 2 ? "MSI-X" : "MSI", vec);
+    }
+    hc->irq_vec = vec;
+    w32(hc->rt, 0x20 + 0x04, 0);                 /* IMOD 0 — জমানো নয় (QEMU-তে জমালে কমান্ড-প্রতি ~১ ms দেরি) */
+    w32(hc->rt, 0x20 + 0x00, 0x3);               /* IMAN: IP মোছা + IE */
+    w32(hc->op, OP_USBCMD, r32(hc->op, OP_USBCMD) | (1u << 2));   /* INTE */
+}
+
+/* usbd থেকে: ২ s-এ ≥৫০ ঘটনা অথচ একটাও ইন্টারাপ্ট নয় → polling-এ ফেরা */
+static void xhci_check_irq(struct xhci *hc)
+{
+    uint64_t now = timer_uptime_ms();
+    if (!hc->irq_vec || now - hc->chk_ms < 2000) return;
+    if (hc->evs - hc->chk_evs >= 50 && hc->irqs == hc->chk_irqs) {
+        xhci_irq_off(hc);
+        kprintf("[WARN] usb: controller %d sends no interrupts - polling it\n", hc->index);
+    }
+    hc->chk_ms = now;
+    hc->chk_evs = hc->evs;
+    hc->chk_irqs = hc->irqs;
+}
+
+uint64_t usb_irq_total(void)
+{
+    uint64_t s = 0;
+    int h;
+    for (h = 0; h < nhc; h++) s += hcs[h].irqs;
+    return s;
+}
+
 static int hc_setup(struct xhci *hc, struct pci_device *pd)
 {
     uint32_t hcs1, hcs2, hcc1, nsp, i;
     uint64_t end, sp_arr;
     pci_enable_device(pd);
+    hc->pci = pd;                                /* ধাপ ২০ঙ-২ */
     hc->base = (volatile uint8_t *)vmm_map_mmio(pd->bar[0], 0x10000);
     if (!hc->base) return -EIO;
     hcs1 = r32(hc->base, CAP_HCSP1);
@@ -1334,6 +1435,16 @@ void usb_stat_dump(int reset)
     if (reset) hid_gap_max_ms = usbd_skips = 0;
     else if (hid_last_ms) kprintf("keyboard/mouse: longest pause %llu ms (busy controller skipped %llu times)\n",
                                   (unsigned long long)hid_gap_max_ms, (unsigned long long)usbd_skips);
+    if (!reset) {                                /* ধাপ ২০ঙ-২ */
+        int h;
+        for (h = 0; h < nhc; h++) {
+            if (hcs[h].irq_vec)
+                kprintf("controller %d: interrupts (MSI vector 0x%x): %llu, events %llu\n", h, hcs[h].irq_vec,
+                        (unsigned long long)hcs[h].irqs, (unsigned long long)hcs[h].evs);
+            else
+                kprintf("controller %d: polled (no interrupts), events %llu\n", h, (unsigned long long)hcs[h].evs);
+        }
+    }
     /* ধাপ ২৫খ: write-back cache — কতগুলো ছোট লেখা জমে কয়টা বড় কমান্ড হলো */
     if (reset) {
         block_wb_reset_stats();
@@ -1363,7 +1474,7 @@ static int usbd(void *arg)
     (void)arg;
     for (;;) {
         int h, i, hid = 0;
-        uint64_t now = timer_uptime_ms();
+        uint64_t now = timer_uptime_ms(), seen = usb_wq;   /* ধাপ ২০ঙ-২ */
         for (h = 0; h < nhc; h++) {
             struct xhci *hc = &hcs[h];
             /* ধাপ ২৫গ: পেন ড্রাইভ এই controller ধরে আছে (একটা কমান্ডই কখনো ২-৩ সেকেন্ড) —
@@ -1381,6 +1492,7 @@ static int usbd(void *arg)
             }
             hid_service_hc(hc);                      /* ধাপ ২৫ক: একই কাজ, এক জায়গায় (handle_events সহ) */
             if (now - last_scan >= 300) scan_ports(hc);
+            xhci_check_irq(hc);                      /* ধাপ ২০ঙ-২ */
             kmutex_unlock(&hc->lock);
         }
         if (now - last_scan >= 300) last_scan = now;
@@ -1414,7 +1526,18 @@ static int usbd(void *arg)
                 if (d->used && !d->gone && d->kind == 1 && d->registered && !d->mount_tried && !d->need_scan) msc_automount(d);
             }
         }
-        timer_sleep_ms(hid ? 8 : 20);
+        /* ধাপ ২০ঙ-২: সব controller ইন্টারাপ্টে থাকলে কিবোর্ড/মাউসের রিপোর্ট, লাগানো/খোলা — সবই
+         * ঘটনা হয়ে জাগায়; তাই ১০০ ms পর্যন্ত ঘুম (port দেখা তবু ৩০০ ms পরপর)। নইলে আগের মতো */
+        {
+            int all_irq = nhc > 0, held = 0;
+            for (h = 0; h < nhc; h++) if (!hcs[h].irq_vec) all_irq = 0;
+            /* কী চেপে ধরা থাকলে পুনরাবৃত্তি (৩৩ ms) usbd নিজে বানায় — তখন আগের মতো ৮ ms */
+            for (i = 0; i < MAX_DEVS; i++)
+                if (devs[i].used && !devs[i].gone && devs[i].kind == 2 && devs[i].held) held = 1;
+            if (all_irq && msc_busy_hc) sched_sleep_ms(8);   /* পেন ড্রাইভ চলছে: HID wait_ep-এর ভেতরে সেবা পায় */
+            else if (all_irq) sched_wq_wait(&usb_wq, seen, held ? 8 : 100);
+            else timer_sleep_ms(hid ? 8 : 20);
+        }
     }
     return 0;
 }
@@ -1451,6 +1574,9 @@ int usb_init(void)
         kmutex_unlock(&hcs[i].lock);
     }
     booting = 0;
+    if (!kernel_cmdline_has("usbpoll")) {        /* ধাপ ২০ঙ-২ */
+        for (i = 0; i < nhc; i++) xhci_irq_on(&hcs[i]);
+    }
     sched_create_kthread("usbd", usbd, NULL);
     return nhc;
 }

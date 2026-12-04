@@ -16,7 +16,7 @@ or a Realtek RTL8111/8168 gigabit card (most real PC boards, phase 22).
 A kernel thread "netd" receives the frames and runs lwIP's timers (see
 it with `kmon` then `ps`). Up to phase 20d it checked the card every
 millisecond, even with nothing to do. Since phase 20e the card sends an
-interrupt (MSI) when a frame arrives and netd sleeps in between - at
+interrupt (MSI, or MSI-X since 20e-2) when a frame arrives and netd sleeps in between - at
 most until lwIP's next timer, never longer than 50 ms. `kmon` then
 `netlog` shows "eth0: interrupts on (MSI vector 0x40)".
 - A card without MSI (QEMU's old "e1000") is still checked every 1 ms.

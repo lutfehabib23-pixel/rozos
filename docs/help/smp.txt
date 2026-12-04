@@ -83,6 +83,11 @@ Idle desktop: CPU 0 about 0%, a few thousand switches per second
 (most from the network thread, which still looked at the card every
 millisecond). Phase 20e: the network card interrupts (MSI) and the
 thread sleeps - about 600 switches per second when idle ([[network]]).
+Phase 20e-2: USB commands end with an interrupt too, so a copy to a pen
+drive no longer keeps CPU 0 busy while the drive works ([[usb]]).
+For kernel programmers: sched_wq_wait(&gen, seen, ms) / sched_wq_wake(&gen)
+wake only the threads waiting for that one counter (sched_event wakes
+everybody) - use it for frequent device events.
 For kernel programmers: keep the old pattern,
       while (!ready) { if (sched_should_abort()) return -EINTR; sched_relax(); }
   and call sched_event() after you change what others wait for (put

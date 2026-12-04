@@ -13,7 +13,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-int usb_init(void);                              /* পাওয়া কন্ট্রোলারের সংখ্যা */
+int usb_init(void);
+uint64_t usb_irq_total(void);                    /* ধাপ ২০ঙ-২: xHCI ইন্টারাপ্ট (Settings > Performance) */                              /* পাওয়া কন্ট্রোলারের সংখ্যা */
 /* lsusb-এর জন্য: "port speed vid:pid class নাম\n" সারি; ফেরত লেখা বাইট */
 int64_t usb_list(char *buf, size_t len);
 void usb_storage_ready(void);

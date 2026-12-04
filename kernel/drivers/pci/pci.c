@@ -7,6 +7,7 @@
 #include <rozos/printf.h>
 #include <rozos/timer.h>
 #include <arch/x86_64/io.h>
+#include <rozos/vmm.h>
 
 #define PCI_CONFIG_ADDRESS 0xCF8
 #define PCI_CONFIG_DATA    0xCFC
@@ -92,6 +93,42 @@ void pci_disable_msi(const struct pci_device *d)
 {
     uint8_t cap = pci_find_cap(d, 0x05);
     if (cap) pci_write16(d, (uint8_t)(cap + 2), (uint16_t)(pci_read16(d, (uint8_t)(cap + 2)) & ~0x0001));
+    cap = pci_find_cap(d, 0x11);                 /* MSI-X-ও */
+    if (cap) pci_write16(d, (uint8_t)(cap + 2), (uint16_t)(pci_read16(d, (uint8_t)(cap + 2)) & ~0x8000));
+}
+
+/* ধাপ ২০ঙ-২: MSI-X (capability 0x11) — শুধু টেবিলের প্রথম ঘর। +2 control (বিট 15 চালু, 14 সব mask),
+ * +4 টেবিল: বিট 0-2 = কোন BAR, বাকি = offset। ঘর (১৬ বাইট): ঠিকানা নিচু/উঁচু, data, vector control (বিট 0 mask)।
+ * QEMU-র qemu-xhci-তে শুধু MSI-X থাকে; কিছু আসল controller-এও। */
+int pci_enable_msix(const struct pci_device *d, uint8_t vector, uint32_t apic_id)
+{
+    uint8_t cap = pci_find_cap(d, 0x11);
+    uint32_t tbl, bir;
+    uint16_t ctl;
+    volatile uint32_t *e;
+    if (!cap) return -1;
+    tbl = pci_read32(d, (uint8_t)(cap + 4));
+    bir = tbl & 7;
+    if (bir > 5 || !d->bar[bir] || d->bar_is_io[bir]) return -1;
+    e = (volatile uint32_t *)vmm_map_mmio(d->bar[bir] + (tbl & ~7u), 4096);
+    if (!e) return -1;
+    ctl = pci_read16(d, (uint8_t)(cap + 2));
+    pci_write16(d, (uint8_t)(cap + 2), (uint16_t)(ctl | 0xC000));   /* চালু + সব mask (লেখার সময়) */
+    e[0] = 0xFEE00000u | ((apic_id & 0xFF) << 12);
+    e[1] = 0;
+    e[2] = vector;
+    e[3] = 0;                                     /* এই ঘর unmask */
+    pci_write16(d, PCI_COMMAND, (uint16_t)(pci_read16(d, PCI_COMMAND) | PCI_CMD_INTX_DISABLE));
+    pci_write16(d, (uint8_t)(cap + 2), (uint16_t)((ctl | 0x8000) & ~0x4000));
+    return 0;
+}
+
+/* আগে MSI, না থাকলে MSI-X। ফেরত 1 = MSI, 2 = MSI-X, -1 = কোনোটাই নেই */
+int pci_enable_msi_any(const struct pci_device *d, uint8_t vector, uint32_t apic_id)
+{
+    if (pci_enable_msi(d, vector, apic_id) == 0) return 1;
+    if (pci_enable_msix(d, vector, apic_id) == 0) return 2;
+    return -1;
 }
 
 /* ধাপ ২২ */

@@ -792,6 +792,59 @@ void sched_relax(void)
     sched_wait_event(SCHED_RELAX_MS);
 }
 
+/* ধাপ ২০ঙ-২: ঠিকানা-ভিত্তিক অপেক্ষার সারি (USB-র প্রতিটা কমান্ড শেষে সবাইকে জাগানো ব্যয়বহুল ছিল) */
+static volatile uint32_t wq_sleepers;
+
+void sched_wq_wait(volatile uint64_t *gen, uint64_t seen, uint64_t max_ms)
+{
+    struct thread *me;
+    uint64_t hz = timer_frequency(), ticks;
+    if (!sched_can_sleep()) {
+        cpu_sti_hlt();
+        return;
+    }
+    me = CUR;
+    cpu_cli();
+    spin_lock(&sched_lock);
+    if (*gen != seen) {
+        spin_unlock(&sched_lock);
+        cpu_sti();
+        return;
+    }
+    if (max_ms == 0) max_ms = 1;
+    ticks = hz ? (max_ms * hz + 999) / 1000 : max_ms;
+    me->wake_tick = timer_ticks() + (ticks ? ticks : 1);
+    me->wq = gen;
+    me->state = THREAD_SLEEPING;
+    atomic_fetch_add32(&wq_sleepers, 1);
+    spin_unlock(&sched_lock);
+    schedule();
+    me->wq = NULL;
+    atomic_fetch_add32(&wq_sleepers, (uint32_t)-1);
+    cpu_sti();
+}
+
+void sched_wq_wake(volatile uint64_t *gen)
+{
+    struct thread *t;
+    uint64_t flags;
+    int woke = 0;
+    atomic_fetch_add64(gen, 1);
+    if (!active || wq_sleepers == 0) return;
+    flags = spin_lock_irqsave(&sched_lock);
+    for (t = all_threads; t; t = t->next) {
+        if (t->wq == gen && t->state == THREAD_SLEEPING) {
+            t->state = THREAD_READY;
+            woke = 1;
+        }
+    }
+    spin_unlock_irqrestore(&sched_lock, flags);
+    if (woke) {
+        ev_count++;
+        cpu0.need_resched = 1;
+    }
+}
+
 /* ধাপ ১৬খ-১: শুধু kill নয় — বন্ধ না করা যেকোনো অপেক্ষমাণ signal-এও অপেক্ষা ভাঙে (EINTR) */
 int sched_should_abort(void)
 {

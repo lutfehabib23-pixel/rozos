@@ -65,4 +65,22 @@ over the desktop): which thread, the code address (rip), which USB sector,
 and who holds the file system locks. Take a photo of them. If the system
 runs again, the same lines are in `dmesg | grep -A3 hangwatch`.
 Boot option `nohangwatch` turns it off.
+
+== Interrupts instead of polling (phase 20e-2) ==
+Up to phase 20e-1, after every USB command (each piece of a copy to a pen
+drive) CPU 0 asked the controller again and again whether it was done -
+during a copy CPU 0 was busy all the time and the desktop had to wait.
+Now the controller sends an interrupt (MSI or MSI-X) when a command is
+done; the copying thread sleeps until then, and only USB's own waiters
+are woken (not every program). The keyboard/mouse thread (usbd) also
+sleeps until a key, a mouse move or a plugged device - 8 ms while a key
+is held (key repeat).
+- Measured in QEMU with a slow pen drive: the same speed, CPU 0 about
+  36% instead of 100% during the copy.
+- `kmon` then `usbstat`: "controller 0: interrupts (MSI vector 0x48): N,
+  events M" - or "polled" if the controller has no MSI.
+- If events come but no interrupts (2 seconds, 50 events), the controller
+  goes back to polling by itself: "controller 0 sends no interrupts" in
+  `dmesg`.
+- Boot option `usbpoll`: never use interrupts (as before).
 See [[disks]], [[mount]], [[filemanager]].
