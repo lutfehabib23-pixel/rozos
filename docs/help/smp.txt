@@ -80,8 +80,9 @@ switches per second even on one core). Now such a wait sleeps:
 - at the latest after 10 ms it checks anyway (a safety net), and
   poll() with a timeout wakes exactly at its time.
 Idle desktop: CPU 0 about 0%, a few thousand switches per second
-(most from the network thread, which still looks at the card every
-millisecond - the next step).
+(most from the network thread, which still looked at the card every
+millisecond). Phase 20e: the network card interrupts (MSI) and the
+thread sleeps - about 600 switches per second when idle ([[network]]).
 For kernel programmers: keep the old pattern,
       while (!ready) { if (sched_should_abort()) return -EINTR; sched_relax(); }
   and call sched_event() after you change what others wait for (put

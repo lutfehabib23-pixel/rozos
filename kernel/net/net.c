@@ -17,6 +17,9 @@
 #include <rozos/printf.h>
 #include <arch/x86_64/cpu.h>
 #include <rozos/random.h>
+#include <rozos/pci.h>
+#include <arch/x86_64/idt.h>
+#include <arch/x86_64/apic.h>
 
 #include "lwip/init.h"
 #include "lwip/netif.h"
@@ -36,6 +39,8 @@ struct nic {
     int dhcp;
     int announced;                         /* ঠিকানা পাওয়ার বার্তা দেখানো হয়েছে */
     uint64_t dhcp_check_ms;                /* ধাপ ২২ঙ */
+    /* ধাপ ২০ঙ: ইন্টারাপ্ট সত্যি আসছে কিনা পাহারা (না এলে poll-এ ফেরা) */
+    uint64_t chk_ms, chk_frames, chk_irqs, frames;
 };
 
 static struct nic nics[NET_MAX_DEVICES];
@@ -284,6 +289,78 @@ static void announce(struct nic *n)
     write_resolv_conf();
 }
 
+/* ---------- ধাপ ২০ঙ: NIC ইন্টারাপ্ট (MSI) ----------
+ * আগে netd প্রতি ১ ms জেগে কার্ড দেখত (অলস অবস্থায়ও সেকেন্ডে ~২০০০ থ্রেড-বদল)। এখন কার্ড ফ্রেম পেলে
+ * MSI → net_isr → sched_event() → netd জাগে। netd ঘুমায় sched_wait_event দিয়ে (সংকেত হারায় না),
+ * lwIP-এর পরের টাইমার পর্যন্ত (সর্বোচ্চ NET_IDLE_MS)। cmdline `netpoll` = আগের ১ ms poll।
+ * ইন্টারাপ্ট না এলে (ফ্রেম আসছে অথচ গণনা বাড়ছে না) সেই কার্ড নিজেই poll-এ ফেরে। */
+#define NET_MSI_VECTOR 0x40                /* 0x40 + কার্ডের নম্বর */
+#define NET_IDLE_MS    50
+
+int kernel_cmdline_has(const char *word);   /* main.c */
+
+static void net_isr(struct interrupt_frame *f)
+{
+    int i = (int)f->vector - NET_MSI_VECTOR;
+    if (i >= 0 && i < nic_count && nics[i].dev->irq_vector) {
+        struct net_device *d = nics[i].dev;
+        d->irqs++;
+        if (d->irq_ack) d->irq_ack(d);
+    }
+    lapic_eoi();
+    sched_event();
+}
+
+uint64_t net_irq_total(void)
+{
+    uint64_t s = 0;
+    int i;
+    for (i = 0; i < nic_count; i++) s += nics[i].dev->irqs;
+    return s;
+}
+
+static void net_setup_irqs(void)
+{
+    int i;
+    if (kernel_cmdline_has("netpoll")) {
+        net_event("interrupts off (netpoll): cards are polled every 1 ms");
+        return;
+    }
+    for (i = 0; i < nic_count && i < 8; i++) {
+        struct net_device *d = nics[i].dev;
+        uint8_t vec = (uint8_t)(NET_MSI_VECTOR + i);
+        if (!d->pci || !d->irq_enable || !d->irq_ack) continue;
+        idt_register_handler(vec, net_isr);
+        d->irq_vector = vec;                       /* ISR-এর আগে, যাতে প্রথম ইন্টারাপ্টও গোনা হয় */
+        if (pci_enable_msi(d->pci, vec, lapic_id()) != 0) {
+            d->irq_vector = 0;
+            net_event("%s: no MSI - polled every 1 ms", d->name);
+            continue;
+        }
+        d->irq_enable(d, 1);
+        nics[i].chk_ms = timer_uptime_ms();
+        net_event("%s: interrupts on (MSI vector 0x%x)", d->name, vec);
+    }
+}
+
+/* ইন্টারাপ্ট-মোডে ৩ সেকেন্ডে ≥২০টা ফ্রেম এল অথচ একটাও ইন্টারাপ্ট নয় → poll-এ ফেরা */
+static void net_check_irqs(struct nic *n)
+{
+    struct net_device *d = n->dev;
+    uint64_t now = timer_uptime_ms();
+    if (!d->irq_vector || now - n->chk_ms < 3000) return;
+    if (n->frames - n->chk_frames >= 20 && d->irqs == n->chk_irqs) {
+        d->irq_enable(d, 0);
+        pci_disable_msi(d->pci);
+        d->irq_vector = 0;
+        kprintf("[WARN] net: %s sends no interrupts - polling it every 1 ms\n", d->name);
+        net_event("%s: no interrupts seen - back to polling", d->name);
+    }
+    n->chk_ms = now;
+    n->chk_frames = n->frames;
+    n->chk_irqs = d->irqs;
+}
+
 /* ---------- netd ---------- */
 
 static int netd(void *arg)
@@ -323,6 +400,7 @@ static int netd(void *arg)
                         continue;
                     }
                     pbuf_take(p, rx_frame, (u16_t)len);
+                    n->frames++;                 /* ধাপ ২০ঙ */
                     if (n->netif.input(p, &n->netif) != ERR_OK) {
                         pbuf_free(p);
                     }
@@ -335,7 +413,23 @@ static int netd(void *arg)
         }
         netif_poll_all();                        /* loopback-এর জমা প্যাকেট */
         sys_check_timeouts();
-        sched_sleep_ms(1);
+        /* ধাপ ২০ঙ: সব কার্ড ইন্টারাপ্ট-মোডে থাকলে ঘটনা পর্যন্ত ঘুম (ফ্রেম, কারও syscall — যেমন send —
+         * বা lwIP-এর পরের টাইমার); না হলে আগের মতো ১ ms */
+        {
+            int all_irq = nic_count > 0;
+            for (i = 0; i < nic_count; i++) {
+                net_check_irqs(&nics[i]);
+                if (!nics[i].dev->irq_vector) all_irq = 0;
+            }
+            if (all_irq) {
+                u32_t ms = sys_timeouts_sleeptime();
+                if (ms > NET_IDLE_MS) ms = NET_IDLE_MS;
+                if (ms < 1) ms = 1;
+                sched_wait_event(ms);
+            } else {
+                sched_sleep_ms(1);
+            }
+        }
     }
     return 0;
 }
@@ -367,6 +461,7 @@ int net_init(void)
         net_event("%s: DHCP start at boot (link %s)", n->dev->name, n->dev->link_up ? "up" : "down");
         if (dhcp_start(&n->netif) != ERR_OK) net_event("%s: dhcp_start failed", n->dev->name);
     }
+    net_setup_irqs();                            /* ধাপ ২০ঙ */
     if (!sched_create_kthread("netd", netd, NULL)) {
         kprintf("[WARN] net: could not start netd\n");
     }

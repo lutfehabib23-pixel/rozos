@@ -57,6 +57,10 @@ void pci_enable_device(const struct pci_device *d);
 uint8_t pci_find_cap(const struct pci_device *d, uint8_t id);
 void    pci_set_power_d0(const struct pci_device *d);
 void    pci_disable_aspm(const struct pci_device *d);
+/* ধাপ ২০ঙ: MSI — ডিভাইস সরাসরি apic_id-র LAPIC-এ vector পাঠায় (IOAPIC/ACPI routing লাগে না);
+ * INTx বন্ধ হয়। 0 = চালু, -1 = MSI capability নেই */
+int     pci_enable_msi(const struct pci_device *d, uint8_t vector, uint32_t apic_id);
+void    pci_disable_msi(const struct pci_device *d);
 
 const char *pci_class_name(uint8_t class_code, uint8_t subclass);
 

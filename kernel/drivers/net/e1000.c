@@ -24,6 +24,8 @@
 #define REG_STATUS   0x0008
 #define REG_ICR      0x00C0
 #define REG_IMC      0x00D8
+#define REG_IMS      0x00D0                /* ধাপ ২০ঙ */
+#define E1000_IRQS   0x000000DCu           /* LSC | RXSEQ | RXDMT0 | RXO | RXT0 */
 #define REG_RCTL     0x0100
 #define REG_TCTL     0x0400
 #define REG_TIPG     0x0410
@@ -265,6 +267,20 @@ static int setup_card(struct e1000 *e)
     return 1;
 }
 
+/* ধাপ ২০ঙ: ইন্টারাপ্ট (MSI) — net.c চালু করে */
+static void e1000_irq_enable(struct net_device *dev, int on)
+{
+    struct e1000 *e = (struct e1000 *)dev->priv;
+    if (on) wr(e, REG_IMS, E1000_IRQS);
+    else wr(e, REG_IMC, 0xFFFFFFFF);
+}
+
+static void e1000_irq_ack(struct net_device *dev)
+{
+    struct e1000 *e = (struct e1000 *)dev->priv;
+    (void)rd(e, REG_ICR);                 /* পড়লেই মোছে — পরের ঘটনায় নতুন MSI */
+}
+
 int e1000_init(void)
 {
     size_t i, n;
@@ -296,6 +312,9 @@ int e1000_init(void)
             e->dev.poll = e1000_poll;
             e->dev.link_status = e1000_link;
             e->dev.priv = e;
+            e->dev.pci = pd;                      /* ধাপ ২০ঙ */
+            e->dev.irq_enable = e1000_irq_enable;
+            e->dev.irq_ack = e1000_irq_ack;
             e->dev.link_up = e1000_link(&e->dev);
             if (net_register_device(&e->dev) == 0) {
                 found++;

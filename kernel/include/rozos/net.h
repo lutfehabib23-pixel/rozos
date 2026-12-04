@@ -29,7 +29,14 @@ struct net_device {
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped, tx_errors;
     /* ধাপ ২২: kmon `nic`-এর জন্য ড্রাইভারের নিজস্ব বিবরণ (না থাকলে NULL) */
     void (*diag)(struct net_device *dev);
+    /* ধাপ ২০ঙ: ইন্টারাপ্ট (MSI) — না থাকলে (NULL) netd আগের মতো ১ ms পরপর দেখে */
+    struct pci_device *pci;
+    void (*irq_enable)(struct net_device *dev, int on);   /* কার্ডের interrupt mask */
+    void (*irq_ack)(struct net_device *dev);              /* ISR-এ: কারণ মোছা (দরকার হলে জমিয়ে রাখা) */
+    volatile uint64_t irqs;                               /* কতবার ইন্টারাপ্ট এল */
+    int irq_vector;                                       /* 0 = poll-মোড */
 };
+uint64_t net_irq_total(void);             /* ধাপ ২০ঙ: সব কার্ডের ইন্টারাপ্ট (Settings > Performance) */
 
 int  net_register_device(struct net_device *dev);
 int  e1000_init(void);                    /* পাওয়া কার্ডের সংখ্যা */

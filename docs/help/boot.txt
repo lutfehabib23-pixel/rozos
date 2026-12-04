@@ -16,6 +16,8 @@
    tmpfs on /tmp, devfs on /dev. The first line has the build number.
 4. Phase 20a: it wakes the other CPU cores ("SMP: 16 of 16 CPUs
    online" - see [[smp]]; boot option `nosmp` keeps only CPU 0), then
+   (phase 20e: boot option `netpoll` = network card polled every 1 ms
+   instead of interrupts - see [[network]])
    (phase 20b) "Scheduler: programs run on all cores" (`smpidle` =
    cores awake but programs only on CPU 0), then
    gives the bootloader's memory back and prints /etc/motd.

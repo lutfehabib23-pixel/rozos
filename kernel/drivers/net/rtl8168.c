@@ -179,6 +179,7 @@ struct rtl {
     uint64_t rx_zero_late;                /* ধাপ ২৪ক: হেডার শূন্য পেয়ে আবার পড়তে হয়েছে */
     uint64_t rx_zero_drop;                /* ধাপ ২৪ক: অপেক্ষার পরেও শূন্য — ফেলে দেওয়া */
     uint16_t last_istatus;
+    volatile uint16_t isr_acc;            /* ধাপ ২০ঙ: ISR যে স্ট্যাটাস মুছেছে — poll এখানে দেখে */
     uint16_t istatus_seen;                /* ধাপ ২২খ: চালুর পর থেকে সব বিটের OR */
     int rx_restarts;
     /* ধাপ ২২গ: চিপের নিজের গণনা (tally) আর RX আটকে যাওয়া ধরা */
@@ -453,6 +454,12 @@ static size_t rtl_poll(struct net_device *dev, void *buf, size_t max)
 {
     struct rtl *t = (struct rtl *)dev->priv;
     uint16_t is = r16(t, R_INTRSTATUS);
+    {                                     /* ধাপ ২০ঙ: ইন্টারাপ্ট-মোডে ISR আগেই মুছে জমিয়ে রেখেছে */
+        uint64_t f = cpu_irq_save();
+        is |= t->isr_acc;
+        t->isr_acc = 0;
+        cpu_irq_restore(f);
+    }
 
     /* poll-মোডে স্ট্যাটাস বিট জমতে না দেওয়া (RxOverflow ইত্যাদি) */
     if (is) {
@@ -799,6 +806,28 @@ static int setup_chip(struct rtl *t)
     return 1;
 }
 
+/* ধাপ ২০ঙ: ইন্টারাপ্ট (MSI)। RxOK | RxErr | RxDescUnavail | LinkChg | RxFIFOOver */
+#define RTL_IRQS 0x0073
+static void rtl_irq_enable(struct net_device *dev, int on)
+{
+    struct rtl *t = (struct rtl *)dev->priv;
+    w16(t, R_INTRMASK, on ? RTL_IRQS : 0);
+}
+
+/* Linux r8169-এর মতো: mask বন্ধ → স্ট্যাটাস পড়ে মোছা → mask আবার; বাকি থাকা বিট থাকলে নতুন MSI আসে */
+static void rtl_irq_ack(struct net_device *dev)
+{
+    struct rtl *t = (struct rtl *)dev->priv;
+    uint16_t is;
+    w16(t, R_INTRMASK, 0);
+    is = r16(t, R_INTRSTATUS);
+    if (is && is != 0xFFFF) {
+        w16(t, R_INTRSTATUS, is);
+        t->isr_acc |= is;
+    }
+    w16(t, R_INTRMASK, RTL_IRQS);
+}
+
 int rtl8168_init(void)
 {
     static const uint16_t ids[] = { 0x8168 };
@@ -870,6 +899,9 @@ int rtl8168_init(void)
             t->dev.link_status = rtl_link;
             t->dev.diag = rtl_diag;
             t->dev.priv = t;
+            t->dev.pci = pd;                      /* ধাপ ২০ঙ: MSI */
+            t->dev.irq_enable = rtl_irq_enable;
+            t->dev.irq_ack = rtl_irq_ack;
             t->dev.link_up = (r8(t, R_PHYSTATUS) & PHY_LINK) != 0;
             if (net_register_device(&t->dev) == 0) {
                 found++;

@@ -64,7 +64,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.29.3-phase20d"
+#define ROZOS_VERSION "0.29.4-phase20e"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -380,6 +380,9 @@ static void init_processes(void)
 /* কার্নেলের command line-এ word আছে কিনা (স্পেস দিয়ে আলাদা শব্দ) */
 void hangwatch_start(void);                  /* ধাপ ২৭ক-৪: kernel/lib/hangwatch.c */
 void hangwatch_arm(void);                    /* ধাপ ২৮গ-২: বুট শেষে পাহারা শুরু */
+
+static int cmdline_has(const char *word);
+int kernel_cmdline_has(const char *word) { return cmdline_has(word); }   /* ধাপ ২০ঙ: অন্য মডিউলের জন্য */
 
 static int cmdline_has(const char *word)
 {

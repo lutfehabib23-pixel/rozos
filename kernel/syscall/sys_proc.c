@@ -219,7 +219,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.29.3-phase20d", "phase20d", "x86_64", "(none)"
+        "rozOS", "rozos", "0.29.4-phase20e", "phase20e", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -430,6 +430,7 @@ static int64_t sys_rozos_sysstat(struct interrupt_frame *f, uint64_t ubuf, uint6
     s->wakeups = sched_event_count();
     s->syscalls = syscall_count();
     for (i = 0; i < PIC_IRQ_COUNT; i++) s->interrupts += irq_count((uint8_t)i);
+    s->interrupts += net_irq_total();            /* ধাপ ২০ঙ: NIC-এর MSI */
     for (i = 0; i < 8; i++) {
         struct net_device *d = net_get_device((int)i);
         if (!d) break;

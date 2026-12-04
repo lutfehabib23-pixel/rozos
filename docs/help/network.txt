@@ -13,8 +13,18 @@ or a Realtek RTL8111/8168 gigabit card (most real PC boards, phase 22).
   rozlibc       socket(), connect(), send() ... ([[sockets]])
   TLS           BearSSL in userland ([[tls]], [[rozhttp]])
   programs      [[ifconfig]], [[ping]], [[nslookup]], [[http-get]], [[rozpkg]]
-A kernel thread "netd" checks the card every millisecond and runs
-lwIP's timers (see it with `kmon` then `ps`).
+A kernel thread "netd" receives the frames and runs lwIP's timers (see
+it with `kmon` then `ps`). Up to phase 20d it checked the card every
+millisecond, even with nothing to do. Since phase 20e the card sends an
+interrupt (MSI) when a frame arrives and netd sleeps in between - at
+most until lwIP's next timer, never longer than 50 ms. `kmon` then
+`netlog` shows "eth0: interrupts on (MSI vector 0x40)".
+- A card without MSI (QEMU's old "e1000") is still checked every 1 ms.
+- If frames arrive but no interrupt does (3 seconds, 20 frames), the
+  card goes back to polling by itself: "eth0 sends no interrupts -
+  polling it every 1 ms" in `dmesg`.
+- Boot option `netpoll`: never use interrupts (phase 20d behaviour).
+Settings > Performance counts the cards' interrupts in "interrupts/s".
 
 == Addresses ==
 At boot DHCP asks for an address. In QEMU's user-mode network:

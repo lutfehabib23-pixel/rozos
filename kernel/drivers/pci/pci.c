@@ -67,6 +67,33 @@ void pci_enable_device(const struct pci_device *d)
     pci_write16(d, PCI_COMMAND, cmd);
 }
 
+/* ধাপ ২০ঙ: MSI capability (id 5): +2 control (বিট 0 চালু, বিট 7 = 64-বিট ঠিকানা, বিট 4-6 = কয়টা বার্তা),
+ * +4 ঠিকানা (0xFEE00000 | apic_id << 12), 64-বিট হলে +8 উঁচু ঠিকানা আর +12 data, নইলে +8 data */
+int pci_enable_msi(const struct pci_device *d, uint8_t vector, uint32_t apic_id)
+{
+    uint8_t cap = pci_find_cap(d, 0x05);
+    uint16_t ctl;
+    if (!cap) return -1;
+    ctl = pci_read16(d, (uint8_t)(cap + 2));
+    pci_write16(d, (uint8_t)(cap + 2), (uint16_t)(ctl & ~0x0071));      /* বন্ধ, একটাই বার্তা */
+    pci_write32(d, (uint8_t)(cap + 4), 0xFEE00000u | ((apic_id & 0xFF) << 12));
+    if (ctl & 0x0080) {
+        pci_write32(d, (uint8_t)(cap + 8), 0);
+        pci_write16(d, (uint8_t)(cap + 12), vector);                  /* edge, fixed */
+    } else {
+        pci_write16(d, (uint8_t)(cap + 8), vector);
+    }
+    pci_write16(d, PCI_COMMAND, (uint16_t)(pci_read16(d, PCI_COMMAND) | PCI_CMD_INTX_DISABLE));
+    pci_write16(d, (uint8_t)(cap + 2), (uint16_t)((ctl & ~0x0070) | 0x0001));
+    return 0;
+}
+
+void pci_disable_msi(const struct pci_device *d)
+{
+    uint8_t cap = pci_find_cap(d, 0x05);
+    if (cap) pci_write16(d, (uint8_t)(cap + 2), (uint16_t)(pci_read16(d, (uint8_t)(cap + 2)) & ~0x0001));
+}
+
 /* ধাপ ২২ */
 uint8_t pci_find_cap(const struct pci_device *d, uint8_t id)
 {
