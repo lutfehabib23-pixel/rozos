@@ -33,6 +33,8 @@ they do not run at the same moment. Programs still get simpler (a
 worker thread for slow work, one thread per connection, a game loop and
 a loader) - and later, when rozOS uses more cores, the same program
 runs faster without changes.
+Phase 20a already wakes all cores (see [[smp]], `kmon cpus`), but they
+stay idle; threads run on several cores from phase 20b.
 The signal mask is shared by all threads of a process (pthread_sigmask
 = sigprocmask); a signal is handled by whichever thread returns first.
 kmon `ps` shows the number of threads (THR). See [[signals]], [[posix]].

@@ -95,4 +95,5 @@ Type [[help|how to use this viewer]] if you are new here.
   [[syscalls]]        how programs talk to the kernel
   [[random]]          /dev/urandom and getrandom()
   [[kernel]]          the big picture: boot, memory, scheduler, drivers
+  [[smp]]             all CPU cores: kmon cpus, SMP=4 in QEMU, nosmp (phase 20)
   [[boot]]            what happens from power-on to the shell prompt

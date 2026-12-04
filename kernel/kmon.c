@@ -10,6 +10,7 @@
  * ধাপ ৯: net
  * ধাপ ২২: nic; ধাপ ২২ঘ: netlog */
 
+#include <rozos/smp.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/kmon.h>
@@ -865,6 +866,7 @@ static void cmd_help(void)
             "  v2p <hex>      translate a virtual address\n"
             "  acpi           list ACPI tables\n"
             "  apic           local APIC / I/O APIC information\n"
+            "  cpus [ipi|tlb] CPU cores (SMP): state, timer ticks; ipi/tlb = test messages\n"
             "  pwd, cd <dir>  current directory\n"
             "  ls [path]      list a directory\n"
             "  cat <file>     print files\n"
@@ -1071,6 +1073,10 @@ static void run_command(int argc, char **argv)
         cmd_kill(argc, argv);
     } else if (!strcmp(cmd, "apic")) {
         cmd_apic();
+    } else if (!strcmp(cmd, "cpus")) {         /* ধাপ ২০ক */
+        if (argc > 1 && !strcmp(argv[1], "ipi")) smp_dump(1);
+        else if (argc > 1 && !strcmp(argv[1], "tlb")) smp_dump(2);
+        else smp_dump(0);
     } else if (!strcmp(cmd, "mouse")) {
         cmd_mouse();
     } else if (!strcmp(cmd, "keys")) {
@@ -1159,7 +1165,7 @@ int kmon_capture(const char *cmdline, char *out, size_t size)
 {
     static const char *const allowed[] = { "bootlog", "usbstat", "nic", "netlog", "net", "disks", "df",
                                            "mount", "ps", "pmm", "heap", "lspci", "shm", "date",
-                                           "irq", "acpi", "apic", NULL };
+                                           "irq", "acpi", "apic", "cpus", NULL };
     char line[KMON_LINE_MAX];
     char *argv[KMON_MAX_ARGS];
     int argc, i, ok = 0;
@@ -1170,6 +1176,7 @@ int kmon_capture(const char *cmdline, char *out, size_t size)
     if (argc < 1) return -1;
     for (i = 0; allowed[i]; i++) if (!strcmp(argv[0], allowed[i])) ok = 1;
     if (!strcmp(argv[0], "usbstat") && argc > 1) ok = 0;    /* reset নয় */
+    if (!strcmp(argv[0], "cpus") && argc > 1) ok = 0;       /* ধাপ ২০ক: শুধু তালিকা */
     if (!ok) return -1;
     kprintf_capture_begin(out, size);
     run_command(argc, argv);

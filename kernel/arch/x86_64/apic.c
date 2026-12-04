@@ -11,6 +11,7 @@
 #include "pic.h"
 #include "pit.h"
 #include "cpu.h"
+#include <rozos/smp.h>
 
 /* ---------- MADT ---------- */
 
@@ -36,6 +37,8 @@ struct madt {
 #define LAPIC_EOI         0x0B0
 #define LAPIC_SVR         0x0F0
 #define LAPIC_ESR         0x280
+#define LAPIC_ICR_LOW     0x300           /* ধাপ ২০ক: IPI */
+#define LAPIC_ICR_HIGH    0x310
 #define LAPIC_LVT_TIMER   0x320
 #define LAPIC_LVT_LINT0   0x350
 #define LAPIC_LVT_LINT1   0x360
@@ -67,6 +70,7 @@ static struct apic_info info;
 static volatile uint8_t *lapic_mmio;
 static volatile uint8_t *ioapic_mmio[APIC_MAX_IOAPICS];
 static int active, timer_active;
+static volatile int ap_timers;           /* ধাপ ২০ক: কোনো AP-র LAPIC টাইমার চালু */
 static volatile uint64_t error_count, spurious_count;
 
 /* ---------- LAPIC অ্যাক্সেস ---------- */
@@ -183,6 +187,11 @@ volatile uint64_t timer_irq_rip, timer_irq_cs;   /* ধাপ ২৭ক-৪: han
 
 static void timer_handler(struct interrupt_frame *f)
 {
+    if (ap_timers && lapic_id() != info.bsp_lapic_id) {   /* ধাপ ২০ক: AP-র নিজের টিক — ঘড়ি শুধু CPU 0-র */
+        smp_ap_timer_tick();
+        lapic_eoi();
+        return;
+    }
     timer_irq_rip = f->rip;
     timer_irq_cs = f->cs;
     timer_core_tick();
@@ -268,7 +277,7 @@ static void setup_lint_nmi(const struct madt *m)
 {
     const uint8_t *p = (const uint8_t *)m + sizeof(*m);
     const uint8_t *end = (const uint8_t *)m + m->header.length;
-    uint32_t me = info.bsp_lapic_id;
+    uint32_t me = lapic_id();                /* ধাপ ২০ক: যে কোরে চলছে (AP-তেও ডাকা হয়) */
 
     while (p + 2 <= end && p[1] >= 2 && p + p[1] <= end) {
         uint32_t target = 0;
@@ -421,6 +430,64 @@ int apic_timer_init(uint32_t hz)
     timer_active = 1;
     cpu_irq_restore(flags);
     return 1;
+}
+
+/* ---------- ধাপ ২০ক: AP-র LAPIC আর IPI ---------- */
+
+/* AP-র নিজের LAPIC: BSP-র মতোই সাজানো (LINT0 বন্ধ, NMI, error), তারপর নিজের টাইমার hz-এ
+ * (মাপ BSP-র মাপা ticks_per_ms থেকে — সব কোরের LAPIC একই ঘড়িতে চলে)। IF = 0 অবস্থায়। */
+int apic_init_ap(uint32_t hz)
+{
+    uint64_t base = cpu_rdmsr(MSR_IA32_APIC_BASE);
+    uint32_t initial;
+    const struct madt *m;
+
+    if (!active) return 0;
+    if (info.x2apic && !(base & APIC_BASE_X2APIC)) {
+        cpu_wrmsr(MSR_IA32_APIC_BASE, base | (1ULL << 11) | APIC_BASE_X2APIC);   /* BSP-র মতো x2APIC */
+    } else if (!info.x2apic && (base & APIC_BASE_X2APIC)) {
+        return 0;                                    /* BSP xAPIC, এই কোর x2APIC — মেলানো যায় না */
+    }
+    lapic_write(LAPIC_SVR, SVR_ENABLE | APIC_VECTOR_SPURIOUS);
+    lapic_write(LAPIC_TPR, 0);
+    lapic_write(LAPIC_LVT_TIMER, LVT_MASKED);
+    lapic_write(LAPIC_LVT_LINT0, LVT_MASKED);
+    lapic_write(LAPIC_LVT_LINT1, LVT_MASKED | LVT_DELIVERY_NMI);
+    m = (const struct madt *)acpi_find_table("APIC", 0);
+    if (m) setup_lint_nmi(m);
+    lapic_write(LAPIC_LVT_ERROR, APIC_VECTOR_ERROR);
+    lapic_write(LAPIC_ESR, 0);
+    lapic_write(LAPIC_ESR, 0);
+    lapic_write(LAPIC_EOI, 0);
+
+    if (hz && info.lapic_timer_ticks_per_ms) {
+        initial = (uint32_t)((uint64_t)info.lapic_timer_ticks_per_ms * 1000 / hz);
+        if (initial) {
+            ap_timers = 1;
+            lapic_write(LAPIC_TIMER_DIV, TIMER_DIV_16);
+            lapic_write(LAPIC_LVT_TIMER, APIC_VECTOR_TIMER | LVT_TIMER_PERIODIC);
+            lapic_write(LAPIC_TIMER_INIT, initial);
+        }
+    }
+    return 1;
+}
+
+/* এক কোরে (dest = LAPIC id) fixed IPI */
+void lapic_send_ipi(uint32_t dest, uint8_t vector)
+{
+    uint64_t f;
+    unsigned spin;
+    if (!active) return;
+    f = cpu_irq_save();
+    if (info.x2apic) {
+        cpu_wrmsr(0x830, ((uint64_t)dest << 32) | (1u << 14) | vector);   /* x2APIC ICR (একটা MSR) */
+    } else {
+        for (spin = 0; spin < 1000000 && (lapic_read(LAPIC_ICR_LOW) & (1u << 12)); spin++) cpu_pause();
+        lapic_write(LAPIC_ICR_HIGH, dest << 24);
+        lapic_write(LAPIC_ICR_LOW, (1u << 14) | vector);              /* fixed, physical, assert */
+        for (spin = 0; spin < 1000000 && (lapic_read(LAPIC_ICR_LOW) & (1u << 12)); spin++) cpu_pause();
+    }
+    cpu_irq_restore(f);
 }
 
 int apic_active(void)       { return active; }

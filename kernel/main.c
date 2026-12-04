@@ -11,6 +11,7 @@
  *        tmpfs "/tmp"-এ; ডিস্ক না থাকলে আগের মতো tmpfs + initrd।
  * পরের ধাপগুলো (প্রসেস, syscall ...) এখানে ক্রমানুসারে যোগ হবে। */
 
+#include <rozos/smp.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/compiler.h>
@@ -63,7 +64,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.28.9-phase28g"
+#define ROZOS_VERSION "0.29.0-phase20a"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -1039,6 +1040,15 @@ void kmain(void)
 
     print_boot_info(revision);
     print_memory_map();
+
+    /* ধাপ ২০ক: বাকি CPU কোর জাগানো — Limine এগুলোকে bootloader মেমোরিতে রাখে, তাই ফেরত
+     * নেওয়ার আগে; প্রতিটা কোর কার্নেলের পেজ টেবিল আর নিজের স্ট্যাকে চলে যায় */
+    {
+        char msg[128];
+        int n = smp_init(msg, sizeof(msg));
+        if (n > 0) print_ok(msg);
+        else print_warn(msg);
+    }
 
     /* শেষ ধাপ: কার্নেল এখন নিজের GDT, IDT, স্ট্যাক, পেজ টেবিল ও bootinfo কপিতে চলে,
      * তাই Limine-এর মেমোরি (response, পেজ টেবিল, স্ট্যাক) ফেরত নেওয়া নিরাপদ */

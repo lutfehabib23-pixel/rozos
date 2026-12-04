@@ -1,0 +1,357 @@
+/* rozOS — ধাপ ২০ক: SMP — সব কোর জাগানো, প্রতি-কোর ভিত্তি, IPI (rozos/smp.h দেখুন)
+ *
+ * কৌশল (claude/rozos-phase20-smp-plan.md): আগে কোর জাগিয়ে স্থির করা (২০ক), তারপর
+ * Big Kernel Lock দিয়ে সব কোরে শিডিউল (২০খ)। এখানে কোনো AP কার্নেলের সাধারণ তথ্য
+ * (থ্রেড, VFS, heap) ছোঁয় না — শুধু নিজের struct smp_cpu, LAPIC, আর IPI-র গণনা। */
+
+#include <stdint.h>
+#include <stddef.h>
+#include <rozos/smp.h>
+#include <rozos/spinlock.h>
+#include <rozos/boot.h>
+#include <rozos/bootinfo.h>
+#include <rozos/heap.h>
+#include <rozos/printf.h>
+#include <rozos/string.h>
+#include <rozos/timer.h>
+#include <rozos/sched.h>
+#include <rozos/syscall.h>
+#include "apic.h"
+#include "gdt.h"
+#include "idt.h"
+#include "cpu.h"
+
+#define AP_STACK_SIZE   (32 * 1024)
+#define AP_IST_SIZE     (16 * 1024)          /* gdt.c-র IST_STACK_SIZE-এর সমান */
+#define AP_TIMER_HZ     100                  /* ২০ক: শুধু "বেঁচে আছে" দেখানো; ২০খ-এ শিডিউলের হার */
+#define AP_WAIT_MS      2000                 /* সব AP-র সাড়ার জন্য মোট অপেক্ষা */
+
+#define MSR_PAT            0x277
+#define MSR_GS_BASE        0xC0000101
+#define MSR_KERNEL_GS_BASE 0xC0000102
+#define CR0_MP (1ULL << 1)
+#define CR0_EM (1ULL << 2)
+#define CR0_TS (1ULL << 3)
+#define CR4_OSFXSR     (1ULL << 9)
+#define CR4_OSXMMEXCPT (1ULL << 10)
+
+extern char smp_ap_start[];
+void smp_ap_main(struct smp_cpu *c);
+void *sched_new_cpu_local(void);              /* sched.c: শূন্য struct cpu_local (GS_BASE) */
+
+static struct smp_cpu cpus[SMP_MAX_CPUS];
+static unsigned ncpu = 1;                     /* BSP সবসময় */
+static volatile uint32_t nonline = 1;
+static uint64_t bsp_pat;
+static int ipi_ready;
+static spinlock_t tlb_lock = SPINLOCK_INIT;
+static volatile uint32_t tlb_acks;
+
+static inline void write_cr0(uint64_t v) { __asm__ __volatile__("mov %0, %%cr0" : : "r"(v) : "memory"); }
+static inline void write_cr4(uint64_t v) { __asm__ __volatile__("mov %0, %%cr4" : : "r"(v) : "memory"); }
+static inline void write_cr3(uint64_t v) { __asm__ __volatile__("mov %0, %%cr3" : : "r"(v) : "memory"); }
+
+unsigned smp_cpu_count(void)  { return ncpu; }
+unsigned smp_online_count(void) { return atomic_load32(&nonline); }
+
+struct smp_cpu *smp_cpu(unsigned index)
+{
+    return index < ncpu ? &cpus[index] : NULL;
+}
+
+struct smp_cpu *smp_this_cpu(void)
+{
+    uint32_t id;
+    unsigned i;
+    if (ncpu == 1 || !apic_active()) return &cpus[0];
+    id = lapic_id();
+    for (i = 0; i < ncpu; i++) {
+        if (cpus[i].lapic_id == id) return &cpus[i];
+    }
+    return &cpus[0];
+}
+
+unsigned smp_this_index(void) { return smp_this_cpu()->index; }
+
+/* ---------- IPI হ্যান্ডলার (যেকোনো কোরে) ---------- */
+
+static void ipi_resched_handler(struct interrupt_frame *f)
+{
+    (void)f;
+    atomic_inc64(&smp_this_cpu()->ipi_resched);
+    lapic_eoi();
+}
+
+static void ipi_tlb_handler(struct interrupt_frame *f)
+{
+    (void)f;
+    write_cr3(cpu_read_cr3());               /* global-নয় এমন সব TLB এন্ট্রি মোছা */
+    atomic_inc64(&smp_this_cpu()->ipi_tlb);
+    atomic_inc32(&tlb_acks);
+    lapic_eoi();
+}
+
+static void ipi_stop_handler(struct interrupt_frame *f)
+{
+    struct smp_cpu *c = smp_this_cpu();
+    (void)f;
+    atomic_inc64(&c->ipi_stop);
+    c->state = SMP_STOPPED;
+    lapic_eoi();
+    cpu_halt_forever();
+}
+
+void smp_ap_timer_tick(void)
+{
+    atomic_inc64(&smp_this_cpu()->timer_ticks);
+}
+
+/* ---------- AP-র C অংশ (নিজের স্ট্যাকে, কার্নেলের CR3-এ) ---------- */
+
+void smp_ap_main(struct smp_cpu *c)
+{
+    /* SSE (entry.S-এ BSP-র মতো): CR0.EM = 0, MP = 1, TS = 0; CR4.OSFXSR | OSXMMEXCPT */
+    write_cr0((cpu_read_cr0() & ~(CR0_EM | CR0_TS)) | CR0_MP);
+    write_cr4(cpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
+    __asm__ __volatile__("fninit");
+
+    gdt_init_cpu((uint64_t *)c->gdt, (struct tss *)c->tss, (uint8_t *)c->ist, AP_IST_SIZE);
+    idt_load();
+    cpu_wrmsr(MSR_PAT, bsp_pat);             /* WC ফ্রেমবাফার ইত্যাদি — BSP-র মতো */
+    syscall_init_cpu();
+    cpu_wrmsr(MSR_GS_BASE, (uint64_t)(uintptr_t)c->gs_local);
+    cpu_wrmsr(MSR_KERNEL_GS_BASE, 0);
+
+    if (!apic_init_ap(AP_TIMER_HZ)) {
+        c->state = SMP_FAILED;
+        cpu_halt_forever();
+    }
+    c->online_ms = timer_uptime_ms();
+    atomic_inc32(&nonline);
+    atomic_store32(&c->state, SMP_ONLINE);
+
+    /* ২০ক: কাজ নেই — ঘুমিয়ে থাকা; টাইমার/IPI এলে জাগে, গণনা বাড়িয়ে আবার ঘুম */
+    for (;;) {
+        cpu_sti_hlt();
+        c->wakeups++;
+    }
+}
+
+/* ---------- বুটে জাগানো (BSP) ---------- */
+
+static int cmdline_word(const char *word)
+{
+    const char *c = bootinfo()->cmdline;
+    size_t n = strlen(word);
+    while (*c) {
+        while (*c == ' ') c++;
+        if (!strncmp(c, word, n) && (c[n] == ' ' || c[n] == '\0')) return 1;
+        while (*c && *c != ' ') c++;
+    }
+    return 0;
+}
+
+static int prepare_ap(struct smp_cpu *c)
+{
+    uint8_t *stack = (uint8_t *)kmalloc(AP_STACK_SIZE);
+    c->stack = stack;
+    c->ist = kmalloc(3 * AP_IST_SIZE);
+    c->gdt = kzalloc(7 * sizeof(uint64_t) + 16);
+    c->tss = kzalloc(sizeof(struct tss) + 16);
+    c->gs_local = sched_new_cpu_local();
+    if (!stack || !c->ist || !c->gdt || !c->tss || !c->gs_local) return 0;
+    c->boot_cr3 = cpu_read_cr3();
+    c->boot_stack = ((uint64_t)(uintptr_t)(stack + AP_STACK_SIZE)) & ~15ULL;
+    return 1;
+}
+
+int smp_init(char *msg, unsigned msg_size)
+{
+    volatile struct limine_mp_response *r = limine_mp_req.response;
+    unsigned i, asked = 0, failed = 0;
+    uint64_t start;
+
+    memset(cpus, 0, sizeof(cpus));
+    cpus[0].index = 0;
+    cpus[0].state = SMP_ONLINE;
+    cpus[0].lapic_id = apic_active() ? lapic_id() : 0;
+    ncpu = 1;
+    nonline = 1;
+
+    if (apic_active()) {
+        idt_register_handler(SMP_VEC_RESCHED, ipi_resched_handler);
+        idt_register_handler(SMP_VEC_TLB, ipi_tlb_handler);
+        idt_register_handler(SMP_VEC_STOP, ipi_stop_handler);
+        ipi_ready = 1;
+    }
+
+    if (!r || !r->cpus || r->cpu_count <= 1 || !apic_active()) {
+        ksnprintf(msg, msg_size, "SMP: 1 CPU%s", !apic_active() ? " (no APIC)" : !r ? " (bootloader gave no CPU list)" : "");
+        return 1;
+    }
+    if (cmdline_word("nosmp")) {
+        ksnprintf(msg, msg_size, "SMP: %llu CPUs found, only CPU 0 used (nosmp)", (unsigned long long)r->cpu_count);
+        for (i = 0; i < r->cpu_count && ncpu < SMP_MAX_CPUS; i++) {
+            struct limine_mp_info *mi = r->cpus[i];
+            if (mi->lapic_id == r->bsp_lapic_id) continue;
+            cpus[ncpu].index = ncpu;
+            cpus[ncpu].lapic_id = mi->lapic_id;
+            cpus[ncpu].processor_id = mi->processor_id;
+            cpus[ncpu].state = SMP_OFF;
+            ncpu++;
+        }
+        return 1;
+    }
+
+    bsp_pat = cpu_rdmsr(MSR_PAT);
+    for (i = 0; i < r->cpu_count; i++) {
+        struct limine_mp_info *mi = r->cpus[i];
+        struct smp_cpu *c;
+        if (mi->lapic_id == r->bsp_lapic_id) {
+            cpus[0].processor_id = mi->processor_id;
+            continue;
+        }
+        if (ncpu >= SMP_MAX_CPUS) break;
+        c = &cpus[ncpu];
+        c->index = ncpu;
+        c->lapic_id = mi->lapic_id;
+        c->processor_id = mi->processor_id;
+        ncpu++;
+        if (!prepare_ap(c)) {
+            c->state = SMP_FAILED;
+            failed++;
+            continue;
+        }
+        c->state = SMP_STARTING;
+        mi->extra_argument = (uint64_t)(uintptr_t)c;
+        cpu_mfence();
+        mi->goto_address = (limine_goto_address)(void *)smp_ap_start;   /* এখনই AP ছোটে */
+        cpu_mfence();
+        asked++;
+    }
+
+    /* সাড়ার অপেক্ষা (টাইমার চলছে; না চললে rdtsc-র সীমা) */
+    start = timer_uptime_ms();
+    {
+        uint64_t t0 = cpu_rdtsc();
+        for (;;) {
+            unsigned waiting = 0;
+            for (i = 1; i < ncpu; i++) if (atomic_load32(&cpus[i].state) == SMP_STARTING) waiting++;
+            if (!waiting) break;
+            if (timer_uptime_ms() - start > AP_WAIT_MS || cpu_rdtsc() - t0 > 20000000000ULL) {
+                for (i = 1; i < ncpu; i++) {
+                    if (cpus[i].state == SMP_STARTING) { cpus[i].state = SMP_FAILED; failed++; }
+                }
+                break;
+            }
+            cpu_pause();
+        }
+    }
+    {
+        unsigned bad = 0;
+        for (i = 1; i < ncpu; i++) bad += cpus[i].state == SMP_FAILED;
+        ksnprintf(msg, msg_size, "SMP: %u of %u CPUs online%s%s", (unsigned)smp_online_count(), ncpu,
+                  bad ? " - some cores did not answer (see kmon cpus)" : "",
+                  ncpu > 1 ? "; programs still run on CPU 0 (phase 20a)" : "");
+        (void)asked;
+        (void)failed;
+        return bad ? -(int)smp_online_count() : (int)smp_online_count();
+    }
+}
+
+/* ---------- IPI পাঠানো ---------- */
+
+int smp_send_resched(unsigned index)
+{
+    if (!ipi_ready || index >= ncpu || cpus[index].state != SMP_ONLINE) return -1;
+    lapic_send_ipi(cpus[index].lapic_id, SMP_VEC_RESCHED);
+    return 0;
+}
+
+int smp_tlb_shootdown(void)
+{
+    unsigned i, want = 0, me;
+    uint64_t f, t0;
+    int got;
+    if (!ipi_ready || smp_online_count() <= 1) return 0;
+    f = spin_lock_irqsave(&tlb_lock);
+    me = smp_this_index();
+    tlb_acks = 0;
+    for (i = 0; i < ncpu; i++) {
+        if (i == me || cpus[i].state != SMP_ONLINE) continue;
+        lapic_send_ipi(cpus[i].lapic_id, SMP_VEC_TLB);
+        want++;
+    }
+    t0 = cpu_rdtsc();
+    while (atomic_load32(&tlb_acks) < want && cpu_rdtsc() - t0 < 2000000000ULL) cpu_pause();
+    got = (int)atomic_load32(&tlb_acks);
+    spin_unlock_irqrestore(&tlb_lock, f);
+    return got;
+}
+
+void smp_stop_others(void)
+{
+    unsigned i, me;
+    if (!ipi_ready || ncpu <= 1) return;
+    me = smp_this_index();
+    for (i = 0; i < ncpu; i++) {
+        if (i != me && cpus[i].state == SMP_ONLINE) lapic_send_ipi(cpus[i].lapic_id, SMP_VEC_STOP);
+    }
+}
+
+/* ---------- kmon "cpus" ---------- */
+
+static const char *state_name(uint32_t s)
+{
+    switch (s) {
+    case SMP_OFF: return "off";
+    case SMP_STARTING: return "starting";
+    case SMP_ONLINE: return "online";
+    case SMP_FAILED: return "FAILED";
+    case SMP_STOPPED: return "stopped";
+    }
+    return "?";
+}
+
+void smp_dump(int what)
+{
+    unsigned i;
+    if (what == 1) {                          /* IPI পরীক্ষা: প্রতি AP-কে resched, গণনা বাড়ল কিনা */
+        uint64_t before[SMP_MAX_CPUS], t0;
+        unsigned ok = 0, sent = 0;
+        for (i = 0; i < ncpu; i++) before[i] = cpus[i].ipi_resched;
+        for (i = 1; i < ncpu; i++) if (smp_send_resched(i) == 0) sent++;
+        t0 = timer_uptime_ms();
+        while (timer_uptime_ms() - t0 < 50) cpu_pause();
+        for (i = 1; i < ncpu; i++) {
+            int got = cpus[i].ipi_resched > before[i];
+            if (cpus[i].state == SMP_ONLINE) kprintf("  CPU %u: %s\n", i, got ? "answered" : "NO ANSWER");
+            ok += got;
+        }
+        kprintf("IPI test: %u sent, %u answered\n", sent, ok);
+        return;
+    }
+    if (what == 2) {
+        unsigned want = smp_online_count() - 1;
+        int got = smp_tlb_shootdown();
+        kprintf("TLB shootdown: %u other CPUs, %d confirmed\n", want, got);
+        return;
+    }
+    kprintf("CPU  LAPIC  ACPI  state     timer ticks   wakeups  IPIs (resched/tlb)\n");
+    for (i = 0; i < ncpu; i++) {
+        struct smp_cpu *c = &cpus[i];
+        if (i == 0)
+            kprintf("%3u  %5u  %4u  %-8s  %11llu  %8s  %llu/%llu   (boot CPU: programs, devices, clock)\n", i,
+                    (unsigned)c->lapic_id, (unsigned)c->processor_id, state_name(c->state),
+                    (unsigned long long)timer_ticks(), "-", (unsigned long long)c->ipi_resched,
+                    (unsigned long long)c->ipi_tlb);
+        else
+            kprintf("%3u  %5u  %4u  %-8s  %11llu  %8llu  %llu/%llu\n", i, (unsigned)c->lapic_id,
+                    (unsigned)c->processor_id, state_name(c->state), (unsigned long long)c->timer_ticks,
+                    (unsigned long long)c->wakeups, (unsigned long long)c->ipi_resched,
+                    (unsigned long long)c->ipi_tlb);
+    }
+    kprintf("%u of %u CPUs online. Phase 20a: the other cores are awake but idle -\n"
+            "programs still run on CPU 0 (all cores are used from phase 20b).\n",
+            (unsigned)smp_online_count(), ncpu);
+}

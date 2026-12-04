@@ -112,6 +112,7 @@ typedef int64_t (*syscall_fn_t)(struct interrupt_frame *f, uint64_t a1, uint64_t
                                 uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
 
 void syscall_init(void);                 /* MSR + int 0x80 */
+void syscall_init_cpu(void);             /* ধাপ ২০ক: শুধু এই কোরের syscall MSR */
 void syscall_dispatch(struct interrupt_frame *frame);
 uint64_t syscall_count(void);
 

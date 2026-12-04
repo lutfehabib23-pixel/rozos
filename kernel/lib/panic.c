@@ -5,12 +5,14 @@
 #include <rozos/printf.h>
 #include <rozos/console.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/smp.h>
 
 void kpanic(const char *fmt, ...)
 {
     va_list ap;
 
     cpu_cli();
+    smp_stop_others();                   /* ধাপ ২০ক: অন্য কোরগুলোও থামানো */
     if (tty_quiet()) {                   /* ধাপ ২৪ক: শান্ত বুটেও প্যানিক পুরো দেখানো */
         tty_set_quiet(0);
         tty_screen_puts("\n");

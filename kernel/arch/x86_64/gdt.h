@@ -59,6 +59,8 @@ struct gdt_pointer {
 } ROZ_PACKED;
 
 void gdt_load(const struct gdt_pointer *ptr, uint16_t code_sel, uint16_t data_sel);
+/* ধাপ ২০ক: AP-র নিজের GDT (৭ ঘর) আর TSS; ist = তিনটা IST স্ট্যাক পরপর */
+void gdt_init_cpu(uint64_t *g, struct tss *t, uint8_t *ist, uint32_t ist_size);
 void tss_load(uint16_t sel);
 
 #endif

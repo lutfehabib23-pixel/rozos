@@ -51,6 +51,7 @@ struct interrupt_frame {
 typedef void (*interrupt_handler_t)(struct interrupt_frame *frame);
 
 void idt_init(void);
+void idt_load(void);                     /* ধাপ ২০ক: AP-তে একই IDT */
 
 /* নির্দিষ্ট ভেক্টরের জন্য C হ্যান্ডলার নিবন্ধন (এক্সেপশন বা নিজস্ব ভেক্টর) */
 void idt_register_handler(uint8_t vector, interrupt_handler_t handler);

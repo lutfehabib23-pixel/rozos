@@ -100,6 +100,13 @@ volatile struct limine_rsdp_request limine_rsdp_req = {
     .id = LIMINE_RSDP_REQUEST_ID, .revision = 0, .response = NULL
 };
 
+/* ধাপ ২০ক: সব CPU কোর — বুটলোডার AP-গুলো জাগিয়ে রাখে, কার্নেল smp.c-তে ডাকে (x2APIC চাওয়া
+ * হয় না: BSP যে মোডে, AP-ও সেই মোডে) */
+ROZ_USED ROZ_SECTION(".limine_requests") ROZ_ALIGNED(8)
+volatile struct limine_mp_request limine_mp_req = {
+    .id = LIMINE_MP_REQUEST_ID, .revision = 0, .response = NULL, .flags = 0
+};
+
 /* ---------- শেষের marker ---------- */
 ROZ_USED ROZ_SECTION(".limine_requests_end") ROZ_ALIGNED(8)
 static volatile uint64_t limine_requests_end_marker[2] = LIMINE_REQUESTS_END_MARKER;

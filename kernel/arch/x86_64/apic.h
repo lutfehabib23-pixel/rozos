@@ -51,6 +51,10 @@ uint32_t lapic_id(void);
 /* ISA IRQ-এর I/O APIC এন্ট্রি mask/unmask (pic.c থেকে) */
 void ioapic_set_irq_masked(uint8_t isa_irq, int masked);
 
+/* ধাপ ২০ক: AP-র LAPIC চালু (নিজের টাইমার hz-এ, 0 = টাইমার নয়); IPI পাঠানো */
+int  apic_init_ap(uint32_t hz);
+void lapic_send_ipi(uint32_t dest_lapic_id, uint8_t vector);
+
 const struct apic_info *apic_get_info(void);
 uint64_t apic_error_count(void);
 uint64_t apic_spurious_count(void);

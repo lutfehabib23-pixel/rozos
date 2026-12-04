@@ -14,7 +14,9 @@
    screen, GDT/IDT, timer, keyboard, memory, ACPI/APIC, scheduler,
    syscalls, PCI, AHCI, partitions, ext2 on /, FAT on /boot,
    tmpfs on /tmp, devfs on /dev. The first line has the build number.
-4. It gives the bootloader's memory back and prints /etc/motd.
+4. Phase 20a: it wakes the other CPU cores ("SMP: 16 of 16 CPUs
+   online" - see [[smp]]; boot option `nosmp` keeps only CPU 0), then
+   gives the bootloader's memory back and prints /etc/motd.
 5. It starts /bin/init as pid 1 ([[init]]), which starts [[rozsh]].
 If something fails you see a red KERNEL PANIC with registers; the
 serial terminal on the PC keeps a copy. See [[kernel]] and [[qemu]].

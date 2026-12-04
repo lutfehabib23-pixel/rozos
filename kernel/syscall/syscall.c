@@ -67,6 +67,17 @@ static void int80_handler(struct interrupt_frame *f)
     cpu_cli();
 }
 
+/* প্রতি কোরের syscall MSR (ধাপ ২০ক: AP-তেও — আগে syscall_init-এর ভেতরে ছিল) */
+void syscall_init_cpu(void)
+{
+    uint64_t star = ((uint64_t)(GDT_KERNEL_DATA | 3) << 48) | ((uint64_t)GDT_KERNEL_CODE << 32);
+
+    cpu_wrmsr(MSR_EFER, cpu_rdmsr(MSR_EFER) | EFER_SCE);
+    cpu_wrmsr(MSR_STAR, star);
+    cpu_wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
+    cpu_wrmsr(MSR_FMASK, SYSCALL_FMASK);
+}
+
 void syscall_init(void)
 {
     /* sysret: CS = STAR[63:48] + 16, SS = STAR[63:48] + 8 → 0x13 থেকে user code 0x23, user data 0x1B
@@ -74,12 +85,7 @@ void syscall_init(void)
      * ধাপ ১৯ট: ওপরের অংশে RPL 3 আগেই বসানো (0x10 | 3)। Intel/QEMU sysret-এ SS-এর RPL নিজে
      * 3 করে, AMD করে না → প্রোগ্রাম SS=0x18 নিয়ে চলত, তার মাঝে ইন্টারাপ্ট এলে ফেরার iretq
      * #GP(0x18) দিত (আসল Ryzen-এ ডেস্কটপ, KVM-এ কার্নেল বিল্ড)। Linux-ও STAR-এ RPL 3 রাখে। */
-    uint64_t star = ((uint64_t)(GDT_KERNEL_DATA | 3) << 48) | ((uint64_t)GDT_KERNEL_CODE << 32);
-
-    cpu_wrmsr(MSR_EFER, cpu_rdmsr(MSR_EFER) | EFER_SCE);
-    cpu_wrmsr(MSR_STAR, star);
-    cpu_wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
-    cpu_wrmsr(MSR_FMASK, SYSCALL_FMASK);
+    syscall_init_cpu();
 
     idt_register_handler(SYSCALL_VECTOR, int80_handler);
     idt_set_gate_options(SYSCALL_VECTOR, 0, 3);

@@ -1,0 +1,70 @@
+# SMP - using all CPU cores (phase 20)
+A modern PC has several CPU cores (the test PC: AMD Ryzen 7 5700X =
+8 cores, 16 threads). One core starts the computer - the "boot CPU",
+CPU 0 - and the others ("APs") wait until the kernel wakes them.
+SMP (symmetric multiprocessing) means the kernel uses all of them.
+
+== What works now (phase 20a, 0.29.0) ==
+At boot the kernel wakes every core. Each core gets its own stack,
+GDT and TSS, the shared IDT, the kernel's page tables, its own local
+APIC and its own APIC timer. The boot screen says, for example:
+  [ OK ] SMP: 16 of 16 CPUs online; programs still run on CPU 0 (phase 20a)
+The other cores are awake but idle: they sleep (`hlt`) and wake only
+for their timer and for messages from other cores ("IPIs").
+Programs, the desktop and all drivers still run on CPU 0 only - so
+nothing gets faster yet, and nothing can break because of it.
+Phase 20b runs programs on all cores (one "big kernel lock" first),
+then later phases make the kernel parts work side by side.
+
+== See the cores: kmon cpus ==
+In a terminal: `kmon`, then:
+  kmon:/> cpus
+  CPU  LAPIC  ACPI  state     timer ticks   wakeups  IPIs (resched/tlb)
+    0      0     0  online          17197         -  0/0   (boot CPU ...)
+    1      1     1  online           1707      1707  0/0
+    2      2     2  online           1707      1707  0/0
+    3      3     3  online           1707      1707  0/0
+  4 of 4 CPUs online. ...
+- LAPIC = the core's APIC id, ACPI = its number in the firmware tables.
+- timer ticks: CPU 0 counts 1000 per second (it keeps the clock); the
+  other cores count 100 per second - if their numbers grow, they live.
+- state: online, FAILED (did not answer in 2 seconds), off (`nosmp`),
+  stopped (after a kernel panic every core is stopped).
+Two tests:
+  kmon:/> cpus ipi
+    CPU 1: answered ... IPI test: 3 sent, 3 answered
+  kmon:/> cpus tlb
+    TLB shootdown: 3 other CPUs, 3 confirmed
+`cpus ipi` sends a "wake up" message to every core; `cpus tlb` asks
+every other core to forget its cached page-table entries (needed later
+when programs run on several cores). `rozlog` also saves `cpus`.
+
+== Try it in QEMU ==
+  make run SMP=4          four cores (default is 1 until phase 20b)
+  make run-uefi SMP=8     eight cores, UEFI
+  make run-serial SMP=2
+Or set `SMP ?= 4` in config.mk.
+
+== On a real PC; if something goes wrong ==
+Nothing to set up: all cores are woken automatically. If the computer
+hangs after "Limine boot protocol" or shows a panic with SMP in it,
+add `nosmp` to the kernel command line ([[boot-menu]]): only CPU 0 is
+used, exactly as before. `kmon cpus` then shows the other cores as
+"off". Please send a photo or `rozlog` - see [[real-hardware]].
+
+== For programmers (kernel) ==
+- <rozos/smp.h>: smp_cpu_count(), smp_online_count(), smp_this_cpu(),
+  smp_send_resched(i), smp_tlb_shootdown(), smp_stop_others().
+- <rozos/spinlock.h>: atomic_fetch_add32/64, atomic_xchg32,
+  atomic_cmpxchg32, and a fair ticket spinlock:
+      static spinlock_t lock = SPINLOCK_INIT;
+      uint64_t f = spin_lock_irqsave(&lock);   /* other cores wait here */
+      counter++;                               /* only one core at a time */
+      spin_unlock_irqrestore(&lock, f);
+  Never sleep while holding a spinlock. A lock that an interrupt
+  handler also takes must always be taken with _irqsave.
+- Cores are woken through Limine's MP request (no INIT/SIPI code):
+  kernel/arch/x86_64/smp.c, smp_entry.S. IPI vectors 0xF0 (resched),
+  0xF1 (TLB), 0xF2 (stop). Device interrupts all go to CPU 0.
+- Everything also builds with the in-OS TCC ([[kernel-build]]).
+Plan of the next steps: [[threads]] (programs), [[kernel]].

@@ -48,12 +48,17 @@ static uint64_t make_descriptor(uint32_t base, uint32_t limit, uint8_t access, u
     return d;
 }
 
+static void set_tss_descriptor_in(uint64_t *g, int index, uint64_t base, uint32_t limit)
+{
+    g[index] = make_descriptor((uint32_t)(base & 0xFFFFFFFF), limit,
+                               GDT_ACC_PRESENT | GDT_ACC_TSS_AVAIL, 0);
+    /* উপরের 8 বাইট: base-এর 63:32 */
+    g[index + 1] = base >> 32;
+}
+
 static void set_tss_descriptor(int index, uint64_t base, uint32_t limit)
 {
-    gdt[index] = make_descriptor((uint32_t)(base & 0xFFFFFFFF), limit,
-                                 GDT_ACC_PRESENT | GDT_ACC_TSS_AVAIL, 0);
-    /* উপরের 8 বাইট: base-এর 63:32 */
-    gdt[index + 1] = base >> 32;
+    set_tss_descriptor_in(gdt, index, base, limit);
 }
 
 void gdt_init(void)
@@ -85,6 +90,24 @@ void gdt_init(void)
 
     ptr.limit = sizeof(gdt) - 1;
     ptr.base  = (uint64_t)(uintptr_t)gdt;
+    gdt_load(&ptr, GDT_KERNEL_CODE, GDT_KERNEL_DATA);
+    tss_load(GDT_TSS);
+}
+
+/* ধাপ ২০ক: অন্য কোরের নিজের GDT আর TSS — একই descriptor (BSP-র gdt_expected থেকে), নিজের
+ * IST স্ট্যাক (ist থেকে পরপর তিনটা, প্রতিটা ist_size)। g-তে ৭টা ঘর লাগে। gdt_init()-এর পরে। */
+void gdt_init_cpu(uint64_t *g, struct tss *t, uint8_t *ist, uint32_t ist_size)
+{
+    struct gdt_pointer ptr;
+    memcpy(g, gdt_expected, sizeof(gdt_expected));
+    memset(t, 0, sizeof(*t));
+    t->ist[IST_DOUBLE_FAULT - 1]  = (uint64_t)(uintptr_t)(ist + 1 * ist_size);
+    t->ist[IST_NMI - 1]           = (uint64_t)(uintptr_t)(ist + 2 * ist_size);
+    t->ist[IST_MACHINE_CHECK - 1] = (uint64_t)(uintptr_t)(ist + 3 * ist_size);
+    t->iopb_offset = sizeof(struct tss);
+    set_tss_descriptor_in(g, GDT_TSS / 8, (uint64_t)(uintptr_t)t, sizeof(struct tss) - 1);
+    ptr.limit = 7 * sizeof(uint64_t) - 1;
+    ptr.base  = (uint64_t)(uintptr_t)g;
     gdt_load(&ptr, GDT_KERNEL_CODE, GDT_KERNEL_DATA);
     tss_load(GDT_TSS);
 }

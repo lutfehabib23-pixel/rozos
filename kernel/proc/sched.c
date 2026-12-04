@@ -42,6 +42,12 @@ extern void switch_context(uint64_t *save_rsp, uint64_t new_rsp);
 extern char kthread_start[], user_thread_start[];
 
 static struct cpu_local cpu0;
+
+/* ধাপ ২০ক: অন্য কোরের GS_BASE-এর জন্য শূন্য struct cpu_local (২০খ-এ সেখানে নিজের current) */
+void *sched_new_cpu_local(void)
+{
+    return kzalloc(sizeof(struct cpu_local));
+}
 static struct thread boot_thread;
 static struct thread *current;
 static struct thread *idle_thread;

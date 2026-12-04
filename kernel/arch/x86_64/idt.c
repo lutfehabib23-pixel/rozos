@@ -272,6 +272,15 @@ void interrupt_dispatch(struct interrupt_frame *frame)
     }
 }
 
+/* ধাপ ২০ক: অন্য কোরে একই IDT লোড */
+void idt_load(void)
+{
+    struct idt_pointer ptr;
+    ptr.limit = sizeof(idt) - 1;
+    ptr.base  = (uint64_t)(uintptr_t)idt;
+    __asm__ __volatile__("lidt %0" : : "m"(ptr) : "memory");
+}
+
 void idt_init(void)
 {
     struct idt_pointer ptr;
