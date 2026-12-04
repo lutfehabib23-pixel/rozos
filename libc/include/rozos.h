@@ -50,6 +50,25 @@ long rozos_kcmd(const char *cmd, char *buf, unsigned long len);
 /* ধাপ ১৯চ: চলমান প্রসেস — প্রতি সারি "pid ppid state cpu_ms threads mem_kib name\n" (লেখা বাইট) */
 long rozos_proc_list(char *buf, unsigned long len);
 
+/* ধাপ ২০গ: সিস্টেমের সংখ্যা এক ডাকে (Settings > Performance, syscall 512)।
+ * সময়/বাইটগুলো বুট থেকে মোট — দুবার পড়ে পার্থক্য নিলে প্রতি সেকেন্ডের হার।
+ * cpu_busy_ms[i] / (busy + idle) = কোর i কতটা ব্যস্ত। */
+#define ROZOS_SYSSTAT_CPUS 64
+struct rozos_sysstat {
+    unsigned int size;           /* কার্নেল যত বাইট ভরেছে */
+    unsigned int ncpu, online;   /* কোর: মোট, চালু */
+    unsigned int smp_mode;       /* 0 এক কোর, 1 সব কোরে প্রোগ্রাম, 2 smpidle, 3 nosmp */
+    unsigned long long uptime_ms;
+    unsigned long long mem_total, mem_free, mem_heap, mem_cache, mem_dirty;   /* বাইট */
+    unsigned int nproc, nthread, nuser_thread, pad;
+    unsigned long long switches, syscalls, interrupts;
+    unsigned long long disk_read, disk_write, net_rx, net_tx;                 /* বাইট */
+    unsigned long long cpu_busy_ms[ROZOS_SYSSTAT_CPUS], cpu_idle_ms[ROZOS_SYSSTAT_CPUS];
+    unsigned long long cpu_wait_ms[ROZOS_SYSSTAT_CPUS];   /* busy-র যে অংশ ঘুরে-ঘুরে অপেক্ষা (polling) */
+};
+/* ফেরত: ভরা বাইট, বা -1 + errno (পুরোনো কার্নেলে ENOSYS) */
+long rozos_sysstat(struct rozos_sysstat *st);
+
 #ifdef __cplusplus
 }
 #endif

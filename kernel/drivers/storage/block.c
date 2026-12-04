@@ -55,6 +55,28 @@ static struct block_wb_stats wb;       /* kmon usbstat/disks */
 static struct kmutex block_lock = KMUTEX_INIT("block");   /* ধাপ ৬; ২৫খ-এ ওপরে আনা */
 struct thread *block_lock_owner(void) { return block_lock.owner; }   /* ধাপ ২৭ক-৪: hangwatch */
 
+/* ধাপ ২০গ: ডিস্কে আসলে কত বাইট পড়া/লেখা হলো (Settings > Performance-এ প্রতি সেকেন্ডের গতি) */
+static volatile uint64_t io_read_bytes, io_write_bytes;
+static int phys_read(struct block_device *dev, uint64_t lba, uint32_t n, void *buf)
+{
+    io_read_bytes += (uint64_t)n * dev->sector_size;
+    return dev->ops->read(dev, lba, n, buf);
+}
+static int phys_write(struct block_device *dev, uint64_t lba, uint32_t n, const void *buf)
+{
+    io_write_bytes += (uint64_t)n * dev->sector_size;
+    return dev->ops->write(dev, lba, n, buf);
+}
+void block_io_stats(uint64_t *read_bytes, uint64_t *write_bytes, uint64_t *cache_bytes, uint64_t *dirty_bytes)
+{
+    size_t i, used = 0;
+    for (i = 0; i < CACHE_ENTRIES; i++) if (cache[i].valid && cache[i].data) used++;
+    *read_bytes = io_read_bytes;
+    *write_bytes = io_write_bytes;
+    *cache_bytes = (uint64_t)used * CHUNK_SIZE;
+    *dirty_bytes = (uint64_t)dirty_count * CHUNK_SIZE;
+}
+
 /* ---------- নিবন্ধন ---------- */
 
 static int64_t dev_file_read(void *ctx, uint64_t off, void *buf, size_t len)
@@ -337,7 +359,7 @@ static int load_chunk(struct block_device *dev, uint64_t chunk, struct cache_ent
     if (n * dev->sector_size < CHUNK_SIZE) {
         memset(e->data, 0, CHUNK_SIZE);
     }
-    err = dev->ops->read(dev, lba, n, e->data);
+    err = phys_read(dev, lba, n, e->data);
     dev->reads++;
     if (err < 0) {
         return err;
@@ -452,7 +474,7 @@ static int do_block_write_bytes(struct block_device *dev, uint64_t offset, const
                     memcpy(c->data, in_buf + i * CHUNK_SIZE, CHUNK_SIZE);
                 }
             }
-            err = dev->ops->write(dev, first_lba, (uint32_t)(big / ss), in_buf);
+            err = phys_write(dev, first_lba, (uint32_t)(big / ss), in_buf);
             dev->writes++;
             for (i = 0; chunk + i <= last; i++) {
                 struct cache_entry *c = cache_find(dev, chunk + i);
@@ -498,7 +520,7 @@ static int do_block_write_bytes(struct block_device *dev, uint64_t offset, const
         chunk_sectors(dev, chunk, &first_lba);
         s_first = (uint32_t)(in / ss);
         s_last = (uint32_t)((in + n - 1) / ss);
-        err = dev->ops->write(dev, first_lba + s_first, s_last - s_first + 1, e->data + s_first * ss);
+        err = phys_write(dev, first_lba + s_first, s_last - s_first + 1, e->data + s_first * ss);
         dev->writes++;
         if (err < 0) {
             cache_drop(e);                           /* ডিস্কের সাথে না মিললে cache বাতিল */
@@ -586,12 +608,12 @@ static int flush_one_run(struct block_device *only)
         }
     }
     if (run == 1) {
-        err = dev->ops->write(dev, lba, n, first->data);
+        err = phys_write(dev, lba, n, first->data);
     } else {
         for (i = 0; i < run; i++) {
             memcpy(flush_buf + i * CHUNK_SIZE, cache_find(dev, first->chunk + i)->data, CHUNK_SIZE);
         }
-        err = dev->ops->write(dev, lba, (uint32_t)(run * (CHUNK_SIZE / ss)), flush_buf);
+        err = phys_write(dev, lba, (uint32_t)(run * (CHUNK_SIZE / ss)), flush_buf);
     }
     dev->writes++;
     wb.commands++;
@@ -766,7 +788,7 @@ int block_write_direct(struct block_device *dev, uint64_t offset, const void *bu
                 if (cache[i].dirty) {                /* ধাপ ২৫খ: আংশিক chunk-এর বাকিটা হারাবে না */
                     uint64_t lba;
                     uint32_t n = chunk_sectors(dev, cache[i].chunk, &lba);
-                    if (dev->ops->write(dev, lba, n, cache[i].data) < 0) err = -EIO;
+                    if (phys_write(dev, lba, n, cache[i].data) < 0) err = -EIO;
                     dev->writes++;
                 }
                 cache_drop(&cache[i]);
@@ -774,7 +796,7 @@ int block_write_direct(struct block_device *dev, uint64_t offset, const void *bu
         }
         while (len && !err) {
             size_t n = len > 256 * 1024 ? 256 * 1024 : len;
-            err = dev->ops->write(dev, offset / ss, (uint32_t)(n / ss), in);
+            err = phys_write(dev, offset / ss, (uint32_t)(n / ss), in);
             dev->writes++;
             in += n;
             offset += n;

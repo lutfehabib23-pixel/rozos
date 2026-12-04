@@ -1,6 +1,7 @@
 # settings - desktop settings and system information (phase 19f)
   `settings`             (Start > System > Settings, or right-click the desktop)
-  `settings wallpaper`   open at a page: wallpaper icons system processes disks network fonts
+  `settings wallpaper`   open at a page: wallpaper icons system performance
+                         processes disks network fonts time
 Pages (the list on the left):
   Wallpaper      click a picture of /usr/share/images to use it at once;
                  Browse... (any picture), None (plain colour); style
@@ -10,15 +11,55 @@ Pages (the list on the left):
                  (name + command, own window or terminal); Remove.
                  They are .app files in /home/Desktop.
   System         rozOS version, date, running time, memory (RAM) used and
-                 free, number of processes.
-  Processes      every running program: pid, name, state, CPU time,
-                 threads, memory - refreshed every second. End process
-                 sends it SIGTERM (asks first; init cannot be ended).
+                 free, number of processes, the CPU's name and how many
+                 cores are in use; "Performance..." opens the next page.
+  Performance    (phase 20c) live, refreshed every second, graphs of the
+                 last 60 seconds - see "Performance page" below.
+  Processes      every running program: pid, name, state, CPU time (all
+                 its threads), threads, memory and CPU % - refreshed every
+                 second. CPU 100% = one core fully used, so a program with
+                 4 busy threads can show 400%. End process sends it
+                 SIGTERM (asks first; init cannot be ended).
   Disks          every mounted file system: size, used, free.
   Network        the network card: address, gateway, DNS, MAC, packets.
   Fonts          the smooth font of menus/buttons/titles and of the
                  terminal and Code, with size and a sample; Apply saves
                  it in /etc/rozos.conf for new windows ([[fonts]]).
 q or Esc closes. In C the same information comes from sysinfo(),
-statvfs() and rozos_proc_list() - see [[cref]].
+statvfs(), rozos_proc_list() and rozos_sysstat() - see [[cref]].
+
+== Performance page (phase 20c) ==
+  settings performance
+- CPU: total use of all cores in %, the CPU's name, how many cores
+  are online and how they are used (see [[smp]]), and a 60-second
+  graph. Below it one small graph per core ("3: 45%").
+- "(N% of it is waiting)" and "(w N)" on a core: part of the busy
+  time is the kernel waiting in a loop (a program's poll/read on a
+  pipe, terminal or socket checks again and again instead of sleeping).
+  On the desktop CPU 0 therefore shows about 100% (w 99) even when
+  nothing happens - this is known and is the next thing to fix (the
+  waits will really sleep). The other cores show only real work.
+- Memory: used of total, a graph, free, what the kernel itself uses,
+  the disk cache and how much of it is still to be written to disk.
+- System: running time, processes and threads, and per second: thread
+  switches, syscalls, device interrupts, disk read/write and network
+  in/out.
+Example - see the cores work:
+  1. Open Settings > Performance.
+  2. In a terminal: `smptest 4 400`
+  3. The per-core graphs go up to about 100% while it runs.
+Example - your own program (C):
+  #include <stdio.h>
+  #include <rozos.h>
+  int main(void) {
+      struct rozos_sysstat s;
+      if (rozos_sysstat(&s) < 0) return 1;
+      printf("%u cores, %llu MiB free, %u processes\n", s.online,
+             s.mem_free >> 20, s.nproc);
+      printf("CPU 0: busy %llu ms, idle %llu ms since boot\n",
+             s.cpu_busy_ms[0], s.cpu_idle_ms[0]);
+      return 0;
+  }
+  Read it twice, one second apart, and subtract: busy/(busy+idle) =
+  how busy a core was in that second.
 See [[desktop]], [[mount]], [[kmon]].

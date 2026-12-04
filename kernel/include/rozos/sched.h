@@ -53,6 +53,7 @@ struct thread {
     int cpu;                             /* শেষ যে কোরে চলেছে */
     int entry_cpu;                       /* শেষ syscall যে কোর থেকে এসেছিল (getcpu) */
     int want_iret;                       /* sched_force_iret — কোর বদলালেও যেন হারায় না */
+    int in_relax;                        /* ধাপ ২০গ: sched_relax-এ ঘুরে অপেক্ষা (Performance-এ "waiting") */
     struct process *proc;
     struct thread *next;                 /* সব থ্রেডের তালিকা */
 };
@@ -99,6 +100,9 @@ int  sched_space_on_ap(struct vmm_space *sp);   /* কোন AP-তে লোড
 void sched_kick_aps(void);
 struct thread *sched_cpu_current(unsigned index);
 void sched_finish_switch(void);
+/* ধাপ ২০গ: Settings > Performance (syscall 512) */
+int  sched_cpu_times(unsigned index, uint64_t *busy_ms, uint64_t *idle_ms, uint64_t *wait_ms);
+void sched_thread_counts(unsigned *all, unsigned *user);
 ROZ_NORETURN void sched_thread_exit(void);
 
 /* অপেক্ষার লুপের জন্য (আগের cpu_sti_hlt()-এর জায়গায়): IF = 0 অবস্থায় ডাকা হয়,

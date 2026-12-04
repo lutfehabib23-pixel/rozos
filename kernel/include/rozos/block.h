@@ -93,5 +93,7 @@ struct block_wb_stats {
 };
 void block_wb_get_stats(struct block_wb_stats *out);
 void block_wb_reset_stats(void);
+/* ধাপ ২০গ: বুট থেকে ডিস্কে পড়া/লেখা বাইট, cache-এ কত, তার কত এখনো লেখা বাকি */
+void block_io_stats(uint64_t *read_bytes, uint64_t *write_bytes, uint64_t *cache_bytes, uint64_t *dirty_bytes);
 
 #endif

@@ -58,6 +58,8 @@ struct cpu_local {
     struct thread *last;                 /* AP: শেষ যে থ্রেড চালিয়েছে (round-robin) */
     void *rsp0;                          /* এই কোরের TSS-এর rsp0 ঘর (unaligned, memcpy) */
     struct vmm_space *volatile space;    /* AP: এখন যে ঠিকানা-স্থান লোড (NULL = কার্নেল) */
+    volatile uint64_t busy_ms, idle_ms;  /* ধাপ ২০গ: এই কোর কত ms কাজে, কত ms ফাঁকা (Settings > Performance) */
+    volatile uint64_t wait_ms;           /* busy-র মধ্যে sched_relax-এ ঘুরে অপেক্ষা (ঘুম নয়, polling) */
 };
 
 extern void switch_context(uint64_t *save_rsp, uint64_t new_rsp);
@@ -448,11 +450,18 @@ void sched_finish_switch(void)
 /* ফাঁকা কোনো AP-কে জাগানো (resume_any থ্রেড READY হয়েছে) */
 static void kick_idle_ap(void)
 {
-    unsigned i;
-    if (!ap_sched) return;
-    for (i = 1; i < ncls; i++) {
+    /* ধাপ ২০গ: পালা করে — আগে সবসময় প্রথম ফাঁকা কোর (CPU 1) জাগত, তাতে কাজ এক কোরে জমত */
+    static unsigned kick_rr;
+    unsigned k, n;
+    if (!ap_sched || ncls < 2) return;
+    n = ncls - 1;
+    for (k = 0; k < n; k++) {
+        unsigned i = 1 + (kick_rr + k) % n;
         if (cls[i] && cls[i]->current == cls[i]->idle) {
-            if (smp_send_resched(i) == 0) return;
+            if (smp_send_resched(i) == 0) {
+                kick_rr = i % n;                 /* পরের বার এর পরের কোর থেকে খোঁজা */
+                return;
+            }
         }
     }
 }
@@ -508,6 +517,11 @@ static void sched_tick(uint64_t ticks)
     }
     if (CUR) {
         CUR->cpu_ticks++;
+        if (CUR == idle_thread) cpu0.idle_ms++;  /* ধাপ ২০গ (CPU 0-র টাইমার 1000 Hz = 1 ms) */
+        else {
+            cpu0.busy_ms++;
+            if (CUR->in_relax) cpu0.wait_ms++;
+        }
     }
     spin_lock(&sched_lock);                  /* ধাপ ২০খ: AP-ও তালিকা দেখে */
     for (t = all_threads; t; t = t->next) {
@@ -530,7 +544,36 @@ void sched_ap_tick(void)
     if (cl->current && cl->current != cl->idle) {
         cl->current->cpu_ticks += 10;
         cl->need_resched = 1;
+        cl->busy_ms += 10;                   /* ধাপ ২০গ */
+    } else {
+        cl->idle_ms += 10;
     }
+}
+
+/* ধাপ ২০গ: কোরের ব্যস্ত/ফাঁকা সময় (ms, বুট থেকে); কোর না থাকলে -1 */
+int sched_cpu_times(unsigned index, uint64_t *busy_ms, uint64_t *idle_ms, uint64_t *wait_ms)
+{
+    if (index >= ncls || !cls[index]) return -1;
+    *busy_ms = cls[index]->busy_ms;
+    *idle_ms = cls[index]->idle_ms;
+    *wait_ms = cls[index]->wait_ms;
+    return 0;
+}
+
+/* ধাপ ২০গ: চালু থ্রেড (মৃত বাদ) — সব আর শুধু প্রোগ্রামের */
+void sched_thread_counts(unsigned *all, unsigned *user)
+{
+    struct thread *t;
+    unsigned a = 0, u = 0;
+    uint64_t f = spin_lock_irqsave(&sched_lock);
+    for (t = all_threads; t; t = t->next) {
+        if (t->state == THREAD_DEAD) continue;
+        a++;
+        if (t->proc) u++;
+    }
+    spin_unlock_irqrestore(&sched_lock, f);
+    *all = a;
+    *user = u;
 }
 
 /* resched IPI পেলে (যেকোনো কোরে) */
@@ -678,6 +721,9 @@ void sched_thread_exit(void)
 
 void sched_relax(void)
 {
+    /* ধাপ ২০গ: অপেক্ষার লুপে আছি — ইউজার-মোডে ফেরা পর্যন্ত (sched_return_to_user) টিক "waiting"-এ গোনা;
+     * লুপের মাঝের fd দেখা আর থ্রেড-বদলের সময়ও এর অংশ */
+    if (CUR) CUR->in_relax = 1;
     if (active && others_ready()) {
         schedule();
         cpu_sti();
@@ -754,6 +800,7 @@ static int needs_kernel(struct thread *t)
 
 void sched_return_to_user(struct interrupt_frame *frame)
 {
+    if (CUR) CUR->in_relax = 0;                  /* ধাপ ২০গ: অপেক্ষা শেষ, প্রোগ্রামে ফিরছি */
     if (!active) {
         return;
     }

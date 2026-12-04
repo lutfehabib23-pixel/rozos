@@ -6,6 +6,10 @@
 #include <rozos/proc.h>
 #include <rozos/sched.h>
 #include <rozos/smp.h>
+#include <rozos/block.h>
+#include <rozos/pmm.h>
+#include <rozos/net.h>
+#include <arch/x86_64/pic.h>
 #include <rozos/string.h>
 #include <rozos/uaccess.h>
 #include <rozos/timer.h>
@@ -215,7 +219,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.29.1-phase20b", "phase20b", "x86_64", "(none)"
+        "rozOS", "rozos", "0.29.2-phase20c", "phase20c", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -343,6 +347,11 @@ static int64_t sys_sysinfo(struct interrupt_frame *f, uint64_t uinfo, uint64_t a
     return copy_to_user((void *)(uintptr_t)uinfo, &si, sizeof(si)) < 0 ? -EFAULT : 0;
 }
 
+static void add_ticks(struct thread *t, void *arg)
+{
+    *(uint64_t *)arg += t->cpu_ticks;
+}
+
 static int64_t sys_proclist(struct interrupt_frame *f, uint64_t ubuf, uint64_t len, uint64_t a3,
                             uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -357,7 +366,10 @@ static int64_t sys_proclist(struct interrupt_frame *f, uint64_t ubuf, uint64_t l
     for (i = 0; i < proc_count() && o + 1 < len; i++) {
         struct process *p = proc_at(i);
         const char *state = p->state == PROC_ZOMBIE ? "zombie" : p->thread ? sched_state_name(p->thread->state) : "?";
-        uint64_t ms = p->thread ? p->thread->cpu_ticks * 1000 / hz : 0;
+        uint64_t ticks = 0, ms;
+        if (p->state != PROC_ZOMBIE) sched_for_each_proc_thread(p, add_ticks, &ticks);   /* ধাপ ২০গ: সব থ্রেডের */
+        if (!ticks && p->thread) ticks = p->thread->cpu_ticks;
+        ms = ticks * 1000 / hz;
         uint64_t kib = p->state == PROC_ZOMBIE ? 0 : vmm_user_pages(p->space) * 4;
         o += (size_t)ksnprintf(k + o, len - o, "%d %d %s %llu %d %llu %s\n", p->pid, p->ppid, state,
                                (unsigned long long)ms, p->state == PROC_ZOMBIE ? 0 : p->nthreads,
@@ -367,6 +379,67 @@ static int64_t sys_proclist(struct interrupt_frame *f, uint64_t ubuf, uint64_t l
     if (copy_to_user((void *)(uintptr_t)ubuf, k, o + 1) < 0) o = (size_t)-EFAULT;
     kfree(k);
     return (int64_t)o;
+}
+
+/* ধাপ ২০গ: rozos_sysstat (512) — Settings > Performance-এর সব সংখ্যা এক ডাকে।
+ * libc/include/rozos.h-এর struct rozos_sysstat-এর সাথে হুবহু মেলাতে হবে (শুধু শেষে নতুন ঘর যোগ)। */
+#define SYSSTAT_CPUS 64
+struct k_sysstat {
+    uint32_t size, ncpu, online, smp_mode;      /* smp_mode: 0 এক কোর, 1 সব কোরে প্রোগ্রাম, 2 smpidle, 3 nosmp */
+    uint64_t uptime_ms;
+    uint64_t mem_total, mem_free, mem_heap, mem_cache, mem_dirty;   /* বাইট */
+    uint32_t nproc, nthread, nuser_thread, pad;
+    uint64_t switches, syscalls, interrupts;
+    uint64_t disk_read, disk_write, net_rx, net_tx;                 /* বাইট, বুট থেকে */
+    uint64_t cpu_busy_ms[SYSSTAT_CPUS], cpu_idle_ms[SYSSTAT_CPUS];
+    uint64_t cpu_wait_ms[SYSSTAT_CPUS];         /* busy-র যে অংশ sched_relax-এ ঘুরে অপেক্ষা */
+};
+
+static int64_t sys_rozos_sysstat(struct interrupt_frame *f, uint64_t ubuf, uint64_t len, uint64_t a3,
+                                 uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct k_sysstat *s;
+    struct pmm_stats pm;
+    struct heap_stats hs;
+    unsigned i, all, user;
+    size_t n;
+    int64_t r;
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    s = (struct k_sysstat *)kzalloc(sizeof(*s));
+    if (!s) return -ENOMEM;
+    s->size = sizeof(*s);
+    s->ncpu = smp_cpu_count() ? smp_cpu_count() : 1;
+    s->online = smp_online_count() ? smp_online_count() : 1;
+    if (s->ncpu <= 1) s->smp_mode = 0;
+    else if (s->online <= 1) s->smp_mode = 3;
+    else s->smp_mode = sched_aps_enabled() ? 1 : 2;
+    s->uptime_ms = timer_uptime_ms();
+    pmm_get_stats(&pm);
+    s->mem_total = pm.usable_pages * PMM_PAGE_SIZE;
+    s->mem_free = pm.free_pages * PMM_PAGE_SIZE;
+    heap_get_stats(&hs);
+    for (i = 0; i < HEAP_CLASS_COUNT; i++) s->mem_heap += hs.class_pages[i] * PMM_PAGE_SIZE;
+    s->mem_heap += hs.large_pages * PMM_PAGE_SIZE;
+    block_io_stats(&s->disk_read, &s->disk_write, &s->mem_cache, &s->mem_dirty);
+    s->nproc = (uint32_t)proc_count();
+    sched_thread_counts(&all, &user);
+    s->nthread = all;
+    s->nuser_thread = user;
+    s->switches = sched_switch_count();
+    s->syscalls = syscall_count();
+    for (i = 0; i < PIC_IRQ_COUNT; i++) s->interrupts += irq_count((uint8_t)i);
+    for (i = 0; i < 8; i++) {
+        struct net_device *d = net_get_device((int)i);
+        if (!d) break;
+        s->net_rx += d->rx_bytes;
+        s->net_tx += d->tx_bytes;
+    }
+    for (i = 0; i < SYSSTAT_CPUS && i < s->ncpu; i++)
+        sched_cpu_times(i, &s->cpu_busy_ms[i], &s->cpu_idle_ms[i], &s->cpu_wait_ms[i]);
+    n = len < sizeof(*s) ? (size_t)len : sizeof(*s);
+    r = copy_to_user((void *)(uintptr_t)ubuf, s, n) < 0 ? -EFAULT : (int64_t)n;
+    kfree(s);
+    return r;
 }
 
 static int64_t sys_rozos_kmon(struct interrupt_frame *f, uint64_t a1, uint64_t a2, uint64_t a3,
@@ -558,6 +631,7 @@ void sys_proc_register(void)
     syscall_register(227, sys_clock_settime, "clock_settime");      /* ধাপ ২৮ক */
     syscall_register(204, sys_sched_getaffinity, "sched_getaffinity");   /* ধাপ ২০খ */
     syscall_register(309, sys_getcpu, "getcpu");
+    syscall_register(512, sys_rozos_sysstat, "rozos_sysstat");      /* ধাপ ২০গ */
     proc_signal_init();                          /* ধাপ ১৬খ-১: rt_sigaction … sigaltstack, alarm */
     futex_init();                                /* ধাপ ১৬খ-২ */
 }

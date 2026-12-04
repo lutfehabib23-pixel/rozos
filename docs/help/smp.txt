@@ -67,7 +67,13 @@ With one core the speed-up is about 1.0x.
 - sched_getcpu(): the core the thread ran on at its last syscall
   (syscall 309, getcpu). Kernel work itself always runs on CPU 0.
 
-=== Example 3: watch it in kmon ===
+=== Example 3: watch it in Settings (phase 20c) ===
+Settings > Performance shows every core as a live graph, the total
+CPU use, memory, and switches/syscalls per second - see [[settings]].
+Since phase 20c a woken program goes to the idle cores in turn (before,
+CPU 1 was always woken first and got most of the work).
+
+=== Example 4: watch it in kmon ===
   kmon:/> cpus
   CPU  LAPIC ... IPIs (resched/tlb)  running
     0      0 ... 2610/0              kmon (kernel, devices, clock)

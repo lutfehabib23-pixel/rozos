@@ -1,12 +1,14 @@
 /* rozOS — settings: ডেস্কটপ আর সিস্টেমের সেটিং ও তথ্য (ধাপ ১৯চ)
  *
- *   settings [wallpaper|icons|system|processes|disks|network|fonts]
+ *   settings [wallpaper|icons|system|performance|processes|disks|network|fonts|time]
  *
  *   Wallpaper      /usr/share/images-এর ছবি থাম্বনেইলে, ক্লিকেই বসে; Browse..., None;
  *                  ধরন Stretch / Fill; শুরুতে লোগো (splash) চালু/বন্ধ → /etc/rozos.conf
  *                  (rozwm প্রতি সেকেন্ডে দেখে, তাই সাথে সাথে বদলায়)
  *   Desktop icons  Start মেনুর প্রোগ্রাম ডেস্কটপে যোগ, নিজের কমান্ড যোগ, মোছা — /home/Desktop-এর .app ফাইল
- *   System         rozOS সংস্করণ, চালু থাকার সময়, RAM (sysinfo), প্রসেস
+ *   System         rozOS সংস্করণ, চালু থাকার সময়, RAM (sysinfo), প্রসেস, CPU-র নাম আর কোর
+ *   Performance    ধাপ ২০গ: মোট CPU আর প্রতিটা কোরের ব্যস্ততা (৬০ সেকেন্ডের গ্রাফ), মেমোরি, disk cache,
+ *                  প্রসেস/থ্রেড, প্রতি সেকেন্ডে থ্রেড-বদল/syscall/interrupt, ডিস্ক আর নেটের গতি (rozos_sysstat)
  *   Processes      চলমান প্রসেস (rozos_proc_list), প্রতি সেকেন্ডে হালনাগাদ, End process
  *   Disks          mount করা ডিস্ক — মাপ, ব্যবহার, খালি (statvfs)
  *   Network        নেটওয়ার্ক কার্ড — ঠিকানা, MAC, প্যাকেট (rozos_netinfo)
@@ -42,9 +44,9 @@
 #define MAXAPP      96
 #define MAXROW      128
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PROC, S_DISKS, S_NET, S_FONTS, S_TIME, S_COUNT };   /* ২৩ক Fonts, ২৮ক Date & Time */
-static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Processes", "Disks", "Network",
-                                               "Fonts", "Date & Time" };
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_FONTS, S_TIME, S_COUNT };   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance */
+static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
+                                               "Network", "Fonts", "Date & Time" };
 static int section, nav_top;
 static char status[200];
 
@@ -370,6 +372,9 @@ static void bar(gfx_surface *s, int x, int y, int w, int h, unsigned long long u
     gfx_fill_rect(s, x + 2, y + 2, fw, h - 4, used * 10 > total * 9 ? GFX_RGB(210, 70, 60) : GFX_RGB(70, 150, 220));
 }
 
+static char cpu_name[64];                    /* ধাপ ২০গ: System আর Performance */
+static void cpu_brand(char *out, size_t n);
+
 static void page_system(ui_ctx *u, int x, int y, int w, int h)
 {
     const struct ui_theme *T = ui_theme_get();
@@ -417,9 +422,15 @@ static void page_system(ui_ctx *u, int x, int y, int w, int h)
         ui_label(u->s, x, yy, line, T->text);
         yy += 24;
     }
-    snprintf(line, sizeof(line), "CPU: %s, rozOS uses one core (more cores: planned)", un.machine);
-    ui_label(u->s, x, yy, line, T->text);
-    yy += 34;
+    {
+        /* ধাপ ২০গ: আসল কোর-সংখ্যা (আগে "one core" লেখা ছিল) */
+        long cores = sysconf(_SC_NPROCESSORS_ONLN);
+        if (!cpu_name[0]) cpu_brand(cpu_name, sizeof(cpu_name));
+        snprintf(line, sizeof(line), "CPU: %s, %ld core%s in use", cpu_name, cores, cores == 1 ? "" : "s");
+        ui_label(u->s, x, yy, line, T->text);
+        yy += 34;
+    }
+    if (ui_do_button(u, x + 160, yy, 150, 28, "Performance...")) section = S_PERF;
     /* ধাপ ২১: ভার্সন, বিল্ড নম্বর, CPU-র নাম — About উইন্ডোতে */
     if (ui_do_button(u, x, yy, 150, 28, "About rozOS...")) {
         const char *argv[2];
@@ -429,9 +440,227 @@ static void page_system(ui_ctx *u, int x, int y, int w, int h)
     }
 }
 
+/* ================= Performance (ধাপ ২০গ) =================
+ * প্রতি সেকেন্ডে rozos_sysstat (syscall 512) পড়ে আগের বারের সাথে পার্থক্য: কোর-প্রতি ব্যস্ততা, মোট CPU,
+ * মেমোরি, ডিস্ক/নেটের গতি, প্রতি সেকেন্ডে থ্রেড-বদল/syscall/interrupt। শেষ ৬০ সেকেন্ডের গ্রাফ। */
+
+#define HIST 60
+static struct rozos_sysstat st_now, st_prev;
+static int st_have, st_ok = 1;
+static long st_last;
+static unsigned char hist_cpu[HIST], hist_mem[HIST];
+static unsigned char hist_core[ROZOS_SYSSTAT_CPUS][HIST];
+static int hist_n;
+static int core_pct[ROZOS_SYSSTAT_CPUS], core_wait[ROZOS_SYSSTAT_CPUS], total_pct, total_wait;
+static unsigned long long rate_switch, rate_sys, rate_irq, rate_dr, rate_dw, rate_rx, rate_tx;
+static void cpu_brand(char *out, size_t n)          /* about.c-র মতো (cpuid 0x80000002..4) */
+{
+    unsigned r[12], i, a, b, c, d;
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u), "c"(0));
+    if (a < 0x80000004u) { snprintf(out, n, "x86-64 CPU"); return; }
+    for (i = 0; i < 3; i++) {
+        __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000002u + i), "c"(0));
+        r[i * 4] = a; r[i * 4 + 1] = b; r[i * 4 + 2] = c; r[i * 4 + 3] = d;
+    }
+    {
+        const char *s = (const char *)r;
+        size_t k = 0;
+        while (*s == ' ') s++;
+        for (; k + 1 < n && *s && s < (const char *)r + 48; s++) out[k++] = *s;
+        while (k && out[k - 1] == ' ') k--;
+        out[k] = '\0';
+    }
+}
+
+static void push_hist(unsigned char *h, int v)
+{
+    memmove(h, h + 1, HIST - 1);
+    h[HIST - 1] = (unsigned char)(v < 0 ? 0 : v > 100 ? 100 : v);
+}
+
+static unsigned long long per_sec(unsigned long long now, unsigned long long prev, unsigned long long ms)
+{
+    return now >= prev && ms ? (now - prev) * 1000ULL / ms : 0;
+}
+
+static void sample_stats(void)
+{
+    unsigned i, n;
+    unsigned long long ms, busy_sum = 0, all_sum = 0, wait_sum = 0;
+    if (rozos_sysstat(&st_now) < 0) {
+        st_ok = 0;
+        return;
+    }
+    st_ok = 1;
+    if (!cpu_name[0]) cpu_brand(cpu_name, sizeof(cpu_name));
+    n = st_now.ncpu > ROZOS_SYSSTAT_CPUS ? ROZOS_SYSSTAT_CPUS : st_now.ncpu;
+    if (st_have) {
+        ms = st_now.uptime_ms - st_prev.uptime_ms;
+        for (i = 0; i < n; i++) {
+            unsigned long long b = st_now.cpu_busy_ms[i] - st_prev.cpu_busy_ms[i],
+                               d = st_now.cpu_idle_ms[i] - st_prev.cpu_idle_ms[i];
+            unsigned long long wt = st_now.cpu_wait_ms[i] - st_prev.cpu_wait_ms[i];
+            core_pct[i] = b + d ? (int)(b * 100 / (b + d)) : 0;
+            core_wait[i] = b + d ? (int)(wt * 100 / (b + d)) : 0;
+            busy_sum += b;
+            wait_sum += wt;
+            all_sum += b + d;
+            push_hist(hist_core[i], core_pct[i]);
+        }
+        total_pct = all_sum ? (int)(busy_sum * 100 / all_sum) : 0;
+        total_wait = all_sum ? (int)(wait_sum * 100 / all_sum) : 0;
+        rate_switch = per_sec(st_now.switches, st_prev.switches, ms);
+        rate_sys = per_sec(st_now.syscalls, st_prev.syscalls, ms);
+        rate_irq = per_sec(st_now.interrupts, st_prev.interrupts, ms);
+        rate_dr = per_sec(st_now.disk_read, st_prev.disk_read, ms);
+        rate_dw = per_sec(st_now.disk_write, st_prev.disk_write, ms);
+        rate_rx = per_sec(st_now.net_rx, st_prev.net_rx, ms);
+        rate_tx = per_sec(st_now.net_tx, st_prev.net_tx, ms);
+        push_hist(hist_cpu, total_pct);
+        push_hist(hist_mem, st_now.mem_total ? (int)((st_now.mem_total - st_now.mem_free) * 100 / st_now.mem_total) : 0);
+        if (hist_n < HIST) hist_n++;
+    }
+    st_prev = st_now;
+    st_have = 1;
+}
+
+/* গ্রাফ: ডান দিকে নতুন, ০-১০০% */
+static void graph(gfx_surface *s, int x, int y, int w, int h, const unsigned char *hv, int count, uint32_t col, uint32_t fill)
+{
+    const struct ui_theme *T = ui_theme_get();
+    int i, px = -1, py = 0, gy;
+    ui_sunken(s, x, y, w, h, T->field);
+    for (gy = 1; gy < 4; gy++) gfx_fill_rect(s, x + 2, y + gy * h / 4, w - 4, 1, GFX_RGB(40, 46, 50));
+    if (count > HIST) count = HIST;
+    for (i = HIST - count; i < HIST; i++) {
+        int cx = x + 2 + (int)((long)(i) * (w - 5) / (HIST - 1));
+        int cy = y + h - 3 - hv[i] * (h - 6) / 100;
+        if (px >= 0) {
+            int xx;
+            for (xx = px + 1; xx <= cx; xx++) {
+                int yy = py + (cy - py) * (xx - px) / (cx - px ? cx - px : 1);
+                gfx_fill_rect(s, xx, yy, 1, y + h - 2 - yy, fill);
+            }
+            gfx_line(s, px, py, cx, cy, col);
+        }
+        px = cx;
+        py = cy;
+    }
+}
+
+static void rate_text(char *out, size_t n, unsigned long long bps)
+{
+    if (bps >= 1024ULL * 1024) snprintf(out, n, "%.1f MiB/s", bps / (1024.0 * 1024));
+    else if (bps >= 1024) snprintf(out, n, "%.1f KiB/s", bps / 1024.0);
+    else snprintf(out, n, "%llu B/s", bps);
+}
+
+static void page_performance(ui_ctx *u, int x, int y, int w, int h)
+{
+    const struct ui_theme *T = ui_theme_get();
+    char line[200], a[32], b[32], c[32];
+    unsigned i, n, cols, rows;
+    int yy = y + 2, cw, ch, gw = w - 10;
+    static const char *const mode[4] = { "one core", "programs on all cores, kernel on CPU 0",
+                                         "smpidle - programs only on CPU 0", "nosmp - only CPU 0 started" };
+    if (!st_have || u->now - st_last >= 1000) {
+        sample_stats();
+        st_last = u->now;
+    }
+    if (!st_ok) {
+        ui_label(u->s, x, yy, "This kernel has no performance counters (syscall 512) - update rozOS.", T->text);
+        return;
+    }
+    n = st_now.ncpu > ROZOS_SYSSTAT_CPUS ? ROZOS_SYSSTAT_CPUS : st_now.ncpu;
+
+    /* --- CPU: মোট + ইতিহাস --- */
+    snprintf(line, sizeof(line), "CPU  %d%%   %s", hist_n ? total_pct : 0, cpu_name);
+    if (hist_n && total_wait > 0) {
+        /* ধাপ ২০গ: কার্নেলের অপেক্ষাগুলো এখনো ঘুমায় না, ঘুরে দেখে (polling) — সেই অংশ আলাদা */
+        char wt[48];
+        snprintf(wt, sizeof(wt), "  (%d%% of it is waiting)", total_wait);
+        strncat(line, wt, sizeof(line) - strlen(line) - 1);
+    }
+    ui_label(u->s, x, yy, line, T->text);
+    yy += 20;
+    snprintf(line, sizeof(line), "%u of %u cores online (%s)", st_now.online, st_now.ncpu, mode[st_now.smp_mode & 3]);
+    ui_label(u->s, x, yy, line, T->text_dim);
+    yy += 22;
+    graph(u->s, x, yy, gw, 70, hist_cpu, hist_n, GFX_RGB(90, 170, 240), GFX_RGB(30, 70, 110));
+    yy += 76;
+
+    /* --- কোর-প্রতি ঘর: ৮টা পর্যন্ত এক সারিতে --- */
+    cols = n > 8 ? 8 : (n ? n : 1);
+    rows = (n + cols - 1) / cols;
+    cw = gw / (int)cols;
+    ch = rows > 2 ? 30 : 46;
+    for (i = 0; i < n; i++) {
+        int cx = x + (int)(i % cols) * cw, cy = yy + (int)(i / cols) * (ch + 4);
+        graph(u->s, cx, cy, cw - 4, ch, hist_core[i], hist_n, GFX_RGB(90, 170, 240), GFX_RGB(30, 70, 110));
+        if (hist_n && core_wait[i] > 0)
+            snprintf(line, sizeof(line), "%u: %d%% (w %d)", i, core_pct[i], core_wait[i]);
+        else
+            snprintf(line, sizeof(line), "%u: %d%%", i, hist_n ? core_pct[i] : 0);
+        gfx_text(u->s, gfx_font_default(), cx + 4, cy + 3, line, T->text);
+    }
+    yy += (int)rows * (ch + 4) + 6;
+
+    /* --- মেমোরি (বাঁ) আর সিস্টেম (ডান) --- */
+    {
+        int half = gw / 2 - 4, gh = y + h - yy - 4, ly, rx = x + half + 8;
+        unsigned long long used = st_now.mem_total - st_now.mem_free;
+        if (gh < 150) gh = 150;
+        ui_groupbox(u->s, x, yy, half, gh, "Memory");
+        ly = yy + 22;
+        human(a, sizeof(a), used);
+        human(b, sizeof(b), st_now.mem_total);
+        snprintf(line, sizeof(line), "%s of %s (%d%%)", a, b,
+                 st_now.mem_total ? (int)(used * 100 / st_now.mem_total) : 0);
+        ui_label(u->s, x + 10, ly, line, T->text);
+        ly += 22;
+        graph(u->s, x + 10, ly, half - 20, 40, hist_mem, hist_n, GFX_RGB(180, 120, 230), GFX_RGB(70, 45, 95));
+        ly += 46;
+        human(a, sizeof(a), st_now.mem_free);
+        human(b, sizeof(b), st_now.mem_heap);
+        snprintf(line, sizeof(line), "free %s   kernel %s", a, b);
+        ui_label(u->s, x + 10, ly, line, T->text_dim);
+        ly += 20;
+        human(a, sizeof(a), st_now.mem_cache);
+        human(c, sizeof(c), st_now.mem_dirty);
+        snprintf(line, sizeof(line), "disk cache %s (to write %s)", a, c);
+        ui_label(u->s, x + 10, ly, line, T->text_dim);
+
+        ui_groupbox(u->s, rx, yy, half, gh, "System");
+        ly = yy + 22;
+        snprintf(line, sizeof(line), "up %lluh %02llum %02llus", st_now.uptime_ms / 3600000,
+                 st_now.uptime_ms / 60000 % 60, st_now.uptime_ms / 1000 % 60);
+        ui_label(u->s, rx + 10, ly, line, T->text);
+        ly += 20;
+        snprintf(line, sizeof(line), "%u processes, %u threads (%u kernel)", st_now.nproc, st_now.nthread,
+                 st_now.nthread - st_now.nuser_thread);
+        ui_label(u->s, rx + 10, ly, line, T->text);
+        ly += 20;
+        snprintf(line, sizeof(line), "%llu switches/s  %llu syscalls/s", rate_switch, rate_sys);
+        ui_label(u->s, rx + 10, ly, line, T->text_dim);
+        ly += 20;
+        snprintf(line, sizeof(line), "%llu interrupts/s (devices)", rate_irq);
+        ui_label(u->s, rx + 10, ly, line, T->text_dim);
+        ly += 20;
+        rate_text(a, sizeof(a), rate_dr);
+        rate_text(b, sizeof(b), rate_dw);
+        snprintf(line, sizeof(line), "disk  read %s  write %s", a, b);
+        ui_label(u->s, rx + 10, ly, line, T->text);
+        ly += 20;
+        rate_text(a, sizeof(a), rate_rx);
+        rate_text(b, sizeof(b), rate_tx);
+        snprintf(line, sizeof(line), "net   in %s  out %s", a, b);
+        ui_label(u->s, rx + 10, ly, line, T->text);
+    }
+}
+
 /* ================= Processes ================= */
 
-struct prow { int pid, ppid, threads; char state[16], name[40]; unsigned long long ms, kib; };
+struct prow { int pid, ppid, threads; char state[16], name[40]; unsigned long long ms, kib; int pct; };
 static struct prow procs[MAXROW];
 static char proc_lines[MAXROW][96];
 static const char *proc_ptrs[MAXROW];
@@ -444,6 +673,20 @@ static void read_procs(void)
     char *line, *save;
     long n = rozos_proc_list(buf, sizeof(buf) - 1);
     int sel_pid = proc_sel >= 0 && proc_sel < nprocs ? procs[proc_sel].pid : -1, i;
+    /* ধাপ ২০গ: CPU % = আগের পড়ার পরে কত ms CPU (সব থ্রেড) / কত ms সময় পেরোল (১০০% = এক কোর পুরো) */
+    static int old_pid[MAXROW];
+    static unsigned long long old_ms[MAXROW];
+    static int nold;
+    static long old_at;
+    long now_ms;
+    struct timespec ts;
+    long elapsed;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now_ms = (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    elapsed = old_at ? now_ms - old_at : 0;
+    nold = nprocs;
+    for (i = 0; i < nprocs; i++) { old_pid[i] = procs[i].pid; old_ms[i] = procs[i].ms; }
+    old_at = now_ms;
     nprocs = 0;
     if (n < 0) return;
     buf[n] = '\0';
@@ -451,8 +694,15 @@ static void read_procs(void)
         struct prow *p = &procs[nprocs];
         if (sscanf(line, "%d %d %15s %llu %d %llu %39[^\n]", &p->pid, &p->ppid, p->state, &p->ms, &p->threads,
                    &p->kib, p->name) != 7) continue;
-        snprintf(proc_lines[nprocs], sizeof(proc_lines[0]), "%5d  %-16.16s %-9s %7llu.%01llu s %3d %7llu KiB",
-                 p->pid, p->name, p->state, p->ms / 1000, p->ms / 100 % 10, p->threads, p->kib);
+        p->pct = 0;
+        for (i = 0; i < nold; i++) {
+            if (old_pid[i] == p->pid && p->ms >= old_ms[i] && elapsed > 0) {
+                p->pct = (int)((p->ms - old_ms[i]) * 100 / (unsigned long long)elapsed);
+                break;
+            }
+        }
+        snprintf(proc_lines[nprocs], sizeof(proc_lines[0]), "%5d  %-16.16s %-9s %7llu.%01llu s %3d %7llu KiB %4d%%",
+                 p->pid, p->name, p->state, p->ms / 1000, p->ms / 100 % 10, p->threads, p->kib, p->pct);
         proc_ptrs[nprocs] = proc_lines[nprocs];
         nprocs++;
     }
@@ -468,7 +718,7 @@ static void page_processes(ui_ctx *u, int x, int y, int w, int h)
         last_proc_read = u->now;
     }
     /* ধাপ ২৩ক: কলামগুলো স্পেস দিয়ে সাজানো — সমান-চওড়া PSF ফন্টে */
-    gfx_text(u->s, gfx_font_default(), x, y + 4, "  PID  NAME             STATE        CPU time THR      MEMORY", T->text_dim);
+    gfx_text(u->s, gfx_font_default(), x, y + 4, "  PID  NAME             STATE        CPU time THR      MEMORY   CPU", T->text_dim);
     ui_list_font(gfx_font_default());
     ui_do_list(u, x, y + 24, w - 10, h - 80, proc_ptrs, nprocs, &proc_sel, &proc_top);
     ui_list_font(NULL);
@@ -488,7 +738,7 @@ static void page_processes(ui_ctx *u, int x, int y, int w, int h)
     }
     {
         char t[64];
-        snprintf(t, sizeof(t), "%d processes (refreshed every second)", nprocs);
+        snprintf(t, sizeof(t), "%d processes (refreshed every second; CPU 100%% = one full core)", nprocs);
         ui_label(u->s, x + 160, y + h - 40, t, T->text_dim);
     }
 }
@@ -886,8 +1136,8 @@ int main(int argc, char **argv)
     ui_ctx ui;
     int i;
     if (argc > 1) {
-        static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "processes", "disks", "network",
-                                                   "fonts", "time" };
+        static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
+                                                   "network", "fonts", "time" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -913,11 +1163,13 @@ int main(int argc, char **argv)
         }
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
-        ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ? 1000 : 0;
+        ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||
+                     section == S_PERF ? 1000 : 0;
         switch (section) {
         case S_WALL: page_wallpaper(&ui, px, py, pw, ph); break;
         case S_ICONS: page_icons(&ui, px, py, pw, ph); break;
         case S_SYSTEM: page_system(&ui, px, py, pw, ph); break;
+        case S_PERF: page_performance(&ui, px, py, pw, ph); break;
         case S_PROC: page_processes(&ui, px, py, pw, ph); break;
         case S_DISKS: page_disks(&ui, px, py, pw, ph); break;
         case S_NET: page_network(&ui, px, py, pw, ph); break;

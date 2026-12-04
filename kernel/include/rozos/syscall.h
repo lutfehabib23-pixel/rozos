@@ -104,7 +104,7 @@
 #define SYS_fdatasync       75
 #define SYS_sync            162     /* ধাপ ২৫খ: Linux-এর নম্বর */
 
-#define SYSCALL_MAX         512
+#define SYSCALL_MAX         1024    /* ধাপ ২০গ: 512 থেকে (rozos_sysstat = 512) */
 
 struct interrupt_frame;
 
