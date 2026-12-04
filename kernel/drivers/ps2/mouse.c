@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/keyboard.h>
+#include <rozos/sched.h>
 #include <rozos/mouse.h>
 #include <rozos/ps2.h>
 #include <arch/x86_64/pic.h>
@@ -87,6 +88,7 @@ static void handle_packet(void)
             }
             evq[q][evq_head[q]] = e;
             evq_head[q] = next;
+            sched_event();                       /* ধাপ ২০ঘ: /dev/mouse পড়ার অপেক্ষা জাগে */
         }
     }
 }

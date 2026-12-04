@@ -131,6 +131,7 @@ void proc_wake_for_signal(struct process *p)
 {
     if (p->thread) sched_wake(p->thread);
     if (p->nthreads > 1) sched_for_each_proc_thread(p, wake_sigwaiter, NULL);
+    sched_event();                               /* ধাপ ২০ঘ: অন্য থ্রেড pipe/poll-এ ঘুমিয়ে থাকলে (EINTR) */
 }
 
 int proc_signal_pending(const struct process *p)

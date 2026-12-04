@@ -705,7 +705,12 @@ static int poll_wait(struct k_pollfd *k, size_t nfds, int64_t tmo)
             cpu_sti();
             return -EINTR;
         }
-        sched_relax();                                  /* IF = 1 করে ফেরে */
+        /* ধাপ ২০ঘ: ঘটনা পর্যন্ত ঘুম; সময়সীমা কাছে থাকলে ঠিক তখন জাগা */
+        {
+            uint64_t wait = SCHED_RELAX_MS, now = timer_uptime_ms();
+            if (tmo > 0 && end > now && end - now < wait) wait = end - now;
+            sched_wait_event(wait);                     /* IF = 1 করে ফেরে */
+        }
     }
     return ready;
 }

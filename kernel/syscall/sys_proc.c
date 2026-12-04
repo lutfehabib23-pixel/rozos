@@ -219,7 +219,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.29.2-phase20c", "phase20c", "x86_64", "(none)"
+        "rozOS", "rozos", "0.29.3-phase20d", "phase20d", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -393,6 +393,7 @@ struct k_sysstat {
     uint64_t disk_read, disk_write, net_rx, net_tx;                 /* বাইট, বুট থেকে */
     uint64_t cpu_busy_ms[SYSSTAT_CPUS], cpu_idle_ms[SYSSTAT_CPUS];
     uint64_t cpu_wait_ms[SYSSTAT_CPUS];         /* busy-র যে অংশ sched_relax-এ ঘুরে অপেক্ষা */
+    uint64_t wakeups;                           /* ধাপ ২০ঘ: sched_event যতবার ঘুমন্ত থ্রেড জাগাল */
 };
 
 static int64_t sys_rozos_sysstat(struct interrupt_frame *f, uint64_t ubuf, uint64_t len, uint64_t a3,
@@ -426,6 +427,7 @@ static int64_t sys_rozos_sysstat(struct interrupt_frame *f, uint64_t ubuf, uint6
     s->nthread = all;
     s->nuser_thread = user;
     s->switches = sched_switch_count();
+    s->wakeups = sched_event_count();
     s->syscalls = syscall_count();
     for (i = 0; i < PIC_IRQ_COUNT; i++) s->interrupts += irq_count((uint8_t)i);
     for (i = 0; i < 8; i++) {

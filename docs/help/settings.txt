@@ -34,15 +34,17 @@ statvfs(), rozos_proc_list() and rozos_sysstat() - see [[cref]].
   are online and how they are used (see [[smp]]), and a 60-second
   graph. Below it one small graph per core ("3: 45%").
 - "(N% of it is waiting)" and "(w N)" on a core: part of the busy
-  time is the kernel waiting in a loop (a program's poll/read on a
-  pipe, terminal or socket checks again and again instead of sleeping).
-  On the desktop CPU 0 therefore shows about 100% (w 99) even when
-  nothing happens - this is known and is the next thing to fix (the
-  waits will really sleep). The other cores show only real work.
+  time is the kernel checking again whether a waiting program can go
+  on (poll/read on a pipe, terminal or socket). Up to phase 20c these
+  waits never slept, so on the desktop CPU 0 showed about 100% (w 99)
+  even when nothing happened. Since phase 20d they sleep until
+  something happens: an idle desktop shows CPU 0 near 0% (see [[smp]],
+  "Waiting that sleeps").
 - Memory: used of total, a graph, free, what the kernel itself uses,
   the disk cache and how much of it is still to be written to disk.
 - System: running time, processes and threads, and per second: thread
-  switches, syscalls, device interrupts, disk read/write and network
+  switches, syscalls, device interrupts, wake-ups (phase 20d: how often
+  a sleeping wait was woken by an event), disk read/write and network
   in/out.
 Example - see the cores work:
   1. Open Settings > Performance.

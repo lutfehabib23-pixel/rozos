@@ -54,6 +54,8 @@
 /* শেষ কী কোথা থেকে এসেছে — serial-এ কোনো scancode থাকে না */
 static int last_key_from_serial;
 
+int devfs_serial_getc(char *c);                  /* ধাপ ২০ঘ (devfs.c) */
+
 int kmon_getkey(void)
 {
     int key;
@@ -67,7 +69,7 @@ int kmon_getkey(void)
             return key;
         }
         /* serial-এ এখনো ইন্টারাপ্ট নেই — প্রতি টাইমার টিকে (1 ms) একবার দেখা হয় */
-        if (serial_try_getc(&c)) {
+        if (devfs_serial_getc(&c)) {             /* ধাপ ২০ঘ: টিকের তুলে রাখা বাইটও */
             cpu_sti();
             last_key_from_serial = 1;
             if (c == '\r') return '\n';

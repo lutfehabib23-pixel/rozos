@@ -627,6 +627,7 @@ static void kill_other_threads(struct process *p)
     while (p->nthreads > 1) {
         sched_for_each_proc_thread(p, mark_exit, self);
         sched_kick_aps();                        /* ধাপ ২০খ: অন্য কোরে ইউজার-মোডে চলা থ্রেড তাড়াতাড়ি দেখুক */
+        sched_event();                           /* ধাপ ২০ঘ: কার্নেলে ঘুমন্ত থ্রেড exit_req দেখুক */
         sched_sleep_ms(1);
     }
 }

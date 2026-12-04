@@ -242,6 +242,7 @@ static void console_tick(uint64_t t)
         if (c == 3 && ttyctl_input(serial_tc.fg_pgid > 0 ? &serial_tc : &console_tc, 3)) continue;
         if (serial_back_pos == serial_back_len) serial_back_pos = serial_back_len = 0;
         serial_back[serial_back_len++] = c;
+        sched_event();                            /* ধাপ ২০ঘ: serial-এর পাঠকের অপেক্ষা জাগে */
     }
 }
 
@@ -253,6 +254,16 @@ static int serial_next(char *c)
         return 1;
     }
     return serial_try_getc(c);
+}
+
+/* ধাপ ২০ঘ: kmon-এর জন্য — টিক যে বাইট serial_back-এ তুলে রেখেছে সেগুলোও (kmon এখন ঘুমায়,
+ * তাই আগের মতো টিকের আগে নিজে serial পড়ে ফেলতে পারে না) */
+int devfs_serial_getc(char *c)
+{
+    uint64_t f = cpu_irq_save();
+    int r = serial_next(c);
+    cpu_irq_restore(f);
+    return r;
 }
 
 /* কিবোর্ড বা serial থেকে একটা কী — না থাকলে 0 */

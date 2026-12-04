@@ -34,6 +34,21 @@ void syscall_register(unsigned nr, syscall_fn_t fn, const char *name)
 
 uint64_t syscall_count(void) { return calls; }
 
+/* ধাপ ২০ঘ: যে syscall কারও অপেক্ষার অবস্থা বদলায় না (শুধু পড়া/সময়/অপেক্ষা) — শেষে sched_event নয় */
+static int quiet_syscall(uint64_t nr)
+{
+    switch (nr) {
+    case 4: case 5: case 6: case 7: case 8:          /* stat fstat lstat poll lseek */
+    case 23: case 24: case 35: case 39: case 63:      /* select sched_yield nanosleep getpid uname */
+    case 79: case 96: case 99: case 102: case 110:    /* getcwd gettimeofday sysinfo getuid getppid */
+    case 186: case 201: case 204: case 228: case 230: /* gettid time sched_getaffinity clock_gettime clock_nanosleep */
+    case 270: case 271: case 309: case 318:           /* pselect6 ppoll getcpu getrandom */
+    case 509: case 511: case 512:                     /* proclist kcmd sysstat */
+        return 1;
+    }
+    return 0;
+}
+
 void syscall_dispatch(struct interrupt_frame *f)
 {
     uint64_t nr = f->rax;
@@ -48,6 +63,9 @@ void syscall_dispatch(struct interrupt_frame *f)
     } else {
         f->rax = (uint64_t)(int64_t)-ENOSYS;
     }
+    /* ধাপ ২০ঘ: write/read/close/send/kill ... অন্য কারও অপেক্ষার শর্ত বদলে থাকতে পারে
+     * (pipe, pty, unix socket, প্রসেস শেষ) — ঘুমন্তরা জেগে আবার দেখে */
+    if (!quiet_syscall(nr)) sched_event();
 }
 
 /* syscall_entry.S থেকে: IF = 1 অবস্থায় আসে, IF = 0 করে ফেরে */

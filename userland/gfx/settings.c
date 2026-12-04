@@ -452,7 +452,7 @@ static unsigned char hist_cpu[HIST], hist_mem[HIST];
 static unsigned char hist_core[ROZOS_SYSSTAT_CPUS][HIST];
 static int hist_n;
 static int core_pct[ROZOS_SYSSTAT_CPUS], core_wait[ROZOS_SYSSTAT_CPUS], total_pct, total_wait;
-static unsigned long long rate_switch, rate_sys, rate_irq, rate_dr, rate_dw, rate_rx, rate_tx;
+static unsigned long long rate_switch, rate_sys, rate_irq, rate_dr, rate_dw, rate_rx, rate_tx, rate_wake;
 static void cpu_brand(char *out, size_t n)          /* about.c-র মতো (cpuid 0x80000002..4) */
 {
     unsigned r[12], i, a, b, c, d;
@@ -512,6 +512,7 @@ static void sample_stats(void)
         rate_switch = per_sec(st_now.switches, st_prev.switches, ms);
         rate_sys = per_sec(st_now.syscalls, st_prev.syscalls, ms);
         rate_irq = per_sec(st_now.interrupts, st_prev.interrupts, ms);
+        rate_wake = per_sec(st_now.wakeups, st_prev.wakeups, ms);
         rate_dr = per_sec(st_now.disk_read, st_prev.disk_read, ms);
         rate_dw = per_sec(st_now.disk_write, st_prev.disk_write, ms);
         rate_rx = per_sec(st_now.net_rx, st_prev.net_rx, ms);
@@ -643,7 +644,7 @@ static void page_performance(ui_ctx *u, int x, int y, int w, int h)
         snprintf(line, sizeof(line), "%llu switches/s  %llu syscalls/s", rate_switch, rate_sys);
         ui_label(u->s, rx + 10, ly, line, T->text_dim);
         ly += 20;
-        snprintf(line, sizeof(line), "%llu interrupts/s (devices)", rate_irq);
+        snprintf(line, sizeof(line), "%llu interrupts/s  %llu wake-ups/s", rate_irq, rate_wake);
         ui_label(u->s, rx + 10, ly, line, T->text_dim);
         ly += 20;
         rate_text(a, sizeof(a), rate_dr);

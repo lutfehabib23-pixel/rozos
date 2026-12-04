@@ -104,6 +104,7 @@ static void push_key(int key)
     }
     key_buffer[buf_head] = key;
     buf_head = next;
+    sched_event();                             /* ধাপ ২০ঘ */
 }
 
 static void push_raw(int code, int released)
@@ -133,6 +134,7 @@ static void push_raw(int code, int released)
     }
     raw_buffer[raw_head] = ev;
     raw_head = next;
+    sched_event();                             /* ধাপ ২০ঘ */
 }
 
 /* scancode (set 1) → কাঁচা কোড; extended = আগে 0xE0 ছিল */

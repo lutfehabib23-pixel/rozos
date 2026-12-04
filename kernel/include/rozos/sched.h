@@ -54,6 +54,8 @@ struct thread {
     int entry_cpu;                       /* শেষ syscall যে কোর থেকে এসেছিল (getcpu) */
     int want_iret;                       /* sched_force_iret — কোর বদলালেও যেন হারায় না */
     int in_relax;                        /* ধাপ ২০গ: sched_relax-এ ঘুরে অপেক্ষা (Performance-এ "waiting") */
+    int ev_wait;                         /* ধাপ ২০ঘ: sched_wait_event-এ ঘুমিয়ে (ঘটনা এলে জাগবে) */
+    uint64_t ev_seen;                    /* ধাপ ২০ঘ: শেষবার দেখা ঘটনা-নম্বর (ev_gen) */
     struct process *proc;
     struct thread *next;                 /* সব থ্রেডের তালিকা */
 };
@@ -103,6 +105,15 @@ void sched_finish_switch(void);
 /* ধাপ ২০গ: Settings > Performance (syscall 512) */
 int  sched_cpu_times(unsigned index, uint64_t *busy_ms, uint64_t *idle_ms, uint64_t *wait_ms);
 void sched_thread_counts(unsigned *all, unsigned *user);
+/* ধাপ ২০ঘ: ঘটনা-ভিত্তিক ঘুম। অপেক্ষার লুপ: while (!শর্ত) { abort দেখা; sched_relax(); }
+ * sched_relax() = sched_wait_event(SCHED_RELAX_MS): আগের বারের পরে কোনো ঘটনা হয়ে থাকলে সাথে সাথে
+ * ফেরে (শর্ত আবার দেখতে), নইলে ঘুমায় — পরের sched_event() বা max_ms পর্যন্ত। IF = 1 করে ফেরে।
+ * sched_event(): অবস্থা বদলেছে (ডেটা এল, জায়গা হলো, বন্ধ হলো, signal) — ঘুমন্ত সবাই জাগে।
+ * যেকোনো জায়গা থেকে ডাকা যায় (ইন্টারাপ্ট, যেকোনো কোর, kmutex ধরে)। */
+#define SCHED_RELAX_MS 10
+void sched_event(void);
+void sched_wait_event(uint64_t max_ms);
+uint64_t sched_event_count(void);
 ROZ_NORETURN void sched_thread_exit(void);
 
 /* অপেক্ষার লুপের জন্য (আগের cpu_sti_hlt()-এর জায়গায়): IF = 0 অবস্থায় ডাকা হয়,

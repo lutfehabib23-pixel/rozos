@@ -713,23 +713,83 @@ void sched_thread_exit(void)
     if (dead_thread && dead_thread != CUR) {
         reap_dead();
     }
+    sched_event();                           /* ধাপ ২০ঘ: এর fd বন্ধ হয়েছে / join-এর অপেক্ষা */
+    cpu_cli();
     CUR->state = THREAD_DEAD;
     dead_thread = CUR;
     schedule();
     kpanic("sched: dead thread was scheduled again");
 }
 
-void sched_relax(void)
+/* ধাপ ২০ঘ: ঘটনা-ভিত্তিক ঘুম (আগে sched_relax অন্য READY থ্রেডকে পালা দিয়ে ঘুরত — ধাপ ৬ থেকে;
+ * ডেস্কটপে CPU 0 কখনো ঘুমাত না, সেকেন্ডে ~১.৮ লাখ থ্রেড-বদল)।
+ * নিয়ম: উৎপাদক আগে অবস্থা বদলায়, তারপর sched_event() — ev_gen বাড়ে, ঘুমন্তরা জাগে।
+ * অপেক্ষমাণ আগে শর্ত দেখে, তারপর sched_wait_event(): sched_lock ধরে ev_gen দেখে — শর্ত দেখার পরে
+ * কোনো ঘটনা হয়ে থাকলে (ev_seen != ev_gen) না ঘুমিয়ে ফেরে, তাই জাগানোর সংকেত হারায় না।
+ * নিরাপত্তা: max_ms পরে নিজেই জাগে (কোনো উৎস sched_event ডাকতে ভুলে গেলেও শুধু দেরি, আটকে থাকা নয়)। */
+static volatile uint64_t ev_gen, ev_count;
+static volatile uint32_t ev_sleepers;
+
+uint64_t sched_event_count(void) { return ev_count; }
+
+void sched_event(void)
 {
-    /* ধাপ ২০গ: অপেক্ষার লুপে আছি — ইউজার-মোডে ফেরা পর্যন্ত (sched_return_to_user) টিক "waiting"-এ গোনা;
-     * লুপের মাঝের fd দেখা আর থ্রেড-বদলের সময়ও এর অংশ */
-    if (CUR) CUR->in_relax = 1;
-    if (active && others_ready()) {
-        schedule();
+    struct thread *t;
+    uint64_t flags;
+    int woke = 0;
+    atomic_fetch_add64(&ev_gen, 1);
+    if (!active || ev_sleepers == 0) return;
+    /* sched_lock ধরা থাকলে সেই কোরে IF = 0 — তাই ইন্টারাপ্ট থেকে এখানে আসা নিরাপদ */
+    flags = spin_lock_irqsave(&sched_lock);
+    for (t = all_threads; t; t = t->next) {
+        if (t->ev_wait && t->state == THREAD_SLEEPING) {
+            t->state = THREAD_READY;
+            woke = 1;
+        }
+    }
+    spin_unlock_irqrestore(&sched_lock, flags);
+    if (woke) {
+        ev_count++;
+        cpu0.need_resched = 1;               /* CPU 0-তে প্রোগ্রাম চললে ইউজারে ফেরার মুখে জাগা থ্রেডকে সুযোগ */
+    }
+}
+
+void sched_wait_event(uint64_t max_ms)
+{
+    struct thread *me;
+    uint64_t hz = timer_frequency(), ticks;
+    if (!sched_can_sleep()) {                /* শিডিউলারের আগে / idle থ্রেড: পুরোনো পথ */
+        cpu_sti_hlt();
+        return;
+    }
+    me = CUR;
+    me->in_relax = 1;                        /* ধাপ ২০গ: Performance-এর "waiting" (এখন শুধু শর্ত দেখার সময়) */
+    cpu_cli();
+    spin_lock(&sched_lock);
+    if (me->ev_seen != ev_gen) {             /* শর্ত দেখার পরে কিছু ঘটেছে — আবার দেখা */
+        me->ev_seen = ev_gen;
+        spin_unlock(&sched_lock);
         cpu_sti();
         return;
     }
-    cpu_sti_hlt();
+    if (max_ms == 0) max_ms = 1;
+    ticks = hz ? (max_ms * hz + 999) / 1000 : max_ms;
+    me->wake_tick = timer_ticks() + (ticks ? ticks : 1);
+    me->ev_wait = 1;
+    me->state = THREAD_SLEEPING;
+    atomic_fetch_add32(&ev_sleepers, 1);
+    spin_unlock(&sched_lock);                /* IF = 0: এই কোরে টিক আসবে না; ঘটনা এলে READY হবে —
+                                              * schedule() তা মানে (RUNNING নয় বলে বদলায় না) */
+    schedule();
+    me->ev_wait = 0;
+    atomic_fetch_add32(&ev_sleepers, (uint32_t)-1);
+    me->ev_seen = ev_gen;                    /* এর আগের সব ঘটনার ফল এখন শর্তে দেখা যাবে */
+    cpu_sti();
+}
+
+void sched_relax(void)
+{
+    sched_wait_event(SCHED_RELAX_MS);
 }
 
 /* ধাপ ১৬খ-১: শুধু kill নয় — বন্ধ না করা যেকোনো অপেক্ষমাণ signal-এও অপেক্ষা ভাঙে (EINTR) */
@@ -960,11 +1020,14 @@ int kmutex_trylock(struct kmutex *m)
 
 void kmutex_unlock(struct kmutex *m)
 {
+    int wake = 0;
     uint64_t flags = cpu_irq_save();
     if (m->depth > 0 && --m->depth == 0) {
         m->owner = NULL;
+        wake = m->waiting > 0;
     }
     cpu_irq_restore(flags);
+    if (wake) sched_event();                 /* ধাপ ২০ঘ: অপেক্ষমাণ ঘুমিয়ে আছে — জাগানো */
 }
 
 void kmutex_unlock_yield(struct kmutex *m)
@@ -976,6 +1039,7 @@ void kmutex_unlock_yield(struct kmutex *m)
         give = m->waiting > 0;
     }
     cpu_irq_restore(flags);
+    if (give) sched_event();                 /* ধাপ ২০ঘ */
     if (give && sched_can_sleep()) {
         sched_yield();                       /* অপেক্ষমাণ থ্রেড এখন lock নিতে পারে */
     }

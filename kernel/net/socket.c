@@ -194,6 +194,7 @@ static void tcp_setup(struct sock *s, struct tcp_pcb *pcb);
 
 static err_t tcp_recv_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
 {
+    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     (void)pcb;
     (void)err;
@@ -220,6 +221,7 @@ static err_t tcp_recv_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t e
 
 static err_t tcp_sent_cb(void *arg, struct tcp_pcb *pcb, u16_t len)
 {
+    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     (void)pcb;
     (void)len;
     wake((struct sock *)arg);
@@ -228,6 +230,7 @@ static err_t tcp_sent_cb(void *arg, struct tcp_pcb *pcb, u16_t len)
 
 static void tcp_err_cb(void *arg, err_t err)
 {
+    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     if (!s) {
         return;
@@ -246,6 +249,7 @@ static void tcp_err_cb(void *arg, err_t err)
 
 static err_t tcp_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err)
 {
+    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     (void)pcb;
     if (s) {
@@ -258,6 +262,7 @@ static err_t tcp_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err)
 
 static err_t tcp_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
 {
+    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *ls = (struct sock *)arg, *s;
     if (err != ERR_OK || !newpcb) {
         return ERR_VAL;
@@ -307,6 +312,7 @@ static int dq_push(struct sock *s, struct pbuf *p, uint32_t ip, uint16_t port)
 
 static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
 {
+    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     (void)pcb;
     if (!s || !dq_push(s, p, ip_2_ip4(addr)->addr, port)) {
@@ -317,6 +323,7 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip
 /* ICMP: lwIP-কেও প্যাকেটটা দেখতে দেওয়া (0 ফেরত), আমরা নিজের কপি রাখি */
 static u8_t raw_recv_cb(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
 {
+    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     struct pbuf *q;
     (void)pcb;

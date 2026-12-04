@@ -67,6 +67,27 @@ With one core the speed-up is about 1.0x.
 - sched_getcpu(): the core the thread ran on at its last syscall
   (syscall 309, getcpu). Kernel work itself always runs on CPU 0.
 
+== Waiting that sleeps (phase 20d, 0.29.3) ==
+Before 20d a program waiting in the kernel - poll() on the desktop's
+socket, read() of a pipe, a terminal or the keyboard, a busy kmutex -
+did not sleep: it let the others run and checked again, over and over.
+With the desktop open CPU 0 was never idle (about 180,000 thread
+switches per second even on one core). Now such a wait sleeps:
+- an event wakes it: data written to a pipe/pty/socket, a key, the
+  mouse, a network packet, a signal, a lock let go, any syscall that
+  may change something (write, close, kill ...);
+- it then checks again and sleeps again if it still has to wait;
+- at the latest after 10 ms it checks anyway (a safety net), and
+  poll() with a timeout wakes exactly at its time.
+Idle desktop: CPU 0 about 0%, a few thousand switches per second
+(most from the network thread, which still looks at the card every
+millisecond - the next step).
+For kernel programmers: keep the old pattern,
+      while (!ready) { if (sched_should_abort()) return -EINTR; sched_relax(); }
+  and call sched_event() after you change what others wait for (put
+  data in a buffer, free room, close). sched_wait_event(ms) sleeps at
+  most ms. sched_event() may be called anywhere, even in an interrupt.
+
 === Example 3: watch it in Settings (phase 20c) ===
 Settings > Performance shows every core as a live graph, the total
 CPU use, memory, and switches/syscalls per second - see [[settings]].
