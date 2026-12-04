@@ -40,6 +40,7 @@
 static char *history[HIST_MAX];
 static int hist_count;
 static int last_status;
+static int last_bg_pid;       /* `$!` — সবশেষ পেছনের (&) কমান্ডের pid */
 static int interactive;
 static int errexit;          /* ধাপ ১১: `set -e` — কোনো কমান্ড ব্যর্থ হলে লাইনের বাকিটা/স্ক্রিপ্ট থামে */
 static char hostname[65] = "rozos";
@@ -282,7 +283,7 @@ struct redirect {
 };
 
 /* ধাপ ১৩: কমান্ডের পরে কী এল */
-enum { SEP_END = 0, SEP_PIPE, SEP_AND, SEP_OR };
+enum { SEP_END = 0, SEP_PIPE, SEP_AND, SEP_OR, SEP_BG };   /* SEP_BG: `cmd &` — পেছনে চালানো */
 #define PIPE_MAX 16
 
 struct command {
@@ -317,6 +318,10 @@ static void expand_var(const char **pp, char *word, size_t *wl)
         p++;
     } else if (*p == '$') {
         snprintf(val, sizeof(val), "%d", getpid());
+        v = val;
+        p++;
+    } else if (*p == '!') {
+        snprintf(val, sizeof(val), "%d", last_bg_pid);
         v = val;
         p++;
     } else if (*p == '{') {
@@ -357,11 +362,12 @@ static int parse_command(const char **pp, struct command *cmd)
             else if (*p == '#') p += strlen(p);
             break;
         }
-        /* ধাপ ১৩: | && || */
-        if (*p == '|' || (p[0] == '&' && p[1] == '&')) {
+        /* ধাপ ১৩: | && || ; `&` একা = পেছনে চালানো */
+        if (*p == '|' || p[0] == '&') {
             if (p[0] == '|' && p[1] == '|') { cmd->sep = SEP_OR; p += 2; }
             else if (p[0] == '|') { cmd->sep = SEP_PIPE; p++; }
-            else { cmd->sep = SEP_AND; p += 2; }
+            else if (p[1] == '&') { cmd->sep = SEP_AND; p += 2; }
+            else { cmd->sep = SEP_BG; p++; }
             break;
         }
 
@@ -389,7 +395,7 @@ static int parse_command(const char **pp, struct command *cmd)
         }
 
         while (*p && *p != ' ' && *p != '\t' && *p != ';' && *p != '|' &&
-               !(p[0] == '&' && p[1] == '&') &&
+               *p != '&' &&
                !(*p == '>' || *p == '<') && wl + 1 < WORD_MAX) {
             if (*p == '\'') {
                 quoted = 1;
@@ -505,6 +511,9 @@ static void restore_fds(int *save)
 /* ---------- built-in ---------- */
 
 static int run_script(const char *path);
+static int builtin_jobs(int argc, char **argv);   /* পেছনের কাজ (নিচে) */
+static int builtin_fg(int argc, char **argv);
+static int builtin_wait(int argc, char **argv);
 
 static int builtin_cd(int argc, char **argv)
 {
@@ -533,6 +542,7 @@ static void help_text(void)
            "             source <file> (or . file), help, exit [code]\n"
            "  redirect : cmd < in, cmd > out, cmd >> out, cmd 2> err, cmd 2>&1\n"
            "  separate : cmd1 ; cmd2   pipe: cmd1 | cmd2   if: cmd1 && cmd2, cmd1 || cmd2\n"
+           "  jobs     : cmd &  (run in the background), jobs, fg [%%n], wait [%%n], $!\n"
            "  variables: $NAME ${NAME} $? $$   quotes: '' \"\" \\\n"
            "  keys     : arrows, Home/End, Delete, Up/Down = history, Ctrl+U/W/L/C, Ctrl+D = exit\n"
            "  programs : ls /bin   (edit = text editor, kmon = kernel monitor, systest = tests)\n"
@@ -571,6 +581,9 @@ static int run_builtin(int argc, char **argv)
     int i;
 
     if (!strcmp(c, "cd")) return builtin_cd(argc, argv);
+    if (!strcmp(c, "jobs")) return builtin_jobs(argc, argv);          /* পেছনের কাজ */
+    if (!strcmp(c, "fg")) return builtin_fg(argc, argv);
+    if (!strcmp(c, "wait")) return builtin_wait(argc, argv);
     if (!strcmp(c, "set")) {
         /* ধাপ ১১: set -e / set +e (make-এর রেসিপির জন্য) */
         for (i = 1; i < argc; i++) {
@@ -672,6 +685,145 @@ static void job_done(void)
     if (job_control) tcsetpgrp(0, getpgrp());
 }
 
+/* ---------- পেছনের কাজ (`cmd &`, jobs, fg, wait) ---------- */
+#define JOBS_MAX 32
+struct job {
+    int id;                       /* 0 = খালি */
+    pid_t pgid, pids[PIPE_MAX];
+    int n, left, status;
+    char text[96];
+};
+static struct job jobs[JOBS_MAX];
+
+static struct job *job_add(pid_t *pids, int n, struct command *cmds)
+{
+    int i, k, id = 1;
+    struct job *j = NULL;
+    for (i = 0; i < JOBS_MAX; i++) if (jobs[i].id >= id) id = jobs[i].id + 1;
+    for (i = 0; i < JOBS_MAX && !j; i++) if (!jobs[i].id) j = &jobs[i];
+    if (!j) return NULL;
+    memset(j, 0, sizeof(*j));
+    j->id = id;
+    j->pgid = pids[0];
+    j->n = j->left = n;
+    for (i = 0; i < n; i++) j->pids[i] = pids[i];
+    for (i = 0; i < n; i++) {
+        for (k = 0; k < cmds[i].argc; k++) {
+            size_t l = strlen(j->text);
+            snprintf(j->text + l, sizeof(j->text) - l, "%s%s", l ? " " : "", cmds[i].argv[k]);
+        }
+        if (i < n - 1) strncat(j->text, " |", sizeof(j->text) - strlen(j->text) - 1);
+    }
+    return j;
+}
+
+static const char *job_state(const struct job *j, char *buf, size_t size)
+{
+    if (j->left) return "Running";
+    if (WIFSIGNALED(j->status)) snprintf(buf, size, "Killed (signal %d)", WTERMSIG(j->status));
+    else if (WEXITSTATUS(j->status)) snprintf(buf, size, "Exit %d", WEXITSTATUS(j->status));
+    else return "Done";
+    return buf;
+}
+
+/* শেষ হওয়া পেছনের প্রসেস তুলে নেওয়া (WNOHANG); report = শেষ হওয়া কাজ ছাপানো আর তালিকা থেকে সরানো */
+static void jobs_reap(int report)
+{
+    int i, k, st;
+    char b[40];
+    for (i = 0; i < JOBS_MAX; i++) {
+        struct job *j = &jobs[i];
+        if (!j->id) continue;
+        for (k = 0; k < j->n; k++) {
+            if (j->pids[k] > 0 && waitpid(j->pids[k], &st, WNOHANG) == j->pids[k]) {
+                j->pids[k] = -j->pids[k];
+                j->left--;
+                if (k == j->n - 1) j->status = st;      /* শেষ কমান্ডের ফল (sh-এর মতো) */
+            }
+        }
+        if (report && !j->left) {
+            printf("[%d]+  %-18s %s\n", j->id, job_state(j, b, sizeof(b)), j->text);
+            j->id = 0;
+        }
+    }
+}
+
+static struct job *job_find(int argc, char **argv)
+{
+    int i, want = -1;
+    struct job *best = NULL;
+    if (argc > 1) want = atoi(argv[1][0] == '%' ? argv[1] + 1 : argv[1]);
+    for (i = 0; i < JOBS_MAX; i++) {
+        if (!jobs[i].id) continue;
+        if (want >= 0 ? jobs[i].id == want : (!best || jobs[i].id > best->id)) best = &jobs[i];
+    }
+    return best;
+}
+
+/* job-এর বাকি প্রসেসগুলোর জন্য অপেক্ষা (সামনে আনা অবস্থায়); ফল = শেষ কমান্ডের status */
+static int job_wait(struct job *j)
+{
+    int k, st, r;
+    for (k = 0; k < j->n; k++) {
+        if (j->pids[k] <= 0) continue;
+        while ((r = waitpid(j->pids[k], &st, 0)) < 0 && errno == EINTR) {}
+        if (r == j->pids[k]) {
+            if (k == j->n - 1) j->status = st;
+            j->pids[k] = -j->pids[k];
+            j->left--;
+        }
+    }
+    j->left = 0;
+    if (WIFSIGNALED(j->status)) {
+        if (WTERMSIG(j->status) == SIGINT) fprintf(stderr, "^C\n");
+        return 128 + WTERMSIG(j->status);
+    }
+    return WEXITSTATUS(j->status);
+}
+
+static int builtin_jobs(int argc, char **argv)
+{
+    int i;
+    char b[40];
+    (void)argc; (void)argv;
+    jobs_reap(0);
+    for (i = 0; i < JOBS_MAX; i++) {
+        if (!jobs[i].id) continue;
+        printf("[%d]  %-6d %-18s %s\n", jobs[i].id, (int)jobs[i].pgid, job_state(&jobs[i], b, sizeof(b)), jobs[i].text);
+        if (!jobs[i].left) jobs[i].id = 0;       /* শেষ হওয়াটা একবার দেখিয়ে সরানো */
+    }
+    return 0;
+}
+
+static int builtin_fg(int argc, char **argv)
+{
+    struct job *j;
+    int r;
+    jobs_reap(0);
+    j = job_find(argc, argv);
+    if (!j) { fprintf(stderr, "fg: no such job\n"); return 1; }
+    printf("%s\n", j->text);
+    fflush(stdout);
+    job_foreground(j->pgid);                       /* Ctrl+C এখন এই কাজে যায় */
+    r = job_wait(j);
+    job_done();
+    j->id = 0;
+    return r;
+}
+
+static int builtin_wait(int argc, char **argv)
+{
+    int i, r = 0;
+    struct job *one = argc > 1 ? job_find(argc, argv) : NULL;
+    if (argc > 1 && !one) { fprintf(stderr, "wait: no such job\n"); return 127; }
+    for (i = 0; i < JOBS_MAX; i++) {
+        if (!jobs[i].id || (one && &jobs[i] != one)) continue;
+        r = job_wait(&jobs[i]);
+        jobs[i].id = 0;
+    }
+    return r;
+}
+
 /* ---------- চালানো ---------- */
 
 static int run_external(struct command *cmd)
@@ -714,7 +866,7 @@ static int run_external(struct command *cmd)
 
 /* ধাপ ১৩: cmd[0] | cmd[1] | ... — প্রতিটা আলাদা প্রসেস (built-in হলেও, সন্তান প্রসেসে),
  * মাঝে pipe; ফল = শেষ কমান্ডের status (sh-এর মতো) */
-static int run_pipeline(struct command *cmds, int n)
+static int run_pipeline(struct command *cmds, int n, int bg)
 {
     pid_t pids[PIPE_MAX];
     int i, in_fd = -1, status = 0, result = 0;
@@ -742,6 +894,10 @@ static int run_pipeline(struct command *cmds, int n)
         if (pids[i] == 0) {
             int r;
             child_job_setup(i == 0 ? 0 : pids[0]);
+            if (bg && i == 0 && interactive) {   /* পেছনের কাজ কিবোর্ডের অক্ষর নেবে না (`<` দিলে সেটা) */
+                int nul = open("/dev/null", O_RDONLY);
+                if (nul >= 0) { dup2(nul, 0); close(nul); }
+            }
             if (in_fd >= 0) { dup2(in_fd, 0); close(in_fd); }
             if (fds[1] >= 0) { dup2(fds[1], 1); close(fds[1]); close(fds[0]); }
             if (apply_redirects(&cmds[i], NULL) < 0) _exit(1);
@@ -758,10 +914,17 @@ static int run_pipeline(struct command *cmds, int n)
             _exit(errno == ENOENT ? 127 : 126);
         }
         if (job_control) setpgid(pids[i], pids[0]);
-        if (i == 0) job_foreground(pids[0]);
+        if (i == 0 && !bg) job_foreground(pids[0]);
         if (in_fd >= 0) close(in_fd);
         if (fds[1] >= 0) close(fds[1]);
         in_fd = fds[0];
+    }
+    if (bg && n > 0) {                             /* `&`: অপেক্ষা নয় — job তালিকায় */
+        struct job *j = job_add(pids, n, cmds);
+        last_bg_pid = pids[n - 1];
+        if (j && interactive) printf("[%d] %d\n", j->id, (int)pids[n - 1]);
+        else if (!j) fprintf(stderr, "rozsh: too many jobs (max %d) - not tracked\n", JOBS_MAX);
+        return result;
     }
     for (i = 0; i < n; i++) {
         while (waitpid(pids[i], &status, 0) < 0) {
@@ -821,7 +984,7 @@ static void run_line(const char *line)
                 last_status = 2;
                 return;
             }
-            if (!skip) last_status = run_pipeline(cmds, n);
+            if (!skip) last_status = run_pipeline(cmds, n, cmds[n - 1].sep == SEP_BG);
             cmd.sep = cmds[n - 1].sep;
             for (i = 0; i < n; i++) free_command(&cmds[i]);
             skip = (cmd.sep == SEP_AND && last_status != 0) || (cmd.sep == SEP_OR && last_status == 0);
@@ -831,6 +994,11 @@ static void run_line(const char *line)
         if (skip) {
             free_command(&cmd);
             skip = (cmd.sep == SEP_AND && last_status != 0) || (cmd.sep == SEP_OR && last_status == 0);
+            continue;
+        }
+        if (cmd.sep == SEP_BG && (cmd.argc > 0 || cmd.nredir)) {   /* `cmd &` — built-in হলেও সন্তানে */
+            last_status = run_pipeline(&cmd, 1, 1);
+            free_command(&cmd);
             continue;
         }
         if (cmd.argc > 1 && !strcmp(cmd.argv[0], "time")) {
@@ -959,6 +1127,7 @@ int main(int argc, char **argv)
     }
     for (;;) {
         int n;
+        if (interactive) jobs_reap(1);           /* শেষ হওয়া পেছনের কাজ: "[1]+ Done ..." */
         make_prompt(prompt, sizeof(prompt));
         n = read_line(prompt, line, sizeof(line));
         if (n < 0) break;

@@ -417,6 +417,76 @@ int main(void)
 }
 @end
 
+@entry gfx_save_screenshot
+@also gfx_usb_stick_dir screenshot
+@header rozgfx.h
+@syntax int gfx_save_screenshot(const gfx_surface *s, char *saved, size_t saved_size, char *usb, size_t usb_size);
+@syntax int gfx_usb_stick_dir(char *out, size_t size);
+@summary Save a picture as a screenshot file (and copy it to a USB stick), like Print Screen does.
+@desc
+save_screenshot writes s as /home/Pictures/Screenshots/screenshot-
+YYYY-MM-DD-HHMMSS.png (local time from utc_offset in /etc/rozos.conf).
+If a second USB stick (FAT or exFAT, not the one rozOS booted from) is
+mounted, it also copies the file to its rozOS-screenshots folder and runs
+sync. saved and usb receive the paths ("" when that copy was not made).
+usb_stick_dir puts the mount path of such a stick in out. (phase 27a)
+@returns
+save_screenshot 0 or -1; usb_stick_dir 0 if a stick is there, else -1.
+@see gfx_save_png screenshot
+@check compile
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_surface *s = gfx_surface_new(64, 48);
+    char saved[256], usb[256], dir[256];
+    gfx_clear(s, GFX_RGB(20, 120, 200));
+    if (gfx_save_screenshot(s, saved, sizeof saved, usb, sizeof usb) == 0)
+        printf("saved %s%s%s\n", saved, usb[0] ? " and " : "", usb);
+    if (gfx_usb_stick_dir(dir, sizeof dir) == 0) printf("USB stick at %s\n", dir);
+    gfx_surface_free(s);
+    return 0;
+}
+@end
+
+@entry gfx_load_gif_anim
+@also gfx_free_gif_anim animated gif frames
+@header rozgfx.h
+@syntax int  gfx_load_gif_anim(const char *path, gfx_surface ***frames, int **delays_ms);
+@syntax void gfx_free_gif_anim(gfx_surface **frames, int *delays_ms, int n);
+@summary Load every frame of an animated GIF, with how long each one is shown.
+@desc
+gfx_load_image gives only the first frame of a GIF; gfx_load_gif_anim gives
+all of them (0.30.1). Each frame is a full picture of the GIF's size, as it
+looks on screen (earlier frames already drawn underneath), with alpha 0
+where the GIF is transparent. delays_ms[i] = how long frame i is shown, in
+milliseconds (a GIF without a delay gets 100). Free everything with
+gfx_free_gif_anim. The image viewer plays GIFs this way; rozPaint imports
+them as frames.
+@returns
+The number of frames (1 for a still GIF), or 0 if the file cannot be read
+(gfx_image_error says why).
+@see gfx_load_image gfx_blit
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_surface **fr;
+    int *ms, n = gfx_load_gif_anim("/usr/share/images/missing.gif", &fr, &ms), i;
+    if (n == 0) {
+        printf("cannot read: %s\n", gfx_image_error() ? gfx_image_error() : "no such file");
+        return 0;
+    }
+    for (i = 0; i < n; i++) printf("frame %d: %dx%d, %d ms\n", i, fr[i]->w, fr[i]->h, ms[i]);
+    gfx_free_gif_anim(fr, ms, n);
+    return 0;
+}
+@end
+
 @entry gfx_text
 @also gfx_text_bg gfx_text_width gfx_font_load gfx_font_default gfx_font_free gfx_font_width gfx_font_height gfx_glyph gfx_font psf
 @header rozgfx.h

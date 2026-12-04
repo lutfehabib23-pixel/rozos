@@ -1,0 +1,63 @@
+# rozPaint - transparent images, icons and GIF animation
+rozPaint draws pictures with transparency (a checkerboard = transparent)
+up to 512x512 pixels - icons, sprites, pixel art - and makes animations:
+each frame is a picture, exported as an animated GIF or animated PNG.
+Start > Graphics > rozPaint, or in a terminal:
+  rozpaint                  a new 64x64 canvas
+  rozpaint photo.jpg        open an image (or a GIF with all its frames)
+  rozpaint my.roza          open a saved project
+
+== Tools ==
+P pencil  L line  R rectangle  O ellipse  F fill  E eraser  I colour picker
+Right mouse button = erase (make transparent) with the current tool.
+[ ] brush size, + - zoom (10% to 3200%), G grid, Space play/stop,
+, . previous/next frame, Ctrl+Z undo, F1 help.
+The A slider (alpha) sets how opaque the colour is.
+
+== Making an icon (512x512) ==
+1. File > New: width 512, height 512.
+2. Draw; zoom with + and -.
+3. File > Export frame as PNG - full transparency kept.
+   For rozOS icons save it as /usr/share/icons/NAME.png (see [[icons]]).
+
+== Making a GIF from any image ==
+1. File > Import image as frame: png, jpg, gif, bmp, tga, ppm.
+   An animated GIF brings all its frames. If the image is bigger than
+   the canvas: Yes = canvas takes the image size (up to 512, same
+   shape), No = the image is fitted inside the canvas.
+   File > Import image sequence: choose walk-001.png; walk-002.png,
+   walk-003.png ... are added too.
+2. Set the speed with the Delay slider (ms per frame).
+3. File > Export animated GIF:
+   - Size: any WIDTHxHEIGHT from 1 to 2048 (or one number: same shape).
+   - Transparent background: Yes / No (No = a background colour).
+   - Edge/background colour, e.g. #FFFFFF.
+   - Dither: for photos with more than 255 colours (smoother).
+
+== Transparency and opacity ==
+GIF pixels are either fully transparent or fully opaque. rozPaint turns
+alpha below 128 into transparent and mixes half-transparent pixels with
+the edge colour, so soft edges look right on that colour.
+For real opacity (shadows, glass, soft glow) use File > Export animated
+PNG (APNG): every pixel keeps its alpha. Web browsers play APNG; the
+rozOS image viewer shows its first frame. PNG export keeps alpha too.
+
+== Without a window: convert in the terminal ==
+  rozpaint -c IN OUT [options]
+  IN : any image, an animated GIF or a .roza project
+  OUT: .gif (animated GIF) or .png (animated PNG with full alpha)
+  -s WxH     size 1-2048 (-s 300 = width 300, same shape)
+  -o         no transparency (background colour instead)
+  -b RRGGBB  background / edge colour (default FFFFFF)
+  -n         no dithering
+  -d MS      milliseconds per frame
+Examples:
+  rozpaint -c photo.jpg photo.gif -s 640x480
+  rozpaint -c anim.gif small.gif -s 128
+  rozpaint -c walk.roza walk.png          (animated PNG, full alpha)
+  rozpaint -c logo.png logo.gif -o -b 0B1215
+
+== Files ==
+.roza = project (all frames, full alpha). Source: /usr/src/rozpaint
+(make = TCC, make CC=gcc). Limits: 512x512 canvas, 64 frames.
+See also [[paint]], [[images]], [[icons]].

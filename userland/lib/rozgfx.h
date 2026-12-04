@@ -124,6 +124,9 @@ void gfx_blit_scaled(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx
 
 /* ---------- ছবি ---------- */
 gfx_surface *gfx_load_image(const char *path);   /* .bmp .ppm .jpg .png .gif .tga; ব্যর্থ হলে NULL */
+/* অ্যানিমেটেড GIF-এর সব ফ্রেম + দেরি (ms); ফেরত ফ্রেম-সংখ্যা, ব্যর্থ 0। gfx_free_gif_anim দিয়ে মুক্তি */
+int  gfx_load_gif_anim(const char *path, gfx_surface ***frames, int **delays_ms);
+void gfx_free_gif_anim(gfx_surface **frames, int *delays_ms, int n);
 const char *gfx_image_error(void);               /* ধাপ ১৪: শেষ ব্যর্থতার কারণ (JPEG/PNG ইত্যাদি) */
 gfx_surface *gfx_load_image_stb(const unsigned char *data, long size);   /* ভেতরের কাজে */
 int gfx_save_bmp(const gfx_surface *s, const char *path);   /* 0 = ঠিক আছে */

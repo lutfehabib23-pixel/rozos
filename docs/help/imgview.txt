@@ -16,6 +16,9 @@ to see it big. Wheel / PgUp / PgDn / the scroll bar move the list;
 Left/right (or Space, the < > buttons) = previous/next picture of the
 folder, + - zoom (or the wheel), 0 = fit. Back, Esc or Backspace returns
 to the thumbnails; q quits.
+Animated GIF (0.30.1): plays with its own speed; the status line shows
+"frame 3/6". (A GIF up to 256 MB unpacked; bigger ones show the first
+frame.) Make GIFs with rozPaint: `rozpkg install rozpaint`, [[rozpaint]].
 == Copy, cut, paste, rename, delete (phase 28c) ==
 Right-click a thumbnail: Open, Cut, Copy, Paste, Rename..., Delete...
 Right-click empty space: Paste, Refresh. Keys: Ctrl+X, Ctrl+C, Ctrl+V,

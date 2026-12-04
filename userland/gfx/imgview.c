@@ -462,6 +462,48 @@ static int pf_get(const char *path, gfx_surface **out)
 }
 
 /* নামটা ঘরের চওড়ায় কাটা */
+/* অ্যানিমেটেড GIF: দেখা ছবিটা .gif আর একাধিক ফ্রেম হলে সব ফ্রেম মেমোরিতে রেখে পালা করে দেখানো */
+static int an_for = -1, an_n, an_i;
+static gfx_surface **an_fr;
+static int *an_dl;
+static long an_next;
+
+static int name_is_gif(const char *p)
+{
+    size_t n = strlen(p);
+    return n > 4 && (strcmp(p + n - 4, ".gif") == 0 || strcmp(p + n - 4, ".GIF") == 0);
+}
+
+static void anim_drop(void)
+{
+    if (an_fr) gfx_free_gif_anim(an_fr, an_dl, an_n);
+    an_fr = NULL; an_dl = NULL; an_n = 0; an_i = 0; an_for = -1;
+}
+
+/* cur-এর অ্যানিমেশন (দরকার হলে পড়া); একক-ফ্রেম বা GIF না হলে NULL */
+static gfx_surface *anim_frame(int cur, long now, int *tick)
+{
+    if (an_for != cur) {
+        anim_drop();
+        an_for = cur;
+        if (name_is_gif(files[cur]) && fsize[cur] < 64L * 1024 * 1024) {
+            an_n = gfx_load_gif_anim(files[cur], &an_fr, &an_dl);
+            if (an_n > 0 && (long)an_fr[0]->w * an_fr[0]->h * an_n > 64L * 1024 * 1024) {   /* > ২৫৬ MB নয় */
+                gfx_free_gif_anim(an_fr, an_dl, an_n);
+                an_fr = NULL; an_dl = NULL; an_n = 0;
+            }
+            an_next = now + (an_n > 1 ? an_dl[0] : 0);
+        }
+    }
+    if (an_n < 2) return NULL;
+    if (now >= an_next) {
+        an_i = (an_i + 1) % an_n;
+        an_next = now + (an_dl[an_i] < 20 ? 20 : an_dl[an_i]);
+    }
+    *tick = (int)(an_next - now) > 10 ? (int)(an_next - now) : 10;
+    return an_fr[an_i];
+}
+
 static void short_name(char *out, size_t size, const char *name, int max_chars)
 {
     size_t n = strlen(name);
@@ -537,6 +579,12 @@ int main(int argc, char **argv)
                 snprintf(info, sizeof(info), " %s  opening...  (%d/%d)   <- -> next   Esc back   q quit ",
                          base_name(files[cur]), cur + 1, nfiles);
             } else if (img) {
+                int atick = 0;
+                gfx_surface *af = anim_frame(cur, ui.now, &atick);     /* অ্যানিমেটেড GIF */
+                if (af && af->w == img->w && af->h == img->h) {
+                    img = af;
+                    ui.tick_ms = atick;
+                }
                 if (zoom == 0) {
                     pct = 100;
                     if (img->w * pct / 100 > W - 20) pct = (W - 20) * 100 / img->w;
@@ -551,8 +599,12 @@ int main(int argc, char **argv)
                 if (pct == 100) gfx_blit(s, (W - dw) / 2, TOP_H + (ah - dh) / 2, img, 0, 0, -1, -1);
                 else gfx_blit_scaled(s, (W - dw) / 2, TOP_H + (ah - dh) / 2, dw, dh, img);
                 gfx_reset_clip(s);
-                snprintf(info, sizeof(info), " %s  %dx%d  %d%%  (%d/%d)   <- -> next   + - 0 zoom   Esc back   q quit ",
-                         base_name(files[cur]), img->w, img->h, pct, cur + 1, nfiles);
+                if (an_n > 1 && an_for == cur)
+                    snprintf(info, sizeof(info), " %s  %dx%d  %d%%  frame %d/%d  (%d/%d)   <- -> next   + - 0 zoom   Esc back   q quit ",
+                             base_name(files[cur]), img->w, img->h, pct, an_i + 1, an_n, cur + 1, nfiles);
+                else
+                    snprintf(info, sizeof(info), " %s  %dx%d  %d%%  (%d/%d)   <- -> next   + - 0 zoom   Esc back   q quit ",
+                             base_name(files[cur]), img->w, img->h, pct, cur + 1, nfiles);
             } else {
                 snprintf(info, sizeof(info), " %s: cannot read (%s)   Esc back   q quit ", base_name(files[cur]),
                          gfx_image_error() ? gfx_image_error() : "unknown format");
@@ -576,7 +628,7 @@ int main(int argc, char **argv)
                 zoom = ui.wheel < 0 ? zoom * 5 / 4 : zoom * 4 / 5;
                 if (zoom < 5) zoom = 5;
             }
-            if (!viewing) { sel = cur; want_sel_visible = 1; }
+            if (!viewing) { sel = cur; want_sel_visible = 1; anim_drop(); }
             continue;
         }
 

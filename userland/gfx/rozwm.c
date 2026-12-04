@@ -78,6 +78,7 @@ static struct client clients[MAXCLI];
 static struct window wins[MAXWIN];
 static int zorder[MAXWIN], nz;      /* নিচ থেকে ওপরে */
 static int focus = -1;              /* wins[]-এর index */
+static int desk_focus;              /* ডেস্কটপে শেষ ক্লিক — Delete তখন বাছাই করা আইকনের জন্য */
 static int next_id = 1;
 static int listen_fd = -1;
 static int mx, my, mbuttons;
@@ -168,6 +169,7 @@ static void send_msg(struct client *c, uint32_t type, uint32_t win, int a, int b
 static void set_focus(int idx)
 {
     int i, j;
+    if (idx >= 0) desk_focus = 0;            /* জানালা focus পেলে Delete আর ডেস্কটপের নয় */
     if (idx == focus) {
         if (idx < 0) return;
     } else {
@@ -1758,9 +1760,11 @@ static void mouse_event(const gfx_event *ev)
                 icon_sel = ic;
                 if (ic >= 0) { icon_rect(ic, &x, &y, &w, &h); damage(x, y, w, h); }
             }
+            desk_focus = 1;
             if (ic >= 0 && dbl) launch_icon(ic);
             return;
         }
+        desk_focus = 0;
         if (idx != focus) set_focus(idx);
         {
             struct window *w = &wins[idx];
@@ -2040,6 +2044,11 @@ int main(int argc, char **argv)
                 take_screenshot((ev.mods & GFX_MOD_ALT) != 0);   /* ধাপ ২৭ক */
             } else if (ev.type == GFX_EV_KEY) {
                 if (menu_open && ev.key == GFX_KEY_ESC) open_menu(0);
+                else if (desk_focus && !menu_open && ev.key == GFX_KEY_DELETE && icon_sel >= NICONS &&
+                         icon_sel < nicons_total()) {
+                    ctx_icon = icon_sel;                 /* ডান-ক্লিক মেনুর "Delete..." — deldlg জিজ্ঞেস করে */
+                    ctx_do(CX_DELETE);
+                }
                 else if (focus >= 0 && wins[focus].used)
                     send_msg(wins[focus].cl, WM_KEY, (uint32_t)wins[focus].id, ev.key, ev.mods, 0, 0, 0, NULL);
             } else if (ev.type == GFX_EV_KEY_DOWN || ev.type == GFX_EV_KEY_UP) {

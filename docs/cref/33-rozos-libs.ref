@@ -318,6 +318,74 @@ int main(void)
 }
 @end
 
+@entry rozos_sysstat
+@also performance cpu-usage
+@header rozos.h
+@syntax long rozos_sysstat(struct rozos_sysstat *st);
+@summary Numbers about the whole system in one call: cores, memory, rates (Settings > Performance).
+@desc
+Fills st (phase 20c): ncpu and online cores, smp_mode (0 one core, 1 all
+cores, 2 smpidle, 3 nosmp), uptime_ms, memory in bytes (mem_total,
+mem_free, mem_heap = the kernel's own, mem_cache = disk cache, mem_dirty =
+still to write), nproc, nthread, nuser_thread, and counters since boot:
+switches, syscalls, interrupts, disk_read/disk_write and net_rx/net_tx in
+bytes, wakeups (20d), ap_syscalls (20f). Per core: cpu_busy_ms[i],
+cpu_idle_ms[i], cpu_wait_ms[i] (busy time spent re-checking a wait).
+All counters only grow: read twice and subtract to get "per second"
+and "% busy" = busy / (busy + idle).
+@returns
+Bytes filled, or -1 (errno ENOSYS on a kernel before 0.29.2).
+@see sysinfo rozos_proc_list sched_getcpu
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <rozos.h>
+
+int main(void)
+{
+    struct rozos_sysstat a, b;
+    unsigned i;
+    if (rozos_sysstat(&a) < 0) { printf("no sysstat in this kernel\n"); return 0; }
+    sleep(1);
+    rozos_sysstat(&b);
+    printf("%u cores, %llu MiB free, %u processes\n", b.online, b.mem_free >> 20, b.nproc);
+    for (i = 0; i < b.ncpu && i < 4; i++) {
+        unsigned long long busy = b.cpu_busy_ms[i] - a.cpu_busy_ms[i], idle = b.cpu_idle_ms[i] - a.cpu_idle_ms[i];
+        printf("CPU %u: %llu%% busy\n", i, busy + idle ? busy * 100 / (busy + idle) : 0);
+    }
+    printf("%llu syscalls in the last second\n", b.syscalls - a.syscalls);
+    return 0;
+}
+@end
+
+@entry rozos_kcmd
+@also dmesg kmon-command
+@header rozos.h
+@syntax long rozos_kcmd(const char *cmd, char *buf, unsigned long len);
+@summary Run one read-only kmon command and get its text (what dmesg and rozlog use).
+@desc
+cmd is a kmon command that only reads, such as "bootlog", "usbstat",
+"nic", "cpus", "ps", "mem". Its output (as kmon would print it) is put in
+buf, ending with '\0'. Commands that change something are refused.
+(phase 27a-2)
+@returns
+Bytes written, or -1 (errno EINVAL for a command that is not allowed).
+@see rozos_kmon rozos_sysstat
+@check compile
+@example
+#include <stdio.h>
+#include <rozos.h>
+
+int main(void)
+{
+    static char buf[16384];
+    long n = rozos_kcmd("cpus", buf, sizeof buf);
+    if (n < 0) { printf("not allowed\n"); return 1; }
+    fputs(buf, stdout);
+    return 0;
+}
+@end
+
 @entry rozos_kmon
 @header rozos.h
 @syntax int rozos_kmon(void);

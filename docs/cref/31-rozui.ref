@@ -577,6 +577,35 @@ int main(void)
 }
 @end
 
+@entry ui_file_icon
+@also file type icon
+@header rozui.h
+@syntax const char *ui_file_icon(const char *name, int isdir, int exec, char *kind);
+@summary The icon name for a file: "pdf-file", "text-file", "image-file" ... or plain "file"/"folder".
+@desc
+Looks at the file name (extension), whether it is a folder (isdir) or a
+program (exec), and returns the name of the icon picture to use with
+ui_draw_icon - a special one if /usr/share/icons has it, otherwise the
+general "file" or "folder". kind receives the drawn symbol used when no
+picture exists. Files and the desktop use it. (phase 28f-3; help icons)
+@returns
+An icon name (a constant string).
+@see ui_draw_icon ui_icon_image
+@check compile
+@example
+#include <stdio.h>
+#include <rozui.h>
+
+int main(void)
+{
+    char kind;
+    printf("%s\n", ui_file_icon("notes.txt", 0, 0, &kind));
+    printf("%s\n", ui_file_icon("book.pdf", 0, 0, &kind));
+    printf("%s\n", ui_file_icon("Pictures", 1, 0, &kind));
+    return 0;
+}
+@end
+
 @entry ui_icon
 @also ui_draw_icon ui_icon_image icons
 @header rozui.h
