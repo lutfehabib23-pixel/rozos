@@ -47,7 +47,7 @@ rozOS uses one CPU core for now (more cores come later).
 
 == Memory (RAM) ==
 Default 1 GiB. More for one run: `make run-serial QEMU_MEM=2G`.
-CPU cores (phase 20a): `make run SMP=4` (default 1) - see [[smp]].
+CPU cores (phase 20): `make run SMP=4` (default 4 from 20b; SMP=1 = one core) - see [[smp]].
 The boot log shows "Usable RAM". Always: set QEMU_MEM in config.mk.
 
 == Disk size ==

@@ -47,6 +47,12 @@ struct thread {
     uint64_t clear_child_tid;            /* শেষ হলে এখানে 0 লিখে futex wake (pthread_join) */
     int exit_req;                        /* exit_group/execve: ইউজারে ফেরার আগে শেষ হও */
     int sig_waiting;                     /* sigsuspend/pause-এ: signal এলে জাগাতে হবে */
+    /* ধাপ ২০খ: একাধিক কোর */
+    int resume_any;                      /* READY অবস্থায়: 1 = যেকোনো কোরে চলতে পারে (ইউজারে ফেরার মুখে
+                                          * থেমেছে), 0 = শুধু CPU 0 (কার্নেলের মাঝে থেমেছে) */
+    int cpu;                             /* শেষ যে কোরে চলেছে */
+    int entry_cpu;                       /* শেষ syscall যে কোর থেকে এসেছিল (getcpu) */
+    int want_iret;                       /* sched_force_iret — কোর বদলালেও যেন হারায় না */
     struct process *proc;
     struct thread *next;                 /* সব থ্রেডের তালিকা */
 };
@@ -78,6 +84,21 @@ void sched_yield(void);
 void sched_sleep_ms(uint64_t ms);
 void sched_block(void);                  /* IF = 0 অবস্থায়: BLOCKED করে schedule() */
 void sched_wake(struct thread *t);       /* BLOCKED/SLEEPING → READY */
+
+/* ধাপ ২০খ: একাধিক কোর (sched.c) */
+unsigned sched_this_cpu(void);           /* এই কোরের নম্বর */
+void sched_migrate_cpu0(void);           /* AP-তে: কার্নেলের কাজের আগে CPU 0-তে যাওয়া (IF = 0) */
+void sched_ap_tick(void);                /* AP-র টাইমার */
+void sched_ipi_resched(void);            /* resched IPI */
+void sched_ap_idle_loop(volatile uint64_t *wakeups);   /* AP-র idle (ফেরে না) */
+void sched_register_cpu(unsigned index, void *cpu_local, void *rsp0_slot);
+void sched_enable_aps(int on);
+int  sched_aps_enabled(void);
+struct vmm_space;
+int  sched_space_on_ap(struct vmm_space *sp);   /* কোন AP-তে লোড (0 = কোনোটায় নয়) */
+void sched_kick_aps(void);
+struct thread *sched_cpu_current(unsigned index);
+void sched_finish_switch(void);
 ROZ_NORETURN void sched_thread_exit(void);
 
 /* অপেক্ষার লুপের জন্য (আগের cpu_sti_hlt()-এর জায়গায়): IF = 0 অবস্থায় ডাকা হয়,

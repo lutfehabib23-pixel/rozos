@@ -4,7 +4,84 @@ A modern PC has several CPU cores (the test PC: AMD Ryzen 7 5700X =
 CPU 0 - and the others ("APs") wait until the kernel wakes them.
 SMP (symmetric multiprocessing) means the kernel uses all of them.
 
-== What works now (phase 20a, 0.29.0) ==
+== What works now (phase 20b, 0.29.1) ==
+Programs run on every core. Run several programs, or one program with
+several threads, and they really run at the same moment:
+  [ OK ] SMP: 16 of 16 CPUs online
+  [ OK ] Scheduler: programs run on all cores (kernel work on CPU 0)
+How it works ("CPU 0 = kernel"): the other cores ("APs") run only the
+programs' own code - user mode. When a thread on an AP needs the
+kernel (a syscall, a page fault, a signal, exit), it moves to CPU 0,
+the kernel does the work there, and on the way back to the program
+the thread may go to any free core again. So the kernel itself still
+runs on one core at a time (simple and safe), while calculations,
+games, compilers' inner loops, image filters ... use all cores.
+- Programs that compute a lot with few syscalls get the most (2-8x
+  faster with 4-8 cores). Programs that mostly call the kernel (file
+  copy, network) are as fast as before.
+- One lock (sched_lock) protects the list of threads; every core
+  takes it for a moment when it picks the next thread.
+- When memory of a program changes (munmap, mprotect, exit), the
+  other cores are told to forget the old page-table entries (TLB
+  shootdown) - `kmon cpus` counts them in the "tlb" column.
+
+=== Example 1: smptest ===
+  $ smptest
+  smptest: 4 cores online, 4 in affinity mask; 4 threads x 40 units
+    1 thread : 305 ms
+    4 threads: 563 ms  (4.0x the work in 1.85x the time)
+      thread  0: cpu 2 -> 3  ok
+      thread  1: cpu 1 -> 1  ok
+      ...
+    speed-up: 2.2x
+  smptest: ok
+`smptest [threads] [work]` does one calculation in one thread, then
+the same calculation in N threads at once. "cpu 2 -> 3" = the core at
+the start and at the end (threads may move). "ok" = the result is
+right (each core keeps the thread's FPU/SSE registers correctly).
+With one core the speed-up is about 1.0x.
+
+=== Example 2: your own program (C, with TCC) ===
+  #define _GNU_SOURCE
+  #include <stdio.h>
+  #include <unistd.h>
+  #include <sched.h>
+  #include <pthread.h>
+  static void *work(void *a) {
+      volatile double x = 0; long i;
+      for (i = 0; i < 200000000; i++) x += 0.5;   /* no syscalls here */
+      printf("thread %ld ran on core %d\n", (long)a, sched_getcpu());
+      return NULL;
+  }
+  int main(void) {
+      long n = sysconf(_SC_NPROCESSORS_ONLN), i;   /* = number of cores */
+      pthread_t t[64];
+      printf("%ld cores\n", n);
+      for (i = 0; i < n && i < 64; i++) pthread_create(&t[i], NULL, work, (void *)i);
+      for (i = 0; i < n && i < 64; i++) pthread_join(t[i], NULL);
+      return 0;
+  }
+  $ tcc -o /tmp/par par.c -lpthread && /tmp/par
+- sysconf(_SC_NPROCESSORS_ONLN) / _CONF: cores in use (syscall 204).
+- sched_getaffinity(0, size, &set) + CPU_COUNT(&set): the same as a mask.
+- sched_getcpu(): the core the thread ran on at its last syscall
+  (syscall 309, getcpu). Kernel work itself always runs on CPU 0.
+
+=== Example 3: watch it in kmon ===
+  kmon:/> cpus
+  CPU  LAPIC ... IPIs (resched/tlb)  running
+    0      0 ... 2610/0              kmon (kernel, devices, clock)
+    1      1 ... 2638/387            smptest
+    2      2 ... 128/387             idle
+The "running" column shows the thread on each core right now.
+
+=== Boot options ===
+- `smpidle`: wake all cores but run programs only on CPU 0 (exactly
+  like phase 20a). Use it if a program misbehaves only with SMP.
+- `nosmp`: do not wake the other cores at all (only CPU 0).
+Add them in the boot menu - see [[boot-menu]].
+
+== Phase 20a (0.29.0) - the first step ==
 At boot the kernel wakes every core. Each core gets its own stack,
 GDT and TSS, the shared IDT, the kernel's page tables, its own local
 APIC and its own APIC timer. The boot screen says, for example:
@@ -13,8 +90,8 @@ The other cores are awake but idle: they sleep (`hlt`) and wake only
 for their timer and for messages from other cores ("IPIs").
 Programs, the desktop and all drivers still run on CPU 0 only - so
 nothing gets faster yet, and nothing can break because of it.
-Phase 20b runs programs on all cores (one "big kernel lock" first),
-then later phases make the kernel parts work side by side.
+Phase 20b (above) runs programs on all cores; later phases may let
+parts of the kernel work side by side too.
 
 == See the cores: kmon cpus ==
 In a terminal: `kmon`, then:
@@ -40,7 +117,8 @@ every other core to forget its cached page-table entries (needed later
 when programs run on several cores). `rozlog` also saves `cpus`.
 
 == Try it in QEMU ==
-  make run SMP=4          four cores (default is 1 until phase 20b)
+  make run SMP=4          four cores (default is 4 from phase 20b)
+  make run SMP=1          one core, as before
   make run-uefi SMP=8     eight cores, UEFI
   make run-serial SMP=2
 Or set `SMP ?= 4` in config.mk.
@@ -48,13 +126,22 @@ Or set `SMP ?= 4` in config.mk.
 == On a real PC; if something goes wrong ==
 Nothing to set up: all cores are woken automatically. If the computer
 hangs after "Limine boot protocol" or shows a panic with SMP in it,
-add `nosmp` to the kernel command line ([[boot-menu]]): only CPU 0 is
-used, exactly as before. `kmon cpus` then shows the other cores as
+add `smpidle` (programs only on CPU 0) or `nosmp` (other cores not
+woken) to the kernel command line ([[boot-menu]]): only CPU 0 is used,
+exactly as before. `kmon cpus` then shows the other cores as
 "off". Please send a photo or `rozlog` - see [[real-hardware]].
 
 == For programmers (kernel) ==
 - <rozos/smp.h>: smp_cpu_count(), smp_online_count(), smp_this_cpu(),
   smp_send_resched(i), smp_tlb_shootdown(), smp_stop_others().
+- <rozos/sched.h> (20b): sched_this_cpu(), sched_migrate_cpu0() (an AP
+  thread moves to CPU 0 - done for you in syscall and interrupt entry),
+  sched_space_on_ap(sp), sched_kick_aps(), sched_cpu_current(i).
+  The current thread is per core (%gs:32 -> struct cpu_local). Kernel
+  code keeps running on CPU 0 only, so drivers need no locks yet.
+  A thread stopped inside the kernel (resume_any = 0) resumes only on
+  CPU 0; one stopped on its way back to user mode (resume_any = 1) may
+  resume on any core.
 - <rozos/spinlock.h>: atomic_fetch_add32/64, atomic_xchg32,
   atomic_cmpxchg32, and a fair ticket spinlock:
       static spinlock_t lock = SPINLOCK_INIT;

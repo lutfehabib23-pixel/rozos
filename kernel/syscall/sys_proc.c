@@ -5,6 +5,8 @@
 #include <rozos/syscall.h>
 #include <rozos/proc.h>
 #include <rozos/sched.h>
+#include <rozos/smp.h>
+#include <rozos/string.h>
 #include <rozos/uaccess.h>
 #include <rozos/timer.h>
 #include <rozos/clock.h>
@@ -146,6 +148,37 @@ static int64_t sys_sched_yield(struct interrupt_frame *f, uint64_t a1, uint64_t 
     return 0;
 }
 
+/* ধাপ ২০খ: sched_getaffinity (204) — চালু কোরগুলোর mask (সব থ্রেড সব কোরে চলতে পারে) */
+static int64_t sys_sched_getaffinity(struct interrupt_frame *f, uint64_t pid, uint64_t len, uint64_t umask,
+                                     uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    uint8_t mask[SMP_MAX_CPUS / 8];
+    unsigned i, n = sched_aps_enabled() ? smp_online_count() : 1, bytes = sizeof(mask);
+    (void)f; (void)pid; (void)a4; (void)a5; (void)a6;
+    if (len < 8) return -EINVAL;
+    memset(mask, 0, sizeof(mask));
+    for (i = 0; i < smp_cpu_count() && i < SMP_MAX_CPUS; i++) {
+        struct smp_cpu *c = smp_cpu(i);
+        if (c && c->state == SMP_ONLINE && (i == 0 || n > 1)) mask[i / 8] |= (uint8_t)(1u << (i % 8));
+    }
+    if (len < bytes) bytes = (unsigned)len;
+    if (copy_to_user((void *)(uintptr_t)umask, mask, bytes) < 0) return -EFAULT;
+    return (int64_t)bytes;
+}
+
+/* ধাপ ২০খ: getcpu (309) — থ্রেড শেষবার কোন কোর থেকে syscall করেছে (কার্নেলের কাজ CPU 0-তে চলে,
+ * তাই "এখনকার" কোর নয়, যে কোরে প্রোগ্রাম চলছিল সেটা) */
+static int64_t sys_getcpu(struct interrupt_frame *f, uint64_t ucpu, uint64_t unode, uint64_t a3,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct thread *t = sched_current();
+    uint32_t cpu = t ? (uint32_t)t->entry_cpu : 0, node = 0;
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (ucpu && copy_to_user((void *)(uintptr_t)ucpu, &cpu, sizeof(cpu)) < 0) return -EFAULT;
+    if (unode && copy_to_user((void *)(uintptr_t)unode, &node, sizeof(node)) < 0) return -EFAULT;
+    return 0;
+}
+
 static int64_t sys_nanosleep(struct interrupt_frame *f, uint64_t ureq, uint64_t urem, uint64_t a3,
                              uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -182,7 +215,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.29.0-phase20a", "phase20a", "x86_64", "(none)"
+        "rozOS", "rozos", "0.29.1-phase20b", "phase20b", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -523,6 +556,8 @@ void sys_proc_register(void)
     syscall_register(SYS_arch_prctl, sys_arch_prctl, "arch_prctl");
     syscall_register(SYS_clock_gettime, sys_clock_gettime, "clock_gettime");
     syscall_register(227, sys_clock_settime, "clock_settime");      /* ধাপ ২৮ক */
+    syscall_register(204, sys_sched_getaffinity, "sched_getaffinity");   /* ধাপ ২০খ */
+    syscall_register(309, sys_getcpu, "getcpu");
     proc_signal_init();                          /* ধাপ ১৬খ-১: rt_sigaction … sigaltstack, alarm */
     futex_init();                                /* ধাপ ১৬খ-২ */
 }

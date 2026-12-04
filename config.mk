@@ -85,8 +85,8 @@ endif
 # ধাপ ১২: -no-reboot/-no-shutdown আর সাধারণ চালানোয় নেই — rozOS-এর `reboot` QEMU-র ভেতরেই
 # restart করে (kinstall-এর পরে দরকার), `poweroff` QEMU বন্ধ করে। make debug-এ দুটোই থাকে
 # (crash হলে QEMU থামে, বারবার restart নয়)।
-# ধাপ ২০ক: কয়টা CPU কোর (make run SMP=4)। ২০খ স্থির হওয়া পর্যন্ত ডিফল্ট 1
-SMP         ?= 1
+# ধাপ ২০ক: কয়টা CPU কোর (make run SMP=1/4/8)। ধাপ ২০খ থেকে প্রোগ্রাম সব কোরে চলে — ডিফল্ট 4
+SMP         ?= 4
 QEMU_BASE_FLAGS ?= -M q35 -m $(QEMU_MEM) -smp $(SMP)
 QEMU_FLAGS  ?= $(QEMU_BASE_FLAGS) $(QEMU_ACCEL)
 QEMU_DEBUG_FLAGS ?= -no-reboot -no-shutdown

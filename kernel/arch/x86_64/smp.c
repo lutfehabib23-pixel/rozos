@@ -79,6 +79,7 @@ static void ipi_resched_handler(struct interrupt_frame *f)
 {
     (void)f;
     atomic_inc64(&smp_this_cpu()->ipi_resched);
+    sched_ipi_resched();                     /* ধাপ ২০খ */
     lapic_eoi();
 }
 
@@ -104,6 +105,7 @@ static void ipi_stop_handler(struct interrupt_frame *f)
 void smp_ap_timer_tick(void)
 {
     atomic_inc64(&smp_this_cpu()->timer_ticks);
+    sched_ap_tick();                         /* ধাপ ২০খ: সময়-ভাগ */
 }
 
 /* ---------- AP-র C অংশ (নিজের স্ট্যাকে, কার্নেলের CR3-এ) ---------- */
@@ -130,11 +132,8 @@ void smp_ap_main(struct smp_cpu *c)
     atomic_inc32(&nonline);
     atomic_store32(&c->state, SMP_ONLINE);
 
-    /* ২০ক: কাজ নেই — ঘুমিয়ে থাকা; টাইমার/IPI এলে জাগে, গণনা বাড়িয়ে আবার ঘুম */
-    for (;;) {
-        cpu_sti_hlt();
-        c->wakeups++;
-    }
+    /* ২০খ: শিডিউলার চালু হলে এই কোরও থ্রেড চালায় (sched.c); নইলে ঘুম, টাইমার/IPI এলে জাগা */
+    sched_ap_idle_loop(&c->wakeups);
 }
 
 /* ---------- বুটে জাগানো (BSP) ---------- */
@@ -160,6 +159,7 @@ static int prepare_ap(struct smp_cpu *c)
     c->tss = kzalloc(sizeof(struct tss) + 16);
     c->gs_local = sched_new_cpu_local();
     if (!stack || !c->ist || !c->gdt || !c->tss || !c->gs_local) return 0;
+    sched_register_cpu(c->index, c->gs_local, (uint8_t *)c->tss + 4);   /* ধাপ ২০খ: TSS rsp0 = offset 4 */
     c->boot_cr3 = cpu_read_cr3();
     c->boot_stack = ((uint64_t)(uintptr_t)(stack + AP_STACK_SIZE)) & ~15ULL;
     return 1;
@@ -250,9 +250,8 @@ int smp_init(char *msg, unsigned msg_size)
     {
         unsigned bad = 0;
         for (i = 1; i < ncpu; i++) bad += cpus[i].state == SMP_FAILED;
-        ksnprintf(msg, msg_size, "SMP: %u of %u CPUs online%s%s", (unsigned)smp_online_count(), ncpu,
-                  bad ? " - some cores did not answer (see kmon cpus)" : "",
-                  ncpu > 1 ? "; programs still run on CPU 0 (phase 20a)" : "");
+        ksnprintf(msg, msg_size, "SMP: %u of %u CPUs online%s", (unsigned)smp_online_count(), ncpu,
+                  bad ? " - some cores did not answer (see kmon cpus)" : "");
         (void)asked;
         (void)failed;
         return bad ? -(int)smp_online_count() : (int)smp_online_count();
@@ -337,21 +336,25 @@ void smp_dump(int what)
         kprintf("TLB shootdown: %u other CPUs, %d confirmed\n", want, got);
         return;
     }
-    kprintf("CPU  LAPIC  ACPI  state     timer ticks   wakeups  IPIs (resched/tlb)\n");
+    kprintf("CPU  LAPIC  ACPI  state     timer ticks   wakeups  IPIs (resched/tlb)  running\n");
     for (i = 0; i < ncpu; i++) {
         struct smp_cpu *c = &cpus[i];
-        if (i == 0)
-            kprintf("%3u  %5u  %4u  %-8s  %11llu  %8s  %llu/%llu   (boot CPU: programs, devices, clock)\n", i,
-                    (unsigned)c->lapic_id, (unsigned)c->processor_id, state_name(c->state),
-                    (unsigned long long)timer_ticks(), "-", (unsigned long long)c->ipi_resched,
-                    (unsigned long long)c->ipi_tlb);
-        else
-            kprintf("%3u  %5u  %4u  %-8s  %11llu  %8llu  %llu/%llu\n", i, (unsigned)c->lapic_id,
-                    (unsigned)c->processor_id, state_name(c->state), (unsigned long long)c->timer_ticks,
-                    (unsigned long long)c->wakeups, (unsigned long long)c->ipi_resched,
-                    (unsigned long long)c->ipi_tlb);
+        {
+            struct thread *t = sched_cpu_current(i);
+            const char *run = t ? t->name : "-";
+            if (i == 0)
+                kprintf("%3u  %5u  %4u  %-8s  %11llu  %8s  %llu/%llu              %s (kernel, devices, clock)\n", i,
+                        (unsigned)c->lapic_id, (unsigned)c->processor_id, state_name(c->state),
+                        (unsigned long long)timer_ticks(), "-", (unsigned long long)c->ipi_resched,
+                        (unsigned long long)c->ipi_tlb, run);
+            else
+                kprintf("%3u  %5u  %4u  %-8s  %11llu  %8llu  %llu/%llu              %s\n", i, (unsigned)c->lapic_id,
+                        (unsigned)c->processor_id, state_name(c->state), (unsigned long long)c->timer_ticks,
+                        (unsigned long long)c->wakeups, (unsigned long long)c->ipi_resched,
+                        (unsigned long long)c->ipi_tlb, c->state == SMP_ONLINE ? run : "-");
+        }
     }
-    kprintf("%u of %u CPUs online. Phase 20a: the other cores are awake but idle -\n"
-            "programs still run on CPU 0 (all cores are used from phase 20b).\n",
-            (unsigned)smp_online_count(), ncpu);
+    kprintf("%u of %u CPUs online. %s\n", (unsigned)smp_online_count(), ncpu,
+            sched_aps_enabled() ? "Programs run on every core; the kernel's own work runs on CPU 0 (phase 20b)."
+                                : "The other cores stay idle (nosmp / smpidle, or only one core).");
 }

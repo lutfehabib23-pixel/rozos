@@ -1,5 +1,6 @@
 /* rozOS — IDT তৈরি, এক্সেপশন হ্যান্ডলিং ও ইন্টারাপ্ট ডিসপ্যাচ */
 
+#include <rozos/sched.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/compiler.h>
@@ -241,10 +242,26 @@ static int bad_iret(struct interrupt_frame *f)
     return 0;
 }
 
+/* ধাপ ২০খ: AP-তে ইউজার-মোড থেকে এলে কোন ভেক্টর AP নিজেই সামলায় (বাকি সব কার্নেলের কাজ → CPU 0) */
+static int ap_local_vector(uint64_t v)
+{
+    return v == 0x30 || v == 0x31 || v == 0xFF || (v >= 0xF0 && v <= 0xF2);
+}
+
 void interrupt_dispatch(struct interrupt_frame *frame)
 {
     uint64_t v = frame->vector;
     int from_user = (frame->cs & 3) != 0;
+
+    if (from_user && !ap_local_vector(v) && sched_this_cpu() != 0) {
+        uint64_t cr2 = cpu_read_cr2();
+        struct thread *t = sched_current();
+        if (t) t->entry_cpu = (int)sched_this_cpu();
+        sched_migrate_cpu0();                    /* এখন CPU 0-তে */
+        if (v == EXC_PAGE_FAULT) {
+            __asm__ __volatile__("mov %0, %%cr2" : : "r"(cr2) : "memory");   /* ফল্টের ঠিকানা সাথে */
+        }
+    }
 
     /* #NP (11), #SS (12), #GP (13) — iretq-এর selector যাচাইয়ে যেকোনোটা আসতে পারে */
     if ((v == EXC_GENERAL_PROTECTION || v == 11 || v == 12) && !from_user &&

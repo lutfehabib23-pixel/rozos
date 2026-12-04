@@ -887,14 +887,21 @@ int sched_rr_get_interval(pid_t pid, struct timespec *t) { (void)pid; t->tv_sec 
 
 int sched_getaffinity(pid_t pid, size_t size, cpu_set_t *set)
 {
-    (void)pid;
+    /* ধাপ ২০খ: কার্নেল থেকে আসল কোরের mask (syscall 204); পুরোনো কার্নেলে CPU 0 */
+    long r;
     memset(set, 0, size < sizeof(*set) ? size : sizeof(*set));
-    CPU_SET(0, set);
+    r = __syscall6(204, (long)pid, (long)(size < sizeof(*set) ? size : sizeof(*set)), (long)set, 0, 0, 0);
+    if (r < 0) CPU_SET(0, set);
     return 0;
 }
 
 int sched_setaffinity(pid_t pid, size_t size, const cpu_set_t *set) { (void)pid; (void)size; (void)set; return 0; }
-int sched_getcpu(void) { return 0; }
+int sched_getcpu(void)
+{
+    unsigned cpu = 0;                            /* ধাপ ২০খ: getcpu (309) */
+    if (__syscall6(309, (long)&cpu, 0, 0, 0, 0, 0) < 0) return 0;
+    return (int)cpu;
+}
 
 int __roz_cpu_count(const cpu_set_t *s)
 {

@@ -142,6 +142,17 @@ static uint64_t *next_table(uint64_t *table, unsigned i, int create, int user)
     }
 }
 
+/* ধাপ ২০খ: ঠিকানা-স্থানটা কোনো AP-তে লোড থাকলে সেখানকার TLB-ও মোছা */
+int sched_space_on_ap(struct vmm_space *sp);
+int smp_tlb_shootdown(void);
+void sched_kick_aps(void);
+static void shootdown_if_on_ap(struct vmm_space *sp, uint64_t virt)
+{
+    if (virt < 0xFFFF800000000000ULL && sp != &kernel_space && sched_space_on_ap(sp)) {
+        smp_tlb_shootdown();
+    }
+}
+
 static void flush_if_current(struct vmm_space *sp, uint64_t virt)
 {
     if (sp == current_space || virt >= 0xFFFF800000000000ULL) {
@@ -164,8 +175,12 @@ int vmm_map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t fl
     if (!(pd   = next_table(pdpt, idx(virt, 30), 1, user))) return 0;
     if (!(pt   = next_table(pd,   idx(virt, 21), 1, user))) return 0;
 
-    pt[idx(virt, 12)] = (phys & PTE_ADDR_MASK) | pte_flags(flags, 0);
-    flush_if_current(sp, virt);
+    {
+        uint64_t old = pt[idx(virt, 12)];
+        pt[idx(virt, 12)] = (phys & PTE_ADDR_MASK) | pte_flags(flags, 0);
+        flush_if_current(sp, virt);
+        if (old & PTE_PRESENT) shootdown_if_on_ap(sp, virt);   /* ধাপ ২০খ: বদল (mprotect ইত্যাদি) */
+    }
     return 1;
 }
 
@@ -218,6 +233,7 @@ uint64_t vmm_unmap_page(struct vmm_space *sp, uint64_t virt)
     }
     pt[idx(virt, 12)] = 0;
     flush_if_current(sp, virt);
+    shootdown_if_on_ap(sp, virt);                     /* ধাপ ২০খ: ফ্রেম মুক্তির আগে */
     if (e & PTE_SHARED) {                             /* ধাপ ১৩: ফ্রেম আমাদের নয় — মুক্ত নয় */
         if (shared_hook) shared_hook(e & PTE_ADDR_MASK, -1);
         return 0;
@@ -474,6 +490,13 @@ void vmm_destroy_space(struct vmm_space *sp, int free_frames)
     }
     if (current_space == sp) {
         vmm_switch(&kernel_space);
+    }
+    {                                                 /* ধাপ ২০খ: কোনো AP-তে লোড থাকলে ছাড়ার অপেক্ষা */
+        int spin;
+        for (spin = 0; spin < 1000000 && sched_space_on_ap(sp); spin++) {
+            if ((spin & 0xFFF) == 0) sched_kick_aps();
+            __asm__ __volatile__("pause");
+        }
     }
     pml4 = table_virt(sp->pml4_phys);
     for (i = 0; i < 256; i++) {                     /* শুধু ইউজার-অর্ধেক */

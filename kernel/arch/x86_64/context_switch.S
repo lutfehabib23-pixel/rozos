@@ -36,6 +36,7 @@ switch_context:
     .global kthread_start
     .type kthread_start, @function
 kthread_start:
+    call    sched_finish_switch /* ধাপ ২০খ: আগের কোর যে sched_lock ধরে রেখেছিল তা ছাড়া (rbx/r12 থাকে) */
     movq    %r12, %rdi
     sti
     call    *%rbx
@@ -48,6 +49,7 @@ kthread_start:
     .type user_thread_start, @function
 user_thread_start:
     cli
+    call    sched_finish_switch /* ধাপ ২০খ */
     movq    %rbx, %rsp
     jmp     interrupt_return
     .size user_thread_start, . - user_thread_start

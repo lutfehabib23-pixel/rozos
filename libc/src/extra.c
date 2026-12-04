@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <time.h>
+#include <sched.h>
 #include <termios.h>
 #include <signal.h>
 #include <inttypes.h>
@@ -511,7 +512,13 @@ long sysconf(int name)
     case _SC_OPEN_MAX: return OPEN_MAX;
     case _SC_PAGESIZE: return 4096;
     case _SC_NPROCESSORS_CONF:
-    case _SC_NPROCESSORS_ONLN: return 1;
+    case _SC_NPROCESSORS_ONLN: {                 /* ধাপ ২০খ: আসল কোর-সংখ্যা */
+        cpu_set_t s;
+        int n;
+        if (sched_getaffinity(0, sizeof(s), &s) != 0) return 1;
+        n = CPU_COUNT(&s);
+        return n > 0 ? n : 1;
+    }
     case _SC_PHYS_PAGES: return 131072;
     case _SC_LINE_MAX: return LINE_MAX;
     case _SC_HOST_NAME_MAX: return HOST_NAME_MAX;

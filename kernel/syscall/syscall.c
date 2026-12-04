@@ -53,6 +53,14 @@ void syscall_dispatch(struct interrupt_frame *f)
 /* syscall_entry.S থেকে: IF = 1 অবস্থায় আসে, IF = 0 করে ফেরে */
 void syscall_fast_entry(struct interrupt_frame *f)
 {
+    unsigned cpu = sched_this_cpu();
+    struct thread *t = sched_current();
+    if (t) t->entry_cpu = (int)cpu;
+    if (cpu != 0) {                              /* ধাপ ২০খ: কার্নেলের কাজ CPU 0-তে */
+        cpu_cli();
+        sched_migrate_cpu0();
+        cpu_sti();
+    }
     syscall_dispatch(f);
     cpu_cli();
     sched_return_to_user(f);

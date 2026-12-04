@@ -57,6 +57,7 @@
 
 == Tests and demos ==
   [[systest]]  kernel and libc tests  [[demos|hello, spin, crash]]
+  [[smp|smptest]]  are all CPU cores working? (threads, speed-up)
 
 Every program is a normal ELF file built from userland/ in the source
 tree; you can write your own with [[c-programming|tcc]].

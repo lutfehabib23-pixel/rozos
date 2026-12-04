@@ -28,13 +28,16 @@ process ends with its last thread). execve() and fork() keep only the
 calling thread.
 
 == Good to know ==
-rozOS runs on one CPU core for now: threads take turns (preemptive),
-they do not run at the same moment. Programs still get simpler (a
-worker thread for slow work, one thread per connection, a game loop and
-a loader) - and later, when rozOS uses more cores, the same program
-runs faster without changes.
-Phase 20a already wakes all cores (see [[smp]], `kmon cpus`), but they
-stay idle; threads run on several cores from phase 20b.
+Before phase 20b rozOS ran on one CPU core: threads took turns
+(preemptive), not at the same moment. Programs get simpler with threads
+(a worker thread for slow work, one thread per connection, a game loop
+and a loader) - and now, with all cores in use, the same program runs
+faster without changes.
+From phase 20b threads really run on several cores at once (see
+[[smp]], `smptest`, `kmon cpus`): sysconf(_SC_NPROCESSORS_ONLN) gives
+the number of cores, sched_getcpu() the core a thread is on. Shared
+data needs a pthread_mutex now - two threads may change it at the same
+moment. Boot option `smpidle` = all threads on CPU 0 again.
 The signal mask is shared by all threads of a process (pthread_sigmask
 = sigprocmask); a signal is handled by whichever thread returns first.
 kmon `ps` shows the number of threads (THR). See [[signals]], [[posix]].

@@ -64,7 +64,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.29.0-phase20a"
+#define ROZOS_VERSION "0.29.1-phase20b"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -1048,6 +1048,12 @@ void kmain(void)
         int n = smp_init(msg, sizeof(msg));
         if (n > 0) print_ok(msg);
         else print_warn(msg);
+        /* ধাপ ২০খ: অন্য কোরেও প্রোগ্রাম চলবে; `smpidle` = ২০ক-র মতো কোর জাগে কিন্তু বসে থাকে */
+        sched_enable_aps(!cmdline_has("smpidle"));
+        if (smp_online_count() > 1) {
+            print_ok(sched_aps_enabled() ? "Scheduler: programs run on all cores (kernel work on CPU 0)"
+                                         : "Scheduler: other cores stay idle (smpidle)");
+        }
     }
 
     /* শেষ ধাপ: কার্নেল এখন নিজের GDT, IDT, স্ট্যাক, পেজ টেবিল ও bootinfo কপিতে চলে,
