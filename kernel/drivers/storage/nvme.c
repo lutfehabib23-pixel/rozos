@@ -18,6 +18,9 @@
 #include <rozos/string.h>
 #include <rozos/sched.h>
 #include <arch/x86_64/cpu.h>
+#include <arch/x86_64/idt.h>
+#include <arch/x86_64/apic.h>
+#include <rozos/printf.h>
 
 #define REG_CAP    0x00
 #define REG_VS     0x08
@@ -57,12 +60,29 @@ struct nvme_ctrl {
     uint64_t bounce_phys, prp_list_phys;
     uint64_t *prp_list;
     uint32_t nsid, max_xfer_pages;
+    int irq;                             /* ধাপ ২০ঙ-৩: I/O CQ ইন্টারাপ্টে — submit ঘুমায় */
     struct block_device bdev;
     struct kmutex lock;
 };
 
 static struct nvme_ctrl ctrls[NVME_MAX_CTRL];
 static struct nvme_info info;
+/* ধাপ ২০ঙ-৩: ইন্টারাপ্ট (MSI/MSI-X, ভেক্টর 0x51 + controller)। আগে submit cpu_pause দিয়ে ঘুরত।
+ * cmdline `diskpoll` = আগের মতো। */
+#define NVME_MSI_VECTOR 0x51
+static volatile uint64_t nvme_wq, nvme_irqs;
+static uint64_t nvme_cmds, nvme_chk_cmds, nvme_chk_irqs;
+int kernel_cmdline_has(const char *word);        /* main.c */
+
+static void nvme_isr(struct interrupt_frame *f)
+{
+    (void)f;
+    nvme_irqs++;
+    lapic_eoi();
+    sched_wq_wake(&nvme_wq);
+}
+
+uint64_t nvme_irq_count(void) { return nvme_irqs; }
 
 static inline uint32_t rd32(struct nvme_ctrl *c, uint32_t r) { return *(volatile uint32_t *)(c->regs + r); }
 static inline void wr32(struct nvme_ctrl *c, uint32_t r, uint32_t v) { *(volatile uint32_t *)(c->regs + r) = v; }
@@ -103,10 +123,22 @@ static int submit(struct nvme_ctrl *c, struct nvme_queue *q, struct nvme_cmd *cm
     sq_doorbell(c, q);
     end = timer_uptime_ms() + c->timeout_ms + 1000;
     for (;;) {
+        uint64_t seen = nvme_wq;                 /* ধাপ ২০ঙ-৩: দেখার আগে */
         e = &q->cq[q->head];
         if ((e->status & 1) == q->phase) break;
         if (timer_uptime_ms() > end) return -ETIMEDOUT;
-        cpu_pause();
+        if (c->irq && q == &c->io && sched_can_sleep() && cpu_interrupts_enabled())
+            sched_wq_wait(&nvme_wq, seen, 4);
+        else
+            cpu_pause();
+    }
+    if (c->irq && q == &c->io && ++nvme_cmds - nvme_chk_cmds >= 50) {   /* ৫০ কমান্ডে ০ ইন্টারাপ্ট → ঘোরা */
+        if (nvme_irqs == nvme_chk_irqs) {
+            c->irq = 0;
+            kprintf("[WARN] nvme: no interrupts from the controller - polling\n");
+        }
+        nvme_chk_cmds = nvme_cmds;
+        nvme_chk_irqs = nvme_irqs;
     }
     if (dw0) *dw0 = e->dw0;
     {
@@ -283,6 +315,18 @@ static int setup(struct nvme_ctrl *c, struct pci_device *d)
     cmd.prp1 = c->io.cq_phys;
     cmd.cdw10 = ((QDEPTH - 1) << 16) | 1;
     cmd.cdw11 = 1;                               /* physically contiguous, ইন্টারাপ্ট বন্ধ */
+    /* ধাপ ২০ঙ-৩: MSI/MSI-X পেলে CQ-তে ইন্টারাপ্ট চালু (IEN, vector 0) */
+    if (!kernel_cmdline_has("diskpoll") && c >= ctrls && c - ctrls < 8) {
+        uint8_t vec = (uint8_t)(NVME_MSI_VECTOR + (c - ctrls));
+        int kind;
+        idt_register_handler(vec, nvme_isr);
+        kind = pci_enable_msi_any(d, vec, lapic_id());
+        if (kind > 0) {
+            cmd.cdw11 |= 2;
+            c->irq = 1;
+            kprintf("[nvme] interrupts on (%s vector 0x%x)\n", kind == 2 ? "MSI-X" : "MSI", vec);
+        }
+    }
     if (submit(c, &c->admin, &cmd, NULL) < 0) return -EIO;
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0 = 0x01;

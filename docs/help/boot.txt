@@ -18,7 +18,8 @@
    online" - see [[smp]]; boot option `nosmp` keeps only CPU 0), then
    (phase 20e: boot option `netpoll` = network card polled every 1 ms
    instead of interrupts - see [[network]]; `usbpoll` = the same for
-   USB - see [[usb]])
+   USB - see [[usb]]; `diskpoll` = SATA/NVMe, see [[disks]]; `noapsys`
+   = every syscall on CPU 0, see [[smp]])
    (phase 20b) "Scheduler: programs run on all cores" (`smpidle` =
    cores awake but programs only on CPU 0), then
    gives the bootloader's memory back and prints /etc/motd.

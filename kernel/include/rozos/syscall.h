@@ -115,6 +115,7 @@ void syscall_init(void);                 /* MSR + int 0x80 */
 void syscall_init_cpu(void);             /* ধাপ ২০ক: শুধু এই কোরের syscall MSR */
 void syscall_dispatch(struct interrupt_frame *frame);
 uint64_t syscall_count(void);
+uint64_t syscall_ap_count(void);                 /* ধাপ ২০চ: অন্য কোরেই সারা syscall */
 
 /* sys_*.c নিজেদের নিবন্ধন করে */
 void syscall_register(unsigned nr, syscall_fn_t fn, const char *name);

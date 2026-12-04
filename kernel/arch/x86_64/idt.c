@@ -248,10 +248,19 @@ static int ap_local_vector(uint64_t v)
     return v == 0x30 || v == 0x31 || v == 0xFF || (v >= 0xF0 && v <= 0xF2);
 }
 
+/* ধাপ ২০চ: ap_copy.S — AP-র syscall ইউজার-মেমোরিতে লিখতে গিয়ে ফল্ট করলে -1 ফেরত (exception fixup) */
+extern char ap_copy_user[], ap_copy_user_fault[];
+
 void interrupt_dispatch(struct interrupt_frame *frame)
 {
     uint64_t v = frame->vector;
     int from_user = (frame->cs & 3) != 0;
+
+    if (v == EXC_PAGE_FAULT && !from_user && frame->rip >= (uint64_t)(uintptr_t)ap_copy_user &&
+        frame->rip < (uint64_t)(uintptr_t)ap_copy_user_fault) {
+        frame->rip = (uint64_t)(uintptr_t)ap_copy_user_fault;
+        return;
+    }
 
     if (from_user && !ap_local_vector(v) && sched_this_cpu() != 0) {
         uint64_t cr2 = cpu_read_cr2();

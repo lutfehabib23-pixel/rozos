@@ -54,3 +54,11 @@ drives. Big files go straight to the disk. `sync` (or [[kmon]]'s `sync`)
 writes everything now; umount, reboot and poweroff do it by themselves.
 On the PC `make disk-check` runs e2fsck and fsck.fat. kmon's `disks` shows
 every file system in detail.
+
+Interrupts (phase 20e-3): SATA (AHCI) and NVMe disks tell the kernel by an
+interrupt (MSI/MSI-X) when a command is done; the thread waits asleep, so
+other programs run meanwhile (before, CPU 0 spun until the disk answered).
+The boot shows "[ahci] interrupts on (MSI vector 0x50)" and "[nvme]
+interrupts on (MSI-X vector 0x51)". Without interrupts (50 commands and
+none came) a driver goes back to polling by itself. Boot option `diskpoll`
+= always poll, as before. USB disks: see [[usb]].

@@ -22,4 +22,6 @@ struct nvme_info {
 };
 void nvme_get_info(struct nvme_info *out);
 
+uint64_t nvme_irq_count(void);                  /* ধাপ ২০ঙ-৩ */
+
 #endif

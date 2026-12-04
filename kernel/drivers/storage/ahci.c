@@ -19,6 +19,10 @@
 #include <rozos/string.h>
 #include <rozos/compiler.h>
 #include <arch/x86_64/cpu.h>
+#include <arch/x86_64/idt.h>
+#include <arch/x86_64/apic.h>
+#include <rozos/sched.h>
+#include <rozos/printf.h>
 
 /* HBA রেজিস্টার */
 #define HBA_CAP    0x00
@@ -104,9 +108,18 @@ struct ahci_port {
     uint64_t cmd_table_phys;
     uint8_t *bounce;
     uint64_t bounce_phys;
+    struct kmutex lock;                  /* ধাপ ২০ঙ-৩: issue() এখন ঘুমায় — slot 0/bounce একজনের হাতে */
+    volatile uint32_t is_acc;            /* ধাপ ২০ঙ-৩: ISR যে PxIS মুছেছে (TFES দেখা যায়) */
 };
 
 static volatile uint8_t *hba;
+/* ধাপ ২০ঙ-৩: ইন্টারাপ্ট (MSI/MSI-X, ভেক্টর 0x50)। আগে issue() cpu_pause দিয়ে ঘুরত — ডিস্কের পুরো
+ * কাজের সময় CPU 0 আটকে। এখন কমান্ড দিয়ে ঘুম (sched_wq_wait), শেষ হলে ISR জাগায়। cmdline `diskpoll`। */
+#define AHCI_MSI_VECTOR 0x50
+static struct ahci_port *port_of[32];
+static int ahci_irq;                     /* 1 = ইন্টারাপ্টে ঘুমানো */
+static volatile uint64_t ahci_wq, ahci_irqs;
+static uint64_t ahci_cmds, chk_cmds, chk_irqs;
 static struct ahci_info info;
 
 static inline uint32_t hba_read(uint32_t reg)          { return *(volatile uint32_t *)(hba + reg); }
@@ -180,30 +193,42 @@ static int issue(struct ahci_port *p, uint8_t command, uint64_t lba, uint16_t co
     fis[13] = (uint8_t)(count >> 8);
 
     port_write(p, PORT_IS, 0xFFFFFFFFu);                  /* পুরনো স্ট্যাটাস মোছা */
+    p->is_acc = 0;
     port_write(p, PORT_CI, 1);
 
     end = timer_uptime_ms() + CMD_TIMEOUT_MS;
     for (;;) {
+        uint64_t seen = ahci_wq;                          /* ধাপ ২০ঙ-৩: দেখার আগে */
         if (!(port_read(p, PORT_CI) & 1)) {
             break;
         }
-        if (port_read(p, PORT_IS) & IS_TFES) {
+        if ((port_read(p, PORT_IS) | p->is_acc) & IS_TFES) {
             return -EIO;
         }
         if (timer_uptime_ms() > end) {
             return -EIO;
         }
-        cpu_pause();
+        if (ahci_irq && sched_can_sleep() && cpu_interrupts_enabled()) sched_wq_wait(&ahci_wq, seen, 4);
+        else cpu_pause();
     }
-    if ((port_read(p, PORT_IS) & IS_TFES) || (port_read(p, PORT_TFD) & TFD_ERR)) {
+    if (((port_read(p, PORT_IS) | p->is_acc) & IS_TFES) || (port_read(p, PORT_TFD) & TFD_ERR)) {
         return -EIO;
+    }
+    /* ধাপ ২০ঙ-৩: ৫০টা কমান্ডে একটাও ইন্টারাপ্ট না এলে আগের মতো ঘোরা */
+    if (ahci_irq && ++ahci_cmds - chk_cmds >= 50) {
+        if (ahci_irqs == chk_irqs) {
+            ahci_irq = 0;
+            kprintf("[WARN] ahci: no interrupts from the SATA controller - polling\n");
+        }
+        chk_cmds = ahci_cmds;
+        chk_irqs = ahci_irqs;
     }
     return 0;
 }
 
 /* ---------- block_ops ---------- */
 
-static int ahci_read(struct block_device *dev, uint64_t lba, uint32_t count, void *buf)
+static int ahci_read_nolock(struct block_device *dev, uint64_t lba, uint32_t count, void *buf)
 {
     struct ahci_port *p = (struct ahci_port *)dev->driver_data;
     uint8_t *out = (uint8_t *)buf;
@@ -223,7 +248,7 @@ static int ahci_read(struct block_device *dev, uint64_t lba, uint32_t count, voi
     return 0;
 }
 
-static int ahci_write(struct block_device *dev, uint64_t lba, uint32_t count, const void *buf)
+static int ahci_write_nolock(struct block_device *dev, uint64_t lba, uint32_t count, const void *buf)
 {
     struct ahci_port *p = (struct ahci_port *)dev->driver_data;
     const uint8_t *in = (const uint8_t *)buf;
@@ -244,10 +269,63 @@ static int ahci_write(struct block_device *dev, uint64_t lba, uint32_t count, co
     return 0;
 }
 
-static int ahci_flush(struct block_device *dev)
+static int ahci_flush_nolock(struct block_device *dev)
 {
     return issue((struct ahci_port *)dev->driver_data, ATA_CMD_FLUSH_EXT, 0, 0, 0, 0);
 }
+
+/* ধাপ ২০ঙ-৩: port-এর lock ধরে (issue ঘুমালে অন্য থ্রেড একই slot/bounce ছোঁয় না) */
+static int ahci_read(struct block_device *dev, uint64_t lba, uint32_t count, void *buf)
+{
+    struct ahci_port *p = (struct ahci_port *)dev->driver_data;
+    int r;
+    kmutex_lock(&p->lock);
+    r = ahci_read_nolock(dev, lba, count, buf);
+    kmutex_unlock(&p->lock);
+    return r;
+}
+
+static int ahci_write(struct block_device *dev, uint64_t lba, uint32_t count, const void *buf)
+{
+    struct ahci_port *p = (struct ahci_port *)dev->driver_data;
+    int r;
+    kmutex_lock(&p->lock);
+    r = ahci_write_nolock(dev, lba, count, buf);
+    kmutex_unlock(&p->lock);
+    return r;
+}
+
+static int ahci_flush(struct block_device *dev)
+{
+    struct ahci_port *p = (struct ahci_port *)dev->driver_data;
+    int r;
+    kmutex_lock(&p->lock);
+    r = ahci_flush_nolock(dev);
+    kmutex_unlock(&p->lock);
+    return r;
+}
+
+static void ahci_isr(struct interrupt_frame *f)
+{
+    uint32_t is = hba_read(HBA_IS), i;
+    (void)f;
+    ahci_irqs++;
+    for (i = 0; i < 32; i++) {
+        if ((is & (1u << i)) && port_of[i]) {
+            struct ahci_port *p = port_of[i];
+            uint32_t pis = port_read(p, PORT_IS);
+            port_write(p, PORT_IS, pis);
+            p->is_acc |= pis;
+        }
+    }
+    hba_write(HBA_IS, is);
+    lapic_eoi();
+    sched_wq_wake(&ahci_wq);
+}
+
+uint64_t ahci_irq_count(void) { return ahci_irqs; }
+
+int kernel_cmdline_has(const char *word);        /* main.c */
 
 static const struct block_ops ahci_ops = { ahci_read, ahci_write, ahci_flush };
 
@@ -291,6 +369,7 @@ static int setup_port(unsigned index)
     }
     p->index = index;
     p->regs = hba + 0x100 + index * 0x80;
+    p->lock = (struct kmutex)KMUTEX_INIT("ahci");     /* ধাপ ২০ঙ-৩ */
 
     ssts = port_read(p, PORT_SSTS);
     if ((ssts & 0xF) != SSTS_DET_PRESENT || ((ssts >> 8) & 0xF) != SSTS_IPM_ACTIVE ||
@@ -349,6 +428,7 @@ static int setup_port(unsigned index)
         stop_port(p);
         return 0;
     }
+    if (index < 32) port_of[index] = p;           /* ধাপ ২০ঙ-৩: ISR-এর জন্য */
     return 1;
 }
 
@@ -389,6 +469,26 @@ int ahci_init(void)
     for (i = 0; i < AHCI_MAX_PORTS; i++) {
         if (pi & (1u << i)) {
             info.disks += setup_port(i);
+        }
+    }
+    /* ধাপ ২০ঙ-৩: ডিস্ক পাওয়া port-গুলোতে ইন্টারাপ্ট (কমান্ড শেষ, ভুল) */
+    if (info.disks && !kernel_cmdline_has("diskpoll")) {
+        int kind;
+        idt_register_handler(AHCI_MSI_VECTOR, ahci_isr);
+        kind = pci_enable_msi_any(d, AHCI_MSI_VECTOR, lapic_id());
+        if (kind > 0) {
+            for (i = 0; i < 32; i++) {
+                if (port_of[i]) {
+                    port_write(port_of[i], PORT_IS, 0xFFFFFFFFu);
+                    port_write(port_of[i], PORT_IE, 0x7800000Fu);   /* DHRS PSS DSS SDBS + IFS HBDS HBFS TFES */
+                }
+            }
+            hba_write(HBA_IS, 0xFFFFFFFFu);
+            hba_write(HBA_GHC, hba_read(HBA_GHC) | GHC_IE);
+            ahci_irq = 1;
+            kprintf("[ahci] interrupts on (%s vector 0x%x)\n", kind == 2 ? "MSI-X" : "MSI", AHCI_MSI_VECTOR);
+        } else {
+            kprintf("[ahci] no MSI - polling\n");
         }
     }
     return info.disks;

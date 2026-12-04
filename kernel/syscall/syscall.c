@@ -1,5 +1,9 @@
 /* rozOS — syscall-এর প্রবেশ ও ডিসপ্যাচ (rozos/syscall.h দেখুন) */
 
+#include <rozos/clock.h>
+#include <rozos/timer.h>
+#include <rozos/vmm.h>
+#include <rozos/proc.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/syscall.h>
@@ -68,6 +72,63 @@ void syscall_dispatch(struct interrupt_frame *f)
     if (!quiet_syscall(nr)) sched_event();
 }
 
+/* ধাপ ২০চ: কিছু syscall যে কোরে ডাকা হয়েছে সেখানেই (CPU 0-তে যাওয়া-আসা নয়)।
+ * শর্ত: কোনো lock নয়, কোনো বরাদ্দ নয়, শুধু এই থ্রেড/প্রসেসের নিজের তথ্য বা বৈশ্বিক ঘড়ি পড়া;
+ * ইউজার-মেমোরিতে লেখা ap_copy_user দিয়ে — ফল্ট হলে 0 ফেরত = CPU 0-তে সাধারণ পথে আবার চলবে।
+ * getpid(39) getppid(110) gettid(186) sched_yield(24) clock_gettime(228) getcpu(309)।
+ * বুট অপশন `noapsys` = সবই আগের মতো CPU 0-তে। */
+int ap_copy_user(void *udst, const void *src, size_t len);   /* ap_copy.S */
+int kernel_cmdline_has(const char *word);                     /* main.c */
+static int ap_sys_mode = -1;                                  /* -1 = এখনো দেখা হয়নি */
+static volatile uint64_t ap_calls;
+
+uint64_t syscall_ap_count(void) { return ap_calls; }
+
+static int ap_user_dst(uint64_t a, size_t len)
+{
+    return a >= USER_MIN_ADDR && a + len >= a && a + len <= VMM_USER_TOP;
+}
+
+static int ap_syscall(struct interrupt_frame *f, unsigned cpu)
+{
+    struct thread *t = sched_current();
+    if (!t || !t->proc) return 0;
+    switch (f->rax) {
+    case SYS_getpid:  f->rax = (uint64_t)(int64_t)t->proc->pid; return 1;
+    case 110:         f->rax = (uint64_t)(int64_t)t->proc->ppid; return 1;            /* getppid */
+    case 186:         f->rax = (uint64_t)(int64_t)(t->utid ? t->utid : t->proc->pid); return 1;   /* gettid */
+    case SYS_sched_yield:
+        sched_ipi_resched();                     /* ইউজারে ফেরার মুখে এই কোরেই পালা বদল */
+        f->rax = 0;
+        return 1;
+    case SYS_clock_gettime: {
+        struct { int64_t sec, nsec; } ts;
+        uint64_t ns = timer_uptime_ns();
+        if (f->rdi == 0) {                       /* CLOCK_REALTIME */
+            int64_t ms = clock_unix_time_ms();
+            ts.sec = ms / 1000;
+            ts.nsec = (ms % 1000) * 1000000 + (int64_t)(ns % 1000000ULL);
+        } else if (f->rdi == 1) {                /* CLOCK_MONOTONIC */
+            ts.sec = (int64_t)(ns / 1000000000ULL);
+            ts.nsec = (int64_t)(ns % 1000000000ULL);
+        } else {
+            return 0;                            /* বাকি ঘড়ি CPU 0-তে (EINVAL সেখানেই) */
+        }
+        if (!ap_user_dst(f->rsi, sizeof(ts)) || ap_copy_user((void *)(uintptr_t)f->rsi, &ts, sizeof(ts)) < 0) return 0;
+        f->rax = 0;
+        return 1;
+    }
+    case 309: {                                  /* getcpu */
+        uint32_t c = cpu, node = 0;
+        if (f->rdi && (!ap_user_dst(f->rdi, 4) || ap_copy_user((void *)(uintptr_t)f->rdi, &c, 4) < 0)) return 0;
+        if (f->rsi && (!ap_user_dst(f->rsi, 4) || ap_copy_user((void *)(uintptr_t)f->rsi, &node, 4) < 0)) return 0;
+        f->rax = 0;
+        return 1;
+    }
+    }
+    return 0;
+}
+
 /* syscall_entry.S থেকে: IF = 1 অবস্থায় আসে, IF = 0 করে ফেরে */
 void syscall_fast_entry(struct interrupt_frame *f)
 {
@@ -75,6 +136,14 @@ void syscall_fast_entry(struct interrupt_frame *f)
     struct thread *t = sched_current();
     if (t) t->entry_cpu = (int)cpu;
     if (cpu != 0) {                              /* ধাপ ২০খ: কার্নেলের কাজ CPU 0-তে */
+        if (ap_sys_mode < 0) ap_sys_mode = !kernel_cmdline_has("noapsys");
+        if (ap_sys_mode && ap_syscall(f, cpu)) { /* ধাপ ২০চ: এই কোরেই হয়ে গেল */
+            calls++;
+            ap_calls++;
+            cpu_cli();
+            sched_return_to_user(f);
+            return;
+        }
         cpu_cli();
         sched_migrate_cpu0();
         cpu_sti();

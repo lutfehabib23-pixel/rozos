@@ -4,6 +4,48 @@ A modern PC has several CPU cores (the test PC: AMD Ryzen 7 5700X =
 CPU 0 - and the others ("APs") wait until the kernel wakes them.
 SMP (symmetric multiprocessing) means the kernel uses all of them.
 
+== Summary: phase 20 is complete (0.30.0) ==
+- 20a  all cores are woken (`kmon cpus`)
+- 20b  programs run on every core; the kernel's work runs on CPU 0
+- 20c  Settings > Performance: every core live, memory, rates
+- 20d  waits in the kernel sleep instead of spinning (CPU 0 ~0% idle)
+- 20e  interrupts (MSI/MSI-X) instead of polling: network (20e-1),
+       USB (20e-2), SATA and NVMe disks (20e-3)
+- 20f  a few syscalls run on the program's own core (below)
+Boot options, all to go back step by step if a PC has trouble:
+  nosmp     do not wake the other cores
+  smpidle   wake them, but run programs only on CPU 0
+  noapsys   every syscall on CPU 0 (no 20f)
+  netpoll   network card polled every 1 ms (no interrupts)
+  usbpoll   USB polled (no interrupts)
+  diskpoll  SATA/NVMe polled (no interrupts)
+Every driver also goes back to polling by itself if it sees work being
+done but no interrupts (a line in `dmesg`).
+
+== Syscalls on the program's own core (phase 20f) ==
+Normally a thread on another core moves to CPU 0 for every syscall and
+comes back. For the most frequent tiny ones that was most of the cost:
+getpid, getppid, gettid, sched_yield, clock_gettime (MONOTONIC and
+REALTIME) and getcpu now run where they are called. A game that reads
+the clock every frame, or threads that time their work, no longer queue
+behind the kernel's other work on CPU 0.
+Measured in QEMU (4 cores, 4 threads, 800,000 clock_gettime):
+  before 20f: 16,662 ms      phase 20f: 149 ms
+If writing the answer to the program's memory faults (a page not there
+yet, or read-only), the syscall simply moves to CPU 0 and runs the
+normal way (a fault there gives EFAULT as before) - "exception fixup".
+Settings > Performance shows "syscalls/s (N on own core)".
+Example (C, with TCC):
+  #include <stdio.h>
+  #include <time.h>
+  #include <sched.h>
+  int main(void) {
+      struct timespec t;
+      clock_gettime(CLOCK_MONOTONIC, &t);   /* on this core */
+      printf("core %d, %ld s since boot\n", sched_getcpu(), (long)t.tv_sec);
+      return 0;
+  }
+
 == What works now (phase 20b, 0.29.1) ==
 Programs run on every core. Run several programs, or one program with
 several threads, and they really run at the same moment:
@@ -85,6 +127,8 @@ millisecond). Phase 20e: the network card interrupts (MSI) and the
 thread sleeps - about 600 switches per second when idle ([[network]]).
 Phase 20e-2: USB commands end with an interrupt too, so a copy to a pen
 drive no longer keeps CPU 0 busy while the drive works ([[usb]]).
+Phase 20e-3: SATA (AHCI) and NVMe disks the same ([[disks]]); before,
+they did not even let other threads run while a command was busy.
 For kernel programmers: sched_wq_wait(&gen, seen, ms) / sched_wq_wake(&gen)
 wake only the threads waiting for that one counter (sched_event wakes
 everybody) - use it for frequent device events.

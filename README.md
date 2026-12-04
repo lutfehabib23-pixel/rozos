@@ -17,7 +17,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 |---|---|
 | **Boot** | Limine, BIOS + UEFI, ISO and GPT disk image, boot menu with several kernels (`kinstall`), rozOS logo fading in on a black screen before the desktop, quiet boot with a boot log (`bootdebug` shows everything) |
 | **Live USB with persistence** | write the ISO to a pen drive; the first boot creates an ext2 "rozOS-persist" area after the first 1 GiB, and from then on your files and settings survive reboots and ISO updates (`nopersist`, `persistreset`, a "live" menu entry) |
-| **Kernel** | x86_64 long mode, GDT/IDT, PIC/PIT and I/O APIC/LAPIC, PMM + VMM (4-level paging), kernel heap, preemptive multitasking, threads (`clone`, `futex`, TLS), `fork`/`exec`/`wait`, Linux-like syscall ABI, loadable kernel modules, a hang watchdog that shows where the system is stuck |
+| **Kernel** | x86_64 long mode, GDT/IDT, PIC/PIT and I/O APIC/LAPIC, PMM + VMM (4-level paging), kernel heap, preemptive multitasking, threads (`clone`, `futex`, TLS), **SMP: programs run on all CPU cores** (phase 20), waits that sleep and MSI/MSI-X interrupts for network, USB, SATA and NVMe, `fork`/`exec`/`wait`, Linux-like syscall ABI, loadable kernel modules, a hang watchdog that shows where the system is stuck |
 | **Processes** | process groups and sessions, Ctrl+C to the foreground job, real signal handlers (`sigaction`, SA_SIGINFO, SA_RESTART, masks, `sigsuspend`, `sigaltstack`, `alarm`/`setitimer`, SIGCHLD, SIGWINCH, catching SIGSEGV/SIGFPE) |
 | **Filesystems** | VFS, ext2 (read/write root), FAT16/32, exFAT (read/write), NTFS (read-only), devfs, tmpfs, initrd (the whole system on the ISO, a 5 MB rescue system on the disk); `rename()`, `mount`/`umount`, automatic mounting of internal and USB disks under `/mnt`, immutable files; write-back block cache (16 MB) with `sync` |
 | **IPC** | pipes, `poll`, `select`, shared memory (`shm_open` + `mmap MAP_SHARED`), PTYs, Unix domain sockets |
@@ -145,10 +145,10 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 
 **Good places to start**
 - **Sound:** an Intel HD Audio (HDA) driver (the test PC has a Realtek ALC887 codec).
-- **Kernel:** SMP (use all CPU cores - see the plan in the project notes), copy-on-write `fork`, MSI interrupts, IPv6.
+- **Kernel:** let more of the kernel itself run on several cores (today kernel work runs on CPU 0 - `help smp`), copy-on-write `fork`, IPv6.
 - **Install:** a safe installer for an internal SSD/NVMe; USB Attached SCSI (UAS) for faster USB 3 sticks.
 - **Network apps:** TLS 1.3, a web browser (NetSurf is the first choice), an e-mail client (IMAP/SMTP), LAN file sharing.
-- **Drivers:** USB hubs, Wi-Fi and 2.5G network cards, interrupt-driven xHCI/NVMe/AHCI, NTFS compressed files.
+- **Drivers:** USB hubs, Wi-Fi and 2.5G network cards, NTFS compressed files.
 - **Desktop:** drag and drop, Bengali in the terminal and `edit`, more icons (`/usr/share/icons`, see `help icons`).
 - **libc:** shared libraries, `posix_spawn`, per-thread signal masks.
 - **Bug:** under KVM, the in-OS kernel build hit a #GP at `iretq` (error 0x18). It is now caught and logged - help find the root cause.
@@ -171,7 +171,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 
 ## Known issues
 - KVM: an `iretq` #GP fault was seen during the in-OS kernel build. It is caught and logged (and a damaged GDT is repaired) instead of panicking; KVM stays off by default until confirmed. (A similar fault on AMD CPUs was found and fixed in phase 19k.)
-- Only one CPU core is used (SMP is planned).
+- Programs run on all CPU cores, but the kernel's own work (syscalls except a few fast ones, drivers) runs on CPU 0, so programs that mostly call the kernel (file copy) are not faster with more cores (`help smp`).
 - No sound driver yet (the speaker icon in the tray shows "x").
 - TLS is 1.2 only (BearSSL); most servers still accept it.
 - `kmon` (kernel monitor) works only on the text console or serial line.

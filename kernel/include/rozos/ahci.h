@@ -25,4 +25,6 @@ struct ahci_info {
 };
 void ahci_get_info(struct ahci_info *out);
 
+uint64_t ahci_irq_count(void);                  /* ধাপ ২০ঙ-৩ */
+
 #endif

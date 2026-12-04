@@ -66,6 +66,7 @@ struct rozos_sysstat {
     unsigned long long cpu_busy_ms[ROZOS_SYSSTAT_CPUS], cpu_idle_ms[ROZOS_SYSSTAT_CPUS];
     unsigned long long cpu_wait_ms[ROZOS_SYSSTAT_CPUS];   /* busy-র যে অংশ ঘুরে-ঘুরে অপেক্ষা (polling) */
     unsigned long long wakeups;  /* ধাপ ২০ঘ: অপেক্ষমাণ থ্রেডকে ঘটনায় জাগানো (বুট থেকে) */
+    unsigned long long ap_syscalls;   /* ধাপ ২০চ: CPU 0-তে না গিয়ে নিজের কোরেই সারা syscall */
 };
 /* ফেরত: ভরা বাইট, বা -1 + errno (পুরোনো কার্নেলে ENOSYS) */
 long rozos_sysstat(struct rozos_sysstat *st);
