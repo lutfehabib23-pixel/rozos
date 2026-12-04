@@ -124,6 +124,19 @@ BEARSSL_A    := $(BEARSSL_BUILD)/libbearssl.a
 BEARSSL_CFLAGS := $(USER_CFLAGS) -I$(BEARSSL_SRC)/inc -I$(BEARSSL_SRC)/src \
                   -DBR_USE_URANDOM=1 -DBR_USE_UNIX_TIME=1 -w
 
+# ---------- Mbed TLS (ধাপ ২৯গ: TLS 1.3 + 1.2) ----------
+# সোর্স: ./toolchain/get-mbedtls.sh → ports/mbedtls/src (3.6 LTS)। থাকলে rozhttp TLS-এর জন্য এটা
+# ব্যবহার করে (TLS 1.3); না থাকলে বা `make TLS=bearssl` দিলে আগের মতো BearSSL (TLS 1.2)।
+# অবজেক্টগুলো librozhttp.a-র ভেতরেই যায় — প্রোগ্রামে আগের মতো -lrozhttp (-lbearssl) যথেষ্ট।
+TLS          ?= mbedtls
+MBEDTLS_SRC  := ports/mbedtls/src
+MBEDTLS_BUILD := $(BUILD)/mbedtls
+HAVE_MBEDTLS := $(if $(and $(wildcard $(MBEDTLS_SRC)/include/mbedtls/ssl.h),$(filter mbedtls,$(TLS))),1,)
+MBEDTLS_OBJS := $(if $(HAVE_MBEDTLS),$(patsubst $(MBEDTLS_SRC)/library/%.c,$(MBEDTLS_BUILD)/%.o,$(wildcard $(MBEDTLS_SRC)/library/*.c)) \
+                $(MBEDTLS_BUILD)/rozos-entropy.o)
+MBEDTLS_CFLAGS := $(USER_CFLAGS) -w -Iports/mbedtls -I$(MBEDTLS_SRC)/include -I$(MBEDTLS_SRC)/library \
+                  '-DMBEDTLS_USER_CONFIG_FILE="rozos-mbedtls-user.h"'
+
 # ---------- FreeType (ধাপ ২৩ক: মসৃণ TrueType লেখা) ----------
 # সোর্স: ./toolchain/get-freetype.sh → ports/freetype/src; ফন্ট: ./toolchain/get-fonts.sh →
 # ports/fonts/src। FreeType-এর অবজেক্ট librozgfx.a-র ভেতরেই যায় (প্রোগ্রামে -lrozgfx-ই যথেষ্ট)।
@@ -469,10 +482,27 @@ $(ROZLOCK_A): $(ROZLOCK_OBJS)
 	@rm -f $@
 	@$(USER_AR) rcs $@ $(ROZLOCK_OBJS)
 
-$(ROZHTTP_A): $(ROZHTTP_OBJS)
+# ধাপ ২৯গ: Mbed TLS আর zlib-এর inflate অংশ librozhttp.a-র ভেতরে (gzip/deflate উত্তর খোলা)
+ROZHTTP_ZOBJS := $(if $(HAVE_ZLIB),$(addprefix $(ZLIB_BUILD)/,inflate.o inftrees.o inffast.o zutil.o adler32.o crc32.o))
+$(USER_BUILD)/lib/rozhttp.o: LIB_EXTRA_CFLAGS := $(if $(HAVE_MBEDTLS),-DROZOS_HAVE_MBEDTLS -Iports/mbedtls \
+    -I$(MBEDTLS_SRC)/include '-DMBEDTLS_USER_CONFIG_FILE="rozos-mbedtls-user.h"') \
+    $(if $(HAVE_ZLIB),-DROZOS_HAVE_ZLIB -I$(ZLIB_BUILD)/include -I$(ZLIB_SRC))
+$(USER_BUILD)/lib/rozhttp.o: $(if $(HAVE_ZLIB),$(ZLIB_ZCONF))
+
+$(ROZHTTP_A): $(ROZHTTP_OBJS) $(MBEDTLS_OBJS) $(ROZHTTP_ZOBJS)
 	@echo "  AR      $@"
 	@rm -f $@
-	@$(USER_AR) rcs $@ $(ROZHTTP_OBJS)
+	@$(USER_AR) rcs $@ $(ROZHTTP_OBJS) $(MBEDTLS_OBJS) $(ROZHTTP_ZOBJS)
+
+$(MBEDTLS_BUILD)/%.o: $(MBEDTLS_SRC)/library/%.c ports/mbedtls/rozos-mbedtls-user.h
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (mbedtls)"
+	@$(CC) $(MBEDTLS_CFLAGS) -c $< -o $@
+
+$(MBEDTLS_BUILD)/rozos-entropy.o: ports/mbedtls/rozos-entropy.c
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (mbedtls)"
+	@$(CC) $(MBEDTLS_CFLAGS) -c $< -o $@
 
 $(BEARSSL_BUILD)/%.o: $(BEARSSL_SRC)/src/%.c config.mk
 	@mkdir -p $(dir $@)

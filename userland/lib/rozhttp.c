@@ -3,7 +3,11 @@
  * TLS: BearSSL-এর "full" client প্রোফাইল (TLS 1.0-1.2, ECDHE/RSA, AES-GCM/CBC,
  * ChaCha20-Poly1305)। বিশ্বস্ত CA-গুলো /etc/ssl/certs.pem (PEM) থেকে প্রথম https
  * সংযোগে একবার পড়া হয়। সার্টিফিকেটের মেয়াদ যাচাইয়ে time() — rozOS-এর ঘড়ি।
- * TLS-এর র‍্যান্ডম আসে /dev/urandom থেকে (কার্নেলের ChaCha20 CSPRNG)। */
+ * TLS-এর র‍্যান্ডম আসে /dev/urandom থেকে (কার্নেলের ChaCha20 CSPRNG)।
+ *
+ * ধাপ ২৯গ: Mbed TLS 3.6 থাকলে (ROZOS_HAVE_MBEDTLS) সেটাই — TLS 1.3 আর 1.2; BearSSL-এর পথ
+ * (`make TLS=bearssl`) অপরিবর্তিত। rozhttp_request: যেকোনো method, শরীর, বাড়তি হেডার,
+ * cookie jar (cookies.txt), gzip/deflate উত্তর খোলা (zlib); rozhttp_get আগের মতোই। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,10 +20,36 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/time.h>
+#include <time.h>
+#include <fcntl.h>
 #include "rozhttp.h"
 
-#ifdef ROZOS_HAVE_BEARSSL
+/* ধাপ ২৯গ: কোন TLS — Mbed TLS থাকলে সেটা (BearSSL-এর ফ্ল্যাগও থাকতে পারে, rozlock-এর জন্য) */
+#if defined(ROZOS_HAVE_MBEDTLS)
+#define ROZHTTP_MBED 1
+#define ROZHTTP_BEAR 0
+#elif defined(ROZOS_HAVE_BEARSSL)
+#define ROZHTTP_MBED 0
+#define ROZHTTP_BEAR 1
+#else
+#define ROZHTTP_MBED 0
+#define ROZHTTP_BEAR 0
+#endif
+
+#if ROZHTTP_BEAR
 #include <bearssl.h>
+#endif
+#if ROZHTTP_MBED
+#include <mbedtls/ssl.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/x509_crt.h>
+#include <mbedtls/error.h>
+#include <mbedtls/version.h>
+#include <psa/crypto.h>
+#endif
+#ifdef ROZOS_HAVE_ZLIB
+#include <zlib.h>
 #endif
 
 #define CA_FILE    "/etc/ssl/certs.pem"
@@ -34,7 +64,11 @@
 struct conn {
     int fd;
     int tls;
-#ifdef ROZOS_HAVE_BEARSSL
+#if ROZHTTP_MBED
+    mbedtls_ssl_context ssl;             /* ধাপ ২৯গ */
+    int ssl_ready;
+#endif
+#if ROZHTTP_BEAR
     br_ssl_client_context sc;
     br_x509_minimal_context xc;
     br_sslio_context ioc;
@@ -42,7 +76,7 @@ struct conn {
 #endif
 };
 
-#ifdef ROZOS_HAVE_BEARSSL
+#if ROZHTTP_BEAR
 
 /* ---------- বিশ্বস্ত CA (trust anchor) ---------- */
 
@@ -199,16 +233,110 @@ static int sock_write_cb(void *ctx, const unsigned char *buf, size_t len)
     return n > 0 ? (int)n : -1;
 }
 
+#elif ROZHTTP_MBED
+
+/* ---------- ধাপ ২৯গ: Mbed TLS 3.6 (TLS 1.3 + 1.2) ----------
+ * এক কনফিগ সব সংযোগের জন্য: বিশ্বস্ত CA /etc/ssl/certs.pem (প্রথম https-এ একবার পড়া),
+ * এলোমেলো সংখ্যা CTR-DRBG ← entropy ← getrandom() (ports/mbedtls/rozos-entropy.c)। */
+static mbedtls_entropy_context m_ent;
+static mbedtls_ctr_drbg_context m_drbg;
+static mbedtls_x509_crt m_ca;
+static mbedtls_ssl_config m_conf;
+static int m_state;                  /* 0 = এখনো নয়, 1 = তৈরি, -1 = ব্যর্থ */
+static int m_ncert;
+static char m_err[160];
+
+static int tls_global_init(void)
+{
+    const mbedtls_x509_crt *c;
+    int r;
+    if (m_state) return m_state > 0 ? 0 : -1;
+    m_state = -1;
+    if (psa_crypto_init() != PSA_SUCCESS) { snprintf(m_err, sizeof(m_err), "PSA crypto init failed"); return -1; }
+    mbedtls_entropy_init(&m_ent);
+    mbedtls_ctr_drbg_init(&m_drbg);
+    mbedtls_x509_crt_init(&m_ca);
+    mbedtls_ssl_config_init(&m_conf);
+    r = mbedtls_ctr_drbg_seed(&m_drbg, mbedtls_entropy_func, &m_ent, (const unsigned char *)"rozhttp", 7);
+    if (r) { snprintf(m_err, sizeof(m_err), "random generator: -0x%04x", (unsigned)-r); return -1; }
+    r = mbedtls_x509_crt_parse_file(&m_ca, CA_FILE);   /* > 0 = কয়েকটা পড়া যায়নি — বাকিগুলো চলে */
+    for (c = &m_ca; c && c->raw.len; c = c->next) m_ncert++;
+    if (m_ncert == 0) {
+        snprintf(m_err, sizeof(m_err), "no trusted certificates in %s (-0x%04x)", CA_FILE, r < 0 ? (unsigned)-r : 0u);
+        return -1;
+    }
+    r = mbedtls_ssl_config_defaults(&m_conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
+                                    MBEDTLS_SSL_PRESET_DEFAULT);
+    if (r) { snprintf(m_err, sizeof(m_err), "TLS config: -0x%04x", (unsigned)-r); return -1; }
+    mbedtls_ssl_conf_authmode(&m_conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_ca_chain(&m_conf, &m_ca, NULL);
+    mbedtls_ssl_conf_rng(&m_conf, mbedtls_ctr_drbg_random, &m_drbg);
+    mbedtls_ssl_conf_min_tls_version(&m_conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_max_tls_version(&m_conf, MBEDTLS_SSL_VERSION_TLS1_3);
+    m_state = 1;
+    return 0;
+}
+
+int rozhttp_trust_anchor_count(void)
+{
+    tls_global_init();
+    return m_ncert;
+}
+
+int rozhttp_tls_available(void) { return 1; }
+
+const char *rozhttp_tls_library(void) { return "Mbed TLS " MBEDTLS_VERSION_STRING " (TLS 1.3, 1.2)"; }
+
+/* send/recv: সাধারণ সকেট — SO_RCVTIMEO (৩০ s) পেরোলে ত্রুটি */
+static int m_send(void *ctx, const unsigned char *buf, size_t len)
+{
+    ssize_t n = write(*(int *)ctx, buf, len);
+    return n >= 0 ? (int)n : -0x004E;            /* MBEDTLS_ERR_NET_SEND_FAILED */
+}
+
+static int m_recv(void *ctx, unsigned char *buf, size_t len)
+{
+    ssize_t n = read(*(int *)ctx, buf, len);
+    if (n >= 0) return (int)n;                   /* 0 = সংযোগ বন্ধ */
+    return errno == ECONNRESET ? -0x0050 : -0x004C;   /* CONN_RESET / RECV_FAILED */
+}
+
+static void m_strerror(int r, char *out, size_t size)
+{
+    char e[120];
+    mbedtls_strerror(r, e, sizeof(e));
+    snprintf(out, size, "%s (-0x%04x)", e, (unsigned)-r);
+}
+
 #else
 
 int rozhttp_trust_anchor_count(void) { return 0; }
 int rozhttp_tls_available(void) { return 0; }
 
-#endif /* ROZOS_HAVE_BEARSSL */
+#endif /* ROZHTTP_BEAR / ROZHTTP_MBED */
+
+#if ROZHTTP_BEAR
+const char *rozhttp_tls_library(void) { return "BearSSL 0.6 (TLS 1.2)"; }
+#elif !ROZHTTP_MBED
+const char *rozhttp_tls_library(void) { return "none"; }
+#endif
 
 static int conn_write(struct conn *c, const void *buf, size_t len)
 {
-#ifdef ROZOS_HAVE_BEARSSL
+#if ROZHTTP_MBED
+    if (c->tls) {
+        const unsigned char *p = (const unsigned char *)buf;
+        while (len > 0) {
+            int n = mbedtls_ssl_write(&c->ssl, p, len);
+            if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (n <= 0) return -1;
+            p += n;
+            len -= (size_t)n;
+        }
+        return 0;
+    }
+#endif
+#if ROZHTTP_BEAR
     if (c->tls) {
         if (br_sslio_write_all(&c->ioc, buf, len) < 0) return -1;
         return br_sslio_flush(&c->ioc);
@@ -229,7 +357,27 @@ static int conn_write(struct conn *c, const void *buf, size_t len)
 /* > 0 বাইট, 0 = শেষ, < 0 = ত্রুটি */
 static long conn_read(struct conn *c, void *buf, size_t len, char *err, size_t errlen)
 {
-#ifdef ROZOS_HAVE_BEARSSL
+#if ROZHTTP_MBED
+    if (c->tls) {
+        for (;;) {
+            int n = mbedtls_ssl_read(&c->ssl, (unsigned char *)buf, len);
+            if (n > 0) return n;
+            if (n == 0 || n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
+            /* TLS 1.3: হাতমেলানোর পরে সার্ভারের session ticket — পড়া চালিয়ে যাওয়া */
+            if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE ||
+                n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+                continue;
+            if (n == -0x0050) return 0;          /* reset: close_notify ছাড়া বন্ধ — শেষ হিসেবে */
+            {
+                char e[200];
+                m_strerror(n, e, sizeof(e));
+                snprintf(err, errlen, "TLS error: %s", e);
+            }
+            return -1;
+        }
+    }
+#endif
+#if ROZHTTP_BEAR
     if (c->tls) {
         int n = br_sslio_read(&c->ioc, buf, len);
         if (n > 0) return n;
@@ -251,7 +399,13 @@ static long conn_read(struct conn *c, void *buf, size_t len, char *err, size_t e
 
 static void conn_close(struct conn *c)
 {
-#ifdef ROZOS_HAVE_BEARSSL
+#if ROZHTTP_MBED
+    if (c->ssl_ready) {
+        if (c->tls) mbedtls_ssl_close_notify(&c->ssl);
+        mbedtls_ssl_free(&c->ssl);
+    }
+#endif
+#if ROZHTTP_BEAR
     if (c->tls) br_sslio_close(&c->ioc);
 #endif
     if (c->fd >= 0) close(c->fd);
@@ -327,7 +481,7 @@ static struct conn *open_conn(const struct url *u, const struct rozhttp_opts *o,
         setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }
     if (u->https) {
-#ifdef ROZOS_HAVE_BEARSSL
+#if ROZHTTP_BEAR
         load_anchors();
         if (n_anchors == 0) {
             snprintf(err, errlen, "no trusted certificates in %s", CA_FILE);
@@ -343,6 +497,43 @@ static struct conn *open_conn(const struct url *u, const struct rozhttp_opts *o,
             return NULL;
         }
         br_sslio_init(&c->ioc, &c->sc.eng, sock_read_cb, &c->fd, sock_write_cb, &c->fd);
+#elif ROZHTTP_MBED
+        int hr;
+        if (tls_global_init() < 0) {
+            snprintf(err, errlen, "%s", m_err);
+            conn_close(c);
+            return NULL;
+        }
+        mbedtls_ssl_init(&c->ssl);
+        c->ssl_ready = 1;
+        if ((hr = mbedtls_ssl_setup(&c->ssl, &m_conf)) != 0 || (hr = mbedtls_ssl_set_hostname(&c->ssl, u->host)) != 0) {
+            m_strerror(hr, err, errlen);
+            conn_close(c);
+            return NULL;
+        }
+        mbedtls_ssl_set_bio(&c->ssl, &c->fd, m_send, m_recv, NULL);
+        while ((hr = mbedtls_ssl_handshake(&c->ssl)) != 0) {
+            char e[200];
+            if (hr == MBEDTLS_ERR_SSL_WANT_READ || hr == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (hr == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
+                uint32_t fl = mbedtls_ssl_get_verify_result(&c->ssl);
+                if (fl & MBEDTLS_X509_BADCERT_EXPIRED || fl & MBEDTLS_X509_BADCERT_FUTURE)
+                    snprintf(e, sizeof(e), "certificate expired or not yet valid (is the clock right? try `date`)");
+                else if (fl & MBEDTLS_X509_BADCERT_CN_MISMATCH)
+                    snprintf(e, sizeof(e), "certificate is for a different host name");
+                else if (fl & MBEDTLS_X509_BADCERT_NOT_TRUSTED)
+                    snprintf(e, sizeof(e), "certificate not signed by a trusted CA (%s)", CA_FILE);
+                else
+                    mbedtls_x509_crt_verify_info(e, sizeof(e), "", fl);
+            } else {
+                m_strerror(hr, e, sizeof(e));
+            }
+            snprintf(err, errlen, "TLS handshake with %s failed: %s", u->host, e);
+            conn_close(c);
+            return NULL;
+        }
+        c->tls = 1;
+        if (o->verbose) fprintf(stderr, "%s, %s\n", mbedtls_ssl_get_version(&c->ssl), mbedtls_ssl_get_ciphersuite(&c->ssl));
 #else
         snprintf(err, errlen, "https needs BearSSL (rebuild after ./toolchain/get-bearssl.sh)");
         conn_close(c);
@@ -418,33 +609,388 @@ static const char *header_value(const char *hdr, const char *name, char *out, si
     return NULL;
 }
 
-/* একটা GET; ফেরত: 0 = শেষ, 1 = redirect (next_url-এ), -1 = ত্রুটি */
-static int one_request(const struct url *u, int out_fd, const struct rozhttp_opts *o,
-                       struct rozhttp_result *r, char *next_url)
+/* ---------- ধাপ ২৯গ: cookie jar ---------- */
+
+static char *xstrdup(const char *s, size_t n)
+{
+    char *p = (char *)malloc(n + 1);
+    if (p) { memcpy(p, s, n); p[n] = '\0'; }
+    return p;
+}
+
+static void str_lower(char *s) { for (; *s; s++) *s = (char)tolower((unsigned char)*s); }
+
+void rozhttp_jar_init(struct rozhttp_jar *jar) { memset(jar, 0, sizeof(*jar)); }
+
+static void cookie_free(struct rozhttp_cookie *c)
+{
+    free(c->name); free(c->value); free(c->domain); free(c->path);
+}
+
+void rozhttp_jar_free(struct rozhttp_jar *jar)
+{
+    int i;
+    for (i = 0; i < jar->n; i++) cookie_free(&jar->c[i]);
+    free(jar->c);
+    memset(jar, 0, sizeof(*jar));
+}
+
+static void jar_remove(struct rozhttp_jar *jar, int i)
+{
+    cookie_free(&jar->c[i]);
+    jar->c[i] = jar->c[--jar->n];
+}
+
+/* বছর/মাস/দিন → ১৯৭০ থেকে দিন (proleptic Gregorian) */
+static long long days_from_civil(long long y, int m, int d)
+{
+    long long era, yoe, doy, doe;
+    y -= m <= 2;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = y - era * 400;
+    doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+/* "Wed, 21 Oct 2015 07:28:00 GMT" / "Wed, 21-Oct-15 07:28:00 GMT" / "Wed Oct 21 07:28:00 2015" → UNIX; ভুল হলে 0 */
+static long long parse_http_date(const char *s)
+{
+    static const char *mon[12] = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" };
+    int day = -1, month = -1, hh = -1, mm = 0, ss = 0, i;
+    long long year = -1;
+    while (*s) {
+        char tok[32];
+        size_t n = 0;
+        while (*s && strchr(" ,-\t", *s)) s++;
+        while (*s && !strchr(" ,-\t", *s) && n < sizeof(tok) - 1) tok[n++] = *s++;
+        tok[n] = '\0';
+        if (!n) break;
+        if (strchr(tok, ':')) { sscanf(tok, "%d:%d:%d", &hh, &mm, &ss); continue; }
+        if (isdigit((unsigned char)tok[0])) {
+            long v = atol(tok);
+            if (n <= 2 && day < 0) day = (int)v;
+            else year = v;
+            continue;
+        }
+        if (n >= 3) {
+            char l[4];
+            for (i = 0; i < 3; i++) l[i] = (char)tolower((unsigned char)tok[i]);
+            l[3] = 0;
+            for (i = 0; i < 12; i++) if (!strcmp(l, mon[i])) month = i + 1;
+        }
+    }
+    if (year >= 0 && year < 70) year += 2000;
+    else if (year >= 70 && year < 100) year += 1900;
+    if (day < 1 || month < 1 || year < 1601 || hh < 0) return 0;
+    return days_from_civil(year, month, day) * 86400 + hh * 3600 + mm * 60 + ss;
+}
+
+static int domain_match(const char *host, const struct rozhttp_cookie *c)
+{
+    size_t hl = strlen(host), dl = strlen(c->domain);
+    if (!strcasecmp(host, c->domain)) return 1;
+    if (c->host_only || hl <= dl) return 0;
+    return host[hl - dl - 1] == '.' && !strcasecmp(host + hl - dl, c->domain);
+}
+
+static int path_match(const char *path, const char *cp)
+{
+    size_t n = strlen(cp);
+    if (strncmp(path, cp, n)) return 0;
+    return cp[n - 1] == '/' || path[n] == '\0' || path[n] == '/' || path[n] == '?';
+}
+
+static int jar_set_parts(struct rozhttp_jar *jar, const char *host, const char *reqpath, int https, const char *sc)
+{
+    struct rozhttp_cookie c;
+    const char *p = sc, *semi, *eq;
+    long long now = (long long)time(NULL), maxage = 0, exp = 0;
+    int have_maxage = 0, i;
+    char dom[256] = "", path[1024] = "";
+    (void)https;
+    memset(&c, 0, sizeof(c));
+    while (*p == ' ') p++;
+    semi = p + strcspn(p, ";");
+    eq = memchr(p, '=', (size_t)(semi - p));
+    if (!eq || eq == p) return -1;
+    {
+        const char *ne = eq, *vs = eq + 1, *ve = semi;
+        while (ne > p && ne[-1] == ' ') ne--;
+        while (vs < ve && *vs == ' ') vs++;
+        while (ve > vs && ve[-1] == ' ') ve--;
+        if (ve - vs >= 2 && *vs == '"' && ve[-1] == '"') { vs++; ve--; }
+        c.name = xstrdup(p, (size_t)(ne - p));
+        c.value = xstrdup(vs, (size_t)(ve - vs));
+    }
+    p = semi;
+    while (*p == ';') {
+        char key[32], val[1024];
+        size_t kl = 0, vl = 0;
+        p++;
+        while (*p == ' ') p++;
+        while (*p && *p != '=' && *p != ';' && kl < sizeof(key) - 1) key[kl++] = *p++;
+        while (kl && key[kl - 1] == ' ') kl--;
+        key[kl] = '\0';
+        if (*p == '=') {
+            p++;
+            while (*p == ' ') p++;
+            while (*p && *p != ';' && vl < sizeof(val) - 1) val[vl++] = *p++;
+            while (vl && val[vl - 1] == ' ') vl--;
+        }
+        val[vl] = '\0';
+        while (*p && *p != ';') p++;
+        if (!strcasecmp(key, "domain")) snprintf(dom, sizeof(dom), "%s", val[0] == '.' ? val + 1 : val);
+        else if (!strcasecmp(key, "path") && val[0] == '/') snprintf(path, sizeof(path), "%s", val);
+        else if (!strcasecmp(key, "expires")) exp = parse_http_date(val);
+        else if (!strcasecmp(key, "max-age")) { maxage = atoll(val); have_maxage = 1; }
+        else if (!strcasecmp(key, "secure")) c.secure = 1;
+    }
+    if (dom[0]) {
+        str_lower(dom);
+        c.domain = xstrdup(dom, strlen(dom));
+        c.host_only = 0;
+        if (!c.domain || !domain_match(host, &c)) { cookie_free(&c); return -1; }   /* অন্য ডোমেইনের জন্য নয় */
+    } else {
+        c.domain = xstrdup(host, strlen(host));
+        if (c.domain) str_lower(c.domain);
+        c.host_only = 1;
+    }
+    if (!path[0]) {                                   /* ডিফল্ট: অনুরোধের পথের ফোল্ডার */
+        size_t n = strcspn(reqpath, "?");
+        const char *last;
+        snprintf(path, sizeof(path), "%.*s", (int)n, reqpath);
+        last = strrchr(path, '/');
+        if (!last || last == path) strcpy(path, "/");
+        else path[last - path] = '\0';
+    }
+    c.path = xstrdup(path, strlen(path));
+    if (have_maxage) c.expires = maxage > 0 ? now + maxage : 1;
+    else c.expires = exp;
+    if (!c.name || !c.value || !c.domain || !c.path) { cookie_free(&c); return -1; }
+    for (i = 0; i < jar->n; i++) {
+        struct rozhttp_cookie *o = &jar->c[i];
+        if (!strcmp(o->name, c.name) && !strcmp(o->domain, c.domain) && !strcmp(o->path, c.path)) {
+            jar_remove(jar, i);
+            break;
+        }
+    }
+    if (c.expires && c.expires <= now) { cookie_free(&c); return 0; }   /* মুছে ফেলার নির্দেশ */
+    if (jar->n >= 1000) { cookie_free(&c); return -1; }
+    if (jar->n == jar->cap) {
+        int nc = jar->cap ? jar->cap * 2 : 16;
+        struct rozhttp_cookie *nb = (struct rozhttp_cookie *)realloc(jar->c, (size_t)nc * sizeof(*nb));
+        if (!nb) { cookie_free(&c); return -1; }
+        jar->c = nb;
+        jar->cap = nc;
+    }
+    jar->c[jar->n++] = c;
+    return 0;
+}
+
+struct url;
+static int parse_url(const char *s, struct url *u, char *err, size_t errlen);
+
+/* "a=1; b=2" — পাঠানোর মতো cookie (না থাকলে 0) */
+static size_t jar_header(const struct rozhttp_jar *jar, const char *host, const char *path, int https,
+                         char *out, size_t size)
+{
+    long long now = (long long)time(NULL);
+    size_t len = 0;
+    int i;
+    out[0] = '\0';
+    for (i = 0; jar && i < jar->n; i++) {
+        const struct rozhttp_cookie *c = &jar->c[i];
+        int w;
+        if ((c->expires && c->expires <= now) || (c->secure && !https)) continue;
+        if (!domain_match(host, c) || !path_match(path, c->path)) continue;
+        w = snprintf(out + len, size - len, "%s%s=%s", len ? "; " : "", c->name, c->value);
+        if (w < 0 || (size_t)w >= size - len) break;
+        len += (size_t)w;
+    }
+    return len;
+}
+
+int rozhttp_jar_load(struct rozhttp_jar *jar, const char *path)
+{
+    FILE *f = fopen(path, "r");
+    char line[4096];
+    int n = 0;
+    if (!f) return errno == ENOENT ? 0 : -1;
+    while (fgets(line, sizeof(line), f)) {
+        char *fld[7], *p = line;
+        int k;
+        struct rozhttp_cookie c;
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!strncmp(p, "#HttpOnly_", 10)) p += 10;
+        else if (p[0] == '#' || !p[0]) continue;
+        for (k = 0; k < 7; k++) {
+            fld[k] = p;
+            p = strchr(p, '\t');
+            if (!p) { k++; break; }
+            *p++ = '\0';
+        }
+        if (k < 6) continue;
+        if (k == 6) fld[6] = (char *)"";
+        memset(&c, 0, sizeof(c));
+        c.domain = xstrdup(fld[0][0] == '.' ? fld[0] + 1 : fld[0], strlen(fld[0][0] == '.' ? fld[0] + 1 : fld[0]));
+        c.host_only = strcmp(fld[1], "TRUE") != 0;
+        c.path = xstrdup(fld[2], strlen(fld[2]));
+        c.secure = !strcmp(fld[3], "TRUE");
+        c.expires = atoll(fld[4]);
+        c.name = xstrdup(fld[5], strlen(fld[5]));
+        c.value = xstrdup(fld[6], strlen(fld[6]));
+        if (!c.domain || !c.path || !c.name || !c.value) { cookie_free(&c); continue; }
+        str_lower(c.domain);
+        if (jar->n == jar->cap) {
+            int nc = jar->cap ? jar->cap * 2 : 16;
+            struct rozhttp_cookie *nb = (struct rozhttp_cookie *)realloc(jar->c, (size_t)nc * sizeof(*nb));
+            if (!nb) { cookie_free(&c); break; }
+            jar->c = nb;
+            jar->cap = nc;
+        }
+        jar->c[jar->n++] = c;
+        n++;
+    }
+    fclose(f);
+    return n;
+}
+
+int rozhttp_jar_save(const struct rozhttp_jar *jar, const char *path)
+{
+    FILE *f = fopen(path, "w");
+    long long now = (long long)time(NULL);
+    int i, bad;
+    if (!f) return -1;
+    fprintf(f, "# Netscape HTTP Cookie File\n# written by rozOS rozhttp - same format as curl/wget\n\n");
+    for (i = 0; i < jar->n; i++) {
+        const struct rozhttp_cookie *c = &jar->c[i];
+        if (c->expires && c->expires <= now) continue;
+        fprintf(f, "%s%s\t%s\t%s\t%s\t%lld\t%s\t%s\n", c->host_only ? "" : ".", c->domain,
+                c->host_only ? "FALSE" : "TRUE", c->path, c->secure ? "TRUE" : "FALSE", c->expires, c->name, c->value);
+    }
+    bad = ferror(f);
+    if (fclose(f) != 0) bad = 1;
+    return bad ? -1 : 0;
+}
+
+/* ---------- ধাপ ২৯গ: gzip/deflate উত্তর খোলা (zlib) ---------- */
+struct decoder {
+    int on, done, err, raw_tried, any_out;
+#ifdef ROZOS_HAVE_ZLIB
+    z_stream z;
+    unsigned char *out;
+#endif
+};
+
+static void wire(const struct rozhttp_opts *o, int out_fd, struct rozhttp_result *r, struct decoder *d,
+                 const void *p, size_t n)
+{
+    if (!d->on) { body(o, out_fd, r, p, n); return; }
+#ifdef ROZOS_HAVE_ZLIB
+    if (d->done || d->err || !n) return;
+    d->z.next_in = (Bytef *)(uintptr_t)p;
+    d->z.avail_in = (uInt)n;
+    for (;;) {
+        int zr;
+        size_t got;
+        d->z.next_out = d->out;
+        d->z.avail_out = 65536;
+        zr = inflate(&d->z, Z_NO_FLUSH);
+        got = 65536 - d->z.avail_out;
+        if (got) { d->any_out = 1; body(o, out_fd, r, d->out, got); }
+        if (zr == Z_STREAM_END) { d->done = 1; return; }
+        if (zr == Z_DATA_ERROR && !d->any_out && !d->raw_tried) {
+            /* কিছু সার্ভার "deflate"-এ zlib মোড়ক ছাড়া কাঁচা deflate পাঠায় — আবার চেষ্টা */
+            d->raw_tried = 1;
+            inflateEnd(&d->z);
+            memset(&d->z, 0, sizeof(d->z));
+            if (inflateInit2(&d->z, -15) != Z_OK) { d->err = 1; return; }
+            d->z.next_in = (Bytef *)(uintptr_t)p;
+            d->z.avail_in = (uInt)n;
+            continue;
+        }
+        if (zr != Z_OK && zr != Z_BUF_ERROR) { d->err = 1; return; }
+        if (d->z.avail_in == 0 && d->z.avail_out != 0) return;
+        if (zr == Z_BUF_ERROR && got == 0) return;
+    }
+#else
+    (void)o; (void)out_fd; (void)r; (void)p; (void)n;
+#endif
+}
+
+/* ---------- একটা অনুরোধ ---------- */
+
+/* একটা অনুরোধ; ফেরত: 0 = শেষ, 1 = redirect (next_url-এ), -1 = ত্রুটি */
+static int one_request(const struct url *u, const struct rozhttp_req *q, const char *method, int out_fd,
+                       const struct rozhttp_opts *o, struct rozhttp_result *r, char *next_url)
 {
     struct conn *c;
     char *hdr = (char *)malloc(HDR_MAX + 1), *buf = (char *)malloc(BODY_BUF), val[ROZHTTP_URL_MAX];
+    char *rq = NULL;
     size_t hl = 0;
-    long n, left = -1;
-    int chunked = 0, ret = -1;
+    long n, left = -1, blen = 0;
+    int chunked = 0, ret = -1, bfd = -1, no_body = o->no_body || !strcmp(method, "HEAD");
     char *hend = NULL;
+    struct decoder dec;
 
+    memset(&dec, 0, sizeof(dec));
     if (!hdr || !buf) { snprintf(r->error, sizeof(r->error), "out of memory"); goto out_free; }
+    if (q && !q->body && q->body_file) {
+        bfd = open(q->body_file, O_RDONLY);
+        if (bfd < 0) { snprintf(r->error, sizeof(r->error), "%s: %s", q->body_file, strerror(errno)); goto out_free; }
+        blen = (long)lseek(bfd, 0, SEEK_END);
+        lseek(bfd, 0, SEEK_SET);
+    } else if (q && q->body) {
+        blen = (long)q->body_len;
+    }
     c = open_conn(u, o, r->error, sizeof(r->error));
     if (!c) goto out_free;
     r->tls = u->https;
+    r->tls_version[0] = '\0';
+#if ROZHTTP_MBED
+    if (c->tls) snprintf(r->tls_version, sizeof(r->tls_version), "%s", mbedtls_ssl_get_version(&c->ssl));
+#elif ROZHTTP_BEAR
+    if (c->tls) snprintf(r->tls_version, sizeof(r->tls_version), "TLSv1.%d",
+                         (br_ssl_engine_get_version(&c->sc.eng) & 0xFF) - 1);
+#endif
     {
-        char req[ROZHTTP_URL_MAX + 512];
-        int len;
+        size_t cap = strlen(u->path) + strlen(u->host) + 10240 + (q && q->headers ? strlen(q->headers) * 2 : 0);
+        size_t len;
+        rq = (char *)malloc(cap);
+        if (!rq) { snprintf(r->error, sizeof(r->error), "out of memory"); goto out; }
         if ((u->https && u->port == 443) || (!u->https && u->port == 80)) {
-            len = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: %s\r\n", u->path, u->host);
+            len = (size_t)snprintf(rq, cap, "%s %s HTTP/1.1\r\nHost: %s\r\n", method, u->path, u->host);
         } else {
-            len = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: %s:%d\r\n", u->path, u->host, u->port);
+            len = (size_t)snprintf(rq, cap, "%s %s HTTP/1.1\r\nHost: %s:%d\r\n", method, u->path, u->host, u->port);
         }
-        len += snprintf(req + len, sizeof(req) - (size_t)len,
-                        "User-Agent: rozOS-rozhttp/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n");
-        if (conn_write(c, req, (size_t)len) < 0) {
-#ifdef ROZOS_HAVE_BEARSSL
+        len += (size_t)snprintf(rq + len, cap - len, "User-Agent: rozOS-rozhttp/1.0\r\nAccept: */*\r\n");
+#ifdef ROZOS_HAVE_ZLIB
+        if (q && q->compressed) len += (size_t)snprintf(rq + len, cap - len, "Accept-Encoding: gzip, deflate\r\n");
+#endif
+        if (q && q->jar) {
+            char ck[8192];
+            if (jar_header(q->jar, u->host, u->path, u->https, ck, sizeof(ck)))
+                len += (size_t)snprintf(rq + len, cap - len, "Cookie: %s\r\n", ck);
+        }
+        if (q && (q->body || q->body_file)) {
+            len += (size_t)snprintf(rq + len, cap - len, "Content-Type: %s\r\nContent-Length: %ld\r\n",
+                                    q->content_type ? q->content_type : "application/x-www-form-urlencoded", blen);
+        }
+        if (q && q->headers) {                   /* প্রতিটা লাইন \r\n দিয়ে শেষ (\n দিলেও) */
+            const char *h = q->headers;
+            while (*h) {
+                size_t l = strcspn(h, "\r\n");
+                if (l) len += (size_t)snprintf(rq + len, cap - len, "%.*s\r\n", (int)l, h);
+                h += l;
+                while (*h == '\r' || *h == '\n') h++;
+            }
+        }
+        len += (size_t)snprintf(rq + len, cap - len, "Connection: close\r\n\r\n");
+        if (o->verbose && q && (q->body || q->body_file || strcmp(method, "GET")))
+            fprintf(stderr, "%s %s (%ld bytes body)\n", method, u->path, blen);
+        if (conn_write(c, rq, len) < 0) {
+#if ROZHTTP_BEAR
             if (c->tls) {
                 int e = br_ssl_engine_last_error(&c->sc.eng);
                 snprintf(r->error, sizeof(r->error), "TLS handshake with %s failed: error %d (%s)", u->host, e,
@@ -453,6 +999,19 @@ static int one_request(const struct url *u, int out_fd, const struct rozhttp_opt
 #endif
             snprintf(r->error, sizeof(r->error), "sending the request failed");
             goto out;
+        }
+        if (q && q->body && blen > 0 && conn_write(c, q->body, (size_t)blen) < 0) {
+            snprintf(r->error, sizeof(r->error), "sending the body failed");
+            goto out;
+        }
+        if (bfd >= 0) {                          /* ফাইল থেকে শরীর, টুকরো টুকরো */
+            ssize_t k;
+            while ((k = read(bfd, buf, 16384)) > 0) {
+                if (conn_write(c, buf, (size_t)k) < 0) {
+                    snprintf(r->error, sizeof(r->error), "sending the body failed");
+                    goto out;
+                }
+            }
         }
     }
 
@@ -473,6 +1032,21 @@ static int one_request(const struct url *u, int out_fd, const struct rozhttp_opt
     emit(o->header_fd, hdr, strlen(hdr));
     emit(o->header_fd, "\r\n\r\n", 4);
 
+    /* ধাপ ২৯গ: cookie — প্রতিটা Set-Cookie লাইন */
+    if (q && q->jar) {
+        const char *p = strstr(hdr, "\r\n");
+        while (p && p[2]) {
+            p += 2;
+            if (!strncasecmp(p, "Set-Cookie:", 11)) {
+                const char *e = strstr(p, "\r\n");
+                size_t l = e ? (size_t)(e - p - 11) : strlen(p + 11);
+                char *sc = xstrdup(p + 11, l);
+                if (sc) { jar_set_parts(q->jar, u->host, u->path, u->https, sc); free(sc); }
+            }
+            p = strstr(p, "\r\n");
+        }
+    }
+
     r->content_length = -1;
     if (header_value(hdr, "Content-Length", val, sizeof(val))) {
         r->content_length = atol(val);
@@ -481,6 +1055,21 @@ static int one_request(const struct url *u, int out_fd, const struct rozhttp_opt
     if (header_value(hdr, "Transfer-Encoding", val, sizeof(val)) && strstr(val, "chunked")) {
         chunked = 1;
         left = -1;
+    }
+    r->content_encoding[0] = '\0';
+    r->decoded = 0;
+    if (header_value(hdr, "Content-Encoding", val, sizeof(val))) {
+        snprintf(r->content_encoding, sizeof(r->content_encoding), "%s", val);
+#ifdef ROZOS_HAVE_ZLIB
+        if (q && q->compressed && (strstr(val, "gzip") || strstr(val, "deflate"))) {
+            dec.out = (unsigned char *)malloc(65536);
+            if (dec.out && inflateInit2(&dec.z, 15 + 32) == Z_OK) {   /* gzip বা zlib — নিজে চেনে */
+                dec.on = 1;
+                r->decoded = 1;
+                r->content_length = -1;          /* খোলা মাপ আগে জানা নেই (অগ্রগতিতে % নয়) */
+            }
+        }
+#endif
     }
     if (!o->no_follow && r->status >= 300 && r->status < 400 && r->status != 304 &&
         header_value(hdr, "Location", val, sizeof(val))) {
@@ -496,7 +1085,7 @@ static int one_request(const struct url *u, int out_fd, const struct rozhttp_opt
         ret = 1;
         goto out;
     }
-    if (o->no_body) { ret = 0; goto out; }
+    if (no_body) { ret = 0; goto out; }
 
     /* শরীর: হেডারের পরে আগেই যা এসে গেছে, তারপর বাকিটা */
     {
@@ -506,7 +1095,7 @@ static int one_request(const struct url *u, int out_fd, const struct rozhttp_opt
         if (!chunked) {
             for (;;) {
                 if (left >= 0 && (long)have > left) have = (size_t)left;
-                body(o, out_fd, r, buf, have);
+                wire(o, out_fd, r, &dec, buf, have);
                 if (left >= 0 && (left -= (long)have) <= 0) break;
                 n = conn_read(c, buf, 16384, r->error, sizeof(r->error));
                 if (n < 0) goto out;
@@ -543,7 +1132,7 @@ static int one_request(const struct url *u, int out_fd, const struct rozhttp_opt
                         pos = 0;
                     }
                     take = have - pos < csize ? have - pos : csize;
-                    body(o, out_fd, r, buf + pos, take);
+                    wire(o, out_fd, r, &dec, buf + pos, take);
                     pos += take;
                     csize -= take;
                 }
@@ -552,24 +1141,48 @@ static int one_request(const struct url *u, int out_fd, const struct rozhttp_opt
             }
         }
     }
+    if (dec.on && dec.err) {
+        snprintf(r->error, sizeof(r->error), "bad %s data from the server", r->content_encoding);
+        goto out;
+    }
     ret = 0;
 out:
     conn_close(c);
 out_free:
+#ifdef ROZOS_HAVE_ZLIB
+    if (dec.on) inflateEnd(&dec.z);
+    free(dec.out);
+#endif
+    if (bfd >= 0) close(bfd);
+    free(rq);
     free(hdr);
     free(buf);
     return ret;
 }
 
-int rozhttp_get(const char *url, int out_fd, const struct rozhttp_opts *opts, struct rozhttp_result *r)
+int rozhttp_jar_set(struct rozhttp_jar *jar, const char *url, const char *set_cookie)
+{
+    struct url u;
+    char e[64];
+    if (parse_url(url, &u, e, sizeof(e)) < 0) return -1;
+    return jar_set_parts(jar, u.host, u.path, u.https, set_cookie);
+}
+
+int rozhttp_request(const char *url, const struct rozhttp_req *req, int out_fd, const struct rozhttp_opts *opts,
+                    struct rozhttp_result *r)
 {
     struct rozhttp_opts o;
+    struct rozhttp_req q;
+    const char *method;
     char cur[ROZHTTP_URL_MAX], next[ROZHTTP_URL_MAX];
     int max;
 
     memset(r, 0, sizeof(*r));
     if (opts) o = *opts;
     else { memset(&o, 0, sizeof(o)); o.header_fd = -1; }
+    if (req) q = *req;
+    else memset(&q, 0, sizeof(q));
+    method = q.method ? q.method : (q.body || q.body_file) ? "POST" : "GET";
     max = o.max_redirects > 0 ? o.max_redirects : 5;
     snprintf(cur, sizeof(cur), "%s", url);
     for (;;) {
@@ -578,12 +1191,20 @@ int rozhttp_get(const char *url, int out_fd, const struct rozhttp_opts *opts, st
         if (parse_url(cur, &u, r->error, sizeof(r->error)) < 0) return -1;
         snprintf(r->final_url, sizeof(r->final_url), "%s", cur);
         r->bytes = 0;
-        st = one_request(&u, out_fd, &o, r, next);
+        st = one_request(&u, req ? &q : NULL, method, out_fd, &o, r, next);
         if (st < 0) return -1;
         if (st == 0) break;
         if (++r->redirects > max) {
             snprintf(r->error, sizeof(r->error), "too many redirects");
             return -1;
+        }
+        /* 301/302/303-এর পরে (HEAD ছাড়া) GET, শরীর বাদ — ব্রাউজারের নিয়ম; 307/308 একই অনুরোধ */
+        if ((r->status == 301 || r->status == 302 || r->status == 303) && strcmp(method, "HEAD")) {
+            method = "GET";
+            q.body = NULL;
+            q.body_len = 0;
+            q.body_file = NULL;
+            q.content_type = NULL;
         }
         if (o.verbose) fprintf(stderr, "redirect %d -> %s\n", r->status, next);
         snprintf(cur, sizeof(cur), "%s", next);
@@ -594,6 +1215,11 @@ int rozhttp_get(const char *url, int out_fd, const struct rozhttp_opts *opts, st
         return -1;
     }
     return 0;
+}
+
+int rozhttp_get(const char *url, int out_fd, const struct rozhttp_opts *opts, struct rozhttp_result *r)
+{
+    return rozhttp_request(url, NULL, out_fd, opts, r);
 }
 
 /* ---------- SHA-256 (FIPS 180-4) ---------- */

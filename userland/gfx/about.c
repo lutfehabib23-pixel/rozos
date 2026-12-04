@@ -41,7 +41,7 @@ static void human(char *out, size_t n, unsigned long long v)
 
 int main(void)
 {
-    static const char *const credits1 = "Limine, TinyCC, pdpmake, lwIP, BearSSL,";
+    static const char *const credits1 = "Limine, TinyCC, pdpmake, lwIP, BearSSL, Mbed TLS,";
     static const char *const credits2 = "Lua, zlib, stb, sbase, FreeType, DejaVu,";
     static const char *const credits3 = "kb_text_shape, Inter, JetBrains Mono, Noto";   /* ধাপ ২৩ক/খ */
     char lines[8][160], all[1400], cpu[64], a[24], b[24];

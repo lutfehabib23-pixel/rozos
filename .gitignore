@@ -22,3 +22,4 @@ ports/sqlite/src/
 ports/fonts/src/
 ports/freetype/src/
 ports/kbts/src/
+ports/mbedtls/src/

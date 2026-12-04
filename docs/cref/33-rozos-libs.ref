@@ -56,15 +56,18 @@ int main(int argc, char **argv)
 @end
 
 @entry rozhttp_tls_available
-@also rozhttp_trust_anchor_count
+@also rozhttp_trust_anchor_count rozhttp_tls_library
 @header rozhttp.h
 @syntax int rozhttp_tls_available(void);
 @syntax int rozhttp_trust_anchor_count(void);
-@summary Is https available, and how many trusted certificate authorities are loaded?
+@syntax const char *rozhttp_tls_library(void);
+@summary Is https available, which TLS library, and how many trusted certificate authorities are loaded?
 @desc
-https needs the library built with BearSSL (the normal rozOS build) and
-the certificate list /etc/ssl/certs.pem. The count loads the list the
-first time it is asked.
+https needs the library built with a TLS library - since 0.30.2 Mbed TLS
+3.6 (TLS 1.3 and 1.2), or BearSSL (TLS 1.2) with `make TLS=bearssl` -
+and the certificate list /etc/ssl/certs.pem. The count loads the list the
+first time it is asked. tls_library names the library: "Mbed TLS 3.6.8
+(TLS 1.3, 1.2)", "BearSSL 0.6 (TLS 1.2)" or "none".
 @returns
 tls_available: 1 or 0. trust_anchor_count: the number of CAs (0 if none).
 @see rozhttp_get
@@ -75,7 +78,96 @@ tls_available: 1 or 0. trust_anchor_count: the number of CAs (0 if none).
 int main(void)
 {
     printf("https support: %s\n", rozhttp_tls_available() ? "yes" : "no");
+    printf("library: %s\n", rozhttp_tls_library());
     printf("trusted CAs loaded: %s\n", rozhttp_trust_anchor_count() > 0 ? "some" : "none here");
+    return 0;
+}
+@end
+
+@entry rozhttp_request
+@also rozhttp_req http-post http-put http-gzip
+@header rozhttp.h
+@syntax int rozhttp_request(const char *url, const struct rozhttp_req *req, int out_fd, const struct rozhttp_opts *opts, struct rozhttp_result *r);
+@summary Any HTTP request: POST/PUT/DELETE/HEAD, a body, extra headers, cookies, gzip.
+@desc
+Like rozhttp_get (0.30.2), with a struct rozhttp_req (zero it first;
+req NULL = a plain GET):
+  method        "POST", "PUT", "DELETE", "HEAD" ... (NULL = GET, or POST
+                when there is a body)
+  body/body_len the body from memory, or body_file = from a file
+  content_type  default application/x-www-form-urlencoded
+  headers       extra header lines, "Name: value\r\n" each
+  jar           cookies sent and stored (see rozhttp_jar_init)
+  compressed    1 = Accept-Encoding gzip, deflate, and unpack the answer
+After 301/302/303 a POST continues as GET without the body; 307/308
+repeat the request. r->tls_version tells "TLSv1.3" or "TLSv1.2";
+r->decoded = 1 when the body was unpacked (r->bytes = unpacked size).
+@returns
+0 for a 2xx answer, otherwise -1 and r->error says why.
+@see rozhttp_get rozhttp_jar_init
+@check compile
+@example
+#include <stdio.h>
+#include <string.h>
+#include <rozhttp.h>
+
+int main(void)
+{
+    struct rozhttp_req q;
+    struct rozhttp_result r;
+    memset(&q, 0, sizeof q);
+    q.body = "{\"hello\":\"rozOS\"}";
+    q.body_len = strlen(q.body);
+    q.content_type = "application/json";
+    q.headers = "X-Client: rozOS\r\n";
+    q.compressed = 1;
+    if (rozhttp_request("https://httpbin.org/post", &q, 1, NULL, &r) < 0) {
+        printf("error: %s\n", r.error);
+        return 1;
+    }
+    printf("\nHTTP %d over %s%s\n", r.status, r.tls_version, r.decoded ? " (gzip)" : "");
+    return 0;
+}
+@end
+
+@entry rozhttp_jar_init
+@also rozhttp_jar_free rozhttp_jar_load rozhttp_jar_save rozhttp_jar_set rozhttp_jar rozhttp_cookie cookies.txt
+@header rozhttp.h
+@syntax void rozhttp_jar_init(struct rozhttp_jar *jar);
+@syntax void rozhttp_jar_free(struct rozhttp_jar *jar);
+@syntax int  rozhttp_jar_load(struct rozhttp_jar *jar, const char *path);
+@syntax int  rozhttp_jar_save(const struct rozhttp_jar *jar, const char *path);
+@syntax int  rozhttp_jar_set(struct rozhttp_jar *jar, const char *url, const char *set_cookie);
+@summary A cookie jar: keep the cookies servers send and send them back (0.30.2).
+@desc
+Put a jar in struct rozhttp_req.jar: every Set-Cookie of the answers is
+stored (domain, path, expires/max-age, secure), and matching cookies go
+with the next requests. Cookies for another domain are refused,
+expired ones and Max-Age=0 delete. load/save use the curl/wget
+"cookies.txt" format (tab separated, one cookie per line). jar->n is
+the number of cookies, jar->c[i] each one (name, value, domain, path,
+expires, secure, host_only). set adds one Set-Cookie value by hand, as
+if url had sent it.
+@returns
+load: cookies read (0 if the file does not exist), -1 on error; save:
+0 or -1; set: 0 or -1 (refused).
+@see rozhttp_request
+@example
+#include <stdio.h>
+#include <rozhttp.h>
+
+int main(void)
+{
+    struct rozhttp_jar jar;
+    int i;
+    rozhttp_jar_init(&jar);
+    rozhttp_jar_set(&jar, "https://rozos.org/login", "sid=abc123; Path=/; Max-Age=3600");
+    rozhttp_jar_set(&jar, "https://rozos.org/", "theme=dark; Path=/");
+    rozhttp_jar_set(&jar, "https://rozos.org/", "evil=1; Domain=example.com");   /* refused */
+    for (i = 0; i < jar.n; i++)
+        printf("%s=%s for %s%s\n", jar.c[i].name, jar.c[i].value, jar.c[i].domain, jar.c[i].path);
+    rozhttp_jar_save(&jar, "/tmp/cookies.txt");
+    rozhttp_jar_free(&jar);
     return 0;
 }
 @end

@@ -22,7 +22,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 | **Filesystems** | VFS, ext2 (read/write root), FAT16/32, exFAT (read/write), NTFS (read-only), devfs, tmpfs, initrd (the whole system on the ISO, a 5 MB rescue system on the disk); `rename()`, `mount`/`umount`, automatic mounting of internal and USB disks under `/mnt`, immutable files; write-back block cache (16 MB) with `sync` |
 | **IPC** | pipes, `poll`, `select`, shared memory (`shm_open` + `mmap MAP_SHARED`), PTYs, Unix domain sockets |
 | **Drivers** | PCI, ACPI (power off, restart), PS/2 keyboard and mouse, serial, VGA/framebuffer console with PSF2 fonts, AHCI (SATA) and NVMe disks, USB xHCI (pen drives with error recovery, keyboards, mice with wheel, hot-plug), e1000/e1000e and Realtek RTL8111/8168 network |
-| **Network** | lwIP TCP/IP (256 KiB TCP window), DHCP, DNS, BSD sockets, BearSSL TLS 1.2 (HTTPS), clock sync over the internet (`rozntp`, SNTP) |
+| **Network** | lwIP TCP/IP (256 KiB TCP window), DHCP, DNS, BSD sockets, TLS 1.3 + 1.2 with Mbed TLS (HTTPS; BearSSL as an option), HTTP POST/PUT/DELETE, cookies and gzip in `rozhttp`/`http-get`, clock sync over the internet (`rozntp`, SNTP) |
 | **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthread — exact printf, wchar/UTF-8, locale, iconv, regex, getopt_long, time zones (e.g. Asia/Dhaka), full libm, select/readv, `clock_settime`; C++-ready headers; Lua and zlib build unchanged with the in-OS tcc |
 | **Kernel modules** | `insmod`/`lsmod`/`rmmod`: ELF relocatable `.ko` files (gcc or the in-OS tcc), exported-symbol table, example `/lib/modules/hello.ko` |
 | **Toolchain in the OS** | TinyCC (`tcc`), `make` (pdpmake), **GCC 15.3 / G++ and binutils 2.46** as packages (`rozpkg install binutils gcc`), Lua 5.4 (`lua`, `liblua.a`), zlib (`gzip`/`gunzip`, `libz.a`); a host cross toolchain `x86_64-rozos` can be built with `toolchain/build-rozos-toolchain.sh` |
@@ -59,7 +59,8 @@ cd rozOS
 ./toolchain/get-limine.sh      # Limine bootloader + limine.h
 ./toolchain/get-tcc.sh         # TinyCC   (C compiler inside rozOS)
 ./toolchain/get-pdpmake.sh     # pdpmake  (make inside rozOS)
-./toolchain/get-bearssl.sh     # BearSSL  (HTTPS)
+./toolchain/get-bearssl.sh     # BearSSL  (folder locks; HTTPS with make TLS=bearssl)
+./toolchain/get-mbedtls.sh     # Mbed TLS 3.6 (HTTPS, TLS 1.3)
 ./toolchain/get-lua.sh         # Lua 5.4  (/bin/lua, liblua)
 ./toolchain/get-zlib.sh        # zlib     (gzip, gunzip, libz)
 ./toolchain/get-sbase.sh       # sbase    (grep, sed, sort, head, tail ...)
@@ -173,7 +174,6 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - KVM: an `iretq` #GP fault was seen during the in-OS kernel build. It is caught and logged (and a damaged GDT is repaired) instead of panicking; KVM stays off by default until confirmed. (A similar fault on AMD CPUs was found and fixed in phase 19k.)
 - Programs run on all CPU cores, but the kernel's own work (syscalls except a few fast ones, drivers) runs on CPU 0, so programs that mostly call the kernel (file copy) are not faster with more cores (`help smp`).
 - No sound driver yet (the speaker icon in the tray shows "x").
-- TLS is 1.2 only (BearSSL); most servers still accept it.
 - `kmon` (kernel monitor) works only on the text console or serial line.
 - On an ISO pen drive `kinstall` cannot add kernels (the ISO is read-only); use the disk image or wait for the SSD installer.
 - Bengali is not yet shown in the terminal or in `edit`.
@@ -194,6 +194,7 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 | [TinyCC](https://repo.or.cz/tinycc.git) | C compiler (fetched) | LGPL-2.1 |
 | [pdpmake](https://frippery.org/make/) | make (fetched) | public domain |
 | [BearSSL](https://bearssl.org) | TLS (fetched) | MIT |
+| [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6 | TLS 1.3/1.2 (fetched) | Apache-2.0 |
 | [Lua](https://www.lua.org) | scripting, `luagame` (fetched) | MIT |
 | [zlib](https://zlib.net) | gzip, PNG, .docx, packages (fetched) | zlib |
 | [sbase](https://core.suckless.org/sbase/) | Unix tools (fetched) | MIT |

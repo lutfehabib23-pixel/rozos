@@ -7,6 +7,15 @@
   `http-get -q URL`    quiet: only the body (no headers, no summary)
   `http-get -q -v URL` quiet, but still show connecting and redirects
   `http-get -n URL`    do not follow redirects (show the 301/302)
+Since 0.30.2 (TLS 1.3):
+  `http-get -d 'a=1&b=2' URL`             POST form data
+  `http-get -d @file.json -t application/json URL`   POST a file
+  `http-get -X PUT -d @f URL`  `-X DELETE URL`  `-X HEAD URL`
+  `http-get -H 'Authorization: Bearer XYZ' URL`   extra header (-H again for more)
+  `http-get -c /home/cookies.txt URL`     cookies: read before, saved after
+  `http-get -z -o page.html URL`          ask for gzip and unpack it
+  `http-get -V`                           which TLS library (Mbed TLS 3.6)
+The summary shows the TLS version: "... bytes in 840 ms, TLSv1.3".
 
 It sends an HTTP/1.1 GET with [[rozhttp]]: "connecting to ...", the
 redirects and the headers go to the screen (stderr), the body to the output. Redirects (Location:) are followed
