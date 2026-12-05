@@ -1,0 +1,39 @@
+# gemini - ask Google Gemini AI (help with your code)
+A chat window for Google's Gemini AI. Ask how to write something in C,
+paste an error from [[tcc]], or ask in Bangla (Ctrl+Space types Bangla).
+Start > Development > Gemini AI, or in a terminal: `gemini`
+Without the window: `gemini -p "what does fork() return?"` prints the
+answer (`-m MODEL` too); the key must be saved first.
+
+== First time: the API key ==
+1. On any computer open https://aistudio.google.com/apikey (Google
+   account) and make a free key.
+2. In Gemini: File > Set API Key... and paste it (Ctrl+V).
+It is saved in ~/.config/gemini.key (only on this computer). The key is
+sent in a header over [[tls]] (TLS 1.3, certificate checked), never in
+the address. Older places are read too: /etc/gemini.key, ./gemini.key.
+
+== Asking ==
+Type in the box at the bottom, Enter or Ask. The window keeps working
+while the answer comes ("Thinking... 3 s"). Earlier questions and
+answers go with each new question (the last 40 messages), so "now make
+it faster" works. File > New chat (Ctrl+L) starts over.
+  F2  copy the last answer, exactly as it came (code keeps its lines)
+  F3  copy the whole chat      F7  copy the selected line
+  F4  open the last answer in [[notepad]] (a .md file in /tmp)
+  F6  Settings > Model... e.g. gemini-3.5-flash-lite (the default),
+      gemini-3.5-flash; saved in ~/.config/gemini.conf
+
+== Errors ==
+  "Error (HTTP 400/403): API key not valid"  set the key again
+  "Error (HTTP 404)"   the model name is wrong or retired - F6
+  "Error (HTTP 429)"   too many questions, wait a minute (free tier)
+  "certificate expired or not yet valid"     check `date`
+  "No answer (finishReason: SAFETY)"  Google refused this question
+
+== Build it yourself ==
+Source: /usr/src/gemini - `make` (TCC) or `make CC=gcc`, `make install`:
+  tcc gemini.c -lrozui -lrozgfx -lrozhttp -lbearssl -lm -o gemini
+It uses rozhttp_request() - see [[rozhttp]] - for the POST.
+`export GEMINI_API_BASE=https://host:port` sends to another server
+(a test server or a proxy) instead of Google.
