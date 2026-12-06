@@ -45,6 +45,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[self-hosting]]    rebuilding TCC with TCC, and the road ahead
   [[kernel-build]]    build the rozOS kernel inside rozOS
   [[kinstall]]        install it, keep old kernels, the boot menu
+  [[rozinstall]]      put rozOS on a whole disk (USB HDD, SSD) - install, upgrade
 
 == Desktop (phase 14) ==
   [[desktop]]         the desktop: windows, Start menu, text mode and back

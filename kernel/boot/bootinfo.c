@@ -92,6 +92,7 @@ int bootinfo_save(void)
             copy_str(m->cmdline, sizeof(m->cmdline), f->string);
             m->mbr_disk_id = f->mbr_disk_id;            /* ধাপ ২৪খ: বুটের পেন ড্রাইভ চেনা */
             m->media_type = f->media_type;
+            memcpy(m->gpt_disk_uuid, &f->gpt_disk_uuid, 16);  /* ধাপ ৩০ক: বুটের ডিস্ক চেনা */
         }
     }
     return 1;

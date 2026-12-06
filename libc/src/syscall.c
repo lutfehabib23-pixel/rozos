@@ -68,6 +68,7 @@ void __rozlibc_dirfd_set(int fd, const char *path);    /* ধাপ ১৯জ (�
 #define SYS_rozos_diskwrite 510     /* ধাপ ২৪গ */
 #define SYS_rozos_kcmd      511     /* ধাপ ২৭ক-২ */
 #define SYS_rozos_sysstat   512     /* ধাপ ২০গ */
+#define SYS_rozos_diskctl   513     /* ধাপ ৩০ক */
 #define SYS_sysinfo         99
 #define SYS_statfs          137
 #define SYS_uname           63
@@ -196,6 +197,11 @@ long rozos_module_list(char *buf, unsigned long len, int ks) { return SC3(SYS_ro
 long rozos_mounts(char *buf, unsigned long len) { return SC3(SYS_rozos_mounts, buf, len, 0); }
 int rozos_diskwrite(const char *dev, int on) { return (int)SC3(SYS_rozos_diskwrite, dev, on, 0); }
 long rozos_kcmd(const char *cmd, char *buf, unsigned long len) { return SC3(SYS_rozos_kcmd, cmd, buf, len); }
+long rozos_diskctl(int op, const char *dev, void *buf, unsigned long len)   /* ধাপ ৩০ক */
+{
+    long __syscall6(long n, long a, long b, long c, long d, long e, long f);
+    return __syscall_ret(__syscall6(SYS_rozos_diskctl, (long)op, (long)dev, (long)buf, (long)len, 0, 0));
+}
 long rozos_sysstat(struct rozos_sysstat *st)
 {
     memset(st, 0, sizeof(*st));

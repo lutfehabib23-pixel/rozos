@@ -397,6 +397,9 @@ static int to_disk(struct block_device **dev, uint64_t *offset, size_t len, int 
     if (*offset + len > d->sector_count * d->sector_size) {
         return -EINVAL;
     }
+    if (d->parent && d->offline) {
+        return -ENODEV;                          /* ধাপ ৩০ক: rescan-এর পরে আর নেই এমন partition */
+    }
     while (d->parent) {
         if (write) d->writes++; else d->reads++;
         *offset += d->start_lba * d->sector_size;

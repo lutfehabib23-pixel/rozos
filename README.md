@@ -15,7 +15,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 
 | Area | What exists today |
 |---|---|
-| **Boot** | Limine, BIOS + UEFI, ISO and GPT disk image, boot menu with several kernels (`kinstall`), rozOS logo fading in on a black screen before the desktop, quiet boot with a boot log (`bootdebug` shows everything) |
+| **Boot** | Limine, BIOS + UEFI, ISO and GPT disk image, boot menu with several kernels (`kinstall`), `rozinstall` puts rozOS on a whole disk (USB HDD/SSD; fresh install or upgrade, UEFI), rozOS logo fading in on a black screen before the desktop, quiet boot with a boot log (`bootdebug` shows everything) |
 | **Live USB with persistence** | write the ISO to a pen drive; the first boot creates an ext2 "rozOS-persist" area after the first 1 GiB, and from then on your files and settings survive reboots and ISO updates (`nopersist`, `persistreset`, a "live" menu entry) |
 | **Kernel** | x86_64 long mode, GDT/IDT, PIC/PIT and I/O APIC/LAPIC, PMM + VMM (4-level paging), kernel heap, preemptive multitasking, threads (`clone`, `futex`, TLS), **SMP: programs run on all CPU cores** (phase 20), waits that sleep and MSI/MSI-X interrupts for network, USB, SATA and NVMe, `fork`/`exec`/`wait`, Linux-like syscall ABI, loadable kernel modules, a hang watchdog that shows where the system is stuck |
 | **Processes** | process groups and sessions, Ctrl+C to the foreground job, real signal handlers (`sigaction`, SA_SIGINFO, SA_RESTART, masks, `sigsuspend`, `sigaltstack`, `alarm`/`setitimer`, SIGCHLD, SIGWINCH, catching SIGSEGV/SIGFPE) |
@@ -147,7 +147,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 **Good places to start**
 - **Sound:** an Intel HD Audio (HDA) driver (the test PC has a Realtek ALC887 codec).
 - **Kernel:** let more of the kernel itself run on several cores (today kernel work runs on CPU 0 - `help smp`), copy-on-write `fork`, IPv6.
-- **Install:** a safe installer for an internal SSD/NVMe; USB Attached SCSI (UAS) for faster USB 3 sticks.
+- **Install:** `rozinstall` (0.31) installs to any whole disk with UEFI; still to come: BIOS boot for it, and USB Attached SCSI (UAS) for faster USB 3 disks.
 - **Network apps:** TLS 1.3, a web browser (NetSurf is the first choice), an e-mail client (IMAP/SMTP), LAN file sharing.
 - **Drivers:** USB hubs, Wi-Fi and 2.5G network cards, NTFS compressed files.
 - **Desktop:** drag and drop, Bengali in the terminal and `edit`, more icons (`/usr/share/icons`, see `help icons`).
@@ -175,7 +175,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - Programs run on all CPU cores, but the kernel's own work (syscalls except a few fast ones, drivers) runs on CPU 0, so programs that mostly call the kernel (file copy) are not faster with more cores (`help smp`).
 - No sound driver yet (the speaker icon in the tray shows "x").
 - `kmon` (kernel monitor) works only on the text console or serial line.
-- On an ISO pen drive `kinstall` cannot add kernels (the ISO is read-only); use the disk image or wait for the SSD installer.
+- On an ISO pen drive `kinstall` cannot add kernels (the ISO is read-only); use the disk image, or install rozOS on a disk with `rozinstall`.
 - Bengali is not yet shown in the terminal or in `edit`.
 
 ---

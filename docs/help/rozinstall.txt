@@ -1,0 +1,48 @@
+# rozinstall - put rozOS on a whole disk
+Installs rozOS on a disk of its own - an external USB hard disk, or a
+second SSD - so it starts from there like a normal computer and keeps
+everything. Start > System > Install rozOS, or in a terminal: `rozinstall`
+Best: start rozOS from the ISO pen drive, then run rozinstall.
+
+== What it asks ==
+1. Which disk (USB disks are marked; the disk rozOS runs from is refused).
+2. If the disk already has rozOS: Upgrade, or erase and install fresh.
+3. Fresh install: type the disk name (e.g. sdb) - EVERYTHING on it is erased.
+   Upgrade: type upgrade.
+Then it partitions, formats, copies (a few minutes) and says Done.
+Restart, press the boot-menu key (F12 on Gigabyte and most boards) and
+pick the disk (the UEFI entry). Only UEFI boot for now (no old BIOS/CSM).
+
+== What goes where (a fresh install) ==
+  sdX1 "rozOS boot"  FAT32  256 MiB   Limine (EFI/BOOT/BOOTX64.EFI), the
+                     factory kernel, the rescue system, the menu -> /boot
+  sdX2 "rozOS root"  ext2   100 GiB   rozOS itself -> /
+  sdX3 "rozOS data"  exFAT  the rest  your files; Windows reads and writes
+                     it too (in rozOS under /mnt, see [[disks]])
+A small disk (under ~101 GiB) gets no data part: root takes the rest.
+`rozinstall --root-mib 20000` makes root smaller (e.g. 20 GB).
+Every install gets its own disk id (the GPT disk GUID). rozOS starts the
+root of the same disk it booted from, so two rozOS disks plugged in at
+once do not mix.
+
+== Upgrade ==
+Start the new rozOS ISO, run rozinstall, choose the disk, 1) Upgrade.
+New system files are written; /home and your settings (/etc/rozos.conf,
+rozpkg.conf, hosts, resolv.conf, passwd, group, console-font) stay, and
+packages from [[rozpkg]] are not removed. The boot menu goes back to the
+new factory kernel; your own kernels stay in /boot/kernels - `kinstall -m`
+puts them back in the menu. Upgrade needs the ISO started with its
+normal entry (persistence), not "live": otherwise rozOS may start from
+the disk itself, and the installer refuses to change the running disk.
+
+== Where the system comes from ==
+From the ISO: an exact copy of the ISO's system. From a rozOS that runs
+from a disk: a copy of this running rozOS (without /dev /tmp /mnt /boot) -
+including /home and installed packages.
+
+== After installing ==
+  [[kinstall]] works (build the kernel inside rozOS, keep 3, factory
+  always there); everything you save stays; the Windows disk is not
+  touched (it stays read-only in rozOS unless you allow writing).
+  Shut down with the menu: writes reach the disk ~2 s later.
+  `rozinstall -l` lists the disks.

@@ -687,6 +687,9 @@ define stage_root
 	@cp $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(1)/usr/lib/
 	@cp $(LIBC_CRT0) $(1)/usr/lib/crt1.o
 	@mkdir -p $(1)/usr/share/help && cp $(HELP_FILES) $(1)/usr/share/help/
+	@mkdir -p $(1)/usr/share/rozinstall && cp $(KERNEL) $(1)/usr/share/rozinstall/rozos-factory.elf && \
+	  cp $(RESCUE_INITRD) $(1)/usr/share/rozinstall/initrd-rescue.tar && \
+	  cp $(LIMINE_DIR)/BOOTX64.EFI $(1)/usr/share/rozinstall/ && cp limine-disk.conf $(1)/usr/share/rozinstall/limine.conf
 	@mkdir -p $(1)/etc/ssl $(1)/var/cache/rozpkg $(1)/var/lib/rozpkg/installed $(1)/var/log && cp $(CA_PEM) $(1)/etc/ssl/certs.pem
 	@cp $(DEV_LIBS) $(1)/usr/lib/ && cp $(DEV_HEADERS) $(1)/usr/include/
 	@mkdir -p $(1)/usr/src/gfx && cp $(GFX_SRC_FILES) $(1)/usr/src/gfx/
@@ -748,7 +751,7 @@ $(CA_PEM): $(wildcard $(CA_BUNDLE)) $(CA_EXTRA)
 # USTAR ফরম্যাট (কার্নেলের initrd.c এটাই পড়ে); মালিক root, যাতে হোস্টের ইউজার নাম না ঢোকে
 initrd: $(INITRD)
 
-$(INITRD): $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
+$(INITRD): $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
 	@echo "  TAR     $@"
 	$(call stage_root,$(ROOT_STAGE))

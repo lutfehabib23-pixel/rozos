@@ -50,6 +50,10 @@ struct block_device {
     int      removable;                              /* USB পেন ড্রাইভ ইত্যাদি */
     int      offline;                                /* খুলে নেওয়া হয়েছে — পড়া/লেখা -ENODEV */
     int      batch_depth;                            /* ধাপ ২৪ঘ (২৪চ থেকে ব্যবহার নেই) */
+    /* ধাপ ৩০ক: GPT-র GUID (ডিস্কের বাইট-ক্রমে; MBR/না থাকলে সব শূন্য) — ডিস্কে disk_guid,
+     * partition-এ part_guid। বুটের ডিস্ক চেনায় (installer-এর "disk id") */
+    uint8_t  disk_guid[16];
+    uint8_t  part_guid[16];
 };
 
 /* ড্রাইভার নিবন্ধন: নাম নিজে দেয় ("sd" + a, b, c ...), /dev-এও যোগ করে */
@@ -59,6 +63,10 @@ int block_register(struct block_device *dev, const char *prefix);
 int block_register_partition(struct block_device *part);
 /* ধাপ ১১খ: ডিস্কের GPT বা MBR পড়ে partition-গুলো নিবন্ধন; ফেরত: কয়টা পাওয়া গেল */
 int partition_scan(struct block_device *disk);
+/* ধাপ ৩০ক: partition table আবার পড়া (installer নতুন GPT লেখার পরে)। ডিস্কের কোনো
+ * partition mount থাকলে -EBUSY। পুরোনো partition-গুলো offline, নতুন table-এর একই
+ * নম্বর আগের struct/নামেই ফেরে (sdb1 …), তাই devfs-এর নাম স্থির থাকে। ফেরত: কয়টা পাওয়া গেল */
+int partition_rescan(struct block_device *disk);
 size_t block_device_count(void);
 struct block_device *block_device_at(size_t index);
 struct block_device *block_find(const char *name);

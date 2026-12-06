@@ -71,6 +71,26 @@ struct rozos_sysstat {
 /* ফেরত: ভরা বাইট, বা -1 + errno (পুরোনো কার্নেলে ENOSYS) */
 long rozos_sysstat(struct rozos_sysstat *st);
 
+/* ধাপ ৩০ক: ডিস্ক (rozinstall, syscall 513)।
+ *   ROZOS_DISK_LIST   : buf-এ সব ডিস্ক আর partition (dev = NULL); ফেরত কয়টা
+ *   ROZOS_DISK_RESCAN : dev (পুরো ডিস্ক)-এর partition table আবার পড়া (নতুন GPT লেখার পরে);
+ *                       কিছু mount থাকলে EBUSY
+ *   ROZOS_DISK_MKEXT2 : dev (partition)-এ নতুন ফাঁকা ext2, buf = লেবেল (char *, ≤১৬)
+ * ভুলে -1 + errno */
+#define ROZOS_DISK_LIST   1
+#define ROZOS_DISK_RESCAN 2
+#define ROZOS_DISK_MKEXT2 3
+struct rozos_diskinfo {
+    unsigned long long sector_count, start_lba;   /* start_lba: partition হলে ডিস্কে কোথায় */
+    unsigned int sector_size, part_number;        /* part_number 0 = পুরো ডিস্ক */
+    int removable, read_only, offline, partitions;
+    int is_boot;                                  /* এই ডিস্ক থেকে বুট হয়েছে (GPT GUID মিলেছে) */
+    int reserved;
+    unsigned char disk_guid[16], part_guid[16];   /* GPT-র বাইট-ক্রমে; শূন্য = নেই */
+    char name[16], parent[16], table[8], part_type[24], part_label[40], model[48];
+};
+long rozos_diskctl(int op, const char *dev, void *buf, unsigned long len);
+
 #ifdef __cplusplus
 }
 #endif

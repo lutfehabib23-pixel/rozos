@@ -1,0 +1,1003 @@
+/* rozOS — rozinstall: পুরো একটা ডিস্কে (যেমন USB HDD) rozOS বসানো (ধাপ ৩০ক)
+ *
+ *   rozinstall               প্রশ্ন করে করে (ডিস্ক বাছাই → নতুন ইনস্টল বা Upgrade → নিশ্চিত)
+ *   rozinstall -l            ডিস্কের তালিকা
+ *   rozinstall --root-mib N  root ভাগের মাপ MiB-এ (ডিফল্ট ১০০ GiB; ছোট ডিস্কে পরীক্ষার জন্য)
+ *
+ * নতুন ইনস্টল (ডিস্কের সব মুছে):
+ *   GPT — ১ "rozOS boot" EFI System, FAT32, ২৫৬ MiB  (Limine UEFI, kernel, rescue initrd, মেনু)
+ *         ২ "rozOS root" Linux data, ext2, ১০০ GiB    (rozOS নিজে)
+ *         ৩ "rozOS data" Microsoft basic data, exFAT, বাকিটা (Windows-ও পড়ে-লেখে; ১ GiB-এর কম হলে নেই)
+ *   GPT-র disk GUID নতুন (র‍্যান্ডম) — এটাই "disk id": কার্নেল যে ডিস্ক থেকে বুট হলো তারই
+ *   "rozOS root" নেয় (ধাপ ৩০ক), তাই একসাথে দুটো rozOS ডিস্ক থাকলেও গোলমাল নেই।
+ * Upgrade (আগের rozOS-এর ডিস্কে): ফরম্যাট নয় — সিস্টেমের ফাইল নতুন করে লেখা, কিন্তু /home আর
+ *   নিজের সেটিং (/etc/rozos.conf, rozpkg.conf, hosts, resolv.conf, passwd, group, console-font —
+ *   persistence-এর একই তালিকা) থাকলে হাত দেওয়া হয় না; rozpkg-এর প্যাকেজ মোছে না। boot ভাগে নতুন
+ *   factory kernel, rescue initrd, Limine; মেনু factory-তে ফেরে (নিজের kernel: পরে `kinstall -m`)।
+ *
+ * সিস্টেম কোথা থেকে: ISO থেকে বুট হলে /dev/bootinitrd (ISO-র পুরো initrd, হুবহু); ডিস্ক থেকে বুট হলে
+ * (initrd তখন ছোট rescue) চলমান "/" কপি (/dev /tmp /mnt /boot বাদে) — এই কম্পিউটারের কপি।
+ * boot ভাগের ফাইল আসে /usr/share/rozinstall/ থেকে (factory kernel, rescue initrd, BOOTX64.EFI,
+ * limine.conf-এর ছাঁচ)। শুধু UEFI (BIOS বুট এখনো নয়)।
+ *
+ * কার্নেল থেকে লাগে (ধাপ ৩০ক): rozos_diskctl (তালিকা, partition আবার পড়া, ext2 বানানো),
+ * /dev/bootinitrd। FAT32 আর exFAT এখানেই বানানো হয় (/dev/sdXN-এ সরাসরি লিখে)। */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <time.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/mount.h>
+#include <sys/random.h>
+#include <sys/utsname.h>
+#include <rozos.h>
+#include "rozinstall-upcase.h"
+
+#define VERSION      "1.0"
+#define SECTOR       512u
+#define MIB          (1024ull * 1024ull)
+#define GIB          (1024ull * MIB)
+#define BOOT_MIB     256ull
+#define ROOT_DEFAULT (100ull * GIB)
+#define DATA_MIN     (1ull * GIB)
+#define MIN_DISK     (2ull * GIB)
+#define MAXD         64
+#define MNT_ROOT     "/mnt/.rozinstall-root"
+#define MNT_BOOT     "/mnt/.rozinstall-boot"
+#define SHARE        "/usr/share/rozinstall"
+#define BUFSZ        (256 * 1024)
+
+static struct rozos_diskinfo dk[MAXD];
+static int ndk;
+static unsigned long long root_bytes = ROOT_DEFAULT;
+static unsigned char *iobuf;                       /* BUFSZ, ফাঁকা লেখা আর কপির জন্য */
+
+/* ---------- ছোট সাহায্য ---------- */
+
+static void die(const char *fmt, const char *a)
+{
+    fprintf(stderr, "\nrozinstall: ");
+    fprintf(stderr, fmt, a ? a : "");
+    fprintf(stderr, "\n");
+    exit(1);
+}
+
+static void size_str(unsigned long long b, char *out, size_t n)
+{
+    if (b >= GIB) snprintf(out, n, "%llu.%llu GiB", b / GIB, (b % GIB) * 10 / GIB);
+    else snprintf(out, n, "%llu MiB", b / MIB);
+}
+
+static void ask(const char *q, char *ans, size_t n)
+{
+    size_t l;
+    printf("%s", q);
+    fflush(stdout);
+    if (!fgets(ans, (int)n, stdin)) { ans[0] = '\0'; return; }
+    l = strlen(ans);
+    while (l && (ans[l - 1] == '\n' || ans[l - 1] == '\r' || ans[l - 1] == ' ')) ans[--l] = '\0';
+}
+
+static void put16(unsigned char *p, unsigned v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
+static void put32(unsigned char *p, unsigned long v)
+{
+    p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8);
+    p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24);
+}
+static void put64(unsigned char *p, unsigned long long v) { put32(p, (unsigned long)v); put32(p + 4, (unsigned long)(v >> 32)); }
+
+static unsigned long crc_tab[256];
+static unsigned long crc32_buf(const unsigned char *p, size_t n)
+{
+    unsigned long c = 0xFFFFFFFFul;
+    size_t i;
+    if (!crc_tab[1]) {
+        unsigned long k, v;
+        int j;
+        for (k = 0; k < 256; k++) {
+            v = k;
+            for (j = 0; j < 8; j++) v = (v & 1) ? 0xEDB88320ul ^ (v >> 1) : v >> 1;
+            crc_tab[k] = v;
+        }
+    }
+    for (i = 0; i < n; i++) c = crc_tab[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return (c ^ 0xFFFFFFFFul) & 0xFFFFFFFFul;
+}
+
+static void random_bytes(unsigned char *p, size_t n)
+{
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = getrandom(p + got, n - got, 0);
+        if (r <= 0) { while (got < n) p[got++] = (unsigned char)(rand() ^ time(NULL)); break; }
+        got += (size_t)r;
+    }
+}
+
+/* "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" → ডিস্কের বাইট-ক্রম (প্রথম তিন অংশ little-endian) */
+static void guid_parse(const char *s, unsigned char *g)
+{
+    unsigned char raw[16];
+    int i = 0, k;
+    for (; *s && i < 16; s++) {
+        int hi, lo;
+        if (*s == '-') continue;
+        hi = (*s >= 'A') ? (*s - 'A' + 10) : (*s - '0');
+        s++;
+        lo = (*s >= 'A') ? (*s - 'A' + 10) : (*s - '0');
+        raw[i++] = (unsigned char)(hi * 16 + lo);
+    }
+    g[0] = raw[3]; g[1] = raw[2]; g[2] = raw[1]; g[3] = raw[0];
+    g[4] = raw[5]; g[5] = raw[4]; g[6] = raw[7]; g[7] = raw[6];
+    for (k = 8; k < 16; k++) g[k] = raw[k];
+}
+
+static void guid_random(unsigned char *g)
+{
+    random_bytes(g, 16);
+    g[7] = (unsigned char)((g[7] & 0x0F) | 0x40);   /* version 4 (তৃতীয় অংশ LE-তে বাইট 7) */
+    g[8] = (unsigned char)((g[8] & 0x3F) | 0x80);   /* variant */
+}
+
+static void guid_str(const unsigned char *g, char *out)
+{
+    sprintf(out, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+            g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+}
+
+/* ---------- ডিভাইসে লেখা ---------- */
+
+static int open_dev(const char *name, int wr)
+{
+    char path[32];
+    int fd;
+    snprintf(path, sizeof(path), "/dev/%s", name);
+    fd = open(path, wr ? O_RDWR : O_RDONLY);
+    if (fd < 0) die("cannot open %s", path);
+    return fd;
+}
+
+static void pwrite_all(int fd, const void *buf, size_t n, unsigned long long off)
+{
+    const unsigned char *p = buf;
+    while (n) {
+        ssize_t w = pwrite(fd, p, n, (off_t)off);
+        if (w <= 0) {
+            fprintf(stderr, "\nrozinstall: write error at byte %llu: %s\n", off, strerror(errno));
+            exit(1);
+        }
+        p += w; n -= (size_t)w; off += (unsigned long long)w;
+    }
+}
+
+static void zero_range(int fd, unsigned long long off, unsigned long long len)
+{
+    memset(iobuf, 0, BUFSZ);
+    while (len) {
+        size_t n = len > BUFSZ ? BUFSZ : (size_t)len;
+        pwrite_all(fd, iobuf, n, off);
+        off += n; len -= n;
+    }
+}
+
+/* ---------- ডিস্কের তালিকা ---------- */
+
+static void load_disks(void)
+{
+    long n = rozos_diskctl(ROZOS_DISK_LIST, NULL, dk, sizeof(dk));
+    if (n < 0) die("this kernel cannot list disks (needs rozOS 0.31 or newer): %s", strerror(errno));
+    ndk = (int)n;
+}
+
+/* mounts: "src path fs kind label" সারি; ডিস্কের (বা তার partition-এর) mount-এর পথ বের করা */
+static char mounts_buf[8192];
+static int disk_mounts(const char *disk, char paths[][128], int max, int *root_here)
+{
+    char *line, *save = NULL;
+    long n = rozos_mounts(mounts_buf, sizeof(mounts_buf) - 1);
+    int cnt = 0;
+    size_t dl = strlen(disk);
+    *root_here = 0;
+    if (n < 0) return 0;
+    mounts_buf[n] = '\0';
+    for (line = strtok_r(mounts_buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char src[64], path[128];
+        if (sscanf(line, "%63s %127s", src, path) != 2) continue;
+        if (strncmp(src, disk, dl) || (src[dl] && (src[dl] < '0' || src[dl] > '9'))) continue;
+        if (!strcmp(path, "/") || !strcmp(path, "/boot")) *root_here = 1;
+        if (cnt < max) { strncpy(paths[cnt], path, 127); paths[cnt][127] = '\0'; cnt++; }
+    }
+    return cnt;
+}
+
+static int has_rozos(const char *disk, char *boot, char *root)
+{
+    int i, b = 0, r = 0;
+    for (i = 0; i < ndk; i++) {
+        if (strcmp(dk[i].parent, disk) || dk[i].offline) continue;
+        if (!strcmp(dk[i].part_label, "rozOS boot")) { strcpy(boot, dk[i].name); b = 1; }
+        if (!strcmp(dk[i].part_label, "rozOS root")) { strcpy(root, dk[i].name); r = 1; }
+    }
+    return b && r;
+}
+
+static void list_disks(int numbered, int *map, int *count)
+{
+    int i, k = 0;
+    for (i = 0; i < ndk; i++) {
+        struct rozos_diskinfo *d = &dk[i];
+        char sz[32], paths[8][128], what[160];
+        int root_here = 0, j, np = 0;
+        if (d->part_number || d->offline) continue;
+        size_str(d->sector_count * d->sector_size, sz, sizeof(sz));
+        disk_mounts(d->name, paths, 8, &root_here);
+        what[0] = '\0';
+        for (j = 0; j < ndk; j++) {
+            if (strcmp(dk[j].parent, d->name) || dk[j].offline) continue;
+            if (np++ < 4) {
+                size_t l = strlen(what);
+                snprintf(what + l, sizeof(what) - l, "%s%s", np > 1 ? ", " : "",
+                         dk[j].part_label[0] ? dk[j].part_label : dk[j].part_type);
+            }
+        }
+        if (!np) snprintf(what, sizeof(what), "empty (no partitions)");
+        if (numbered) {
+            printf("  %d) ", k + 1);
+            if (map) map[k] = i;
+        } else printf("  ");
+        printf("%-7s %-24.24s %11s  %-4s %s\n", d->name, d->model[0] ? d->model : "-", sz,
+               d->removable ? "USB" : "", what);
+        if (root_here) printf("             ^ rozOS is running from this disk now - cannot install here\n");
+        else if (d->read_only) printf("             ^ read-only (Settings > Disks > Allow writing)\n");
+        k++;
+    }
+    if (count) *count = k;
+}
+
+/* ---------- GPT ---------- */
+
+struct part_plan { unsigned long long start, count; const char *type, *name; unsigned char guid[16]; };
+
+static void write_gpt(int fd, unsigned long long nsec, struct part_plan *pp, int np, unsigned char *disk_guid)
+{
+    unsigned char *ent = calloc(128, 128), hdr[512], mbr[512];
+    unsigned long ecrc;
+    unsigned long long last_usable = nsec - 34;
+    int i, k;
+    if (!ent) die("out of memory%s", "");
+    for (i = 0; i < np; i++) {
+        unsigned char *e = ent + i * 128;
+        guid_parse(pp[i].type, e);
+        memcpy(e + 16, pp[i].guid, 16);
+        put64(e + 32, pp[i].start);
+        put64(e + 40, pp[i].start + pp[i].count - 1);
+        put64(e + 48, 0);
+        for (k = 0; pp[i].name[k] && k < 36; k++) put16(e + 56 + k * 2, (unsigned char)pp[i].name[k]);
+    }
+    ecrc = crc32_buf(ent, 128 * 128);
+    /* protective MBR */
+    memset(mbr, 0, sizeof(mbr));
+    mbr[446 + 1] = 0x00; mbr[446 + 2] = 0x02; mbr[446 + 3] = 0x00;
+    mbr[446 + 4] = 0xEE;
+    mbr[446 + 5] = 0xFF; mbr[446 + 6] = 0xFF; mbr[446 + 7] = 0xFF;
+    put32(mbr + 446 + 8, 1);
+    put32(mbr + 446 + 12, nsec - 1 > 0xFFFFFFFFull ? 0xFFFFFFFFul : (unsigned long)(nsec - 1));
+    mbr[510] = 0x55; mbr[511] = 0xAA;
+    /* আগের table-এর চিহ্ন মোছা: শুরু আর শেষের ১ MiB */
+    zero_range(fd, 0, MIB);
+    zero_range(fd, (nsec - 2048) * SECTOR, MIB);
+    pwrite_all(fd, mbr, 512, 0);
+    for (k = 0; k < 2; k++) {                          /* k 0 = মূল, 1 = শেষের কপি */
+        unsigned long long my = k ? nsec - 1 : 1, alt = k ? 1 : nsec - 1, elba = k ? nsec - 33 : 2;
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "EFI PART", 8);
+        put32(hdr + 8, 0x00010000ul);
+        put32(hdr + 12, 92);
+        put64(hdr + 24, my);
+        put64(hdr + 32, alt);
+        put64(hdr + 40, 34);
+        put64(hdr + 48, last_usable);
+        memcpy(hdr + 56, disk_guid, 16);
+        put64(hdr + 72, elba);
+        put32(hdr + 80, 128);
+        put32(hdr + 84, 128);
+        put32(hdr + 88, ecrc);
+        put32(hdr + 16, crc32_buf(hdr, 92));
+        pwrite_all(fd, ent, 128 * 128, elba * SECTOR);
+        pwrite_all(fd, hdr, 512, my * SECTOR);
+    }
+    free(ent);
+    fsync(fd);
+}
+
+/* ---------- FAT32 (boot ভাগ) — cluster ১ sector, mkdisk.sh-এর `mkfs.fat -F 32 -s 1`-এর মতো ---------- */
+
+static void mkfs_fat32(const char *dev, unsigned long long start_lba, unsigned long long nsec, const char *label)
+{
+    int fd = open_dev(dev, 1);
+    unsigned char bs[512], fsi[512], fat0[512], root[512];
+    unsigned long rsv = 32, fatsz, clusters, id;
+    unsigned long long tmp1, tmp2;
+    char lab[12];
+    int i;
+    tmp1 = nsec - rsv;
+    tmp2 = (256ull * 1 + 2) / 2;
+    fatsz = (unsigned long)((tmp1 + tmp2 - 1) / tmp2);
+    clusters = (unsigned long)((nsec - rsv - 2ull * fatsz) / 1);
+    if (clusters < 65525) die("boot partition too small for FAT32%s", "");
+    snprintf(lab, sizeof(lab), "%-11.11s", label);
+    random_bytes((unsigned char *)&id, sizeof(id));
+
+    memset(bs, 0, sizeof(bs));
+    bs[0] = 0xEB; bs[1] = 0x58; bs[2] = 0x90;
+    memcpy(bs + 3, "ROZOS   ", 8);
+    put16(bs + 11, 512);
+    bs[13] = 1;                                        /* sector/cluster */
+    put16(bs + 14, (unsigned)rsv);
+    bs[16] = 2;                                        /* FAT কয়টা */
+    bs[21] = 0xF8;
+    put16(bs + 24, 63);
+    put16(bs + 26, 255);
+    put32(bs + 28, (unsigned long)start_lba);
+    put32(bs + 32, (unsigned long)nsec);
+    put32(bs + 36, fatsz);
+    put32(bs + 44, 2);                                 /* root cluster */
+    put16(bs + 48, 1);                                 /* FSInfo */
+    put16(bs + 50, 6);                                 /* backup boot */
+    bs[64] = 0x80;
+    bs[66] = 0x29;
+    put32(bs + 67, id);
+    memcpy(bs + 71, lab, 11);
+    memcpy(bs + 82, "FAT32   ", 8);
+    bs[510] = 0x55; bs[511] = 0xAA;
+
+    memset(fsi, 0, sizeof(fsi));
+    put32(fsi, 0x41615252ul);
+    put32(fsi + 484, 0x61417272ul);
+    put32(fsi + 488, clusters - 1);                    /* root-এর ১টা বাদে সব খালি */
+    put32(fsi + 492, 3);
+    put32(fsi + 508, 0xAA550000ul);
+
+    memset(fat0, 0, sizeof(fat0));
+    put32(fat0, 0x0FFFFFF8ul);
+    put32(fat0 + 4, 0x0FFFFFFFul);
+    put32(fat0 + 8, 0x0FFFFFFFul);                     /* root ডিরেক্টরি: এক cluster, শেষ */
+
+    memset(root, 0, sizeof(root));
+    memcpy(root, lab, 11);
+    root[11] = 0x08;                                   /* volume label */
+
+    zero_range(fd, 0, (unsigned long long)(rsv + 2ull * fatsz + 1) * 512);
+    pwrite_all(fd, bs, 512, 0);
+    pwrite_all(fd, fsi, 512, 512);
+    pwrite_all(fd, bs, 512, 6 * 512);
+    pwrite_all(fd, fsi, 512, 7 * 512);
+    for (i = 0; i < 2; i++) pwrite_all(fd, fat0, 512, (unsigned long long)(rsv + (unsigned long)i * fatsz) * 512);
+    pwrite_all(fd, root, 512, (unsigned long long)(rsv + 2ull * fatsz) * 512);
+    fsync(fd);
+    close(fd);
+}
+
+/* ---------- exFAT (data ভাগ) — Microsoft-এর exFAT নিয়ম (২০১৯-এর খোলা spec) ---------- */
+
+static unsigned long exfat_sum_byte(unsigned long s, unsigned char b)
+{
+    return (((s & 1) ? 0x80000000ul : 0) + (s >> 1) + b) & 0xFFFFFFFFul;
+}
+
+static void mkfs_exfat(const char *dev, unsigned long long start_lba, unsigned long long nsec, const char *label)
+{
+    int fd = open_dev(dev, 1);
+    const unsigned spc_shift = 8;                      /* ১২৮ KiB cluster (Windows-এর ২৫৬ GB+ ডিফল্ট) */
+    const unsigned long spc = 1ul << spc_shift, csize = spc * 512;
+    unsigned long fat_off = 2048, fat_len, heap_off, clusters, bitmap_bytes, bm_clu, up_clu = 1, root_clu;
+    unsigned long c, upsum = 0, bootsum = 0, serial;
+    unsigned char *boot = calloc(12, 512), *up = malloc(131072 + 8), dir[512];
+    unsigned short *tab = malloc(65536 * sizeof(unsigned short));
+    unsigned long upsize = 0;
+    unsigned char *fatbuf = calloc(1, 4096);
+    int i, k;
+    size_t j;
+    if (!boot || !up || !fatbuf || !tab) die("out of memory%s", "");
+    /* ক্লাস্টার সংখ্যা: FAT-এর মাপ নিজের ওপর নির্ভর করে — দুবার হিসাব */
+    clusters = (unsigned long)((nsec - fat_off) / spc);
+    fat_len = (unsigned long)(((unsigned long long)(clusters + 2) * 4 + 511) / 512);
+    heap_off = ((fat_off + fat_len + spc - 1) / spc) * spc;
+    clusters = (unsigned long)((nsec - heap_off) / spc);
+    bitmap_bytes = (clusters + 7) / 8;
+    bm_clu = (bitmap_bytes + csize - 1) / csize;
+    if (clusters < bm_clu + 4) die("data partition too small for exFAT%s", "");
+    up_clu = 1;                                        /* সংকুচিত টেবিল ~৬ KB < এক cluster */
+    root_clu = 2 + bm_clu + up_clu;
+    random_bytes((unsigned char *)&serial, sizeof(serial));
+
+    /* up-case টেবিল, spec-এর সংকুচিত রূপে (Windows-এর mkfs-এর মতো): নিজের-মতো-থাকা অক্ষরের
+     * লম্বা সারি = 0xFFFF আর সারির দৈর্ঘ্য। (সংকোচন ছাড়া ১২৮ KiB-ও বৈধ, কিন্তু exfatprogs-এর
+     * fsck তার মাপ ১৬-বিটে ধরে ভুল বলে — তাই সংকুচিত।) কার্নেলের exfat.c দুটোই পড়ে। */
+    for (c = 0; c < 65536; c++) tab[c] = (unsigned short)c;
+    for (j = 0; j < sizeof(upcase_runs) / sizeof(upcase_runs[0]); j++) {
+        for (k = 0; k < upcase_runs[j].count; k++) {
+            unsigned ch = upcase_runs[j].first + (unsigned)k * upcase_runs[j].step;
+            tab[ch] = (unsigned short)((int)ch + upcase_runs[j].delta);
+        }
+    }
+    for (c = 0; c < 65536;) {
+        unsigned long run = 0;
+        while (c + run < 65536 && tab[c + run] == c + run) run++;
+        if (run >= 3) {
+            put16(up + upsize, 0xFFFF); put16(up + upsize + 2, (unsigned)(run > 0xFFFF ? 0xFFFF : run));
+            upsize += 4;
+            c += run > 0xFFFF ? 0xFFFF : run;
+        } else {
+            put16(up + upsize, tab[c]);
+            upsize += 2;
+            c++;
+        }
+    }
+    for (c = 0; c < upsize; c++) upsum = exfat_sum_byte(upsum, up[c]);
+
+    /* boot অঞ্চল: sector 0 = boot, 1-8 = extended boot, 9 = OEM, 10 = খালি, 11 = checksum */
+    memcpy(boot, "\xEB\x76\x90" "EXFAT   ", 11);
+    put64(boot + 64, start_lba);
+    put64(boot + 72, nsec);
+    put32(boot + 80, fat_off);
+    put32(boot + 84, fat_len);
+    put32(boot + 88, heap_off);
+    put32(boot + 92, clusters);
+    put32(boot + 96, root_clu);
+    put32(boot + 100, serial);
+    put16(boot + 104, 0x0100);                         /* রিভিশন ১.০০ */
+    put16(boot + 106, 0);                              /* VolumeFlags */
+    boot[108] = 9;                                     /* ৫১২ বাইট sector */
+    boot[109] = (unsigned char)spc_shift;
+    boot[110] = 1;                                     /* FAT একটা */
+    boot[111] = 0x80;
+    boot[112] = 0;                                     /* PercentInUse */
+    for (j = 120; j < 510; j++) boot[j] = 0xF4;        /* boot code: hlt */
+    boot[510] = 0x55; boot[511] = 0xAA;
+    for (i = 1; i <= 8; i++) { boot[i * 512 + 510] = 0x55; boot[i * 512 + 511] = 0xAA; }
+    for (j = 0; j < 11 * 512; j++) {
+        if (j == 106 || j == 107 || j == 112) continue;
+        bootsum = exfat_sum_byte(bootsum, boot[j]);
+    }
+    for (j = 0; j < 512; j += 4) put32(boot + 11 * 512 + j, bootsum);
+
+    /* শুরুর অঞ্চল আর FAT শূন্য, তারপর boot (মূল + কপি) */
+    zero_range(fd, 0, (unsigned long long)(fat_off + fat_len) * 512);
+    pwrite_all(fd, boot, 12 * 512, 0);
+    pwrite_all(fd, boot, 12 * 512, 12 * 512);
+
+    /* FAT: 0, 1 বিশেষ; তারপর bitmap, up-case, root-এর শিকল */
+    {
+        unsigned long chain_start[3], chain_len[3], e;
+        unsigned long long fat_byte = (unsigned long long)fat_off * 512;
+        chain_start[0] = 2; chain_len[0] = bm_clu;
+        chain_start[1] = 2 + bm_clu; chain_len[1] = up_clu;
+        chain_start[2] = root_clu; chain_len[2] = 1;
+        memset(fatbuf, 0, 4096);
+        put32(fatbuf, 0xFFFFFFF8ul);
+        put32(fatbuf + 4, 0xFFFFFFFFul);
+        for (i = 0; i < 3; i++) {
+            for (e = 0; e < chain_len[i]; e++) {
+                unsigned long cl = chain_start[i] + e, v = (e + 1 == chain_len[i]) ? 0xFFFFFFFFul : cl + 1;
+                unsigned long long pos = (unsigned long long)cl * 4;
+                if (pos + 4 <= 4096) put32(fatbuf + pos, v);
+                else {                                 /* (খুব বড় bitmap — আলাদা লেখা) */
+                    unsigned char b4[4];
+                    put32(b4, v);
+                    pwrite_all(fd, b4, 4, fat_byte + pos);
+                }
+            }
+        }
+        pwrite_all(fd, fatbuf, 4096 < (size_t)fat_len * 512 ? 4096 : (size_t)fat_len * 512, fat_byte);
+    }
+
+    /* cluster heap: bitmap (ব্যবহৃত cluster-এ ১), up-case, root */
+    {
+        unsigned long used = bm_clu + up_clu + 1, b;
+        unsigned long long heap_byte = (unsigned long long)heap_off * 512;
+        zero_range(fd, heap_byte, (unsigned long long)bm_clu * csize);
+        memset(fatbuf, 0, 4096);
+        for (b = 0; b < used; b++) fatbuf[b >> 3] |= (unsigned char)(1u << (b & 7));
+        pwrite_all(fd, fatbuf, (used + 7) / 8, heap_byte);
+        zero_range(fd, heap_byte + (unsigned long long)bm_clu * csize, (unsigned long long)up_clu * csize);
+        pwrite_all(fd, up, upsize, heap_byte + (unsigned long long)bm_clu * csize);
+        zero_range(fd, heap_byte + (unsigned long long)(root_clu - 2) * csize, csize);
+        memset(dir, 0, sizeof(dir));
+        dir[0] = 0x83;                                 /* Volume Label */
+        for (k = 0; label[k] && k < 11; k++) put16(dir + 2 + k * 2, (unsigned char)label[k]);
+        dir[1] = (unsigned char)k;
+        dir[32] = 0x81;                                /* Allocation Bitmap */
+        dir[33] = 0;
+        put32(dir + 32 + 20, 2);
+        put64(dir + 32 + 24, bitmap_bytes);
+        dir[64] = 0x82;                                /* Up-case Table */
+        put32(dir + 64 + 4, upsum);
+        put32(dir + 64 + 20, 2 + bm_clu);
+        put64(dir + 64 + 24, upsize);
+        pwrite_all(fd, dir, 512, heap_byte + (unsigned long long)(root_clu - 2) * csize);
+    }
+    fsync(fd);
+    close(fd);
+    free(boot);
+    free(up);
+    free(tab);
+    free(fatbuf);
+}
+
+/* ---------- ফাইল কপি ---------- */
+
+static int upgrade_mode;
+static unsigned long long copy_total, copy_done;
+static long files_done, files_kept;
+static time_t last_shown;
+static int quiet;                                  /* boot ভাগের ছোট ফাইলে অগ্রগতি নয় */
+
+static void progress(const char *what)
+{
+    time_t now = time(NULL);
+    if (quiet || (now == last_shown && (!copy_total || copy_done < copy_total))) return;
+    last_shown = now;
+    if (copy_total)
+        printf("\r  %s %3llu%%  %llu / %llu MiB, %ld files   ", what, copy_done * 100 / copy_total,
+               copy_done / MIB, copy_total / MIB, files_done);
+    else
+        printf("\r  %s %llu MiB, %ld files   ", what, copy_done / MIB, files_done);
+    fflush(stdout);
+}
+
+/* persistence-এর (kernel/main.c persist_keep) একই তালিকা: আগে থাকলে Upgrade-এ বদলায় না */
+static int keep_path(const char *p)
+{
+    static const char *const keep[] = {
+        "/etc/rozos.conf", "/etc/rozpkg.conf", "/etc/hosts", "/etc/resolv.conf", "/etc/passwd",
+        "/etc/group", "/etc/console-font", NULL
+    };
+    int i;
+    if (!strncmp(p, "/home/", 6)) return 1;
+    for (i = 0; keep[i]; i++) if (!strcmp(p, keep[i])) return 1;
+    return 0;
+}
+
+static void mkdir_p(const char *path, int mode)
+{
+    char tmp[1024];
+    size_t i;
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    for (i = 1; tmp[i]; i++) {
+        if (tmp[i] == '/') { tmp[i] = '\0'; mkdir(tmp, 0755); tmp[i] = '/'; }
+    }
+    mkdir(tmp, mode);
+}
+
+/* src fd থেকে n বাইট dst পথে (n < 0 = শেষ পর্যন্ত) */
+static void copy_fd_to(int in, const char *dst, long long n, int mode)
+{
+    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode & 0777 ? mode & 0777 : 0644);
+    if (out < 0) {
+        fprintf(stderr, "\nrozinstall: cannot create %s: %s\n", dst, strerror(errno));
+        exit(1);
+    }
+    while (n != 0) {
+        size_t want = (n < 0 || n > BUFSZ) ? BUFSZ : (size_t)n;
+        ssize_t r = read(in, iobuf, want), w = 0;
+        if (r < 0) die("read error: %s", strerror(errno));
+        if (r == 0) {
+            if (n > 0) die("unexpected end of the system image%s", "");
+            break;
+        }
+        while (w < r) {
+            ssize_t x = write(out, iobuf + w, (size_t)(r - w));
+            if (x <= 0) { fprintf(stderr, "\nrozinstall: write %s: %s\n", dst, strerror(errno)); exit(1); }
+            w += x;
+        }
+        copy_done += (unsigned long long)r;
+        if (n > 0) n -= r;
+        progress("copying");
+    }
+    if (close(out) < 0) die("close: %s", strerror(errno));
+    files_done++;
+}
+
+static void skip_bytes(int in, long long n)
+{
+    while (n > 0) {
+        ssize_t r = read(in, iobuf, n > BUFSZ ? BUFSZ : (size_t)n);
+        if (r <= 0) die("unexpected end of the system image%s", "");
+        n -= r;
+        copy_done += (unsigned long long)r;
+    }
+}
+
+static unsigned long long octal(const unsigned char *p, int n)
+{
+    unsigned long long v = 0;
+    int i;
+    for (i = 0; i < n && (p[i] == ' ' || p[i] == '0' || (p[i] >= '1' && p[i] <= '7')); i++)
+        if (p[i] != ' ') v = v * 8 + (unsigned)(p[i] - '0');
+    return v;
+}
+
+/* USTAR (কার্নেলের initrd-এর একই ফরম্যাট) → dest */
+static void extract_tar(const char *image, const char *dest, unsigned long long size)
+{
+    int in = open(image, O_RDONLY);
+    unsigned char h[512];
+    if (in < 0) die("cannot open %s", image);
+    copy_total = size;
+    copy_done = 0;
+    for (;;) {
+        char name[256], full[1200], rel[300], link[101];
+        unsigned long long fsize;
+        int mode, typ;
+        size_t l;
+        ssize_t r = read(in, h, 512);
+        if (r != 512) break;
+        copy_done += 512;
+        if (!h[0]) break;                                  /* শেষ (শূন্য ব্লক) */
+        if (h[345]) {
+            snprintf(name, sizeof(name), "%.155s/%.100s", (char *)h + 345, (char *)h);
+        } else {
+            snprintf(name, sizeof(name), "%.100s", (char *)h);
+        }
+        fsize = octal(h + 124, 12);
+        mode = (int)octal(h + 100, 8);
+        typ = h[156];
+        snprintf(link, sizeof(link), "%.100s", (char *)h + 157);
+        /* "./bin/x" → "/bin/x" */
+        { const char *p = name; while (p[0] == '.' && p[1] == '/') p += 2; while (*p == '/') p++;
+          snprintf(rel, sizeof(rel), "/%s", p); }
+        l = strlen(rel);
+        while (l > 1 && rel[l - 1] == '/') rel[--l] = '\0';
+        snprintf(full, sizeof(full), "%s%s", dest, strcmp(rel, "/") ? rel : "");
+        if (typ == '5') {
+            mkdir_p(full, mode & 0777 ? mode & 0777 : 0755);
+        } else if (typ == '0' || typ == '\0') {
+            if (upgrade_mode && keep_path(rel) && access(full, F_OK) == 0) {
+                skip_bytes(in, (long long)fsize);
+                files_kept++;
+            } else {
+                copy_fd_to(in, full, (long long)fsize, mode);
+            }
+            if (fsize % 512) skip_bytes(in, (long long)(512 - fsize % 512));
+        } else if (typ == '1') {                           /* hard link: আগের ফাইলের কপি */
+            char from[1200];
+            const char *p = link;
+            int src;
+            while (p[0] == '.' && p[1] == '/') p += 2;
+            while (*p == '/') p++;
+            snprintf(from, sizeof(from), "%s/%s", dest, p);
+            src = open(from, O_RDONLY);
+            if (src >= 0) { unsigned long long keep_done = copy_done; copy_fd_to(src, full, -1, mode);
+                            copy_done = keep_done; close(src); }
+        } else {
+            skip_bytes(in, (long long)((fsize + 511) / 512 * 512));   /* symlink ইত্যাদি rozOS-এ নেই */
+        }
+        progress("copying");
+    }
+    close(in);
+    copy_done = copy_total;
+    progress("copying");
+    printf("\n");
+}
+
+/* চলমান "/" → dest (ডিস্ক থেকে বুট হলে); /dev /tmp /mnt /boot আর অন্য mount বাদ */
+static int skip_top(const char *rel)
+{
+    static const char *const skip[] = { "/dev", "/tmp", "/mnt", "/boot", "/proc", "/sys", NULL };
+    int i;
+    for (i = 0; skip[i]; i++) if (!strcmp(rel, skip[i])) return 1;
+    if (!strcmp(rel, "/etc/.rozos-persist")) return 1;
+    return 0;
+}
+
+static void clone_dir(const char *rel, const char *dest)
+{
+    char src[1024], dst[1200];
+    DIR *d;
+    struct dirent *e;
+    snprintf(src, sizeof(src), "%s", rel[0] ? rel : "/");
+    d = opendir(src);
+    if (!d) return;
+    while ((e = readdir(d))) {
+        char crel[1024];
+        struct stat st;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(crel, sizeof(crel), "%s/%s", rel, e->d_name);
+        if (skip_top(crel)) {
+            snprintf(dst, sizeof(dst), "%s%s", dest, crel);
+            if (strcmp(crel, "/etc/.rozos-persist")) mkdir_p(dst, 0755);   /* খালি ফোল্ডার থাকুক */
+            continue;
+        }
+        if (stat(crel, &st) < 0) continue;
+        snprintf(dst, sizeof(dst), "%s%s", dest, crel);
+        if (S_ISDIR(st.st_mode)) {
+            mkdir_p(dst, st.st_mode & 0777);
+            clone_dir(crel, dest);
+        } else if (S_ISREG(st.st_mode)) {
+            if (upgrade_mode && keep_path(crel) && access(dst, F_OK) == 0) { files_kept++; continue; }
+            {
+                int in = open(crel, O_RDONLY);
+                if (in < 0) continue;
+                copy_fd_to(in, dst, -1, st.st_mode);
+                close(in);
+            }
+        }
+    }
+    closedir(d);
+}
+
+static unsigned long long tree_size(const char *rel)
+{
+    char src[1024], crel[1024];
+    DIR *d;
+    struct dirent *e;
+    unsigned long long total = 0;
+    snprintf(src, sizeof(src), "%s", rel[0] ? rel : "/");
+    d = opendir(src);
+    if (!d) return 0;
+    while ((e = readdir(d))) {
+        struct stat st;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(crel, sizeof(crel), "%s/%s", rel, e->d_name);
+        if (skip_top(crel) || stat(crel, &st) < 0) continue;
+        if (S_ISDIR(st.st_mode)) total += tree_size(crel);
+        else if (S_ISREG(st.st_mode)) total += (unsigned long long)st.st_size;
+    }
+    closedir(d);
+    return total;
+}
+
+static void copy_file(const char *from, const char *to)
+{
+    int in = open(from, O_RDONLY);
+    if (in < 0) die("missing %s (this rozOS has no installer files)", from);
+    copy_fd_to(in, to, -1, 0644);
+    close(in);
+}
+
+static void write_text(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) die("cannot write %s", path);
+    fputs(text, f);
+    fclose(f);
+}
+
+/* ---------- কাজ ---------- */
+
+static void umount_all(const char *disk)
+{
+    char paths[16][128];
+    int root_here, n, i;
+    n = disk_mounts(disk, paths, 16, &root_here);
+    for (i = n - 1; i >= 0; i--) {
+        if (umount2(paths[i], 0) < 0) {
+            fprintf(stderr, "rozinstall: cannot unmount %s (%s) - close the programs using it\n",
+                    paths[i], strerror(errno));
+            exit(1);
+        }
+        printf("  unmounted %s\n", paths[i]);
+    }
+}
+
+static void mount_or_die(const char *dev, const char *path, const char *fs)
+{
+    char src[32];
+    snprintf(src, sizeof(src), "/dev/%s", dev);
+    mkdir_p(path, 0755);
+    if (mount(src, path, fs, 0, NULL) < 0) {
+        fprintf(stderr, "rozinstall: cannot mount %s on %s (%s): %s\n", src, path, fs, strerror(errno));
+        exit(1);
+    }
+}
+
+static void install_system(int from_initrd, unsigned long long initrd_size)
+{
+    struct utsname u;
+    char info[512];
+    time_t t = time(NULL);
+    files_done = files_kept = 0;
+    if (from_initrd) {
+        printf("Copying the system (from the boot image, %llu MiB)...\n", initrd_size / MIB);
+        extract_tar("/dev/bootinitrd", MNT_ROOT, initrd_size);
+    } else {
+        printf("Copying this rozOS (the running system)...\n");
+        copy_total = tree_size("");
+        copy_done = 0;
+        clone_dir("", MNT_ROOT);
+        copy_done = copy_total;
+        progress("copying");
+        printf("\n");
+    }
+    if (files_kept) printf("  kept %ld of your own files (/home and settings)\n", files_kept);
+    mkdir_p(MNT_ROOT "/tmp", 01777);
+    mkdir_p(MNT_ROOT "/dev", 0755);
+    mkdir_p(MNT_ROOT "/boot", 0755);
+    mkdir_p(MNT_ROOT "/mnt", 0755);
+    uname(&u);
+    snprintf(info, sizeof(info), "rozOS %s installed by rozinstall %s on %s",
+             u.release, VERSION, ctime(&t));
+    write_text(MNT_ROOT "/etc/rozos-install", info);
+}
+
+static void install_boot(int fresh)
+{
+    printf("Writing the boot partition (UEFI)...\n");
+    copy_total = 0;
+    quiet = 1;
+    mkdir_p(MNT_BOOT "/EFI/BOOT", 0755);
+    mkdir_p(MNT_BOOT "/kernels", 0755);
+    copy_file(MNT_ROOT SHARE "/BOOTX64.EFI", MNT_BOOT "/EFI/BOOT/BOOTX64.EFI");
+    copy_file(MNT_ROOT SHARE "/rozos-factory.elf", MNT_BOOT "/rozos-factory.elf");
+    copy_file(MNT_ROOT SHARE "/initrd-rescue.tar", MNT_BOOT "/initrd.tar");
+    /* মেনু: নতুন ইনস্টলে ছাঁচ; Upgrade-এ নতুন factory-ই ডিফল্ট (নিজের kernel-গুলো kernels/-এ থাকে,
+     * rozOS থেকে `kinstall -m` দিলে মেনুতে ফেরে) — disk-menu.sh-এর নিয়মের মতো */
+    copy_file(MNT_ROOT SHARE "/limine.conf", MNT_BOOT "/limine.conf");
+    write_text(MNT_BOOT "/kernels/default", "factory\n");
+    if (fresh || access(MNT_BOOT "/kernels/list", F_OK) != 0) write_text(MNT_BOOT "/kernels/list", "");
+    quiet = 0;
+}
+
+static void finish(void)
+{
+    printf("Writing everything to the disk (sync)...\n");
+    sync();
+    umount2(MNT_BOOT, 0);
+    umount2(MNT_ROOT, 0);
+    sync();
+    rmdir(MNT_BOOT);
+    rmdir(MNT_ROOT);
+}
+
+int main(int argc, char **argv)
+{
+    int map[MAXD], count = 0, i, choice, fresh = 1, from_initrd = 0;
+    char ans[64], sz[32], bootp[16] = "", rootp[16] = "";
+    struct rozos_diskinfo *d;
+    struct stat st;
+    unsigned long long initrd_size = 0;
+    int root_here;
+    char paths[16][128];
+
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-l")) {
+            load_disks();
+            list_disks(0, NULL, NULL);
+            return 0;
+        } else if (!strcmp(argv[i], "--root-mib") && i + 1 < argc) {
+            root_bytes = strtoull(argv[++i], NULL, 10) * MIB;
+            if (root_bytes < 512 * MIB) die("--root-mib: at least 512%s", "");
+        } else {
+            fprintf(stderr, "usage: rozinstall [-l] [--root-mib N]   (help rozinstall)\n");
+            return 2;
+        }
+    }
+    iobuf = malloc(BUFSZ);
+    if (!iobuf) die("out of memory%s", "");
+
+    printf("\nrozOS installer %s - puts rozOS on a whole disk (UEFI boot)\n\n", VERSION);
+    load_disks();
+    list_disks(1, map, &count);
+    if (!count) die("no disks found%s", "");
+    ask("\nWhich disk? (number, or q to quit): ", ans, sizeof(ans));
+    if (!ans[0] || ans[0] == 'q') { printf("Nothing changed.\n"); return 0; }
+    choice = atoi(ans);
+    if (choice < 1 || choice > count) die("no disk number %s", ans);
+    d = &dk[map[choice - 1]];
+
+    /* যাচাই */
+    disk_mounts(d->name, paths, 16, &root_here);
+    if (root_here) die("rozOS is running from /dev/%s - choose another disk", d->name);
+    if (d->sector_size != SECTOR) die("only 512-byte sector disks are supported%s", "");
+    if (d->sector_count * SECTOR < MIN_DISK) die("the disk is too small (needs at least 2 GiB)%s", "");
+
+    /* সিস্টেম কোথা থেকে */
+    if (stat("/dev/bootinitrd", &st) == 0) {
+        int fd = open("/dev/bootinitrd", O_RDONLY);
+        if (fd >= 0) {
+            off_t end = lseek(fd, 0, SEEK_END);
+            initrd_size = end > 0 ? (unsigned long long)end : 0;
+            close(fd);
+        }
+        if (!initrd_size) {                            /* devfs মাপ না দিলে পড়ে গোনা */
+            int fd2 = open("/dev/bootinitrd", O_RDONLY);
+            ssize_t r;
+            while (fd2 >= 0 && (r = read(fd2, iobuf, BUFSZ)) > 0) initrd_size += (unsigned long long)r;
+            if (fd2 >= 0) close(fd2);
+        }
+        from_initrd = initrd_size >= 24 * MIB;         /* ISO-র পুরো initrd (ডিস্কে শুধু ~৫ MB rescue) */
+    }
+    if (access(SHARE "/BOOTX64.EFI", F_OK) != 0)
+        die("this rozOS has no installer files in %s (needs 0.31 or newer)", SHARE);
+
+    if (has_rozos(d->name, bootp, rootp)) {
+        printf("\n/dev/%s already has rozOS.\n"
+               "  1) Upgrade - new system files; /home, your settings and installed packages stay\n"
+               "  2) Erase the whole disk and install fresh\n"
+               "  q) Cancel\n", d->name);
+        ask("Choose: ", ans, sizeof(ans));
+        if (!strcmp(ans, "1")) fresh = 0;
+        else if (strcmp(ans, "2")) { printf("Nothing changed.\n"); return 0; }
+    }
+
+    if (fresh) {
+        unsigned long long nsec = d->sector_count, boot_s = BOOT_MIB * MIB / SECTOR, root_s, data_s, end;
+        struct part_plan pp[3];
+        unsigned char disk_guid[16];
+        char gs[40], b1[32], b2[32], b3[32];
+        int np;
+        end = ((nsec - 34) / 2048) * 2048;             /* শেষ পূর্ণ MiB পর্যন্ত */
+        root_s = root_bytes / SECTOR;
+        if (2048 + boot_s + root_s > end) root_s = end - 2048 - boot_s;
+        data_s = end - (2048 + boot_s + root_s);
+        if (data_s * SECTOR < DATA_MIN) { root_s += data_s; data_s = 0; }
+        memset(pp, 0, sizeof(pp));
+        pp[0].start = 2048; pp[0].count = boot_s;
+        pp[0].type = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"; pp[0].name = "rozOS boot";
+        pp[1].start = 2048 + boot_s; pp[1].count = root_s;
+        pp[1].type = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"; pp[1].name = "rozOS root";
+        pp[2].start = 2048 + boot_s + root_s; pp[2].count = data_s;
+        pp[2].type = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"; pp[2].name = "rozOS data";
+        np = data_s ? 3 : 2;
+        for (i = 0; i < np; i++) guid_random(pp[i].guid);
+        guid_random(disk_guid);
+        guid_str(disk_guid, gs);
+        size_str(nsec * SECTOR, sz, sizeof(sz));
+        size_str(boot_s * SECTOR, b1, sizeof(b1));
+        size_str(root_s * SECTOR, b2, sizeof(b2));
+        size_str(data_s * SECTOR, b3, sizeof(b3));
+        printf("\nPlan for /dev/%s (%s, %s):\n", d->name, d->model[0] ? d->model : "disk", sz);
+        printf("  %s1  rozOS boot  FAT32  %s   (Limine UEFI, kernel)\n", d->name, b1);
+        printf("  %s2  rozOS root  ext2   %s   (rozOS)\n", d->name, b2);
+        if (np == 3) printf("  %s3  rozOS data  exFAT  %s   (your files - Windows can use it too)\n", d->name, b3);
+        printf("  disk id %s\n", gs);
+        printf("\n  EVERYTHING on /dev/%s will be ERASED.\n", d->name);
+        ask("  Type the disk name to continue (or anything else to cancel): ", ans, sizeof(ans));
+        if (strcmp(ans, d->name)) { printf("Nothing changed.\n"); return 0; }
+
+        if (d->read_only && rozos_diskwrite(d->name, 1) < 0) die("cannot allow writing: %s", strerror(errno));
+        umount_all(d->name);
+        printf("\nWriting the partition table (GPT)...\n");
+        {
+            int fd = open_dev(d->name, 1);
+            for (i = 0; i < np; i++) zero_range(fd, pp[i].start * SECTOR, MIB);   /* পুরোনো ফাইলসিস্টেমের চিহ্ন */
+            write_gpt(fd, nsec, pp, np, disk_guid);
+            close(fd);
+        }
+        if (rozos_diskctl(ROZOS_DISK_RESCAN, d->name, NULL, 0) < 0) die("cannot re-read the partitions: %s", strerror(errno));
+        load_disks();
+        if (!has_rozos(d->name, bootp, rootp)) die("the new partitions did not appear%s", "");
+        printf("Formatting %s (FAT32)...\n", bootp);
+        mkfs_fat32(bootp, pp[0].start, pp[0].count, "ROZOSBOOT");
+        printf("Formatting %s (ext2, this can take a minute)...\n", rootp);
+        if (rozos_diskctl(ROZOS_DISK_MKEXT2, rootp, "rozos", 0) < 0) die("ext2: %s", strerror(errno));
+        if (np == 3) {
+            char datap[16];
+            snprintf(datap, sizeof(datap), "%s3", d->name);
+            printf("Formatting %s (exFAT)...\n", datap);
+            mkfs_exfat(datap, pp[2].start, pp[2].count, "rozOS data");
+        }
+    } else {
+        printf("\n  Upgrade /dev/%s: system files are replaced, /home and settings stay.\n", d->name);
+        ask("  Type upgrade to continue: ", ans, sizeof(ans));
+        if (strcmp(ans, "upgrade")) { printf("Nothing changed.\n"); return 0; }
+        if (d->read_only && rozos_diskwrite(d->name, 1) < 0) die("cannot allow writing: %s", strerror(errno));
+        umount_all(d->name);
+        upgrade_mode = 1;
+    }
+
+    mount_or_die(rootp, MNT_ROOT, "ext2");
+    mount_or_die(bootp, MNT_BOOT, "fat");
+    install_system(from_initrd, initrd_size);
+    install_boot(fresh);
+    finish();
+    printf("\nDone. rozOS is on /dev/%s.\n"
+           "Restart, press the boot-menu key (F12 on most boards) and choose this disk (UEFI).\n"
+           "help rozinstall - what is where, upgrading, problems.\n", d->name);
+    return 0;
+}

@@ -89,6 +89,7 @@
 #define SYS_rozos_mounts    507     /* ধাপ ১৫ক: (buf, len) "source path fstype\n" সারি */
 #define SYS_rozos_diskwrite 510     /* ধাপ ২৪গ: (dev, on) ডিস্কে লেখা চালু/বন্ধ, mount আবার */
 #define SYS_rozos_kcmd      511     /* ধাপ ২৭ক-২: (cmd, buf, len) kmon-এর পড়ার-কমান্ডের লেখা */
+#define SYS_rozos_diskctl   513     /* ধাপ ৩০ক: (op, dev, buf, len) ডিস্কের তালিকা, partition আবার পড়া, ext2 বানানো */
 #define SYS_rozos_proclist  509     /* ধাপ ১৯চ: (buf, len) "pid ppid state cpu_ms threads mem_kib name\n" */
 #define SYS_sysinfo         99      /* ধাপ ১৯চ: Linux struct sysinfo */
 #define SYS_statfs          137     /* ধাপ ১৯চ: (path, Linux struct statfs) */

@@ -25,6 +25,8 @@
 #include <rozos/pty.h>
 #include <rozos/ttyctl.h>
 #include <rozos/timer.h>
+#include <rozos/ext2.h>
+#include <rozos/bootinfo.h>
 #include <arch/x86_64/cpu.h>
 
 #define IO_CHUNK (64 * 1024)
@@ -587,6 +589,118 @@ static int64_t sys_mounts(struct interrupt_frame *f, uint64_t ubuf, uint64_t len
 /* ধাপ ২৪গ: ডিস্কে লেখা চালু/বন্ধ (Settings > Disks-এর সুইচ)। dev = ডিস্ক বা তার partition-এর
  * নাম; পুরো ডিস্কের read_only বদলায়, তারপর তার mount করা partition-গুলো umount করে আবার
  * mount (ফাইলসিস্টেম mount-এর সময় read_only দেখে)। "/" আর ফাইল খোলা থাকলে -EBUSY। */
+/* ---------- ধাপ ৩০ক: rozos_diskctl(op, dev, buf, len) — rozinstall-এর জন্য ----------
+ *   op 1 LIST   : buf-এ struct diskctl_info-র সারি (সব ডিস্ক আর partition); ফেরত = কয়টা
+ *   op 2 RESCAN : dev (পুরো ডিস্ক)-এর partition table আবার পড়া; mount থাকলে -EBUSY
+ *   op 3 MKEXT2 : dev (partition)-এ নতুন ext2 (কার্নেলের ext2_mkfs, persistence-এর একই কোড);
+ *                 buf = লেবেল (≤১৬ অক্ষর)। dev বা তার ডিস্কের কিছু mount থাকলে না-ও হতে পারে
+ * libc-র struct rozos_diskinfo হুবহু এই বিন্যাস। */
+struct diskctl_info {
+    uint64_t sector_count, start_lba;
+    uint32_t sector_size, part_number;
+    int32_t  removable, read_only, offline, partitions, is_boot, reserved;
+    uint8_t  disk_guid[16], part_guid[16];
+    char     name[16], parent[16], table[8], part_type[24], part_label[40], model[48];
+};
+typedef char diskctl_info_size_check[(sizeof(struct diskctl_info) == 232) ? 1 : -1];
+
+static void dc_copy(char *dst, size_t size, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= size) n = size - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+/* dev (বা তার কোনো partition / পুরো ডিস্ক) কোথাও mount আছে কিনা */
+static int dc_in_use(struct block_device *dev)
+{
+    struct block_device *top = dev;
+    size_t i;
+    while (top->parent) top = top->parent;
+    for (i = 0; i < vfs_mount_count(); i++) {
+        const struct mount *m = vfs_mount_at(i);
+        struct block_device *s;
+        if (!m || !m->active || !m->source[0]) continue;
+        s = block_find(m->source);
+        if (!s) continue;
+        if (s == dev || s == top) return 1;           /* ঠিক এটা, বা পুরো ডিস্কটাই */
+        if (!dev->parent) {                           /* পুরো ডিস্ক চাওয়া: এর যেকোনো partition */
+            while (s->parent) s = s->parent;
+            if (s == dev) return 1;
+        }
+    }
+    return 0;
+}
+
+static int64_t sys_diskctl(struct interrupt_frame *f, uint64_t op, uint64_t udev, uint64_t ubuf,
+                           uint64_t len, uint64_t a5, uint64_t a6)
+{
+    char name[32];
+    struct block_device *bd = NULL, *top;
+    (void)f; (void)a5; (void)a6;
+    if (op == 1) {                                      /* LIST */
+        static const uint8_t zero[16];
+        const struct bootinfo *bi = bootinfo();
+        const uint8_t *boot_guid = NULL;
+        struct diskctl_info *k;
+        size_t i, n = 0, max = (size_t)(len / sizeof(struct diskctl_info));
+        for (i = 0; i < bi->module_count; i++)
+            if (memcmp(bi->modules[i].gpt_disk_uuid, zero, 16)) { boot_guid = bi->modules[i].gpt_disk_uuid; break; }
+        if (max > block_device_count()) max = block_device_count();
+        if (max == 0) return (int64_t)block_device_count();
+        k = (struct diskctl_info *)kzalloc(max * sizeof(*k));
+        if (!k) return -ENOMEM;
+        for (i = 0; i < block_device_count() && n < max; i++) {
+            struct block_device *d = block_device_at(i);
+            struct diskctl_info *o = &k[n++];
+            top = d;
+            while (top->parent) top = top->parent;
+            o->sector_count = d->sector_count;
+            o->start_lba = d->start_lba;
+            o->sector_size = d->sector_size ? d->sector_size : top->sector_size;
+            o->part_number = d->part_number;
+            o->removable = top->removable;
+            o->read_only = top->read_only;
+            o->offline = d->offline || top->offline;
+            o->partitions = (int32_t)d->partitions;
+            o->is_boot = boot_guid && !memcmp(top->disk_guid, boot_guid, 16);
+            memcpy(o->disk_guid, top->disk_guid, 16);
+            memcpy(o->part_guid, d->part_guid, 16);
+            dc_copy(o->name, sizeof(o->name), d->name);
+            dc_copy(o->parent, sizeof(o->parent), d->parent ? d->parent->name : "");
+            dc_copy(o->table, sizeof(o->table), d->table);
+            dc_copy(o->part_type, sizeof(o->part_type), d->part_type);
+            dc_copy(o->part_label, sizeof(o->part_label), d->part_label);
+            dc_copy(o->model, sizeof(o->model), top->model);
+        }
+        if (copy_to_user((void *)(uintptr_t)ubuf, k, n * sizeof(*k)) < 0) { kfree(k); return -EFAULT; }
+        kfree(k);
+        return (int64_t)n;
+    }
+    if (copy_string_from_user(name, (const char *)(uintptr_t)udev, sizeof(name)) < 0) return -EFAULT;
+    bd = block_find(!strncmp(name, "/dev/", 5) ? name + 5 : name);
+    if (!bd) return -ENODEV;
+    top = bd;
+    while (top->parent) top = top->parent;
+    if (bd->offline || top->offline) return -ENODEV;
+    if (op == 2) {                                      /* RESCAN */
+        if (bd->parent) return -EINVAL;
+        return partition_rescan(bd);
+    }
+    if (op == 3) {                                      /* MKEXT2 */
+        char label[17];
+        memset(label, 0, sizeof(label));
+        if (!bd->parent) return -EINVAL;                /* শুধু partition-এ (ডিস্ক ভুল করে মুছে না) */
+        if (top->read_only) return -EROFS;
+        if (dc_in_use(bd)) return -EBUSY;
+        if (ubuf && copy_string_from_user(label, (const char *)(uintptr_t)ubuf, sizeof(label)) < 0) return -EFAULT;
+        (void)len;
+        return ext2_mkfs(bd, label, NULL);
+    }
+    return -EINVAL;
+}
+
 static int64_t sys_diskwrite(struct interrupt_frame *f, uint64_t udev, uint64_t on, uint64_t a3,
                              uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -1195,6 +1309,7 @@ void sys_fs_register(void)
     syscall_register(SYS_umount2, sys_umount2, "umount2");
     syscall_register(SYS_rozos_mounts, sys_mounts, "mounts");
     syscall_register(SYS_rozos_diskwrite, sys_diskwrite, "diskwrite");   /* ধাপ ২৪গ */
+    syscall_register(SYS_rozos_diskctl, sys_diskctl, "diskctl");         /* ধাপ ৩০ক */
     syscall_register(SYS_statfs, sys_statfs, "statfs");                 /* ধাপ ১৯চ */
     syscall_register(SYS_rozos_usblist, sys_usblist, "usblist");      /* ধাপ ১৫খ */
     syscall_register(SYS_readv, sys_readv, "readv");                  /* ধাপ ১৬ক */

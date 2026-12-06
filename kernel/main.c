@@ -64,7 +64,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.30.2-phase29c"
+#define ROZOS_VERSION "0.31.0-phase30a"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -716,6 +716,8 @@ static void persist_fill(void)
     block_sync(NULL);
 }
 
+static void register_boot_initrd(void);         /* ধাপ ৩০ক (নিচে) */
+
 static void init_storage(void)
 {
     char msg[128];
@@ -725,6 +727,7 @@ static void init_storage(void)
 
     vfs_init();
     devfs_init();
+    register_boot_initrd();                          /* ধাপ ৩০ক: /dev/bootinitrd (installer) */
 
     n = pci_init();
     ksnprintf(msg, sizeof(msg), "PCI: %d device(s)", n);
@@ -782,6 +785,40 @@ static void init_storage(void)
     persist_setup();                                 /* ধাপ ২৪খ */
 }
 
+/* ধাপ ৩০ক: initrd মডিউল (executable_and_modules মেমোরিতে, কখনো ফেরত হয় না) শুধু-পড়ার ফাইল
+ * /dev/bootinitrd — rozinstall এখান থেকে নতুন ডিস্কে সিস্টেম বসায় */
+static int64_t bootinitrd_read(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    const struct boot_module *m = (const struct boot_module *)ctx;
+    if (off >= m->size) return 0;
+    if (len > m->size - off) len = (size_t)(m->size - off);
+    memcpy(buf, (const uint8_t *)(uintptr_t)m->virt + off, len);
+    return (int64_t)len;
+}
+
+static void register_boot_initrd(void)
+{
+    const struct bootinfo *bi = bootinfo();
+    size_t i;
+    for (i = 0; i < bi->module_count; i++) {
+        if (!strcmp(bi->modules[i].cmdline, "initrd")) {
+            devfs_register("bootinitrd", bootinitrd_read, NULL, (void *)&bi->modules[i]);
+            return;
+        }
+    }
+}
+
+/* ধাপ ৩০ক: যে GPT ডিস্ক থেকে Limine মডিউল (initrd) তুলেছে তার GUID; না জানলে NULL */
+static const uint8_t *boot_disk_guid(void)
+{
+    static const uint8_t zero[16];
+    const struct bootinfo *bi = bootinfo();
+    size_t i;
+    for (i = 0; i < bi->module_count; i++)
+        if (memcmp(bi->modules[i].gpt_disk_uuid, zero, 16)) return bi->modules[i].gpt_disk_uuid;
+    return NULL;
+}
+
 /* ext2 পাওয়া প্রথম ডিস্ক "/"-এ; সফল হলে 1
  * (ধাপ ১১খ: partition থাকা ডিস্কে পুরো ডিস্ক নয়, partition-গুলোই দেখা হয়) */
 static int mount_disk_root(void)
@@ -799,15 +836,20 @@ static int mount_disk_root(void)
         return 2;
     }
     /* ধাপ ১৫খ: আগে "rozOS root" নামের partition (আসল কম্পিউটারে অন্য Linux-এর ext2 নয়),
-     * না পেলে আগের মতো প্রথম ext2 */
-    for (pass = 0; pass < 2; pass++)
+     * না পেলে আগের মতো প্রথম ext2।
+     * ধাপ ৩০ক: তারও আগে (pass -1) যে ডিস্ক থেকে বুট হলো তারই "rozOS root" — একসাথে দুটো
+     * rozOS ডিস্ক (যেমন installer-এ বানানো USB HDD আর অন্যটা) লাগানো থাকলেও ঠিকটা */
+    for (pass = boot_disk_guid() ? -1 : 0; pass < 2; pass++)
     for (i = 0; i < block_device_count(); i++) {
         struct block_device *d = block_device_at(i);
         struct vfs_statfs sf;
         if (!d->parent && d->partitions) {
             continue;
         }
-        if (pass == 0 && strcmp(d->part_label, "rozOS root")) {
+        if (pass <= 0 && strcmp(d->part_label, "rozOS root")) {
+            continue;
+        }
+        if (pass == -1 && (!d->parent || memcmp(d->parent->disk_guid, boot_disk_guid(), 16))) {
             continue;
         }
         if (vfs_mount("/", "ext2", d->name) == 0) {

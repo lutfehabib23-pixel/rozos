@@ -14,6 +14,7 @@
 #include <rozos/errno.h>
 #include <rozos/string.h>
 #include <rozos/printf.h>
+#include <rozos/vfs.h>
 
 #define GPT_MAX_ENTRIES 128
 
@@ -73,13 +74,36 @@ static const char *mbr_type_name(uint8_t t)
     return "unknown";
 }
 
+/* ধাপ ৩০ক: এই ডিস্কের এই নম্বরের partition আগে থেকে থাকলে (rescan) সেটা */
+static struct block_device *old_partition(struct block_device *disk, uint32_t num)
+{
+    size_t i;
+    for (i = 0; i < block_device_count(); i++) {
+        struct block_device *d = block_device_at(i);
+        if (d->parent == disk && d->part_number == num) return d;
+    }
+    return NULL;
+}
+
 static int add_partition(struct block_device *disk, uint32_t num, uint64_t start, uint64_t count,
-                         const char *type, const char *label)
+                         const char *type, const char *label, const uint8_t *guid)
 {
     struct block_device *p;
     int err;
     if (count == 0 || start >= disk->sector_count || start + count > disk->sector_count) {
         return -EINVAL;
+    }
+    p = old_partition(disk, num);
+    if (p) {                                              /* ধাপ ৩০ক: rescan — একই নাম ফেরত */
+        p->start_lba = start;
+        p->sector_count = count;
+        copy_str(p->part_type, sizeof(p->part_type), type);
+        copy_str(p->part_label, sizeof(p->part_label), label ? label : "");
+        if (guid) memcpy(p->part_guid, guid, 16);
+        else memset(p->part_guid, 0, 16);
+        p->offline = 0;
+        disk->partitions++;
+        return 0;
     }
     p = (struct block_device *)kzalloc(sizeof(*p));
     if (!p) return -ENOMEM;
@@ -89,6 +113,7 @@ static int add_partition(struct block_device *disk, uint32_t num, uint64_t start
     p->part_number = num;
     copy_str(p->part_type, sizeof(p->part_type), type);
     copy_str(p->part_label, sizeof(p->part_label), label ? label : "");
+    if (guid) memcpy(p->part_guid, guid, 16);
     err = block_register_partition(p);
     if (err < 0) {
         kfree(p);
@@ -121,6 +146,7 @@ static int scan_gpt(struct block_device *disk)
         return -1;
     }
     copy_str(disk->table, sizeof(disk->table), "gpt");
+    memcpy(disk->disk_guid, h.disk_guid, 16);            /* ধাপ ৩০ক */
     for (i = 0; i < n; i++) {
         const struct gpt_entry *pe = (const struct gpt_entry *)((const uint8_t *)e + (size_t)i * h.entry_size);
         static const uint8_t zero[16];
@@ -139,7 +165,8 @@ static int scan_gpt(struct block_device *disk)
             label[j] = pe->name[j] < 0x80 ? (char)pe->name[j] : '?';
         }
         label[j] = '\0';
-        if (add_partition(disk, i + 1, pe->first_lba, pe->last_lba - pe->first_lba + 1, type, label) == 0) {
+        if (add_partition(disk, i + 1, pe->first_lba, pe->last_lba - pe->first_lba + 1, type, label,
+                          pe->part_guid) == 0) {
             found++;
         }
     }
@@ -170,7 +197,8 @@ static int scan_mbr(struct block_device *disk)
         if (m[i].type == 0 || m[i].type == 0xEE || m[i].type == 0x05 || m[i].type == 0x0F) {
             continue;
         }
-        if (add_partition(disk, (uint32_t)i + 1, m[i].lba_first, m[i].sectors, mbr_type_name(m[i].type), NULL) == 0) {
+        if (add_partition(disk, (uint32_t)i + 1, m[i].lba_first, m[i].sectors, mbr_type_name(m[i].type), NULL,
+                          NULL) == 0) {
             found++;
         }
     }
@@ -185,9 +213,34 @@ int partition_scan(struct block_device *disk)
     }
     disk->table[0] = '\0';
     disk->partitions = 0;
+    memset(disk->disk_guid, 0, 16);                      /* ধাপ ৩০ক */
     n = scan_gpt(disk);
     if (n < 0) {
         n = scan_mbr(disk);
     }
     return n < 0 ? 0 : n;
+}
+
+/* ধাপ ৩০ক: installer নতুন GPT লেখার পরে — পুরোনো partition-গুলো offline, তারপর আবার পড়া
+ * (একই নম্বর আগের struct-এই ফেরে)। কোনো partition বা পুরো ডিস্ক mount থাকলে -EBUSY।
+ * persistence-এর বিশেষ partition (নম্বর 9, table-এ নেই) ছোঁয়া হয় না। */
+int partition_rescan(struct block_device *disk)
+{
+    size_t i;
+    if (!disk || disk->parent) return -EINVAL;
+    if (disk->offline) return -ENODEV;
+    for (i = 0; i < vfs_mount_count(); i++) {
+        const struct mount *m = vfs_mount_at(i);
+        struct block_device *s;
+        if (!m || !m->active || !m->source[0]) continue;
+        s = block_find(m->source);
+        while (s && s->parent) s = s->parent;
+        if (s == disk) return -EBUSY;
+    }
+    block_sync(disk);
+    for (i = 0; i < block_device_count(); i++) {
+        struct block_device *d = block_device_at(i);
+        if (d->parent == disk && !(d->part_number == 9 && !strcmp(d->part_label, "rozOS persist"))) d->offline = 1;
+    }
+    return partition_scan(disk);
 }
