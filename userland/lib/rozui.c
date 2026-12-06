@@ -823,6 +823,171 @@ int ui_do_password(ui_ctx *u, int x, int y, int w, char *buf, int size)
     return r;
 }
 
+/* ---------- ধাপ ৩০গ: কয়েক লাইনের লেখার ঘর ----------
+ * Enter = নতুন লাইন, Ctrl+Enter = ফেরত 2 ("পাঠাও"), Tab = ৪ ফাঁকা, ↑↓ PgUp PgDn Home End,
+ * Ctrl+V-তে নতুন লাইন আর indent থাকে (ট্যাব → ৪ ফাঁকা), Ctrl+C সব কপি, Ctrl+U সব মোছা,
+ * বাংলা (Ctrl+Space) textbox-এর মতোই। ফেরত: 0, 1 = বদলেছে, 2 = Ctrl+Enter। */
+static int ta_id, ta_top, ta_xoff;
+
+static int ta_line_start(const char *b, int pos) { while (pos > 0 && b[pos - 1] != '\n') pos--; return pos; }
+static int ta_line_end(const char *b, int pos, int len) { while (pos < len && b[pos] != '\n') pos++; return pos; }
+
+/* row নম্বরের লাইনের শুরু (না থাকলে শেষ লাইনের) */
+static int ta_row_start(const char *b, int len, int row)
+{
+    int pos = 0;
+    while (row > 0) {
+        int e = ta_line_end(b, pos, len);
+        if (e >= len) break;
+        pos = e + 1;
+        row--;
+    }
+    return pos;
+}
+
+static int ta_row_of(const char *b, int pos)
+{
+    int i, r = 0;
+    for (i = 0; i < pos; i++) if (b[i] == '\n') r++;
+    return r;
+}
+
+/* লাইনের ভেতরে পিক্সেল px-এর কাছের জায়গা */
+static int ta_hit_line(const char *b, int ls, int le, int px)
+{
+    if (px <= 0) return ls;
+    if (le - ls > 1000) le = ls + 1000;
+    return tw_hit(b, ls, le, px);
+}
+
+static int ta_insert(char *buf, int size, int *cur, int *len, const char *s, int n)
+{
+    if (*len + n >= size) n = size - 1 - *len;
+    if (n <= 0) return 0;
+    memmove(buf + *cur + n, buf + *cur, (size_t)(*len - *cur + 1));
+    memcpy(buf + *cur, s, (size_t)n);
+    *cur += n;
+    *len += n;
+    return 1;
+}
+
+int ui_do_textarea(ui_ctx *u, int x, int y, int w, int h, char *buf, int size)
+{
+    int id = ++u->id, over = ui_hover(u, x, y, w, h), len = (int)strlen(buf), ret = 0, cur;
+    int lh = FH + 2, rows = (h - 6) / lh, r, pos;
+    const struct ui_theme *t = &dark3d;
+    char tmp[1024];
+    if (rows < 1) rows = 1;
+    if (ta_id != id) { ta_id = id; ta_top = 0; ta_xoff = 0; }
+    if (take_focus(u, id, over) || (u->focus == id && over && u->pressed)) {
+        if (over && u->pressed) {                    /* ক্লিকের জায়গায় কার্সর */
+            int ls = ta_row_start(buf, len, ta_top + (u->my - y - 3) / lh);
+            u->tb_cur = ta_hit_line(buf, ls, ta_line_end(buf, ls, len), u->mx - x - 5 + ta_xoff);
+        } else u->tb_cur = len;
+    }
+    if (u->focus == id) {
+        if (u->tb_cur > len) u->tb_cur = len;
+        cur = u->tb_cur;
+        if (tb_comp_id != id || u->pressed) { rozbn_reset(&tb_comp); tb_comp_id = id; }
+        if (u->key && !u->block) {
+            int k = u->key, del = 0;
+            char ins[256];
+            u->key = 0;
+            if (rozbn_is_toggle_key(k, u->mods)) {
+                rozbn_toggle();
+                rozbn_reset(&tb_comp);
+            } else if (k == '\n' && (u->mods & GFX_MOD_CTRL)) {
+                ret = 2;                             /* Ctrl+Enter */
+            } else if (rozbn_mode() && rozbn_key(&tb_comp, k, &del, ins, sizeof(ins))) {
+                if (del > cur) del = cur;
+                memmove(buf + cur - del, buf + cur, (size_t)(len - cur + 1));
+                cur -= del;
+                len -= del;
+                ta_insert(buf, size, &cur, &len, ins, (int)strlen(ins));
+                ret = 1;
+            } else if (k == '\n') {
+                ret = ta_insert(buf, size, &cur, &len, "\n", 1);
+            } else if (k == '\t') {
+                ret = ta_insert(buf, size, &cur, &len, "    ", 4);
+            } else if (k == '\b') {
+                if (cur > 0) {
+                    int n = 1;
+                    while (n < cur && U8CONT(buf[cur - n])) n++;
+                    memmove(buf + cur - n, buf + cur, (size_t)(len - cur + 1)); cur -= n; len -= n; ret = 1;
+                }
+            } else if (k == GFX_KEY_DELETE) {
+                if (cur < len) {
+                    int n = 1;
+                    while (cur + n < len && U8CONT(buf[cur + n])) n++;
+                    memmove(buf + cur, buf + cur + n, (size_t)(len - cur - n + 1)); len -= n; ret = 1;
+                }
+            } else if (k == GFX_KEY_LEFT) { if (cur > 0) { cur--; while (cur > 0 && U8CONT(buf[cur])) cur--; } }
+            else if (k == GFX_KEY_RIGHT) { if (cur < len) { cur++; while (cur < len && U8CONT(buf[cur])) cur++; } }
+            else if (k == GFX_KEY_HOME) cur = ta_line_start(buf, cur);
+            else if (k == GFX_KEY_END) cur = ta_line_end(buf, cur, len);
+            else if (k == GFX_KEY_UP || k == GFX_KEY_DOWN || k == GFX_KEY_PAGE_UP || k == GFX_KEY_PAGE_DOWN) {
+                int ls = ta_line_start(buf, cur), px = tw_n(buf + ls, cur - ls);
+                int row = ta_row_of(buf, cur), nrow = row;
+                if (k == GFX_KEY_UP) nrow = row - 1;
+                else if (k == GFX_KEY_DOWN) nrow = row + 1;
+                else if (k == GFX_KEY_PAGE_UP) nrow = row - rows;
+                else nrow = row + rows;
+                if (nrow < 0) nrow = 0;
+                if (nrow != row) {
+                    int ns = ta_row_start(buf, len, nrow);
+                    if (ta_row_of(buf, ns) != row) cur = ta_hit_line(buf, ns, ta_line_end(buf, ns, len), px);
+                }
+            }
+            else if (k == 21) { buf[0] = '\0'; cur = len = 0; ret = 1; }   /* Ctrl+U */
+            else if (k == 3) ui_clip_set(buf, len);                         /* Ctrl+C: সব */
+            else if (k == 22) {                                             /* Ctrl+V: লাইন আর indent সহ */
+                int n = 0, i;
+                char *c = ui_clip_get(&n);
+                for (i = 0; c && i < n && len + 1 < size; i++) {
+                    if (c[i] == '\t') { ta_insert(buf, size, &cur, &len, "    ", 4); ret = 1; continue; }
+                    if (c[i] != '\n' && ((unsigned char)c[i] < 32 || c[i] == 127)) continue;
+                    ta_insert(buf, size, &cur, &len, c + i, 1);
+                    ret = 1;
+                }
+                free(c);
+            } else if (k >= 32 && k < 127) {
+                char ch = (char)k;
+                ret = ta_insert(buf, size, &cur, &len, &ch, 1);
+            } else {
+                u->key = k;                          /* অন্য কী অ্যাপের জন্য */
+            }
+            len = (int)strlen(buf);
+        }
+        u->tb_cur = cur;
+        u->auto_tick = 1;
+        /* কার্সর দেখা যাক: সারি আর পাশ */
+        r = ta_row_of(buf, cur);
+        if (r < ta_top) ta_top = r;
+        if (r >= ta_top + rows) ta_top = r - rows + 1;
+        {
+            int ls = ta_line_start(buf, cur), cx = tw_n(buf + ls, cur - ls);
+            if (cx - ta_xoff > w - 14) ta_xoff = cx - (w - 14) + 40;
+            if (cx < ta_xoff) ta_xoff = cx > 40 ? cx - 40 : 0;
+        }
+    }
+    ui_sunken(u->s, x, y, w, h, t->field);
+    gfx_set_clip(u->s, x + 3, y + 2, w - 6, h - 4);
+    pos = ta_row_start(buf, len, ta_top);
+    for (r = 0; r < rows && pos <= len; r++) {
+        int e = ta_line_end(buf, pos, len), n = e - pos;
+        if (n > (int)sizeof(tmp) - 1) n = (int)sizeof(tmp) - 1;
+        memcpy(tmp, buf + pos, (size_t)n);
+        tmp[n] = '\0';
+        gfx_text(u->s, NULL, x + 5 - ta_xoff, y + 3 + r * lh, tmp, t->field_text);
+        if (u->focus == id && u->blink && u->tb_cur >= pos && u->tb_cur <= e)
+            gfx_fill_rect(u->s, x + 5 - ta_xoff + tw_n(buf + pos, u->tb_cur - pos), y + 4 + r * lh, 2, lh - 3, GFX_WHITE);
+        if (e >= len) break;
+        pos = e + 1;
+    }
+    gfx_reset_clip(u->s);
+    return ret;
+}
+
 int ui_do_vscroll(ui_ctx *u, int x, int y, int w, int h, int *pos, int total, int page)
 {
     int id = ++u->id, old = *pos, track = h - 2 * w, th, ty, maxpos = total - page;

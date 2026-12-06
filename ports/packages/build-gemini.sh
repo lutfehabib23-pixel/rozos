@@ -8,7 +8,7 @@
 # ফল: dist/packages/gemini-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.1
+VERSION=1.2
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/gemini

@@ -211,6 +211,49 @@ int main(void)
 }
 @end
 
+@entry ui_do_textarea
+@also textarea multiline
+@header rozui.h
+@syntax int ui_do_textarea(ui_ctx *u, int x, int y, int w, int h, char *buf, int size);
+@summary A text field with several lines (0.31.2) - for messages, notes or pasted code.
+@desc
+Like ui_do_textbox, but h pixels high (about 18 px per line). Enter
+makes a new line, Ctrl+Enter returns 2 (use it as "send"); Tab puts 4
+spaces; Up/Down, PgUp/PgDn, Home/End move; Ctrl+V pastes with the line
+breaks and the indentation (tabs become 4 spaces); Ctrl+C copies all,
+Ctrl+U clears; Ctrl+Space types Bangla. It scrolls to keep the cursor
+in view. buf holds the text with '\n' between lines.
+@returns
+0 nothing, 1 the text changed, 2 Ctrl+Enter.
+@see ui_do_textbox ui_clip_get
+@check compile
+@example
+#include <stdio.h>
+#include <string.h>
+#include <rozui.h>
+
+int main(void)
+{
+    ui_ctx ui;
+    static char note[4096] = "Type here.\nEnter = new line, Ctrl+Enter = count lines.";
+    char info[64] = "";
+    if (gfx_init_window("Note", 420, 240) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        gfx_clear(ui.s, ui_theme_get()->window_bg);
+        if (ui_do_textarea(&ui, 10, 10, 400, 150, note, sizeof note) == 2) {
+            int lines = 1;
+            char *p;
+            for (p = note; *p; p++) if (*p == '\n') lines++;
+            snprintf(info, sizeof info, "%d lines, %d bytes", lines, (int)strlen(note));
+        }
+        ui_label(ui.s, 10, 180, info, ui_theme_get()->text);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
 @entry ui_do_list
 @also ui_do_vscroll ui_do_slider
 @header rozui.h

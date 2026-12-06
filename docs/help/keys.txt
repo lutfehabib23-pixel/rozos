@@ -23,6 +23,9 @@
   arrows choose, `Enter` start, type to search, `q` quit; [[mouse]] too
 
 == Anywhere ==
+  `Ctrl+Shift+Esc` or `Ctrl+Alt+Del`   Task Manager (Settings > Processes):
+                     End process, Force end for a program that hangs,
+                     Sort by CPU / memory / name ([[settings]])
   `Print Screen`       save the screen as PNG; `Alt+Print Screen` only the
                      window in front ([[screenshot]])
   double-click         open (Files, file dialogs, desktop icons), select a

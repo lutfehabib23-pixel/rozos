@@ -14,7 +14,7 @@ sent in a header over [[tls]] (TLS 1.3, certificate checked), never in
 the address. Older places are read too: /etc/gemini.key, ./gemini.key.
 
 == Asking ==
-Type in the box at the bottom, Enter or Ask. The window keeps working
+Type in the box at the bottom, Ctrl+Enter or Ask. The window keeps working
 while the answer comes ("Thinking... 3 s"). Earlier questions and
 answers go with each new question (the last 40 messages), so "now make
 it faster" works. File > New chat (Ctrl+L) starts over.
@@ -35,8 +35,9 @@ it faster" works. File > New chat (Ctrl+L) starts over.
           with its indentation - paste it in [[code|Code]] with Ctrl+V
   F8      open that code in Code (then F5 there compiles and runs)
   Ctrl+S  save the code to a file
-The question box is one line: code pasted there loses its line breaks -
-attach the file instead.
+The question box has 4 lines (1.2): Enter makes a new line, Ctrl+Enter
+or Ask sends. Pasted code keeps its lines and indent (tabs become 4
+spaces). Big files: attach them instead.
 
 == Errors ==
   "Error (HTTP 400/403): API key not valid"  set the key again

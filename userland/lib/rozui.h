@@ -163,6 +163,9 @@ int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size);
 /* ধাপ ১৯ছ: secret-এর ঘর — লেখা দেখায় * , Ctrl+C কাজ করে না; ফেরত ui_do_textbox-এর মতো */
 int ui_do_password(ui_ctx *u, int x, int y, int w, char *buf, int size);
 void ui_focus_next(ui_ctx *u);           /* পরের লেখার ঘর/তালিকায় ফোকাস */
+/* ধাপ ৩০গ: কয়েক লাইনের লেখার ঘর (h পিক্সেল উঁচু) — Enter নতুন লাইন, Ctrl+Enter = ফেরত 2,
+ * Ctrl+V-তে লাইন আর indent থাকে, বাংলা টাইপ চলে। ফেরত 1 = বদলেছে */
+int ui_do_textarea(ui_ctx *u, int x, int y, int w, int h, char *buf, int size);
 /* তালিকা: 1 = নির্বাচন বদলেছে, 2 = ডাবল-ক্লিক বা Enter */
 int ui_do_list(ui_ctx *u, int x, int y, int w, int h, const char *const *items, int n, int *sel, int *top);
 /* ধাপ ২৩ক: এরপরের ui_do_list কোন ফন্টে লিখবে — সারি স্পেস দিয়ে কলামে সাজানো হলে

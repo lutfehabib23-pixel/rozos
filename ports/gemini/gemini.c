@@ -27,6 +27,9 @@
  *  - কোড: Edit > Copy code only (F5) — শেষ উত্তরের ```…``` ব্লকগুলোর ভেতরটুকুই, indent সহ;
  *    Save code as... (Ctrl+S); Open code in Code (F8) — সাথে সাথে F5 চাপলে চলে।
  *    (প্রশ্নের ঘর এক লাইনের, তাই সেখানে পেস্ট করা কোডের নতুন-লাইন হারায় — কোড পাঠাতে Attach।)
+ *
+ * সংস্করণ 1.2 (ধাপ ৩০গ): প্রশ্নের ঘর ৪ লাইনের (librozui-র ui_do_textarea) — Enter নতুন লাইন,
+ * Ctrl+Enter বা Ask পাঠায়; পেস্ট করা কোডের লাইন আর indent থাকে।
  */
 
 #include <stdio.h>
@@ -40,7 +43,7 @@
 #include <rozhttp.h>
 
 #define APP_NAME      "Gemini AI - rozOS"
-#define APP_VERSION   "1.1"
+#define APP_VERSION   "1.2"
 #define WIN_W         760
 #define WIN_H         (540 + UI_MENUBAR_H)
 /* মডেল: gemini-2.5-flash বাতিলের পথে (Google-এর deprecations পাতা); নতুন কাজের জন্য
@@ -88,7 +91,7 @@ static int  g_nhist = 0;
 
 static char g_api_key[256] = "";
 static char g_model[96]    = DEFAULT_MODEL;
-static char g_prompt[2048] = "";
+static char g_prompt[16384] = "";     /* ধাপ ৩০গ: কয়েক লাইনের ঘর — কোড পেস্ট করা যায় */
 static char g_status[192]  = "Ready. Set your API Key from File -> Set API Key...";
 
 static gfx_font *g_font = NULL;        /* কথোপকথনের ফন্ট (সমান চওড়া) */
@@ -866,7 +869,7 @@ static void welcome(void)
              "Welcome to Gemini AI on rozOS!\n"
              "1. Get a free key at https://aistudio.google.com/apikey\n"
              "2. File -> Set API Key... and paste it (saved in ~/.config/gemini.key).\n"
-             "3. Type your question below and press Enter or click Ask.\n"
+             "3. Type your question below and press Ctrl+Enter or click Ask (Enter = new line).\n"
              "Earlier questions and answers go with each new question; File -> New chat starts over.\n"
              "F2 copies the last answer, F4 opens it in Notepad. Ctrl+Space types Bangla.\n"
              "Code: F5 copies only the code (with its indent), F8 opens it in Code, Ctrl+S saves it.\n"
@@ -939,9 +942,10 @@ int main(int argc, char **argv)
         gfx_surface *s = u->s;
         const struct ui_theme *t = ui_theme_get();
         int W = u->w, H = u->h, oy = UI_MENUBAR_H, margin = 16;
-        int list_y = oy + 44, list_h = H - list_y - 96;
+        int input_h = 4 * 18 + 6;                 /* ধাপ ৩০গ: ৪ লাইনের প্রশ্নের ঘর */
+        int list_y = oy + 44, list_h = H - list_y - 96 - (input_h - UI_TEXTBOX_H);
         int list_w = W - margin * 2;
-        int input_y = H - 72, btn_w = 90;
+        int input_y = H - 72 - (input_h - UI_TEXTBOX_H), btn_w = 90;
         int act, tb_ret, vis;
         char title[160];
 
@@ -969,9 +973,9 @@ int main(int argc, char **argv)
 
         /* প্রশ্নের ঘর তালিকার আগে: তালিকায় স্ক্রলবার এলে উইজেটের নম্বর সরে যায়, তখন ফোকাস হারাত */
         ui_label(s, margin, input_y - 18,
-                 g_busy ? "Waiting for the answer..." : "Prompt (Press Enter to send):", t->text_dim);
+                 g_busy ? "Waiting for the answer..." : "Prompt - Ctrl+Enter or Ask sends, Enter = new line:", t->text_dim);
         if (g_focus_prompt) { ui_focus_next(u); g_focus_prompt = 0; }
-        tb_ret = ui_do_textbox(u, margin, input_y, W - margin * 2 - btn_w - 8, g_prompt, sizeof(g_prompt));
+        tb_ret = ui_do_textarea(u, margin, input_y, W - margin * 2 - btn_w - 8, input_h, g_prompt, sizeof(g_prompt));
 
         ui_list_font(g_font);
         ui_do_list(u, margin, list_y, list_w, list_h, (const char *const *)g_lines, g_nlines, &g_sel, &g_top);
@@ -980,7 +984,7 @@ int main(int argc, char **argv)
         if (g_att_text) {                         /* ধাপ ৩০খ: সংযুক্ত ফাইল (তালিকার পরে — উইজেট নম্বর স্থির) */
             char al[300];
             snprintf(al, sizeof(al), "Attached: %s (%lu KB)", g_att_name, (unsigned long)((g_att_len + 1023) / 1024));
-            ui_label(s, margin + 250, input_y - 18, al, GFX_GREEN);
+            ui_label(s, margin + 380, input_y - 18, al, GFX_GREEN);
             if (ui_do_button(u, W - margin - btn_w, input_y - 22, btn_w, 18, "Remove")) {
                 attach_clear();
                 snprintf(g_status, sizeof(g_status), "Attachment removed.");
@@ -988,7 +992,7 @@ int main(int argc, char **argv)
             }
         }
 
-        if (ui_do_button(u, W - margin - btn_w, input_y - 2, btn_w, UI_TEXTBOX_H + 4, g_busy ? "..." : "Ask")
+        if (ui_do_button(u, W - margin - btn_w, input_y, btn_w, UI_TEXTBOX_H + 4, g_busy ? "..." : "Ask")
             || tb_ret == 2) {
             if (g_prompt[0] != '\0' && !g_busy) {
                 ask_gemini(u, g_prompt);

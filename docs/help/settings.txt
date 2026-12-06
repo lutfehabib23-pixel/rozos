@@ -18,8 +18,11 @@ Pages (the list on the left):
   Processes      every running program: pid, name, state, CPU time (all
                  its threads), threads, memory and CPU % - refreshed every
                  second. CPU 100% = one core fully used, so a program with
-                 4 busy threads can show 400%. End process sends it
-                 SIGTERM (asks first; init cannot be ended).
+                 4 busy threads can show 400%. End process (or the
+                 Delete key) sends it SIGTERM (asks first; init cannot
+                 be ended); Force end = SIGKILL, for a program that
+                 hangs. Sort: PID / CPU / memory / name. Open it from
+                 anywhere with Ctrl+Shift+Esc or Ctrl+Alt+Del.
   Disks          every mounted file system: size, used, free.
   Network        the network card: address, gateway, DNS, MAC, packets.
   Fonts          the smooth font of menus/buttons/titles and of the

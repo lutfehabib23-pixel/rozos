@@ -672,6 +672,16 @@ static char proc_lines[MAXROW][96];
 static const char *proc_ptrs[MAXROW];
 static int nprocs, proc_sel = -1, proc_top;
 static long last_proc_read;
+static int proc_sort;                    /* ধাপ ৩০গ: 0 PID, 1 CPU, 2 মেমরি, 3 নাম */
+
+static int prow_cmp(const void *a, const void *b)
+{
+    const struct prow *x = a, *y = b;
+    if (proc_sort == 1 && x->pct != y->pct) return y->pct - x->pct;
+    if (proc_sort == 2 && x->kib != y->kib) return y->kib > x->kib ? 1 : -1;
+    if (proc_sort == 3) { int c = strcmp(x->name, y->name); if (c) return c; }
+    return x->pid - y->pid;
+}
 
 static void read_procs(void)
 {
@@ -707,10 +717,14 @@ static void read_procs(void)
                 break;
             }
         }
-        snprintf(proc_lines[nprocs], sizeof(proc_lines[0]), "%5d  %-16.16s %-9s %7llu.%01llu s %3d %7llu KiB %4d%%",
-                 p->pid, p->name, p->state, p->ms / 1000, p->ms / 100 % 10, p->threads, p->kib, p->pct);
-        proc_ptrs[nprocs] = proc_lines[nprocs];
         nprocs++;
+    }
+    qsort(procs, (size_t)nprocs, sizeof(procs[0]), prow_cmp);   /* ধাপ ৩০গ: সাজানো */
+    for (i = 0; i < nprocs; i++) {
+        struct prow *p = &procs[i];
+        snprintf(proc_lines[i], sizeof(proc_lines[0]), "%5d  %-16.16s %-9s %7llu.%01llu s %3d %7llu KiB %4d%%",
+                 p->pid, p->name, p->state, p->ms / 1000, p->ms / 100 % 10, p->threads, p->kib, p->pct);
+        proc_ptrs[i] = proc_lines[i];
     }
     proc_sel = -1;
     for (i = 0; i < nprocs; i++) if (procs[i].pid == sel_pid) proc_sel = i;
@@ -728,24 +742,43 @@ static void page_processes(ui_ctx *u, int x, int y, int w, int h)
     ui_list_font(gfx_font_default());
     ui_do_list(u, x, y + 24, w - 10, h - 80, proc_ptrs, nprocs, &proc_sel, &proc_top);
     ui_list_font(NULL);
-    if (ui_do_button(u, x, y + h - 46, 140, 26, "End process") && proc_sel >= 0) {
-        struct prow *p = &procs[proc_sel];
-        char q[160];
-        if (p->pid == 1) {
-            ui_msgbox("Settings", "init (pid 1) keeps rozOS running - it cannot be ended.", UI_MB_OK | UI_MB_WARN);
-        } else {
-            snprintf(q, sizeof(q), "End %s (pid %d)?\nUnsaved work in it is lost.", p->name, p->pid);
-            if (ui_msgbox("End process", q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) {
-                if (kill(p->pid, SIGTERM) == 0) snprintf(status, sizeof(status), "Sent SIGTERM to %s (%d)", p->name, p->pid);
-                else snprintf(status, sizeof(status), "Cannot end %d: %s", p->pid, strerror(errno));
-                last_proc_read = 0;
+    {
+        /* ধাপ ৩০গ: End process (SIGTERM — প্রোগ্রাম গুছিয়ে বন্ধ হয়), Force end (SIGKILL — আটকে
+         * থাকা প্রোগ্রামও সাথে সাথে), Delete কী = End process, Sort বোতাম */
+        static const char *const sort_names[4] = { "Sort: PID", "Sort: CPU", "Sort: memory", "Sort: name" };
+        int end = ui_do_button(u, x, y + h - 46, 120, 26, "End process");
+        int force = ui_do_button(u, x + 128, y + h - 46, 110, 26, "Force end");
+        if (u->key == GFX_KEY_DELETE && proc_sel >= 0) { u->key = 0; end = 1; }
+        if (ui_do_button(u, x + 246, y + h - 46, 120, 26, sort_names[proc_sort])) {
+            proc_sort = (proc_sort + 1) % 4;
+            last_proc_read = 0;
+        }
+        if ((end || force) && proc_sel >= 0) {
+            struct prow *p = &procs[proc_sel];
+            char q[200];
+            if (p->pid == 1) {
+                ui_msgbox("Settings", "init (pid 1) keeps rozOS running - it cannot be ended.", UI_MB_OK | UI_MB_WARN);
+            } else {
+                int desk = !strcmp(p->name, "rozwm");
+                snprintf(q, sizeof(q), "%s %s (pid %d)?\n%s", force ? "Force end" : "End", p->name, p->pid,
+                         desk ? "This is the desktop - all windows close (it starts again)." :
+                         force ? "It stops at once; unsaved work in it is lost." : "Unsaved work in it is lost.");
+                if (ui_msgbox(force ? "Force end" : "End process", q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) {
+                    if (kill(p->pid, force ? SIGKILL : SIGTERM) == 0)
+                        snprintf(status, sizeof(status), "Sent %s to %s (%d)%s", force ? "SIGKILL" : "SIGTERM", p->name,
+                                 p->pid, force ? "" : " - still there? use Force end");
+                    else snprintf(status, sizeof(status), "Cannot end %d: %s", p->pid, strerror(errno));
+                    last_proc_read = 0;
+                }
             }
+        } else if (end || force) {
+            snprintf(status, sizeof(status), "Choose a process in the list first.");
         }
     }
     {
         char t[64];
-        snprintf(t, sizeof(t), "%d processes (refreshed every second; CPU 100%% = one full core)", nprocs);
-        ui_label(u->s, x + 160, y + h - 40, t, T->text_dim);
+        snprintf(t, sizeof(t), "%d processes", nprocs);
+        ui_label(u->s, x + 376, y + h - 40, t, T->text_dim);
     }
 }
 

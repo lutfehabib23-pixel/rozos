@@ -2042,6 +2042,14 @@ int main(int argc, char **argv)
         while (gfx_poll_event(&ev, 0)) {
             if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_PRINT) {
                 take_screenshot((ev.mods & GFX_MOD_ALT) != 0);   /* ধাপ ২৭ক */
+            } else if (ev.type == GFX_EV_KEY && (((ev.mods & GFX_MOD_CTRL) && (ev.mods & GFX_MOD_SHIFT) &&
+                                                  ev.key == GFX_KEY_ESC) ||
+                                                 ((ev.mods & GFX_MOD_CTRL) && (ev.mods & GFX_MOD_ALT) &&
+                                                  ev.key == GFX_KEY_DELETE))) {
+                /* ধাপ ৩০গ: Ctrl+Shift+Esc / Ctrl+Alt+Del = Task Manager (Settings > Processes) — আটকে
+                 * থাকা প্রোগ্রাম বন্ধ করতে; সামনের উইন্ডো এই কী পায় না */
+                if (menu_open) open_menu(0);
+                spawn("settings processes");
             } else if (ev.type == GFX_EV_KEY) {
                 if (menu_open && ev.key == GFX_KEY_ESC) open_menu(0);
                 else if (desk_focus && !menu_open && ev.key == GFX_KEY_DELETE && icon_sel >= NICONS &&
