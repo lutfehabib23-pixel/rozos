@@ -177,17 +177,6 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 
 ---
 
-## Ideas we want to build
-Features that ordinary operating systems do not have - discussion and help welcome:
-- **App Doctor** - when a program crashes: the function and source line, the call chain and the likely cause in plain words (also in Bangla); optionally an AI explains it and proposes a patch, shown as a diff, rebuilt with the in-OS compiler only after you agree (with Revert).
-- **rozFarm** - rozOS PCs on one LAN (a computer lab) share CPU work: compile the kernel on all idle PCs, `parallel_for` across machines, split a bigger AI model layer by layer over several PCs, train small models together.
-- **X-ray mode** - hold a key and watch the OS work on top of the live desktop: which core runs each window, system calls flowing to the kernel, network and disk traffic.
-- **Learn rozOS** - chapters that show the real kernel source of the scheduler, memory or file system next to live graphs, with knobs to change it on the running system.
-- **Undo for everything** - `undo` reverses the file changes of the last command, even `rm -rf`.
-- **"Tell it what to build"** - describe a small app (in Bangla or English); an AI writes it for rozOS's libraries, the in-OS compiler builds it, compile errors go back to the AI automatically, and the app appears on the desktop with its source.
-
----
-
 ## Known issues
 - KVM: an `iretq` #GP fault was seen during the in-OS kernel build. It is caught and logged (and a damaged GDT is repaired) instead of panicking; KVM stays off by default until confirmed. (A similar fault on AMD CPUs was found and fixed in phase 19k.)
 - Programs run on all CPU cores, but the kernel's own work (syscalls except a few fast ones, drivers) runs on CPU 0, so programs that mostly call the kernel (file copy) are not faster with more cores (`help smp`).
