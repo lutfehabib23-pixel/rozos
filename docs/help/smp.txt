@@ -231,4 +231,21 @@ exactly as before. `kmon cpus` then shows the other cores as
   kernel/arch/x86_64/smp.c, smp_entry.S. IPI vectors 0xF0 (resched),
   0xF1 (TLB), 0xF2 (stop). Device interrupts all go to CPU 0.
 - Everything also builds with the in-OS TCC ([[kernel-build]]).
+== Using all cores in your own program or game (0.31) ==
+The easy way, in games ([[rozgame]]): game_parallel_for(count, fn, data)
+splits count items (particles, enemies, screen rows) into one part per
+core, runs them at the same time and returns when all are done:
+    static void move(int first, int last, int worker, void *data) {
+        for (int i = first; i < last; i++) { /* only items first..last-1 */ }
+    }
+    game_parallel_for(N, move, NULL);
+Each part writes only its own items - then no locks are needed. Drawing
+with game_* functions stays in one thread. A whole working example (a
+moving background painted by all cores + 40000 particles, F2 switches
+1 core / all cores and shows the time in ms):
+  `edit --new game-smp`   or Code: File > New multi-core game
+  (/usr/share/templates/game-smp.c), then F5. `cref game_parallel_for`.
+In any C program: pthread_create / pthread_join ([[threads]], `cref
+pthread_create`) and sysconf(_SC_NPROCESSORS_ONLN) for the core count.
+The source of the test program: /usr/src/examples/smptest.c.
 Plan of the next steps: [[threads]] (programs), [[kernel]].

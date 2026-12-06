@@ -790,6 +790,69 @@ int main(void)
 }
 @end
 
+@entry game_parallel_for
+@also game_cores game_set_threads game_threads game_job_fn multicore smp-game
+@header rozgame.h
+@syntax typedef void (*game_job_fn)(int first, int last, int worker, void *data);
+@syntax void game_parallel_for(int count, game_job_fn fn, void *data);
+@syntax int  game_cores(void);
+@syntax void game_set_threads(int n);
+@syntax int  game_threads(void);
+@summary Share one job over all CPU cores: count items are split into parts, one part per core (0.31).
+@desc
+fn is called once per part with a range [first, last) of the count items;
+the parts run at the same time on different cores, and game_parallel_for
+returns when all are finished. worker is the part number (0 to
+game_threads()-1) - handy for per-thread sums. The threads are made the
+first time and then wait (no new thread every frame).
+Rules that keep it simple and safe:
+  - a part writes only ITS OWN items (particles i, screen rows y): then
+    no locks are needed. Reading shared data that nobody changes is fine.
+  - sums: one slot per worker (sum[worker] += ...), add them up after.
+  - do not call game_fill_*, game_text ... from fn - draw in update/draw
+    (one thread). Writing pixels of your own rows in game_screen()->px
+    is fine (see the template).
+game_cores is the number of cores; game_set_threads(1) turns sharing off
+(to compare speed), 0 = all cores. Good jobs: particles, enemies' AI,
+physics, every pixel of a background or a light map. Small jobs (a few
+hundred items) are not worth it.
+Template with both kinds: `edit --new game-smp`, Code: File > New
+multi-core game (/usr/share/templates/game-smp.c). See help smp.
+@returns
+game_cores: at least 1. game_threads: how many parts a job gets now.
+@see game_run pthread_create sysconf
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+#define N 1000000
+static float v[N];
+static double part_sum[64];
+
+static void work(int first, int last, int worker, void *data)
+{
+    int i;
+    double s = 0;
+    (void)data;
+    for (i = first; i < last; i++) {
+        v[i] = (float)i * 0.5f;          /* each part: only its own items */
+        s += v[i];
+    }
+    part_sum[worker] = s;                /* one slot per worker - no lock */
+}
+
+int main(void)
+{
+    double total = 0;
+    int i;
+    printf("cores: %d\n", game_cores());
+    game_parallel_for(N, work, NULL);
+    for (i = 0; i < game_threads(); i++) total += part_sum[i];
+    printf("threads: %d, total: %.0f\n", game_threads(), total);
+    return 0;
+}
+@end
+
 @entry game_rand
 @also game_rand_seed game_rand_int game_rand_float
 @header rozgame.h

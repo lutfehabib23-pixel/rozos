@@ -20,6 +20,13 @@
  *  - ব্যর্থ উত্তরে Google-এর বার্তা, finishReason (যেমন SAFETY) দেখায়।
  *  - টার্মিনালে: `gemini -p "প্রশ্ন"` — উত্তর stdout-এ (জানালা ছাড়া)।
  *  - $GEMINI_API_BASE = অন্য সার্ভার (যেমন পরীক্ষার বা proxy), ডিফল্ট Google।
+ *
+ * সংস্করণ 1.1 (ধাপ ৩০খ):
+ *  - File > Attach file... (Ctrl+O): একটা লেখার ফাইল (≤১ MiB — .c, .h, .txt, rozOS-এর
+ *    rozos-for-ai.txt …) পরের প্রশ্নের সাথে যায়; চ্যাটে শুধু "[attached: নাম]" দেখায়।
+ *  - কোড: Edit > Copy code only (F5) — শেষ উত্তরের ```…``` ব্লকগুলোর ভেতরটুকুই, indent সহ;
+ *    Save code as... (Ctrl+S); Open code in Code (F8) — সাথে সাথে F5 চাপলে চলে।
+ *    (প্রশ্নের ঘর এক লাইনের, তাই সেখানে পেস্ট করা কোডের নতুন-লাইন হারায় — কোড পাঠাতে Attach।)
  */
 
 #include <stdio.h>
@@ -33,7 +40,7 @@
 #include <rozhttp.h>
 
 #define APP_NAME      "Gemini AI - rozOS"
-#define APP_VERSION   "1.0"
+#define APP_VERSION   "1.1"
 #define WIN_W         760
 #define WIN_H         (540 + UI_MENUBAR_H)
 /* মডেল: gemini-2.5-flash বাতিলের পথে (Google-এর deprecations পাতা); নতুন কাজের জন্য
@@ -74,7 +81,7 @@ static void sb_free(struct sbuf *b) { free(b->p); b->p = NULL; b->n = b->cap = 0
 
 /* ---------- কথোপকথন ---------- */
 enum { R_USER = 0, R_MODEL = 1, R_INFO = 2, R_USER_FAILED = 3 };
-struct turn { int role; char *text; };
+struct turn { int role; char *text; char *disp; };   /* disp: পর্দায় (NULL = text) — ধাপ ৩০খ */
 
 static struct turn g_hist[MAX_TURNS];
 static int  g_nhist = 0;
@@ -87,23 +94,27 @@ static char g_status[192]  = "Ready. Set your API Key from File -> Set API Key..
 static gfx_font *g_font = NULL;        /* কথোপকথনের ফন্ট (সমান চওড়া) */
 static gfx_font *g_title_font = NULL;
 
-static void hist_add(int role, const char *text)
+static void hist_add_disp(int role, const char *text, const char *disp)
 {
     int i;
     if (g_nhist == MAX_TURNS) {                 /* পুরোনোটা ফেলে জায়গা */
         free(g_hist[0].text);
+        free(g_hist[0].disp);
         for (i = 1; i < MAX_TURNS; i++) g_hist[i - 1] = g_hist[i];
         g_nhist--;
     }
     g_hist[g_nhist].role = role;
     g_hist[g_nhist].text = strdup(text ? text : "");
+    g_hist[g_nhist].disp = disp ? strdup(disp) : NULL;
     g_nhist++;
 }
+
+static void hist_add(int role, const char *text) { hist_add_disp(role, text, NULL); }
 
 static void hist_clear(void)
 {
     int i;
-    for (i = 0; i < g_nhist; i++) free(g_hist[i].text);
+    for (i = 0; i < g_nhist; i++) { free(g_hist[i].text); free(g_hist[i].disp); }
     g_nhist = 0;
 }
 
@@ -222,7 +233,7 @@ static void rebuild_lines(int maxw)
             lines_push(t->role == R_USER ? "You:" : "You (not sent):", t->role == R_USER ? 4 : 15);
         else if (t->role == R_MODEL)
             lines_push("Gemini:", 7);
-        wrap_text(t->text, t->role == R_INFO ? maxw : maxw - 16);
+        wrap_text(t->disp ? t->disp : t->text, t->role == R_INFO ? maxw : maxw - 16);
         lines_push("", 0);
     }
     if (g_sel >= g_nlines) g_sel = -1;
@@ -455,6 +466,43 @@ static const char *api_base(void)
     return (b && *b) ? b : API_BASE;
 }
 
+/* ---------- সংযুক্ত ফাইল (ধাপ ৩০খ) ---------- */
+#define ATTACH_MAX (1024 * 1024)
+static char g_att_name[256];
+static char *g_att_text;
+static size_t g_att_len;
+
+static void attach_clear(void)
+{
+    free(g_att_text);
+    g_att_text = NULL;
+    g_att_len = 0;
+    g_att_name[0] = '\0';
+}
+
+static void attach_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    struct sbuf b = {0};
+    char buf[4096];
+    size_t n, i;
+    const char *base = strrchr(path, '/');
+    if (!f) { snprintf(g_status, sizeof(g_status), "Cannot open %s.", path); return; }
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        for (i = 0; i < n; i++) if (buf[i] == '\0') break;
+        if (i < n) { fclose(f); sb_free(&b); snprintf(g_status, sizeof(g_status), "Not a text file - only text can be attached."); return; }
+        if (b.n + n > ATTACH_MAX) { fclose(f); sb_free(&b); snprintf(g_status, sizeof(g_status), "The file is larger than 1 MiB."); return; }
+        sb_add(&b, buf, n);
+    }
+    fclose(f);
+    attach_clear();
+    g_att_text = b.p ? b.p : strdup("");
+    g_att_len = b.n;
+    snprintf(g_att_name, sizeof(g_att_name), "%s", base ? base + 1 : path);
+    snprintf(g_status, sizeof(g_status), "Attached %s (%lu KB) - it goes with your next question.",
+             g_att_name, (unsigned long)((g_att_len + 1023) / 1024));
+}
+
 static void ask_gemini(ui_ctx *u, const char *prompt)
 {
     struct job *j;
@@ -470,7 +518,25 @@ static void ask_gemini(ui_ctx *u, const char *prompt)
 
     j = calloc(1, sizeof(*j));
     if (!j) { snprintf(g_status, sizeof(g_status), "Error: out of memory."); return; }
-    hist_add(R_USER, prompt);
+    if (g_att_text) {                          /* ধাপ ৩০খ: ফাইলটা প্রশ্নের সাথে */
+        struct sbuf full = {0}, disp = {0};
+        char tail[320];
+        sb_adds(&full, prompt);
+        sb_adds(&full, "\n\nFile `");
+        sb_adds(&full, g_att_name);
+        sb_adds(&full, "`:\n```\n");
+        sb_add(&full, g_att_text, g_att_len);
+        sb_adds(&full, "\n```\n");
+        sb_adds(&disp, prompt);
+        snprintf(tail, sizeof(tail), "\n[attached: %s, %lu KB]", g_att_name, (unsigned long)((g_att_len + 1023) / 1024));
+        sb_adds(&disp, tail);
+        hist_add_disp(R_USER, full.p, disp.p);
+        sb_free(&full);
+        sb_free(&disp);
+        attach_clear();
+    } else {
+        hist_add(R_USER, prompt);
+    }
     snprintf(j->url, sizeof(j->url), API_PATH_FMT, api_base(), g_model);
     /* চাবি URL-এ (?key=...) নয় — হেডারে, যাতে লগ/ইতিহাসে না থাকে */
     snprintf(j->headers, sizeof(j->headers), "x-goog-api-key: %s\r\n", g_api_key);
@@ -675,10 +741,100 @@ static void open_in_notepad(void)
     else snprintf(g_status, sizeof(g_status), "Opened the last answer in Notepad (%s).", path);
 }
 
+/* ---------- উত্তরের কোড (ধাপ ৩০খ) ---------- */
+/* ```lang … ``` ব্লকগুলোর ভেতরটুকু (indent অক্ষত) out-এ; প্রথম ব্লকের ভাষা lang-এ। ফেরত: কয়টা ব্লক */
+static int extract_code(const char *a, struct sbuf *out, char *lang, size_t lsize)
+{
+    int inside = 0, blocks = 0;
+    const char *p = a;
+    lang[0] = '\0';
+    while (p && *p) {
+        const char *e = strchr(p, '\n'), *q = p;
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        while (q < p + len && (*q == ' ' || *q == '\t')) q++;
+        if ((size_t)(p + len - q) >= 3 && !strncmp(q, "```", 3)) {
+            if (!inside) {
+                blocks++;
+                if (blocks > 1) sb_addc(out, '\n');
+                if (!lang[0]) {
+                    size_t k = 0;
+                    q += 3;
+                    while (q < p + len && k + 1 < lsize && *q != ' ' && *q != '\r') lang[k++] = *q++;
+                    lang[k] = '\0';
+                }
+            }
+            inside = !inside;
+        } else if (inside) {
+            sb_add(out, p, len);
+            if (len && p[len - 1] == '\r') out->p[--out->n] = '\0';
+            sb_addc(out, '\n');
+        }
+        p = e ? e + 1 : NULL;
+    }
+    return blocks;
+}
+
+static const char *code_ext(const char *lang)
+{
+    if (!strcmp(lang, "c") || !strcmp(lang, "C") || !strcmp(lang, "h")) return ".c";
+    if (!strcmp(lang, "cpp") || !strcmp(lang, "c++") || !strcmp(lang, "cc") || !strcmp(lang, "cxx")) return ".cpp";
+    if (!strcmp(lang, "lua")) return ".lua";
+    if (!strcmp(lang, "sh") || !strcmp(lang, "bash") || !strcmp(lang, "shell")) return ".sh";
+    if (!strcmp(lang, "make") || !strcmp(lang, "makefile")) return ".mk";
+    return ".txt";
+}
+
+/* what: 0 = কপি, 1 = ফাইলে সেভ, 2 = Code-এ খোলা */
+static void code_action(int what)
+{
+    const char *a = last_answer();
+    struct sbuf code = {0};
+    char lang[16], path[256];
+    FILE *f;
+    if (!a) { snprintf(g_status, sizeof(g_status), "No answer yet."); return; }
+    if (!extract_code(a, &code, lang, sizeof(lang)) || !code.n) {
+        sb_free(&code);
+        snprintf(g_status, sizeof(g_status), "The last answer has no ``` code block - F2 copies the whole answer.");
+        return;
+    }
+    if (what == 0) {
+        ui_clip_set(code.p, (int)code.n);
+        {
+            unsigned long lines = 0;
+            size_t i;
+            for (i = 0; i < code.n; i++) if (code.p[i] == '\n') lines++;
+            snprintf(g_status, sizeof(g_status), "Copied the code (%lu lines) - paste it in Code with Ctrl+V.", lines);
+        }
+    } else {
+        if (what == 1) {
+            const char *home = getenv("HOME");
+            snprintf(path, sizeof(path), "%s/gemini-code%s", home && *home ? home : "/home", code_ext(lang));
+            if (!ui_filedlg("Save code as", path, sizeof(path), 1)) { sb_free(&code); return; }
+        } else {
+            snprintf(path, sizeof(path), "/tmp/gemini-code-%d%s", (int)getpid(), code_ext(lang));
+        }
+        f = fopen(path, "w");
+        if (!f) snprintf(g_status, sizeof(g_status), "Could not write %s.", path);
+        else {
+            fwrite(code.p, 1, code.n, f);
+            fclose(f);
+            if (what == 2) {
+                const char *argv[3];
+                argv[0] = "code"; argv[1] = path; argv[2] = NULL;
+                if (ui_launch(argv, NULL) < 0) snprintf(g_status, sizeof(g_status), "Could not start Code.");
+                else snprintf(g_status, sizeof(g_status), "Opened the code in Code (%s) - F5 compiles and runs.", path);
+            } else snprintf(g_status, sizeof(g_status), "Saved the code to %s.", path);
+        }
+    }
+    sb_free(&code);
+}
+
 /* ---------- মেনু ---------- */
-enum { M_SET_KEY = 1, M_CLEAR, M_COPY, M_QUIT, M_ABOUT, M_COPY_CHAT, M_COPY_LINE, M_NOTEPAD, M_MODEL };
+enum { M_SET_KEY = 1, M_CLEAR, M_COPY, M_QUIT, M_ABOUT, M_COPY_CHAT, M_COPY_LINE, M_NOTEPAD, M_MODEL,
+       M_ATTACH, M_CODE_COPY, M_CODE_SAVE, M_CODE_OPEN };              /* ধাপ ৩০খ */
 
 static const struct ui_menuitem file_items[] = {
+    { "Attach file...",    "Ctrl+O", M_ATTACH },
     { "Set API Key...",    "Ctrl+K", M_SET_KEY },
     { "New chat (clear)",  "Ctrl+L", M_CLEAR },
     { "-",                 NULL,     0 },
@@ -690,13 +846,16 @@ static const struct ui_menuitem edit_items[] = {
     { "Copy last answer",            "F2", M_COPY },
     { "Copy whole chat",             "F3", M_COPY_CHAT },
     { "Copy selected line",          "F7", M_COPY_LINE },
-    { "Open last answer in Notepad", "F4", M_NOTEPAD }
+    { "Open last answer in Notepad", "F4", M_NOTEPAD },
+    { "Copy code only",              "F5", M_CODE_COPY },
+    { "Save code as...",             "Ctrl+S", M_CODE_SAVE },
+    { "Open code in Code",           "F8", M_CODE_OPEN }
 };
 static const struct ui_menuitem set_items[] = { { "Model...", "F6", M_MODEL } };
 static const struct ui_menuitem help_items[] = { { "About", "F1", M_ABOUT } };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 4 },
-    { "Edit", edit_items, 4 },
+    { "File", file_items, 5 },
+    { "Edit", edit_items, 7 },
     { "Settings", set_items, 1 },
     { "Help", help_items, 1 }
 };
@@ -709,7 +868,10 @@ static void welcome(void)
              "2. File -> Set API Key... and paste it (saved in ~/.config/gemini.key).\n"
              "3. Type your question below and press Enter or click Ask.\n"
              "Earlier questions and answers go with each new question; File -> New chat starts over.\n"
-             "F2 copies the last answer, F4 opens it in Notepad. Ctrl+Space types Bangla.");
+             "F2 copies the last answer, F4 opens it in Notepad. Ctrl+Space types Bangla.\n"
+             "Code: F5 copies only the code (with its indent), F8 opens it in Code, Ctrl+S saves it.\n"
+             "Ctrl+O attaches a file to your next question (your code, or /usr/share/doc/rozos/rozos-for-ai.txt\n"
+             "so Gemini knows rozOS's C libraries).");
 }
 
 /* টার্মিনাল: gemini -p "প্রশ্ন" (বা -m MODEL) — জানালা ছাড়া, উত্তর stdout-এ */
@@ -815,6 +977,17 @@ int main(int argc, char **argv)
         ui_do_list(u, margin, list_y, list_w, list_h, (const char *const *)g_lines, g_nlines, &g_sel, &g_top);
         ui_list_font(NULL);
 
+        if (g_att_text) {                         /* ধাপ ৩০খ: সংযুক্ত ফাইল (তালিকার পরে — উইজেট নম্বর স্থির) */
+            char al[300];
+            snprintf(al, sizeof(al), "Attached: %s (%lu KB)", g_att_name, (unsigned long)((g_att_len + 1023) / 1024));
+            ui_label(s, margin + 250, input_y - 18, al, GFX_GREEN);
+            if (ui_do_button(u, W - margin - btn_w, input_y - 22, btn_w, 18, "Remove")) {
+                attach_clear();
+                snprintf(g_status, sizeof(g_status), "Attachment removed.");
+                ui_redraw(u);
+            }
+        }
+
         if (ui_do_button(u, W - margin - btn_w, input_y - 2, btn_w, UI_TEXTBOX_H + 4, g_busy ? "..." : "Ask")
             || tb_ret == 2) {
             if (g_prompt[0] != '\0' && !g_busy) {
@@ -862,6 +1035,15 @@ int main(int argc, char **argv)
             ui_redraw(u);
         } else if (act == M_COPY_LINE) {
             copy_selected_line();
+            ui_redraw(u);
+        } else if (act == M_ATTACH) {
+            char ap[256];
+            const char *home = getenv("HOME");
+            snprintf(ap, sizeof(ap), "%s/", home && *home ? home : "/home");
+            if (ui_filedlg("Attach a text file", ap, sizeof(ap), 0)) attach_file(ap);
+            ui_redraw(u);
+        } else if (act == M_CODE_COPY || act == M_CODE_SAVE || act == M_CODE_OPEN) {
+            code_action(act == M_CODE_COPY ? 0 : act == M_CODE_SAVE ? 1 : 2);
             ui_redraw(u);
         } else if (act == M_NOTEPAD) {
             open_in_notepad();

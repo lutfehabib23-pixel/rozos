@@ -308,6 +308,22 @@ void game_particles_update(game_particles *ps, float dt);
 void game_particles_draw(const game_particles *ps, int view_x, int view_y);
 int  game_particles_alive(const game_particles *ps);
 
+/* ---------- একাধিক কোর (ধাপ ৩০খ) — help smp, cref game_parallel_for ----------
+ * একই কাজ অনেক জিনিসে (কণা, শত্রুর AI, পদার্থবিদ্যা, প্রতি পিক্সেলের ছবি) হলে সব কোরে ভাগ:
+ *     static void move(int first, int last, int worker, void *data) {
+ *         for (int i = first; i < last; i++) ... p[i] নিয়ে কাজ ...
+ *     }
+ *     game_parallel_for(count, move, p);     // সব ভাগ শেষ হলে তবেই ফেরে
+ * প্রতিটা ভাগ নিজের সীমার জিনিসেই লেখে (তাহলে lock লাগে না)। worker = 0 … game_threads()-1
+ * (প্রতি-থ্রেড আলাদা যোগফল ইত্যাদির জন্য)। game_text/game_fill_* এর মতো আঁকার ফাংশন থ্রেড থেকে
+ * নয় — আঁকা update/draw-এ (একটা থ্রেডে), বা নিজে game_screen()->px-এ আলাদা আলাদা সারিতে।
+ * থ্রেডগুলো প্রথম ডাকে একবারই বানানো হয়, পরে ঘুমিয়ে অপেক্ষা করে (প্রতি ফ্রেমে নতুন থ্রেড নয়)। */
+typedef void (*game_job_fn)(int first, int last, int worker, void *data);
+int  game_cores(void);                     /* কম্পিউটারের কোর (অন্তত 1) */
+void game_set_threads(int n);              /* কয় থ্রেডে ভাগ: 0 = সব কোর (ডিফল্ট), 1 = ভাগ নয় */
+int  game_threads(void);                   /* এখন কয় থ্রেডে ভাগ হয় */
+void game_parallel_for(int count, game_job_fn fn, void *data);   /* [0, count) ভাগ করে */
+
 /* ---------- সহায়ক ---------- */
 
 void     game_rand_seed(uint32_t seed);          /* না ডাকলে /dev/urandom থেকে */

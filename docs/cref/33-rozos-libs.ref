@@ -410,6 +410,44 @@ int main(void)
 }
 @end
 
+@entry rozos_diskctl
+@also rozos_diskinfo disk-list ROZOS_DISK_LIST
+@header rozos.h
+@syntax long rozos_diskctl(int op, const char *dev, void *buf, unsigned long len);
+@summary Disks for installers (0.31): list all disks and partitions, re-read a partition table, make an ext2.
+@desc
+op ROZOS_DISK_LIST: buf gets one struct rozos_diskinfo per disk and
+partition (dev NULL, len = size of buf): name ("sdb", "sdb2"), parent
+(the disk of a partition), model, sector_size, sector_count, start_lba,
+part_number (0 = whole disk), part_label ("rozOS root"), part_type,
+table ("gpt"/"mbr"), removable (USB), read_only, offline, is_boot (rozOS
+booted from this disk), disk_guid/part_guid (GPT, 16 bytes).
+op ROZOS_DISK_RESCAN: read the partition table of disk dev again (after
+writing a new GPT to /dev/sdX); EBUSY if something on it is mounted.
+op ROZOS_DISK_MKEXT2: a new empty ext2 on partition dev, buf = label.
+rozinstall uses all three - see help rozinstall. Writing to /dev/sdX
+erases data: be very careful with the last two.
+@returns
+LIST: how many entries; others 0. -1 and errno on error.
+@see rozos_mounts rozos_diskwrite
+@check compile
+@example
+#include <stdio.h>
+#include <rozos.h>
+
+int main(void)
+{
+    static struct rozos_diskinfo d[32];
+    long i, n = rozos_diskctl(ROZOS_DISK_LIST, NULL, d, sizeof(d));
+    if (n < 0) { perror("rozos_diskctl"); return 1; }
+    for (i = 0; i < n; i++)
+        printf("%-8s %8llu MiB  %s %s\n", d[i].name,
+               d[i].sector_count * d[i].sector_size / (1024 * 1024),
+               d[i].part_number ? d[i].part_label : d[i].model, d[i].removable ? "(USB)" : "");
+    return 0;
+}
+@end
+
 @entry rozos_sysstat
 @also performance cpu-usage
 @header rozos.h

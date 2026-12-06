@@ -324,6 +324,9 @@ GAME_SRC_FILES := $(wildcard userland/games/*.c) userland/lua/luagame.c
 GAME_DATA_FILES := $(wildcard sysroot/usr/share/games/*)
 # ধাপ ১৯ক: C সহায়িকা (docs/cref/*.ref → /usr/share/cref)
 CREF_FILES   := $(wildcard docs/cref/*.ref)
+# ধাপ ৩০খ: AI-কে দেওয়ার মতো এক ফাইলে পুরো রেফারেন্স → /usr/share/doc/rozos/rozos-for-ai.txt
+AI_DOC       := $(BUILD)/rozos-for-ai.txt
+EXAMPLE_SRC_FILES := userland/bin/smptest.c
 
 # initrd ও ডিস্কের জন্য sysroot + বিল্ড করা প্রোগ্রাম একসাথে
 ROOT_STAGE   := $(BUILD)/root-stage
@@ -687,6 +690,8 @@ define stage_root
 	@cp $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(1)/usr/lib/
 	@cp $(LIBC_CRT0) $(1)/usr/lib/crt1.o
 	@mkdir -p $(1)/usr/share/help && cp $(HELP_FILES) $(1)/usr/share/help/
+	@mkdir -p $(1)/usr/share/doc/rozos/cref $(1)/usr/src/examples && cp $(AI_DOC) README.md $(1)/usr/share/doc/rozos/ && \
+	  cp $(CREF_FILES) $(1)/usr/share/doc/rozos/cref/ && cp $(EXAMPLE_SRC_FILES) $(1)/usr/src/examples/
 	@mkdir -p $(1)/usr/share/rozinstall && cp $(KERNEL) $(1)/usr/share/rozinstall/rozos-factory.elf && \
 	  cp $(RESCUE_INITRD) $(1)/usr/share/rozinstall/initrd-rescue.tar && \
 	  cp $(LIMINE_DIR)/BOOTX64.EFI $(1)/usr/share/rozinstall/ && cp limine-disk.conf $(1)/usr/share/rozinstall/limine.conf
@@ -751,7 +756,11 @@ $(CA_PEM): $(wildcard $(CA_BUNDLE)) $(CA_EXTRA)
 # USTAR ফরম্যাট (কার্নেলের initrd.c এটাই পড়ে); মালিক root, যাতে হোস্টের ইউজার নাম না ঢোকে
 initrd: $(INITRD)
 
-$(INITRD): $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
+$(AI_DOC): docs/ai-intro.txt $(CREF_FILES)
+	@mkdir -p $(dir $@)
+	@cat docs/ai-intro.txt $(CREF_FILES) > $@
+
+$(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
 	@echo "  TAR     $@"
 	$(call stage_root,$(ROOT_STAGE))
@@ -866,7 +875,7 @@ disk-check: $(DISK)
 # ভেতরে লেখা বাকি সব ফাইল থাকে। QEMU চলার সময় চালাবেন না।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(GFX_SRC_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(GFX_SRC_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -916,6 +925,17 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   for f in $(GAME_DATA_FILES); do echo "rm /usr/share/games/$$(basename $$f)"; echo "write $$f /usr/share/games/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/cref"; \
 	   for f in $(CREF_FILES); do echo "rm /usr/share/cref/$$(basename $$f)"; echo "write $$f /usr/share/cref/$$(basename $$f)"; done; \
+	   echo "mkdir /usr/share/doc"; echo "mkdir /usr/share/doc/rozos"; echo "mkdir /usr/share/doc/rozos/cref"; \
+	   echo "rm /usr/share/doc/rozos/rozos-for-ai.txt"; echo "write $(AI_DOC) /usr/share/doc/rozos/rozos-for-ai.txt"; \
+	   echo "rm /usr/share/doc/rozos/README.md"; echo "write README.md /usr/share/doc/rozos/README.md"; \
+	   for f in $(CREF_FILES); do echo "rm /usr/share/doc/rozos/cref/$$(basename $$f)"; echo "write $$f /usr/share/doc/rozos/cref/$$(basename $$f)"; done; \
+	   echo "mkdir /usr/share/rozinstall"; \
+	   echo "rm /usr/share/rozinstall/rozos-factory.elf"; echo "write $(KERNEL) /usr/share/rozinstall/rozos-factory.elf"; \
+	   echo "rm /usr/share/rozinstall/initrd-rescue.tar"; echo "write $(RESCUE_INITRD) /usr/share/rozinstall/initrd-rescue.tar"; \
+	   echo "rm /usr/share/rozinstall/BOOTX64.EFI"; echo "write $(LIMINE_DIR)/BOOTX64.EFI /usr/share/rozinstall/BOOTX64.EFI"; \
+	   echo "rm /usr/share/rozinstall/limine.conf"; echo "write limine-disk.conf /usr/share/rozinstall/limine.conf"; \
+	   echo "mkdir /usr/src/examples"; \
+	   for f in $(EXAMPLE_SRC_FILES); do echo "rm /usr/src/examples/$$(basename $$f)"; echo "write $$f /usr/src/examples/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/src"; echo "mkdir /usr/src/rozos"; \
 	   for d in $(KSRC_DIRS); do echo "mkdir /usr/src/rozos/$$d"; done; \
 	   for f in $(KSRC_FILES); do echo "rm /usr/src/rozos/$$f"; echo "write $$f /usr/src/rozos/$$f"; done; \

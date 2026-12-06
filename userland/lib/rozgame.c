@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <pthread.h>
 #include "rozgame.h"
 
 /* ================= অবস্থা ================= */
@@ -1774,4 +1775,100 @@ int game_particles_alive(const game_particles *ps)
     for (i = 0; i < ps->max; i++)
         if (ps->p[i].life > 0) n++;
     return n;
+}
+
+/* ======================= একাধিক কোর (ধাপ ৩০খ) =======================
+ * থ্রেড-পুল: (threads-1)-টা সাহায্যকারী থ্রেড + ডাকা থ্রেড নিজে একটা ভাগ করে। প্রতি কাজে
+ * gen বাড়ে, সাহায্যকারীরা cond-এ জাগে, নিজের ভাগ করে left কমায়; শেষজন done-এ জানায়। */
+#define GAME_MAX_THREADS 64
+
+static pthread_mutex_t pf_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  pf_go = PTHREAD_COND_INITIALIZER, pf_done = PTHREAD_COND_INITIALIZER;
+static int pf_started, pf_pool;            /* বানানো সাহায্যকারী থ্রেড */
+static int pf_want;                        /* game_set_threads (0 = সব কোর) */
+static unsigned pf_gen;
+static int pf_left, pf_count, pf_parts;
+static game_job_fn pf_fn;
+static void *pf_data;
+
+int game_cores(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    if (n > GAME_MAX_THREADS) n = GAME_MAX_THREADS;
+    return (int)n;
+}
+
+void game_set_threads(int n)
+{
+    if (n < 0) n = 0;
+    if (n > GAME_MAX_THREADS) n = GAME_MAX_THREADS;
+    pf_want = n;
+}
+
+int game_threads(void)
+{
+    int n = pf_want ? pf_want : game_cores();
+    if (n > pf_pool + 1 && pf_started) n = pf_pool + 1;
+    return n;
+}
+
+static void pf_part(int part)
+{
+    int first = (int)((long long)pf_count * part / pf_parts);
+    int last = (int)((long long)pf_count * (part + 1) / pf_parts);
+    if (first < last) pf_fn(first, last, part, pf_data);
+}
+
+static void *pf_worker(void *arg)
+{
+    int me = (int)(long)arg;               /* 1 … pool */
+    unsigned seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&pf_lock);
+        while (pf_gen == seen) pthread_cond_wait(&pf_go, &pf_lock);
+        seen = pf_gen;
+        pthread_mutex_unlock(&pf_lock);
+        if (me < pf_parts) pf_part(me);
+        pthread_mutex_lock(&pf_lock);
+        if (--pf_left == 0) pthread_cond_signal(&pf_done);
+        pthread_mutex_unlock(&pf_lock);
+    }
+    return NULL;
+}
+
+void game_parallel_for(int count, game_job_fn fn, void *data)
+{
+    int want, i;
+    if (count <= 0 || !fn) return;
+    want = pf_want ? pf_want : game_cores();
+    if (!pf_started && want > 1) {         /* প্রথমবার: সব কোরের জন্য থ্রেড (পরে কমানো যায়) */
+        int cores = game_cores(), n = (pf_want > cores ? pf_want : cores) - 1;
+        pf_started = 1;
+        for (i = 1; i <= n; i++) {
+            pthread_t t;
+            if (pthread_create(&t, NULL, pf_worker, (void *)(long)i) != 0) break;
+            pthread_detach(t);
+            pf_pool++;
+        }
+    }
+    if (want > pf_pool + 1) want = pf_pool + 1;
+    if (want > count) want = count;
+    if (want <= 1) {                       /* ভাগ নয় */
+        fn(0, count, 0, data);
+        return;
+    }
+    pthread_mutex_lock(&pf_lock);
+    pf_fn = fn;
+    pf_data = data;
+    pf_count = count;
+    pf_parts = want;
+    pf_left = pf_pool;                     /* সব সাহায্যকারী সাড়া দেয় (ভাগ না পেলেও) */
+    pf_gen++;
+    pthread_cond_broadcast(&pf_go);
+    pthread_mutex_unlock(&pf_lock);
+    pf_part(0);                            /* নিজের ভাগ */
+    pthread_mutex_lock(&pf_lock);
+    while (pf_left > 0) pthread_cond_wait(&pf_done, &pf_lock);
+    pthread_mutex_unlock(&pf_lock);
 }

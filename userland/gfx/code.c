@@ -464,13 +464,17 @@ static void new_file(void)
     snprintf(status_msg, sizeof(status_msg), "New file - Ctrl+S asks for a name");
 }
 
-/* ধাপ ১৮খ: File > New game — /usr/share/templates/game.c দিয়ে শুরু (নামহীন) */
-static void new_game_file(void)
+/* ধাপ ১৮খ: File > New game — /usr/share/templates/game.c দিয়ে শুরু (নামহীন)
+ * ধাপ ৩০খ: smp = 1 হলে game-smp.c (File > New multi-core game) */
+static void new_game_file_t(int smp)
 {
     char cwd[256];
+    const char *tmpl = smp ? "/usr/share/templates/game-smp.c" : "/usr/share/templates/game.c";
     if (!confirm_discard()) return;
-    if (load_file("/usr/share/templates/game.c") < 0) {
-        ui_msgbox("Code", "/usr/share/templates/game.c is missing", UI_MB_OK | UI_MB_ERROR);
+    if (load_file(tmpl) < 0) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "%s is missing", tmpl);
+        ui_msgbox("Code", msg, UI_MB_OK | UI_MB_ERROR);
         return;
     }
     if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/home");
@@ -480,6 +484,8 @@ static void new_game_file(void)
     modified = 1;
     snprintf(status_msg, sizeof(status_msg), "New game - F5 compiles and runs, Ctrl+S asks for a name");
 }
+
+static void new_game_file(void) { new_game_file_t(0); }
 
 /* ধাপ ১৭গ: File > New C++ file — /usr/share/templates/hello.cpp দিয়ে শুরু (নামহীন .cpp) */
 static void new_cpp_file(void)
@@ -960,10 +966,12 @@ enum {
     M_NUMS, M_OUT, M_F16, M_F20, M_F24,
     M_KEYS, M_ABOUT,
     M_CREF_WORD, M_CREF_INDEX,                   /* ধাপ ১৯ক */
-    M_NEWCPP, M_CC_TCC, M_CC_GCC                 /* ধাপ ১৭গ */
+    M_NEWCPP, M_CC_TCC, M_CC_GCC,                /* ধাপ ১৭গ */
+    M_NEWGAME_SMP                                /* ধাপ ৩০খ */
 };
 static const struct ui_menuitem file_items[] = {
     { "New", "Ctrl+N", M_NEW }, { "New C++ file", NULL, M_NEWCPP }, { "New game", NULL, M_NEWGAME },
+    { "New multi-core game", NULL, M_NEWGAME_SMP },
     { "Open...", "Ctrl+O", M_OPEN }, { "-", NULL, 0 },
     { "Save", "Ctrl+S", M_SAVE }, { "Save As...", "F12", M_SAVEAS }, { "-", NULL, 0 },
     { "Quit", "Ctrl+Q", M_QUIT }
@@ -994,7 +1002,7 @@ static const struct ui_menuitem help_items[] = {
     { "-", NULL, 0 }, { "About Code", NULL, M_ABOUT }
 };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 9 }, { "Edit", edit_items, 8 }, { "Search", search_items, 5 },
+    { "File", file_items, 10 }, { "Edit", edit_items, 8 }, { "Search", search_items, 5 },
     { "Build", build_items, 8 }, { "View", view_items, 6 }, { "Help", help_items, 5 }
 };
 
@@ -1065,6 +1073,7 @@ static void do_action(int id)
     switch (id) {
     case M_NEW: new_file(); break;
     case M_NEWGAME: new_game_file(); break;
+    case M_NEWGAME_SMP: new_game_file_t(1); break;
     case M_NEWCPP: new_cpp_file(); break;                      /* ধাপ ১৭গ */
     case M_CC_TCC: case M_CC_GCC:
         c_use_gcc = id == M_CC_GCC;

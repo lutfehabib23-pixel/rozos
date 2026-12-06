@@ -1,0 +1,42 @@
+# rozOS programming reference - for an AI helper (or a person)
+
+Give this whole file to the AI (Gemini, Claude, ChatGPT ...) together
+with your question, so it writes code that really builds and runs on
+rozOS. Then paste the answer into Code (or edit) and press F5.
+
+== The environment ==
+- rozOS: a hobby 64-bit x86 operating system (single user, root). Not
+  Linux, not POSIX-complete; programs are static ELF files.
+- C compiler: TinyCC (tcc), C99. C++: g++ 15 if installed (`rozpkg
+  install binutils gcc`). Code/edit compile with F5 / Ctrl+R.
+- libc: rozlibc - stdio, stdlib, string, math (-lm), time, unistd,
+  fcntl, dirent, sys/stat, pthread (threads, mutex, cond), sockets
+  (IPv4 TCP/UDP), poll/select, termios, signals. No dlopen, no fork+exec
+  of shared libraries, no symlinks, no X11/SDL/OpenGL/GTK/Qt.
+- Graphics and windows: rozOS's own libraries (not SDL):
+    librozgfx  - window, pixels, images (PNG/JPG/BMP/GIF), fonts, events
+    librozui   - buttons, lists, text boxes, menus, dialogs (immediate mode)
+    librozgame - game loop, keys, sprites, collisions, maps, particles,
+                 game_parallel_for (all CPU cores)
+    librozhttp - HTTP/HTTPS client (TLS 1.3), POST, cookies, gzip
+- Build lines:
+    tcc prog.c -o prog                                   (plain C)
+    tcc prog.c -lm -o prog                               (math)
+    tcc win.c -lrozui -lrozgfx -lm -o win                (window program)
+    tcc game.c -lrozgame -lrozgfx -lm -o game            (game)
+    tcc net.c -lrozhttp -lbearssl -o net                 (https)
+    g++ prog.cpp -o prog                                 (C++)
+- The window programs run on the rozOS desktop (rozwm); text programs in
+  the Terminal (rozterm, VT100/xterm codes, mouse reports).
+- Files: / is ext2; /home is the user's folder; /tmp is in memory;
+  /mnt/... USB sticks and other disks.
+
+== How to read the reference below ==
+Each page:  @entry NAME  @also other names  @header the #include
+@syntax the declaration   @summary one line   @desc details
+@returns  @see related pages   @example a complete program (it compiles
+and runs on rozOS - copy its style).
+Only functions listed here exist. If something is not here, write it
+yourself in plain C, or ask the user.
+
+== The reference ==

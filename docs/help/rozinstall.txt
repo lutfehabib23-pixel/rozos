@@ -1,10 +1,17 @@
 # rozinstall - put rozOS on a whole disk
 Installs rozOS on a disk of its own - an external USB hard disk, or a
 second SSD - so it starts from there like a normal computer and keeps
-everything. Start > System > Install rozOS, or in a terminal: `rozinstall`
-Best: start rozOS from the ISO pen drive, then run rozinstall.
+everything. Start > System > Install rozOS (a window, 0.31.1), or in a
+terminal: `rozinstall` (asks questions; what you type is shown).
+Best: start rozOS from the ISO pen drive, then run the installer.
 
-== What it asks ==
+== The window (Install rozOS) ==
+1 choose the disk (the list says why a disk cannot be used)  2 Upgrade or
+fresh install, and the size of rozOS root (slider)  3 the warning: type
+the disk name (or upgrade)  4 progress  5 Restart now. It runs the
+terminal installer underneath, so both do exactly the same.
+
+== What it asks (terminal) ==
 1. Which disk (USB disks are marked; the disk rozOS runs from is refused).
 2. If the disk already has rozOS: Upgrade, or erase and install fresh.
 3. Fresh install: type the disk name (e.g. sdb) - EVERYTHING on it is erased.
@@ -46,3 +53,15 @@ including /home and installed packages.
   touched (it stays read-only in rozOS unless you allow writing).
   Shut down with the menu: writes reach the disk ~2 s later.
   `rozinstall -l` lists the disks.
+Without questions (scripts):
+  rozinstall --disk sdb --fresh --confirm sdb [--root-mib N] [--machine]
+  rozinstall --disk sdb --upgrade --confirm upgrade
+--confirm must be the disk name (fresh) or upgrade, else nothing changes.
+
+== Making the disk empty again (Windows) ==
+Rufus hides USB hard disks: tick "List USB Hard Drives" (in "Show
+advanced drive properties", or press Alt+F in Rufus). Or Windows Disk
+Management: delete the partitions, make a new one (exFAT/NTFS; Windows
+itself cannot make FAT32 bigger than 32 GB - Rufus can: Non bootable,
+FAT32). To put rozOS on it again you need none of this: the installer
+erases the disk itself (fresh install).

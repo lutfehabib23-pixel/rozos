@@ -3,6 +3,12 @@
  *   rozinstall               প্রশ্ন করে করে (ডিস্ক বাছাই → নতুন ইনস্টল বা Upgrade → নিশ্চিত)
  *   rozinstall -l            ডিস্কের তালিকা
  *   rozinstall --root-mib N  root ভাগের মাপ MiB-এ (ডিফল্ট ১০০ GiB; ছোট ডিস্কে পরীক্ষার জন্য)
+ *   ধাপ ৩০খ — প্রশ্ন ছাড়া (জানালার installer `rozinstall-gui` এভাবে চালায়):
+ *   rozinstall --disk sdb --fresh --confirm sdb [--root-mib N] [--machine]
+ *   rozinstall --disk sdb --upgrade --confirm upgrade [--machine]
+ *     --confirm-এ নতুন ইনস্টলে ডিস্কের নামই, Upgrade-এ "upgrade" — না মিললে কিছুই হয় না।
+ *     --machine: অগ্রগতি যন্ত্রের পড়ার মতো সারিতেও ("@stage …", "@pct N", "@done", "@error …")।
+ *   ধাপ ৩০খ: টার্মিনালে টাইপ করা উত্তর পর্দায় দেখায় (rozOS-এর কনসোল নিজে দেখায় না), Backspace চলে।
  *
  * নতুন ইনস্টল (ডিস্কের সব মুছে):
  *   GPT — ১ "rozOS boot" EFI System, FAT32, ২৫৬ MiB  (Limine UEFI, kernel, rescue initrd, মেনু)
@@ -55,11 +61,18 @@ static struct rozos_diskinfo dk[MAXD];
 static int ndk;
 static unsigned long long root_bytes = ROOT_DEFAULT;
 static unsigned char *iobuf;                       /* BUFSZ, ফাঁকা লেখা আর কপির জন্য */
+static int machine;                                /* ধাপ ৩০খ: --machine */
 
 /* ---------- ছোট সাহায্য ---------- */
 
 static void die(const char *fmt, const char *a)
 {
+    if (machine) {
+        printf("\n@error ");
+        printf(fmt, a ? a : "");
+        printf("\n");
+        fflush(stdout);
+    }
     fprintf(stderr, "\nrozinstall: ");
     fprintf(stderr, fmt, a ? a : "");
     fprintf(stderr, "\n");
@@ -72,12 +85,38 @@ static void size_str(unsigned long long b, char *out, size_t n)
     else snprintf(out, n, "%llu MiB", b / MIB);
 }
 
+/* ধাপ ৩০খ: যন্ত্রের জন্য ধাপের নাম (--machine) */
+static void stage(const char *text)
+{
+    printf("%s\n", text);
+    if (machine) printf("@stage %s\n", text);
+    fflush(stdout);
+}
+
 static void ask(const char *q, char *ans, size_t n)
 {
     size_t l;
     printf("%s", q);
     fflush(stdout);
-    if (!fgets(ans, (int)n, stdin)) { ans[0] = '\0'; return; }
+    if (isatty(0)) {                               /* ধাপ ৩০খ: নিজে দেখানো (কনসোল দেখায় না) */
+        l = 0;
+        for (;;) {
+            unsigned char c;
+            if (read(0, &c, 1) != 1) break;
+            if (c == '\r' || c == '\n') break;
+            if (c == 8 || c == 127) {
+                if (l) { l--; printf("\b \b"); fflush(stdout); }
+                continue;
+            }
+            if (c == 3) { printf("^C\n"); exit(1); }   /* Ctrl+C */
+            if (c < 32 || l + 1 >= n) continue;
+            ans[l++] = (char)c;
+            putchar(c);
+            fflush(stdout);
+        }
+        ans[l] = '\0';
+        printf("\n");
+    } else if (!fgets(ans, (int)n, stdin)) { ans[0] = '\0'; return; }
     l = strlen(ans);
     while (l && (ans[l - 1] == '\n' || ans[l - 1] == '\r' || ans[l - 1] == ' ')) ans[--l] = '\0';
 }
@@ -542,6 +581,11 @@ static void progress(const char *what)
     time_t now = time(NULL);
     if (quiet || (now == last_shown && (!copy_total || copy_done < copy_total))) return;
     last_shown = now;
+    if (machine && copy_total) {
+        printf("@pct %llu %ld\n", copy_done * 100 / copy_total, files_done);
+        fflush(stdout);
+        return;
+    }
     if (copy_total)
         printf("\r  %s %3llu%%  %llu / %llu MiB, %ld files   ", what, copy_done * 100 / copy_total,
                copy_done / MIB, copy_total / MIB, files_done);
@@ -803,10 +847,12 @@ static void install_system(int from_initrd, unsigned long long initrd_size)
     time_t t = time(NULL);
     files_done = files_kept = 0;
     if (from_initrd) {
-        printf("Copying the system (from the boot image, %llu MiB)...\n", initrd_size / MIB);
+        char m[96];
+        snprintf(m, sizeof(m), "Copying the system (from the boot image, %llu MiB)...", initrd_size / MIB);
+        stage(m);
         extract_tar("/dev/bootinitrd", MNT_ROOT, initrd_size);
     } else {
-        printf("Copying this rozOS (the running system)...\n");
+        stage("Copying this rozOS (the running system)...");
         copy_total = tree_size("");
         copy_done = 0;
         clone_dir("", MNT_ROOT);
@@ -827,7 +873,7 @@ static void install_system(int from_initrd, unsigned long long initrd_size)
 
 static void install_boot(int fresh)
 {
-    printf("Writing the boot partition (UEFI)...\n");
+    stage("Writing the boot partition (UEFI)...");
     copy_total = 0;
     quiet = 1;
     mkdir_p(MNT_BOOT "/EFI/BOOT", 0755);
@@ -845,7 +891,7 @@ static void install_boot(int fresh)
 
 static void finish(void)
 {
-    printf("Writing everything to the disk (sync)...\n");
+    stage("Writing everything to the disk (sync)...");
     sync();
     umount2(MNT_BOOT, 0);
     umount2(MNT_ROOT, 0);
@@ -863,6 +909,8 @@ int main(int argc, char **argv)
     unsigned long long initrd_size = 0;
     int root_here;
     char paths[16][128];
+    const char *opt_disk = NULL, *opt_confirm = NULL;
+    int opt_mode = 0;                                  /* 1 = --fresh, 2 = --upgrade */
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-l")) {
@@ -872,8 +920,22 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--root-mib") && i + 1 < argc) {
             root_bytes = strtoull(argv[++i], NULL, 10) * MIB;
             if (root_bytes < 512 * MIB) die("--root-mib: at least 512%s", "");
+        } else if (!strcmp(argv[i], "--disk") && i + 1 < argc) {
+            opt_disk = argv[++i];
+            if (!strncmp(opt_disk, "/dev/", 5)) opt_disk += 5;
+        } else if (!strcmp(argv[i], "--confirm") && i + 1 < argc) {
+            opt_confirm = argv[++i];
+        } else if (!strcmp(argv[i], "--fresh")) {
+            opt_mode = 1;
+        } else if (!strcmp(argv[i], "--upgrade")) {
+            opt_mode = 2;
+        } else if (!strcmp(argv[i], "--machine")) {
+            machine = 1;
         } else {
-            fprintf(stderr, "usage: rozinstall [-l] [--root-mib N]   (help rozinstall)\n");
+            fprintf(stderr, "usage: rozinstall [-l] [--root-mib N]\n"
+                            "       rozinstall --disk NAME --fresh --confirm NAME [--root-mib N] [--machine]\n"
+                            "       rozinstall --disk NAME --upgrade --confirm upgrade [--machine]\n"
+                            "       (help rozinstall)\n");
             return 2;
         }
     }
@@ -884,11 +946,18 @@ int main(int argc, char **argv)
     load_disks();
     list_disks(1, map, &count);
     if (!count) die("no disks found%s", "");
-    ask("\nWhich disk? (number, or q to quit): ", ans, sizeof(ans));
-    if (!ans[0] || ans[0] == 'q') { printf("Nothing changed.\n"); return 0; }
-    choice = atoi(ans);
-    if (choice < 1 || choice > count) die("no disk number %s", ans);
-    d = &dk[map[choice - 1]];
+    if (opt_disk) {                                    /* ধাপ ৩০খ: প্রশ্ন ছাড়া */
+        d = NULL;
+        for (i = 0; i < count; i++) if (!strcmp(dk[map[i]].name, opt_disk)) d = &dk[map[i]];
+        if (!d) die("no disk %s", opt_disk);
+        if (!opt_confirm || !opt_mode) die("--disk needs --fresh or --upgrade, and --confirm%s", "");
+    } else {
+        ask("\nWhich disk? (number, or q to quit): ", ans, sizeof(ans));
+        if (!ans[0] || ans[0] == 'q') { printf("Nothing changed.\n"); return 0; }
+        choice = atoi(ans);
+        if (choice < 1 || choice > count) die("no disk number %s", ans);
+        d = &dk[map[choice - 1]];
+    }
 
     /* যাচাই */
     disk_mounts(d->name, paths, 16, &root_here);
@@ -915,7 +984,11 @@ int main(int argc, char **argv)
     if (access(SHARE "/BOOTX64.EFI", F_OK) != 0)
         die("this rozOS has no installer files in %s (needs 0.31 or newer)", SHARE);
 
-    if (has_rozos(d->name, bootp, rootp)) {
+    if (opt_disk) {
+        int has = has_rozos(d->name, bootp, rootp);
+        if (opt_mode == 2 && !has) die("/dev/%s has no rozOS to upgrade", d->name);
+        fresh = opt_mode == 1;
+    } else if (has_rozos(d->name, bootp, rootp)) {
         printf("\n/dev/%s already has rozOS.\n"
                "  1) Upgrade - new system files; /home, your settings and installed packages stay\n"
                "  2) Erase the whole disk and install fresh\n"
@@ -957,12 +1030,17 @@ int main(int argc, char **argv)
         if (np == 3) printf("  %s3  rozOS data  exFAT  %s   (your files - Windows can use it too)\n", d->name, b3);
         printf("  disk id %s\n", gs);
         printf("\n  EVERYTHING on /dev/%s will be ERASED.\n", d->name);
-        ask("  Type the disk name to continue (or anything else to cancel): ", ans, sizeof(ans));
-        if (strcmp(ans, d->name)) { printf("Nothing changed.\n"); return 0; }
+        if (opt_confirm) snprintf(ans, sizeof(ans), "%s", opt_confirm);
+        else ask("  Type the disk name to continue (or anything else to cancel): ", ans, sizeof(ans));
+        if (strcmp(ans, d->name)) {
+            if (opt_confirm) die("--confirm must be the disk name (%s) - nothing changed", d->name);
+            printf("Nothing changed.\n");
+            return 0;
+        }
 
         if (d->read_only && rozos_diskwrite(d->name, 1) < 0) die("cannot allow writing: %s", strerror(errno));
         umount_all(d->name);
-        printf("\nWriting the partition table (GPT)...\n");
+        stage("Writing the partition table (GPT)...");
         {
             int fd = open_dev(d->name, 1);
             for (i = 0; i < np; i++) zero_range(fd, pp[i].start * SECTOR, MIB);   /* পুরোনো ফাইলসিস্টেমের চিহ্ন */
@@ -972,20 +1050,26 @@ int main(int argc, char **argv)
         if (rozos_diskctl(ROZOS_DISK_RESCAN, d->name, NULL, 0) < 0) die("cannot re-read the partitions: %s", strerror(errno));
         load_disks();
         if (!has_rozos(d->name, bootp, rootp)) die("the new partitions did not appear%s", "");
-        printf("Formatting %s (FAT32)...\n", bootp);
+        snprintf(sz, sizeof(sz), "Formatting %s (FAT32)...", bootp);
+        stage(sz);
         mkfs_fat32(bootp, pp[0].start, pp[0].count, "ROZOSBOOT");
-        printf("Formatting %s (ext2, this can take a minute)...\n", rootp);
+        { char m[80]; snprintf(m, sizeof(m), "Formatting %s (ext2, this can take a minute)...", rootp); stage(m); }
         if (rozos_diskctl(ROZOS_DISK_MKEXT2, rootp, "rozos", 0) < 0) die("ext2: %s", strerror(errno));
         if (np == 3) {
             char datap[16];
             snprintf(datap, sizeof(datap), "%s3", d->name);
-            printf("Formatting %s (exFAT)...\n", datap);
+            { char m[64]; snprintf(m, sizeof(m), "Formatting %s (exFAT)...", datap); stage(m); }
             mkfs_exfat(datap, pp[2].start, pp[2].count, "rozOS data");
         }
     } else {
         printf("\n  Upgrade /dev/%s: system files are replaced, /home and settings stay.\n", d->name);
-        ask("  Type upgrade to continue: ", ans, sizeof(ans));
-        if (strcmp(ans, "upgrade")) { printf("Nothing changed.\n"); return 0; }
+        if (opt_confirm) snprintf(ans, sizeof(ans), "%s", opt_confirm);
+        else ask("  Type upgrade to continue: ", ans, sizeof(ans));
+        if (strcmp(ans, "upgrade")) {
+            if (opt_confirm) die("--confirm must be upgrade - nothing changed%s", "");
+            printf("Nothing changed.\n");
+            return 0;
+        }
         if (d->read_only && rozos_diskwrite(d->name, 1) < 0) die("cannot allow writing: %s", strerror(errno));
         umount_all(d->name);
         upgrade_mode = 1;
@@ -996,6 +1080,7 @@ int main(int argc, char **argv)
     install_system(from_initrd, initrd_size);
     install_boot(fresh);
     finish();
+    if (machine) { printf("@done\n"); fflush(stdout); }
     printf("\nDone. rozOS is on /dev/%s.\n"
            "Restart, press the boot-menu key (F12 on most boards) and choose this disk (UEFI).\n"
            "help rozinstall - what is where, upgrading, problems.\n", d->name);
