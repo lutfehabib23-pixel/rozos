@@ -25,6 +25,7 @@ Build: `tcc get.c -lrozhttp -lbearssl -o get`, run: `./get https://example.com/`
   `rozhttp_tls_library()`           "Mbed TLS 3.6.8 (TLS 1.3, 1.2)" ...
   `rozhttp_request(url, &req, fd, opts, &r)`   any request (below)
   `rozhttp_jar_init/load/save/set/free`        cookies (below)
+  `rozhttp_sock_open(host, port, tls, err, n)`  any TCP/TLS connection (below)
   `rozhttp_trust_anchor_count()`    how many CAs certs.pem gave
   `rozhttp_sha256_init/update/hex`  SHA-256 as 64 hex characters
 
@@ -78,4 +79,18 @@ After 301/302/303 a POST becomes GET without the body (like browsers);
 Cookie files use the curl/wget "cookies.txt" format (one line per
 cookie, tab separated), so they can be moved between programs.
 Cookies for another domain, expired ones and Max-Age=0 are dropped.
+
+== TLS for other protocols (0.32.0) ==
+rozhttp_sock_* is the same TLS as https for line protocols - mail
+(IMAP 993, SMTP 465/587), POP3, your own server:
+  `rozhttp_sock_open(host, port, 1, err, n)`  TLS at once (0 = plain TCP)
+  `rozhttp_sock_starttls(s, host, err, n)`    after the protocol's STARTTLS
+  `rozhttp_sock_printf(s, "EHLO me\r\n")`    `rozhttp_sock_write(s, buf, n)`
+  `rozhttp_sock_readline(s, line, size, err, n)`   one line (with '\n')
+  `rozhttp_sock_read(s, buf, n, err, n)`     bytes (0 = closed)
+  `rozhttp_sock_tls_version(s)`  `rozhttp_sock_fd(s)`  `rozhttp_sock_close(s)`
+The certificate and the host name are checked like https; reads wait at
+most 30 s; ROZHTTP_VERBOSE=1 (export) shows the steps. Example: `cref
+rozhttp_sock_open`; a whole mail program: /usr/src/rozmail (rozpkg
+install rozmail).
 See also [[sockets]] for plain TCP.

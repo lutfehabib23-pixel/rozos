@@ -22,6 +22,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include "rozhttp.h"
 
 /* ধাপ ২৯গ: কোন TLS — Mbed TLS থাকলে সেটা (BearSSL-এর ফ্ল্যাগও থাকতে পারে, rozlock-এর জন্য) */
@@ -445,6 +446,70 @@ static int parse_url(const char *s, struct url *u, char *err, size_t errlen)
     return 0;
 }
 
+/* ধাপ ৩১ক: খোলা TCP সংযোগে TLS শুরু (open_conn আর STARTTLS দুটোই) — ব্যর্থ হলে c বন্ধ করে -1 */
+static int conn_start_tls(struct conn *c, const char *host, int verbose, char *err, size_t errlen)
+{
+#if ROZHTTP_BEAR
+    load_anchors();
+    if (n_anchors == 0) {
+        snprintf(err, errlen, "no trusted certificates in %s", CA_FILE);
+        conn_close(c);
+        return -1;
+    }
+    c->tls = 1;
+    br_ssl_client_init_full(&c->sc, &c->xc, anchors, n_anchors);
+    br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof(c->iobuf), 1);
+    if (!br_ssl_client_reset(&c->sc, host, 0)) {
+        snprintf(err, errlen, "TLS setup failed (error %d)", br_ssl_engine_last_error(&c->sc.eng));
+        conn_close(c);
+        return -1;
+    }
+    br_sslio_init(&c->ioc, &c->sc.eng, sock_read_cb, &c->fd, sock_write_cb, &c->fd);
+#elif ROZHTTP_MBED
+    int hr;
+    if (tls_global_init() < 0) {
+        snprintf(err, errlen, "%s", m_err);
+        conn_close(c);
+        return -1;
+    }
+    mbedtls_ssl_init(&c->ssl);
+    c->ssl_ready = 1;
+    if ((hr = mbedtls_ssl_setup(&c->ssl, &m_conf)) != 0 || (hr = mbedtls_ssl_set_hostname(&c->ssl, host)) != 0) {
+        m_strerror(hr, err, errlen);
+        conn_close(c);
+        return -1;
+    }
+    mbedtls_ssl_set_bio(&c->ssl, &c->fd, m_send, m_recv, NULL);
+    while ((hr = mbedtls_ssl_handshake(&c->ssl)) != 0) {
+        char e[200];
+        if (hr == MBEDTLS_ERR_SSL_WANT_READ || hr == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+        if (hr == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
+            uint32_t fl = mbedtls_ssl_get_verify_result(&c->ssl);
+            if (fl & MBEDTLS_X509_BADCERT_EXPIRED || fl & MBEDTLS_X509_BADCERT_FUTURE)
+                snprintf(e, sizeof(e), "certificate expired or not yet valid (is the clock right? try `date`)");
+            else if (fl & MBEDTLS_X509_BADCERT_CN_MISMATCH)
+                snprintf(e, sizeof(e), "certificate is for a different host name");
+            else if (fl & MBEDTLS_X509_BADCERT_NOT_TRUSTED)
+                snprintf(e, sizeof(e), "certificate not signed by a trusted CA (%s)", CA_FILE);
+            else
+                mbedtls_x509_crt_verify_info(e, sizeof(e), "", fl);
+        } else {
+            m_strerror(hr, e, sizeof(e));
+        }
+        snprintf(err, errlen, "TLS handshake with %s failed: %s", host, e);
+        conn_close(c);
+        return -1;
+    }
+    c->tls = 1;
+    if (verbose) fprintf(stderr, "%s, %s\n", mbedtls_ssl_get_version(&c->ssl), mbedtls_ssl_get_ciphersuite(&c->ssl));
+#else
+    snprintf(err, errlen, "https needs BearSSL (rebuild after ./toolchain/get-bearssl.sh)");
+    conn_close(c);
+    return -1;
+#endif
+    return 0;
+}
+
 static struct conn *open_conn(const struct url *u, const struct rozhttp_opts *o, char *err, size_t errlen)
 {
     struct addrinfo hints, *ai;
@@ -480,66 +545,7 @@ static struct conn *open_conn(const struct url *u, const struct rozhttp_opts *o,
         tv.tv_usec = 0;
         setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }
-    if (u->https) {
-#if ROZHTTP_BEAR
-        load_anchors();
-        if (n_anchors == 0) {
-            snprintf(err, errlen, "no trusted certificates in %s", CA_FILE);
-            conn_close(c);
-            return NULL;
-        }
-        c->tls = 1;
-        br_ssl_client_init_full(&c->sc, &c->xc, anchors, n_anchors);
-        br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof(c->iobuf), 1);
-        if (!br_ssl_client_reset(&c->sc, u->host, 0)) {
-            snprintf(err, errlen, "TLS setup failed (error %d)", br_ssl_engine_last_error(&c->sc.eng));
-            conn_close(c);
-            return NULL;
-        }
-        br_sslio_init(&c->ioc, &c->sc.eng, sock_read_cb, &c->fd, sock_write_cb, &c->fd);
-#elif ROZHTTP_MBED
-        int hr;
-        if (tls_global_init() < 0) {
-            snprintf(err, errlen, "%s", m_err);
-            conn_close(c);
-            return NULL;
-        }
-        mbedtls_ssl_init(&c->ssl);
-        c->ssl_ready = 1;
-        if ((hr = mbedtls_ssl_setup(&c->ssl, &m_conf)) != 0 || (hr = mbedtls_ssl_set_hostname(&c->ssl, u->host)) != 0) {
-            m_strerror(hr, err, errlen);
-            conn_close(c);
-            return NULL;
-        }
-        mbedtls_ssl_set_bio(&c->ssl, &c->fd, m_send, m_recv, NULL);
-        while ((hr = mbedtls_ssl_handshake(&c->ssl)) != 0) {
-            char e[200];
-            if (hr == MBEDTLS_ERR_SSL_WANT_READ || hr == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-            if (hr == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
-                uint32_t fl = mbedtls_ssl_get_verify_result(&c->ssl);
-                if (fl & MBEDTLS_X509_BADCERT_EXPIRED || fl & MBEDTLS_X509_BADCERT_FUTURE)
-                    snprintf(e, sizeof(e), "certificate expired or not yet valid (is the clock right? try `date`)");
-                else if (fl & MBEDTLS_X509_BADCERT_CN_MISMATCH)
-                    snprintf(e, sizeof(e), "certificate is for a different host name");
-                else if (fl & MBEDTLS_X509_BADCERT_NOT_TRUSTED)
-                    snprintf(e, sizeof(e), "certificate not signed by a trusted CA (%s)", CA_FILE);
-                else
-                    mbedtls_x509_crt_verify_info(e, sizeof(e), "", fl);
-            } else {
-                m_strerror(hr, e, sizeof(e));
-            }
-            snprintf(err, errlen, "TLS handshake with %s failed: %s", u->host, e);
-            conn_close(c);
-            return NULL;
-        }
-        c->tls = 1;
-        if (o->verbose) fprintf(stderr, "%s, %s\n", mbedtls_ssl_get_version(&c->ssl), mbedtls_ssl_get_ciphersuite(&c->ssl));
-#else
-        snprintf(err, errlen, "https needs BearSSL (rebuild after ./toolchain/get-bearssl.sh)");
-        conn_close(c);
-        return NULL;
-#endif
-    }
+    if (u->https && conn_start_tls(c, u->host, o->verbose, err, errlen) < 0) return NULL;
     return c;
 }
 
@@ -1308,4 +1314,140 @@ void rozhttp_sha256_hex(struct rozhttp_sha256 *ctx, char out[65])
     rozhttp_sha256_update(ctx, lenb, 8);
     for (i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", (s->h[i / 4] >> (24 - 8 * (i % 4))) & 0xFF);
     out[64] = '\0';
+}
+
+/* ---------- ধাপ ৩১ক: সাধারণ TLS/TCP socket (IMAP, SMTP, POP3 ...) ----------
+ * http-এর একই সংযোগ-কোড: একই বিশ্বস্ত CA, SNI, সার্টিফিকেটের নাম যাচাই, ৩০ s পড়ার সময়সীমা।
+ * readline-এর জন্য নিজস্ব বাফার — read আর readline মিশিয়ে ডাকা যায়। */
+struct rozhttp_sock {
+    struct conn *c;
+    size_t pos, len;
+    unsigned char buf[16384];
+};
+
+rozhttp_sock *rozhttp_sock_open(const char *host, int port, int tls, char *err, size_t errlen)
+{
+    struct url u;
+    struct rozhttp_opts o;
+    rozhttp_sock *s;
+    memset(&u, 0, sizeof(u));
+    memset(&o, 0, sizeof(o));
+    if (!host || strlen(host) >= sizeof(u.host)) { snprintf(err, errlen, "bad host name"); return NULL; }
+    strcpy(u.host, host);
+    u.port = port;
+    u.https = tls ? 1 : 0;
+    o.verbose = getenv("ROZHTTP_VERBOSE") != NULL;
+    s = (rozhttp_sock *)calloc(1, sizeof(*s));
+    if (!s) { snprintf(err, errlen, "out of memory"); return NULL; }
+    s->c = open_conn(&u, &o, err, errlen);
+    if (!s->c) { free(s); return NULL; }
+    return s;
+}
+
+int rozhttp_sock_starttls(rozhttp_sock *s, const char *host, char *err, size_t errlen)
+{
+    if (s->c->tls) return 0;
+    s->pos = s->len = 0;                     /* STARTTLS-এর আগের অপঠিত বাইট নিরাপদ নয় — ফেলে দেওয়া */
+    if (conn_start_tls(s->c, host, getenv("ROZHTTP_VERBOSE") != NULL, err, errlen) < 0) {
+        s->c = NULL;                         /* conn_start_tls নিজেই বন্ধ করেছে */
+        return -1;
+    }
+    return 0;
+}
+
+int rozhttp_sock_write(rozhttp_sock *s, const void *buf, size_t len)
+{
+    if (!s || !s->c) return -1;
+    return conn_write(s->c, buf, len);
+}
+
+int rozhttp_sock_printf(rozhttp_sock *s, const char *fmt, ...)
+{
+    char small[1024], *p = small;
+    va_list ap;
+    int n, r;
+    va_start(ap, fmt);
+    n = vsnprintf(small, sizeof(small), fmt, ap);
+    va_end(ap);
+    if (n < 0) return -1;
+    if ((size_t)n >= sizeof(small)) {
+        p = (char *)malloc((size_t)n + 1);
+        if (!p) return -1;
+        va_start(ap, fmt);
+        vsnprintf(p, (size_t)n + 1, fmt, ap);
+        va_end(ap);
+    }
+    r = rozhttp_sock_write(s, p, (size_t)n);
+    if (p != small) free(p);
+    return r;
+}
+
+long rozhttp_sock_read(rozhttp_sock *s, void *buf, size_t len, char *err, size_t errlen)
+{
+    if (!s || !s->c) { snprintf(err, errlen, "not connected"); return -1; }
+    if (s->pos < s->len) {
+        size_t n = s->len - s->pos;
+        if (n > len) n = len;
+        memcpy(buf, s->buf + s->pos, n);
+        s->pos += n;
+        return (long)n;
+    }
+    return conn_read(s->c, buf, len, err, errlen);
+}
+
+long rozhttp_sock_readline(rozhttp_sock *s, char *line, size_t size, char *err, size_t errlen)
+{
+    size_t n = 0;
+    if (!s || !s->c) { snprintf(err, errlen, "not connected"); return -1; }
+    if (size == 0) return -1;
+    for (;;) {
+        while (s->pos < s->len) {
+            unsigned char ch = s->buf[s->pos++];
+            if (n + 1 < size) line[n++] = (char)ch;
+            if (ch == '\n') { line[n] = '\0'; return (long)n; }
+        }
+        {
+            long r = conn_read(s->c, s->buf, sizeof(s->buf), err, errlen);
+            if (r < 0) return -1;
+            if (r == 0) {
+                line[n] = '\0';
+                if (n == 0) snprintf(err, errlen, "connection closed by the server");
+                return n ? (long)n : -1;
+            }
+            s->pos = 0;
+            s->len = (size_t)r;
+        }
+    }
+}
+
+const char *rozhttp_sock_tls_version(rozhttp_sock *s)
+{
+    static char v[16];
+    v[0] = '\0';
+    if (!s || !s->c || !s->c->tls) return v;
+#if ROZHTTP_MBED
+    snprintf(v, sizeof(v), "%s", mbedtls_ssl_get_version(&s->c->ssl));
+#elif ROZHTTP_BEAR
+    snprintf(v, sizeof(v), "TLSv1.%d", (br_ssl_engine_get_version(&s->c->sc.eng) & 0xFF) - 1);
+#endif
+    return v;
+}
+
+int rozhttp_sock_fd(rozhttp_sock *s) { return s && s->c ? s->c->fd : -1; }
+
+int rozhttp_sock_pending(rozhttp_sock *s)
+{
+    if (!s || !s->c) return 0;
+    if (s->pos < s->len) return 1;
+#if ROZHTTP_MBED
+    if (s->c->tls && mbedtls_ssl_get_bytes_avail(&s->c->ssl) > 0) return 1;
+#endif
+    return 0;
+}
+
+void rozhttp_sock_close(rozhttp_sock *s)
+{
+    if (!s) return;
+    if (s->c) conn_close(s->c);
+    free(s);
 }

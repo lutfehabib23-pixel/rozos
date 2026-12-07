@@ -88,6 +88,25 @@ int rozhttp_get(const char *url, int out_fd, const struct rozhttp_opts *opts, st
 int rozhttp_tls_available(void);
 int rozhttp_trust_anchor_count(void);
 
+/* ---------- ধাপ ৩১ক: সাধারণ TLS/TCP socket (মেইল, যেকোনো লাইন-ভিত্তিক প্রোটোকল) ----------
+ * http-এর একই TLS (সার্টিফিকেট আর হোস্টের নাম যাচাই, TLS 1.3/1.2)। পড়ায় ৩০ s সময়সীমা।
+ * env ROZHTTP_VERBOSE থাকলে সংযোগের ধাপ stderr-এ। */
+typedef struct rozhttp_sock rozhttp_sock;
+/* tls = 1: সরাসরি TLS (যেমন 993, 465); 0: সাধারণ TCP (পরে starttls)। ব্যর্থ = NULL (err-এ কারণ) */
+rozhttp_sock *rozhttp_sock_open(const char *host, int port, int tls, char *err, size_t errlen);
+/* সাধারণ সংযোগে TLS শুরু (SMTP 587 / IMAP 143-এর STARTTLS-এর পরে)। ব্যর্থ হলে -1, তখন শুধু close চলে */
+int  rozhttp_sock_starttls(rozhttp_sock *s, const char *host, char *err, size_t errlen);
+int  rozhttp_sock_write(rozhttp_sock *s, const void *buf, size_t len);   /* পুরোটা লিখে 0, নইলে -1 */
+int  rozhttp_sock_printf(rozhttp_sock *s, const char *fmt, ...);        /* 0 / -1 */
+/* > 0 বাইট, 0 = সংযোগ শেষ, < 0 = ত্রুটি */
+long rozhttp_sock_read(rozhttp_sock *s, void *buf, size_t len, char *err, size_t errlen);
+/* '\n' পর্যন্ত এক লাইন (সহ; লম্বা হলে বাকিটা বাদ) — দৈর্ঘ্য, -1 = ত্রুটি/সংযোগ শেষ */
+long rozhttp_sock_readline(rozhttp_sock *s, char *line, size_t size, char *err, size_t errlen);
+const char *rozhttp_sock_tls_version(rozhttp_sock *s);   /* "TLSv1.3" / "TLSv1.2" / "" */
+int  rozhttp_sock_fd(rozhttp_sock *s);                    /* poll()-এর জন্য */
+int  rozhttp_sock_pending(rozhttp_sock *s);               /* 1 = poll ছাড়াই পড়ার মতো বাইট বাফারে আছে */
+void rozhttp_sock_close(rozhttp_sock *s);
+
 /* SHA-256 (rozpkg-এর যাচাই) — BearSSL না থাকলে নিজস্ব ছোট বাস্তবায়ন */
 struct rozhttp_sha256 { unsigned char opaque[128]; };
 void rozhttp_sha256_init(struct rozhttp_sha256 *s);

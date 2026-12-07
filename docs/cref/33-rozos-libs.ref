@@ -172,6 +172,58 @@ int main(void)
 }
 @end
 
+@entry rozhttp_sock_open
+@also rozhttp_sock rozhttp_sock_starttls rozhttp_sock_write rozhttp_sock_printf rozhttp_sock_read rozhttp_sock_readline rozhttp_sock_tls_version rozhttp_sock_fd rozhttp_sock_pending rozhttp_sock_close
+@header rozhttp.h
+@syntax rozhttp_sock *rozhttp_sock_open(const char *host, int port, int tls, char *err, size_t errlen);
+@syntax int  rozhttp_sock_starttls(rozhttp_sock *s, const char *host, char *err, size_t errlen);
+@syntax int  rozhttp_sock_write(rozhttp_sock *s, const void *buf, size_t len);
+@syntax int  rozhttp_sock_printf(rozhttp_sock *s, const char *fmt, ...);
+@syntax long rozhttp_sock_read(rozhttp_sock *s, void *buf, size_t len, char *err, size_t errlen);
+@syntax long rozhttp_sock_readline(rozhttp_sock *s, char *line, size_t size, char *err, size_t errlen);
+@syntax const char *rozhttp_sock_tls_version(rozhttp_sock *s);
+@syntax int  rozhttp_sock_fd(rozhttp_sock *s);
+@syntax int  rozhttp_sock_pending(rozhttp_sock *s);
+@syntax void rozhttp_sock_close(rozhttp_sock *s);
+@summary A TCP connection with optional TLS, for any line protocol: IMAP, SMTP, POP3 ... (0.32.0).
+@desc
+The same TLS as https (TLS 1.3 or 1.2, the certificate must be signed by
+a CA in /etc/ssl/certs.pem and be for host). tls = 1 starts TLS at once
+(ports 993, 465, 995); tls = 0 is plain TCP - for "STARTTLS" send the
+protocol's command, read its OK, then call rozhttp_sock_starttls (on
+failure the connection is gone: only rozhttp_sock_close is left).
+write sends everything, printf formats first. read returns what has
+come (from the buffer of readline first), readline one line up to and
+with '\n'. Reads wait at most 30 seconds. rozhttp_sock_fd is for poll();
+check rozhttp_sock_pending first - data may already sit in a buffer.
+With the environment variable ROZHTTP_VERBOSE set, the connection steps
+go to stderr. rozmail (rozpkg) is built on this.
+@returns
+open: the connection, or NULL (err says why); starttls, write, printf:
+0 or -1; read: bytes, 0 = the server closed, -1 = error; readline: the
+line length, -1 = error or closed; tls_version: "TLSv1.3", "TLSv1.2" or "".
+@see rozhttp_request
+@check compile
+@example
+#include <stdio.h>
+#include <string.h>
+#include <rozhttp.h>
+
+/* the first line an SMTP server says (Gmail: smtp.gmail.com, TLS on 465) */
+int main(void)
+{
+    char err[256], line[512];
+    rozhttp_sock *s = rozhttp_sock_open("smtp.gmail.com", 465, 1, err, sizeof(err));
+    if (!s) { printf("no: %s\n", err); return 1; }
+    printf("%s: ", rozhttp_sock_tls_version(s));
+    if (rozhttp_sock_readline(s, line, sizeof(line), err, sizeof(err)) > 0) printf("%s", line);
+    rozhttp_sock_printf(s, "QUIT\r\n");
+    if (rozhttp_sock_readline(s, line, sizeof(line), err, sizeof(err)) > 0) printf("%s", line);
+    rozhttp_sock_close(s);
+    return 0;
+}
+@end
+
 @entry rozhttp_sha256_init
 @also rozhttp_sha256_update rozhttp_sha256_hex rozhttp_sha256 sha256
 @header rozhttp.h

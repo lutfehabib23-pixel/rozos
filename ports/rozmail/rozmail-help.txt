@@ -1,0 +1,81 @@
+# rozmail - email (package)
+Read and write email on rozOS: folders, the message list, reading
+(HTML mail is shown as text), Reply / Reply all / Forward, attachments,
+search, Bangla. It talks IMAP (incoming) and SMTP (outgoing) over TLS
+1.3/1.2 with certificate checks. Works with Gmail now; any other IMAP/SMTP
+server too (your own domain later - only the server names change).
+Start > Network > Mail, or `rozmail` in a terminal.
+Install: `rozpkg install rozmail` (the panel item needs rozOS 0.31.3+,
+building it again from /usr/src/rozmail needs 0.32.0+)
+
+== Gmail: the App Password (once) ==
+Gmail does not take your normal password from mail programs.
+  1. On a phone or PC: myaccount.google.com > Security >
+     turn on 2-Step Verification.
+  2. Open myaccount.google.com/apppasswords, type a name (rozOS),
+     Create. Google shows 16 letters.
+  3. Open Mail on rozOS: write your name, address and those 16 letters,
+     then "Check and save". Spaces in the password do not matter.
+Servers (already filled in): imap.gmail.com 993, smtp.gmail.com 465.
+Work/school Google accounts: the admin may have turned App Passwords off.
+Outlook.com / Hotmail do not take passwords any more (only OAuth) - not
+yet supported.
+
+== The window ==
+Left: folders (Inbox, Starred, Sent Mail, Drafts, All Mail, Spam, Trash,
+your labels). Middle: the newest 100 messages - a bar and bold name =
+unread, + = attachment; "Load older" at the end. Right: the message.
+  Ctrl+N        new message (its own window)
+  Ctrl+R        reply        Ctrl+E  reply all     Ctrl+L  forward
+  Del           delete (moves it to Trash; in Trash: for ever)
+  Ctrl+U        mark read / unread
+  Ctrl+F        search (Gmail: the same as the search box on the web,
+                e.g. from:bank has:attachment); Esc = back to the folder
+  F5            check for new mail      Ctrl+C  copy the message text
+  Up / Down     next / previous message, PgUp / PgDn scroll it
+Right-click a message for the same menu. Click an attachment: Open
+(pictures in Images, PDF in rozpdf, .docx/.rwd in rozword, text in
+Notepad), Save to Downloads (~/Downloads), Save as..., Save all.
+
+== Writing ==
+To, Cc (and Bcc), Subject, the text, "Attach file..." (Ctrl+O).
+Ctrl+Enter or Send. Ctrl+Space switches to Bangla typing ([[bangla]]).
+Several addresses: separate them with commas. Gmail keeps a copy in
+Sent Mail by itself.
+
+== In the top panel ==
+Left of the clock: an envelope, with the number of unread messages in the
+Inbox (orange dot). Click it to open Mail. `rozmail --tray` does this:
+the desktop starts it from /usr/share/autostart/rozmail.app, it checks
+every 5 minutes (at once after the account changes). It needs the
+panel items of rozOS 0.31.3 or newer ([[desktop]]).
+
+== Terminal ==
+  rozmail setup                        the account (asks for everything)
+  rozmail folders                      folder names on the server
+  rozmail list [FOLDER] [-n N]         newest N (* unread, [+] attachment)
+  rozmail read UID [-f FOLDER] [-s DIR]   show one; -s saves attachments
+  rozmail send -t TO [-c CC] [-b BCC] -s SUBJECT [-a FILE]... [-f FILE]
+                                       (the text from FILE or from stdin)
+  rozmail unread                       unread in the Inbox
+Example: `echo "hello from rozOS" | rozmail send -t me@gmail.com -s Hi`
+
+== Where things are ==
+  ~/.config/rozmail/account   name, address, servers; the password is
+                              encrypted (ChaCha20-Poly1305) with
+  ~/.config/rozmail/.key      a random key made on this machine - so the
+                              account file alone is useless elsewhere.
+                              Anyone who can read both can read the
+                              password: rozOS has one user.
+  ~/.cache/rozmail/           opened messages (.eml) and the folder lists,
+                              shown at once next time. Safe to delete.
+
+== Problems ==
+  "login failed"           wrong address or App Password (make a new one)
+  "certificate ..."        the clock is wrong - see [[time]]
+  "connect to ..."         no internet - see [[network]]
+  slow first open          a big mailbox: only the newest 100 are loaded
+
+== Build it yourself ==
+/usr/src/rozmail: `make` (TCC) or `make CC=gcc`, `make install`.
+The network part is rozhttp_sock_* in librozhttp ([[rozhttp]]).
