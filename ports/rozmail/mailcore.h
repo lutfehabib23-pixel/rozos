@@ -75,6 +75,7 @@ struct mc_header {
     char to[300];
     char subject[300];
     char msgid[200];
+    int  marked;                /* ধাপ ৩১গ: জানালায় একসাথে বাছাই (mailcore ছোঁয় না) */
 };
 
 int  imap_open(struct imap *im, const struct mc_account *a);          /* সংযোগ + LOGIN; 0 / -1 (im->err) */
@@ -88,6 +89,27 @@ int  imap_headers(struct imap *im, long seq_hi, int count, struct mc_header **ou
 int  imap_fetch_body(struct imap *im, long uid, char **msg, size_t *len);   /* পুরো .eml, \Seen বসায় না */
 int  imap_set_flag(struct imap *im, long uid, const char *flag, int on);  /* "\\Seen" ... */
 int  imap_move(struct imap *im, long uid, const char *dest_raw);     /* MOVE, নইলে COPY+Deleted+EXPUNGE */
+/* ধাপ ৩১গ: একসাথে কয়েকটা — uidset = "12,15,20" (IMAP sequence set) */
+int  imap_set_flag_set(struct imap *im, const char *uidset, const char *flag, int on);
+int  imap_move_set(struct imap *im, const char *uidset, const char *dest_raw);
+int  imap_delete_set(struct imap *im, const char *uidset);          /* \Deleted + EXPUNGE (Trash-এ থাকলে) */
+/* ধাপ ৩১গ: মেইলের গঠন (BODYSTRUCTURE) — বড় মেইলে আগে শুধু লেখা, অ্যাটাচমেন্ট পরে দরকার হলে */
+struct mc_bpart {
+    char section[32];           /* "1", "2.1" ... — BODY[section] */
+    char type[96];              /* text/plain ... (ছোট হাতের) */
+    char charset[32];
+    char enc[24];
+    char name[256];             /* ফাইলের নাম (খোলা UTF-8) */
+    long size;                  /* এনকোড করা মাপ (বাইট) */
+    int  attach;                /* 1 = অ্যাটাচমেন্ট হিসেবে দেখানো */
+    int  alt;                   /* >0 = একই multipart/alternative দল */
+    int  related_inline;        /* html-এর ভেতরের ছবি (দেখানো নয়) */
+};
+/* *size = পুরো মেইলের মাপ; *hdr = হেডার (malloc) */
+int  imap_structure(struct imap *im, long uid, struct mc_bpart **parts, int *n, long *size, char **hdr, size_t *hlen);
+int  imap_fetch_section(struct imap *im, long uid, const char *section, char **data, size_t *len);
+/* বড় literal পড়ার অগ্রগতি (worker থ্রেড থেকে ডাকা হয়; NULL = নেই) */
+extern void (*mc_progress)(size_t done, size_t total);
 int  imap_unseen(struct imap *im, const char *raw);                   /* STATUS UNSEEN; -1 = ভুল */
 /* folder-এ খোঁজা (Gmail-এ X-GM-RAW, নইলে TEXT) — uid-গুলো (বড় আগে), free(*uids) */
 int  imap_search(struct imap *im, const char *text, long **uids, int *n);
@@ -115,6 +137,8 @@ int  smtp_check(const struct mc_account *a, char *err);
 
 /* ---------- MIME (পড়া) ---------- */
 struct mc_part {
+    char section[32];           /* ধাপ ৩১গ: lazy হলে কোন অংশ নামাতে হবে */
+    int  lazy;                  /* 1 = এখনো নামানো হয়নি (data NULL), 2 = নামানো (data malloc করা, নিজের) */
     char name[256];             /* ফাইলের নাম (UTF-8) */
     char type[96];              /* image/png ... */
     const char *data;           /* কাঁচা (এনকোড করা) অংশ — msg-এর ভেতরে */
@@ -133,6 +157,12 @@ int  mc_parse(const char *msg, size_t len, struct mc_view *v);    /* msg বে�
 void mc_view_free(struct mc_view *v);
 int  mc_part_save(const struct mc_part *p, const char *path, char *err);   /* খুলে ফাইলে */
 void mc_html_to_text(struct mbuf *out, const char *html, size_t n);
+/* ধাপ ৩১গ: হেডার + BODYSTRUCTURE + নামানো লেখার অংশ থেকে view (বড় মেইল) —
+ * texts[i] = parts[i]-এর কাঁচা লেখা (নামানো না হলে NULL); অ্যাটাচমেন্ট lazy */
+int  mc_view_from_structure(struct mc_view *v, const char *hdr, size_t hlen, const struct mc_bpart *parts, int n,
+                            char *const *texts, const size_t *tlens);
+/* কোন অংশগুলো লেখা হিসেবে নামাতে হবে (alternative-এ plain আগে) — 1 = নামাও */
+void mc_pick_text_parts(const struct mc_bpart *parts, int n, int *want);
 /* "Name <a@b>" থেকে ঠিকানা বা নাম */
 void mc_addr_email(const char *in, char *out, size_t size);
 void mc_addr_name(const char *in, char *out, size_t size);

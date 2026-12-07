@@ -1,4 +1,9 @@
-/* rozmail 1.0 — rozOS-এর ইমেইল (ধাপ ৩১ক)
+/* rozmail 1.1 — rozOS-এর ইমেইল (ধাপ ৩১ক; ১.১ = ধাপ ৩১গ)
+ *
+ * 1.1: কয়েকটা মেইল একসাথে বাছাই (Ctrl/Shift+ক্লিক, Ctrl+A, Shift+তীর) — Delete/Mark read একবারে;
+ *      Windows-এর মতো হালকা রং (সাদা পড়ার পাতা, হালকা ধূসর তালিকা, কালো লেখা);
+ *      বড় মেইল (> ৩০০ KB): আগে শুধু লেখা (BODYSTRUCTURE), অ্যাটাচমেন্ট দরকার হলে — % দেখিয়ে;
+ *      প্যানেলের ✉ বুটের সাথে সাথে (নেট আসার আগেই), প্রথম ৩ মিনিট ১০ সেকেন্ড পরপর চেষ্টা।
  *
  *   rozmail                     জানালা: ফোল্ডার, মেইলের তালিকা, পড়া, Reply/Forward, অ্যাটাচমেন্ট
  *   rozmail --compose [FILE]    নতুন মেইলের জানালা (FILE = আগে থেকে ভরা: Reply/Forward)
@@ -20,18 +25,20 @@
 #include <termios.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <rozos.h>
 #include <rozui.h>
 #include <rozgfx.h>
 #include "mailcore.h"
 
 #define APP        "rozmail"
-#define VERSION    "1.0"
+#define VERSION    "1.1"
 #define PANEL_DIR  "/tmp/.rozpanel"
 #define PANEL_FILE "/tmp/.rozpanel/rozmail"
 #define PANEL_PID  "/tmp/.rozpanel/rozmail.pid"
 #define ICON_DIR   "/usr/share/rozmail"
 #define SELF_BIN   "/usr/bin/rozmail"
 #define PAGE       100                      /* একবারে কয়টা মেইলের হেডার */
+#define BIG_MAIL   (300 * 1024)             /* এর চেয়ে বড় মেইলে আগে শুধু লেখা (৩১গ) */
 
 static struct mc_account g_acct;
 static int g_have_acct;
@@ -74,7 +81,8 @@ static void write_panel(int unseen)
     if (!f) return;
     fprintf(f, "icon=%s/%s.png\n", ICON_DIR, unseen > 0 ? "mail-new" : "mail");
     if (unseen > 0) fprintf(f, "text=%d\n", unseen);
-    fprintf(f, "tip=%d unread\nclick=rozmail\n", unseen > 0 ? unseen : 0);
+    if (unseen >= 0) fprintf(f, "tip=%d unread\n", unseen);
+    fprintf(f, "click=rozmail\n");
     fclose(f);
     rename(tmp, PANEL_FILE);
 }
@@ -333,7 +341,17 @@ static int tray_running(void)
     if (!f) return 0;
     if (fscanf(f, "%d", &pid) != 1) pid = 0;
     fclose(f);
-    return pid > 0 && pid != (int)getpid() && kill(pid, 0) == 0;
+    if (!(pid > 0 && pid != (int)getpid() && kill(pid, 0) == 0)) return 0;
+    {   /* ৩১গ: সত্যিই rozmail কিনা (বুটে pid নম্বর আবার ব্যবহার হয়) */
+        static char buf[16384];
+        long n = rozos_proc_list(buf, sizeof(buf) - 1);
+        char *line;
+        if (n <= 0) return 1;
+        buf[n] = '\0';
+        for (line = strtok(buf, "\n"); line; line = strtok(NULL, "\n"))
+            if (atoi(line) == pid) return strstr(line, "rozmail") != NULL;
+        return 0;
+    }
 }
 
 static void start_tray(void)
@@ -357,7 +375,8 @@ static long file_mtime(const char *p)
 static int tray_main(void)
 {
     char acct_path[600], poke[64];
-    long next = 0, seen_acct = -1, seen_poke = 0;
+    long next = 0, seen_acct = -1, seen_poke = 0, started = (long)time(NULL);
+    int shown = 0;
     FILE *f;
     if (tray_running()) return 0;
     mkdir(PANEL_DIR, 0777);
@@ -373,13 +392,16 @@ static int tray_main(void)
         if (now >= next) {
             struct imap im;
             g_have_acct = mc_account_load(&g_acct);
-            if (!g_have_acct || !g_acct.pass[0]) { unlink(PANEL_FILE); next = now + 60; }
-            else if (imap_open(&im, &g_acct) == 0) {
-                int u = imap_unseen(&im, "INBOX");
-                imap_close(&im);
-                if (u >= 0) write_panel(u);
-                next = now + 5 * 60;
-            } else next = now + 60;
+            if (!g_have_acct || !g_acct.pass[0]) { unlink(PANEL_FILE); shown = 0; next = now + 60; }
+            else {
+                if (!shown) { write_panel(-1); shown = 1; }     /* ৩১গ: নেট আসার আগেই ✉ (সংখ্যা পরে) */
+                if (imap_open(&im, &g_acct) == 0) {
+                    int u = imap_unseen(&im, "INBOX");
+                    imap_close(&im);
+                    if (u >= 0) write_panel(u);
+                    next = now + 5 * 60;
+                } else next = now + (now - started < 180 ? 10 : 60);   /* বুটের পরে নেট দেরিতে আসে */
+            }
         }
         sleep(5);
     }
@@ -397,6 +419,19 @@ static uint32_t mix(uint32_t a, uint32_t b, int pct)
     int br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
     return GFX_RGB(ar + (br - ar) * pct / 100, ag + (bg - ag) * pct / 100, ab + (bb - ab) * pct / 100);
 }
+
+/* ধাপ ৩১গ: Windows-এর মতো হালকা রং — তালিকা/ফোল্ডার হালকা ধূসর, পড়ার পাতা সাদা, লেখা কালো */
+#define C_LIST     GFX_RGB(240, 240, 240)
+#define C_FOLDERS  GFX_RGB(232, 232, 232)
+#define C_HOVER    GFX_RGB(226, 230, 236)
+#define C_SEL      GFX_RGB(204, 228, 255)
+#define C_LINE     GFX_RGB(214, 214, 214)
+#define C_TEXT     GFX_RGB(0, 0, 0)
+#define C_TEXT2    GFX_RGB(70, 70, 70)
+#define C_DIM      GFX_RGB(110, 110, 110)
+#define C_ACCENT   GFX_RGB(0, 103, 192)
+#define C_PAGE     GFX_RGB(255, 255, 255)
+#define C_CHIP     GFX_RGB(236, 236, 236)
 
 /* এক লাইনে না আঁটলে "…" দিয়ে কাটা */
 static void fit_text(gfx_font *f, const char *s, int w, char *out, size_t size)
@@ -680,7 +715,7 @@ static int compose_main(const char *draft)
 /* ====================================================================== */
 /*  মূল জানালা: কাজের থ্রেড                                                 */
 /* ====================================================================== */
-enum { J_NONE, J_START, J_SELECT, J_MORE, J_BODY, J_DELETE, J_SEEN, J_SEARCH, J_SETUP, J_UNSEEN };
+enum { J_NONE, J_START, J_SELECT, J_MORE, J_BODY, J_DELETE, J_SEEN, J_SEARCH, J_SETUP, J_UNSEEN, J_PART, J_FULL };
 
 struct job {
     int type;
@@ -690,6 +725,9 @@ struct job {
     int flag;
     char text[256];
     struct mc_account acct;      /* J_SETUP */
+    char *set;                   /* ৩১গ: J_DELETE/J_SEEN কয়েকটা — "12,15,20" (malloc; থ্রেড ছাড়ে) */
+    char section[32];            /* J_PART: কোন অংশ */
+    int part, action;            /* J_PART: g_view.parts-এর নম্বর, শেষে কী করা (১ খোলা, ২ Downloads, ৩ Save as, ৪ সব) */
 };
 struct result {
     int type, ok;
@@ -700,6 +738,10 @@ struct result {
     char *msg; size_t msglen; long uid;
     int unseen;
     char folder[256];
+    struct mc_view view;         /* ৩১গ: বড় মেইল — থ্রেডেই বানানো (has_view) */
+    int has_view;
+    char *set;                   /* J_DELETE/J_SEEN কয়েকটা */
+    int part, action;
 };
 
 static struct imap g_im;
@@ -708,6 +750,9 @@ static volatile int g_busy;
 static struct result *g_res;      /* থ্রেড শেষ হলে (g_mx-এর ভেতরে) */
 static long g_busy_since;
 static char g_busy_what[160];
+static volatile size_t g_pdone, g_ptotal;     /* ৩১গ: বড় অংশ নামানোর অগ্রগতি */
+
+static void job_progress(size_t done, size_t total) { g_pdone = done; g_ptotal = total; }
 
 static int net_error(const char *e)
 {
@@ -778,11 +823,40 @@ static int run_job(struct job *j, struct result *r)
         free(uids);
         return 0;
     }
-    case J_BODY: {
+    case J_BODY:
+    case J_FULL: {               /* ৩১গ: J_FULL = সবসময় পুরো মেইল (Forward-এ অ্যাটাচমেন্টসহ) */
         char path[800];
         if (strcmp(im->selected, j->folder) && imap_select(im, j->folder) < 0) break;
         eml_path(j->folder, im->uidvalidity, j->uid, path, sizeof(path));
         if (read_whole(path, &r->msg, &r->msglen) < 0) {
+            /* ৩১গ: বড় মেইলে আগে গঠন + লেখা — অ্যাটাচমেন্ট পরে (J_PART) */
+            if (j->type == J_BODY) {
+                struct mc_bpart *bp = NULL;
+                int nb = 0, i, *want;
+                long size = 0;
+                char *hdr = NULL;
+                size_t hl = 0;
+                if (imap_structure(im, j->uid, &bp, &nb, &size, &hdr, &hl) == 0 && size > BIG_MAIL && nb > 0) {
+                    char **texts = (char **)calloc((size_t)nb, sizeof(char *));
+                    size_t *tl = (size_t *)calloc((size_t)nb, sizeof(size_t));
+                    want = (int *)calloc((size_t)nb, sizeof(int));
+                    if (texts && tl && want) {
+                        mc_pick_text_parts(bp, nb, want);
+                        for (i = 0; i < nb; i++)
+                            if (want[i]) imap_fetch_section(im, j->uid, bp[i].section, &texts[i], &tl[i]);
+                        mc_view_from_structure(&r->view, hdr, hl, bp, nb, texts, tl);
+                        r->has_view = 1;
+                        for (i = 0; i < nb; i++) free(texts[i]);
+                    }
+                    free(texts); free(tl); free(want); free(bp); free(hdr);
+                    if (r->has_view) {
+                        if (j->flag) imap_set_flag(im, j->uid, "\\Seen", 1);
+                        r->uid = j->uid;
+                        r->unseen = imap_unseen(im, "INBOX");
+                        return 0;
+                    }
+                } else { free(bp); free(hdr); }
+            }
             if (imap_fetch_body(im, j->uid, &r->msg, &r->msglen) < 0) break;
             {
                 char dir[600];
@@ -797,21 +871,33 @@ static int run_job(struct job *j, struct result *r)
         r->unseen = imap_unseen(im, "INBOX");
         return 0;
     }
-    case J_DELETE:
+    case J_DELETE: {
+        char one[24];
+        const char *set = j->set ? j->set : one;
+        snprintf(one, sizeof one, "%ld", j->uid);
         if (strcmp(im->selected, j->folder) && imap_select(im, j->folder) < 0) break;
-        if (j->dest[0]) { if (imap_move(im, j->uid, j->dest) < 0) break; }
-        else {
-            if (imap_set_flag(im, j->uid, "\\Deleted", 1) < 0) break;
-            if ((im->caps_uidplus ? imap_cmd(im, NULL, NULL, "UID EXPUNGE %ld", j->uid) : imap_cmd(im, NULL, NULL, "EXPUNGE")) < 0) break;
-        }
+        if (j->dest[0]) { if (imap_move_set(im, set, j->dest) < 0) break; }
+        else if (imap_delete_set(im, set) < 0) break;
         r->uid = j->uid;
+        r->set = strdup(set);
         r->unseen = imap_unseen(im, "INBOX");
         return 0;
-    case J_SEEN:
+    }
+    case J_SEEN: {
+        char one[24];
+        const char *set = j->set ? j->set : one;
+        snprintf(one, sizeof one, "%ld", j->uid);
         if (strcmp(im->selected, j->folder) && imap_select(im, j->folder) < 0) break;
-        if (imap_set_flag(im, j->uid, "\\Seen", j->flag) < 0) break;
+        if (imap_set_flag_set(im, set, "\\Seen", j->flag) < 0) break;
         r->uid = j->uid;
+        r->set = strdup(set);
         r->unseen = imap_unseen(im, "INBOX");
+        return 0;
+    }
+    case J_PART:                 /* ৩১গ: বড় মেইলের একটা অ্যাটাচমেন্ট */
+        if (strcmp(im->selected, j->folder) && imap_select(im, j->folder) < 0) break;
+        if (imap_fetch_section(im, j->uid, j->section, &r->msg, &r->msglen) < 0) break;
+        r->uid = j->uid;
         return 0;
     }
     snprintf(r->err, sizeof(r->err), "%s", im->err);
@@ -822,7 +908,11 @@ static void *job_thread(void *arg)
 {
     struct job *j = (struct job *)arg;
     struct result *r = (struct result *)calloc(1, sizeof(*r));
+    g_pdone = g_ptotal = 0;
+    mc_progress = job_progress;
     if (r) {
+        r->part = j->part;
+        r->action = j->action;
         r->type = j->type;
         r->unseen = -1;
         snprintf(r->folder, sizeof(r->folder), "%s", j->folder);
@@ -833,6 +923,8 @@ static void *job_thread(void *arg)
             if (g_im.s) { rozhttp_sock_close(g_im.s); g_im.s = NULL; }
             memset(r, 0, sizeof(*r));
             r->type = j->type;
+            r->part = j->part;
+            r->action = j->action;
             r->unseen = -1;
             snprintf(r->folder, sizeof(r->folder), "%s", j->folder);
             g_im.selected[0] = '\0';
@@ -840,6 +932,7 @@ static void *job_thread(void *arg)
             if (!r->ok && !r->err[0]) snprintf(r->err, sizeof(r->err), "%s", keep.err);
         }
     }
+    free(j->set);
     free(j);
     pthread_mutex_lock(&g_mx);
     g_res = r;
@@ -851,14 +944,15 @@ static int start_job(struct job *src, const char *what)
 {
     pthread_t th;
     struct job *j;
-    if (g_busy) return -1;
+    if (g_busy) { free(src->set); src->set = NULL; return -1; }
     j = (struct job *)malloc(sizeof(*j));
-    if (!j) return -1;
+    if (!j) { free(src->set); src->set = NULL; return -1; }
     *j = *src;
+    src->set = NULL;                             /* থ্রেড এখন মালিক */
     g_busy = 1;
     g_busy_since = gfx_ticks_ms();
     snprintf(g_busy_what, sizeof(g_busy_what), "%s", what);
-    if (pthread_create(&th, NULL, job_thread, j) != 0) { g_busy = 0; free(j); return -1; }
+    if (pthread_create(&th, NULL, job_thread, j) != 0) { g_busy = 0; free(j->set); free(j); return -1; }
     pthread_detach(th);
     return 0;
 }
@@ -959,6 +1053,9 @@ static void index_load(void)
 
 static void view_clear(void)
 {
+    int i;
+    for (i = 0; i < g_view.nparts; i++)                  /* ৩১গ: পরে নামানো অ্যাটাচমেন্ট */
+        if (g_view.parts[i].lazy == 2) free((void *)g_view.parts[i].data);
     mc_view_free(&g_view);
     free(g_msg); g_msg = NULL; g_msglen = 0;
     free(g_lines); g_lines = NULL; g_nlines = 0; g_ltop = 0; g_wrap_w = 0;
@@ -1005,6 +1102,36 @@ static void open_message(int i)
     j.flag = !g_hdrs[i].seen;
     snprintf(j.folder, sizeof(j.folder), "%s", g_folder);
     start_job(&j, "Loading the message");
+}
+
+static void compose(int kind);
+static void attachment_do(int i, int c);
+
+/* ৩১গ: uid কি "12,15,20" সেটে আছে */
+static int uid_in_set(long uid, const char *set)
+{
+    const char *p = set;
+    if (!set) return 0;
+    while (*p) {
+        if (atol(p) == uid) return 1;
+        p = strchr(p, ',');
+        if (!p) break;
+        p++;
+    }
+    return 0;
+}
+
+/* ৩১গ: বাছাই করা মেইলগুলোর uid সেট (কোনোটা marked না থাকলে g_hsel) — malloc, NULL = কিছু নেই */
+static char *marked_set(int *count)
+{
+    struct mbuf b = { 0 };
+    int i, n = 0;
+    for (i = 0; i < g_nhdrs; i++)
+        if (g_hdrs[i].marked) { mb_printf(&b, "%s%ld", n ? "," : "", g_hdrs[i].uid); n++; }
+    if (!n && g_hsel >= 0 && g_hsel < g_nhdrs) { mb_printf(&b, "%ld", g_hdrs[g_hsel].uid); n = 1; }
+    if (count) *count = n;
+    if (!n) { mb_free(&b); return NULL; }
+    return mb_take(&b);
 }
 
 static void apply_result(struct result *r)
@@ -1074,11 +1201,17 @@ static void apply_result(struct result *r)
         g_searching = 1;
         snprintf(g_status, sizeof(g_status), "%d found for \"%s\" (Esc = back)", g_nhdrs, g_search);
         break;
-    case J_BODY: {
+    case J_BODY:
+    case J_FULL: {
         int i;
         view_clear();
-        g_msg = r->msg; g_msglen = r->msglen; r->msg = NULL;
-        mc_parse(g_msg, g_msglen, &g_view);
+        if (r->has_view) {                                     /* ৩১গ: বড় মেইল — লেখা আছে, অ্যাটাচমেন্ট পরে */
+            g_view = r->view;
+            memset(&r->view, 0, sizeof(r->view));
+        } else {
+            g_msg = r->msg; g_msglen = r->msglen; r->msg = NULL;
+            mc_parse(g_msg, g_msglen, &g_view);
+        }
         g_view_uid = r->uid;
         for (i = 0; i < g_nhdrs; i++)
             if (g_hdrs[i].uid == r->uid) {
@@ -1091,30 +1224,43 @@ static void apply_result(struct result *r)
                 }
             }
         g_status[0] = '\0';
+        if (r->type == J_FULL) compose(3);                    /* Forward-এর জন্য পুরোটা আনা হয়েছিল */
         break;
     }
+    case J_PART:                                             /* ৩১গ: নামানো অ্যাটাচমেন্ট — তারপর যা চাওয়া হয়েছিল */
+        if (r->uid == g_view_uid && r->part >= 0 && r->part < g_view.nparts && g_view.parts[r->part].lazy == 1) {
+            struct mc_part *pp = &g_view.parts[r->part];
+            pp->data = r->msg; pp->len = r->msglen; pp->lazy = 2; r->msg = NULL;
+            g_status[0] = '\0';
+            attachment_do(r->part, r->action);
+        }
+        break;
     case J_DELETE: {
-        int i;
+        int i, n = 0;
         for (i = 0; i < g_nhdrs; i++)
-            if (g_hdrs[i].uid == r->uid) {
+            if (uid_in_set(g_hdrs[i].uid, r->set)) {
+                if (g_view_uid == g_hdrs[i].uid) view_clear();
                 memmove(g_hdrs + i, g_hdrs + i + 1, sizeof(*g_hdrs) * (size_t)(g_nhdrs - i - 1));
                 g_nhdrs--;
                 if (g_exists > 0) g_exists--;
-                break;
+                if (i < g_hsel || (i == g_hsel && g_hsel > 0 && g_hsel >= g_nhdrs)) g_hsel--;
+                i--;
+                n++;
             }
-        if (g_view_uid == r->uid) view_clear();
         if (g_hsel >= g_nhdrs) g_hsel = g_nhdrs - 1;
-        snprintf(g_status, sizeof(g_status), "Deleted.");
+        if (g_hsel >= 0) g_hdrs[g_hsel].marked = 1;
+        snprintf(g_status, sizeof(g_status), n > 1 ? "Deleted %d messages." : "Deleted.", n);
         if (g_hsel >= 0) open_message(g_hsel);
         break;
     }
     case J_SEEN: {
         int i;
-        for (i = 0; i < g_nhdrs; i++) if (g_hdrs[i].uid == r->uid) g_hdrs[i].seen = !g_hdrs[i].seen;
+        for (i = 0; i < g_nhdrs; i++) if (uid_in_set(g_hdrs[i].uid, r->set)) g_hdrs[i].seen = r->action;
         break;
     }
     }
-    free(r->folders); free(r->hdrs); free(r->msg);
+    mc_view_free(&r->view);
+    free(r->folders); free(r->hdrs); free(r->msg); free(r->set);
     free(r);
 }
 
@@ -1161,6 +1307,20 @@ static void compose(int kind)     /* 0 = নতুন, 1 = Reply, 2 = Reply all,
     FILE *f;
     static int seq;
     if (kind && !g_view_uid) { snprintf(g_status, sizeof(g_status), "Open a message first."); return; }
+    if (kind == 3) {                                         /* ৩১গ: অ্যাটাচমেন্ট এখনো নামেনি — আগে পুরোটা */
+        int i, lazy = 0;
+        for (i = 0; i < g_view.nparts; i++) if (g_view.parts[i].lazy == 1) lazy = 1;
+        if (lazy) {
+            struct job j;
+            if (g_busy) return;
+            memset(&j, 0, sizeof(j));
+            j.type = J_FULL;
+            j.uid = g_view_uid;
+            snprintf(j.folder, sizeof(j.folder), "%s", g_folder);
+            start_job(&j, "Downloading the attachments");
+            return;
+        }
+    }
     argv[0] = SELF_BIN; argv[1] = "--compose"; argv[2] = NULL; argv[3] = NULL;
     if (kind) {
         const char *subj = g_view.subject ? g_view.subject : "";
@@ -1214,25 +1374,35 @@ static void delete_selected(void)
     struct job j;
     const char *trash = folder_by_role("trash");
     const char *role;
+    int n = 0;
+    char q[80];
     if (g_hsel < 0 || g_hsel >= g_nhdrs || g_busy) return;
     memset(&j, 0, sizeof(j));
     j.type = J_DELETE;
     j.uid = g_hdrs[g_hsel].uid;
+    j.set = marked_set(&n);                                  /* ৩১গ: কয়েকটা একসাথে */
     snprintf(j.folder, sizeof(j.folder), "%s", g_folder);
     role = role_of(g_folder);
     if (trash && strcmp(role, "trash")) snprintf(j.dest, sizeof(j.dest), "%s", trash);
-    else if (ui_msgbox("rozmail", "Delete this message for ever?", UI_MB_YESNO | UI_MB_QUESTION) != UI_YES) return;
-    start_job(&j, "Deleting");
+    else {
+        snprintf(q, sizeof q, n > 1 ? "Delete these %d messages for ever?" : "Delete this message for ever?", n);
+        if (ui_msgbox("rozmail", q, UI_MB_YESNO | UI_MB_QUESTION) != UI_YES) { free(j.set); return; }
+    }
+    start_job(&j, n > 1 ? "Deleting the messages" : "Deleting");
 }
 
 static void toggle_seen(void)
 {
     struct job j;
+    int i, any_unseen = 0, n = 0;
     if (g_hsel < 0 || g_hsel >= g_nhdrs || g_busy) return;
     memset(&j, 0, sizeof(j));
     j.type = J_SEEN;
     j.uid = g_hdrs[g_hsel].uid;
-    j.flag = !g_hdrs[g_hsel].seen;
+    j.set = marked_set(&n);                                  /* ৩১গ: কয়েকটা — কোনোটা না-পড়া থাকলে সব পড়া */
+    for (i = 0; i < g_nhdrs; i++) if (uid_in_set(g_hdrs[i].uid, j.set) && !g_hdrs[i].seen) any_unseen = 1;
+    j.flag = n > 1 ? any_unseen : !g_hdrs[g_hsel].seen;
+    j.action = j.flag;
     snprintf(j.folder, sizeof(j.folder), "%s", g_folder);
     start_job(&j, j.flag ? "Marking as read" : "Marking as unread");
 }
@@ -1257,13 +1427,38 @@ static void attachment_menu(int i, int x, int y)
         { "Open", NULL, 1 }, { "Save to Downloads", NULL, 2 }, { "Save as...", NULL, 3 }, { "-", NULL, 0 },
         { "Save all to Downloads", NULL, 4 }
     };
+    int c;
+    if (i < 0 || i >= g_view.nparts) return;
+    c = ui_popup_menu(M, g_view.nparts > 1 ? 5 : 3, x, y);
+    if (c > 0) attachment_do(i, c);
+}
+
+/* ৩১গ: অ্যাটাচমেন্টের কাজ (১ খোলা, ২ Downloads, ৩ Save as, ৪ সব Downloads) — বড় মেইলে অংশটা আগে নামানো */
+static void attachment_do(int i, int c)
+{
     const struct mc_part *p;
     char safe[256], path[800], err[MC_ERR];
-    int c, k;
+    int k;
     if (i < 0 || i >= g_view.nparts) return;
+    for (k = (c == 4 ? 0 : i); k < (c == 4 ? g_view.nparts : i + 1); k++)
+        if (g_view.parts[k].lazy == 1) {
+            struct job j;
+            char what[300];
+            if (g_busy) { snprintf(g_status, sizeof(g_status), "Busy - try again in a moment."); return; }
+            memset(&j, 0, sizeof(j));
+            j.type = J_PART;
+            j.uid = g_view_uid;
+            j.part = k;
+            j.action = c == 4 ? 4 : c;
+            snprintf(j.section, sizeof(j.section), "%s", g_view.parts[k].section);
+            snprintf(j.folder, sizeof(j.folder), "%s", g_folder);
+            snprintf(what, sizeof(what), "Downloading %.200s", g_view.parts[k].name);
+            start_job(&j, what);
+            if (c == 4) return;                              /* পরেরটা এই অংশ নামার পরে আবার */
+            return;
+        }
     p = &g_view.parts[i];
     mc_safe_name(p->name, safe, sizeof(safe));
-    c = ui_popup_menu(M, g_view.nparts > 1 ? 5 : 3, x, y);
     if (c == 1) {
         const char *v = viewer_for(safe);
         const char *argv[3];
@@ -1401,11 +1596,10 @@ static int g_list_rows = 8;
 
 static void draw_list(ui_ctx *u, int x, int y, int w, int h)
 {
-    const struct ui_theme *T = ui_theme_get();
     gfx_surface *S = u->s;
     int rh = 46, rows = h / rh, i, more_h = 0;
     int can_more = !g_searching && g_nhdrs > 0 && g_nhdrs < g_exists;
-    gfx_fill_rect(S, x, y, w, h, T->field);
+    gfx_fill_rect(S, x, y, w, h, C_LIST);
     if (can_more) more_h = 34;
     rows = (h - more_h) / rh;
     if (rows < 1) rows = 1;
@@ -1422,27 +1616,49 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h)
         int k = g_htop + i, ry = y + i * rh;
         const struct mc_header *m = &g_hdrs[k];
         char who[200], d[40], line[400];
-        uint32_t tc = m->seen ? T->field_text : T->text;
-        if (k == g_hsel) gfx_fill_rect(S, x, ry, w, rh, T->select);
-        else if (ui_hover(u, x, ry, w, rh)) gfx_fill_rect(S, x, ry, w, rh, mix(T->field, T->select, 40));
-        if (!m->seen) gfx_fill_rect(S, x, ry + 6, 3, rh - 12, T->accent);
+        uint32_t tc = m->seen ? C_TEXT2 : C_TEXT;
+        if (k == g_hsel || m->marked) gfx_fill_rect(S, x, ry, w, rh, C_SEL);
+        else if (ui_hover(u, x, ry, w, rh)) gfx_fill_rect(S, x, ry, w, rh, C_HOVER);
+        if (k == g_hsel && m->marked) gfx_rect(S, x, ry, w, rh, GFX_RGB(150, 190, 235));
+        if (!m->seen) gfx_fill_rect(S, x, ry + 6, 3, rh - 12, C_ACCENT);
         mc_addr_name(!strcmp(role_of(g_folder), "sent") || !strcmp(role_of(g_folder), "drafts") ? m->to : m->from, who, sizeof(who));
         mc_format_date(m->date, d, sizeof(d), 0);
         {
             int dw = gfx_text_width(g_small, d);
-            gfx_text(S, g_small, x + w - dw - 8, ry + 6, d, T->text_dim);
+            gfx_text(S, g_small, x + w - dw - 8, ry + 6, d, m->seen ? C_DIM : C_ACCENT);
             fit_text(g_font, who, w - dw - 30, line, sizeof(line));
             gfx_text(S, g_font, x + 10, ry + 4, line, tc);
             if (!m->seen) gfx_text(S, g_font, x + 11, ry + 4, line, tc);          /* মোটা */
         }
         fit_text(g_small, m->subject[0] ? m->subject : "(no subject)", w - 40, line, sizeof(line));
-        gfx_text(S, g_small, x + 10, ry + 25, line, m->seen ? T->text_dim : tc);
-        if (m->attach) gfx_text(S, g_small, x + w - 22, ry + 25, "+", T->accent);
-        gfx_hline(S, x + 6, ry + rh - 1, w - 12, mix(T->field, T->line, 50));
+        gfx_text(S, g_small, x + 10, ry + 25, line, m->seen ? C_DIM : tc);
+        if (m->attach) gfx_text(S, g_small, x + w - 22, ry + 25, "+", C_ACCENT);
+        gfx_hline(S, x + 6, ry + rh - 1, w - 12, C_LINE);
         if (ui_clicked(u, x, ry, w, rh)) {
+            int j;
             u->focus = 0;                              /* তীর-কী এবার এই তালিকায় */
-            g_hsel = k;
-            open_message(k);
+            if (u->mods & GFX_MOD_CTRL) {              /* ৩১গ: Ctrl+ক্লিক = যোগ/বাদ */
+                if (g_hsel >= 0 && g_hsel < g_nhdrs && !g_hdrs[g_hsel].marked) {
+                    int any = 0;
+                    for (j = 0; j < g_nhdrs; j++) any |= g_hdrs[j].marked;
+                    if (!any) g_hdrs[g_hsel].marked = 1;   /* আগের খোলাটাও বাছাইয়ে */
+                }
+                g_hdrs[k].marked = !g_hdrs[k].marked;
+                g_hsel = k;
+            } else if ((u->mods & GFX_MOD_SHIFT) && g_hsel >= 0) {   /* Shift+ক্লিক = মাঝের সব */
+                int a = g_hsel < k ? g_hsel : k, b = g_hsel < k ? k : g_hsel;
+                for (j = 0; j < g_nhdrs; j++) g_hdrs[j].marked = j >= a && j <= b;
+                g_hsel = k;
+                {
+                    int cnt = 0;
+                    for (j = 0; j < g_nhdrs; j++) cnt += g_hdrs[j].marked;
+                    snprintf(g_status, sizeof(g_status), "%d selected - Del deletes them, Ctrl+U marks read/unread", cnt);
+                }
+            } else {
+                for (j = 0; j < g_nhdrs; j++) g_hdrs[j].marked = 0;
+                g_hsel = k;
+                open_message(k);
+            }
         }
         if (u->rpressed && ui_hover(u, x, ry, w, rh)) {
             static const struct ui_menuitem R[] = {
@@ -1450,6 +1666,10 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h)
                 { "-", NULL, 0 }, { "Mark read / unread", NULL, M_SEEN }, { "Delete", NULL, M_DELETE }
             };
             int c;
+            if (!g_hdrs[k].marked) {                   /* বাছাইয়ের বাইরে ডান-ক্লিক = শুধু এটা */
+                int j;
+                for (j = 0; j < g_nhdrs; j++) g_hdrs[j].marked = 0;
+            }
             g_hsel = k;
             open_message(k);
             c = ui_popup_menu(R, 6, u->mx, u->my);
@@ -1459,7 +1679,7 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h)
         }
     }
     gfx_reset_clip(S);
-    if (!g_nhdrs) gfx_text(S, g_font, x + 14, y + 16, g_busy ? "Loading..." : (g_searching ? "Nothing found." : "No messages."), T->text_dim);
+    if (!g_nhdrs) gfx_text(S, g_font, x + 14, y + 16, g_busy ? "Loading..." : (g_searching ? "Nothing found." : "No messages."), C_DIM);
     if (can_more && g_htop + rows >= g_nhdrs) {
         char lbl[80];
         snprintf(lbl, sizeof(lbl), "Load older (%ld more)", g_exists - g_nhdrs);
@@ -1474,32 +1694,31 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h)
 
 static void draw_reader(ui_ctx *u, int x, int y, int w, int h)
 {
-    const struct ui_theme *T = ui_theme_get();
     gfx_surface *S = u->s;
     char line[600];
     int lh = gfx_font_height(g_font) + 4, ty, rows, i;
-    gfx_fill_rect(S, x, y, w, h, T->field);
+    gfx_fill_rect(S, x, y, w, h, C_PAGE);
     if (!g_view_uid) {
         const char *msg = g_busy && !strcmp(g_busy_what, "Loading the message") ? "Loading..." : "Select a message to read it.";
-        gfx_text(S, g_font, x + (w - gfx_text_width(g_font, msg)) / 2, y + h / 2 - 10, msg, T->text_dim);
+        gfx_text(S, g_font, x + (w - gfx_text_width(g_font, msg)) / 2, y + h / 2 - 10, msg, C_DIM);
         return;
     }
     ty = y + 10;
     fit_text(g_big, g_view.subject && *g_view.subject ? g_view.subject : "(no subject)", w - 24, line, sizeof(line));
-    gfx_text(S, g_big, x + 12, ty, line, T->text);
+    gfx_text(S, g_big, x + 12, ty, line, C_TEXT);
     ty += gfx_font_height(g_big) + 8;
     {
         char d[60], tmp[700];
         snprintf(tmp, sizeof(tmp), "From:  %s", g_view.from);
         fit_text(g_font, tmp, w - 24, line, sizeof(line));
-        gfx_text(S, g_font, x + 12, ty, line, T->text);
+        gfx_text(S, g_font, x + 12, ty, line, C_TEXT);
         ty += 20;
         snprintf(tmp, sizeof(tmp), "To:  %s%s%s", g_view.to, g_view.cc && *g_view.cc ? "   Cc: " : "", g_view.cc ? g_view.cc : "");
         fit_text(g_small, tmp, w - 24, line, sizeof(line));
-        gfx_text(S, g_small, x + 12, ty, line, T->text_dim);
+        gfx_text(S, g_small, x + 12, ty, line, C_DIM);
         ty += 18;
         snprintf(d, sizeof(d), "%s", g_view.date ? g_view.date : "");
-        gfx_text(S, g_small, x + 12, ty, d, T->text_dim);
+        gfx_text(S, g_small, x + 12, ty, d, C_DIM);
         ty += 22;
     }
     {   /* উত্তর দেওয়ার বোতাম */
@@ -1517,22 +1736,24 @@ static void draw_reader(ui_ctx *u, int x, int y, int w, int h)
             int bw;
             unsigned long kb = (unsigned long)(g_view.parts[i].size / 1024 + 1);
             fit_text(g_small, g_view.parts[i].name, 180, nm, sizeof(nm));
-            snprintf(lbl, sizeof(lbl), "%s  %lu KB", nm, kb);
+            if (kb >= 1024) snprintf(lbl, sizeof(lbl), "%s  %lu.%lu MB", nm, kb / 1024, (kb % 1024) * 10 / 1024);
+            else snprintf(lbl, sizeof(lbl), "%s  %lu KB", nm, kb);
             bw = gfx_text_width(g_small, lbl) + 34;
             if (ax + bw > x + w - 12 && ax > x + 12) { ax = x + 12; ty += ah + 6; }
-            gfx_fill_round_rect(S, ax, ty, bw, ah, 5, ui_hover(u, ax, ty, bw, ah) ? T->face_hover : T->face);
+            gfx_fill_round_rect(S, ax, ty, bw, ah, 5, ui_hover(u, ax, ty, bw, ah) ? C_HOVER : C_CHIP);
+            gfx_round_rect(S, ax, ty, bw, ah, 5, C_LINE);
             {
                 char kind = 'f';
                 const char *img = ui_file_icon(g_view.parts[i].name, 0, 0, &kind);
                 ui_draw_icon(S, ax + 5, ty + 5, 16, img, kind);
             }
-            gfx_text(S, g_small, ax + 26, ty + 5, lbl, T->text);
+            gfx_text(S, g_small, ax + 26, ty + 5, lbl, C_TEXT);
             if (ui_clicked(u, ax, ty, bw, ah) || (u->rpressed && ui_hover(u, ax, ty, bw, ah))) attachment_menu(i, u->mx, u->my);
             ax += bw + 6;
         }
         ty += ah + 8;
     }
-    gfx_hline(S, x + 8, ty, w - 16, T->line);
+    gfx_hline(S, x + 8, ty, w - 16, C_LINE);
     ty += 8;
     /* লেখা */
     if (g_wrap_w != w - 40 || !g_lines) {
@@ -1548,7 +1769,7 @@ static void draw_reader(ui_ctx *u, int x, int y, int w, int h)
     gfx_set_clip(S, x, ty, w, y + h - ty);
     for (i = 0; i < rows + 1 && g_ltop + i < g_nlines; i++) {
         const struct wline *l = &g_lines[g_ltop + i];
-        uint32_t c = (l->n > 0 && l->p[0] == '>') ? T->text_dim : T->field_text;
+        uint32_t c = (l->n > 0 && l->p[0] == '>') ? C_DIM : GFX_RGB(20, 20, 20);
         draw_wline(S, g_font, x + 16, ty + i * lh, l, c);
     }
     gfx_reset_clip(S);
@@ -1621,23 +1842,32 @@ static int main_window(void)
             }
         }
         top += 40;
-        /* ফোল্ডার */
+        /* ফোল্ডার — ৩১গ: নিজে আঁকা, হালকা ধূসর (আগে ui_do_list-এর গাঢ় রং) */
         {
-            const char *items[64];
-            static char labels[64][300];
-            int n = g_nfolders < 64 ? g_nfolders : 64, old = g_fsel, h = u->h - top - sb;
-            for (i = 0; i < n; i++) {
-                if (!strcmp(g_folders[i].role, "inbox") && g_unseen > 0) snprintf(labels[i], sizeof(labels[i]), "%s  (%d)", g_folders[i].name, g_unseen);
-                else snprintf(labels[i], sizeof(labels[i]), "%s", g_folders[i].name);
-                items[i] = labels[i];
+            int n = g_nfolders, h = u->h - top - sb, rh = 28, rows = h / rh;
+            gfx_fill_rect(S, 0, top, fw, h, C_FOLDERS);
+            gfx_vline(S, fw, top, h, C_LINE);
+            if (!n) gfx_text(S, g_small, 12, top + 12, g_busy ? "Connecting..." : "Inbox", C_DIM);
+            if (ui_hover(u, 0, top, fw, h) && u->wheel) { g_ftop += u->wheel; u->wheel = 0; }
+            if (g_ftop > n - rows) g_ftop = n - rows;
+            if (g_ftop < 0) g_ftop = 0;
+            gfx_set_clip(S, 0, top, fw, h);
+            for (i = 0; i + g_ftop < n && i < rows + 1; i++) {
+                int k = i + g_ftop, ry = top + 4 + i * rh;
+                char lbl[300], fit[300];
+                if (!strcmp(g_folders[k].role, "inbox") && g_unseen > 0) snprintf(lbl, sizeof(lbl), "%s  (%d)", g_folders[k].name, g_unseen);
+                else snprintf(lbl, sizeof(lbl), "%s", g_folders[k].name);
+                if (k == g_fsel) { gfx_fill_rect(S, 4, ry, fw - 8, rh - 2, C_SEL); gfx_fill_rect(S, 4, ry + 4, 3, rh - 10, C_ACCENT); }
+                else if (ui_hover(u, 4, ry, fw - 8, rh - 2)) gfx_fill_rect(S, 4, ry, fw - 8, rh - 2, C_HOVER);
+                fit_text(g_font, lbl, fw - 30, fit, sizeof(fit));
+                gfx_text(S, g_font, 16, ry + 5, fit, C_TEXT);
+                if (!strcmp(g_folders[k].role, "inbox") && g_unseen > 0) gfx_text(S, g_font, 17, ry + 5, fit, C_TEXT);   /* মোটা */
+                if (ui_clicked(u, 4, ry, fw - 8, rh - 2) && k != g_fsel && !g_busy) {
+                    g_fsel = k;
+                    open_folder(g_folders[k].raw, g_folders[k].name);
+                }
             }
-            if (!n) {
-                gfx_fill_rect(S, 0, top, fw, h, T->field);
-                gfx_text(S, g_small, 12, top + 12, g_busy ? "Connecting..." : "Inbox", T->text_dim);
-            } else if (ui_do_list(u, 0, top, fw, h, items, n, &g_fsel, &g_ftop) && g_fsel != old && g_fsel >= 0) {
-                if (g_busy) g_fsel = old;
-                else open_folder(g_folders[g_fsel].raw, g_folders[g_fsel].name);
-            }
+            gfx_reset_clip(S);
         }
         lw = (u->w - fw) * 40 / 100;
         if (lw < 280) lw = 280;
@@ -1646,13 +1876,33 @@ static int main_window(void)
         /* অবস্থা */
         {
             char s[400];
-            if (g_busy) snprintf(s, sizeof(s), "%s...  %ld s", g_busy_what, (gfx_ticks_ms() - g_busy_since) / 1000);
+            if (g_busy && g_ptotal > 0)               /* ৩১গ: বড় অংশ নামছে */
+                snprintf(s, sizeof(s), "%s...  %lu%% of %lu.%lu MB  (%ld s)", g_busy_what, (unsigned long)(g_pdone * 100 / g_ptotal),
+                         (unsigned long)(g_ptotal / 1048576), (unsigned long)(g_ptotal % 1048576 * 10 / 1048576),
+                         (gfx_ticks_ms() - g_busy_since) / 1000);
+            else if (g_busy) snprintf(s, sizeof(s), "%s...  %ld s", g_busy_what, (gfx_ticks_ms() - g_busy_since) / 1000);
             else snprintf(s, sizeof(s), "%s", g_status);
             ui_statusbar(S, 0, u->h - sb, u->w, sb, s);
         }
         /* কী */
         if (u->key) {
-            int k = u->key;
+            int k = u->key, shift = u->mods & GFX_MOD_SHIFT;
+            if ((k == GFX_KEY_DOWN || k == GFX_KEY_UP) && shift && g_hsel >= 0 && g_hsel < g_nhdrs) {   /* ৩১গ: Shift+তীর = বাছাই বাড়ানো */
+                int nk = g_hsel + (k == GFX_KEY_DOWN ? 1 : -1);
+                if (nk >= 0 && nk < g_nhdrs) {
+                    g_hdrs[g_hsel].marked = 1;
+                    g_hdrs[nk].marked = 1;
+                    g_hsel = nk;
+                    if (g_hsel >= g_htop + g_list_rows) g_htop = g_hsel - g_list_rows + 1;
+                    if (g_hsel < g_htop) g_htop = g_hsel;
+                }
+                k = 0;
+            } else if (k == 1) {                      /* Ctrl+A = সব বাছাই */
+                for (i = 0; i < g_nhdrs; i++) g_hdrs[i].marked = 1;
+                snprintf(g_status, sizeof(g_status), "%d selected - Del deletes them, Ctrl+U marks read/unread", g_nhdrs);
+                k = 0;
+            } else if (k == GFX_KEY_DOWN || k == GFX_KEY_UP || k == GFX_KEY_HOME || k == GFX_KEY_END)
+                for (i = 0; i < g_nhdrs; i++) g_hdrs[i].marked = 0;
             if (k == GFX_KEY_DOWN && g_hsel + 1 < g_nhdrs) { g_hsel++; if (g_hsel >= g_htop + g_list_rows) g_htop = g_hsel - g_list_rows + 1; open_message(g_hsel); }
             else if (k == GFX_KEY_DOWN && g_nhdrs && g_hsel + 1 >= g_nhdrs) load_older();     /* শেষে Down = আরও পুরোনো */
             else if (k == GFX_KEY_UP && g_hsel > 0) { g_hsel--; if (g_hsel < g_htop) g_htop = g_hsel; open_message(g_hsel); }

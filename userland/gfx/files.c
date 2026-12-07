@@ -1751,10 +1751,28 @@ static int helper_main(const char *what, const char *arg)
         snprintf(dir, sizeof(dir), "%.*s", (int)(sl - arg) ? (int)(sl - arg) : 1, arg);
         snprintf(old, sizeof(old), "%s", sl + 1);
         snprintf(name, sizeof(name), "%s", old);
-        if (gfx_init_window("Rename", 460, 170) < 0) return 1;
+        /* ধাপ ৩১গ: জানালাটাই প্রশ্নের বাক্স (আগে জানালার ভেতরে আরেকটা ui_inputbox দেখাত) */
+        if (gfx_init_window("Rename", 440, 124) < 0) return 1;
         ui_init(&U);
-        gfx_clear(U.s, ui_theme_get()->window_bg);
-        if (ui_inputbox("Rename", "New name:", name, sizeof(name)) && name[0] && strcmp(name, old)) {
+        U.want_focus = 1;
+        {
+            int answer = -1;
+            while (answer < 0 && ui_run(&U)) {
+                const struct ui_theme *T = ui_theme_get();
+                int r;
+                gfx_clear(U.s, T->window_bg);
+                gfx_text(U.s, NULL, 16, 14, "New name:", T->text);
+                r = ui_do_textbox(&U, 16, 38, U.w - 32, name, sizeof(name));
+                if (r == 2) answer = 1;
+                if (ui_do_button(&U, U.w - 192, U.h - 42, 84, 28, "OK")) answer = 1;
+                if (ui_do_button(&U, U.w - 100, U.h - 42, 84, 28, "Cancel")) answer = 0;
+                if (U.key == GFX_KEY_ESC) answer = 0;
+                if (U.key == '\n') answer = 1;
+            }
+            if (answer < 0) answer = 0;
+            if (!answer) name[0] = '\0';
+        }
+        if (name[0] && strcmp(name, old)) {
             join(b, sizeof(b), dir, name);
             if (strchr(name, '/')) ui_msgbox("Rename", "A name cannot contain '/'.", UI_MB_OK | UI_MB_ERROR);
             else if (access(b, F_OK) == 0) ui_msgbox("Rename", "That name is already used.", UI_MB_OK | UI_MB_ERROR);

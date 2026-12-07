@@ -121,6 +121,7 @@ struct usb_dev {
     uint8_t last[8];
     int held;                            /* শেষ চাপা কী (usage) — নিজে থেকে পুনরাবৃত্তি */
     uint64_t held_at, repeat_at;
+    uint64_t svc_ms;                    /* ধাপ ৩১গ: শেষবার hid_service কখন (কী-repeat-এর ভুল ঠেকাতে) */
     /* ধাপ ২৫গ: মাউস report protocol-এ (চাকা boot protocol-এ আসে না) — report descriptor থেকে */
     int hid_rlen;                        /* report descriptor-এর মাপ (HID descriptor থেকে) */
     int mlayout;                         /* 1 = নিচের ঘরগুলো ঠিক আছে */
@@ -952,6 +953,11 @@ static void hid_service(struct usb_dev *d)
     struct usb_ep *ep = &d->ep[d->iin];
     uint8_t *rep = d->ctl + 2048;
     uint64_t now = timer_uptime_ms();
+    /* ধাপ ৩১গ: অনেকক্ষণ সেবা হয়নি (controller-এ পেনড্রাইভ/USB ডিস্কে লেখা চলছিল — যেমন Ctrl+S)?
+     * তাহলে কী-ছাড়ার রিপোর্ট হয়তো জমে আছে — আগে সেটা পড়তে সময় দেওয়া, নইলে ছেড়ে দেওয়া কী
+     * (Ctrl আগে ছাড়লে শুধু 's') "ধরে রাখা" ভেবে আবার আসত */
+    if (d->kind == 2 && d->svc_ms && now - d->svc_ms > 60 && d->held && d->repeat_at < now + 150) d->repeat_at = now + 150;
+    d->svc_ms = now;
     if (d->kind == 2 && d->held && now >= d->repeat_at) {   /* কী ধরে রাখলে পুনরাবৃত্তি */
         send_sc(hid2ps2[d->held], 0);
         d->repeat_at = now + 33;

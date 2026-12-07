@@ -1,4 +1,8 @@
-/* rozWeather 1.1 — rozOS সংস্করণ (Windows 11 Weather ধাঁচের অ্যাপ)
+/* rozWeather 1.2 — rozOS সংস্করণ (Windows 11 Weather ধাঁচের অ্যাপ)
+ *
+ * 1.2 (ধাপ ৩১গ): বুটের সাথে সাথে প্যানেলে — শেষ জানা আবহাওয়া (৬ ঘণ্টার মধ্যে হলে) সাথে সাথে দেখায়,
+ *  প্রথম ৩ মিনিট নেট না পেলে ১০ সেকেন্ড পরপর চেষ্টা (আগে ১ মিনিট); পুরোনো pid ফাইলে নিজের বা অন্য
+ *  প্রোগ্রামের নম্বর থাকলে আর ভুল করে "আগেই চলছে" ভাবে না।
  *
  * 1.1 (rozpkg প্যাকেজ, ধাপ ৩০ঘ):
  *  - ওপরের প্যানেলে ঘড়ির বাঁয়ে আবহাওয়ার ছোট ছবি + তাপমাত্রা; ক্লিক করলে এই জানালা।
@@ -27,6 +31,7 @@
 #include <signal.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <rozos.h>
 #include <rozui.h>
 #include <rozhttp.h>
 
@@ -487,6 +492,35 @@ static void write_panel(const struct weather *w)
     fprintf(f, "click=weather\n");
     fclose(f);
     rename(PANEL_FILE ".tmp", PANEL_FILE);
+    {   /* ধাপ ৩১গ: পরের বুটে সাথে সাথে দেখানোর জন্য একটা কপি */
+        char cp[300];
+        FILE *in, *out;
+        const char *home = getenv("HOME");
+        snprintf(cp, sizeof cp, "%s/.config/weather-panel.txt", home && *home ? home : "/home");
+        if ((in = fopen(PANEL_FILE, "r")) != NULL) {
+            if ((out = fopen(cp, "w")) != NULL) {
+                char line[300];
+                while (fgets(line, sizeof line, in)) fputs(line, out);
+                fclose(out);
+            }
+            fclose(in);
+        }
+    }
+}
+
+/* ধাপ ৩১গ: pid-এর প্রোগ্রামের নাম name কিনা (rozos_proc_list: "pid ppid state cpu thr mem name") */
+static int pid_is(int pid, const char *name)
+{
+    static char buf[16384];
+    long n = rozos_proc_list(buf, sizeof(buf) - 1);
+    char *line;
+    if (n <= 0) return 1;                       /* জানা গেল না — kill(0)-এর ফলই মানা */
+    buf[n] = '\0';
+    for (line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
+        int p = atoi(line);
+        if (p == pid) return strstr(line, name) != NULL;
+    }
+    return 0;
 }
 
 /* পেছনের প্রোগ্রাম চলছে কিনা (pid ফাইল + kill 0) */
@@ -497,7 +531,8 @@ static int tray_running(void)
     if (!f) return 0;
     if (fscanf(f, "%d", &pid) != 1) pid = 0;
     fclose(f);
-    return pid > 0 && kill(pid, 0) == 0;
+    /* ৩১গ: নিজের নম্বর নয়, আর সত্যিই weather (বুটে pid আবার ব্যবহার হয়) */
+    return pid > 0 && pid != (int)getpid() && kill(pid, 0) == 0 && pid_is(pid, "weather");
 }
 
 /* জানালা থেকে: পেছনের প্রোগ্রাম না চললে চালু (প্যাকেজ বসানোর পরে প্রথমবার) */
@@ -517,7 +552,7 @@ static void start_tray(void)
 static int tray_main(void)
 {
     FILE *f;
-    long seen_conf = -1, next = 0, waited;
+    long seen_conf = -1, next = 0, started = (long)time(NULL);
     int have_city;
     char err[200];
     if (tray_running()) return 0;                       /* আরেকটা চলছে */
@@ -525,6 +560,21 @@ static int tray_main(void)
     f = fopen(PANEL_PID, "w");
     if (f) { fprintf(f, "%d\n", (int)getpid()); fclose(f); }
     signal(SIGPIPE, SIG_IGN);
+    {   /* ৩১গ: নেট আসার আগেই শেষ জানা আবহাওয়া (৬ ঘণ্টার কম পুরোনো হলে) */
+        char cp[300];
+        struct stat st;
+        const char *home = getenv("HOME");
+        snprintf(cp, sizeof cp, "%s/.config/weather-panel.txt", home && *home ? home : "/home");
+        if (stat(cp, &st) == 0 && (long)time(NULL) - (long)st.st_mtime < 6 * 3600 && access(PANEL_FILE, F_OK) != 0) {
+            FILE *in = fopen(cp, "r"), *out = in ? fopen(PANEL_FILE ".tmp", "w") : NULL;
+            if (in && out) {
+                char line[300];
+                while (fgets(line, sizeof line, in)) fputs(line, out);
+            }
+            if (in) fclose(in);
+            if (out) { fclose(out); rename(PANEL_FILE ".tmp", PANEL_FILE); }
+        }
+    }
     for (;;) {
         long now = (long)time(NULL), mt = conf_mtime();
         if (access(SELF_BIN, F_OK) != 0) {              /* প্যাকেজ মোছা হয়েছে */
@@ -539,9 +589,9 @@ static int tray_main(void)
             have_city = load_conf();
             ok = have_city ? load_weather(NULL, err, sizeof err) == 0 : load_weather("Dhaka", err, sizeof err) == 0;
             if (ok) { write_panel(&g_wx); next = now + 15 * 60; }
-            else next = now + 60;
+            else next = now + (now - started < 180 ? 10 : 60);    /* ৩১গ: বুটের পরে নেট দেরিতে আসে */
         }
-        for (waited = 0; waited < 30; waited += 5) sleep(5);
+        sleep(5);
     }
 }
 
@@ -718,7 +768,7 @@ static const struct ui_menu menus[] = {
 static void show_about(void)
 {
     ui_msgbox("About rozWeather",
-        "rozWeather 1.1 (rozOS edition)\n\n"
+        "rozWeather 1.2 (rozOS edition)\n\n"
         "A Windows 11 style weather app for rozOS.\n"
         "Drawn with librozgfx + librozui, data over HTTPS (librozhttp).\n\n"
         "Weather data: Open-Meteo.com (free, no API key).\n"

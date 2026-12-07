@@ -8,7 +8,7 @@
 # ফল: dist/packages/rozmail-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.0
+VERSION=1.1
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozmail
@@ -54,4 +54,4 @@ Rebuilding needs rozOS 0.32.0+ (librozhttp TLS sockets). Source: /usr/src/rozmai
 TXT
 
 MKPKG_GZ=1 ports/packages/mkpkg.sh rozmail "$VERSION" "$ROOT" \
-    "rozmail $VERSION - email: read, write, reply, attachments, unread count in the panel (Gmail App Password / any IMAP+SMTP)"
+    "rozmail $VERSION - email: read, write, reply, attachments, multi-select, unread count in the panel (Gmail App Password / any IMAP+SMTP)"

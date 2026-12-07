@@ -919,6 +919,7 @@ static char status_msg[200];
 static int show_status = 1;
 /* ২৮ঘ-২ */
 static int word_wrap, zoom = 100, font_px, remember_tabs = 1;
+static int dark_page;                             /* ধাপ ৩১গ: 0 = Windows-এর মতো সাদা পাতা, কালো লেখা */
 static char font_path[256];                      /* খালি = সিস্টেমের সমান-চওড়া ফন্ট */
 #define NRECENT 8
 static char recent[NRECENT][512];
@@ -932,7 +933,7 @@ enum {
     A_STATUS, A_CRLF, A_LF, A_ABOUT,
     /* ২৮ঘ-২ */
     A_FIND, A_FINDNEXT, A_FINDPREV, A_REPLACE, A_GOTO, A_WRAP, A_FONT, A_ZOOMIN, A_ZOOMOUT, A_ZOOM0,
-    A_ENC8, A_ENC8BOM, A_ENC16LE, A_ENC16BE, A_REMEMBER, A_BANGLA, A_RECENTCLR,
+    A_ENC8, A_ENC8BOM, A_ENC16LE, A_ENC16BE, A_REMEMBER, A_BANGLA, A_RECENTCLR, A_DARK,
     A_RECENT0 = 100                               /* A_RECENT0 + i = Recent files-এর i */
 };
 static struct ui_menuitem file_items[9 + 2 + NRECENT + 1] = {
@@ -959,11 +960,11 @@ static struct ui_menuitem view_items[] = {
     { "-", NULL, 0 },
     { "Save as UTF-8", NULL, A_ENC8 }, { "Save as UTF-8 with BOM", NULL, A_ENC8BOM },
     { "Save as UTF-16 LE", NULL, A_ENC16LE }, { "Save as UTF-16 BE", NULL, A_ENC16BE },
-    { "-", NULL, 0 }, { "[x] Remember open tabs", NULL, A_REMEMBER }
+    { "-", NULL, 0 }, { "[x] Remember open tabs", NULL, A_REMEMBER }, { "[ ] Dark page", NULL, A_DARK }
 };
 static const struct ui_menuitem help_items[] = { { "About Notepad", "F1", A_ABOUT } };
 static struct ui_menu menus[] = {
-    { "File", file_items, 9 }, { "Edit", edit_items, 16 }, { "Format", format_items, 4 }, { "View", view_items, 15 },
+    { "File", file_items, 9 }, { "Edit", edit_items, 16 }, { "Format", format_items, 4 }, { "View", view_items, 16 },
     { "Help", help_items, 1 }
 };
 
@@ -1178,8 +1179,8 @@ static void save_conf(void)
     snprintf(p, sizeof(p), "%s/.notepad.conf", home_dir());
     f = fopen(p, "w");
     if (!f) return;
-    fprintf(f, "# rozOS Notepad\nwrap=%d\nstatus=%d\nzoom=%d\nsize=%d\nremember=%d\nfont=%s\n",
-            word_wrap, show_status, zoom, font_px, remember_tabs, font_path);
+    fprintf(f, "# rozOS Notepad\nwrap=%d\nstatus=%d\nzoom=%d\nsize=%d\nremember=%d\nfont=%s\ndark=%d\n",
+            word_wrap, show_status, zoom, font_px, remember_tabs, font_path, dark_page);
     for (i = 0; i < NRECENT; i++) if (recent[i][0]) fprintf(f, "recent=%s\n", recent[i]);
     fclose(f);
 }
@@ -1203,6 +1204,7 @@ static void load_conf(void)
         else if (!strcmp(line, "zoom")) zoom = atoi(v);
         else if (!strcmp(line, "size")) font_px = atoi(v);
         else if (!strcmp(line, "remember")) remember_tabs = atoi(v) != 0;
+        else if (!strcmp(line, "dark")) dark_page = atoi(v) != 0;
         else if (!strcmp(line, "font")) snprintf(font_path, sizeof(font_path), "%s", v);
         else if (!strcmp(line, "recent") && nr < NRECENT && v[0]) snprintf(recent[nr++], sizeof(recent[0]), "%s", v);
     }
@@ -1922,6 +1924,7 @@ static void action(int a)
                  a == A_ENC16LE ? "UTF-16 LE" : "UTF-16 BE");
         break;
     case A_REMEMBER: remember_tabs = !remember_tabs; save_conf(); break;
+    case A_DARK: dark_page = !dark_page; save_conf(); break;                        /* ৩১গ */
     case A_BANGLA:
         rozbn_reset(&bcomp);
         snprintf(status_msg, sizeof(status_msg), rozbn_toggle() ? "Bangla typing (Avro phonetic) - Ctrl+Space for English"
@@ -1964,6 +1967,7 @@ static void frame(void)
 
     view_items[0].label = show_status ? "[x] Status bar" : "[ ] Status bar";
     view_items[14].label = remember_tabs ? "[x] Remember open tabs" : "[ ] Remember open tabs";   /* ২৮ঘ-২ */
+    view_items[15].label = dark_page ? "[x] Dark page" : "[ ] Dark page";                    /* ৩১গ */
     format_items[0].label = word_wrap ? "[x] Word wrap" : "[ ] Word wrap";
     format_items[3].label = rozbn_mode() ? "[x] Bangla typing   Ctrl+Space" : "[ ] Bangla typing   Ctrl+Space";
     a = ui_menubar(&U, 0, 0, W, menus, 5);
@@ -2220,7 +2224,11 @@ static void frame(void)
     }
 
     /* ---- আঁকা ---- */
-    ui_sunken(s, ex, ey, ew, eh, t->field);
+    /* ধাপ ৩১গ: পাতার রং — ডিফল্ট Windows-এর মতো সাদা/কালো; View > Dark page = আগের থিমের রং */
+    uint32_t pg_bg = dark_page ? t->field : GFX_RGB(255, 255, 255), pg_fg = dark_page ? t->field_text : GFX_RGB(0, 0, 0);
+    uint32_t pg_sel = dark_page ? t->select : GFX_RGB(173, 214, 255), pg_dim = dark_page ? t->text_dim : GFX_RGB(150, 150, 150);
+    uint32_t pg_cur = dark_page ? t->accent : GFX_RGB(0, 0, 0);
+    ui_sunken(s, ex, ey, ew, eh, pg_bg);
     gfx_set_clip(s, ex + 2, ey + 2, ew - 4, eh - 4);
     {
         uint64_t s0, s1;
@@ -2237,7 +2245,7 @@ static void frame(void)
                     int x0 = scol - d->hcol, x1 = ecol - d->hcol;
                     if (x0 < 0) x0 = 0;
                     if (x1 > cols + 1) x1 = cols + 1;
-                    if (x1 > x0) gfx_fill_rect(s, ex + 6 + x0 * cw, y, (x1 - x0) * cw, chh, t->select);
+                    if (x1 > x0) gfx_fill_rect(s, ex + 6 + x0 * cw, y, (x1 - x0) * cw, chh, pg_sel);
                 }
             }
             /* ২৮ঘ-২: লেখা টুকরো ধরে আঁকা — ASCII একসাথে, বাংলা (ASCII-র বাইরের) অংশ পুরোটা একবারে
@@ -2256,14 +2264,14 @@ static void frame(void)
                     if (len > 0) {
                         memcpy(line, raw + from, (size_t)len);
                         line[len] = 0;
-                        gfx_text(s, mono, ex + 6 + (cl - d->hcol) * cw, y, line, t->field_text);
+                        gfx_text(s, mono, ex + 6 + (cl - d->hcol) * cw, y, line, pg_fg);
                     }
                     seg = -1;
                 }
                 if (kind == 3 || c > d->hcol + cols + 1) break;
                 nc = cell_next(raw, (int)n, (int)j, c);
                 if (kind == 2) {
-                    if (ch != '\t' && c >= d->hcol) gfx_text(s, mono, ex + 6 + (c - d->hcol) * cw, y, "?", t->text_dim);
+                    if (ch != '\t' && c >= d->hcol) gfx_text(s, mono, ex + 6 + (c - d->hcol) * cw, y, "?", pg_dim);
                 } else if (seg < 0) { seg = (int)j; seg_col = c; seg_kind = kind; }
                 c = nc;
             }
@@ -2274,7 +2282,7 @@ static void frame(void)
             for (i = 0; i < nvis; i++)
                 if (vis_rs[i] == crs) {
                     int cc = col_of(d, crs, d->cur) - d->hcol;
-                    if (cc >= 0 && cc <= cols) gfx_fill_rect(s, ex + 6 + cc * cw, ey + 4 + i * chh, 2, chh, t->accent);
+                    if (cc >= 0 && cc <= cols) gfx_fill_rect(s, ex + 6 + cc * cw, ey + 4 + i * chh, 2, chh, pg_cur);
                 }
         }
     }

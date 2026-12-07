@@ -517,6 +517,8 @@ static const char *login_name(const struct mc_account *a) { return a->user[0] ? 
 /* ====================================================================== */
 #define IM_LINE 8192
 
+void (*mc_progress)(size_t done, size_t total);   /* ধাপ ৩১গ */
+
 /* IMAP-এর "quoted" স্ট্রিং */
 static void imap_quote(struct mbuf *b, const char *s)
 {
@@ -548,15 +550,17 @@ static int imap_read_resp(struct imap *im, const char *tag, struct mbuf *out, ch
                 size_t b = e - 1;
                 while (b > 0 && (isdigit((unsigned char)line[b - 1]) || line[b - 1] == '+')) b--;
                 if (b > 0 && line[b - 1] == '{') {
-                    long want = atol(line + b);
+                    long want = atol(line + b), total = want;
                     char buf[16384];
                     while (want > 0) {
+                        if (mc_progress && total > 65536) mc_progress((size_t)(total - want), (size_t)total);
                         long r = rozhttp_sock_read(im->s, buf, want > (long)sizeof(buf) ? sizeof(buf) : (size_t)want,
                                                    im->err, sizeof(im->err));
                         if (r <= 0) { if (r == 0) snprintf(im->err, sizeof(im->err), "connection closed"); return -1; }
                         if (out) mb_add(out, buf, (size_t)r);
                         want -= r;
                     }
+                    if (mc_progress && total > 65536) mc_progress((size_t)total, (size_t)total);
                     cont = 1;
                     continue;
                 }
@@ -1063,24 +1067,250 @@ int imap_fetch_body(struct imap *im, long uid, char **msg, size_t *mlen)
     return 0;
 }
 
-int imap_set_flag(struct imap *im, long uid, const char *flag, int on)
+/* ধাপ ৩১গ: একসাথে কয়েকটা (uidset = "12,15,20") — এক মেইলের পুরোনো ফাংশনগুলোও এগুলোই ডাকে */
+/* ====================================================================== */
+/*  ধাপ ৩১গ: BODYSTRUCTURE — বড় মেইলে আগে শুধু লেখা                         */
+/* ====================================================================== */
+struct bsctx { struct mc_bpart *p; int n, cap, altid; };
+
+static void str_lower_n(char *s) { for (; *s; s++) *s = (char)tolower((unsigned char)*s); }
+
+/* ("key" "val" ...) তালিকা থেকে key-এর মান (RFC 2231 key* সহ, RFC 2047 খোলা) */
+static void bs_param(const struct tok *list, const char *key, char *out, size_t size)
 {
-    return imap_cmd(im, NULL, NULL, "UID STORE %ld %cFLAGS.SILENT (%s)", uid, on ? '+' : '-', flag);
+    const char *p, *end;
+    size_t kl = strlen(key);
+    out[0] = '\0';
+    if (list->kind != TK_LIST || list->n < 2) return;
+    p = list->p + 1;
+    end = list->p + list->n - 1;
+    for (;;) {
+        struct tok k, v;
+        char *ks, *vs;
+        int kk = next_tok(&p, end, &k);
+        if (kk != TK_QUOTED && kk != TK_ATOM && kk != TK_LITERAL) break;
+        next_tok(&p, end, &v);
+        ks = tok_str(&k);
+        vs = tok_str(&v);
+        if (ks && vs && !ci_ncmp(ks, key, kl) && ks[kl] == '\0') {
+            char *d = mc_decode_header(vs);
+            snprintf(out, size, "%s", d ? d : vs);
+            free(d);
+        } else if (ks && vs && !out[0] && !ci_ncmp(ks, key, kl) && ks[kl] == '*') {    /* name*=utf-8''%E0%A6... */
+            const char *q = strchr(vs, '\''), *val = q ? strchr(q + 1, '\'') : NULL;
+            size_t o = 0;
+            val = val ? val + 1 : vs;
+            for (; *val && o + 1 < size; val++) {
+                if (*val == '%' && hexv((unsigned char)val[1]) >= 0 && hexv((unsigned char)val[2]) >= 0) {
+                    out[o++] = (char)(hexv((unsigned char)val[1]) * 16 + hexv((unsigned char)val[2]));
+                    val += 2;
+                } else out[o++] = *val;
+            }
+            out[o] = '\0';
+        }
+        free(ks);
+        free(vs);
+    }
 }
 
-int imap_move(struct imap *im, long uid, const char *dest_raw)
+static void bs_skip_to_close(const char **pp, const char *end)
+{
+    for (;;) {
+        struct tok t;
+        int k = next_tok(pp, end, &t);
+        if (k == TK_NONE) { if (*pp < end) (*pp)++; return; }
+        if (k == TK_EOL) return;
+    }
+}
+
+static void bs_parse(const char **pp, const char *end, const char *prefix, struct bsctx *c)
+{
+    const char *p = *pp;
+    if (p >= end || *p != '(') return;
+    p++;
+    while (p < end && *p == ' ') p++;
+    if (p < end && *p == '(') {                               /* multipart */
+        int idx = 1, start = c->n, i;
+        struct tok st;
+        char *sub;
+        while (p < end && *p == '(') {
+            char sec[32];
+            snprintf(sec, sizeof sec, "%s%s%d", prefix, prefix[0] ? "." : "", idx++);
+            bs_parse(&p, end, sec, c);
+            while (p < end && *p == ' ') p++;
+        }
+        next_tok(&p, end, &st);
+        sub = tok_str(&st);
+        if (sub && !ci_ncmp(sub, "alternative", 12)) {
+            c->altid++;
+            for (i = start; i < c->n; i++) if (!c->p[i].alt) c->p[i].alt = c->altid;
+        }
+        free(sub);
+        bs_skip_to_close(&p, end);
+    } else {                                                  /* একক অংশ */
+        struct tok ty, su, pa, id, de, en, sz, t;
+        struct mc_bpart b;
+        char *a, *bb;
+        char dname[256] = "";
+        int dattach = 0;
+        memset(&b, 0, sizeof b);
+        snprintf(b.section, sizeof b.section, "%s", prefix[0] ? prefix : "1");
+        next_tok(&p, end, &ty); next_tok(&p, end, &su); next_tok(&p, end, &pa);
+        next_tok(&p, end, &id); next_tok(&p, end, &de); next_tok(&p, end, &en); next_tok(&p, end, &sz);
+        a = tok_str(&ty); bb = tok_str(&su);
+        snprintf(b.type, sizeof b.type, "%s/%s", a ? a : "text", bb ? bb : "plain");
+        str_lower_n(b.type);
+        free(a); free(bb);
+        bs_param(&pa, "charset", b.charset, sizeof b.charset);
+        bs_param(&pa, "name", b.name, sizeof b.name);
+        a = tok_str(&en);
+        snprintf(b.enc, sizeof b.enc, "%s", a ? a : "7bit");
+        str_lower_n(b.enc);
+        free(a);
+        b.size = atol(sz.p);
+        if (!strncmp(b.type, "text/", 5)) next_tok(&p, end, &t);              /* lines */
+        else if (!strcmp(b.type, "message/rfc822")) {                       /* envelope, body, lines */
+            next_tok(&p, end, &t); next_tok(&p, end, &t); next_tok(&p, end, &t);
+        }
+        if (next_tok(&p, end, &t) != TK_NONE) {                             /* md5 */
+            struct tok ds;
+            if (next_tok(&p, end, &ds) == TK_LIST) {                          /* ("attachment" ("filename" "x")) */
+                const char *q = ds.p + 1, *qe = ds.p + ds.n - 1;
+                struct tok dt, dp;
+                char *dts;
+                next_tok(&q, qe, &dt);
+                dts = tok_str(&dt);
+                dattach = dts && !ci_ncmp(dts, "attachment", 10);
+                free(dts);
+                if (next_tok(&q, qe, &dp) == TK_LIST) bs_param(&dp, "filename", dname, sizeof dname);
+            }
+        }
+        bs_skip_to_close(&p, end);
+        if (dname[0]) snprintf(b.name, sizeof b.name, "%s", dname);
+        if (!strcmp(b.type, "message/rfc822")) { b.attach = 1; if (!b.name[0]) snprintf(b.name, sizeof b.name, "message.eml"); }
+        else if (dattach || b.name[0] || (strcmp(b.type, "text/plain") && strcmp(b.type, "text/html"))) b.attach = 1;
+        if (b.attach && !dattach && !strncmp(b.type, "image/", 6) && id.kind != TK_NIL && id.n > 0) b.related_inline = 1;
+        if (c->n == c->cap) {
+            int nc = c->cap ? c->cap * 2 : 16;
+            struct mc_bpart *np = (struct mc_bpart *)realloc(c->p, sizeof(*np) * (size_t)nc);
+            if (!np) { *pp = p; return; }
+            c->p = np;
+            c->cap = nc;
+        }
+        c->p[c->n++] = b;
+    }
+    *pp = p;
+}
+
+int imap_structure(struct imap *im, long uid, struct mc_bpart **parts, int *n, long *size, char **hdr, size_t *hlen)
+{
+    char *resp = NULL;
+    size_t len = 0;
+    const char *p, *end;
+    struct bsctx c;
+    memset(&c, 0, sizeof c);
+    *parts = NULL; *n = 0; *size = 0; *hdr = NULL; *hlen = 0;
+    if (imap_cmd(im, &resp, &len, "UID FETCH %ld (UID RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER])", uid) < 0) return -1;
+    p = resp; end = resp + len;
+    while (p < end) {
+        struct tok t;
+        if (next_tok(&p, end, &t) != TK_ATOM || t.n != 1 || t.p[0] != '*') { skip_rest(&p, end); continue; }
+        next_tok(&p, end, &t);
+        if (next_tok(&p, end, &t) != TK_ATOM || ci_ncmp(t.p, "FETCH", 5)) { skip_rest(&p, end); continue; }
+        while (p < end && *p == ' ') p++;
+        if (p < end && *p == '(') p++;
+        for (;;) {
+            struct tok k, v;
+            int kk = next_tok(&p, end, &k);
+            if (kk == TK_NONE || kk == TK_EOL) break;
+            next_tok(&p, end, &v);
+            if (k.n == 11 && !ci_ncmp(k.p, "RFC822.SIZE", 11)) *size = atol(v.p);
+            else if (k.n == 13 && !ci_ncmp(k.p, "BODYSTRUCTURE", 13) && v.kind == TK_LIST) {
+                const char *q = v.p;
+                bs_parse(&q, v.p + v.n, "", &c);
+            } else if (k.n >= 6 && !ci_ncmp(k.p, "BODY[", 5) && (v.kind == TK_LITERAL || v.kind == TK_QUOTED) && !*hdr) {
+                *hdr = xstrndup(v.p, v.n);
+                *hlen = v.n;
+            }
+        }
+        skip_rest(&p, end);
+    }
+    free(resp);
+    if (!*hdr) { free(c.p); snprintf(im->err, sizeof(im->err), "the message is gone from the server"); return -1; }
+    *parts = c.p;
+    *n = c.n;
+    return 0;
+}
+
+int imap_fetch_section(struct imap *im, long uid, const char *section, char **data, size_t *dlen)
+{
+    char *resp = NULL;
+    size_t len = 0;
+    const char *p, *end;
+    *data = NULL; *dlen = 0;
+    if (imap_cmd(im, &resp, &len, "UID FETCH %ld (UID BODY.PEEK[%s])", uid, section) < 0) return -1;
+    p = resp; end = resp + len;
+    while (p < end && !*data) {
+        struct tok t;
+        if (next_tok(&p, end, &t) != TK_ATOM || t.n != 1 || t.p[0] != '*') { skip_rest(&p, end); continue; }
+        next_tok(&p, end, &t);
+        if (next_tok(&p, end, &t) != TK_ATOM || ci_ncmp(t.p, "FETCH", 5)) { skip_rest(&p, end); continue; }
+        while (p < end && *p == ' ') p++;
+        if (p < end && *p == '(') p++;
+        for (;;) {
+            struct tok k, v;
+            int kk = next_tok(&p, end, &k);
+            if (kk == TK_NONE || kk == TK_EOL) break;
+            next_tok(&p, end, &v);
+            if (k.n >= 6 && !ci_ncmp(k.p, "BODY[", 5) && (v.kind == TK_LITERAL || v.kind == TK_QUOTED)) {
+                *data = xstrndup(v.p, v.n);
+                *dlen = v.n;
+            }
+        }
+        skip_rest(&p, end);
+    }
+    free(resp);
+    if (!*data) { snprintf(im->err, sizeof(im->err), "that part is not on the server"); return -1; }
+    return 0;
+}
+
+int imap_set_flag_set(struct imap *im, const char *uidset, const char *flag, int on)
+{
+    return imap_cmd(im, NULL, NULL, "UID STORE %s %cFLAGS.SILENT (%s)", uidset, on ? '+' : '-', flag);
+}
+
+int imap_delete_set(struct imap *im, const char *uidset)
+{
+    if (imap_set_flag_set(im, uidset, "\\Deleted", 1) < 0) return -1;
+    return im->caps_uidplus ? imap_cmd(im, NULL, NULL, "UID EXPUNGE %s", uidset) : imap_cmd(im, NULL, NULL, "EXPUNGE");
+}
+
+int imap_move_set(struct imap *im, const char *uidset, const char *dest_raw)
 {
     struct mbuf q = { 0 };
     int r;
     imap_quote(&q, dest_raw);
-    if (im->caps_move) r = imap_cmd(im, NULL, NULL, "UID MOVE %ld %s", uid, q.p);
+    if (im->caps_move) r = imap_cmd(im, NULL, NULL, "UID MOVE %s %s", uidset, q.p);
     else {
-        r = imap_cmd(im, NULL, NULL, "UID COPY %ld %s", uid, q.p);
-        if (r == 0) r = imap_set_flag(im, uid, "\\Deleted", 1);
-        if (r == 0) r = im->caps_uidplus ? imap_cmd(im, NULL, NULL, "UID EXPUNGE %ld", uid) : imap_cmd(im, NULL, NULL, "EXPUNGE");
+        r = imap_cmd(im, NULL, NULL, "UID COPY %s %s", uidset, q.p);
+        if (r == 0) r = imap_delete_set(im, uidset);
     }
     mb_free(&q);
     return r;
+}
+
+int imap_set_flag(struct imap *im, long uid, const char *flag, int on)
+{
+    char set[24];
+    snprintf(set, sizeof set, "%ld", uid);
+    return imap_set_flag_set(im, set, flag, on);
+}
+
+int imap_move(struct imap *im, long uid, const char *dest_raw)
+{
+    char set[24];
+    snprintf(set, sizeof set, "%ld", uid);
+    return imap_move_set(im, set, dest_raw);
 }
 
 int imap_unseen(struct imap *im, const char *raw)
@@ -1831,6 +2061,52 @@ void mc_view_free(struct mc_view *v)
     free(v->from); free(v->to); free(v->cc); free(v->subject); free(v->date);
     free(v->msgid); free(v->references); free(v->reply_to); free(v->text); free(v->parts);
     memset(v, 0, sizeof(*v));
+}
+
+/* ধাপ ৩১গ: বড় মেইল — কোন অংশগুলো লেখা */
+void mc_pick_text_parts(const struct mc_bpart *parts, int n, int *want)
+{
+    int i, j;
+    for (i = 0; i < n; i++)
+        want[i] = !parts[i].attach && !parts[i].related_inline &&
+                  (!strcmp(parts[i].type, "text/plain") || !strcmp(parts[i].type, "text/html"));
+    for (i = 0; i < n; i++) {                               /* alternative: plain থাকলে html বাদ */
+        if (!want[i] || !parts[i].alt || strcmp(parts[i].type, "text/html")) continue;
+        for (j = 0; j < n; j++)
+            if (j != i && want[j] && parts[j].alt == parts[i].alt && !strcmp(parts[j].type, "text/plain") && parts[j].size > 2) {
+                want[i] = 0;
+                break;
+            }
+    }
+}
+
+int mc_view_from_structure(struct mc_view *v, const char *hdr, size_t hlen, const struct mc_bpart *parts, int n,
+                           char *const *texts, const size_t *tlens)
+{
+    struct mbuf text = { 0 };
+    int i;
+    mc_parse(hdr, hlen, v);                                 /* শুধু হেডার (লেখা খালি) */
+    free(v->text);
+    v->text = NULL;
+    for (i = 0; i < n; i++) {
+        if (texts && texts[i]) add_text(&text, parts[i].type, parts[i].charset, parts[i].enc, texts[i], tlens[i], &v->was_html);
+        else if (parts[i].attach && !parts[i].related_inline) {
+            struct mc_part *pp;
+            char nm[256];
+            if (parts[i].name[0]) snprintf(nm, sizeof nm, "%s", parts[i].name);
+            else {
+                const char *sl = strchr(parts[i].type, '/');
+                snprintf(nm, sizeof nm, "part-%d.%s", v->nparts + 1, sl && strlen(sl + 1) < 8 ? sl + 1 : "bin");
+            }
+            add_part(v, nm, parts[i].type, parts[i].enc, NULL, 0);
+            pp = &v->parts[v->nparts - 1];
+            snprintf(pp->section, sizeof pp->section, "%s", parts[i].section);
+            pp->lazy = 1;
+            pp->size = !strcmp(parts[i].enc, "base64") ? (size_t)parts[i].size * 3 / 4 : (size_t)parts[i].size;
+        }
+    }
+    v->text = mb_take(&text);
+    return 0;
 }
 
 int mc_part_save(const struct mc_part *p, const char *path, char *err)

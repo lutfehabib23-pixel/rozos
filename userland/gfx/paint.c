@@ -140,10 +140,15 @@ static void redo(void)
     snprintf(status, sizeof(status), "redo");
 }
 
+/* ধাপ ৩১গ: 1 = মাপ ইউজার ঠিক করেছে (Canvas size, Crop, Resize, খোলা ছবি) — তখন উইন্ডো বড় হলে
+ * কাগজ নিজে থেকে বড় হবে না (আগে ধূসর জায়গায় ক্লিকের পরে পুরো জায়গা আবার সাদা কাগজ হয়ে যেত) */
+static int canvas_fixed;
+
 static void replace_canvas(gfx_surface *n)
 {
     gfx_surface_free(canvas);
     canvas = n;
+    canvas_fixed = 1;
     scroll_x = scroll_y = 0;
 }
 
@@ -1024,6 +1029,7 @@ static void new_picture(int w, int h)
     if (!n) return;
     gfx_clear(n, GFX_WHITE);
     replace_canvas(n);
+    canvas_fixed = 0;                            /* নতুন ছবি জানালার মাপে — জানালার সাথে বাড়ে */
     free_stack(undo_st, &undo_n);
     free_stack(redo_st, &redo_n);
     snprintf(path, sizeof(path), "/home/drawing.png");
@@ -1180,7 +1186,7 @@ int main(int argc, char **argv)
         view_w = vw;
         view_h = vh;
         /* ধাপ ১৪: উইন্ডো বড় হলে কাগজও বড় (সাদা দিয়ে) */
-        if (ui.resized && (vw > canvas->w || vh > canvas->h) && !drag) {
+        if (ui.resized && !canvas_fixed && (vw > canvas->w || vh > canvas->h) && !drag) {
             gfx_surface *n = gfx_surface_new(vw > canvas->w ? vw : canvas->w, vh > canvas->h ? vh : canvas->h);
             if (n) {
                 gfx_clear(n, GFX_WHITE);
