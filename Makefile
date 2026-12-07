@@ -160,7 +160,7 @@ ROZHTTP_SRCS := userland/lib/rozhttp.c    # শুধু এটা — পুর
 ROZHTTP_OBJS := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZHTTP_SRCS))
 ROZHTTP_A    := $(USER_BUILD)/lib/librozhttp.a
 # ধাপ ১৩: librozgfx (গ্রাফিক্স; rozgfx_ttf.c-তে stb_truetype)
-ROZGFX_SRCS  := userland/lib/rozgfx.c userland/lib/rozgfx_ttf.c userland/lib/rozgfx_img.c \
+ROZGFX_SRCS  := userland/lib/rozgfx.c userland/lib/rozgfx_ttf.c userland/lib/rozgfx_img.c userland/lib/rozgfx_out.c \
                 $(if $(HAVE_FREETYPE),userland/lib/rozgfx_ft.c) $(if $(HAVE_KBTS),userland/lib/rozgfx_shape.c)
 ROZGFX_OBJS  := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZGFX_SRCS))
 ROZGFX_A     := $(USER_BUILD)/lib/librozgfx.a

@@ -1,0 +1,58 @@
+# rozcomic - rozComic, comic book maker (package)
+Make comic books and series: pages of any size and colour, panels,
+speech and thought bubbles, sound-effect bursts, pictures, text in any
+shape (Bangla too), then save every page as PNG / JPG / BMP or all pages
+as one PDF.
+Start > Graphics > rozComic, or `rozcomic [FILE.rzc]` in a terminal.
+Install: `rozpkg install rozcomic` (needs rozOS 0.32.1 or newer)
+
+== Tools (left) ==
+Select, Rect, Rounded, Ellipse, Triangle, Speech (bubble with a tail),
+Thought (cloud with small circles), Burst (spiky "BOOM!"), Text (a box
+without fill or border), Line, Arrow. Pick a tool and drag on the page;
+a single click makes a default size. "Panels" puts a ready layout of
+frames on the page (1-6 panels, manga, 2-1-2 ...).
+Import image... (Ctrl+G): PNG, JPG, BMP, GIF.
+
+== Changing things ==
+Select tool: click an object, drag to move, drag the 8 white squares to
+resize (pictures keep their shape - hold Shift to stretch). The orange
+dot of a Speech or Thought bubble is the end of its tail: drag it.
+Double-click (or F2) to type text, | = a new line, Ctrl+Space = Bangla.
+Arrows move by 1 pixel (Shift: 10). Del deletes.
+Right panel: choose Fill / Border / Text / Outline / Page, then a colour
+(the square, the rainbow bar, the 24 swatches, R G B, or "#hex...").
+Text size, border, outline (white edge around sound effects), opacity,
+font (the fonts in /usr/share/fonts), L / C / R alignment, Bold, No fill,
+Flip X / Y, Front / Back / Copy / Delete. Pictures: Rotate 90 (F3).
+
+== Keys ==
+  Ctrl+Z / Ctrl+Y   undo / redo (60 steps)
+  Ctrl+C X V        copy / cut / paste (also onto another page)
+  Ctrl+D            duplicate          Ctrl+L  panel layout
+  Ctrl+N O S        new / open / save  Ctrl+E  export page as PNG
+  Ctrl+P            all pages as PDF   PgUp / PgDn  pages
+  Esc               deselect, back to the Select tool
+Grid and Snap (top bar or View menu) line things up on a 20 px grid.
+
+== Saving ==
+A project (.rzc) keeps the pictures inside it, so it can be moved or
+shared as one file. Unsaved work is kept every minute in
+~/.cache/rozcomic/autosave.rzc; after a crash rozComic offers to
+restore it.
+Export (File menu): this page or every page as PNG / JPG / BMP
+(comic-001.png, comic-002.png ...), or all pages as one PDF - small
+(JPEG inside) or lossless. JPG asks for a quality: 90 keeps thin coloured
+lines sharp, 75 makes small files. "Export at 2x size" doubles the
+pixels for printing (the PDF page size stays the same).
+
+== Terminal ==
+  rozcomic -e comic.rzc comic.pdf          all pages as PDF
+  rozcomic -e comic.rzc page.png -s 2      PNG(s) at twice the size
+  rozcomic -e comic.rzc page.jpg -q 85     JPG(s), quality 85
+  rozcomic -e comic.rzc comic.pdf -q 0     lossless PDF
+
+== For programmers ==
+JPG and PDF writing are in librozgfx: gfx_save_jpg, gfx_encode_jpg,
+gfx_pdf_open / gfx_pdf_add_page / gfx_pdf_close (`cref gfx_pdf_open`).
+Source: /usr/src/rozcomic (`make` = TCC, `make CC=gcc`).

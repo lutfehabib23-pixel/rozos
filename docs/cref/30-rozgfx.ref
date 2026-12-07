@@ -377,6 +377,87 @@ int main(void)
 }
 @end
 
+@entry gfx_save_jpg
+@also gfx_encode_jpg jpg
+@header rozgfx.h
+@syntax int gfx_save_jpg(const gfx_surface *s, const char *path, int quality);
+@syntax int gfx_encode_jpg(const gfx_surface *s, int quality, unsigned char **out, size_t *len);
+@summary Save a surface as a JPEG file, or encode it into memory (0.32.1).
+@desc
+Baseline JPEG that every program opens. quality is 1-100: below 90 the
+colour is stored at half size (4:2:0, small files - photos); 90 and up
+keeps full colour (4:4:4) so thin coloured lines and text stay sharp.
+encode_jpg puts the file's bytes in *out (malloc'd - free it) and its
+size in *len, e.g. to put a picture into a PDF or send it over the
+network. Alpha (transparency) is not saved. For drawings PNG is often
+smaller and always exact (gfx_save_png).
+@returns
+0, or -1 (out of memory, cannot write, or an empty surface).
+@see gfx_load_image gfx_pdf_open
+@check run
+@example
+#include <stdio.h>
+#include <stdlib.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_surface *s = gfx_surface_new(160, 90), *back;
+    unsigned char *data;
+    size_t n;
+    gfx_reset_clip(s);
+    gfx_gradient_v(s, 0, 0, 160, 90, GFX_RGB(40, 120, 220), GFX_RGB(250, 200, 80));
+    gfx_fill_circle(s, 80, 45, 30, GFX_RGB(220, 40, 40));
+    if (gfx_save_jpg(s, "/tmp/sky.jpg", 85) == 0) printf("saved /tmp/sky.jpg\n");
+    if (gfx_encode_jpg(s, 95, &data, &n) == 0) { printf("quality 95 in memory: %s\n", n > 1000 ? "ok" : "?"); free(data); }
+    back = gfx_load_image("/tmp/sky.jpg");
+    if (back) printf("read back %d x %d\n", back->w, back->h);
+    return 0;
+}
+@end
+
+@entry gfx_pdf_open
+@also gfx_pdf gfx_pdf_add_page gfx_pdf_close pdf
+@header rozgfx.h
+@syntax gfx_pdf *gfx_pdf_open(const char *path, const char *title);
+@syntax int gfx_pdf_add_page(gfx_pdf *p, const gfx_surface *s, double w_pt, double h_pt, int quality);
+@syntax int gfx_pdf_close(gfx_pdf *p);
+@summary Write a PDF with one picture per page - comics, scans, screenshots, charts (0.32.1).
+@desc
+open starts the file (title shows in PDF readers; NULL = none, Bangla
+works). Each add_page puts surface s on a new page of w_pt x h_pt points
+(72 points = 1 inch; A4 is 595 x 842; 0 for both = the picture's pixels
+x 0.75, i.e. 96 pixels per inch). quality 1-100 stores the picture as
+JPEG (small); 0 stores it exactly (Flate, like PNG). Pages can have
+different sizes. close writes the page list and must always be called -
+it also frees p. rozComic and `rozcomic -e` use this; rozpdf opens the
+result.
+@returns
+open: the PDF or NULL (cannot create the file); add_page and close: 0,
+or -1 (close returns -1 if any page failed or there are no pages).
+@see gfx_save_jpg gfx_save_png
+@check run
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_pdf *p = gfx_pdf_open("/tmp/two.pdf", "Two pages");
+    gfx_surface *s = gfx_surface_new(400, 300);
+    int i;
+    gfx_reset_clip(s);
+    for (i = 0; i < 2; i++) {
+        gfx_clear(s, i ? GFX_RGB(255, 240, 200) : GFX_WHITE);
+        gfx_fill_rect(s, 50, 50, 300, 200, GFX_RGB(30, 80, 200));
+        if (gfx_pdf_add_page(p, s, 0, 0, i ? 0 : 85) < 0) printf("page %d failed\n", i + 1);
+    }
+    printf("close: %d\n", gfx_pdf_close(p));
+    gfx_surface_free(s);
+    return 0;
+}
+@end
+
 @entry gfx_load_image
 @also gfx_image_error gfx_save_bmp gfx_save_png gfx_load_image_stb jpeg png bmp
 @header rozgfx.h
@@ -396,7 +477,7 @@ save the colours only, not the alpha (transparency). Pictures in rozOS: /usr/sha
 /usr/share/games.
 @returns
 A surface or NULL; save_bmp / save_png 0 or -1.
-@see gfx_blit gfx_surface game_image_load
+@see gfx_blit gfx_surface game_image_load gfx_save_jpg gfx_pdf_open
 @example
 #include <stdio.h>
 #include <rozgfx.h>

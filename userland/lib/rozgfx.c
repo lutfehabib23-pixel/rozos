@@ -900,12 +900,81 @@ static int png_chunk(FILE *f, const char *type, const uint8_t *data, size_t n)
     return fwrite(h, 1, 8, f) == 8 && (n == 0 || fwrite(data, 1, n, f) == n) && fwrite(c, 1, 4, f) == 4 ? 0 : -1;
 }
 
+/* ধাপ ৩১খ: zlib স্ট্রিম (fixed Huffman + hash-chain LZ77) — PNG-এর IDAT আর PDF-এর FlateDecode দুটোই।
+ * o শূন্য করে দিতে হবে; ফল o->b / o->n (free করো)। 0 = ঠিক */
+static int zlib_pack(const uint8_t *raw, size_t n, struct png_out *o)
+{
+    size_t i;
+    uint32_t a = 1, b = 0;
+    po_byte(o, 0x78);                                     /* zlib হেডার */
+    po_byte(o, 0x01);
+    po_bits(o, 1, 1);                                     /* শেষ ব্লক */
+    po_bits(o, 1, 2);                                     /* fixed Huffman */
+    {
+        /* ২৭ক-৩: hash chain (৩ বাইট → আগের অবস্থান), ৩২ KiB window, ৩২ ধাপ */
+        int32_t *head = (int32_t *)malloc(65536 * sizeof(int32_t)), *prv = (int32_t *)malloc(32768 * sizeof(int32_t));
+        if (!head || !prv) { free(head); free(prv); errno = ENOMEM; return -1; }
+        for (i = 0; i < 65536; i++) head[i] = -1;
+#define PNG_HASH(p) ((((uint32_t)(p)[0] << 10) ^ ((uint32_t)(p)[1] << 5) ^ (p)[2]) & 65535u)
+        for (i = 0; i < n;) {
+            int best = 0, bd = 0;
+            size_t maxl = n - i < 258 ? n - i : 258;
+            if (i + 3 <= n) {
+                uint32_t h = PNG_HASH(raw + i);
+                int32_t c = head[h];
+                int chain = 32;
+                while (c >= 0 && chain-- > 0 && i - (size_t)c < 32768) {
+                    const uint8_t *p = raw + c, *q = raw + i;
+                    if (p[best] == q[best]) {
+                        size_t l = 0;
+                        while (l < maxl && p[l] == q[l]) l++;
+                        if ((int)l > best) { best = (int)l; bd = (int)(i - (size_t)c); if (l == maxl) break; }
+                    }
+                    c = prv[c & 32767];
+                }
+            }
+            if (best >= 3) {
+                size_t e = i + (size_t)best;
+                po_match(o, best, bd);
+                for (; i < e; i++) {
+                    if (i + 3 <= n) { uint32_t h = PNG_HASH(raw + i); prv[i & 32767] = head[h]; head[h] = (int32_t)i; }
+                }
+            } else {
+                if (i + 3 <= n) { uint32_t h = PNG_HASH(raw + i); prv[i & 32767] = head[h]; head[h] = (int32_t)i; }
+                po_lit(o, raw[i++]);
+            }
+        }
+#undef PNG_HASH
+        free(head);
+        free(prv);
+    }
+    po_lit(o, 256);                                       /* ব্লকের শেষ */
+    if (o->nbits) po_bits(o, 0, 8 - o->nbits);
+    for (i = 0; i < n; i++) {                              /* adler32 */
+        a = (a + raw[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    po_byte(o, (uint8_t)(b >> 8)); po_byte(o, (uint8_t)b); po_byte(o, (uint8_t)(a >> 8)); po_byte(o, (uint8_t)a);
+    if (o->err) { errno = ENOMEM; return -1; }
+    return 0;
+}
+
+/* ধাপ ৩১খ: rozgfx_out.c (PDF-এর FlateDecode) — ফল malloc করা, *outlen মাপ; 0 = ঠিক */
+int rozgfx_zlib_compress(const unsigned char *data, size_t n, unsigned char **out, size_t *outlen)
+{
+    struct png_out o;
+    memset(&o, 0, sizeof(o));
+    if (zlib_pack(data, n, &o) < 0) { free(o.b); return -1; }
+    *out = o.b;
+    *outlen = o.n;
+    return 0;
+}
+
 int gfx_save_png(const gfx_surface *s, const char *path)
 {
-    size_t rowlen = (size_t)s->w * 3 + 1, n = rowlen * (size_t)s->h, i;
+    size_t rowlen = (size_t)s->w * 3 + 1, n = rowlen * (size_t)s->h;
     uint8_t *raw, ihdr[13], sig[8] = { 137, 'P', 'N', 'G', 13, 10, 26, 10 };
     struct png_out o;
-    uint32_t a = 1, b = 0;
     FILE *f;
     int x, y, r;
     if (s->w <= 0 || s->h <= 0 || rowlen > 32768) { errno = EINVAL; return -1; }
@@ -949,57 +1018,9 @@ int gfx_save_png(const gfx_surface *s, const char *path)
         free(cur); free(prev); free(best); free(t);
     }
     memset(&o, 0, sizeof(o));
-    po_byte(&o, 0x78);                                     /* zlib হেডার */
-    po_byte(&o, 0x01);
-    po_bits(&o, 1, 1);                                     /* শেষ ব্লক */
-    po_bits(&o, 1, 2);                                     /* fixed Huffman */
-    {
-        /* ২৭ক-৩: hash chain (৩ বাইট → আগের অবস্থান), ৩২ KiB window, ৩২ ধাপ */
-        int32_t *head = (int32_t *)malloc(65536 * sizeof(int32_t)), *prv = (int32_t *)malloc(32768 * sizeof(int32_t));
-        if (!head || !prv) { free(head); free(prv); free(raw); free(o.b); errno = ENOMEM; return -1; }
-        for (i = 0; i < 65536; i++) head[i] = -1;
-#define PNG_HASH(p) ((((uint32_t)(p)[0] << 10) ^ ((uint32_t)(p)[1] << 5) ^ (p)[2]) & 65535u)
-        for (i = 0; i < n;) {
-            int best = 0, bd = 0;
-            size_t maxl = n - i < 258 ? n - i : 258;
-            if (i + 3 <= n) {
-                uint32_t h = PNG_HASH(raw + i);
-                int32_t c = head[h];
-                int chain = 32;
-                while (c >= 0 && chain-- > 0 && i - (size_t)c < 32768) {
-                    const uint8_t *p = raw + c, *q = raw + i;
-                    if (p[best] == q[best]) {
-                        size_t l = 0;
-                        while (l < maxl && p[l] == q[l]) l++;
-                        if ((int)l > best) { best = (int)l; bd = (int)(i - (size_t)c); if (l == maxl) break; }
-                    }
-                    c = prv[c & 32767];
-                }
-            }
-            if (best >= 3) {
-                size_t e = i + (size_t)best;
-                po_match(&o, best, bd);
-                for (; i < e; i++) {
-                    if (i + 3 <= n) { uint32_t h = PNG_HASH(raw + i); prv[i & 32767] = head[h]; head[h] = (int32_t)i; }
-                }
-            } else {
-                if (i + 3 <= n) { uint32_t h = PNG_HASH(raw + i); prv[i & 32767] = head[h]; head[h] = (int32_t)i; }
-                po_lit(&o, raw[i++]);
-            }
-        }
-#undef PNG_HASH
-        free(head);
-        free(prv);
-    }
-    po_lit(&o, 256);                                       /* ব্লকের শেষ */
-    if (o.nbits) po_bits(&o, 0, 8 - o.nbits);
-    for (i = 0; i < n; i++) {                              /* adler32 */
-        a = (a + raw[i]) % 65521u;
-        b = (b + a) % 65521u;
-    }
+    r = zlib_pack(raw, n, &o);
     free(raw);
-    po_byte(&o, (uint8_t)(b >> 8)); po_byte(&o, (uint8_t)b); po_byte(&o, (uint8_t)(a >> 8)); po_byte(&o, (uint8_t)a);
-    if (o.err) { free(o.b); errno = ENOMEM; return -1; }
+    if (r < 0) { free(o.b); return -1; }
     be32(ihdr, (uint32_t)s->w);
     be32(ihdr + 4, (uint32_t)s->h);
     ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;   /* 8 বিট, RGB */

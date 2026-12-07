@@ -131,6 +131,19 @@ const char *gfx_image_error(void);               /* ধাপ ১৪: শেষ 
 gfx_surface *gfx_load_image_stb(const unsigned char *data, long size);   /* ভেতরের কাজে */
 int gfx_save_bmp(const gfx_surface *s, const char *path);   /* 0 = ঠিক আছে */
 int gfx_save_png(const gfx_surface *s, const char *path);   /* ধাপ ১৯ঘ: PNG (RGB, alpha নয়); 0 = ঠিক আছে */
+/* ধাপ ৩১খ: JPEG (baseline, 4:2:0, quality 1-100; ৮৫-৯০ ভালো) — 0 = ঠিক আছে */
+int gfx_save_jpg(const gfx_surface *s, const char *path, int quality);
+/* একই, মেমোরিতে: *out malloc করা (free করো), *len মাপ */
+int gfx_encode_jpg(const gfx_surface *s, int quality, unsigned char **out, size_t *len);
+/* ধাপ ৩১খ: বহু-পাতার PDF, প্রতি পাতায় একটা ছবি (ছবি, কমিক, স্ক্যান, স্ক্রিনশট)।
+ *   gfx_pdf *p = gfx_pdf_open("out.pdf", "My comic");     (title NULL = নেই)
+ *   gfx_pdf_add_page(p, surface, w_pt, h_pt, quality);    পাতার মাপ point-এ (1 pt = 1/72 ইঞ্চি;
+ *       w_pt বা h_pt 0 = ছবির পিক্সেল × 0.75); quality 1-100 = JPEG, 0 = lossless (Flate)
+ *   gfx_pdf_close(p);                                      0 = সব ঠিকঠাক লেখা হয়েছে */
+typedef struct gfx_pdf gfx_pdf;
+gfx_pdf *gfx_pdf_open(const char *path, const char *title);
+int gfx_pdf_add_page(gfx_pdf *p, const gfx_surface *s, double w_pt, double h_pt, int quality);
+int gfx_pdf_close(gfx_pdf *p);
 /* ধাপ ২৭ক: screenshot সেভ — /home/Pictures/Screenshots/screenshot-YYYY-MM-DD-HHMMSS.png
  * (সময় /etc/rozos.conf-এর utc_offset), দ্বিতীয় USB পেনড্রাইভ (FAT/exFAT, বুটের নয়) থাকলে
  * তার rozOS-screenshots/-এও কপি, তারপর sync। saved/usb = পথ ("" = হয়নি); 0 = ঠিক আছে */
