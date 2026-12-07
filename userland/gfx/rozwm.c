@@ -1109,9 +1109,140 @@ static void draw_window(int idx)
     }
 }
 
+/* ---------- ধাপ ৩০ঘ: প্যানেলের ছোট তথ্য ("applet", যেমন আবহাওয়া) ----------
+ * প্যাকেজ /tmp/.rozpanel/NAME ফাইলে লেখে (key=value সারি):
+ *   icon=/usr/share/…/sun.png   (১৮×১৮ PNG, স্বচ্ছতা সহ; না থাকলে শুধু লেখা)
+ *   text=31°C                   click=weather   (ক্লিকে চালানোর কমান্ড)
+ * ঘড়ির বাঁয়ে ডান থেকে বাঁয়ে (নামের ক্রমে) আঁকা; ১ ঘণ্টার বেশি পুরোনো ফাইল দেখানো হয় না (লেখক
+ * বন্ধ/প্যাকেজ মুছে গেছে)। .pid/.tmp/. দিয়ে শুরু ফাইল বাদ। */
+#define PANEL_DIR   "/tmp/.rozpanel"
+#define MAX_APPLETS 6
+struct applet {
+    char name[32], icon[128], text[48], click[160];
+    gfx_surface *img;
+    int x, w;                                  /* শেষবার কোথায় আঁকা (ক্লিকের জন্য) */
+};
+static struct applet applets[MAX_APPLETS];
+static int napplets;
+static char applet_sig[1200];                  /* আগেরবারের সব তথ্য — বদল ধরতে */
+static int clock_x;                            /* ঘড়ির বাঁ ধার */
+
+static int applet_cmp(const void *a, const void *b)
+{
+    return strcmp(((const struct applet *)a)->name, ((const struct applet *)b)->name);
+}
+
+/* ফেরত 1 = কিছু বদলেছে (প্যানেল আবার আঁকা) */
+static int load_applets(void)
+{
+    struct applet nw[MAX_APPLETS];
+    char sig[sizeof(applet_sig)];
+    int n = 0, i;
+    size_t sl = 0;
+    time_t now = time(NULL);
+    DIR *d = opendir(PANEL_DIR);
+    struct dirent *e;
+    memset(nw, 0, sizeof(nw));
+    while (d && (e = readdir(d)) && n < MAX_APPLETS) {
+        char path[300], line[256];
+        struct stat st;
+        FILE *f;
+        size_t nl = strlen(e->d_name);
+        if (e->d_name[0] == '.' || (nl > 4 && (!strcmp(e->d_name + nl - 4, ".pid") || !strcmp(e->d_name + nl - 4, ".tmp"))))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", PANEL_DIR, e->d_name);
+        if (stat(path, &st) < 0 || !S_ISREG(st.st_mode) || now - st.st_mtime > 3600) continue;
+        f = fopen(path, "r");
+        if (!f) continue;
+        snprintf(nw[n].name, sizeof(nw[n].name), "%s", e->d_name);
+        while (fgets(line, sizeof(line), f)) {
+            size_t l = strlen(line);
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+            if (!strncmp(line, "icon=", 5)) snprintf(nw[n].icon, sizeof(nw[n].icon), "%s", line + 5);
+            else if (!strncmp(line, "text=", 5)) snprintf(nw[n].text, sizeof(nw[n].text), "%s", line + 5);
+            else if (!strncmp(line, "click=", 6)) snprintf(nw[n].click, sizeof(nw[n].click), "%s", line + 6);
+        }
+        fclose(f);
+        if (nw[n].text[0] || nw[n].icon[0]) n++;
+    }
+    if (d) closedir(d);
+    qsort(nw, (size_t)n, sizeof(nw[0]), applet_cmp);
+    sig[0] = '\0';
+    for (i = 0; i < n; i++)
+        sl += (size_t)snprintf(sig + sl, sl < sizeof(sig) ? sizeof(sig) - sl : 0, "%s|%s|%s|%s\n",
+                               nw[i].name, nw[i].icon, nw[i].text, nw[i].click);
+    if (sl >= sizeof(sig)) sig[sizeof(sig) - 1] = '\0';
+    if (!strcmp(sig, applet_sig) && n == napplets) return 0;
+    for (i = 0; i < napplets; i++) if (applets[i].img) gfx_surface_free(applets[i].img);
+    for (i = 0; i < n; i++) nw[i].img = nw[i].icon[0] ? gfx_load_image(nw[i].icon) : NULL;
+    memcpy(applets, nw, sizeof(nw));
+    napplets = n;
+    snprintf(applet_sig, sizeof(applet_sig), "%s", sig);
+    return 1;
+}
+
+/* ক্লিক কোনো applet-এ পড়লে তার কমান্ড চালু, 1 */
+static int applet_click(int mx)
+{
+    int i;
+    for (i = 0; i < napplets; i++) {
+        if (applets[i].w > 0 && mx >= applets[i].x - 4 && mx < applets[i].x + applets[i].w + 4) {
+            if (applets[i].click[0]) spawn(applets[i].click);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ধাপ ৩০ঘ: /usr/share/autostart আর $HOME/.config/autostart-এর .app ফাইলের run: — একবার করে চালু
+ * (ডেস্কটপ শুরুতে আর পরে নতুন প্যাকেজ এলে)। প্রোগ্রাম নিজে নিশ্চিত করবে যেন দুটো না চলে। */
+static char autostarted[32][64];
+static int nautostarted;
+
+static void autostart_dir(const char *dir)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        char path[300], line[256], run[200] = "";
+        size_t nl = strlen(e->d_name);
+        int i, seen = 0;
+        FILE *f;
+        if (nl < 5 || strcmp(e->d_name + nl - 4, ".app")) continue;
+        for (i = 0; i < nautostarted; i++) if (!strcmp(autostarted[i], e->d_name)) seen = 1;
+        if (seen || nautostarted >= 32) continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        f = fopen(path, "r");
+        if (!f) continue;
+        while (fgets(line, sizeof(line), f)) {
+            size_t l = strlen(line);
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = '\0';
+            if (!strncmp(line, "run:", 4)) {
+                const char *v = line + 4;
+                while (*v == ' ') v++;
+                snprintf(run, sizeof(run), "%s", v);
+            }
+        }
+        fclose(f);
+        snprintf(autostarted[nautostarted++], sizeof(autostarted[0]), "%s", e->d_name);
+        if (run[0]) spawn(run);
+    }
+    if (d) closedir(d);
+}
+
+static void autostart_scan(void)
+{
+    char dir[256];
+    const char *home = getenv("HOME");
+    autostart_dir("/usr/share/autostart");
+    snprintf(dir, sizeof(dir), "%s/.config/autostart", home && *home ? home : "/home");
+    autostart_dir(dir);
+}
+
 static void draw_panel(void)
 {
     char clock[48];
+    int i, ax;
     time_t t = time(NULL) + (time_t)utc_offset_min * 60;
     struct tm *tm = gmtime(&t);
     gfx_fill_rect(S, 0, 0, W, PANEL_H - 1, T->panel);
@@ -1122,7 +1253,26 @@ static void draw_panel(void)
         gfx_text(S, NULL, (W - tw) / 2, 5, wins[focus].title, T->text);
     }
     strftime(clock, sizeof(clock), "%a %d %b  %H:%M", tm);
-    gfx_text(S, NULL, W - 10 - gfx_text_width(NULL, clock), 5, clock, T->text);
+    clock_x = W - 10 - gfx_text_width(NULL, clock);
+    gfx_text(S, NULL, clock_x, 5, clock, T->text);
+    /* ধাপ ৩০ঘ: applet — ঘড়ির বাঁয়ে */
+    ax = clock_x - 16;
+    for (i = napplets - 1; i >= 0; i--) {
+        struct applet *a = &applets[i];
+        int tw = a->text[0] ? gfx_text_width(NULL, a->text) : 0;
+        int iw = a->img ? (a->img->w < 22 ? a->img->w : 22) : 0;
+        a->w = iw + (iw && tw ? 4 : 0) + tw;
+        ax -= a->w;
+        a->x = ax;
+        if (a->img) {
+            if (a->img->w <= 22 && a->img->h <= PANEL_H - 3)
+                gfx_blit_alpha(S, ax, (PANEL_H - 1 - a->img->h) / 2, a->img, 0, 0, -1, -1);
+            else
+                gfx_blit_scaled(S, ax, 2, 22, PANEL_H - 5, a->img);
+        }
+        if (tw) gfx_text(S, NULL, ax + iw + (iw ? 4 : 0), 5, a->text, T->text);
+        ax -= 14;
+    }
 }
 
 /* ---------- ধাপ ২১: taskbar — Start | পিন করা ৩টা | খোলা উইন্ডো (শুধু আইকন) | tray ----------
@@ -1737,6 +1887,8 @@ static void mouse_event(const gfx_event *ev)
             return;
         }
         if (my < PANEL_H) {
+            /* ধাপ ৩০ঘ: আগে applet (যেমন আবহাওয়া → তার অ্যাপ) */
+            if (ev->button == GFX_BUTTON_LEFT && applet_click(mx)) return;
             /* ধাপ ২৮ক: ঘড়িতে ক্লিক → ক্যালেন্ডার (তারিখ, মাস, Date & Time সেটিং) */
             if (mx > W - 200 && ev->button == GFX_BUTTON_LEFT) spawn("calendar");
             return;
@@ -1975,7 +2127,7 @@ int main(int argc, char **argv)
     struct sockaddr_un a;
     struct termios tio;
     long last_clock = 0;
-    int start_term = 0, i0;
+    int start_term = 0, i0, autostart_tick = 0;
 
     for (i0 = 1; i0 < argc; i0++) {
         if (!strcmp(argv[i0], "-t")) start_term = 1;
@@ -2012,6 +2164,8 @@ int main(int argc, char **argv)
         return 1;
     }
     splash_wait();
+    load_applets();                              /* ধাপ ৩০ঘ: প্যানেলের তথ্য */
+    autostart_scan();                            /* ধাপ ৩০ঘ: /usr/share/autostart */
     mx = W / 2;
     my = H / 2;
     damage_all();
@@ -2091,6 +2245,8 @@ int main(int argc, char **argv)
             if (conf_changed()) { load_config(); damage(0, 0, W, H); }
             if (load_user_icons()) damage_icons();
             update_net();                        /* ধাপ ২১: tray-এর নেটওয়ার্ক চিহ্ন */
+            if (load_applets()) damage(0, 0, W, PANEL_H);   /* ধাপ ৩০ঘ */
+            if (++autostart_tick >= 10) { autostart_tick = 0; autostart_scan(); }
         }
         render();
     }

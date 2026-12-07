@@ -55,6 +55,12 @@ speed, time left and Cancel, while the desktop keeps working; helpers
 `files --paste DIR`,
 `files --rename PATH`). A locked folder can be copied, not cut or renamed.
 Click the clock at the top right for a calendar (see [[time]]).
+Left of the clock, packages can show small items - e.g. the weather (a
+picture and the temperature, `rozpkg install weather`); click one to
+open its program. (For programmers: write a file /tmp/.rozpanel/NAME with
+lines icon=/path/to/18x18.png, text=..., click=command; it is shown while
+the file is younger than an hour. Programs listed as run: in .app files
+in /usr/share/autostart or ~/.config/autostart start with the desktop.)
 
 == Windows ==
 Drag the title bar to move, drag the bottom-right corner to resize,

@@ -1,0 +1,32 @@
+# weather - rozWeather (package)
+A weather window like the one in Windows 11: the weather now, the next
+hours and 7 days, for any city in the world. Data from Open-Meteo.com
+(free, no account, no API key) over HTTPS.
+Start > Network > Weather, or `weather` in a terminal.
+Install: `rozpkg install weather`
+
+== In the window ==
+Type a city (English or Bangla), Enter or Search. F5 / Refresh gets new
+data; the °C / °F button switches the unit. It refreshes by itself every
+15 minutes. The last city and the unit are remembered
+(~/.config/weather.conf).
+
+== In the top panel ==
+Left of the clock: a small picture (sun, moon, clouds, rain ...) and the
+temperature of your city. Click it to open the window.
+`weather --tray` does this in the background: the desktop starts it from
+/usr/share/autostart/weather.app (also right after installing, within
+about 10 seconds), it fetches new data every 15 minutes (every minute
+while the network is down) and writes /tmp/.rozpanel/weather. A new city
+or unit in the window shows in the panel at once.
+After `rozpkg remove weather` it stops by itself and the panel item goes.
+
+== Problems ==
+  "Network error"     no internet yet - see [[network]]; it tries again
+  "City not found"    try the English name, or "Sylhet, Bangladesh"
+  wrong time of day   the times are the city's own (Open-Meteo timezone=auto)
+
+== Build it yourself ==
+/usr/src/weather: `make` (TCC) or `make CC=gcc`, `make install`:
+  tcc weather.c -lrozui -lrozgfx -lrozhttp -lbearssl -lm -o weather
+For your own panel item see [[desktop]] (the top panel).
