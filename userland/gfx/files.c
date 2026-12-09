@@ -523,7 +523,7 @@ static void job_draw(int force)
     ui_panel(s, x, y, w, h, t->face, 1);
     gfx_gradient_v(s, x + 3, y + 3, w - 6, 26, t->title_a1, t->title_a2);
     snprintf(a, sizeof(a), "%s %d item%s", job.verb, job.top_items, job.top_items == 1 ? "" : "s");
-    gfx_text(s, NULL, x + 12, y + 8, a, GFX_WHITE);
+    gfx_text(s, NULL, x + 12, y + 8, a, t->text);
     if (helper_mode) {                           /* ২৮ছ: টাস্কবারে/শিরোনামে শতাংশ (ছোট করে রাখলেও দেখা যায়) */
         static long last_title;
         static int last_pct = -1;

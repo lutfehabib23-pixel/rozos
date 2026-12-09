@@ -113,7 +113,7 @@ int main(int argc, char **argv)
                                                          : "No TrueType support (FreeType) in this build.", T->text_dim);
         } else {
             char t[32];
-            gfx_text(U.s, f[3], px + 12, y, sel >= 0 && sel < nf ? names[sel] : "", GFX_WHITE);
+            gfx_text(U.s, f[3], px + 12, y, sel >= 0 && sel < nf ? names[sel] : "", T->field_text);
             y += gfx_font_height(f[3]) + 8;
             gfx_text(U.s, f[2], px + 12, y, "ABCDEFGHIJKLMNOPQRSTUVWXYZ  abcdefghijklmnopqrstuvwxyz", T->field_text);
             y += gfx_font_height(f[2]);

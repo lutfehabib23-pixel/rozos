@@ -878,6 +878,8 @@ static const char *const types[] = {
     "ssize_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t",
     "int64_t", "FILE", "pid_t", "off_t", "bool", "_Bool", "gfx_surface", "gfx_event", "ui_ctx", NULL
 };
+/* ধাপ ৩২ঙ: লেখার জায়গা সব থিমে গাঢ় (রঙিন C কোড গাঢ় পটভূমির জন্য বাছা) — আগে t->field (Classic-এ এই রংই) */
+#define CODE_BG GFX_RGB(11, 18, 21)
 #define C_TEXT  GFX_RGB(225, 225, 225)
 #define C_KW    GFX_RGB(140, 175, 235)
 #define C_TYPE  GFX_RGB(110, 200, 185)
@@ -1291,7 +1293,7 @@ static uint32_t field_bg(int curline, int sel)
 {
     const struct ui_theme *t = ui_theme_get();
     if (sel) return t->select;
-    return curline ? GFX_RGB(20, 30, 34) : t->field;
+    return curline ? GFX_RGB(20, 30, 34) : CODE_BG;
 }
 
 static void draw_editor(int ex, int ey, int ew, int eh, int gut)
@@ -1302,7 +1304,7 @@ static void draw_editor(int ex, int ey, int ew, int eh, int gut)
     static int ccap;
     int rows = eh / chh + 1, r, y1 = 0, x1 = 0, y2 = -1, x2 = 0, has = sel_range(&y1, &x1, &y2, &x2);
     update_states();
-    ui_sunken(s, ex, ey, ew, eh, t->field);
+    ui_sunken(s, ex, ey, ew, eh, CODE_BG);
     if (gut) gfx_fill_rect(s, ex + 2, ey + 2, gut, eh - 4, GFX_RGB(22, 26, 28));
     gfx_set_clip(s, ex + 2, ey + 2, ew - 4, eh - 4);
     for (r = 0; r < rows && top + r < nl; r++) {

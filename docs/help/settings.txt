@@ -76,6 +76,10 @@ Phase 32d: in Modern the desktop also changes - windows get round
 corners, a soft shadow and wide flat title buttons; the taskbar puts
 Start, the pinned programs and open windows in the middle; Start opens
 a big panel with every program as an icon (click to run) and Terminal,
-About, Text mode, Restart, Shut down at the bottom. A light Modern
-version comes later.
+About, Text mode, Restart, Shut down at the bottom.
+Phase 32e: a third choice, Modern light (white windows, dark text, blue
+selection - like Windows 11's light mode). Code keeps a dark editing
+page in every theme (its C colours are made for it), the terminal stays
+dark too; desktop icon names are white with a shadow in Modern.
+Packages (rozmail, rozplay ...) follow the theme after they are rebuilt.
 See [[desktop]], [[mount]], [[kmon]].

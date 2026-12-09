@@ -1178,7 +1178,7 @@ static void theme_sample(gfx_surface *s, const struct ui_theme *t, int x, int y,
     if (r) gfx_fill_round_rect(s, x, y, w, h, r, t->window_bg); else gfx_fill_rect(s, x, y, w, h, t->window_bg);
     if (r) gfx_fill_round_rect(s, x, y, w, 26, r, t->title_a1); else gfx_gradient_v(s, x, y, w, 26, t->title_a1, t->title_a2);
     if (r) gfx_fill_rect(s, x, y + 26 - r, w, r, t->title_a1);
-    gfx_text(s, NULL, x + 10, y + 5, t->flat ? "Modern" : "Classic", t->text);
+    gfx_text(s, NULL, x + 10, y + 5, !strcmp(t->name, "light") ? "Light" : t->flat ? "Modern" : "Classic", t->text);
     gfx_fill_rect(s, x + w - 30, y + 4, 24, 18, t->close_hover);
     by = y + 40;
     if (r) { gfx_fill_round_rect(s, x + 12, by, 90, 28, 4, t->face); gfx_round_rect(s, x + 12, by, 90, 28, 4, t->light); }
@@ -1195,22 +1195,23 @@ static void theme_sample(gfx_surface *s, const struct ui_theme *t, int x, int y,
 static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
 {
     static int chosen = -1;
+    static const char *const names[3] = { "classic", "modern", "light" };
+    static const char *const labels[3] = { "Classic (rozOS 3D)", "Modern dark", "Modern light" };
     const struct ui_theme *T = ui_theme_get();
-    const struct ui_theme *cl = ui_theme_by_name("classic"), *mo = ui_theme_by_name("modern");
-    int cw = (w - 30) / 2, chh = 150;
+    int cw = (w - 40) / 3, chh = 150, i;
     (void)h;
-    if (chosen < 0) chosen = T->flat ? 1 : 0;
+    if (chosen < 0) chosen = !strcmp(T->name, "light") ? 2 : T->flat ? 1 : 0;
     ui_label(u->s, x, y + 4, "Theme for windows, buttons, menus, the panel and the taskbar", T->text);
-    theme_sample(u->s, cl, x + 4, y + 36, cw - 8, chh, chosen == 0);
-    theme_sample(u->s, mo, x + cw + 26, y + 36, cw - 8, chh, chosen == 1);
-    if (ui_clicked(u, x + 4, y + 36, cw - 8, chh)) chosen = 0;
-    if (ui_clicked(u, x + cw + 26, y + 36, cw - 8, chh)) chosen = 1;
-    ui_do_radio(u, x + 4, y + chh + 50, "Classic (rozOS 3D)", &chosen, 0);
-    ui_do_radio(u, x + cw + 26, y + chh + 50, "Modern (like Windows 11, dark)", &chosen, 1);
-    ui_label(u->s, x, y + chh + 86, "Modern: flat buttons with round corners, thin lines, blue selection.", T->text_dim);
-    ui_label(u->s, x, y + chh + 106, "A light Modern version comes later.", T->text_dim);
+    for (i = 0; i < 3; i++) {
+        int sx = x + 4 + i * (cw + 16);
+        theme_sample(u->s, ui_theme_by_name(names[i]), sx, y + 36, cw - 8, chh, chosen == i);
+        if (ui_clicked(u, sx, y + 36, cw - 8, chh)) chosen = i;
+        ui_do_radio(u, sx, y + chh + 50, labels[i], &chosen, i);
+    }
+    ui_label(u->s, x, y + chh + 86, "Modern: like Windows 11 - flat buttons with round corners, round windows with a", T->text_dim);
+    ui_label(u->s, x, y + chh + 106, "shadow, the taskbar in the middle and a big Start panel.", T->text_dim);
     if (ui_do_button(u, x, y + chh + 140, 120, 28, "Apply")) {
-        const char *name = chosen ? "modern" : "classic";
+        const char *name = names[chosen];
         if (conf_set("theme", name) == 0) {
             ui_theme_use(ui_theme_by_name(name));             /* Settings নিজে সাথে সাথে */
             snprintf(status, sizeof(status), "Theme: %s. New windows use it now; Start > Restart for the desktop.", name);

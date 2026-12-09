@@ -921,6 +921,11 @@ static void draw_icons(void)
         snprintf(lbl, sizeof(lbl), "%s", icon_label(i));
         if (strlen(icon_label(i)) > 11) { lbl[9] = '.'; lbl[10] = '.'; lbl[11] = '\0'; }   /* আগের ৭টার নাম পুরো */
         tw = gfx_text_width(NULL, lbl);
+        if (modern()) {                          /* ধাপ ৩২ঙ: Modern — ছবির ওপরে সাদা লেখা + ছায়া (হালকা থিমেও পড়া যায়) */
+            gfx_text(S, NULL, x + (w - tw) / 2 + 1, y + 45, lbl, GFX_RGBA(0, 0, 0, 255));
+            gfx_text(S, NULL, x + (w - tw) / 2, y + 44, lbl,
+                     (i >= NICONS && uicons[i - NICONS].hidden) ? GFX_RGB(190, 190, 190) : GFX_WHITE);
+        } else
         gfx_text(S, NULL, x + (w - tw) / 2, y + 44, lbl, i == icon_sel ? GFX_WHITE :
                  (i >= NICONS && uicons[i - NICONS].hidden) ? T->text_dim : T->text);   /* ধাপ ১৯ছ: লুকানো = ঝাপসা */
     }

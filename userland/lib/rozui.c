@@ -70,11 +70,42 @@ static const struct ui_theme theme_modern = {
     6, 1, "modern",
 };
 
+/* ধাপ ৩২ঙ: Modern Light — Windows 11-এর হালকা রূপ: সাদা/হালকা ধূসর, কালো লেখা, নীল নির্বাচন
+ * (নির্বাচনের ওপরে সাদা লেখা — তালিকা/মেনুর আগের নিয়মেই মেলে) */
+static const struct ui_theme theme_light = {
+    GFX_RGB(243, 243, 243),   /* desktop */
+    GFX_RGB(238, 238, 238),   /* panel */
+    GFX_RGB(238, 238, 238),   /* taskbar */
+    GFX_RGB(218, 218, 218),   /* line */
+    GFX_RGB(251, 251, 251),   /* face — বোতাম */
+    GFX_RGB(240, 240, 240),   /* face_hover */
+    GFX_RGB(228, 228, 228),   /* face_down */
+    GFX_RGB(200, 200, 200),   /* light — সরু ধার */
+    GFX_RGB(222, 222, 222),   /* light2 */
+    GFX_RGB(180, 180, 180),   /* dark */
+    GFX_RGB(236, 236, 236),   /* dark2 */
+    GFX_RGB(26, 26, 26),      /* text */
+    GFX_RGB(110, 110, 110),   /* text_dim */
+    GFX_RGB(0, 103, 192),     /* accent — Win11 light-এর নীল */
+    GFX_RGB(243, 243, 243),   /* title_a1 */
+    GFX_RGB(243, 243, 243),   /* title_a2 */
+    GFX_RGB(250, 250, 250),   /* title_i1 */
+    GFX_RGB(250, 250, 250),   /* title_i2 */
+    GFX_RGB(196, 43, 28),     /* close_hover */
+    GFX_RGB(249, 249, 249),   /* window_bg */
+    GFX_RGB(0, 103, 192),     /* select */
+    GFX_RGB(255, 255, 255),   /* field */
+    GFX_RGB(26, 26, 26),      /* field_text */
+    GFX_RGB(243, 243, 243),   /* menubar */
+    6, 1, "light",
+};
+
 const struct ui_theme *ui_theme_by_name(const char *name)
 {
     if (!name) return NULL;
     if (!strcmp(name, "classic")) return &theme_classic;
     if (!strcmp(name, "modern")) return &theme_modern;
+    if (!strcmp(name, "light")) return &theme_light;
     return NULL;
 }
 
@@ -455,7 +486,7 @@ void ui_progress(gfx_surface *s, int x, int y, int w, int h, int percent)
     ui_sunken(s, x, y, w, h, dark3d.field);
     gfx_gradient_v(s, x + 2, y + 2, (w - 4) * percent / 100, h - 4, dark3d.accent, dark3d.title_a1);
     snprintf(t, sizeof(t), "%d%%", percent);
-    ui_label_center(s, x, y, w, h, t, GFX_WHITE);
+    ui_label_center(s, x, y, w, h, t, dark3d.text);
 }
 
 void ui_groupbox(gfx_surface *s, int x, int y, int w, int h, const char *title)
@@ -892,7 +923,7 @@ int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size)
     /* ধাপ ১৯ছ: password হলে লেখার বদলে * (disp) */
     gfx_text(u->s, NULL, x + 5, y + (h - FH) / 2, disp + (u->focus == id ? u->tb_off : 0), t->field_text);
     if (u->focus == id && u->blink)
-        gfx_fill_rect(u->s, x + 5 + tw_n(disp + u->tb_off, u->tb_cur - u->tb_off), y + 4, 2, h - 8, GFX_WHITE);
+        gfx_fill_rect(u->s, x + 5 + tw_n(disp + u->tb_off, u->tb_cur - u->tb_off), y + 4, 2, h - 8, dark3d.field_text);
     gfx_reset_clip(u->s);
     return ret;
 }
@@ -1064,7 +1095,7 @@ int ui_do_textarea(ui_ctx *u, int x, int y, int w, int h, char *buf, int size)
         tmp[n] = '\0';
         gfx_text(u->s, NULL, x + 5 - ta_xoff, y + 3 + r * lh, tmp, t->field_text);
         if (u->focus == id && u->blink && u->tb_cur >= pos && u->tb_cur <= e)
-            gfx_fill_rect(u->s, x + 5 - ta_xoff + tw_n(buf + pos, u->tb_cur - pos), y + 4 + r * lh, 2, lh - 3, GFX_WHITE);
+            gfx_fill_rect(u->s, x + 5 - ta_xoff + tw_n(buf + pos, u->tb_cur - pos), y + 4 + r * lh, 2, lh - 3, dark3d.field_text);
         if (e >= len) break;
         pos = e + 1;
     }
@@ -1384,7 +1415,7 @@ static void dlg_frame(struct dlg *d, const char *title)
     ui_panel(s, d->x, d->y, d->w, d->h, t->face, 1);
     gfx_gradient_v(s, d->x + 3, d->y + 3, d->w - 6, 22, t->title_a1, t->title_a2);
     gfx_set_clip(s, d->x + 3, d->y + 3, d->w - 6, 22);
-    gfx_text(s, NULL, d->x + 10, d->y + 6, title ? title : "", GFX_WHITE);
+    gfx_text(s, NULL, d->x + 10, d->y + 6, title ? title : "", dark3d.text);
     gfx_reset_clip(s);
 }
 
@@ -1450,7 +1481,7 @@ int ui_msgbox(const char *title, const char *text, int type)
             for (p = text;; p++) {
                 if (*p == '\n' || *p == '\0' || n >= 70) {
                     line[n] = '\0';
-                    gfx_text(d.u.s, NULL, tx, ty, line, GFX_WHITE);
+                    gfx_text(d.u.s, NULL, tx, ty, line, dark3d.text);
                     ty += 18;
                     n = 0;
                     if (*p == '\0') break;
@@ -1516,7 +1547,7 @@ int ui_msgbox_window(const char *title, const char *text, int type)
         int tx = 20 + (icon ? 48 : 0), ty = 20, bx;
         gfx_clear(u.s, dark3d.face);
         if (icon) mb_symbol(u.s, 18, 16, type);
-        for (i = 0; i < nl; i++, ty += 20) gfx_text(u.s, NULL, tx, ty, lines[i], GFX_WHITE);
+        for (i = 0; i < nl; i++, ty += 20) gfx_text(u.s, NULL, tx, ty, lines[i], dark3d.text);
         bx = u.w - nb * 92 - 10;
         for (i = 0; i < nb; i++)
             if (ui_do_button(&u, bx + i * 92, u.h - 40, 84, 28, names[kind][i])) answer = vals[kind][i];
@@ -1540,7 +1571,7 @@ int ui_inputbox(const char *title, const char *prompt, char *buf, int size)
     while (answer < 0 && ui_run(&d.u)) {
         int r;
         dlg_frame(&d, title);
-        gfx_text(d.u.s, NULL, d.x + 16, d.y + 38, prompt ? prompt : "", GFX_WHITE);
+        gfx_text(d.u.s, NULL, d.x + 16, d.y + 38, prompt ? prompt : "", dark3d.text);
         r = ui_do_textbox(&d.u, d.x + 16, d.y + 60, d.w - 32, buf, size);
         if (r == 2) answer = 1;
         if (ui_do_button(&d.u, d.x + d.w - 192, d.y + d.h - 40, 84, 28, "OK")) answer = 1;
@@ -1566,11 +1597,11 @@ int ui_passwordbox(const char *title, const char *prompt, char *buf, int size, i
     while (answer < 0 && ui_run(&d.u)) {
         int r1, r2 = 0, ok = 0, yy;
         dlg_frame(&d, title);
-        gfx_text(d.u.s, NULL, d.x + 16, d.y + 38, prompt ? prompt : "Secret:", GFX_WHITE);
+        gfx_text(d.u.s, NULL, d.x + 16, d.y + 38, prompt ? prompt : "Secret:", dark3d.text);
         r1 = ui_do_password(&d.u, d.x + 16, d.y + 58, d.w - 32, buf, size);
         yy = d.y + 88;
         if (confirm) {
-            gfx_text(d.u.s, NULL, d.x + 16, yy, "Again:", GFX_WHITE);
+            gfx_text(d.u.s, NULL, d.x + 16, yy, "Again:", dark3d.text);
             r2 = ui_do_password(&d.u, d.x + 16, yy + 20, d.w - 32, again, (int)sizeof(again));
             yy += 50;
             if (r1 == 2) ui_focus_next(&d.u);
@@ -1785,7 +1816,7 @@ int ui_filedlg(const char *title, char *path, int size, int save)
             reload = 0;
         }
         dlg_frame(&d, title);
-        gfx_text(d.u.s, NULL, d.x + 14, d.y + 40, "Folder:", GFX_WHITE);
+        gfx_text(d.u.s, NULL, d.x + 14, d.y + 40, "Folder:", dark3d.text);
         r = ui_do_textbox(&d.u, d.x + 80, d.y + 36, d.w - 80 - 52, dirbox, sizeof(dirbox));
         if (r == 2) {
             char nd[512];
@@ -1814,7 +1845,7 @@ int ui_filedlg(const char *title, char *path, int size, int save)
                 accept = 1;
             }
         }
-        gfx_text(d.u.s, NULL, d.x + 14, d.y + d.h - 76, "Name:", GFX_WHITE);
+        gfx_text(d.u.s, NULL, d.x + 14, d.y + d.h - 76, "Name:", dark3d.text);
         if (ui_do_textbox(&d.u, d.x + 80, d.y + d.h - 80, d.w - 94, name, sizeof(name)) == 2) accept = 1;
         if (ui_do_button(&d.u, d.x + d.w - 192, d.y + d.h - 40, 84, 28, save ? "Save" : "Open")) accept = 1;
         if (ui_do_button(&d.u, d.x + d.w - 100, d.y + d.h - 40, 84, 28, "Cancel")) answer = 0;
