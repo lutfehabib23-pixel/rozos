@@ -116,6 +116,7 @@ void smp_ap_main(struct smp_cpu *c)
     write_cr0((cpu_read_cr0() & ~(CR0_EM | CR0_TS)) | CR0_MP);
     write_cr4(cpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
     __asm__ __volatile__("fninit");
+    sched_fpu_cpu_init();                    /* ধাপ ৩২খ: XSAVE/AVX (BSP-র একই XCR0) */
 
     gdt_init_cpu((uint64_t *)c->gdt, (struct tss *)c->tss, (uint8_t *)c->ist, AP_IST_SIZE);
     idt_load();

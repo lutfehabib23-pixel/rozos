@@ -30,7 +30,7 @@
 #include <libavutil/imgutils.h>
 #include <libavutil/time.h>
 
-#define VERSION "1.0"
+#define VERSION "1.1"   /* 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো */
 #define BAR_H 44
 #define NQ 4
 

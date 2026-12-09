@@ -43,6 +43,9 @@
 #define CR0_TS (1ULL << 3)
 #define CR4_OSFXSR     (1ULL << 9)
 #define CR4_OSXMMEXCPT (1ULL << 10)
+#define CR4_OSXSAVE    (1ULL << 18)        /* ধাপ ৩২খ */
+
+int kernel_cmdline_has(const char *word);  /* main.c */
 
 /* syscall_entry.S-এর %gs:0 ও %gs:8 — ক্রম বদলানো যাবে না */
 struct cpu_local {
@@ -98,6 +101,7 @@ void *sched_new_cpu_local(void)
     }
     c->self = c;
     t->tid = -1;
+    sched_thread_fpu_setup(t);               /* ধাপ ৩২খ: idle-ও switch-এ save/restore হয় */
     strncpy(t->name, "idle", SCHED_NAME_MAX - 1);
     t->state = THREAD_RUNNING;
     c->idle = t;
@@ -114,7 +118,11 @@ static int active;
 static volatile unsigned slice_left;
 static unsigned slice_ticks = SCHED_SLICE_MS;
 static uint64_t switches;
-static uint8_t fpu_initial[512] ROZ_ALIGNED(16);
+static uint8_t fpu_initial[SCHED_FPU_AREA_MAX] ROZ_ALIGNED(64);
+/* ধাপ ৩২খ: XSAVE/AVX */
+static int use_xsave;                        /* 1 = xsave/xrstor (AVX-এর ওপরের অর্ধেকও) */
+static uint32_t fpu_size = 512;              /* প্রতি থ্রেডের এলাকা (বাইট) */
+static uint64_t xcr0_mask;                   /* চালু অংশ: বিট 0 x87, 1 SSE, 2 AVX */
 
 /* ---------- FPU / SSE ---------- */
 
@@ -142,8 +150,70 @@ static inline void fxrstor(const uint8_t *area)
 }
 #endif
 
+/* ধাপ ৩২খ: XSAVE — TCC-র জন্যও বাইটে: xsave64 (%rdi) = REX.W 0F AE /4, xrstor64 (%rdi) = /5,
+ * xsetbv = 0F 01 D1। EDX:EAX = সব বিট (XCR0-তে যা চালু তাই রাখে/ফেরায়)। */
+static inline void xsave64(uint8_t *area)
+{
+    __asm__ __volatile__(".byte 0x48, 0x0f, 0xae, 0x27" : : "D"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu) : "memory");
+}
+
+static inline void xrstor64(const uint8_t *area)
+{
+    __asm__ __volatile__(".byte 0x48, 0x0f, 0xae, 0x2f" : : "D"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu) : "memory");
+}
+
+static inline void xsetbv0(uint64_t v)
+{
+    __asm__ __volatile__(".byte 0x0f, 0x01, 0xd1" : : "c"(0), "a"((uint32_t)v), "d"((uint32_t)(v >> 32)) : "memory");
+}
+
+static inline void fpu_save(uint8_t *area)
+{
+    if (use_xsave) xsave64(area);
+    else fxsave(area);
+}
+
+static inline void fpu_restore(const uint8_t *area)
+{
+    if (use_xsave) xrstor64(area);
+    else fxrstor(area);
+}
+
 static void write_cr0(uint64_t v) { __asm__ __volatile__("mov %0, %%cr0" : : "r"(v) : "memory"); }
 static void write_cr4(uint64_t v) { __asm__ __volatile__("mov %0, %%cr4" : : "r"(v) : "memory"); }
+
+/* ধাপ ৩২খ: এই কোরে XSAVE চালু (CR4.OSXSAVE + XCR0) — BSP fpu_init-এ ঠিক করে, AP একই মান বসায়।
+ * CR4.OSXSAVE চালু হলে CPUID-এর OSXSAVE বিট দেখে ইউজার প্রোগ্রাম (FFmpeg ...) AVX ব্যবহার করে। */
+void sched_fpu_cpu_init(void)
+{
+    if (!use_xsave) return;
+    write_cr4(cpu_read_cr4() | CR4_OSXSAVE);
+    xsetbv0(xcr0_mask);
+}
+
+/* BSP: CPU-তে XSAVE আর AVX আছে কিনা; থাকলে XCR0 = x87|SSE|AVX, এলাকার মাপ CPUID 0xD থেকে।
+ * AVX-512 (opmask/ZMM) ইচ্ছে করে চালু নয় — এলাকা ২.৫ KB হয়ে যেত; প্রোগ্রাম XGETBV দেখে তা
+ * বুঝে নেয় (AVX2 পর্যন্ত চলে)। cmdline "noxsave" = আগের মতো শুধু fxsave। */
+static void xsave_probe(void)
+{
+    uint32_t a, b, c, d;
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    if (!(c & (1u << 26)) || kernel_cmdline_has("noxsave")) return;      /* XSAVE নেই */
+    xcr0_mask = 0x3;                                                       /* x87 | SSE */
+    if (c & (1u << 28)) xcr0_mask |= 0x4;                                  /* AVX (YMM-এর ওপরের অর্ধেক) */
+    use_xsave = 1;
+    sched_fpu_cpu_init();
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0xD), "c"(0));
+    if (b < 576 || b > SCHED_FPU_AREA_MAX) {                               /* অদ্ভুত মাপ — fxsave-এ ফেরা */
+        xsetbv0(0x3);
+        write_cr4(cpu_read_cr4() & ~CR4_OSXSAVE);
+        use_xsave = 0;
+        xcr0_mask = 0;
+        kprintf("[fpu] XSAVE area %u bytes - too big, using fxsave\n", b);
+        return;
+    }
+    fpu_size = (b + 63) & ~63u;
+}
 
 /* কার্নেল নিজে SSE ব্যবহার করে না (-mgeneral-regs-only); ইউজার প্রোগ্রামের জন্য চালু */
 static void fpu_init(void)
@@ -155,26 +225,52 @@ static void fpu_init(void)
     cr0 |= CR0_MP;
     write_cr0(cr0);
     write_cr4(cpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
+    xsave_probe();                           /* ধাপ ৩২খ */
     __asm__ __volatile__("fninit" : : : "memory");
     __asm__ __volatile__("ldmxcsr %0" : : "m"(mxcsr));
-    fxsave(fpu_initial);
+    memset(fpu_initial, 0, sizeof(fpu_initial));
+    fpu_save(fpu_initial);
+    if (use_xsave) kprintf("[fpu] XSAVE on: %s, %u bytes per thread\n", (xcr0_mask & 4) ? "x87+SSE+AVX" : "x87+SSE", fpu_size);
 }
 
 const uint8_t *sched_fpu_initial_state(void) { return fpu_initial; }
+uint32_t sched_fpu_size(void) { return fpu_size; }
+int sched_fpu_xsave(void) { return use_xsave; }
+uint64_t sched_fpu_xcr0(void) { return xcr0_mask; }
+
+/* থ্রেডের fpu = fpu_buf-এর ভেতরের ৬৪-বাইট-সারিবদ্ধ ঠিকানা, শুরুর অবস্থা দিয়ে */
+void sched_thread_fpu_setup(struct thread *t)
+{
+    t->fpu = (uint8_t *)(((uintptr_t)t->fpu_buf + 63) & ~(uintptr_t)63);
+    memcpy(t->fpu, fpu_initial, fpu_size);
+}
+
+/* বাইরের (ইউজারের sigreturn) এলাকা xrstor/fxrstor-এর উপযোগী করা: MXCSR-এর সংরক্ষিত বিট,
+ * xsave header (XSTATE_BV শুধু চালু অংশ, XCOMP_BV = 0 মানে standard বিন্যাস, বাকি সংরক্ষিত = 0) */
+void sched_fpu_sanitize(uint8_t *area)
+{
+    uint64_t bv;
+    *(uint32_t *)(area + 24) &= 0xFFBF;
+    if (!use_xsave) return;
+    memcpy(&bv, area + 512, 8);
+    bv &= xcr0_mask;
+    memcpy(area + 512, &bv, 8);
+    memset(area + 520, 0, 56);
+}
 
 void sched_fpu_save_current(void)
 {
     if (CUR) {
-        fxsave(CUR->fpu);
+        fpu_save(CUR->fpu);
     }
 }
 
 void sched_fpu_load(const uint8_t *state)
 {
     if (CUR && state != CUR->fpu) {
-        memcpy(CUR->fpu, state, sizeof(CUR->fpu));
+        memcpy(CUR->fpu, state, fpu_size);
     }
-    fxrstor(CUR ? CUR->fpu : state);
+    fpu_restore(CUR ? CUR->fpu : state);
 }
 
 void sched_set_fs_base(uint64_t base)
@@ -253,7 +349,7 @@ static struct thread *alloc_thread(const char *name)
     t->kstack_size = SCHED_KSTACK_SIZE;
     t->tid = next_tid++;
     strncpy(t->name, name, SCHED_NAME_MAX - 1);
-    memcpy(t->fpu, fpu_initial, sizeof(t->fpu));
+    sched_thread_fpu_setup(t);               /* ধাপ ৩২খ: সারিবদ্ধ এলাকা + শুরুর অবস্থা */
     t->state = THREAD_BLOCKED;               /* sched_start_thread() না দেওয়া পর্যন্ত */
     return t;
 }
@@ -308,7 +404,7 @@ struct thread *sched_create_user_thread(const char *name, struct process *proc,
     }
     t->proc = proc;
     if (fpu_state) {
-        memcpy(t->fpu, fpu_state, sizeof(t->fpu));
+        memcpy(t->fpu, fpu_state, fpu_size);
     }
     /* ফ্রেম ঠিক সেখানে, যেখানে CPU/syscall_entry ইউজার থেকে ঢোকার সময় রাখে */
     kf = (struct interrupt_frame *)(uintptr_t)(kstack_top(t) - sizeof(*kf));
@@ -414,7 +510,7 @@ static void switch_to(struct thread *prev, struct thread *next)
     next->cpu = (int)cl->index;
     switches++;
 
-    fxsave(prev->fpu);
+    fpu_save(prev->fpu);
     cl->current = next;
     if (next->kstack) {
         uint64_t top = kstack_top(next);
@@ -436,7 +532,7 @@ static void switch_to(struct thread *prev, struct thread *next)
     if (next->proc) {
         cpu_wrmsr(MSR_FS_BASE, next->fs_base);
     }
-    fxrstor(next->fpu);
+    fpu_restore(next->fpu);
 
     switch_context(&prev->ksp, next->ksp);
 }
@@ -638,7 +734,7 @@ void sched_init(void)
     boot_thread.tid = next_tid++;
     strncpy(boot_thread.name, "kmain", SCHED_NAME_MAX - 1);
     boot_thread.state = THREAD_RUNNING;
-    memcpy(boot_thread.fpu, fpu_initial, sizeof(boot_thread.fpu));
+    sched_thread_fpu_setup(&boot_thread);    /* ধাপ ৩২খ */
     cpu0.self = &cpu0;
     cpu0.index = 0;
     cpu0.current = &boot_thread;

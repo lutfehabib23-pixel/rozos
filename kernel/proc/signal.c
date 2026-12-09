@@ -68,7 +68,7 @@ struct k_sigcontext {               /* = mcontext_t: gregs[23] + fpregs + reserv
     uint64_t rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, eflags;
     uint16_t cs, gs, fs, ss;
     uint64_t err, trapno, oldmask, cr2;
-    uint64_t fpstate;               /* ইউজার-ঠিকানা: fxsave-এর ৫১২ বাইট */
+    uint64_t fpstate;               /* ইউজার-ঠিকানা: fxsave-এর ৫১২ বাইট (ধাপ ৩২খ: XSAVE থাকলে পুরো xsave এলাকা) */
     uint64_t reserved1[8];
 };
 
@@ -232,7 +232,7 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
     } else {
         sp -= 128;                               /* x86-64 ABI-র red zone */
     }
-    fpaddr = (sp - 512) & ~63ULL;
+    fpaddr = (sp - sched_fpu_size()) & ~63ULL;   /* ধাপ ৩২খ: xsave এলাকা (৬৪-বাইটে সারিবদ্ধ) */
     frame_addr = ((fpaddr - sizeof(fr)) & ~15ULL) - 8;     /* handler-এ ঢোকার সময় rsp ≡ 8 (mod 16) */
 
     memset(&fr, 0, sizeof(fr));
@@ -269,7 +269,7 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
 
     sched_fpu_save_current();
     if (!a->restorer || !(a->flags & SA_RESTORER) ||
-        copy_to_user((void *)(uintptr_t)fpaddr, t->fpu, 512) < 0 ||
+        copy_to_user((void *)(uintptr_t)fpaddr, t->fpu, sched_fpu_size()) < 0 ||
         copy_to_user((void *)(uintptr_t)frame_addr, &fr, sizeof(fr)) < 0) {
         /* ফ্রেম বসানো গেল না (স্ট্যাক নষ্ট বা restorer নেই): Linux-এর মতো SIGSEGV-তে শেষ */
         tty_set_color(TTY_COLOR_LIGHT_RED, TTY_COLOR_BLACK);
@@ -505,14 +505,15 @@ static int64_t sys_rt_sigreturn(struct interrupt_frame *f, uint64_t a1, uint64_t
     struct process *p = proc_current();
     struct k_rt_sigframe fr;
     uint64_t addr = f->rsp - 8;                  /* handler-এর ret pretcode তুলে নিয়েছে */
-    uint8_t fpu[512] __attribute__((aligned(16)));
+    uint8_t fpu[SCHED_FPU_AREA_MAX] __attribute__((aligned(64)));   /* ধাপ ৩২খ: xsave এলাকা */
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (copy_from_user(&fr, (const void *)(uintptr_t)addr, sizeof(fr)) < 0) die(p, SIGSEGV);
     if (fr.uc.uc_mcontext.rip >= 0x0000800000000000ULL) die(p, SIGSEGV);
     if (fr.uc.uc_mcontext.fpstate) {
-        if (copy_from_user(fpu, (const void *)(uintptr_t)fr.uc.uc_mcontext.fpstate, 512) < 0) die(p, SIGSEGV);
-        *(uint32_t *)(fpu + 24) &= 0xFFBF;       /* MXCSR-এর সংরক্ষিত বিট (fxrstor-এর #GP এড়াতে) */
+        if (copy_from_user(fpu, (const void *)(uintptr_t)fr.uc.uc_mcontext.fpstate, sched_fpu_size()) < 0)
+            die(p, SIGSEGV);
+        sched_fpu_sanitize(fpu);                 /* MXCSR-এর সংরক্ষিত বিট, xsave header (xrstor-এর #GP এড়াতে) */
         sched_fpu_load(fpu);
     }
     f->r8 = fr.uc.uc_mcontext.r8;   f->r9 = fr.uc.uc_mcontext.r9;

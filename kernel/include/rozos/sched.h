@@ -30,8 +30,15 @@ enum thread_state {
 struct process;
 struct interrupt_frame;
 
+#define SCHED_FPU_AREA_MAX 1024    /* ধাপ ৩২খ: xsave এলাকার সর্বোচ্চ মাপ (x87+SSE+AVX = ৮৩২) */
+
 struct thread {
-    uint8_t fpu[512] ROZ_ALIGNED(16);   /* fxsave এলাকা — প্রথম সদস্য, 16-byte aligned */
+    /* ধাপ ৩২খ: FPU/SSE/AVX অবস্থা। CPU-তে XSAVE+AVX থাকলে xsave এলাকা (x87+SSE+AVX = ৮৩২
+     * বাইট, ৬৪-বাইটে সারিবদ্ধ হতে হয়), না থাকলে আগের মতো fxsave-এর ৫১২ বাইট। kmalloc ১৬-বাইটে
+     * সারিবদ্ধ দেয়, তাই বাফার একটু বড় আর fpu = তার ভেতরের ৬৪-বাইট-সারিবদ্ধ ঠিকানা
+     * (sched_thread_fpu_setup)। মাপ: sched_fpu_size()। প্রথম ৫১২ বাইট সবসময় fxsave-এর বিন্যাস। */
+    uint8_t fpu_buf[SCHED_FPU_AREA_MAX + 64] ROZ_ALIGNED(16);
+    uint8_t *fpu;
     int tid;
     char name[SCHED_NAME_MAX];
     enum thread_state state;
@@ -137,6 +144,14 @@ void sched_return_to_user(struct interrupt_frame *frame);
 const uint8_t *sched_fpu_initial_state(void);
 void sched_fpu_save_current(void);
 void sched_fpu_load(const uint8_t *state);
+/* ধাপ ৩২খ: XSAVE/AVX — এলাকার মাপ (৫১২ = শুধু fxsave), XSAVE চালু কিনা, প্রতিটা কোরে চালু করা
+ * (BSP sched_init-এ, AP smp_ap_main-এ), অচেনা (ইউজারের) এলাকা নিরাপদ করা (xrstor-এর #GP এড়াতে) */
+uint32_t sched_fpu_size(void);
+int  sched_fpu_xsave(void);
+uint64_t sched_fpu_xcr0(void);
+void sched_fpu_cpu_init(void);
+void sched_fpu_sanitize(uint8_t *area);
+void sched_thread_fpu_setup(struct thread *t);
 void sched_set_fs_base(uint64_t base);   /* চলমান থ্রেডের */
 
 /* তালিকা দেখা (kmon ps) */

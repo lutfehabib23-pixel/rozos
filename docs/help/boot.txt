@@ -19,7 +19,11 @@
    (phase 20e: boot option `netpoll` = network card polled every 1 ms
    instead of interrupts - see [[network]]; `usbpoll` = the same for
    USB - see [[usb]]; `diskpoll` = SATA/NVMe, see [[disks]]; `noapsys`
-   = every syscall on CPU 0, see [[smp]])
+   = every syscall on CPU 0, see [[smp]]; phase 32b: `noxsave` = save
+   only x87/SSE registers (no AVX for programs), in case a CPU misbehaves)
+   (phase 32b) "[fpu] XSAVE on: x87+SSE+AVX, 832 bytes per thread" in
+   `dmesg` - programs (FFmpeg, games) may use AVX/AVX2; every thread's
+   registers, signal handlers included, are kept across task switches
    (phase 20b) "Scheduler: programs run on all cores" (`smpidle` =
    cores awake but programs only on CPU 0), then
    gives the bootloader's memory back and prints /etc/motd.

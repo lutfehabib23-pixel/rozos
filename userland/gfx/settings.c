@@ -44,9 +44,9 @@
 #define MAXAPP      96
 #define MAXROW      128
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_FONTS, S_TIME, S_COUNT };   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_FONTS, S_TIME, S_APPEAR, S_COUNT };   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
-                                               "Network", "Fonts", "Date & Time" };
+                                               "Network", "Fonts", "Date & Time", "Appearance" };
 static int section, nav_top;
 static char status[200];
 
@@ -1168,6 +1168,58 @@ static void page_time(ui_ctx *u, int x, int y, int w, int h)
     }
 }
 
+/* ================= ধাপ ৩২গ: Appearance — Classic / Modern থিম ================= */
+
+/* একটা ছোট নমুনা-জানালা সেই থিমের রঙে (শিরোনাম, বোতাম, লেখার ঘর) */
+static void theme_sample(gfx_surface *s, const struct ui_theme *t, int x, int y, int w, int h, int chosen)
+{
+    int r = t->radius, by;
+    if (chosen) gfx_round_rect(s, x - 3, y - 3, w + 6, h + 6, r + 3, t->accent);
+    if (r) gfx_fill_round_rect(s, x, y, w, h, r, t->window_bg); else gfx_fill_rect(s, x, y, w, h, t->window_bg);
+    if (r) gfx_fill_round_rect(s, x, y, w, 26, r, t->title_a1); else gfx_gradient_v(s, x, y, w, 26, t->title_a1, t->title_a2);
+    if (r) gfx_fill_rect(s, x, y + 26 - r, w, r, t->title_a1);
+    gfx_text(s, NULL, x + 10, y + 5, t->flat ? "Modern" : "Classic", t->text);
+    gfx_fill_rect(s, x + w - 30, y + 4, 24, 18, t->close_hover);
+    by = y + 40;
+    if (r) { gfx_fill_round_rect(s, x + 12, by, 90, 28, 4, t->face); gfx_round_rect(s, x + 12, by, 90, 28, 4, t->light); }
+    else { gfx_fill_rect(s, x + 12, by, 90, 28, t->face); gfx_rect(s, x + 12, by, 90, 28, t->light); gfx_hline(s, x + 12, by + 27, 90, t->dark); }
+    gfx_text(s, NULL, x + 34, by + 6, "Button", t->text);
+    gfx_fill_rect(s, x + 112, by + 2, w - 124, 24, t->field);
+    gfx_rect(s, x + 112, by + 2, w - 124, 24, t->flat ? t->line : t->dark);
+    gfx_text(s, NULL, x + 118, by + 6, "Text", t->field_text);
+    gfx_fill_rect(s, x + 12, by + 40, w - 24, 22, t->select);
+    gfx_text(s, NULL, x + 18, by + 43, "Selected row", GFX_WHITE);
+    if (r) gfx_round_rect(s, x, y, w, h, r, t->line); else gfx_rect(s, x, y, w, h, t->dark);
+}
+
+static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
+{
+    static int chosen = -1;
+    const struct ui_theme *T = ui_theme_get();
+    const struct ui_theme *cl = ui_theme_by_name("classic"), *mo = ui_theme_by_name("modern");
+    int cw = (w - 30) / 2, chh = 150;
+    (void)h;
+    if (chosen < 0) chosen = T->flat ? 1 : 0;
+    ui_label(u->s, x, y + 4, "Theme for windows, buttons, menus, the panel and the taskbar", T->text);
+    theme_sample(u->s, cl, x + 4, y + 36, cw - 8, chh, chosen == 0);
+    theme_sample(u->s, mo, x + cw + 26, y + 36, cw - 8, chh, chosen == 1);
+    if (ui_clicked(u, x + 4, y + 36, cw - 8, chh)) chosen = 0;
+    if (ui_clicked(u, x + cw + 26, y + 36, cw - 8, chh)) chosen = 1;
+    ui_do_radio(u, x + 4, y + chh + 50, "Classic (rozOS 3D)", &chosen, 0);
+    ui_do_radio(u, x + cw + 26, y + chh + 50, "Modern (like Windows 11, dark)", &chosen, 1);
+    ui_label(u->s, x, y + chh + 86, "Modern: flat buttons with round corners, thin lines, blue selection.", T->text_dim);
+    ui_label(u->s, x, y + chh + 106, "A light Modern version comes later.", T->text_dim);
+    if (ui_do_button(u, x, y + chh + 140, 120, 28, "Apply")) {
+        const char *name = chosen ? "modern" : "classic";
+        if (conf_set("theme", name) == 0) {
+            ui_theme_use(ui_theme_by_name(name));             /* Settings নিজে সাথে সাথে */
+            snprintf(status, sizeof(status), "Theme: %s. New windows use it now; Start > Restart for the desktop.", name);
+        } else {
+            snprintf(status, sizeof(status), "Could not write " CONF ": %s", strerror(errno));
+        }
+    }
+}
+
 /* ================= main ================= */
 
 int main(int argc, char **argv)
@@ -1176,7 +1228,7 @@ int main(int argc, char **argv)
     int i;
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
-                                                   "network", "fonts", "time" };
+                                                   "network", "fonts", "time", "appearance" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -1214,6 +1266,7 @@ int main(int argc, char **argv)
         case S_NET: page_network(&ui, px, py, pw, ph); break;
         case S_FONTS: page_fonts(&ui, px, py, pw, ph); break;
         case S_TIME: page_time(&ui, px, py, pw, ph); break;
+        case S_APPEAR: page_appearance(&ui, px, py, pw, ph); break;
         }
         ui_statusbar(ui.s, 0, H - 26, W, 26, status);
         /* লেখার ঘর কী নিলে ui.key = 0 হয়ে যায় — তাই শেষে দেখা */

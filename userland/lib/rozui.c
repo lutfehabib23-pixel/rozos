@@ -12,7 +12,7 @@
 
 /* ধাপ ১৪খ: ব্যবহারকারীর থিম — Ebony, Obsidian, Black, Dark Charcoal, Onyx, Jet Black,
  * White, Grey (আগের ধাপ ১৪ক-এর রং ছিল ওয়ালপেপার থেকে: #282C35 / #0D031B) */
-static const struct ui_theme dark3d = {
+static const struct ui_theme theme_classic = {
     GFX_RGB(11, 18, 21),      /* desktop — Obsidian #0B1215 */
     GFX_RGB(0, 0, 0),         /* panel — Black */
     GFX_RGB(0, 0, 0),         /* taskbar — Black */
@@ -37,9 +37,83 @@ static const struct ui_theme dark3d = {
     GFX_RGB(11, 18, 21),      /* field — Obsidian */
     GFX_RGB(240, 240, 240),   /* field_text */
     GFX_RGB(52, 52, 52),      /* menubar — Jet Black */
+    0, 0, "classic",
 };
 
-const struct ui_theme *ui_theme_get(void) { return &dark3d; }
+/* ধাপ ৩২গ: Modern — Windows 11-এর গাঢ় (dark) রূপের ধাঁচে: সমতল, সরু রেখা, গোল কোণ, নীল accent।
+ * (হালকা রূপ পরের ধাপে — অনেক প্রোগ্রাম সাদা লেখা ধরে নেয়, সেগুলো আগে থিমের রঙে আনতে হবে) */
+static const struct ui_theme theme_modern = {
+    GFX_RGB(32, 32, 32),      /* desktop */
+    GFX_RGB(28, 28, 28),      /* panel */
+    GFX_RGB(28, 28, 28),      /* taskbar */
+    GFX_RGB(60, 60, 60),      /* line */
+    GFX_RGB(55, 55, 55),      /* face — বোতাম */
+    GFX_RGB(66, 66, 66),      /* face_hover */
+    GFX_RGB(45, 45, 45),      /* face_down */
+    GFX_RGB(75, 75, 75),      /* light — সরু ধার */
+    GFX_RGB(62, 62, 62),      /* light2 */
+    GFX_RGB(24, 24, 24),      /* dark */
+    GFX_RGB(36, 36, 36),      /* dark2 */
+    GFX_RGB(255, 255, 255),   /* text */
+    GFX_RGB(160, 160, 160),   /* text_dim */
+    GFX_RGB(76, 194, 255),    /* accent — Win11 dark-এর নীল */
+    GFX_RGB(32, 32, 32),      /* title_a1 — সমতল শিরোনাম */
+    GFX_RGB(32, 32, 32),      /* title_a2 */
+    GFX_RGB(43, 43, 43),      /* title_i1 */
+    GFX_RGB(43, 43, 43),      /* title_i2 */
+    GFX_RGB(196, 43, 28),     /* close_hover — Win11-এর লাল */
+    GFX_RGB(39, 39, 39),      /* window_bg — Mica-র মতো গাঢ় ধূসর */
+    GFX_RGB(0, 95, 184),      /* select — নীল */
+    GFX_RGB(30, 30, 30),      /* field */
+    GFX_RGB(240, 240, 240),   /* field_text */
+    GFX_RGB(32, 32, 32),      /* menubar */
+    6, 1, "modern",
+};
+
+const struct ui_theme *ui_theme_by_name(const char *name)
+{
+    if (!name) return NULL;
+    if (!strcmp(name, "classic")) return &theme_classic;
+    if (!strcmp(name, "modern")) return &theme_modern;
+    return NULL;
+}
+
+static const struct ui_theme *cur_theme;
+
+/* প্রথমবার: ROZ_THEME, তারপর /etc/rozos.conf-এর theme=; না পেলে Classic (আগের মতো) */
+static const struct ui_theme *theme_load(void)
+{
+    const char *e = getenv("ROZ_THEME");
+    const struct ui_theme *t = ui_theme_by_name(e);
+    if (!t) {
+        FILE *f = fopen("/etc/rozos.conf", "r");
+        char line[200];
+        if (f) {
+            while (fgets(line, sizeof line, f)) {
+                char *v, *n;
+                if (strncmp(line, "theme=", 6)) continue;
+                v = line + 6;
+                if ((n = strpbrk(v, "\r\n \t"))) *n = 0;
+                t = ui_theme_by_name(v);
+            }
+            fclose(f);
+        }
+    }
+    return t ? t : &theme_classic;
+}
+
+const struct ui_theme *ui_theme_get(void)
+{
+    if (!cur_theme) cur_theme = theme_load();
+    return cur_theme;
+}
+
+void ui_theme_use(const struct ui_theme *t)
+{
+    if (t) cur_theme = t;
+}
+
+#define dark3d (*ui_theme_get())   /* ধাপ ৩২গ: আগের নাম — এখন চালু থিম */
 
 #define FW 8                     /* ডিফল্ট ফন্টের ঘর */
 #define FH 16
@@ -50,6 +124,10 @@ void ui_bevel(gfx_surface *s, int x, int y, int w, int h, int raised)
     uint32_t tl = raised ? t->light : t->dark, br = raised ? t->dark : t->light;
     uint32_t tl2 = raised ? t->light2 : t->dark2, br2 = raised ? t->dark2 : t->light2;
     if (w < 2 || h < 2) return;
+    if (t->flat) {                               /* ধাপ ৩২গ: Modern — ১-পিক্সেলের সরু রেখা */
+        gfx_rect(s, x, y, w, h, raised ? t->light2 : t->line);
+        return;
+    }
     gfx_hline(s, x, y, w - 1, tl);
     gfx_vline(s, x, y, h - 1, tl);
     gfx_hline(s, x, y + h - 1, w, br);
@@ -90,6 +168,12 @@ void ui_button(gfx_surface *s, int x, int y, int w, int h, const char *label, in
     const struct ui_theme *t = &dark3d;
     uint32_t face = state == UI_DOWN ? t->face_down : state == UI_HOVER ? t->face_hover : t->face;
     int off = state == UI_DOWN ? 1 : 0;
+    if (t->flat && t->radius > 0 && w > 2 * t->radius && h > 2 * t->radius) {   /* ধাপ ৩২গ: গোল, সমতল */
+        int r = t->radius > 4 ? 4 : t->radius;
+        gfx_fill_round_rect(s, x, y, w, h, r, face);
+        gfx_round_rect(s, x, y, w, h, r, state == UI_DOWN ? t->line : t->light);
+        off = 0;
+    } else
     ui_panel(s, x, y, w, h, face, state != UI_DOWN);
     if (label) ui_label_center(s, x + off, y + off, w, h, label,
                                state == UI_DISABLED ? t->text_dim : t->text);

@@ -1,7 +1,9 @@
 # ffmpeg - FFmpeg: video and sound tools and libraries (package)
 FFmpeg 7.1 for rozOS: convert, cut, inspect and play almost any video,
 sound or picture file, and the C libraries to do it from your own
-programs. LGPL build (no GPL/non-free parts).
+programs. LGPL build (no GPL/non-free parts), with FFmpeg's fast
+assembly code: SSE2 on every PC, AVX/AVX2 with rozOS 0.32.4+ (the kernel
+saves the AVX registers - see `dmesg | grep fpu`).
 Install: `rozpkg install ffmpeg` (about 40 MB to download)
 
 == Programs ==
@@ -21,7 +23,6 @@ Install: `rozpkg install ffmpeg` (about 40 MB to download)
   - H.264/HEVC/VP9 *encoders* (x264/x265 are GPL, libvpx is not built):
     use mpeg4, mjpeg or ffv1 - *decoding* of all of them works
   - https URLs (http:// works), cameras, screen grabbing, GPU decoding
-  - the fast assembly code (comes after the kernel's AVX support)
 
 == Your own program ==
   #include <libavformat/avformat.h>   (also libavcodec, libswscale ...)

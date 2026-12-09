@@ -67,9 +67,17 @@ struct ui_theme {
     uint32_t field;          /* লেখার ঘর, তালিকার ভেতর */
     uint32_t field_text;
     uint32_t menubar;        /* উইন্ডোর মেনু-ফিতা */
+    /* ধাপ ৩২গ: Modern (Win11-ধাঁচ) থিম */
+    int radius;              /* বোতাম/মেনু/জানালার কোণের গোলাই (০ = Classic) */
+    int flat;                /* 1 = 3D ধার নয়, সরু ১-পিক্সেল রেখা */
+    const char *name;        /* "classic", "modern" */
 };
 
+/* থিম: /etc/rozos.conf-এর theme=classic|modern (বা env ROZ_THEME) — প্রোগ্রাম শুরুতে একবার পড়া।
+ * Settings > Appearance বদলায়; নতুন জানালা সাথে সাথে, ডেস্কটপ Restart-এর পরে। */
 const struct ui_theme *ui_theme_get(void);
+const struct ui_theme *ui_theme_by_name(const char *name);   /* NULL = অচেনা */
+void ui_theme_use(const struct ui_theme *t);                 /* এই প্রোগ্রামে এখনই বদলানো (Settings) */
 
 enum { UI_NORMAL = 0, UI_HOVER, UI_DOWN, UI_DISABLED };
 

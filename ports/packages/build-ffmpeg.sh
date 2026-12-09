@@ -5,8 +5,8 @@
 #
 # FFmpeg-এর নিজের configure দিয়ে ক্রস-বিল্ড, হোস্টের gcc + rozlibc (-nostdinc, crt0.o, libc.a):
 #   - শুধু LGPL অংশ (--enable-gpl/--enable-nonfree নয়) — প্যাকেজ বিতরণে বাধা নেই
-#   - অ্যাসেম্বলি (nasm) বন্ধ: --disable-x86asm; C কোড আর ভেতরের inline asm চলে।
-#     কার্নেলে XSAVE/AVX এলে পরে চালু করা যাবে (২–৩ গুণ দ্রুত)
+#   - অ্যাসেম্বলি (nasm, হোস্টে লাগে): ধাপ ৩২খ থেকে চালু — SSE2/SSSE3/AVX/AVX2 কোড, CPU দেখে
+#     নিজে বাছে। AVX/AVX2 চলে কার্নেল 0.32.4+ (XSAVE) হলে; পুরোনো কার্নেলে SSE পথ (তাও দ্রুত)
 #   - সব decoder/demuxer/parser/filter; ডিভাইস (v4l2, alsa ...) আর হার্ডওয়্যার ত্বরণ বন্ধ
 #   - zlib (PNG ইত্যাদি), SDL2 (ffplay — build-sdl3.sh-এর libSDL2.a), নেটওয়ার্ক (http, TLS ছাড়া)
 # ফল: /usr/bin/ffmpeg, ffprobe, ffplay; /usr/lib/libav*.a, libsw*.a; হেডার; help ffmpeg।
@@ -14,6 +14,7 @@
 set -euo pipefail
 
 VERSION=7.1.6
+PKGREL=2                 # ধাপ ৩২খ: একই FFmpeg, x86 asm চালু → প্যাকেজ 7.1.6-2 (rozpkg upgrade ধরে)
 TAG=n$VERSION
 COMMIT=bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee     # n7.1.6
 URL=https://github.com/FFmpeg/FFmpeg.git
@@ -32,6 +33,7 @@ for f in build/libc/libc.a build/libc/libm.a build/libc/crt0.o build/zlib/libz.a
 done
 [ -f "$SDLROOT/usr/lib/libSDL2.a" ] || { echo "আগে CROSS= ./ports/packages/build-sdl3.sh (ffplay-এর জন্য SDL2)" >&2; exit 1; }
 command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হোস্টের gcc" >&2; exit 1; }
+command -v nasm >/dev/null || { echo "nasm নেই — sudo apt install nasm (FFmpeg-এর দ্রুত অ্যাসেম্বলি)" >&2; exit 1; }
 
 if [ ! -f "$SRC/.rozos-commit" ] || [ "$(cat "$SRC/.rozos-commit")" != "$COMMIT" ]; then
     echo "  FETCH   $URL ($TAG)"
@@ -81,12 +83,12 @@ fi
 rm -rf "$ROOT" "$WORK/rozplay-root"
 mkdir -p "$WORK/build"
 [ -f "$WORK/build/.rozos-sig" ] || {
-echo "  CONFIG  FFmpeg $VERSION (rozOS, LGPL, no x86asm)"
+echo "  CONFIG  FFmpeg $VERSION (rozOS, LGPL, x86 asm)"
 ( cd "$WORK/build" && PKG_CONFIG_LIBDIR="$TOP/$WORK/pc" "$TOP/$SRC/configure" \
     --prefix=/usr --enable-cross-compile --arch=x86_64 --target-os=linux \
     --cc="$CC" --ar="$AR" --nm="$NM" --strip="$STRIP" --pkg-config=pkg-config --pkg-config-flags=--static \
     --extra-cflags="$CFL" --extra-ldflags="$LDF" --extra-libs="$LIBS" --host-cc=gcc \
-    --enable-static --disable-shared --disable-doc --disable-debug --disable-x86asm \
+    --enable-static --disable-shared --disable-doc --disable-debug --x86asmexe=nasm \
     --disable-autodetect --enable-pthreads --enable-zlib --enable-sdl2 --enable-network \
     --disable-indevs --disable-outdevs --disable-hwaccels --disable-vaapi --disable-vdpau \
     --disable-v4l2-m2m --disable-libdrm --disable-iconv \
@@ -111,16 +113,16 @@ cp "$SRC/COPYING.LGPLv2.1" "$SRC/LICENSE.md" "$ROOT/usr/share/doc/ffmpeg/" 2>/de
 rm -f "$ROOT/usr/lib/libavdevice.a"; rm -rf "$ROOT/usr/include/libavdevice"     # ডিভাইস বন্ধ — খালি লাইব্রেরি
 cat > "$ROOT/usr/share/doc/ffmpeg/README.rozos" <<TXT
 FFmpeg $VERSION for rozOS (LGPL 2.1+, https://ffmpeg.org) — source: https://github.com/FFmpeg/FFmpeg ($TAG)
-Built without x86 assembly, without GPL/non-free parts, without devices/hardware acceleration.
+Built with x86 assembly (SSE2..AVX2, chosen at run time), without GPL/non-free parts, devices or hardware acceleration.
   ffmpeg ffprobe ffplay; libavformat libavcodec libavfilter libswscale libswresample libavutil
   gcc x.c -lavformat -lavcodec -lswscale -lswresample -lavutil -lz -lm
 Help: help ffmpeg
 TXT
-MKPKG_GZ=1 ports/packages/mkpkg.sh ffmpeg "$VERSION" "$ROOT" \
-    "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format (LGPL; no sound output yet)"
+MKPKG_GZ=1 ports/packages/mkpkg.sh ffmpeg "$VERSION-$PKGREL" "$ROOT" \
+    "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format, SSE2/AVX2 assembly (LGPL; no sound output yet)"
 
 # ---------- প্যাকেজ "rozplay" (ভিডিও প্লেয়ার) ----------
-RPVER=1.0
+RPVER=1.1
 RP="$TOP/$WORK/rozplay-root"
 rm -rf "$RP" && mkdir -p "$RP/usr/bin" "$RP/usr/src/rozplay" "$RP/usr/share/apps" "$RP/usr/share/help" "$RP/usr/share/icons"
 echo "  CC      rozplay"

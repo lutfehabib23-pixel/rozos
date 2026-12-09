@@ -67,4 +67,11 @@ Example - your own program (C):
   }
   Read it twice, one second apart, and subtract: busy/(busy+idle) =
   how busy a core was in that second.
+== Appearance (phase 32c) ==
+`settings appearance`: Classic (the rozOS 3D look) or Modern (like
+Windows 11, dark: flat buttons with round corners, thin lines, blue
+selection). Apply writes theme= into /etc/rozos.conf; new windows use it
+at once, Start > Restart for the desktop and windows already open. A
+light Modern version, round window corners and a centred taskbar come
+in the next steps.
 See [[desktop]], [[mount]], [[kmon]].

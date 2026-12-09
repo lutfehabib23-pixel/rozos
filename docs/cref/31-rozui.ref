@@ -593,9 +593,11 @@ int main(void)
 @end
 
 @entry ui_theme_get
-@also ui_theme theme UI_NORMAL UI_HOVER UI_DOWN UI_DISABLED
+@also ui_theme theme UI_NORMAL UI_HOVER UI_DOWN UI_DISABLED ui_theme_by_name ui_theme_use
 @header rozui.h
 @syntax const struct ui_theme *ui_theme_get(void);
+@syntax const struct ui_theme *ui_theme_by_name(const char *name);
+@syntax void ui_theme_use(const struct ui_theme *t);
 @summary The colours of the rozOS look.
 @desc
 Fields: window_bg, text, text_dim, face, face_hover, face_down, light,
@@ -603,6 +605,13 @@ dark (3D edges), select, field, field_text, menubar, accent, desktop,
 panel, taskbar, title colours... Use them instead of fixed colours so your
 window matches the rest of rozOS (Ebony title bars, Obsidian fields, Onyx
 buttons, white text).
+Since rozOS 0.32.5 there are two themes: "classic" (above) and "modern"
+(like Windows 11, dark: flat, thin lines, blue selection). radius (round
+corners, 0 = classic), flat (1 = no 3D edges) and name tell which one is
+on. The theme comes from theme= in /etc/rozos.conf (Settings >
+Appearance) or the ROZ_THEME environment variable, read once when the
+program starts. ui_theme_by_name gives a theme by name (NULL if unknown);
+ui_theme_use switches this program to it at once.
 @returns
 A pointer to the theme (do not change it).
 @see ui_label GFX_RGB
