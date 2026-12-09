@@ -69,6 +69,7 @@ struct window {
     char shm[48];
     int fixed;
     long close_at;                  /* [X]-এর পর কখন জোর করে বন্ধ */
+    long anim_t0;                   /* ধাপ ৩২চ: Modern-এ খোলা/ফেরার animation শুরুর সময় (0 = নেই) */
 };
 
 static gfx_surface *S;
@@ -312,6 +313,7 @@ static void create_window(struct client *c, const struct wm_msg *m)
     }
     for (i = 0; i < W * H; i++) w->px[i] = T->window_bg;
     w->used = 1;
+    w->anim_t0 = modern() ? now_ms() : 0;     /* ধাপ ৩২চ: খোলার animation */
     zorder[nz++] = idx;
     send_msg(c, WM_CREATED, (uint32_t)w->id, w->w, w->h, W, H, 0, w->shm);
     set_focus(idx);
@@ -518,6 +520,28 @@ static int menu_x, menu_y, menu_h, sub_x, sub_y, sub_h, sub_n;
 #define MCELL_H 78
 #define MBAR_H  44
 static int menu_w = 200, mgrid_rows;
+/* ধাপ ৩২চ: Start-এ খোঁজা (টাইপ করলে নামে মেলে এমন অ্যাপ) আর চাকা দিয়ে স্ক্রল */
+static char mq[32];
+static int mq_len, mscroll, mlist[MAXAPPS], mlist_n;
+static gfx_surface *mica;
+static void blit_round(const gfx_surface *src, int x, int y, int w, int h, int r);
+
+static void menu_filter(void)
+{
+    int i;
+    mlist_n = 0;
+    for (i = 0; i < napps; i++) {
+        const char *n = apps[i].name;
+        int ok = 1;
+        if (mq_len) {
+            size_t a, b = (size_t)mq_len, ln = strlen(n);
+            ok = 0;
+            for (a = 0; a + b <= ln && !ok; a++) if (!strncasecmp(n + a, mq, b)) ok = 1;
+        }
+        if (ok) mlist[mlist_n++] = i;
+    }
+    mscroll = 0;
+}
 static int in_start(int px, int py);
 static int modern(void);
 
@@ -584,6 +608,8 @@ static void open_menu(int on)
     sub_cat = -1;
     if (on) {
         load_apps();
+        mq_len = 0; mq[0] = 0;                   /* ধাপ ৩২চ */
+        menu_filter();
         menu_geometry();
         damage_menu();
     }
@@ -606,20 +632,38 @@ static void mfixed_rect(int f, int *x, int *y, int *w, int *h)
     *h = MBAR_H - 16;
 }
 
+/* খোঁজা/স্ক্রলের পরে k-তম ঘরে কোন অ্যাপ (−1 = নেই) */
+static int mcell_app(int k)
+{
+    int j = mscroll * MCOLS + k;
+    return k < mgrid_rows * MCOLS && j >= 0 && j < mlist_n ? mlist[j] : -1;
+}
+
 static void draw_menu_modern(void)
 {
-    int i, n = napps < mgrid_rows * MCOLS ? napps : mgrid_rows * MCOLS;
-    gfx_fill_round_rect(S, menu_x, menu_y, menu_w, menu_h, 8, T->window_bg);
+    int i, n = mgrid_rows * MCOLS, sx = menu_x + menu_w - 236;
+    if (mica) blit_round(mica, menu_x, menu_y, menu_w, menu_h, 8);   /* ধাপ ৩২চ: Mica */
+    else gfx_fill_round_rect(S, menu_x, menu_y, menu_w, menu_h, 8, T->window_bg);
     gfx_round_rect(S, menu_x, menu_y, menu_w, menu_h, 8, T->light);
-    gfx_text(S, NULL, menu_x + 20, menu_y + 14, "All apps", T->text);
+    gfx_text(S, NULL, menu_x + 20, menu_y + 14, mq_len ? "Search results" : "All apps", T->text);
+    /* খোঁজার ঘর (টাইপ করলেই) */
+    gfx_fill_round_rect(S, sx, menu_y + 9, 220, 26, 6, T->field);
+    gfx_round_rect(S, sx, menu_y + 9, 220, 26, 6, mq_len ? T->accent : T->line);
+    gfx_text(S, NULL, sx + 10, menu_y + 14, mq_len ? mq : "Type to search", mq_len ? T->field_text : T->text_dim);
+    if (mq_len) gfx_fill_rect(S, sx + 12 + gfx_text_width(NULL, mq), menu_y + 13, 2, 18, T->field_text);
+    if (!mlist_n) gfx_text(S, NULL, menu_x + 20, menu_y + 60, "No program with that name.", T->text_dim);
+    if (mscroll > 0) gfx_text(S, NULL, menu_x + menu_w / 2 - 4, menu_y + 30, "^", T->text_dim);
+    if ((mscroll + mgrid_rows) * MCOLS < mlist_n)
+        gfx_text(S, NULL, menu_x + menu_w / 2 - 4, menu_y + menu_h - MBAR_H - 18, "v", T->text_dim);
     for (i = 0; i < n; i++) {
-        int x, y, tw;
+        int x, y, tw, a = mcell_app(i);
         char nm[16];
+        if (a < 0) break;
         mcell_rect(i, &x, &y);
         if (i == menu_hover) gfx_fill_round_rect(S, x, y, MCELL_W - 4, MCELL_H - 4, 6, T->face_hover);
-        ui_draw_icon(S, x + (MCELL_W - 4 - 32) / 2, y + 8, 32, apps[i].icon,
-                     !strcmp(apps[i].icon, "code") ? 'e' : !strcmp(apps[i].icon, "files") ? 'f' : apps[i].window ? 'g' : 't');
-        snprintf(nm, sizeof(nm), "%s", apps[i].name);
+        ui_draw_icon(S, x + (MCELL_W - 4 - 32) / 2, y + 8, 32, apps[a].icon,
+                     !strcmp(apps[a].icon, "code") ? 'e' : !strcmp(apps[a].icon, "files") ? 'f' : apps[a].window ? 'g' : 't');
+        snprintf(nm, sizeof(nm), "%s", apps[a].name);
         while ((tw = gfx_text_width(NULL, nm)) > MCELL_W - 10 && strlen(nm) > 3) {
             size_t l = strlen(nm);
             nm[l - 1] = 0;
@@ -675,11 +719,42 @@ static void draw_menu(void)
     }
 }
 
+/* ধাপ ৩২চ: Start খোলা থাকলে কী — লেখা = খোঁজা, Backspace, Enter = প্রথমটা চালু */
+static void menu_key(int k)
+{
+    if (k == '\b' || k == 127) { if (mq_len) mq[--mq_len] = 0; }
+    else if (k == '\n' || k == '\r') {
+        int a = mlist_n ? mlist[0] : -1;
+        if (a >= 0) {
+            open_menu(0);
+            if (apps[a].window) spawn(apps[a].run);
+            else spawn_terminal(apps[a].run, apps[a].wait);
+        }
+        return;
+    } else if (k >= 32 && k < 127 && mq_len < (int)sizeof(mq) - 1) { mq[mq_len++] = (char)k; mq[mq_len] = 0; }
+    else return;
+    menu_filter();
+    menu_hover = -1;
+    damage_menu();
+}
+
+static void menu_wheel(int dir)
+{
+    int max = (mlist_n + MCOLS - 1) / MCOLS - mgrid_rows;
+    if (max < 0) max = 0;
+    mscroll += dir;
+    if (mscroll < 0) mscroll = 0;
+    if (mscroll > max) mscroll = max;
+    menu_hover = -1;
+    damage_menu();
+}
+
 static int menu_mouse_modern(int type, int x, int y)
 {
-    int hit = -1, i, n = napps < mgrid_rows * MCOLS ? napps : mgrid_rows * MCOLS;
+    int hit = -1, i, n = mgrid_rows * MCOLS;
     if (x >= menu_x && x < menu_x + menu_w && y >= menu_y && y < menu_y + menu_h) {
         for (i = 0; i < n && hit < 0; i++) {
+            if (mcell_app(i) < 0) break;
             int cx, cy;
             mcell_rect(i, &cx, &cy);
             if (x >= cx && x < cx + MCELL_W - 4 && y >= cy && y < cy + MCELL_H - 4) hit = i;
@@ -691,10 +766,11 @@ static int menu_mouse_modern(int type, int x, int y)
         }
         if (hit != menu_hover) { menu_hover = hit; damage_menu(); }
         if (type == GFX_EV_MOUSE_UP && hit >= 0) {
+            int a = hit < 1000 ? mcell_app(hit) : -1;
             open_menu(0);
             if (hit < 1000) {
-                if (apps[hit].window) spawn(apps[hit].run);
-                else spawn_terminal(apps[hit].run, apps[hit].wait);
+                if (a >= 0 && apps[a].window) spawn(apps[a].run);
+                else if (a >= 0) spawn_terminal(apps[a].run, apps[a].wait);
             } else {
                 int f = hit - 1000;
                 if (f == FIXED_TERM) spawn_terminal(NULL, 0);
@@ -1224,15 +1300,116 @@ static void draw_shadow(int x, int y, int w, int h)
     }
 }
 
+/* ধাপ ৩২চ: Mica — ওয়ালপেপারের খুব ঝাপসা, থিমের রঙে মেশানো কপি (Win11-এর মতো সক্রিয় জানালার ফিতা,
+ * Start আর taskbar-এর পেছনে)। ওয়ালপেপার বদলালে একবারই বানানো (৩২×৩২ খোপের গড় → bilinear বড়)। */
+
+static void build_mica(void)
+{
+    int bw, bh, bx, by, x, y;
+    uint32_t *avg;
+    gfx_surface_free(mica);
+    mica = NULL;
+    if (!modern() || !wallpaper) return;
+    bw = W / 32 + 2; bh = H / 32 + 2;
+    avg = (uint32_t *)calloc((size_t)bw * bh, sizeof(uint32_t));
+    mica = gfx_surface_new(W, H);
+    if (!avg || !mica) { free(avg); gfx_surface_free(mica); mica = NULL; return; }
+    for (by = 0; by < bh; by++)
+        for (bx = 0; bx < bw; bx++) {
+            unsigned long r = 0, g = 0, b = 0, n = 0;
+            int x0 = bx * 32 - 16, y0 = by * 32 - 16, xx, yy;
+            for (yy = y0; yy < y0 + 32; yy += 2)
+                for (xx = x0; xx < x0 + 32; xx += 2) {
+                    uint32_t c;
+                    if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                    c = wallpaper->px[yy * wallpaper->stride + xx];
+                    r += GFX_R(c); g += GFX_G(c); b += GFX_B(c); n++;
+                }
+            if (!n) n = 1;
+            avg[by * bw + bx] = GFX_RGB(r / n, g / n, b / n);
+        }
+    for (y = 0; y < H; y++) {
+        int fy = (y + 16) % 32, cy = (y + 16) / 32;
+        for (x = 0; x < W; x++) {
+            int fx = (x + 16) % 32, cx = (x + 16) / 32, k;
+            uint32_t c00 = avg[cy * bw + cx], c10 = avg[cy * bw + cx + 1];
+            uint32_t c01 = avg[(cy + 1) * bw + cx], c11 = avg[(cy + 1) * bw + cx + 1];
+            int ch[3];
+            for (k = 0; k < 3; k++) {
+                int sh = 16 - 8 * k;
+                int a = (int)((c00 >> sh) & 255) * (32 - fx) + (int)((c10 >> sh) & 255) * fx;
+                int b2 = (int)((c01 >> sh) & 255) * (32 - fx) + (int)((c11 >> sh) & 255) * fx;
+                int v = (a * (32 - fy) + b2 * fy) / 1024;
+                int t = (int)((T->title_a1 >> sh) & 255);
+                ch[k] = (v * 30 + t * 70) / 100;              /* ৩০% ছবি, ৭০% থিমের রং */
+            }
+            mica->px[y * mica->stride + x] = GFX_RGB(ch[0], ch[1], ch[2]);
+        }
+    }
+    free(avg);
+}
+
+/* গোল কোণের আয়তক্ষেত্রে src-এর একই জায়গার পিক্সেল (সারি ধরে, কোণে ভেতরে সরে) */
+static void blit_round(const gfx_surface *src, int x, int y, int w, int h, int r)
+{
+    int row;
+    for (row = 0; row < h; row++) {
+        int in = 0, d = row < r ? r - row : row >= h - r ? row - (h - r - 1) : 0;
+        if (d > 0) { int q = 0; while ((q + 1) * (q + 1) <= r * r - (d - 1) * (d - 1)) q++; in = r - q; }
+        if (w - 2 * in > 0) gfx_blit(S, x + in, y + row, src, x + in, y + row, w - 2 * in, 1);
+    }
+}
+
+#define ANIM_MS 170
+/* খোলার/ফেরার animation: ছোট (৯০%) থেকে পুরো মাপে, কোণ গোল, ছায়া/বোতাম পরে */
+static int draw_window_anim(int idx)
+{
+    struct window *w = &wins[idx];
+    long t = now_ms() - w->anim_t0;
+    int ox, oy, ow, oh, dx, dy, dw, dh, num;
+    gfx_surface src;
+    if (!w->anim_t0 || t >= ANIM_MS || t < 0) { w->anim_t0 = 0; return 0; }
+    num = 900 + (int)(100 * (1000 - (1000 - t * 1000 / ANIM_MS) * (1000 - t * 1000 / ANIM_MS) / 1000) / 1000);
+    outer_rect(w, &ox, &oy, &ow, &oh);
+    dw = ow * num / 1000; dh = oh * num / 1000;
+    dx = ox + (ow - dw) / 2; dy = oy + (oh - dh) / 2;
+    gfx_fill_round_rect(S, dx, dy, dw, dh, 8, T->title_a1);
+    src.w = w->w; src.h = w->h; src.stride = W; src.px = w->px;
+    src.clip_x = src.clip_y = 0; src.clip_w = w->w; src.clip_h = w->h; src.owns_pixels = 0;
+    gfx_blit_scaled(S, dx + (w->x - ox) * num / 1000, dy + (w->y - oy) * num / 1000,
+                    w->w * num / 1000, w->h * num / 1000, &src);
+    gfx_round_rect(S, dx, dy, dw, dh, 8, T->light);
+    return 1;
+}
+
+/* animation চলছে এমন জানালা ১৫ ms পরপর আবার আঁকা; ফেরত 1 = কোনো animation চলছে */
+static int anim_tick(void)
+{
+    static long last;
+    int i, any = 0;
+    long t = now_ms();
+    for (i = 0; i < MAXWIN; i++) {
+        if (!wins[i].used || !wins[i].anim_t0) continue;
+        any = 1;
+        if (t - last >= 15 || t - wins[i].anim_t0 >= ANIM_MS) damage_window(&wins[i]);
+        if (t - wins[i].anim_t0 >= ANIM_MS + 30) wins[i].anim_t0 = 0;   /* শেষ ফ্রেম আঁকার পরে */
+    }
+    if (any && t - last >= 15) last = t;
+    return any;
+}
+
 static void draw_window_modern(int idx)
 {
     struct window *w = &wins[idx];
     int ox, oy, ow, oh, active = idx == focus, b, r = w->maximized ? 0 : (T->radius > 2 ? T->radius + 2 : 6);
     uint32_t bar = active ? T->title_a1 : T->title_i1;
     gfx_surface src;
+    if (draw_window_anim(idx)) return;           /* ধাপ ৩২চ */
     outer_rect(w, &ox, &oy, &ow, &oh);
     if (!w->maximized) draw_shadow(ox, oy, ow, oh);
-    if (r) gfx_fill_round_rect(S, ox, oy, ow, oh, r, bar); else gfx_fill_rect(S, ox, oy, ow, oh, bar);
+    if (active && mica) {                        /* ধাপ ৩২চ: Mica — সক্রিয় জানালার ফিতা/ধারে ওয়ালপেপারের আভা */
+        if (r) blit_round(mica, ox, oy, ow, oh, r); else gfx_blit(S, ox, oy, mica, ox, oy, ow, oh);
+    } else if (r) gfx_fill_round_rect(S, ox, oy, ow, oh, r, bar); else gfx_fill_rect(S, ox, oy, ow, oh, bar);
     {
         const char *img;
         char kind;
@@ -1656,7 +1833,8 @@ static void tb_cell(int x, int y, int w, int h, int active, int hover)
 static void draw_taskbar_modern(void)
 {
     int i, k = 0, n = task_count(), p, sx, sy, sw, sh;
-    gfx_fill_rect(S, 0, H - TASK_H, W, TASK_H, T->taskbar);
+    if (mica) gfx_blit(S, 0, H - TASK_H, mica, 0, H - TASK_H, W, TASK_H);   /* ধাপ ৩২চ: Mica */
+    else gfx_fill_rect(S, 0, H - TASK_H, W, TASK_H, T->taskbar);
     gfx_hline(S, 0, H - TASK_H, W, T->line);
     start_rect(&sx, &sy, &sw, &sh);
     tb_cell(sx, sy, sw, sh, menu_open, in_start(mx, my));
@@ -2052,6 +2230,7 @@ static void pin_click(int p, int right)
     if (!n) { pin_launch(p); return; }
     if (cur >= 0 && n == 1) { minimize(list[0]); return; }
     i = list[cur >= 0 ? (cur + 1) % n : 0];
+    if (wins[i].minimized && modern()) wins[i].anim_t0 = now_ms();   /* ধাপ ৩২চ */
     wins[i].minimized = 0;
     set_focus(i);
 }
@@ -2086,6 +2265,7 @@ static void taskbar_click(int x, int y, int button)
         if (x >= bx && x < bx + bw && y >= by && y < by + bh) {
             if (i == focus && !wins[i].minimized) minimize(i);
             else {
+                if (wins[i].minimized && modern()) wins[i].anim_t0 = now_ms();   /* ধাপ ৩২চ */
                 wins[i].minimized = 0;
                 set_focus(i);
             }
@@ -2156,6 +2336,7 @@ static void mouse_event(const gfx_event *ev)
         }
     }
 
+    if (menu_open && modern() && ev->type == GFX_EV_MOUSE_WHEEL) { menu_wheel(ev->wheel); return; }   /* ধাপ ৩২চ */
     if (menu_mouse(ev->type, mx, my)) return;
     if (ctx_mouse(ev->type, mx, my)) return;     /* ধাপ ১৯চ */
 
@@ -2340,6 +2521,7 @@ static void set_wallpaper(const char *path, int fill)
         }
     }
     gfx_surface_free(img);
+    build_mica();                                /* ধাপ ৩২চ */
 }
 
 static int conf_changed(void)
@@ -2467,7 +2649,10 @@ int main(int argc, char **argv)
             if (!clients[i].used) continue;
             p[np].fd = clients[i].fd; p[np].events = POLLIN; p[np].revents = 0; cli_index[np++] = i;
         }
-        poll(p, (unsigned long)np, ndmg || dmg_full ? 0 : 250);
+        {
+            int anim = anim_tick();              /* ধাপ ৩২চ: জানালার animation */
+            poll(p, (unsigned long)np, ndmg || dmg_full ? 0 : anim ? 15 : 250);
+        }
 
         for (k = 0; k < np; k++) {
             if (!(p[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
@@ -2485,8 +2670,12 @@ int main(int argc, char **argv)
                  * থাকা প্রোগ্রাম বন্ধ করতে; সামনের উইন্ডো এই কী পায় না */
                 if (menu_open) open_menu(0);
                 spawn("settings processes");
+            } else if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_ESC && (ev.mods & GFX_MOD_CTRL) &&
+                       !(ev.mods & (GFX_MOD_SHIFT | GFX_MOD_ALT))) {
+                open_menu(!menu_open);                   /* ধাপ ৩২চ: Ctrl+Esc = Start (Windows-এর মতো) */
             } else if (ev.type == GFX_EV_KEY) {
                 if (menu_open && ev.key == GFX_KEY_ESC) open_menu(0);
+                else if (menu_open && modern()) menu_key(ev.key);   /* ধাপ ৩২চ: Start-এ খোঁজা */
                 else if (desk_focus && !menu_open && ev.key == GFX_KEY_DELETE && icon_sel >= NICONS &&
                          icon_sel < nicons_total()) {
                     ctx_icon = icon_sel;                 /* ডান-ক্লিক মেনুর "Delete..." — deldlg জিজ্ঞেস করে */

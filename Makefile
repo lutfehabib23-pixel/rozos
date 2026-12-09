@@ -313,7 +313,9 @@ TEMPLATE_FILES := $(wildcard sysroot/usr/share/templates/*)
 FONT_FILES   := $(wildcard sysroot/usr/share/fonts/*) $(FONT_EXTRA)
 IMAGE_FILES  := $(wildcard sysroot/usr/share/images/*)
 # ধাপ ১৪খ: আইকনের ছবি (/usr/share/icons/<নাম>.png — না থাকলে আঁকা চিহ্ন)
-ICON_FILES   := $(wildcard sysroot/usr/share/icons/*)
+ICON_FILES   := $(filter-out %/modern,$(wildcard sysroot/usr/share/icons/*))
+# ধাপ ৩২চ: Modern থিমের আইকন (/usr/share/icons/modern/<নাম>.png — toolchain/mk-modern-icons.py)
+MODERN_ICON_FILES := $(wildcard sysroot/usr/share/icons/modern/*.png)
 # ধাপ ১৫ক: উদাহরণ কার্নেল মডিউল (modules/*.c → /lib/modules/*.ko, সোর্স /usr/src/modules)
 MOD_SRCS     := $(wildcard modules/*.c)
 MOD_KOS      := $(patsubst modules/%.c,$(BUILD)/modules/%.ko,$(MOD_SRCS))
@@ -875,7 +877,7 @@ disk-check: $(DISK)
 # ভেতরে লেখা বাকি সব ফাইল থাকে। QEMU চলার সময় চালাবেন না।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(GFX_SRC_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -918,6 +920,8 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   for f in $(MOD_KOS); do echo "rm /lib/modules/$$(basename $$f)"; echo "write $$f /lib/modules/$$(basename $$f)"; done; \
 	   for f in $(MOD_SRCS); do echo "rm /usr/src/modules/$$(basename $$f)"; echo "write $$f /usr/src/modules/$$(basename $$f)"; done; \
 	   for f in $(ICON_FILES); do echo "rm /usr/share/icons/$$(basename $$f)"; echo "write $$f /usr/share/icons/$$(basename $$f)"; done; \
+	   echo "mkdir /usr/share/icons/modern"; \
+	   for f in $(MODERN_ICON_FILES); do echo "rm /usr/share/icons/modern/$$(basename $$f)"; echo "write $$f /usr/share/icons/modern/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/src"; echo "mkdir /usr/src/gfx"; \
 	   for f in $(GFX_SRC_FILES); do echo "rm /usr/src/gfx/$$(basename $$f)"; echo "write $$f /usr/src/gfx/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/src/games"; echo "mkdir /usr/share/games"; \

@@ -8,7 +8,7 @@
 # ফল: dist/packages/knowthyself-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.3
+VERSION=1.3.1
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/knowthyself

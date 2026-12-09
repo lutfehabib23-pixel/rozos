@@ -383,6 +383,10 @@ gfx_surface *ui_icon_image(const char *image, int size)
         img = icon_try(image, size);
     } else {
         char path[160];
+        if (ui_theme_get()->flat) {              /* ধাপ ৩২চ: Modern থিমের নিজের আইকন (থাকলে) আগে */
+            snprintf(path, sizeof(path), "/usr/share/icons/modern/%s.png", image);
+            if (access(path, R_OK) == 0) img = icon_try(path, size);
+        }
         for (i = 0; i < 6 && !img; i++) {
             snprintf(path, sizeof(path), "/usr/share/icons/%s%s", image, ext[i]);
             if (access(path, R_OK) == 0) img = icon_try(path, size);
@@ -406,6 +410,10 @@ static int icon_file_exists(const char *name)
     char path[160];
     int i, ok = 0;
     for (i = 0; i < nknown; i++) if (!strcmp(known[i].name, name)) return known[i].ok;
+    if (ui_theme_get()->flat) {                  /* ধাপ ৩২চ */
+        snprintf(path, sizeof(path), "/usr/share/icons/modern/%s.png", name);
+        ok = access(path, R_OK) == 0;
+    }
     for (i = 0; i < 6 && !ok; i++) {
         snprintf(path, sizeof(path), "/usr/share/icons/%s%s", name, ext[i]);
         ok = access(path, R_OK) == 0;

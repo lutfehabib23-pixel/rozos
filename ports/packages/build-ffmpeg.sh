@@ -122,7 +122,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh ffmpeg "$VERSION-$PKGREL" "$ROOT" \
     "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format, SSE2/AVX2 assembly (LGPL; no sound output yet)"
 
 # ---------- প্যাকেজ "rozplay" (ভিডিও প্লেয়ার) ----------
-RPVER=1.1
+RPVER=1.1.1
 RP="$TOP/$WORK/rozplay-root"
 rm -rf "$RP" && mkdir -p "$RP/usr/bin" "$RP/usr/src/rozplay" "$RP/usr/share/apps" "$RP/usr/share/help" "$RP/usr/share/icons"
 echo "  CC      rozplay"

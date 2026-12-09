@@ -8,7 +8,7 @@
 # ফল: dist/packages/weather-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.2
+VERSION=1.2.1
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/weather

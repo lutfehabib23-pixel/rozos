@@ -82,4 +82,10 @@ selection - like Windows 11's light mode). Code keeps a dark editing
 page in every theme (its C colours are made for it), the terminal stays
 dark too; desktop icon names are white with a shadow in Modern.
 Packages (rozmail, rozplay ...) follow the theme after they are rebuilt.
+Phase 32f: Mica - in Modern the active window's title bar, Start and the
+taskbar take a soft, blurred tint of the wallpaper; windows open with a
+short zoom; Modern has its own icon set (/usr/share/icons/modern, made
+by toolchain/mk-modern-icons.py); Start: type to search (Enter runs the
+first match), mouse wheel scrolls, Ctrl+Esc opens or closes Start (in
+every theme). The packages are rebuilt and follow the theme.
 See [[desktop]], [[mount]], [[kmon]].
