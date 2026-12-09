@@ -13,6 +13,8 @@
  *   WM_QUIT      a = 't'/'r'/'p' — ডেস্কটপ বন্ধ (textmode কমান্ড)
  *   WM_KEEP_OPEN win — ধাপ ১৪খ: [X]-এর পর অ্যাপ প্রশ্ন করছে ("Save?"),
  *                ৩ সেকেন্ডের kill বাতিল
+ *   WM_SETSIZE   win, a=w b=h — ধাপ ৩২ক: অ্যাপ নিজে মাপ বদলাতে চায় (SDL, ভিডিও);
+ *                rozwm পর্দায় আঁটিয়ে WM_RESIZE দিয়ে আসল মাপ জানায়
  *                                         WM_CLOSE    [X] চাপা হয়েছে (৩ সেকেন্ডে না গেলে kill)
  *                                         WM_RESIZE   a=w b=h (বাফার একই; শুধু মাপ বদলায়)
  *                                         WM_FOCUS    a = 1 সামনে / 0 পেছনে
@@ -33,6 +35,7 @@ enum {
     WM_HELLO = 1, WM_CREATE, WM_DAMAGE, WM_TITLE, WM_DESTROY,
     WM_QUIT,                       /* a = 't' টেক্সট মোড, 'r' restart, 'p' poweroff (textmode প্রোগ্রাম) */
     WM_KEEP_OPEN,                  /* ধাপ ১৪খ: WM_CLOSE-এর পর জোর করে বন্ধ করা বাতিল */
+    WM_SETSIZE,                    /* ধাপ ৩২ক: a=w b=h — অ্যাপের চাওয়া মাপ (উত্তর WM_RESIZE) */
     WM_CREATED = 100, WM_KEY, WM_MOUSE, WM_CLOSE, WM_RESIZE, WM_FOCUS,
     WM_RAWKEY                      /* ধাপ ১৮ক */
 };

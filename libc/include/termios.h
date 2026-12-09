@@ -32,6 +32,27 @@ struct termios {
 #define ECHOK   0000040
 #define ECHONL  0000100
 #define IEXTEN  0100000
+/* ধাপ ৩২ক: c_iflag / c_oflag / c_cflag — শুধু মান (Linux-এর); কার্নেল এগুলো ব্যবহার করে না */
+#define IGNBRK  0000001
+#define BRKINT  0000002
+#define IGNPAR  0000004
+#define PARMRK  0000010
+#define INPCK   0000020
+#define ISTRIP  0000040
+#define INLCR   0000100
+#define IGNCR   0000200
+#define ICRNL   0000400
+#define IXON    0002000
+#define IXOFF   0010000
+#define OPOST   0000001
+#define ONLCR   0000004
+#define CSIZE   0000060
+#define CS8     0000060
+#define CSTOPB  0000100
+#define CREAD   0000200
+#define PARENB  0000400
+#define CLOCAL  0004000
+#define TOSTOP  0000400
 /* c_cc */
 #define VINTR 0
 #define VMIN  6

@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 #define TCP_NODELAY 1
+#define TCP_MAXSEG  2   /* ধাপ ৩২ক: মান Linux-এর */
 #ifdef __cplusplus
 }
 #endif

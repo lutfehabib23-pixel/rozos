@@ -73,6 +73,8 @@ int  gfx_init_window(const char *title, int w, int h);
 int  gfx_init_fullscreen(void);    /* সবসময় সরাসরি /dev/fb0 (rozwm নিজে এটা ব্যবহার করে) */
 int  gfx_windowed(void);           /* 1 = rozwm-এর উইন্ডোতে আছি */
 void gfx_set_title(const char *title);
+/* ধাপ ৩২ক: জানালার মাপ বদলাতে বলা (rozwm পর্দায় আঁটিয়ে GFX_EV_RESIZE পাঠায়); 0 = গেছে, −1 = জানালা নয় */
+int  gfx_set_size(int w, int h);
 /* ধাপ ১৪খ: GFX_EV_CLOSE পেয়ে যদি আগে প্রশ্ন করো ("Save changes?"), এটা ডাকো — নইলে
  * rozwm ৩ সেকেন্ড পরে প্রোগ্রাম বন্ধ করে দেয়। পরে নিজে gfx_quit()/exit করো। */
 void gfx_keep_open(void);

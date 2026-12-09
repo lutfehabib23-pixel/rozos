@@ -84,6 +84,9 @@ Type [[help|how to use this viewer]] if you are new here.
   [[gcc]]             GCC and G++ (C/C++) inside rozOS
   [[rozword]]         word processor like Word (rozpkg install rozword)
   [[rozpdf]]          PDF reader, Bangla too (rozpkg install rozpdf)
+  [[rozplay]]         video player: MP4, MKV, WebM ... (rozpkg install rozplay)
+  [[ffmpeg]]          FFmpeg: convert/inspect video and sound, libav* (rozpkg install ffmpeg)
+  [[sdl]]             SDL3 + SDL2 for games and media apps (rozpkg install sdl3)
   [[packages]]        make and publish your own packages
 
 == How rozOS works ==

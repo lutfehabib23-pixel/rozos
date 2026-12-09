@@ -1,0 +1,37 @@
+# sdl - SDL3 and SDL2 (package)
+SDL (Simple DirectMedia Layer) is the library most games, emulators and
+media players use for their window, keyboard, mouse and timing. With this
+package their source code builds on rozOS almost unchanged.
+Install: `rozpkg install sdl3`  (needs rozOS 0.32.2+)
+
+== What is in it ==
+  /usr/lib/libSDL3.a        SDL 3.4.8 (zlib licence)
+  /usr/lib/libSDL2.a        the SDL2 API (sdl2-compat 2.32.74; inside it
+                            runs SDL3) - for older SDL2 programs
+  /usr/include/SDL3, /usr/include/SDL2   the headers
+  /usr/src/sdl3             sdltest.c, sdl2test.c (examples), README
+  sdltest, sdl2test         test programs (Esc = quit)
+
+== Build a program ==
+  SDL3:  gcc game.c -lSDL3 -lrozgfx -lm -o game
+  SDL2:  gcc old.c -I/usr/include/SDL2 -lSDL2 -lrozgfx -lm -o old
+  (tcc works too; for C++ use g++)
+  #include <SDL3/SDL.h>      for SDL3
+  #include <SDL.h>           for SDL2 (with -I/usr/include/SDL2)
+
+== What works ==
+  - one window per program (or the whole screen without the desktop)
+  - SDL_Renderer (software), textures, SDL_Surface, YUV textures
+  - keyboard (key down/up, repeat, text input), mouse (move, buttons,
+    wheel, relative mode for games), window resize, the [X] button
+  - threads, timers, files (SDL_IOStream), SDL_GetBasePath ...
+
+== Not yet ==
+  - sound: SDL's audio opens but stays silent (rozOS has no sound driver
+    yet - the HDA driver is planned)
+  - OpenGL / Vulkan / SDL_GPU (no 3D driver), joysticks, camera
+  - a second window, moving the window or switching to full screen from
+    the program
+  - SDL_LoadObject (rozOS has no dlopen)
+
+See also: help ffmpeg, help rozplay, help gcc

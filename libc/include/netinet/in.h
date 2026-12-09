@@ -27,6 +27,8 @@ struct sockaddr_in {
 #define IPPROTO_TCP  6
 #define IPPROTO_UDP  17
 
+#define IP_TOS       1   /* ধাপ ৩২ক: মান Linux-এর (কার্নেল উপেক্ষা করতে পারে) */
+
 #define INADDR_ANY       ((in_addr_t)0x00000000)
 #define INADDR_BROADCAST ((in_addr_t)0xffffffff)
 #define INADDR_NONE      ((in_addr_t)0xffffffff)

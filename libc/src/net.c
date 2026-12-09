@@ -368,6 +368,23 @@ const char *gai_strerror(int err)
     return "unknown error";
 }
 
+/* ধাপ ৩২ক: getnameinfo — ঠিকানা → লেখা। শুধু সংখ্যায় (rozOS-এ reverse DNS নেই): নাম চাইলেও
+ * সংখ্যা দেয়, শুধু NI_NAMEREQD দিলে EAI_NONAME। IPv4 (AF_INET)। */
+int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
+                char *serv, socklen_t servlen, int flags)
+{
+    const struct sockaddr_in *in = (const struct sockaddr_in *)sa;
+    if (!sa || salen < (socklen_t)sizeof(struct sockaddr_in) || sa->sa_family != AF_INET) return EAI_FAMILY;
+    if (host && hostlen) {
+        if (flags & NI_NAMEREQD) return EAI_NONAME;
+        if (!inet_ntop(AF_INET, &in->sin_addr, host, hostlen)) return EAI_SYSTEM;
+    }
+    if (serv && servlen) {
+        if (snprintf(serv, servlen, "%u", (unsigned)ntohs(in->sin_port)) >= (int)servlen) return EAI_SYSTEM;
+    }
+    return 0;
+}
+
 /* ---------- ধাপ ১০: র‍্যান্ডম ---------- */
 
 #include <sys/random.h>

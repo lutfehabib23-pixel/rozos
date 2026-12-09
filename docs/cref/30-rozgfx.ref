@@ -47,13 +47,14 @@ int main(void)
 @end
 
 @entry gfx_init
-@also gfx_init_window gfx_init_fullscreen gfx_windowed gfx_quit gfx_set_title
+@also gfx_init_window gfx_init_fullscreen gfx_windowed gfx_quit gfx_set_title gfx_set_size
 @header rozgfx.h
 @syntax int  gfx_init(void);
 @syntax int  gfx_init_window(const char *title, int w, int h);
 @syntax int  gfx_init_fullscreen(void);
 @syntax int  gfx_windowed(void);
 @syntax void gfx_set_title(const char *title);
+@syntax int  gfx_set_size(int w, int h);
 @syntax void gfx_quit(void);
 @summary Open (and close) the screen or a window for drawing.
 @desc
@@ -63,8 +64,12 @@ takes the whole screen (/dev/fb0) until gfx_quit - the text console
 returns afterwards, even if the program crashes. gfx_init_fullscreen
 always takes the whole screen (rozwm itself uses it). gfx_windowed says
 which case you are in. gfx_set_title changes the window title.
+gfx_set_size asks the desktop for a new window size (since rozOS 0.32.3,
+for example a video player that learns the video size later); the desktop
+fits it on the screen and sends GFX_EV_RESIZE with the real size.
 @returns
 init: 0, or -1 (no frame buffer; errno set). gfx_windowed: 1 or 0.
+gfx_set_size: 0 (asked), -1 (not in a window).
 @see gfx_screen gfx_present gfx_poll_event
 @check compile
 @example

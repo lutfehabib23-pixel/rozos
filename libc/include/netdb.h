@@ -49,6 +49,17 @@ int  getaddrinfo(const char *node, const char *service, const struct addrinfo *h
 void freeaddrinfo(struct addrinfo *res);
 const char *gai_strerror(int err);
 
+/* ধাপ ৩২ক: getnameinfo (শুধু সংখ্যায় — reverse DNS নেই) */
+#define NI_NUMERICHOST 0x01
+#define NI_NUMERICSERV 0x02
+#define NI_NOFQDN      0x04
+#define NI_NAMEREQD    0x08
+#define NI_DGRAM       0x10
+#define NI_MAXHOST     1025
+#define NI_MAXSERV     32
+int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
+                char *serv, socklen_t servlen, int flags);
+
 #ifdef __cplusplus
 }
 #endif

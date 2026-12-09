@@ -1,0 +1,31 @@
+# ffmpeg - FFmpeg: video and sound tools and libraries (package)
+FFmpeg 7.1 for rozOS: convert, cut, inspect and play almost any video,
+sound or picture file, and the C libraries to do it from your own
+programs. LGPL build (no GPL/non-free parts).
+Install: `rozpkg install ffmpeg` (about 40 MB to download)
+
+== Programs ==
+  ffprobe FILE                     what is inside (format, codecs, length)
+  ffmpeg -i IN.mkv OUT.mp4         convert (mpeg4 video + aac sound)
+  ffmpeg -i IN.mp4 -ss 10 -frames:v 1 shot.png    one picture at 10 s
+  ffmpeg -i IN.mp4 -vf scale=640:-2 small.mp4     smaller video
+  ffmpeg -i IN.mp4 -t 5 -c copy part.mp4          first 5 s, no re-encode
+  ffmpeg -i IN.mp4 -vf fps=10,scale=320:-1 anim.gif
+  ffplay FILE                      FFmpeg's player (SDL window)
+     keys: Space pause, Left/Right 10 s, Up/Down 1 min, F full, Q quit
+  rozplay FILE                     the rozOS video player (package rozplay)
+
+== What is missing on rozOS ==
+  - sound output (no sound driver yet): ffplay plays the picture and keeps
+    time; converting files with sound works normally
+  - H.264/HEVC/VP9 *encoders* (x264/x265 are GPL, libvpx is not built):
+    use mpeg4, mjpeg or ffv1 - *decoding* of all of them works
+  - https URLs (http:// works), cameras, screen grabbing, GPU decoding
+  - the fast assembly code (comes after the kernel's AVX support)
+
+== Your own program ==
+  #include <libavformat/avformat.h>   (also libavcodec, libswscale ...)
+  gcc x.c -lavformat -lavcodec -lswscale -lswresample -lavutil -lz -lm
+  example: /usr/src/rozplay/rozplay.c (package rozplay)
+Documentation: https://ffmpeg.org/documentation.html
+See also: help rozplay, help sdl

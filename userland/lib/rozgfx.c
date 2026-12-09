@@ -138,6 +138,14 @@ void gfx_set_title(const char *title)
     if (wm_fd >= 0) wm_send(WM_TITLE, 0, 0, 0, 0, 0, title);
 }
 
+/* ধাপ ৩২ক: জানালার মাপ বদলানোর অনুরোধ — rozwm পর্দায় আঁটিয়ে GFX_EV_RESIZE পাঠায় (আসল মাপ)।
+ * পুরো-পর্দায় (rozwm নেই) কিছু করে না; ফেরত 0 = অনুরোধ গেছে, −1 = জানালা নয় */
+int gfx_set_size(int w, int h)
+{
+    if (wm_fd < 0 || w <= 0 || h <= 0) return -1;
+    return wm_send(WM_SETSIZE, w, h, 0, 0, 0, NULL) < 0 ? -1 : 0;
+}
+
 int gfx_init_window(const char *title, int w, int h)
 {
     if (back) return 0;

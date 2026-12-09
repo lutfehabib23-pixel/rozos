@@ -34,6 +34,7 @@ struct sockaddr_storage {
 #define SOCK_STREAM   1
 #define SOCK_DGRAM    2
 #define SOCK_RAW      3
+#define SOCK_SEQPACKET 5             /* ধাপ ৩২ক: শুধু মান (কার্নেল নেয় না) */
 #define SOCK_NONBLOCK 0x800
 #define SOCK_CLOEXEC  0x80000
 
@@ -42,6 +43,8 @@ struct sockaddr_storage {
 #define SO_TYPE       3
 #define SO_ERROR      4
 #define SO_BROADCAST  6
+#define SO_SNDBUF     7              /* ধাপ ৩২ক: মান Linux-এর; কার্নেল উপেক্ষা করতে পারে */
+#define SO_RCVBUF     8
 #define SO_KEEPALIVE  9
 #define SO_RCVTIMEO   20
 #define SO_SNDTIMEO   21

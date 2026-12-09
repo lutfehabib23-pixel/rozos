@@ -1,0 +1,522 @@
+/* rozplay — rozOS-এর ভিডিও প্লেয়ার (ধাপ ৩২ক, প্যাকেজ)
+ *
+ *   rozplay [FILE]            জানালায় চালানো (FILE না দিলে Open)
+ *   rozplay --info FILE       ফরম্যাট, সময়, স্ট্রিম (জানালা ছাড়া)
+ *   rozplay --frames N FILE   N ফ্রেম দেখিয়ে বন্ধ, শেষে হিসাব (পরীক্ষার জন্য)
+ *
+ * FFmpeg (libavformat/libavcodec/libswscale) দিয়ে প্রায় সব ফরম্যাট: MP4, MKV, WebM, AVI, MOV,
+ * H.264, HEVC, VP8/VP9, AV1, MPEG-4 ... ছবি আঁকা librozgfx/librozui-তে (rozOS-এর চেহারা)।
+ *
+ * নকশা: একটা ডিকোড-থ্রেড (পড়া → ডিকোড → জানালার মাপে BGRA-তে রূপান্তর) ৪ ঘরের সারিতে ফ্রেম
+ * রাখে; মূল থ্রেড ঘড়ি ধরে (শব্দ নেই, তাই সিস্টেমের ঘড়ি) সময় হলে ফ্রেম দেখায়। পিছিয়ে পড়লে
+ * ডিকোড-থ্রেড দেরি হয়ে যাওয়া ফ্রেম রূপান্তর না করেই ফেলে দেয়। FFmpeg নিজে সব কোরে ডিকোড করে।
+ * শব্দ: rozOS-এ এখনো সাউন্ড ড্রাইভার নেই — অডিও স্ট্রিম বাদ (HDA এলে যোগ হবে)।
+ *
+ * কী: Space = চালু/থামা, ←/→ = ৫ সেকেন্ড, ↑/↓ = ১ মিনিট, Home = শুরু, F বা ডাবল-ক্লিক =
+ *     পুরো-ছবি (নিয়ন্ত্রণ লুকানো), O = খোলা, Esc = পুরো-ছবি থেকে বেরোনো / বন্ধ, Q = বন্ধ।
+ *     নিচের দাগ টেনে যেকোনো জায়গায়।
+ * বানানো (rozOS-এ): make   (gcc; -lavformat -lavcodec -lswscale -lswresample -lavutil -lz) */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <rozgfx.h>
+#include <rozui.h>
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+#include <libswscale/swscale.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/time.h>
+
+#define VERSION "1.0"
+#define BAR_H 44
+#define NQ 4
+
+/* ---------- ভাগ করা অবস্থা (ডিকোড-থ্রেড ↔ মূল থ্রেড) ---------- */
+struct vframe {
+    gfx_surface *s;
+    double pts;
+    int serial;
+};
+
+static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cnd = PTHREAD_COND_INITIALIZER;
+static struct vframe q[NQ];
+static int q_r, q_n;
+static int serial;                 /* seek হলে বাড়ে — পুরোনো ফ্রেম চেনা */
+static int seek_req;
+static double seek_to;
+static int quit_req, eof;
+static int want_w, want_h;         /* ডিকোড-থ্রেড এই মাপে রূপান্তর করে */
+static volatile double g_clock;    /* মূল থ্রেডের এখনকার সময় (দেরি চেনার জন্য) */
+static volatile int g_clock_serial = -1;   /* g_clock কোন serial-এর (seek-এর পরে পুরোনো ঘড়িতে ফেলা নয়) */
+static volatile long g_last_show;  /* শেষ কবে একটা ফ্রেম দেখানো হল (ms) — খুব ধীর হলেও কিছু ফ্রেম দেখাতে */
+static long n_decoded, n_dropped, n_shown;
+
+static AVFormatContext *ic;
+static AVCodecContext *dec;
+static int vst = -1, has_audio;
+static double duration, frame_dur = 1.0 / 25;
+static int vid_w, vid_h;
+static double vid_aspect = 1.0;
+static char cur_path[1024], err_msg[256];
+static pthread_t dth;
+static int dth_running;
+
+/* ---------- ফাইল খোলা ---------- */
+static int open_media(const char *path, int quiet)
+{
+    const AVCodec *codec;
+    AVStream *st;
+    AVRational sar;
+    int i, r;
+    char eb[128];
+
+    err_msg[0] = 0;
+    if ((r = avformat_open_input(&ic, path, NULL, NULL)) < 0) {
+        av_strerror(r, eb, sizeof eb);
+        snprintf(err_msg, sizeof err_msg, "Can't open: %s", eb);
+        return -1;
+    }
+    if ((r = avformat_find_stream_info(ic, NULL)) < 0) {
+        av_strerror(r, eb, sizeof eb);
+        snprintf(err_msg, sizeof err_msg, "Can't read the streams: %s", eb);
+        return -1;
+    }
+    vst = av_find_best_stream(ic, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
+    has_audio = av_find_best_stream(ic, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0) >= 0;
+    if (vst < 0 || !codec) {
+        snprintf(err_msg, sizeof err_msg, has_audio ? "Only sound in this file - rozOS has no sound driver yet"
+                                                    : "No video in this file");
+        return -1;
+    }
+    for (i = 0; i < (int)ic->nb_streams; i++)
+        if (i != vst) ic->streams[i]->discard = AVDISCARD_ALL;      /* শব্দ ইত্যাদি পড়াই নয় */
+    st = ic->streams[vst];
+    dec = avcodec_alloc_context3(codec);
+    if (!dec) { snprintf(err_msg, sizeof err_msg, "Out of memory"); return -1; }
+    avcodec_parameters_to_context(dec, st->codecpar);
+    dec->thread_count = 0;                                          /* সব কোর */
+    dec->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    if ((r = avcodec_open2(dec, codec, NULL)) < 0) {
+        av_strerror(r, eb, sizeof eb);
+        snprintf(err_msg, sizeof err_msg, "No decoder for %s: %s", codec->name, eb);
+        return -1;
+    }
+    vid_w = dec->width; vid_h = dec->height;
+    sar = av_guess_sample_aspect_ratio(ic, st, NULL);
+    vid_aspect = (double)vid_w / (vid_h ? vid_h : 1);
+    if (sar.num > 0 && sar.den > 0) vid_aspect *= av_q2d(sar);
+    duration = ic->duration > 0 ? (double)ic->duration / AV_TIME_BASE : 0;
+    if (st->avg_frame_rate.num > 0 && st->avg_frame_rate.den > 0) frame_dur = 1.0 / av_q2d(st->avg_frame_rate);
+    if (!quiet) fprintf(stderr, "rozplay: %s - %s %dx%d, %.1f s%s\n", path, codec->name, vid_w, vid_h, duration,
+                        has_audio ? " (sound skipped)" : "");
+    snprintf(cur_path, sizeof cur_path, "%s", path);
+    return 0;
+}
+
+static void close_media(void)
+{
+    if (dec) avcodec_free_context(&dec);
+    if (ic) avformat_close_input(&ic);
+    vst = -1;
+}
+
+/* ---------- ফ্রেমের সারি ---------- */
+static void q_clear_locked(void)
+{
+    q_r = 0; q_n = 0;
+}
+
+/* ---------- ডিকোড-থ্রেড ---------- */
+static void *decode_thread(void *arg)
+{
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *fr = av_frame_alloc();
+    struct SwsContext *sws = NULL;
+    AVRational tb = ic->streams[vst]->time_base;
+    int first_after_seek = 1, draining = 0;
+    (void)arg;
+
+    while (1) {
+        int r, my_serial;
+        pthread_mutex_lock(&mtx);
+        if (quit_req) { pthread_mutex_unlock(&mtx); break; }
+        if (seek_req) {
+            int64_t ts = (int64_t)(seek_to * AV_TIME_BASE);
+            seek_req = 0;
+            serial++;
+            q_clear_locked();
+            eof = 0;
+            pthread_mutex_unlock(&mtx);
+            avformat_seek_file(ic, -1, INT64_MIN, ts, INT64_MAX, 0);
+            avcodec_flush_buffers(dec);
+            first_after_seek = 1;
+            draining = 0;
+            continue;
+        }
+        if (eof) {                                   /* শেষ — seek বা বন্ধের অপেক্ষা */
+            pthread_cond_wait(&cnd, &mtx);
+            pthread_mutex_unlock(&mtx);
+            continue;
+        }
+        my_serial = serial;
+        pthread_mutex_unlock(&mtx);
+
+        if (!draining) {
+            r = av_read_frame(ic, pkt);
+            if (r < 0) {
+                draining = 1;
+                avcodec_send_packet(dec, NULL);      /* বাকি ফ্রেম বের করা */
+            } else {
+                if (pkt->stream_index == vst) avcodec_send_packet(dec, pkt);
+                av_packet_unref(pkt);
+            }
+        }
+        while ((r = avcodec_receive_frame(dec, fr)) == 0) {
+            double pts;
+            int tw, th, slot;
+            n_decoded++;
+            pts = fr->best_effort_timestamp != AV_NOPTS_VALUE ? fr->best_effort_timestamp * av_q2d(tb) : 0;
+            /* পিছিয়ে পড়েছি: দেরি হয়ে যাওয়া ফ্রেম রূপান্তর না করে বাদ (seek-এর পরের প্রথমটা নয়) */
+            if (!first_after_seek && g_clock_serial == my_serial && pts < g_clock - 0.15 &&
+                gfx_ticks_ms() - g_last_show < 250) {             /* ৪টার মধ্যে অন্তত ১টা ফ্রেম দেখানো হোক */
+                n_dropped++; av_frame_unref(fr); continue;
+            }
+            pthread_mutex_lock(&mtx);
+            while (q_n == NQ && !quit_req && !seek_req && serial == my_serial) pthread_cond_wait(&cnd, &mtx);
+            if (quit_req || seek_req || serial != my_serial) { pthread_mutex_unlock(&mtx); av_frame_unref(fr); break; }
+            tw = want_w; th = want_h;
+            slot = (q_r + q_n) % NQ;
+            pthread_mutex_unlock(&mtx);
+
+            if (tw < 2) tw = 2;
+            if (th < 2) th = 2;
+            if (!q[slot].s || q[slot].s->w != tw || q[slot].s->h != th) {
+                if (q[slot].s) gfx_surface_free(q[slot].s);
+                q[slot].s = gfx_surface_new(tw, th);
+            }
+            sws = sws_getCachedContext(sws, fr->width, fr->height, (enum AVPixelFormat)fr->format,
+                                       tw, th, AV_PIX_FMT_BGRA, SWS_BILINEAR, NULL, NULL, NULL);
+            if (q[slot].s && sws) {
+                uint8_t *dst[4] = { (uint8_t *)q[slot].s->px, NULL, NULL, NULL };
+                int dls[4] = { q[slot].s->stride * 4, 0, 0, 0 };
+                sws_scale(sws, (const uint8_t *const *)fr->data, fr->linesize, 0, fr->height, dst, dls);
+                pthread_mutex_lock(&mtx);
+                if (serial == my_serial && !seek_req) {
+                    q[slot].pts = pts;
+                    q[slot].serial = my_serial;
+                    q_n++;
+                }
+                pthread_mutex_unlock(&mtx);
+                first_after_seek = 0;
+            }
+            av_frame_unref(fr);
+        }
+        if (draining && r == AVERROR_EOF) {
+            pthread_mutex_lock(&mtx);
+            if (serial == my_serial && !seek_req) eof = 1;
+            pthread_mutex_unlock(&mtx);
+            avcodec_flush_buffers(dec);
+            draining = 0;
+        }
+    }
+    sws_freeContext(sws);
+    av_frame_free(&fr);
+    av_packet_free(&pkt);
+    return NULL;
+}
+
+static void start_decoder(void)
+{
+    quit_req = 0; eof = 0; seek_req = 0;
+    q_clear_locked();
+    if (pthread_create(&dth, NULL, decode_thread, NULL) == 0) dth_running = 1;
+}
+
+static void stop_decoder(void)
+{
+    if (!dth_running) return;
+    pthread_mutex_lock(&mtx);
+    quit_req = 1;
+    pthread_cond_broadcast(&cnd);
+    pthread_mutex_unlock(&mtx);
+    pthread_join(dth, NULL);
+    dth_running = 0;
+}
+
+static void request_seek(double t)
+{
+    if (t < 0) t = 0;
+    if (duration > 0 && t > duration - 0.5) t = duration > 0.5 ? duration - 0.5 : 0;
+    pthread_mutex_lock(&mtx);
+    seek_req = 1;
+    seek_to = t;
+    pthread_cond_broadcast(&cnd);
+    pthread_mutex_unlock(&mtx);
+}
+
+/* ---------- --info ---------- */
+static int show_info(const char *path)
+{
+    unsigned i;
+    if (open_media(path, 1) < 0 && !ic) { fprintf(stderr, "rozplay: %s\n", err_msg); return 1; }
+    printf("%s\n  format: %s (%s)\n  duration: %.2f s, bitrate %lld kb/s\n", path, ic->iformat->name,
+           ic->iformat->long_name ? ic->iformat->long_name : "", duration, (long long)(ic->bit_rate / 1000));
+    for (i = 0; i < ic->nb_streams; i++) {
+        AVCodecParameters *p = ic->streams[i]->codecpar;
+        const AVCodecDescriptor *d = avcodec_descriptor_get(p->codec_id);
+        if (p->codec_type == AVMEDIA_TYPE_VIDEO)
+            printf("  #%u video: %s %dx%d%s\n", i, d ? d->name : "?", p->width, p->height, (int)i == vst ? "  (played)" : "");
+        else if (p->codec_type == AVMEDIA_TYPE_AUDIO)
+            printf("  #%u sound: %s %d Hz, %d ch  (not played - no sound driver yet)\n", i, d ? d->name : "?",
+                   p->sample_rate, p->ch_layout.nb_channels);
+        else
+            printf("  #%u %s: %s\n", i, av_get_media_type_string(p->codec_type) ? av_get_media_type_string(p->codec_type) : "other",
+                   d ? d->name : "?");
+    }
+    if (err_msg[0]) printf("  note: %s\n", err_msg);
+    close_media();
+    return 0;
+}
+
+/* ---------- জানালা ---------- */
+static void fmt_time(char *b, size_t n, double t)
+{
+    int s = t < 0 ? 0 : (int)t;
+    if (s >= 3600) snprintf(b, n, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+    else snprintf(b, n, "%d:%02d", s / 60, s % 60);
+}
+
+/* ভিডিওর জায়গায় আঁটানো আয়তক্ষেত্র */
+static void fit_rect(int aw, int ah, int *x, int *y, int *w, int *h)
+{
+    int fw = aw, fh = (int)(aw / vid_aspect);
+    if (fh > ah) { fh = ah; fw = (int)(ah * vid_aspect); }
+    if (fw < 2) fw = 2;
+    if (fh < 2) fh = 2;
+    *w = fw; *h = fh;
+    *x = (aw - fw) / 2; *y = (ah - fh) / 2;
+}
+
+static void window_title(void)
+{
+    char t[300];
+    const char *b = strrchr(cur_path, '/');
+    snprintf(t, sizeof t, "%s - rozplay", b ? b + 1 : (cur_path[0] ? cur_path : "rozplay"));
+    gfx_set_title(t);
+}
+
+int main(int argc, char **argv)
+{
+    ui_ctx U, *u = &U;
+    const struct ui_theme *T;
+    const char *file = NULL;
+    long frames_limit = 0;
+    int full = 0, playing = 0, ended = 0, cur_serial = -1, slider = 0, dragging = 0;
+    int ww = 800, wh = 450 + BAR_H, ai;
+    long last_seek_ms = 0, play_start = 0;
+    double base_pts = 0, shown_pts = 0;
+    gfx_surface *cur = NULL;
+    int have_cur = 0, last_mx = -1, last_my = -1;
+    long changed_at = 0;
+
+    for (ai = 1; ai < argc; ai++) {
+        if (!strcmp(argv[ai], "--info") && ai + 1 < argc) return show_info(argv[ai + 1]);
+        else if (!strcmp(argv[ai], "--frames") && ai + 1 < argc) frames_limit = atol(argv[++ai]);
+        else if (!strcmp(argv[ai], "--version")) { printf("rozplay %s (FFmpeg %s)\n", VERSION, av_version_info()); return 0; }
+        else if (!strcmp(argv[ai], "-h") || !strcmp(argv[ai], "--help")) {
+            printf("usage: rozplay [FILE]          play a video in a window\n"
+                   "       rozplay --info FILE     format, length and streams\n"
+                   "       rozplay --frames N FILE stop after N frames (test)\n"
+                   "keys: Space pause, Left/Right 5 s, Up/Down 1 min, Home start, F full picture, O open, Q quit\n");
+            return 0;
+        } else file = argv[ai];
+    }
+    av_log_set_level(AV_LOG_ERROR);
+
+    if (file && open_media(file, 0) == 0) {
+        int mw = 1180, mh = 660, w = vid_w, h = (int)(vid_w / vid_aspect);
+        if (w > mw) { h = h * mw / w; w = mw; }
+        if (h > mh) { w = w * mh / h; h = mh; }
+        if (w < 360) { h = h * 360 / (w ? w : 1); w = 360; }
+        ww = w; wh = h + BAR_H;
+    } else if (file) {
+        fprintf(stderr, "rozplay: %s: %s\n", file, err_msg);
+        close_media();
+    }
+    if (gfx_init_window("rozplay", ww, wh) < 0) {
+        fprintf(stderr, "rozplay: needs the screen (/dev/fb0)\n");
+        return 1;
+    }
+    ui_init(u);
+    T = ui_theme_get();
+    if (vst >= 0) {
+        window_title();
+        want_w = ww; want_h = wh - BAR_H;
+        start_decoder();
+        playing = 1;
+        play_start = gfx_ticks_ms();
+    }
+
+    while (ui_run(u)) {
+        gfx_surface *s = u->s;
+        int W = u->w, H = u->h, vh = full ? H : H - BAR_H, fx, fy, fw, fh;
+        long now = u->now;
+        double clock;
+        int newframe = 0, k = u->key;
+
+        if (vst >= 0) fit_rect(W, vh, &fx, &fy, &fw, &fh);
+        else { fx = fy = 0; fw = W; fh = vh; }
+
+        /* ঘড়ি */
+        clock = playing ? base_pts + (now - play_start) / 1000.0 : shown_pts;
+        g_clock = clock;
+        g_clock_serial = cur_serial;
+
+        /* সারি থেকে সময় হওয়া ফ্রেম নেওয়া (পুরোনো serial বাদ) */
+        if (vst >= 0) {
+            pthread_mutex_lock(&mtx);
+            want_w = fw; want_h = fh;
+            while (q_n > 0) {
+                struct vframe *f = &q[q_r];
+                if (f->serial != serial) { q_r = (q_r + 1) % NQ; q_n--; continue; }
+                if (f->serial != cur_serial) {               /* seek/শুরুর পরের প্রথম ফ্রেম: ঘড়ি এখানে */
+                    cur_serial = f->serial;
+                    base_pts = f->pts;
+                    play_start = now;
+                    clock = base_pts;
+                } else if (playing && f->pts > clock + 0.002) break;
+                else if (!playing && have_cur) break;
+                /* এই ফ্রেম দেখানো — surface অদলবদল */
+                {
+                    gfx_surface *tmp = cur;
+                    cur = f->s;
+                    f->s = tmp;
+                }
+                have_cur = 1;
+                shown_pts = f->pts;
+                g_last_show = now;
+                newframe = 1;
+                n_shown++;
+                q_r = (q_r + 1) % NQ;
+                q_n--;
+                if (!playing) break;
+            }
+            pthread_cond_broadcast(&cnd);
+            if (eof && q_n == 0 && playing && clock > shown_pts + frame_dur) { playing = 0; ended = 1; }
+            pthread_mutex_unlock(&mtx);
+        }
+        if (frames_limit && n_shown >= frames_limit) ui_quit(u);
+
+        /* ---------- কী আর মাউস ---------- */
+        if (vst >= 0) {
+            double t = shown_pts;
+            if (k == ' ' || k == 'k') {
+                if (ended) { request_seek(0); ended = 0; playing = 1; }
+                else if (playing) { playing = 0; }
+                else { playing = 1; base_pts = shown_pts; play_start = now; }
+                u->key = 0;
+            } else if (k == GFX_KEY_LEFT || k == GFX_KEY_RIGHT || k == GFX_KEY_UP || k == GFX_KEY_DOWN || k == GFX_KEY_HOME) {
+                double d = k == GFX_KEY_LEFT ? -5 : k == GFX_KEY_RIGHT ? 5 : k == GFX_KEY_UP ? 60 : -60;
+                request_seek(k == GFX_KEY_HOME ? 0 : t + d);
+                ended = 0; cur_serial = -1;
+                u->key = 0;
+            } else if (k == 'f' || k == 'F') { full = !full; u->key = 0; }
+            if (u->dclick && u->my < vh) full = !full;          /* ছবিতে ডাবল-ক্লিক = পুরো-ছবি */
+        }
+        if (k == 27) { if (full) full = 0; else ui_quit(u); u->key = 0; }
+        if (k == 'q' || k == 'Q' || k == 17) ui_quit(u);
+
+        /* ---------- আঁকা: ভিডিও ---------- */
+        if (have_cur && cur) {
+            gfx_fill_rect(s, 0, 0, W, fy, GFX_BLACK);
+            gfx_fill_rect(s, 0, fy + fh, W, vh - fy - fh, GFX_BLACK);
+            gfx_fill_rect(s, 0, fy, fx, fh, GFX_BLACK);
+            gfx_fill_rect(s, fx + fw, fy, W - fx - fw, fh, GFX_BLACK);
+            if (cur->w == fw && cur->h == fh) gfx_blit(s, fx, fy, cur, 0, 0, fw, fh);
+            else gfx_blit_scaled(s, fx, fy, fw, fh, cur);               /* মাপ বদলের মাঝে */
+        } else {
+            gfx_fill_rect(s, 0, 0, W, vh, GFX_BLACK);
+            gfx_text(s, NULL, 20, vh / 2 - 20, vst >= 0 ? "Loading..." :
+                     (err_msg[0] ? err_msg : "rozplay - open a video (O, or the Open button)"), GFX_RGB(200, 200, 200));
+            if (vst < 0 && !err_msg[0])
+                gfx_text(s, NULL, 20, vh / 2 + 4, "MP4, MKV, WebM, AVI, MOV ... (sound: not yet in rozOS)", GFX_RGB(140, 140, 140));
+        }
+
+        /* ---------- নিয়ন্ত্রণের ফিতা ---------- */
+        if (!full) {
+            int by = H - BAR_H, x = 8, sw;
+            char a[32], b[32], tl[80];
+            ui_panel(s, 0, by, W, BAR_H, T->face, 1);
+            if (ui_do_button(u, x, by + 8, 70, 28, playing ? "Pause" : "Play") && vst >= 0) {
+                if (ended) { request_seek(0); ended = 0; playing = 1; }
+                else if (playing) playing = 0;
+                else { playing = 1; base_pts = shown_pts; play_start = now; }
+            }
+            x += 78;
+            fmt_time(a, sizeof a, shown_pts);
+            fmt_time(b, sizeof b, duration);
+            snprintf(tl, sizeof tl, "%s / %s", a, b);
+            gfx_text(s, NULL, x, by + 14, tl, T->text);
+            x += 120;
+            sw = W - x - 8 - 70 - 8 - (has_audio ? 70 : 0);
+            if (sw > 60 && duration > 0) {
+                if (!dragging) slider = (int)(shown_pts * 10);
+                if (ui_do_slider(u, x, by + 12, sw, &slider, 0, (int)(duration * 10))) {
+                    dragging = 1;
+                    if (now - last_seek_ms > 250) {
+                        request_seek(slider / 10.0); last_seek_ms = now; ended = 0; cur_serial = -1;
+                    }
+                }
+                if (dragging && !(u->buttons & GFX_BUTTON_LEFT)) {
+                    dragging = 0;
+                    request_seek(slider / 10.0); ended = 0; cur_serial = -1;
+                }
+            }
+            if (has_audio) gfx_text(s, NULL, W - 78 - 70, by + 14, "no sound", T->text_dim);
+            if (ui_do_button(u, W - 78, by + 8, 70, 28, "Open") || k == 'o' || k == 'O') {
+                char path[1024];
+                snprintf(path, sizeof path, "%s", cur_path[0] ? cur_path : "/home/Videos/");
+                u->key = 0;
+                if (ui_filedlg("Open a video", path, sizeof path, 0)) {
+                    stop_decoder();
+                    close_media();
+                    have_cur = 0; ended = 0; cur_serial = -1; shown_pts = 0;
+                    if (open_media(path, 0) == 0) {
+                        int vw2 = vid_w, vh2 = (int)(vid_w / vid_aspect);
+                        if (vw2 > 1180) { vh2 = vh2 * 1180 / vw2; vw2 = 1180; }
+                        if (vh2 > 660) { vw2 = vw2 * 660 / vh2; vh2 = 660; }
+                        window_title();
+                        gfx_set_size(vw2 < 360 ? 360 : vw2, vh2 + BAR_H);
+                        want_w = fw; want_h = fh;
+                        start_decoder();
+                        playing = 1; play_start = gfx_ticks_ms(); base_pts = 0;
+                    } else {
+                        close_media();
+                    }
+                }
+            }
+        }
+
+        /* পরের ফ্রেমের জন্য জাগা: চললে ফ্রেমের সময়ে, থামলে শুধু ঘটনায় */
+        u->tick_ms = (playing || (vst >= 0 && !have_cur)) ? 10 : 0;
+        /* কিছু বদলায়নি (নতুন ফ্রেম নেই, ইনপুট নেই) — পর্দায় পাঠানো নয়; প্রতি ১০ ms-এর ঘুম সস্তা থাকে।
+         * কিছু বদলালে (কী, ক্লিক, মাপ) পরের ২০০ ms সব ফ্রেম পাঠানো — নতুন বিন্যাস পরের ফ্রেমেই আঁকা হয় */
+        if (k || u->pressed || u->released || u->dclick || u->resized || dragging || u->mx != last_mx || u->my != last_my)
+            changed_at = now;
+        if (!newframe && playing && have_cur && now - changed_at > 200)
+            u->skip_present = 1;
+        last_mx = u->mx; last_my = u->my;
+    }
+
+    stop_decoder();
+    if (frames_limit || getenv("ROZPLAY_STATS"))
+        printf("rozplay: shown %ld, decoded %ld, dropped %ld, %.1f s\n", n_shown, n_decoded, n_dropped,
+               (gfx_ticks_ms() - play_start) / 1000.0);
+    close_media();
+    gfx_quit();
+    return 0;
+}

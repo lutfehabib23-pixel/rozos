@@ -472,6 +472,41 @@ int main(void)
 }
 @end
 
+@entry getnameinfo
+@also NI_NUMERICHOST NI_NUMERICSERV NI_NAMEREQD NI_MAXHOST
+@header netdb.h
+@syntax int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen, char *serv, socklen_t servlen, int flags);
+@summary Turn an address back into text (host and port).
+@desc
+The opposite of getaddrinfo: writes the address of sa into host (for
+example "10.0.2.2") and the port into serv ("80"); pass NULL/0 for the
+part you do not need. rozOS has no reverse DNS, so host is always the
+number (NI_NUMERICHOST is the same as nothing); with NI_NAMEREQD it fails
+with EAI_NONAME. IPv4 (AF_INET) only. Since rozOS 0.32.3.
+@returns
+0, or an EAI_... code (gai_strerror).
+@see getaddrinfo inet_ntop
+@example
+#include <stdio.h>
+#include <string.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+
+int main(void)
+{
+    struct sockaddr_in a;
+    char host[NI_MAXHOST], port[NI_MAXSERV];
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(8080);
+    inet_pton(AF_INET, "10.0.2.2", &a.sin_addr);
+    if (getnameinfo((struct sockaddr *)&a, sizeof a, host, sizeof host, port, sizeof port,
+                    NI_NUMERICHOST | NI_NUMERICSERV) == 0)
+        printf("%s port %s\n", host, port);
+    return 0;
+}
+@end
+
 @entry gethostbyname
 @also hostent h_errno
 @header netdb.h

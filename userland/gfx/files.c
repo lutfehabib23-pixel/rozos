@@ -104,6 +104,16 @@ static int has_ext(const char *n, const char *e)
     return a > b && !strcasecmp(n + a - b, e);
 }
 
+/* ধাপ ৩২ক: ভিডিও ফাইল — rozplay (FFmpeg) দিয়ে খোলে */
+static int is_video_file(const char *n)
+{
+    static const char *const ext[] = { ".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".flv", ".mpg", ".mpeg",
+                                       ".ts", ".m2ts", ".wmv", ".3gp", ".ogv", NULL };
+    int i;
+    for (i = 0; ext[i]; i++) if (has_ext(n, ext[i])) return 1;
+    return 0;
+}
+
 static void classify_base(struct ent *e)
 {
     const char *n = e->name;
@@ -124,6 +134,9 @@ static void classify_base(struct ent *e)
     }
     if (has_ext(n, ".pdf")) {                    /* ধাপ ২৬খ: PDF (rozpkg install rozpdf) */
         e->kind = 'd'; e->image = "file"; e->type = "PDF document"; return;
+    }
+    if (is_video_file(n)) {                      /* ধাপ ৩২ক: ভিডিও (rozpkg install rozplay) */
+        e->kind = 'd'; e->image = "file"; e->type = "Video"; return;
     }
     if (has_ext(n, ".log") || has_ext(n, ".ini") || has_ext(n, ".csv")) {   /* ধাপ ২৮ঘ: Notepad-এ খোলে */
         e->kind = 'd'; e->image = "file"; e->type = "Text"; return;
@@ -409,6 +422,12 @@ static void open_entry(int i, int with_code)
     else if (!with_code && has_ext(E[i].name, ".pdf")) {
         if (access("/usr/bin/rozpdf", X_OK) == 0) launch2("rozpdf", p);
         else ui_msgbox("Files", "To read PDF files, install the PDF reader:\n\n    rozpkg install rozpdf",
+                       UI_MB_OK | UI_MB_INFO);
+    }
+    /* ধাপ ৩২ক: ভিডিও → rozplay; না থাকলে বলে দেওয়া */
+    else if (!with_code && is_video_file(E[i].name)) {
+        if (access("/usr/bin/rozplay", X_OK) == 0) launch2("rozplay", p);
+        else ui_msgbox("Files", "To play videos, install the video player:\n\n    rozpkg install rozplay",
                        UI_MB_OK | UI_MB_INFO);
     }
     /* ধাপ ২৮ঘ: লেখার ফাইল (.txt .md .log .conf .ini .csv) → Notepad (বড় ফাইলও খোলে); with_code 2 = Notepad-এ */

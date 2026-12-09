@@ -14,6 +14,11 @@ void __assert_fail(const char *expr, const char *file, int line, const char *fun
 #define assert(e) ((e) ? (void)0 : __assert_fail(#e, __FILE__, __LINE__, __func__))
 #endif
 
+/* ধাপ ৩২ক: C11-এর static_assert (C++-এ এটা নিজেই keyword) — FFmpeg ইত্যাদি */
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(static_assert)
+#define static_assert _Static_assert
+#endif
+
 #ifdef __cplusplus
 }
 #endif

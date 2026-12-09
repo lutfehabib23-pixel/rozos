@@ -355,6 +355,22 @@ static void handle_msg(struct client *c, const struct wm_msg *m)
         i = find_win(c, m->win);
         if (i >= 0) wins[i].close_at = 0;
         break;
+    case WM_SETSIZE:                                 /* ধাপ ৩২ক: অ্যাপ নিজে মাপ বদলায় (SDL, ভিডিও) */
+        i = find_win(c, m->win);
+        if (i >= 0 && m->a > 0 && m->b > 0) {
+            struct window *w = &wins[i];
+            if (!w->maximized && (m->a != w->w || m->b != w->h)) {
+                damage_window(w);
+                w->w = m->a;
+                w->h = m->b;
+                clamp_window(w);
+                if (w->x + w->w > W - BORDER) w->x = W - BORDER - w->w;   /* বড় হলে ডানে না বেরোক */
+                if (w->x < BORDER) w->x = BORDER;
+                damage_window(w);
+            }
+            send_msg(c, WM_RESIZE, (uint32_t)w->id, w->w, w->h, 0, 0, 0, NULL);   /* আসল মাপ */
+        }
+        break;
     }
 }
 
@@ -826,8 +842,15 @@ static void launch_icon(int i)
         const char *dot = strrchr(u->path, '.');
         int note = dot && (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".md") || !strcasecmp(dot, ".log") ||
                            !strcasecmp(dot, ".conf") || !strcasecmp(dot, ".ini") || !strcasecmp(dot, ".csv"));
+        /* ধাপ ৩২ক: ভিডিও → rozplay (প্যাকেজ বসানো থাকলে) */
+        int video = dot && u->kind != UK_DIR && access("/usr/bin/rozplay", X_OK) == 0 &&
+                    (!strcasecmp(dot, ".mp4") || !strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mkv") ||
+                     !strcasecmp(dot, ".webm") || !strcasecmp(dot, ".avi") || !strcasecmp(dot, ".mov") ||
+                     !strcasecmp(dot, ".flv") || !strcasecmp(dot, ".mpg") || !strcasecmp(dot, ".mpeg") ||
+                     !strcasecmp(dot, ".ts") || !strcasecmp(dot, ".wmv") || !strcasecmp(dot, ".3gp") ||
+                     !strcasecmp(dot, ".ogv"));
         snprintf(cmd, sizeof(cmd), "%s '%s'", u->kind == UK_DIR ? "files" : u->kind == UK_IMAGE ? "imgview" :
-                 note ? "notepad" : "code", u->path);
+                 video ? "rozplay" : note ? "notepad" : "code", u->path);
     }
     spawn(cmd);
 }
