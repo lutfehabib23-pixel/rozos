@@ -71,7 +71,11 @@ Example - your own program (C):
 `settings appearance`: Classic (the rozOS 3D look) or Modern (like
 Windows 11, dark: flat buttons with round corners, thin lines, blue
 selection). Apply writes theme= into /etc/rozos.conf; new windows use it
-at once, Start > Restart for the desktop and windows already open. A
-light Modern version, round window corners and a centred taskbar come
-in the next steps.
+at once, Start > Restart for the desktop and windows already open.
+Phase 32d: in Modern the desktop also changes - windows get round
+corners, a soft shadow and wide flat title buttons; the taskbar puts
+Start, the pinned programs and open windows in the middle; Start opens
+a big panel with every program as an icon (click to run) and Terminal,
+About, Text mode, Restart, Shut down at the bottom. A light Modern
+version comes later.
 See [[desktop]], [[mount]], [[kmon]].

@@ -127,11 +127,16 @@ static void outer_rect(const struct window *w, int *x, int *y, int *ww, int *hh)
     *hh = w->h + TITLE_H + 2 * BORDER;
 }
 
+/* ধাপ ৩২ঘ: Modern থিমে জানালার চারপাশে ছায়া — ক্ষতির হিসাবে এই বাড়তি জায়গা */
+#define SHADOW 7
+static int modern(void) { return T && T->flat; }
+static int shadow_margin(const struct window *w) { return modern() && !w->maximized ? SHADOW : 0; }
+
 static void damage_window(const struct window *w)
 {
-    int x, y, ww, hh;
+    int x, y, ww, hh, m = shadow_margin(w);
     outer_rect(w, &x, &y, &ww, &hh);
-    damage(x, y, ww, hh);
+    damage(x - m, y - m, ww + 2 * m, hh + 2 * m + 2);
 }
 
 static int work_top(void) { return PANEL_H; }
@@ -140,6 +145,13 @@ static int work_bottom(void) { return H - TASK_H; }
 /* শিরোনামের বোতাম: 0 [X], 1 [□], 2 [_] */
 static void title_button_rect(const struct window *w, int which, int *bx, int *by, int *bw, int *bh)
 {
+    if (T && T->flat) {                          /* ধাপ ৩২ঘ: Modern — Win11-এর মতো চওড়া, ফিতার পুরো উচ্চতা */
+        *bw = 34;
+        *bh = TITLE_H - 2;
+        *bx = w->x + w->w - (which + 1) * 34;
+        *by = w->y - TITLE_H;
+        return;
+    }
     *bw = 22;
     *bh = 18;
     *bx = w->x + w->w - (which + 1) * 24 + 2;
@@ -499,12 +511,34 @@ enum { FIXED_TERM = 0, FIXED_ABOUT, FIXED_TEXT, FIXED_RESTART, FIXED_OFF, NFIXED
 static const char *const fixed_names[NFIXED] = { "Terminal", "About rozOS", "Text mode", "Restart", "Shut down" };
 static int menu_open, menu_hover = -1, sub_cat = -1, sub_hover = -1;
 static int menu_x, menu_y, menu_h, sub_x, sub_y, sub_h, sub_n;
+/* ধাপ ৩২ঘ: Modern Start — মাঝখানে বড় প্যানেল: সব অ্যাপ ঘরে ঘরে (আইকন + নাম), নিচে Terminal/About/
+ * Text mode/Restart/Shut down। Classic মেনু অপরিবর্তিত। */
+#define MCOLS   6
+#define MCELL_W 92
+#define MCELL_H 78
+#define MBAR_H  44
+static int menu_w = 200, mgrid_rows;
+static int in_start(int px, int py);
+static int modern(void);
 
 /* প্রধান মেনুর সারি: 0..ncats-1 বিভাগ, তারপর বিভাজক, তারপর NFIXED */
 static int menu_rows(void) { return ncats + NFIXED; }
 
 static void menu_geometry(void)
 {
+    if (modern()) {                              /* ধাপ ৩২ঘ */
+        int maxrows = (H - TASK_H - PANEL_H - 44 - MBAR_H - 24) / MCELL_H, rows = (napps + MCOLS - 1) / MCOLS;
+        if (rows > maxrows) rows = maxrows;
+        if (rows < 1) rows = 1;
+        mgrid_rows = rows;
+        menu_w = MCOLS * MCELL_W + 32;
+        menu_h = 44 + rows * MCELL_H + 12 + MBAR_H;
+        menu_x = (W - menu_w) / 2;
+        menu_y = H - TASK_H - menu_h - 8;
+        if (menu_y < PANEL_H) menu_y = PANEL_H;
+        return;
+    }
+    menu_w = MENU_W;
     menu_h = menu_rows() * ITEM_H + 8 + 10 + 30;     /* +বিভাজক +শিরোনাম-ফিতা */
     menu_x = 2;
     menu_y = H - TASK_H - menu_h;
@@ -538,7 +572,7 @@ static int sub_app(int row)
 
 static void damage_menu(void)
 {
-    damage(menu_x, menu_y, MENU_W, menu_h);
+    damage(menu_x, menu_y, menu_w, menu_h);
     if (sub_cat >= 0) damage(sub_x, sub_y, SUB_W, sub_h);
 }
 
@@ -553,13 +587,62 @@ static void open_menu(int on)
         menu_geometry();
         damage_menu();
     }
-    damage(0, H - TASK_H, 110, TASK_H);
+    damage(0, H - TASK_H, W, TASK_H);           /* ধাপ ৩২ঘ: Modern-এ Start মাঝখানে */
+}
+
+/* Modern Start-এর ঘর আর নিচের বোতাম */
+static void mcell_rect(int i, int *x, int *y)
+{
+    *x = menu_x + 16 + (i % MCOLS) * MCELL_W;
+    *y = menu_y + 44 + (i / MCOLS) * MCELL_H;
+}
+
+static void mfixed_rect(int f, int *x, int *y, int *w, int *h)
+{
+    int bw = (menu_w - 32) / NFIXED;
+    *x = menu_x + 16 + f * bw;
+    *y = menu_y + menu_h - MBAR_H + 8;
+    *w = bw - 6;
+    *h = MBAR_H - 16;
+}
+
+static void draw_menu_modern(void)
+{
+    int i, n = napps < mgrid_rows * MCOLS ? napps : mgrid_rows * MCOLS;
+    gfx_fill_round_rect(S, menu_x, menu_y, menu_w, menu_h, 8, T->window_bg);
+    gfx_round_rect(S, menu_x, menu_y, menu_w, menu_h, 8, T->light);
+    gfx_text(S, NULL, menu_x + 20, menu_y + 14, "All apps", T->text);
+    for (i = 0; i < n; i++) {
+        int x, y, tw;
+        char nm[16];
+        mcell_rect(i, &x, &y);
+        if (i == menu_hover) gfx_fill_round_rect(S, x, y, MCELL_W - 4, MCELL_H - 4, 6, T->face_hover);
+        ui_draw_icon(S, x + (MCELL_W - 4 - 32) / 2, y + 8, 32, apps[i].icon,
+                     !strcmp(apps[i].icon, "code") ? 'e' : !strcmp(apps[i].icon, "files") ? 'f' : apps[i].window ? 'g' : 't');
+        snprintf(nm, sizeof(nm), "%s", apps[i].name);
+        while ((tw = gfx_text_width(NULL, nm)) > MCELL_W - 10 && strlen(nm) > 3) {
+            size_t l = strlen(nm);
+            nm[l - 1] = 0;
+            if (l > 4) { nm[l - 2] = '.'; nm[l - 3] = '.'; }
+        }
+        gfx_text(S, NULL, x + (MCELL_W - 4 - tw) / 2, y + 48, nm, T->text);
+    }
+    gfx_fill_rect(S, menu_x + 1, menu_y + menu_h - MBAR_H, menu_w - 2, MBAR_H - 8, T->face);
+    gfx_fill_round_rect(S, menu_x + 1, menu_y + menu_h - 16, menu_w - 2, 15, 7, T->face);
+    gfx_hline(S, menu_x + 1, menu_y + menu_h - MBAR_H, menu_w - 2, T->line);
+    for (i = 0; i < NFIXED; i++) {
+        int x, y, w, h, tw = gfx_text_width(NULL, fixed_names[i]);
+        mfixed_rect(i, &x, &y, &w, &h);
+        if (menu_hover == 1000 + i) gfx_fill_round_rect(S, x, y, w, h, 4, i == FIXED_OFF ? T->close_hover : T->face_hover);
+        gfx_text(S, NULL, x + (w - tw) / 2, y + (h - 16) / 2, fixed_names[i], T->text);
+    }
 }
 
 static void draw_menu(void)
 {
     int i, y;
     if (!menu_open) return;
+    if (modern()) { draw_menu_modern(); return; }   /* ধাপ ৩২ঘ */
     ui_panel(S, menu_x, menu_y, MENU_W, menu_h, T->face, 1);
     gfx_gradient_v(S, menu_x + 3, menu_y + 3, MENU_W - 6, 26, T->title_a1, T->title_a2);
     gfx_text(S, NULL, menu_x + 12, menu_y + 8, "rozOS", GFX_WHITE);
@@ -592,11 +675,49 @@ static void draw_menu(void)
     }
 }
 
+static int menu_mouse_modern(int type, int x, int y)
+{
+    int hit = -1, i, n = napps < mgrid_rows * MCOLS ? napps : mgrid_rows * MCOLS;
+    if (x >= menu_x && x < menu_x + menu_w && y >= menu_y && y < menu_y + menu_h) {
+        for (i = 0; i < n && hit < 0; i++) {
+            int cx, cy;
+            mcell_rect(i, &cx, &cy);
+            if (x >= cx && x < cx + MCELL_W - 4 && y >= cy && y < cy + MCELL_H - 4) hit = i;
+        }
+        for (i = 0; i < NFIXED && hit < 0; i++) {
+            int fx, fy, fw, fh;
+            mfixed_rect(i, &fx, &fy, &fw, &fh);
+            if (x >= fx && x < fx + fw && y >= fy && y < fy + fh) hit = 1000 + i;
+        }
+        if (hit != menu_hover) { menu_hover = hit; damage_menu(); }
+        if (type == GFX_EV_MOUSE_UP && hit >= 0) {
+            open_menu(0);
+            if (hit < 1000) {
+                if (apps[hit].window) spawn(apps[hit].run);
+                else spawn_terminal(apps[hit].run, apps[hit].wait);
+            } else {
+                int f = hit - 1000;
+                if (f == FIXED_TERM) spawn_terminal(NULL, 0);
+                else if (f == FIXED_ABOUT) spawn("about");
+                else { exit_action = f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p'; running = 0; }
+            }
+        }
+        return 1;
+    }
+    if (menu_hover != -1) { menu_hover = -1; damage_menu(); }
+    if (type == GFX_EV_MOUSE_DOWN) {
+        open_menu(0);
+        return in_start(x, y);
+    }
+    return 0;
+}
+
 /* মেনুতে মাউস: 1 = মেনুর ওপরে ছিল (ঘটনা শেষ) */
 static int menu_mouse(int type, int x, int y)
 {
     int row = -1, srow = -1, in_main, in_sub;
     if (!menu_open) return 0;
+    if (modern()) return menu_mouse_modern(type, x, y);   /* ধাপ ৩২ঘ */
     in_main = x >= menu_x && x < menu_x + MENU_W && y >= menu_y && y < menu_y + menu_h;
     in_sub = sub_cat >= 0 && x >= sub_x && x < sub_x + SUB_W && y >= sub_y && y < sub_y + sub_h;
     if (in_sub) {
@@ -643,7 +764,7 @@ static int menu_mouse(int type, int x, int y)
     }
     if (type == GFX_EV_MOUSE_DOWN) {
         open_menu(0);
-        return y >= H - TASK_H && x < 100;          /* Start-এ আবার চাপা = শুধু বন্ধ */
+        return in_start(x, y);                      /* Start-এ আবার চাপা = শুধু বন্ধ */
     }
     return 0;
 }
@@ -1084,11 +1205,63 @@ static int ctx_mouse(int type, int x, int y)
 /* ধাপ ২৭ক-২: শিরোনামের আইকন — নিচে সংজ্ঞা */
 static void win_icon(const char *t, const char **img, char *kind);
 
+/* ধাপ ৩২ঘ: Modern — নরম ছায়া (শুধু ধারের সরু রেখাগুলো, ভেতরটা জানালা ঢাকবে), গোল কোণ, সমতল ফিতা */
+static void draw_shadow(int x, int y, int w, int h)
+{
+    int i;
+    for (i = SHADOW; i >= 1; i--) {
+        uint32_t c = GFX_RGBA(0, 0, 0, (SHADOW + 1 - i) * 7);
+        int sx = x - i, sy = y - i + 2, sw = w + 2 * i, sh = h + 2 * i;
+        gfx_fill_rect_alpha(S, sx + 2, sy, sw - 4, 1, c);
+        gfx_fill_rect_alpha(S, sx + 2, sy + sh - 1, sw - 4, 1, c);
+        gfx_fill_rect_alpha(S, sx, sy + 2, 1, sh - 4, c);
+        gfx_fill_rect_alpha(S, sx + sw - 1, sy + 2, 1, sh - 4, c);
+    }
+}
+
+static void draw_window_modern(int idx)
+{
+    struct window *w = &wins[idx];
+    int ox, oy, ow, oh, active = idx == focus, b, r = w->maximized ? 0 : (T->radius > 2 ? T->radius + 2 : 6);
+    uint32_t bar = active ? T->title_a1 : T->title_i1;
+    gfx_surface src;
+    outer_rect(w, &ox, &oy, &ow, &oh);
+    if (!w->maximized) draw_shadow(ox, oy, ow, oh);
+    if (r) gfx_fill_round_rect(S, ox, oy, ow, oh, r, bar); else gfx_fill_rect(S, ox, oy, ow, oh, bar);
+    {
+        const char *img;
+        char kind;
+        win_icon(w->title, &img, &kind);
+        ui_draw_icon(S, w->x + 6, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, 16, img, kind);
+    }
+    {
+        char t[64];
+        int maxc = (w->w - 30 - 3 * 34 - 8) / 8;
+        if (maxc < 0) maxc = 0;
+        snprintf(t, sizeof(t), "%.*s", maxc > 63 ? 63 : maxc, w->title);
+        gfx_text(S, NULL, w->x + 30, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, t, active ? T->text : T->text_dim);
+    }
+    for (b = 0; b < 3; b++) {
+        int bx, by, bw, bh, hover;
+        title_button_rect(w, b, &bx, &by, &bw, &bh);
+        hover = mx >= bx && mx < bx + bw && my >= by && my < by + bh;
+        if (hover) gfx_fill_rect(S, bx, by, bw, bh, b == 0 ? T->close_hover : ((mbuttons & 1) ? T->face_down : T->face_hover));
+        ui_icon(S, bx + (bw - 16) / 2, by + (bh - 16) / 2, b == 0 ? 'x' : b == 1 ? (w->maximized ? 'r' : 'o') : '_',
+                hover && b == 0 ? GFX_WHITE : (active ? T->text : T->text_dim));
+    }
+    src.w = w->w; src.h = w->h; src.stride = W; src.px = w->px;
+    src.clip_x = src.clip_y = 0; src.clip_w = w->w; src.clip_h = w->h; src.owns_pixels = 0;
+    gfx_blit(S, w->x, w->y, &src, 0, 0, w->w, w->h);
+    if (r) gfx_round_rect(S, ox, oy, ow, oh, r, active ? T->light : T->line);
+    else gfx_rect(S, ox, oy, ow, oh, T->line);
+}
+
 static void draw_window(int idx)
 {
     struct window *w = &wins[idx];
     int ox, oy, ow, oh, active = idx == focus, b;
     gfx_surface src;
+    if (modern()) { draw_window_modern(idx); return; }   /* ধাপ ৩২ঘ */
     outer_rect(w, &ox, &oy, &ow, &oh);
     /* ফ্রেম: বাইরের 3D ধার + মুখ */
     ui_panel(S, ox, oy, ow, oh, T->face, 1);
@@ -1357,9 +1530,35 @@ static void win_icon(const char *t, const char **img, char *kind)
     *kind = 'p';
 }
 
+/* ধাপ ৩২ঘ: Modern — Start, পিন আর খোলা উইন্ডো একসাথে taskbar-এর মাঝখানে (Win11-এর মতো) */
+#define MSTART_W 40
+static int task_count(void);
+static int tb_x0(void)
+{
+    int gw = MSTART_W + NPINS * PIN_W + 8 + task_count() * WBTN_W, x0 = (W - gw) / 2;
+    if (x0 + gw > W - TRAY_W - 6) x0 = W - TRAY_W - 6 - gw;
+    if (x0 < 4) x0 = 4;
+    return x0;
+}
+
+static void start_rect(int *x, int *y, int *w, int *h)
+{
+    *y = H - TASK_H + 4;
+    *h = TASK_H - 7;
+    if (modern()) { *x = tb_x0(); *w = MSTART_W - 4; }
+    else { *x = 4; *w = 96; }
+}
+
+static int in_start(int px, int py)
+{
+    int x, y, w, h;
+    start_rect(&x, &y, &w, &h);
+    return py >= H - TASK_H && px >= x - 2 && px < x + w + 2;
+}
+
 static void pin_rect(int p, int *x, int *y, int *w, int *h)
 {
-    *x = PIN_X + p * PIN_W;
+    *x = (modern() ? tb_x0() + MSTART_W - PIN_X : 0) + PIN_X + p * PIN_W;
     *y = H - TASK_H + 4;
     *w = PIN_W - 4;
     *h = TASK_H - 7;
@@ -1369,7 +1568,7 @@ static void pin_rect(int p, int *x, int *y, int *w, int *h)
 static int taskbar_button_rect(int k, int n, int *x, int *y, int *w, int *h)
 {
     (void)n;
-    *x = WIN_X + k * WBTN_W;
+    *x = (modern() ? tb_x0() + MSTART_W + NPINS * PIN_W + 8 - WIN_X : 0) + WIN_X + k * WBTN_W;   /* ধাপ ৩২ঘ */
     *y = H - TASK_H + 4;
     *w = WBTN_W - 4;
     *h = TASK_H - 7;
@@ -1440,10 +1639,60 @@ static void draw_tray(void)
     gfx_line(S, x + 17, y + 5, x + 12, y + 11, GFX_RGB(220, 80, 70));
 }
 
+/* ধাপ ৩২ঘ: Modern taskbar — সমতল, মাঝখানে; হোভার/সক্রিয় = গোল হালকা পটভূমি, চালু = ছোট নীল দাগ */
+static void tb_cell(int x, int y, int w, int h, int active, int hover)
+{
+    if (active || hover) {
+        gfx_fill_round_rect(S, x, y, w, h, 4, active ? T->face_hover : T->face);
+        if (active) gfx_round_rect(S, x, y, w, h, 4, T->light2);
+    }
+}
+
+static void draw_taskbar_modern(void)
+{
+    int i, k = 0, n = task_count(), p, sx, sy, sw, sh;
+    gfx_fill_rect(S, 0, H - TASK_H, W, TASK_H, T->taskbar);
+    gfx_hline(S, 0, H - TASK_H, W, T->line);
+    start_rect(&sx, &sy, &sw, &sh);
+    tb_cell(sx, sy, sw, sh, menu_open, in_start(mx, my));
+    {                                            /* Start: চার খোপের লোগো (accent রঙে) */
+        int cx = sx + sw / 2, cy = sy + sh / 2;
+        gfx_fill_rect(S, cx - 8, cy - 8, 7, 7, T->accent);
+        gfx_fill_rect(S, cx + 1, cy - 8, 7, 7, T->accent);
+        gfx_fill_rect(S, cx - 8, cy + 1, 7, 7, T->accent);
+        gfx_fill_rect(S, cx + 1, cy + 1, 7, 7, T->accent);
+    }
+    for (p = 0; p < NPINS; p++) {
+        int x, y, w, h, running = 0, active = 0, hov;
+        pin_rect(p, &x, &y, &w, &h);
+        for (i = 0; i < MAXWIN; i++)
+            if (wins[i].used && win_pin(i) == p) { running = 1; if (i == focus && !wins[i].minimized) active = 1; }
+        hov = mx >= x && mx < x + w && my >= y && my < y + h;
+        tb_cell(x, y, w, h, active, hov);
+        ui_draw_icon(S, x + (w - 18) / 2, y + (h - 18) / 2 - 1, 18, pins[p].image, pins[p].kind);
+        if (running) gfx_fill_rect(S, x + w / 2 - (active ? 7 : 3), y + h - 2, active ? 14 : 6, 2, active ? T->accent : T->text_dim);
+    }
+    for (i = 0; i < MAXWIN; i++) {
+        int x, y, w, h, hov, active;
+        const char *img;
+        char kind;
+        if (!wins[i].used || win_pin(i) >= 0) continue;
+        if (!taskbar_button_rect(k++, n, &x, &y, &w, &h)) break;
+        hov = mx >= x && mx < x + w && my >= y && my < y + h;
+        active = i == focus && !wins[i].minimized;
+        tb_cell(x, y, w, h, active, hov);
+        win_icon(wins[i].title, &img, &kind);
+        ui_draw_icon(S, x + (w - 18) / 2, y + (h - 18) / 2 - 1, 18, img, kind);
+        gfx_fill_rect(S, x + w / 2 - (active ? 7 : 3), y + h - 2, active ? 14 : 6, 2, active ? T->accent : T->text_dim);
+    }
+    draw_tray();
+}
+
 static void draw_taskbar(void)
 {
     int i, k = 0, n = task_count(), p;
-    int start_hover = mx < 100 && my >= H - TASK_H;
+    int start_hover = in_start(mx, my);
+    if (modern()) { draw_taskbar_modern(); return; }
     gfx_fill_rect(S, 0, H - TASK_H, W, TASK_H, T->taskbar);
     gfx_hline(S, 0, H - TASK_H, W, T->line);
     ui_button(S, 4, H - TASK_H + 4, 96, TASK_H - 7, NULL,
@@ -1598,6 +1847,10 @@ static void render_rect(int x, int y, int w, int h)
         int ox, oy, ow, oh;
         if (wn->minimized) continue;
         outer_rect(wn, &ox, &oy, &ow, &oh);
+        {                                         /* ধাপ ৩২ঘ: Modern-এর ছায়াও */
+            int m = shadow_margin(wn);
+            ox -= m; oy -= m; ow += 2 * m; oh += 2 * m + 2;
+        }
         if (ox >= x + w || oy >= y + h || ox + ow <= x || oy + oh <= y) continue;
         draw_window(zorder[i]);
     }
@@ -1801,7 +2054,7 @@ static void pin_click(int p, int right)
 static void taskbar_click(int x, int y, int button)
 {
     int i, k = 0, n = task_count(), p;
-    if (x < 100) {
+    if (in_start(x, y)) {
         open_menu(!menu_open);
         return;
     }
