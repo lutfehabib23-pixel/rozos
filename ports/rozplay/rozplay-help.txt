@@ -38,6 +38,11 @@ on a modern PC; 4K or HEVC may drop frames (the counter in
                             its full size in bytes); waits with
                             "Buffering..." where data has not come yet.
                             rozTube uses this (rozplay 1.3+).
+  rozplay --audio AFILE [--audio-follow ASIZE] FILE
+                            the sound comes from a separate file (YouTube
+                            often sends picture and sound apart); with
+                            --audio-follow it may still be downloading.
+                            rozTube 1.1 uses this (rozplay 1.4+).
   ffplay FILE               FFmpeg's own player (SDL; keys: help ffmpeg)
 
 Source: /usr/src/rozplay (make; needs the ffmpeg, binutils, gcc packages)

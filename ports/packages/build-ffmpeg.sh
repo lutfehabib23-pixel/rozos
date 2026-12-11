@@ -124,7 +124,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh ffmpeg "$VERSION-$PKGREL" "$ROOT" \
     "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format, SSE2/AVX2 assembly (LGPL); ffplay plays sound through /dev/dsp"
 
 # ---------- প্যাকেজ "rozplay" (ভিডিও প্লেয়ার) ----------
-RPVER=1.3.0                  # ধাপ ৩৩চ: মেনুর লেখা (শব্দসহ); ধাপ ৩৩জ: --follow (rozTube), --title
+RPVER=1.4.0                  # ধাপ ৩৩চ: মেনুর লেখা (শব্দসহ); ধাপ ৩৩জ: --follow (rozTube), --title; ধাপ ৩৩ঠ: --audio
 RP="$TOP/$WORK/rozplay-root"
 rm -rf "$RP" && mkdir -p "$RP/usr/bin" "$RP/usr/src/rozplay" "$RP/usr/share/apps" "$RP/usr/share/help" "$RP/usr/share/icons"
 echo "  CC      rozplay"

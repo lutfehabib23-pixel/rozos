@@ -1079,6 +1079,10 @@ static int one_request(const struct url *u, const struct rozhttp_req *q, const c
     }
     if (!o->no_follow && r->status >= 300 && r->status < 400 && r->status != 304 &&
         header_value(hdr, "Location", val, sizeof(val))) {
+        if (strlen(val) >= sizeof(val) - 1) {    /* ধাপ ৩৩ঠ: কেটে যাওয়া ঠিকানায় যাওয়া নয় */
+            snprintf(r->error, sizeof(r->error), "redirect address too long (over %d characters)", (int)sizeof(val) - 1);
+            goto out;
+        }
         /* পরম, "//host/..." বা "/path" */
         if (!strncmp(val, "http://", 7) || !strncmp(val, "https://", 8)) {
             snprintf(next_url, ROZHTTP_URL_MAX, "%s", val);
@@ -1190,6 +1194,11 @@ int rozhttp_request(const char *url, const struct rozhttp_req *req, int out_fd, 
     else memset(&q, 0, sizeof(q));
     method = q.method ? q.method : (q.body || q.body_file) ? "POST" : "GET";
     max = o.max_redirects > 0 ? o.max_redirects : 5;
+    if (strlen(url) >= sizeof(cur)) {                /* ধাপ ৩৩ঠ */
+        snprintf(r->error, sizeof(r->error), "address too long (%lu characters, the limit is %d)",
+                 (unsigned long)strlen(url), (int)sizeof(cur) - 1);
+        return -1;
+    }
     snprintf(cur, sizeof(cur), "%s", url);
     for (;;) {
         struct url u;

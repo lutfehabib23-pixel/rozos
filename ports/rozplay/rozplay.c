@@ -5,6 +5,8 @@
  *   rozplay --frames N FILE   N ফ্রেম দেখিয়ে বন্ধ, শেষে হিসাব (পরীক্ষার জন্য)
  *   rozplay --follow SIZE [--title T] FILE   নামতে থাকা ফাইল (ধাপ ৩৩জ, rozTube): মোট SIZE বাইট;
  *                             যেটুকু এখনো আসেনি তার জন্য অপেক্ষা ("Buffering...")
+ *   rozplay --audio AFILE [--audio-follow ASIZE] FILE   শব্দ আলাদা ফাইলে (ধাপ ৩৩ঠ, rozTube-এর YouTube
+ *                             adaptive: ছবি আর শব্দ আলাদা) — শব্দ AFILE থেকে, নামতে থাকলেও
  *
  * FFmpeg (libavformat/libavcodec/libswscale) দিয়ে প্রায় সব ফরম্যাট: MP4, MKV, WebM, AVI, MOV,
  * H.264, HEVC, VP8/VP9, AV1, MPEG-4 ... ছবি আঁকা librozgfx/librozui-তে (rozOS-এর চেহারা)।
@@ -39,8 +41,9 @@
 #include <sys/stat.h>
 #include <errno.h>
 
-#define VERSION "1.3"   /* 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো; 1.2: শব্দ (/dev/dsp), ঘড়ি = শব্দ;
-                           1.3 (ধাপ ৩৩জ): --follow (নামতে থাকা ফাইল, rozTube), --title */
+#define VERSION "1.4"   /* 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো; 1.2: শব্দ (/dev/dsp), ঘড়ি = শব্দ;
+                           1.3 (ধাপ ৩৩জ): --follow (নামতে থাকা ফাইল, rozTube), --title;
+                           1.4 (ধাপ ৩৩ঠ): --audio / --audio-follow (শব্দ আলাদা ফাইল থেকে) */
 #define BAR_H 44
 #define NQ 4
 
@@ -83,6 +86,18 @@ static int64_t fol_size, fol_pos;
 static volatile int fol_waiting;           /* 1 = তথ্যের অপেক্ষায় (পর্দায় "Buffering...", ঘড়ি থামানো) */
 static AVIOContext *fol_avio;
 static char fol_path[1024], g_title[256];
+
+/* ধাপ ৩৩ঠ: শব্দ আলাদা ফাইলে (--audio) — নিজের demuxer আর পাঠক-থ্রেড, প্যাকেট একই শব্দের সারিতে */
+static AVFormatContext *aic;               /* NULL = শব্দ ভিডিওর ফাইলেই */
+static char aud_path[1024], aud_for[1024];   /* aud_for = যে ভিডিওর সাথে (O দিয়ে অন্য ফাইলে নয়) */
+static int afol_fd = -1;
+static int64_t afol_size, afol_pos;
+static volatile int afol_waiting;
+static AVIOContext *afol_avio;
+static pthread_t arth;
+static int arth_running;
+static volatile int as_req;                /* শব্দের ফাইলেও seek */
+static double as_to;
 
 /* ---------- ধাপ ৩৩ঘ: শব্দ ----------
  * ডিকোড-থ্রেড শব্দের প্যাকেট সারিতে রাখে; শব্দ-থ্রেড ডিকোড করে, swresample দিয়ে 16-bit stereo
@@ -137,6 +152,61 @@ static int64_t fol_seek(void *op, int64_t off, int whence)
     return off;
 }
 
+/* ধাপ ৩৩ঠ: শব্দের নামতে থাকা ফাইল — fol_read-এর একই নিয়ম (থামার শর্ত শব্দ-থ্রেডের) */
+static int a_quit_flag(void);
+static int afol_read(void *op, uint8_t *buf, int n)
+{
+    long waited = 0;
+    (void)op;
+    if (afol_pos >= afol_size) return AVERROR_EOF;
+    for (;;) {
+        struct stat st;
+        if (fstat(afol_fd, &st) == 0 && (int64_t)st.st_size > afol_pos) {
+            ssize_t r;
+            if (lseek(afol_fd, (off_t)afol_pos, SEEK_SET) < 0) return AVERROR(EIO);
+            if ((int64_t)n > (int64_t)st.st_size - afol_pos) n = (int)((int64_t)st.st_size - afol_pos);
+            r = read(afol_fd, buf, (size_t)n);
+            if (r > 0) { afol_pos += r; afol_waiting = 0; return (int)r; }
+            if (r < 0) return AVERROR(EIO);
+        }
+        if (arth_running && (a_quit_flag() || as_req)) { afol_waiting = 0; return AVERROR_EXIT; }
+        if (waited >= 60000) { afol_waiting = 0; return AVERROR_EOF; }
+        if (waited >= 300) afol_waiting = 1;
+        usleep(50000);
+        waited += 50;
+    }
+}
+
+static int64_t afol_seek(void *op, int64_t off, int whence)
+{
+    (void)op;
+    whence &= ~AVSEEK_FORCE;
+    if (whence == AVSEEK_SIZE) return afol_size;
+    if (whence == SEEK_CUR) off += afol_pos;
+    else if (whence == SEEK_END) off += afol_size;
+    else if (whence != SEEK_SET) return -1;
+    if (off < 0) return -1;
+    afol_pos = off;
+    return off;
+}
+
+/* শব্দের ফাইল খোলা; 0 = হলো (aic), -1 = না (শব্দ ছাড়া চলবে) */
+static int open_audio_file(void)
+{
+    if (afol_fd >= 0) {
+        unsigned char *b = av_malloc(65536);
+        afol_pos = 0;
+        aic = avformat_alloc_context();
+        afol_avio = (b && aic) ? avio_alloc_context(b, 65536, 0, NULL, afol_read, NULL, afol_seek) : NULL;
+        if (!afol_avio) { av_free(b); avformat_free_context(aic); aic = NULL; return -1; }
+        aic->pb = afol_avio;
+        aic->flags |= AVFMT_FLAG_CUSTOM_IO;
+    }
+    if (avformat_open_input(&aic, aud_path, NULL, NULL) < 0) { aic = NULL; return -1; }
+    if (avformat_find_stream_info(aic, NULL) < 0) { avformat_close_input(&aic); return -1; }
+    return 0;
+}
+
 /* ---------- ফাইল খোলা ---------- */
 static int open_media(const char *path, int quiet)
 {
@@ -174,6 +244,7 @@ static int open_media(const char *path, int quiet)
     }
     vst = av_find_best_stream(ic, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
     has_audio = av_find_best_stream(ic, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0) >= 0;
+    if (aud_path[0] && !aic && !strcmp(path, aud_for) && open_audio_file() == 0) has_audio = 1;   /* ধাপ ৩৩ঠ: শব্দ আলাদা ফাইলে */
     if (vst < 0 || !codec) {
         snprintf(err_msg, sizeof err_msg, has_audio ? "Only sound in this file - play it with ffplay (rozplay plays videos)"
                                                     : "No video in this file");
@@ -184,15 +255,18 @@ static int open_media(const char *path, int quiet)
     snd_on = 0;
     if (has_audio && access("/dev/dsp", W_OK) == 0) {
         const AVCodec *ac = NULL;
-        int a = av_find_best_stream(ic, AVMEDIA_TYPE_AUDIO, -1, vst, &ac, 0);
+        AVFormatContext *actx = aic ? aic : ic;                 /* ধাপ ৩৩ঠ */
+        int a = av_find_best_stream(actx, AVMEDIA_TYPE_AUDIO, -1, aic ? -1 : vst, &ac, 0);
         if (a >= 0 && ac && (adec = avcodec_alloc_context3(ac)) != NULL) {
-            avcodec_parameters_to_context(adec, ic->streams[a]->codecpar);
+            avcodec_parameters_to_context(adec, actx->streams[a]->codecpar);
             if (avcodec_open2(adec, ac, NULL) == 0) { ast = a; snd_on = 1; }
             else avcodec_free_context(&adec);
         }
     }
     for (i = 0; i < (int)ic->nb_streams; i++)
-        if (i != vst && i != ast) ic->streams[i]->discard = AVDISCARD_ALL;   /* বাকি স্ট্রিম পড়াই নয় */
+        if (i != vst && (aic || i != ast)) ic->streams[i]->discard = AVDISCARD_ALL;   /* বাকি স্ট্রিম পড়াই নয় */
+    if (aic)                                                     /* ধাপ ৩৩ঠ: শব্দের ফাইলে শুধু শব্দ */
+        for (i = 0; i < (int)aic->nb_streams; i++) if (i != ast) aic->streams[i]->discard = AVDISCARD_ALL;
     st = ic->streams[vst];
     dec = avcodec_alloc_context3(codec);
     if (!dec) { snprintf(err_msg, sizeof err_msg, "Out of memory"); return -1; }
@@ -224,6 +298,8 @@ static void close_media(void)
     if (dec) avcodec_free_context(&dec);
     if (ic) avformat_close_input(&ic);
     if (fol_avio) { av_freep(&fol_avio->buffer); avio_context_free(&fol_avio); }   /* ধাপ ৩৩জ */
+    if (aic) avformat_close_input(&aic);                                            /* ধাপ ৩৩ঠ */
+    if (afol_avio) { av_freep(&afol_avio->buffer); avio_context_free(&afol_avio); }
     vst = -1;
 }
 
@@ -259,6 +335,7 @@ static void *decode_thread(void *arg)
             if (snd_on) {                            /* ধাপ ৩৩ঘ: পুরোনো শব্দ ফেলা */
                 pthread_mutex_lock(&mtx);
                 while (aq_n > 0) { av_packet_free(&aq[aq_r]); aq_r = (aq_r + 1) % AQ_MAX; aq_n--; }
+                if (aic) { as_to = (double)ts / AV_TIME_BASE; as_req = 1; }   /* ধাপ ৩৩ঠ: শব্দের ফাইলও */
                 a_reset_req = 1;
                 pthread_cond_broadcast(&cnd);
                 pthread_mutex_unlock(&mtx);
@@ -283,7 +360,7 @@ static void *decode_thread(void *arg)
                 avcodec_send_packet(dec, NULL);      /* বাকি ফ্রেম বের করা */
             } else {
                 if (pkt->stream_index == vst) avcodec_send_packet(dec, pkt);
-                else if (snd_on && pkt->stream_index == ast) {          /* ধাপ ৩৩ঘ: শব্দের সারিতে */
+                else if (snd_on && !aic && pkt->stream_index == ast) {  /* ধাপ ৩৩ঘ: শব্দের সারিতে (৩৩ঠ: একই ফাইল হলে) */
                     AVPacket *c = av_packet_clone(pkt);
                     pthread_mutex_lock(&mtx);
                     if (c && aq_n < AQ_MAX) {
@@ -357,7 +434,7 @@ static void *audio_thread(void *arg)
 {
     AVFrame *fr = av_frame_alloc();
     SwrContext *swr = NULL;
-    AVRational tb = ic->streams[ast]->time_base;
+    AVRational tb = (aic ? aic : ic)->streams[ast]->time_base;     /* ধাপ ৩৩ঠ */
     uint8_t *out = NULL;
     int out_cap = 0, cur_serial = -1;
     double next_pts = 0;
@@ -379,6 +456,7 @@ static void *audio_thread(void *arg)
         p = aq[aq_r]; ps = aq_serial[aq_r];
         aq_r = (aq_r + 1) % AQ_MAX;
         aq_n--;
+        if (aic) pthread_cond_broadcast(&cnd);   /* ধাপ ৩৩ঠ: শব্দের পাঠক জায়গা পেল */
         pthread_mutex_unlock(&mtx);
         if (ps != serial) { av_packet_free(&p); continue; }
         if (ps != cur_serial) { cur_serial = ps; next_pts = -1; }
@@ -427,6 +505,50 @@ static void *audio_thread(void *arg)
     return NULL;
 }
 
+static int a_quit_flag(void) { return a_quit; }
+
+/* ধাপ ৩৩ঠ: শব্দের আলাদা ফাইল পড়ে শব্দের সারিতে (সারি ভরা থাকলে অপেক্ষা) */
+static void *areader_thread(void *arg)
+{
+    AVPacket *pkt = av_packet_alloc();
+    int at_eof = 0;
+    (void)arg;
+    while (pkt) {
+        int r, my_serial;
+        pthread_mutex_lock(&mtx);
+        while (!a_quit && !as_req && (at_eof || aq_n >= AQ_MAX - 8)) pthread_cond_wait(&cnd, &mtx);
+        if (a_quit) { pthread_mutex_unlock(&mtx); break; }
+        if (as_req) {
+            double t = as_to;
+            as_req = 0;
+            pthread_mutex_unlock(&mtx);
+            avformat_seek_file(aic, -1, INT64_MIN, (int64_t)(t * AV_TIME_BASE), INT64_MAX, 0);
+            at_eof = 0;
+            continue;
+        }
+        my_serial = serial;
+        pthread_mutex_unlock(&mtx);
+        r = av_read_frame(aic, pkt);
+        if (r == AVERROR_EXIT) continue;
+        if (r < 0) { at_eof = 1; continue; }
+        if (pkt->stream_index == ast) {
+            AVPacket *c = av_packet_clone(pkt);
+            pthread_mutex_lock(&mtx);
+            if (c && serial == my_serial && !as_req && aq_n < AQ_MAX) {
+                int slot = (aq_r + aq_n) % AQ_MAX;
+                aq[slot] = c;
+                aq_serial[slot] = my_serial;
+                aq_n++;
+                pthread_cond_broadcast(&cnd);
+            } else if (c) av_packet_free(&c);
+            pthread_mutex_unlock(&mtx);
+        }
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    return NULL;
+}
+
 static void start_audio(void)
 {
     int fmt = AFMT_S16_LE, ch = 2;
@@ -441,6 +563,10 @@ static void start_audio(void)
     g_aclock_serial = -1;
     if (pthread_create(&ath, NULL, audio_thread, NULL) == 0) ath_running = 1;
     else snd_on = 0;
+    if (snd_on && aic) {                                    /* ধাপ ৩৩ঠ */
+        as_req = 0;
+        if (pthread_create(&arth, NULL, areader_thread, NULL) == 0) arth_running = 1;
+    }
 }
 
 static void stop_audio(void)
@@ -453,6 +579,7 @@ static void stop_audio(void)
     if (dsp_fd >= 0) ioctl(dsp_fd, SNDCTL_DSP_RESET, 0);   /* আটকে থাকা write ছাড়ে না — কিন্তু ring খালি হয় */
     pthread_join(ath, NULL);
     ath_running = 0;
+    if (arth_running) { pthread_join(arth, NULL); arth_running = 0; }   /* ধাপ ৩৩ঠ (a_quit দেখে থামে) */
     pthread_mutex_lock(&mtx);
     while (aq_n > 0) { av_packet_free(&aq[aq_r]); aq_r = (aq_r + 1) % AQ_MAX; aq_n--; }
     pthread_mutex_unlock(&mtx);
@@ -573,12 +700,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[ai], "--frames") && ai + 1 < argc) frames_limit = atol(argv[++ai]);
         else if (!strcmp(argv[ai], "--follow") && ai + 1 < argc) fol_size = atoll(argv[++ai]);      /* ধাপ ৩৩জ */
         else if (!strcmp(argv[ai], "--title") && ai + 1 < argc) snprintf(g_title, sizeof g_title, "%s", argv[++ai]);
+        else if (!strcmp(argv[ai], "--audio") && ai + 1 < argc) snprintf(aud_path, sizeof aud_path, "%s", argv[++ai]);   /* ৩৩ঠ */
+        else if (!strcmp(argv[ai], "--audio-follow") && ai + 1 < argc) afol_size = atoll(argv[++ai]);
         else if (!strcmp(argv[ai], "--version")) { printf("rozplay %s (FFmpeg %s)\n", VERSION, av_version_info()); return 0; }
         else if (!strcmp(argv[ai], "-h") || !strcmp(argv[ai], "--help")) {
             printf("usage: rozplay [FILE]          play a video in a window\n"
                    "       rozplay --info FILE     format, length and streams\n"
                    "       rozplay --frames N FILE stop after N frames (test)\n"
                    "       rozplay --follow SIZE [--title T] FILE   play a file that is still downloading\n"
+                   "       rozplay --audio AFILE [--audio-follow ASIZE] FILE   sound from a separate file\n"
                    "keys: Space pause, Left/Right 5 s, Up/Down 1 min, Home start, F full picture, O open, Q quit\n");
             return 0;
         } else file = argv[ai];
@@ -588,6 +718,8 @@ int main(int argc, char **argv)
         snprintf(fol_path, sizeof fol_path, "%s", file);
         if ((fol_fd = open(file, O_RDONLY)) < 0) fol_size = 0;
     }
+    if (aud_path[0] && file) snprintf(aud_for, sizeof aud_for, "%s", file);                     /* ধাপ ৩৩ঠ */
+    if (aud_path[0] && afol_size > 0 && (afol_fd = open(aud_path, O_RDONLY)) < 0) afol_size = 0;
 
     if (file && open_media(file, 0) == 0) {
         int mw = 1180, mh = 660, w = vid_w, h = (int)(vid_w / vid_aspect);
@@ -630,7 +762,7 @@ int main(int argc, char **argv)
             clock = g_aclock + (now - g_aclock_ms) / 1000.0;
             base_pts = clock; play_start = now;      /* শব্দ থামলে এখান থেকে ঘড়ি চলে */
         }
-        if (playing && fol_waiting) {                /* ধাপ ৩৩জ: তথ্যের অপেক্ষায় — ঘড়ি থামানো */
+        if (playing && (fol_waiting || afol_waiting)) {   /* ধাপ ৩৩জ: তথ্যের অপেক্ষায় — ঘড়ি থামানো (৩৩ঠ: শব্দেরও) */
             clock = shown_pts; base_pts = shown_pts; play_start = now;
         }
         g_clock = clock;
@@ -698,7 +830,7 @@ int main(int argc, char **argv)
             gfx_fill_rect(s, fx + fw, fy, W - fx - fw, fh, GFX_BLACK);
             if (cur->w == fw && cur->h == fh) gfx_blit(s, fx, fy, cur, 0, 0, fw, fh);
             else gfx_blit_scaled(s, fx, fy, fw, fh, cur);               /* মাপ বদলের মাঝে */
-            if (fol_waiting) {                                          /* ধাপ ৩৩জ */
+            if (fol_waiting || afol_waiting) {                          /* ধাপ ৩৩জ */
                 gfx_fill_rect_alpha(s, 10, 10, 112, 26, GFX_RGBA(0, 0, 0, 170));
                 gfx_text(s, NULL, 18, 15, "Buffering...", GFX_WHITE);
             }
@@ -773,7 +905,8 @@ int main(int argc, char **argv)
             changed_at = now;
         {                                            /* ধাপ ৩৩জ: "Buffering..." দেখানো/সরানোও একটা বদল */
             static int last_wait = -1;
-            if (fol_waiting != last_wait) { changed_at = now; last_wait = fol_waiting; }
+            int wnow = fol_waiting || afol_waiting;
+            if (wnow != last_wait) { changed_at = now; last_wait = wnow; }
         }
         if (!newframe && playing && have_cur && now - changed_at > 200)
             u->skip_present = 1;

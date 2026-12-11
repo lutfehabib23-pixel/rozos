@@ -34,11 +34,14 @@
 #include <bearssl.h>
 
 #define APP_NAME      "rozClaude"
-#define APP_VERSION   "1.0.0"
+#define APP_VERSION   "1.0.1"
 #define WIN_W         820
 #define WIN_H         (580 + UI_MENUBAR_H)
 #define DEFAULT_MODEL "claude-haiku-5-5"
 #define API_URL       "https://api.anthropic.com/v1/messages"
+/* 1.0.1: OpenRouter — একই Anthropic Messages ফরম্যাট, চাবি "Authorization: Bearer", মডেলের নাম "anthropic/..." */
+#define OR_URL        "https://openrouter.ai/api/v1/messages"
+#define OR_MODEL      "anthropic/claude-haiku-5.5"
 #define MAX_TURNS     400
 #define MAX_RESP      (8 * 1024 * 1024)
 #define MAX_STEPS     30
@@ -903,10 +906,12 @@ static void on_data(void *ctx, const void *d, size_t n)
     if (b->n + n < MAX_RESP) sb_add(b, d, n);
 }
 
+static int g_provider;                            /* 1.0.1: 0 = Anthropic, 1 = OpenRouter */
+
 static const char *api_url(void)
 {
     const char *b = getenv("ROZCLAUDE_API");          /* পরীক্ষা/proxy */
-    return (b && *b) ? b : API_URL;
+    return (b && *b) ? b : g_provider == 1 ? OR_URL : API_URL;
 }
 
 static void job_request(struct job *j)
@@ -1216,17 +1221,23 @@ static void load_settings(void)
 {
     char path[300], line[200];
     FILE *f;
-    const char *ek = getenv("ANTHROPIC_API_KEY");
+    const char *ek = getenv("ANTHROPIC_API_KEY"), *ok = getenv("OPENROUTER_API_KEY");
     if (key_load(g_api_key, sizeof(g_api_key)) < 0) g_api_key[0] = '\0';
     if (!g_api_key[0] && ek && *ek) snprintf(g_api_key, sizeof(g_api_key), "%s", ek);
+    if (!g_api_key[0] && ok && *ok) { snprintf(g_api_key, sizeof(g_api_key), "%s", ok); g_provider = 1; }
     cfg_path(path, sizeof(path), "conf");
     if ((f = fopen(path, "r"))) {
         while (fgets(line, sizeof(line), f)) {
             trim_key(line);
             if (!strncmp(line, "model=", 6) && line[6]) snprintf(g_model, sizeof(g_model), "%s", line + 6);
             else if (!strncmp(line, "ask_all=", 8)) g_ask_all = atoi(line + 8);
+            else if (!strncmp(line, "provider=", 9)) g_provider = !strcmp(line + 9, "openrouter");
         }
         fclose(f);
+    }
+    if (!strncmp(g_api_key, "sk-or-", 6)) {               /* 1.0.1: OpenRouter-এর চাবি */
+        g_provider = 1;
+        if (!strchr(g_model, '/')) snprintf(g_model, sizeof(g_model), "%s", OR_MODEL);
     }
 }
 
@@ -1237,7 +1248,7 @@ static int save_conf(void)
     cfg_dir();
     cfg_path(path, sizeof(path), "conf");
     if (!(f = fopen(path, "w"))) return -1;
-    fprintf(f, "model=%s\nask_all=%d\n", g_model, g_ask_all);
+    fprintf(f, "model=%s\nask_all=%d\nprovider=%s\n", g_model, g_ask_all, g_provider == 1 ? "openrouter" : "anthropic");
     fclose(f);
     return 0;
 }
@@ -1251,7 +1262,11 @@ static struct job *new_job(void)
     struct job *j = calloc(1, sizeof(*j));
     if (!j) return NULL;
     snprintf(j->url, sizeof(j->url), "%s", api_url());
-    snprintf(j->headers, sizeof(j->headers), "x-api-key: %s\r\nanthropic-version: 2023-06-01\r\n", g_api_key);
+    if (g_provider == 1)                          /* 1.0.1: OpenRouter */
+        snprintf(j->headers, sizeof(j->headers), "Authorization: Bearer %s\r\nanthropic-version: 2023-06-01\r\n"
+                 "HTTP-Referer: https://github.com/lutfehabib23-pixel/rozos\r\nX-Title: rozClaude (rozOS)\r\n", g_api_key);
+    else
+        snprintf(j->headers, sizeof(j->headers), "x-api-key: %s\r\nanthropic-version: 2023-06-01\r\n", g_api_key);
     return j;
 }
 
@@ -1378,9 +1393,13 @@ static int handle_response(struct job *j, int interactive)
         else sb_adds(&m, "Error: ");
         if (e && js_string(js_get(e, "message"), &em)) sb_add(&m, em.p, em.n);
         else sb_adds(&m, j->err[0] ? j->err : "no answer");
-        if (j->status == 401) sb_adds(&m, "\n(The API key is wrong - File > Set API Key.)");
+        if (j->status == 401) sb_adds(&m, g_provider == 1 ? "\n(The key is wrong, or Settings > Provider is not OpenRouter - File > Set API Key.)"
+                                                           : "\n(The API key is wrong - File > Set API Key. An OpenRouter key? Settings > Provider.)");
+        else if (j->status == 402) sb_adds(&m, "\n(No credit left on OpenRouter - openrouter.ai > Credits, or the key's limit.)");
         else if (j->status == 400 && em.p && strstr(em.p, "credit")) sb_adds(&m, "\n(Add credits at console.anthropic.com > Billing.)");
-        else if (j->status == 404 && em.p && strstr(em.p, "model")) sb_adds(&m, "\n(Check Settings > Model.)");
+        else if ((j->status == 404 || j->status == 400) && em.p && strstr(em.p, "model"))
+            sb_adds(&m, g_provider == 1 ? "\n(Check Settings > Model - OpenRouter names look like anthropic/claude-haiku-5.5.)"
+                                        : "\n(Check Settings > Model.)");
         hist_add(R_INFO, m.p);
         sb_free(&m);
         sb_free(&em);
@@ -1492,7 +1511,8 @@ static void finish_job(ui_ctx *u)
 
 /* ---------- মেনু ---------- */
 enum { M_SET_KEY = 1, M_CLEAR, M_COPY, M_QUIT, M_ABOUT, M_COPY_CHAT, M_COPY_LINE, M_NOTEPAD, M_MODEL,
-       M_CODE_COPY, M_CODE_SAVE, M_CODE_OPEN, M_CHECK, M_REPORTS, M_LASTREP, M_ASKALL, M_HELP };
+       M_CODE_COPY, M_CODE_SAVE, M_CODE_OPEN, M_CHECK, M_REPORTS, M_LASTREP, M_ASKALL, M_HELP,
+       M_PROVIDER };                                               /* 1.0.1 */
 
 #define CHECK_PROMPT "Check my rozOS logs for problems: dmesg (this boot and the last boot), /var/log/kernel.log, " \
                      "and kmon usbstat, nic, netlog, disks and cpus. Tell me what is wrong and why, and save a report."
@@ -1517,6 +1537,7 @@ static const struct ui_menuitem edit_items[] = {
     { "Open code in Code",           "F8", M_CODE_OPEN }
 };
 static const struct ui_menuitem set_items[] = {
+    { "Provider: Anthropic / OpenRouter...", NULL, M_PROVIDER },
     { "Model...", "F6", M_MODEL },
     { "Ask before every command (on/off)", NULL, M_ASKALL }
 };
@@ -1524,7 +1545,7 @@ static const struct ui_menuitem help_items[] = { { "Help", "F1", M_HELP }, { "Ab
 static const struct ui_menu menus[] = {
     { "File", file_items, 8 },
     { "Edit", edit_items, 7 },
-    { "Settings", set_items, 2 },
+    { "Settings", set_items, 3 },
     { "Help", help_items, 2 }
 };
 
@@ -1533,7 +1554,8 @@ static void welcome(void)
     hist_add(R_INFO,
              "Welcome to rozClaude! Claude looks at your rozOS logs, finds problems and writes reports.\n"
              "1. Make an API key at https://console.anthropic.com (the API is paid by use, separately from\n"
-             "   Claude Free/Pro - a log check with the default model costs very little).\n"
+             "   Claude Free/Pro - a log check with the default model costs very little),\n"
+             "   or use OpenRouter credit (openrouter.ai > Keys): its sk-or-v1-... key works too.\n"
              "2. File > Set API Key... and paste it (kept encrypted in ~/.config/rozclaude).\n"
              "3. F9 = check my logs now, or type a question (Ctrl+Enter or Ask sends).\n"
              "Claude runs read-only commands and kmon at once (you see each one here: > ...). Anything that\n"
@@ -1552,7 +1574,7 @@ static int cli_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) snprintf(g_model, sizeof(g_model), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--check")) prompt = CHECK_PROMPT;
         else {
-            fprintf(stderr, "usage: rozclaude                         the window\n"
+            fprintf(stderr, "usage: rozclaude                         the window (key: ANTHROPIC_API_KEY or OPENROUTER_API_KEY)\n"
                             "       rozclaude [-m MODEL] -p \"question\" answer on stdout (read-only tools only)\n"
                             "       rozclaude --check                 check the logs and save a report\n");
             return 2;
@@ -1643,7 +1665,7 @@ int main(int argc, char **argv)
         act = ui_menubar(u, 0, 0, W, menus, 4);
 
         ui_draw_icon(s, margin, oy + 10, 24, "rozclaude", 'n');
-        snprintf(title, sizeof(title), "rozClaude  (%s)", g_model);
+        snprintf(title, sizeof(title), "rozClaude  (%s%s)", g_provider == 1 ? "OpenRouter: " : "", g_model);
         gfx_text(s, g_title_font, margin + 32, oy + 10, title, t->text);
         ui_label(s, W - 260, oy + 16, g_ask_all ? "asks before every command" : "read-only runs at once", t->text_dim);
         ui_label(s, W - 100, oy + 16, g_api_key[0] ? "Key: set" : "Key: not set", g_api_key[0] ? GFX_GREEN : GFX_YELLOW);
@@ -1677,9 +1699,21 @@ int main(int argc, char **argv)
         } else if (act == M_SET_KEY) {
             char tmp[sizeof(g_api_key)];
             tmp[0] = '\0';
-            if (ui_passwordbox("Anthropic API key", "Paste your API key (from console.anthropic.com):", tmp, sizeof(tmp), 0)) {
+            if (ui_passwordbox(g_provider == 1 ? "OpenRouter API key" : "Anthropic API key",
+                               g_provider == 1 ? "Paste your OpenRouter key (sk-or-v1-..., from openrouter.ai > Keys):"
+                                               : "Paste your API key (from console.anthropic.com):", tmp, sizeof(tmp), 0)) {
                 trim_key(tmp);
                 if (tmp[0]) {
+                    /* 1.0.1: OpenRouter-এর চাবি চিনে নিজেই Provider বদলানো */
+                    if (!strncmp(tmp, "sk-or-", 6) && g_provider != 1) {
+                        g_provider = 1;
+                        if (!strchr(g_model, '/')) snprintf(g_model, sizeof(g_model), "%s", OR_MODEL);
+                        save_conf();
+                    } else if (!strncmp(tmp, "sk-ant-", 7) && g_provider != 0) {
+                        g_provider = 0;
+                        if (strchr(g_model, '/')) snprintf(g_model, sizeof(g_model), "%s", DEFAULT_MODEL);
+                        save_conf();
+                    }
                     snprintf(g_api_key, sizeof(g_api_key), "%s", tmp);
                     if (key_save(g_api_key) == 0) snprintf(g_status, sizeof(g_status), "API key saved (encrypted, ~/.config/rozclaude/key).");
                     else snprintf(g_status, sizeof(g_status), "API key set for now, but it could not be saved.");
@@ -1718,12 +1752,33 @@ int main(int argc, char **argv)
         } else if (act == M_MODEL) {
             char tmp[sizeof(g_model)];
             snprintf(tmp, sizeof(tmp), "%s", g_model);
-            if (ui_inputbox("Claude model", "claude-haiku-5-5 (cheap), claude-sonnet-5-5, claude-opus-5-5:", tmp, sizeof(tmp))) {
+            if (ui_inputbox("Claude model", g_provider == 1 ? "OpenRouter: anthropic/claude-haiku-5.5 (cheap), anthropic/claude-sonnet-5.5:"
+                                                            : "claude-haiku-5-5 (cheap), claude-sonnet-5-5, claude-opus-5-5:", tmp, sizeof(tmp))) {
                 trim_key(tmp);
                 if (tmp[0] && !strchr(tmp, '"') && !strchr(tmp, '\\')) {
                     snprintf(g_model, sizeof(g_model), "%s", tmp);
                     snprintf(g_status, sizeof(g_status), save_conf() == 0 ? "Model: %s (saved)." : "Model: %s (not saved).", g_model);
                 }
+            }
+            ui_redraw(u);
+        } else if (act == M_PROVIDER) {                  /* 1.0.1 */
+            static const char *const lab[3] = { "Anthropic", "OpenRouter", "Cancel" };
+            int r = ui_msgbox_ex("rozClaude - provider",
+                                 "Where does your API key come from?\n\n"
+                                 "Anthropic  - console.anthropic.com (key sk-ant-...)\n"
+                                 "OpenRouter - openrouter.ai (key sk-or-v1-...)\n\n"
+                                 "After changing it, set the key again: File > Set API Key...",
+                                 UI_MB_YESNOCANCEL | UI_MB_QUESTION, lab);
+            if (r == UI_YES || r == UI_NO) {
+                int np = r == UI_NO;
+                if (np != g_provider) {
+                    g_provider = np;
+                    /* মডেলের নামের ধরন মেলানো: OpenRouter-এ "anthropic/...", Anthropic-এ "/" ছাড়া */
+                    if (np == 1 && !strchr(g_model, '/')) snprintf(g_model, sizeof(g_model), "%s", OR_MODEL);
+                    if (np == 0 && strchr(g_model, '/')) snprintf(g_model, sizeof(g_model), "%s", DEFAULT_MODEL);
+                }
+                snprintf(g_status, sizeof(g_status), "Provider: %s, model %s%s", g_provider ? "OpenRouter" : "Anthropic", g_model,
+                         save_conf() == 0 ? " (saved)." : " (not saved).");
             }
             ui_redraw(u);
         } else if (act == M_ASKALL) {

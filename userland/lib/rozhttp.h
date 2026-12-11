@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define ROZHTTP_URL_MAX 2048
+#define ROZHTTP_URL_MAX 8192    /* ধাপ ৩৩ঠ: ২০৪৮ → ৮১৯২ (YouTube-এর ভিডিও-সার্ভারের ঠিকানা প্রায়ই ২০০০-এর বেশি) */
 
 struct rozhttp_opts {
     int header_fd;                 /* হেডার কোথায় লিখবে (-1 = কোথাও না) */

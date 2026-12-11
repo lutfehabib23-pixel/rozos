@@ -1,7 +1,7 @@
 # roztube - rozTube, YouTube for rozOS (package)
 Search YouTube and watch videos with sound. Start > Multimedia > rozTube,
 or `roztube` in a terminal. Install: `rozpkg install roztube rozplay`
-(rozplay 1.3+ plays the videos).
+(rozplay 1.4+ plays the videos; rozTube 1.1).
 
 == Watching ==
 Type words and press Enter (or Search). The results come as pictures
@@ -21,6 +21,21 @@ browser.
 Every video stays in Videos/rozTube (in your home folder), so the next
 time it plays at once, without the network. "Saved" (Ctrl+S) lists them:
 Play, Delete, Open folder. Ctrl+R goes back to the results.
+
+== Picture and sound apart (rozTube 1.1) ==
+YouTube now often has no file with picture and sound together. Then
+rozTube downloads the picture (H.264 MP4, up to 720p) and the sound (AAC
+.m4a) as two files and rozplay plays them together, also while they are
+still coming. In Saved they show as one video ("sound separate");
+Delete removes both.
+
+== When a video does not come ==
+rozTube tries each server in turn: the combined MP4, then itag 18, then
+picture + sound apart - and then the next server (also the list at
+api.invidious.io). If none works, the status bar says why and shows a
+Copy button: it copies the message and every server's reason (HTTP
+code, "too many redirects", "redirect address too long" ...). File >
+Copy the last error (F9) does the same. Paste it to whoever helps you.
 
 == Where the videos come from ==
 YouTube's own website needs JavaScript and its API needs a Google key, so

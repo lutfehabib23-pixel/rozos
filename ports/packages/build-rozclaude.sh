@@ -9,7 +9,7 @@
 # ফল: dist/packages/rozclaude-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.0.0
+VERSION=1.0.1
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozclaude
@@ -44,10 +44,10 @@ cat > "$ROOT/usr/share/doc/rozclaude/README.txt" <<TXT
 rozClaude $VERSION for rozOS
   rozclaude                  or Start > System > rozClaude
   rozclaude --check          check the logs from a terminal, save a report
-  File > Set API Key...      an Anthropic API key from https://console.anthropic.com (paid by use)
+  File > Set API Key...      an Anthropic key (console.anthropic.com) or an OpenRouter key (openrouter.ai)
   help rozclaude             what Claude may do, reports, models, costs
 Source: /usr/src/rozclaude (make = TCC, make CC=gcc, make install)
 TXT
 
 MKPKG_GZ=1 ports/packages/mkpkg.sh rozclaude "$VERSION" "$ROOT" \
-    "rozClaude $VERSION - Claude checks your rozOS logs (dmesg, kmon), finds problems and writes reports (needs an Anthropic API key)"
+    "rozClaude $VERSION - Claude checks your rozOS logs (dmesg, kmon), finds problems and writes reports (Anthropic or OpenRouter API key)"

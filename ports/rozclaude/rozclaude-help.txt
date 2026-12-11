@@ -12,6 +12,16 @@ File > Set API Key... and paste it. It is kept encrypted with this
 computer's own key in ~/.config/rozclaude/. Or `export ANTHROPIC_API_KEY=`.
 Model: Settings > Model... - claude-haiku-5-5 (default, cheapest, fine for
 logs), claude-sonnet-5-5 (harder problems), claude-opus-5-5.
+
+== OpenRouter (rozClaude 1.0.1+) ==
+OpenRouter credit works too (openrouter.ai: Credits, then Keys - give the
+key a credit limit). File > Set API Key... and paste the sk-or-v1-... key:
+rozClaude sees it is an OpenRouter key and switches by itself
+(Settings > Provider shows/changes it). Models on OpenRouter have the
+company in front: anthropic/claude-haiku-5.5 (default, cheapest),
+anthropic/claude-sonnet-5.5, anthropic/claude-opus-5.5.
+Errors: 401 = wrong key, 402 = no credit left (or the key's limit).
+Terminal: `export OPENROUTER_API_KEY=sk-or-v1-...`.
 A log check reads maybe 20-60 KB of text: with the default model that
 costs very little.
 

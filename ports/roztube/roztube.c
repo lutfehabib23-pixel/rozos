@@ -38,7 +38,7 @@
 #include <rozhttp.h>
 
 #define APP      "rozTube"
-#define VERSION  "1.0.0"
+#define VERSION  "1.1.0"
 #define MAXV     120            /* ফলের সর্বোচ্চ সংখ্যা */
 #define MAXI     24             /* সার্ভারের তালিকা */
 #define TW       256            /* ছবির মাপ (16:9) */
@@ -268,7 +268,11 @@ struct resolved {
     int ready, ok, mode;
     char id[16], title[200], url[ROZHTTP_URL_MAX], err[240];
     long long size;
+    char aurl[ROZHTTP_URL_MAX];          /* 1.1: শব্দ আলাদা ফাইলে (YouTube adaptive); "" = একসাথে */
+    long long asize;
 };
+/* 1.1: শেষ ব্যর্থতার পুরো বিবরণ (প্রতিটা সার্ভার কেন পারল না) — "Copy" দিয়ে কপি করা যায় */
+static char g_errlog[4096];
 static struct resolved g_res;
 
 /* সার্ভার */
@@ -454,7 +458,9 @@ static int probe(const char *url, char *final, size_t fs, long long *size, char 
     o.no_body = 1;
     o.max_redirects = 8;
     if (rozhttp_get(url, -1, &o, &r) < 0 || (r.status != 200 && r.status != 206)) {
-        if (r.status) snprintf(err, es, "the video server said HTTP %d", r.status);
+        /* 1.1: আসল কারণও (যেমন "too many redirects", "redirect address too long") */
+        int extra = r.error[0] && strncmp(r.error, "server answered", 15);
+        if (r.status) snprintf(err, es, "HTTP %d%s%s", r.status, extra ? " - " : "", extra ? r.error : "");
         else snprintf(err, es, "%s", r.error[0] ? r.error : "no answer");
         return -1;
     }
@@ -463,29 +469,55 @@ static int probe(const char *url, char *final, size_t fs, long long *size, char 
     return 0;
 }
 
-static int do_resolve(const char *id, const char *direct, struct resolved *o)
+/* 1.1: একটা নির্দিষ্ট সার্ভারে API (ঘোরানো ছাড়া) */
+static int inst_api(int i, const char *path, struct buf *b, char *err, size_t es)
 {
-    char path[256], url[ROZHTTP_URL_MAX], e2[200];
-    struct buf b;
-    int ok = 0;
-
-    if (direct && *direct) {                       /* YouTube নয় — সরাসরি লিংক */
-        if (probe(direct, o->url, sizeof o->url, &o->size, o->err, sizeof o->err) < 0) return -1;
-        return 0;
+    char url[ROZHTTP_URL_MAX];
+    const char *p;
+    snprintf(url, sizeof url, "%s%s", g_inst[i], path);
+    if (http_get_buf(url, b, err, es) < 0) return -1;
+    p = js_ws(b->p);
+    if (*p != '[' && *p != '{') {
+        snprintf(err, es, "not an API answer (the server may block apps)");
+        free(b->p); memset(b, 0, sizeof *b);
+        return -1;
     }
-    snprintf(path, sizeof path, "/api/v1/videos/%s?local=true&fields=title,lengthSeconds,liveNow,formatStreams", id);
-    if (api_get(path, &b, o->err, sizeof o->err) < 0) return -1;
+    if (*p == '{' && js_get(p, "error")) {
+        char m[160];
+        js_str(js_get(p, "error"), m, sizeof m);
+        snprintf(err, es, "%s", m);
+        free(b->p); memset(b, 0, sizeof *b);
+        return -1;
+    }
+    return 0;
+}
+
+static void abs_url(int i, const char *u, char *out, size_t n)
+{
+    if (u[0] == '/') snprintf(out, n, "%s%s", g_inst[i], u);
+    else snprintf(out, n, "%s", u);
+}
+
+/* একটা সার্ভারে: একসাথের MP4 → latest_version itag 18 → ছবি আর শব্দ আলাদা (adaptive)।
+ * 0 = পেলাম, -1 = পারল না (why-তে কারণ), -2 = থামো (live) */
+static int try_instance(int i, const char *id, struct resolved *o, char *why, size_t wn)
+{
+    char path[300], url[ROZHTTP_URL_MAX], e1[220] = "no combined MP4", e2[220] = "", e3[220] = "no separate formats";
+    char vurl[ROZHTTP_URL_MAX] = "", aurl[ROZHTTP_URL_MAX] = "";
+    struct buf b;
+    snprintf(path, sizeof path, "/api/v1/videos/%s?local=true&fields=title,lengthSeconds,liveNow,formatStreams,adaptiveFormats", id);
+    if (inst_api(i, path, &b, e1, sizeof e1) < 0) { snprintf(why, wn, "video info: %s", e1); return -1; }
     {
         char t[200] = "";
-        const char *fs = js_get(b.p, "formatStreams"), *it = NULL;
-        int best = -1;
+        const char *fs = js_get(b.p, "formatStreams"), *af = js_get(b.p, "adaptiveFormats"), *it = NULL;
+        int best = -1, vbest = -1, abest = -1;
         if (js_str(js_get(b.p, "title"), t, sizeof t) && t[0]) snprintf(o->title, sizeof o->title, "%s", t);
         if (js_true(js_get(b.p, "liveNow"))) {
-            snprintf(o->err, sizeof o->err, "Live streams can't be played yet - only finished videos.");
+            snprintf(why, wn, "Live streams can't be played yet - only finished videos.");
             free(b.p);
-            return -1;
+            return -2;
         }
-        /* MP4 (H.264 + AAC) — সবচেয়ে বড় ছবি; itag 22 (720p) > 18 (360p) */
+        /* একসাথের MP4 (H.264 + AAC) — itag 22 (720p) > 18 (360p) */
         url[0] = 0;
         while (fs && (it = js_next(fs, it)) != NULL) {
             char cont[16] = "", u[ROZHTTP_URL_MAX], res[16] = "";
@@ -494,21 +526,103 @@ static int do_resolve(const char *id, const char *direct, struct resolved *o)
             js_str(js_get(it, "resolution"), res, sizeof res);
             if (!js_str(js_get(it, "url"), u, sizeof u) || !u[0]) continue;
             score = atoi(res) + (strcmp(cont, "mp4") ? 0 : 5000) + (itag == 22 ? 100 : itag == 18 ? 50 : 0);
-            if (score > best) {
-                best = score;
-                if (u[0] == '/') snprintf(url, sizeof url, "%s%s", g_inst[g_cur], u);
-                else snprintf(url, sizeof url, "%s", u);
+            if (score > best) { best = score; abs_url(i, u, url, sizeof url); }
+        }
+        /* 1.1: আলাদা ছবি (H.264 MP4, ৭২০p পর্যন্ত — বেশি হলে CPU-তে ধীর) আর শব্দ (AAC m4a, না পেলে Opus) */
+        it = NULL;
+        while (af && (it = js_next(af, it)) != NULL) {
+            char type[96] = "", u[ROZHTTP_URL_MAX], res[16] = "";
+            int itag = (int)js_num(js_get(it, "itag"), 0), score;
+            js_str(js_get(it, "type"), type, sizeof type);
+            js_str(js_get(it, "resolution"), res, sizeof res);
+            if (!js_str(js_get(it, "url"), u, sizeof u) || !u[0]) continue;
+            if (!strncmp(type, "video/mp4", 9) && strstr(type, "avc1")) {
+                int h = atoi(res);
+                score = h <= 720 ? 1000 + h : 1000 - h;          /* ৭২০-এর নিচে সবচেয়ে বড়, নইলে সবচেয়ে ছোট */
+                if (score > vbest) { vbest = score; abs_url(i, u, vurl, sizeof vurl); }
+            } else if (!strncmp(type, "audio/", 6)) {
+                score = itag == 140 ? 300 : !strncmp(type, "audio/mp4", 9) ? 200 : strstr(type, "opus") ? 100 : 0;
+                if (score > abest) { abest = score; abs_url(i, u, aurl, sizeof aurl); }
             }
         }
         free(b.p);
     }
-    if (url[0] && probe(url, o->url, sizeof o->url, &o->size, e2, sizeof e2) == 0) ok = 1;
-    if (!ok) {                                     /* Invidious-এর সরাসরি পথ */
-        snprintf(url, sizeof url, "%s/latest_version?id=%s&itag=18&local=true", g_inst[g_cur], id);
-        if (probe(url, o->url, sizeof o->url, &o->size, e2, sizeof e2) == 0) ok = 1;
+    o->aurl[0] = 0;
+    o->asize = 0;
+    if (url[0] && probe(url, o->url, sizeof o->url, &o->size, e1, sizeof e1) == 0) return 0;
+    snprintf(url, sizeof url, "%s/latest_version?id=%s&itag=18&local=true", g_inst[i], id);
+    if (probe(url, o->url, sizeof o->url, &o->size, e2, sizeof e2) == 0) return 0;
+    if (vurl[0] && aurl[0]) {
+        char ve[200] = "", ae[200] = "";
+        if (probe(vurl, o->url, sizeof o->url, &o->size, ve, sizeof ve) == 0 &&
+            probe(aurl, o->aurl, sizeof o->aurl, &o->asize, ae, sizeof ae) == 0) return 0;
+        snprintf(e3, sizeof e3, "separate picture: %s, sound: %s", ve[0] ? ve : "ok", ae[0] ? ae : (ve[0] ? "not tried" : "-"));
+        o->aurl[0] = 0;
     }
-    if (!ok) {
-        snprintf(o->err, sizeof o->err, "The server found the video but could not send it (%s). Try again, or another server in Settings.", e2);
+    snprintf(why, wn, "combined: %s; itag 18: %s; %s", e1, e2, e3);
+    return -1;
+}
+
+static int do_resolve(const char *id, const char *direct, struct resolved *o)
+{
+    int k, tries = 0, round, done = 0;
+    char why[700];
+    char tried[MAXI];
+
+    if (direct && *direct) {                       /* YouTube নয় — সরাসরি লিংক */
+        if (probe(direct, o->url, sizeof o->url, &o->size, o->err, sizeof o->err) < 0) {
+            pthread_mutex_lock(&mtx);
+            snprintf(g_errlog, sizeof g_errlog, "%s: %s", direct, o->err);
+            pthread_mutex_unlock(&mtx);
+            return -1;
+        }
+        return 0;
+    }
+    memset(tried, 0, sizeof tried);
+    pthread_mutex_lock(&mtx);
+    g_errlog[0] = 0;
+    pthread_mutex_unlock(&mtx);
+    /* 1.1: এক সার্ভারে না পেলে পরেরটা (শেষ যেটা চলেছিল আগে); সব শেষে একবার নতুন তালিকা */
+    for (round = 0; round < 2 && !done; round++) {
+        int n0 = g_ninst, start = g_cur;
+        for (k = 0; k < n0 && tries < 10; k++) {
+            int i = (start + k) % n0, r;
+            if (tried[i]) continue;
+            tried[i] = 1;
+            tries++;
+            pthread_mutex_lock(&mtx);
+            snprintf(g_status, sizeof g_status, "Getting the video from %s (try %d) ...",
+                     g_inst[i] + (strncmp(g_inst[i], "https://", 8) ? 7 : 8), tries);
+            g_status_err = 0;
+            pthread_mutex_unlock(&mtx);
+            r = try_instance(i, id, o, why, sizeof why);
+            if (r == 0) {
+                if (g_cur != i || strcmp(g_last, g_inst[i])) {
+                    g_cur = i;
+                    snprintf(g_last, sizeof g_last, "%s", g_inst[i]);
+                    save_conf();
+                }
+                done = 1;
+                break;
+            }
+            pthread_mutex_lock(&mtx);
+            {
+                size_t l = strlen(g_errlog);
+                snprintf(g_errlog + l, sizeof g_errlog - l, "%s: %s\n", g_inst[i], why);
+            }
+            pthread_mutex_unlock(&mtx);
+            if (r == -2) { snprintf(o->err, sizeof o->err, "%s", why); return -1; }
+        }
+        if (!done && round == 0) {
+            if (g_list_fetched) break;
+            pthread_mutex_lock(&mtx);
+            snprintf(g_status, sizeof g_status, "Looking for more Invidious servers ...");
+            pthread_mutex_unlock(&mtx);
+            inst_fetch_list();
+        }
+    }
+    if (!done) {
+        snprintf(o->err, sizeof o->err, "No server could send this video (%d tried). Press Copy for the reasons.", tries);
         return -1;
     }
     return 0;
@@ -721,15 +835,25 @@ static int download_main(const char *url, const char *part, const char *final)
 /* ====================================================================== */
 /*  জানালার দিকের নামানো/চালানো                                           */
 /* ====================================================================== */
-static struct {
+/* 1.1: দুটো পর্যন্ত নামানো একসাথে — ছবি (বা একসাথের ফাইল) আর শব্দ */
+struct dlpart {
     pid_t pid;
-    int play, player_started;
     long long total;
-    char part[1024], final[1024], title[200];
+    char part[1024], final[1024];
+    int done, failed;
+    char why[200];
+};
+static struct {
+    struct dlpart v, a;
+    int two;                     /* 1 = শব্দ আলাদা ফাইলে */
+    int play, player_started;
+    char title[200];
     long t0, last_ms;
     long long last_bytes;
     double speed;
 } D;
+
+static int dl_active(void) { return D.v.pid > 0 || D.a.pid > 0; }
 
 static char g_dir[512];
 
@@ -780,20 +904,44 @@ static int find_saved(const char *id, char *out, size_t n)
 
 static int have_rozplay(void) { return access("/usr/bin/rozplay", X_OK) == 0; }
 
-static void play_file(const char *path, long long follow, const char *title)
+/* 1.1: ".mp4"-এর পাশের ".m4a" (শব্দ আলাদা নামানো হলে) — আছে হলে 1 */
+static int companion_audio(const char *mp4, char *out, size_t n)
 {
-    char sz[32];
-    const char *av[8];
+    size_t l = strlen(mp4);
+    struct stat st;
+    if (l < 4 || strcmp(mp4 + l - 4, ".mp4") || l + 1 > n) return 0;
+    snprintf(out, n, "%.*s.m4a", (int)(l - 4), mp4);
+    return stat(out, &st) == 0;
+}
+
+static void play_file_av(const char *path, long long follow, const char *title, const char *audio, long long afollow)
+{
+    char sz[32], asz[32];
+    const char *av[12];
     int n = 0;
     av[n++] = "rozplay";
     if (follow > 0) {
         snprintf(sz, sizeof sz, "%lld", follow);
         av[n++] = "--follow"; av[n++] = sz;
     }
+    if (audio && *audio) {                         /* 1.1: শব্দ আলাদা (rozplay 1.4+) */
+        av[n++] = "--audio"; av[n++] = audio;
+        if (afollow > 0) {
+            snprintf(asz, sizeof asz, "%lld", afollow);
+            av[n++] = "--audio-follow"; av[n++] = asz;
+        }
+    }
     if (title && *title) { av[n++] = "--title"; av[n++] = title; }
     av[n++] = path;
     av[n] = NULL;
     ui_launch(av, NULL);
+}
+
+static void play_file(const char *path, long long follow, const char *title)
+{
+    char a[1100];
+    if (follow <= 0 && companion_audio(path, a, sizeof a)) play_file_av(path, 0, title, a, 0);   /* 1.1 */
+    else play_file_av(path, follow, title, NULL, 0);
 }
 
 static long long file_size(const char *p)
@@ -802,14 +950,20 @@ static long long file_size(const char *p)
     return stat(p, &st) == 0 ? (long long)st.st_size : -1;
 }
 
+static void dl_kill(struct dlpart *d, int remove_part)
+{
+    if (d->pid > 0) {
+        kill(d->pid, SIGKILL);
+        waitpid(d->pid, NULL, 0);
+        if (remove_part) unlink(d->part);
+    }
+    d->pid = 0;
+}
+
 static void dl_cancel(int remove_part)
 {
-    if (D.pid > 0) {
-        kill(D.pid, SIGKILL);
-        waitpid(D.pid, NULL, 0);
-        if (remove_part) unlink(D.part);
-    }
-    D.pid = 0;
+    dl_kill(&D.v, remove_part);
+    dl_kill(&D.a, remove_part);
 }
 
 static void set_status(const char *msg, int err)
@@ -820,85 +974,136 @@ static void set_status(const char *msg, int err)
     pthread_mutex_unlock(&mtx);
 }
 
+/* একটা নামানো শুরু (আলাদা প্রক্রিয়া) */
+static int dl_spawn(struct dlpart *d, const char *url)
+{
+    char self[64] = "/usr/bin/roztube", ef[1100];
+    pid_t p;
+    snprintf(d->part, sizeof d->part, "%s.part", d->final);
+    unlink(d->part);
+    snprintf(ef, sizeof ef, "%s.err", d->part);
+    unlink(ef);
+    if (access(self, X_OK) != 0) snprintf(self, sizeof self, "roztube");
+    p = fork();
+    if (p == 0) {
+        int fd;
+        for (fd = 3; fd < 64; fd++) close(fd);
+        execlp(self, "roztube", "--download", url, d->part, d->final, (char *)NULL);
+        _exit(127);
+    }
+    if (p < 0) return -1;
+    d->pid = p;
+    return 0;
+}
+
 static void dl_start(const struct resolved *r)
 {
-    char name[200], self[64] = "/usr/bin/roztube";
-    pid_t p;
-    if (D.pid > 0) dl_cancel(1);
+    char name[200];
+    if (dl_active()) dl_cancel(1);
     memset(&D, 0, sizeof D);
     safe_name(r->title[0] ? r->title : "video", name, sizeof name);
     if (r->id[0]) {
-        snprintf(D.final, sizeof D.final, "%s/%s [%s].mp4", g_dir, name, r->id);
+        snprintf(D.v.final, sizeof D.v.final, "%s/%s [%s].mp4", g_dir, name, r->id);
     } else {                                       /* সরাসরি লিংক: নাম ঠিকানা থেকে */
         const char *b = strrchr(r->url, '/');
         char nm[200];
         snprintf(nm, sizeof nm, "%s", b && b[1] ? b + 1 : "video.mp4");
         nm[strcspn(nm, "?#")] = 0;
         safe_name(nm, name, sizeof name);
-        snprintf(D.final, sizeof D.final, "%s/%s", g_dir, name);
-        if (!strchr(name, '.')) strncat(D.final, ".mp4", sizeof D.final - strlen(D.final) - 1);
+        snprintf(D.v.final, sizeof D.v.final, "%s/%s", g_dir, name);
+        if (!strchr(name, '.')) strncat(D.v.final, ".mp4", sizeof D.v.final - strlen(D.v.final) - 1);
     }
-    snprintf(D.part, sizeof D.part, "%s.part", D.final);
     snprintf(D.title, sizeof D.title, "%s", r->title[0] ? r->title : name);
-    D.total = r->size;
+    D.v.total = r->size;
     D.play = r->mode == 1;
-    unlink(D.part);
-    {
-        char ef[1100];
-        snprintf(ef, sizeof ef, "%s.err", D.part);
-        unlink(ef);
+    D.two = r->aurl[0] != 0;
+    if (D.two) {                                   /* 1.1: শব্দ পাশে ".m4a" (Opus হলেও rozplay চেনে) */
+        companion_audio(D.v.final, D.a.final, sizeof D.a.final);
+        D.a.total = r->asize;
     }
-    if (access(self, X_OK) != 0) snprintf(self, sizeof self, "roztube");
-    p = fork();
-    if (p == 0) {
-        int fd;
-        for (fd = 3; fd < 64; fd++) close(fd);
-        execlp(self, "roztube", "--download", r->url, D.part, D.final, (char *)NULL);
-        _exit(127);
+    if (dl_spawn(&D.v, r->url) < 0 || (D.two && dl_spawn(&D.a, r->aurl) < 0)) {
+        dl_cancel(1);
+        set_status("Can't start the download (fork failed).", 1);
+        return;
     }
-    if (p < 0) { set_status("Can't start the download (fork failed).", 1); return; }
-    D.pid = p;
     D.t0 = D.last_ms = gfx_ticks_ms();
+}
+
+static long long part_have(const struct dlpart *d)
+{
+    long long h = file_size(d->part);
+    if (h < 0) h = file_size(d->final);
+    return h < 0 ? 0 : h;
+}
+
+static long long dl_have(void) { return part_have(&D.v) + (D.two ? part_have(&D.a) : 0); }
+static long long dl_total(void) { return D.v.total > 0 && (!D.two || D.a.total > 0) ? D.v.total + (D.two ? D.a.total : 0) : -1; }
+
+/* একটা প্রক্রিয়া শেষ হলো কিনা; শেষ হলে done/failed আর কারণ */
+static void part_poll(struct dlpart *d)
+{
+    int st = 0;
+    if (d->pid <= 0) return;
+    if (waitpid(d->pid, &st, WNOHANG) != d->pid) return;
+    d->pid = 0;
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) d->done = 1;
+    else {
+        char ef[1100];
+        FILE *f;
+        snprintf(d->why, sizeof d->why, "network error");
+        snprintf(ef, sizeof ef, "%s.err", d->part);
+        if ((f = fopen(ef, "r"))) { if (fgets(d->why, sizeof d->why, f)) d->why[strcspn(d->why, "\n")] = 0; fclose(f); unlink(ef); }
+        d->failed = 1;
+    }
 }
 
 /* প্রতি ফ্রেমে: অগ্রগতি, rozplay চালু, শেষ হলো কিনা */
 static void dl_poll(long now)
 {
     long long have;
-    int st = 0;
-    pid_t w;
-    if (D.pid <= 0) return;
-    have = file_size(D.part);
-    if (have < 0) have = file_size(D.final);
-    if (have < 0) have = 0;
+    if (!dl_active()) return;
+    have = dl_have();
     if (now - D.last_ms >= 1000) {
         double sp = (double)(have - D.last_bytes) * 1000.0 / (double)(now - D.last_ms);
         D.speed = D.speed > 0 ? D.speed * 0.6 + sp * 0.4 : sp;
         D.last_ms = now;
         D.last_bytes = have;
     }
-    if (D.play && !D.player_started && D.total > 0 &&
-        (have >= START_AT || have >= D.total) && file_size(D.part) >= 0) {
-        play_file(D.part, D.total, D.title);
-        D.player_started = 1;
-    }
-    w = waitpid(D.pid, &st, WNOHANG);
-    if (w == D.pid) {
-        char msg[400];
-        D.pid = 0;
-        if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
-            if (D.play && !D.player_started) play_file(D.final, 0, D.title);
-            snprintf(msg, sizeof msg, "Saved: %s", D.final);
-            set_status(msg, 0);
-        } else {
-            char ef[1100], why[200] = "network error";
-            FILE *f;
-            snprintf(ef, sizeof ef, "%s.err", D.part);
-            if ((f = fopen(ef, "r"))) { if (fgets(why, sizeof why, f)) why[strcspn(why, "\n")] = 0; fclose(f); unlink(ef); }
-            snprintf(msg, sizeof msg, "Download failed: %s", why);
-            set_status(msg, 1);
-            if (!D.player_started) unlink(D.part);
+    if (D.play && !D.player_started && D.v.total > 0 && file_size(D.v.part) >= 0) {
+        long long hv = part_have(&D.v), ha = D.two ? part_have(&D.a) : 0;
+        int vok = hv >= START_AT || hv >= D.v.total;
+        int aok = !D.two || (D.a.total > 0 && (ha >= 256 * 1024 || ha >= D.a.total) && file_size(D.a.part) >= 0);
+        if (vok && aok) {
+            if (D.two) play_file_av(D.v.part, D.v.total, D.title, D.a.part, D.a.total);
+            else play_file(D.v.part, D.v.total, D.title);
+            D.player_started = 1;
         }
+    }
+    part_poll(&D.v);
+    part_poll(&D.a);
+    if (D.v.failed || D.a.failed) {                /* একটা ব্যর্থ — অন্যটাও থামানো */
+        char msg[500];
+        dl_cancel(!D.player_started);
+        snprintf(msg, sizeof msg, "Download failed: %s%s%s", D.v.failed ? D.v.why : "",
+                 D.v.failed && D.a.failed ? "; sound: " : D.a.failed ? "sound: " : "", D.a.failed ? D.a.why : "");
+        pthread_mutex_lock(&mtx);
+        snprintf(g_errlog, sizeof g_errlog, "%s\npicture/file: %s\nsound: %s\n", msg, D.v.part, D.two ? D.a.part : "-");
+        pthread_mutex_unlock(&mtx);
+        set_status(msg, 1);
+        if (!D.player_started) { unlink(D.v.part); if (D.two) unlink(D.a.part); }
+        D.v.failed = D.a.failed = 0;
+        D.v.done = D.a.done = 0;
+        return;
+    }
+    if (D.v.done && (!D.two || D.a.done)) {
+        char msg[1200];
+        if (D.play && !D.player_started) {
+            if (D.two) play_file_av(D.v.final, 0, D.title, D.a.final, 0);
+            else play_file(D.v.final, 0, D.title);
+        }
+        snprintf(msg, sizeof msg, "Saved: %s%s", D.v.final, D.two ? " (+ sound .m4a)" : "");
+        set_status(msg, 0);
+        D.v.done = D.a.done = 0;
     }
 }
 
@@ -990,17 +1195,18 @@ static void draw_logo(gfx_surface *s, int x, int y, uint32_t text)
 
 static int light_theme(void) { const struct ui_theme *T = ui_theme_get(); return ((T->window_bg >> 8) & 0xFF) > 150; }
 
-enum { M_SAVED = 1, M_OPENDIR, M_QUIT, M_SERVER, M_SERVERS, M_HELP, M_ABOUT, M_RESULTS };
+enum { M_SAVED = 1, M_OPENDIR, M_QUIT, M_SERVER, M_SERVERS, M_HELP, M_ABOUT, M_RESULTS, M_COPYERR };
 static const struct ui_menuitem file_items[] = {
     { "Search results", "Ctrl+R", M_RESULTS }, { "Saved videos", "Ctrl+S", M_SAVED },
-    { "Open the videos folder", NULL, M_OPENDIR }, { "-", NULL, 0 }, { "Quit", "Ctrl+Q", M_QUIT },
+    { "Open the videos folder", NULL, M_OPENDIR }, { "Copy the last error", "F9", M_COPYERR },   /* 1.1 */
+    { "-", NULL, 0 }, { "Quit", "Ctrl+Q", M_QUIT },
 };
 static const struct ui_menuitem set_items[] = {
     { "Server...", NULL, M_SERVER }, { "Find servers again", NULL, M_SERVERS },
 };
 static const struct ui_menuitem help_items[] = { { "Help", "F1", M_HELP }, { "About rozTube", NULL, M_ABOUT } };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 5 }, { "Settings", set_items, 2 }, { "Help", help_items, 2 },
+    { "File", file_items, 6 }, { "Settings", set_items, 2 }, { "Help", help_items, 2 },
 };
 
 /* Saved তালিকা */
@@ -1018,17 +1224,36 @@ static void load_saved(void)
     while ((e = readdir(d)) != NULL && g_nsv < 200) {
         size_t l = strlen(e->d_name);
         char p[800], mb[32];
+        char comp[820];
+        int has_comp;
         if (e->d_name[0] == '.' || (l > 5 && !strcmp(e->d_name + l - 5, ".part")) || (l > 4 && !strcmp(e->d_name + l - 4, ".err")))
             continue;
+        if (l > 4 && !strcmp(e->d_name + l - 4, ".m4a")) {     /* 1.1: ভিডিওর শব্দ — ভিডিওর সাথেই দেখানো */
+            struct stat vst2;
+            snprintf(p, sizeof p, "%s/%.*s.mp4", g_dir, (int)(l - 4), e->d_name);
+            if (stat(p, &vst2) == 0) continue;
+        }
         snprintf(g_sv_name[g_nsv], sizeof g_sv_name[0], "%s", e->d_name);
         snprintf(p, sizeof p, "%s/%s", g_dir, e->d_name);
-        fmt_mb(file_size(p), mb, sizeof mb);
-        snprintf(g_sv_disp[g_nsv], sizeof g_sv_disp[0], "%s   (%s)", e->d_name, mb);
+        has_comp = companion_audio(p, comp, sizeof comp);
+        fmt_mb(file_size(p) + (has_comp ? file_size(comp) : 0), mb, sizeof mb);
+        snprintf(g_sv_disp[g_nsv], sizeof g_sv_disp[0], "%s   (%s%s)", e->d_name, mb, has_comp ? ", sound separate" : "");
         g_sv_items[g_nsv] = g_sv_disp[g_nsv];
         g_nsv++;
     }
     closedir(d);
     if (g_sv_sel >= g_nsv) g_sv_sel = g_nsv - 1;
+}
+
+/* 1.1: অবস্থা-রেখার ভুল আর পুরো কারণ (প্রতিটা সার্ভারের) clipboard-এ */
+static void copy_error(void)
+{
+    char t[300 + 4096 + 64];
+    pthread_mutex_lock(&mtx);
+    if (g_errlog[0]) snprintf(t, sizeof t, "rozTube " VERSION ": %s\n\nDetails:\n%s", g_status, g_errlog);
+    else snprintf(t, sizeof t, "rozTube " VERSION ": %s\n", g_status);
+    pthread_mutex_unlock(&mtx);
+    ui_clip_set(t, (int)strlen(t));
 }
 
 static void request_search(const char *q, int append)
@@ -1185,6 +1410,7 @@ int main(int argc, char **argv)
         else if (act == M_SAVED || u->key == 19) { view = 1; load_saved(); }
         else if (act == M_RESULTS || u->key == 18) view = 0;
         else if (act == M_OPENDIR) { const char *av[] = { "files", g_dir, NULL }; ui_launch(av, NULL); }
+        else if (act == M_COPYERR || u->key == GFX_KEY_F9) { copy_error(); set_status("Copied the last error and its details.", 0); }
         else if (act == M_SERVER) {
             char t[128];
             snprintf(t, sizeof t, "%s", g_server);
@@ -1210,20 +1436,20 @@ int main(int argc, char **argv)
         if (u->key == GFX_KEY_F5 && w_query[0] && !busy) { request_search(w_query, 0); view = 0; }
 
         /* ---------- নিচে: নামানোর ফিতা + অবস্থা ---------- */
-        dl_h = D.pid > 0 ? 40 : 0;
+        dl_h = dl_active() ? 40 : 0;
         if (dl_h) {
             int y = H - barh - dl_h, pct;
-            long long have = file_size(D.part);
+            long long have = dl_have(), tot = dl_total();
             char a[32], b[32], sp[32];
             if (have < 0) have = 0;
-            pct = D.total > 0 ? (int)(have * 100 / D.total) : 0;
+            pct = tot > 0 ? (int)(have * 100 / tot) : 0;
             gfx_fill_rect(s, 0, y, W, dl_h, light ? GFX_RGB(243, 244, 248) : GFX_RGB(38, 40, 46));
             gfx_fill_rect(s, 0, y, W, 1, T->line);
             fmt_mb(have, a, sizeof a);
-            fmt_mb(D.total, b, sizeof b);
+            fmt_mb(tot, b, sizeof b);
             fmt_mb((long long)D.speed, sp, sizeof sp);
             snprintf(buf, sizeof buf, "%s  %s of %s  -  %s/s", D.player_started ? "Playing while downloading:" :
-                     D.play ? "Starting soon:" : "Downloading:", a, D.total > 0 ? b : "?", sp);
+                     D.play ? "Starting soon:" : "Downloading:", a, tot > 0 ? b : "?", sp);
             gfx_text(s, f_small, 14, y + 5, buf, T->text);
             ui_progress(s, 14, y + 24, W - 14 - 110, 8, pct);
             if (ui_do_button(u, W - 96, y + 7, 82, 26, "Cancel")) {
@@ -1237,7 +1463,10 @@ int main(int argc, char **argv)
             snprintf(buf, sizeof buf, "%s  %s", spin[(u->now / 200) % 4], status);
         } else snprintf(buf, sizeof buf, "%s", status);
         gfx_text(s, f_small, 14, H - barh + 6, buf, status_err ? (light ? GFX_RGB(190, 30, 30) : GFX_RGB(255, 150, 140)) : dim);
-
+        if (status_err && !busy && ui_do_button(u, W - 76, H - barh + 2, 66, barh - 4, "Copy")) {   /* 1.1 */
+            copy_error();
+            set_status("The error and its details are copied (paste them anywhere).", 0);
+        }
         gy0 = TOP_H;
         gh = H - barh - dl_h - gy0;
 
@@ -1261,7 +1490,12 @@ int main(int argc, char **argv)
                 if ((ui_do_button(u, lx + 98, by, 90, 28, "Delete") || u->key == GFX_KEY_DELETE) && sel_ok) {
                     char q[400];
                     snprintf(q, sizeof q, "Delete \"%s\"?", g_sv_name[g_sv_sel]);
-                    if (ui_msgbox(APP, q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) { unlink(p); load_saved(); }
+                    if (ui_msgbox(APP, q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) {
+                        char comp[820];
+                        if (companion_audio(p, comp, sizeof comp)) unlink(comp);   /* 1.1: শব্দের ফাইলও */
+                        unlink(p);
+                        load_saved();
+                    }
                 }
                 if (ui_do_button(u, lx + 196, by, 120, 28, "Open folder")) { const char *av[] = { "files", g_dir, NULL }; ui_launch(av, NULL); }
                 if (ui_do_button(u, lx + 324, by, 90, 28, "Refresh")) load_saved();
@@ -1384,7 +1618,7 @@ int main(int argc, char **argv)
             pthread_mutex_lock(&mtx);
             for (i = 0; i < g_nv; i++) if (g_v[i].tstate < 2) { pending_thumbs = 1; break; }
             pthread_mutex_unlock(&mtx);
-            u->tick_ms = (busy || pending_thumbs || D.pid > 0 || g_res.ready) ? 250 : 0;
+            u->tick_ms = (busy || pending_thumbs || dl_active() || g_res.ready) ? 250 : 0;
         }
     }
 
