@@ -23,8 +23,12 @@ graphics programs in their own window ([[graphics]]).
 
 == Right-click and your own icons (phase 19f) ==
 Right-click the empty desktop:
-  New text file        makes /home/Desktop/New text file.txt and opens it in Code
-  New folder           makes /home/Desktop/New folder
+  New >                phase 33c: a menu opens to the right -
+    Folder             makes /home/Desktop/New folder
+    Text document      makes New text file.txt and opens it in Notepad
+    C / C++ source     New program.c / .cpp with a hello-world, opens in Code
+    Web page (.html)   New page.html, opens in Code (double-click = NetSurf)
+    rozword document   New document.rwd in rozword (when rozword is installed)
   Add icon...          [[settings]] - put a program from the Start menu, or
                        your own command, on the desktop
   Change wallpaper...  [[settings]] - pick the background picture

@@ -1052,8 +1052,10 @@ static void do_paste(void)
         }
         if (access(dst, F_OK) == 0) {
             int r;
-            snprintf(m, sizeof(m), "\"%s\" already exists here.\nReplace it?\n\nYes = replace,  No = skip this one,  Cancel = stop", name);
-            r = ui_msgbox("Paste", m, UI_MB_YESNOCANCEL | UI_MB_WARN);
+            /* ধাপ ৩৩গ: বোতামেই কাজের নাম (Replace / Skip / Stop) — আলাদা ব্যাখ্যার লাইন লাগে না */
+            static const char *const rlab[3] = { "Replace", "Skip", "Stop" };
+            snprintf(m, sizeof(m), "\"%s\" already exists here.\nReplace it?", name);
+            r = ui_msgbox_ex("Paste", m, UI_MB_YESNOCANCEL | UI_MB_WARN, rlab);
             job_draw(1);
             if (r == UI_CANCEL) break;
             if (r != UI_YES) { skipped++; continue; }

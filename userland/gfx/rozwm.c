@@ -43,6 +43,7 @@
 #include <rozbn.h>            /* ধাপ ২৩গ: বা/EN */
 #include <sys/ioctl.h>
 #include <sys/soundcard.h>     /* ধাপ ৩৩খ: tray-এর শব্দ (/dev/mixer) */
+#include <math.h>              /* ধাপ ৩৩গ: ছায়ার দূরত্ব */
 
 #define MAXWIN    32
 #define MAXCLI    32
@@ -650,9 +651,20 @@ static void draw_menu_modern(void)
     gfx_text(S, NULL, menu_x + 20, menu_y + 14, mq_len ? "Search results" : "All apps", T->text);
     /* খোঁজার ঘর (টাইপ করলেই) */
     gfx_fill_round_rect(S, sx, menu_y + 9, 220, 26, 6, T->field);
-    gfx_round_rect(S, sx, menu_y + 9, 220, 26, 6, mq_len ? T->accent : T->line);
-    gfx_text(S, NULL, sx + 10, menu_y + 14, mq_len ? mq : "Type to search", mq_len ? T->field_text : T->text_dim);
-    if (mq_len) gfx_fill_rect(S, sx + 12 + gfx_text_width(NULL, mq), menu_y + 13, 2, 18, T->field_text);
+    /* ধাপ ৩৩গ: ঘর সবসময় "সক্রিয়" — কার্সর দেখা যায় (খালি থাকলে শুরুতে, পাশে হালকা লেখা), টাইপ করা লেখা ঘরের রঙে */
+    gfx_round_rect(S, sx, menu_y + 9, 220, 26, 6, T->accent);
+    gfx_fill_rect(S, sx + 6, menu_y + 33, 208, 2, T->accent);
+    gfx_set_clip(S, sx + 4, menu_y + 10, 212, 24);
+    if (mq_len) {
+        int tw = gfx_text_width(NULL, mq), tx = sx + 10;
+        if (tx + tw > sx + 206) tx = sx + 206 - tw;          /* লম্বা হলে শেষটা দেখা যায় */
+        gfx_text(S, NULL, tx, menu_y + 14, mq, T->field_text);
+        gfx_fill_rect(S, tx + tw + 1, menu_y + 13, 2, 18, T->field_text);
+    } else {
+        gfx_fill_rect(S, sx + 10, menu_y + 13, 2, 18, T->field_text);
+        gfx_text(S, NULL, sx + 16, menu_y + 14, "Type to search", T->text_dim);
+    }
+    gfx_reset_clip(S);
     if (!mlist_n) gfx_text(S, NULL, menu_x + 20, menu_y + 60, "No program with that name.", T->text_dim);
     if (mscroll > 0) gfx_text(S, NULL, menu_x + menu_w / 2 - 4, menu_y + 30, "^", T->text_dim);
     if ((mscroll + mgrid_rows) * MCOLS < mlist_n)
@@ -1070,10 +1082,11 @@ enum { CX_NEWTEXT = 1, CX_NEWFOLDER, CX_ADDICON, CX_WALLPAPER, CX_SETTINGS, CX_R
        CX_LOCK, CX_UNLOCK, CX_HIDE, CX_SHOWHIDDEN,                   /* ধাপ ১৯ছ */
        CX_ABOUT,                                                      /* ধাপ ২১ */
        CX_DELETE,                                                     /* ধাপ ২৪ক */
-       CX_CUT, CX_COPY, CX_PASTE, CX_PASTE_IN, CX_RENAME };           /* ধাপ ২৮ক */
+       CX_CUT, CX_COPY, CX_PASTE, CX_PASTE_IN, CX_RENAME,             /* ধাপ ২৮ক */
+       CX_NEWMENU, CX_NEWC, CX_NEWCPP, CX_NEWRWD, CX_NEWHTML };      /* ধাপ ৩৩গ: New ▸ */
 struct ctxitem { const char *label; int id; };
 static const struct ctxitem ctx_desktop[] = {
-    { "New text file", CX_NEWTEXT }, { "New folder", CX_NEWFOLDER }, { "-", 0 },
+    { "New", CX_NEWMENU }, { "-", 0 },                         /* ধাপ ৩৩গ: পাশে খোলে (ctx_new) */
     { "Add icon...", CX_ADDICON }, { "Change wallpaper...", CX_WALLPAPER }, { "Settings...", CX_SETTINGS },
     { "-", 0 }, { "Show hidden icons", CX_SHOWHIDDEN }, { "Refresh", CX_REFRESH }, { "About rozOS", CX_ABOUT }
 };
@@ -1093,6 +1106,14 @@ static const struct ctxitem ctx_locked[] = { { "Unlock...", CX_UNLOCK }, { "Show
                                              { "Copy", CX_COPY }, { "-", 0 },   /* ২৮ক: তালা থাকলে সরানো নয়, কপি চলে */
                                              { "Delete...", CX_DELETE }, { "-", 0 } };
 static struct ctxitem ctx_dyn[20];
+/* ধাপ ৩৩গ: "New" — ডানে খোলা ছোট মেনু (rozword থাকলে তার দলিলও) */
+static const struct ctxitem ctx_new[] = {
+    { "Folder", CX_NEWFOLDER }, { "-", 0 }, { "Text document (.txt)", CX_NEWTEXT },
+    { "C source file (.c)", CX_NEWC }, { "C++ source file (.cpp)", CX_NEWCPP },
+    { "Web page (.html)", CX_NEWHTML }, { "rozword document (.rwd)", CX_NEWRWD }
+};
+static int nsub_open, nsub_x, nsub_y, nsub_h, nsub_n, nsub_hover = -1;
+#define NSUB_W 210
 #define CLIP_FILE "/tmp/.rozfiles-clip"          /* ধাপ ২৮ক: Files-এর সাথে ভাগ করা clipboard */
 #define CTX_W 190
 static const struct ctxitem *ctx_items;
@@ -1108,10 +1129,13 @@ static int ctx_row_y(int r)
     return y;
 }
 
+static void nsub_close(void);
+
 static void ctx_close(void)
 {
     if (ctx_open) damage(ctx_x, ctx_y, CTX_W, ctx_h);
     ctx_open = 0;
+    nsub_close();
 }
 
 static void ctx_show(int x, int y, int icon)
@@ -1167,7 +1191,43 @@ static void draw_ctx(void)
         int y = ctx_row_y(i);
         if (ctx_items[i].label[0] == '-') ui_separator(S, ctx_x + 6, y + 3, CTX_W - 12);
         else ui_menu_item(S, ctx_x + 4, y, CTX_W - 8, ITEM_H, ctx_items[i].label, i == ctx_hover);
+        if (ctx_items[i].id == CX_NEWMENU) {                  /* ধাপ ৩৩গ: ▸ চিহ্ন */
+            uint32_t c = i == ctx_hover ? GFX_WHITE : T->text;
+            gfx_fill_triangle(S, ctx_x + CTX_W - 18, y + ITEM_H / 2 - 4, ctx_x + CTX_W - 18, y + ITEM_H / 2 + 4,
+                              ctx_x + CTX_W - 13, y + ITEM_H / 2, c);
+        }
     }
+    if (nsub_open) {
+        int k, yy = nsub_y + 4;
+        ui_panel(S, nsub_x, nsub_y, NSUB_W, nsub_h, T->face, 1);
+        for (k = 0; k < nsub_n; k++) {
+            if (ctx_new[k].label[0] == '-') { ui_separator(S, nsub_x + 6, yy + 3, NSUB_W - 12); yy += 8; continue; }
+            ui_menu_item(S, nsub_x + 4, yy, NSUB_W - 8, ITEM_H, ctx_new[k].label, k == nsub_hover);
+            yy += ITEM_H;
+        }
+    }
+}
+
+static void nsub_show(int row)
+{
+    int k, hh = 8;
+    nsub_n = (int)(sizeof(ctx_new) / sizeof(ctx_new[0]));
+    if (access("/usr/bin/rozword", X_OK) != 0) nsub_n--;       /* rozword বসানো না থাকলে .rwd নয় */
+    for (k = 0; k < nsub_n; k++) hh += ctx_new[k].label[0] == '-' ? 8 : ITEM_H;
+    nsub_h = hh;
+    nsub_x = ctx_x + CTX_W - 4;
+    if (nsub_x + NSUB_W > W) nsub_x = ctx_x - NSUB_W + 4;
+    nsub_y = ctx_row_y(row) - 4;
+    if (nsub_y + nsub_h > H - TASK_H) nsub_y = H - TASK_H - nsub_h;
+    nsub_open = 1;
+    nsub_hover = -1;
+    damage(nsub_x, nsub_y, NSUB_W, nsub_h);
+}
+
+static void nsub_close(void)
+{
+    if (nsub_open) damage(nsub_x, nsub_y, NSUB_W, nsub_h);
+    nsub_open = 0;
 }
 
 /* নতুন নাম যা আগে নেই: "New text file.txt", "New text file 2.txt" ... */
@@ -1203,6 +1263,29 @@ static void ctx_do(int id)
     case CX_NEWFOLDER:
         unique_name(path, sizeof(path), "New folder", "");
         mkdir(path, 0755);
+        break;
+    case CX_NEWC:                                /* ধাপ ৩৩গ: New ▸ C / C++ / ওয়েব পাতা → Code-এ */
+    case CX_NEWCPP:
+    case CX_NEWHTML: {
+        int fd;
+        unique_name(path, sizeof(path), id == CX_NEWHTML ? "New page" : "New program",
+                    id == CX_NEWC ? ".c" : id == CX_NEWCPP ? ".cpp" : ".html");
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) {
+            const char *t = id == CX_NEWC ? "#include <stdio.h>\n\nint main(void)\n{\n    printf(\"Hello, rozOS!\\n\");\n    return 0;\n}\n" :
+                            id == CX_NEWCPP ? "#include <iostream>\n\nint main()\n{\n    std::cout << \"Hello, rozOS!\" << std::endl;\n    return 0;\n}\n" :
+                            "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>New page</title>\n</head>\n<body>\n<h1>Hello, rozOS!</h1>\n</body>\n</html>\n";
+            if (write(fd, t, strlen(t)) < 0) { }
+            close(fd);
+        }
+        snprintf(cmd, sizeof(cmd), "code '%s'", path);
+        spawn(cmd);
+        break;
+    }
+    case CX_NEWRWD:                              /* rozword নিজে নতুন দলিল বানায় (নাম না থাকলে) */
+        unique_name(path, sizeof(path), "New document", ".rwd");
+        snprintf(cmd, sizeof(cmd), "rozword '%s'", path);
+        spawn(cmd);
         break;
     case CX_ADDICON: spawn("settings icons"); break;
     case CX_WALLPAPER: spawn("settings wallpaper"); break;
@@ -1266,11 +1349,32 @@ static int ctx_mouse(int type, int x, int y)
 {
     int in, r = -1, i;
     if (!ctx_open) return 0;
+    if (nsub_open && x >= nsub_x && x < nsub_x + NSUB_W && y >= nsub_y && y < nsub_y + nsub_h) {   /* ধাপ ৩৩গ */
+        int k, yy = nsub_y + 4, sr = -1;
+        for (k = 0; k < nsub_n; k++) {
+            if (ctx_new[k].label[0] == '-') { yy += 8; continue; }
+            if (y >= yy && y < yy + ITEM_H) sr = k;
+            yy += ITEM_H;
+        }
+        if (sr != nsub_hover) { nsub_hover = sr; damage(nsub_x, nsub_y, NSUB_W, nsub_h); }
+        if (type == GFX_EV_MOUSE_DOWN) ctx_skip_up = 0;
+        if (type == GFX_EV_MOUSE_UP && sr >= 0 && !ctx_skip_up) {
+            int id = ctx_new[sr].id;
+            ctx_close();
+            ctx_do(id);
+        }
+        return 1;
+    }
     in = x >= ctx_x && x < ctx_x + CTX_W && y >= ctx_y && y < ctx_y + ctx_h;
     if (in)
         for (i = 0; i < ctx_n; i++)
             if (ctx_items[i].label[0] != '-' && y >= ctx_row_y(i) && y < ctx_row_y(i) + ITEM_H) r = i;
-    if (r != ctx_hover) { ctx_hover = r; damage(ctx_x, ctx_y, CTX_W, ctx_h); }
+    if (r != ctx_hover) {
+        ctx_hover = r;
+        damage(ctx_x, ctx_y, CTX_W, ctx_h);
+        if (r >= 0 && ctx_items[r].id == CX_NEWMENU) nsub_show(r);          /* ধাপ ৩৩গ: New ▸ খোলা */
+        else if (r >= 0) nsub_close();
+    }
     if (type == GFX_EV_MOUSE_DOWN && !in) { ctx_close(); return 0; }    /* বাইরে ক্লিক: বন্ধ, ক্লিক চলবে */
     if (ctx_skip_up && (abs(x - ctx_px) > 4 || abs(y - ctx_py) > 4)) ctx_skip_up = 0;   /* ২৮ক: সরেছে = বাছাই */
     if (type == GFX_EV_MOUSE_DOWN) ctx_skip_up = 0;
@@ -1280,6 +1384,7 @@ static int ctx_mouse(int type, int x, int y)
     }
     if (type == GFX_EV_MOUSE_UP && in && r >= 0) {
         int id = ctx_items[r].id;
+        if (id == CX_NEWMENU) { if (!nsub_open) nsub_show(r); return 1; }
         ctx_close();
         ctx_do(id);
     }
@@ -1292,16 +1397,41 @@ static int ctx_mouse(int type, int x, int y)
 static void win_icon(const char *t, const char **img, char *kind);
 
 /* ধাপ ৩২ঘ: Modern — নরম ছায়া (শুধু ধারের সরু রেখাগুলো, ভেতরটা জানালা ঢাকবে), গোল কোণ, সমতল ফিতা */
+/* ধাপ ৩৩গ: গোল কোণের আয়তক্ষেত্র থেকে দূরত্ব ধরে প্রতিটা পিক্সেলের ছায়া — কোণে দুই দিকের রেখা
+ * আর একসাথে মেশে না (আগে মিশে কোণে গাঢ় দাগ হতো), Windows 11-এর মতো মসৃণ ঝাপসা */
+static unsigned char shadow_lut[(SHADOW + 1) * 16];
+
 static void draw_shadow(int x, int y, int w, int h)
 {
-    int i;
-    for (i = SHADOW; i >= 1; i--) {
-        uint32_t c = GFX_RGBA(0, 0, 0, (SHADOW + 1 - i) * 7);
-        int sx = x - i, sy = y - i + 2, sw = w + 2 * i, sh = h + 2 * i;
-        gfx_fill_rect_alpha(S, sx + 2, sy, sw - 4, 1, c);
-        gfx_fill_rect_alpha(S, sx + 2, sy + sh - 1, sw - 4, 1, c);
-        gfx_fill_rect_alpha(S, sx, sy + 2, 1, sh - 4, c);
-        gfx_fill_rect_alpha(S, sx + sw - 1, sy + 2, 1, sh - 4, c);
+    const int R = 8, oy = 2;                      /* জানালার কোণের ব্যাসার্ধ, ছায়া একটু নিচে */
+    int px, py;
+    if (!shadow_lut[0]) {
+        int i;
+        for (i = 0; i < (int)sizeof(shadow_lut); i++) {
+            double t = 1.0 - (double)i / (SHADOW * 16.0);
+            shadow_lut[i] = (unsigned char)(t <= 0 ? 1 : 1 + 54 * t * t);
+        }
+    }
+    for (py = y + oy - SHADOW; py < y + oy + h + SHADOW; py++) {
+        int inside_row = py >= y + oy + R && py < y + oy + h - R;
+        for (px = x - SHADOW; px < x + w + SHADOW; px++) {
+            double dx, dy, d;
+            int k;
+            if (px >= x && px < x + w && py >= y && py < y + h) { px = x + w - 1; continue; }   /* জানালা ঢাকবে */
+            if (inside_row) {
+                d = px < x ? x - px : px - (x + w - 1);
+            } else {
+                double cx = px < x + R ? x + R : px > x + w - 1 - R ? x + w - 1 - R : px;
+                double cy = py < y + oy + R ? y + oy + R : y + oy + h - 1 - R;
+                dx = px - cx; dy = py - cy;
+                d = sqrt(dx * dx + dy * dy) - R;
+                if (px >= x + R && px <= x + w - 1 - R) d = py < y + oy ? (y + oy) - py : py - (y + oy + h - 1);
+            }
+            if (d <= 0) continue;
+            k = (int)(d * 16);
+            if (k >= (int)sizeof(shadow_lut)) continue;
+            gfx_blend_pixel(S, px, py, GFX_RGBA(0, 0, 0, shadow_lut[k] - 1));
+        }
     }
 }
 
@@ -2348,10 +2478,14 @@ static void mouse_event(const gfx_event *ev)
         /* শিরোনামের বোতাম আর taskbar-এ হোভার রং */
         if (oldy >= H - TASK_H || my >= H - TASK_H) damage(0, H - TASK_H, W, TASK_H);   /* ধাপ ২১: পিন/উইন্ডোর হোভার */
         taskbar_hover();
-        idx = window_at(mx, my);
-        if (idx >= 0) damage(wins[idx].x + wins[idx].w - 80, wins[idx].y - TITLE_H, 80, TITLE_H);
-        idx = window_at(oldx, oldy);
-        if (idx >= 0) damage(wins[idx].x + wins[idx].w - 80, wins[idx].y - TITLE_H, 80, TITLE_H);
+        /* ধাপ ৩৩গ: Modern-এর বোতাম চওড়া (৩ × ৩৪) — পুরোটা আবার আঁকা, নইলে minimize-এর অর্ধেক থেকে যেত */
+        {
+            int bw3 = modern() ? 3 * 34 + 2 : 80;
+            idx = window_at(mx, my);
+            if (idx >= 0) damage(wins[idx].x + wins[idx].w - bw3, wins[idx].y - TITLE_H, bw3, TITLE_H);
+            idx = window_at(oldx, oldy);
+            if (idx >= 0) damage(wins[idx].x + wins[idx].w - bw3, wins[idx].y - TITLE_H, bw3, TITLE_H);
+        }
     }
 
     /* টেনে চলছে */

@@ -21,6 +21,7 @@
 set -euo pipefail
 
 VERSION=3.12.0
+PKGREL=2                 # ধাপ ৩৩গ: User-Agent "NetSurf/..." (Anubis-এর মতো bot-চেক পার হয়), লগ শুধু ERROR
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
@@ -164,7 +165,8 @@ for f in "$MB"/library/*.c ports/mbedtls/rozos-entropy.c; do
 done
 wait
 # rozhttp.c-র কপি: ব্রাউজারের User-Agent, আর TLS-এর প্রথম প্রস্তুতি mutex-এ (কয়েক থ্রেড একসাথে ডাকলে)
-sed -e 's|User-Agent: rozOS-rozhttp/1.0|User-Agent: Mozilla/5.0 (rozOS; x86_64) NetSurf/3.12|' \
+# ধাপ ৩৩গ: "Mozilla" ছাড়া — অনেক সাইটের bot-চেক (Anubis ইত্যাদি) "Mozilla" দেখলেই JavaScript-ধাঁধা দেয়
+sed -e 's|User-Agent: rozOS-rozhttp/1.0|User-Agent: NetSurf/3.12 (rozOS; x86_64)|' \
     -e 's|^static int tls_global_init(void)$|static int tls_global_init(void);\nstatic int tls_global_init_unlocked(void)|' \
     userland/lib/rozhttp.c > "$W/tls/rozhttp.c"
 cat >> "$W/tls/rozhttp.c" <<'EOF'
@@ -181,7 +183,7 @@ static int tls_global_init(void)
     return r;
 }
 EOF
-grep -q "tls_global_init_unlocked(void)$" "$W/tls/rozhttp.c" && grep -q "NetSurf/3.12" "$W/tls/rozhttp.c" \
+grep -q "tls_global_init_unlocked(void)$" "$W/tls/rozhttp.c" && grep -q "User-Agent: NetSurf/3.12" "$W/tls/rozhttp.c" \
     || { echo "rozhttp.c-র কপি বদলানো গেল না" >&2; exit 1; }
 "$W/rozcc" -std=gnu99 -O2 -DROZOS_HAVE_MBEDTLS -DROZOS_HAVE_ZLIB -I"$W/tls/cfg" -I"$MB/include" \
     '-DMBEDTLS_USER_CONFIG_FILE="rozos-mbedtls-user.h"' -I"$TOP/build/zlib/include" -I"$TOP/ports/zlib/src" \
@@ -235,6 +237,8 @@ override NETSURF_FB_FONT_FANTASY := NotoSans.ttf
 override NETSURF_FB_RESPATH := /usr/share/netsurf
 override NETSURF_FRAMEBUFFER_RESOURCES := /usr/share/netsurf
 override NETSURF_HOMEPAGE := about:welcome
+# ধাপ ৩৩গ: বন্ধ করার সময় "leaked strings" WARN ইত্যাদি কনসোলে না আসে — শুধু ভুল (-v দিলে সব)
+override NETSURF_BUILTIN_LOG_FILTER := "level:ERROR"
 # rozlibc-এ strndup, strcasestr, strchrnul, strptime সব আছে (নতুন glibc-এর মতো)
 CFLAGS += -DNS_NEW_GLIBC
 EOF
@@ -271,5 +275,5 @@ NetSurf $VERSION for rozOS (GPL-2.0, https://www.netsurf-browser.org) — source
 surface, https through librozhttp (Mbed TLS), JPEG/PNG through stb_image, no JavaScript.
 Build: ports/packages/build-netsurf.sh in the rozOS sources. Help: help netsurf
 TXT
-MKPKG_GZ=1 ports/packages/mkpkg.sh netsurf "$VERSION" "$PKG" \
+MKPKG_GZ=1 ports/packages/mkpkg.sh netsurf "$VERSION-$PKGREL" "$PKG" \
     "NetSurf $VERSION - web browser: HTML, CSS, pictures, SVG, HTTPS (TLS 1.3), forms, tabs-free fast pages; no JavaScript"

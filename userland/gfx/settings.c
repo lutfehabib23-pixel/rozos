@@ -532,8 +532,16 @@ static void graph(gfx_surface *s, int x, int y, int w, int h, const unsigned cha
     const struct ui_theme *T = ui_theme_get();
     int i, px = -1, py = 0, gy;
     ui_sunken(s, x, y, w, h, T->field);
-    for (gy = 1; gy < 4; gy++) gfx_fill_rect(s, x + 2, y + gy * h / 4, w - 4, 1, GFX_RGB(40, 46, 50));
+    /* ধাপ ৩৩গ: ঘরের রেখা থিমের পটভূমি আর লেখার মাঝামাঝি হালকা ধূসর (হালকা থিমে কালো নয়) */
+    {
+        uint32_t a = T->field, b = T->text_dim, gc;
+        gc = GFX_RGB((GFX_R(a) * 5 + GFX_R(b)) / 6, (GFX_G(a) * 5 + GFX_G(b)) / 6, (GFX_B(a) * 5 + GFX_B(b)) / 6);
+        for (gy = 1; gy < 4; gy++) gfx_fill_rect(s, x + 2, y + gy * h / 4, w - 4, 1, gc);
+    }
     if (count > HIST) count = HIST;
+    if (GFX_R(T->field) + GFX_G(T->field) + GFX_B(T->field) > 3 * 128)    /* ধাপ ৩৩গ: হালকা থিমে হালকা ভরাট */
+        fill = GFX_RGB((GFX_R(col) * 3 + GFX_R(T->field) * 7) / 10, (GFX_G(col) * 3 + GFX_G(T->field) * 7) / 10,
+                       (GFX_B(col) * 3 + GFX_B(T->field) * 7) / 10);
     for (i = HIST - count; i < HIST; i++) {
         int cx = x + 2 + (int)((long)(i) * (w - 5) / (HIST - 1));
         int cy = y + h - 3 - hv[i] * (h - 6) / 100;
@@ -737,9 +745,9 @@ static void page_processes(ui_ctx *u, int x, int y, int w, int h)
         read_procs();
         last_proc_read = u->now;
     }
-    /* ধাপ ২৩ক: কলামগুলো স্পেস দিয়ে সাজানো — সমান-চওড়া PSF ফন্টে */
-    gfx_text(u->s, gfx_font_default(), x, y + 4, "  PID  NAME             STATE        CPU time THR      MEMORY   CPU", T->text_dim);
-    ui_list_font(gfx_font_default());
+    /* ধাপ ২৩ক: কলামগুলো স্পেস দিয়ে সাজানো — সমান-চওড়া ফন্টে; ধাপ ৩৩গ: মসৃণ (TTF mono, না থাকলে PSF) */
+    gfx_text(u->s, gfx_font_mono(), x, y + 4, "  PID  NAME             STATE        CPU time THR      MEMORY   CPU", T->text_dim);
+    ui_list_font(gfx_font_mono());
     ui_do_list(u, x, y + 24, w - 10, h - 80, proc_ptrs, nprocs, &proc_sel, &proc_top);
     ui_list_font(NULL);
     {

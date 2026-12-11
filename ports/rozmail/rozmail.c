@@ -24,6 +24,7 @@
 #include <pthread.h>
 #include <termios.h>
 #include <dirent.h>
+#include <math.h>                  /* ধাপ ৩৩গ: আইকন */
 #include <sys/stat.h>
 #include <rozos.h>
 #include <rozui.h>
@@ -1594,12 +1595,68 @@ static void load_older(void)
 
 static int g_list_rows = 8;
 
+/* ধাপ ৩৩গ: Inbox-এ Outlook-এর মতো "Focused" আর "Other" — যন্ত্রে পাঠানো চিঠি (noreply, newsletter,
+ * notification ...) Other-এ। তালিকা দেখায় g_vw[] (g_hdrs-এর সূচক); g_htop এই তালিকার অবস্থান। */
+static int *g_vw, g_nv, g_vcap, g_tab;           /* g_tab: 0 Focused, 1 Other */
+
+static int is_other(const struct mc_header *m)
+{
+    static const char *const keys[] = { "noreply", "no-reply", "donotreply", "do-not-reply", "newsletter", "notification",
+                                        "mailer", "marketing", "news@", "info@", "updates@", "digest", "promo",
+                                        "alert", "bounce", "support@", "hello@", NULL };
+    char low[200];
+    int i;
+    for (i = 0; m->from[i] && i < (int)sizeof(low) - 1; i++) low[i] = (char)tolower((unsigned char)m->from[i]);
+    low[i] = '\0';
+    for (i = 0; keys[i]; i++) if (strstr(low, keys[i])) return 1;
+    return 0;
+}
+
+static int use_tabs(void) { return !g_searching && !strcmp(role_of(g_folder), "inbox"); }
+
+static void build_view(void)
+{
+    int k;
+    if (g_vcap < g_nhdrs + 1) {
+        int *nv = realloc(g_vw, sizeof(int) * (size_t)(g_nhdrs + 64));
+        if (!nv) return;
+        g_vw = nv;
+        g_vcap = g_nhdrs + 64;
+    }
+    g_nv = 0;
+    for (k = 0; k < g_nhdrs; k++)
+        if (!use_tabs() || is_other(&g_hdrs[k]) == g_tab) g_vw[g_nv++] = k;
+}
+
+static int view_pos(int k)
+{
+    int i;
+    for (i = 0; i < g_nv; i++) if (g_vw[i] == k) return i;
+    return -1;
+}
+
 static void draw_list(ui_ctx *u, int x, int y, int w, int h)
 {
     gfx_surface *S = u->s;
     int rh = 46, rows = h / rh, i, more_h = 0;
     int can_more = !g_searching && g_nhdrs > 0 && g_nhdrs < g_exists;
     gfx_fill_rect(S, x, y, w, h, C_LIST);
+    build_view();
+    if (use_tabs()) {                             /* ধাপ ৩৩গ: Focused | Other */
+        static const char *const tn[2] = { "Focused", "Other" };
+        int t, tx = x + 12;
+        for (t = 0; t < 2; t++) {
+            int tw = gfx_text_width(g_font, tn[t]);
+            if (ui_hover(u, tx - 6, y, tw + 12, 32)) gfx_fill_rect(S, tx - 6, y + 2, tw + 12, 28, C_HOVER);
+            gfx_text(S, g_font, tx, y + 7, tn[t], t == g_tab ? C_TEXT : C_DIM);
+            if (t == g_tab) { gfx_text(S, g_font, tx + 1, y + 7, tn[t], C_TEXT); gfx_fill_rect(S, tx, y + 28, tw, 3, C_ACCENT); }
+            if (ui_clicked(u, tx - 6, y, tw + 12, 32) && t != g_tab) { g_tab = t; g_htop = 0; build_view(); }
+            tx += tw + 24;
+        }
+        gfx_hline(S, x, y + 32, w, C_LINE);
+        y += 34;
+        h -= 34;
+    }
     if (can_more) more_h = 34;
     rows = (h - more_h) / rh;
     if (rows < 1) rows = 1;
@@ -1608,12 +1665,12 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h)
         g_htop += u->wheel * 3;
         u->wheel = 0;
     }
-    if (g_htop > g_nhdrs - rows) g_htop = g_nhdrs - rows;
+    if (g_htop > g_nv - rows) g_htop = g_nv - rows;
     if (g_htop < 0) g_htop = 0;
-    if (g_nhdrs > rows) w -= 14;                       /* ডানে স্ক্রলবারের জায়গা */
+    if (g_nv > rows) w -= 14;                          /* ডানে স্ক্রলবারের জায়গা */
     gfx_set_clip(S, x, y, w, h);
-    for (i = 0; i < rows && g_htop + i < g_nhdrs; i++) {
-        int k = g_htop + i, ry = y + i * rh;
+    for (i = 0; i < rows && g_htop + i < g_nv; i++) {
+        int k = g_vw[g_htop + i], ry = y + i * rh;
         const struct mc_header *m = &g_hdrs[k];
         char who[200], d[40], line[400];
         uint32_t tc = m->seen ? C_TEXT2 : C_TEXT;
@@ -1645,9 +1702,11 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h)
                 }
                 g_hdrs[k].marked = !g_hdrs[k].marked;
                 g_hsel = k;
-            } else if ((u->mods & GFX_MOD_SHIFT) && g_hsel >= 0) {   /* Shift+ক্লিক = মাঝের সব */
-                int a = g_hsel < k ? g_hsel : k, b = g_hsel < k ? k : g_hsel;
-                for (j = 0; j < g_nhdrs; j++) g_hdrs[j].marked = j >= a && j <= b;
+            } else if ((u->mods & GFX_MOD_SHIFT) && g_hsel >= 0) {   /* Shift+ক্লিক = মাঝের সব (দেখানো তালিকায়) */
+                int pa = view_pos(g_hsel), pk = g_htop + i;
+                int a = pa < 0 ? pk : (pa < pk ? pa : pk), b = pa < 0 ? pk : (pa < pk ? pk : pa);
+                for (j = 0; j < g_nhdrs; j++) g_hdrs[j].marked = 0;
+                for (j = a; j <= b && j < g_nv; j++) g_hdrs[g_vw[j]].marked = 1;
                 g_hsel = k;
                 {
                     int cnt = 0;
@@ -1679,15 +1738,15 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h)
         }
     }
     gfx_reset_clip(S);
-    if (!g_nhdrs) gfx_text(S, g_font, x + 14, y + 16, g_busy ? "Loading..." : (g_searching ? "Nothing found." : "No messages."), C_DIM);
-    if (can_more && g_htop + rows >= g_nhdrs) {
+    if (!g_nv) gfx_text(S, g_font, x + 14, y + 16, g_busy ? "Loading..." : (g_searching ? "Nothing found." : "No messages."), C_DIM);
+    if (can_more && g_htop + rows >= g_nv) {
         char lbl[80];
         snprintf(lbl, sizeof(lbl), "Load older (%ld more)", g_exists - g_nhdrs);
         if (ui_do_button(u, x + 10, y + h - more_h + 4, w - 20, 26, lbl)) load_older();
     }
-    if (g_nhdrs > rows) {
-        int maxtop = g_nhdrs - rows;
-        ui_do_vscroll(u, x + w + 2, y, 12, h - more_h, &g_htop, g_nhdrs, rows);
+    if (g_nv > rows) {
+        int maxtop = g_nv - rows;
+        ui_do_vscroll(u, x + w + 2, y, 12, h - more_h, &g_htop, g_nv, rows);
         if (g_htop > maxtop) g_htop = maxtop;
     }
 }
@@ -1756,9 +1815,9 @@ static void draw_reader(ui_ctx *u, int x, int y, int w, int h)
     gfx_hline(S, x + 8, ty, w - 16, C_LINE);
     ty += 8;
     /* লেখা */
-    if (g_wrap_w != w - 40 || !g_lines) {
+    if (g_wrap_w != w - 64 || !g_lines) {          /* ধাপ ৩৩গ: বাঁ দিকে দ্বিগুণ ফাঁক (১৬ → ৩২) */
         free(g_lines);
-        g_wrap_w = w - 40;
+        g_wrap_w = w - 64;
         g_nlines = wrap_text(g_font, g_view.text ? g_view.text : "", g_wrap_w, &g_lines);
     }
     rows = (y + h - ty - 4) / lh;
@@ -1770,10 +1829,33 @@ static void draw_reader(ui_ctx *u, int x, int y, int w, int h)
     for (i = 0; i < rows + 1 && g_ltop + i < g_nlines; i++) {
         const struct wline *l = &g_lines[g_ltop + i];
         uint32_t c = (l->n > 0 && l->p[0] == '>') ? C_DIM : GFX_RGB(20, 20, 20);
-        draw_wline(S, g_font, x + 16, ty + i * lh, l, c);
+        draw_wline(S, g_font, x + 32, ty + i * lh, l, c);
     }
     gfx_reset_clip(S);
     if (g_nlines > rows) ui_do_vscroll(u, x + w - 12, ty, 12, y + h - ty, &g_ltop, g_nlines, rows);
+}
+
+/* ধাপ ৩৩গ: টুলবারের ছোট আইকন (১৮ px) */
+static void icon_compose(gfx_surface *S, int x, int y, uint32_t c)
+{
+    gfx_rect(S, x, y + 4, 16, 12, c);                       /* খাম */
+    gfx_line(S, x, y + 4, x + 8, y + 11, c);
+    gfx_line(S, x + 15, y + 4, x + 8, y + 11, c);
+    gfx_fill_circle(S, x + 16, y + 3, 5, C_ACCENT);         /* + */
+    gfx_fill_rect(S, x + 14, y + 2, 5, 1, GFX_WHITE);
+    gfx_fill_rect(S, x + 16, y, 1, 5, GFX_WHITE);
+}
+
+static void icon_refresh(gfx_surface *S, int x, int y, uint32_t c)
+{
+    int a, px = -1, py = 0;
+    for (a = 40; a <= 330; a += 10) {                       /* ঘোরা তীর */
+        double r = a * 3.14159265 / 180;
+        int qx = x + 8 + (int)(7.5 * cos(r)), qy = y + 9 - (int)(7.5 * sin(r));
+        if (px >= 0) gfx_thick_line(S, px, py, qx, qy, 2, c);
+        px = qx; py = qy;
+    }
+    gfx_fill_triangle(S, x + 12, y + 1, x + 17, y + 6, x + 11, y + 8, c);
 }
 
 static int main_window(void)
@@ -1802,6 +1884,7 @@ static int main_window(void)
         gfx_surface *S = u->s;
         struct result *r = NULL;
         int act, top = UI_MENUBAR_H, sb = 24, fw = 190, lw;
+        const char *hint = NULL;                      /* ধাপ ৩৩গ: আইকন-বোতামের নাম অবস্থা-বারে */
         pthread_mutex_lock(&g_mx);
         if (g_res) { r = g_res; g_res = NULL; }
         pthread_mutex_unlock(&g_mx);
@@ -1819,10 +1902,15 @@ static int main_window(void)
         /* টুলবার */
         {
             int tx = 8, ty = top + 6;
-            if (ui_do_button(u, tx, ty, 110, 28, "New message")) act = M_NEW;
-            tx += 118;
-            if (ui_do_button(u, tx, ty, 80, 28, "Refresh")) act = M_REFRESH;
-            tx += 88;
+            /* ধাপ ৩৩গ: আইকন-বোতাম (নাম tooltip-এর মতো অবস্থা-বারে) */
+            if (ui_do_button(u, tx, ty, 40, 28, "")) act = M_NEW;
+            icon_compose(S, tx + 10, ty + 5, T->text);
+            if (ui_hover(u, tx, ty, 40, 28)) hint = "New message (Ctrl+N)";
+            tx += 46;
+            if (ui_do_button(u, tx, ty, 40, 28, "")) act = M_REFRESH;
+            icon_refresh(S, tx + 11, ty + 5, T->text);
+            if (ui_hover(u, tx, ty, 40, 28)) hint = "Check for mail (F5)";
+            tx += 50;
             gfx_text(S, g_small, tx + 6, ty + 6, "Search", T->text_dim);
             tx += 56;
             if (ui_do_textbox(u, tx, ty + 2, 240, g_search, sizeof(g_search)) == 2 && g_search[0] && !g_busy) {
@@ -1835,18 +1923,28 @@ static int main_window(void)
                 start_job(&j, "Searching");
             }
             if (g_searching && ui_do_button(u, tx + 248, ty, 70, 28, "Clear")) { g_search[0] = '\0'; refresh(); g_searching = 0; }
-            {
-                char who[400];
-                snprintf(who, sizeof(who), "%s", g_acct.email);
-                gfx_text(S, g_small, u->w - gfx_text_width(g_small, who) - 12, ty + 6, who, T->text_dim);
-            }
         }
         top += 40;
         /* ফোল্ডার — ৩১গ: নিজে আঁকা, হালকা ধূসর (আগে ui_do_list-এর গাঢ় রং) */
         {
-            int n = g_nfolders, h = u->h - top - sb, rh = 28, rows = h / rh;
+            int n = g_nfolders, h = u->h - top - sb, rh = 28, rows, ftop0 = top;
             gfx_fill_rect(S, 0, top, fw, h, C_FOLDERS);
             gfx_vline(S, fw, top, h, C_LINE);
+            /* ধাপ ৩৩গ: ওপরে অ্যাকাউন্ট (প্রথম অক্ষরের গোল ছবি + ঠিকানা), নিচে ফোল্ডার */
+            {
+                char fit[300], ini[2];
+                ini[0] = (char)toupper((unsigned char)(g_acct.email[0] ? g_acct.email[0] : '?'));
+                ini[1] = '\0';
+                gfx_fill_circle(S, 24, top + 22, 14, C_ACCENT);
+                gfx_text(S, g_font, 24 - gfx_text_width(g_font, ini) / 2, top + 13, ini, GFX_WHITE);
+                fit_text(g_small, g_acct.email, fw - 50, fit, sizeof(fit));
+                gfx_text(S, g_small, 44, top + 14, fit, C_TEXT);
+                gfx_hline(S, 8, top + 44, fw - 16, C_LINE);
+                top += 48;
+                h -= 48;
+            }
+            rows = h / rh;
+            (void)ftop0;
             if (!n) gfx_text(S, g_small, 12, top + 12, g_busy ? "Connecting..." : "Inbox", C_DIM);
             if (ui_hover(u, 0, top, fw, h) && u->wheel) { g_ftop += u->wheel; u->wheel = 0; }
             if (g_ftop > n - rows) g_ftop = n - rows;
@@ -1881,20 +1979,21 @@ static int main_window(void)
                          (unsigned long)(g_ptotal / 1048576), (unsigned long)(g_ptotal % 1048576 * 10 / 1048576),
                          (gfx_ticks_ms() - g_busy_since) / 1000);
             else if (g_busy) snprintf(s, sizeof(s), "%s...  %ld s", g_busy_what, (gfx_ticks_ms() - g_busy_since) / 1000);
-            else snprintf(s, sizeof(s), "%s", g_status);
+            else snprintf(s, sizeof(s), "%s", hint ? hint : g_status);
             ui_statusbar(S, 0, u->h - sb, u->w, sb, s);
         }
         /* কী */
         if (u->key) {
             int k = u->key, shift = u->mods & GFX_MOD_SHIFT;
-            if ((k == GFX_KEY_DOWN || k == GFX_KEY_UP) && shift && g_hsel >= 0 && g_hsel < g_nhdrs) {   /* ৩১গ: Shift+তীর = বাছাই বাড়ানো */
-                int nk = g_hsel + (k == GFX_KEY_DOWN ? 1 : -1);
-                if (nk >= 0 && nk < g_nhdrs) {
+            int vp = view_pos(g_hsel);                 /* ধাপ ৩৩গ: দেখানো তালিকায় অবস্থান */
+            if ((k == GFX_KEY_DOWN || k == GFX_KEY_UP) && shift && g_hsel >= 0 && g_hsel < g_nhdrs && vp >= 0) {   /* ৩১গ: Shift+তীর = বাছাই বাড়ানো */
+                int np = vp + (k == GFX_KEY_DOWN ? 1 : -1);
+                if (np >= 0 && np < g_nv) {
                     g_hdrs[g_hsel].marked = 1;
-                    g_hdrs[nk].marked = 1;
-                    g_hsel = nk;
-                    if (g_hsel >= g_htop + g_list_rows) g_htop = g_hsel - g_list_rows + 1;
-                    if (g_hsel < g_htop) g_htop = g_hsel;
+                    g_hdrs[g_vw[np]].marked = 1;
+                    g_hsel = g_vw[np];
+                    if (np >= g_htop + g_list_rows) g_htop = np - g_list_rows + 1;
+                    if (np < g_htop) g_htop = np;
                 }
                 k = 0;
             } else if (k == 1) {                      /* Ctrl+A = সব বাছাই */
@@ -1903,11 +2002,15 @@ static int main_window(void)
                 k = 0;
             } else if (k == GFX_KEY_DOWN || k == GFX_KEY_UP || k == GFX_KEY_HOME || k == GFX_KEY_END)
                 for (i = 0; i < g_nhdrs; i++) g_hdrs[i].marked = 0;
-            if (k == GFX_KEY_DOWN && g_hsel + 1 < g_nhdrs) { g_hsel++; if (g_hsel >= g_htop + g_list_rows) g_htop = g_hsel - g_list_rows + 1; open_message(g_hsel); }
-            else if (k == GFX_KEY_DOWN && g_nhdrs && g_hsel + 1 >= g_nhdrs) load_older();     /* শেষে Down = আরও পুরোনো */
-            else if (k == GFX_KEY_UP && g_hsel > 0) { g_hsel--; if (g_hsel < g_htop) g_htop = g_hsel; open_message(g_hsel); }
-            else if (k == GFX_KEY_HOME && g_nhdrs) { g_hsel = 0; g_htop = 0; open_message(0); }
-            else if (k == GFX_KEY_END && g_nhdrs) { g_hsel = g_nhdrs - 1; g_htop = g_hsel - g_list_rows + 1; open_message(g_hsel); }
+            if (k == GFX_KEY_DOWN && vp + 1 < g_nv) {
+                vp++; g_hsel = g_vw[vp];
+                if (vp >= g_htop + g_list_rows) g_htop = vp - g_list_rows + 1;
+                open_message(g_hsel);
+            }
+            else if (k == GFX_KEY_DOWN && g_nv && vp + 1 >= g_nv) load_older();     /* শেষে Down = আরও পুরোনো */
+            else if (k == GFX_KEY_UP && vp > 0) { vp--; g_hsel = g_vw[vp]; if (vp < g_htop) g_htop = vp; open_message(g_hsel); }
+            else if (k == GFX_KEY_HOME && g_nv) { g_hsel = g_vw[0]; g_htop = 0; open_message(g_hsel); }
+            else if (k == GFX_KEY_END && g_nv) { g_hsel = g_vw[g_nv - 1]; g_htop = g_nv - g_list_rows; if (g_htop < 0) g_htop = 0; open_message(g_hsel); }
             else if (k == GFX_KEY_PAGE_DOWN) g_ltop += 10;
             else if (k == GFX_KEY_PAGE_UP) g_ltop -= 10;
             else if (k == GFX_KEY_DELETE) act = M_DELETE;

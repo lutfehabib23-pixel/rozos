@@ -44,7 +44,11 @@ int main(void)
     static const char *const credits1 = "Limine, TinyCC, pdpmake, lwIP, BearSSL, Mbed TLS,";
     static const char *const credits2 = "Lua, zlib, stb, sbase, FreeType, DejaVu,";
     static const char *const credits3 = "kb_text_shape, Inter, JetBrains Mono, Noto";   /* ধাপ ২৩ক/খ */
-    char lines[8][160], all[1400], cpu[64], a[24], b[24];
+    /* ধাপ ৩৩গ: পরে যোগ হওয়া বাইরের কাজগুলো (প্যাকেজ আর ফন্ট) */
+    static const char *const credits4 = "libavrophonetic, GCC, binutils, SQLite, cJSON, SDL,";
+    static const char *const credits5 = "sdl2-compat, FFmpeg, NetSurf, expat, Fira Code, Roboto,";
+    static const char *const credits6 = "Open Sans, Source Sans/Serif, Hind Siliguri, Tiro Bangla";
+    char lines[8][160], all[1800], cpu[64], a[24], b[24];
     int nl = 0, i;
     struct utsname un;
     struct sysinfo si;
@@ -73,8 +77,12 @@ int main(void)
     strcat(all, "rozOS - a self-hosting 64-bit operating system\n");
     for (i = 0; i < nl; i++) { strcat(all, lines[i]); strcat(all, "\n"); }
     strcat(all, "License: MIT   github.com/lutfehabib23-pixel/rozos\n");
+    strcat(all, "Thanks to: ");                                 /* ধাপ ৩৩গ */
+    strcat(all, credits1); strcat(all, " "); strcat(all, credits2); strcat(all, " "); strcat(all, credits3);
+    strcat(all, ", "); strcat(all, credits4); strcat(all, " "); strcat(all, credits5); strcat(all, " ");
+    strcat(all, credits6); strcat(all, "\n");
 
-    if (gfx_init_window("About rozOS", 560, 470) < 0) {
+    if (gfx_init_window("About rozOS", 560, 530) < 0) {
         fputs(all, stdout);                      /* ডেস্কটপ ছাড়া: শুধু লেখা */
         return 0;
     }
@@ -119,6 +127,9 @@ int main(void)
         gfx_text(U.s, NULL, 20, y + 38, credits1, T->text_dim);
         gfx_text(U.s, NULL, 20, y + 56, credits2, T->text_dim);
         gfx_text(U.s, NULL, 20, y + 74, credits3, T->text_dim);
+        gfx_text(U.s, NULL, 20, y + 92, credits4, T->text_dim);
+        gfx_text(U.s, NULL, 20, y + 110, credits5, T->text_dim);
+        gfx_text(U.s, NULL, 20, y + 128, credits6, T->text_dim);
         if (ui_do_button(&U, U.w - 200, U.h - 42, 88, 28, "Copy")) ui_clip_set(all, (int)strlen(all));
         if (ui_do_button(&U, U.w - 104, U.h - 42, 88, 28, "Close") || U.key == GFX_KEY_ESC || U.key == '\n')
             ui_quit(&U);

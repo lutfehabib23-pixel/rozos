@@ -1420,6 +1420,20 @@ static void dlg_frame(struct dlg *d, const char *title)
     if (d->snap) gfx_blit(s, 0, 0, d->snap, 0, 0, -1, -1);
     else gfx_clear(s, t->window_bg);
     gfx_fill_rect_alpha(s, 0, 0, d->u.w, d->u.h, GFX_RGBA(0, 0, 0, 90));
+    if (t->flat) {                               /* ধাপ ৩৩গ: Modern — Win11-এর dialog: গোল, সমতল, ছায়া */
+        int i;
+        for (i = 6; i >= 1; i--)
+            gfx_round_rect(s, d->x - i, d->y - i + 2, d->w + 2 * i, d->h + 2 * i, (t->radius ? t->radius : 8) + i,
+                           GFX_RGBA(0, 0, 0, 10 + (6 - i) * 6));
+        gfx_fill_round_rect(s, d->x, d->y, d->w, d->h, t->radius ? t->radius : 8, t->window_bg);
+        gfx_round_rect(s, d->x, d->y, d->w, d->h, t->radius ? t->radius : 8, t->line);
+        gfx_fill_rect(s, d->x + 1, d->y + d->h - 52, d->w - 2, 44, t->face);     /* বোতামের সারি */
+        gfx_fill_round_rect(s, d->x + 1, d->y + d->h - 16, d->w - 2, 15, t->radius ? t->radius : 8, t->face);
+        gfx_set_clip(s, d->x + 3, d->y + 3, d->w - 6, 24);
+        gfx_text(s, NULL, d->x + 16, d->y + 10, title ? title : "", t->text);
+        gfx_reset_clip(s);
+        return;
+    }
     ui_panel(s, d->x, d->y, d->w, d->h, t->face, 1);
     gfx_gradient_v(s, d->x + 3, d->y + 3, d->w - 6, 22, t->title_a1, t->title_a2);
     gfx_set_clip(s, d->x + 3, d->y + 3, d->w - 6, 22);
@@ -1443,6 +1457,15 @@ static void dlg_close(struct dlg *d)
 /* বার্তা-বাক্সের ছোট চিহ্ন */
 static void mb_symbol(gfx_surface *s, int x, int y, int type)
 {
+    /* ধাপ ৩৩গ: আসল আইকন (/usr/share/icons/dialog-*.png) — না থাকলে নিচের আঁকা চিহ্ন */
+    {
+        gfx_surface *img = ui_icon_image((type & UI_MB_ERROR) ? "dialog-error" : (type & UI_MB_WARN) ? "dialog-warning" :
+                                         (type & UI_MB_QUESTION) ? "dialog-question" : "dialog-info", 32);
+        if (img) {
+            gfx_blit_alpha(s, x, y, img, 0, 0, img->w, img->h);
+            return;
+        }
+    }
     uint32_t c = (type & UI_MB_ERROR) ? GFX_RGB(200, 50, 50) : (type & UI_MB_WARN) ? GFX_RGB(220, 170, 40)
                : (type & UI_MB_QUESTION) ? GFX_RGB(85, 120, 170) : GFX_RGB(85, 93, 80);
     const char *ch = (type & UI_MB_ERROR) ? "x" : (type & UI_MB_WARN) ? "!" : (type & UI_MB_QUESTION) ? "?" : "i";
@@ -1457,6 +1480,13 @@ static void mb_symbol(gfx_surface *s, int x, int y, int type)
 }
 
 int ui_msgbox(const char *title, const char *text, int type)
+{
+    return ui_msgbox_ex(title, text, type, NULL);
+}
+
+/* ধাপ ৩৩গ: নিজের বোতামের নাম (labels[0..2], NULL = সাধারণ নাম) — ফেরত তবুও UI_YES/UI_NO/UI_CANCEL
+ * (প্রথম/দ্বিতীয়/তৃতীয় বোতাম), যেমন Replace / Skip / Stop */
+int ui_msgbox_ex(const char *title, const char *text, int type, const char *const *labels)
 {
     static const char *const names[4][3] = {
         { "OK", NULL, NULL }, { "OK", "Cancel", NULL }, { "Yes", "No", NULL }, { "Yes", "No", "Cancel" }
@@ -1500,7 +1530,8 @@ int ui_msgbox(const char *title, const char *text, int type)
         }
         bx = d.x + d.w - nb * 92 - 10;
         for (i = 0; i < nb; i++)
-            if (ui_do_button(&d.u, bx + i * 92, d.y + d.h - 40, 84, 28, names[kind][i])) answer = vals[kind][i];
+            if (ui_do_button(&d.u, bx + i * 92, d.y + d.h - 40, 84, 28,
+                             labels && labels[i] ? labels[i] : names[kind][i])) answer = vals[kind][i];
         if (d.u.key == '\n') answer = vals[kind][0];
         else if (d.u.key == GFX_KEY_ESC) answer = kind == 0 ? UI_OK : kind == 2 ? UI_NO : UI_CANCEL;
         else if ((d.u.key == 'y' || d.u.key == 'Y') && kind >= 2) answer = UI_YES;

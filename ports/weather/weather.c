@@ -627,8 +627,29 @@ static void sky_colors(const struct weather *w, uint32_t *top, uint32_t *bot)
     *bot = shade(br, bg_, bb, pct);
 }
 
+/* ধাপ ৩৩গ: হালকা থিম — আকাশ ফিকে, লেখা গাঢ়, কার্ড সাদা কাচ */
+static int light_theme(void)
+{
+    const struct ui_theme *T = ui_theme_get();
+    return GFX_R(T->window_bg) + GFX_G(T->window_bg) + GFX_B(T->window_bg) > 3 * 150;
+}
+
+static uint32_t lighten(uint32_t c, int pct)
+{
+    return GFX_RGB(GFX_R(c) + (255 - GFX_R(c)) * pct / 100, GFX_G(c) + (255 - GFX_G(c)) * pct / 100,
+                   GFX_B(c) + (255 - GFX_B(c)) * pct / 100);
+}
+
 static void card(gfx_surface *s, int x, int y, int w, int h)
 {
+    if (light_theme()) {
+        gfx_fill_rect_alpha(s, x, y, w, h, GFX_RGBA(255, 255, 255, 150));
+        gfx_fill_rect_alpha(s, x, y, w, 1, GFX_RGBA(255, 255, 255, 220));
+        gfx_fill_rect_alpha(s, x, y + h - 1, w, 1, GFX_RGBA(0, 0, 0, 30));
+        gfx_fill_rect_alpha(s, x, y, 1, h, GFX_RGBA(0, 0, 0, 18));
+        gfx_fill_rect_alpha(s, x + w - 1, y, 1, h, GFX_RGBA(0, 0, 0, 18));
+        return;
+    }
     /* হালকা কাচের (frosted glass) মতো: স্বচ্ছ ছায়া + ওপরে আলোর ঝিলিক + সরু উজ্জ্বল ধার */
     gfx_fill_rect_alpha(s, x, y, w, h, GFX_RGBA(0, 0, 0, 34));
     gfx_fill_rect_alpha(s, x, y, w, h / 2, GFX_RGBA(255, 255, 255, 16));
@@ -824,6 +845,12 @@ int main(int argc, char **argv)
         const struct weather *wx = &g_wx;
 
         sky_colors(wx, &top, &bot);
+        if (light_theme()) {                     /* ধাপ ৩৩গ */
+            top = lighten(top, 62); bot = lighten(bot, 72);
+            white = ui_theme_get()->text; dim = ui_theme_get()->text_dim;
+        } else {
+            white = GFX_WHITE; dim = GFX_RGB(226, 233, 245);
+        }
         gfx_gradient_v(s, 0, 0, W, H, top, bot);
         act = ui_menubar(u, 0, 0, W, menus, 3);
 
@@ -955,7 +982,7 @@ int main(int argc, char **argv)
         /* ---------- নিচের অবস্থা-রেখা ---------- */
         if (g_pending) snprintf(buf, sizeof buf, "Fetching weather...");
         else snprintf(buf, sizeof buf, "%s", g_status);
-        text_at(s, g_small, m, H - 20, buf, g_status_err && !g_pending ? GFX_RGB(255, 200, 180) : dim);
+        text_at(s, g_small, m, H - 20, buf, g_status_err && !g_pending ? (light_theme() ? GFX_RGB(180, 40, 30) : GFX_RGB(255, 200, 180)) : dim);
         snprintf(buf, sizeof buf, "Open-Meteo.com");
         text_at(s, g_small, W - m - text_w(g_small, buf), H - 20, buf, dim);
 

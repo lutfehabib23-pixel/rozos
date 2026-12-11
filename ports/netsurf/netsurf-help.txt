@@ -29,6 +29,16 @@ For YouTube a separate player (rozTube) is planned; for mail use rozmail.
 No sound, no video inside pages. Bengali text on web pages is not shown yet
 (the browser uses one font per style).
 
+== "Please enable JavaScript" ==
+Some sites first send a small JavaScript "bot check" page (Anubis,
+Cloudflare). NetSurf on rozOS calls itself "NetSurf/3.12 (rozOS)" - not
+"Mozilla" - so many of these checks (Anubis, used by the OSDev wiki and
+other sites) let it in without the puzzle. Sites that are made only of
+JavaScript (Google search, YouTube, Facebook, Gmail) still need a browser
+with a full JavaScript engine; use html.duckduckgo.com for searching.
+NetSurf messages go to the kernel console only for real errors; run
+`netsurf -v URL` in a terminal to see everything.
+
 == Files ==
   /usr/share/netsurf/Choices   settings (start page, window size)
   /usr/share/netsurf/*.css     the default style sheets
