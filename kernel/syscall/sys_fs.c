@@ -27,6 +27,7 @@
 #include <rozos/timer.h>
 #include <rozos/ext2.h>
 #include <rozos/bootinfo.h>
+#include <rozos/hda.h>
 #include <arch/x86_64/cpu.h>
 
 #define IO_CHUNK (64 * 1024)
@@ -1189,6 +1190,8 @@ static int64_t sys_ioctl(struct interrupt_frame *f, uint64_t fd, uint64_t req, u
         if (vn) {
             const char *nm = devfs_vnode_name(vn);
             vnode_unref(vn);
+            if (nm && (!strcmp(nm, "dsp") || !strcmp(nm, "mixer")))     /* ধাপ ৩৩খ: শব্দ (OSS) */
+                return hda_ioctl(!strcmp(nm, "mixer"), req, arg, copy_from_user, copy_to_user);
             if (nm && (!strcmp(nm, "console") || !strcmp(nm, "serial0"))) {
                 int r = ttyctl_ioctl(!strcmp(nm, "console") ? console_ttyctl() : serial_ttyctl(),
                                      req, arg, copy_from_user, copy_to_user);

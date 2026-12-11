@@ -43,6 +43,7 @@
 #include <rozos/block.h>
 #include <rozos/ahci.h>
 #include <rozos/nvme.h>
+#include <rozos/hda.h>
 #include <rozos/usb.h>
 #include <rozos/fat.h>
 #include <rozos/buildinfo.h>
@@ -64,7 +65,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.33.1-phase33a"
+#define ROZOS_VERSION "0.33.2-phase33b"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -759,6 +760,19 @@ static void init_storage(void)
     if (n > 0) {
         ksnprintf(msg, sizeof(msg), "USB: %d xHCI controller(s); keyboard, mouse and pen drives (lsusb)", n);
         print_ok(msg);
+    }
+    /* ধাপ ৩৩খ: শব্দ — Intel HD Audio (/dev/dsp, /dev/mixer) */
+    {
+        struct hda_info hi;
+        hda_init();
+        hda_get_info(&hi);
+        if (hi.present) {
+            ksnprintf(msg, sizeof(msg), "Sound: HD Audio %04x:%04x, codec %08x (%s) - /dev/dsp",
+                      hi.vendor, hi.device, (unsigned)hi.codec_id, hi.desc);
+            print_ok(msg);
+        } else if (hi.controllers) {
+            print_ok("Sound: HD Audio controller found, but no analog output (help sound)");
+        }
     }
     {
         size_t disks = block_device_count();          /* partition যোগ হওয়ার আগের সংখ্যা */

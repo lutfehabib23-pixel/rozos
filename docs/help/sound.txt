@@ -1,0 +1,57 @@
+# Sound - Intel HD Audio (phase 33b)
+rozOS plays sound through HD Audio (HDA), the sound chip of almost every
+PC since 2004: Intel, AMD (the test PC: AMD 1022:1487 with a Realtek ALC887
+codec) and QEMU's intel-hda. The kernel finds the card at boot ("Sound:
+HD Audio ..." in the boot log) and makes two devices:
+  /dev/dsp     write sound here (OSS style, like old Linux)
+  /dev/mixer   the volume
+
+== Try it ==
+  play --tone            a 440 Hz tone: left, right, then both speakers
+  play --tone 1000 3     1000 Hz for 3 seconds
+  play music.wav         a WAV file (PCM 8/16/24/32-bit, any rate, 1-8 channels)
+  play --info            is there a sound card, and the volume
+  volume                 show the volume;  volume 60  /  volume 80 50 (left right)
+  volume mute / unmute
+The speaker in the taskbar tray: click = mute / unmute, mouse wheel on it
+= louder / softer, the tooltip shows the volume. No card or driver = red x.
+
+== Which outputs ==
+The driver turns on every analog output of the codec: the green line out
+at the back, the front headphone jack and built-in speakers. HDMI and
+digital outputs (SPDIF) are not used yet. A PC with a graphics card has a
+second HD Audio controller for HDMI only; rozOS skips it and takes the one
+with analog outputs. `dmesg | grep hda` shows what was found:
+  hda: 1022:1487 gcap ... codecs 0x1
+  hda: codec 0 id 10ec0887
+  hda: codec 0 pin 0x14 (line out, jack) -> DAC 0x2 via 2 node(s)
+
+== Writing a program ==
+  #include <sys/soundcard.h>
+  int fd = open("/dev/dsp", O_WRONLY);
+  int fmt = AFMT_S16_LE, ch = 2, hz = 48000;
+  ioctl(fd, SNDCTL_DSP_SETFMT, &fmt);     /* always 16-bit little endian */
+  ioctl(fd, SNDCTL_DSP_CHANNELS, &ch);    /* 1 or 2 */
+  ioctl(fd, SNDCTL_DSP_SPEED, &hz);       /* the card's nearest rate comes back */
+  write(fd, samples, bytes);              /* waits while the buffer is full */
+  ioctl(fd, SNDCTL_DSP_SYNC, 0);          /* wait until everything is heard */
+Also SNDCTL_DSP_GETOSPACE (free bytes, for programs that must not wait),
+SNDCTL_DSP_GETODELAY (bytes not yet heard - for keeping video in step),
+SNDCTL_DSP_RESET, SNDCTL_DSP_NONBLOCK, poll() for POLLOUT. The source of
+`play` is a full example: /usr/src (userland/coreutils/play.c in the tree).
+
+== How it works ==
+The kernel resets the controller, talks to the codec with CORB/RIRB
+"verbs", follows the codec's widget graph from each output pin to a DAC,
+opens the amplifiers and turns on EAPD (the external amplifier). One
+output stream plays a 64 KiB ring buffer by DMA (16 parts). There are no
+sound interrupts: a writer looks at the card's position (LPIB) to know how
+much room there is, and the system timer clears what was already played,
+so silence follows when a program stops writing. The stream stops by
+itself two seconds after the last sound.
+
+== Limits ==
+- Only one program at a time should play (no mixing yet).
+- No recording (microphone) yet, no HDMI sound.
+- The volume is done in software (0-100 %); turn up the speakers too.
+- rozplay, ffplay and SDL programs get sound in the next phase (33c).

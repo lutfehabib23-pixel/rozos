@@ -100,5 +100,6 @@ Type [[help|how to use this viewer]] if you are new here.
   [[syscalls]]        how programs talk to the kernel
   [[random]]          /dev/urandom and getrandom()
   [[kernel]]          the big picture: boot, memory, scheduler, drivers
+  [[sound]]           sound: HD Audio driver, play, volume, /dev/dsp (phase 33b)
   [[smp]]             all CPU cores: smptest, kmon cpus, SMP=4, smpidle/nosmp (phase 20)
   [[boot]]            what happens from power-on to the shell prompt

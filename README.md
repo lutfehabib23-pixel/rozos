@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.33.1-phase33a**).
+> Status: hobby / educational OS, under active development (current: **0.33.2-phase33b**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -21,7 +21,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 | **Processes** | **Task Manager** (Ctrl+Shift+Esc or Ctrl+Alt+Del: end / force end, sort by CPU or memory), CPU/memory graphs per core (Settings > Performance), process groups and sessions, Ctrl+C to the foreground job, real signal handlers (`sigaction`, SA_SIGINFO, SA_RESTART, masks, `sigsuspend`, `sigaltstack`, `alarm`/`setitimer`, SIGCHLD, SIGWINCH, catching SIGSEGV/SIGFPE) |
 | **Filesystems** | VFS, ext2 (read/write root), FAT16/32, exFAT (read/write), NTFS (read-only), devfs, tmpfs, initrd (the whole system on the ISO, a 5 MB rescue system on the disk); `rename()`, `mount`/`umount`, automatic mounting of internal and USB disks under `/mnt`, immutable files; write-back block cache (16 MB) with `sync` |
 | **IPC** | pipes, `poll`, `select`, shared memory (`shm_open` + `mmap MAP_SHARED`), PTYs, Unix domain sockets |
-| **Drivers** | PCI, ACPI (power off, restart), PS/2 keyboard and mouse, serial, VGA/framebuffer console with PSF2 fonts, AHCI (SATA) and NVMe disks, USB xHCI (pen drives with error recovery, keyboards, mice with wheel, hot-plug), e1000/e1000e and Realtek RTL8111/8168 network |
+| **Drivers** | PCI, ACPI (power off, restart), PS/2 keyboard and mouse, serial, VGA/framebuffer console with PSF2 fonts, AHCI (SATA) and NVMe disks, USB xHCI (pen drives with error recovery, keyboards, mice with wheel, hot-plug), e1000/e1000e and Realtek RTL8111/8168 network, **Intel HD Audio sound** (`/dev/dsp` and `/dev/mixer` like OSS, `play`, `volume`, the tray speaker) |
 | **Network** | lwIP TCP/IP (256 KiB TCP window), DHCP, DNS, BSD sockets, TLS 1.3 + 1.2 with Mbed TLS (HTTPS; BearSSL as an option), HTTP POST/PUT/DELETE, cookies and gzip in `rozhttp`/`http-get`, TLS sockets for other protocols (`rozhttp_sock_*`), clock sync over the internet (`rozntp`, SNTP) |
 | **Web** | **NetSurf** package: a web browser in a window - HTML, CSS, JPEG/PNG/GIF/SVG pictures, forms, cookies, HTTPS with TLS 1.3 (through rozOS's own HTTP library), opens `.html` files from Files; no JavaScript |
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS (Gmail with an App Password, or any server), folders, reading HTML and Bengali mail, reply/forward, attachments (big ones load part by part), multi-select delete, search, unread count in the top panel at start-up |
@@ -159,7 +159,7 @@ config.mk      build settings (CROSS, KVM, QEMU flags, memory)
 Contributions of all sizes are welcome: bug reports, help pages, drivers, ported programs.
 
 **Good places to start**
-- **Sound:** an Intel HD Audio (HDA) driver (the test PC has a Realtek ALC887 codec).
+- **Sound:** mixing several programs, recording, HDMI sound (the HD Audio driver plays through analog outputs today).
 - **Kernel:** let more of the kernel itself run on several cores (today kernel work runs on CPU 0 - `help smp`), copy-on-write `fork`, IPv6.
 - **Install:** BIOS (non-UEFI) boot for `rozinstall`, and USB Attached SCSI (UAS) for faster USB 3 disks.
 - **Tools:** a debugger (ptrace + Code), `rozpkg pack`/`publish` to make and upload packages from inside rozOS.
@@ -189,7 +189,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 ## Known issues
 - KVM: an `iretq` #GP fault was seen during the in-OS kernel build. It is caught and logged (and a damaged GDT is repaired) instead of panicking; KVM stays off by default until confirmed. (A similar fault on AMD CPUs was found and fixed in phase 19k.)
 - Programs run on all CPU cores, but the kernel's own work (syscalls except a few fast ones, drivers) runs on CPU 0, so programs that mostly call the kernel (file copy) are not faster with more cores (`help smp`).
-- No sound driver yet (the speaker icon in the tray shows "x"); videos play without sound.
+- Sound plays through the HD Audio driver, but rozplay, ffplay and SDL programs do not use it yet (next phase); one program at a time, no recording.
 - `kmon` (kernel monitor) works only on the text console or serial line.
 - On an ISO pen drive `kinstall` cannot add kernels (the ISO is read-only); use the disk image, or install rozOS on a disk with `rozinstall`.
 - Bengali is not yet shown in the terminal or in `edit`.

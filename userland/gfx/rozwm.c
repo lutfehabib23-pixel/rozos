@@ -41,6 +41,8 @@
 #include <rozlock.h>          /* ধাপ ১৯ছ: লক করা ফোল্ডার, .hidden */
 #include <rozos.h>            /* ধাপ ২১: rozos_netinfo (tray) */
 #include <rozbn.h>            /* ধাপ ২৩গ: বা/EN */
+#include <sys/ioctl.h>
+#include <sys/soundcard.h>     /* ধাপ ৩৩খ: tray-এর শব্দ (/dev/mixer) */
 
 #define MAXWIN    32
 #define MAXCLI    32
@@ -1767,6 +1769,44 @@ static int task_count(void)
     return n;
 }
 
+/* ধাপ ৩৩খ: শব্দ — −1 = ড্রাইভার নেই, নইলে ভলিউম ০–১০০ (বাম) */
+static int snd_vol = -1, snd_saved = 0x6464;
+
+static void update_snd(void)
+{
+    int m = open("/dev/mixer", O_RDONLY), v = -1;
+    if (m >= 0) {
+        int x = 0;
+        if (ioctl(m, SOUND_MIXER_READ_VOLUME, &x) == 0) v = x & 0xFF;
+        close(m);
+    }
+    if (v != snd_vol) {
+        snd_vol = v;
+        damage(W - TRAY_W, H - TASK_H, TRAY_W, TASK_H);
+    }
+}
+
+/* ক্লিক: mute ↔ আগের ভলিউম; চাকা: ±১০% */
+static void snd_change(int click, int step)
+{
+    int m = open("/dev/mixer", O_RDWR), v = 0, l;
+    if (m < 0) return;
+    if (ioctl(m, SOUND_MIXER_READ_VOLUME, &v) == 0) {
+        if (click) {
+            if ((v & 0xFF) || (v >> 8)) { snd_saved = v; v = 0; }
+            else v = snd_saved ? snd_saved : 0x6464;
+        } else {
+            l = (v & 0xFF) + step;
+            if (l < 0) l = 0;
+            if (l > 100) l = 100;
+            v = l | (l << 8);
+        }
+        ioctl(m, SOUND_MIXER_WRITE_VOLUME, &v);
+    }
+    close(m);
+    update_snd();
+}
+
 static void update_net(void)
 {
     struct rozos_netinfo ni;
@@ -1816,12 +1856,21 @@ static void draw_tray(void)
         gfx_thick_line(S, x + 12, y + 8, x + 18, y + 14, 2, xr);
         gfx_thick_line(S, x + 18, y + 8, x + 12, y + 14, 2, xr);
     }
-    /* শব্দ: স্পিকার; ড্রাইভার নেই বলে x */
+    /* শব্দ: স্পিকার; ড্রাইভার নেই বা mute হলে লাল x, নইলে ভলিউম অনুযায়ী ১–৩টা ঢেউ (ধাপ ৩৩খ) */
     x += 32;
-    gfx_fill_rect(S, x + 1, y + 5, 4, 6, T->text_dim);
-    gfx_fill_triangle(S, x + 4, y + 8, x + 10, y + 2, x + 10, y + 14, T->text_dim);
-    gfx_line(S, x + 12, y + 5, x + 17, y + 11, GFX_RGB(220, 80, 70));
-    gfx_line(S, x + 17, y + 5, x + 12, y + 11, GFX_RGB(220, 80, 70));
+    {
+        uint32_t sc = snd_vol < 0 ? T->text_dim : T->text;
+        gfx_fill_rect(S, x + 1, y + 5, 4, 6, sc);
+        gfx_fill_triangle(S, x + 4, y + 8, x + 10, y + 2, x + 10, y + 14, sc);
+        if (snd_vol <= 0) {
+            gfx_line(S, x + 12, y + 5, x + 17, y + 11, GFX_RGB(220, 80, 70));
+            gfx_line(S, x + 17, y + 5, x + 12, y + 11, GFX_RGB(220, 80, 70));
+        } else {
+            gfx_line(S, x + 12, y + 6, x + 12, y + 10, sc);
+            if (snd_vol > 33) { gfx_line(S, x + 14, y + 4, x + 15, y + 8, sc); gfx_line(S, x + 15, y + 8, x + 14, y + 12, sc); }
+            if (snd_vol > 66) { gfx_line(S, x + 17, y + 2, x + 18, y + 8, sc); gfx_line(S, x + 18, y + 8, x + 17, y + 14, sc); }
+        }
+    }
 }
 
 /* ধাপ ৩২ঘ: Modern taskbar — সমতল, মাঝখানে; হোভার/সক্রিয় = গোল হালকা পটভূমি, চালু = ছোট নীল দাগ */
@@ -1966,7 +2015,14 @@ static void taskbar_hover(void)
         set_tip(t, mx);
         return;
     }
-    if (mx >= W - TRAY_W + 64) { set_tip("Sound: no sound driver yet", mx); return; }
+    if (mx >= W - TRAY_W + 64) {                              /* ধাপ ৩৩খ */
+        char tip[96];
+        if (snd_vol < 0) snprintf(tip, sizeof(tip), "Sound: no sound card driver (help sound)");
+        else if (snd_vol == 0) snprintf(tip, sizeof(tip), "Sound: muted - click to unmute");
+        else snprintf(tip, sizeof(tip), "Sound: %d%% - click to mute, wheel = louder/softer", snd_vol);
+        set_tip(tip, mx);
+        return;
+    }
     set_tip("", 0);
 }
 
@@ -2259,6 +2315,7 @@ static void taskbar_click(int x, int y, int button)
             rozbn_toggle();
             update_net();
         } else if (x < W - TRAY_W + 64) spawn("settings network");
+        else snd_change(1, 0);                   /* ধাপ ৩৩খ: শব্দ mute/unmute */
         return;
     }
     for (i = 0; i < MAXWIN; i++) {
@@ -2340,6 +2397,10 @@ static void mouse_event(const gfx_event *ev)
     }
 
     if (menu_open && modern() && ev->type == GFX_EV_MOUSE_WHEEL) { menu_wheel(ev->wheel); return; }   /* ধাপ ৩২চ */
+    if (ev->type == GFX_EV_MOUSE_WHEEL && my >= H - TASK_H && mx >= W - TRAY_W + 64 && snd_vol >= 0) {
+        snd_change(0, ev->wheel < 0 ? 10 : -10);       /* ধাপ ৩৩খ: tray-এর স্পিকারে চাকা = ভলিউম */
+        return;
+    }
     if (menu_mouse(ev->type, mx, my)) return;
     if (ctx_mouse(ev->type, mx, my)) return;     /* ধাপ ১৯চ */
 
@@ -2718,6 +2779,7 @@ int main(int argc, char **argv)
             if (conf_changed()) { load_config(); damage(0, 0, W, H); }
             if (load_user_icons()) damage_icons();
             update_net();                        /* ধাপ ২১: tray-এর নেটওয়ার্ক চিহ্ন */
+            update_snd();                        /* ধাপ ৩৩খ: শব্দ (volume কমান্ডে বদলালেও) */
             if (load_applets()) damage(0, 0, W, PANEL_H);   /* ধাপ ৩০ঘ */
             if (++autostart_tick >= 10) { autostart_tick = 0; autostart_scan(); }
         }
