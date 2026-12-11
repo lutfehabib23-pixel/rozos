@@ -35,21 +35,35 @@ You can also just ask, e.g. "why does the sound stop?" or "is my network
 card working?" - Claude decides which logs to read.
 From a terminal: `rozclaude --check`, or `rozclaude -p "question"`.
 
-== What Claude may do ==
+== What Claude may do (rozClaude 1.0.2) ==
 Every step shows in the chat: "> run: dmesg | grep hda", then "ok, 812
-bytes" (or "x" if it was not done).
+bytes" (or "x" if it was not done, with the reason).
   at once:  read-only commands (dmesg, cat, ls, grep, head, tail, wc, df,
-            ifconfig, rozlog, rozpkg list/info ...; no > < ; & ` $),
-            kmon (the kernel's read-only list), reading files, saving
-            reports
-  asks you: everything else - writing files, other commands, reading
-            secret files (~/.config, keys, cookies)
+            ifconfig, rozlog, lsusb, rozpkg list/info ...), kmon (the
+            kernel's read-only list), reading files, saving reports,
+            building with tcc/gcc/g++ inside the work folder
+  asks you: write_file (only inside the work folder), make, running a
+            program Claude built (./hello), reading secret files
             Allow = do it, Skip = not this one, Stop = stop the task
+  never:    changing anything outside ~/rozClaude/work - rm, mv, cp,
+            chmod, mkdir, dd, tee, mount, kinstall, rozinstall, rozpkg
+            install/remove, > to other places, ; ` $ - and the NVMe drive
+            (/dev/nvme*, /mnt/nvme*), not even reading it. Claude then
+            tells you the command, so you can run it yourself.
+All commands run in ~/rozClaude/work (made on start).
 Settings > "Ask before every command" makes every command ask.
 In the terminal (-p, --check) only the "at once" things run.
 Commands stop after 120 s; long output is cut (start and end kept).
 What Claude reads is sent to Anthropic - do not ask it to read
 passwords or private files.
+
+== Saving tokens (1.0.2) ==
+The status bar shows this session's tokens: "in 5.0k (95% cached),
+out 0.6k". The tools, the instructions and the chat so far are cached
+(prompt caching): later steps read them for about a tenth of the price.
+Tool output is cut at 16 KB, files at 20 KB, a question stops after 15
+steps, and only the last ~160 KB of the chat is sent. Ask narrow
+questions ("check the USB log") and start a New chat for a new topic.
 
 == Other ==
 Ctrl+Enter or Ask sends; Enter = new line. F2 copies the last answer,

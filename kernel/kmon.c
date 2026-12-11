@@ -891,7 +891,8 @@ static void cmd_help(void)
             "  exit           back to the shell (when started as /bin/kmon)\n"
             "  net            network cards, addresses and counters\n"
             "  nic            network driver details: chip, registers, link, init log\n"
-            "  usbstat [reset] USB disk speed: commands, time, waits, errors\n"
+            "  usbstat [reset] USB disk speed: commands, time, waits, errors (and USB audio)\n"
+            "  uaudio tone [ms] play a 440 Hz test tone on a USB speaker/headset\n"
             "  screenshot      save the screen as PNG (/home/Pictures/Screenshots, + USB stick)\n"
             "  bootlog        everything the kernel printed while booting (quiet boot)\n"
             "  netlog [dhcp]  network events, DHCP frames, last 32 frames, DHCP counters\n"
@@ -1052,6 +1053,14 @@ static void run_command(int argc, char **argv)
         cmd_net();
     } else if (!strcmp(cmd, "nic")) {
         cmd_nic();                               /* ধাপ ২২ */
+    } else if (!strcmp(cmd, "uaudio")) {        /* ধাপ ৩৩ড */
+        uint64_t v = 1000;
+        int ms;
+        if (argc > 2) parse_uint(argv[2], &v);
+        ms = v > 60000 ? 60000 : (int)v;
+        if (argc < 2 || strcmp(argv[1], "tone")) kprintf("usage: uaudio tone [ms]   (details: usbstat)\n");
+        else if (uaudio_tone(ms) < 0) kprintf("no USB speaker or headset\n");
+        else kprintf("playing 440 Hz for %d ms on the USB speaker\n", ms);
     } else if (!strcmp(cmd, "usbstat")) {
         usb_stat_dump(argc > 1 && !strcmp(argv[1], "reset"));   /* ধাপ ২৪ঘ */
     } else if (!strcmp(cmd, "screenshot")) {

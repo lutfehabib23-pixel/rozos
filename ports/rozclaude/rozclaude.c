@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <time.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -34,7 +35,7 @@
 #include <bearssl.h>
 
 #define APP_NAME      "rozClaude"
-#define APP_VERSION   "1.0.1"
+#define APP_VERSION   "1.0.2"
 #define WIN_W         820
 #define WIN_H         (580 + UI_MENUBAR_H)
 #define DEFAULT_MODEL "claude-haiku-5-5"
@@ -44,8 +45,10 @@
 #define OR_MODEL      "anthropic/claude-haiku-5.5"
 #define MAX_TURNS     400
 #define MAX_RESP      (8 * 1024 * 1024)
-#define MAX_STEPS     30
-#define OUT_MAX       (48 * 1024)
+#define MAX_STEPS     15                 /* 1.0.2: ৩০ → ১৫ (টোকেন বাঁচানো) */
+#define OUT_MAX       (16 * 1024)      /* 1.0.2: ৪৮ → ১৬ KB — প্রতিটা ফল পরের সব অনুরোধে যায় */
+#define READ_MAX      (20 * 1024)      /* 1.0.2: read_file ৬৪ → ২০ KB */
+#define HIST_LIMIT    (160 * 1024)     /* 1.0.2: পাঠানো ইতিহাস ৬০০ → ১৬০ KB */
 
 /* ---------- বাড়তে-পারা স্ট্রিং ---------- */
 struct sbuf { char *p; size_t n, cap; };
@@ -81,6 +84,8 @@ static char g_api_key[256] = "";
 static char g_model[96]    = DEFAULT_MODEL;
 static char g_prompt[16384] = "";     /* ধাপ ৩০গ: কয়েক লাইনের ঘর — কোড পেস্ট করা যায় */
 static char g_status[256]  = "Ready. Set your API key: File > Set API Key...";
+static char g_work[300];                  /* 1.0.2: ~/rozClaude/work — শুধু এখানে লেখা/বানানো/চালানো */
+static unsigned long long g_tok_in, g_tok_out, g_tok_cread, g_tok_cwrite;   /* 1.0.2: এই সেশনের টোকেন */
 
 static gfx_font *g_font = NULL;        /* কথোপকথনের ফন্ট (সমান চওড়া) */
 static gfx_font *g_title_font = NULL;
@@ -473,22 +478,25 @@ static void msgs_trim(size_t limit)
 
 static const char *TOOLS_JSON =
     "["
-    "{\"name\":\"run_command\",\"description\":\"Run a non-interactive shell command in rozOS (rozsh: pipes |, &&, ||, "
-    "redirection) and get stdout+stderr and the exit status. Read-only commands run at once; others need the user's OK. "
-    "Long output is cut (start and end kept). Time limit 120 s.\",\"input_schema\":{\"type\":\"object\",\"properties\":"
+    "{\"name\":\"run_command\",\"description\":\"Run a non-interactive shell command in rozOS (rozsh: pipes |, &&, ||) "
+    "and get stdout+stderr and the exit status. It runs in the work folder ~/rozClaude/work. Allowed: read-only commands, "
+    "builds (tcc/gcc/g++/make) that write only inside the work folder, and ./program from it (asks the user). Anything "
+    "that changes files elsewhere is refused. Long output is cut (start and end kept). Time limit 120 s.\",\"input_schema\":{\"type\":\"object\",\"properties\":"
     "{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}},"
     "{\"name\":\"kmon\",\"description\":\"Run a read-only rozOS kernel monitor command and get its text. Allowed: bootlog, "
     "usbstat, nic, netlog, net, disks, df, mount, ps, pmm, heap, lspci, shm, date, irq, acpi, apic, cpus.\","
     "\"input_schema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}},"
-    "{\"name\":\"read_file\",\"description\":\"Read a text file (up to 64 KB; if bigger, the last 64 KB unless offset is "
+    "{\"name\":\"read_file\",\"description\":\"Read a text file (up to 20 KB; if bigger, the last 20 KB unless offset is "
     "given).\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"offset\":"
     "{\"type\":\"integer\"}},\"required\":[\"path\"]}},"
-    "{\"name\":\"write_file\",\"description\":\"Create or replace a text file (for source code, build scripts). The user "
-    "must approve. Folders are made as needed.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":"
+    "{\"name\":\"write_file\",\"description\":\"Create or replace a text file (source code, build scripts) ONLY inside "
+    "the work folder ~/rozClaude/work (a relative path like hello.c goes there). The user must approve. Folders are made "
+    "as needed.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":"
     "{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}},"
     "{\"name\":\"save_report\",\"description\":\"Save a Markdown report for the user in ~/Documents/rozClaude (and on a "
     "second USB stick if one is plugged in). Use it at the end of a log check.\",\"input_schema\":{\"type\":\"object\","
-    "\"properties\":{\"title\":{\"type\":\"string\"},\"markdown\":{\"type\":\"string\"}},\"required\":[\"title\",\"markdown\"]}}"
+    "\"properties\":{\"title\":{\"type\":\"string\"},\"markdown\":{\"type\":\"string\"}},\"required\":[\"title\",\"markdown\"]},"
+    "\"cache_control\":{\"type\":\"ephemeral\"}}"          /* 1.0.2: prompt caching — tools অংশ */
     "]";
 
 #define SYSTEM_PROMPT \
@@ -502,7 +510,17 @@ static const char *TOOLS_JSON =
     "Sound driver lines start with \"hda:\", USB with \"usb\"/\"xhci\", network with \"[net]\"/\"rtl8168\"/\"e1000\".\n" \
     "rozsh notes: no `VAR=value cmd` (use export), commands must not wait for input (no edit, no menus). Build C with " \
     "`tcc file.c -o file` (add -lrozui -lrozgfx -lrozhttp -lbearssl -lm for rozOS GUI/network libraries) or gcc if " \
-    "installed. Read-only work runs at once; anything that changes files needs the user's OK, so explain why first.\n" \
+    "installed.\n" \
+    "THE USER'S RULES (enforced by rozClaude, do not try to get around them): you may read and look anywhere except the " \
+    "NVMe drive (/dev/nvme*, /mnt/nvme* - never touch it, not even to read). You may change files ONLY inside the work " \
+    "folder ~/rozClaude/work: write_file there, build there (commands run in that folder; use relative paths), and run " \
+    "./program from there (the user is asked each time). No rm, mv, cp, chmod, mkdir, dd, tee, mount, kinstall, " \
+    "rozinstall, rozpkg install/remove, and no > redirection except to /dev/null or inside the work folder. If a fix " \
+    "needs a change elsewhere, explain it and give the user the exact command to run themselves.\n" \
+    "Commands: ls cat head tail grep wc sort uniq cut find stat du df dmesg [-p N] rozlog -n ifconfig ping nslookup " \
+    "lsusb uname date which env rozpkg list|search|info, cref NAME (C/rozOS library reference). Docs: " \
+    "/usr/share/doc/rozos/rozos-for-ai.txt (all rozOS APIs, big - grep it), /usr/share/help/TOPIC.txt, " \
+    "`ls /bin /usr/bin` for all programs. Keep tool output small (grep, head, tail) - every result costs tokens.\n" \
     "When you checked logs, finish with save_report (what you looked at, what is wrong, likely cause, what to try) and " \
     "then give a short answer. Answer in the language the user writes in (often Bengali)."
 
@@ -512,14 +530,28 @@ static void build_request(struct sbuf *b)
     int i;
     sb_adds(b, "{\"model\":\"");
     json_escape_sb(b, g_model);
-    sb_adds(b, "\",\"max_tokens\":8192,\"system\":\"");
-    json_escape_sb(b, SYSTEM_PROMPT);
-    sb_adds(b, "\",\"tools\":");
+    sb_adds(b, "\",\"max_tokens\":8192,\"tools\":");
     sb_adds(b, TOOLS_JSON);
-    sb_adds(b, ",\"messages\":[");
+    /* 1.0.2: prompt caching — system-এর শেষে আর শেষ বার্তায় cache_control; পরের ধাপে আগের সব
+     * অংশ cache থেকে পড়া হয় (দাম ~১০%) */
+    sb_adds(b, ",\"system\":[{\"type\":\"text\",\"text\":\"");
+    json_escape_sb(b, SYSTEM_PROMPT);
+    sb_adds(b, "\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"messages\":[");
     for (i = 0; i < g_nmsgs; i++) {
+        const char *m = g_msgs[i].json;
+        size_t n = strlen(m);
+        static const char plain[] = "{\"role\":\"user\",\"content\":\"";
         if (i) sb_addc(b, ',');
-        sb_adds(b, g_msgs[i].json);
+        if (i == g_nmsgs - 1 && n > sizeof(plain) && !strncmp(m, plain, sizeof(plain) - 1) && m[n - 1] == '}') {
+            sb_adds(b, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":");
+            sb_add(b, m + sizeof(plain) - 2, n - (sizeof(plain) - 2) - 1);      /* "..." লেখাটা হুবহু */
+            sb_adds(b, ",\"cache_control\":{\"type\":\"ephemeral\"}}]}");
+        } else if (i == g_nmsgs - 1 && n > 4 && !strcmp(m + n - 3, "}]}")) {
+            sb_add(b, m, n - 3);                                          /* শেষ ব্লকের } -এর আগে */
+            sb_adds(b, ",\"cache_control\":{\"type\":\"ephemeral\"}}]}");
+        } else {
+            sb_add(b, m, n);
+        }
     }
     sb_adds(b, "]}");
 }
@@ -594,6 +626,7 @@ static void tool_run(struct toolcall *t)
         if (nul >= 0) dup2(nul, 0);
         if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); }
         for (k = 3; k < 64; k++) close(k);
+        if (g_work[0]) chdir(g_work);                /* 1.0.2: সব কমান্ড কাজের ফোল্ডারে */
         execl("/bin/sh", "sh", "-c", t->arg1, (char *)NULL);
         _exit(127);
     }
@@ -649,12 +682,12 @@ static void tool_read(struct toolcall *t)
         return;
     }
     if (S_ISDIR(st.st_mode)) { sb_adds(&t->result, "this is a folder - use run_command with ls"); t->is_error = 1; close(fd); return; }
-    if (off <= 0 && st.st_size > 65536) off = (long)st.st_size - 65536;
+    if (off <= 0 && st.st_size > READ_MAX) off = (long)st.st_size - READ_MAX;
     if (off < 0) off = 0;
-    buf = malloc(65536 + 1);
+    buf = malloc(READ_MAX + 1);
     if (!buf) { close(fd); sb_adds(&t->result, "out of memory"); t->is_error = 1; return; }
     lseek(fd, off, SEEK_SET);
-    n = (long)read(fd, buf, 65536);
+    n = (long)read(fd, buf, READ_MAX);
     close(fd);
     if (n < 0) n = 0;
     utf8_clean(buf, (size_t)n);
@@ -749,7 +782,11 @@ static void tool_report(struct toolcall *t)
 
 static void tool_exec(struct toolcall *t)
 {
-    if (!t->allowed) { sb_adds(&t->result, "The user did not allow this."); t->is_error = 1; return; }
+    if (!t->allowed) {
+        if (!t->result.n) sb_adds(&t->result, "The user did not allow this.");   /* 1.0.2: নিয়মে আটকালে কারণ আগেই লেখা */
+        t->is_error = 1;
+        return;
+    }
     switch (t->kind) {
     case T_RUN: tool_run(t); break;
     case T_KMON: tool_kmon(t); break;
@@ -811,6 +848,194 @@ static int safe_command(const char *c)
     return 1;
 }
 
+/* ---------- 1.0.2: ইউজারের নিয়ম — কাজের ফোল্ডারের বাইরে বদল নয়, NVMe ছোঁয়া নয় ---------- */
+static void work_init(void)
+{
+    const char *home = getenv("HOME");
+    char d[340];
+    if (!home || !*home) home = "/home";
+    snprintf(g_work, sizeof(g_work), "%s/rozClaude/work", home);
+    snprintf(d, sizeof(d), "%s/x", g_work);
+    mkdirs_for(d);
+}
+
+/* পথ বা কমান্ডে NVMe: নামে "nvme", অথবা NVMe ডিভাইসের mount-এর পথ ("/" বাদে) */
+static int nvme_path(const char *s)
+{
+    char buf[4096], *line, *save = NULL;
+    long n;
+    const char *q;
+    for (q = s; *q; q++)
+        if ((q[0] | 32) == 'n' && (q[1] | 32) == 'v' && (q[2] | 32) == 'm' && (q[3] | 32) == 'e') return 1;
+    n = rozos_mounts(buf, sizeof(buf) - 1);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char src[128], mp[256];
+        if (sscanf(line, "%127s %255s", src, mp) != 2 || !strstr(src, "nvme") || !strcmp(mp, "/")) continue;
+        if (strstr(s, mp)) return 1;
+    }
+    return 0;
+}
+
+/* "~/", আপেক্ষিক → পুরো পথ (আপেক্ষিক = কাজের ফোল্ডারে) */
+static void work_resolve(const char *in, char *out, size_t n)
+{
+    const char *home = getenv("HOME");
+    if (!home || !*home) home = "/home";
+    if (in[0] == '~' && in[1] == '/') snprintf(out, n, "%s/%s", home, in + 2);
+    else if (in[0] != '/') snprintf(out, n, "%s/%s", g_work, in);
+    else snprintf(out, n, "%s", in);
+}
+
+static int in_work(const char *full)
+{
+    size_t n = strlen(g_work);
+    if (strstr(full, "..")) return 0;
+    return !strncmp(full, g_work, n) && (full[n] == '/' || full[n] == '\0');
+}
+
+/* কমান্ডের একটা শব্দ (পথ) কাজের ফোল্ডারে / সিস্টেমের শুধু-পড়ার জায়গায়? */
+static int path_ok_for_build(const char *w, int output)
+{
+    char full[600];
+    if (strstr(w, "..")) return 0;
+    if (w[0] != '/' && w[0] != '~') return 1;                 /* আপেক্ষিক = কাজের ফোল্ডারে */
+    work_resolve(w, full, sizeof(full));
+    if (in_work(full)) return 1;
+    if (output) return 0;
+    return !strncmp(w, "/usr/", 5) || !strncmp(w, "/lib/", 5) || !strncmp(w, "/home/", 6) || !strncmp(w, "/tmp/", 5);
+}
+
+enum { CMD_READ = 1, CMD_BUILD, CMD_MAKE, CMD_PROG };
+
+/* ফেরত: NULL = চলতে পারে (cls-এ ধরন), নইলে কেন নয় (why-তে) */
+static const char *cmd_policy(const char *c, int *cls, char *why, size_t wn)
+{
+    static const char *const build[] = { "tcc", "gcc", "g++", "cc", "c++", "ar", NULL };
+    static const char *const extra_read[] = { "lsusb", "env", "printenv", "whoami", "cref", "basename", "dirname",
+        "true", "false", "test", "seq", "nl", "rev", "fold", "cksum", "sha1sum", "sha512sum", "tty", "cd", NULL };
+    char buf[1100], *p, *seg;
+    int worst = CMD_READ;
+    if (strlen(c) >= sizeof(buf) - 1) { snprintf(why, wn, "command too long"); return why; }
+    if (nvme_path(c)) { snprintf(why, wn, "the NVMe drive is off limits (the user's rule)"); return why; }
+    if (strpbrk(c, ";`$\n")) { snprintf(why, wn, "no ; ` $ or new lines - one command (pipes, && and || are fine)"); return why; }
+    if (secret_path(c)) { snprintf(why, wn, "secret files (keys, passwords, mail) are off limits"); return why; }
+    /* > দেখা: /dev/null, 2>&1, বা কাজের ফোল্ডারে */
+    for (p = strchr(c, '>'); p; p = strchr(p + 1, '>')) {
+        const char *t = p + 1;
+        char tgt[300];
+        int k = 0;
+        if (*t == '>') t++;
+        if (*t == '&') continue;                               /* 2>&1 */
+        while (*t == ' ') t++;
+        while (*t && *t != ' ' && *t != '|' && *t != '&' && k < 299) tgt[k++] = *t++;
+        tgt[k] = '\0';
+        if (!strcmp(tgt, "/dev/null")) continue;
+        if (!k || !path_ok_for_build(tgt, 1)) {
+            snprintf(why, wn, "> may only write inside ~/rozClaude/work or to /dev/null (the user's rule)");
+            return why;
+        }
+        if (worst < CMD_BUILD) worst = CMD_BUILD;
+    }
+    snprintf(buf, sizeof(buf), "%s", c);
+    for (p = buf; *p; p++) if (*p == '&' || *p == '|') *p = '\x01';   /* &&, ||, | সব ভাগ */
+    for (seg = strtok(buf, "\x01"); seg; seg = strtok(NULL, "\x01")) {
+        char w[64], tok[600], one[700];
+        int i, kind = 0, off = 0, prev_o = 0;
+        const char *q;
+        while (*seg == ' ' || *seg == '\t') seg++;
+        if (!*seg) continue;
+        if (sscanf(seg, "%63s", w) != 1) continue;
+        if (w[strlen(w) - 1] == '>' || isdigit((unsigned char)w[0])) continue;   /* "2>&1"-এর বাকি টুকরো */
+        snprintf(one, sizeof(one), "%s", seg);
+        {                                                  /* > < (ওপরে দেখা হয়েছে) বাদ দিয়ে শব্দগুলো */
+            char *rd = strpbrk(one, "<>");
+            if (rd) {
+                if (rd > one && isdigit((unsigned char)rd[-1])) rd--;
+                *rd = '\0';
+            }
+        }
+        if (safe_command(one)) kind = CMD_READ;
+        for (i = 0; !kind && extra_read[i]; i++) if (!strcmp(w, extra_read[i])) kind = CMD_READ;
+        for (i = 0; !kind && build[i]; i++) if (!strcmp(w, build[i])) kind = CMD_BUILD;
+        if (!kind && !strcmp(w, "make")) kind = CMD_MAKE;
+        if (!kind && (!strncmp(w, "./", 2) || w[0] == '/' || w[0] == '~')) {
+            char full[600];
+            work_resolve(w, full, sizeof(full));
+            if (w[0] == '.') snprintf(full, sizeof(full), "%s/%s", g_work, w + 2);
+            if (in_work(full)) kind = CMD_PROG;
+        }
+        if (!kind) {
+            snprintf(why, wn, "'%s' is not allowed: rozClaude may only read, and build or run inside ~/rozClaude/work "
+                     "(the user's rule) - tell the user the command instead", w);
+            return why;
+        }
+        if (kind == CMD_READ && !strcmp(w, "sort") && strstr(seg, " -o")) {
+            snprintf(why, wn, "sort -o writes a file - not allowed");
+            return why;
+        }
+        if (kind == CMD_READ && !strcmp(w, "cd")) {
+            char t2[300] = "";
+            sscanf(seg, "%*s %299s", t2);
+            if (t2[0] && !path_ok_for_build(t2, 1)) { snprintf(why, wn, "cd only inside ~/rozClaude/work"); return why; }
+        }
+        if (kind == CMD_BUILD || kind == CMD_MAKE) {        /* কোনো পথ কাজের ফোল্ডারের বাইরে লেখে? */
+            for (q = seg; sscanf(q, "%599s%n", tok, &off) == 1; q += off) {
+                const char *path = tok;
+                int out = prev_o;
+                prev_o = !strcmp(tok, "-o") || !strcmp(tok, "-C") || !strcmp(tok, "-f");
+                if (!strncmp(tok, "-o", 2) && tok[2]) { path = tok + 2; out = 1; }
+                else if ((!strncmp(tok, "-I", 2) || !strncmp(tok, "-L", 2)) && tok[2]) path = tok + 2;
+                else if (tok[0] == '-' && !out) continue;
+                if (strchr(path, '/') || strstr(path, "..") || out) {
+                    if (!path_ok_for_build(path, out)) {
+                        snprintf(why, wn, "%s may only use files inside ~/rozClaude/work (%s)", w, tok);
+                        return why;
+                    }
+                }
+            }
+        }
+        if (kind > worst) worst = kind;
+    }
+    *cls = worst;
+    return NULL;
+}
+
+/* টুলটা নিয়ম মানে? না মানলে result-এ কারণ লিখে 1 */
+static int policy_refuse(struct toolcall *t, int *cls)
+{
+    char why[400], full[600];
+    const char *r = NULL;
+    *cls = 0;
+    switch (t->kind) {
+    case T_READ:
+        if (nvme_path(t->arg1)) r = "the NVMe drive is off limits (the user's rule)";
+        break;
+    case T_WRITE:
+        work_resolve(t->arg1, full, sizeof(full));
+        if (nvme_path(full)) r = "the NVMe drive is off limits (the user's rule)";
+        else if (!in_work(full)) {
+            snprintf(why, sizeof(why), "write_file may only write inside ~/rozClaude/work (the user's rule) - use a "
+                     "relative path like hello.c; %s was refused", t->arg1);
+            r = why;
+        } else {
+            free(t->arg1);
+            t->arg1 = strdup(full);
+        }
+        break;
+    case T_RUN:
+        r = cmd_policy(t->arg1, cls, why, sizeof(why));
+        break;
+    default:
+        break;
+    }
+    if (!r) return 0;
+    sb_adds(&t->result, "Refused: ");
+    sb_adds(&t->result, r);
+    return 1;
+}
+
 /* টুলটা কী করবে (চ্যাটে আর জিজ্ঞাসায়) */
 static void describe(const struct toolcall *t, char *out, size_t n)
 {
@@ -825,12 +1050,12 @@ static void describe(const struct toolcall *t, char *out, size_t n)
 }
 
 /* স্বয়ংক্রিয় হলে 1, জিজ্ঞেস করতে হলে 0 (interactive = 0 হলে জিজ্ঞেস = না) */
-static int auto_allowed(const struct toolcall *t)
+static int auto_allowed(const struct toolcall *t, int cls)
 {
     switch (t->kind) {
     case T_KMON: case T_REPORT: return 1;
     case T_READ: return !g_ask_all && !secret_path(t->arg1);
-    case T_RUN: return !g_ask_all && safe_command(t->arg1);
+    case T_RUN: return !g_ask_all && (cls == CMD_READ || cls == CMD_BUILD);   /* 1.0.2: make আর ./প্রোগ্রাম সবসময় জিজ্ঞেস */
     default: return 0;
     }
 }
@@ -1337,6 +1562,11 @@ static int ask_permission(const struct toolcall *t)
     describe(t, d, sizeof(d));
     sb_adds(&m, t->kind == T_WRITE ? "rozClaude wants to write a file:\n\n" : "rozClaude wants to do this:\n\n");
     sb_adds(&m, d);
+    if (t->kind == T_RUN && strstr(t->arg1, "./"))     /* 1.0.2 */
+        sb_adds(&m, "\n\nThis runs a program Claude built in ~/rozClaude/work - a program can do anything you can, "
+                    "so allow it only if you checked what it does.");
+    else if (t->kind == T_RUN && !strncmp(t->arg1, "make", 4))
+        sb_adds(&m, "\n\nmake runs the commands in the Makefile (in ~/rozClaude/work).");
     if (t->kind == T_WRITE && t->arg2) {
         char head[420];
         size_t k = strlen(t->arg2) > 400 ? 400 : strlen(t->arg2);
@@ -1409,6 +1639,15 @@ static int handle_response(struct job *j, int interactive)
         snprintf(g_status, sizeof(g_status), "Failed - see the message above.");
         return 0;
     }
+    {                                            /* 1.0.2: টোকেন গোনা (status bar) */
+        const char *us = js_get(resp, "usage"), *v;
+        if (us) {
+            if ((v = js_get(us, "input_tokens"))) g_tok_in += (unsigned long long)atoll(v);
+            if ((v = js_get(us, "output_tokens"))) g_tok_out += (unsigned long long)atoll(v);
+            if ((v = js_get(us, "cache_read_input_tokens"))) g_tok_cread += (unsigned long long)atoll(v);
+            if ((v = js_get(us, "cache_creation_input_tokens"))) g_tok_cwrite += (unsigned long long)atoll(v);
+        }
+    }
     {                                            /* Claude-এর উত্তর হুবহু ইতিহাসে (tool_use সহ) */
         struct sbuf m = {0};
         sb_adds(&m, "{\"role\":\"assistant\",\"content\":");
@@ -1433,9 +1672,12 @@ static int handle_response(struct job *j, int interactive)
     }
     for (i = 0; i < ntc; i++) {
         char d[400];
+        int cls = 0, refused;
+        refused = policy_refuse(&tc[i], &cls);           /* 1.0.2: ইউজারের নিয়ম — জিজ্ঞেস ছাড়াই না */
         describe(&tc[i], d, sizeof(d));
         if (stop || g_stopped) { tc[i].allowed = 0; continue; }
-        if (auto_allowed(&tc[i])) tc[i].allowed = 1;
+        if (refused) tc[i].allowed = 0;
+        else if (auto_allowed(&tc[i], cls)) tc[i].allowed = 1;
         else if (!interactive) tc[i].allowed = 0;
         else {
             int r = ask_permission(&tc[i]);
@@ -1445,7 +1687,8 @@ static int handle_response(struct job *j, int interactive)
         }
         {
             char line[460];
-            snprintf(line, sizeof(line), "%s %s", tc[i].allowed ? ">" : "x", d);
+            if (refused) snprintf(line, sizeof(line), "x %.200s  -- %.200s", d, tc[i].result.p ? tc[i].result.p : "refused");
+            else snprintf(line, sizeof(line), "%s %s", tc[i].allowed ? ">" : "x", d);
             hist_add(R_INFO, line);
         }
     }
@@ -1480,7 +1723,7 @@ static void ask_claude(ui_ctx *u, const char *prompt)
                   UI_MB_OK | UI_MB_WARN);
         return;
     }
-    msgs_trim(600 * 1024);
+    msgs_trim(HIST_LIMIT);
     push_question(prompt);
     hist_add(R_USER, prompt);
     g_steps = 0;
@@ -1621,6 +1864,7 @@ int main(int argc, char **argv)
     int i;
 
     load_settings();
+    work_init();                                 /* 1.0.2: ~/rozClaude/work */
     if (argc > 1) return cli_main(argc, argv);
     if (gfx_init_window(APP_NAME, WIN_W, WIN_H) < 0) {
         fprintf(stderr, "rozclaude: needs the desktop (rozwm)\n");
@@ -1691,6 +1935,15 @@ int main(int argc, char **argv)
         if (ui_do_button(u, W - margin - btn_w, input_y + UI_TEXTBOX_H + 10, btn_w, 26, "Check logs") && !g_busy) act = M_CHECK;
 
         ui_statusbar(s, 0, H - 24, W, 24, g_status);
+        if (g_tok_in || g_tok_out) {             /* 1.0.2: এই সেশনের টোকেন (cache থেকে পড়া ~১০% দাম) */
+            char tk[96];
+            unsigned long long all_in = g_tok_in + g_tok_cread + g_tok_cwrite;
+            snprintf(tk, sizeof(tk), "tokens: in %llu.%lluk (%llu%% cached), out %llu.%lluk", all_in / 1000,
+                     all_in % 1000 / 100, all_in ? g_tok_cread * 100 / all_in : 0ULL, g_tok_out / 1000,
+                     g_tok_out % 1000 / 100);
+            gfx_fill_rect(s, W - 300, H - 22, 296, 20, t->window_bg);
+            ui_label(s, W - 292, H - 19, tk, t->text_dim);
+        }
 
         if (k == GFX_KEY_F1) act = M_HELP;
         if (act == M_CHECK) {

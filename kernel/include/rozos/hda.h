@@ -30,6 +30,7 @@ struct hda_info {
 
 int  hda_init(void);                         /* বুটে; ফেরত: বাজানো যায় এমন controller (0/1) */
 void hda_get_info(struct hda_info *out);
+void hda_dsp_for_usb_mic(void);                  /* ধাপ ৩৩ড: HDA ছাড়া USB মাইকের জন্য /dev/dsp */
 int  hda_ioctl(int mixer, uint64_t req, uint64_t arg,
                int (*cfu)(void *dst, const void *src, size_t n),
                int (*ctu)(void *dst, const void *src, size_t n));

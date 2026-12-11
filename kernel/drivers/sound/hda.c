@@ -28,6 +28,7 @@
 #include <rozos/devfs.h>
 #include <rozos/spinlock.h>
 #include <rozos/printf.h>
+#include <rozos/usb.h>                           /* ধাপ ৩৩ড: USB মাইক */
 #include <arch/x86_64/cpu.h>
 
 /* ---------- controller রেজিস্টার ---------- */
@@ -110,6 +111,7 @@ struct hda {
 static struct hda H;
 static struct hda_info info;
 static int controllers;
+static int dsp_registered;                       /* ধাপ ৩৩ড: /dev/dsp বসানো হয়েছে */
 
 /* ---------- MMIO ---------- */
 static inline uint8_t  r8(int o)  { return *(volatile uint8_t *)(H.r + o); }
@@ -843,6 +845,7 @@ static int64_t dsp_read(void *ctx, uint64_t o, void *buf, size_t len)
     unsigned fb = frame_bytes();
     uint64_t wait0;
     (void)ctx; (void)o;
+    if (uaudio_mic_present()) return uaudio_read(buf, len, rate, channels, mic_gain);   /* ধাপ ৩৩ড: USB মাইক আগে */
     if (!info.in_present || !ring_in) return 0;              /* রেকর্ড করার পথ নেই */
     len -= len % fb;
     if (!len) return 0;
@@ -909,6 +912,7 @@ static int dsp_poll(void *ctx, int events)
     {
         int rv = (events & VFS_POLLOUT) && sp >= 4096 ? VFS_POLLOUT : 0;
         if ((events & VFS_POLLIN) && info.in_present && in_running && in_hw_abs - rd_abs >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ছ */
+        if ((events & VFS_POLLIN) && uaudio_mic_present() && uaudio_avail_bytes(rate, channels) >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ড */
         return rv;
     }
 }
@@ -964,15 +968,15 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
     uint64_t f;
     void *ua = (void *)(uintptr_t)arg;
     report_stats();                                  /* ধাপ ৩৩ঝ: যেমন `volume` চালালে */
-    if (!info.present) return -ENODEV;
+    if (!info.present && !uaudio_mic_present()) return -ENODEV;   /* ধাপ ৩৩ড: HDA ছাড়া শুধু USB মাইক */
     if (mixer || (req & 0xFF00) == 0x4D00) {
         unsigned nr = (unsigned)(req & 0xFF);
         if ((req & 0xFFFFFF00UL) == 0x80044D00UL) {             /* READ */
             if (nr == MIX_VOLUME || nr == MIX_PCM) v = vol_l | (vol_r << 8);
             else if (nr == 7 || nr == 11) v = mic_gain | (mic_gain << 8);           /* ধাপ ৩৩ছ: MIC, RECLEV */
-            else if (nr == MIXER_DEVMASK) v = (1 << MIX_VOLUME) | (1 << MIX_PCM) | (info.in_present ? (1 << 7) | (1 << 11) : 0);
+            else if (nr == MIXER_DEVMASK) v = (1 << MIX_VOLUME) | (1 << MIX_PCM) | (info.in_present || uaudio_mic_present() ? (1 << 7) | (1 << 11) : 0);
             else if (nr == MIXER_STEREODEVS) v = (1 << MIX_VOLUME) | (1 << MIX_PCM);
-            else if (nr == MIXER_RECMASK || nr == 0xFF) v = info.in_present ? (1 << 7) : 0;   /* RECMASK, RECSRC */
+            else if (nr == MIXER_RECMASK || nr == 0xFF) v = info.in_present || uaudio_mic_present() ? (1 << 7) : 0;   /* RECMASK, RECSRC */
             else if (nr == MIXER_CAPS) v = 0;
             else return -EINVAL;
             return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
@@ -999,6 +1003,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         stream_stop();                               /* পরের write নতুন করে শুরু করে */
         lat_limit = RING_SIZE;                       /* ধাপ ৩৩ঘ */
         if (in_running) in_stop();                   /* ধাপ ৩৩ছ: রেকর্ডও (পরের read নতুন করে) */
+        uaudio_flush();                              /* ধাপ ৩৩ড: USB মাইকের পুরোনো শব্দ বাদ */
         return 0;
     case SNDCTL_DSP_SYNC:
     case SNDCTL_DSP_POST:
@@ -1068,6 +1073,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         av = in_running ? in_hw_abs - rd_abs : 0;
         spin_unlock_irqrestore(&lk, f);
         if (channels == 1) av /= 2;
+        if (uaudio_mic_present()) av = uaudio_avail_bytes(rate, channels);   /* ধাপ ৩৩ড */
         bi[0] = (int)(av / (RING_SIZE / NBDL)); bi[1] = NBDL; bi[2] = RING_SIZE / NBDL; bi[3] = (int)av;
         return ctu(ua, bi, sizeof(bi)) < 0 ? -EFAULT : 0;
     }
@@ -1176,12 +1182,25 @@ int hda_init(void)
     }
     info.controllers = controllers;
     if (info.present) {
-        devfs_register("dsp", dsp_read, dsp_write, NULL);
-        devfs_set_poll("dsp", dsp_poll);
-        devfs_register("mixer", mixer_rw, mixer_w, NULL);
+        if (!dsp_registered) {                       /* ধাপ ৩৩ড: USB মাইক আগেই বসিয়ে থাকতে পারে */
+            dsp_registered = 1;
+            devfs_register("dsp", dsp_read, dsp_write, NULL);
+            devfs_set_poll("dsp", dsp_poll);
+            devfs_register("mixer", mixer_rw, mixer_w, NULL);
+        }
         timer_add_tick_hook(hda_tick);
     }
     return info.present;
+}
+
+/* ধাপ ৩৩ড: HDA নেই অথচ USB মাইক লাগানো হলো — রেকর্ডের জন্য /dev/dsp আর /dev/mixer (বাজানো ENODEV) */
+void hda_dsp_for_usb_mic(void)
+{
+    if (dsp_registered) return;
+    dsp_registered = 1;
+    devfs_register("dsp", dsp_read, dsp_write, NULL);
+    devfs_set_poll("dsp", dsp_poll);
+    devfs_register("mixer", mixer_rw, mixer_w, NULL);
 }
 
 void hda_get_info(struct hda_info *out)

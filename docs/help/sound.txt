@@ -30,6 +30,20 @@ O_RDONLY) and read() - the same rate and channels as playing;
 SNDCTL_DSP_GETISPACE says how much is waiting; /dev/mixer MIC (or RECLEV)
 is the microphone level (50 = as it comes, 100 = twice as loud).
 
+== USB microphone (phase 33m) ==
+A USB microphone or headset (USB Audio Class 1 - almost all of them) is
+used for recording as soon as it is plugged in, instead of the jack;
+nothing to set. `dmesg | grep usb` says:
+  [usb] port 3: USB microphone "..." (12 Mb/s): 48000 Hz, 1 channel(s),
+  16-bit - recording (/dev/dsp) uses it
+rozrec, rec and every program that reads /dev/dsp get it at the rate and
+channels they ask for (rozOS converts). The microphone level works the
+same. Plug it straight into the PC (USB hubs are not supported yet).
+`kmon` then `usbstat` shows its counters (packets, missed, errors).
+A USB speaker/headset does not play yet; `kmon` > `uaudio tone` sends a
+440 Hz test tone to it. USB Audio 2.0-only devices are not supported yet
+(the boot log says so).
+
 == Which outputs ==
 The driver turns on every analog output of the codec: the green line out
 at the back, the front headphone jack and built-in speakers. HDMI and

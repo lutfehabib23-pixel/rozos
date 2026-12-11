@@ -20,5 +20,11 @@ int64_t usb_list(char *buf, size_t len);
 void usb_storage_ready(void);
 void usb_stat_dump(int reset);                   /* ধাপ ২৪ঘ: kmon usbstat [reset] */                     /* main.c: "/" mount হয়েছে — এখন auto-mount */
 int  usb_watch_text(char *out, size_t size);    /* ধাপ ২৭ক-৪: ৫ s-এর বেশি আটকে থাকা USB কমান্ড (hangwatch) */
+/* ধাপ ৩৩ড: USB অডিও (UAC1) — মাইক থাকলে /dev/dsp-এর read সেখান থেকে (hda.c) */
+int      uaudio_mic_present(void);
+int64_t  uaudio_read(void *buf, size_t len, int rate, int channels, int gain);
+uint64_t uaudio_avail_bytes(int rate, int channels);
+void     uaudio_flush(void);
+int      uaudio_tone(int ms);                    /* kmon uaudio tone: USB স্পিকারে ৪৪০ Hz */
 
 #endif

@@ -32,6 +32,7 @@
 #include <rozos/keyboard.h>
 #include <rozos/mouse.h>
 #include <rozos/devfs.h>
+#include <rozos/hda.h>                           /* ধাপ ৩৩ড: hda_dsp_for_usb_mic */
 #include <arch/x86_64/cpu.h>
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/apic.h>
@@ -64,7 +65,7 @@
 
 /* TRB ধরন */
 enum {
-    TRB_NORMAL = 1, TRB_SETUP = 2, TRB_DATA = 3, TRB_STATUS = 4, TRB_LINK = 6, TRB_NOOP = 8,
+    TRB_NORMAL = 1, TRB_SETUP = 2, TRB_DATA = 3, TRB_STATUS = 4, TRB_ISOCH = 5, TRB_LINK = 6, TRB_NOOP = 8,
     TRB_ENABLE_SLOT = 9, TRB_DISABLE_SLOT = 10, TRB_ADDRESS = 11, TRB_CONFIG_EP = 12,
     TRB_EVAL_CTX = 13, TRB_RESET_EP = 14, TRB_STOP_EP = 15, TRB_SET_DEQ = 16,
     TRB_EV_TRANSFER = 32, TRB_EV_CMD = 33, TRB_EV_PORT = 34
@@ -99,7 +100,7 @@ struct usb_dev {
     uint16_t vid, pid;
     uint8_t cls, sub, proto, iface;
     char product[48];
-    int kind;                            /* 1 পেন ড্রাইভ, 2 কিবোর্ড, 3 মাউস */
+    int kind;                            /* 1 পেন ড্রাইভ, 2 কিবোর্ড, 3 মাউস, 4 অডিও (ধাপ ৩৩ড) */
     /* mass storage */
     int bin, bout;                       /* dci */
     uint8_t bin_addr, bout_addr;
@@ -129,6 +130,19 @@ struct usb_dev {
     int mbtn_off, mbtn_n;                /* বোতাম ১.. — বিট অবস্থান (report ID-এর পরে), কয়টা */
     int mx_off, mx_sz, my_off, my_sz, mw_off, mw_sz;   /* X, Y, চাকা (মাপ 0 = নেই) */
     int rep_len;                         /* interrupt transfer-এর মাপ */
+    /* ধাপ ৩৩ড: USB Audio Class 1 (মাইক = isochronous IN; স্পিকার OUT শুধু kmon uaudio tone) */
+    int au_ac_if, au_as_if, au_alt, au_in;   /* AudioControl/Streaming interface, alt, দিক */
+    uint8_t au_ep_addr, au_fu[4];             /* iso endpoint; Feature Unit (mute/volume) */
+    int au_nfu, au_freqctl, au_dci, au_mps, au_ivl;   /* ivl = 125 µs-এর ঘাত */
+    int au_ch, au_sub, au_bits, au_rate;
+    uint32_t au_stride;                       /* প্রতি TRB-এর বাফার (২-এর ঘাত ≥ mps) */
+    uint8_t *au_buf;
+    uint64_t au_buf_phys;
+    volatile int au_running, au_want;
+    int au_target, au_inflight, au_deq;       /* কয়টা TRB চলমান রাখা; শেষ শেষ-হওয়ার পরের ঘর */
+    uint32_t au_acc;                          /* OUT: ফ্রেম গোনার ভগ্নাংশ */
+    uint64_t au_tone_until, au_tone_ph;
+    uint64_t au_frames, au_pkts, au_short, au_missed, au_err, au_starts, au_last_ev;
 };
 
 struct xhci {
@@ -243,6 +257,7 @@ static void ring_doorbell(struct xhci *hc, int slot, int target)
 }
 
 /* ---------- ঘটনা ---------- */
+static void au_event(struct usb_dev *d, uint64_t trb, uint32_t cc, uint32_t residual);   /* ধাপ ৩৩ড */
 static void handle_events(struct xhci *hc)
 {
     int any = 0;
@@ -259,7 +274,9 @@ static void handle_events(struct xhci *hc)
         } else if (type == TRB_EV_TRANSFER) {
             uint32_t slot = d3 >> 24, dci = (d3 >> 16) & 0x1F;
             struct usb_dev *d = slot < 256 ? hc->slot_dev[slot] : NULL;
-            if (d) {
+            if (d && d->kind == 4 && (int)dci == d->au_dci && dci > 1) {   /* ধাপ ৩৩ড: isochronous */
+                au_event(d, (uint64_t)e->d0 | ((uint64_t)e->d1 << 32), e->d2 >> 24, e->d2 & 0xFFFFFF);
+            } else if (d) {
                 struct usb_ep *ep = dci == 1 ? &d->ep0 : &d->ep[dci];
                 ep->cc = e->d2 >> 24;
                 ep->residual = e->d2 & 0xFFFFFF;
@@ -352,6 +369,13 @@ static int control(struct usb_dev *d, uint8_t rt, uint8_t req, uint16_t val, uin
     ring_push(&d->ep0.ring, 0, 0, 0, (TRB_STATUS << 10) | (1u << 5) | ((len && in) ? 0 : (1u << 16)));
     ring_doorbell(hc, d->slot, 1);
     cc = wait_ep(hc, &d->ep0, 2000);
+    if (cc == CC_STALL) {                        /* ধাপ ৩৩ড: অচেনা অনুরোধে STALL — EP0 আবার চালু (Reset EP + dequeue) */
+        command(hc, 0, 0, 0, (TRB_RESET_EP << 10) | ((uint32_t)d->slot << 24) | (1u << 16), NULL);
+        command(hc, (uint32_t)((d->ep0.ring.phys + d->ep0.ring.enq * 16) | d->ep0.ring.cycle),
+                (uint32_t)((d->ep0.ring.phys + d->ep0.ring.enq * 16) >> 32), 0,
+                (TRB_SET_DEQ << 10) | ((uint32_t)d->slot << 24) | (1u << 16), NULL);
+        return -EIO;
+    }
     if (cc != CC_SUCCESS && cc != CC_SHORT) return cc < 0 ? cc : -EIO;
     if (len && in && data) memcpy(data, d->ctl, len);
     return 0;
@@ -427,9 +451,15 @@ static int add_endpoint(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t 
     if (ring_init(d->hc, &d->ep[dci].ring) < 0) return -ENOMEM;
     d->ep[dci].dci = dci;
     d->ep[dci].mps = mps & 0x7FF;
-    type = xfer == 2 ? ((addr & 0x80) ? 6 : 2) : xfer == 3 ? ((addr & 0x80) ? 7 : 3) : 0;
+    type = xfer == 2 ? ((addr & 0x80) ? 6 : 2) : xfer == 3 ? ((addr & 0x80) ? 7 : 3) :
+           xfer == 1 ? ((addr & 0x80) ? 5 : 1) : 0;          /* ধাপ ৩৩ড: isochronous */
     if (!type) return -EINVAL;
-    if (xfer == 3) {
+    if (xfer == 1) {                             /* iso: 2^(bInterval-1) frame/microframe */
+        int b = interval ? interval : 1;
+        if (b > 16) b = 16;
+        ivl = d->speed >= 3 ? b - 1 : b - 1 + 3;
+        if (ivl > 15) ivl = 15;
+    } else if (xfer == 3) {
         if (d->speed >= 3) ivl = interval ? interval - 1 : 0;
         else {                                   /* FS/LS: ms → 125 µs-এর ঘাত */
             int v = (interval ? interval : 1) * 8;
@@ -450,10 +480,11 @@ static int add_endpoint(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t 
     slot[3] = 0;                                 /* slot state ইত্যাদি (output-only) মোছা */
     ep = in_ctx(d, dci + 1);
     ep[0] = (uint32_t)ivl << 16;
-    ep[1] = (3u << 1) | ((uint32_t)type << 3) | ((uint32_t)(mps & 0x7FF) << 16);
+    ep[1] = (xfer == 1 ? 0u : (3u << 1)) | ((uint32_t)type << 3) | ((uint32_t)(mps & 0x7FF) << 16);   /* iso-তে CErr 0 */
     ep[2] = (uint32_t)d->ep[dci].ring.phys | 1u;
     ep[3] = (uint32_t)(d->ep[dci].ring.phys >> 32);
-    ep[4] = (xfer == 3 ? ((uint32_t)(mps & 0x7FF) << 16) : 0) | (uint32_t)(xfer == 3 ? (mps & 0x7FF) : 3072);
+    ep[4] = ((xfer == 3 || xfer == 1) ? ((uint32_t)(mps & 0x7FF) << 16) : 0) |
+            (uint32_t)((xfer == 3 || xfer == 1) ? (mps & 0x7FF) : 3072);
     if (command(d->hc, (uint32_t)d->in_phys, (uint32_t)(d->in_phys >> 32), 0,
                 (TRB_CONFIG_EP << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS) {
         return -EIO;
@@ -645,7 +676,7 @@ static void hid_service_hc(struct xhci *hc)
     handle_events(hc);
     for (i = 0; i < MAX_DEVS; i++) {
         struct usb_dev *d = &devs[i];
-        if (!d->used || d->gone || d->hc != hc || d->kind < 2) continue;
+        if (!d->used || d->gone || d->hc != hc || d->kind < 2 || d->kind > 3) continue;
         hid_service(d);
         any = 1;
     }
@@ -992,6 +1023,398 @@ next:
     d->queued = 1;
 }
 
+/* ================= ধাপ ৩৩ড: USB অডিও (USB Audio Class 1) =================
+ * মাইক (AudioStreaming interface-এর isochronous IN endpoint) → /dev/dsp-এর read (hda.c ডাকে)।
+ * ring-এর প্রতিটা ঘরের নিজের বাফার; প্রতিটা Isoch TRB একটা সময়-টুকরো (FS-এ ১ ms), IOC দিয়ে —
+ * প্রতিটা শেষ হলে ঘটনা আসে (handle_events → au_event), ডেটা মাইকের ring-এ যায় আর নতুন TRB
+ * বসে (~৬৪ ms সামনে)। চালু হয় প্রথম read-এ (usbd: SET_INTERFACE + rate), ৩ s কেউ না পড়লে
+ * থামে। স্পিকার (OUT) আপাতত শুধু পরীক্ষার জন্য: kmon `uaudio tone` (৪৪০ Hz)। UAC2 এখনো নয়। */
+#define AU_RING_FRAMES 32768u                    /* মাইকের ring: ১৬-বিট stereo, ডিভাইসের rate-এ */
+#define AU_SLOTS (RING_TRBS - 1)                 /* ring-এর প্রতি ঘরে নিজের বাফার (শেষটা Link) */
+static int16_t au_ring[AU_RING_FRAMES * 2];
+static volatile uint64_t au_wr;                  /* মাইক থেকে আসা মোট ফ্রেম */
+static volatile uint64_t au_rpos;                /* পড়ার অবস্থান: ফ্রেম << 16 (rate বদলের ভগ্নাংশ) */
+static volatile uint64_t au_last_read;
+static uint64_t au_overruns;
+static struct usb_dev *volatile au_mic;          /* প্রথম USB মাইক */
+static struct usb_dev *volatile au_spk;          /* প্রথম USB স্পিকার (শুধু kmon uaudio tone) */
+static volatile int au_need_dsp;                 /* usbd lock-এর বাইরে /dev/dsp নিশ্চিত করবে */
+
+static int au_sample(const uint8_t *p, int sub)  /* স্যাম্পলের ওপরের ১৬ বিট (LE, ২/৩/৪ বাইট) */
+{
+    if (sub == 2) return (int16_t)(p[0] | (p[1] << 8));
+    if (sub == 3) return (int16_t)(p[1] | (p[2] << 8));
+    return (int16_t)(p[2] | (p[3] << 8));
+}
+
+/* ring.enq ঘরে একটা Isoch TRB (সেই ঘরের বাফার) */
+static void au_queue_one(struct usb_dev *d)
+{
+    struct usb_ep *ep = &d->ep[d->au_dci];
+    uint32_t idx = ep->ring.enq, len;
+    uint64_t at = d->au_buf_phys + (uint64_t)idx * d->au_stride;
+    if (d->au_in) {
+        len = (uint32_t)d->au_mps;
+    } else {                                     /* OUT: এই টুকরোয় কয় ফ্রেম — ভগ্নাংশ জমিয়ে (৪৪১০০ ইত্যাদি) */
+        uint32_t per = (uint32_t)d->au_rate << d->au_ivl;        /* ÷ ৮০০০ = ফ্রেম */
+        uint32_t fr = (per + d->au_acc) / 8000, fb = (uint32_t)(d->au_ch * d->au_sub), i, c;
+        uint8_t *b = d->au_buf + (size_t)idx * d->au_stride;
+        uint64_t now = timer_uptime_ms();
+        d->au_acc = (per + d->au_acc) % 8000;
+        if (fr * fb > (uint32_t)d->au_mps) fr = (uint32_t)d->au_mps / fb;
+        for (i = 0; i < fr; i++) {
+            int v = 0;
+            if (now < d->au_tone_until) {        /* ৪৪০ Hz ত্রিভুজ-ঢেউ */
+                uint32_t ph = (uint32_t)((d->au_tone_ph * 440ull * 65536ull) / (uint64_t)d->au_rate) & 0xFFFF;
+                v = ph < 32768 ? (int)ph - 16384 : 49152 - (int)ph;
+                v = v * 3 / 4;
+            }
+            d->au_tone_ph++;
+            for (c = 0; c < (uint32_t)d->au_ch; c++) {
+                uint8_t *o = b + i * fb + c * (uint32_t)d->au_sub;
+                memset(o, 0, (size_t)d->au_sub);
+                o[d->au_sub - 2] = (uint8_t)v;
+                o[d->au_sub - 1] = (uint8_t)((unsigned)v >> 8);
+            }
+        }
+        len = fr * fb;
+    }
+    ring_push(&ep->ring, (uint32_t)at, (uint32_t)(at >> 32), len,
+              (TRB_ISOCH << 10) | (1u << 5) | (1u << 31));          /* IOC, SIA (যত তাড়াতাড়ি সম্ভব) */
+    d->au_inflight++;
+}
+
+static void au_topup(struct usb_dev *d)
+{
+    int n = 0;
+    while (d->au_inflight < d->au_target) { au_queue_one(d); n++; }
+    if (n) ring_doorbell(d->hc, d->slot, d->au_dci);
+}
+
+/* handle_events থেকে: একটা Isoch TRB শেষ (বা গোলমাল) */
+static void au_event(struct usb_dev *d, uint64_t trb, uint32_t cc, uint32_t residual)
+{
+    struct usb_ep *ep = &d->ep[d->au_dci];
+    if (!d->au_running) return;                  /* থামানোর পরের "Stopped" ঘটনা */
+    d->au_last_ev = timer_uptime_ms();
+    if (trb >= ep->ring.phys && trb < ep->ring.phys + (uint64_t)AU_SLOTS * 16) {
+        int idx = (int)((trb - ep->ring.phys) / 16);
+        int steps = (idx - d->au_deq + AU_SLOTS) % AU_SLOTS + 1;   /* এর আগের ঘটনা-ছাড়া TRB-ও শেষ */
+        d->au_inflight -= steps;
+        if (d->au_inflight < 0) d->au_inflight = 0;
+        d->au_deq = (idx + 1) % AU_SLOTS;
+        if (steps > 1) d->au_missed += (uint64_t)(steps - 1);
+        if (cc == CC_SUCCESS || cc == CC_SHORT) {
+            d->au_pkts++;
+            if (d->au_in) {
+                uint32_t got = (uint32_t)d->au_mps > residual ? (uint32_t)d->au_mps - residual : 0;
+                uint32_t fb = (uint32_t)(d->au_ch * d->au_sub), n = got / fb, i;
+                const uint8_t *b = d->au_buf + (size_t)idx * d->au_stride;
+                if (cc == CC_SHORT) d->au_short++;
+                if (d == au_mic) {
+                    for (i = 0; i < n; i++) {
+                        int l = au_sample(b + i * fb, d->au_sub);
+                        int r = d->au_ch > 1 ? au_sample(b + i * fb + (uint32_t)d->au_sub, d->au_sub) : l;
+                        uint32_t w = (uint32_t)(au_wr % AU_RING_FRAMES);
+                        au_ring[w * 2] = (int16_t)l;
+                        au_ring[w * 2 + 1] = (int16_t)r;
+                        au_wr = au_wr + 1;
+                    }
+                }
+                d->au_frames += n;
+            }
+        } else if (cc == 23) {
+            d->au_missed++;                      /* Missed Service: সময়মতো সেবা পায়নি */
+        } else {
+            d->au_err++;
+        }
+    } else if (cc == 14 || cc == 15) {           /* ring ফাঁকা (underrun/overrun) — সব শেষ হয়ে গেছে */
+        d->au_inflight = 0;
+        d->au_deq = (int)ep->ring.enq;
+        d->au_err++;
+    }
+    au_topup(d);
+}
+
+/* Feature Unit: mute বন্ধ, volume ০ dB (ডিভাইসের সীমার ভেতরে) — master আর চ্যানেল ১-২ */
+static void au_setup_controls(struct usb_dev *d)
+{
+    int i, c;
+    for (i = 0; i < d->au_nfu; i++) {
+        uint16_t wi = (uint16_t)((d->au_fu[i] << 8) | d->au_ac_if);
+        for (c = 0; c <= 2; c++) {
+            uint8_t z = 0, mm[2];
+            int16_t mn, mx, v = 0;
+            control(d, 0x21, 0x01, (uint16_t)(0x0100 | c), wi, 1, &z);             /* SET_CUR MUTE = 0 */
+            if (control(d, 0xA1, 0x82, (uint16_t)(0x0200 | c), wi, 2, mm) < 0) continue;   /* GET_MIN VOLUME */
+            mn = (int16_t)(mm[0] | (mm[1] << 8));
+            if (control(d, 0xA1, 0x83, (uint16_t)(0x0200 | c), wi, 2, mm) < 0) continue;   /* GET_MAX */
+            mx = (int16_t)(mm[0] | (mm[1] << 8));
+            if (v < mn) v = mn;
+            if (v > mx) v = mx;
+            mm[0] = (uint8_t)v;
+            mm[1] = (uint8_t)((uint16_t)v >> 8);
+            control(d, 0x21, 0x01, (uint16_t)(0x0200 | c), wi, 2, mm);
+        }
+    }
+}
+
+static void au_start(struct usb_dev *d)
+{
+    struct usb_ep *ep = &d->ep[d->au_dci];
+    if (control(d, 0x01, 11, (uint16_t)d->au_alt, (uint16_t)d->au_as_if, 0, NULL) < 0) {   /* SET_INTERFACE */
+        d->au_err++;
+        d->au_want = 0;
+        kprintf("[usb] audio: the device refused interface %d alt %d\n", d->au_as_if, d->au_alt);
+        return;
+    }
+    if (d->au_freqctl) {                         /* SET_CUR SAMPLING_FREQ (endpoint) */
+        uint8_t f[3] = { (uint8_t)d->au_rate, (uint8_t)(d->au_rate >> 8), (uint8_t)(d->au_rate >> 16) };
+        control(d, 0x22, 0x01, 0x0100, d->au_ep_addr, 3, f);
+    }
+    d->au_deq = (int)ep->ring.enq;
+    d->au_inflight = 0;
+    d->au_acc = 0;
+    if (d == au_mic) au_rpos = au_wr << 16;
+    d->au_last_ev = timer_uptime_ms();
+    d->au_running = 1;
+    d->au_starts++;
+    au_topup(d);
+}
+
+static void au_stop(struct usb_dev *d)
+{
+    d->au_running = 0;
+    stop_ep(d, d->au_dci);                       /* Stop Endpoint + dequeue = enq */
+    d->au_inflight = 0;
+    d->au_deq = (int)d->ep[d->au_dci].ring.enq;
+    control(d, 0x01, 11, 0, (uint16_t)d->au_as_if, 0, NULL);   /* alt 0 = bandwidth ছেড়ে দেওয়া */
+}
+
+/* usbd (hc->lock ধরা): চালু/থামা, আর ঘটনা না এলে আবার শুরু */
+static void au_service_hc(struct xhci *hc)
+{
+    int i;
+    uint64_t now = timer_uptime_ms();
+    for (i = 0; i < MAX_DEVS; i++) {
+        struct usb_dev *d = &devs[i];
+        if (!d->used || d->gone || d->hc != hc || d->kind != 4 || !d->au_dci) continue;
+        if (d->au_running && d->au_in && now - au_last_read > 3000) d->au_want = 0;     /* কেউ পড়ছে না */
+        if (d->au_running && !d->au_in && now > d->au_tone_until + 300) d->au_want = 0;
+        if (d->au_want && !d->au_running) au_start(d);
+        else if (!d->au_want && d->au_running) au_stop(d);
+        else if (d->au_running && now - d->au_last_ev > 250) {   /* ঘটনা আসছে না — নতুন করে */
+            d->au_err++;
+            au_stop(d);
+            au_start(d);
+        }
+    }
+}
+
+/* config descriptor থেকে সবচেয়ে ভালো AudioStreaming alt (মাইক আগে, ১৬-বিট, ৪৮/৪৪.১ kHz) */
+static uint32_t au_pick_rate(const uint32_t *r, int n, int cont, uint32_t rmin, uint32_t rmax)
+{
+    int k;
+    uint32_t best = 0;
+    if (cont) return 48000 < rmin ? rmin : 48000 > rmax ? rmax : 48000;
+    for (k = 0; k < n; k++) if (r[k] == 48000) return 48000;
+    for (k = 0; k < n; k++) if (r[k] == 44100) return 44100;
+    for (k = 0; k < n; k++) if (r[k] <= 48000 && r[k] > best) best = r[k];
+    return best ? best : (n ? r[0] : 0);
+}
+
+static int au_parse(struct usb_dev *d, const uint8_t *cfg, int total)
+{
+    int off, cur_if = -1, cur_alt = 0, cur_cls = 0, cur_sub = 0, best = -1, uac2 = 0, k;
+    int pcm = 0, ch = 0, sub = 0, bits = 0, epaddr = 0, epattr = 0, mps = 0, ivl = 0, fctl = 0, nr = 0, cont = 0;
+    uint32_t rates[16], rmin = 0, rmax = 0;
+    for (off = 0;; off += cfg[off]) {
+        int end = off + 2 > total || cfg[off] < 2 || off + cfg[off] > total;
+        const uint8_t *p = end ? NULL : cfg + off;
+        if (end || p[1] == 4) {                  /* আগের alt শেষ — বিচার */
+            if (cur_cls == 1 && cur_sub == 2 && cur_alt > 0 && pcm && epaddr && (epattr & 3) == 1 &&
+                ch >= 1 && ch <= 8 && sub >= 2 && sub <= 4 && mps > 0) {
+                uint32_t rate = au_pick_rate(rates, nr, cont, rmin, rmax);
+                int in = (epaddr & 0x80) != 0;
+                int score = (in ? 1000 : 0) + (sub == 2 ? 100 : 0) + (rate == 48000 ? 50 : rate == 44100 ? 40 : 0) +
+                            (ch <= 2 ? 20 : 0);
+                if (rate && score > best) {
+                    best = score;
+                    d->au_as_if = cur_if; d->au_alt = cur_alt; d->au_in = in;
+                    d->au_ep_addr = (uint8_t)epaddr; d->au_mps = mps; d->au_ivl = ivl;
+                    d->au_ch = ch; d->au_sub = sub; d->au_bits = bits; d->au_rate = (int)rate;
+                    d->au_freqctl = fctl || nr > 1 || cont;
+                }
+            }
+            if (end) break;
+            cur_if = p[2]; cur_alt = p[3]; cur_cls = p[5]; cur_sub = p[6];
+            if (cur_cls == 1 && (cur_sub == 1 || cur_sub == 2) && p[7] == 0x20) uac2 = 1;
+            if (cur_cls == 1 && cur_sub == 1) d->au_ac_if = cur_if;
+            pcm = ch = sub = bits = epaddr = epattr = mps = ivl = fctl = nr = cont = 0;
+            continue;
+        }
+        if (cur_cls != 1) continue;
+        if (p[1] == 0x24 && cur_sub == 1 && p[0] >= 7 && p[2] == 6) {           /* FEATURE_UNIT */
+            if (d->au_nfu < 4) d->au_fu[d->au_nfu++] = p[3];
+        } else if (p[1] == 0x24 && cur_sub == 2 && p[2] == 1 && p[0] >= 7) {    /* AS_GENERAL */
+            pcm = (p[5] | (p[6] << 8)) == 1;
+        } else if (p[1] == 0x24 && cur_sub == 2 && p[2] == 2 && p[0] >= 8 && p[3] == 1) {   /* FORMAT_TYPE I */
+            ch = p[4]; sub = p[5]; bits = p[6];
+            if (p[7] == 0 && p[0] >= 14) {
+                cont = 1;
+                rmin = (uint32_t)(p[8] | (p[9] << 8) | (p[10] << 16));
+                rmax = (uint32_t)(p[11] | (p[12] << 8) | (p[13] << 16));
+            } else {
+                for (k = 0; k < p[7] && nr < 16 && 8 + 3 * k + 2 < p[0]; k++)
+                    rates[nr++] = (uint32_t)(p[8 + 3 * k] | (p[9 + 3 * k] << 8) | (p[10 + 3 * k] << 16));
+            }
+        } else if (p[1] == 5 && cur_sub == 2 && p[0] >= 7 && (p[3] & 3) == 1 && ((p[3] >> 4) & 3) != 1 && !epaddr) {
+            epaddr = p[2]; epattr = p[3]; mps = (p[4] | (p[5] << 8)) & 0x7FF; ivl = p[6];   /* data endpoint */
+        } else if (p[1] == 0x25 && cur_sub == 2 && p[2] == 1 && p[0] >= 4) {
+            fctl = p[3] & 1;                     /* CS endpoint: sampling frequency control */
+        }
+    }
+    if (best < 0 && uac2) kprintf("[usb] USB Audio 2.0 device \"%s\" - not supported yet (only Audio Class 1)\n", d->product);
+    return best >= 0;
+}
+
+/* enumerate থেকে (SET_CONFIGURATION-এর পরে) */
+static int au_setup(struct usb_dev *d)
+{
+    int dci = add_endpoint(d, d->au_ep_addr, 1, (uint16_t)d->au_mps, (uint8_t)d->au_ivl);
+    uint32_t pages, us;
+    int b = d->au_ivl ? d->au_ivl : 1;
+    if (dci < 0) return dci;
+    d->au_dci = dci;
+    d->au_ivl = d->speed >= 3 ? b - 1 : b - 1 + 3;           /* 125 µs-এর ঘাত (add_endpoint-এর মতো) */
+    if (d->au_ivl > 15) d->au_ivl = 15;
+    d->au_stride = 64;
+    while (d->au_stride < (uint32_t)d->au_mps) d->au_stride <<= 1;
+    pages = (AU_SLOTS * d->au_stride + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
+    d->au_buf_phys = dma(d->hc, pages);
+    if (!d->au_buf_phys) return -ENOMEM;
+    d->au_buf = (uint8_t *)pmm_phys_to_virt(d->au_buf_phys);
+    us = 125u << d->au_ivl;                                    /* একটা TRB কত µs */
+    d->au_target = (int)(64000 / us);                          /* ~৬৪ ms সামনে */
+    if (d->au_target < 8) d->au_target = 8;
+    if (d->au_target > 200) d->au_target = 200;
+    au_setup_controls(d);
+    if (d->au_in && !au_mic) { au_mic = d; au_need_dsp = 1; }
+    if (!d->au_in && !au_spk) au_spk = d;
+    return 0;
+}
+
+/* ---- hda.c (/dev/dsp) আর kmon-এর জন্য ---- */
+int uaudio_mic_present(void) { return au_mic != NULL; }
+
+void uaudio_flush(void)
+{
+    au_rpos = au_wr << 16;
+}
+
+uint64_t uaudio_avail_bytes(int rate, int channels)
+{
+    struct usb_dev *d = au_mic;
+    uint64_t wr = au_wr, i = au_rpos >> 16;
+    if (!d || !d->au_running || rate <= 0 || wr <= i + 1) return 0;
+    return (wr - i - 1) * (uint64_t)rate / (uint64_t)d->au_rate * (channels == 1 ? 2u : 4u);
+}
+
+/* /dev/dsp read: মাইকের ring থেকে চাওয়া rate/channels-এ (রৈখিক interpolation), gain ৫০ = ১× */
+int64_t uaudio_read(void *buf, size_t len, int rate, int channels, int gain)
+{
+    uint8_t *dst = (uint8_t *)buf;
+    size_t done = 0;
+    unsigned fb = channels == 1 ? 2u : 4u;
+    struct usb_dev *d = au_mic;
+    uint64_t wait0, step;
+    if (!d) return -ENODEV;
+    if (rate < 4000) rate = 48000;
+    len -= len % fb;
+    if (!len) return 0;
+    au_last_read = timer_uptime_ms();
+    if (!d->au_running && !d->au_want) {
+        d->au_want = 1;
+        sched_wq_wake(&usb_wq);                  /* usbd জাগুক — চালু করবে */
+    }
+    step = ((uint64_t)d->au_rate << 16) / (uint64_t)rate;
+    wait0 = timer_uptime_ms();
+    while (done < len) {
+        uint64_t wr = au_wr;
+        if (au_mic != d) break;                  /* খুলে নেওয়া হলো */
+        if (wr > (au_rpos >> 16) + AU_RING_FRAMES - 2048) {    /* পিছিয়ে পড়েছে — পুরোনোটা বাদ */
+            au_rpos = (wr - AU_RING_FRAMES / 2) << 16;
+            au_overruns++;
+        }
+        if ((au_rpos >> 16) + 1 >= wr) {
+            if (done >= 4096) break;             /* যতটা আছে দিয়ে দেওয়া */
+            if (sched_should_abort()) return done ? (int64_t)done : -EINTR;
+            if (timer_uptime_ms() - wait0 > 2500) {
+                kprintf("[usb] microphone \"%s\" sends no sound\n", d->product[0] ? d->product : "?");
+                return done ? (int64_t)done : -EIO;
+            }
+            au_last_read = timer_uptime_ms();
+            if (!d->au_want) { d->au_want = 1; sched_wq_wake(&usb_wq); }
+            sched_sleep_ms(4);
+            continue;
+        }
+        wait0 = timer_uptime_ms();
+        while (done < len && (au_rpos >> 16) + 1 < wr) {
+            uint64_t k = au_rpos >> 16;
+            int64_t fr = (int64_t)(au_rpos & 0xFFFF);
+            const int16_t *a = &au_ring[(k % AU_RING_FRAMES) * 2], *b = &au_ring[((k + 1) % AU_RING_FRAMES) * 2];
+            int32_t l = (int32_t)(a[0] + (((int64_t)b[0] - a[0]) * fr >> 16));
+            int32_t r = (int32_t)(a[1] + (((int64_t)b[1] - a[1]) * fr >> 16));
+            l = l * gain / 50;
+            r = r * gain / 50;
+            if (l > 32767) l = 32767;
+            if (l < -32768) l = -32768;
+            if (r > 32767) r = 32767;
+            if (r < -32768) r = -32768;
+            if (channels == 1) {
+                int16_t m = (int16_t)((l + r) / 2);
+                memcpy(dst + done, &m, 2);
+                done += 2;
+            } else {
+                int16_t lr[2] = { (int16_t)l, (int16_t)r };
+                memcpy(dst + done, lr, 4);
+                done += 4;
+            }
+            au_rpos += step;
+        }
+    }
+    au_last_read = timer_uptime_ms();
+    return (int64_t)done;
+}
+
+/* kmon uaudio tone [ms]: USB স্পিকারে ৪৪০ Hz (পরীক্ষা) */
+int uaudio_tone(int ms)
+{
+    struct usb_dev *d = au_spk;
+    if (!d) return -ENODEV;
+    d->au_tone_ph = 0;
+    d->au_tone_until = timer_uptime_ms() + (uint64_t)(ms > 0 ? ms : 1000);
+    d->au_want = 1;
+    sched_wq_wake(&usb_wq);
+    return 0;
+}
+
+static void au_stat_dump(void)
+{
+    int i;
+    for (i = 0; i < MAX_DEVS; i++) {
+        struct usb_dev *d = &devs[i];
+        if (!d->used || d->gone || d->kind != 4) continue;
+        kprintf("audio \"%s\": %s, %d Hz, %d ch, %d-bit, interface %d alt %d, %s\n",
+                d->product[0] ? d->product : "?", d->au_in ? "microphone" : "speaker", d->au_rate, d->au_ch,
+                d->au_bits, d->au_as_if, d->au_alt, d->au_running ? "running" : "stopped");
+        kprintf("  starts %llu, packets %llu (short %llu), frames %llu, missed %llu, errors %llu, overruns %llu\n",
+                (unsigned long long)d->au_starts, (unsigned long long)d->au_pkts, (unsigned long long)d->au_short,
+                (unsigned long long)d->au_frames, (unsigned long long)d->au_missed, (unsigned long long)d->au_err,
+                (unsigned long long)(d->au_in ? au_overruns : 0));
+    }
+}
+
 /* ================= ডিভাইস চেনা ================= */
 
 static const char *speed_name(int s)
@@ -1104,6 +1527,11 @@ static int enumerate(struct xhci *hc, int port)
 
     /* প্রথম চেনা interface খোঁজা (alt 0) */
     {
+        if (au_parse(d, cfg, total)) {           /* ধাপ ৩৩ড: USB অডিও (মাইক/হেডসেট) আগে */
+            d->kind = 4;
+            d->cls = 1; d->sub = 2; d->proto = 0;
+            d->iface = (uint8_t)d->au_as_if;
+        }
         for (off = 0; off + 2 <= total && cfg[off] >= 2 && !d->kind; off += cfg[off]) {
             uint8_t *p = cfg + off;
             if (p[1] != 4 || p[3] != 0) continue;  /* interface descriptor, alt 0 */
@@ -1149,6 +1577,16 @@ static int enumerate(struct xhci *hc, int port)
     }
     kfree(cfg);
     hc->port_dev[port] = d;
+    if (d->kind == 4) {                          /* ধাপ ৩৩ড */
+        if (au_setup(d) < 0) {
+            kprintf("[usb] port %d: audio %04x:%04x could not set up its stream\n", port, d->vid, d->pid);
+            return 0;
+        }
+        kprintf("[usb] port %d: USB %s \"%s\" (%s): %d Hz, %d channel(s), %d-bit%s\n", port,
+                d->au_in ? "microphone" : "speaker", d->product[0] ? d->product : "?", speed_name(d->speed),
+                d->au_rate, d->au_ch, d->au_bits, d->au_in && au_mic == d ? " - recording (/dev/dsp) uses it" : "");
+        return 0;
+    }
     if (d->kind == 1) {
         if (!d->bin || !d->bout || msc_setup(d) < 0) {
             kprintf("[usb] port %d: storage %04x:%04x did not answer (no medium?)\n", port, d->vid, d->pid);
@@ -1198,6 +1636,12 @@ static void detach(struct xhci *hc, int port)
         }
         (void)still;
         d->need_umount = 1;                      /* usbd: lock-এর বাইরে umount */
+    } else if (d->kind == 4) {                   /* ধাপ ৩৩ড */
+        d->au_running = 0;
+        d->au_want = 0;
+        if (au_mic == d) au_mic = NULL;
+        if (au_spk == d) au_spk = NULL;
+        kprintf("[usb] audio device \"%s\" removed\n", d->product[0] ? d->product : "?");
     } else if (d->kind >= 2) {
         kprintf("[usb] %s removed\n", d->kind == 2 ? "keyboard" : "mouse");
     }
@@ -1469,6 +1913,7 @@ void usb_stat_dump(int reset)
                     (unsigned long long)(w.lost_chunks * 4));
         }
     }
+    if (!reset) au_stat_dump();                  /* ধাপ ৩৩ড */
     if (reset) kprintf("usbstat: counters cleared\n");
     else if (!any) kprintf("no USB storage\n");
 }
@@ -1497,11 +1942,16 @@ static int usbd(void *arg)
                 if (d->used && !d->gone && d->hc == hc && d->kind >= 2) hid = 1;
             }
             hid_service_hc(hc);                      /* ধাপ ২৫ক: একই কাজ, এক জায়গায় (handle_events সহ) */
+            au_service_hc(hc);                       /* ধাপ ৩৩ড: USB অডিও চালু/থামা */
             if (now - last_scan >= 300) scan_ports(hc);
             xhci_check_irq(hc);                      /* ধাপ ২০ঙ-২ */
             kmutex_unlock(&hc->lock);
         }
         if (now - last_scan >= 300) last_scan = now;
+        if (au_need_dsp) {                           /* ধাপ ৩৩ড: HDA না থাকলেও রেকর্ড (devfs — lock-এর বাইরে) */
+            au_need_dsp = 0;
+            hda_dsp_for_usb_mic();
+        }
         for (i = 0; i < MAX_DEVS; i++) {             /* lock-এর বাইরের কাজ */
             struct usb_dev *d = &devs[i];
             if (d->used && d->need_scan) {
@@ -1597,7 +2047,7 @@ int64_t usb_list(char *buf, size_t len)
         struct usb_dev *d = &devs[i];
         const char *k;
         if (!d->used || d->gone) continue;
-        k = d->kind == 1 ? "storage" : d->kind == 2 ? "keyboard" : d->kind == 3 ? "mouse" : "other";
+        k = d->kind == 1 ? "storage" : d->kind == 2 ? "keyboard" : d->kind == 3 ? "mouse" : d->kind == 4 ? "audio" : "other";
         o += (size_t)ksnprintf(buf + o, len - o, "%d %d %04x:%04x %s %s %s %s\n", d->hc->index, d->port, d->vid,
                                d->pid, speed_name(d->speed), k,
                                d->kind == 1 && d->registered ? d->bdev.name : "-",
