@@ -307,7 +307,7 @@ int main(void)
 @end
 
 @entry opendir
-@also readdir closedir rewinddir dirfd fdopendir DIR dirent d_name d_type DT_DIR DT_REG
+@also readdir closedir rewinddir dirfd fdopendir scandir alphasort DIR dirent d_name d_type DT_DIR DT_REG
 @header dirent.h
 @syntax DIR *opendir(const char *path);
 @syntax DIR *fdopendir(int fd);   /* an already open directory; closedir closes fd too */
@@ -315,14 +315,21 @@ int main(void)
 @syntax int closedir(DIR *dir);
 @syntax void rewinddir(DIR *dir);
 @syntax int dirfd(DIR *dir);
+@syntax int scandir(const char *path, struct dirent ***list, int (*filter)(const struct dirent *),
+                int (*compar)(const struct dirent **, const struct dirent **));
+@syntax int alphasort(const struct dirent **a, const struct dirent **b);
 @summary List the files in a directory.
 @desc
 readdir gives one entry at a time, NULL at the end. Each struct dirent
 has d_name (the name) and d_type (DT_DIR, DT_REG, DT_CHR, DT_UNKNOWN...).
 "." and ".." may appear - skip them. The entry is overwritten by the next
 readdir, so copy the name if you keep it. rewinddir starts over.
+scandir reads the whole directory at once into a malloc'ed array of
+copies (filter NULL = keep all; compar alphasort = sorted by name); free
+every entry and then the array.
 @returns
 opendir: a DIR * or NULL. readdir: an entry or NULL. closedir: 0.
+scandir: the number of entries, or -1.
 @see stat glob mkdir
 @example
 #include <stdio.h>

@@ -144,6 +144,47 @@ DIR *fdopendir(int fd)
     return d;
 }
 
+/* ধাপ ৩৩ক: scandir / alphasort (POSIX 2008) */
+int alphasort(const struct dirent **a, const struct dirent **b)
+{
+    return strcoll((*a)->d_name, (*b)->d_name);
+}
+
+int scandir(const char *path, struct dirent ***namelist,
+            int (*filter)(const struct dirent *),
+            int (*compar)(const struct dirent **, const struct dirent **))
+{
+    DIR *d = opendir(path);
+    struct dirent *e, **list = NULL, **nl;
+    size_t n = 0, cap = 0;
+    if (!d) return -1;
+    while ((e = readdir(d)) != NULL) {
+        struct dirent *c;
+        if (filter && !filter(e)) continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 32;
+            nl = (struct dirent **)realloc(list, cap * sizeof(*list));
+            if (!nl) goto nomem;
+            list = nl;
+        }
+        c = (struct dirent *)malloc(sizeof(*c));
+        if (!c) goto nomem;
+        memcpy(c, e, sizeof(*c));
+        list[n++] = c;
+    }
+    closedir(d);
+    if (compar && n > 1)
+        qsort(list, n, sizeof(*list), (int (*)(const void *, const void *))compar);
+    *namelist = list;
+    return (int)n;
+nomem:
+    while (n > 0) free(list[--n]);
+    free(list);
+    closedir(d);
+    errno = ENOMEM;
+    return -1;
+}
+
 struct dirent *readdir(DIR *d)
 {
     unsigned short reclen;

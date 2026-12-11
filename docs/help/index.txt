@@ -86,6 +86,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[rozpdf]]          PDF reader, Bangla too (rozpkg install rozpdf)
   [[rozplay]]         video player: MP4, MKV, WebM ... (rozpkg install rozplay)
   [[ffmpeg]]          FFmpeg: convert/inspect video and sound, libav* (rozpkg install ffmpeg)
+  [[netsurf]]         NetSurf web browser: HTML, CSS, HTTPS (rozpkg install netsurf)
   [[sdl]]             SDL3 + SDL2 for games and media apps (rozpkg install sdl3)
   [[packages]]        make and publish your own packages
 

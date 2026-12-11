@@ -1051,8 +1051,11 @@ static void launch_icon(int i)
                      !strcasecmp(dot, ".flv") || !strcasecmp(dot, ".mpg") || !strcasecmp(dot, ".mpeg") ||
                      !strcasecmp(dot, ".ts") || !strcasecmp(dot, ".wmv") || !strcasecmp(dot, ".3gp") ||
                      !strcasecmp(dot, ".ogv"));
+        /* ধাপ ৩৩ক: ওয়েব পাতা → NetSurf (প্যাকেজ বসানো থাকলে) */
+        int web = dot && u->kind != UK_DIR && access("/usr/bin/netsurf", X_OK) == 0 &&
+                  (!strcasecmp(dot, ".html") || !strcasecmp(dot, ".htm") || !strcasecmp(dot, ".xhtml"));
         snprintf(cmd, sizeof(cmd), "%s '%s'", u->kind == UK_DIR ? "files" : u->kind == UK_IMAGE ? "imgview" :
-                 video ? "rozplay" : note ? "notepad" : "code", u->path);
+                 video ? "rozplay" : web ? "netsurf" : note ? "notepad" : "code", u->path);
     }
     spawn(cmd);
 }

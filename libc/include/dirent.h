@@ -33,6 +33,12 @@ int            closedir(DIR *d);
 void           rewinddir(DIR *d);
 int            dirfd(DIR *d);
 DIR           *fdopendir(int fd);     /* ধাপ ১৯ছ: খোলা ডিরেক্টরির fd থেকে (fd DIR-এর হয়ে যায়) */
+/* ধাপ ৩৩ক: পুরো ডিরেক্টরি একবারে — filter (NULL = সব) আর compar (যেমন alphasort) দিয়ে;
+ * ফেরত: কয়টা (*namelist আর প্রতিটা এন্ট্রি free করো), ভুলে −1 */
+int scandir(const char *path, struct dirent ***namelist,
+            int (*filter)(const struct dirent *),
+            int (*compar)(const struct dirent **, const struct dirent **));
+int alphasort(const struct dirent **a, const struct dirent **b);
 
 #ifdef __cplusplus
 }

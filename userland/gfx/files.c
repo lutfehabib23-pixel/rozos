@@ -114,6 +114,12 @@ static int is_video_file(const char *n)
     return 0;
 }
 
+/* ধাপ ৩৩ক: ওয়েব পাতা — NetSurf দিয়ে খোলে (না থাকলে আগের মতো Code-এ) */
+static int is_web_file(const char *n)
+{
+    return has_ext(n, ".html") || has_ext(n, ".htm") || has_ext(n, ".xhtml");
+}
+
 static void classify_base(struct ent *e)
 {
     const char *n = e->name;
@@ -134,6 +140,9 @@ static void classify_base(struct ent *e)
     }
     if (has_ext(n, ".pdf")) {                    /* ধাপ ২৬খ: PDF (rozpkg install rozpdf) */
         e->kind = 'd'; e->image = "file"; e->type = "PDF document"; return;
+    }
+    if (is_web_file(n)) {                        /* ধাপ ৩৩ক: ওয়েব পাতা (rozpkg install netsurf) */
+        e->kind = 'd'; e->image = "file"; e->type = "Web page"; return;
     }
     if (is_video_file(n)) {                      /* ধাপ ৩২ক: ভিডিও (rozpkg install rozplay) */
         e->kind = 'd'; e->image = "file"; e->type = "Video"; return;
@@ -424,6 +433,8 @@ static void open_entry(int i, int with_code)
         else ui_msgbox("Files", "To read PDF files, install the PDF reader:\n\n    rozpkg install rozpdf",
                        UI_MB_OK | UI_MB_INFO);
     }
+    /* ধাপ ৩৩ক: .html → NetSurf (বসানো থাকলে; নইলে নিচের মতো Code-এ) */
+    else if (!with_code && is_web_file(E[i].name) && access("/usr/bin/netsurf", X_OK) == 0) launch2("netsurf", p);
     /* ধাপ ৩২ক: ভিডিও → rozplay; না থাকলে বলে দেওয়া */
     else if (!with_code && is_video_file(E[i].name)) {
         if (access("/usr/bin/rozplay", X_OK) == 0) launch2("rozplay", p);

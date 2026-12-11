@@ -1,0 +1,36 @@
+# NetSurf - web browser (package)
+A small, fast web browser: HTML, CSS, pictures (JPEG, PNG, GIF, BMP, ICO,
+SVG), forms, cookies and HTTPS with TLS 1.3. Start > Internet > NetSurf,
+double-click an .html file in Files, or in a terminal:
+  netsurf                    the start page
+  netsurf https://example.com
+  netsurf page.html          a file on the disk
+Install: `rozpkg install netsurf`.
+
+== Using it ==
+The bar at the top: back, forward, stop, reload, history, then the address.
+Click the address, type a web address (or words to search with DuckDuckGo)
+and press Enter.
+Click links; the mouse wheel and the scroll bars scroll the page.
+Good sites to start: html.duckduckgo.com (search), en.wikipedia.org,
+lite.cnn.com, text.npr.org, news.ycombinator.com.
+
+== Keys ==
+  Alt+Left / Alt+Right   back / forward
+  F5                     reload
+  Page Up / Page Down    scroll a page
+  Ctrl+- / Ctrl+= / Ctrl+0   smaller / bigger / normal size
+  Ctrl+C                 copy the selected text
+
+== What does not work ==
+NetSurf has no JavaScript. Pages that are built by JavaScript (Google
+search, YouTube, Facebook, Gmail ...) do not work or show only a part.
+For YouTube a separate player (rozTube) is planned; for mail use rozmail.
+No sound, no video inside pages. Bengali text on web pages is not shown yet
+(the browser uses one font per style).
+
+== Files ==
+  /usr/share/netsurf/Choices   settings (start page, window size)
+  /usr/share/netsurf/*.css     the default style sheets
+Licence: GPL-2.0 (/usr/share/doc/netsurf). Built from the NetSurf sources
+by ports/packages/build-netsurf.sh in the rozOS source tree.
