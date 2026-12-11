@@ -1420,15 +1420,28 @@ static void dlg_frame(struct dlg *d, const char *title)
     if (d->snap) gfx_blit(s, 0, 0, d->snap, 0, 0, -1, -1);
     else gfx_clear(s, t->window_bg);
     gfx_fill_rect_alpha(s, 0, 0, d->u.w, d->u.h, GFX_RGBA(0, 0, 0, 90));
-    if (t->flat) {                               /* ধাপ ৩৩গ: Modern — Win11-এর dialog: গোল, সমতল, ছায়া */
-        int i;
-        for (i = 6; i >= 1; i--)
-            gfx_round_rect(s, d->x - i, d->y - i + 2, d->w + 2 * i, d->h + 2 * i, (t->radius ? t->radius : 8) + i,
-                           GFX_RGBA(0, 0, 0, 10 + (6 - i) * 6));
-        gfx_fill_round_rect(s, d->x, d->y, d->w, d->h, t->radius ? t->radius : 8, t->window_bg);
-        gfx_round_rect(s, d->x, d->y, d->w, d->h, t->radius ? t->radius : 8, t->line);
+    if (t->flat) {                               /* ধাপ ৩৩গ: Modern — Win11-এর dialog: গোল, সমতল */
+        int r = t->radius ? t->radius : 8;
+        /* ধাপ ৩৩ঙ: ছোট জানালায় (যেমন কপির অগ্রগতি) বাক্স প্রায় পুরোটা নেয় — তখন জানালাটাই dialog:
+         * ফ্রেম/অন্ধকার পর্দা ছাড়া পুরো জানালা জুড়ে, যেন জানালার ভেতরে আরেক জানালা না দেখায় */
+        if (d->w > d->u.w * 7 / 10 || d->h > d->u.h * 6 / 10) {
+            d->x = 0; d->y = 0; d->w = d->u.w; d->h = d->u.h;
+            gfx_fill_rect(s, 0, 0, d->u.w, d->u.h, t->window_bg);
+            gfx_fill_rect(s, 0, d->h - 52, d->w, 52, t->face);
+            gfx_hline(s, 0, d->h - 52, d->w, t->line);
+            gfx_text(s, NULL, 16, 10, title ? title : "", t->text);
+            return;
+        }
+        /* নরম ছায়া: সত্যিকারের alpha মেশানো (আগের সরু কালো রেখাগুলো নয়) */
+        {
+            int i;
+            for (i = 1; i <= 5; i++)
+                gfx_fill_rect_alpha(s, d->x - i + 2, d->y - i + 4, d->w + 2 * i - 4, d->h + 2 * i - 4, GFX_RGBA(0, 0, 0, 9));
+        }
+        gfx_fill_round_rect(s, d->x, d->y, d->w, d->h, r, t->window_bg);
+        gfx_round_rect(s, d->x, d->y, d->w, d->h, r, t->line);
         gfx_fill_rect(s, d->x + 1, d->y + d->h - 52, d->w - 2, 44, t->face);     /* বোতামের সারি */
-        gfx_fill_round_rect(s, d->x + 1, d->y + d->h - 16, d->w - 2, 15, t->radius ? t->radius : 8, t->face);
+        gfx_fill_round_rect(s, d->x + 1, d->y + d->h - 16, d->w - 2, 15, r, t->face);
         gfx_set_clip(s, d->x + 3, d->y + 3, d->w - 6, 24);
         gfx_text(s, NULL, d->x + 16, d->y + 10, title ? title : "", t->text);
         gfx_reset_clip(s);

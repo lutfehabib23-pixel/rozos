@@ -976,6 +976,8 @@ static struct mc_view g_view;
 static long g_view_uid;
 static struct wline *g_lines;
 static int g_nlines, g_ltop, g_wrap_w;
+static long g_sa = -1, g_sb = -1;                 /* ধাপ ৩৩ঙ: বাছাই করা লেখা (g_view.text-এর বাইট) */
+static int g_selecting;
 
 static int g_want_open;            /* বাছাই বদলেছে, কাজ চলছিল — শেষ হলে খোলা */
 static int g_setup = 0;            /* 1 = সেটআপের পাতা দেখানো */
@@ -1060,6 +1062,7 @@ static void view_clear(void)
     mc_view_free(&g_view);
     free(g_msg); g_msg = NULL; g_msglen = 0;
     free(g_lines); g_lines = NULL; g_nlines = 0; g_ltop = 0; g_wrap_w = 0;
+    g_sa = g_sb = -1; g_selecting = 0;               /* ধাপ ৩৩ঙ */
     g_view_uid = 0;
 }
 
@@ -1751,6 +1754,37 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h)
     }
 }
 
+/* ধাপ ৩৩ঙ: লাইনের ভেতরে px অবস্থান → বাইট (UTF-8 অক্ষর ধরে মেপে) */
+static int line_hit(gfx_font *f, const struct wline *l, int px)
+{
+    char tmp[4096];
+    int i = 0, best = 0;
+    while (i < l->n && i < (int)sizeof(tmp) - 8) {
+        int j = i + 1, wv;
+        while (j < l->n && ((unsigned char)l->p[j] & 0xC0) == 0x80) j++;
+        memcpy(tmp, l->p, (size_t)j);
+        tmp[j] = '\0';
+        wv = gfx_text_width(f, tmp);
+        memcpy(tmp, l->p, (size_t)i);
+        tmp[i] = '\0';
+        if (px < (gfx_text_width(f, tmp) + wv) / 2) return i;
+        best = j;
+        i = j;
+    }
+    return best;
+}
+
+static int prefix_w(gfx_font *f, const struct wline *l, int n)
+{
+    char tmp[4096];
+    if (n > l->n) n = l->n;
+    if (n > (int)sizeof(tmp) - 1) n = (int)sizeof(tmp) - 1;
+    if (n <= 0) return 0;
+    memcpy(tmp, l->p, (size_t)n);
+    tmp[n] = '\0';
+    return gfx_text_width(f, tmp);
+}
+
 static void draw_reader(ui_ctx *u, int x, int y, int w, int h)
 {
     gfx_surface *S = u->s;
@@ -1825,10 +1859,47 @@ static void draw_reader(ui_ctx *u, int x, int y, int w, int h)
     if (ui_hover(u, x, ty, w, y + h - ty) && u->wheel) { g_ltop += u->wheel * 3; u->wheel = 0; }
     if (g_ltop > g_nlines - rows) g_ltop = g_nlines - rows;
     if (g_ltop < 0) g_ltop = 0;
+    /* ধাপ ৩৩ঙ: মাউস টেনে লেখা বাছাই (Ctrl+C / ডান-ক্লিক > Copy) */
+    if (g_view.text && g_nlines > 0) {
+        const char *base = g_view.text;
+        int inbody = ui_hover(u, x, ty, w - 14, y + h - ty);
+        if ((u->pressed && inbody) || (g_selecting && (u->buttons & GFX_BUTTON_LEFT))) {
+            int li = g_ltop + (u->my - ty) / lh;
+            long off;
+            if (li < 0) li = 0;
+            if (li >= g_nlines) li = g_nlines - 1;
+            if (u->my < ty && g_ltop > 0) g_ltop--;                   /* ওপরে/নিচে টানলে স্ক্রল */
+            if (u->my > y + h - 4 && g_ltop + rows < g_nlines) g_ltop++;
+            off = (long)(g_lines[li].p - base) + line_hit(g_font, &g_lines[li], u->mx - (x + 32));
+            if (u->pressed && inbody) { g_sa = g_sb = off; g_selecting = 1; u->focus = 0; }
+            else g_sb = off;
+        }
+        if (!(u->buttons & GFX_BUTTON_LEFT)) g_selecting = 0;
+        if (u->rpressed && inbody) {
+            static const struct ui_menuitem R[] = { { "Copy", "Ctrl+C", 1 }, { "Select all", NULL, 2 } };
+            int c = ui_popup_menu(R, 2, u->mx, u->my);
+            if (c == 2) { g_sa = 0; g_sb = (long)strlen(base); }
+            else if (c == 1) {
+                long a = g_sa < g_sb ? g_sa : g_sb, b = g_sa < g_sb ? g_sb : g_sa;
+                if (a >= 0 && b > a) ui_clip_set(base + a, (int)(b - a));
+                else ui_clip_set(base, (int)strlen(base));
+                snprintf(g_status, sizeof(g_status), "Copied.");
+            }
+        }
+    }
     gfx_set_clip(S, x, ty, w, y + h - ty);
     for (i = 0; i < rows + 1 && g_ltop + i < g_nlines; i++) {
         const struct wline *l = &g_lines[g_ltop + i];
         uint32_t c = (l->n > 0 && l->p[0] == '>') ? C_DIM : GFX_RGB(20, 20, 20);
+        if (g_sa >= 0 && g_sb >= 0 && g_sa != g_sb && g_view.text) {          /* ধাপ ৩৩ঙ: বাছাইয়ের রং */
+            long a = g_sa < g_sb ? g_sa : g_sb, b = g_sa < g_sb ? g_sb : g_sa;
+            long ls = (long)(l->p - g_view.text), le = ls + l->n;
+            if (b > ls && a < le + 1) {
+                int sx = a > ls ? prefix_w(g_font, l, (int)(a - ls)) : 0;
+                int ex = b < le ? prefix_w(g_font, l, (int)(b - ls)) : prefix_w(g_font, l, l->n) + 6;
+                gfx_fill_rect(S, x + 32 + sx, ty + i * lh, ex - sx, lh, C_SEL);
+            }
+        }
         draw_wline(S, g_font, x + 32, ty + i * lh, l, c);
     }
     gfx_reset_clip(S);
@@ -1930,18 +2001,16 @@ static int main_window(void)
             int n = g_nfolders, h = u->h - top - sb, rh = 28, rows, ftop0 = top;
             gfx_fill_rect(S, 0, top, fw, h, C_FOLDERS);
             gfx_vline(S, fw, top, h, C_LINE);
-            /* ধাপ ৩৩গ: ওপরে অ্যাকাউন্ট (প্রথম অক্ষরের গোল ছবি + ঠিকানা), নিচে ফোল্ডার */
+            /* ধাপ ৩৩গ/৩৩ঙ: ফোল্ডার-তালিকার মাথায় অ্যাকাউন্টের ঠিকানা (Outlook-এর মতো), তার নিচে
+             * Inbox, Starred ... একটু ভেতরে সরানো — Focused ট্যাবের মতো একই অংশে */
             {
-                char fit[300], ini[2];
-                ini[0] = (char)toupper((unsigned char)(g_acct.email[0] ? g_acct.email[0] : '?'));
-                ini[1] = '\0';
-                gfx_fill_circle(S, 24, top + 22, 14, C_ACCENT);
-                gfx_text(S, g_font, 24 - gfx_text_width(g_font, ini) / 2, top + 13, ini, GFX_WHITE);
-                fit_text(g_small, g_acct.email, fw - 50, fit, sizeof(fit));
-                gfx_text(S, g_small, 44, top + 14, fit, C_TEXT);
-                gfx_hline(S, 8, top + 44, fw - 16, C_LINE);
-                top += 48;
-                h -= 48;
+                char fit[300];
+                fit_text(g_font, g_acct.email, fw - 30, fit, sizeof(fit));
+                gfx_fill_triangle(S, 8, top + 12, 16, top + 12, 12, top + 18, C_TEXT2);
+                gfx_text(S, g_font, 22, top + 7, fit, C_TEXT);
+                gfx_text(S, g_font, 23, top + 7, fit, C_TEXT);            /* মোটা */
+                top += 32;
+                h -= 32;
             }
             rows = h / rh;
             (void)ftop0;
@@ -1957,9 +2026,9 @@ static int main_window(void)
                 else snprintf(lbl, sizeof(lbl), "%s", g_folders[k].name);
                 if (k == g_fsel) { gfx_fill_rect(S, 4, ry, fw - 8, rh - 2, C_SEL); gfx_fill_rect(S, 4, ry + 4, 3, rh - 10, C_ACCENT); }
                 else if (ui_hover(u, 4, ry, fw - 8, rh - 2)) gfx_fill_rect(S, 4, ry, fw - 8, rh - 2, C_HOVER);
-                fit_text(g_font, lbl, fw - 30, fit, sizeof(fit));
-                gfx_text(S, g_font, 16, ry + 5, fit, C_TEXT);
-                if (!strcmp(g_folders[k].role, "inbox") && g_unseen > 0) gfx_text(S, g_font, 17, ry + 5, fit, C_TEXT);   /* মোটা */
+                fit_text(g_font, lbl, fw - 44, fit, sizeof(fit));
+                gfx_text(S, g_font, 30, ry + 5, fit, C_TEXT);                 /* ধাপ ৩৩ঙ: ঠিকানার নিচে ভেতরে */
+                if (!strcmp(g_folders[k].role, "inbox") && g_unseen > 0) gfx_text(S, g_font, 31, ry + 5, fit, C_TEXT);   /* মোটা */
                 if (ui_clicked(u, 4, ry, fw - 8, rh - 2) && k != g_fsel && !g_busy) {
                     g_fsel = k;
                     open_folder(g_folders[k].raw, g_folders[k].name);
@@ -2028,8 +2097,12 @@ static int main_window(void)
         case M_FORWARD: compose(3); break;
         case M_DELETE: delete_selected(); break;
         case M_SEEN: toggle_seen(); break;
-        case M_COPY:
-            if (g_view.text) { ui_clip_set(g_view.text, (int)strlen(g_view.text)); snprintf(g_status, sizeof(g_status), "Copied the text."); }
+        case M_COPY:                                  /* ধাপ ৩৩ঙ: বাছাই থাকলে শুধু সেটুকু */
+            if (g_view.text) {
+                long a = g_sa < g_sb ? g_sa : g_sb, b = g_sa < g_sb ? g_sb : g_sa;
+                if (a >= 0 && b > a) { ui_clip_set(g_view.text + a, (int)(b - a)); snprintf(g_status, sizeof(g_status), "Copied the selected text."); }
+                else { ui_clip_set(g_view.text, (int)strlen(g_view.text)); snprintf(g_status, sizeof(g_status), "Copied the text."); }
+            }
             break;
         case M_SAVEALL:
             if (g_view.nparts) attachment_menu(0, u->w / 2, u->h / 2);

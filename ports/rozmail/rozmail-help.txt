@@ -31,7 +31,10 @@ unread, + = attachment; "Load older" at the end. Right: the message.
   Ctrl+U        mark read / unread
   Ctrl+F        search (Gmail: the same as the search box on the web,
                 e.g. from:bank has:attachment); Esc = back to the folder
-  F5            check for new mail      Ctrl+C  copy the message text
+  F5            check for new mail      Ctrl+C  copy (the selected text, or all)
+  Drag the mouse over the message text to select it; right-click it for
+  Copy / Select all (phase 33e). The account address heads the folder list;
+  the Inbox has Focused / Other (mail from robots: noreply, newsletters).
   Up / Down     next / previous message, PgUp / PgDn scroll it
 Right-click a message for the same menu. Click an attachment: Open
 (pictures in Images, PDF in rozpdf, .docx/.rwd in rozword, text in
