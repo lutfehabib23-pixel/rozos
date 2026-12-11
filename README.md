@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.33.10-phase33j**).
+> Status: hobby / educational OS, under active development (current: **0.33.11-phase33k**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -29,7 +29,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 | **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthread — exact printf, wchar/UTF-8, locale, iconv, regex, getopt_long, time zones (e.g. Asia/Dhaka), full libm, select/readv, `clock_settime`; C++-ready headers; Lua and zlib build unchanged with the in-OS tcc |
 | **Kernel modules** | `insmod`/`lsmod`/`rmmod`: ELF relocatable `.ko` files (gcc or the in-OS tcc), exported-symbol table, example `/lib/modules/hello.ko` |
 | **Toolchain in the OS** | TinyCC (`tcc`), `make` (pdpmake), **GCC 15.3 / G++ and binutils 2.46** as packages (`rozpkg install binutils gcc`), Lua 5.4 (`lua`, `liblua.a`), zlib (`gzip`/`gunzip`, `libz.a`); a host cross toolchain `x86_64-rozos` can be built with `toolchain/build-rozos-toolchain.sh` |
-| **Packages** | `rozpkg` (`update`, `search`, `install`, `remove`, `upgrade` …) downloads `.tar`/`.tar.gz` packages over HTTPS from a GitHub release (or from a local folder): cJSON, **SQLite 3**, **binutils**, **GCC/G++**, **rozword** (word processor), **rozpdf** (PDF reader), **rozpaint** (pictures, icons, animated GIF/APNG), **rozcomic** (comic books, PDF export), **rozmail** (e-mail), **weather** (forecast + temperature in the panel), **ffmpeg**, **rozplay** (video player), **rozmusic** (music player), **roztube** (YouTube: search, watch while downloading, saved videos), **netsurf** (web browser: JavaScript, Bengali text, WebP), **sdl3** (SDL3 + SDL2), **gemini** (AI helper), **knowthyself** (questionnaire game) |
+| **Packages** | `rozpkg` (`update`, `search`, `install`, `remove`, `upgrade` …) downloads `.tar`/`.tar.gz` packages over HTTPS from a GitHub release (or from a local folder): cJSON, **SQLite 3**, **binutils**, **GCC/G++**, **rozword** (word processor), **rozpdf** (PDF reader), **rozpaint** (pictures, icons, animated GIF/APNG), **rozcomic** (comic books, PDF export), **rozmail** (e-mail), **weather** (forecast + temperature in the panel), **ffmpeg**, **rozplay** (video player), **rozmusic** (music player), **roztube** (YouTube: search, watch while downloading, saved videos), **netsurf** (web browser: JavaScript, Bengali text, WebP), **sdl3** (SDL3 + SDL2), **gemini** (AI helper), **rozclaude** (Claude checks the logs and writes reports), **knowthyself** (questionnaire game) |
 | **AI helper** | **gemini** package: chat with Google Gemini (free API key) in a window or `gemini -p "..."` in a terminal; the chat is remembered, attach a file, copy or save only the code from an answer, open it in Code and run it; `/usr/share/doc/rozos/rozos-for-ai.txt` is the whole rozOS C reference in one file - give it to any AI so it writes code for rozOS's own libraries |
 | **Security** | folder lock: right-click > Lock... encrypts a folder into one file (ChaCha20-Poly1305, key from PBKDF2-SHA256), undeletable while locked (immutable flag, `chattr`/`lsattr`); hide/unhide without renaming (`.hidden`); `rozlock` command and *librozlock*; internal disks without a rozOS partition are read-only until you allow writing (Settings > Disks) |
 | **Graphics** | `/dev/fb0`, *librozgfx* (shapes, smooth TrueType text via FreeType with 19 bundled fonts, **Bengali text with joined letters** via kb_text_shape, BMP/PNG/JPEG/GIF loading via stb_image, animated GIFs, PNG, JPEG and multi-page PDF saving); *librozthumb*: fast picture thumbnails (EXIF previews, a DC-only JPEG decoder, RAM and disk cache, background thread) |
@@ -116,6 +116,7 @@ rozpkg install rozword rozpdf   word processor and PDF reader
 rozpkg install rozplay          video player (+ ffmpeg); rozpkg install rozmail  e-mail
 rozpkg install rozmusic         music player (MP3, FLAC, OGG, M4A; double-click a song in Files)
 rozpkg install roztube rozplay  rozTube: search and watch YouTube videos (Invidious servers)
+rozpkg install rozclaude        rozClaude: Claude reads dmesg/kmon, finds problems, saves a report (API key)
 rozpkg install netsurf          web browser with simple JavaScript and Bengali (netsurf https://... or Start > Internet)
 settings appearance             Classic / Modern dark / Modern light theme
 rozpkg install gemini           AI helper (free key from aistudio.google.com)

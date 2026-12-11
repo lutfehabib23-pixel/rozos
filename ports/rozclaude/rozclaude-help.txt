@@ -1,0 +1,49 @@
+# rozclaude - rozClaude: Claude checks your logs (package)
+Claude (Anthropic) looks at rozOS's logs, finds what is wrong and writes a
+report - and, if you ask, writes and builds small C programs.
+Start > System > rozClaude, or `rozclaude` in a terminal.
+Install: `rozpkg install rozclaude`
+
+== The API key (paid separately) ==
+rozClaude uses the Claude API. The API is NOT part of Claude Free or Pro:
+make a Console account at https://console.anthropic.com (same e-mail is
+fine), add some credit (Billing), create an API key, then in rozClaude:
+File > Set API Key... and paste it. It is kept encrypted with this
+computer's own key in ~/.config/rozclaude/. Or `export ANTHROPIC_API_KEY=`.
+Model: Settings > Model... - claude-haiku-5-5 (default, cheapest, fine for
+logs), claude-sonnet-5-5 (harder problems), claude-opus-5-5.
+A log check reads maybe 20-60 KB of text: with the default model that
+costs very little.
+
+== Checking the logs ==
+F9 (File > Check my logs now) or the "Check logs" button: Claude reads
+dmesg (this boot and the last), /var/log/kernel.log and kmon usbstat,
+nic, netlog, disks, cpus, then explains the problem and saves a report:
+~/Documents/rozClaude/report-DATE-TIME-name.md (also in rozOS-reports/ on
+a second USB stick, if one is plugged in). F10 opens the last report.
+You can also just ask, e.g. "why does the sound stop?" or "is my network
+card working?" - Claude decides which logs to read.
+From a terminal: `rozclaude --check`, or `rozclaude -p "question"`.
+
+== What Claude may do ==
+Every step shows in the chat: "> run: dmesg | grep hda", then "ok, 812
+bytes" (or "x" if it was not done).
+  at once:  read-only commands (dmesg, cat, ls, grep, head, tail, wc, df,
+            ifconfig, rozlog, rozpkg list/info ...; no > < ; & ` $),
+            kmon (the kernel's read-only list), reading files, saving
+            reports
+  asks you: everything else - writing files, other commands, reading
+            secret files (~/.config, keys, cookies)
+            Allow = do it, Skip = not this one, Stop = stop the task
+Settings > "Ask before every command" makes every command ask.
+In the terminal (-p, --check) only the "at once" things run.
+Commands stop after 120 s; long output is cut (start and end kept).
+What Claude reads is sent to Anthropic - do not ask it to read
+passwords or private files.
+
+== Other ==
+Ctrl+Enter or Ask sends; Enter = new line. F2 copies the last answer,
+F4 opens it in Notepad, F5/F8/Ctrl+S = the code in the answer (like
+gemini). Ctrl+L = new chat. Errors: HTTP 401 = wrong key, 400 "credit"
+= no credit left, 404 model = check Settings > Model.
+See also: help logs (rozlog, dmesg, kmon), help gemini

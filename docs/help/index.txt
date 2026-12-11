@@ -89,6 +89,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[netsurf]]         NetSurf web browser: HTML, CSS, HTTPS, JavaScript, Bengali (rozpkg install netsurf)
   [[rozmusic]]        music player: MP3, FLAC, OGG, M4A, playlist, album art (rozpkg install rozmusic)
   [[roztube]]         rozTube: search and watch YouTube videos (rozpkg install roztube rozplay)
+  [[rozclaude]]       rozClaude: Claude checks your logs and writes reports (rozpkg install rozclaude)
   [[sdl]]             SDL3 + SDL2 for games and media apps (rozpkg install sdl3)
   [[packages]]        make and publish your own packages
 
