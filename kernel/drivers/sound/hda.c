@@ -103,6 +103,8 @@ struct hda {
     int afg;
     int dacs[MAX_PINS]; int ndac;
     uint32_t rates;                  /* DAC-এর P_PCM বিট (সবার মিল) */
+    int sdi;                         /* ধাপ ৩৩ছ: input stream descriptor (০ = নেই) */
+    int adc, in_pin;                 /* রেকর্ডের ADC আর পিন (০ = নেই) */
 };
 
 static struct hda H;
@@ -366,6 +368,105 @@ static void add_desc(const char *name)
     if (have + nl < sizeof(info.desc)) memcpy(info.desc + have, name, nl + 1);
 }
 
+/* ---------- ধাপ ৩৩ছ: রেকর্ড — ADC থেকে connection list ধরে ইনপুট পিন পর্যন্ত ---------- */
+static int find_pin_from(int nid, int target, struct path *p, int depth)
+{
+    uint32_t caps = param(nid, P_WCAPS);
+    int t = (int)((caps >> 20) & 0xF), conns[32], n, i;
+    if (caps == 0xFFFFFFFF || depth >= MAX_PATH) return 0;
+    p->node[depth] = nid;
+    p->idx[depth] = 0;
+    p->n = depth + 1;
+    if (nid == target) return 1;
+    if (t != 1 && t != 2 && t != 3) return 0;       /* ADC, mixer, selector দিয়েই যাওয়া */
+    n = conn_list(nid, conns, 32);
+    for (i = 0; i < n; i++) {
+        p->idx[depth] = i;
+        if (find_pin_from(conns[i], target, p, depth + 1)) return 1;
+    }
+    p->n = depth;
+    return 0;
+}
+
+static const char *in_name(int dev, int conn)
+{
+    return dev == 0xA ? (conn == 2 ? "built-in microphone" : "microphone jack") : dev == 0x8 ? "line in" : "aux in";
+}
+
+/* পছন্দ: মাইক জ্যাক > বিল্ট-ইন মাইক > line in; যেকোনো analog ADC যেটা পিনে পৌঁছায় */
+static void probe_input(void)
+{
+    uint32_t s = param(H.afg, P_SUBNODES), ws = (s >> 16) & 0xFF, wc = s & 0xFF, w, a;
+    int pri, best = -1, best_pri = 99, best_dev = 0, best_conn = 0;
+    struct path bp;
+    memset(&bp, 0, sizeof(bp));
+    if (!H.sdi) return;
+    for (w = ws; w < ws + wc; w++) {
+        uint32_t caps = param((int)w, P_WCAPS), cfg, pc;
+        int dev, conn;
+        if (((caps >> 20) & 0xF) != 4 || (caps & (1u << 9))) continue;
+        pc = param((int)w, P_PINCAPS);
+        if (!(pc & (1u << 5))) continue;                      /* ইনপুট পারে না */
+        cfg = verb12((int)w, V_GET_CONFIG, 0);
+        dev = (int)((cfg >> 20) & 0xF);
+        conn = (int)((cfg >> 30) & 3);
+        if (conn == 1 || (dev != 0xA && dev != 0x8 && dev != 0x9)) continue;
+        pri = dev == 0xA ? (conn == 2 ? 1 : 0) : dev == 0x8 ? 2 : 3;
+        if (pri >= best_pri) continue;
+        for (a = ws; a < ws + wc; a++) {                      /* কোন ADC এই পিনে পৌঁছায় */
+            uint32_t ac = param((int)a, P_WCAPS);
+            struct path p;
+            if (((ac >> 20) & 0xF) != 1 || (ac & (1u << 9))) continue;
+            memset(&p, 0, sizeof(p));
+            if (find_pin_from((int)a, (int)w, &p, 0)) {
+                best = (int)w; best_pri = pri; best_dev = dev; best_conn = conn; bp = p;
+                break;
+            }
+        }
+    }
+    if (best < 0) return;
+    {
+        int k;
+        uint32_t pc = param(best, P_PINCAPS), caps;
+        for (k = 0; k < bp.n; k++) {
+            int nid = bp.node[k];
+            int t;
+            caps = param(nid, P_WCAPS);
+            t = (int)((caps >> 20) & 0xF);
+            verb12(nid, V_SET_POWER, 0);
+            if (k + 1 < bp.n) {
+                if (t == 1 || t == 3) verb12(nid, V_SET_SEL, bp.idx[k]);
+                if (caps & (1u << 1)) amp_unmute(nid, caps, 0, t == 2 ? bp.idx[k] : 0);
+            }
+            if (k > 0 && k + 1 < bp.n && (caps & (1u << 2))) amp_unmute(nid, caps, 1, 0);
+        }
+        caps = param(best, P_WCAPS);
+        if (caps & (1u << 1)) {                               /* পিনের boost amp: মাঝামাঝি */
+            uint32_t ac = (caps & (1u << 3)) ? param(best, P_INAMP) : param(H.afg, P_INAMP);
+            int steps = (int)((ac >> 8) & 0x7F), off = (int)(ac & 0x7F), g = off + (steps - off) / 2;
+            if (ac == 0xFFFFFFFF) g = 0;
+            verb4(best, V4_SET_AMP, 0x4000 | 0x3000 | (g & 0x7F));
+        }
+        {
+            int vref = 0;
+            if (best_dev == 0xA) vref = (pc & (1u << 10)) ? 4 : (pc & (1u << 8)) ? 1 : 0;   /* 80% / 50% */
+            verb12(best, V_SET_PINCTL, 0x20 | vref);
+        }
+        H.adc = bp.node[0];
+        H.in_pin = best;
+        info.in_present = 1;
+        {
+            const char *nm = in_name(best_dev, best_conn);
+            size_t l = strlen(nm);
+            if (l >= sizeof(info.in_desc)) l = sizeof(info.in_desc) - 1;
+            memcpy(info.in_desc, nm, l);
+            info.in_desc[l] = '\0';
+        }
+        kprintf("hda: record from pin 0x%x (%s) <- ADC 0x%x via %d node(s)\n", (unsigned)best,
+                in_name(best_dev, best_conn), (unsigned)H.adc, bp.n);
+    }
+}
+
 static int probe_codec(int cad)
 {
     uint32_t r, start, count, n;
@@ -418,6 +519,7 @@ static int probe_codec(int cad)
             info.codec_addr = cad;
             info.pins = pins;
             info.dac = H.dacs[0];
+            probe_input();                               /* ধাপ ৩৩ছ */
             return pins;
         }
     }
@@ -521,10 +623,14 @@ static void stream_start(void)
 static unsigned frame_bytes(void);
 
 /* টাইমার টিক: হার্ডওয়্যারের অবস্থান, বাজানো অংশ শূন্য, অলস হলে থামা */
+static void in_tick(uint64_t ticks);
+static volatile int in_running;
+
 static void hda_tick(uint64_t ticks)
 {
     uint64_t f;
     uint32_t lpib, d;
+    if (in_running && !(ticks & 3)) in_tick(ticks);         /* ধাপ ৩৩ছ: রেকর্ড */
     if (!running || (ticks & 3)) return;
     f = spin_lock_irqsave(&lk);
     lpib = r32(H.sd + SD_LPIB) % RING_SIZE;
@@ -618,10 +724,147 @@ static int64_t dsp_write(void *ctx, uint64_t o, const void *buf, size_t len)
     return (int64_t)done;
 }
 
+/* ---------- ধাপ ৩৩ছ: রেকর্ড (input stream, tag 2) ----------
+ * সবসময় stereo 16-bit-এ ধরা (অনেক ADC mono পারে না); mono চাইলে ড্রাইভার মেশায়। DMA ring-এ লেখে,
+ * LPIB = কতটা লেখা হলো; পাঠক rd_abs থেকে পড়ে। পিছিয়ে পড়লে (ring প্রায় ভরা) পুরোনো অংশ বাদ।
+ * ৩ সেকেন্ড কেউ না পড়লে টিক stream থামায়। মাইকের জোর: /dev/mixer MIC/RECLEV (৫০ = ১×, ১০০ = ২×)। */
+#define IN_TAG 2
+static uint8_t *ring_in;
+static uint64_t ring_in_phys;
+static uint32_t *bdl_in;
+static uint64_t bdl_in_phys;
+static volatile uint64_t in_hw_abs, rd_abs;
+static uint32_t in_last_lpib;
+static volatile uint64_t in_last_read;
+static int mic_gain = 50;
+static uint64_t overruns;
+
+static uint16_t in_fmt(void)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof(rate_tab) / sizeof(rate_tab[0])); i++)
+        if (rate_tab[i].hz == rate) return (uint16_t)(rate_tab[i].fmt | 0x10 | 1);
+    return 0x11;
+}
+
+static void in_stop(void)
+{
+    if (!H.sdi) return;
+    w8(H.sdi + SD_CTL, (uint8_t)(r8(H.sdi + SD_CTL) & ~0x02));
+    wait_bits8(H.sdi + SD_CTL, 0x02, 0, 20);
+    w8(H.sdi + SD_STS, 0x1C);
+    in_running = 0;
+}
+
+static void in_start(void)
+{
+    int j;
+    uint16_t fmt = in_fmt();
+    in_stop();
+    w8(H.sdi + SD_CTL, (uint8_t)(r8(H.sdi + SD_CTL) | 0x01));
+    wait_bits8(H.sdi + SD_CTL, 0x01, 0x01, 20);
+    delay_ms(1);
+    w8(H.sdi + SD_CTL, (uint8_t)(r8(H.sdi + SD_CTL) & ~0x01));
+    wait_bits8(H.sdi + SD_CTL, 0x01, 0, 20);
+    delay_ms(1);
+    for (j = 0; j < NBDL; j++) {
+        uint64_t a = ring_in_phys + (uint64_t)j * (RING_SIZE / NBDL);
+        bdl_in[j * 4 + 0] = (uint32_t)a;
+        bdl_in[j * 4 + 1] = (uint32_t)(a >> 32);
+        bdl_in[j * 4 + 2] = RING_SIZE / NBDL;
+        bdl_in[j * 4 + 3] = 0;
+    }
+    w32(H.sdi + SD_BDPL, (uint32_t)bdl_in_phys);
+    w32(H.sdi + SD_BDPU, (uint32_t)(bdl_in_phys >> 32));
+    w32(H.sdi + SD_CBL, RING_SIZE);
+    w16(H.sdi + SD_LVI, NBDL - 1);
+    w16(H.sdi + SD_FMT, fmt);
+    w8(H.sdi + SD_CTL + 2, (uint8_t)((r8(H.sdi + SD_CTL + 2) & 0x0F) | (IN_TAG << 4)));
+    verb4(H.adc, V4_SET_FMT, fmt);
+    verb12(H.adc, V_SET_STREAM, IN_TAG << 4);
+    in_hw_abs = rd_abs = 0;
+    in_last_lpib = 0;
+    in_last_read = timer_uptime_ms();
+    w8(H.sdi + SD_CTL, (uint8_t)(r8(H.sdi + SD_CTL) | 0x02));
+    in_running = 1;
+}
+
+static void in_tick(uint64_t ticks)
+{
+    uint32_t lpib, d;
+    lpib = r32(H.sdi + SD_LPIB) % RING_SIZE;
+    d = (lpib + RING_SIZE - in_last_lpib) % RING_SIZE;
+    if (d > (uint32_t)rate * 4u / 20 + 8192) d = 0;
+    in_last_lpib = lpib;
+    in_hw_abs += d;
+    if (timer_uptime_ms() - in_last_read > 3000) {          /* কেউ পড়ছে না — থামা (অপেক্ষা ছাড়া) */
+        w8(H.sdi + SD_CTL, (uint8_t)(r8(H.sdi + SD_CTL) & ~0x02));
+        in_running = 0;
+    }
+    (void)ticks;
+}
+
 static int64_t dsp_read(void *ctx, uint64_t o, void *buf, size_t len)
 {
-    (void)ctx; (void)o; (void)buf; (void)len;
-    return 0;                                        /* রেকর্ড এখনো নয় */
+    uint8_t *dst = (uint8_t *)buf;
+    size_t done = 0;
+    unsigned fb = frame_bytes();
+    uint64_t wait0;
+    (void)ctx; (void)o;
+    if (!info.in_present || !ring_in) return 0;              /* রেকর্ড করার পথ নেই */
+    len -= len % fb;
+    if (!len) return 0;
+    if (!in_running) in_start();
+    in_last_read = timer_uptime_ms();
+    wait0 = in_last_read;
+    while (done < len) {
+        uint64_t f = spin_lock_irqsave(&lk), avail, need;
+        avail = in_hw_abs - rd_abs;
+        if (avail > RING_SIZE - 8192) {                      /* পিছিয়ে পড়েছে — পুরোনোটা বাদ */
+            rd_abs = in_hw_abs - RING_SIZE / 2;
+            rd_abs -= rd_abs % 4;
+            avail = in_hw_abs - rd_abs;
+            overruns++;
+        }
+        spin_unlock_irqrestore(&lk, f);
+        need = (uint64_t)(len - done) / fb * 4;               /* ring-এ সবসময় stereo (৪ বাইট/ফ্রেম) */
+        if (avail < 4) {
+            if (done >= 4096 || done == len) break;          /* যতটা আছে দিয়ে দেওয়া */
+            if (sched_should_abort()) return done ? (int64_t)done : -EINTR;
+            if (timer_uptime_ms() - wait0 > 1500) {          /* কার্ড কিছুই দিচ্ছে না (যেমন ইনপুট নেই) */
+                kprintf("hda: recording gets no data\n");
+                return done ? (int64_t)done : -EIO;
+            }
+            in_last_read = timer_uptime_ms();
+            sched_sleep_ms(4);
+            continue;
+        }
+        if (need > avail) need = avail - avail % 4;
+        wait0 = timer_uptime_ms();
+        while (need >= 4) {
+            uint32_t off = (uint32_t)(rd_abs % RING_SIZE);
+            const int16_t *sp = (const int16_t *)(ring_in + off);
+            int32_t l = sp[0], r = sp[1];
+            l = l * mic_gain / 50; r = r * mic_gain / 50;
+            if (l > 32767) l = 32767;
+            if (l < -32768) l = -32768;
+            if (r > 32767) r = 32767;
+            if (r < -32768) r = -32768;
+            if (channels == 1) {
+                int16_t m = (int16_t)((l + r) / 2);
+                memcpy(dst + done, &m, 2);
+                done += 2;
+            } else {
+                int16_t lr[2] = { (int16_t)l, (int16_t)r };
+                memcpy(dst + done, lr, 4);
+                done += 4;
+            }
+            rd_abs += 4;
+            need -= 4;
+        }
+    }
+    in_last_read = timer_uptime_ms();
+    return (int64_t)done;
 }
 
 static int dsp_poll(void *ctx, int events)
@@ -631,7 +874,11 @@ static int dsp_poll(void *ctx, int events)
     f = spin_lock_irqsave(&lk);
     sp = info.present ? space_locked() : 0;
     spin_unlock_irqrestore(&lk, f);
-    return (events & VFS_POLLOUT) && sp >= 4096 ? VFS_POLLOUT : 0;
+    {
+        int rv = (events & VFS_POLLOUT) && sp >= 4096 ? VFS_POLLOUT : 0;
+        if ((events & VFS_POLLIN) && info.in_present && in_running && in_hw_abs - rd_abs >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ছ */
+        return rv;
+    }
 }
 
 static int64_t mixer_rw(void *ctx, uint64_t o, void *buf, size_t len)
@@ -689,9 +936,19 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         unsigned nr = (unsigned)(req & 0xFF);
         if ((req & 0xFFFFFF00UL) == 0x80044D00UL) {             /* READ */
             if (nr == MIX_VOLUME || nr == MIX_PCM) v = vol_l | (vol_r << 8);
-            else if (nr == MIXER_DEVMASK || nr == MIXER_STEREODEVS) v = (1 << MIX_VOLUME) | (1 << MIX_PCM);
-            else if (nr == MIXER_RECMASK || nr == MIXER_CAPS) v = 0;
+            else if (nr == 7 || nr == 11) v = mic_gain | (mic_gain << 8);           /* ধাপ ৩৩ছ: MIC, RECLEV */
+            else if (nr == MIXER_DEVMASK) v = (1 << MIX_VOLUME) | (1 << MIX_PCM) | (info.in_present ? (1 << 7) | (1 << 11) : 0);
+            else if (nr == MIXER_STEREODEVS) v = (1 << MIX_VOLUME) | (1 << MIX_PCM);
+            else if (nr == MIXER_RECMASK || nr == 0xFF) v = info.in_present ? (1 << 7) : 0;   /* RECMASK, RECSRC */
+            else if (nr == MIXER_CAPS) v = 0;
             else return -EINVAL;
+            return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
+        }
+        if ((req & 0xFFFFFF00UL) == 0xC0044D00UL && (nr == 7 || nr == 11)) {      /* ধাপ ৩৩ছ: মাইকের জোর */
+            if (cfu(&v, ua, 4) < 0) return -EFAULT;
+            mic_gain = v & 0xFF;
+            if (mic_gain > 100) mic_gain = 100;
+            v = mic_gain | (mic_gain << 8);
             return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
         }
         if ((req & 0xFFFFFF00UL) == 0xC0044D00UL && (nr == MIX_VOLUME || nr == MIX_PCM)) {
@@ -708,6 +965,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
     case SNDCTL_DSP_RESET:
         stream_stop();                               /* পরের write নতুন করে শুরু করে */
         lat_limit = RING_SIZE;                       /* ধাপ ৩৩ঘ */
+        if (in_running) in_stop();                   /* ধাপ ৩৩ছ: রেকর্ডও (পরের read নতুন করে) */
         return 0;
     case SNDCTL_DSP_SYNC:
     case SNDCTL_DSP_POST:
@@ -729,6 +987,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         if (nr != rate || nc != channels) {
             drain();
             stream_stop();
+            if (in_running && nr != rate) in_stop();  /* ধাপ ৩৩ছ: নতুন rate-এ আবার ধরা */
             rate = nr; channels = nc;
         }
         v = req == SNDCTL_DSP_SPEED ? rate : req == SNDCTL_DSP_CHANNELS ? channels :
@@ -767,6 +1026,16 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         bi[1] = NBDL;                                /* fragstotal */
         bi[2] = RING_SIZE / NBDL;                    /* fragsize */
         bi[3] = (int)sp;                             /* bytes */
+        return ctu(ua, bi, sizeof(bi)) < 0 ? -EFAULT : 0;
+    }
+    case 0x8010500DUL: {                             /* ধাপ ৩৩ছ: SNDCTL_DSP_GETISPACE */
+        int bi[4];
+        uint64_t av;
+        f = spin_lock_irqsave(&lk);
+        av = in_running ? in_hw_abs - rd_abs : 0;
+        spin_unlock_irqrestore(&lk, f);
+        if (channels == 1) av /= 2;
+        bi[0] = (int)(av / (RING_SIZE / NBDL)); bi[1] = NBDL; bi[2] = RING_SIZE / NBDL; bi[3] = (int)av;
         return ctu(ua, bi, sizeof(bi)) < 0 ? -EFAULT : 0;
     }
     case SNDCTL_DSP_GETODELAY:
@@ -821,6 +1090,7 @@ static int init_controller(const struct pci_device *d)
     iss = (gcap >> 8) & 0xF;
     if (((gcap >> 12) & 0xF) == 0) return -1;            /* output stream নেই */
     H.sd = 0x80 + 0x20 * iss;
+    H.sdi = iss > 0 ? 0x80 : 0;                          /* ধাপ ৩৩ছ: প্রথম input stream */
     if (setup_corb_rirb() < 0) return -1;
     for (cad = 0; cad < 15; cad++) {
         uint32_t id;
@@ -854,6 +1124,16 @@ int hda_init(void)
             if (!ring_phys || !bdl_phys) continue;
             ring = (uint8_t *)pmm_phys_to_virt(ring_phys);
             bdl = (uint32_t *)pmm_phys_to_virt(bdl_phys);
+            if (info.in_present) {                          /* ধাপ ৩৩ছ: রেকর্ডের ring */
+                ring_in_phys = alloc_dma(RING_PAGES);
+                bdl_in_phys = alloc_dma(1);
+                if (ring_in_phys && bdl_in_phys) {
+                    ring_in = (uint8_t *)pmm_phys_to_virt(ring_in_phys);
+                    bdl_in = (uint32_t *)pmm_phys_to_virt(bdl_in_phys);
+                } else {
+                    info.in_present = 0;
+                }
+            }
             info.present = 1;
             info.vendor = d->vendor_id;
             info.device = d->device_id;

@@ -65,7 +65,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.33.6-phase33f"
+#define ROZOS_VERSION "0.33.7-phase33g"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -767,8 +767,9 @@ static void init_storage(void)
         hda_init();
         hda_get_info(&hi);
         if (hi.present) {
-            ksnprintf(msg, sizeof(msg), "Sound: HD Audio %04x:%04x, codec %08x (%s) - /dev/dsp",
-                      hi.vendor, hi.device, (unsigned)hi.codec_id, hi.desc);
+            ksnprintf(msg, sizeof(msg), "Sound: HD Audio %04x:%04x, codec %08x (%s%s%s) - /dev/dsp",
+                      hi.vendor, hi.device, (unsigned)hi.codec_id, hi.desc,
+                      hi.in_present ? "; record: " : "", hi.in_present ? hi.in_desc : "");   /* ধাপ ৩৩ছ */
             print_ok(msg);
         } else if (hi.controllers) {
             print_ok("Sound: HD Audio controller found, but no analog output (help sound)");

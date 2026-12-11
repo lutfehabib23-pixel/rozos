@@ -16,6 +16,20 @@ HD Audio ..." in the boot log) and makes two devices:
 The speaker in the taskbar tray: click = mute / unmute, mouse wheel on it
 = louder / softer, the tooltip shows the volume. No card or driver = red x.
 
+== Recording (phase 33g) ==
+  Start > Multimedia > Sound recorder (rozrec): the big red button records,
+  the square stops and saves /home/Recordings/Recording DATE TIME.wav; the
+  bars show the level; double-click a recording to hear it (rozmusic, or
+  play); Rename, Delete, Open folder; "Microphone level" = 0-200 %.
+  rec voice.wav          record until Ctrl+C;  rec voice.wav 10  = 10 seconds
+  rec -c 1 -r 44100 x.wav   mono, 44.1 kHz
+The driver records from the microphone jack first, then a built-in
+microphone, then line in (the boot log and `dmesg | grep hda` say which:
+"record: microphone jack"). A program reads it with open("/dev/dsp",
+O_RDONLY) and read() - the same rate and channels as playing;
+SNDCTL_DSP_GETISPACE says how much is waiting; /dev/mixer MIC (or RECLEV)
+is the microphone level (50 = as it comes, 100 = twice as loud).
+
 == Which outputs ==
 The driver turns on every analog output of the codec: the green line out
 at the back, the front headphone jack and built-in speakers. HDMI and
@@ -52,7 +66,7 @@ itself two seconds after the last sound.
 
 == Limits ==
 - Only one program at a time should play (no mixing yet).
-- No recording (microphone) yet, no HDMI sound.
+- No HDMI sound; recording takes one input at a time (no mixing).
 - The volume is done in software (0-100 %); turn up the speakers too.
 - rozplay (1.2), ffplay (ffmpeg 7.1.6-3) and SDL programs (sdl3 3.4.8-1)
   play sound since phase 33d - `rozpkg upgrade`. SDL asks for a short

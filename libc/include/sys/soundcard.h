@@ -6,7 +6,8 @@
  *   write(fd, samples, bytes);           // বাজে; buffer ভরা থাকলে অপেক্ষা করে
  *
  * rozOS-এর ড্রাইভার শুধু 16-bit (AFMT_S16_LE), ১ বা ২ চ্যানেল, 8000–96000 Hz (কার্ড যা পারে)
- * — ioctl আসল মান ফেরত দেয়। রেকর্ড এখনো নেই। help sound */
+ * — ioctl আসল মান ফেরত দেয়। ধাপ ৩৩ছ: রেকর্ড — open("/dev/dsp", O_RDONLY) আর read() (মাইক/line in,
+ * একই rate/channels), SNDCTL_DSP_GETISPACE। help sound */
 #ifndef _SYS_SOUNDCARD_H
 #define _SYS_SOUNDCARD_H
 
@@ -60,6 +61,11 @@ typedef struct count_info {
 #define SOUND_MIXER_NRDEVICES   25
 #define SOUND_MIXER_VOLUME      0
 #define SOUND_MIXER_PCM         4
+#define SOUND_MIXER_MIC         7      /* ধাপ ৩৩ছ: মাইকের জোর (৫০ = ১×, ১০০ = ২×) */
+#define SOUND_MIXER_RECLEV      11
+#define SOUND_MIXER_READ_MIC        0x80044D07
+#define SOUND_MIXER_WRITE_MIC       0xC0044D07
+#define SOUND_MIXER_READ_RECSRC     0x80044DFF
 #define SOUND_MIXER_READ_VOLUME     0x80044D00
 #define SOUND_MIXER_READ_PCM        0x80044D04
 #define SOUND_MIXER_READ_DEVMASK    0x80044DFE

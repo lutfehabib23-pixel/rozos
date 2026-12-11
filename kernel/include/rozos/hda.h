@@ -7,7 +7,8 @@
  *
  * /dev/dsp: OSS-এর মতো — write() করলে বাজে (16-bit LE, mono/stereo, 8000–96000 Hz),
  * ioctl SNDCTL_DSP_* (speed, channels, setfmt, getospace, getodelay, sync, reset ...)।
- * /dev/mixer: SOUND_MIXER_READ/WRITE_VOLUME, _PCM (0–100, বাম | ডান << 8) — সফটওয়্যার ভলিউম। */
+ * /dev/mixer: SOUND_MIXER_READ/WRITE_VOLUME, _PCM (0–100, বাম | ডান << 8) — সফটওয়্যার ভলিউম।
+ * ধাপ ৩৩ছ: রেকর্ড — read() মাইক/line in থেকে (একই rate/channels), MIC/RECLEV = মাইকের জোর। */
 #ifndef ROZOS_HDA_H
 #define ROZOS_HDA_H
 
@@ -23,6 +24,8 @@ struct hda_info {
     int      dac;              /* প্রথম DAC-এর node */
     int      controllers;      /* কয়টা HDA controller পাওয়া গেল */
     char     desc[96];         /* "line out + headphone" ইত্যাদি */
+    int      in_present;       /* ধাপ ৩৩ছ: রেকর্ড করা যায় (/dev/dsp read) */
+    char     in_desc[48];      /* "microphone jack", "line in" ... */
 };
 
 int  hda_init(void);                         /* বুটে; ফেরত: বাজানো যায় এমন controller (0/1) */
