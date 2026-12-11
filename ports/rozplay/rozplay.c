@@ -3,6 +3,8 @@
  *   rozplay [FILE]            জানালায় চালানো (FILE না দিলে Open)
  *   rozplay --info FILE       ফরম্যাট, সময়, স্ট্রিম (জানালা ছাড়া)
  *   rozplay --frames N FILE   N ফ্রেম দেখিয়ে বন্ধ, শেষে হিসাব (পরীক্ষার জন্য)
+ *   rozplay --follow SIZE [--title T] FILE   নামতে থাকা ফাইল (ধাপ ৩৩জ, rozTube): মোট SIZE বাইট;
+ *                             যেটুকু এখনো আসেনি তার জন্য অপেক্ষা ("Buffering...")
  *
  * FFmpeg (libavformat/libavcodec/libswscale) দিয়ে প্রায় সব ফরম্যাট: MP4, MKV, WebM, AVI, MOV,
  * H.264, HEVC, VP8/VP9, AV1, MPEG-4 ... ছবি আঁকা librozgfx/librozui-তে (rozOS-এর চেহারা)।
@@ -34,8 +36,11 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/soundcard.h>
+#include <sys/stat.h>
+#include <errno.h>
 
-#define VERSION "1.2"   /* 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো; 1.2: শব্দ (/dev/dsp), ঘড়ি = শব্দ */
+#define VERSION "1.3"   /* 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো; 1.2: শব্দ (/dev/dsp), ঘড়ি = শব্দ;
+                           1.3 (ধাপ ৩৩জ): --follow (নামতে থাকা ফাইল, rozTube), --title */
 #define BAR_H 44
 #define NQ 4
 
@@ -70,6 +75,15 @@ static char cur_path[1024], err_msg[256];
 static pthread_t dth;
 static int dth_running;
 
+/* ---------- ধাপ ৩৩জ: --follow — যে ফাইল এখনো নামছে (rozTube) ----------
+ * নিজস্ব AVIOContext: যেটুকু ফাইলে এসেছে তা পড়ে, না এলে অপেক্ষা (৫০ ms পরপর দেখে)। মোট মাপ
+ * (SIZE) জানা বলে FFmpeg শেষ পর্যন্ত seek করতে পারে; সেখানে পৌঁছাতে নামা শেষ হওয়ার অপেক্ষা। */
+static int fol_fd = -1;
+static int64_t fol_size, fol_pos;
+static volatile int fol_waiting;           /* 1 = তথ্যের অপেক্ষায় (পর্দায় "Buffering...", ঘড়ি থামানো) */
+static AVIOContext *fol_avio;
+static char fol_path[1024], g_title[256];
+
 /* ---------- ধাপ ৩৩ঘ: শব্দ ----------
  * ডিকোড-থ্রেড শব্দের প্যাকেট সারিতে রাখে; শব্দ-থ্রেড ডিকোড করে, swresample দিয়ে 16-bit stereo
  * (কার্ডের rate) বানিয়ে /dev/dsp-তে লেখে। ঘড়ি: শেষ লেখা নমুনার সময় − কার্ডে জমা থাকা অংশ
@@ -86,6 +100,43 @@ static volatile long g_aclock_ms;
 static volatile int g_aclock_serial = -1;
 static int a_reset_req;
 
+static int fol_read(void *op, uint8_t *buf, int n)
+{
+    long waited = 0;
+    (void)op;
+    if (fol_pos >= fol_size) return AVERROR_EOF;
+    for (;;) {
+        struct stat st;
+        if (fstat(fol_fd, &st) == 0 && (int64_t)st.st_size > fol_pos) {
+            ssize_t r;
+            if (lseek(fol_fd, (off_t)fol_pos, SEEK_SET) < 0) return AVERROR(EIO);
+            if ((int64_t)n > (int64_t)st.st_size - fol_pos) n = (int)((int64_t)st.st_size - fol_pos);
+            r = read(fol_fd, buf, (size_t)n);
+            if (r > 0) { fol_pos += r; fol_waiting = 0; return (int)r; }
+            if (r < 0) return AVERROR(EIO);
+        }
+        /* বন্ধ বা নতুন জায়গায় যাওয়া চাইলে অপেক্ষা ছেড়ে দেওয়া (ডিকোড-থ্রেড নিজে বুঝে নেয়) */
+        if (dth_running && (quit_req || seek_req)) { fol_waiting = 0; return AVERROR_EXIT; }
+        if (waited >= 60000) { fol_waiting = 0; return AVERROR_EOF; }   /* ১ মিনিট কিছুই আসেনি */
+        if (waited >= 300) fol_waiting = 1;
+        usleep(50000);
+        waited += 50;
+    }
+}
+
+static int64_t fol_seek(void *op, int64_t off, int whence)
+{
+    (void)op;
+    whence &= ~AVSEEK_FORCE;
+    if (whence == AVSEEK_SIZE) return fol_size;
+    if (whence == SEEK_CUR) off += fol_pos;
+    else if (whence == SEEK_END) off += fol_size;
+    else if (whence != SEEK_SET) return -1;
+    if (off < 0) return -1;
+    fol_pos = off;
+    return off;
+}
+
 /* ---------- ফাইল খোলা ---------- */
 static int open_media(const char *path, int quiet)
 {
@@ -96,6 +147,21 @@ static int open_media(const char *path, int quiet)
     char eb[128];
 
     err_msg[0] = 0;
+    if (fol_fd >= 0 && !strcmp(path, fol_path)) {          /* ধাপ ৩৩জ: নামতে থাকা ফাইল */
+        unsigned char *b = av_malloc(65536);
+        fol_pos = 0;
+        ic = avformat_alloc_context();
+        fol_avio = (b && ic) ? avio_alloc_context(b, 65536, 0, NULL, fol_read, NULL, fol_seek) : NULL;
+        if (!fol_avio) {
+            av_free(b);
+            avformat_free_context(ic);
+            ic = NULL;
+            snprintf(err_msg, sizeof err_msg, "Out of memory");
+            return -1;
+        }
+        ic->pb = fol_avio;
+        ic->flags |= AVFMT_FLAG_CUSTOM_IO;
+    }
     if ((r = avformat_open_input(&ic, path, NULL, NULL)) < 0) {
         av_strerror(r, eb, sizeof eb);
         snprintf(err_msg, sizeof err_msg, "Can't open: %s", eb);
@@ -157,6 +223,7 @@ static void close_media(void)
     snd_on = 0;
     if (dec) avcodec_free_context(&dec);
     if (ic) avformat_close_input(&ic);
+    if (fol_avio) { av_freep(&fol_avio->buffer); avio_context_free(&fol_avio); }   /* ধাপ ৩৩জ */
     vst = -1;
 }
 
@@ -210,6 +277,7 @@ static void *decode_thread(void *arg)
 
         if (!draining) {
             r = av_read_frame(ic, pkt);
+            if (r == AVERROR_EXIT && fol_avio) continue;   /* ধাপ ৩৩জ: অপেক্ষা ছেড়ে seek/বন্ধ */
             if (r < 0) {
                 draining = 1;
                 avcodec_send_packet(dec, NULL);      /* বাকি ফ্রেম বের করা */
@@ -481,7 +549,8 @@ static void window_title(void)
 {
     char t[300];
     const char *b = strrchr(cur_path, '/');
-    snprintf(t, sizeof t, "%s - rozplay", b ? b + 1 : (cur_path[0] ? cur_path : "rozplay"));
+    snprintf(t, sizeof t, "%s - rozplay", (g_title[0] && !strcmp(cur_path, fol_path)) ? g_title :   /* ধাপ ৩৩জ */
+             b ? b + 1 : (cur_path[0] ? cur_path : "rozplay"));
     gfx_set_title(t);
 }
 
@@ -502,16 +571,23 @@ int main(int argc, char **argv)
     for (ai = 1; ai < argc; ai++) {
         if (!strcmp(argv[ai], "--info") && ai + 1 < argc) return show_info(argv[ai + 1]);
         else if (!strcmp(argv[ai], "--frames") && ai + 1 < argc) frames_limit = atol(argv[++ai]);
+        else if (!strcmp(argv[ai], "--follow") && ai + 1 < argc) fol_size = atoll(argv[++ai]);      /* ধাপ ৩৩জ */
+        else if (!strcmp(argv[ai], "--title") && ai + 1 < argc) snprintf(g_title, sizeof g_title, "%s", argv[++ai]);
         else if (!strcmp(argv[ai], "--version")) { printf("rozplay %s (FFmpeg %s)\n", VERSION, av_version_info()); return 0; }
         else if (!strcmp(argv[ai], "-h") || !strcmp(argv[ai], "--help")) {
             printf("usage: rozplay [FILE]          play a video in a window\n"
                    "       rozplay --info FILE     format, length and streams\n"
                    "       rozplay --frames N FILE stop after N frames (test)\n"
+                   "       rozplay --follow SIZE [--title T] FILE   play a file that is still downloading\n"
                    "keys: Space pause, Left/Right 5 s, Up/Down 1 min, Home start, F full picture, O open, Q quit\n");
             return 0;
         } else file = argv[ai];
     }
     av_log_set_level(AV_LOG_ERROR);
+    if (file && fol_size > 0) {                                /* ধাপ ৩৩জ */
+        snprintf(fol_path, sizeof fol_path, "%s", file);
+        if ((fol_fd = open(file, O_RDONLY)) < 0) fol_size = 0;
+    }
 
     if (file && open_media(file, 0) == 0) {
         int mw = 1180, mh = 660, w = vid_w, h = (int)(vid_w / vid_aspect);
@@ -553,6 +629,9 @@ int main(int argc, char **argv)
         if (playing && snd_on && g_aclock_serial == cur_serial && cur_serial >= 0 && now - g_aclock_ms < 500) {
             clock = g_aclock + (now - g_aclock_ms) / 1000.0;
             base_pts = clock; play_start = now;      /* শব্দ থামলে এখান থেকে ঘড়ি চলে */
+        }
+        if (playing && fol_waiting) {                /* ধাপ ৩৩জ: তথ্যের অপেক্ষায় — ঘড়ি থামানো */
+            clock = shown_pts; base_pts = shown_pts; play_start = now;
         }
         g_clock = clock;
         g_clock_serial = cur_serial;
@@ -619,6 +698,10 @@ int main(int argc, char **argv)
             gfx_fill_rect(s, fx + fw, fy, W - fx - fw, fh, GFX_BLACK);
             if (cur->w == fw && cur->h == fh) gfx_blit(s, fx, fy, cur, 0, 0, fw, fh);
             else gfx_blit_scaled(s, fx, fy, fw, fh, cur);               /* মাপ বদলের মাঝে */
+            if (fol_waiting) {                                          /* ধাপ ৩৩জ */
+                gfx_fill_rect_alpha(s, 10, 10, 112, 26, GFX_RGBA(0, 0, 0, 170));
+                gfx_text(s, NULL, 18, 15, "Buffering...", GFX_WHITE);
+            }
         } else {
             gfx_fill_rect(s, 0, 0, W, vh, GFX_BLACK);
             gfx_text(s, NULL, 20, vh / 2 - 20, vst >= 0 ? "Loading..." :
@@ -688,6 +771,10 @@ int main(int argc, char **argv)
          * কিছু বদলালে (কী, ক্লিক, মাপ) পরের ২০০ ms সব ফ্রেম পাঠানো — নতুন বিন্যাস পরের ফ্রেমেই আঁকা হয় */
         if (k || u->pressed || u->released || u->dclick || u->resized || dragging || u->mx != last_mx || u->my != last_my)
             changed_at = now;
+        {                                            /* ধাপ ৩৩জ: "Buffering..." দেখানো/সরানোও একটা বদল */
+            static int last_wait = -1;
+            if (fol_waiting != last_wait) { changed_at = now; last_wait = fol_waiting; }
+        }
         if (!newframe && playing && have_cur && now - changed_at > 200)
             u->skip_present = 1;
         last_mx = u->mx; last_my = u->my;

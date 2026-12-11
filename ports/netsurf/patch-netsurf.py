@@ -70,4 +70,33 @@ edit('frontends/framebuffer/gui.c', '\tif (optind < argc) {\n\t\tfeurl = argv[op
      '\t\t\t}\n'
      '\t\t}\n'
      '\t}\n')
+# ধাপ ৩৩ঝ: বাংলা লেখা — বাংলা অক্ষরের লেখা librozgfx-এ (shaping + যুক্তাক্ষর + Noto Sans Bengali)
+shutil.copy(os.path.join(here, 'rozbn_font.c'), os.path.join(ns, 'frontends/framebuffer/rozbn_font.c'))
+shutil.copy(os.path.join(here, 'rozbn_font.h'), os.path.join(ns, 'frontends/framebuffer/rozbn_font.h'))
+edit('frontends/framebuffer/Makefile', 'S_FRONTEND += font_$(NETSURF_FB_FONTLIB).c\n',
+     'S_FRONTEND += font_$(NETSURF_FB_FONTLIB).c rozbn_font.c\n')
+edit('frontends/framebuffer/font_freetype.c', '#include "framebuffer/findfile.h"\n',
+     '#include "framebuffer/findfile.h"\n#include "framebuffer/rozbn_font.h"\n')
+edit('frontends/framebuffer/font_freetype.c',
+     '        FT_Glyph glyph;\n\n        *width = 0;\n',
+     '        FT_Glyph glyph;\n\n        if (rozbn_complex(string, length))\t/* rozOS: বাংলা */\n'
+     '                return rozbn_width(fstyle, string, length, width);\n        *width = 0;\n')
+edit('frontends/framebuffer/font_freetype.c',
+     '        int prev_x = 0;\n\n        *actual_x = 0;\n',
+     '        int prev_x = 0;\n\n        if (rozbn_complex(string, length))\t/* rozOS: বাংলা */\n'
+     '                return rozbn_position(fstyle, string, length, x, char_offset, actual_x);\n        *actual_x = 0;\n')
+edit('frontends/framebuffer/font_freetype.c',
+     '        FT_Glyph glyph;\n\n        *actual_x = 0;\n        while (nxtchr < length) {\n                ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);\n\n                glyph = fb_getglyph(fstyle, ucs4);\n                if (glyph == NULL)\n                        continue;\n\n                if (ucs4 == 0x20) {',
+     '        FT_Glyph glyph;\n\n        if (rozbn_complex(string, length))\t/* rozOS: বাংলা */\n'
+     '                return rozbn_split(fstyle, string, length, x, char_offset, actual_x);\n'
+     '        *actual_x = 0;\n        while (nxtchr < length) {\n                ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);\n\n                glyph = fb_getglyph(fstyle, ucs4);\n                if (glyph == NULL)\n                        continue;\n\n                if (ucs4 == 0x20) {')
+edit('frontends/framebuffer/framebuffer.c',
+     '\tFT_BitmapGlyph bglyph;\n\tnsfb_bbox_t loc;\n\n\twhile (nxtchr < length) {',
+     '\tFT_BitmapGlyph bglyph;\n\tnsfb_bbox_t loc;\n\n'
+     '\tif (rozbn_complex(text, length))\t/* rozOS: বাংলা — shaping সহ */\n'
+     '\t\treturn rozbn_plot(nsfb, fstyle, x, y, text, length);\n\n\twhile (nxtchr < length) {')
+edit('frontends/framebuffer/framebuffer.c', '#include "framebuffer/font.h"\n',
+     '#include "framebuffer/font.h"\n#include "framebuffer/rozbn_font.h"\n')
+# ধাপ ৩৩ঝ: JavaScript ডিফল্টে চালু (বন্ধ: ~/.netsurf/Choices-এ enable_javascript:0)
+edit('desktop/options.h', 'NSOPTION_BOOL(enable_javascript, false)', 'NSOPTION_BOOL(enable_javascript, true)')
 print('patch-netsurf: ঠিক আছে')

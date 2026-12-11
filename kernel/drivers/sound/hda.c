@@ -542,6 +542,10 @@ static int vol_l = 100, vol_r = 100;
 static int nonblock;                             /* ধাপ ৩৩ঘ: আর বসানো হয় না (নিচে) — থাকল পরের জন্য */
 static uint32_t lat_limit = RING_SIZE;           /* ধাপ ৩৩ঘ: SETFRAGMENT — কত বাইট আগে থেকে জমা থাকতে পারে */
 static uint64_t underruns;
+/* ধাপ ৩৩ঝ: দেরির হিসাব (শেষে dmesg-এ) — টিক কত দেরিতে এল, কতবার শব্দ ফুরাল */
+static volatile uint64_t last_tick_ms, max_gap_ms, played_abs_last;
+static volatile uint64_t rep_underruns, rep_gap, rep_bytes;
+static volatile int rep_pending;
 
 static const struct { int hz; uint16_t fmt; int bit; } rate_tab[] = {
     { 8000, 0x0500, 0 }, { 11025, 0x4300, 1 }, { 16000, 0x0200, 2 }, { 22050, 0x4100, 3 },
@@ -615,6 +619,9 @@ static void stream_program(void)
 static void stream_start(void)
 {
     last_lpib = 0;                                   /* SRST LPIB শূন্য করে (কিছু controller RUN-এ) */
+    last_tick_ms = 0;                                /* ধাপ ৩৩ঝ */
+    max_gap_ms = 0;
+    underruns = 0;
     w8(H.sd + SD_CTL, (uint8_t)(r8(H.sd + SD_CTL) | 0x02));
     running = 1;
     idle_since = 0;
@@ -635,7 +642,17 @@ static void hda_tick(uint64_t ticks)
     f = spin_lock_irqsave(&lk);
     lpib = r32(H.sd + SD_LPIB) % RING_SIZE;
     d = (lpib + RING_SIZE - last_lpib) % RING_SIZE;
-    if (d > (uint32_t)rate * frame_bytes() / 20 + 8192) d = 0;   /* অসম্ভব লাফ (পুরোনো LPIB) — নতুন ভিত্তি */
+    /* অসম্ভব লাফ (পুরোনো LPIB) — নতুন ভিত্তি। ধাপ ৩৩ঝ: সীমা আগের টিক থেকে আসলে কত সময় গেল তা দিয়ে
+     * (আগে সবসময় ~৫০ ms — CPU 0 ব্যস্ত থাকায় টিক দেরিতে এলে সত্যিকারের অগ্রগতিও বাদ পড়ত, হিসাব
+     * কার্ডের পেছনে পড়ে শব্দ ভাঙত: মাউস নাড়া বা নতুন জানালা খোলার সময়) */
+    {
+        uint64_t gap = last_tick_ms ? ticks - last_tick_ms : 0, lim;
+        if (gap > max_gap_ms) max_gap_ms = gap;
+        lim = (uint64_t)rate * frame_bytes() * (gap > 25 ? gap : 25) / 500 + 8192;   /* ২× সময় + ফাঁক */
+        if (lim > RING_SIZE - 1024) lim = RING_SIZE - 1024;
+        if (d > lim) d = 0;
+        last_tick_ms = ticks;
+    }
     last_lpib = lpib;
     hw_abs += d;
     while (zeroed_abs < hw_abs) {
@@ -650,6 +667,10 @@ static void hda_tick(uint64_t ticks)
         else if (ticks - idle_since > 2000) {   /* সব বাজানো শেষ — থামা (ইন্টারাপ্টে, অপেক্ষা ছাড়া) */
             w8(H.sd + SD_CTL, (uint8_t)(r8(H.sd + SD_CTL) & ~0x02));
             running = 0;
+            rep_underruns = underruns;               /* ধাপ ৩৩ঝ: পরের syscall-এ dmesg-এ (এখানে IRQ) */
+            rep_gap = max_gap_ms;
+            rep_bytes = hw_abs;
+            rep_pending = 1;
         }
     } else {
         idle_since = 0;
@@ -658,6 +679,16 @@ static void hda_tick(uint64_t ticks)
 }
 
 static unsigned frame_bytes(void) { return (unsigned)channels * 2u; }
+
+/* ধাপ ৩৩ঝ: শেষ বাজানোর হিসাব (dmesg | grep hda) — syscall থেকে ডাকা, IRQ থেকে নয় */
+static void report_stats(void)
+{
+    if (!rep_pending) return;
+    rep_pending = 0;
+    if (rep_bytes < 65536) return;
+    kprintf("hda: played %llu KiB, underruns %llu, longest tick gap %llu ms\n",
+            (unsigned long long)(rep_bytes / 1024), (unsigned long long)rep_underruns, (unsigned long long)rep_gap);
+}
 
 /* কত বাইট লেখা যায় (lock ধরে ডাকো) */
 static uint64_t space_locked(void)
@@ -693,6 +724,7 @@ static int64_t dsp_write(void *ctx, uint64_t o, const void *buf, size_t len)
     (void)ctx; (void)o;
     if (!info.present) return -ENODEV;
     len -= len % frame_bytes();
+    report_stats();                                  /* ধাপ ৩৩ঝ */
     if (!running) stream_program();                  /* থামা ছিল — নতুন করে (lock-এর বাইরে: অপেক্ষা আছে) */
     while (done < len) {
         uint64_t f = spin_lock_irqsave(&lk), sp;
@@ -931,6 +963,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
     int v = 0;
     uint64_t f;
     void *ua = (void *)(uintptr_t)arg;
+    report_stats();                                  /* ধাপ ৩৩ঝ: যেমন `volume` চালালে */
     if (!info.present) return -ENODEV;
     if (mixer || (req & 0xFF00) == 0x4D00) {
         unsigned nr = (unsigned)(req & 0xFF);

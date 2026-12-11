@@ -574,13 +574,14 @@ int main(void)
 @end
 
 @entry gfx_text
-@also gfx_text_bg gfx_text_width gfx_font_load gfx_font_default gfx_font_free gfx_font_width gfx_font_height gfx_glyph gfx_font psf
+@also gfx_text_bg gfx_text_width gfx_font_load gfx_font_default gfx_font_free gfx_font_width gfx_font_height gfx_font_baseline gfx_glyph gfx_font psf
 @header rozgfx.h
 @syntax int gfx_text(gfx_surface *s, gfx_font *font, int x, int y, const char *str, uint32_t color);
 @syntax int gfx_text_bg(gfx_surface *s, gfx_font *font, int x, int y, const char *str, uint32_t fg, uint32_t bg);
 @syntax int gfx_text_width(gfx_font *font, const char *str);
 @syntax gfx_font *gfx_font_load(const char *path);     gfx_font *gfx_font_default(void);
 @syntax int gfx_font_width(const gfx_font *f);   int gfx_font_height(const gfx_font *f);
+@syntax int gfx_font_baseline(const gfx_font *f);
 @syntax void gfx_glyph(gfx_surface *s, gfx_font *font, int x, int y, int index, uint32_t fg, uint32_t bg);
 @syntax void gfx_font_free(gfx_font *f);
 @summary Write text: the smooth system UI font, or a bitmap (PSF) font.
@@ -591,7 +592,9 @@ layouts made for 8 x 16 still fit. Without FreeType NULL falls back to
 the bitmap rozos-mono-16. gfx_font_default() is always that 8 x 16 PSF
 font (also rozos-mono-20/24/32.psf). (x, y) is the top-left of the text;
 '\n' starts a new line. text_bg also paints the background. glyph draws
-one character by number (0-255) in a cell. TrueType fonts:
+one character by number (0-255) in a cell. font_baseline: how many pixels
+below y the baseline of gfx_text is (to put text on a baseline, as a web
+browser does). TrueType fonts:
 gfx_font_ui, gfx_font_mono, gfx_font_load_ttf.
 @returns
 gfx_text: the x after the last character. text_width: width in pixels.
@@ -607,8 +610,8 @@ int main(void)
     int end;
     if (!f) { printf("no font file here\n"); return 0; }
     end = gfx_text(s, f, 4, 4, "Score: 120", GFX_WHITE);
-    printf("font %d x %d, text ends at x = %d, width %d\n", gfx_font_width(f), gfx_font_height(f),
-           end, gfx_text_width(f, "Score: 120"));
+    printf("font %d x %d, text ends at x = %d, width %d, baseline %d\n", gfx_font_width(f), gfx_font_height(f),
+           end, gfx_text_width(f, "Score: 120"), gfx_font_baseline(f));
     gfx_surface_free(s);
     return 0;
 }

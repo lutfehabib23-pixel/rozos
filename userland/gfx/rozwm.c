@@ -1219,7 +1219,9 @@ static void ctx_show(int x, int y, int icon)
             ctx_dyn[k] = ctx_desktop[i];
             if (ctx_dyn[k].id == CX_SHOWHIDDEN && desk_show_hidden) ctx_dyn[k].label = "Hide hidden icons";
             k++;
-            if (ctx_desktop[i].id == CX_NEWFOLDER && have_clip) {   /* ২৮ক: কিছু কপি করা থাকলে */
+            /* ২৮ক: কিছু কপি করা থাকলে; ৩৩ঝ বাগ-ফিক্স: ৩৩গ-এ "New folder" সাবমেনুতে গেল বলে Paste আর
+             * আসত না — এখন "New ▸"-এর পরে */
+            if ((ctx_desktop[i].id == CX_NEWFOLDER || ctx_desktop[i].id == CX_NEWMENU) && have_clip) {
                 ctx_dyn[k].label = "Paste";
                 ctx_dyn[k++].id = CX_PASTE;
             }
@@ -2947,6 +2949,17 @@ int main(int argc, char **argv)
                          icon_sel < nicons_total()) {
                     ctx_icon = icon_sel;                 /* ডান-ক্লিক মেনুর "Delete..." — deldlg জিজ্ঞেস করে */
                     ctx_do(CX_DELETE);
+                }
+                /* ধাপ ৩৩ঝ: ডেস্কটপে Ctrl+C / Ctrl+X / Ctrl+V / F2 (ডান-ক্লিক মেনুর একই কাজ) */
+                else if (desk_focus && !menu_open && (ev.key == 3 || ev.key == 24 || ev.key == GFX_KEY_F2) &&
+                         icon_sel >= NICONS && icon_sel < nicons_total() && uicons[icon_sel - NICONS].kind != UK_APP &&
+                         !(ev.key == 24 && uicons[icon_sel - NICONS].kind == UK_LOCKED)) {   /* তালায় শুধু কপি */
+                    ctx_icon = icon_sel;
+                    ctx_do(ev.key == 3 ? CX_COPY : ev.key == 24 ? CX_CUT : CX_RENAME);
+                }
+                else if (desk_focus && !menu_open && ev.key == 22) {
+                    struct stat cst;
+                    if (stat(CLIP_FILE, &cst) == 0) { ctx_icon = -1; ctx_do(CX_PASTE); }
                 }
                 else if (focus >= 0 && wins[focus].used)
                     send_msg(wins[focus].cl, WM_KEY, (uint32_t)wins[focus].id, ev.key, ev.mods, 0, 0, 0, NULL);

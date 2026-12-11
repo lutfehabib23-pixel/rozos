@@ -1,0 +1,52 @@
+# roztube - rozTube, YouTube for rozOS (package)
+Search YouTube and watch videos with sound. Start > Multimedia > rozTube,
+or `roztube` in a terminal. Install: `rozpkg install roztube rozplay`
+(rozplay 1.3+ plays the videos).
+
+== Watching ==
+Type words and press Enter (or Search). The results come as pictures
+with the title, channel, views and length; scroll with the wheel,
+PgUp/PgDn, and "More results" at the bottom.
+Click a video: it starts to download into Videos/rozTube, and after about
+1 MB rozplay opens and plays it while the rest comes ("Buffering..." if
+you get ahead of the download). The bar at the bottom shows the progress
+and the speed; Cancel stops it.
+Paste a YouTube link (watch?v=, youtu.be/, shorts/) in the search box and
+press Enter to play it straight away. Any other http(s) link to a video
+file works too.
+Right-click a video: Play, Download only, Copy link, Open in the web
+browser.
+
+== Saved videos ==
+Every video stays in Videos/rozTube (in your home folder), so the next
+time it plays at once, without the network. "Saved" (Ctrl+S) lists them:
+Play, Delete, Open folder. Ctrl+R goes back to the results.
+
+== Where the videos come from ==
+YouTube's own website needs JavaScript and its API needs a Google key, so
+rozTube asks Invidious servers (open-source YouTube front-ends,
+https://docs.invidious.io). The server sends the video itself, usually as
+MP4 360p (H.264 + AAC). rozTube tries, in order: your own server
+(Settings > Server...), the one that worked last, a few known public
+servers, then the list at api.invidious.io.
+Public servers are often busy or blocked by YouTube - if nothing works,
+try again later, or run your own Invidious server (on a PC or a VPS) and
+put its address in Settings > Server.... Settings > Find servers again
+forgets the last one. Settings: ~/.config/roztube.conf
+
+== Problems ==
+  "No Invidious server answered"   all servers busy/blocked - later, or
+                                   your own server; check `http-get` works
+  "could not send it"              that server can't stream the video -
+                                   try again, or another server
+  "Live streams can't be played"   only finished videos for now
+  the video doesn't open           `rozpkg install rozplay` (1.3+)
+A download keeps going after you close rozTube; a half video
+(".part") is left only if you cancel while it plays.
+
+== Keys ==
+  Enter  search      Ctrl+F  the search box   F5  search again
+  Ctrl+S saved       Ctrl+R  results          Ctrl+Q  quit   F1 help
+
+Source: /usr/src/roztube (make = TCC, or make CC=gcc)
+See also: help rozplay, help sound, help network

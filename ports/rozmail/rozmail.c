@@ -1999,6 +1999,8 @@ static int main_window(void)
         /* ফোল্ডার — ৩১গ: নিজে আঁকা, হালকা ধূসর (আগে ui_do_list-এর গাঢ় রং) */
         {
             int n = g_nfolders, h = u->h - top - sb, rh = 28, rows, ftop0 = top;
+            int top = ftop0;                  /* ধাপ ৩৩ঝ: নিজের কপি — আগে বাইরের top ৩২ px নামত, তাই তালিকা আর
+                                               * চিঠি ফোল্ডারের চেয়ে নিচে শুরু হতো; এখন তিন অংশ একই উচ্চতায় */
             gfx_fill_rect(S, 0, top, fw, h, C_FOLDERS);
             gfx_vline(S, fw, top, h, C_LINE);
             /* ধাপ ৩৩গ/৩৩ঙ: ফোল্ডার-তালিকার মাথায় অ্যাকাউন্টের ঠিকানা (Outlook-এর মতো), তার নিচে
@@ -2009,8 +2011,9 @@ static int main_window(void)
                 gfx_fill_triangle(S, 8, top + 12, 16, top + 12, 12, top + 18, C_TEXT2);
                 gfx_text(S, g_font, 22, top + 7, fit, C_TEXT);
                 gfx_text(S, g_font, 23, top + 7, fit, C_TEXT);            /* মোটা */
-                top += 32;
-                h -= 32;
+                gfx_hline(S, 0, top + 32, fw, C_LINE);                    /* ধাপ ৩৩ঝ: Focused-এর রেখার সাথে এক সারিতে */
+                top += 34;
+                h -= 34;
             }
             rows = h / rh;
             (void)ftop0;

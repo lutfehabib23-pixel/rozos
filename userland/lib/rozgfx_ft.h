@@ -19,6 +19,7 @@ int  rozft_px(const struct rozft *f);
 int  rozft_text(struct rozft *f, struct gfx_surface *s, int x, int y, int box_h, const char *str,
                 uint32_t fg, uint32_t bg, int with_bg);
 int  rozft_width(struct rozft *f, const char *str);
+int  rozft_baseline(const struct rozft *f, int box_h);          /* ধাপ ৩৩ঝ: box_h-এর বাক্সে বেসলাইন */
 void rozft_cell(struct rozft *f, struct gfx_surface *s, int x, int y, int cell_h, int index,
                 uint32_t fg, uint32_t bg);
 /* /etc/rozos.conf-এর ui_font/ui_font_size (mono=0) বা mono_font/mono_font_size (mono=1) */

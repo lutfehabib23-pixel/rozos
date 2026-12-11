@@ -382,9 +382,10 @@ int main(void)
 @end
 
 @entry ui_msgbox
-@also ui_inputbox UI_MB_OK UI_MB_OKCANCEL UI_MB_YESNO UI_MB_YESNOCANCEL UI_MB_INFO UI_MB_WARN UI_MB_ERROR UI_MB_QUESTION UI_OK UI_YES UI_NO UI_CANCEL dialog
+@also ui_inputbox UI_MB_OK UI_MB_OKCANCEL UI_MB_YESNO UI_MB_YESNOCANCEL UI_MB_INFO UI_MB_WARN UI_MB_ERROR UI_MB_QUESTION UI_OK UI_YES UI_NO UI_CANCEL dialog ui_msgbox_ex
 @header rozui.h
 @syntax int ui_msgbox(const char *title, const char *text, int type);
+@syntax int ui_msgbox_ex(const char *title, const char *text, int type, const char *const *labels);
 @syntax int ui_inputbox(const char *title, const char *prompt, char *buf, int size);
 @summary Message box with buttons; a box that asks for one line of text.
 @desc
@@ -392,7 +393,10 @@ type = buttons + sign: UI_MB_OK, UI_MB_OKCANCEL, UI_MB_YESNO or
 UI_MB_YESNOCANCEL, plus UI_MB_INFO, UI_MB_WARN, UI_MB_ERROR or
 UI_MB_QUESTION. Both wait until the user answers ('\n' in text makes
 new lines). inputbox starts with what is in buf and puts the answer
-there.
+there. msgbox_ex (phase 33c) is msgbox with your own button names:
+labels[0..2] (NULL = the usual OK/Yes/No/Cancel), like
+{ "Replace", "Skip", "Stop" } with UI_MB_YESNOCANCEL; it still returns
+UI_YES / UI_NO / UI_CANCEL.
 @returns
 msgbox: UI_OK, UI_YES, UI_NO or UI_CANCEL. inputbox: 1 = OK, 0 = Cancel.
 @see ui_filedlg ui_run

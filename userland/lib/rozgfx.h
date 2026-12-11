@@ -160,6 +160,8 @@ gfx_font *gfx_font_default(void);                /* rozos-mono-16 (প্রথ�
 void gfx_font_free(gfx_font *f);
 int  gfx_font_width(const gfx_font *f);          /* একটা অক্ষরের চওড়া */
 int  gfx_font_height(const gfx_font *f);
+/* ধাপ ৩৩ঝ: gfx_text(..., y, ...)-এ বেসলাইন y থেকে কত পিক্সেল নিচে (font NULL = UI ফন্ট) */
+int  gfx_font_baseline(const gfx_font *f);
 /* font NULL = ডিফল্ট; '\n' নতুন লাইন; ফেরত: শেষ x */
 int  gfx_text(gfx_surface *s, gfx_font *font, int x, int y, const char *str, uint32_t color);
 int  gfx_text_bg(gfx_surface *s, gfx_font *font, int x, int y, const char *str, uint32_t fg, uint32_t bg);

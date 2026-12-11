@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.33.7-phase33g**).
+> Status: hobby / educational OS, under active development (current: **0.33.9-phase33i**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -29,7 +29,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 | **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthread — exact printf, wchar/UTF-8, locale, iconv, regex, getopt_long, time zones (e.g. Asia/Dhaka), full libm, select/readv, `clock_settime`; C++-ready headers; Lua and zlib build unchanged with the in-OS tcc |
 | **Kernel modules** | `insmod`/`lsmod`/`rmmod`: ELF relocatable `.ko` files (gcc or the in-OS tcc), exported-symbol table, example `/lib/modules/hello.ko` |
 | **Toolchain in the OS** | TinyCC (`tcc`), `make` (pdpmake), **GCC 15.3 / G++ and binutils 2.46** as packages (`rozpkg install binutils gcc`), Lua 5.4 (`lua`, `liblua.a`), zlib (`gzip`/`gunzip`, `libz.a`); a host cross toolchain `x86_64-rozos` can be built with `toolchain/build-rozos-toolchain.sh` |
-| **Packages** | `rozpkg` (`update`, `search`, `install`, `remove`, `upgrade` …) downloads `.tar`/`.tar.gz` packages over HTTPS from a GitHub release (or from a local folder): cJSON, **SQLite 3**, **binutils**, **GCC/G++**, **rozword** (word processor), **rozpdf** (PDF reader), **rozpaint** (pictures, icons, animated GIF/APNG), **rozcomic** (comic books, PDF export), **rozmail** (e-mail), **weather** (forecast + temperature in the panel), **ffmpeg**, **rozplay** (video player), **rozmusic** (music player), **netsurf** (web browser), **sdl3** (SDL3 + SDL2), **gemini** (AI helper), **knowthyself** (questionnaire game) |
+| **Packages** | `rozpkg` (`update`, `search`, `install`, `remove`, `upgrade` …) downloads `.tar`/`.tar.gz` packages over HTTPS from a GitHub release (or from a local folder): cJSON, **SQLite 3**, **binutils**, **GCC/G++**, **rozword** (word processor), **rozpdf** (PDF reader), **rozpaint** (pictures, icons, animated GIF/APNG), **rozcomic** (comic books, PDF export), **rozmail** (e-mail), **weather** (forecast + temperature in the panel), **ffmpeg**, **rozplay** (video player), **rozmusic** (music player), **roztube** (YouTube: search, watch while downloading, saved videos), **netsurf** (web browser: JavaScript, Bengali text, WebP), **sdl3** (SDL3 + SDL2), **gemini** (AI helper), **knowthyself** (questionnaire game) |
 | **AI helper** | **gemini** package: chat with Google Gemini (free API key) in a window or `gemini -p "..."` in a terminal; the chat is remembered, attach a file, copy or save only the code from an answer, open it in Code and run it; `/usr/share/doc/rozos/rozos-for-ai.txt` is the whole rozOS C reference in one file - give it to any AI so it writes code for rozOS's own libraries |
 | **Security** | folder lock: right-click > Lock... encrypts a folder into one file (ChaCha20-Poly1305, key from PBKDF2-SHA256), undeletable while locked (immutable flag, `chattr`/`lsattr`); hide/unhide without renaming (`.hidden`); `rozlock` command and *librozlock*; internal disks without a rozOS partition are read-only until you allow writing (Settings > Disks) |
 | **Graphics** | `/dev/fb0`, *librozgfx* (shapes, smooth TrueType text via FreeType with 19 bundled fonts, **Bengali text with joined letters** via kb_text_shape, BMP/PNG/JPEG/GIF loading via stb_image, animated GIFs, PNG, JPEG and multi-page PDF saving); *librozthumb*: fast picture thumbnails (EXIF previews, a DC-only JPEG decoder, RAM and disk cache, background thread) |
@@ -115,7 +115,8 @@ rozpkg install binutils gcc     then  g++ hello.cpp -o hello
 rozpkg install rozword rozpdf   word processor and PDF reader
 rozpkg install rozplay          video player (+ ffmpeg); rozpkg install rozmail  e-mail
 rozpkg install rozmusic         music player (MP3, FLAC, OGG, M4A; double-click a song in Files)
-rozpkg install netsurf          web browser (netsurf https://... or Start > Internet)
+rozpkg install roztube rozplay  rozTube: search and watch YouTube videos (Invidious servers)
+rozpkg install netsurf          web browser with simple JavaScript and Bengali (netsurf https://... or Start > Internet)
 settings appearance             Classic / Modern dark / Modern light theme
 rozpkg install gemini           AI helper (free key from aistudio.google.com)
 rozinstall -l   disks;  Start > System > Install rozOS  installs on a disk
@@ -164,7 +165,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - **Kernel:** let more of the kernel itself run on several cores (today kernel work runs on CPU 0 - `help smp`), copy-on-write `fork`, IPv6.
 - **Install:** BIOS (non-UEFI) boot for `rozinstall`, and USB Attached SCSI (UAS) for faster USB 3 disks.
 - **Tools:** a debugger (ptrace + Code), `rozpkg pack`/`publish` to make and upload packages from inside rozOS.
-- **Network apps:** JavaScript for the browser (NetSurf works without it today), a YouTube player (rozTube, planned), OAuth for Outlook mail, LAN file sharing.
+- **Network apps:** a fuller JavaScript DOM for the browser (NetSurf has simple JavaScript now), more for rozTube (720p+ with separate sound, live streams), OAuth for Outlook mail, LAN file sharing.
 - **Multimedia:** sound (needs the HDA driver) for rozplay/ffplay/SDL, OpenGL (Mesa software rendering) and joysticks for SDL.
 - **Drivers:** USB hubs, Wi-Fi and 2.5G network cards, NTFS compressed files.
 - **Desktop:** drag and drop, Bengali in the terminal and `edit`, more icons (`/usr/share/icons`, see `help icons`).
@@ -218,7 +219,7 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 | [GCC](https://gcc.gnu.org) / [binutils](https://www.gnu.org/software/binutils/) | C/C++ compilers inside rozOS (packages) | GPL-3.0 (runtime exceptions) |
 | [SQLite](https://sqlite.org) | database (package) | public domain |
 | [SDL](https://libsdl.org) 3 + [sdl2-compat](https://github.com/libsdl-org/sdl2-compat) | games and media apps (package) | zlib |
-| [NetSurf](https://www.netsurf-browser.org) and its libraries, [expat](https://libexpat.github.io) | web browser (package) | GPL-2.0 / MIT |
+| [NetSurf](https://www.netsurf-browser.org) and its libraries, [expat](https://libexpat.github.io), Duktape (inside NetSurf), [libwebp](https://chromium.googlesource.com/webm/libwebp) | web browser (package) | GPL-2.0 / MIT / BSD-3-Clause |
 | [FFmpeg](https://ffmpeg.org) 7.1 | video/audio formats, `ffmpeg`, rozplay (packages; LGPL build) | LGPL-2.1+ |
 | [cJSON](https://github.com/DaveGamble/cJSON) | JSON (package) | MIT |
 | [stb_truetype / stb_image](https://github.com/nothings/stb) | fonts, images | MIT / public domain |
@@ -232,4 +233,4 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 
 ## বাংলায় সংক্ষেপে
 
-rozOS একটি শূন্য থেকে বানানো ৬৪-বিট অপারেটিং সিস্টেম। এর ভেতরেই C/C++ কম্পাইলার, এডিটর, নেটওয়ার্ক (TLS 1.3) আর প্যাকেজ ম্যানেজার আছে, তাই rozOS-এর ভেতর থেকেই rozOS-এর কোড লেখা ও বিল্ড করা যায়। প্রোগ্রাম সব CPU কোরে চলে, গেম বানাতে এক লাইনে সব কোর ব্যবহার করা যায়। ডেস্কটপে Files, Notepad, Paint, Images, Settings, Task Manager, আর প্যাকেজ হিসেবে rozword (Word ফাইল খোলা ও সেভ), rozpdf, rozpaint, rozcomic, rozmail (ইমেইল), weather, rozplay (ভিডিও প্লেয়ার, FFmpeg), NetSurf (ওয়েব ব্রাউজার), SDL3 আর gemini (AI সহকারী) আছে; Classic, Modern dark আর Modern light (Windows 11-এর মতো) থিম; বাংলা টাইপ (অভ্র, Ctrl+Space) আর যুক্তাক্ষর সব জানালায় চলে। আসল পিসিতে পেন ড্রাইভ থেকে চলে (persistence), অথবা Install rozOS দিয়ে আলাদা ডিস্কে (যেমন USB হার্ড ডিস্ক) বসানো যায়, পরে Upgrade-এ ফাইল থেকে যায়। বাংলা বা ইংরেজি যে কোনো ভাষায় issue আর pull request পাঠাতে পারেন। নতুন contributor-দের স্বাগতম!
+rozOS একটি শূন্য থেকে বানানো ৬৪-বিট অপারেটিং সিস্টেম। এর ভেতরেই C/C++ কম্পাইলার, এডিটর, নেটওয়ার্ক (TLS 1.3) আর প্যাকেজ ম্যানেজার আছে, তাই rozOS-এর ভেতর থেকেই rozOS-এর কোড লেখা ও বিল্ড করা যায়। প্রোগ্রাম সব CPU কোরে চলে, গেম বানাতে এক লাইনে সব কোর ব্যবহার করা যায়। ডেস্কটপে Files, Notepad, Paint, Images, Settings, Task Manager, আর প্যাকেজ হিসেবে rozword (Word ফাইল খোলা ও সেভ), rozpdf, rozpaint, rozcomic, rozmail (ইমেইল), weather, rozplay (ভিডিও প্লেয়ার, FFmpeg), rozTube (YouTube দেখা), NetSurf (ওয়েব ব্রাউজার), SDL3 আর gemini (AI সহকারী) আছে; Classic, Modern dark আর Modern light (Windows 11-এর মতো) থিম; বাংলা টাইপ (অভ্র, Ctrl+Space) আর যুক্তাক্ষর সব জানালায় চলে। আসল পিসিতে পেন ড্রাইভ থেকে চলে (persistence), অথবা Install rozOS দিয়ে আলাদা ডিস্কে (যেমন USB হার্ড ডিস্ক) বসানো যায়, পরে Upgrade-এ ফাইল থেকে যায়। বাংলা বা ইংরেজি যে কোনো ভাষায় issue আর pull request পাঠাতে পারেন। নতুন contributor-দের স্বাগতম!

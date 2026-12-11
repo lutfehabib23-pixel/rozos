@@ -1201,6 +1201,16 @@ void gfx_font_free(gfx_font *f)
 int gfx_font_width(const gfx_font *f)  { return f ? f->w : 8; }
 int gfx_font_height(const gfx_font *f) { return f ? f->h : 16; }
 
+/* ধাপ ৩৩ঝ: gfx_text-এর y থেকে বেসলাইন কত নিচে (বেসলাইনে লেখা বসাতে — যেমন ব্রাউজারে) */
+int gfx_font_baseline(const gfx_font *f)
+{
+    if (!f) f = gfx_font_ui();
+    if (!f) f = gfx_font_default();
+    if (!f) return 12;
+    if (f->ft) return rozft_baseline(f->ft, f->h);
+    return f->h * 3 / 4;
+}
+
 /* UTF-8 → অক্ষর; ফন্টে CP437 ক্রম, তাই Latin-1/বক্স ছাড়া বাকি '?' */
 static int next_char(const char **pp)
 {

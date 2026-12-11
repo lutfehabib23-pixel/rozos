@@ -287,6 +287,9 @@ static int baseline_in(const struct rozft *f, int box_h)
     return (box_h + f->cap + 1) / 2;
 }
 
+/* ধাপ ৩৩ঝ: বাইরে থেকে (gfx_font_baseline) */
+int rozft_baseline(const struct rozft *f, int box_h) { return baseline_in(f, box_h); }
+
 /* ---------- ধাপ ২৩খ: বাংলা লাইন (shaping) ---------- */
 #ifdef ROZOS_HAVE_KBTS
 struct shape_draw {

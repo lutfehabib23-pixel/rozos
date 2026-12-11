@@ -21,7 +21,7 @@
 set -euo pipefail
 
 VERSION=3.12.0
-PKGREL=2                 # ধাপ ৩৩গ: User-Agent "NetSurf/..." (Anubis-এর মতো bot-চেক পার হয়), লগ শুধু ERROR
+PKGREL=3                 # ধাপ ৩৩ঝ: JavaScript (Duktape) আর বাংলা লেখা (shaping); ধাপ ৩৩গ: User-Agent "NetSurf/..." (Anubis-এর মতো bot-চেক পার হয়), লগ শুধু ERROR
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
@@ -47,9 +47,12 @@ libnslog 6c3445f5e78cc13f4f524b66a4092936e77ef534
 libsvgtiny 848424e7328eb5bf1c96783250d322bc3edf1d57
 libnsfb a287525eeafa4b9e721822670e1e03eeeef6b31c
 netsurf 10bf37189c3aa00350c0705031822d43f14f5499
+nsgenbind bfd1f0ed6c27ffdd813c70ef919eec17d3439a38
 "
 EXPAT_TAG=R_2_7_3
 EXPAT_COMMIT=4575e52f83e0d6d7bd24939eab8952bbc7bc358f
+WEBP_TAG=v1.6.0                                   # ধাপ ৩৩ঝ: WebP ছবি (শুধু decoder)
+WEBP_COMMIT=4fa21912338357f89e4fd51cf2368325b59e9bd9
 
 [ -f libc/include/stdio.h ] || { echo "rozOS রিপোর মূল ডিরেক্টরি থেকে চালান" >&2; exit 1; }
 for f in build/libc/libc.a build/libc/libm.a build/libc/crt0.o build/zlib/libz.a build/userland/lib/librozgfx.a \
@@ -57,7 +60,7 @@ for f in build/libc/libc.a build/libc/libm.a build/libc/crt0.o build/zlib/libz.a
     [ -f "$f" ] || { echo "আগে make CROSS= চালান ($f লাগে)" >&2; exit 1; }
 done
 command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হোস্টের gcc" >&2; exit 1; }
-for t in git pkg-config gperf perl python3; do
+for t in git pkg-config gperf perl python3 bison flex; do   # ধাপ ৩৩ঝ: bison/flex — nsgenbind (JavaScript)
     command -v $t >/dev/null || { echo "$t নেই — sudo apt install $t" >&2; exit 1; }
 done
 pkg-config --exists libpng || { echo "libpng-dev নেই — sudo apt install libpng-dev" >&2; exit 1; }
@@ -79,6 +82,7 @@ while read -r name commit; do
     [ -n "$name" ] && fetch "$name" "$commit" "$GH/$name.git"
 done <<< "$REPOS"
 fetch expat "$EXPAT_COMMIT" https://github.com/libexpat/libexpat.git "$EXPAT_TAG"
+fetch libwebp "$WEBP_COMMIT" https://github.com/webmproject/libwebp.git "$WEBP_TAG"
 
 TOP=$(pwd)
 W="$TOP/$WORK"
@@ -109,6 +113,28 @@ export PKG_CONFIG_LIBDIR="$ROOT/usr/lib/pkgconfig" PKG_CONFIG_SYSROOT_DIR="$ROOT
 NSARGS="PREFIX=/usr DESTDIR=$ROOT HOST=x86_64-rozos CC=$W/rozcc AR=ar NSSHARED=$W/host/share/netsurf-buildsystem COMPONENT_TYPE=lib-static"
 
 make -C "$SRC/buildsystem" install PREFIX="$W/host" > "$W/buildsystem.log" 2>&1
+
+# ধাপ ৩৩ঝ: nsgenbind (হোস্টের টুল) — WebIDL থেকে JavaScript (Duktape)-এর DOM bindings বানায়
+echo "  HOSTCC  nsgenbind"
+rm -rf "$W/nsgenbind" && cp -a "$SRC/nsgenbind" "$W/nsgenbind"
+make -C "$W/nsgenbind" install PREFIX="$W/host" NSSHARED="$W/host/share/netsurf-buildsystem" > "$W/nsgenbind.log" 2>&1 \
+    || { tail -20 "$W/nsgenbind.log"; exit 1; }
+export PATH="$W/host/bin:$PATH"
+
+# ---------- ধাপ ৩৩ঝ: libwebp (decoder) — আজকের অনেক সাইটের ছবি WebP ----------
+echo "  CC      libwebp (decoder)"
+mkdir -p "$W/webp" "$ROOT/usr/include/webp"
+for f in "$SRC"/libwebp/src/dec/*.c "$SRC"/libwebp/src/dsp/*.c "$SRC"/libwebp/src/utils/*.c; do
+    case "$f" in *_enc*.c|*/dsp/cost*.c|*/dsp/ssim*.c|*/utils/huffman_encode*.c|*/utils/bit_writer*.c|*/utils/quant_levels_utils.c) continue;; esac
+    o="$W/webp/$(basename "$(dirname "$f")")_$(basename "$f" .c).o"
+    "$W/rozcc" -O2 -w -I"$SRC/libwebp" -I"$SRC/libwebp/src" -DWEBP_USE_THREAD=0 -c "$f" -o "$o" &
+    [ "$(jobs -r | wc -l)" -ge "$JOBS" ] && wait -n
+done
+wait
+ar rcs "$ROOT/usr/lib/libwebp.a" "$W"/webp/*.o
+cp "$SRC"/libwebp/src/webp/decode.h "$SRC"/libwebp/src/webp/types.h "$SRC"/libwebp/src/webp/mux_types.h "$ROOT/usr/include/webp/"
+printf 'prefix=/usr\nincludedir=${prefix}/include\nlibdir=${prefix}/lib\nName: libwebp\nVersion: 1.6.0\nDescription: WebP decoder\nLibs: -L${libdir} -lwebp\nCflags: -I${includedir}\n' \
+    > "$ROOT/usr/lib/pkgconfig/libwebp.pc"
 
 # ---------- expat (libdom-এর XML, SVG-র জন্য) ----------
 echo "  CC      expat"
@@ -208,8 +234,9 @@ override NETSURF_USE_OPENSSL := NO
 override NETSURF_USE_JPEG := NO
 override NETSURF_USE_JPEGXL := NO
 override NETSURF_USE_PNG := NO
-override NETSURF_USE_WEBP := NO
-override NETSURF_USE_DUKTAPE := NO
+override NETSURF_USE_WEBP := YES
+override NETSURF_USE_DUKTAPE := YES
+# ধাপ ৩৩ঝ: JavaScript (Duktape 2, ES5.1 + কিছু ES2015) — NetSurf-এর নিজের DOM bindings
 override NETSURF_USE_HARU_PDF := NO
 override NETSURF_USE_ROSPRITE := NO
 override NETSURF_USE_RSVG := NO
@@ -269,11 +296,13 @@ cp "$PORT/netsurf.app" "$PKG/usr/share/apps/netsurf.app"
 cp "$PORT/netsurf-help.txt" "$PKG/usr/share/help/netsurf.txt"
 cp "$PORT/netsurf.png" "$PKG/usr/share/icons/netsurf.png"
 cp "$W/netsurf/COPYING" "$PKG/usr/share/doc/netsurf/COPYING"
+cp "$SRC/libwebp/COPYING" "$PKG/usr/share/doc/netsurf/COPYING.libwebp"      # ধাপ ৩৩ঝ
 cat > "$PKG/usr/share/doc/netsurf/README.rozos" <<TXT
 NetSurf $VERSION for rozOS (GPL-2.0, https://www.netsurf-browser.org) — source: $GH/netsurf
 (commit $(echo "$REPOS" | awk '$1=="netsurf"{print $2}')), framebuffer frontend with a rozOS window
-surface, https through librozhttp (Mbed TLS), JPEG/PNG through stb_image, no JavaScript.
+surface, https through librozhttp (Mbed TLS), JPEG/PNG through stb_image, WebP through libwebp $WEBP_TAG
+(BSD-3-Clause, $WEBP_COMMIT), JavaScript with NetSurf's Duktape (MIT), Bengali text through librozgfx.
 Build: ports/packages/build-netsurf.sh in the rozOS sources. Help: help netsurf
 TXT
 MKPKG_GZ=1 ports/packages/mkpkg.sh netsurf "$VERSION-$PKGREL" "$PKG" \
-    "NetSurf $VERSION - web browser: HTML, CSS, pictures, SVG, HTTPS (TLS 1.3), forms, tabs-free fast pages; no JavaScript"
+    "NetSurf $VERSION - web browser: HTML, CSS, pictures (SVG, WebP), HTTPS (TLS 1.3), forms, simple JavaScript, Bengali text"

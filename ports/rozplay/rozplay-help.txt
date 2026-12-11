@@ -33,6 +33,11 @@ on a modern PC; 4K or HEVC may drop frames (the counter in
   rozplay FILE              play
   rozplay --info FILE       format, length, streams
   rozplay --frames N FILE   show N frames, then print shown/decoded/dropped
+  rozplay --follow SIZE [--title T] FILE
+                            play a file that is still downloading (SIZE =
+                            its full size in bytes); waits with
+                            "Buffering..." where data has not come yet.
+                            rozTube uses this (rozplay 1.3+).
   ffplay FILE               FFmpeg's own player (SDL; keys: help ffmpeg)
 
 Source: /usr/src/rozplay (make; needs the ffmpeg, binutils, gcc packages)

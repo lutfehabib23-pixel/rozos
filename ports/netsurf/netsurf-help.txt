@@ -1,6 +1,7 @@
 # NetSurf - web browser (package)
 A small, fast web browser: HTML, CSS, pictures (JPEG, PNG, GIF, BMP, ICO,
-SVG), forms, cookies and HTTPS with TLS 1.3. Start > Internet > NetSurf,
+SVG, WebP), forms, cookies, HTTPS with TLS 1.3, Bengali text and simple
+JavaScript (netsurf 3.12.0-3+). Start > Internet > NetSurf,
 double-click an .html file in Files, or in a terminal:
   netsurf                    the start page
   netsurf https://example.com
@@ -22,12 +23,23 @@ lite.cnn.com, text.npr.org, news.ycombinator.com.
   Ctrl+- / Ctrl+= / Ctrl+0   smaller / bigger / normal size
   Ctrl+C                 copy the selected text
 
+== JavaScript ==
+Since netsurf 3.12.0-3 pages run JavaScript with Duktape (ES5.1 and a part
+of ES2015): scripts that change the text of a page, add elements,
+document.write, simple menus and forms. NetSurf's own DOM is small: no
+fetch/XMLHttpRequest, no changes to the look from scripts (element.style),
+no modern ES2017+ syntax. So big sites built only of JavaScript (Google
+search, YouTube, Facebook, Gmail ...) still do not work or show only a part.
+For YouTube use rozTube; for mail use rozmail.
+Turn it off: add the line `enable_javascript:0` to ~/.netsurf/Choices.
+
+== Bengali ==
+Text with Bengali letters is drawn with rozOS's own shaping (the same
+joined letters and vowel signs as in all rozOS windows, Noto Sans Bengali
+font); other text uses the page's fonts as before.
+
 == What does not work ==
-NetSurf has no JavaScript. Pages that are built by JavaScript (Google
-search, YouTube, Facebook, Gmail ...) do not work or show only a part.
-For YouTube a separate player (rozTube) is planned; for mail use rozmail.
-No sound, no video inside pages. Bengali text on web pages is not shown yet
-(the browser uses one font per style).
+No sound, no video inside pages. Bold/italic Bengali shows as normal.
 
 == "Please enable JavaScript" ==
 Some sites first send a small JavaScript "bot check" page (Anubis,

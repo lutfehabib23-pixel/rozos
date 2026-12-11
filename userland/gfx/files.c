@@ -530,6 +530,59 @@ static void fmt_time(char *o, size_t n, long sec)
 
 static int helper_mode;                          /* ২৮ছ: files --paste — পুরো উইন্ডোটাই অগ্রগতির জানালা */
 
+/* ধাপ ৩৩ঝ: helper জানালার (Paste / Rename) চেহারা Delete-এর বার্তা-বাক্সের মতো */
+static void helper_icon(gfx_surface *s, int x, int y, const char *name)
+{
+    gfx_surface *img = ui_icon_image(name, 32);
+    if (img) gfx_blit_alpha(s, x, y, img, 0, 0, img->w, img->h);
+}
+
+static const char *helper_icon_for(int type)
+{
+    return (type & UI_MB_ERROR) ? "dialog-error" : (type & UI_MB_WARN) ? "dialog-warning" :
+           (type & UI_MB_QUESTION) ? "dialog-question" : "dialog-info";
+}
+
+/* জানালার ভেতরেই প্রশ্ন (আলাদা dialog-বাক্স নয়): text-এ '\n' = নতুন লাইন; nb বোতাম, vals[i] ফেরত;
+ * Enter = প্রথম বোতাম, Esc/[X] = esc_val। ui_msgbox / ui_msgbox_ex-এর একই উত্তর। */
+static int helper_ask(const char *text, int type, const char *const *labels, const int *vals, int nb, int esc_val)
+{
+    int answer = -1, i;
+    char lines[8][200];
+    int nl = 0, n = 0;
+    const char *p;
+    memset(lines, 0, sizeof(lines));
+    for (p = text; *p && nl < 8; p++) {
+        if (*p == '\n' || n >= (int)sizeof(lines[0]) - 1) { lines[nl][n] = 0; nl++; n = 0; if (*p == '\n') continue; }
+        if (nl < 8) lines[nl][n++] = *p;
+    }
+    if (nl < 8 && n) nl++;
+    ui_ask_before_close(&U, 1);
+    U.want_focus = 1;
+    while (answer < 0 && ui_run(&U)) {
+        const struct ui_theme *t = ui_theme_get();
+        int bx = U.w - nb * 92 - 10, ty = 20;
+        gfx_fill_rect(U.s, 0, 0, U.w, U.h, t->face);
+        helper_icon(U.s, 18, 16, helper_icon_for(type));
+        for (i = 0; i < nl; i++, ty += 20) gfx_text(U.s, NULL, 66, ty, lines[i], t->text);
+        for (i = 0; i < nb; i++)
+            if (ui_do_button(&U, bx + i * 92, U.h - 40, 84, 28, labels[i])) answer = vals[i];
+        if (U.key == '\n') answer = vals[0];
+        else if (U.key == GFX_KEY_ESC || U.closing) answer = esc_val;
+    }
+    ui_ask_before_close(&U, 0);
+    if (answer < 0) answer = esc_val;
+    gfx_fill_rect(U.s, 0, 0, U.w, U.h, ui_theme_get()->face);
+    return answer;
+}
+
+static void helper_msg(const char *text, int type)
+{
+    static const char *const ok[1] = { "OK" };
+    static const int okv[1] = { UI_OK };
+    helper_ask(text, type, ok, okv, 1, UI_OK);
+}
+
 static void job_draw(int force)
 {
     const struct ui_theme *t = ui_theme_get();
@@ -550,10 +603,12 @@ static void job_draw(int force)
     if (pct > 100) pct = 100;
     el = now - job.start;
     speed = el > 0 ? job.done * 1000ull / (unsigned long long)el : 0;
-    ui_panel(s, x, y, w, h, t->face, 1);
-    gfx_gradient_v(s, x + 3, y + 3, w - 6, 26, t->title_a1, t->title_a2);
     snprintf(a, sizeof(a), "%s %d item%s", job.verb, job.top_items, job.top_items == 1 ? "" : "s");
-    gfx_text(s, NULL, x + 12, y + 8, a, t->text);
+    if (!helper_mode) {
+        ui_panel(s, x, y, w, h, t->face, 1);
+        gfx_gradient_v(s, x + 3, y + 3, w - 6, 26, t->title_a1, t->title_a2);
+        gfx_text(s, NULL, x + 12, y + 8, a, t->text);
+    }
     if (helper_mode) {                           /* ২৮ছ: টাস্কবারে/শিরোনামে শতাংশ (ছোট করে রাখলেও দেখা যায়) */
         static long last_title;
         static int last_pct = -1;
@@ -564,6 +619,46 @@ static void job_draw(int force)
             last_title = now;
             last_pct = pct;
         }
+    }
+    if (helper_mode) {
+        /* ধাপ ৩৩ঝ (শুধু চেহারা): Delete-এর বার্তা-বাক্সের মতো — জানালাটাই বাক্স, বাঁয়ে আইকন,
+         * লেখা ডানে, Cancel নিচে ডানে; ভেতরে আর আলাদা ফ্রেম/শিরোনাম-ফিতা নয় */
+        int tx = 66, tw = w - tx - 18;
+        gfx_fill_rect(s, 0, 0, w, h, t->face);
+        helper_icon(s, 18, 16, "files");
+        gfx_set_clip(s, tx, 0, tw, h);
+        gfx_text(s, NULL, tx, 16, a, t->text);
+        if (job.to[0]) snprintf(a, sizeof(a), "from %s  to  %s", job.from, job.to);
+        else snprintf(a, sizeof(a), "in %s", job.from);
+        gfx_text(s, NULL, tx, 38, a, t->text_dim);
+        snprintf(a, sizeof(a), "%d%% complete", pct);
+        gfx_text(s, NULL, tx, 64, a, t->text);
+        ui_progress(s, tx, 86, tw, 14, pct);
+        snprintf(a, sizeof(a), "Name: %s", job.cur);
+        gfx_text(s, NULL, tx, 110, a, t->text);
+        if (job.total && speed && el >= 1000) {
+            fmt_time(b1, sizeof(b1), (long)((job.total - (job.done < job.total ? job.done : job.total)) / speed));
+            snprintf(a, sizeof(a), "Time remaining: %s", b1);
+        } else snprintf(a, sizeof(a), "Time remaining: calculating...");
+        gfx_text(s, NULL, tx, 132, a, t->text_dim);
+        fmt_bytes(b1, sizeof(b1), speed);
+        if (job.total) {
+            fmt_bytes(b2, sizeof(b2), job.total - (job.done < job.total ? job.done : job.total));
+            snprintf(a, sizeof(a), "Speed: %s/s     Items remaining: %d (%s)", b1, job.items - job.items_done > 0 ?
+                     job.items - job.items_done : 0, b2);
+        } else snprintf(a, sizeof(a), "Items remaining: %d", job.items - job.items_done > 0 ? job.items - job.items_done : 0);
+        gfx_text(s, NULL, tx, 154, a, t->text_dim);
+        gfx_reset_clip(s);
+        bx = w - 102;
+        by = h - 40;
+        ui_button(s, bx, by, 84, 28, job.cancel ? "Stopping..." : "Cancel", UI_NORMAL);
+        gfx_present_rect(0, 0, w, h);
+        while (gfx_poll_event(&ev, 0)) {
+            if (ev.type == GFX_EV_MOUSE_DOWN && ev.x >= bx && ev.x < bx + 84 && ev.y >= by && ev.y < by + 28) job.cancel = 1;
+            else if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_ESC) job.cancel = 1;
+            else if (ev.type == GFX_EV_CLOSE) job.cancel = 1;
+        }
+        return;
     }
     gfx_set_clip(s, x + 4, y + 30, w - 8, h - 34);
     if (job.to[0]) snprintf(a, sizeof(a), "from %s  to  %s", job.from, job.to);
@@ -1074,7 +1169,11 @@ static void do_paste(void)
             /* ধাপ ৩৩গ: বোতামেই কাজের নাম (Replace / Skip / Stop) — আলাদা ব্যাখ্যার লাইন লাগে না */
             static const char *const rlab[3] = { "Replace", "Skip", "Stop" };
             snprintf(m, sizeof(m), "\"%s\" already exists here.\nReplace it?", name);
-            r = ui_msgbox_ex("Paste", m, UI_MB_YESNOCANCEL | UI_MB_WARN, rlab);
+            if (helper_mode) {                   /* ধাপ ৩৩ঝ: Delete-এর মতো চেহারা, একই উত্তর */
+                static const int rval[3] = { UI_YES, UI_NO, UI_CANCEL };
+                r = helper_ask(m, UI_MB_WARN, rlab, rval, 3, UI_CANCEL);
+            } else
+                r = ui_msgbox_ex("Paste", m, UI_MB_YESNOCANCEL | UI_MB_WARN, rlab);
             job_draw(1);
             if (r == UI_CANCEL) break;
             if (r != UI_YES) { skipped++; continue; }
@@ -1788,12 +1887,12 @@ static int helper_main(const char *what, const char *arg)
         snprintf(cwd, sizeof(cwd), "%s", arg);
         clip_load();
         if (!nclip) {
-            ui_msgbox("Paste", "Nothing to paste - Copy or Cut something first.", UI_MB_OK | UI_MB_INFO);
+            helper_msg("Nothing to paste - Copy or Cut something first.", UI_MB_INFO);
         } else {
             gfx_clear(U.s, ui_theme_get()->window_bg);
             do_paste();
             if (strncmp(status_msg, "Copied", 6) && strncmp(status_msg, "Moved", 5) && strncmp(status_msg, "Stopped", 7))
-                ui_msgbox("Paste", status_msg, UI_MB_OK | UI_MB_INFO);
+                helper_msg(status_msg, UI_MB_INFO);
         }
     } else if (!strcmp(what, "--rename")) {
         char dir[512], name[256], old[256], b[700];
@@ -1803,7 +1902,7 @@ static int helper_main(const char *what, const char *arg)
         snprintf(old, sizeof(old), "%s", sl + 1);
         snprintf(name, sizeof(name), "%s", old);
         /* ধাপ ৩১গ: জানালাটাই প্রশ্নের বাক্স (আগে জানালার ভেতরে আরেকটা ui_inputbox দেখাত) */
-        if (gfx_init_window("Rename", 440, 124) < 0) return 1;
+        if (gfx_init_window("Rename", 460, 140) < 0) return 1;
         ui_init(&U);
         U.want_focus = 1;
         {
@@ -1811,9 +1910,15 @@ static int helper_main(const char *what, const char *arg)
             while (answer < 0 && ui_run(&U)) {
                 const struct ui_theme *T = ui_theme_get();
                 int r;
-                gfx_clear(U.s, T->window_bg);
-                gfx_text(U.s, NULL, 16, 14, "New name:", T->text);
-                r = ui_do_textbox(&U, 16, 38, U.w - 32, name, sizeof(name));
+                char q[320];
+                /* ধাপ ৩৩ঝ (শুধু চেহারা): Delete-এর মতো — বাঁয়ে আইকন, লেখা, নিচে ডানে বোতাম */
+                gfx_fill_rect(U.s, 0, 0, U.w, U.h, T->face);
+                helper_icon(U.s, 18, 16, "files");
+                snprintf(q, sizeof(q), "New name for \"%s\":", old);
+                gfx_set_clip(U.s, 66, 0, U.w - 84, U.h);
+                gfx_text(U.s, NULL, 66, 20, q, T->text);
+                gfx_reset_clip(U.s);
+                r = ui_do_textbox(&U, 66, 46, U.w - 84, name, sizeof(name));
                 if (r == 2) answer = 1;
                 if (ui_do_button(&U, U.w - 192, U.h - 42, 84, 28, "OK")) answer = 1;
                 if (ui_do_button(&U, U.w - 100, U.h - 42, 84, 28, "Cancel")) answer = 0;
@@ -1825,12 +1930,12 @@ static int helper_main(const char *what, const char *arg)
         }
         if (name[0] && strcmp(name, old)) {
             join(b, sizeof(b), dir, name);
-            if (strchr(name, '/')) ui_msgbox("Rename", "A name cannot contain '/'.", UI_MB_OK | UI_MB_ERROR);
-            else if (access(b, F_OK) == 0) ui_msgbox("Rename", "That name is already used.", UI_MB_OK | UI_MB_ERROR);
+            if (strchr(name, '/')) helper_msg("A name cannot contain '/'.", UI_MB_ERROR);
+            else if (access(b, F_OK) == 0) helper_msg("That name is already used.", UI_MB_ERROR);
             else if (move_path(arg, b) != 0) {
                 char m[600];
                 snprintf(m, sizeof(m), "Cannot rename:\n%s", strerror(errno));
-                ui_msgbox("Rename", m, UI_MB_OK | UI_MB_ERROR);
+                helper_msg(m, UI_MB_ERROR);
             }
         }
     } else return 2;
