@@ -18,8 +18,8 @@ Install: `rozpkg install ffmpeg` (about 40 MB to download)
   rozplay FILE                     the rozOS video player (package rozplay)
 
 == What is missing on rozOS ==
-  - sound output (no sound driver yet): ffplay plays the picture and keeps
-    time; converting files with sound works normally
+  - (sound works since package 7.1.6-3: ffplay plays it through SDL's
+    "dsp" driver and /dev/dsp - help sound; `ffplay -nodisp FILE` = only sound)
   - H.264/HEVC/VP9 *encoders* (x264/x265 are GPL, libvpx is not built):
     use mpeg4, mjpeg or ffv1 - *decoding* of all of them works
   - https URLs (http:// works), cameras, screen grabbing, GPU decoding

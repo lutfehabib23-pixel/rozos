@@ -19,7 +19,7 @@ URL=https://github.com/libsdl-org/SDL.git
 C2VER=2.32.74
 C2COMMIT=e4df8a55f20da762290a78c2bbe8f8d89d01486a        # release-2.32.74
 C2URL=https://github.com/libsdl-org/sdl2-compat.git
-PKGVER=$VERSION
+PKGVER=$VERSION-1            # ধাপ ৩৩ঘ: dsp (OSS) অডিও ড্রাইভার — শব্দ
 SRC=ports/packages/src/SDL3-$VERSION
 C2SRC=ports/packages/src/sdl2-compat-$C2VER
 WORK=build/packages/sdl3
@@ -64,8 +64,8 @@ cp ports/sdl3/SDL_rozosvideo.c "$W/src/video/rozos/"
 # ভিডিও ড্রাইভারের তালিকায় "rozos" (offscreen/dummy-র আগে)
 sed -i 's|^extern VideoBootStrap DUMMY_bootstrap;|extern VideoBootStrap ROZOS_bootstrap;\n&|' "$W/src/video/SDL_sysvideo.h"
 sed -i 's|^#ifdef SDL_VIDEO_DRIVER_OFFSCREEN$|#ifdef SDL_VIDEO_DRIVER_ROZOS\n    \&ROZOS_bootstrap,\n#endif\n&|' "$W/src/video/SDL_video.c"
-# শব্দের ড্রাইভার এখনো নেই: "dummy" অডিও নিজে থেকেই বাছাই হোক (চুপ, তবে আসল সময়ে বাজানোর
-# গতিতে চলে — ffplay/গেমের অডিও-ঘড়ি ঠিক থাকে); HDA এলে আসল ড্রাইভার এর আগে বসবে
+# "dummy" অডিও নিজে থেকেই বাছাই হোক (চুপ, আসল গতিতে চলে) — ধাপ ৩৩ঘ থেকে "dsp" (/dev/dsp, OSS)
+# তালিকায় আগে, কার্ড থাকলে সেটাই নেয়; কার্ড না থাকলে (QEMU-তে HDA ছাড়া) আগের মতো dummy
 sed -i 's|"dummy", "SDL dummy audio driver", DUMMYAUDIO_Init, true|"dummy", "SDL dummy audio driver", DUMMYAUDIO_Init, false|' "$W/src/audio/dummy/SDL_dummyaudio.c"
 grep -q 'DUMMYAUDIO_Init, false' "$W/src/audio/dummy/SDL_dummyaudio.c" || { echo "SDL_dummyaudio.c বদলানো গেল না" >&2; exit 1; }
 # dynamic API বন্ধ (rozOS-এ dlopen নেই, সব স্ট্যাটিক)
@@ -92,7 +92,7 @@ add $S/*.c $S/atomic/*.c $S/cpuinfo/*.c $S/events/*.c $S/io/*.c $S/io/generic/*.
     $S/joystick/virtual/*.c $S/loadso/dummy/*.c $S/filesystem/*.c $S/filesystem/unix/*.c \
     $S/filesystem/posix/*.c $S/storage/*.c $S/storage/generic/*.c $S/dialog/SDL_dialog.c \
     $S/dialog/SDL_dialog_utils.c $S/dialog/dummy/*.c $S/tray/*.c $S/tray/dummy/*.c \
-    $S/camera/*.c $S/camera/dummy/*.c $S/audio/*.c $S/audio/dummy/*.c $S/audio/disk/*.c \
+    $S/camera/*.c $S/camera/dummy/*.c $S/audio/*.c $S/audio/dummy/*.c $S/audio/disk/*.c $S/audio/dsp/*.c \
     $S/core/SDL_core_unsupported.c $S/core/unix/SDL_gtk.c $S/core/unix/SDL_appid.c $S/core/unix/SDL_poll.c $S/gpu/SDL_gpu.c $S/main/*.c $S/main/generic/*.c \
     $S/render/*.c $S/render/software/*.c $S/video/*.c $S/video/dummy/*.c $S/video/offscreen/*.c \
     $S/video/yuv2rgb/*.c $S/video/rozos/*.c
@@ -183,8 +183,8 @@ SDL $VERSION + sdl2-compat $C2VER for rozOS (zlib licence, https://libsdl.org)
   sdltest / sdl2test          the two test programs (Esc = quit)
   gcc x.c -lSDL3 -lrozgfx -lm -o x
   gcc old.c -I/usr/include/SDL2 -lSDL2 -lrozgfx -lm -o old
-rozOS video driver "rozos" (librozgfx window), software renderer only, no sound yet.
+rozOS video driver "rozos" (librozgfx window), software renderer only, sound through /dev/dsp (SDL "dsp" driver).
 Help: help sdl
 TXT
 MKPKG_GZ=1 ports/packages/mkpkg.sh sdl3 "$PKGVER" "$ROOT" \
-    "SDL $VERSION + SDL2 API (sdl2-compat $C2VER) - window, keyboard, mouse, renderer for games and media apps (static libs, no sound yet)"
+    "SDL $VERSION + SDL2 API (sdl2-compat $C2VER) - window, keyboard, mouse, renderer and sound (/dev/dsp) for games and media apps (static libs)"

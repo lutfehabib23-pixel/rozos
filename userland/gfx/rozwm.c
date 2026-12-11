@@ -603,6 +603,57 @@ static void damage_menu(void)
     if (sub_cat >= 0) damage(sub_x, sub_y, SUB_W, sub_h);
 }
 
+/* ধাপ ৩৩ঘ: Acrylic (Windows 11-এর Start) — খোলার মুহূর্তে মেনুর নিচে পর্দায় যা আছে (জানালাসহ)
+ * তার খুব ঝাপসা কপি, থিমের রঙে মেশানো: পেছনের জানালার আভাস হালকা বোঝা যায় */
+static gfx_surface *acrylic;
+static int modern(void);
+
+static void build_acrylic(void)
+{
+    enum { B = 16 };
+    int bw, bh, bx, by, x, y;
+    uint32_t *avg;
+    gfx_surface_free(acrylic);
+    acrylic = NULL;
+    if (!modern() || menu_w <= 0 || menu_h <= 0) return;
+    bw = menu_w / B + 2; bh = menu_h / B + 2;
+    avg = (uint32_t *)calloc((size_t)bw * bh, sizeof(uint32_t));
+    acrylic = gfx_surface_new(menu_w, menu_h);
+    if (!avg || !acrylic) { free(avg); gfx_surface_free(acrylic); acrylic = NULL; return; }
+    for (by = 0; by < bh; by++)
+        for (bx = 0; bx < bw; bx++) {
+            unsigned long r = 0, g = 0, b = 0, n = 0;
+            int x0 = menu_x + bx * B - B, y0 = menu_y + by * B - B, xx, yy;
+            for (yy = y0; yy < y0 + 2 * B; yy += 3)              /* ২ খোপ চওড়া জায়গা = বেশি ঝাপসা */
+                for (xx = x0; xx < x0 + 2 * B; xx += 3) {
+                    uint32_t c;
+                    if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                    c = S->px[yy * S->stride + xx];
+                    r += GFX_R(c); g += GFX_G(c); b += GFX_B(c); n++;
+                }
+            if (!n) n = 1;
+            avg[by * bw + bx] = GFX_RGB(r / n, g / n, b / n);
+        }
+    for (y = 0; y < menu_h; y++) {
+        int fy = (y + B / 2) % B, cy = (y + B / 2) / B;
+        for (x = 0; x < menu_w; x++) {
+            int fx = (x + B / 2) % B, cx = (x + B / 2) / B, k, ch[3];
+            uint32_t c00 = avg[cy * bw + cx], c10 = avg[cy * bw + cx + 1];
+            uint32_t c01 = avg[(cy + 1) * bw + cx], c11 = avg[(cy + 1) * bw + cx + 1];
+            for (k = 0; k < 3; k++) {
+                int sh = 16 - 8 * k;
+                int a = (int)((c00 >> sh) & 255) * (B - fx) + (int)((c10 >> sh) & 255) * fx;
+                int b2 = (int)((c01 >> sh) & 255) * (B - fx) + (int)((c11 >> sh) & 255) * fx;
+                int v = (a * (B - fy) + b2 * fy) / (B * B);
+                int t = (int)((T->title_a1 >> sh) & 255);
+                ch[k] = (v * 32 + t * 68) / 100;              /* ৩২% পেছনের ছবি, ৬৮% থিমের রং */
+            }
+            acrylic->px[y * acrylic->stride + x] = GFX_RGB(ch[0], ch[1], ch[2]);
+        }
+    }
+    free(avg);
+}
+
 static void open_menu(int on)
 {
     if (menu_open) damage_menu();
@@ -614,6 +665,7 @@ static void open_menu(int on)
         mq_len = 0; mq[0] = 0;                   /* ধাপ ৩২চ */
         menu_filter();
         menu_geometry();
+        build_acrylic();                         /* ধাপ ৩৩ঘ: S-এ এখনো মেনু ছাড়া আগের ছবি */
         damage_menu();
     }
     damage(0, H - TASK_H, W, TASK_H);           /* ধাপ ৩২ঘ: Modern-এ Start মাঝখানে */
@@ -645,7 +697,19 @@ static int mcell_app(int k)
 static void draw_menu_modern(void)
 {
     int i, n = mgrid_rows * MCOLS, sx = menu_x + menu_w - 236;
-    if (mica) blit_round(mica, menu_x, menu_y, menu_w, menu_h, 8);   /* ধাপ ৩২চ: Mica */
+    if (acrylic && acrylic->w == menu_w && acrylic->h == menu_h) {    /* ধাপ ৩৩ঘ: Acrylic */
+        gfx_surface sub = *acrylic;
+        int row;
+        for (row = 0; row < menu_h; row++) {               /* গোল কোণ (blit_round-এর মতো, কিন্তু নিজের মাপের ছবি) */
+            int in = 0, r = 8;
+            if (row < r) in = r - (int)sqrt((double)(r * r - (r - row) * (r - row)));
+            else if (row >= menu_h - r) in = r - (int)sqrt((double)(r * r - (row - (menu_h - r - 1)) * (row - (menu_h - r - 1))));
+            sub.px = acrylic->px + row * acrylic->stride;
+            sub.h = 1;
+            gfx_blit(S, menu_x + in, menu_y + row, &sub, in, 0, menu_w - 2 * in, 1);
+        }
+    }
+    else if (mica) blit_round(mica, menu_x, menu_y, menu_w, menu_h, 8);   /* ধাপ ৩২চ: Mica */
     else gfx_fill_round_rect(S, menu_x, menu_y, menu_w, menu_h, 8, T->window_bg);
     gfx_round_rect(S, menu_x, menu_y, menu_w, menu_h, 8, T->light);
     gfx_text(S, NULL, menu_x + 20, menu_y + 14, mq_len ? "Search results" : "All apps", T->text);

@@ -15,6 +15,7 @@ set -euo pipefail
 
 VERSION=7.1.6
 PKGREL=2                 # ধাপ ৩২খ: একই FFmpeg, x86 asm চালু → প্যাকেজ 7.1.6-2 (rozpkg upgrade ধরে)
+PKGREL=3                 # ধাপ ৩৩ঘ: নতুন SDL (শব্দ) দিয়ে ffplay, rozplay-তে শব্দ
 TAG=n$VERSION
 COMMIT=bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee     # n7.1.6
 URL=https://github.com/FFmpeg/FFmpeg.git
@@ -97,6 +98,7 @@ echo "  CONFIG  FFmpeg $VERSION (rozOS, LGPL, x86 asm)"
 grep -E "^(threading support|network support|External libraries|Programs)" -A2 "$WORK/configure.log" | head -20 || true
 }
 
+rm -f "$WORK/build/ffplay" "$WORK/build/ffplay_g"     # ধাপ ৩৩ঘ: SDL বদলালে ffplay আবার জোড়া
 echo "  MAKE    FFmpeg ($JOBS jobs — কয়েক মিনিট লাগে)"
 make -C "$WORK/build" -j"$JOBS" > "$WORK/make.log" 2>&1 || { grep -E "error|Error" "$WORK/make.log" | head -30; exit 1; }
 echo "$SIG" > "$WORK/build/.rozos-sig"
@@ -119,10 +121,10 @@ Built with x86 assembly (SSE2..AVX2, chosen at run time), without GPL/non-free p
 Help: help ffmpeg
 TXT
 MKPKG_GZ=1 ports/packages/mkpkg.sh ffmpeg "$VERSION-$PKGREL" "$ROOT" \
-    "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format, SSE2/AVX2 assembly (LGPL; no sound output yet)"
+    "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format, SSE2/AVX2 assembly (LGPL); ffplay plays sound through /dev/dsp"
 
 # ---------- প্যাকেজ "rozplay" (ভিডিও প্লেয়ার) ----------
-RPVER=1.1.1
+RPVER=1.2.0
 RP="$TOP/$WORK/rozplay-root"
 rm -rf "$RP" && mkdir -p "$RP/usr/bin" "$RP/usr/src/rozplay" "$RP/usr/share/apps" "$RP/usr/share/help" "$RP/usr/share/icons"
 echo "  CC      rozplay"
@@ -139,4 +141,4 @@ cp ports/rozplay/rozplay.app "$RP/usr/share/apps/rozplay.app"
 cp ports/rozplay/rozplay-help.txt "$RP/usr/share/help/rozplay.txt"
 cp ports/rozplay/rozplay.png "$RP/usr/share/icons/rozplay.png"
 MKPKG_GZ=1 ports/packages/mkpkg.sh rozplay "$RPVER" "$RP" \
-    "rozplay $RPVER - video player: MP4, MKV, WebM, AVI, MOV (H.264, HEVC, VP9, AV1 ...) with FFmpeg $VERSION; no sound yet"
+    "rozplay $RPVER - video player: MP4, MKV, WebM, AVI, MOV (H.264, HEVC, VP9, AV1 ...) with FFmpeg $VERSION, with sound"

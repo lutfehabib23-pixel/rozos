@@ -17,8 +17,11 @@ take the video's size; older versions keep the first size)
 Drag the bar at the bottom to jump anywhere.
 
 == Sound ==
-rozOS has no sound driver yet (the Intel HDA driver is planned). Videos
-play without sound; "no sound" shows when the file has a sound track.
+Since rozplay 1.2 (rozOS 0.33.2+ with an HD Audio card) the sound track
+plays too, through /dev/dsp; the picture follows the sound's clock, so lips
+and voice stay together. Pause and seeking drop what the card still holds.
+Volume: the speaker in the taskbar tray or `volume 60`. "no sound" in the
+bar = the file has sound but there is no sound card (help sound).
 
 == Speed ==
 Decoding runs on all CPU cores. 720p and 1080p H.264 should play smoothly

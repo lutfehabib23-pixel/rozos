@@ -74,6 +74,7 @@
 #define HAVE_GCC_SYNC_LOCK_TEST_AND_SET 1
 
 /* ---- সাবসিস্টেম ---- */
+#define SDL_AUDIO_DRIVER_OSS 1      /* ধাপ ৩৩ঘ: rozOS-এর /dev/dsp (HD Audio, OSS-এর মতো) */
 #define SDL_AUDIO_DRIVER_DUMMY 1
 #define SDL_AUDIO_DRIVER_DISK 1
 #define SDL_JOYSTICK_VIRTUAL 1

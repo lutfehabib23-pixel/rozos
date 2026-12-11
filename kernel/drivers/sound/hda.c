@@ -437,7 +437,8 @@ static uint64_t idle_since;
 static unsigned fifo;
 static int rate = 48000, channels = 2;
 static int vol_l = 100, vol_r = 100;
-static int nonblock;
+static int nonblock;                             /* ধাপ ৩৩ঘ: আর বসানো হয় না (নিচে) — থাকল পরের জন্য */
+static uint32_t lat_limit = RING_SIZE;           /* ধাপ ৩৩ঘ: SETFRAGMENT — কত বাইট আগে থেকে জমা থাকতে পারে */
 static uint64_t underruns;
 
 static const struct { int hz; uint16_t fmt; int bit; } rate_tab[] = {
@@ -561,6 +562,7 @@ static uint64_t space_locked(void)
         if (wr_abs && running) underruns++;
         wr_abs = (min_wr + frame_bytes() - 1) / frame_bytes() * frame_bytes();
     }
+    if (lat_limit < RING_SIZE && hw_abs + lat_limit < lim) lim = hw_abs + lat_limit;   /* ধাপ ৩৩ঘ: কম দেরি */
     return wr_abs < lim ? (lim - wr_abs) / frame_bytes() * frame_bytes() : 0;
 }
 
@@ -705,13 +707,15 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
     switch (req) {
     case SNDCTL_DSP_RESET:
         stream_stop();                               /* পরের write নতুন করে শুরু করে */
+        lat_limit = RING_SIZE;                       /* ধাপ ৩৩ঘ */
         return 0;
     case SNDCTL_DSP_SYNC:
     case SNDCTL_DSP_POST:
         if (req == SNDCTL_DSP_SYNC) drain();
         return 0;
     case SNDCTL_DSP_NONBLOCK:
-        nonblock = 1;
+        /* ধাপ ৩৩ঘ: খোলা/বন্ধের খবর ড্রাইভার পায় না, তাই চিরকালের জন্য বসালে পরের প্রোগ্রামও
+         * EAGAIN পেত — এখন লেখা সবসময় অপেক্ষা করে (OSS-এ এটাও চলে), প্রোগ্রাম GETOSPACE দেখে লিখতে পারে */
         return 0;
     case SNDCTL_DSP_SPEED:
     case SNDCTL_DSP_CHANNELS:
@@ -737,10 +741,19 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
     case SNDCTL_DSP_GETBLKSIZE:
         v = RING_SIZE / NBDL;
         return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
-    case SNDCTL_DSP_SETFRAGMENT:
+    case SNDCTL_DSP_SETFRAGMENT: {
+        /* ধাপ ৩৩ঘ: চাওয়া মাপ (fragments × 2^size) দিয়ে জমার সীমা — কম দেরি (SDL, ffplay);
+         * ৮৫ ms-এর কম নয় (৪ ms টিক আর ঘুমের ফাঁকেও যেন না ফুরোয়), পুরো ring-এর বেশি নয় */
+        uint32_t want, minb;
         if (cfu(&v, ua, 4) < 0) return -EFAULT;
+        want = (uint32_t)(((v >> 16) & 0x7FFF) ? ((v >> 16) & 0x7FFF) : 2) << (v & 0xFFFF ? (v & 0x1F) : 12);
+        minb = (uint32_t)rate * frame_bytes() * 85 / 1000;
+        if (want < minb) want = minb;
+        if (want > RING_SIZE) want = RING_SIZE;
+        lat_limit = want;
         v = (NBDL << 16) | 12;                       /* ১৬ × ৪ KiB */
         return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
+    }
     case SNDCTL_DSP_GETCAPS:
         v = 0;
         return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;

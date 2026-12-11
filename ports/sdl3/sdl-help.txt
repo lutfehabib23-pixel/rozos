@@ -27,8 +27,9 @@ Install: `rozpkg install sdl3`  (needs rozOS 0.32.2+)
   - threads, timers, files (SDL_IOStream), SDL_GetBasePath ...
 
 == Not yet ==
-  - sound: SDL's audio opens but stays silent (rozOS has no sound driver
-    yet - the HDA driver is planned)
+  - recording (microphone); sound PLAYS since package 3.4.8-1 through SDL's
+    "dsp" driver (/dev/dsp, help sound) - without a sound card SDL uses
+    "dummy" (silent, but keeps time)
   - OpenGL / Vulkan / SDL_GPU (no 3D driver), joysticks, camera
   - a second window, moving the window or switching to full screen from
     the program

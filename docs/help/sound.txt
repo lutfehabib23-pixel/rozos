@@ -54,4 +54,7 @@ itself two seconds after the last sound.
 - Only one program at a time should play (no mixing yet).
 - No recording (microphone) yet, no HDMI sound.
 - The volume is done in software (0-100 %); turn up the speakers too.
-- rozplay, ffplay and SDL programs get sound in the next phase (33c).
+- rozplay (1.2), ffplay (ffmpeg 7.1.6-3) and SDL programs (sdl3 3.4.8-1)
+  play sound since phase 33d - `rozpkg upgrade`. SDL asks for a short
+  buffer (SNDCTL_DSP_SETFRAGMENT, at least 85 ms) so sound follows the
+  game quickly; SNDCTL_DSP_RESET gives the whole buffer back.

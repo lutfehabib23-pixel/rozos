@@ -29,8 +29,13 @@
 #include <libswscale/swscale.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/time.h>
+#include <libswresample/swresample.h>     /* ধাপ ৩৩ঘ: শব্দ */
+#include <libavutil/channel_layout.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/soundcard.h>
 
-#define VERSION "1.1"   /* 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো */
+#define VERSION "1.2"   /* 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো; 1.2: শব্দ (/dev/dsp), ঘড়ি = শব্দ */
 #define BAR_H 44
 #define NQ 4
 
@@ -65,6 +70,22 @@ static char cur_path[1024], err_msg[256];
 static pthread_t dth;
 static int dth_running;
 
+/* ---------- ধাপ ৩৩ঘ: শব্দ ----------
+ * ডিকোড-থ্রেড শব্দের প্যাকেট সারিতে রাখে; শব্দ-থ্রেড ডিকোড করে, swresample দিয়ে 16-bit stereo
+ * (কার্ডের rate) বানিয়ে /dev/dsp-তে লেখে। ঘড়ি: শেষ লেখা নমুনার সময় − কার্ডে জমা থাকা অংশ
+ * (SNDCTL_DSP_GETODELAY) — ছবি এই ঘড়ি ধরে দেখানো হয় (ঠোঁট মেলে)। থামালে/seek-এ RESET। */
+#define AQ_MAX 4096
+static int ast = -1, snd_on, dsp_fd = -1, dsp_rate = 48000;
+static AVCodecContext *adec;
+static AVPacket *aq[AQ_MAX];
+static int aq_r, aq_n, aq_serial[AQ_MAX];
+static pthread_t ath;
+static int ath_running, a_quit, a_paused;
+static volatile double g_aclock;          /* শব্দের ঘড়ি (সেকেন্ড), g_aclock_ms-এ মাপা */
+static volatile long g_aclock_ms;
+static volatile int g_aclock_serial = -1;
+static int a_reset_req;
+
 /* ---------- ফাইল খোলা ---------- */
 static int open_media(const char *path, int quiet)
 {
@@ -88,12 +109,24 @@ static int open_media(const char *path, int quiet)
     vst = av_find_best_stream(ic, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
     has_audio = av_find_best_stream(ic, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0) >= 0;
     if (vst < 0 || !codec) {
-        snprintf(err_msg, sizeof err_msg, has_audio ? "Only sound in this file - rozOS has no sound driver yet"
+        snprintf(err_msg, sizeof err_msg, has_audio ? "Only sound in this file - play it with ffplay (rozplay plays videos)"
                                                     : "No video in this file");
         return -1;
     }
+    /* ধাপ ৩৩ঘ: শব্দ — কার্ড (/dev/dsp) থাকলে আর ডিকোডার মিললে */
+    ast = -1;
+    snd_on = 0;
+    if (has_audio && access("/dev/dsp", W_OK) == 0) {
+        const AVCodec *ac = NULL;
+        int a = av_find_best_stream(ic, AVMEDIA_TYPE_AUDIO, -1, vst, &ac, 0);
+        if (a >= 0 && ac && (adec = avcodec_alloc_context3(ac)) != NULL) {
+            avcodec_parameters_to_context(adec, ic->streams[a]->codecpar);
+            if (avcodec_open2(adec, ac, NULL) == 0) { ast = a; snd_on = 1; }
+            else avcodec_free_context(&adec);
+        }
+    }
     for (i = 0; i < (int)ic->nb_streams; i++)
-        if (i != vst) ic->streams[i]->discard = AVDISCARD_ALL;      /* শব্দ ইত্যাদি পড়াই নয় */
+        if (i != vst && i != ast) ic->streams[i]->discard = AVDISCARD_ALL;   /* বাকি স্ট্রিম পড়াই নয় */
     st = ic->streams[vst];
     dec = avcodec_alloc_context3(codec);
     if (!dec) { snprintf(err_msg, sizeof err_msg, "Out of memory"); return -1; }
@@ -112,13 +145,16 @@ static int open_media(const char *path, int quiet)
     duration = ic->duration > 0 ? (double)ic->duration / AV_TIME_BASE : 0;
     if (st->avg_frame_rate.num > 0 && st->avg_frame_rate.den > 0) frame_dur = 1.0 / av_q2d(st->avg_frame_rate);
     if (!quiet) fprintf(stderr, "rozplay: %s - %s %dx%d, %.1f s%s\n", path, codec->name, vid_w, vid_h, duration,
-                        has_audio ? " (sound skipped)" : "");
+                        snd_on ? " with sound" : has_audio ? " (sound skipped - no sound card)" : "");
     snprintf(cur_path, sizeof cur_path, "%s", path);
     return 0;
 }
 
 static void close_media(void)
 {
+    if (adec) avcodec_free_context(&adec);    /* ধাপ ৩৩ঘ */
+    ast = -1;
+    snd_on = 0;
     if (dec) avcodec_free_context(&dec);
     if (ic) avformat_close_input(&ic);
     vst = -1;
@@ -153,6 +189,13 @@ static void *decode_thread(void *arg)
             pthread_mutex_unlock(&mtx);
             avformat_seek_file(ic, -1, INT64_MIN, ts, INT64_MAX, 0);
             avcodec_flush_buffers(dec);
+            if (snd_on) {                            /* ধাপ ৩৩ঘ: পুরোনো শব্দ ফেলা */
+                pthread_mutex_lock(&mtx);
+                while (aq_n > 0) { av_packet_free(&aq[aq_r]); aq_r = (aq_r + 1) % AQ_MAX; aq_n--; }
+                a_reset_req = 1;
+                pthread_cond_broadcast(&cnd);
+                pthread_mutex_unlock(&mtx);
+            }
             first_after_seek = 1;
             draining = 0;
             continue;
@@ -172,6 +215,18 @@ static void *decode_thread(void *arg)
                 avcodec_send_packet(dec, NULL);      /* বাকি ফ্রেম বের করা */
             } else {
                 if (pkt->stream_index == vst) avcodec_send_packet(dec, pkt);
+                else if (snd_on && pkt->stream_index == ast) {          /* ধাপ ৩৩ঘ: শব্দের সারিতে */
+                    AVPacket *c = av_packet_clone(pkt);
+                    pthread_mutex_lock(&mtx);
+                    if (c && aq_n < AQ_MAX) {
+                        int slot = (aq_r + aq_n) % AQ_MAX;
+                        aq[slot] = c;
+                        aq_serial[slot] = my_serial;
+                        aq_n++;
+                        pthread_cond_broadcast(&cnd);
+                    } else if (c) av_packet_free(&c);
+                    pthread_mutex_unlock(&mtx);
+                }
                 av_packet_unref(pkt);
             }
         }
@@ -229,15 +284,136 @@ static void *decode_thread(void *arg)
     return NULL;
 }
 
+/* ধাপ ৩৩ঘ: শব্দ-থ্রেড */
+static void *audio_thread(void *arg)
+{
+    AVFrame *fr = av_frame_alloc();
+    SwrContext *swr = NULL;
+    AVRational tb = ic->streams[ast]->time_base;
+    uint8_t *out = NULL;
+    int out_cap = 0, cur_serial = -1;
+    double next_pts = 0;
+    (void)arg;
+    while (1) {
+        AVPacket *p = NULL;
+        int ps = 0;
+        pthread_mutex_lock(&mtx);
+        while (!a_quit && (a_paused || aq_n == 0) && !a_reset_req) pthread_cond_wait(&cnd, &mtx);
+        if (a_quit) { pthread_mutex_unlock(&mtx); break; }
+        if (a_reset_req) {                       /* seek/থামা: কার্ডে জমা শব্দ ফেলা */
+            a_reset_req = 0;
+            pthread_mutex_unlock(&mtx);
+            ioctl(dsp_fd, SNDCTL_DSP_RESET, 0);
+            avcodec_flush_buffers(adec);
+            g_aclock_serial = -1;
+            continue;
+        }
+        p = aq[aq_r]; ps = aq_serial[aq_r];
+        aq_r = (aq_r + 1) % AQ_MAX;
+        aq_n--;
+        pthread_mutex_unlock(&mtx);
+        if (ps != serial) { av_packet_free(&p); continue; }
+        if (ps != cur_serial) { cur_serial = ps; next_pts = -1; }
+        if (avcodec_send_packet(adec, p) < 0) { av_packet_free(&p); continue; }
+        av_packet_free(&p);
+        while (avcodec_receive_frame(adec, fr) == 0) {
+            int n, need, bytes, delay = 0;
+            double pts = fr->best_effort_timestamp != AV_NOPTS_VALUE ? fr->best_effort_timestamp * av_q2d(tb) : next_pts;
+            AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
+            if (!swr) {
+                if (swr_alloc_set_opts2(&swr, &stereo, AV_SAMPLE_FMT_S16, dsp_rate, &fr->ch_layout,
+                                        (enum AVSampleFormat)fr->format, fr->sample_rate, 0, NULL) < 0 || swr_init(swr) < 0) {
+                    swr_free(&swr);
+                    snd_on = 0;
+                    break;
+                }
+            }
+            need = (int)av_rescale_rnd(swr_get_delay(swr, fr->sample_rate) + fr->nb_samples, dsp_rate, fr->sample_rate,
+                                       AV_ROUND_UP) + 32;
+            if (need * 4 > out_cap) { av_free(out); out_cap = need * 4; out = av_malloc((size_t)out_cap); }
+            if (!out) break;
+            n = swr_convert(swr, &out, need, (const uint8_t **)fr->extended_data, fr->nb_samples);
+            if (n > 0) {
+                const uint8_t *w = out;
+                bytes = n * 4;
+                while (bytes > 0 && !a_quit) {
+                    ssize_t r = write(dsp_fd, w, (size_t)bytes);
+                    if (r <= 0) break;
+                    w += r; bytes -= (int)r;
+                }
+                if (pts >= 0) next_pts = pts + (double)fr->nb_samples / fr->sample_rate;
+                else if (next_pts >= 0) next_pts += (double)fr->nb_samples / fr->sample_rate;
+                if (ioctl(dsp_fd, SNDCTL_DSP_GETODELAY, &delay) < 0) delay = 0;
+                if (next_pts >= 0 && serial == cur_serial) {
+                    g_aclock = next_pts - (double)delay / (dsp_rate * 4.0);
+                    g_aclock_ms = gfx_ticks_ms();
+                    g_aclock_serial = cur_serial;
+                }
+            }
+            av_frame_unref(fr);
+        }
+    }
+    swr_free(&swr);
+    av_free(out);
+    av_frame_free(&fr);
+    return NULL;
+}
+
+static void start_audio(void)
+{
+    int fmt = AFMT_S16_LE, ch = 2;
+    if (!snd_on) return;
+    if (dsp_fd < 0) dsp_fd = open("/dev/dsp", O_WRONLY);
+    if (dsp_fd < 0) { snd_on = 0; return; }
+    dsp_rate = adec->sample_rate > 0 ? adec->sample_rate : 48000;
+    ioctl(dsp_fd, SNDCTL_DSP_SETFMT, &fmt);
+    ioctl(dsp_fd, SNDCTL_DSP_CHANNELS, &ch);
+    ioctl(dsp_fd, SNDCTL_DSP_SPEED, &dsp_rate);           /* কার্ডের সবচেয়ে কাছের rate ফেরে */
+    a_quit = 0; a_paused = 0; a_reset_req = 0;
+    g_aclock_serial = -1;
+    if (pthread_create(&ath, NULL, audio_thread, NULL) == 0) ath_running = 1;
+    else snd_on = 0;
+}
+
+static void stop_audio(void)
+{
+    if (!ath_running) return;
+    pthread_mutex_lock(&mtx);
+    a_quit = 1;
+    pthread_cond_broadcast(&cnd);
+    pthread_mutex_unlock(&mtx);
+    if (dsp_fd >= 0) ioctl(dsp_fd, SNDCTL_DSP_RESET, 0);   /* আটকে থাকা write ছাড়ে না — কিন্তু ring খালি হয় */
+    pthread_join(ath, NULL);
+    ath_running = 0;
+    pthread_mutex_lock(&mtx);
+    while (aq_n > 0) { av_packet_free(&aq[aq_r]); aq_r = (aq_r + 1) % AQ_MAX; aq_n--; }
+    pthread_mutex_unlock(&mtx);
+    if (dsp_fd >= 0) { ioctl(dsp_fd, SNDCTL_DSP_RESET, 0); close(dsp_fd); dsp_fd = -1; }
+    g_aclock_serial = -1;
+}
+
+/* থামা/চালু — থামলে কার্ডের জমা শব্দ ফেলা (নইলে ⅓ সেকেন্ড বাজতেই থাকত) */
+static void audio_pause(int on)
+{
+    if (!ath_running) return;
+    pthread_mutex_lock(&mtx);
+    a_paused = on;
+    if (on) a_reset_req = 1;
+    pthread_cond_broadcast(&cnd);
+    pthread_mutex_unlock(&mtx);
+}
+
 static void start_decoder(void)
 {
     quit_req = 0; eof = 0; seek_req = 0;
     q_clear_locked();
     if (pthread_create(&dth, NULL, decode_thread, NULL) == 0) dth_running = 1;
+    start_audio();                               /* ধাপ ৩৩ঘ */
 }
 
 static void stop_decoder(void)
 {
+    stop_audio();                                /* ধাপ ৩৩ঘ */
     if (!dth_running) return;
     pthread_mutex_lock(&mtx);
     quit_req = 1;
@@ -271,7 +447,7 @@ static int show_info(const char *path)
         if (p->codec_type == AVMEDIA_TYPE_VIDEO)
             printf("  #%u video: %s %dx%d%s\n", i, d ? d->name : "?", p->width, p->height, (int)i == vst ? "  (played)" : "");
         else if (p->codec_type == AVMEDIA_TYPE_AUDIO)
-            printf("  #%u sound: %s %d Hz, %d ch  (not played - no sound driver yet)\n", i, d ? d->name : "?",
+            printf("  #%u sound: %s %d Hz, %d ch  (played when there is a sound card)\n", i, d ? d->name : "?",
                    p->sample_rate, p->ch_layout.nb_channels);
         else
             printf("  #%u %s: %s\n", i, av_get_media_type_string(p->codec_type) ? av_get_media_type_string(p->codec_type) : "other",
@@ -373,6 +549,11 @@ int main(int argc, char **argv)
 
         /* ঘড়ি */
         clock = playing ? base_pts + (now - play_start) / 1000.0 : shown_pts;
+        /* ধাপ ৩৩ঘ: শব্দ চললে ঘড়ি = শব্দ (শেষ মাপের পর থেকে বাড়িয়ে) */
+        if (playing && snd_on && g_aclock_serial == cur_serial && cur_serial >= 0 && now - g_aclock_ms < 500) {
+            clock = g_aclock + (now - g_aclock_ms) / 1000.0;
+            base_pts = clock; play_start = now;      /* শব্দ থামলে এখান থেকে ঘড়ি চলে */
+        }
         g_clock = clock;
         g_clock_serial = cur_serial;
 
@@ -416,8 +597,8 @@ int main(int argc, char **argv)
             double t = shown_pts;
             if (k == ' ' || k == 'k') {
                 if (ended) { request_seek(0); ended = 0; playing = 1; }
-                else if (playing) { playing = 0; }
-                else { playing = 1; base_pts = shown_pts; play_start = now; }
+                else if (playing) { playing = 0; audio_pause(1); }
+                else { playing = 1; base_pts = shown_pts; play_start = now; audio_pause(0); if (snd_on) { request_seek(shown_pts); cur_serial = -1; } }
                 u->key = 0;
             } else if (k == GFX_KEY_LEFT || k == GFX_KEY_RIGHT || k == GFX_KEY_UP || k == GFX_KEY_DOWN || k == GFX_KEY_HOME) {
                 double d = k == GFX_KEY_LEFT ? -5 : k == GFX_KEY_RIGHT ? 5 : k == GFX_KEY_UP ? 60 : -60;
@@ -443,7 +624,7 @@ int main(int argc, char **argv)
             gfx_text(s, NULL, 20, vh / 2 - 20, vst >= 0 ? "Loading..." :
                      (err_msg[0] ? err_msg : "rozplay - open a video (O, or the Open button)"), GFX_RGB(200, 200, 200));
             if (vst < 0 && !err_msg[0])
-                gfx_text(s, NULL, 20, vh / 2 + 4, "MP4, MKV, WebM, AVI, MOV ... (sound: not yet in rozOS)", GFX_RGB(140, 140, 140));
+                gfx_text(s, NULL, 20, vh / 2 + 4, "MP4, MKV, WebM, AVI, MOV ... with sound", GFX_RGB(140, 140, 140));
         }
 
         /* ---------- নিয়ন্ত্রণের ফিতা ---------- */
@@ -453,8 +634,8 @@ int main(int argc, char **argv)
             ui_panel(s, 0, by, W, BAR_H, T->face, 1);
             if (ui_do_button(u, x, by + 8, 70, 28, playing ? "Pause" : "Play") && vst >= 0) {
                 if (ended) { request_seek(0); ended = 0; playing = 1; }
-                else if (playing) playing = 0;
-                else { playing = 1; base_pts = shown_pts; play_start = now; }
+                else if (playing) { playing = 0; audio_pause(1); }
+                else { playing = 1; base_pts = shown_pts; play_start = now; audio_pause(0); if (snd_on) { request_seek(shown_pts); cur_serial = -1; } }
             }
             x += 78;
             fmt_time(a, sizeof a, shown_pts);
@@ -476,7 +657,7 @@ int main(int argc, char **argv)
                     request_seek(slider / 10.0); ended = 0; cur_serial = -1;
                 }
             }
-            if (has_audio) gfx_text(s, NULL, W - 78 - 70, by + 14, "no sound", T->text_dim);
+            if (has_audio) gfx_text(s, NULL, W - 78 - 70, by + 14, snd_on ? "sound" : "no sound", T->text_dim);
             if (ui_do_button(u, W - 78, by + 8, 70, 28, "Open") || k == 'o' || k == 'O') {
                 char path[1024];
                 snprintf(path, sizeof path, "%s", cur_path[0] ? cur_path : "/home/Videos/");
