@@ -770,3 +770,44 @@ int main(void)
     return 0;
 }
 @end
+
+@entry ui_drag_files
+@also ui_drop_files ui_drop_free dnd drag-and-drop
+@header rozui.h
+@syntax int  ui_drag_files(ui_ctx *u, const char *const *paths, int n);
+@syntax int  ui_drop_files(char ***list);
+@syntax void ui_drop_free(char **list, int n);
+@summary Drag and drop of files between windows and the desktop (phase 33j).
+@desc
+Start a drag while the left button is held and the mouse has moved a
+little (about 6 pixels) from where it was pressed: ui_drag_files writes
+the paths to /tmp/.rozdnd and asks rozwm to take the mouse; a chip with
+the name (or "3 items") follows the cursor. Where the button is let go,
+that window gets u->drop = 1 for one frame, with u->mx, u->my (where)
+and u->mods (GFX_MOD_CTRL usually means copy, GFX_MOD_SHIFT move).
+ui_drop_files then returns the paths. On the desktop rozwm moves or
+copies the files itself (into a folder icon, or onto the desktop). The
+window that started the drag gets a mouse-up at the end. Files, Notepad
+(opens the files) and Images (shows the picture) take drops.
+@returns
+drag_files: 0 started, -1 not on the desktop. drop_files: how many
+paths (0 = none); free them with ui_drop_free.
+@see gfx_drag_start ui_clip_set
+@example
+#include <stdio.h>
+#include <rozui.h>
+
+int main(void)
+{
+    /* outside the desktop there is nothing to drag to; a drop list is read the same way */
+    const char *paths[] = { "/home/notes.txt" };
+    char **got = NULL;
+    int n;
+    printf("drag started: %s\n", ui_drag_files(NULL, paths, 1) == 0 ? "yes" : "no (no desktop)");
+    n = ui_drop_files(&got);
+    printf("paths in the drop list: %d\n", n);
+    if (n > 0) printf("first: %s\n", got[0]);
+    ui_drop_free(got, n);
+    return 0;
+}
+@end

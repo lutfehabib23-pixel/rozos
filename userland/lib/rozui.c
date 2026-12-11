@@ -604,6 +604,12 @@ static void apply_event(ui_ctx *u, const gfx_event *ev)
         u->resized = 1;
         u->had_input = 1;
         break;
+    case GFX_EV_DROP:                            /* ধাপ ৩৩ঞ */
+        u->mx = ev->x; u->my = ev->y; u->buttons = 0;
+        u->mods = ev->mods;
+        u->drop = 1;
+        u->had_input = 1;
+        break;
     default:
         break;
     }
@@ -616,6 +622,7 @@ static void begin_frame(ui_ctx *u, const gfx_event *ev)
     u->h = gfx_height();
     u->now = gfx_ticks_ms();
     u->pressed = u->released = u->rpressed = u->dclick = u->wheel = 0;
+    u->drop = 0;                                 /* ধাপ ৩৩ঞ */
     u->key = u->mods = 0;
     u->closing = u->resized = 0;
     u->had_input = 0;
@@ -1943,6 +1950,56 @@ int ui_launch(const char *const argv[], const char *dir)
         _exit(127);
     }
     return 0;
+}
+
+/* ---------- ধাপ ৩৩ঞ: Drag and drop ---------- */
+int ui_drag_files(ui_ctx *u, const char *const *paths, int n)
+{
+    FILE *f;
+    char label[64];
+    int i;
+    (void)u;
+    if (n <= 0) return -1;
+    if (!(f = fopen(GFX_DND_FILE, "w"))) return -1;
+    for (i = 0; i < n; i++) fprintf(f, "%s\n", paths[i]);
+    fclose(f);
+    if (n == 1) {
+        const char *b = strrchr(paths[0], '/');
+        snprintf(label, sizeof(label), "%s", b && b[1] ? b + 1 : paths[0]);
+    } else snprintf(label, sizeof(label), "%d items", n);
+    return gfx_drag_start(label);
+}
+
+int ui_drop_files(char ***list)
+{
+    FILE *f = fopen(GFX_DND_FILE, "r");
+    char line[1024];
+    char **l = NULL;
+    int n = 0, cap = 0;
+    *list = NULL;
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0]) continue;
+        if (n == cap) {
+            char **nl = realloc(l, (size_t)(cap ? cap * 2 : 16) * sizeof(char *));
+            if (!nl) break;
+            l = nl;
+            cap = cap ? cap * 2 : 16;
+        }
+        if (!(l[n] = strdup(line))) break;
+        n++;
+    }
+    fclose(f);
+    *list = l;
+    return n;
+}
+
+void ui_drop_free(char **list, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) free(list[i]);
+    free(list);
 }
 
 #define CLIPFILE "/tmp/.clipboard"

@@ -60,6 +60,9 @@ speed, time left and Cancel, while the desktop keeps working; helpers
 `files --rename PATH`). A locked folder can be copied, not cut or renamed.
 Keys (0.33.9): click a file or folder on the desktop, then Ctrl+C copy,
 Ctrl+X cut, F2 rename; click the empty desktop and Ctrl+V pastes there.
+Drag and drop (0.33.10): drag your file/folder icon onto a folder icon to
+move it in, or into a Files / Notepad / Images window; drag files from
+Files onto the desktop. Ctrl = copy, Shift = move (see [[filemanager]]).
 Click the clock at the top right for a calendar (see [[time]]).
 Left of the clock, packages can show small items - e.g. the weather (a
 picture and the temperature, `rozpkg install weather`); click one to

@@ -557,6 +557,33 @@ int main(int argc, char **argv)
         int W = ui.w, H = ui.h, k = ui.key;
         char info[320];
 
+        if (ui.drop) {                                     /* ধাপ ৩৩ঞ: টেনে আনা ফোল্ডার বা ছবি */
+            char **dl = NULL;
+            int dn = ui_drop_files(&dl);
+            if (dn > 0 && stat(dl[0], &st) == 0) {
+                if (S_ISDIR(st.st_mode)) {
+                    open_folder(dl[0]);
+                    viewing = 0; sel = 0; cur = 0;
+                } else {                                   /* শুরুর argc == 2-এর একই নিয়ম */
+                    char dir[512], *sl;
+                    snprintf(dir, sizeof(dir), "%s", dl[0]);
+                    sl = strrchr(dir, '/');
+                    if (sl == dir) dir[1] = '\0';
+                    else if (sl) *sl = '\0';
+                    else strcpy(dir, ".");
+                    open_folder(dir);
+                    for (i = 0; i < nfiles; i++)
+                        if (!strcmp(base_name(files[i]), base_name(dl[0]))) break;
+                    if (i == nfiles) { clear_files(); add_file(dl[0]); i = 0; }
+                    cur = sel = i;
+                    viewing = 1;
+                }
+                loaded = -1;
+                scroll = 0;
+            }
+            ui_drop_free(dl, dn);
+        }
+
         if (viewing && nfiles > 0) {
             /* ================= বড় ছবি (আগের ভিউয়ার) ================= */
             int dw, dh, pct, ah = H - TOP_H - INFO_H, pst;

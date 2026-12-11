@@ -329,6 +329,8 @@ static int find_win(struct client *c, uint32_t id)
     return -1;
 }
 
+static void dnd_begin(int src_win, int src_icon, const char *label);   /* ধাপ ৩৩ঞ */
+
 static void handle_msg(struct client *c, const struct wm_msg *m)
 {
     int i;
@@ -387,6 +389,10 @@ static void handle_msg(struct client *c, const struct wm_msg *m)
             }
             send_msg(c, WM_RESIZE, (uint32_t)w->id, w->w, w->h, 0, 0, 0, NULL);   /* আসল মাপ */
         }
+        break;
+    case WM_DRAG_START:                              /* ধাপ ৩৩ঞ: অ্যাপ টানা শুরু করল */
+        i = find_win(c, m->win);
+        if (i >= 0) dnd_begin(i, -1, m->text);
         break;
     }
 }
@@ -2278,6 +2284,41 @@ static void draw_cursor(void)
         }
 }
 
+/* ---------- ধাপ ৩৩ঞ: Drag and drop ----------
+ * উৎস: অ্যাপ (WM_DRAG_START, বাঁ বোতাম চাপা অবস্থায়) বা ডেস্কটপের নিজের ফাইল/ফোল্ডারের আইকন।
+ * পথের তালিকা ROZWM_DND_FILE-এ। টানার সময় কার্সরের পাশে নামের চিপ; ছাড়লে নিচের জানালায়
+ * WM_DROP, ডেস্কটপে (বা ডেস্কটপের ফোল্ডার-আইকনে) ছাড়লে files --paste-list দিয়ে সরানো/কপি
+ * (Ctrl = কপি, Shift = সরানো; না চাপলে একই ডিস্কে সরানো, অন্য ডিস্কে — /mnt/... — কপি)। */
+enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE, DRAG_CONTENT, DRAG_TBUTTON, DRAG_DND };
+static int drag, drag_win = -1, drag_dx, drag_dy, drag_btn;
+static int dnd_src = -1, dnd_icon = -1, dnd_pend_icon = -1, dnd_px, dnd_py, dnd_jobs;
+static char dnd_label[64];
+#define DND_W 240
+#define DND_H 26
+
+static void dnd_damage_at(int x, int y) { damage(x + 8, y + 12, DND_W + 16, DND_H + 16); }   /* ছায়াসহ */
+
+static void draw_dnd(void)
+{
+    char t[96];
+    int tw, x = mx + 14, y = my + 18, w;
+    if (drag != DRAG_DND) return;
+    snprintf(t, sizeof(t), "%s%s", (mouse_mods & GFX_MOD_CTRL) ? "+ Copy: " : "", dnd_label);
+    tw = gfx_text_width(NULL, t);
+    while (tw + 34 > DND_W && strlen(t) > 4) {         /* লম্বা নাম — শেষে "..." (clip নয়: render-এর clip থাকে) */
+        size_t l = strlen(t) - 4;
+        while (l > 0 && (t[l] & 0xC0) == 0x80) l--;
+        strcpy(t + l, "...");
+        tw = gfx_text_width(NULL, t);
+    }
+    w = tw + 34;
+    gfx_fill_rect_alpha(S, x + 2, y + 3, w, DND_H, GFX_RGBA(0, 0, 0, 60));
+    gfx_fill_round_rect(S, x, y, w, DND_H, 6, T->face);
+    gfx_round_rect(S, x, y, w, DND_H, 6, T->accent);
+    ui_draw_icon(S, x + 6, y + 5, 16, "file", 'f');
+    gfx_text(S, NULL, x + 26, y + 5, t, T->text);
+}
+
 static void render_rect(int x, int y, int w, int h)
 {
     int i;
@@ -2303,6 +2344,7 @@ static void render_rect(int x, int y, int w, int h)
     draw_ctx();                                  /* ধাপ ১৯চ */
     draw_tooltip();                              /* ধাপ ২১ */
     draw_osd();                                  /* ধাপ ২৭ক */
+    draw_dnd();                                  /* ধাপ ৩৩ঞ */
     draw_cursor();
     gfx_reset_clip(S);
     gfx_present_rect(x, y, w, h);
@@ -2400,8 +2442,7 @@ static void render(void)
 
 /* ---------- মাউস ---------- */
 
-enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE, DRAG_CONTENT, DRAG_TBUTTON };
-static int drag, drag_win = -1, drag_dx, drag_dy, drag_btn;
+/* (DRAG_* আর drag — ধাপ ৩৩ঞ থেকে ওপরে, Drag and drop-এর আঁকার আগে) */
 static long last_click_ms;
 static int last_click_x, last_click_y;
 
@@ -2426,6 +2467,90 @@ static void send_mouse(int idx, int type, int button_or_wheel)
     send_msg(w->cl, WM_MOUSE, (uint32_t)w->id, mx - w->x, my - w->y, mbuttons, button_or_wheel,
              (uint32_t)type, NULL);
     msg_extra = keep;
+}
+
+/* ---------- ধাপ ৩৩ঞ: Drag and drop — শুরু আর ছাড়া ---------- */
+static void dnd_begin(int src_win, int src_icon, const char *label)
+{
+    if (drag == DRAG_DND) return;
+    if (src_win >= 0 && !(drag == DRAG_CONTENT && drag_win == src_win && (mbuttons & GFX_BUTTON_LEFT))) return;
+    drag = DRAG_DND;
+    drag_win = -1;
+    dnd_src = src_win;
+    dnd_icon = src_icon;
+    snprintf(dnd_label, sizeof(dnd_label), "%s", label && *label ? label : "item");
+    dnd_damage_at(mx, my);
+}
+
+/* পথের "ডিস্ক" — /mnt/NAME/... হলে /mnt/NAME, নইলে "/" (একই ডিস্কে সরানো, অন্যটায় কপি) */
+static void dnd_volume(const char *p, char *out, size_t n)
+{
+    if (!strncmp(p, "/mnt/", 5)) {
+        const char *e = strchr(p + 5, '/');
+        snprintf(out, n, "%.*s", e ? (int)(e - p) : (int)strlen(p), p);
+    } else snprintf(out, n, "/");
+}
+
+static void dnd_to_folder(const char *dir)
+{
+    FILE *in = fopen(ROZWM_DND_FILE, "r"), *out;
+    char line[1024], first[1024] = "", job[64], cmd[1400], v1[256], v2[256];
+    int n = 0, copy;
+    if (!in) return;
+    snprintf(job, sizeof(job), "/tmp/.rozdnd-job-%d", ++dnd_jobs);
+    if (!(out = fopen(job, "w"))) { fclose(in); return; }
+    while (fgets(line, sizeof(line), in)) {
+        size_t l;
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0]) continue;
+        l = strlen(line);
+        if (!strcmp(line, dir) || (!strncmp(dir, line, l) && dir[l] == '/')) continue;   /* নিজের ভেতরে নয় */
+        {                                            /* একই ফোল্ডারেই আছে — কিছু করার নেই */
+            const char *sl = strrchr(line, '/');
+            if (sl && (size_t)(sl - line) == strlen(dir) && !strncmp(line, dir, strlen(dir))) continue;
+            if (sl == line && !strcmp(dir, "/")) continue;
+        }
+        if (!n) {
+            snprintf(first, sizeof(first), "%s", line);
+            fprintf(out, "%s\n", "MODE");             /* পরে বদলানো হবে */
+        }
+        fprintf(out, "%s\n", line);
+        n++;
+    }
+    fclose(in);
+    fclose(out);
+    if (!n) { unlink(job); return; }
+    dnd_volume(first, v1, sizeof(v1));
+    dnd_volume(dir, v2, sizeof(v2));
+    copy = (mouse_mods & GFX_MOD_CTRL) ? 1 : (mouse_mods & GFX_MOD_SHIFT) ? 0 : strcmp(v1, v2) != 0;
+    {                                                /* প্রথম লাইনে cut/copy (files --paste-এর clipboard-এর নিয়ম) */
+        FILE *f = fopen(job, "r+");
+        if (f) { fputs(copy ? "copy" : "cut ", f); fclose(f); }
+    }
+    snprintf(cmd, sizeof(cmd), "files --paste-list '%s' '%s'", job, dir);
+    spawn(cmd);
+}
+
+static void dnd_drop(void)
+{
+    int idx = window_at(mx, my);
+    damage(mx - 40, my - 40, DND_W + 80, DND_H + 80);
+    if (my < PANEL_H || my >= H - TASK_H) return;                       /* প্যানেল/টাস্কবার — বাতিল */
+    if (idx >= 0) {
+        struct window *w = &wins[idx];
+        if (mx >= w->x && mx < w->x + w->w && my >= w->y && my < w->y + w->h) {
+            if (idx != focus) set_focus(idx);
+            send_msg(w->cl, WM_DROP, (uint32_t)w->id, mx - w->x, my - w->y, mouse_mods & 0xFF, 0, 0, dnd_label);
+        }
+        return;
+    }
+    {
+        int ic = icon_at(mx, my);
+        if (ic >= NICONS && ic < nicons_total() && ic != dnd_icon && uicons[ic - NICONS].kind == UK_DIR)
+            dnd_to_folder(uicons[ic - NICONS].path);
+        else if (dnd_src >= 0)                       /* অ্যাপ থেকে খালি ডেস্কটপে */
+            dnd_to_folder(DESKTOP_DIR);
+    }
 }
 
 static void request_close(int idx)
@@ -2559,6 +2684,44 @@ static void mouse_event(const gfx_event *ev)
         }
     }
 
+    /* ধাপ ৩৩ঞ: Drag and drop চলছে — চিপ নড়ে, ছাড়লে dnd_drop */
+    if (drag == DRAG_DND) {
+        if (ev->type == GFX_EV_MOUSE_MOVE) {
+            dnd_damage_at(oldx, oldy);
+            dnd_damage_at(mx, my);
+            return;
+        }
+        if (ev->type == GFX_EV_MOUSE_UP && !(mbuttons & GFX_BUTTON_LEFT)) {
+            int src = dnd_src;
+            dnd_damage_at(mx, my);
+            dnd_drop();
+            drag = DRAG_NONE;
+            drag_win = -1;
+            dnd_src = dnd_icon = -1;
+            if (src >= 0 && wins[src].used) send_mouse(src, GFX_EV_MOUSE_UP, GFX_BUTTON_LEFT);   /* উৎসের চাপা-অবস্থা শেষ */
+            return;
+        }
+        if (ev->type == GFX_EV_MOUSE_DOWN || ev->type == GFX_EV_MOUSE_WHEEL) return;
+    }
+    /* ধাপ ৩৩ঞ: ডেস্কটপের আইকন চেপে ৬ px সরালে টানা শুরু */
+    if (drag == DRAG_NONE && dnd_pend_icon >= 0) {
+        if (!(mbuttons & GFX_BUTTON_LEFT)) dnd_pend_icon = -1;
+        else if (ev->type == GFX_EV_MOUSE_MOVE && (abs(mx - dnd_px) > 6 || abs(my - dnd_py) > 6)) {
+            int ic = dnd_pend_icon;
+            dnd_pend_icon = -1;
+            if (ic >= NICONS && ic < nicons_total() && uicons[ic - NICONS].kind != UK_APP) {
+                FILE *f = fopen(ROZWM_DND_FILE, "w");
+                if (f) {
+                    const char *b = strrchr(uicons[ic - NICONS].path, '/');
+                    fprintf(f, "%s\n", uicons[ic - NICONS].path);
+                    fclose(f);
+                    dnd_begin(-1, ic, b ? b + 1 : uicons[ic - NICONS].path);
+                    return;
+                }
+            }
+        }
+    }
+
     /* টেনে চলছে */
     if (drag != DRAG_NONE && drag_win >= 0 && wins[drag_win].used) {
         struct window *w = &wins[drag_win];
@@ -2645,6 +2808,9 @@ static void mouse_event(const gfx_event *ev)
             }
             desk_focus = 1;
             if (ic >= 0 && dbl) launch_icon(ic);
+            else if (ic >= NICONS && ev->button == GFX_BUTTON_LEFT) {   /* ধাপ ৩৩ঞ: টানার প্রস্তুতি */
+                dnd_pend_icon = ic; dnd_px = mx; dnd_py = my;
+            }
             return;
         }
         desk_focus = 0;

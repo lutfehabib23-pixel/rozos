@@ -896,3 +896,33 @@ int main(void)
     return 0;
 }
 @end
+
+@entry gfx_drag_start
+@also GFX_EV_DROP GFX_DND_FILE drag drop
+@header rozgfx.h
+@syntax #define GFX_DND_FILE "/tmp/.rozdnd"
+@syntax int gfx_drag_start(const char *label);
+@summary Start dragging something to another window (phase 33j, rozwm).
+@desc
+Write the paths to GFX_DND_FILE (one per line), then call gfx_drag_start
+with a short name while the left button is still pressed in your window.
+rozwm shows the name next to the cursor; the window under the cursor when
+the button is released gets a GFX_EV_DROP event (x, y, mods) and reads the
+paths from the same file. On the desktop rozwm moves/copies files itself.
+Your window gets a GFX_EV_MOUSE_UP at the end. With librozui use
+ui_drag_files / ui_drop_files instead.
+@returns
+0 = the drag started, -1 = not a desktop window.
+@see ui_drag_files
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    FILE *f = fopen(GFX_DND_FILE, "w");
+    if (f) { fprintf(f, "/home/picture.png\n"); fclose(f); }
+    printf("gfx_drag_start: %d (needs a window on the desktop)\n", gfx_drag_start("picture.png"));
+    return 0;
+}
+@end

@@ -138,6 +138,13 @@ void gfx_set_title(const char *title)
     if (wm_fd >= 0) wm_send(WM_TITLE, 0, 0, 0, 0, 0, title);
 }
 
+/* ধাপ ৩৩ঞ: টেনে নেওয়া শুরু (rozgfx.h দেখুন) */
+int gfx_drag_start(const char *label)
+{
+    if (wm_fd < 0) return -1;
+    return wm_send(WM_DRAG_START, 0, 0, 0, 0, 0, label ? label : "") < 0 ? -1 : 0;
+}
+
 /* ধাপ ৩২ক: জানালার মাপ বদলানোর অনুরোধ — rozwm পর্দায় আঁটিয়ে GFX_EV_RESIZE পাঠায় (আসল মাপ)।
  * পুরো-পর্দায় (rozwm নেই) কিছু করে না; ফেরত 0 = অনুরোধ গেছে, −1 = জানালা নয় */
 int gfx_set_size(int w, int h)
@@ -1548,6 +1555,13 @@ static void wm_to_event(const struct wm_msg *m)
     case WM_RAWKEY:                                   /* ধাপ ১৮ক */
         if (raw_on) raw_event(m->a);
         return;
+    case WM_DROP:                                     /* ধাপ ৩৩ঞ */
+        e.type = GFX_EV_DROP;
+        e.x = m->a; e.y = m->b;
+        e.mods = m->c;
+        e.buttons = 0;
+        mouse_x = m->a; mouse_y = m->b; mouse_buttons = 0;
+        break;
     default:
         return;
     }

@@ -7,6 +7,8 @@ Notepad" in the right-click menu opens any file. "New text file" on the
 desktop opens Notepad.
 
 == Tabs ==
+Drag files from Files or the desktop into the window: each opens in a
+new tab (0.33.10).
   Ctrl+N or Ctrl+T or [+]   new tab          Ctrl+W or [x]   close tab
   Ctrl+Tab / Ctrl+Shift+Tab next / previous tab
 A * before the name = not saved yet. Closing asks "Save changes?".

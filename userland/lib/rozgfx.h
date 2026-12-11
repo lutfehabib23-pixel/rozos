@@ -205,7 +205,8 @@ enum {
     GFX_EV_FOCUS,          /* ধাপ ১৪: key = 1 সামনে এল, 0 পেছনে গেল */
     GFX_EV_KEY_DOWN,       /* ধাপ ১৮ক: কাঁচা কী চাপা (gfx_raw_keys(1) দিলে) — key = মূল কোড,
                               repeat = 1 মানে চেপে রাখায় আবার এল */
-    GFX_EV_KEY_UP          /* ধাপ ১৮ক: কাঁচা কী ছাড়া — key = মূল কোড */
+    GFX_EV_KEY_UP,         /* ধাপ ১৮ক: কাঁচা কী ছাড়া — key = মূল কোড */
+    GFX_EV_DROP            /* ধাপ ৩৩ঞ: টেনে আনা জিনিস ছাড়া হলো — x, y, mods; তালিকা GFX_DND_FILE-এ */
 };
 enum {
     GFX_KEY_UP = 0x100, GFX_KEY_DOWN, GFX_KEY_LEFT, GFX_KEY_RIGHT,
@@ -253,6 +254,12 @@ void gfx_mouse_pos(int *x, int *y);
  * ডেস্কটপে rozwm-এর WM_RAWKEY থেকে। সাধারণ GFX_EV_KEY আগের মতোই আসতে থাকে।
  * ফেরত: 1 = কাঁচা ঘটনা পাওয়া যাবে, 0 = যাবে না (শুধু serial ইত্যাদি) */
 int  gfx_raw_keys(int on);
+/* ধাপ ৩৩ঞ: Drag and drop। টানা শুরু (বাঁ বোতাম চাপা অবস্থায়): আগে GFX_DND_FILE-এ পথগুলো লেখো
+ * (প্রতি লাইনে একটা), তারপর gfx_drag_start("নাম")। rozwm মাউস নেয়; যে জানালায় ছাড়া হয় সে
+ * GFX_EV_DROP পায় (ডেস্কটপে ছাড়লে rozwm নিজে সরায়/কপি করে)। শেষে উৎস একটা MOUSE_UP পায়।
+ * ফেরত 0 = শুরু হলো, −1 = ডেস্কটপ নেই */
+#define GFX_DND_FILE "/tmp/.rozdnd"
+int  gfx_drag_start(const char *label);
 /* মাউস-তীর আঁকা (s-এ); নিচের পিক্সেল gfx_cursor_restore-এর জন্য রেখে দেয় */
 void gfx_cursor_draw(gfx_surface *s, int x, int y);
 void gfx_cursor_restore(gfx_surface *s);

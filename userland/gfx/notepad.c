@@ -2394,6 +2394,14 @@ int main(int argc, char **argv)
         for (j = 0; j < ntab; j++) if (!strcmp(tabs[j]->path, p)) act = j;
     }
     while (ui_run(&U)) {
+        if (U.drop) {                                     /* ধাপ ৩৩ঞ: টেনে আনা ফাইল — প্রতিটা নতুন ট্যাবে */
+            char **dl = NULL;
+            int dn = ui_drop_files(&dl), di;
+            struct stat dst;
+            for (di = 0; di < dn; di++)
+                if (stat(dl[di], &dst) == 0 && S_ISREG(dst.st_mode)) open_path(dl[di]);
+            ui_drop_free(dl, dn);
+        }
         frame();
         if (U.closing) {
             int ok = 1;

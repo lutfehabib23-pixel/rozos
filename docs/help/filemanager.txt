@@ -56,6 +56,13 @@ another paste while it copies. The open folder fills in as files arrive,
 and the window closes by itself when the copy is done ("Paste finished"
 in the status bar). Pasting on the desktop opens the same window.
 Delete still shows its panel inside Files.
+Drag and drop (0.33.10): press on a file (or on one of several selected
+ones) and move the mouse - a small label follows the cursor. Let go on a
+folder in the list to put it there, on an empty part of another Files
+window for that folder, on the desktop or on a folder icon there. Same
+disk = move, another disk (/mnt/...) = copy; hold Ctrl to copy, Shift to
+move. It runs in the same "Copying" window (Replace / Skip / Stop).
+Dropping on Notepad opens the files; on Images shows the picture.
 On a USB stick (/mnt/...) the last data is written to the stick at the
 end ("writing the last data to the drive..."); wait for "Copied N items".
 If the stick keeps failing (I/O error) the copy stops and says so -

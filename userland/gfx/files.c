@@ -65,6 +65,7 @@ static long tz_off;                             /* /etc/rozos.conf-এর utc_of
 #define THUMB_H 76
 
 static struct ent E[MAXENT];
+static int dnd_armed, dnd_px, dnd_py, dnd_collapse = -1;   /* ধাপ ৩৩ঞ: Drag and drop */
 static int ne, sel = -1, top;
 static char cwd[512], addr[512];
 static char hist[16][512];
@@ -1048,18 +1049,20 @@ static void do_delete(void)
  * প্রতি লাইনে একটা পুরো পথ। ডেস্কটপ (rozwm), Files আর Images একই ফাইল পড়ে-লেখে, তাই
  * এক জায়গায় Copy করে অন্য জায়গায় Paste করা যায়। */
 #define CLIP_FILE "/tmp/.rozfiles-clip"
+/* ধাপ ৩৩ঞ: files --paste-list (Drag and drop) একই নিয়মের অন্য ফাইল পড়ে — ভাগ করা clipboard অক্ষত */
+static const char *clip_file = CLIP_FILE;
 static long clip_mtime = -1;
 
 static void clip_save(void)
 {
-    FILE *f = fopen(CLIP_FILE, "w");
+    FILE *f = fopen(clip_file, "w");
     int i;
     struct stat st;
     if (!f) return;
     fprintf(f, "%s\n", clip_cut ? "cut" : "copy");
     for (i = 0; i < nclip; i++) fprintf(f, "%s\n", clipv[i]);
     fclose(f);
-    if (stat(CLIP_FILE, &st) == 0) clip_mtime = (long)st.st_mtime;
+    if (stat(clip_file, &st) == 0) clip_mtime = (long)st.st_mtime;
 }
 
 /* অন্য প্রোগ্রাম বদলালে আবার পড়া (না থাকলে খালি) */
@@ -1069,7 +1072,7 @@ static void clip_load(void)
     FILE *f;
     char line[700];
     int cap = 0;
-    if (stat(CLIP_FILE, &st) < 0) {
+    if (stat(clip_file, &st) < 0) {
         if (clip_mtime != -1 || nclip) {
             free_paths(clipv, nclip);
             clipv = NULL;
@@ -1081,7 +1084,7 @@ static void clip_load(void)
     }
     if ((long)st.st_mtime == clip_mtime) return;
     clip_mtime = (long)st.st_mtime;
-    f = fopen(CLIP_FILE, "r");
+    f = fopen(clip_file, "r");
     if (!f) return;
     free_paths(clipv, nclip);
     clipv = NULL;
@@ -1113,7 +1116,7 @@ static void clip_clear(void)
     clipv = NULL;
     nclip = 0;
     clip_path[0] = '\0';
-    unlink(CLIP_FILE);
+    unlink(clip_file);
     clip_mtime = -1;
 }
 
@@ -1247,6 +1250,56 @@ static void paste_bg(void)
     snprintf(bg_dst[slot], sizeof(bg_dst[slot]), "%s", cwd);
     snprintf(status_msg, sizeof(status_msg), "%s %d item%s in the background - see its window", clip_cut ? "Moving" : "Copying",
              nclip, nclip == 1 ? "" : "s");
+    bg_last_read = gfx_ticks_ms();
+}
+
+/* ধাপ ৩৩ঞ: টেনে আনা জিনিস dir-এ (rozwm-এর একই নিয়ম: Ctrl = কপি, Shift = সরানো, নইলে একই
+ * ডিস্কে সরানো / অন্য ডিস্কে কপি) — আলাদা "files --paste-list" জানালায় (অগ্রগতি, Replace) */
+static void dnd_volume(const char *p, char *out, size_t n)
+{
+    if (!strncmp(p, "/mnt/", 5)) {
+        const char *e = strchr(p + 5, '/');
+        snprintf(out, n, "%.*s", e ? (int)(e - p) : (int)strlen(p), p);
+    } else snprintf(out, n, "/");
+}
+
+static void drop_into(const char *dir, int mods)
+{
+    char **l = NULL, job[64], v1[256], v2[256];
+    int n = ui_drop_files(&l), i, k = 0, slot = -1, copy;
+    FILE *f;
+    pid_t pid;
+    static int jobs;
+    if (n <= 0) return;
+    snprintf(job, sizeof(job), "/tmp/.rozdnd-files-%d-%d", (int)getpid(), ++jobs);
+    if (!(f = fopen(job, "w"))) { ui_drop_free(l, n); return; }
+    dnd_volume(l[0], v1, sizeof(v1));
+    dnd_volume(dir, v2, sizeof(v2));
+    copy = (mods & GFX_MOD_CTRL) ? 1 : (mods & GFX_MOD_SHIFT) ? 0 : strcmp(v1, v2) != 0;
+    fprintf(f, "%s\n", copy ? "copy" : "cut");
+    for (i = 0; i < n; i++) {
+        size_t len = strlen(l[i]);
+        const char *sl = strrchr(l[i], '/');
+        if (!strcmp(l[i], dir) || (!strncmp(dir, l[i], len) && dir[len] == '/')) continue;   /* নিজের ভেতরে নয় */
+        if (sl && (size_t)(sl - l[i]) == strlen(dir) && !strncmp(l[i], dir, strlen(dir))) continue;   /* একই ফোল্ডার */
+        fprintf(f, "%s\n", l[i]);
+        k++;
+    }
+    fclose(f);
+    ui_drop_free(l, n);
+    if (!k) { unlink(job); return; }
+    for (i = 0; i < MAX_BG; i++) if (bg_pid[i] <= 0) { slot = i; break; }
+    pid = slot >= 0 ? fork() : -1;
+    if (pid == 0) {
+        int fd;
+        for (fd = 3; fd < 64; fd++) close(fd);
+        execlp("files", "files", "--paste-list", job, dir, (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) { unlink(job); snprintf(status_msg, sizeof(status_msg), "Too many copies running - try again"); return; }
+    bg_pid[slot] = pid;
+    snprintf(bg_dst[slot], sizeof(bg_dst[slot]), "%s", cwd);       /* এখানে কিছু বদলাবে (এলো বা গেল) */
+    snprintf(status_msg, sizeof(status_msg), "%s %d item%s - see its window", copy ? "Copying" : "Moving", k, k == 1 ? "" : "s");
     bg_last_read = gfx_ticks_ms();
 }
 
@@ -1731,11 +1784,48 @@ static void frame(void)
                 for (i2 = a0; i2 <= a1; i2++) mk[i2] = 1;
                 sel = r;
             } else {
-                if (!(U.dclick && mk[r])) mark_only(r);
+                /* ধাপ ৩৩ঞ: বাছাই করা কয়েকটার একটায় চাপলে বাছাই থাকে (টেনে সব নেওয়া যায়);
+                 * না টেনে ছাড়লে তখন শুধু এটা */
+                if (!(U.dclick && mk[r])) {
+                    if (mk[r] && marked_count() > 1) dnd_collapse = r;
+                    else mark_only(r);
+                }
                 sel = r;
                 anchor = r;
                 if (U.dclick) open_entry(sel, 0);
             }
+            if (r >= 0 && r < ne && !U.dclick && !(U.mods & (GFX_MOD_CTRL | GFX_MOD_SHIFT))) {
+                dnd_armed = 1; dnd_px = U.mx; dnd_py = U.my;          /* ধাপ ৩৩ঞ */
+            }
+        }
+        /* ধাপ ৩৩ঞ: Drag and drop — চেপে ৬ px সরালে বাছাই করা সব টেনে নেওয়া; ছাড়লে এখানে এলে
+         * নিচের ফোল্ডারে (বা এই ফোল্ডারে) */
+        if (dnd_armed && (U.buttons & GFX_BUTTON_LEFT) && (abs(U.mx - dnd_px) > 6 || abs(U.my - dnd_py) > 6)) {
+            const char *pv[256];
+            char *buf[256];
+            int i3, np = 0;
+            dnd_armed = 0;
+            dnd_collapse = -1;
+            for (i3 = 0; i3 < ne && np < 256; i3++)
+                if (mk[i3] || (i3 == sel && !marked_count())) {
+                    char b2[700];
+                    join(b2, sizeof(b2), cwd, E[i3].name);
+                    if ((buf[np] = strdup(b2)) != NULL) { pv[np] = buf[np]; np++; }
+                }
+            if (np) ui_drag_files(&U, pv, np);
+            for (i3 = 0; i3 < np; i3++) free(buf[i3]);
+        }
+        if (U.released) {
+            if (dnd_collapse >= 0 && dnd_collapse < ne) { mark_only(dnd_collapse); sel = dnd_collapse; }
+            dnd_collapse = -1;
+            dnd_armed = 0;
+        }
+        if (U.drop) {
+            int r = hit_index(U.mx, U.my);
+            char d2[700];
+            if (r >= 0 && r < ne && E[r].isdir && !E[r].locked) join(d2, sizeof(d2), cwd, E[r].name);
+            else snprintf(d2, sizeof(d2), "%s", cwd);
+            drop_into(d2, U.mods);
         }
         if (U.rpressed) {                        /* ধাপ ১৯ছ: ডান-ক্লিক মেনু (আগে সরাসরি Properties) */
             int r = hit_index(U.mx, U.my), a;
@@ -1948,6 +2038,13 @@ int main(int argc, char **argv)
     const char *start = argc > 1 ? argv[1] : NULL;
     char title[96];
     if (argc > 2 && (!strcmp(argv[1], "--paste") || !strcmp(argv[1], "--rename"))) return helper_main(argv[1], argv[2]);
+    if (argc > 3 && !strcmp(argv[1], "--paste-list")) {         /* ধাপ ৩৩ঞ: Drag and drop (rozwm/Files থেকে) */
+        int r;
+        clip_file = argv[2];
+        r = helper_main("--paste", argv[3]);
+        unlink(argv[2]);                                         /* কপি হলে তালিকা থেকে যেত */
+        return r;
+    }
     if (gfx_init_window("Files", 880, 600) < 0) {
         perror("files: no screen");
         return 1;

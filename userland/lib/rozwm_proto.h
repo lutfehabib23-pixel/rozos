@@ -15,6 +15,11 @@
  *                ৩ সেকেন্ডের kill বাতিল
  *   WM_SETSIZE   win, a=w b=h — ধাপ ৩২ক: অ্যাপ নিজে মাপ বদলাতে চায় (SDL, ভিডিও);
  *                rozwm পর্দায় আঁটিয়ে WM_RESIZE দিয়ে আসল মাপ জানায়
+ *   WM_DRAG_START win, text = দেখানোর নাম — ধাপ ৩৩ঞ: বাঁ বোতাম চেপে টানা শুরু (জিনিসের তালিকা
+ *                আগেই ROZWM_DND_FILE-এ, প্রতি লাইনে একটা পথ); rozwm মাউস নেয়, ছাড়লে
+ *                নিচের জানালায় WM_DROP (বা ডেস্কটপে নিজে সরায়/কপি করে)
+ *                                         WM_DROP     ধাপ ৩৩ঞ: a,b = x,y (জানালার ভেতরে), c = mods
+ *                                                     (GFX_MOD_*), text = নাম; তালিকা ROZWM_DND_FILE-এ
  *                                         WM_CLOSE    [X] চাপা হয়েছে (৩ সেকেন্ডে না গেলে kill)
  *                                         WM_RESIZE   a=w b=h (বাফার একই; শুধু মাপ বদলায়)
  *                                         WM_FOCUS    a = 1 সামনে / 0 পেছনে
@@ -30,14 +35,17 @@
 #include <stdint.h>
 
 #define ROZWM_SOCKET "/tmp/.rozwm"
+#define ROZWM_DND_FILE "/tmp/.rozdnd"  /* ধাপ ৩৩ঞ: টেনে আনা জিনিসের পথ, প্রতি লাইনে একটা */
 
 enum {
     WM_HELLO = 1, WM_CREATE, WM_DAMAGE, WM_TITLE, WM_DESTROY,
     WM_QUIT,                       /* a = 't' টেক্সট মোড, 'r' restart, 'p' poweroff (textmode প্রোগ্রাম) */
     WM_KEEP_OPEN,                  /* ধাপ ১৪খ: WM_CLOSE-এর পর জোর করে বন্ধ করা বাতিল */
     WM_SETSIZE,                    /* ধাপ ৩২ক: a=w b=h — অ্যাপের চাওয়া মাপ (উত্তর WM_RESIZE) */
+    WM_DRAG_START,                 /* ধাপ ৩৩ঞ: text = নাম; তালিকা ROZWM_DND_FILE-এ */
     WM_CREATED = 100, WM_KEY, WM_MOUSE, WM_CLOSE, WM_RESIZE, WM_FOCUS,
-    WM_RAWKEY                      /* ধাপ ১৮ক */
+    WM_RAWKEY,                     /* ধাপ ১৮ক */
+    WM_DROP                        /* ধাপ ৩৩ঞ: a,b = x,y, c = mods, text = নাম */
 };
 
 /* WM_CREATE flags */

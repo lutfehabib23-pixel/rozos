@@ -149,6 +149,8 @@ typedef struct ui_ctx {
     int mb_n, mb_x, mb_y, mb_open, mb_item;
     /* ধাপ ২৮চ-৩: 1 = এই ফ্রেমে কিছু বদলায়নি — পর্দায় পাঠানো নয় (আগের ছবিই থাকে); পরের ফ্রেমে নিজে 0 */
     int skip_present;
+    /* ধাপ ৩৩ঞ: এই ফ্রেমে কিছু টেনে এনে ছাড়া হয়েছে (mx, my = কোথায়, mods = Ctrl/Shift) — ui_drop_files */
+    int drop;
 } ui_ctx;
 
 void ui_init(ui_ctx *u);                 /* gfx_init / gfx_init_window-এর পরে */
@@ -216,6 +218,12 @@ int ui_filedlg(const char *title, char *path, int size, int save);
 /* প্রোগ্রাম আলাদা চালানো (অপেক্ষা না করে); dir = কাজের ফোল্ডার (NULL = এখানেই) */
 int  ui_launch(const char *const argv[], const char *dir);
 /* ক্লিপবোর্ড — /tmp/.clipboard, rozterm-এর সাথে একই */
+/* ধাপ ৩৩ঞ: Drag and drop — ফাইল/ফোল্ডারের পথ টেনে নেওয়া শুরু (বাঁ বোতাম চাপা থাকতে, মাউস একটু
+ * সরলে ডাকো); 0 = শুরু হলো। ছাড়ার পরে লক্ষ্য-জানালায় u->drop = 1, ui_drop_files দিয়ে তালিকা
+ * (malloc — ui_drop_free দিয়ে ছাড়ো); ফেরত সংখ্যা (০ = কিছু নেই) */
+int  ui_drag_files(ui_ctx *u, const char *const *paths, int n);
+int  ui_drop_files(char ***list);
+void ui_drop_free(char **list, int n);
 int  ui_clip_set(const char *text, int len);
 char *ui_clip_get(int *len);             /* malloc করা (free করো); খালি হলে NULL */
 
