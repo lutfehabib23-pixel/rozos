@@ -2,6 +2,6 @@
 name: Video player
 category: Multimedia
 run: rozplay
-about: play MP4, MKV, WebM, AVI, MOV videos (FFmpeg; no sound yet)
+about: play MP4, MKV, WebM, AVI, MOV videos with sound (FFmpeg)
 window: yes
 icon: rozplay

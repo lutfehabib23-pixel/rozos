@@ -114,6 +114,16 @@ static int is_video_file(const char *n)
     return 0;
 }
 
+/* ধাপ ৩৩চ: গান — rozmusic দিয়ে খোলে */
+static int is_audio_file(const char *n)
+{
+    static const char *const ext[] = { ".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".wma",
+                                       ".aiff", ".aif", ".mka", ".mp2", NULL };
+    int i;
+    for (i = 0; ext[i]; i++) if (has_ext(n, ext[i])) return 1;
+    return 0;
+}
+
 /* ধাপ ৩৩ক: ওয়েব পাতা — NetSurf দিয়ে খোলে (না থাকলে আগের মতো Code-এ) */
 static int is_web_file(const char *n)
 {
@@ -140,6 +150,9 @@ static void classify_base(struct ent *e)
     }
     if (has_ext(n, ".pdf")) {                    /* ধাপ ২৬খ: PDF (rozpkg install rozpdf) */
         e->kind = 'd'; e->image = "file"; e->type = "PDF document"; return;
+    }
+    if (is_audio_file(n)) {                      /* ধাপ ৩৩চ: গান (rozpkg install rozmusic) */
+        e->kind = 'd'; e->image = "audio-file"; e->type = "Audio"; return;
     }
     if (is_web_file(n)) {                        /* ধাপ ৩৩ক: ওয়েব পাতা (rozpkg install netsurf) */
         e->kind = 'd'; e->image = "file"; e->type = "Web page"; return;
@@ -431,6 +444,12 @@ static void open_entry(int i, int with_code)
     else if (!with_code && has_ext(E[i].name, ".pdf")) {
         if (access("/usr/bin/rozpdf", X_OK) == 0) launch2("rozpdf", p);
         else ui_msgbox("Files", "To read PDF files, install the PDF reader:\n\n    rozpkg install rozpdf",
+                       UI_MB_OK | UI_MB_INFO);
+    }
+    /* ধাপ ৩৩চ: গান → rozmusic; না থাকলে বলে দেওয়া */
+    else if (!with_code && is_audio_file(E[i].name)) {
+        if (access("/usr/bin/rozmusic", X_OK) == 0) launch2("rozmusic", p);
+        else ui_msgbox("Files", "To play music, install the music player:\n\n    rozpkg install rozmusic",
                        UI_MB_OK | UI_MB_INFO);
     }
     /* ধাপ ৩৩ক: .html → NetSurf (বসানো থাকলে; নইলে নিচের মতো Code-এ) */

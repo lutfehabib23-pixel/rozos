@@ -1,0 +1,26 @@
+# rozmusic - music player (package)
+Plays songs: MP3, WAV, OGG/Vorbis, OPUS, FLAC, M4A/AAC, WMA, AIFF ...
+(FFmpeg) through the sound card (help sound). Start > Multimedia > Music,
+double-click a song in Files, or in a terminal:
+  rozmusic                  empty list - Add chooses songs
+  rozmusic song.mp3         this song, and every other song of its folder
+  rozmusic a.mp3 b.flac     just these
+Install: `rozpkg install rozmusic` (it needs the ffmpeg package's libraries
+only while building - the program itself is complete).
+
+== The window ==
+Left: the album cover stored inside the file (MP3 ID3, M4A, FLAC), or a
+note sign. Right: title, artist, album, format; the bar below jumps
+anywhere (drag it). Buttons: |< previous (or back to the start when more
+than 3 seconds have played), Play/Pause, >| next, Repeat, Shuffle, Add,
+and the volume (the same as the speaker in the taskbar tray). The list at
+the bottom: double-click or Enter plays a song.
+
+== Keys ==
+  Space          play / pause
+  Left / Right   5 seconds back / forward
+  N / P          next / previous song
+  Up / Down      louder / softer
+  R / S          repeat / shuffle on or off
+  O              add a song
+  Q, Esc         quit

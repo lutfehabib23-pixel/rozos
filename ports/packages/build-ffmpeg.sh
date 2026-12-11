@@ -124,7 +124,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh ffmpeg "$VERSION-$PKGREL" "$ROOT" \
     "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format, SSE2/AVX2 assembly (LGPL); ffplay plays sound through /dev/dsp"
 
 # ---------- প্যাকেজ "rozplay" (ভিডিও প্লেয়ার) ----------
-RPVER=1.2.0
+RPVER=1.2.1                  # ধাপ ৩৩চ: মেনুর লেখা (শব্দসহ)
 RP="$TOP/$WORK/rozplay-root"
 rm -rf "$RP" && mkdir -p "$RP/usr/bin" "$RP/usr/src/rozplay" "$RP/usr/share/apps" "$RP/usr/share/help" "$RP/usr/share/icons"
 echo "  CC      rozplay"
@@ -142,3 +142,23 @@ cp ports/rozplay/rozplay-help.txt "$RP/usr/share/help/rozplay.txt"
 cp ports/rozplay/rozplay.png "$RP/usr/share/icons/rozplay.png"
 MKPKG_GZ=1 ports/packages/mkpkg.sh rozplay "$RPVER" "$RP" \
     "rozplay $RPVER - video player: MP4, MKV, WebM, AVI, MOV (H.264, HEVC, VP9, AV1 ...) with FFmpeg $VERSION, with sound"
+
+# ---------- প্যাকেজ "rozmusic" (গান বাজানো, ধাপ ৩৩চ) ----------
+RMVER=1.0.0
+RM="$TOP/$WORK/rozmusic-root"
+rm -rf "$RM" && mkdir -p "$RM/usr/bin" "$RM/usr/src/rozmusic" "$RM/usr/share/apps" "$RM/usr/share/help" "$RM/usr/share/icons"
+echo "  CC      rozmusic"
+$CC -std=gnu11 -O2 -I$TOP/userland/lib $CFL -I"$ROOT/usr/include" -Wall -Wno-deprecated-declarations \
+    -c ports/rozmusic/rozmusic.c -o "$WORK/rozmusic.o"
+$CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
+    build/libc/crt0.o "$WORK/rozmusic.o" "$ROOT/usr/lib/libavformat.a" "$ROOT/usr/lib/libavcodec.a" \
+    "$ROOT/usr/lib/libswresample.a" "$ROOT/usr/lib/libavutil.a" \
+    build/userland/lib/librozui.a build/userland/lib/librozgfx.a build/zlib/libz.a \
+    build/libc/libm.a build/libc/libc.a -lgcc -o "$RM/usr/bin/rozmusic"
+"$STRIP" "$RM/usr/bin/rozmusic"
+cp ports/rozmusic/rozmusic.c "$RM/usr/src/rozmusic/"
+cp ports/rozmusic/rozmusic.app "$RM/usr/share/apps/rozmusic.app"
+cp ports/rozmusic/rozmusic-help.txt "$RM/usr/share/help/rozmusic.txt"
+cp ports/rozmusic/rozmusic.png "$RM/usr/share/icons/rozmusic.png"
+MKPKG_GZ=1 ports/packages/mkpkg.sh rozmusic "$RMVER" "$RM" \
+    "rozmusic $RMVER - music player: MP3, WAV, OGG, OPUS, FLAC, M4A (playlist, album art, repeat, shuffle) with FFmpeg $VERSION"

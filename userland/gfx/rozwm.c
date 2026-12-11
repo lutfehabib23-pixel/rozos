@@ -1132,8 +1132,13 @@ static void launch_icon(int i)
         /* ধাপ ৩৩ক: ওয়েব পাতা → NetSurf (প্যাকেজ বসানো থাকলে) */
         int web = dot && u->kind != UK_DIR && access("/usr/bin/netsurf", X_OK) == 0 &&
                   (!strcasecmp(dot, ".html") || !strcasecmp(dot, ".htm") || !strcasecmp(dot, ".xhtml"));
+        /* ধাপ ৩৩চ: গান → rozmusic */
+        int music = dot && u->kind != UK_DIR && access("/usr/bin/rozmusic", X_OK) == 0 &&
+                    (!strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".wav") || !strcasecmp(dot, ".ogg") ||
+                     !strcasecmp(dot, ".opus") || !strcasecmp(dot, ".flac") || !strcasecmp(dot, ".m4a") ||
+                     !strcasecmp(dot, ".aac") || !strcasecmp(dot, ".wma"));
         snprintf(cmd, sizeof(cmd), "%s '%s'", u->kind == UK_DIR ? "files" : u->kind == UK_IMAGE ? "imgview" :
-                 video ? "rozplay" : web ? "netsurf" : note ? "notepad" : "code", u->path);
+                 video ? "rozplay" : music ? "rozmusic" : web ? "netsurf" : note ? "notepad" : "code", u->path);
     }
     spawn(cmd);
 }
