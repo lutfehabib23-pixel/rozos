@@ -32,6 +32,11 @@
  * আনম্যাপ/প্রসেস শেষে মুক্ত হয় না, fork-এ কপি নয়, একই ফ্রেম ম্যাপ হয়। প্রতিবার ম্যাপ
  * (fork) আর আনম্যাপে hook ডাকা হয় (shm.c হিসাব রাখে)। PTE-র সফটওয়্যার বিট 9। */
 #define VMM_SHARED   0x20
+/* ধাপ ৩৪ঙ-৬ (COW fork): fork-এ ভাগ হওয়া নিজস্ব পেজ — ফ্রেমের গণনা (কয়টা PTE) vmm রাখে; PTE সবসময়
+ * শুধু-পড়া (বিট 10)। VMM_COWW = আসলে লেখা যায় (বিট 11): লিখতে গেলে vmm_cow_break কপি করে (বা একাই
+ * থাকলে সেটাই লেখা-যোগ্য করে)। ম্যাপে VMM_COW দিলে VMM_WRITE → VMM_COWW হয় (mprotect এভাবে রাখে)। */
+#define VMM_COW      0x40
+#define VMM_COWW     0x80
 
 struct vmm_space {
     uint64_t pml4_phys;
@@ -65,6 +70,17 @@ void vmm_switch(struct vmm_space *sp);
 int vmm_query(struct vmm_space *sp, uint64_t virt, uint64_t *phys, uint32_t *flags);
 /* ধাপ ৬ (fork): src-এর সব ইউজার পেজ নতুন ফ্রেমে কপি করে dst-এ; ব্যর্থ হলে 0 */
 int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src);
+/* ধাপ ৩৪ঙ-৬: COW fork — নিজস্ব পেজ কপি নয়, দুজনেই একই ফ্রেম শুধু-পড়া (গণনা বাড়ে); ভাগ করা পেজ
+ * আগের মতো। শুধু এক-থ্রেডের প্রসেসে ডাকা (process.c)। গণনার টেবিল না থাকলে আগের কপি। */
+int vmm_clone_user_cow(struct vmm_space *dst, struct vmm_space *src);
+/* লেখার ফল্টে: 1 = এখন লেখা যায় (কপি বা একাই), 0 = COW-লেখার পেজ নয়, -1 = মেমোরি নেই।
+ * ডাকা জায়গা প্রসেসের mm_lock ধরে */
+int vmm_cow_break(struct vmm_space *sp, uint64_t va);
+/* বুটে একবার (heap_init-এর পরে): গণনার টেবিল; `nocow` দিলে বন্ধ (fork আগের মতো পুরো কপি) */
+void vmm_cow_init(int enable);
+int  vmm_cow_enabled(void);
+/* kmon: ভাগ থাকা ফ্রেম, fork, কপি, একাই-পাওয়া, সংখ্যা উপচে কপি */
+void vmm_cow_stats(uint64_t out[5]);
 /* ধাপ ১৩: VMM_SHARED পেজ ম্যাপ (+1, শুধু fork-এ) বা আনম্যাপ (-1) হলে ডাকা হয় */
 void vmm_set_shared_hook(void (*fn)(uint64_t phys, int delta));
 

@@ -25,6 +25,7 @@ int      pmm_init(void);
 
 /* একটি পেজ; না পেলে 0 */
 uint64_t pmm_alloc_page(void);
+uint64_t pmm_total_pages(void);   /* ধাপ ৩৪ঙ-৬: সবচেয়ে উঁচু usable ঠিকানা পর্যন্ত পেজ (COW গণনার টেবিল) */
 /* একটি শূন্য-করা পেজ (পেজ-টেবিল ইত্যাদির জন্য) */
 uint64_t pmm_alloc_zeroed_page(void);
 /* count টি পাশাপাশি পেজ, শেষ ঠিকানা max_phys-এর নিচে (0 = সীমা নেই) — DMA-র জন্য */

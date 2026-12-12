@@ -251,12 +251,17 @@ static int ap_local_vector(uint64_t v)
 
 /* ধাপ ২০চ: ap_copy.S — AP-র syscall ইউজার-মেমোরিতে লিখতে গিয়ে ফল্ট করলে -1 ফেরত (exception fixup) */
 extern char ap_copy_user[], ap_copy_user_fault[];
+int proc_kernel_cow_fault(struct interrupt_frame *frame);   /* ধাপ ৩৪ঙ-৬: process.c */
 
 void interrupt_dispatch(struct interrupt_frame *frame)
 {
     uint64_t v = frame->vector;
     int from_user = (frame->cs & 3) != 0;
 
+    /* ধাপ ৩৪ঙ-৬: কার্নেল ইউজারের copy-on-write পেজে লিখছিল (ইন্টারাপ্ট চালু থাকলে) — কপি করে আবার */
+    if (v == EXC_PAGE_FAULT && !from_user && proc_kernel_cow_fault(frame)) {
+        return;
+    }
     if (v == EXC_PAGE_FAULT && !from_user && frame->rip >= (uint64_t)(uintptr_t)ap_copy_user &&
         frame->rip < (uint64_t)(uintptr_t)ap_copy_user_fault) {
         frame->rip = (uint64_t)(uintptr_t)ap_copy_user_fault;

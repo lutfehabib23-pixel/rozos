@@ -18,6 +18,7 @@ Boot options, all to go back step by step if a PC has trouble:
   nosmpk    kernel work only on CPU 0 (no 34e-2 big kernel lock)
   bklall    every system call under the big lock (no 34e-3)
   irqcpu0   all device interrupts on CPU 0 (no 34e-5 spreading)
+  nocow     fork copies all memory at once (no 34e-6 copy-on-write)
   noapsys   every syscall on CPU 0 (no 20f)
   netpoll   network card polled every 1 ms (no interrupts)
   usbpoll   USB polled (no interrupts)
@@ -328,6 +329,20 @@ lock - the next steps split that too.
   many interrupts each core received. Boot option `irqcpu0` = all on
   CPU 0 again. Not done with `nosmpk` (there the kernel works only on
   CPU 0).
+== Copy-on-write fork (phase 34e-6, 0.34.7) ==
+fork() no longer copies the whole program at once. Parent and child
+share every page read-only; a page is copied only when one of them
+writes to it (or, if the other has already gone, simply becomes
+writable again). Starting programs (fork + exec) is much cheaper, and
+memory is not wasted on pages nobody changes.
+- Only for single-thread programs; a program with several threads is
+  still copied at once (another thread could be writing at that moment).
+- `kmon pmm` shows "copy-on-write": pages shared now, forks, pages
+  copied on write, pages kept by their last owner.
+- `kmon cpus` shows a line if the scheduler was ever entered with
+  interrupts on (it is fixed up at once; it caused a rare freeze with
+  34e-5 when a device interrupt came at that moment).
+- Boot option `nocow` = the old full copy.
 == Using all cores in your own program or game (0.31) ==
 The easy way, in games ([[rozgame]]): game_parallel_for(count, fn, data)
 splits count items (particles, enemies, screen rows) into one part per

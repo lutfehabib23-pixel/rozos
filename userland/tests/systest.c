@@ -2253,6 +2253,112 @@ static void test_phase17c(void)
 /* ধাপ ২৫খ: block layer write-back — ছোট/বড়/অসমান লেখা সাথে সাথে পড়া যায়, মাঝখানে বদল
  * হারায় না, fsync()/sync() ডিস্কে পাঠায় (ext2-এ, /home) */
 /* ধাপ ২৭ক-২: /dev/kmsg (dmesg) আর rozos_kcmd (rozlog) */
+/* ধাপ ৩৪ঙ-৬: copy-on-write fork — পেজ কপি হয় শুধু লিখলে; মা-সন্তান একে অন্যের লেখা দেখে না */
+static char cow_global[3 * 4096];
+static void test_phase34e6(void)
+{
+    enum { BIG = 1024 * 1024 };
+    char *big = (char *)malloc(BIG), res = 0;
+    int p1[2], p2[2], st = 0, pid, i, ok;
+    struct sysinfo si0, si1;
+
+    if (!big || pipe(p1) < 0 || pipe(p2) < 0) {
+        check(0, "cow: setup (malloc, pipes)");
+        free(big);
+        return;
+    }
+    memset(big, 'A', BIG);
+    memset(cow_global, 'g', sizeof(cow_global));
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        char c, *q;
+        int good = 1;
+        struct timespec *ts = (struct timespec *)(cow_global + 4096);
+        read(p1[0], &c, 1);                          /* মা আগে নিজের কপিতে লিখুক */
+        for (i = 0; i < BIG; i += 4093) if (big[i] != 'A') good = 0;
+        if (cow_global[0] != 'g') good = 0;
+        memset(big, 'C', BIG);                       /* সন্তানের লেখা — নিজের কপিতে */
+        for (i = 0; i < BIG; i += 4093) if (big[i] != 'C') good = 0;
+        /* কার্নেল লেখে COW পেজে: read() (copy_to_user) আর clock_gettime (AP-তে সরাসরি) */
+        q = cow_global + 2 * 4096;
+        if (read(p1[0], q, 5) != 5 || memcmp(q, "hello", 5) != 0) good = 0;
+        if (clock_gettime(CLOCK_MONOTONIC, ts) != 0 || (ts->tv_sec == 0 && ts->tv_nsec == 0)) good = 0;
+        c = good ? 'Y' : 'N';
+        write(p2[1], &c, 1);
+        _exit(good ? 0 : 3);
+    }
+    memset(big, 'B', BIG);
+    write(p1[1], "x", 1);
+    write(p1[1], "hello", 5);
+    ok = pid > 0 && read(p2[0], &res, 1) == 1 && res == 'Y' &&
+         waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    check(ok, "cow fork: child sees memory as at fork; its writes (and kernel's) stay its own");
+    ok = 1;
+    for (i = 0; i < BIG; i += 4093) if (big[i] != 'B') ok = 0;
+    for (i = 0; i < (int)sizeof(cow_global); i += 511) if (cow_global[i] != 'g') ok = 0;
+    check(ok, "cow fork: parent keeps its own writes, child's never show up");
+
+    /* শুধু-পড়া পেজ: সন্তানে লেখা = SIGSEGV; mprotect করে লিখলে মা-র পেজ অক্ষত */
+    {
+        char *ro = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        ok = ro != MAP_FAILED;
+        if (ok) {
+            memset(ro, 'r', 4096);
+            mprotect(ro, 4096, PROT_READ);
+            fflush(stdout);
+            pid = fork();
+            if (pid == 0) { ro[0] = 'x'; _exit(0); }
+            ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV;
+            fflush(stdout);
+            pid = fork();
+            if (pid == 0) {
+                if (mprotect(ro, 4096, PROT_READ | PROT_WRITE) != 0) _exit(1);
+                ro[0] = 'x';
+                _exit(ro[0] == 'x' ? 0 : 2);
+            }
+            ok = ok && pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && ro[0] == 'r';
+            munmap(ro, 4096);
+        }
+        check(ok, "cow fork: read-only page stays read-only; mprotect + write copies");
+    }
+
+    /* নাতি: তিন প্রজন্ম একই পেজ — প্রত্যেকে নিজের */
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        int g, s2 = 0, good = 1;
+        memset(big, 'D', 4096);
+        fflush(stdout);
+        g = fork();
+        if (g == 0) {
+            int gg = big[0] == 'D' && big[4096] == 'B';
+            memset(big, 'E', BIG);
+            _exit(gg ? 0 : 1);
+        }
+        if (g < 0 || waitpid(g, &s2, 0) != g || !WIFEXITED(s2) || WEXITSTATUS(s2) != 0) good = 0;
+        if (big[0] != 'D' || big[4096] != 'B') good = 0;
+        _exit(good ? 0 : 1);
+    }
+    ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && big[0] == 'B';
+    check(ok, "cow fork: grandchild, child and parent each keep their own page");
+
+    /* বারবার fork + লেখা + exit: মেমরি ফেরত আসে (ফাঁস নেই) */
+    sysinfo(&si0);
+    for (i = 0; i < 30; i++) {
+        fflush(stdout);
+        pid = fork();
+        if (pid == 0) { memset(big, 'F', BIG); _exit(0); }
+        if (pid < 0 || waitpid(pid, &st, 0) != pid) break;
+        big[(i * 4096) % BIG] = 'B';                  /* মা-ও লেখে (একাই থাকলে কপি নয়) */
+    }
+    sysinfo(&si1);
+    check(i == 30 && (long)(si0.freeram / 1024) - (long)(si1.freeram / 1024) < 8 * 1024,
+          "cow fork: 30 x (fork + 1 MiB write + exit) gives the memory back");
+    close(p1[0]); close(p1[1]); close(p2[0]); close(p2[1]);
+    free(big);
+}
+
 static void test_phase27a2(void)
 {
     static char b[8192];
@@ -2385,6 +2491,7 @@ int main(int argc, char **argv)
     test_phase25b();
     test_phase27a();
     test_phase27a2();
+    test_phase34e6();                            /* ধাপ ৩৪ঙ-৬ */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
 }

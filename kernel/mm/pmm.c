@@ -201,6 +201,11 @@ uint64_t pmm_alloc_contiguous(uint64_t count, uint64_t max_phys)
     return result;
 }
 
+uint64_t pmm_total_pages(void)
+{
+    return total_pages;
+}
+
 void pmm_free_page(uint64_t phys)
 {
     pmm_free_pages(phys, 1);

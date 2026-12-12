@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.34.6-phase34e5**).
+> Status: hobby / educational OS, under active development (current: **0.34.7-phase34e6**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -163,7 +163,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 
 **Good places to start**
 - **Sound:** mixing several programs, HDMI sound (the HD Audio driver plays and records through analog jacks today).
-- **Kernel:** let more of the kernel itself run on several cores (today kernel work runs on CPU 0 - `help smp`), copy-on-write `fork`, IPv6.
+- **Kernel:** split the big kernel lock further (`help smp`), IPv6.
 - **Install:** BIOS (non-UEFI) boot for `rozinstall`, and USB Attached SCSI (UAS) for faster USB 3 disks.
 - **Tools:** a debugger (ptrace + Code), `rozpkg pack`/`publish` to make and upload packages from inside rozOS.
 - **Network apps:** a fuller JavaScript DOM for the browser (NetSurf has simple JavaScript now), more for rozTube (720p+ with separate sound, live streams), OAuth for Outlook mail, LAN file sharing.

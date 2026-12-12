@@ -126,7 +126,7 @@ void smp_ap_timer_tick(void)
 void smp_ap_main(struct smp_cpu *c)
 {
     /* SSE (entry.S-এ BSP-র মতো): CR0.EM = 0, MP = 1, TS = 0; CR4.OSFXSR | OSXMMEXCPT */
-    write_cr0((cpu_read_cr0() & ~(CR0_EM | CR0_TS)) | CR0_MP);
+    write_cr0((cpu_read_cr0() & ~(CR0_EM | CR0_TS)) | CR0_MP | (1ULL << 16));   /* ৩৪ঙ-৬: WP (COW) */
     write_cr4(cpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
     __asm__ __volatile__("fninit");
     sched_fpu_cpu_init();                    /* ধাপ ৩২খ: XSAVE/AVX (BSP-র একই XCR0) */
@@ -408,6 +408,12 @@ void smp_dump(int what)
                 (unsigned long long)syscall_ap_kernel_count());
         kprintf("  syscalls without the big lock (34e-3..34e-5: files, pipe/unix, sockets, poll, futex, mmap, sleep, time): %llu\n",
                 (unsigned long long)syscall_nobkl_count());
+    }
+    {                                            /* ধাপ ৩৪ঙ-৬ */
+        extern uint64_t sched_irq_on_entries(uint64_t *first_ip);
+        uint64_t ip, n = sched_irq_on_entries(&ip);
+        if (n) kprintf("  scheduler entered with interrupts on: %llu times (first from 0x%llx) - fixed up\n",
+                       (unsigned long long)n, (unsigned long long)ip);
     }
     {                                            /* ধাপ ৩৪ঙ-৫: ইন্টারাপ্ট কোন কোরে */
         extern void pci_msi_dump(void);

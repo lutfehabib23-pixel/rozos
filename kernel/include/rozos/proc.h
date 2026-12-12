@@ -171,6 +171,7 @@ void    futex_init(void);
 
 /* ইউজার-মোডের এক্সেপশন (idt.c-র hook): 1 = সামলানো হয়েছে */
 int proc_user_fault(struct interrupt_frame *frame);
+int proc_kernel_cow_fault(struct interrupt_frame *frame);   /* ধাপ ৩৪ঙ-৬: idt.c (কার্নেল-মোডে COW পেজে লেখা) */
 
 /* পাথ: আপেক্ষিক হলে প্রসেসের cwd যোগ করে পরম পাথ বানায় */
 int proc_abs_path(const char *in, char *out, size_t size);

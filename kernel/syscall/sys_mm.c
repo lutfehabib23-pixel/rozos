@@ -229,7 +229,8 @@ static int64_t sys_mprotect(struct interrupt_frame *f, uint64_t addr, uint64_t l
             return -ENOMEM;
         }
         /* ধাপ ১৩: ভাগ করা/ক্যাশের ধরন রাখা (shm, ফ্রেমবাফারের WC) */
-        vmm_map_page(p->space, va, phys, vf | (old & (VMM_SHARED | VMM_WC | VMM_NOCACHE)));
+        /* ধাপ ৩৪ঙ-৬: COW পেজ COW-ই থাকে (লেখার অনুমতি → VMM_COWW, PTE শুধু-পড়া) */
+        vmm_map_page(p->space, va, phys, vf | (old & (VMM_SHARED | VMM_WC | VMM_NOCACHE | VMM_COW)));
     }
     return 0;
 }

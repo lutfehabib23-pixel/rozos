@@ -206,6 +206,14 @@ static void cmd_pmm(void)
     if (st.double_frees) {
         kprintf("  double frees detected: %llu\n", (unsigned long long)st.double_frees);
     }
+    {                                            /* ধাপ ৩৪ঙ-৬ */
+        uint64_t c[5];
+        vmm_cow_stats(c);
+        kprintf("  copy-on-write: %s; shared pages now %llu, forks %llu, copied on write %llu,\n"
+                "                 kept (last owner) %llu, copied at fork (count full) %llu\n",
+                vmm_cow_enabled() ? "on" : "off (nocow)", (unsigned long long)c[0], (unsigned long long)c[1],
+                (unsigned long long)c[2], (unsigned long long)c[3], (unsigned long long)c[4]);
+    }
 }
 
 static void cmd_heap(void)

@@ -256,6 +256,7 @@ static void fpu_init(void)
 
     cr0 &= ~(CR0_EM | CR0_TS);
     cr0 |= CR0_MP;
+    cr0 |= 1ULL << 16;                       /* ধাপ ৩৪ঙ-৬: WP — কার্নেলও শুধু-পড়া ইউজার পেজে লিখতে পারে না (COW) */
     write_cr0(cr0);
     write_cr4(cpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
     xsave_probe();                           /* ধাপ ৩২খ */
@@ -752,6 +753,17 @@ static void kick_idle_ap(void)
     }
 }
 
+/* ধাপ ৩৪ঙ-৬: schedule ইন্টারাপ্ট চালু অবস্থায় এলে (হওয়ার কথা নয়) গোনা আর প্রথম ডাকার ঠিকানা — kmon cpus।
+ * ৩৪ঙ-৫-এ ডিভাইসের ইন্টারাপ্ট AP-তেও আসে, তাদের ISR sched_lock নেয়: IF = 1-এ sched_lock ধরা অবস্থায় সেই
+ * কোরে ইন্টারাপ্ট এলে নিজের সাথেই আটকে যেত (QEMU-তে ধরা পড়েছে)। তাই এখন প্রবেশেই IF = 0 করা হয়। */
+static volatile uint64_t sched_if_on, sched_if_on_ip;
+
+uint64_t sched_irq_on_entries(uint64_t *first_ip)
+{
+    if (first_ip) *first_ip = sched_if_on_ip;
+    return sched_if_on;
+}
+
 /* resume_any: থামার জায়গাটা "ইউজারে ফেরার মুখে" (sched_return_to_user) — যেকোনো কোরে চলতে পারে */
 static void schedule_ex(int resume_any)
 {
@@ -760,6 +772,14 @@ static void schedule_ex(int resume_any)
 
     if (!active) {
         return;
+    }
+    {
+        uint64_t rf;
+        __asm__ __volatile__("pushfq; popq %0" : "=r"(rf));
+        if (rf & 0x200) {
+            if (!sched_if_on++) sched_if_on_ip = (uint64_t)(uintptr_t)__builtin_return_address(0);
+            cpu_cli();
+        }
     }
     cl = this_cl();
     if (resume_any && cl->index == 0 && cl->current->proc && ap_sched) {
@@ -1217,6 +1237,7 @@ void sched_migrate_cpu0(void)
     struct cpu_local *cl = this_cl();
     struct thread *prev, *next;
     if (cl->index == 0 || !active) return;
+    cpu_cli();                               /* ধাপ ৩৪ঙ-৬: sched_lock সবসময় IF = 0-তে */
     smp_send_resched(0);                     /* CPU 0 ঘুমিয়ে থাকলে জাগানো (lock-এর আগে) */
     spin_lock(&sched_lock);
     prev = cl->current;
@@ -1244,6 +1265,7 @@ static int signal_work(struct thread *t)
 
 void sched_return_to_user(struct interrupt_frame *frame)
 {
+    cpu_cli();                                   /* ধাপ ৩৪ঙ-৬: ইউজারে ফেরার পথ সবসময় IF = 0-তে (উপরে দেখুন) */
     if (CUR) CUR->in_relax = 0;                  /* ধাপ ২০গ: অপেক্ষা শেষ, প্রোগ্রামে ফিরছি */
     if (!active) {
         return;

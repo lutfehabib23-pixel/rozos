@@ -66,7 +66,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.34.6-phase34e5"
+#define ROZOS_VERSION "0.34.7-phase34e6"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -269,6 +269,8 @@ static void init_interrupts_and_devices(void)
 }
 
 /* ধাপ ৩: ফিজিক্যাল ও ভার্চুয়াল মেমোরি, heap */
+static int cmdline_has(const char *word);   /* ধাপ ৩৪ঙ-৬: নিচে */
+
 static void init_memory(void)
 {
     char msg[128];
@@ -302,6 +304,8 @@ static void init_memory(void)
         kpanic("kernel heap self-test failed");
     }
     print_ok("Kernel heap: kmalloc/kfree (size classes 16-2048 + page allocations)");
+    vmm_cow_init(!cmdline_has("nocow"));         /* ধাপ ৩৪ঙ-৬: copy-on-write fork */
+    if (vmm_cow_enabled()) print_ok("fork: copy-on-write (pages copied only when written)");
 
 #ifdef ROZOS_KCXX
     kcxx_set_allocator(kmalloc, kfree);

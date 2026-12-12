@@ -258,6 +258,17 @@ int user_range_ok(uint64_t addr, size_t len, int write)
             }
             continue;
         }
+        if (write && (f & VMM_COW) && (f & VMM_COWW)) {
+            /* ধাপ ৩৪ঙ-৬: কার্নেল এখানে লিখবে — আগেই নিজের কপি (copy-on-write) */
+            int r;
+            kmutex_lock(&p->mm_lock);
+            r = vmm_cow_break(p->space, va);
+            kmutex_unlock(&p->mm_lock);
+            if (r != 1) {
+                return 0;
+            }
+            continue;
+        }
         if (!(f & VMM_USER) || (write && !(f & VMM_WRITE))) {
             return 0;
         }
@@ -622,7 +633,11 @@ int64_t proc_fork(struct interrupt_frame *frame)
     child->brk_start = parent->brk_start;
     child->brk_end = parent->brk_end;
     child->mmap_next = parent->mmap_next;
-    if (!child->space || !child->fdt || !vmm_clone_user(child->space, parent->space)) {
+    /* ধাপ ৩৪ঙ-৬: এক থ্রেডের প্রসেসে copy-on-write (পেজ কপি নয়, লিখলে তখন); কয়েক থ্রেডে আগের মতো পুরো
+     * কপি — অন্য থ্রেড তখন অন্য কোরে লিখতে পারে, তাই মা-র পেজ হঠাৎ শুধু-পড়া করা হয় না */
+    if (!child->space || !child->fdt ||
+        !(parent->nthreads <= 1 ? vmm_clone_user_cow(child->space, parent->space)
+                                : vmm_clone_user(child->space, parent->space))) {
         kmutex_unlock(&parent->mm_lock);
         proc_free(child);
         return -ENOMEM;
@@ -1067,6 +1082,23 @@ int proc_kill_group(int pgid, int sig)
 
 /* ---------- ইউজার-মোডের এক্সেপশন ---------- */
 
+/* ধাপ ৩৪ঙ-৬: কার্নেল-মোডে ইউজারের COW পেজে লেখার ফল্ট (যেমন AP-র ap_copy_user, বা copy_to_user ছাড়া সরাসরি
+ * লেখা) — ইন্টারাপ্ট চালু অবস্থায় হলে (কোনো spinlock ধরা নেই) কপি করে আবার চালানো। 1 = সামলানো গেল */
+int proc_kernel_cow_fault(struct interrupt_frame *f)
+{
+    struct process *p = proc_current();
+    uint64_t addr = cpu_read_cr2();
+    int r;
+    if (!p || !p->space || (f->error_code & 3) != 3 || addr >= VMM_USER_TOP || !(f->rflags & 0x200)) {
+        return 0;
+    }
+    if (!vmm_cow_enabled()) return 0;
+    kmutex_lock(&p->mm_lock);
+    r = vmm_cow_break(p->space, addr);
+    kmutex_unlock(&p->mm_lock);
+    return r == 1;
+}
+
 int proc_user_fault(struct interrupt_frame *f)
 {
     struct process *p = proc_current();
@@ -1074,6 +1106,20 @@ int proc_user_fault(struct interrupt_frame *f)
 
     if (!p) {
         return 0;
+    }
+    /* ধাপ ৩৪ঙ-৬: থাকা পেজে লেখার ফল্ট — copy-on-write হলে কপি করে আবার চালানো */
+    if (f->vector == EXC_PAGE_FAULT && (f->error_code & 3) == 3) {
+        uint64_t addr = cpu_read_cr2();          /* lock-এর অপেক্ষায় ঘুমালে CR2 বদলাতে পারে — আগে পড়া */
+        int r;
+        kmutex_lock(&p->mm_lock);
+        r = vmm_cow_break(p->space, addr);
+        kmutex_unlock(&p->mm_lock);
+        if (r == 1) {
+            return 1;
+        }
+        if (r < 0) {
+            kprintf("[proc] pid %d (%s): no memory for a copy-on-write page\n", p->pid, p->name);
+        }
     }
     if (f->vector == EXC_PAGE_FAULT && !(f->error_code & 1)) {
         uint64_t addr = cpu_read_cr2();

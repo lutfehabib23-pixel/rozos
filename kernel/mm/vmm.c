@@ -18,6 +18,7 @@
 #include <rozos/console.h>      /* ধাপ ১৯ঝ: fb_region */
 #include <rozos/printf.h>
 #include <rozos/sched.h>   /* ধাপ ৩৪ঙ-২: কোন কোরে কোন ঠিকানা-স্থান */
+#include <rozos/spinlock.h>  /* ধাপ ৩৪ঙ-৬: cow_lock */
 
 #define MSR_EFER  0xC0000080
 #define EFER_NXE  (1ULL << 11)
@@ -27,6 +28,55 @@
 #define PTE_PAT_HUGE (1ULL << 12)    /* 2 MiB/1 GiB এন্ট্রিতে PAT বিট */
 #define HUGE_ADDR_MASK 0x000FFFFFFFE00000ULL
 #define PTE_SHARED   (1ULL << 9)     /* ধাপ ১৩: সফটওয়্যার বিট — VMM_SHARED */
+#define PTE_COW      (1ULL << 10)    /* ধাপ ৩৪ঙ-৬: fork-এ ভাগ হওয়া নিজস্ব ফ্রেম (গণনা cow_cnt-এ) */
+#define PTE_COWW     (1ULL << 11)    /* ধাপ ৩৪ঙ-৬: আসলে লেখা যায় — লিখলে কপি */
+
+/* ---------- ধাপ ৩৪ঙ-৬: COW-এর গণনা ----------
+ * ফ্রেম-প্রতি এক বাইট: কয়টা PTE (সব প্রসেস মিলে) এই ফ্রেমে PTE_COW দিয়ে আছে। 0 = হিসাবের বাইরে (একজনেরই)।
+ * ২৫৪-এর বেশি হলে আর ভাগ নয় — সেই পেজ আগের মতো কপি। cow_lock সব বদলের জন্য (পেজ-টেবিলের বদল
+ * প্রসেসের mm_lock-এ)। */
+static uint8_t *cow_cnt;
+static uint64_t cow_frames;
+static int cow_on;
+static spinlock_t cow_lock = SPINLOCK_INIT;
+static volatile uint64_t cow_st_shared, cow_st_forks, cow_st_copies, cow_st_reuse, cow_st_full;
+
+/* একটা COW PTE চলে গেল (আনম্যাপ/প্রসেস শেষ/বদল): 1 = এটাই শেষ জন — ফ্রেম মুক্ত করা যায় */
+static int cow_put(uint64_t phys)
+{
+    uint64_t fn = phys / VMM_PAGE_SIZE, fl;
+    int last = 0;
+    if (!cow_cnt || fn >= cow_frames) return 1;
+    fl = spin_lock_irqsave(&cow_lock);
+    if (cow_cnt[fn] <= 1) {
+        if (cow_cnt[fn]) cow_st_shared--;
+        cow_cnt[fn] = 0;
+        last = 1;
+    } else {
+        cow_cnt[fn]--;
+    }
+    spin_unlock_irqrestore(&cow_lock, fl);
+    return last;
+}
+
+/* fork: আরেকটা PTE এই ফ্রেমে — 1 = ভাগ হলো, 0 = আর জায়গা নেই (কপি করতে হবে) */
+static int cow_get(uint64_t phys)
+{
+    uint64_t fn = phys / VMM_PAGE_SIZE, fl;
+    int ok = 0;
+    if (!cow_cnt || fn >= cow_frames) return 0;
+    fl = spin_lock_irqsave(&cow_lock);
+    if (cow_cnt[fn] == 0) {
+        cow_cnt[fn] = 2;                          /* মা আর সন্তান */
+        cow_st_shared++;
+        ok = 1;
+    } else if (cow_cnt[fn] < 254) {
+        cow_cnt[fn]++;
+        ok = 1;
+    }
+    spin_unlock_irqrestore(&cow_lock, fl);
+    return ok;
+}
 
 static void (*shared_hook)(uint64_t phys, int delta);
 
@@ -105,6 +155,11 @@ static uint64_t pte_flags(uint32_t flags, int huge)
         f |= PTE_PWT | (huge ? PTE_PAT_HUGE : PTE_PAT_4K);   /* PAT index 5 = WC (Limine-এর PAT) */
     }
     if (flags & VMM_SHARED) f |= PTE_SHARED;
+    if (flags & VMM_COW) {                        /* ধাপ ৩৪ঙ-৬: সবসময় শুধু-পড়া; লেখার অনুমতি COWW-এ */
+        f |= PTE_COW;
+        if (flags & (VMM_WRITE | VMM_COWW)) f |= PTE_COWW;
+        f &= ~PTE_WRITABLE;
+    }
     return f;
 }
 
@@ -190,6 +245,11 @@ int vmm_map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t fl
         pt[idx(virt, 12)] = (phys & PTE_ADDR_MASK) | pte_flags(flags, 0);
         flush_if_current(sp, virt);
         if (old & PTE_PRESENT) shootdown_if_on_ap(sp, virt);   /* ধাপ ২০খ: বদল (mprotect ইত্যাদি) */
+        /* ধাপ ৩৪ঙ-৬: COW ফ্রেমের জায়গায় অন্য ফ্রেম বসলে আগেরটার গণনা কমানো (শেষ হলে মুক্ত) */
+        if ((old & PTE_PRESENT) && (old & PTE_COW) && (old & PTE_ADDR_MASK) != (phys & PTE_ADDR_MASK) &&
+            cow_put(old & PTE_ADDR_MASK)) {
+            pmm_free_page(old & PTE_ADDR_MASK);
+        }
     }
     return 1;
 }
@@ -246,6 +306,9 @@ uint64_t vmm_unmap_page(struct vmm_space *sp, uint64_t virt)
     shootdown_if_on_ap(sp, virt);                     /* ধাপ ২০খ: ফ্রেম মুক্তির আগে */
     if (e & PTE_SHARED) {                             /* ধাপ ১৩: ফ্রেম আমাদের নয় — মুক্ত নয় */
         if (shared_hook) shared_hook(e & PTE_ADDR_MASK, -1);
+        return 0;
+    }
+    if ((e & PTE_COW) && !cow_put(e & PTE_ADDR_MASK)) {   /* ধাপ ৩৪ঙ-৬: অন্য কেউ এখনো ব্যবহার করছে */
         return 0;
     }
     return e & PTE_ADDR_MASK;
@@ -487,6 +550,8 @@ static void free_level(uint64_t phys, int level, int free_frames)
             free_level(e & PTE_ADDR_MASK, level - 1, free_frames);
         } else if (level == 1 && (e & PTE_SHARED)) {
             if (shared_hook) shared_hook(e & PTE_ADDR_MASK, -1);   /* ধাপ ১৩ */
+        } else if (level == 1 && (e & PTE_COW)) {
+            if (cow_put(e & PTE_ADDR_MASK) && free_frames) pmm_free_page(e & PTE_ADDR_MASK);   /* ৩৪ঙ-৬ */
         } else if (level == 1 && free_frames) {
             pmm_free_page(e & PTE_ADDR_MASK);
         }
@@ -537,6 +602,8 @@ int vmm_query(struct vmm_space *sp, uint64_t virt, uint64_t *phys, uint32_t *fla
     if (e & PTE_USER)     f |= VMM_USER;
     if (!(e & PTE_NX))    f |= VMM_EXEC;
     if (e & PTE_SHARED)   f |= VMM_SHARED;              /* ধাপ ১৩ */
+    if (e & PTE_COW)      f |= VMM_COW;                 /* ধাপ ৩৪ঙ-৬ (VMM_WRITE নয় — PTE শুধু-পড়া) */
+    if (e & PTE_COWW)     f |= VMM_COWW;
     if ((e & PTE_PCD) && (e & PTE_PWT)) f |= VMM_NOCACHE;
     else if ((e & PTE_PWT) && (e & PTE_PAT_4K)) f |= VMM_WC;
     if (phys)  *phys = e & PTE_ADDR_MASK;
@@ -597,6 +664,168 @@ int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src)
             }
         }
     }
+    return 1;
+}
+
+/* ---------- ধাপ ৩৪ঙ-৬: COW fork ---------- */
+
+void vmm_cow_init(int enable)
+{
+    uint64_t n = pmm_total_pages(), pages, phys;
+    if (!enable || n == 0) {
+        kprintf("[vmm] copy-on-write fork off%s\n", enable ? "" : " (nocow)");
+        return;
+    }
+    pages = (n + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
+    phys = pmm_alloc_contiguous(pages, ~0ULL);
+    if (!phys) {
+        kprintf("[WARN] vmm: no memory for the copy-on-write table - fork copies everything\n");
+        return;
+    }
+    cow_cnt = (uint8_t *)table_virt(phys);
+    memset(cow_cnt, 0, pages * VMM_PAGE_SIZE);
+    cow_frames = n;
+    cow_on = 1;
+}
+
+int vmm_cow_enabled(void) { return cow_on; }
+
+void vmm_cow_stats(uint64_t out[5])
+{
+    out[0] = cow_st_shared;
+    out[1] = cow_st_forks;
+    out[2] = cow_st_copies;
+    out[3] = cow_st_reuse;
+    out[4] = cow_st_full;
+}
+
+static uint32_t flags_of_pte(uint64_t e)
+{
+    uint32_t f = VMM_USER;
+    if (e & PTE_WRITABLE) f |= VMM_WRITE;
+    if (!(e & PTE_NX))    f |= VMM_EXEC;
+    if ((e & PTE_PCD) && (e & PTE_PWT)) f |= VMM_NOCACHE;
+    else if ((e & PTE_PWT) && (e & PTE_PAT_4K)) f |= VMM_WC;
+    if (e & PTE_COWW)     f |= VMM_COWW;
+    return f;
+}
+
+/* মা-র পেজ-টেবিল বদলের পরে পুরোনো (লেখা-যোগ্য) TLB মোছা: এই কোরে পুরো, অন্য কোরে লোড থাকলে shootdown */
+static void flush_space(struct vmm_space *sp)
+{
+    if (sp == loaded_here()) {
+        __asm__ __volatile__("mov %0, %%cr3" : : "r"(cpu_read_cr3()) : "memory");
+    }
+    if (sched_space_elsewhere(sp)) smp_tlb_shootdown();
+}
+
+int vmm_clone_user_cow(struct vmm_space *dst, struct vmm_space *src)
+{
+    uint64_t *pml4 = table_virt(src->pml4_phys);
+    unsigned a, b, c, d;
+    int changed = 0, ok = 1;
+
+    if (!cow_on) return vmm_clone_user(dst, src);
+    for (a = 0; a < 256 && ok; a++) {
+        uint64_t *pdpt;
+        if (!(pml4[a] & PTE_PRESENT)) continue;
+        pdpt = table_virt(pml4[a] & PTE_ADDR_MASK);
+        for (b = 0; b < PT_ENTRIES && ok; b++) {
+            uint64_t *pd;
+            if (!(pdpt[b] & PTE_PRESENT) || (pdpt[b] & PTE_HUGE)) continue;
+            pd = table_virt(pdpt[b] & PTE_ADDR_MASK);
+            for (c = 0; c < PT_ENTRIES && ok; c++) {
+                uint64_t *pt;
+                if (!(pd[c] & PTE_PRESENT) || (pd[c] & PTE_HUGE)) continue;
+                pt = table_virt(pd[c] & PTE_ADDR_MASK);
+                for (d = 0; d < PT_ENTRIES; d++) {
+                    uint64_t e = pt[d], virt, phys, ne;
+                    if (!(e & PTE_PRESENT) || !(e & PTE_USER)) continue;
+                    virt = ((uint64_t)a << 39) | ((uint64_t)b << 30) | ((uint64_t)c << 21) | ((uint64_t)d << 12);
+                    phys = e & PTE_ADDR_MASK;
+                    if (e & PTE_SHARED) {
+                        /* ধাপ ১৩: ভাগ করা পেজ — একই ফ্রেম, একই ফ্ল্যাগ (WC সহ) — আগের মতো */
+                        if (!vmm_map_page(dst, virt, phys, flags_of_pte(e) | VMM_SHARED)) { ok = 0; break; }
+                        if (shared_hook) shared_hook(phys, +1);
+                        continue;
+                    }
+                    if (!cow_get(phys)) {
+                        /* গণনা ভরা — এই পেজটা আগের মতো কপি */
+                        uint64_t np = pmm_alloc_page();
+                        uint32_t f = flags_of_pte(e) & ~VMM_COWW;
+                        if (!np) { ok = 0; break; }
+                        memcpy(table_virt(np), table_virt(phys), VMM_PAGE_SIZE);
+                        if (e & PTE_COWW) f |= VMM_WRITE;
+                        if (!vmm_map_page(dst, virt, np, f)) { pmm_free_page(np); ok = 0; break; }
+                        cow_st_full++;
+                        continue;
+                    }
+                    /* মা: শুধু-পড়া + COW (লেখা যেত হলে COWW) — TLB পরে একবারে */
+                    ne = (e & ~PTE_WRITABLE) | PTE_COW | ((e & (PTE_WRITABLE | PTE_COWW)) ? PTE_COWW : 0);
+                    if (ne != e) {
+                        pt[d] = ne;
+                        changed = 1;
+                    }
+                    if (!vmm_map_page(dst, virt, phys, flags_of_pte(ne) | VMM_COW)) {
+                        cow_put(phys);                   /* সন্তানের ভাগটা ফেরত (মা-র থাকে) */
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (changed) flush_space(src);
+    if (ok) cow_st_forks++;
+    return ok;
+}
+
+int vmm_cow_break(struct vmm_space *sp, uint64_t va)
+{
+    uint64_t *pml4, *pdpt, *pd, *pt, e, phys, np, fn, fl;
+    unsigned i;
+    int last;
+
+    if (!sp || va >= VMM_USER_TOP) return 0;
+    va &= ~(VMM_PAGE_SIZE - 1);
+    pml4 = table_virt(sp->pml4_phys);
+    if (!(pdpt = next_table(pml4, idx(va, 39), 0, 0))) return 0;
+    if (!(pd   = next_table(pdpt, idx(va, 30), 0, 0))) return 0;
+    if (!(pt   = next_table(pd,   idx(va, 21), 0, 0))) return 0;
+    i = idx(va, 12);
+    e = pt[i];
+    if (!(e & PTE_PRESENT)) return 0;
+    if (e & PTE_WRITABLE) {                       /* আরেক থ্রেড/পথ এর মধ্যেই ঠিক করেছে (পুরোনো TLB) */
+        invlpg(va);
+        return 1;
+    }
+    if (!(e & PTE_COW) || !(e & PTE_COWW)) return 0;
+    phys = e & PTE_ADDR_MASK;
+    fn = phys / VMM_PAGE_SIZE;
+    fl = spin_lock_irqsave(&cow_lock);
+    if (!cow_cnt || fn >= cow_frames || cow_cnt[fn] <= 1) {
+        /* একাই আছি — কপি নয়, সেটাই লেখা-যোগ্য (TLB-তে শুধু-পড়া থাকলে ফল্ট নিজেই মোছে) */
+        if (cow_cnt && fn < cow_frames && cow_cnt[fn]) {
+            cow_cnt[fn] = 0;
+            cow_st_shared--;
+        }
+        spin_unlock_irqrestore(&cow_lock, fl);
+        pt[i] = (e | PTE_WRITABLE) & ~(PTE_COW | PTE_COWW);
+        invlpg(va);
+        cow_st_reuse++;
+        return 1;
+    }
+    spin_unlock_irqrestore(&cow_lock, fl);
+    /* ভাগ আছে: আগে কপি (গণনা তখনো আমাদের ধরে — কেউ জায়গাতেই লিখবে না), তারপর গণনা কমানো */
+    np = pmm_alloc_page();
+    if (!np) return -1;
+    memcpy(table_virt(np), table_virt(phys), VMM_PAGE_SIZE);
+    last = cow_put(phys);                          /* কপির মধ্যে বাকিরা চলে গেলে আমরাই শেষ */
+    pt[i] = np | ((e | PTE_WRITABLE) & ~(PTE_ADDR_MASK | PTE_COW | PTE_COWW));
+    invlpg(va);
+    shootdown_if_on_ap(sp, va);                   /* অন্য কোরে এই প্রসেসের থ্রেড পুরোনো ফ্রেম দেখছে না */
+    if (last) pmm_free_page(phys);
+    cow_st_copies++;
     return 1;
 }
 
