@@ -121,6 +121,7 @@ static struct process *proc_alloc(const char *name, int ppid)
     p->sid = p->pid;
     p->state = PROC_ALIVE;
     p->mmap_next = USER_MMAP_BASE;
+    p->mm_lock.name = "mm";                  /* ধাপ ৩৪ঙ-৩খ (বাকিটা memset-এ শূন্য) */
     p->start_tick = timer_ticks();
     strcpy(p->cwd, "/");
     strncpy(p->name, name, PROC_NAME_MAX - 1);
@@ -201,17 +202,22 @@ static int fault_in_stack(struct process *p, uint64_t addr)
     if (!p || !in_stack_area(addr)) {
         return 0;
     }
+    kmutex_lock(&p->mm_lock);                    /* ধাপ ৩৪ঙ-৩খ: BKL ছাড়া mmap/munmap-এর সাথে */
     if (vmm_query(p->space, va, NULL, NULL)) {
+        kmutex_unlock(&p->mm_lock);
         return 1;                                /* ধাপ ১৬খ-২: আরেক থ্রেড এর মধ্যেই এনেছে */
     }
     phys = pmm_alloc_zeroed_page();
     if (!phys) {
+        kmutex_unlock(&p->mm_lock);
         return 0;
     }
     if (!vmm_map_page(p->space, va, phys, VMM_USER | VMM_WRITE)) {
         pmm_free_page(phys);
+        kmutex_unlock(&p->mm_lock);
         return 0;
     }
+    kmutex_unlock(&p->mm_lock);
     return 1;
 }
 
@@ -233,7 +239,16 @@ int user_range_ok(uint64_t addr, size_t len, int write)
     for (va = addr & ~(VMM_PAGE_SIZE - 1); va < end; va += VMM_PAGE_SIZE) {
         uint32_t f;
         if (!vmm_query(p->space, va, NULL, &f)) {
-            if (!fault_in_stack(p, va)) {
+            int ok, took = 0;
+            /* ধাপ ৩৪ঙ-৩: পেজ-টেবিল বদলানো শুধু BKL-এর ভেতরে — BKL ছাড়া চলা syscall (pipe, futex ...)
+             * স্ট্যাক বাড়াতে হলে এইটুকুর জন্য নেয় */
+            if (!sched_bkl_held()) {
+                sched_bkl_enter();
+                took = 1;
+            }
+            ok = fault_in_stack(p, va);
+            if (took) sched_bkl_exit();
+            if (!ok) {
                 return 0;
             }
             continue;
@@ -245,12 +260,16 @@ int user_range_ok(uint64_t addr, size_t len, int write)
     return 1;
 }
 
+/* ধাপ ৩৪ঙ-৩: আসল কপি ap_copy_user দিয়ে (ap_copy.S) — যাচাইয়ের পরে অন্য কোরে আরেক থ্রেড (BKL ধরে)
+ * munmap করে দিলে page fault-এ panic নয়, -EFAULT (Linux-এর মতো)। BKL ছাড়া চলা syscall-এর জন্য দরকার। */
+int ap_copy_user(void *udst, const void *src, size_t len);
+
 int copy_from_user(void *dst, const void *usrc, size_t len)
 {
     if (!user_range_ok((uint64_t)(uintptr_t)usrc, len, 0)) {
         return -EFAULT;
     }
-    memcpy(dst, usrc, len);
+    if (ap_copy_user(dst, usrc, len) < 0) return -EFAULT;
     return 0;
 }
 
@@ -259,7 +278,7 @@ int copy_to_user(void *udst, const void *src, size_t len)
     if (!user_range_ok((uint64_t)(uintptr_t)udst, len, 1)) {
         return -EFAULT;
     }
-    memcpy(udst, src, len);
+    if (ap_copy_user(udst, src, len) < 0) return -EFAULT;
     return 0;
 }
 
@@ -583,15 +602,18 @@ int64_t proc_fork(struct interrupt_frame *frame)
     child->sid = parent->sid;
     child->sigignore = parent->sigignore;
     proc_signal_fork(child, parent);         /* ধাপ ১৬খ-১: handler, mask, বিকল্প স্ট্যাক */
+    child->space = vmm_create_space();
+    child->fdt = vfs_fdtable_clone();
+    kmutex_lock(&parent->mm_lock);           /* ধাপ ৩৪ঙ-৩খ: অন্য থ্রেড BKL ছাড়া munmap করতে পারে */
     child->brk_start = parent->brk_start;
     child->brk_end = parent->brk_end;
     child->mmap_next = parent->mmap_next;
-    child->space = vmm_create_space();
-    child->fdt = vfs_fdtable_clone();
     if (!child->space || !child->fdt || !vmm_clone_user(child->space, parent->space)) {
+        kmutex_unlock(&parent->mm_lock);
         proc_free(child);
         return -ENOMEM;
     }
+    kmutex_unlock(&parent->mm_lock);
     memcpy(&f, frame, sizeof(f));
     f.rax = 0;                                   /* সন্তানে fork() = 0 */
     sched_fpu_save_current();

@@ -155,7 +155,10 @@ static int64_t do_write(int fd, uint64_t ubuf, uint64_t len)
     while (len > 0) {
         size_t n = len < IO_CHUNK ? (size_t)len : IO_CHUNK;
         int64_t r;
-        memcpy(kbuf, (const void *)(uintptr_t)(ubuf + (uint64_t)total), n);
+        if (copy_from_user(kbuf, (const void *)(uintptr_t)(ubuf + (uint64_t)total), n) < 0) {   /* ধাপ ৩৪ঙ-৩: ফল্ট-নিরাপদ */
+            if (total == 0) total = -EFAULT;
+            break;
+        }
         r = vfs_write(fd, kbuf, n);
         if (r < 0) {
             if (total == 0) total = r;

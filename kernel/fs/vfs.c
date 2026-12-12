@@ -24,6 +24,8 @@
 #include <rozos/string.h>
 #include <rozos/heap.h>
 #include <rozos/sched.h>
+#include <rozos/spinlock.h>
+#include <rozos/unix.h>   /* ধাপ ৩৪ঙ-৩খ: unix_is_vnode */
 
 #define VFS_MAX_FILESYSTEMS 8
 
@@ -389,12 +391,40 @@ static struct file *get_file(int fd)
     return t->fd[fd];
 }
 
+/* ধাপ ৩৪ঙ-৩: description-এর refs আর fd টেবিলের ঘর — BKL ছাড়া চলা read/write (pipe) এগুলো ছোঁয়,
+ * তাই সব বদল এই ছোট lock-এ। শেষ ref গেলে মুক্ত করা (vnode ছাড়া) lock-এর বাইরে, আগের মতো vfs_lock-এ। */
+static spinlock_t fd_lock = SPINLOCK_INIT;
+
+static void file_ref(struct file *f)
+{
+    uint64_t fl = spin_lock_irqsave(&fd_lock);
+    f->refs++;
+    spin_unlock_irqrestore(&fd_lock, fl);
+}
+
 static void file_put(struct file *f)
 {
-    if (f && --f->refs <= 0) {
+    uint64_t fl;
+    int last;
+    if (!f) return;
+    fl = spin_lock_irqsave(&fd_lock);
+    last = --f->refs <= 0;
+    spin_unlock_irqrestore(&fd_lock, fl);
+    if (last) {
         vnode_unref(f->vn);
         memset(f, 0, sizeof(*f));
     }
+}
+
+/* ধাপ ৩৪ঙ-২/৩: fd টেবিলের একটা ঘর বদলানো (আগেরটা ফেরত — ডাকা জায়গা file_put করে) */
+static struct file *fd_set(struct vfs_fdtable *t, int fd, struct file *f)
+{
+    uint64_t fl = spin_lock_irqsave(&fd_lock);
+    struct file *old = t->fd[fd];
+    t->fd[fd] = f;
+    if (f) f->refs++;
+    spin_unlock_irqrestore(&fd_lock, fl);
+    return old;
 }
 
 /* নতুন description বানিয়ে চলমান টেবিলের সবচেয়ে ছোট খালি fd-তে বসানো */
@@ -410,6 +440,7 @@ static int install_file(int flags, struct vnode *vn, struct mount *mnt)
     }
     for (i = 0; i < VFS_MAX_FILES; i++) {
         if (!files[i].used) {
+            uint64_t fl = spin_lock_irqsave(&fd_lock);   /* ধাপ ৩৪ঙ-৩ */
             files[i].used = 1;
             files[i].refs = 1;
             files[i].flags = flags;
@@ -417,6 +448,7 @@ static int install_file(int flags, struct vnode *vn, struct mount *mnt)
             files[i].vn = vn;
             files[i].mnt = mnt;
             t->fd[fd] = &files[i];
+            spin_unlock_irqrestore(&fd_lock, fl);
             return fd;
         }
     }
@@ -459,11 +491,15 @@ struct vfs_fdtable *vfs_fdtable_clone(void)
     }
     LOCK();
     src = cur_fdt();
-    for (i = 0; i < VFS_MAX_FDS; i++) {
-        if (src->fd[i]) {
-            t->fd[i] = src->fd[i];
-            t->fd[i]->refs++;
+    {
+        uint64_t fl = spin_lock_irqsave(&fd_lock);   /* ধাপ ৩৪ঙ-৩ */
+        for (i = 0; i < VFS_MAX_FDS; i++) {
+            if (src->fd[i]) {
+                t->fd[i] = src->fd[i];
+                t->fd[i]->refs++;
+            }
         }
+        spin_unlock_irqrestore(&fd_lock, fl);
     }
     UNLOCK();
     return t;
@@ -478,8 +514,7 @@ void vfs_fdtable_destroy(struct vfs_fdtable *t)
     LOCK();
     for (i = 0; i < VFS_MAX_FDS; i++) {
         if (t->fd[i]) {
-            file_put(t->fd[i]);
-            t->fd[i] = NULL;
+            file_put(fd_set(t, i, NULL));        /* ধাপ ৩৪ঙ-৩: আগে ঘর খালি, তারপর ছাড়া */
         }
     }
     UNLOCK();
@@ -517,8 +552,7 @@ int vfs_dup(int oldfd)
         UNLOCK();
         return -EMFILE;
     }
-    t->fd[fd] = f;
-    f->refs++;
+    fd_set(t, fd, f);                        /* ধাপ ৩৪ঙ-৩ (ঘর খালি ছিল) */
     UNLOCK();
     return fd;
 }
@@ -539,11 +573,7 @@ int vfs_dup2(int oldfd, int newfd)
         return -EBADF;
     }
     if (oldfd != newfd) {
-        if (t->fd[newfd]) {
-            file_put(t->fd[newfd]);
-        }
-        t->fd[newfd] = f;
-        f->refs++;
+        file_put(fd_set(t, newfd, f));           /* ধাপ ৩৪ঙ-৩: আগে নতুনটা বসিয়ে, তারপর পুরোনোটা ছাড়া */
     }
     UNLOCK();
     return newfd;
@@ -623,8 +653,7 @@ static int do_vfs_close(int fd)
     if (!f) {
         return -EBADF;
     }
-    cur_fdt()->fd[fd] = NULL;
-    file_put(f);
+    file_put(fd_set(cur_fdt(), fd, NULL));   /* ধাপ ৩৪ঙ-৩ */
     return 0;
 }
 
@@ -641,10 +670,41 @@ static int stream_vnode(const struct vnode *vn)
 /* description ছেড়ে দেওয়া — শেষটা হলে (vnode ছাড়তে হয়) তবেই lock */
 static void file_put_nolock(struct file *f)
 {
-    if (f->refs > 1) { f->refs--; return; }
+    uint64_t fl = spin_lock_irqsave(&fd_lock);   /* ধাপ ৩৪ঙ-৩ */
+    if (f->refs > 1) {
+        f->refs--;
+        spin_unlock_irqrestore(&fd_lock, fl);
+        return;
+    }
+    spin_unlock_irqrestore(&fd_lock, fl);
+    if (!sched_bkl_held()) {                 /* BKL ছাড়া পথ (pipe): শেষ ref-এ vnode ছাড়া BKL-এর ভেতরে */
+        sched_bkl_enter();
+        LOCK();
+        file_put(f);
+        UNLOCK();
+        sched_bkl_exit();
+        return;
+    }
     LOCK();
     file_put(f);
     UNLOCK();
+}
+
+/* ধাপ ৩৪ঙ-৩: fd থেকে stream description (ডিভাইস/pipe/socket) ধরে রাখা — refs বাড়ানো lock-এ।
+ * fifo_only = BKL ছাড়া (শুধু নিজের lock-ওয়ালা: pipe, ৩৪ঙ-৩খ থেকে unix socket)। না মিললে NULL। */
+static struct file *file_grab_stream(int fd, int fifo_only)
+{
+    struct vfs_fdtable *t = cur_fdt();
+    struct file *f = NULL;
+    uint64_t fl;
+    if (fd < 0 || fd >= VFS_MAX_FDS) return NULL;
+    fl = spin_lock_irqsave(&fd_lock);
+    f = t->fd[fd];
+    if (f && f->refs > 0 && stream_vnode(f->vn) &&
+        (!fifo_only || f->vn->type == VNODE_FIFO || unix_is_vnode(f->vn))) f->refs++;
+    else f = NULL;
+    spin_unlock_irqrestore(&fd_lock, fl);
+    return f;
 }
 
 /* ডিভাইস পড়া/লেখা lock ছাড়া (ফাইল-description ধরে রেখে), বাকি সব lock-এর ভেতরে */
@@ -655,13 +715,15 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
     uint64_t off;
     int64_t n;
 
-    f = get_file(fd);                        /* ধাপ ২৫গ: দ্রুত পথ */
-    if (f && f->refs > 0 && stream_vnode(f->vn)) {
+    int nobkl = !sched_bkl_held();           /* ধাপ ৩৪ঙ-৩: BKL ছাড়া এলে শুধু pipe */
+    f = file_grab_stream(fd, nobkl);         /* ধাপ ২৫গ: দ্রুত পথ */
+    if (f) {
         int acc = f->flags & O_ACCMODE;
         vn = f->vn;
-        if (rbuf ? (acc == O_WRONLY || !vn->ops->read) : (acc == O_RDONLY || !vn->ops->write || (vn->flags & VN_IMMUTABLE)))
+        if (rbuf ? (acc == O_WRONLY || !vn->ops->read) : (acc == O_RDONLY || !vn->ops->write || (vn->flags & VN_IMMUTABLE))) {
+            file_put_nolock(f);
             goto slow;                           /* ভুলের ফেরত মান আগের পথেই */
-        f->refs++;
+        }
         off = f->offset;
         n = rbuf ? vn->ops->read(vn, off, rbuf, len) : vn->ops->write(vn, off, wbuf, len);
         if (n > 0 && vn->type == VNODE_CHARDEV) f->offset = off + (uint64_t)n;
@@ -669,6 +731,12 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
         return n;
     }
 slow:
+    if (nobkl) {                             /* ধাপ ৩৪ঙ-৩: pipe নয় — বাকি সব আগের মতো BKL-এর ভেতরে */
+        sched_bkl_enter();
+        n = do_rw(fd, rbuf, wbuf, len);
+        sched_bkl_exit();
+        return n;
+    }
     LOCK();
     f = get_file(fd);
     if (!f) {
@@ -692,7 +760,7 @@ slow:
 
     if (vn->type == VNODE_CHARDEV || vn->type == VNODE_SOCKET || vn->type == VNODE_FIFO) {
         unsigned depth;
-        f->refs++;                           /* অন্য থ্রেড close করলেও description থাকে */
+        file_ref(f);                         /* অন্য থ্রেড close করলেও description থাকে (৩৪ঙ-৩: lock-এ) */
         depth = kmutex_release_all(&vfs_lock);
         n = rbuf ? vn->ops->read(vn, off, rbuf, len) : vn->ops->write(vn, off, wbuf, len);
         kmutex_relock(&vfs_lock, depth);
@@ -1137,15 +1205,21 @@ int vfs_poll_fd(int fd, int events)
     struct file *f;
     struct vnode *vn;
     int r, acc;
-    f = get_file(fd);                        /* ধাপ ২৫গ: ডিভাইস/pipe/socket — lock ছাড়া (do_rw দেখুন) */
-    if (f && f->refs > 0 && stream_vnode(f->vn)) {
+    int nobkl = !sched_bkl_held();           /* ধাপ ৩৪ঙ-৩খ: poll/select BKL ছাড়া — pipe/unix নিজেরা, বাকি BKL-এ */
+    f = file_grab_stream(fd, nobkl);         /* ধাপ ২৫গ: ডিভাইস/pipe/socket — lock ছাড়া (do_rw দেখুন) */
+    if (f) {
         vn = f->vn;
         acc = f->flags & O_ACCMODE;
-        f->refs++;
         r = (vn->ops && vn->ops->poll) ? vn->ops->poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
         file_put_nolock(f);
         if (acc == O_WRONLY) r &= ~VFS_POLLIN;
         if (acc == O_RDONLY) r &= ~VFS_POLLOUT;
+        return r;
+    }
+    if (nobkl) {
+        sched_bkl_enter();
+        r = vfs_poll_fd(fd, events);
+        sched_bkl_exit();
         return r;
     }
     LOCK();

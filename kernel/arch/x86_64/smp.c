@@ -46,6 +46,21 @@ static uint64_t bsp_pat;
 static int ipi_ready;
 static spinlock_t tlb_lock = SPINLOCK_INIT;
 static volatile uint32_t tlb_acks;
+/* ধাপ ৩৪ঙ-৩খ: কোন কোরের TLB মোছা বাকি — IPI হ্যান্ডলার বা (ইন্টারাপ্ট বন্ধ রেখে) tlb_lock-এর জন্য
+ * অপেক্ষমাণ কোর নিজেই মুছে ack দেয়। BKL ছাড়া munmap/mprotect এখন দুই কোরে একসাথে হতে পারে —
+ * আগে দ্বিতীয়জন ইন্টারাপ্ট বন্ধ রেখে tlb_lock-এ ঘুরত, প্রথমজন তার ack-এর জন্য ~১ সেকেন্ড অপেক্ষা করত। */
+static volatile uint32_t tlb_pending[SMP_MAX_CPUS];
+static inline void write_cr3(uint64_t v);
+
+static void tlb_service_self(void)
+{
+    unsigned me = smp_this_index();
+    if (me < SMP_MAX_CPUS && atomic_xchg32(&tlb_pending[me], 0)) {
+        write_cr3(cpu_read_cr3());
+        atomic_inc64(&smp_this_cpu()->ipi_tlb);
+        atomic_inc32(&tlb_acks);
+    }
+}
 
 static inline void write_cr0(uint64_t v) { __asm__ __volatile__("mov %0, %%cr0" : : "r"(v) : "memory"); }
 static inline void write_cr4(uint64_t v) { __asm__ __volatile__("mov %0, %%cr4" : : "r"(v) : "memory"); }
@@ -86,9 +101,7 @@ static void ipi_resched_handler(struct interrupt_frame *f)
 static void ipi_tlb_handler(struct interrupt_frame *f)
 {
     (void)f;
-    write_cr3(cpu_read_cr3());               /* global-নয় এমন সব TLB এন্ট্রি মোছা */
-    atomic_inc64(&smp_this_cpu()->ipi_tlb);
-    atomic_inc32(&tlb_acks);
+    tlb_service_self();                      /* global-নয় এমন সব TLB এন্ট্রি মোছা (৩৪ঙ-৩খ: একবারই) */
     lapic_eoi();
 }
 
@@ -274,11 +287,16 @@ int smp_tlb_shootdown(void)
     uint64_t f, t0;
     int got;
     if (!ipi_ready || smp_online_count() <= 1) return 0;
-    f = spin_lock_irqsave(&tlb_lock);
+    f = cpu_irq_save();
+    while (!spin_trylock(&tlb_lock)) {       /* ৩৪ঙ-৩খ: অপেক্ষার সময় অন্যের অনুরোধ নিজেই মেটানো */
+        tlb_service_self();
+        cpu_pause();
+    }
     me = smp_this_index();
     tlb_acks = 0;
     for (i = 0; i < ncpu; i++) {
         if (i == me || cpus[i].state != SMP_ONLINE) continue;
+        if (i < SMP_MAX_CPUS) atomic_store32(&tlb_pending[i], 1);
         lapic_send_ipi(cpus[i].lapic_id, SMP_VEC_TLB);
         want++;
     }
@@ -364,8 +382,11 @@ void smp_dump(int what)
         uint64_t waits, takes = sched_bkl_stats(&waits);
         struct thread *o = sched_bkl_owner();
         extern uint64_t syscall_ap_kernel_count(void);
+        extern uint64_t syscall_nobkl_count(void);
         kprintf("  big kernel lock: taken %llu, waited %llu, now held by %s; syscalls done on other cores: %llu\n",
                 (unsigned long long)takes, (unsigned long long)waits, o ? o->name : "-",
                 (unsigned long long)syscall_ap_kernel_count());
+        kprintf("  syscalls without the big lock (phase 34e-3: pipe/unix read/write, poll, futex, mmap, sleep, time): %llu\n",
+                (unsigned long long)syscall_nobkl_count());
     }
 }

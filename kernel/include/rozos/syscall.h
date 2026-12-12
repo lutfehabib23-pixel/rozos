@@ -120,6 +120,10 @@ uint64_t syscall_ap_count(void);                 /* ধাপ ২০চ: অন�
 
 /* sys_*.c নিজেদের নিবন্ধন করে */
 void syscall_register(unsigned nr, syscall_fn_t fn, const char *name);
+/* ধাপ ৩৪ঙ-৩: এই syscall Big Kernel Lock ছাড়া চলে (নিজের lock আছে, বা যা ছোঁয় তা নিরাপদ)।
+ * read/write: শুধু pipe-এ BKL ছাড়া, বাকি fd-তে vfs নিজেই BKL নেয়। বুট অপশন `bklall` = সব BKL-এ। */
+void syscall_set_nobkl(unsigned nr);
+uint64_t syscall_nobkl_count(void);
 void sys_fs_register(void);
 void sys_proc_register(void);
 void sys_mm_register(void);

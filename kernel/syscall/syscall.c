@@ -27,6 +27,16 @@ extern char syscall_entry[];
 static syscall_fn_t table[SYSCALL_MAX];
 static const char *names[SYSCALL_MAX];
 static volatile uint64_t calls;
+static uint8_t nobkl[SYSCALL_MAX];          /* ধাপ ৩৪ঙ-৩: ১ = BKL ছাড়া */
+static int nobkl_mode = -1;                 /* -1 = এখনো দেখা হয়নি; ০ = `bklall` বা nosmpk */
+static volatile uint64_t nobkl_calls;
+
+void syscall_set_nobkl(unsigned nr)
+{
+    if (nr < SYSCALL_MAX) nobkl[nr] = 1;
+}
+
+uint64_t syscall_nobkl_count(void) { return nobkl_calls; }
 
 void syscall_register(unsigned nr, syscall_fn_t fn, const char *name)
 {
@@ -154,7 +164,12 @@ void syscall_fast_entry(struct interrupt_frame *f)
             ap_kernel_calls++;
         }
     }
-    sched_bkl_enter();                           /* ধাপ ৩৪ঙ-২: যে কোরেই হোক, কার্নেলে একসাথে একটাই */
+    if (nobkl_mode < 0) nobkl_mode = sched_smp_kernel() && !kernel_cmdline_has("bklall");
+    if (nobkl_mode && f->rax < SYSCALL_MAX && nobkl[f->rax]) {
+        nobkl_calls++;                           /* ধাপ ৩৪ঙ-৩: নিজের lock-ওয়ালা syscall — BKL ছাড়া, সমান্তরালে */
+    } else {
+        sched_bkl_enter();                       /* ধাপ ৩৪ঙ-২: যে কোরেই হোক, কার্নেলে একসাথে একটাই */
+    }
     syscall_dispatch(f);
     cpu_cli();
     sched_return_to_user(f);                     /* BKL এখানে ছাড়ে */
@@ -197,4 +212,12 @@ void syscall_init(void)
     sys_proc_register();
     sys_mm_register();
     sys_net_register();
+    /* ধাপ ৩৪ঙ-৩: BKL ছাড়া — read/write (শুধু pipe; বাকি fd vfs-এ BKL নেয়), futex, ঘুম/সময়/নিজের তথ্য */
+    {
+        /* ৩৪ঙ-৩খ: brk 12, mmap 9, munmap 11, mprotect 10 (mm_lock; ভাগ করা পেজ/ফাইলে নিজেই BKL নেয়) */
+        /* ৩৪ঙ-৩খ: poll 7, select 23 (pipe/unix নিজেরা দেখে, বাকি fd-র poll BKL-এ) */
+        static const unsigned free_nr[] = { 0, 1, 24, 35, 39, 110, 186, 202, 228, 309, 318, 9, 10, 11, 12, 7, 23 };
+        unsigned i;
+        for (i = 0; i < sizeof(free_nr) / sizeof(free_nr[0]); i++) syscall_set_nobkl(free_nr[i]);
+    }
 }

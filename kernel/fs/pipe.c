@@ -23,6 +23,7 @@
 #include <rozos/sched.h>
 #include <rozos/string.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
 
 #define PIPE_BUF_SIZE 65536          /* Linux-এর ডিফল্ট মাপ */
 #define PIPE_ATOMIC   4096           /* PIPE_BUF: এর ভেতরের লেখা ভাঙে না */
@@ -33,6 +34,7 @@ struct pipe {
     size_t head, count;              /* head = পড়ার জায়গা */
     int rd_open, wr_open;
     uint64_t id;
+    spinlock_t lock;                 /* ধাপ ৩৪ঙ-৩: read/write এখন BKL ছাড়া, যেকোনো কোরে — আগে "ইন্টারাপ্ট বন্ধ = একা" */
 };
 
 static uint64_t next_pipe_id = 1;
@@ -54,7 +56,7 @@ static int64_t pipe_read(struct vnode *vn, uint64_t off, void *dst, size_t len)
     (void)off;
     if (len == 0) return 0;
     for (;;) {
-        cpu_cli();
+        uint64_t fl = spin_lock_irqsave(&p->lock);
         if (p->count > 0) {
             while (n < len && p->count > 0) {
                 size_t chunk = PIPE_BUF_SIZE - p->head;
@@ -65,18 +67,19 @@ static int64_t pipe_read(struct vnode *vn, uint64_t off, void *dst, size_t len)
                 p->count -= chunk;
                 n += chunk;
             }
-            cpu_sti();
+            spin_unlock_irqrestore(&p->lock, fl);
             return (int64_t)n;
         }
         if (!p->wr_open) {
-            cpu_sti();
+            spin_unlock_irqrestore(&p->lock, fl);
             return 0;                                /* EOF */
         }
+        spin_unlock_irqrestore(&p->lock, fl);
         if (sched_should_abort()) {
-            cpu_sti();
             return -EINTR;
         }
-        sched_relax();                               /* IF = 1 করে ফেরে */
+        cpu_cli();
+        sched_relax();                               /* IF = 1 করে ফেরে (৩৪ঙ-৩: শর্ত দেখার পরে লেখা এলে ev_gen বদলায় — হারায় না) */
     }
 }
 
@@ -89,9 +92,9 @@ static int64_t pipe_write(struct vnode *vn, uint64_t off, const void *src, size_
     if (len == 0) return 0;
     for (;;) {
         size_t room;
-        cpu_cli();
+        uint64_t fl = spin_lock_irqsave(&p->lock);
         if (!p->rd_open) {
-            cpu_sti();
+            spin_unlock_irqrestore(&p->lock, fl);
             return n ? (int64_t)n : -EPIPE;
         }
         room = PIPE_BUF_SIZE - p->count;
@@ -107,14 +110,16 @@ static int64_t pipe_write(struct vnode *vn, uint64_t off, const void *src, size_
                 n += chunk;
             }
             if (n == len) {
-                cpu_sti();
+                spin_unlock_irqrestore(&p->lock, fl);
                 return (int64_t)n;
             }
         }
+        spin_unlock_irqrestore(&p->lock, fl);
+        if (n) sched_event();                        /* ধাপ ৩৪ঙ-৩: আংশিক লেখা — পাঠক অন্য কোরে ঘুমিয়ে থাকতে পারে */
         if (sched_should_abort()) {
-            cpu_sti();
             return n ? (int64_t)n : -EINTR;
         }
+        cpu_cli();
         sched_relax();
     }
 }
@@ -140,18 +145,18 @@ static int pipe_wr_poll(struct vnode *vn, int events)
 static void pipe_rd_release(struct vnode *vn)
 {
     struct pipe *p = (struct pipe *)vn->fs_data;
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&p->lock);   /* ধাপ ৩৪ঙ-৩ */
     p->rd_open = 0;
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&p->lock, flags);
     pipe_maybe_free(p);
 }
 
 static void pipe_wr_release(struct vnode *vn)
 {
     struct pipe *p = (struct pipe *)vn->fs_data;
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&p->lock);   /* ধাপ ৩৪ঙ-৩ */
     p->wr_open = 0;
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&p->lock, flags);
     pipe_maybe_free(p);
 }
 

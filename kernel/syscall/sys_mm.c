@@ -262,22 +262,71 @@ static int64_t sys_ftruncate(struct interrupt_frame *f, uint64_t fd, uint64_t si
     return vfs_ftruncate((int)fd, size);
 }
 
-/* ধাপ ১৬খ-২: একই প্রসেসের থ্রেডরা যেন একসাথে ঠিকানা-স্থান না বদলায় (mmap_next, brk) */
-#define MM_LOCKED(name, fn)                                                                   \
+/* ধাপ ৩৪ঙ-৩খ: [start, end)-এ ভাগ করা পেজ (shm, MAP_SHARED, ফ্রেমবাফার) আছে কিনা — সেগুলো আনম্যাপে shm.c-র
+ * hook চলে, যা এখনো BKL-এর ভরসায়। ঠিকানা ব্যবহারকারীর এলাকার বাইরে হলে না (আসল syscall-ই EINVAL দেবে)। */
+static int range_has_shared(struct process *p, uint64_t start, uint64_t end)
+{
+    uint64_t va;
+    if (start & (VMM_PAGE_SIZE - 1)) start &= ~(VMM_PAGE_SIZE - 1);
+    if (end < start || end > VMM_USER_TOP) return 0;
+    for (va = start; va < end; va += VMM_PAGE_SIZE) {
+        uint32_t fl;
+        if (vmm_query(p->space, va, NULL, &fl) && (fl & VMM_SHARED)) return 1;
+    }
+    return 0;
+}
+
+#define MM_BRK      0
+#define MM_MMAP     1
+#define MM_MUNMAP   2
+#define MM_MPROTECT 3
+
+/* mm_lock ধরা অবস্থায়: এই কাজে BKL লাগবে কিনা।
+ * সরানো/কমানো (munmap, mprotect, MAP_FIXED, brk ছোট করা) কয়েক থ্রেডের প্রসেসে BKL-এ — অন্য থ্রেড BKL ধরে
+ * কার্নেলে এই মেমরিতে সরাসরি লিখতে পারে (সব জায়গা এখনো ফল্ট-নিরাপদ কপি নয়), তার পায়ের নিচ থেকে পাতা
+ * সরানো চলবে না। এক থ্রেডের প্রসেসে সে নিজেই এখানে, তাই BKL ছাড়া। বাড়ানো সবসময় BKL ছাড়া। */
+static int mm_needs_bkl(int kind, struct process *p, uint64_t a1, uint64_t a2, uint64_t a4)
+{
+    int multi = p->nthreads > 1;
+    switch (kind) {
+    case MM_BRK:                                 /* ছোট হলে আনম্যাপ */
+        if (!(a1 >= p->brk_start && a1 < p->brk_end && a1 < USER_MMAP_BASE)) return 0;
+        return multi || range_has_shared(p, PAGE_UP(a1), PAGE_UP(p->brk_end));
+    case MM_MMAP:                                /* a2 = len, a4 = flags */
+        if (!(a4 & MAP_ANONYMOUS) || (a4 & MAP_SHARED) || !(a4 & MAP_PRIVATE)) return 1;   /* ফাইল/shm/fb */
+        if (!(a4 & MAP_FIXED)) return 0;
+        return multi || (a1 + PAGE_UP(a2) >= a1 && range_has_shared(p, a1, a1 + PAGE_UP(a2)));
+    default:                                     /* munmap/mprotect: a1 = addr, a2 = len */
+        return multi || (a1 + a2 >= a1 && range_has_shared(p, a1, PAGE_UP(a1 + a2)));
+    }
+}
+
+/* ধাপ ১৬খ-২: একই প্রসেসের থ্রেডরা যেন একসাথে ঠিকানা-স্থান না বদলায় (mmap_next, brk)
+ * ধাপ ৩৪ঙ-৩খ: এই চারটা এখন BKL ছাড়া আসে (syscall.c) — শুধু mm_lock; ভাগ করা পেজ/ফাইল ছুঁলে আগে
+ * BKL (ক্রম সবসময় BKL → mm_lock, তাই mm_lock ছেড়ে BKL নিয়ে আবার ধরা) */
+#define MM_LOCKED(name, fn, kind)                                                             \
     static int64_t name(struct interrupt_frame *f, uint64_t a1, uint64_t a2, uint64_t a3,    \
                         uint64_t a4, uint64_t a5, uint64_t a6)                               \
     {                                                                                        \
         struct process *p = proc_current();                                                 \
         int64_t r;                                                                           \
+        int took = 0;                                                                        \
         kmutex_lock(&p->mm_lock);                                                            \
+        if (!sched_bkl_held() && mm_needs_bkl(kind, p, a1, a2, a4)) {                       \
+            kmutex_unlock(&p->mm_lock);                                                      \
+            sched_bkl_enter();                                                               \
+            took = 1;                                                                        \
+            kmutex_lock(&p->mm_lock);                                                        \
+        }                                                                                    \
         r = fn(f, a1, a2, a3, a4, a5, a6);                                                   \
         kmutex_unlock(&p->mm_lock);                                                          \
+        if (took) sched_bkl_exit();                                                          \
         return r;                                                                            \
     }
-MM_LOCKED(locked_brk, sys_brk)
-MM_LOCKED(locked_mmap, sys_mmap)
-MM_LOCKED(locked_munmap, sys_munmap)
-MM_LOCKED(locked_mprotect, sys_mprotect)
+MM_LOCKED(locked_brk, sys_brk, MM_BRK)
+MM_LOCKED(locked_mmap, sys_mmap, MM_MMAP)
+MM_LOCKED(locked_munmap, sys_munmap, MM_MUNMAP)
+MM_LOCKED(locked_mprotect, sys_mprotect, MM_MPROTECT)
 
 void sys_mm_register(void)
 {

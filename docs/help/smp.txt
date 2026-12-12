@@ -16,6 +16,7 @@ Boot options, all to go back step by step if a PC has trouble:
   nosmp     do not wake the other cores
   smpidle   wake them, but run programs only on CPU 0
   nosmpk    kernel work only on CPU 0 (no 34e-2 big kernel lock)
+  bklall    every system call under the big lock (no 34e-3)
   noapsys   every syscall on CPU 0 (no 20f)
   netpoll   network card polled every 1 ms (no interrupts)
   usbpoll   USB polled (no interrupts)
@@ -272,6 +273,31 @@ Measured in QEMU (4 cores, smpstress 8 threads x 20 rounds):
 Next steps: let more parts of the kernel run on several cores at once
 (memory, pipes, futex, then files, disks, network) - each one taken
 out of the big lock with its own small lock.
+== First parts out of the big lock (phase 34e-3, 0.34.3) ==
+These system calls now run without the Big Kernel Lock, on several
+cores at the same time, each with its own small lock:
+- read/write on a pipe (`a | b`), futex (pthread mutex, condition,
+  join), sleep (nanosleep), sched_yield, the clock, getpid/gettid,
+  getcpu, getrandom.
+- read/write on anything that is not a pipe (files, devices,
+  sockets) still takes the big lock inside, exactly as before.
+- Copying to/from a program's memory survives another thread of the
+  same program unmapping it at that moment (the call gets EFAULT).
+`kmon cpus` shows "syscalls without the big lock". Boot option
+`bklall` = every system call takes the big lock again (34e-2).
+
+== More out of the big lock (phase 34e-3b, 0.34.4) ==
+- Unix sockets (read/write - the desktop and its programs talk this
+  way), poll and select (pipes and unix sockets checked without the
+  lock, any other kind of fd under it).
+- mmap, munmap, mprotect, brk: a per-program memory lock instead of
+  the big lock. Shrinking or removing memory in a program with more
+  than one thread, shared memory, files and the frame buffer still
+  go under the big lock too (another thread may be using that memory
+  inside the kernel at that moment).
+- Two cores flushing page tables at once no longer wait for each
+  other for up to a second.
+- `uname` now understands -s -n -r -v -m (e.g. `uname -r`).
 == Using all cores in your own program or game (0.31) ==
 The easy way, in games ([[rozgame]]): game_parallel_for(count, fn, data)
 splits count items (particles, enemies, screen rows) into one part per

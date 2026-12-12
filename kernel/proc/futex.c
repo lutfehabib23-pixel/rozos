@@ -6,7 +6,12 @@
  * কখনো হারায় না। অপেক্ষার তালিকা একটা স্থির টেবিল (FUTEX_MAX ঘর)।
  *
  * op: WAIT 0, WAKE 1, WAIT_BITSET 9 (সময়সীমা পরম, CLOCK_MONOTONIC), WAKE_BITSET 10;
- * FUTEX_PRIVATE_FLAG (128) আর CLOCK_REALTIME (256) গ্রহণ করা হয় (আলাদা অর্থ নেই)। */
+ * FUTEX_PRIVATE_FLAG (128) আর CLOCK_REALTIME (256) গ্রহণ করা হয় (আলাদা অর্থ নেই)।
+ *
+ * ধাপ ৩৪ঙ-৩: BKL ছাড়া, যেকোনো কোরে। টেবিল futex_lock-এ; মান পড়া ফল্ট-নিরাপদ (ap_copy_user) আর
+ * lock ধরা অবস্থায় — তারপর তালিকায় ঢুকে থ্রেডের অবস্থা BLOCKED/SLEEPING (lock-এর ভেতরে), lock ছেড়ে
+ * schedule()। WAKE একই lock নিয়ে আসে, তাই হয় আগেই মান বদলেছে (EAGAIN) নয় থ্রেডকে READY করে — হারায় না।
+ * (মাঝের ফাঁকে READY হয়ে গেলেও sched.c-র on_cpu অন্য কোরকে তুলতে দেয় না।) */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -18,6 +23,9 @@
 #include <rozos/errno.h>
 #include <rozos/string.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
+
+int ap_copy_user(void *udst, const void *src, size_t len);   /* ap_copy.S — ফল্ট হলে -1 */
 
 #define FUTEX_MAX       256
 #define FUTEX_WAIT      0
@@ -36,10 +44,11 @@ struct waiter {
 };
 
 static struct waiter table[FUTEX_MAX];
+static spinlock_t futex_lock = SPINLOCK_INIT;   /* ধাপ ৩৪ঙ-৩ (ক্রম: futex_lock → sched_lock) */
 
 int futex_wake_addr(struct process *p, uint64_t uaddr, int n)
 {
-    uint64_t fl = cpu_irq_save();
+    uint64_t fl = spin_lock_irqsave(&futex_lock);
     int i, done = 0;
     for (i = 0; i < FUTEX_MAX && done < n; i++) {
         struct waiter *w = &table[i];
@@ -49,14 +58,14 @@ int futex_wake_addr(struct process *p, uint64_t uaddr, int n)
             done++;
         }
     }
-    cpu_irq_restore(fl);
+    spin_unlock_irqrestore(&futex_lock, fl);
     return done;
 }
 
 /* requeue: n জন জাগাও, বাকিদের (সর্বোচ্চ n2) uaddr2-তে সরাও */
 static int futex_requeue(struct process *p, uint64_t uaddr, int n, uint64_t uaddr2, int n2)
 {
-    uint64_t fl = cpu_irq_save();
+    uint64_t fl = spin_lock_irqsave(&futex_lock);
     int i, done = 0, moved = 0;
     for (i = 0; i < FUTEX_MAX; i++) {
         struct waiter *w = &table[i];
@@ -70,7 +79,7 @@ static int futex_requeue(struct process *p, uint64_t uaddr, int n, uint64_t uadd
             moved++;
         }
     }
-    cpu_irq_restore(fl);
+    spin_unlock_irqrestore(&futex_lock, fl);
     return done + moved;
 }
 
@@ -93,10 +102,13 @@ static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint6
         deadline = absolute ? ms : timer_uptime_ms() + ms;     /* CLOCK_MONOTONIC = uptime */
     }
     if (!user_range_ok(uaddr, 4, 0)) return -EFAULT;
-    fl = cpu_irq_save();
-    cur = *(volatile uint32_t *)(uintptr_t)uaddr;
+    fl = spin_lock_irqsave(&futex_lock);
+    if (ap_copy_user(&cur, (const void *)(uintptr_t)uaddr, 4) < 0) {   /* ধাপ ৩৪ঙ-৩: অন্য থ্রেড munmap করলে */
+        spin_unlock_irqrestore(&futex_lock, fl);
+        return -EFAULT;
+    }
     if (cur != val) {
-        cpu_irq_restore(fl);
+        spin_unlock_irqrestore(&futex_lock, fl);
         return -EAGAIN;
     }
     for (i = 0; i < FUTEX_MAX; i++) {
@@ -106,7 +118,7 @@ static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint6
         }
     }
     if (!w) {
-        cpu_irq_restore(fl);
+        spin_unlock_irqrestore(&futex_lock, fl);
         return -ENOMEM;
     }
     w->p = p;
@@ -114,21 +126,28 @@ static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint6
     w->t = sched_current();
     w->woken = 0;
     for (;;) {
+        struct thread *me = sched_current();
         if (w->woken) break;
         if (sched_should_abort()) { r = -EINTR; break; }
         if (uts) {
-            uint64_t now = timer_uptime_ms();
+            uint64_t now = timer_uptime_ms(), hz = timer_frequency(), ms;
             if (now >= deadline) { r = -ETIMEDOUT; break; }
-            cpu_irq_restore(fl);
-            sched_sleep_ms(deadline - now);      /* wake এলে আগেই ফেরে */
-            fl = cpu_irq_save();
+            ms = deadline - now;                 /* wake এলে আগেই ফেরে */
+            me->wake_tick = timer_ticks() + (hz ? (ms * hz + 999) / 1000 : ms);
+            me->state = THREAD_SLEEPING;
         } else {
-            sched_block();
+            me->state = THREAD_BLOCKED;
         }
+        /* ধাপ ৩৪ঙ-৩: অবস্থা lock-এর ভেতরে বদলানো, তারপর ছেড়ে ঘুম (schedule-এর জন্য IF = 0) */
+        spin_unlock_irqrestore(&futex_lock, fl);
+        cpu_cli();
+        schedule();
+        cpu_sti();                               /* syscall-এর মতো IF = 1-এ ফেরা (fl আবার সেটাই রাখবে) */
+        fl = spin_lock_irqsave(&futex_lock);
     }
     if (w->woken) r = 0;
     w->p = NULL;
-    cpu_irq_restore(fl);
+    spin_unlock_irqrestore(&futex_lock, fl);
     return r;
 }
 

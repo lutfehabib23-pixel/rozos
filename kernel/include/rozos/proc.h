@@ -113,7 +113,8 @@ struct process {
     int      exiting;               /* exit_group/শেষ শুরু হয়েছে */
     struct thread *exiter;          /* যে থ্রেড শেষ করছে (বাকিরা শুধু নিজে শেষ হয়) */
     struct thread *wait_thread;     /* wait4-এ ঘুমন্ত থ্রেড */
-    struct kmutex mm_lock;          /* brk/mmap/munmap/mprotect — থ্রেডরা একসাথে না বদলায় */
+    struct kmutex mm_lock;          /* brk/mmap/munmap/mprotect — থ্রেডরা একসাথে না বদলায়
+                                     * (৩৪ঙ-৩খ: এগুলো এখন BKL ছাড়া; fork-এর কপি আর স্ট্যাক বাড়ানোও নেয়) */
 };
 
 void proc_init(void);

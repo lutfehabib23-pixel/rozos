@@ -21,6 +21,7 @@
 #include <rozos/errno.h>
 #include <rozos/string.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
 
 #define UNIX_BUF     32768
 #define UNIX_BACKLOG 16
@@ -47,6 +48,9 @@ struct usock {
 };
 
 static struct usock *names[UNIX_NAMES];
+/* ধাপ ৩৪ঙ-৩খ: read/write এখন BKL ছাড়া, যেকোনো কোরে — আগের "ইন্টারাপ্ট বন্ধ = একা"-র জায়গায় একটা lock
+ * (নাম-তালিকা, সংযোগ, দুই দিকের বাফার, বন্ধ করা — সব) */
+static spinlock_t unix_lock = SPINLOCK_INIT;
 static const struct vnode_ops unix_ops;
 
 static struct usock *usock_new(void)
@@ -121,20 +125,20 @@ int unix_bind(struct vnode *vn, const char *path)
     int i;
     if (!path[0] || strlen(path) >= UNIX_PATH_MAX) return -EINVAL;
     if (s->path[0] || s->state != US_NEW) return -EINVAL;
-    fl = cpu_irq_save();
+    fl = spin_lock_irqsave(&unix_lock);
     if (find_name(path) >= 0) {
-        cpu_irq_restore(fl);
+        spin_unlock_irqrestore(&unix_lock, fl);
         return -EADDRINUSE;
     }
     for (i = 0; i < UNIX_NAMES && names[i]; i++) {
     }
     if (i == UNIX_NAMES) {
-        cpu_irq_restore(fl);
+        spin_unlock_irqrestore(&unix_lock, fl);
         return -ENOMEM;
     }
     strcpy(s->path, path);
     names[i] = s;
-    cpu_irq_restore(fl);
+    spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
 }
 
@@ -164,17 +168,17 @@ int unix_connect(struct vnode *vn, const char *path)
         if (p2) { kfree(p2->buf); kfree(p2); }
         return -ENOMEM;
     }
-    fl = cpu_irq_save();
+    fl = spin_lock_irqsave(&unix_lock);
     i = find_name(path);
     l = i >= 0 ? names[i] : NULL;
     if (!l || l->state != US_LISTEN) {
-        cpu_irq_restore(fl);
+        spin_unlock_irqrestore(&unix_lock, fl);
         kfree(a);
         kfree(p1->buf); kfree(p1); kfree(p2->buf); kfree(p2);
         return -ECONNREFUSED;
     }
     if (l->npending >= l->backlog) {
-        cpu_irq_restore(fl);
+        spin_unlock_irqrestore(&unix_lock, fl);
         kfree(a);
         kfree(p1->buf); kfree(p1); kfree(p2->buf); kfree(p2);
         return -EAGAIN;
@@ -186,7 +190,7 @@ int unix_connect(struct vnode *vn, const char *path)
     s->state = a->state = US_CONNECTED;
     strcpy(a->path, l->path);
     l->pending[l->npending++] = a;
-    cpu_irq_restore(fl);
+    spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
 }
 
@@ -194,28 +198,30 @@ int unix_accept(struct vnode *vn, struct vnode **out, int nonblock)
 {
     struct usock *s = (struct usock *)vn->fs_data;
     for (;;) {
-        cpu_cli();
+        uint64_t fl = spin_lock_irqsave(&unix_lock);
         if (s->state != US_LISTEN) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return -EINVAL;
         }
         if (s->npending > 0) {
             struct usock *a = s->pending[0];
             s->npending--;
             memmove(s->pending, s->pending + 1, (size_t)s->npending * sizeof(s->pending[0]));
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             *out = &a->vn;
             return 0;
         }
         if (nonblock || s->nonblock) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return -EAGAIN;
         }
         if (sched_should_abort()) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return -EINTR;
         }
-        sched_relax();
+        spin_unlock_irqrestore(&unix_lock, fl);
+        cpu_cli();
+        sched_relax();                           /* IF = 0-তে ডাকা, IF = 1 করে ফেরে */
     }
 }
 
@@ -227,7 +233,7 @@ int64_t unix_recv(struct vnode *vn, void *buf, size_t len, int dontwait)
     if (s->state != US_CONNECTED && s->state != US_CLOSED) return -ENOTCONN;
     for (;;) {
         struct upipe *p;
-        cpu_cli();
+        uint64_t fl = spin_lock_irqsave(&unix_lock);
         p = s->rx;
         if (p && p->count > 0) {
             size_t n = 0;
@@ -240,22 +246,24 @@ int64_t unix_recv(struct vnode *vn, void *buf, size_t len, int dontwait)
                 p->count -= chunk;
                 n += chunk;
             }
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return (int64_t)n;
         }
         if (s->peer_closed || !p) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return 0;
         }
         if (dontwait || s->nonblock) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return -EAGAIN;
         }
         if (sched_should_abort()) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return -EINTR;
         }
-        sched_relax();
+        spin_unlock_irqrestore(&unix_lock, fl);
+        cpu_cli();
+        sched_relax();                           /* IF = 0-তে ডাকা, IF = 1 করে ফেরে */
     }
 }
 
@@ -268,10 +276,10 @@ int64_t unix_send(struct vnode *vn, const void *buf, size_t len, int dontwait)
     if (s->state != US_CONNECTED && s->state != US_CLOSED) return -ENOTCONN;
     for (;;) {
         struct upipe *p;
-        cpu_cli();
+        uint64_t fl = spin_lock_irqsave(&unix_lock);
         p = s->tx;
         if (s->peer_closed || !p) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return done ? (int64_t)done : -EPIPE;
         }
         while (done < len && p->count < UNIX_BUF) {
@@ -284,18 +292,25 @@ int64_t unix_send(struct vnode *vn, const void *buf, size_t len, int dontwait)
             done += chunk;
         }
         if (done == len) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return (int64_t)done;
         }
         if (dontwait || s->nonblock) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return done ? (int64_t)done : -EAGAIN;
         }
+        if (done) {                              /* ধাপ ৩৪ঙ-৩খ: আংশিক লেখা — অন্য কোরের পাঠককে জাগানো */
+            spin_unlock_irqrestore(&unix_lock, fl);
+            sched_event();
+            fl = spin_lock_irqsave(&unix_lock);
+        }
         if (sched_should_abort()) {
-            cpu_sti();
+            spin_unlock_irqrestore(&unix_lock, fl);
             return done ? (int64_t)done : -EINTR;
         }
-        sched_relax();
+        spin_unlock_irqrestore(&unix_lock, fl);
+        cpu_cli();
+        sched_relax();                           /* IF = 0-তে ডাকা, IF = 1 করে ফেরে */
     }
 }
 
@@ -327,7 +342,7 @@ static int unix_vn_poll(struct vnode *vn, int events)
 static void unix_vn_release(struct vnode *vn)
 {
     struct usock *s = (struct usock *)vn->fs_data;
-    uint64_t fl = cpu_irq_save();
+    uint64_t fl = spin_lock_irqsave(&unix_lock);
     int i;
     if (s->state == US_LISTEN || s->path[0]) {
         for (i = 0; i < UNIX_NAMES; i++) if (names[i] == s) names[i] = NULL;
@@ -347,7 +362,7 @@ static void unix_vn_release(struct vnode *vn)
     }
     upipe_put(s->rx);
     upipe_put(s->tx);
-    cpu_irq_restore(fl);
+    spin_unlock_irqrestore(&unix_lock, fl);
     kfree(s);
 }
 
