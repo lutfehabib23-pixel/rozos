@@ -2,7 +2,20 @@
 rozOS drives the xHCI USB controller (USB 3, 2 and 1.1 ports):
   pen drives, card readers   -> disks sdb, sdc ... and their partitions
   keyboards and mice          -> work like the PS/2 ones (console, desktop)
+  microphones, speakers, headsets -> /dev/dsp (phases 33m, 34a; help sound)
+  USB hubs                    -> the devices behind them work (phase 34a)
 `lsusb` lists what is plugged in (port, ID, speed, type, disk, name).
+
+== USB hubs (phase 34a) ==
+Front ports of the case, ports on a monitor or keyboard and USB hub boxes
+work: rozOS turns the hub's ports on and finds what is plugged in (also
+plugging in and pulling out later, and a hub behind a hub, up to 5).
+lsusb shows a device behind a hub with its path before the name: "[10.3]"
+= port 3 of the hub on port 10. A USB 2 hub's slow devices (keyboard,
+mouse, microphone) go through the hub's translator. A USB 3 hub's fast
+side is not supported yet - its USB 2 side works (most devices).
+If a device draws too much power the hub cuts it off and the boot log
+says "over-current".
 
 == Pen drives ==
 Plug it in: rozOS finds the first FAT or ext2 partition and mounts it
@@ -32,8 +45,7 @@ commands unplug devices - rozOS notices within a second.
 6. afterwards in PowerShell: `usbipd detach --busid 2-3`
 
 == Limits ==
-No USB hubs yet: plug devices straight into the computer's ports (in
-QEMU they are). Keyboards use the simple "boot" protocol - extra keys
+Keyboards use the simple "boot" protocol - extra keys
 (volume, media) are ignored. Mice (phase 25c) use their own report
 layout, so the scroll wheel works (the boot log says "wheel"); a mouse
 rozOS cannot read that way falls back to "boot protocol" (no wheel).

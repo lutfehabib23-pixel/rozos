@@ -30,19 +30,27 @@ O_RDONLY) and read() - the same rate and channels as playing;
 SNDCTL_DSP_GETISPACE says how much is waiting; /dev/mixer MIC (or RECLEV)
 is the microphone level (50 = as it comes, 100 = twice as loud).
 
-== USB microphone (phase 33m) ==
-A USB microphone or headset (USB Audio Class 1 - almost all of them) is
-used for recording as soon as it is plugged in, instead of the jack;
-nothing to set. `dmesg | grep usb` says:
-  [usb] port 3: USB microphone "..." (12 Mb/s): 48000 Hz, 1 channel(s),
-  16-bit - recording (/dev/dsp) uses it
-rozrec, rec and every program that reads /dev/dsp get it at the rate and
-channels they ask for (rozOS converts). The microphone level works the
-same. Plug it straight into the PC (USB hubs are not supported yet).
-`kmon` then `usbstat` shows its counters (packets, missed, errors).
-A USB speaker/headset does not play yet; `kmon` > `uaudio tone` sends a
-440 Hz test tone to it. USB Audio 2.0-only devices are not supported yet
-(the boot log says so).
+== USB microphone, speaker and headset (phases 33m, 34a) ==
+A USB microphone, speaker or headset (USB Audio Class 1 and 2 - almost
+all of them) is used as soon as it is plugged in - straight into the PC
+or into a USB hub (front ports, monitor, keyboard). Nothing to set.
+`dmesg | grep usb` says for example:
+  [usb] port 3.2: USB microphone "..." (12 Mb/s, Audio Class 1): 48000 Hz,
+  1 channel(s), 16-bit - recording (/dev/dsp) uses it
+  [usb] port 3.2: USB speaker "..." (...): 48000 Hz, 2 channel(s), 16-bit
+  - playback (/dev/dsp) uses it
+Recording: rozrec, rec and every program that reads /dev/dsp get the USB
+microphone instead of the jack, at the rate and channels they ask for
+(rozOS converts). The microphone level works the same.
+Playback: play, rozplay, rozmusic, ffplay and games play through the USB
+speaker/headset while it is plugged in (with the same volume); pull it
+out and sound goes back to the PC's own outputs. A headset records and
+plays at the same time. To keep playing on the PC's speakers although a
+USB headset is plugged in: `kmon`, then `uaudio route hda` (`uaudio
+route usb` = back). `kmon` > `usbstat` shows the counters (packets,
+missed, errors, underruns), `kmon` > `uaudio tone` a 440 Hz test tone.
+Not yet: Bluetooth headphones, USB 3 hubs' fast side (their USB 2 side
+works).
 
 == Which outputs ==
 The driver turns on every analog output of the codec: the green line out

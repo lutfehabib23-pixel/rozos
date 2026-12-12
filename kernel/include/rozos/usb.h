@@ -26,5 +26,15 @@ int64_t  uaudio_read(void *buf, size_t len, int rate, int channels, int gain);
 uint64_t uaudio_avail_bytes(int rate, int channels);
 void     uaudio_flush(void);
 int      uaudio_tone(int ms);                    /* kmon uaudio tone: USB স্পিকারে ৪৪০ Hz */
+/* ধাপ ৩৪ঘ: USB স্পিকার/হেডসেট থাকলে (route usb) /dev/dsp-এর write সেখানে */
+int      uaudio_out_active(void);
+int      uaudio_route(int usb);                  /* 1 USB, 0 HDA, −1 = শুধু জানা */
+int64_t  uaudio_write(const void *buf, size_t len, int rate, int channels, int vol_l, int vol_r);
+uint64_t uaudio_out_space(int rate, int channels);
+uint64_t uaudio_out_delay(int rate, int channels);
+uint64_t uaudio_out_played(int rate, int channels);
+void     uaudio_out_flush(void);
+void     uaudio_out_drain(void);
+void     uaudio_out_latency(uint32_t bytes, int rate, int channels);
 
 #endif

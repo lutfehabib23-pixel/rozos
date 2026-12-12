@@ -893,6 +893,7 @@ static void cmd_help(void)
             "  nic            network driver details: chip, registers, link, init log\n"
             "  usbstat [reset] USB disk speed: commands, time, waits, errors (and USB audio)\n"
             "  uaudio tone [ms] play a 440 Hz test tone on a USB speaker/headset\n"
+            "  uaudio route usb|hda  where /dev/dsp plays when a USB speaker is plugged in\n"
             "  screenshot      save the screen as PNG (/home/Pictures/Screenshots, + USB stick)\n"
             "  bootlog        everything the kernel printed while booting (quiet boot)\n"
             "  netlog [dhcp]  network events, DHCP frames, last 32 frames, DHCP counters\n"
@@ -1058,7 +1059,10 @@ static void run_command(int argc, char **argv)
         int ms;
         if (argc > 2) parse_uint(argv[2], &v);
         ms = v > 60000 ? 60000 : (int)v;
-        if (argc < 2 || strcmp(argv[1], "tone")) kprintf("usage: uaudio tone [ms]   (details: usbstat)\n");
+        if (argc >= 2 && !strcmp(argv[1], "route")) {              /* ধাপ ৩৪ঘ */
+            if (argc > 2) uaudio_route(!strcmp(argv[2], "usb"));
+            kprintf("playback: %s when a USB speaker is plugged in\n", uaudio_route(-1) ? "USB" : "HD Audio");
+        } else if (argc < 2 || strcmp(argv[1], "tone")) kprintf("usage: uaudio tone [ms] | uaudio route usb|hda   (details: usbstat)\n");
         else if (uaudio_tone(ms) < 0) kprintf("no USB speaker or headset\n");
         else kprintf("playing 440 Hz for %d ms on the USB speaker\n", ms);
     } else if (!strcmp(cmd, "usbstat")) {

@@ -724,6 +724,7 @@ static int64_t dsp_write(void *ctx, uint64_t o, const void *buf, size_t len)
     const uint8_t *src = (const uint8_t *)buf;
     size_t done = 0;
     (void)ctx; (void)o;
+    if (uaudio_out_active()) return uaudio_write(buf, len, rate, channels, vol_l, vol_r);   /* ধাপ ৩৪ঘ: USB স্পিকার */
     if (!info.present) return -ENODEV;
     len -= len % frame_bytes();
     report_stats();                                  /* ধাপ ৩৩ঝ */
@@ -909,6 +910,7 @@ static int dsp_poll(void *ctx, int events)
     f = spin_lock_irqsave(&lk);
     sp = info.present ? space_locked() : 0;
     spin_unlock_irqrestore(&lk, f);
+    if (uaudio_out_active()) sp = uaudio_out_space(rate, channels);   /* ধাপ ৩৪ঘ */
     {
         int rv = (events & VFS_POLLOUT) && sp >= 4096 ? VFS_POLLOUT : 0;
         if ((events & VFS_POLLIN) && info.in_present && in_running && in_hw_abs - rd_abs >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ছ */
@@ -968,7 +970,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
     uint64_t f;
     void *ua = (void *)(uintptr_t)arg;
     report_stats();                                  /* ধাপ ৩৩ঝ: যেমন `volume` চালালে */
-    if (!info.present && !uaudio_mic_present()) return -ENODEV;   /* ধাপ ৩৩ড: HDA ছাড়া শুধু USB মাইক */
+    if (!info.present && !uaudio_mic_present() && !uaudio_out_active()) return -ENODEV;   /* ধাপ ৩৩ড/৩৪ঘ: HDA ছাড়া USB অডিও */
     if (mixer || (req & 0xFF00) == 0x4D00) {
         unsigned nr = (unsigned)(req & 0xFF);
         if ((req & 0xFFFFFF00UL) == 0x80044D00UL) {             /* READ */
@@ -1004,10 +1006,14 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         lat_limit = RING_SIZE;                       /* ধাপ ৩৩ঘ */
         if (in_running) in_stop();                   /* ধাপ ৩৩ছ: রেকর্ডও (পরের read নতুন করে) */
         uaudio_flush();                              /* ধাপ ৩৩ড: USB মাইকের পুরোনো শব্দ বাদ */
+        uaudio_out_flush();                          /* ধাপ ৩৪ঘ: USB স্পিকারে জমা শব্দও */
         return 0;
     case SNDCTL_DSP_SYNC:
     case SNDCTL_DSP_POST:
-        if (req == SNDCTL_DSP_SYNC) drain();
+        if (req == SNDCTL_DSP_SYNC) {
+            if (uaudio_out_active()) uaudio_out_drain();   /* ধাপ ৩৪ঘ */
+            else drain();
+        }
         return 0;
     case SNDCTL_DSP_NONBLOCK:
         /* ধাপ ৩৩ঘ: খোলা/বন্ধের খবর ড্রাইভার পায় না, তাই চিরকালের জন্য বসালে পরের প্রোগ্রামও
@@ -1023,6 +1029,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         if (req == SNDCTL_DSP_CHANNELS && v > 0) nc = v >= 2 ? 2 : 1;
         if (req == SNDCTL_DSP_STEREO) nc = v ? 2 : 1;
         if (nr != rate || nc != channels) {
+            if (uaudio_out_active()) uaudio_out_drain();   /* ধাপ ৩৪ঘ */
             drain();
             stream_stop();
             if (in_running && nr != rate) in_stop();  /* ধাপ ৩৩ছ: নতুন rate-এ আবার ধরা */
@@ -1048,6 +1055,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         if (want < minb) want = minb;
         if (want > RING_SIZE) want = RING_SIZE;
         lat_limit = want;
+        uaudio_out_latency(want, rate, channels);    /* ধাপ ৩৪ঘ: USB স্পিকারেও একই দেরির সীমা */
         v = (NBDL << 16) | 12;                       /* ১৬ × ৪ KiB */
         return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
     }
@@ -1060,6 +1068,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         f = spin_lock_irqsave(&lk);
         sp = running ? space_locked() : RING_SIZE - 1024 - fifo - 256;
         spin_unlock_irqrestore(&lk, f);
+        if (uaudio_out_active()) sp = uaudio_out_space(rate, channels);   /* ধাপ ৩৪ঘ */
         bi[0] = (int)(sp / (RING_SIZE / NBDL));      /* fragments */
         bi[1] = NBDL;                                /* fragstotal */
         bi[2] = RING_SIZE / NBDL;                    /* fragsize */
@@ -1081,6 +1090,7 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         f = spin_lock_irqsave(&lk);
         v = running && wr_abs > hw_abs ? (int)(wr_abs - hw_abs) : 0;
         spin_unlock_irqrestore(&lk, f);
+        if (uaudio_out_active()) v = (int)uaudio_out_delay(rate, channels);   /* ধাপ ৩৪ঘ: শব্দ-ঘড়ি (rozplay) */
         return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
     case SNDCTL_DSP_GETOPTR: {
         int ci[3];
@@ -1089,6 +1099,11 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
         ci[1] = 0;
         ci[2] = (int)(hw_abs % RING_SIZE);
         spin_unlock_irqrestore(&lk, f);
+        if (uaudio_out_active()) {                   /* ধাপ ৩৪ঘ */
+            uint64_t pb = uaudio_out_played(rate, channels);
+            ci[0] = (int)pb;
+            ci[2] = (int)(pb % RING_SIZE);
+        }
         return ctu(ua, ci, sizeof(ci)) < 0 ? -EFAULT : 0;
     }
     default:
@@ -1193,7 +1208,8 @@ int hda_init(void)
     return info.present;
 }
 
-/* ধাপ ৩৩ড: HDA নেই অথচ USB মাইক লাগানো হলো — রেকর্ডের জন্য /dev/dsp আর /dev/mixer (বাজানো ENODEV) */
+/* ধাপ ৩৩ড: HDA নেই অথচ USB মাইক লাগানো হলো — রেকর্ডের জন্য /dev/dsp আর /dev/mixer
+ * (ধাপ ৩৪ঘ: USB স্পিকার লাগালেও — তখন বাজানোও USB-তে; শুধু মাইক হলে বাজানো ENODEV) */
 void hda_dsp_for_usb_mic(void)
 {
     if (dsp_registered) return;
