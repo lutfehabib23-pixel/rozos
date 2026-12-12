@@ -386,7 +386,7 @@ void smp_dump(int what)
         kprintf("  big kernel lock: taken %llu, waited %llu, now held by %s; syscalls done on other cores: %llu\n",
                 (unsigned long long)takes, (unsigned long long)waits, o ? o->name : "-",
                 (unsigned long long)syscall_ap_kernel_count());
-        kprintf("  syscalls without the big lock (phase 34e-3: pipe/unix read/write, poll, futex, mmap, sleep, time): %llu\n",
+        kprintf("  syscalls without the big lock (34e-3/34e-4: files, pipe/unix, poll, futex, mmap, sleep, time): %llu\n",
                 (unsigned long long)syscall_nobkl_count());
     }
 }

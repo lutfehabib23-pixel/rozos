@@ -72,13 +72,75 @@ void vnode_ref(struct vnode *vn)
     }
 }
 
+/* ---------- ধাপ ৩৪ঙ-৪: ফাইলের syscall BKL ছাড়া ----------
+ * ফাইলসিস্টেমগুলো (ext2/FAT/exFAT/NTFS/tmpfs) নিজের সব অবস্থা vfs_lock-এর ভেতরে রাখে আর নিচে block
+ * স্তর (block_lock) আর ড্রাইভার (নিজের lock) — তাই এদের vnode op BKL ছাড়া চলে। বাকি সব vnode
+ * (devfs-এর ডিভাইস, নেট socket, pty, shm …) এখনো BKL-এর ভরসায়: BKL ছাড়া কেউ ডাকলে op-এর
+ * চারপাশে BKL নেওয়া হয় (vop_*)। নতুন/অজানা op টেবিল = BKL (নিরাপদ দিক)।
+ * BKL নেওয়ার সময় vfs_lock ধরা থাকতে পারে — ঠিক আছে: BKL-ধারী vfs_lock-এর অপেক্ষায় ঘুমালে BKL ছাড়ে। */
+#define NOBKL_OPS_MAX 16
+static const struct vnode_ops *nobkl_ops[NOBKL_OPS_MAX];
+static volatile int n_nobkl_ops;
+static spinlock_t nobkl_ops_lock = SPINLOCK_INIT;
+
+void vfs_nobkl_ops(const struct vnode_ops *ops)
+{
+    uint64_t fl = spin_lock_irqsave(&nobkl_ops_lock);
+    int i;
+    for (i = 0; i < n_nobkl_ops; i++) {
+        if (nobkl_ops[i] == ops) break;
+    }
+    if (i == n_nobkl_ops && n_nobkl_ops < NOBKL_OPS_MAX) {
+        nobkl_ops[n_nobkl_ops] = ops;
+        compiler_barrier();
+        n_nobkl_ops++;
+    }
+    spin_unlock_irqrestore(&nobkl_ops_lock, fl);
+}
+
+static int vop_enter(struct vnode *vn)
+{
+    int i, n;
+    if (!vn || sched_bkl_held()) return 0;
+    n = n_nobkl_ops;
+    for (i = 0; i < n; i++) {
+        if (vn->ops == nobkl_ops[i]) return 0;
+    }
+    sched_bkl_enter();
+    return 1;
+}
+#define VOP_END(t) do { if (t) sched_bkl_exit(); } while (0)
+
+static int64_t vop_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
+{ int t = vop_enter(vn); int64_t r = vn->ops->read(vn, off, buf, len); VOP_END(t); return r; }
+static int64_t vop_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
+{ int t = vop_enter(vn); int64_t r = vn->ops->write(vn, off, buf, len); VOP_END(t); return r; }
+static int vop_truncate(struct vnode *vn, uint64_t size)
+{ int t = vop_enter(vn); int r = vn->ops->truncate(vn, size); VOP_END(t); return r; }
+static int vop_lookup(struct vnode *dir, const char *name, struct vnode **out)
+{ int t = vop_enter(dir); int r = dir->ops->lookup(dir, name, out); VOP_END(t); return r; }
+static int vop_create(struct vnode *dir, const char *name, enum vnode_type type, struct vnode **out)
+{ int t = vop_enter(dir); int r = dir->ops->create(dir, name, type, out); VOP_END(t); return r; }
+static int vop_unlink(struct vnode *dir, const char *name)
+{ int t = vop_enter(dir); int r = dir->ops->unlink(dir, name); VOP_END(t); return r; }
+static int vop_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
+{ int t = vop_enter(dir); int r = dir->ops->readdir(dir, index, out); VOP_END(t); return r; }
+static void vop_release(struct vnode *vn)
+{ int t = vop_enter(vn); vn->ops->release(vn); VOP_END(t); }
+static int vop_poll(struct vnode *vn, int events)
+{ int t = vop_enter(vn); int r = vn->ops->poll(vn, events); VOP_END(t); return r; }
+static int vop_rename(struct vnode *od, const char *on, struct vnode *nd, const char *nn)
+{ int t = vop_enter(od); int r = od->ops->rename(od, on, nd, nn); VOP_END(t); return r; }
+static int vop_setflags(struct vnode *vn, uint32_t flags)
+{ int t = vop_enter(vn); int r = vn->ops->setflags(vn, flags); VOP_END(t); return r; }
+
 void vnode_unref(struct vnode *vn)
 {
     if (!vn || vn->refcount == 0) {
         return;
     }
     if (--vn->refcount == 0 && vn->nlink == 0 && vn->ops && vn->ops->release) {
-        vn->ops->release(vn);
+        vop_release(vn);                     /* ধাপ ৩৪ঙ-৪: ডিভাইস/socket হলে BKL-এ */
     }
 }
 
@@ -204,7 +266,7 @@ static int resolve(const char *path, struct vnode **out, struct mount **mnt_out)
             vnode_unref(cur);
             return -ENOSYS;
         }
-        err = cur->ops->lookup(cur, comp, &next);
+        err = vop_lookup(cur, comp, &next);
         vnode_unref(cur);
         if (err < 0) {
             return err;
@@ -597,7 +659,7 @@ static int do_vfs_open(const char *path, int flags)
             vnode_unref(dir);
             return -EROFS;
         }
-        err = dir->ops->create(dir, name, VNODE_FILE, &vn);
+        err = vop_create(dir, name, VNODE_FILE, &vn);
         vnode_unref(dir);
         if (err < 0) {
             return err;
@@ -633,7 +695,7 @@ static int do_vfs_open(const char *path, int flags)
             vnode_unref(vn);
             return -EROFS;
         }
-        err = vn->ops->truncate(vn, 0);
+        err = vop_truncate(vn, 0);
         if (err < 0) {
             vnode_unref(vn);
             return err;
@@ -725,18 +787,15 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
             goto slow;                           /* ভুলের ফেরত মান আগের পথেই */
         }
         off = f->offset;
-        n = rbuf ? vn->ops->read(vn, off, rbuf, len) : vn->ops->write(vn, off, wbuf, len);
+        n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
         if (n > 0 && vn->type == VNODE_CHARDEV) f->offset = off + (uint64_t)n;
         file_put_nolock(f);
         return n;
     }
 slow:
-    if (nobkl) {                             /* ধাপ ৩৪ঙ-৩: pipe নয় — বাকি সব আগের মতো BKL-এর ভেতরে */
-        sched_bkl_enter();
-        n = do_rw(fd, rbuf, wbuf, len);
-        sched_bkl_exit();
-        return n;
-    }
+    /* ধাপ ৩৪ঙ-৪: BKL ছাড়া এলেও এখানে — vfs_lock-এর ভেতরে ফাইলসিস্টেম চলে, ডিভাইস/socket-এর op vop_*-এ
+     * নিজেই BKL নেয় (৩৪ঙ-৩-এ এখানে পুরোটাই BKL নিয়ে আবার ডাকা হতো) */
+    (void)nobkl;
     LOCK();
     f = get_file(fd);
     if (!f) {
@@ -762,7 +821,7 @@ slow:
         unsigned depth;
         file_ref(f);                         /* অন্য থ্রেড close করলেও description থাকে (৩৪ঙ-৩: lock-এ) */
         depth = kmutex_release_all(&vfs_lock);
-        n = rbuf ? vn->ops->read(vn, off, rbuf, len) : vn->ops->write(vn, off, wbuf, len);
+        n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
         kmutex_relock(&vfs_lock, depth);
         if (n > 0 && vn->type == VNODE_CHARDEV) {
             f->offset = off + (uint64_t)n;     /* ধাপ ১৩: /dev/fb0-এর মতো অবস্থান-নির্ভর ডিভাইস */
@@ -772,7 +831,7 @@ slow:
         return n;
     }
 
-    n = rbuf ? vn->ops->read(vn, off, rbuf, len) : vn->ops->write(vn, off, wbuf, len);
+    n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
     if (n > 0 && vn->type == VNODE_FILE) {
         f->offset = off + (uint64_t)n;
     }
@@ -860,7 +919,7 @@ static int do_vfs_readdir(int fd, struct vfs_dirent *out)
     if (!f->vn->ops->readdir) {
         return -ENOSYS;
     }
-    r = f->vn->ops->readdir(f->vn, f->offset, out);
+    r = vop_readdir(f->vn, f->offset, out);
     if (r > 0) {
         f->offset++;
     }
@@ -891,7 +950,7 @@ static int do_vfs_mkdir(const char *path)
     if (err < 0) {
         return err;
     }
-    if (dir->ops->lookup && dir->ops->lookup(dir, name, &child) == 0) {
+    if (dir->ops->lookup && vop_lookup(dir, name, &child) == 0) {
         vnode_unref(child);
         vnode_unref(dir);
         return -EEXIST;
@@ -900,7 +959,7 @@ static int do_vfs_mkdir(const char *path)
         vnode_unref(dir);
         return -EROFS;
     }
-    err = dir->ops->create(dir, name, VNODE_DIR, &child);
+    err = vop_create(dir, name, VNODE_DIR, &child);
     vnode_unref(dir);
     if (err < 0) {
         return err;
@@ -953,7 +1012,7 @@ static int remove_entry(const char *path, int want_dir)
     if (err < 0) {
         return err;
     }
-    if (!dir->ops->lookup || (err = dir->ops->lookup(dir, name, &child)) < 0) {
+    if (!dir->ops->lookup || (err = vop_lookup(dir, name, &child)) < 0) {
         vnode_unref(dir);
         return err < 0 ? err : -ENOENT;
     }
@@ -967,13 +1026,13 @@ static int remove_entry(const char *path, int want_dir)
         err = -EISDIR;
     } else if (want_dir) {
         struct vfs_dirent de;
-        if (child->ops->readdir && child->ops->readdir(child, 0, &de) > 0) {
+        if (child->ops->readdir && vop_readdir(child, 0, &de) > 0) {
             err = -ENOTEMPTY;
         }
     }
     vnode_unref(child);
     if (err == 0) {
-        err = dir->ops->unlink ? dir->ops->unlink(dir, name) : -EROFS;
+        err = dir->ops->unlink ? vop_unlink(dir, name) : -EROFS;
     }
     vnode_unref(dir);
     return err;
@@ -1004,7 +1063,7 @@ static int do_vfs_rename(const char *oldpath, const char *newpath)
     }
     if (!strcmp(on, ".") || !strcmp(on, "..") || !strcmp(nn, ".") || !strcmp(nn, "..") || !on[0] || !nn[0]) {
         err = -EINVAL;
-    } else if (!od->ops->lookup || (err = od->ops->lookup(od, on, &child)) < 0) {
+    } else if (!od->ops->lookup || (err = vop_lookup(od, on, &child)) < 0) {
         err = err < 0 ? err : -ENOENT;
     } else {
         if (child->covered_by || (child->mount && child == child->mount->root)) {
@@ -1015,7 +1074,7 @@ static int do_vfs_rename(const char *oldpath, const char *newpath)
         vnode_unref(child);
         if (!err && nd->ops->lookup) {           /* ধাপ ১৯ছ: immutable-এর ওপর বসানোও নয় */
             struct vnode *old;
-            if (nd->ops->lookup(nd, nn, &old) == 0) {
+            if (vop_lookup(nd, nn, &old) == 0) {
                 if (old->flags & VN_IMMUTABLE) err = -EPERM;
                 vnode_unref(old);
             }
@@ -1026,7 +1085,7 @@ static int do_vfs_rename(const char *oldpath, const char *newpath)
             } else if (!od->ops->rename) {
                 err = -EXDEV;
             } else {
-                err = od->ops->rename(od, on, nd, nn);
+                err = vop_rename(od, on, nd, nn);
             }
         }
     }
@@ -1084,7 +1143,7 @@ static int do_vfs_truncate(const char *path, uint64_t size)
     } else if (vn->flags & VN_IMMUTABLE) {
         err = -EPERM;                            /* ধাপ ১৯ছ */
     } else {
-        err = vn->ops->truncate ? vn->ops->truncate(vn, size) : -EROFS;
+        err = vn->ops->truncate ? vop_truncate(vn, size) : -EROFS;
     }
     vnode_unref(vn);
     return err;
@@ -1182,7 +1241,7 @@ int vfs_ftruncate(int fd, uint64_t size)
     else if (f->vn->type != VNODE_FILE) r = -EINVAL;
     else if (f->vn->flags & VN_IMMUTABLE) r = -EPERM;   /* ধাপ ১৯ছ */
     else if (!f->vn->ops->truncate) r = -EROFS;
-    else r = f->vn->ops->truncate(f->vn, size);
+    else r = vop_truncate(f->vn, size);
     UNLOCK();
     return r;
 }
@@ -1210,7 +1269,7 @@ int vfs_poll_fd(int fd, int events)
     if (f) {
         vn = f->vn;
         acc = f->flags & O_ACCMODE;
-        r = (vn->ops && vn->ops->poll) ? vn->ops->poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
+        r = (vn->ops && vn->ops->poll) ? vop_poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
         file_put_nolock(f);
         if (acc == O_WRONLY) r &= ~VFS_POLLIN;
         if (acc == O_RDONLY) r &= ~VFS_POLLOUT;
@@ -1232,7 +1291,7 @@ int vfs_poll_fd(int fd, int events)
     acc = f->flags & O_ACCMODE;
     vnode_ref(vn);
     UNLOCK();
-    r = (vn->ops && vn->ops->poll) ? vn->ops->poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
+    r = (vn->ops && vn->ops->poll) ? vop_poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
     if (acc == O_WRONLY) r &= ~VFS_POLLIN;
     if (acc == O_RDONLY) r &= ~VFS_POLLOUT;
     LOCK();
@@ -1278,7 +1337,7 @@ int vfs_setflags(int fd, uint32_t flags)
     else if (flags & ~VN_IMMUTABLE) r = -EOPNOTSUPP;
     else if (f->vn->type != VNODE_FILE && f->vn->type != VNODE_DIR) r = -ENOTTY;
     else if (!f->vn->ops->setflags) r = -EOPNOTSUPP;
-    else r = f->vn->ops->setflags(f->vn, flags);
+    else r = vop_setflags(f->vn, flags);
     UNLOCK();
     return r;
 }

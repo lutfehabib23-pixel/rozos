@@ -1083,7 +1083,15 @@ static int64_t sys_chdir(struct interrupt_frame *f, uint64_t upath, uint64_t a2,
     if (st.type != VNODE_DIR) {
         return -ENOTDIR;
     }
-    normalize_path(path, p->cwd, sizeof(p->cwd));
+    {
+        /* ধাপ ৩৪ঙ-৪: আগে আলাদা জায়গায় বানিয়ে তারপর lock-এ বসানো */
+        char cwd[sizeof(p->cwd)];
+        uint64_t fl;
+        normalize_path(path, cwd, sizeof(cwd));
+        fl = spin_lock_irqsave(&p->cwd_lock);
+        memcpy(p->cwd, cwd, sizeof(cwd));
+        spin_unlock_irqrestore(&p->cwd_lock, fl);
+    }
     return 0;
 }
 
@@ -1091,12 +1099,17 @@ static int64_t sys_getcwd(struct interrupt_frame *f, uint64_t ubuf, uint64_t siz
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
     struct process *p = proc_current();
-    size_t n = strlen(p->cwd) + 1;
+    char cwd[sizeof(p->cwd)];
+    size_t n;
+    uint64_t fl = spin_lock_irqsave(&p->cwd_lock);   /* ধাপ ৩৪ঙ-৪ */
+    memcpy(cwd, p->cwd, sizeof(cwd));
+    spin_unlock_irqrestore(&p->cwd_lock, fl);
+    n = strlen(cwd) + 1;
     (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
     if (size < n) {
         return -ERANGE;
     }
-    if (copy_to_user((void *)(uintptr_t)ubuf, p->cwd, n) < 0) {
+    if (copy_to_user((void *)(uintptr_t)ubuf, cwd, n) < 0) {
         return -EFAULT;
     }
     return (int64_t)n;

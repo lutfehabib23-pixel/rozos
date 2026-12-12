@@ -830,6 +830,7 @@ static const struct vnode_ops exfat_ops = {
 /* ---------- mount ---------- */
 static int exfat_mount(const void *arg, struct vnode **root)
 {
+    vfs_nobkl_ops(&exfat_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
     struct block_device *dev = block_find((const char *)arg);
     struct exfat_fs *fs;
     struct exfat_vnode *r;

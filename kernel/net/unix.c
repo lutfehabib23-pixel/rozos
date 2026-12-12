@@ -96,6 +96,7 @@ int unix_create(int type, struct vnode **out)
 {
     struct usock *s;
     if ((type & 0xF) != 1) return -EPROTONOSUPPORT;        /* শুধু SOCK_STREAM */
+    vfs_nobkl_ops(&unix_ops);                              /* ধাপ ৩৪ঙ-৪: নিজের lock আছে (unix_lock) */
     s = usock_new();
     if (!s) return -ENOMEM;
     if (type & 04000) s->nonblock = 1;                     /* SOCK_NONBLOCK */

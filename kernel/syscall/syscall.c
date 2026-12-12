@@ -216,7 +216,13 @@ void syscall_init(void)
     {
         /* ৩৪ঙ-৩খ: brk 12, mmap 9, munmap 11, mprotect 10 (mm_lock; ভাগ করা পেজ/ফাইলে নিজেই BKL নেয়) */
         /* ৩৪ঙ-৩খ: poll 7, select 23 (pipe/unix নিজেরা দেখে, বাকি fd-র poll BKL-এ) */
-        static const unsigned free_nr[] = { 0, 1, 24, 35, 39, 110, 186, 202, 228, 309, 318, 9, 10, 11, 12, 7, 23 };
+        /* ৩৪ঙ-৪: ফাইলের syscall — open 2, close 3, stat 4, fstat 5, lseek 8, pread64 17, pwrite64 18,
+         * readv 19, writev 20, dup 32, dup2 33, fcntl 72, fsync 74, fdatasync 75, truncate 76, getcwd 79,
+         * chdir 80, rename 82, mkdir 83, rmdir 84, unlink 87, getdents64 217 (vfs_lock-এ; ডিভাইস/socket-এর
+         * op vfs নিজে BKL নিয়ে ডাকে) */
+        static const unsigned free_nr[] = { 0, 1, 24, 35, 39, 110, 186, 202, 228, 309, 318, 9, 10, 11, 12, 7, 23,
+                                            2, 3, 4, 5, 8, 17, 18, 19, 20, 32, 33, 72, 74, 75, 76, 79, 80, 82,
+                                            83, 84, 87, 217 };
         unsigned i;
         for (i = 0; i < sizeof(free_nr) / sizeof(free_nr[0]); i++) syscall_set_nobkl(free_nr[i]);
     }

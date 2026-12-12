@@ -199,6 +199,9 @@ int  vfs_fd_flags(int fd);
 int  vfs_pipe(int fds[2]);
 /* ধাপ ১৩: fd-এ এখন কোন ঘটনা তৈরি (VFS_POLL*); খোলা না থাকলে VFS_POLLNVAL */
 int  vfs_poll_fd(int fd, int events);
+/* ধাপ ৩৪ঙ-৪: এই op টেবিলের vnode BKL ছাড়া চলতে পারে (নিজের অবস্থা vfs_lock/নিজের lock-এ) —
+ * ফাইলসিস্টেম mount-এ, pipe/unix তৈরির সময় জানায়; বাকিদের op-এ vfs নিজে BKL নেয় */
+void vfs_nobkl_ops(const struct vnode_ops *ops);
 /* ধাপ ১৩: খোলা fd-এর মাপ বদলানো (ftruncate) */
 int  vfs_ftruncate(int fd, uint64_t size);
 

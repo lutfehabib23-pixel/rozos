@@ -181,6 +181,8 @@ static void init_end(struct pipe *p, struct vnode *vn, const struct vnode_ops *o
 
 int vfs_pipe(int fds[2])
 {
+    vfs_nobkl_ops(&pipe_rd_ops);             /* ধাপ ৩৪ঙ-৪: নিজের lock আছে */
+    vfs_nobkl_ops(&pipe_wr_ops);
     struct pipe *p = (struct pipe *)kzalloc(sizeof(*p));
     int r, w;
     if (!p) return -ENOMEM;

@@ -174,12 +174,17 @@ int proc_abs_path(const char *in, char *out, size_t size)
         strcpy(out, in);
         return 0;
     }
-    a = strlen(p->cwd);
-    b = strlen(in);
-    if (a + 1 + b + 1 > size) {
-        return -ENAMETOOLONG;
+    {
+        uint64_t fl = spin_lock_irqsave(&p->cwd_lock);   /* ধাপ ৩৪ঙ-৪ */
+        a = strlen(p->cwd);
+        b = strlen(in);
+        if (a + 1 + b + 1 > size) {
+            spin_unlock_irqrestore(&p->cwd_lock, fl);
+            return -ENAMETOOLONG;
+        }
+        strcpy(out, p->cwd);
+        spin_unlock_irqrestore(&p->cwd_lock, fl);
     }
-    strcpy(out, p->cwd);
     if (a > 0 && out[a - 1] != '/') {
         out[a++] = '/';
     }
@@ -287,18 +292,23 @@ int64_t copy_string_from_user(char *dst, const char *usrc, size_t max)
     uint64_t a = (uint64_t)(uintptr_t)usrc;
     size_t n = 0;
 
+    /* ধাপ ৩৪ঙ-৪: পেজ ধরে ধরে ফল্ট-নিরাপদ কপি (ap_copy_user) — BKL ছাড়া চলা ফাইলের syscall-এ
+     * অন্য থ্রেড (BKL ধরে) একই সময়ে পাতাটা সরালে panic নয়, -EFAULT */
     while (n < max) {
-        /* প্রতিটি নতুন পেজে একবার যাচাই */
-        if (n == 0 || ((a + n) & (VMM_PAGE_SIZE - 1)) == 0) {
-            if (!user_range_ok(a + n, 1, 0)) {
-                return -EFAULT;
+        size_t chunk = (size_t)(VMM_PAGE_SIZE - ((a + n) & (VMM_PAGE_SIZE - 1))), i;
+        if (chunk > max - n) chunk = max - n;
+        if (!user_range_ok(a + n, 1, 0)) {
+            return -EFAULT;
+        }
+        if (ap_copy_user(dst + n, usrc + n, chunk) < 0) {
+            return -EFAULT;
+        }
+        for (i = 0; i < chunk; i++) {
+            if (dst[n + i] == '\0') {
+                return (int64_t)(n + i);
             }
         }
-        dst[n] = usrc[n];
-        if (dst[n] == '\0') {
-            return (int64_t)n;
-        }
-        n++;
+        n += chunk;
     }
     return -ENAMETOOLONG;
 }
@@ -597,7 +607,11 @@ int64_t proc_fork(struct interrupt_frame *frame)
     if (!child) {
         return -EAGAIN;
     }
-    strcpy(child->cwd, parent->cwd);
+    {
+        uint64_t fl = spin_lock_irqsave(&parent->cwd_lock);   /* ধাপ ৩৪ঙ-৪ */
+        strcpy(child->cwd, parent->cwd);
+        spin_unlock_irqrestore(&parent->cwd_lock, fl);
+    }
     child->pgid = parent->pgid;              /* ধাপ ১৪ */
     child->sid = parent->sid;
     child->sigignore = parent->sigignore;

@@ -329,6 +329,7 @@ static const struct vnode_ops tmpfs_ops = {
 
 static int tmpfs_mount(const void *arg, struct vnode **root)
 {
+    vfs_nobkl_ops(&tmpfs_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
     struct vnode *vn;
     (void)arg;
     vn = new_node(VNODE_DIR, NULL);

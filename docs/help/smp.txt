@@ -298,6 +298,19 @@ cores at the same time, each with its own small lock:
 - Two cores flushing page tables at once no longer wait for each
   other for up to a second.
 - `uname` now understands -s -n -r -v -m (e.g. `uname -r`).
+
+== Files out of the big lock (phase 34e-4, 0.34.5) ==
+open, close, read/write on files, stat, fstat, lseek, pread/pwrite,
+readv/writev, dup, fcntl, fsync, truncate, getcwd, chdir, rename,
+mkdir, rmdir, unlink, getdents now run without the Big Kernel Lock.
+The file systems (ext2, FAT, exFAT, NTFS, tmpfs) keep their own lock
+(the file-system lock) and the disk cache and disk drivers have
+theirs, so file work on one core no longer stops fork, exec, network
+or terminal work on the other cores. Devices in /dev, network
+sockets, terminals and shared memory are still handled under the big
+lock (the kernel takes it for them by itself). Two programs working
+with files at the same moment still take turns on the file-system
+lock - the next steps split that too.
 == Using all cores in your own program or game (0.31) ==
 The easy way, in games ([[rozgame]]): game_parallel_for(count, fn, data)
 splits count items (particles, enemies, screen rows) into one part per

@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <rozos/vfs.h>
 #include <rozos/sched.h>
+#include <rozos/spinlock.h>
 
 #define PROC_MAX            64
 #define PROC_NAME_MAX       32
@@ -115,6 +116,8 @@ struct process {
     struct thread *wait_thread;     /* wait4-এ ঘুমন্ত থ্রেড */
     struct kmutex mm_lock;          /* brk/mmap/munmap/mprotect — থ্রেডরা একসাথে না বদলায়
                                      * (৩৪ঙ-৩খ: এগুলো এখন BKL ছাড়া; fork-এর কপি আর স্ট্যাক বাড়ানোও নেয়) */
+    spinlock_t cwd_lock;            /* ধাপ ৩৪ঙ-৪: cwd — ফাইলের syscall BKL ছাড়া, এক থ্রেড chdir করলে অন্যজন
+                                     * অর্ধেক-লেখা পথ যেন না পড়ে */
 };
 
 void proc_init(void);
