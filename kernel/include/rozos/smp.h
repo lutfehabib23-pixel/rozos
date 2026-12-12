@@ -40,6 +40,7 @@ struct smp_cpu {
     volatile uint64_t wakeups;               /* hlt থেকে কতবার জাগল */
     uint64_t online_ms;                      /* কখন চালু হলো (বুট থেকে ms) */
     void *gdt, *tss, *ist, *gs_local, *stack;
+    volatile uint64_t dev_irqs;              /* ধাপ ৩৪ঙ-৫: এই কোরে আসা ডিভাইসের ইন্টারাপ্ট (MSI) */
 };
 
 /* বুটে একবার (main.c, bootloader মেমোরি ফেরতের আগে): AP-গুলো জাগানো। ফেরত: চালু কোর
@@ -55,6 +56,7 @@ unsigned smp_this_index(void);
 /* IPI */
 int  smp_send_resched(unsigned index);       /* 0 = পাঠানো হয়েছে */
 int  smp_tlb_shootdown(void);                /* অন্য সব চালু কোরের TLB মোছা; ফেরত: কতজন নিশ্চিত করল */
+int  smp_tlb_shootdown_mask(uint64_t mask);  /* ধাপ ৩৪ঙ-৫: শুধু mask-এর কোর (বিট i = কোর i; ৬৩ = তার পরের সবাই) */
 void smp_stop_others(void);                  /* panic: অন্য কোর থামানো */
 
 /* apic.c-এর টাইমার হ্যান্ডলার থেকে (AP-তে) */

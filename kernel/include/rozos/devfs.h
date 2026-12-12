@@ -26,6 +26,7 @@ int devfs_unregister(const char *name);
 /* ধাপ ১৩: poll() — ডিভাইস এখন কোন ঘটনার জন্য তৈরি (VFS_POLL*); না দিলে IN|OUT ধরা হয় */
 typedef int (*devfs_poll_fn)(void *ctx, int events);
 int devfs_set_poll(const char *name, devfs_poll_fn poll);
+int devfs_set_nobkl(const char *name);   /* ধাপ ৩৪ঙ-৫: ডিভাইসের op BKL ছাড়া (ড্রাইভারের নিজের lock) */
 /* ধাপ ১৩: নাম দিয়ে ডিভাইস চেনা (ioctl/mmap-এ /dev/fb0 ধরার জন্য); না হলে NULL */
 const char *devfs_vnode_name(struct vnode *vn);
 

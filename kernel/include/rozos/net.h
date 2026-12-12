@@ -47,6 +47,12 @@ void net_log_dump(int only_dhcp);         /* ধাপ ২২ঘ/ঙ: kmon `netl
 
 /* বুটে: ড্রাইভার, lwIP, DHCP, netd থ্রেড। ফেরত NIC-এর সংখ্যা */
 int  net_init(void);
+/* ধাপ ৩৪ঙ-৫: lwIP-এর lock (kmutex — অপেক্ষমাণ ঘুমায়)। netd-র লুপ, socket.c-র সব মুখ ও
+ * net_get_info/net_configure এটা ধরে; তাই socket syscall BKL ছাড়া চলে। ক্রম: BKL → vfs_lock → net_lock */
+void     net_lock_enter(void);
+void     net_lock_exit(void);
+unsigned net_unlock_all(void);            /* ঘুমের আগে পুরো ছাড়া (গভীরতা ফেরত) */
+void     net_relock(unsigned depth);
 
 /* ifconfig/kmon-এর জন্য (ঠিকানাগুলো network byte order) */
 struct rozos_netinfo {

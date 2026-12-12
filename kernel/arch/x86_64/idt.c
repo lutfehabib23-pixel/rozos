@@ -1,5 +1,6 @@
 /* rozOS — IDT তৈরি, এক্সেপশন হ্যান্ডলিং ও ইন্টারাপ্ট ডিসপ্যাচ */
 
+#include <rozos/smp.h>                 /* ধাপ ৩৪ঙ-৫ */
 #include <rozos/sched.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -290,6 +291,10 @@ void interrupt_dispatch(struct interrupt_frame *frame)
         }
     }
 
+    if (v >= 0x40 && v < 0xF0) {                 /* ধাপ ৩৪ঙ-৫: কোন কোরে কত ডিভাইস-ইন্টারাপ্ট (kmon cpus) */
+        struct smp_cpu *c = smp_cpu(sched_this_cpu());
+        if (c) c->dev_irqs++;
+    }
     if (v >= PIC_VECTOR_BASE && v < PIC_VECTOR_BASE + PIC_IRQ_COUNT) {
         pic_dispatch(frame);
     } else if (v < IDT_EXCEPTION_COUNT && from_user && user_fault_hook && user_fault_hook(frame)) {

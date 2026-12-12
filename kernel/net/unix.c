@@ -146,10 +146,16 @@ int unix_bind(struct vnode *vn, const char *path)
 int unix_listen(struct vnode *vn, int backlog)
 {
     struct usock *s = (struct usock *)vn->fs_data;
+    uint64_t fl;
     if (!s->path[0]) return -EDESTADDRREQ;
-    if (s->state != US_NEW && s->state != US_LISTEN) return -EINVAL;
+    fl = spin_lock_irqsave(&unix_lock);          /* ধাপ ৩৪ঙ-৫: listen-ও BKL ছাড়া — connect-এর সাথে একসাথে */
+    if (s->state != US_NEW && s->state != US_LISTEN) {
+        spin_unlock_irqrestore(&unix_lock, fl);
+        return -EINVAL;
+    }
     s->state = US_LISTEN;
     s->backlog = backlog < 1 ? 1 : backlog > UNIX_BACKLOG ? UNIX_BACKLOG : backlog;
+    spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
 }
 

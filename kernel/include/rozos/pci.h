@@ -63,6 +63,9 @@ int     pci_enable_msi(const struct pci_device *d, uint8_t vector, uint32_t apic
 void    pci_disable_msi(const struct pci_device *d);   /* MSI আর MSI-X দুটোই বন্ধ */
 int     pci_enable_msix(const struct pci_device *d, uint8_t vector, uint32_t apic_id);   /* ধাপ ২০ঙ-২ */
 int     pci_enable_msi_any(const struct pci_device *d, uint8_t vector, uint32_t apic_id); /* 1 MSI, 2 MSI-X, -1 নেই */
+/* ধাপ ৩৪ঙ-৫: AP জাগার পরে একবার — চালু MSI-গুলো AP-তে পালাক্রমে (ফেরত: কয়টা); kmon cpus-এর তালিকা */
+int     pci_msi_spread(void);
+void    pci_msi_dump(void);
 
 const char *pci_class_name(uint8_t class_code, uint8_t subclass);
 

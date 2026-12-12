@@ -46,6 +46,38 @@ struct nic {
 static struct nic nics[NET_MAX_DEVICES];
 static int nic_count;
 static int lwip_ready;
+
+/* ---------- ধাপ ৩৪ঙ-৫: net_lock ----------
+ * আগে lwIP-কে রক্ষা করত BKL (সব syscall + netd)। এখন নিজের kmutex: অপেক্ষমাণ ঘুমায় (BKL-ও ছাড়ে),
+ * তাই netd (BKL ধরে) আর BKL-ছাড়া socket syscall-এর মধ্যে আটকে যাওয়া নেই।
+ * ক্রম: BKL → vfs_lock → net_lock। net_lock ধরে vfs-এ ঢোকা নিষেধ (resolv.conf লেখা তাই lock-এর বাইরে)। */
+static struct kmutex net_lock = KMUTEX_INIT("net");
+
+void net_lock_enter(void) { kmutex_lock(&net_lock); }
+void net_lock_exit(void)  { kmutex_unlock(&net_lock); }
+
+unsigned net_unlock_all(void)
+{
+    int w = net_lock.waiting > 0;
+    unsigned d = kmutex_release_all(&net_lock);
+    if (d && w) sched_event();                   /* kmutex_unlock-এর মতো: অপেক্ষমাণকে জাগানো */
+    return d;
+}
+
+void net_relock(unsigned depth)
+{
+    kmutex_relock(&net_lock, depth);
+}
+
+/* kmon/বুটের তথ্য: ঘুমানো না গেলে (শিডিউলারের আগে, প্যানিক) শুধু চেষ্টা — না পেলে lock ছাড়াই পড়া */
+static int info_lock(void)
+{
+    if (sched_can_sleep()) {
+        kmutex_lock(&net_lock);
+        return 1;
+    }
+    return kmutex_trylock(&net_lock);
+}
 static uint8_t rx_frame[NET_FRAME_MAX + 64];
 static uint32_t rand_state = 0x2545F491;
 
@@ -178,6 +210,7 @@ void net_log_dump(int only_dhcp)
 {
     unsigned i, n;
     int k;
+    int locked = info_lock();                    /* ধাপ ৩৪ঙ-৫ */
     n = evt_total < EVT_N ? evt_total : EVT_N;
     kprintf("  events (since boot, oldest first):\n");
     for (i = evt_total - n; i < evt_total; i++)
@@ -199,6 +232,7 @@ void net_log_dump(int only_dhcp)
         kprintf("  %s: DHCP state %d, tries %d%s\n", nics[k].dev->name, d ? d->state : -1, d ? d->tries : 0,
                 d ? " (6 selecting, 1 requesting, 10 bound, 12 backing off)" : " (DHCP off)");
     }
+    if (locked) kmutex_unlock(&net_lock);
 }
 
 /* ---------- netif ---------- */
@@ -250,19 +284,29 @@ int net_register_device(struct net_device *dev)
 
 /* ---------- DNS → /etc/resolv.conf ---------- */
 
+/* ধাপ ৩৪ঙ-৫: দুই ভাগে — লেখা তৈরি net_lock-এর ভেতরে (lwIP পড়া), ফাইলে লেখা lock-এর বাইরে
+ * (vfs_lock → net_lock ক্রম ভাঙা যাবে না)। শুধু netd ডাকে, তাই বাফারের আলাদা lock লাগে না। */
+static char resolv_buf[64];
+static int resolv_len;
+
 static void write_resolv_conf(void)
 {
     const ip_addr_t *d = dns_getserver(0);
-    char buf[64];
-    int fd, n;
 
     if (!d || ip_addr_isany(d)) {
         return;
     }
-    n = ksnprintf(buf, sizeof(buf), "nameserver %s\n", ipaddr_ntoa(d));
+    resolv_len = ksnprintf(resolv_buf, sizeof(resolv_buf), "nameserver %s\n", ipaddr_ntoa(d));
+}
+
+static void flush_resolv_conf(void)
+{
+    int fd, n = resolv_len;
+    if (n <= 0) return;
+    resolv_len = 0;
     fd = vfs_open("/etc/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC);
     if (fd >= 0) {
-        vfs_write(fd, buf, (size_t)n);
+        vfs_write(fd, resolv_buf, (size_t)n);
         vfs_close(fd);
     }
 }
@@ -353,9 +397,11 @@ static void net_check_irqs(struct nic *n)
     uint64_t now = timer_uptime_ms();
     if (!d->irq_vector || now - n->chk_ms < 3000) return;
     if (n->frames - n->chk_frames >= 20 && d->irqs == n->chk_irqs) {
+        sched_bkl_enter();                       /* ৩৪ঙ-৫: netd BKL ছাড়া চলে — PCI config-এর পথ BKL-এ */
         d->irq_enable(d, 0);
         pci_disable_msi(d->pci);
         d->irq_vector = 0;
+        sched_bkl_exit();
         kprintf("[WARN] net: %s sends no interrupts - polling it every 1 ms\n", d->name);
         net_event("%s: no interrupts seen - back to polling", d->name);
     }
@@ -370,7 +416,14 @@ static int netd(void *arg)
 {
     int i;
     (void)arg;
+    /* ধাপ ৩৪ঙ-৫: কার্নেল থ্রেড BKL নিয়ে শুরু হয় — netd তা ছেড়ে দেয়। lwIP এখন net_lock-এ; BKL ধরে থাকলে
+     * ঘটনা ঘন ঘন এলে (sched_wait_event সাথে সাথে ফেরে) netd ঘুমাত না, BKL-ও ছাড়ত না — বাকি সব কোর
+     * BKL-এর অপেক্ষায় আটকে থাকত (QEMU-তে ৮ কোরে দেখা গেছে) */
+    sched_bkl_exit();
     for (;;) {
+        int all_irq;
+        u32_t sleep_ms = 1;
+        net_lock_enter();                        /* ধাপ ৩৪ঙ-৫: lwIP ছোঁয়ার পুরো অংশ */
         for (i = 0; i < nic_count; i++) {
             struct nic *n = &nics[i];
             size_t len;
@@ -418,20 +471,22 @@ static int netd(void *arg)
         sys_check_timeouts();
         /* ধাপ ২০ঙ: সব কার্ড ইন্টারাপ্ট-মোডে থাকলে ঘটনা পর্যন্ত ঘুম (ফ্রেম, কারও syscall — যেমন send —
          * বা lwIP-এর পরের টাইমার); না হলে আগের মতো ১ ms */
-        {
-            int all_irq = nic_count > 0;
-            for (i = 0; i < nic_count; i++) {
-                net_check_irqs(&nics[i]);
-                if (!nics[i].dev->irq_vector) all_irq = 0;
-            }
-            if (all_irq) {
-                u32_t ms = sys_timeouts_sleeptime();
-                if (ms > NET_IDLE_MS) ms = NET_IDLE_MS;
-                if (ms < 1) ms = 1;
-                sched_wait_event(ms);
-            } else {
-                sched_sleep_ms(1);
-            }
+        sleep_ms = sys_timeouts_sleeptime();
+        net_lock_exit();                         /* ৩৪ঙ-৫: ঘুমের আগে ছাড়া */
+        flush_resolv_conf();
+        all_irq = nic_count > 0;
+        for (i = 0; i < nic_count; i++) {
+            net_check_irqs(&nics[i]);            /* ৩৪ঙ-৫: lock-এর বাইরে (দরকারে BKL নেয়) */
+            if (!nics[i].dev->irq_vector) all_irq = 0;
+        }
+        if (all_irq) {
+            if (sleep_ms > NET_IDLE_MS) sleep_ms = NET_IDLE_MS;
+            if (sleep_ms < 1) sleep_ms = 1;
+        }
+        if (all_irq) {
+            sched_wait_event(sleep_ms);
+        } else {
+            sched_sleep_ms(1);
         }
     }
     return 0;
@@ -483,11 +538,13 @@ int net_get_info(int index, struct rozos_netinfo *out)
 {
     struct nic *n;
     const ip_addr_t *d;
+    int locked;
 
     if (index < 0 || index >= nic_count) {
         return -ENODEV;
     }
     n = &nics[index];
+    locked = info_lock();                        /* ধাপ ৩৪ঙ-৫ */
     memset(out, 0, sizeof(*out));
     strncpy(out->name, n->dev->name, sizeof(out->name) - 1);
     strncpy(out->driver, n->dev->driver ? n->dev->driver : "?", sizeof(out->driver) - 1);
@@ -511,10 +568,11 @@ int net_get_info(int index, struct rozos_netinfo *out)
     out->tx_bytes = n->dev->tx_bytes;
     out->rx_dropped = n->dev->rx_dropped;
     out->tx_errors = n->dev->tx_errors;
+    if (locked) kmutex_unlock(&net_lock);
     return 0;
 }
 
-int net_configure(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns)
+static int net_configure_l(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns)
 {
     struct nic *n;
     ip4_addr_t a, m, g;
@@ -545,6 +603,15 @@ int net_configure(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns)
     }
     n->announced = 0;                            /* netd বার্তা দেখাবে ও resolv.conf লিখবে */
     return 0;
+}
+
+int net_configure(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns)
+{
+    int r;
+    net_lock_enter();                            /* ধাপ ৩৪ঙ-৫ */
+    r = net_configure_l(ip, netmask, gateway, dns);
+    net_lock_exit();
+    return r;
 }
 
 int net_ready(void)

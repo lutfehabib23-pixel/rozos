@@ -8,6 +8,8 @@
 #include <rozos/timer.h>
 #include <arch/x86_64/io.h>
 #include <rozos/vmm.h>
+#include <rozos/smp.h>
+#include <rozos/spinlock.h>
 
 #define PCI_CONFIG_ADDRESS 0xCF8
 #define PCI_CONFIG_DATA    0xCFC
@@ -123,12 +125,126 @@ int pci_enable_msix(const struct pci_device *d, uint8_t vector, uint32_t apic_id
     return 0;
 }
 
+/* ---------- ধাপ ৩৪ঙ-৫: ইন্টারাপ্ট বিভিন্ন কোরে ----------
+ * ড্রাইভারগুলো বুটে (AP জাগার আগে) MSI চালু করে CPU 0-র দিকে। এখানে মনে রাখা হয় কোন ডিভাইস কোন
+ * ভেক্টরে; AP জাগার পরে pci_msi_spread() ঠিকানাটা (কোন LAPIC) বদলে AP-গুলোতে পালাক্রমে ছড়িয়ে দেয়।
+ * ISR-গুলো (net/xhci/nvme/ahci) শুধু কারণ মোছে আর অপেক্ষমাণকে জাগায় (spinlock/atomic) — যেকোনো
+ * কোরে নিরাপদ। nosmpk-এ ছড়ানো হয় না (সেখানে AP-তে ইন্টারাপ্ট এলে থ্রেড CPU 0-তে সরে যায়)।
+ * বুটে `irqcpu0` = আগের মতো সব CPU 0-তে। */
+#define PCI_MSI_MAX 16
+struct msi_ent {
+    const struct pci_device *d;
+    uint8_t vector, kind;                        /* kind: 1 MSI, 2 MSI-X */
+    uint32_t apic;                               /* এখনকার লক্ষ্য LAPIC */
+    int cpu;                                     /* ছড়ানোর পরে কোন কোর (-1 = আগের মতো) */
+};
+static struct msi_ent msi_reg[PCI_MSI_MAX];
+static unsigned msi_n;
+static int msi_spread_done;
+static spinlock_t msi_lock = SPINLOCK_INIT;
+
+static struct msi_ent *msi_find(const struct pci_device *d)
+{
+    unsigned i;
+    for (i = 0; i < msi_n; i++) {
+        if (msi_reg[i].d == d) return &msi_reg[i];
+    }
+    return NULL;
+}
+
+/* চালু থাকা MSI/MSI-X-এর শুধু ঠিকানা (LAPIC) বদলানো — ভেক্টর আর চালু/বন্ধ অবস্থা যেমন ছিল */
+static void msi_retarget(const struct pci_device *d, int kind, uint32_t apic_id)
+{
+    if (kind == 1) {
+        uint8_t cap = pci_find_cap(d, 0x05);
+        if (cap) pci_write32(d, (uint8_t)(cap + 4), 0xFEE00000u | ((apic_id & 0xFF) << 12));   /* এক লেখায় */
+    } else if (kind == 2) {
+        uint8_t cap = pci_find_cap(d, 0x11);
+        uint32_t tbl, bir;
+        volatile uint32_t *e;
+        if (!cap) return;
+        tbl = pci_read32(d, (uint8_t)(cap + 4));
+        bir = tbl & 7;
+        if (bir > 5 || !d->bar[bir] || d->bar_is_io[bir]) return;
+        e = (volatile uint32_t *)vmm_map_mmio(d->bar[bir] + (tbl & ~7u), 4096);
+        if (!e) return;
+        e[3] = 1;                                 /* লেখার সময় ঘরটা mask (জমা ইন্টারাপ্ট পরে আসে) */
+        e[0] = 0xFEE00000u | ((apic_id & 0xFF) << 12);
+        e[1] = 0;
+        e[3] = 0;
+    }
+}
+
 /* আগে MSI, না থাকলে MSI-X। ফেরত 1 = MSI, 2 = MSI-X, -1 = কোনোটাই নেই */
 int pci_enable_msi_any(const struct pci_device *d, uint8_t vector, uint32_t apic_id)
 {
-    if (pci_enable_msi(d, vector, apic_id) == 0) return 1;
-    if (pci_enable_msix(d, vector, apic_id) == 0) return 2;
-    return -1;
+    int kind = -1;
+    struct msi_ent *m;
+    uint64_t fl = spin_lock_irqsave(&msi_lock);
+    m = msi_find(d);
+    if (m && msi_spread_done && m->cpu >= 0) apic_id = m->apic;   /* ৩৪ঙ-৫: আবার চালু হলেও ছড়ানো কোরেই */
+    spin_unlock_irqrestore(&msi_lock, fl);
+    if (pci_enable_msi(d, vector, apic_id) == 0) kind = 1;
+    else if (pci_enable_msix(d, vector, apic_id) == 0) kind = 2;
+    if (kind < 0) return -1;
+    fl = spin_lock_irqsave(&msi_lock);
+    m = msi_find(d);
+    if (!m && msi_n < PCI_MSI_MAX) {
+        m = &msi_reg[msi_n++];
+        m->d = d;
+        m->cpu = -1;
+    }
+    if (m) {
+        m->vector = vector;
+        m->kind = (uint8_t)kind;
+        m->apic = apic_id;
+    }
+    spin_unlock_irqrestore(&msi_lock, fl);
+    return kind;
+}
+
+int pci_msi_spread(void)
+{
+    unsigned i, ncpu = smp_cpu_count(), nap = 0, k = 0, moved = 0;
+    unsigned ap[64];
+    uint64_t fl;
+    for (i = 1; i < ncpu && nap < 64; i++) {
+        struct smp_cpu *c = smp_cpu(i);
+        if (c && c->state == SMP_ONLINE) ap[nap++] = i;
+    }
+    if (nap == 0) return 0;
+    fl = spin_lock_irqsave(&msi_lock);
+    for (i = 0; i < msi_n; i++) {
+        struct msi_ent *m = &msi_reg[i];
+        unsigned cpu = ap[k++ % nap];
+        struct smp_cpu *c = smp_cpu(cpu);
+        m->cpu = (int)cpu;
+        m->apic = c->lapic_id;
+        msi_retarget(m->d, m->kind, m->apic);
+        moved++;
+    }
+    msi_spread_done = 1;
+    spin_unlock_irqrestore(&msi_lock, fl);
+    for (i = 0; i < msi_n; i++) {
+        const struct pci_device *d = msi_reg[i].d;
+        kprintf("[irq] %02x:%02x.%u vector 0x%02x (%s) -> CPU %d\n", d->bus, d->slot, d->func,
+                msi_reg[i].vector, msi_reg[i].kind == 2 ? "MSI-X" : "MSI", msi_reg[i].cpu);
+    }
+    return (int)moved;
+}
+
+void pci_msi_dump(void)
+{
+    unsigned i;
+    if (msi_n == 0) {
+        kprintf("  device interrupts (MSI): none\n");
+        return;
+    }
+    for (i = 0; i < msi_n; i++) {
+        const struct pci_device *d = msi_reg[i].d;
+        kprintf("  device interrupt %02x:%02x.%u vector 0x%02x %-5s -> CPU %d\n", d->bus, d->slot, d->func,
+                msi_reg[i].vector, msi_reg[i].kind == 2 ? "MSI-X" : "MSI", msi_reg[i].cpu < 0 ? 0 : msi_reg[i].cpu);
+    }
 }
 
 /* ধাপ ২২ */

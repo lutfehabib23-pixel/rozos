@@ -66,7 +66,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.34.5-phase34e4"
+#define ROZOS_VERSION "0.34.6-phase34e5"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -1112,6 +1112,15 @@ void kmain(void)
         else print_warn(msg);
         /* ধাপ ২০খ: অন্য কোরেও প্রোগ্রাম চলবে; `smpidle` = ২০ক-র মতো কোর জাগে কিন্তু বসে থাকে */
         sched_enable_aps(!cmdline_has("smpidle"));
+        /* ধাপ ৩৪ঙ-৫: ডিভাইসের ইন্টারাপ্ট (NIC/USB/NVMe/SATA) AP-গুলোতে ছড়ানো; `irqcpu0` = আগের মতো CPU 0 */
+        if (smp_online_count() > 1 && sched_aps_enabled() && sched_smp_kernel() && !cmdline_has("irqcpu0")) {
+            char im[64];
+            int nm = pci_msi_spread();
+            if (nm > 0) {
+                ksnprintf(im, sizeof(im), "Device interrupts: %d spread over the other cores", nm);
+                print_ok(im);
+            }
+        }
         if (smp_online_count() > 1) {
             print_ok(!sched_aps_enabled() ? "Scheduler: other cores stay idle (smpidle)"
                      : sched_smp_kernel() ? "Scheduler: programs and kernel work on all cores (Big Kernel Lock)"

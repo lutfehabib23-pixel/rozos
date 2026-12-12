@@ -17,6 +17,7 @@ Boot options, all to go back step by step if a PC has trouble:
   smpidle   wake them, but run programs only on CPU 0
   nosmpk    kernel work only on CPU 0 (no 34e-2 big kernel lock)
   bklall    every system call under the big lock (no 34e-3)
+  irqcpu0   all device interrupts on CPU 0 (no 34e-5 spreading)
   noapsys   every syscall on CPU 0 (no 20f)
   netpoll   network card polled every 1 ms (no interrupts)
   usbpoll   USB polled (no interrupts)
@@ -311,6 +312,22 @@ sockets, terminals and shared memory are still handled under the big
 lock (the kernel takes it for them by itself). Two programs working
 with files at the same moment still take turns on the file-system
 lock - the next steps split that too.
+== Network, sound and interrupts on all cores (phase 34e-5, 0.34.6) ==
+- Network: the network stack (lwIP) has its own lock now. socket,
+  connect, accept, send/recv, bind, listen, setsockopt and the rest no
+  longer take the big lock, and neither does read/write/poll on a
+  socket. The network thread (netd) also runs without the big lock.
+- Sound: /dev/dsp (play, rec, the Music app) has its own lock. Playing
+  and recording do not wait for the big lock; `volume` still works
+  while a long sound is playing. USB speakers/microphones still use the
+  big lock (they share the USB driver).
+- Interrupts: after the other cores wake up, the interrupts of the
+  network card, USB controller, SATA and NVMe disks are given to the
+  other cores in turn (CPU 1, 2, 3...), so CPU 0 (desktop, clock) has
+  less to do. `kmon cpus` shows which core gets which device and how
+  many interrupts each core received. Boot option `irqcpu0` = all on
+  CPU 0 again. Not done with `nosmpk` (there the kernel works only on
+  CPU 0).
 == Using all cores in your own program or game (0.31) ==
 The easy way, in games ([[rozgame]]): game_parallel_for(count, fn, data)
 splits count items (particles, enemies, screen rows) into one part per

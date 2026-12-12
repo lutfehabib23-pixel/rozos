@@ -81,6 +81,7 @@ struct vnode_ops {
 
 /* ধাপ ১৯ছ: vnode->flags (Linux-এর FS_*_FL-এর একই মান) */
 #define VN_IMMUTABLE 0x00000010u   /* মোছা, নাম বদল, লেখা, truncate — সব -EPERM */
+#define VN_NOBKL     0x80000000u   /* ধাপ ৩৪ঙ-৫: কার্নেলের নিজের — এই vnode-এর op নিজের lock-এ (BKL নয়); ডিস্কে যায় না */
 
 struct mount;
 

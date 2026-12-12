@@ -718,7 +718,9 @@ static void cmd_nic(void)
                 (unsigned long long)d->rx_packets, (unsigned long long)d->tx_packets,
                 (unsigned long long)d->rx_dropped, (unsigned long long)d->tx_errors);
         if (d->diag) {
+            net_lock_enter();                    /* ধাপ ৩৪ঙ-৫: netd BKL ছাড়া কার্ড ছোঁয় (PHY পড়া একসাথে নয়) */
             d->diag(d);
+            net_lock_exit();
         }
     }
     if (i == 0) {

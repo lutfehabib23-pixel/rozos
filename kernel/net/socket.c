@@ -134,13 +134,18 @@ static void wake(struct sock *s)
     }
 }
 
-/* ready(s) সত্য না হওয়া পর্যন্ত অপেক্ষা। timeout_ms = 0 মানে চিরকাল */
+/* ready(s) সত্য না হওয়া পর্যন্ত অপেক্ষা। timeout_ms = 0 মানে চিরকাল
+ * ধাপ ৩৪ঙ-৫: ডাকা হয় net_lock ধরে। ঘুমানোর আগে অবস্থা (BLOCKED/SLEEPING) বসানো হয় lock-এর ভেতরে,
+ * তারপর net_lock পুরো ছেড়ে schedule() — netd-র callback (wake) মাঝখানে এলে অবস্থা READY হয়ে যায়,
+ * তাই সংকেত হারায় না (futex-এর মতো)। জেগে আবার net_lock। */
 static int wait_for(struct sock *s, int (*ready)(struct sock *), uint64_t timeout_ms, int nonblock)
 {
     uint64_t deadline = timeout_ms ? timer_uptime_ms() + timeout_ms : 0;
 
     while (!ready(s)) {
         uint64_t flags;
+        unsigned depth;
+        struct thread *me = sched_current();
         if (sched_should_abort()) {
             return -EINTR;
         }
@@ -151,17 +156,20 @@ static int wait_for(struct sock *s, int (*ready)(struct sock *), uint64_t timeou
             return -ETIMEDOUT;
         }
         flags = cpu_irq_save();
-        s->waiter = sched_current();
-        if (!ready(s)) {
-            if (deadline) {
-                uint64_t left = deadline - timer_uptime_ms();
-                sched_sleep_ms(left > 1000 ? 1000 : (left ? left : 1));
-            } else {
-                sched_block();
-            }
+        s->waiter = me;
+        if (deadline) {
+            uint64_t left = deadline - timer_uptime_ms(), hz = timer_frequency(), ms;
+            ms = left > 1000 ? 1000 : (left ? left : 1);
+            me->wake_tick = timer_ticks() + (hz ? (ms * hz + 999) / 1000 : ms);
+            me->state = THREAD_SLEEPING;
+        } else {
+            me->state = THREAD_BLOCKED;
         }
-        s->waiter = NULL;
+        depth = net_unlock_all();
+        schedule();
         cpu_irq_restore(flags);
+        net_relock(depth);
+        if (s->waiter == me) s->waiter = NULL;
     }
     return 0;
 }
@@ -339,7 +347,7 @@ static u8_t raw_recv_cb(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip
 
 /* ---------- তৈরি ও বন্ধ ---------- */
 
-int sock_create(int domain, int type, int protocol, struct vnode **out)
+static int sock_create_l(int domain, int type, int protocol, struct vnode **out)
 {
     struct sock *s;
     int nonblock = (type & SOCK_NONBLOCK) != 0;
@@ -353,6 +361,7 @@ int sock_create(int domain, int type, int protocol, struct vnode **out)
     if (type == SOCK_RAW && protocol != IPPROTO_ICMP) return -EPROTONOSUPPORT;
     if (type != SOCK_STREAM && type != SOCK_DGRAM && type != SOCK_RAW) return -EPROTOTYPE;
 
+    vfs_nobkl_ops(&sock_ops);                    /* ধাপ ৩৪ঙ-৫: নিজের lock আছে (net_lock) */
     s = sock_alloc(type, protocol);
     if (!s) {
         return -ENOMEM;
@@ -427,7 +436,7 @@ static void sock_destroy(struct sock *s)
 
 static int not_connecting(struct sock *s) { return s->state != SS_CONNECTING; }
 
-int sock_bind(struct sock *s, uint32_t ip, uint16_t port)
+static int sock_bind_l(struct sock *s, uint32_t ip, uint16_t port)
 {
     ip_addr_t a;
     err_t e;
@@ -444,7 +453,7 @@ int sock_bind(struct sock *s, uint32_t ip, uint16_t port)
     return lwip_err(e);
 }
 
-int sock_connect(struct sock *s, uint32_t ip, uint16_t port)
+static int sock_connect_l(struct sock *s, uint32_t ip, uint16_t port)
 {
     ip_addr_t a;
     int r;
@@ -482,14 +491,14 @@ int sock_connect(struct sock *s, uint32_t ip, uint16_t port)
     return 0;
 }
 
-int sock_listen(struct sock *s, int backlog)
+static int sock_listen_l(struct sock *s, int backlog)
 {
     struct tcp_pcb *lp;
     if (s->type != SOCK_STREAM) return -EOPNOTSUPP;
     if (s->state == SS_LISTENING) { s->backlog = backlog; return 0; }
     if (s->state != SS_NEW || !s->pcb.tcp) return -EINVAL;
     if (!s->bound) {
-        int r = sock_bind(s, 0, 0);
+        int r = sock_bind_l(s, 0, 0);
         if (r < 0) return r;
     }
     if (backlog < 1) backlog = 1;
@@ -510,7 +519,7 @@ int sock_listen(struct sock *s, int backlog)
 
 static int has_pending(struct sock *s) { return s->npending > 0; }
 
-int sock_accept(struct sock *s, struct vnode **out, uint32_t *ip, uint16_t *port)
+static int sock_accept_l(struct sock *s, struct vnode **out, uint32_t *ip, uint16_t *port)
 {
     struct sock *c;
     int r;
@@ -542,7 +551,7 @@ static int tcp_readable(struct sock *s)
 
 static int dgram_ready(struct sock *s) { return s->dq_count > 0; }
 
-int64_t sock_send(struct sock *s, const void *buf, size_t len, int flags,
+static int64_t sock_send_l(struct sock *s, const void *buf, size_t len, int flags,
                   int has_addr, uint32_t ip, uint16_t port)
 {
     const uint8_t *p = (const uint8_t *)buf;
@@ -567,7 +576,11 @@ int64_t sock_send(struct sock *s, const void *buf, size_t len, int flags,
             e = tcp_write(s->pcb.tcp, p + done, (u16_t)n, TCP_WRITE_FLAG_COPY);
             if (e == ERR_MEM) {
                 tcp_output(s->pcb.tcp);
-                sched_sleep_ms(1);                   /* কিউ খালি হওয়ার সুযোগ */
+                {                                    /* ৩৪ঙ-৫: ঘুমের সময় net_lock ছাড়া (netd-কে চলতে দেওয়া) */
+                    unsigned d = net_unlock_all();
+                    sched_sleep_ms(1);               /* কিউ খালি হওয়ার সুযোগ */
+                    net_relock(d);
+                }
                 continue;
             }
             if (e != ERR_OK) return done ? (int64_t)done : lwip_err(e);
@@ -598,7 +611,7 @@ int64_t sock_send(struct sock *s, const void *buf, size_t len, int flags,
     }
 }
 
-int64_t sock_recv(struct sock *s, void *buf, size_t len, int flags, uint32_t *ip, uint16_t *port)
+static int64_t sock_recv_l(struct sock *s, void *buf, size_t len, int flags, uint32_t *ip, uint16_t *port)
 {
     int peek = (flags & MSG_PEEK) != 0, r;
 
@@ -641,14 +654,14 @@ int64_t sock_recv(struct sock *s, void *buf, size_t len, int flags, uint32_t *ip
     }
 }
 
-int sock_shutdown(struct sock *s, int how)
+static int sock_shutdown_l(struct sock *s, int how)
 {
     if (s->type != SOCK_STREAM) return 0;
     if (!s->pcb.tcp || s->state != SS_CONNECTED) return -ENOTCONN;
     return lwip_err(tcp_shutdown(s->pcb.tcp, how == 0 || how == 2, how == 1 || how == 2));
 }
 
-int sock_name(struct sock *s, int peer, uint32_t *ip, uint16_t *port)
+static int sock_name_l(struct sock *s, int peer, uint32_t *ip, uint16_t *port)
 {
     *ip = 0;
     *port = 0;
@@ -676,7 +689,7 @@ static uint64_t timeval_ms(const void *val, size_t len)
     return (uint64_t)tv[0] * 1000 + (uint64_t)tv[1] / 1000;
 }
 
-int sock_setopt(struct sock *s, int level, int name, const void *val, size_t len)
+static int sock_setopt_l(struct sock *s, int level, int name, const void *val, size_t len)
 {
     int on = 0;
     if (len >= sizeof(int)) memcpy(&on, val, sizeof(int));
@@ -707,7 +720,7 @@ int sock_setopt(struct sock *s, int level, int name, const void *val, size_t len
     return -ENOPROTOOPT;
 }
 
-int sock_getopt(struct sock *s, int level, int name, void *val, size_t *len)
+static int sock_getopt_l(struct sock *s, int level, int name, void *val, size_t *len)
 {
     int v;
     if (level != SOL_SOCKET || *len < sizeof(int)) return -ENOPROTOOPT;
@@ -737,11 +750,13 @@ static int64_t sock_vn_write(struct vnode *vn, uint64_t off, const void *buf, si
 
 static void sock_vn_release(struct vnode *vn)
 {
+    net_lock_enter();                            /* ধাপ ৩৪ঙ-৫ */
     sock_destroy((struct sock *)vn->fs_data);
+    net_lock_exit();
 }
 
 /* ধাপ ১৩: poll() — এখনই পড়া/লেখা যাবে কিনা (আটকে না থেকে) */
-static int sock_vn_poll(struct vnode *vn, int events)
+static int sock_vn_poll_l(struct vnode *vn, int events)
 {
     struct sock *s = (struct sock *)vn->fs_data;
     int r = 0;
@@ -763,6 +778,41 @@ static int sock_vn_poll(struct vnode *vn, int events)
     }
     return r;
 }
+
+/* ---------- ধাপ ৩৪ঙ-৫: বাইরের মুখ — প্রতিটা net_lock ধরে (BKL ছাড়া syscall) ----------
+ * lwIP (NO_SYS) এক সময়ে একজনই ছোঁয় — netd বা এই ফাংশনগুলো। callback চলে netd-র ভেতরে (lock ধরা)। */
+static int sock_vn_poll(struct vnode *vn, int events)
+{
+    int r;
+    net_lock_enter();
+    r = sock_vn_poll_l(vn, events);
+    net_lock_exit();
+    return r;
+}
+
+#define NET_WRAP(rt, name, params, args)            \
+    rt name params                                  \
+    {                                               \
+        rt r_;                                      \
+        net_lock_enter();                           \
+        r_ = name##_l args;                         \
+        net_lock_exit();                            \
+        return r_;                                  \
+    }
+
+NET_WRAP(int, sock_create, (int domain, int type, int protocol, struct vnode **out), (domain, type, protocol, out))
+NET_WRAP(int, sock_bind, (struct sock *s, uint32_t ip, uint16_t port), (s, ip, port))
+NET_WRAP(int, sock_connect, (struct sock *s, uint32_t ip, uint16_t port), (s, ip, port))
+NET_WRAP(int, sock_listen, (struct sock *s, int backlog), (s, backlog))
+NET_WRAP(int, sock_accept, (struct sock *s, struct vnode **out, uint32_t *ip, uint16_t *port), (s, out, ip, port))
+NET_WRAP(int64_t, sock_send, (struct sock *s, const void *buf, size_t len, int flags, int has_addr, uint32_t ip, uint16_t port),
+         (s, buf, len, flags, has_addr, ip, port))
+NET_WRAP(int64_t, sock_recv, (struct sock *s, void *buf, size_t len, int flags, uint32_t *ip, uint16_t *port),
+         (s, buf, len, flags, ip, port))
+NET_WRAP(int, sock_shutdown, (struct sock *s, int how), (s, how))
+NET_WRAP(int, sock_name, (struct sock *s, int peer, uint32_t *ip, uint16_t *port), (s, peer, ip, port))
+NET_WRAP(int, sock_setopt, (struct sock *s, int level, int name, const void *val, size_t len), (s, level, name, val, len))
+NET_WRAP(int, sock_getopt, (struct sock *s, int level, int name, void *val, size_t *len), (s, level, name, val, len))
 
 static const struct vnode_ops sock_ops = {
     sock_vn_read,

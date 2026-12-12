@@ -161,6 +161,19 @@ int devfs_set_poll(const char *name, devfs_poll_fn poll)
     return -ENOENT;
 }
 
+/* ধাপ ৩৪ঙ-৫: এই ডিভাইসের read/write/poll BKL ছাড়া (ড্রাইভার নিজের lock রাখে) */
+int devfs_set_nobkl(const char *name)
+{
+    size_t i;
+    for (i = 0; i < device_count; i++) {
+        if (!strcmp(devices[i].name, name)) {
+            devices[i].vn.flags |= VN_NOBKL;
+            return 0;
+        }
+    }
+    return -ENOENT;
+}
+
 const char *devfs_vnode_name(struct vnode *vn)
 {
     size_t i;

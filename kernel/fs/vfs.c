@@ -68,7 +68,7 @@ static struct vfs_fdtable *cur_fdt(void)
 void vnode_ref(struct vnode *vn)
 {
     if (vn) {
-        vn->refcount++;
+        atomic_inc32((volatile uint32_t *)&vn->refcount);   /* ধাপ ৩৪ঙ-৫: BKL/vfs_lock ছাড়াও (socket syscall) */
     }
 }
 
@@ -102,6 +102,7 @@ static int vop_enter(struct vnode *vn)
 {
     int i, n;
     if (!vn || sched_bkl_held()) return 0;
+    if (vn->flags & VN_NOBKL) return 0;          /* ধাপ ৩৪ঙ-৫: একটা ডিভাইস (যেমন /dev/dsp) নিজের lock-এ */
     n = n_nobkl_ops;
     for (i = 0; i < n; i++) {
         if (vn->ops == nobkl_ops[i]) return 0;
@@ -136,10 +137,16 @@ static int vop_setflags(struct vnode *vn, uint32_t flags)
 
 void vnode_unref(struct vnode *vn)
 {
-    if (!vn || vn->refcount == 0) {
+    uint32_t old;
+    if (!vn) {
         return;
     }
-    if (--vn->refcount == 0 && vn->nlink == 0 && vn->ops && vn->ops->release) {
+    /* ধাপ ৩৪ঙ-৫: পারমাণবিক কমানো — শূন্য হলে কিছু না (আগের মতো), শেষ জনই release করে */
+    do {
+        old = vn->refcount;
+        if (old == 0) return;
+    } while (atomic_cmpxchg32((volatile uint32_t *)&vn->refcount, old, old - 1) != old);
+    if (old == 1 && vn->nlink == 0 && vn->ops && vn->ops->release) {
         vop_release(vn);                     /* ধাপ ৩৪ঙ-৪: ডিভাইস/socket হলে BKL-এ */
     }
 }
@@ -763,7 +770,8 @@ static struct file *file_grab_stream(int fd, int fifo_only)
     fl = spin_lock_irqsave(&fd_lock);
     f = t->fd[fd];
     if (f && f->refs > 0 && stream_vnode(f->vn) &&
-        (!fifo_only || f->vn->type == VNODE_FIFO || unix_is_vnode(f->vn))) f->refs++;
+        (!fifo_only || f->vn->type == VNODE_FIFO || f->vn->type == VNODE_SOCKET || (f->vn->flags & VN_NOBKL) ||
+         unix_is_vnode(f->vn))) f->refs++;   /* ৩৪ঙ-৫: socket-ও (net_lock) */
     else f = NULL;
     spin_unlock_irqrestore(&fd_lock, fl);
     return f;
@@ -1322,7 +1330,7 @@ int vfs_getflags(int fd, uint32_t *out)
     LOCK();
     f = get_file(fd);
     if (!f) r = -EBADF;
-    else *out = f->vn->flags;
+    else *out = f->vn->flags & ~VN_NOBKL;        /* ৩৪ঙ-৫: কার্নেলের নিজের বিট দেখানো হয় না */
     UNLOCK();
     return r;
 }

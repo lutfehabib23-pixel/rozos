@@ -534,6 +534,16 @@ static uint64_t ring_phys;
 static uint32_t *bdl;
 static uint64_t bdl_phys;
 static spinlock_t lk;
+/* ধাপ ৩৪ঙ-৫: /dev/dsp-এর lock (নিচে dsp_enter দেখুন)। ঘুমানোর সময় ছাড়া হয় (dsp_sleep) — আগে BKL-ও
+ * ঘুমে ছাড়ত, তাই লম্বা লেখার মাঝেও `volume` (ioctl) সাথে সাথে চলে */
+static struct kmutex dsp_mu = KMUTEX_INIT("dsp");
+
+static void dsp_sleep(unsigned ms)
+{
+    unsigned d = kmutex_release_all(&dsp_mu);
+    sched_sleep_ms(ms);
+    kmutex_relock(&dsp_mu, d);
+}
 static volatile uint64_t hw_abs, zeroed_abs, wr_abs;
 static uint32_t last_lpib;
 static int running;
@@ -719,12 +729,19 @@ static void copy_scaled(uint32_t off, const uint8_t *src, uint32_t n)
     }
 }
 
-static int64_t dsp_write(void *ctx, uint64_t o, const void *buf, size_t len)
+static int64_t dsp_write_l(void *ctx, uint64_t o, const void *buf, size_t len)
 {
     const uint8_t *src = (const uint8_t *)buf;
     size_t done = 0;
     (void)ctx; (void)o;
-    if (uaudio_out_active()) return uaudio_write(buf, len, rate, channels, vol_l, vol_r);   /* ধাপ ৩৪ঘ: USB স্পিকার */
+    if (uaudio_out_active()) {                       /* ধাপ ৩৪ঘ: USB স্পিকার */
+        int64_t r;
+        int t = !sched_bkl_held();                   /* ৩৪ঙ-৫: সাধারণত dsp_enter আগেই নিয়েছে; মাঝপথে লাগানো হলে এখানে */
+        if (t) sched_bkl_enter();
+        r = uaudio_write(buf, len, rate, channels, vol_l, vol_r);
+        if (t) sched_bkl_exit();
+        return r;
+    }
     if (!info.present) return -ENODEV;
     len -= len % frame_bytes();
     report_stats();                                  /* ধাপ ৩৩ঝ */
@@ -737,7 +754,7 @@ static int64_t dsp_write(void *ctx, uint64_t o, const void *buf, size_t len)
             if (!running) stream_start();
             if (nonblock) return done ? (int64_t)done : -EAGAIN;
             if (sched_should_abort()) return done ? (int64_t)done : -EINTR;
-            sched_sleep_ms(4);
+            dsp_sleep(4);                            /* ৩৪ঙ-৫: dsp_mu ছেড়ে */
             continue;
         }
         {
@@ -839,14 +856,21 @@ static void in_tick(uint64_t ticks)
     (void)ticks;
 }
 
-static int64_t dsp_read(void *ctx, uint64_t o, void *buf, size_t len)
+static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
 {
     uint8_t *dst = (uint8_t *)buf;
     size_t done = 0;
     unsigned fb = frame_bytes();
     uint64_t wait0;
     (void)ctx; (void)o;
-    if (uaudio_mic_present()) return uaudio_read(buf, len, rate, channels, mic_gain);   /* ধাপ ৩৩ড: USB মাইক আগে */
+    if (uaudio_mic_present()) {                      /* ধাপ ৩৩ড: USB মাইক আগে */
+        int64_t r;
+        int t = !sched_bkl_held();                   /* ৩৪ঙ-৫ (dsp_write_l-এর মতো) */
+        if (t) sched_bkl_enter();
+        r = uaudio_read(buf, len, rate, channels, mic_gain);
+        if (t) sched_bkl_exit();
+        return r;
+    }
     if (!info.in_present || !ring_in) return 0;              /* রেকর্ড করার পথ নেই */
     len -= len % fb;
     if (!len) return 0;
@@ -872,7 +896,7 @@ static int64_t dsp_read(void *ctx, uint64_t o, void *buf, size_t len)
                 return done ? (int64_t)done : -EIO;
             }
             in_last_read = timer_uptime_ms();
-            sched_sleep_ms(4);
+            dsp_sleep(4);                            /* ৩৪ঙ-৫ */
             continue;
         }
         if (need > avail) need = avail - avail % 4;
@@ -903,7 +927,7 @@ static int64_t dsp_read(void *ctx, uint64_t o, void *buf, size_t len)
     return (int64_t)done;
 }
 
-static int dsp_poll(void *ctx, int events)
+static int dsp_poll_l(void *ctx, int events)
 {
     uint64_t f, sp;
     (void)ctx;
@@ -917,6 +941,50 @@ static int dsp_poll(void *ctx, int events)
         if ((events & VFS_POLLIN) && uaudio_mic_present() && uaudio_avail_bytes(rate, channels) >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ড */
         return rv;
     }
+}
+
+/* ---------- ধাপ ৩৪ঙ-৫: /dev/dsp BKL ছাড়া ----------
+ * HDA-র অবস্থা (stream চালু/থামা, ফরম্যাট, ring-এর হিসাব) — dsp_mu (kmutex: অপেক্ষমাণ ঘুমায়)।
+ * টাইমার-টিকের সাথে ভাগ করা হিসাব আগের মতোই lk (spinlock)। USB অডিও (uaudio) xhci/usbd-র
+ * অবস্থা ছোঁয় — সেটা আগের মতো BKL-এ। ক্রম: BKL → dsp_mu (ioctl BKL ধরে আসে, তাই এখানেও আগে BKL)। */
+static int dsp_enter(int usb)
+{
+    int t = usb && !sched_bkl_held();
+    if (t) sched_bkl_enter();
+    kmutex_lock(&dsp_mu);
+    return t;
+}
+
+static void dsp_exit(int t)
+{
+    kmutex_unlock(&dsp_mu);
+    if (t) sched_bkl_exit();
+}
+
+static int64_t dsp_write(void *ctx, uint64_t o, const void *buf, size_t len)
+{
+    int t = dsp_enter(uaudio_out_active());
+    int64_t r = dsp_write_l(ctx, o, buf, len);
+    dsp_exit(t);
+    return r;
+}
+
+static int64_t dsp_read(void *ctx, uint64_t o, void *buf, size_t len)
+{
+    int t = dsp_enter(uaudio_mic_present());
+    int64_t r = dsp_read_l(ctx, o, buf, len);
+    dsp_exit(t);
+    return r;
+}
+
+/* poll আটকায় না (drain-এর সময়ও উত্তর দেয়) — তাই dsp_mu নয়; lk আর USB-র জন্য BKL */
+static int dsp_poll(void *ctx, int events)
+{
+    int t = (uaudio_out_active() || uaudio_mic_present()) && !sched_bkl_held(), r;
+    if (t) sched_bkl_enter();
+    r = dsp_poll_l(ctx, events);
+    if (t) sched_bkl_exit();
+    return r;
 }
 
 static int64_t mixer_rw(void *ctx, uint64_t o, void *buf, size_t len)
@@ -933,7 +1001,7 @@ static int64_t mixer_w(void *ctx, uint64_t o, const void *buf, size_t len)
 static void drain(void)
 {
     uint64_t end = timer_uptime_ms() + 3000;
-    while (running && hw_abs < wr_abs && timer_uptime_ms() < end && !sched_should_abort()) sched_sleep_ms(5);
+    while (running && hw_abs < wr_abs && timer_uptime_ms() < end && !sched_should_abort()) dsp_sleep(5);
 }
 
 /* OSS ioctl (sys/soundcard.h) */
@@ -962,9 +1030,9 @@ static void drain(void)
 #define MIXER_RECMASK  0xFD
 #define MIXER_CAPS     0xFC
 
-int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
-              int (*cfu)(void *dst, const void *src, size_t n),
-              int (*ctu)(void *dst, const void *src, size_t n))
+static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
+                       int (*cfu)(void *dst, const void *src, size_t n),
+                       int (*ctu)(void *dst, const void *src, size_t n))
 {
     int v = 0;
     uint64_t f;
@@ -1112,6 +1180,18 @@ int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
 }
 
 /* ---------- বুট ---------- */
+/* ধাপ ৩৪ঙ-৫: ioctl (BKL ধরে আসে) — /dev/dsp-এর লেখা/পড়ার সাথে একসাথে নয় */
+int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
+              int (*cfu)(void *dst, const void *src, size_t n),
+              int (*ctu)(void *dst, const void *src, size_t n))
+{
+    int r;
+    kmutex_lock(&dsp_mu);
+    r = hda_ioctl_l(mixer, req, arg, cfu, ctu);
+    kmutex_unlock(&dsp_mu);
+    return r;
+}
+
 static int init_controller(const struct pci_device *d)
 {
     uint16_t gcap;
@@ -1201,6 +1281,7 @@ int hda_init(void)
             dsp_registered = 1;
             devfs_register("dsp", dsp_read, dsp_write, NULL);
             devfs_set_poll("dsp", dsp_poll);
+            devfs_set_nobkl("dsp");                  /* ধাপ ৩৪ঙ-৫ */
             devfs_register("mixer", mixer_rw, mixer_w, NULL);
         }
         timer_add_tick_hook(hda_tick);
@@ -1216,6 +1297,7 @@ void hda_dsp_for_usb_mic(void)
     dsp_registered = 1;
     devfs_register("dsp", dsp_read, dsp_write, NULL);
     devfs_set_poll("dsp", dsp_poll);
+    devfs_set_nobkl("dsp");                          /* ধাপ ৩৪ঙ-৫ */
     devfs_register("mixer", mixer_rw, mixer_w, NULL);
 }
 

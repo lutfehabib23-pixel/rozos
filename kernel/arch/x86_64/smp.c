@@ -283,6 +283,13 @@ int smp_send_resched(unsigned index)
 
 int smp_tlb_shootdown(void)
 {
+    return smp_tlb_shootdown_mask(~0ULL);
+}
+
+/* ধাপ ৩৪ঙ-৫: শুধু mask-এর কোরগুলোতে (বিট i = কোর i; ৬৩ নম্বর বিট ৬৩-র পরের সব কোরও বোঝায়) */
+int smp_tlb_shootdown_mask(uint64_t mask)
+{
+    static uint8_t sent[SMP_MAX_CPUS];           /* tlb_lock-এর ভেতরে */
     unsigned i, want = 0, me;
     uint64_t f, t0;
     int got;
@@ -294,15 +301,28 @@ int smp_tlb_shootdown(void)
     }
     me = smp_this_index();
     tlb_acks = 0;
-    for (i = 0; i < ncpu; i++) {
+    for (i = 0; i < ncpu && i < SMP_MAX_CPUS; i++) {
+        sent[i] = 0;
         if (i == me || cpus[i].state != SMP_ONLINE) continue;
-        if (i < SMP_MAX_CPUS) atomic_store32(&tlb_pending[i], 1);
+        if (!(mask & (1ULL << (i < 63 ? i : 63)))) continue;   /* ৩৪ঙ-৫ */
+        atomic_store32(&tlb_pending[i], 1);
+        sent[i] = 1;
         lapic_send_ipi(cpus[i].lapic_id, SMP_VEC_TLB);
         want++;
     }
+    /* ৩৪ঙ-৫: "কতজন ack দিল" গোনা নয় — যাদের পাঠানো হলো তাদের নিজের pending শূন্য হয়েছে কিনা দেখা।
+     * আগের কোনো সময়-পেরোনো (timeout) অনুরোধের বাকি pending অন্য কোর পরে মেটালে tlb_acks বাড়ত, আর
+     * এই দফা ভাবত সবাই মুছেছে — অথচ আসল লক্ষ্য তখনো পুরোনো TLB-তে (সবাইকে পাঠালে চোখে পড়ত না) */
     t0 = cpu_rdtsc();
-    while (atomic_load32(&tlb_acks) < want && cpu_rdtsc() - t0 < 2000000000ULL) cpu_pause();
-    got = (int)atomic_load32(&tlb_acks);
+    got = 0;
+    for (;;) {
+        got = 0;
+        for (i = 0; i < ncpu && i < SMP_MAX_CPUS; i++) {
+            if (sent[i] && atomic_load32(&tlb_pending[i]) == 0) got++;
+        }
+        if ((unsigned)got >= want || cpu_rdtsc() - t0 >= 2000000000ULL) break;
+        cpu_pause();
+    }
     spin_unlock_irqrestore(&tlb_lock, f);
     return got;
 }
@@ -386,7 +406,16 @@ void smp_dump(int what)
         kprintf("  big kernel lock: taken %llu, waited %llu, now held by %s; syscalls done on other cores: %llu\n",
                 (unsigned long long)takes, (unsigned long long)waits, o ? o->name : "-",
                 (unsigned long long)syscall_ap_kernel_count());
-        kprintf("  syscalls without the big lock (34e-3/34e-4: files, pipe/unix, poll, futex, mmap, sleep, time): %llu\n",
+        kprintf("  syscalls without the big lock (34e-3..34e-5: files, pipe/unix, sockets, poll, futex, mmap, sleep, time): %llu\n",
                 (unsigned long long)syscall_nobkl_count());
+    }
+    {                                            /* ধাপ ৩৪ঙ-৫: ইন্টারাপ্ট কোন কোরে */
+        extern void pci_msi_dump(void);
+        kprintf("  device interrupts per core:");
+        for (i = 0; i < ncpu; i++) {
+            if (cpus[i].state == SMP_ONLINE || i == 0) kprintf(" %u:%llu", i, (unsigned long long)cpus[i].dev_irqs);
+        }
+        kprintf("\n");
+        pci_msi_dump();
     }
 }
