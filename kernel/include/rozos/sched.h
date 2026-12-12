@@ -66,6 +66,12 @@ struct thread {
     volatile uint64_t *wq;               /* ধাপ ২০ঙ-২: sched_wq_wait-এ এই গণনার জন্য ঘুমিয়ে */
     struct process *proc;
     struct thread *next;                 /* সব থ্রেডের তালিকা */
+    /* ধাপ ৩৪ঙ-২: Big Kernel Lock আর কোরের মালিকানা */
+    int bkl_depth;                       /* কতবার BKL নিয়েছে (০ = নেয়নি); চলার সময় >০ হলে lock সত্যিই ধরা,
+                                          * ঘুমালে switch_to ছেড়ে দেয়, আবার চলার মুখে নেয় */
+    volatile int on_cpu;                 /* ১ = এখন কোনো কোরে চলছে (অবস্থা READY হলেও) — অন্য কোর তুলবে না */
+    struct thread *dead_next;            /* শেষ হওয়া থ্রেডের তালিকা (reap_dead) */
+    int in_wait4;                        /* ধাপ ৩৪ঙ-২: wait4-এ ঘুমিয়ে (একই প্রসেসের কয়েকটা থ্রেড একসাথে) */
 };
 
 typedef int (*kthread_fn_t)(void *arg);
@@ -109,6 +115,22 @@ struct vmm_space;
 int  sched_space_on_ap(struct vmm_space *sp);   /* কোন AP-তে লোড (0 = কোনোটায় নয়) */
 void sched_kick_aps(void);
 struct thread *sched_cpu_current(unsigned index);
+/* ধাপ ৩৪ঙ-২: কার্নেল সব কোরে (Big Kernel Lock)
+ *   কার্নেলের কোড যেকোনো কোরে চলে, কিন্তু একসাথে একটাই থ্রেড — BKL ধরে। থ্রেড ঘুমালে/অপেক্ষায়
+ *   গেলে BKL নিজেই ছাড়ে (switch_to), আবার চলার আগে নেয়। ইন্টারাপ্ট হ্যান্ডলার BKL নেয় না।
+ *   ঢোকার জায়গা: syscall, ইউজার-মোডের এক্সেপশন, কার্নেল থ্রেড (জন্ম থেকে), signal/exit (ইউজারে ফেরার
+ *   মুখে)। ইউজারে ফেরার আগে পুরো ছাড়া। বুট অপশন `nosmpk` = আগের নিয়ম (AP থেকে CPU 0-তে সরা)। */
+void sched_bkl_enter(void);              /* এই থ্রেড BKL নেয় (একই থ্রেড বারবার নিতে পারে) */
+void sched_bkl_exit(void);               /* একবার ছাড়া (গভীরতা ০ হলে সত্যিই ছাড়ে) */
+int  sched_bkl_held(void);               /* চলমান থ্রেড BKL ধরে আছে কিনা */
+struct thread *sched_bkl_owner(void);    /* hangwatch/kmon */
+int  sched_smp_kernel(void);             /* ১ = কার্নেলের কাজ সব কোরে (৩৪ঙ-২), ০ = শুধু CPU 0 */
+uint64_t sched_bkl_stats(uint64_t *contended);   /* মোট নেওয়া, কতবার অপেক্ষা করতে হয়েছে */
+/* ঠিকানা-স্থান কোন কোরে লোড (vmm.c — TLB আর মোছার আগে) */
+struct vmm_space *sched_ap_space(void);  /* এই AP-তে লোড (NULL = কার্নেল); CPU 0-তে অর্থহীন */
+void sched_set_ap_space(struct vmm_space *sp);
+int  sched_space_elsewhere(struct vmm_space *sp);   /* নিজে ছাড়া অন্য কোনো কোরে লোড আছে কিনা */
+void sched_release_space(struct vmm_space *sp);     /* অন্য সব কোর এটা ছেড়ে দেওয়া পর্যন্ত অপেক্ষা */
 void sched_finish_switch(void);
 /* ধাপ ২০গ: Settings > Performance (syscall 512) */
 int  sched_cpu_times(unsigned index, uint64_t *busy_ms, uint64_t *idle_ms, uint64_t *wait_ms);

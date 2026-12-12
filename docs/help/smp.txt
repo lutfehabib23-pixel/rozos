@@ -15,6 +15,7 @@ SMP (symmetric multiprocessing) means the kernel uses all of them.
 Boot options, all to go back step by step if a PC has trouble:
   nosmp     do not wake the other cores
   smpidle   wake them, but run programs only on CPU 0
+  nosmpk    kernel work only on CPU 0 (no 34e-2 big kernel lock)
   noapsys   every syscall on CPU 0 (no 20f)
   netpoll   network card polled every 1 ms (no interrupts)
   usbpoll   USB polled (no interrupts)
@@ -250,6 +251,27 @@ uptime clock a sequence counter. Nothing changes in what you see.
   checked. Ends with PASS or FAIL (exit code 0/1).
       smpstress          threads = cores x 2, 20 rounds
       smpstress 16 50
+== The kernel on all cores - Big Kernel Lock (phase 34e-2, 0.34.2) ==
+Until now a program's thread moved to CPU 0 for every system call and
+moved back afterwards; CPU 0 did all the kernel's work. Now a system
+call (and a page fault, a signal, exit) runs on the core where the
+program already is. Only one core is inside the kernel at a time - it
+holds the "Big Kernel Lock" (BKL). A thread that has to wait (a pipe,
+the disk, the network) lets go of the lock while it sleeps, so another
+core can use the kernel meanwhile. Interrupts still go to CPU 0 and
+the kernel's own threads (network, disk flush, USB) stay on CPU 0.
+- A core waiting for the lock first spins a little, then sleeps (the
+  core runs something else or rests).
+- `kmon cpus` shows how often the lock was taken / had to be waited
+  for, who holds it now and how many system calls ran on other cores.
+  The hangwatch red line also names the lock's holder (bkl=...).
+- Boot option `nosmpk` = the old way (kernel work only on CPU 0),
+  added the same way as `smpidle`/`nosmp` (below), if a PC has trouble.
+Measured in QEMU (4 cores, smpstress 8 threads x 20 rounds):
+  phase 34e-1 (kernel on CPU 0): 28.5 s      phase 34e-2: 4.6 s
+Next steps: let more parts of the kernel run on several cores at once
+(memory, pipes, futex, then files, disks, network) - each one taken
+out of the big lock with its own small lock.
 == Using all cores in your own program or game (0.31) ==
 The easy way, in games ([[rozgame]]): game_parallel_for(count, fn, data)
 splits count items (particles, enemies, screen rows) into one part per

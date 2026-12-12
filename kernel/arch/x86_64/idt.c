@@ -262,7 +262,7 @@ void interrupt_dispatch(struct interrupt_frame *frame)
         return;
     }
 
-    if (from_user && !ap_local_vector(v) && sched_this_cpu() != 0) {
+    if (from_user && !ap_local_vector(v) && sched_this_cpu() != 0 && !sched_smp_kernel()) {   /* nosmpk */
         uint64_t cr2 = cpu_read_cr2();
         struct thread *t = sched_current();
         if (t) t->entry_cpu = (int)sched_this_cpu();
@@ -277,6 +277,16 @@ void interrupt_dispatch(struct interrupt_frame *frame)
         (frame->rip == (uint64_t)(uintptr_t)interrupt_iretq || frame->rip == (uint64_t)(uintptr_t)syscall_iretq)) {
         if (bad_iret(frame)) {
             return;
+        }
+    }
+
+    /* ধাপ ৩৪ঙ-২: ইউজার-মোডের এক্সেপশন (page fault, ভুল নির্দেশ …) প্রসেসের অবস্থা বদলায় — BKL নিয়ে;
+     * ইউজারে ফেরার আগে user-return hook (sched_return_to_user) ছাড়ে। ডিভাইসের ইন্টারাপ্ট নেয় না। */
+    if (from_user && v < IDT_EXCEPTION_COUNT) {
+        uint64_t cr2 = cpu_read_cr2();           /* BKL-এর অপেক্ষায় ঘুমালে অন্য থ্রেড/কোর CR2 বদলায় */
+        sched_bkl_enter();
+        if (v == EXC_PAGE_FAULT) {
+            __asm__ __volatile__("mov %0, %%cr2" : : "r"(cr2) : "memory");   /* ফল্টের ঠিকানা ফেরত */
         }
     }
 

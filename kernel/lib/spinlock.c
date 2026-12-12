@@ -17,6 +17,10 @@ void spin_stuck_report(spinlock_t *l, uint32_t me)
     int n;
     struct thread *t = sched_current();
     atomic_inc32(&spin_stuck_count);
+    if (!l)                                     /* ধাপ ৩৪ঙ-২: Big Kernel Lock (me = মালিকের tid) */
+        n = ksnprintf(msg, sizeof(msg), "\r\n[SMP] big kernel lock: cpu %u thread '%s' waited very long (owner tid %u)\r\n",
+                      sched_this_cpu(), t ? t->name : "-", me);
+    else
     n = ksnprintf(msg, sizeof(msg),
                   "\r\n[SMP] spinlock %p stuck: cpu %u thread '%s' ticket %u, owner %u next %u\r\n",
                   (void *)l, sched_this_cpu(), t ? t->name : "-", me,

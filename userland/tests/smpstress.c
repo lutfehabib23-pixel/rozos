@@ -12,7 +12,7 @@
  *   fork    fork + সন্তান নিজের হিসাব করে exit     exit কোড মেলে
  *   unix    AF_UNIX socket-এ echo                  পাঠানো = ফেরত
  *
- *   smpstress          থ্রেড = কোর × 2, রাউন্ড = 20
+ *   smpstress          থ্রেড = কোর × 2 (সর্বোচ্চ ১৬), রাউন্ড = 20
  *   smpstress 16 50
  * ফেরত: 0 = সব ঠিক, 1 = কোনো ভুল (শেষে "FAIL" লাইন)। নিজের ফাইল/socket নিজেই মোছে।
  */
@@ -32,7 +32,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
-#define MAXT 64
+#define MAXT 16              /* প্রতি থ্রেডে ৪টা পর্যন্ত fd, একটা প্রসেসে ৬৪ — বেশি দিলে EMFILE (ভুল নয়, সীমা) */
 
 static int nthreads, rounds;
 static volatile int failures;
@@ -274,17 +274,16 @@ static void t_unix(int tid)
         close(a.lfd);
         return;
     }
-    pthread_create(&srv, NULL, unix_server, &a);
-    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);         /* আগে connect (backlog-এ থাকে), তারপর accept-এর থ্রেড —
+                                                     * connect ব্যর্থ হলে accept-এ চিরকাল আটকে থাকার ভয় নেই */
     if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
         fail("unix", tid, "connect", errno, 0);
         if (fd >= 0) close(fd);
-        shutdown(a.lfd, SHUT_RDWR);
         close(a.lfd);
-        pthread_join(srv, NULL);
         unlink(a.path);
         return;
     }
+    pthread_create(&srv, NULL, unix_server, &a);
     for (r = 0; r < rounds * 10; r++) {
         char out[300], in[300];
         int len = 1 + (r * 37 + tid) % 299, i;
@@ -330,7 +329,10 @@ int main(int argc, char **argv)
     nthreads = argc > 1 ? atoi(argv[1]) : (int)ncpu * 2;
     rounds = argc > 2 ? atoi(argv[2]) : 20;
     if (nthreads < 1) nthreads = 1;
-    if (nthreads > MAXT) nthreads = MAXT;
+    if (nthreads > MAXT) {
+        printf("smpstress: at most %d threads (file descriptors per process)\n", MAXT);
+        nthreads = MAXT;
+    }
     if (rounds < 1) rounds = 1;
     printf("smpstress: %d threads, %d rounds, %ld cores; tests:", nthreads, rounds, ncpu);
     for (i = 0; i < NTESTS; i++) printf(" %s", names[i]);

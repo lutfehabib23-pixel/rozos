@@ -805,6 +805,15 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
 
 /* ---------- exit / wait ---------- */
 
+/* ধাপ ৩৪ঙ-২: sched_for_each_proc_thread থেকে (sched_lock ধরা — তাই sched_wake নয়, mark_exit-এর মতো সরাসরি) */
+static void wake_wait4(struct thread *t, void *arg)
+{
+    (void)arg;
+    if (t->in_wait4 && t->state == THREAD_BLOCKED) {
+        t->state = THREAD_READY;
+    }
+}
+
 void proc_exit(int code, int sig)
 {
     struct process *p = proc_current(), *parent;
@@ -851,7 +860,11 @@ void proc_exit(int code, int sig)
     p->state = PROC_ZOMBIE;
 
     parent = p->ppid ? proc_find(p->ppid) : NULL;
-    if (parent && parent->waiting && (parent->wait_thread || parent->thread)) {
+    if (parent && parent->waiting && parent->nthreads > 1) {
+        /* ধাপ ৩৪ঙ-২: কয়েকটা থ্রেড একসাথে wait-এ থাকতে পারে (আগে শুধু শেষজন জাগত — বাকিরা চিরকাল
+         * আটকে থাকত; SMP-তে smpstress-এর fork পরীক্ষায় ধরা পড়ল) — সবাই জেগে নিজের সন্তান দেখে */
+        sched_for_each_proc_thread(parent, wake_wait4, NULL);
+    } else if (parent && parent->waiting && (parent->wait_thread || parent->thread)) {
         sched_wake(parent->wait_thread ? parent->wait_thread : parent->thread);   /* ধাপ ১৬খ-২ */
     }
     if (parent) {                                /* ধাপ ১৬খ-১: মা-কে SIGCHLD (ডিফল্টে উপেক্ষা) */
@@ -912,11 +925,14 @@ int64_t proc_wait4(int pid, int *ustatus, int options)
         }
         {
             uint64_t flags = cpu_irq_save();
-            me->waiting = 1;
-            me->wait_thread = sched_current();   /* ধাপ ১৬খ-২: কোন থ্রেড অপেক্ষায় */
+            struct thread *cur = sched_current();
+            me->waiting++;                       /* ধাপ ৩৪ঙ-২: গণনা — কয়েকটা থ্রেড একসাথে wait করতে পারে */
+            me->wait_thread = cur;               /* ধাপ ১৬খ-২: কোন থ্রেড অপেক্ষায় (শেষজন) */
+            cur->in_wait4 = 1;
             sched_block();
-            me->waiting = 0;
-            me->wait_thread = NULL;
+            cur->in_wait4 = 0;
+            me->waiting--;
+            if (me->wait_thread == cur) me->wait_thread = NULL;
             cpu_irq_restore(flags);
         }
     }

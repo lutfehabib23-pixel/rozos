@@ -17,6 +17,7 @@
 #include <arch/x86_64/cpu.h>
 #include <rozos/console.h>      /* ধাপ ১৯ঝ: fb_region */
 #include <rozos/printf.h>
+#include <rozos/sched.h>   /* ধাপ ৩৪ঙ-২: কোন কোরে কোন ঠিকানা-স্থান */
 
 #define MSR_EFER  0xC0000080
 #define EFER_NXE  (1ULL << 11)
@@ -142,20 +143,29 @@ static uint64_t *next_table(uint64_t *table, unsigned i, int create, int user)
     }
 }
 
-/* ধাপ ২০খ: ঠিকানা-স্থানটা কোনো AP-তে লোড থাকলে সেখানকার TLB-ও মোছা */
-int sched_space_on_ap(struct vmm_space *sp);
+/* ধাপ ২০খ: ঠিকানা-স্থানটা কোনো AP-তে লোড থাকলে সেখানকার TLB-ও মোছা
+ * ধাপ ৩৪ঙ-২: কার্নেলের কাজ এখন যেকোনো কোরে — "এই কোরে লোড" আর "অন্য কোনো কোরে লোড (CPU 0 সহ)" */
 int smp_tlb_shootdown(void);
-void sched_kick_aps(void);
+static struct vmm_space *loaded_here(void)
+{
+    struct vmm_space *sp;
+    if (sched_this_cpu() == 0) return current_space;
+    sp = sched_ap_space();
+    return sp ? sp : &kernel_space;
+}
+
+struct vmm_space *vmm_cpu0_space(void) { return current_space; }
+
 static void shootdown_if_on_ap(struct vmm_space *sp, uint64_t virt)
 {
-    if (virt < 0xFFFF800000000000ULL && sp != &kernel_space && sched_space_on_ap(sp)) {
+    if (virt < 0xFFFF800000000000ULL && sp != &kernel_space && sched_space_elsewhere(sp)) {
         smp_tlb_shootdown();
     }
 }
 
 static void flush_if_current(struct vmm_space *sp, uint64_t virt)
 {
-    if (sp == current_space || virt >= 0xFFFF800000000000ULL) {
+    if (sp == loaded_here() || virt >= 0xFFFF800000000000ULL) {
         invlpg(virt);
     }
 }
@@ -428,12 +438,17 @@ int vmm_init(void)
 }
 
 struct vmm_space *vmm_kernel_space(void)  { return &kernel_space; }
-struct vmm_space *vmm_current_space(void) { return current_space; }
+struct vmm_space *vmm_current_space(void) { return loaded_here(); }   /* ধাপ ৩৪ঙ-২: এই কোরের */
 uint64_t vmm_table_pages(void)            { return table_pages; }
 int vmm_nx_enabled(void)                  { return nx_ok; }
 
 void vmm_switch(struct vmm_space *sp)
 {
+    if (sched_this_cpu() != 0) {                 /* ধাপ ৩৪ঙ-২: AP-তে (execve/exit) — CPU 0-র হিসাব নয়, এই কোরের */
+        sched_set_ap_space(sp == &kernel_space ? NULL : sp);
+        __asm__ __volatile__("mov %0, %%cr3" : : "r"(sp->pml4_phys) : "memory");
+        return;
+    }
     current_space = sp;
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(sp->pml4_phys) : "memory");
 }
@@ -488,16 +503,10 @@ void vmm_destroy_space(struct vmm_space *sp, int free_frames)
     if (!sp || sp == &kernel_space) {
         return;
     }
-    if (current_space == sp) {
+    if (loaded_here() == sp) {                        /* ধাপ ৩৪ঙ-২: এই কোরে (যেকোনো কোর) */
         vmm_switch(&kernel_space);
     }
-    {                                                 /* ধাপ ২০খ: কোনো AP-তে লোড থাকলে ছাড়ার অপেক্ষা */
-        int spin;
-        for (spin = 0; spin < 1000000 && sched_space_on_ap(sp); spin++) {
-            if ((spin & 0xFFF) == 0) sched_kick_aps();
-            __asm__ __volatile__("pause");
-        }
-    }
+    sched_release_space(sp);                          /* ধাপ ২০খ/৩৪ঙ-২: অন্য কোরে লোড থাকলে ছাড়ানো, অপেক্ষা */
     pml4 = table_virt(sp->pml4_phys);
     for (i = 0; i < 256; i++) {                     /* শুধু ইউজার-অর্ধেক */
         if (pml4[i] & PTE_PRESENT) {

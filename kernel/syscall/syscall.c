@@ -81,8 +81,10 @@ int ap_copy_user(void *udst, const void *src, size_t len);   /* ap_copy.S */
 int kernel_cmdline_has(const char *word);                     /* main.c */
 static int ap_sys_mode = -1;                                  /* -1 = এখনো দেখা হয়নি */
 static volatile uint64_t ap_calls;
+static volatile uint64_t ap_kernel_calls;                     /* ধাপ ৩৪ঙ-২: AP-তে BKL নিয়ে পুরো syscall */
 
-uint64_t syscall_ap_count(void) { return ap_calls; }
+uint64_t syscall_ap_count(void) { return ap_calls + ap_kernel_calls; }
+uint64_t syscall_ap_kernel_count(void) { return ap_kernel_calls; }
 
 static int ap_user_dst(uint64_t a, size_t len)
 {
@@ -144,13 +146,18 @@ void syscall_fast_entry(struct interrupt_frame *f)
             sched_return_to_user(f);
             return;
         }
-        cpu_cli();
-        sched_migrate_cpu0();
-        cpu_sti();
+        if (!sched_smp_kernel()) {               /* nosmpk: ২০খ-র নিয়ম */
+            cpu_cli();
+            sched_migrate_cpu0();
+            cpu_sti();
+        } else {
+            ap_kernel_calls++;
+        }
     }
+    sched_bkl_enter();                           /* ধাপ ৩৪ঙ-২: যে কোরেই হোক, কার্নেলে একসাথে একটাই */
     syscall_dispatch(f);
     cpu_cli();
-    sched_return_to_user(f);
+    sched_return_to_user(f);                     /* BKL এখানে ছাড়ে */
 }
 
 /* int 0x80: interrupt gate IF মুছে দেয় — লম্বা syscall-এ ইন্টারাপ্ট আটকে না রাখতে চালু করা।
@@ -158,6 +165,7 @@ void syscall_fast_entry(struct interrupt_frame *f)
 static void int80_handler(struct interrupt_frame *f)
 {
     cpu_sti();
+    sched_bkl_enter();                           /* ধাপ ৩৪ঙ-২ (ছাড়ে user-return hook) */
     syscall_dispatch(f);
     cpu_cli();
 }

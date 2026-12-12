@@ -344,10 +344,11 @@ void smp_dump(int what)
             struct thread *t = sched_cpu_current(i);
             const char *run = t ? t->name : "-";
             if (i == 0)
-                kprintf("%3u  %5u  %4u  %-8s  %11llu  %8s  %llu/%llu              %s (kernel, devices, clock)\n", i,
+                kprintf("%3u  %5u  %4u  %-8s  %11llu  %8s  %llu/%llu              %s (%s)\n", i,
                         (unsigned)c->lapic_id, (unsigned)c->processor_id, state_name(c->state),
                         (unsigned long long)timer_ticks(), "-", (unsigned long long)c->ipi_resched,
-                        (unsigned long long)c->ipi_tlb, run);
+                        (unsigned long long)c->ipi_tlb, run,
+                        sched_smp_kernel() ? "devices, clock" : "kernel, devices, clock");
             else
                 kprintf("%3u  %5u  %4u  %-8s  %11llu  %8llu  %llu/%llu              %s\n", i, (unsigned)c->lapic_id,
                         (unsigned)c->processor_id, state_name(c->state), (unsigned long long)c->timer_ticks,
@@ -356,6 +357,15 @@ void smp_dump(int what)
         }
     }
     kprintf("%u of %u CPUs online. %s\n", (unsigned)smp_online_count(), ncpu,
-            sched_aps_enabled() ? "Programs run on every core; the kernel's own work runs on CPU 0 (phase 20b)."
-                                : "The other cores stay idle (nosmp / smpidle, or only one core).");
+            !sched_aps_enabled() ? "The other cores stay idle (nosmp / smpidle, or only one core)."
+            : sched_smp_kernel() ? "Programs and the kernel run on every core (phase 34e-2, Big Kernel Lock)."
+                                 : "Programs run on every core; the kernel's own work runs on CPU 0 (nosmpk).");
+    {                                            /* ধাপ ৩৪ঙ-২ */
+        uint64_t waits, takes = sched_bkl_stats(&waits);
+        struct thread *o = sched_bkl_owner();
+        extern uint64_t syscall_ap_kernel_count(void);
+        kprintf("  big kernel lock: taken %llu, waited %llu, now held by %s; syscalls done on other cores: %llu\n",
+                (unsigned long long)takes, (unsigned long long)waits, o ? o->name : "-",
+                (unsigned long long)syscall_ap_kernel_count());
+    }
 }

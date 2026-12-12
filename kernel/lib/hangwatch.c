@@ -75,8 +75,8 @@ static void hook(uint64_t ticks)
     } else {
         ksnprintf(line1, sizeof(line1), "rozOS hangwatch: a USB command is slow");
     }
-    ksnprintf(line3, sizeof(line3), "locks: vfs=%s block=%s   (photo this line for Claude)",
-              tname(vfs_lock_owner()), tname(block_lock_owner()));
+    ksnprintf(line3, sizeof(line3), "locks: vfs=%s block=%s bkl=%s   (photo this line for Claude)",
+              tname(vfs_lock_owner()), tname(block_lock_owner()), tname(sched_bkl_owner()));   /* ৩৪ঙ-২ */
     fb_debug_line(0, line1);
     if (line2[0]) fb_debug_line(1, line2);
     fb_debug_line(line2[0] ? 2 : 1, line3);

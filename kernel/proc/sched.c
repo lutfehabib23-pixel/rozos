@@ -15,7 +15,18 @@
  *     কোরে চলতে পারে: CPU 0-র সময় ফুরালে বা CPU 0 ব্যস্ত থাকলে ফাঁকা AP তুলে নেয়।
  *   - থ্রেডের তালিকা আর অবস্থা sched_lock (spinlock)-এ; lock switch_context পেরিয়ে নতুন
  *     থ্রেড ছাড়ে (kthread_start/user_thread_start-এ sched_finish_switch) — তাই একটা থ্রেডের
- *     স্ট্যাক কখনো দুই কোরে একসাথে নয়। */
+ *     স্ট্যাক কখনো দুই কোরে একসাথে নয়।
+ *
+ * ধাপ ৩৪ঙ-২ — কার্নেলের কাজ সব কোরে, Big Kernel Lock (BKL):
+ *   - syscall/এক্সেপশন যে কোরে এল সেখানেই চলে, আগে BKL নিয়ে (sched_bkl_enter); একসাথে একটাই থ্রেড
+ *     কার্নেলে — তাই "একা" ধারণার পুরোনো কোড অপরিবর্তিত। ইন্টারাপ্ট হ্যান্ডলার BKL নেয় না (তাদের
+ *     ভাগের ডেটা ৩৪ঙ-১-এ নিজস্ব spinlock পেয়েছে)।
+ *   - থ্রেড ঘুমালে/অপেক্ষায় গেলে switch_to BKL ছাড়ে; আবার চলার মুখে (schedule-এর শেষে বা
+ *     sched_finish_switch-এ) নেয়। কার্নেল থ্রেড জন্ম থেকে BKL চায় (idle বাদে) আর CPU 0-তেই থাকে।
+ *   - কার্নেলের মাঝে থামা প্রোগ্রামের থ্রেড এখন AP-ও তুলতে পারে। on_cpu: READY হলেও যতক্ষণ আগের কোরে
+ *     স্ট্যাক ছাড়া হয়নি, কেউ তোলে না (ঘুমানোর জন্য অবস্থা বদলানো আর schedule()-এর মাঝের ফাঁক)।
+ *   - BKL-এর অপেক্ষা ইন্টারাপ্ট চালু রেখে — TLB shootdown-এর IPI আটকে থাকে না।
+ *   - `nosmpk` = ২০খ-র নিয়ম (AP থেকে CPU 0-তে সরা); BKL তখনো থাকে, শুধু সবসময় CPU 0-তে নেওয়া। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -63,6 +74,8 @@ struct cpu_local {
     struct vmm_space *volatile space;    /* AP: এখন যে ঠিকানা-স্থান লোড (NULL = কার্নেল) */
     volatile uint64_t busy_ms, idle_ms;  /* ধাপ ২০গ: এই কোর কত ms কাজে, কত ms ফাঁকা (Settings > Performance) */
     volatile uint64_t wait_ms;           /* busy-র মধ্যে sched_relax-এ ঘুরে অপেক্ষা (ঘুম নয়, polling) */
+    struct thread *switch_prev;          /* ধাপ ৩৪ঙ-২: switch_context-এর পরে যার on_cpu মুছতে হবে */
+    uint64_t seen_gen;                   /* ধাপ ৩৪ঙ-২: AP idle — শেষ ফাঁকা খোঁজার সময়ের ready_gen */
 };
 
 extern void switch_context(uint64_t *save_rsp, uint64_t new_rsp);
@@ -74,6 +87,25 @@ static spinlock_t sched_lock = SPINLOCK_INIT;
 static struct cpu_local *cls[SMP_MAX_CPUS];  /* ধাপ ২০খ: সব কোরের cpu_local */
 static unsigned ncls = 1;
 static volatile int ap_sched;                /* AP-গুলো থ্রেড চালাতে পারে */
+static volatile int smpk;                    /* ধাপ ৩৪ঙ-২: AP-তেই কার্নেলের কাজ (BKL); ০ = nosmpk */
+/* ধাপ ৩৪ঙ-২: কোনো প্রোগ্রামের থ্রেড READY হলে বাড়ে। AP idle আগেরবার কিছু না পেয়ে থাকলে আর এটা না বদলালে
+ * sched_lock না নিয়েই ঘুমায় — ফাঁকা কোরগুলো বারবার lock নিয়ে সারি বাঁধত (১৬ কোরে খুব ধীর)।
+ * কোনো জায়গা বাড়াতে ভুলে গেলেও শুধু দেরি: CPU 0 নিজেই সেই থ্রেড তোলে। */
+static volatile uint64_t ready_gen;
+#define READY_BUMP() atomic_fetch_add64(&ready_gen, 1)
+
+/* ধাপ ৩৪ঙ-২: Big Kernel Lock — একটা শব্দ (০ খালি, ১ ধরা), মালিক থ্রেড; থ্রেডের bkl_depth গভীরতা রাখে।
+ * অপেক্ষা: প্রথমে অল্প ঘোরা, তারপর ঘুম (bkl_gen-এর wait queue) — অপেক্ষমাণ কোর অন্য কাজ বা hlt করে।
+ * (প্রথম রূপ ছিল শুধু ঘোরা ticket lock — QEMU-তে ৪ কোরে smpstress ৩ গুণের বেশি ধীর হয়েছিল: ঘুরন্ত
+ * কোর আসল মালিকের CPU-সময় খেয়ে নিত।) */
+static volatile uint32_t bkl_word;
+static volatile uint64_t bkl_gen;            /* প্রতি ছাড়ায় বাড়ে — ঘুমন্ত অপেক্ষমাণ জাগে */
+static volatile uint32_t bkl_sleepers;
+static struct thread *volatile bkl_owner;
+#define BKL_SPIN 2000                        /* ঘুমানোর আগে এতবার pause (আসল পিসিতে কয়েক দশ µs) */
+static int bkl_ready;                        /* sched_init-এর পরে (বুট থ্রেড ধরে আছে) */
+static volatile uint64_t bkl_takes, bkl_waits, bkl_bad;
+static struct vmm_space *volatile drop_req;  /* sched_release_space: যে কোরে এটা লোড, ছেড়ে দাও */
 
 /* এই কোরের cpu_local (%gs:32 = self) */
 static inline struct cpu_local *this_cl(void)
@@ -104,6 +136,7 @@ void *sched_new_cpu_local(void)
     sched_thread_fpu_setup(t);               /* ধাপ ৩২খ: idle-ও switch-এ save/restore হয় */
     strncpy(t->name, "idle", SCHED_NAME_MAX - 1);
     t->state = THREAD_RUNNING;
+    t->on_cpu = 1;                           /* ধাপ ৩৪ঙ-২ */
     c->idle = t;
     c->current = t;
     return c;
@@ -111,7 +144,7 @@ void *sched_new_cpu_local(void)
 
 static struct thread boot_thread;
 static struct thread *all_threads;           /* বৃত্তাকার নয় — NULL-সমাপ্ত তালিকা */
-static struct thread *dead_thread;           /* পরের schedule()-এ মুক্ত হবে */
+static struct thread *dead_thread;           /* মুক্ত হওয়ার অপেক্ষায় (৩৪ঙ-২ থেকে তালিকা: dead_next) */
 static size_t thread_count;
 static int next_tid;
 static int active;
@@ -281,6 +314,125 @@ void sched_set_fs_base(uint64_t base)
     cpu_wrmsr(MSR_FS_BASE, base);
 }
 
+/* ---------- ধাপ ৩৪ঙ-২: Big Kernel Lock ---------- */
+
+/* সত্যিকারের নেওয়া। অপেক্ষার সময় ইন্টারাপ্ট চালু (TLB shootdown/resched-এর IPI যেন আটকে না থাকে);
+ * নেওয়ার পরে আগের IF অবস্থায় ফেরে। ইন্টারাপ্ট হ্যান্ডলার থেকে কখনো নয়। */
+static int bkl_try(struct thread *me)
+{
+    if (atomic_load32(&bkl_word) == 0 && atomic_cmpxchg32(&bkl_word, 0, 1) == 0) {
+        bkl_owner = me;
+        bkl_takes++;
+        return 1;
+    }
+    return 0;
+}
+
+/* সত্যিকারের নেওয়া। ইন্টারাপ্ট হ্যান্ডলার থেকে কখনো নয়। অপেক্ষার সময় ইন্টারাপ্ট চালু (TLB shootdown/
+ * resched-এর IPI যেন আটকে না থাকে); নেওয়ার পরে আগের IF অবস্থায় ফেরে। ঘুমানো যায় না এমন জায়গায়
+ * (বুট, idle) শুধু ঘোরে। */
+static void bkl_phys_lock(struct thread *me)
+{
+    uint64_t f;
+    uint32_t spins = 0;
+    if (bkl_try(me)) return;
+    f = cpu_irq_save();
+    bkl_waits++;
+    for (;;) {
+        unsigned i;
+        cpu_sti();
+        for (i = 0; i < BKL_SPIN; i++) {
+            cpu_pause();
+            if (bkl_try(me)) {
+                cpu_irq_restore(f);
+                return;
+            }
+        }
+        spins += BKL_SPIN;
+        if (spins >= (SPIN_STUCK_LOOPS >> 2)) {               /* খুব লম্বা (মিনিট খানেক) — জানানো */
+            spin_stuck_report(NULL, bkl_owner ? (uint32_t)bkl_owner->tid : 0);
+            spins = 0;
+        }
+        if (active && me && me != this_cl()->idle) {
+            /* ঘুম: bkl_gen দেখা → আবার চেষ্টা → না হলে ঘুম (ছাড়ার সময় gen বাড়ে, তাই সংকেত হারায় না)।
+             * ঘুমের মধ্যে schedule() যেন আবার BKL না চায় — গভীরতা সরিয়ে রাখা */
+            int saved = me->bkl_depth;
+            uint64_t seen = bkl_gen;
+            atomic_fetch_add32(&bkl_sleepers, 1);
+            if (bkl_try(me)) {
+                atomic_fetch_add32(&bkl_sleepers, (uint32_t)-1);
+                cpu_irq_restore(f);
+                return;
+            }
+            me->bkl_depth = 0;
+            sched_wq_wait(&bkl_gen, seen, 10);
+            me->bkl_depth = saved;
+            atomic_fetch_add32(&bkl_sleepers, (uint32_t)-1);
+        }
+    }
+}
+
+static void wake_bkl_sleepers_locked(void);
+
+/* locked = sched_lock ধরা (switch_to থেকে) — তখন wq_wake নয় (সেটা নিজে sched_lock নেয়) */
+static void bkl_phys_unlock(struct thread *me, int locked)
+{
+    if (bkl_owner != me) bkl_bad++;          /* হওয়ার কথা নয় — kmon cpus-এ দেখা যায় */
+    bkl_owner = NULL;
+    compiler_barrier();
+    atomic_store32(&bkl_word, 0);
+    if (locked) {
+        atomic_fetch_add64(&bkl_gen, 1);
+        if (bkl_sleepers) wake_bkl_sleepers_locked();
+    } else {
+        sched_wq_wake(&bkl_gen);             /* gen বাড়ায়; ঘুমন্ত থাকলে জাগায় */
+    }
+}
+
+void sched_bkl_enter(void)
+{
+    struct thread *me;
+    if (!bkl_ready) return;
+    me = CUR;
+    if (!me) return;
+    if (me->bkl_depth++ == 0) bkl_phys_lock(me);
+}
+
+void sched_bkl_exit(void)
+{
+    struct thread *me;
+    if (!bkl_ready) return;
+    me = CUR;
+    if (!me || me->bkl_depth == 0) return;
+    if (--me->bkl_depth == 0) bkl_phys_unlock(me, 0);
+}
+
+/* ইউজারে ফেরার আগে: পুরো ছেড়ে দেওয়া */
+static void bkl_drop_all(void)
+{
+    struct thread *me = CUR;
+    if (!bkl_ready || !me || me->bkl_depth == 0) return;
+    me->bkl_depth = 0;
+    bkl_phys_unlock(me, 0);
+}
+
+/* চলার মুখে (ঘুম থেকে ফিরে / প্রথমবার) — গভীরতা থাকলে আবার নেওয়া */
+static void bkl_reacquire(void)
+{
+    struct thread *me = CUR;
+    if (bkl_ready && me && me->bkl_depth > 0 && bkl_owner != me) bkl_phys_lock(me);
+}
+
+int sched_bkl_held(void) { return bkl_ready && CUR && CUR->bkl_depth > 0 && bkl_owner == CUR; }
+struct thread *sched_bkl_owner(void) { return bkl_owner; }
+int sched_smp_kernel(void) { return smpk; }
+
+uint64_t sched_bkl_stats(uint64_t *contended)
+{
+    if (contended) *contended = bkl_waits + (bkl_bad << 48);   /* bad হওয়ার কথা নয়; থাকলে বড় সংখ্যা */
+    return bkl_takes;
+}
+
 /* ---------- তালিকা ---------- */
 
 static void list_add(struct thread *t)          /* sched_lock-এর ভেতরে */
@@ -384,6 +536,7 @@ struct thread *sched_create_kthread(const char *name, kthread_fn_t fn, void *arg
     /* `ret`-এর পরে rsp 16-এর গুণিতক হতে হবে (তারপর `call` ABI মেনে চলে) */
     prepare_stack(t, kstack_top(t) - 16, kthread_start,
                   (uint64_t)(uintptr_t)fn, (uint64_t)(uintptr_t)arg);
+    t->bkl_depth = 1;                        /* ধাপ ৩৪ঙ-২: কার্নেল থ্রেড সবসময় BKL ধরে চলে (idle বাদে) */
     flags = spin_lock_irqsave(&sched_lock);
     list_add(t);
     t->state = THREAD_READY;
@@ -426,6 +579,7 @@ void sched_start_thread(struct thread *t)
     if (t->state == THREAD_BLOCKED) {
         t->state = THREAD_READY;
         kick = t->resume_any;
+        READY_BUMP();
     }
     spin_unlock_irqrestore(&sched_lock, flags);
     if (kick) kick_idle_ap();                /* ধাপ ২০খ: ফাঁকা কোর থাকলে সেখানে শুরু */
@@ -433,25 +587,40 @@ void sched_start_thread(struct thread *t)
 
 /* ---------- শিডিউলিং ---------- */
 
-static void reap_dead(void)                  /* শুধু CPU 0, sched_lock ছাড়া অবস্থায় */
+/* ধাপ ৩৪ঙ-২: যেকোনো কোরে, তবে BKL ধরা অবস্থায় (proc_free) আর sched_lock ছাড়া। শেষ হওয়া থ্রেড
+ * তালিকায় ওঠে schedule()-এর ভেতরে (sched_lock ধরে) — তাই একাধিক কোরে একসাথে শেষ হলেও হারায় না;
+ * যার স্ট্যাক এখনো কোনো কোর ছাড়েনি (on_cpu) তাকে পরের বারের জন্য রাখা। */
+static void reap_dead(void)
 {
-    struct thread *t = dead_thread;
+    struct thread *t, **pp, *list = NULL;
     uint64_t f;
-    if (!t || t == CUR || this_cl()->index != 0) {
+    if (!dead_thread || !CUR || CUR->bkl_depth == 0) {
         return;
     }
     f = spin_lock_irqsave(&sched_lock);
-    dead_thread = NULL;
-    list_remove(t);
-    spin_unlock_irqrestore(&sched_lock, f);
-    if (t->proc && t->proc->thread == t) {
-        t->proc->thread = NULL;
-        if (t->proc->state == PROC_ZOMBIE && t->proc->autoreap) {
-            proc_free(t->proc);              /* কেউ wait করবে না */
+    pp = &dead_thread;
+    while ((t = *pp) != NULL) {
+        if (!t->on_cpu && t != CUR) {
+            *pp = t->dead_next;
+            list_remove(t);
+            t->dead_next = list;
+            list = t;
+        } else {
+            pp = &t->dead_next;
         }
     }
-    kfree(t->kstack);
-    kfree(t);
+    spin_unlock_irqrestore(&sched_lock, f);
+    while ((t = list) != NULL) {
+        list = t->dead_next;
+        if (t->proc && t->proc->thread == t) {
+            t->proc->thread = NULL;
+            if (t->proc->state == PROC_ZOMBIE && t->proc->autoreap) {
+                proc_free(t->proc);              /* কেউ wait করবে না */
+            }
+        }
+        kfree(t->kstack);
+        kfree(t);
+    }
 }
 
 /* CPU 0-র পছন্দ (sched_lock-এর ভেতরে): আগে যেগুলো শুধু CPU 0 চালাতে পারে (কার্নেলে
@@ -466,7 +635,8 @@ static struct thread *pick_next(void)
             if (!t) {
                 t = all_threads;
             }
-            if (t != idle_thread && t->state == THREAD_READY && (pass || !t->resume_any || !ap_sched)) {
+            if (t != idle_thread && t->state == THREAD_READY && (!t->on_cpu || t == CUR) &&
+                (pass || !t->resume_any || !ap_sched)) {
                 return t;
             }
             t = t->next;
@@ -490,7 +660,9 @@ static struct thread *pick_ap(struct thread *after)
         if (!t) {
             t = all_threads;
         }
-        if (t->state == THREAD_READY && t->resume_any && t->proc) {
+        /* ধাপ ৩৪ঙ-২: smpk-এ কার্নেলের মাঝে থামা প্রোগ্রামের থ্রেডও (BKL আবার নিয়ে চলবে); কার্নেল থ্রেড
+         * CPU 0-তেই। on_cpu = আগের কোর এখনো এর স্ট্যাকে (অবস্থা বদলেছে, switch বাকি) */
+        if (t->state == THREAD_READY && t->proc && (t->resume_any || smpk) && !t->on_cpu) {
             return t;
         }
         t = t->next;
@@ -502,12 +674,24 @@ static uint64_t kernel_cr3(void) { return vmm_kernel_space()->pml4_phys; }
 
 /* prev থেকে next-এ (এই কোরে)। sched_lock ধরা অবস্থায় ডাকা; ফেরার সময়ও lock ধরা
  * (যে কোর আমাদের আবার চালাল সে ধরে রেখেছে) — ডাকা জায়গা ছাড়ে। */
+static void finish_prev(void)
+{
+    struct cpu_local *c = this_cl();
+    if (c->switch_prev) {
+        c->switch_prev->on_cpu = 0;          /* ধাপ ৩৪ঙ-২: এর স্ট্যাক এখন সংরক্ষিত — অন্য কোর তুলতে পারে */
+        if (c->switch_prev->state == THREAD_READY && c->switch_prev->proc) READY_BUMP();
+        c->switch_prev = NULL;
+    }
+}
+
 static void switch_to(struct thread *prev, struct thread *next)
 {
     struct cpu_local *cl = this_cl();
     next->state = THREAD_RUNNING;
     next->resume_any = 0;
     next->cpu = (int)cl->index;
+    next->on_cpu = 1;                        /* ধাপ ৩৪ঙ-২ */
+    cl->switch_prev = prev;
     switches++;
 
     fpu_save(prev->fpu);
@@ -534,13 +718,19 @@ static void switch_to(struct thread *prev, struct thread *next)
     }
     fpu_restore(next->fpu);
 
+    /* ধাপ ৩৪ঙ-২: ঘুমাতে যাওয়া থ্রেডের BKL ছাড়া (গভীরতা থাকে — আবার চলার মুখে নেয়) */
+    if (bkl_ready && prev->bkl_depth > 0 && bkl_owner == prev) bkl_phys_unlock(prev, 1);
+
     switch_context(&prev->ksp, next->ksp);
+    finish_prev();                           /* এখন prev হিসেবে চলছি (হয়তো অন্য কোরে); sched_lock ধরা */
 }
 
 /* নতুন থ্রেডের প্রথম নির্দেশ (context_switch.S): আগের থ্রেডের কোর যে lock ধরে রেখেছিল */
 void sched_finish_switch(void)
 {
+    finish_prev();                           /* ধাপ ৩৪ঙ-২ */
     spin_unlock(&sched_lock);
+    bkl_reacquire();                         /* কার্নেল থ্রেড: প্রথমবার চলার আগে BKL */
 }
 
 /* ফাঁকা কোনো AP-কে জাগানো (resume_any থ্রেড READY হয়েছে) */
@@ -582,6 +772,10 @@ static void schedule_ex(int resume_any)
     if (prev->state == THREAD_RUNNING) {
         prev->state = THREAD_READY;
         prev->resume_any = resume_any && prev->proc;
+        if (prev->proc) READY_BUMP();
+    } else if (prev->state == THREAD_DEAD && prev != cl->idle) {
+        prev->dead_next = dead_thread;       /* ধাপ ৩৪ঙ-২: sched_lock ধরে তালিকায় — স্ট্যাক ছাড়ার পরে মুক্ত */
+        dead_thread = prev;
     }
     next = cl->index == 0 ? pick_next() : pick_ap(cl->last);
     if (!next) next = prev->state == THREAD_READY && prev != cl->idle ? prev : cl->idle;
@@ -596,6 +790,7 @@ static void schedule_ex(int resume_any)
 
     /* আবার prev হিসেবে চলছি (হয়তো অন্য কোরে) */
     spin_unlock(&sched_lock);
+    bkl_reacquire();                         /* ধাপ ৩৪ঙ-২ */
     reap_dead();
 }
 
@@ -623,6 +818,7 @@ static void sched_tick(uint64_t ticks)
     for (t = all_threads; t; t = t->next) {
         if (t->state == THREAD_SLEEPING && t->wake_tick <= ticks) {
             t->state = THREAD_READY;
+            if (t->proc) READY_BUMP();
         }
     }
     spin_unlock(&sched_lock);
@@ -675,7 +871,11 @@ void sched_thread_counts(unsigned *all, unsigned *user)
 /* resched IPI পেলে (যেকোনো কোরে) */
 void sched_ipi_resched(void)
 {
+    struct vmm_space *d = drop_req;
     this_cl()->need_resched = 1;
+    /* ধাপ ৩৪ঙ-২: অন্য কোর একটা ঠিকানা-স্থান মুছতে চায় আর এই কোরে সেটা (অলসভাবে) লোড — ছেড়ে দেওয়া।
+     * এখানে সেই প্রসেসের কোনো থ্রেড চলে না (সব শেষ); কার্নেল থ্রেড/idle ইউজার-অর্ধেক ছোঁয় না। */
+    if (d && vmm_current_space() == d) vmm_switch(vmm_kernel_space());
 }
 
 static int others_ready(void)
@@ -734,6 +934,8 @@ void sched_init(void)
     boot_thread.tid = next_tid++;
     strncpy(boot_thread.name, "kmain", SCHED_NAME_MAX - 1);
     boot_thread.state = THREAD_RUNNING;
+    boot_thread.on_cpu = 1;                  /* ধাপ ৩৪ঙ-২ */
+    boot_thread.bkl_depth = 1;               /* বুট থ্রেড (kmain → kmon) কার্নেলের কাজ করে — BKL ধরে */
     sched_thread_fpu_setup(&boot_thread);    /* ধাপ ৩২খ */
     cpu0.self = &cpu0;
     cpu0.index = 0;
@@ -753,10 +955,13 @@ void sched_init(void)
     }
     slice_left = slice_ticks;
 
+    bkl_phys_lock(&boot_thread);             /* ধাপ ৩৪ঙ-২ */
+    bkl_ready = 1;
     cpu0.idle = sched_create_kthread("idle", idle_main, NULL);
     if (!idle_thread) {
         kpanic("sched: could not create the idle thread");
     }
+    idle_thread->bkl_depth = 0;              /* ধাপ ৩৪ঙ-২: idle কখনো BKL ধরে না (নইলে CPU 0 ফাঁকা থাকলে সবাই আটকে) */
     idle_thread->state = THREAD_READY;
     timer_set_tick_hook(sched_tick);
     active = 1;
@@ -797,22 +1002,23 @@ void sched_block(void)
 void sched_wake(struct thread *t)
 {
     uint64_t flags = spin_lock_irqsave(&sched_lock);
+    int kick = 0;
     if (t && (t->state == THREAD_BLOCKED || t->state == THREAD_SLEEPING)) {
         t->state = THREAD_READY;
+        kick = smpk && t->proc;
+        READY_BUMP();
     }
     spin_unlock_irqrestore(&sched_lock, flags);
+    if (kick) kick_idle_ap();                /* ধাপ ৩৪ঙ-২: ফাঁকা AP এসে তুলে নিতে পারে */
 }
 
 void sched_thread_exit(void)
 {
     cpu_cli();
-    if (dead_thread && dead_thread != CUR) {
-        reap_dead();
-    }
+    reap_dead();                             /* ধাপ ৩৪ঙ-২: আগে শেষ হওয়াগুলো (BKL ধরা থাকলে) */
     sched_event();                           /* ধাপ ২০ঘ: এর fd বন্ধ হয়েছে / join-এর অপেক্ষা */
     cpu_cli();
-    CUR->state = THREAD_DEAD;
-    dead_thread = CUR;
+    CUR->state = THREAD_DEAD;                /* তালিকায় ওঠে schedule()-এর ভেতরে (sched_lock ধরে) */
     schedule();
     kpanic("sched: dead thread was scheduled again");
 }
@@ -841,12 +1047,14 @@ void sched_event(void)
         if (t->ev_wait && t->state == THREAD_SLEEPING) {
             t->state = THREAD_READY;
             woke = 1;
+            READY_BUMP();
         }
     }
     spin_unlock_irqrestore(&sched_lock, flags);
     if (woke) {
         ev_count++;
         cpu0.need_resched = 1;               /* CPU 0-তে প্রোগ্রাম চললে ইউজারে ফেরার মুখে জাগা থ্রেডকে সুযোগ */
+        if (smpk) kick_idle_ap();            /* ধাপ ৩৪ঙ-২ */
     }
 }
 
@@ -920,6 +1128,24 @@ void sched_wq_wait(volatile uint64_t *gen, uint64_t seen, uint64_t max_ms)
     cpu_sti();
 }
 
+/* ধাপ ৩৪ঙ-২: BKL ছাড়া হলো, sched_lock ধরা অবস্থায় (switch_to) — ঘুমন্ত অপেক্ষমাণকে READY */
+static void wake_bkl_sleepers_locked(void)
+{
+    struct thread *t;
+    int woke = 0;
+    for (t = all_threads; t; t = t->next) {
+        if (t->wq == &bkl_gen && t->state == THREAD_SLEEPING) {
+            t->state = THREAD_READY;
+            woke = 1;
+            READY_BUMP();
+        }
+    }
+    if (woke) {
+        cpu0.need_resched = 1;
+        if (smpk) kick_idle_ap();
+    }
+}
+
 void sched_wq_wake(volatile uint64_t *gen)
 {
     struct thread *t;
@@ -932,12 +1158,14 @@ void sched_wq_wake(volatile uint64_t *gen)
         if (t->wq == gen && t->state == THREAD_SLEEPING) {
             t->state = THREAD_READY;
             woke = 1;
+            READY_BUMP();
         }
     }
     spin_unlock_irqrestore(&sched_lock, flags);
     if (woke) {
         ev_count++;
         cpu0.need_resched = 1;
+        if (smpk) kick_idle_ap();            /* ধাপ ৩৪ঙ-২ */
     }
 }
 
@@ -1007,6 +1235,13 @@ static int needs_kernel(struct thread *t)
     return t->proc && (t->exit_req || proc_signal_pending(t->proc));
 }
 
+/* ধাপ ৩৪ঙ-২: signal-এর কাজ আছে কিনা (proc_signal_deliver যা দেখে) — BKL না নিয়ে সস্তায় দেখা */
+static int signal_work(struct thread *t)
+{
+    struct process *p = t->proc;
+    return p && (p->killed || (p->sigpending & ~p->sigmask) || p->have_saved_mask);
+}
+
 void sched_return_to_user(struct interrupt_frame *frame)
 {
     if (CUR) CUR->in_relax = 0;                  /* ধাপ ২০গ: অপেক্ষা শেষ, প্রোগ্রামে ফিরছি */
@@ -1015,7 +1250,8 @@ void sched_return_to_user(struct interrupt_frame *frame)
     }
     for (;;) {
         struct cpu_local *cl = this_cl();
-        if (cl->index != 0) {                    /* ধাপ ২০খ: AP */
+        if (cl->index != 0 && !smpk) {           /* ধাপ ২০খ: AP (nosmpk — কার্নেলের কাজ CPU 0-তে) */
+            bkl_drop_all();
             if (needs_kernel(cl->current)) {
                 sched_migrate_cpu0();
                 continue;
@@ -1027,18 +1263,22 @@ void sched_return_to_user(struct interrupt_frame *frame)
             break;
         }
         if (cl->need_resched) {
+            bkl_drop_all();                      /* ধাপ ৩৪ঙ-২: ইউজারে ফেরার মুখে থামা — BKL ছাড়া */
             schedule_ex(1);                      /* ধাপ ২০খ: ইউজারে ফেরার মুখে — যেকোনো কোরে চলতে পারে */
-            if (this_cl()->index != 0) continue;
+            if (!smpk && this_cl()->index != 0) continue;
         }
         if (CUR->proc && CUR->exit_req) {
+            if (CUR->bkl_depth == 0) sched_bkl_enter();   /* ধাপ ৩৪ঙ-২ */
             cpu_sti();
             proc_thread_exit(0);                     /* ধাপ ১৬খ-২: exit_group/execve — এই থ্রেড শেষ */
         }
-        if (CUR->proc) {
+        if (CUR->proc && signal_work(CUR)) {
+            if (CUR->bkl_depth == 0) sched_bkl_enter();   /* ধাপ ৩৪ঙ-২ */
             proc_signal_deliver(frame);              /* kill হলে এখানেই শেষ (ফেরে না) */
         }
+        bkl_drop_all();                          /* ধাপ ৩৪ঙ-২: ইউজারে BKL নিয়ে নয় */
         /* ধাপ ২০খ: CPU 0-তে অন্য কাজ অপেক্ষায় আর কোনো AP ফাঁকা — এই থ্রেড সেখানে যাক */
-        if (CUR->proc && some_ap_idle() && cpu0_work_waiting()) {
+        if (this_cl()->index == 0 && CUR->proc && some_ap_idle() && cpu0_work_waiting()) {
             schedule_ex(1);
             continue;
         }
@@ -1058,9 +1298,11 @@ void sched_ap_idle_loop(volatile uint64_t *wakeups)
         (*wakeups)++;
         struct thread *t;
         cpu_cli();
-        if (ap_sched && active) {
+        if (ap_sched && active && ready_gen != cl->seen_gen) {
+            uint64_t g = ready_gen;              /* ধাপ ৩৪ঙ-২: খোঁজার আগে পড়া — পরে বাড়লে আবার খোঁজা হবে */
             spin_lock(&sched_lock);
             t = pick_ap(cl->last);
+            if (!t) cl->seen_gen = g;
             if (t) {
                 cl->last = t;
                 switch_to(cl->idle, t);
@@ -1092,6 +1334,7 @@ void sched_register_cpu(unsigned index, void *cpu_local, void *rsp0_slot)
 void sched_enable_aps(int on)
 {
     ap_sched = on && ncls > 1;
+    smpk = ap_sched && !kernel_cmdline_has("nosmpk");   /* ধাপ ৩৪ঙ-২ */
 }
 
 int sched_aps_enabled(void) { return ap_sched; }
@@ -1104,6 +1347,43 @@ int sched_space_on_ap(struct vmm_space *sp)
         if (cls[i] && cls[i]->space == sp) return (int)i;
     }
     return 0;
+}
+
+/* ধাপ ৩৪ঙ-২: এই AP-তে লোড ঠিকানা-স্থান (vmm_switch AP-তে এটাই বদলায়; CPU 0-র হিসাব vmm.c-র current_space) */
+struct vmm_space *sched_ap_space(void) { return this_cl()->space; }
+void sched_set_ap_space(struct vmm_space *sp) { this_cl()->space = sp; }
+
+/* নিজে ছাড়া অন্য কোনো কোরে sp লোড আছে কিনা (CPU 0-রটা vmm জানে) */
+struct vmm_space *vmm_cpu0_space(void);
+int sched_space_elsewhere(struct vmm_space *sp)
+{
+    unsigned i, me = this_cl()->index;
+    if (!sp) return 0;
+    if (me != 0 && vmm_cpu0_space() == sp) return 1;
+    for (i = 1; i < ncls; i++) {
+        if (i != me && cls[i] && cls[i]->space == sp) return 1;
+    }
+    return 0;
+}
+
+/* মোছার আগে: যে কোরে sp লোড (অলসভাবে — কার্নেল থ্রেড চলার সময় CPU 0 আগের CR3 রেখে দেয়) তাকে
+ * resched IPI দিয়ে ছাড়ানো; সবাই না ছাড়া পর্যন্ত অপেক্ষা (সীমা আছে, আগের মতো) */
+void sched_release_space(struct vmm_space *sp)
+{
+    unsigned i, me = this_cl()->index;
+    int spin;
+    if (!sp || !sched_space_elsewhere(sp)) return;
+    drop_req = sp;
+    for (spin = 0; spin < 1000000 && sched_space_elsewhere(sp); spin++) {
+        if ((spin & 0xFFF) == 0) {
+            if (me != 0 && vmm_cpu0_space() == sp) smp_send_resched(0);
+            for (i = 1; i < ncls; i++) {
+                if (i != me && cls[i] && cls[i]->space == sp) smp_send_resched(i);
+            }
+        }
+        cpu_pause();
+    }
+    drop_req = NULL;
 }
 
 /* সব AP-কে জাগানো (exit_group/kill: ইউজার-মোডে চলা থ্রেড তাড়াতাড়ি দেখুক) */
