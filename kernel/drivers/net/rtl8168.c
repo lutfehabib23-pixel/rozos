@@ -26,6 +26,7 @@
 #include <rozos/printf.h>
 #include <rozos/timer.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
 
 /* ---------- রেজিস্টার ---------- */
 #define R_MAC0          0x00
@@ -179,7 +180,7 @@ struct rtl {
     uint64_t rx_zero_late;                /* ধাপ ২৪ক: হেডার শূন্য পেয়ে আবার পড়তে হয়েছে */
     uint64_t rx_zero_drop;                /* ধাপ ২৪ক: অপেক্ষার পরেও শূন্য — ফেলে দেওয়া */
     uint16_t last_istatus;
-    volatile uint16_t isr_acc;            /* ধাপ ২০ঙ: ISR যে স্ট্যাটাস মুছেছে — poll এখানে দেখে */
+    volatile uint32_t isr_acc;            /* ধাপ ২০ঙ: ISR যে স্ট্যাটাস মুছেছে — poll এখানে দেখে (৩৪ঙ-১: atomic, ৩২-বিট) */
     uint16_t istatus_seen;                /* ধাপ ২২খ: চালুর পর থেকে সব বিটের OR */
     int rx_restarts;
     /* ধাপ ২২গ: চিপের নিজের গণনা (tally) আর RX আটকে যাওয়া ধরা */
@@ -455,10 +456,7 @@ static size_t rtl_poll(struct net_device *dev, void *buf, size_t max)
     struct rtl *t = (struct rtl *)dev->priv;
     uint16_t is = r16(t, R_INTRSTATUS);
     {                                     /* ধাপ ২০ঙ: ইন্টারাপ্ট-মোডে ISR আগেই মুছে জমিয়ে রেখেছে */
-        uint64_t f = cpu_irq_save();
-        is |= t->isr_acc;
-        t->isr_acc = 0;
-        cpu_irq_restore(f);
+        is |= (uint16_t)atomic_xchg32(&t->isr_acc, 0);   /* ৩৪ঙ-১: ISR অন্য কোরে হলেও হারায় না */
     }
 
     /* poll-মোডে স্ট্যাটাস বিট জমতে না দেওয়া (RxOverflow ইত্যাদি) */
@@ -823,7 +821,7 @@ static void rtl_irq_ack(struct net_device *dev)
     is = r16(t, R_INTRSTATUS);
     if (is && is != 0xFFFF) {
         w16(t, R_INTRSTATUS, is);
-        t->isr_acc |= is;
+        atomic_or32(&t->isr_acc, is);   /* ৩৪ঙ-১ */
     }
     w16(t, R_INTRMASK, RTL_IRQS);
 }

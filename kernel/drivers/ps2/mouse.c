@@ -19,6 +19,7 @@
 #include <arch/x86_64/pic.h>
 #include <arch/x86_64/io.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
 
 #define MOUSE_CMD_SET_DEFAULTS   0xF6
 #define MOUSE_CMD_ENABLE_STREAM  0xF4
@@ -32,6 +33,8 @@ static volatile uint8_t buttons;
 static volatile uint64_t packet_count;
 static int32_t max_x = 1023, max_y = 767;
 static uint8_t packet[4];
+/* ধাপ ৩৪ঙ-১: ইন্টারাপ্ট (PS/2) আর পাঠক/USB মাউস অন্য কোরেও হতে পারে — "ইন্টারাপ্ট বন্ধ" আর যথেষ্ট নয় */
+static spinlock_t mouse_lock = SPINLOCK_INIT;
 static int packet_index;
 static int packet_size = 3;
 static int has_wheel;
@@ -96,7 +99,7 @@ static void handle_packet(void)
 /* ধাপ ১৫খ: USB মাউস — dx ডানে, dy নিচে (+), buttons বিট ০ বাঁ ১ ডান ২ মাঝ, wheel ওপরে − */
 void mouse_inject(int dx, int dy, uint8_t btn, int wheel)
 {
-    uint64_t f = cpu_irq_save();
+    uint64_t f = spin_lock_irqsave(&mouse_lock);
     packet[0] = (uint8_t)(0x08 | (btn & 7) | (dx < 0 ? 0x10 : 0) | (-dy < 0 ? 0x20 : 0));
     if (dx > 255) dx = 255;
     if (dx < -256) dx = -256;
@@ -112,7 +115,7 @@ void mouse_inject(int dx, int dy, uint8_t btn, int wheel)
         packet_size = saved;
     }
     packet_index = 0;
-    cpu_irq_restore(f);
+    spin_unlock_irqrestore(&mouse_lock, f);
 }
 
 int mouse_poll_event(int queue, struct mouse_event *out)
@@ -120,13 +123,13 @@ int mouse_poll_event(int queue, struct mouse_event *out)
     uint64_t flags;
     int got = 0;
     if (queue < 0 || queue > 1) return 0;
-    flags = cpu_irq_save();
+    flags = spin_lock_irqsave(&mouse_lock);
     if (evq_tail[queue] != evq_head[queue]) {
         *out = evq[queue][evq_tail[queue]];
         evq_tail[queue] = (evq_tail[queue] + 1) % MOUSE_EVQ;
         got = 1;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&mouse_lock, flags);
     return got;
 }
 
@@ -146,7 +149,9 @@ static void mouse_irq(uint8_t irq, struct interrupt_frame *frame)
     (void)frame;
 
     data = inb(PS2_DATA_PORT);
+    spin_lock(&mouse_lock);                        /* ৩৪ঙ-১ (ইন্টারাপ্টে IF আগেই ০) */
     if (packet_index == 0 && !(data & 0x08)) {
+        spin_unlock(&mouse_lock);
         return;                                    /* সিঙ্ক হারিয়েছে — পরের শুরু খুঁজি */
     }
     packet[packet_index++] = data;
@@ -154,6 +159,7 @@ static void mouse_irq(uint8_t irq, struct interrupt_frame *frame)
         packet_index = 0;
         handle_packet();
     }
+    spin_unlock(&mouse_lock);
 }
 
 int mouse_init(void)
@@ -200,7 +206,7 @@ int mouse_present(void)
 
 void mouse_set_bounds(int32_t width, int32_t height)
 {
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&mouse_lock);
     if (width > 0)  max_x = width - 1;
     if (height > 0) max_y = height - 1;
     if (packet_count == 0) {
@@ -209,15 +215,15 @@ void mouse_set_bounds(int32_t width, int32_t height)
     }
     pos_x = clamp(pos_x, 0, max_x);
     pos_y = clamp(pos_y, 0, max_y);
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&mouse_lock, flags);
 }
 
 void mouse_get_state(struct mouse_state *out)
 {
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&mouse_lock);
     out->x = pos_x;
     out->y = pos_y;
     out->buttons = buttons;
     out->packets = packet_count;
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&mouse_lock, flags);
 }

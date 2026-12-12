@@ -129,6 +129,7 @@ int proc_wait_kernel(int pid, int *status, uint64_t timeout_ms);
 int  proc_kill(int pid, int sig);
 /* ধাপ ১৪: গ্রুপের সবাইকে (ফেরত: কয়জন সত্যিই পেল — উপেক্ষা করা বাদে; কেউ না হলে -ESRCH) */
 int  proc_kill_group(int pgid, int sig);
+int  proc_group_would_take(int pgid, int sig);   /* ধাপ ৩৪ঙ-১: শুধু দেখা */
 /* zombie প্রসেসের struct মুক্ত করা (sched.c-র reaper ও wait ডাকে) */
 void proc_free(struct process *p);
 struct process *proc_current(void);

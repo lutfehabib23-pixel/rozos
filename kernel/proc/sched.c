@@ -1124,6 +1124,10 @@ struct thread *sched_cpu_current(unsigned index)
 
 /* ---------- kernel mutex ---------- */
 
+/* ধাপ ৩৪ঙ-১: kmutex-এর owner/depth/waiting বদল — আগে শুধু "ইন্টারাপ্ট বন্ধ" (এক কোর)।
+ * এখন এক ছোট সাধারণ spinlock (struct বদলায় না); ঘুমানোর আগে ছেড়ে দেওয়া হয় */
+static spinlock_t km_guard = SPINLOCK_INIT;
+
 void kmutex_lock(struct kmutex *m)
 {
     struct thread *self = gs_ready ? CUR : NULL;
@@ -1133,19 +1137,21 @@ void kmutex_lock(struct kmutex *m)
         m->depth++;                          /* শিডিউলার চালুর আগে: একটাই থ্রেড */
         return;
     }
-    flags = cpu_irq_save();
+    flags = spin_lock_irqsave(&km_guard);
     if (m->owner && m->owner != self) {
         m->waiting++;                        /* ধাপ ২৫ক: kmutex_unlock_yield দেখে */
         while (m->owner && m->owner != self) {
             m->contended++;
+            spin_unlock(&km_guard);          /* ৩৪ঙ-১: ঘুমানোর আগে ছাড়া */
             sched_relax();                   /* মালিককে চলতে দেওয়া (IF = 1 করে ফেরে) */
             cpu_cli();
+            spin_lock(&km_guard);
         }
         m->waiting--;
     }
     m->owner = self;
     m->depth++;
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&km_guard, flags);
 }
 
 int kmutex_trylock(struct kmutex *m)
@@ -1157,37 +1163,37 @@ int kmutex_trylock(struct kmutex *m)
         m->depth++;
         return 1;
     }
-    flags = cpu_irq_save();
+    flags = spin_lock_irqsave(&km_guard);    /* ৩৪ঙ-১ */
     if (!m->owner || m->owner == self) {
         m->owner = self;
         m->depth++;
         ok = 1;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&km_guard, flags);
     return ok;
 }
 
 void kmutex_unlock(struct kmutex *m)
 {
     int wake = 0;
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&km_guard);   /* ৩৪ঙ-১ */
     if (m->depth > 0 && --m->depth == 0) {
         m->owner = NULL;
         wake = m->waiting > 0;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&km_guard, flags);
     if (wake) sched_event();                 /* ধাপ ২০ঘ: অপেক্ষমাণ ঘুমিয়ে আছে — জাগানো */
 }
 
 void kmutex_unlock_yield(struct kmutex *m)
 {
     int give = 0;
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&km_guard);   /* ৩৪ঙ-১ */
     if (m->depth > 0 && --m->depth == 0) {
         m->owner = NULL;
         give = m->waiting > 0;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&km_guard, flags);
     if (give) sched_event();                 /* ধাপ ২০ঘ */
     if (give && sched_can_sleep()) {
         sched_yield();                       /* অপেক্ষমাণ থ্রেড এখন lock নিতে পারে */
@@ -1196,14 +1202,14 @@ void kmutex_unlock_yield(struct kmutex *m)
 
 unsigned kmutex_release_all(struct kmutex *m)
 {
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&km_guard);   /* ৩৪ঙ-১ */
     unsigned d = 0;
     if (m->owner == CUR || !CUR) {
         d = m->depth;
         m->depth = 0;
         m->owner = NULL;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&km_guard, flags);
     return d;
 }
 

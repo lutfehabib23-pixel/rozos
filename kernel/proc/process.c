@@ -984,6 +984,20 @@ int proc_kill(int pid, int sig)
     }
 }
 
+/* ধাপ ৩৪ঙ-১: proc_kill_group যা ফেরত দিত (কেউ নেবে কিনা) — কিছু না বদলে, শুধু দেখা।
+ * ইন্টারাপ্ট এটা দিয়ে এখনই ঠিক করে কী-টা ফেলবে কিনা; আসল পাঠানো kworker-এ */
+int proc_group_would_take(int pgid, int sig)
+{
+    int i, n = 0;
+    if (pgid <= 0) return 0;
+    for (i = 0; i < PROC_MAX; i++) {
+        struct process *p = procs[i];
+        if (p && p->pgid == pgid && p->state != PROC_ZOMBIE &&
+            !(sig != SIGKILL && sig >= 1 && sig <= 64 && (p->sigignore & (1ULL << (sig - 1))))) n++;
+    }
+    return n;
+}
+
 int proc_kill_group(int pgid, int sig)
 {
     int i, n = 0;

@@ -16,6 +16,10 @@
 #include <rozos/string.h>
 #include <rozos/printf.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
+
+/* ধাপ ৩৪ঙ-১: kmalloc/kfree-র তালিকা — আগে "ইন্টারাপ্ট বন্ধ = একা" (এক কোরে কার্নেল); এখন অন্য কোরও এখানে আসতে পারে */
+static spinlock_t heap_lock = SPINLOCK_INIT;
 
 #define PAGE_SZ        4096ULL
 #define HEADER_SIZE    16
@@ -129,7 +133,7 @@ void *kmalloc(size_t size)
     if (size == 0) {
         size = 1;
     }
-    flags = cpu_irq_save();
+    flags = spin_lock_irqsave(&heap_lock);
     c = class_for(size);
     if (c < 0) {
         result = alloc_large(size);
@@ -149,7 +153,7 @@ void *kmalloc(size_t size)
     if (result) {
         stats.total_allocs++;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&heap_lock, flags);
     return result;
 }
 
@@ -161,7 +165,7 @@ void kfree(void *ptr)
     if (!ptr) {
         return;
     }
-    flags = cpu_irq_save();
+    flags = spin_lock_irqsave(&heap_lock);
     h = header_of(ptr);
 
     if (h->magic != PAGE_MAGIC) {
@@ -197,7 +201,7 @@ void kfree(void *ptr)
     } else {
         stats.bad_frees++;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&heap_lock, flags);
 }
 
 size_t kmalloc_usable_size(const void *ptr)
@@ -260,9 +264,9 @@ void *krealloc(void *ptr, size_t size)
 
 void heap_get_stats(struct heap_stats *out)
 {
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&heap_lock);
     *out = stats;
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&heap_lock, flags);
 }
 
 int heap_selftest(void)

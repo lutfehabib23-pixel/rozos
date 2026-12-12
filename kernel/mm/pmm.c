@@ -14,6 +14,10 @@
 #include <rozos/boot.h>
 #include <rozos/string.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
+
+/* ধাপ ৩৪ঙ-১: পাতার bitmap — আগে "ইন্টারাপ্ট বন্ধ = একা" (এক কোরে কার্নেল); এখন অন্য কোরও এখানে আসতে পারে */
+static spinlock_t pmm_lock = SPINLOCK_INIT;
 
 static uint8_t *bitmap;
 static uint64_t bitmap_bytes;
@@ -146,7 +150,7 @@ static uint64_t find_free_page(void)
 
 uint64_t pmm_alloc_page(void)
 {
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
     uint64_t page = free_pages ? find_free_page() : 0;
 
     if (page) {
@@ -154,7 +158,7 @@ uint64_t pmm_alloc_page(void)
         free_pages--;
         next_hint = page + 1;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&pmm_lock, flags);
     return page * PMM_PAGE_SIZE;
 }
 
@@ -177,7 +181,7 @@ uint64_t pmm_alloc_contiguous(uint64_t count, uint64_t max_phys)
     if (max_phys && max_phys / PMM_PAGE_SIZE < limit) {
         limit = max_phys / PMM_PAGE_SIZE;
     }
-    flags = cpu_irq_save();
+    flags = spin_lock_irqsave(&pmm_lock);
     for (page = 1; page < limit; page++) {
         if (bit_test(page)) {
             run = 0;
@@ -193,7 +197,7 @@ uint64_t pmm_alloc_contiguous(uint64_t count, uint64_t max_phys)
             break;
         }
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&pmm_lock, flags);
     return result;
 }
 
@@ -204,7 +208,7 @@ void pmm_free_page(uint64_t phys)
 
 void pmm_free_pages(uint64_t phys, uint64_t count)
 {
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
     uint64_t page = phys / PMM_PAGE_SIZE, i;
 
     for (i = 0; i < count; i++, page++) {
@@ -221,13 +225,13 @@ void pmm_free_pages(uint64_t phys, uint64_t count)
     if (phys / PMM_PAGE_SIZE < next_hint) {
         next_hint = phys / PMM_PAGE_SIZE;
     }
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&pmm_lock, flags);
 }
 
 uint64_t pmm_reclaim_bootloader_memory(void)
 {
     const struct bootinfo *bi = bootinfo();
-    uint64_t flags = cpu_irq_save();
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
     uint64_t pages = 0, i;
 
     for (i = 0; i < bi->memmap_count; i++) {
@@ -238,7 +242,7 @@ uint64_t pmm_reclaim_bootloader_memory(void)
     }
     usable_pages += pages;
     reclaimed_bytes += pages * PMM_PAGE_SIZE;
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&pmm_lock, flags);
     return pages * PMM_PAGE_SIZE;
 }
 

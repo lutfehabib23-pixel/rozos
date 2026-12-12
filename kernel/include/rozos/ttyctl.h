@@ -35,6 +35,8 @@ void ttyctl_init(struct ttyctl *t);
 /* ইনপুটে একটা বাইট এল: 0x03 হলে আর ISIG চালু থাকলে SIGINT পাঠায়। ফেরত 1 = কেউ
  * signal পেয়েছে, বাইটটা ফেলে দাও (নইলে shell পরে আবার "^C" দেখত); 0 = বাইট রাখো */
 int  ttyctl_input(struct ttyctl *t, unsigned char c);
+/* ধাপ ৩৪ঙ-১: ইন্টারাপ্ট/টিক থেকে — একই ফেরত মান, signal পাঠানো kworker-এ */
+int  ttyctl_input_irq(struct ttyctl *t, unsigned char c);
 /* টার্মিনাল বন্ধ: foreground গ্রুপে SIGHUP */
 void ttyctl_hangup(struct ttyctl *t);
 /* pgrp/termios-এর ioctl; না চিনলে -ENOTTY (ডাকা ফাংশন বাকিগুলো দেখে)

@@ -23,6 +23,7 @@
 #include <arch/x86_64/apic.h>
 #include <rozos/sched.h>
 #include <rozos/printf.h>
+#include <rozos/spinlock.h>
 
 /* HBA রেজিস্টার */
 #define HBA_CAP    0x00
@@ -193,7 +194,7 @@ static int issue(struct ahci_port *p, uint8_t command, uint64_t lba, uint16_t co
     fis[13] = (uint8_t)(count >> 8);
 
     port_write(p, PORT_IS, 0xFFFFFFFFu);                  /* পুরনো স্ট্যাটাস মোছা */
-    p->is_acc = 0;
+    atomic_store32(&p->is_acc, 0);                        /* ৩৪ঙ-১ */
     port_write(p, PORT_CI, 1);
 
     end = timer_uptime_ms() + CMD_TIMEOUT_MS;
@@ -315,7 +316,7 @@ static void ahci_isr(struct interrupt_frame *f)
             struct ahci_port *p = port_of[i];
             uint32_t pis = port_read(p, PORT_IS);
             port_write(p, PORT_IS, pis);
-            p->is_acc |= pis;
+            atomic_or32(&p->is_acc, pis);                 /* ৩৪ঙ-১ */
         }
     }
     hba_write(HBA_IS, is);

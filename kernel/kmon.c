@@ -11,6 +11,7 @@
  * ধাপ ২২: nic; ধাপ ২২ঘ: netlog */
 
 #include <rozos/smp.h>
+#include <rozos/irqwork.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/kmon.h>
@@ -1091,7 +1092,15 @@ static void run_command(int argc, char **argv)
     } else if (!strcmp(cmd, "cpus")) {         /* ধাপ ২০ক */
         if (argc > 1 && !strcmp(argv[1], "ipi")) smp_dump(1);
         else if (argc > 1 && !strcmp(argv[1], "tlb")) smp_dump(2);
-        else smp_dump(0);
+        else {
+            uint64_t q, d, dr;
+            extern volatile uint32_t spin_stuck_count;
+            smp_dump(0);
+            irqwork_stats(&q, &d, &dr);          /* ধাপ ৩৪ঙ-১ */
+            kprintf("  irq work (kworker): queued %llu, done %llu, dropped %llu; stuck spinlocks: %u\n",
+                    (unsigned long long)q, (unsigned long long)d, (unsigned long long)dr,
+                    (unsigned)spin_stuck_count);
+        }
     } else if (!strcmp(cmd, "mouse")) {
         cmd_mouse();
     } else if (!strcmp(cmd, "keys")) {

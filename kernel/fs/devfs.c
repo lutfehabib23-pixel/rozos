@@ -18,6 +18,7 @@
 #include <rozos/mouse.h>
 #include <rozos/ttyctl.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
 
 struct devfs_device {
     struct vnode vn;
@@ -215,6 +216,15 @@ static int64_t zero_read(void *ctx, uint64_t off, void *buf, size_t len)
 /* ধাপ ১২: মাপ খোঁজার সময় serial-এ আসা অন্য বাইট (ব্যবহারকারীর কী) এখানে জমে থাকে */
 static char serial_back[64];
 static size_t serial_back_len, serial_back_pos;
+/* ধাপ ৩৪ঙ-১: serial_back টিক (ইন্টারাপ্ট) আর পাঠক ভাগ করে — অন্য কোরে হলেও নিরাপদ */
+static spinlock_t serial_lock = SPINLOCK_INIT;
+
+static void serial_back_put(char c)
+{
+    uint64_t f = spin_lock_irqsave(&serial_lock);
+    if (serial_back_len < sizeof(serial_back)) serial_back[serial_back_len++] = c;
+    spin_unlock_irqrestore(&serial_lock, f);
+}
 
 /* ---------- ধাপ ১৪: কনসোলের Ctrl+C → foreground গ্রুপে SIGINT ---------- */
 static struct ttyctl console_tc;
@@ -226,34 +236,42 @@ struct ttyctl *serial_ttyctl(void) { return &serial_tc; }
 
 static int kbd_intr(void)
 {
-    return ttyctl_input(&console_tc, 3);
+    return ttyctl_input_irq(&console_tc, 3);   /* ৩৪ঙ-১ */
 }
 
 /* প্রতি টিকে: serial-এ আসা বাইট serial_back-এ তুলে রাখা (হারায় না), Ctrl+C দেখা —
  * যাতে CPU-খেকো প্রোগ্রামকেও (যে stdin পড়ে না) serial থেকে থামানো যায় */
 static void console_tick(uint64_t t)
 {
+    uint64_t f;
     (void)t;
     if (serial_querying || !serial_is_ready()) return;
+    f = spin_lock_irqsave(&serial_lock);          /* ৩৪ঙ-১ */
     while (serial_back_len < sizeof(serial_back)) {
         char c;
         if (!serial_try_getc(&c)) break;
         /* serial0-তে কোনো shell থাকলে (ডেস্কটপ মোড) সেটাই serial-এর টার্মিনাল */
-        if (c == 3 && ttyctl_input(serial_tc.fg_pgid > 0 ? &serial_tc : &console_tc, 3)) continue;
+        if (c == 3 && ttyctl_input_irq(serial_tc.fg_pgid > 0 ? &serial_tc : &console_tc, 3)) continue;   /* ৩৪ঙ-১ */
         if (serial_back_pos == serial_back_len) serial_back_pos = serial_back_len = 0;
         serial_back[serial_back_len++] = c;
         sched_event();                            /* ধাপ ২০ঘ: serial-এর পাঠকের অপেক্ষা জাগে */
     }
+    spin_unlock_irqrestore(&serial_lock, f);
 }
 
 static int serial_next(char *c)
 {
+    uint64_t f = spin_lock_irqsave(&serial_lock);   /* ৩৪ঙ-১ */
+    int r;
     if (serial_back_pos < serial_back_len) {
         *c = serial_back[serial_back_pos++];
         if (serial_back_pos == serial_back_len) serial_back_pos = serial_back_len = 0;
+        spin_unlock_irqrestore(&serial_lock, f);
         return 1;
     }
-    return serial_try_getc(c);
+    r = serial_try_getc(c);
+    spin_unlock_irqrestore(&serial_lock, f);
+    return r;
 }
 
 /* ধাপ ২০ঘ: kmon-এর জন্য — টিক যে বাইট serial_back-এ তুলে রেখেছে সেগুলোও (kmon এখন ঘুমায়,
@@ -433,7 +451,7 @@ int console_query_size(uint32_t *rows, uint32_t *cols)
             continue;
         }
         if (n == 0 && c != 0x1B) {                   /* উত্তরের আগের ব্যবহারকারীর কী */
-            if (serial_back_len < sizeof(serial_back)) serial_back[serial_back_len++] = c;
+            serial_back_put(c);                      /* ৩৪ঙ-১ */
             continue;
         }
         if (n < sizeof(buf) - 1) buf[n++] = c;
@@ -454,11 +472,11 @@ int console_query_size(uint32_t *rows, uint32_t *cols)
             break;
         }
         if (n > 1 && buf[1] != '[') {                /* ESC কিন্তু উত্তর নয় — ফেরত রাখা */
-            for (i = 0; i < n && serial_back_len < sizeof(serial_back); i++) serial_back[serial_back_len++] = buf[i];
+            for (i = 0; i < n; i++) serial_back_put(buf[i]);   /* ৩৪ঙ-১ (ভরা হলে আগের মতো বাদ) */
             n = 0;
         }
     }
-    for (i = 0; i < n && serial_back_len < sizeof(serial_back); i++) serial_back[serial_back_len++] = buf[i];
+    for (i = 0; i < n; i++) serial_back_put(buf[i]);       /* ৩৪ঙ-১ */
     serial_querying = 0;
     return -1;
 }

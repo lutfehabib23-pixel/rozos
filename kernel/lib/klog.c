@@ -20,6 +20,7 @@
 #include <rozos/timer.h>
 #include <rozos/printf.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
 
 #define KLOG_SIZE (256 * 1024)              /* ২-এর ঘাত নয় — % দিয়ে */
 #define KLOG_FILE "/var/log/kernel.log"
@@ -49,16 +50,19 @@ size_t kprintf_capture_end(void)
     return cap_len;
 }
 
+/* ধাপ ৩৪ঙ-১: kprintf যেকোনো জায়গা থেকে (ইন্টারাপ্টও) — অন্য কোরও লিখতে পারে, তাই নিজের lock */
+static spinlock_t klog_lock = SPINLOCK_INIT;
+
 void klog_write(const char *s, size_t n)
 {
     uint64_t f;
     if (mute_thread && sched_current() == mute_thread) return;
-    f = cpu_irq_save();
+    f = spin_lock_irqsave(&klog_lock);
     while (n--) {
         ring[total % KLOG_SIZE] = *s++;
         total++;
     }
-    cpu_irq_restore(f);
+    spin_unlock_irqrestore(&klog_lock, f);
 }
 
 /* kprintf-এর সব লেখা এখান দিয়ে: capture চললে বাফারে, নইলে লগ + পর্দা/serial */

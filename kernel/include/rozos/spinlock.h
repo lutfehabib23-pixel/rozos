@@ -51,6 +51,12 @@ static inline uint32_t atomic_cmpxchg32(volatile uint32_t *p, uint32_t old, uint
     return prev;
 }
 
+/* ধাপ ৩৪ঙ-১: *p |= v (ইন্টারাপ্টের জমানো স্ট্যাটাস বিট) */
+static inline void atomic_or32(volatile uint32_t *p, uint32_t v)
+{
+    __asm__ __volatile__("lock; orl %1, %0" : "+m"(*p) : "r"(v) : "memory");
+}
+
 static inline uint32_t atomic_load32(const volatile uint32_t *p)
 {
     uint32_t v = *p;
@@ -74,11 +80,19 @@ typedef struct spinlock {
 
 static inline void spin_init(spinlock_t *l) { l->next = 0; l->owner = 0; }
 
+/* ধাপ ৩৪ঙ-১: আটকে-থাকা পাহারা — এত বার ঘুরেও lock না পেলে (কয়েক সেকেন্ড) serial-এ একবার
+ * জানায় (lock-এর ঠিকানা, কোর, থ্রেড), তারপর আগের মতোই অপেক্ষা করে। কিছু থামায় না —
+ * শুধু deadlock খুঁজে পাওয়ার জন্য (kmon "smp" গোনা দেখায়)। kernel/lib/spinlock.c */
+#define SPIN_STUCK_LOOPS (1u << 28)
+void spin_stuck_report(spinlock_t *l, uint32_t me);
+
 static inline void spin_lock(spinlock_t *l)
 {
     uint32_t me = atomic_fetch_add32(&l->next, 1);
+    uint32_t spins = 0;
     while (atomic_load32(&l->owner) != me) {
         cpu_pause();
+        if (++spins == SPIN_STUCK_LOOPS) spin_stuck_report(l, me);
     }
     compiler_barrier();
 }

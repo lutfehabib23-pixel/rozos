@@ -17,6 +17,7 @@
 #include "pic.h"
 #include "io.h"
 #include "cpu.h"
+#include <rozos/spinlock.h>
 
 #define PIT_BASE_HZ   1193182ULL
 #define PIT_CHANNEL0  0x40
@@ -33,6 +34,9 @@ static uint64_t pit_ns_per_tick_x1000; /* PIT-এর নিজের মান (
 static volatile uint64_t pit_ticks;    /* শুধু PIT-এর টিক */
 static uint64_t base_ns;               /* উৎস বদলানোর মুহূর্তের uptime */
 static uint64_t base_ticks;
+/* ধাপ ৩৪ঙ-১: base_ns/base_ticks/ns_per_tick একসাথে বদলায় (উৎস বদল) — অন্য কোর পড়ার সময়
+ * অর্ধেক-বদলানো মান যেন না পায় (seqcount: বিজোড় = লেখা চলছে) */
+static volatile uint32_t time_seq;
 static const char *source_name = "PIT";
 
 void timer_core_tick(void)
@@ -135,10 +139,17 @@ static uint64_t ticks_to_ns(uint64_t t, uint64_t npt)
 
 uint64_t timer_uptime_ns(void)
 {
-    uint64_t flags = cpu_irq_save();
-    uint64_t ns = base_ns + ticks_to_ns(ticks - base_ticks, ns_per_tick_x1000);
-    cpu_irq_restore(flags);
-    return ns;
+    for (;;) {                                   /* ৩৪ঙ-১: seqcount পাঠ */
+        uint32_t s1 = atomic_load32(&time_seq);
+        uint64_t t, bn, bt, npt;
+        if (s1 & 1) { cpu_pause(); continue; }
+        t = ticks;
+        bn = base_ns;
+        bt = base_ticks;
+        npt = ns_per_tick_x1000;
+        compiler_barrier();
+        if (atomic_load32(&time_seq) == s1) return bn + ticks_to_ns(t - bt, npt);
+    }
 }
 
 uint64_t timer_uptime_ms(void)
@@ -174,9 +185,13 @@ void timer_set_tick_hook(timer_tick_hook_t hook)
 
 void timer_core_switch_source(const char *name, uint64_t new_ns_per_tick_x1000)
 {
+    uint64_t f = cpu_irq_save();                 /* ৩৪ঙ-১: এই কোরের টিক আর পাঠক বাইরে */
+    atomic_inc32(&time_seq);                     /* বিজোড়: লেখা চলছে */
     base_ns = base_ns + ticks_to_ns(ticks - base_ticks, ns_per_tick_x1000);
     base_ticks = ticks;
     ns_per_tick_x1000 = new_ns_per_tick_x1000;
+    atomic_inc32(&time_seq);                     /* জোড়: শেষ */
+    cpu_irq_restore(f);
     source_name = name;
 }
 

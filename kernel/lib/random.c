@@ -6,6 +6,10 @@
 #include <rozos/string.h>
 #include <rozos/bootinfo.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/spinlock.h>
+
+/* ধাপ ৩৪ঙ-১: entropy pool আর key (ইন্টারাপ্ট থেকেও মেশে) — আগে "ইন্টারাপ্ট বন্ধ = একা" (এক কোরে কার্নেল); এখন অন্য কোরও এখানে আসতে পারে */
+static spinlock_t rnd_lock = SPINLOCK_INIT;
 
 static uint32_t key[8];
 static uint32_t pool[8];          /* নতুন entropy জমে, পরের random_get-এ key-তে মেশে */
@@ -74,9 +78,11 @@ static int rdseed64(uint64_t *v)
 
 void random_add_entropy(uint64_t v)
 {
+    uint64_t f = spin_lock_irqsave(&rnd_lock);   /* ৩৪ঙ-১ */
     unsigned i = pool_pos++ & 7, j = (i + 3) & 7;
     pool[i] ^= (uint32_t)v;
     pool[j] = ROTL(pool[j] + (uint32_t)(v >> 32) + pool[i], 7) ^ pool[(i + 5) & 7];
+    spin_unlock_irqrestore(&rnd_lock, f);
 }
 
 int random_has_rdrand(void)
@@ -117,7 +123,7 @@ void random_get(void *buf, size_t len)
     uint64_t counter = 1, flags;
     int i;
 
-    flags = cpu_irq_save();
+    flags = spin_lock_irqsave(&rnd_lock);
     /* জমা entropy key-তে মেশানো */
     for (i = 0; i < 8; i++) {
         key[i] ^= pool[i];
@@ -144,5 +150,5 @@ void random_get(void *buf, size_t len)
         memcpy(key, newkey, sizeof(key));
     }
     memset(block, 0, sizeof(block));
-    cpu_irq_restore(flags);
+    spin_unlock_irqrestore(&rnd_lock, flags);
 }

@@ -11,6 +11,7 @@
  *        tmpfs "/tmp"-এ; ডিস্ক না থাকলে আগের মতো tmpfs + initrd।
  * পরের ধাপগুলো (প্রসেস, syscall ...) এখানে ক্রমানুসারে যোগ হবে। */
 
+#include <rozos/irqwork.h>
 #include <rozos/smp.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -65,7 +66,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.34.0-phase34a"
+#define ROZOS_VERSION "0.34.1-phase34e1"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -373,6 +374,7 @@ static void init_processes(void)
     print_ok(msg);
 
     proc_init();
+    irqwork_init();                          /* ধাপ ৩৪ঙ-১: ইন্টারাপ্টের "পরে করো" — kworker থ্রেড */
     shm_init();                              /* ধাপ ১৩: shared memory-র vmm hook */
     syscall_init();
     print_ok("Syscalls: syscall/sysret (fast) and int 0x80, Linux x86-64 numbers");

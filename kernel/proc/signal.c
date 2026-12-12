@@ -32,6 +32,7 @@
 #include <rozos/string.h>
 #include <rozos/printf.h>
 #include <rozos/console.h>
+#include <rozos/irqwork.h>
 #include <arch/x86_64/cpu.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
@@ -581,14 +582,19 @@ static void recompute_next_alarm(void)
     next_alarm = n;
 }
 
-static void alarm_tick(uint64_t ticks)
+/* ধাপ ৩৪ঙ-১: প্রসেস টেবিল ঘুরে SIGALRM পাঠানো আর টিক (ইন্টারাপ্ট) থেকে নয় — kworker থ্রেডে
+ * (rozos/irqwork.h)। টিক শুধু "সময় হয়েছে" দেখে একবার কাজ সারিতে রাখে। আগের মতোই কাজ, শুধু
+ * সাধারণ কার্নেল প্রসঙ্গে — যাতে কার্নেল অন্য কোরে চললেও প্রসেস টেবিল নিরাপদ থাকে। */
+static volatile int alarm_queued;
+
+static void alarm_work(uint64_t arg)
 {
-    uint64_t now;
+    uint64_t now, fl;
     size_t i, c;
-    (void)ticks;
-    if (!next_alarm) return;
+    (void)arg;
+    fl = cpu_irq_save();                         /* sys_alarm-এর মতো একই নিয়মে */
+    alarm_queued = 0;
     now = timer_uptime_ms();
-    if (now < next_alarm) return;
     c = proc_count();
     for (i = 0; i < c; i++) {
         struct process *q = proc_at(i);
@@ -597,6 +603,18 @@ static void alarm_tick(uint64_t ticks)
         proc_send_signal(q, SIGALRM, 0, SI_TIMER, 0);
     }
     recompute_next_alarm();
+    cpu_irq_restore(fl);
+}
+
+static void alarm_tick(uint64_t ticks)
+{
+    uint64_t now;
+    (void)ticks;
+    if (!next_alarm || alarm_queued) return;
+    now = timer_uptime_ms();
+    if (now < next_alarm) return;
+    alarm_queued = 1;
+    if (irqwork_queue(alarm_work, 0) < 0) alarm_queued = 0;   /* সারি ভরা: পরের টিকে আবার */
 }
 
 static uint64_t ms_left(const struct process *p)

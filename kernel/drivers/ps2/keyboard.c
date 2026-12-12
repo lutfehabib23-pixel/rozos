@@ -14,6 +14,7 @@
 #include <arch/x86_64/io.h>
 #include <arch/x86_64/cpu.h>
 #include <rozos/kshot.h>
+#include <rozos/spinlock.h>
 
 #define KBD_BUFFER_SIZE 256     /* 2-এর ঘাত হতে হবে */
 #define KBD_CMD_SET_LEDS 0xED
@@ -86,7 +87,10 @@ static volatile uint64_t raw_last_active;
 static int raw_seen_reader;
 static uint32_t raw_down[0x140 / 32];   /* কোন কী এখন চাপা (repeat চেনার জন্য) */
 
-static int (*intr_hook)(void);            /* ধাপ ১৪: Ctrl+C → কনসোলের SIGINT (1 = কী ফেলে দাও) */
+static int (*intr_hook)(void);
+/* ধাপ ৩৪ঙ-১: scancode-এর অবস্থা আর দুই সারি — ইন্টারাপ্ট, USB কিবোর্ড (usbd) আর পাঠক
+ * আলাদা কোরে হতে পারে, তাই "ইন্টারাপ্ট বন্ধ" যথেষ্ট নয় */
+static spinlock_t kbd_lock = SPINLOCK_INIT;            /* ধাপ ১৪: Ctrl+C → কনসোলের SIGINT (1 = কী ফেলে দাও) */
 
 void keyboard_set_intr_hook(int (*fn)(void))
 {
@@ -337,16 +341,21 @@ static void handle_scancode(uint8_t sc)
  * (modifier, CapsLock, Ctrl+C সব একরকম) */
 void keyboard_inject_scancode(uint8_t sc)
 {
-    uint64_t f = cpu_irq_save();
+    uint64_t f = spin_lock_irqsave(&kbd_lock);
     handle_scancode(sc);
-    cpu_irq_restore(f);
+    spin_unlock_irqrestore(&kbd_lock, f);
 }
 
 static void keyboard_irq(uint8_t irq, struct interrupt_frame *frame)
 {
     (void)irq;
     (void)frame;
-    handle_scancode(inb(PS2_DATA_PORT));
+    {
+        uint8_t sc = inb(PS2_DATA_PORT);
+        spin_lock(&kbd_lock);                    /* ৩৪ঙ-১ (ইন্টারাপ্টে IF আগেই ০) */
+        handle_scancode(sc);
+        spin_unlock(&kbd_lock);
+    }
 }
 
 int keyboard_init(void)
@@ -372,11 +381,14 @@ int keyboard_init(void)
 
 int keyboard_try_getkey(int *key)
 {
+    uint64_t f = spin_lock_irqsave(&kbd_lock);   /* ৩৪ঙ-১ */
     if (buf_tail == buf_head) {
+        spin_unlock_irqrestore(&kbd_lock, f);
         return 0;
     }
     *key = key_buffer[buf_tail];
     buf_tail = (buf_tail + 1) & (KBD_BUFFER_SIZE - 1);
+    spin_unlock_irqrestore(&kbd_lock, f);
     return 1;
 }
 
@@ -389,13 +401,17 @@ int keyboard_has_key(void)
 /* ধাপ ১৮ক: কাঁচা ঘটনা — পড়া বা poll করাই "কেউ শুনছে" চিহ্ন */
 int keyboard_try_getraw(int *ev)
 {
+    uint64_t now = timer_uptime_ms(), f;
+    f = spin_lock_irqsave(&kbd_lock);            /* ৩৪ঙ-১ */
     raw_seen_reader = 1;
-    raw_last_active = timer_uptime_ms();
+    raw_last_active = now;
     if (raw_tail == raw_head) {
+        spin_unlock_irqrestore(&kbd_lock, f);
         return 0;
     }
     *ev = raw_buffer[raw_tail];
     raw_tail = (raw_tail + 1) & (RAW_BUFFER_SIZE - 1);
+    spin_unlock_irqrestore(&kbd_lock, f);
     return 1;
 }
 

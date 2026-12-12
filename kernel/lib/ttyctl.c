@@ -6,6 +6,7 @@
 #include <rozos/proc.h>
 #include <rozos/errno.h>
 #include <rozos/string.h>
+#include <rozos/irqwork.h>
 
 void ttyctl_init(struct ttyctl *t)
 {
@@ -21,6 +22,25 @@ int ttyctl_input(struct ttyctl *t, unsigned char c)
         return proc_kill_group(t->fg_pgid, SIGINT) > 0;
     }
     return 0;
+}
+
+/* ধাপ ৩৪ঙ-১: ইন্টারাপ্ট/টিক থেকে (কিবোর্ড, serial) — ফেরত মান আগের মতো এখনই (কী ফেলা হবে কিনা),
+ * কিন্তু SIGINT পাঠানো kworker-এ, সাধারণ কার্নেল প্রসঙ্গে। pty (প্রসেস প্রসঙ্গ) আগের ttyctl_input-ই */
+static void intr_work(uint64_t pgid)
+{
+    proc_kill_group((int)pgid, SIGINT);
+}
+
+int ttyctl_input_irq(struct ttyctl *t, unsigned char c)
+{
+    int pg;
+    if (c != 0x03 || !(t->lflag & TTY_ISIG) || t->fg_pgid <= 0) return 0;
+    pg = t->fg_pgid;
+    if (proc_group_would_take(pg, SIGINT) <= 0) return 0;
+    if (irqwork_queue(intr_work, (uint64_t)pg) < 0) {
+        return proc_kill_group(pg, SIGINT) > 0;  /* সারি ভরা (খুব বিরল): আগের মতো সরাসরি */
+    }
+    return 1;
 }
 
 void ttyctl_hangup(struct ttyctl *t)
