@@ -14,7 +14,19 @@ rozOS starts in the desktop (use `make run` to see the QEMU window):
                 yellow = cable in but no address yet (DHCP), red with x =
                 no cable / no link, grey with x = no network card
   Start menu    the programs of /usr/share/apps by category, then
-                Terminal, About rozOS, Text mode, Restart, Shut down
+                Terminal, About rozOS, Text mode, Restart, Shut down.
+                Phase 34f: the Windows key opens it, Windows+E opens
+                Files, Tab / arrows / Enter work in it ([[keys]]). In the
+                modern style a Search box sits next to Start (click it and
+                type). The tray shows a USB plug when a pen drive or other
+                USB device (not keyboard/mouse) is in (click = Files /mnt)
+                and a microphone when a USB mic is in (click = rozrec).
+  Shut down     phase 34f: safe - every window is asked to close first (a
+                program can ask "Save changes?"), then the rest of the
+                programs get SIGTERM, the disk is synced, and only then
+                the power goes off. If a window is still open after 8 s:
+                "Shut down anyway" (Enter) or "Cancel" (Esc). Restart and
+                Text mode work the same way.
   About rozOS   version, build number, CPU, memory, disk; Copy puts it all
                 on the clipboard (Start > About rozOS, or right-click the
                 desktop, or Settings > System)

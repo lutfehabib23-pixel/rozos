@@ -1863,7 +1863,7 @@ static void frame(void)
         }
     }
     /* কী (লেখার ঘরে ফোকাস না থাকলে) */
-    if (U.key && !U.focus) {
+    if (U.key && !U.focus && U.key != '\t') {   /* ধাপ ৩৪চ: Tab = বোতাম/ঘরে যাওয়া (rozui), তালিকা নেয় না */
         int k = U.key;
         U.key = 0;
         int moved = 1;

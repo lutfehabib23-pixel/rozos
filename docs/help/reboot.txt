@@ -2,6 +2,9 @@
   `reboot`        restart the computer
   `poweroff`      switch off (ACPI); in QEMU this also closes QEMU
   `poweroff -h`   only stop (halt)
+  `reboot -f`, `poweroff -f`   at once, without stopping the programs
+Phase 34f: first every running program gets SIGTERM (it can save and
+exit), up to 3 seconds of waiting, sync, then SIGKILL for what is left.
 The kernel writes everything to the disk first. Phase 24a: restart
 tries, in order, the ACPI reset register (from the FADT table), the
 chipset reset port 0xCF9, the keyboard controller (0xFE) and at last a

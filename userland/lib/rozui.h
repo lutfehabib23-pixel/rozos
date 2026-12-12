@@ -151,6 +151,11 @@ typedef struct ui_ctx {
     int skip_present;
     /* ধাপ ৩৩ঞ: এই ফ্রেমে কিছু টেনে এনে ছাড়া হয়েছে (mx, my = কোথায়, mods = Ctrl/Shift) — ui_drop_files */
     int drop;
+    /* ধাপ ৩৪চ: কিবোর্ডে চলাফেরা — Tab/Shift+Tab বোতাম, চেকবক্স, লেখার ঘর, তালিকার মধ্যে ঘোরে;
+     * ফোকাস করা বোতামে Enter/Space = চাপা। no_tabnav = 1 (ui_tab_navigation(u, 0)) হলে বন্ধ —
+     * যে অ্যাপ Tab নিজে ব্যবহার করে (কোড এডিটর ইত্যাদি)। বাকিগুলো ভেতরের হিসাব। */
+    int no_tabnav;
+    int kprev, klast, kseen, kgoto, kgoto_new;
 } ui_ctx;
 
 void ui_init(ui_ctx *u);                 /* gfx_init / gfx_init_window-এর পরে */
@@ -173,6 +178,8 @@ int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size);
 /* ধাপ ১৯ছ: secret-এর ঘর — লেখা দেখায় * , Ctrl+C কাজ করে না; ফেরত ui_do_textbox-এর মতো */
 int ui_do_password(ui_ctx *u, int x, int y, int w, char *buf, int size);
 void ui_focus_next(ui_ctx *u);           /* পরের লেখার ঘর/তালিকায় ফোকাস */
+/* ধাপ ৩৪চ: Tab দিয়ে উইজেট থেকে উইজেটে যাওয়া (চালু থাকে); 0 = বন্ধ, অ্যাপ নিজে Tab নেয় */
+void ui_tab_navigation(ui_ctx *u, int on);
 /* ধাপ ৩০গ: কয়েক লাইনের লেখার ঘর (h পিক্সেল উঁচু) — Enter নতুন লাইন, Ctrl+Enter = ফেরত 2,
  * Ctrl+V-তে লাইন আর indent থাকে, বাংলা টাইপ চলে। ফেরত 1 = বদলেছে */
 int ui_do_textarea(ui_ctx *u, int x, int y, int w, int h, char *buf, int size);

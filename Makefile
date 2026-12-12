@@ -326,8 +326,15 @@ GAME_SRC_FILES := $(wildcard userland/games/*.c) userland/lua/luagame.c
 GAME_DATA_FILES := $(wildcard sysroot/usr/share/games/*)
 # ধাপ ১৯ক: C সহায়িকা (docs/cref/*.ref → /usr/share/cref)
 CREF_FILES   := $(wildcard docs/cref/*.ref)
-# ধাপ ৩০খ: AI-কে দেওয়ার মতো এক ফাইলে পুরো রেফারেন্স → /usr/share/doc/rozos/rozos-for-ai.txt
-AI_DOC       := $(BUILD)/rozos-for-ai.txt
+# ধাপ ৩০খ: AI-কে দেওয়ার মতো এক ফাইলে পুরো রেফারেন্স → /usr/share/doc/rozos/
+# ধাপ ৩৪চ: দুটো ফাইল — গেমের জন্য আর সিস্টেম/অ্যাপের জন্য; প্রতিটায় AI-এর প্রম্পট + আসল header (rozui.h ...)
+AI_GAMES_DOC := $(BUILD)/rozos-for-games-ai.txt
+AI_SYS_DOC   := $(BUILD)/rozos-for-system-ai.txt
+AI_DOC       := $(AI_GAMES_DOC) $(AI_SYS_DOC)
+AI_GAMES_HDR := userland/lib/rozgame.h userland/lib/rozgfx.h userland/lib/rozui.h
+AI_SYS_HDR   := userland/lib/rozui.h userland/lib/rozgfx.h libc/include/rozos.h
+AI_GAMES_REF := $(filter $(addprefix docs/cref/,00-% 10-% 11-% 12-% 13-% 14-% 15-% 23-% 30-% 31-% 32-% 34-%),$(CREF_FILES))
+AI_SYS_REF   := $(filter-out $(addprefix docs/cref/,32-% 34-%),$(CREF_FILES))
 EXAMPLE_SRC_FILES := userland/bin/smptest.c
 
 # initrd ও ডিস্কের জন্য sysroot + বিল্ড করা প্রোগ্রাম একসাথে
@@ -758,9 +765,17 @@ $(CA_PEM): $(wildcard $(CA_BUNDLE)) $(CA_EXTRA)
 # USTAR ফরম্যাট (কার্নেলের initrd.c এটাই পড়ে); মালিক root, যাতে হোস্টের ইউজার নাম না ঢোকে
 initrd: $(INITRD)
 
-$(AI_DOC): docs/ai-intro.txt $(CREF_FILES)
+$(AI_GAMES_DOC): docs/ai-games-intro.txt $(AI_GAMES_HDR) $(AI_GAMES_REF)
 	@mkdir -p $(dir $@)
-	@cat docs/ai-intro.txt $(CREF_FILES) > $@
+	@{ cat docs/ai-games-intro.txt; echo "== The headers =="; \
+	   for h in $(AI_GAMES_HDR); do echo; echo "==== $$(basename $$h) ===="; cat $$h; done; \
+	   echo; echo "== The reference =="; cat $(AI_GAMES_REF); } > $@
+
+$(AI_SYS_DOC): docs/ai-system-intro.txt $(AI_SYS_HDR) $(AI_SYS_REF)
+	@mkdir -p $(dir $@)
+	@{ cat docs/ai-system-intro.txt; echo "== The headers =="; \
+	   for h in $(AI_SYS_HDR); do echo; echo "==== $$(basename $$h) ===="; cat $$h; done; \
+	   echo; echo "== The reference =="; cat $(AI_SYS_REF); } > $@
 
 $(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
@@ -930,7 +945,8 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   echo "mkdir /usr/share/cref"; \
 	   for f in $(CREF_FILES); do echo "rm /usr/share/cref/$$(basename $$f)"; echo "write $$f /usr/share/cref/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/doc"; echo "mkdir /usr/share/doc/rozos"; echo "mkdir /usr/share/doc/rozos/cref"; \
-	   echo "rm /usr/share/doc/rozos/rozos-for-ai.txt"; echo "write $(AI_DOC) /usr/share/doc/rozos/rozos-for-ai.txt"; \
+	   echo "rm /usr/share/doc/rozos/rozos-for-ai.txt"; \
+	   for f in $(AI_DOC); do echo "rm /usr/share/doc/rozos/$$(basename $$f)"; echo "write $$f /usr/share/doc/rozos/$$(basename $$f)"; done; \
 	   echo "rm /usr/share/doc/rozos/README.md"; echo "write README.md /usr/share/doc/rozos/README.md"; \
 	   for f in $(CREF_FILES); do echo "rm /usr/share/doc/rozos/cref/$$(basename $$f)"; echo "write $$f /usr/share/doc/rozos/cref/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/rozinstall"; \

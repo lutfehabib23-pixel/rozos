@@ -219,7 +219,8 @@ enum {
 /* ধাপ ১৮ক: শুধু GFX_EV_KEY_DOWN/UP-এ আসে (modifier আর lock কী নিজেরাই কী) */
 enum {
     GFX_KEY_LSHIFT = 0x120, GFX_KEY_RSHIFT, GFX_KEY_LCTRL, GFX_KEY_RCTRL,
-    GFX_KEY_LALT, GFX_KEY_RALT, GFX_KEY_CAPSLOCK, GFX_KEY_NUMLOCK, GFX_KEY_SCROLLLOCK
+    GFX_KEY_LALT, GFX_KEY_RALT, GFX_KEY_CAPSLOCK, GFX_KEY_NUMLOCK, GFX_KEY_SCROLLLOCK,
+    GFX_KEY_LSUPER, GFX_KEY_RSUPER, GFX_KEY_MENU   /* ধাপ ৩৪চ: Windows কী (rozwm নিজে নেয়: Start, Win+E) */
 };
 #define GFX_KEY_SPACE ' '
 #define GFX_KEY_COUNT 0x140         /* সব কাঁচা কোড এর নিচে (কী-অবস্থার টেবিলের মাপ) */

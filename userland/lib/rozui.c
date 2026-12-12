@@ -541,6 +541,39 @@ void ui_quit(ui_ctx *u) { u->quit = 1; }
 void ui_redraw(ui_ctx *u) { u->need_frame = 1; }
 void ui_ask_before_close(ui_ctx *u, int on) { u->ask_close = on; }
 void ui_focus_next(ui_ctx *u) { u->want_focus = 1; u->focus = 0; }
+void ui_tab_navigation(ui_ctx *u, int on) { u->no_tabnav = !on; }
+
+/* ---------- ধাপ ৩৪চ: কিবোর্ডে ফোকাস ঘোরানো ----------
+ * Tab = পরের উইজেট (want_focus = 2: বোতামও নেয়; 1 = আগের মতো শুধু লেখার ঘর/তালিকা)।
+ * Shift+Tab = আগের: এই ফ্রেমে ফোকাসের আগে শেষ যে উইজেট দেখা গেছে (kprev) — পরের ফ্রেমে সে নেয়
+ * (kgoto)। শেষটার পরে (বা প্রথমটার আগে) একটা "কেউ না" ধাপ — তখন কী অ্যাপের নিজের অংশে যায়
+ * (যেমন Files-এর ফাইল-তালিকা); সেখান থেকে Tab = প্রথম, Shift+Tab = শেষ উইজেট (klast)। */
+static void kb_tab(ui_ctx *u)
+{
+    if (u->no_tabnav) { ui_focus_next(u); return; }
+    if (u->mods & GFX_MOD_SHIFT) {
+        u->kgoto = u->kprev;                     /* 0 = "কেউ না" */
+        u->kgoto_new = u->kprev != 0;
+        u->want_focus = 0;
+    } else {
+        u->want_focus = 2;
+    }
+    u->focus = 0;
+    u->need_frame = 1;
+}
+
+static void kb_note(ui_ctx *u, int id)
+{
+    if (u->focus == id) u->kseen = 1;
+    else if (u->focus && !u->kseen) u->kprev = id;
+    u->klast = id;
+}
+
+/* বোতামের চারপাশে ফোকাসের দাগ */
+static void focus_ring(ui_ctx *u, int x, int y, int w, int h)
+{
+    gfx_rect(u->s, x - 2, y - 2, w + 4, h + 4, dark3d.accent);
+}
 
 static void apply_event(ui_ctx *u, const gfx_event *ev)
 {
@@ -631,6 +664,7 @@ static void begin_frame(ui_ctx *u, const gfx_event *ev)
     u->block = 0;
     u->focus_claimed = 0;
     u->auto_tick = 0;
+    u->kprev = u->klast = u->kseen = 0;           /* ধাপ ৩৪চ */
     if (u->now - u->blink_at >= 500) {
         u->blink = !u->blink;
         u->blink_at = u->now;
@@ -649,6 +683,15 @@ static void draw_menu_overlay(ui_ctx *u);
 
 static void end_frame(ui_ctx *u)
 {
+    /* ধাপ ৩৪চ: কেউ না নেওয়া Tab (ফোকাস কোথাও নেই) = প্রথম (Shift+Tab: শেষ) উইজেটে যাওয়া */
+    if (u->want_focus == 2) u->want_focus = 0;    /* শেষ উইজেটের পরে Tab = "কেউ না" */
+    if (u->key == '\t' && !u->block && !u->no_tabnav && !u->mb_open && u->klast) {
+        if (u->mods & GFX_MOD_SHIFT) { u->kgoto = u->klast; u->kgoto_new = 1; u->focus = 0; }
+        else { u->want_focus = 2; u->focus = 0; }
+        u->need_frame = 1;
+    }
+    if (u->kgoto && !u->kgoto_new) u->kgoto = 0;   /* এক ফ্রেমেও কেউ নিল না (উইজেট বদলেছে) */
+    u->kgoto_new = 0;
     draw_menu_overlay(u);
     if (u->pressed && !u->focus_claimed) u->focus = 0;      /* অন্য কোথাও ক্লিক = ফোকাস গেল */
     if (!(u->buttons & GFX_BUTTON_LEFT)) u->active = 0;
@@ -723,6 +766,15 @@ int ui_clicked(ui_ctx *u, int x, int y, int w, int h)
 static int button_logic(ui_ctx *u, int id, int x, int y, int w, int h, int *state)
 {
     int over = ui_hover(u, x, y, w, h), click = 0;
+    /* ধাপ ৩৪চ: Tab-এ ফোকাস; Enter/Space = ক্লিক, Tab/Shift+Tab = পরের/আগের */
+    if (u->kgoto == id) { u->focus = id; u->kgoto = 0; }
+    else if (u->want_focus == 2 && u->focus == 0 && !u->no_tabnav) { u->want_focus = 0; u->focus = id; }
+    kb_note(u, id);
+    if (u->focus == id && u->key && !u->block) {
+        int k = u->key;
+        if (k == '\n' || k == '\r' || k == ' ') { u->key = 0; click = 1; }
+        else if (k == '\t') { u->key = 0; kb_tab(u); }
+    }
     if (over) u->hot = id;
     if (over && u->pressed) u->active = id;
     if (u->active == id && u->released) {
@@ -737,6 +789,7 @@ int ui_do_button(ui_ctx *u, int x, int y, int w, int h, const char *label)
 {
     int id = ++u->id, st, c = button_logic(u, id, x, y, w, h, &st);
     ui_button(u->s, x, y, w, h, label, st);
+    if (u->focus == id) focus_ring(u, x, y, w, h);   /* ধাপ ৩৪চ */
     return c;
 }
 
@@ -752,6 +805,7 @@ int ui_do_tool(ui_ctx *u, int x, int y, int w, int h, const char *image, char ki
     } else {
         ui_draw_icon(u->s, x + (w - 16) / 2 + off, y + (h - 16) / 2 + off, 16, image, kind);
     }
+    if (u->focus == id) focus_ring(u, x, y, w, h);   /* ধাপ ৩৪চ */
     return c;
 }
 
@@ -765,6 +819,7 @@ int ui_do_check(ui_ctx *u, int x, int y, const char *label, int *value)
         gfx_thick_line(u->s, x + 7, y + 12, x + 12, y + 5, 2, dark3d.accent);
     }
     if (label) gfx_text(u->s, NULL, x + 22, y + 1, label, dark3d.text);
+    if (u->focus == id) focus_ring(u, x, y, w, 18);  /* ধাপ ৩৪চ */
     if (c) *value = !*value;
     return c;
 }
@@ -777,6 +832,7 @@ int ui_do_radio(ui_ctx *u, int x, int y, const char *label, int *value, int mine
     gfx_fill_circle(u->s, x + 8, y + 9, 6, st == UI_HOVER ? dark3d.face_hover : dark3d.field);
     if (*value == mine) gfx_fill_circle(u->s, x + 8, y + 9, 3, dark3d.accent);
     if (label) gfx_text(u->s, NULL, x + 22, y + 1, label, dark3d.text);
+    if (u->focus == id) focus_ring(u, x, y, w, 18);  /* ধাপ ৩৪চ */
     if (c && *value != mine) { *value = mine; return 1; }
     return 0;
 }
@@ -784,6 +840,14 @@ int ui_do_radio(ui_ctx *u, int x, int y, const char *label, int *value, int mine
 /* ফোকাস নেওয়া (ক্লিক বা Tab) */
 static int take_focus(ui_ctx *u, int id, int over)
 {
+    if (u->kgoto == id) {                        /* ধাপ ৩৪চ: Shift+Tab-এ এখানে */
+        u->kgoto = 0;
+        u->focus = id;
+        u->want_focus = 0;
+        kb_note(u, id);
+        return 1;
+    }
+    kb_note(u, id);
     if (over && u->pressed && u->focus != id) {
         u->focus = id;
         u->focus_claimed = 1;
@@ -880,7 +944,7 @@ int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size)
                 }
                 ret = 1;
             } else if (k == '\n') ret = 2;
-            else if (k == '\t') ui_focus_next(u);
+            else if (k == '\t') kb_tab(u);              /* ধাপ ৩৪চ: Shift+Tab = আগের */
             else if (k == '\b') {
                 if (cur > 0) {                       /* ধাপ ২৩গ: পুরো UTF-8 অক্ষর */
                     int n = 1;
@@ -1174,7 +1238,7 @@ int ui_do_list(ui_ctx *u, int x, int y, int w, int h, const char *const *items, 
         else if (k == GFX_KEY_HOME) *sel = 0;
         else if (k == GFX_KEY_END) *sel = n - 1;
         else if (k == '\n' && *sel >= 0) ret = 2;
-        else if (k == '\t') ui_focus_next(u);
+        else if (k == '\t') kb_tab(u);                  /* ধাপ ৩৪চ */
         else u->key = k;
         if (*sel >= n) *sel = n - 1;
         if (*sel < 0 && n > 0) *sel = 0;

@@ -2364,6 +2364,7 @@ int main(int argc, char **argv)
         return 1;
     }
     ui_init(&U);
+    ui_tab_navigation(&U, 0);                  /* ধাপ ৩৪চ: Tab = লেখায়, উইজেট বদল নয় */
     ui_ask_before_close(&U, 1);
     mono = gfx_font_mono();
     cw = gfx_font_width(mono);

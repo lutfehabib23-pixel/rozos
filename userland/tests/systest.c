@@ -2255,6 +2255,35 @@ static void test_phase17c(void)
 /* ধাপ ২৭ক-২: /dev/kmsg (dmesg) আর rozos_kcmd (rozlog) */
 /* ধাপ ৩৪ঙ-৬: copy-on-write fork — পেজ কপি হয় শুধু লিখলে; মা-সন্তান একে অন্যের লেখা দেখে না */
 static char cow_global[3 * 4096];
+/* ধাপ ৩৪চ: AI-এর দুটো ফাইল (প্রম্পট + header + রেফারেন্স), পুরোনোটা নেই; মাইক/USB-আউট প্রশ্ন (mixer 0xF0) */
+static int file_has(const char *path, const char *a, const char *b)
+{
+    static char buf[4096];
+    FILE *f = fopen(path, "r");
+    int ha = 0, hb = 0;
+    if (!f) return 0;
+    while (fgets(buf, sizeof(buf), f)) {
+        if (strstr(buf, a)) ha = 1;
+        if (strstr(buf, b)) hb = 1;
+    }
+    fclose(f);
+    return ha && hb;
+}
+
+static void test_phase34f(void)
+{
+    int m, v = -1, ok;
+    check(file_has("/usr/share/doc/rozos/rozos-for-games-ai.txt", "== PROMPT", "==== rozgame.h ===="),
+          "ai docs: rozos-for-games-ai.txt has the prompt and rozgame.h");
+    check(file_has("/usr/share/doc/rozos/rozos-for-system-ai.txt", "== PROMPT", "ui_tab_navigation"),
+          "ai docs: rozos-for-system-ai.txt has the prompt and the current rozui.h");
+    check(access("/usr/share/doc/rozos/rozos-for-ai.txt", F_OK) != 0, "ai docs: old rozos-for-ai.txt is gone");
+    m = open("/dev/mixer", O_RDONLY);
+    ok = m < 0 || (ioctl(m, 0x80044DF0, &v) == 0 && v >= 0 && v <= 3);
+    if (m >= 0) close(m);
+    check(ok, "mixer: rozOS query 0xF0 (USB mic / USB speaker) answers 0..3");
+}
+
 static void test_phase34e6(void)
 {
     enum { BIG = 1024 * 1024 };
@@ -2492,6 +2521,7 @@ int main(int argc, char **argv)
     test_phase27a();
     test_phase27a2();
     test_phase34e6();                            /* ধাপ ৩৪ঙ-৬ */
+    test_phase34f();                             /* ধাপ ৩৪চ */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
 }

@@ -1,4 +1,7 @@
 # poweroff - switch rozOS off
   `poweroff`      switch off (ACPI); in QEMU this also closes QEMU
   `poweroff -h`   only stop (halt)
+  `poweroff -f`   at once, without stopping the running programs first
+Phase 34f: programs first get SIGTERM, 3 seconds to exit, then the disk
+is synced and the rest are killed.
 Same program family as `reboot` - see [[reboot]].

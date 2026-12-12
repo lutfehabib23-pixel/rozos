@@ -91,6 +91,17 @@ static int running = 1;
 static int utc_offset_min;
 static gfx_surface *wallpaper;
 static char exit_action;            /* 't' text, 'r' restart, 'p' poweroff */
+/* ধাপ ৩৪চ: কিবোর্ড — Windows কী (একা চেপে ছাড়লে Start, Win+E = Files), Shift (Shift+Tab) */
+static int super_down, super_used, shift_down;
+/* ধাপ ৩৪চ: নিরাপদে বন্ধ — আগে সব জানালাকে বন্ধ হতে বলা (Save? জিজ্ঞেস করতে পারে), তারপর বের হওয়া */
+static char exit_pending;
+static long exit_t0;
+static int exit_prompt;
+static void begin_exit(char action);
+static void exit_answer(int go);
+static void draw_exit_prompt(void);
+static int exit_mouse(int type);
+static int desk_key(int k);
 
 /* ---------- damage ---------- */
 #define MAXDMG 48
@@ -367,8 +378,7 @@ static void handle_msg(struct client *c, const struct wm_msg *m)
         if (i >= 0) destroy_window(i);
         break;
     case WM_QUIT:
-        exit_action = (char)m->a;
-        running = 0;
+        begin_exit((char)m->a);                  /* ধাপ ৩৪চ: আগে খোলা জানালাগুলো নিরাপদে বন্ধ */
         break;
     case WM_KEEP_OPEN:                               /* ধাপ ১৪খ: অ্যাপ "Save?" জিজ্ঞেস করছে */
         i = find_win(c, m->win);
@@ -803,13 +813,74 @@ static void draw_menu(void)
     }
 }
 
-/* ধাপ ৩২চ: Start খোলা থাকলে কী — লেখা = খোঁজা, Backspace, Enter = প্রথমটা চালু */
+/* ধাপ ৩৪চ: Modern Start-এর একটা ঘর/নিচের বোতাম চালু (মাউস আর কিবোর্ড একই পথে) */
+static void menu_activate_modern(int hit)
+{
+    int a = hit >= 0 && hit < 1000 ? mcell_app(hit) : -1;
+    open_menu(0);
+    if (hit < 0) return;
+    if (hit < 1000) {
+        if (a >= 0 && apps[a].window) spawn(apps[a].run);
+        else if (a >= 0) spawn_terminal(apps[a].run, apps[a].wait);
+    } else {
+        int f = hit - 1000;
+        if (f == FIXED_TERM) spawn_terminal(NULL, 0);
+        else if (f == FIXED_ABOUT) spawn("about");
+        else begin_exit(f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p');
+    }
+}
+
+/* ধাপ ৩৪চ: হাইলাইট সরানো — abs = খোঁজার ফলের পুরো তালিকায় নম্বর (দরকারে স্ক্রল), বা নিচের বোতাম */
+static void menu_hover_abs(int abs)
+{
+    int row = abs / MCOLS;
+    if (row < mscroll) mscroll = row;
+    if (row >= mscroll + mgrid_rows) mscroll = row - mgrid_rows + 1;
+    menu_hover = abs - mscroll * MCOLS;
+}
+
+static void menu_nav_modern(int k)
+{
+    int abs = menu_hover >= 0 && menu_hover < 1000 ? mscroll * MCOLS + menu_hover : -1;
+    int f = menu_hover >= 1000 ? menu_hover - 1000 : -1, back = k == '\t' && shift_down;
+    if (k == GFX_KEY_LEFT || back) {
+        if (abs > 0) menu_hover_abs(abs - 1);
+        else if (f > 0) menu_hover = 1000 + f - 1;
+        else if (f == 0 && mlist_n) menu_hover_abs(mlist_n - 1);
+        else if (abs == 0 || (abs < 0 && f < 0)) menu_hover = 1000 + NFIXED - 1;
+    } else if (k == GFX_KEY_RIGHT || k == '\t') {
+        if (abs >= 0 && abs + 1 < mlist_n) menu_hover_abs(abs + 1);
+        else if (abs >= 0 || (f < 0 && !mlist_n)) menu_hover = 1000;
+        else if (f >= 0 && f + 1 < NFIXED) menu_hover = 1000 + f + 1;
+        else if (mlist_n) menu_hover_abs(0);
+        else menu_hover = 1000;
+    } else if (k == GFX_KEY_DOWN) {
+        if (abs < 0 && f < 0) { if (mlist_n) menu_hover_abs(0); else menu_hover = 1000; }
+        else if (abs >= 0 && abs + MCOLS < mlist_n) menu_hover_abs(abs + MCOLS);
+        else if (abs >= 0) menu_hover = 1000 + (abs % MCOLS) * NFIXED / MCOLS;
+    } else if (k == GFX_KEY_UP) {
+        if (abs >= MCOLS) menu_hover_abs(abs - MCOLS);
+        else if (f >= 0 && mlist_n) {
+            int last = (mlist_n - 1) / MCOLS * MCOLS, col = f * MCOLS / NFIXED;
+            menu_hover_abs(last + col < mlist_n ? last + col : mlist_n - 1);
+        }
+    }
+    damage_menu();
+}
+
+/* ধাপ ৩২চ: Start খোলা থাকলে কী — লেখা = খোঁজা, Backspace, Enter = হাইলাইট করা (না থাকলে প্রথমটা) চালু
+ * ধাপ ৩৪চ: Tab/Shift+Tab আর তীর দিয়ে হাইলাইট সরানো */
 static void menu_key(int k)
 {
+    if (k == '\t' || k == GFX_KEY_LEFT || k == GFX_KEY_RIGHT || k == GFX_KEY_UP || k == GFX_KEY_DOWN) {
+        menu_nav_modern(k);
+        return;
+    }
     if (k == '\b' || k == 127) { if (mq_len) mq[--mq_len] = 0; }
     else if (k == '\n' || k == '\r') {
-        int a = mlist_n ? mlist[0] : -1;
-        if (a >= 0) {
+        if (menu_hover >= 0) { menu_activate_modern(menu_hover); return; }   /* ৩৪চ */
+        if (mlist_n) {                           /* আগের মতো: খোঁজার প্রথম ফল (স্ক্রল যাই হোক) */
+            int a = mlist[0];
             open_menu(0);
             if (apps[a].window) spawn(apps[a].run);
             else spawn_terminal(apps[a].run, apps[a].wait);
@@ -819,6 +890,54 @@ static void menu_key(int k)
     else return;
     menu_filter();
     menu_hover = -1;
+    damage_menu();
+}
+
+/* ধাপ ৩৪চ: Classic Start-এ কিবোর্ড — ওপর/নিচ/Tab = সারি (বিভাগে গেলে পাশের তালিকা খোলে), ডান/Enter =
+ * তালিকায় ঢোকা, বাঁ = বেরোনো, Enter = চালু */
+static void classic_open_sub(int row)
+{
+    sub_cat = row < ncats ? row : -1;
+    sub_hover = -1;
+    sub_geometry();
+}
+
+static void menu_key_classic(int k)
+{
+    int rows = menu_rows(), back = (k == '\t' && shift_down) || k == GFX_KEY_UP;
+    damage_menu();
+    if (sub_hover >= 0) {                        /* পাশের তালিকার ভেতরে */
+        if (k == GFX_KEY_LEFT) sub_hover = -1;
+        else if (k == '\n' || k == '\r' || k == GFX_KEY_RIGHT) {
+            int a = sub_app(sub_hover);
+            if (k == GFX_KEY_RIGHT) { damage_menu(); return; }
+            open_menu(0);
+            if (a >= 0) {
+                if (apps[a].window) spawn(apps[a].run);
+                else spawn_terminal(apps[a].run, apps[a].wait);
+            }
+            return;
+        } else if (k == '\t' || k == GFX_KEY_UP || k == GFX_KEY_DOWN) {
+            sub_hover = back ? (sub_hover + sub_n - 1) % sub_n : (sub_hover + 1) % sub_n;
+        }
+        damage_menu();
+        return;
+    }
+    if (k == '\t' || k == GFX_KEY_UP || k == GFX_KEY_DOWN) {
+        if (menu_hover < 0) menu_hover = back ? rows - 1 : 0;
+        else menu_hover = back ? (menu_hover + rows - 1) % rows : (menu_hover + 1) % rows;
+        classic_open_sub(menu_hover);
+    } else if ((k == GFX_KEY_RIGHT || k == '\n' || k == '\r') && menu_hover >= 0 && menu_hover < ncats) {
+        if (sub_cat != menu_hover) classic_open_sub(menu_hover);
+        if (sub_n > 0) sub_hover = 0;
+    } else if ((k == '\n' || k == '\r') && menu_hover >= ncats) {
+        int f = menu_hover - ncats;
+        open_menu(0);
+        if (f == FIXED_TERM) spawn_terminal(NULL, 0);
+        else if (f == FIXED_ABOUT) spawn("about");
+        else begin_exit(f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p');
+        return;
+    }
     damage_menu();
 }
 
@@ -849,19 +968,7 @@ static int menu_mouse_modern(int type, int x, int y)
             if (x >= fx && x < fx + fw && y >= fy && y < fy + fh) hit = 1000 + i;
         }
         if (hit != menu_hover) { menu_hover = hit; damage_menu(); }
-        if (type == GFX_EV_MOUSE_UP && hit >= 0) {
-            int a = hit < 1000 ? mcell_app(hit) : -1;
-            open_menu(0);
-            if (hit < 1000) {
-                if (a >= 0 && apps[a].window) spawn(apps[a].run);
-                else if (a >= 0) spawn_terminal(apps[a].run, apps[a].wait);
-            } else {
-                int f = hit - 1000;
-                if (f == FIXED_TERM) spawn_terminal(NULL, 0);
-                else if (f == FIXED_ABOUT) spawn("about");
-                else { exit_action = f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p'; running = 0; }
-            }
-        }
+        if (type == GFX_EV_MOUSE_UP && hit >= 0) menu_activate_modern(hit);   /* ৩৪চ: কিবোর্ডের সাথে একই পথ */
         return 1;
     }
     if (menu_hover != -1) { menu_hover = -1; damage_menu(); }
@@ -918,7 +1025,7 @@ static int menu_mouse(int type, int x, int y)
             open_menu(0);
             if (f == FIXED_TERM) spawn_terminal(NULL, 0);
             else if (f == FIXED_ABOUT) spawn("about");
-            else { exit_action = f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p'; running = 0; }
+            else begin_exit(f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p');   /* ৩৪চ: নিরাপদে */
         }
         return 1;
     }
@@ -1150,6 +1257,32 @@ static void launch_icon(int i)
 }
 
 static void damage_icons(void) { damage(0, PANEL_H, W, H - PANEL_H - TASK_H); }
+
+/* ধাপ ৩৪চ: ডেস্কটপে কিবোর্ড — Tab/Shift+Tab = পরের/আগের আইকন, তীর = ওপর-নিচ (কলামের ভেতরে) আর পাশের
+ * কলাম, Enter = খোলা। 1 = কী নেওয়া হলো */
+static int desk_key(int k)
+{
+    int n = nicons_total(), per = (H - TASK_H - PANEL_H - 12) / 72, sel = icon_sel, x, y, w, h;
+    if (n <= 0) return 0;
+    if (per < 1) per = 1;
+    if (k == '\n' || k == '\r') {
+        if (sel < 0) return 0;
+        launch_icon(sel);
+        return 1;
+    }
+    if (k == '\t') sel = sel < 0 ? (shift_down ? n - 1 : 0) : shift_down ? (sel + n - 1) % n : (sel + 1) % n;
+    else if (k == GFX_KEY_DOWN) sel = sel < 0 ? 0 : sel + 1 < n ? sel + 1 : sel;
+    else if (k == GFX_KEY_UP) sel = sel < 0 ? 0 : sel > 0 ? sel - 1 : 0;
+    else if (k == GFX_KEY_RIGHT) sel = sel < 0 ? 0 : sel + per < n ? sel + per : sel;
+    else if (k == GFX_KEY_LEFT) sel = sel < 0 ? 0 : sel - per >= 0 ? sel - per : sel;
+    else return 0;
+    if (icon_sel >= 0) { icon_rect(icon_sel, &x, &y, &w, &h); damage(x, y, w, h); }
+    icon_sel = sel;
+    icon_rect(icon_sel, &x, &y, &w, &h);
+    damage(x, y, w, h);
+    desk_focus = 1;
+    return 1;
+}
 
 /* ---------- ধাপ ১৯চ: ডেস্কটপের ডান-ক্লিক মেনু ---------- */
 enum { CX_NEWTEXT = 1, CX_NEWFOLDER, CX_ADDICON, CX_WALLPAPER, CX_SETTINGS, CX_REFRESH,
@@ -1886,6 +2019,11 @@ static char tip[96];                    /* এখন দেখানো tooltip 
 static int tip_x, tip_w;
 static int net_state = -1;              /* ধাপ ২৪ক: 0 = কার্ড নেই, 1 = তার/লিংক নেই, 2 = লিংক আছে কিন্তু ঠিকানা নেই, 3 = চালু */
 static char net_ip[20];
+/* ধাপ ৩৪চ: tray-এর বাঁয়ে বাড়তি আইকন — USB যন্ত্র (পেন ড্রাইভ/অডিও/অন্য; কিবোর্ড-মাউস-hub বাদে) আর মাইক */
+static int usb_n = -1, mic_on = -1;
+static char usb_names[96];
+#define TRAY_EXTRA ((usb_n > 0 ? 32 : 0) + (mic_on > 0 ? 28 : 0))
+#define TRAY_L     (W - TRAY_W - TRAY_EXTRA)       /* tray শুরু (বাড়তি আইকনসহ) */
 
 /* শিরোনাম "NAME" বা "... - NAME" */
 static int title_is(const char *t, const char *app)
@@ -1926,11 +2064,12 @@ static void win_icon(const char *t, const char **img, char *kind)
 
 /* ধাপ ৩২ঘ: Modern — Start, পিন আর খোলা উইন্ডো একসাথে taskbar-এর মাঝখানে (Win11-এর মতো) */
 #define MSTART_W 40
+#define MSEARCH_W 156                           /* ধাপ ৩৪চ: Start-এর পাশে খোঁজার বাক্স (Win11-এর মতো) */
 static int task_count(void);
 static int tb_x0(void)
 {
-    int gw = MSTART_W + NPINS * PIN_W + 8 + task_count() * WBTN_W, x0 = (W - gw) / 2;
-    if (x0 + gw > W - TRAY_W - 6) x0 = W - TRAY_W - 6 - gw;
+    int gw = MSTART_W + MSEARCH_W + NPINS * PIN_W + 8 + task_count() * WBTN_W, x0 = (W - gw) / 2;
+    if (x0 + gw > TRAY_L - 6) x0 = TRAY_L - 6 - gw;
     if (x0 < 4) x0 = 4;
     return x0;
 }
@@ -1950,9 +2089,18 @@ static int in_start(int px, int py)
     return py >= H - TASK_H && px >= x - 2 && px < x + w + 2;
 }
 
+/* ধাপ ৩৪চ: Modern-এ খোঁজার বাক্স (Classic-এ নেই) */
+static int in_search(int px, int py)
+{
+    int x;
+    if (!modern() || py < H - TASK_H) return 0;
+    x = tb_x0() + MSTART_W;
+    return px >= x && px < x + MSEARCH_W - 6;
+}
+
 static void pin_rect(int p, int *x, int *y, int *w, int *h)
 {
-    *x = (modern() ? tb_x0() + MSTART_W - PIN_X : 0) + PIN_X + p * PIN_W;
+    *x = (modern() ? tb_x0() + MSTART_W + MSEARCH_W - PIN_X : 0) + PIN_X + p * PIN_W;   /* ৩৪চ: খোঁজার বাক্সের পরে */
     *y = H - TASK_H + 4;
     *w = PIN_W - 4;
     *h = TASK_H - 7;
@@ -1962,11 +2110,11 @@ static void pin_rect(int p, int *x, int *y, int *w, int *h)
 static int taskbar_button_rect(int k, int n, int *x, int *y, int *w, int *h)
 {
     (void)n;
-    *x = (modern() ? tb_x0() + MSTART_W + NPINS * PIN_W + 8 - WIN_X : 0) + WIN_X + k * WBTN_W;   /* ধাপ ৩২ঘ */
+    *x = (modern() ? tb_x0() + MSTART_W + MSEARCH_W + NPINS * PIN_W + 8 - WIN_X : 0) + WIN_X + k * WBTN_W;   /* ধাপ ৩২ঘ/৩৪চ */
     *y = H - TASK_H + 4;
     *w = WBTN_W - 4;
     *h = TASK_H - 7;
-    return *x + *w <= W - TRAY_W - 6;
+    return *x + *w <= TRAY_L - 6;                /* ৩৪চ: বাড়তি tray আইকনের আগে থামা */
 }
 
 static int task_count(void)
@@ -1990,6 +2138,55 @@ static void update_snd(void)
     if (v != snd_vol) {
         snd_vol = v;
         damage(W - TRAY_W, H - TASK_H, TRAY_W, TASK_H);
+    }
+}
+
+/* ধাপ ৩৪চ: USB যন্ত্র আর মাইক — প্রতি সেকেন্ডে দেখা; বদলালে পুরো taskbar আবার আঁকা (জায়গা বদলায়) */
+static void update_usb(void)
+{
+    static char buf[2048];
+    char names[96] = "";
+    long len = rozos_usb_list(buf, sizeof(buf) - 1);
+    int n = 0, mic = 0, m;
+    if (len > 0) {
+        char *line = buf, *nl;
+        buf[len] = 0;
+        for (; line && *line; line = nl) {
+            char kind[16] = "", *p = line;
+            int f;
+            nl = strchr(line, '\n');
+            if (nl) *nl++ = 0;
+            for (f = 0; f < 5 && p; f++) { p = strchr(p, ' '); if (p) p++; }   /* ৬ষ্ঠ ঘর = ধরন */
+            if (!p) continue;
+            sscanf(p, "%15s", kind);
+            if (!strcmp(kind, "keyboard") || !strcmp(kind, "mouse") || !strcmp(kind, "hub")) continue;
+            n++;
+            {                                    /* শেষের ঘর = পণ্যের নাম ("[3.2] " বাদ দিয়ে) */
+                char *q = p, *nm;
+                for (f = 0; f < 2 && q; f++) { q = strchr(q, ' '); if (q) q++; }
+                nm = q ? q : "?";
+                if (*nm == '[') { char *e = strchr(nm, ' '); if (e) nm = e + 1; }
+                if (strlen(names) + strlen(nm) + 3 < sizeof(names)) {
+                    if (names[0]) strcat(names, ", ");
+                    strcat(names, nm);
+                }
+            }
+        }
+    }
+    m = open("/dev/mixer", O_RDONLY);
+    if (m >= 0) {
+        int v = 0;
+        if (ioctl(m, 0x80044DF0, &v) == 0) mic = v & 1;   /* rozOS: bit0 = USB মাইক আছে */
+        close(m);
+    }
+    if (n != usb_n || mic != mic_on || strcmp(names, usb_names)) {
+        int newx = 0;
+        if ((n > 0) != (usb_n > 0) || mic != mic_on) newx = 1;
+        usb_n = n;
+        mic_on = mic;
+        snprintf(usb_names, sizeof(usb_names), "%s", names);
+        if (newx) damage(0, H - TASK_H, W, TASK_H);
+        else damage(TRAY_L, H - TASK_H, W - TRAY_L, TASK_H);
     }
 }
 
@@ -2038,6 +2235,37 @@ static void update_net(void)
 static void draw_tray(void)
 {
     int x = W - TRAY_W + 6, y = H - TASK_H + 7;
+    {                                            /* ধাপ ৩৪চ: USB (প্লাগ) আর মাইক আইকন */
+        int ex = TRAY_L + 6;
+        if (TRAY_EXTRA) gfx_vline(S, TRAY_L, H - TASK_H + 5, TASK_H - 10, T->dark);
+        if (usb_n > 0) {                         /* USB প্লাগ: ওপরে মাথা, নিচে দাঁড় আর দুই ডাল */
+            uint32_t c = T->text;
+            gfx_rect(S, ex + 5, y, 8, 5, c);
+            gfx_fill_rect(S, ex + 7, y + 1, 1, 2, c);
+            gfx_fill_rect(S, ex + 10, y + 1, 1, 2, c);
+            gfx_fill_rect(S, ex + 8, y + 5, 2, 10, c);
+            gfx_line(S, ex + 9, y + 10, ex + 4, y + 7, c);
+            gfx_line(S, ex + 9, y + 12, ex + 14, y + 9, c);
+            gfx_fill_rect(S, ex + 3, y + 6, 2, 2, c);
+            gfx_fill_rect(S, ex + 13, y + 8, 2, 2, c);
+            if (usb_n > 1) {
+                char t[8];
+                snprintf(t, sizeof(t), "%d", usb_n);
+                gfx_text(S, NULL, ex + 17, y + 3, t, T->text_dim);
+            }
+            ex += 32;
+        }
+        if (mic_on > 0) {                        /* মাইক: গোল মাথা, ধনুক, দাঁড় */
+            uint32_t c = T->text;
+            gfx_fill_round_rect(S, ex + 6, y, 6, 10, 3, c);
+            gfx_line(S, ex + 3, y + 6, ex + 4, y + 10, c);
+            gfx_line(S, ex + 15, y + 6, ex + 14, y + 10, c);
+            gfx_line(S, ex + 4, y + 10, ex + 9, y + 13, c);
+            gfx_line(S, ex + 14, y + 10, ex + 9, y + 13, c);
+            gfx_fill_rect(S, ex + 8, y + 13, 2, 3, c);
+            gfx_fill_rect(S, ex + 5, y + 15, 8, 1, c);
+        }
+    }
     /* ধাপ ২৪ক: LAN আইকনের রং — সাদা = চালু, হলুদ = লিংক আছে ঠিকানা নেই,
      * লাল = তার/লিংক নেই, ধূসর = কার্ড নেই */
     uint32_t c = net_state == 3 ? T->text : net_state == 2 ? GFX_RGB(235, 190, 60) :
@@ -2103,6 +2331,14 @@ static void draw_taskbar_modern(void)
         gfx_fill_rect(S, cx + 1, cy - 8, 7, 7, T->accent);
         gfx_fill_rect(S, cx - 8, cy + 1, 7, 7, T->accent);
         gfx_fill_rect(S, cx + 1, cy + 1, 7, 7, T->accent);
+    }
+    {                                            /* ধাপ ৩৪চ: খোঁজার বাক্স — চাপলে Start খোলে, সেখানে লিখলেই খোঁজা */
+        int bx = sx + MSTART_W, by = sy + 2, bw = MSEARCH_W - 6, bh = sh - 4, hov = in_search(mx, my);
+        gfx_fill_round_rect(S, bx, by, bw, bh, bh / 2, hov ? T->face_hover : T->face);
+        gfx_round_rect(S, bx, by, bw, bh, bh / 2, T->light2);
+        gfx_circle(S, bx + 15, by + bh / 2 - 1, 5, T->text_dim);
+        gfx_thick_line(S, bx + 19, by + bh / 2 + 3, bx + 23, by + bh / 2 + 7, 2, T->text_dim);
+        gfx_text(S, NULL, bx + 30, by + (bh - 16) / 2, menu_open && mq_len ? mq : "Search", T->text_dim);
     }
     for (p = 0; p < NPINS; p++) {
         int x, y, w, h, running = 0, active = 0, hov;
@@ -2199,6 +2435,7 @@ static void taskbar_hover(void)
     int i, k = 0, n = task_count(), p;
     char t[96];
     if (my < H - TASK_H || menu_open) { set_tip("", 0); return; }
+    if (in_search(mx, my)) { set_tip("Search apps - click (or press the Windows key) and type", mx); return; }   /* ৩৪চ */
     for (p = 0; p < NPINS; p++) {
         int x, y, w, h;
         pin_rect(p, &x, &y, &w, &h);
@@ -2209,6 +2446,16 @@ static void taskbar_hover(void)
         if (!wins[i].used || win_pin(i) >= 0) continue;
         if (!taskbar_button_rect(k++, n, &x, &y, &w, &h)) break;
         if (mx >= x && mx < x + w) { set_tip(wins[i].title, x + w / 2); return; }
+    }
+    if (mx >= TRAY_L && mx < W - TRAY_W) {                    /* ধাপ ৩৪চ: USB / মাইক */
+        int ux = TRAY_L;
+        if (usb_n > 0 && mx < ux + 32) {
+            snprintf(t, sizeof(t), "USB: %s - click to open Files", usb_names[0] ? usb_names : "device");
+            set_tip(t, mx);
+            return;
+        }
+        set_tip("Microphone connected (USB) - click to record (rozrec)", mx);
+        return;
     }
     if (mx >= W - TRAY_W && mx < W - TRAY_W + 32) {          /* ধাপ ২৩গ */
         set_tip(bn_state == 1 ? "Typing: Bangla (Avro phonetic) - click or Ctrl+Space for English"
@@ -2344,6 +2591,7 @@ static void render_rect(int x, int y, int w, int h)
     draw_ctx();                                  /* ধাপ ১৯চ */
     draw_tooltip();                              /* ধাপ ২১ */
     draw_osd();                                  /* ধাপ ২৭ক */
+    draw_exit_prompt();                          /* ধাপ ৩৪চ */
     draw_dnd();                                  /* ধাপ ৩৩ঞ */
     draw_cursor();
     gfx_reset_clip(S);
@@ -2559,6 +2807,116 @@ static void request_close(int idx)
     if (!wins[idx].close_at) wins[idx].close_at = now_ms() + 3000;
 }
 
+/* ---------- ধাপ ৩৪চ: নিরাপদে বন্ধ / রিস্টার্ট / টেক্সট মোড ----------
+ * আগে সাথে সাথে বের হতো (অ্যাপগুলো SIGTERM পেত) — না-সেভ করা লেখা হারাত। এখন প্রতিটা জানালাকে [X]-এর
+ * মতো বন্ধ হতে বলা হয়: সাড়া না দিলে ৩ সেকেন্ডে জোর করে (আগের নিয়ম), "Save changes?" জিজ্ঞেস করলে
+ * ইউজারের উত্তরের অপেক্ষা। সব জানালা গেলে বের হওয়া; তারপর /bin/poweroff বাকি প্রসেস নিরাপদে থামায়।
+ * ৮ সেকেন্ডেও জানালা থাকলে প্রশ্ন: "তবুও বন্ধ" (Enter) / "বাতিল" (Esc)। */
+#define EXIT_W 470
+#define EXIT_H 150
+static int nwins_open(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MAXWIN; i++) if (wins[i].used) n++;
+    return n;
+}
+
+static void exit_rect(int *x, int *y) { *x = (W - EXIT_W) / 2; *y = PANEL_H + 40; }   /* ওপরে — অ্যাপের "Save?" মাঝে থাকে */
+static void exit_btn_rect(int b, int *x, int *y, int *w, int *h)
+{
+    int ex, ey;
+    exit_rect(&ex, &ey);
+    *w = b ? 100 : 170; *h = 28;
+    *x = b ? ex + EXIT_W - 16 - 100 : ex + EXIT_W - 16 - 100 - 10 - 170;
+    *y = ey + EXIT_H - 16 - 28;
+}
+
+static void begin_exit(char action)
+{
+    int i;
+    if (menu_open) open_menu(0);
+    if (exit_pending) return;
+    if (!nwins_open()) { exit_action = action; running = 0; return; }
+    exit_pending = action;
+    exit_t0 = now_ms();
+    exit_prompt = 0;
+    for (i = 0; i < MAXWIN; i++) if (wins[i].used) request_close(i);
+    set_osd(action == 'p' ? "Shutting down - closing programs..." : action == 'r' ? "Restarting - closing programs..."
+                          : "Closing programs...");
+}
+
+static void exit_answer(int go)
+{
+    int x, y;
+    exit_rect(&x, &y);
+    damage(x, y, EXIT_W, EXIT_H);
+    exit_prompt = 0;
+    if (go) { exit_action = exit_pending; running = 0; }   /* বাকিদের shutdown_clients থামায় */
+    else { exit_pending = 0; set_osd("Cancelled"); }
+}
+
+static void draw_exit_prompt(void)
+{
+    int x, y, i, k = 0, b;
+    char line[160] = "";
+    if (!exit_prompt) return;
+    exit_rect(&x, &y);
+    ui_panel(S, x, y, EXIT_W, EXIT_H, T->face, 1);
+    gfx_text(S, NULL, x + 16, y + 14, "Some programs are still open:", T->text);
+    for (i = 0; i < MAXWIN && k < 3; i++) {
+        if (!wins[i].used) continue;
+        if (k) strncat(line, ", ", sizeof(line) - strlen(line) - 1);
+        strncat(line, wins[i].title, sizeof(line) - strlen(line) - 1);
+        k++;
+    }
+    if (nwins_open() > 3) strncat(line, " ...", sizeof(line) - strlen(line) - 1);
+    gfx_set_clip(S, x + 16, y + 38, EXIT_W - 32, 20);
+    gfx_text(S, NULL, x + 16, y + 40, line, T->text_dim);
+    gfx_reset_clip(S);
+    gfx_text(S, NULL, x + 16, y + 66, "Unsaved work in them may be lost.", T->text);
+    for (b = 0; b < 2; b++) {
+        int bx, by, bw, bh, hov, tw;
+        const char *t = b ? "Cancel" : exit_pending == 'p' ? "Shut down anyway" : exit_pending == 'r' ? "Restart anyway"
+                                                                                    : "Close anyway";
+        exit_btn_rect(b, &bx, &by, &bw, &bh);
+        hov = mx >= bx && mx < bx + bw && my >= by && my < by + bh;
+        ui_button(S, bx, by, bw, bh, NULL, hov ? UI_HOVER : UI_NORMAL);
+        if (!b) gfx_rect(S, bx - 2, by - 2, bw + 4, bh + 4, T->accent);   /* Enter-এর বোতাম */
+        tw = gfx_text_width(NULL, t);
+        gfx_text(S, NULL, bx + (bw - tw) / 2, by + 6, t, T->text);
+    }
+}
+
+/* প্রশ্নের ওপরে মাউস: 1 = নেওয়া হলো (প্রশ্ন খোলা থাকলে বাকি ডেস্কটপে ক্লিক যায় না) */
+static int exit_mouse(int type)
+{
+    int b, x, y;
+    if (!exit_prompt) return 0;
+    exit_rect(&x, &y);
+    damage(x, y, EXIT_W, EXIT_H);
+    if (type == GFX_EV_MOUSE_UP) {
+        for (b = 0; b < 2; b++) {
+            int bx, by, bw, bh;
+            exit_btn_rect(b, &bx, &by, &bw, &bh);
+            if (mx >= bx && mx < bx + bw && my >= by && my < by + bh) { exit_answer(!b); break; }
+        }
+    }
+    return 1;
+}
+
+/* প্রতি ঘুরে: সব জানালা বন্ধ হলো কিনা, না হলে ৮ সেকেন্ড পরে প্রশ্ন */
+static void exit_check(void)
+{
+    if (!exit_pending || !running) return;
+    if (!nwins_open()) { exit_action = exit_pending; running = 0; return; }
+    if (!exit_prompt && now_ms() - exit_t0 > 8000) {
+        int x, y;
+        exit_prompt = 1;
+        exit_rect(&x, &y);
+        damage(x, y, EXIT_W, EXIT_H);
+    }
+}
+
 static void toggle_max(int idx)
 {
     struct window *w = &wins[idx];
@@ -2625,6 +2983,15 @@ static void taskbar_click(int x, int y, int button)
     int i, k = 0, n = task_count(), p;
     if (in_start(x, y)) {
         open_menu(!menu_open);
+        return;
+    }
+    if (in_search(x, y)) {                       /* ধাপ ৩৪চ: খোঁজার বাক্স → Start (লিখলেই খোঁজা) */
+        open_menu(!menu_open);
+        return;
+    }
+    if (x >= TRAY_L && x < W - TRAY_W) {         /* ধাপ ৩৪চ: USB → Files (/mnt), মাইক → rozrec */
+        if (usb_n > 0 && x < TRAY_L + 32) spawn("files /mnt");
+        else if (mic_on > 0) spawn("rozrec");
         return;
     }
     for (p = 0; p < NPINS; p++) {
@@ -2764,6 +3131,7 @@ static void mouse_event(const gfx_event *ev)
         }
     }
 
+    if (exit_mouse(ev->type)) return;            /* ধাপ ৩৪চ: নিরাপদে বন্ধের প্রশ্ন */
     if (menu_open && modern() && ev->type == GFX_EV_MOUSE_WHEEL) { menu_wheel(ev->wheel); return; }   /* ধাপ ৩২চ */
     if (ev->type == GFX_EV_MOUSE_WHEEL && my >= H - TASK_H && mx >= W - TRAY_W + 64 && snd_vol >= 0) {
         snd_change(0, ev->wheel < 0 ? 10 : -10);       /* ধাপ ৩৩খ: tray-এর স্পিকারে চাকা = ভলিউম */
@@ -3095,6 +3463,21 @@ int main(int argc, char **argv)
             else if (cli_index[k] >= 0 && clients[cli_index[k]].used) read_client(&clients[cli_index[k]]);
         }
         while (gfx_poll_event(&ev, 0)) {
+            /* ধাপ ৩৪চ: নিরাপদে বন্ধের প্রশ্ন খোলা — Enter = তবুও বন্ধ, Esc = বাতিল */
+            if (exit_prompt && ev.type == GFX_EV_KEY) {
+                if (ev.key == '\n' || ev.key == '\r') exit_answer(1);
+                else if (ev.key == GFX_KEY_ESC) exit_answer(0);
+                continue;
+            }
+            /* ধাপ ৩৪চ: Windows কী চেপে রাখা অবস্থায় অন্য কী = শর্টকাট (Win+E = Files), অ্যাপে যায় না */
+            if (super_down && ev.type == GFX_EV_KEY) {
+                super_used = 1;
+                if (ev.key == 'e' || ev.key == 'E' || ev.key == 5) {
+                    if (menu_open) open_menu(0);
+                    spawn("files");
+                }
+                continue;
+            }
             if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_PRINT) {
                 take_screenshot((ev.mods & GFX_MOD_ALT) != 0);   /* ধাপ ২৭ক */
             } else if (ev.type == GFX_EV_KEY && (((ev.mods & GFX_MOD_CTRL) && (ev.mods & GFX_MOD_SHIFT) &&
@@ -3111,6 +3494,9 @@ int main(int argc, char **argv)
             } else if (ev.type == GFX_EV_KEY) {
                 if (menu_open && ev.key == GFX_KEY_ESC) open_menu(0);
                 else if (menu_open && modern()) menu_key(ev.key);   /* ধাপ ৩২চ: Start-এ খোঁজা */
+                else if (menu_open) menu_key_classic(ev.key);       /* ধাপ ৩৪চ: Classic-এ কিবোর্ড */
+                /* ধাপ ৩৪চ: ডেস্কটপে (জানালা ফোকাসে না থাকলে) Tab/তীর = আইকন বাছাই, Enter = খোলা */
+                else if ((desk_focus || focus < 0) && desk_key(ev.key)) { }
                 else if (desk_focus && !menu_open && ev.key == GFX_KEY_DELETE && icon_sel >= NICONS &&
                          icon_sel < nicons_total()) {
                     ctx_icon = icon_sel;                 /* ডান-ক্লিক মেনুর "Delete..." — deldlg জিজ্ঞেস করে */
@@ -3128,8 +3514,24 @@ int main(int argc, char **argv)
                     if (stat(CLIP_FILE, &cst) == 0) { ctx_icon = -1; ctx_do(CX_PASTE); }
                 }
                 else if (focus >= 0 && wins[focus].used)
-                    send_msg(wins[focus].cl, WM_KEY, (uint32_t)wins[focus].id, ev.key, ev.mods, 0, 0, 0, NULL);
+                    send_msg(wins[focus].cl, WM_KEY, (uint32_t)wins[focus].id, ev.key,
+                             ev.mods | (ev.key == '\t' && shift_down ? GFX_MOD_SHIFT : 0), 0, 0, 0, NULL);   /* ৩৪চ: Shift+Tab */
             } else if (ev.type == GFX_EV_KEY_DOWN || ev.type == GFX_EV_KEY_UP) {
+                /* ধাপ ৩৪চ: Shift আর Windows কীর অবস্থা */
+                if (ev.key == GFX_KEY_LSHIFT || ev.key == GFX_KEY_RSHIFT) shift_down = ev.type == GFX_EV_KEY_DOWN;
+                if (ev.key == GFX_KEY_LSUPER || ev.key == GFX_KEY_RSUPER) {
+                    if (ev.type == GFX_EV_KEY_DOWN && !ev.repeat && !super_down) { super_down = 1; super_used = 0; }
+                    else if (ev.type == GFX_EV_KEY_UP) {
+                        if (super_down && !super_used && !exit_pending) open_menu(!menu_open);   /* একা চাপা = Start */
+                        super_down = 0;
+                    }
+                    continue;                            /* অ্যাপে যায় না */
+                }
+                if (super_down && ev.type == GFX_EV_KEY_DOWN && ev.key != GFX_KEY_LSHIFT && ev.key != GFX_KEY_RSHIFT &&
+                    ev.key != GFX_KEY_LCTRL && ev.key != GFX_KEY_RCTRL && ev.key != GFX_KEY_LALT && ev.key != GFX_KEY_RALT) {
+                    super_used = 1;
+                    continue;
+                }
                 /* ধাপ ১৮ক: কার্নেলের মতো করেই বাঁধা (বিট 16-18 Shift 1/Ctrl 2/Alt 4) */
                 int32_t raw = ev.key | (ev.type == GFX_EV_KEY_UP ? 0x40000000 : 0) | (ev.repeat ? 0x20000000 : 0) |
                               (((ev.mods & GFX_MOD_SHIFT) ? 1 : 0) | ((ev.mods & GFX_MOD_CTRL) ? 2 : 0) |
@@ -3140,6 +3542,7 @@ int main(int argc, char **argv)
                 mouse_event(&ev);
             }
         }
+        exit_check();                                   /* ধাপ ৩৪চ */
         if (shot_nwait) shot_poll();                    /* ধাপ ২৭ক-৩: পেছনের সেভ শেষ হলো কিনা */
         if (shot_nwait && now_ms() - shot_last_ms > 120000) shot_nwait = 0;   /* সেভকারী সাড়া দেয়নি */
         if (osd[0] && now_ms() > osd_until && !shot_nwait) set_osd("");   /* ধাপ ২৭ক */
@@ -3162,6 +3565,7 @@ int main(int argc, char **argv)
             if (load_user_icons()) damage_icons();
             update_net();                        /* ধাপ ২১: tray-এর নেটওয়ার্ক চিহ্ন */
             update_snd();                        /* ধাপ ৩৩খ: শব্দ (volume কমান্ডে বদলালেও) */
+            update_usb();                        /* ধাপ ৩৪চ: USB যন্ত্র / মাইক আইকন */
             if (load_applets()) damage(0, 0, W, PANEL_H);   /* ধাপ ৩০ঘ */
             if (++autostart_tick >= 10) { autostart_tick = 0; autostart_scan(); }
         }

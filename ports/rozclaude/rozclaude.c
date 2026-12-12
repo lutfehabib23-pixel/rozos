@@ -519,7 +519,8 @@ static const char *TOOLS_JSON =
     "needs a change elsewhere, explain it and give the user the exact command to run themselves.\n" \
     "Commands: ls cat head tail grep wc sort uniq cut find stat du df dmesg [-p N] rozlog -n ifconfig ping nslookup " \
     "lsusb uname date which env rozpkg list|search|info, cref NAME (C/rozOS library reference). Docs: " \
-    "/usr/share/doc/rozos/rozos-for-ai.txt (all rozOS APIs, big - grep it), /usr/share/help/TOPIC.txt, " \
+    "/usr/share/doc/rozos/rozos-for-system-ai.txt and rozos-for-games-ai.txt (all rozOS APIs + headers, big - grep " \
+    "them), /usr/share/help/TOPIC.txt, " \
     "`ls /bin /usr/bin` for all programs. Keep tool output small (grep, head, tail) - every result costs tokens.\n" \
     "When you checked logs, finish with save_report (what you looked at, what is wrong, likely cause, what to try) and " \
     "then give a short answer. Answer in the language the user writes in (often Bengali)."

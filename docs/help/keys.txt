@@ -30,6 +30,22 @@
                      window in front ([[screenshot]])
   double-click         open (Files, file dialogs, desktop icons), select a
                      word (Code, rozword), title bar = maximize / restore
+  `Windows` key        press and release alone = open / close the Start menu
+  `Windows+E`          open Files
+  `Tab` `Shift+Tab`    in a window: next / previous button, box or list
+                     (a ring shows the one with focus); `Enter` or `Space`
+                     presses the focused button. Code and Notepad keep Tab
+                     for the text.
+
+== Start menu and desktop without a mouse (phase 34f) ==
+  Start (modern): type to search; `Tab` / `Shift+Tab` or the arrows move
+  the highlight over the programs and the Terminal / About / Text mode /
+  Restart / Shut down buttons; `Enter` opens the highlighted one (with
+  nothing highlighted: the first result); `Esc` closes.
+  Start (classic): `Up` `Down` `Tab` choose a row (a category opens its
+  list), `Right` or `Enter` go into the list, `Left` back, `Enter` start.
+  Desktop (no window in front, or after clicking the desktop): `Tab` /
+  `Shift+Tab` next / previous icon, arrows move, `Enter` opens.
 
 == In QEMU on the host ([[qemu]]) ==
   `Ctrl+A` then `X`    quit QEMU (serial terminal)

@@ -174,15 +174,21 @@ int main(void)
 @end
 
 @entry ui_do_textbox
-@also ui_focus_next UI_TEXTBOX_H
+@also ui_focus_next ui_tab_navigation UI_TEXTBOX_H
 @header rozui.h
 @syntax int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size);
 @syntax void ui_focus_next(ui_ctx *u);
+@syntax void ui_tab_navigation(ui_ctx *u, int on);
 @summary A one-line text field that edits your char buffer.
 @desc
 Click it (or Tab) to type; arrows, Home/End, Backspace/Delete, Ctrl+C/V
 (clipboard) work. Height is UI_TEXTBOX_H. ui_focus_next moves the typing
 focus to the next text box or list.
+Tab / Shift+Tab move the focus to the next / previous widget - text
+boxes, lists, buttons, tool buttons, check boxes and radio buttons (a
+ring marks a focused button; Enter or Space presses it). This works in
+every librozui program without any code. A program that wants Tab for
+itself (an editor) turns it off with ui_tab_navigation(&u, 0).
 @returns
 0 nothing, 1 the text changed, 2 Enter was pressed.
 @see ui_inputbox ui_do_list

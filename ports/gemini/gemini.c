@@ -23,7 +23,8 @@
  *
  * সংস্করণ 1.1 (ধাপ ৩০খ):
  *  - File > Attach file... (Ctrl+O): একটা লেখার ফাইল (≤১ MiB — .c, .h, .txt, rozOS-এর
- *    rozos-for-ai.txt …) পরের প্রশ্নের সাথে যায়; চ্যাটে শুধু "[attached: নাম]" দেখায়।
+ *    rozos-for-games-ai.txt / rozos-for-system-ai.txt (ধাপ ৩৪চ) …) পরের প্রশ্নের সাথে যায়;
+ *    চ্যাটে শুধু "[attached: নাম]" দেখায়।
  *  - কোড: Edit > Copy code only (F5) — শেষ উত্তরের ```…``` ব্লকগুলোর ভেতরটুকুই, indent সহ;
  *    Save code as... (Ctrl+S); Open code in Code (F8) — সাথে সাথে F5 চাপলে চলে।
  *    (প্রশ্নের ঘর এক লাইনের, তাই সেখানে পেস্ট করা কোডের নতুন-লাইন হারায় — কোড পাঠাতে Attach।)
@@ -873,8 +874,8 @@ static void welcome(void)
              "Earlier questions and answers go with each new question; File -> New chat starts over.\n"
              "F2 copies the last answer, F4 opens it in Notepad. Ctrl+Space types Bangla.\n"
              "Code: F5 copies only the code (with its indent), F8 opens it in Code, Ctrl+S saves it.\n"
-             "Ctrl+O attaches a file to your next question (your code, or /usr/share/doc/rozos/rozos-for-ai.txt\n"
-             "so Gemini knows rozOS's C libraries).");
+             "Ctrl+O attaches a file to your next question (your code, or /usr/share/doc/rozos/\n"
+             "rozos-for-games-ai.txt / rozos-for-system-ai.txt so Gemini knows rozOS's C libraries).");
 }
 
 /* টার্মিনাল: gemini -p "প্রশ্ন" (বা -m MODEL) — জানালা ছাড়া, উত্তর stdout-এ */

@@ -30,7 +30,8 @@ enum key_special {
  * আর নিচের modifier/lock কী — যেগুলো সাধারণ কী-বাফারে কখনো আসে না। */
 enum key_raw_special {
     KEY_LSHIFT = 0x120, KEY_RSHIFT, KEY_LCTRL, KEY_RCTRL, KEY_LALT, KEY_RALT,
-    KEY_CAPSLOCK, KEY_NUMLOCK, KEY_SCROLLLOCK
+    KEY_CAPSLOCK, KEY_NUMLOCK, KEY_SCROLLLOCK,
+    KEY_LSUPER, KEY_RSUPER, KEY_MENU   /* ধাপ ৩৪চ: Windows (বাঁ/ডান) আর মেনু কী — শুধু কাঁচা ঘটনায় */
 };
 
 /* একটা কাঁচা ঘটনা (int32): বিট 0-15 কোড, 16-18 modifier (KEYMOD_SHIFT/CTRL/ALT),

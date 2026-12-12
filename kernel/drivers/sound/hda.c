@@ -1048,6 +1048,7 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
             else if (nr == MIXER_STEREODEVS) v = (1 << MIX_VOLUME) | (1 << MIX_PCM);
             else if (nr == MIXER_RECMASK || nr == 0xFF) v = info.in_present || uaudio_mic_present() ? (1 << 7) : 0;   /* RECMASK, RECSRC */
             else if (nr == MIXER_CAPS) v = 0;
+            else if (nr == 0xF0) v = (uaudio_mic_present() ? 1 : 0) | (uaudio_out_active() ? 2 : 0);   /* ধাপ ৩৪চ: rozOS — USB মাইক/স্পিকার আছে কিনা (tray) */
             else return -EINVAL;
             return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
         }

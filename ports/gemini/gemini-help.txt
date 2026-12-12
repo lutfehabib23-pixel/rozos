@@ -27,9 +27,11 @@ it faster" works. File > New chat (Ctrl+L) starts over.
 == Sending a file, getting code out (1.1) ==
   Ctrl+O  File > Attach file... - a text file (up to 1 MiB) goes with
           your next question: your program, an error log, or
-          /usr/share/doc/rozos/rozos-for-ai.txt - the whole rozOS C
-          reference, so Gemini writes code for rozOS's own libraries
-          (librozgfx, librozui, librozgame ...) instead of SDL/Linux.
+          /usr/share/doc/rozos/rozos-for-games-ai.txt (games) or
+          /usr/share/doc/rozos/rozos-for-system-ai.txt (other programs)
+          - a prompt, the real headers and the rozOS C reference, so
+          Gemini writes code for rozOS's own libraries (librozgfx,
+          librozui, librozgame ...) instead of SDL/Linux.
           The chat shows only "[attached: name]". Remove takes it off.
   F5      copy only the code of the last answer (inside ``` ... ```),
           with its indentation - paste it in [[code|Code]] with Ctrl+V

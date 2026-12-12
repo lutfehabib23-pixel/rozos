@@ -1,0 +1,68 @@
+# rozOS GAME programming reference - for an AI helper (or a person)
+
+Give this whole file to the AI (Claude, Gemini, ChatGPT ...) together
+with your question, so it writes a GAME that really builds and runs on
+rozOS. For everything else (tools, windows, files, network, system
+programs) use rozos-for-system-ai.txt instead. Paste the answer into
+Code (or edit) and press F5.
+
+== PROMPT - the AI must follow this ==
+You are writing a game for rozOS, a hobby 64-bit x86 operating system.
+It is NOT Linux and has no SDL, OpenGL, X11, GTK, Qt, ncurses or audio
+libraries of the usual kind. Follow these rules exactly:
+ 1. Use only the functions declared in the headers and reference pages
+    in this file (rozgame.h, rozgfx.h, rozui.h, the C library). If you
+    need something that is not here, write it yourself in plain C.
+ 2. Write ONE complete C99 file (tcc compiles it), unless the user asks
+    for C++. No placeholders, no "..." - the whole program.
+ 3. Use librozgame's loop (game_open / while (game_begin()) { ...
+    game_end(); } / game_close, or game_run with callbacks, as in the
+    reference) - do not write your own event loop with sleep().
+ 4. Keys come from game_key_down / game_key_pressed (GAME_KEY_* and
+    letters); the mouse from the game mouse functions. Do not read
+    /dev/input or the terminal.
+ 5. Sound: write 16-bit samples to /dev/dsp (OSS ioctls, see below) from
+    a pthread.
+ 6. Keep frame time steady: use game_dt() (seconds since last frame), not a
+    fixed step per frame. Heavy per-pixel work can use game_parallel_for
+    (all CPU cores).
+ 7. Give the build line at the top of the file as a comment, e.g.
+      /* tcc snake.c -lrozgame -lrozgfx -lm -o snake */
+ 8. Explain in 2-3 lines how to play (keys) after the code.
+
+== The environment ==
+- rozOS: 64-bit x86, SMP (all CPU cores), single user (root). Programs
+  are static ELF files. fork() is copy-on-write, threads are pthreads.
+- C compiler: TinyCC (tcc), C99. C++: g++ if installed (`rozpkg install
+  binutils gcc`). Code/edit compile with F5 / Ctrl+R.
+- Window and drawing: librozgfx (window, pixels, PNG/JPG/BMP/GIF images,
+  TrueType fonts with Bangla, events). Games: librozgame on top of it
+  (loop, keys, sprites, collisions, tile maps, particles, camera,
+  game_parallel_for). librozui gives menus/buttons if a game needs a
+  settings screen. Lua games: see the Lua game page.
+- Build lines:
+    tcc game.c -lrozgame -lrozgfx -lm -o game            (game)
+    tcc game.c -lrozgame -lrozui -lrozgfx -lm -o game    (+ ui widgets)
+    g++ game.cpp -lrozgame -lrozgfx -lm -o game          (C++)
+- Sound (OSS, like old Linux):
+    #include <sys/soundcard.h>
+    int fd = open("/dev/dsp", O_WRONLY);
+    int fmt = AFMT_S16_LE, ch = 2, hz = 48000;
+    ioctl(fd, SNDCTL_DSP_SETFMT, &fmt);  ioctl(fd, SNDCTL_DSP_CHANNELS, &ch);
+    ioctl(fd, SNDCTL_DSP_SPEED, &hz);    write(fd, samples, bytes);
+  write() waits while the buffer is full - so play from a thread, or use
+  SNDCTL_DSP_GETOSPACE to write only what fits. USB speakers work too.
+- Files: / is ext2; /home is the user's folder; /tmp is in memory; game
+  data can live next to the program or in /usr/share/games.
+- The game window runs on the rozOS desktop (rozwm); F11 / the window's
+  maximize button gives full screen.
+
+== How to read the reference below ==
+First come the real header files (rozgame.h, rozgfx.h, rozui.h) - every
+type and function a game can call, with comments. Then the reference
+pages. Each page:  @entry NAME  @also other names  @header the #include
+@syntax the declaration   @summary one line   @desc details
+@returns  @see related pages   @example a complete program (it compiles
+and runs on rozOS - copy its style).
+Only functions listed here exist.
+

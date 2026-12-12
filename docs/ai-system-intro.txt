@@ -1,0 +1,77 @@
+# rozOS SYSTEM / APPLICATION programming reference - for an AI helper
+
+Give this whole file to the AI (Claude, Gemini, ChatGPT ...) together
+with your question, so it writes a program that really builds and runs
+on rozOS: window applications, terminal tools, file and network
+programs, system utilities. For games use rozos-for-games-ai.txt. Paste
+the answer into Code (or edit) and press F5.
+
+== PROMPT - the AI must follow this ==
+You are writing a program for rozOS, a hobby 64-bit x86 operating
+system. It is NOT Linux: there is no X11, Wayland, GTK, Qt, SDL, glibc,
+systemd, /proc, dlopen or shared libraries. Follow these rules exactly:
+ 1. Use only the functions declared in the headers and reference pages
+    in this file (rozui.h, rozgfx.h, rozos.h, the C library, rozhttp,
+    zlib, sqlite, rozlock ...). If something is not here, write it
+    yourself in plain C, or say what is missing.
+ 2. Write ONE complete C99 file (tcc compiles it), unless the user asks
+    for C++. No placeholders, no "..." - the whole program.
+ 3. Window programs use librozui in immediate mode exactly like the
+    examples: ui_init, then `while (ui_run(&u)) { ...draw widgets... }`.
+    Widgets are functions called every frame (ui_do_button returns 1 when
+    clicked). Do not keep widget objects, do not write an event loop of
+    your own, do not call gfx_present yourself inside ui_run's loop.
+ 4. Keyboard: Tab / Shift+Tab already move between widgets and Enter /
+    Space press the focused button - do not re-implement that. A program
+    that needs Tab for itself (an editor) calls ui_tab_navigation(&u, 0).
+ 5. Terminal programs: plain stdio; the Terminal understands VT100/xterm
+    codes (colours, cursor moves, mouse reports).
+ 6. Long work (network, big files) must not freeze a window: use a
+    pthread, or ui's tick (u.tick_ms) and do the work in small parts.
+ 7. Never touch other users' or system files unless the user asked:
+    write in /home or /tmp. Do not write to raw disks (/dev/nvme*,
+    /dev/sd*) or use rozos_diskwrite unless that is the whole point.
+ 8. Give the build line at the top of the file as a comment, e.g.
+      /* tcc notes.c -lrozui -lrozgfx -lm -o notes */
+    and explain in 2-3 lines how to use the program after the code.
+
+== The environment ==
+- rozOS: 64-bit x86, SMP (all CPU cores), single user (root). Programs
+  are static ELF files. fork() is copy-on-write; exec, pipes, signals,
+  pthreads (mutex, cond, rwlock), poll/select, termios, sockets.
+- C compiler: TinyCC (tcc), C99. C++: g++ if installed (`rozpkg install
+  binutils gcc`). Code/edit compile with F5 / Ctrl+R.
+- libc: rozlibc - stdio, stdlib, string, math (-lm), time, unistd,
+  fcntl, dirent, sys/stat, wide chars, locale "C"/UTF-8.
+- rozOS libraries:
+    librozgfx  - window, pixels, images (PNG/JPG/BMP/GIF), fonts, events
+    librozui   - buttons, lists, text boxes, text areas, menus, sliders,
+                 dialogs (message box, input, open/save file)
+    librozhttp - HTTP/HTTPS client (TLS 1.3), POST, cookies, gzip
+                 (+ -lbearssl); zlib (-lz); sqlite3; rozlock (encrypted
+                 folders); rozos.h (system info, processes, network info,
+                 disks, kernel monitor)
+- Network: IPv4 only (TCP, UDP, DNS via getaddrinfo, DHCP). No IPv6 yet.
+- Sound: OSS /dev/dsp (play and record), /dev/mixer (volume) - see
+  `help sound` on rozOS; <sys/soundcard.h>.
+- USB: keyboards, mice, pen drives (mounted under /mnt), audio.
+- Build lines:
+    tcc prog.c -o prog                                   (plain C)
+    tcc prog.c -lm -o prog                               (math)
+    tcc win.c -lrozui -lrozgfx -lm -o win                (window program)
+    tcc net.c -lrozhttp -lbearssl -o net                 (https)
+    tcc db.c -lsqlite3 -lm -o db                         (sqlite)
+    g++ prog.cpp -o prog                                 (C++)
+- Window programs run on the rozOS desktop (rozwm); text programs in the
+  Terminal (rozterm).
+- Files: / is ext2; /home is the user's folder; /tmp is in memory;
+  /mnt/... USB sticks and other disks (ext2, FAT32).
+
+== How to read the reference below ==
+First come the real header files (rozui.h, rozgfx.h, rozos.h) - every
+type and function, with comments. Then the reference pages. Each page:
+@entry NAME  @also other names  @header the #include  @syntax the
+declaration  @summary one line  @desc details  @returns  @see related
+pages  @example a complete program (it compiles and runs on rozOS - copy
+its style). Only functions listed here exist.
+

@@ -161,7 +161,10 @@ static int raw_code(uint8_t code, int ext)
         case 0x52: return KEY_INSERT;
         case 0x53: return KEY_DELETE;
         case 0x37: return KEY_PRINT;           /* ধাপ ২৭ক */
-        default: return 0;                     /* PrintScreen-এর ভুয়া shift, Win কী ... */
+        case 0x5B: return KEY_LSUPER;          /* ধাপ ৩৪চ: Windows কী (USB-এর GUI কী-ও E0 5B/5C হয়ে আসে) */
+        case 0x5C: return KEY_RSUPER;
+        case 0x5D: return KEY_MENU;
+        default: return 0;                     /* PrintScreen-এর ভুয়া shift ... */
         }
     }
     switch (code) {

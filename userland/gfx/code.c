@@ -1512,6 +1512,7 @@ int main(int argc, char **argv)
         snprintf(status_msg, sizeof(status_msg), "F10 or click the menu - Ctrl+S saves, F5 runs");
     }
     ui_init(&U);
+    ui_tab_navigation(&U, 0);                  /* ধাপ ৩৪চ: Tab = এডিটরে ইনডেন্ট, উইজেট বদল নয় */
     ui_ask_before_close(&U, 1);
     U.tick_ms = 500;                             /* কার্সর ঝলকানো */
     while (ui_run(&U)) {
