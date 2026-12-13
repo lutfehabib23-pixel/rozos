@@ -782,7 +782,8 @@ static void folder_role(struct mc_folder *f, const char *flags, size_t fl)
 {
     static const struct { const char *flag, *role; } R[] = {
         { "\\Sent", "sent" }, { "\\Drafts", "drafts" }, { "\\Trash", "trash" }, { "\\Junk", "junk" },
-        { "\\All", "all" }, { "\\Flagged", "flagged" }, { "\\Important", "important" }
+        { "\\All", "all" }, { "\\Flagged", "flagged" }, { "\\Important", "important" },
+        { "\\Archive", "archive" }                        /* rozmail 2.0: RFC 6154 Archive */
     };
     size_t i;
     f->role[0] = '\0';
@@ -796,7 +797,7 @@ static void folder_role(struct mc_folder *f, const char *flags, size_t fl)
 
 static int role_rank(const char *r)
 {
-    static const char *order[] = { "inbox", "flagged", "important", "sent", "drafts", "all", "junk", "trash" };
+    static const char *order[] = { "inbox", "flagged", "important", "sent", "drafts", "archive", "all", "junk", "trash" };
     int i;
     for (i = 0; i < 8; i++) if (!strcmp(r, order[i])) return i;
     return 20;
@@ -1032,6 +1033,79 @@ int imap_headers_uids(struct imap *im, const long *uids, int n, struct mc_header
     parse_fetch_resp(resp, len, out, nout);
     free(resp);
     if (*nout > 1) qsort(*out, (size_t)*nout, sizeof(**out), hdr_cmp_new_first);
+    return 0;
+}
+
+/* rozmail 2.0: তালিকার দ্বিতীয় লাইন (Outlook-এর মতো মেইলের শুরু) — প্রতি মেইলের MIME হেডার আর
+ * লেখার প্রথম ২ KB এনে mc_parse দিয়ে খোলা (base64/QP/HTML/charset সব একই পথে), তারপর সাদা জায়গা গুটিয়ে */
+void mc_snippet(const char *hdr, size_t hl, const char *text, size_t tl, char *out, size_t size)
+{
+    struct mbuf m = { 0 };
+    struct mc_view v;
+    size_t o = 0;
+    const char *p;
+    int sp = 0;
+    out[0] = '\0';
+    mb_add(&m, hdr, hl);
+    if (hl < 2 || hdr[hl - 1] != '\n' || hdr[hl - 2] != '\n') mb_str(&m, "\r\n");
+    mb_add(&m, text, tl);
+    mb_str(&m, "\r\n");
+    memset(&v, 0, sizeof(v));
+    if (mc_parse(m.p, m.n, &v) == 0 && v.text) {
+        for (p = v.text; *p && o + 5 < size; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c == '>' && (p == v.text || p[-1] == '\n')) {          /* উদ্ধৃতি বাদ */
+                while (*p && *p != '\n') p++;
+                if (!*p) break;
+                continue;
+            }
+            if (c < 32 || c == ' ') { sp = o > 0; continue; }
+            if (sp) { out[o++] = ' '; sp = 0; }
+            out[o++] = (char)c;
+        }
+        while (o > 0 && ((unsigned char)out[o - 1] & 0xC0) == 0x80) o--;      /* কাটা UTF-8 */
+        if (o > 0 && ((unsigned char)out[o - 1] & 0xC0) == 0xC0) o--;
+        out[o] = '\0';
+    }
+    mc_view_free(&v);
+    mb_free(&m);
+}
+
+int imap_previews(struct imap *im, const char *uidset, void (*cb)(long uid, const char *snip, void *ctx), void *ctx)
+{
+    char *resp = NULL;
+    size_t len = 0;
+    const char *p, *end;
+    if (imap_cmd(im, &resp, &len, "UID FETCH %s (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] "
+                 "BODY.PEEK[TEXT]<0.2048>)", uidset) < 0) return -1;
+    p = resp; end = resp + len;
+    while (p < end) {
+        struct tok t;
+        const char *hp = NULL, *tp = NULL;
+        size_t hn = 0, tn = 0;
+        long uid = 0;
+        if (next_tok(&p, end, &t) != TK_ATOM || t.n != 1 || t.p[0] != '*') { skip_rest(&p, end); continue; }
+        next_tok(&p, end, &t);
+        if (next_tok(&p, end, &t) != TK_ATOM || ci_ncmp(t.p, "FETCH", 5)) { skip_rest(&p, end); continue; }
+        while (p < end && *p == ' ') p++;
+        if (p < end && *p == '(') p++;
+        for (;;) {
+            struct tok k, v;
+            int kk = next_tok(&p, end, &k);
+            if (kk == TK_NONE || kk == TK_EOL) break;
+            next_tok(&p, end, &v);
+            if (k.n == 3 && !ci_ncmp(k.p, "UID", 3)) uid = atol(v.p);
+            else if (k.n >= 6 && !ci_ncmp(k.p, "BODY[HEADER", 11) && (v.kind == TK_LITERAL || v.kind == TK_QUOTED)) { hp = v.p; hn = v.n; }
+            else if (k.n >= 6 && !ci_ncmp(k.p, "BODY[TEXT", 9) && (v.kind == TK_LITERAL || v.kind == TK_QUOTED)) { tp = v.p; tn = v.n; }
+        }
+        skip_rest(&p, end);
+        if (uid > 0) {
+            char snip[200];
+            mc_snippet(hp ? hp : "", hn, tp ? tp : "", tn, snip, sizeof(snip));
+            cb(uid, snip, ctx);
+        }
+    }
+    free(resp);
     return 0;
 }
 
@@ -2284,6 +2358,8 @@ long mc_parse_imap_date(const char *s)
     t -= (sign == '-' ? -1 : 1) * ((off / 100) * 3600L + (off % 100) * 60L);
     return t;
 }
+
+long mc_local_offset(void) { return local_offset(); }      /* rozmail 2.0: তারিখের দল */
 
 void mc_format_date(long t, char *out, size_t size, int full)
 {

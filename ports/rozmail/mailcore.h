@@ -64,7 +64,7 @@ struct imap {
 struct mc_folder {
     char raw[256];              /* সার্ভারের নাম (mUTF-7) — কমান্ডে এটা */
     char name[256];             /* দেখানোর নাম (UTF-8) */
-    char role[12];              /* "inbox" "sent" "drafts" "trash" "junk" "all" "flagged" "" */
+    char role[12];              /* "inbox" "sent" "drafts" "trash" "junk" "all" "flagged" "archive" "" */
     int  noselect;
 };
 struct mc_header {
@@ -76,6 +76,7 @@ struct mc_header {
     char subject[300];
     char msgid[200];
     int  marked;                /* ধাপ ৩১গ: জানালায় একসাথে বাছাই (mailcore ছোঁয় না) */
+    int  hidden;                /* rozmail 2.0: মোছা/সরানো — Undo-র সময় পর্যন্ত লুকানো (mailcore ছোঁয় না) */
 };
 
 int  imap_open(struct imap *im, const struct mc_account *a);          /* সংযোগ + LOGIN; 0 / -1 (im->err) */
@@ -114,6 +115,9 @@ int  imap_unseen(struct imap *im, const char *raw);                   /* STATUS 
 /* folder-এ খোঁজা (Gmail-এ X-GM-RAW, নইলে TEXT) — uid-গুলো (বড় আগে), free(*uids) */
 int  imap_search(struct imap *im, const char *text, long **uids, int *n);
 int  imap_headers_uids(struct imap *im, const long *uids, int n, struct mc_header **out, int *nout);
+/* rozmail 2.0: তালিকার দ্বিতীয় লাইনের জন্য মেইলের শুরুর লেখা (uidset-এর প্রতিটায় cb) */
+int  imap_previews(struct imap *im, const char *uidset, void (*cb)(long uid, const char *snip, void *ctx), void *ctx);
+void mc_snippet(const char *hdr, size_t hl, const char *text, size_t tl, char *out, size_t size);
 
 /* ---------- SMTP ---------- */
 struct mc_attach_in {
@@ -170,6 +174,7 @@ void mc_addr_name(const char *in, char *out, size_t size);
 /* ---------- ছোটখাটো ---------- */
 long mc_parse_imap_date(const char *s);     /* "07-Dec-2026 21:38:00 +0600" → UNIX */
 void mc_format_date(long t, char *out, size_t size, int full);   /* স্থানীয় সময়ে */
+long mc_local_offset(void);                                      /* rozmail 2.0: স্থানীয় সময় − UTC (সেকেন্ড) */
 void mc_safe_name(const char *in, char *out, size_t size);       /* ফাইল/ফোল্ডারের নিরাপদ নাম */
 
 #endif

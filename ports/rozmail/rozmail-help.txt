@@ -40,6 +40,32 @@ Right-click a message for the same menu. Click an attachment: Open
 (pictures in Images, PDF in rozpdf, .docx/.rwd in rozword, text in
 Notepad), Save to Downloads (~/Downloads), Save as..., Save all.
 
+== rozmail 2.0: the new look ==
+The colours follow the rozOS theme (Classic, Modern, Modern light -
+Settings > Appearance), so Mail matches the desktop.
+  Left edge     Mail (with the unread count), Account settings, Help
+  Top           the Search box (type, Enter; x or Esc = back), Check for
+                mail, a turning wheel while Mail talks to the server
+  Ribbon Home   New mail, Delete, Archive, Report junk / Not junk,
+                Move to, Reply, Reply all, Forward, Read / Unread, Flag,
+                Pin, Undo, ... (= the whole menu, also F10)
+  Ribbon View   Folder pane, Reading pane right / bottom, Compact rows,
+                Focused Inbox on/off, Group by date on/off
+  Ribbon Help   Help, Account settings, About
+The folder pane: Favorites (right-click any folder > Add to Favorites)
+and all folders with icons; drag its edge to make it wider. The list:
+a coloured circle with the sender's initials, the name (bold = unread),
+the subject, and the first line of the message; groups Pinned, Today,
+Yesterday, This week, Last week, This month, Older (click a group to
+fold it); the filter button shows only Unread, Flagged or with
+attachments. Point at a message for quick buttons: delete, read/unread,
+flag, pin. Flagged mail has a yellow tint.
+  Backspace     archive (Gmail: to All Mail)     Insert  flag / unflag
+  Ctrl+Z        undo the last delete / archive / move (a note with Undo
+                shows for 6 seconds; then it is done on the server)
+Pins live only on this computer (~/.config/rozmail/pins.txt); the look
+is kept in ~/.config/rozmail/ui.conf.
+
 == Writing ==
 To, Cc (and Bcc), Subject, the text, "Attach file..." (Ctrl+O).
 Ctrl+Enter or Send. Ctrl+Space switches to Bangla typing ([[bangla]]).

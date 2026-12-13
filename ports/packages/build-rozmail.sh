@@ -8,7 +8,7 @@
 # ফল: dist/packages/rozmail-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.1.4
+VERSION=2.0.0
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozmail
@@ -29,16 +29,16 @@ rm -rf "$WORK" && mkdir -p "$WORK/obj"
 ROOT="$WORK/root"
 mkdir -p "$ROOT/usr/bin" "$ROOT/usr/src/rozmail" "$ROOT/usr/share/apps" "$ROOT/usr/share/help" \
          "$ROOT/usr/share/icons" "$ROOT/usr/share/doc/rozmail" "$ROOT/usr/share/rozmail" "$ROOT/usr/share/autostart"
-for f in mailcore rozmail; do
+for f in mailcore rmgfx rozmail; do
     echo "  CC      $f.c"
     $CC $CFLAGS -c "$SRC/$f.c" -o "$WORK/obj/$f.o"
 done
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/obj/rozmail.o" "$WORK/obj/mailcore.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
+    build/libc/crt0.o "$WORK/obj/rozmail.o" "$WORK/obj/mailcore.o" "$WORK/obj/rmgfx.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
     build/userland/lib/librozhttp.a $BEAR build/libc/libpthread.a build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozmail"
 "$STRIP" "$ROOT/usr/bin/rozmail"
 
-cp "$SRC/rozmail.c" "$SRC/mailcore.c" "$SRC/mailcore.h" "$SRC/Makefile" "$ROOT/usr/src/rozmail/"
+cp "$SRC/rozmail.c" "$SRC/mailcore.c" "$SRC/mailcore.h" "$SRC/rmgfx.c" "$SRC/rmgfx.h" "$SRC/Makefile" "$ROOT/usr/src/rozmail/"
 cp "$SRC/rozmail.app" "$ROOT/usr/share/apps/rozmail.app"
 cp "$SRC/rozmail.png" "$ROOT/usr/share/icons/rozmail.png"
 cp "$SRC/mail.png" "$SRC/mail-new.png" "$ROOT/usr/share/rozmail/"
@@ -54,4 +54,4 @@ Rebuilding needs rozOS 0.32.0+ (librozhttp TLS sockets). Source: /usr/src/rozmai
 TXT
 
 MKPKG_GZ=1 ports/packages/mkpkg.sh rozmail "$VERSION" "$ROOT" \
-    "rozmail $VERSION - email: read, write, reply, attachments, multi-select, unread count in the panel (Gmail App Password / any IMAP+SMTP)"
+    "rozmail $VERSION - email with an Outlook-style look in your rozOS theme: search, favorites, flags, pins, archive, undo, previews, attachments, unread count in the panel (Gmail App Password / any IMAP+SMTP)"
