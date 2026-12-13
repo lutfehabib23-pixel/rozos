@@ -1,8 +1,23 @@
-# Bluetooth (phase 35a, 35b, 35c, 35d)
+# Bluetooth (phase 35a - 35e)
 rozOS talks to a USB Bluetooth adapter (dongle). You can look for
 devices, pair them, connect them, play sound on a Bluetooth speaker
-or headphones and send files to and from a phone. Bluetooth keyboards
-and mice come in the next step.
+or headphones, send files to and from a phone, and use Bluetooth
+keyboards and mice.
+
+== Keyboards and mice (phase 35e) ==
+Put the keyboard or mouse in pairing mode (often: hold its Bluetooth or
+Connect button until a light blinks), then `bt scan` and `bt pair NAME`
+(or Search / Pair in Settings > Bluetooth).
+  Keyboard: rozOS shows a number - type it ON THE BLUETOOTH KEYBOARD and
+            press Enter there. (Old keyboards: a 4-digit PIN, same way.)
+  Mouse:    nothing to type.
+It works at once, together with the USB/PS2 keyboard and mouse. After a
+restart, press a key or move the mouse - it connects by itself (rozbtd
+must be running; it starts with the desktop). Classic Bluetooth devices
+work now; "BLE only" keyboards/mice (Bluetooth Low Energy) come later.
+The device works in the simple "boot" mode: all normal keys, Shift/Ctrl/
+Alt/Win, F-keys, three mouse buttons and the wheel; extra media keys
+are not used yet.
 
 == Files to and from a phone (phase 35d) ==
 Pair the phone once: on the phone open Settings > Bluetooth, here run
@@ -67,6 +82,7 @@ Click the Bluetooth sign in the panel (or Settings > Bluetooth):
                         sending ...)
   `bt audio NAME|off`   sound to a Bluetooth speaker / back (see above)
   `bt send NAME FILE`   send a file (see above)
+  `bt pair KEYBOARD`    pair a keyboard/mouse (see above)
   `bt visible on|off`   let phones find this computer (3 minutes)
   `bt status`           the adapter and the connections
   `bt log`, `bt stop`   where the logs are; stop the service
@@ -97,6 +113,9 @@ counters.
 Use poll() to wait; read() needs a 4 KiB buffer.
 /dev/btaudio (phase 35c): rozbtd writes "on RATE DELAYMS" to take the
 /dev/dsp sound and "off" to give it back; read() gives 16-bit stereo
-frames at RATE (0 bytes = nothing waiting). When rozbtd runs, talk
+frames at RATE (0 bytes = nothing waiting).
+/dev/btinput (phase 35e): rozbtd writes 'K' + 8-byte boot keyboard
+report, 'M' + buttons, dx, dy (int16 LE), wheel; 'T' = key repeat tick,
+'R' = release all. When rozbtd runs, talk
 to it instead (Unix socket /tmp/.rozbtd, one command per line; see
 userland/net/btproto.h). See [[usb]].

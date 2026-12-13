@@ -1276,6 +1276,7 @@ static int bta_rate = 44100, bta_delay_ms = 150, bta_have_prev, bta_src_rate, bt
 static uint32_t bta_limit = BTA_RING_FRAMES / 2, bta_pos;
 static int32_t bta_prev[2];
 static uint64_t bta_underrun_reads, bta_frames_total;
+static uint64_t bti_keys, bti_moves;              /* ধাপ ৩৫ঙ: /dev/btinput */
 
 static int bta_live(void)
 {
@@ -1426,10 +1427,42 @@ static void bta_drain(void)
 
 static void bta_stat_dump(void)
 {
+    if (bti_keys || bti_moves)                       /* ধাপ ৩৫ঙ */
+        kprintf("bluetooth input: %lu keyboard reports, %lu mouse moves\n", (unsigned long)bti_keys, (unsigned long)bti_moves);
     if (bta_on || bta_frames_total)
         kprintf("bluetooth sound: %s, %d Hz, taken %lu frames, waiting now %lu, empty reads %lu\n",
                 bta_on ? "on" : "off", bta_rate, (unsigned long)bta_frames_total, (unsigned long)(bta_wr - bta_rd),
                 (unsigned long)bta_underrun_reads);
+}
+
+/* ধাপ ৩৫ঙ: /dev/btinput — rozbtd Bluetooth কিবোর্ড/মাউসের boot report এখানে লেখে, USB HID-এর একই পথে যায়:
+ *   'K' + ৮ বাইট কিবোর্ড report (modifier, reserved, ৬টা কী)  → kbd_report (PS/2 scancode)
+ *   'M' + বোতাম, dx (int16 LE), dy (int16 LE), চাকা (int8)     → mouse_inject
+ *   'T' = সময় দেখে ধরে রাখা কীর পুনরাবৃত্তি (rozbtd ~৩০ ms পরপর লেখে)   'R' = সব কী ছাড়া (সংযোগ গেলে) */
+static struct usb_dev bti_kbd;
+
+static int64_t bti_write(void *ctx, uint64_t off, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    uint64_t now = timer_uptime_ms();
+    (void)ctx; (void)off;
+    if (len < 1) return -EINVAL;
+    if (p[0] == 'K' && len >= 9) { kbd_report(&bti_kbd, p + 1); bti_keys++; }
+    else if (p[0] == 'M' && len >= 7) {
+        int dx = (int16_t)(p[2] | (p[3] << 8)), dy = (int16_t)(p[4] | (p[5] << 8));
+        mouse_inject(dx, dy, (uint8_t)(p[1] & 7), (int8_t)p[6]);
+        bti_moves++;
+    } else if (p[0] == 'T') {
+        if (bti_kbd.held && now >= bti_kbd.repeat_at && bti_kbd.held < 0x65) {
+            send_sc(hid2ps2[bti_kbd.held], 0);
+            bti_kbd.repeat_at = now + 33;
+        }
+    } else if (p[0] == 'R') {
+        static const uint8_t zero[8];
+        kbd_report(&bti_kbd, zero);
+        bti_kbd.held = 0;
+    } else return -EINVAL;
+    return (int64_t)len;
 }
 
 static void bta_init_dev(void)
@@ -1438,6 +1471,7 @@ static void bta_init_dev(void)
     if (done) return;
     done = 1;
     devfs_register("btaudio", bta_dev_read, bta_dev_write, NULL);
+    devfs_register("btinput", NULL, bti_write, NULL);   /* ধাপ ৩৫ঙ */
 }
 
 /* ================= ধাপ ৩৩ড + ৩৪ঘ: USB অডিও (USB Audio Class 1 আর 2) =================

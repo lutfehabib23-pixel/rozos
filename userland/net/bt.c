@@ -8,6 +8,7 @@
  *   bt services NAME        যন্ত্র কী কী পারে (SDP)
  *   bt audio NAME / off     ধাপ ৩৫গ: সব শব্দ Bluetooth স্পিকারে (A2DP, SBC) / আবার এই কম্পিউটারে
  *   bt send NAME FILE       ধাপ ৩৫ঘ: ফোনে ফাইল (OBEX Object Push); আসা ফাইল /home/Downloads/Bluetooth-এ
+ *   bt pair KEYBOARD/MOUSE  ধাপ ৩৫ঙ: জোড়া বাঁধলেই কাজ করে (HID boot, /dev/btinput)
  *   bt visible on|off       ৩ মিনিট অন্যরা rozOS-কে খুঁজে পাবে (ফোন থেকে জোড়া বাঁধতে)
  *   bt status / bt log / bt stop
  * ৩৫ক-তে bt নিজে /dev/hci0 খুলত; ৩৫খ থেকে সব কাজ rozbtd করে (দরকার হলে bt নিজেই চালু করে)। */
@@ -44,7 +45,8 @@ int main(int argc, char **argv)
         printf("usage: bt [info]             the Bluetooth adapter\n"
                "       bt scan [SEC]         look for devices nearby (default 10 seconds)\n"
                "       bt devices            paired and found devices\n"
-               "       bt pair NAME [PIN]    pair (NAME = address or part of the name, e.g. jbl)\n"
+               "       bt pair NAME [PIN]    pair (NAME = address or part of the name, e.g. jbl);\n"
+               "                             keyboards: type the number shown on that keyboard\n"
                "       bt connect NAME       connect a paired device\n"
                "       bt disconnect NAME    end the connection\n"
                "       bt remove NAME        forget a paired device\n"

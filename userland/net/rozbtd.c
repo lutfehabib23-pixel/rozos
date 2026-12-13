@@ -21,6 +21,7 @@
 #include <signal.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <sys/random.h>
 #ifdef HOSTTEST                                 /* হোস্টে নকল controller দিয়ে পরীক্ষা (rozOS-এ নয়) */
 #define BTD_SOCK "/tmp/bt-test/sock"
 #define LOGPATH  "/tmp/bt-test/bt.btsnoop"
@@ -430,6 +431,8 @@ struct conn {
     uint8_t sid;
     uint16_t nlcid;
     struct chan ch[MAXCHAN];
+    struct chan *hctl, *hint;                         /* ধাপ ৩৫ঙ: HID control / interrupt */
+    int hint_out;                                     /* আমরা খুলছি — control-এর পরে interrupt */
 };
 static struct conn C[MAXCONN];
 
@@ -1886,12 +1889,15 @@ static struct chan *l2_incoming(struct conn *c, int psm, uint16_t rcid)
     if (psm == 3) {
         if (!((d && d->paired) || visible) || R.state) return NULL;
     }
+    if ((psm == 0x11 || psm == 0x13) && !(d && d->paired)) return NULL;   /* ৩৫ঙ: শুধু জোড়া HID */
     for (i = 0; i < MAXCHAN; i++) if (!c->ch[i].used) break;
     if (i == MAXCHAN) return NULL;
     ch = &c->ch[i];
     memset(ch, 0, sizeof *ch);
     ch->used = 1; ch->psm = psm; ch->state = 2; ch->rmtu = 672; ch->rcid = rcid;
     ch->lcid = (uint16_t)(0x40 + (c->nlcid++ % 0x100));
+    if (psm == 0x11) c->hctl = ch;                           /* ৩৫ঙ */
+    if (psm == 0x13) c->hint = ch;
     if (psm == 3) {
         memset(&R, 0, sizeof R - sizeof R.in - sizeof R.out);
         R.inn = R.outn = 0;
@@ -1965,10 +1971,94 @@ static int sdp_find_rfcomm(const uint8_t *p, const uint8_t *end)
     }
     return 0;
 }
+/* ---------- ধাপ ৩৫ঙ: Bluetooth কিবোর্ড/মাউস (HID, classic) ----------
+ * L2CAP PSM 0x11 (control) আর 0x13 (interrupt)। জোড়া বাঁধার পরে আমরা দুটো খুলি; পরে যন্ত্র নিজে ফিরে এলে
+ * ও-ই খোলে (শুধু জোড়া যন্ত্রের নেওয়া হয়)। control খুললেই SET_PROTOCOL boot (0x70) — তখন report ঠিক
+ * USB boot-এর মতো: 0xA1 01 + ৮ বাইট কিবোর্ড, 0xA1 02 + বোতাম, x, y, [চাকা] মাউস → /dev/btinput। */
+static int bti_fd = -1, hid_held;
+static long hid_tick_at;
+
+static void hid_note(const struct bdev *d) { logf_("HID: %s connected by itself", d->name); }
+
+static int is_hid_dev(const struct bdev *d) { return d && !d->le && ((d->cod >> 8) & 0x1F) == 5; }
+
+static void bti_put(const uint8_t *p, int n)
+{
+#ifdef HOSTTEST
+    char hx[64];
+    int i;
+    for (i = 0; i < n && i < 20; i++) sprintf(hx + i * 3, "%02x ", p[i]);
+    if (p[0] != 'T') logf_("btinput: %s", hx);
+    (void)bti_fd;
+#else
+    if (bti_fd < 0) bti_fd = open("/dev/btinput", O_WRONLY);
+    if (bti_fd >= 0 && write(bti_fd, p, (size_t)n) < 0) { close(bti_fd); bti_fd = -1; }
+#endif
+}
+
+static void hid_start(struct conn *c)
+{
+    if (c->hctl) return;
+    c->hctl = l2_open(c, 0x0011);
+    if (!c->hctl) logf_("HID: no free L2CAP channel");
+}
+
+static void hid_chan_opened(struct conn *c, struct chan *ch)
+{
+    if (ch == c->hctl) {
+        uint8_t sp = 0x70;                                    /* SET_PROTOCOL: boot */
+        l2_send(c, ch->rcid, &sp, 1);
+        if (!c->hint && c->hint_out) c->hint = l2_open(c, 0x0013);
+    } else if (ch == c->hint) {
+        struct bdev *d = dev_find_addr(c->a);
+        logf_("HID: %s ready (%s)", d && d->name[0] ? d->name : "device", d ? kind_of(d) : "?");
+        if (!c->hint_out && d) hid_note(d);
+    }
+}
+
+static void hid_ctl_rx(struct conn *c, const uint8_t *d, int n)
+{
+    if (n < 1) return;
+    if (d[0] == 0x15) {                                       /* HID_CONTROL: VIRTUAL_CABLE_UNPLUG */
+        struct bdev *b = dev_find_addr(c->a);
+        uint8_t q[3];
+        if (b) { b->paired = 0; b->haskey = 0; save_devs(); logf_("HID: %s unpaired itself", b->name); }
+        q[0] = (uint8_t)c->h; q[1] = (uint8_t)(c->h >> 8); q[2] = 0x13;
+        hcmd(0x01, 0x0006, q, 3);
+    }
+    /* বাকি (HANDSHAKE 0x0X ইত্যাদি) — দরকার নেই */
+}
+
+static void hid_int_rx(struct conn *c, const uint8_t *d, int n)
+{
+    uint8_t m[9];
+    (void)c;
+    if (n < 2 || d[0] != 0xA1) return;                        /* DATA | Input */
+    if (d[1] == 0x01 && n >= 10) {                            /* কিবোর্ড */
+        int i;
+        m[0] = 'K';
+        memcpy(m + 1, d + 2, 8);
+        bti_put(m, 9);
+        hid_held = 0;
+        for (i = 4; i < 10; i++) if (d[i] >= 4) hid_held = 1;
+    } else if (d[1] == 0x02 && n >= 5) {                      /* মাউস */
+        int dx = (int8_t)d[3], dy = (int8_t)d[4], w = n >= 6 ? (int8_t)d[5] : 0;
+        m[0] = 'M'; m[1] = (uint8_t)(d[2] & 7);
+        m[2] = (uint8_t)dx; m[3] = (uint8_t)(dx >> 8); m[4] = (uint8_t)dy; m[5] = (uint8_t)(dy >> 8); m[6] = (uint8_t)w;
+        bti_put(m, 7);
+    }
+}
+
+static void hid_lost(struct conn *c)
+{
+    if (c->hint) { uint8_t r = 'R'; bti_put(&r, 1); hid_held = 0; }
+    c->hctl = c->hint = NULL;
+}
 
 static void chan_opened(struct conn *c, struct chan *ch)
 {
     if (ch->psm == 3) rfc_chan_opened(c, ch);                /* ধাপ ৩৫ঘ */
+    if (ch->psm == 0x11 || ch->psm == 0x13) hid_chan_opened(c, ch);   /* ধাপ ৩৫ঙ */
     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch && c == sdp_c) sdp_req(NULL, 0);
     if (ch->psm == 0x19) a2dp_chan_open(c, ch);              /* ধাপ ৩৫গ */
 }
@@ -1986,7 +2076,8 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
             if (len >= 4) {
                 int psm = d[0] | (d[1] << 8);
                 struct chan *ch = psm == 0x19 ? a2dp_incoming(c, (uint16_t)(d[2] | (d[3] << 8))) :
-                                  psm == 1 || psm == 3 ? l2_incoming(c, psm, (uint16_t)(d[2] | (d[3] << 8))) : NULL;   /* ৩৫ঘ */
+                                  psm == 1 || psm == 3 || psm == 0x11 || psm == 0x13 ?
+                                  l2_incoming(c, psm, (uint16_t)(d[2] | (d[3] << 8))) : NULL;   /* ৩৫ঘ, ৩৫ঙ: HID */
                 if (ch) {
                     r[0] = (uint8_t)ch->lcid; r[1] = (uint8_t)(ch->lcid >> 8); r[2] = d[2]; r[3] = d[3];
                     r[4] = 0; r[5] = 0; r[6] = 0; r[7] = 0;
@@ -1995,7 +2086,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 } else {
                     r[0] = 0; r[1] = 0; r[2] = d[2]; r[3] = d[3]; r[4] = psm == 0x19 || psm == 3 ? 0x04 : 0x02; r[5] = 0; r[6] = 0; r[7] = 0;
                     sig_send(c, 0x03, id, r, 8);
-                    logf_("refused L2CAP PSM 0x%04x (%s)", psm, psm == 0x19 || psm == 3 ? "busy or not paired" : "not supported yet");
+                    logf_("refused L2CAP PSM 0x%04x (%s)", psm, psm == 0x19 || psm == 3 || psm == 0x11 || psm == 0x13 ? "busy or not paired" : "not supported yet");
                 }
             }
             break;
@@ -2045,6 +2136,10 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                     if (ch == sdp_ch) sdp_ch = NULL;
                     if (c == A.c && ch == A.sig) { ch->used = 0; A.sig = NULL; a2dp_reset("the speaker closed the stream"); break; }
                     if (c == A.c && ch == A.media) { if (A.state == A_STREAM) bta_ctl("off"); A.media = NULL; A.state = A_SETCONF; }
+                    if (ch == c->hint || ch == c->hctl) {       /* ৩৫ঙ */
+                        if (ch == c->hint) { uint8_t rr = 'R'; bti_put(&rr, 1); hid_held = 0; c->hint = NULL; }
+                        else c->hctl = NULL;
+                    }
                     if (c == R.c && ch == R.ch) {             /* ৩৫ঘ */
                         ch->used = 0; R.ch = NULL;
                         if (R.client && O.kind == OP_SEND) send_fail("the device closed the file channel");
@@ -2098,6 +2193,8 @@ static void acl_in(void)
             if (ch && ch == sdp_ch) sdp_rx(c->rx + 4, len);
             else if (ch && ch == A.sig) avdtp_rx(c, c->rx + 4, len);     /* ধাপ ৩৫গ */
             else if (ch && ch == R.ch) rfc_rx(c, ch, c->rx + 4, len);   /* ধাপ ৩৫ঘ */
+            else if (ch && ch == c->hint) hid_int_rx(c, c->rx + 4, len);  /* ধাপ ৩৫ঙ */
+            else if (ch && ch == c->hctl) hid_ctl_rx(c, c->rx + 4, len);
             else if (ch && ch->psm == 1) sdps_rx(c, ch, c->rx + 4, len);
         }
     }
@@ -2109,6 +2206,7 @@ static void conn_free(struct conn *c)
     if (c == sdp_c) { sdp_c = NULL; sdp_ch = NULL; }
     if (c == A.c) { A.sig = NULL; A.media = NULL; a2dp_reset("disconnected"); }   /* ধাপ ৩৫গ */
     if (c == R.c) { R.ch = NULL; if (R.client && O.kind == OP_SEND) send_fail("disconnected"); else rfc_reset("disconnected"); }   /* ৩৫ঘ */
+    hid_lost(c);                                                                  /* ৩৫ঙ */
     c->used = 0;
 }
 
@@ -2236,6 +2334,7 @@ static void event_in(void)
                 struct bdev *d = O.d;
                 op_end(1, "%s %s", O.kind == OP_PAIR ? "paired and connected:" : "connected:", d->name[0] ? d->name : "the device");
                 if (is_audio_dev(d)) a2dp_start(c, d);              /* ৩৫গ: স্পিকার হলে সাথে সাথে শব্দের পথ */
+                if (is_hid_dev(d)) { c->hint_out = 1; hid_start(c); }   /* ৩৫ঙ: কিবোর্ড/মাউস */
             }
         }
         break;
@@ -2251,13 +2350,23 @@ static void event_in(void)
         if (n >= 8) {
             uint8_t r[23];
             const char *pin = op_on(p) && O.pin[0] ? O.pin : "0000";
+            struct bdev *kd = dev_find_addr(p);
+            static char rp[8];
+            if (!(op_on(p) && O.pin[0]) && kd && is_hid_dev(kd) && ((kd->cod >> 6) & 1)) {   /* ৩৫ঙ: কিবোর্ড — নতুন PIN টাইপ করতে হয় */
+                unsigned v = 0;
+                if (getrandom(&v, sizeof v, 0) != (ssize_t)sizeof v) v = (unsigned)now_ms() * 2654435761u;
+                snprintf(rp, sizeof rp, "%04u", v % 10000);
+                pin = rp;
+                if (O.kind != OP_NONE) O.deadline = now_ms() + 90000;
+            }
             memset(r, 0, sizeof r);
             memcpy(r, p, 6);
             r[6] = (uint8_t)strlen(pin);
             memcpy(r + 7, pin, strlen(pin));
             if (op_on(p) || visible) {
                 hcmd(0x01, 0x000D, r, 23);
-                say(O.cfd, "MSG The device asked for a PIN - using %s (give another with: bt pair NAME PIN)", pin);
+                if (pin == rp) say(O.cfd, "MSG Type %s on the Bluetooth keyboard, then press Enter on it", pin);
+                else say(O.cfd, "MSG The device asked for a PIN - using %s (give another with: bt pair NAME PIN)", pin);
             } else hcmd_addr(0x000E, p);
         }
         break;
@@ -2316,6 +2425,7 @@ static void event_in(void)
         if (n >= 12) {
             uint32_t v = p[6] | (p[7] << 8) | ((uint32_t)p[8] << 16) | ((uint32_t)p[9] << 24);
             say(O.cfd, "MSG Type %06u on the device's keyboard, then press Enter there", (unsigned)v);
+            if (O.kind != OP_NONE) O.deadline = now_ms() + 90000;   /* ৩৫ঙ: টাইপ করার সময় */
         }
         break;
     case 0x36:                                                 /* Simple Pairing Complete */
@@ -2529,6 +2639,7 @@ int main(void)
         for (i = 0; i < MAXCLI; i++) if (cl[i].fd >= 0) { pf[np].fd = cl[i].fd; pf[np].events = POLLIN; pf[np].revents = 0; np++; }
         if (O.kind != OP_NONE && O.deadline - now < to) to = (int)(O.deadline - now);
         if (A.state == A_STREAM && to > 8) to = 8;                  /* ধাপ ৩৫গ: শব্দ সময় মতো */
+        if (hid_held && to > 30) to = 30;                           /* ৩৫ঙ: কী ধরে রাখা */
         if (A.start_at && to > 200) to = 200;
         if (to < 0) to = 0;
         r = poll(pf, (unsigned)np, to);
@@ -2593,6 +2704,7 @@ int main(void)
             if (A.state == A_IDLE && A.d) { struct conn *c = conn_by_a(A.d->a); if (c && c->enc) a2dp_start(c, A.d); }
         }
         a2dp_pump();
+        if (hid_held && now >= hid_tick_at) { uint8_t t = 'T'; bti_put(&t, 1); hid_tick_at = now + 30; }   /* ৩৫ঙ */
         if (R.state == 5) {                                    /* ৩৫ঘ */
             rfc_flush();
             if (R.client && !R.ob && R.msc_wait && now >= R.msc_wait) ob_start_client();
