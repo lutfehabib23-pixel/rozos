@@ -28,6 +28,7 @@
 #define DEVCONF  "/tmp/bt-test/devices.conf"
 #endif
 #include "btproto.h"
+#include "sbcenc.h"                             /* ধাপ ৩৫গ: SBC এনকোডার */
 
 #ifndef LOGPATH
 #define LOGPATH  "/var/log/bt.btsnoop"
@@ -530,7 +531,7 @@ static void l2_close(struct conn *c, struct chan *ch)
 }
 
 /* ---------- চলমান কাজ (একসাথে একটা) ---------- */
-enum { OP_NONE, OP_SCAN, OP_PAIR, OP_CONNECT, OP_SERV };
+enum { OP_NONE, OP_SCAN, OP_PAIR, OP_CONNECT, OP_SERV, OP_AUDIO };   /* ৩৫গ: OP_AUDIO */
 static struct op {
     int kind, cfd, step, made_conn, lerun;
     struct bdev *d;
@@ -573,6 +574,8 @@ static void op_end(int ok, const char *fmt, ...)
     O.kind = OP_NONE; O.cfd = -1; O.d = NULL;
 }
 
+static int a2dp_streaming_on(const struct conn *c);     /* ধাপ ৩৫গ (নিচে) */
+
 static void dev_line(int fd, const struct bdev *d)
 {
     char a[24], rs[8];
@@ -580,7 +583,7 @@ static void dev_line(int fd, const struct bdev *d)
     addr_str(d->a, a);
     if (d->rssi == 127) strcpy(rs, "-"); else sprintf(rs, "%d", d->rssi);
     say(fd, "DEV %s %s %s %s %s %s", a, d->le ? "BLE" : "classic", rs, kind_of(d),
-        c && !d->le ? "connected" : d->paired ? "paired" : "found", d->name[0] ? d->name : "(no name)");
+        c && !d->le && a2dp_streaming_on(c) ? "audio" : c && !d->le ? "connected" : d->paired ? "paired" : "found", d->name[0] ? d->name : "(no name)");
 }
 
 /* ---------- খোঁজা ---------- */
@@ -721,6 +724,7 @@ static void op_auth(struct conn *c)
 }
 
 static void sdp_start(struct conn *c);
+static void a2dp_start(struct conn *c, struct bdev *d);   /* ধাপ ৩৫গ */
 
 static void link_start(int fd, int kind, struct bdev *d, const char *pin)
 {
@@ -736,6 +740,7 @@ static void link_start(int fd, int kind, struct bdev *d, const char *pin)
     if (c) {
         if (kind == OP_CONNECT && c->enc) { op_end(1, "already connected to %s", d->name[0] ? d->name : "the device"); return; }
         if (kind == OP_SERV) { sdp_start(c); return; }
+        if (kind == OP_AUDIO && c->enc) { a2dp_start(c, d); return; }
         op_auth(c);
         return;
     }
@@ -752,7 +757,7 @@ static void link_start(int fd, int kind, struct bdev *d, const char *pin)
     }
 }
 
-static int op_on(const uint8_t *a) { return (O.kind == OP_PAIR || O.kind == OP_CONNECT || O.kind == OP_SERV) && O.d && !memcmp(O.d->a, a, 6); }
+static int op_on(const uint8_t *a) { return (O.kind == OP_PAIR || O.kind == OP_CONNECT || O.kind == OP_SERV || O.kind == OP_AUDIO) && O.d && !memcmp(O.d->a, a, 6); }
 
 /* ---------- SDP ক্লায়েন্ট ---------- */
 static struct chan *sdp_ch;
@@ -913,9 +918,387 @@ static void sdp_rx(const uint8_t *d, int n)
     }
 }
 
+/* ---------- A2DP (ধাপ ৩৫গ): AVDTP + SBC — rozOS = source, স্পিকার = sink ----------
+ * আমরা শুরু করলে: L2CAP PSM 0x19 (signaling) → Discover → Get Capabilities (SBC sink খোঁজা) → Set Configuration
+ * → Open → দ্বিতীয় L2CAP PSM 0x19 (media) → Start → প্রতি ~১০ ms /dev/btaudio থেকে শব্দ নিয়ে SBC → RTP packet।
+ * স্পিকার শুরু করলে (নিজে ফিরে এসে): ওর Discover/Get Capabilities/Set Configuration/Open/Start-এর উত্তর দিই।
+ * শব্দ: kernel-এর /dev/btaudio-তে "on RATE DELAYMS" লিখলে /dev/dsp-এর সব বাজানো এখানে আসে। */
+enum { A_IDLE, A_SIGOPEN, A_DISC, A_CAPS, A_SETCONF, A_OPEN, A_MEDIA, A_START, A_STREAM };
+static struct a2dp {
+    int state, wait, nsep, sepi, rate, rate_idx, nch, minbp, maxbp, alloc_snr, btfd, pcmn, remote_init, delay_ms;
+    struct conn *c;
+    struct chan *sig, *media;
+    struct bdev *d;
+    uint8_t rseid, label, seps[16], cfg[4];
+    long t0, start_at;
+    uint64_t sent;
+    uint16_t seq;
+    uint32_t ts;
+    struct sbc_enc enc;
+    int16_t pcm[128 * 15 * 2];
+#ifdef HOSTTEST
+    double ph;
+#endif
+} A;
+
+static void bta_ctl(const char *s)
+{
+#ifdef HOSTTEST
+    logf_("btaudio: %s", s);
+#else
+    if (A.btfd < 0) A.btfd = open("/dev/btaudio", O_RDWR);
+    if (A.btfd >= 0 && write(A.btfd, s, strlen(s)) < 0) logf_("/dev/btaudio: %s", strerror(errno));
+#endif
+}
+
+/* /dev/btaudio থেকে stereo ফ্রেম (খালি হলে 0) */
+static int bta_get(int16_t *out, int frames)
+{
+#ifdef HOSTTEST
+    int i;
+    for (i = 0; i < frames; i++) {
+        int16_t v = (int16_t)(8000 * sin(A.ph));
+        A.ph += 2 * 3.14159265358979 * 440.0 / A.rate;
+        out[i * 2] = v; out[i * 2 + 1] = v;
+    }
+    return frames;
+#else
+    int r;
+    if (A.btfd < 0) return 0;
+    r = (int)read(A.btfd, out, (size_t)frames * 4);
+    return r > 0 ? r / 4 : 0;
+#endif
+}
+
+static void a2dp_send(int sig, const uint8_t *p, int n)
+{
+    uint8_t b[64];
+    if (!A.c || !A.sig || n > 60) return;
+    b[0] = (uint8_t)(A.label << 4);
+    b[1] = (uint8_t)sig;
+    if (n) memcpy(b + 2, p, (size_t)n);
+    A.label = (uint8_t)((A.label + 1) & 15);
+    A.wait = sig;
+    l2_send(A.c, A.sig->rcid, b, n + 2);
+}
+
+static void a2dp_reply(int label, int sig, int type, const uint8_t *p, int n)
+{
+    uint8_t b[64];
+    if (!A.c || !A.sig || n > 60) return;
+    b[0] = (uint8_t)((label << 4) | type);
+    b[1] = (uint8_t)sig;
+    if (n) memcpy(b + 2, p, (size_t)n);
+    l2_send(A.c, A.sig->rcid, b, n + 2);
+}
+
+static const char *a2dp_name(void) { return A.d && A.d->name[0] ? A.d->name : "the speaker"; }
+
+static void a2dp_reset(const char *why)
+{
+    if (A.state == A_STREAM) bta_ctl("off");
+    if (A.c && A.media) l2_close(A.c, A.media);
+    if (A.c && A.sig) l2_close(A.c, A.sig);
+    if (why && A.state != A_IDLE) logf_("A2DP stopped: %s", why);
+    {
+        int fd = A.btfd;
+        memset(&A, 0, sizeof A);
+        A.btfd = fd;
+    }
+}
+
+static void a2dp_fail(const char *fmt, const char *arg)
+{
+    char b[200];
+    snprintf(b, sizeof b, fmt, arg);
+    if (O.kind == OP_AUDIO) op_end(0, "%s", b);
+    a2dp_reset(b);
+}
+
+static int is_audio_dev(const struct bdev *d) { return d && !d->le && ((d->cod >> 8) & 0x1F) == 4; }
+
+static void a2dp_start(struct conn *c, struct bdev *d)
+{
+    if (A.state != A_IDLE) {
+        if (A.c == c) { if (O.kind == OP_AUDIO && A.state == A_STREAM) op_end(1, "sound already plays on %s", a2dp_name()); return; }
+        a2dp_reset("another speaker was chosen");
+    }
+    A.c = c; A.d = d; A.state = A_SIGOPEN;
+    A.sig = l2_open(c, 0x0019);
+    if (!A.sig) { a2dp_fail("no free L2CAP channel%s", ""); return; }
+    if (O.kind == OP_AUDIO) say(O.cfd, "MSG Setting up the sound stream (A2DP)...");
+}
+
+/* SBC sink-এর capability থেকে আমাদের পছন্দ */
+static int a2dp_choose(const uint8_t *cap)
+{
+    uint8_t f = cap[0], b = cap[1];
+    if (f & 0x20) { A.rate = 44100; A.rate_idx = 2; A.cfg[0] = 0x20; }
+    else if (f & 0x10) { A.rate = 48000; A.rate_idx = 3; A.cfg[0] = 0x10; }
+    else return -1;
+    if (f & 0x02) { A.nch = 2; A.cfg[0] |= 0x02; }
+    else if (f & 0x08) { A.nch = 1; A.cfg[0] |= 0x08; }
+    else return -1;
+    if (!(b & 0x10) || !(b & 0x04)) return -1;           /* ১৬ block, ৮ subband */
+    A.alloc_snr = !(b & 0x01);
+    A.cfg[1] = (uint8_t)(0x10 | 0x04 | (A.alloc_snr ? 0x02 : 0x01));
+    A.minbp = cap[2] < 2 ? 2 : cap[2];
+    A.maxbp = cap[3] < (A.nch == 2 ? 53 : 31) ? cap[3] : (A.nch == 2 ? 53 : 31);
+    if (A.maxbp < A.minbp) A.maxbp = A.minbp;
+    A.cfg[2] = (uint8_t)A.minbp; A.cfg[3] = (uint8_t)A.maxbp;
+    return 0;
+}
+
+static void a2dp_get_caps_next(void)
+{
+    while (A.sepi < A.nsep) {
+        uint8_t s0 = A.seps[A.sepi * 2], s1 = A.seps[A.sepi * 2 + 1], q;
+        A.sepi++;
+        if ((s0 & 0x02) || (s1 >> 4) != 0 || !(s1 & 0x08)) continue;   /* ব্যস্ত / অডিও নয় / sink নয় */
+        A.rseid = (uint8_t)(s0 >> 2);
+        q = (uint8_t)(A.rseid << 2);
+        A.state = A_CAPS;
+        a2dp_send(0x02, &q, 1);
+        return;
+    }
+    a2dp_fail("%s has no free SBC audio sink", a2dp_name());
+}
+
+static void a2dp_stream_begin(void)
+{
+    char b[48];
+    sbc_enc_init(&A.enc, A.rate_idx, A.nch, A.maxbp, A.alloc_snr);
+    A.state = A_STREAM;
+    A.sent = 0; A.pcmn = 0; A.seq = 1; A.ts = 0;
+    A.t0 = now_ms();
+    snprintf(b, sizeof b, "on %d %d", A.rate, A.delay_ms ? A.delay_ms : 150);
+    bta_ctl(b);
+    logf_("A2DP streaming to %s: SBC %d Hz %s, bitpool %d, %d-byte frames, media MTU %d", a2dp_name(), A.rate,
+          A.nch == 2 ? "stereo" : "mono", A.maxbp, sbc_frame_bytes(&A.enc), A.media ? A.media->rmtu : 0);
+    if (O.kind == OP_AUDIO) op_end(1, "sound now plays on %s (all programs; bt audio off = back to this computer)", a2dp_name());
+}
+
+static int caps_codec(const uint8_t *p, int n, const uint8_t **sbc)
+{
+    int i = 0;
+    *sbc = NULL;
+    while (i + 2 <= n) {
+        int cat = p[i], l = p[i + 1];
+        if (i + 2 + l > n) break;
+        if (cat == 0x07 && l >= 6 && (p[i + 2] >> 4) == 0 && p[i + 3] == 0x00) *sbc = p + i + 4;
+        if (cat == 0x08) A.delay_ms = A.delay_ms ? A.delay_ms : 150;
+        i += 2 + l;
+    }
+    return *sbc ? 0 : -1;
+}
+
+static void avdtp_rx(struct conn *c, const uint8_t *d, int n)
+{
+    int label, mtype, sig;
+    uint8_t r[16];
+    if (n < 2 || c != A.c) return;
+    label = d[0] >> 4; mtype = d[0] & 3; sig = d[1] & 0x3F;
+    if (((d[0] >> 2) & 3) != 0) return;                       /* ভাঙা (fragmented) signal — দরকার হয় না */
+    if (mtype == 0) {                                         /* স্পিকারের কমান্ড */
+        switch (sig) {
+        case 0x01:                                            /* Discover: আমাদের একটা SBC source */
+            r[0] = (uint8_t)((1 << 2) | (A.state >= A_OPEN && A.state != A_IDLE ? 0x02 : 0)); r[1] = 0x00;
+            a2dp_reply(label, sig, 2, r, 2);
+            break;
+        case 0x02: case 0x0C:                                 /* Get (All) Capabilities */
+            r[0] = 0x01; r[1] = 0; r[2] = 0x07; r[3] = 6; r[4] = 0x00; r[5] = 0x00; r[6] = 0x3A; r[7] = 0x17; r[8] = 2; r[9] = 53;
+            a2dp_reply(label, sig, 2, r, 10);
+            break;
+        case 0x03:                                            /* Set Configuration (স্পিকার শুরু করছে) */
+            if (n >= 4) {
+                const uint8_t *sbc;
+                if (A.state > A_SETCONF && A.state != A_IDLE) { r[0] = 0x00; r[1] = 0x13; a2dp_reply(label, sig, 3, r, 2); break; }
+                if (caps_codec(d + 4, n - 4, &sbc) == 0) {
+                    uint8_t cap[4];
+                    cap[0] = sbc[0]; cap[1] = sbc[1]; cap[2] = sbc[2]; cap[3] = sbc[3];
+                    if (a2dp_choose(cap) == 0) {
+                        A.rseid = (uint8_t)(d[3] >> 2); A.remote_init = 1; A.state = A_OPEN;
+                        A.maxbp = sbc[3] < A.maxbp ? sbc[3] : A.maxbp;
+                        a2dp_reply(label, sig, 2, NULL, 0);
+                        logf_("speaker configured the stream (SBC %d Hz)", A.rate);
+                        break;
+                    }
+                }
+                r[0] = 0x07; r[1] = 0x29;                     /* codec চলবে না */
+                a2dp_reply(label, sig, 3, r, 2);
+            }
+            break;
+        case 0x04:                                            /* Get Configuration */
+            r[0] = 0x01; r[1] = 0; r[2] = 0x07; r[3] = 6; r[4] = 0; r[5] = 0; memcpy(r + 6, A.cfg, 4);
+            a2dp_reply(label, sig, 2, r, 10);
+            break;
+        case 0x06:                                            /* Open → ও media চ্যানেল খুলবে */
+            A.state = A_MEDIA;
+            a2dp_reply(label, sig, 2, NULL, 0);
+            break;
+        case 0x07:                                            /* Start */
+            a2dp_reply(label, sig, 2, NULL, 0);
+            if (A.media && A.media->state == 3) a2dp_stream_begin();
+            else A.state = A_START;
+            break;
+        case 0x09:                                            /* Suspend */
+            a2dp_reply(label, sig, 2, NULL, 0);
+            if (A.state == A_STREAM) { bta_ctl("off"); A.state = A_START; logf_("speaker paused the stream"); }
+            break;
+        case 0x08: case 0x0A:                                 /* Close / Abort */
+            a2dp_reply(label, sig, 2, NULL, 0);
+            if (A.state == A_STREAM) bta_ctl("off");
+            A.state = A_SETCONF;
+            break;
+        case 0x0D:                                            /* Delay Report (১/১০ ms) */
+            if (n >= 5) A.delay_ms = ((d[3] << 8) | d[4]) / 10;
+            a2dp_reply(label, sig, 2, NULL, 0);
+            break;
+        default:
+            r[0] = 0;
+            a2dp_reply(label, sig, 1, NULL, 0);                /* general reject */
+            break;
+        }
+        return;
+    }
+    if (sig != A.wait) return;
+    if (mtype != 2) {                                         /* reject */
+        char e[40];
+        snprintf(e, sizeof e, "step %d, error 0x%02x", sig, n > 2 ? d[n - 1] : 0);
+        if (sig == 0x02) { a2dp_get_caps_next(); return; }
+        a2dp_fail("the speaker refused the sound stream (%s)", e);
+        return;
+    }
+    switch (sig) {
+    case 0x01:                                                /* Discover-এর উত্তর */
+        A.nsep = (n - 2) / 2 > 8 ? 8 : (n - 2) / 2;
+        memcpy(A.seps, d + 2, (size_t)A.nsep * 2);
+        A.sepi = 0;
+        a2dp_get_caps_next();
+        break;
+    case 0x02: {                                              /* Capabilities */
+        const uint8_t *sbc;
+        uint8_t q[12];
+        if (caps_codec(d + 2, n - 2, &sbc) < 0 || a2dp_choose(sbc) < 0) { a2dp_get_caps_next(); break; }
+        q[0] = (uint8_t)(A.rseid << 2); q[1] = 1 << 2;
+        q[2] = 0x01; q[3] = 0;                                /* Media Transport */
+        q[4] = 0x07; q[5] = 6; q[6] = 0x00; q[7] = 0x00; memcpy(q + 8, A.cfg, 4);
+        A.state = A_SETCONF;
+        a2dp_send(0x03, q, 12);
+        break;
+    }
+    case 0x03:
+        r[0] = (uint8_t)(A.rseid << 2);
+        A.state = A_OPEN;
+        a2dp_send(0x06, r, 1);
+        break;
+    case 0x06:
+        A.state = A_MEDIA;
+        A.media = l2_open(c, 0x0019);
+        if (!A.media) a2dp_fail("no free L2CAP channel%s", "");
+        break;
+    case 0x07:
+        a2dp_stream_begin();
+        break;
+    default:
+        break;
+    }
+}
+
+/* L2CAP চ্যানেল খোলা হলো (আমাদের বা স্পিকারের) */
+static void a2dp_chan_open(struct conn *c, struct chan *ch)
+{
+    uint8_t q;
+    if (c != A.c) return;
+    if (ch == A.sig && A.state == A_SIGOPEN && !A.remote_init) { A.state = A_DISC; a2dp_send(0x01, NULL, 0); return; }
+    if (ch == A.media) {
+        if (A.remote_init) { if (A.state == A_START) a2dp_stream_begin(); return; }
+        A.state = A_START;
+        q = (uint8_t)(A.rseid << 2);
+        a2dp_send(0x07, &q, 1);
+    }
+}
+
+/* স্পিকার L2CAP PSM 0x19 খুলতে চাইছে: প্রথমটা signaling, Open-এর পরেরটা media */
+static struct chan *a2dp_incoming(struct conn *c, uint16_t rcid)
+{
+    struct bdev *d = dev_find_addr(c->a);
+    struct chan *ch;
+    int i;
+    if (!d || !d->paired) return NULL;
+    if (A.state != A_IDLE && A.c != c) return NULL;
+    if (A.state != A_IDLE && A.sig && A.state != A_MEDIA) return NULL;   /* দুজনে একসাথে শুরু — আমাদেরটা চলবে */
+    for (i = 0; i < MAXCHAN; i++) if (!c->ch[i].used) break;
+    if (i == MAXCHAN) return NULL;
+    ch = &c->ch[i];
+    memset(ch, 0, sizeof *ch);
+    ch->used = 1; ch->psm = 0x19; ch->state = 2; ch->rmtu = 672; ch->rcid = rcid;
+    ch->lcid = (uint16_t)(0x40 + (c->nlcid++ % 0x100));
+    if (A.state == A_IDLE) { A.c = c; A.d = d; A.sig = ch; A.state = A_SETCONF; A.remote_init = 1; logf_("%s opened a sound stream", d->name); }
+    else A.media = ch;
+    return ch;
+}
+
+static int a2dp_streaming_on(const struct conn *c) { return A.state == A_STREAM && A.c == c; }
+
+static int aq_room(void) { return 63 - ((aq_t - aq_h + 64) % 64); }
+
+/* প্রতি লুপে: সময় মতো শব্দ পাঠানো */
+static void a2dp_pump(void)
+{
+    long now = now_ms();
+    int flen, k, mtu;
+    uint64_t due;
+    if (A.state != A_STREAM || !A.media || !A.c) return;
+    flen = sbc_frame_bytes(&A.enc);
+    mtu = A.media->rmtu > 1000 ? 1000 : A.media->rmtu;
+    k = (mtu - 13) / flen;
+    if (k > 15) k = 15;
+    if (k < 1) k = 1;
+    due = (uint64_t)(now - A.t0) * (uint64_t)A.rate / 1000 + (uint64_t)A.rate * 40 / 1000;
+    if (due > A.sent + (uint64_t)A.rate / 2) { A.t0 = now - (long)(A.sent * 1000 / (uint64_t)A.rate); due = A.sent; }  /* অনেক পিছিয়ে — ধরার চেষ্টা নয় */
+    while (A.sent + 128 <= due) {
+        uint8_t pk[1100];
+        int got, nfr, i, pl, need = 128 * k;
+        if (A.pcmn < need) A.pcmn += bta_get(A.pcm + A.pcmn * 2, need - A.pcmn);
+        nfr = A.pcmn / 128;
+        if (nfr > k) nfr = k;
+        if (nfr == 0) {                                       /* কেউ বাজাচ্ছে না — ঘড়ি এগিয়ে রাখা */
+            A.t0 = now - (long)(A.sent * 1000 / (uint64_t)A.rate);
+            break;
+        }
+        pl = 13 + nfr * flen;
+        if (aq_room() < (pl + 4) / acl_mtu + 2) break;        /* ডঙ্গল নিতে পারছে না — পরে */
+        pk[0] = 0x80; pk[1] = 0x60;
+        pk[2] = (uint8_t)(A.seq >> 8); pk[3] = (uint8_t)A.seq;
+        pk[4] = (uint8_t)(A.ts >> 24); pk[5] = (uint8_t)(A.ts >> 16); pk[6] = (uint8_t)(A.ts >> 8); pk[7] = (uint8_t)A.ts;
+        pk[8] = 0; pk[9] = 0; pk[10] = 0; pk[11] = 1;
+        pk[12] = (uint8_t)nfr;
+        got = 13;
+        for (i = 0; i < nfr; i++) {
+            int16_t mono[128];
+            const int16_t *src = A.pcm + i * 128 * 2;
+            if (A.nch == 1) {
+                int j;
+                for (j = 0; j < 128; j++) mono[j] = (int16_t)((src[j * 2] + src[j * 2 + 1]) / 2);
+                src = mono;
+            }
+            got += sbc_encode_frame(&A.enc, src, pk + got);
+        }
+        l2_send(A.c, A.media->rcid, pk, got);
+        A.seq++;
+        A.ts += (uint32_t)(nfr * 128);
+        A.sent += (uint64_t)nfr * 128;
+        A.pcmn -= nfr * 128;
+        if (A.pcmn > 0) memmove(A.pcm, A.pcm + nfr * 128 * 2, (size_t)A.pcmn * 4);
+        (void)got;
+    }
+}
+
 static void chan_opened(struct conn *c, struct chan *ch)
 {
     if (O.kind == OP_SERV && ch == sdp_ch && c == sdp_c) sdp_req(NULL, 0);
+    if (ch->psm == 0x19) a2dp_chan_open(c, ch);              /* ধাপ ৩৫গ */
 }
 
 /* ---------- L2CAP signaling ---------- */
@@ -927,11 +1310,20 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
         uint8_t r[16];
         if (len + 4 > n) break;
         switch (code) {
-        case 0x02:                                             /* Connection Request: এখনো কোনো সেবা দিই না */
+        case 0x02:                                             /* Connection Request: শুধু AVDTP (৩৫গ), বাকি এখনো না */
             if (len >= 4) {
-                r[0] = 0; r[1] = 0; r[2] = d[2]; r[3] = d[3]; r[4] = 0x02; r[5] = 0; r[6] = 0; r[7] = 0;
-                sig_send(c, 0x03, id, r, 8);
-                logf_("refused L2CAP PSM 0x%04x (not supported yet)", d[0] | (d[1] << 8));
+                int psm = d[0] | (d[1] << 8);
+                struct chan *ch = psm == 0x19 ? a2dp_incoming(c, (uint16_t)(d[2] | (d[3] << 8))) : NULL;
+                if (ch) {
+                    r[0] = (uint8_t)ch->lcid; r[1] = (uint8_t)(ch->lcid >> 8); r[2] = d[2]; r[3] = d[3];
+                    r[4] = 0; r[5] = 0; r[6] = 0; r[7] = 0;
+                    sig_send(c, 0x03, id, r, 8);
+                    conf_req(c, ch);
+                } else {
+                    r[0] = 0; r[1] = 0; r[2] = d[2]; r[3] = d[3]; r[4] = psm == 0x19 ? 0x04 : 0x02; r[5] = 0; r[6] = 0; r[7] = 0;
+                    sig_send(c, 0x03, id, r, 8);
+                    logf_("refused L2CAP PSM 0x%04x (%s)", psm, psm == 0x19 ? "busy or not paired" : "not supported yet");
+                }
             }
             break;
         case 0x03:                                             /* Connection Response */
@@ -976,7 +1368,12 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 struct chan *ch = chan_by_l(c, (uint16_t)(d[0] | (d[1] << 8)));
                 memcpy(r, d, 4);
                 sig_send(c, 0x07, id, r, 4);
-                if (ch) { if (ch == sdp_ch) sdp_ch = NULL; ch->used = 0; }
+                if (ch) {
+                    if (ch == sdp_ch) sdp_ch = NULL;
+                    if (c == A.c && ch == A.sig) { ch->used = 0; A.sig = NULL; a2dp_reset("the speaker closed the stream"); break; }
+                    if (c == A.c && ch == A.media) { if (A.state == A_STREAM) bta_ctl("off"); A.media = NULL; A.state = A_SETCONF; }
+                    ch->used = 0;
+                }
             }
             break;
         case 0x08:                                             /* Echo */
@@ -1020,6 +1417,7 @@ static void acl_in(void)
         else {
             struct chan *ch = chan_by_l(c, (uint16_t)cid);
             if (ch && ch == sdp_ch) sdp_rx(c->rx + 4, len);
+            else if (ch && ch == A.sig) avdtp_rx(c, c->rx + 4, len);     /* ধাপ ৩৫গ */
         }
     }
 }
@@ -1028,6 +1426,7 @@ static void acl_in(void)
 static void conn_free(struct conn *c)
 {
     if (c == sdp_c) { sdp_c = NULL; sdp_ch = NULL; }
+    if (c == A.c) { A.sig = NULL; A.media = NULL; a2dp_reset("disconnected"); }   /* ধাপ ৩৫গ */
     c->used = 0;
 }
 
@@ -1139,10 +1538,19 @@ static void event_in(void)
             struct conn *c = conn_by_h((uint16_t)((p[1] | (p[2] << 8)) & 0x0FFF));
             if (!c) break;
             c->enc = p[0] == 0 && p[3];
-            if (!op_on(c->a)) break;
+            if (!op_on(c->a)) {
+                struct bdev *d = dev_find_addr(c->a);              /* ৩৫গ: জোড়া স্পিকার নিজে এল — একটু পরে শব্দের পথ */
+                if (c->enc && is_audio_dev(d) && d->paired && A.state == A_IDLE) A.start_at = now_ms() + 1500, A.d = d;
+                break;
+            }
             if (!c->enc) { op_end(0, "encryption failed: %s", hci_err(p[0])); break; }
             if (O.kind == OP_SERV) sdp_start(c);
-            else op_end(1, "%s %s", O.kind == OP_PAIR ? "paired and connected:" : "connected:", O.d->name[0] ? O.d->name : "the device");
+            else if (O.kind == OP_AUDIO) a2dp_start(c, O.d);
+            else {
+                struct bdev *d = O.d;
+                op_end(1, "%s %s", O.kind == OP_PAIR ? "paired and connected:" : "connected:", d->name[0] ? d->name : "the device");
+                if (is_audio_dev(d)) a2dp_start(c, d);              /* ৩৫গ: স্পিকার হলে সাথে সাথে শব্দের পথ */
+            }
         }
         break;
     case 0x13:                                                 /* Number Of Completed Packets */
@@ -1269,6 +1677,7 @@ static void cli_cmd(int fd, char *line)
             struct bdev *d = dev_find_addr(C[i].a);
             if (d) { dev_line(fd, d); nc++; }
         }
+        if (A.state == A_STREAM) say(fd, "MSG Sound plays on %s (SBC %d Hz, bitpool %d)", a2dp_name(), A.rate, A.maxbp);
         say(fd, "OK %d connection(s)", nc);
         return;
     }
@@ -1291,6 +1700,13 @@ static void cli_cmd(int fd, char *line)
         say(fd, "OK %d device(s)", nd);
         return;
     }
+    if (!strcmp(argv[0], "audio") && argc > 1 && !strcmp(argv[1], "off")) {     /* ধাপ ৩৫গ */
+        if (A.state == A_IDLE) { say(fd, "OK sound already plays on this computer"); return; }
+        if (A.state == A_STREAM && A.sig) { uint8_t q = (uint8_t)(A.rseid << 2); a2dp_send(0x09, &q, 1); }
+        a2dp_reset("asked (bt audio off)");
+        say(fd, "OK sound plays on this computer again");
+        return;
+    }
     if (!strcmp(argv[0], "visible")) {
         int on = argc > 1 && (!strcmp(argv[1], "on") || !strcmp(argv[1], "1"));
         set_visible(on);
@@ -1305,7 +1721,7 @@ static void cli_cmd(int fd, char *line)
         scan_start(fd, sec);
         return;
     }
-    if (!strcmp(argv[0], "pair") || !strcmp(argv[0], "connect") || !strcmp(argv[0], "services") ||
+    if (!strcmp(argv[0], "pair") || !strcmp(argv[0], "connect") || !strcmp(argv[0], "services") || !strcmp(argv[0], "audio") ||
         !strcmp(argv[0], "disconnect") || !strcmp(argv[0], "remove")) {
         struct bdev *d;
         if (argc < 2) { say(fd, "ERR which device? give its address or a part of its name (bt devices)"); return; }
@@ -1330,8 +1746,9 @@ static void cli_cmd(int fd, char *line)
             say(fd, "OK forgot %s", d->name[0] ? d->name : argv[1]);
             return;
         }
-        if (!strcmp(argv[0], "connect") && !d->paired) { say(fd, "ERR %s is not paired - run: bt pair %s", d->name[0] ? d->name : argv[1], argv[1]); return; }
-        link_start(fd, !strcmp(argv[0], "pair") ? OP_PAIR : !strcmp(argv[0], "connect") ? OP_CONNECT : OP_SERV, d,
+        if ((!strcmp(argv[0], "connect") || !strcmp(argv[0], "audio")) && !d->paired) { say(fd, "ERR %s is not paired - run: bt pair %s", d->name[0] ? d->name : argv[1], argv[1]); return; }
+        link_start(fd, !strcmp(argv[0], "pair") ? OP_PAIR : !strcmp(argv[0], "connect") ? OP_CONNECT :
+                   !strcmp(argv[0], "audio") ? OP_AUDIO : OP_SERV, d,
                    argc > 2 ? argv[2] : NULL);
         return;
     }
@@ -1346,6 +1763,7 @@ static void hci_lost(void)
     hci = -1;
     for (i = 0; i < MAXCONN; i++) C[i].used = 0;
     sdp_c = NULL; sdp_ch = NULL;
+    if (A.state != A_IDLE) { A.sig = A.media = NULL; A.c = NULL; a2dp_reset("adapter unplugged"); }   /* ৩৫গ */
     cq_h = cq_t = 0; aq_h = aq_t = 0; cmd_credit = 1;
     if (O.kind != OP_NONE) op_end(0, "the Bluetooth adapter was unplugged");
     logf_("adapter gone");
@@ -1392,6 +1810,7 @@ int main(void)
     }
     for (i = 0; i < MAXCLI; i++) cl[i].fd = -1;
     O.cfd = -1;
+    A.btfd = -1;
     load_devs();
     logf_("rozbtd started");
     hci_try();
@@ -1403,6 +1822,8 @@ int main(void)
         if (hci >= 0) { pf[np].fd = hci; pf[np].events = POLLIN; pf[np].revents = 0; np++; }
         for (i = 0; i < MAXCLI; i++) if (cl[i].fd >= 0) { pf[np].fd = cl[i].fd; pf[np].events = POLLIN; pf[np].revents = 0; np++; }
         if (O.kind != OP_NONE && O.deadline - now < to) to = (int)(O.deadline - now);
+        if (A.state == A_STREAM && to > 8) to = 8;                  /* ধাপ ৩৫গ: শব্দ সময় মতো */
+        if (A.start_at && to > 200) to = 200;
         if (to < 0) to = 0;
         r = poll(pf, (unsigned)np, to);
         now = now_ms();
@@ -1461,6 +1882,11 @@ int main(void)
             }
         }
         if (hci < 0 && now >= hci_retry) hci_try();
+        if (A.start_at && now >= A.start_at) {                      /* ধাপ ৩৫গ: ফিরে আসা স্পিকার — ও শুরু না করলে আমরা */
+            A.start_at = 0;
+            if (A.state == A_IDLE && A.d) { struct conn *c = conn_by_a(A.d->a); if (c && c->enc) a2dp_start(c, A.d); }
+        }
+        a2dp_pump();
         if (hci >= 0 && cmd_credit == 0 && now - cmd_sent_at > 3000) { cmd_credit = 1; cmd_pump(); }   /* উত্তর হারালে */
         if (visible && visible_until && now >= visible_until && hci >= 0) set_visible(0);
         if (O.kind != OP_NONE && now >= O.deadline) {

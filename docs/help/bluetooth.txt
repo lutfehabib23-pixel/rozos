@@ -1,8 +1,22 @@
-# Bluetooth (phase 35a, 35b)
+# Bluetooth (phase 35a, 35b, 35c)
 rozOS talks to a USB Bluetooth adapter (dongle). You can look for
-devices, pair them and connect them. Sound to a Bluetooth speaker,
-sending files to a phone and Bluetooth keyboards/mice come in the next
-steps.
+devices, pair them, connect them and play sound on a Bluetooth speaker
+or headphones. Sending files to a phone and Bluetooth keyboards/mice
+come in the next steps.
+
+== Sound on a Bluetooth speaker (phase 35c) ==
+Pair the speaker once (`bt pair jbl`). After that, connecting it
+(`bt connect jbl`, or the speaker coming on by itself) sends ALL sound
+there - play, rozplay, rozmusic, games, the browser: everything that
+uses /dev/dsp. The volume is the normal volume (tray speaker, `volume`).
+  `bt audio NAME`       send the sound to this speaker now
+  `bt audio off`        sound back to this computer (stays connected)
+  Settings > Bluetooth  "Play sound" / "Stop sound"
+The codec is SBC (44.1 kHz stereo, high quality); the speaker plays
+about 0.2 s later than the picture - rozplay knows this and keeps the
+lips in time. If the speaker is far away or behind a wall the sound
+breaks up: put it nearer to the dongle (a USB extension cable helps).
+If rozbtd stops, the sound goes back to this computer after 3 seconds.
 
 == The adapter ==
 Plug in the dongle. `lsusb` shows it as "bluetooth", the panel shows a
@@ -36,6 +50,7 @@ Click the Bluetooth sign in the panel (or Settings > Bluetooth):
   `bt remove NAME`      forget a paired device
   `bt services NAME`    what the device can do (audio, hands-free, file
                         sending ...)
+  `bt audio NAME|off`   sound to a Bluetooth speaker / back (see above)
   `bt visible on|off`   let phones find this computer (3 minutes)
   `bt status`           the adapter and the connections
   `bt log`, `bt stop`   where the logs are; stop the service
@@ -63,6 +78,9 @@ counters.
   write 0x01 + command (opcode, length, parameters)
   write 0x02 + ACL data (handle, length, data)
   read  one packet per read(): 0x04 + event, or 0x02 + ACL data
-Use poll() to wait; read() needs a 4 KiB buffer. When rozbtd runs, talk
+Use poll() to wait; read() needs a 4 KiB buffer.
+/dev/btaudio (phase 35c): rozbtd writes "on RATE DELAYMS" to take the
+/dev/dsp sound and "off" to give it back; read() gives 16-bit stereo
+frames at RATE (0 bytes = nothing waiting). When rozbtd runs, talk
 to it instead (Unix socket /tmp/.rozbtd, one command per line; see
 userland/net/btproto.h). See [[usb]].

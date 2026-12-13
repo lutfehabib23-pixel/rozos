@@ -1314,7 +1314,18 @@ static void page_bluetooth(ui_ctx *u, int x, int y, int w, int h)
             if (ui_do_button(u, bx, yy, 90, 28, "Connect")) { snprintf(c, sizeof(c), "connect %s", a); if (bt_send(c) == 0) snprintf(status, sizeof(status), "Connecting to %s...", bt_name[bt_sel]); }
             bx += 100;
         }
-        if (!strcmp(st, "connected")) {
+        if (!strcmp(st, "paired") || !strcmp(st, "connected")) {          /* ৩৫গ: স্পিকারে শব্দ */
+            if (ui_do_button(u, bx, yy, 110, 28, "Play sound")) {
+                snprintf(c, sizeof(c), "audio %s", a);
+                if (bt_send(c) == 0) snprintf(status, sizeof(status), "Sending sound to %s...", bt_name[bt_sel]);
+            }
+            bx += 120;
+        }
+        if (!strcmp(st, "audio")) {
+            if (ui_do_button(u, bx, yy, 110, 28, "Stop sound")) bt_send("audio off");
+            bx += 120;
+        }
+        if (!strcmp(st, "connected") || !strcmp(st, "audio")) {
             if (ui_do_button(u, bx, yy, 100, 28, "Disconnect")) { snprintf(c, sizeof(c), "disconnect %s", a); bt_send(c); }
             bx += 110;
         }

@@ -6,6 +6,7 @@
  *   bt pair NAME [PIN]      জোড়া বাঁধা (NAME = ঠিকানা বা নামের অংশ, যেমন "jbl")
  *   bt connect NAME / bt disconnect NAME / bt remove NAME
  *   bt services NAME        যন্ত্র কী কী পারে (SDP)
+ *   bt audio NAME / off     ধাপ ৩৫গ: সব শব্দ Bluetooth স্পিকারে (A2DP, SBC) / আবার এই কম্পিউটারে
  *   bt visible on|off       ৩ মিনিট অন্যরা rozOS-কে খুঁজে পাবে (ফোন থেকে জোড়া বাঁধতে)
  *   bt status / bt log / bt stop
  * ৩৫ক-তে bt নিজে /dev/hci0 খুলত; ৩৫খ থেকে সব কাজ rozbtd করে (দরকার হলে bt নিজেই চালু করে)। */
@@ -47,6 +48,8 @@ int main(int argc, char **argv)
                "       bt disconnect NAME    end the connection\n"
                "       bt remove NAME        forget a paired device\n"
                "       bt services NAME      what the device can do (SDP)\n"
+               "       bt audio NAME         play all sound on a Bluetooth speaker/headphones (A2DP)\n"
+               "       bt audio off          sound back to this computer\n"
                "       bt visible on|off     let phones find this computer (3 minutes)\n"
                "       bt status             adapter and connections\n"
                "       bt log                where the log is (btsnoop - open it with Wireshark)\n"

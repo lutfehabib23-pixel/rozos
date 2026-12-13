@@ -708,7 +708,9 @@ static uint8_t *msc_data(struct usb_dev *d) { return d->buf + VMM_PAGE_SIZE; }
  * hc->lock হাতে থাকা অবস্থায় ডাকতে হয় (usbd আর scsi_rw দুজনেই ডাকে)।
  * hid_gap_max: দুই সেবার মাঝে সবচেয়ে বড় ফাঁক (kmon usbstat) — মাউস আটকালে এটা বড় হয়। */
 static void hid_service(struct usb_dev *d);
-static void bt_service(struct usb_dev *d);           /* ধাপ ৩৫ক */
+static void bt_service(struct usb_dev *d);
+static void bta_init_dev(void);                  /* ধাপ ৩৫গ: /dev/btaudio */
+static void bta_stat_dump(void);           /* ধাপ ৩৫ক */
 /* (hid_last_ms, hid_gap_max_ms ধাপ ২৫খ থেকে wait_ep-এর ওপরে) */
 static void hid_service_hc(struct xhci *hc)
 {
@@ -1238,6 +1240,7 @@ static void bt_attach(struct usb_dev *d, const char *pl)
     bt_queue(d, 0);
     devfs_register("hci0", bt_read, bt_write, NULL);
     devfs_set_poll("hci0", bt_poll);
+    bta_init_dev();                                  /* ধাপ ৩৫গ: /dev/btaudio */
     kprintf("[usb] port %s: Bluetooth adapter %04x:%04x \"%s\" (%s) - /dev/hci0%s\n", pl, d->vid, d->pid,
             d->product[0] ? d->product : "?", speed_name(d->speed),
             d->vid == 0x0A12 && d->pid == 0x0001 ? " (CSR - maybe a clone)" : "");
@@ -1258,6 +1261,183 @@ static void bt_stat_dump(void)
     kprintf("bluetooth: %s, events %lu, ACL in %lu, ACL out %lu, commands %lu, dropped %lu, errors %lu\n",
             bt_dev ? "hci0" : "removed", (unsigned long)bt_st_ev, (unsigned long)bt_st_ain, (unsigned long)bt_st_aout,
             (unsigned long)bt_st_cmd, (unsigned long)bt_st_drop, (unsigned long)bt_st_err);
+    bta_stat_dump();                                 /* ধাপ ৩৫গ */
+}
+
+/* ================= ধাপ ৩৫গ: Bluetooth স্পিকার — /dev/btaudio =================
+ * rozbtd A2DP stream খুললে "on RATE DELAYMS" লেখে; তখন /dev/dsp-এর write (uaudio_write-এর পথ, hda.c বদলায়নি)
+ * এখানকার ring-এ আসে (RATE-এ বদলে, ১৬-বিট stereo) আর rozbtd read করে নিজের ঘড়িতে নেয় (খালি হলে read = 0)।
+ * "off" বা ৩ s কেউ না পড়লে আবার আগের মতো (USB স্পিকার বা HD Audio)। */
+#define BTA_RING_FRAMES 16384u
+static int16_t bta_ring[BTA_RING_FRAMES * 2];
+static volatile uint64_t bta_wr, bta_rd, bta_last_read, bta_last_write;
+static volatile int bta_on;
+static int bta_rate = 44100, bta_delay_ms = 150, bta_have_prev, bta_src_rate, bta_src_ch;
+static uint32_t bta_limit = BTA_RING_FRAMES / 2, bta_pos;
+static int32_t bta_prev[2];
+static uint64_t bta_underrun_reads, bta_frames_total;
+
+static int bta_live(void)
+{
+    if (!bta_on) return 0;
+    if (timer_uptime_ms() - bta_last_read > 3000) {
+        bta_on = 0;
+        kprintf("[bt] Bluetooth speaker stopped taking sound - playing on this computer again\n");
+        return 0;
+    }
+    return 1;
+}
+
+static int64_t bta_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    uint64_t have = bta_wr - bta_rd, n = len / 4, i;
+    int16_t *o = (int16_t *)buf;
+    (void)ctx; (void)off;
+    bta_last_read = timer_uptime_ms();
+    if (n > have) n = have;
+    if (!n) { bta_underrun_reads++; return 0; }
+    for (i = 0; i < n; i++) {
+        uint32_t r = (uint32_t)((bta_rd + i) % BTA_RING_FRAMES);
+        o[i * 2] = bta_ring[r * 2];
+        o[i * 2 + 1] = bta_ring[r * 2 + 1];
+    }
+    bta_rd = bta_rd + n;
+    bta_frames_total += n;
+    return (int64_t)(n * 4);
+}
+
+static int64_t bta_dev_write(void *ctx, uint64_t off, const void *buf, size_t len)
+{
+    char c[48];
+    size_t n = len < sizeof c - 1 ? len : sizeof c - 1;
+    (void)ctx; (void)off;
+    memcpy(c, buf, n);
+    c[n] = 0;
+    if (!strncmp(c, "on", 2)) {
+        int r = 0, dl = 0;
+        const char *p = c + 2;
+        while (*p == ' ') p++;
+        while (*p >= '0' && *p <= '9') r = r * 10 + (*p++ - '0');
+        while (*p == ' ') p++;
+        while (*p >= '0' && *p <= '9') dl = dl * 10 + (*p++ - '0');
+        bta_rate = r >= 8000 && r <= 48000 ? r : 44100;
+        bta_delay_ms = dl > 0 && dl < 2000 ? dl : 150;
+        bta_rd = bta_wr;
+        bta_have_prev = 0;
+        bta_limit = BTA_RING_FRAMES / 2;
+        bta_last_read = timer_uptime_ms();
+        hda_dsp_for_usb_mic();                       /* HD Audio না থাকলেও /dev/dsp */
+        bta_on = 1;
+        kprintf("[bt] sound now goes to the Bluetooth speaker (%d Hz)\n", bta_rate);
+    } else if (!strncmp(c, "off", 3)) {
+        if (bta_on) kprintf("[bt] Bluetooth speaker off - playing on this computer again\n");
+        bta_on = 0;
+    } else return -EINVAL;
+    return (int64_t)len;
+}
+
+static uint64_t bta_space(int rate, int channels)
+{
+    uint64_t fill = bta_wr - bta_rd, fr;
+    unsigned fb = channels == 1 ? 2u : 4u;
+    if (rate <= 0) return 0;
+    fr = fill + 64 >= bta_limit ? 0 : bta_limit - fill - 64;
+    return fr * (uint64_t)rate / (uint64_t)bta_rate * fb;
+}
+
+static uint64_t bta_delay(int rate, int channels)
+{
+    unsigned fb = channels == 1 ? 2u : 4u;
+    uint64_t fr = bta_wr - bta_rd + (uint64_t)bta_rate * (uint64_t)bta_delay_ms / 1000;
+    if (rate <= 0) return 0;
+    return fr * (uint64_t)rate / (uint64_t)bta_rate * fb;
+}
+
+static uint64_t bta_played(int rate, int channels)
+{
+    unsigned fb = channels == 1 ? 2u : 4u;
+    if (rate <= 0) return 0;
+    return bta_rd * (uint64_t)rate / (uint64_t)bta_rate * fb;
+}
+
+static void bta_latency(uint32_t bytes, int rate, int channels)
+{
+    unsigned fb = channels == 1 ? 2u : 4u;
+    uint64_t fr, minf;
+    if (rate <= 0) return;
+    fr = (uint64_t)bytes / fb * (uint64_t)bta_rate / (uint64_t)rate;
+    minf = (uint64_t)bta_rate * 120 / 1000;          /* rozbtd ~২০ ms পরপর নেয় — একটু বেশি জমা */
+    if (fr < minf) fr = minf;
+    if (fr > BTA_RING_FRAMES - 256) fr = BTA_RING_FRAMES - 256;
+    bta_limit = (uint32_t)fr;
+}
+
+static int64_t bta_write(const void *buf, size_t len, int rate, int channels, int vol_l, int vol_r)
+{
+    const uint8_t *src = (const uint8_t *)buf;
+    size_t done = 0;
+    unsigned fb = channels == 1 ? 2u : 4u;
+    uint32_t step, maxout;
+    int gl = vol_l * vol_l * 32768 / 10000, gr = vol_r * vol_r * 32768 / 10000;
+    uint64_t moved_at = timer_uptime_ms(), last_rd = bta_rd;
+    if (rate < 4000) rate = 48000;
+    len -= len % fb;
+    if (rate != bta_src_rate || channels != bta_src_ch) { bta_have_prev = 0; bta_src_rate = rate; bta_src_ch = channels; }
+    step = (uint32_t)(((uint64_t)rate << 16) / (uint64_t)bta_rate);
+    if (!step) step = 1;
+    maxout = 65536 / step + 2;
+    while (done < len) {
+        int16_t in[2] = { 0, 0 };
+        int32_t l, r;
+        if (!bta_on) break;
+        if (bta_wr - bta_rd + maxout > bta_limit) {
+            uint64_t now = timer_uptime_ms();
+            if (bta_rd != last_rd) { last_rd = bta_rd; moved_at = now; }
+            if (sched_should_abort()) return done ? (int64_t)done : -EINTR;
+            if (now - moved_at > 2500) return done ? (int64_t)done : -EIO;
+            sched_sleep_ms(4);
+            continue;
+        }
+        memcpy(in, src + done, fb);
+        l = (int32_t)in[0] * gl >> 15;
+        r = (channels == 1 ? (int32_t)in[0] : (int32_t)in[1]) * gr >> 15;
+        done += fb;
+        if (!bta_have_prev) { bta_prev[0] = l; bta_prev[1] = r; bta_have_prev = 1; bta_pos = 0; continue; }
+        while (bta_pos < 65536) {
+            uint32_t w = (uint32_t)(bta_wr % BTA_RING_FRAMES);
+            bta_ring[w * 2] = (int16_t)(bta_prev[0] + (((int64_t)(l - bta_prev[0]) * bta_pos) >> 16));
+            bta_ring[w * 2 + 1] = (int16_t)(bta_prev[1] + (((int64_t)(r - bta_prev[1]) * bta_pos) >> 16));
+            bta_wr = bta_wr + 1;
+            bta_pos += step;
+        }
+        bta_pos -= 65536;
+        bta_prev[0] = l;
+        bta_prev[1] = r;
+    }
+    bta_last_write = timer_uptime_ms();
+    return (int64_t)done;
+}
+
+static void bta_drain(void)
+{
+    uint64_t end = timer_uptime_ms() + 3000;
+    while (bta_on && bta_rd < bta_wr && timer_uptime_ms() < end && !sched_should_abort()) sched_sleep_ms(5);
+}
+
+static void bta_stat_dump(void)
+{
+    if (bta_on || bta_frames_total)
+        kprintf("bluetooth sound: %s, %d Hz, taken %lu frames, waiting now %lu, empty reads %lu\n",
+                bta_on ? "on" : "off", bta_rate, (unsigned long)bta_frames_total, (unsigned long)(bta_wr - bta_rd),
+                (unsigned long)bta_underrun_reads);
+}
+
+static void bta_init_dev(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    devfs_register("btaudio", bta_dev_read, bta_dev_write, NULL);
 }
 
 /* ================= ধাপ ৩৩ড + ৩৪ঘ: USB অডিও (USB Audio Class 1 আর 2) =================
@@ -1800,7 +1980,7 @@ int64_t uaudio_read(void *buf, size_t len, int rate, int channels, int gain)
 }
 
 /* ---- ধাপ ৩৪ঘ: বাজানো (/dev/dsp write → USB স্পিকার/হেডসেট) ---- */
-int uaudio_out_active(void) { return au_spk != NULL && ao_route_usb; }
+int uaudio_out_active(void) { return bta_live() || (au_spk != NULL && ao_route_usb); }   /* ৩৫গ: Bluetooth আগে */
 
 int uaudio_route(int usb)                        /* kmon: 1 = USB, 0 = HDA, −1 = শুধু জানা */
 {
@@ -1818,6 +1998,7 @@ uint64_t uaudio_out_space(int rate, int channels)
 {
     uint64_t fill = ao_wr - ao_rd, fr;
     unsigned fb = channels == 1 ? 2u : 4u;
+    if (bta_on) return bta_space(rate, channels);   /* ধাপ ৩৫গ */
     if (!au_spk || rate <= 0) return 0;
     fr = fill + 64 >= ao_limit ? 0 : ao_limit - fill - 64;
     return fr * (uint64_t)rate / (uint64_t)ao_dev_rate() * fb;
@@ -1827,6 +2008,7 @@ uint64_t uaudio_out_delay(int rate, int channels)  /* GETODELAY: জমা + য
 {
     struct usb_dev *d = au_spk;
     unsigned fb = channels == 1 ? 2u : 4u;
+    if (bta_on) return bta_delay(rate, channels);   /* ধাপ ৩৫গ */
     if (!d || rate <= 0) return 0;
     return (ao_wr - ao_rd + d->aus[1].qframes) * (uint64_t)rate / (uint64_t)ao_dev_rate() * fb;
 }
@@ -1834,6 +2016,7 @@ uint64_t uaudio_out_delay(int rate, int channels)  /* GETODELAY: জমা + য
 uint64_t uaudio_out_played(int rate, int channels)  /* GETOPTR */
 {
     unsigned fb = channels == 1 ? 2u : 4u;
+    if (bta_on) return bta_played(rate, channels);  /* ধাপ ৩৫গ */
     if (!au_spk || rate <= 0) return 0;
     return ao_rd * (uint64_t)rate / (uint64_t)ao_dev_rate() * fb;
 }
@@ -1843,6 +2026,7 @@ void uaudio_out_flush(void)                      /* RESET: জমা শব্�
     ao_rd = ao_wr;
     ao_have_prev = 0;
     ao_limit = AO_RING_FRAMES - 256;
+    if (bta_on) { bta_rd = bta_wr; bta_have_prev = 0; bta_limit = BTA_RING_FRAMES / 2; }   /* ধাপ ৩৫গ */
 }
 
 void uaudio_out_latency(uint32_t bytes, int rate, int channels)   /* SETFRAGMENT */
@@ -1850,6 +2034,7 @@ void uaudio_out_latency(uint32_t bytes, int rate, int channels)   /* SETFRAGMENT
     unsigned fb = channels == 1 ? 2u : 4u;
     uint64_t fr, minf;
     if (rate <= 0) return;
+    bta_latency(bytes, rate, channels);              /* ধাপ ৩৫গ: Bluetooth-এর নিজের সীমাও */
     fr = (uint64_t)bytes / fb * (uint64_t)ao_dev_rate() / (uint64_t)rate;
     minf = (uint64_t)ao_dev_rate() * 85 / 1000;  /* hda-র মতো: ৮৫ ms-এর কম নয় */
     if (fr < minf) fr = minf;
@@ -1860,6 +2045,7 @@ void uaudio_out_latency(uint32_t bytes, int rate, int channels)   /* SETFRAGMENT
 void uaudio_out_drain(void)                      /* SYNC: জমা সব বাজা পর্যন্ত (৩ s সীমা) */
 {
     uint64_t end = timer_uptime_ms() + 3000;
+    if (bta_on) { bta_drain(); return; }             /* ধাপ ৩৫গ */
     while (au_spk && ao_rd < ao_wr && timer_uptime_ms() < end && !sched_should_abort()) sched_sleep_ms(5);
     if (au_spk && au_spk->aus[1].qframes) sched_sleep_ms(70);   /* যন্ত্রের ~৬৪ ms */
 }
@@ -1875,6 +2061,7 @@ int64_t uaudio_write(const void *buf, size_t len, int rate, int channels, int vo
     uint32_t step, maxout;
     int gl = vol_l * vol_l * 32768 / 10000, gr = vol_r * vol_r * 32768 / 10000;
     uint64_t moved_at = timer_uptime_ms(), last_rd = ao_rd;
+    if (bta_live()) return bta_write(buf, len, rate, channels, vol_l, vol_r);   /* ধাপ ৩৫গ */
     if (!d) return -ENODEV;
     s = &d->aus[1];
     if (rate < 4000) rate = 48000;
