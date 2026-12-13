@@ -88,4 +88,12 @@ short zoom; Modern has its own icon set (/usr/share/icons/modern, made
 by toolchain/mk-modern-icons.py); Start: type to search (Enter runs the
 first match), mouse wheel scrolls, Ctrl+Esc opens or closes Start (in
 every theme). The packages are rebuilt and follow the theme.
+Phase 36e: Taskbar size - Small (the old 30-pixel bar, 18-pixel icons),
+Medium (32-pixel icons) or Large (64-pixel icons; the default). It
+changes at once (taskbar_size= in /etc/rozos.conf); full-size windows
+get the new height. The tray icons (language, network, sound, USB,
+Bluetooth, WiFi, microphone) are drawn smooth at every size, and every
+right-click menu looks like Windows 11: round corners, a soft shadow, a
+blurred see-through background and an icon on each row (New, Copy,
+Paste, Delete, Settings ...).
 See [[desktop]], [[mount]], [[kmon]].

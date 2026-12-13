@@ -44,13 +44,17 @@
 #include <sys/ioctl.h>
 #include <sys/soundcard.h>     /* ধাপ ৩৩খ: tray-এর শব্দ (/dev/mixer) */
 #include <math.h>              /* ধাপ ৩৩গ: ছায়ার দূরত্ব */
+#include <rozglyph.h>          /* ধাপ ৩৬ঙ: মসৃণ tray-আইকন আর Windows 11-ধাঁচের মেনু */
 
 #define MAXWIN    32
 #define MAXCLI    32
 #define BORDER    4
 #define TITLE_H   24
 #define PANEL_H   27            /* ওপরের প্যানেল + নিচের রেখা */
-#define TASK_H    30            /* নিচের taskbar (ওপরের রেখাসহ) */
+/* ধাপ ৩৬ঙ: নিচের taskbar-এর মাপ বদলায় — /etc/rozos.conf-এর taskbar_size=small|medium|large (ডিফল্ট large):
+ * আইকন ১৮ / ৩২ / ৬৪ px, উচ্চতা ৩০ / ৪৬ / ৮০ (small = আগের মাপ হুবহু) */
+static int task_h = 80, tb_icon = 64;
+#define TASK_H    task_h        /* নিচের taskbar (ওপরের রেখাসহ) */
 #define MIN_W     120
 #define MIN_H     40
 
@@ -1321,9 +1325,12 @@ static const struct ctxitem ctx_new[] = {
     { "Web page (.html)", CX_NEWHTML }, { "rozword document (.rwd)", CX_NEWRWD }
 };
 static int nsub_open, nsub_x, nsub_y, nsub_h, nsub_n, nsub_hover = -1;
-#define NSUB_W 210
+/* ধাপ ৩৬ঙ: Windows 11-ধাঁচের মেনু (rozglyph) — চওড়া লেখা অনুযায়ী, পেছনে Acrylic, চারপাশে ছায়া */
+static int nsub_w = 250, ctx_w = 230;
+static gfx_surface *ctx_acr, *nsub_acr;
+#define NSUB_W nsub_w
 #define CLIP_FILE "/tmp/.rozfiles-clip"          /* ধাপ ২৮ক: Files-এর সাথে ভাগ করা clipboard */
-#define CTX_W 190
+#define CTX_W ctx_w
 static const struct ctxitem *ctx_items;
 static int ctx_n, ctx_open, ctx_x, ctx_y, ctx_h, ctx_hover = -1, ctx_icon = -1;
 /* ধাপ ২৮ক: মেনু যে ক্লিকে খুলল, তার বোতাম ছাড়া কোনো আইটেম চালাবে না — নিচের দিকের আইকনে
@@ -1332,18 +1339,25 @@ static int ctx_skip_up, ctx_px, ctx_py;
 
 static int ctx_row_y(int r)
 {
-    int i, y = ctx_y + 4;
-    for (i = 0; i < r; i++) y += ctx_items[i].label[0] == '-' ? 8 : ITEM_H;
+    int i, y = ctx_y + UG_MENU_PAD;
+    for (i = 0; i < r; i++) y += ctx_items[i].label[0] == '-' ? UG_MENU_SEP : UG_MENU_ROW;
     return y;
+}
+
+/* ৩৬ঙ: মেনুর জায়গা + বাইরের ছায়া */
+static void menu_damage(int x, int y, int w, int h)
+{
+    damage(x - UG_MENU_SHADOW, y - UG_MENU_SHADOW, w + 2 * UG_MENU_SHADOW, h + 2 * UG_MENU_SHADOW + 4);
 }
 
 static void nsub_close(void);
 
 static void ctx_close(void)
 {
-    if (ctx_open) damage(ctx_x, ctx_y, CTX_W, ctx_h);
+    if (ctx_open) menu_damage(ctx_x, ctx_y, CTX_W, ctx_h);
     ctx_open = 0;
     nsub_close();
+    if (ctx_acr) { gfx_surface_free(ctx_acr); ctx_acr = NULL; }
 }
 
 static void ctx_show(int x, int y, int icon)
@@ -1386,58 +1400,85 @@ static void ctx_show(int x, int y, int icon)
     ctx_skip_up = 1;
     ctx_px = x;
     ctx_py = y;
-    ctx_h = ctx_row_y(ctx_n) - ctx_y + 4;
+    {                                            /* ৩৬ঙ: চওড়া = সবচেয়ে লম্বা লেখা */
+        int i, mw = 220;
+        for (i = 0; i < ctx_n; i++)
+            if (ctx_items[i].label[0] != '-') {
+                int w2 = ug_menu_width(ctx_items[i].label, NULL, ctx_items[i].id == CX_NEWMENU) + 2 * UG_MENU_PAD;
+                if (w2 > mw) mw = w2;
+            }
+        ctx_w = mw;
+    }
+    ctx_y = 0;
+    ctx_h = ctx_row_y(ctx_n) - ctx_y + UG_MENU_PAD;
     ctx_x = x + CTX_W > W ? W - CTX_W : x;
     ctx_y = y + ctx_h > H - TASK_H ? H - TASK_H - ctx_h : y;
-    damage(ctx_x, ctx_y, CTX_W, ctx_h);
+    if (ctx_acr) { gfx_surface_free(ctx_acr); ctx_acr = NULL; }   /* প্রথম পুরো আঁকায় নতুন (draw_ctx) */
+    menu_damage(ctx_x, ctx_y, CTX_W, ctx_h);
+}
+
+/* ধাপ ৩৬ঙ: Windows 11-ধাঁচ — গোল কোণ, Acrylic পটভূমি, ছায়া, প্রতি সারিতে আইকন; "New" ডানে › (৩৩গ) */
+/* Acrylic তৈরি শুধু যখন এই আঁকায় মেনুর পুরো জায়গা নতুন করে আঁকা (clip-এর ভেতরে) — তখন S-এ মেনুর নিচের
+ * ছবি আছে, কার্সর বা আগের মেনু নয় */
+static int clip_covers(int x, int y, int w, int h)
+{
+    return S->clip_x <= x && S->clip_y <= y && S->clip_x + S->clip_w >= x + w && S->clip_y + S->clip_h >= y + h;
 }
 
 static void draw_ctx(void)
 {
     int i;
     if (!ctx_open) return;
-    ui_panel(S, ctx_x, ctx_y, CTX_W, ctx_h, T->face, 1);
+    if (!ctx_acr && clip_covers(ctx_x, ctx_y, CTX_W, ctx_h)) ctx_acr = ug_menu_acrylic(S, ctx_x, ctx_y, CTX_W, ctx_h);
+    ug_menu_frame(S, ctx_x, ctx_y, CTX_W, ctx_h, ctx_acr);
     for (i = 0; i < ctx_n; i++) {
         int y = ctx_row_y(i);
-        if (ctx_items[i].label[0] == '-') ui_separator(S, ctx_x + 6, y + 3, CTX_W - 12);
-        else ui_menu_item(S, ctx_x + 4, y, CTX_W - 8, ITEM_H, ctx_items[i].label, i == ctx_hover);
-        if (ctx_items[i].id == CX_NEWMENU) {                  /* ধাপ ৩৩গ: ▸ চিহ্ন */
-            uint32_t c = i == ctx_hover ? GFX_WHITE : T->text;
-            gfx_fill_triangle(S, ctx_x + CTX_W - 18, y + ITEM_H / 2 - 4, ctx_x + CTX_W - 18, y + ITEM_H / 2 + 4,
-                              ctx_x + CTX_W - 13, y + ITEM_H / 2, c);
-        }
+        if (ctx_items[i].label[0] == '-') ug_menu_sep(S, ctx_x + UG_MENU_PAD, y, CTX_W - 2 * UG_MENU_PAD);
+        else ug_menu_row(S, ctx_x + UG_MENU_PAD, y, CTX_W - 2 * UG_MENU_PAD, ctx_items[i].label, NULL,
+                         i == ctx_hover || (ctx_items[i].id == CX_NEWMENU && nsub_open), 0, ctx_items[i].id == CX_NEWMENU, -2);
     }
     if (nsub_open) {
-        int k, yy = nsub_y + 4;
-        ui_panel(S, nsub_x, nsub_y, NSUB_W, nsub_h, T->face, 1);
+        int k, yy = nsub_y + UG_MENU_PAD;
+        if (!nsub_acr && clip_covers(nsub_x, nsub_y, NSUB_W, nsub_h)) nsub_acr = ug_menu_acrylic(S, nsub_x, nsub_y, NSUB_W, nsub_h);
+        ug_menu_frame(S, nsub_x, nsub_y, NSUB_W, nsub_h, nsub_acr);
         for (k = 0; k < nsub_n; k++) {
-            if (ctx_new[k].label[0] == '-') { ui_separator(S, nsub_x + 6, yy + 3, NSUB_W - 12); yy += 8; continue; }
-            ui_menu_item(S, nsub_x + 4, yy, NSUB_W - 8, ITEM_H, ctx_new[k].label, k == nsub_hover);
-            yy += ITEM_H;
+            if (ctx_new[k].label[0] == '-') { ug_menu_sep(S, nsub_x + UG_MENU_PAD, yy, NSUB_W - 2 * UG_MENU_PAD); yy += UG_MENU_SEP; continue; }
+            ug_menu_row(S, nsub_x + UG_MENU_PAD, yy, NSUB_W - 2 * UG_MENU_PAD, ctx_new[k].label, NULL, k == nsub_hover, 0, 0, -2);
+            yy += UG_MENU_ROW;
         }
     }
 }
 
 static void nsub_show(int row)
 {
-    int k, hh = 8;
+    int k, hh = 2 * UG_MENU_PAD, mw = 220;
     nsub_n = (int)(sizeof(ctx_new) / sizeof(ctx_new[0]));
     if (access("/usr/bin/rozword", X_OK) != 0) nsub_n--;       /* rozword বসানো না থাকলে .rwd নয় */
-    for (k = 0; k < nsub_n; k++) hh += ctx_new[k].label[0] == '-' ? 8 : ITEM_H;
+    for (k = 0; k < nsub_n; k++) {
+        hh += ctx_new[k].label[0] == '-' ? UG_MENU_SEP : UG_MENU_ROW;
+        if (ctx_new[k].label[0] != '-') {
+            int w2 = ug_menu_width(ctx_new[k].label, NULL, 0) + 2 * UG_MENU_PAD;
+            if (w2 > mw) mw = w2;
+        }
+    }
+    if (nsub_open) return;                       /* ৩৬ঙ: আগেই খোলা — Acrylic আবার নয় */
+    nsub_w = mw;
     nsub_h = hh;
-    nsub_x = ctx_x + CTX_W - 4;
-    if (nsub_x + NSUB_W > W) nsub_x = ctx_x - NSUB_W + 4;
-    nsub_y = ctx_row_y(row) - 4;
+    nsub_x = ctx_x + CTX_W - 2;
+    if (nsub_x + NSUB_W > W) nsub_x = ctx_x - NSUB_W + 2;
+    nsub_y = ctx_row_y(row) - UG_MENU_PAD;
     if (nsub_y + nsub_h > H - TASK_H) nsub_y = H - TASK_H - nsub_h;
+    if (nsub_acr) { gfx_surface_free(nsub_acr); nsub_acr = NULL; }
     nsub_open = 1;
     nsub_hover = -1;
-    damage(nsub_x, nsub_y, NSUB_W, nsub_h);
+    menu_damage(nsub_x, nsub_y, NSUB_W, nsub_h);
 }
 
 static void nsub_close(void)
 {
-    if (nsub_open) damage(nsub_x, nsub_y, NSUB_W, nsub_h);
+    if (nsub_open) menu_damage(nsub_x, nsub_y, NSUB_W, nsub_h);
     nsub_open = 0;
+    if (nsub_acr) { gfx_surface_free(nsub_acr); nsub_acr = NULL; }
 }
 
 /* নতুন নাম যা আগে নেই: "New text file.txt", "New text file 2.txt" ... */
@@ -1560,11 +1601,11 @@ static int ctx_mouse(int type, int x, int y)
     int in, r = -1, i;
     if (!ctx_open) return 0;
     if (nsub_open && x >= nsub_x && x < nsub_x + NSUB_W && y >= nsub_y && y < nsub_y + nsub_h) {   /* ধাপ ৩৩গ */
-        int k, yy = nsub_y + 4, sr = -1;
+        int k, yy = nsub_y + UG_MENU_PAD, sr = -1;
         for (k = 0; k < nsub_n; k++) {
-            if (ctx_new[k].label[0] == '-') { yy += 8; continue; }
-            if (y >= yy && y < yy + ITEM_H) sr = k;
-            yy += ITEM_H;
+            if (ctx_new[k].label[0] == '-') { yy += UG_MENU_SEP; continue; }
+            if (y >= yy && y < yy + UG_MENU_ROW) sr = k;
+            yy += UG_MENU_ROW;
         }
         if (sr != nsub_hover) { nsub_hover = sr; damage(nsub_x, nsub_y, NSUB_W, nsub_h); }
         if (type == GFX_EV_MOUSE_DOWN) ctx_skip_up = 0;
@@ -1578,7 +1619,7 @@ static int ctx_mouse(int type, int x, int y)
     in = x >= ctx_x && x < ctx_x + CTX_W && y >= ctx_y && y < ctx_y + ctx_h;
     if (in)
         for (i = 0; i < ctx_n; i++)
-            if (ctx_items[i].label[0] != '-' && y >= ctx_row_y(i) && y < ctx_row_y(i) + ITEM_H) r = i;
+            if (ctx_items[i].label[0] != '-' && y >= ctx_row_y(i) && y < ctx_row_y(i) + UG_MENU_ROW) r = i;
     if (r != ctx_hover) {
         ctx_hover = r;
         damage(ctx_x, ctx_y, CTX_W, ctx_h);
@@ -2010,10 +2051,20 @@ static const struct pin pins[] = {
 };
 #define NPINS   ((int)(sizeof(pins) / sizeof(pins[0])))
 #define PIN_X   108
-#define PIN_W   38
+#define PIN_W   (tb_icon + 20)              /* ৩৬ঙ: আইকনের মাপ অনুযায়ী (small-এ আগের ৩৮) */
 #define WIN_X   (PIN_X + NPINS * PIN_W + 12)
-#define WBTN_W  40
-#define TRAY_W  104                         /* ধাপ ২৩গ: বা/EN + নেটওয়ার্ক + শব্দ */
+#define WBTN_W  (tb_icon + 22)              /* small-এ ৪০ */
+#define TB_PAD  (tb_icon <= 18 ? 4 : tb_icon <= 32 ? 5 : 6)   /* বোতামের ওপরে-নিচে ফাঁক */
+/* ধাপ ৩৬ঙ: tray-এর আইকন (মসৃণ, rozglyph) — মাপ taskbar-এর সাথে; ঘরের চওড়া small-এ আগের মতো */
+#define TRAY_I  (tb_icon <= 18 ? 16 : tb_icon <= 32 ? 20 : 26)
+#define TC_LANG (TRAY_I + 16)                /* বা/EN (small ৩২) */
+#define TC_NET  (TRAY_I + 16)                /* LAN (৩২) */
+#define TC_SND  (TRAY_I + 24)                /* শব্দ (৪০) */
+#define TC_USB  (TRAY_I + 16)                /* ৩২ */
+#define TC_BT   (TRAY_I + 10)                /* ২৬ */
+#define TC_WIFI (TRAY_I + 10)                /* ২৬ */
+#define TC_MIC  (TRAY_I + 12)                /* ২৮ */
+#define TRAY_W  (TC_LANG + TC_NET + TC_SND)  /* ধাপ ২৩গ: বা/EN + নেটওয়ার্ক + শব্দ (small-এ ১০৪) */
 static int bn_state = -1;                  /* ধাপ ২৩গ: বাংলা টাইপ মোড */
 static char tip[96];                    /* এখন দেখানো tooltip ("" = নেই) */
 static int tip_x, tip_w;
@@ -2025,7 +2076,7 @@ static int usb_n = -1, mic_on = -1, bt_on = -1;     /* ধাপ ৩৫ক: Blue
 static int wifi_on = -1, wifi_st = -1, wifi_rssi;
 static char wifi_ssid[40], wifi_ip[20];
 static char usb_names[96];
-#define TRAY_EXTRA ((usb_n > 0 ? 32 : 0) + (mic_on > 0 ? 28 : 0) + (bt_on > 0 ? 26 : 0) + (wifi_on > 0 ? 26 : 0))
+#define TRAY_EXTRA ((usb_n > 0 ? TC_USB : 0) + (mic_on > 0 ? TC_MIC : 0) + (bt_on > 0 ? TC_BT : 0) + (wifi_on > 0 ? TC_WIFI : 0))
 #define TRAY_L     (W - TRAY_W - TRAY_EXTRA)       /* tray শুরু (বাড়তি আইকনসহ) */
 
 /* শিরোনাম "NAME" বা "... - NAME" */
@@ -2066,8 +2117,8 @@ static void win_icon(const char *t, const char **img, char *kind)
 }
 
 /* ধাপ ৩২ঘ: Modern — Start, পিন আর খোলা উইন্ডো একসাথে taskbar-এর মাঝখানে (Win11-এর মতো) */
-#define MSTART_W 40
-#define MSEARCH_W 156                           /* ধাপ ৩৪চ: Start-এর পাশে খোঁজার বাক্স (Win11-এর মতো) */
+#define MSTART_W (tb_icon + 22)                 /* ৩৬ঙ: small-এ ৪০ */
+#define MSEARCH_W (120 + 2 * tb_icon)           /* ধাপ ৩৪চ: Start-এর পাশে খোঁজার বাক্স (Win11-এর মতো); small-এ ১৫৬ */
 static int task_count(void);
 static int tb_x0(void)
 {
@@ -2079,8 +2130,8 @@ static int tb_x0(void)
 
 static void start_rect(int *x, int *y, int *w, int *h)
 {
-    *y = H - TASK_H + 4;
-    *h = TASK_H - 7;
+    *y = H - TASK_H + TB_PAD;
+    *h = TASK_H - 2 * TB_PAD + 1;
     if (modern()) { *x = tb_x0(); *w = MSTART_W - 4; }
     else { *x = 4; *w = 96; }
 }
@@ -2104,9 +2155,9 @@ static int in_search(int px, int py)
 static void pin_rect(int p, int *x, int *y, int *w, int *h)
 {
     *x = (modern() ? tb_x0() + MSTART_W + MSEARCH_W - PIN_X : 0) + PIN_X + p * PIN_W;   /* ৩৪চ: খোঁজার বাক্সের পরে */
-    *y = H - TASK_H + 4;
+    *y = H - TASK_H + TB_PAD;
     *w = PIN_W - 4;
-    *h = TASK_H - 7;
+    *h = TASK_H - 2 * TB_PAD + 1;
 }
 
 /* k-তম (পিনের বাইরের) উইন্ডোর বোতাম; জায়গা না থাকলে 0 */
@@ -2114,9 +2165,9 @@ static int taskbar_button_rect(int k, int n, int *x, int *y, int *w, int *h)
 {
     (void)n;
     *x = (modern() ? tb_x0() + MSTART_W + MSEARCH_W + NPINS * PIN_W + 8 - WIN_X : 0) + WIN_X + k * WBTN_W;   /* ধাপ ৩২ঘ/৩৪চ */
-    *y = H - TASK_H + 4;
+    *y = H - TASK_H + TB_PAD;
     *w = WBTN_W - 4;
-    *h = TASK_H - 7;
+    *h = TASK_H - 2 * TB_PAD + 1;
     return *x + *w <= TRAY_L - 6;                /* ৩৪চ: বাড়তি tray আইকনের আগে থামা */
 }
 
@@ -2268,100 +2319,73 @@ static void update_net(void)
     }
 }
 
+/* ধাপ ৩৬ঙ: tray-এর লেখার (বা/EN) ফন্ট — বড় taskbar-এ বড় অক্ষর; small-এ আগের মতো ডিফল্ট */
+static gfx_font *tray_font;
+static int tray_font_px;
+
+static gfx_font *tray_text_font(void)
+{
+    int px = TRAY_I <= 16 ? 0 : TRAY_I <= 20 ? 17 : 20;
+    if (px != tray_font_px) {
+        if (tray_font) gfx_font_free(tray_font);
+        tray_font = px ? gfx_font_system(0, px) : NULL;
+        tray_font_px = px;
+    }
+    return tray_font;
+}
+
+/* ধাপ ৩৬ঙ: সব tray-আইকন rozglyph দিয়ে মসৃণ (আগে পিক্সেলের রেখা), মাপ taskbar অনুযায়ী; অর্থ আর রং আগের মতো */
 static void draw_tray(void)
 {
-    int x = W - TRAY_W + 6, y = H - TASK_H + 7;
+    int ti = TRAY_I, gy = H - TASK_H + (TASK_H - ti) / 2, x = W - TRAY_W;
+    uint32_t red = GFX_RGB(220, 80, 70);
     {                                            /* ধাপ ৩৪চ: USB (প্লাগ) আর মাইক আইকন */
-        int ex = TRAY_L + 6;
+        int ex = TRAY_L;
         if (TRAY_EXTRA) gfx_vline(S, TRAY_L, H - TASK_H + 5, TASK_H - 10, T->dark);
-        if (usb_n > 0) {                         /* USB প্লাগ: ওপরে মাথা, নিচে দাঁড় আর দুই ডাল */
-            uint32_t c = T->text;
-            gfx_rect(S, ex + 5, y, 8, 5, c);
-            gfx_fill_rect(S, ex + 7, y + 1, 1, 2, c);
-            gfx_fill_rect(S, ex + 10, y + 1, 1, 2, c);
-            gfx_fill_rect(S, ex + 8, y + 5, 2, 10, c);
-            gfx_line(S, ex + 9, y + 10, ex + 4, y + 7, c);
-            gfx_line(S, ex + 9, y + 12, ex + 14, y + 9, c);
-            gfx_fill_rect(S, ex + 3, y + 6, 2, 2, c);
-            gfx_fill_rect(S, ex + 13, y + 8, 2, 2, c);
+        if (usb_n > 0) {                         /* USB-এর চিহ্ন; একাধিক হলে পাশে সংখ্যা */
+            ug_glyph(S, UG_USB, ex + (TC_USB - ti) / 2 - (usb_n > 1 ? 4 : 0), gy, ti, T->text);
             if (usb_n > 1) {
                 char t[8];
                 snprintf(t, sizeof(t), "%d", usb_n);
-                gfx_text(S, NULL, ex + 17, y + 3, t, T->text_dim);
+                gfx_text(S, NULL, ex + TC_USB - 12, gy + ti - 14, t, T->text_dim);
             }
-            ex += 32;
+            ex += TC_USB;
         }
         if (bt_on > 0) {                         /* ধাপ ৩৫ক: Bluetooth-এর চিহ্ন (ᛒ) */
-            uint32_t c = T->text;
-            int bx = ex + 9;
-            gfx_line(S, bx, y, bx, y + 15, c);
-            gfx_line(S, bx, y, bx + 5, y + 4, c);
-            gfx_line(S, bx + 5, y + 4, bx - 4, y + 11, c);
-            gfx_line(S, bx, y + 15, bx + 5, y + 11, c);
-            gfx_line(S, bx + 5, y + 11, bx - 4, y + 4, c);
-            ex += 26;
+            ug_glyph(S, UG_BLUETOOTH, ex + (TC_BT - ti) / 2, gy, ti, T->text);
+            ex += TC_BT;
         }
-        if (wifi_on > 0) {                       /* ধাপ ৩৬ঘ: WiFi — ৪টা দাগ; সংকেত অনুযায়ী ভরা, হলুদ = যুক্ত হচ্ছে/ঠিকানা নেই */
-            int bars = wifi_st == 2 ? (wifi_rssi >= -55 ? 4 : wifi_rssi >= -67 ? 3 : wifi_rssi >= -75 ? 2 : 1) : 0, b;
+        if (wifi_on > 0) {                       /* ধাপ ৩৬ঘ: WiFi — সংকেত অনুযায়ী দাগ, হলুদ = যুক্ত হচ্ছে/ঠিকানা নেই */
+            int bars = wifi_st == 2 ? (wifi_rssi >= -55 ? 4 : wifi_rssi >= -67 ? 3 : wifi_rssi >= -75 ? 2 : 1) : wifi_st == 1 ? 2 : 0;
             uint32_t on = wifi_st == 2 && wifi_ip[0] ? T->text : wifi_st >= 1 ? GFX_RGB(235, 190, 60) : T->text_dim;
-            for (b = 0; b < 4; b++) {
-                int bh = 4 + b * 4, bx2 = ex + 3 + b * 5;
-                if (b < bars || (wifi_st == 1 && b < 2)) gfx_fill_rect(S, bx2, y + 16 - bh, 3, bh, on);
-                else gfx_rect(S, bx2, y + 16 - bh, 3, bh, T->text_dim);
-            }
-            ex += 26;
+            ug_wifi(S, ex + (TC_WIFI - ti) / 2, gy, ti, bars, on, ug_mix(T->text_dim, T->taskbar, 35));
+            ex += TC_WIFI;
         }
-        if (mic_on > 0) {                        /* মাইক: গোল মাথা, ধনুক, দাঁড় */
-            uint32_t c = T->text;
-            gfx_fill_round_rect(S, ex + 6, y, 6, 10, 3, c);
-            gfx_line(S, ex + 3, y + 6, ex + 4, y + 10, c);
-            gfx_line(S, ex + 15, y + 6, ex + 14, y + 10, c);
-            gfx_line(S, ex + 4, y + 10, ex + 9, y + 13, c);
-            gfx_line(S, ex + 14, y + 10, ex + 9, y + 13, c);
-            gfx_fill_rect(S, ex + 8, y + 13, 2, 3, c);
-            gfx_fill_rect(S, ex + 5, y + 15, 8, 1, c);
-        }
+        if (mic_on > 0)                          /* মাইক */
+            ug_glyph(S, UG_MIC, ex + (TC_MIC - ti) / 2, gy, ti, T->text);
     }
     /* ধাপ ২৪ক: LAN আইকনের রং — সাদা = চালু, হলুদ = লিংক আছে ঠিকানা নেই,
      * লাল = তার/লিংক নেই, ধূসর = কার্ড নেই */
     uint32_t c = net_state == 3 ? T->text : net_state == 2 ? GFX_RGB(235, 190, 60) :
-                 net_state == 1 ? GFX_RGB(220, 80, 70) : T->text_dim;
+                 net_state == 1 ? red : T->text_dim;
     gfx_vline(S, W - TRAY_W, H - TASK_H + 5, TASK_H - 10, T->dark);
     /* ধাপ ২৩গ: টাইপের ভাষা — বা (অভ্র phonetic) / EN */
     {
         const char *lg = bn_state == 1 ? "বা" : "EN";
-        gfx_text(S, NULL, x + 12 - gfx_text_width(NULL, lg) / 2, y, lg, bn_state == 1 ? T->accent : T->text_dim);
+        gfx_font *f = tray_text_font();
+        int fh = gfx_font_height(f);
+        if (fh <= 0) fh = 16;
+        gfx_text(S, f, x + (TC_LANG - gfx_text_width(f, lg)) / 2, H - TASK_H + (TASK_H - fh) / 2, lg,
+                 bn_state == 1 ? T->accent : T->text_dim);
     }
-    x += 32;
-    /* ধাপ ২৪ক: নেটওয়ার্ক = LAN (RJ45) পোর্ট: বাক্স, ভেতরে ৪টা পিন, নিচে খাঁজ;
-     * লিংক বা কার্ড না থাকলে ওপরে লাল x */
-    gfx_rect(S, x + 1, y + 1, 16, 11, c);
-    gfx_rect(S, x + 2, y + 2, 14, 9, c);
-    gfx_fill_rect(S, x + 5, y + 4, 1, 3, c);
-    gfx_fill_rect(S, x + 8, y + 4, 1, 3, c);
-    gfx_fill_rect(S, x + 10, y + 4, 1, 3, c);
-    gfx_fill_rect(S, x + 13, y + 4, 1, 3, c);
-    gfx_fill_rect(S, x + 6, y + 12, 6, 3, c);
-    if (net_state < 2) {
-        uint32_t xr = GFX_RGB(220, 80, 70);
-        gfx_thick_line(S, x + 12, y + 8, x + 18, y + 14, 2, xr);
-        gfx_thick_line(S, x + 18, y + 8, x + 12, y + 14, 2, xr);
-    }
+    x += TC_LANG;
+    /* ধাপ ২৪ক: নেটওয়ার্ক = LAN (RJ45) পোর্ট; লিংক বা কার্ড না থাকলে কোণে লাল x */
+    ug_glyph(S, UG_LAN, x + (TC_NET - ti) / 2, gy, ti, c);
+    if (net_state < 2) ug_glyph(S, UG_XMARK, x + (TC_NET - ti) / 2 + ti / 2, gy + ti / 2, ti / 2 + 1, red);
     /* শব্দ: স্পিকার; ড্রাইভার নেই বা mute হলে লাল x, নইলে ভলিউম অনুযায়ী ১–৩টা ঢেউ (ধাপ ৩৩খ) */
-    x += 32;
-    {
-        uint32_t sc = snd_vol < 0 ? T->text_dim : T->text;
-        gfx_fill_rect(S, x + 1, y + 5, 4, 6, sc);
-        gfx_fill_triangle(S, x + 4, y + 8, x + 10, y + 2, x + 10, y + 14, sc);
-        if (snd_vol <= 0) {
-            gfx_line(S, x + 12, y + 5, x + 17, y + 11, GFX_RGB(220, 80, 70));
-            gfx_line(S, x + 17, y + 5, x + 12, y + 11, GFX_RGB(220, 80, 70));
-        } else {
-            gfx_line(S, x + 12, y + 6, x + 12, y + 10, sc);
-            if (snd_vol > 33) { gfx_line(S, x + 14, y + 4, x + 15, y + 8, sc); gfx_line(S, x + 15, y + 8, x + 14, y + 12, sc); }
-            if (snd_vol > 66) { gfx_line(S, x + 17, y + 2, x + 18, y + 8, sc); gfx_line(S, x + 18, y + 8, x + 17, y + 14, sc); }
-        }
-    }
+    x += TC_NET;
+    ug_speaker(S, x + (TC_SND - ti) / 2, gy, ti, snd_vol <= 0 ? -1 : snd_vol > 66 ? 3 : snd_vol > 33 ? 2 : 1,
+               snd_vol < 0 ? T->text_dim : T->text, red);
 }
 
 /* ধাপ ৩২ঘ: Modern taskbar — সমতল, মাঝখানে; হোভার/সক্রিয় = গোল হালকা পটভূমি, চালু = ছোট নীল দাগ */
@@ -2381,20 +2405,24 @@ static void draw_taskbar_modern(void)
     gfx_hline(S, 0, H - TASK_H, W, T->line);
     start_rect(&sx, &sy, &sw, &sh);
     tb_cell(sx, sy, sw, sh, menu_open, in_start(mx, my));
-    {                                            /* Start: চার খোপের লোগো (accent রঙে) */
-        int cx = sx + sw / 2, cy = sy + sh / 2;
-        gfx_fill_rect(S, cx - 8, cy - 8, 7, 7, T->accent);
-        gfx_fill_rect(S, cx + 1, cy - 8, 7, 7, T->accent);
-        gfx_fill_rect(S, cx - 8, cy + 1, 7, 7, T->accent);
-        gfx_fill_rect(S, cx + 1, cy + 1, 7, 7, T->accent);
+    {                                            /* Start: চার খোপের লোগো (accent রঙে); ৩৬ঙ: মাপ আইকনের সাথে */
+        int cx = sx + sw / 2, cy = sy + sh / 2, q = tb_icon * 7 / 18, g = tb_icon <= 18 ? 1 : 2;
+        int lo = q + g / 2 + (g & 1), hi = (g + 1) / 2;    /* small: আগের মতো −৮ আর +১ */
+        gfx_fill_rect(S, cx - lo, cy - lo, q, q, T->accent);
+        gfx_fill_rect(S, cx + hi, cy - lo, q, q, T->accent);
+        gfx_fill_rect(S, cx - lo, cy + hi, q, q, T->accent);
+        gfx_fill_rect(S, cx + hi, cy + hi, q, q, T->accent);
     }
     {                                            /* ধাপ ৩৪চ: খোঁজার বাক্স — চাপলে Start খোলে, সেখানে লিখলেই খোঁজা */
-        int bx = sx + MSTART_W, by = sy + 2, bw = MSEARCH_W - 6, bh = sh - 4, hov = in_search(mx, my);
-        gfx_fill_round_rect(S, bx, by, bw, bh, bh / 2, hov ? T->face_hover : T->face);
-        gfx_round_rect(S, bx, by, bw, bh, bh / 2, T->light2);
-        gfx_circle(S, bx + 15, by + bh / 2 - 1, 5, T->text_dim);
-        gfx_thick_line(S, bx + 19, by + bh / 2 + 3, bx + 23, by + bh / 2 + 7, 2, T->text_dim);
-        gfx_text(S, NULL, bx + 30, by + (bh - 16) / 2, menu_open && mq_len ? mq : "Search", T->text_dim);
+        /* ৩৬ঙ: বড় taskbar-এ বাক্স বড় কিন্তু বোতামের চেয়ে নিচু (Win11-এর মতো), মসৃণ কোণ আর খোঁজার চিহ্ন */
+        int bx = sx + MSTART_W, bw = MSEARCH_W - 6, bh = sh - 4, by, hov = in_search(mx, my), gi;
+        if (bh > tb_icon / 2 + 14) bh = tb_icon / 2 + 14;
+        by = sy + (sh - bh) / 2;
+        gi = bh > 30 ? 20 : 14;
+        ug_fill_rrect(S, bx, by, bw, bh, bh / 2, hov ? T->face_hover : T->face);
+        ug_stroke_rrect(S, bx, by, bw, bh, bh / 2, T->light2);
+        ug_glyph(S, UG_SEARCH, bx + bh / 2 - 2, by + (bh - gi) / 2, gi, T->text_dim);
+        gfx_text(S, NULL, bx + bh / 2 + gi + 4, by + (bh - 16) / 2, menu_open && mq_len ? mq : "Search", T->text_dim);
     }
     for (p = 0; p < NPINS; p++) {
         int x, y, w, h, running = 0, active = 0, hov;
@@ -2403,7 +2431,7 @@ static void draw_taskbar_modern(void)
             if (wins[i].used && win_pin(i) == p) { running = 1; if (i == focus && !wins[i].minimized) active = 1; }
         hov = mx >= x && mx < x + w && my >= y && my < y + h;
         tb_cell(x, y, w, h, active, hov);
-        ui_draw_icon(S, x + (w - 18) / 2, y + (h - 18) / 2 - 1, 18, pins[p].image, pins[p].kind);
+        ui_draw_icon(S, x + (w - tb_icon) / 2, y + (h - tb_icon) / 2 - 1, tb_icon, pins[p].image, pins[p].kind);
         if (running) gfx_fill_rect(S, x + w / 2 - (active ? 7 : 3), y + h - 2, active ? 14 : 6, 2, active ? T->accent : T->text_dim);
     }
     for (i = 0; i < MAXWIN; i++) {
@@ -2416,7 +2444,7 @@ static void draw_taskbar_modern(void)
         active = i == focus && !wins[i].minimized;
         tb_cell(x, y, w, h, active, hov);
         win_icon(wins[i].title, &img, &kind);
-        ui_draw_icon(S, x + (w - 18) / 2, y + (h - 18) / 2 - 1, 18, img, kind);
+        ui_draw_icon(S, x + (w - tb_icon) / 2, y + (h - tb_icon) / 2 - 1, tb_icon, img, kind);
         gfx_fill_rect(S, x + w / 2 - (active ? 7 : 3), y + h - 2, active ? 14 : 6, 2, active ? T->accent : T->text_dim);
     }
     draw_tray();
@@ -2429,11 +2457,16 @@ static void draw_taskbar(void)
     if (modern()) { draw_taskbar_modern(); return; }
     gfx_fill_rect(S, 0, H - TASK_H, W, TASK_H, T->taskbar);
     gfx_hline(S, 0, H - TASK_H, W, T->line);
-    ui_button(S, 4, H - TASK_H + 4, 96, TASK_H - 7, NULL,
+    ui_button(S, 4, H - TASK_H + TB_PAD, 96, TASK_H - 2 * TB_PAD + 1, NULL,
               menu_open ? UI_DOWN : start_hover ? UI_HOVER : UI_NORMAL);
-    gfx_fill_circle(S, 18, H - TASK_H / 2 + 1, 6, T->accent);
-    gfx_fill_circle(S, 18, H - TASK_H / 2 + 1, 3, T->taskbar);
-    gfx_text(S, NULL, 30, H - TASK_H + 8, "Start", T->text);
+    if (tb_icon <= 18) {                         /* small: আগের মতো হুবহু */
+        gfx_fill_circle(S, 18, H - TASK_H / 2 + 1, 6, T->accent);
+        gfx_fill_circle(S, 18, H - TASK_H / 2 + 1, 3, T->taskbar);
+    } else {                                     /* ৩৬ঙ: বড় taskbar-এ মসৃণ, একটু বড় বৃত্ত */
+        ug_fill_circle(S, 21.0f, H - TASK_H / 2.0f + 1, 9.0f, T->accent);
+        ug_fill_circle(S, 21.0f, H - TASK_H / 2.0f + 1, 4.5f, T->taskbar);
+    }
+    gfx_text(S, NULL, tb_icon <= 18 ? 30 : 36, H - TASK_H / 2 - 7, "Start", T->text);
     /* পিন */
     for (p = 0; p < NPINS; p++) {
         int x, y, w, h, running = 0, active = 0, hov;
@@ -2442,7 +2475,7 @@ static void draw_taskbar(void)
             if (wins[i].used && win_pin(i) == p) { running = 1; if (i == focus && !wins[i].minimized) active = 1; }
         hov = mx >= x && mx < x + w && my >= y && my < y + h;
         ui_button(S, x, y, w, h, NULL, active ? UI_DOWN : hov ? UI_HOVER : UI_NORMAL);
-        ui_draw_icon(S, x + (w - 18) / 2, y + (h - 18) / 2 - 1, 18, pins[p].image, pins[p].kind);
+        ui_draw_icon(S, x + (w - tb_icon) / 2, y + (h - tb_icon) / 2 - 1, tb_icon, pins[p].image, pins[p].kind);
         if (running) gfx_fill_rect(S, x + 8, y + h - 3, w - 16, 2, T->accent);
     }
     gfx_vline(S, WIN_X - 7, H - TASK_H + 6, TASK_H - 12, T->dark);
@@ -2457,7 +2490,7 @@ static void draw_taskbar(void)
         hov = mx >= x && mx < x + w && my >= y && my < y + h;
         ui_button(S, x, y, w, h, NULL, (i == focus && !wins[i].minimized) ? UI_DOWN : hov ? UI_HOVER : UI_NORMAL);
         win_icon(wins[i].title, &img, &kind);
-        ui_draw_icon(S, x + (w - 18) / 2, y + (h - 18) / 2 - 1, 18, img, kind);
+        ui_draw_icon(S, x + (w - tb_icon) / 2, y + (h - tb_icon) / 2 - 1, tb_icon, img, kind);
         if (wins[i].minimized) gfx_fill_rect(S, x + 10, y + h - 3, w - 20, 2, T->text_dim);
     }
     draw_tray();
@@ -2505,15 +2538,15 @@ static void taskbar_hover(void)
     }
     if (mx >= TRAY_L && mx < W - TRAY_W) {                    /* ধাপ ৩৪চ: USB / মাইক */
         int ux = TRAY_L;
-        if (usb_n > 0 && mx < ux + 32) {
+        if (usb_n > 0 && mx < ux + TC_USB) {
             snprintf(t, sizeof(t), "USB: %s - click to open Files", usb_names[0] ? usb_names : "device");
             set_tip(t, mx);
             return;
         }
-        if (bt_on > 0 && mx < ux + (usb_n > 0 ? 32 : 0) + 26) { set_tip("Bluetooth - click for devices, pairing and connecting", mx); return; }
+        if (bt_on > 0 && mx < ux + (usb_n > 0 ? TC_USB : 0) + TC_BT) { set_tip("Bluetooth - click for devices, pairing and connecting", mx); return; }
         {                                                     /* ধাপ ৩৬ঘ */
-            int wx = ux + (usb_n > 0 ? 32 : 0) + (bt_on > 0 ? 26 : 0);
-            if (wifi_on > 0 && mx >= wx && mx < wx + 26) {
+            int wx = ux + (usb_n > 0 ? TC_USB : 0) + (bt_on > 0 ? TC_BT : 0);
+            if (wifi_on > 0 && mx >= wx && mx < wx + TC_WIFI) {
                 if (wifi_st == 2) snprintf(t, sizeof(t), "WiFi: %s (%d dBm), %s - click for WiFi settings", wifi_ssid, wifi_rssi,
                                            wifi_ip[0] ? wifi_ip : "no address yet (DHCP)");
                 else if (wifi_st == 1) snprintf(t, sizeof(t), "WiFi: connecting to %s...", wifi_ssid);
@@ -2525,19 +2558,19 @@ static void taskbar_hover(void)
         set_tip("Microphone connected (USB) - click to record (rozrec)", mx);
         return;
     }
-    if (mx >= W - TRAY_W && mx < W - TRAY_W + 32) {          /* ধাপ ২৩গ */
+    if (mx >= W - TRAY_W && mx < W - TRAY_W + TC_LANG) {     /* ধাপ ২৩গ */
         set_tip(bn_state == 1 ? "Typing: Bangla (Avro phonetic) - click or Ctrl+Space for English"
                               : "Typing: English - click or Ctrl+Space for Bangla (Avro phonetic)", mx);
         return;
     }
-    if (mx >= W - TRAY_W + 32 && mx < W - TRAY_W + 64) {
+    if (mx >= W - TRAY_W + TC_LANG && mx < W - TRAY_W + TC_LANG + TC_NET) {
         if (net_state == 3) snprintf(t, sizeof(t), "Network: connected, %s", net_ip);
         else snprintf(t, sizeof(t), "%s", net_state == 2 ? "Network: cable connected, no address yet (DHCP)" :
                       net_state == 1 ? "Network: cable unplugged / no link" : "Network: no supported network card");
         set_tip(t, mx);
         return;
     }
-    if (mx >= W - TRAY_W + 64) {                              /* ধাপ ৩৩খ */
+    if (mx >= W - TRAY_W + TC_LANG + TC_NET) {                /* ধাপ ৩৩খ */
         char tip[96];
         if (snd_vol < 0) snprintf(tip, sizeof(tip), "Sound: no sound card driver (help sound)");
         else if (snd_vol == 0) snprintf(tip, sizeof(tip), "Sound: muted - click to unmute");
@@ -3058,9 +3091,9 @@ static void taskbar_click(int x, int y, int button)
         return;
     }
     if (x >= TRAY_L && x < W - TRAY_W) {         /* ধাপ ৩৪চ: USB → Files (/mnt), মাইক → rozrec */
-        if (usb_n > 0 && x < TRAY_L + 32) spawn("files /mnt");
-        else if (bt_on > 0 && x < TRAY_L + (usb_n > 0 ? 32 : 0) + 26) spawn("settings bluetooth");   /* ধাপ ৩৫খ (৩৫ক-তে bt scan) */
-        else if (wifi_on > 0 && x < TRAY_L + (usb_n > 0 ? 32 : 0) + (bt_on > 0 ? 26 : 0) + 26) spawn("settings wifi");   /* ধাপ ৩৬ঘ */
+        if (usb_n > 0 && x < TRAY_L + TC_USB) spawn("files /mnt");
+        else if (bt_on > 0 && x < TRAY_L + (usb_n > 0 ? TC_USB : 0) + TC_BT) spawn("settings bluetooth");   /* ধাপ ৩৫খ (৩৫ক-তে bt scan) */
+        else if (wifi_on > 0 && x < TRAY_L + (usb_n > 0 ? TC_USB : 0) + (bt_on > 0 ? TC_BT : 0) + TC_WIFI) spawn("settings wifi");   /* ধাপ ৩৬ঘ */
         else if (mic_on > 0) spawn("rozrec");
         return;
     }
@@ -3074,10 +3107,10 @@ static void taskbar_click(int x, int y, int button)
         }
     }
     if (x >= W - TRAY_W) {                       /* tray: বা/EN বদল, নেটওয়ার্ক → Settings */
-        if (x < W - TRAY_W + 32) {
+        if (x < W - TRAY_W + TC_LANG) {
             rozbn_toggle();
             update_net();
-        } else if (x < W - TRAY_W + 64) spawn("settings network");
+        } else if (x < W - TRAY_W + TC_LANG + TC_NET) spawn("settings network");
         else snd_change(1, 0);                   /* ধাপ ৩৩খ: শব্দ mute/unmute */
         return;
     }
@@ -3203,7 +3236,7 @@ static void mouse_event(const gfx_event *ev)
 
     if (exit_mouse(ev->type)) return;            /* ধাপ ৩৪চ: নিরাপদে বন্ধের প্রশ্ন */
     if (menu_open && modern() && ev->type == GFX_EV_MOUSE_WHEEL) { menu_wheel(ev->wheel); return; }   /* ধাপ ৩২চ */
-    if (ev->type == GFX_EV_MOUSE_WHEEL && my >= H - TASK_H && mx >= W - TRAY_W + 64 && snd_vol >= 0) {
+    if (ev->type == GFX_EV_MOUSE_WHEEL && my >= H - TASK_H && mx >= W - TRAY_W + TC_LANG + TC_NET && snd_vol >= 0) {
         snd_change(0, ev->wheel < 0 ? 10 : -10);       /* ধাপ ৩৩খ: tray-এর স্পিকারে চাকা = ভলিউম */
         return;
     }
@@ -3407,13 +3440,32 @@ static int conf_changed(void)
     return 1;
 }
 
+/* ধাপ ৩৬ঙ: taskbar-এর মাপ (small = আগের ৩০ px, medium, large = ডিফল্ট, ৬৪ px আইকন); বড় করা জানালা নতুন মাপে */
+static void set_taskbar_size(const char *v)
+{
+    int icon = !strcmp(v, "small") ? 18 : !strcmp(v, "medium") ? 32 : 64;
+    int h = icon == 18 ? 30 : icon == 32 ? 46 : 80, i;
+    if (icon == tb_icon && h == task_h) return;
+    tb_icon = icon;
+    task_h = h;
+    for (i = 0; i < MAXWIN; i++) {
+        struct window *w = &wins[i];
+        if (!w->used || !w->maximized) continue;
+        damage_window(w);
+        w->h = work_bottom() - w->y - BORDER;
+        damage_window(w);
+        send_msg(w->cl, WM_RESIZE, (uint32_t)w->id, w->w, w->h, 0, 0, 0, NULL);
+    }
+    damage(0, 0, W, H);
+}
+
 static void load_config(void)
 {
     FILE *f = fopen("/etc/rozos.conf", "r");
-    char line[256], wp[200] = "";
+    char line[256], wp[200] = "", tbs[16] = "large";
     int fill = 0;
     conf_changed();
-    if (!f) { set_wallpaper("", 0); return; }
+    if (!f) { set_taskbar_size(tbs); set_wallpaper("", 0); return; }
     while (fgets(line, sizeof(line), f)) {
         char *v = strchr(line, '=');
         if (line[0] == '#' || !v) continue;
@@ -3428,9 +3480,12 @@ static void load_config(void)
             snprintf(wp, sizeof(wp), "%s", v);
         } else if (!strcmp(line, "wallpaper_style")) {
             fill = !strcmp(v, "fill");
+        } else if (!strcmp(line, "taskbar_size")) {           /* ধাপ ৩৬ঙ */
+            snprintf(tbs, sizeof(tbs), "%s", v);
         }
     }
     fclose(f);
+    set_taskbar_size(tbs);
     set_wallpaper(wp, fill);
 }
 

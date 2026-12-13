@@ -34,6 +34,9 @@ Text programs from the menu open in a [[rozterm|terminal window]],
 graphics programs in their own window ([[graphics]]).
 
 == Right-click and your own icons (phase 19f) ==
+Phase 36e: the menus look like Windows 11 (round, soft shadow, blurred
+background, an icon on each row); the taskbar can be Small, Medium or
+Large (default, 64-pixel icons) in Settings > Appearance.
 Right-click the empty desktop:
   New >                phase 33c: a menu opens to the right -
     Folder             makes /home/Desktop/New folder

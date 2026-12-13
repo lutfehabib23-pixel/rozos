@@ -1635,6 +1635,29 @@ static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
             snprintf(status, sizeof(status), "Could not write " CONF ": %s", strerror(errno));
         }
     }
+    {                                            /* ধাপ ৩৬ঙ: taskbar-এর মাপ — বাছলেই বদলায় (rozwm conf দেখে) */
+        static int tbs = -1, shown = -1;
+        static const char *const tnames[3] = { "small", "medium", "large" };
+        static const char *const tlabels[3] = { "Small (icons 18 px)", "Medium (32 px)", "Large (64 px)" };
+        int ty = y + chh + 190;
+        if (tbs < 0) {
+            char v[16];
+            conf_get("taskbar_size", v, sizeof(v), "large");
+            tbs = !strcmp(v, "small") ? 0 : !strcmp(v, "medium") ? 1 : 2;
+            shown = tbs;
+        }
+        ui_label(u->s, x, ty, "Taskbar size", T->text);
+        for (i = 0; i < 3; i++) ui_do_radio(u, x + i * (cw + 16), ty + 26, tlabels[i], &tbs, i);
+        if (tbs != shown) {
+            if (conf_set("taskbar_size", tnames[tbs]) == 0) {
+                snprintf(status, sizeof(status), "Taskbar: %s", tlabels[tbs]);
+                shown = tbs;
+            } else {
+                snprintf(status, sizeof(status), "Could not write " CONF ": %s", strerror(errno));
+                tbs = shown;
+            }
+        }
+    }
 }
 
 /* ================= main ================= */

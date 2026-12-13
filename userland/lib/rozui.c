@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include "rozglyph.h"                       /* ধাপ ৩৬ঙ: Windows 11-ধাঁচের ডান-ক্লিক মেনু */
 #include "rozui.h"
 #include "rozbn.h"
 
@@ -1752,30 +1753,38 @@ int ui_passwordbox(const char *title, const char *prompt, char *buf, int size, i
 
 /* ধাপ ১৯ছ: ডান-ক্লিকের মেনু (x, y = উইন্ডোর ভেতরে, সাধারণত u.mx/u.my)। বাছাই করা আইটেমের
  * id ফেরত, বাইরে ক্লিক বা Esc = 0। id < 0 = ধূসর (চাপা যায় না), label "-" = রেখা */
+/* ধাপ ৩৬ঙ: Windows 11-ধাঁচ (rozglyph) — গোল কোণ, পেছনের জানালার ঝাপসা ছবি (Acrylic), ছায়া, সারিতে আইকন
+ * (লেখা দেখে: New, Copy, Paste, Delete, Settings …); কাজ আগের মতো (কী, Esc, বাইরে ক্লিক, ধূসর সারি) */
 int ui_popup_menu(const struct ui_menuitem *items, int n, int x, int y)
 {
     struct dlg d;
-    const struct ui_theme *t = &dark3d;
-    int answer = -1, sel = -1, w = 0, h = 6, i, first = 1;
+    gfx_surface *acr = NULL;
+    int answer = -1, sel = -1, w = 200, h = 2 * UG_MENU_PAD, i, first = 1, apx = -1, apy = -1;
     for (i = 0; i < n; i++) {
-        int tw = gfx_text_width(NULL, items[i].label) + (items[i].shortcut ? gfx_text_width(NULL, items[i].shortcut) + 24 : 0);
+        int tw;
+        if (!strcmp(items[i].label, "-")) { h += UG_MENU_SEP; continue; }
+        h += UG_MENU_ROW;
+        tw = ug_menu_width(items[i].label, items[i].shortcut, 0) + 2 * UG_MENU_PAD;
         if (tw > w) w = tw;
-        h += !strcmp(items[i].label, "-") ? 8 : 22;
     }
-    w += 40;
     dlg_open(&d, w, h);
     while (answer < 0 && ui_run(&d.u)) {
         int px = x, py = y, yy, over = -1;
         gfx_surface *s = d.u.s;
-        if (px + w > d.u.w) px = d.u.w - w;
-        if (py + h > d.u.h) py = d.u.h - h;
+        if (px + w > d.u.w - 2) px = d.u.w - 2 - w;
+        if (py + h > d.u.h - 2) py = d.u.h - 2 - h;
         if (px < 0) px = 0;
         if (py < 0) py = 0;
         if (d.snap) gfx_blit(s, 0, 0, d.snap, 0, 0, -1, -1);
-        yy = py + 3;
+        if (px != apx || py != apy) {            /* পেছনের ছবি ঝাপসা করে (জায়গা বদলালে আবার) */
+            if (acr) gfx_surface_free(acr);
+            acr = d.snap ? ug_menu_acrylic(d.snap, px, py, w, h) : NULL;
+            apx = px; apy = py;
+        }
+        yy = py + UG_MENU_PAD;
         for (i = 0; i < n; i++) {
-            int ih = !strcmp(items[i].label, "-") ? 8 : 22;
-            if (ih == 22 && items[i].id > 0 && d.u.mx >= px && d.u.mx < px + w && d.u.my >= yy && d.u.my < yy + ih) over = i;
+            int ih = !strcmp(items[i].label, "-") ? UG_MENU_SEP : UG_MENU_ROW;
+            if (ih == UG_MENU_ROW && items[i].id > 0 && d.u.mx >= px && d.u.mx < px + w && d.u.my >= yy && d.u.my < yy + ih) over = i;
             yy += ih;
         }
         if (over >= 0) sel = over;
@@ -1795,22 +1804,20 @@ int ui_popup_menu(const struct ui_menuitem *items, int n, int x, int y)
         }
         if (d.u.closing) { close_flag = 1; answer = 0; }
         first = 0;
-        ui_panel(s, px, py, w, h, t->face, 1);
-        yy = py + 3;
+        ug_menu_frame(s, px, py, w, h, acr);
+        yy = py + UG_MENU_PAD;
         for (i = 0; i < n; i++) {
             if (!strcmp(items[i].label, "-")) {
-                ui_separator(s, px + 4, yy + 3, w - 8);
-                yy += 8;
+                ug_menu_sep(s, px + UG_MENU_PAD, yy, w - 2 * UG_MENU_PAD);
+                yy += UG_MENU_SEP;
                 continue;
             }
-            if (items[i].id > 0) ui_menu_item(s, px + 3, yy, w - 6, 22, items[i].label, i == sel);
-            else gfx_text(s, NULL, px + 13, yy + 3, items[i].label, t->text_dim);
-            if (items[i].shortcut)
-                gfx_text(s, NULL, px + w - 10 - gfx_text_width(NULL, items[i].shortcut), yy + 3, items[i].shortcut,
-                         i == sel ? GFX_WHITE : t->text_dim);
-            yy += 22;
+            ug_menu_row(s, px + UG_MENU_PAD, yy, w - 2 * UG_MENU_PAD, items[i].label, items[i].shortcut,
+                        i == sel && items[i].id > 0, items[i].id <= 0, 0, -2);
+            yy += UG_MENU_ROW;
         }
     }
+    if (acr) gfx_surface_free(acr);
     if (answer < 0) answer = 0;
     dlg_close(&d);
     return answer;
