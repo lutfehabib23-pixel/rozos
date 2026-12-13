@@ -66,6 +66,36 @@ flag, pin. Flagged mail has a yellow tint.
 Pins live only on this computer (~/.config/rozmail/pins.txt); the look
 is kept in ~/.config/rozmail/ui.conf.
 
+== Calendar (rozmail 2.1) ==
+Click the calendar icon on the left edge (Ctrl+2; Ctrl+1 = back to
+Mail), or start it with `rozmail --calendar`. Your appointments stay on
+this computer, in ~/.config/rozmail/calendar.ics (the normal iCalendar
+format - other calendar programs can open it).
+  New event     the blue button (or New mail > the arrow > Event, or
+                Ctrl+N in the calendar): title, start and end (date like
+                2026-12-13, time like 09:30 or 2:15 pm), All day, Repeat
+                (every day / week / month / year), Reminder, Location,
+                Colour, Notes. Enter or Save keeps it.
+  Day / Week / Month   the buttons, or D, W, M; T = today; Page Up /
+                Page Down (or the arrows) = back / forward
+  In Day and Week: double-click a time to add an event there; drag an
+  event to move it (15-minute steps, to another day too); drag its
+  bottom edge to make it longer or shorter; click it to change it.
+  In Month: double-click a day to add an event; "+2 more" opens the day.
+  Left: a small month (click a day) and Upcoming (the next two weeks).
+  Import / Export (the folder and disk icons): .ics files.
+The top bar shows your next appointment ("Lunch with Aiko - in 30 min");
+click it to see it in the calendar.
+
+Reminders: the panel helper (`rozmail --tray`) opens a small window with
+a short sound at the reminder time - Open calendar or Dismiss. Each
+reminder comes once.
+
+Invitations: a mail with an invitation (Gmail, Outlook ...) shows a
+card above the text with Accept / Tentative / Decline. Your answer puts
+the event in your calendar (or removes it) and mails the organizer a
+reply (invite.ics). A cancelled event shows "Remove from calendar".
+
 == Writing ==
 To, Cc (and Bcc), Subject, the text, "Attach file..." (Ctrl+O).
 Ctrl+Enter or Send. Ctrl+Space switches to Bangla typing ([[bangla]]).

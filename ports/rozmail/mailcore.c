@@ -1558,7 +1558,7 @@ static const char *mime_type_for(const char *name)
 {
     static const struct { const char *ext, *type; } T[] = {
         { ".txt", "text/plain" }, { ".c", "text/plain" }, { ".h", "text/plain" }, { ".cpp", "text/plain" },
-        { ".md", "text/plain" }, { ".csv", "text/csv" }, { ".html", "text/html" }, { ".htm", "text/html" },
+        { ".md", "text/plain" }, { ".ics", "text/calendar" }, { ".csv", "text/csv" }, { ".html", "text/html" }, { ".htm", "text/html" },
         { ".png", "image/png" }, { ".jpg", "image/jpeg" }, { ".jpeg", "image/jpeg" }, { ".gif", "image/gif" },
         { ".bmp", "image/bmp" }, { ".pdf", "application/pdf" }, { ".zip", "application/zip" },
         { ".gz", "application/gzip" }, { ".tar", "application/x-tar" },
@@ -2065,7 +2065,7 @@ static void parse_entity(const char *p, size_t n, struct mc_view *v, struct mbuf
         if (ct_param(ct, "boundary", bnd, sizeof(bnd)) && (cnt = split_multipart(body, bl, bnd, &st, &ln)) > 0) {
             if (!strcmp(ctype, "multipart/alternative")) {
                 /* plain থাকলে সেটা (লেখার জন্য ভালো), নইলে html, নইলে শেষটা */
-                int pick = -1, html = -1;
+                int pick = -1, html = -1, cal = -1;
                 for (i = 0; i < cnt; i++) {
                     size_t h2, b2;
                     const char *bb;
@@ -2074,10 +2074,12 @@ static void parse_entity(const char *p, size_t n, struct mc_view *v, struct mbuf
                     c2 = hdr_get(st[i], h2, "Content-Type");
                     if (!c2 || !ci_ncmp(c2, "text/plain", 10)) { if (b2 > 2) pick = i; }
                     else if (!ci_ncmp(c2, "text/html", 9) || !ci_ncmp(c2, "multipart/", 10)) { if (html < 0 || !ci_ncmp(c2, "multipart/", 10)) html = i; }
+                    else if (!ci_ncmp(c2, "text/calendar", 13)) cal = i;     /* rozmail 2.0: আমন্ত্রণ */
                     free(c2);
                 }
                 if (pick < 0) pick = html >= 0 ? html : cnt - 1;
                 parse_entity(st[pick], ln[pick], v, text, depth + 1, in_related);
+                if (cal >= 0 && cal != pick) parse_entity(st[cal], ln[cal], v, text, depth + 1, 0);   /* invite.ics অংশ হিসেবে */
                 /* বিকল্পের ভেতরে related-এর ছবি থাকলে (html বাছাই না হলেও) — বাদ */
             } else {
                 for (i = 0; i < cnt; i++)
@@ -2097,6 +2099,7 @@ static void parse_entity(const char *p, size_t n, struct mc_view *v, struct mbuf
             char nm[256];
             if (fname[0]) snprintf(nm, sizeof(nm), "%s", fname);
             else if (!strcmp(ctype, "message/rfc822")) snprintf(nm, sizeof(nm), "message-%d.eml", v->nparts + 1);
+            else if (!strcmp(ctype, "text/calendar")) snprintf(nm, sizeof(nm), "invite.ics");
             else {
                 const char *sl = strchr(ctype, '/');
                 snprintf(nm, sizeof(nm), "part-%d.%s", v->nparts + 1, sl && strlen(sl + 1) < 8 ? sl + 1 : "bin");

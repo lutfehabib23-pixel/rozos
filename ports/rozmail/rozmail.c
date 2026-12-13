@@ -6,6 +6,9 @@
  *      Move to, মোছা/সরানো ৬ সেকেন্ড Undo (তারপর সার্ভারে), হোভারে সারির বোতাম, ফিল্টার, ঘন তালিকা,
  *      পড়ার পাতা ডানে বা নিচে, প্যানেল টেনে চওড়া, মসৃণ স্ক্রল; পছন্দ ~/.config/rozmail/ui.conf, পিন pins.txt।
  *      আগের মেনুর সব কিছু "…" বোতাম আর F10-এ; সব শর্টকাট আগের মতো।
+ * 2.1 (ভাগ ২): Calendar (calendar.c) — বাঁয়ের সারিতে আইকন, Day/Week/Month, appointment-এর কার্ড, reminder
+ *      (`--tray` দেখে, `--remind UID START` ছোট জানালা + শব্দ), .ics import/export, মেইলের আমন্ত্রণে
+ *      Accept/Tentative/Decline (আয়োজককে METHOD:REPLY), ওপরে পরের appointment, `rozmail --calendar`।
  *
  * 1.1: কয়েকটা মেইল একসাথে বাছাই (Ctrl/Shift+ক্লিক, Ctrl+A, Shift+তীর) — Delete/Mark read একবারে;
  *      Windows-এর মতো হালকা রং (সাদা পড়ার পাতা, হালকা ধূসর তালিকা, কালো লেখা);
@@ -33,11 +36,13 @@
 #include <dirent.h>
 #include <math.h>                  /* ধাপ ৩৩গ: আইকন */
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <rozos.h>
 #include <rozui.h>
 #include <rozgfx.h>
 #include "mailcore.h"
 #include "rmgfx.h"                /* 2.0: মসৃণ আঁকা, আইকন, থিমের রং */
+#include "calendar.h"              /* 2.0 ভাগ ২: Calendar */
 
 #define APP        "rozmail"
 #define VERSION    "2.0"
@@ -411,6 +416,17 @@ static int tray_main(void)
                     next = now + 5 * 60;
                 } else next = now + (now - started < 180 ? 10 : 60);   /* বুটের পরে নেট দেরিতে আসে */
             }
+        }
+        {   /* 2.0 ভাগ ২: appointment-এর reminder — ছোট জানালা আর শব্দ */
+            struct cal_ev ev;
+            long os;
+            if (cal_reminder_due(now, &ev, &os) && fork() == 0) {
+                char a[24];
+                snprintf(a, sizeof a, "%ld", os);
+                execl(SELF_BIN, SELF_BIN, "--remind", ev.uid, a, (char *)NULL);
+                _exit(127);
+            }
+            while (waitpid(-1, NULL, WNOHANG) > 0) { }
         }
         sleep(5);
     }
@@ -2467,6 +2483,113 @@ static void draw_list(ui_ctx *u, int x, int y, int w, int h, const char **hint)
     }
 }
 
+static int g_mode;                          /* 2.0 ভাগ ২: 0 Mail, 1 Calendar */
+
+/* ---------- 2.0 ভাগ ২: মেইলের আমন্ত্রণ (.ics) ---------- */
+static long g_inv_uid = -1;
+static int g_inv_ok;
+static struct cal_ev g_inv;
+static char g_inv_method[24];
+
+static void invite_check(void)
+{
+    int i;
+    if (g_inv_uid == g_view_uid) return;
+    g_inv_uid = g_view_uid;
+    g_inv_ok = 0;
+    for (i = 0; i < g_view.nparts; i++) {
+        const struct mc_part *p = &g_view.parts[i];
+        const char *dot = strrchr(p->name, '.');
+        char tmp[64], err[200];
+        FILE *f;
+        if (strncasecmp(p->type, "text/calendar", 13) && strncasecmp(p->type, "application/ics", 15) && !(dot && !strcasecmp(dot, ".ics"))) continue;
+        if (p->lazy == 1 || !p->data) continue;               /* বড় মেইলে না নামানো — অ্যাটাচমেন্ট হিসেবেই খোলা যায় */
+        snprintf(tmp, sizeof tmp, "/tmp/.rozmail-inv-%d.ics", (int)getpid());
+        if (mc_part_save(p, tmp, err) < 0) continue;
+        if ((f = fopen(tmp, "rb")) != NULL) {
+            static char buf[65536];
+            size_t n = fread(buf, 1, sizeof buf - 1, f);
+            fclose(f);
+            buf[n] = '\0';
+            if (cal_parse_invite(buf, n, &g_inv, g_inv_method, sizeof g_inv_method) == 0) g_inv_ok = 1;
+        }
+        unlink(tmp);
+        if (g_inv_ok) break;
+    }
+}
+
+/* RSVP: ক্যালেন্ডারে রাখা/সরানো আর আয়োজককে উত্তর (পেছনে আলাদা প্রক্রিয়ায় পাঠানো) */
+static void invite_answer(const char *partstat)
+{
+    char org[300] = "", path[80], subj[300], body[400];
+    const char *lt = strchr(g_inv.org, '<'), *gt = lt ? strchr(lt, '>') : NULL;
+    pid_t p;
+    if (!strcmp(partstat, "DECLINED")) cal_remove_uid(g_inv.uid);
+    else { g_inv.status = !strcmp(partstat, "TENTATIVE"); cal_add_event(&g_inv); }
+    cal_save();
+    if (lt && gt) snprintf(org, sizeof org, "%.*s", (int)(gt - lt - 1), lt + 1);
+    else snprintf(org, sizeof org, "%s", g_inv.org);
+    if (!org[0] || !strchr(org, '@')) { toast(!strcmp(partstat, "DECLINED") ? "Removed from your calendar." : "Added to your calendar.", 0); return; }
+    snprintf(path, sizeof path, "/tmp/.rozmail-reply-%ld", (long)time(NULL));
+    mkdir(path, 0700);
+    strcat(path, "/invite.ics");                     /* অ্যাটাচমেন্টের নাম invite.ics */
+    if (cal_write_reply(path, &g_inv, g_acct.email, partstat) < 0) { toast("Could not write the reply.", 0); return; }
+    snprintf(subj, sizeof subj, "%s: %s", !strcmp(partstat, "ACCEPTED") ? "Accepted" : !strcmp(partstat, "TENTATIVE") ? "Tentative" : "Declined", g_inv.title);
+    snprintf(body, sizeof body, "%s has %s the invitation \"%s\".\n\n-- sent from rozmail on rozOS\n", g_acct.name[0] ? g_acct.name : g_acct.email,
+             !strcmp(partstat, "ACCEPTED") ? "accepted" : !strcmp(partstat, "TENTATIVE") ? "tentatively accepted" : "declined", g_inv.title);
+    p = fork();
+    if (p == 0) {
+        struct mc_outmsg m;
+        char err[300];
+        const char *att[2];
+        att[0] = path; att[1] = NULL;
+        memset(&m, 0, sizeof m);
+        m.to = org; m.subject = subj; m.body = body; m.attach = att;
+        _exit(smtp_send(&g_acct, &m, err, NULL, NULL) < 0 ? 1 : 0);
+    }
+    toast(!strcmp(partstat, "DECLINED") ? "Declined - the organizer is told." : "Saved in your calendar - the organizer is told.", 0);
+}
+
+static int draw_invite(ui_ctx *u, int x, int ty, int w, const char **hint)
+{
+    gfx_surface *S = u->s;
+    char when[200], line[400];
+    int h = 96, have, cancel, bx;
+    invite_check();
+    if (!g_inv_ok) return ty;
+    have = cal_has_uid(g_inv.uid);
+    cancel = !strcasecmp(g_inv_method, "CANCEL");
+    rm_fill_rrect(S, x + 20, ty, w - 40, h, P.radius ? 8 : 0, rm_mix(P.page, P.accent, 8));
+    rm_stroke_rrect(S, x + 20, ty, w - 40, h, P.radius ? 8 : 0, rm_mix(P.page, P.accent, 35));
+    rm_icon(S, RI_CALENDAR, x + 34, ty + 14, 28, P.accent);
+    fit_text(g_bold ? g_bold : g_font, g_inv.title[0] ? g_inv.title : "(invitation)", w - 120, line, sizeof line);
+    text_bold(S, g_bold, g_font, x + 76, ty + 10, line, P.text);
+    cal_format_when(&g_inv, g_inv.start, g_inv.end, when, sizeof when);
+    fit_text(g_small, when, w - 120, line, sizeof line);
+    gfx_text(S, g_small, x + 76, ty + 32, line, P.text2);
+    snprintf(when, sizeof when, "%s%s%s", g_inv.loc, g_inv.loc[0] && g_inv.org[0] ? "  \xC2\xB7  " : "", g_inv.org);
+    fit_text(g_small, when, w - 120, line, sizeof line);
+    gfx_text(S, g_small, x + 76, ty + 50, line, P.dim);
+    bx = x + 76;
+    if (have && !cancel) {                                   /* ওপরে ডানে */
+        int iw = gfx_text_width(g_small, "In your calendar");
+        gfx_text(S, g_small, x + w - 34 - iw, ty + 12, "In your calendar", P.accent);
+    }
+    if (cancel) {
+        gfx_text(S, g_small, bx, ty + 72, "This event was cancelled.", P.flag);
+        if (have && ui_do_button(u, bx + 200, ty + 66, 170, 26, "Remove from calendar")) { cal_remove_uid(g_inv.uid); cal_save(); toast("Removed from your calendar.", 0); }
+    } else if (g_inv.org[0]) {
+        if (ui_do_button(u, bx, ty + 66, 84, 26, "Accept")) invite_answer("ACCEPTED");
+        if (ui_do_button(u, bx + 92, ty + 66, 96, 26, "Tentative")) invite_answer("TENTATIVE");
+        if (ui_do_button(u, bx + 196, ty + 66, 84, 26, "Decline")) invite_answer("DECLINED");
+    } else {
+        if (!have && ui_do_button(u, bx, ty + 66, 150, 26, "Add to calendar")) { cal_add_event(&g_inv); cal_save(); toast("Added to your calendar.", 0); }
+    }
+    if (ui_hover(u, x + 20, ty, 70, h)) *hint = "Open the calendar on this day";
+    if (ui_clicked(u, x + 20, ty, 70, h)) { g_mode = 1; cal_goto(g_inv.start); }
+    return ty + h + 12;
+}
+
 /* ---------- পড়ার পাতা ---------- */
 /* ধাপ ৩৩ঙ: লাইনের ভেতরে px অবস্থান → বাইট (UTF-8 অক্ষর ধরে মেপে) */
 static int line_hit(gfx_font *f, const struct wline *l, int px)
@@ -2605,6 +2728,7 @@ static void draw_reader(ui_ctx *u, int x, int y, int w, int h, const char **hint
         }
         ty += ah + 12;
     }
+    ty = draw_invite(u, x, ty, w, hint);              /* 2.0 ভাগ ২ */
     gfx_reset_clip(S);
     /* লেখা — মসৃণ স্ক্রল (px) */
     if (g_wrap_w != w - 72 || !g_lines) {
@@ -2825,26 +2949,34 @@ static int tool(ui_ctx *u, int id, const char *label, int x, int y, int active, 
 
 static void sep(gfx_surface *S, int x, int y) { gfx_vline(S, x, y + 7, 20, rm_mix(P.card, P.line, 90)); }
 
+static int g_ctab;                          /* Calendar-এর ribbon: 0 Home, 1 Help */
+
 static int draw_ribbon(ui_ctx *u, int x, int y, int w, const char **hint)
 {
     gfx_surface *S = u->s;
-    int act = 0, tx, bw, ty = y + TABH + 6, has = g_hsel >= 0 && g_hsel < g_nhdrs, t;
-    static const char *const TN[3] = { "Home", "View", "Help" };
+    int act = 0, tx, bw, ty = y + TABH + 6, has = g_hsel >= 0 && g_hsel < g_nhdrs, t, nt = g_mode ? 2 : 3, *cur = g_mode ? &g_ctab : &g_rtab;
+    static const char *const TN[3] = { "Home", "View", "Help" }, *const CTN[2] = { "Home", "Help" };
     /* ট্যাব */
-    if (rm_icon_button(u, RI_MENU, x + 4, y + 2, 34, 28, 0, "Show / hide the folder pane", hint)) act = M_PANE;
-    tx = x + 52;
-    for (t = 0; t < 3; t++) {
-        int tw = gfx_text_width(g_font, TN[t]) + 2;
+    if (!g_mode && rm_icon_button(u, RI_MENU, x + 4, y + 2, 34, 28, 0, "Show / hide the folder pane", hint)) act = M_PANE;
+    tx = x + (g_mode ? 12 : 52);
+    for (t = 0; t < nt; t++) {
+        const char *nm = g_mode ? CTN[t] : TN[t];
+        int tw = gfx_text_width(g_font, nm) + 2;
         if (ui_hover(u, tx - 8, y + 2, tw + 16, 28)) rm_fill_rrect(S, tx - 8, y + 2, tw + 16, 28, P.radius ? 4 : 0, P.hover);
-        if (t == g_rtab) { text_bold(S, g_bold, g_font, tx, y + 7, TN[t], P.text); rm_fill_rrect(S, tx, y + 29, tw, 3, 1, P.accent); }
-        else gfx_text(S, g_font, tx, y + 7, TN[t], P.text2);
-        if (ui_clicked(u, tx - 8, y + 2, tw + 16, 28)) g_rtab = t;
+        if (t == *cur) { text_bold(S, g_bold, g_font, tx, y + 7, nm, P.text); rm_fill_rrect(S, tx, y + 29, tw, 3, 1, P.accent); }
+        else gfx_text(S, g_font, tx, y + 7, nm, P.text2);
+        if (ui_clicked(u, tx - 8, y + 2, tw + 16, 28)) *cur = t;
         tx += tw + 28;
     }
     /* কার্ড */
     card(S, x, y + TABH, w, TBH, P.card);
     tx = x + 8;
-    if (g_rtab == 0) {
+    if (g_mode && g_ctab == 0) cal_ribbon(u, x, y + TABH, w, hint);
+    else if (g_mode) {
+        if (tool(u, RI_HELP, "Help", tx, ty, 0, 0, "rozmail help (F1)", hint, &bw)) act = M_HELP;
+        tx += bw + 4;
+        if (tool(u, RI_INFO, "About rozmail", tx, ty, 0, 0, "Version and credits", hint, &bw)) act = M_ABOUT;
+    } else if (g_rtab == 0) {
         /* New mail — accent বোতাম */
         int nw = gfx_text_width(g_font, "New mail") + 50, hov = ui_hover(u, tx, ty, nw, 34);
         uint32_t bc = hov ? rm_mix(P.accent, P.dark ? GFX_RGB(255, 255, 255) : GFX_RGB(0, 0, 0), 12) : P.accent;
@@ -2854,7 +2986,21 @@ static int draw_ribbon(ui_ctx *u, int x, int y, int w, const char **hint)
         text_bold(S, g_bold, g_font, tx + 38, ty + 8, "New mail", P.on_accent);
         if (hov) *hint = "New message (Ctrl+N)";
         if (ui_clicked(u, tx, ty, nw, 34)) act = M_NEW;
-        tx += nw + 10;
+        tx += nw + 2;
+        {   /* 2.0 ভাগ ২: ▾ = Message / Event */
+            int sh = ui_hover(u, tx, ty, 24, 34);
+            if (P.classic) ui_panel(S, tx, ty, 24, 34, P.accent, 1);
+            else rm_fill_rrect(S, tx, ty, 24, 34, 5, sh ? rm_mix(P.accent, P.dark ? GFX_RGB(255, 255, 255) : GFX_RGB(0, 0, 0), 12) : P.accent);
+            rm_icon(S, RI_CHEV_DOWN, tx + 4, ty + 9, 16, P.on_accent);
+            if (sh) *hint = "New message or event";
+            if (ui_clicked(u, tx, ty, 24, 34)) {
+                static const struct ui_menuitem NM[2] = { { "Message", "Ctrl+N", 1 }, { "Event (calendar)", NULL, 2 } };
+                int c = ui_popup_menu(NM, 2, tx, ty + 36);
+                if (c == 1) act = M_NEW;
+                else if (c == 2) cal_new_event(0);
+            }
+            tx += 32;
+        }
         sep(S, tx, ty); tx += 8;
         if (tool(u, RI_DELETE, NULL, tx, ty, 0, !has, "Delete (Del)", hint, &bw)) act = M_DELETE;
         tx += bw + 2;
@@ -2913,11 +3059,15 @@ static int draw_ribbon(ui_ctx *u, int x, int y, int w, const char **hint)
 static int draw_rail(ui_ctx *u, int h, const char **hint)
 {
     gfx_surface *S = u->s;
-    int act = 0;
-    rm_fill_rrect(S, 8, 10, 36, 36, P.radius ? 6 : 0, P.sel);
-    rm_fill_rrect(S, 2, 18, 3, 20, 1, P.accent);
-    rm_icon(S, RI_MAIL, 14, 16, 24, P.accent);
-    if (ui_hover(u, 8, 10, 36, 36)) *hint = "Mail";
+    int act = 0, m;
+    for (m = 0; m < 2; m++) {                             /* 2.0 ভাগ ২: Mail আর Calendar */
+        int iy = 10 + m * 48, hov = ui_hover(u, 8, iy, 36, 36);
+        if (g_mode == m) { rm_fill_rrect(S, 8, iy, 36, 36, P.radius ? 6 : 0, P.sel); rm_fill_rrect(S, 2, iy + 8, 3, 20, 1, P.accent); }
+        else if (hov) rm_fill_rrect(S, 8, iy, 36, 36, P.radius ? 6 : 0, P.hover);
+        rm_icon(S, m ? RI_CALENDAR : RI_MAIL, 14, iy + 6, 24, g_mode == m ? P.accent : P.text2);
+        if (hov) *hint = m ? "Calendar (Ctrl+2)" : "Mail (Ctrl+1)";
+        if (ui_clicked(u, 8, iy, 36, 36)) g_mode = m;
+    }
     if (g_unseen > 0) {                                  /* না-পড়ার সংখ্যা */
         char n[12];
         int tw;
@@ -2966,6 +3116,25 @@ static int draw_topbar(ui_ctx *u, int x, int w, const char **hint)
         refresh();
     }
     if (rm_icon_button(u, RI_REFRESH, x + w - 44, 8, 34, 30, 0, "Check for mail (F5)", hint)) act = M_REFRESH;
+    {   /* 2.0 ভাগ ২: পরের appointment (Outlook-এর মতো) */
+        static char nx[200];
+        static long nx_when, nx_at;
+        long tnow = (long)time(NULL);
+        if (tnow != nx_at) { nx[0] = '\0'; if (!cal_next_text(tnow, nx, sizeof nx, &nx_when)) nx[0] = '\0'; nx_at = tnow; }
+        if (nx[0]) {
+            char f2[200];
+            int aw = x + w - 80 - (sx + sw + 20), ax;
+            if (aw > 260) aw = 260;
+            if (aw > 80) {
+                fit_text(g_small, nx, aw - 28, f2, sizeof f2);
+                ax = x + w - 80 - aw;
+                if (ui_hover(u, ax, 8, aw, 30)) { rm_fill_rrect(S, ax, 8, aw, 30, P.radius ? 5 : 0, P.hover); *hint = "Open it in the calendar"; }
+                rm_icon(S, RI_CALENDAR, ax + 6, 14, 18, P.accent);
+                gfx_text(S, g_small, ax + 30, 14, f2, P.text);
+                if (ui_clicked(u, ax, 8, aw, 30)) { g_mode = 1; cal_goto(nx_when); }
+            }
+        }
+    }
     if (g_busy && strcmp(g_busy_what, "Loading previews")) {   /* ঘোরা চাকা */
         int a0 = (int)(gfx_ticks_ms() / 4 % 360), k;
         for (k = 0; k < 10; k++) {
@@ -3011,6 +3180,8 @@ static int main_window(void)
     g_sbold = gfx_font_load_ttf("/usr/share/fonts/Inter-SemiBold.ttf", 13, 0);
     if (!g_small) g_small = g_font;
     if (!g_big) g_big = g_font;
+    cal_set_fonts(g_font, g_small, g_bold, g_sbold, g_big);
+    cal_load();
     signal(SIGPIPE, SIG_IGN);
     ui_conf_load();
     pins_load();
@@ -3027,7 +3198,7 @@ static int main_window(void)
     while (ui_run(u)) {
         gfx_surface *S = u->s;
         struct result *r = NULL;
-        int act = 0, top, cx, cw, chh, G, fw, lw;
+        int act = 0, top, cx, cw, chh, G, fw, lw, modal, sv[6] = { 0 };
         const char *hint = NULL;
         long now = gfx_ticks_ms();
         rm_palette_update();
@@ -3051,10 +3222,19 @@ static int main_window(void)
             continue;
         }
         G = gap();
-        act = draw_rail(u, u->h - SBH, &hint);
-        { int a2 = draw_topbar(u, RAIL, u->w - RAIL - 8, &hint); if (a2) act = a2; }
-        { int a2 = draw_ribbon(u, RAIL, TOPH, u->w - RAIL - 8, &hint); if (a2) act = a2; }
-        top = TOPH + TABH + TBH + G + (P.classic ? 2 : 2);
+        modal = cal_dialog_open();
+        {   /* 2.0 ভাগ ২: appointment-এর কার্ড খোলা থাকলে পেছনের সব কিছু চাপ পায় না */
+            if (modal) {
+                sv[0] = u->pressed; sv[1] = u->rpressed; sv[2] = u->wheel; sv[3] = u->key; sv[4] = u->mx; sv[5] = u->my;
+                u->pressed = u->rpressed = u->wheel = u->key = 0; u->mx = u->my = -1000;
+            }
+            act = draw_rail(u, u->h - SBH, &hint);
+            { int a2 = draw_topbar(u, RAIL, u->w - RAIL - 8, &hint); if (a2) act = a2; }
+            { int a2 = draw_ribbon(u, RAIL, TOPH, u->w - RAIL - 8, &hint); if (a2) act = a2; }
+            top = TOPH + TABH + TBH + G + 2;
+            if (g_mode == 1) cal_draw(u, RAIL, top, u->w - RAIL - 8, u->h - top - SBH - (P.classic ? 0 : 2), &hint);
+        }
+        if (g_mode == 1) goto after_panes;
         cx = RAIL;
         cw = u->w - RAIL - 8;
         chh = u->h - top - SBH - (P.classic ? 0 : 2);
@@ -3085,6 +3265,7 @@ static int main_window(void)
         if (fw && u->pressed && ui_hover(u, RAIL + fw - 2, top, (G ? G : 2) + 4, chh)) g_drag = 1;
         if (g_drag == 1) g_ui.fw = u->mx - RAIL;
         if (g_drag && !(u->buttons & GFX_BUTTON_LEFT)) { g_drag = 0; ui_conf_save(); }
+    after_panes:
         /* অবস্থা-বার */
         {
             char s[400];
@@ -3120,6 +3301,15 @@ static int main_window(void)
             }
         }
         /* কী — ধাপ ৩১গ/৩৩গ-এর তালিকা-চলাচল + আগের মেনুর সব শর্টকাট */
+        if (u->key && g_mode == 1) {                 /* Calendar: সাধারণ কী (বাকিগুলো cal_draw নেয়) */
+            int k = u->key;
+            if (k == 14) cal_new_event(0);
+            else if (k == 17) act = M_QUIT;
+            else if (k == GFX_KEY_F1) act = M_HELP;
+            else if (k == '1' && (u->mods & GFX_MOD_CTRL)) g_mode = 0;
+            u->key = 0;
+        }
+        if (u->key && (u->mods & GFX_MOD_CTRL) && u->key == '2') { g_mode = 1; u->key = 0; }
         if (u->key) {
             int k = u->key, shift = u->mods & GFX_MOD_SHIFT;
             int vp;
@@ -3211,8 +3401,13 @@ static int main_window(void)
                       UI_MB_OK | UI_MB_INFO);
             break;
         }
+        if (modal) {                                  /* 2.0 ভাগ ২: appointment-এর কার্ড সবার ওপরে */
+            u->pressed = sv[0]; u->rpressed = sv[1]; u->wheel = sv[2]; u->key = sv[3]; u->mx = sv[4]; u->my = sv[5];
+        }
+        cal_dialog(u, &hint);
         /* মসৃণ নড়াচড়া চলার সময় ঘন ঘন ফ্রেম, নইলে মিনিটে একবার (ঘড়ি) */
-        if ((!P.classic && ((int)g_lsc != g_lsc_t || (int)g_rsc != g_rsc_t)) || g_drag || g_sdrag) u->tick_ms = 16;
+        if ((!P.classic && ((int)g_lsc != g_lsc_t || (int)g_rsc != g_rsc_t)) || g_drag || g_sdrag || (u->buttons & GFX_BUTTON_LEFT)) u->tick_ms = 16;
+        else if (g_mode == 1 || cal_dialog_open()) u->tick_ms = 30000;   /* এখনকার সময়ের দাগ */
         else if (now < g_toast_until || g_undo.on) u->tick_ms = 100;
         else u->tick_ms = g_busy || g_nq ? 120 : 60000;
     }
@@ -3225,6 +3420,8 @@ int main(int argc, char **argv)
 {
     g_have_acct = mc_account_load(&g_acct);
     if (argc > 1 && !strcmp(argv[1], "--tray")) return tray_main();
+    if (argc > 3 && !strcmp(argv[1], "--remind")) return cal_remind_window(argv[2], atol(argv[3]));   /* 2.0 ভাগ ২ */
+    if (argc > 1 && !strcmp(argv[1], "--calendar")) { g_mode = 1; argc = 1; }
     if (argc > 1 && !strcmp(argv[1], "--compose")) return compose_main(argc > 2 ? argv[2] : NULL);
     if (argc > 1) return cli_main(argc, argv);
     return main_window();
