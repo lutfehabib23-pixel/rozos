@@ -1,7 +1,8 @@
-# Bluetooth (phase 35a)
-rozOS talks to a USB Bluetooth adapter (dongle). This first step finds
-the adapter and the devices around it; connecting, the speaker, the
-phone and keyboards/mice come in the next steps.
+# Bluetooth (phase 35a, 35b)
+rozOS talks to a USB Bluetooth adapter (dongle). You can look for
+devices, pair them and connect them. Sound to a Bluetooth speaker,
+sending files to a phone and Bluetooth keyboards/mice come in the next
+steps.
 
 == The adapter ==
 Plug in the dongle. `lsusb` shows it as "bluetooth", the panel shows a
@@ -10,25 +11,58 @@ One adapter is used at a time. Adapters that need no firmware work now
 (CSR 0a12:0001 - also the cheap CSR clones -, Broadcom, most others);
 Realtek and Intel adapters need a firmware file - later.
 
+== Settings > Bluetooth ==
+Click the Bluetooth sign in the panel (or Settings > Bluetooth):
+  Search for devices     10 seconds; put the other device in pairing mode
+  Pair / Connect / Disconnect / Forget / Services   for the picked device
+  Visible to phones      for 3 minutes other devices find this computer
+                         as "rozOS" and may pair with it
+
+== The bt command ==
   `bt`  or  `bt info`   the adapter: address, Bluetooth version, chip
                         maker, Classic and BLE (Low Energy) support
   `bt scan [SECONDS]`   look for devices nearby (10 seconds if not given):
                         address, Classic or BLE, signal (RSSI, higher =
                         nearer), kind (phone, speaker, headphones,
                         keyboard, mouse ...) and name
-  `bt log`              where the log is
-Click the Bluetooth sign in the panel = `bt scan` in a terminal.
+  `bt devices`          paired and found devices
+  `bt pair NAME [PIN]`  pair. NAME is the address or a part of the name
+                        (`bt pair jbl`). Most devices need no PIN; if the
+                        device shows a 6-digit code, accept it there. Old
+                        devices that ask for a PIN get 0000 unless you
+                        give one.
+  `bt connect NAME`     connect a paired device
+  `bt disconnect NAME`  end the connection
+  `bt remove NAME`      forget a paired device
+  `bt services NAME`    what the device can do (audio, hands-free, file
+                        sending ...)
+  `bt visible on|off`   let phones find this computer (3 minutes)
+  `bt status`           the adapter and the connections
+  `bt log`, `bt stop`   where the logs are; stop the service
 Put the other device in pairing mode (visible) first - phones only show
 up while their Bluetooth settings page is open.
 
-== The log ==
-Everything `bt` sends and gets is written to /var/log/bt.btsnoop. Copy it
-to Windows and open it with Wireshark to see each packet; send it when
-something does not work. `kmon usbstat` shows the adapter's counters.
+Paired devices are kept in /etc/bluetooth/devices.conf (with their keys -
+do not share it). A paired device that comes on by itself (a speaker)
+may connect to rozOS on its own.
+
+== The service ==
+`rozbtd` owns the adapter; `bt` and Settings talk to it. It starts with
+the desktop, or by itself the first time you run `bt`. It waits for the
+dongle, so you can plug it in later.
+
+== The logs ==
+Every packet goes to /var/log/bt.btsnoop (added to the end; at 4 MiB the
+old one becomes bt.btsnoop.1). Copy it to Windows and open it with
+Wireshark; send it when something does not work. The service writes what
+it did to /var/log/rozbtd.log. `kmon usbstat` shows the adapter's
+counters.
 
 == For programmers ==
 /dev/hci0 carries HCI packets with the H4 type byte first:
   write 0x01 + command (opcode, length, parameters)
   write 0x02 + ACL data (handle, length, data)
   read  one packet per read(): 0x04 + event, or 0x02 + ACL data
-Use poll() to wait; read() needs a 4 KiB buffer. See [[usb]].
+Use poll() to wait; read() needs a 4 KiB buffer. When rozbtd runs, talk
+to it instead (Unix socket /tmp/.rozbtd, one command per line; see
+userland/net/btproto.h). See [[usb]].

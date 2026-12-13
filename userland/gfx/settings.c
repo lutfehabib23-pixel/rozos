@@ -34,6 +34,8 @@
 #include <arpa/inet.h>
 #include <rozos.h>
 #include <rozui.h>
+#include <poll.h>
+#include "../net/btproto.h"
 
 #define CONF        "/etc/rozos.conf"
 #define DESKTOP_DIR "/home/Desktop"
@@ -44,9 +46,9 @@
 #define MAXAPP      96
 #define MAXROW      128
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_FONTS, S_TIME, S_APPEAR, S_COUNT };   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_BT, S_FONTS, S_TIME, S_APPEAR, S_COUNT };   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
-                                               "Network", "Fonts", "Date & Time", "Appearance" };
+                                               "Network", "Bluetooth", "Fonts", "Date & Time", "Appearance" };
 static int section, nav_top;
 static char status[200];
 
@@ -1178,6 +1180,157 @@ static void page_time(ui_ctx *u, int x, int y, int w, int h)
 
 /* ================= ধাপ ৩২গ: Appearance — Classic / Modern থিম ================= */
 
+/* ================= Bluetooth (ধাপ ৩৫খ) — rozbtd-এর সাথে socket-এ, জানালা আটকায় না ================= */
+
+#define BT_MAXD 48
+static int bt_fd = -1, bt_busy, bt_nd, bt_sel = -1, bt_top, bt_vis, bt_noad, bt_newd;
+static long bt_spawned;
+static char bt_in[8192], bt_adapter[160], bt_cmd[24];
+static int bt_inn;
+static char bt_row[BT_MAXD][160], bt_addr[BT_MAXD][20], bt_state[BT_MAXD][12], bt_name[BT_MAXD][64];
+static char bt_trow[BT_MAXD][160], bt_taddr[BT_MAXD][20], bt_tstate[BT_MAXD][12], bt_tname[BT_MAXD][64];
+
+static long bt_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int bt_send(const char *cmd)
+{
+    char b[160];
+    if (bt_busy) { snprintf(status, sizeof(status), "Bluetooth is busy - wait a moment"); return -1; }
+    if (bt_fd < 0) bt_fd = btd_connect();
+    if (bt_fd < 0) {
+        if (bt_now() - bt_spawned > 4000) { btd_spawn(); bt_spawned = bt_now(); }
+        snprintf(status, sizeof(status), "Starting the Bluetooth service...");
+        return -1;
+    }
+    snprintf(b, sizeof(b), "%s\n", cmd);
+    if (write(bt_fd, b, strlen(b)) < 0) { close(bt_fd); bt_fd = -1; return -1; }
+    snprintf(bt_cmd, sizeof(bt_cmd), "%.23s", cmd);
+    bt_busy = 1; bt_newd = 0;
+    return 0;
+}
+
+static void bt_line(char *l)
+{
+    if (!strncmp(l, "DEV ", 4)) {
+        char a[32], type[16], rssi[8], kind[32], st[16];
+        int off = 0;
+        if (bt_newd < BT_MAXD && sscanf(l + 4, "%31s %15s %7s %31s %15s %n", a, type, rssi, kind, st, &off) >= 5) {
+            snprintf(bt_tname[bt_newd], 64, "%s", l + 4 + off);
+            snprintf(bt_taddr[bt_newd], 20, "%s", a);
+            snprintf(bt_tstate[bt_newd], 12, "%s", st);
+            snprintf(bt_trow[bt_newd], 160, "%-22.22s %-15.15s %-10s %-8s %s", bt_tname[bt_newd], kind, st, type, a);
+            bt_newd++;
+        }
+    } else if (!strncmp(l, "MSG ", 4)) snprintf(status, sizeof(status), "%s", l + 4);
+    else if (!strncmp(l, "ADAPTER ", 8)) {
+        char *p;
+        snprintf(bt_adapter, sizeof(bt_adapter), "%s", l + 8);
+        for (p = bt_adapter; *p; p++) if (*p == '|') *p = ' ';
+        bt_noad = 0;
+    } else if (!strcmp(l, "NOADAPTER")) bt_noad = 1;
+    else if (!strncmp(l, "VISIBLE ", 8)) bt_vis = atoi(l + 8);
+    else if (!strncmp(l, "OK", 2) || !strncmp(l, "ERR", 3)) {
+        int i, was_list = !strcmp(bt_cmd, "devices") || !strncmp(bt_cmd, "scan", 4);
+        if (!strncmp(l, "ERR", 3)) { snprintf(status, sizeof(status), "%s", l + 4); if (strstr(l, "no Bluetooth adapter")) bt_noad = 1; }
+        else if (l[2] && strcmp(bt_cmd, "devices")) snprintf(status, sizeof(status), "%s", l + 3);
+        if (was_list && !strncmp(l, "OK", 2)) {
+            for (i = 0; i < bt_newd; i++) {
+                memcpy(bt_row[i], bt_trow[i], 160); memcpy(bt_addr[i], bt_taddr[i], 20);
+                memcpy(bt_state[i], bt_tstate[i], 12); memcpy(bt_name[i], bt_tname[i], 64);
+            }
+            bt_nd = bt_newd;
+            if (bt_sel >= bt_nd) bt_sel = bt_nd - 1;
+        }
+        bt_busy = 0;
+        if (!was_list && strcmp(bt_cmd, "status")) bt_send("devices");      /* বদলের পরে তালিকা নতুন */
+    }
+}
+
+static void bt_poll(void)
+{
+    struct pollfd pf;
+    if (bt_fd < 0) return;
+    pf.fd = bt_fd; pf.events = POLLIN; pf.revents = 0;
+    while (poll(&pf, 1, 0) > 0) {
+        char *nl;
+        int r = (int)read(bt_fd, bt_in + bt_inn, sizeof(bt_in) - 1 - (size_t)bt_inn);
+        if (r <= 0) { close(bt_fd); bt_fd = -1; bt_busy = 0; bt_inn = 0; snprintf(status, sizeof(status), "The Bluetooth service stopped"); return; }
+        bt_inn += r; bt_in[bt_inn] = 0;
+        while ((nl = strchr(bt_in, '\n'))) {
+            *nl = 0;
+            bt_line(bt_in);
+            memmove(bt_in, nl + 1, strlen(nl + 1) + 1);
+            bt_inn = (int)strlen(bt_in);
+        }
+        if (bt_inn >= (int)sizeof(bt_in) - 1) bt_inn = 0;
+    }
+}
+
+static void page_bluetooth(ui_ctx *u, int x, int y, int w, int h)
+{
+    const struct ui_theme *T = ui_theme_get();
+    static int started;
+    const char *items[BT_MAXD];
+    char t[200];
+    int i, yy = y + 4, lh, bx;
+    if (!started || (bt_fd < 0 && !bt_busy && bt_now() - bt_spawned > 1500)) {
+        if (bt_send("status") == 0) started = 1;
+    }
+    bt_poll();
+    if (bt_noad) ui_label(u->s, x, yy, "No Bluetooth adapter - plug in the USB Bluetooth dongle.", T->text);
+    else if (bt_adapter[0]) { snprintf(t, sizeof(t), "Adapter: %s", bt_adapter); ui_label(u->s, x, yy, t, T->text); }
+    else ui_label(u->s, x, yy, "Bluetooth: starting...", T->text_dim);
+    yy += 30;
+    if (ui_do_button(u, x, yy, 170, 28, bt_busy && !strncmp(bt_cmd, "scan", 4) ? "Searching..." : "Search for devices")) {
+        if (bt_send("scan 10") == 0) snprintf(status, sizeof(status), "Searching for 10 seconds - put the device in pairing mode");
+    }
+    if (ui_do_button(u, x + 180, yy, 210, 28, bt_vis ? "Visible to phones: on" : "Visible to phones: off"))
+        bt_send(bt_vis ? "visible off" : "visible on");
+    if (ui_do_button(u, x + 400, yy, 90, 28, "Refresh")) bt_send("devices");
+    yy += 40;
+    gfx_text(u->s, gfx_font_mono(), x, yy, "NAME                   KIND            STATE      TYPE     ADDRESS", T->text_dim);
+    yy += 20;
+    for (i = 0; i < bt_nd; i++) items[i] = bt_row[i];
+    lh = h - (yy - y) - 56;
+    if (lh < 80) lh = 80;
+    ui_list_font(gfx_font_mono());
+    ui_do_list(u, x, yy, w, lh, items, bt_nd, &bt_sel, &bt_top);
+    ui_list_font(NULL);
+    yy += lh + 10;
+    bx = x;
+    if (bt_sel >= 0 && bt_sel < bt_nd) {
+        char c[120];
+        const char *st = bt_state[bt_sel], *a = bt_addr[bt_sel];
+        if (!strcmp(st, "found")) {
+            if (ui_do_button(u, bx, yy, 90, 28, "Pair")) { snprintf(c, sizeof(c), "pair %s", a); if (bt_send(c) == 0) snprintf(status, sizeof(status), "Pairing with %s...", bt_name[bt_sel]); }
+            bx += 100;
+        }
+        if (!strcmp(st, "paired")) {
+            if (ui_do_button(u, bx, yy, 90, 28, "Connect")) { snprintf(c, sizeof(c), "connect %s", a); if (bt_send(c) == 0) snprintf(status, sizeof(status), "Connecting to %s...", bt_name[bt_sel]); }
+            bx += 100;
+        }
+        if (!strcmp(st, "connected")) {
+            if (ui_do_button(u, bx, yy, 100, 28, "Disconnect")) { snprintf(c, sizeof(c), "disconnect %s", a); bt_send(c); }
+            bx += 110;
+        }
+        if (strcmp(st, "found")) {
+            if (ui_do_button(u, bx, yy, 90, 28, "Forget")) { snprintf(c, sizeof(c), "remove %s", a); bt_send(c); }
+            bx += 100;
+        }
+        if (ui_do_button(u, bx, yy, 90, 28, "Services")) {
+            snprintf(c, sizeof(c), "services %s", a);
+            if (bt_send(c) == 0) snprintf(status, sizeof(status), "Asking %s - the full list: bt services in a terminal", bt_name[bt_sel]);
+        }
+    } else {
+        ui_label(u->s, x, yy + 6, "Pick a device. Phones: open Bluetooth on the phone, then \"Visible to phones\" here.", T->text_dim);
+    }
+}
+
 /* একটা ছোট নমুনা-জানালা সেই থিমের রঙে (শিরোনাম, বোতাম, লেখার ঘর) */
 static void theme_sample(gfx_surface *s, const struct ui_theme *t, int x, int y, int w, int h, int chosen)
 {
@@ -1237,7 +1390,7 @@ int main(int argc, char **argv)
     int i;
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
-                                                   "network", "fonts", "time", "appearance" };
+                                                   "network", "bluetooth", "fonts", "time", "appearance" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -1264,7 +1417,7 @@ int main(int argc, char **argv)
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
         ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||
-                     section == S_PERF ? 1000 : 0;
+                     section == S_PERF ? 1000 : section == S_BT ? 250 : 0;
         switch (section) {
         case S_WALL: page_wallpaper(&ui, px, py, pw, ph); break;
         case S_ICONS: page_icons(&ui, px, py, pw, ph); break;
@@ -1273,6 +1426,7 @@ int main(int argc, char **argv)
         case S_PROC: page_processes(&ui, px, py, pw, ph); break;
         case S_DISKS: page_disks(&ui, px, py, pw, ph); break;
         case S_NET: page_network(&ui, px, py, pw, ph); break;
+        case S_BT: page_bluetooth(&ui, px, py, pw, ph); break;
         case S_FONTS: page_fonts(&ui, px, py, pw, ph); break;
         case S_TIME: page_time(&ui, px, py, pw, ph); break;
         case S_APPEAR: page_appearance(&ui, px, py, pw, ph); break;

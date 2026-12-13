@@ -2270,11 +2270,31 @@ static int file_has(const char *path, const char *a, const char *b)
     return ha && hb;
 }
 
+#include "../net/btproto.h"
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
 static void test_phase35a(void)
 {
-    int fd = open("/dev/hci0", O_RDWR), ok = 0;
+    int fd, ok = 0, sk = btd_connect();
     check(access("/bin/bt", X_OK) == 0, "bluetooth: /bin/bt is installed");
+    check(access("/bin/rozbtd", X_OK) == 0, "bluetooth: /bin/rozbtd is installed (phase 35b)");
+    if (sk >= 0) {                               /* ৩৫খ: rozbtd চলছে — /dev/hci0 ওর, তাই socket-এ জিজ্ঞেস */
+        char b[256];
+        int n = 0, r;
+        struct pollfd pf;
+        if (write(sk, "ping\n", 5) == 5)
+            while (n < (int)sizeof b - 1) {
+                pf.fd = sk; pf.events = POLLIN; pf.revents = 0;
+                if (poll(&pf, 1, 2000) <= 0) break;
+                r = (int)read(sk, b + n, sizeof b - 1 - (size_t)n);
+                if (r <= 0) break;
+                n += r; b[n] = 0;
+                if (strstr(b, "OK rozbtd")) { ok = 1; break; }
+            }
+        close(sk);
+        check(ok, "bluetooth: rozbtd answers on " BTD_SOCK);
+        return;
+    }
+    fd = open("/dev/hci0", O_RDWR);
     if (fd < 0) ok = errno == ENOENT || errno == ENODEV;
     else {
         static const unsigned char reset[4] = { 0x01, 0x03, 0x0C, 0x00 };

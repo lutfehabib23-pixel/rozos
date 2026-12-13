@@ -2466,7 +2466,7 @@ static void taskbar_hover(void)
             set_tip(t, mx);
             return;
         }
-        if (bt_on > 0 && mx < ux + (usb_n > 0 ? 32 : 0) + 26) { set_tip("Bluetooth adapter - click to look for devices (bt scan)", mx); return; }
+        if (bt_on > 0 && mx < ux + (usb_n > 0 ? 32 : 0) + 26) { set_tip("Bluetooth - click for devices, pairing and connecting", mx); return; }
         set_tip("Microphone connected (USB) - click to record (rozrec)", mx);
         return;
     }
@@ -3004,7 +3004,7 @@ static void taskbar_click(int x, int y, int button)
     }
     if (x >= TRAY_L && x < W - TRAY_W) {         /* ধাপ ৩৪চ: USB → Files (/mnt), মাইক → rozrec */
         if (usb_n > 0 && x < TRAY_L + 32) spawn("files /mnt");
-        else if (bt_on > 0 && x < TRAY_L + (usb_n > 0 ? 32 : 0) + 26) spawn_terminal("bt scan", 1);   /* ধাপ ৩৫ক */
+        else if (bt_on > 0 && x < TRAY_L + (usb_n > 0 ? 32 : 0) + 26) spawn("settings bluetooth");   /* ধাপ ৩৫খ (৩৫ক-তে bt scan) */
         else if (mic_on > 0) spawn("rozrec");
         return;
     }
