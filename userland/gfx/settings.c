@@ -1642,8 +1642,8 @@ static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
         int ty = y + chh + 190;
         if (tbs < 0) {
             char v[16];
-            conf_get("taskbar_size", v, sizeof(v), "large");
-            tbs = !strcmp(v, "small") ? 0 : !strcmp(v, "medium") ? 1 : 2;
+            conf_get("taskbar_size", v, sizeof(v), "medium");    /* ৩৬চ: ডিফল্ট medium */
+            tbs = !strcmp(v, "small") ? 0 : !strcmp(v, "large") ? 2 : 1;
             shown = tbs;
         }
         ui_label(u->s, x, ty, "Taskbar size", T->text);

@@ -88,6 +88,8 @@ struct usb_ep {
     int dci, mps;
     volatile int done;
     uint32_t cc, residual;
+    int stream;                                   /* ধাপ ৩৬চ: UAS — ring = stream ১-এর ring (০ = stream নেই) */
+    uint64_t sca_phys;                            /* Stream Context Array */
 };
 
 struct xhci;
@@ -138,6 +140,11 @@ struct usb_dev {
     uint64_t st_sense, st_retries, st_resets;   /* ধাপ ২৭ক-৩: কারণ জানা, আবার চেষ্টা, reset recovery */
     uint64_t sick_ms, st_fastfail;              /* ধাপ ২৭ক-৪: পরপর গোলমালের পরে ৩ s সাথে সাথে EIO */
     uint8_t last_sense[3];                      /* key, ASC, ASCQ */
+    /* ধাপ ৩৬চ: UAS (USB Attached SCSI, protocol 0x62) — command/status pipe; data = bin/bout */
+    int uas, uas_alt, uas_streams, ucmd, ustat;
+    uint8_t ucmd_addr, ustat_addr;
+    uint8_t uas_sense[18];
+    int ss_burst, ss_streams;                   /* enumerate-এর সময়: SS companion descriptor থেকে */
     /* HID */
     int iin, queued;
     uint8_t last[8];
@@ -185,6 +192,7 @@ struct xhci {
     volatile uint8_t *base, *op, *rt;
     volatile uint32_t *db;
     uint32_t max_slots, max_ports, csz, ac64;
+    uint32_t max_psa;                     /* ধাপ ৩৬চ: HCCPARAMS1 MaxPSASize (০ = stream নেই) */
     uint64_t *dcbaa, dcbaa_phys;
     struct ring cmd;
     volatile struct trb *ev;
@@ -356,6 +364,7 @@ static int command(struct xhci *hc, uint32_t d0, uint32_t d1, uint32_t d2, uint3
  * তখনো কিবোর্ড/মাউস চলুক — scsi_rw চলাকালীন (msc_busy_hc) অপেক্ষার লুপেও HID সেবা,
  * ৮ ms পরপর। hid_in_wait: HID সেবার ভেতরের control()/wait_ep আবার HID-এ না ঢোকে। */
 static void hid_service_hc(struct xhci *hc);
+int kernel_cmdline_has(const char *word);        /* main.c — ধাপ ৩৬চ: "nouas" */
 static uint64_t hid_last_ms, hid_gap_max_ms;
 static uint64_t usbd_skips;               /* ধাপ ২৫গ: ব্যস্ত controller এড়ানো (kmon usbstat) */
 static struct xhci *msc_busy_hc;
@@ -463,24 +472,40 @@ static int transfer(struct usb_dev *d, int dci, uint64_t phys, uint32_t len, uin
                   (TRB_NORMAL << 10) | (1u << 2) | (last ? (1u << 5) : (1u << 4)));
         off += n;
     } while (off < len);
-    ring_doorbell(d->hc, d->slot, dci);
+    ring_doorbell(d->hc, d->slot, dci | (ep->stream << 16));   /* ৩৬চ: UAS-এ stream নম্বর */
     if (!ms) return 0;                           /* HID: পরে দেখা হবে */
     return wait_ep(d->hc, ep, ms);
 }
 
 /* endpoint আটকে গেলে (STALL): Reset Endpoint + TR Dequeue + CLEAR_FEATURE(HALT) */
-static void clear_halt(struct usb_dev *d, int dci, uint8_t addr)
+/* ধাপ ৩৬চ: dequeue = এখনকার enq (stream থাকলে Stream ID আর SCT = Primary ring) */
+static void set_deq(struct usb_dev *d, int dci)
 {
     struct usb_ep *ep = &d->ep[dci];
+    uint64_t at = ep->ring.phys + ep->ring.enq * 16;
+    command(d->hc, (uint32_t)(at | ep->ring.cycle | (ep->stream ? (1u << 1) : 0)), (uint32_t)(at >> 32),
+            (uint32_t)ep->stream << 16, (TRB_SET_DEQ << 10) | ((uint32_t)d->slot << 24) | ((uint32_t)dci << 16), NULL);
+}
+
+static void clear_halt(struct usb_dev *d, int dci, uint8_t addr)
+{
     command(d->hc, 0, 0, 0, (TRB_RESET_EP << 10) | ((uint32_t)d->slot << 24) | ((uint32_t)dci << 16), NULL);
-    command(d->hc, (uint32_t)((ep->ring.phys + ep->ring.enq * 16) | ep->ring.cycle),
-            (uint32_t)((ep->ring.phys + ep->ring.enq * 16) >> 32), 0,
-            (TRB_SET_DEQ << 10) | ((uint32_t)d->slot << 24) | ((uint32_t)dci << 16), NULL);
+    set_deq(d, dci);
     control(d, 0x02, 1, 0, addr, 0, NULL);
 }
 
 /* ---------- endpoint চালু (Configure Endpoint) ---------- */
+/* ধাপ ৩৬চ: ss_burst = SuperSpeed companion-এর bMaxBurst; streams = ০ নয় হলে UAS-এর stream (Primary
+ * Stream Array, ৪ ঘর — শুধু stream ১ ব্যবহার, একবারে একটা কমান্ড) */
+static int add_endpoint_ex(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t mps, uint8_t interval,
+                           int ss_burst, int streams);
 static int add_endpoint(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t mps, uint8_t interval)
+{
+    return add_endpoint_ex(d, addr, attr, mps, interval, 0, 0);
+}
+
+static int add_endpoint_ex(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t mps, uint8_t interval,
+                           int ss_burst, int streams)
 {
     int dci = (addr & 0xF) * 2 + ((addr & 0x80) ? 1 : 0), type, ivl = 0, burst = 0;
     int xfer = attr & 3;
@@ -494,6 +519,7 @@ static int add_endpoint(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t 
         int extra = (d->speed == 3 && (xfer == 1 || xfer == 3)) ? (mps >> 11) & 3 : 0;
         burst = extra;
         esit = (uint32_t)(mps & 0x7FF) * (uint32_t)(extra + 1);
+        if (d->speed >= 4 && xfer == 2 && ss_burst > 0) burst = ss_burst > 15 ? 15 : ss_burst;   /* ৩৬চ: USB 3 bulk */
     }
     type = xfer == 2 ? ((addr & 0x80) ? 6 : 2) : xfer == 3 ? ((addr & 0x80) ? 7 : 3) :
            xfer == 1 ? ((addr & 0x80) ? 5 : 1) : 0;          /* ধাপ ৩৩ড: isochronous */
@@ -528,6 +554,20 @@ static int add_endpoint(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t 
             ((uint32_t)(mps & 0x7FF) << 16);     /* iso-তে CErr 0; ৩৪ঘ: HS-এ Max Burst = বাড়তি packet */
     ep[2] = (uint32_t)d->ep[dci].ring.phys | 1u;
     ep[3] = (uint32_t)(d->ep[dci].ring.phys >> 32);
+    d->ep[dci].stream = 0;
+    if (streams) {                               /* ধাপ ৩৬চ: UAS — Stream Context Array, stream ১ = এই ring */
+        uint64_t sca = dma(d->hc, 1);
+        uint32_t *sc;
+        if (!sca) return -ENOMEM;
+        sc = (uint32_t *)pmm_phys_to_virt(sca);
+        sc[4] = (uint32_t)d->ep[dci].ring.phys | (1u << 1) | 1u;   /* ঘর ১: SCT = Primary TR, DCS = 1 */
+        sc[5] = (uint32_t)(d->ep[dci].ring.phys >> 32);
+        d->ep[dci].sca_phys = sca;
+        d->ep[dci].stream = 1;
+        ep[0] |= (1u << 10) | (1u << 15);        /* MaxPStreams = ১ (৪ ঘর), LSA = ১ */
+        ep[2] = (uint32_t)sca;
+        ep[3] = (uint32_t)(sca >> 32);
+    }
     ep[4] = ((xfer == 3 || xfer == 1) ? (esit << 16) : 0) |
             ((xfer == 3 || xfer == 1) ? esit : 3072u);   /* ৩৪ঘ: Max ESIT payload = mps × (বাড়তি+১) */
     if (command(d->hc, (uint32_t)d->in_phys, (uint32_t)(d->in_phys >> 32), 0,
@@ -581,20 +621,18 @@ static int bot_once(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, u
 }
 
 /* আগের মতো: 0 ঠিক, নইলে -EIO (INQUIRY ইত্যাদি — msc_setup) */
+static int msc_once(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len, uint64_t data_phys);
 static int bot(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len)
 {
-    int r = bot_once(d, cdb, cdblen, in, len, d->buf_phys + VMM_PAGE_SIZE);
+    int r = msc_once(d, cdb, cdblen, in, len, d->buf_phys + VMM_PAGE_SIZE);   /* ৩৬চ: UAS-ও */
     return r == 0 ? 0 : r == -ENODEV ? -ENODEV : -EIO;
 }
 
 /* ধাপ ২৭ক-৩: endpoint থামানো (সময় পেরোনো TD ফেলে দিতে) — তারপর dequeue এখনকার enq-এ */
 static void stop_ep(struct usb_dev *d, int dci)
 {
-    struct usb_ep *ep = &d->ep[dci];
     command(d->hc, 0, 0, 0, (TRB_STOP_EP << 10) | ((uint32_t)d->slot << 24) | ((uint32_t)dci << 16), NULL);
-    command(d->hc, (uint32_t)((ep->ring.phys + ep->ring.enq * 16) | ep->ring.cycle),
-            (uint32_t)((ep->ring.phys + ep->ring.enq * 16) >> 32), 0,
-            (TRB_SET_DEQ << 10) | ((uint32_t)d->slot << 24) | ((uint32_t)dci << 16), NULL);
+    set_deq(d, dci);                             /* ৩৬চ: stream-সহ */
 }
 
 /* ধাপ ২৭ক-৩: Bulk-Only "Reset Recovery" (USB MSC BOT স্পেক ৫.৩.৪) — Mass Storage Reset, তারপর
@@ -608,6 +646,96 @@ static void bot_reset_recovery(struct usb_dev *d)
     clear_halt(d, d->bin, d->bin_addr);
     clear_halt(d, d->bout, d->bout_addr);
     timer_sleep_ms(50);
+}
+
+/* ================= ধাপ ৩৬চ: UAS (USB Attached SCSI) =================
+ * চারটা pipe: command (OUT), status (IN), data-in, data-out। USB 3-এ status/data-তে stream (tag = stream ১):
+ * আগে status আর data-র transfer সারিতে, তারপর Command IU; শেষে Sense IU (status ০ = ঠিক, ২ = CHECK
+ * CONDITION — sense সাথেই আসে)। USB 2-এ stream নেই: Command IU → status pipe-এ READ/WRITE READY →
+ * data → আবার status-এ Sense IU। একবারে একটা কমান্ড। ফেরত bot_once-এর মতো (০, ১, −errno)। */
+static int uas_once(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len, uint64_t data_phys)
+{
+    uint8_t *ciu = d->buf, *siu = d->buf + 512;
+    int cc, ddci = in ? d->bin : d->bout, rounds;
+    if (d->gone) return -ENODEV;
+    if (cdblen > 16) return -EINVAL;
+    memset(ciu, 0, 32);
+    ciu[0] = 0x01;                               /* Command IU */
+    ciu[3] = 1;                                  /* tag ১ (= stream ১) */
+    memcpy(ciu + 16, cdb, (size_t)cdblen);       /* LUN ০ (বাইট ৮–১৫), CDB ১৬ থেকে */
+    memset(siu, 0, 64);
+    if (d->uas_streams) {
+        transfer(d, d->ustat, d->buf_phys + 512, 512, 0);           /* সারিতে — পরে অপেক্ষা */
+        if (len) transfer(d, ddci, data_phys, len, 0);
+        cc = transfer(d, d->ucmd, d->buf_phys, 32, 5000);
+        if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
+        if (cc == CC_STALL) { d->st_stalls++; return -EIO; }
+        if (cc != CC_SUCCESS) return -EIO;
+        if (len) {
+            cc = wait_ep(d->hc, &d->ep[ddci], 10000);
+            if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
+            if (cc == CC_STALL) { d->st_stalls++; return -EIO; }
+            if (cc != CC_SUCCESS && cc != CC_SHORT) return -EIO;
+        }
+        cc = wait_ep(d->hc, &d->ep[d->ustat], 5000);
+        if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
+        if (cc != CC_SUCCESS && cc != CC_SHORT) return -EIO;
+    } else {
+        cc = transfer(d, d->ucmd, d->buf_phys, 32, 5000);
+        if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
+        if (cc != CC_SUCCESS) return -EIO;
+        for (rounds = 0; rounds < 3; rounds++) {
+            memset(siu, 0, 16);
+            cc = transfer(d, d->ustat, d->buf_phys + 512, 512, 10000);
+            if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
+            if (cc != CC_SUCCESS && cc != CC_SHORT) return -EIO;
+            if ((siu[0] == 0x06 || siu[0] == 0x07) && len) {          /* READ READY / WRITE READY */
+                cc = transfer(d, siu[0] == 0x06 ? d->bin : d->bout, data_phys, len, 10000);
+                if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
+                if (cc != CC_SUCCESS && cc != CC_SHORT) return -EIO;
+                continue;
+            }
+            break;
+        }
+    }
+    if (siu[0] == 0x03) {                        /* Sense IU */
+        int st = siu[6], sl = (siu[14] << 8) | siu[15];
+        if (st == 0) return 0;
+        if (st == 2) {                           /* CHECK CONDITION — sense এখানেই */
+            memset(d->uas_sense, 0, sizeof(d->uas_sense));
+            if (sl > (int)sizeof(d->uas_sense)) sl = (int)sizeof(d->uas_sense);
+            memcpy(d->uas_sense, siu + 16, (size_t)sl);
+            return 1;
+        }
+        return -EIO;
+    }
+    return -EIO;                                 /* Response IU (০x০৪) ইত্যাদি — reset লাগে */
+}
+
+static void uas_reset_recovery(struct usb_dev *d)
+{
+    d->st_resets++;
+    stop_ep(d, d->ucmd);
+    stop_ep(d, d->ustat);
+    stop_ep(d, d->bin);
+    stop_ep(d, d->bout);
+    clear_halt(d, d->ucmd, d->ucmd_addr);
+    clear_halt(d, d->ustat, d->ustat_addr);
+    clear_halt(d, d->bin, d->bin_addr);
+    clear_halt(d, d->bout, d->bout_addr);
+    timer_sleep_ms(50);
+}
+
+/* transport যেটা চালু — UAS বা Bulk-Only */
+static int msc_once(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len, uint64_t data_phys)
+{
+    return d->uas ? uas_once(d, cdb, cdblen, in, len, data_phys) : bot_once(d, cdb, cdblen, in, len, data_phys);
+}
+
+static void msc_reset_recovery(struct usb_dev *d)
+{
+    if (d->uas) uas_reset_recovery(d);
+    else bot_reset_recovery(d);
 }
 
 /* ধাপ ২৭ক-৩: পড়া/লেখার কমান্ড — ব্যর্থ হলে কারণ (REQUEST SENSE) জেনে আবার চেষ্টা:
@@ -655,7 +783,7 @@ static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, ui
             d->st_retries++;
             if (timer_uptime_ms() - t0 > 20000) break;   /* ২৭ক-৪: একটা কমান্ডে মোট ২০ s-এর বেশি নয় */
         }
-        r = bot_once(d, cdb, cdblen, in, len, d->buf_phys + VMM_PAGE_SIZE);
+        r = msc_once(d, cdb, cdblen, in, len, d->buf_phys + VMM_PAGE_SIZE);   /* ৩৬চ: UAS-ও */
         if (r == 0 || r == -ENODEV) {
             if (r == 0) d->sick_ms = 0;
             usb_watch.start_ms = 0;
@@ -666,7 +794,13 @@ static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, ui
             int key = -1;
             d->st_sense++;
             memset(sd, 0, 18);
-            if (bot_once(d, sc, 6, 1, 18, d->buf_phys + 1024) == 0) {
+            if (d->uas) {                        /* ৩৬চ: UAS-এ sense কমান্ডের সাথেই এসেছে */
+                memcpy(sd, d->uas_sense, 18);
+                key = sd[2] & 0x0F;
+                d->last_sense[0] = (uint8_t)key;
+                d->last_sense[1] = sd[12];
+                d->last_sense[2] = sd[13];
+            } else if (bot_once(d, sc, 6, 1, 18, d->buf_phys + 1024) == 0) {
                 key = sd[2] & 0x0F;
                 d->last_sense[0] = (uint8_t)key;
                 d->last_sense[1] = sd[12];
@@ -691,7 +825,7 @@ static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, ui
             kprintf("[usb] /dev/%s: %s (%d) - resetting the drive\n", d->bdev.name,
                     r == -ETIMEDOUT ? "no answer" : "transfer error", r);
         }
-        bot_reset_recovery(d);
+        msc_reset_recovery(d);                   /* ৩৬চ: UAS হলে তার চার pipe */
         if (d->gone) { usb_watch.start_ms = 0; return -ENODEV; }
         if (++transport >= 2) {                  /* ২৭ক-৪: দুবার সাড়া নেই — এখন আর নয় */
             d->sick_ms = timer_uptime_ms();
@@ -2536,6 +2670,17 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
             d->cls = 1; d->sub = 2; d->proto = 0;
             d->iface = (uint8_t)(d->aus[0].ep_addr ? d->aus[0].as_if : d->aus[1].as_if);
         }
+        /* ধাপ ৩৬চ: UAS (class 8/6, protocol 0x62; প্রায়ই alt ১-এ, alt ০ = Bulk-Only) — USB 3-এ controller-এর
+         * stream লাগে; না থাকলে আগের মতো Bulk-Only। cmdline "nouas" = সবসময় Bulk-Only */
+        if (!d->kind && !kernel_cmdline_has("nouas") && (d->speed < 4 || hc->max_psa > 0))
+            for (off = 0; off + 2 <= total && cfg[off] >= 2; off += cfg[off]) {
+                uint8_t *p = cfg + off;
+                if (p[1] == 4 && p[5] == 8 && p[6] == 6 && p[7] == 0x62) {
+                    d->kind = 1; d->uas = 1; d->uas_alt = p[3]; d->uas_streams = d->speed >= 4;
+                    d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2];
+                    break;
+                }
+            }
         for (off = 0; off + 2 <= total && cfg[off] >= 2 && !d->kind; off += cfg[off]) {
             uint8_t *p = cfg + off;
             if (p[1] != 4 || p[3] != 0) continue;  /* interface descriptor, alt 0 */
@@ -2559,12 +2704,16 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
             return 0;
         }
         if (control(d, 0x00, 9, cfgval, 0, 0, NULL) < 0) { kfree(cfg); goto fail; }
+        if (d->uas && d->uas_alt && control(d, 0x01, 11, (uint16_t)d->uas_alt, d->iface, 0, NULL) < 0) {   /* SET_INTERFACE */
+            kprintf("[usb] port %s: UAS alt %d refused - Bulk-Only\n", pl, d->uas_alt);
+            d->uas = 0; d->uas_alt = 0; d->proto = 0x50;
+        }
         /* ঐ interface-এর endpoint চালু */
         {
             int in_if = 0;
             for (off = 0; off + 2 <= total && cfg[off] >= 2; off += cfg[off]) {
                 uint8_t *p = cfg + off;
-                if (p[1] == 4) in_if = p[2] == d->iface && p[3] == 0;
+                if (p[1] == 4) in_if = p[2] == d->iface && p[3] == (d->uas ? d->uas_alt : 0);
                 else if (p[1] == 0x21 && in_if && p[0] >= 9 && p[6] == 0x22)   /* ধাপ ২৫গ: HID descriptor */
                     d->hid_rlen = p[7] | (p[8] << 8);
                 else if (p[1] == 5 && in_if) {
@@ -2572,9 +2721,23 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
                     uint16_t mps = (uint16_t)(p[4] | (p[5] << 8));
                     int dci;
                     if (d->kind == 1 && (attr & 3) == 2) {
-                        dci = add_endpoint(d, addr, attr, mps, 0);
+                        /* ৩৬চ: পরের descriptor — SS companion (০x৩০: burst, streams), UAS pipe usage (০x২৪) */
+                        int burst = 0, pipe = 0, q;
+                        for (q = off + p[0]; q + 2 <= total && cfg[q] >= 2 && cfg[q + 1] != 4 && cfg[q + 1] != 5; q += cfg[q]) {
+                            if (cfg[q + 1] == 0x30 && cfg[q] >= 4) burst = cfg[q + 2];
+                            else if (cfg[q + 1] == 0x24 && cfg[q] >= 3) pipe = cfg[q + 2];
+                        }
+                        if (d->uas && pipe == 1) {                       /* command (stream নয়) */
+                            dci = add_endpoint_ex(d, addr, attr, mps, 0, burst, 0);
+                            if (dci < 0) { kfree(cfg); goto fail; }
+                            d->ucmd = dci; d->ucmd_addr = addr;
+                            continue;
+                        }
+                        dci = add_endpoint_ex(d, addr, attr, mps, 0, burst, d->uas && d->uas_streams && pipe >= 2);
                         if (dci < 0) { kfree(cfg); goto fail; }
-                        if (addr & 0x80) { d->bin = dci; d->bin_addr = addr; }
+                        if (d->uas && pipe == 2) { d->ustat = dci; d->ustat_addr = addr; }
+                        else if (d->uas && pipe != 3 && pipe != 4) { }   /* অচেনা pipe */
+                        else if (addr & 0x80) { d->bin = dci; d->bin_addr = addr; }
                         else { d->bout = dci; d->bout_addr = addr; }
                     } else if (d->kind == 7 && (attr & 3) == 2) {                       /* ধাপ ৩৬ক: WiFi bulk */
                         dci = add_endpoint(d, addr, attr, mps, 0);
@@ -2628,6 +2791,11 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
         return 0;
     }
     if (d->kind == 1) {
+        if (d->uas && (!d->ucmd || !d->ustat)) {
+            kprintf("[usb] port %s: UAS pipes missing - storage %04x:%04x not used\n", pl, d->vid, d->pid);
+            return 0;
+        }
+        if (d->uas) kprintf("[usb] port %s: UAS (USB Attached SCSI%s)\n", pl, d->uas_streams ? ", streams" : "");
         if (!d->bin || !d->bout || msc_setup(d) < 0) {
             kprintf("[usb] port %s: storage %04x:%04x did not answer (no medium?)\n", pl, d->vid, d->pid);
             return 0;
@@ -2984,6 +3152,7 @@ static int hc_setup(struct xhci *hc, struct pci_device *pd)
     hc->max_ports = (hcs1 >> 24) & 0xFF;
     hc->csz = (hcc1 & 4) ? 64 : 32;
     hc->ac64 = hcc1 & 1;
+    hc->max_psa = (hcc1 >> 12) & 0xF;           /* ধাপ ৩৬চ: UAS-এর stream */
     bios_handoff(hc);
 
     /* থামানো, তারপর reset */
@@ -3064,8 +3233,9 @@ void usb_stat_dump(int reset)
             d->st_fastfail = 0;                             /* ধাপ ২৭ক-৪ */
             continue;
         }
-        kprintf("/dev/%s  %s  (%s)\n", d->bdev.name, d->product,
-                d->speed == 4 ? "5 Gb/s" : d->speed == 3 ? "480 Mb/s" : d->speed == 1 ? "12 Mb/s" : "slow");
+        kprintf("/dev/%s  %s  (%s, %s)\n", d->bdev.name, d->product,
+                d->speed == 4 ? "5 Gb/s" : d->speed == 3 ? "480 Mb/s" : d->speed == 1 ? "12 Mb/s" : "slow",
+                d->uas ? (d->uas_streams ? "UAS with streams" : "UAS") : "Bulk-Only");   /* ৩৬চ */
         kprintf("  commands %llu (read %llu, write %llu), %llu KiB\n", (unsigned long long)d->st_cmds,
                 (unsigned long long)d->st_rd, (unsigned long long)d->st_wr, (unsigned long long)(d->st_bytes / 1024));
         kprintf("  time in commands %llu ms, average %llu us, longest %llu ms\n",

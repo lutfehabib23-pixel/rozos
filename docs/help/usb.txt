@@ -54,6 +54,17 @@ command can take 2-3 seconds) the mouse and keyboard keep working:
 `usbstat` shows "longest pause" and how often the busy controller was
 skipped.
 
+== UAS - USB Attached SCSI (phase 36f) ==
+Fast USB 3 disks and SSD enclosures often speak UAS as well as the old
+Bulk-Only way. rozOS now uses UAS when the disk offers it: on USB 3 with
+streams (needs a controller that supports them - almost all do), on
+USB 2 without streams. The boot log says "[usb] port N: UAS (USB
+Attached SCSI, streams)" and `usbstat` shows "UAS with streams", "UAS"
+or "Bulk-Only" after each disk. USB 3 disks also use burst transfers
+now (both ways), which helps Bulk-Only disks too. If a UAS disk gives
+trouble, boot with `nouas` on the kernel command line: rozOS then uses
+the Bulk-Only way (every UAS disk also offers it).
+
 == When a stick says no (phase 27a-3) ==
 If a stick refuses a read or write, rozOS asks it why (REQUEST SENSE),
 waits a little and tries again (up to 4 times). If the stick stops

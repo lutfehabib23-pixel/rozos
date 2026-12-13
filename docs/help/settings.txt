@@ -89,7 +89,8 @@ by toolchain/mk-modern-icons.py); Start: type to search (Enter runs the
 first match), mouse wheel scrolls, Ctrl+Esc opens or closes Start (in
 every theme). The packages are rebuilt and follow the theme.
 Phase 36e: Taskbar size - Small (the old 30-pixel bar, 18-pixel icons),
-Medium (32-pixel icons) or Large (64-pixel icons; the default). It
+Medium (32-pixel icons; the default since phase 36f) or Large (64-pixel
+icons; the default in 36e). It
 changes at once (taskbar_size= in /etc/rozos.conf); full-size windows
 get the new height. The tray icons (language, network, sound, USB,
 Bluetooth, WiFi, microphone) are drawn smooth at every size, and every

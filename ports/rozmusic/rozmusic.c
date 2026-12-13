@@ -137,6 +137,11 @@ static void *player(void *arg)
             ast = -1;
             p_err[0] = 0;
             p_pos = 0; p_dur = 0; p_ended = 0;
+            /* ধাপ ৩৬চ (RAM বাগ): FFmpeg MP3 ইত্যাদিতে প্রতিটি প্যাকেটের জন্য seek-index-এ একটা ঘর যোগ করে
+             * (~৩৮টা/সেকেন্ড, ডিফল্ট সীমা 1 MiB) — বাজার সাথে সাথে RAM বাড়ত। 64 KiB সীমা: পুরোনো ঘর অর্ধেক হয়ে
+             * জায়গা থাকে, seek আগের মতোই চলে (MP3-র TOC/bitrate দিয়ে) */
+            ic = avformat_alloc_context();
+            if (ic) ic->max_index_size = 64 * 1024;
             if (avformat_open_input(&ic, path, NULL, NULL) == 0 && avformat_find_stream_info(ic, NULL) >= 0) {
                 const AVCodec *c = NULL;
                 unsigned i;

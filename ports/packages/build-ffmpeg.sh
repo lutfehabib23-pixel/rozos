@@ -144,7 +144,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh rozplay "$RPVER" "$RP" \
     "rozplay $RPVER - video player: MP4, MKV, WebM, AVI, MOV (H.264, HEVC, VP9, AV1 ...) with FFmpeg $VERSION, with sound"
 
 # ---------- প্যাকেজ "rozmusic" (গান বাজানো, ধাপ ৩৩চ) ----------
-RMVER=1.0.0
+RMVER=1.0.1            # ধাপ ৩৬চ: seek-index সীমা (RAM বাড়ার বাগ)
 RM="$TOP/$WORK/rozmusic-root"
 rm -rf "$RM" && mkdir -p "$RM/usr/bin" "$RM/usr/src/rozmusic" "$RM/usr/share/apps" "$RM/usr/share/help" "$RM/usr/share/icons"
 echo "  CC      rozmusic"

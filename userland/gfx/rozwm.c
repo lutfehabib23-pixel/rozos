@@ -51,9 +51,9 @@
 #define BORDER    4
 #define TITLE_H   24
 #define PANEL_H   27            /* ওপরের প্যানেল + নিচের রেখা */
-/* ধাপ ৩৬ঙ: নিচের taskbar-এর মাপ বদলায় — /etc/rozos.conf-এর taskbar_size=small|medium|large (ডিফল্ট large):
- * আইকন ১৮ / ৩২ / ৬৪ px, উচ্চতা ৩০ / ৪৬ / ৮০ (small = আগের মাপ হুবহু) */
-static int task_h = 80, tb_icon = 64;
+/* ধাপ ৩৬ঙ: নিচের taskbar-এর মাপ বদলায় — /etc/rozos.conf-এর taskbar_size=small|medium|large (৩৬চ থেকে ডিফল্ট
+ * medium): আইকন ১৮ / ৩২ / ৬৪ px, উচ্চতা ৩০ / ৪৬ / ৮০ (small = আগের মাপ হুবহু) */
+static int task_h = 46, tb_icon = 32;
 #define TASK_H    task_h        /* নিচের taskbar (ওপরের রেখাসহ) */
 #define MIN_W     120
 #define MIN_H     40
@@ -546,6 +546,10 @@ static int menu_w = 200, mgrid_rows;
 /* ধাপ ৩২চ: Start-এ খোঁজা (টাইপ করলে নামে মেলে এমন অ্যাপ) আর চাকা দিয়ে স্ক্রল */
 static char mq[32];
 static int mq_len, mscroll, mlist[MAXAPPS], mlist_n;
+/* ধাপ ৩৬চ: taskbar-এর খোঁজার প্যানেল (নিচে srch_*) */
+static int srch_open, sq_len;
+static char sq[48];
+static void draw_search(void);
 static gfx_surface *mica;
 static void blit_round(const gfx_surface *src, int x, int y, int w, int h, int r);
 
@@ -674,8 +678,10 @@ static void build_acrylic(void)
     free(avg);
 }
 
+static void srch_show(int on);
 static void open_menu(int on)
 {
+    if (on && srch_open) srch_show(0);          /* ধাপ ৩৬চ: Start খুললে খোঁজার প্যানেল বন্ধ */
     if (menu_open) damage_menu();
     menu_open = on;
     menu_hover = sub_hover = -1;
@@ -1213,6 +1219,36 @@ static int icon_at(int px, int py)
     return -1;
 }
 
+/* ধাপ ৩৬চ: ফাইল/ফোল্ডার ধরন অনুযায়ী খোলা (আগে launch_icon-এর ভেতরে ছিল; এখন খোঁজার প্যানেলও ব্যবহার করে) */
+static void open_by_type(const char *path, int isdir, int isimage)
+{
+    char cmd[480];
+    /* ধাপ ২৮ঘ: লেখার ফাইল (.txt .md .log .conf .ini .csv) Notepad-এ, বাকি Code-এ */
+    {
+        const char *dot = strrchr(path, '.');
+        int note = dot && (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".md") || !strcasecmp(dot, ".log") ||
+                           !strcasecmp(dot, ".conf") || !strcasecmp(dot, ".ini") || !strcasecmp(dot, ".csv"));
+        /* ধাপ ৩২ক: ভিডিও → rozplay (প্যাকেজ বসানো থাকলে) */
+        int video = dot && !isdir && access("/usr/bin/rozplay", X_OK) == 0 &&
+                    (!strcasecmp(dot, ".mp4") || !strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mkv") ||
+                     !strcasecmp(dot, ".webm") || !strcasecmp(dot, ".avi") || !strcasecmp(dot, ".mov") ||
+                     !strcasecmp(dot, ".flv") || !strcasecmp(dot, ".mpg") || !strcasecmp(dot, ".mpeg") ||
+                     !strcasecmp(dot, ".ts") || !strcasecmp(dot, ".wmv") || !strcasecmp(dot, ".3gp") ||
+                     !strcasecmp(dot, ".ogv"));
+        /* ধাপ ৩৩ক: ওয়েব পাতা → NetSurf (প্যাকেজ বসানো থাকলে) */
+        int web = dot && !isdir && access("/usr/bin/netsurf", X_OK) == 0 &&
+                  (!strcasecmp(dot, ".html") || !strcasecmp(dot, ".htm") || !strcasecmp(dot, ".xhtml"));
+        /* ধাপ ৩৩চ: গান → rozmusic */
+        int music = dot && !isdir && access("/usr/bin/rozmusic", X_OK) == 0 &&
+                    (!strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".wav") || !strcasecmp(dot, ".ogg") ||
+                     !strcasecmp(dot, ".opus") || !strcasecmp(dot, ".flac") || !strcasecmp(dot, ".m4a") ||
+                     !strcasecmp(dot, ".aac") || !strcasecmp(dot, ".wma"));
+        snprintf(cmd, sizeof(cmd), "%s '%s'", isdir ? "files" : isimage ? "imgview" :
+                 video ? "rozplay" : music ? "rozmusic" : web ? "netsurf" : note ? "notepad" : "code", path);
+    }
+    spawn(cmd);
+}
+
 static void launch_icon(int i)
 {
     char cmd[480];
@@ -1234,30 +1270,7 @@ static void launch_icon(int i)
         spawn(cmd);
         return;
     }
-    /* ধাপ ২৮ঘ: লেখার ফাইল (.txt .md .log .conf .ini .csv) Notepad-এ, বাকি Code-এ */
-    {
-        const char *dot = strrchr(u->path, '.');
-        int note = dot && (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".md") || !strcasecmp(dot, ".log") ||
-                           !strcasecmp(dot, ".conf") || !strcasecmp(dot, ".ini") || !strcasecmp(dot, ".csv"));
-        /* ধাপ ৩২ক: ভিডিও → rozplay (প্যাকেজ বসানো থাকলে) */
-        int video = dot && u->kind != UK_DIR && access("/usr/bin/rozplay", X_OK) == 0 &&
-                    (!strcasecmp(dot, ".mp4") || !strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mkv") ||
-                     !strcasecmp(dot, ".webm") || !strcasecmp(dot, ".avi") || !strcasecmp(dot, ".mov") ||
-                     !strcasecmp(dot, ".flv") || !strcasecmp(dot, ".mpg") || !strcasecmp(dot, ".mpeg") ||
-                     !strcasecmp(dot, ".ts") || !strcasecmp(dot, ".wmv") || !strcasecmp(dot, ".3gp") ||
-                     !strcasecmp(dot, ".ogv"));
-        /* ধাপ ৩৩ক: ওয়েব পাতা → NetSurf (প্যাকেজ বসানো থাকলে) */
-        int web = dot && u->kind != UK_DIR && access("/usr/bin/netsurf", X_OK) == 0 &&
-                  (!strcasecmp(dot, ".html") || !strcasecmp(dot, ".htm") || !strcasecmp(dot, ".xhtml"));
-        /* ধাপ ৩৩চ: গান → rozmusic */
-        int music = dot && u->kind != UK_DIR && access("/usr/bin/rozmusic", X_OK) == 0 &&
-                    (!strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".wav") || !strcasecmp(dot, ".ogg") ||
-                     !strcasecmp(dot, ".opus") || !strcasecmp(dot, ".flac") || !strcasecmp(dot, ".m4a") ||
-                     !strcasecmp(dot, ".aac") || !strcasecmp(dot, ".wma"));
-        snprintf(cmd, sizeof(cmd), "%s '%s'", u->kind == UK_DIR ? "files" : u->kind == UK_IMAGE ? "imgview" :
-                 video ? "rozplay" : music ? "rozmusic" : web ? "netsurf" : note ? "notepad" : "code", u->path);
-    }
-    spawn(cmd);
+    open_by_type(u->path, u->kind == UK_DIR, u->kind == UK_IMAGE);
 }
 
 static void damage_icons(void) { damage(0, PANEL_H, W, H - PANEL_H - TASK_H); }
@@ -2419,10 +2432,19 @@ static void draw_taskbar_modern(void)
         if (bh > tb_icon / 2 + 14) bh = tb_icon / 2 + 14;
         by = sy + (sh - bh) / 2;
         gi = bh > 30 ? 20 : 14;
-        ug_fill_rrect(S, bx, by, bw, bh, bh / 2, hov ? T->face_hover : T->face);
-        ug_stroke_rrect(S, bx, by, bw, bh, bh / 2, T->light2);
+        ug_fill_rrect(S, bx, by, bw, bh, bh / 2, srch_open ? T->field : hov ? T->face_hover : T->face);
+        ug_stroke_rrect(S, bx, by, bw, bh, bh / 2, srch_open ? T->accent : T->light2);
         ug_glyph(S, UG_SEARCH, bx + bh / 2 - 2, by + (bh - gi) / 2, gi, T->text_dim);
-        gfx_text(S, NULL, bx + bh / 2 + gi + 4, by + (bh - 16) / 2, menu_open && mq_len ? mq : "Search", T->text_dim);
+        if (srch_open) {                         /* ধাপ ৩৬চ: বাক্সেই লেখা আর কার্সর (লম্বা হলে শেষটা) */
+            int tx = bx + bh / 2 + gi + 4, tw = gfx_text_width(NULL, sq), room = bw - (tx - bx) - bh / 2;
+            gfx_set_clip(S, tx, by + 2, room, bh - 4);
+            if (tw > room - 4) tx -= tw - (room - 4);
+            if (sq_len) gfx_text(S, NULL, tx, by + (bh - 16) / 2, sq, T->field_text);
+            else gfx_text(S, NULL, tx + 4, by + (bh - 16) / 2, "Type here to search", T->text_dim);
+            gfx_fill_rect(S, tx + tw + 1, by + (bh - 18) / 2, 2, 18, T->field_text);
+            gfx_reset_clip(S);
+        } else
+            gfx_text(S, NULL, bx + bh / 2 + gi + 4, by + (bh - 16) / 2, menu_open && mq_len ? mq : "Search", T->text_dim);
     }
     for (p = 0; p < NPINS; p++) {
         int x, y, w, h, running = 0, active = 0, hov;
@@ -2523,8 +2545,8 @@ static void taskbar_hover(void)
 {
     int i, k = 0, n = task_count(), p;
     char t[96];
-    if (my < H - TASK_H || menu_open) { set_tip("", 0); return; }
-    if (in_search(mx, my)) { set_tip("Search apps - click (or press the Windows key) and type", mx); return; }   /* ৩৪চ */
+    if (my < H - TASK_H || menu_open || srch_open) { set_tip("", 0); return; }   /* ৩৬চ: খোঁজার প্যানেলের ওপরে tooltip নয় */
+    if (in_search(mx, my)) { if (!srch_open) set_tip("Search apps and files - click and type", mx); else set_tip("", 0); return; }   /* ৩৪চ */
     for (p = 0; p < NPINS; p++) {
         int x, y, w, h;
         pin_rect(p, &x, &y, &w, &h);
@@ -2689,6 +2711,7 @@ static void render_rect(int x, int y, int w, int h)
     if (y < PANEL_H) draw_panel();
     if (y + h > H - TASK_H) draw_taskbar();
     draw_menu();
+    draw_search();                               /* ধাপ ৩৬চ */
     draw_ctx();                                  /* ধাপ ১৯চ */
     draw_tooltip();                              /* ধাপ ২১ */
     draw_osd();                                  /* ধাপ ২৭ক */
@@ -3079,6 +3102,338 @@ static void pin_click(int p, int right)
     set_focus(i);
 }
 
+/* ---------- ধাপ ৩৬চ: Windows 11-এর মতো খোঁজার প্যানেল (Modern-এর taskbar-এর Search বাক্স) ----------
+ * বাক্সে ক্লিক = বাক্সেই কার্সর, টাইপ করলে ওপরে আলাদা প্যানেল: বাঁয়ে "Best match", Apps, Files (/home-এর
+ * নাম মেলে এমন ফাইল/ফোল্ডার), ডানে বাছাই করাটার বড় আইকন আর Open। ওপর/নিচ = বাছাই, Enter = খোলা,
+ * Esc বা বাইরে ক্লিক = বন্ধ। খালি থাকলে "Top apps"। Start-এর নিজের খোঁজার ঘর আগের মতোই থাকে। */
+#define SR_MAX   40
+#define SR_ROW   34
+#define FIDX_MAX 4000
+struct sres { int kind, app; char path[256]; };      /* kind 0 = অ্যাপ, 1 = ফাইল, 2 = ফোল্ডার */
+static struct sres sr[SR_MAX];
+static int sr_n, sr_sel, sr_top, srch_x, srch_y, srch_w, srch_h;
+static int fidx_step(int budget_ms);
+static char *fidx[FIDX_MAX];
+static unsigned char fidx_dir[FIDX_MAX];
+static int fidx_n;
+static long fidx_ms;
+static gfx_surface *srch_acr;
+
+/* ফাইলের তালিকা অল্প অল্প করে (প্রতি ঘুরে ~১০ ms) — প্যানেল সাথে সাথে খোলে, ফাইলের ফল পরে আসতে থাকে */
+#define FQ_MAX 700
+static char *fq[FQ_MAX];
+static unsigned char fq_depth[FQ_MAX];
+static int fq_n, fq_dirs;
+
+static void fidx_build(void)                          /* ৩০ সেকেন্ডের পুরোনো হলে নতুন করে শুরু */
+{
+    int i;
+    if (fq_n || (fidx_n && now_ms() - fidx_ms < 30000)) return;
+    for (i = 0; i < fidx_n; i++) free(fidx[i]);
+    fidx_n = 0;
+    fq_dirs = 0;
+    fq[0] = strdup("/home");
+    fq_depth[0] = 0;
+    fq_n = fq[0] ? 1 : 0;
+}
+
+/* 1 = নতুন ফাইল যোগ হলো */
+static int fidx_step(int budget_ms)
+{
+    long end = now_ms() + budget_ms;
+    int added = 0;
+    while (fq_n && now_ms() < end && fidx_n < FIDX_MAX) {
+        char *dir = fq[--fq_n];
+        int depth = fq_depth[fq_n];
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        fq_dirs++;
+        while (d && (e = readdir(d)) && fidx_n < FIDX_MAX) {
+            char p[256];
+            int isdir;
+            if (e->d_name[0] == '.') continue;             /* লুকানো (আর . ..) বাদ */
+            if ((int)strlen(dir) + (int)strlen(e->d_name) + 2 > (int)sizeof(p)) continue;
+            snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+            isdir = e->d_type == DT_DIR;
+            if (e->d_type == 0) { struct stat st; isdir = stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+            fidx[fidx_n] = strdup(p);
+            if (!fidx[fidx_n]) break;
+            fidx_dir[fidx_n++] = (unsigned char)isdir;
+            added = 1;
+            if (isdir && depth < 5 && fq_n < FQ_MAX && fq_dirs < 600) {
+                fq[fq_n] = strdup(p);
+                if (fq[fq_n]) fq_depth[fq_n++] = (unsigned char)(depth + 1);
+            }
+        }
+        if (d) closedir(d);
+        free(dir);
+    }
+    if (fidx_n >= FIDX_MAX) while (fq_n) free(fq[--fq_n]);
+    if (!fq_n) fidx_ms = now_ms();
+    return added;
+}
+
+static int sq_match(const char *name, int *prefix)
+{
+    size_t a, b = (size_t)sq_len, ln = strlen(name);
+    for (a = 0; a + b <= ln; a++)
+        if (!strncasecmp(name + a, sq, b)) { *prefix = a == 0; return 1; }
+    return 0;
+}
+
+static void srch_filter(void)
+{
+    int pass, i;
+    sr_n = 0;
+    sr_sel = 0;
+    sr_top = 0;
+    if (!sq_len) return;
+    for (pass = 0; pass < 4 && sr_n < SR_MAX; pass++) {      /* অ্যাপ (শুরুতে মেলে) → অ্যাপ → ফাইল (শুরুতে) → ফাইল */
+        if (pass < 2) {
+            for (i = 0; i < napps && sr_n < SR_MAX; i++) {
+                int pre;
+                if (!sq_match(apps[i].name, &pre) || pre != (pass == 0)) continue;
+                sr[sr_n].kind = 0; sr[sr_n].app = i; sr[sr_n].path[0] = 0; sr_n++;
+            }
+        } else {
+            for (i = 0; i < fidx_n && sr_n < SR_MAX; i++) {
+                const char *b = strrchr(fidx[i], '/');
+                int pre;
+                b = b ? b + 1 : fidx[i];
+                if (!sq_match(b, &pre) || pre != (pass == 2)) continue;
+                sr[sr_n].kind = fidx_dir[i] ? 2 : 1; sr[sr_n].app = -1;
+                snprintf(sr[sr_n].path, sizeof(sr[sr_n].path), "%s", fidx[i]);
+                sr_n++;
+            }
+        }
+    }
+}
+
+static void srch_geometry(void)
+{
+    srch_w = W - 40 < 680 ? W - 40 : 680;
+    srch_h = H - TASK_H - PANEL_H - 24 < 470 ? H - TASK_H - PANEL_H - 24 : 470;
+    srch_x = (W - srch_w) / 2;
+    srch_y = H - TASK_H - srch_h - 10;
+}
+
+static void srch_damage(void)
+{
+    menu_damage(srch_x, srch_y, srch_w, srch_h);
+    damage(0, H - TASK_H, W, TASK_H);
+}
+
+static void srch_show(int on)
+{
+    if (srch_open) srch_damage();
+    srch_open = on;
+    if (srch_acr) { gfx_surface_free(srch_acr); srch_acr = NULL; }
+    if (!on) return;
+    if (menu_open) open_menu(0);
+    set_tip("", 0);
+    load_apps();
+    fidx_build();
+    sq_len = 0; sq[0] = 0;
+    srch_filter();
+    srch_geometry();
+    srch_damage();
+}
+
+static const char *sr_name(const struct sres *r)
+{
+    const char *b;
+    if (r->kind == 0) return apps[r->app].name;
+    b = strrchr(r->path, '/');
+    return b ? b + 1 : r->path;
+}
+
+static void sr_icon(const struct sres *r, int x, int y, int size)
+{
+    if (r->kind == 0) {
+        const struct app *a = &apps[r->app];
+        ui_draw_icon(S, x, y, size, a->icon, !strcmp(a->icon, "code") ? 'e' : !strcmp(a->icon, "files") ? 'f' : a->window ? 'g' : 't');
+    } else {
+        char k = 'd';
+        const char *img = ui_file_icon(sr_name(r), r->kind == 2, 0, &k);
+        ui_draw_icon(S, x, y, size, img, k);
+    }
+}
+
+static void srch_activate(int i)
+{
+    struct sres r;
+    if (i < 0 || i >= sr_n) return;
+    r = sr[i];
+    srch_show(0);
+    if (r.kind == 0) {
+        if (apps[r.app].window) spawn(apps[r.app].run);
+        else spawn_terminal(apps[r.app].run, apps[r.app].wait);
+    } else open_by_type(r.path, r.kind == 2, r.kind == 1 && is_picture(r.path));
+}
+
+/* বাঁয়ের তালিকার k-তম সারির y (শিরোনাম "Best match"/"Apps"/"Files" বাদ দিয়ে); −1 = দেখা যায় না */
+static int sr_row_y(int k)
+{
+    int y = srch_y + 56, i, lim = srch_y + srch_h - 10;
+    for (i = sr_top; i < sr_n; i++) {
+        if (i == sr_top || (i > sr_top && (i == 1 || sr[i].kind != sr[i - 1].kind || (sr[i].kind == 2) != (sr[i - 1].kind == 2))))
+            y += 24;                                           /* দলের শিরোনাম */
+        if (i == k) return y + SR_ROW <= lim ? y : -1;
+        y += SR_ROW;
+        if (i == 0 && sr_top == 0) y += 4;
+    }
+    return -1;
+}
+
+static void draw_search(void)
+{
+    struct ug_menu_colors mc;
+    int lw, i, rx;
+    if (!srch_open) return;
+    ug_menu_colors(&mc);
+    if (!srch_acr && clip_covers(srch_x, srch_y, srch_w, srch_h)) srch_acr = ug_menu_acrylic(S, srch_x, srch_y, srch_w, srch_h);
+    ug_menu_frame(S, srch_x, srch_y, srch_w, srch_h, srch_acr);
+    if (!sq_len) {                                           /* খালি: Top apps */
+        int n = napps < 12 ? napps : 12, cw = (srch_w - 40) / 6;
+        gfx_text(S, NULL, srch_x + 22, srch_y + 18, "Top apps", mc.text);
+        for (i = 0; i < n; i++) {
+            struct sres r;
+            int x = srch_x + 20 + (i % 6) * cw, y = srch_y + 50 + (i / 6) * 92, tw;
+            char nm[16];
+            r.kind = 0; r.app = i;
+            if (i == sr_sel - 1000) ug_fill_rrect(S, x, y, cw - 6, 86, 6, mc.hover);
+            sr_icon(&r, x + (cw - 6 - 40) / 2, y + 8, 40);
+            snprintf(nm, sizeof(nm), "%s", apps[i].name);
+            tw = gfx_text_width(NULL, nm);
+            gfx_text(S, NULL, x + (cw - 6 - tw) / 2, y + 56, nm, mc.text);
+        }
+        gfx_text(S, NULL, srch_x + 22, srch_y + srch_h - 36, "Type to search apps and files in /home", mc.dim);
+        return;
+    }
+    lw = srch_w * 52 / 100;
+    rx = srch_x + lw;
+    gfx_vline(S, rx, srch_y + 12, srch_h - 24, mc.border);
+    if (!sr_n) {
+        gfx_text(S, NULL, srch_x + 22, srch_y + 22, "No results", mc.text);
+        gfx_text(S, NULL, srch_x + 22, srch_y + 46, "Try another name.", mc.dim);
+        return;
+    }
+    gfx_text(S, NULL, srch_x + 22, srch_y + 18, "Search results", mc.dim);
+    for (i = sr_top; i < sr_n; i++) {
+        int y = sr_row_y(i), hdr = i == sr_top || i == 1 || sr[i].kind != sr[i - 1].kind ||
+                                   (sr[i].kind == 2) != (sr[i - 1].kind == 2);
+        if (y < 0) break;
+        if (hdr) gfx_text(S, NULL, srch_x + 22, y - 21, i == 0 ? "Best match" : sr[i].kind == 0 ? "Apps" :
+                          sr[i].kind == 2 ? "Folders" : "Files", mc.text);
+        if (i == sr_sel) ug_fill_rrect(S, srch_x + 12, y, lw - 22, SR_ROW - 2, 5, mc.hover);
+        sr_icon(&sr[i], srch_x + 22, y + (SR_ROW - 2 - 24) / 2, 24);
+        gfx_set_clip(S, srch_x + 54, y, lw - 66, SR_ROW);
+        gfx_text(S, NULL, srch_x + 56, y + (SR_ROW - 2 - 16) / 2, sr_name(&sr[i]), i == sr_sel ? mc.hover_text : mc.text);
+        gfx_reset_clip(S);
+    }
+    if (sr_sel >= 0 && sr_sel < sr_n) {                      /* ডানে বাছাই করাটা বড় করে */
+        const struct sres *r = &sr[sr_sel];
+        int cx = rx + (srch_w - lw) / 2, tw, by;
+        const char *nm = sr_name(r), *kind = r->kind == 0 ? "App" : r->kind == 2 ? "Folder" : "File";
+        sr_icon(r, cx - 32, srch_y + 50, 64);
+        gfx_set_clip(S, rx + 10, srch_y + 120, srch_w - lw - 20, 60);
+        tw = gfx_text_width(NULL, nm);
+        gfx_text(S, NULL, cx - tw / 2 > rx + 12 ? cx - tw / 2 : rx + 12, srch_y + 126, nm, mc.text);
+        tw = gfx_text_width(NULL, kind);
+        gfx_text(S, NULL, cx - tw / 2, srch_y + 148, kind, mc.dim);
+        gfx_reset_clip(S);
+        if (r->kind) {
+            char dir[256], *sl;
+            snprintf(dir, sizeof(dir), "%s", r->path);
+            sl = strrchr(dir, '/');
+            if (sl) *sl = 0;
+            gfx_set_clip(S, rx + 10, srch_y + 168, srch_w - lw - 20, 22);
+            tw = gfx_text_width(NULL, dir);
+            gfx_text(S, NULL, cx - tw / 2 > rx + 12 ? cx - tw / 2 : rx + 12, srch_y + 170, dir, mc.dim);
+            gfx_reset_clip(S);
+        }
+        gfx_hline(S, rx + 20, srch_y + 202, srch_w - lw - 40, mc.border);
+        by = srch_y + 214;
+        if (mx >= rx + 20 && mx < srch_x + srch_w - 20 && my >= by && my < by + 32) ug_fill_rrect(S, rx + 20, by, srch_w - lw - 40, 32, 5, mc.hover);
+        else ug_stroke_rrect(S, rx + 20, by, srch_w - lw - 40, 32, 5, mc.border);
+        ug_glyph(S, r->kind == 2 ? UG_FOLDER_OPEN : UG_OPEN, rx + 32, by + 7, 18, mc.text);
+        gfx_text(S, NULL, rx + 62, by + 8, "Open", mc.text);
+    }
+}
+
+/* কী: 1 = নিলাম */
+static int srch_key(int k)
+{
+    if (!srch_open) return 0;
+    if (k == GFX_KEY_ESC) { srch_show(0); return 1; }
+    if (k == '\n' || k == '\r') {
+        if (!sq_len && sr_sel >= 1000) {                      /* Top apps থেকে */
+            int a = sr_sel - 1000;
+            srch_show(0);
+            if (a < napps) { if (apps[a].window) spawn(apps[a].run); else spawn_terminal(apps[a].run, apps[a].wait); }
+        } else srch_activate(sr_sel);
+        return 1;
+    }
+    if (k == GFX_KEY_DOWN || k == GFX_KEY_UP || k == '\t') {
+        int dir = k == GFX_KEY_UP ? -1 : 1;
+        if (!sq_len) {
+            int n = napps < 12 ? napps : 12, c = sr_sel >= 1000 ? sr_sel - 1000 : -1;
+            c = c < 0 ? 0 : (c + dir + n) % (n ? n : 1);
+            sr_sel = 1000 + c;
+        } else if (sr_n) {
+            sr_sel = (sr_sel + dir + sr_n) % sr_n;
+            while (sr_sel < sr_top) sr_top--;
+            while (sr_row_y(sr_sel) < 0 && sr_top < sr_sel) sr_top++;
+        }
+        srch_damage();
+        return 1;
+    }
+    if (k == '\b' || k == 127) { if (sq_len) sq[--sq_len] = 0; }
+    else if (k >= 32 && k < 127 && sq_len < (int)sizeof(sq) - 1) { sq[sq_len++] = (char)k; sq[sq_len] = 0; }
+    else return 1;                                            /* অন্য কী প্যানেল খোলা থাকলে অ্যাপে নয় */
+    srch_filter();
+    srch_damage();
+    return 1;
+}
+
+/* মাউস: 1 = নিলাম */
+static int srch_mouse(int type, int x, int y)
+{
+    int in, i;
+    if (!srch_open) return 0;
+    in = x >= srch_x && x < srch_x + srch_w && y >= srch_y && y < srch_y + srch_h;
+    if (type == GFX_EV_MOUSE_WHEEL) return in;
+    if (!in) {
+        if (type == GFX_EV_MOUSE_DOWN && !in_search(x, y)) { srch_show(0); return 0; }   /* বাইরে: বন্ধ, ক্লিক চলবে */
+        return 0;
+    }
+    if (!sq_len) {                                           /* Top apps */
+        int n = napps < 12 ? napps : 12, cw = (srch_w - 40) / 6, hit = -1;
+        for (i = 0; i < n; i++) {
+            int bx = srch_x + 20 + (i % 6) * cw, by = srch_y + 50 + (i / 6) * 92;
+            if (x >= bx && x < bx + cw - 6 && y >= by && y < by + 86) hit = i;
+        }
+        if (hit >= 0 && 1000 + hit != sr_sel) { sr_sel = 1000 + hit; srch_damage(); }
+        if (type == GFX_EV_MOUSE_UP && hit >= 0) srch_key('\n');
+        return 1;
+    }
+    {
+        int lw = srch_w * 52 / 100, hit = -1, by = srch_y + 214;
+        for (i = sr_top; i < sr_n; i++) {
+            int ry = sr_row_y(i);
+            if (ry < 0) break;
+            if (x < srch_x + lw && y >= ry && y < ry + SR_ROW) hit = i;
+        }
+        if (hit >= 0 && hit != sr_sel) { sr_sel = hit; srch_damage(); }
+        if (type == GFX_EV_MOUSE_MOVE && x >= srch_x + lw) srch_damage();       /* Open-এর হোভার */
+        if (type == GFX_EV_MOUSE_UP) {
+            if (hit >= 0) srch_activate(hit);
+            else if (x >= srch_x + lw + 20 && x < srch_x + srch_w - 20 && y >= by && y < by + 32) srch_activate(sr_sel);
+        }
+    }
+    return 1;
+}
+
 static void taskbar_click(int x, int y, int button)
 {
     int i, k = 0, n = task_count(), p;
@@ -3086,8 +3441,8 @@ static void taskbar_click(int x, int y, int button)
         open_menu(!menu_open);
         return;
     }
-    if (in_search(x, y)) {                       /* ধাপ ৩৪চ: খোঁজার বাক্স → Start (লিখলেই খোঁজা) */
-        open_menu(!menu_open);
+    if (in_search(x, y)) {                       /* ধাপ ৩৬চ: খোঁজার বাক্স → নিজের প্যানেল, বাক্সেই লেখা (৩৪চ-এ Start খুলত) */
+        srch_show(!srch_open);
         return;
     }
     if (x >= TRAY_L && x < W - TRAY_W) {         /* ধাপ ৩৪চ: USB → Files (/mnt), মাইক → rozrec */
@@ -3240,6 +3595,7 @@ static void mouse_event(const gfx_event *ev)
         snd_change(0, ev->wheel < 0 ? 10 : -10);       /* ধাপ ৩৩খ: tray-এর স্পিকারে চাকা = ভলিউম */
         return;
     }
+    if (srch_mouse(ev->type, mx, my)) return;    /* ধাপ ৩৬চ */
     if (menu_mouse(ev->type, mx, my)) return;
     if (ctx_mouse(ev->type, mx, my)) return;     /* ধাপ ১৯চ */
 
@@ -3440,10 +3796,10 @@ static int conf_changed(void)
     return 1;
 }
 
-/* ধাপ ৩৬ঙ: taskbar-এর মাপ (small = আগের ৩০ px, medium, large = ডিফল্ট, ৬৪ px আইকন); বড় করা জানালা নতুন মাপে */
+/* ধাপ ৩৬ঙ: taskbar-এর মাপ (small = আগের ৩০ px, medium = ডিফল্ট (৩৬চ), large = ৬৪ px আইকন); বড় করা জানালা নতুন মাপে */
 static void set_taskbar_size(const char *v)
 {
-    int icon = !strcmp(v, "small") ? 18 : !strcmp(v, "medium") ? 32 : 64;
+    int icon = !strcmp(v, "small") ? 18 : !strcmp(v, "large") ? 64 : 32;
     int h = icon == 18 ? 30 : icon == 32 ? 46 : 80, i;
     if (icon == tb_icon && h == task_h) return;
     tb_icon = icon;
@@ -3462,7 +3818,7 @@ static void set_taskbar_size(const char *v)
 static void load_config(void)
 {
     FILE *f = fopen("/etc/rozos.conf", "r");
-    char line[256], wp[200] = "", tbs[16] = "large";
+    char line[256], wp[200] = "", tbs[16] = "medium";
     int fill = 0;
     conf_changed();
     if (!f) { set_taskbar_size(tbs); set_wallpaper("", 0); return; }
@@ -3579,7 +3935,13 @@ int main(int argc, char **argv)
         }
         {
             int anim = anim_tick();              /* ধাপ ৩২চ: জানালার animation */
-            poll(p, (unsigned long)np, ndmg || dmg_full ? 0 : anim ? 15 : 250);
+            poll(p, (unsigned long)np, ndmg || dmg_full ? 0 : anim || (srch_open && fq_n) ? 15 : 250);   /* ৩৬চ */
+        }
+        if (srch_open && fq_n && fidx_step(10) && sq_len && sr_n < SR_MAX) {   /* ধাপ ৩৬চ: ফাইলের তালিকা পেছনে */
+            int keep = sr_sel;
+            srch_filter();
+            if (keep < sr_n) sr_sel = keep;
+            srch_damage();
         }
 
         for (k = 0; k < np; k++) {
@@ -3616,8 +3978,16 @@ int main(int argc, char **argv)
             } else if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_ESC && (ev.mods & GFX_MOD_CTRL) &&
                        !(ev.mods & (GFX_MOD_SHIFT | GFX_MOD_ALT))) {
                 open_menu(!menu_open);                   /* ধাপ ৩২চ: Ctrl+Esc = Start (Windows-এর মতো) */
+            } else if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_F4 && (ev.mods & GFX_MOD_ALT) &&
+                       !(ev.mods & (GFX_MOD_CTRL | GFX_MOD_SHIFT))) {
+                /* ধাপ ৩৬চ: Alt+F4 = সামনের জানালা বন্ধ ([X]-এর মতো — অ্যাপ "Save?" জিজ্ঞেস করতে পারে);
+                 * মেনু খোলা থাকলে আগে মেনু বন্ধ। অ্যাপে যায় না */
+                if (menu_open) open_menu(0);
+                else if (ctx_open) ctx_close();
+                else if (focus >= 0 && wins[focus].used && !wins[focus].minimized) request_close(focus);
             } else if (ev.type == GFX_EV_KEY) {
-                if (menu_open && ev.key == GFX_KEY_ESC) open_menu(0);
+                if (srch_key(ev.key)) { }                /* ধাপ ৩৬চ: খোঁজার প্যানেল খোলা */
+                else if (menu_open && ev.key == GFX_KEY_ESC) open_menu(0);
                 else if (menu_open && modern()) menu_key(ev.key);   /* ধাপ ৩২চ: Start-এ খোঁজা */
                 else if (menu_open) menu_key_classic(ev.key);       /* ধাপ ৩৪চ: Classic-এ কিবোর্ড */
                 /* ধাপ ৩৪চ: ডেস্কটপে (জানালা ফোকাসে না থাকলে) Tab/তীর = আইকন বাছাই, Enter = খোলা */
