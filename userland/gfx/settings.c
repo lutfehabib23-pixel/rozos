@@ -1,6 +1,6 @@
 /* rozOS — settings: ডেস্কটপ আর সিস্টেমের সেটিং ও তথ্য (ধাপ ১৯চ)
  *
- *   settings [wallpaper|icons|system|performance|processes|disks|network|fonts|time]
+ *   settings [wallpaper|icons|system|performance|processes|disks|network|wifi|bluetooth|fonts|time|appearance]
  *
  *   Wallpaper      /usr/share/images-এর ছবি থাম্বনেইলে, ক্লিকেই বসে; Browse..., None;
  *                  ধরন Stretch / Fill; শুরুতে লোগো (splash) চালু/বন্ধ → /etc/rozos.conf
@@ -12,6 +12,7 @@
  *   Processes      চলমান প্রসেস (rozos_proc_list), প্রতি সেকেন্ডে হালনাগাদ, End process
  *   Disks          mount করা ডিস্ক — মাপ, ব্যবহার, খালি (statvfs)
  *   Network        নেটওয়ার্ক কার্ড — ঠিকানা, MAC, প্যাকেট (rozos_netinfo)
+ *   WiFi           ধাপ ৩৬ঘ: আশেপাশের WiFi, পাসওয়ার্ড দিয়ে যুক্ত হওয়া, সংরক্ষিত নেটওয়ার্ক ভুলে যাওয়া (rozwifid)
  *   Fonts          ধাপ ২৩ক: UI ফন্ট আর টার্মিনাল/Code ফন্ট, মাপ, নমুনা → /etc/rozos.conf;
  *                  ধাপ ২৩খ: বাংলা ফন্ট (bengali_font) বোতামে বদলায়
  *                  (ui_font, ui_font_size, mono_font, mono_font_size; নতুন খোলা জানালায় লাগে)
@@ -36,6 +37,7 @@
 #include <rozui.h>
 #include <poll.h>
 #include "../net/btproto.h"
+#include "../net/wifiproto.h"                          /* ধাপ ৩৬ঘ */
 
 #define CONF        "/etc/rozos.conf"
 #define DESKTOP_DIR "/home/Desktop"
@@ -46,9 +48,9 @@
 #define MAXAPP      96
 #define MAXROW      128
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_BT, S_FONTS, S_TIME, S_APPEAR, S_COUNT };   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_COUNT };   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
-                                               "Network", "Bluetooth", "Fonts", "Date & Time", "Appearance" };
+                                               "Network", "WiFi", "Bluetooth", "Fonts", "Date & Time", "Appearance" };
 static int section, nav_top;
 static char status[200];
 
@@ -1354,6 +1356,236 @@ static void page_bluetooth(ui_ctx *u, int x, int y, int w, int h)
     }
 }
 
+/* ================= WiFi (ধাপ ৩৬ঘ) — rozwifid-এর সাথে socket-এ, জানালা আটকায় না ================= */
+
+#define WF_MAXN 64
+static int wf_fd = -1, wf_busy, wf_n, wf_sel = -1, wf_top, wf_noad, wf_newn, wf_qn, wf_nsaved;
+static long wf_spawned, wf_last;
+static char wf_in[8192], wf_adapter[160], wf_conn[200], wf_cmd[24], wf_connssid[40], wf_pass[70];
+static int wf_inn;
+static char wf_q[4][400];
+static char wf_row[WF_MAXN][120], wf_ssid[WF_MAXN][40], wf_sec[WF_MAXN][12];
+static int wf_saved_f[WF_MAXN];
+static char wf_tssid[WF_MAXN][40], wf_tsec[WF_MAXN][12];
+static int wf_trssi[WF_MAXN], wf_tch[WF_MAXN];
+static char wf_saved[32][40], wf_savedsec[32][8];
+
+static int wf_send_now(const char *cmd)
+{
+    char b[420];
+    if (wf_fd < 0) wf_fd = wifid_connect();
+    if (wf_fd < 0) {
+        if (bt_now() - wf_spawned > 4000) { wifid_spawn(); wf_spawned = bt_now(); }
+        snprintf(status, sizeof(status), "Starting the WiFi service...");
+        return -1;
+    }
+    snprintf(b, sizeof(b), "%s\n", cmd);
+    if (write(wf_fd, b, strlen(b)) < 0) { close(wf_fd); wf_fd = -1; return -1; }
+    snprintf(wf_cmd, sizeof(wf_cmd), "%.23s", cmd);
+    wf_busy = 1;
+    if (!strcmp(wf_cmd, "list") || !strncmp(wf_cmd, "scan", 4)) wf_newn = 0;
+    if (!strcmp(wf_cmd, "saved")) wf_nsaved = 0;
+    return 0;
+}
+
+static void wf_send(const char *cmd)                  /* এক এক করে (কোনোটা চললে সারিতে) */
+{
+    int i;
+    for (i = 0; i < wf_qn; i++) if (!strcmp(wf_q[i], cmd)) return;
+    if (!wf_busy && wf_qn == 0) { wf_send_now(cmd); return; }
+    if (wf_qn < 4) snprintf(wf_q[wf_qn++], sizeof(wf_q[0]), "%s", cmd);
+}
+
+static void wf_rows(void)                             /* পাওয়া নেটওয়ার্ক + সংরক্ষিত (কাছে নেই এমন) */
+{
+    int i, k, n = 0;
+    for (i = 0; i < wf_newn && n < WF_MAXN; i++) {
+        int sv = 0, dup = 0, b = wf_trssi[i] >= -55 ? 4 : wf_trssi[i] >= -67 ? 3 : wf_trssi[i] >= -75 ? 2 : wf_trssi[i] >= -85 ? 1 : 0;
+        char bars[5];
+        for (k = 0; k < n; k++) if (!strcmp(wf_ssid[k], wf_tssid[i])) dup = 1;   /* একই নামের কয়েকটা AP — জোরালোটা */
+        if (dup || !strcmp(wf_tssid[i], "(hidden)")) continue;
+        for (k = 0; k < wf_nsaved; k++) if (!strcmp(wf_saved[k], wf_tssid[i])) sv = 1;
+        for (k = 0; k < 4; k++) bars[k] = k < b ? '#' : '.';
+        bars[4] = 0;
+        snprintf(wf_ssid[n], 40, "%s", wf_tssid[i]);
+        snprintf(wf_sec[n], 12, "%s", wf_tsec[i]);
+        wf_saved_f[n] = sv;
+        snprintf(wf_row[n], 120, "%-26.26s %s %4d %3d  %-8s %s", wf_tssid[i], bars, wf_trssi[i], wf_tch[i], wf_tsec[i],
+                 !strcmp(wf_connssid, wf_tssid[i]) ? "connected" : sv ? "saved" : "");
+        n++;
+    }
+    for (k = 0; k < wf_nsaved && n < WF_MAXN; k++) {
+        int here = 0;
+        for (i = 0; i < n; i++) if (!strcmp(wf_ssid[i], wf_saved[k])) here = 1;
+        if (here) continue;
+        snprintf(wf_ssid[n], 40, "%s", wf_saved[k]);
+        snprintf(wf_sec[n], 12, "%s", wf_savedsec[k]);
+        wf_saved_f[n] = 1;
+        snprintf(wf_row[n], 120, "%-26.26s %s %4s %3s  %-8s %s", wf_saved[k], "    ", "", "", wf_savedsec[k], "saved, not in range");
+        n++;
+    }
+    wf_n = n;
+    if (wf_sel >= wf_n) wf_sel = wf_n - 1;
+}
+
+static void wf_line(char *l)
+{
+    if (!strncmp(l, "NET ", 4)) {
+        char b[32], sec[16];
+        int ch, rssi, off = 0;
+        if (wf_newn < WF_MAXN && sscanf(l + 4, "%31s %d %d %15s %n", b, &ch, &rssi, sec, &off) >= 4) {
+            snprintf(wf_tssid[wf_newn], 40, "%s", l + 4 + off);
+            snprintf(wf_tsec[wf_newn], 12, "%s", sec);
+            wf_trssi[wf_newn] = rssi;
+            wf_tch[wf_newn] = ch;
+            wf_newn++;
+        }
+    } else if (!strncmp(l, "SAVED ", 6)) {
+        if (wf_nsaved < 32 && strlen(l) > 11) {
+            snprintf(wf_saved[wf_nsaved], 40, "%s", l + 11);
+            snprintf(wf_savedsec[wf_nsaved], 8, "%.4s", l + 6);
+            wf_nsaved++;
+        }
+    } else if (!strncmp(l, "MSG ", 4)) snprintf(status, sizeof(status), "%s", l + 4);
+    else if (!strncmp(l, "ADAPTER ", 8)) {
+        char *p;
+        snprintf(wf_adapter, sizeof(wf_adapter), "%s", l + 8);
+        for (p = wf_adapter; *p; p++) if (*p == '|') *p = ' ';
+        wf_noad = 0;
+    } else if (!strcmp(l, "NOADAPTER")) { wf_noad = 1; wf_conn[0] = 0; wf_connssid[0] = 0; }
+    else if (!strncmp(l, "CONN ", 5)) {
+        char *f[8], *q = l + 5;
+        int k;
+        for (k = 0; k < 8; k++) { f[k] = q; q = q ? strchr(q, '|') : NULL; if (q) *q++ = 0; }
+        wf_connssid[0] = 0;
+        if (!f[7]) snprintf(wf_conn, sizeof(wf_conn), "Not connected");
+        else if (!strcmp(f[0], "up")) {
+            snprintf(wf_connssid, sizeof(wf_connssid), "%s", f[1]);
+            snprintf(wf_conn, sizeof(wf_conn), "Connected to %s (%s), channel %s, %s dBm, %s Mb/s", f[1], f[5], f[3], f[4], f[6]);
+        } else if (strcmp(f[0], "idle")) snprintf(wf_conn, sizeof(wf_conn), "Connecting to %s: %s...", f[1], f[0]);
+        else snprintf(wf_conn, sizeof(wf_conn), "Not connected%s%s", strcmp(f[7], "-") ? " - last: " : "", strcmp(f[7], "-") ? f[7] : "");
+    } else if (!strncmp(l, "OK", 2) || !strncmp(l, "ERR", 3)) {
+        int list = !strcmp(wf_cmd, "list") || !strncmp(wf_cmd, "scan", 4);
+        if (!strncmp(l, "ERR", 3)) { snprintf(status, sizeof(status), "%s", l + 4); if (strstr(l, "no WiFi dongle")) wf_noad = 1; }
+        else if (l[2] && strcmp(wf_cmd, "status") && strcmp(wf_cmd, "saved") && strcmp(wf_cmd, "list")) snprintf(status, sizeof(status), "%s", l + 3);
+        if (list || !strcmp(wf_cmd, "saved")) wf_rows();
+        wf_busy = 0;
+        if (!strncmp(wf_cmd, "connect", 7) || !strcmp(wf_cmd, "disconnect") || !strncmp(wf_cmd, "forget", 6)) {
+            wf_send("status");
+            wf_send("saved");
+        }
+        if (!strcmp(wf_cmd, "saved") || !strcmp(wf_cmd, "status")) wf_rows();
+    }
+}
+
+static void wf_poll(void)
+{
+    struct pollfd pf;
+    if (wf_fd >= 0) {
+        pf.fd = wf_fd; pf.events = POLLIN; pf.revents = 0;
+        while (poll(&pf, 1, 0) > 0) {
+            char *nl;
+            int r = (int)read(wf_fd, wf_in + wf_inn, sizeof(wf_in) - 1 - (size_t)wf_inn);
+            if (r <= 0) { close(wf_fd); wf_fd = -1; wf_busy = 0; wf_inn = 0; wf_qn = 0; snprintf(status, sizeof(status), "The WiFi service stopped"); return; }
+            wf_inn += r; wf_in[wf_inn] = 0;
+            while ((nl = strchr(wf_in, '\n'))) {
+                *nl = 0;
+                wf_line(wf_in);
+                memmove(wf_in, nl + 1, strlen(nl + 1) + 1);
+                wf_inn = (int)strlen(wf_in);
+            }
+            if (wf_inn >= (int)sizeof(wf_in) - 1) wf_inn = 0;
+        }
+    }
+    if (!wf_busy && wf_qn > 0) {
+        char c[400];
+        int i;
+        snprintf(c, sizeof(c), "%s", wf_q[0]);
+        for (i = 1; i < wf_qn; i++) memcpy(wf_q[i - 1], wf_q[i], sizeof(wf_q[0]));
+        wf_qn--;
+        if (wf_send_now(c) < 0) wf_qn = 0;
+    }
+}
+
+static void page_wifi(ui_ctx *u, int x, int y, int w, int h)
+{
+    const struct ui_theme *T = ui_theme_get();
+    static int started;
+    static char lastsel[40];
+    const char *items[WF_MAXN];
+    char t[240];
+    int i, yy = y + 4, lh;
+    if (!started || (wf_fd < 0 && !wf_busy && bt_now() - wf_spawned > 1500)) {
+        if (wf_send_now("status") == 0) { started = 1; wf_send("saved"); wf_send("list"); wf_last = bt_now(); }
+    }
+    if (started && wf_fd >= 0 && !wf_busy && !wf_qn && bt_now() - wf_last > 3000) { wf_last = bt_now(); wf_send("status"); }
+    wf_poll();
+    if (wf_noad) ui_label(u->s, x, yy, "No WiFi dongle - plug in the USB WiFi (RTL8188EU). Saved networks are kept.", T->text);
+    else if (wf_adapter[0]) { snprintf(t, sizeof(t), "Adapter: %s", wf_adapter); ui_label(u->s, x, yy, t, T->text); }
+    else ui_label(u->s, x, yy, "WiFi: starting...", T->text_dim);
+    yy += 22;
+    ui_label(u->s, x, yy, wf_conn[0] ? wf_conn : "", wf_connssid[0] ? T->accent : T->text_dim);
+    yy += 28;
+    if (ui_do_button(u, x, yy, 190, 28, wf_busy && !strncmp(wf_cmd, "scan", 4) ? "Searching..." : "Search for networks")) {
+        wf_send("scan");
+        snprintf(status, sizeof(status), "Listening on 13 channels (about 3 seconds)...");
+    }
+    if (ui_do_button(u, x + 200, yy, 90, 28, "Refresh")) { wf_send("status"); wf_send("saved"); wf_send("list"); }
+    if (wf_connssid[0] && ui_do_button(u, x + 300, yy, 110, 28, "Disconnect")) wf_send("disconnect");
+    yy += 40;
+    gfx_text(u->s, gfx_font_mono(), x, yy, "NAME (SSID)                SIGNAL    CH  SECURITY", T->text_dim);
+    yy += 20;
+    for (i = 0; i < wf_n; i++) items[i] = wf_row[i];
+    lh = h - (yy - y) - 92;
+    if (lh < 80) lh = 80;
+    ui_list_font(gfx_font_mono());
+    ui_do_list(u, x, yy, w, lh, items, wf_n, &wf_sel, &wf_top);
+    ui_list_font(NULL);
+    yy += lh + 10;
+    if (wf_sel >= 0 && wf_sel < wf_n) {
+        char c[400], hs[70], hp[140];
+        const char *ss = wf_ssid[wf_sel];
+        int open = !strcmp(wf_sec[wf_sel], "OPEN") || !strcmp(wf_sec[wf_sel], "open");
+        int wpa2 = !strcmp(wf_sec[wf_sel], "WPA2") || !strcmp(wf_sec[wf_sel], "WPA2/3");
+        int bx = x;
+        if (strcmp(lastsel, ss)) { snprintf(lastsel, sizeof(lastsel), "%s", ss); memset(wf_pass, 0, sizeof(wf_pass)); }
+        if (!open && wpa2 && !wf_saved_f[wf_sel]) {
+            ui_label(u->s, x, yy + 5, "Password:", T->text);
+            ui_do_password(u, x + 90, yy, 260, wf_pass, sizeof(wf_pass));
+            yy += 36;
+        } else if (!open && !wpa2 && !wf_saved_f[wf_sel]) {
+            snprintf(t, sizeof(t), "%s uses %s - only open and WPA2-Personal networks work for now.", ss, wf_sec[wf_sel]);
+            ui_label(u->s, x, yy + 5, t, T->text_dim);
+            yy += 36;
+        }
+        if (strcmp(wf_connssid, ss) && (open || wpa2 || wf_saved_f[wf_sel])) {
+            if (ui_do_button(u, bx, yy, 100, 28, "Connect")) {
+                if (!open && !wf_saved_f[wf_sel] && strlen(wf_pass) < 8) snprintf(status, sizeof(status), "A WPA2 password is 8 to 63 characters");
+                else {
+                    wifid_hex(ss, hs);
+                    hp[0] = 0;
+                    if (!open && wf_pass[0]) wifid_hex(wf_pass, hp);
+                    snprintf(c, sizeof(c), "connect %s%s%s", hs, hp[0] ? " " : "", hp);
+                    wf_send(c);
+                    memset(wf_pass, 0, sizeof(wf_pass));
+                    snprintf(status, sizeof(status), "Connecting to %s...", ss);
+                }
+            }
+            bx += 110;
+        }
+        if (wf_saved_f[wf_sel] && ui_do_button(u, bx, yy, 150, 28, "Forget network")) {
+            snprintf(t, sizeof(t), "Forget \"%s\" and its password?", ss);
+            if (ui_msgbox("WiFi", t, UI_MB_QUESTION | UI_MB_YESNO) == UI_YES) {
+                wifid_hex(ss, hs);
+                snprintf(c, sizeof(c), "forget %s", hs);
+                wf_send(c);
+            }
+        }
+    } else {
+        ui_label(u->s, x, yy + 6, "Pick a network. Saved networks connect by themselves when they are in range.", T->text_dim);
+    }
+}
+
 /* একটা ছোট নমুনা-জানালা সেই থিমের রঙে (শিরোনাম, বোতাম, লেখার ঘর) */
 static void theme_sample(gfx_surface *s, const struct ui_theme *t, int x, int y, int w, int h, int chosen)
 {
@@ -1413,7 +1645,7 @@ int main(int argc, char **argv)
     int i;
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
-                                                   "network", "bluetooth", "fonts", "time", "appearance" };
+                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -1440,7 +1672,7 @@ int main(int argc, char **argv)
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
         ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||
-                     section == S_PERF ? 1000 : section == S_BT ? 250 : 0;
+                     section == S_PERF ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
         switch (section) {
         case S_WALL: page_wallpaper(&ui, px, py, pw, ph); break;
         case S_ICONS: page_icons(&ui, px, py, pw, ph); break;
@@ -1449,6 +1681,7 @@ int main(int argc, char **argv)
         case S_PROC: page_processes(&ui, px, py, pw, ph); break;
         case S_DISKS: page_disks(&ui, px, py, pw, ph); break;
         case S_NET: page_network(&ui, px, py, pw, ph); break;
+        case S_WIFI: page_wifi(&ui, px, py, pw, ph); break;
         case S_BT: page_bluetooth(&ui, px, py, pw, ph); break;
         case S_FONTS: page_fonts(&ui, px, py, pw, ph); break;
         case S_TIME: page_time(&ui, px, py, pw, ph); break;

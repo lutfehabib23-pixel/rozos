@@ -66,7 +66,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.35.4-phase35e"
+#define ROZOS_VERSION "0.36.3-phase36d"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -464,6 +464,10 @@ static void init_network(void)
         return;
     }
     net_get_info(0, &ni);
+    if (!strcmp(ni.driver, "wifi")) {            /* ধাপ ৩৬খ: তারের কার্ড নেই, শুধু wlan0 */
+        print_warn("no supported wired network card (e1000/e1000e/r8168) - WiFi (wlan0) only, through rozwifid");
+        return;
+    }
     ksnprintf(msg, sizeof(msg), "Network: %s (%s) %02x:%02x:%02x:%02x:%02x:%02x, lwIP, DHCP started",
               ni.name, ni.driver, ni.mac[0], ni.mac[1], ni.mac[2], ni.mac[3], ni.mac[4], ni.mac[5]);
     print_ok(msg);

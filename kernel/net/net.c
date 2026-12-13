@@ -359,7 +359,7 @@ uint64_t net_irq_total(void)
 {
     uint64_t s = 0;
     int i;
-    for (i = 0; i < nic_count; i++) s += nics[i].dev->irqs;
+    for (i = 0; i < nic_count; i++) if (nics[i].dev->pci) s += nics[i].dev->irqs;   /* ৩৬খ: wlan0-র নকল গণনা বাদ */
     return s;
 }
 
@@ -395,7 +395,7 @@ static void net_check_irqs(struct nic *n)
 {
     struct net_device *d = n->dev;
     uint64_t now = timer_uptime_ms();
-    if (!d->irq_vector || now - n->chk_ms < 3000) return;
+    if (!d->irq_vector || !d->pci || now - n->chk_ms < 3000) return;   /* ৩৬খ: wlan0 (PCI নয়) — পাহারা লাগে না */
     if (n->frames - n->chk_frames >= 20 && d->irqs == n->chk_irqs) {
         sched_bkl_enter();                       /* ৩৪ঙ-৫: netd BKL ছাড়া চলে — PCI config-এর পথ BKL-এ */
         d->irq_enable(d, 0);
@@ -411,6 +411,28 @@ static void net_check_irqs(struct nic *n)
 }
 
 /* ---------- netd ---------- */
+
+/* ধাপ ৩৬ঘ: LAN আর WiFi দুটো থাকলে কোনটা দিয়ে বাইরে যাবে (default route) — লিংক আর ঠিকানা আছে এমন
+ * তারের কার্ড আগে, না থাকলে WiFi; কোনোটাই তৈরি না হলে যেমন ছিল তেমন। (একই subnet-এর ঠিকানা lwIP নিজেই
+ * সেই কার্ড দিয়ে পাঠায়।) */
+static int nic_is_wifi(struct nic *n)
+{
+    return n->dev->driver && !strcmp(n->dev->driver, "wifi");
+}
+
+static void pick_default_route(void)
+{
+    int i, best = -1;
+    for (i = 0; i < nic_count; i++) {
+        struct nic *n = &nics[i];
+        if (!n->dev->link_up || ip4_addr_isany_val(*netif_ip4_addr(&n->netif))) continue;
+        if (best < 0 || (nic_is_wifi(&nics[best]) && !nic_is_wifi(n))) best = i;
+    }
+    if (best >= 0 && netif_default != &nics[best].netif) {
+        netif_set_default(&nics[best].netif);
+        net_event("default route now %s (%s)", nics[best].dev->name, nic_is_wifi(&nics[best]) ? "WiFi" : "wired LAN first");
+    }
+}
 
 static int netd(void *arg)
 {
@@ -429,9 +451,15 @@ static int netd(void *arg)
             size_t len;
             int link = n->dev->link_status ? n->dev->link_status(n->dev) : 1;
 
+            if (memcmp(n->netif.hwaddr, n->dev->mac, 6)) {    /* ধাপ ৩৬খ: wlan0-র MAC আসে যুক্ত হওয়ার সময় */
+                memcpy(n->netif.hwaddr, n->dev->mac, 6);
+                net_event("%s: MAC %02x:%02x:%02x:%02x:%02x:%02x", n->dev->name, n->dev->mac[0], n->dev->mac[1],
+                          n->dev->mac[2], n->dev->mac[3], n->dev->mac[4], n->dev->mac[5]);
+            }
             if (link != n->dev->link_up) {
                 n->dev->link_up = link;
                 net_event("%s: link %s", n->dev->name, link ? "up" : "down");   /* ধাপ ২২ঙ */
+                if (!link && nic_is_wifi(n)) n->announced = 0;   /* ৩৬খ: অন্য নেটওয়ার্কে নতুন ঠিকানা জানানো */
                 if (link) netif_set_link_up(&n->netif);
                 else netif_set_link_down(&n->netif);
             }
@@ -467,6 +495,7 @@ static int netd(void *arg)
                 announce(n);
             }
         }
+        pick_default_route();                    /* ধাপ ৩৬ঘ */
         netif_poll_all();                        /* loopback-এর জমা প্যাকেট */
         sys_check_timeouts();
         /* ধাপ ২০ঙ: সব কার্ড ইন্টারাপ্ট-মোডে থাকলে ঘটনা পর্যন্ত ঘুম (ফ্রেম, কারও syscall — যেমন send —
@@ -498,6 +527,7 @@ int net_init(void)
 
     cards = e1000_init();
     cards += rtl8168_init();                 /* ধাপ ২২ */
+    wltap_init();                            /* ধাপ ৩৬খ: wlan0 সবসময় (ডোঙ্গল পরে লাগালেও) — তারের কার্ডের পরে */
     if (nic_count == 0) {
         return 0;
     }
@@ -520,6 +550,7 @@ int net_init(void)
         if (dhcp_start(&n->netif) != ERR_OK) net_event("%s: dhcp_start failed", n->dev->name);
     }
     net_setup_irqs();                            /* ধাপ ২০ঙ */
+    if (!kernel_cmdline_has("netpoll")) wltap_mark_evented();   /* ৩৬খ: wlan0 ঘটনা দিয়ে netd জাগায় */
     if (!sched_create_kthread("netd", netd, NULL)) {
         kprintf("[WARN] net: could not start netd\n");
     }

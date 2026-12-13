@@ -2271,6 +2271,10 @@ static int file_has(const char *path, const char *a, const char *b)
 }
 
 #include "../net/btproto.h"
+/* ধাপ ৩৬ক: WiFi — প্রোগ্রাম আর RTL8188EU firmware আছে (ডোঙ্গল ছাড়া এর বেশি দেখা যায় না) */
+static void test_phase36a(void);
+static void test_phase36b(void);
+
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
 static void test_phase35a(void)
 {
@@ -2565,6 +2569,27 @@ int main(int argc, char **argv)
     test_phase34e6();                            /* ধাপ ৩৪ঙ-৬ */
     test_phase34f();                             /* ধাপ ৩৪চ */
     test_phase35a();                             /* ধাপ ৩৫ক */
+    test_phase36a();                             /* ধাপ ৩৬ক */
+    test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
+}
+
+static void test_phase36a(void)
+{
+    struct stat st;
+    check(access("/bin/wifi", X_OK) == 0 && access("/bin/rozwifid", X_OK) == 0, "wifi: /bin/wifi and /bin/rozwifid are installed");
+    check(stat("/lib/firmware/rtlwifi/rtl8188eufw.bin", &st) == 0 && st.st_size == 13904, "wifi: RTL8188EU firmware is in /lib/firmware/rtlwifi");
+}
+
+/* ধাপ ৩৬খ–ঘ: কার্নেলের wlan0 (/dev/wlan0, netinfo-তে driver "wifi"), Settings-এর WiFi পাতার জন্য autostart */
+static void test_phase36b(void)
+{
+    struct rozos_netinfo ni;
+    int i, found = 0;
+    check(access("/dev/wlan0", F_OK) == 0, "wifi: /dev/wlan0 exists (kernel wlan0 for rozwifid)");
+    for (i = 0; rozos_netinfo(i, &ni) == 0; i++)
+        if (!strcmp(ni.name, "wlan0") && !strcmp(ni.driver, "wifi")) found = 1;
+    check(found, "wifi: netinfo lists wlan0 (driver wifi)");
+    check(access("/usr/share/autostart/rozwifid.app", F_OK) == 0, "wifi: rozwifid starts with the desktop (autostart)");
 }

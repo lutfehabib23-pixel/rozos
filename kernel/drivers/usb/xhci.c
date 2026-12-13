@@ -173,6 +173,11 @@ struct usb_dev {
     uint8_t bt_eacc[300];                     /* ঘটনা জোড়া লাগানো (mps ১৬ হলে কয়েক টুকরোয় আসে) */
     int bt_en;
     uint8_t bt_aacc[2100];                    /* ACL জোড়া লাগানো */
+    /* ধাপ ৩৬ক: USB WiFi (RTL8188EU) — kind 7 */
+    int wl_in, wl_out[3], wl_nout, wl_q;
+    uint8_t wl_in_addr, wl_out_addr[3];
+    uint8_t *wl_buf;                          /* DMA: ০ RX (১৬ KiB), ১৬ KiB থেকে TX */
+    uint64_t wl_buf_phys;
     int bt_an;
 };
 
@@ -709,6 +714,8 @@ static uint8_t *msc_data(struct usb_dev *d) { return d->buf + VMM_PAGE_SIZE; }
  * hid_gap_max: দুই সেবার মাঝে সবচেয়ে বড় ফাঁক (kmon usbstat) — মাউস আটকালে এটা বড় হয়। */
 static void hid_service(struct usb_dev *d);
 static void bt_service(struct usb_dev *d);
+static void wl_service(struct usb_dev *d);            /* ধাপ ৩৬ক */
+static void wl_stat_dump(void);
 static void bta_init_dev(void);                  /* ধাপ ৩৫গ: /dev/btaudio */
 static void bta_stat_dump(void);           /* ধাপ ৩৫ক */
 /* (hid_last_ms, hid_gap_max_ms ধাপ ২৫খ থেকে wait_ep-এর ওপরে) */
@@ -721,6 +728,7 @@ static void hid_service_hc(struct xhci *hc)
         struct usb_dev *d = &devs[i];
         if (!d->used || d->gone || d->hc != hc) continue;
         if (d->kind == 6) { bt_service(d); continue; }            /* ধাপ ৩৫ক */
+        if (d->kind == 7) { wl_service(d); continue; }            /* ধাপ ৩৬ক */
         if (d->kind < 2 || d->kind > 3) continue;
         hid_service(d);
         any = 1;
@@ -1262,6 +1270,193 @@ static void bt_stat_dump(void)
             bt_dev ? "hci0" : "removed", (unsigned long)bt_st_ev, (unsigned long)bt_st_ain, (unsigned long)bt_st_aout,
             (unsigned long)bt_st_cmd, (unsigned long)bt_st_drop, (unsigned long)bt_st_err);
     bta_stat_dump();                                 /* ধাপ ৩৫গ */
+    wl_stat_dump();                                  /* ধাপ ৩৬ক */
+}
+
+/* ================= ধাপ ৩৬ক: USB WiFi (Realtek RTL8188EU) — কাঁচা পথ /dev/rtw0 =================
+ * চিপের সব বুদ্ধি userland-এ (rozwifid, FreeBSD rtwn থেকে নেওয়া); কার্নেল শুধু রাস্তা:
+ *   pread(fd, buf, n, REG)          রেজিস্টার পড়া  (vendor request 0x05, n ≤ 254, REG < 0x10000)
+ *   pwrite(fd, buf, n, REG)         রেজিস্টার লেখা
+ *   pread(fd, buf, 32768, 0x10000)  bulk IN-এর একটা টুকরো (RX descriptor + frame, কয়েকটা জোড়া থাকতে পারে);
+ *                                   কিছু না থাকলে অপেক্ষা (poll-এ POLLIN), ডোঙ্গল খুলে নিলে -ENODEV
+ *   pwrite(fd, buf, n, 0x10000+E)   bulk OUT endpoint E-তে (TX descriptor + frame), n ≤ 16 KiB
+ *   pread(fd, buf, 8, 0x20000)      uint16 vid, pid, bulk OUT-এর সংখ্যা, USB গতি
+ * একটাই ডোঙ্গল। ring 256 KiB (প্রতি টুকরো: ৪ বাইট দৈর্ঘ্য + ডেটা); কেউ না পড়লে পুরোনো বাদ। */
+#define WL_RING   262144u
+#define WL_RXBUF  16384u
+static struct usb_dev *volatile wl_dev;
+static uint8_t wl_ring[WL_RING];
+static volatile uint32_t wl_rh, wl_rt;
+static spinlock_t wl_lock = SPINLOCK_INIT;
+static volatile uint64_t wl_wq;
+static uint64_t wl_st_rx, wl_st_rxb, wl_st_tx, wl_st_txb, wl_st_reg, wl_st_drop, wl_st_err;
+
+static int wl_known(uint16_t vid, uint16_t pid)
+{
+    static const uint16_t ids[][2] = {                     /* RTL8188EU/EUS/ETV (FreeBSD rtwn_usb, Linux rtl8xxxu) */
+        { 0x0BDA, 0x8179 }, { 0x0BDA, 0x0179 }, { 0x0BDA, 0x0169 }, { 0x056E, 0x4008 }, { 0x07B8, 0x8179 },
+        { 0x0DF6, 0x0076 }, { 0x2001, 0x3310 }, { 0x2001, 0x3311 }, { 0x2001, 0x330F }, { 0x2001, 0x3315 },
+        { 0x2001, 0x3316 }, { 0x2357, 0x010C }, { 0x2357, 0x0111 }, { 0x7392, 0xA811 }, { 0x7392, 0xB811 },
+        { 0x0B05, 0x18F0 }, { 0x0B05, 0x18F1 }, { 0x13B1, 0x0045 }, { 0x2C4E, 0x0102 },
+    };
+    unsigned i;
+    for (i = 0; i < sizeof ids / sizeof ids[0]; i++) if (ids[i][0] == vid && ids[i][1] == pid) return 1;
+    return 0;
+}
+
+static uint32_t wl_used(void) { return (wl_rh - wl_rt) % WL_RING; }
+
+static void wl_push(const uint8_t *p, uint32_t n)
+{
+    uint64_t fl = spin_lock_irqsave(&wl_lock);
+    uint32_t i;
+    while (WL_RING - 1 - wl_used() < n + 4) {              /* জায়গা নেই — পুরোনো টুকরো বাদ */
+        uint32_t m = 0;
+        for (i = 0; i < 4; i++) m |= (uint32_t)wl_ring[(wl_rt + i) % WL_RING] << (i * 8);
+        wl_rt = (wl_rt + 4 + m) % WL_RING;
+        wl_st_drop++;
+    }
+    for (i = 0; i < 4; i++) { wl_ring[wl_rh] = (uint8_t)(n >> (i * 8)); wl_rh = (wl_rh + 1) % WL_RING; }
+    for (i = 0; i < n; i++) { wl_ring[wl_rh] = p[i]; wl_rh = (wl_rh + 1) % WL_RING; }
+    spin_unlock_irqrestore(&wl_lock, fl);
+    sched_wq_wake(&wl_wq);
+}
+
+static void wl_service(struct usb_dev *d)
+{
+    struct usb_ep *ep;
+    if (d != wl_dev || !d->wl_buf || !d->wl_in) return;
+    ep = &d->ep[d->wl_in];
+    if (!d->wl_q) {
+        transfer(d, d->wl_in, d->wl_buf_phys, WL_RXBUF, 0);
+        d->wl_q = 1;
+        return;
+    }
+    if (!ep->done) return;
+    d->wl_q = 0;
+    if (ep->cc == CC_SUCCESS || ep->cc == CC_SHORT) {
+        uint32_t got = ep->residual <= WL_RXBUF ? WL_RXBUF - ep->residual : 0;
+        if (got) { wl_push(d->wl_buf, got); wl_st_rx++; wl_st_rxb += got; }
+    } else if (ep->cc == CC_STALL) {
+        wl_st_err++;
+        clear_halt(d, d->wl_in, d->wl_in_addr);
+    } else wl_st_err++;
+    transfer(d, d->wl_in, d->wl_buf_phys, WL_RXBUF, 0);
+    d->wl_q = 1;
+}
+
+static int64_t wl_read(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    struct usb_dev *d = wl_dev;
+    (void)ctx;
+    if (!d) return -ENODEV;
+    if (off == 0x20000) {                                    /* তথ্য: vid, pid, bulk OUT সংখ্যা, USB গতি */
+        uint16_t inf[4];
+        inf[0] = d->vid; inf[1] = d->pid; inf[2] = (uint16_t)d->wl_nout; inf[3] = (uint16_t)d->speed;
+        if (len < sizeof inf) return -EINVAL;
+        memcpy(buf, inf, sizeof inf);
+        return (int64_t)sizeof inf;
+    }
+    if (off < 0x10000) {                                     /* রেজিস্টার */
+        int r;
+        if (len == 0 || len > 254) return -EINVAL;
+        kmutex_lock(&d->hc->lock);
+        r = d != wl_dev || d->gone ? -ENODEV : control(d, 0xC0, 0x05, (uint16_t)off, 0, (uint16_t)len, buf);
+        kmutex_unlock(&d->hc->lock);
+        wl_st_reg++;
+        return r < 0 ? r : (int64_t)len;
+    }
+    for (;;) {                                               /* RX টুকরো */
+        uint64_t seen = wl_wq, fl = spin_lock_irqsave(&wl_lock);
+        if (wl_used() >= 4) {
+            uint32_t n = 0, i;
+            uint8_t *o = (uint8_t *)buf;
+            for (i = 0; i < 4; i++) n |= (uint32_t)wl_ring[(wl_rt + i) % WL_RING] << (i * 8);
+            if (n > len) { spin_unlock_irqrestore(&wl_lock, fl); return -EINVAL; }
+            wl_rt = (wl_rt + 4) % WL_RING;
+            for (i = 0; i < n; i++) { o[i] = wl_ring[wl_rt]; wl_rt = (wl_rt + 1) % WL_RING; }
+            spin_unlock_irqrestore(&wl_lock, fl);
+            return (int64_t)n;
+        }
+        spin_unlock_irqrestore(&wl_lock, fl);
+        if (!wl_dev) return -ENODEV;
+        if (sched_should_abort()) return -EINTR;
+        sched_wq_wait(&wl_wq, seen, 250);
+    }
+}
+
+static int64_t wl_write(void *ctx, uint64_t off, const void *buf, size_t len)
+{
+    struct usb_dev *d = wl_dev;
+    int r = 0;
+    (void)ctx;
+    if (!d) return -ENODEV;
+    kmutex_lock(&d->hc->lock);
+    if (d != wl_dev || d->gone) r = -ENODEV;
+    else if (off < 0x10000) {
+        if (len == 0 || len > 254) r = -EINVAL;
+        else { r = control(d, 0x40, 0x05, (uint16_t)off, 0, (uint16_t)len, (void *)buf); wl_st_reg++; }
+    } else {
+        unsigned e = (unsigned)(off - 0x10000);
+        if (e >= (unsigned)d->wl_nout || len == 0 || len > 16384) r = -EINVAL;
+        else {
+            int cc;
+            memcpy(d->wl_buf + WL_RXBUF, buf, len);
+            cc = transfer(d, d->wl_out[e], d->wl_buf_phys + WL_RXBUF, (uint32_t)len, 2000);
+            if (cc == CC_STALL) { clear_halt(d, d->wl_out[e], d->wl_out_addr[e]); r = -EIO; wl_st_err++; }
+            else if (cc != CC_SUCCESS && cc != CC_SHORT) { r = cc < 0 ? cc : -EIO; wl_st_err++; }
+            else { wl_st_tx++; wl_st_txb += len; }
+        }
+    }
+    kmutex_unlock(&d->hc->lock);
+    return r < 0 ? r : (int64_t)len;
+}
+
+static int wl_poll(void *ctx, int events)
+{
+    int r = VFS_POLLOUT;
+    (void)ctx; (void)events;
+    if (wl_used() >= 4 || !wl_dev) r |= VFS_POLLIN;
+    return r;
+}
+
+static void wl_attach(struct usb_dev *d, const char *pl)
+{
+    if (wl_dev) {
+        kprintf("[usb] port %s: WiFi %04x:%04x - only one WiFi dongle is used (rtw0 is taken)\n", pl, d->vid, d->pid);
+        return;
+    }
+    if (!d->wl_in || !d->wl_nout) {
+        kprintf("[usb] port %s: WiFi %04x:%04x has missing endpoints\n", pl, d->vid, d->pid);
+        return;
+    }
+    d->wl_buf_phys = dma(d->hc, (WL_RXBUF + 16384) / 4096);
+    if (!d->wl_buf_phys) return;
+    d->wl_buf = (uint8_t *)pmm_phys_to_virt(d->wl_buf_phys);
+    d->wl_q = 0;
+    wl_rh = wl_rt = 0;
+    wl_dev = d;
+    devfs_register("rtw0", wl_read, wl_write, NULL);
+    devfs_set_poll("rtw0", wl_poll);
+    kprintf("[usb] port %s: WiFi %04x:%04x \"%s\" (Realtek RTL8188EU, %s, %d bulk out) - /dev/rtw0\n", pl, d->vid, d->pid,
+            d->product[0] ? d->product : "?", speed_name(d->speed), d->wl_nout);
+}
+
+static void wl_detach(struct usb_dev *d)
+{
+    if (d != wl_dev) return;
+    wl_dev = NULL;
+    devfs_unregister("rtw0");
+    sched_wq_wake(&wl_wq);
+    kprintf("[usb] WiFi dongle \"%s\" removed\n", d->product[0] ? d->product : "?");
+}
+
+static void wl_stat_dump(void)
+{
+    if (!wl_dev && !wl_st_reg) return;
+    kprintf("wifi: %s, register calls %lu, rx %lu (%lu KiB), tx %lu (%lu KiB), dropped %lu, errors %lu\n",
+            wl_dev ? "rtw0" : "removed", (unsigned long)wl_st_reg, (unsigned long)wl_st_rx, (unsigned long)(wl_st_rxb / 1024),
+            (unsigned long)wl_st_tx, (unsigned long)(wl_st_txb / 1024), (unsigned long)wl_st_drop, (unsigned long)wl_st_err);
 }
 
 /* ================= ধাপ ৩৫গ: Bluetooth স্পিকার — /dev/btaudio =================
@@ -2344,6 +2539,10 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
         for (off = 0; off + 2 <= total && cfg[off] >= 2 && !d->kind; off += cfg[off]) {
             uint8_t *p = cfg + off;
             if (p[1] != 4 || p[3] != 0) continue;  /* interface descriptor, alt 0 */
+            if (wl_known(d->vid, d->pid)) {        /* ধাপ ৩৬ক: WiFi (vendor class) */
+                d->kind = 7; d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2];
+                break;
+            }
             if (p[5] == 8 && p[6] == 6 && p[7] == 0x50) d->kind = 1;          /* SCSI, Bulk-Only */
             else if (p[5] == 3 && p[6] == 1 && (p[7] == 1 || p[7] == 2)) d->kind = p[7] == 1 ? 2 : 3;
             else if (p[5] == 9 && d->depth < 5) d->kind = 5;                  /* ধাপ ৩৪ক: hub */
@@ -2377,6 +2576,11 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
                         if (dci < 0) { kfree(cfg); goto fail; }
                         if (addr & 0x80) { d->bin = dci; d->bin_addr = addr; }
                         else { d->bout = dci; d->bout_addr = addr; }
+                    } else if (d->kind == 7 && (attr & 3) == 2) {                       /* ধাপ ৩৬ক: WiFi bulk */
+                        dci = add_endpoint(d, addr, attr, mps, 0);
+                        if (dci < 0) { kfree(cfg); goto fail; }
+                        if ((addr & 0x80) && !d->wl_in) { d->wl_in = dci; d->wl_in_addr = addr; }
+                        else if (!(addr & 0x80) && d->wl_nout < 3) { d->wl_out_addr[d->wl_nout] = addr; d->wl_out[d->wl_nout++] = dci; }
                     } else if (d->kind == 6 && ((attr & 3) == 2 || (attr & 3) == 3)) {   /* ধাপ ৩৫ক */
                         dci = add_endpoint(d, addr, attr, mps, ivl);
                         if (dci < 0) { kfree(cfg); goto fail; }
@@ -2400,6 +2604,10 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
     }
     if (d->kind == 6) {                          /* ধাপ ৩৫ক: Bluetooth */
         bt_attach(d, pl);
+        return 0;
+    }
+    if (d->kind == 7) {                          /* ধাপ ৩৬ক: WiFi */
+        wl_attach(d, pl);
         return 0;
     }
     if (d->kind == 4) {                          /* ধাপ ৩৩ড + ৩৪ঘ */
@@ -2631,6 +2839,8 @@ static void detach_dev(struct xhci *hc, struct usb_dev *d)
         kprintf("[usb] %s removed\n", d->kind == 2 ? "keyboard" : "mouse");
     } else if (d->kind == 6) {                   /* ধাপ ৩৫ক */
         bt_detach(d);
+    } else if (d->kind == 7) {                   /* ধাপ ৩৬ক */
+        wl_detach(d);
     }
     command(hc, 0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
     hc->slot_dev[d->slot] = NULL;
@@ -3043,7 +3253,7 @@ int64_t usb_list(char *buf, size_t len)
         const char *k;
         if (!d->used || d->gone) continue;
         k = d->kind == 1 ? "storage" : d->kind == 2 ? "keyboard" : d->kind == 3 ? "mouse" : d->kind == 4 ? "audio" :
-            d->kind == 5 ? "hub" : d->kind == 6 ? "bluetooth" : "other";
+            d->kind == 5 ? "hub" : d->kind == 6 ? "bluetooth" : d->kind == 7 ? "wifi" : "other";
         {
             char pl[32] = "";
             if (d->parent) {                     /* ধাপ ৩৪ক: hub-এর পেছনে — নামের আগে "[3.2] " */

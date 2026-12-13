@@ -1,0 +1,89 @@
+# WiFi (phases 36a-36d)
+rozOS can use a USB WiFi dongle with the Realtek RTL8188EU chip
+(USB ID 0bda:8179 and friends - many small "nano" 150 Mb/s dongles,
+e.g. TP-Link TL-WN725N v2/v3). Other chips are not supported yet.
+
+== The dongle and the networks around ==
+Plug in the dongle. `lsusb` shows it as "wifi" and the kernel makes
+/dev/rtw0. Then:
+  `wifi` or `wifi info`   the dongle: MAC address, firmware, channel,
+                          the connection and frame counters
+  `wifi scan`             the WiFi networks nearby (about 3 seconds):
+                          name (SSID), signal (#### = strong; dBm,
+                          higher = nearer), channel, security
+                          (OPEN, WEP, WPA, WPA2, WPA2/3, WPA3, WPA2-ENT)
+                          and the access point address (BSSID)
+  `wifi status`           adapter and connection
+  `wifi log`, `wifi stop` the log; stop the service
+The first `wifi` starts the service rozwifid; switching the chip on
+takes a few seconds. Only 2.4 GHz networks show up - this chip has no
+5 GHz radio.
+
+== Connecting ==
+  `wifi connect NAME`             an open network (no password)
+  `wifi connect NAME PASSWORD`    a WPA2-Personal network
+  `wifi connect "My Home" "my password"`   names with spaces: quotes
+  `wifi disconnect`       leave; auto-connect waits for the next connect
+  `wifi saved`            the saved networks
+  `wifi forget NAME`      forget a network and its password
+After joining, the kernel's wlan0 gets an address by DHCP by itself
+(`ifconfig` shows it) and `ping` works. A network you joined once is
+saved; when it is in range again (after a restart, after the signal
+was lost, or when the dongle is plugged in again) rozwifid joins it by
+itself. Several saved networks: the strongest one wins.
+
+Works: OPEN and WPA2-Personal (also WPA2/3 "transition" routers) with
+AES (CCMP). Not yet: WEP, old WPA/TKIP, WPA3-only, WPA2-Enterprise,
+hidden networks. Speed: 802.11g rates up to 54 Mb/s, chosen by the
+signal strength.
+
+== Settings > WiFi and the panel ==
+Settings > WiFi lists the networks (signal, channel, security, which
+ones are saved). Pick one, type the password and press Connect; "Forget
+network" removes a saved one. While a dongle is plugged in, the panel
+shows a WiFi icon: filled bars = signal strength, yellow = connecting
+or waiting for an address, empty = not connected. Point at it for the
+network and address; click it for Settings > WiFi.
+
+== LAN and WiFi together ==
+When both a cable and WiFi have an address, traffic to the Internet
+goes over the cable (the wired card is the "default route"); when the
+cable is unplugged it goes over WiFi, and back when it is plugged in
+again. Machines in each network's own subnet are reached through that
+network. `kmon netlog` shows "default route now ..." when it switches.
+
+== Passwords ==
+Saved passwords are in /etc/wifi/networks.conf, encrypted (AES-CCM)
+with the key /etc/wifi/.key that only this machine has. Forget a
+network to remove its password.
+
+== The log ==
+/var/log/rozwifid.log tells what the service did: the dongle, the
+eFuse (MAC address), the firmware, each scan, each connect (channel,
+signal, the WPA2 handshake steps) and why a connection ended. Send it
+when something does not work. `kmon usbstat` shows the dongle's
+counters (register calls, frames).
+
+== When it does not connect ==
+"not found": the router is 5 GHz only or too far - `wifi scan`.
+"wrong password?": the WPA2 handshake did not match - check the
+password (8 to 63 characters, upper/lower case matter).
+"uses TKIP": set the router to WPA2 with AES (CCMP).
+"did not answer": too far, or the router blocks new devices (MAC
+filter).
+
+== Firmware ==
+/lib/firmware/rtlwifi/rtl8188eufw.bin (Realtek; free to pass on in
+binary form - see LICENSE.txt next to it).
+
+== For programmers ==
+The kernel only moves bytes (/dev/rtw0): pread/pwrite at offset REG
+(< 0x10000) = chip register over USB; pread at 0x10000 = one bulk-in
+piece (RX descriptor + frame); pwrite at 0x10000+E = bulk-out endpoint
+E; pread at 0x20000 = vid, pid, number of bulk-out endpoints, speed.
+The chip driver is in userland (userland/net/rtw88e.h, based on the
+ISC-licensed FreeBSD rtwn driver); WPA2 (PBKDF2, the 802.11 PRF, AES,
+key unwrap, CCMP) is userland/net/wpa.h. IP goes through /dev/wlan0
+(like a TAP device): read = an ethernet frame lwIP wants to send;
+write 'F'+frame = a received frame, 'U'+MAC = link up, 'D' = link down.
+See [[bluetooth]] for the same design.
