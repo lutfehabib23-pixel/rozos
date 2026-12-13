@@ -1199,7 +1199,7 @@ static long bt_now(void)
 
 static int bt_send(const char *cmd)
 {
-    char b[160];
+    char b[400];
     if (bt_busy) { snprintf(status, sizeof(status), "Bluetooth is busy - wait a moment"); return -1; }
     if (bt_fd < 0) bt_fd = btd_connect();
     if (bt_fd < 0) {
@@ -1332,6 +1332,18 @@ static void page_bluetooth(ui_ctx *u, int x, int y, int w, int h)
         if (strcmp(st, "found")) {
             if (ui_do_button(u, bx, yy, 90, 28, "Forget")) { snprintf(c, sizeof(c), "remove %s", a); bt_send(c); }
             bx += 100;
+        }
+        if (strcmp(st, "found") && strcmp(bt_state[bt_sel], "audio")) {     /* ৩৫ঘ: ফোনে/কম্পিউটারে ফাইল */
+            static char fp[300];
+            if (ui_do_button(u, bx, yy, 100, 28, "Send file")) {
+                if (!fp[0]) snprintf(fp, sizeof(fp), "/home/");
+                if (ui_filedlg("Send a file over Bluetooth", fp, sizeof(fp), 0)) {
+                    char sc[360];
+                    snprintf(sc, sizeof(sc), "send %s %s", a, fp);
+                    if (bt_send(sc) == 0) snprintf(status, sizeof(status), "Sending to %s - accept it on the device", bt_name[bt_sel]);
+                }
+            }
+            bx += 110;
         }
         if (ui_do_button(u, bx, yy, 90, 28, "Services")) {
             snprintf(c, sizeof(c), "services %s", a);

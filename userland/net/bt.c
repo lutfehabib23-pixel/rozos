@@ -7,6 +7,7 @@
  *   bt connect NAME / bt disconnect NAME / bt remove NAME
  *   bt services NAME        যন্ত্র কী কী পারে (SDP)
  *   bt audio NAME / off     ধাপ ৩৫গ: সব শব্দ Bluetooth স্পিকারে (A2DP, SBC) / আবার এই কম্পিউটারে
+ *   bt send NAME FILE       ধাপ ৩৫ঘ: ফোনে ফাইল (OBEX Object Push); আসা ফাইল /home/Downloads/Bluetooth-এ
  *   bt visible on|off       ৩ মিনিট অন্যরা rozOS-কে খুঁজে পাবে (ফোন থেকে জোড়া বাঁধতে)
  *   bt status / bt log / bt stop
  * ৩৫ক-তে bt নিজে /dev/hci0 খুলত; ৩৫খ থেকে সব কাজ rozbtd করে (দরকার হলে bt নিজেই চালু করে)। */
@@ -36,7 +37,7 @@ static void row(char *l)
 
 int main(int argc, char **argv)
 {
-    char cmd[200], buf[8192];
+    char cmd[800], buf[8192];
     int fd, n = 0, i, tries, done = 0, rc = 1;
     const char *c = argc > 1 ? argv[1] : "info";
     if (!strcmp(c, "help") || !strcmp(c, "-h") || !strcmp(c, "--help")) {
@@ -50,6 +51,8 @@ int main(int argc, char **argv)
                "       bt services NAME      what the device can do (SDP)\n"
                "       bt audio NAME         play all sound on a Bluetooth speaker/headphones (A2DP)\n"
                "       bt audio off          sound back to this computer\n"
+               "       bt send NAME FILE     send a file to a phone/computer (OBEX Object Push)\n"
+               "                             files you get land in /home/Downloads/Bluetooth\n"
                "       bt visible on|off     let phones find this computer (3 minutes)\n"
                "       bt status             adapter and connections\n"
                "       bt log                where the log is (btsnoop - open it with Wireshark)\n"
@@ -67,6 +70,10 @@ int main(int argc, char **argv)
         poll(NULL, 0, 300);                                    /* অ্যাডাপ্টার চালু হওয়ার সময় */
     }
     snprintf(cmd, sizeof cmd, "%s", c);
+    if (!strcmp(c, "send") && argc > 3 && argv[3][0] != '/') {     /* ৩৫ঘ: rozbtd-এর জন্য পুরো পথ */
+        static char full[600], cwd[400];
+        if (getcwd(cwd, sizeof cwd)) { snprintf(full, sizeof full, "%s/%s", cwd, argv[3]); argv[3] = full; }
+    }
     for (i = 2; i < argc; i++) {
         if (strlen(cmd) + strlen(argv[i]) + 2 >= sizeof cmd) break;
         strcat(cmd, " "); strcat(cmd, argv[i]);

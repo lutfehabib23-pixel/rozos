@@ -1,8 +1,23 @@
-# Bluetooth (phase 35a, 35b, 35c)
+# Bluetooth (phase 35a, 35b, 35c, 35d)
 rozOS talks to a USB Bluetooth adapter (dongle). You can look for
-devices, pair them, connect them and play sound on a Bluetooth speaker
-or headphones. Sending files to a phone and Bluetooth keyboards/mice
-come in the next steps.
+devices, pair them, connect them, play sound on a Bluetooth speaker
+or headphones and send files to and from a phone. Bluetooth keyboards
+and mice come in the next step.
+
+== Files to and from a phone (phase 35d) ==
+Pair the phone once: on the phone open Settings > Bluetooth, here run
+`bt visible on` (or "Visible to phones" in Settings > Bluetooth) and
+pick "rozOS" on the phone - or `bt scan` then `bt pair PHONE`. Accept
+the 6-digit code on the phone.
+  To the phone:   `bt send PHONE FILE`   (or "Send file" in Settings)
+                  The phone asks "accept?" - say yes there.
+  From the phone: Share > Bluetooth > rozOS. The file lands in
+                  /home/Downloads/Bluetooth (same name; "name (2)" if it
+                  is already there) and the panel shows "BT: name" for a
+                  few minutes - click it to open the folder.
+Only paired phones can send files to rozOS. The transfer uses OBEX
+Object Push over RFCOMM - about 50-150 KB/s, fine for photos and
+documents.
 
 == Sound on a Bluetooth speaker (phase 35c) ==
 Pair the speaker once (`bt pair jbl`). After that, connecting it
@@ -51,6 +66,7 @@ Click the Bluetooth sign in the panel (or Settings > Bluetooth):
   `bt services NAME`    what the device can do (audio, hands-free, file
                         sending ...)
   `bt audio NAME|off`   sound to a Bluetooth speaker / back (see above)
+  `bt send NAME FILE`   send a file (see above)
   `bt visible on|off`   let phones find this computer (3 minutes)
   `bt status`           the adapter and the connections
   `bt log`, `bt stop`   where the logs are; stop the service

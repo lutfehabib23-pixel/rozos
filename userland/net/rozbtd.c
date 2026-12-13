@@ -531,12 +531,13 @@ static void l2_close(struct conn *c, struct chan *ch)
 }
 
 /* ---------- চলমান কাজ (একসাথে একটা) ---------- */
-enum { OP_NONE, OP_SCAN, OP_PAIR, OP_CONNECT, OP_SERV, OP_AUDIO };   /* ৩৫গ: OP_AUDIO */
+enum { OP_NONE, OP_SCAN, OP_PAIR, OP_CONNECT, OP_SERV, OP_AUDIO, OP_SEND };   /* ৩৫গ: OP_AUDIO, ৩৫ঘ: OP_SEND */
 static struct op {
     int kind, cfd, step, made_conn, lerun;
     struct bdev *d;
     long deadline;
     char pin[17];
+    char path[300];                                 /* ধাপ ৩৫ঘ: পাঠানোর ফাইল */
     uint16_t tid;
     uint8_t sdp[16384];
     int sdpn;
@@ -725,6 +726,8 @@ static void op_auth(struct conn *c)
 
 static void sdp_start(struct conn *c);
 static void a2dp_start(struct conn *c, struct bdev *d);   /* ধাপ ৩৫গ */
+static int sdp_find_rfcomm(const uint8_t *p, const uint8_t *end);   /* ধাপ ৩৫ঘ */
+static void send_start_rfcomm(struct conn *c, int chn);
 
 static void link_start(int fd, int kind, struct bdev *d, const char *pin)
 {
@@ -739,7 +742,7 @@ static void link_start(int fd, int kind, struct bdev *d, const char *pin)
     }
     if (c) {
         if (kind == OP_CONNECT && c->enc) { op_end(1, "already connected to %s", d->name[0] ? d->name : "the device"); return; }
-        if (kind == OP_SERV) { sdp_start(c); return; }
+        if (kind == OP_SERV || (kind == OP_SEND && (c->enc || !d->paired))) { sdp_start(c); return; }
         if (kind == OP_AUDIO && c->enc) { a2dp_start(c, d); return; }
         op_auth(c);
         return;
@@ -757,11 +760,12 @@ static void link_start(int fd, int kind, struct bdev *d, const char *pin)
     }
 }
 
-static int op_on(const uint8_t *a) { return (O.kind == OP_PAIR || O.kind == OP_CONNECT || O.kind == OP_SERV || O.kind == OP_AUDIO) && O.d && !memcmp(O.d->a, a, 6); }
+static int op_on(const uint8_t *a) { return (O.kind == OP_PAIR || O.kind == OP_CONNECT || O.kind == OP_SERV || O.kind == OP_AUDIO || O.kind == OP_SEND) && O.d && !memcmp(O.d->a, a, 6); }
 
 /* ---------- SDP ক্লায়েন্ট ---------- */
 static struct chan *sdp_ch;
 static struct conn *sdp_c;
+static uint16_t sdp_uuid = 0x0100;                  /* ৩৫ঘ: পাঠানোর সময় 0x1105 (Object Push) */
 
 static void sdp_req(const uint8_t *cont, int cn)
 {
@@ -769,7 +773,7 @@ static void sdp_req(const uint8_t *cont, int cn)
     int n = 0, pl;
     b[n++] = 0x06; b[n++] = (uint8_t)(O.tid >> 8); b[n++] = (uint8_t)O.tid; O.tid++;
     n += 2;                                                     /* পরে দৈর্ঘ্য */
-    b[n++] = 0x35; b[n++] = 0x03; b[n++] = 0x19; b[n++] = 0x01; b[n++] = 0x00;   /* UUID L2CAP — সব সেবা */
+    b[n++] = 0x35; b[n++] = 0x03; b[n++] = 0x19; b[n++] = (uint8_t)(sdp_uuid >> 8); b[n++] = (uint8_t)sdp_uuid;   /* UUID L2CAP = সব সেবা */
     b[n++] = 0x04; b[n++] = 0x00;                                                /* সর্বোচ্চ ১০২৪ বাইট */
     b[n++] = 0x35; b[n++] = 0x05; b[n++] = 0x0A; b[n++] = 0; b[n++] = 0; b[n++] = 0xFF; b[n++] = 0xFF;
     b[n++] = (uint8_t)cn;
@@ -784,7 +788,9 @@ static void sdp_start(struct conn *c)
     sdp_c = c;
     sdp_ch = l2_open(c, 0x0001);
     O.sdpn = 0; O.step = 4;
+    sdp_uuid = O.kind == OP_SEND ? 0x1105 : 0x0100;
     if (!sdp_ch) op_end(0, "no free L2CAP channel");
+    else if (O.kind == OP_SEND) say(O.cfd, "MSG Looking for the file service (Object Push)...");
     else say(O.cfd, "MSG Asking the device what it can do (SDP)...");
 }
 
@@ -888,6 +894,14 @@ static void sdp_done(void)
     const uint8_t *p = O.sdp, *end = O.sdp + O.sdpn;
     int t, hl, nrec = 0;
     uint32_t l;
+    if (O.kind == OP_SEND) {                                 /* ধাপ ৩৫ঘ */
+        int chn = sdp_find_rfcomm(p, end);
+        struct conn *c = sdp_c;
+        if (sdp_ch) { l2_close(sdp_c, sdp_ch); sdp_ch = NULL; }
+        if (!chn) { op_end(0, "%s does not take files (no Object Push)", O.d && O.d->name[0] ? O.d->name : "the device"); return; }
+        send_start_rfcomm(c, chn);
+        return;
+    }
     say(O.cfd, "MSG Services of %s:", O.d && O.d->name[0] ? O.d->name : "the device");
     if (de_hdr(p, end, &t, &l, &hl) == 0 && t == 6) {
         const uint8_t *q = p + hl, *qe = q + l;
@@ -905,7 +919,7 @@ static void sdp_done(void)
 
 static void sdp_rx(const uint8_t *d, int n)
 {
-    if (O.kind != OP_SERV || n < 5) return;
+    if ((O.kind != OP_SERV && O.kind != OP_SEND) || n < 5) return;
     if (d[0] == 0x07 && n >= 7) {
         int cnt = d[5] << 8 | d[6], cn;
         if (7 + cnt + 1 > n) { op_end(0, "bad SDP answer"); return; }
@@ -1295,9 +1309,667 @@ static void a2dp_pump(void)
     }
 }
 
+/* ---------- ধাপ ৩৫ঘ: ফোনের সাথে ফাইল — SDP server, RFCOMM, OBEX Object Push ----------
+ * পাঠানো (`bt send PHONE FILE`): SDP-তে ফোনের Object Push (0x1105)-এর RFCOMM channel → L2CAP PSM 3 →
+ * RFCOMM (SABM 0, PN credit flow, SABM DLCI, MSC) → OBEX CONNECT → PUT (Name, Length, Body…, End-of-Body) → DISCONNECT।
+ * নেওয়া: আমাদের SDP-তে "OBEX Object Push" (RFCOMM channel 12) — জোড়া ফোন পাঠালে /home/Downloads/Bluetooth-এ,
+ * প্যানেলে কয়েক মিনিট "BT: নাম" (ক্লিকে Files)। একসাথে একটা RFCOMM session। */
+#define OPP_CH    12
+#define RECV_DIR  "/home/Downloads/Bluetooth"
+#define PANEL_BT  "/tmp/.rozpanel/bluetooth"
+
+/* ---- SDP server: আমাদের একটা রেকর্ড ---- */
+struct sattr { uint16_t id; uint8_t n; uint8_t v[28]; };
+static const struct sattr OPP_REC[] = {
+    { 0x0000, 5, { 0x0A, 0x00, 0x01, 0x00, 0x00 } },
+    { 0x0001, 5, { 0x35, 0x03, 0x19, 0x11, 0x05 } },
+    { 0x0004, 19, { 0x35, 0x11, 0x35, 0x03, 0x19, 0x01, 0x00, 0x35, 0x05, 0x19, 0x00, 0x03, 0x08, OPP_CH,
+                    0x35, 0x03, 0x19, 0x00, 0x08 } },
+    { 0x0005, 5, { 0x35, 0x03, 0x19, 0x10, 0x02 } },
+    { 0x0009, 10, { 0x35, 0x08, 0x35, 0x06, 0x19, 0x11, 0x05, 0x09, 0x01, 0x02 } },
+    { 0x0100, 18, { 0x25, 0x10, 'O', 'B', 'E', 'X', ' ', 'O', 'b', 'j', 'e', 'c', 't', ' ', 'P', 'u', 's', 'h' } },
+    { 0x0303, 4, { 0x35, 0x02, 0x08, 0xFF } },
+};
+#define OPP_HANDLE 0x00010000u
+
+static int uuid16_of(const uint8_t *p, uint32_t l, uint32_t *u)
+{
+    static const uint8_t base[12] = { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB };
+    if (l == 2) { *u = (uint32_t)(p[0] << 8 | p[1]); return 0; }
+    if (l == 4) { *u = de_uint(p, 4); return 0; }
+    if (l == 16 && !memcmp(p + 4, base, 12)) { *u = de_uint(p, 4); return 0; }
+    return -1;
+}
+
+/* pattern-এর সব UUID আমাদের রেকর্ডে আছে কিনা */
+static int sdps_match(const uint8_t *p, const uint8_t *end)
+{
+    static const uint32_t have[5] = { 0x1105, 0x0100, 0x0003, 0x0008, 0x1002 };
+    int t, hl, any = 0;
+    uint32_t l;
+    if (de_hdr(p, end, &t, &l, &hl) < 0 || t != 6) return 0;
+    p += hl; end = p + l;
+    while (p < end) {
+        int t2, hl2, k, ok = 0;
+        uint32_t l2, u;
+        if (de_hdr(p, end, &t2, &l2, &hl2) < 0 || t2 != 3) return 0;
+        if (uuid16_of(p + hl2, l2, &u) == 0) for (k = 0; k < 5; k++) if (have[k] == u) ok = 1;
+        if (!ok) return 0;
+        any = 1;
+        p += hl2 + l2;
+    }
+    return any;
+}
+
+static int attr_wanted(const uint8_t *p, const uint8_t *end, uint16_t id)
+{
+    int t, hl;
+    uint32_t l;
+    if (de_hdr(p, end, &t, &l, &hl) < 0 || t != 6) return 0;
+    p += hl; end = p + l;
+    while (p < end) {
+        int t2, hl2;
+        uint32_t l2;
+        if (de_hdr(p, end, &t2, &l2, &hl2) < 0 || t2 != 1) return 0;
+        if (l2 == 2 && de_uint(p + hl2, 2) == id) return 1;
+        if (l2 == 4) { uint32_t r = de_uint(p + hl2, 4); if (id >= (r >> 16) && id <= (r & 0xFFFF)) return 1; }
+        p += hl2 + l2;
+    }
+    return 0;
+}
+
+static int attr_list(uint8_t *o, const uint8_t *ids, const uint8_t *idend)
+{
+    int n = 0, k;
+    uint8_t tmp[200];
+    for (k = 0; k < (int)(sizeof OPP_REC / sizeof OPP_REC[0]); k++) {
+        if (!attr_wanted(ids, idend, OPP_REC[k].id)) continue;
+        tmp[n++] = 0x09; tmp[n++] = (uint8_t)(OPP_REC[k].id >> 8); tmp[n++] = (uint8_t)OPP_REC[k].id;
+        memcpy(tmp + n, OPP_REC[k].v, OPP_REC[k].n); n += OPP_REC[k].n;
+    }
+    o[0] = 0x35; o[1] = (uint8_t)n;
+    memcpy(o + 2, tmp, (size_t)n);
+    return n + 2;
+}
+
+static void sdps_reply(struct conn *c, struct chan *ch, int pdu, const uint8_t *tid, const uint8_t *body, int bn,
+                       int maxb, const uint8_t *cont, int cn)
+{
+    uint8_t r[400];
+    int off = 0, part, n = 0;
+    if (cn == 2) off = cont[0] << 8 | cont[1];
+    if (off > bn) off = bn;
+    part = bn - off;
+    if (maxb > 0 && part > maxb) part = maxb;
+    if (part > 300) part = 300;
+    r[n++] = (uint8_t)pdu; r[n++] = tid[0]; r[n++] = tid[1]; n += 2;
+    r[n++] = (uint8_t)(part >> 8); r[n++] = (uint8_t)part;
+    memcpy(r + n, body + off, (size_t)part); n += part;
+    if (off + part < bn) { r[n++] = 2; r[n++] = (uint8_t)((off + part) >> 8); r[n++] = (uint8_t)(off + part); }
+    else r[n++] = 0;
+    r[3] = (uint8_t)((n - 5) >> 8); r[4] = (uint8_t)(n - 5);
+    l2_send(c, ch->rcid, r, n);
+}
+
+static void sdps_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
+{
+    const uint8_t *p = d + 5, *end = d + n;
+    uint8_t body[300], e[8];
+    int t, hl, bn = 0, maxb, cn;
+    uint32_t l;
+    if (n < 5) return;
+    if (d[0] == 0x06 || d[0] == 0x02) {                       /* ServiceSearch(Attribute)Request */
+        int m;
+        if (de_hdr(p, end, &t, &l, &hl) < 0) goto bad;
+        m = sdps_match(p, end);
+        p += hl + l;
+        if (p + 2 > end) goto bad;
+        maxb = p[0] << 8 | p[1]; p += 2;
+        if (d[0] == 0x02) {
+            cn = p < end ? p[0] : 0;
+            body[0] = 0; body[1] = (uint8_t)m; body[2] = 0; body[3] = (uint8_t)m;
+            if (m) { body[4] = 0x00; body[5] = 0x01; body[6] = 0; body[7] = 0; }
+            {
+                uint8_t r[24];
+                int k = 0;
+                r[k++] = 0x03; r[k++] = d[1]; r[k++] = d[2]; r[k++] = 0; r[k++] = (uint8_t)(4 + 4 * m + 1);
+                memcpy(r + k, body, (size_t)(4 + 4 * m)); k += 4 + 4 * m;
+                r[k++] = 0;
+                (void)cn; (void)maxb;
+                l2_send(c, ch->rcid, r, k);
+            }
+            return;
+        }
+        if (de_hdr(p, end, &t, &l, &hl) < 0) goto bad;
+        {
+            const uint8_t *ids = p, *ide = p + hl + l;
+            p = ide;
+            cn = p < end ? p[0] : 0;
+            if (m) { uint8_t a[220]; int an = attr_list(a, ids, ide); body[0] = 0x35; body[1] = (uint8_t)an; memcpy(body + 2, a, (size_t)an); bn = an + 2; }
+            else { body[0] = 0x35; body[1] = 0; bn = 2; }
+            sdps_reply(c, ch, 0x07, d + 1, body, bn, maxb, p + 1, cn > 2 ? 0 : cn);
+        }
+        return;
+    }
+    if (d[0] == 0x04 && n >= 11) {                            /* ServiceAttributeRequest */
+        uint32_t h = de_uint(p, 4);
+        p += 4;
+        maxb = p[0] << 8 | p[1]; p += 2;
+        if (h != OPP_HANDLE) { e[0] = 0x01; e[1] = d[1]; e[2] = d[2]; e[3] = 0; e[4] = 2; e[5] = 0; e[6] = 0x02; l2_send(c, ch->rcid, e, 7); return; }
+        if (de_hdr(p, end, &t, &l, &hl) < 0) goto bad;
+        bn = attr_list(body, p, p + hl + l);
+        p += hl + l;
+        cn = p < end ? p[0] : 0;
+        sdps_reply(c, ch, 0x05, d + 1, body, bn, maxb, p + 1, cn > 2 ? 0 : cn);
+        return;
+    }
+bad:
+    e[0] = 0x01; e[1] = d[1]; e[2] = d[2]; e[3] = 0; e[4] = 2; e[5] = 0; e[6] = 0x03;    /* Invalid request syntax */
+    l2_send(c, ch->rcid, e, 7);
+}
+
+/* ---- RFCOMM ---- */
+static uint8_t crctab[256];
+static struct rfc {
+    int state, initiator, client, dlci, mtu, cfc, txc, rxc, msc_got, msc_sent, ob, rmax, putfinal, inn, outn, notify;
+    struct conn *c;
+    struct chan *ch;
+    struct bdev *d;
+    FILE *f;
+    long size, done, lastpct, notify_until, msc_wait;
+    char path[300], name[128], tmp[300];
+    uint8_t in[70000];
+    uint8_t out[20000];
+} R;
+
+static void crc_init(void)
+{
+    int i, k;
+    for (i = 0; i < 256; i++) {
+        uint8_t c = (uint8_t)i;
+        for (k = 0; k < 8; k++) c = (uint8_t)(c & 1 ? (c >> 1) ^ 0xE0 : c >> 1);
+        crctab[i] = c;
+    }
+}
+
+static uint8_t fcs(const uint8_t *p, int n)
+{
+    uint8_t c = 0xFF;
+    while (n--) c = crctab[c ^ *p++];
+    return (uint8_t)(0xFF - c);
+}
+
+/* cmd = 1 কমান্ড, 0 উত্তর (C/R বিট initiator অনুযায়ী) */
+static void rfc_frame(int dlci, int ctrl, int cmd, const uint8_t *data, int n, int credits)
+{
+    uint8_t b[1100];
+    int k = 0, cr = cmd ? R.initiator : !R.initiator, hl;
+    if (!R.c || !R.ch || n > 1050) return;
+    b[k++] = (uint8_t)((dlci << 2) | (cr << 1) | 1);
+    b[k++] = (uint8_t)(ctrl | (credits ? 0x10 : 0));
+    if (n < 128) b[k++] = (uint8_t)((n << 1) | 1);
+    else { b[k++] = (uint8_t)(n << 1); b[k++] = (uint8_t)(n >> 7); }
+    hl = k;
+    if (credits) b[k++] = (uint8_t)credits;
+    if (n) memcpy(b + k, data, (size_t)n);
+    k += n;
+    b[k] = fcs(b, ctrl == 0xEF ? 2 : hl);
+    k++;
+    l2_send(R.c, R.ch->rcid, b, k);
+}
+
+static void rfc_mcc(int type, int cmd, const uint8_t *v, int n)
+{
+    uint8_t b[16];
+    b[0] = (uint8_t)((type << 2) | (cmd ? 2 : 0) | 1);
+    b[1] = (uint8_t)((n << 1) | 1);
+    memcpy(b + 2, v, (size_t)n);
+    rfc_frame(0, 0xEF, 1, b, n + 2, 0);
+}
+
+static void rfc_msc(int cmd)
+{
+    uint8_t v[2];
+    v[0] = (uint8_t)((R.dlci << 2) | 0x02 | 1);
+    v[1] = 0x8D;                                              /* RTC, RTR, DV */
+    rfc_mcc(0x38, cmd, v, 2);
+    if (cmd) R.msc_sent = 1;
+}
+
+static void rfc_flush(void)
+{
+    while (R.state == 5 && R.outn > 0 && (!R.cfc || R.txc > 0) && aq_room() > 6) {
+        int m = R.outn < R.mtu ? R.outn : R.mtu, give = 0;
+        if (R.cfc && R.rxc < 4) { give = 10; R.rxc += 10; }
+        rfc_frame(R.dlci, 0xEF, 1, R.out, m, give);
+        if (R.cfc) R.txc--;
+        R.outn -= m;
+        memmove(R.out, R.out + m, (size_t)R.outn);
+    }
+}
+
+static void rfc_write(const uint8_t *p, int n)
+{
+    if (R.outn + n > (int)sizeof R.out) { logf_("RFCOMM: send buffer full"); return; }
+    memcpy(R.out + R.outn, p, (size_t)n);
+    R.outn += n;
+    rfc_flush();
+}
+
+static void panel_note(const char *text)
+{
+    FILE *f;
+    mkdir("/tmp/.rozpanel", 0755);
+    f = fopen(PANEL_BT ".tmp", "w");
+    if (!f) return;
+    fprintf(f, "text=%s\nclick=files " RECV_DIR "\n", text);
+    fclose(f);
+    rename(PANEL_BT ".tmp", PANEL_BT);
+    R.notify_until = now_ms() + 180000;
+}
+
+static void rfc_reset(const char *why)
+{
+    if (R.f) { fclose(R.f); R.f = NULL; if (!R.client && R.tmp[0]) unlink(R.tmp); }
+    if (R.c && R.ch) l2_close(R.c, R.ch);
+    if (why && R.state) logf_("RFCOMM closed: %s", why);
+    {
+        long nu = R.notify_until;
+        memset(&R, 0, sizeof R - sizeof R.in - sizeof R.out);
+        R.inn = R.outn = 0;
+        R.notify_until = nu;
+    }
+}
+
+static void send_fail(const char *msg)
+{
+    if (O.kind == OP_SEND) op_end(0, "%s", msg);
+    if (R.state >= 2) { rfc_frame(R.dlci, 0x43, 1, NULL, 0, 0); rfc_frame(0, 0x43, 1, NULL, 0, 0); }
+    rfc_reset(msg);
+}
+
+/* ---- OBEX ---- */
+static void ob_put_next(void)
+{
+    uint8_t p[8200];
+    int n = 3, room, chunk;
+    int lim = R.rmax < (int)sizeof p ? R.rmax : (int)sizeof p;
+    if (R.done == 0 && R.ob == 2) {                           /* প্রথম PUT: নাম আর মাপ */
+        const unsigned char *s = (const unsigned char *)R.name;
+        int hs = n, k;
+        p[n++] = 0x01; n += 2;
+        while (*s && n < 600) {                               /* UTF-8 → UTF-16BE */
+            uint32_t u = *s++;
+            if (u >= 0xF0 && s[0] && s[1] && s[2]) { u = (u & 7) << 18 | (uint32_t)(s[0] & 63) << 12 | (uint32_t)(s[1] & 63) << 6 | (s[2] & 63); s += 3; }
+            else if (u >= 0xE0 && s[0] && s[1]) { u = (u & 15) << 12 | (uint32_t)(s[0] & 63) << 6 | (s[1] & 63); s += 2; }
+            else if (u >= 0xC0 && s[0]) { u = (u & 31) << 6 | (s[0] & 63); s++; }
+            if (u >= 0x10000) {
+                u -= 0x10000;
+                k = 0xD800 | (int)(u >> 10); p[n++] = (uint8_t)(k >> 8); p[n++] = (uint8_t)k;
+                k = 0xDC00 | (int)(u & 0x3FF); p[n++] = (uint8_t)(k >> 8); p[n++] = (uint8_t)k;
+            } else { p[n++] = (uint8_t)(u >> 8); p[n++] = (uint8_t)u; }
+        }
+        p[n++] = 0; p[n++] = 0;
+        p[hs + 1] = (uint8_t)((n - hs) >> 8); p[hs + 2] = (uint8_t)(n - hs);
+        p[n++] = 0xC3; p[n++] = (uint8_t)(R.size >> 24); p[n++] = (uint8_t)(R.size >> 16); p[n++] = (uint8_t)(R.size >> 8); p[n++] = (uint8_t)R.size;
+        R.ob = 3;
+    }
+    room = lim - n - 3;
+    if (room < 0) room = 0;
+    chunk = (int)(R.size - R.done < room ? R.size - R.done : room);
+    if (chunk > 0 && fread(p + n + 3, 1, (size_t)chunk, R.f) != (size_t)chunk) { send_fail("cannot read the file"); return; }
+    R.putfinal = R.done + chunk >= R.size;
+    p[n] = R.putfinal ? 0x49 : 0x48;
+    p[n + 1] = (uint8_t)((chunk + 3) >> 8); p[n + 2] = (uint8_t)(chunk + 3);
+    n += 3 + chunk;
+    R.done += chunk;
+    p[0] = R.putfinal ? 0x82 : 0x02; p[1] = (uint8_t)(n >> 8); p[2] = (uint8_t)n;
+    rfc_write(p, n);
+    {
+        long pct = R.size ? R.done * 100 / R.size : 100;
+        if (pct / 10 != R.lastpct / 10 || !R.done) { say(O.cfd, "MSG %ld%%  (%ld of %ld KiB)", pct, R.done / 1024, R.size / 1024); R.lastpct = pct; }
+    }
+    O.deadline = now_ms() + 60000;
+}
+
+static void ob_client_rx(const uint8_t *p, int n)
+{
+    int code = p[0];
+    (void)n;
+    if (R.ob == 1) {
+        if (code != 0xA0 || n < 7) { send_fail("the device refused the file connection (OBEX)"); return; }
+        R.rmax = p[5] << 8 | p[6];
+        if (R.rmax < 255) R.rmax = 255;
+        R.ob = 2;
+        say(O.cfd, "MSG Sending %s (%ld KiB) - accept it on the phone", R.name, (R.size + 1023) / 1024);
+        O.deadline = now_ms() + 90000;                        /* ফোনে "নেবে?" প্রশ্ন */
+        ob_put_next();
+        return;
+    }
+    if (R.ob == 3) {
+        if (code == 0x90 && !R.putfinal) { ob_put_next(); return; }
+        if (code == 0xA0 && R.putfinal) {
+            uint8_t d[3] = { 0x81, 0x00, 0x03 };
+            R.ob = 4;
+            rfc_write(d, 3);
+            return;
+        }
+        if (code == 0xC3 || code == 0xC1) send_fail("the phone said no (declined)");
+        else if (code == 0xCD || code == 0xD3) send_fail("the phone has no room or cannot take it now");
+        else { char m[60]; snprintf(m, sizeof m, "the phone stopped the transfer (code 0x%02X)", code); send_fail(m); }
+        return;
+    }
+    if (R.ob == 4) {
+        char m[200];
+        snprintf(m, sizeof m, "sent %s to %s", R.name, R.d && R.d->name[0] ? R.d->name : "the device");
+        rfc_frame(R.dlci, 0x43, 1, NULL, 0, 0);
+        rfc_frame(0, 0x43, 1, NULL, 0, 0);
+        if (O.kind == OP_SEND) op_end(1, "%s", m);
+        rfc_reset(NULL);
+    }
+}
+
+static void ob_reply(int code, const uint8_t *extra, int n)
+{
+    uint8_t r[16];
+    r[0] = (uint8_t)code; r[1] = 0; r[2] = (uint8_t)(3 + n);
+    if (n) memcpy(r + 3, extra, (size_t)n);
+    rfc_write(r, 3 + n);
+}
+
+/* নামটা নিরাপদ: পথ নয়, লুকানো নয় */
+static void safe_name(char *s)
+{
+    char *p;
+    for (p = s; *p; p++) if (*p == '/' || *p == '\\' || (unsigned char)*p < 32) *p = '_';
+    while (s[0] == '.') memmove(s, s + 1, strlen(s));
+    if (!s[0]) strcpy(s, "received-file");
+}
+
+static void ob_server_rx(const uint8_t *p, int n)
+{
+    int code = p[0], i;
+    if (code == 0x80) { uint8_t e[4] = { 0x10, 0x00, 0x20, 0x00 }; ob_reply(0xA0, e, 4); return; }   /* CONNECT, ৮ KiB */
+    if (code == 0x81) { ob_reply(0xA0, NULL, 0); return; }
+    if (code == 0xFF) {
+        if (R.f) { fclose(R.f); R.f = NULL; unlink(R.tmp); logf_("the phone stopped sending %s", R.name); }
+        ob_reply(0xA0, NULL, 0);
+        return;
+    }
+    if (code != 0x02 && code != 0x82) { ob_reply(0xD1, NULL, 0); return; }
+    i = 3;
+    while (i < n) {
+        int h = p[i], hl;
+        if ((h >> 6) == 2) hl = 2;
+        else if ((h >> 6) == 3) hl = 5;
+        else { if (i + 3 > n) break; hl = p[i + 1] << 8 | p[i + 2]; if (hl < 3) break; }
+        if (i + hl > n) break;
+        if (h == 0x01 && hl > 3) {                             /* Name (UTF-16BE) → UTF-8 */
+            int k, o = 0;
+            for (k = i + 3; k + 1 < i + hl && o < (int)sizeof R.name - 4; k += 2) {
+                uint32_t u = (uint32_t)(p[k] << 8 | p[k + 1]);
+                if (!u) break;
+                if (u >= 0xD800 && u < 0xDC00 && k + 3 < i + hl) { u = 0x10000 + ((u - 0xD800) << 10) + (((uint32_t)(p[k + 2] << 8 | p[k + 3])) - 0xDC00); k += 2; }
+                if (u < 0x80) R.name[o++] = (char)u;
+                else if (u < 0x800) { R.name[o++] = (char)(0xC0 | u >> 6); R.name[o++] = (char)(0x80 | (u & 63)); }
+                else if (u < 0x10000) { R.name[o++] = (char)(0xE0 | u >> 12); R.name[o++] = (char)(0x80 | ((u >> 6) & 63)); R.name[o++] = (char)(0x80 | (u & 63)); }
+                else { R.name[o++] = (char)(0xF0 | u >> 18); R.name[o++] = (char)(0x80 | ((u >> 12) & 63)); R.name[o++] = (char)(0x80 | ((u >> 6) & 63)); R.name[o++] = (char)(0x80 | (u & 63)); }
+            }
+            R.name[o] = 0;
+            safe_name(R.name);
+        } else if (h == 0xC3) R.size = (long)de_uint(p + i + 1, 4);
+        else if (h == 0x48 || h == 0x49) {
+            if (!R.f) {
+                mkdir("/home", 0755); mkdir("/home/Downloads", 0755); mkdir(RECV_DIR, 0755);
+                if (!R.name[0]) strcpy(R.name, "received-file");
+                snprintf(R.tmp, sizeof R.tmp, RECV_DIR "/.part-%s", R.name);
+                R.f = fopen(R.tmp, "wb");
+                R.done = 0;
+                if (!R.f) { ob_reply(0xD0, NULL, 0); logf_("cannot write %s: %s", R.tmp, strerror(errno)); return; }
+                logf_("receiving %s (%ld bytes) from %s", R.name, R.size, R.d ? R.d->name : "?");
+            }
+            if (hl > 3 && fwrite(p + i + 3, 1, (size_t)(hl - 3), R.f) != (size_t)(hl - 3)) {
+                fclose(R.f); R.f = NULL; unlink(R.tmp); ob_reply(0xCD, NULL, 0); return;   /* জায়গা নেই */
+            }
+            R.done += hl - 3;
+        }
+        i += hl;
+    }
+    if (code == 0x02) { ob_reply(0x90, NULL, 0); return; }
+    if (R.f) {                                                /* শেষ — আসল নামে */
+        char dst[400], base[128], ext[40] = "", *dot;
+        int k = 2;
+        struct stat st;
+        fclose(R.f); R.f = NULL;
+        snprintf(base, sizeof base, "%s", R.name);
+        dot = strrchr(base, '.');
+        if (dot && strlen(dot) < sizeof ext) { strcpy(ext, dot); *dot = 0; }
+        snprintf(dst, sizeof dst, RECV_DIR "/%s", R.name);
+        while (stat(dst, &st) == 0 && k < 1000) snprintf(dst, sizeof dst, RECV_DIR "/%s (%d)%s", base, k++, ext);
+        rename(R.tmp, dst);
+        R.tmp[0] = 0;
+        logf_("received %s (%ld bytes)", dst, R.done);
+        {
+            char t[60];
+            snprintf(t, sizeof t, "BT: %.36s", strrchr(dst, '/') + 1);
+            panel_note(t);
+        }
+    }
+    ob_reply(0xA0, NULL, 0);
+}
+
+static void ob_rx_stream(void)
+{
+    while (R.inn >= 3) {
+        int len = R.in[1] << 8 | R.in[2];
+        if (len < 3) { R.inn = 0; return; }
+        if (R.inn < len) return;
+        if (R.client) ob_client_rx(R.in, len); else ob_server_rx(R.in, len);
+        if (R.inn < len) return;                              /* রিসেট হয়ে গেছে */
+        R.inn -= len;
+        memmove(R.in, R.in + len, (size_t)R.inn);
+    }
+}
+
+static void ob_start_client(void)
+{
+    uint8_t p[7] = { 0x80, 0x00, 0x07, 0x10, 0x00, 0x20, 0x00 };
+    R.ob = 1;
+    rfc_write(p, 7);
+}
+
+static void rfc_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
+{
+    int dlci, ctrl, len, hl;
+    const uint8_t *p;
+    if (n < 4 || c != R.c || ch != R.ch) return;
+    dlci = d[0] >> 2; ctrl = d[1] & ~0x10;
+    if (d[2] & 1) { len = d[2] >> 1; hl = 3; } else { len = (d[2] >> 1) | (d[3] << 7); hl = 4; }
+    p = d + hl;
+    if (ctrl == 0xEF && (d[1] & 0x10) && dlci) { if (R.cfc) R.txc += p[0]; p++; }
+    if (p + len > d + n) return;
+    switch (ctrl) {
+    case 0x2F:                                                /* SABM */
+        if (dlci == 0) { R.state = 2; rfc_frame(0, 0x63, 0, NULL, 0, 0); }
+        else if (!R.client && dlci == OPP_CH * 2) {
+            R.dlci = dlci; R.state = 5;
+            rfc_frame(dlci, 0x63, 0, NULL, 0, 0);
+            rfc_msc(1);
+            logf_("%s opened Object Push", R.d && R.d->name[0] ? R.d->name : "a device");
+        } else rfc_frame(dlci, 0x1F, 0, NULL, 0, 0);          /* DM */
+        break;
+    case 0x63:                                                /* UA */
+        if (dlci == 0 && R.state == 1) {
+            uint8_t v[8];
+            R.state = 3;
+            v[0] = (uint8_t)R.dlci; v[1] = 0xF0; v[2] = 0; v[3] = 0;
+            v[4] = (uint8_t)R.mtu; v[5] = (uint8_t)(R.mtu >> 8); v[6] = 0; v[7] = 7;
+            R.rxc = 7;
+            rfc_mcc(0x20, 1, v, 8);
+        } else if (dlci == R.dlci && R.state == 4) {
+            R.state = 5;
+            rfc_msc(1);
+            R.msc_wait = now_ms() + 1000;
+        } else if (dlci == 0 && R.state == 6) rfc_reset(NULL);
+        break;
+    case 0x0F:                                                /* DM */
+        if (R.client) send_fail("the device refused the file channel (RFCOMM)");
+        break;
+    case 0x43:                                                /* DISC */
+        rfc_frame(dlci, 0x63, 0, NULL, 0, 0);
+        if (dlci == 0 || dlci == R.dlci) {
+            if (R.client && O.kind == OP_SEND && R.ob != 4) send_fail("the device closed the file channel");
+            else if (dlci == 0) rfc_reset(NULL);
+        }
+        break;
+    case 0xEF:                                                /* UIH */
+        if (dlci == 0 && len >= 2) {
+            int type = p[0] >> 2, cmd = (p[0] >> 1) & 1, ml = p[1] >> 1;
+            const uint8_t *v = p + 2;
+            if (type == 0x20 && ml >= 8) {                    /* PN */
+                if (cmd) {
+                    uint8_t r[8];
+                    int their = v[4] | v[5] << 8;
+                    R.dlci = v[0] & 0x3F;
+                    R.cfc = v[1] == 0xF0;
+                    R.txc = v[7];
+                    R.mtu = their < R.mtu ? their : R.mtu;
+                    memcpy(r, v, 8);
+                    r[1] = R.cfc ? 0xE0 : 0; r[4] = (uint8_t)R.mtu; r[5] = (uint8_t)(R.mtu >> 8); r[7] = 7;
+                    R.rxc = 7;
+                    rfc_mcc(0x20, 0, r, 8);
+                } else if (R.state == 3) {
+                    R.cfc = v[1] == 0xE0;
+                    R.txc = v[7];
+                    R.mtu = v[4] | v[5] << 8;
+                    if (R.mtu < 16) R.mtu = 127;
+                    R.state = 4;
+                    rfc_frame(R.dlci, 0x2F, 1, NULL, 0, 0);
+                }
+            } else if (type == 0x38) {                         /* MSC */
+                if (cmd) {
+                    rfc_mcc(0x38, 0, v, ml > 2 ? 2 : ml);
+                    R.msc_got = 1;
+                    if (!R.msc_sent && R.dlci) rfc_msc(1);
+                    if (R.client && R.state == 5 && !R.ob) ob_start_client();
+                }
+            } else if (cmd && type != 0x04) {
+                if (type == 0x24 && ml == 1) {                 /* RPN প্রশ্ন: সাধারণ মান */
+                    uint8_t r[8] = { v[0], 0x07, 0x03, 0x00, 0x00, 0x11, 0x13, 0x00 };
+                    r[0] = v[0];
+                    rfc_mcc(0x24, 0, r, 8);
+                } else rfc_mcc(type, 0, v, ml > 8 ? 8 : ml);   /* একই মান ফেরত */
+            }
+        } else if (dlci == R.dlci && R.state == 5) {
+            if (len > 0) {
+                if (R.inn + len > (int)sizeof R.in) { send_fail("OBEX packet too big"); return; }
+                memcpy(R.in + R.inn, p, (size_t)len);
+                R.inn += len;
+                if (R.cfc) R.rxc--;
+                ob_rx_stream();
+            }
+            if (R.cfc && R.state == 5 && R.rxc < 4) { R.rxc += 10; rfc_frame(R.dlci, 0xEF, 1, NULL, 0, 10); }
+            rfc_flush();
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* L2CAP PSM 1 (SDP) আর 3 (RFCOMM) — ফোন খুলছে */
+static struct chan *l2_incoming(struct conn *c, int psm, uint16_t rcid)
+{
+    struct bdev *d = dev_find_addr(c->a);
+    int i;
+    struct chan *ch;
+    if (psm == 3) {
+        if (!((d && d->paired) || visible) || R.state) return NULL;
+    }
+    for (i = 0; i < MAXCHAN; i++) if (!c->ch[i].used) break;
+    if (i == MAXCHAN) return NULL;
+    ch = &c->ch[i];
+    memset(ch, 0, sizeof *ch);
+    ch->used = 1; ch->psm = psm; ch->state = 2; ch->rmtu = 672; ch->rcid = rcid;
+    ch->lcid = (uint16_t)(0x40 + (c->nlcid++ % 0x100));
+    if (psm == 3) {
+        memset(&R, 0, sizeof R - sizeof R.in - sizeof R.out);
+        R.inn = R.outn = 0;
+        R.c = c; R.ch = ch; R.d = d; R.state = 1; R.initiator = 0; R.client = 0; R.mtu = 1000;
+    }
+    return ch;
+}
+
+/* পাঠানো: SDP-এ পাওয়া channel-এ RFCOMM খোলা */
+static void send_start_rfcomm(struct conn *c, int chn)
+{
+    struct stat st;
+    if (R.state) { op_end(0, "another file transfer is running"); return; }
+    memset(&R, 0, sizeof R - sizeof R.in - sizeof R.out);
+    R.inn = R.outn = 0;
+    R.f = fopen(O.path, "rb");
+    if (!R.f || stat(O.path, &st) < 0) { op_end(0, "cannot open %s", O.path); if (R.f) fclose(R.f); R.f = NULL; return; }
+    R.size = (long)st.st_size;
+    snprintf(R.name, sizeof R.name, "%s", strrchr(O.path, '/') ? strrchr(O.path, '/') + 1 : O.path);
+    R.c = c; R.d = O.d; R.client = 1; R.initiator = 1; R.dlci = chn * 2; R.mtu = 1000; R.state = 1;
+    R.ch = l2_open(c, 0x0003);
+    if (!R.ch) { send_fail("no free L2CAP channel"); return; }
+}
+
+static void rfc_chan_opened(struct conn *c, struct chan *ch)
+{
+    if (c != R.c || ch != R.ch || !R.client) return;
+    R.mtu = ch->rmtu > 20 && ch->rmtu - 10 < 1000 ? ch->rmtu - 10 : 1000;
+    rfc_frame(0, 0x2F, 1, NULL, 0, 0);                        /* SABM DLCI 0 */
+}
+
+/* SDP উত্তর থেকে UUID-এর RFCOMM channel */
+static int sdp_find_rfcomm(const uint8_t *p, const uint8_t *end)
+{
+    int t, hl;
+    uint32_t l;
+    if (de_hdr(p, end, &t, &l, &hl) < 0 || t != 6) return 0;
+    p += hl; end = p + l;
+    while (p < end) {                                         /* প্রতিটা রেকর্ড */
+        int t2, hl2;
+        uint32_t l2;
+        const uint8_t *q, *qe;
+        if (de_hdr(p, end, &t2, &l2, &hl2) < 0) return 0;
+        q = p + hl2; qe = q + l2;
+        while (q < qe) {
+            int t3, hl3, t4, hl4;
+            uint32_t l3, l4, id;
+            if (de_hdr(q, qe, &t3, &l3, &hl3) < 0) break;
+            id = de_uint(q + hl3, l3);
+            q += hl3 + l3;
+            if (de_hdr(q, qe, &t4, &l4, &hl4) < 0) break;
+            if (id == 0x0004 && t4 == 6) {                    /* ProtocolDescriptorList */
+                const uint8_t *r = q + hl4, *re = r + l4;
+                while (r < re) {
+                    int t5, hl5, t6, hl6;
+                    uint32_t l5, l6, u;
+                    if (de_hdr(r, re, &t5, &l5, &hl5) < 0) break;
+                    if (de_hdr(r + hl5, r + hl5 + l5, &t6, &l6, &hl6) == 0 && t6 == 3 &&
+                        uuid16_of(r + hl5 + hl6, l6, &u) == 0 && u == 0x0003) {
+                        const uint8_t *s = r + hl5 + hl6 + l6;
+                        int t7, hl7;
+                        uint32_t l7;
+                        if (de_hdr(s, r + hl5 + l5, &t7, &l7, &hl7) == 0 && t7 == 1) return (int)de_uint(s + hl7, l7);
+                    }
+                    r += hl5 + l5;
+                }
+            }
+            q += hl4 + l4;
+        }
+        p += hl2 + l2;
+    }
+    return 0;
+}
+
 static void chan_opened(struct conn *c, struct chan *ch)
 {
-    if (O.kind == OP_SERV && ch == sdp_ch && c == sdp_c) sdp_req(NULL, 0);
+    if (ch->psm == 3) rfc_chan_opened(c, ch);                /* ধাপ ৩৫ঘ */
+    if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch && c == sdp_c) sdp_req(NULL, 0);
     if (ch->psm == 0x19) a2dp_chan_open(c, ch);              /* ধাপ ৩৫গ */
 }
 
@@ -1313,16 +1985,17 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
         case 0x02:                                             /* Connection Request: শুধু AVDTP (৩৫গ), বাকি এখনো না */
             if (len >= 4) {
                 int psm = d[0] | (d[1] << 8);
-                struct chan *ch = psm == 0x19 ? a2dp_incoming(c, (uint16_t)(d[2] | (d[3] << 8))) : NULL;
+                struct chan *ch = psm == 0x19 ? a2dp_incoming(c, (uint16_t)(d[2] | (d[3] << 8))) :
+                                  psm == 1 || psm == 3 ? l2_incoming(c, psm, (uint16_t)(d[2] | (d[3] << 8))) : NULL;   /* ৩৫ঘ */
                 if (ch) {
                     r[0] = (uint8_t)ch->lcid; r[1] = (uint8_t)(ch->lcid >> 8); r[2] = d[2]; r[3] = d[3];
                     r[4] = 0; r[5] = 0; r[6] = 0; r[7] = 0;
                     sig_send(c, 0x03, id, r, 8);
                     conf_req(c, ch);
                 } else {
-                    r[0] = 0; r[1] = 0; r[2] = d[2]; r[3] = d[3]; r[4] = psm == 0x19 ? 0x04 : 0x02; r[5] = 0; r[6] = 0; r[7] = 0;
+                    r[0] = 0; r[1] = 0; r[2] = d[2]; r[3] = d[3]; r[4] = psm == 0x19 || psm == 3 ? 0x04 : 0x02; r[5] = 0; r[6] = 0; r[7] = 0;
                     sig_send(c, 0x03, id, r, 8);
-                    logf_("refused L2CAP PSM 0x%04x (%s)", psm, psm == 0x19 ? "busy or not paired" : "not supported yet");
+                    logf_("refused L2CAP PSM 0x%04x (%s)", psm, psm == 0x19 || psm == 3 ? "busy or not paired" : "not supported yet");
                 }
             }
             break;
@@ -1334,7 +2007,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 if (res == 0) { ch->rcid = (uint16_t)(d[0] | (d[1] << 8)); ch->state = 2; conf_req(c, ch); }
                 else if (res != 1) {
                     ch->used = 0;
-                    if (O.kind == OP_SERV && ch == sdp_ch) { sdp_ch = NULL; op_end(0, "the device refused the SDP channel (%d)", res); }
+                    if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch) { sdp_ch = NULL; op_end(0, "the device refused the SDP channel (%d)", res); }
                 }
             }
             break;
@@ -1372,6 +2045,12 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                     if (ch == sdp_ch) sdp_ch = NULL;
                     if (c == A.c && ch == A.sig) { ch->used = 0; A.sig = NULL; a2dp_reset("the speaker closed the stream"); break; }
                     if (c == A.c && ch == A.media) { if (A.state == A_STREAM) bta_ctl("off"); A.media = NULL; A.state = A_SETCONF; }
+                    if (c == R.c && ch == R.ch) {             /* ৩৫ঘ */
+                        ch->used = 0; R.ch = NULL;
+                        if (R.client && O.kind == OP_SEND) send_fail("the device closed the file channel");
+                        else rfc_reset(NULL);
+                        break;
+                    }
                     ch->used = 0;
                 }
             }
@@ -1418,6 +2097,8 @@ static void acl_in(void)
             struct chan *ch = chan_by_l(c, (uint16_t)cid);
             if (ch && ch == sdp_ch) sdp_rx(c->rx + 4, len);
             else if (ch && ch == A.sig) avdtp_rx(c, c->rx + 4, len);     /* ধাপ ৩৫গ */
+            else if (ch && ch == R.ch) rfc_rx(c, ch, c->rx + 4, len);   /* ধাপ ৩৫ঘ */
+            else if (ch && ch->psm == 1) sdps_rx(c, ch, c->rx + 4, len);
         }
     }
 }
@@ -1427,6 +2108,7 @@ static void conn_free(struct conn *c)
 {
     if (c == sdp_c) { sdp_c = NULL; sdp_ch = NULL; }
     if (c == A.c) { A.sig = NULL; A.media = NULL; a2dp_reset("disconnected"); }   /* ধাপ ৩৫গ */
+    if (c == R.c) { R.ch = NULL; if (R.client && O.kind == OP_SEND) send_fail("disconnected"); else rfc_reset("disconnected"); }   /* ৩৫ঘ */
     c->used = 0;
 }
 
@@ -1483,7 +2165,7 @@ static void event_in(void)
                 }
                 logf_("connected handle %d", h);
                 if (op_on(p + 3) && i < MAXCONN) {
-                    if (O.kind == OP_SERV && !(O.d->paired && O.d->haskey)) sdp_start(&C[i]);
+                    if ((O.kind == OP_SERV || O.kind == OP_SEND) && !(O.d->paired && O.d->haskey)) sdp_start(&C[i]);
                     else op_auth(&C[i]);
                 }
             } else if (op_on(p + 3)) op_end(0, "cannot connect: %s", hci_err(p[0]));
@@ -1538,13 +2220,17 @@ static void event_in(void)
             struct conn *c = conn_by_h((uint16_t)((p[1] | (p[2] << 8)) & 0x0FFF));
             if (!c) break;
             c->enc = p[0] == 0 && p[3];
+            {                                                  /* ৩৫ঘ: নাম এখনো না জানলে আবার চাওয়া (ফোন নিজে জুড়লে) */
+                struct bdev *nd = dev_find_addr(c->a);
+                if (nd && !nd->name[0]) { uint8_t q[10]; memcpy(q, nd->a, 6); q[6] = nd->psrm; q[7] = 0; q[8] = 0; q[9] = 0; hcmd(0x01, 0x0019, q, 10); }
+            }
             if (!op_on(c->a)) {
                 struct bdev *d = dev_find_addr(c->a);              /* ৩৫গ: জোড়া স্পিকার নিজে এল — একটু পরে শব্দের পথ */
                 if (c->enc && is_audio_dev(d) && d->paired && A.state == A_IDLE) A.start_at = now_ms() + 1500, A.d = d;
                 break;
             }
             if (!c->enc) { op_end(0, "encryption failed: %s", hci_err(p[0])); break; }
-            if (O.kind == OP_SERV) sdp_start(c);
+            if (O.kind == OP_SERV || O.kind == OP_SEND) sdp_start(c);
             else if (O.kind == OP_AUDIO) a2dp_start(c, O.d);
             else {
                 struct bdev *d = O.d;
@@ -1643,9 +2329,10 @@ static void event_in(void)
 /* ---------- কমান্ড (ক্লায়েন্ট থেকে) ---------- */
 static void cli_cmd(int fd, char *line)
 {
-    char *argv[4];
+    char *argv[4], orig[512];
     int argc = 0, ambig = 0, i;
     char *s = line;
+    snprintf(orig, sizeof orig, "%s", line);                  /* ৩৫ঘ: send-এর পথে স্পেস থাকতে পারে */
     while (*s && argc < 4) {
         while (*s == ' ') s++;
         if (!*s) break;
@@ -1714,6 +2401,23 @@ static void cli_cmd(int fd, char *line)
         return;
     }
     if (O.kind != OP_NONE) { say(fd, "ERR busy - another Bluetooth job is running, try again in a moment"); return; }
+    if (!strcmp(argv[0], "send")) {                          /* ৩৫ঘ: send NAME PATH (PATH-এ স্পেস থাকতে পারে) */
+        struct bdev *d;
+        char *path = orig + 4;
+        struct stat st;
+        if (argc < 3) { say(fd, "ERR usage: send NAME FILE"); return; }
+        while (*path == ' ') path++;
+        while (*path && *path != ' ') path++;                  /* NAME বাদ */
+        while (*path == ' ') path++;
+        if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { say(fd, "ERR no such file: %s", path); return; }
+        d = dev_lookup(argv[1], &ambig);
+        if (!d) { say(fd, "ERR no device \"%s\" - run bt scan first, or give the address", argv[1]); return; }
+        if (d->le) { say(fd, "ERR %s is a BLE device - it cannot take files", d->name); return; }
+        if (R.state) { say(fd, "ERR another file transfer is running"); return; }
+        link_start(fd, OP_SEND, d, NULL);
+        if (O.kind == OP_SEND) { snprintf(O.path, sizeof O.path, "%s", path); O.deadline = now_ms() + 60000; }
+        return;
+    }
     if (!strcmp(argv[0], "scan")) {
         int sec = argc > 1 ? atoi(argv[1]) : 10;
         if (sec < 2) sec = 2;
@@ -1764,6 +2468,7 @@ static void hci_lost(void)
     for (i = 0; i < MAXCONN; i++) C[i].used = 0;
     sdp_c = NULL; sdp_ch = NULL;
     if (A.state != A_IDLE) { A.sig = A.media = NULL; A.c = NULL; a2dp_reset("adapter unplugged"); }   /* ৩৫গ */
+    if (R.state) { R.ch = NULL; R.c = NULL; rfc_reset("adapter unplugged"); }                       /* ৩৫ঘ */
     cq_h = cq_t = 0; aq_h = aq_t = 0; cmd_credit = 1;
     if (O.kind != OP_NONE) op_end(0, "the Bluetooth adapter was unplugged");
     logf_("adapter gone");
@@ -1811,6 +2516,7 @@ int main(void)
     for (i = 0; i < MAXCLI; i++) cl[i].fd = -1;
     O.cfd = -1;
     A.btfd = -1;
+    crc_init();                                               /* ৩৫ঘ: RFCOMM FCS */
     load_devs();
     logf_("rozbtd started");
     hci_try();
@@ -1887,6 +2593,11 @@ int main(void)
             if (A.state == A_IDLE && A.d) { struct conn *c = conn_by_a(A.d->a); if (c && c->enc) a2dp_start(c, A.d); }
         }
         a2dp_pump();
+        if (R.state == 5) {                                    /* ৩৫ঘ */
+            rfc_flush();
+            if (R.client && !R.ob && R.msc_wait && now >= R.msc_wait) ob_start_client();
+        }
+        if (R.notify_until && now >= R.notify_until) { unlink(PANEL_BT); R.notify_until = 0; }
         if (hci >= 0 && cmd_credit == 0 && now - cmd_sent_at > 3000) { cmd_credit = 1; cmd_pump(); }   /* উত্তর হারালে */
         if (visible && visible_until && now >= visible_until && hci >= 0) set_visible(0);
         if (O.kind != OP_NONE && now >= O.deadline) {
