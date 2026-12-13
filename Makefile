@@ -305,6 +305,12 @@ USER_STRIPPED += $(USER_BUILD)/stripped/sh
 USER_PROGS += menu
 USER_BINS += $(USER_BUILD)/bin/menu
 USER_STRIPPED += $(USER_BUILD)/stripped/menu
+# ধাপ ৩৬ছ: /bin/limine — Limine-এর নিজের installer (limine/limine.c, BSD-2), rozinstall-এর BIOS বুটের জন্য
+ifneq ($(wildcard $(LIMINE_DIR)/limine.c),)
+USER_PROGS += limine
+USER_BINS += $(USER_BUILD)/bin/limine
+USER_STRIPPED += $(USER_BUILD)/stripped/limine
+endif
 # ধাপ ১২: মেনুর এন্ট্রি (sysroot/usr/share/apps/*.app) — disk-update-এ হালনাগাদ হয়
 APP_FILES    := $(wildcard sysroot/usr/share/apps/*.app)
 # ধাপ ১২ক: edit --new-এর টেমপ্লেট (sysroot/usr/share/templates/*)
@@ -544,6 +550,13 @@ $(USER_BUILD)/bin/make: $(PDPMAKE_OBJS) $(LIBC_A) $(LIBC_CRT0)
 $(USER_BUILD)/bin/sh: $(USER_BUILD)/bin/rozsh
 	@cp $< $@
 
+# ধাপ ৩৬ছ: Limine-এর installer rozOS-এর জন্য (limine-bios-hdd.h = BIOS বুট কোড, ভেতরেই)
+$(USER_BUILD)/bin/limine: $(LIMINE_DIR)/limine.c $(LIMINE_DIR)/limine-bios-hdd.h $(LIBC_A) $(LIBC_CRT0) config.mk
+	@mkdir -p $(dir $@) $(USER_BUILD)/obj
+	@echo "  CC      $< (limine)"
+	@$(CC) $(USER_CFLAGS) -w -I$(LIMINE_DIR) -c $< -o $(USER_BUILD)/obj/limine-tool.o
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(USER_BUILD)/obj/limine-tool.o $(LIBC_A) -lgcc -o $@
+
 # ---------- sbase (ধাপ ১৯ছ) ----------
 $(SBASE_BUILD)/%.o: $(SBASE_SRC)/%.c config.mk
 	@mkdir -p $(dir $@)
@@ -703,7 +716,7 @@ define stage_root
 	  cp $(CREF_FILES) $(1)/usr/share/doc/rozos/cref/ && cp $(EXAMPLE_SRC_FILES) $(1)/usr/src/examples/
 	@mkdir -p $(1)/usr/share/rozinstall && cp $(KERNEL) $(1)/usr/share/rozinstall/rozos-factory.elf && \
 	  cp $(RESCUE_INITRD) $(1)/usr/share/rozinstall/initrd-rescue.tar && \
-	  cp $(LIMINE_DIR)/BOOTX64.EFI $(1)/usr/share/rozinstall/ && cp limine-disk.conf $(1)/usr/share/rozinstall/limine.conf
+	  cp $(LIMINE_DIR)/BOOTX64.EFI $(LIMINE_DIR)/limine-bios.sys $(1)/usr/share/rozinstall/ && cp limine-disk.conf $(1)/usr/share/rozinstall/limine.conf
 	@mkdir -p $(1)/etc/ssl $(1)/var/cache/rozpkg $(1)/var/lib/rozpkg/installed $(1)/var/log && cp $(CA_PEM) $(1)/etc/ssl/certs.pem
 	@cp $(DEV_LIBS) $(1)/usr/lib/ && cp $(DEV_HEADERS) $(1)/usr/include/
 	@mkdir -p $(1)/usr/src/gfx && cp $(GFX_SRC_FILES) $(1)/usr/src/gfx/
@@ -960,6 +973,7 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   echo "rm /usr/share/rozinstall/rozos-factory.elf"; echo "write $(KERNEL) /usr/share/rozinstall/rozos-factory.elf"; \
 	   echo "rm /usr/share/rozinstall/initrd-rescue.tar"; echo "write $(RESCUE_INITRD) /usr/share/rozinstall/initrd-rescue.tar"; \
 	   echo "rm /usr/share/rozinstall/BOOTX64.EFI"; echo "write $(LIMINE_DIR)/BOOTX64.EFI /usr/share/rozinstall/BOOTX64.EFI"; \
+	   echo "rm /usr/share/rozinstall/limine-bios.sys"; echo "write $(LIMINE_DIR)/limine-bios.sys /usr/share/rozinstall/limine-bios.sys"; \
 	   echo "rm /usr/share/rozinstall/limine.conf"; echo "write limine-disk.conf /usr/share/rozinstall/limine.conf"; \
 	   echo "mkdir /usr/src/examples"; \
 	   for f in $(EXAMPLE_SRC_FILES); do echo "rm /usr/src/examples/$$(basename $$f)"; echo "write $$f /usr/src/examples/$$(basename $$f)"; done; \

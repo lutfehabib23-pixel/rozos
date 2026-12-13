@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.36.5-phase36f**).
+> Status: hobby / educational OS, under active development (current: **0.36.6-phase36g**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -15,7 +15,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 
 | Area | What exists today |
 |---|---|
-| **Boot & install** | Limine, BIOS + UEFI, ISO and GPT disk image, boot menu with several kernels (`kinstall`); **Install rozOS** (window or `rozinstall`) puts rozOS on a whole disk - USB hard disk or SSD: GPT with a FAT32 boot part, a 100 GiB ext2 root and an exFAT data part that Windows can use too, its own disk id so two rozOS disks never mix, and **Upgrade** that keeps `/home`, settings and packages (UEFI); rozOS logo fading in on a black screen before the desktop, quiet boot with a boot log (`bootdebug` shows everything) |
+| **Boot & install** | Limine, BIOS + UEFI, ISO and GPT disk image, boot menu with several kernels (`kinstall`); **Install rozOS** (window or `rozinstall`) puts rozOS on a whole disk - USB hard disk or SSD: GPT with a FAT32 boot part, a 100 GiB ext2 root and an exFAT data part that Windows can use too, its own disk id so two rozOS disks never mix, and **Upgrade** that keeps `/home`, settings and packages (UEFI, and BIOS/legacy through Limine's own installer `/bin/limine`), with one progress bar for the whole job; rozOS logo fading in on a black screen before the desktop, quiet boot with a boot log (`bootdebug` shows everything) |
 | **Live USB with persistence** | write the ISO to a pen drive; the first boot creates an ext2 "rozOS-persist" area after the first 1 GiB, and from then on your files and settings survive reboots and ISO updates (`nopersist`, `persistreset`, a "live" menu entry) |
 | **Kernel** | x86_64 long mode, GDT/IDT, PIC/PIT and I/O APIC/LAPIC, PMM + VMM (4-level paging), kernel heap, preemptive multitasking, threads (`clone`, `futex`, TLS), **AVX/AVX2 for programs** (XSAVE state per thread, signal-safe), **SMP: programs run on all CPU cores** (phase 20; fast syscalls on their own core), waits that sleep and MSI/MSI-X interrupts for network, USB, SATA and NVMe, `fork`/`exec`/`wait`, Linux-like syscall ABI, loadable kernel modules, a hang watchdog that shows where the system is stuck |
 | **Processes** | **Task Manager** (Ctrl+Shift+Esc or Ctrl+Alt+Del: end / force end, sort by CPU or memory), CPU/memory graphs per core (Settings > Performance), process groups and sessions, Ctrl+C to the foreground job, real signal handlers (`sigaction`, SA_SIGINFO, SA_RESTART, masks, `sigsuspend`, `sigaltstack`, `alarm`/`setitimer`, SIGCHLD, SIGWINCH, catching SIGSEGV/SIGFPE) |

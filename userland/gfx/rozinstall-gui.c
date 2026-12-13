@@ -5,7 +5,10 @@
  * ধাপে ধাপে: ১ ডিস্ক বাছাই → ২ নতুন/Upgrade আর root-এর মাপ → ৩ সতর্কতা + ডিস্কের নাম টাইপ →
  * ৪ অগ্রগতি → ৫ শেষ (Restart now)। আসল কাজ করে টার্মিনালের `rozinstall` — এটা তাকে
  *   rozinstall --disk NAME --fresh|--upgrade --confirm X [--root-mib N] --machine
- * দিয়ে চালায় আর তার "@stage / @pct / @done / @error" সারি পড়ে। তাই দুটোর কাজ হুবহু এক। */
+ * দিয়ে চালায় আর তার "@stage / @pct / @done / @error" সারি পড়ে। তাই দুটোর কাজ হুবহু এক।
+ * ধাপ ৩৬ছ: "@all" (পুরো কাজের %) দিয়ে একটাই বড় অগ্রগতির দাগ — ধাপ বদলালেও শূন্যে ফেরে না;
+ * "@info" (কত MiB/ফাইল, কত লেখা বাকি), চলার সময়, % সংখ্যা; % না জানা ধাপে নড়তে থাকা দাগ;
+ * "@bios ok|no" — শেষে বলা হয় BIOS-এও চলবে কিনা। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +55,10 @@ static int inlen;
 static char stage_text[160] = "Starting...";
 static int pct = -1, failed, done_ok;
 static char err_text[200];
+static int all_pct = -1;              /* ধাপ ৩৬ছ: পুরো কাজের % */
+static char info_text[160];
+static long start_ms;
+static int bios_state = -1;           /* -1 জানা নেই, 0 না, 1 হ্যাঁ */
 static char log_buf[16][160];
 static const char *log_lines[16];
 static int nlog, log_sel = -1, log_top;
@@ -177,6 +184,10 @@ static void start_install(void)
     fcntl(child_fd, F_SETFL, fcntl(child_fd, F_GETFL) | O_NONBLOCK);
     nlog = 0;
     pct = -1;
+    all_pct = 0;
+    info_text[0] = '\0';
+    bios_state = -1;
+    start_ms = gfx_ticks_ms();
     failed = done_ok = 0;
     err_text[0] = '\0';
     snprintf(stage_text, sizeof(stage_text), "Starting...");
@@ -190,8 +201,16 @@ static void handle_line(char *l)
         pct = -1;
     } else if (!strncmp(l, "@pct ", 5)) {
         pct = atoi(l + 5);
+    } else if (!strncmp(l, "@all ", 5)) {                 /* ধাপ ৩৬ছ */
+        int a = atoi(l + 5);
+        if (a > all_pct) all_pct = a > 100 ? 100 : a;
+    } else if (!strncmp(l, "@info ", 6)) {
+        snprintf(info_text, sizeof(info_text), "%s", l + 6);
+    } else if (!strncmp(l, "@bios ", 6)) {
+        bios_state = !strcmp(l + 6, "ok");
     } else if (!strcmp(l, "@done")) {
         done_ok = 1;
+        all_pct = 100;
     } else if (!strncmp(l, "@error ", 7)) {
         failed = 1;
         snprintf(err_text, sizeof(err_text), "%s", l + 7);
@@ -282,7 +301,7 @@ int main(void)
 
         if (step == 0) {
             ui_label(s, m, 64, "rozOS will get a whole disk (an external USB hard disk, or a second SSD).", t->text);
-            ui_label(s, m, 82, "It starts with UEFI. Unplug other disks you do not want to touch.", t->text_dim);
+            ui_label(s, m, 82, "It starts with UEFI or BIOS. Unplug other disks you do not want to touch.", t->text_dim);
             ui_do_list(u, m, 108, W - 2 * m, by - 108 - 12, cd_lines, ncd, &sel, &top);
             if (ui_do_button(u, m, by, 110, 30, "Refresh")) load();
             if (ui_do_button(u, W - m - 110, by, 110, 30, "Next >")) {
@@ -328,7 +347,7 @@ int main(void)
                 if (datab < GIB) { rootb += datab; datab = 0; }
                 size_str(rootb, s2, sizeof(s2));
                 size_str(datab, s3, sizeof(s3));
-                snprintf(buf, sizeof(buf), "%s1  rozOS boot   FAT32   256 MiB   Limine (UEFI), kernel", d->name);
+                snprintf(buf, sizeof(buf), "%s1  rozOS boot   FAT32   256 MiB   Limine (UEFI + BIOS), kernel", d->name);
                 ui_label(s, m + 12, y + 56, buf, t->text);
                 snprintf(buf, sizeof(buf), "%s2  rozOS root   ext2    %s   rozOS itself", d->name, s2);
                 ui_label(s, m + 12, y + 78, buf, t->text);
@@ -369,13 +388,32 @@ int main(void)
         } else if (step == 3 || step == 4) {
             int y = 74;
             if (step == 3) {
+                /* ধাপ ৩৬ছ: পুরো কাজের দাগ + %; নিচে এই ধাপের তথ্য; % না জানা ধাপে নড়া দাগ */
+                unsigned long el = (gfx_ticks_ms() - start_ms) / 1000;
+                int ap = all_pct < 0 ? 0 : all_pct;
                 ui_label(s, m, y, stage_text, t->text);
-                ui_progress(s, m, y + 24, W - 2 * m, 22, pct < 0 ? 0 : pct);
-                ui_label(s, m, y + 52, pct < 0 ? "Please wait - do not unplug the disk." : "Copying files...", t->text_dim);
+                ui_progress(s, m, y + 24, W - 2 * m - 56, 22, ap);
+                snprintf(buf, sizeof(buf), "%3d%%", ap);
+                gfx_text(s, NULL, W - m - 48, y + 27, buf, t->text);
+                if (pct < 0) {                           /* চলছে — বোঝাতে একটা ছোট খণ্ড ডানে-বাঁয়ে */
+                    int bw = W - 2 * m - 56, seg = bw / 6, ph = (int)((gfx_ticks_ms() / 12) % (long)(2 * (bw - seg)));
+                    int sx = ph < bw - seg ? ph : 2 * (bw - seg) - ph;
+                    gfx_fill_rect(s, m, y + 50, bw, 4, t->line);
+                    gfx_fill_rect(s, m + sx, y + 50, seg, 4, t->accent);
+                } else {
+                    gfx_fill_rect(s, m, y + 50, W - 2 * m - 56, 4, t->line);
+                    gfx_fill_rect(s, m, y + 50, (W - 2 * m - 56) * pct / 100, 4, t->accent);
+                }
+                snprintf(buf, sizeof(buf), "%s%s%lu:%02lu elapsed  -  do not unplug the disk", info_text[0] ? info_text : "",
+                         info_text[0] ? "  -  " : "", el / 60, el % 60);
+                ui_label(s, m, y + 60, buf, t->text_dim);
             } else if (done_ok) {
                 snprintf(buf, sizeof(buf), "rozOS is installed on /dev/%s.", d ? d->name : "?");
                 ui_label(s, m, y, buf, GFX_GREEN);
-                ui_label(s, m, y + 22, "Restart, press the boot-menu key (F12 on most boards) and choose this disk (UEFI).", t->text);
+                ui_label(s, m, y + 22, bios_state == 1 ?
+                         "Restart, press the boot-menu key (F12 on most boards) and choose this disk" :
+                         "Restart, press the boot-menu key (F12 on most boards) and choose this disk (UEFI).", t->text);
+                if (bios_state == 1) ui_label(s, m, y + 62, "(its UEFI entry - or on an older BIOS computer, the disk itself).", t->text_dim);
                 ui_label(s, m, y + 42, "help rozinstall - what is where, upgrading, problems.", t->text_dim);
             } else {
                 ui_label(s, m, y, "The installation did not finish:", GFX_RED);

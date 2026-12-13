@@ -8,12 +8,14 @@
  *   rozinstall --disk sdb --upgrade --confirm upgrade [--machine]
  *     --confirm-এ নতুন ইনস্টলে ডিস্কের নামই, Upgrade-এ "upgrade" — না মিললে কিছুই হয় না।
  *     --machine: অগ্রগতি যন্ত্রের পড়ার মতো সারিতেও ("@stage …", "@pct N", "@done", "@error …")।
+ *     ধাপ ৩৬ছ: আরও "@all N" (পুরো কাজের %, কখনো পেছায় না) আর "@info …" (MiB/ফাইল/বাকি লেখা)।
  *   ধাপ ৩০খ: টার্মিনালে টাইপ করা উত্তর পর্দায় দেখায় (rozOS-এর কনসোল নিজে দেখায় না), Backspace চলে।
  *
  * নতুন ইনস্টল (ডিস্কের সব মুছে):
  *   GPT — ১ "rozOS boot" EFI System, FAT32, ২৫৬ MiB  (Limine UEFI, kernel, rescue initrd, মেনু)
  *         ২ "rozOS root" Linux data, ext2, ১০০ GiB    (rozOS নিজে)
  *         ৩ "rozOS data" Microsoft basic data, exFAT, বাকিটা (Windows-ও পড়ে-লেখে; ১ GiB-এর কম হলে নেই)
+ *         শেষ "BIOS boot" sector 34–2047 (ধাপ ৩৬ছ; Limine-এর BIOS stage 2, ফাইলসিস্টেম নয়)
  *   GPT-র disk GUID নতুন (র‍্যান্ডম) — এটাই "disk id": কার্নেল যে ডিস্ক থেকে বুট হলো তারই
  *   "rozOS root" নেয় (ধাপ ৩০ক), তাই একসাথে দুটো rozOS ডিস্ক থাকলেও গোলমাল নেই।
  * Upgrade (আগের rozOS-এর ডিস্কে): ফরম্যাট নয় — সিস্টেমের ফাইল নতুন করে লেখা, কিন্তু /home আর
@@ -24,7 +26,11 @@
  * সিস্টেম কোথা থেকে: ISO থেকে বুট হলে /dev/bootinitrd (ISO-র পুরো initrd, হুবহু); ডিস্ক থেকে বুট হলে
  * (initrd তখন ছোট rescue) চলমান "/" কপি (/dev /tmp /mnt /boot বাদে) — এই কম্পিউটারের কপি।
  * boot ভাগের ফাইল আসে /usr/share/rozinstall/ থেকে (factory kernel, rescue initrd, BOOTX64.EFI,
- * limine.conf-এর ছাঁচ)। শুধু UEFI (BIOS বুট এখনো নয়)।
+ * limine.conf-এর ছাঁচ, ধাপ ৩৬ছ থেকে limine-bios.sys)।
+ * ধাপ ৩৬ছ — BIOS বুটও: boot ভাগে limine-bios.sys, তারপর /bin/limine (Limine-এর নিজের installer,
+ *   rozOS-এর জন্য বানানো) `bios-install /dev/sdX` — MBR-এর বুট কোড আর "BIOS boot" ভাগে stage 2।
+ *   Upgrade-এ "BIOS boot" ভাগ না থাকলে GPT-র ফাঁকা ঘরে যোগ হয় (sector 34 থেকে প্রথম ভাগের আগ পর্যন্ত
+ *   ফাঁকা থাকলে; নইলে শুধু UEFI)। BIOS-এর কাজ ব্যর্থ হলে সতর্কবার্তা, UEFI ঠিকই থাকে।
  *
  * কার্নেল থেকে লাগে (ধাপ ৩০ক): rozos_diskctl (তালিকা, partition আবার পড়া, ext2 বানানো),
  * /dev/bootinitrd। FAT32 আর exFAT এখানেই বানানো হয় (/dev/sdXN-এ সরাসরি লিখে)। */
@@ -40,10 +46,11 @@
 #include <sys/mount.h>
 #include <sys/random.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <rozos.h>
 #include "rozinstall-upcase.h"
 
-#define VERSION      "1.0"
+#define VERSION      "1.1"
 #define SECTOR       512u
 #define MIB          (1024ull * 1024ull)
 #define GIB          (1024ull * MIB)
@@ -85,11 +92,27 @@ static void size_str(unsigned long long b, char *out, size_t n)
     else snprintf(out, n, "%llu MiB", b / MIB);
 }
 
+/* ধাপ ৩৬ছ: পুরো কাজের অগ্রগতি — প্রতিটা ধাপ মোটের একটা অংশ (base থেকে base+span %) */
+static int ph_base, ph_span, all_shown = -1;
+
+static void phase(int base, int span) { ph_base = base; ph_span = span; }
+
+static void all_pct(int stage_pct)
+{
+    int a;
+    if (stage_pct < 0) stage_pct = 0;
+    if (stage_pct > 100) stage_pct = 100;
+    a = ph_base + ph_span * stage_pct / 100;
+    if (a < all_shown) a = all_shown;                  /* কখনো পেছায় না */
+    all_shown = a;
+    if (machine) printf("@all %d\n", a);
+}
+
 /* ধাপ ৩০খ: যন্ত্রের জন্য ধাপের নাম (--machine) */
 static void stage(const char *text)
 {
     printf("%s\n", text);
-    if (machine) printf("@stage %s\n", text);
+    if (machine) { printf("@stage %s\n", text); all_pct(0); }
     fflush(stdout);
 }
 
@@ -582,7 +605,11 @@ static void progress(const char *what)
     if (quiet || (now == last_shown && (!copy_total || copy_done < copy_total))) return;
     last_shown = now;
     if (machine && copy_total) {
-        printf("@pct %llu %ld\n", copy_done * 100 / copy_total, files_done);
+        unsigned long long p = copy_done * 100 / copy_total;
+        printf("@pct %llu %ld\n", p, files_done);
+        all_pct((int)p);
+        printf("@info %llu of %llu MiB, %ld files%s\n", copy_done / MIB, copy_total / MIB, files_done,
+               files_kept ? " (your own files kept)" : "");
         fflush(stdout);
         return;
     }
@@ -873,7 +900,7 @@ static void install_system(int from_initrd, unsigned long long initrd_size)
 
 static void install_boot(int fresh)
 {
-    stage("Writing the boot partition (UEFI)...");
+    stage("Writing the boot partition (UEFI and BIOS)...");
     copy_total = 0;
     quiet = 1;
     mkdir_p(MNT_BOOT "/EFI/BOOT", 0755);
@@ -881,6 +908,8 @@ static void install_boot(int fresh)
     copy_file(MNT_ROOT SHARE "/BOOTX64.EFI", MNT_BOOT "/EFI/BOOT/BOOTX64.EFI");
     copy_file(MNT_ROOT SHARE "/rozos-factory.elf", MNT_BOOT "/rozos-factory.elf");
     copy_file(MNT_ROOT SHARE "/initrd-rescue.tar", MNT_BOOT "/initrd.tar");
+    if (access(MNT_ROOT SHARE "/limine-bios.sys", F_OK) == 0)                  /* ধাপ ৩৬ছ: BIOS বুট */
+        copy_file(MNT_ROOT SHARE "/limine-bios.sys", MNT_BOOT "/limine-bios.sys");
     /* মেনু: নতুন ইনস্টলে ছাঁচ; Upgrade-এ নতুন factory-ই ডিফল্ট (নিজের kernel-গুলো kernels/-এ থাকে,
      * rozOS থেকে `kinstall -m` দিলে মেনুতে ফেরে) — disk-menu.sh-এর নিয়মের মতো */
     copy_file(MNT_ROOT SHARE "/limine.conf", MNT_BOOT "/limine.conf");
@@ -889,10 +918,162 @@ static void install_boot(int fresh)
     quiet = 0;
 }
 
+/* ধাপ ৩৬ছ: sync পেছনে (সন্তান প্রসেসে), আর এখানে কতটা লেখা বাকি (block cache-এর dirty) দেখানো */
+static unsigned long long dirty_bytes(void)
+{
+    struct rozos_sysstat st;
+    memset(&st, 0, sizeof(st));
+    if (rozos_sysstat(&st) < 0) return 0;
+    return st.mem_dirty;
+}
+
+static void sync_with_progress(void)
+{
+    unsigned long long d0 = dirty_bytes(), dn;
+    pid_t pid = fork();
+    int stt;
+    if (pid < 0) { sync(); return; }
+    if (pid == 0) { sync(); _exit(0); }
+    for (;;) {
+        pid_t w = waitpid(pid, &stt, WNOHANG);
+        int p;
+        if (w == pid || (w < 0 && errno != EINTR)) break;
+        dn = dirty_bytes();
+        if (dn > d0) d0 = dn;
+        p = d0 ? (int)((d0 - dn) * 100 / d0) : 100;
+        if (machine) {
+            printf("@pct %d\n", p);
+            all_pct(p);
+            printf("@info %llu MiB left to write\n", (dn + MIB - 1) / MIB);
+        } else {
+            printf("\r  %3d%%  %llu MiB left to write   ", p, (dn + MIB - 1) / MIB);
+        }
+        fflush(stdout);
+        usleep(300000);
+    }
+    if (machine) { printf("@pct 100\n"); all_pct(100); }
+    else printf("\r  100%%  done                       \n");
+    fflush(stdout);
+}
+
+/* ধাপ ৩৬ছ: Upgrade-এ "BIOS boot" ভাগ নেই — GPT-তে sector 34-এর পরের ফাঁকা জায়গায় যোগ (দুই কপিই) */
+#define BIOS_BOOT_TYPE "21686148-6449-6E6F-744E-656564454649"
+static unsigned long long get64(const unsigned char *p)
+{
+    unsigned long long v = 0;
+    int i;
+    for (i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    return v;
+}
+static unsigned long get32(const unsigned char *p)
+{
+    return (unsigned long)p[0] | (unsigned long)p[1] << 8 | (unsigned long)p[2] << 16 | (unsigned long)p[3] << 24;
+}
+
+static int add_bios_part(const char *disk)
+{
+    unsigned char hdr[512], type[16], zero[16];
+    unsigned char *ent;
+    unsigned long long elba, alt, first = ~0ull;
+    unsigned long n, esz;
+    int fd = open_dev(disk, 1), i, slot = -1, k;
+    guid_parse(BIOS_BOOT_TYPE, type);
+    memset(zero, 0, sizeof(zero));
+    if (pread(fd, hdr, 512, SECTOR) != 512 || memcmp(hdr, "EFI PART", 8)) { close(fd); return -1; }
+    elba = get64(hdr + 72); n = get32(hdr + 80); esz = get32(hdr + 84); alt = get64(hdr + 32);
+    if (esz != 128 || n == 0 || n > 128 || elba != 2) { close(fd); return -1; }
+    ent = calloc(n, esz);
+    if (!ent) { close(fd); return -1; }
+    if (pread(fd, ent, n * esz, elba * SECTOR) != (ssize_t)(n * esz)) { free(ent); close(fd); return -1; }
+    for (i = 0; i < (int)n; i++) {
+        unsigned char *e = ent + i * esz;
+        if (!memcmp(e, zero, 16)) { if (slot < 0) slot = i; continue; }
+        if (!memcmp(e, type, 16)) { free(ent); close(fd); return 0; }     /* আগেই আছে */
+        if (get64(e + 32) < first) first = get64(e + 32);
+    }
+    /* sector 34 থেকে প্রথম ভাগের আগ পর্যন্ত, অন্তত ৩২ KiB (Limine-এর শর্ত); সর্বোচ্চ 2047 */
+    if (slot < 0 || first == ~0ull || first < 34 + 64) { free(ent); close(fd); return -1; }
+    {
+        unsigned char *e = ent + slot * esz;
+        unsigned long long end = (first > 2048 ? 2048 : first) - 1;
+        const char *nm = "BIOS boot";
+        memset(e, 0, esz);
+        memcpy(e, type, 16);
+        guid_random(e + 16);
+        put64(e + 32, 34);
+        put64(e + 40, end);
+        for (k = 0; nm[k]; k++) put16(e + 56 + k * 2, (unsigned char)nm[k]);
+        zero_range(fd, 34 * SECTOR, (end - 34 + 1) * SECTOR);
+    }
+    {
+        unsigned long ecrc = crc32_buf(ent, n * esz);
+        unsigned char h2[512];
+        /* শেষের কপি আগে, তারপর মূল (মাঝপথে থামলে অন্তত মূলটা পুরোনো ও বৈধ থাকে) */
+        if (pread(fd, h2, 512, alt * SECTOR) == 512 && !memcmp(h2, "EFI PART", 8)) {
+            unsigned long long e2 = get64(h2 + 72);
+            pwrite_all(fd, ent, n * esz, e2 * SECTOR);
+            put32(h2 + 88, ecrc);
+            put32(h2 + 16, 0);
+            put32(h2 + 16, crc32_buf(h2, get32(h2 + 12)));
+            pwrite_all(fd, h2, 512, alt * SECTOR);
+        }
+        pwrite_all(fd, ent, n * esz, elba * SECTOR);
+        put32(hdr + 88, ecrc);
+        put32(hdr + 16, 0);
+        put32(hdr + 16, crc32_buf(hdr, get32(hdr + 12)));
+        pwrite_all(fd, hdr, 512, SECTOR);
+    }
+    free(ent);
+    fsync(fd);
+    close(fd);
+    return 1;
+}
+
+/* ধাপ ৩৬ছ: /bin/limine bios-install /dev/DISK — ব্যর্থ হলে শুধু সতর্কতা (UEFI তো আছেই) */
+static int bios_ok = -1;                               /* -1 চেষ্টা হয়নি, 0 না, 1 হ্যাঁ */
+static void install_bios(const char *disk, int fresh)
+{
+    char dev[32];
+    pid_t pid;
+    int stt;
+    stage("Making the disk start on older (BIOS) computers too...");
+    bios_ok = 0;
+    if (access("/bin/limine", X_OK) != 0) {
+        printf("  (no /bin/limine - only UEFI)\n");
+        return;
+    }
+    if (!fresh) {
+        int a = add_bios_part(disk);
+        if (a < 0) {
+            printf("  no free room for a BIOS boot partition on /dev/%s - only UEFI\n", disk);
+            if (machine) printf("@info no room for BIOS boot - UEFI only\n");
+            fflush(stdout);
+            return;
+        }
+        if (a == 1) printf("  added a small \"BIOS boot\" partition (sectors 34-2047)\n");
+    }
+    snprintf(dev, sizeof(dev), "/dev/%s", disk);
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        int nul = open("/dev/null", O_WRONLY);
+        if (nul >= 0) { dup2(nul, 1); close(nul); }
+        execl("/bin/limine", "limine", "bios-install", dev, "--quiet", "--no-gpt-to-mbr-isohybrid-conversion", (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0 && waitpid(pid, &stt, 0) == pid && WIFEXITED(stt) && WEXITSTATUS(stt) == 0) bios_ok = 1;
+    if (bios_ok) printf("  BIOS boot code written (Limine)\n");
+    else {
+        printf("  BIOS boot could not be set up - the disk still starts with UEFI\n");
+        if (machine) printf("@info BIOS boot failed - UEFI only\n");
+    }
+    fflush(stdout);
+}
+
 static void finish(void)
 {
     stage("Writing everything to the disk (sync)...");
-    sync();
+    sync_with_progress();
     umount2(MNT_BOOT, 0);
     umount2(MNT_ROOT, 0);
     sync();
@@ -942,7 +1123,7 @@ int main(int argc, char **argv)
     iobuf = malloc(BUFSZ);
     if (!iobuf) die("out of memory%s", "");
 
-    printf("\nrozOS installer %s - puts rozOS on a whole disk (UEFI boot)\n\n", VERSION);
+    printf("\nrozOS installer %s - puts rozOS on a whole disk (UEFI and BIOS boot)\n\n", VERSION);
     load_disks();
     list_disks(1, map, &count);
     if (!count) die("no disks found%s", "");
@@ -1000,7 +1181,7 @@ int main(int argc, char **argv)
 
     if (fresh) {
         unsigned long long nsec = d->sector_count, boot_s = BOOT_MIB * MIB / SECTOR, root_s, data_s, end;
-        struct part_plan pp[3];
+        struct part_plan pp[4];
         unsigned char disk_guid[16];
         char gs[40], b1[32], b2[32], b3[32];
         int np;
@@ -1017,6 +1198,10 @@ int main(int argc, char **argv)
         pp[2].start = 2048 + boot_s + root_s; pp[2].count = data_s;
         pp[2].type = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"; pp[2].name = "rozOS data";
         np = data_s ? 3 : 2;
+        /* ধাপ ৩৬ছ: BIOS boot (Limine-এর stage 2) — sector 34–2047, ফাইলসিস্টেম নয়, তাই শেষ নম্বরে */
+        pp[np].start = 34; pp[np].count = 2048 - 34;
+        pp[np].type = BIOS_BOOT_TYPE; pp[np].name = "BIOS boot";
+        np++;
         for (i = 0; i < np; i++) guid_random(pp[i].guid);
         guid_random(disk_guid);
         guid_str(disk_guid, gs);
@@ -1027,7 +1212,8 @@ int main(int argc, char **argv)
         printf("\nPlan for /dev/%s (%s, %s):\n", d->name, d->model[0] ? d->model : "disk", sz);
         printf("  %s1  rozOS boot  FAT32  %s   (Limine UEFI, kernel)\n", d->name, b1);
         printf("  %s2  rozOS root  ext2   %s   (rozOS)\n", d->name, b2);
-        if (np == 3) printf("  %s3  rozOS data  exFAT  %s   (your files - Windows can use it too)\n", d->name, b3);
+        if (data_s) printf("  %s3  rozOS data  exFAT  %s   (your files - Windows can use it too)\n", d->name, b3);
+        printf("  %s%d  BIOS boot   -      1007 KiB (starts older BIOS computers)\n", d->name, np);
         printf("  disk id %s\n", gs);
         printf("\n  EVERYTHING on /dev/%s will be ERASED.\n", d->name);
         if (opt_confirm) snprintf(ans, sizeof(ans), "%s", opt_confirm);
@@ -1040,10 +1226,12 @@ int main(int argc, char **argv)
 
         if (d->read_only && rozos_diskwrite(d->name, 1) < 0) die("cannot allow writing: %s", strerror(errno));
         umount_all(d->name);
+        phase(0, 2);
         stage("Writing the partition table (GPT)...");
         {
             int fd = open_dev(d->name, 1);
-            for (i = 0; i < np; i++) zero_range(fd, pp[i].start * SECTOR, MIB);   /* পুরোনো ফাইলসিস্টেমের চিহ্ন */
+            for (i = 0; i < np; i++)                   /* পুরোনো ফাইলসিস্টেমের চিহ্ন (BIOS boot-এ write_gpt নিজে মোছে) */
+                if (pp[i].start >= 2048) zero_range(fd, pp[i].start * SECTOR, MIB);
             write_gpt(fd, nsec, pp, np, disk_guid);
             close(fd);
         }
@@ -1051,14 +1239,15 @@ int main(int argc, char **argv)
         load_disks();
         if (!has_rozos(d->name, bootp, rootp)) die("the new partitions did not appear%s", "");
         snprintf(sz, sizeof(sz), "Formatting %s (FAT32)...", bootp);
+        phase(2, 1);
         stage(sz);
         mkfs_fat32(bootp, pp[0].start, pp[0].count, "ROZOSBOOT");
-        { char m[80]; snprintf(m, sizeof(m), "Formatting %s (ext2, this can take a minute)...", rootp); stage(m); }
+        { char m[80]; snprintf(m, sizeof(m), "Formatting %s (ext2, this can take a minute)...", rootp); phase(3, 9); stage(m); }
         if (rozos_diskctl(ROZOS_DISK_MKEXT2, rootp, "rozos", 0) < 0) die("ext2: %s", strerror(errno));
-        if (np == 3) {
+        if (data_s) {
             char datap[16];
             snprintf(datap, sizeof(datap), "%s3", d->name);
-            { char m[64]; snprintf(m, sizeof(m), "Formatting %s (exFAT)...", datap); stage(m); }
+            { char m[64]; snprintf(m, sizeof(m), "Formatting %s (exFAT)...", datap); phase(12, 3); stage(m); }
             mkfs_exfat(datap, pp[2].start, pp[2].count, "rozOS data");
         }
     } else {
@@ -1071,18 +1260,26 @@ int main(int argc, char **argv)
             return 0;
         }
         if (d->read_only && rozos_diskwrite(d->name, 1) < 0) die("cannot allow writing: %s", strerror(errno));
+        phase(0, 2);
+        stage("Preparing the disk (unmounting)...");
         umount_all(d->name);
         upgrade_mode = 1;
     }
 
     mount_or_die(rootp, MNT_ROOT, "ext2");
     mount_or_die(bootp, MNT_BOOT, "fat");
+    phase(fresh ? 15 : 2, fresh ? 70 : 83);
     install_system(from_initrd, initrd_size);
+    phase(85, 3);
     install_boot(fresh);
+    phase(88, 2);
+    install_bios(d->name, fresh);
+    phase(90, 10);
     finish();
-    if (machine) { printf("@done\n"); fflush(stdout); }
+    if (machine) { printf("@all 100\n%s@done\n", bios_ok == 1 ? "@bios ok\n" : "@bios no\n"); fflush(stdout); }
     printf("\nDone. rozOS is on /dev/%s.\n"
-           "Restart, press the boot-menu key (F12 on most boards) and choose this disk (UEFI).\n"
-           "help rozinstall - what is where, upgrading, problems.\n", d->name);
+           "Restart, press the boot-menu key (F12 on most boards) and choose this disk (%s).\n"
+           "help rozinstall - what is where, upgrading, problems.\n", d->name,
+           bios_ok == 1 ? "UEFI, or BIOS/legacy on older computers" : "UEFI");
     return 0;
 }

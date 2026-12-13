@@ -10,6 +10,11 @@ Best: start rozOS from the ISO pen drive, then run the installer.
 fresh install, and the size of rozOS root (slider)  3 the warning: type
 the disk name (or upgrade)  4 progress  5 Restart now. It runs the
 terminal installer underneath, so both do exactly the same.
+Phase 36g: step 4 shows ONE bar for the whole job (0-100 %, it never
+jumps back when a new step starts), the % number, what is happening now
+("312 of 1480 MiB, 2210 files", "45 MiB left to write"), the time so far,
+and a small moving strip while a step has no % of its own (formatting).
+The last step (writing everything to the disk) also has its own %.
 
 == What it asks (terminal) ==
 1. Which disk (USB disks are marked; the disk rozOS runs from is refused).
@@ -18,7 +23,13 @@ terminal installer underneath, so both do exactly the same.
    Upgrade: type upgrade.
 Then it partitions, formats, copies (a few minutes) and says Done.
 Restart, press the boot-menu key (F12 on Gigabyte and most boards) and
-pick the disk (the UEFI entry). Only UEFI boot for now (no old BIOS/CSM).
+pick the disk (the UEFI entry).
+Phase 36g: BIOS (legacy/CSM) computers can start it too: Limine's boot
+code goes into the disk's MBR and a small "BIOS boot" partition, and
+limine-bios.sys onto the boot partition (/bin/limine, Limine's own
+installer, does it). An Upgrade adds the "BIOS boot" partition when the
+first MiB of the disk is free (it is on every rozinstall disk); if not,
+or if it fails, the disk still starts with UEFI - the installer says so.
 
 == What goes where (a fresh install) ==
   sdX1 "rozOS boot"  FAT32  256 MiB   Limine (EFI/BOOT/BOOTX64.EFI), the
@@ -26,6 +37,8 @@ pick the disk (the UEFI entry). Only UEFI boot for now (no old BIOS/CSM).
   sdX2 "rozOS root"  ext2   100 GiB   rozOS itself -> /
   sdX3 "rozOS data"  exFAT  the rest  your files; Windows reads and writes
                      it too (in rozOS under /mnt, see [[disks]])
+  sdX4 "BIOS boot"   -      1007 KiB  Limine's BIOS code, sectors 34-2047
+                     (sdX3 when there is no data part; no file system)
 A small disk (under ~101 GiB) gets no data part: root takes the rest.
 `rozinstall --root-mib 20000` makes root smaller (e.g. 20 GB).
 Every install gets its own disk id (the GPT disk GUID). rozOS starts the
