@@ -2020,9 +2020,9 @@ static int tip_x, tip_w;
 static int net_state = -1;              /* ধাপ ২৪ক: 0 = কার্ড নেই, 1 = তার/লিংক নেই, 2 = লিংক আছে কিন্তু ঠিকানা নেই, 3 = চালু */
 static char net_ip[20];
 /* ধাপ ৩৪চ: tray-এর বাঁয়ে বাড়তি আইকন — USB যন্ত্র (পেন ড্রাইভ/অডিও/অন্য; কিবোর্ড-মাউস-hub বাদে) আর মাইক */
-static int usb_n = -1, mic_on = -1;
+static int usb_n = -1, mic_on = -1, bt_on = -1;     /* ধাপ ৩৫ক: Bluetooth অ্যাডাপ্টার */
 static char usb_names[96];
-#define TRAY_EXTRA ((usb_n > 0 ? 32 : 0) + (mic_on > 0 ? 28 : 0))
+#define TRAY_EXTRA ((usb_n > 0 ? 32 : 0) + (mic_on > 0 ? 28 : 0) + (bt_on > 0 ? 26 : 0))
 #define TRAY_L     (W - TRAY_W - TRAY_EXTRA)       /* tray শুরু (বাড়তি আইকনসহ) */
 
 /* শিরোনাম "NAME" বা "... - NAME" */
@@ -2147,7 +2147,7 @@ static void update_usb(void)
     static char buf[2048];
     char names[96] = "";
     long len = rozos_usb_list(buf, sizeof(buf) - 1);
-    int n = 0, mic = 0, m;
+    int n = 0, mic = 0, m, bt = 0;
     if (len > 0) {
         char *line = buf, *nl;
         buf[len] = 0;
@@ -2159,6 +2159,7 @@ static void update_usb(void)
             for (f = 0; f < 5 && p; f++) { p = strchr(p, ' '); if (p) p++; }   /* ৬ষ্ঠ ঘর = ধরন */
             if (!p) continue;
             sscanf(p, "%15s", kind);
+            if (!strcmp(kind, "bluetooth")) { bt = 1; continue; }        /* ধাপ ৩৫ক: আলাদা আইকন */
             if (!strcmp(kind, "keyboard") || !strcmp(kind, "mouse") || !strcmp(kind, "hub")) continue;
             n++;
             {                                    /* শেষের ঘর = পণ্যের নাম ("[3.2] " বাদ দিয়ে) */
@@ -2179,11 +2180,12 @@ static void update_usb(void)
         if (ioctl(m, 0x80044DF0, &v) == 0) mic = v & 1;   /* rozOS: bit0 = USB মাইক আছে */
         close(m);
     }
-    if (n != usb_n || mic != mic_on || strcmp(names, usb_names)) {
+    if (n != usb_n || mic != mic_on || bt != bt_on || strcmp(names, usb_names)) {
         int newx = 0;
-        if ((n > 0) != (usb_n > 0) || mic != mic_on) newx = 1;
+        if ((n > 0) != (usb_n > 0) || mic != mic_on || bt != bt_on) newx = 1;
         usb_n = n;
         mic_on = mic;
+        bt_on = bt;
         snprintf(usb_names, sizeof(usb_names), "%s", names);
         if (newx) damage(0, H - TASK_H, W, TASK_H);
         else damage(TRAY_L, H - TASK_H, W - TRAY_L, TASK_H);
@@ -2254,6 +2256,16 @@ static void draw_tray(void)
                 gfx_text(S, NULL, ex + 17, y + 3, t, T->text_dim);
             }
             ex += 32;
+        }
+        if (bt_on > 0) {                         /* ধাপ ৩৫ক: Bluetooth-এর চিহ্ন (ᛒ) */
+            uint32_t c = T->text;
+            int bx = ex + 9;
+            gfx_line(S, bx, y, bx, y + 15, c);
+            gfx_line(S, bx, y, bx + 5, y + 4, c);
+            gfx_line(S, bx + 5, y + 4, bx - 4, y + 11, c);
+            gfx_line(S, bx, y + 15, bx + 5, y + 11, c);
+            gfx_line(S, bx + 5, y + 11, bx - 4, y + 4, c);
+            ex += 26;
         }
         if (mic_on > 0) {                        /* মাইক: গোল মাথা, ধনুক, দাঁড় */
             uint32_t c = T->text;
@@ -2454,6 +2466,7 @@ static void taskbar_hover(void)
             set_tip(t, mx);
             return;
         }
+        if (bt_on > 0 && mx < ux + (usb_n > 0 ? 32 : 0) + 26) { set_tip("Bluetooth adapter - click to look for devices (bt scan)", mx); return; }
         set_tip("Microphone connected (USB) - click to record (rozrec)", mx);
         return;
     }
@@ -2991,6 +3004,7 @@ static void taskbar_click(int x, int y, int button)
     }
     if (x >= TRAY_L && x < W - TRAY_W) {         /* ধাপ ৩৪চ: USB → Files (/mnt), মাইক → rozrec */
         if (usb_n > 0 && x < TRAY_L + 32) spawn("files /mnt");
+        else if (bt_on > 0 && x < TRAY_L + (usb_n > 0 ? 32 : 0) + 26) spawn_terminal("bt scan", 1);   /* ধাপ ৩৫ক */
         else if (mic_on > 0) spawn("rozrec");
         return;
     }

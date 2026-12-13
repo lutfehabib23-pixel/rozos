@@ -2270,6 +2270,28 @@ static int file_has(const char *path, const char *a, const char *b)
     return ha && hb;
 }
 
+/* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
+static void test_phase35a(void)
+{
+    int fd = open("/dev/hci0", O_RDWR), ok = 0;
+    check(access("/bin/bt", X_OK) == 0, "bluetooth: /bin/bt is installed");
+    if (fd < 0) ok = errno == ENOENT || errno == ENODEV;
+    else {
+        static const unsigned char reset[4] = { 0x01, 0x03, 0x0C, 0x00 };
+        unsigned char buf[4096];
+        struct pollfd pf;
+        int i;
+        if (write(fd, reset, 4) == 4)
+            for (i = 0; i < 10 && !ok; i++) {
+                pf.fd = fd; pf.events = POLLIN; pf.revents = 0;
+                if (poll(&pf, 1, 500) <= 0) break;
+                if (read(fd, buf, sizeof buf) >= 7 && buf[0] == 0x04 && buf[1] == 0x0E && buf[4] == 0x03 && buf[5] == 0x0C) ok = 1;
+            }
+        close(fd);
+    }
+    check(ok, "bluetooth: no adapter, or the adapter answers HCI Reset on /dev/hci0");
+}
+
 static void test_phase34f(void)
 {
     int m, v = -1, ok;
@@ -2522,6 +2544,7 @@ int main(int argc, char **argv)
     test_phase27a2();
     test_phase34e6();                            /* ধাপ ৩৪ঙ-৬ */
     test_phase34f();                             /* ধাপ ৩৪চ */
+    test_phase35a();                             /* ধাপ ৩৫ক */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
 }

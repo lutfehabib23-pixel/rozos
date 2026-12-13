@@ -23,6 +23,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[modules]]         kernel modules: insmod, lsmod, rmmod, write your own
   [[mount]]           disks: mount, umount, NVMe, /mnt
   [[usb]]             USB pen drives, keyboards and mice (lsusb)
+  [[bluetooth]]       Bluetooth: the USB adapter, bt info, bt scan (phase 35a)
   [[screenshot]]      Print Screen: the screen as PNG, also on a USB stick
   [[logs]]            dmesg, /var/log/kernel.log, rozlog (one file to send)
   [[posix]]           what the C library offers (phase 16a): port programs

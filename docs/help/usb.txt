@@ -96,3 +96,4 @@ is held (key repeat).
   `dmesg`.
 - Boot option `usbpoll`: never use interrupts (as before).
 See [[disks]], [[mount]], [[filemanager]].
+Bluetooth dongles show as "bluetooth" - see [[bluetooth]] (phase 35a).

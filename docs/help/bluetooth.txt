@@ -1,0 +1,34 @@
+# Bluetooth (phase 35a)
+rozOS talks to a USB Bluetooth adapter (dongle). This first step finds
+the adapter and the devices around it; connecting, the speaker, the
+phone and keyboards/mice come in the next steps.
+
+== The adapter ==
+Plug in the dongle. `lsusb` shows it as "bluetooth", the panel shows a
+Bluetooth sign next to the clock, and the kernel makes /dev/hci0.
+One adapter is used at a time. Adapters that need no firmware work now
+(CSR 0a12:0001 - also the cheap CSR clones -, Broadcom, most others);
+Realtek and Intel adapters need a firmware file - later.
+
+  `bt`  or  `bt info`   the adapter: address, Bluetooth version, chip
+                        maker, Classic and BLE (Low Energy) support
+  `bt scan [SECONDS]`   look for devices nearby (10 seconds if not given):
+                        address, Classic or BLE, signal (RSSI, higher =
+                        nearer), kind (phone, speaker, headphones,
+                        keyboard, mouse ...) and name
+  `bt log`              where the log is
+Click the Bluetooth sign in the panel = `bt scan` in a terminal.
+Put the other device in pairing mode (visible) first - phones only show
+up while their Bluetooth settings page is open.
+
+== The log ==
+Everything `bt` sends and gets is written to /var/log/bt.btsnoop. Copy it
+to Windows and open it with Wireshark to see each packet; send it when
+something does not work. `kmon usbstat` shows the adapter's counters.
+
+== For programmers ==
+/dev/hci0 carries HCI packets with the H4 type byte first:
+  write 0x01 + command (opcode, length, parameters)
+  write 0x02 + ACL data (handle, length, data)
+  read  one packet per read(): 0x04 + event, or 0x02 + ACL data
+Use poll() to wait; read() needs a 4 KiB buffer. See [[usb]].

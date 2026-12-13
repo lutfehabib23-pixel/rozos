@@ -33,6 +33,7 @@
 #include <rozos/mouse.h>
 #include <rozos/devfs.h>
 #include <rozos/hda.h>                           /* ধাপ ৩৩ড: hda_dsp_for_usb_mic */
+#include <rozos/spinlock.h>                      /* ধাপ ৩৫ক: Bluetooth-এর ring */
 #include <arch/x86_64/cpu.h>
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/apic.h>
@@ -163,6 +164,16 @@ struct usb_dev {
     int hub_nports, hub_tt, hub_pwr_ms;
     struct usb_dev *child[16];                /* child[পোর্ট] */
     uint8_t child_failed[16];
+    /* ধাপ ৩৫ক: Bluetooth (HCI over USB, class E0/01/01) — kind 6 */
+    int bt_ev, bt_in, bt_out;                 /* dci: ঘটনা (interrupt IN), ACL in/out (bulk) */
+    uint8_t bt_ev_addr, bt_in_addr, bt_out_addr;
+    int bt_ev_q, bt_in_q;                     /* transfer অপেক্ষায় */
+    uint8_t *bt_buf;                          /* DMA: ০ ঘটনা, ১০২৪ ACL in, ৪০৯৬ ACL out */
+    uint64_t bt_buf_phys;
+    uint8_t bt_eacc[300];                     /* ঘটনা জোড়া লাগানো (mps ১৬ হলে কয়েক টুকরোয় আসে) */
+    int bt_en;
+    uint8_t bt_aacc[2100];                    /* ACL জোড়া লাগানো */
+    int bt_an;
 };
 
 struct xhci {
@@ -697,6 +708,7 @@ static uint8_t *msc_data(struct usb_dev *d) { return d->buf + VMM_PAGE_SIZE; }
  * hc->lock হাতে থাকা অবস্থায় ডাকতে হয় (usbd আর scsi_rw দুজনেই ডাকে)।
  * hid_gap_max: দুই সেবার মাঝে সবচেয়ে বড় ফাঁক (kmon usbstat) — মাউস আটকালে এটা বড় হয়। */
 static void hid_service(struct usb_dev *d);
+static void bt_service(struct usb_dev *d);           /* ধাপ ৩৫ক */
 /* (hid_last_ms, hid_gap_max_ms ধাপ ২৫খ থেকে wait_ep-এর ওপরে) */
 static void hid_service_hc(struct xhci *hc)
 {
@@ -705,7 +717,9 @@ static void hid_service_hc(struct xhci *hc)
     handle_events(hc);
     for (i = 0; i < MAX_DEVS; i++) {
         struct usb_dev *d = &devs[i];
-        if (!d->used || d->gone || d->hc != hc || d->kind < 2 || d->kind > 3) continue;
+        if (!d->used || d->gone || d->hc != hc) continue;
+        if (d->kind == 6) { bt_service(d); continue; }            /* ধাপ ৩৫ক */
+        if (d->kind < 2 || d->kind > 3) continue;
         hid_service(d);
         any = 1;
     }
@@ -1050,6 +1064,200 @@ next:
     memset(rep, 0, 64);
     transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)(d->rep_len > 0 ? d->rep_len : (ep->mps > 8 ? 8 : ep->mps)), 0);
     d->queued = 1;
+}
+
+/* ================= ধাপ ৩৫ক: Bluetooth — HCI over USB =================
+ * কার্নেল শুধু পরিবহন: /dev/hci0-এ H4 ধাঁচের packet (প্রথম বাইট ধরন)।
+ *   লেখা: 0x01 + HCI কমান্ড → EP0 class request (bmRequestType 0x20) | 0x02 + ACL → bulk OUT
+ *   পড়া: প্রতি read-এ একটা packet — 0x04 + ঘটনা (interrupt IN) | 0x02 + ACL (bulk IN)
+ * ঘটনা আর ACL টুকরো হয়ে আসতে পারে (mps ১৬/৬৪) — হেডারের মাপ দেখে জোড়া লাগানো (Linux btusb-এর মতো)।
+ * HCI, L2CAP, pairing ইত্যাদি সব ইউজার-স্পেসে (bt, পরে rozbtd)। একটাই ডঙ্গল (/dev/hci0)। */
+#define BT_RING 65536
+static const char *speed_name(int s);
+static struct usb_dev *bt_dev;
+static uint8_t bt_ring[BT_RING];
+static uint32_t bt_rh, bt_rt;                    /* head (লেখা), tail (পড়া) — বাইট, ২ বাইট মাপ + packet */
+static spinlock_t bt_lock = SPINLOCK_INIT;
+static volatile uint64_t bt_wq;
+static uint64_t bt_st_ev, bt_st_ain, bt_st_aout, bt_st_cmd, bt_st_drop, bt_st_err;
+
+static uint32_t bt_used(void) { return (bt_rh - bt_rt) & (BT_RING - 1); }
+
+static void bt_push(uint8_t type, const uint8_t *p, uint32_t n)
+{
+    uint64_t fl = spin_lock_irqsave(&bt_lock);
+    uint32_t need = n + 3, i;
+    if (BT_RING - 1 - bt_used() < need) { bt_st_drop++; spin_unlock_irqrestore(&bt_lock, fl); return; }
+    bt_ring[bt_rh] = (uint8_t)((n + 1) & 0xFF); bt_rh = (bt_rh + 1) & (BT_RING - 1);
+    bt_ring[bt_rh] = (uint8_t)((n + 1) >> 8); bt_rh = (bt_rh + 1) & (BT_RING - 1);
+    bt_ring[bt_rh] = type; bt_rh = (bt_rh + 1) & (BT_RING - 1);
+    for (i = 0; i < n; i++) { bt_ring[bt_rh] = p[i]; bt_rh = (bt_rh + 1) & (BT_RING - 1); }
+    spin_unlock_irqrestore(&bt_lock, fl);
+    sched_wq_wake(&bt_wq);
+}
+
+static void bt_queue(struct usb_dev *d, int ev)
+{
+    if (ev) {
+        int n = d->ep[d->bt_ev].mps > 0 && d->ep[d->bt_ev].mps <= 1024 ? d->ep[d->bt_ev].mps : 64;
+        transfer(d, d->bt_ev, d->bt_buf_phys, (uint32_t)n, 0);   /* একটা packet (btusb-এর মতো) — দেরি নেই */
+        d->bt_ev_q = 1;
+    } else {
+        transfer(d, d->bt_in, d->bt_buf_phys + 1024, 1024, 0);
+        d->bt_in_q = 1;
+    }
+}
+
+static void bt_take(struct usb_dev *d, int ev, const uint8_t *p, uint32_t n)
+{
+    if (ev) {
+        uint32_t i;
+        for (i = 0; i < n; i++) {
+            if (d->bt_en < (int)sizeof(d->bt_eacc)) d->bt_eacc[d->bt_en++] = p[i];
+            if (d->bt_en >= 2 && d->bt_en == 2 + d->bt_eacc[1]) {   /* ঘটনা: code, len, ডেটা */
+                bt_push(0x04, d->bt_eacc, (uint32_t)d->bt_en);
+                bt_st_ev++;
+                d->bt_en = 0;
+            }
+        }
+        if (d->bt_en >= (int)sizeof(d->bt_eacc)) d->bt_en = 0;
+    } else {
+        uint32_t i;
+        for (i = 0; i < n; i++) {
+            int want;
+            if (d->bt_an < (int)sizeof(d->bt_aacc)) d->bt_aacc[d->bt_an++] = p[i];
+            if (d->bt_an < 4) continue;
+            want = 4 + (d->bt_aacc[2] | (d->bt_aacc[3] << 8));      /* ACL: handle(২), মাপ(২), ডেটা */
+            if (want > (int)sizeof(d->bt_aacc)) { d->bt_an = 0; bt_st_err++; continue; }
+            if (d->bt_an == want) {
+                bt_push(0x02, d->bt_aacc, (uint32_t)want);
+                bt_st_ain++;
+                d->bt_an = 0;
+            }
+        }
+    }
+}
+
+static void bt_service(struct usb_dev *d)
+{
+    int k;
+    if (d != bt_dev || !d->bt_buf) return;
+    for (k = 0; k < 2; k++) {
+        int ev = k == 0, dci = ev ? d->bt_ev : d->bt_in, q = ev ? d->bt_ev_q : d->bt_in_q;
+        struct usb_ep *ep = &d->ep[dci];
+        if (!dci) continue;
+        if (!q) { bt_queue(d, ev); continue; }
+        if (!ep->done) continue;
+        if (ev) d->bt_ev_q = 0; else d->bt_in_q = 0;
+        if (ep->cc == CC_SUCCESS || ep->cc == CC_SHORT) {
+            uint32_t asked = ev ? (uint32_t)(ep->mps > 0 && ep->mps <= 1024 ? ep->mps : 64) : 1024;
+            uint32_t got = ep->residual <= asked ? asked - ep->residual : 0;
+            bt_take(d, ev, d->bt_buf + (ev ? 0 : 1024), got);
+        } else if (ep->cc == CC_STALL) {
+            bt_st_err++;
+            clear_halt(d, dci, ev ? d->bt_ev_addr : d->bt_in_addr);
+        } else bt_st_err++;
+        bt_queue(d, ev);
+    }
+}
+
+static int64_t bt_read(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    (void)ctx; (void)off;
+    for (;;) {
+        uint64_t seen = bt_wq, fl = spin_lock_irqsave(&bt_lock);
+        if (bt_used() >= 2) {
+            uint32_t n = bt_ring[bt_rt] | ((uint32_t)bt_ring[(bt_rt + 1) & (BT_RING - 1)] << 8), i;
+            uint8_t *o = (uint8_t *)buf;
+            if (n > len) { spin_unlock_irqrestore(&bt_lock, fl); return -EINVAL; }   /* ৪ KiB-এর বাফার দাও */
+            bt_rt = (bt_rt + 2) & (BT_RING - 1);
+            for (i = 0; i < n; i++) { o[i] = bt_ring[bt_rt]; bt_rt = (bt_rt + 1) & (BT_RING - 1); }
+            spin_unlock_irqrestore(&bt_lock, fl);
+            return (int64_t)n;
+        }
+        spin_unlock_irqrestore(&bt_lock, fl);
+        if (!bt_dev) return -ENODEV;
+        if (sched_should_abort()) return -EINTR;
+        sched_wq_wait(&bt_wq, seen, 250);
+    }
+}
+
+static int64_t bt_write(void *ctx, uint64_t off, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    struct usb_dev *d = bt_dev;
+    int r = 0;
+    (void)ctx; (void)off;
+    if (!d) return -ENODEV;
+    if (len < 4) return -EINVAL;
+    kmutex_lock(&d->hc->lock);
+    if (d != bt_dev || d->gone) r = -ENODEV;
+    else if (p[0] == 0x01) {                        /* কমান্ড: opcode(২) plen(১) param */
+        if (len != 4u + p[3]) r = -EINVAL;
+        else { r = control(d, 0x20, 0, 0, d->iface, (uint16_t)(len - 1), (void *)(p + 1)); bt_st_cmd++; }
+    } else if (p[0] == 0x02) {                      /* ACL */
+        if (len - 1 > 4096 || len != 5u + (p[3] | (p[4] << 8)) || !d->bt_out) r = -EINVAL;
+        else {
+            int cc;
+            memcpy(d->bt_buf + 4096, p + 1, len - 1);
+            cc = transfer(d, d->bt_out, d->bt_buf_phys + 4096, (uint32_t)(len - 1), 3000);
+            if (cc == CC_STALL) { clear_halt(d, d->bt_out, d->bt_out_addr); r = -EIO; }
+            else if (cc != CC_SUCCESS && cc != CC_SHORT) r = cc < 0 ? cc : -EIO;
+            bt_st_aout++;
+        }
+    } else r = -EINVAL;
+    kmutex_unlock(&d->hc->lock);
+    return r < 0 ? r : (int64_t)len;
+}
+
+static int bt_poll(void *ctx, int events)
+{
+    int r = VFS_POLLOUT;
+    (void)ctx; (void)events;
+    if (bt_used() >= 2 || !bt_dev) r |= VFS_POLLIN;
+    return r;
+}
+
+static void bt_attach(struct usb_dev *d, const char *pl)
+{
+    if (bt_dev) {
+        kprintf("[usb] port %s: Bluetooth %04x:%04x \"%s\" - only one adapter is used (hci0 is taken)\n", pl, d->vid, d->pid, d->product);
+        return;
+    }
+    if (!d->bt_ev || !d->bt_in || !d->bt_out) {
+        kprintf("[usb] port %s: Bluetooth %04x:%04x has missing endpoints\n", pl, d->vid, d->pid);
+        return;
+    }
+    d->bt_buf_phys = dma(d->hc, 3);
+    if (!d->bt_buf_phys) return;
+    d->bt_buf = (uint8_t *)pmm_phys_to_virt(d->bt_buf_phys);
+    d->bt_en = d->bt_an = 0;
+    bt_rh = bt_rt = 0;
+    bt_dev = d;
+    bt_queue(d, 1);
+    bt_queue(d, 0);
+    devfs_register("hci0", bt_read, bt_write, NULL);
+    devfs_set_poll("hci0", bt_poll);
+    kprintf("[usb] port %s: Bluetooth adapter %04x:%04x \"%s\" (%s) - /dev/hci0%s\n", pl, d->vid, d->pid,
+            d->product[0] ? d->product : "?", speed_name(d->speed),
+            d->vid == 0x0A12 && d->pid == 0x0001 ? " (CSR - maybe a clone)" : "");
+}
+
+static void bt_detach(struct usb_dev *d)
+{
+    if (d != bt_dev) return;
+    bt_dev = NULL;
+    devfs_unregister("hci0");
+    sched_wq_wake(&bt_wq);
+    kprintf("[usb] Bluetooth adapter \"%s\" removed\n", d->product[0] ? d->product : "?");
+}
+
+static void bt_stat_dump(void)
+{
+    if (!bt_dev && !bt_st_ev) return;
+    kprintf("bluetooth: %s, events %lu, ACL in %lu, ACL out %lu, commands %lu, dropped %lu, errors %lu\n",
+            bt_dev ? "hci0" : "removed", (unsigned long)bt_st_ev, (unsigned long)bt_st_ain, (unsigned long)bt_st_aout,
+            (unsigned long)bt_st_cmd, (unsigned long)bt_st_drop, (unsigned long)bt_st_err);
 }
 
 /* ================= ধাপ ৩৩ড + ৩৪ঘ: USB অডিও (USB Audio Class 1 আর 2) =================
@@ -1918,6 +2126,7 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
             if (p[5] == 8 && p[6] == 6 && p[7] == 0x50) d->kind = 1;          /* SCSI, Bulk-Only */
             else if (p[5] == 3 && p[6] == 1 && (p[7] == 1 || p[7] == 2)) d->kind = p[7] == 1 ? 2 : 3;
             else if (p[5] == 9 && d->depth < 5) d->kind = 5;                  /* ধাপ ৩৪ক: hub */
+            else if (p[5] == 0xE0 && p[6] == 1 && p[7] == 1) d->kind = 6;     /* ধাপ ৩৫ক: Bluetooth */
             if (d->kind) { d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2]; }
         }
         if (!d->kind) {
@@ -1947,6 +2156,12 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
                         if (dci < 0) { kfree(cfg); goto fail; }
                         if (addr & 0x80) { d->bin = dci; d->bin_addr = addr; }
                         else { d->bout = dci; d->bout_addr = addr; }
+                    } else if (d->kind == 6 && ((attr & 3) == 2 || (attr & 3) == 3)) {   /* ধাপ ৩৫ক */
+                        dci = add_endpoint(d, addr, attr, mps, ivl);
+                        if (dci < 0) { kfree(cfg); goto fail; }
+                        if ((attr & 3) == 3 && (addr & 0x80) && !d->bt_ev) { d->bt_ev = dci; d->bt_ev_addr = addr; }
+                        else if ((attr & 3) == 2 && (addr & 0x80) && !d->bt_in) { d->bt_in = dci; d->bt_in_addr = addr; }
+                        else if ((attr & 3) == 2 && !(addr & 0x80) && !d->bt_out) { d->bt_out = dci; d->bt_out_addr = addr; }
                     } else if ((d->kind == 2 || d->kind == 3) && (attr & 3) == 3 && (addr & 0x80) && !d->iin) {
                         dci = add_endpoint(d, addr, attr, mps, ivl);
                         if (dci < 0) { kfree(cfg); goto fail; }
@@ -1960,6 +2175,10 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
     *out = d;
     if (d->kind == 5) {                          /* ধাপ ৩৪ক: hub — পোর্ট চালু, পরে usbd দেখে */
         if (hub_setup(d) < 0) kprintf("[usb] port %s: hub %04x:%04x could not be set up\n", pl, d->vid, d->pid);
+        return 0;
+    }
+    if (d->kind == 6) {                          /* ধাপ ৩৫ক: Bluetooth */
+        bt_attach(d, pl);
         return 0;
     }
     if (d->kind == 4) {                          /* ধাপ ৩৩ড + ৩৪ঘ */
@@ -2189,6 +2408,8 @@ static void detach_dev(struct xhci *hc, struct usb_dev *d)
         kprintf("[usb] audio device \"%s\" removed\n", d->product[0] ? d->product : "?");
     } else if (d->kind == 2 || d->kind == 3) {
         kprintf("[usb] %s removed\n", d->kind == 2 ? "keyboard" : "mouse");
+    } else if (d->kind == 6) {                   /* ধাপ ৩৫ক */
+        bt_detach(d);
     }
     command(hc, 0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
     hc->slot_dev[d->slot] = NULL;
@@ -2466,6 +2687,7 @@ void usb_stat_dump(int reset)
         }
     }
     if (!reset) au_stat_dump();                  /* ধাপ ৩৩ড */
+    if (!reset) bt_stat_dump();                  /* ধাপ ৩৫ক */
     if (reset) kprintf("usbstat: counters cleared\n");
     else if (!any) kprintf("no USB storage\n");
 }
@@ -2600,7 +2822,7 @@ int64_t usb_list(char *buf, size_t len)
         const char *k;
         if (!d->used || d->gone) continue;
         k = d->kind == 1 ? "storage" : d->kind == 2 ? "keyboard" : d->kind == 3 ? "mouse" : d->kind == 4 ? "audio" :
-            d->kind == 5 ? "hub" : "other";
+            d->kind == 5 ? "hub" : d->kind == 6 ? "bluetooth" : "other";
         {
             char pl[32] = "";
             if (d->parent) {                     /* ধাপ ৩৪ক: hub-এর পেছনে — নামের আগে "[3.2] " */
