@@ -131,8 +131,20 @@ places itself (P player, C coin, E enemy).
   emitter: speed_min/max, angle, spread (radians), life_min/max,
   size_start/end, color_start/end (alpha too - fades), gravity, drag
 
+== Characters from videos (phase 36h) ==
+  game_sprite_def *d = game_sprite_load("hero.sprite");   made by [[rozsprite]]
+  game_sprite s; game_sprite_init(&s, d);
+  game_sprite_play(&s, "walk");  game_sprite_update(&s, dt);
+  game_sprite_draw(&s, x, y);    x, y = the feet;  s.flip = GAME_FLIP_X
+  game_sprite_done(&s)           a "once" action (punch) has ended
+  game_sprite_event(&s, "hit")   the frame of the hit has just started
+  game_sprite_boxes(&s, GAME_BOX_HIT, x, y, r, 4)   hit/hurt boxes
+  All actions share one scale and one anchor. Example: [[fighter]],
+  Code: File > New fighter game. `cref game_sprite_load`
+
 == Start a new game ==
   `edit --new game`, or Code: File > New game - a small working game
   (/usr/share/templates/game.c) to change. Ctrl+R / F5 runs it.
+  File > New fighter game: a character with punch/kick and hit boxes.
   In Lua: [[luagame]]. Examples: [[snake]] [[breakout]] [[tetris]]
-  [[platformer]]. Sound comes with the sound driver. See [[games]].
+  [[platformer]] [[fighter]]. Sound comes with the sound driver. See [[games]].

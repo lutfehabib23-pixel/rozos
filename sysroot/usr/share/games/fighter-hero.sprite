@@ -1,0 +1,21 @@
+rozsprite 1
+# fighter-এর নমুনা চরিত্র (toolchain/mk-fighter-sprite.py) — rozsprite দিয়ে বানানো নিজের চরিত্রের মতোই
+cell 128 128
+anchor 64 124
+scale 1
+action idle fighter-hero-idle.png 4 6 loop
+action walk fighter-hero-walk.png 8 12 loop
+action punch fighter-hero-punch.png 6 16 once
+action kick fighter-hero-kick.png 6 14 once
+action jump fighter-hero-jump.png 8 12 once
+action crouch fighter-hero-crouch.png 2 14 once
+action hurt fighter-hero-hurt.png 3 12 once
+# hurt = যেখানে আঘাত লাগে (সব ফ্রেমে), hit = যেখানে আঘাত করে
+box * * hurt 50 36 30 88
+box crouch * hurt 48 64 34 60
+box punch 2 hit 82 52 26 14
+box punch 3 hit 82 52 26 14
+box kick 3 hit 84 62 30 16
+event punch 2 hit
+event kick 3 hit
+event jump 7 land

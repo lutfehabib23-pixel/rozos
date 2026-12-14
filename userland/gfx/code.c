@@ -465,11 +465,13 @@ static void new_file(void)
 }
 
 /* ধাপ ১৮খ: File > New game — /usr/share/templates/game.c দিয়ে শুরু (নামহীন)
- * ধাপ ৩০খ: smp = 1 হলে game-smp.c (File > New multi-core game) */
+ * ধাপ ৩০খ: smp = 1 হলে game-smp.c (File > New multi-core game)
+ * ধাপ ৩৬জ: smp = 2 হলে fighter.c (File > New fighter game — rozsprite-এর .sprite চরিত্র) */
 static void new_game_file_t(int smp)
 {
     char cwd[256];
-    const char *tmpl = smp ? "/usr/share/templates/game-smp.c" : "/usr/share/templates/game.c";
+    const char *tmpl = smp == 2 ? "/usr/share/templates/fighter.c"
+                     : smp ? "/usr/share/templates/game-smp.c" : "/usr/share/templates/game.c";
     if (!confirm_discard()) return;
     if (load_file(tmpl) < 0) {
         char msg[96];
@@ -969,11 +971,12 @@ enum {
     M_KEYS, M_ABOUT,
     M_CREF_WORD, M_CREF_INDEX,                   /* ধাপ ১৯ক */
     M_NEWCPP, M_CC_TCC, M_CC_GCC,                /* ধাপ ১৭গ */
-    M_NEWGAME_SMP                                /* ধাপ ৩০খ */
+    M_NEWGAME_SMP,                               /* ধাপ ৩০খ */
+    M_NEWGAME_FIGHT                              /* ধাপ ৩৬জ */
 };
 static const struct ui_menuitem file_items[] = {
     { "New", "Ctrl+N", M_NEW }, { "New C++ file", NULL, M_NEWCPP }, { "New game", NULL, M_NEWGAME },
-    { "New multi-core game", NULL, M_NEWGAME_SMP },
+    { "New multi-core game", NULL, M_NEWGAME_SMP }, { "New fighter game", NULL, M_NEWGAME_FIGHT },
     { "Open...", "Ctrl+O", M_OPEN }, { "-", NULL, 0 },
     { "Save", "Ctrl+S", M_SAVE }, { "Save As...", "F12", M_SAVEAS }, { "-", NULL, 0 },
     { "Quit", "Ctrl+Q", M_QUIT }
@@ -1004,7 +1007,7 @@ static const struct ui_menuitem help_items[] = {
     { "-", NULL, 0 }, { "About Code", NULL, M_ABOUT }
 };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 10 }, { "Edit", edit_items, 8 }, { "Search", search_items, 5 },
+    { "File", file_items, 11 }, { "Edit", edit_items, 8 }, { "Search", search_items, 5 },
     { "Build", build_items, 8 }, { "View", view_items, 6 }, { "Help", help_items, 5 }
 };
 
@@ -1076,6 +1079,7 @@ static void do_action(int id)
     case M_NEW: new_file(); break;
     case M_NEWGAME: new_game_file(); break;
     case M_NEWGAME_SMP: new_game_file_t(1); break;
+    case M_NEWGAME_FIGHT: new_game_file_t(2); break;
     case M_NEWCPP: new_cpp_file(); break;                      /* ধাপ ১৭গ */
     case M_CC_TCC: case M_CC_GCC:
         c_use_gcc = id == M_CC_GCC;

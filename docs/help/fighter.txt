@@ -1,0 +1,27 @@
+# fighter - a small fighting game (phase 36h)
+  `fighter`                      the sample characters
+  `fighter my.sprite`            your own character against the sample
+  `fighter my.sprite his.sprite` both your own
+
+You (blue, left) against the computer (red). Each hit of the
+computer's health bar is a punch (9) or a kick (14).
+
+  Left / Right   walk          Up     jump        Down   crouch
+  J              punch         K      kick
+  F1             show the boxes (red = hits, green = can be hit,
+                 yellow dot = the feet)
+  R              fight again   Esc    quit
+
+== Your own character ==
+Film yourself (walk, punch, kick ...), turn the videos into a .sprite
+with [[rozsprite]], then `fighter /home/me/hero.sprite`. The game uses
+the actions idle walk punch kick jump crouch hurt - one that is missing
+is just skipped. A punch or kick hurts when one of its "hit" boxes
+touches a "hurt" box of the other fighter, on the frame of its "hit"
+event (rozsprite: draw the boxes and mark the frame).
+
+The sample characters were drawn by a program
+(toolchain/mk-fighter-sprite.py): /usr/share/games/fighter-*.
+Source: /usr/src/games/fighter.c - the library part is
+game_sprite_* in [[rozgame]]. A shorter start for your own game:
+Code: File > New fighter game.

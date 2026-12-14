@@ -50,6 +50,7 @@
 == Games ([[games]]) ==
   [[snake]]    eat apples, grow           [[breakout]] break the bricks
   [[tetris]]   falling blocks             [[platformer]] run and jump
+  [[fighter]]  punch and kick (your own character: [[rozsprite]])
   [[luagame]]  run a game written in Lua (Star catcher)
 
 == C reference ([[cref]]) ==

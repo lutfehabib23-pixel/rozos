@@ -1872,3 +1872,191 @@ void game_parallel_for(int count, game_job_fn fn, void *data)
     while (pf_left > 0) pthread_cond_wait(&pf_done, &pf_lock);
     pthread_mutex_unlock(&pf_lock);
 }
+
+/* ================= ধাপ ৩৬জ: rozsprite-এর চরিত্র (.sprite) ================= */
+
+static int spr_action_index(const game_sprite_def *d, const char *name)
+{
+    int i;
+    if (!strcmp(name, "*")) return -1;
+    for (i = 0; i < d->nactions; i++) if (!strcmp(d->act[i].name, name)) return i;
+    return -2;                                 /* অচেনা */
+}
+
+game_sprite_def *game_sprite_load(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    game_sprite_def *d;
+    char line[512], dir[400];
+    const char *sl;
+    int ln = 0, ok_head = 0;
+    if (!f) { fprintf(stderr, "game_sprite_load: cannot open %s\n", path); return NULL; }
+    d = calloc(1, sizeof(*d));
+    if (!d) { fclose(f); return NULL; }
+    d->cell_w = d->cell_h = 128;
+    d->ax = 64; d->ay = 124;
+    d->scale = 1;
+    sl = strrchr(path, '/');
+    if (sl) { int n = (int)(sl - path); if (n > (int)sizeof(dir) - 1) n = sizeof(dir) - 1; memcpy(dir, path, n); dir[n] = '\0'; }
+    else strcpy(dir, ".");
+    while (fgets(line, sizeof(line), f)) {
+        char a[64], b[300], c[64], e[64];
+        int n1, n2, n3, n4;
+        float fl;
+        ln++;
+        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+        if (sscanf(line, "%63s", a) != 1) continue;
+        if (!strcmp(a, "rozsprite")) ok_head = 1;
+        else if (!strcmp(a, "cell") && sscanf(line, "%*s %d %d", &n1, &n2) == 2 && n1 > 0 && n2 > 0) { d->cell_w = n1; d->cell_h = n2; }
+        else if (!strcmp(a, "anchor") && sscanf(line, "%*s %d %d", &n1, &n2) == 2) { d->ax = n1; d->ay = n2; }
+        else if (!strcmp(a, "scale") && sscanf(line, "%*s %f", &fl) == 1) d->scale = fl;
+        else if (!strcmp(a, "action") && d->nactions < GAME_SPRITE_ACTIONS &&
+                 sscanf(line, "%*s %63s %299s %d %f %63s", c, b, &n1, &fl, e) >= 4) {
+            game_sprite_action *ac = &d->act[d->nactions];
+            char img[720];
+            snprintf(ac->name, sizeof(ac->name), "%s", c);
+            snprintf(img, sizeof(img), "%s/%s", b[0] == '/' ? "" : dir, b);
+            ac->sheet = game_sheet_load(b[0] == '/' ? b : img, d->cell_w, d->cell_h);
+            if (!ac->sheet) { fprintf(stderr, "game_sprite_load: %s line %d: cannot load %s\n", path, ln, img); continue; }
+            ac->count = n1 > 0 && n1 <= ac->sheet->count ? n1 : ac->sheet->count;
+            ac->fps = fl > 0 ? fl : 12;
+            ac->loop = strcmp(e, "once") != 0;
+            d->nactions++;
+        } else if (!strcmp(a, "box") && d->nboxes < GAME_SPRITE_BOXES &&
+                   sscanf(line, "%*s %63s %63s %63s %d %d %d %d", c, e, b, &n1, &n2, &n3, &n4) == 7) {
+            int ai = spr_action_index(d, c);
+            if (ai == -2) continue;
+            d->box[d->nboxes].action = ai;
+            d->box[d->nboxes].frame = !strcmp(e, "*") ? -1 : atoi(e);
+            d->box[d->nboxes].kind = !strcmp(b, "hit") ? GAME_BOX_HIT : GAME_BOX_HURT;
+            d->box[d->nboxes].r = game_make_rect((float)n1, (float)n2, (float)n3, (float)n4);
+            d->nboxes++;
+        } else if (!strcmp(a, "event") && d->nevents < GAME_SPRITE_EVENTS &&
+                   sscanf(line, "%*s %63s %d %15s", c, &n1, b) == 3) {
+            int ai = spr_action_index(d, c);
+            if (ai == -2) continue;
+            d->event[d->nevents].action = ai;
+            d->event[d->nevents].frame = n1;
+            snprintf(d->event[d->nevents].name, sizeof(d->event[d->nevents].name), "%s", b);
+            d->nevents++;
+        }
+    }
+    fclose(f);
+    if (!ok_head || !d->nactions) {
+        fprintf(stderr, "game_sprite_load: %s: %s\n", path, ok_head ? "no action could be loaded" : "not a rozsprite file");
+        game_sprite_free(d);
+        return NULL;
+    }
+    return d;
+}
+
+void game_sprite_free(game_sprite_def *d)
+{
+    int i;
+    if (!d) return;
+    for (i = 0; i < d->nactions; i++) game_sheet_free(d->act[i].sheet);
+    free(d);
+}
+
+int game_sprite_find(const game_sprite_def *d, const char *action)
+{
+    int i = d && action ? spr_action_index(d, action) : -2;
+    return i >= 0 ? i : -1;
+}
+
+static void spr_set(game_sprite *s, int i)
+{
+    const game_sprite_action *ac = &s->def->act[i];
+    s->action = i;
+    s->anim.first = -1;                        /* game_anim_set যেন সবসময় নতুন করে */
+    game_anim_set(&s->anim, 0, ac->count, ac->fps, ac->loop);
+    s->prev_frame = -1;
+    s->entered = 0;
+}
+
+void game_sprite_init(game_sprite *s, const game_sprite_def *d)
+{
+    int i;
+    if (!s) return;
+    memset(s, 0, sizeof(*s));
+    s->def = d;
+    if (!d || !d->nactions) return;
+    i = game_sprite_find(d, "idle");
+    spr_set(s, i >= 0 ? i : 0);
+}
+
+int game_sprite_play(game_sprite *s, const char *action)
+{
+    int i;
+    if (!s || !s->def) return -1;
+    i = game_sprite_find(s->def, action);
+    if (i < 0) return -1;
+    if (i != s->action) spr_set(s, i);
+    return 0;
+}
+
+void game_sprite_restart(game_sprite *s)
+{
+    if (!s || !s->def) return;
+    game_anim_restart(&s->anim);
+    s->prev_frame = -1;
+    s->entered = 0;
+}
+
+void game_sprite_update(game_sprite *s, float dt)
+{
+    int f;
+    if (!s || !s->def || !s->def->nactions) return;
+    game_anim_update(&s->anim, dt);
+    f = game_anim_frame(&s->anim);
+    s->entered = f != s->prev_frame;
+    s->prev_frame = f;
+}
+
+int game_sprite_done(const game_sprite *s) { return s && s->anim.done; }
+
+int game_sprite_frame(const game_sprite *s) { return s && s->def ? game_anim_frame(&s->anim) : 0; }
+
+const char *game_sprite_action_name(const game_sprite *s)
+{
+    return s && s->def && s->def->nactions ? s->def->act[s->action].name : "";
+}
+
+int game_sprite_event(const game_sprite *s, const char *name)
+{
+    int i, f;
+    if (!s || !s->def || !s->entered) return 0;
+    f = game_sprite_frame(s);
+    for (i = 0; i < s->def->nevents; i++)
+        if ((s->def->event[i].action < 0 || s->def->event[i].action == s->action) && s->def->event[i].frame == f &&
+            (!name || !strcmp(s->def->event[i].name, name))) return 1;
+    return 0;
+}
+
+void game_sprite_draw(const game_sprite *s, int x, int y)
+{
+    const game_sprite_def *d;
+    int ax;
+    if (!s || !(d = s->def) || !d->nactions) return;
+    ax = (s->flip & GAME_FLIP_X) ? d->cell_w - d->ax : d->ax;
+    game_draw_frame(d->act[s->action].sheet, game_sprite_frame(s), x - ax, y - d->ay, s->flip);
+}
+
+int game_sprite_boxes(const game_sprite *s, int kind, int x, int y, game_rect *out, int max)
+{
+    const game_sprite_def *d;
+    int i, n = 0, f;
+    if (!s || !(d = s->def) || !out || max <= 0) return 0;
+    f = game_sprite_frame(s);
+    for (i = 0; i < d->nboxes && n < max; i++) {
+        game_rect r = d->box[i].r;
+        if (d->box[i].kind != kind) continue;
+        if (d->box[i].action >= 0 && d->box[i].action != s->action) continue;
+        if (d->box[i].frame >= 0 && d->box[i].frame != f) continue;
+        if (s->flip & GAME_FLIP_X) r.x = d->cell_w - r.x - r.w;      /* বাক্সও উল্টো */
+        r.x += x - ((s->flip & GAME_FLIP_X) ? d->cell_w - d->ax : d->ax);
+        r.y += y - d->ay;
+        out[n++] = r;
+    }
+    return n;
+}

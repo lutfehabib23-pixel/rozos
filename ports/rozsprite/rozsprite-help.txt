@@ -1,0 +1,64 @@
+# rozsprite - game characters from videos (phase 36h)
+`rozpkg install rozsprite`, then Start > Graphics > rozsprite, or:
+  `rozsprite walk.mp4 -a walk -o /home/hero/hero.sprite`
+  `rozsprite punch.mp4 -a punch -o /home/hero/hero.sprite --once --start 0.4 --end 1.1`
+
+Film a person doing one action per video (walk, run, jump, punch, kick,
+crouch ...). rozsprite takes the part you choose, removes the background
+with an AI model (RobustVideoMatting), cuts the person out, puts the feet
+at the same place in every frame, shrinks every frame to 128x128 and
+writes a sprite sheet (PNG with transparency) and a .sprite file that a
+game loads with game_sprite_load ([[rozgame]]).
+
+== Filming ==
+  - The same camera place and the same distance for every action - all
+    actions get the size of the first one, so the character never grows
+    or shrinks when it changes action.
+  - The whole body in the picture, feet included, side view.
+  - A calm background helps; a plain green/white wall works even without
+    the AI (--no-ai, much faster).
+  - Walk/run in place (or across - the middle of the body is followed).
+  - Up to 48 frames per action: about 1-3 seconds at 12-24 fps.
+
+== The window ==
+  1. Open video...  2. Start / End sliders (the picture shows the frame)
+  3. Action name, FPS, Loop (off for punch, kick, jump)
+  4. Colors: 0 = all; 16/32 = one palette for every action (pixel look) -
+     set it on the first action; later ones use the same palette
+     Hard edges: no half-transparent pixels
+  5. Character: the .sprite file (a new name starts a new character)
+  6. Process - about a second per frame on a 4-core PC
+  7. Right-click a frame to leave it out; click one to see it big
+  8. Draw boxes on the big frame: Hit (red) = the fist or foot that hits,
+     Hurt (green) = where it can be hit (one is made from the body
+     already). The first hit box sets the "hit" event to that frame.
+  9. Export. Then the next video, the same character file.
+
+== Terminal options ==
+  --start S --end E    seconds      --fps N        animation speed (12)
+  --once               play once    --cell N       frame size (128)
+  --colors N  --hard   palette, hard edges          --no-ai  plain wall
+  --height F           size of a new character (0.86 of the frame)
+  --hit F:x,y,w,h      hit box on frame F (* = every frame)
+  --hurt F:x,y,w,h     your own hurt box     --event F:name    an event
+  --skip 3,7           leave frames out      --info X.sprite   show it
+
+== The .sprite file ==
+  rozsprite 1
+  cell 128 128            frame size
+  anchor 64 124           the feet
+  scale 0.27              video pixels → frame pixels (shared)
+  palette 1a2b3c ...      only with --colors
+  action walk hero-walk.png 10 12 loop
+  box punch 3 hit 84 40 28 16
+  event punch 3 hit
+It is plain text - edit it in Code if you like.
+
+Try it: `fighter /home/hero/hero.sprite` ([[fighter]]), or Code: File >
+New fighter game and put your file in HERO.
+
+== Credits ==
+Background removal: RobustVideoMatting (Shanchuan Lin et al., 2021,
+GPL-3.0, github.com/PeterL1n/RobustVideoMatting), MobileNetV3 model
+converted to [[ncnn]] - /usr/share/doc/rozsprite. Video: FFmpeg.
+Source: /usr/src/rozsprite (make, with rozpkg install ffmpeg ncnn gcc).

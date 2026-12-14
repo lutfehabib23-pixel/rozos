@@ -219,6 +219,63 @@ int  game_rect_hit_side(game_rect a, game_rect b);
 int  game_rect_push_out(game_rect *a, game_rect b);
 
 /* ---------- ক্যামেরা (ধাপ ১৮খ) ---------- */
+/* ---------- ধাপ ৩৬জ: rozsprite-এর চরিত্র (.sprite: অ্যাকশন, নোঙর, hit/hurt বাক্স, ঘটনা) ----------
+ * rozsprite (ভিডিও → sprite) একটা .sprite লেখা ফাইল বানায়, প্রতি অ্যাকশনে একটা PNG (এক সারিতে সমান ঘর):
+ *     rozsprite 1
+ *     cell 128 128                      ঘরের মাপ
+ *     anchor 64 124                     ঘরের ভেতরে পা (নোঙর) — game_sprite_draw-এর (x, y) এখানে বসে
+ *     action walk walk.png 8 12 loop    নাম, ছবি (একই ফোল্ডারে), ফ্রেম, fps, loop | once
+ *     box punch 3 hit 84 40 28 16       অ্যাকশন (* = সব), ফ্রেম (* = সব), hit | hurt, ঘরের ভেতর x y w h
+ *     event punch 3 hit                 এই ফ্রেমে ঢুকলে ঘটনা "hit" (game_sprite_event)
+ * বাক্সগুলো ডানমুখী চরিত্রের; GAME_FLIP_X-এ নিজেই উল্টে যায়। */
+#define GAME_SPRITE_ACTIONS 32
+#define GAME_SPRITE_BOXES   256
+#define GAME_SPRITE_EVENTS  64
+enum { GAME_BOX_HURT = 0, GAME_BOX_HIT = 1 };
+
+typedef struct game_sprite_action {
+    char name[32];
+    game_sheet *sheet;        /* এই অ্যাকশনের ফ্রেম */
+    int count;
+    float fps;
+    int loop;
+} game_sprite_action;
+
+typedef struct game_sprite_def {
+    int cell_w, cell_h, ax, ay;           /* ঘর আর নোঙর */
+    float scale;                          /* rozsprite-এর মাপ (ভিডিওর পিক্সেল → sprite-এর পিক্সেল) */
+    int nactions;
+    game_sprite_action act[GAME_SPRITE_ACTIONS];
+    int nboxes;
+    struct { int action, frame, kind; game_rect r; } box[GAME_SPRITE_BOXES];   /* action/frame -1 = সব */
+    int nevents;
+    struct { int action, frame; char name[16]; } event[GAME_SPRITE_EVENTS];
+} game_sprite_def;
+
+typedef struct game_sprite {
+    const game_sprite_def *def;
+    int action;               /* এখনকার অ্যাকশন (def->act-এর নম্বর) */
+    game_anim anim;
+    int flip;                 /* GAME_FLIP_X = বাঁমুখী */
+    int prev_frame;           /* ঘটনা ধরতে — আগের update-এর ফ্রেম */
+    int entered;              /* এই update-এ নতুন ফ্রেমে ঢুকল */
+} game_sprite;
+
+game_sprite_def *game_sprite_load(const char *path);          /* ব্যর্থ হলে NULL (stderr-এ কারণ) */
+void game_sprite_free(game_sprite_def *d);
+int  game_sprite_find(const game_sprite_def *d, const char *action);   /* নম্বর, না থাকলে -1 */
+void game_sprite_init(game_sprite *s, const game_sprite_def *d);      /* প্রথম অ্যাকশন (বা "idle") দিয়ে */
+int  game_sprite_play(game_sprite *s, const char *action);   /* একই চললে আবার শুরু নয়; না থাকলে -1 */
+void game_sprite_restart(game_sprite *s);
+void game_sprite_update(game_sprite *s, float dt);
+int  game_sprite_done(const game_sprite *s);                 /* once-অ্যাকশন শেষ */
+int  game_sprite_frame(const game_sprite *s);                /* অ্যাকশনের ভেতরে ফ্রেম (০ থেকে) */
+const char *game_sprite_action_name(const game_sprite *s);
+int  game_sprite_event(const game_sprite *s, const char *name);   /* এই update-এ ঘটনার ফ্রেমে ঢুকল → 1 */
+void game_sprite_draw(const game_sprite *s, int x, int y);   /* (x, y) = পা পর্দায় */
+int  game_sprite_boxes(const game_sprite *s, int kind, int x, int y, game_rect *out, int max);
+                                                             /* এখনকার ফ্রেমের hit/hurt বাক্স পর্দায়; ফেরত সংখ্যা */
+
 /* জগত পর্দার চেয়ে বড় হলে: জিনিস আঁকো (x − game_camera_view_x(&cam), y − …)-এ */
 typedef struct game_camera {
     float x, y;                /* দেখা অংশের বাঁ-উপর কোণ (জগতের স্থানাঙ্কে) */

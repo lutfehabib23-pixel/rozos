@@ -1,0 +1,28 @@
+# ncnn - run neural networks (phase 36h)
+`rozpkg install ncnn` - Tencent's ncnn 20250503 (BSD 3-Clause), CPU only,
+all cores (its own small OpenMP on rozOS threads).
+
+From C (no C++ needed):
+  #include <ncnn/c_api.h>
+  #include <ncnn/ncnn-rozos.h>        rozOS extra: light mode switch
+  gcc x.c -lncnn -lm -o x
+
+  ncnn_net_t net = ncnn_net_create();
+  ncnn_option_t opt = ncnn_option_create();
+  ncnn_option_set_num_threads(opt, 4);
+  ncnn_option_set_lightmode(opt, 0);  several outputs from one run
+  ncnn_net_set_option(net, opt);
+  ncnn_net_load_param(net, "model.param");
+  ncnn_net_load_model(net, "model.bin");
+  ncnn_mat_t in = ncnn_mat_create_external_3d(w, h, 3, floats, NULL);
+  ncnn_extractor_t ex = ncnn_extractor_create(net);
+  ncnn_extractor_input(ex, "input", in);
+  ncnn_extractor_extract(ex, "output", &out);   ncnn_mat_get_data(out)
+
+A ready example: /usr/share/doc/ncnn/example.c
+Models: convert ONNX / PyTorch models on a PC (onnx2ncnn, pnnx) and copy
+the .param and .bin to rozOS. Who uses it: [[rozsprite]] (removes the
+background of videos with the RobustVideoMatting model).
+Floats are channels x height x width (planar), not RGBRGB.
+On rozOS without a GPU a 512x512 image network takes about a second.
+Built by ports/packages/build-ncnn.sh; license /usr/share/doc/ncnn.

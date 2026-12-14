@@ -999,3 +999,94 @@ int main(void)
     return 0;
 }
 @end
+
+@entry game_sprite_load
+@also game_sprite_def game_sprite_free game_sprite_find rozsprite .sprite character
+@header rozgame.h
+@syntax game_sprite_def *game_sprite_load(const char *path);
+@syntax void game_sprite_free(game_sprite_def *d);
+@syntax int  game_sprite_find(const game_sprite_def *d, const char *action);
+@summary Load a character made by rozsprite (a .sprite file and its PNG sheets).
+@desc
+A .sprite file is text:
+  rozsprite 1
+  cell 128 128              size of one frame
+  anchor 64 124             the feet inside a frame
+  action walk walk.png 8 12 loop    name, sheet, frames, fps, loop|once
+  box punch 3 hit 84 40 28 16       action (* = all), frame (* = all),
+                                    hit|hurt, x y w h inside the frame
+  event punch 3 hit                 a named moment of an action
+(scale and palette lines are kept for rozsprite.) Sheet paths are
+relative to the .sprite file. Every action has the same scale and the
+same anchor, so changing action never makes the character jump.
+game_sprite_find gives an action's number, or -1.
+@returns
+The character, or NULL (the reason goes to stderr).
+@see game_sprite_draw game_sheet_load
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    game_sprite_def *d = game_sprite_load("/usr/share/games/fighter-hero.sprite");
+    int i;
+    if (!d) return 1;
+    for (i = 0; i < d->nactions; i++)
+        printf("%-8s %d frames at %.0f fps\n", d->act[i].name, d->act[i].count, d->act[i].fps);
+    printf("punch is action %d\n", game_sprite_find(d, "punch"));
+    game_sprite_free(d);
+    return 0;
+}
+@end
+
+@entry game_sprite_draw
+@also game_sprite game_sprite_init game_sprite_play game_sprite_update game_sprite_done game_sprite_event game_sprite_boxes game_sprite_restart game_sprite_frame game_sprite_action_name hitbox
+@header rozgame.h
+@syntax void game_sprite_init(game_sprite *s, const game_sprite_def *d);
+@syntax int  game_sprite_play(game_sprite *s, const char *action);
+@syntax void game_sprite_restart(game_sprite *s);
+@syntax void game_sprite_update(game_sprite *s, float dt);
+@syntax int  game_sprite_done(const game_sprite *s);
+@syntax int  game_sprite_event(const game_sprite *s, const char *name);
+@syntax void game_sprite_draw(const game_sprite *s, int x, int y);
+@syntax int  game_sprite_boxes(const game_sprite *s, int kind, int x, int y, game_rect *out, int max);
+@summary Play, draw and hit-test one character on the screen.
+@desc
+A game_sprite is one character using a game_sprite_def (many can share
+it). init starts "idle" (or the first action). play changes action -
+calling it every frame with the same name does not restart it; restart
+does. A "once" action stops on its last frame and done becomes 1.
+s->flip = GAME_FLIP_X mirrors it (and its boxes).
+draw: x, y is where the FEET are (the anchor), not the top-left corner.
+event is 1 on the update that entered the frame of that event (NULL =
+any event). boxes fills out with the current frame's GAME_BOX_HIT or
+GAME_BOX_HURT boxes in screen coordinates; test them with
+game_rect_overlap. Sample: the Fighter game (/usr/src/games/fighter.c),
+Code: File > New fighter game.
+@returns
+play: 0, or -1 if the action does not exist. boxes: how many.
+@see game_sprite_load game_rect_overlap
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    game_sprite_def *d = game_sprite_load("/usr/share/games/fighter-hero.sprite");
+    game_sprite s;
+    game_rect r[4];
+    int i, n;
+    if (!d) return 1;
+    game_sprite_init(&s, d);
+    game_sprite_play(&s, "punch");
+    for (i = 0; i < 8; i++) {
+        game_sprite_update(&s, 1.0f / 16);
+        n = game_sprite_boxes(&s, GAME_BOX_HIT, 300, 400, r, 4);
+        printf("frame %d: %d hit box(es)%s\n", game_sprite_frame(&s), n,
+               game_sprite_event(&s, "hit") ? "  <- hit event" : "");
+    }
+    game_sprite_free(d);
+    return 0;
+}
+@end

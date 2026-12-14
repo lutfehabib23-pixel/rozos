@@ -1569,6 +1569,37 @@ static void test_phase18a(void)
     game_anim_update(&an, 1.0f);
     check(ok && an.done && game_anim_frame(&an) == 2, "game_anim: frames, loop, one-shot stops on the last");
 
+    /* ধাপ ৩৬জ: rozsprite-এর .sprite চরিত্র — অ্যাকশন, ঘটনা, বাক্স (উল্টো করলে আয়নার মতো) */
+    {
+        game_sprite_def *sd = game_sprite_load("/usr/share/games/fighter-hero.sprite");
+        game_sprite sp;
+        game_rect hr[4];
+        int i2, ev_frame = -1, nb = 0;
+        float bx = 0, bx2 = 0;
+        ok = sd && sd->cell_w == 128 && sd->ax == 64 && sd->ay == 124 && game_sprite_find(sd, "punch") >= 0 &&
+             game_sprite_find(sd, "nosuch") == -1;
+        if (sd) {
+            game_sprite_init(&sp, sd);
+            ok = ok && !strcmp(game_sprite_action_name(&sp), "idle") && game_sprite_play(&sp, "nosuch") == -1;
+            game_sprite_play(&sp, "punch");
+            for (i2 = 0; i2 < 6; i2++) {
+                game_sprite_update(&sp, 1.0f / 16 + 0.001f);
+                if (game_sprite_event(&sp, "hit") && ev_frame < 0) {
+                    ev_frame = game_sprite_frame(&sp);
+                    nb = game_sprite_boxes(&sp, GAME_BOX_HIT, 300, 400, hr, 4);
+                    bx = nb ? hr[0].x : 0;
+                    sp.flip = GAME_FLIP_X;
+                    if (game_sprite_boxes(&sp, GAME_BOX_HIT, 300, 400, hr, 4)) bx2 = hr[0].x;
+                    sp.flip = 0;
+                }
+            }
+            /* hit বাক্স 82..108 (নোঙর 64) → 300+18; উল্টো: 128-82-26=20 → 300-(128-64)+20 = 256 */
+            ok = ok && ev_frame == 2 && nb == 1 && bx == 318 && bx2 == 256 && game_sprite_done(&sp);
+            game_sprite_free(sd);
+        }
+        check(ok, "game_sprite: .sprite load, actions, hit event, boxes (and flipped)");
+    }
+
     /* ৪. ইনপুট: কাঁচা চাপা/ছাড়া, ফ্রেমে একবার "pressed", অনুবাদ করা কী থেকে লেখা */
     game_input_frame();
     memset(&ev, 0, sizeof(ev));

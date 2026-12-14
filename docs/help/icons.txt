@@ -29,7 +29,7 @@ symbol, so a pack does not need every name.
   the "icon:" line of a .app file in /usr/share/apps, e.g.  icon: code
   (or a full path: icon: /home/me/x.png). Names used now:
   settings  about  edit  notepad  doc  snake  tetris  platformer
-  stars  breakout  files  code  help
+  stars  breakout  fighter  files  code  help
 
 == Install a whole pack (from Windows, in WSL) ==
   cp /mnt/c/Users/USER/Downloads/icon/*.png ~/rozOS/sysroot/usr/share/icons/
