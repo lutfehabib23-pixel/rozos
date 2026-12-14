@@ -14,6 +14,18 @@
  * চ্যাটের জানালা, লাইন ভাঙা, JSON পড়া আর কপি/কোডের অংশ gemini.c (gemini প্যাকেজ) থেকে।
  * $ROZCLAUDE_API = অন্য ঠিকানা (পরীক্ষা/proxy)।
  *
+ * 1.1.0 (২০২৬-১২-১৪, ইউজারের পরিকল্পনা `claude/rozos-plan-rozclaude11.md`):
+ *  - Attach (Ctrl+O / Files থেকে টেনে ছাড়া): শুধু লেখার ফাইল (≤১ MiB, ৮টা পর্যন্ত), প্রশ্নের সাথে যায়।
+ *  - অনুমতির স্তর (Settings, ডিফল্ট Safe): Safe = আগের মতো (লেখা/বানানো/চালানো শুধু ~/rozClaude/work);
+ *    Developer = /home আর /tmp-এর যেকোনো জায়গায় ফাইল বানানো/বদলানো, যেকোনো ফোল্ডারে বানানো, cp/mv/mkdir/
+ *    tar/rozpkg install ...; Agent = সিস্টেমের ফাইলও (/bin /etc /boot /usr ...) — শুধু এই স্তরে, সবসময় জিজ্ঞেস।
+ *  - সব স্তরে কখনোই নয় (ইউজারের নিয়ম, জিজ্ঞেসও নয়): NVMe; rm -r / অনেক ফাইল মোছা; mkfs, dd, /dev/sd*-এ
+ *    লেখা; rozinstall, kinstall; reboot, poweroff; kill; গোপন ফাইল (চাবি, পাসওয়ার্ড, মেইল)।
+ *  - এজেন্ট: নতুন টুল edit_file (খোঁজা-বদল), list_dir, search; ধাপের সীমা Settings-এ; জিজ্ঞাসায়
+ *    "Allow all (this task)" (সিস্টেমের ফাইল আর প্রোগ্রাম চালানো তবুও প্রতিবার জিজ্ঞেস)।
+ *  - Undo: বদলের আগে কপি ~/.rozclaude/backup/<সময়>/ (File > Undo last task); কাজের খাতা
+ *    ~/.config/rozclaude/actions.log।
+ *
  * বানানো (rozOS-এ): make   (tcc rozclaude.c -lrozui -lrozgfx -lrozhttp -lbearssl -lm) */
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +40,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/random.h>
+#include <dirent.h>
 #include <rozos.h>
 #include <rozui.h>
 #include <rozgfx.h>
@@ -35,7 +48,7 @@
 #include <bearssl.h>
 
 #define APP_NAME      "rozClaude"
-#define APP_VERSION   "1.0.2"
+#define APP_VERSION   "1.1.0"
 #define WIN_W         820
 #define WIN_H         (580 + UI_MENUBAR_H)
 #define DEFAULT_MODEL "claude-haiku-5-5"
@@ -45,7 +58,7 @@
 #define OR_MODEL      "anthropic/claude-haiku-5.5"
 #define MAX_TURNS     400
 #define MAX_RESP      (8 * 1024 * 1024)
-#define MAX_STEPS     15                 /* 1.0.2: ৩০ → ১৫ (টোকেন বাঁচানো) */
+#define MAX_STEPS     15                 /* 1.0.2: ৩০ → ১৫ (টোকেন বাঁচানো); 1.1.0: ডিফল্ট, Settings-এ ৫–১০০ */
 #define OUT_MAX       (16 * 1024)      /* 1.0.2: ৪৮ → ১৬ KB — প্রতিটা ফল পরের সব অনুরোধে যায় */
 #define READ_MAX      (20 * 1024)      /* 1.0.2: read_file ৬৪ → ২০ KB */
 #define HIST_LIMIT    (160 * 1024)     /* 1.0.2: পাঠানো ইতিহাস ৬০০ → ১৬০ KB */
@@ -86,6 +99,12 @@ static char g_prompt[16384] = "";     /* ধাপ ৩০গ: কয়েক �
 static char g_status[256]  = "Ready. Set your API key: File > Set API Key...";
 static char g_work[300];                  /* 1.0.2: ~/rozClaude/work — শুধু এখানে লেখা/বানানো/চালানো */
 static unsigned long long g_tok_in, g_tok_out, g_tok_cread, g_tok_cwrite;   /* 1.0.2: এই সেশনের টোকেন */
+/* 1.1.0 */
+enum { LV_SAFE = 0, LV_DEV = 1, LV_AGENT = 2 };
+static int g_level = LV_SAFE;             /* অনুমতির স্তর (conf "level=") */
+static int g_max_steps = MAX_STEPS;       /* প্রতি প্রশ্নে ধাপ (conf "steps=") */
+static int g_allow_task;                  /* জিজ্ঞাসায় "Allow all (this task)" চাপা */
+static const char *const LEVEL_NAME[3] = { "Safe", "Developer", "Agent" };
 
 static gfx_font *g_font = NULL;        /* কথোপকথনের ফন্ট (সমান চওড়া) */
 static gfx_font *g_title_font = NULL;
@@ -479,9 +498,9 @@ static void msgs_trim(size_t limit)
 static const char *TOOLS_JSON =
     "["
     "{\"name\":\"run_command\",\"description\":\"Run a non-interactive shell command in rozOS (rozsh: pipes |, &&, ||) "
-    "and get stdout+stderr and the exit status. It runs in the work folder ~/rozClaude/work. Allowed: read-only commands, "
-    "builds (tcc/gcc/g++/make) that write only inside the work folder, and ./program from it (asks the user). Anything "
-    "that changes files elsewhere is refused. Long output is cut (start and end kept). Time limit 120 s.\",\"input_schema\":{\"type\":\"object\",\"properties\":"
+    "and get stdout+stderr and the exit status. It starts in the work folder ~/rozClaude/work (cd DIR && ... to work "
+    "elsewhere, if your permission level allows). What may change files depends on the user's permission level (see the "
+    "system prompt); refused commands say why. Long output is cut (start and end kept). Time limit 120 s.\",\"input_schema\":{\"type\":\"object\",\"properties\":"
     "{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}},"
     "{\"name\":\"kmon\",\"description\":\"Run a read-only rozOS kernel monitor command and get its text. Allowed: bootlog, "
     "usbstat, nic, netlog, net, disks, df, mount, ps, pmm, heap, lspci, shm, date, irq, acpi, apic, cpus.\","
@@ -489,41 +508,77 @@ static const char *TOOLS_JSON =
     "{\"name\":\"read_file\",\"description\":\"Read a text file (up to 20 KB; if bigger, the last 20 KB unless offset is "
     "given).\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"offset\":"
     "{\"type\":\"integer\"}},\"required\":[\"path\"]}},"
-    "{\"name\":\"write_file\",\"description\":\"Create or replace a text file (source code, build scripts) ONLY inside "
-    "the work folder ~/rozClaude/work (a relative path like hello.c goes there). The user must approve. Folders are made "
-    "as needed.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":"
+    "{\"name\":\"list_dir\",\"description\":\"List a folder: names, sizes, folders end with /. Up to 500 entries.\","
+    "\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},"
+    "{\"name\":\"search\",\"description\":\"Search text files under a folder (or one file) for a plain string, like grep -rn. "
+    "Returns path:line: text, up to 200 matches. ignore_case is optional.\",\"input_schema\":{\"type\":\"object\",\"properties\":"
+    "{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"ignore_case\":{\"type\":\"boolean\"}},"
+    "\"required\":[\"pattern\",\"path\"]}},"
+    "{\"name\":\"write_file\",\"description\":\"Create or replace a whole text file. A relative path like hello.c goes into "
+    "the work folder ~/rozClaude/work. Where you may write depends on the permission level. Folders are made as needed. "
+    "For small changes to an existing file use edit_file instead.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":"
     "{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}},"
+    "{\"name\":\"edit_file\",\"description\":\"Change part of an existing text file: old_string (exact text, must appear "
+    "exactly once unless replace_all is true) becomes new_string. Cheaper and safer than write_file for changes.\","
+    "\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_string\":"
+    "{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},"
+    "\"required\":[\"path\",\"old_string\",\"new_string\"]}},"
     "{\"name\":\"save_report\",\"description\":\"Save a Markdown report for the user in ~/Documents/rozClaude (and on a "
     "second USB stick if one is plugged in). Use it at the end of a log check.\",\"input_schema\":{\"type\":\"object\","
     "\"properties\":{\"title\":{\"type\":\"string\"},\"markdown\":{\"type\":\"string\"}},\"required\":[\"title\",\"markdown\"]},"
     "\"cache_control\":{\"type\":\"ephemeral\"}}"          /* 1.0.2: prompt caching — tools অংশ */
     "]";
 
-#define SYSTEM_PROMPT \
+#define SYSTEM_BASE \
     "You are rozClaude, an assistant running inside rozOS, a hobby 64-bit operating system written from scratch " \
-    "(own kernel, rozlibc, rozsh shell, rozwm desktop, rozpkg packages, TinyCC and optional GCC). The user mostly " \
-    "wants you to check logs, find the cause of problems and write a clear report, and sometimes to write and build " \
-    "small C programs or package build files.\n" \
+    "(own kernel, rozlibc, rozsh shell, rozwm desktop, rozpkg packages, TinyCC and optional GCC). The user wants you to " \
+    "check logs, find the cause of problems and write clear reports, and to write, build and fix C programs and " \
+    "package build files - working like an agent: for a bigger task first list the steps, then do them one by one, " \
+    "build and test, read the errors and fix them yourself, and finish with a short summary of what you changed.\n" \
     "Use the tools to look, do not guess. Useful sources: `dmesg` (this boot), `dmesg -p 1` (last boot), " \
     "/var/log/kernel.log, `rozlog -n` (collects everything into /var/log/rozlog-*.txt and prints the path), kmon " \
     "commands (usbstat, nic, netlog, disks, cpus, ps, bootlog), `ifconfig`, `df`, `ls`, `cat`, `grep`, `rozpkg list`. " \
     "Sound driver lines start with \"hda:\", USB with \"usb\"/\"xhci\", network with \"[net]\"/\"rtl8168\"/\"e1000\".\n" \
-    "rozsh notes: no `VAR=value cmd` (use export), commands must not wait for input (no edit, no menus). Build C with " \
-    "`tcc file.c -o file` (add -lrozui -lrozgfx -lrozhttp -lbearssl -lm for rozOS GUI/network libraries) or gcc if " \
-    "installed.\n" \
-    "THE USER'S RULES (enforced by rozClaude, do not try to get around them): you may read and look anywhere except the " \
-    "NVMe drive (/dev/nvme*, /mnt/nvme* - never touch it, not even to read). You may change files ONLY inside the work " \
-    "folder ~/rozClaude/work: write_file there, build there (commands run in that folder; use relative paths), and run " \
-    "./program from there (the user is asked each time). No rm, mv, cp, chmod, mkdir, dd, tee, mount, kinstall, " \
-    "rozinstall, rozpkg install/remove, and no > redirection except to /dev/null or inside the work folder. If a fix " \
-    "needs a change elsewhere, explain it and give the user the exact command to run themselves.\n" \
+    "rozsh notes: no `VAR=value cmd` (use export), no backquotes or $( ), commands must not wait for input (no edit, no " \
+    "menus). Build C with `tcc file.c -o file` (add -lrozui -lrozgfx -lrozhttp -lbearssl -lm for rozOS GUI/network " \
+    "libraries) or gcc/g++ if installed.\n" \
+    "Prefer list_dir, search, read_file and edit_file over shell commands for files. " \
     "Commands: ls cat head tail grep wc sort uniq cut find stat du df dmesg [-p N] rozlog -n ifconfig ping nslookup " \
     "lsusb uname date which env rozpkg list|search|info, cref NAME (C/rozOS library reference). Docs: " \
-    "/usr/share/doc/rozos/rozos-for-system-ai.txt and rozos-for-games-ai.txt (all rozOS APIs + headers, big - grep " \
+    "/usr/share/doc/rozos/rozos-for-system-ai.txt and rozos-for-games-ai.txt (all rozOS APIs + headers, big - search " \
     "them), /usr/share/help/TOPIC.txt, " \
     "`ls /bin /usr/bin` for all programs. Keep tool output small (grep, head, tail) - every result costs tokens.\n" \
     "When you checked logs, finish with save_report (what you looked at, what is wrong, likely cause, what to try) and " \
-    "then give a short answer. Answer in the language the user writes in (often Bengali)."
+    "then give a short answer. Answer in the language the user writes in (often Bengali).\n"
+
+#define RULES_ALWAYS \
+    "THE USER'S RULES (enforced by rozClaude at every level, never asked, do not try to get around them): never touch " \
+    "the NVMe drive (/dev/nvme*, /mnt/nvme*), not even to read; never rm -r or delete many files at once (delete files " \
+    "one by one, by name); never mkfs, dd or write to /dev/sd* or any /dev device; never rozinstall or kinstall; never " \
+    "reboot, poweroff or halt; never kill/killall/pkill; never read or write secret files (keys, passwords, mail: " \
+    ".config, .key, cookies, rozmail, shadow, .ssh). No sh -c. If one of these is needed, explain it and give the user " \
+    "the exact command to run themselves.\n"
+
+static void system_prompt(struct sbuf *b)
+{
+    sb_adds(b, SYSTEM_BASE RULES_ALWAYS);
+    if (g_level == LV_SAFE)
+        sb_adds(b, "PERMISSION LEVEL: Safe. You may read and look anywhere (except the rules above). You may change files "
+                   "ONLY inside the work folder ~/rozClaude/work: write_file/edit_file there, build there (commands run in "
+                   "that folder; use relative paths), and run ./program from there (the user is asked each time). No rm, mv, "
+                   "cp, chmod, mkdir, tee, mount, rozpkg install/remove, and no > redirection except to /dev/null or inside "
+                   "the work folder. If a fix needs a change elsewhere, explain it and give the user the exact command.\n");
+    else if (g_level == LV_DEV)
+        sb_adds(b, "PERMISSION LEVEL: Developer. You may create, change and delete (one by one) files anywhere under /home "
+                   "and /tmp (not secret files), build in any folder there (cd DIR && make), use cp, mv, mkdir, touch, tar, "
+                   "rozpkg install, http-get -o. Changes are backed up so the user can undo the whole task. System folders "
+                   "(/bin /etc /boot /usr /lib /var ...) are read-only for you at this level - give the user the command. "
+                   "Running programs, make and file-changing commands may ask the user first.\n");
+    else
+        sb_adds(b, "PERMISSION LEVEL: Agent. Like Developer (anything under /home and /tmp), and you may also change system "
+                   "files (/bin /etc /boot /usr /lib /var ...) - the user is asked every single time for those, so explain "
+                   "why in your text before the tool call. Changed files are backed up for undo.\n");
+}
 
 /* অনুরোধের শরীর */
 static void build_request(struct sbuf *b)
@@ -536,7 +591,12 @@ static void build_request(struct sbuf *b)
     /* 1.0.2: prompt caching — system-এর শেষে আর শেষ বার্তায় cache_control; পরের ধাপে আগের সব
      * অংশ cache থেকে পড়া হয় (দাম ~১০%) */
     sb_adds(b, ",\"system\":[{\"type\":\"text\",\"text\":\"");
-    json_escape_sb(b, SYSTEM_PROMPT);
+    {                                                     /* 1.1.0: স্তর অনুযায়ী নিয়ম */
+        struct sbuf sp = {0};
+        system_prompt(&sp);
+        json_escape_sb(b, sp.p ? sp.p : "");
+        sb_free(&sp);
+    }
     sb_adds(b, "\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"messages\":[");
     for (i = 0; i < g_nmsgs; i++) {
         const char *m = g_msgs[i].json;
@@ -558,12 +618,16 @@ static void build_request(struct sbuf *b)
 }
 
 /* ---------- টুল চালানো (কর্মী-থ্রেডে) ---------- */
-enum { T_RUN, T_KMON, T_READ, T_WRITE, T_REPORT, T_UNKNOWN };
+enum { T_RUN, T_KMON, T_READ, T_WRITE, T_REPORT, T_EDIT, T_LIST, T_SEARCH, T_UNKNOWN };   /* 1.1.0: EDIT LIST SEARCH */
 struct toolcall {
     char id[80];
     int kind;
     int allowed;                 /* 1 = চালাও, 0 = ইউজার না বলল */
-    char *arg1, *arg2;           /* command/path/title, content/markdown */
+    char *arg1, *arg2;           /* command/path/title, content/markdown (search: pattern; edit: old_string) */
+    char *arg3;                  /* 1.1.0: edit_file-এর new_string */
+    int flag;                    /* 1.1.0: replace_all / ignore_case */
+    int sys;                     /* 1.1.0: সিস্টেমের ফাইল বদলায় — সবসময় জিজ্ঞেস */
+    int prog;                    /* 1.1.0: প্রোগ্রাম/স্ক্রিপ্ট চালায় — সবসময় জিজ্ঞেস */
     long offset;
     struct sbuf result;
     int is_error;
@@ -577,6 +641,9 @@ static int tool_kind(const char *name)
     if (!strcmp(name, "read_file")) return T_READ;
     if (!strcmp(name, "write_file")) return T_WRITE;
     if (!strcmp(name, "save_report")) return T_REPORT;
+    if (!strcmp(name, "edit_file")) return T_EDIT;
+    if (!strcmp(name, "list_dir")) return T_LIST;
+    if (!strcmp(name, "search")) return T_SEARCH;
     return T_UNKNOWN;
 }
 
@@ -615,12 +682,18 @@ static char *slurp(const char *path, size_t *len)
     return b.p;
 }
 
+static void backup_before(const char *full);     /* 1.1.0: নিচে */
 static void tool_run(struct toolcall *t)
 {
     char out[96];
     pid_t pid;
     int st = 0, waited = 0, killed = 0;
     snprintf(out, sizeof(out), "/tmp/.rozclaude-out-%d", (int)getpid());
+    if (t->arg2) {                                   /* 1.1.0: যে ফাইলগুলো বদলাবে/মুছবে — আগে কপি (Undo) */
+        char *cp = strdup(t->arg2), *l, *sv = NULL;
+        for (l = cp ? strtok_r(cp, "\n", &sv) : NULL; l; l = strtok_r(NULL, "\n", &sv)) backup_before(l);
+        free(cp);
+    }
     pid = fork();
     if (pid == 0) {
         int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0600), nul = open("/dev/null", O_RDONLY), k;
@@ -714,6 +787,7 @@ static void tool_write(struct toolcall *t)
     FILE *f;
     char m[700];
     mkdirs_for(t->arg1);
+    backup_before(t->arg1);                       /* 1.1.0: Undo */
     f = fopen(t->arg1, "w");
     if (!f) {
         snprintf(m, sizeof(m), "cannot write %s: %s", t->arg1, strerror(errno));
@@ -725,6 +799,265 @@ static void tool_write(struct toolcall *t)
     fclose(f);
     snprintf(m, sizeof(m), "wrote %s (%lu bytes)", t->arg1, (unsigned long)strlen(t->arg2 ? t->arg2 : ""));
     sb_adds(&t->result, m);
+}
+
+/* ---------- 1.1.0: Undo-র কপি আর কাজের খাতা ---------- */
+static int secret_path(const char *s);
+static int nvme_path(const char *s);
+static char g_task_stamp[32];             /* এই প্রশ্নের (কাজের) সময় — ব্যাকআপ ফোল্ডারের নাম */
+static char g_task_desc[96];
+
+static void backup_root(char *out, size_t n)
+{
+    const char *home = getenv("HOME");
+    snprintf(out, n, "%s/.rozclaude/backup", home && *home ? home : "/home");
+}
+
+static void act_log(const char *what)
+{
+    char path[300];
+    FILE *f;
+    const char *home = getenv("HOME");
+    time_t now = time(NULL);
+    struct tm *tm = localtime(&now);
+    snprintf(path, sizeof(path), "%s/.config/rozclaude/x", home && *home ? home : "/home");
+    mkdirs_for(path);
+    snprintf(path, sizeof(path), "%s/.config/rozclaude/actions.log", home && *home ? home : "/home");
+    if (!(f = fopen(path, "a"))) return;
+    fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d [%s] %s\n", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+            tm->tm_hour, tm->tm_min, tm->tm_sec, LEVEL_NAME[g_level], what);
+    fclose(f);
+}
+
+static int copy_plain(const char *from, const char *to)
+{
+    FILE *a = fopen(from, "rb"), *b;
+    char buf[16384];
+    size_t n;
+    int ok = 1;
+    if (!a) return -1;
+    mkdirs_for(to);
+    if (!(b = fopen(to, "wb"))) { fclose(a); return -1; }
+    while ((n = fread(buf, 1, sizeof(buf), a)) > 0) if (fwrite(buf, 1, n, b) != n) { ok = 0; break; }
+    fclose(a);
+    if (fclose(b) != 0) ok = 0;
+    return ok ? 0 : -1;
+}
+
+/* বদলানোর আগে: আগে থেকে থাকলে কপি ("M"), না থাকলে "C" (Undo-তে মোছা হবে); এই কাজে একবারই */
+static void backup_before(const char *full)
+{
+    char root[300], dir[400], man[460], line[700], cp[1000];
+    struct stat st;
+    FILE *f;
+    if (!g_task_stamp[0] || !full || full[0] != '/') return;
+    backup_root(root, sizeof(root));
+    snprintf(dir, sizeof(dir), "%s/%s", root, g_task_stamp);
+    snprintf(man, sizeof(man), "%s/manifest.txt", dir);
+    if ((f = fopen(man, "r"))) {                          /* আগেই নেওয়া? */
+        while (fgets(line, sizeof(line), f)) {
+            size_t l = strlen(line);
+            if (l && line[l - 1] == '\n') line[--l] = '\0';
+            if (l > 2 && !strcmp(line + 2, full)) { fclose(f); return; }
+        }
+        fclose(f);
+    }
+    if (stat(full, &st) == 0) {
+        if (!S_ISREG(st.st_mode) || st.st_size > 64L * 1024 * 1024) return;   /* ফোল্ডার / খুব বড় নয় */
+        snprintf(cp, sizeof(cp), "%s/files%s", dir, full);
+        if (copy_plain(full, cp) < 0) return;
+    }
+    mkdirs_for(man);
+    if (!(f = fopen(man, "a"))) return;
+    if (ftell(f) == 0) fprintf(f, "# %s\n", g_task_desc);
+    fprintf(f, "%c %s\n", stat(full, &st) == 0 ? 'M' : 'C', full);
+    fclose(f);
+    snprintf(line, sizeof(line), "%s/last", root);
+    if ((f = fopen(line, "w"))) { fprintf(f, "%s\n", g_task_stamp); fclose(f); }
+}
+
+/* File > Undo last task: ফেরত = কয়টা ফাইল ফেরানো; msg-এ বিবরণ */
+static int undo_last_task(char *msg, size_t mn, int dry)
+{
+    char root[300], stamp[64] = "", dir[400], man[460], line[700], cp[1000];
+    FILE *f;
+    int n = 0, bad = 0;
+    backup_root(root, sizeof(root));
+    snprintf(line, sizeof(line), "%s/last", root);
+    if ((f = fopen(line, "r"))) {
+        if (fgets(stamp, sizeof(stamp), f)) { size_t l = strlen(stamp); if (l && stamp[l - 1] == '\n') stamp[l - 1] = '\0'; }
+        fclose(f);
+    }
+    if (!stamp[0]) { snprintf(msg, mn, "Nothing to undo - rozClaude has not changed any file yet."); return 0; }
+    snprintf(dir, sizeof(dir), "%s/%s", root, stamp);
+    snprintf(man, sizeof(man), "%s/manifest.txt", dir);
+    if (!(f = fopen(man, "r"))) { snprintf(msg, mn, "Nothing to undo (the last task was undone already)."); return 0; }
+    while (fgets(line, sizeof(line), f)) {
+        size_t l = strlen(line);
+        if (l && line[l - 1] == '\n') line[--l] = '\0';
+        if (l < 3 || line[0] == '#') continue;
+        n++;
+        if (dry) continue;
+        if (line[0] == 'M') {
+            snprintf(cp, sizeof(cp), "%s/files%s", dir, line + 2);
+            if (copy_plain(cp, line + 2) < 0) bad++;
+        } else if (line[0] == 'C') {
+            if (unlink(line + 2) < 0 && errno != ENOENT) bad++;
+        }
+    }
+    fclose(f);
+    if (!dry) {
+        char done[480];
+        snprintf(done, sizeof(done), "%s/manifest.undone", dir);
+        rename(man, done);
+        snprintf(cp, sizeof(cp), "undo task %s: %d files, %d failed", stamp, n, bad);
+        act_log(cp);
+    }
+    if (!dry) snprintf(msg, mn, "Undone: %d file(s) of task %s put back%s.", n, stamp, bad ? " (some could not be)" : "");
+    else snprintf(msg, mn, "The last task (%s) changed %d file(s).", stamp, n);
+    return n;
+}
+
+/* ---------- 1.1.0: edit_file, list_dir, search ---------- */
+static void tool_edit(struct toolcall *t)
+{
+    size_t n = 0, ol = t->arg2 ? strlen(t->arg2) : 0, nl = t->arg3 ? strlen(t->arg3) : 0;
+    char *s, m[700];
+    const char *p;
+    int cnt = 0;
+    struct sbuf out = {0};
+    FILE *f;
+    if (!ol) { sb_adds(&t->result, "old_string is empty - use write_file to make a new file"); t->is_error = 1; return; }
+    if (!(s = slurp(t->arg1, &n))) {
+        snprintf(m, sizeof(m), "cannot open %s: %s", t->arg1, strerror(errno));
+        sb_adds(&t->result, m); t->is_error = 1; return;
+    }
+    if (memchr(s, '\0', n)) { free(s); sb_adds(&t->result, "not a text file"); t->is_error = 1; return; }
+    for (p = strstr(s, t->arg2); p; p = strstr(p + ol, t->arg2)) cnt++;
+    if (cnt == 0 || (cnt > 1 && !t->flag)) {
+        if (!cnt) snprintf(m, sizeof(m), "old_string was not found in %s (it must match exactly, spaces too)", t->arg1);
+        else snprintf(m, sizeof(m), "old_string appears %d times in %s - give more context or replace_all", cnt, t->arg1);
+        free(s); sb_adds(&t->result, m); t->is_error = 1; return;
+    }
+    {
+        const char *q = s, *hit;
+        while ((hit = strstr(q, t->arg2)) != NULL) {
+            sb_add(&out, q, (size_t)(hit - q));
+            sb_add(&out, t->arg3 ? t->arg3 : "", nl);
+            q = hit + ol;
+            if (!t->flag) break;
+        }
+        sb_adds(&out, q);
+    }
+    free(s);
+    backup_before(t->arg1);
+    if (!(f = fopen(t->arg1, "w"))) {
+        snprintf(m, sizeof(m), "cannot write %s: %s", t->arg1, strerror(errno));
+        sb_free(&out); sb_adds(&t->result, m); t->is_error = 1; return;
+    }
+    if (out.n) fwrite(out.p, 1, out.n, f);
+    fclose(f);
+    snprintf(m, sizeof(m), "edited %s (%d place%s, now %lu bytes)", t->arg1, t->flag ? cnt : 1,
+             (t->flag ? cnt : 1) == 1 ? "" : "s", (unsigned long)out.n);
+    sb_free(&out);
+    sb_adds(&t->result, m);
+}
+
+static void tool_list(struct toolcall *t)
+{
+    DIR *d = opendir(t->arg1);
+    struct dirent *e;
+    int k = 0;
+    char line[600], full[900];
+    if (!d) {
+        snprintf(line, sizeof(line), "cannot open %s: %s", t->arg1, strerror(errno));
+        sb_adds(&t->result, line); t->is_error = 1; return;
+    }
+    while ((e = readdir(d)) != NULL) {
+        struct stat st;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (++k > 500) { sb_adds(&t->result, "... (more than 500 entries)\n"); break; }
+        snprintf(full, sizeof(full), "%s/%s", t->arg1, e->d_name);
+        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) snprintf(line, sizeof(line), "%s/\n", e->d_name);
+        else snprintf(line, sizeof(line), "%s  %ld\n", e->d_name, stat(full, &st) == 0 ? (long)st.st_size : -1L);
+        sb_adds(&t->result, line);
+    }
+    closedir(d);
+    if (!k) sb_adds(&t->result, "(empty folder)");
+}
+
+static const char *find_ci(const char *h, const char *n, int ci)
+{
+    size_t nl = strlen(n);
+    if (!ci) return strstr(h, n);
+    for (; *h; h++) {
+        size_t i;
+        for (i = 0; i < nl && h[i] && tolower((unsigned char)h[i]) == tolower((unsigned char)n[i]); i++) ;
+        if (i == nl) return h;
+    }
+    return NULL;
+}
+
+struct srch { struct toolcall *t; int hits, files; };
+
+static void search_file(struct srch *sr, const char *path)
+{
+    size_t n = 0;
+    char *s, *line, *save = NULL;
+    int ln = 0;
+    struct stat st;
+    if (stat(path, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size > 4L * 1024 * 1024) return;
+    if (secret_path(path) || nvme_path(path)) return;
+    if (!(s = slurp(path, &n))) return;
+    sr->files++;
+    if (memchr(s, '\0', n)) { free(s); return; }        /* বাইনারি বাদ */
+    for (line = strtok_r(s, "\n", &save); line && sr->hits < 200; line = strtok_r(NULL, "\n", &save)) {
+        ln++;
+        if (find_ci(line, sr->t->arg2, sr->t->flag)) {
+            char b[400];
+            snprintf(b, sizeof(b), "%s:%d: %.300s\n", path, ln, line);
+            utf8_clean(b, strlen(b));
+            sb_adds(&sr->t->result, b);
+            sr->hits++;
+        }
+    }
+    free(s);
+}
+
+static void search_walk(struct srch *sr, const char *dir, int depth)
+{
+    DIR *d;
+    struct dirent *e;
+    char full[900];
+    if (depth > 8 || sr->hits >= 200 || sr->files > 3000 || secret_path(dir) || nvme_path(dir)) return;
+    if (!(d = opendir(dir))) return;
+    while ((e = readdir(d)) != NULL && sr->hits < 200) {
+        struct stat st;
+        if (e->d_name[0] == '.') continue;                  /* লুকানো ফাইল/ফোল্ডার বাদ */
+        snprintf(full, sizeof(full), "%s/%s", strcmp(dir, "/") ? dir : "", e->d_name);
+        if (stat(full, &st) < 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (!strcmp(full, "/dev") || !strcmp(full, "/proc") || !strncmp(full, "/mnt", 4)) continue;
+            search_walk(sr, full, depth + 1);
+        } else search_file(sr, full);
+    }
+    closedir(d);
+}
+
+static void tool_search(struct toolcall *t)
+{
+    struct srch sr;
+    struct stat st;
+    char h[160];
+    memset(&sr, 0, sizeof(sr));
+    sr.t = t;
+    if (!t->arg2 || !t->arg2[0]) { sb_adds(&t->result, "pattern is empty"); t->is_error = 1; return; }
+    if (stat(t->arg1, &st) < 0) { snprintf(h, sizeof(h), "cannot open %.100s", t->arg1); sb_adds(&t->result, h); t->is_error = 1; return; }
+    if (S_ISDIR(st.st_mode)) search_walk(&sr, t->arg1, 0);
+    else search_file(&sr, t->arg1);
+    snprintf(h, sizeof(h), "[%d match%s in %d file%s%s]", sr.hits, sr.hits == 1 ? "" : "es", sr.files,
+             sr.files == 1 ? "" : "s", sr.hits >= 200 ? ", stopped at 200" : "");
+    sb_adds(&t->result, h);
 }
 
 static char g_last_report[600];
@@ -781,8 +1114,15 @@ static void tool_report(struct toolcall *t)
     sb_adds(&t->result, m);
 }
 
+static void describe(const struct toolcall *t, char *out, size_t n);
 static void tool_exec(struct toolcall *t)
 {
+    {                                                 /* 1.1.0: কাজের খাতা */
+        char d[600], l[700];
+        describe(t, d, sizeof(d));
+        snprintf(l, sizeof(l), "%s %s", t->allowed ? "do" : "skip", d);
+        act_log(l);
+    }
     if (!t->allowed) {
         if (!t->result.n) sb_adds(&t->result, "The user did not allow this.");   /* 1.0.2: নিয়মে আটকালে কারণ আগেই লেখা */
         t->is_error = 1;
@@ -794,6 +1134,9 @@ static void tool_exec(struct toolcall *t)
     case T_READ: tool_read(t); break;
     case T_WRITE: tool_write(t); break;
     case T_REPORT: tool_report(t); break;
+    case T_EDIT: tool_edit(t); break;               /* 1.1.0 */
+    case T_LIST: tool_list(t); break;
+    case T_SEARCH: tool_search(t); break;
     default: sb_adds(&t->result, "unknown tool"); t->is_error = 1;
     }
 }
@@ -908,7 +1251,302 @@ static int path_ok_for_build(const char *w, int output)
     return !strncmp(w, "/usr/", 5) || !strncmp(w, "/lib/", 5) || !strncmp(w, "/home/", 6) || !strncmp(w, "/tmp/", 5);
 }
 
-enum { CMD_READ = 1, CMD_BUILD, CMD_MAKE, CMD_PROG };
+enum { CMD_READ = 1, CMD_BUILD, CMD_MAKE, CMD_CHANGE, CMD_PROG, CMD_OTHER };   /* 1.1.0: CHANGE, OTHER */
+
+/* ---------- 1.1.0: সব স্তরের নিয়ম + Developer/Agent-এর কমান্ড বিচার ---------- */
+static int g_pol_sys, g_pol_prog;             /* শেষ cmd_policy: সিস্টেমের ফাইল বদলায় / প্রোগ্রাম চালায় */
+static struct sbuf g_pol_backup;              /* শেষ cmd_policy: চালানোর আগে যেগুলোর কপি (লাইনে লাইনে) */
+
+/* /home বা /tmp-এর ভেতরে (কাজের ফোল্ডারও) — Developer-এর লেখার জায়গা */
+static int in_home_tmp(const char *full)
+{
+    if (strstr(full, "..")) return 0;
+    return !strcmp(full, "/home") || !strncmp(full, "/home/", 6) || !strcmp(full, "/tmp") || !strncmp(full, "/tmp/", 5);
+}
+
+/* /dev-এর যন্ত্র (null/stdout/stderr বাদে) — লেখা সব স্তরে নিষেধ */
+static int dev_target(const char *full)
+{
+    return !strncmp(full, "/dev/", 5) && strcmp(full, "/dev/null") && strcmp(full, "/dev/stdout") && strcmp(full, "/dev/stderr");
+}
+
+static void resolve_in(const char *cur, const char *in, char *out, size_t n)
+{
+    const char *home = getenv("HOME");
+    if (!home || !*home) home = "/home";
+    if (in[0] == '~' && (in[1] == '/' || !in[1])) snprintf(out, n, "%s%s", home, in + 1);
+    else if (in[0] == '/') snprintf(out, n, "%s", in);
+    else if (in[0] == '.' && in[1] == '/') snprintf(out, n, "%s/%s", cur, in + 2);
+    else snprintf(out, n, "%s/%s", cur, in);
+}
+
+static int forbid_word(const char *w)
+{
+    static const char *const no[] = { "dd", "rozinstall", "rozinstall-gui", "kinstall", "reboot", "poweroff", "halt",
+        "shutdown", "kill", "killall", "pkill", NULL };
+    const char *b = strrchr(w, '/');
+    int i;
+    b = b ? b + 1 : w;
+    if (!strncmp(b, "mkfs", 4) || !strncmp(b, "mke2fs", 6) || !strncmp(b, "mkdosfs", 7)) return 1;
+    for (i = 0; no[i]; i++) if (!strcmp(b, no[i])) return 1;
+    return 0;
+}
+
+static int is_wrapper(const char *w)
+{
+    static const char *const wr[] = { "env", "nohup", "time", "exec", "xargs", "nice", "sudo", "busybox", "command", NULL };
+    int i;
+    for (i = 0; wr[i]; i++) if (!strcmp(w, wr[i])) return 1;
+    return 0;
+}
+
+/* এক অংশ → শব্দ (উদ্ধৃতি চিহ্ন বাদ); ফেরত শব্দের সংখ্যা */
+static int tokenize(char *seg, char **tok, int max)
+{
+    int n = 0;
+    char *p;
+    for (p = seg; *p; p++) if (*p == '"' || *p == '\'') *p = ' ';
+    for (p = strtok(seg, " \t"); p && n < max; p = strtok(NULL, " \t")) tok[n++] = p;
+    return n;
+}
+
+/* শব্দ থেকে > এর লক্ষ্য (">f", "2>f", ">>f", ">" "f"); না হলে NULL, i এগোতে পারে */
+static const char *redir_target(char **tok, int n, int *i)
+{
+    char *g = strchr(tok[*i], '>');
+    if (!g) return NULL;
+    while (*g == '>') g++;
+    if (*g == '&') return "";                                /* 2>&1 */
+    if (*g) return g;
+    if (*i + 1 < n) return tok[++*i];
+    return "";
+}
+
+/* সব স্তরে: NVMe, গোপন ফাইল, নিষিদ্ধ কমান্ড, rm -r / অনেক ফাইল, find -delete, যন্ত্রে লেখা, sh -c */
+static const char *hard_rules(const char *c, const char *cur, char *why, size_t wn)
+{
+    char buf[1100], *seg, *segs[64], *tok[96], full[600];
+    int ns = 0, si, i, n;
+    if (nvme_path(c)) { snprintf(why, wn, "the NVMe drive is off limits (the user's rule)"); return why; }
+    if (secret_path(c)) { snprintf(why, wn, "secret files (keys, passwords, mail) are off limits (the user's rule)"); return why; }
+    if (strlen(c) >= sizeof(buf) - 1) { snprintf(why, wn, "command too long"); return why; }
+    snprintf(buf, sizeof(buf), "%s", c);
+    for (seg = buf; *seg; seg++) if (*seg == '|' || *seg == '&' || *seg == ';' || *seg == '\n') *seg = '\x01';
+    for (seg = strtok(buf, "\x01"); seg && ns < 64; seg = strtok(NULL, "\x01")) segs[ns++] = seg;
+    for (si = 0; si < ns; si++) {
+        int first = 0, files = 0, rec = 0, wild = 0;
+        const char *w;
+        n = tokenize(segs[si], tok, 96);
+        if (!n) continue;
+        while (first < n && (is_wrapper(tok[first]) || tok[first][0] == '-' || strchr(tok[first], '='))) first++;
+        if (first >= n) continue;
+        w = strrchr(tok[first], '/') ? strrchr(tok[first], '/') + 1 : tok[first];
+        if (forbid_word(tok[first])) {
+            snprintf(why, wn, "'%s' is never allowed (the user's rule) - give the user the command instead", w);
+            return why;
+        }
+        if ((!strcmp(w, "sh") || !strcmp(w, "rozsh") || !strcmp(w, "bash")))
+            for (i = first + 1; i < n; i++) if (!strcmp(tok[i], "-c")) { snprintf(why, wn, "no sh -c - run the command itself"); return why; }
+        if (!strcmp(w, "rm") || !strcmp(w, "rmdir") || !strcmp(w, "unlink")) {
+            for (i = first + 1; i < n; i++) {
+                if (strchr(tok[i], '>')) break;
+                if (tok[i][0] == '-' && tok[i][1] != '-' && (strchr(tok[i], 'r') || strchr(tok[i], 'R'))) rec = 1;
+                else if (!strcmp(tok[i], "--recursive")) rec = 1;
+                else if (tok[i][0] != '-') { files++; if (strpbrk(tok[i], "*?[")) wild = 1; }
+            }
+            if (rec) { snprintf(why, wn, "rm -r is never allowed (the user's rule) - delete files one by one, or tell the user"); return why; }
+            if (wild) { snprintf(why, wn, "deleting with * ? is never allowed (the user's rule) - name each file"); return why; }
+            if (files > 8) { snprintf(why, wn, "deleting many files at once is never allowed (the user's rule) - at most 8, by name"); return why; }
+        }
+        if (!strcmp(w, "find"))
+            for (i = first + 1; i < n; i++)
+                if (!strcmp(tok[i], "-delete") || !strcmp(tok[i], "-exec") || !strcmp(tok[i], "-execdir") || !strcmp(tok[i], "-ok")) {
+                    snprintf(why, wn, "find -delete / -exec is not allowed - list the files, then handle them one by one");
+                    return why;
+                }
+        for (i = first; i < n; i++) {
+            const char *tg = redir_target(tok, n, &i);
+            if (tg && *tg) {
+                resolve_in(cur, tg, full, sizeof(full));
+                if (dev_target(full)) { snprintf(why, wn, "writing to %s is never allowed (the user's rule)", tg); return why; }
+            }
+            if (!strncmp(tok[i], "of=", 3)) { snprintf(why, wn, "of= (dd-style writing) is never allowed (the user's rule)"); return why; }
+        }
+    }
+    return NULL;
+}
+
+/* স্ক্রিপ্ট চালানো হবে: লেখার ফাইল হলে প্রতিটা লাইন hard_rules দিয়ে দেখা (বাইনারি = প্রোগ্রাম, দেখা যায় না) */
+static const char *script_rules(const char *full, char *why, size_t wn)
+{
+    size_t n = 0;
+    char *s = slurp(full, &n), *line, *save = NULL;
+    const char *r = NULL;
+    if (!s) return NULL;
+    if (n >= 4 && !memcmp(s, "\x7f" "ELF", 4)) { free(s); return NULL; }
+    if (memchr(s, '\0', n)) { free(s); return NULL; }
+    for (line = strtok_r(s, "\n", &save); line && !r; line = strtok_r(NULL, "\n", &save)) {
+        while (*line == ' ' || *line == '\t') line++;
+        if (!*line || *line == '#') continue;
+        r = hard_rules(line, g_work, why, wn);
+    }
+    free(s);
+    if (r) { char tmp[400]; snprintf(tmp, sizeof(tmp), "the script %s has a forbidden line: %s", full, why); snprintf(why, wn, "%s", tmp); }
+    return r;
+}
+
+/* লেখার লক্ষ্য একটা পথ: ফেরত NULL = ঠিক (Agent-এ সিস্টেম হলে g_pol_sys), নইলে কেন নয় */
+static const char *check_target(const char *cur, const char *path, int backup, char *why, size_t wn)
+{
+    char full[600];
+    resolve_in(cur, path, full, sizeof(full));
+    if (strstr(full, "..")) { snprintf(why, wn, "no .. in paths - use the full path (%s)", path); return why; }
+    if (nvme_path(full)) { snprintf(why, wn, "the NVMe drive is off limits (the user's rule)"); return why; }
+    if (secret_path(full)) { snprintf(why, wn, "secret files are off limits (the user's rule): %s", path); return why; }
+    if (dev_target(full)) { snprintf(why, wn, "writing to %s is never allowed (the user's rule)", path); return why; }
+    if (!in_home_tmp(full)) {
+        if (g_level < LV_AGENT) {
+            snprintf(why, wn, "%s is outside /home and /tmp - at the Developer level system files are read-only (the "
+                     "Agent level can change them, asking each time); give the user the command instead", path);
+            return why;
+        }
+        g_pol_sys = 1;
+    }
+    if (backup) { sb_adds(&g_pol_backup, full); sb_addc(&g_pol_backup, '\n'); }
+    return NULL;
+}
+
+/* Developer / Agent: প্রতিটা অংশের ধরন আর লেখার লক্ষ্য দেখা */
+static const char *cmd_policy_lvl(const char *c, int *cls, char *why, size_t wn)
+{
+    static const char *const build[] = { "tcc", "gcc", "g++", "cc", "c++", "ar", "as", "ld", "ranlib", "strip", NULL };
+    static const char *const extra_read[] = { "lsusb", "env", "printenv", "whoami", "cref", "basename", "dirname",
+        "true", "false", "test", "seq", "nl", "rev", "fold", "cksum", "sha1sum", "sha512sum", "tty", "sleep", "xxd", NULL };
+    static const char *const change[] = { "cp", "mv", "mkdir", "rmdir", "rm", "unlink", "touch", "ln", "chmod", "tee",
+        "tar", "gzip", "gunzip", "unzip", "zip", "patch", "truncate", "install", "sed", NULL };
+    char buf[1100], *seg, *segs[64], *tok[96], cur[600], one[1100];
+    const char *r;
+    int ns = 0, si, i, n, worst = CMD_READ;
+    snprintf(cur, sizeof(cur), "%s", g_work);
+    if (strchr(c, '`') || strstr(c, "$(") || strchr(c, '\n')) { snprintf(why, wn, "no backquotes, $( ) or new lines"); return why; }
+    if ((r = hard_rules(c, cur, why, wn))) return r;
+    snprintf(buf, sizeof(buf), "%s", c);
+    for (seg = buf; *seg; seg++) if (*seg == '|' || *seg == '&' || *seg == ';') *seg = '\x01';
+    for (seg = strtok(buf, "\x01"); seg && ns < 64; seg = strtok(NULL, "\x01")) segs[ns++] = seg;
+    for (si = 0; si < ns; si++) {
+        int first = 0, kind = 0, nargs = 0, k;
+        char *args[96];
+        const char *w;
+        snprintf(one, sizeof(one), "%s", segs[si]);
+        n = tokenize(segs[si], tok, 96);
+        if (!n) continue;
+        while (first < n && (is_wrapper(tok[first]) || tok[first][0] == '-' || strchr(tok[first], '='))) first++;
+        if (first >= n) continue;
+        /* > লক্ষ্য দেখা আর শব্দ-তালিকা থেকে বাদ */
+        for (i = first; i < n; i++) {
+            const char *tg;
+            if (strchr(tok[i], '<')) { if (!strchr(tok[i], '<')[1] && i + 1 < n) i++; continue; }
+            tg = redir_target(tok, n, &i);
+            if (tg) {
+                if (*tg && strcmp(tg, "/dev/null")) {
+                    if ((r = check_target(cur, tg, 1, why, wn))) return r;
+                    if (worst < CMD_CHANGE) worst = CMD_CHANGE;
+                }
+                continue;
+            }
+            args[nargs++] = tok[i];
+        }
+        if (!nargs) continue;
+        w = strrchr(args[0], '/') ? strrchr(args[0], '/') + 1 : args[0];
+        if (!strcmp(args[0], "cd")) {
+            char full[600];
+            if (nargs > 1) { resolve_in(cur, args[1], full, sizeof(full)); snprintf(cur, sizeof(cur), "%s", full); }
+            continue;
+        }
+        {                                                   /* শুধু পড়া? (safe_command-এর তালিকা) */
+            char *rd = strpbrk(one, "<>");
+            if (rd) { if (rd > one && isdigit((unsigned char)rd[-1])) rd--; *rd = '\0'; }
+            if (safe_command(one)) kind = CMD_READ;
+        }
+        for (i = 0; !kind && extra_read[i]; i++) if (!strcmp(w, extra_read[i])) kind = CMD_READ;
+        if (!kind && !strcmp(w, "rozpkg")) {
+            const char *sub = nargs > 1 ? args[1] : "";
+            kind = (!strcmp(sub, "list") || !strcmp(sub, "search") || !strcmp(sub, "info") || !strcmp(sub, "installed"))
+                   ? CMD_READ : CMD_CHANGE;
+        }
+        if (!kind && !strcmp(w, "http-get")) {
+            kind = CMD_READ;
+            for (i = 1; i < nargs; i++)
+                if (!strcmp(args[i], "-o") && i + 1 < nargs) {
+                    if ((r = check_target(cur, args[++i], 1, why, wn))) return r;
+                    kind = CMD_CHANGE;
+                }
+        }
+        for (k = 0; !kind && build[k]; k++)
+            if (!strcmp(w, build[k])) {
+                kind = CMD_BUILD;
+                for (i = 1; i < nargs; i++) {
+                    const char *o = NULL;
+                    if (!strcmp(args[i], "-o") && i + 1 < nargs) o = args[++i];
+                    else if (!strncmp(args[i], "-o", 2) && args[i][2]) o = args[i] + 2;
+                    if (o && (r = check_target(cur, o, 0, why, wn))) return r;
+                }
+                if (!strcmp(w, "ar") || !strcmp(w, "strip") || !strcmp(w, "ranlib"))
+                    for (i = 1; i < nargs; i++) if (args[i][0] != '-' && (r = check_target(cur, args[i], 0, why, wn))) return r;
+            }
+        if (!kind && !strcmp(w, "make")) {
+            kind = CMD_MAKE;
+            for (i = 1; i < nargs; i++) {
+                if (!strcmp(args[i], "install") || !strncmp(args[i], "install", 7)) {
+                    if (g_level < LV_AGENT) { snprintf(why, wn, "make install writes system files - only at the Agent level"); return why; }
+                    g_pol_sys = 1;
+                }
+                if (!strcmp(args[i], "-C") && i + 1 < nargs && (r = check_target(cur, args[++i], 0, why, wn))) return r;
+            }
+            if ((r = check_target(cur, ".", 0, why, wn))) return r;       /* make-এর ফোল্ডারেই লেখে */
+        }
+        for (k = 0; !kind && change[k]; k++)
+            if (!strcmp(w, change[k])) {
+                int last = -1, sedscript = !strcmp(w, "sed"), inplace = 0;
+                kind = CMD_CHANGE;
+                if (!strcmp(w, "sed")) {
+                    for (i = 1; i < nargs; i++) if (!strncmp(args[i], "-i", 2)) inplace = 1;
+                    if (!inplace) { kind = CMD_READ; break; }
+                    for (i = 1; i < nargs; i++) if (!strcmp(args[i], "-e")) sedscript = 0;
+                }
+                for (i = 1; i < nargs; i++) if (args[i][0] != '-') last = i;
+                for (i = 1; i < nargs; i++) {
+                    if (args[i][0] == '-') { if ((!strcmp(args[i], "-C") || !strcmp(args[i], "-f") || !strcmp(args[i], "-t")) && i + 1 < nargs && strcmp(w, "sed")) { if ((r = check_target(cur, args[++i], 0, why, wn))) return r; } continue; }
+                    if (sedscript) { sedscript = 0; continue; }                  /* sed-এর প্রথম শব্দ = স্ক্রিপ্ট */
+                    if (!strcmp(w, "chmod") && i == 1) continue;                  /* chmod-এর মোড */
+                    if ((!strcmp(w, "cp") || !strcmp(w, "ln") || !strcmp(w, "install")) && i != last) continue;   /* উৎস = পড়া */
+                    if (!strcmp(w, "tar")) { if (i == 1 && !strchr(args[i], '/')) continue; }
+                    if ((r = check_target(cur, args[i], !strcmp(w, "rm") || !strcmp(w, "mv") || !strcmp(w, "cp") ||
+                                          !strcmp(w, "sed") || !strcmp(w, "patch") || !strcmp(w, "truncate") ||
+                                          !strcmp(w, "tee") || !strcmp(w, "gzip") || !strcmp(w, "gunzip"), why, wn))) return r;
+                }
+                if (!strcmp(w, "tar") || !strcmp(w, "unzip") || !strcmp(w, "patch")) {     /* এখানেই বের করে */
+                    if ((r = check_target(cur, ".", 0, why, wn))) return r;
+                }
+            }
+        if (!kind && (args[0][0] == '.' || args[0][0] == '/' || args[0][0] == '~' ||
+                      !strcmp(w, "sh") || !strcmp(w, "rozsh") || !strcmp(w, "lua"))) {
+            char full[600];
+            const char *file = (!strcmp(w, "sh") || !strcmp(w, "rozsh") || !strcmp(w, "lua")) ? (nargs > 1 ? args[1] : NULL) : args[0];
+            if (file) {
+                resolve_in(cur, file, full, sizeof(full));
+                if (nvme_path(full) || secret_path(full)) { snprintf(why, wn, "that path is off limits (the user's rule)"); return why; }
+                if ((r = script_rules(full, why, wn))) return r;
+            }
+            kind = CMD_PROG;
+            g_pol_prog = 1;
+        }
+        if (!kind) { kind = CMD_OTHER; g_pol_prog = 1; }       /* অচেনা প্রোগ্রাম — সবসময় জিজ্ঞেস */
+        if (kind > worst) worst = kind;
+    }
+    *cls = worst;
+    return NULL;
+}
 
 /* ফেরত: NULL = চলতে পারে (cls-এ ধরন), নইলে কেন নয় (why-তে) */
 static const char *cmd_policy(const char *c, int *cls, char *why, size_t wn)
@@ -918,6 +1556,9 @@ static const char *cmd_policy(const char *c, int *cls, char *why, size_t wn)
         "true", "false", "test", "seq", "nl", "rev", "fold", "cksum", "sha1sum", "sha512sum", "tty", "cd", NULL };
     char buf[1100], *p, *seg;
     int worst = CMD_READ;
+    g_pol_sys = g_pol_prog = 0;
+    sb_free(&g_pol_backup);
+    if (g_level != LV_SAFE) return cmd_policy_lvl(c, cls, why, wn);      /* 1.1.0 */
     if (strlen(c) >= sizeof(buf) - 1) { snprintf(why, wn, "command too long"); return why; }
     if (nvme_path(c)) { snprintf(why, wn, "the NVMe drive is off limits (the user's rule)"); return why; }
     if (strpbrk(c, ";`$\n")) { snprintf(why, wn, "no ; ` $ or new lines - one command (pipes, && and || are fine)"); return why; }
@@ -1000,6 +1641,7 @@ static const char *cmd_policy(const char *c, int *cls, char *why, size_t wn)
         if (kind > worst) worst = kind;
     }
     *cls = worst;
+    if (worst == CMD_PROG) g_pol_prog = 1;                 /* 1.1.0: প্রোগ্রাম চালানো সবসময় জিজ্ঞেস */
     return NULL;
 }
 
@@ -1010,23 +1652,33 @@ static int policy_refuse(struct toolcall *t, int *cls)
     const char *r = NULL;
     *cls = 0;
     switch (t->kind) {
-    case T_READ:
-        if (nvme_path(t->arg1)) r = "the NVMe drive is off limits (the user's rule)";
+    case T_READ: case T_LIST: case T_SEARCH:                 /* 1.1.0: আপেক্ষিক পথ = কাজের ফোল্ডার */
+        work_resolve(t->arg1[0] ? t->arg1 : ".", full, sizeof(full));
+        if (nvme_path(full)) r = "the NVMe drive is off limits (the user's rule)";
+        else { free(t->arg1); t->arg1 = strdup(full); }
         break;
-    case T_WRITE:
+    case T_WRITE: case T_EDIT:
         work_resolve(t->arg1, full, sizeof(full));
         if (nvme_path(full)) r = "the NVMe drive is off limits (the user's rule)";
-        else if (!in_work(full)) {
-            snprintf(why, sizeof(why), "write_file may only write inside ~/rozClaude/work (the user's rule) - use a "
-                     "relative path like hello.c; %s was refused", t->arg1);
+        else if (g_level == LV_SAFE && !in_work(full)) {
+            snprintf(why, sizeof(why), "%s may only write inside ~/rozClaude/work at the Safe level (the user's rule) - "
+                     "use a relative path like hello.c; %s was refused", t->kind == T_EDIT ? "edit_file" : "write_file", t->arg1);
+            r = why;
+        } else if (g_level != LV_SAFE && (g_pol_sys = 0, check_target(g_work, full, 0, why, sizeof(why)))) {
             r = why;
         } else {
+            if (g_level != LV_SAFE) t->sys = g_pol_sys;
             free(t->arg1);
             t->arg1 = strdup(full);
         }
         break;
     case T_RUN:
         r = cmd_policy(t->arg1, cls, why, sizeof(why));
+        if (!r) {                                            /* 1.1.0 */
+            t->sys = g_pol_sys;
+            t->prog = g_pol_prog;
+            if (g_pol_backup.n) { free(t->arg2); t->arg2 = strdup(g_pol_backup.p); }
+        }
         break;
     default:
         break;
@@ -1046,6 +1698,9 @@ static void describe(const struct toolcall *t, char *out, size_t n)
     case T_READ: snprintf(out, n, "read: %s", t->arg1); break;
     case T_WRITE: snprintf(out, n, "write: %s (%lu bytes)", t->arg1, (unsigned long)strlen(t->arg2 ? t->arg2 : "")); break;
     case T_REPORT: snprintf(out, n, "save report: %s", t->arg1); break;
+    case T_EDIT: snprintf(out, n, "edit: %s%s", t->arg1, t->flag ? " (all places)" : ""); break;     /* 1.1.0 */
+    case T_LIST: snprintf(out, n, "list: %s", t->arg1); break;
+    case T_SEARCH: snprintf(out, n, "search: \"%.60s\" in %s", t->arg2 ? t->arg2 : "", t->arg1); break;
     default: snprintf(out, n, "unknown tool");
     }
 }
@@ -1053,10 +1708,17 @@ static void describe(const struct toolcall *t, char *out, size_t n)
 /* স্বয়ংক্রিয় হলে 1, জিজ্ঞেস করতে হলে 0 (interactive = 0 হলে জিজ্ঞেস = না) */
 static int auto_allowed(const struct toolcall *t, int cls)
 {
+    /* 1.1.0: সিস্টেমের ফাইল বদল (Agent) আর প্রোগ্রাম/অচেনা কমান্ড চালানো — সবসময় জিজ্ঞেস, "Allow all"-এও না */
+    if (t->sys || t->prog) return 0;
     switch (t->kind) {
     case T_KMON: case T_REPORT: return 1;
-    case T_READ: return !g_ask_all && !secret_path(t->arg1);
-    case T_RUN: return !g_ask_all && (cls == CMD_READ || cls == CMD_BUILD);   /* 1.0.2: make আর ./প্রোগ্রাম সবসময় জিজ্ঞেস */
+    case T_READ: case T_LIST: case T_SEARCH: return (!g_ask_all || g_allow_task) && !secret_path(t->arg1);
+    case T_RUN:
+        if (cls == CMD_READ || cls == CMD_BUILD) return !g_ask_all || g_allow_task;   /* 1.0.2 */
+        return g_allow_task;                     /* make, ফাইল বদলের কমান্ড: "Allow all (this task)" দিলে */
+    case T_WRITE: case T_EDIT:
+        if (g_level == LV_SAFE) return g_allow_task;
+        return !g_ask_all || g_allow_task;       /* Developer/Agent: /home আর /tmp-এ (কপি থাকে, Undo) */
     default: return 0;
     }
 }
@@ -1086,11 +1748,20 @@ static int parse_content(const char *content, struct sbuf *answer, struct toolca
             t->kind = tool_kind(name.p ? name.p : "");
             if (in) {
                 const char *k1 = t->kind == T_RUN || t->kind == T_KMON ? "command" : t->kind == T_REPORT ? "title" : "path";
-                const char *k2 = t->kind == T_WRITE ? "content" : t->kind == T_REPORT ? "markdown" : NULL;
-                const char *ov = js_get(in, "offset");
+                const char *k2 = t->kind == T_WRITE ? "content" : t->kind == T_REPORT ? "markdown" :
+                                 t->kind == T_EDIT ? "old_string" : t->kind == T_SEARCH ? "pattern" : NULL;
+                const char *ov = js_get(in, "offset"), *fl;
                 js_string(js_get(in, k1), &a1);
                 if (k2) js_string(js_get(in, k2), &a2);
                 if (ov) t->offset = atol(ov);
+                if (t->kind == T_EDIT) {                     /* 1.1.0 */
+                    struct sbuf a3 = {0};
+                    js_string(js_get(in, "new_string"), &a3);
+                    t->arg3 = strdup(a3.p ? a3.p : "");
+                    sb_free(&a3);
+                }
+                fl = js_get(in, t->kind == T_EDIT ? "replace_all" : "ignore_case");
+                if (fl && !strncmp(fl, "true", 4)) t->flag = 1;
             }
             t->arg1 = strdup(a1.p ? a1.p : "");
             t->arg2 = a2.p ? strdup(a2.p) : NULL;
@@ -1104,7 +1775,7 @@ static int parse_content(const char *content, struct sbuf *answer, struct toolca
 static void tools_free(struct toolcall *tc, int n)
 {
     int i;
-    for (i = 0; i < n; i++) { free(tc[i].arg1); free(tc[i].arg2); sb_free(&tc[i].result); }
+    for (i = 0; i < n; i++) { free(tc[i].arg1); free(tc[i].arg2); free(tc[i].arg3); sb_free(&tc[i].result); }
 }
 
 /* ---------- কর্মী-থ্রেড: (দরকারে টুল চালিয়ে) API ডাকা ---------- */
@@ -1458,6 +2129,13 @@ static void load_settings(void)
             if (!strncmp(line, "model=", 6) && line[6]) snprintf(g_model, sizeof(g_model), "%s", line + 6);
             else if (!strncmp(line, "ask_all=", 8)) g_ask_all = atoi(line + 8);
             else if (!strncmp(line, "provider=", 9)) g_provider = !strcmp(line + 9, "openrouter");
+            else if (!strncmp(line, "level=", 6)) {                      /* 1.1.0 */
+                int lv = atoi(line + 6);
+                g_level = lv == LV_DEV ? LV_DEV : lv == LV_AGENT ? LV_AGENT : LV_SAFE;
+            } else if (!strncmp(line, "steps=", 6)) {
+                int st = atoi(line + 6);
+                if (st >= 5 && st <= 100) g_max_steps = st;
+            }
         }
         fclose(f);
     }
@@ -1474,7 +2152,8 @@ static int save_conf(void)
     cfg_dir();
     cfg_path(path, sizeof(path), "conf");
     if (!(f = fopen(path, "w"))) return -1;
-    fprintf(f, "model=%s\nask_all=%d\nprovider=%s\n", g_model, g_ask_all, g_provider == 1 ? "openrouter" : "anthropic");
+    fprintf(f, "model=%s\nask_all=%d\nprovider=%s\nlevel=%d\nsteps=%d\n", g_model, g_ask_all,
+            g_provider == 1 ? "openrouter" : "anthropic", g_level, g_max_steps);
     fclose(f);
     return 0;
 }
@@ -1557,14 +2236,21 @@ static void mark_question_failed(void)
 /* ইউজারকে জিজ্ঞেস: UI_YES = চালাও, UI_NO = না, UI_CANCEL = পুরো কাজ থামাও */
 static int ask_permission(const struct toolcall *t)
 {
-    static const char *const lab[3] = { "Allow", "Skip", "Stop" };
+    /* 1.1.0: Allow / Allow all (this task) / Skip-Stop... (দ্বিতীয় প্রশ্নে Skip বা Stop) */
+    static const char *const lab[3] = { "Allow", "Allow all", "Skip/Stop" };
+    static const char *const lab1[3] = { "Allow", "Skip", "Stop" };
+    static const char *const lab2[3] = { "Skip", "Stop task", NULL };
     struct sbuf m = {0};
     char d[700];
+    int once = t->sys || t->prog;                 /* "Allow all" এগুলোতে খাটে না — তাই সেই বোতাম নেই */
     describe(t, d, sizeof(d));
-    sb_adds(&m, t->kind == T_WRITE ? "rozClaude wants to write a file:\n\n" : "rozClaude wants to do this:\n\n");
+    sb_adds(&m, t->kind == T_WRITE ? "rozClaude wants to write a file:\n\n" :
+                t->kind == T_EDIT ? "rozClaude wants to change a file:\n\n" : "rozClaude wants to do this:\n\n");
     sb_adds(&m, d);
+    if (t->sys)
+        sb_adds(&m, "\n\nThis changes SYSTEM files (Agent level) - it asks every time.\nA copy is kept (File > Undo last task).");
     if (t->kind == T_RUN && strstr(t->arg1, "./"))     /* 1.0.2 */
-        sb_adds(&m, "\n\nThis runs a program Claude built in ~/rozClaude/work - a program can do anything you can, "
+        sb_adds(&m, "\n\nThis runs a program Claude built - a program can do anything you can,\n"
                     "so allow it only if you checked what it does.");
     else if (t->kind == T_RUN && !strncmp(t->arg1, "make", 4))
         sb_adds(&m, "\n\nmake runs the commands in the Makefile (in ~/rozClaude/work).");
@@ -1578,10 +2264,31 @@ static int ask_permission(const struct toolcall *t)
         sb_adds(&m, head);
         if (k < strlen(t->arg2)) sb_adds(&m, "\n...");
     }
-    sb_adds(&m, "\n\nAllow = do it, Skip = not this one, Stop = stop the whole task.");
+    if (t->kind == T_EDIT && t->arg2) {                 /* 1.1.0: কী বদলাবে */
+        char a[260], b[260];
+        snprintf(a, sizeof(a), "%.250s", t->arg2);
+        snprintf(b, sizeof(b), "%.250s", t->arg3 ? t->arg3 : "");
+        sb_adds(&m, "\n\n- "); sb_adds(&m, a);
+        sb_adds(&m, "\n+ "); sb_adds(&m, b);
+    }
+    if (once) {
+        int r;
+        sb_adds(&m, "\n\nAllow = do it, Skip = not this one, Stop = stop the whole task.");
+        r = ui_msgbox_ex("rozClaude - allow?", m.p, UI_MB_YESNOCANCEL | UI_MB_QUESTION, lab1);
+        sb_free(&m);
+        return r;
+    }
+    sb_adds(&m, "\n\nAllow = do it.\nAllow all = this and the rest of this task without asking\n"
+                "   (system files and running programs still ask).\nSkip/Stop = skip this one, or stop the whole task.");
     {
         int r = ui_msgbox_ex("rozClaude - allow?", m.p, UI_MB_YESNOCANCEL | UI_MB_QUESTION, lab);
         sb_free(&m);
+        if (r == UI_NO) { g_allow_task = 1; return UI_YES; }
+        if (r == UI_CANCEL) {
+            r = ui_msgbox_ex("rozClaude", "Skip only this step, or stop the whole task?\n\nSkip = Claude goes on without it.\n"
+                             "Stop task = nothing more is done for this question.", UI_MB_YESNO | UI_MB_QUESTION, lab2);
+            return r == UI_NO ? UI_CANCEL : UI_NO;
+        }
         return r;
     }
 }
@@ -1597,7 +2304,8 @@ static void show_results(struct job *j)
         if (!t->allowed) snprintf(line, sizeof(line), "   (skipped)");
         else if (t->is_error) snprintf(line, sizeof(line), "   error: %.150s", r);
         else if (t->kind == T_REPORT) snprintf(line, sizeof(line), "   %.150s  (F10 opens it)", r);
-        else if (t->kind == T_WRITE) snprintf(line, sizeof(line), "   %.180s", r);
+        else if (t->kind == T_WRITE || t->kind == T_EDIT) snprintf(line, sizeof(line), "   %.180s", r);
+        else if (t->kind == T_SEARCH) { const char *e = strrchr(r, '['); snprintf(line, sizeof(line), "   %.150s", e ? e : "done"); }
         else snprintf(line, sizeof(line), "   ok, %lu bytes", (unsigned long)t->result.n);
         hist_add(R_INFO, line);
     }
@@ -1667,8 +2375,8 @@ static int handle_response(struct job *j, int interactive)
         snprintf(g_status, sizeof(g_status), "Done.");
         return 0;
     }
-    if (++g_steps > MAX_STEPS) {
-        hist_add(R_INFO, "Stopped: too many steps for one question (ask again to continue).");
+    if (++g_steps > g_max_steps) {                   /* 1.1.0: Settings-এ */
+        hist_add(R_INFO, "Stopped: the step limit for one question (Settings > Steps per question) - say \"continue\" to go on.");
         stop = 1;
     }
     for (i = 0; i < ntc; i++) {
@@ -1714,6 +2422,81 @@ static int handle_response(struct job *j, int interactive)
     return 1;
 }
 
+/* ---------- 1.1.0: সংযুক্ত ফাইল (শুধু লেখা; gemini-র নিয়ম, কয়েকটা) ---------- */
+#define ATT_MAX_FILES 8
+#define ATT_MAX (1024 * 1024)
+struct attach { char name[128]; char path[300]; char *text; size_t len; };
+static struct attach g_att[ATT_MAX_FILES];
+static int g_natt;
+
+static void attach_remove(int i)
+{
+    if (i < 0 || i >= g_natt) return;
+    free(g_att[i].text);
+    for (; i < g_natt - 1; i++) g_att[i] = g_att[i + 1];
+    g_natt--;
+}
+
+static void attach_clear_all(void) { while (g_natt) attach_remove(g_natt - 1); }
+
+static size_t attach_total(void)
+{
+    size_t t = 0;
+    int i;
+    for (i = 0; i < g_natt; i++) t += g_att[i].len;
+    return t;
+}
+
+static int attach_file(const char *path)
+{
+    static const char *const bin[] = { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".pdf", ".zip", ".gz", ".tar", ".mp3",
+        ".mp4", ".mkv", ".webm", ".wav", ".ogg", ".o", ".a", ".so", ".elf", ".iso", ".img", ".rwd", ".docx", ".rpk", NULL };
+    FILE *f;
+    struct sbuf b = {0};
+    char buf[4096];
+    size_t n, i;
+    const char *base = strrchr(path, '/'), *dot;
+    struct stat st;
+    int k;
+    base = base ? base + 1 : path;
+    dot = strrchr(base, '.');
+    if (g_natt >= ATT_MAX_FILES) { snprintf(g_status, sizeof(g_status), "At most %d files at once.", ATT_MAX_FILES); return -1; }
+    if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { snprintf(g_status, sizeof(g_status), "%.120s is not a file.", base); return -1; }
+    for (k = 0; dot && bin[k]; k++)
+        if (!strcasecmp(dot, bin[k])) { snprintf(g_status, sizeof(g_status), "%.120s: only text files (.c .cpp .h .txt logs ...).", base); return -1; }
+    for (k = 0; k < g_natt; k++) if (!strcmp(g_att[k].path, path)) { snprintf(g_status, sizeof(g_status), "%.120s is attached already.", base); return -1; }
+    if (st.st_size > ATT_MAX) { snprintf(g_status, sizeof(g_status), "%.120s is larger than 1 MiB.", base); return -1; }
+    if (!(f = fopen(path, "rb"))) { snprintf(g_status, sizeof(g_status), "Cannot open %.120s.", base); return -1; }
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        for (i = 0; i < n; i++) if (buf[i] == '\0') break;
+        if (i < n) { fclose(f); sb_free(&b); snprintf(g_status, sizeof(g_status), "%.120s is not a text file - only text can be attached.", base); return -1; }
+        if (b.n + n > ATT_MAX) { fclose(f); sb_free(&b); snprintf(g_status, sizeof(g_status), "%.120s is larger than 1 MiB.", base); return -1; }
+        sb_add(&b, buf, n);
+    }
+    fclose(f);
+    memset(&g_att[g_natt], 0, sizeof(g_att[g_natt]));
+    snprintf(g_att[g_natt].name, sizeof(g_att[g_natt].name), "%s", base);
+    snprintf(g_att[g_natt].path, sizeof(g_att[g_natt].path), "%s", path);
+    g_att[g_natt].text = b.p ? b.p : strdup("");
+    g_att[g_natt].len = b.n;
+    if (g_att[g_natt].text) utf8_clean(g_att[g_natt].text, g_att[g_natt].len);
+    g_natt++;
+    snprintf(g_status, sizeof(g_status), "Attached %.100s (%lu KB, about %lu tokens) - it goes with your next question.",
+             base, (unsigned long)((b.n + 1023) / 1024), (unsigned long)(b.n / 3 + 1));
+    return 0;
+}
+
+/* 1.1.0: নতুন কাজ — Undo-র ফোল্ডারের নাম, "Allow all" শূন্য */
+static void task_begin(const char *prompt)
+{
+    time_t now = time(NULL);
+    struct tm *tm = localtime(&now);
+    snprintf(g_task_stamp, sizeof(g_task_stamp), "%04d%02d%02d-%02d%02d%02d", tm->tm_year + 1900, tm->tm_mon + 1,
+             tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
+    snprintf(g_task_desc, sizeof(g_task_desc), "%.90s", prompt);
+    g_allow_task = 0;
+}
+
 static void ask_claude(ui_ctx *u, const char *prompt)
 {
     struct job *j;
@@ -1725,8 +2508,35 @@ static void ask_claude(ui_ctx *u, const char *prompt)
         return;
     }
     msgs_trim(HIST_LIMIT);
-    push_question(prompt);
-    hist_add(R_USER, prompt);
+    task_begin(prompt);                              /* 1.1.0 */
+    if (g_natt) {                                    /* 1.1.0: সংযুক্ত ফাইল প্রশ্নের সাথে */
+        struct sbuf full = {0}, disp = {0};
+        char tail[200];
+        int i;
+        sb_adds(&full, prompt);
+        sb_adds(&disp, prompt);
+        sb_adds(&disp, "\n[attached:");
+        for (i = 0; i < g_natt; i++) {
+            sb_adds(&full, "\n\nFile `");
+            sb_adds(&full, g_att[i].name);
+            sb_adds(&full, "` (");
+            sb_adds(&full, g_att[i].path);
+            sb_adds(&full, "):\n```\n");
+            sb_add(&full, g_att[i].text, g_att[i].len);
+            sb_adds(&full, "\n```");
+            snprintf(tail, sizeof(tail), "%s %s %lu KB", i ? "," : "", g_att[i].name, (unsigned long)((g_att[i].len + 1023) / 1024));
+            sb_adds(&disp, tail);
+        }
+        sb_adds(&disp, "]");
+        push_question(full.p);
+        hist_add_disp(R_USER, full.p, disp.p);
+        sb_free(&full);
+        sb_free(&disp);
+        attach_clear_all();
+    } else {
+        push_question(prompt);
+        hist_add(R_USER, prompt);
+    }
     g_steps = 0;
     g_stopped = 0;
     if (!(j = new_job())) return;
@@ -1756,15 +2566,20 @@ static void finish_job(ui_ctx *u)
 /* ---------- মেনু ---------- */
 enum { M_SET_KEY = 1, M_CLEAR, M_COPY, M_QUIT, M_ABOUT, M_COPY_CHAT, M_COPY_LINE, M_NOTEPAD, M_MODEL,
        M_CODE_COPY, M_CODE_SAVE, M_CODE_OPEN, M_CHECK, M_REPORTS, M_LASTREP, M_ASKALL, M_HELP,
-       M_PROVIDER };                                               /* 1.0.1 */
+       M_PROVIDER,                                                 /* 1.0.1 */
+       M_ATTACH, M_UNDO, M_ACTLOG, M_LEVEL, M_STEPS };             /* 1.1.0 */
 
 #define CHECK_PROMPT "Check my rozOS logs for problems: dmesg (this boot and the last boot), /var/log/kernel.log, " \
                      "and kmon usbstat, nic, netlog, disks and cpus. Tell me what is wrong and why, and save a report."
 
 static const struct ui_menuitem file_items[] = {
+    { "Attach file...",       "Ctrl+O", M_ATTACH },                /* 1.1.0 */
+    { "-",                    NULL,     0 },
     { "Check my logs now",    "F9",     M_CHECK },
     { "Open last report",     "F10",    M_LASTREP },
     { "Open reports folder",  NULL,     M_REPORTS },
+    { "Undo last task...",    NULL,     M_UNDO },                  /* 1.1.0 */
+    { "Open action log",      NULL,     M_ACTLOG },
     { "-",                    NULL,     0 },
     { "Set API Key...",       "Ctrl+K", M_SET_KEY },
     { "New chat (clear)",     "Ctrl+L", M_CLEAR },
@@ -1781,15 +2596,18 @@ static const struct ui_menuitem edit_items[] = {
     { "Open code in Code",           "F8", M_CODE_OPEN }
 };
 static const struct ui_menuitem set_items[] = {
+    { "Permission level: Safe / Developer / Agent...", NULL, M_LEVEL },   /* 1.1.0 */
+    { "Steps per question...", NULL, M_STEPS },
+    { "-", NULL, 0 },
     { "Provider: Anthropic / OpenRouter...", NULL, M_PROVIDER },
     { "Model...", "F6", M_MODEL },
     { "Ask before every command (on/off)", NULL, M_ASKALL }
 };
 static const struct ui_menuitem help_items[] = { { "Help", "F1", M_HELP }, { "About", NULL, M_ABOUT } };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 8 },
+    { "File", file_items, 12 },
     { "Edit", edit_items, 7 },
-    { "Settings", set_items, 3 },
+    { "Settings", set_items, 6 },
     { "Help", help_items, 2 }
 };
 
@@ -1802,8 +2620,14 @@ static void welcome(void)
              "   or use OpenRouter credit (openrouter.ai > Keys): its sk-or-v1-... key works too.\n"
              "2. File > Set API Key... and paste it (kept encrypted in ~/.config/rozclaude).\n"
              "3. F9 = check my logs now, or type a question (Ctrl+Enter or Ask sends).\n"
-             "Claude runs read-only commands and kmon at once (you see each one here: > ...). Anything that\n"
-             "changes files asks you first: Allow / Skip / Stop. Reports go to ~/Documents/rozClaude.\n"
+             "Claude runs read-only commands and kmon at once (you see each one here: > ...).\n"
+             "Anything that changes files asks you first: Allow / Allow all / Skip / Stop.\n"
+             "Reports go to ~/Documents/rozClaude.\n"
+             "Ctrl+O (or drag files here) attaches text files (.c .h .txt logs) to your next question.\n"
+             "Settings > Permission level: Safe (default - changes only in ~/rozClaude/work),\n"
+             "   Developer (all of /home and /tmp), Agent (system files too - always asks).\n"
+             "Never, at any level: NVMe, rm -r, mkfs/dd, rozinstall, kinstall, reboot/poweroff, kill,\n"
+             "   secret files. File > Undo last task puts the changed files back.\n"
              "Model: Settings > Model (default " DEFAULT_MODEL "; claude-sonnet-5-5 for harder work).");
 }
 
@@ -1829,6 +2653,7 @@ static int cli_main(int argc, char **argv)
         fprintf(stderr, "rozclaude: no API key - set it in the window (File > Set API Key) or export ANTHROPIC_API_KEY\n");
         return 1;
     }
+    task_begin(prompt);                              /* 1.1.0: Undo-র কপি টার্মিনালেও */
     push_question(prompt);
     hist_add(R_USER, prompt);
     shown = g_nhist;
@@ -1912,7 +2737,11 @@ int main(int argc, char **argv)
         ui_draw_icon(s, margin, oy + 10, 24, "rozclaude", 'n');
         snprintf(title, sizeof(title), "rozClaude  (%s%s)", g_provider == 1 ? "OpenRouter: " : "", g_model);
         gfx_text(s, g_title_font, margin + 32, oy + 10, title, t->text);
-        ui_label(s, W - 260, oy + 16, g_ask_all ? "asks before every command" : "read-only runs at once", t->text_dim);
+        {                                            /* 1.1.0: স্তর */
+            char lv[80];
+            snprintf(lv, sizeof(lv), "%s level%s", LEVEL_NAME[g_level], g_ask_all ? ", asks always" : "");
+            ui_label(s, W - 290, oy + 16, lv, g_level == LV_AGENT ? GFX_YELLOW : t->text_dim);
+        }
         ui_label(s, W - 100, oy + 16, g_api_key[0] ? "Key: set" : "Key: not set", g_api_key[0] ? GFX_GREEN : GFX_YELLOW);
 
         ui_label(s, margin, input_y - 18,
@@ -1924,6 +2753,39 @@ int main(int argc, char **argv)
         ui_list_font(g_font);
         ui_do_list(u, margin, list_y, list_w, list_h, (const char *const *)g_lines, g_nlines, &g_sel, &g_top);
         ui_list_font(NULL);
+
+        if (g_natt) {                                /* 1.1.0: সংযুক্ত ফাইলের চিপ (তালিকার পরে — উইজেট নম্বর স্থির) */
+            int ax = margin + 12 + gfx_text_width(NULL, g_busy ? "Working... (each step shows in the chat)" :
+                                                  "Question - Ctrl+Enter or Ask sends, Enter = new line:"), ai, gone = -1;
+            char al[160];
+            for (ai = 0; ai < g_natt; ai++) {
+                int bw;
+                snprintf(al, sizeof(al), "%.24s  x", g_att[ai].name);
+                bw = gfx_text_width(NULL, al) + 16;
+                if (ax + bw > W - margin - btn_w - 8 - 70) {
+                    snprintf(al, sizeof(al), "+%d more", g_natt - ai);
+                    ui_label(s, ax, input_y - 18, al, GFX_GREEN);
+                    break;
+                }
+                if (ui_do_button(u, ax, input_y - 22, bw, 18, al)) gone = ai;
+                ax += bw + 4;
+            }
+            snprintf(al, sizeof(al), "~%luk tok", (unsigned long)(attach_total() / 3000 + 1));
+            ui_label(s, W - margin - btn_w - 8 - 64, input_y - 18, al, t->text_dim);
+            if (gone >= 0) {
+                snprintf(g_status, sizeof(g_status), "Removed %.100s.", g_att[gone].name);
+                attach_remove(gone);
+                ui_redraw(u);
+            }
+        }
+        if (u->drop && !g_busy) {                    /* 1.1.0: Files থেকে টেনে ছাড়া */
+            char **dl = NULL;
+            int dn = ui_drop_files(&dl), di, ok = 0;
+            for (di = 0; di < dn; di++) if (attach_file(dl[di]) == 0) ok++;
+            if (dn > 1 && ok) snprintf(g_status, sizeof(g_status), "Attached %d of %d files.", ok, dn);
+            ui_drop_free(dl, dn);
+            ui_redraw(u);
+        }
 
         if (ui_do_button(u, W - margin - btn_w, input_y, btn_w, UI_TEXTBOX_H + 4, g_busy ? "..." : "Ask") || tb_ret == 2) {
             if (g_prompt[0] && !g_busy) {
@@ -1947,7 +2809,72 @@ int main(int argc, char **argv)
         }
 
         if (k == GFX_KEY_F1) act = M_HELP;
-        if (act == M_CHECK) {
+        if (act == M_ATTACH) {                       /* 1.1.0 */
+            char ap[300];
+            snprintf(ap, sizeof(ap), "%s", g_work);
+            if (ui_filedlg("Attach a text file", ap, sizeof(ap), 0)) attach_file(ap);
+            g_focus_prompt = 1;
+            ui_redraw(u);
+        } else if (act == M_UNDO) {
+            char msg[300];
+            if (g_busy) snprintf(g_status, sizeof(g_status), "Wait for the work to finish first.");
+            else if (undo_last_task(msg, sizeof(msg), 1) <= 0) ui_msgbox("Undo last task", msg, UI_MB_OK | UI_MB_INFO);
+            else {
+                char q[500];
+                snprintf(q, sizeof(q), "%s\n\nPut them back as they were before the task?\n(Files rozClaude made are "
+                         "deleted again.\nChanges made by programs it ran cannot be undone.)", msg);
+                if (ui_msgbox("Undo last task", q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) {
+                    undo_last_task(msg, sizeof(msg), 0);
+                    snprintf(g_status, sizeof(g_status), "%s", msg);
+                    hist_add(R_INFO, msg);
+                    g_dirty = 1;
+                }
+            }
+            ui_redraw(u);
+        } else if (act == M_ACTLOG) {
+            char lp[300];
+            cfg_path(lp, sizeof(lp), "actions.log");
+            if (access(lp, F_OK) == 0) open_path_in("notepad", lp);
+            else snprintf(g_status, sizeof(g_status), "No actions yet.");
+            ui_redraw(u);
+        } else if (act == M_LEVEL) {
+            static const char *const lab[3] = { "Safe", "Developer", "Agent" };
+            int rr = ui_msgbox_ex("rozClaude - permission level",
+                                  "What may Claude change?\n\n"
+                                  "Safe (default) - only files in ~/rozClaude/work; builds and runs there.\n"
+                                  "Developer - files anywhere in /home and /tmp, cp/mv/mkdir/tar, make in any\n"
+                                  "   folder there, rozpkg install. Changes are backed up (File > Undo last task).\n"
+                                  "Agent - like Developer, and system files too (/bin /etc /boot /usr ...),\n"
+                                  "   asking you every single time.\n\n"
+                                  "Never, at any level: the NVMe drive, rm -r or many files at once, mkfs/dd or\n"
+                                  "writing to /dev, rozinstall, kinstall, reboot/poweroff, kill, secret files.\n"
+                                  "Running programs always asks. (Esc = keep the level)",
+                                  UI_MB_YESNOCANCEL | UI_MB_QUESTION, lab);
+            int nl = rr == UI_YES ? LV_SAFE : rr == UI_NO ? LV_DEV : rr == UI_CANCEL ? LV_AGENT : -1;
+            if (nl >= 0 && !g_busy) {
+                g_level = nl;
+                snprintf(g_status, sizeof(g_status), "Permission level: %s%s", LEVEL_NAME[g_level],
+                         save_conf() == 0 ? " (saved)." : " (not saved).");
+                {
+                    char l[64];
+                    snprintf(l, sizeof(l), "level set to %s", LEVEL_NAME[g_level]);
+                    act_log(l);
+                }
+            } else if (g_busy) snprintf(g_status, sizeof(g_status), "Wait for the work to finish first.");
+            ui_redraw(u);
+        } else if (act == M_STEPS) {
+            char tmp[16];
+            snprintf(tmp, sizeof(tmp), "%d", g_max_steps);
+            if (ui_inputbox("Steps per question", "How many tool steps Claude may take for one question (5-100;\n"
+                            "more = bigger tasks, more tokens):", tmp, sizeof(tmp))) {
+                int st = atoi(tmp);
+                if (st < 5) st = 5;
+                if (st > 100) st = 100;
+                g_max_steps = st;
+                snprintf(g_status, sizeof(g_status), "Steps per question: %d%s", g_max_steps, save_conf() == 0 ? " (saved)." : ".");
+            }
+            ui_redraw(u);
+        } else if (act == M_CHECK) {
             if (!g_busy) ask_claude(u, CHECK_PROMPT);
             ui_redraw(u);
         } else if (act == M_SET_KEY) {
@@ -2048,7 +2975,8 @@ int main(int argc, char **argv)
             u->closing = 1;
         } else if (act == M_ABOUT) {
             ui_msgbox("About rozClaude", "rozClaude " APP_VERSION " for rozOS\n"
-                      "Claude (Anthropic API) checks your logs and writes reports.\n"
+                      "Claude (Anthropic API) checks your logs, writes reports, and builds and fixes\n"
+                      "programs like an agent (Settings > Permission level).\n"
                       "librozui, librozgfx, rozhttp (TLS 1.3). More: help rozclaude", UI_MB_OK | UI_MB_INFO);
             ui_redraw(u);
         }

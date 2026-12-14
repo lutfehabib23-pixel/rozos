@@ -9,7 +9,7 @@
 # ফল: dist/packages/rozclaude-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.0.2
+VERSION=1.1.0
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozclaude
@@ -50,4 +50,4 @@ Source: /usr/src/rozclaude (make = TCC, make CC=gcc, make install)
 TXT
 
 MKPKG_GZ=1 ports/packages/mkpkg.sh rozclaude "$VERSION" "$ROOT" \
-    "rozClaude $VERSION - Claude checks your rozOS logs (dmesg, kmon), finds problems and writes reports (Anthropic or OpenRouter API key)"
+    "rozClaude $VERSION - Claude checks your rozOS logs, writes reports and builds/fixes programs like an agent: attach files, permission levels, undo (Anthropic or OpenRouter API key)"

@@ -44,7 +44,7 @@
 #include <rozhttp.h>
 
 #define APP_NAME      "Gemini AI - rozOS"
-#define APP_VERSION   "1.2"
+#define APP_VERSION   "1.2.2"
 #define WIN_W         760
 #define WIN_H         (540 + UI_MENUBAR_H)
 /* মডেল: gemini-2.5-flash বাতিলের পথে (Google-এর deprecations পাতা); নতুন কাজের জন্য

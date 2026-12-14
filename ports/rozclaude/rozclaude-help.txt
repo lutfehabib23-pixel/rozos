@@ -1,6 +1,7 @@
 # rozclaude - rozClaude: Claude checks your logs (package)
 Claude (Anthropic) looks at rozOS's logs, finds what is wrong and writes a
-report - and, if you ask, writes and builds small C programs.
+report - and, if you ask, writes, builds and fixes C programs like an
+agent (rozClaude 1.1.0: attach files, permission levels, undo).
 Start > System > rozClaude, or `rozclaude` in a terminal.
 Install: `rozpkg install rozclaude`
 
@@ -57,17 +58,61 @@ Commands stop after 120 s; long output is cut (start and end kept).
 What Claude reads is sent to Anthropic - do not ask it to read
 passwords or private files.
 
+== Attaching files (1.1.0) ==
+File > Attach file... (Ctrl+O), or drag files from Files onto the window:
+text files only (.c .cpp .h .txt .md logs, Makefile ...), up to 1 MiB
+each, up to 8 at once. They show as buttons above the question box
+("main.c  x" - click to remove) with the rough token cost, and go with
+your next question. Pictures, PDF and other binary files are refused.
+
+== Permission levels (1.1.0) ==
+Settings > Permission level (saved; Safe is the default):
+  Safe       as described above: changes only in ~/rozClaude/work.
+  Developer  Claude may create, change and delete (one by one) files
+             anywhere in /home and /tmp (not secret files), build in any
+             folder there (cd DIR && make), use cp, mv, mkdir, touch,
+             tar, rozpkg install, http-get -o.
+  Agent      like Developer, and system files too (/bin /etc /boot /usr
+             /lib /var ...) - you are asked EVERY time for those.
+Never, at ANY level (refused at once, not even asked): the NVMe drive;
+rm -r or deleting many files at once (more than 8, or * ?); mkfs, dd,
+writing to /dev/sd* or any /dev device; rozinstall, kinstall; reboot,
+poweroff, halt; kill, killall, pkill; secret files (keys, passwords,
+mail: .config .key cookies rozmail shadow .ssh); sh -c. Scripts Claude
+wants to run are checked line by line for the same things.
+Running a program or an unknown command always asks (a program can do
+anything you can - allow it only when you know what it does).
+When it asks: Allow = this one; Allow all (this task) = the rest of this
+question too (not system files or programs); Skip / Stop... = skip
+this one, or stop the whole task.
+
+== Working like an agent (1.1.0) ==
+For bigger tasks Claude first lists its steps, then builds, tests, reads
+the errors and fixes them itself. New tools: edit_file (changes only the
+part that differs - cheaper and safer than rewriting a file), list_dir,
+search (like grep -rn, hidden folders, /dev, /proc and /mnt skipped).
+Settings > Steps per question (5-100, default 15): when it is used up,
+say "continue".
+
+== Undo and the action log (1.1.0) ==
+Before Claude changes or deletes a file (write_file, edit_file, rm, mv,
+cp over a file, sed -i ...), a copy is kept in
+~/.rozclaude/backup/DATE-TIME/. File > Undo last task puts all the files
+of the last question back (and deletes new files Claude made). Changes
+made by programs Claude ran cannot be undone. Every step is written to
+~/.config/rozclaude/actions.log (File > Open action log).
+
 == Saving tokens (1.0.2) ==
 The status bar shows this session's tokens: "in 5.0k (95% cached),
 out 0.6k". The tools, the instructions and the chat so far are cached
 (prompt caching): later steps read them for about a tenth of the price.
 Tool output is cut at 16 KB, files at 20 KB, a question stops after 15
-steps, and only the last ~160 KB of the chat is sent. Ask narrow
+steps (Settings > Steps per question), and only the last ~160 KB of the chat is sent. Ask narrow
 questions ("check the USB log") and start a New chat for a new topic.
 
 == Other ==
 Ctrl+Enter or Ask sends; Enter = new line. F2 copies the last answer,
 F4 opens it in Notepad, F5/F8/Ctrl+S = the code in the answer (like
-gemini). Ctrl+L = new chat. Errors: HTTP 401 = wrong key, 400 "credit"
+gemini). Ctrl+O attaches a file. Ctrl+L = new chat. Errors: HTTP 401 = wrong key, 400 "credit"
 = no credit left, 404 model = check Settings > Model.
 See also: help logs (rozlog, dmesg, kmon), help gemini
