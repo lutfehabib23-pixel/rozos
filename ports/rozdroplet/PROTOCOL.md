@@ -78,9 +78,36 @@ Unknown types and unknown tags must be ignored (newer versions may add them).
   be lost); the receiver shows a message id only once.
 - The sender keeps a TEXT until its ACK arrives and sends it again on the next connection.
 - With nothing to send, a PING goes every 30 s; a connection silent for 90 s is closed.
-- Types 16–31 are reserved for files (part 2).
+- Types 16–31 are for files (section 5); 24–31 stay reserved.
 
-## 5. Limits of version 1
+## 5. Files (rozDroplet 1.1)
 
-LAN only (no relay yet), no multicast/mDNS, text only. Part 2 adds files; later a relay server
-for the internet. A future version will keep this handshake and frame format.
+A transfer has an 8-byte id (the message id of its FOFFER), chosen by the sender. The rozOS
+sender uses the first 8 bytes of SHA-256(own public key | name | size | mtime), so offering the
+same unchanged file again gives the same id and the receiver can resume it.
+
+| type | name | fields | meaning |
+|---|---|---|---|
+| 16 | FOFFER | id = transfer id; 10 name (UTF-8, no path), 11 size (8 bytes BE) | "may I send this?" |
+| 17 | FACCEPT | 3 ref; 14 offset (8 bytes BE) | yes - start at this offset (bytes already here) |
+| 18 | FREJECT | 3 ref | no |
+| 19 | FCHUNK | id = transfer id; 14 offset; 15 data (≤ 49152 bytes) | a piece of the file |
+| 20 | FPROGRESS | 3 ref; 14 offset | everything before this offset arrived |
+| 21 | FDONE | id = transfer id; 12 sha256 (32 bytes, whole file) | all chunks sent |
+| 22 | FRESULT | 3 ref; 16 ok (1 byte: 1 = hash matches) | the receiver's verdict |
+| 23 | FCANCEL | 3 ref | stop (either side) |
+
+- The sender keeps at most 256 KiB sent but not yet confirmed by FPROGRESS; the receiver sends
+  FPROGRESS about every 64 KiB and at the end.
+- The receiver writes only a chunk whose offset equals what it already has; others are ignored.
+- On FACCEPT with offset N the sender hashes the first N bytes of its file again, so the final
+  SHA-256 always covers the whole file. If the hashes differ the receiver deletes the file and
+  answers FRESULT ok = 0; the user sends again.
+- If the connection breaks, the sender goes back to "offered" and sends FOFFER again on the next
+  connection (and every 15 s while connected, in case one is lost). A receiver that already
+  accepted answers at once with FACCEPT from its current size - this is resume.
+- Names from the other side are cleaned: no `/`, `\`, control characters or leading `.`.
+
+## 6. Limits
+
+LAN only (no relay yet), no multicast/mDNS. Later a relay server for the internet. A future version will keep this handshake and frame format.

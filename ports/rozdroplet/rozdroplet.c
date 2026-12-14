@@ -11,6 +11,9 @@
  *   rozdroplet log NAME [N]       শেষ N বার্তা (ডিফল্ট ২০)
  *   rozdroplet watch              সব খবর দেখানো
  *   rozdroplet scan               এখনই খোঁজা
+ *   rozdroplet send NAME FILE     ফাইল পাঠানো (ভাগ ২) — অপর দিকে গ্রহণ করলে যায়
+ *   rozdroplet files              চলতি/শেষ ফাইল; accept ID / decline ID / cancel ID
+ *   rozdroplet                    (ডেস্কটপে) জানালা
  *   rozdroplet stop               daemon বন্ধ
  * daemon (rozdropletd) না চললে নিজেই চালায়। */
 #include <stdio.h>
@@ -65,6 +68,13 @@ static int open_daemon(void)
     return -1;
 }
 
+/* ভাগ ২: জানালার জন্য (rozdroplet_gui.c) */
+int gui_main(void);
+int gui_open_daemon(void)
+{
+    return open_daemon() < 0 ? -1 : fd;
+}
+
 static void send_line(const char *a, const char *b, const char *c)
 {
     char line[DL_TEXT_MAX * 2 + 256];
@@ -98,7 +108,7 @@ static int read_line(char *out, size_t cap, int timeout)
 
 static int is_event(const char *l)
 {
-    static const char *const ev[] = { "MSG\t", "PEERUP\t", "PEERDOWN\t", "SEEN\t", "NEWPEER\t", "DELIVERED\t", "TYPING\t" };
+    static const char *const ev[] = { "MSG\t", "PEERUP\t", "PEERDOWN\t", "SEEN\t", "NEWPEER\t", "DELIVERED\t", "TYPING\t", "XFER\t" };
     size_t i;
     for (i = 0; i < sizeof(ev) / sizeof(ev[0]); i++) if (!strncmp(l, ev[i], strlen(ev[i]))) return 1;
     return 0;
@@ -138,8 +148,8 @@ static int simple(const char *a, const char *b, const char *c)
 
 static void fmt_time(long long ms, char *out, size_t n)
 {
-    time_t t = (time_t)(ms / 1000);
-    struct tm *tm = localtime(&t);
+    time_t t = (time_t)(ms / 1000 + dl_utc_offset());   /* ঘড়ির মতো স্থানীয় সময় */
+    struct tm *tm = gmtime(&t);
     if (tm) strftime(out, n, "%H:%M", tm);
     else snprintf(out, n, "--:--");
 }
@@ -163,6 +173,8 @@ static int cmd_peers(void)
 }
 
 /* ইতিহাস ফাইল থেকে শেষ n বার্তা */
+static void human(unsigned long long b, char *out, size_t n);
+
 static int show_log(const char *who, int n, char *peer_name, size_t pn)
 {
     char line[DL_TEXT_MAX * 2 + 256], *f[4], path[600];
@@ -195,17 +207,49 @@ static int show_log(const char *who, int n, char *peer_name, size_t pn)
         if (split(l, f, 4) < 4) continue;
         dl_unesc(f[3]);
         fmt_time(atoll(f[0]), tm, sizeof(tm));
-        printf("[%s] %s: %s\n", tm, f[1][0] == '>' ? "me" : peer_name && *peer_name ? peer_name : "them", f[3]);
+        if (f[1][0] == 'o' || f[1][0] == 'i') {             /* ভাগ ২: ফাইল — "SIZE NAME" */
+            char *sp = strchr(f[3], ' '), hb[32];
+            human(strtoull(f[3], NULL, 10), hb, sizeof(hb));
+            printf("[%s] %s: [file] %s (%s)  id %.8s\n", tm, f[1][0] == 'o' ? "me" : peer_name && *peer_name ? peer_name : "them",
+                   sp ? sp + 1 : f[3], hb, f[2]);
+        } else if (f[1][0] == 'D') printf("[%s]   file %.8s done%s%s\n", tm, f[2], f[3][0] ? " - " : "", f[3]);
+        else if (f[1][0] == 'X') printf("[%s]   file %.8s: %s\n", tm, f[2], f[3]);
+        else printf("[%s] %s: %s\n", tm, f[1][0] == '>' ? "me" : peer_name && *peer_name ? peer_name : "them", f[3]);
     }
     for (i = 0; i < n; i++) free(ring[i]);
     free(ring);
     return 0;
 }
 
+static void human(unsigned long long b, char *out, size_t n)
+{
+    if (b >= 1024ULL * 1024 * 1024) snprintf(out, n, "%.1f GB", b / 1073741824.0);
+    else if (b >= 1024 * 1024) snprintf(out, n, "%.1f MB", b / 1048576.0);
+    else if (b >= 1024) snprintf(out, n, "%.0f KB", b / 1024.0);
+    else snprintf(out, n, "%llu bytes", b);
+}
+
+/* XFER tid peer in|out state done size name path — split-এর পরে f-এ (line ইতিমধ্যে কাটা) */
+static void print_xfer(char *line, int n, char **f, const char *only_hex)
+{
+    char a[32], b[32];
+    (void)line;
+    if (n < 9 || (only_hex && strcmp(f[2], only_hex))) return;
+    dl_unesc(f[7]);
+    dl_unesc(f[8]);
+    human(strtoull(f[5], NULL, 10), a, sizeof(a));
+    human(strtoull(f[6], NULL, 10), b, sizeof(b));
+    if (!strcmp(f[4], "ask")) printf("* file offered: %s (%s) - rozdroplet accept %.8s   or   decline %.8s\n", f[7], b, f[1], f[1]);
+    else if (!strcmp(f[4], "run")) printf("\r  %s %s: %s of %s   ", !strcmp(f[3], "out") ? "sending" : "receiving", f[7], a, b);
+    else if (!strcmp(f[4], "done")) printf("\n* %s %s%s%s\n", f[7], !strcmp(f[3], "out") ? "was received" : "arrived: ", !strcmp(f[3], "out") ? "" : f[8], "");
+    else if (!strcmp(f[4], "offer")) printf("* %s offered - waiting for the other side\n", f[7]);
+    else printf("\n* %s: %s\n", f[7], !strcmp(f[4], "reject") ? "declined" : !strcmp(f[4], "cancel") ? "cancelled" : "failed");
+}
+
 static void print_event(char *line, const char *only_hex)
 {
-    char *f[7], tm[16];
-    int n = split(line, f, 7);
+    char *f[10], tm[16];
+    int n = split(line, f, 10);
     if (!strcmp(f[0], "MSG") && n >= 6) {
         if (only_hex && strcmp(f[1], only_hex)) return;
         dl_unesc(f[5]);
@@ -219,6 +263,7 @@ static void print_event(char *line, const char *only_hex)
     else if (!strcmp(f[0], "NEWPEER") && n >= 4) printf("* new device %s - fingerprint %s (compare it, then: rozdroplet verify %s)\n", f[2], f[3], f[2]);
     else if (!strcmp(f[0], "SEEN") && n >= 4 && !only_hex) printf("* found %s at %s\n", f[2], f[3]);
     else if (!strcmp(f[0], "TYPING") && n >= 3 && only_hex && !strcmp(f[1], only_hex)) printf("  (%s is typing...)\n", f[2]);
+    else if (!strcmp(f[0], "XFER")) print_xfer(line, n, f, only_hex);
     fflush(stdout);
 }
 
@@ -293,6 +338,8 @@ static void usage(void)
         "usage: rozdroplet id | name NEW | peers | scan\n"
         "       rozdroplet msg NAME TEXT...   |  chat NAME  |  log NAME [N]\n"
         "       rozdroplet verify NAME | forget NAME | add IP[:PORT] | watch | stop\n"
+        "       rozdroplet send NAME FILE | files | accept ID | decline ID | cancel ID\n"
+        "       rozdroplet            (on the desktop) opens the window\n"
         "help rozdroplet\n", DL_VERSION);
 }
 
@@ -301,6 +348,11 @@ int main(int argc, char **argv)
     char line[2048], *f[6];
     const char *cmd = argc > 1 ? argv[1] : "";
     signal(SIGPIPE, SIG_IGN);
+    if (!*cmd || !strcmp(cmd, "gui")) {                  /* ভাগ ২: ডেস্কটপে জানালা; না পারলে আগের মতো সাহায্য */
+        int r = gui_main();
+        if (r != -2) return r;
+        if (*cmd) fprintf(stderr, "rozdroplet: the window needs the desktop\n");
+    }
     if (!*cmd || !strcmp(cmd, "-h") || !strcmp(cmd, "--help") || !strcmp(cmd, "help")) { usage(); return 0; }
     if (!strcmp(cmd, "--version")) { printf("rozdroplet %s\n", DL_VERSION); return 0; }
     if (!strcmp(cmd, "stop")) {
@@ -381,6 +433,68 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "add") && argc >= 3) {
         if (simple("ADD", argv[2], NULL)) return 1;
         printf("connecting to %s - see rozdroplet peers\n", argv[2]);
+        return 0;
+    }
+    if (!strcmp(cmd, "send") && argc >= 4) {                   /* ভাগ ২: ফাইল */
+        char hex[40], name[64], st[16], fp[40], path[600], esc[1300], want[40], *f2[10];
+        if (peer_lookup(argv[2], hex, name, st, fp) < 0) { fprintf(stderr, "rozdroplet: no single device called %s (rozdroplet peers)\n", argv[2]); return 1; }
+        if (argv[3][0] == '/') snprintf(path, sizeof(path), "%s", argv[3]);
+        else {
+            char cwd[400];
+            if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
+            snprintf(path, sizeof(path), "%s/%s", cwd, argv[3]);
+        }
+        dl_esc(path, esc, sizeof(esc));
+        send_line("WATCH", NULL, NULL);
+        if (reply(line, sizeof(line)) < 0) return 1;
+        send_line("SENDFILE", hex, esc);
+        if (reply(line, sizeof(line)) < 0) return 1;
+        if (strncmp(line, "FILESENT\t", 9)) { fprintf(stderr, "rozdroplet: %s\n", line + 4); return 1; }
+        split(line, f, 3);
+        snprintf(want, sizeof(want), "%s", f[1]);
+        printf("offered to %s - waiting for them to accept (Ctrl+C stops watching; the transfer goes on)\n", name);
+        for (;;) {                                  /* শেষ পর্যন্ত অগ্রগতি দেখানো */
+            int r = read_line(line, sizeof(line), -1), k;
+            if (r < 0) return 1;
+            if (r == 0 || strncmp(line, "XFER\t", 5)) continue;
+            k = split(line, f2, 10);
+            if (k < 9 || strcmp(f2[1], want)) continue;
+            print_xfer(line, k, f2, NULL);
+            fflush(stdout);
+            if (strcmp(f2[4], "run") && strcmp(f2[4], "offer")) return strcmp(f2[4], "done") != 0;
+        }
+    }
+    if (!strcmp(cmd, "files")) {
+        char *f2[10], a[32], b[32];
+        int k, any = 0;
+        send_line("XFERS", NULL, NULL);
+        for (;;) {
+            if (reply(line, sizeof(line)) < 0) return 1;
+            if (!strcmp(line, "END")) break;
+            k = split(line, f2, 10);
+            if (k < 9) continue;
+            dl_unesc(f2[7]);
+            human(strtoull(f2[5], NULL, 10), a, sizeof(a));
+            human(strtoull(f2[6], NULL, 10), b, sizeof(b));
+            printf("%.8s  %-3s  %-7s  %10s / %-10s  %s\n", f2[1], f2[3], f2[4], a, b, f2[7]);
+            any = 1;
+        }
+        if (!any) printf("No files yet.\n");
+        return 0;
+    }
+    if ((!strcmp(cmd, "accept") || !strcmp(cmd, "decline") || !strcmp(cmd, "cancel")) && argc >= 3) {
+        char *f2[10], full[40] = "";
+        int k;
+        send_line("XFERS", NULL, NULL);                 /* ছোট id (প্রথম ৮ অক্ষর) → পুরো */
+        for (;;) {
+            if (reply(line, sizeof(line)) < 0) return 1;
+            if (!strcmp(line, "END")) break;
+            k = split(line, f2, 10);
+            if (k >= 2 && !strncmp(f2[1], argv[2], strlen(argv[2]))) snprintf(full, sizeof(full), "%s", f2[1]);
+        }
+        if (!full[0]) { fprintf(stderr, "rozdroplet: no file %s (rozdroplet files)\n", argv[2]); return 1; }
+        if (simple(cmd[0] == 'a' ? "ACCEPT" : cmd[0] == 'd' ? "REJECT" : "CANCEL", full, NULL)) return 1;
+        printf("%s\n", cmd[0] == 'a' ? "accepted - see rozdroplet files" : cmd[0] == 'd' ? "declined" : "cancelled");
         return 0;
     }
     if (!strcmp(cmd, "watch")) {

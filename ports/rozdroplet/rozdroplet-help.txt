@@ -1,13 +1,27 @@
 # rozDroplet - messages between rozOS computers (package)
-`rozpkg install rozdroplet`  - part 1: the same network (LAN), the terminal.
-(The window, files and the internet come in the next parts.)
+`rozpkg install rozdroplet`  - the same network (LAN): a window, the
+terminal, messages and files. (The internet comes in a later part.)
 
 Everything between two computers is end-to-end encrypted (Noise XX:
 X25519, ChaCha20-Poly1305, SHA-256). Nobody on the network can read it.
 The service rozdropletd starts with the desktop and tells the network
 "I am here" every 5 seconds (UDP broadcast, port 47474).
 
-== First steps ==
+== The window ==
+Start menu > Network > rozDroplet, or `rozdroplet` on the desktop. Also
+the droplet icon on the top panel (beside the clock) - the number on it
+is new messages and files.
+  Left: the devices. Green dot = connected, orange = on the network,
+        grey = away. "new" = not verified yet.
+  Right: the conversation. Enter sends; the paperclip sends a file - or
+        drop files from Files onto the window. Right-click a message to
+        copy it. (i) or "Verify" = compare the safety numbers.
+  A file someone sends you shows Accept / Decline. Accepted files go to
+  ~/Downloads/rozDroplet ("Show in Files"). If the connection breaks,
+  the transfer continues later from where it stopped; at the end the
+  whole file is checked with SHA-256 - a damaged file is thrown away.
+
+== First steps in the terminal ==
   `rozdroplet id`                 your name and fingerprint
   `rozdroplet name Taimur-PC`     a name others see
   `rozdroplet peers`              who is on the network
@@ -21,6 +35,12 @@ The first time two computers talk, each shows the other as "new". Run
 20 digits are the same, nobody is in the middle. Afterwards it says
 "verified". "! same name as a verified device" means a different key
 uses a name you already verified - be careful.
+
+== Files in the terminal ==
+  `rozdroplet send Laptop photo.png`   offer a file (shows the progress)
+  `rozdroplet files`                   transfers: ID, in/out, state
+  `rozdroplet accept ID`  /  `decline ID`  /  `cancel ID`
+                                       (ID = the first 8 characters is enough)
 
 == Other commands ==
   `rozdroplet add 192.168.0.20`   connect by address (when finding fails)

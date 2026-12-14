@@ -1,0 +1,785 @@
+/* rozDroplet ভাগ ২ — জানালা (`rozdroplet` আর্গুমেন্ট ছাড়া, ডেস্কটপে)
+ *
+ * বাঁয়ে যন্ত্রের তালিকা (avatar, online বিন্দু, না-পড়া সংখ্যা, verified/new চিহ্ন), ডানে কথোপকথন:
+ * বার্তার বুদবুদ (আমার = accent, ডানে; ✓ = পৌঁছেছে), ফাইলের কার্ড (অগ্রগতি, Accept/Decline,
+ * Cancel, Show in Files), নিচে লেখার ঘর (Enter = পাঠাও) আর ফাইল জোড়ার বোতাম; জানালায় ফাইল
+ * টেনে ছাড়লেও পাঠানো। সব কাজ daemon-এর মাধ্যমে (একই সকেট, WATCH) — জানালা বন্ধ হলেও
+ * daemon চলে, বার্তা/ফাইল আসে; প্যানেলের আইকনে সংখ্যা।
+ *
+ * আঁকা rmgfx.c দিয়ে (rozmail-এর মসৃণ আকার/আইকন/থিমের রং — হুবহু কপি)। */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <poll.h>
+#include "proto.h"
+#include "rmgfx.h"
+
+int gui_open_daemon(void);               /* rozdroplet.c — দরকারে daemon চালু করে, fd ফেরত */
+
+#define MAXP 128
+#define MAXITEMS 400
+#define MAXX 64
+
+struct gpeer {
+    char hex[33], name[64], ip[20], trust[12], fp[32];
+    int online, connected, unread, same;
+};
+struct gxfer {
+    char tid[17], peer[33], dir[4], state[8], name[200], path[600];
+    unsigned long long done, size;
+};
+struct item {                            /* ইতিহাসের এক লাইন */
+    long long t;
+    char kind;                           /* > < o i */
+    char id[17];
+    char *text;
+    int delivered;
+    char fstate[8], fpath[600];          /* ফাইলের শেষ অবস্থা (D/X লাইন থেকে) */
+};
+
+static int dfd = -1;
+static char rbuf[65536];
+static int rlen;
+static struct gpeer peers[MAXP], newp[MAXP];
+static int np, nnewp;
+static char lq[32];                      /* পাঠানো তালিকা-প্রশ্নের সারি: 'P' PEERS, 'X' XFERS (উত্তর একই ক্রমে, END দিয়ে শেষ) */
+static int lqn;
+static struct gxfer xf[MAXX], newx[MAXX];
+static int nx, nnewx;
+static struct item items[MAXITEMS];
+static int nitems;
+static char cur[33];                     /* খোলা কথোপকথনের যন্ত্র */
+static char my_name[64], my_fp[32];
+static char compose[DL_TEXT_MAX + 1];
+static int scroll_px, at_bottom = 1, content_h;
+static long typing_until;
+static char toast[200];
+static long toast_until;
+static int need_hist, need_peers;
+static gfx_font *F, *FS, *FB, *FBIG;
+
+/* ---------------- daemon ---------------- */
+static void dsend(const char *a, const char *b, const char *c)
+{
+    char line[DL_TEXT_MAX * 2 + 700];
+    if (dfd < 0) return;
+    snprintf(line, sizeof(line), "%s%s%s%s%s\n", a, b ? "\t" : "", b ? b : "", c ? "\t" : "", c ? c : "");
+    if (write(dfd, line, strlen(line)) < 0) { close(dfd); dfd = -1; }
+}
+
+static int split(char *s, char **f, int max)
+{
+    int n = 0;
+    f[n++] = s;
+    while (n < max && (s = strchr(s, '\t')) != NULL) { *s++ = 0; f[n++] = s; }
+    return n;
+}
+
+static void say(const char *msg)
+{
+    snprintf(toast, sizeof(toast), "%s", msg);
+    toast_until = gfx_ticks_ms() + 4000;
+}
+
+static struct gpeer *peer_of(const char *hex)
+{
+    int i;
+    for (i = 0; i < np; i++) if (!strcmp(peers[i].hex, hex)) return &peers[i];
+    return NULL;
+}
+
+static void xfer_line(char **f, int n, struct gxfer *x)
+{
+    if (n < 9) return;
+    snprintf(x->tid, sizeof(x->tid), "%s", f[1]);
+    snprintf(x->peer, sizeof(x->peer), "%s", f[2]);
+    snprintf(x->dir, sizeof(x->dir), "%s", f[3]);
+    snprintf(x->state, sizeof(x->state), "%s", f[4]);
+    x->done = strtoull(f[5], NULL, 10);
+    x->size = strtoull(f[6], NULL, 10);
+    dl_unesc(f[7]);
+    dl_unesc(f[8]);
+    snprintf(x->name, sizeof(x->name), "%s", f[7]);
+    snprintf(x->path, sizeof(x->path), "%s", f[8]);
+}
+
+static void handle_line(char *line)
+{
+    char *f[12];
+    int n = split(line, f, 12);
+    if (!strcmp(f[0], "PEER") && n >= 10) {
+        struct gpeer *p;
+        if (nnewp >= MAXP) return;
+        p = &newp[nnewp++];
+        memset(p, 0, sizeof(*p));
+        snprintf(p->hex, sizeof(p->hex), "%s", f[1]);
+        dl_unesc(f[2]);
+        snprintf(p->name, sizeof(p->name), "%s", f[2]);
+        snprintf(p->ip, sizeof(p->ip), "%s", f[3]);
+        p->online = atoi(f[4]);
+        p->connected = atoi(f[5]);
+        snprintf(p->trust, sizeof(p->trust), "%s", f[6]);
+        snprintf(p->fp, sizeof(p->fp), "%s", f[7]);
+        p->unread = atoi(f[8]);
+        p->same = atoi(f[9]);
+    } else if (!strcmp(f[0], "FILE")) {
+        if (nnewx < MAXX) xfer_line(f, n, &newx[nnewx++]);
+    } else if (!strcmp(f[0], "END") && lqn > 0) {
+        if (lq[0] == 'P') {
+            memcpy(peers, newp, sizeof(peers[0]) * (size_t)nnewp);
+            np = nnewp;
+            nnewp = 0;
+        } else {
+            memcpy(xf, newx, sizeof(xf[0]) * (size_t)nnewx);
+            nx = nnewx;
+            nnewx = 0;
+        }
+        memmove(lq, lq + 1, (size_t)--lqn);
+    } else if (!strcmp(f[0], "ID") && n >= 3) {
+        dl_unesc(f[1]);
+        snprintf(my_name, sizeof(my_name), "%s", f[1]);
+        snprintf(my_fp, sizeof(my_fp), "%s", f[2]);
+    } else if (!strcmp(f[0], "ERR") && n >= 2) {
+        say(f[1]);
+    } else if (!strcmp(f[0], "SENT") || !strcmp(f[0], "FILESENT")) {
+        need_hist = 1;
+    } else if (!strcmp(f[0], "MSG") && n >= 2) {
+        need_peers = 1;
+        if (!strcmp(f[1], cur)) { need_hist = 1; typing_until = 0; }
+    } else if (!strcmp(f[0], "DELIVERED") && n >= 2) {
+        if (!strcmp(f[1], cur)) need_hist = 1;
+    } else if (!strcmp(f[0], "TYPING") && n >= 2) {
+        if (!strcmp(f[1], cur)) typing_until = gfx_ticks_ms() + 4000;
+    } else if (!strcmp(f[0], "PEERUP") || !strcmp(f[0], "PEERDOWN") || !strcmp(f[0], "NEWPEER") || !strcmp(f[0], "SEEN")) {
+        need_peers = 1;
+    } else if (!strcmp(f[0], "XFER") && n >= 9) {
+        struct gxfer x;
+        int i;
+        xfer_line(f, n, &x);
+        for (i = 0; i < nx; i++) if (!strcmp(xf[i].tid, x.tid) && !strcmp(xf[i].dir, x.dir)) break;
+        if (i == nx && nx < MAXX) nx++;
+        if (i < MAXX) {
+            int changed = strcmp(xf[i].state, x.state) != 0;
+            xf[i] = x;
+            if (changed) { need_peers = 1; if (!strcmp(x.peer, cur)) need_hist = 1; }
+        }
+    }
+}
+
+static void pump_daemon(void)
+{
+    for (;;) {
+        ssize_t r;
+        char *nl;
+        struct pollfd pf;
+        if (dfd < 0) return;
+        pf.fd = dfd;                                /* O_NONBLOCK-এর ওপর ভরসা নয় — আগে দেখে নেওয়া */
+        pf.events = POLLIN;
+        pf.revents = 0;
+        if (poll(&pf, 1, 0) <= 0 || !(pf.revents & (POLLIN | POLLHUP | POLLERR))) return;
+        r = read(dfd, rbuf + rlen, sizeof(rbuf) - 1 - (size_t)rlen);
+        if (r == 0) { close(dfd); dfd = -1; say("rozdropletd stopped - reopen this window"); return; }
+        if (r < 0) return;                          /* EAGAIN */
+        rlen += (int)r;
+        rbuf[rlen] = 0;
+        while ((nl = strchr(rbuf, '\n')) != NULL) {
+            *nl = 0;
+            handle_line(rbuf);
+            rlen -= (int)(nl + 1 - rbuf);
+            memmove(rbuf, nl + 1, (size_t)rlen + 1);
+        }
+        if (rlen >= (int)sizeof(rbuf) - 1) rlen = 0;   /* অতি লম্বা লাইন — বাদ */
+    }
+}
+
+static void ask_list(char kind)
+{
+    if (lqn >= (int)sizeof(lq) || dfd < 0) return;
+    if (kind == 'P' && memchr(lq, 'P', (size_t)lqn)) return;     /* আগেরটার উত্তর এখনো আসছে */
+    lq[lqn++] = kind;
+    dsend(kind == 'P' ? "PEERS" : "XFERS", NULL, NULL);
+}
+
+static void ask_peers(void)
+{
+    ask_list('P');
+    need_peers = 0;
+}
+
+/* ---------------- ইতিহাস ---------------- */
+static void clear_items(void)
+{
+    int i;
+    for (i = 0; i < nitems; i++) free(items[i].text);
+    nitems = 0;
+}
+
+static struct item *item_by_id(const char *id, int file)
+{
+    int i;
+    for (i = nitems - 1; i >= 0; i--)
+        if (!strcmp(items[i].id, id) && ((items[i].kind == 'o' || items[i].kind == 'i') == file)) return &items[i];
+    return NULL;
+}
+
+static void load_history(void)
+{
+    char path[600], line[DL_TEXT_MAX * 2 + 256], *f[4];
+    FILE *fp;
+    struct stat st;
+    clear_items();
+    need_hist = 0;
+    if (!cur[0]) return;
+    {   /* daemon-এর ফোল্ডার: HISTPATH চাইলে উত্তর অপেক্ষা করতে হতো — একই নিয়মে নিজে বানানো */
+        const char *d = getenv("ROZDROPLET_DIR"), *h = getenv("HOME");
+        if (d && *d) snprintf(path, sizeof(path), "%s/history/%s.log", d, cur);
+        else snprintf(path, sizeof(path), "%s/.config/rozdroplet/history/%s.log", h && *h ? h : "/home", cur);
+    }
+    if (!(fp = fopen(path, "r"))) return;
+    if (fstat(fileno(fp), &st) == 0 && st.st_size > 512 * 1024) fseek(fp, st.st_size - 512 * 1024, SEEK_SET);
+    while (fgets(line, sizeof(line), fp)) {
+        struct item *it;
+        line[strcspn(line, "\n")] = 0;
+        if (split(line, f, 4) < 4 || !f[1][0]) continue;
+        if (f[1][0] == 'A') { if ((it = item_by_id(f[2], 0))) it->delivered = 1; continue; }
+        if (f[1][0] == 'D' || f[1][0] == 'X') {
+            if ((it = item_by_id(f[2], 1))) {
+                dl_unesc(f[3]);
+                snprintf(it->fstate, sizeof(it->fstate), "%s", f[1][0] == 'D' ? "done" : "fail");
+                snprintf(it->fpath, sizeof(it->fpath), "%s", f[3]);
+            }
+            continue;
+        }
+        if (!strchr("<>oi", f[1][0])) continue;
+        if (nitems == MAXITEMS) {                   /* পুরোনোটা বাদ */
+            free(items[0].text);
+            memmove(items, items + 1, sizeof(items[0]) * (MAXITEMS - 1));
+            nitems--;
+        }
+        it = &items[nitems++];
+        memset(it, 0, sizeof(*it));
+        it->t = atoll(f[0]);
+        it->kind = f[1][0];
+        snprintf(it->id, sizeof(it->id), "%s", f[2]);
+        dl_unesc(f[3]);
+        it->text = strdup(f[3]);
+        if (!it->text) nitems--;
+    }
+    fclose(fp);
+}
+
+static void open_chat(const char *hex)
+{
+    snprintf(cur, sizeof(cur), "%s", hex);
+    load_history();
+    at_bottom = 1;
+    typing_until = 0;
+    compose[0] = 0;
+    dsend("READ", hex, NULL);                       /* দেখা হলো — প্যানেলের সংখ্যাও কমে */
+    need_peers = 1;
+}
+
+/* ---------------- আঁকার ছোট কাজ ---------------- */
+static void human(unsigned long long b, char *out, size_t n)
+{
+    if (b >= 1024ULL * 1024 * 1024) snprintf(out, n, "%.1f GB", b / 1073741824.0);
+    else if (b >= 1024 * 1024) snprintf(out, n, "%.1f MB", b / 1048576.0);
+    else if (b >= 1024) snprintf(out, n, "%.0f KB", b / 1024.0);
+    else snprintf(out, n, "%llu B", b);
+}
+
+static void fmt_time(long long ms, char *out, size_t n)
+{
+    time_t t = (time_t)(ms / 1000 + dl_utc_offset());   /* ঘড়ির মতো স্থানীয় সময় */
+    struct tm *tm = gmtime(&t);
+    if (tm) strftime(out, n, "%H:%M", tm);
+    else snprintf(out, n, "--:--");
+}
+
+static void fmt_day(long long ms, char *out, size_t n)
+{
+    time_t t = (time_t)(ms / 1000 + dl_utc_offset());   /* ঘড়ির মতো স্থানীয় সময় */
+    struct tm *tm = gmtime(&t);
+    if (tm) strftime(out, n, "%A, %d %B %Y", tm);
+    else out[0] = 0;
+}
+
+/* লেখা ছোট করে "…" (চওড়া w-এ) */
+static void fit(gfx_font *f, const char *s, int w, char *out, size_t n)
+{
+    size_t l;
+    snprintf(out, n, "%s", s);
+    if (gfx_text_width(f, out) <= w) return;
+    l = strlen(out);
+    while (l > 0) {
+        l--;
+        while (l > 0 && ((unsigned char)out[l] & 0xC0) == 0x80) l--;
+        out[l] = 0;
+        if (l + 4 < n) strcat(out, "...");
+        if (gfx_text_width(f, out) <= w) return;
+        out[l] = 0;
+    }
+}
+
+/* শব্দ ধরে লাইন ভাঙা: লাইনের শুরুর সূচি starts[]-এ, ফেরত লাইন-সংখ্যা */
+static int wrap(gfx_font *f, const char *s, int w, int *starts, int *lens, int max)
+{
+    int n = 0, pos = 0, len = (int)strlen(s);
+    char tmp[DL_TEXT_MAX + 1];
+    while (pos < len && n < max) {
+        int end = pos, last_sp = -1, nlp;
+        const char *nl = strchr(s + pos, '\n');
+        nlp = nl ? (int)(nl - s) : len;
+        while (end < nlp) {
+            int nx = end + 1, tw;
+            while (nx < nlp && ((unsigned char)s[nx] & 0xC0) == 0x80) nx++;
+            memcpy(tmp, s + pos, (size_t)(nx - pos));
+            tmp[nx - pos] = 0;
+            tw = gfx_text_width(f, tmp);
+            if (tw > w && end > pos) break;
+            if (s[end] == ' ') last_sp = end;
+            end = nx;
+        }
+        if (end < nlp && last_sp > pos) end = last_sp + 1;
+        starts[n] = pos;
+        lens[n] = end - pos;
+        n++;
+        pos = end;
+        if (pos == nlp && nl) pos++;                /* '\n' বাদ */
+    }
+    if (n == 0) { starts[0] = 0; lens[0] = 0; n = 1; }
+    return n;
+}
+
+static int text_h(void) { return gfx_font_height(F) + 3; }
+
+static void text_at(gfx_surface *s, gfx_font *f, int x, int y, const char *t, uint32_t c)
+{
+    gfx_text(s, f, x, y, t, c);
+}
+
+static void chip(gfx_surface *s, int x, int y, const char *t, uint32_t bg, uint32_t fg)
+{
+    int w = gfx_text_width(FS, t) + 12;
+    rm_fill_rrect(s, x, y, w, 18, P.radius ? 9 : 0, bg);
+    text_at(s, FS, x + 6, y + 1, t, fg);
+}
+
+static int pill_button(ui_ctx *u, int x, int y, const char *label, int primary)
+{
+    int w = gfx_text_width(FS, label) + 22, h = 26, hov = ui_hover(u, x, y, w, h);
+    uint32_t bg = primary ? (hov ? rm_mix(P.accent, 0xFFFFFF, 12) : P.accent) : (hov ? P.hover : P.card);
+    rm_fill_rrect(u->s, x, y, w, h, P.radius ? 13 : 0, bg);
+    if (!primary) rm_stroke_rrect(u->s, x, y, w, h, P.radius ? 13 : 0, P.line);
+    text_at(u->s, FS, x + 11, y + 5, label, primary ? P.on_accent : P.text);
+    return ui_clicked(u, x, y, w, h);
+}
+
+static int pill_w(const char *label) { return gfx_text_width(FS, label) + 22; }
+
+/* ---------------- কাজ ---------------- */
+static void send_text(void)
+{
+    char esc[DL_TEXT_MAX * 2 + 4];
+    char *s = compose;
+    while (*s == ' ') s++;
+    if (!*s || !cur[0]) return;
+    dl_esc(compose, esc, sizeof(esc));
+    dsend("SEND", cur, esc);
+    compose[0] = 0;
+    at_bottom = 1;
+}
+
+static void send_file(const char *path)
+{
+    char esc[1300];
+    if (!cur[0]) { say("Pick a device on the left first"); return; }
+    dl_esc(path, esc, sizeof(esc));
+    dsend("SENDFILE", cur, esc);
+    at_bottom = 1;
+}
+
+static void show_in_files(const char *path)
+{
+    char d[600], *sl;
+    snprintf(d, sizeof(d), "%s", path);
+    sl = strrchr(d, '/');
+    if (sl && sl != d) *sl = 0;
+    {
+        const char *a[] = { "files", d, NULL };
+        if (ui_launch(a, NULL) < 0) say("Could not open Files");
+    }
+}
+
+static void do_verify(struct gpeer *p)
+{
+    char txt[600];
+    static const char *const lab[] = { "They match", "Not now", NULL };
+    if (!strcmp(p->fp, "-")) { say("Not linked yet - send a message first"); return; }
+    snprintf(txt, sizeof(txt),
+             "%s's safety number:\n\n      %s\n\nYour safety number:\n\n      %s\n\n"
+             "On %s, open rozDroplet (or run `rozdroplet id`).\n"
+             "If the numbers there are exactly the same,\nnobody is in the middle - press \"They match\".",
+             p->name, p->fp, my_fp, p->name);
+    if (ui_msgbox_ex("Verify device", txt, UI_MB_YESNO | UI_MB_QUESTION, lab) == UI_YES) { dsend("VERIFY", p->hex, NULL); say("Verified"); need_peers = 1; }
+}
+
+static void do_forget(struct gpeer *p)
+{
+    char txt[300];
+    static const char *const lab[] = { "Forget", "Cancel", NULL };
+    snprintf(txt, sizeof(txt), "Forget %s?\n\nThe chat history stays on disk. If it comes back it will be shown as new "
+             "and you should verify it again.", p->name);
+    if (ui_msgbox_ex("Forget device", txt, UI_MB_YESNO | UI_MB_WARN, lab) == UI_YES) {
+        dsend("FORGET", p->hex, NULL);
+        cur[0] = 0;
+        clear_items();
+        need_peers = 1;
+    }
+}
+
+static void do_add(void)
+{
+    char a[64] = "";
+    if (ui_inputbox("Add a device", "IP address of the other rozOS computer (for example 192.168.1.20):", a, sizeof(a)) && a[0]) {
+        dsend("ADD", a, NULL);
+        say("Connecting...");
+        need_peers = 1;
+    }
+}
+
+static void do_attach(void)
+{
+    char p[600] = "";
+    const char *h = getenv("HOME");
+    snprintf(p, sizeof(p), "%s/", h && *h ? h : "/");
+    if (ui_filedlg("Send a file", p, sizeof(p), 0) && p[0]) send_file(p);
+}
+
+static struct gxfer *xfer_of(const char *tid, int out)
+{
+    int i;
+    for (i = 0; i < nx; i++) if (!strcmp(xf[i].tid, tid) && !strcmp(xf[i].dir, out ? "out" : "in")) return &xf[i];
+    return NULL;
+}
+
+/* ---------------- আঁকা ---------------- */
+#define SIDE 290
+#define HEAD 64
+#define COMP 64
+
+static void draw_sidebar(ui_ctx *u, const char **hint)
+{
+    gfx_surface *S = u->s;
+    int i, y, rowh = 62;
+    static int top;
+    gfx_fill_rect(S, 0, 0, SIDE, u->h, P.pane);
+    gfx_fill_rect(S, SIDE - 1, 0, 1, u->h, P.line);
+    text_at(S, FBIG, 18, 16, "rozDroplet", P.text);
+    if (rm_icon_button(u, RI_REFRESH, SIDE - 84, 14, 32, 30, 0, "Look for devices on this network", hint)) { dsend("SCAN", NULL, NULL); need_peers = 1; say("Looking..."); }
+    if (rm_icon_button(u, RI_ADD, SIDE - 46, 14, 32, 30, 0, "Add a device by IP address", hint)) do_add();
+    {
+        char me[120], fm[120];
+        snprintf(me, sizeof(me), "You: %s", my_name[0] ? my_name : "...");
+        fit(FS, me, SIDE - 36, fm, sizeof(fm));
+        text_at(S, FS, 18, 46, fm, P.text2);
+    }
+    y = HEAD + 8;
+    if (np == 0) {
+        text_at(S, F, 18, y + 10, "No devices yet", P.text);
+        text_at(S, FS, 18, y + 34, "Start rozDroplet on another rozOS", P.dim);
+        text_at(S, FS, 18, y + 52, "computer on this network, or press +", P.dim);
+        text_at(S, FS, 18, y + 70, "to add one by its IP address.", P.dim);
+        return;
+    }
+    if (ui_hover(u, 0, y, SIDE, u->h - y) && u->wheel) {
+        top += u->wheel * rowh;
+        u->wheel = 0;
+    }
+    if (top > np * rowh - (u->h - y)) top = np * rowh - (u->h - y);
+    if (top < 0) top = 0;
+    gfx_set_clip(S, 0, y, SIDE - 1, u->h - y);
+    for (i = 0; i < np; i++) {
+        struct gpeer *p = &peers[i];
+        int ry = y + i * rowh - top, sel = !strcmp(p->hex, cur), hov;
+        char nm[80], st[80];
+        if (ry + rowh < y || ry > u->h) continue;
+        hov = ui_hover(u, 8, ry, SIDE - 16, rowh - 4);
+        if (sel || hov) rm_fill_rrect(S, 8, ry, SIDE - 16, rowh - 4, P.radius ? 8 : 0, sel ? P.sel : P.hover);
+        if (sel && P.radius) rm_fill_rrect(S, 8, ry + 18, 3, rowh - 40, 1, P.accent);
+        rm_avatar(S, FB, 18, ry + 10, 38, p->name, p->hex);
+        /* online বিন্দু */
+        rm_fill_circle(S, 18 + 33, ry + 10 + 33, 6.5f, P.pane);
+        rm_fill_circle(S, 18 + 33, ry + 10 + 33, 4.5f, p->connected ? GFX_RGB(16, 160, 60) : p->online ? GFX_RGB(230, 160, 20) : GFX_RGB(140, 140, 140));
+        fit(FB, p->name, SIDE - 140, nm, sizeof(nm));
+        text_at(S, FB, 66, ry + 10, nm, sel ? P.sel_text : P.text);
+        if (p->same) snprintf(st, sizeof(st), "%.8s", p->hex);
+        else snprintf(st, sizeof(st), "%s", p->connected ? "connected" : p->online ? "on this network" : "offline");
+        text_at(S, FS, 66, ry + 32, st, P.text2);
+        if (!strcmp(p->trust, "verified")) chip(S, SIDE - 96, ry + 10, "verified", rm_mix(P.pane, GFX_RGB(16, 160, 60), 18), P.text);
+        else if (!strcmp(p->trust, "new")) chip(S, SIDE - 76, ry + 10, "new", rm_mix(P.pane, GFX_RGB(230, 160, 20), 25), P.text);
+        if (p->unread > 0) {
+            char nb[12];
+            int bw;
+            snprintf(nb, sizeof(nb), "%d", p->unread > 99 ? 99 : p->unread);
+            bw = gfx_text_width(FS, nb) + 12;
+            if (bw < 20) bw = 20;
+            rm_fill_rrect(S, SIDE - 24 - bw, ry + 32, bw, 20, 10, P.accent);
+            text_at(S, FS, SIDE - 24 - bw + (bw - gfx_text_width(FS, nb)) / 2, ry + 33, nb, P.on_accent);
+        }
+        if (ui_clicked(u, 8, ry, SIDE - 16, rowh - 4) && strcmp(p->hex, cur)) open_chat(p->hex);
+    }
+    gfx_reset_clip(S);
+}
+
+/* একটা ফাইলের কার্ড — ফেরত উচ্চতা; draw = 0 হলে শুধু মাপ */
+static int file_card(ui_ctx *u, struct item *it, int x, int y, int w, int draw)
+{
+    gfx_surface *S = u->s;
+    int out = it->kind == 'o', h = 96, bx;
+    struct gxfer *x2 = xfer_of(it->id, out);
+    const char *state = x2 ? x2->state : it->fstate[0] ? it->fstate : out ? "offer" : "ask";
+    unsigned long long size = strtoull(it->text, NULL, 10), done = x2 ? x2->done : 0;
+    const char *name = strchr(it->text, ' ');
+    char nm[220], sz[32], ds[32], line2[120];
+    if (!draw) return h;
+    name = name ? name + 1 : it->text;
+    if (!x2 && it->fstate[0] && !strcmp(it->fstate, "done")) done = size;
+    rm_shadow(S, x, y, w, h, P.radius ? 12 : 0, 6, 40);
+    rm_fill_rrect(S, x, y, w, h, P.radius ? 12 : 0, out ? rm_mix(P.card, P.accent, 10) : P.card);
+    rm_stroke_rrect(S, x, y, w, h, P.radius ? 12 : 0, P.line);
+    rm_fill_rrect(S, x + 12, y + 12, 40, 40, P.radius ? 8 : 0, rm_mix(P.card, P.accent, 18));
+    rm_icon(S, RI_ATTACH, x + 20, y + 20, 24, P.accent);
+    fit(FB, name, w - 76, nm, sizeof(nm));
+    text_at(S, FB, x + 62, y + 12, nm, P.text);
+    human(size, sz, sizeof(sz));
+    human(done, ds, sizeof(ds));
+    if (!strcmp(state, "run")) snprintf(line2, sizeof(line2), "%s of %s - %s", ds, sz, out ? "sending" : "receiving");
+    else if (!strcmp(state, "offer")) snprintf(line2, sizeof(line2), "%s - waiting for them to accept", sz);
+    else if (!strcmp(state, "ask")) snprintf(line2, sizeof(line2), "%s - wants to send you this%s", sz, done ? " (part is here already)" : "");
+    else if (!strcmp(state, "done")) snprintf(line2, sizeof(line2), "%s - %s", sz, out ? "received" : "saved, checked (SHA-256)");
+    else if (!strcmp(state, "reject")) snprintf(line2, sizeof(line2), "%s - declined", sz);
+    else if (!strcmp(state, "cancel")) snprintf(line2, sizeof(line2), "%s - cancelled", sz);
+    else snprintf(line2, sizeof(line2), "%s - failed%s", sz, out ? "" : ", it arrived damaged");
+    text_at(S, FS, x + 62, y + 34, line2, !strcmp(state, "fail") ? P.flag : P.text2);
+    if (!strcmp(state, "run") || (!strcmp(state, "ask") && done)) {
+        int pw = w - 24, fill = size ? (int)((double)done / (double)size * pw) : 0;
+        rm_fill_rrect(S, x + 12, y + 62, pw, 6, 3, P.line);
+        if (fill > 0) rm_fill_rrect(S, x + 12, y + 62, fill < 6 ? 6 : fill, 6, 3, P.accent);
+    }
+    bx = x + w - 12;
+    if (!out && !strcmp(state, "ask")) {
+        bx -= pill_w("Decline");
+        if (pill_button(u, bx, y + h - 34, "Decline", 0)) dsend("REJECT", it->id, NULL);
+        bx -= pill_w("Accept") + 8;
+        if (pill_button(u, bx, y + h - 34, "Accept", 1)) dsend("ACCEPT", it->id, NULL);
+    } else if (!strcmp(state, "run") || !strcmp(state, "offer")) {
+        bx -= pill_w("Cancel");
+        if (pill_button(u, bx, y + h - 34, "Cancel", 0)) dsend("CANCEL", it->id, NULL);
+    } else if (!out && !strcmp(state, "done")) {
+        const char *p = x2 ? x2->path : it->fpath;
+        bx -= pill_w("Show in Files");
+        if (pill_button(u, bx, y + h - 34, "Show in Files", 0)) show_in_files(p);
+    } else if (out && !strcmp(state, "fail")) {
+        const char *p = x2 ? x2->path : NULL;
+        if (p && *p) {
+            bx -= pill_w("Send again");
+            if (pill_button(u, bx, y + h - 34, "Send again", 1)) send_file(p);
+        }
+    }
+    return h;
+}
+
+static void draw_chat(ui_ctx *u, const char **hint)
+{
+    gfx_surface *S = u->s;
+    struct gpeer *p = peer_of(cur);
+    int cx = SIDE, cw = u->w - SIDE, top = HEAD, bot = u->h - COMP, y, i, maxb, lh = text_h(), view;
+    static int starts[200], lens[200];
+    char last_day[64] = "";
+    gfx_fill_rect(S, cx, 0, cw, u->h, P.page);
+    if (!p) {
+        int mx = cx + cw / 2;
+        rm_fill_circle(S, mx, u->h / 2 - 60, 44, rm_mix(P.page, P.accent, 14));
+        rm_icon(S, RI_SENT, mx - 20, u->h / 2 - 80, 40, P.accent);
+        text_at(S, FBIG, mx - gfx_text_width(FBIG, "Messages and files, end-to-end encrypted") / 2, u->h / 2, "Messages and files, end-to-end encrypted", P.text);
+        text_at(S, FS, mx - gfx_text_width(FS, "Pick a device on the left. Nothing leaves your network.") / 2, u->h / 2 + 34,
+                "Pick a device on the left. Nothing leaves your network.", P.text2);
+        return;
+    }
+    /* ওপরের সারি */
+    gfx_fill_rect(S, cx, 0, cw, HEAD, P.page);
+    gfx_fill_rect(S, cx, HEAD - 1, cw, 1, P.line);
+    rm_avatar(S, FB, cx + 18, 13, 38, p->name, p->hex);
+    text_at(S, FB, cx + 66, 13, p->name, P.text);
+    {
+        char st[120];
+        if (typing_until > gfx_ticks_ms()) snprintf(st, sizeof(st), "typing...");
+        else snprintf(st, sizeof(st), "%s%s%s", p->connected ? "connected" : p->online ? "on this network" : "offline - messages wait until it is back",
+                      strcmp(p->ip, "-") ? "  -  " : "", strcmp(p->ip, "-") ? p->ip : "");
+        text_at(S, FS, cx + 66, 35, st, typing_until > gfx_ticks_ms() ? P.accent : P.text2);
+    }
+    if (rm_icon_button(u, RI_DELETE, u->w - 50, 16, 34, 32, 0, "Forget this device", hint)) { do_forget(p); return; }
+    if (rm_icon_button(u, RI_INFO, u->w - 90, 16, 34, 32, 0, "Verify safety number", hint)) do_verify(p);
+    if (strcmp(p->trust, "verified")) {
+        int bw = pill_w("Verify");
+        if (pill_button(u, u->w - 100 - bw, 19, "Verify", 0)) do_verify(p);
+    }
+
+    /* বার্তার জায়গা */
+    view = bot - top;
+    maxb = cw * 62 / 100;
+    if (maxb > 560) maxb = 560;
+    if (ui_hover(u, cx, top, cw, view) && u->wheel) { scroll_px += u->wheel * 60; at_bottom = 0; u->wheel = 0; }
+    if (at_bottom) scroll_px = content_h - view;
+    if (scroll_px > content_h - view) scroll_px = content_h - view;
+    if (scroll_px < 0) scroll_px = 0;
+    if (scroll_px >= content_h - view - 4) at_bottom = 1;
+    gfx_set_clip(S, cx, top, cw, view);
+    y = top + 16 - scroll_px;
+    for (i = 0; i < nitems; i++) {
+        struct item *it = &items[i];
+        int mine = it->kind == '>' || it->kind == 'o', h;
+        char day[64], tm[16];
+        fmt_day(it->t, day, sizeof(day));
+        if (strcmp(day, last_day)) {                /* দিনের ভাগ */
+            int tw = gfx_text_width(FS, day) + 20;
+            if (y > top - 40 && y < bot) {
+                rm_fill_rrect(S, cx + (cw - tw) / 2, y, tw, 22, 11, P.card);
+                text_at(S, FS, cx + (cw - tw) / 2 + 10, y + 3, day, P.text2);
+            }
+            y += 34;
+            snprintf(last_day, sizeof(last_day), "%s", day);
+        }
+        fmt_time(it->t, tm, sizeof(tm));
+        if (it->kind == 'o' || it->kind == 'i') {
+            int w = maxb < 300 ? maxb : 380, x = mine ? u->w - 24 - w : cx + 24;
+            h = file_card(u, it, x, y, w, 0);
+            if (y + h > top && y < bot) file_card(u, it, x, y, w, 1);
+            if (y + h + 16 > top && y < bot) text_at(S, FS, mine ? x + w - gfx_text_width(FS, tm) - 4 : x + 4, y + h + 3, tm, P.dim);
+            y += h + 26;
+            continue;
+        }
+        {
+            int nl = wrap(F, it->text, maxb - 28, starts, lens, 200), k, bw = 0, x, bh;
+            char seg[DL_TEXT_MAX + 1], meta[32];
+            for (k = 0; k < nl; k++) {
+                int tw;
+                memcpy(seg, it->text + starts[k], (size_t)lens[k]);
+                seg[lens[k]] = 0;
+                tw = gfx_text_width(F, seg);
+                if (tw > bw) bw = tw;
+            }
+            snprintf(meta, sizeof(meta), "%s%s", tm, mine ? (it->delivered ? "  \xE2\x9C\x93" : "  ...") : "");
+            if (bw < gfx_text_width(FS, meta) + 4) bw = gfx_text_width(FS, meta) + 4;
+            bw += 28;
+            bh = nl * lh + 16 + 18;
+            x = mine ? u->w - 24 - bw : cx + 24;
+            if (y + bh > top && y < bot) {
+                uint32_t bg = mine ? P.accent : P.card, fg = mine ? P.on_accent : P.text;
+                rm_fill_rrect(S, x, y, bw, bh, P.radius ? 14 : 0, bg);
+                if (!mine) rm_stroke_rrect(S, x, y, bw, bh, P.radius ? 14 : 0, P.line);
+                for (k = 0; k < nl; k++) {
+                    memcpy(seg, it->text + starts[k], (size_t)lens[k]);
+                    seg[lens[k]] = 0;
+                    text_at(S, F, x + 14, y + 8 + k * lh, seg, fg);
+                }
+                text_at(S, FS, x + bw - 14 - gfx_text_width(FS, meta), y + bh - 22, meta, mine ? rm_mix(P.on_accent, bg, 30) : P.dim);
+                if (ui_hover(u, x, y, bw, bh) && u->rpressed) {   /* ডান-ক্লিক = লেখা কপি */
+                    ui_clip_set(it->text, (int)strlen(it->text));
+                    say("Copied");
+                }
+            }
+            y += bh + 8;
+        }
+    }
+    if (nitems == 0) {
+        const char *t = strcmp(p->trust, "verified") ? "Say hello - and check the safety number with Verify." : "No messages yet.";
+        text_at(S, FS, cx + (cw - gfx_text_width(FS, t)) / 2, top + view / 2, t, P.text2);
+    }
+    content_h = y + scroll_px - top + 8;
+    gfx_reset_clip(S);
+
+    /* লেখার ঘর */
+    gfx_fill_rect(S, cx, bot, cw, COMP, P.page);
+    gfx_fill_rect(S, cx, bot, cw, 1, P.line);
+    if (rm_icon_button(u, RI_ATTACH, cx + 12, bot + 16, 36, 34, 0, "Send a file (or drop files on this window)", hint)) do_attach();
+    {
+        int tx = cx + 56, tw = cw - 56 - 64, r = ui_do_textbox(u, tx, bot + (COMP - UI_TEXTBOX_H) / 2, tw, compose, sizeof(compose));
+        static long last_typing;
+        if (r == 2) send_text();
+        else if (r == 1 && compose[0] && gfx_ticks_ms() - last_typing > 3000) {
+            dsend("TYPING", cur, NULL);
+            last_typing = gfx_ticks_ms();
+        }
+    }
+    if (rm_icon_button(u, RI_FORWARD, u->w - 52, bot + 16, 40, 34, compose[0] != 0, "Send (Enter)", hint)) send_text();
+}
+
+int gui_main(void)
+{
+    ui_ctx U, *u = &U;
+    long last_peers = 0;
+    if (gfx_init_window("rozDroplet", 960, 640) < 0) return -2;
+    if ((dfd = gui_open_daemon()) < 0) {
+        ui_msgbox("rozDroplet", "Could not start rozdropletd.", 0);
+        return 1;
+    }
+    fcntl(dfd, F_SETFL, fcntl(dfd, F_GETFL) | O_NONBLOCK);
+    ui_init(u);
+    F = gfx_font_system(0, 15);
+    FS = gfx_font_system(0, 13);
+    FBIG = gfx_font_system(0, 20);
+    FB = gfx_font_load_ttf("/usr/share/fonts/Inter-SemiBold.ttf", 15, 0);
+    if (!FS) FS = F;
+    if (!FBIG) FBIG = F;
+    if (!FB) FB = F;
+    dsend("WATCH", NULL, NULL);
+    dsend("ID", NULL, NULL);
+    ask_peers();
+    ask_list('X');
+    last_peers = gfx_ticks_ms();
+    while (ui_run(u)) {
+        const char *hint = NULL;
+        long now = gfx_ticks_ms();
+        rm_palette_update();
+        pump_daemon();
+        if ((need_peers && now - last_peers > 400) || now - last_peers > 10000) { ask_peers(); last_peers = now; }
+        if (need_hist) {
+            int keep = at_bottom;
+            load_history();
+            at_bottom = keep;
+            if (cur[0]) dsend("READ", cur, NULL);   /* খোলা থাকলে নতুনগুলোও পড়া */
+        }
+        if (u->drop) {                              /* ফাইল টেনে ছাড়া */
+            char **list;
+            int n = ui_drop_files(&list), i;
+            for (i = 0; i < n; i++) send_file(list[i]);
+            if (n > 0) ui_drop_free(list, n);
+        }
+        gfx_clear(u->s, P.page);
+        draw_sidebar(u, &hint);
+        draw_chat(u, &hint);
+        if (toast_until > now) {
+            int tw = gfx_text_width(FS, toast) + 28, tx = SIDE + (u->w - SIDE - tw) / 2;
+            rm_shadow(u->s, tx, u->h - COMP - 52, tw, 34, 17, 8, 60);
+            rm_fill_rrect(u->s, tx, u->h - COMP - 52, tw, 34, 17, P.dark ? GFX_RGB(60, 60, 64) : GFX_RGB(40, 40, 44));
+            text_at(u->s, FS, tx + 14, u->h - COMP - 44, toast, GFX_RGB(240, 240, 240));
+        } else if (hint) {
+            int tw = gfx_text_width(FS, hint) + 16;
+            int tx = u->mx + 12 + tw > u->w ? u->w - tw - 4 : u->mx + 12, ty = u->my + 22 > u->h - 26 ? u->my - 28 : u->my + 22;
+            rm_fill_rrect(u->s, tx, ty, tw, 24, 6, P.card);
+            rm_stroke_rrect(u->s, tx, ty, tw, 24, 6, P.line);
+            text_at(u->s, FS, tx + 8, ty + 4, hint, P.text);
+        }
+        if (u->key == 17) ui_quit(u);               /* Ctrl+Q */
+        if (u->key == GFX_KEY_F1) { const char *a[] = { "help", "rozdroplet", NULL }; ui_launch(a, NULL); }
+        u->tick_ms = dfd < 0 ? 0 : 150;              /* daemon-এর খবর দেখতে */
+    }
+    if (dfd >= 0) close(dfd);
+    return 0;
+}

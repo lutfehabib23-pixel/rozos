@@ -5,11 +5,16 @@
  * প্রোগ্রামগুলো (rozdroplet টার্মিনাল, পরে জানালা) কথা বলে /tmp/.rozdropletd দিয়ে — লাইনের প্রোটোকল
  * (নিচে client_cmd দেখুন)। একটা থ্রেড + poll; সংযোগ খোলা (connect) ছোট থ্রেডে।
  *
+ * ভাগ ২: ফাইল পাঠানো (প্রস্তাব → গ্রহণ → ২৫৬ KB জানালায় টুকরো → SHA-256 মিলিয়ে শেষ; ভাঙলে
+ * যেখানে থেমেছিল সেখান থেকে), প্যানেলে আইকন আর নতুন-গোনা (/tmp/.rozpanel/rozdroplet)।
+ *
  * ফাইল ($HOME/.config/rozdroplet, না থাকলে /home/.config/rozdroplet):
  *   identity  — X25519 গোপন চাবি (৩২ বাইট, 0600)
  *   name      — নিজের নাম
  *   peers     — চেনা যন্ত্র: "pubhex<TAB>trusted<TAB>name"
- *   history/<idhex>.log — "msTAB>|<|ATABmsgidTABtext"
+ *   history/<idhex>.log — "msTAB>|<|ATABmsgidTABtext"; ফাইল: o (পাঠানো) / i (আসা) "SIZE NAME",
+ *                          D (শেষ, text = পথ বা ""), X (হলো না, text = কারণ)
+ *   incoming/<tid>.part   — আসা ফাইলের অর্ধেক (আবার শুরুর জন্য); শেষে $HOME/Downloads/rozDroplet/NAME
  *   rozdropletd.log — খবর (-v ছাড়া)
  * পরীক্ষার জন্য env: ROZDROPLET_DIR, ROZDROPLET_SOCK, ROZDROPLET_PORT (TCP + শোনার UDP),
  *   ROZDROPLET_UDP_TO (যে UDP পোর্টে জানানো), ROZDROPLET_BCAST (ঠিকানা, ডিফল্ট 255.255.255.255) */
@@ -31,6 +36,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <bearssl.h>
 #include "noise.h"
 #include "proto.h"
 
@@ -40,6 +46,7 @@
 #define MAXPEND 256
 #define SEEN_IDS 64
 #define FRAME_MAX (NOISE_MAXMSG + 2)
+#define MAXXFER 32
 
 typedef struct {
     int used;
@@ -84,6 +91,26 @@ typedef struct {
     long t;
     char text[DL_TEXT_MAX + 1];
 } pending;
+
+/* ভাগ ২: একটা ফাইল পাঠানো/পাওয়া */
+enum { XS_OFFER, XS_ASK, XS_RUN, XS_DONE, XS_FAIL, XS_REJECT, XS_CANCEL };
+static const char *const xs_name[] = { "offer", "ask", "run", "done", "fail", "reject", "cancel" };
+typedef struct {
+    int used, out;                  /* out = 1: আমি পাঠাচ্ছি */
+    uint64_t tid;
+    uint8_t peer_id[16];
+    char name[200];                 /* ফাইলের নাম (পথ ছাড়া) */
+    char path[600];                 /* out: আসল ফাইল; in: .part, শেষে Downloads-এর পথ */
+    unsigned long long size, done, acked, last_prog;
+    int state, fd, done_sent;
+    br_sha256_context sha;
+    long last_ev, last_offer;
+} xfer;
+
+static xfer xfers[MAXXFER];
+static char dl_dir[400];                /* $HOME/Downloads/rozDroplet */
+static int panel_unread = -1;
+static long panel_at;
 
 static peer peers[MAXPEERS];
 static conn conns[MAXCONNS];
@@ -279,6 +306,21 @@ static void history_add(const peer *p, char dirc, uint64_t msgid, const char *te
     fclose(f);
 }
 
+/* ভাগ ২: একই ফাইলের প্রস্তাব আবার এলে (daemon আবার চালু হয়েছিল) ইতিহাসে দ্বিতীয় লাইন নয় */
+static int history_has(const peer *p, char dirc, uint64_t msgid)
+{
+    char path[520], hx[33], want[24], line[512];
+    FILE *f;
+    int found = 0;
+    dl_hex(p->id, 16, hx);
+    snprintf(path, sizeof(path), "%s/history/%s.log", dir, hx);
+    snprintf(want, sizeof(want), "\t%c\t%016llx\t", dirc, (unsigned long long)msgid);
+    if (!(f = fopen(path, "r"))) return 0;
+    while (!found && fgets(line, sizeof(line), f)) if (strstr(line, want)) found = 1;
+    fclose(f);
+    return found;
+}
+
 /* ---------------- প্রোগ্রামদের খবর ---------------- */
 static void client_send(client *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void client_send(client *c, const char *fmt, ...)
@@ -378,11 +420,15 @@ static uint64_t msg_id(const uint8_t *b)
 
 static int conn_send_msg(conn *c, const uint8_t *plain, size_t n)
 {
-    uint8_t out[DL_TEXT_MAX + 512];
+    static uint8_t out[NOISE_MAXMSG];
     int m = noise_encrypt(&c->tx, NULL, 0, plain, n, out, sizeof(out));
     if (m < 0) return -1;
     return frame_send(c, out, m);
 }
+
+static void xfer_conn_lost(int pi);
+static void xfer_conn_ready(int pi);
+static void xfer_msg(int pi, const uint8_t *b, size_t n);
 
 static void conn_close(int ci, const char *why)
 {
@@ -391,6 +437,7 @@ static void conn_close(int ci, const char *why)
     if (c->state == C_READY && c->peer >= 0 && peers[c->peer].conn == ci) {
         char hx[33];
         peers[c->peer].conn = -1;
+        xfer_conn_lost(c->peer);
         peer_hex(&peers[c->peer], hx);
         BROADCAST("PEERDOWN\t%s\t%s", hx, peers[c->peer].name);
     }
@@ -500,6 +547,7 @@ static void conn_ready(int ci, const uint8_t *hello, size_t hlen)
     BROADCAST("PEERUP\t%s\t%s", hx, p->name);
     logf_("connected to %s (%s)", p->name, p->trusted ? "verified" : "not verified");
     flush_pending(pi);
+    xfer_conn_ready(pi);                            /* ভাগ ২: না-শেষ ফাইল আবার প্রস্তাব */
 }
 
 static void handle_msg(int ci, const uint8_t *b, size_t n)
@@ -569,7 +617,9 @@ static void handle_msg(int ci, const uint8_t *b, size_t n)
     case DLM_BYE:
         conn_close(ci, NULL);
         break;
-    default:                                        /* অজানা (নতুন সংস্করণের) — চুপচাপ বাদ */
+    default:
+        if (b[0] >= DLM_FOFFER && b[0] <= DLM_FCANCEL) xfer_msg(c->peer, b, n);   /* ভাগ ২: ফাইল */
+        /* অজানা (নতুন সংস্করণের) — চুপচাপ বাদ */
         break;
     }
 }
@@ -689,6 +739,10 @@ static int has_pending(const uint8_t id[16])
 {
     int i;
     for (i = 0; i < MAXPEND; i++) if (pend[i].used && !memcmp(pend[i].id, id, 16)) return 1;
+    for (i = 0; i < MAXXFER; i++)                   /* ভাগ ২: না-শেষ ফাইলের জন্যও সংযোগ চাই */
+        if (xfers[i].used && !memcmp(xfers[i].peer_id, id, 16) &&
+            (xfers[i].out ? xfers[i].state == XS_OFFER || xfers[i].state == XS_RUN : xfers[i].state == XS_RUN))
+            return 1;
     return 0;
 }
 
@@ -724,6 +778,427 @@ static void udp_readable(void)
     }
     if (b[5] & DL_DISC_ASK) send_announce(a.sin_addr.s_addr, 0);   /* নতুন যে এল তাকে সরাসরি জানানো */
     if (has_pending(p->id)) try_connect_peer(pi);
+}
+
+/* ================= ভাগ ২: ফাইল ================= */
+static int peer_by_id(const uint8_t id[16])
+{
+    int i;
+    for (i = 0; i < MAXPEERS; i++) if (peers[i].used && !memcmp(peers[i].id, id, 16)) return i;
+    return -1;
+}
+
+static conn *peer_conn(int pi)
+{
+    if (pi < 0 || peers[pi].conn < 0) return NULL;
+    return conns[peers[pi].conn].used && conns[peers[pi].conn].state == C_READY ? &conns[peers[pi].conn] : NULL;
+}
+
+static void put64(uint8_t *b, unsigned long long v)
+{
+    int k;
+    for (k = 0; k < 8; k++) b[k] = (uint8_t)(v >> (56 - 8 * k));
+}
+
+static unsigned long long get64(const uint8_t *b)
+{
+    unsigned long long v = 0;
+    int k;
+    for (k = 0; k < 8; k++) v = (v << 8) | b[k];
+    return v;
+}
+
+static xfer *xfer_find(uint64_t tid, const uint8_t peer_id[16], int out)
+{
+    int i;
+    for (i = 0; i < MAXXFER; i++)
+        if (xfers[i].used && xfers[i].tid == tid && xfers[i].out == out && !memcmp(xfers[i].peer_id, peer_id, 16))
+            return &xfers[i];
+    return NULL;
+}
+
+static xfer *xfer_new(void)
+{
+    int i, old = -1;
+    for (i = 0; i < MAXXFER; i++) if (!xfers[i].used) break;
+    if (i == MAXXFER)                               /* ভর্তি: শেষ হয়ে যাওয়া পুরোনোটা */
+        for (i = 0; i < MAXXFER; i++)
+            if (xfers[i].state >= XS_DONE && (old < 0 || xfers[i].last_ev < xfers[old].last_ev)) old = i;
+    if (i == MAXXFER) { if (old < 0) return NULL; i = old; }
+    memset(&xfers[i], 0, sizeof(xfers[i]));
+    xfers[i].used = 1;
+    xfers[i].fd = -1;
+    return &xfers[i];
+}
+
+static void xfer_event(xfer *x, int force)
+{
+    char hx[33], en[420], ep[1300];
+    long t = now_ms();
+    if (!force && t - x->last_ev < 300) return;     /* অগ্রগতি সেকেন্ডে ~৩ বার */
+    x->last_ev = t;
+    dl_hex(x->peer_id, 16, hx);
+    dl_esc(x->name, en, sizeof(en));
+    dl_esc(x->path, ep, sizeof(ep));
+    BROADCAST("XFER\t%016llx\t%s\t%s\t%s\t%llu\t%llu\t%s\t%s", (unsigned long long)x->tid, hx, x->out ? "out" : "in",
+              xs_name[x->state], x->done, x->size, en, ep);
+}
+
+static void xfer_hist(xfer *x, char kind, const char *text)
+{
+    int pi = peer_by_id(x->peer_id);
+    if (pi >= 0) history_add(&peers[pi], kind, x->tid, text);
+}
+
+static void xfer_finish(xfer *x, int state, const char *why)
+{
+    if (x->fd >= 0) { close(x->fd); x->fd = -1; }
+    x->state = state;
+    if (state == XS_DONE) xfer_hist(x, 'D', x->out ? "" : x->path);
+    else xfer_hist(x, 'X', why ? why : xs_name[state]);
+    xfer_event(x, 1);
+}
+
+static int send_simple(conn *c, int type, uint64_t ref, int tag, const void *v, size_t vl)
+{
+    uint8_t b[64], rb[8];
+    size_t o = msg_head(b, type, rand64());
+    put64(rb, ref);
+    o = tlv_put(b, o, sizeof(b), DLT_REF, rb, 8);
+    if (tag) o = tlv_put(b, o, sizeof(b), tag, v, vl);
+    return conn_send_msg(c, b, o);
+}
+
+static void xfer_send_offer(xfer *x)
+{
+    conn *c = peer_conn(peer_by_id(x->peer_id));
+    uint8_t b[400], sz[8];
+    size_t o;
+    if (!c) return;
+    o = msg_head(b, DLM_FOFFER, x->tid);
+    o = tlv_put(b, o, sizeof(b), DLT_FNAME, x->name, strlen(x->name));
+    put64(sz, x->size);
+    o = tlv_put(b, o, sizeof(b), DLT_FSIZE, sz, 8);
+    conn_send_msg(c, b, o);
+    x->last_offer = now_ms();
+    logf_("offered %s (%llu bytes)", x->name, x->size);
+}
+
+/* SHA-256 আবার গোনা: ফাইলের প্রথম n বাইট (আবার শুরুর আগে) */
+static int hash_prefix(int fd, br_sha256_context *h, unsigned long long n)
+{
+    static uint8_t buf[65536];
+    br_sha256_init(h);
+    if (lseek(fd, 0, SEEK_SET) < 0) return -1;
+    while (n > 0) {
+        ssize_t r = read(fd, buf, n > sizeof(buf) ? sizeof(buf) : (size_t)n);
+        if (r <= 0) return -1;
+        br_sha256_update(h, buf, (size_t)r);
+        n -= (unsigned long long)r;
+    }
+    return 0;
+}
+
+/* সংযোগ গেলে: চলতি পাঠানো আবার "প্রস্তাব" অবস্থায় — পরের সংযোগে যেখানে থেমেছিল সেখান থেকে */
+static void xfer_conn_lost(int pi)
+{
+    int i;
+    for (i = 0; i < MAXXFER; i++) {
+        xfer *x = &xfers[i];
+        if (!x->used || memcmp(x->peer_id, peers[pi].id, 16)) continue;
+        if (x->out && x->state == XS_RUN) {
+            if (x->fd >= 0) { close(x->fd); x->fd = -1; }
+            x->state = XS_OFFER;
+            x->done_sent = 0;
+            xfer_event(x, 1);
+        }
+    }
+}
+
+/* সংযোগ হলে: আমার না-শেষ প্রস্তাবগুলো আবার */
+static void xfer_conn_ready(int pi)
+{
+    int i;
+    for (i = 0; i < MAXXFER; i++)
+        if (xfers[i].used && xfers[i].out && xfers[i].state == XS_OFFER && !memcmp(xfers[i].peer_id, peers[pi].id, 16))
+            xfer_send_offer(&xfers[i]);
+}
+
+static int dir_part_path(uint64_t tid, char *out, size_t n)
+{
+    return snprintf(out, n, "%s/incoming/%016llx.part", dir, (unsigned long long)tid) < (int)n ? 0 : -1;
+}
+
+/* নিরাপদ নাম: পথ, শুরুর বিন্দু আর নিয়ন্ত্রণ-অক্ষর বাদ */
+static void safe_name(const uint8_t *v, size_t l, char *out, size_t n)
+{
+    size_t i, o = 0;
+    for (i = 0; i < l && o + 1 < n; i++) {
+        uint8_t ch = v[i];
+        if (ch == '/' || ch == '\\' || ch < 32 || ch == 127) ch = '_';
+        if (o == 0 && ch == '.') ch = '_';
+        out[o++] = (char)ch;
+    }
+    out[o] = 0;
+    if (!out[0]) snprintf(out, n, "file");
+}
+
+static void final_path(const char *name, char *out, size_t n)
+{
+    struct stat st;
+    int k;
+    const char *dot = strrchr(name, '.');
+    int base = dot && dot != name ? (int)(dot - name) : (int)strlen(name);
+    snprintf(out, n, "%s/%s", dl_dir, name);
+    for (k = 1; stat(out, &st) == 0 && k < 1000; k++)
+        snprintf(out, n, "%s/%.*s (%d)%s", dl_dir, base, name, k, dot && dot != name ? dot : "");
+}
+
+/* আমার দিকের গ্রহণ: .part থেকে যতটা আছে তার পর থেকে */
+static void xfer_accept(xfer *x)
+{
+    conn *c = peer_conn(peer_by_id(x->peer_id));
+    uint8_t ob[8];
+    struct stat st;
+    if (x->fd < 0) {
+        mkdirs(dl_dir);
+        x->fd = open(x->path, O_RDWR | O_CREAT, 0600);
+        if (x->fd < 0) { xfer_finish(x, XS_FAIL, "cannot write the file"); return; }
+        x->done = fstat(x->fd, &st) == 0 && (unsigned long long)st.st_size <= x->size ? (unsigned long long)st.st_size : 0;
+        if (x->done && hash_prefix(x->fd, &x->sha, x->done) < 0) x->done = 0;
+        if (!x->done) { br_sha256_init(&x->sha); if (ftruncate(x->fd, 0) < 0) { /* নতুন ফাইল — খালিই */ } }
+        lseek(x->fd, (off_t)x->done, SEEK_SET);
+        x->last_prog = x->done;
+        if (x->done) logf_("resuming %s at %llu bytes", x->name, x->done);
+    }
+    x->state = XS_RUN;
+    xfer_event(x, 1);
+    if (!c) return;                                 /* সংযোগ এলে প্রস্তাব আবার আসবে, তখন পাঠানো */
+    put64(ob, x->done);
+    send_simple(c, DLM_FACCEPT, x->tid, DLT_OFFSET, ob, 8);
+}
+
+/* পাঠানোর দিক: জানালা অনুযায়ী কয়েকটা টুকরো; ফেরত 1 = আরো কাজ বাকি (poll অপেক্ষা ছোট) */
+static int xfer_pump(void)
+{
+    static uint8_t b[DL_CHUNK + 64], data[DL_CHUNK];
+    int i, busy = 0;
+    for (i = 0; i < MAXXFER; i++) {
+        xfer *x = &xfers[i];
+        conn *c;
+        int n;
+        if (!x->used || !x->out) continue;
+        if (x->state == XS_OFFER) {                 /* প্রস্তাব হারাতে পারে (দুই সংযোগ একসাথে) — ১৫ সেকেন্ডে আবার */
+            if (now_ms() - x->last_offer >= 15000) xfer_send_offer(x);
+            continue;
+        }
+        if (x->state != XS_RUN) continue;
+        c = peer_conn(peer_by_id(x->peer_id));
+        if (!c) continue;
+        for (n = 0; n < 4 && x->done < x->size && x->done - x->acked < DL_WINDOW; n++) {
+            size_t want = x->size - x->done > DL_CHUNK ? DL_CHUNK : (size_t)(x->size - x->done), o;
+            ssize_t r = read(x->fd, data, want);
+            uint8_t ob[8];
+            if (r <= 0) { send_simple(c, DLM_FCANCEL, x->tid, 0, NULL, 0); xfer_finish(x, XS_FAIL, "cannot read the file"); break; }
+            br_sha256_update(&x->sha, data, (size_t)r);
+            o = msg_head(b, DLM_FCHUNK, x->tid);
+            put64(ob, x->done);
+            o = tlv_put(b, o, sizeof(b), DLT_OFFSET, ob, 8);
+            o = tlv_put(b, o, sizeof(b), DLT_DATA, data, (size_t)r);
+            if (conn_send_msg(c, b, o) < 0) { conn_close(peers[peer_by_id(x->peer_id)].conn, "send"); break; }
+            x->done += (unsigned long long)r;
+        }
+        if (!x->used || x->state != XS_RUN || !peer_conn(peer_by_id(x->peer_id))) continue;
+        if (x->done >= x->size && !x->done_sent) {  /* সব গেছে: পুরো ফাইলের hash */
+            uint8_t h[32];
+            size_t o;
+            br_sha256_out(&x->sha, h);
+            o = msg_head(b, DLM_FDONE, x->tid);
+            o = tlv_put(b, o, sizeof(b), DLT_SHA256, h, 32);
+            conn_send_msg(c, b, o);
+            x->done_sent = 1;
+        }
+        xfer_event(x, 0);
+        if (x->done < x->size && x->done - x->acked < DL_WINDOW) busy = 1;
+    }
+    return busy;
+}
+
+/* বার্তা (handle_msg থেকে) */
+static void xfer_msg(int pi, const uint8_t *b, size_t n)
+{
+    peer *p = &peers[pi];
+    conn *c = peer_conn(pi);
+    uint64_t id = msg_id(b), ref = 0;
+    size_t l = 0;
+    const uint8_t *v = tlv_get(b, n, DLT_REF, &l);
+    xfer *x;
+    if (v && l == 8) ref = get64(v);
+    switch (b[0]) {
+    case DLM_FOFFER: {
+        const uint8_t *nm = tlv_get(b, n, DLT_FNAME, &l);
+        size_t sl = 0;
+        const uint8_t *sz = tlv_get(b, n, DLT_FSIZE, &sl);
+        char name[200], text[260];
+        if (!nm || !sz || sl != 8) return;
+        logf_("%s offers a file (%llu bytes)", p->name, get64(sz));
+        x = xfer_find(id, p->id, 0);
+        if (x) {                                    /* একই ফাইল আবার: সংযোগ ভেঙেছিল */
+            if (x->state == XS_RUN) xfer_accept(x);
+            else if (x->state == XS_DONE && c) { uint8_t ok = 1; send_simple(c, DLM_FRESULT, id, DLT_OK, &ok, 1); }
+            else if (x->state == XS_REJECT && c) send_simple(c, DLM_FREJECT, id, 0, NULL, 0);
+            return;
+        }
+        if (!(x = xfer_new())) { if (c) send_simple(c, DLM_FREJECT, id, 0, NULL, 0); return; }
+        safe_name(nm, l, name, sizeof(name));
+        x->out = 0;
+        x->tid = id;
+        memcpy(x->peer_id, p->id, 16);
+        snprintf(x->name, sizeof(x->name), "%s", name);
+        x->size = get64(sz);
+        dir_part_path(id, x->path, sizeof(x->path));
+        {
+            struct stat st;                         /* আগে অর্ধেক এসেছিল? (daemon আবার চালু হয়েছিল) */
+            if (stat(x->path, &st) == 0 && (unsigned long long)st.st_size <= x->size) x->done = (unsigned long long)st.st_size;
+        }
+        x->state = XS_ASK;
+        snprintf(text, sizeof(text), "%llu %s", x->size, x->name);
+        if (!history_has(p, 'i', id)) { history_add(p, 'i', id, text); p->unread++; }
+        xfer_event(x, 1);
+        break;
+    }
+    case DLM_FACCEPT: {
+        size_t ol = 0;
+        const uint8_t *ov = tlv_get(b, n, DLT_OFFSET, &ol);
+        unsigned long long off = ov && ol == 8 ? get64(ov) : 0;
+        x = xfer_find(ref, p->id, 1);
+        if (!x || (x->state != XS_OFFER && x->state != XS_RUN)) { if (c) send_simple(c, DLM_FCANCEL, ref, 0, NULL, 0); return; }
+        if (off > x->size) off = 0;
+        if (x->fd >= 0) close(x->fd);
+        x->fd = open(x->path, O_RDONLY);
+        if (x->fd < 0 || hash_prefix(x->fd, &x->sha, off) < 0) {
+            if (c) send_simple(c, DLM_FCANCEL, ref, 0, NULL, 0);
+            xfer_finish(x, XS_FAIL, "cannot read the file");
+            return;
+        }
+        x->done = x->acked = off;
+        x->done_sent = 0;
+        x->state = XS_RUN;
+        xfer_event(x, 1);
+        break;
+    }
+    case DLM_FREJECT:
+        if ((x = xfer_find(ref, p->id, 1)) && x->state < XS_DONE) xfer_finish(x, XS_REJECT, "declined");
+        break;
+    case DLM_FCANCEL:
+        if ((x = xfer_find(ref, p->id, 1)) && x->state < XS_DONE) xfer_finish(x, XS_CANCEL, "cancelled");
+        if ((x = xfer_find(ref, p->id, 0)) && x->state < XS_DONE) xfer_finish(x, XS_CANCEL, "cancelled");
+        break;
+    case DLM_FCHUNK: {
+        size_t ol = 0, dl = 0;
+        const uint8_t *ov = tlv_get(b, n, DLT_OFFSET, &ol), *d = tlv_get(b, n, DLT_DATA, &dl);
+        x = xfer_find(id, p->id, 0);
+        if (!x || x->state != XS_RUN || x->fd < 0 || !ov || ol != 8 || !d) return;
+        if (get64(ov) != x->done || x->done + dl > x->size) return;     /* পুরোনো/ভুল টুকরো — বাদ */
+        if (write(x->fd, d, dl) != (ssize_t)dl) {
+            if (c) send_simple(c, DLM_FCANCEL, id, 0, NULL, 0);
+            xfer_finish(x, XS_FAIL, "disk full?");
+            return;
+        }
+        br_sha256_update(&x->sha, d, dl);
+        x->done += dl;
+        if (c && (x->done - x->last_prog >= DL_WINDOW / 4 || x->done == x->size)) {
+            uint8_t ob[8];
+            put64(ob, x->done);
+            send_simple(c, DLM_FPROGRESS, id, DLT_OFFSET, ob, 8);
+            x->last_prog = x->done;
+        }
+        xfer_event(x, 0);
+        break;
+    }
+    case DLM_FPROGRESS: {
+        size_t ol = 0;
+        const uint8_t *ov = tlv_get(b, n, DLT_OFFSET, &ol);
+        if ((x = xfer_find(ref, p->id, 1)) && ov && ol == 8 && x->state == XS_RUN) {
+            unsigned long long a = get64(ov);
+            if (a > x->acked && a <= x->done) x->acked = a;
+        }
+        break;
+    }
+    case DLM_FDONE: {
+        size_t hl = 0;
+        const uint8_t *h = tlv_get(b, n, DLT_SHA256, &hl);
+        uint8_t mine[32], ok;
+        char dest[600];
+        x = xfer_find(id, p->id, 0);
+        if (!x || x->state != XS_RUN || !h || hl != 32) return;
+        br_sha256_out(&x->sha, mine);
+        ok = x->done == x->size && !memcmp(mine, h, 32);
+        if (c) send_simple(c, DLM_FRESULT, id, DLT_OK, &ok, 1);
+        close(x->fd);
+        x->fd = -1;
+        if (!ok) { unlink(x->path); x->done = 0; xfer_finish(x, XS_FAIL, "the file arrived damaged - send it again"); return; }
+        mkdirs(dl_dir);
+        final_path(x->name, dest, sizeof(dest));
+        if (rename(x->path, dest) == 0) snprintf(x->path, sizeof(x->path), "%s", dest);
+        p->unread++;
+        xfer_finish(x, XS_DONE, NULL);
+        logf_("received %s (%llu bytes) from %s", x->name, x->size, p->name);
+        break;
+    }
+    case DLM_FRESULT: {
+        size_t kl = 0;
+        const uint8_t *k = tlv_get(b, n, DLT_OK, &kl);
+        if ((x = xfer_find(ref, p->id, 1)) && (x->state == XS_RUN || x->state == XS_OFFER)) {
+            if (k && kl == 1 && k[0] == 1) { x->done = x->acked = x->size; xfer_finish(x, XS_DONE, NULL); }
+            else xfer_finish(x, XS_FAIL, "the file arrived damaged - send it again");
+        }
+        break;
+    }
+    }
+}
+
+static void xfer_list(client *c)
+{
+    int i;
+    for (i = 0; i < MAXXFER; i++)
+        if (xfers[i].used) {
+            char hx[33], en[420], ep[1300];
+            xfer *x = &xfers[i];
+            dl_hex(x->peer_id, 16, hx);
+            dl_esc(x->name, en, sizeof(en));
+            dl_esc(x->path, ep, sizeof(ep));
+            client_send(c, "FILE\t%016llx\t%s\t%s\t%s\t%llu\t%llu\t%s\t%s", (unsigned long long)x->tid, hx,
+                        x->out ? "out" : "in", xs_name[x->state], x->done, x->size, en, ep);
+        }
+    client_send(c, "END");
+}
+
+static xfer *xfer_by_tid(const char *s)
+{
+    unsigned long long t = strtoull(s, NULL, 16);
+    int i;
+    for (i = 0; i < MAXXFER; i++) if (xfers[i].used && xfers[i].tid == t) return &xfers[i];
+    return NULL;
+}
+
+/* প্যানেলের আইকন: না-পড়া বার্তা + গ্রহণের অপেক্ষার ফাইল */
+static void panel_update(int force)
+{
+    int i, n = 0;
+    long t = now_ms();
+    FILE *f;
+    for (i = 0; i < MAXPEERS; i++) if (peers[i].used) n += peers[i].unread;
+    if (!force && n == panel_unread && t - panel_at < 600000) return;   /* ১০ মিনিটে একবার নতুন (পুরোনো applet লুকায়) */
+    panel_unread = n;
+    panel_at = t;
+    mkdir("/tmp/.rozpanel", 0755);
+    f = fopen("/tmp/.rozpanel/rozdroplet.tmp", "w");
+    if (!f) return;
+    fprintf(f, "icon=/usr/share/icons/rozdroplet-tray.png\nclick=rozdroplet\n");
+    if (n) fprintf(f, "text=%d\n", n);                /* নতুন বার্তা/ফাইলের সংখ্যা */
+    fclose(f);
+    rename("/tmp/.rozpanel/rozdroplet.tmp", "/tmp/.rozpanel/rozdroplet");
 }
 
 /* ---------------- প্রোগ্রামের কমান্ড ---------------- */
@@ -842,6 +1317,68 @@ static void client_cmd(client *c, char *line)
         if ((pi = find_peer(f[1])) < 0) { client_send(c, "ERR\tno such peer: %s", f[1]); return; }
         peer_hex(&peers[pi], hx);
         client_send(c, "PATH\t%s/history/%s.log\t%s", dir, hx, peers[pi].name);
+    } else if (!strcmp(f[0], "SENDFILE") && nf >= 3) {           /* ভাগ ২ */
+        struct stat st;
+        xfer *x;
+        const char *base;
+        uint8_t h[32];
+        br_sha256_context tc;
+        char text[260];
+        if ((pi = find_peer(f[1])) < 0) { client_send(c, pi == -2 ? "ERR\tmore than one matches %s" : "ERR\tno such peer: %s", f[1]); return; }
+        dl_unesc(f[2]);
+        if (stat(f[2], &st) < 0 || !S_ISREG(st.st_mode)) { client_send(c, "ERR\tnot a file: %s", f[2]); return; }
+        if (!(x = xfer_new())) { client_send(c, "ERR\ttoo many files at once"); return; }
+        base = strrchr(f[2], '/');
+        base = base ? base + 1 : f[2];
+        x->out = 1;
+        memcpy(x->peer_id, peers[pi].id, 16);
+        snprintf(x->name, sizeof(x->name), "%s", base);
+        snprintf(x->path, sizeof(x->path), "%s", f[2]);
+        x->size = (unsigned long long)st.st_size;
+        br_sha256_init(&tc);                        /* tid: একই ফাইল আবার পাঠালে একই (অপর দিকে আবার শুরু) */
+        br_sha256_update(&tc, my_pub, 32);
+        br_sha256_update(&tc, x->name, strlen(x->name));
+        br_sha256_update(&tc, &x->size, sizeof(x->size));
+        br_sha256_update(&tc, &st.st_mtime, sizeof(st.st_mtime));
+        br_sha256_out(&tc, h);
+        x->tid = get64(h);
+        {
+            int k;
+            for (k = 0; k < MAXXFER; k++)           /* একই tid আগের পাঠানো থাকলে সেটা সরিয়ে */
+                if (&xfers[k] != x && xfers[k].used && xfers[k].out && xfers[k].tid == x->tid &&
+                    !memcmp(xfers[k].peer_id, x->peer_id, 16)) {
+                    if (xfers[k].fd >= 0) close(xfers[k].fd);
+                    xfers[k].used = 0;
+                }
+        }
+        x->state = XS_OFFER;
+        snprintf(text, sizeof(text), "%llu %s", x->size, x->name);
+        history_add(&peers[pi], 'o', x->tid, text);
+        client_send(c, "FILESENT\t%016llx\t%s", (unsigned long long)x->tid, peers[pi].conn >= 0 ? "now" : "queued");
+        xfer_event(x, 1);
+        if (peer_conn(pi)) xfer_send_offer(x);
+        else try_connect_peer(pi);
+    } else if ((!strcmp(f[0], "ACCEPT") || !strcmp(f[0], "REJECT") || !strcmp(f[0], "CANCEL")) && nf >= 2) {
+        xfer *x = xfer_by_tid(f[1]);
+        conn *pc;
+        if (!x) { client_send(c, "ERR\tno such file transfer %s", f[1]); return; }
+        pc = peer_conn(peer_by_id(x->peer_id));
+        if (f[0][0] == 'A') {
+            if (x->out || (x->state != XS_ASK && x->state != XS_FAIL)) { client_send(c, "ERR\tnothing to accept"); return; }
+            xfer_accept(x);
+        } else if (f[0][0] == 'R') {
+            if (x->out || x->state != XS_ASK) { client_send(c, "ERR\tnothing to decline"); return; }
+            if (pc) send_simple(pc, DLM_FREJECT, x->tid, 0, NULL, 0);
+            xfer_finish(x, XS_REJECT, "declined");
+        } else {
+            if (x->state >= XS_DONE) { client_send(c, "ERR\talready finished"); return; }
+            if (pc) send_simple(pc, DLM_FCANCEL, x->tid, 0, NULL, 0);
+            if (!x->out) unlink(x->path);           /* অর্ধেক আসা ফাইল ফেলে দেওয়া */
+            xfer_finish(x, XS_CANCEL, "cancelled");
+        }
+        client_send(c, "OK");
+    } else if (!strcmp(f[0], "XFERS")) {
+        xfer_list(c);
     } else if (!strcmp(f[0], "STOP")) {
         client_send(c, "OK");
         quit = 1;
@@ -919,13 +1456,17 @@ int main(int argc, char **argv)
         char h[500];
         path_of(h, sizeof(h), "history");
         mkdir(h, 0700);
+        path_of(h, sizeof(h), "incoming");         /* ভাগ ২ */
+        mkdir(h, 0700);
     }
+    snprintf(dl_dir, sizeof(dl_dir), "%s/Downloads/rozDroplet", (e = getenv("HOME")) && *e ? e : "/home");
     if (!verbose) {                                     /* খবর ফাইলে (শেষ ~২৫৬ KB); -v = পর্দায় */
         char lp[500];
         struct stat st;
         path_of(lp, sizeof(lp), "rozdropletd.log");
         if (stat(lp, &st) == 0 && st.st_size > 256 * 1024) unlink(lp);
         if (!freopen(lp, "a", stderr)) { /* না পারলে আগের মতো */ }
+        setvbuf(stderr, NULL, _IONBF, 0);              /* প্রতিটা লাইন সাথে সাথে ফাইলে */
     }
     if (load_identity() < 0) { logf_("cannot read or create the identity in %s", dir); return 1; }
     load_peers();
@@ -945,7 +1486,7 @@ int main(int argc, char **argv)
         for (i = 0; i < MAXCONNS; i++) if (conns[i].used) { pf[np].fd = conns[i].fd; pf[np].events = POLLIN; map[np++] = i; }
         for (i = 0; i < MAXCLIENTS; i++) if (clients[i].used) { pf[np].fd = clients[i].fd; pf[np].events = POLLIN; map[np++] = 1000 + i; }
         for (i = 0; i < np; i++) pf[i].revents = 0;
-        poll(pf, (unsigned)np, 1000);
+        poll(pf, (unsigned)np, xfer_pump() ? 0 : 1000);  /* ভাগ ২: পাঠানোর কাজ থাকলে অপেক্ষা নয় */
         for (i = 0; i < np; i++) {
             if (!pf[i].revents) continue;
             if (map[i] == -1) udp_readable();
@@ -970,6 +1511,7 @@ int main(int argc, char **argv)
             } else if (conns[map[i]].used) conn_readable(map[i]);
         }
         t = now_ms();
+        panel_update(0);
         if (t - last_ann >= 5000) {                     /* ৫ সেকেন্ডে একবার জানানো */
             send_announce(bcast_addr, 0);
             last_ann = t;
@@ -996,6 +1538,8 @@ int main(int argc, char **argv)
         if (conns[i].state == C_READY) conn_send_msg(&conns[i], b, o);
         conn_close(i, NULL);
     }
+    for (i = 0; i < MAXXFER; i++) if (xfers[i].used && xfers[i].fd >= 0) close(xfers[i].fd);
+    unlink("/tmp/.rozpanel/rozdroplet");            /* প্যানেল থেকে সরানো */
     unlink(sockpath);
     dl_wipe(my_priv, sizeof(my_priv));
     return 0;

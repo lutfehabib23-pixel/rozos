@@ -6,7 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 
-#define DL_VERSION      "1.0.0"
+#define DL_VERSION      "1.1.0"
 #define DL_PORT         47474             /* UDP খোঁজা আর TCP সংযোগ — দুটোই */
 #define DL_PROLOGUE     "rozDroplet/1"
 #define DL_MAGIC        "RZDL"
@@ -24,12 +24,23 @@ enum {
     DLM_PING = 4,
     DLM_PONG = 5,
     DLM_TYPING = 6,
-    DLM_BYE = 7
-    /* 16–31: ফাইল (ধাপ ২) */
+    DLM_BYE = 7,
+    /* ভাগ ২: ফাইল — বার্তার id = ফাইল পাঠানোর id (tid), নইলে ref = tid */
+    DLM_FOFFER = 16,                      /* id = tid; FNAME, FSIZE */
+    DLM_FACCEPT = 17,                     /* ref = tid; OFFSET (এখান থেকে — আবার শুরু) */
+    DLM_FREJECT = 18,                     /* ref = tid */
+    DLM_FCHUNK = 19,                      /* id = tid; OFFSET, DATA */
+    DLM_FPROGRESS = 20,                   /* ref = tid; OFFSET = এ পর্যন্ত পাওয়া (জানালা এগোয়) */
+    DLM_FDONE = 21,                       /* id = tid; SHA256 (পুরো ফাইলের) */
+    DLM_FRESULT = 22,                     /* ref = tid; OK (1 বাইট: 1 = মিলেছে) */
+    DLM_FCANCEL = 23                      /* ref = tid (যেকোনো দিক) */
 };
 enum {
-    DLT_NAME = 1, DLT_TEXT = 2, DLT_REF = 3, DLT_TIME = 4, DLT_DEVICE = 5, DLT_VERSION = 6
+    DLT_NAME = 1, DLT_TEXT = 2, DLT_REF = 3, DLT_TIME = 4, DLT_DEVICE = 5, DLT_VERSION = 6,
+    DLT_FNAME = 10, DLT_FSIZE = 11, DLT_SHA256 = 12, DLT_OFFSET = 14, DLT_DATA = 15, DLT_OK = 16
 };
+#define DL_CHUNK   49152                  /* একটা টুকরো */
+#define DL_WINDOW  (256 * 1024)           /* না-নিশ্চিত হওয়া সর্বোচ্চ */
 
 /* daemon ↔ প্রোগ্রাম: এক লাইনে এক বার্তা, ঘর ট্যাবে আলাদা; লেখার ভেতরের \ ট্যাব নতুন-লাইন ঢাকা থাকে */
 static inline void dl_esc(const char *in, char *out, size_t cap)
@@ -94,4 +105,27 @@ static inline int dl_unhex(const char *s, uint8_t *b, size_t n)
     }
     return 0;
 }
+
+/* ভাগ ২: স্থানীয় সময় — ডেস্কটপের ঘড়ির মতো /etc/rozos.conf-এর utc_offset (+06:00), সেকেন্ডে */
+static inline long dl_utc_offset(void)
+{
+    static long cached = -999999;
+    char line[200];
+    FILE *f;
+    if (cached != -999999) return cached;
+    cached = 0;
+    if (!(f = fopen("/etc/rozos.conf", "r"))) return 0;
+    while (fgets(line, sizeof(line), f))
+        if (!strncmp(line, "utc_offset=", 11)) {
+            const char *p = line + 11;
+            int sign = 1, h = 0, m = 0;
+            if (*p == '-') { sign = -1; p++; } else if (*p == '+') p++;
+            while (*p >= '0' && *p <= '9') h = h * 10 + (*p++ - '0');
+            if (*p == ':') { p++; while (*p >= '0' && *p <= '9') m = m * 10 + (*p++ - '0'); }
+            cached = sign * (h * 3600L + m * 60L);
+        }
+    fclose(f);
+    return cached;
+}
+
 #endif
