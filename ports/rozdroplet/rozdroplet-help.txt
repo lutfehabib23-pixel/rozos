@@ -1,0 +1,37 @@
+# rozDroplet - messages between rozOS computers (package)
+`rozpkg install rozdroplet`  - part 1: the same network (LAN), the terminal.
+(The window, files and the internet come in the next parts.)
+
+Everything between two computers is end-to-end encrypted (Noise XX:
+X25519, ChaCha20-Poly1305, SHA-256). Nobody on the network can read it.
+The service rozdropletd starts with the desktop and tells the network
+"I am here" every 5 seconds (UDP broadcast, port 47474).
+
+== First steps ==
+  `rozdroplet id`                 your name and fingerprint
+  `rozdroplet name Taimur-PC`     a name others see
+  `rozdroplet peers`              who is on the network
+  `rozdroplet msg Laptop hello`   one message
+  `rozdroplet chat Laptop`        a conversation (/quit to leave)
+  `rozdroplet log Laptop 50`      the last 50 messages
+
+== Verify once ==
+The first time two computers talk, each shows the other as "new". Run
+`rozdroplet id` on one and `rozdroplet verify NAME` on the other: if the
+20 digits are the same, nobody is in the middle. Afterwards it says
+"verified". "! same name as a verified device" means a different key
+uses a name you already verified - be careful.
+
+== Other commands ==
+  `rozdroplet add 192.168.0.20`   connect by address (when finding fails)
+  `rozdroplet scan`               look for others now
+  `rozdroplet forget NAME`        remove a device
+  `rozdroplet watch`              show everything that happens
+  `rozdroplet stop`               stop the service
+
+A message to someone who is away waits in rozdropletd and goes when they
+come back (while rozdropletd keeps running). Kept in
+$HOME/.config/rozdroplet (identity = your secret key, peers, history,
+rozdropletd.log).
+Protocol for other devices (phones later): /usr/share/doc/rozdroplet/PROTOCOL.md
+Source: /usr/src/rozdroplet (make = TCC, make CC=gcc).
