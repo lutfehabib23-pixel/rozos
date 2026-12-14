@@ -350,9 +350,14 @@ void ui_icon(gfx_surface *s, int x, int y, char k, uint32_t c)
 }
 
 /* ---------- ধাপ ১৪খ: ছবি-আইকন ---------- */
-#define ICON_CACHE 48
-static struct { char name[96]; int size; gfx_surface *img; } icache[ICON_CACHE];
-static int icache_n;
+/* ধাপ ৩৬ঞ: cache দরকারমতো বাড়ে (আগে স্থির ৪৮ ঘর — ভরে গেলে প্রতিবার আবার লোড হতো আর ফেরত
+ * দেওয়া ছবি কেউ ছাড়ত না: অনেক প্যাকেজের পিসিতে rozwm প্রতি আঁকায় ~১০০ KB বাড়ত)। নাম+মাপের
+ * জোড়া সীমিত, তাই মেমোরি একসময় থামে; ফেরত ছবি সবসময় cache-এর — কেউ free করে না। */
+#define ICON_CACHE_STEP 64
+struct icon_entry { char name[96]; int size; gfx_surface *img; };
+static struct icon_entry *icache;
+static int icache_n, icache_cap;
+static gfx_surface *icon_spare;                  /* cache বাড়ানো না গেলে শেষ ছবিটা এখানে (পরেরবার ছাড়া হয়) */
 
 static gfx_surface *icon_try(const char *path, int size)
 {
@@ -379,7 +384,8 @@ gfx_surface *ui_icon_image(const char *image, int size)
     int i;
     if (!image || !image[0] || size <= 0) return NULL;
     for (i = 0; i < icache_n; i++)
-        if (icache[i].size == size && !strcmp(icache[i].name, image)) return icache[i].img;
+        if (icache[i].size == size && !strncmp(icache[i].name, image, sizeof(icache[0].name) - 1))   /* লম্বা পথও (কাটা নাম) মেলে */
+            return icache[i].img;
     if (image[0] == '/') {
         img = icon_try(image, size);
     } else {
@@ -393,11 +399,19 @@ gfx_surface *ui_icon_image(const char *image, int size)
             if (access(path, R_OK) == 0) img = icon_try(path, size);
         }
     }
-    if (icache_n < ICON_CACHE) {                 /* না পাওয়াও মনে রাখা — প্রতিবার ডিস্ক খোঁজা নয় */
+    if (icache_n == icache_cap) {                /* ধাপ ৩৬ঞ: জায়গা নেই — বাড়ানো */
+        struct icon_entry *n = (struct icon_entry *)realloc(icache, (size_t)(icache_cap + ICON_CACHE_STEP) * sizeof(*n));
+        if (n) { icache = n; icache_cap += ICON_CACHE_STEP; }
+    }
+    if (icache_n < icache_cap) {                 /* না পাওয়াও মনে রাখা — প্রতিবার ডিস্ক খোঁজা নয় */
+        memset(&icache[icache_n], 0, sizeof(icache[0]));
         strncpy(icache[icache_n].name, image, sizeof(icache[0].name) - 1);
         icache[icache_n].size = size;
         icache[icache_n].img = img;
         icache_n++;
+    } else if (img) {                            /* মেমোরি একদম নেই: হারাতে না দিয়ে পরেরবার ছাড়া */
+        gfx_surface_free(icon_spare);
+        icon_spare = img;
     }
     return img;
 }

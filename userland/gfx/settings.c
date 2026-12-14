@@ -615,7 +615,7 @@ static void page_performance(ui_ctx *u, int x, int y, int w, int h)
             snprintf(line, sizeof(line), "%u: %d%% (w %d)", i, core_pct[i], core_wait[i]);
         else
             snprintf(line, sizeof(line), "%u: %d%%", i, hist_n ? core_pct[i] : 0);
-        gfx_text(u->s, gfx_font_default(), cx + 4, cy + 3, line, T->text);
+        gfx_text(u->s, NULL, cx + 4, cy + 3, line, T->text);   /* ধাপ ৩৬ঞ: মসৃণ UI ফন্ট (আগে PSF) */
     }
     yy += (int)rows * (ch + 4) + 6;
 
@@ -817,7 +817,7 @@ static void page_disks(ui_ctx *u, int x, int y, int w, int h)
         /* ধাপ ২৪ঘ: Windows-এর মতো পরিচয় — ভলিউমের নাম আর ডিস্কের ধরন */
         kname = !strcmp(kind, "nvme") ? "NVMe SSD" : !strcmp(kind, "sata") ? "SATA disk" :
                 !strcmp(kind, "usb") ? "USB drive" : !strcmp(kind, "rozos-usb") ? "rozOS pen drive - your files" :
-                "memory";
+                !strcmp(fs, "tmpfs") ? "RAM" : "memory";   /* ধাপ ৩৬ঞ: tmpfs-এর মাপ = পুরো RAM, তাই নাম RAM */
         snprintf(t, sizeof(t), "%s%s%s  -  %s  (%s, %s)%s", strcmp(label, "-") ? "\"" : "",
                  strcmp(label, "-") ? label : "", strcmp(label, "-") ? "\"  " : "", kname, path,
                  strcmp(dev, "-") ? dev : fs, v.f_flag & ST_RDONLY ? "  read-only" : "");
