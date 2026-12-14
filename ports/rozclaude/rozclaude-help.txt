@@ -101,6 +101,10 @@ cp over a file, sed -i ...), a copy is kept in
 of the last question back (and deletes new files Claude made). Changes
 made by programs Claude ran cannot be undone. Every step is written to
 ~/.config/rozclaude/actions.log (File > Open action log).
+1.1.1: after an Undo, your next question tells Claude which files were
+put back or deleted, so it does not wonder where they went. Times in
+reports, the action log and backup folder names are local time (the
+utc_offset in /etc/rozos.conf, like the desktop clock).
 
 == Saving tokens (1.0.2) ==
 The status bar shows this session's tokens: "in 5.0k (95% cached),

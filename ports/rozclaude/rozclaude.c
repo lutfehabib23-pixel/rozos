@@ -25,6 +25,8 @@
  *    "Allow all (this task)" (সিস্টেমের ফাইল আর প্রোগ্রাম চালানো তবুও প্রতিবার জিজ্ঞেস)।
  *  - Undo: বদলের আগে কপি ~/.rozclaude/backup/<সময়>/ (File > Undo last task); কাজের খাতা
  *    ~/.config/rozclaude/actions.log।
+ * 1.1.1: সময় স্থানীয় (/etc/rozos.conf-এর utc_offset — ডেস্কটপের ঘড়ির মতো; আগে UTC); Undo করলে পরের প্রশ্নের
+ *    সাথে Claude জানে কোন ফাইল ফেরানো/মোছা হলো; system prompt-এ ~ = /home আর আপেক্ষিক পথ = কাজের ফোল্ডার।
  *
  * বানানো (rozOS-এ): make   (tcc rozclaude.c -lrozui -lrozgfx -lrozhttp -lbearssl -lm) */
 #include <stdio.h>
@@ -48,7 +50,7 @@
 #include <bearssl.h>
 
 #define APP_NAME      "rozClaude"
-#define APP_VERSION   "1.1.0"
+#define APP_VERSION   "1.1.1"
 #define WIN_W         820
 #define WIN_H         (580 + UI_MENUBAR_H)
 #define DEFAULT_MODEL "claude-haiku-5-5"
@@ -105,6 +107,34 @@ static int g_level = LV_SAFE;             /* অনুমতির স্তর 
 static int g_max_steps = MAX_STEPS;       /* প্রতি প্রশ্নে ধাপ (conf "steps=") */
 static int g_allow_task;                  /* জিজ্ঞাসায় "Allow all (this task)" চাপা */
 static const char *const LEVEL_NAME[3] = { "Safe", "Developer", "Agent" };
+static char g_undo_note[2048];            /* 1.1.1: Undo-র খবর — পরের প্রশ্নের সাথে Claude-কে */
+
+/* 1.1.1: স্থানীয় সময় = UTC + /etc/rozos.conf-এর utc_offset (rozlog-এর একই নিয়ম, ডেস্কটপের ঘড়ির মতো) */
+static struct tm *local_tm(void)
+{
+    static long off = -999999;
+    time_t t;
+    if (off == -999999) {
+        char line[200];
+        FILE *f = fopen("/etc/rozos.conf", "r");
+        off = 0;
+        if (f) {
+            while (fgets(line, sizeof(line), f)) {
+                if (!strncmp(line, "utc_offset=", 11)) {
+                    const char *p = line + 11;
+                    int sign = 1, h = 0, m = 0;
+                    if (*p == '-') { sign = -1; p++; } else if (*p == '+') p++;
+                    while (*p >= '0' && *p <= '9') h = h * 10 + (*p++ - '0');
+                    if (*p == ':') { p++; while (*p >= '0' && *p <= '9') m = m * 10 + (*p++ - '0'); }
+                    off = sign * (h * 3600L + m * 60L);
+                }
+            }
+            fclose(f);
+        }
+    }
+    t = time(NULL) + off;
+    return gmtime(&t);
+}
 
 static gfx_font *g_font = NULL;        /* কথোপকথনের ফন্ট (সমান চওড়া) */
 static gfx_font *g_title_font = NULL;
@@ -542,6 +572,9 @@ static const char *TOOLS_JSON =
     "rozsh notes: no `VAR=value cmd` (use export), no backquotes or $( ), commands must not wait for input (no edit, no " \
     "menus). Build C with `tcc file.c -o file` (add -lrozui -lrozgfx -lrozhttp -lbearssl -lm for rozOS GUI/network " \
     "libraries) or gcc/g++ if installed.\n" \
+    "Paths: HOME is /home, so ~/x means /home/x (write ~/test/a.c or /home/test/a.c, not test/a.c). A path that " \
+    "starts with neither / nor ~ is inside the work folder ~/rozClaude/work. Commands also start in that folder.\n" \
+    "If a message starts with [Note from rozClaude ...], it is from the program, not the user - take it into account.\n" \
     "Prefer list_dir, search, read_file and edit_file over shell commands for files. " \
     "Commands: ls cat head tail grep wc sort uniq cut find stat du df dmesg [-p N] rozlog -n ifconfig ping nslookup " \
     "lsusb uname date which env rozpkg list|search|info, cref NAME (C/rozOS library reference). Docs: " \
@@ -818,8 +851,7 @@ static void act_log(const char *what)
     char path[300];
     FILE *f;
     const char *home = getenv("HOME");
-    time_t now = time(NULL);
-    struct tm *tm = localtime(&now);
+    struct tm *tm = local_tm();                    /* 1.1.1 */
     snprintf(path, sizeof(path), "%s/.config/rozclaude/x", home && *home ? home : "/home");
     mkdirs_for(path);
     snprintf(path, sizeof(path), "%s/.config/rozclaude/actions.log", home && *home ? home : "/home");
@@ -892,6 +924,7 @@ static int undo_last_task(char *msg, size_t mn, int dry)
     snprintf(dir, sizeof(dir), "%s/%s", root, stamp);
     snprintf(man, sizeof(man), "%s/manifest.txt", dir);
     if (!(f = fopen(man, "r"))) { snprintf(msg, mn, "Nothing to undo (the last task was undone already)."); return 0; }
+    if (!dry) g_undo_note[0] = '\0';
     while (fgets(line, sizeof(line), f)) {
         size_t l = strlen(line);
         if (l && line[l - 1] == '\n') line[--l] = '\0';
@@ -901,8 +934,16 @@ static int undo_last_task(char *msg, size_t mn, int dry)
         if (line[0] == 'M') {
             snprintf(cp, sizeof(cp), "%s/files%s", dir, line + 2);
             if (copy_plain(cp, line + 2) < 0) bad++;
+            else if (strlen(g_undo_note) + strlen(line) + 40 < sizeof(g_undo_note)) {      /* 1.1.1 */
+                strcat(g_undo_note, "\n- put back as before: ");
+                strcat(g_undo_note, line + 2);
+            }
         } else if (line[0] == 'C') {
             if (unlink(line + 2) < 0 && errno != ENOENT) bad++;
+            else if (strlen(g_undo_note) + strlen(line) + 40 < sizeof(g_undo_note)) {
+                strcat(g_undo_note, "\n- deleted again (you had made it): ");
+                strcat(g_undo_note, line + 2);
+            }
         }
     }
     fclose(f);
@@ -1066,8 +1107,7 @@ static void tool_report(struct toolcall *t)
 {
     const char *home = getenv("HOME");
     char dir[300], path[600], slug[48], m[1400], usb[300];
-    time_t now = time(NULL);
-    struct tm *tm = localtime(&now);
+    struct tm *tm = local_tm();                    /* 1.1.1 */
     FILE *f;
     int i, k = 0;
     if (!home || !*home) home = "/home";
@@ -2489,8 +2529,7 @@ static int attach_file(const char *path)
 /* 1.1.0: নতুন কাজ — Undo-র ফোল্ডারের নাম, "Allow all" শূন্য */
 static void task_begin(const char *prompt)
 {
-    time_t now = time(NULL);
-    struct tm *tm = localtime(&now);
+    struct tm *tm = local_tm();                    /* 1.1.1 */
     snprintf(g_task_stamp, sizeof(g_task_stamp), "%04d%02d%02d-%02d%02d%02d", tm->tm_year + 1900, tm->tm_mon + 1,
              tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
     snprintf(g_task_desc, sizeof(g_task_desc), "%.90s", prompt);
@@ -2500,6 +2539,7 @@ static void task_begin(const char *prompt)
 static void ask_claude(ui_ctx *u, const char *prompt)
 {
     struct job *j;
+    char *prompt_note = NULL;                        /* 1.1.1: Undo-র নোট + প্রশ্ন (malloc) */
     if (g_busy || !prompt || !*prompt) return;
     if (!g_api_key[0]) {
         ui_msgbox("API key missing", "Set your Anthropic API key first: File > Set API Key...\n"
@@ -2509,11 +2549,27 @@ static void ask_claude(ui_ctx *u, const char *prompt)
     }
     msgs_trim(HIST_LIMIT);
     task_begin(prompt);                              /* 1.1.0 */
+    if (g_undo_note[0]) {                            /* 1.1.1: Claude জানুক ইউজার Undo করেছে (পর্দায় দেখায় না) */
+        struct sbuf nb = {0};
+        sb_adds(&nb, "[Note from rozClaude, not typed by the user: after your last task the user pressed "
+                     "File > Undo last task. These files were restored:");
+        sb_adds(&nb, g_undo_note);
+        sb_adds(&nb, "\nFiles made by programs or tcc (like a compiled binary) were not touched.]\n\n");
+        sb_adds(&nb, prompt);
+        g_undo_note[0] = '\0';
+        if (!g_natt) {
+            push_question(nb.p);
+            hist_add_disp(R_USER, nb.p, prompt);
+            sb_free(&nb);
+            goto asked;
+        }
+        prompt_note = nb.p;                          /* সংযুক্ত ফাইলের সাথে নিচে */
+    }
     if (g_natt) {                                    /* 1.1.0: সংযুক্ত ফাইল প্রশ্নের সাথে */
         struct sbuf full = {0}, disp = {0};
         char tail[200];
         int i;
-        sb_adds(&full, prompt);
+        sb_adds(&full, prompt_note ? prompt_note : prompt);
         sb_adds(&disp, prompt);
         sb_adds(&disp, "\n[attached:");
         for (i = 0; i < g_natt; i++) {
@@ -2537,6 +2593,8 @@ static void ask_claude(ui_ctx *u, const char *prompt)
         push_question(prompt);
         hist_add(R_USER, prompt);
     }
+asked:
+    free(prompt_note);
     g_steps = 0;
     g_stopped = 0;
     if (!(j = new_job())) return;
