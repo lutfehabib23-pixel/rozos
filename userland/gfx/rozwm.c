@@ -77,6 +77,7 @@ struct window {
     int fixed;
     long close_at;                  /* [X]-এর পর কখন জোর করে বন্ধ */
     long anim_t0;                   /* ধাপ ৩২চ: Modern-এ খোলা/ফেরার animation শুরুর সময় (0 = নেই) */
+    int fullscreen;                 /* ধাপ ৩৬ঝ: WMF_FULLSCREEN — পুরো পর্দা, ফ্রেম ছাড়া, সবার ওপরে */
 };
 
 static gfx_surface *S;
@@ -140,6 +141,7 @@ static void damage_all(void) { dmg_full = 1; }
 /* ---------- উইন্ডোর জ্যামিতি ---------- */
 static void outer_rect(const struct window *w, int *x, int *y, int *ww, int *hh)
 {
+    if (w->fullscreen) { *x = 0; *y = 0; *ww = W; *hh = H; return; }   /* ধাপ ৩৬ঝ */
     *x = w->x - BORDER;
     *y = w->y - TITLE_H - BORDER;
     *ww = w->w + 2 * BORDER;
@@ -149,7 +151,19 @@ static void outer_rect(const struct window *w, int *x, int *y, int *ww, int *hh)
 /* ধাপ ৩২ঘ: Modern থিমে জানালার চারপাশে ছায়া — ক্ষতির হিসাবে এই বাড়তি জায়গা */
 #define SHADOW 7
 static int modern(void) { return T && T->flat; }
-static int shadow_margin(const struct window *w) { return modern() && !w->maximized ? SHADOW : 0; }
+static int shadow_margin(const struct window *w) { return modern() && !w->maximized && !w->fullscreen ? SHADOW : 0; }
+
+static void render_rect(int x, int y, int w, int h);   /* ধাপ ৩৬ঝ: create_window-এ ডেস্কটপের ছবি */
+static int shot_nocursor;                              /* (নিচে সংজ্ঞা — ধাপ ২৭ক) */
+
+/* ধাপ ৩৬ঝ: পুরো-পর্দার জানালা (screen saver) — থাকলে তার index (ওপরেরটা), নইলে -1 */
+static int fs_window(void)
+{
+    int i;
+    for (i = nz - 1; i >= 0; i--)
+        if (wins[zorder[i]].used && wins[zorder[i]].fullscreen && !wins[zorder[i]].minimized) return zorder[i];
+    return -1;
+}
 
 static void damage_window(const struct window *w)
 {
@@ -301,7 +315,10 @@ static void create_window(struct client *c, const struct wm_msg *m)
     w->w = m->a > 0 ? m->a : W * 3 / 4;
     w->h = m->b > 0 ? m->b : (work_bottom() - work_top()) * 3 / 4;
     w->fixed = (m->flags & WMF_FIXED_SIZE) != 0;
-    if (m->c >= 0 && m->d >= 0) {
+    w->fullscreen = (m->flags & WMF_FULLSCREEN) != 0;   /* ধাপ ৩৬ঝ */
+    if (w->fullscreen) {
+        w->x = 0; w->y = 0; w->w = W; w->h = H; w->fixed = 1;
+    } else if (m->c >= 0 && m->d >= 0) {
         w->x = m->c;
         w->y = m->d;
     } else {
@@ -313,7 +330,7 @@ static void create_window(struct client *c, const struct wm_msg *m)
             w->y = work_top() + (work_bottom() - work_top() - w->h - TITLE_H) / 2 + TITLE_H;
         }
     }
-    clamp_window(w);
+    if (!w->fullscreen) clamp_window(w);
     snprintf(w->shm, sizeof(w->shm), "/rozwm-%d-%d", c->pid, w->id);
     w->size = (size_t)W * (size_t)H * 4;
     shm_unlink(w->shm);
@@ -329,9 +346,18 @@ static void create_window(struct client *c, const struct wm_msg *m)
         shm_unlink(w->shm);
         return;
     }
-    for (i = 0; i < W * H; i++) w->px[i] = T->window_bg;
+    if (w->fullscreen) {
+        /* ধাপ ৩৬ঝ: পুরো-পর্দার জানালার বাফারে শুরুতে এখনকার ডেস্কটপ (আইকন, জানালা — কার্সর ছাড়া);
+         * screen saver এটাকেই পটভূমি হিসেবে নেয় */
+        shot_nocursor = 1;
+        render_rect(0, 0, W, H);
+        shot_nocursor = 0;
+        for (i = 0; i < H; i++) memcpy(w->px + (size_t)i * W, S->px + (size_t)i * S->stride, (size_t)W * 4);
+    } else {
+        for (i = 0; i < W * H; i++) w->px[i] = T->window_bg;
+    }
     w->used = 1;
-    w->anim_t0 = modern() ? now_ms() : 0;     /* ধাপ ৩২চ: খোলার animation */
+    w->anim_t0 = modern() && !w->fullscreen ? now_ms() : 0;     /* ধাপ ৩২চ: খোলার animation */
     zorder[nz++] = idx;
     send_msg(c, WM_CREATED, (uint32_t)w->id, w->w, w->h, W, H, 0, w->shm);
     set_focus(idx);
@@ -2691,8 +2717,17 @@ static void draw_dnd(void)
 
 static void render_rect(int x, int y, int w, int h)
 {
-    int i;
+    int i, fsw = fs_window();
     gfx_set_clip(S, x, y, w, h);
+    if (fsw >= 0) {                              /* ধাপ ৩৬ঝ: পুরো-পর্দার জানালা — শুধু সেটাই (কার্সরও নয়) */
+        gfx_surface src;
+        src.w = W; src.h = H; src.stride = W; src.px = wins[fsw].px;
+        src.clip_x = src.clip_y = 0; src.clip_w = W; src.clip_h = H; src.owns_pixels = 0;
+        gfx_blit(S, 0, 0, &src, 0, 0, W, H);
+        gfx_reset_clip(S);
+        gfx_present_rect(x, y, w, h);
+        return;
+    }
     if (wallpaper) gfx_blit(S, 0, 0, wallpaper, 0, 0, -1, -1);
     else gfx_fill_rect(S, x, y, w, h, T->desktop);
     draw_icons();
@@ -3493,6 +3528,10 @@ static void mouse_event(const gfx_event *ev)
         mx = ev->x; my = ev->y;
     }
     mbuttons = ev->buttons;
+    if ((idx = fs_window()) >= 0) {             /* ধাপ ৩৬ঝ: পুরো-পর্দার জানালা সব মাউস পায় */
+        send_mouse(idx, ev->type, ev->type == GFX_EV_MOUSE_WHEEL ? ev->wheel : ev->button);
+        return;
+    }
     if (mx != oldx || my != oldy) {
         damage(oldx, oldy, 12, 19);
         damage(mx, my, 12, 19);
@@ -3963,6 +4002,13 @@ int main(int argc, char **argv)
                     if (menu_open) open_menu(0);
                     spawn("files");
                 }
+                continue;
+            }
+            /* ধাপ ৩৬ঝ: পুরো-পর্দার জানালা (screen saver) সব কী পায়; Ctrl+Alt+Del = সেটা বন্ধ করা */
+            if (ev.type == GFX_EV_KEY && fs_window() >= 0) {
+                int fsw = fs_window();
+                if ((ev.mods & GFX_MOD_CTRL) && (ev.mods & GFX_MOD_ALT) && ev.key == GFX_KEY_DELETE) request_close(fsw);
+                else send_msg(wins[fsw].cl, WM_KEY, (uint32_t)wins[fsw].id, ev.key, ev.mods, 0, 0, 0, NULL);
                 continue;
             }
             if (ev.type == GFX_EV_KEY && ev.key == GFX_KEY_PRINT) {

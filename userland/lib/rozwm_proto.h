@@ -51,6 +51,8 @@ enum {
 /* WM_CREATE flags */
 #define WMF_FIXED_SIZE 0x01        /* মাপ বদলানো যাবে না */
 #define WMF_CENTER     0x02        /* পর্দার মাঝখানে */
+#define WMF_FULLSCREEN 0x04        /* ধাপ ৩৬ঝ: পুরো পর্দা, ফ্রেম/প্যানেল/taskbar ছাড়া, সবার ওপরে; সব মাউস আর
+                                     * কী এই জানালায় (screen saver — rozsaver প্যাকেজ) */
 
 struct wm_msg {
     uint32_t type;

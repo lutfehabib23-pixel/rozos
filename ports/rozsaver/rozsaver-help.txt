@@ -1,0 +1,28 @@
+# rozsaver - screen saver with your hero (package)
+`rozpkg install rozsaver` - needs rozOS 0.36.8 or newer.
+  Start > Graphics > Screen saver            start it now
+  Start > Graphics > Screen saver settings   choose the hero and size
+
+Your desktop stays as it was - icons and open windows - and your hero
+walks in from the left or the right on top of the taskbar. It walks,
+jumps, punches, kicks, crouches and turns around by itself for 20-40
+seconds, walks out, and a little later comes back.
+Move the mouse, click or press any key: it stops. (Ctrl+Alt+Del too.)
+
+== Changing the hero ==
+Any character made with [[rozsprite]] works (a .sprite file and its
+PNG sheets in the same folder).
+  Settings window: Choose hero..., Sample hero, Size 1x-4x, Try it
+  Terminal:
+    `rozsaver --hero /home/hero/hero.sprite`   keep this hero
+    `rozsaver --hero default -s 2`             sample hero, twice as big
+    `rozsaver /home/other.sprite`              only this time
+    `rozsaver -t 60`                           stop by itself after 60 s
+Kept in $HOME/.config/rozsaver.conf (hero=, scale=).
+
+The hero uses the actions idle, walk, punch, kick, jump, crouch and
+hurt - missing ones are skipped. It needs "walk" to walk in; without
+"idle" the first action plays while it stands.
+
+Starting by itself after some idle minutes comes later.
+Source: /usr/src/rozsaver (make = TCC, make CC=gcc).
