@@ -8,7 +8,12 @@
  * দিয়ে চালায় আর তার "@stage / @pct / @done / @error" সারি পড়ে। তাই দুটোর কাজ হুবহু এক।
  * ধাপ ৩৬ছ: "@all" (পুরো কাজের %) দিয়ে একটাই বড় অগ্রগতির দাগ — ধাপ বদলালেও শূন্যে ফেরে না;
  * "@info" (কত MiB/ফাইল, কত লেখা বাকি), চলার সময়, % সংখ্যা; % না জানা ধাপে নড়তে থাকা দাগ;
- * "@bios ok|no" — শেষে বলা হয় BIOS-এও চলবে কিনা। */
+ * "@bios ok|no" — শেষে বলা হয় BIOS-এও চলবে কিনা।
+ * ধাপ ৩৬ড: (১) অগ্রগতি আসল পিসিতে দেখাত না — কার্নেল O_NONBLOCK মানে না, তাই pipe-এর read আটকে থাকত
+ * আর জানালা আঁকাই হতো না; এখন আগে poll() দেখে তবেই read। (২) "Update this rozOS from an ISO file":
+ * যে ডিস্ক থেকে চলছে তার "rozOS data" ভাগের (Windows-এ সেই ড্রাইভ) .iso ফাইলের তালিকা (নতুনটা ওপরে,
+ * Browse... দিয়ে অন্যখানেও) → যাচাই (rozinstall --iso-info) → rozinstall --iso FILE --self; শেষে
+ * Restart now — নতুন সংস্করণ বসে চালুর সময়। (৩) অন্য ডিস্কে বসাতেও সিস্টেম ISO ফাইল থেকে নেওয়া যায়। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +22,11 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <dirent.h>
+#include <poll.h>
+#include <time.h>
 #include <rozos.h>
 #include <rozui.h>
 #include <rozgfx.h>
@@ -41,7 +51,21 @@ static struct cand cd[MAXD];
 static const char *cd_lines[MAXD];
 static int ncd, sel = -1, top;
 
-static int step;                      /* 0 ডিস্ক, 1 অপশন, 2 নিশ্চিত, 3 চলছে, 4 শেষ */
+static int step;                      /* 0 ডিস্ক, 1 অপশন, 2 নিশ্চিত, 3 চলছে, 4 শেষ; ৩৬ড: 10 ISO বাছাই, 11 নিজের আপডেট নিশ্চিত */
+
+/* ধাপ ৩৬ড: ISO ফাইল */
+static char self_disk[32];            /* rozOS যে ডিস্ক থেকে চলছে (তাতে rozOS root) — "" = ISO/পেন ড্রাইভ থেকে */
+static char data_dir[160];            /* তার "rozOS data" ভাগ কোথায় mount (Windows-এ G: ইত্যাদি) */
+static int iso_self;                  /* 1 = নিজেকে আপডেট, 0 = অন্য ডিস্কে বসানোর সিস্টেম */
+static int iso_return;                /* ISO বাছাই শেষে কোন ধাপে ফেরা */
+static char iso_path[512];            /* বাছাই করা ISO ("" = নেই) */
+static char iso_ver[48];
+static unsigned long long iso_mib;
+#define MAXISO 40
+static struct { char path[512]; long long size; long mtime; } isos[MAXISO];
+static char iso_lines_buf[MAXISO][200];
+static const char *iso_lines[MAXISO];
+static int niso, iso_sel = -1, iso_top;
 static int mode_fresh = 1;            /* 1 নতুন, 0 Upgrade */
 static int root_gib = 100, root_max = 100;
 static char confirm[32];
@@ -133,6 +157,122 @@ static void load(void)
         ncd++;
     }
     if (ncd && n >= 0) snprintf(status, sizeof(status), "%d disk(s). Choose the disk for rozOS.", ncd);
+    {   /* ধাপ ৩৬ড: কোন ডিস্ক থেকে চলছি, তার data ভাগ কোথায় */
+        static char buf[8192];
+        char *line, *save = NULL, rootsrc[64] = "";
+        long r = rozos_mounts(buf, sizeof(buf) - 1);
+        self_disk[0] = data_dir[0] = '\0';
+        if (r >= 0) {
+            buf[r] = '\0';
+            for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+                char src[64], path[128];
+                if (sscanf(line, "%63s %127s", src, path) == 2 && !strcmp(path, "/")) snprintf(rootsrc, sizeof(rootsrc), "%s", src);
+            }
+        }
+        for (i = 0; i < ndk; i++)
+            if (!strcmp(dk[i].name, rootsrc) && dk[i].part_number && !strcmp(dk[i].part_label, "rozOS root"))
+                snprintf(self_disk, sizeof(self_disk), "%s", dk[i].parent);
+        if (self_disk[0] && (r = rozos_mounts(buf, sizeof(buf) - 1)) >= 0) {
+            buf[r] = '\0';
+            save = NULL;
+            for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+                char src[64], path[128];
+                if (sscanf(line, "%63s %127s", src, path) != 2) continue;
+                for (i = 0; i < ndk; i++)
+                    if (!strcmp(dk[i].name, src) && !strcmp(dk[i].parent, self_disk) && !strcmp(dk[i].part_label, "rozOS data"))
+                        snprintf(data_dir, sizeof(data_dir), "%s", path);
+            }
+        }
+    }
+}
+
+/* ধাপ ৩৬ড: .iso ফাইল খোঁজা — data ভাগ (আর তার এক ধাপ ভেতরের ফোল্ডার), /home, /home/Downloads, /mnt/usb */
+static void iso_scan_dir(const char *dir, int depth)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && (e = readdir(d)) && niso < MAXISO) {
+        char p[512];
+        struct stat st;
+        size_t l = strlen(e->d_name);
+        if (e->d_name[0] == '.') continue;
+        snprintf(p, sizeof(p), "%s/%s", strcmp(dir, "/") ? dir : "", e->d_name);
+        if (stat(p, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) { if (depth > 0) iso_scan_dir(p, depth - 1); continue; }
+        if (l > 4 && !strcasecmp(e->d_name + l - 4, ".iso")) {
+            int k;
+            for (k = 0; k < niso; k++) if (!strcmp(isos[k].path, p)) break;
+            if (k < niso) continue;
+            snprintf(isos[niso].path, sizeof(isos[0].path), "%s", p);
+            isos[niso].size = (long long)st.st_size;
+            isos[niso].mtime = (long)st.st_mtime;
+            niso++;
+        }
+    }
+    if (d) closedir(d);
+}
+
+static void iso_scan(void)
+{
+    int i, j;
+    niso = 0;
+    iso_sel = -1;
+    iso_top = 0;
+    if (data_dir[0]) iso_scan_dir(data_dir, 1);
+    iso_scan_dir("/home", 0);
+    iso_scan_dir("/home/Downloads", 0);
+    iso_scan_dir("/mnt/usb", 1);
+    for (i = 0; i < niso; i++)                         /* নতুনটা ওপরে */
+        for (j = i + 1; j < niso; j++)
+            if (isos[j].mtime > isos[i].mtime) {
+                char tp[512]; long long ts = isos[i].size; long tm = isos[i].mtime;
+                memcpy(tp, isos[i].path, sizeof(tp));
+                memcpy(isos[i].path, isos[j].path, sizeof(tp)); isos[i].size = isos[j].size; isos[i].mtime = isos[j].mtime;
+                memcpy(isos[j].path, tp, sizeof(tp)); isos[j].size = ts; isos[j].mtime = tm;
+            }
+    for (i = 0; i < niso; i++) {
+        char when[32], sz[32];
+        time_t t = (time_t)isos[i].mtime;
+        struct tm *tm = localtime(&t);
+        if (tm) strftime(when, sizeof(when), "%Y-%m-%d %H:%M", tm); else snprintf(when, sizeof(when), "?");
+        size_str((unsigned long long)isos[i].size, sz, sizeof(sz));
+        snprintf(iso_lines_buf[i], sizeof(iso_lines_buf[0]), "%s   %9s   %s", when, sz, isos[i].path);
+        iso_lines[i] = iso_lines_buf[i];
+    }
+    if (niso) iso_sel = 0;
+}
+
+/* `rozinstall --iso-info PATH` — "@iso VERSION MiB" বা "@error ..."; 0 = ঠিক */
+static int iso_check(const char *path, char *err, size_t en)
+{
+    int p[2], st;
+    pid_t pid;
+    char out[512];
+    size_t ol = 0;
+    ssize_t r;
+    if (pipe(p) < 0) { snprintf(err, en, "pipe: %s", strerror(errno)); return -1; }
+    pid = fork();
+    if (pid < 0) { close(p[0]); close(p[1]); snprintf(err, en, "fork: %s", strerror(errno)); return -1; }
+    if (pid == 0) {
+        dup2(p[1], 1);
+        dup2(p[1], 2);
+        close(p[0]);
+        close(p[1]);
+        execl("/bin/rozinstall", "rozinstall", "--machine", "--iso-info", path, (char *)NULL);
+        _exit(127);
+    }
+    close(p[1]);
+    while (ol < sizeof(out) - 1 && (r = read(p[0], out + ol, sizeof(out) - 1 - ol)) > 0) ol += (size_t)r;
+    out[ol] = '\0';
+    close(p[0]);
+    waitpid(pid, &st, 0);
+    {
+        char *a = strstr(out, "@iso "), *e = strstr(out, "@error ");
+        if (a && sscanf(a + 5, "%47s %llu", iso_ver, &iso_mib) == 2) return 0;
+        if (e) { e += 7; e[strcspn(e, "\n")] = '\0'; snprintf(err, en, "%s", e); }
+        else snprintf(err, en, "this file cannot be read as a rozOS ISO");
+    }
+    return -1;
 }
 
 static struct rozos_diskinfo *cur_disk(void) { return sel >= 0 && sel < ncd ? &dk[cd[sel].idx] : NULL; }
@@ -154,16 +294,22 @@ static void start_install(void)
     struct rozos_diskinfo *d = cur_disk();
     int p[2];
     char rootmib[32];
-    const char *argv[12];
+    const char *argv[16];
     int a = 0;
-    if (!d) return;
+    if (!d && !iso_self) return;
     if (pipe(p) < 0) { failed = 1; snprintf(err_text, sizeof(err_text), "pipe: %s", strerror(errno)); return; }
     snprintf(rootmib, sizeof(rootmib), "%llu", (unsigned long long)root_gib * 1024ull);
     argv[a++] = "rozinstall";
+    if (iso_path[0]) { argv[a++] = "--iso"; argv[a++] = iso_path; }   /* ধাপ ৩৬ড */
+    if (iso_self) {
+        argv[a++] = "--self";
+        argv[a++] = "--confirm"; argv[a++] = "upgrade";
+    } else {
     argv[a++] = "--disk"; argv[a++] = d->name;
     argv[a++] = mode_fresh ? "--fresh" : "--upgrade";
     argv[a++] = "--confirm"; argv[a++] = confirm;
     if (mode_fresh) { argv[a++] = "--root-mib"; argv[a++] = rootmib; }
+    }
     argv[a++] = "--machine";
     argv[a] = NULL;
     child = fork();
@@ -223,8 +369,15 @@ static void poll_child(void)
     int st;
     if (child_fd >= 0) {
         for (;;) {
-            ssize_t r = read(child_fd, inbuf + inlen, sizeof(inbuf) - 1 - (size_t)inlen);
+            ssize_t r;
             char *nl;
+            struct pollfd pf;
+            /* ধাপ ৩৬ড: কার্নেল O_NONBLOCK মানে না — read আটকে থাকত, জানালা আঁকাই হতো না (অগ্রগতি দেখাত না) */
+            pf.fd = child_fd;
+            pf.events = POLLIN;
+            pf.revents = 0;
+            if (poll(&pf, 1, 0) <= 0 || !(pf.revents & (POLLIN | POLLHUP | POLLERR))) break;
+            r = read(child_fd, inbuf + inlen, sizeof(inbuf) - 1 - (size_t)inlen);
             if (r <= 0) {
                 if (r == 0) { close(child_fd); child_fd = -1; }
                 break;
@@ -297,17 +450,31 @@ int main(void)
         gfx_text(s, NULL, m + 44, 32, step == 0 ? "Step 1 of 4: choose a disk" :
                                       step == 1 ? "Step 2 of 4: what to do" :
                                       step == 2 ? "Step 3 of 4: confirm" :
-                                      step == 3 ? "Step 4 of 4: installing" : "Finished", t->text_dim);
+                                      step == 3 ? (iso_self ? "Updating this rozOS (step 1 of 2)" : "Step 4 of 4: installing") :
+                                      step == 10 ? "Choose the rozOS ISO file" :
+                                      step == 11 ? "Update this rozOS from the ISO file" : "Finished", t->text_dim);
 
         if (step == 0) {
             ui_label(s, m, 64, "rozOS will get a whole disk (an external USB hard disk, or a second SSD).", t->text);
             ui_label(s, m, 82, "It starts with UEFI or BIOS. Unplug other disks you do not want to touch.", t->text_dim);
-            ui_do_list(u, m, 108, W - 2 * m, by - 108 - 12, cd_lines, ncd, &sel, &top);
+            ui_do_list(u, m, 108, W - 2 * m, by - 108 - 12 - (self_disk[0] ? 40 : 0), cd_lines, ncd, &sel, &top);
+            if (self_disk[0]) {                       /* ধাপ ৩৬ড: পেন ড্রাইভ ছাড়া নিজেকে আপডেট */
+                ui_label(s, m, by - 40, "Or update the rozOS that runs now - from a rozOS ISO file:", t->text_dim);
+                if (ui_do_button(u, W - m - 250, by - 46, 250, 30, "Update this rozOS from an ISO file...")) {
+                    iso_self = 1;
+                    iso_return = 0;
+                    iso_scan();
+                    status[0] = '\0';
+                    step = 10;
+                    ui_redraw(u);
+                }
+            }
             if (ui_do_button(u, m, by, 110, 30, "Refresh")) load();
             if (ui_do_button(u, W - m - 110, by, 110, 30, "Next >")) {
                 if (!d) snprintf(status, sizeof(status), "Choose a disk first.");
                 else if (!cd[sel].ok) snprintf(status, sizeof(status), "Cannot use %s: %s.", d->name, cd[sel].why);
                 else {
+                    iso_self = 0;                     /* ধাপ ৩৬ড */
                     unsigned long long total = d->sector_count * 512ull;
                     root_max = (int)((total - 300 * MIB) / GIB);
                     if (root_max < 1) root_max = 1;
@@ -356,6 +523,22 @@ int main(void)
                 ui_label(s, m + 12, y + 100, buf, datab ? t->text : t->text_dim);
                 ui_label(s, m + 12, y + 124, "100 GiB is a good size for rozOS; the rest is for your files.", t->text_dim);
             }
+            {   /* ধাপ ৩৬ড: সিস্টেম কোথা থেকে — এই rozOS (বা পেন ড্রাইভ) নাকি একটা ISO ফাইল */
+                int sy = by - 40;
+                if (iso_path[0]) snprintf(buf, sizeof(buf), "System from: %s (%s)", iso_path, iso_ver);
+                else snprintf(buf, sizeof(buf), "System from: %s", self_disk[0] ? "this rozOS (a copy of it)" : "the rozOS that runs now");
+                ui_label(s, m, sy + 6, buf, t->text_dim);
+                if (iso_path[0]) {
+                    if (ui_do_button(u, W - m - 90, sy, 90, 28, "Clear")) { iso_path[0] = '\0'; ui_redraw(u); }
+                } else if (ui_do_button(u, W - m - 150, sy, 150, 28, "Use an ISO file...")) {
+                    iso_self = 0;
+                    iso_return = 1;
+                    iso_scan();
+                    status[0] = '\0';
+                    step = 10;
+                    ui_redraw(u);
+                }
+            }
             if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = 0; ui_redraw(u); }
             if (ui_do_button(u, W - m - 110, by, 110, 30, "Next >")) { step = 2; confirm[0] = '\0'; ui_redraw(u); }
         } else if (step == 2 && d) {
@@ -385,6 +568,65 @@ int main(void)
                 }
                 ui_redraw(u);
             }
+        } else if (step == 10) {                     /* ধাপ ৩৬ড: ISO ফাইল বাছাই */
+            int y = 64;
+            snprintf(buf, sizeof(buf), "rozOS ISO files%s%s (newest first):", data_dir[0] ? " on the rozOS data partition " : "",
+                     data_dir[0] ? data_dir : "");
+            ui_label(s, m, y, buf, t->text);
+            ui_label(s, m, y + 20, "Copy rozos.iso there from Windows (the rozOS data drive), or use Browse...", t->text_dim);
+            if (niso) ui_do_list(u, m, y + 46, W - 2 * m, by - (y + 46) - 12, iso_lines, niso, &iso_sel, &iso_top);
+            else ui_label(s, m, y + 56, "No .iso file found here - use Browse... to look elsewhere.", t->text_dim);
+            if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = iso_return; ui_redraw(u); }
+            if (ui_do_button(u, m + 120, by, 110, 30, "Browse...")) {
+                char pth[512];
+                snprintf(pth, sizeof(pth), "%s/", data_dir[0] ? data_dir : "/home");
+                if (ui_filedlg("Choose the rozOS ISO file", pth, sizeof(pth), 0) && pth[0]) {
+                    char err[200];
+                    if (iso_check(pth, err, sizeof(err)) == 0) {
+                        snprintf(iso_path, sizeof(iso_path), "%s", pth);
+                        step = iso_self ? 11 : iso_return;
+                        snprintf(status, sizeof(status), "ISO: rozOS %s", iso_ver);
+                    } else snprintf(status, sizeof(status), "%s", err);
+                }
+                ui_redraw(u);
+            }
+            if (ui_do_button(u, m + 240, by, 110, 30, "Refresh")) { iso_scan(); ui_redraw(u); }
+            if (ui_do_button(u, W - m - 110, by, 110, 30, "Next >")) {
+                char err[200];
+                if (iso_sel < 0 || iso_sel >= niso) snprintf(status, sizeof(status), "Choose an ISO file first.");
+                else {
+                    snprintf(status, sizeof(status), "Checking %s ...", isos[iso_sel].path);
+                    if (iso_check(isos[iso_sel].path, err, sizeof(err)) == 0) {
+                        snprintf(iso_path, sizeof(iso_path), "%s", isos[iso_sel].path);
+                        step = iso_self ? 11 : iso_return;
+                        snprintf(status, sizeof(status), "ISO: rozOS %s", iso_ver);
+                    } else snprintf(status, sizeof(status), "%s", err);
+                }
+                ui_redraw(u);
+            }
+        } else if (step == 11) {                     /* ধাপ ৩৬ড: নিজেকে আপডেট — নিশ্চিত */
+            struct utsname un;
+            int y = 74;
+            uname(&un);
+            snprintf(buf, sizeof(buf), "ISO file: %s", iso_path);
+            ui_label(s, m, y, buf, t->text);
+            snprintf(buf, sizeof(buf), "rozOS now: %s   ->   new: %s  (/dev/%s)", un.release, iso_ver, self_disk);
+            ui_label(s, m, y + 24, buf, GFX_YELLOW);
+            ui_label(s, m, y + 60, "1. Now: the new system is copied next to the running one (a few minutes),", t->text);
+            ui_label(s, m, y + 80, "   and the boot partition gets the new kernel.", t->text);
+            ui_label(s, m, y + 104, "2. Restart: while rozOS starts, the new files are put in place (about a minute),", t->text);
+            ui_label(s, m, y + 124, "   then the new version starts.", t->text);
+            ui_label(s, m, y + 156, "/home, your settings and installed packages stay. Nothing is erased.", t->text_dim);
+            snprintf(buf, sizeof(buf), "Needs about %llu MiB free on rozOS root for the copy.", iso_mib + 256);
+            ui_label(s, m, y + 176, buf, t->text_dim);
+            if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = 10; ui_redraw(u); }
+            if (ui_do_button(u, W - m - 130, by, 130, 30, "Update")) {
+                status[0] = '\0';
+                step = 3;
+                start_install();
+                if (failed) step = 4;
+                ui_redraw(u);
+            }
         } else if (step == 3 || step == 4) {
             int y = 74;
             if (step == 3) {
@@ -407,6 +649,11 @@ int main(void)
                 snprintf(buf, sizeof(buf), "%s%s%lu:%02lu elapsed  -  do not unplug the disk", info_text[0] ? info_text : "",
                          info_text[0] ? "  -  " : "", el / 60, el % 60);
                 ui_label(s, m, y + 60, buf, t->text_dim);
+            } else if (done_ok && iso_self) {          /* ধাপ ৩৬ড */
+                snprintf(buf, sizeof(buf), "The update (%s) is ready.", iso_ver);
+                ui_label(s, m, y, buf, GFX_GREEN);
+                ui_label(s, m, y + 22, "Press Restart now: while rozOS starts, the new files are put in place", t->text);
+                ui_label(s, m, y + 42, "(do not switch off then), and the new version starts.", t->text);
             } else if (done_ok) {
                 snprintf(buf, sizeof(buf), "rozOS is installed on /dev/%s.", d ? d->name : "?");
                 ui_label(s, m, y, buf, GFX_GREEN);

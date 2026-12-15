@@ -8,7 +8,7 @@
 # চলতে লাগে rozOS 0.36.8+ (rozwm-এর WMF_FULLSCREEN); পুরোনোতে বার্তা দিয়ে বের হয়।
 set -euo pipefail
 
-VERSION=1.0.0
+VERSION=1.0.1                 # ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache)
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozsaver

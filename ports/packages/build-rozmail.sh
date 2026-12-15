@@ -8,7 +8,7 @@
 # ফল: dist/packages/rozmail-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=2.1.0
+VERSION=2.1.1                 # ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache)
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozmail

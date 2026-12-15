@@ -10,7 +10,7 @@
 # লাইসেন্স আর উৎস /usr/share/doc/rozsprite-এ (মডেলটা ডেটা — rozsprite-এর কোডের সাথে মেশানো নয়)।
 set -euo pipefail
 
-VERSION=1.0.0
+VERSION=1.0.1                 # ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache)
 SRC=ports/rozsprite
 WORK=build/packages/rozsprite
 FF=build/packages/ffmpeg/root

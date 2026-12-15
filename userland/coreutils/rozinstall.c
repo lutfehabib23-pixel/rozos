@@ -33,7 +33,17 @@
  *   ফাঁকা থাকলে; নইলে শুধু UEFI)। BIOS-এর কাজ ব্যর্থ হলে সতর্কবার্তা, UEFI ঠিকই থাকে।
  *
  * কার্নেল থেকে লাগে (ধাপ ৩০ক): rozos_diskctl (তালিকা, partition আবার পড়া, ext2 বানানো),
- * /dev/bootinitrd। FAT32 আর exFAT এখানেই বানানো হয় (/dev/sdXN-এ সরাসরি লিখে)। */
+ * /dev/bootinitrd। FAT32 আর exFAT এখানেই বানানো হয় (/dev/sdXN-এ সরাসরি লিখে)।
+ *
+ * ধাপ ৩৬ড — ISO ফাইল থেকে (পেন ড্রাইভ ছাড়া):
+ *   rozinstall --iso-info FILE              ISO যাচাই: "@iso VERSION MiB" (বা "@error …")
+ *   rozinstall --iso FILE --self --confirm upgrade [--machine]
+ *       যে rozOS ডিস্ক থেকে চলছে সেটাকেই আপডেট — দুই ধাপে: এখন ISO-র initrd.tar → /.rozupgrade
+ *       (একই root ভাগে) আর নতুন boot ফাইল /boot-এ; শেষে চিহ্ন /.rozupgrade/.ROZUPGRADE-READY।
+ *       পরের চালুতে init (কিছু চলার আগে) ফাইলগুলো জায়গায় বসায় (/home আর নিজের সেটিং থাকে),
+ *       তারপর নতুন init চালায়। চলমান সিস্টেমে লেখা হয় না।
+ *   rozinstall --iso FILE --disk sdb --fresh|--upgrade ...   অন্য ডিস্কে, সিস্টেম ISO থেকে
+ *   ISO পড়া এখানেই (ISO9660: boot/initrd.tar আর boot/rozos.elf, কপি নয় — সরাসরি পড়ে)। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,10 +57,11 @@
 #include <sys/random.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <sys/statfs.h>
 #include <rozos.h>
 #include "rozinstall-upcase.h"
 
-#define VERSION      "1.1"
+#define VERSION      "1.2"
 #define SECTOR       512u
 #define MIB          (1024ull * 1024ull)
 #define GIB          (1024ull * MIB)
@@ -63,6 +74,8 @@
 #define MNT_BOOT     "/mnt/.rozinstall-boot"
 #define SHARE        "/usr/share/rozinstall"
 #define BUFSZ        (256 * 1024)
+#define STAGE_DIR    "/.rozupgrade"                       /* ধাপ ৩৬ড: init-এও একই নাম */
+#define STAGE_READY  STAGE_DIR "/.ROZUPGRADE-READY"
 
 static struct rozos_diskinfo dk[MAXD];
 static int ndk;
@@ -693,12 +706,10 @@ static unsigned long long octal(const unsigned char *p, int n)
     return v;
 }
 
-/* USTAR (কার্নেলের initrd-এর একই ফরম্যাট) → dest */
-static void extract_tar(const char *image, const char *dest, unsigned long long size)
+/* USTAR (কার্নেলের initrd-এর একই ফরম্যাট) → dest; ধাপ ৩৬ড: in = খোলা fd (ISO-র ভেতরের জায়গায়) */
+static void extract_tar_fd(int in, const char *dest, unsigned long long size)
 {
-    int in = open(image, O_RDONLY);
     unsigned char h[512];
-    if (in < 0) die("cannot open %s", image);
     copy_total = size;
     copy_done = 0;
     for (;;) {
@@ -750,10 +761,120 @@ static void extract_tar(const char *image, const char *dest, unsigned long long 
         }
         progress("copying");
     }
-    close(in);
     copy_done = copy_total;
     progress("copying");
     printf("\n");
+}
+
+static void extract_tar(const char *image, const char *dest, unsigned long long size)
+{
+    int in = open(image, O_RDONLY);
+    if (in < 0) die("cannot open %s", image);
+    extract_tar_fd(in, dest, size);
+    close(in);
+}
+
+/* ================= ধাপ ৩৬ড: ISO ফাইল ================= */
+static int iso_fd = -1;
+static unsigned long long iso_tar_off, iso_tar_size, iso_elf_off, iso_elf_size;
+static char iso_version[48];
+
+static unsigned long le32(const unsigned char *p)
+{
+    return (unsigned long)p[0] | (unsigned long)p[1] << 8 | (unsigned long)p[2] << 16 | (unsigned long)p[3] << 24;
+}
+
+/* ISO9660-এর নাম ("INITRD.TAR;1") আর চাওয়া নাম ("initrd.tar") মেলে কিনা */
+static int iso_name_eq(const unsigned char *n, int len, const char *want)
+{
+    int i;
+    size_t wl = strlen(want);
+    for (i = 0; i < len; i++) if (n[i] == ';') { len = i; break; }   /* ";1" বাদ */
+    while (len > 0 && n[len - 1] == '.') len--;                     /* "NAME." → "NAME" */
+    if ((size_t)len != wl) return 0;
+    for (i = 0; i < len; i++) {
+        int a = n[i], b = (unsigned char)want[i];
+        if (a >= 'a' && a <= 'z') a -= 32;
+        if (b >= 'a' && b <= 'z') b -= 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+/* path ("boot/initrd.tar") → ISO-র ভেতরে কোথায় (বাইট) আর কত বড়; 0 = পাওয়া গেছে */
+static int iso_find(int fd, const char *path, unsigned long long *off, unsigned long long *size)
+{
+    unsigned char pvd[2048], *dir = NULL;
+    unsigned long long ext, len;
+    char comp[128];
+    const char *p = path;
+    if (pread(fd, pvd, 2048, 16 * 2048) != 2048 || pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5)) return -1;
+    ext = le32(pvd + 156 + 2);
+    len = le32(pvd + 156 + 10);
+    while (*p) {
+        const char *sl = strchr(p, '/');
+        size_t cl = sl ? (size_t)(sl - p) : strlen(p);
+        unsigned long long o = 0;
+        int found = 0;
+        if (cl >= sizeof(comp)) return -1;
+        memcpy(comp, p, cl);
+        comp[cl] = 0;
+        if (len > 4 * MIB) return -1;
+        free(dir);
+        dir = malloc((size_t)len);
+        if (!dir || pread(fd, dir, (size_t)len, (off_t)(ext * 2048)) != (ssize_t)len) { free(dir); return -1; }
+        while (o + 34 <= len) {
+            unsigned rl = dir[o];
+            if (!rl) { o = (o / 2048 + 1) * 2048; continue; }      /* এই sector শেষ */
+            if (o + rl > len) break;
+            if (dir[o + 32] && iso_name_eq(dir + o + 33, dir[o + 32], comp)) {
+                ext = le32(dir + o + 2);
+                len = le32(dir + o + 10);
+                found = 1;
+                break;
+            }
+            o += rl;
+        }
+        if (!found) { free(dir); return -1; }
+        p += cl;
+        while (*p == '/') p++;
+    }
+    free(dir);
+    *off = ext * 2048;
+    *size = len;
+    return 0;
+}
+
+/* ISO খোলা আর যাচাই: rozOS-এর ISO (boot/initrd.tar, boot/rozos.elf), কার্নেল থেকে সংস্করণ */
+static void iso_open(const char *file)
+{
+    unsigned char buf[65536];
+    unsigned long long pos = 0;
+    iso_fd = open(file, O_RDONLY);
+    if (iso_fd < 0) die("cannot open the ISO file: %s", strerror(errno));
+    if (iso_find(iso_fd, "boot/initrd.tar", &iso_tar_off, &iso_tar_size) < 0 ||
+        iso_find(iso_fd, "boot/rozos.elf", &iso_elf_off, &iso_elf_size) < 0)
+        die("this is not a rozOS ISO (no boot/initrd.tar and boot/rozos.elf inside)%s", "");
+    if (iso_tar_size < 24 * MIB) die("the system image in this ISO is too small - a broken ISO?%s", "");
+    snprintf(iso_version, sizeof(iso_version), "unknown");
+    while (pos < iso_elf_size) {                       /* কার্নেলের "0.36.12-phase36m" লেখা খোঁজা */
+        ssize_t r = pread(iso_fd, buf, sizeof(buf), (off_t)(iso_elf_off + pos));
+        unsigned char *m;
+        if (r < 16) break;
+        for (m = buf; (m = memchr(m, '-', (size_t)(buf + r - m))) != NULL && m + 6 < buf + r; m++) {
+            unsigned char *a = m, *b = m + 6;
+            if (memcmp(m, "-phase", 6)) continue;
+            while (a > buf && ((a[-1] >= '0' && a[-1] <= '9') || a[-1] == '.')) a--;
+            while (b < buf + r && ((*b >= '0' && *b <= '9') || (*b >= 'a' && *b <= 'z'))) b++;
+            if (m - a >= 5 && b - a < (long)sizeof(iso_version)) {
+                memcpy(iso_version, a, (size_t)(b - a));
+                iso_version[b - a] = 0;
+                pos = iso_elf_size;
+                break;
+            }
+        }
+        if (pos < iso_elf_size) pos += (unsigned long long)r > 64 ? (unsigned long long)r - 64 : (unsigned long long)r;
+    }
 }
 
 /* চলমান "/" → dest (ডিস্ক থেকে বুট হলে); /dev /tmp /mnt /boot আর অন্য mount বাদ */
@@ -873,7 +994,13 @@ static void install_system(int from_initrd, unsigned long long initrd_size)
     char info[512];
     time_t t = time(NULL);
     files_done = files_kept = 0;
-    if (from_initrd) {
+    if (iso_fd >= 0) {                                 /* ধাপ ৩৬ড: ISO ফাইলের ভেতরের initrd */
+        char m[120];
+        snprintf(m, sizeof(m), "Copying the system (from the ISO file, %s, %llu MiB)...", iso_version, iso_tar_size / MIB);
+        stage(m);
+        if (lseek(iso_fd, (off_t)iso_tar_off, SEEK_SET) < 0) die("cannot read the ISO: %s", strerror(errno));
+        extract_tar_fd(iso_fd, MNT_ROOT, iso_tar_size);
+    } else if (from_initrd) {
         char m[96];
         snprintf(m, sizeof(m), "Copying the system (from the boot image, %llu MiB)...", initrd_size / MIB);
         stage(m);
@@ -898,24 +1025,35 @@ static void install_system(int from_initrd, unsigned long long initrd_size)
     write_text(MNT_ROOT "/etc/rozos-install", info);
 }
 
-static void install_boot(int fresh)
+/* ধাপ ৩৬ড: কোথা থেকে (নতুন সিস্টেমের root) কোথায় (boot ভাগ) — নিজেকে আপডেটে /.rozupgrade → /boot */
+static void install_boot_to(const char *src_root, const char *boot, int fresh)
 {
+    char a[400], b[400];
     stage("Writing the boot partition (UEFI and BIOS)...");
     copy_total = 0;
     quiet = 1;
-    mkdir_p(MNT_BOOT "/EFI/BOOT", 0755);
-    mkdir_p(MNT_BOOT "/kernels", 0755);
-    copy_file(MNT_ROOT SHARE "/BOOTX64.EFI", MNT_BOOT "/EFI/BOOT/BOOTX64.EFI");
-    copy_file(MNT_ROOT SHARE "/rozos-factory.elf", MNT_BOOT "/rozos-factory.elf");
-    copy_file(MNT_ROOT SHARE "/initrd-rescue.tar", MNT_BOOT "/initrd.tar");
-    if (access(MNT_ROOT SHARE "/limine-bios.sys", F_OK) == 0)                  /* ধাপ ৩৬ছ: BIOS বুট */
-        copy_file(MNT_ROOT SHARE "/limine-bios.sys", MNT_BOOT "/limine-bios.sys");
+#define BP(x) (snprintf(b, sizeof(b), "%s%s", boot, x), b)
+#define SP(x) (snprintf(a, sizeof(a), "%s" SHARE "%s", src_root, x), a)
+    mkdir_p(BP("/EFI/BOOT"), 0755);
+    mkdir_p(BP("/kernels"), 0755);
+    SP("/BOOTX64.EFI"); copy_file(a, BP("/EFI/BOOT/BOOTX64.EFI"));
+    SP("/rozos-factory.elf"); copy_file(a, BP("/rozos-factory.elf"));
+    SP("/initrd-rescue.tar"); copy_file(a, BP("/initrd.tar"));
+    if (access(SP("/limine-bios.sys"), F_OK) == 0)                                  /* ধাপ ৩৬ছ: BIOS বুট */
+        copy_file(a, BP("/limine-bios.sys"));
     /* মেনু: নতুন ইনস্টলে ছাঁচ; Upgrade-এ নতুন factory-ই ডিফল্ট (নিজের kernel-গুলো kernels/-এ থাকে,
      * rozOS থেকে `kinstall -m` দিলে মেনুতে ফেরে) — disk-menu.sh-এর নিয়মের মতো */
-    copy_file(MNT_ROOT SHARE "/limine.conf", MNT_BOOT "/limine.conf");
-    write_text(MNT_BOOT "/kernels/default", "factory\n");
-    if (fresh || access(MNT_BOOT "/kernels/list", F_OK) != 0) write_text(MNT_BOOT "/kernels/list", "");
+    SP("/limine.conf"); copy_file(a, BP("/limine.conf"));
+    write_text(BP("/kernels/default"), "factory\n");
+    if (fresh || access(BP("/kernels/list"), F_OK) != 0) write_text(BP("/kernels/list"), "");
+#undef BP
+#undef SP
     quiet = 0;
+}
+
+static void install_boot(int fresh)
+{
+    install_boot_to(MNT_ROOT, MNT_BOOT, fresh);
 }
 
 /* ধাপ ৩৬ছ: sync পেছনে (সন্তান প্রসেসে), আর এখানে কতটা লেখা বাকি (block cache-এর dirty) দেখানো */
@@ -1081,6 +1219,124 @@ static void finish(void)
     rmdir(MNT_ROOT);
 }
 
+/* ================= ধাপ ৩৬ড: চলমান rozOS-কে ISO থেকে আপডেট (দুই ধাপ) ================= */
+static void rm_tree(const char *p)
+{
+    struct stat st;
+    if (lstat(p, &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        for (;;) {                                     /* মুছতে মুছতে readdir নয়: একটা নাম, আবার খোলা */
+            DIR *d = opendir(p);
+            struct dirent *e;
+            char child[1200] = "";
+            if (!d) break;
+            while ((e = readdir(d)))
+                if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) { snprintf(child, sizeof(child), "%s/%s", p, e->d_name); break; }
+            closedir(d);
+            if (!child[0]) break;
+            rm_tree(child);
+            if (lstat(child, &st) == 0) break;         /* মোছা গেল না — আটকে না থাকা */
+        }
+        rmdir(p);
+    } else {
+        unlink(p);
+    }
+}
+
+/* "/" কোন partition থেকে (যেমন "sda2") — ডিস্ক থেকে না চললে 0 */
+static int root_source(char *part, size_t n)
+{
+    static char buf[8192];
+    char *line, *save = NULL;
+    long r = rozos_mounts(buf, sizeof(buf) - 1);
+    if (r < 0) return 0;
+    buf[r] = '\0';
+    for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char src[64], path[128];
+        if (sscanf(line, "%63s %127s", src, path) != 2) continue;
+        if (!strcmp(path, "/")) { snprintf(part, n, "%s", src); return 1; }
+    }
+    return 0;
+}
+
+static void self_update(const char *opt_confirm)
+{
+    char part[64], disk[64] = "", m[200];
+    struct statfs fs;
+    unsigned long long freeb;
+    int i, has_bios = 0;
+    struct utsname u;
+    FILE *f;
+    if (!root_source(part, sizeof(part))) die("cannot find where / comes from%s", "");
+    load_disks();
+    for (i = 0; i < ndk; i++)                          /* "/" যে partition, তার ডিস্ক আর তার "rozOS root" নাম */
+        if (!strcmp(dk[i].name, part) && dk[i].part_number && !strcmp(dk[i].part_label, "rozOS root"))
+            snprintf(disk, sizeof(disk), "%s", dk[i].parent);
+    if (!disk[0])
+        die("rozOS is not running from an installed disk (from a pen drive / ISO use the normal Upgrade)%s", "");
+    if (access("/boot/limine.conf", F_OK) != 0) die("the boot partition is not on /boot%s", "");
+    uname(&u);
+    printf("\n  Update this rozOS (/dev/%s, now %s) to %s from the ISO file.\n", disk, u.release, iso_version);
+    printf("  Step 1 now: the new system is copied next to the running one; step 2 when\n"
+           "  rozOS starts next time: it is put in place. /home, your settings and packages stay.\n");
+    if (strcmp(opt_confirm ? opt_confirm : "", "upgrade")) die("--self needs --confirm upgrade - nothing changed%s", "");
+    if (statfs("/", &fs) != 0) die("cannot read the free space: %s", strerror(errno));
+    freeb = (unsigned long long)fs.f_bavail * (unsigned long long)fs.f_bsize;
+    if (freeb < iso_tar_size + 256 * MIB) {
+        char a[32], b[32];
+        size_str(iso_tar_size + 256 * MIB, a, sizeof(a));
+        size_str(freeb, b, sizeof(b));
+        snprintf(m, sizeof(m), "not enough free space on rozOS root: needs %s, free %s", a, b);
+        die("%s", m);
+    }
+    for (i = 0; i < ndk; i++)
+        if (!strcmp(dk[i].parent, disk) && !strcmp(dk[i].part_label, "BIOS boot")) has_bios = 1;
+
+    phase(0, 2);
+    stage("Removing an older unfinished update...");
+    rm_tree(STAGE_DIR);
+    if (mkdir(STAGE_DIR, 0755) != 0) die("cannot make " STAGE_DIR ": %s", strerror(errno));
+    phase(2, 80);
+    snprintf(m, sizeof(m), "Copying the new system (%s, %llu MiB) next to the running one...", iso_version, iso_tar_size / MIB);
+    stage(m);
+    files_done = files_kept = 0;
+    if (lseek(iso_fd, (off_t)iso_tar_off, SEEK_SET) < 0) die("cannot read the ISO: %s", strerror(errno));
+    extract_tar_fd(iso_fd, STAGE_DIR, iso_tar_size);
+    phase(82, 4);
+    install_boot_to(STAGE_DIR, "/boot", 0);           /* নতুন factory kernel, rescue, Limine, মেনু */
+    if (has_bios && access("/bin/limine", X_OK) == 0) {   /* BIOS ভাগ আগে থেকে থাকলে শুধু নতুন বুট কোড */
+        char dev[32];
+        pid_t pid;
+        int stt;
+        phase(86, 2);
+        stage("Updating the BIOS boot code...");
+        snprintf(dev, sizeof(dev), "/dev/%s", disk);
+        fflush(stdout);
+        pid = fork();
+        if (pid == 0) {
+            int nul = open("/dev/null", O_WRONLY);
+            if (nul >= 0) { dup2(nul, 1); close(nul); }
+            execl("/bin/limine", "limine", "bios-install", dev, "--quiet", "--no-gpt-to-mbr-isohybrid-conversion", (char *)NULL);
+            _exit(127);
+        }
+        if (pid > 0 && waitpid(pid, &stt, 0) == pid && WIFEXITED(stt) && WEXITSTATUS(stt) == 0) bios_ok = 1;
+        else bios_ok = 0;
+    }
+    phase(88, 10);
+    stage("Writing everything to the disk (sync)...");
+    sync_with_progress();
+    {   /* সব লেখা হয়ে গেলে তবেই চিহ্ন — অর্ধেক কপি কখনো বসানো হয় না */
+        f = fopen(STAGE_READY, "w");
+        if (!f) die("cannot write " STAGE_READY ": %s", strerror(errno));
+        fprintf(f, "rozOS %s from %s (rozinstall %s)\n", iso_version, u.release, VERSION);
+        if (fclose(f) != 0) die("cannot write " STAGE_READY ": %s", strerror(errno));
+        sync();
+    }
+    if (machine) { printf("@all 100\n@self\n%s@done\n", bios_ok == 1 ? "@bios ok\n" : "@bios no\n"); fflush(stdout); }
+    printf("\nReady. Restart rozOS: while it starts, the update (%s) is put in place (a minute),\n"
+           "then the new version starts. /home, your settings and packages stay.\n", iso_version);
+}
+
 int main(int argc, char **argv)
 {
     int map[MAXD], count = 0, i, choice, fresh = 1, from_initrd = 0;
@@ -1092,6 +1348,8 @@ int main(int argc, char **argv)
     char paths[16][128];
     const char *opt_disk = NULL, *opt_confirm = NULL;
     int opt_mode = 0;                                  /* 1 = --fresh, 2 = --upgrade */
+    const char *opt_iso = NULL;                        /* ধাপ ৩৬ড */
+    int opt_self = 0, opt_isoinfo = 0;
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-l")) {
@@ -1112,16 +1370,33 @@ int main(int argc, char **argv)
             opt_mode = 2;
         } else if (!strcmp(argv[i], "--machine")) {
             machine = 1;
+        } else if (!strcmp(argv[i], "--iso") && i + 1 < argc) {     /* ধাপ ৩৬ড */
+            opt_iso = argv[++i];
+        } else if (!strcmp(argv[i], "--iso-info") && i + 1 < argc) {
+            opt_iso = argv[++i];
+            opt_isoinfo = 1;
+        } else if (!strcmp(argv[i], "--self")) {
+            opt_self = 1;
         } else {
             fprintf(stderr, "usage: rozinstall [-l] [--root-mib N]\n"
                             "       rozinstall --disk NAME --fresh --confirm NAME [--root-mib N] [--machine]\n"
                             "       rozinstall --disk NAME --upgrade --confirm upgrade [--machine]\n"
+                            "       rozinstall --iso FILE --self --confirm upgrade [--machine]   (update this rozOS)\n"
+                            "       rozinstall --iso FILE --disk NAME ...   (the system from an ISO file)\n"
+                            "       rozinstall --iso-info FILE\n"
                             "       (help rozinstall)\n");
             return 2;
         }
     }
     iobuf = malloc(BUFSZ);
     if (!iobuf) die("out of memory%s", "");
+    if (opt_iso) {                                     /* ধাপ ৩৬ড */
+        iso_open(opt_iso);
+        if (opt_isoinfo) { printf("@iso %s %llu\n", iso_version, iso_tar_size / MIB); return 0; }
+        if (opt_self) { self_update(opt_confirm); return 0; }
+    } else if (opt_self || opt_isoinfo) {
+        die("--self and --iso-info need --iso FILE%s", "");
+    }
 
     printf("\nrozOS installer %s - puts rozOS on a whole disk (UEFI and BIOS boot)\n\n", VERSION);
     load_disks();
@@ -1162,7 +1437,7 @@ int main(int argc, char **argv)
         }
         from_initrd = initrd_size >= 24 * MIB;         /* ISO-র পুরো initrd (ডিস্কে শুধু ~৫ MB rescue) */
     }
-    if (access(SHARE "/BOOTX64.EFI", F_OK) != 0)
+    if (iso_fd < 0 && access(SHARE "/BOOTX64.EFI", F_OK) != 0)   /* ISO থেকে হলে ফাইলগুলো ISO-তে */
         die("this rozOS has no installer files in %s (needs 0.31 or newer)", SHARE);
 
     if (opt_disk) {

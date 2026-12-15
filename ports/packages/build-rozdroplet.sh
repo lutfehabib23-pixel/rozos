@@ -9,7 +9,7 @@
 # PROTOCOL.md (অন্য যন্ত্র/ফোনের জন্য), autostart (ডেস্কটপ চালু হলে daemon), help।
 set -euo pipefail
 
-VERSION=1.2.0
+VERSION=1.2.1                 # ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache)
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozdroplet

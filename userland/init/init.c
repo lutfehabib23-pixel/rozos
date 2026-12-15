@@ -10,7 +10,11 @@
  * লাইনে "text" না থাকলে (init তখন argv[1] = "text" পায়) প্রথমে rozwm -t -k চালায়
  * (কিবোর্ড ডেস্কটপের, serial-এ আলাদা shell — make run-serial-এও কাজ চলে)। rozwm
  * থেকে Text mode বাছলে (বা `textmode`) বা rozwm কোনো কারণে শেষ হলে আগের মতো টেক্সট
- * কনসোলে shell। টেক্সট মোড থেকে আবার ডেস্কটপ: `desktop`। */
+ * কনসোলে shell। টেক্সট মোড থেকে আবার ডেস্কটপ: `desktop`।
+ * ধাপ ৩৬ড: ISO ফাইল থেকে আপডেটের দ্বিতীয় ধাপ — /.rozupgrade/.ROZUPGRADE-READY থাকলে (rozinstall
+ * --iso FILE --self সব লিখে শেষে বানায়) সবার আগে নতুন ফাইলগুলো জায়গায় সরায় (একই ভাগে rename —
+ * দ্রুত); /home আর নিজের সেটিং (persistence-এর তালিকা) থাকলে বদলায় না; /dev /tmp /mnt /boot /proc
+ * বাদ। মাঝপথে বিদ্যুৎ গেলে পরের চালুতে বাকিটা (চিহ্ন শেষে মোছে)। তারপর নতুন /bin/init চালায়। */
 
 #include <stdio.h>
 #include <unistd.h>
@@ -22,6 +26,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 #define SHELL "/bin/rozsh"
 
@@ -182,6 +187,132 @@ static void apply_console_font(void)
     if (pid > 0) waitpid(pid, &st, 0);
 }
 
+/* ================= ধাপ ৩৬ড: ISO থেকে আপডেট বসানো ================= */
+#define UPG_DIR   "/.rozupgrade"
+#define UPG_READY UPG_DIR "/.ROZUPGRADE-READY"
+static long upg_moved, upg_kept, upg_bad;
+
+/* rozinstall-এর keep_path / কার্নেলের persist_keep-এর একই তালিকা */
+static int upg_keep(const char *p)
+{
+    static const char *const keep[] = {
+        "/etc/rozos.conf", "/etc/rozpkg.conf", "/etc/hosts", "/etc/resolv.conf", "/etc/passwd",
+        "/etc/group", "/etc/console-font", NULL
+    };
+    int i;
+    if (!strncmp(p, "/home/", 6)) return 1;
+    for (i = 0; keep[i]; i++) if (!strcmp(p, keep[i])) return 1;
+    return 0;
+}
+
+/* rel = "" বা "/usr/bin" — staging-এর এই ফোল্ডারের সব কিছু "/"-এ */
+static void upg_dir(const char *rel)
+{
+    char src[1024], **names = NULL;
+    int n = 0, cap = 0, i;
+    DIR *d;
+    struct dirent *e;
+    snprintf(src, sizeof(src), UPG_DIR "%s", rel);
+    if (!(d = opendir(src))) return;
+    while ((e = readdir(d))) {                   /* আগে নামগুলো — সরাতে সরাতে readdir নয় */
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!rel[0] && (!strcmp(e->d_name, ".ROZUPGRADE-READY") || !strcmp(e->d_name, "dev") ||
+                        !strcmp(e->d_name, "tmp") || !strcmp(e->d_name, "mnt") || !strcmp(e->d_name, "boot") ||
+                        !strcmp(e->d_name, "proc"))) continue;
+        if (n == cap) {
+            char **nn = realloc(names, sizeof(char *) * (size_t)(cap ? cap * 2 : 64));
+            if (!nn) break;
+            names = nn;
+            cap = cap ? cap * 2 : 64;
+        }
+        if (!(names[n] = strdup(e->d_name))) break;
+        n++;
+    }
+    closedir(d);
+    for (i = 0; i < n; i++) {
+        char r[1024], from[1100], to[1100];
+        struct stat st, dt;
+        snprintf(r, sizeof(r), "%s/%s", rel, names[i]);
+        snprintf(from, sizeof(from), UPG_DIR "%s", r);
+        snprintf(to, sizeof(to), "%s", r);
+        free(names[i]);
+        if (lstat(from, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (lstat(to, &dt) != 0) mkdir(to, st.st_mode & 07777 ? st.st_mode & 07777 : 0755);
+            upg_dir(r);
+            rmdir(from);
+            continue;
+        }
+        if (upg_keep(r) && lstat(to, &dt) == 0) {    /* নিজের সেটিং — থাকে */
+            unlink(from);
+            upg_kept++;
+            continue;
+        }
+        if (rename(from, to) != 0) {                  /* আগেরটা সরিয়ে আবার চেষ্টা */
+            unlink(to);
+            if (rename(from, to) != 0) { upg_bad++; continue; }
+        }
+        if (++upg_moved % 500 == 0) { printf("\rinit: installing the update: %ld files", upg_moved); fflush(stdout); }
+    }
+    free(names);
+}
+
+/* বাদ দেওয়া ফোল্ডার (dev tmp mnt boot proc) staging থেকে মোছা — নইলে /.rozupgrade থেকে যায় */
+static void upg_rm(const char *p)
+{
+    struct stat st;
+    if (lstat(p, &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        for (;;) {
+            DIR *d = opendir(p);
+            struct dirent *e;
+            char c[1100] = "";
+            if (!d) break;
+            while ((e = readdir(d)))
+                if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) { snprintf(c, sizeof(c), "%s/%s", p, e->d_name); break; }
+            closedir(d);
+            if (!c[0]) break;
+            upg_rm(c);
+            if (lstat(c, &st) == 0) break;
+        }
+        rmdir(p);
+    } else {
+        unlink(p);
+    }
+}
+
+static void apply_upgrade(char **argv)
+{
+    char what[200] = "";
+    FILE *f;
+    if (access(UPG_READY, F_OK) != 0) return;        /* চিহ্ন নেই = আপডেট নেই বা অর্ধেক কপি (বসানো নয়) */
+    if ((f = fopen(UPG_READY, "r"))) {
+        if (fgets(what, sizeof(what), f)) what[strcspn(what, "\n")] = 0;
+        fclose(f);
+    }
+    printf("\ninit: installing the update%s%s - do not switch off\n", what[0] ? ": " : "", what);
+    fflush(stdout);
+    upg_dir("");
+    unlink(UPG_READY);
+    {
+        static const char *const skip[] = { "dev", "tmp", "mnt", "boot", "proc", NULL };
+        int i;
+        for (i = 0; skip[i]; i++) {
+            char p[64];
+            snprintf(p, sizeof(p), UPG_DIR "/%s", skip[i]);
+            upg_rm(p);
+        }
+    }
+    if (!upg_bad) rmdir(UPG_DIR);                    /* না-সরানো ফাইল থাকলে ফোল্ডারও থাকে */
+    sync();
+    printf("\rinit: update installed: %ld files new, %ld of your settings kept%s\n", upg_moved, upg_kept,
+           upg_bad ? " - some files could not be replaced" : "");
+    if (upg_bad) printf("init: %ld files could not be replaced (they stay in " UPG_DIR ")\n", upg_bad);
+    fflush(stdout);
+    execv("/bin/init", argv);                        /* নতুন init দিয়ে আবার শুরু */
+    printf("init: cannot start the new /bin/init - going on with the old one\n");
+}
+
 int main(int argc, char **argv)
 {
     int fails = 0;
@@ -190,6 +321,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "init: must run as pid 1 (started by the kernel)\n");
         return 1;
     }
+    apply_upgrade(argv);                         /* ধাপ ৩৬ড: সবার আগে */
     apply_console_font();
     setup_clock();                               /* ধাপ ২৮ক */
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {

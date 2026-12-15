@@ -78,3 +78,27 @@ Management: delete the partitions, make a new one (exFAT/NTFS; Windows
 itself cannot make FAT32 bigger than 32 GB - Rufus can: Non bootable,
 FAT32). To put rozOS on it again you need none of this: the installer
 erases the disk itself (fresh install).
+
+== Update from an ISO file - no pen drive (phase 36m) ==
+Put the new rozos.iso on the rozOS data partition (in Windows it is the
+"rozOS data" drive, e.g. G:), or anywhere under /home. Then in rozOS:
+Install rozOS > "Update this rozOS from an ISO file..." - the list shows the
+.iso files there (newest first; Browse... for others), the ISO is checked
+(it must have boot/initrd.tar and boot/rozos.elf) and its version shown.
+  Step 1 (now): the new system is copied next to the running one into
+    /.rozupgrade, and the boot partition gets the new factory kernel, rescue
+    system and Limine. Needs the system size + 256 MiB free on rozOS root.
+  Step 2 (Restart now): before anything else runs, init puts the new files
+    in place (same rules as Upgrade: /home and your settings stay, packages
+    stay), then the new version starts. If the power goes off in step 2 the
+    rest is done at the next start; a half-copied step 1 is never used.
+In a terminal:  rozinstall --iso FILE --self --confirm upgrade
+Check an ISO:   rozinstall --iso-info FILE
+Another disk with the system from an ISO file: the window's "Use an ISO
+file..." on step 2, or  rozinstall --iso FILE --disk sdb --fresh|--upgrade ...
+Note: this needs rozOS 0.36.12 or newer on the disk (its init does step 2) -
+the first time, upgrade the old way once.
+
+== Progress in the window (phase 36m) ==
+The bar did not move on a real PC: the window waited for the installer's
+next line and could not draw. Fixed - it now draws while the copy runs.
