@@ -1846,13 +1846,8 @@ int main(int argc, char **argv)
         int W = ui.w, H = ui.h, px = NAV_W + 16, py = 12, pw = W - NAV_W - 26, ph = H - 12 - 34;
         gfx_clear(ui.s, T->window_bg);
         ui_panel(ui.s, 0, 0, NAV_W, H - 26, T->face, 1);
-        for (i = 0; i < S_COUNT; i++) {
-            int by = 10 + i * 34;
-            if (ui_clicked(&ui, 6, by, NAV_W - 12, 30)) section = i;
-            if (i == section) gfx_fill_rect(ui.s, 6, by, NAV_W - 12, 30, T->select);
-            else if (ui_hover(&ui, 6, by, NAV_W - 12, 30)) gfx_fill_rect(ui.s, 6, by, NAV_W - 12, 30, T->face_hover);
-            ui_label(ui.s, 16, by + 7, sections[i], T->text);
-        }
+        /* ধাপ ৩৬ঠ: আগের মতোই দেখতে, এখন Tab-এ ফোকাস পায় আর ↑ ↓ দিয়ে পাতা বদলায় (→/Enter = পাতার ভেতরে) */
+        ui_do_nav(&ui, 6, 10, NAV_W - 12, 34, 30, sections, S_COUNT, &section);
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
         ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||

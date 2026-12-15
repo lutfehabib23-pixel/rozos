@@ -540,6 +540,9 @@ void ui_statusbar(gfx_surface *s, int x, int y, int w, int h, const char *text)
 /* ================= ধাপ ১৪খ: উইজেট ================= */
 
 static gfx_surface *last_frame;          /* শেষ দেখানো ছবি — ডায়ালগের পেছনে */
+/* ধাপ ৩৬ঠ: last_frame-এ পর্দার ঠিক ছবিটাই আছে কিনা (তখন শুধু বদলানো অংশ পাঠানো যায়) */
+static int lf_valid;
+static unsigned long lf_serial;
 static int force_frame;                  /* ডায়ালগ বন্ধ হল — অ্যাপ আবার আঁকুক */
 static int close_flag;                   /* ডায়ালগ চলার সময় [X] চাপা হয়েছিল */
 
@@ -716,14 +719,42 @@ static void end_frame(ui_ctx *u)
     if (!last_frame || last_frame->w != u->w || last_frame->h != u->h) {
         if (last_frame) gfx_surface_free(last_frame);
         last_frame = gfx_surface_new(u->w, u->h);
+        lf_valid = 0;
     }
     if (u->skip_present) {                       /* ধাপ ২৮চ-৩: কিছু বদলায়নি — আগের ছবিই থাকুক */
         u->skip_present = 0;
         return;
     }
+    if (u->had_input) u->need_frame = 1;         /* ক্লিক/কী-র পরে আরেকবার — নতুন অবস্থা দেখাতে */
+    /* ধাপ ৩৬ঠ: আগে প্রতি ফ্রেমে পুরো জানালা পাঠানো হতো — মাউস একটু নড়লেই (হোভার) rozwm-কে পুরো
+     * জানালা আবার বসাতে হতো (Settings খোলা থাকলে rozwm ৬০–৮০% CPU)। এখন আগের ছবির সাথে মিলিয়ে
+     * শুধু বদলানো আয়তক্ষেত্র; কিছু না বদলালে কিছুই নয়। অন্য কেউ মাঝে পাঠালে (ডায়ালগ, অ্যাপ নিজে)
+     * বা মাপ বদলালে আগের মতো পুরোটা। */
+    if (last_frame && lf_valid && lf_serial == gfx_present_serial() && u->s->w == u->w && u->s->h == u->h) {
+        int y, y0 = -1, y1 = -1, x0 = u->w, x1 = -1;
+        size_t rowb = (size_t)u->w * 4;
+        for (y = 0; y < u->h; y++)
+            if (memcmp(u->s->px + (size_t)y * u->s->stride, last_frame->px + (size_t)y * last_frame->stride, rowb)) { y0 = y; break; }
+        if (y0 < 0) return;                      /* হুবহু একই — পাঠানোর কিছু নেই */
+        for (y = u->h - 1; y >= y0; y--)
+            if (memcmp(u->s->px + (size_t)y * u->s->stride, last_frame->px + (size_t)y * last_frame->stride, rowb)) { y1 = y; break; }
+        for (y = y0; y <= y1; y++) {             /* বদলানো সারিগুলোর বাঁ-ডান সীমা */
+            const uint32_t *a = u->s->px + (size_t)y * u->s->stride, *b = last_frame->px + (size_t)y * last_frame->stride;
+            int x;
+            for (x = 0; x < x0; x++) if (a[x] != b[x]) { x0 = x; break; }
+            for (x = u->w - 1; x > x1; x--) if (a[x] != b[x]) { x1 = x; break; }
+        }
+        if (x1 < x0) { x0 = 0; x1 = u->w - 1; }
+        for (y = y0; y <= y1; y++)
+            memcpy(last_frame->px + (size_t)y * last_frame->stride + x0, u->s->px + (size_t)y * u->s->stride + x0, (size_t)(x1 - x0 + 1) * 4);
+        gfx_present_rect(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+        lf_serial = gfx_present_serial();
+        return;
+    }
     if (last_frame) gfx_blit(last_frame, 0, 0, u->s, 0, 0, u->w, u->h);
     gfx_present();
-    if (u->had_input) u->need_frame = 1;         /* ক্লিক/কী-র পরে আরেকবার — নতুন অবস্থা দেখাতে */
+    lf_valid = last_frame != NULL;
+    lf_serial = gfx_present_serial();
 }
 
 int ui_run(ui_ctx *u)
@@ -1228,6 +1259,42 @@ int ui_do_vscroll(ui_ctx *u, int x, int y, int w, int h, int *pos, int total, in
     ty = y + w + (maxpos > 0 ? (track - th) * *pos / maxpos : 0);
     ui_panel(u->s, x, ty, w, th, u->active == id ? t->face_down : t->face, 1);
     return *pos != old;
+}
+
+/* ধাপ ৩৬ঠ: বাঁ পাশের পাতা-তালিকা — আঁকা Settings-এর আগের মতোই (বাছাই = select, হোভার = face_hover) */
+int ui_do_nav(ui_ctx *u, int x, int y, int w, int step, int h, const char *const *items, int n, int *sel)
+{
+    const struct ui_theme *t = ui_theme_get();
+    int id = ++u->id, i, old = *sel;
+    if (u->kgoto == id) { u->focus = id; u->kgoto = 0; }
+    else if (u->want_focus == 2 && u->focus == 0 && !u->no_tabnav) { u->want_focus = 0; u->focus = id; }
+    kb_note(u, id);
+    for (i = 0; i < n; i++)
+        if (ui_clicked(u, x, y + i * step, w, h)) { *sel = i; u->focus = id; u->focus_claimed = 1; }
+    if (u->focus == id && u->key && !u->block && n > 0) {
+        int k = u->key;
+        if (k == GFX_KEY_UP) { u->key = 0; if (*sel > 0) (*sel)--; }
+        else if (k == GFX_KEY_DOWN) { u->key = 0; if (*sel < n - 1) (*sel)++; }
+        else if (k == GFX_KEY_HOME) { u->key = 0; *sel = 0; }
+        else if (k == GFX_KEY_END) { u->key = 0; *sel = n - 1; }
+        else if (k == '\t') { u->key = 0; kb_tab(u); }
+        else if (k == GFX_KEY_RIGHT || k == '\n' || k == '\r') {   /* পাতার ভেতরে — প্রথম উইজেট */
+            u->key = 0;
+            u->focus = 0;
+            u->want_focus = 2;
+            u->need_frame = 1;
+        }
+    }
+    if (*sel < 0) *sel = 0;
+    if (*sel >= n) *sel = n - 1;
+    for (i = 0; i < n; i++) {
+        int by = y + i * step;
+        if (i == *sel) gfx_fill_rect(u->s, x, by, w, h, t->select);
+        else if (ui_hover(u, x, by, w, h)) gfx_fill_rect(u->s, x, by, w, h, t->face_hover);
+        ui_label(u->s, x + 10, by + 7, items[i], t->text);
+    }
+    if (u->focus == id && *sel >= 0) focus_ring(u, x, y + *sel * step, w, h);
+    return *sel != old;
 }
 
 int ui_do_list(ui_ctx *u, int x, int y, int w, int h, const char *const *items, int n, int *sel, int *top)

@@ -106,3 +106,7 @@ top bar (Weather, Mail, Bluetooth, rozDroplet ...). Each has a switch:
        leaves the top bar; switching off stops it now
 The clock and the date always stay. Saved in ~/.config/autostart-disabled
 (one .app name per line). `settings startup` opens this page.
+== Keyboard (phase 36l) ==
+Tab reaches the list of pages on the left (a frame shows it). There:
+Up / Down (Home / End) switch the page, Right or Enter jumps into the page,
+Tab / Shift+Tab go to the next / previous control as before.

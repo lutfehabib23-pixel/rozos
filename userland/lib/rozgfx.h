@@ -90,6 +90,8 @@ int  gfx_width(void);
 int  gfx_height(void);
 void gfx_present(void);
 void gfx_present_rect(int x, int y, int w, int h);
+/* ধাপ ৩৬ঠ: gfx_present/gfx_present_rect যতবার ডাকা হয়েছে (বাড়তেই থাকে) */
+unsigned long gfx_present_serial(void);
 
 /* ---------- surface ---------- */
 gfx_surface *gfx_surface_new(int w, int h);              /* শূন্য (কালো, alpha 0) */

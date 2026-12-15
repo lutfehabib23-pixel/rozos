@@ -183,6 +183,10 @@ void ui_tab_navigation(ui_ctx *u, int on);
 /* ধাপ ৩০গ: কয়েক লাইনের লেখার ঘর (h পিক্সেল উঁচু) — Enter নতুন লাইন, Ctrl+Enter = ফেরত 2,
  * Ctrl+V-তে লাইন আর indent থাকে, বাংলা টাইপ চলে। ফেরত 1 = বদলেছে */
 int ui_do_textarea(ui_ctx *u, int x, int y, int w, int h, char *buf, int size);
+/* ধাপ ৩৬ঠ: বাঁ পাশের পাতা-তালিকা (Settings-এর মতো) — সারি i: y + i*step, উঁচু h।
+ * ক্লিক বা Tab-এ ফোকাস; ফোকাস থাকলে ↑ ↓ Home End = পাতা বদল, → বা Enter = পাতার প্রথম উইজেটে,
+ * Tab/Shift+Tab = পরের/আগের উইজেট। ফেরত 1 = *sel বদলেছে */
+int ui_do_nav(ui_ctx *u, int x, int y, int w, int step, int h, const char *const *items, int n, int *sel);
 /* তালিকা: 1 = নির্বাচন বদলেছে, 2 = ডাবল-ক্লিক বা Enter */
 int ui_do_list(ui_ctx *u, int x, int y, int w, int h, const char *const *items, int n, int *sel, int *top);
 /* ধাপ ২৩ক: এরপরের ui_do_list কোন ফন্টে লিখবে — সারি স্পেস দিয়ে কলামে সাজানো হলে

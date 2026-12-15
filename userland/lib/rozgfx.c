@@ -236,9 +236,14 @@ static uint32_t to_fb(uint32_t c)
            ((b >> (8 - fbi.blue_size)) << fbi.blue_shift);
 }
 
+/* ধাপ ৩৬ঠ: কতবার পর্দায় পাঠানো হলো — librozui দেখে অন্য কেউ (ডায়ালগ, অ্যাপ নিজে) পাঠিয়েছে কিনা */
+static unsigned long present_serial;
+unsigned long gfx_present_serial(void) { return present_serial; }
+
 void gfx_present_rect(int x, int y, int w, int h)
 {
     int row;
+    present_serial++;
     if (wm_fd >= 0 && back) {
         if (x < 0) { w += x; x = 0; }
         if (y < 0) { h += y; y = 0; }
