@@ -30,6 +30,7 @@
 #define O_EXCL      0x0080
 #define O_TRUNC     0x0200
 #define O_APPEND    0x0400
+#define O_NONBLOCK  0x0800      /* ধাপ ৩৬ঢ: pipe/socket/ডিভাইস-এ অপেক্ষা নয় (libc-র একই মান) */
 #define O_DIRECTORY 0x10000
 
 #define SEEK_SET 0
@@ -196,6 +197,8 @@ int vfs_getflags(int fd, uint32_t *out);
 int vfs_setflags(int fd, uint32_t flags);
 /* ধাপ ১৩: fd-এর খোলার ফ্ল্যাগ (O_ACCMODE ইত্যাদি) — না থাকলে -EBADF */
 int  vfs_fd_flags(int fd);
+/* ধাপ ৩৬ঢ: F_SETFL — O_NONBLOCK আর O_APPEND বদলায় (খোলার মোড একই থাকে); socket-কেও জানায় */
+int  vfs_fd_setfl(int fd, int flags);
 /* ধাপ ১৩: pipe — fds[0] পড়ার মুখ, fds[1] লেখার মুখ (kernel/fs/pipe.c) */
 int  vfs_pipe(int fds[2]);
 /* ধাপ ১৩: fd-এ এখন কোন ঘটনা তৈরি (VFS_POLL*); খোলা না থাকলে VFS_POLLNVAL */

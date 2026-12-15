@@ -26,6 +26,7 @@
 #include <rozos/sched.h>
 #include <rozos/spinlock.h>
 #include <rozos/unix.h>   /* ধাপ ৩৪ঙ-৩খ: unix_is_vnode */
+#include <rozos/net.h>    /* ধাপ ৩৬ঢ: sock_vn_set_nonblock */
 
 #define VFS_MAX_FILESYSTEMS 8
 
@@ -777,6 +778,22 @@ static struct file *file_grab_stream(int fd, int fifo_only)
     return f;
 }
 
+/* ধাপ ৩৬ঢ: O_NONBLOCK — pipe/socket/ডিভাইস এখনই তৈরি না থাকলে অপেক্ষা নয় (-EAGAIN)।
+ * আগে fcntl(F_SETFL)-এর O_NONBLOCK উপেক্ষা হতো — read আটকে থাকত (rozinstall জানালার অগ্রগতি আঁকা হতো না)।
+ * vnode-এর poll না থাকলে আগের মতো (অপেক্ষা)। */
+static int would_block(struct file *f, int reading)
+{
+    struct vnode *vn = f->vn;
+    int want = reading ? VFS_POLLIN : VFS_POLLOUT, r;
+    if (!(f->flags & O_NONBLOCK)) return 0;
+    if (vn->type != VNODE_FIFO && vn->type != VNODE_SOCKET && vn->type != VNODE_CHARDEV) return 0;
+    if (!vn->ops || !vn->ops->poll) return 0;
+    if (vn->type == VNODE_SOCKET && sock_vn_is_inet(vn)) return 0;   /* socket.c নিজে -EAGAIN দেয় (s->nonblock);
+                                                                     * এখানে poll করলে net_lock ব্যস্ত হলে ভুল EAGAIN */
+    r = vop_poll(vn, want);
+    return !(r & (want | VFS_POLLHUP | VFS_POLLERR));
+}
+
 /* ডিভাইস পড়া/লেখা lock ছাড়া (ফাইল-description ধরে রেখে), বাকি সব lock-এর ভেতরে */
 static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
 {
@@ -795,6 +812,7 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
             goto slow;                           /* ভুলের ফেরত মান আগের পথেই */
         }
         off = f->offset;
+        if (would_block(f, rbuf != NULL)) { file_put_nolock(f); return -EAGAIN; }   /* ধাপ ৩৬ঢ */
         n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
         if (n > 0 && vn->type == VNODE_CHARDEV) f->offset = off + (uint64_t)n;
         file_put_nolock(f);
@@ -829,7 +847,8 @@ slow:
         unsigned depth;
         file_ref(f);                         /* অন্য থ্রেড close করলেও description থাকে (৩৪ঙ-৩: lock-এ) */
         depth = kmutex_release_all(&vfs_lock);
-        n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
+        if (would_block(f, rbuf != NULL)) n = -EAGAIN;                               /* ধাপ ৩৬ঢ */
+        else n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
         kmutex_relock(&vfs_lock, depth);
         if (n > 0 && vn->type == VNODE_CHARDEV) {
             f->offset = off + (uint64_t)n;     /* ধাপ ১৩: /dev/fb0-এর মতো অবস্থান-নির্ভর ডিভাইস */
@@ -1263,6 +1282,21 @@ int vfs_fd_flags(int fd)
     r = f ? f->flags : -EBADF;
     UNLOCK();
     return r;
+}
+
+/* ধাপ ৩৬ঢ: F_SETFL */
+int vfs_fd_setfl(int fd, int flags)
+{
+    struct file *f;
+    struct vnode *vn = NULL;
+    LOCK();
+    f = get_file(fd);
+    if (!f) { UNLOCK(); return -EBADF; }
+    f->flags = (f->flags & ~(O_NONBLOCK | O_APPEND)) | (flags & (O_NONBLOCK | O_APPEND));
+    if (f->vn && f->vn->type == VNODE_SOCKET) vn = f->vn;
+    UNLOCK();
+    if (vn) sock_vn_set_nonblock(vn, (flags & O_NONBLOCK) != 0);
+    return 0;
 }
 
 /* ধাপ ১৩: poll() — fd-এর vnode-কে জিজ্ঞেস করা (ops->poll না থাকলে সাধারণ ফাইল:

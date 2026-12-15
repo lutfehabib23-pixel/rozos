@@ -66,7 +66,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.36.12-phase36m"
+#define ROZOS_VERSION "0.36.13-phase36n"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -703,7 +703,14 @@ static void persist_fill(void)
     }
     if (!strcmp(want, have)) return;
     if (!persist_created) print_warn("this ISO is a different build: updating the system files (your files and settings stay)");
-    prog_begin(persist_created ? "Copying the system files" : "Updating the system files");
+    if (!persist_created) {                          /* ধাপ ৩৬ঢ: আগের সংস্করণের ফাইল-তালিকা রেখে দেওয়া — init মিলিয়ে
+                                                      * নতুনটায় বাদ পড়া ফাইল মোছে (না থাকলে খালি = পুরোনো সংস্করণ) */
+        if (vfs_rename("/usr/share/rozinstall/files.list", "/usr/share/rozinstall/files.list.old") < 0) {
+            int m = vfs_open("/usr/share/rozinstall/files.list.old", O_WRONLY | O_CREAT | O_TRUNC);
+            if (m >= 0) vfs_close(m);
+        }
+    }
+        prog_begin(persist_created ? "Copying the system files" : "Updating the system files");
     initrd_set_progress(prog_copy);
     block_batch_begin(persist_dev);                  /* ধাপ ২৪ঘ: ছোট লেখাগুলো জমিয়ে, ক্রম অনুযায়ী বড় করে */
     err = initrd_load_keep("/", &st, persist_created ? NULL : persist_keep);

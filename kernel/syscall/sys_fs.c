@@ -323,7 +323,7 @@ static int64_t sys_fcntl(struct interrupt_frame *f, uint64_t fd, uint64_t cmd, u
     case K_F_GETFL:
         return fl;
     case K_F_SETFL:
-        return 0;                                   /* O_NONBLOCK/O_APPEND বদল উপেক্ষা */
+        return vfs_fd_setfl((int)fd, (int)arg);     /* ধাপ ৩৬ঢ: আগে O_NONBLOCK/O_APPEND বদল উপেক্ষা হতো */
     case K_F_GETLK: {
         int16_t unlck = 2;                          /* F_UNLCK: কেউ লক ধরে নেই */
         return arg ? copy_to_user((void *)(uintptr_t)arg, &unlck, sizeof(unlck)) : -EFAULT;
@@ -404,9 +404,13 @@ static int64_t sys_pipe2(struct interrupt_frame *f, uint64_t ufds, uint64_t flag
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     int fds[2], r;
-    (void)f; (void)flags; (void)a3; (void)a4; (void)a5; (void)a6;   /* O_CLOEXEC/O_NONBLOCK এখনো নয় */
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;   /* O_CLOEXEC এখনো নয় */
     r = vfs_pipe(fds);
     if (r < 0) return r;
+    if (flags & O_NONBLOCK) {                       /* ধাপ ৩৬ঢ: pipe2(O_NONBLOCK) */
+        vfs_fd_setfl(fds[0], O_NONBLOCK);
+        vfs_fd_setfl(fds[1], O_NONBLOCK);
+    }
     if (copy_to_user((void *)(uintptr_t)ufds, fds, sizeof(fds)) < 0) {
         vfs_close(fds[0]);
         vfs_close(fds[1]);

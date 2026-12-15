@@ -55,6 +55,15 @@ puts them back in the menu. Upgrade needs the ISO started with its
 normal entry (persistence), not "live": otherwise rozOS may start from
 the disk itself, and the installer refuses to change the running disk.
 
+== Old system files are removed (phase 36n) ==
+Every rozOS keeps a list of its own files: /usr/share/rozinstall/files.list.
+After an Upgrade, an update from an ISO file, or a new ISO started with
+persistence, the first start compares the old list with the new one and
+deletes the system files that the new version no longer has (plus the ones
+in /usr/share/rozinstall/obsolete.list). The screen says
+"init: removed N old system files...". Never deleted: /home, your settings
+(the list above), anything in /var, files of [[rozpkg]] packages, folders.
+
 == Where the system comes from ==
 From the ISO: an exact copy of the ISO's system. From a rozOS that runs
 from a disk: a copy of this running rozOS (without /dev /tmp /mnt /boot) -

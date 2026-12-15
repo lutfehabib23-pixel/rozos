@@ -281,6 +281,107 @@ static void upg_rm(const char *p)
     }
 }
 
+/* ================= ধাপ ৩৬ঢ: আপডেটের পরে বাদ পড়া পুরোনো ফাইল মোছা =================
+ * files.list.old (আপডেটের আগের সিস্টেমের তালিকা — rozinstall / init / কার্নেল রেখে যায়) আছে মানে
+ * সদ্য আপডেট হয়েছে। আগের তালিকায় ছিল কিন্তু নতুন files.list-এ নেই এমন ফাইল আর obsolete.list-এর
+ * ফাইল মোছা হয়। কখনো নয়: /home, নিজের সেটিং (upg_keep), /var, rozpkg প্যাকেজের ফাইল, ফোল্ডার। */
+#define FL_NEW "/usr/share/rozinstall/files.list"
+#define FL_OLD "/usr/share/rozinstall/files.list.old"
+#define FL_OBS "/usr/share/rozinstall/obsolete.list"
+
+struct strlist { char **v; int n, cap; };
+
+static int sl_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static void sl_add(struct strlist *l, const char *s)
+{
+    if (l->n == l->cap) {
+        char **nv = realloc(l->v, sizeof(char *) * (size_t)(l->cap ? l->cap * 2 : 1024));
+        if (!nv) return;
+        l->v = nv;
+        l->cap = l->cap ? l->cap * 2 : 1024;
+    }
+    if ((l->v[l->n] = strdup(s))) l->n++;
+}
+
+/* ফাইলের প্রতি লাইন "/পথ" আকারে ("./x" বা "x" হলে "/x"); '#' আর ফাঁকা লাইন বাদ */
+static void sl_load(struct strlist *l, const char *path)
+{
+    char line[1100], p[1100];
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        char *s = line;
+        line[strcspn(line, "\r\n")] = 0;
+        if (!s[0] || s[0] == '#') continue;
+        if (s[0] == '.' && s[1] == '/') s++;
+        if (s[0] == '/') snprintf(p, sizeof(p), "%s", s);
+        else snprintf(p, sizeof(p), "/%s", s);
+        sl_add(l, p);
+    }
+    fclose(f);
+}
+
+static int sl_has(const struct strlist *l, const char *s)
+{
+    return l->n && bsearch(&s, l->v, (size_t)l->n, sizeof(char *), sl_cmp) != NULL;
+}
+
+static void sl_free(struct strlist *l)
+{
+    int i;
+    for (i = 0; i < l->n; i++) free(l->v[i]);
+    free(l->v);
+    l->v = NULL; l->n = l->cap = 0;
+}
+
+static int obs_protected(const char *p)
+{
+    static const char *const pre[] = { "/home/", "/var/", "/dev/", "/proc/", "/tmp/", "/mnt/", "/boot/",
+                                       "/.rozupgrade/", NULL };
+    int i;
+    if (upg_keep(p)) return 1;
+    for (i = 0; pre[i]; i++) if (!strncmp(p, pre[i], strlen(pre[i]))) return 1;
+    return !strcmp(p, FL_NEW) || !strcmp(p, FL_OLD) || !strcmp(p, FL_OBS);
+}
+
+static void obsolete_cleanup(void)
+{
+    struct strlist now = {0}, pkg = {0}, gone = {0};
+    DIR *d;
+    struct dirent *e;
+    long removed = 0;
+    int i, use_old;
+    if (access(FL_OLD, F_OK) != 0) return;           /* আপডেট হয়নি */
+    sl_load(&now, FL_NEW);
+    use_old = now.n >= 100;                          /* নতুন তালিকা না থাকলে/ভাঙা হলে পুরোনোটা মেলানো নয় */
+    if (now.n) qsort(now.v, (size_t)now.n, sizeof(char *), sl_cmp);
+    if ((d = opendir("/var/lib/rozpkg/installed"))) {
+        while ((e = readdir(d))) {
+            size_t L = strlen(e->d_name);
+            char lp[600];
+            if (L < 6 || strcmp(e->d_name + L - 5, ".list")) continue;
+            snprintf(lp, sizeof(lp), "/var/lib/rozpkg/installed/%s", e->d_name);
+            sl_load(&pkg, lp);
+        }
+        closedir(d);
+        if (pkg.n) qsort(pkg.v, (size_t)pkg.n, sizeof(char *), sl_cmp);
+    }
+    if (use_old) sl_load(&gone, FL_OLD);
+    sl_load(&gone, FL_OBS);
+    for (i = 0; i < gone.n; i++) {
+        const char *p = gone.v[i];
+        struct stat st;
+        if (sl_has(&now, p) || sl_has(&pkg, p) || obs_protected(p)) continue;
+        if (lstat(p, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (unlink(p) == 0) removed++;
+    }
+    sl_free(&now); sl_free(&pkg); sl_free(&gone);
+    unlink(FL_OLD);
+    sync();
+    if (removed) { printf("init: removed %ld old system files that the new version no longer has\n", removed); fflush(stdout); }
+}
+
 static void apply_upgrade(char **argv)
 {
     char what[200] = "";
@@ -292,6 +393,10 @@ static void apply_upgrade(char **argv)
     }
     printf("\ninit: installing the update%s%s - do not switch off\n", what[0] ? ": " : "", what);
     fflush(stdout);
+    if (rename(FL_NEW, FL_OLD) != 0) {               /* ধাপ ৩৬ঢ: আগের ফাইল-তালিকা — obsolete_cleanup মেলায় */
+        FILE *o = fopen(FL_OLD, "w");                /* না থাকলে খালি = পুরোনো সংস্করণ (শুধু obsolete.list) */
+        if (o) fclose(o);
+    }
     upg_dir("");
     unlink(UPG_READY);
     {
@@ -322,6 +427,7 @@ int main(int argc, char **argv)
         return 1;
     }
     apply_upgrade(argv);                         /* ধাপ ৩৬ড: সবার আগে */
+    obsolete_cleanup();                          /* ধাপ ৩৬ঢ: আপডেটের পরে বাদ পড়া পুরোনো ফাইল */
     apply_console_font();
     setup_clock();                               /* ধাপ ২৮ক */
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {

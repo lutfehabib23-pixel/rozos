@@ -730,6 +730,9 @@ define stage_root
 	$(if $(HAVE_TCC),@mkdir -p $(1)/usr/src/tcc && cp $(TCC_SRC_FILES) ports/tcc/config.h ports/tcc/build-in-rozos.sh $(1)/usr/src/tcc/ && cp -r $(TCC_SRC)/include $(TCC_SRC)/lib $(1)/usr/src/tcc/)
 	$(if $(HAVE_LUA),@cp $(LUA_HEADERS) $(1)/usr/include/ && mkdir -p $(1)/usr/src/lua && cp $(LUA_SRC_FILES) $(1)/usr/src/lua/)
 	$(if $(HAVE_ZLIB),@cp $(ZLIB_SRC)/zlib.h $(ZLIB_ZCONF) $(1)/usr/include/ && mkdir -p $(1)/usr/src/zlib && cp $(ZLIB_SRC_FILES) $(1)/usr/src/zlib/ && cp $(ZLIB_ZCONF) $(1)/usr/src/zlib/zconf.h)
+	@# ধাপ ৩৬ঢ: সব সিস্টেম ফাইলের তালিকা — Upgrade-এ init আগের তালিকার সাথে মিলিয়ে বাদ পড়া ফাইল মোছে
+	@(cd $(1) && { find . -type f; echo ./usr/share/rozinstall/files.list; } | sed 's|^\.||' | LC_ALL=C sort -u) > $(1).files && \
+	  mv $(1).files $(1)/usr/share/rozinstall/files.list
 endef
 
 $(BUILD)/devlib/librozhttp.a: $(ROZHTTP_A)

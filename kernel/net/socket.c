@@ -825,3 +825,15 @@ static const struct vnode_ops sock_ops = {
     sock_vn_release,
     sock_vn_poll, NULL /* rename (ধাপ ১৫ক) */, NULL /* setflags (ধাপ ১৯ছ) */
 };
+
+/* ধাপ ৩৬ঢ: fcntl(F_SETFL, O_NONBLOCK) — শুধু এই (inet) socket-এর vnode হলে; unix socket-এর vnode আলাদা */
+int sock_vn_is_inet(struct vnode *vn) { return vn && vn->ops == &sock_ops; }
+
+void sock_vn_set_nonblock(struct vnode *vn, int on)
+{
+    struct sock *s;
+    if (!vn || vn->ops != &sock_ops) return;
+    s = (struct sock *)vn->fs_data;
+    if (s) s->nonblock = on ? 1 : 0;
+}
+

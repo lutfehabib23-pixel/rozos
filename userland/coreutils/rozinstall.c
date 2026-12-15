@@ -994,6 +994,11 @@ static void install_system(int from_initrd, unsigned long long initrd_size)
     char info[512];
     time_t t = time(NULL);
     files_done = files_kept = 0;
+    if (upgrade_mode) {                                /* ধাপ ৩৬ঢ: আগের ফাইল-তালিকা রাখা — প্রথম চালুতে init মিলিয়ে
+                                                        * নতুন সংস্করণে বাদ পড়া ফাইল মোছে (না থাকলে খালি) */
+        if (rename(MNT_ROOT "/usr/share/rozinstall/files.list", MNT_ROOT "/usr/share/rozinstall/files.list.old") != 0)
+            write_text(MNT_ROOT "/usr/share/rozinstall/files.list.old", "");
+    }
     if (iso_fd >= 0) {                                 /* ধাপ ৩৬ড: ISO ফাইলের ভেতরের initrd */
         char m[120];
         snprintf(m, sizeof(m), "Copying the system (from the ISO file, %s, %llu MiB)...", iso_version, iso_tar_size / MIB);

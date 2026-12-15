@@ -53,6 +53,9 @@ int  net_init(void);
  * net_get_info/net_configure এটা ধরে; তাই socket syscall BKL ছাড়া চলে। ক্রম: BKL → vfs_lock → net_lock */
 void     net_lock_enter(void);
 int      net_lock_try(void);          /* ধাপ ৩৬ট: পেলে 1 (তখন net_lock_exit), না পেলে 0 */
+struct vnode;
+void     sock_vn_set_nonblock(struct vnode *vn, int on);   /* ধাপ ৩৬ঢ: F_SETFL-এর O_NONBLOCK */
+int      sock_vn_is_inet(struct vnode *vn);   /* ধাপ ৩৬ঢ: inet socket নিজেই s->nonblock দেখে */
 void     net_lock_exit(void);
 unsigned net_unlock_all(void);            /* ঘুমের আগে পুরো ছাড়া (গভীরতা ফেরত) */
 void     net_relock(unsigned depth);
