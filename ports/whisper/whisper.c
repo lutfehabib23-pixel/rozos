@@ -13,6 +13,11 @@
  * /tmp-এ 16 kHz mono wav বানিয়ে নেয় (ffmpeg প্যাকেজ লাগে)।
  * CPU-তে AVX2+FMA+F16C থাকলে whisper-cli-avx2, নইলে whisper-cli-sse (QEMU, পুরোনো পিসি)।
  * পছন্দ ~/.config/whisper.conf:  model=small   lang=auto   threads=0 (0 = সব core)
+ *
+ * 1.9.6-2 (বাংলা): -l bn দিলে (১) একটা বাংলা নমুনা বাক্য (prompt) whisper-কে দেওয়া হয় — নইলে ছোট
+ * মডেল প্রায়ই হিন্দি (দেবনাগরী) অক্ষরে লেখে; বদলাতে conf-এ prompt_bn=... বা --prompt-file FILE,
+ * বন্ধ করতে --no-prompt। (২) তারপরও দেবনাগরী এলে লেখায় আর .txt/.srt/.vtt-এ বাংলা অক্ষরে বদলায়
+ * (--keep-script দিলে নয়)। (৩) টার্মিনালে বাংলা দেখা যায় না — তাই FILE.txt নিজে থেকেই লেখা হয়।
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +32,10 @@
 
 static const char *const model_names[] = { "small", "base", "tiny", NULL };   /* ডিফল্ট খোঁজার ক্রম */
 
-static char conf_model[256], conf_lang[32], conf_threads[16];
+static char conf_model[256], conf_lang[32], conf_threads[16], conf_prompt_bn[1024];
+
+/* ধাপ খ-এর আগে (1.9.6-2): বাংলার নমুনা বাক্য — whisper এই লিপিতেই লিখতে চায় */
+static const char default_prompt_bn[] = "আমি বাংলায় কথা বলছি। এটি একটি বাংলা লেখা।";
 
 static int exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode); }
 
@@ -47,6 +55,7 @@ static void load_conf(void)
         if (!strcmp(line, "model")) snprintf(conf_model, sizeof(conf_model), "%s", v);
         else if (!strcmp(line, "lang")) snprintf(conf_lang, sizeof(conf_lang), "%s", v);
         else if (!strcmp(line, "threads")) snprintf(conf_threads, sizeof(conf_threads), "%s", v);
+        else if (!strcmp(line, "prompt_bn")) snprintf(conf_prompt_bn, sizeof(conf_prompt_bn), "%s", v);
     }
     fclose(f);
 }
@@ -140,6 +149,145 @@ static int convert(const char *in, char *out, size_t n, int idx)
     return 0;
 }
 
+/* ---------- 1.9.6-2: দেবনাগরী → বাংলা ----------
+ * দুই লিপি Unicode-এ একই ক্রমে (U+0900.. → U+0980..): বেশিরভাগ অক্ষর +0x80। বাংলায় যা নেই
+ * (व, ळ, ॅ ...) সেগুলো কাছের বাংলা অক্ষরে; দাঁড়ি (।॥) দুই লিপিতেই এক — বদলায় না। */
+static unsigned deva_to_beng(unsigned c)
+{
+    switch (c) {
+    case 0x0904: return 0x0985;                       /* ऄ → অ */
+    case 0x090D: case 0x090E: return 0x098F;          /* ऍ ऎ → এ */
+    case 0x0911: case 0x0912: return 0x0993;          /* ऑ ऒ → ও */
+    case 0x0929: return 0x09A8;                       /* ऩ → ন */
+    case 0x0931: return 0x09B0;                       /* ऱ → র */
+    case 0x0933: case 0x0934: return 0x09B2;          /* ळ ऴ → ল */
+    case 0x0935: return 0x09AC;                       /* व → ব */
+    case 0x0945: case 0x0946: return 0x09C7;          /* ॅ ॆ → ে */
+    case 0x0949: case 0x094A: return 0x09CB;          /* ॉ ॊ → ো */
+    case 0x0958: return 0x0995;                       /* क़ → ক */
+    case 0x0959: return 0x0996;                       /* ख़ → খ */
+    case 0x095A: return 0x0997;                       /* ग़ → গ */
+    case 0x095B: return 0x099C;                       /* ज़ → জ */
+    case 0x095C: return 0x09DC;                       /* ड़ → ড় */
+    case 0x095D: return 0x09DD;                       /* ढ़ → ঢ় */
+    case 0x095E: return 0x09AB;                       /* फ़ → ফ */
+    case 0x095F: return 0x09DF;                       /* य़ → য় */
+    case 0x0964: case 0x0965: case 0x0950: return c;  /* । ॥ ॐ */
+    }
+    if (c >= 0x0900 && c <= 0x097F) {
+        unsigned b = c + 0x80;
+        /* বাংলায় ফাঁকা ঘর হলে যেমন আছে তেমন */
+        if (b == 0x0984 || b == 0x098D || b == 0x098E || b == 0x0991 || b == 0x0992 || b == 0x09A9 ||
+            b == 0x09B1 || (b >= 0x09B3 && b <= 0x09B5) || b == 0x09BA || b == 0x09BB || b == 0x09C5 ||
+            b == 0x09C6 || b == 0x09C9 || b == 0x09CA || (b >= 0x09CF && b <= 0x09D6) || (b >= 0x09D8 && b <= 0x09DB) ||
+            b == 0x09DE || b == 0x09E4 || b == 0x09E5 || b > 0x09FE)
+            return c;
+        return b;
+    }
+    return c;
+}
+
+/* buf-এ (n বাইট) যতটা সম্পূর্ণ UTF-8 আছে বদলে out-এ; অসম্পূর্ণ শেষাংশের বাইট সংখ্যা ফেরত (পরের বারে) */
+static size_t convert_utf8(const unsigned char *buf, size_t n, char *out, size_t *outn, int *changed)
+{
+    size_t i = 0, o = 0;
+    while (i < n) {
+        unsigned char b = buf[i];
+        if (b == 0xE0 && i + 2 < n && (buf[i + 1] == 0xA4 || buf[i + 1] == 0xA5)) {
+            unsigned c = ((unsigned)(b & 0x0F) << 12) | ((unsigned)(buf[i + 1] & 0x3F) << 6) | (buf[i + 2] & 0x3F);
+            unsigned d = deva_to_beng(c);
+            if (d != c) *changed = 1;
+            out[o++] = (char)(0xE0 | (d >> 12));
+            out[o++] = (char)(0x80 | ((d >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (d & 0x3F));
+            i += 3;
+            continue;
+        }
+        if (b == 0xE0 && i + 2 >= n) break;           /* তিন বাইটের অক্ষর অর্ধেক এসেছে */
+        out[o++] = (char)b;
+        i++;
+    }
+    *outn = o;
+    return n - i;
+}
+
+/* whisper-cli চালিয়ে তার লেখা (stdout) বাংলায় বদলে দেখানো */
+static int run_bn(char **argv)
+{
+    int pfd[2], st;
+    pid_t p;
+    unsigned char buf[4096 + 4];
+    char out[4096 + 4];
+    size_t keep = 0;
+    int changed = 0;
+    if (pipe(pfd) < 0) return run(argv);
+    p = fork();
+    if (p < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (p == 0) {
+        dup2(pfd[1], 1);
+        close(pfd[0]);
+        close(pfd[1]);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    for (;;) {
+        ssize_t r = read(pfd[0], buf + keep, 4096 - keep);
+        size_t on, left;
+        if (r <= 0) break;
+        left = convert_utf8(buf, keep + (size_t)r, out, &on, &changed);
+        fwrite(out, 1, on, stdout);
+        fflush(stdout);
+        if (left) memmove(buf, buf + keep + (size_t)r - left, left);
+        keep = left;
+    }
+    if (keep) { fwrite(buf, 1, keep, stdout); fflush(stdout); }
+    close(pfd[0]);
+    if (waitpid(p, &st, 0) < 0) return -1;
+    if (changed) fprintf(stderr, "whisper: Hindi (Devanagari) letters were changed to Bangla letters\n");
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+
+/* whisper-cli-র লেখা ফাইল (.txt/.srt/.vtt) জায়গায় বাংলায় বদলানো */
+static void convert_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    unsigned char *buf;
+    char *out;
+    long n;
+    size_t on;
+    int changed = 0;
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0 || n > 64L * 1024 * 1024) { fclose(f); return; }
+    buf = malloc((size_t)n);
+    out = malloc((size_t)n + 4);
+    if (!buf || !out || fread(buf, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(buf); free(out); return; }
+    fclose(f);
+    convert_utf8(buf, (size_t)n, out, &on, &changed);   /* পুরো ফাইল — অসম্পূর্ণ শেষ বলে কিছু নেই */
+    if (changed && (f = fopen(path, "wb"))) {
+        fwrite(out, 1, on, f);
+        fclose(f);
+    }
+    free(buf);
+    free(out);
+}
+
+/* --prompt-file: প্রথম 1000 বাইট, নতুন লাইন ফাঁকা */
+static int read_prompt_file(const char *path, char *out, size_t n)
+{
+    FILE *f = fopen(path, "rb");
+    size_t r, i;
+    if (!f) return -1;
+    r = fread(out, 1, n - 1, f);
+    fclose(f);
+    out[r] = 0;
+    for (i = 0; i < r; i++) if (out[i] == '\n' || out[i] == '\r') out[i] = ' ';
+    return 0;
+}
+
 static void usage(void)
 {
     printf("usage: whisper [-l LANG] [-m MODEL] [-t N] [--srt|--vtt|--txt] [--translate] [--plain] FILE...\n"
@@ -151,16 +299,21 @@ static void usage(void)
            "  --translate  English text from any language\n"
            "  --plain      text only, no times\n"
            "  --progress   print 'progress = N%%' while it works\n"
+           "  Bangla (-l bn): a Bangla sample sentence is given (prompt_bn= in ~/.config/whisper.conf,\n"
+           "               --prompt-file FILE, --no-prompt), Hindi letters become Bangla (--keep-script),\n"
+           "               and FILE.txt is always written (the terminal cannot show Bangla)\n"
            "  -- ARGS      pass ARGS to whisper-cli (whisper-cli --help)\n");
 }
 
 int main(int argc, char **argv)
 {
-    char model[512] = "", cli[300], tmp[64][128], thr[16];
+    char model[512] = "", cli[300], tmp[64][128], thr[16], promptbuf[1024] = "";
     const char *lang = NULL, *mname = NULL, *threads = NULL;
     const char *files[64];
     char **extra = NULL;
     int nfiles = 0, nextra = 0, srt = 0, vtt = 0, txt = 0, tr = 0, plain = 0, prog = 0, i, rc = 0;
+    int noprompt = 0, keepscript = 0, bn;
+    const char *promptfile = NULL, *prompt = NULL;
 
     load_conf();
     for (i = 1; i < argc; i++) {
@@ -175,6 +328,9 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--translate") || !strcmp(a, "-tr")) tr = 1;
         else if (!strcmp(a, "--plain") || !strcmp(a, "-nt")) plain = 1;
         else if (!strcmp(a, "--progress")) prog = 1;
+        else if (!strcmp(a, "--prompt-file") && i + 1 < argc) promptfile = argv[++i];
+        else if (!strcmp(a, "--no-prompt")) noprompt = 1;
+        else if (!strcmp(a, "--keep-script")) keepscript = 1;
         else if (!strcmp(a, "--models")) { list_models(); return 0; }
         else if (!strcmp(a, "--info")) {
             printf("whisper.cpp 1.9.6 (rozOS)  CPU version: %s  threads: %d\n", cpu_avx2() ? "AVX2" : "SSE (no AVX2)", ncpus());
@@ -197,6 +353,17 @@ int main(int argc, char **argv)
     if (!lang) lang = conf_lang[0] ? conf_lang : "auto";
     if (!threads) threads = (conf_threads[0] && atoi(conf_threads) > 0) ? conf_threads : NULL;
     if (!threads) { snprintf(thr, sizeof(thr), "%d", ncpus()); threads = thr; }
+    bn = !strcmp(lang, "bn");
+    if (promptfile) {
+        if (read_prompt_file(promptfile, promptbuf, sizeof(promptbuf)) < 0) {
+            fprintf(stderr, "whisper: cannot read %s\n", promptfile);
+            return 1;
+        }
+        prompt = promptbuf;
+    } else if (bn && !noprompt) {
+        prompt = conf_prompt_bn[0] ? conf_prompt_bn : default_prompt_bn;
+    }
+    if (bn && !tr) txt = 1;                        /* টার্মিনালে বাংলা দেখা যায় না — ফাইলে রাখা */
 
     for (i = 0; i < nfiles; i++) {
         char *av[40 + 64];
@@ -222,14 +389,21 @@ int main(int argc, char **argv)
         if (txt) av[k++] = "-otxt";
         if (tr) av[k++] = "-tr";
         if (plain) av[k++] = "-nt";
+        if (prompt && prompt[0]) { av[k++] = "--prompt"; av[k++] = (char *)prompt; av[k++] = "--carry-initial-prompt"; }
         if (prog) av[k++] = "-pp";
         av[k++] = "-np";
         for (j = 0; j < nextra && k < 40 + 63; j++) av[k++] = extra[j];
         av[k] = NULL;
         if (nfiles > 1) printf("== %s ==\n", in);
         fflush(stdout);
-        r = run(av);
+        r = (bn && !keepscript) ? run_bn(av) : run(av);
         if (conv) unlink(tmp[i]);
+        if (r == 0 && bn && !keepscript) {          /* লেখা ফাইলগুলোও বাংলা অক্ষরে */
+            char fp[620];
+            if (txt) { snprintf(fp, sizeof(fp), "%s.txt", base); convert_file(fp); }
+            if (srt) { snprintf(fp, sizeof(fp), "%s.srt", base); convert_file(fp); }
+            if (vtt) { snprintf(fp, sizeof(fp), "%s.vtt", base); convert_file(fp); }
+        }
         if (r != 0) { fprintf(stderr, "whisper: %s failed (%d)\n", in, r); rc = 1; }
         else {
             if (srt) fprintf(stderr, "whisper: wrote %s.srt\n", base);

@@ -27,10 +27,26 @@ small is not perfect (names and rare words). `whisper --models` lists them.
 recordings ...) is read with ffmpeg: rozpkg install ffmpeg.
 Recordings from the Sound recorder are in /home/Recordings.
 
+== Bangla (version 1.9.6-2) ==
+The small models often write Bangla speech in Hindi (Devanagari) letters.
+With -l bn, whisper now:
+- gives the model a Bangla sample sentence first, so it writes in Bangla
+  letters (your own sentence: prompt_bn=... in ~/.config/whisper.conf, or
+  --prompt-file FILE; none: --no-prompt). Words you expect (names, places)
+  in that sentence help too.
+- changes any Hindi letters that still come into Bangla letters, on the
+  screen and in the .txt/.srt/.vtt files (spelling can stay Hindi-like;
+  keep them as they came: --keep-script).
+- always writes FILE.txt, because the terminal cannot show Bangla: open it
+  in Code or rozWord.
+  whisper -l bn /home/Recordings/talk.wav      -> /home/Recordings/talk.txt
+  whisper -l bn --srt movie.mp4                -> movie.srt and movie.txt
+
 == Settings ==
 ~/.config/whisper.conf (one per line):
   model=small        default model
   lang=bn            default language (auto = find it)
+  prompt_bn=...      Bangla sample sentence (see Bangla above)
   threads=8          0 = all cores
 More options of whisper.cpp itself go after "--":
   whisper FILE -- -bs 5        beam search 5 (slower, a little better)

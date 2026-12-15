@@ -17,7 +17,7 @@
 set -euo pipefail
 
 VERSION=1.9.6
-PKGREL=1
+PKGREL=2                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt
 COMMIT=96ec4d9823e9d0211944172da35f9f29134af990     # tag v1.9.6
 URL=https://github.com/ggml-org/whisper.cpp.git
 SRC=ports/packages/src/whisper.cpp-$VERSION
