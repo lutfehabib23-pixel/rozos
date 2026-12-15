@@ -1430,6 +1430,8 @@ struct thread *sched_cpu_current(unsigned index)
  * এখন এক ছোট সাধারণ spinlock (struct বদলায় না); ঘুমানোর আগে ছেড়ে দেওয়া হয় */
 static spinlock_t km_guard = SPINLOCK_INIT;
 
+#define KMUTEX_SPINS 5000                    /* ধাপ ৩৬প: ~১০০ মাইক্রো-সে. (আসল পিসিতে) */
+
 void kmutex_lock(struct kmutex *m)
 {
     struct thread *self = gs_ready ? CUR : NULL;
@@ -1443,8 +1445,23 @@ void kmutex_lock(struct kmutex *m)
     if (m->owner && m->owner != self) {
         m->waiting++;                        /* ধাপ ২৫ক: kmutex_unlock_yield দেখে */
         while (m->owner && m->owner != self) {
+            struct thread *o = m->owner;
             m->contended++;
             spin_unlock(&km_guard);          /* ৩৪ঙ-১: ঘুমানোর আগে ছাড়া */
+            /* ধাপ ৩৬প: মালিক অন্য কোরে চলছে — ছোট কাজ, একটু ঘুরে দেখা (adaptive spin)। আগে সাথে সাথে
+             * ঘুম, জেগে উঠতে কয়েক মি.সে. — ডেস্কটপ চালু থাকলে ফাইল পড়া ৩-৪ গুণ ধীর হতো */
+            if (smpk && o->state == THREAD_RUNNING) {
+                unsigned spins;
+                cpu_sti();
+                for (spins = 0; spins < KMUTEX_SPINS && m->owner == o && o->state == THREAD_RUNNING; spins++) {
+                    cpu_pause();
+                }
+                cpu_cli();
+                if (m->owner != o) {
+                    spin_lock(&km_guard);
+                    continue;                /* ছেড়ে দিয়েছে — আবার চেষ্টা */
+                }
+            }
             sched_relax();                   /* মালিককে চলতে দেওয়া (IF = 1 করে ফেরে) */
             cpu_cli();
             spin_lock(&km_guard);

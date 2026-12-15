@@ -67,6 +67,12 @@ Reading (phase 36o):
   RAM back to programs when less than 1/16 is free.
 - The boot log says "[block] disk cache: up to N MiB"; kmon's `usbstat`
   shows "read cache: X of N MiB used; read-ahead ...".
+- Phase 36p: ext2 asks for the neighbouring blocks of a file in one go (up
+  to 256 KiB), read/write reuse their kernel buffers, finding a block of
+  free RAM skips full parts of the memory map 64 pages at a time, and a
+  thread waiting for a kernel lock first waits a moment instead of going to
+  sleep at once. In QEMU with the desktop on, reading a cached 100 MB file
+  went from ~6 s to ~1.5 s.
 
 Interrupts (phase 20e-3): SATA (AHCI) and NVMe disks tell the kernel by an
 interrupt (MSI/MSI-X) when a command is done; the thread waits asleep, so

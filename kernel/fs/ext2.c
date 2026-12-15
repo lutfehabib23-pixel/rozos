@@ -549,8 +549,19 @@ static int64_t ext2_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
         if (n > len - done) n = len - done;
         if (pblk == 0) {
             memset(out + done, 0, n);                  /* sparse ফাইলের ফাঁকা অংশ */
-        } else if (block_read_bytes(fs->dev, (uint64_t)pblk * fs->block_size + in, out + done, n) < 0) {
-            return done ? (int64_t)done : -EIO;
+        } else {
+            /* ধাপ ৩৬প: ডিস্কে পাশাপাশি পরের ব্লকগুলোও (২৫৬ KiB পর্যন্ত) একবারে — আগে প্রতিটা
+             * ব্লক আলাদা ডাক (block_lock প্রতিবার); block layer-এর read-ahead-ও পুরো মাপ দেখে */
+            uint32_t nb = 1, maxnb = (uint32_t)((256 * 1024) / fs->block_size);
+            while (done + n < len && nb < maxnb && get_block(ev, lblock + nb, 0) == pblk + nb) {
+                size_t more = fs->block_size;
+                if (more > len - done - n) more = len - done - n;
+                n += more;
+                nb++;
+            }
+            if (block_read_bytes(fs->dev, (uint64_t)pblk * fs->block_size + in, out + done, n) < 0) {
+                return done ? (int64_t)done : -EIO;
+            }
         }
         done += n;
     }

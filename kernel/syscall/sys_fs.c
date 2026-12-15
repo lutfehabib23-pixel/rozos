@@ -32,6 +32,35 @@
 
 #define IO_CHUNK (64 * 1024)
 
+/* ধাপ ৩৬প: read/write-এর kernel বাফার — 4 KiB-এর বেশি হলে kmalloc বড় পথে যায় (pmm_alloc_contiguous:
+ * প্রতিবার physical bitmap খোঁজা)। কয়েকটা 64 KiB বাফার জমিয়ে রেখে আবার ব্যবহার। */
+#define IO_POOL 8
+static uint8_t *io_pool[IO_POOL];
+static int io_pool_n;
+static spinlock_t io_pool_lock = SPINLOCK_INIT;
+
+static uint8_t *io_buf_get(uint64_t len)
+{
+    uint8_t *b = NULL;
+    uint64_t fl;
+    if (len < 2048) return (uint8_t *)kmalloc(len);    /* ছোট — heap-এর ছোট শ্রেণি, দ্রুত */
+    fl = spin_lock_irqsave(&io_pool_lock);
+    if (io_pool_n) b = io_pool[--io_pool_n];
+    spin_unlock_irqrestore(&io_pool_lock, fl);
+    return b ? b : (uint8_t *)kmalloc(IO_CHUNK);
+}
+
+static void io_buf_put(uint8_t *b, uint64_t len)
+{
+    uint64_t fl;
+    if (len >= 2048) {
+        fl = spin_lock_irqsave(&io_pool_lock);
+        if (io_pool_n < IO_POOL) { io_pool[io_pool_n++] = b; b = NULL; }
+        spin_unlock_irqrestore(&io_pool_lock, fl);
+    }
+    if (b) kfree(b);
+}
+
 /* Linux struct stat (x86-64, 144 বাইট) */
 struct linux_stat {
     uint64_t st_dev;
@@ -95,6 +124,7 @@ static int64_t do_read(int fd, uint64_t ubuf, uint64_t len)
 {
     uint8_t *kbuf;
     int64_t total = 0;
+    uint64_t len0 = len;                         /* ধাপ ৩৬প: io_buf_put-এর জন্য */
 
     if (len == 0) {
         return 0;
@@ -102,7 +132,7 @@ static int64_t do_read(int fd, uint64_t ubuf, uint64_t len)
     if (!user_range_ok(ubuf, len, 1)) {
         return -EFAULT;
     }
-    kbuf = (uint8_t *)kmalloc(len < IO_CHUNK ? len : IO_CHUNK);
+    kbuf = io_buf_get(len);                     /* ধাপ ৩৬প */
     if (!kbuf) {
         return -ENOMEM;
     }
@@ -126,7 +156,7 @@ static int64_t do_read(int fd, uint64_t ubuf, uint64_t len)
             break;                               /* ছোট পড়া (ডিভাইস বা ফাইলের শেষ) */
         }
     }
-    kfree(kbuf);
+    io_buf_put(kbuf, len0);
     return total;
 }
 
@@ -141,6 +171,7 @@ static int64_t do_write(int fd, uint64_t ubuf, uint64_t len)
 {
     uint8_t *kbuf;
     int64_t total = 0;
+    uint64_t len0 = len;                         /* ধাপ ৩৬প: io_buf_put-এর জন্য */
 
     if (len == 0) {
         return 0;
@@ -148,7 +179,7 @@ static int64_t do_write(int fd, uint64_t ubuf, uint64_t len)
     if (!user_range_ok(ubuf, len, 0)) {
         return -EFAULT;
     }
-    kbuf = (uint8_t *)kmalloc(len < IO_CHUNK ? len : IO_CHUNK);
+    kbuf = io_buf_get(len);                     /* ধাপ ৩৬প */
     if (!kbuf) {
         return -ENOMEM;
     }
@@ -170,7 +201,7 @@ static int64_t do_write(int fd, uint64_t ubuf, uint64_t len)
             break;
         }
     }
-    kfree(kbuf);
+    io_buf_put(kbuf, len0);
     return total;
 }
 

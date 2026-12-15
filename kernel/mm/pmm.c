@@ -132,6 +132,10 @@ static uint64_t find_free_page(void)
     uint64_t start = next_hint, page;
 
     for (page = start; page < total_pages; page++) {
+        if ((page & 63) == 0 && page + 64 <= total_pages && *(const uint64_t *)(bitmap + (page >> 3)) == ~0ULL) {
+            page += 63;                   /* ধাপ ৩৬প: ৬৪টা একবারে */
+            continue;
+        }
         if ((page & 7) == 0 && page + 8 <= total_pages && bitmap[page >> 3] == 0xFF) {
             page += 7;                    /* পুরো বাইট ব্যবহৃত — একবারে ৮ পেজ বাদ */
             continue;
@@ -183,6 +187,18 @@ uint64_t pmm_alloc_contiguous(uint64_t count, uint64_t max_phys)
     }
     flags = spin_lock_irqsave(&pmm_lock);
     for (page = 1; page < limit; page++) {
+        /* ধাপ ৩৬প: পুরো ভরা ৬৪/৮টা পেজ একবারে বাদ — আগে প্রতিটা বিট আলাদা দেখা হতো, আর disk cache
+         * (৩৬ণ) নিচের মেমোরি ভরালে প্রতিটা বড় kmalloc (IRQ বন্ধ রেখে) লক্ষ লক্ষ বিট ঘুরত */
+        if ((page & 63) == 0 && page + 64 <= limit && *(const uint64_t *)(bitmap + (page >> 3)) == ~0ULL) {
+            run = 0;
+            page += 63;
+            continue;
+        }
+        if ((page & 7) == 0 && page + 8 <= limit && bitmap[page >> 3] == 0xFF) {
+            run = 0;
+            page += 7;
+            continue;
+        }
         if (bit_test(page)) {
             run = 0;
             continue;
