@@ -52,6 +52,7 @@ int  net_init(void);
 /* ধাপ ৩৪ঙ-৫: lwIP-এর lock (kmutex — অপেক্ষমাণ ঘুমায়)। netd-র লুপ, socket.c-র সব মুখ ও
  * net_get_info/net_configure এটা ধরে; তাই socket syscall BKL ছাড়া চলে। ক্রম: BKL → vfs_lock → net_lock */
 void     net_lock_enter(void);
+int      net_lock_try(void);          /* ধাপ ৩৬ট: পেলে 1 (তখন net_lock_exit), না পেলে 0 */
 void     net_lock_exit(void);
 unsigned net_unlock_all(void);            /* ঘুমের আগে পুরো ছাড়া (গভীরতা ফেরত) */
 void     net_relock(unsigned depth);

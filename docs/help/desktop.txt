@@ -130,3 +130,6 @@ Colours (phase 14b): Ebony title bars, Obsidian desktop, Black panels,
 Onyx / Dark Charcoal / Jet Black faces, White text, Grey lines.
 The terminal cursor is a blinking white block.
 More: [[rozwm]], [[rozterm]], [[signals]], [[rozui]], [[code]], [[filemanager]].
+== Trash (phase 36k) ==
+The Trash icon opens the Trash in Files. Right-click > Delete... on a desktop
+icon moves it to the Trash (restore it from there). See [[filemanager]].

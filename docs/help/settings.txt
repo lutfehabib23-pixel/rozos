@@ -98,3 +98,11 @@ right-click menu looks like Windows 11: round corners, a soft shadow, a
 blurred see-through background and an icon on each row (New, Copy,
 Paste, Delete, Settings ...).
 See [[desktop]], [[mount]], [[kmon]].
+== Startup apps (phase 36k) ==
+The programs that start with the desktop - and the items they put in the
+top bar (Weather, Mail, Bluetooth, rozDroplet ...). Each has a switch:
+  On   starts with the desktop (switching on starts it in a few seconds)
+  Off  does not run at all - not in the background either - and its item
+       leaves the top bar; switching off stops it now
+The clock and the date always stay. Saved in ~/.config/autostart-disabled
+(one .app name per line). `settings startup` opens this page.

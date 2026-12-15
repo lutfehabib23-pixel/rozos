@@ -14,7 +14,10 @@
  * চায় (lockdlg), মোছা/নাম বদল/কাট যায় না। লুকানো = ফোল্ডারের .hidden তালিকা (নাম বদলায় না)।
  * ধাপ ২৮খ: দুই ভিউ — List (Name, Date modified, Size, Type; কলামের মাথায় ক্লিক = সাজানো,
  * আবার ক্লিক = উল্টো ক্রম) আর Thumbnails (ছবির ছোট ছবি, বাকিগুলোর বড় আইকন); বাঁ প্যানেল
- * টেনে চওড়া/সরু। পছন্দ মনে থাকে: $HOME/.rozfiles.conf */
+ * টেনে চওড়া/সরু। পছন্দ মনে থাকে: $HOME/.rozfiles.conf
+ * ধাপ ৩৬ট: Delete = Trash-এ সরানো (Shift+Delete = চিরতরে); বাঁয়ে "Trash", `files --trash`।
+ * Trash-এর ভেতরে: Restore (আগের জায়গায়), Delete (চিরতরে), Empty Trash। অন্য ড্রাইভের জিনিস
+ * (USB) Trash-এ যায় না — তখন জিজ্ঞেস করে সরাসরি মোছে। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -998,13 +1001,20 @@ static void free_paths(char **v, int n)
     free(v);
 }
 
+/* ধাপ ৩৬ট: Trash-এর ফোল্ডার (main-এ ভরা) */
+static char trash_files[500], trash_info[500];
+static int in_trash(void) { return trash_files[0] && !strcmp(cwd, trash_files); }
+static int permanent_delete(void);
+
+/* ধাপ ৩৬ট: Delete = Trash-এ (Trash-এর ভেতরে বা Shift+Delete = আগের মতো চিরতরে) */
 static void do_delete(void)
 {
     char m[600], **v = NULL;
-    int n, i, ok = 0, k;
+    int n, i, ok = 0, k, asked_all = 0;
     if (sel < 0 && !marked_count()) return;
+    if (in_trash() || (U.mods & GFX_MOD_SHIFT) || !trash_files[0]) { permanent_delete(); return; }
     for (i = 0; i < ne; i++) {
-        if ((mk[i] || (i == sel && !marked_count())) && E[i].locked) {   /* ধাপ ১৯ছ */
+        if ((mk[i] || (i == sel && !marked_count())) && E[i].locked) {
             ui_msgbox("Delete", "A locked folder cannot be deleted.\nUnlock it first.", UI_MB_OK | UI_MB_WARN);
             return;
         }
@@ -1013,12 +1023,123 @@ static void do_delete(void)
     if (!n) return;
     if (n == 1) {
         for (k = 0; k < ne && !mk[k]; k++) {}
-        snprintf(m, sizeof(m), k < ne && E[k].isdir ? "Delete the folder \"%s\"\nand everything in it?" : "Delete \"%s\"?",
+        snprintf(m, sizeof(m), "Move \"%s\" to the Trash?\n\n(You can restore it from the Trash.\nShift+Delete deletes for ever.)",
                  k < ne ? E[k].name : "");
     } else {
-        snprintf(m, sizeof(m), "Delete these %d items\n(folders with everything in them)?", n);
+        snprintf(m, sizeof(m), "Move these %d items to the Trash?\n\n(You can restore them from the Trash.\nShift+Delete deletes for ever.)", n);
     }
-    if (ui_msgbox("Delete", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) { free_paths(v, n); return; }
+    if (ui_msgbox("Delete", m, UI_MB_YESNO | UI_MB_QUESTION) != UI_YES) { free_paths(v, n); return; }
+    for (i = 0; i < n; i++) {
+        const char *b = strrchr(v[i], '/');
+        if (ui_trash_put(v[i]) == 0) { ok++; continue; }
+        if (!asked_all) {                        /* অন্য ড্রাইভ (USB) — সেখানে Trash নেই */
+            snprintf(m, sizeof(m), "\"%s\" cannot go to the Trash\n(%s).\n\nDelete it for ever instead?",
+                     b ? b + 1 : v[i], errno == EXDEV ? "it is on another drive" : strerror(errno));
+            if (ui_msgbox("Delete", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) break;
+            asked_all = 1;
+        }
+        if (remove_tree(v[i]) != 0) {
+            snprintf(m, sizeof(m), "Cannot delete %s:\n%s", b ? b + 1 : v[i], strerror(errno));
+            ui_msgbox("Delete", m, UI_MB_OK | UI_MB_ERROR);
+            break;
+        }
+        ok++;
+    }
+    snprintf(status_msg, sizeof(status_msg), "Moved %d item%s to the Trash", ok, ok == 1 ? "" : "s");
+    free_paths(v, n);
+    {
+        int keep = sel;
+        read_dir(NULL);
+        sel = keep < ne ? keep : ne - 1;
+        mark_only(sel);
+        anchor = sel;
+    }
+}
+
+/* ধাপ ৩৬ট: Trash থেকে ফেরত */
+static void do_restore(void)
+{
+    char **v = NULL, dest[700], m[800];
+    int n, i, ok = 0;
+    if (!in_trash()) return;
+    n = selected_paths(&v);
+    for (i = 0; i < n; i++) {
+        const char *b = strrchr(v[i], '/');
+        if (ui_trash_restore(b ? b + 1 : v[i], dest, sizeof(dest)) == 0) ok++;
+        else {
+            snprintf(m, sizeof(m), "Cannot restore %s:\n%s", b ? b + 1 : v[i], strerror(errno));
+            ui_msgbox("Restore", m, UI_MB_OK | UI_MB_ERROR);
+            break;
+        }
+    }
+    if (ok == 1 && n == 1) snprintf(status_msg, sizeof(status_msg), "Restored to %s", dest);
+    else snprintf(status_msg, sizeof(status_msg), "Restored %d item%s", ok, ok == 1 ? "" : "s");
+    free_paths(v, n);
+    read_dir(NULL);
+}
+
+/* ধাপ ৩৬ট: Trash খালি করা (সব চিরতরে) */
+static void empty_trash(void)
+{
+    DIR *d;
+    struct dirent *e;
+    char m[200];
+    int n = 0, bad = 0;
+    if (!trash_files[0]) return;
+    if (!ui_trash_count()) { ui_msgbox("Empty Trash", "The Trash is already empty.", UI_MB_OK | UI_MB_INFO); return; }
+    snprintf(m, sizeof(m), "Delete everything in the Trash (%d item%s) for ever?", ui_trash_count(), ui_trash_count() == 1 ? "" : "s");
+    if (ui_msgbox("Empty Trash", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) return;
+    for (;;) {                                   /* মুছতে মুছতে readdir নয় — একটা করে নাম নিয়ে আবার খোলা */
+        char name[256] = "", p[800];
+        if (!(d = opendir(trash_files))) break;
+        while ((e = readdir(d))) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) { snprintf(name, sizeof(name), "%s", e->d_name); break; }
+        closedir(d);
+        if (!name[0]) break;
+        snprintf(p, sizeof(p), "%s/%s", trash_files, name);
+        if (remove_tree(p) != 0) { bad++; break; }
+        ui_trash_forget(name);
+        n++;
+    }
+    if ((d = opendir(trash_info))) {             /* জিনিস ছাড়া পড়ে থাকা info */
+        char names[64][256];
+        int k = 0, i;
+        while ((e = readdir(d)) && k < 64) if (strstr(e->d_name, ".trashinfo")) snprintf(names[k++], 256, "%s", e->d_name);
+        closedir(d);
+        for (i = 0; i < k; i++) {
+            char p[800], f[800];
+            struct stat st;
+            snprintf(f, sizeof(f), "%s/%.*s", trash_files, (int)(strlen(names[i]) - 10), names[i]);
+            snprintf(p, sizeof(p), "%s/%s", trash_info, names[i]);
+            if (lstat(f, &st) != 0) unlink(p);
+        }
+    }
+    if (bad) ui_msgbox("Empty Trash", "Some items could not be deleted\n(a locked folder inside?).", UI_MB_OK | UI_MB_WARN);
+    snprintf(status_msg, sizeof(status_msg), "Deleted %d item%s for ever", n, n == 1 ? "" : "s");
+    if (in_trash()) read_dir(NULL);
+}
+
+/* আগের Delete — এখন Trash-এর ভেতরে আর Shift+Delete-এ (চিরতরে) */
+static int permanent_delete(void)
+{
+    char m[600], **v = NULL;
+    int n, i, ok = 0, k;
+    if (sel < 0 && !marked_count()) return 0;
+    for (i = 0; i < ne; i++) {
+        if ((mk[i] || (i == sel && !marked_count())) && E[i].locked) {   /* ধাপ ১৯ছ */
+            ui_msgbox("Delete", "A locked folder cannot be deleted.\nUnlock it first.", UI_MB_OK | UI_MB_WARN);
+            return 0;
+        }
+    }
+    n = selected_paths(&v);
+    if (!n) return 0;
+    if (n == 1) {
+        for (k = 0; k < ne && !mk[k]; k++) {}
+        snprintf(m, sizeof(m), k < ne && E[k].isdir ? "Delete the folder \"%s\"\nand everything in it for ever?" : "Delete \"%s\" for ever?",
+                 k < ne ? E[k].name : "");
+    } else {
+        snprintf(m, sizeof(m), "Delete these %d items for ever\n(folders with everything in them)?", n);
+    }
+    if (ui_msgbox("Delete", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) { free_paths(v, n); return 0; }
     job_begin("Deleting", v, n, NULL);
     for (i = 0; i < n; i++) {
         const char *b = strrchr(v[i], '/');
@@ -1030,6 +1151,7 @@ static void do_delete(void)
             ui_msgbox("Delete", m, UI_MB_OK | UI_MB_ERROR);
             break;
         }
+        if (in_trash()) ui_trash_forget(b ? b + 1 : v[i]);   /* ধাপ ৩৬ট: তার info-ও */
         ok++;
     }
     job_end();
@@ -1043,6 +1165,7 @@ static void do_delete(void)
         mark_only(sel);
         anchor = sel;
     }
+    return ok;
 }
 
 /* ধাপ ২৮ক: ভাগ করা clipboard — /tmp/.rozfiles-clip: প্রথম লাইন "copy" বা "cut", তারপর
@@ -1397,13 +1520,15 @@ enum {
     A_LOCK, A_HIDE,                              /* ধাপ ১৯ছ */
     A_SELALL,                                    /* ধাপ ২৭ক-৩ */
     A_VLIST, A_VTHUMB, A_SNAME, A_SDATE, A_SSIZE, A_STYPE,  /* ধাপ ২৮খ */
-    A_RENALL                                     /* ধাপ ২৮চ-১ */
+    A_RENALL,                                    /* ধাপ ২৮চ-১ */
+    A_RESTORE, A_EMPTY, A_TRASH                  /* ধাপ ৩৬ট */
 };
 static const struct ui_menuitem file_items[] = {
     { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Open with Notepad", NULL, A_NOTEPAD },
     { "Run in terminal", NULL, A_RUN },
     { "-", NULL, 0 }, { "New folder...", "Ctrl+N", A_NEWDIR }, { "New file...", NULL, A_NEWFILE },
-    { "Rename...", "F2", A_RENAME }, { "Rename all...", NULL, A_RENALL }, { "Delete", "Del", A_DELETE },
+    { "Rename...", "F2", A_RENAME }, { "Rename all...", NULL, A_RENALL }, { "Delete (to Trash)", "Del", A_DELETE },
+    { "Open Trash", NULL, A_TRASH }, { "Empty Trash...", NULL, A_EMPTY },   /* ধাপ ৩৬ট */
     { "Properties", NULL, A_PROPS },
     { "Lock / Unlock...", "Ctrl+L", A_LOCK }, { "Hide / Unhide", NULL, A_HIDE },
     { "-", NULL, 0 }, { "Terminal here", "Ctrl+T", A_TERM }, { "Close", "Ctrl+Q", A_QUIT }
@@ -1423,7 +1548,7 @@ static const struct ui_menuitem go_items[] = {
 };
 static const struct ui_menuitem help_items[] = { { "About Files", "F1", A_ABOUT } };
 static const struct ui_menu menus[] = {
-    { "File", file_items, 16 }, { "Edit", edit_items, 5 }, { "View", view_items, 10 },
+    { "File", file_items, 18 }, { "Edit", edit_items, 5 }, { "View", view_items, 10 },
     { "Go", go_items, 4 }, { "Help", help_items, 1 }
 };
 
@@ -1467,6 +1592,9 @@ static void action(int a)
     case A_RENAME: if (marked_count() > 1) rename_all(); else do_rename(); break;   /* ২৮চ-১: একাধিকে F2 */
     case A_RENALL: rename_all(); break;
     case A_DELETE: do_delete(); break;
+    case A_RESTORE: do_restore(); break;           /* ধাপ ৩৬ট */
+    case A_EMPTY: empty_trash(); break;
+    case A_TRASH: if (trash_files[0]) go(trash_files, 1); break;
     case A_PROPS: do_props(); break;
     case A_QUIT: ui_quit(&U); break;
     case A_COPY: do_copy(0); break;
@@ -1514,7 +1642,8 @@ static const struct { const char *label; const char *path; char kind; } places[]
     { "Home", NULL, 'h' }, { "Root /", "/", 'f' }, { "Programs", "/bin", 'p' },
     { "Sources", "/usr/src", 'c' }, { "Images", "/usr/share/images", 'i' },
     { "Help pages", "/usr/share/help", 'e' }, { "Icons", "/usr/share/icons", 'g' }, { "Temp", "/tmp", 'f' },
-    { "Disks /mnt", "/mnt", 'n' }                 /* ধাপ ১৫ক: mount করা ডিস্ক */
+    { "Disks /mnt", "/mnt", 'n' },                /* ধাপ ১৫ক: mount করা ডিস্ক */
+    { "Trash", "", 'm' }                          /* ধাপ ৩৬ট: path "" = trash_files */
 };
 #define NPLACES ((int)(sizeof(places) / sizeof(places[0])))
 
@@ -1636,10 +1765,17 @@ static void frame(void)
     x += 70;
     gfx_vline(s, x, y + 2, TOOL_H - 10, t->dark); gfx_vline(s, x + 1, y + 2, TOOL_H - 10, t->light2);
     x += 6;
+    if (in_trash()) {                            /* ধাপ ৩৬ট: Trash-এর ভেতরে */
+        if (ui_do_tool(&U, x, y, 112, TOOL_H - 6, "restore", 'b', "Restore")) do_restore();
+        x += 114;
+        if (ui_do_tool(&U, x, y, 112, TOOL_H - 6, "empty-trash", 'm', "Empty Trash")) empty_trash();
+        x += 114;
+    } else {
     if (ui_do_tool(&U, x, y, 112, TOOL_H - 6, "new-folder", 'k', "New folder")) do_new(1);
     x += 114;
     if (ui_do_tool(&U, x, y, 84, TOOL_H - 6, "rename", 'e', "Rename")) do_rename();
     x += 86;
+    }
     if (ui_do_tool(&U, x, y, 80, TOOL_H - 6, "delete", 'm', "Delete")) do_delete();
     x += 86;
     gfx_vline(s, x, y + 2, TOOL_H - 10, t->dark); gfx_vline(s, x + 1, y + 2, TOOL_H - 10, t->light2);
@@ -1675,6 +1811,7 @@ static void frame(void)
     for (i = 0; i < NPLACES; i++) {
         int py = ly + 6 + i * 26;
         const char *pp = places[i].path ? places[i].path : (getenv("HOME") ? getenv("HOME") : "/home");
+        if (pp[0] == '\0') { if (!trash_files[0]) continue; pp = trash_files; }   /* ধাপ ৩৬ট */
         int cur = !strcmp(pp, cwd), hov = ui_hover(&U, 2, py, places_w - 4, 24);
         if (cur || hov) gfx_fill_rect(s, 3, py, places_w - 6, 24, cur ? t->select : t->face_hover);
         ui_icon(s, 10, py + 4, places[i].kind, t->text);
@@ -1832,7 +1969,7 @@ static void frame(void)
             sel = r >= 0 && r < ne ? r : -1;
             if (sel >= 0 && !mk[sel]) { mark_only(sel); anchor = sel; }   /* ধাপ ২৭ক-৩: বাছাইয়ের বাইরে = শুধু এটা */
             if (sel >= 0) {
-                struct ui_menuitem m[16];
+                struct ui_menuitem m[18];
                 int n = 0, lk = E[sel].locked, dir = E[sel].isdir;
                 m[n].label = lk ? "Unlock..." : "Open"; m[n].shortcut = "Enter"; m[n++].id = A_OPEN;
                 if (!dir && !lk) { m[n].label = "Open with Code"; m[n].shortcut = NULL; m[n++].id = A_CODE; }
@@ -1844,7 +1981,8 @@ static void frame(void)
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 m[n].label = "Rename..."; m[n].shortcut = "F2"; m[n++].id = lk || marked_count() > 1 ? -1 : A_RENAME;
                 m[n].label = "Rename all..."; m[n].shortcut = NULL; m[n++].id = A_RENALL;   /* ধাপ ২৮চ-১ */
-                m[n].label = "Delete"; m[n].shortcut = "Del"; m[n++].id = lk ? -1 : A_DELETE;
+                if (in_trash()) { m[n].label = "Restore"; m[n].shortcut = NULL; m[n++].id = A_RESTORE; }   /* ধাপ ৩৬ট */
+                m[n].label = in_trash() ? "Delete for ever" : "Move to Trash"; m[n].shortcut = "Del"; m[n++].id = lk ? -1 : A_DELETE;
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 if (dir) { m[n].label = "Lock..."; m[n].shortcut = NULL; m[n++].id = A_LOCK; }
                 if (lk) { m[n].label = "Unlock..."; m[n].shortcut = NULL; m[n++].id = A_LOCK; }
@@ -1857,7 +1995,10 @@ static void frame(void)
                     { "Paste", "Ctrl+V", A_PASTE }, { "-", NULL, 0 }, { "Refresh", "F5", A_REFRESH },
                     { "Hidden files (show/hide)", NULL, A_HIDDEN }, { "Terminal here", "Ctrl+T", A_TERM }
                 };
-                a = ui_popup_menu(bg, 7, U.mx, U.my);
+                static const struct ui_menuitem tbg[] = {   /* ধাপ ৩৬ট */
+                    { "Empty Trash", NULL, A_EMPTY }, { "-", NULL, 0 }, { "Refresh", "F5", A_REFRESH }
+                };
+                a = in_trash() ? ui_popup_menu(tbg, 3, U.mx, U.my) : ui_popup_menu(bg, 7, U.mx, U.my);
             }
             if (a > 0) action(a);
         }
@@ -2050,6 +2191,8 @@ int main(int argc, char **argv)
         return 1;
     }
     if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
+    if (ui_trash_dirs(trash_files, sizeof(trash_files), trash_info, sizeof(trash_info)) < 0) trash_files[0] = 0;   /* ধাপ ৩৬ট */
+    if (start && !strcmp(start, "--trash")) start = trash_files[0] ? trash_files : NULL;
     if (!start) start = getenv("HOME") ? getenv("HOME") : "/home";
     prefs_load();                                /* ধাপ ২৮খ */
     ui_init(&U);

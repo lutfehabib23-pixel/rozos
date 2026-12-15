@@ -16,6 +16,9 @@ is new messages and files.
   Right: the conversation. Enter sends; the paperclip sends a file - or
         drop files from Files onto the window. Right-click a message to
         copy it. (i) or "Verify" = compare the safety numbers.
+  Your picture: click "You: NAME" at the top left - choose any picture
+  (the middle square is used, made 96x96) or remove it. Every device you
+  talk to gets it; without a picture people see the rozDroplet droplet.
   A file someone sends you shows Accept / Decline. Accepted files go to
   ~/Downloads/rozDroplet ("Show in Files"). If the connection breaks,
   the transfer continues later from where it stopped; at the end the
@@ -45,9 +48,13 @@ uses a name you already verified - be careful.
 == Other commands ==
   `rozdroplet add 192.168.0.20`   connect by address (when finding fails)
   `rozdroplet scan`               look for others now
+  `rozdroplet picture me.jpg`     your picture (`picture none` removes it)
   `rozdroplet forget NAME`        remove a device
   `rozdroplet watch`              show everything that happens
   `rozdroplet stop`               stop the service
+
+Switch rozDroplet off completely: Settings > Startup apps > rozDroplet
+service (it stops, starts no more and leaves the top bar).
 
 A message to someone who is away waits in rozdropletd and goes when they
 come back (while rozdropletd keeps running). Kept in

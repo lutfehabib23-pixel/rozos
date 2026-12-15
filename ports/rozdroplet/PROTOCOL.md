@@ -66,19 +66,24 @@ Unknown types and unknown tags must be ignored (newer versions may add them).
 
 | type | name | fields | meaning |
 |---|---|---|---|
-| 1 | HELLO | 1 name, 5 device ("rozOS"), 6 version ("1.0.0") | handshake payload |
+| 1 | HELLO | 1 name, 5 device ("rozOS"), 6 version ("1.2.0"), 7 avatar hash (8 bytes, 1.2) | handshake payload |
 | 2 | TEXT | 2 text (UTF-8, ≤ 4000 bytes), 4 time (8 bytes, Unix seconds) | a message |
 | 3 | ACK | 3 ref (8 bytes) | the TEXT with this id arrived |
 | 4 | PING | – | answer with PONG (same id) |
 | 5 | PONG | – | |
 | 6 | TYPING | – | the user is typing |
 | 7 | BYE | – | closing |
+| 8 | AVREQ | – | (1.2) "send me your picture" |
+| 9 | AVATAR | 15 data (PNG ≤ 60000 bytes; missing = picture removed) | (1.2) my profile picture |
 
 - A TEXT is answered with an ACK every time it arrives (also again, because the earlier ACK can
   be lost); the receiver shows a message id only once.
 - The sender keeps a TEXT until its ACK arrives and sends it again on the next connection.
 - With nothing to send, a PING goes every 30 s; a connection silent for 90 s is closed.
 - Types 16–31 are for files (section 5); 24–31 stay reserved.
+- Pictures (1.2): HELLO carries the first 8 bytes of SHA-256 of the sender's PNG (tag 7), or no
+  tag 7 if it has none. A receiver whose stored copy differs sends AVREQ and gets AVATAR; without
+  tag 7 it deletes its copy. A changed picture is also pushed (AVATAR) to connected devices.
 
 ## 5. Files (rozDroplet 1.1)
 
@@ -106,6 +111,9 @@ same unchanged file again gives the same id and the receiver can resume it.
 - If the connection breaks, the sender goes back to "offered" and sends FOFFER again on the next
   connection (and every 15 s while connected, in case one is lost). A receiver that already
   accepted answers at once with FACCEPT from its current size - this is resume.
+- 1.2: on a new connection the receiver also sends FACCEPT for its running transfers; a sender
+  that no longer knows the transfer answers FCANCEL. A second FACCEPT for a running transfer is
+  ignored. An offer for a transfer that was declined, cancelled or failed asks the user again.
 - Names from the other side are cleaned: no `/`, `\`, control characters or leading `.`.
 
 ## 6. Limits

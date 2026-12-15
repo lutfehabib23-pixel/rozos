@@ -784,7 +784,11 @@ static int sock_vn_poll_l(struct vnode *vn, int events)
 static int sock_vn_poll(struct vnode *vn, int events)
 {
     int r;
-    net_lock_enter();
+    /* ধাপ ৩৬ট: poll() প্রতি ঘটনায় (আর ১০ ms-এ) সব fd আবার দেখে। net_lock ব্যস্ত থাকলে এখানে অপেক্ষা করলে
+     * (kmutex_lock → sched_relax) আর ছাড়ার সময় sched_event সবাইকে জাগালে — socket-এ poll করা প্রতিটা
+     * প্রোগ্রাম (rozdropletd: UDP + TCP listen) netd-র সাথে লড়ে, ঘটনার ঢেউ তৈরি হয়: ডিস্ক/মাউস ধীর।
+     * এখন শুধু চেষ্টা: না পেলে "এখনো কিছু নেই" — poll_wait পরের জাগায় (≤ ১০ ms) আবার দেখে। */
+    if (!net_lock_try()) return 0;
     r = sock_vn_poll_l(vn, events);
     net_lock_exit();
     return r;

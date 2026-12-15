@@ -21,7 +21,16 @@
  * ধাপ ২৮গ-২: একবার ক্লিক = বাছাই, ডাবল-ক্লিক/Enter = খোলা; Ctrl+ক্লিক = যোগ/বাদ, Shift+ক্লিক =
  *   পরিসর, Ctrl+A = সব, Esc = বাছাই মোছা (একটা থাকলে বন্ধ)। বাছাই করা সবগুলোতে Cut/Copy/Delete।
  *   "Rename all...": Habib#000 → Habib#001, Habib#002 ... (শূন্য যতগুলো, ততো ঘর; শেষের সংখ্যা
- *   শূন্য না হলে সেখান থেকে) — বাছাই করা একাধিক থাকলে সেগুলো, নইলে ফোল্ডারের সব ছবি। */
+ *   শূন্য না হলে সেখান থেকে) — বাছাই করা একাধিক থাকলে সেগুলো, নইলে ফোল্ডারের সব ছবি।
+ * ধাপ ৩৬ট: বড় ছবিতে সম্পাদনা —
+ *   জুম: চাকা (মাউস যেখানে সেখানে), + - , 0 = মাপমতো, 1 = ১০০%; বড় হলে বাঁ বোতামে টেনে দেখা
+ *   ঘোরানো: r (ডানে) l (বাঁয়ে); উল্টানো: h (আড়াআড়ি) v (খাড়া)
+ *   Crop: c বা বোতাম — ছবির ওপর টেনে আয়তক্ষেত্র (কোণা/কিনারা টেনে মাপ, ভেতরে টেনে সরানো),
+ *         Enter = কাটা, Esc = বাতিল
+ *   Resize: চওড়া (উচ্চতা অনুপাতে), "WxH" বা "50%"
+ *   Ctrl+Z = আগের অবস্থা; Ctrl+S = Save (একই ফাইলে, আগে জিজ্ঞেস করে); Save as = নতুন নাম
+ *   (.png .jpg .bmp); না-রাখা বদল নিয়ে অন্য ছবিতে গেলে/বন্ধ করলে জিজ্ঞেস করে
+ *   Delete = ছবি Trash-এ (থাম্বনেইলেও Delete এখন Trash-এ) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -297,13 +306,13 @@ static void do_cmd(int c, int sel)
         if (marked_count() > 1) {                /* ধাপ ২৮গ-২: অনেকগুলো — একবার জিজ্ঞেস করে */
             char q[160];
             int i, n = marked_count(), done = 0;
-            snprintf(q, sizeof(q), "Delete %d pictures?\n\nThey are removed from the disk (there is no recycle bin).", n);
-            if (ui_msgbox("Delete", q, UI_MB_YESNO | UI_MB_WARN) != UI_YES) break;
-            for (i = 0; i < nfiles; i++) if (mk[i] && unlink(files[i]) == 0) done++;
+            snprintf(q, sizeof(q), "Move %d pictures to the Trash?\n\n(You can restore them from Files > Trash.)", n);   /* ধাপ ৩৬ট */
+            if (ui_msgbox("Delete", q, UI_MB_YESNO | UI_MB_QUESTION) != UI_YES) break;
+            for (i = 0; i < nfiles; i++) if (mk[i] && ui_trash_put(files[i]) == 0) done++;
             sync();
             reread(sel);
             memset(mk, 0, sizeof(mk));
-            snprintf(msg, sizeof(msg), done == n ? "Deleted %d pictures" : "Deleted %d pictures - some could not be deleted", done);
+            snprintf(msg, sizeof(msg), done == n ? "Moved %d pictures to the Trash" : "Moved %d pictures to the Trash - some could not be moved (another drive?)", done);
         } else if (f) run_helper("deldlg", f, NULL);
         break;
     case M_RENALL:
@@ -504,6 +513,208 @@ static gfx_surface *anim_frame(int cur, long now, int *tick)
     return an_fr[an_i];
 }
 
+/* ================= ধাপ ৩৬ট: বড় ছবিতে সম্পাদনা ================= */
+#define UNDO_N 8
+static gfx_surface *ed;                  /* সম্পাদিত কপি (NULL = মূল ছবিই দেখানো) */
+static int ed_for = -1, ed_dirty;
+static gfx_surface *undo_st[UNDO_N];
+static int undo_n;
+static gfx_surface *view_cache;          /* ছোট করে দেখানোর জন্য মসৃণ কপি */
+static const gfx_surface *vc_src;
+static int vc_w, vc_h, vc_gen, ed_gen;
+static char img_title[300];              /* জানালার শিরোনামে এখনকার ছবির পথ */
+
+static gfx_surface *surf_copy(const gfx_surface *a)
+{
+    gfx_surface *d = gfx_surface_new(a->w, a->h);
+    int y;
+    if (!d) return NULL;
+    for (y = 0; y < a->h; y++) memcpy(d->px + (size_t)y * d->stride, a->px + (size_t)y * a->stride, (size_t)a->w * 4);
+    return d;
+}
+
+static void undo_clear(void)
+{
+    int i;
+    for (i = 0; i < undo_n; i++) gfx_surface_free(undo_st[i]);
+    undo_n = 0;
+}
+
+static void ed_drop(void)
+{
+    undo_clear();
+    if (ed) gfx_surface_free(ed);
+    ed = NULL;
+    ed_for = -1;
+    ed_dirty = 0;
+    ed_gen++;
+}
+
+/* নতুন ফল বসানো: আগেরটা undo-তে (বেশি হলে সবচেয়ে পুরোনোটা বাদ; বড় ছবিতে কম ধাপ) */
+static void ed_commit(gfx_surface *now, const gfx_surface *base, int cur)
+{
+    long px = (long)now->w * now->h, budget = 64L * 1024 * 1024 / 4 * 4;   /* ~২৫৬ MB পিক্সেলে */
+    gfx_surface *old = ed ? ed : surf_copy(base);
+    if (old) {
+        if (undo_n == UNDO_N || (long)(undo_n + 1) * px > budget) {
+            if (undo_n > 0) { gfx_surface_free(undo_st[0]); memmove(undo_st, undo_st + 1, sizeof(undo_st[0]) * (size_t)(undo_n - 1)); undo_n--; }
+        }
+        if ((long)(undo_n + 1) * px <= budget || undo_n == 0) undo_st[undo_n++] = old;
+        else gfx_surface_free(old);
+    }
+    ed = now;
+    ed_for = cur;
+    ed_dirty = 1;
+    ed_gen++;
+}
+
+static gfx_surface *rotate90(const gfx_surface *a, int right)
+{
+    gfx_surface *d = gfx_surface_new(a->h, a->w);
+    int x, y;
+    if (!d) return NULL;
+    for (y = 0; y < a->h; y++)
+        for (x = 0; x < a->w; x++) {
+            uint32_t c = a->px[(size_t)y * a->stride + x];
+            if (right) d->px[(size_t)x * d->stride + (a->h - 1 - y)] = c;
+            else d->px[(size_t)(a->w - 1 - x) * d->stride + y] = c;
+        }
+    return d;
+}
+
+static gfx_surface *flipped(const gfx_surface *a, int horiz)
+{
+    gfx_surface *d = gfx_surface_new(a->w, a->h);
+    int x, y;
+    if (!d) return NULL;
+    for (y = 0; y < a->h; y++)
+        for (x = 0; x < a->w; x++)
+            d->px[(size_t)y * d->stride + x] = horiz ? a->px[(size_t)y * a->stride + (a->w - 1 - x)]
+                                                     : a->px[(size_t)(a->h - 1 - y) * a->stride + x];
+    return d;
+}
+
+static gfx_surface *cropped(const gfx_surface *a, int cx, int cy, int cw, int ch)
+{
+    gfx_surface *d;
+    int y;
+    if (cx < 0) { cw += cx; cx = 0; }
+    if (cy < 0) { ch += cy; cy = 0; }
+    if (cx + cw > a->w) cw = a->w - cx;
+    if (cy + ch > a->h) ch = a->h - cy;
+    if (cw < 1 || ch < 1 || !(d = gfx_surface_new(cw, ch))) return NULL;
+    for (y = 0; y < ch; y++) memcpy(d->px + (size_t)y * d->stride, a->px + (size_t)(cy + y) * a->stride + cx, (size_t)cw * 4);
+    return d;
+}
+
+/* মাপ বদল: ছোট করতে ঘরের গড় (মসৃণ), বড় করতে bilinear */
+static gfx_surface *resampled(const gfx_surface *a, int nw, int nh)
+{
+    gfx_surface *d;
+    int x, y;
+    if (nw < 1 || nh < 1 || nw > 16384 || nh > 16384 || !(d = gfx_surface_new(nw, nh))) return NULL;
+    for (y = 0; y < nh; y++)
+        for (x = 0; x < nw; x++) {
+            uint32_t out;
+            if (nw <= a->w && nh <= a->h) {
+                int x0 = (int)((long)x * a->w / nw), x1 = (int)((long)(x + 1) * a->w / nw);
+                int y0 = (int)((long)y * a->h / nh), y1 = (int)((long)(y + 1) * a->h / nh), xx, yy;
+                unsigned long r = 0, g = 0, b = 0, al = 0, n = 0;
+                if (x1 <= x0) x1 = x0 + 1;
+                if (y1 <= y0) y1 = y0 + 1;
+                for (yy = y0; yy < y1; yy++)
+                    for (xx = x0; xx < x1; xx++) {
+                        uint32_t c = a->px[(size_t)yy * a->stride + xx];
+                        al += c >> 24; r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255; n++;
+                    }
+                out = (uint32_t)((al / n) << 24 | (r / n) << 16 | (g / n) << 8 | (b / n));
+            } else {
+                float fx = (x + 0.5f) * a->w / nw - 0.5f, fy = (y + 0.5f) * a->h / nh - 0.5f, tx, ty;
+                int ix, iy, ix1, iy1, k;
+                uint32_t c00, c10, c01, c11;
+                if (fx < 0) fx = 0;
+                if (fy < 0) fy = 0;
+                ix = (int)fx; iy = (int)fy;
+                ix1 = ix + 1 < a->w ? ix + 1 : ix;
+                iy1 = iy + 1 < a->h ? iy + 1 : iy;
+                tx = fx - ix; ty = fy - iy;
+                c00 = a->px[(size_t)iy * a->stride + ix]; c10 = a->px[(size_t)iy * a->stride + ix1];
+                c01 = a->px[(size_t)iy1 * a->stride + ix]; c11 = a->px[(size_t)iy1 * a->stride + ix1];
+                out = 0;
+                for (k = 0; k < 32; k += 8) {
+                    float v0 = ((c00 >> k) & 255) * (1 - tx) + ((c10 >> k) & 255) * tx;
+                    float v1 = ((c01 >> k) & 255) * (1 - tx) + ((c11 >> k) & 255) * tx;
+                    out |= (uint32_t)(v0 * (1 - ty) + v1 * ty + 0.5f) << k;
+                }
+            }
+            d->px[(size_t)y * d->stride + x] = out;
+        }
+    return d;
+}
+
+/* ছবি আঁকা: (ox, oy) পর্দায় ছবির কোণা, sc গুণ; শুধু দেখা অংশ (বড় জুমেও দ্রুত)।
+ * ছোট করে দেখাতে আগে একবার মসৃণ কপি (view_cache) — তারপর এক-এক পিক্সেল */
+static void draw_image(gfx_surface *s, const gfx_surface *im, int ax, int ay, int aw, int ah, double sc, int ox, int oy, uint32_t bg)
+{
+    static int *sxt;
+    static int sxt_n;
+    int dw = (int)(im->w * sc + 0.5), dh = (int)(im->h * sc + 0.5), x0, x1, y0, y1, x, y;
+    const gfx_surface *src = im;
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    if (sc < 0.999) {
+        if (!view_cache || vc_src != im || vc_w != dw || vc_h != dh || vc_gen != ed_gen) {
+            if (view_cache) gfx_surface_free(view_cache);
+            view_cache = resampled(im, dw, dh);
+            vc_src = im; vc_w = dw; vc_h = dh; vc_gen = ed_gen;
+        }
+        if (view_cache) src = view_cache;
+    }
+    x0 = ox > ax ? ox : ax; x1 = ox + dw < ax + aw ? ox + dw : ax + aw;
+    y0 = oy > ay ? oy : ay; y1 = oy + dh < ay + ah ? oy + dh : ay + ah;
+    if (x1 <= x0 || y1 <= y0) return;
+    if (sxt_n < x1 - x0) { free(sxt); sxt = malloc(sizeof(int) * (size_t)(x1 - x0)); sxt_n = sxt ? x1 - x0 : 0; if (!sxt) return; }
+    for (x = x0; x < x1; x++) {
+        int v = src == im ? (int)((x - ox) / sc) : x - ox;
+        sxt[x - x0] = v < 0 ? 0 : v >= src->w ? src->w - 1 : v;
+    }
+    for (y = y0; y < y1; y++) {
+        int sy = src == im ? (int)((y - oy) / sc) : y - oy;
+        const uint32_t *row;
+        uint32_t *out = s->px + (size_t)y * s->stride;
+        if (sy < 0) sy = 0;
+        if (sy >= src->h) sy = src->h - 1;
+        row = src->px + (size_t)sy * src->stride;
+        for (x = x0; x < x1; x++) {
+            uint32_t c = row[sxt[x - x0]], a = c >> 24;
+            if (a == 255) out[x] = c;
+            else {                               /* স্বচ্ছ অংশ পটভূমির ওপর */
+                uint32_t r = (((c >> 16) & 255) * a + ((bg >> 16) & 255) * (255 - a)) / 255;
+                uint32_t g = (((c >> 8) & 255) * a + ((bg >> 8) & 255) * (255 - a)) / 255;
+                uint32_t b = ((c & 255) * a + (bg & 255) * (255 - a)) / 255;
+                out[x] = 0xFF000000u | r << 16 | g << 8 | b;
+            }
+        }
+    }
+}
+
+static int has_ext(const char *p, const char *e)
+{
+    const char *d = strrchr(p, '.');
+    return d && !strcasecmp(d, e);
+}
+
+/* ফেরত 0 = রাখা হয়েছে */
+static int save_surface(const gfx_surface *im, const char *path)
+{
+    int r;
+    if (has_ext(path, ".jpg") || has_ext(path, ".jpeg")) r = gfx_save_jpg(im, path, 92);
+    else if (has_ext(path, ".bmp")) r = gfx_save_bmp(im, path);
+    else r = gfx_save_png(im, path);
+    sync();
+    return r;
+}
+
 static void short_name(char *out, size_t size, const char *name, int max_chars)
 {
     size_t n = strlen(name);
@@ -515,7 +726,7 @@ int main(int argc, char **argv)
 {
     ui_ctx ui;
     gfx_surface *img = NULL;
-    int i, cur = 0, loaded = -1, zoom = 0;     /* zoom 0 = মাপমতো, নইলে শতাংশ */
+    int i, cur = 0, loaded = -1;              /* ধাপ ৩৬ট: জুম এখন বড় ছবির অংশে (zf) */
     int viewing = 0, sel = 0, scroll = 0, want_sel_visible = 0;
     struct stat st;
 
@@ -585,17 +796,26 @@ int main(int argc, char **argv)
         }
 
         if (viewing && nfiles > 0) {
-            /* ================= বড় ছবি (আগের ভিউয়ার) ================= */
-            int dw, dh, pct, ah = H - TOP_H - INFO_H, pst;
+            /* ================= বড় ছবি — ধাপ ৩৬ট: জুম/টেনে দেখা আর সম্পাদনা ================= */
+            static double zf;                    /* 0 = মাপমতো, নইলে গুণ (1 = ১০০%) */
+            static int panx, pany, dragging, dmx, dmy, dpx, dpy;
+            static int crop, cmode, cx0, cy0, cx1, cy1, cgx, cgy, cg0x, cg0y, cg1x, cg1y;
+            int ah = H - TOP_H - INFO_H, pst, prev_cur = cur, ask_leave = 0;
+            double sc = 1;
+            int dw = 0, dh = 0, ox = 0, oy = 0;
+            gfx_surface *show;
             if (loaded != cur) {                 /* ২৮চ-২: পেছনের থ্রেডে, আগে-পরেরটাসহ */
                 pf_request(cur);
                 loaded = cur;
-                zoom = 0;
+                zf = 0; panx = pany = 0; crop = 0;
+                if (ed_for != cur) ed_drop();
             }
             pst = pf_get(files[cur], &img);
             ui.tick_ms = pst == 1 ? 100 : 0;
+            ui_ask_before_close(&ui, ed_dirty);  /* না-রাখা বদল থাকলে [X]-এ জিজ্ঞেস */
             gfx_clear(s, GFX_RGB(30, 30, 34));
-            if (pst == 1) {                      /* খোলা হচ্ছে — থাম্বনেইল বড় করে */
+            show = ed && ed_for == cur ? ed : img;
+            if (pst == 1 && !show) {             /* খোলা হচ্ছে — থাম্বনেইল বড় করে */
                 int tst;
                 const gfx_surface *t = rozthumb_peek(files[cur], fsize[cur], fmtime[cur], &tst);
                 if (t) {
@@ -605,57 +825,344 @@ int main(int argc, char **argv)
                 }
                 snprintf(info, sizeof(info), " %s  opening...  (%d/%d)   <- -> next   Esc back   q quit ",
                          base_name(files[cur]), cur + 1, nfiles);
-            } else if (img) {
+            } else if (show) {
                 int atick = 0;
-                gfx_surface *af = anim_frame(cur, ui.now, &atick);     /* অ্যানিমেটেড GIF */
+                gfx_surface *af = show == img ? anim_frame(cur, ui.now, &atick) : NULL;   /* অ্যানিমেটেড GIF */
                 if (af && af->w == img->w && af->h == img->h) {
-                    img = af;
+                    show = af;
                     ui.tick_ms = atick;
                 }
-                if (zoom == 0) {
-                    pct = 100;
-                    if (img->w * pct / 100 > W - 20) pct = (W - 20) * 100 / img->w;
-                    if (img->h * pct / 100 > ah - 10) pct = (ah - 10) * 100 / img->h;
-                    if (pct < 1) pct = 1;
-                } else {
-                    pct = zoom;
+                {   /* মাপমতো গুণ */
+                    double fit = 1;
+                    if (show->w > W - 20) fit = (double)(W - 20) / show->w;
+                    if (show->h * fit > ah - 10) fit = (double)(ah - 10) / show->h;
+                    if (fit <= 0) fit = 0.01;
+                    sc = zf > 0 ? zf : fit;
                 }
-                dw = img->w * pct / 100;
-                dh = img->h * pct / 100;
-                gfx_set_clip(s, 0, TOP_H, W, ah);
-                if (pct == 100) gfx_blit(s, (W - dw) / 2, TOP_H + (ah - dh) / 2, img, 0, 0, -1, -1);
-                else gfx_blit_scaled(s, (W - dw) / 2, TOP_H + (ah - dh) / 2, dw, dh, img);
-                gfx_reset_clip(s);
-                if (an_n > 1 && an_for == cur)
-                    snprintf(info, sizeof(info), " %s  %dx%d  %d%%  frame %d/%d  (%d/%d)   <- -> next   + - 0 zoom   Esc back   q quit ",
-                             base_name(files[cur]), img->w, img->h, pct, an_i + 1, an_n, cur + 1, nfiles);
+                /* চাকা: মাউসের নিচের বিন্দু একই জায়গায় রেখে জুম */
+                if (ui.wheel && !crop) {
+                    double nsc = ui.wheel < 0 ? sc * 1.25 : sc / 1.25, ix, iy;
+                    int cdw = (int)(show->w * sc + 0.5), cdh = (int)(show->h * sc + 0.5), ndw, ndh;
+                    int cox = (W - cdw) / 2 + panx, coy = TOP_H + (ah - cdh) / 2 + pany;
+                    if (nsc < 0.02) nsc = 0.02;
+                    if (nsc > 32) nsc = 32;
+                    ix = (ui.mx - cox) / sc; iy = (ui.my - coy) / sc;
+                    ndw = (int)(show->w * nsc + 0.5); ndh = (int)(show->h * nsc + 0.5);
+                    panx = (int)(ui.mx - ix * nsc) - (W - ndw) / 2;
+                    pany = (int)(ui.my - iy * nsc) - (TOP_H + (ah - ndh) / 2);
+                    sc = zf = nsc;
+                }
+                dw = (int)(show->w * sc + 0.5); dh = (int)(show->h * sc + 0.5);
+                if (dw <= W) panx = 0;           /* ছোট হলে মাঝখানে; বড় হলে কিনারা পেরিয়ে নয় */
+                else { int lim = (dw - W) / 2 + 1; if (panx > lim) panx = lim; if (panx < -lim) panx = -lim; }
+                if (dh <= ah) pany = 0;
+                else { int lim = (dh - ah) / 2 + 1; if (pany > lim) pany = lim; if (pany < -lim) pany = -lim; }
+                ox = (W - dw) / 2 + panx;
+                oy = TOP_H + (ah - dh) / 2 + pany;
+                /* টেনে দেখা (crop না চললে, ছবি জায়গার চেয়ে বড় হলে) */
+                if (!crop && ui.pressed && ui.my >= TOP_H && ui.my < TOP_H + ah && (dw > W || dh > ah)) {
+                    dragging = 1; dmx = ui.mx; dmy = ui.my; dpx = panx; dpy = pany;
+                }
+                if (dragging) {
+                    if (ui.buttons & 1) { panx = dpx + ui.mx - dmx; pany = dpy + ui.my - dmy; ui.tick_ms = 0; }
+                    else dragging = 0;
+                    ox = (W - dw) / 2 + panx;
+                    oy = TOP_H + (ah - dh) / 2 + pany;
+                }
+                draw_image(s, show, 0, TOP_H, W, ah, sc, ox, oy, GFX_RGB(30, 30, 34));
+                /* Crop: ছবির স্থানাঙ্কে আয়তক্ষেত্র */
+                if (crop) {
+                    int sx0, sy0, sx1, sy1, hs = 7;
+                    int mix = (int)((ui.mx - ox) / sc), miy = (int)((ui.my - oy) / sc);
+                    if (ui.pressed && ui.my >= TOP_H && ui.my < TOP_H + ah) {
+                        int px0 = ox + (int)(cx0 * sc), py0 = oy + (int)(cy0 * sc), px1 = ox + (int)(cx1 * sc), py1 = oy + (int)(cy1 * sc);
+                        int nl = abs(ui.mx - px0) <= hs + 2, nr = abs(ui.mx - px1) <= hs + 2;
+                        int nt = abs(ui.my - py0) <= hs + 2, nb = abs(ui.my - py1) <= hs + 2;
+                        int inx = ui.mx > px0 && ui.mx < px1, iny = ui.my > py0 && ui.my < py1;
+                        cg0x = cx0; cg0y = cy0; cg1x = cx1; cg1y = cy1; cgx = mix; cgy = miy;
+                        if ((nl || nr || inx) && (nt || nb || iny) && (nl || nr || nt || nb))
+                            cmode = (nl ? 1 : 0) | (nr ? 2 : 0) | (nt ? 4 : 0) | (nb ? 8 : 0);   /* কোণা/কিনারা */
+                        else if (inx && iny) cmode = 16;                                          /* সরানো */
+                        else { cmode = 32; cx0 = cx1 = mix; cy0 = cy1 = miy; }                    /* নতুন */
+                    }
+                    if (cmode && (ui.buttons & 1)) {
+                        int dx = mix - cgx, dy = miy - cgy;
+                        if (cmode == 32) { cx0 = cgx; cy0 = cgy; cx1 = mix; cy1 = miy; }
+                        else if (cmode == 16) {
+                            int w = cg1x - cg0x, h = cg1y - cg0y;
+                            cx0 = cg0x + dx; cy0 = cg0y + dy;
+                            if (cx0 < 0) cx0 = 0;
+                            if (cy0 < 0) cy0 = 0;
+                            if (cx0 + w > show->w) cx0 = show->w - w;
+                            if (cy0 + h > show->h) cy0 = show->h - h;
+                            cx1 = cx0 + w; cy1 = cy0 + h;
+                        } else {
+                            if (cmode & 1) cx0 = cg0x + dx;
+                            if (cmode & 2) cx1 = cg1x + dx;
+                            if (cmode & 4) cy0 = cg0y + dy;
+                            if (cmode & 8) cy1 = cg1y + dy;
+                        }
+                    } else if (cmode) {
+                        cmode = 0;
+                    }
+                    {   /* ক্রম ঠিক রাখা আর ছবির ভেতরে রাখা */
+                        int t;
+                        if (cx1 < cx0) { t = cx0; cx0 = cx1; cx1 = t; }
+                        if (cy1 < cy0) { t = cy0; cy0 = cy1; cy1 = t; }
+                        if (cx0 < 0) cx0 = 0;
+                        if (cy0 < 0) cy0 = 0;
+                        if (cx1 > show->w) cx1 = show->w;
+                        if (cy1 > show->h) cy1 = show->h;
+                    }
+                    sx0 = ox + (int)(cx0 * sc); sy0 = oy + (int)(cy0 * sc);
+                    sx1 = ox + (int)(cx1 * sc); sy1 = oy + (int)(cy1 * sc);
+                    {   /* বাইরের অংশ আবছা */
+                        int y, x, ya = oy > TOP_H ? oy : TOP_H, yb = oy + dh < TOP_H + ah ? oy + dh : TOP_H + ah;
+                        int xa = ox > 0 ? ox : 0, xb = ox + dw < W ? ox + dw : W;
+                        for (y = ya; y < yb; y++) {
+                            uint32_t *row = s->px + (size_t)y * s->stride;
+                            for (x = xa; x < xb; x++)
+                                if (x < sx0 || x >= sx1 || y < sy0 || y >= sy1) row[x] = (row[x] >> 1) & 0x7F7F7F7Fu;
+                        }
+                    }
+                    gfx_rect(s, sx0, sy0, sx1 - sx0, sy1 - sy0, GFX_WHITE);
+                    gfx_rect(s, sx0 + (sx1 - sx0) / 3, sy0, 1, sy1 - sy0, GFX_RGB(200, 200, 200));
+                    gfx_rect(s, sx0 + 2 * (sx1 - sx0) / 3, sy0, 1, sy1 - sy0, GFX_RGB(200, 200, 200));
+                    gfx_rect(s, sx0, sy0 + (sy1 - sy0) / 3, sx1 - sx0, 1, GFX_RGB(200, 200, 200));
+                    gfx_rect(s, sx0, sy0 + 2 * (sy1 - sy0) / 3, sx1 - sx0, 1, GFX_RGB(200, 200, 200));
+                    {
+                        int hx[4] = { sx0, sx1, sx0, sx1 }, hy[4] = { sy0, sy0, sy1, sy1 }, q;
+                        for (q = 0; q < 4; q++) gfx_fill_rect(s, hx[q] - 4, hy[q] - 4, 9, 9, GFX_WHITE);
+                    }
+                    snprintf(info, sizeof(info), " Crop: %d x %d   drag the corners or the edges, drag inside to move, drag outside for a new one   Enter = crop   Esc = cancel ",
+                             cx1 - cx0, cy1 - cy0);
+                } else if (an_n > 1 && an_for == cur && show != ed)
+                    snprintf(info, sizeof(info), " %s  %dx%d  %d%%  frame %d/%d  (%d/%d)   <- -> next   wheel zoom   Esc back   q quit ",
+                             base_name(files[cur]), show->w, show->h, (int)(sc * 100 + 0.5), an_i + 1, an_n, cur + 1, nfiles);
                 else
-                    snprintf(info, sizeof(info), " %s  %dx%d  %d%%  (%d/%d)   <- -> next   + - 0 zoom   Esc back   q quit ",
-                             base_name(files[cur]), img->w, img->h, pct, cur + 1, nfiles);
+                    snprintf(info, sizeof(info), " %s%s  %dx%d  %d%%  (%d/%d)   wheel/+ - zoom, drag to look around   r l rotate  h v flip  c crop   Ctrl+Z undo   Ctrl+S save   Del = Trash ",
+                             ed_dirty ? "* " : "", base_name(files[cur]), show->w, show->h, (int)(sc * 100 + 0.5), cur + 1, nfiles);
             } else {
                 snprintf(info, sizeof(info), " %s: cannot read (%s)   Esc back   q quit ", base_name(files[cur]),
                          gfx_image_error() ? gfx_image_error() : "unknown format");
             }
-            ui_panel(s, 0, 0, W, TOP_H, T->face, 1);
-            if (ui_do_button(&ui, 6, 4, 80, 26, "< Back")) viewing = 0;
-            if (ui_do_button(&ui, 92, 4, 32, 26, "<")) cur = (cur + nfiles - 1) % nfiles;
-            if (ui_do_button(&ui, 128, 4, 32, 26, ">")) cur = (cur + 1) % nfiles;
-            ui_label(s, 172, 10, files[cur], T->text);
-            ui_statusbar(s, 0, H - INFO_H, W, INFO_H, info);
 
-            if (k == 'q') ui_quit(&ui);
-            else if (k == GFX_KEY_ESC || k == GFX_KEY_BACKSPACE) viewing = 0;
-            else if (k == GFX_KEY_RIGHT || k == ' ' || k == GFX_KEY_PAGE_DOWN) cur = (cur + 1) % nfiles;
-            else if (k == GFX_KEY_LEFT || k == GFX_KEY_PAGE_UP) cur = (cur + nfiles - 1) % nfiles;
-            else if (k == '+' || k == '=') zoom = (zoom ? zoom : 100) * 5 / 4;
-            else if (k == '-') { zoom = (zoom ? zoom : 100) * 4 / 5; if (zoom < 5) zoom = 5; }
-            else if (k == '0') zoom = 0;
-            if (ui.wheel) {
-                zoom = (zoom ? zoom : 100);
-                zoom = ui.wheel < 0 ? zoom * 5 / 4 : zoom * 4 / 5;
-                if (zoom < 5) zoom = 5;
+            /* ---------- ওপরের সারি ---------- */
+            {
+                int x = 6, op = 0;               /* op: 1 rotL 2 rotR 3 flipH 4 flipV 5 crop 6 resize 7 undo 8 save 9 saveas 10 delete 11 apply 12 cancel */
+#define TB(wid, lab, code) do { if (x + (wid) <= W - 6) { if (ui_do_button(&ui, x, 4, (wid), 26, (lab))) op = (code); } x += (wid) + 4; } while (0)
+                ui_panel(s, 0, 0, W, TOP_H, T->face, 1);
+                if (ui_do_button(&ui, x, 4, 70, 26, "< Back")) { if (ed_dirty) ask_leave = 1; else viewing = 0; }
+                x += 74;
+                if (ui_do_button(&ui, x, 4, 28, 26, "<")) cur = (cur + nfiles - 1) % nfiles;
+                x += 32;
+                if (ui_do_button(&ui, x, 4, 28, 26, ">")) cur = (cur + 1) % nfiles;
+                x += 40;
+                if (crop) {
+                    TB(100, "Apply crop", 11);
+                    TB(70, "Cancel", 12);
+                } else if (show) {
+                    if (x + 28 <= W - 6 && ui_do_button(&ui, x, 4, 28, 26, "-")) { zf = sc / 1.25; if (zf < 0.02) zf = 0.02; }
+                    x += 32;
+                    if (x + 28 <= W - 6 && ui_do_button(&ui, x, 4, 28, 26, "+")) { zf = sc * 1.25; if (zf > 32) zf = 32; }
+                    x += 32;
+                    if (x + 40 <= W - 6 && ui_do_button(&ui, x, 4, 40, 26, "Fit")) { zf = 0; panx = pany = 0; }
+                    x += 44;
+                    if (x + 48 <= W - 6 && ui_do_button(&ui, x, 4, 48, 26, "100%")) zf = 1;
+                    x += 60;
+                    TB(66, "Rotate L", 1);
+                    TB(66, "Rotate R", 2);
+                    TB(56, "Flip H", 3);
+                    TB(56, "Flip V", 4);
+                    TB(48, "Crop", 5);
+                    TB(58, "Resize", 6);
+                    TB(52, "Undo", 7);
+                    x += 8;
+                    TB(48, "Save", 8);
+                    TB(70, "Save as", 9);
+                    TB(60, "Delete", 10);
+                }
+#undef TB
+                ui_statusbar(s, 0, H - INFO_H, W, INFO_H, info);
+                {   /* ওপরের সারিতে আগে পুরো পথ ছিল — এখন বোতামের জায়গা, তাই পথ জানালার শিরোনামে */
+                    char t[300];
+                    snprintf(t, sizeof(t), "%s - Images", files[cur]);
+                    if (strcmp(t, img_title)) { gfx_set_title(t); snprintf(img_title, sizeof(img_title), "%s", t); }
+                }
+
+                /* কী */
+                if (k && !op) {
+                    if (crop) {
+                        if (k == GFX_KEY_ENTER) op = 11;
+                        else if (k == GFX_KEY_ESC) op = 12;
+                        k = 0;
+                    } else if (k == 26) op = 7;                      /* Ctrl+Z */
+                    else if (k == 19) op = 8;                        /* Ctrl+S */
+                    else if (k == 'r') op = 2;
+                    else if (k == 'l') op = 1;
+                    else if (k == 'h') op = 3;
+                    else if (k == 'v') op = 4;
+                    else if (k == 'c') op = 5;
+                    else if (k == GFX_KEY_DELETE) op = 10;
+                }
+                if (op && show && (op <= 6 || op >= 11)) {
+                    gfx_surface *res = NULL;
+                    switch (op) {
+                    case 1: res = rotate90(show, 0); break;
+                    case 2: res = rotate90(show, 1); break;
+                    case 3: res = flipped(show, 1); break;
+                    case 4: res = flipped(show, 0); break;
+                    case 5:
+                        crop = 1; cmode = 0;
+                        cx0 = show->w / 10; cy0 = show->h / 10; cx1 = show->w - cx0; cy1 = show->h - cy0;
+                        break;
+                    case 6: {
+                        char b[40], *xp;
+                        int nw = 0, nh = 0;
+                        snprintf(b, sizeof(b), "%d", show->w);
+                        if (!ui_inputbox("Resize", "New width in pixels (the height follows),\nor WIDTHxHEIGHT, or a percent like 50%:", b, sizeof(b))) break;
+                        if (strchr(b, '%')) { int pc = atoi(b); nw = show->w * pc / 100; nh = show->h * pc / 100; }
+                        else if ((xp = strchr(b, 'x')) || (xp = strchr(b, 'X'))) { nw = atoi(b); nh = atoi(xp + 1); }
+                        else { nw = atoi(b); nh = nw > 0 ? (int)((long)show->h * nw / show->w) : 0; }
+                        if (nw < 1 || nh < 1 || nw > 16384 || nh > 16384) { snprintf(msg, sizeof(msg), "Resize: not a size"); ui_msgbox("Resize", "That is not a size (1 to 16384 pixels).", UI_MB_OK | UI_MB_WARN); break; }
+                        res = resampled(show, nw, nh);
+                        break;
+                    }
+                    case 11:
+                        res = cx1 - cx0 >= 1 && cy1 - cy0 >= 1 ? cropped(show, cx0, cy0, cx1 - cx0, cy1 - cy0) : NULL;
+                        crop = 0;
+                        break;
+                    case 12: crop = 0; break;
+                    }
+                    if (res) { ed_commit(res, show, cur); zf = 0; panx = pany = 0; }
+                    else if (op <= 4 || op == 6) { if (op != 6) ui_msgbox("Images", "Not enough memory for this.", UI_MB_OK | UI_MB_WARN); }
+                } else if (op == 7) {                                /* Undo */
+                    if (undo_n > 0) {
+                        if (ed) gfx_surface_free(ed);
+                        ed = undo_st[--undo_n];
+                        ed_dirty = undo_n > 0;
+                        ed_gen++;
+                        zf = 0; panx = pany = 0;
+                    }
+                } else if ((op == 8 || op == 9) && show) {           /* Save / Save as */
+                    char path[512];
+                    int ok = 1;
+                    snprintf(path, sizeof(path), "%s", files[cur]);
+                    if (op == 8 && !(has_ext(path, ".png") || has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".bmp"))) op = 9;
+                    if (op == 8) {
+                        char q[400];
+                        snprintf(q, sizeof(q), "Save the changes into \"%s\"?\nThe original picture is replaced.", base_name(path));
+                        ok = ui_msgbox("Save", q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES;
+                    } else {
+                        char *dot = strrchr(path, '.'), *sl = strrchr(path, '/');
+                        if (dot && (!sl || dot > sl)) snprintf(dot, sizeof(path) - (size_t)(dot - path), "-edited.png");
+                        ok = ui_filedlg("Save picture as (.png .jpg .bmp)", path, sizeof(path), 1);
+                    }
+                    if (ok) {
+                        if (save_surface(show, path) != 0) ui_msgbox("Save", "Could not save the picture.", UI_MB_OK | UI_MB_ERROR);
+                        else {
+                            int kk;
+                            pthread_mutex_lock(&pf_mu);           /* পুরোনো ছবি cache-এ না থাকুক */
+                            kk = pf_find(path);
+                            if (kk >= 0 && pf[kk].state != 1) pf_drop(kk);
+                            pthread_mutex_unlock(&pf_mu);
+                            ed_dirty = 0;
+                            undo_clear();
+                            snprintf(msg, sizeof(msg), "Saved %s", base_name(path));
+                            if (op == 9 && folder_mode()) {       /* নতুন ফাইল তালিকায় — সেটাই দেখানো */
+                                char keep[256];
+                                snprintf(keep, sizeof(keep), "%s", base_name(path));
+                                ed_drop();
+                                open_folder(folder);
+                                for (kk = 0; kk < nfiles; kk++) if (!strcmp(base_name(files[kk]), keep)) { cur = sel = kk; break; }
+                                loaded = -1;
+                            } else {
+                                struct stat st2;
+                                if (stat(files[cur], &st2) == 0) { fsize[cur] = (long)st2.st_size; fmtime[cur] = (long)st2.st_mtime; }
+                            }
+                        }
+                    }
+                } else if (op == 10) {                               /* Delete → Trash */
+                    char q[400];
+                    snprintf(q, sizeof(q), "Move \"%s\" to the Trash?\n(You can restore it from Files > Trash.)", base_name(files[cur]));
+                    if (ui_msgbox("Delete", q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) {
+                        if (ui_trash_put(files[cur]) != 0) {
+                            snprintf(q, sizeof(q), "\"%s\" cannot go to the Trash\n(%s).\n\nDelete it for ever instead?", base_name(files[cur]),
+                                     errno == EXDEV ? "it is on another drive" : strerror(errno));
+                            if (ui_msgbox("Delete", q, UI_MB_YESNO | UI_MB_WARN) != UI_YES || unlink(files[cur]) != 0) goto no_delete;
+                        }
+                        ed_drop();
+                        anim_drop();
+                        {
+                            int kk, was = cur;
+                            pthread_mutex_lock(&pf_mu);
+                            kk = pf_find(files[cur]);
+                            if (kk >= 0 && pf[kk].state != 1) pf_drop(kk);
+                            pthread_mutex_unlock(&pf_mu);
+                            free(files[cur]);
+                            for (kk = cur; kk + 1 < nfiles; kk++) { files[kk] = files[kk + 1]; fsize[kk] = fsize[kk + 1]; fmtime[kk] = fmtime[kk + 1]; }
+                            nfiles--;
+                            if (nfiles == 0) { viewing = 0; cur = sel = 0; }
+                            else cur = sel = was < nfiles ? was : nfiles - 1;
+                            loaded = -1;
+                            snprintf(msg, sizeof(msg), "Moved to the Trash");
+                        }
+                    }
+                no_delete:;
+                }
             }
-            if (!viewing) { sel = cur; want_sel_visible = 1; anim_drop(); }
+            if (k == 'q') { if (ed_dirty) ask_leave = 2; else ui_quit(&ui); }
+            else if (k == GFX_KEY_ESC || k == GFX_KEY_BACKSPACE) { if (ed_dirty) ask_leave = 1; else viewing = 0; }
+            else if (nfiles > 0 && (k == GFX_KEY_RIGHT || k == ' ' || k == GFX_KEY_PAGE_DOWN)) cur = (cur + 1) % nfiles;
+            else if (nfiles > 0 && (k == GFX_KEY_LEFT || k == GFX_KEY_PAGE_UP)) cur = (cur + nfiles - 1) % nfiles;
+            else if (k == '+' || k == '=') { zf = sc * 1.25; if (zf > 32) zf = 32; }
+            else if (k == '-') { zf = sc / 1.25; if (zf < 0.02) zf = 0.02; }
+            else if (k == '0') { zf = 0; panx = pany = 0; }
+            else if (k == '1') zf = 1;
+            if (ui.closing) ask_leave = 2;       /* [X] — শুধু না-রাখা বদল থাকলে আসে */
+            /* না-রাখা বদল: অন্য ছবি / ফেরা / বন্ধ — আগে জিজ্ঞেস */
+            if (ed_dirty && (cur != prev_cur || ask_leave)) {
+                static const char *const lab[] = { "Save", "Don't save", "Cancel" };
+                char q[300];
+                int r;
+                snprintf(q, sizeof(q), "\"%s\" has changes that are not saved.", base_name(files[prev_cur]));
+                r = ui_msgbox_ex("Images", q, UI_MB_YESNOCANCEL | UI_MB_WARN, lab);
+                if (r == UI_YES) {
+                    const gfx_surface *sv = ed;
+                    char path[512];
+                    snprintf(path, sizeof(path), "%s", files[prev_cur]);
+                    if (!(has_ext(path, ".png") || has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".bmp"))) {
+                        char *dot = strrchr(path, '.');
+                        if (dot) snprintf(dot, sizeof(path) - (size_t)(dot - path), ".png");
+                        if (!ui_filedlg("Save picture as (.png .jpg .bmp)", path, sizeof(path), 1)) r = UI_CANCEL;
+                    }
+                    if (r == UI_YES && sv && save_surface(sv, path) != 0) { ui_msgbox("Save", "Could not save the picture.", UI_MB_OK | UI_MB_ERROR); r = UI_CANCEL; }
+                    if (r == UI_YES) {
+                        int kk;
+                        pthread_mutex_lock(&pf_mu);
+                        kk = pf_find(path);
+                        if (kk >= 0 && pf[kk].state != 1) pf_drop(kk);
+                        pthread_mutex_unlock(&pf_mu);
+                    }
+                }
+                if (r == UI_CANCEL) { cur = prev_cur; ask_leave = 0; }
+                else {
+                    ed_drop();
+                    if (ask_leave == 1) viewing = 0;
+                    else if (ask_leave == 2) ui_quit(&ui);
+                    if (folder_mode()) {                 /* নতুন নামে রাখলে তালিকায় আসুক */
+                        char keep[256];
+                        int kk;
+                        snprintf(keep, sizeof(keep), "%s", base_name(files[cur]));
+                        open_folder(folder);
+                        for (kk = 0; kk < nfiles; kk++) if (!strcmp(base_name(files[kk]), keep)) { cur = sel = kk; break; }
+                        loaded = -1;
+                    }
+                }
+            } else if (ui.closing) {
+                ui_quit(&ui);
+            }
+            if (!viewing) { sel = cur; want_sel_visible = 1; anim_drop(); ed_drop(); gfx_set_title("Images"); img_title[0] = 0; }
             continue;
         }
 
@@ -802,7 +1309,7 @@ int main(int argc, char **argv)
                     m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                     m[n].label = "Rename..."; m[n].shortcut = "F2"; m[n++].id = marked_count() > 1 ? -1 : M_RENAME;
                     m[n].label = "Rename all..."; m[n].shortcut = NULL; m[n++].id = folder_mode() ? M_RENALL : -1;
-                    m[n].label = "Delete..."; m[n].shortcut = "Del"; m[n++].id = M_DELETE;
+                    m[n].label = "Move to Trash..."; m[n].shortcut = "Del"; m[n++].id = M_DELETE;
                     a = ui_popup_menu(m, n, ui.mx, ui.my);
                 } else {
                     struct ui_menuitem m[5];

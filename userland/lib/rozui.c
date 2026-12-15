@@ -7,6 +7,8 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <errno.h>                           /* ধাপ ৩৬ট: Trash */
+#include <time.h>
 #include "rozglyph.h"                       /* ধাপ ৩৬ঙ: Windows 11-ধাঁচের ডান-ক্লিক মেনু */
 #include "rozui.h"
 #include "rozbn.h"
@@ -2122,4 +2124,137 @@ char *ui_clip_get(int *len)
     fclose(f);
     if (b && *len == 0) { free(b); b = NULL; }
     return b;
+}
+
+/* ---------- ধাপ ৩৬ট: Trash ---------- */
+
+static void trash_mkdirs(const char *p)
+{
+    char t[600], *q;
+    snprintf(t, sizeof(t), "%s", p);
+    for (q = t + 1; *q; q++)
+        if (*q == '/') { *q = 0; mkdir(t, 0755); *q = '/'; }
+    mkdir(t, 0755);
+}
+
+int ui_trash_dirs(char *files, int fsize, char *info, int isize)
+{
+    const char *h = getenv("HOME");
+    char base[400];
+    struct stat st;
+    snprintf(base, sizeof(base), "%s/.local/share/Trash", h && *h ? h : "/home");
+    snprintf(files, (size_t)fsize, "%s/files", base);
+    snprintf(info, (size_t)isize, "%s/info", base);
+    trash_mkdirs(files);
+    trash_mkdirs(info);
+    return stat(files, &st) == 0 && S_ISDIR(st.st_mode) && stat(info, &st) == 0 ? 0 : -1;
+}
+
+int ui_trash_put(const char *path)
+{
+    char files[500], info[500], abs[600], name[256], dst[800], ip[800];
+    const char *b;
+    struct stat st;
+    int k, fd, e;
+    if (!path || !*path || lstat(path, &st) != 0) return -1;
+    if (ui_trash_dirs(files, sizeof(files), info, sizeof(info)) < 0) return -1;
+    if (path[0] == '/') snprintf(abs, sizeof(abs), "%s", path);
+    else {
+        char cwd[400];
+        if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), "/");
+        snprintf(abs, sizeof(abs), "%s/%s", strcmp(cwd, "/") ? cwd : "", path);
+    }
+    if (!strncmp(abs, files, strlen(files)) && (abs[strlen(files)] == '/' || !abs[strlen(files)])) {
+        errno = EINVAL;                          /* Trash-এর ভেতরের জিনিস আবার Trash-এ নয় */
+        return -1;
+    }
+    {
+        size_t l = strlen(abs);
+        while (l > 1 && abs[l - 1] == '/') abs[--l] = 0;
+    }
+    b = strrchr(abs, '/');
+    snprintf(name, sizeof(name), "%s", b ? b + 1 : abs);
+    for (k = 1; k < 10000; k++) {                /* খালি নাম খোঁজা: info-ও না থাকা চাই */
+        char nm[300];
+        if (k == 1) snprintf(nm, sizeof(nm), "%s", name);
+        else {
+            const char *dot = st.st_mode & S_IFDIR ? NULL : strrchr(name, '.');
+            if (dot && dot != name) snprintf(nm, sizeof(nm), "%.*s (%d)%s", (int)(dot - name), name, k, dot);
+            else snprintf(nm, sizeof(nm), "%s (%d)", name, k);
+        }
+        snprintf(dst, sizeof(dst), "%s/%s", files, nm);
+        snprintf(ip, sizeof(ip), "%s/%s.trashinfo", info, nm);
+        if (lstat(dst, &st) != 0 && lstat(ip, &st) != 0) break;
+    }
+    fd = open(ip, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    {
+        char buf[900], ts[32];
+        time_t t = time(NULL);
+        struct tm *tm = localtime(&t);
+        if (tm) strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", tm);
+        else snprintf(ts, sizeof(ts), "1970-01-01T00:00:00");
+        snprintf(buf, sizeof(buf), "[Trash Info]\nPath=%s\nDeletionDate=%s\n", abs, ts);
+        if (write(fd, buf, strlen(buf)) < 0) { close(fd); unlink(ip); return -1; }
+    }
+    close(fd);
+    if (rename(abs, dst) != 0) {
+        e = errno;
+        unlink(ip);
+        errno = e;
+        return -1;
+    }
+    return 0;
+}
+
+int ui_trash_restore(const char *name, char *dest, int dsize)
+{
+    char files[500], info[500], src[800], ip[800], line[700], orig[700] = "", d[700];
+    FILE *f;
+    struct stat st;
+    int k;
+    if (ui_trash_dirs(files, sizeof(files), info, sizeof(info)) < 0) return -1;
+    snprintf(src, sizeof(src), "%s/%s", files, name);
+    snprintf(ip, sizeof(ip), "%s/%s.trashinfo", info, name);
+    if ((f = fopen(ip, "r"))) {
+        while (fgets(line, sizeof(line), f))
+            if (!strncmp(line, "Path=", 5)) { line[strcspn(line, "\r\n")] = 0; snprintf(orig, sizeof(orig), "%s", line + 5); }
+        fclose(f);
+    }
+    if (!orig[0]) {                              /* info নেই: Home-এ ফেরত */
+        const char *h = getenv("HOME");
+        snprintf(orig, sizeof(orig), "%s/%s", h && *h ? h : "/home", name);
+    }
+    snprintf(d, sizeof(d), "%s", orig);
+    for (k = 2; lstat(d, &st) == 0 && k < 10000; k++) snprintf(d, sizeof(d), "%s (%d)", orig, k);
+    {
+        char parent[700], *sl;
+        snprintf(parent, sizeof(parent), "%s", d);
+        sl = strrchr(parent, '/');
+        if (sl && sl != parent) { *sl = 0; trash_mkdirs(parent); }
+    }
+    if (rename(src, d) != 0) return -1;
+    unlink(ip);
+    if (dest) snprintf(dest, (size_t)dsize, "%s", d);
+    return 0;
+}
+
+void ui_trash_forget(const char *name)
+{
+    char files[500], info[500], ip[800];
+    if (ui_trash_dirs(files, sizeof(files), info, sizeof(info)) < 0) return;
+    snprintf(ip, sizeof(ip), "%s/%s.trashinfo", info, name);
+    unlink(ip);
+}
+
+int ui_trash_count(void)
+{
+    char files[500], info[500];
+    DIR *dd;
+    struct dirent *e;
+    int n = 0;
+    if (ui_trash_dirs(files, sizeof(files), info, sizeof(info)) < 0 || !(dd = opendir(files))) return 0;
+    while ((e = readdir(dd))) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) n++;
+    closedir(dd);
+    return n;
 }

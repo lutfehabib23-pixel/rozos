@@ -69,3 +69,22 @@ not held up), and the window is drawn again only when a new thumbnail
 arrived - less lag while a folder loads. Files shows smooth thumbnails
 too (scaled once with averaging).
 Source: /usr/src/gfx/imgview.c. See [[graphics]].
+== Zoom, look around and edit a picture (phase 36k) ==
+Open a picture big, then:
+  wheel                zoom in/out at the mouse   + -   zoom   0 fit   1 100%
+  drag (left button)   look around a zoomed picture (buttons: - + Fit 100%)
+  r / l                rotate right / left (buttons Rotate R, Rotate L)
+  h / v                flip side to side / upside down (Flip H, Flip V)
+  c or Crop            a frame appears: drag a corner or an edge to size it,
+                       drag inside to move it, drag outside for a new one;
+                       Enter (Apply crop) cuts, Esc (Cancel) leaves it
+  Resize               a new width (the height follows), WIDTHxHEIGHT or 50%
+  Ctrl+Z (Undo)        one step back (up to 8)
+  Ctrl+S (Save)        into the same file (it asks first); .gif .tga .ppm go
+                       to "Save as"
+  Save as              a new name - .png, .jpg or .bmp
+  Del (Delete)         the picture goes to the Trash (Files > Trash brings it
+                       back); also Del on thumbnails now uses the Trash
+A star before the name in the status line = changes not saved yet. Going
+to another picture, Back, q or closing the window asks: Save / Don't save /
+Cancel. Pictures are kept upright (as the camera turned them) when saved.

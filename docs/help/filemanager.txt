@@ -81,3 +81,14 @@ Unlock..., Hide / Unhide, Properties. Right-click empty space: New folder,
 New file, Paste, Refresh, Hidden files, Terminal here. Ctrl+L locks or
 unlocks the selected folder. Locked folders show a padlock: [[rozlock]].
 Icons can be pictures: [[icons]]. Source: /usr/src/gfx/files.c
+== Trash (phase 36k) ==
+Delete (Del, the toolbar, the menus) now moves things to the Trash - nothing
+is lost. Shift+Del deletes for ever (it asks). Open the Trash: "Trash" on the
+left, the Trash icon on the desktop, File > Open Trash, or `files --trash`.
+In the Trash: Restore (back to where it was - a missing folder is made again,
+a name already there gets " (2)"), Delete (for ever) and Empty Trash. Things
+stay in the Trash until you empty it. A thing on another drive (USB) cannot
+go to the Trash - Files asks and then deletes it for ever.
+Kept in ~/.local/share/Trash (files/ and info/NAME.trashinfo with the old
+place and the date - the same layout as Linux desktops).
+The desktop's right-click "Delete..." and Images use the Trash too.

@@ -6,7 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 
-#define DL_VERSION      "1.1.0"
+#define DL_VERSION      "1.2.0"
 #define DL_PORT         47474             /* UDP খোঁজা আর TCP সংযোগ — দুটোই */
 #define DL_PROLOGUE     "rozDroplet/1"
 #define DL_MAGIC        "RZDL"
@@ -25,6 +25,8 @@ enum {
     DLM_PONG = 5,
     DLM_TYPING = 6,
     DLM_BYE = 7,
+    DLM_AVREQ = 8,                        /* ১.২: "তোমার ছবি পাঠাও" (HELLO-র AVHASH আমার কাছেরটার সাথে মেলেনি) */
+    DLM_AVATAR = 9,                       /* ১.২: DATA = PNG (≤ DL_AVATAR_MAX); DATA নেই = ছবি সরানো */
     /* ভাগ ২: ফাইল — বার্তার id = ফাইল পাঠানোর id (tid), নইলে ref = tid */
     DLM_FOFFER = 16,                      /* id = tid; FNAME, FSIZE */
     DLM_FACCEPT = 17,                     /* ref = tid; OFFSET (এখান থেকে — আবার শুরু) */
@@ -37,10 +39,12 @@ enum {
 };
 enum {
     DLT_NAME = 1, DLT_TEXT = 2, DLT_REF = 3, DLT_TIME = 4, DLT_DEVICE = 5, DLT_VERSION = 6,
+    DLT_AVHASH = 7,                       /* ১.২: HELLO-তে — আমার ছবির SHA-256-এর প্রথম ৮ বাইট (ছবি না থাকলে নেই) */
     DLT_FNAME = 10, DLT_FSIZE = 11, DLT_SHA256 = 12, DLT_OFFSET = 14, DLT_DATA = 15, DLT_OK = 16
 };
 #define DL_CHUNK   49152                  /* একটা টুকরো */
 #define DL_WINDOW  (256 * 1024)           /* না-নিশ্চিত হওয়া সর্বোচ্চ */
+#define DL_AVATAR_MAX 60000                 /* ১.২: প্রোফাইল ছবি (৯৬×৯৬ PNG) — এক বার্তায় */
 
 /* daemon ↔ প্রোগ্রাম: এক লাইনে এক বার্তা, ঘর ট্যাবে আলাদা; লেখার ভেতরের \ ট্যাব নতুন-লাইন ঢাকা থাকে */
 static inline void dl_esc(const char *in, char *out, size_t cap)

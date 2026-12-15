@@ -388,9 +388,52 @@ static uint64_t rand64(void)
     return v;
 }
 
+/* ---------------- ১.২: প্রোফাইল ছবি ---------------- */
+static uint8_t my_avhash[8];
+static int have_avatar;
+
+/* ফাইলের পুরোটা (≤ max) — ফেরত মাপ, না পারলে বা বেশি বড় হলে -1 */
+static long read_small(const char *path, uint8_t *buf, size_t max)
+{
+    int fd = open(path, O_RDONLY);
+    long n = 0;
+    ssize_t r;
+    uint8_t extra;
+    if (fd < 0) return -1;
+    while ((size_t)n < max && (r = read(fd, buf + n, max - (size_t)n)) > 0) n += r;
+    if (read(fd, &extra, 1) > 0) n = -1;
+    close(fd);
+    return n;
+}
+
+static int write_small(const char *path, const uint8_t *buf, size_t n)
+{
+    char tmp[600];
+    int fd;
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, buf, n) != (ssize_t)n) { close(fd); unlink(tmp); return -1; }
+    close(fd);
+    return rename(tmp, path);
+}
+
+static void load_my_avatar(void)
+{
+    static uint8_t buf[DL_AVATAR_MAX];
+    uint8_t h[32];
+    char p[520];
+    long n;
+    snprintf(p, sizeof(p), "%s/avatar.png", dir);
+    n = read_small(p, buf, sizeof(buf));
+    have_avatar = n > 0;
+    if (have_avatar) { dl_sha256(buf, (size_t)n, h); memcpy(my_avhash, h, 8); }
+}
+
 static size_t hello_payload(uint8_t *b, size_t cap)
 {
     size_t o = msg_head(b, DLM_HELLO, 0);
+    if (have_avatar) o = tlv_put(b, o, cap, DLT_AVHASH, my_avhash, 8);   /* ১.২ */
     o = tlv_put(b, o, cap, DLT_NAME, my_name, strlen(my_name));
     o = tlv_put(b, o, cap, DLT_DEVICE, "rozOS", 5);
     o = tlv_put(b, o, cap, DLT_VERSION, DL_VERSION, strlen(DL_VERSION));
@@ -499,6 +542,59 @@ static void flush_pending(int pi)
         }
 }
 
+/* ১.২: আমার ছবি এক সংযোগে (নেই = DATA ছাড়া — অপর দিক মুছে দেয়) */
+static void send_avatar(conn *c)
+{
+    static uint8_t png[DL_AVATAR_MAX], b[DL_AVATAR_MAX + 64];
+    char p[520];
+    long n = -1;
+    size_t o = msg_head(b, DLM_AVATAR, rand64());
+    if (have_avatar) {
+        snprintf(p, sizeof(p), "%s/avatar.png", dir);
+        n = read_small(p, png, sizeof(png));
+    }
+    if (n > 0) o = tlv_put(b, o, sizeof(b), DLT_DATA, png, (size_t)n);
+    conn_send_msg(c, b, o);
+}
+
+static void peer_avatar_path(const peer *p, char *out, size_t n)
+{
+    char hx[33];
+    dl_hex(p->id, 16, hx);
+    snprintf(out, n, "%s/avatars/%s.png", dir, hx);
+}
+
+/* HELLO-র AVHASH আর আমার কাছে রাখা ছবি: আলাদা হলে চাওয়া, অপর দিকে ছবি না থাকলে মুছে ফেলা */
+static void avatar_check(int ci, const uint8_t *hello, size_t hlen)
+{
+    static uint8_t buf[DL_AVATAR_MAX];
+    peer *p = &peers[conns[ci].peer];
+    size_t hl = 0;
+    const uint8_t *h = hello && hlen > 9 ? tlv_get(hello, hlen, DLT_AVHASH, &hl) : NULL;
+    char path[560], hx[33];
+    long n;
+    uint8_t mine[32];
+    peer_avatar_path(p, path, sizeof(path));
+    n = read_small(path, buf, sizeof(buf));
+    if (!h || hl != 8) {
+        if (n >= 0) {
+            unlink(path);
+            dl_hex(p->id, 16, hx);
+            BROADCAST("AVATAR\t%s", hx);
+        }
+        return;
+    }
+    if (n > 0) {
+        dl_sha256(buf, (size_t)n, mine);
+        if (!memcmp(mine, h, 8)) return;            /* একই ছবি আগেই আছে */
+    }
+    {
+        uint8_t q[16];
+        size_t o = msg_head(q, DLM_AVREQ, rand64());
+        conn_send_msg(&conns[ci], q, o);
+    }
+}
+
 /* handshake শেষ: অপর পক্ষের চাবি দিয়ে যন্ত্র খোঁজা/বানানো */
 static void conn_ready(int ci, const uint8_t *hello, size_t hlen)
 {
@@ -548,6 +644,7 @@ static void conn_ready(int ci, const uint8_t *hello, size_t hlen)
     logf_("connected to %s (%s)", p->name, p->trusted ? "verified" : "not verified");
     flush_pending(pi);
     xfer_conn_ready(pi);                            /* ভাগ ২: না-শেষ ফাইল আবার প্রস্তাব */
+    avatar_check(ci, hello, hlen);                  /* ১.২: ছবি বদলেছে? */
 }
 
 static void handle_msg(int ci, const uint8_t *b, size_t n)
@@ -617,6 +714,26 @@ static void handle_msg(int ci, const uint8_t *b, size_t n)
     case DLM_BYE:
         conn_close(ci, NULL);
         break;
+    case DLM_AVREQ:                                 /* ১.২ */
+        send_avatar(c);
+        break;
+    case DLM_AVATAR: {                              /* ১.২: ছবি এল (DATA নেই = সরানো) */
+        size_t dl = 0;
+        const uint8_t *d = tlv_get(b, n, DLT_DATA, &dl);
+        char path[560], ad[520];
+        peer_avatar_path(p, path, sizeof(path));
+        if (d && dl > 8 && dl <= DL_AVATAR_MAX && !memcmp(d, "\x89PNG", 4)) {
+            snprintf(ad, sizeof(ad), "%s/avatars", dir);
+            mkdir(ad, 0700);
+            if (write_small(path, d, dl) < 0) break;
+        } else if (!d || dl == 0) {
+            unlink(path);
+        } else {
+            break;                                  /* PNG নয় / বেশি বড় — বাদ */
+        }
+        BROADCAST("AVATAR\t%s", hx);
+        break;
+    }
     default:
         if (b[0] >= DLM_FOFFER && b[0] <= DLM_FCANCEL) xfer_msg(c->peer, b, n);   /* ভাগ ২: ফাইল */
         /* অজানা (নতুন সংস্করণের) — চুপচাপ বাদ */
@@ -915,13 +1032,19 @@ static void xfer_conn_lost(int pi)
     }
 }
 
+static void xfer_accept(xfer *x);
+
 /* সংযোগ হলে: আমার না-শেষ প্রস্তাবগুলো আবার */
 static void xfer_conn_ready(int pi)
 {
     int i;
-    for (i = 0; i < MAXXFER; i++)
-        if (xfers[i].used && xfers[i].out && xfers[i].state == XS_OFFER && !memcmp(xfers[i].peer_id, peers[pi].id, 16))
-            xfer_send_offer(&xfers[i]);
+    for (i = 0; i < MAXXFER; i++) {
+        if (!xfers[i].used || memcmp(xfers[i].peer_id, peers[pi].id, 16)) continue;
+        if (xfers[i].out && xfers[i].state == XS_OFFER) xfer_send_offer(&xfers[i]);
+        /* ১.২: আমি নিচ্ছিলাম — নিজেই আবার চাওয়া; প্রেরক এটা ভুলে গেলে (daemon আবার চালু) FCANCEL দেবে,
+         * তখন আর অপেক্ষা নয় (আগে প্রতি ৫ সেকেন্ডে সংযোগের চেষ্টা চলতেই থাকত) */
+        else if (!xfers[i].out && xfers[i].state == XS_RUN) xfer_accept(&xfers[i]);
+    }
 }
 
 static int dir_part_path(uint64_t tid, char *out, size_t n)
@@ -1043,6 +1166,16 @@ static void xfer_msg(int pi, const uint8_t *b, size_t n)
         if (!nm || !sz || sl != 8) return;
         logf_("%s offers a file (%llu bytes)", p->name, get64(sz));
         x = xfer_find(id, p->id, 0);
+        if (x && (x->state == XS_REJECT || x->state == XS_CANCEL || x->state == XS_FAIL)) {
+            x->state = XS_ASK;                      /* ১.২: আগে বাতিল/ভুল হয়েছিল, এখন আবার পাঠাল — নতুন করে জিজ্ঞেস */
+            {
+                struct stat st;
+                x->done = stat(x->path, &st) == 0 && (unsigned long long)st.st_size <= x->size ? (unsigned long long)st.st_size : 0;
+            }
+            p->unread++;
+            xfer_event(x, 1);
+            return;
+        }
         if (x) {                                    /* একই ফাইল আবার: সংযোগ ভেঙেছিল */
             if (x->state == XS_RUN) xfer_accept(x);
             else if (x->state == XS_DONE && c) { uint8_t ok = 1; send_simple(c, DLM_FRESULT, id, DLT_OK, &ok, 1); }
@@ -1073,6 +1206,7 @@ static void xfer_msg(int pi, const uint8_t *b, size_t n)
         unsigned long long off = ov && ol == 8 ? get64(ov) : 0;
         x = xfer_find(ref, p->id, 1);
         if (!x || (x->state != XS_OFFER && x->state != XS_RUN)) { if (c) send_simple(c, DLM_FCANCEL, ref, 0, NULL, 0); return; }
+        if (x->state == XS_RUN) return;             /* ১.২: একই সংযোগে দ্বিতীয় ACCEPT (প্রস্তাব আবার + গ্রাহক নিজে) — চলছেই */
         if (off > x->size) off = 0;
         if (x->fd >= 0) close(x->fd);
         x->fd = open(x->path, O_RDONLY);
@@ -1379,6 +1513,26 @@ static void client_cmd(client *c, char *line)
         client_send(c, "OK");
     } else if (!strcmp(f[0], "XFERS")) {
         xfer_list(c);
+    } else if (!strcmp(f[0], "SETAVATAR") || !strcmp(f[0], "CLEARAVATAR")) {   /* ১.২ */
+        static uint8_t buf[DL_AVATAR_MAX];
+        char p[520];
+        long len = 0;
+        int k;
+        snprintf(p, sizeof(p), "%s/avatar.png", dir);
+        if (f[0][0] == 'S') {
+            if (nf < 2) { client_send(c, "ERR\tusage: SETAVATAR path"); return; }
+            dl_unesc(f[1]);
+            len = read_small(f[1], buf, sizeof(buf));
+            if (len < 8 || memcmp(buf, "\x89PNG", 4)) { client_send(c, "ERR\tthe picture must be a PNG under %d KB", DL_AVATAR_MAX / 1000); return; }
+            if (write_small(p, buf, (size_t)len) < 0) { client_send(c, "ERR\tcannot save the picture"); return; }
+        } else {
+            unlink(p);
+        }
+        load_my_avatar();
+        for (k = 0; k < MAXCONNS; k++)              /* এখন জোড়া সবাইকে নতুন ছবি */
+            if (conns[k].used && conns[k].state == C_READY && conns[k].peer >= 0) send_avatar(&conns[k]);
+        client_send(c, "OK");
+        BROADCAST("AVATAR\tme");
     } else if (!strcmp(f[0], "STOP")) {
         client_send(c, "OK");
         quit = 1;
@@ -1469,6 +1623,7 @@ int main(int argc, char **argv)
         setvbuf(stderr, NULL, _IONBF, 0);              /* প্রতিটা লাইন সাথে সাথে ফাইলে */
     }
     if (load_identity() < 0) { logf_("cannot read or create the identity in %s", dir); return 1; }
+    load_my_avatar();                               /* ১.২ */
     load_peers();
     if (pipe(cpipe) < 0 || open_sockets() < 0) return 1;
     logf_("%s (%s) on port %d", my_name, my_fp, tcp_port);

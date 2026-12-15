@@ -54,6 +54,7 @@ static int lwip_ready;
 static struct kmutex net_lock = KMUTEX_INIT("net");
 
 void net_lock_enter(void) { kmutex_lock(&net_lock); }
+int net_lock_try(void) { return kmutex_trylock(&net_lock); }   /* ধাপ ৩৬ট: poll-এর জন্য — অপেক্ষা নয় */
 void net_lock_exit(void)  { kmutex_unlock(&net_lock); }
 
 unsigned net_unlock_all(void)

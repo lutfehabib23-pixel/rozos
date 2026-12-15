@@ -1083,6 +1083,7 @@ static const struct dicon icons[] = {
     { "Paint",      'g', "paint", 0, "paint" },
     { "Images",     'g', "imgview", 0, "images" },
     { "Help",       'e', "help", 1, "help" },
+    { "Trash",      'f', "files --trash", 0, "trash" },   /* ধাপ ৩৬ট: মোছা জিনিস — Files-এ খোলে */
 };
 #define NICONS ((int)(sizeof(icons) / sizeof(icons[0])))
 static int icon_sel = -1;
@@ -1936,6 +1937,8 @@ static int applet_cmp(const void *a, const void *b)
 }
 
 /* ফেরত 1 = কিছু বদলেছে (প্যানেল আবার আঁকা) */
+static int is_disabled_panel(const char *name);   /* ধাপ ৩৬ট (নিচে) */
+
 static int load_applets(void)
 {
     struct applet nw[MAX_APPLETS];
@@ -1955,6 +1958,7 @@ static int load_applets(void)
             continue;
         snprintf(path, sizeof(path), "%s/%s", PANEL_DIR, e->d_name);
         if (stat(path, &st) < 0 || !S_ISREG(st.st_mode) || now - st.st_mtime > 3600) continue;
+        if (is_disabled_panel(e->d_name)) continue;   /* ধাপ ৩৬ট: Settings > Startup apps-এ বন্ধ */
         f = fopen(path, "r");
         if (!f) continue;
         snprintf(nw[n].name, sizeof(nw[n].name), "%s", e->d_name);
@@ -2002,6 +2006,90 @@ static int applet_click(int mx)
 static char autostarted[32][64];
 static int nautostarted;
 
+/* ধাপ ৩৬ট: Settings > Startup apps-এ বন্ধ করা — $HOME/.config/autostart-disabled (প্রতি লাইনে একটা
+ * .app-এর নাম)। বন্ধ = চালু হয় না, আর প্যানেলে তার applet দেখায় না (.app-এর "panel:" নাম, না থাকলে
+ * .app ছাড়া ফাইলের নাম)। ঘড়ি আর তারিখ rozwm-এর নিজের — সবসময় থাকে। */
+#define MAXDIS 32
+static char dis_app[MAXDIS][64], dis_panel[MAXDIS][64];
+static int ndis;
+static time_t dis_mtime = -1;
+static off_t dis_size = -1;
+
+static int is_disabled_app(const char *app)
+{
+    int i;
+    for (i = 0; i < ndis; i++) if (!strcmp(dis_app[i], app)) return 1;
+    return 0;
+}
+
+static int is_disabled_panel(const char *name)
+{
+    int i;
+    for (i = 0; i < ndis; i++) if (!strcmp(dis_panel[i], name)) return 1;
+    return 0;
+}
+
+/* .app ফাইলের panel: (না থাকলে নাম থেকে) */
+static void app_panel_name(const char *app, char *out, size_t n)
+{
+    static const char *const dirs[2] = { "/usr/share/autostart", NULL };
+    char path[300], line[256], home[200];
+    const char *h = getenv("HOME");
+    int d;
+    snprintf(out, n, "%.*s", (int)(strlen(app) > 4 ? strlen(app) - 4 : strlen(app)), app);
+    snprintf(home, sizeof(home), "%s/.config/autostart", h && *h ? h : "/home");
+    for (d = 0; d < 2; d++) {
+        FILE *f;
+        snprintf(path, sizeof(path), "%s/%s", d ? home : dirs[0], app);
+        if (!(f = fopen(path, "r"))) continue;
+        while (fgets(line, sizeof(line), f)) {
+            size_t l = strlen(line);
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = '\0';
+            if (!strncmp(line, "panel:", 6)) {
+                const char *v = line + 6;
+                while (*v == ' ') v++;
+                if (*v) snprintf(out, n, "%s", v);
+            }
+        }
+        fclose(f);
+        return;
+    }
+}
+
+/* ফাইল বদলালে আবার পড়া; ফেরত 1 = বদলেছে। আবার চালু করা অ্যাপ autostarted থেকে সরে — পরের খোঁজায় চালু হয় */
+static int load_disabled(void)
+{
+    char path[256], line[128], old[MAXDIS][64];
+    const char *h = getenv("HOME");
+    struct stat st;
+    FILE *f;
+    int nold = ndis, i, j;
+    snprintf(path, sizeof(path), "%s/.config/autostart-disabled", h && *h ? h : "/home");
+    if (stat(path, &st) != 0) { st.st_mtime = 0; st.st_size = 0; }
+    if (st.st_mtime == dis_mtime && st.st_size == dis_size) return 0;
+    dis_mtime = st.st_mtime;
+    dis_size = st.st_size;
+    memcpy(old, dis_app, sizeof(old));
+    ndis = 0;
+    if ((f = fopen(path, "r"))) {
+        while (ndis < MAXDIS && fgets(line, sizeof(line), f)) {
+            size_t l = strlen(line);
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = '\0';
+            if (l < 5) continue;
+            snprintf(dis_app[ndis], sizeof(dis_app[0]), "%s", line);
+            app_panel_name(dis_app[ndis], dis_panel[ndis], sizeof(dis_panel[0]));
+            ndis++;
+        }
+        fclose(f);
+    }
+    for (i = 0; i < nold; i++) {                 /* আবার চালু করা: পরের autostart_scan চালাবে */
+        if (is_disabled_app(old[i])) continue;
+        for (j = 0; j < nautostarted; j++)
+            if (!strcmp(autostarted[j], old[i])) { memmove(autostarted[j], autostarted[j + 1], sizeof(autostarted[0]) * (size_t)(nautostarted - j - 1)); nautostarted--; break; }
+    }
+    return 1;
+}
+
 static void autostart_dir(const char *dir)
 {
     DIR *d = opendir(dir);
@@ -2014,6 +2102,7 @@ static void autostart_dir(const char *dir)
         if (nl < 5 || strcmp(e->d_name + nl - 4, ".app")) continue;
         for (i = 0; i < nautostarted; i++) if (!strcmp(autostarted[i], e->d_name)) seen = 1;
         if (seen || nautostarted >= 32) continue;
+        if (is_disabled_app(e->d_name)) continue;   /* ধাপ ৩৬ট: Settings-এ বন্ধ */
         snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
         f = fopen(path, "r");
         if (!f) continue;
@@ -3951,6 +4040,7 @@ int main(int argc, char **argv)
     }
     splash_wait();
     load_applets();                              /* ধাপ ৩০ঘ: প্যানেলের তথ্য */
+    load_disabled();                             /* ধাপ ৩৬ট: আগে — বন্ধগুলো চালু নয় */
     autostart_scan();                            /* ধাপ ৩০ঘ: /usr/share/autostart */
     mx = W / 2;
     my = H / 2;
@@ -4107,6 +4197,7 @@ int main(int argc, char **argv)
             update_net();                        /* ধাপ ২১: tray-এর নেটওয়ার্ক চিহ্ন */
             update_snd();                        /* ধাপ ৩৩খ: শব্দ (volume কমান্ডে বদলালেও) */
             update_usb();                        /* ধাপ ৩৪চ: USB যন্ত্র / মাইক আইকন */
+            if (load_disabled()) { applet_sig[0] = 0; autostart_scan(); }   /* ধাপ ৩৬ট: Startup apps বদলেছে */
             if (load_applets()) damage(0, 0, W, PANEL_H);   /* ধাপ ৩০ঘ */
             if (++autostart_tick >= 10) { autostart_tick = 0; autostart_scan(); }
         }

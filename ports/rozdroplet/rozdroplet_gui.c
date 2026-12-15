@@ -15,6 +15,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <poll.h>
+#include <math.h>
 #include "proto.h"
 #include "rmgfx.h"
 
@@ -39,6 +40,8 @@ struct item {                            /* ইতিহাসের এক ল�
     char *text;
     int delivered;
     char fstate[8], fpath[600];          /* ফাইলের শেষ অবস্থা (D/X লাইন থেকে) */
+    int lay_w, lay_n, lay_bw;            /* ১.২: লাইন ভাঙার মাপ একবার — প্রতি ফ্রেমে নয় */
+    int *lay_s, *lay_l;
 };
 
 static int dfd = -1;
@@ -61,6 +64,9 @@ static char toast[200];
 static long toast_until;
 static int need_hist, need_peers;
 static gfx_font *F, *FS, *FB, *FBIG;
+
+static const char *gui_dir(void);
+static void avatar_forget(const char *key);
 
 /* ---------------- daemon ---------------- */
 static void dsend(const char *a, const char *b, const char *c)
@@ -156,6 +162,9 @@ static void handle_line(char *line)
         if (!strcmp(f[1], cur)) typing_until = gfx_ticks_ms() + 4000;
     } else if (!strcmp(f[0], "PEERUP") || !strcmp(f[0], "PEERDOWN") || !strcmp(f[0], "NEWPEER") || !strcmp(f[0], "SEEN")) {
         need_peers = 1;
+    } else if (!strcmp(f[0], "AVATAR") && n >= 2) {        /* ১.২: কারও ছবি বদলেছে */
+        avatar_forget(f[1]);
+        if (!strcmp(f[1], "me")) { char t[600]; snprintf(t, sizeof(t), "%s/avatar-new.png", gui_dir()); unlink(t); }
     } else if (!strcmp(f[0], "XFER") && n >= 9) {
         struct gxfer x;
         int i;
@@ -210,11 +219,155 @@ static void ask_peers(void)
     need_peers = 0;
 }
 
+/* daemon-এর ফোল্ডার: HISTPATH চাইলে উত্তর অপেক্ষা করতে হতো — একই নিয়মে নিজে বানানো */
+static const char *gui_dir(void)
+{
+    static char d[400];
+    if (!d[0]) {
+        const char *e = getenv("ROZDROPLET_DIR"), *h = getenv("HOME");
+        if (e && *e) snprintf(d, sizeof(d), "%s", e);
+        else snprintf(d, sizeof(d), "%s/.config/rozdroplet", h && *h ? h : "/home");
+    }
+    return d;
+}
+
+/* ---------------- ১.২: ছবি (নিজের আর অন্যদের) ---------------- */
+#define AVC 48
+static struct { char key[40]; int size; gfx_surface *img; } avc[AVC];   /* key = hex বা "me"; img NULL = ছবি নেই */
+static int navc;
+static gfx_surface *droplet_src;           /* ছবি না থাকলে: জলবিন্দুর আইকন */
+static int droplet_tried;
+
+static void avatar_forget(const char *key)
+{
+    int i;
+    for (i = 0; i < navc; i++)
+        if (!strcmp(avc[i].key, key)) { if (avc[i].img) gfx_surface_free(avc[i].img); avc[i] = avc[--navc]; i--; }
+}
+
+/* বর্গ করে কাটা (মাঝখান) আর গড় করে ছোট করা — nearest নয়, তাই ছবি মসৃণ */
+static gfx_surface *square_scaled(const gfx_surface *src, int size)
+{
+    gfx_surface *d;
+    int side = src->w < src->h ? src->w : src->h, ox = (src->w - side) / 2, oy = (src->h - side) / 2, x, y;
+    if (side <= 0 || !(d = gfx_surface_new(size, size))) return NULL;
+    for (y = 0; y < size; y++)
+        for (x = 0; x < size; x++) {
+            int x0 = ox + x * side / size, x1 = ox + (x + 1) * side / size, y0 = oy + y * side / size, y1 = oy + (y + 1) * side / size;
+            unsigned long r = 0, g = 0, b = 0, a = 0, n = 0;
+            int xx, yy;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            for (yy = y0; yy < y1; yy++)
+                for (xx = x0; xx < x1; xx++) {
+                    uint32_t c = src->px[yy * src->stride + xx];
+                    a += c >> 24; r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255; n++;
+                }
+            d->px[y * d->stride + x] = (uint32_t)((a / n) << 24 | (r / n) << 16 | (g / n) << 8 | (b / n));
+        }
+    return d;
+}
+
+static gfx_surface *avatar_img(const char *key, int size)
+{
+    char path[600];
+    gfx_surface *src, *img;
+    int i;
+    for (i = 0; i < navc; i++) if (avc[i].size == size && !strcmp(avc[i].key, key)) return avc[i].img;
+    if (!strcmp(key, "me")) snprintf(path, sizeof(path), "%s/avatar.png", gui_dir());
+    else snprintf(path, sizeof(path), "%s/avatars/%s.png", gui_dir(), key);
+    src = gfx_load_image(path);
+    img = src ? square_scaled(src, size) : NULL;
+    if (src) gfx_surface_free(src);
+    if (navc == AVC) avatar_forget(avc[0].key);
+    snprintf(avc[navc].key, sizeof(avc[0].key), "%s", key);
+    avc[navc].size = size;
+    avc[navc].img = img;
+    navc++;
+    return img;
+}
+
+/* গোল ছবি (কিনারা মসৃণ); ছবি না থাকলে জলবিন্দু */
+static void draw_avatar(gfx_surface *S, int x0, int y0, int size, const char *key)
+{
+    gfx_surface *img = avatar_img(key, size);
+    float r = size / 2.0f, cx = r - 0.5f, cy = r - 0.5f;
+    int x, y;
+    if (!img) {
+        int i;
+        for (i = 0; i < navc; i++) if (avc[i].size == size && !strcmp(avc[i].key, "\x01drop")) { img = avc[i].img; break; }
+        if (!img) {
+            if (!droplet_tried) { droplet_tried = 1; droplet_src = gfx_load_image("/usr/share/icons/rozdroplet.png"); }
+            if (!droplet_src) { rm_fill_circle(S, x0 + r, y0 + r, r, P.accent); return; }
+            img = square_scaled(droplet_src, size);
+            if (navc == AVC) avatar_forget(avc[0].key);
+            snprintf(avc[navc].key, sizeof(avc[0].key), "\x01drop");
+            avc[navc].size = size;
+            avc[navc].img = img;
+            navc++;
+            if (!img) return;
+        }
+    }
+    for (y = 0; y < size; y++)
+        for (x = 0; x < size; x++) {
+            float dx = x - cx, dy = y - cy, d = r - sqrtf(dx * dx + dy * dy);
+            uint32_t c = img->px[y * img->stride + x];
+            int cov;
+            if (d <= -0.5f) continue;
+            cov = d >= 0.5f ? 255 : (int)((d + 0.5f) * 255);
+            cov = cov * (int)(c >> 24) / 255;
+            if (cov <= 0) continue;
+            gfx_blend_pixel(S, x0 + x, y0 + y, ((uint32_t)cov << 24) | (c & 0xFFFFFF));
+        }
+}
+
+/* নিজের ছবি বাছাই: যেকোনো ছবি → মাঝখান থেকে বর্গ, ৯৬×৯৬ PNG → daemon (SETAVATAR) */
+static void say(const char *msg);
+static void dsend(const char *a, const char *b, const char *c);
+static void choose_avatar(void)
+{
+    static const char *const lab[] = { "Choose a picture", "Remove picture", "Cancel" };
+    char p[600], out[600], esc[1300];
+    const char *h = getenv("HOME");
+    int r = ui_msgbox_ex("Your picture", "Others see this picture next to your name.\n"
+                         "Without a picture they see the rozDroplet droplet.", UI_MB_YESNOCANCEL | UI_MB_QUESTION, lab);
+    if (r == UI_NO) { dsend("CLEARAVATAR", NULL, NULL); return; }
+    if (r != UI_YES) return;
+    snprintf(p, sizeof(p), "%s/", h && *h ? h : "/");
+    if (ui_filedlg("Choose a picture", p, sizeof(p), 0) && p[0]) {
+        gfx_surface *src = gfx_load_image(p), *sq;
+        if (!src) { say("That is not a picture rozOS can open"); return; }
+        sq = square_scaled(src, 96);
+        gfx_surface_free(src);
+        if (!sq) { say("Not enough memory"); return; }
+        snprintf(out, sizeof(out), "%s/avatar-new.png", gui_dir());
+        if (gfx_save_png(sq, out) != 0) { gfx_surface_free(sq); say("Could not save the picture"); return; }
+        gfx_surface_free(sq);
+        dl_esc(out, esc, sizeof(esc));
+        dsend("SETAVATAR", esc, NULL);
+    }
+}
+
+/* ১.২: টার্মিনাল থেকে — `rozdroplet picture FILE` (বর্গ, ৯৬×৯৬ PNG বানিয়ে তার পথ ফেরত; 0 = ঠিক) */
+int gui_make_picture(const char *src_path, char *out, int outsize)
+{
+    gfx_surface *src = gfx_load_image(src_path), *sq;
+    if (!src) return -1;
+    sq = square_scaled(src, 96);
+    gfx_surface_free(src);
+    if (!sq) return -1;
+    mkdir(gui_dir(), 0700);
+    snprintf(out, (size_t)outsize, "%s/avatar-new.png", gui_dir());
+    if (gfx_save_png(sq, out) != 0) { gfx_surface_free(sq); return -1; }
+    gfx_surface_free(sq);
+    return 0;
+}
+
 /* ---------------- ইতিহাস ---------------- */
 static void clear_items(void)
 {
     int i;
-    for (i = 0; i < nitems; i++) free(items[i].text);
+    for (i = 0; i < nitems; i++) { free(items[i].text); free(items[i].lay_s); free(items[i].lay_l); }
     nitems = 0;
 }
 
@@ -234,11 +387,7 @@ static void load_history(void)
     clear_items();
     need_hist = 0;
     if (!cur[0]) return;
-    {   /* daemon-এর ফোল্ডার: HISTPATH চাইলে উত্তর অপেক্ষা করতে হতো — একই নিয়মে নিজে বানানো */
-        const char *d = getenv("ROZDROPLET_DIR"), *h = getenv("HOME");
-        if (d && *d) snprintf(path, sizeof(path), "%s/history/%s.log", d, cur);
-        else snprintf(path, sizeof(path), "%s/.config/rozdroplet/history/%s.log", h && *h ? h : "/home", cur);
-    }
+    snprintf(path, sizeof(path), "%s/history/%s.log", gui_dir(), cur);
     if (!(fp = fopen(path, "r"))) return;
     if (fstat(fileno(fp), &st) == 0 && st.st_size > 512 * 1024) fseek(fp, st.st_size - 512 * 1024, SEEK_SET);
     while (fgets(line, sizeof(line), fp)) {
@@ -257,6 +406,8 @@ static void load_history(void)
         if (!strchr("<>oi", f[1][0])) continue;
         if (nitems == MAXITEMS) {                   /* পুরোনোটা বাদ */
             free(items[0].text);
+            free(items[0].lay_s);
+            free(items[0].lay_l);
             memmove(items, items + 1, sizeof(items[0]) * (MAXITEMS - 1));
             nitems--;
         }
@@ -325,22 +476,38 @@ static void fit(gfx_font *f, const char *s, int w, char *out, size_t n)
     }
 }
 
-/* শব্দ ধরে লাইন ভাঙা: লাইনের শুরুর সূচি starts[]-এ, ফেরত লাইন-সংখ্যা */
+/* শব্দ ধরে লাইন ভাঙা: লাইনের শুরুর সূচি starts[]-এ, ফেরত লাইন-সংখ্যা।
+ * ১.২: আগে প্রতিটা অক্ষর যোগ করে পুরো লাইনের চওড়া আবার মাপা হতো (লম্বা বার্তায় খুব ধীর) — এখন
+ * অক্ষরের চওড়া যোগ করা (ASCII-র চওড়া একবার মেপে রাখা) */
+static int glyph_w(gfx_font *f, const char *s, int len)
+{
+    static gfx_font *wf;
+    static short aw[128];
+    char t[8];
+    if (len == 1 && (unsigned char)s[0] < 128) {
+        if (wf != f) { memset(aw, -1, sizeof(aw)); wf = f; }
+        if (aw[(unsigned char)s[0]] < 0) { t[0] = s[0]; t[1] = 0; aw[(unsigned char)s[0]] = (short)gfx_text_width(f, t); }
+        return aw[(unsigned char)s[0]];
+    }
+    if (len > 6) len = 6;
+    memcpy(t, s, (size_t)len);
+    t[len] = 0;
+    return gfx_text_width(f, t);
+}
+
 static int wrap(gfx_font *f, const char *s, int w, int *starts, int *lens, int max)
 {
     int n = 0, pos = 0, len = (int)strlen(s);
-    char tmp[DL_TEXT_MAX + 1];
     while (pos < len && n < max) {
-        int end = pos, last_sp = -1, nlp;
+        int end = pos, last_sp = -1, nlp, tw = 0;
         const char *nl = strchr(s + pos, '\n');
         nlp = nl ? (int)(nl - s) : len;
         while (end < nlp) {
-            int nx = end + 1, tw;
+            int nx = end + 1, gw;
             while (nx < nlp && ((unsigned char)s[nx] & 0xC0) == 0x80) nx++;
-            memcpy(tmp, s + pos, (size_t)(nx - pos));
-            tmp[nx - pos] = 0;
-            tw = gfx_text_width(f, tmp);
-            if (tw > w && end > pos) break;
+            gw = glyph_w(f, s + end, nx - end);
+            if (tw + gw > w && end > pos) break;
+            tw += gw;
             if (s[end] == ' ') last_sp = end;
             end = nx;
         }
@@ -353,6 +520,33 @@ static int wrap(gfx_font *f, const char *s, int w, int *starts, int *lens, int m
     }
     if (n == 0) { starts[0] = 0; lens[0] = 0; n = 1; }
     return n;
+}
+
+/* ১.২: এক বার্তার মাপ একবার (চওড়া বদলালে আবার) */
+static void layout(struct item *it, int w)
+{
+    static int st[200], ln[200];
+    char seg[DL_TEXT_MAX + 1];
+    int k, n;
+    if (it->lay_w == w && it->lay_s) return;
+    n = wrap(F, it->text, w, st, ln, 200);
+    free(it->lay_s);
+    free(it->lay_l);
+    it->lay_s = malloc(sizeof(int) * (size_t)n);
+    it->lay_l = malloc(sizeof(int) * (size_t)n);
+    if (!it->lay_s || !it->lay_l) { free(it->lay_s); free(it->lay_l); it->lay_s = it->lay_l = NULL; it->lay_n = 0; return; }
+    memcpy(it->lay_s, st, sizeof(int) * (size_t)n);
+    memcpy(it->lay_l, ln, sizeof(int) * (size_t)n);
+    it->lay_n = n;
+    it->lay_bw = 0;
+    for (k = 0; k < n; k++) {
+        int tw;
+        memcpy(seg, it->text + st[k], (size_t)ln[k]);
+        seg[ln[k]] = 0;
+        tw = gfx_text_width(F, seg);
+        if (tw > it->lay_bw) it->lay_bw = tw;
+    }
+    it->lay_w = w;
 }
 
 static int text_h(void) { return gfx_font_height(F) + 3; }
@@ -484,9 +678,13 @@ static void draw_sidebar(ui_ctx *u, const char **hint)
     if (rm_icon_button(u, RI_ADD, SIDE - 46, 14, 32, 30, 0, "Add a device by IP address", hint)) do_add();
     {
         char me[120], fm[120];
+        int hov = ui_hover(u, 14, 41, SIDE - 110, 22);
         snprintf(me, sizeof(me), "You: %s", my_name[0] ? my_name : "...");
-        fit(FS, me, SIDE - 36, fm, sizeof(fm));
-        text_at(S, FS, 18, 46, fm, P.text2);
+        fit(FS, me, SIDE - 140, fm, sizeof(fm));
+        draw_avatar(S, 18, 42, 20, "me");               /* ১.২: নিজের ছবি — ক্লিক = বদলানো */
+        text_at(S, FS, 44, 44, fm, hov ? P.text : P.text2);
+        if (hov) *hint = "Your picture - click to change it";
+        if (ui_clicked(u, 14, 41, SIDE - 110, 22)) choose_avatar();
     }
     y = HEAD + 8;
     if (np == 0) {
@@ -511,7 +709,7 @@ static void draw_sidebar(ui_ctx *u, const char **hint)
         hov = ui_hover(u, 8, ry, SIDE - 16, rowh - 4);
         if (sel || hov) rm_fill_rrect(S, 8, ry, SIDE - 16, rowh - 4, P.radius ? 8 : 0, sel ? P.sel : P.hover);
         if (sel && P.radius) rm_fill_rrect(S, 8, ry + 18, 3, rowh - 40, 1, P.accent);
-        rm_avatar(S, FB, 18, ry + 10, 38, p->name, p->hex);
+        draw_avatar(S, 18, ry + 10, 38, p->hex);         /* ১.২: ছবি বা জলবিন্দু */
         /* online বিন্দু */
         rm_fill_circle(S, 18 + 33, ry + 10 + 33, 6.5f, P.pane);
         rm_fill_circle(S, 18 + 33, ry + 10 + 33, 4.5f, p->connected ? GFX_RGB(16, 160, 60) : p->online ? GFX_RGB(230, 160, 20) : GFX_RGB(140, 140, 140));
@@ -599,7 +797,6 @@ static void draw_chat(ui_ctx *u, const char **hint)
     gfx_surface *S = u->s;
     struct gpeer *p = peer_of(cur);
     int cx = SIDE, cw = u->w - SIDE, top = HEAD, bot = u->h - COMP, y, i, maxb, lh = text_h(), view;
-    static int starts[200], lens[200];
     char last_day[64] = "";
     gfx_fill_rect(S, cx, 0, cw, u->h, P.page);
     if (!p) {
@@ -614,7 +811,7 @@ static void draw_chat(ui_ctx *u, const char **hint)
     /* ওপরের সারি */
     gfx_fill_rect(S, cx, 0, cw, HEAD, P.page);
     gfx_fill_rect(S, cx, HEAD - 1, cw, 1, P.line);
-    rm_avatar(S, FB, cx + 18, 13, 38, p->name, p->hex);
+    draw_avatar(S, cx + 18, 13, 38, p->hex);
     text_at(S, FB, cx + 66, 13, p->name, P.text);
     {
         char st[120];
@@ -665,15 +862,14 @@ static void draw_chat(ui_ctx *u, const char **hint)
             continue;
         }
         {
-            int nl = wrap(F, it->text, maxb - 28, starts, lens, 200), k, bw = 0, x, bh;
+            int nl, k, bw, x, bh, *starts, *lens;
             char seg[DL_TEXT_MAX + 1], meta[32];
-            for (k = 0; k < nl; k++) {
-                int tw;
-                memcpy(seg, it->text + starts[k], (size_t)lens[k]);
-                seg[lens[k]] = 0;
-                tw = gfx_text_width(F, seg);
-                if (tw > bw) bw = tw;
-            }
+            layout(it, maxb - 28);                  /* ১.২: আগে মাপা থাকলে আবার নয় */
+            if (!it->lay_s) continue;
+            nl = it->lay_n;
+            starts = it->lay_s;
+            lens = it->lay_l;
+            bw = it->lay_bw;
             snprintf(meta, sizeof(meta), "%s%s", tm, mine ? (it->delivered ? "  \xE2\x9C\x93" : "  ...") : "");
             if (bw < gfx_text_width(FS, meta) + 4) bw = gfx_text_width(FS, meta) + 4;
             bw += 28;
@@ -778,7 +974,12 @@ int gui_main(void)
         }
         if (u->key == 17) ui_quit(u);               /* Ctrl+Q */
         if (u->key == GFX_KEY_F1) { const char *a[] = { "help", "rozdroplet", NULL }; ui_launch(a, NULL); }
-        u->tick_ms = dfd < 0 ? 0 : 150;              /* daemon-এর খবর দেখতে */
+        {   /* ১.২: আগে সবসময় ১৫০ ms-এ পুরো জানালা আঁকা হতো (সেকেন্ডে ~৭ বার) — CPU আর rozwm ব্যস্ত থাকত।
+             * এখন শুধু ফাইল চলার সময় বা "typing..." দেখানোর সময় দ্রুত; বাকি সময় সেকেন্ডে একবার daemon দেখা */
+            int busy = typing_until > now || toast_until > now, i;
+            for (i = 0; i < nx && !busy; i++) if (!strcmp(xf[i].state, "run")) busy = 1;
+            u->tick_ms = dfd < 0 ? 0 : busy ? 250 : 1000;
+        }
     }
     if (dfd >= 0) close(dfd);
     return 0;

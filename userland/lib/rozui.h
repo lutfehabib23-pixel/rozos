@@ -224,6 +224,20 @@ int ui_filedlg(const char *title, char *path, int size, int save);
 /* ---------- সাহায্য (ধাপ ১৪খ) ---------- */
 /* প্রোগ্রাম আলাদা চালানো (অপেক্ষা না করে); dir = কাজের ফোল্ডার (NULL = এখানেই) */
 int  ui_launch(const char *const argv[], const char *dir);
+/* ধাপ ৩৬ট: Trash (Recycle Bin) — $HOME/.local/share/Trash/files (জিনিস) আর info/NAME.trashinfo
+ * (আগের জায়গা Path= আর DeletionDate=, freedesktop-এর মতো)। নিজে খালি না করা পর্যন্ত থাকে।
+ * ui_trash_dirs: ফোল্ডার দুটো (দরকারে বানায়), 0 = ঠিক।
+ * ui_trash_put: path Trash-এ সরানো (একই নাম থাকলে " (2)" ...), 0 = ঠিক; -1 + errno
+ *   (EXDEV = অন্য ড্রাইভে — সেখানে Trash নেই, ডাকা প্রোগ্রাম জিজ্ঞেস করে সরাসরি মোছে)।
+ * ui_trash_restore: Trash-এর NAME আগের জায়গায় (সেখানে একই নাম থাকলে নতুন নাম; ফোল্ডার না থাকলে
+ *   বানায়); dest-এ কোথায় গেল; 0 = ঠিক।
+ * ui_trash_forget: NAME-এর info মোছা (জিনিসটা চিরতরে মোছার পরে)।
+ * ui_trash_count: Trash-এ কয়টা জিনিস। */
+int  ui_trash_dirs(char *files, int fsize, char *info, int isize);
+int  ui_trash_put(const char *path);
+int  ui_trash_restore(const char *name, char *dest, int dsize);
+void ui_trash_forget(const char *name);
+int  ui_trash_count(void);
 /* ক্লিপবোর্ড — /tmp/.clipboard, rozterm-এর সাথে একই */
 /* ধাপ ৩৩ঞ: Drag and drop — ফাইল/ফোল্ডারের পথ টেনে নেওয়া শুরু (বাঁ বোতাম চাপা থাকতে, মাউস একটু
  * সরলে ডাকো); 0 = শুরু হলো। ছাড়ার পরে লক্ষ্য-জানালায় u->drop = 1, ui_drop_files দিয়ে তালিকা

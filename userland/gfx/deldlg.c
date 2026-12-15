@@ -4,6 +4,8 @@
  *
  * ডেস্কটপের ডান-ক্লিক মেনুর "Delete..." এটা চালায় (Files-এর Delete-এর মতোই কাজ)।
  * তালা দেওয়া ফোল্ডার (.rozlock) মোছা যায় না — আগে Unlock করতে হয়।
+ * ধাপ ৩৬ট: এখন Trash-এ সরায় (Files-এ গিয়ে ফেরত আনা যায়); অন্য ড্রাইভে হলে জিজ্ঞেস করে চিরতরে মোছে।
+ *   deldlg --forever PATH   আগের মতো সরাসরি মোছা
  * ফেরত: 0 = মোছা হয়েছে, 1 = বাতিল, 2 = ভুল। */
 
 #include <stdio.h>
@@ -54,10 +56,11 @@ int main(int argc, char **argv)
     char m[700], shown[256];
     const char *path, *base;
     struct stat st;
-    int isdir, r;
+    int isdir, r, forever = 0;
 
+    if (argc > 2 && !strcmp(argv[1], "--forever")) { forever = 1; argv++; argc--; }   /* ধাপ ৩৬ট */
     if (argc < 2) {
-        fprintf(stderr, "usage: deldlg PATH\n");
+        fprintf(stderr, "usage: deldlg [--forever] PATH\n");
         return 2;
     }
     path = argv[1];
@@ -75,10 +78,20 @@ int main(int argc, char **argv)
         ui_msgbox_window("Delete", "A locked folder cannot be deleted.\nUnlock it first.", UI_MB_OK | UI_MB_WARN);
         return 1;
     }
+    if (!forever) {                              /* ধাপ ৩৬ট: Trash-এ */
+        snprintf(m, sizeof(m), isdir ? "Move the folder \"%s\"\nand everything in it to the Trash?"
+                                     : "Move \"%s\" to the Trash?", shown);
+        if (ui_msgbox_window("Delete", m, UI_MB_YESNO | UI_MB_QUESTION) != UI_YES) return 1;
+        if (ui_trash_put(path) == 0) return 0;
+        snprintf(m, sizeof(m), "\"%s\" cannot go to the Trash\n(%s).\n\nDelete it for ever instead?", shown,
+                 errno == EXDEV ? "it is on another drive" : strerror(errno));
+        if (ui_msgbox_window("Delete", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) return 1;
+    } else {
     snprintf(m, sizeof(m), isdir ? "Are you sure you want to delete the folder\n\"%s\" and everything in it?"
                                  : "Are you sure you want to delete\n\"%s\"?", shown);
     if (ui_msgbox_window("Delete", m, UI_MB_YESNO | UI_MB_WARN) != UI_YES) {
         return 1;
+    }
     }
     r = remove_tree(path);
     if (r != 0) {

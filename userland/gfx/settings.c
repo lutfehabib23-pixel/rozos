@@ -16,6 +16,10 @@
  *   Fonts          ধাপ ২৩ক: UI ফন্ট আর টার্মিনাল/Code ফন্ট, মাপ, নমুনা → /etc/rozos.conf;
  *                  ধাপ ২৩খ: বাংলা ফন্ট (bengali_font) বোতামে বদলায়
  *                  (ui_font, ui_font_size, mono_font, mono_font_size; নতুন খোলা জানালায় লাগে)
+ *   Startup apps   ধাপ ৩৬ট: ডেস্কটপের সাথে চালু হওয়া প্রোগ্রাম (/usr/share/autostart, ~/.config/autostart)
+ *                  চালু/বন্ধ — বন্ধ = চলে না (পেছনেও নয়) আর ওপরের বারে তার জিনিস দেখায় না; বন্ধ করলে
+ *                  এখনই থামে, চালু করলে rozwm চালায়। ঘড়ি আর তারিখ সবসময় থাকে।
+ *                  → $HOME/.config/autostart-disabled
  * ডেস্কটপে ডান-ক্লিক → "Change wallpaper..." / "Add icon..." / "Settings..." এটা খোলে। */
 
 #include <stdio.h>
@@ -48,9 +52,10 @@
 #define MAXAPP      96
 #define MAXROW      128
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_COUNT };   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_COUNT };   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
-                                               "Network", "WiFi", "Bluetooth", "Fonts", "Date & Time", "Appearance" };
+                                               "Network", "WiFi", "Bluetooth", "Fonts", "Date & Time", "Appearance",
+                                               "Startup apps" };
 static int section, nav_top;
 static char status[200];
 
@@ -1660,6 +1665,162 @@ static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
     }
 }
 
+/* ================= ধাপ ৩৬ট: Startup apps ================= */
+#define MAXSTART 32
+struct startapp { char file[64], name[96], run[200], panel[64]; int on; };
+static struct startapp sapps[MAXSTART];
+static int nsapps, sapps_read, start_top;
+
+static void disabled_path(char *out, size_t n)
+{
+    const char *h = getenv("HOME");
+    snprintf(out, n, "%s/.config/autostart-disabled", h && *h ? h : "/home");
+}
+
+static void read_start_dir(const char *dir)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && (e = readdir(d)) && nsapps < MAXSTART) {
+        char path[400], line[256];
+        size_t nl = strlen(e->d_name);
+        struct startapp *a;
+        FILE *f;
+        int i, dup = 0;
+        if (nl < 5 || strcmp(e->d_name + nl - 4, ".app")) continue;
+        for (i = 0; i < nsapps; i++) if (!strcmp(sapps[i].file, e->d_name)) dup = 1;   /* rozwm-এর মতো: প্রথমটাই */
+        if (dup) continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (!(f = fopen(path, "r"))) continue;
+        a = &sapps[nsapps];
+        memset(a, 0, sizeof(*a));
+        snprintf(a->file, sizeof(a->file), "%s", e->d_name);
+        snprintf(a->panel, sizeof(a->panel), "%.*s", (int)(nl - 4), e->d_name);
+        while (fgets(line, sizeof(line), f)) {
+            size_t l = strlen(line);
+            const char *v;
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = '\0';
+            v = strchr(line, ':');
+            if (!v || line[0] == '#') continue;
+            v++;
+            while (*v == ' ') v++;
+            if (!strncmp(line, "name:", 5)) snprintf(a->name, sizeof(a->name), "%s", v);
+            else if (!strncmp(line, "run:", 4)) snprintf(a->run, sizeof(a->run), "%s", v);
+            else if (!strncmp(line, "panel:", 6) && *v) snprintf(a->panel, sizeof(a->panel), "%s", v);
+        }
+        fclose(f);
+        if (!a->name[0]) snprintf(a->name, sizeof(a->name), "%s", a->panel);
+        a->on = 1;
+        nsapps++;
+    }
+    if (d) closedir(d);
+}
+
+static void read_startapps(void)
+{
+    char dir[300], path[300], line[128];
+    const char *h = getenv("HOME");
+    FILE *f;
+    int i;
+    nsapps = 0;
+    read_start_dir("/usr/share/autostart");
+    snprintf(dir, sizeof(dir), "%s/.config/autostart", h && *h ? h : "/home");
+    read_start_dir(dir);
+    disabled_path(path, sizeof(path));
+    if ((f = fopen(path, "r"))) {
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n ")] = 0;
+            for (i = 0; i < nsapps; i++) if (!strcmp(sapps[i].file, line)) sapps[i].on = 0;
+        }
+        fclose(f);
+    }
+    sapps_read = 1;
+}
+
+static int write_disabled(void)
+{
+    char path[300], tmp[320], dir[300];
+    const char *h = getenv("HOME");
+    FILE *f;
+    int i;
+    snprintf(dir, sizeof(dir), "%s/.config", h && *h ? h : "/home");
+    mkdir(dir, 0755);
+    disabled_path(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (!(f = fopen(tmp, "w"))) return -1;
+    for (i = 0; i < nsapps; i++) if (!sapps[i].on) fprintf(f, "%s\n", sapps[i].file);
+    if (fclose(f) != 0) return -1;
+    return rename(tmp, path);
+}
+
+/* বন্ধ করা: চলমান প্রসেস (run-এর প্রথম শব্দের নাম) থামানো আর ওপরের বারের ফাইল সরানো */
+static int stop_startapp(const struct startapp *a)
+{
+    static char buf[65536];
+    char prog[64], *p, *q;
+    const char *b;
+    long n;
+    int killed = 0;
+    snprintf(prog, sizeof(prog), "%s", a->run);
+    prog[strcspn(prog, " \t")] = 0;
+    b = strrchr(prog, '/');
+    b = b ? b + 1 : prog;
+    n = rozos_proc_list(buf, sizeof(buf) - 1);
+    if (n > 0 && *b) {
+        buf[n] = 0;
+        for (p = strtok_r(buf, "\n", &q); p; p = strtok_r(NULL, "\n", &q)) {
+            int pid, ppid, th;
+            char st[16], name[64];
+            unsigned long long ms, kib;
+            if (sscanf(p, "%d %d %15s %llu %d %llu %63s", &pid, &ppid, st, &ms, &th, &kib, name) != 7) continue;
+            if (pid > 1 && pid != getpid() && !strcmp(name, b) && kill(pid, SIGTERM) == 0) killed++;
+        }
+    }
+    {
+        char pf[200];
+        snprintf(pf, sizeof(pf), "/tmp/.rozpanel/%s", a->panel);
+        unlink(pf);
+    }
+    return killed;
+}
+
+static void page_startup(ui_ctx *u, int x, int y, int w, int h)
+{
+    const struct ui_theme *T = ui_theme_get();
+    int i, ly = y + 74, rowh = 46, vis;
+    if (!sapps_read) read_startapps();
+    ui_label(u->s, x, y + 4, "Programs that start with the desktop (and their items in the top bar)", T->text);
+    ui_label(u->s, x, y + 26, "Off = it does not run at all, not even in the background, and its item leaves the top bar.", T->text_dim);
+    ui_label(u->s, x, y + 46, "The clock and the date always stay.", T->text_dim);
+    vis = (h - (ly - y) - 44) / rowh;
+    if (vis < 1) vis = 1;
+    if (u->wheel && ui_hover(u, x, ly, w, vis * rowh)) start_top += u->wheel;
+    if (start_top > nsapps - vis) start_top = nsapps - vis;
+    if (start_top < 0) start_top = 0;
+    if (nsapps == 0) ui_label(u->s, x, ly + 8, "No startup programs are installed.", T->text_dim);
+    for (i = start_top; i < nsapps && i < start_top + vis; i++) {
+        struct startapp *a = &sapps[i];
+        int ry = ly + (i - start_top) * rowh, was = a->on;
+        char sub[260];
+        if (i > start_top) gfx_fill_rect(u->s, x, ry - 4, w - 10, 1, T->face_hover);
+        ui_do_check(u, x + 4, ry, a->name, &a->on);
+        snprintf(sub, sizeof(sub), "%s   (%s)", a->run, a->file);
+        ui_label(u->s, x + 30, ry + 20, sub, T->text_dim);
+        if (a->on != was) {
+            if (write_disabled() != 0) {
+                a->on = was;
+                snprintf(status, sizeof(status), "Could not save the startup list: %s", strerror(errno));
+            } else if (!a->on) {
+                int k = stop_startapp(a);
+                snprintf(status, sizeof(status), "%s is off%s", a->name, k ? " - stopped now" : "");
+            } else {
+                snprintf(status, sizeof(status), "%s is on - the desktop starts it in a moment", a->name);
+            }
+        }
+    }
+    if (ui_do_button(u, x, y + h - 46, 100, 26, "Refresh")) { read_startapps(); snprintf(status, sizeof(status), "%d startup programs", nsapps); }
+}
+
 /* ================= main ================= */
 
 int main(int argc, char **argv)
@@ -1668,7 +1829,7 @@ int main(int argc, char **argv)
     int i;
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
-                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance" };
+                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -1709,6 +1870,7 @@ int main(int argc, char **argv)
         case S_FONTS: page_fonts(&ui, px, py, pw, ph); break;
         case S_TIME: page_time(&ui, px, py, pw, ph); break;
         case S_APPEAR: page_appearance(&ui, px, py, pw, ph); break;
+        case S_START: page_startup(&ui, px, py, pw, ph); break;
         }
         ui_statusbar(ui.s, 0, H - 26, W, 26, status);
         /* লেখার ঘর কী নিলে ui.key = 0 হয়ে যায় — তাই শেষে দেখা */

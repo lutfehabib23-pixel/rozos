@@ -14,6 +14,7 @@
  *   rozdroplet send NAME FILE     ফাইল পাঠানো (ভাগ ২) — অপর দিকে গ্রহণ করলে যায়
  *   rozdroplet files              চলতি/শেষ ফাইল; accept ID / decline ID / cancel ID
  *   rozdroplet                    (ডেস্কটপে) জানালা
+ *   rozdroplet picture FILE|none  ১.২: আমার ছবি (অন্যরা নামের পাশে দেখে)
  *   rozdroplet stop               daemon বন্ধ
  * daemon (rozdropletd) না চললে নিজেই চালায়। */
 #include <stdio.h>
@@ -70,6 +71,7 @@ static int open_daemon(void)
 
 /* ভাগ ২: জানালার জন্য (rozdroplet_gui.c) */
 int gui_main(void);
+int gui_make_picture(const char *src_path, char *out, int outsize);   /* ১.২ */
 int gui_open_daemon(void)
 {
     return open_daemon() < 0 ? -1 : fd;
@@ -108,7 +110,7 @@ static int read_line(char *out, size_t cap, int timeout)
 
 static int is_event(const char *l)
 {
-    static const char *const ev[] = { "MSG\t", "PEERUP\t", "PEERDOWN\t", "SEEN\t", "NEWPEER\t", "DELIVERED\t", "TYPING\t", "XFER\t" };
+    static const char *const ev[] = { "MSG\t", "PEERUP\t", "PEERDOWN\t", "SEEN\t", "NEWPEER\t", "DELIVERED\t", "TYPING\t", "XFER\t", "AVATAR\t" };
     size_t i;
     for (i = 0; i < sizeof(ev) / sizeof(ev[0]); i++) if (!strncmp(l, ev[i], strlen(ev[i]))) return 1;
     return 0;
@@ -339,6 +341,7 @@ static void usage(void)
         "       rozdroplet msg NAME TEXT...   |  chat NAME  |  log NAME [N]\n"
         "       rozdroplet verify NAME | forget NAME | add IP[:PORT] | watch | stop\n"
         "       rozdroplet send NAME FILE | files | accept ID | decline ID | cancel ID\n"
+        "       rozdroplet picture FILE | picture none\n"
         "       rozdroplet            (on the desktop) opens the window\n"
         "help rozdroplet\n", DL_VERSION);
 }
@@ -463,6 +466,16 @@ int main(int argc, char **argv)
             fflush(stdout);
             if (strcmp(f2[4], "run") && strcmp(f2[4], "offer")) return strcmp(f2[4], "done") != 0;
         }
+    }
+    if (!strcmp(cmd, "picture") && argc >= 3) {               /* ১.২ */
+        char out[600], esc[1300];
+        if (!strcmp(argv[2], "none")) { if (simple("CLEARAVATAR", NULL, NULL)) return 1; printf("picture removed\n"); return 0; }
+        if (gui_make_picture(argv[2], out, sizeof(out)) != 0) { fprintf(stderr, "rozdroplet: cannot read %s as a picture\n", argv[2]); return 1; }
+        dl_esc(out, esc, sizeof(esc));
+        if (simple("SETAVATAR", esc, NULL)) return 1;
+        unlink(out);
+        printf("picture set - devices you talk to get it\n");
+        return 0;
     }
     if (!strcmp(cmd, "files")) {
         char *f2[10], a[32], b[32];
