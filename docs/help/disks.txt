@@ -45,8 +45,9 @@ own disk are writable. To allow writing anyway, add the word `diskwrite`
 to the kernel command line in the boot menu ([[boot-menu]]: press e).
 
 == Driver stack ==
-PCI scan -> AHCI (SATA), NVMe and USB (xHCI) drivers -> block layer with a 16 MiB
-cache (4 KiB pieces) -> partitions (GPT/MBR) -> ext2 and [[fat]] -> VFS.
+PCI scan -> AHCI (SATA), NVMe and USB (xHCI) drivers -> block layer with a
+cache (4 KiB pieces; size from the RAM, see below) -> partitions (GPT/MBR) ->
+ext2 and [[fat]] -> VFS.
 Writing (phase 25b): small writes (folders, file details, small files) wait
 in the cache for about 2 seconds, then go to the disk together, sorted and
 joined into big commands - many times fewer commands, much faster on pen
@@ -54,6 +55,18 @@ drives. Big files go straight to the disk. `sync` (or [[kmon]]'s `sync`)
 writes everything now; umount, reboot and poweroff do it by themselves.
 On the PC `make disk-check` runs e2fsck and fsck.fat. kmon's `disks` shows
 every file system in detail.
+
+Reading (phase 36o):
+- Read-ahead: when a file is read from start to end, the next parts are read
+  in one big command (64 KiB, growing to 256 KiB) - before, every 4 KiB was a
+  command of its own (a USB hard disk gave ~10 MB/s; in QEMU 24 times fewer
+  USB commands). Random reads (folders, file details) stay 4 KiB.
+- Cache size: 1/8 of the RAM, at least 16 MiB, at most 1 GiB (4 GB RAM ->
+  512 MiB, 16 GB -> 1 GiB). A file read a second time comes from the RAM.
+  The cache takes RAM only while more than 1/8 of the RAM is free, and gives
+  RAM back to programs when less than 1/16 is free.
+- The boot log says "[block] disk cache: up to N MiB"; kmon's `usbstat`
+  shows "read cache: X of N MiB used; read-ahead ...".
 
 Interrupts (phase 20e-3): SATA (AHCI) and NVMe disks tell the kernel by an
 interrupt (MSI/MSI-X) when a command is done; the thread waits asleep, so

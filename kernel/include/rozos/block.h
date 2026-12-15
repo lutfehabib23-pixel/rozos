@@ -54,7 +54,20 @@ struct block_device {
      * partition-এ part_guid। বুটের ডিস্ক চেনায় (installer-এর "disk id") */
     uint8_t  disk_guid[16];
     uint8_t  part_guid[16];
+    /* ধাপ ৩৬ণ: read-ahead — পরের প্রত্যাশিত chunk (4 KiB) আর এখনকার জানালা (chunk) */
+    uint64_t ra_next;
+    uint32_t ra_win;
 };
+
+/* ধাপ ৩৬ণ: read-ahead আর cache-এর হিসাব */
+struct block_ra_stats {
+    uint64_t commands;            /* read-ahead-এর বড় পড়ার কমান্ড */
+    uint64_t chunks;              /* সেগুলোয় কত 4 KiB */
+    uint64_t reclaimed_pages;     /* RAM কম হওয়ায় ফেরত দেওয়া পেজ */
+    uint64_t cache_bytes;         /* এখন cache-এর হাতে */
+    uint64_t cache_max_bytes;     /* সর্বোচ্চ */
+};
+void block_ra_get_stats(struct block_ra_stats *out);
 
 /* ড্রাইভার নিবন্ধন: নাম নিজে দেয় ("sd" + a, b, c ...), /dev-এও যোগ করে */
 int block_register(struct block_device *dev, const char *prefix);

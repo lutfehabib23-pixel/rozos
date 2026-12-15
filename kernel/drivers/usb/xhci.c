@@ -3286,6 +3286,16 @@ void usb_stat_dump(int reset)
             kprintf("  errors %llu, lost %llu KiB\n", (unsigned long long)w.errors,
                     (unsigned long long)(w.lost_chunks * 4));
         }
+        {                                        /* ধাপ ৩৬ণ */
+            struct block_ra_stats r;
+            block_ra_get_stats(&r);
+            kprintf("read cache: %llu of %llu MiB used; read-ahead %llu KiB in %llu commands (average %llu KiB)\n",
+                    (unsigned long long)(r.cache_bytes >> 20), (unsigned long long)(r.cache_max_bytes >> 20),
+                    (unsigned long long)(r.chunks * 4), (unsigned long long)r.commands,
+                    (unsigned long long)(r.commands ? r.chunks * 4 / r.commands : 0));
+            if (r.reclaimed_pages) kprintf("  %llu MiB given back to programs (RAM was low)\n",
+                                           (unsigned long long)(r.reclaimed_pages * 4 / 1024));
+        }
     }
     if (!reset) au_stat_dump();                  /* ধাপ ৩৩ড */
     if (!reset) bt_stat_dump();                  /* ধাপ ৩৫ক */
