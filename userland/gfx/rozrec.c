@@ -5,6 +5,7 @@
  * বড় লাল বোতাম = শুরু, চৌকো = থামা (তখনই সেভ)। চলার সময় মাত্রার দাগ (বাম/ডান), সময় আর মাপ।
  * মাইকের জোর (/dev/mixer MIC)। নিচে আগের রেকর্ডগুলোর তালিকা: ডাবল-ক্লিক = শোনা (rozmusic
  * থাকলে সেটা, নইলে play), Delete = মোছা, Rename। কী: Space/R = শুরু/থামা, Q/Esc = বন্ধ।
+ * whisper ধাপ খ: "Transcribe" — বাছাই করা রেকর্ড rozvoice-এ (whisper প্যাকেজ থাকলে) লেখায় বদলানো।
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -248,6 +249,15 @@ int main(int argc, char **argv)
                 char m[300];
                 snprintf(m, sizeof m, "Delete \"%s\"?", names[sel]);
                 if (ui_msgbox("Sound recorder", m, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES && unlink(p) == 0) load_list();
+            }
+            if (ui_do_button(u, 294, by, 100, 28, "Transcribe") && has) {   /* whisper ধাপ খ */
+                if (access("/usr/bin/rozvoice", X_OK) == 0) {
+                    pid_t pid = fork();
+                    if (pid == 0) { execl("/usr/bin/rozvoice", "rozvoice", p, (char *)NULL); _exit(127); }
+                } else {
+                    ui_msgbox("Sound recorder", "Speech to text needs the whisper package:\n"
+                              "rozpkg install whisper whisper-model-turbo", UI_MB_OK | UI_MB_INFO);
+                }
             }
             if (ui_do_button(u, W - 120, by, 100, 28, "Open folder")) {
                 pid_t pid;

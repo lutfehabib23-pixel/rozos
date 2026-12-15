@@ -14,10 +14,13 @@
 #   /usr/libexec/whisper/whisper-cli-sse   SSE2 (QEMU, পুরোনো CPU) — whisper নিজে বেছে নেয়
 #   /usr/share/whisper/samples/jfk.wav     পরীক্ষার ইংরেজি নমুনা
 #   /usr/share/help/whisper.txt, /usr/share/doc/whisper/{README.txt,LICENSE}
+#   ধাপ খ: /usr/bin/rozvoice (জানালা, ports/whisper/rozvoice.c — librozui), /usr/share/apps/rozvoice.app,
+#          /usr/share/icons/rozvoice.png, /usr/share/help/rozvoice.txt
 set -euo pipefail
 
 VERSION=1.9.6
-PKGREL=3                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
+PKGREL=4                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
+                             # 1.9.6-4 (ধাপ খ): rozvoice জানালা (Start > Multimedia > rozVoice)
 COMMIT=96ec4d9823e9d0211944172da35f9f29134af990     # tag v1.9.6
 URL=https://github.com/ggml-org/whisper.cpp.git
 SRC=ports/packages/src/whisper.cpp-$VERSION
@@ -32,7 +35,7 @@ STRIP=${STRIP:-strip}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 
 [ -f libc/include/stdio.h ] || { echo "rozOS রিপোর মূল ডিরেক্টরি থেকে চালান" >&2; exit 1; }
-for f in build/libc/libc.a build/libc/crt0.o; do
+for f in build/libc/libc.a build/libc/crt0.o build/userland/lib/librozui.a build/userland/lib/librozgfx.a; do
     [ -f "$f" ] || { echo "আগে make CROSS= চালান ($f লাগে)" >&2; exit 1; }
 done
 for t in "$XCC" "$XCXX" "$CC" cmake git; do
@@ -84,7 +87,7 @@ build_variant sse  -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OF
 ROOT="$WORK/root"
 rm -rf "$ROOT"
 mkdir -p "$ROOT/usr/bin" "$ROOT/usr/libexec/whisper" "$ROOT/usr/share/whisper/samples" "$ROOT/usr/share/whisper/models" \
-         "$ROOT/usr/share/help" "$ROOT/usr/share/doc/whisper"
+         "$ROOT/usr/share/help" "$ROOT/usr/share/doc/whisper" "$ROOT/usr/share/apps" "$ROOT/usr/share/icons"
 for v in avx2 sse; do
     cp "$WORK/$v/bin/whisper-cli" "$ROOT/usr/libexec/whisper/whisper-cli-$v"
     "$XSTRIP" "$ROOT/usr/libexec/whisper/whisper-cli-$v"
@@ -98,6 +101,16 @@ $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -W
     build/libc/crt0.o "$WORK/whisper.o" build/libc/libc.a -lgcc -o "$ROOT/usr/bin/whisper"
 "$STRIP" "$ROOT/usr/bin/whisper"
 
+echo "  CC      rozvoice.c"                       # ধাপ খ: জানালা
+$CC $CFLAGS -Iuserland/lib -c ports/whisper/rozvoice.c -o "$WORK/rozvoice.o"
+$CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
+    build/libc/crt0.o "$WORK/rozvoice.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
+    build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozvoice"
+"$STRIP" "$ROOT/usr/bin/rozvoice"
+cp ports/whisper/rozvoice.app "$ROOT/usr/share/apps/rozvoice.app"
+cp ports/whisper/rozvoice.png "$ROOT/usr/share/icons/rozvoice.png"
+cp ports/whisper/rozvoice-help.txt "$ROOT/usr/share/help/rozvoice.txt"
+
 cp "$SRC/samples/jfk.wav" "$ROOT/usr/share/whisper/samples/"
 cp ports/whisper/whisper-help.txt "$ROOT/usr/share/help/whisper.txt"
 cp "$SRC/LICENSE" "$ROOT/usr/share/doc/whisper/LICENSE"
@@ -106,6 +119,7 @@ whisper.cpp $VERSION for rozOS - speech to text, offline, on the CPU (MIT licenc
   whisper FILE                 text with times (Bangla and English found by itself)
   whisper -l bn --srt FILE     Bangla, and FILE.srt next to it
   whisper --info               CPU version (AVX2 or SSE), threads, installed models
+  rozvoice                     the window: Start > Multimedia > rozVoice (help rozvoice)
 A model is a separate package:
   rozpkg install whisper-model-turbo   best for Bangla (large-v3-turbo, ~550 MB)
   rozpkg install whisper-model-small   Bangla + English (~180 MB)
@@ -116,4 +130,4 @@ help whisper
 TXT
 
 MKPKG_GZ=1 ports/packages/mkpkg.sh whisper "$VERSION-$PKGREL" "$ROOT" \
-    "whisper.cpp $VERSION - speech to text offline (Bangla, English, 99 languages), subtitles (.srt); needs a whisper-model-* package"
+    "whisper.cpp $VERSION - speech to text offline (Bangla, English, 99 languages), subtitles (.srt), rozVoice window; needs a whisper-model-* package"

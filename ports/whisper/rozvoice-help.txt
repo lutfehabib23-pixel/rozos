@@ -1,0 +1,31 @@
+# rozVoice - speech to text in a window (whisper package)
+Start > Multimedia > rozVoice, or `rozvoice FILE`. It turns a recording or
+a video into text with [[whisper]] - on your computer, no internet.
+Needs: rozpkg install whisper whisper-model-turbo   (turbo: best for Bangla;
+whisper-model-small is smaller). Videos and m4a/opus need: rozpkg install ffmpeg
+
+== Use ==
+1. Left: your recordings (/home/Recordings, newest first) - click one. Or
+   "Choose a file..." for any sound or video file, or drag a file from
+   Files into the window (it starts at once).
+2. Language: Auto, Bangla or English. Model: Best = the biggest installed
+   (turbo, then small, base, tiny), or choose one.
+   Subtitles (.srt): also writes FILE.srt next to the file (for rozplay).
+   Translate to English: English text from any language.
+   Show times: [00:01.000 --> 00:04.000] before every sentence.
+3. Transcribe (or Enter). The bar moves while whisper works; first the
+   model loads (a moving bar), then the percent. Stop ends it.
+4. The text appears below - Bangla too (the terminal cannot show Bangla).
+   You can correct it there. Copy (paste with Ctrl+V anywhere), Save as...
+   (a .txt), Open in rozWord (if installed), Open folder.
+
+Other ways in: Sound recorder > select a recording > Transcribe; Files >
+right-click a sound or video file > Transcribe to text. Double-click a
+recording in the list = start at once.
+
+== Tips ==
+- Bangla: choose Bangla and the turbo model. Speak clearly; a quiet room helps.
+- The first run after starting rozOS reads the model from the disk (turbo
+  ~550 MB) - later runs are faster (the disk cache keeps it in RAM).
+- Settings are those of the whisper command: ~/.config/whisper.conf
+  (lang=bn makes Bangla the default here too; help whisper).

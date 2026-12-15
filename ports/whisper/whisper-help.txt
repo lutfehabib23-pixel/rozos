@@ -62,6 +62,12 @@ slower SSE version (also in QEMU). Rough times for 1 minute of speech
 on an 8-core Ryzen: tiny a few seconds, base ~10 s, small ~30 s.
 `whisper --info` says which version runs.
 
+== The window ==
+rozVoice (Start > Multimedia, or `rozvoice FILE`): choose a recording or a
+video, Transcribe, and the text - Bangla too - appears in the window
+(help rozvoice). Sound recorder has a Transcribe button, and Files a
+right-click "Transcribe to text".
+
 == Coming next ==
-The rozvoice window: text from recordings, speak-to-type, subtitles for
-rozplay, voice commands (push-to-talk).
+Speak-to-type (live from the microphone), subtitles in rozplay, voice
+commands (push-to-talk).

@@ -1521,7 +1521,8 @@ enum {
     A_SELALL,                                    /* ধাপ ২৭ক-৩ */
     A_VLIST, A_VTHUMB, A_SNAME, A_SDATE, A_SSIZE, A_STYPE,  /* ধাপ ২৮খ */
     A_RENALL,                                    /* ধাপ ২৮চ-১ */
-    A_RESTORE, A_EMPTY, A_TRASH                  /* ধাপ ৩৬ট */
+    A_RESTORE, A_EMPTY, A_TRASH,                 /* ধাপ ৩৬ট */
+    A_TRANSCRIBE                                 /* whisper ধাপ খ: rozvoice */
 };
 static const struct ui_menuitem file_items[] = {
     { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Open with Notepad", NULL, A_NOTEPAD },
@@ -1578,9 +1579,32 @@ static void set_sort(int c)
     prefs_save();
 }
 
+/* whisper ধাপ খ: শব্দ/ভিডিও ফাইল — rozvoice (whisper প্যাকেজ) থাকলে "Transcribe to text" */
+static int is_media_name(const char *n)
+{
+    static const char *const ext[] = { ".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wma",
+                                       ".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".3gp", NULL };
+    const char *d = strrchr(n, '.');
+    int i;
+    if (!d) return 0;
+    for (i = 0; ext[i]; i++) if (!strcasecmp(d, ext[i])) return 1;
+    return 0;
+}
+
+static void transcribe_entry(int i)
+{
+    char p[700];
+    const char *argv[3];
+    if (i < 0 || i >= ne || E[i].isdir) return;
+    join(p, sizeof(p), cwd, E[i].name);
+    argv[0] = "/usr/bin/rozvoice"; argv[1] = p; argv[2] = NULL;
+    if (ui_launch(argv, cwd) < 0) snprintf(status_msg, sizeof(status_msg), "Cannot start rozvoice (rozpkg install whisper)");
+}
+
 static void action(int a)
 {
     switch (a) {
+    case A_TRANSCRIBE: transcribe_entry(sel); break;   /* whisper ধাপ খ */
     case A_OPEN: open_entry(sel, 0); break;
     case A_CODE: if (sel >= 0 && !E[sel].isdir) open_entry(sel, 1); break;
     case A_NOTEPAD: if (sel >= 0 && !E[sel].isdir && !E[sel].locked) open_entry(sel, 2); break;   /* ধাপ ২৮ঘ */
@@ -1969,11 +1993,14 @@ static void frame(void)
             sel = r >= 0 && r < ne ? r : -1;
             if (sel >= 0 && !mk[sel]) { mark_only(sel); anchor = sel; }   /* ধাপ ২৭ক-৩: বাছাইয়ের বাইরে = শুধু এটা */
             if (sel >= 0) {
-                struct ui_menuitem m[18];
+                struct ui_menuitem m[20];
                 int n = 0, lk = E[sel].locked, dir = E[sel].isdir;
                 m[n].label = lk ? "Unlock..." : "Open"; m[n].shortcut = "Enter"; m[n++].id = A_OPEN;
                 if (!dir && !lk) { m[n].label = "Open with Code"; m[n].shortcut = NULL; m[n++].id = A_CODE; }
                 if (!dir && !lk) { m[n].label = "Open with Notepad"; m[n].shortcut = NULL; m[n++].id = A_NOTEPAD; }
+                if (!dir && !lk && is_media_name(E[sel].name) && access("/usr/bin/rozvoice", X_OK) == 0) {   /* whisper ধাপ খ */
+                    m[n].label = "Transcribe to text"; m[n].shortcut = NULL; m[n++].id = A_TRANSCRIBE;
+                }
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 m[n].label = "Copy"; m[n].shortcut = "Ctrl+C"; m[n++].id = A_COPY;
                 m[n].label = "Cut"; m[n].shortcut = "Ctrl+X"; m[n++].id = lk ? -1 : A_CUT;
