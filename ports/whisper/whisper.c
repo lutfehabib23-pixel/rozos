@@ -30,7 +30,9 @@
 #define LIBEXEC  "/usr/libexec/whisper"
 #define MODELDIR "/usr/share/whisper/models"
 
-static const char *const model_names[] = { "small", "base", "tiny", NULL };   /* ডিফল্ট খোঁজার ক্রম */
+static const char *const model_names[] = { "small", "base", "tiny", "turbo", NULL };   /* ডিফল্ট খোঁজার ক্রম */
+/* 1.9.6-3: বাংলায় (-l bn) turbo (large-v3-turbo) থাকলে সেটাই আগে — small বাংলা হিন্দি অক্ষরে লেখে */
+static const char *const model_names_bn[] = { "turbo", "small", "base", "tiny", NULL };
 
 static char conf_model[256], conf_lang[32], conf_threads[16], conf_prompt_bn[1024];
 
@@ -60,11 +62,15 @@ static void load_conf(void)
     fclose(f);
 }
 
-/* "small" → /usr/share/whisper/models/ggml-small-q5_1.bin (বা ggml-small.bin); পথ হলে নিজেই */
+/* "small" → /usr/share/whisper/models/ggml-small-q5_1.bin (বা ggml-small.bin); পথ হলে নিজেই
+ * 1.9.6-3: "turbo" → ggml-large-v3-turbo-q5_0.bin */
 static int model_path(const char *name, char *out, size_t n)
 {
     if (strchr(name, '/') || strstr(name, ".bin")) { snprintf(out, n, "%s", name); return exists(out); }
+    if (!strcmp(name, "turbo")) name = "large-v3-turbo";
     snprintf(out, n, MODELDIR "/ggml-%s-q5_1.bin", name);
+    if (exists(out)) return 1;
+    snprintf(out, n, MODELDIR "/ggml-%s-q5_0.bin", name);
     if (exists(out)) return 1;
     snprintf(out, n, MODELDIR "/ggml-%s-q8_0.bin", name);
     if (exists(out)) return 1;
@@ -72,11 +78,12 @@ static int model_path(const char *name, char *out, size_t n)
     return exists(out);
 }
 
-static int default_model(char *out, size_t n)
+static int default_model(char *out, size_t n, int bn)
 {
     int i;
+    const char *const *names = bn ? model_names_bn : model_names;
     if (conf_model[0] && model_path(conf_model, out, n)) return 1;
-    for (i = 0; model_names[i]; i++) if (model_path(model_names[i], out, n)) return 1;
+    for (i = 0; names[i]; i++) if (model_path(names[i], out, n)) return 1;
     return 0;
 }
 
@@ -89,7 +96,8 @@ static void list_models(void)
         { struct stat st; stat(p, &st); printf("  %-6s %4lld MiB  %s\n", model_names[i], (long long)st.st_size >> 20, p); }
         any = 1;
     }
-    if (!any) printf("no model installed - rozpkg install whisper-model-small (Bangla + English)\n"
+    if (!any) printf("no model installed - rozpkg install whisper-model-turbo (best for Bangla, ~550 MB)\n"
+                     "                    or whisper-model-small (Bangla + English, smaller)\n"
                      "                    or whisper-model-base / whisper-model-tiny (faster, English)\n");
 }
 
@@ -225,6 +233,7 @@ static int run_bn(char **argv)
     if (p < 0) { close(pfd[0]); close(pfd[1]); return -1; }
     if (p == 0) {
         dup2(pfd[1], 1);
+        dup2(pfd[1], 2);                           /* 1.9.6-3: বার্তা আর লেখা একই ক্রমে (আগে মিশে যেত) */
         close(pfd[0]);
         close(pfd[1]);
         execv(argv[0], argv);
@@ -293,7 +302,8 @@ static void usage(void)
     printf("usage: whisper [-l LANG] [-m MODEL] [-t N] [--srt|--vtt|--txt] [--translate] [--plain] FILE...\n"
            "       whisper --models | --info      (help whisper)\n"
            "  -l LANG      bn, en, auto (default: auto - finds the language itself)\n"
-           "  -m MODEL     tiny, base, small or a .bin file (default: the biggest installed)\n"
+           "  -m MODEL     tiny, base, small, turbo or a .bin file (default: small, base, tiny;\n"
+           "               for -l bn turbo first)\n"
            "  -t N         threads (default: all CPU cores)\n"
            "  --srt --vtt --txt   also write FILE.srt / .vtt / .txt next to FILE\n"
            "  --translate  English text from any language\n"
@@ -343,7 +353,8 @@ int main(int argc, char **argv)
     }
     if (!nfiles) { usage(); return 2; }
 
-    if (mname ? !model_path(mname, model, sizeof(model)) : !default_model(model, sizeof(model))) {
+    if (mname ? !model_path(mname, model, sizeof(model))
+              : !default_model(model, sizeof(model), !strcmp(lang ? lang : (conf_lang[0] ? conf_lang : "auto"), "bn"))) {
         if (mname) fprintf(stderr, "whisper: model '%s' not found\n", mname);
         list_models();
         return 1;

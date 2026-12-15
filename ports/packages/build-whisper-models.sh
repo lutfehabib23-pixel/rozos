@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # rozOS — whisper-এর মডেল প্যাকেজ: whisper-model-tiny, -base, -small (whisper ধাপ ক)
 #
-#   ./ports/packages/build-whisper-models.sh [tiny base small]   (রিপোর মূল থেকে; ইন্টারনেট লাগে)
+#   ./ports/packages/build-whisper-models.sh [tiny base small turbo]   (রিপোর মূল থেকে; ইন্টারনেট লাগে)
+#   কিছু না দিলে tiny base small (turbo বড় — ~550 MB, নাম দিয়ে চাইতে হয়)
 #
 # মডেল: OpenAI Whisper (MIT), ggml রূপে whisper.cpp-এর Hugging Face থেকে, 5-bit (q5_1) —
 #   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-NAME-q5_1.bin
 # প্রতিটা প্যাকেজ: /usr/share/whisper/models/ggml-NAME-q5_1.bin (+ /usr/share/doc/whisper-model-NAME)
+# 1.9.6-3: turbo = large-v3-turbo, 5-bit q5_0 (ggml-large-v3-turbo-q5_0.bin) — বাংলা বাংলা অক্ষরে, কম ভুল
 # .bin আর সংকোচন হয় না, তাই প্যাকেজ সাধারণ .tar। ফল: dist/packages/whisper-model-NAME-1.0.tar
 # প্রথমবার নামানো ফাইলের sha256 ports/whisper/models.sha256-এ লেখা থাকে; পরেরবার মিলিয়ে দেখে।
 set -euo pipefail
@@ -24,13 +26,15 @@ desc_of() {
         tiny)  echo "Whisper tiny model for whisper (q5_1, 5-bit): fastest, English (Bangla weak)";;
         base)  echo "Whisper base model for whisper (q5_1, 5-bit): fast, good English (Bangla weak)";;
         small) echo "Whisper small model for whisper (q5_1, 5-bit): Bangla + English, best of the three, ~1 GB RAM";;
+        turbo) echo "Whisper large-v3-turbo model for whisper (q5_0, 5-bit): best for Bangla (Bangla letters, fewer mistakes) and English, ~1.5 GB RAM";;
     esac
 }
 
 [ $# -gt 0 ] || set -- tiny base small
 for m in "$@"; do
-    case $m in tiny|base|small) ;; *) echo "অজানা মডেল: $m (tiny base small)" >&2; exit 2;; esac
+    case $m in tiny|base|small|turbo) ;; *) echo "অজানা মডেল: $m (tiny base small turbo)" >&2; exit 2;; esac
     f=ggml-$m-q5_1.bin
+    [ "$m" = turbo ] && f=ggml-large-v3-turbo-q5_0.bin
     if [ ! -s "$DL/$f" ]; then
         echo "  FETCH   $BASE/$f"
         curl -fL --retry 3 -o "$DL/$f.part" "$BASE/$f"

@@ -17,7 +17,7 @@
 set -euo pipefail
 
 VERSION=1.9.6
-PKGREL=2                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt
+PKGREL=3                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
 COMMIT=96ec4d9823e9d0211944172da35f9f29134af990     # tag v1.9.6
 URL=https://github.com/ggml-org/whisper.cpp.git
 SRC=ports/packages/src/whisper.cpp-$VERSION
@@ -107,7 +107,8 @@ whisper.cpp $VERSION for rozOS - speech to text, offline, on the CPU (MIT licenc
   whisper -l bn --srt FILE     Bangla, and FILE.srt next to it
   whisper --info               CPU version (AVX2 or SSE), threads, installed models
 A model is a separate package:
-  rozpkg install whisper-model-small   Bangla + English (best of the three, ~180 MB)
+  rozpkg install whisper-model-turbo   best for Bangla (large-v3-turbo, ~550 MB)
+  rozpkg install whisper-model-small   Bangla + English (~180 MB)
   rozpkg install whisper-model-base    English, faster (~60 MB)
   rozpkg install whisper-model-tiny    English, fastest (~30 MB)
 Video and other sound files need: rozpkg install ffmpeg

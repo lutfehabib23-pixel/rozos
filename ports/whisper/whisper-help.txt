@@ -5,11 +5,14 @@ Package: rozpkg install whisper  plus one model (below).
 
 == Models ==
 A model is the "brain"; bigger = better and slower:
+  rozpkg install whisper-model-turbo   best for Bangla (~550 MB, ~1.5 GB RAM)
   rozpkg install whisper-model-small   Bangla + English  (~180 MB, ~1 GB RAM)
   rozpkg install whisper-model-base    English, faster   (~60 MB)
   rozpkg install whisper-model-tiny    English, fastest  (~30 MB)
-For Bangla use small: base and tiny make many mistakes in Bangla, and even
-small is not perfect (names and rare words). `whisper --models` lists them.
+For Bangla use turbo (large-v3-turbo): small often writes Bangla speech
+with Hindi spelling (kotha for katha), base and tiny make even more
+mistakes. With -l bn whisper takes turbo first when it is installed,
+otherwise small. `whisper --models` lists them; -m picks one.
 
 == Use ==
   whisper voice.wav               the text with times [00:00.000 --> ...]
@@ -18,7 +21,7 @@ small is not perfect (names and rare words). `whisper --models` lists them.
   whisper --srt movie.mp4         movie.srt next to the video (subtitles)
   whisper --vtt --txt talk.mkv    talk.vtt and talk.txt
   whisper --translate talk.wav    English text from any language
-  whisper -m base FILE            choose the model (tiny, base, small, a .bin)
+  whisper -m base FILE            choose the model (tiny, base, small, turbo, a .bin)
   whisper -t 4 FILE               4 threads (default: all CPU cores)
   whisper --info                  CPU version, threads, models
   whisper /usr/share/whisper/samples/jfk.wav     a short English test
