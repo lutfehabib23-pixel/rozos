@@ -561,12 +561,15 @@ static int copy_file(const char *from, const char *to)
 }
 
 /* ধাপ ২৫ক: RAM-এ (/tmp) নামানোর মতো জায়গা আছে কি — প্যাকেজের ৩ গুণ + ৬৪ MiB খালি থাকতে হবে।
- * তাহলে নেটওয়ার্ক পেন ড্রাইভের ধীর লেখার জন্য অপেক্ষা করে না। */
+ * তাহলে নেটওয়ার্ক পেন ড্রাইভের ধীর লেখার জন্য অপেক্ষা করে না।
+ * ধাপ ৩৬ফ: /tmp-এ একটা ফাইল সর্বোচ্চ 256 MiB (tmpfs) — তার বড় প্যাকেজ (whisper-model-turbo)
+ * অর্ধেক লেখা হয়ে খুলতে ব্যর্থ হতো; 192 MiB-এর বেশি হলে সরাসরি ডিস্কে। */
+#define RAM_PKG_MAX (192L * 1024 * 1024)
 static int fits_in_ram(long size)
 {
     struct sysinfo si;
     unsigned long free_b;
-    if (size <= 0 || sysinfo(&si) != 0) return 0;
+    if (size <= 0 || size > RAM_PKG_MAX || sysinfo(&si) != 0) return 0;
     free_b = si.freeram * (si.mem_unit ? si.mem_unit : 1);
     return free_b > (unsigned long)size * 3 + 64ul * 1024 * 1024;
 }
@@ -611,6 +614,16 @@ static int fetch_pkg(const struct pkg *p, char *path, size_t size)
         return -1;
     }
     close(fd);
+    {                                                  /* ধাপ ৩৬ফ: যা এসেছে তা পুরোটা ফাইলে লেখা হলো কি */
+        struct stat st;
+        long long have_b = stat(path, &st) == 0 ? (long long)st.st_size : -1;
+        if (have_b != (long long)r.bytes) {
+            unlink(path);
+            fprintf(stderr, "rozpkg: %s: could not save the download (%lld of %lld bytes written - disk or RAM full?)\n",
+                    p->file, have_b < 0 ? 0LL : have_b, (long long)r.bytes);
+            return -1;
+        }
+    }
     rozhttp_sha256_hex(&s, hex);
     if (strcmp(hex, p->sha256) || (p->size > 0 && r.bytes != p->size)) {
         unlink(path);

@@ -39,6 +39,10 @@ While downloading it shows KiB, percent, speed (KiB/s) and the time
 left. If there is enough free RAM (3 x the package + 64 MiB) the
 download goes to /tmp (RAM) first, so a slow pen drive does not slow
 the network down; after installing, a copy is kept in the cache.
+Packages bigger than 192 MiB (like whisper-model-turbo) always go
+straight to the disk cache: one file in /tmp can be at most 256 MiB
+(phase 36q). If the download cannot be saved completely (disk or RAM
+full), rozpkg says so ("could not save the download") and stops.
 Every download is checked against the sha256 in the index; a
 mismatch is refused and deleted. The index itself comes over https,
 so its certificate is verified. Paths with ".." or a leading / in a
