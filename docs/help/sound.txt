@@ -34,6 +34,11 @@ its recording gain a little above 0 dB - quiet microphones are louder).
 0.36.19+: several programs can record at the same time (Rozy in the
 background and the Sound recorder) - each gets the whole sound at its own
 rate; before, they shared it and a recording played too fast.
+USB microphones (0.36.20+): the "Mic" slider sets the microphone's own
+volume, like "Microphone level" in Windows - 50 (default) = 3/4 of its range,
+67 and more = its highest; above 67 some extra software gain is added.
+Before, a USB microphone always got 0 dB and many were very quiet.
+`dmesg | grep -i usb` shows "microphone volume: ..dB, set .. dB".
 
 == USB microphone, speaker and headset (phases 33m, 34a) ==
 A USB microphone, speaker or headset (USB Audio Class 1 and 2 - almost

@@ -803,6 +803,8 @@ static volatile uint64_t in_last_read;
 static int mic_gain = 50;
 /* ধাপ ৩৬স: Mic স্লাইডার → গুণ (/50): ০-৫০ আগের মতো (৫০ = ১×), ৫০-১০০ = ১× থেকে ৪× (আগে সর্বোচ্চ ২×) */
 static int mic_eff(void) { return mic_gain <= 50 ? mic_gain : 50 + (mic_gain - 50) * 3; }
+/* ধাপ ৩৬থ: USB মাইকে স্লাইডার আগে মাইকের নিজের volume বদলায় (xhci.c); ৬৭-এর ওপরে বাড়তি সফটওয়্যার জোর (সর্বোচ্চ ২×) */
+static int mic_eff_usb(void) { return mic_gain <= 66 ? 50 : 50 + (mic_gain - 66) * 50 / 34; }
 static uint64_t overruns;
 
 /* ধাপ ৩৬ষ: কয়েকজন একসাথে পড়া (যেমন Rozy পেছনে + Sound recorder) — আগে সবার একটাই rd_abs ছিল, তাই
@@ -931,7 +933,7 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
         int64_t r;
         int t = !sched_bkl_held();                   /* ৩৪ঙ-৫ (dsp_write_l-এর মতো) */
         if (t) sched_bkl_enter();
-        r = uaudio_read_at(&rd->upos, buf, len, rd->rate, rd->ch, mic_eff());   /* ৩৬স, ৩৬ষ */
+        r = uaudio_read_at(&rd->upos, buf, len, rd->rate, rd->ch, mic_eff_usb());   /* ৩৬স, ৩৬ষ, ৩৬থ */
         if (t) sched_bkl_exit();
         rd->last = timer_uptime_ms();
         return r;
@@ -1129,6 +1131,7 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
             if (cfu(&v, ua, 4) < 0) return -EFAULT;
             mic_gain = v & 0xFF;
             if (mic_gain > 100) mic_gain = 100;
+            uaudio_set_mic_level(mic_gain);              /* ধাপ ৩৬থ: USB মাইকের নিজের volume */
             v = mic_gain | (mic_gain << 8);
             return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
         }

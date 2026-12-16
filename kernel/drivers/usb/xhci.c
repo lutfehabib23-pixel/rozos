@@ -162,6 +162,9 @@ struct usb_dev {
     int au_ac_if, au_uac2;                    /* AudioControl interface; 1 = Audio Class 2 */
     uint8_t au_fu[4];                         /* Feature Unit (mute/volume) */
     int au_nfu;
+    uint8_t au_fu_kind[4];                    /* ধাপ ৩৬থ: 1 = মাইকের পথে, 2 = স্পিকারের পথে, 0 = অজানা */
+    int16_t au_fu_min[4], au_fu_max[4];       /* মাইকের volume-এর সীমা (১/২৫৬ dB) */
+    uint8_t au_fu_vch[4];                     /* কোন চ্যানেলে volume আছে (বিট ০..২) */
     struct au_stream aus[2];
     uint64_t au_tone_until, au_tone_ph;       /* kmon uaudio tone */
     /* ধাপ ৩৪ক: hub — d->port সবসময় root port (slot context), পেছনের ডিভাইসে parent/hub_port */
@@ -1963,11 +1966,43 @@ static void au_event(struct usb_dev *d, struct au_stream *s, uint64_t trb, uint3
 
 /* Feature Unit: mute বন্ধ, volume ০ dB (ডিভাইসের সীমার ভেতরে) — master আর চ্যানেল ১-২
  * UAC1: GET_MIN/GET_MAX (0x82/0x83); UAC2: RANGE (0x02 — সংখ্যা, min, max, res) */
+/* ধাপ ৩৬থ: মাইকের নিজের volume (Windows-এর "Microphone level"-এর মতো) — Mic স্লাইডার ০..১০০:
+ * ৫০ (ডিফল্ট) = সীমার ৭৫%, ৬৭+ = সর্বোচ্চ। আগে সবসময় 0 dB বসত — অনেক মাইকে খুব আস্তে। */
+static volatile int au_mic_level = 50, au_mic_dirty;
+
+static void au_apply_mic(struct usb_dev *d, int log)
+{
+    int i, c, f = au_mic_level * 3 / 2;
+    if (f > 100) f = 100;
+    for (i = 0; i < d->au_nfu; i++) {
+        uint16_t wi = (uint16_t)((d->au_fu[i] << 8) | d->au_ac_if);
+        int v;
+        uint8_t mm[2];
+        if (d->au_fu_kind[i] != 1 || !d->au_fu_vch[i]) continue;
+        v = d->au_fu_min[i] + (int)(((long)d->au_fu_max[i] - d->au_fu_min[i]) * f / 100);
+        mm[0] = (uint8_t)v;
+        mm[1] = (uint8_t)((uint16_t)v >> 8);
+        for (c = 0; c <= 2; c++)
+            if (d->au_fu_vch[i] & (1u << c)) control(d, 0x21, 0x01, (uint16_t)(0x0200 | c), wi, 2, mm);
+        if (log)
+            kprintf("[usb] microphone volume: %d..%d dB, set %d dB (Mic level %d)\n", d->au_fu_min[i] / 256,
+                    d->au_fu_max[i] / 256, v / 256, au_mic_level);
+    }
+}
+
+void uaudio_set_mic_level(int level)              /* hda.c: Mic স্লাইডার — usbd-তে বসানো হয় */
+{
+    au_mic_level = level < 0 ? 0 : level > 100 ? 100 : level;
+    au_mic_dirty = 1;
+    sched_wq_wake(&usb_wq);
+}
+
 static void au_setup_controls(struct usb_dev *d)
 {
     int i, c;
     for (i = 0; i < d->au_nfu; i++) {
         uint16_t wi = (uint16_t)((d->au_fu[i] << 8) | d->au_ac_if);
+        d->au_fu_vch[i] = 0;
         for (c = 0; c <= 2; c++) {
             uint8_t z = 0, mm[8];
             int16_t mn, mx, v = 0;
@@ -1982,6 +2017,10 @@ static void au_setup_controls(struct usb_dev *d)
                 if (control(d, 0xA1, 0x83, (uint16_t)(0x0200 | c), wi, 2, mm) < 0) continue;   /* GET_MAX */
                 mx = (int16_t)(mm[0] | (mm[1] << 8));
             }
+            if (d->au_fu_kind[i] == 1 && mx > mn) {           /* ৩৬থ: মাইক — সীমা রাখা, নিচে au_apply_mic */
+                d->au_fu_min[i] = mn; d->au_fu_max[i] = mx; d->au_fu_vch[i] |= (uint8_t)(1u << c);
+                continue;
+            }
             if (v < mn) v = mn;
             if (v > mx) v = mx;
             mm[0] = (uint8_t)v;
@@ -1989,6 +2028,11 @@ static void au_setup_controls(struct usb_dev *d)
             control(d, 0x21, 0x01, (uint16_t)(0x0200 | c), wi, 2, mm);
         }
     }
+    for (i = 0; i < d->au_nfu; i++)              /* ৩৬থ: লগে পথ (মাইক/স্পিকার চেনা গেল কিনা) */
+        kprintf("[usb] audio: feature unit %d = %s\n", d->au_fu[i],
+                d->au_fu_kind[i] == 1 ? (d->au_fu_vch[i] ? "microphone (volume)" : "microphone (no volume)") :
+                d->au_fu_kind[i] == 2 ? "speaker" : "unknown path (0 dB)");
+    au_apply_mic(d, 1);                          /* ৩৬থ */
 }
 
 static void au_set_rate(struct usb_dev *d, struct au_stream *s)
@@ -2042,6 +2086,7 @@ static void au_service_hc(struct xhci *hc)
     for (i = 0; i < MAX_DEVS; i++) {
         struct usb_dev *d = &devs[i];
         if (!d->used || d->gone || d->hc != hc || d->kind != 4) continue;
+        if (au_mic_dirty && d == au_mic) { au_mic_dirty = 0; au_apply_mic(d, 0); }   /* ৩৬থ: Mic স্লাইডার */
         for (k = 0; k < 2; k++) {
             struct au_stream *s = &d->aus[k];
             if (!s->dci) continue;
@@ -2106,6 +2151,9 @@ static int au_parse(struct usb_dev *d, const uint8_t *cfg, int total)
     uint32_t rates[16], rmin = 0, rmax = 0;
     uint8_t term_id[16], term_clk[16], ent_id[16], ent_type[16], ent_src[16];
     int nterm = 0, nent = 0;
+    uint8_t it_id[8], ot_src[8], fu_src[4];   /* ৩৬থ: কোন Feature Unit মাইকের, কোনটা স্পিকারের */
+    uint16_t it_type[8], ot_type[8];
+    int nit = 0, not_ = 0;
     for (off = 0;; off += cfg[off]) {
         int end = off + 2 > total || cfg[off] < 2 || off + cfg[off] > total;
         const uint8_t *p = end ? NULL : cfg + off;
@@ -2132,6 +2180,12 @@ static int au_parse(struct usb_dev *d, const uint8_t *cfg, int total)
             continue;
         }
         if (cur_cls != 1) continue;
+        if (p[1] == 0x24 && cur_sub == 1) {      /* ৩৬থ: terminal-এর ধরন (UAC1 আর UAC2-তে একই জায়গায়) */
+            if (p[2] == 2 && p[0] >= 8 && nit < 8) { it_id[nit] = p[3]; it_type[nit++] = (uint16_t)(p[4] | (p[5] << 8)); }
+            else if (p[2] == 3 && p[0] >= 8 && not_ < 8) {
+                ot_type[not_] = (uint16_t)(p[4] | (p[5] << 8)); ot_src[not_++] = p[7];
+            } else if (p[2] == 6 && p[0] >= 6 && d->au_nfu < 4) fu_src[d->au_nfu] = p[4];
+        }
         if (p[1] == 0x24 && cur_sub == 1) {      /* AudioControl-এর অংশ */
             if (p[2] == 6 && p[0] >= 6) {        /* FEATURE_UNIT */
                 if (d->au_nfu < 4) d->au_fu[d->au_nfu++] = p[3];
@@ -2189,6 +2243,14 @@ static int au_parse(struct usb_dev *d, const uint8_t *cfg, int total)
             if (!found) break;
         }
         s->clock = c;
+    }
+    for (k = 0; k < d->au_nfu; k++) {            /* ৩৬থ: মাইক (Input Terminal মাইক / USB streaming-এ যায়) না স্পিকার */
+        int t;
+        d->au_fu_kind[k] = 0;
+        for (t = 0; t < nit; t++)
+            if (it_id[t] == fu_src[k]) d->au_fu_kind[k] = it_type[t] == 0x0101 ? 2 : 1;
+        for (t = 0; t < not_; t++)
+            if (ot_src[t] == d->au_fu[k]) d->au_fu_kind[k] = ot_type[t] == 0x0101 ? 1 : 2;
     }
     return best[0] >= 0 || best[1] >= 0;
 }

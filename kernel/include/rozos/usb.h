@@ -29,6 +29,7 @@ void     uaudio_flush(void);
 int64_t  uaudio_read_at(uint64_t *rp, void *buf, size_t len, int rate, int channels, int gain);
 uint64_t uaudio_avail_at(const uint64_t *rp, int rate, int channels);
 uint64_t uaudio_pos_now(void);
+void     uaudio_set_mic_level(int level);        /* ধাপ ৩৬থ: Mic স্লাইডার → USB মাইকের নিজের volume */
 int      uaudio_tone(int ms);                    /* kmon uaudio tone: USB স্পিকারে ৪৪০ Hz */
 /* ধাপ ৩৪ঘ: USB স্পিকার/হেডসেট থাকলে (route usb) /dev/dsp-এর write সেখানে */
 int      uaudio_out_active(void);

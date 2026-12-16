@@ -10,6 +10,8 @@
 //     K <লেখা>        push-to-talk-এর বাক্য (SIGUSR1 = কী চাপা, SIGUSR2 = ছাড়া) — Rozy (১.৯.৬-৭)
 //   Rozy-র জন্য (১.৯.৬-৭): --gate R (কথা শুরু হতে অন্তত এই জোর — দূরের শব্দে whisper নয়),
 //   --max-utt S (বাক্যের সর্বোচ্চ সেকেন্ড), --no-partial (P নয়)
+//   --gate-rel K (১.৯.৬-৯): কথা শুরু হতে চারপাশের আওয়াজের K গুণ জোর (মাইক যত জোরেই হোক — দূরের শব্দ
+//   আওয়াজের কাছাকাছি থাকে); V লাইনে দ্বিতীয় সংখ্যা = সেই সীমা (মিটারের লাল দাগ)
 //   SIGWINCH = পরের ১.৮ সে-র শব্দ বাদ (Rozy নিজে "Yes, I'm listening" বাজাচ্ছে — সেটা যেন কমান্ড না হয়) (১.৯.৬-৮)
 //     F <লেখা>        বাক্য শেষ — চূড়ান্ত লেখা
 //     E <বার্তা>      ভুল
@@ -145,7 +147,7 @@ int main(int argc, char **argv)
     const char *model = nullptr, *lang = "auto", *prompt = nullptr;
     int threads = (int)sysconf(_SC_NPROCESSORS_ONLN);
     bool translate = false, partial = true;
-    float gate = 0.0f;
+    float gate = 0.0f, gate_rel = 0.0f;
     int max_utt = 20;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -155,6 +157,7 @@ int main(int argc, char **argv)
         else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
         else if (a == "--translate") translate = true;
         else if (a == "--gate" && i + 1 < argc) gate = (float)atof(argv[++i]);
+        else if (a == "--gate-rel" && i + 1 < argc) gate_rel = (float)atof(argv[++i]);
         else if (a == "--max-utt" && i + 1 < argc) max_utt = atoi(argv[++i]);
         else if (a == "--no-partial") partial = false;
     }
@@ -224,9 +227,11 @@ int main(int argc, char **argv)
         for (float x : fr) e += x * x;
         float rms = (float)std::sqrt(e / FRAME);
         if (rms > vmax) vmax = rms;
+        float gate_eff = std::max(gate, gate_rel > 0 ? floor_rms * gate_rel : 0.0f);   // ১.৯.৬-৯
         if (++frames_v >= 2) {                  // মিটার
-            int v = (int)(std::sqrt(vmax) * 160);
-            printf("V %d\n", v > 100 ? 100 : v);
+            int v = (int)(std::sqrt(vmax) * 160), gv = (int)(std::sqrt(std::max(gate_eff, floor_rms * 2.5f)) * 160);
+            if (gate_eff > 0) printf("V %d %d\n", v > 100 ? 100 : v, gv > 100 ? 100 : gv);
+            else printf("V %d\n", v > 100 ? 100 : v);
             fflush(stdout);
             vmax = 0;
             frames_v = 0;
@@ -234,8 +239,9 @@ int main(int argc, char **argv)
         float thr = std::max(0.006f, floor_rms * 2.5f);         // নিচু মাইকও ধরা পড়ে
         bool voice = rms > thr;
         if (!speaking) {
-            voice = voice && rms > gate;                              // কাছের জোরালো শব্দেই শুরু
-            floor_rms = floor_rms * 0.95f + rms * 0.05f;          // চুপ থাকার সময়ের আওয়াজ শেখা
+            voice = voice && rms > gate_eff;                          // কাছের জোরালো শব্দেই শুরু
+            if (rms < floor_rms) floor_rms = floor_rms * 0.9f + rms * 0.1f;   // চুপ থাকার সময়ের আওয়াজ শেখা:
+            else floor_rms = floor_rms * 0.995f + rms * 0.005f;               // নামে দ্রুত, ওঠে ধীরে (কথা/TV-তে নয়)
             if (floor_rms > 0.05f) floor_rms = 0.05f;
             if (floor_rms < 0.0015f) floor_rms = 0.0015f;
             pre.insert(pre.end(), fr.begin(), fr.end());

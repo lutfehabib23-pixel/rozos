@@ -46,8 +46,9 @@ The command runs like in a terminal. Rozy never runs your spoken words as a
 command by itself - only the lines in this file and the list above.
 
 == Distance ==
-Rozy only wakes whisper for sounds that are loud enough - your voice nearby,
-not a TV across the room. Open Rozy's window, speak from where you sit and
+Rozy only wakes whisper for sounds clearly louder than the quiet noise of
+your room (whisper 1.9.6-9: measured all the time, so a quiet microphone
+works too) - your voice nearby, not a TV across the room. Open Rozy's window, speak from where you sit and
 watch "Your voice": the bar should pass the red line. Move "Distance" lower
 (1 = only close and loud) if far sounds wake Rozy, higher if it misses you.
 

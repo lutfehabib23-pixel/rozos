@@ -165,8 +165,11 @@ static void conf_save(const struct conf *c)
     fclose(f);
 }
 
-/* দূরত্ব → কথা শুরুর সর্বনিম্ন জোর (RMS): near 1 = 0.10 ... 5 = 0.024 ... 10 = 0.004 */
+/* দূরত্ব → কথা শুরুর সর্বনিম্ন জোর (RMS): near 1 = 0.10 ... 5 = 0.024 ... 10 = 0.004 (মিটারের ডিফল্ট দাগ) */
 static float near_gate(int near) { return 0.1f * powf(0.7f, (float)(near - 1)); }
+/* ১.৯.৬-৯: আসল সীমা চারপাশের আওয়াজের গুণ — near 1 = ১২×, 5 ≈ ৪.৯×, 10 ≈ ১.৬× (আস্তে মাইকেও কাজ করে;
+ * দূরের শব্দ আওয়াজের কাছাকাছি থাকে বলে বাদ) */
+static float near_rel(int near) { return 12.0f * powf(0.8f, (float)(near - 1)); }
 
 static pid_t daemon_pid(void)
 {
@@ -926,10 +929,11 @@ static int pipe_start(void)
     snprintf(bin, sizeof(bin), "/usr/libexec/whisper/whisper-listen-%s", cpu_avx2() ? "avx2" : "sse");
     if (access(bin, X_OK) != 0) snprintf(bin, sizeof(bin), "/usr/libexec/whisper/whisper-listen-sse");
     snprintf(thr, sizeof(thr), "%ld", nc >= 4 ? nc / 2 : nc >= 2 ? 2 : 1);      /* অর্ধেক কোর — বাকিরা অন্য কাজে */
-    snprintf(gate, sizeof(gate), "%.4f", near_gate(C.near));
+    snprintf(gate, sizeof(gate), "%.2f", near_rel(C.near));
     av[k++] = bin; av[k++] = "-m"; av[k++] = mpath; av[k++] = "-l"; av[k++] = "auto"; av[k++] = "-t"; av[k++] = thr;
     av[k++] = "--prompt"; av[k++] = "Hello Roz. \xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0\xa6\xbf \xe0\xa6\x86\xe0\xa6\x9b\xe0\xa7\x8b?";
-    av[k++] = "--gate"; av[k++] = gate; av[k++] = "--max-utt"; av[k++] = "8"; av[k++] = "--no-partial";
+    av[k++] = "--gate-rel"; av[k++] = gate; av[k++] = "--gate"; av[k++] = "0.004";
+    av[k++] = "--max-utt"; av[k++] = "8"; av[k++] = "--no-partial";
     av[k] = NULL;
     if (pipe(pa) < 0) return -1;
     if (pipe(po) < 0) { close(pa[0]); close(pa[1]); return -1; }
@@ -1173,7 +1177,7 @@ static int menu_main(void)
 {
     ui_ctx U, *u = &U;
     struct conf c;
-    int have[4], i, start_with = 0, lvl = 0;
+    int have[4], i, start_with = 0, lvl = 0, glvl = -1;
     char ap[300];
     long last_lvl = 0;
     conf_load(&c);
@@ -1238,8 +1242,10 @@ static int menu_main(void)
             if (u->now - last_lvl > 150) {
                 FILE *f = fopen(LEVEL_FILE, "r");
                 last_lvl = u->now;
-                if (f) { if (fscanf(f, "%d", &lvl) != 1) lvl = 0; fclose(f); }
+                glvl = -1;
+                if (f) { if (fscanf(f, "%d %d", &lvl, &glvl) < 1) lvl = 0; fclose(f); }
             }
+            if (dp && glvl >= 0) gx = glvl;      /* ১.৯.৬-৯: whisper-listen-এর আসল সীমা */
             if (gx > 100) gx = 100;
             fill = bw * (lvl > 100 ? 100 : lvl) / 100;
             gfx_text(s, NULL, x, y, "Your voice", T->text_dim);
