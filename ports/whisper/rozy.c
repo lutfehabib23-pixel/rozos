@@ -19,6 +19,10 @@
  * ১.৯.৬-১০: আপাতত শুধু ইংরেজি — "Hey Roz" / "Hi Roz" / "Hai Roz" / "Hello Roz" (বাংলা ডাক আর কমান্ডের কোড
  * আছে, ~/.config/rozy.conf-এ bangla=1 দিলে চালু); ডিফল্ট মডেল small (turbo-তে প্রতি কথায় ~২০ সে লাগত);
  * whisper-listen --fast; ডাকের পরে কথা শুরু হলে whisper যত দেরিতেই লিখুক, সেটাই কমান্ড।
+ * ১.৯.৬-১১: নিরাপত্তা আর শেখা — নিষিদ্ধ শব্দ (delete, remove, rm, grep, kill ...: কথায় থাকলে কিছুই নয়),
+ * টার্মিনালের প্রোগ্রাম (Start মেনুর window: no — systest, kmon, shell ...) মুখের কথায় চলে না;
+ * ~/.config/rozy-rules (allow/deny/ask, deny-word/allow-word); ~/.config/rozy-words ("আসল = ভুল বানান, ...");
+ * না-বোঝা কথা ~/.config/rozy-unknown-এ — `rozy --teach` জানালায় "এটার মানে ..." বেছে শেখানো।
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -763,6 +767,169 @@ static const char *const w_yes[] = { "yes", "yeah", "yep", "sure", "ok", "okay",
     "\xe0\xa6\xb9\xe0\xa7\x8d\xe0\xa6\xaf\xe0\xa6\xbe\xe0\xa6\x81", "\xe0\xa6\xb9\xe0\xa6\xbe", "\xe0\xa6\xb9\xe0\xa7\x8d\xe0\xa6\xaf\xe0\xa6\xbe",   /* হ্যাঁ হা হ্যা */
     "\xe0\xa6\xb9\xe0\xa6\xbe\xe0\xa6\x81", "\xe0\xa6\x9c\xe0\xa6\xbf", "\xe0\xa6\x95\xe0\xa6\xb0\xe0\xa7\x8b", NULL };   /* হাঁ জি করো */
 
+/* ---------- ১.৯.৬-১১: নিরাপত্তার নিয়ম আর শেখা ---------- */
+/* মুখের কথায় এই শব্দ থাকলে রোজি কিছুই করে না (ফাইল মোছা/বদলানো/খোঁজা, প্রোগ্রাম মারা, ইনস্টল ...) */
+static const char *const deny_words_default[] = { "delete", "deleted", "remove", "removed", "rm", "rmdir", "erase", "wipe",
+    "format", "grep", "kill", "killall", "uninstall", "install", "sudo", "chmod", "chown", "mv", "rename", "dd", "mkfs",
+    "fdisk", "partition", "destroy", "overwrite", "truncate", "shred", "purge", "systest", "test", "script", "shell",
+    "bash", "command", "commands", "execute", "terminal command",
+    "\xe0\xa6\xae\xe0\xa7\x81\xe0\xa6\x9b\xe0\xa7\x8b", "\xe0\xa6\xae\xe0\xa7\x81\xe0\xa6\x9b\xe0\xa7\x87",   /* মুছো মুছে */
+    "\xe0\xa6\xa1\xe0\xa6\xbf\xe0\xa6\xb2\xe0\xa6\xbf\xe0\xa6\x9f", "\xe0\xa6\xb0\xe0\xa6\xbf\xe0\xa6\xae\xe0\xa7\x81\xe0\xa6\xad", NULL };   /* ডিলিট রিমুভ */
+
+#define MAXRULE 64
+struct rule { char kind; char pat[80]; };        /* kind: 'a' allow, 'd' deny, 'q' ask, 'D' deny-word, 'A' allow-word */
+static struct rule rules[MAXRULE];
+static int nrules;
+#define MAXWORD 64
+static char word_canon[MAXWORD][80], word_var[MAXWORD][120];
+static int nwords;
+
+static void lower_trim(char *d, size_t n, const char *s)
+{
+    size_t o = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s && o + 1 < n) { char c = *s++; d[o++] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c); }
+    while (o && (d[o - 1] == ' ' || d[o - 1] == '\t' || d[o - 1] == '\r' || d[o - 1] == '\n')) o--;
+    d[o] = 0;
+}
+
+static void load_rules(void)                     /* ~/.config/rozy-rules আর rozy-words */
+{
+    char p[300], line[300];
+    FILE *f;
+    nrules = 0;
+    conf_path(p, sizeof(p), "rozy-rules");
+    if ((f = fopen(p, "r"))) {
+        while (fgets(line, sizeof(line), f) && nrules < MAXRULE) {
+            char *c = strchr(line, '#'), *col;
+            struct rule r;
+            if (c) *c = 0;
+            if (!(col = strchr(line, ':'))) continue;
+            *col = 0;
+            lower_trim(r.pat, sizeof(r.pat), col + 1);
+            if (!r.pat[0]) continue;
+            if (!strcmp(line, "allow")) r.kind = 'a';
+            else if (!strcmp(line, "deny")) r.kind = 'd';
+            else if (!strcmp(line, "ask")) r.kind = 'q';
+            else if (!strcmp(line, "deny-word")) r.kind = 'D';
+            else if (!strcmp(line, "allow-word")) r.kind = 'A';
+            else continue;
+            rules[nrules++] = r;
+        }
+        fclose(f);
+    }
+    nwords = 0;
+    conf_path(p, sizeof(p), "rozy-words");
+    if ((f = fopen(p, "r"))) {
+        while (fgets(line, sizeof(line), f)) {
+            char *eq = strchr(line, '='), *v, *sv;
+            char canon[80];
+            if (line[0] == '#' || !eq) continue;
+            *eq = 0;
+            lower_trim(canon, sizeof(canon), line);
+            for (v = strtok_r(eq + 1, ",", &sv); v && nwords < MAXWORD; v = strtok_r(NULL, ",", &sv)) {
+                lower_trim(word_var[nwords], sizeof(word_var[0]), v);
+                if (!word_var[nwords][0]) continue;
+                snprintf(word_canon[nwords], sizeof(word_canon[0]), "%s", canon);
+                nwords++;
+            }
+        }
+        fclose(f);
+    }
+}
+
+/* শেখানো বানান: লেখায় ভুল বানান (পুরো শব্দ/বাক্যাংশ) থাকলে আসলটা বসানো */
+static void apply_words(char *joined, size_t n)
+{
+    int i;
+    for (i = 0; i < nwords; i++) {
+        char pad[1300], var[130], out[1300], *hit;
+        snprintf(pad, sizeof(pad), " %s ", joined);
+        snprintf(var, sizeof(var), " %s ", word_var[i]);
+        if (!(hit = strstr(pad, var))) continue;
+        *hit = 0;
+        snprintf(out, sizeof(out), "%s %s %s", pad, word_canon[i], hit + strlen(var));
+        lower_trim(joined, n, out);
+        {                                         /* দুই ফাঁকা → এক */
+            char *a = joined, *b = joined;
+            while (*b) { if (!(b[0] == ' ' && b[1] == ' ')) *a++ = *b; b++; }
+            *a = 0;
+        }
+    }
+}
+
+static int word_allowed(const char *w)
+{
+    int i;
+    for (i = 0; i < nrules; i++) if (rules[i].kind == 'A' && !strcmp(rules[i].pat, w)) return 1;
+    return 0;
+}
+
+/* নিষিদ্ধ শব্দ থাকলে সেটা ফেরত (নইলে NULL) — কাছাকাছি বানানও ("delet") */
+static const char *blocked_word(const char *joined)
+{
+    int i, k;
+    for (k = 0; deny_words_default[k]; k++) {
+        const char *d = deny_words_default[k];
+        if (word_allowed(d)) continue;
+        if (strchr(d, ' ')) { if (strstr(joined, d)) return d; continue; }
+        for (i = 0; i < ntok; i++) if (near_word(tok[i], d) || (clen(d) >= 4 && starts(tok[i], d))) return d;
+    }
+    for (k = 0; k < nrules; k++)
+        if (rules[k].kind == 'D') {
+            if (strchr(rules[k].pat, ' ')) { if (strstr(joined, rules[k].pat)) return rules[k].pat; continue; }
+            for (i = 0; i < ntok; i++) if (near_word(tok[i], rules[k].pat)) return rules[k].pat;
+        }
+    return NULL;
+}
+
+/* কাজটা চলবে? action: "open notepad", "close window", "screenshot", "volume", "shutdown", "restart", "my commands"
+ * ফেরত 'a' চলবে, 'd' নয়, 'q' আগে "yes"। deny আগে, তারপর ask, তারপর allow, শেষে ডিফল্ট। */
+static char rule_check(const char *action, char deflt)
+{
+    int i, ask = 0, allow = 0;
+    for (i = 0; i < nrules; i++) {
+        const char *pt = rules[i].pat;
+        size_t l = strlen(pt);
+        int m = !strcmp(pt, action) || (l >= 2 && pt[l - 1] == '*' && !strncmp(pt, action, l - 1));
+        if (!m) continue;
+        if (rules[i].kind == 'd') return 'd';
+        if (rules[i].kind == 'q') ask = 1;
+        if (rules[i].kind == 'a') allow = 1;
+    }
+    return ask ? 'q' : allow ? 'a' : deflt;
+}
+
+static int rule_exact_allow(const char *action)  /* টার্মিনালের প্রোগ্রাম: শুধু নাম ধরে "allow: open systest" */
+{
+    int i;
+    for (i = 0; i < nrules; i++) if (rules[i].kind == 'a' && !strcmp(rules[i].pat, action)) return 1;
+    return 0;
+}
+
+static void remember_unknown(const char *joined)  /* ~/.config/rozy-unknown — শেষ ২০টা, একই কথা একবার */
+{
+    char p[300], lines[20][200], line[200];
+    int n = 0, i;
+    FILE *f;
+    if (test_mode || strlen(joined) < 3) return;
+    conf_path(p, sizeof(p), "rozy-unknown");
+    if ((f = fopen(p, "r"))) {
+        while (fgets(line, sizeof(line), f) && n < 20) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0] && strcmp(line, joined)) snprintf(lines[n++], sizeof(lines[0]), "%s", line);
+        }
+        fclose(f);
+    }
+    if (!(f = fopen(p, "w"))) return;
+    for (i = n >= 20 ? 1 : 0; i < n; i++) fprintf(f, "%s\n", lines[i]);
+    fprintf(f, "%s\n", joined);
+    fclose(f);
+}
+
+static int pend_app = -1;                        /* "ask" নিয়মে "yes"-এর অপেক্ষায় থাকা কাজ */
+static char pend_wm[24];
+
 static const char *bn_digits(int v, char *out, size_t n)   /* ১২ — বাংলা অঙ্ক */
 {
     char d[16];
@@ -793,10 +960,32 @@ static int do_command(int from)
     }
     st_bn = has_bangla(joined);
     if (!joined[0]) return 0;
+    if (nwords) {                                 /* ১.৯.৬-১১: শেখানো বানান */
+        char before[1200];
+        snprintf(before, sizeof(before), "%s", joined);
+        apply_words(joined, sizeof(joined));
+        if (strcmp(before, joined)) {
+            char tmp[1200];
+            rlog("taught", joined);
+            snprintf(tmp, sizeof(tmp), "%s", joined);
+            tokenize(tmp);
+        }
+    }
     rlog("command", joined);
     if (test_mode) printf("command: [%s]\n", joined);
+    {                                             /* ১.৯.৬-১১: নিষিদ্ধ শব্দ — কিছুই নয় */
+        const char *bw = blocked_word(joined);
+        if (bw) {
+            rlog("refused", bw);
+            if (test_mode) { printf("-> refused (word \"%s\")\n", bw); return 1; }
+            snprintf(m1, sizeof(m1), "I do not do \"%s\" by voice", bw);
+            say(m1, NULL);
+            beep(0);
+            return 1;
+        }
+    }
 
-    if (!test_mode && user_command(joined)) return 1;
+    if (!test_mode && rule_check("my commands", 'a') != 'd' && user_command(joined)) return 1;
     if (has_phrase(joined, p_sleep)) {
         if (test_mode) { puts("-> stop listening"); return 1; }
         C.wake = 0; conf_save(&C);
@@ -823,6 +1012,11 @@ static int do_command(int from)
         beep(0);
         return 1;
     }
+    if ((any_word(w_vol) || (any_word(w_up) && ntok <= 2) || (any_word(w_down) && ntok <= 2)) &&
+        rule_check("volume", 'a') == 'd') {
+        say("Volume is not allowed by voice (Rozy's rules)", NULL);
+        return 1;
+    }
     if (any_word(w_vol) || (any_word(w_up) && ntok <= 2) || (any_word(w_down) && ntok <= 2)) {
         int v = mixer_get(), nv;
         char st[16];
@@ -842,12 +1036,20 @@ static int do_command(int from)
         return 1;
     }
     if (any_word(w_shot) || has_phrase(joined, p_shot)) {
-        if (test_mode) { puts("-> screenshot"); return 1; }
+        char r = rule_check("screenshot", 'a');
+        if (test_mode) { printf("-> screenshot%s\n", r == 'd' ? " (denied by rules)" : r == 'q' ? " (asks yes)" : ""); return 1; }
+        if (r == 'd') { say("Screenshots are not allowed by voice (Rozy's rules)", NULL); return 1; }
+        if (r == 'q') { snprintf(pend_wm, sizeof(pend_wm), "screenshot"); pend_app = -1; confirm_action = 'g';
+                        confirm_until = now_ms() + 9000; say("Take a screenshot? Say \"yes\"", NULL); beep(0); return 1; }
         wm_cmd("screenshot");
         return 1;
     }
     if (any_word(w_close) && (any_word(w_win) || ntok <= 2) && !any_word(w_open)) {
-        if (test_mode) { puts("-> close window"); return 1; }
+        char r = rule_check("close window", 'a');
+        if (test_mode) { printf("-> close window%s\n", r == 'd' ? " (denied by rules)" : r == 'q' ? " (asks yes)" : ""); return 1; }
+        if (r == 'd') { say("Closing windows is not allowed by voice (Rozy's rules)", NULL); return 1; }
+        if (r == 'q') { snprintf(pend_wm, sizeof(pend_wm), "close"); pend_app = -1; confirm_action = 'g';
+                        confirm_until = now_ms() + 9000; say("Close the window? Say \"yes\"", NULL); beep(0); return 1; }
         wm_cmd("close");
         say("Closing the window", "\xe0\xa6\x9c\xe0\xa6\xbe\xe0\xa6\xa8\xe0\xa6\xbe\xe0\xa6\xb2\xe0\xa6\xbe \xe0\xa6\xac\xe0\xa6\xa8\xe0\xa7\x8d\xe0\xa6\xa7 \xe0\xa6\x95\xe0\xa6\xb0\xe0\xa6\x9b\xe0\xa6\xbf");
         return 1;
@@ -879,7 +1081,27 @@ static int do_command(int from)
     }
     a = match_app(0);
     if (a >= 0) {
-        if (test_mode) { printf("-> open %s (%s)\n", apps[a].name, apps[a].run); return 1; }
+        char act[80], lname[64], r;
+        lower_trim(lname, sizeof(lname), apps[a].name);
+        snprintf(act, sizeof(act), "open %s", lname);
+        r = rule_check(act, apps[a].window ? 'a' : 'd');   /* ১.৯.৬-১১: টার্মিনালের প্রোগ্রাম ডিফল্টে নয় */
+        if (r == 'a' && !apps[a].window && !rule_exact_allow(act)) r = 'd';   /* "allow: open *" টার্মিনালে খাটে না */
+        if (test_mode) { printf("-> open %s (%s)%s\n", apps[a].name, apps[a].run, r == 'd' ? " (refused)" : r == 'q' ? " (asks yes)" : ""); return 1; }
+        if (r == 'd') {
+            rlog("refused", act);
+            snprintf(m1, sizeof(m1), apps[a].window ? "Opening %s is not allowed (Rozy's rules)"
+                                                    : "I do not start terminal programs like %s by voice", apps[a].name);
+            say(m1, NULL);
+            beep(0);
+            return 1;
+        }
+        if (r == 'q') {
+            pend_app = a; pend_wm[0] = 0; confirm_action = 'g'; confirm_until = now_ms() + 9000;
+            snprintf(m1, sizeof(m1), "Open %s? Say \"yes\"", apps[a].name);
+            say(m1, NULL);
+            beep(0);
+            return 1;
+        }
         open_app(a);
         snprintf(m1, sizeof(m1), "Opening %s", apps[a].name);
         snprintf(m2, sizeof(m2), "%s \xe0\xa6\x96\xe0\xa7\x81\xe0\xa6\xb2\xe0\xa6\x9b\xe0\xa6\xbf", apps[a].name);   /* … খুলছি */
@@ -888,6 +1110,7 @@ static int do_command(int from)
     }
     if (test_mode) { puts("-> not understood"); return 0; }
     if (cmd_quiet) return 0;
+    remember_unknown(joined);                     /* ১.৯.৬-১১: `rozy --teach`-এ শেখানো যায় */
     snprintf(m1, sizeof(m1), "I did not understand: %s", joined);
     snprintf(m2, sizeof(m2), "\xe0\xa6\xac\xe0\xa7\x81\xe0\xa6\x9d\xe0\xa6\xbf\xe0\xa6\xa8\xe0\xa6\xbf: %s", joined);   /* বুঝিনি: */
     say(m1, m2);
@@ -947,7 +1170,7 @@ static int pipe_start(void)
     av[k++] = bin; av[k++] = "-m"; av[k++] = mpath; av[k++] = "-l"; av[k++] = C.bangla ? "auto" : "en"; av[k++] = "-t"; av[k++] = thr;
     av[k++] = "--prompt";
     av[k++] = C.bangla ? "Hello Roz. \xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0\xa6\xbf \xe0\xa6\x86\xe0\xa6\x9b\xe0\xa7\x8b?"
-                       : "Hey Roz, open the files.";               /* ১.৯.৬-১০: শুধু ইংরেজি */
+                       : "Hey Roz, open Files, Calculator, Notepad, Settings.";   /* ১.৯.৬-১০/১১: শুধু ইংরেজি; নামের বানান ঠিক রাখতে */
     av[k++] = "--fast";
     av[k++] = "--gate-rel"; av[k++] = gate; av[k++] = "--gate"; av[k++] = "0.004";
     av[k++] = "--max-utt"; av[k++] = "8"; av[k++] = "--no-partial";
@@ -1067,7 +1290,12 @@ static void on_line(char *s)
         char act = confirm_action;
         confirm_action = 0;
         st_bn = has_bangla(text);
-        if (any_word(w_yes)) {
+        if (any_word(w_yes) && act == 'g') {      /* ১.৯.৬-১১: "ask" নিয়মের কাজ */
+            rlog("confirmed", pend_app >= 0 ? apps[pend_app].name : pend_wm);
+            if (pend_app >= 0) open_app(pend_app);
+            else if (pend_wm[0]) wm_cmd(pend_wm);
+            pend_app = -1; pend_wm[0] = 0;
+        } else if (any_word(w_yes)) {
             rlog("confirmed", act == 'p' ? "shutdown" : "restart");
             wm_cmd(act == 'p' ? "shutdown" : "restart");
         } else say("Cancelled", "\xe0\xa6\xac\xe0\xa6\xbe\xe0\xa6\xa4\xe0\xa6\xbf\xe0\xa6\xb2");
@@ -1156,6 +1384,7 @@ static int daemon_main(void)
     signal(SIGPIPE, SIG_IGN);
     conf_load(&C);
     load_apps();
+    load_rules();                             /* ১.৯.৬-১১ */
     rlog("start", C.wake ? "listening for the wake words" : "Win+V only");
     set_icon("rozy-off", "");
     panel_write();
@@ -1167,6 +1396,7 @@ static int daemon_main(void)
             sig_hup = 0;
             conf_load(&C);
             load_apps();
+            load_rules();                             /* ১.৯.৬-১১ */
             if (p_lis > 0 && (o.model != C.model || o.near != C.near)) pipe_stop();
             if (C.wake && p_lis <= 0) { pipe_fails = 0; pipe_start(); }
             if (!C.wake && p_lis > 0 && !ptt_active) pipe_stop();
@@ -1197,6 +1427,7 @@ static int daemon_main(void)
 
 /* ---------- Rozy-র জানালা ---------- */
 static void autostart_path(char *p, size_t n) { conf_path(p, n, "autostart/rozy.app"); }
+static void rules_template(const char *p);       /* ১.৯.৬-১১ (নিচে) */
 
 static int menu_main(void)
 {
@@ -1209,7 +1440,7 @@ static int menu_main(void)
     for (i = 0; i < 4; i++) { char p[300]; have[i] = model_file(i, p, sizeof(p)); }
     autostart_path(ap, sizeof(ap));
     start_with = access(ap, F_OK) == 0;
-    if (gfx_init_window("Rozy - voice commands", 560, 420) < 0) {
+    if (gfx_init_window("Rozy - voice commands", 560, 460) < 0) {
         fprintf(stderr, "rozy: needs the desktop\n");
         return 1;
     }
@@ -1306,6 +1537,14 @@ static int menu_main(void)
             spawn(line);
         }
         if (ui_do_button(u, x + 280, y, 140, 30, "What can I say?")) spawn("exec help rozy");
+        if (ui_do_button(u, x, y + 40, 150, 30, "Teach Rozy...")) spawn("exec rozy --teach");   /* ১.৯.৬-১১ */
+        if (ui_do_button(u, x + 160, y + 40, 120, 30, "Rules...")) {
+            char p[300];
+            conf_path(p, sizeof(p), "rozy-rules");
+            rules_template(p);
+            snprintf(line, sizeof(line), "exec notepad '%s'", p);
+            spawn(line);
+        }
         if (changed) {
             conf_save(&c);
             if (dp) kill(dp, SIGHUP);
@@ -1320,8 +1559,121 @@ static int menu_main(void)
     return 0;
 }
 
+/* ---------- ১.৯.৬-১১: শেখানো (rozy --teach) ---------- */
+static void rules_template(const char *p)
+{
+    FILE *f;
+    if (access(p, F_OK) == 0 || !(f = fopen(p, "w"))) return;
+    fprintf(f, "# Rozy's rules (help rozy). One per line:\n"
+               "#   allow: ACTION   deny: ACTION   ask: ACTION   (ask = Rozy asks \"yes\" first)\n"
+               "#   deny-word: WORD   (never act when this word is heard)   allow-word: WORD\n"
+               "# ACTION: open APP-NAME (or open *), close window, screenshot, volume, my commands\n"
+               "# Terminal programs (Self-test, Shell, kmon ...) never start by voice unless allowed by name.\n"
+               "# deny: open terminal\n# ask: close window\n# allow: open self-test\n# deny-word: format\n");
+    fclose(f);
+}
+
+static int teach_main(void)
+{
+    ui_ctx U, *u = &U;
+    char up[300], wp[300], rp[300];
+    static char phr[20][200], tgt[120][80];
+    const char *pl[20], *tl[120];
+    int np = 0, nt = 0, psel = 0, ptop = 0, tsel = 0, ttop = 0, i, reload = 1;
+    char msg[200] = "";
+    conf_path(up, sizeof(up), "rozy-unknown");
+    conf_path(wp, sizeof(wp), "rozy-words");
+    conf_path(rp, sizeof(rp), "rozy-rules");
+    load_apps();
+    for (i = 0; i < napps && nt < 110; i++)
+        if (apps[i].window) {
+            char ln[64];
+            lower_trim(ln, sizeof(ln), apps[i].name);
+            snprintf(tgt[nt++], sizeof(tgt[0]), "open %s", ln);
+        }
+    {
+        static const char *const acts[] = { "close window", "take a screenshot", "volume up", "volume down", "mute",
+                                            "what time is it", "what is the date", "stop listening", NULL };
+        for (i = 0; acts[i] && nt < 120; i++) snprintf(tgt[nt++], sizeof(tgt[0]), "%s", acts[i]);
+    }
+    for (i = 0; i < nt; i++) tl[i] = tgt[i];
+    if (gfx_init_window("Teach Rozy", 640, 440) < 0) { fprintf(stderr, "rozy: needs the desktop\n"); return 1; }
+    ui_init(u);
+    while (ui_run(u)) {
+        gfx_surface *s = u->s;
+        const struct ui_theme *T = ui_theme_get();
+        int W = u->w, H = u->h, x = 16, y = 14, lw = (W - 48) / 2;
+        if (reload) {                             /* না-বোঝা কথা, নতুনটা আগে */
+            FILE *f = fopen(up, "r");
+            char line[200], tmp[20][200];
+            int n = 0;
+            reload = 0;
+            while (f && fgets(line, sizeof(line), f) && n < 20) { line[strcspn(line, "\r\n")] = 0; if (line[0]) snprintf(tmp[n++], 200, "%s", line); }
+            if (f) fclose(f);
+            np = n;
+            for (i = 0; i < n; i++) { snprintf(phr[i], 200, "%s", tmp[n - 1 - i]); pl[i] = phr[i]; }
+            if (psel >= np) psel = np ? np - 1 : 0;
+        }
+        gfx_fill_rect(s, 0, 0, W, H, T->window_bg);
+        gfx_text(s, NULL, x, y, "Rozy did not understand these. Choose one, choose what it meant, Save.", T->text);
+        y += 26;
+        gfx_text(s, NULL, x, y, "What you said", T->text_dim);
+        gfx_text(s, NULL, x + lw + 16, y, "It meant", T->text_dim);
+        y += 20;
+        if (np) ui_do_list(u, x, y, lw, H - y - 96, pl, np, &psel, &ptop);
+        else gfx_text(s, NULL, x + 8, y + 8, "(nothing yet)", T->text_dim);
+        ui_do_list(u, x + lw + 16, y, lw, H - y - 96, tl, nt, &tsel, &ttop);
+        y = H - 84;
+        if (msg[0]) gfx_text(s, NULL, x, y, msg, T->accent);
+        y += 24;
+        if (ui_do_button(u, x, y, 110, 30, "Save") && np && psel < np && tsel < nt) {
+            FILE *f = fopen(wp, "a");
+            if (f) {
+                fprintf(f, "%s = %s\n", tgt[tsel], phr[psel]);
+                fclose(f);
+                snprintf(msg, sizeof(msg), "Saved: \"%.60s\" = %s", phr[psel], tgt[tsel]);
+            }
+            {                                     /* তালিকা থেকে সরানো */
+                FILE *g = fopen(up, "w");
+                for (i = np - 1; g && i >= 0; i--) if (i != psel) fprintf(g, "%s\n", phr[i]);
+                if (g) fclose(g);
+            }
+            if (daemon_pid()) kill(daemon_pid(), SIGHUP);
+            reload = 1;
+        }
+        if (ui_do_button(u, x + 120, y, 110, 30, "Forget") && np && psel < np) {
+            FILE *g = fopen(up, "w");
+            for (i = np - 1; g && i >= 0; i--) if (i != psel) fprintf(g, "%s\n", phr[i]);
+            if (g) fclose(g);
+            reload = 1;
+        }
+        if (ui_do_button(u, x + 240, y, 170, 30, "Taught words...")) {
+            char c[400];
+            FILE *f;
+            if (access(wp, F_OK) != 0 && (f = fopen(wp, "w"))) {
+                fprintf(f, "# Rozy's taught words (help rozy):  real words = how whisper wrote it, other spelling\n"
+                           "# open calculator = open the calcu later\n");
+                fclose(f);
+            }
+            snprintf(c, sizeof(c), "exec notepad '%s'", wp);
+            spawn(c);
+        }
+        if (ui_do_button(u, x + 420, y, 120, 30, "Rules...")) {
+            char c[400];
+            rules_template(rp);
+            snprintf(c, sizeof(c), "exec notepad '%s'", rp);
+            spawn(c);
+        }
+        if (u->key == 27) ui_quit(u);
+        while (waitpid(-1, NULL, WNOHANG) > 0) { }
+    }
+    gfx_quit();
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--teach")) return teach_main();   /* ১.৯.৬-১১ */
     if (argc > 1 && !strcmp(argv[1], "--menu")) return menu_main();
     if (argc > 1 && !strcmp(argv[1], "--stop")) {
         pid_t p = daemon_pid();
@@ -1333,6 +1685,7 @@ int main(int argc, char **argv)
         char t[1100];
         test_mode = 1;
         load_apps();
+        load_rules();                             /* ১.৯.৬-১১ */
         while (f && fgets(t, sizeof(t), f)) {
             int w;
             t[strcspn(t, "\r\n")] = 0;
@@ -1352,6 +1705,7 @@ int main(int argc, char **argv)
         char t[1100];
         test_mode = 1;
         load_apps();
+        load_rules();                             /* ১.৯.৬-১১ */
         snprintf(t, sizeof(t), "%s", argv[2]);
         to_bangla(t);
         tokenize(t);
@@ -1365,7 +1719,8 @@ int main(int argc, char **argv)
                "       rozy --menu     Rozy's window (on/off, model, distance, start with rozOS)\n"
                "       rozy --stop     stop Rozy\n"
                "       rozy --test \"hello roz open files\"   show what Rozy would do\n"
-               "       rozy --test-file FILE   the same for every line of FILE\n");
+               "       rozy --test-file FILE   the same for every line of FILE\n"
+               "       rozy --teach    teach Rozy what it did not understand; rules\n");
         return 0;
     }
     if (daemon_pid()) {                           /* আগে থেকেই চলছে: জানালা */

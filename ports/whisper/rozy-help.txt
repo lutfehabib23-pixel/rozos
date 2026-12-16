@@ -48,6 +48,27 @@ In one breath works too: "Hello Roz, open the calculator".
 The command runs like in a terminal. Rozy never runs your spoken words as a
 command by itself - only the lines in this file and the list above.
 
+== Safety: what Rozy never does ==
+Rozy does nothing when it hears words like delete, remove, rm, erase, format,
+grep, kill, install, uninstall, chmod, mv, rename, dd, test, script, shell,
+command ("I do not do ... by voice"). Programs that run in a terminal (Start
+menu entries without a window: Self-test, Shell, kmon, rozpkg ...) never
+start by voice. Your own rules: Rozy's window > Rules... (~/.config/rozy-rules):
+  deny: open terminal          never open it
+  ask: close window            ask "yes" first
+  allow: open self-test        a terminal program by its exact name
+  deny-word: format            never act when this word is heard
+  allow-word: install          take a word off the list above
+ACTION: open NAME (or open *), close window, screenshot, volume, my commands.
+
+== Teaching Rozy ==
+whisper writes words in different ways ("calcu later", "phials"). Whatever
+Rozy did not understand is kept: Rozy's window > Teach Rozy... - choose what
+you said on the left, what it meant on the right, Save. Next time Rozy
+understands it. The taught words are in ~/.config/rozy-words:
+  open calculator = open the calcu later
+  open files = open phials
+
 == Distance ==
 Rozy only wakes whisper for sounds clearly louder than the quiet noise of
 your room (whisper 1.9.6-9: measured all the time, so a quiet microphone
