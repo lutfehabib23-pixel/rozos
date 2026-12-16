@@ -28,6 +28,11 @@ systemd, /proc, dlopen or shared libraries. Follow these rules exactly:
     codes (colours, cursor moves, mouse reports).
  6. Long work (network, big files) must not freeze a window: use a
     pthread, or ui's tick (u.tick_ms) and do the work in small parts.
+ 7. A modern look (like Windows 11 / the rozOS apps): colours only from
+    ui_theme_get() (there are dark AND light themes), smooth round shapes
+    ug_fill_rrect / ug_fill_circle, soft ug_shadow, glass ug_acrylic, line
+    icons ug_glyph (<rozglyph.h>, in librozui), smooth fonts
+    gfx_font_system(0, px). Read the page "rozglyph" first.
  7. Never touch other users' or system files unless the user asked:
     write in /home or /tmp. Do not write to raw disks (/dev/nvme*,
     /dev/sd*) or use rozos_diskwrite unless that is the whole point.
@@ -46,7 +51,11 @@ systemd, /proc, dlopen or shared libraries. Follow these rules exactly:
 - rozOS libraries:
     librozgfx  - window, pixels, images (PNG/JPG/BMP/GIF), fonts, events
     librozui   - buttons, lists, text boxes, text areas, menus, sliders,
-                 dialogs (message box, input, open/save file)
+                 dialogs (message box, input, open/save file), page list
+                 (ui_do_nav), Trash, picture thumbnails (rozthumb.h)
+    rozglyph   - (in librozui, <rozglyph.h>) the modern look: smooth
+                 rounded shapes, soft shadows, glass (Acrylic), line icons,
+                 Windows 11 menus
     librozhttp - HTTP/HTTPS client (TLS 1.3), POST, cookies, gzip
                  (+ -lbearssl); zlib (-lz); sqlite3; rozlock (encrypted
                  folders); rozos.h (system info, processes, network info,

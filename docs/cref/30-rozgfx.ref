@@ -90,12 +90,13 @@ int main(void)
 @end
 
 @entry gfx_screen
-@also gfx_width gfx_height gfx_present gfx_present_rect back-buffer double-buffering
+@also gfx_width gfx_height gfx_present gfx_present_rect gfx_present_serial back-buffer double-buffering
 @header rozgfx.h
 @syntax gfx_surface *gfx_screen(void);
 @syntax int gfx_width(void);     int gfx_height(void);
 @syntax void gfx_present(void);
 @syntax void gfx_present_rect(int x, int y, int w, int h);
+@syntax unsigned long gfx_present_serial(void);
 @summary The drawing surface of the screen/window, and showing it.
 @desc
 You never draw straight on the visible screen: gfx_screen gives a back
@@ -103,6 +104,10 @@ buffer, and gfx_present copies it to the screen in one go, so nothing
 flickers. gfx_present_rect copies only one rectangle - faster when only a
 small part changed. gfx_width/gfx_height give the current size (it
 changes after GFX_EV_RESIZE).
+gfx_present_serial (0.36.13+) counts how often gfx_present /
+gfx_present_rect were called - compare two values to know whether
+anything was shown in between (librozui uses it to show only the changed
+part of a window).
 @returns
 The surface; the size in pixels.
 @see gfx_init gfx_surface_new

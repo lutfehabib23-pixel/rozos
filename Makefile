@@ -195,7 +195,7 @@ CA_PEM       := $(BUILD)/ssl/certs.pem
 # (debug তথ্য ছাড়া কপি — libbearssl.a 4.5 MB থেকে অনেক ছোট হয়)
 DEV_LIBS     := $(BUILD)/devlib/librozhttp.a $(BUILD)/devlib/librozgfx.a $(BUILD)/devlib/librozui.a $(BUILD)/devlib/librozgame.a $(BUILD)/devlib/librozcref.a $(BUILD)/devlib/librozlock.a $(if $(HAVE_BEARSSL),$(BUILD)/devlib/libbearssl.a) \
                 $(if $(wildcard ports/lua/src/lua.h),$(BUILD)/devlib/liblua.a) $(if $(wildcard ports/zlib/src/zlib.h),$(BUILD)/devlib/libz.a)
-DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
+DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
 
 # ধাপ ১১: kernel-এর সোর্স rozOS-এর /usr/src/rozos-এ — ভেতরে `make` (pdpmake + tcc) দিয়ে বিল্ড।
 # সেখানকার Makefile হোস্টে toolchain/gen-kernel-mk.sh বানায় (ফাইলের তালিকা এখানের সাথে মেলে)।
@@ -338,7 +338,7 @@ AI_GAMES_DOC := $(BUILD)/rozos-for-games-ai.txt
 AI_SYS_DOC   := $(BUILD)/rozos-for-system-ai.txt
 AI_DOC       := $(AI_GAMES_DOC) $(AI_SYS_DOC)
 AI_GAMES_HDR := userland/lib/rozgame.h userland/lib/rozgfx.h userland/lib/rozui.h
-AI_SYS_HDR   := userland/lib/rozui.h userland/lib/rozgfx.h libc/include/rozos.h
+AI_SYS_HDR   := userland/lib/rozui.h userland/lib/rozgfx.h userland/lib/rozglyph.h libc/include/rozos.h
 AI_GAMES_REF := $(filter $(addprefix docs/cref/,00-% 10-% 11-% 12-% 13-% 14-% 15-% 23-% 30-% 31-% 32-% 34-%),$(CREF_FILES))
 AI_SYS_REF   := $(filter-out $(addprefix docs/cref/,32-% 34-%),$(CREF_FILES))
 EXAMPLE_SRC_FILES := userland/bin/smptest.c
@@ -1161,7 +1161,7 @@ CREF_COVER ?= stdio.h stdlib.h string.h strings.h ctype.h math.h time.h \
   termios.h pty.h regex.h wchar.h wctype.h locale.h langinfo.h iconv.h getopt.h fnmatch.h glob.h libgen.h \
   pwd.h grp.h syslog.h search.h utime.h dlfcn.h err.h fenv.h inttypes.h \
   rozgfx.h rozui.h rozbn.h rozgame.h rozhttp.h rozos.h rozcref.h sys/statvfs.h sys/statfs.h sys/sysinfo.h \
-  rozlock.h sys/sysmacros.h memory.h
+  rozlock.h sys/sysmacros.h memory.h rozglyph.h rozthumb.h
 # ধাপ ১৯গ: rozOS-এর লাইব্রেরি (rozgfx, rozui, rozgame, rozhttp, rozcref) আর Lua/zlib-এর পাতাও;
 # উদাহরণে যে হেডার আছে সেই অনুযায়ী লাইব্রেরি যোগ হয় (--autolib)
 # ধাপ ১৯ছ: SQLite প্যাকেজ (./ports/packages/build-sqlite.sh) বানানো থাকলে তার পাতার উদাহরণও চলে
@@ -1170,6 +1170,7 @@ CREF_INCLUDE := libc/include userland/lib $(if $(wildcard ports/lua/src/lua.h),p
   $(if $(wildcard $(SQLITE_PKG)/usr/include/sqlite3.h),$(SQLITE_PKG)/usr/include)
 DL := $(BUILD)/devlib
 CREF_AUTOLIB := rozui.h=$(DL)/librozui.a,$(DL)/librozgame.a,$(DL)/librozgfx.a rozbn.h=$(DL)/librozui.a,$(DL)/librozgfx.a \
+  rozglyph.h=$(DL)/librozui.a,$(DL)/librozgfx.a rozthumb.h=$(DL)/librozui.a,$(DL)/librozgfx.a \
   rozgame.h=$(DL)/librozgame.a,$(DL)/librozgfx.a rozgfx.h=$(DL)/librozgfx.a rozcref.h=$(DL)/librozcref.a \
   rozhttp.h=$(DL)/librozhttp.a$(if $(HAVE_BEARSSL),$(comma)$(DL)/libbearssl.a) \
   lua.h=$(DL)/liblua.a lauxlib.h=$(DL)/liblua.a zlib.h=$(DL)/libz.a \

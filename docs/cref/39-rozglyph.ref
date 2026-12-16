@@ -1,0 +1,314 @@
+# rozOS C reference - rozglyph: a modern look - smooth shapes, line icons, glass (Acrylic), soft
+# shadows and Windows 11 menus (rozOS 0.36.5+)
+# #include <rozglyph.h>   build: tcc prog.c -lrozui -lrozgfx -lm -o prog
+# Part of librozui. rozwm (tray, right-click menus) and ui_popup_menu use it.
+
+@entry rozglyph
+@also rozglyph.h modern-ui modern-look fluent windows-11-look glass glass-effect smooth antialias
+@header rozglyph.h
+@summary How to make a modern-looking rozOS program (round corners, glass, shadows, smooth icons).
+@desc
+The plain librozgfx shapes (gfx_line, gfx_circle, gfx_fill_rect) have hard,
+jagged edges. For a modern program (like Mail, Settings, Files, rozVoice):
+1. Colours only from the theme: t = ui_theme_get() - t->window_bg, t->text,
+   t->text_dim, t->face, t->face_hover, t->accent, t->select, t->field.
+   t->radius > 0 means a modern theme (round corners); t->flat = no 3D.
+   Never a fixed white text: there is a light theme too.
+2. Smooth shapes: ug_fill_rrect (card, button, chip), ug_stroke_rrect
+   (border), ug_fill_circle (avatar, dot, toggle knob) - each edge pixel gets
+   only the part the shape covers, so curves are smooth at any size.
+   gfx_fill_round_rect / gfx_round_rect also round, but without smoothing.
+3. Depth: ug_shadow under cards, popups and dialogs (a soft blurred shadow).
+4. Glass (Acrylic, "Mica"): ug_acrylic blurs the picture behind a panel and
+   tints it - the frosted-glass look of the Windows 11 menus. Draw it, then
+   a thin border (ug_stroke_rrect) and your content on top.
+   Half-transparent colours: GFX_RGBA(r,g,b,a) with gfx_fill_rect_alpha or
+   gfx_blend_pixel; ug_mix(a, b, pct) mixes two theme colours (hover tints).
+5. Icons: ug_glyph draws thin line icons (Fluent style) in any size and
+   colour - UG_SAVE, UG_COPY, UG_SEARCH, UG_SETTINGS ... ; ui_draw_icon draws
+   the picture icons of programs and file types.
+6. Text: gfx_font_system(0, px) gives the system font (the one chosen in
+   Settings) in any size, smooth (FreeType); keep one font per size, made
+   once. gfx_font_ui() is the normal UI font, gfx_text(s, NULL, ...) uses it.
+7. Menus: ui_popup_menu already looks like Windows 11 (glass, icons from the
+   labels, shortcuts, submenus); ug_menu_* if you draw your own.
+8. Only redraw what changes: ui_run redraws when something happens; with
+   u->tick_ms for animations.
+@see ug_fill_rrect ug_shadow ug_acrylic ug_glyph ug_menu_frame ui_theme_get gfx_font_system
+@check compile
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+/* a modern card: soft shadow, round smooth corners, line icon, accent button */
+int main(void)
+{
+    ui_ctx ui;
+    gfx_font *big;
+    if (gfx_init_window("Modern card", 420, 260) < 0) return 1;
+    ui_init(&ui);
+    big = gfx_font_system(0, 20);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        int hover;
+        gfx_clear(ui.s, t->window_bg);
+        ug_shadow(ui.s, 30, 30, 360, 180, 12, 16, 60);                 /* depth */
+        ug_fill_rrect(ui.s, 30, 30, 360, 180, 12, t->field);            /* the card */
+        ug_stroke_rrect(ui.s, 30, 30, 360, 180, 12, ug_mix(t->field, t->text, 12));
+        ug_glyph(ui.s, UG_DOWNLOAD, 50, 50, 32, t->accent);             /* line icon */
+        gfx_text(ui.s, big ? big : NULL, 96, 54, "Updates ready", t->field_text);
+        gfx_text(ui.s, NULL, 96, 84, "3 packages can be updated.", t->text_dim);
+        hover = ui_hover(&ui, 250, 150, 120, 36);
+        ug_fill_rrect(ui.s, 250, 150, 120, 36, 6, hover ? ug_mix(t->accent, 0xFFFFFFFF, 15) : t->accent);
+        ui_label_center(ui.s, 250, 150, 120, 36, "Update", 0xFFFFFFFF);
+        if (ui_clicked(&ui, 250, 150, 120, 36)) ui_msgbox("Card", "Updating...", UI_MB_OK);
+    }
+    if (big) gfx_font_free(big);
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_fill_rrect
+@also ug_stroke_rrect ug_fill_circle ug_mix rounded-rectangle smooth-shapes
+@header rozglyph.h
+@syntax void ug_fill_rrect(gfx_surface *s, int x, int y, int w, int h, int r, uint32_t c);
+@syntax void ug_stroke_rrect(gfx_surface *s, int x, int y, int w, int h, int r, uint32_t c);
+@syntax void ug_fill_circle(gfx_surface *s, float cx, float cy, float r, uint32_t c);
+@syntax uint32_t ug_mix(uint32_t a, uint32_t b, int pct);
+@summary Smooth (anti-aliased) rounded rectangles and circles; mixing two colours.
+@desc
+ug_fill_rrect fills a rectangle with corners of radius r (r 0 = square);
+ug_stroke_rrect draws its 1-pixel border; ug_fill_circle a disc (centre and
+radius may be fractions - for small dots and toggle knobs). Every edge
+pixel is blended by how much of it the shape covers (signed distance), so
+there are no jagged steps. A colour with alpha 0 counts as fully opaque;
+GFX_RGBA(r,g,b,128) is half transparent.
+ug_mix(a, b, pct) gives the colour pct% of the way from a to b - for hover
+and pressed shades of theme colours (ug_mix(t->face, t->text, 10)).
+@returns
+ug_mix: the mixed colour.
+@see rozglyph ug_shadow gfx_fill_round_rect gfx_blend_pixel
+@check compile
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+int main(void)
+{
+    ui_ctx ui;
+    int on = 1;
+    if (gfx_init_window("Toggle", 240, 120) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        gfx_clear(ui.s, t->window_bg);
+        /* a Windows 11 toggle switch */
+        ug_fill_rrect(ui.s, 40, 44, 44, 22, 11, on ? t->accent : ug_mix(t->window_bg, t->text, 25));
+        ug_fill_circle(ui.s, on ? 73.0f : 51.0f, 55.0f, 7.0f, 0xFFFFFFFF);
+        gfx_text(ui.s, NULL, 96, 47, on ? "On" : "Off", t->text);
+        if (ui_clicked(&ui, 40, 44, 44, 22)) on = !on;
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_shadow
+@also shadow drop-shadow soft-shadow elevation
+@header rozglyph.h
+@syntax void ug_shadow(gfx_surface *s, int x, int y, int w, int h, int r, int blur, int alpha);
+@summary A soft shadow around a rounded box - makes cards, popups and dialogs float.
+@desc
+Draws a blurred dark shadow for the box (x, y, w, h) with corner radius r:
+blur = how far it fades out (pixels, 8..20 looks good), alpha = how dark
+(0..255, 40..80 for a soft look). Draw the shadow first, then the box
+(ug_fill_rrect) on top. The shadow reaches blur pixels outside the box -
+keep room for it (and redraw that area too).
+@returns
+Nothing.
+@see ug_fill_rrect ug_acrylic rozglyph
+@check compile
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+int main(void)
+{
+    ui_ctx ui;
+    if (gfx_init_window("Shadow", 300, 200) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        gfx_clear(ui.s, t->window_bg);
+        ug_shadow(ui.s, 60, 50, 180, 100, 10, 14, 70);
+        ug_fill_rrect(ui.s, 60, 50, 180, 100, 10, t->field);
+        ui_label_center(ui.s, 60, 50, 180, 100, "I float", t->field_text);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_acrylic
+@also acrylic mica frosted-glass blur glass-panel transparent-panel
+@header rozglyph.h
+@syntax gfx_surface *ug_acrylic(const gfx_surface *src, int x, int y, int w, int h, uint32_t tint, int tint_pct);
+@summary The glass (Acrylic) effect: a heavily blurred, tinted copy of what is behind a panel.
+@desc
+Takes the part (x, y, w, h) of src - what lies behind your panel, usually
+your own window surface u->s before you draw the panel - blurs it strongly
+and mixes it with tint (tint_pct %, 60..80 for a readable panel; use the
+theme colour t->window_bg or t->face). Returns a NEW surface of w x h:
+blit it (gfx_blit) where the panel goes, then draw a thin border and your
+content on top; free it with gfx_surface_free (or keep it while the
+background does not change - blurring costs time, do not make one every
+frame for big areas). NULL if there is no memory.
+rozwm draws its menus and the start menu this way.
+@returns
+A new surface, or NULL.
+@see ug_menu_frame ug_shadow gfx_blit gfx_surface_free rozglyph
+@check compile
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+/* a glass panel over a colourful background */
+int main(void)
+{
+    ui_ctx ui;
+    if (gfx_init_window("Glass", 360, 240) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        gfx_surface *glass;
+        int i;
+        for (i = 0; i < 12; i++)                       /* some background to blur */
+            gfx_fill_rect(ui.s, i * 30, 0, 30, ui.h, GFX_RGB(40 + i * 17, 90, 200 - i * 12));
+        ug_shadow(ui.s, 60, 50, 240, 140, 8, 14, 70);
+        glass = ug_acrylic(ui.s, 60, 50, 240, 140, t->window_bg, 70);
+        if (glass) {
+            gfx_blit(ui.s, 60, 50, glass, 0, 0, glass->w, glass->h);
+            gfx_surface_free(glass);
+        }
+        ug_stroke_rrect(ui.s, 60, 50, 240, 140, 8, ug_mix(t->window_bg, t->text, 18));
+        ui_label_center(ui.s, 60, 50, 240, 140, "Acrylic glass", t->text);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_glyph
+@also ug_glyph_for_label ug_wifi ug_speaker line-icons fluent-icons UG_NONE UG_ADD UG_FOLDER UG_FOLDER_OPEN UG_FILE UG_FILE_TEXT UG_CODE UG_GLOBE UG_DOC UG_OPEN UG_CUT UG_COPY UG_PASTE UG_RENAME UG_DELETE UG_REMOVE UG_LOCK UG_UNLOCK UG_EYE UG_EYE_OFF UG_PIN UG_IMAGE UG_SETTINGS UG_REFRESH UG_INFO UG_SAVE UG_CLOSE UG_UNDO UG_REDO UG_SELECT UG_SEARCH UG_PRINT UG_ZOOM_IN UG_ZOOM_OUT UG_HELP UG_TERMINAL UG_PLAY UG_DOWNLOAD UG_SORT UG_VIEW UG_ROTATE UG_SHARE UG_APPS UG_LAN UG_USB UG_BLUETOOTH UG_MIC UG_XMARK UG_SPEAKER UG_CHEVRON UG_COUNT
+@header rozglyph.h
+@syntax void ug_glyph(gfx_surface *s, int id, int x, int y, int size, uint32_t c);
+@syntax void ug_wifi(gfx_surface *s, int x, int y, int size, int level, uint32_t c_on, uint32_t c_off);
+@syntax void ug_speaker(gfx_surface *s, int x, int y, int size, int level, uint32_t c, uint32_t c_mute);
+@syntax int  ug_glyph_for_label(const char *label);
+@summary Thin, smooth line icons (Windows 11 / Fluent style) in any size and colour.
+@desc
+ug_glyph draws icon id (UG_SAVE, UG_COPY, UG_SEARCH, UG_SETTINGS, UG_FOLDER,
+UG_DELETE, UG_UNDO, UG_PLAY, UG_DOWNLOAD, UG_MIC ... - see the list above)
+with its top-left at (x, y), size x size pixels (16, 20, 24, 32 ... all
+sharp: the icons are lines, arcs and circles measured per pixel), in colour
+c - use t->text, or t->accent for the active one.
+ug_wifi draws the Wi-Fi fan with level 0..4 bars in c_on, the rest c_off.
+ug_speaker draws a speaker: level -1 = muted (a cross in c_mute), 0 = no
+waves, 1..3 waves. ug_glyph_for_label picks an icon for a menu text ("New",
+"Copy", "Paste", "Settings...", "Delete" ...), UG_NONE if it knows none.
+@returns
+ug_glyph_for_label: an icon id or UG_NONE.
+@see rozglyph ui_draw_icon ug_menu_row
+@check compile
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+int main(void)
+{
+    static const int ids[] = { UG_SAVE, UG_COPY, UG_PASTE, UG_SEARCH, UG_SETTINGS, UG_DELETE, UG_UNDO, UG_PLAY };
+    ui_ctx ui;
+    if (gfx_init_window("Line icons", 420, 140) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        int i;
+        gfx_clear(ui.s, t->window_bg);
+        for (i = 0; i < 8; i++) {
+            ug_glyph(ui.s, ids[i], 20 + i * 48, 20, 24, t->text);       /* 24 px */
+            ug_glyph(ui.s, ids[i], 24 + i * 48, 70, 16, t->accent);     /* 16 px */
+        }
+        ug_wifi(ui.s, 20, 100, 20, 3, t->text, t->text_dim);
+        ug_speaker(ui.s, 60, 100, 20, 2, t->text, t->accent);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_menu_frame
+@also ug_menu_colors ug_menu_acrylic ug_menu_row ug_menu_sep ug_menu_width UG_MENU_ROW UG_MENU_SEP UG_MENU_PAD UG_MENU_R UG_MENU_SHADOW windows-11-menu own-menu
+@header rozglyph.h
+@syntax void ug_menu_colors(struct ug_menu_colors *c);
+@syntax gfx_surface *ug_menu_acrylic(const gfx_surface *src, int x, int y, int w, int h);
+@syntax void ug_menu_frame(gfx_surface *s, int x, int y, int w, int h, const gfx_surface *acr);
+@syntax void ug_menu_row(gfx_surface *s, int x, int y, int w, const char *label, const char *shortcut, int hover, int disabled, int submenu, int glyph);
+@syntax void ug_menu_sep(gfx_surface *s, int x, int y, int w);
+@syntax int  ug_menu_width(const char *label, const char *shortcut, int submenu);
+@summary Draw your own Windows 11-style menu or flyout (glass, shadow, rows with icons).
+@desc
+Most programs just call ui_popup_menu, which uses these. To draw a menu or
+flyout yourself:
+1. Size: rows of UG_MENU_ROW (32) pixels, separators UG_MENU_SEP (9),
+   UG_MENU_PAD (5) around, corners UG_MENU_R (8); the width = the largest
+   ug_menu_width(label, shortcut, submenu) + 2 * UG_MENU_PAD.
+2. acr = ug_menu_acrylic(screen, x, y, w, h) - the glass of what is behind
+   (NULL = plain background); free it with gfx_surface_free when the menu
+   closes.
+3. ug_menu_frame(s, x, y, w, h, acr): shadow (UG_MENU_SHADOW pixels outside
+   - redraw that area too), glass, rounded border.
+4. For each row ug_menu_row(s, x + UG_MENU_PAD, row_y, w - 2*UG_MENU_PAD,
+   label, shortcut, hover, disabled, submenu, glyph) - glyph -2 = pick an
+   icon from the label (ug_glyph_for_label), UG_NONE = none; submenu draws
+   ">". ug_menu_sep draws a separator line.
+ug_menu_colors fills struct ug_menu_colors { bg, border, hover, text, dim,
+hover_text, tint_pct } from the current theme.
+@returns
+ug_menu_acrylic: a new surface or NULL; ug_menu_width: pixels.
+@see ui_popup_menu ug_acrylic ug_glyph rozglyph
+@check compile
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+int main(void)
+{
+    static const char *const labels[] = { "New", "Open...", "Save", "-", "Settings..." };
+    static const char *const keys[] = { "Ctrl+N", "Ctrl+O", "Ctrl+S", NULL, NULL };
+    ui_ctx ui;
+    if (gfx_init_window("My menu", 360, 260) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        int i, w = 0, h = 2 * UG_MENU_PAD, x = 40, y = 30, ry;
+        gfx_clear(ui.s, t->window_bg);
+        for (i = 0; i < 5; i++) {
+            int mw = labels[i][0] == '-' ? 0 : ug_menu_width(labels[i], keys[i], 0);
+            if (mw > w) w = mw;
+            h += labels[i][0] == '-' ? UG_MENU_SEP : UG_MENU_ROW;
+        }
+        w += 2 * UG_MENU_PAD;
+        ug_menu_frame(ui.s, x, y, w, h, NULL);
+        ry = y + UG_MENU_PAD;
+        for (i = 0; i < 5; i++) {
+            if (labels[i][0] == '-') { ug_menu_sep(ui.s, x + UG_MENU_PAD, ry, w - 2 * UG_MENU_PAD); ry += UG_MENU_SEP; continue; }
+            ug_menu_row(ui.s, x + UG_MENU_PAD, ry, w - 2 * UG_MENU_PAD, labels[i], keys[i],
+                        ui_hover(&ui, x, ry, w, UG_MENU_ROW), 0, 0, -2);
+            ry += UG_MENU_ROW;
+        }
+    }
+    gfx_quit();
+    return 0;
+}
+@end

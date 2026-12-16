@@ -1,0 +1,42 @@
+# rozSheets - the spreadsheet (rozsheets package)
+A spreadsheet like Excel: Start > Office > rozSheets, or `rozsheets [FILE]`.
+Files: .rsh (its own format), .csv, and Excel .xlsx (open). Author: Abu Hurairah.
+Needs: rozpkg install rozsheets
+
+== The grid ==
+1000 rows x 52 columns (A..AZ) per sheet, up to 64 sheets in a workbook.
+Click a cell and type: a number, text, TRUE/FALSE or a formula that starts
+with = (=A1*2, =SUM(A1:A9)). Enter / Tab move on, Esc cancels, F2 edits.
+The formula bar shows the cell; the name box (left) jumps: type B20, Enter.
+
+== Formulas ==
++ - * / ^ & % = <> < > <= >=, references A1 $A$1, ranges A1:B9, other
+sheets Sheet2!A1 or 'My data'!A1:B9.
+Functions: SUM AVERAGE MIN MAX COUNT COUNTA IF AND OR NOT ROUND ABS SQRT
+POWER MOD INT LEN UPPER LOWER CONCAT CONCATENATE LEFT RIGHT MID TRIM TODAY
+NOW SUMIF COUNTIF VLOOKUP IFERROR PI.
+Errors: #DIV/0! #REF! #NAME? #VALUE! #NUM! #N/A #CIRC! (a cell uses itself).
+
+== Keys ==
+  Arrows, Shift+arrows select; Ctrl+arrows jump to the edge of the data
+  Ctrl+Home A1, Ctrl+End last used cell, PgUp / PgDn
+  Ctrl+PgUp / Ctrl+PgDn previous / next sheet, F11 new sheet
+  Ctrl+C / X / V copy, cut, paste      Ctrl+D / Ctrl+R fill down / right
+  Ctrl+Z / Ctrl+Y undo, redo           Ctrl+G go to, Ctrl+A select all
+  Ctrl+B bold, Ctrl+U underline, Ctrl+F find, F9 calculate, F10 File menu
+  Ctrl+N new, Ctrl+O open, Ctrl+S save, F12 save as, Ctrl+Q quit
+  Ctrl+wheel zoom (50..200 %), F1 this list
+Right-click cells, row / column headers or sheet tabs for more.
+
+== Ribbon ==
+File, Home (clipboard, font, colours, borders, alignment, number formats,
+styles, format as table, conditional formatting, cells, editing), Insert,
+Formulas, Data (sort, remove duplicates, find / replace), View (freeze
+panes, gridlines, headings, formula bar, zoom), Help. AutoSave (top left)
+saves after every change once the file has a name.
+
+== Without a window ==
+  rozsheets -c IN OUT     convert .rsh / .csv / .xlsx -> .rsh / .csv
+  rozsheets -T            engine self-test
+Source: /usr/src/rozsheets (make = TCC, make CC=gcc, make install)
+See also: help rozword

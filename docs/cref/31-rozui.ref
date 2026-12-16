@@ -817,3 +817,143 @@ int main(void)
     return 0;
 }
 @end
+
+@entry ui_do_nav
+@also navigation sidebar pages settings-list
+@header rozui.h
+@syntax int ui_do_nav(ui_ctx *u, int x, int y, int w, int step, int h, const char *const *items, int n, int *sel);
+@summary A page list on the left side of a window, like in Settings.
+@desc
+Draws n rows (row i at y + i*step, h pixels high, w wide); the row *sel
+is marked (in the modern themes: a rounded highlight with an accent bar).
+A click or Tab gives it the focus; then Up / Down / Home / End change the
+page, Right or Enter jumps into the first widget of the page, Tab /
+Shift+Tab go to the next / previous widget. Draw the chosen page to the
+right of it. (rozOS 0.36.13)
+@returns
+1 when *sel changed (a new page was chosen), else 0.
+@see ui_do_list ui_run ui_theme_get
+@check compile
+@example
+#include <rozui.h>
+
+int main(void)
+{
+    static const char *const pages[] = { "General", "Display", "Sound", "About" };
+    ui_ctx ui;
+    int page = 0;
+    if (gfx_init_window("Settings demo", 560, 300) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        gfx_clear(ui.s, t->window_bg);
+        ui_do_nav(&ui, 10, 16, 150, 36, 32, pages, 4, &page);
+        ui_label(ui.s, 190, 24, pages[page], t->text);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ui_trash_put
+@also trash recycle-bin ui_trash_dirs ui_trash_restore ui_trash_forget ui_trash_count
+@header rozui.h
+@syntax int  ui_trash_put(const char *path);
+@syntax int  ui_trash_restore(const char *name, char *dest, int dsize);
+@syntax void ui_trash_forget(const char *name);
+@syntax int  ui_trash_count(void);
+@syntax int  ui_trash_dirs(char *files, int fsize, char *info, int isize);
+@summary The Trash (Recycle Bin): move files there instead of deleting them.
+@desc
+The Trash is $HOME/.local/share/Trash: files/ holds the things,
+info/NAME.trashinfo where each came from (Path=, DeletionDate=, like
+freedesktop.org). Files and the desktop use the same Trash.
+ui_trash_put moves path into the Trash (a name that is already there gets
+" (2)" ...). It fails with errno EXDEV for another drive (a USB stick has
+no Trash) - then ask the user and delete directly.
+ui_trash_restore puts the Trash item NAME back where it was (a new name if
+that place is taken; missing folders are made) and writes the new path to
+dest. ui_trash_forget removes NAME's info after you deleted the item for
+good; ui_trash_count says how many items are in the Trash; ui_trash_dirs
+gives (and creates) the two folders. (rozOS 0.36.17)
+@returns
+ui_trash_put / ui_trash_restore / ui_trash_dirs: 0 = done, -1 = error
+(errno). ui_trash_count: the number of items.
+@see ui_filedlg remove rename
+@example
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <rozui.h>
+
+int main(void)
+{
+    char files[256], info[256];
+    FILE *f = fopen("old-notes.txt", "w");
+    if (f) { fputs("not needed\n", f); fclose(f); }
+    if (ui_trash_dirs(files, sizeof files, info, sizeof info) != 0) return 1;
+    if (ui_trash_put("old-notes.txt") != 0) { printf("trash: %s\n", strerror(errno)); return 1; }
+    printf("in the Trash now: %d item(s)\n", ui_trash_count());
+    return 0;
+}
+@end
+
+@entry rozthumb_peek
+@also rozthumb.h thumbnails rozthumb_make rozthumb_request rozthumb_pending rozthumb_peek_fit rozthumb_generation rozthumb_busy rozthumb_forget_dir rozthumb_stats rozthumb_orient rozthumb_file_orientation ROZTHUMB_W ROZTHUMB_H ROZTHUMB_OK ROZTHUMB_NONE ROZTHUMB_BAD ROZTHUMB_PENDING
+@header rozthumb.h
+@syntax const gfx_surface *rozthumb_peek(const char *path, long size, long mtime, int *state);
+@syntax int  rozthumb_make(const char *path, long size, long mtime);
+@syntax void rozthumb_request(const char *path, long size, long mtime);
+@syntax int  rozthumb_pending(void);
+@syntax const gfx_surface *rozthumb_peek_fit(const char *path, long size, long mtime, int maxw, int maxh, int *state);
+@syntax unsigned rozthumb_generation(void);
+@syntax void rozthumb_busy(void);
+@syntax void rozthumb_forget_dir(const char *dir);
+@syntax void rozthumb_stats(int *in_ram, int *from_disk, int *from_exif, int *from_full);
+@syntax gfx_surface *rozthumb_orient(gfx_surface *s, int orientation);
+@syntax int  rozthumb_file_orientation(const char *path);
+@summary Fast picture thumbnails (128x100), the same ones Files shows.
+@desc
+Part of librozui (-lrozui -lrozgfx). Three levels, fastest first: RAM (the
+same program asks again), the disk cache $HOME/.cache/thumbnails (up to
+256 MB, key = full path + size + change time), and making one (the EXIF
+thumbnail inside a JPEG, else a 1/8 JPEG decode, else the whole picture),
+turned by the EXIF orientation. Hidden files are never cached on disk.
+Each frame: rozthumb_peek gives the thumbnail if it is in RAM (state
+ROZTHUMB_OK), else NULL with state NONE / PENDING / BAD. rozthumb_request
+asks the background thread to make it (returns at once; the last asked
+comes first) - while rozthumb_pending() > 0, draw again a bit later
+(u->tick_ms). rozthumb_make makes one right now (blocks). rozthumb_peek_fit
+gives a smoothly scaled copy that fits maxw x maxh. rozthumb_generation
+grows when a new thumbnail is ready (redraw only then); rozthumb_busy
+pauses the thread 200 ms while the user scrolls. The surfaces belong to the
+library: do not free or keep them after the frame.
+@returns
+A surface or NULL; the state (ROZTHUMB_*); counts.
+@see gfx_load_image ui_draw_icon
+@check compile
+@example
+#include <sys/stat.h>
+#include <rozui.h>
+#include <rozthumb.h>
+
+int main(int argc, char **argv)
+{
+    ui_ctx ui;
+    struct stat st;
+    const char *path = argc > 1 ? argv[1] : "/usr/share/wallpapers/default.jpg";
+    if (stat(path, &st) != 0) return 1;
+    if (gfx_init_window("Thumbnail", 200, 160) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        int state;
+        const gfx_surface *t = rozthumb_peek(path, (long)st.st_size, (long)st.st_mtime, &state);
+        gfx_clear(ui.s, ui_theme_get()->window_bg);
+        if (t) gfx_blit(ui.s, 36, 30, t, 0, 0, t->w, t->h);
+        else if (state != ROZTHUMB_BAD) rozthumb_request(path, (long)st.st_size, (long)st.st_mtime);
+        ui.tick_ms = rozthumb_pending() > 0 ? 100 : 0;
+    }
+    gfx_quit();
+    return 0;
+}
+@end
