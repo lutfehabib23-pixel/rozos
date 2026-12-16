@@ -12,6 +12,8 @@
 //   --max-utt S (বাক্যের সর্বোচ্চ সেকেন্ড), --no-partial (P নয়)
 //   --gate-rel K (১.৯.৬-৯): কথা শুরু হতে চারপাশের আওয়াজের K গুণ জোর (মাইক যত জোরেই হোক — দূরের শব্দ
 //   আওয়াজের কাছাকাছি থাকে); V লাইনে দ্বিতীয় সংখ্যা = সেই সীমা (মিটারের লাল দাগ)
+//   --fast (১.৯.৬-১০, Rozy): ছোট কথায় ছোট encoder (audio_ctx), temperature fallback বন্ধ, এক segment;
+//   whisper ব্যস্ত থাকার সময় ১০ সে-র বেশি জমলে পুরোনোটা বাদ
 //   SIGWINCH = পরের ১.৮ সে-র শব্দ বাদ (Rozy নিজে "Yes, I'm listening" বাজাচ্ছে — সেটা যেন কমান্ড না হয়) (১.৯.৬-৮)
 //     F <লেখা>        বাক্য শেষ — চূড়ান্ত লেখা
 //     E <বার্তা>      ভুল
@@ -77,6 +79,7 @@ static void on_usr2(int) { g_ptt_up = 1; }
 static volatile sig_atomic_t g_mute;
 static void on_winch(int) { g_mute = 1; }
 
+static bool g_fast;                     // --fast (Rozy)
 static FILE *g_log;                     // /tmp/rozvoice-live.log
 static long g_last_ms = 0;              // শেষ whisper চালাতে কত ms লাগল
 
@@ -124,6 +127,12 @@ static std::string run(whisper_context *ctx, const std::vector<float> &pcm0, con
     wp.no_timestamps = true;
     wp.initial_prompt = prompt && prompt[0] ? prompt : nullptr;
     wp.audio_ctx = 0;                    // পুরো ঘর (ছোট করলে turbo ফাঁকা লেখা দিত)
+    if (g_fast) {                        // Rozy: ৩০ সে-র ঘর নয় — কথার মাপের ১.৫ গুণ + বাড়তি (অন্তত ৩৮৪ ≈ ৭.৭ সে)
+        int ac = (int)(pcm.size() / 320 * 3 / 2) + 256;
+        wp.audio_ctx = ac < 384 ? 384 : ac > 1500 ? 0 : ac;
+        wp.temperature_inc = 0.0f;       // ভুল মনে হলে আবার আবার লেখা নয় (প্রতিবার কয়েক সেকেন্ড)
+        wp.single_segment = true;
+    }
     int rc = whisper_full(ctx, wp, pcm.data(), (int)pcm.size());
     std::string r;
     if (rc == 0) {
@@ -160,6 +169,7 @@ int main(int argc, char **argv)
         else if (a == "--gate-rel" && i + 1 < argc) gate_rel = (float)atof(argv[++i]);
         else if (a == "--max-utt" && i + 1 < argc) max_utt = atoi(argv[++i]);
         else if (a == "--no-partial") partial = false;
+        else if (a == "--fast") g_fast = true;
     }
     if (threads < 1) threads = 1;
     if (max_utt < 2 || max_utt > 30) max_utt = 20;
@@ -195,6 +205,8 @@ int main(int argc, char **argv)
         {
             std::lock_guard<std::mutex> lk(g_mu);
             eof = g_eof;
+            if (g_fast && !ptt && g_in.size() > (size_t)16000 * 10)              // ব্যস্ত ছিল: পুরোনো জমা বাদ, শেষ ২ সে থাকে
+                g_in.erase(g_in.begin(), g_in.end() - 16000 * 2);
             if (g_in.size() >= FRAME) {
                 fr.assign(g_in.begin(), g_in.begin() + FRAME);
                 g_in.erase(g_in.begin(), g_in.begin() + FRAME);

@@ -1,9 +1,12 @@
 # Rozy - voice commands (whisper package)
-Say "Hello Roz" (English) or "রোজি আছো" (Bangla), then say what to do. Or
+Say "Hey Roz" (or "Hi Roz", "Hello Roz"), then say what to do. Or
 hold Win+V, speak, and let go - then no wake words are needed (good when a TV
 is on). Everything runs on your computer with [[whisper]]; nothing goes to
 the internet.
-Needs: rozpkg install whisper whisper-model-turbo   and a microphone.
+Needs: rozpkg install whisper whisper-model-small   and a microphone.
+For now Rozy understands English only (whisper 1.9.6-10). Bangla - the
+wake words "রোজি আছো" and Bangla commands - comes later; to try it already,
+put bangla=1 into ~/.config/rozy.conf (then turbo is better, but slow).
 
 == Start ==
 Start > Multimedia > Rozy (voice commands), or `rozy` in a terminal. While
@@ -53,10 +56,10 @@ watch "Your voice": the bar should pass the red line. Move "Distance" lower
 (1 = only close and loud) if far sounds wake Rozy, higher if it misses you.
 
 == Model, RAM and CPU ==
-turbo (default) writes Bangla best but keeps ~600 MB of RAM while Rozy
-listens; each sentence takes a few seconds on half of the CPU cores. On a
-4 GB PC choose small. With the wake words off (Win+V only) the model loads
-when you press Win+V and leaves RAM 2 minutes after the last use.
+small (default since 1.9.6-10) answers in a few seconds. turbo writes
+better but needs ~600 MB of RAM and can take 20 seconds or more per sentence
+- too slow for commands on most PCs. With the wake words off (Win+V only)
+the model loads when you press Win+V and leaves RAM 2 minutes after the last use.
 
 == Something wrong? ==
 /tmp/rozy.log shows what Rozy heard and did. `rozy --test "hello roz open

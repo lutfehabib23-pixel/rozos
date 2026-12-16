@@ -16,6 +16,9 @@
  * ১.৯.৬-৮: ডাকের উত্তর মুখে — "Hello Roz" → "Yes, I'm listening", "রোজি আছো" → "বলো, শুনছি"
  * (/usr/share/rozy/listening-en.wav, -bn.wav; নিজের গলা: ~/.config/rozy/listening-en.wav / -bn.wav);
  * বাজার সময় whisper-listen-কে SIGWINCH (নিজের উত্তর যেন কমান্ড না হয়)।
+ * ১.৯.৬-১০: আপাতত শুধু ইংরেজি — "Hey Roz" / "Hi Roz" / "Hai Roz" / "Hello Roz" (বাংলা ডাক আর কমান্ডের কোড
+ * আছে, ~/.config/rozy.conf-এ bangla=1 দিলে চালু); ডিফল্ট মডেল small (turbo-তে প্রতি কথায় ~২০ সে লাগত);
+ * whisper-listen --fast; ডাকের পরে কথা শুরু হলে whisper যত দেরিতেই লিখুক, সেটাই কমান্ড।
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -123,7 +126,7 @@ static int model_file(int idx, char *out, size_t n)
 
 
 /* ---------- সেটিংস ---------- */
-struct conf { int wake, model, near; };      /* model: 0..3 = turbo small base tiny */
+struct conf { int wake, model, near, bangla; };   /* model: 0..3 = turbo small base tiny; bangla: ১.৯.৬-১০ */
 
 static void conf_path(char *p, size_t n, const char *name)
 {
@@ -135,18 +138,22 @@ static void conf_load(struct conf *c)
 {
     char p[300], line[200];
     FILE *f;
-    c->wake = 1; c->model = 0; c->near = 5;
+    int ver = 0;
+    c->wake = 1; c->model = 1; c->near = 5; c->bangla = 0;   /* ১.৯.৬-১০: ডিফল্ট small (দ্রুত) */
     conf_path(p, sizeof(p), "rozy.conf");
     if (!(f = fopen(p, "r"))) return;
     while (fgets(line, sizeof(line), f)) {
         int i;
         if (!strncmp(line, "wake=", 5)) c->wake = atoi(line + 5) != 0;
         else if (!strncmp(line, "near=", 5)) c->near = atoi(line + 5);
+        else if (!strncmp(line, "bangla=", 7)) c->bangla = atoi(line + 7) != 0;
+        else if (!strncmp(line, "v=", 2)) ver = atoi(line + 2);
         else if (!strncmp(line, "model=", 6))
             for (i = 0; i < 4; i++)
                 if (!strncmp(line + 6, mnames[i], strlen(mnames[i]))) c->model = i;
     }
     fclose(f);
+    if (ver < 2) c->model = 1;                    /* পুরোনো সেটিংস (turbo ডিফল্ট ছিল) → small */
     if (c->near < 1) c->near = 1;
     if (c->near > 10) c->near = 10;
 }
@@ -161,7 +168,8 @@ static void conf_save(const struct conf *c)
     if (!(f = fopen(p, "w"))) return;
     fprintf(f, "# Rozy (help rozy): wake=1 listens for \"Hello Roz\" / \"rozi acho\"; model=turbo|small|base|tiny;\n"
                "# near=1..10 (1 = only very close and loud, 10 = far sounds too)\n");
-    fprintf(f, "wake=%d\nmodel=%s\nnear=%d\n", c->wake, mnames[c->model], c->near);
+    fprintf(f, "# bangla=1: also \"rozi acho\" and Bangla commands (not finished yet)\n");
+    fprintf(f, "v=2\nwake=%d\nmodel=%s\nnear=%d\nbangla=%d\n", c->wake, mnames[c->model], c->near, c->bangla);
     fclose(f);
 }
 
@@ -323,7 +331,7 @@ static const char *const roz_en[] = { "roz", "ros", "rose", "roze", "rozz", "ros
                                       "roads", "rhodes", "raz", "rouse", "roses", "rauz", NULL };
 static const char *const roz_name[] = { "rozy", "rosie", "rosy", "rozi", "roji", "roshi", "rozie", "rozzy", NULL };
 static const char *const hello_en[] = { "hello", "hallo", "helo", "hullo", "hi", "hey", "ok", "okay", "halo", "hell",
-                                        "yellow", "hola", NULL };
+                                        "yellow", "hola", "hai", "hay", "heyy", "hii", "hy", NULL };
 static const char *const rozi_bn[] = { "\xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0\xa6\xbf",       /* রোজি */
                                        "\xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0\xa7\x80",       /* রোজী */
                                        "\xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c",                   /* রোজ */
@@ -342,6 +350,7 @@ static const char *const hello_bn[] = { "\xe0\xa6\xb9\xe0\xa7\x8d\xe0\xa6\xaf\xe
                                         "\xe0\xa6\xb9\xe0\xa6\xbe\xe0\xa6\xb2\xe0\xa7\x8b",                           /* হালো */
                                         NULL };
 static char wake_lang;                           /* 'e' = "Hello Roz", 'b' = "রোজি আছো" */
+static int bangla_on(void);                      /* নিচে (C.bangla) */
 
 /* ডাক পেলে ডাকের পরের শব্দের ক্রম (০..ntok), না পেলে -1 */
 static int find_wake(void)
@@ -353,10 +362,10 @@ static int find_wake(void)
         wake_lang = 'e';
         if (in_list(t, roz_name)) end = i + 1;
         else if ((in_list(t, roz_en) || (clen(t) <= 4 && lev(t, "roz") <= 1 && t[0] == 'r') ||
-                  (t[0] == 'r' && t[1] == 'o' && strlen(t) <= 6)) &&             /* hello + ro… (rosh, rouge) */
+                  (t[0] == 'r' && t[1] == 'o' && strlen(t) <= 5)) &&             /* hello + ro… (rosh, rouge; "robert" নয়) */
                  i > 0 && in_list(tok[i - 1], hello_en)) end = i + 1;
         else if (starts(t, "hello") && (in_list(t + 5, roz_en) || in_list(t + 5, roz_name))) end = i + 1;
-        else if (in_list(t, rozi_bn) || (clen(t) >= 3 && clen(t) <= 5 && lev(t, rozi_bn[0]) <= 1)) {
+        else if (bangla_on() && (in_list(t, rozi_bn) || (clen(t) >= 3 && clen(t) <= 5 && lev(t, rozi_bn[0]) <= 1))) {
             end = i + 1;
             wake_lang = i > 0 && in_list(tok[i - 1], hello_bn) ? 'e' : 'b';      /* "হ্যালো রোজ" = Hello Roz */
         }
@@ -702,6 +711,8 @@ static char confirm_action;                      /* 'p' বন্ধ, 'r' আব
 static long confirm_until;
 static int test_mode;                            /* --test: শুধু ছাপা */
 static struct conf C;
+static int cmd_quiet;                            /* ১.৯.৬-১০: না বুঝলে চুপ (ডাকের পরে এক-দুটো ফালতু শব্দ) */
+static int bangla_on(void) { return C.bangla; }
 
 static const char *const w_open[] = { "open", "start", "launch", "run", "show",
     "\xe0\xa6\x96\xe0\xa7\x8b\xe0\xa6\xb2\xe0\xa7\x8b", "\xe0\xa6\x96\xe0\xa7\x81\xe0\xa6\xb2\xe0\xa7\x8b",   /* খোলো খুলো */
@@ -876,6 +887,7 @@ static int do_command(int from)
         return 1;
     }
     if (test_mode) { puts("-> not understood"); return 0; }
+    if (cmd_quiet) return 0;
     snprintf(m1, sizeof(m1), "I did not understand: %s", joined);
     snprintf(m2, sizeof(m2), "\xe0\xa6\xac\xe0\xa7\x81\xe0\xa6\x9d\xe0\xa6\xbf\xe0\xa6\xa8\xe0\xa6\xbf: %s", joined);   /* বুঝিনি: */
     say(m1, m2);
@@ -888,6 +900,8 @@ static int lis_fd = -1, lis_ready, ptt_active, ptt_pending, ptt_pending_up;
 static char lbuf[8192];
 static int llen;
 static long await_until, last_use, pipe_started;
+static int await_hold;                           /* ১.৯.৬-১০: অপেক্ষার মধ্যে কথা শুরু হলো — F এলে সেটাই কমান্ড */
+static long await_hold_at;
 static int pipe_fails;
 static char cur_model_name[16];
 static int p_lis_pid_for_mute(void) { return lis_ready ? (int)p_lis : 0; }
@@ -930,8 +944,11 @@ static int pipe_start(void)
     if (access(bin, X_OK) != 0) snprintf(bin, sizeof(bin), "/usr/libexec/whisper/whisper-listen-sse");
     snprintf(thr, sizeof(thr), "%ld", nc >= 4 ? nc / 2 : nc >= 2 ? 2 : 1);      /* অর্ধেক কোর — বাকিরা অন্য কাজে */
     snprintf(gate, sizeof(gate), "%.2f", near_rel(C.near));
-    av[k++] = bin; av[k++] = "-m"; av[k++] = mpath; av[k++] = "-l"; av[k++] = "auto"; av[k++] = "-t"; av[k++] = thr;
-    av[k++] = "--prompt"; av[k++] = "Hello Roz. \xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0\xa6\xbf \xe0\xa6\x86\xe0\xa6\x9b\xe0\xa7\x8b?";
+    av[k++] = bin; av[k++] = "-m"; av[k++] = mpath; av[k++] = "-l"; av[k++] = C.bangla ? "auto" : "en"; av[k++] = "-t"; av[k++] = thr;
+    av[k++] = "--prompt";
+    av[k++] = C.bangla ? "Hello Roz. \xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0\xa6\xbf \xe0\xa6\x86\xe0\xa6\x9b\xe0\xa7\x8b?"
+                       : "Hey Roz, open the files.";               /* ১.৯.৬-১০: শুধু ইংরেজি */
+    av[k++] = "--fast";
     av[k++] = "--gate-rel"; av[k++] = gate; av[k++] = "--gate"; av[k++] = "0.004";
     av[k++] = "--max-utt"; av[k++] = "8"; av[k++] = "--no-partial";
     av[k] = NULL;
@@ -1017,7 +1034,11 @@ static void on_line(char *s)
         return;
     }
     if (s[0] == 'E') { rlog("error", s + 2); say(s[1] ? s + 2 : "error", NULL); return; }
-    if (s[0] == 'W') { if (ptt_active || now_ms() < await_until) set_icon("rozy-heard", "..."); return; }
+    if (s[0] == 'S') {                            /* ১.৯.৬-১০: অপেক্ষার মধ্যে কথা শুরু */
+        if (now_ms() < await_until) { await_hold = 1; await_hold_at = now_ms(); set_icon("rozy-heard", "..."); }
+        return;
+    }
+    if (s[0] == 'W') { if (ptt_active || now_ms() < await_until || await_hold) set_icon("rozy-heard", "..."); return; }
     if (s[0] != 'F' && s[0] != 'K') return;
     snprintf(text, sizeof(text), "%s", s[1] ? s + 2 : "");
     to_bangla(text);
@@ -1053,8 +1074,9 @@ static void on_line(char *s)
         return;
     }
     w = find_wake();
-    if (now_ms() < await_until) {                 /* ডাকের পরের বাক্য = কমান্ড */
+    if (now_ms() < await_until || await_hold) {   /* ডাকের পরের বাক্য = কমান্ড (whisper দেরি করলেও) */
         await_until = 0;
+        await_hold = 0;
         do_command(w > 0 ? w : 0);
         set_icon("rozy-on", "");
         return;
@@ -1062,10 +1084,12 @@ static void on_line(char *s)
     if (w < 0 || !C.wake) return;
     last_use = now_ms();
     if (w < ntok) {                               /* "Hello Roz, open files" — একই বাক্যে */
-        beep(1);
-        do_command(w);
-        set_icon("rozy-on", "");
-        return;
+        int done;
+        cmd_quiet = ntok - w <= 2;                /* "রোজি তো", "hey roz there" — শুধু ডাক ধরা */
+        done = do_command(w);
+        cmd_quiet = 0;
+        if (done || ntok - w > 2) { beep(1); set_icon("rozy-on", ""); return; }
+        tokenize(text);
     }
     st_bn = wake_lang == 'b';
     await_until = now_ms() + 9000;                /* উত্তর (~১.৫ সে) + বলার সময় */
@@ -1155,7 +1179,8 @@ static int daemon_main(void)
             if (!retry_at) retry_at = now + 5000;
             else if (now > retry_at) { retry_at = 0; pipe_start(); }
         }
-        if (await_until && now > await_until) { await_until = 0; set_icon(lis_ready ? "rozy-on" : "rozy-off", ""); }
+        if (await_until && now > await_until && !await_hold) { await_until = 0; set_icon(lis_ready ? "rozy-on" : "rozy-off", ""); }
+        if (await_hold && now - await_hold_at > 60000) { await_hold = 0; set_icon(lis_ready ? "rozy-on" : "rozy-off", ""); }
         if (confirm_action && now > confirm_until) { confirm_action = 0; say("Cancelled", "\xe0\xa6\xac\xe0\xa6\xbe\xe0\xa6\xa4\xe0\xa6\xbf\xe0\xa6\xb2"); }
         if (!C.wake && p_lis > 0 && !ptt_active && !ptt_pending && now - last_use > 120000) pipe_stop();   /* শুধু Win+V: ২ মিনিট পরে মডেল ছাড়া */
         if (now - last_panel > 20 * 60 * 1000) { last_panel = now; panel_write(); }   /* rozwm ১ ঘণ্টার পুরোনো applet লুকায় */
@@ -1198,7 +1223,8 @@ static int menu_main(void)
         pid_t dp = daemon_pid();
         char line[200];
         gfx_fill_rect(s, 0, 0, W, u->h, T->window_bg);
-        gfx_text(s, NULL, x, y, "Rozy listens for \"Hello Roz\" or \"\xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0\xa6\xbf \xe0\xa6\x86\xe0\xa6\x9b\xe0\xa7\x8b\", then does what you say.", T->text);
+        gfx_text(s, NULL, x, y, c.bangla ? "Rozy listens for \"Hello Roz\" or \"\xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0\xa6\xbf \xe0\xa6\x86\xe0\xa6\x9b\xe0\xa7\x8b\", then does what you say."
+                                         : "Rozy listens for \"Hey Roz\" (or Hi / Hello Roz), then does what you say.", T->text);
         y += 22;
         gfx_text(s, NULL, x, y, "Or hold Win+V, speak, let go - no wake words needed.", T->text_dim);
         y += 30;
@@ -1225,7 +1251,7 @@ static int menu_main(void)
             mx += 90;
         }
         y += 22;
-        gfx_text(s, NULL, x + 90, y, "turbo: best Bangla, ~600 MB RAM. small: less RAM.", T->text_dim);
+        gfx_text(s, NULL, x + 90, y, "small: fast (default). turbo: better, but slow.", T->text_dim);
         y += 34;
         gfx_text(s, NULL, x, y + 2, "Distance", T->text_dim);
         {
