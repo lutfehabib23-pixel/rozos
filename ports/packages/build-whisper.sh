@@ -19,8 +19,9 @@
 set -euo pipefail
 
 VERSION=1.9.6
-PKGREL=4                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
+PKGREL=5                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
                              # 1.9.6-4 (ধাপ খ): rozvoice জানালা (Start > Multimedia > rozVoice)
+                             # 1.9.6-5 (ধাপ গ): মুখে বলে লেখা — whisper-listen, rozVoice-এর "Speak"
 COMMIT=96ec4d9823e9d0211944172da35f9f29134af990     # tag v1.9.6
 URL=https://github.com/ggml-org/whisper.cpp.git
 SRC=ports/packages/src/whisper.cpp-$VERSION
@@ -80,6 +81,13 @@ build_variant() {
     echo "  MAKE    whisper-cli ($v, $JOBS jobs)"
     cmake --build "$WORK/$v" --target whisper-cli -j "$JOBS" >"$WORK/$v-build.log" 2>&1 \
         || { grep -m5 -B3 -A8 "error" "$WORK/$v-build.log"; exit 1; }
+    # ধাপ গ: whisper-listen (মুখে বলে লেখা) — একই লাইব্রেরি, নিজের ports/whisper/listen.cpp
+    echo "  CXX     whisper-listen ($v)"
+    "$XCXX" -D__rozos__=1 -Dalloca=__builtin_alloca -O2 -std=c++17 -I"$SRC/include" -I"$SRC/ggml/include" \
+        -c ports/whisper/listen.cpp -o "$WORK/$v/listen.o"
+    "$XCXX" -static -pthread -L"$TOP/$WORK/lib" "$WORK/$v/listen.o" -o "$WORK/$v/bin/whisper-listen" \
+        "$WORK/$v/src/libwhisper.a" "$WORK/$v/ggml/src/libggml.a" "$WORK/$v/ggml/src/libggml-cpu.a" \
+        "$WORK/$v/ggml/src/libggml-base.a" -lm
 }
 build_variant avx2 -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON
 build_variant sse  -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF
@@ -91,6 +99,8 @@ mkdir -p "$ROOT/usr/bin" "$ROOT/usr/libexec/whisper" "$ROOT/usr/share/whisper/sa
 for v in avx2 sse; do
     cp "$WORK/$v/bin/whisper-cli" "$ROOT/usr/libexec/whisper/whisper-cli-$v"
     "$XSTRIP" "$ROOT/usr/libexec/whisper/whisper-cli-$v"
+    cp "$WORK/$v/bin/whisper-listen" "$ROOT/usr/libexec/whisper/whisper-listen-$v"   # ধাপ গ
+    "$XSTRIP" "$ROOT/usr/libexec/whisper/whisper-listen-$v"
 done
 
 echo "  CC      whisper.c"

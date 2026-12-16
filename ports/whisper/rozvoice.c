@@ -9,6 +9,11 @@
  * ভাষা Auto / বাংলা / English, মডেল (বসানোগুলো), .srt, ইংরেজিতে অনুবাদ, সময় দেখানো।
  * ফল: Copy, Save as..., rozWord-এ খোলা, ফোল্ডার খোলা। জানালায় ফাইল টেনে আনলেও চলে।
  * Stop = পুরো process group-এ SIGTERM (whisper আর তার whisper-cli দুটোই থামে)।
+ *
+ * ধাপ গ — "Speak" (মুখে বলে লেখা): মাইক (/dev/dsp) পড়ে 16 kHz mono-তে বদলে দেয় একটা ছোট child
+ * (rozvoice --capture), সেটা pipe দিয়ে whisper-listen-এ (মডেল একবার লোড, কথা-চুপ চিনে বাক্য ধরে)।
+ * whisper-listen-এর লাইন: R শুনছে, V জোর, S কথা শুরু, P আন্দাজ, F চূড়ান্ত বাক্য, E ভুল। চূড়ান্ত
+ * বাক্যগুলো লেখার ঘরে জমে (বাংলায় দেবনাগরী এলে বাংলা অক্ষরে)। Stop = দুটোকেই থামানো।
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +27,8 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <sys/soundcard.h>
 #include <rozgfx.h>
 #include <rozui.h>
 
@@ -245,6 +252,268 @@ static void stop_whisper(void)
     snprintf(status_msg, sizeof(status_msg), "Stopping...");
 }
 
+/* ================= ধাপ গ: মুখে বলে লেখা ================= */
+
+/* দেবনাগরী → বাংলা (whisper.c-র মতোই; বাংলায় ফাঁকা ঘরের জন্য কাছের অক্ষর) */
+static unsigned deva_to_beng(unsigned c)
+{
+    switch (c) {
+    case 0x0904: return 0x0985;
+    case 0x090D: case 0x090E: return 0x098F;
+    case 0x0911: case 0x0912: return 0x0993;
+    case 0x0929: return 0x09A8;
+    case 0x0931: return 0x09B0;
+    case 0x0933: case 0x0934: return 0x09B2;
+    case 0x0935: return 0x09AC;
+    case 0x0945: case 0x0946: return 0x09C7;
+    case 0x0949: case 0x094A: return 0x09CB;
+    case 0x0958: return 0x0995;
+    case 0x0959: return 0x0996;
+    case 0x095A: return 0x0997;
+    case 0x095B: return 0x099C;
+    case 0x095C: return 0x09DC;
+    case 0x095D: return 0x09DD;
+    case 0x095E: return 0x09AB;
+    case 0x095F: return 0x09DF;
+    case 0x0964: case 0x0965: case 0x0950: return c;
+    }
+    if (c >= 0x0900 && c <= 0x097F) {
+        unsigned b = c + 0x80;
+        if (b == 0x0984 || b == 0x098D || b == 0x098E || b == 0x0991 || b == 0x0992 || b == 0x09A9 ||
+            b == 0x09B1 || (b >= 0x09B3 && b <= 0x09B5) || b == 0x09BA || b == 0x09BB || b == 0x09C5 ||
+            b == 0x09C6 || b == 0x09C9 || b == 0x09CA || (b >= 0x09CF && b <= 0x09D6) || (b >= 0x09D8 && b <= 0x09DB) ||
+            b == 0x09DE || b == 0x09E4 || b == 0x09E5 || b > 0x09FE)
+            return c;
+        return b;
+    }
+    return c;
+}
+
+static void to_bangla(char *t)                     /* জায়গায় (একই বাইট সংখ্যা) */
+{
+    unsigned char *p = (unsigned char *)t;
+    for (; *p; p++) {
+        if (p[0] == 0xE0 && (p[1] == 0xA4 || p[1] == 0xA5) && p[2]) {
+            unsigned c = ((unsigned)(p[0] & 0x0F) << 12) | ((unsigned)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+            unsigned d = deva_to_beng(c);
+            p[1] = (unsigned char)(0x80 | ((d >> 6) & 0x3F));
+            p[2] = (unsigned char)(0x80 | (d & 0x3F));
+            p += 2;
+        }
+    }
+}
+
+static int cpu_avx2(void)                          /* whisper.c-র মতো: AVX2+FMA+F16C আর OS-এর YMM */
+{
+    unsigned a, b, c, d, xlo, xhi;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0), "c"(0));
+    if (a < 7) return 0;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    if (!(c & (1u << 27)) || !(c & (1u << 28)) || !(c & (1u << 12)) || !(c & (1u << 29))) return 0;
+    __asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
+    if ((xlo & 6) != 6) return 0;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+    return (b & (1u << 5)) != 0;
+}
+
+/* মডেলের ফাইল: idx 0..3 (turbo small base tiny); না থাকলে 0 */
+static int model_file(int idx, char *out, size_t n)
+{
+    static const char *const q[] = { "-q5_1", "-q5_0", "-q8_0", "" };
+    int k;
+    for (k = 0; k < 4; k++) {
+        snprintf(out, n, MODELDIR "/ggml-%s%s.bin", mfiles[idx], q[k]);
+        if (access(out, R_OK) == 0) return 1;
+    }
+    return 0;
+}
+
+/* --capture: মাইক → stdout-এ 16 kHz mono s16le (কার্ড যা দেয় তা থেকে বদলে) */
+static int capture_main(void)
+{
+    int fd = open("/dev/dsp", O_RDONLY), fmt = AFMT_S16_LE, ch = 1, hz = 16000;
+    static int16_t in[4096];
+    static int16_t out[4096];
+    double pos = 0.0;                                  /* ইনপুটের কোন জায়গা থেকে পরের নমুনা */
+    if (fd < 0) return 1;
+    ioctl(fd, SNDCTL_DSP_SETFMT, &fmt);
+    ioctl(fd, SNDCTL_DSP_CHANNELS, &ch);
+    ioctl(fd, SNDCTL_DSP_SPEED, &hz);
+    if (ch < 1) ch = 1;
+    if (hz < 8000) hz = 16000;
+    for (;;) {
+        ssize_t r = read(fd, in, sizeof(in));
+        int frames, n = 0, i;
+        double step = (double)hz / 16000.0;
+        if (r <= 0) { if (r < 0 && errno == EINTR) continue; break; }
+        frames = (int)(r / 2) / ch;
+        /* এই টুকরো থেকে 16 kHz নমুনা (চ্যানেলের গড়, নিকটতম-দুটোর মাঝামাঝি) */
+        while (pos < frames - 1 && n < 4096) {
+            int a = (int)pos;
+            double f = pos - a, va = 0, vb = 0;
+            for (i = 0; i < ch; i++) { va += in[a * ch + i]; vb += in[(a + 1) * ch + i]; }
+            out[n++] = (int16_t)((va * (1 - f) + vb * f) / ch);
+            pos += step;
+        }
+        pos -= frames - 1 > 0 ? frames - 1 : 0;
+        if (pos < 0) pos = 0;
+        if (n && write(1, out, (size_t)n * 2) != (ssize_t)n * 2) break;
+    }
+    close(fd);
+    return 0;
+}
+
+static pid_t lv_pgid = -1, lv_cap = -1, lv_lis = -1;
+static int lv_fd = -1, lv_on, lv_ready, lv_speaking, lv_level, lv_bn;
+static char lv_partial[2048], lv_status[300];
+static char lv_buf[8192];
+static int lv_len;
+
+static void live_stop(void)
+{
+    if (lv_pgid > 0) kill(-lv_pgid, SIGTERM);
+    if (lv_cap > 0) kill(lv_cap, SIGTERM);
+    if (lv_lis > 0) kill(lv_lis, SIGTERM);
+    if (lv_fd >= 0) close(lv_fd);
+    if (lv_cap > 0) waitpid(lv_cap, NULL, 0);
+    if (lv_lis > 0) waitpid(lv_lis, NULL, 0);
+    lv_fd = -1;
+    lv_cap = lv_lis = lv_pgid = -1;
+    lv_on = lv_ready = lv_speaking = 0;
+    lv_level = 0;
+    lv_partial[0] = 0;
+}
+
+static void live_add_final(char *t)
+{
+    size_t l = strlen(result);
+    while (*t == ' ') t++;
+    if (!*t) return;
+    if (lv_bn) to_bangla(t);
+    if (l && result[l - 1] != '\n' && result[l - 1] != ' ' && l + 1 < RESULT_MAX) { result[l++] = ' '; result[l] = 0; }
+    if (l + strlen(t) + 2 < RESULT_MAX) strcat(result, t);
+}
+
+static void live_line(char *s)
+{
+    if (s[0] == 'R') { lv_ready = 1; snprintf(lv_status, sizeof(lv_status), "Listening - speak now"); }
+    else if (s[0] == 'V') lv_level = atoi(s + 1);
+    else if (s[0] == 'S') { lv_speaking = 1; snprintf(lv_status, sizeof(lv_status), "Hearing you..."); }
+    else if (s[0] == 'P') { snprintf(lv_partial, sizeof(lv_partial), "%s", s[1] ? s + 2 : ""); if (lv_bn) to_bangla(lv_partial); }
+    else if (s[0] == 'F') {
+        live_add_final(s[1] ? s + 2 : s + 1);
+        lv_partial[0] = 0;
+        lv_speaking = 0;
+        snprintf(lv_status, sizeof(lv_status), "Listening - speak now");
+    } else if (s[0] == 'E') snprintf(lv_status, sizeof(lv_status), "%s", s[1] ? s + 2 : "error");
+}
+
+static void live_read(void)
+{
+    for (;;) {
+        ssize_t n = read(lv_fd, lv_buf + lv_len, sizeof(lv_buf) - 1 - (size_t)lv_len);
+        int i;
+        if (n > 0) {
+            lv_len += (int)n;
+            for (;;) {
+                for (i = 0; i < lv_len && lv_buf[i] != '\n'; i++) { }
+                if (i >= lv_len) break;
+                lv_buf[i] = 0;
+                live_line(lv_buf);
+                memmove(lv_buf, lv_buf + i + 1, (size_t)(lv_len - i - 1));
+                lv_len -= i + 1;
+            }
+            if (lv_len >= (int)sizeof(lv_buf) - 1) lv_len = 0;
+            continue;
+        }
+        if (n < 0 && errno == EAGAIN) return;
+        /* শেষ: whisper-listen বন্ধ হয়ে গেছে */
+        {
+            int was_ready = lv_ready;
+            live_stop();
+            if (!was_ready && !lv_status[0]) snprintf(lv_status, sizeof(lv_status), "Could not start listening (no microphone? help sound)");
+            else if (!strncmp(lv_status, "Listening", 9) || !strncmp(lv_status, "Hearing", 7) || !strncmp(lv_status, "Loading", 7))
+                snprintf(lv_status, sizeof(lv_status), "Stopped");
+        }
+        return;
+    }
+}
+
+static void live_start(int lang, int model, int translate, const char *self)
+{
+    static const char *const langs[] = { "auto", "bn", "en" };
+    static const int order_bn[] = { 0, 1, 2, 3 }, order_other[] = { 1, 2, 3, 0 };
+    char mpath[300], bin[200], cbuf[1100], thr[16];
+    const char *av[16];
+    const char *prompt = NULL;
+    int pa[2], po[2], k = 0, i, ok = 0;
+    if (lv_on) return;
+    lv_status[0] = 0;
+    if (access("/dev/dsp", R_OK) != 0) { snprintf(lv_status, sizeof(lv_status), "No microphone found (help sound)"); return; }
+    if (model > 0) ok = model_file(model - 1, mpath, sizeof(mpath));
+    else
+        for (i = 0; i < 4 && !ok; i++) ok = model_file(lang == 1 ? order_bn[i] : order_other[i], mpath, sizeof(mpath));
+    if (!ok) { snprintf(lv_status, sizeof(lv_status), "No model - rozpkg install whisper-model-turbo"); return; }
+    snprintf(bin, sizeof(bin), "/usr/libexec/whisper/whisper-listen-%s", cpu_avx2() ? "avx2" : "sse");
+    if (access(bin, X_OK) != 0) snprintf(bin, sizeof(bin), "/usr/libexec/whisper/whisper-listen-sse");
+    lv_bn = lang == 1;
+    if (lv_bn) {                                   /* whisper.conf-এর prompt_bn, নইলে whisper-এর ডিফল্ট বাক্য */
+        char cp[300], line[1100];
+        const char *h = getenv("HOME");
+        FILE *f;
+        snprintf(cp, sizeof(cp), "%s/.config/whisper.conf", h && h[0] ? h : "/home");
+        prompt = "\xe0\xa6\x86\xe0\xa6\xae\xe0\xa6\xbf \xe0\xa6\xac\xe0\xa6\xbe\xe0\xa6\x82\xe0\xa6\xb2\xe0\xa6\xbe\xe0\xa6\xaf\xe0\xa6\xbc "
+                 "\xe0\xa6\x95\xe0\xa6\xa5\xe0\xa6\xbe \xe0\xa6\xac\xe0\xa6\xb2\xe0\xa6\x9b\xe0\xa6\xbf\xe0\xa5\xa4";   /* আমি বাংলায় কথা বলছি। */
+        if ((f = fopen(cp, "r"))) {
+            while (fgets(line, sizeof(line), f))
+                if (!strncmp(line, "prompt_bn=", 10)) {
+                    line[strcspn(line, "\r\n")] = 0;
+                    snprintf(cbuf, sizeof(cbuf), "%s", line + 10);
+                    prompt = cbuf;
+                }
+            fclose(f);
+        }
+    }
+    snprintf(thr, sizeof(thr), "%ld", sysconf(_SC_NPROCESSORS_ONLN));
+    av[k++] = bin; av[k++] = "-m"; av[k++] = mpath; av[k++] = "-l"; av[k++] = langs[lang]; av[k++] = "-t"; av[k++] = thr;
+    if (prompt) { av[k++] = "--prompt"; av[k++] = prompt; }
+    if (translate) av[k++] = "--translate";
+    av[k] = NULL;
+    if (pipe(pa) < 0) return;
+    if (pipe(po) < 0) { close(pa[0]); close(pa[1]); return; }
+    lv_cap = fork();
+    if (lv_cap == 0) {                             /* মাইক → pa */
+        setpgid(0, 0);
+        dup2(pa[1], 1);
+        close(pa[0]); close(pa[1]); close(po[0]); close(po[1]);
+        execl(self, "rozvoice", "--capture", (char *)NULL);      /* নতুন প্রোগ্রাম (জানালার মেমোরি ছাড়া) */
+        _exit(capture_main());
+    }
+    if (lv_cap < 0) { close(pa[0]); close(pa[1]); close(po[0]); close(po[1]); lv_cap = -1; return; }
+    setpgid(lv_cap, lv_cap);
+    lv_pgid = lv_cap;
+    lv_lis = fork();
+    if (lv_lis == 0) {                             /* pa → whisper-listen → po */
+        int nul = open("/dev/null", O_WRONLY);
+        setpgid(0, lv_pgid);
+        dup2(pa[0], 0);
+        dup2(po[1], 1);
+        if (nul >= 0) dup2(nul, 2);
+        close(pa[0]); close(pa[1]); close(po[0]); close(po[1]);
+        execv(av[0], (char *const *)av);
+        printf("E cannot start %s\n", av[0]);
+        _exit(127);
+    }
+    setpgid(lv_lis, lv_pgid);
+    close(pa[0]); close(pa[1]); close(po[1]);
+    lv_fd = po[0];
+    fcntl(lv_fd, F_SETFL, fcntl(lv_fd, F_GETFL) | O_NONBLOCK);
+    lv_on = 1;
+    lv_ready = lv_speaking = 0;
+    lv_len = 0;
+    snprintf(lv_status, sizeof(lv_status), "Loading the model... (turbo takes a few seconds)");
+}
+
 /* ---------- আঁকা ---------- */
 static void card(gfx_surface *s, const struct ui_theme *T, int x, int y, int w, int h)
 {
@@ -316,9 +585,11 @@ int main(int argc, char **argv)
 {
     ui_ctx U, *u = &U;
     int lang = 0, model = 0, srt = 0, translate = 0, times = 0, autostart = 0;
+    int mode = 0;                                  /* ধাপ গ: 0 = ফাইল থেকে, 1 = মুখে বলে (Speak) */
     static const char *const lang_names[] = { "Auto", "Bangla (\xe0\xa6\xac\xe0\xa6\xbe\xe0\xa6\x82\xe0\xa6\xb2\xe0\xa6\xbe)", "English" };
     gfx_font *big;
 
+    if (argc > 1 && !strcmp(argv[1], "--capture")) return capture_main();   /* ধাপ গ: মাইকের child */
     result = calloc(1, RESULT_MAX);
     if (!result) return 1;
     if (gfx_init_window("rozVoice - speech to text", 860, 600) < 0) {
@@ -361,8 +632,10 @@ int main(int argc, char **argv)
         char line[700];
 
         if (running) read_pipe();
+        if (lv_on) live_read();                    /* ধাপ গ */
         if (u->closing) {
             if (running) stop_whisper();
+            if (lv_on) live_stop();
             ui_quit(u);
         }
         if (u->drop) {                             /* টেনে আনা ফাইল */
@@ -381,6 +654,18 @@ int main(int argc, char **argv)
         ui_draw_icon(s, gx, 14, 40, "rozvoice", 'y');
         gfx_text(s, big ? big : NULL, gx + 54, 14, "Speech to text", T->text);
         gfx_text(s, NULL, gx + 54, 40, "whisper on your computer - no internet needed. Bangla, English and more.", T->text_dim);
+        {                                          /* ধাপ গ: ফাইল থেকে / মুখে বলে */
+            static const char *const mn[] = { "From a file", "Speak" };
+            int px = W - gx - 2 * 130 - 6, k2, busy = running || lv_on;
+            gfx_fill_round_rect(s, px, 18, 2 * 130 + 6, 36, 18, T->face);
+            for (k2 = 0; k2 < 2; k2++) {
+                int bx2 = px + 3 + k2 * 130;
+                if (mode == k2) gfx_fill_round_rect(s, bx2, 21, 130, 30, 15, T->accent);
+                else if (!busy && ui_hover(u, bx2, 21, 130, 30)) gfx_fill_round_rect(s, bx2, 21, 130, 30, 15, T->face_hover);
+                ui_label_center(s, bx2, 21, 130, 30, mn[k2], mode == k2 ? GFX_RGB(255, 255, 255) : T->text);
+                if (!busy && ui_clicked(u, bx2, 21, 130, 30)) mode = k2;
+            }
+        }
 
         /* ---- বাঁয়ে: রেকর্ডিং ---- */
         y = 72;
@@ -411,8 +696,11 @@ int main(int argc, char **argv)
         {
             int CW = W - x - gx, cy = 72;
             card(s, T, x, cy, CW, 150);
-            gfx_text(s, NULL, x + 14, cy + 12, "File:", T->text_dim);
-            if (cur_path[0]) {
+            if (mode == 1)                         /* ধাপ গ */
+                gfx_text(s, NULL, x + 14, cy + 12, "Speak into the microphone - a short pause ends a sentence.", T->text_dim);
+            else gfx_text(s, NULL, x + 14, cy + 12, "File:", T->text_dim);
+            if (mode == 1) { }
+            else if (cur_path[0]) {
                 snprintf(line, sizeof(line), "%s", base_name(cur_path));
                 gfx_text(s, NULL, x + 56, cy + 12, line, T->text);
             } else gfx_text(s, NULL, x + 56, cy + 12, "choose a recording on the left, or drop a file here", T->text_dim);
@@ -431,16 +719,42 @@ int main(int argc, char **argv)
                 }
                 if (!any_model) gfx_text(s, NULL, mx, cy + 70, "no model - rozpkg install whisper-model-turbo", GFX_RGB(230, 120, 60));
             }
-            ui_do_check(u, x + 14, cy + 100, "Subtitles (.srt)", &srt);
-            ui_do_check(u, x + 174, cy + 100, "Translate to English", &translate);
-            ui_do_check(u, x + 374, cy + 100, "Show times", &times);
+            if (mode == 0) ui_do_check(u, x + 14, cy + 100, "Subtitles (.srt)", &srt);
+            ui_do_check(u, x + (mode == 0 ? 174 : 14), cy + 100, "Translate to English", &translate);
+            if (mode == 0) ui_do_check(u, x + 374, cy + 100, "Show times", &times);
             gfx_text(s, NULL, x + 14, cy + 126,
                      lang == 1 ? "Bangla: turbo writes Bangla best; small may use Hindi spelling." : "Best = the biggest model you installed.",
                      T->text_dim);
 
             /* ---- শুরু / থামা + অগ্রগতি ---- */
             cy += 164;
-            if (running) {
+            if (mode == 1) {                       /* ধাপ গ: শোনা */
+                if (lv_on) {
+                    if (big_button(u, T, x, cy, 170, 38, "Stop", 1, GFX_RGB(200, 60, 55))) {
+                        live_stop();
+                        snprintf(lv_status, sizeof(lv_status), "Stopped");
+                    }
+                } else if (big_button(u, T, x, cy, 170, 38, "Start listening", any_model, T->accent)) {
+                    live_start(lang, model, translate, "/usr/bin/rozvoice");
+                }
+                {                                  /* জোরের দাগ: কথা চললে accent, নইলে ধূসর */
+                    int mw = CW - 186 - 10, fill = mw * lv_level / 100;
+                    gfx_fill_round_rect(s, x + 186, cy + 13, mw, 12, 6, T->field);
+                    if (lv_on && fill > 6)
+                        gfx_fill_round_rect(s, x + 186, cy + 13, fill, 12, 6, lv_speaking ? T->accent : T->text_dim);
+                }
+                if (lv_partial[0]) {               /* চলতি বাক্যের আন্দাজ — অবস্থার লাইনের জায়গায় */
+                    gfx_set_clip(s, x + 186, cy + 24, CW - 186, 30);
+                    gfx_text(s, NULL, x + 186, cy + 28, lv_partial, T->text);
+                    gfx_reset_clip(s);
+                } else if (lv_status[0]) {         /* লম্বা বার্তা কার্ডের বাইরে না যায় */
+                    gfx_set_clip(s, x + 186, cy + 26, CW - 186, 18);
+                    gfx_text(s, NULL, x + 186, cy + 28, lv_status,
+                             !strncmp(lv_status, "No ", 3) || !strncmp(lv_status, "Could", 5) || !strncmp(lv_status, "cannot", 6)
+                                 ? GFX_RGB(230, 110, 90) : T->text_dim);
+                    gfx_reset_clip(s);
+                }
+            } else if (running) {
                 if (big_button(u, T, x, cy, 150, 38, "Stop", 1, GFX_RGB(200, 60, 55))) stop_whisper();
             } else if (big_button(u, T, x, cy, 150, 38, "Transcribe", cur_path[0] && any_model, T->accent)) {
                 start_whisper(lang, model, srt, translate, times);
@@ -510,9 +824,10 @@ int main(int argc, char **argv)
             while ((z = waitpid(-1, &st, WNOHANG)) > 0)
                 if (z == wpid) { w_reaped = 1; w_status = st; }
         }
-        u->tick_ms = running ? 100 : 0;
+        u->tick_ms = running || lv_on ? 100 : 0;     /* ধাপ গ: শোনার সময়ও */
     }
     if (running) stop_whisper();
+    if (lv_on) live_stop();                        /* ধাপ গ */
     if (big) gfx_font_free(big);
     gfx_quit();
     return 0;

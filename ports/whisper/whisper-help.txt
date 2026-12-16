@@ -69,5 +69,7 @@ video, Transcribe, and the text - Bangla too - appears in the window
 right-click "Transcribe to text".
 
 == Coming next ==
-Speak-to-type (live from the microphone), subtitles in rozplay, voice
-commands (push-to-talk).
+Subtitles in rozplay, voice commands (push-to-talk).
+(Speak-to-type is here: rozVoice > Speak - help rozvoice. The engine is
+/usr/libexec/whisper/whisper-listen-avx2|sse: 16 kHz mono s16le on stdin,
+lines R / V level / S / P guess / F sentence / E error on stdout.)

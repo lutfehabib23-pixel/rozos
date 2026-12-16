@@ -19,6 +19,19 @@ whisper-model-small is smaller). Videos and m4a/opus need: rozpkg install ffmpeg
    You can correct it there. Copy (paste with Ctrl+V anywhere), Save as...
    (a .txt), Open in rozWord (if installed), Open folder.
 
+== Speak (live, from the microphone) ==
+Click "Speak" at the top right. Choose the language and the model, then
+"Start listening". Wait for "Listening - speak now" (turbo takes a few
+seconds to load). Speak; the bar shows how loud you are. A guess of the
+sentence appears next to the bar while you speak; after a short
+pause (about 0.7 s) the finished sentence is added to the Text box. Long
+talk is cut into pieces of at most 20 s. "Stop" ends listening. The text
+is shared with "From a file": Copy, Save as..., Open in rozWord.
+Needs a microphone (help sound). "No sound from the microphone" = no
+microphone found, or the line-in has nothing plugged in.
+Bangla: choose Bangla + turbo; ~/.config/whisper.conf prompt_bn=... is used
+as the hint sentence. A fast PC helps: every pause runs whisper once.
+
 Other ways in: Sound recorder > select a recording > Transcribe; Files >
 right-click a sound or video file > Transcribe to text. Double-click a
 recording in the list = start at once.
