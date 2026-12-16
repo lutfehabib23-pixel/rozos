@@ -29,6 +29,7 @@
 #include <rozos/spinlock.h>
 #include <rozos/printf.h>
 #include <rozos/usb.h>                           /* ধাপ ৩৩ড: USB মাইক */
+#include <rozos/proc.h>                          /* ধাপ ৩৬ষ: পাঠক চেনা (pid) */
 #include <arch/x86_64/cpu.h>
 
 /* ---------- controller রেজিস্টার ---------- */
@@ -804,11 +805,57 @@ static int mic_gain = 50;
 static int mic_eff(void) { return mic_gain <= 50 ? mic_gain : 50 + (mic_gain - 50) * 3; }
 static uint64_t overruns;
 
+/* ধাপ ৩৬ষ: কয়েকজন একসাথে পড়া (যেমন Rozy পেছনে + Sound recorder) — আগে সবার একটাই rd_abs ছিল, তাই
+ * প্রত্যেকে পালা করে অর্ধেক শব্দ পেত (রেকর্ড দ্বিগুণ দ্রুত বাজত, whisper কাটা শব্দ পেত)। এখন প্রতিটা
+ * প্রসেসের নিজের অবস্থান, আর প্রথম পড়ার সময়ের rate/channels (পরে কেউ বাজাতে rate বদলালেও রেকর্ড বদলায় না)।
+ * কার্ড সবসময় 48 kHz স্টেরিওতে ধরে; অন্য rate চাইলে পাঠকের জন্য নামানো/বাড়ানো। */
+#define MAX_RDR 6
+struct dsp_reader {
+    int pid;
+    uint64_t pos;                  /* ring-এ বাইট (৪ বাইট/ফ্রেম) */
+    uint32_t acc;                  /* rate বদলের ভগ্নাংশ (Q16) */
+    uint64_t upos;                 /* USB মাইকে অবস্থান (ফ্রেম << 16) */
+    int rate, ch;
+    uint64_t last;                 /* শেষ পড়া (ms) */
+};
+static struct dsp_reader rdrs[MAX_RDR];
+
+static struct dsp_reader *rdr_get(int create)
+{
+    struct process *pr = proc_current();
+    int pid = pr ? pr->pid : 0, i, pick = -1;
+    uint64_t now = timer_uptime_ms(), oldest = ~0ull;
+    for (i = 0; i < MAX_RDR; i++)
+        if (rdrs[i].pid == pid && pid && now - rdrs[i].last < 10000) { rdrs[i].last = now; return &rdrs[i]; }
+    if (!create) return NULL;
+    for (i = 0; i < MAX_RDR; i++) {
+        if (!rdrs[i].pid || now - rdrs[i].last > 5000) { pick = i; break; }
+        if (rdrs[i].last < oldest) { oldest = rdrs[i].last; pick = i; }
+    }
+    rdrs[pick].pid = pid ? pid : -1;
+    rdrs[pick].pos = in_hw_abs - in_hw_abs % 4;   /* এখন থেকে (পুরোনো শব্দ নয়) */
+    rdrs[pick].acc = 0;
+    rdrs[pick].upos = uaudio_mic_present() ? uaudio_pos_now() : 0;
+    rdrs[pick].rate = rate;
+    rdrs[pick].ch = channels;
+    rdrs[pick].last = now;
+    return &rdrs[pick];
+}
+
+static int rdr_others_active(const struct dsp_reader *me)   /* অন্য কেউ সম্প্রতি পড়ছে */
+{
+    uint64_t now = timer_uptime_ms();
+    int i;
+    for (i = 0; i < MAX_RDR; i++)
+        if (&rdrs[i] != me && rdrs[i].pid && now - rdrs[i].last < 1500) return 1;
+    return 0;
+}
+
 static uint16_t in_fmt(void)
 {
     int i;
     for (i = 0; i < (int)(sizeof(rate_tab) / sizeof(rate_tab[0])); i++)
-        if (rate_tab[i].hz == rate) return (uint16_t)(rate_tab[i].fmt | 0x10 | 1);
+        if (rate_tab[i].hz == 48000) return (uint16_t)(rate_tab[i].fmt | 0x10 | 1);   /* ৩৬ষ: সবসময় 48 kHz */
     return 0x11;
 }
 
@@ -848,6 +895,7 @@ static void in_start(void)
     verb4(H.adc, V4_SET_FMT, fmt);
     verb12(H.adc, V_SET_STREAM, IN_TAG << 4);
     in_hw_abs = rd_abs = 0;
+    for (j = 0; j < MAX_RDR; j++) { rdrs[j].pos = 0; rdrs[j].acc = 0; }   /* ৩৬ষ */
     in_last_lpib = 0;
     in_last_read = timer_uptime_ms();
     w8(H.sdi + SD_CTL, (uint8_t)(r8(H.sdi + SD_CTL) | 0x02));
@@ -859,7 +907,7 @@ static void in_tick(uint64_t ticks)
     uint32_t lpib, d;
     lpib = r32(H.sdi + SD_LPIB) % RING_SIZE;
     d = (lpib + RING_SIZE - in_last_lpib) % RING_SIZE;
-    if (d > (uint32_t)rate * 4u / 20 + 8192) d = 0;
+    if (d > 48000u * 4u / 20 + 8192) d = 0;      /* ৩৬ষ: কার্ড সবসময় 48 kHz */
     in_last_lpib = lpib;
     in_hw_abs += d;
     if (timer_uptime_ms() - in_last_read > 3000) {          /* কেউ পড়ছে না — থামা (অপেক্ষা ছাড়া) */
@@ -873,15 +921,19 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
 {
     uint8_t *dst = (uint8_t *)buf;
     size_t done = 0;
-    unsigned fb = frame_bytes();
+    unsigned fb;
     uint64_t wait0;
+    struct dsp_reader *rd = rdr_get(1);              /* ৩৬ষ: এই প্রসেসের অবস্থান */
+    uint32_t step = (uint32_t)((48000ull << 16) / (uint64_t)(rd->rate > 0 ? rd->rate : 48000));
     (void)ctx; (void)o;
+    fb = rd->ch == 1 ? 2u : 4u;
     if (uaudio_mic_present()) {                      /* ধাপ ৩৩ড: USB মাইক আগে */
         int64_t r;
         int t = !sched_bkl_held();                   /* ৩৪ঙ-৫ (dsp_write_l-এর মতো) */
         if (t) sched_bkl_enter();
-        r = uaudio_read(buf, len, rate, channels, mic_eff());   /* ৩৬স */
+        r = uaudio_read_at(&rd->upos, buf, len, rd->rate, rd->ch, mic_eff());   /* ৩৬স, ৩৬ষ */
         if (t) sched_bkl_exit();
+        rd->last = timer_uptime_ms();
         return r;
     }
     if (!info.in_present || !ring_in) return 0;              /* রেকর্ড করার পথ নেই */
@@ -892,11 +944,12 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
     wait0 = in_last_read;
     while (done < len) {
         uint64_t f = spin_lock_irqsave(&lk), avail, need;
-        avail = in_hw_abs - rd_abs;
+        if (rd->pos > in_hw_abs + 4096) rd->pos = in_hw_abs - in_hw_abs % 4;   /* ৩৬ষ: stream আবার শুরু */
+        avail = in_hw_abs > rd->pos ? in_hw_abs - rd->pos : 0;
         if (avail > RING_SIZE - 8192) {                      /* পিছিয়ে পড়েছে — পুরোনোটা বাদ */
-            rd_abs = in_hw_abs - RING_SIZE / 2;
-            rd_abs -= rd_abs % 4;
-            avail = in_hw_abs - rd_abs;
+            rd->pos = in_hw_abs - RING_SIZE / 2;
+            rd->pos -= rd->pos % 4;
+            avail = in_hw_abs - rd->pos;
             overruns++;
         }
         spin_unlock_irqrestore(&lk, f);
@@ -914,8 +967,8 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
         }
         if (need > avail) need = avail - avail % 4;
         wait0 = timer_uptime_ms();
-        while (need >= 4) {
-            uint32_t off = (uint32_t)(rd_abs % RING_SIZE);
+        while (need >= 4 && done + fb <= len && in_hw_abs >= rd->pos + 4) {
+            uint32_t off = (uint32_t)(rd->pos % RING_SIZE);
             const int16_t *sp = (const int16_t *)(ring_in + off);
             int32_t l = sp[0], r = sp[1];
             {
@@ -926,7 +979,7 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
             if (l < -32768) l = -32768;
             if (r > 32767) r = 32767;
             if (r < -32768) r = -32768;
-            if (channels == 1) {
+            if (rd->ch == 1) {
                 int16_t m = (int16_t)((l + r) / 2);
                 memcpy(dst + done, &m, 2);
                 done += 2;
@@ -935,11 +988,12 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
                 memcpy(dst + done, lr, 4);
                 done += 4;
             }
-            rd_abs += 4;
-            need -= 4;
+            rd->acc += step;                         /* ৩৬ষ: 48 kHz থেকে পাঠকের rate-এ */
+            while (rd->acc >= 65536) { rd->acc -= 65536; rd->pos += 4; need = need >= 4 ? need - 4 : 0; }
         }
     }
     in_last_read = timer_uptime_ms();
+    rd->last = in_last_read;
     return (int64_t)done;
 }
 
@@ -953,8 +1007,11 @@ static int dsp_poll_l(void *ctx, int events)
     if (uaudio_out_active()) sp = uaudio_out_space(rate, channels);   /* ধাপ ৩৪ঘ */
     {
         int rv = (events & VFS_POLLOUT) && sp >= 4096 ? VFS_POLLOUT : 0;
-        if ((events & VFS_POLLIN) && info.in_present && in_running && in_hw_abs - rd_abs >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ছ */
-        if ((events & VFS_POLLIN) && uaudio_mic_present() && uaudio_avail_bytes(rate, channels) >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ড */
+        if (events & VFS_POLLIN) {                   /* ৩৬ষ: এই প্রসেসের অবস্থান থেকে */
+            struct dsp_reader *rd = rdr_get(1);
+            if (info.in_present && in_running && in_hw_abs >= rd->pos && in_hw_abs - rd->pos >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ছ */
+            if (uaudio_mic_present() && uaudio_avail_at(&rd->upos, rd->rate, rd->ch) >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ড */
+        }
         return rv;
     }
 }
@@ -1089,7 +1146,11 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
     case SNDCTL_DSP_RESET:
         stream_stop();                               /* পরের write নতুন করে শুরু করে */
         lat_limit = RING_SIZE;                       /* ধাপ ৩৩ঘ */
-        if (in_running) in_stop();                   /* ধাপ ৩৩ছ: রেকর্ডও (পরের read নতুন করে) */
+        {                                            /* ৩৬ষ: শুধু নিজের রেকর্ড শেষ; অন্য কেউ পড়ছে না হলে তবেই কার্ড থামা */
+            struct dsp_reader *rd = rdr_get(0);
+            if (rd) rd->pid = 0;
+            if (in_running && !rdr_others_active(rd)) in_stop();   /* ধাপ ৩৩ছ: রেকর্ডও (পরের read নতুন করে) */
+        }
         uaudio_flush();                              /* ধাপ ৩৩ড: USB মাইকের পুরোনো শব্দ বাদ */
         uaudio_out_flush();                          /* ধাপ ৩৪ঘ: USB স্পিকারে জমা শব্দও */
         return 0;
@@ -1117,7 +1178,7 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
             if (uaudio_out_active()) uaudio_out_drain();   /* ধাপ ৩৪ঘ */
             drain();
             stream_stop();
-            if (in_running && nr != rate) in_stop();  /* ধাপ ৩৩ছ: নতুন rate-এ আবার ধরা */
+            /* ৩৬ষ: রেকর্ড সবসময় 48 kHz-এ চলে (পাঠক নিজের rate পায়) — আর থামানো নয় */
             rate = nr; channels = nc;
         }
         v = req == SNDCTL_DSP_SPEED ? rate : req == SNDCTL_DSP_CHANNELS ? channels :
@@ -1164,10 +1225,13 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
         int bi[4];
         uint64_t av;
         f = spin_lock_irqsave(&lk);
-        av = in_running ? in_hw_abs - rd_abs : 0;
-        spin_unlock_irqrestore(&lk, f);
-        if (channels == 1) av /= 2;
-        if (uaudio_mic_present()) av = uaudio_avail_bytes(rate, channels);   /* ধাপ ৩৩ড */
+        {
+            struct dsp_reader *rd = rdr_get(1);      /* ৩৬ষ */
+            av = in_running && in_hw_abs >= rd->pos ? (in_hw_abs - rd->pos) / 4 * (uint64_t)rd->rate / 48000 * 4 : 0;
+            spin_unlock_irqrestore(&lk, f);
+            if (rd->ch == 1) av /= 2;
+            if (uaudio_mic_present()) av = uaudio_avail_at(&rd->upos, rd->rate, rd->ch);   /* ধাপ ৩৩ড */
+        }
         bi[0] = (int)(av / (RING_SIZE / NBDL)); bi[1] = NBDL; bi[2] = RING_SIZE / NBDL; bi[3] = (int)av;
         return ctu(ua, bi, sizeof(bi)) < 0 ? -EFAULT : 0;
     }

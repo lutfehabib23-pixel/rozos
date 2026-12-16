@@ -2029,6 +2029,20 @@ static void rozy_ptt(int down)
     } else if (down) set_osd("Voice commands need the whisper package: rozpkg install whisper");
 }
 
+/* ধাপ ৩৬ষ: Rozy-র আইকন আর বার্তা সাথে সাথে (প্রতি সেকেন্ডের অপেক্ষা নয়) — ছোট ফাইলটা বদলালে 1 */
+static int rozy_changed(void)
+{
+    static char last[400];
+    char buf[400];
+    size_t n = 0;
+    FILE *f = fopen(PANEL_DIR "/rozy", "r");
+    if (f) { n = fread(buf, 1, sizeof(buf) - 1, f); fclose(f); }
+    buf[n] = 0;
+    if (!strcmp(buf, last)) return 0;
+    memcpy(last, buf, n + 1);
+    return 1;
+}
+
 /* whisper ধাপ ঙ: Rozy-র কাজ (PANEL_DIR/.wmcmd-এ এক লাইনে একটা): close, screenshot, shutdown, restart */
 static void request_close(int idx);
 static void take_screenshot(int window_only);
@@ -4242,6 +4256,14 @@ int main(int argc, char **argv)
             }
         }
         while (waitpid(-1, NULL, WNOHANG) > 0) {
+        }
+        {                                        /* ধাপ ৩৬ষ: Rozy (প্রতি ~২৫০ ms) */
+            static long last_rozy;
+            if (t - last_rozy >= 200) {
+                last_rozy = t;
+                if (rozy_changed() && load_applets()) damage(0, 0, W, PANEL_H);
+                wm_commands();
+            }
         }
         if (t - last_clock > 1000) {
             last_clock = t;

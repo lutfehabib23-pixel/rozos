@@ -31,6 +31,9 @@ SNDCTL_DSP_GETISPACE says how much is waiting; /dev/mixer MIC (or RECLEV)
 is the microphone level (50 = as it comes, 100 = four times as loud;
 0.36.18+: the card's own microphone boost is set to the highest step and
 its recording gain a little above 0 dB - quiet microphones are louder).
+0.36.19+: several programs can record at the same time (Rozy in the
+background and the Sound recorder) - each gets the whole sound at its own
+rate; before, they shared it and a recording played too fast.
 
 == USB microphone, speaker and headset (phases 33m, 34a) ==
 A USB microphone, speaker or headset (USB Audio Class 1 and 2 - almost

@@ -10,6 +10,7 @@
 //     K <লেখা>        push-to-talk-এর বাক্য (SIGUSR1 = কী চাপা, SIGUSR2 = ছাড়া) — Rozy (১.৯.৬-৭)
 //   Rozy-র জন্য (১.৯.৬-৭): --gate R (কথা শুরু হতে অন্তত এই জোর — দূরের শব্দে whisper নয়),
 //   --max-utt S (বাক্যের সর্বোচ্চ সেকেন্ড), --no-partial (P নয়)
+//   SIGWINCH = পরের ১.৮ সে-র শব্দ বাদ (Rozy নিজে "Yes, I'm listening" বাজাচ্ছে — সেটা যেন কমান্ড না হয়) (১.৯.৬-৮)
 //     F <লেখা>        বাক্য শেষ — চূড়ান্ত লেখা
 //     E <বার্তা>      ভুল
 //
@@ -71,6 +72,8 @@ static void out(const char *tag, const std::string &s)
 static volatile sig_atomic_t g_ptt_down, g_ptt_up;   // push-to-talk (Rozy: Win+V)
 static void on_usr1(int) { g_ptt_down = 1; }
 static void on_usr2(int) { g_ptt_up = 1; }
+static volatile sig_atomic_t g_mute;
+static void on_winch(int) { g_mute = 1; }
 
 static FILE *g_log;                     // /tmp/rozvoice-live.log
 static long g_last_ms = 0;              // শেষ whisper চালাতে কত ms লাগল
@@ -162,6 +165,7 @@ int main(int argc, char **argv)
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = on_usr1; sa.sa_flags = SA_RESTART; sigaction(SIGUSR1, &sa, nullptr);
         sa.sa_handler = on_usr2; sigaction(SIGUSR2, &sa, nullptr);
+        sa.sa_handler = on_winch; sigaction(SIGWINCH, &sa, nullptr);
     }
     if (!model) { out("E", "no model (-m)"); return 2; }
     whisper_log_set(quiet_log, nullptr);
@@ -179,6 +183,7 @@ int main(int argc, char **argv)
     std::vector<float> pre, utt;               // কথা শুরুর আগের 300 ms, চলতি বাক্য
     float floor_rms = 0.004f;                  // চারপাশের আওয়াজ (নিজে শেখে)
     bool speaking = false, ptt = false;
+    int mute_frames = 0;
     int silent = 0, since_partial = 0, frames_v = 0;
     float vmax = 0;
     for (;;) {
@@ -209,6 +214,12 @@ int main(int argc, char **argv)
             usleep(20000);
             continue;
         }
+        if (g_mute) {                           // Rozy-র নিজের উত্তর বাজছে
+            g_mute = 0;
+            mute_frames = 18;
+            if (!ptt) { speaking = false; utt.clear(); pre.clear(); silent = 0; }
+        }
+        if (mute_frames > 0) { mute_frames--; continue; }
         double e = 0;
         for (float x : fr) e += x * x;
         float rms = (float)std::sqrt(e / FRAME);

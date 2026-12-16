@@ -2267,8 +2267,16 @@ void uaudio_flush(void)
 
 uint64_t uaudio_avail_bytes(int rate, int channels)
 {
+    uint64_t rp = au_rpos;
+    return uaudio_avail_at(&rp, rate, channels);
+}
+
+uint64_t uaudio_pos_now(void) { return au_wr << 16; }   /* ধাপ ৩৬ষ: নতুন পাঠক এখান থেকে */
+
+uint64_t uaudio_avail_at(const uint64_t *rp, int rate, int channels)
+{
     struct usb_dev *d = au_mic;
-    uint64_t wr = au_wr, i = au_rpos >> 16;
+    uint64_t wr = au_wr, i = *rp >> 16;
     if (!d || !d->aus[0].running || rate <= 0 || wr <= i + 1) return 0;
     return (wr - i - 1) * (uint64_t)rate / (uint64_t)d->aus[0].rate * (channels == 1 ? 2u : 4u);
 }
@@ -2276,6 +2284,16 @@ uint64_t uaudio_avail_bytes(int rate, int channels)
 /* /dev/dsp read: মাইকের ring থেকে চাওয়া rate/channels-এ (রৈখিক interpolation), gain ৫০ = ১× */
 int64_t uaudio_read(void *buf, size_t len, int rate, int channels, int gain)
 {
+    uint64_t rp = au_rpos;
+    int64_t r = uaudio_read_at(&rp, buf, len, rate, channels, gain);
+    au_rpos = rp;
+    return r;
+}
+
+/* ধাপ ৩৬ষ: একই, কিন্তু পাঠকের নিজের অবস্থান rp থেকে (আগে সবার একটাই au_rpos — দুজন পড়লে অর্ধেক-অর্ধেক) */
+int64_t uaudio_read_at(uint64_t *rpp, void *buf, size_t len, int rate, int channels, int gain)
+{
+    uint64_t au_rpos = *rpp;                     /* নিচের কোড আগের মতোই এই নামে পড়ে */
     uint8_t *dst = (uint8_t *)buf;
     size_t done = 0;
     unsigned fb = channels == 1 ? 2u : 4u;
@@ -2297,15 +2315,17 @@ int64_t uaudio_read(void *buf, size_t len, int rate, int channels, int gain)
     while (done < len) {
         uint64_t wr = au_wr;
         if (au_mic != d) break;                  /* খুলে নেওয়া হলো */
+        if ((au_rpos >> 16) > wr) au_rpos = wr << 16;          /* ৩৬ষ: stream আবার শুরু হয়েছে */
         if (wr > (au_rpos >> 16) + AU_RING_FRAMES - 2048) {    /* পিছিয়ে পড়েছে — পুরোনোটা বাদ */
             au_rpos = (wr - AU_RING_FRAMES / 2) << 16;
             au_overruns++;
         }
         if ((au_rpos >> 16) + 1 >= wr) {
             if (done >= 4096) break;             /* যতটা আছে দিয়ে দেওয়া */
-            if (sched_should_abort()) return done ? (int64_t)done : -EINTR;
+            if (sched_should_abort()) { *rpp = au_rpos; return done ? (int64_t)done : -EINTR; }
             if (timer_uptime_ms() - wait0 > 2500) {
                 kprintf("[usb] microphone \"%s\" sends no sound\n", d->product[0] ? d->product : "?");
+                *rpp = au_rpos;
                 return done ? (int64_t)done : -EIO;
             }
             au_last_read = timer_uptime_ms();
@@ -2339,6 +2359,7 @@ int64_t uaudio_read(void *buf, size_t len, int rate, int channels, int gain)
         }
     }
     au_last_read = timer_uptime_ms();
+    *rpp = au_rpos;
     return (int64_t)done;
 }
 

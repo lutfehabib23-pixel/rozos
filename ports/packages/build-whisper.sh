@@ -19,9 +19,10 @@
 set -euo pipefail
 
 VERSION=1.9.6
-PKGREL=7                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
+PKGREL=8                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
                              # 1.9.6-4 (ধাপ খ): rozvoice জানালা (Start > Multimedia > rozVoice)
                              # 1.9.6-5 (ধাপ গ): মুখে বলে লেখা — whisper-listen, rozVoice-এর "Speak"
+                             # 1.9.6-8: ডাকের উত্তর মুখে, ডাক চেনা আরও শক্ত, নিজের উত্তর বাদ (SIGWINCH)
                              # 1.9.6-7 (ধাপ ঙ): Rozy — "Hello Roz" / "রোজি আছো" ভয়েস কমান্ড, Win+V
                              # 1.9.6-6: Speak ঠিক করা (48 kHz মাইক, পুরো এনকোডার, জোর বাড়ানো, লগ) + লেখা কার্ডের ভেতরে
 COMMIT=96ec4d9823e9d0211944172da35f9f29134af990     # tag v1.9.6
@@ -132,6 +133,9 @@ $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -W
 cp ports/whisper/rozy.app "$ROOT/usr/share/apps/rozy.app"
 for i in rozy rozy-off rozy-on rozy-heard; do cp "ports/whisper/$i.png" "$ROOT/usr/share/icons/$i.png"; done
 cp ports/whisper/rozy-help.txt "$ROOT/usr/share/help/rozy.txt"
+mkdir -p "$ROOT/usr/share/rozy"                   # ১.৯.৬-৮: ডাকের উত্তর (espeak-ng দিয়ে বানানো)
+cp ports/whisper/rozy-listening-en.wav "$ROOT/usr/share/rozy/listening-en.wav"
+cp ports/whisper/rozy-listening-bn.wav "$ROOT/usr/share/rozy/listening-bn.wav"
 
 cp "$SRC/samples/jfk.wav" "$ROOT/usr/share/whisper/samples/"
 cp ports/whisper/whisper-help.txt "$ROOT/usr/share/help/whisper.txt"

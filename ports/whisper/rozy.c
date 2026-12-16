@@ -13,6 +13,9 @@
  * নিরাপত্তা: মুখের কথা কখনো সরাসরি shell কমান্ড নয় — শুধু জানা কাজ আর ~/.config/voice-commands-এর লাইন;
  * shutdown/restart-এর আগে "yes"/"হ্যাঁ"।
  * সেটিংস: ~/.config/rozy.conf (wake=1, model=turbo|small|base|tiny, near=1..10); SIGHUP = আবার পড়া।
+ * ১.৯.৬-৮: ডাকের উত্তর মুখে — "Hello Roz" → "Yes, I'm listening", "রোজি আছো" → "বলো, শুনছি"
+ * (/usr/share/rozy/listening-en.wav, -bn.wav; নিজের গলা: ~/.config/rozy/listening-en.wav / -bn.wav);
+ * বাজার সময় whisper-listen-কে SIGWINCH (নিজের উত্তর যেন কমান্ড না হয়)।
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -328,6 +331,14 @@ static const char *const rozi_bn[] = { "\xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9c\xe0
                                        "\xe0\xa6\xb0\xe0\xa7\x8b\xe0\xa6\x9d\xe0\xa6\xbf",       /* রোঝি */
                                        NULL };
 #define ACH_BN "\xe0\xa6\x86\xe0\xa6\x9b"         /* আছ… (আছো, আছ, আছেন) */
+/* ১.৯.৬-৮: turbo কখনো "Hello Roz"-কে বাংলা অক্ষরে লেখে — "হ্যালো রোজ" */
+static const char *const hello_bn[] = { "\xe0\xa6\xb9\xe0\xa7\x8d\xe0\xa6\xaf\xe0\xa6\xbe\xe0\xa6\xb2\xe0\xa7\x8b",   /* হ্যালো */
+                                        "\xe0\xa6\xb9\xe0\xa7\x87\xe0\xa6\xb2\xe0\xa7\x8b",                           /* হেলো */
+                                        "\xe0\xa6\xb9\xe0\xa6\xbe\xe0\xa6\x87",                                         /* হাই */
+                                        "\xe0\xa6\xb9\xe0\xa7\x87",                                                         /* হে */
+                                        "\xe0\xa6\xb9\xe0\xa6\xbe\xe0\xa6\xb2\xe0\xa7\x8b",                           /* হালো */
+                                        NULL };
+static char wake_lang;                           /* 'e' = "Hello Roz", 'b' = "রোজি আছো" */
 
 /* ডাক পেলে ডাকের পরের শব্দের ক্রম (০..ntok), না পেলে -1 */
 static int find_wake(void)
@@ -336,11 +347,16 @@ static int find_wake(void)
     for (i = 0; i < ntok && i < 4; i++) {
         const char *t = tok[i];
         int end = -1;
+        wake_lang = 'e';
         if (in_list(t, roz_name)) end = i + 1;
-        else if ((in_list(t, roz_en) || (clen(t) <= 4 && lev(t, "roz") <= 1 && t[0] == 'r')) &&
+        else if ((in_list(t, roz_en) || (clen(t) <= 4 && lev(t, "roz") <= 1 && t[0] == 'r') ||
+                  (t[0] == 'r' && t[1] == 'o' && strlen(t) <= 6)) &&             /* hello + ro… (rosh, rouge) */
                  i > 0 && in_list(tok[i - 1], hello_en)) end = i + 1;
         else if (starts(t, "hello") && (in_list(t + 5, roz_en) || in_list(t + 5, roz_name))) end = i + 1;
-        else if (in_list(t, rozi_bn) || (clen(t) >= 3 && clen(t) <= 5 && lev(t, rozi_bn[0]) <= 1)) end = i + 1;
+        else if (in_list(t, rozi_bn) || (clen(t) >= 3 && clen(t) <= 5 && lev(t, rozi_bn[0]) <= 1)) {
+            end = i + 1;
+            wake_lang = i > 0 && in_list(tok[i - 1], hello_bn) ? 'e' : 'b';      /* "হ্যালো রোজ" = Hello Roz */
+        }
         if (end >= 0) {
             if (end < ntok && (starts(tok[end], ACH_BN) || starts(tok[end], "ach") || starts(tok[end], "acho") ||
                                starts(tok[end], "aach") || !strcmp(tok[end], "are") || !strcmp(tok[end], "there")))
@@ -352,6 +368,8 @@ static int find_wake(void)
     }
     return -1;
 }
+
+static int p_lis_pid_for_mute(void);          /* নিচে (whisper-listen-এর pid) */
 
 /* ---------- পর্দার বার্তা আর প্যানেল ---------- */
 static int st_bn;                                /* উত্তর বাংলায় (বলা কথা বাংলা হলে) */
@@ -416,6 +434,77 @@ static void beep(int hi)                         /* ছোট "টুং" — �
             b[n++] = v; b[n++] = v;
         }
         if (write(fd, b, sizeof(b)) < 0) { }
+        ioctl(fd, SNDCTL_DSP_SYNC, 0);
+        close(fd);
+        _exit(0);
+    }
+}
+
+/* ১.৯.৬-৮: ডাকের উত্তর — "টুং" তারপর WAV (যেকোনো rate, mono/স্টেরিও, 16-bit) 48 kHz স্টেরিওতে বাজানো */
+static int16_t *wav_load(const char *path, int *frames)
+{
+    FILE *f = fopen(path, "rb");
+    unsigned char h[12], ck[8];
+    int ch = 0, hz = 0, bits = 0, n, i;
+    int16_t *in = NULL, *out;
+    uint32_t dlen = 0;
+    if (!f) return NULL;
+    if (fread(h, 1, 12, f) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) { fclose(f); return NULL; }
+    while (fread(ck, 1, 8, f) == 8) {
+        uint32_t sz = ck[4] | ck[5] << 8 | ck[6] << 16 | (uint32_t)ck[7] << 24;
+        if (!memcmp(ck, "fmt ", 4)) {
+            unsigned char fm[16];
+            if (sz < 16 || fread(fm, 1, 16, f) != 16) break;
+            ch = fm[2] | fm[3] << 8; hz = (int)(fm[4] | fm[5] << 8 | fm[6] << 16 | (uint32_t)fm[7] << 24); bits = fm[14] | fm[15] << 8;
+            if (sz > 16) fseek(f, (long)(sz - 16 + (sz & 1)), SEEK_CUR);
+        } else if (!memcmp(ck, "data", 4)) {
+            if (sz > 48000u * 4 * 6) sz = 48000u * 4 * 6;          /* সর্বোচ্চ ৬ সে */
+            dlen = sz;
+            in = malloc(sz + 4);
+            if (in) dlen = (uint32_t)fread(in, 1, sz, f);
+            break;
+        } else fseek(f, (long)(sz + (sz & 1)), SEEK_CUR);
+    }
+    fclose(f);
+    if (!in || bits != 16 || ch < 1 || ch > 2 || hz < 8000) { free(in); return NULL; }
+    n = (int)(dlen / 2 / (uint32_t)ch);
+    *frames = (int)((long long)n * 48000 / hz);
+    out = malloc((size_t)*frames * 4 + 4);
+    if (!out) { free(in); return NULL; }
+    for (i = 0; i < *frames; i++) {
+        int k = (int)((long long)i * hz / 48000);
+        if (k >= n) k = n - 1;
+        out[2 * i] = in[k * ch];
+        out[2 * i + 1] = in[k * ch + (ch == 2)];
+    }
+    free(in);
+    return out;
+}
+
+static void reply_listening(char lang)
+{
+    char p[300];
+    const char *h = getenv("HOME");
+    pid_t pid;
+    snprintf(p, sizeof(p), "%s/.config/rozy/listening-%s.wav", h && h[0] ? h : "/home", lang == 'b' ? "bn" : "en");
+    if (access(p, R_OK) != 0) snprintf(p, sizeof(p), "/usr/share/rozy/listening-%s.wav", lang == 'b' ? "bn" : "en");
+    if (p_lis_pid_for_mute() > 0) kill(p_lis_pid_for_mute(), SIGWINCH);     /* নিজের গলা কমান্ড নয় */
+    pid = fork();
+    if (pid == 0) {
+        static int16_t b[48000 / 8 * 2];
+        int fd = open("/dev/dsp", O_WRONLY), fmt = AFMT_S16_LE, ch = 2, hz = 48000, i, n = 0, frames = 0;
+        int16_t *v = wav_load(p, &frames);
+        if (fd < 0) _exit(0);
+        ioctl(fd, SNDCTL_DSP_SETFMT, &fmt);
+        ioctl(fd, SNDCTL_DSP_CHANNELS, &ch);
+        ioctl(fd, SNDCTL_DSP_SPEED, &hz);
+        for (i = 0; i < 48000 / 8; i++) {        /* ১২৫ ms "টুং" */
+            double t = i / 48000.0, env = i < 480 ? i / 480.0 : 1.0 - (double)i / (48000 / 8);
+            int16_t s = (int16_t)(sin(2 * M_PI * 1046.5 * t) * 4500 * env);
+            b[n++] = s; b[n++] = s;
+        }
+        if (write(fd, b, sizeof(b)) < 0) { }
+        if (v && frames > 0 && write(fd, v, (size_t)frames * 4) < 0) { }
         ioctl(fd, SNDCTL_DSP_SYNC, 0);
         close(fd);
         _exit(0);
@@ -798,6 +887,7 @@ static int llen;
 static long await_until, last_use, pipe_started;
 static int pipe_fails;
 static char cur_model_name[16];
+static int p_lis_pid_for_mute(void) { return lis_ready ? (int)p_lis : 0; }
 
 static void pipe_stop(void)
 {
@@ -973,11 +1063,11 @@ static void on_line(char *s)
         set_icon("rozy-on", "");
         return;
     }
-    st_bn = has_bangla(text);
-    await_until = now_ms() + 7000;
+    st_bn = wake_lang == 'b';
+    await_until = now_ms() + 9000;                /* উত্তর (~১.৫ সে) + বলার সময় */
     set_icon("rozy-heard", "");
-    beep(1);
-    say("Listening...", "\xe0\xa6\xb6\xe0\xa7\x81\xe0\xa6\xa8\xe0\xa6\x9b\xe0\xa6\xbf...");          /* শুনছি... */
+    say("Yes, I'm listening...", "\xe0\xa6\xac\xe0\xa6\xb2\xe0\xa7\x8b, \xe0\xa6\xb6\xe0\xa7\x81\xe0\xa6\xa8\xe0\xa6\x9b\xe0\xa6\xbf...");   /* বলো, শুনছি... */
+    reply_listening(wake_lang);
 }
 
 static void pipe_read(void)

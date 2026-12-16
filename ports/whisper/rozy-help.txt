@@ -10,11 +10,17 @@ Start > Multimedia > Rozy (voice commands), or `rozy` in a terminal. While
 Rozy runs, a microphone icon sits in the top panel:
   grey      Win+V only (or the model is loading: "...")
   white     listening for "Hello Roz" / "রোজি আছো"
-  red       heard you - say the command now (7 seconds)
+  red       heard you - say the command now (about 7 seconds)
 Click the icon for Rozy's window: wake words on/off, model, distance, "Start
 Rozy with rozOS", your own commands, Quit Rozy. Messages ("Opening Files",
-"I did not understand: ...") appear on the screen for a few seconds; a short
-"ding" means Rozy heard the wake words.
+"I did not understand: ...") appear on the screen for a few seconds.
+When Rozy hears the wake words it answers with a "ding" and a voice:
+"Hello Roz" -> "Yes, I'm listening", "রোজি আছো" -> "বলো, শুনছি" (and the same
+words on the screen). Then say the command; afterwards Rozy listens for the
+wake words again. The voice is a computer voice (espeak-ng); your own voice:
+record it in the Sound recorder and copy the .wav to
+~/.config/rozy/listening-en.wav or ~/.config/rozy/listening-bn.wav
+(at most 6 seconds; Rozy plays any 16-bit .wav).
 
 == What you can say ==
   open files / ফাইলস খোলো       any program in the Start menu, by its name

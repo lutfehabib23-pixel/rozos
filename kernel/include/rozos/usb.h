@@ -25,6 +25,10 @@ int      uaudio_mic_present(void);
 int64_t  uaudio_read(void *buf, size_t len, int rate, int channels, int gain);
 uint64_t uaudio_avail_bytes(int rate, int channels);
 void     uaudio_flush(void);
+/* ধাপ ৩৬ষ: কয়েকজন একসাথে পড়লে প্রত্যেকের নিজের অবস্থান (rp: ফ্রেম << 16) — hda.c-র পাঠক-টেবিল */
+int64_t  uaudio_read_at(uint64_t *rp, void *buf, size_t len, int rate, int channels, int gain);
+uint64_t uaudio_avail_at(const uint64_t *rp, int rate, int channels);
+uint64_t uaudio_pos_now(void);
 int      uaudio_tone(int ms);                    /* kmon uaudio tone: USB স্পিকারে ৪৪০ Hz */
 /* ধাপ ৩৪ঘ: USB স্পিকার/হেডসেট থাকলে (route usb) /dev/dsp-এর write সেখানে */
 int      uaudio_out_active(void);
