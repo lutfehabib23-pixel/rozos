@@ -31,6 +31,13 @@ Needs a microphone (help sound). "No sound from the microphone" = no
 microphone found, or the line-in has nothing plugged in.
 Bangla: choose Bangla + turbo; ~/.config/whisper.conf prompt_bn=... is used
 as the hint sentence. A fast PC helps: every pause runs whisper once.
+After a pause the status shows "Writing the sentence..." while whisper works
+(turbo: a few seconds per sentence; the grey guess is shown only when whisper
+is fast enough, e.g. with small/base).
+Something wrong? The last session is kept: /tmp/rozvoice-live.wav (what the
+microphone heard - play it, or transcribe it with "From a file") and
+/tmp/rozvoice-live.log (every sentence: length, loudness, time, raw text).
+Quiet microphone: raise "Mic" in the Sound recorder (or help sound).
 
 Other ways in: Sound recorder > select a recording > Transcribe; Files >
 right-click a sound or video file > Transcribe to text. Double-click a

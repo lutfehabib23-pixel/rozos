@@ -6,12 +6,16 @@
 //     V <0-100>       মাইকের জোর (প্রতি ~200 ms)
 //     S               কথা শুরু হলো
 //     P <লেখা>        চলতি বাক্যের আন্দাজ (কথা চলার সময়, প্রায় প্রতি 2.5 সে)
+//     W               বাক্য শেষ, whisper লিখছে (১.৯.৬-৬)
 //     F <লেখা>        বাক্য শেষ — চূড়ান্ত লেখা
 //     E <বার্তা>      ভুল
 //
 // মডেল একবারই লোড হয় (প্রতিবার whisper চালালে turbo ৫ সে+ লাগত)। কথা আর চুপ থাকা চেনা হয় শব্দের
 // জোর দিয়ে (চারপাশের আওয়াজের মাপ নিজে শিখে নেয়): ~0.7 সে চুপ থাকলে বা 20 সে হলে বাক্য শেষ।
 // এনকোডারের মাপ (audio_ctx) বাক্যের দৈর্ঘ্য অনুযায়ী ছোট — ৩০ সে-র পুরো ঘর নয়, তাই অনেক দ্রুত।
+// ১.৯.৬-৬: এনকোডারের পুরো ঘর (আগে audio_ctx ছোট ছিল — turbo প্রায়ই ফাঁকা/ভুল লেখা দিত); নিচু গলার জন্য
+// বাক্যের জোর বাড়ানো (normalize); [BLANK_AUDIO]/(music) জাতীয় চিহ্ন বাদ; আন্দাজ (P) শুধু whisper যথেষ্ট
+// দ্রুত হলে; প্রতিটা বাক্যের মাপ/সময়/লেখা /tmp/rozvoice-live.log-এ (সমস্যা খুঁজতে)।
 // stdin আলাদা থ্রেডে পড়া হয়, যাতে whisper চলার সময়ও মাইকের শব্দ জমে (pipe ভরে না যায়)।
 #include "whisper.h"
 
@@ -20,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -33,14 +38,18 @@ static size_t g_total = 0;                     // মোট কত নমুন�
 
 static void reader()
 {
-    std::vector<int16_t> buf(1600);       // 100 ms
+    std::vector<unsigned char> buf(3201);  // 100 ms (+ আগের বিজোড় বাইট)
+    size_t have = 0;
     for (;;) {
-        ssize_t n = read(0, buf.data(), buf.size() * 2);
+        ssize_t n = read(0, buf.data() + have, 3200);
         if (n <= 0) break;
-        size_t k = (size_t)n / 2;
+        have += (size_t)n;
+        size_t k = have / 2;                // pipe বিজোড় বাইট দিলেও নমুনার সীমা না সরে
         std::lock_guard<std::mutex> lk(g_mu);
-        for (size_t i = 0; i < k; i++) g_in.push_back(buf[i] / 32768.0f);
+        for (size_t i = 0; i < k; i++) g_in.push_back((int16_t)(buf[2 * i] | buf[2 * i + 1] << 8) / 32768.0f);
         g_total += k;
+        if (have & 1) buf[0] = buf[have - 1];
+        have &= 1;
     }
     std::lock_guard<std::mutex> lk(g_mu);
     g_eof = true;
@@ -55,9 +64,39 @@ static void out(const char *tag, const std::string &s)
     fflush(stdout);
 }
 
-static std::string run(whisper_context *ctx, const std::vector<float> &pcm, const char *lang, int threads,
+static FILE *g_log;                     // /tmp/rozvoice-live.log
+static long g_last_ms = 0;              // শেষ whisper চালাতে কত ms লাগল
+
+static long now_ms()
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+// [BLANK_AUDIO], (music), [Music] — whisper-এর চিহ্ন, লেখা নয়
+static std::string clean(const std::string &in)
+{
+    std::string r;
+    int depth = 0;
+    for (char c : in) {
+        if (c == '[' || c == '(') { depth++; continue; }
+        if ((c == ']' || c == ')') && depth > 0) { depth--; continue; }
+        if (!depth) r += c;
+    }
+    size_t a = r.find_first_not_of(' '), b = r.find_last_not_of(' ');
+    return a == std::string::npos ? std::string() : r.substr(a, b - a + 1);
+}
+
+static std::string run(whisper_context *ctx, const std::vector<float> &pcm0, const char *lang, int threads,
                        const char *prompt, bool translate)
 {
+    std::vector<float> pcm(pcm0);
+    float peak = 0;
+    for (float x : pcm) peak = std::max(peak, std::fabs(x));
+    float gain = peak > 0.0001f && peak < 0.5f ? std::min(0.7f / peak, 20.0f) : 1.0f;   // নিচু গলা জোরে
+    if (gain != 1.0f) for (float &x : pcm) x *= gain;
+    long t0 = now_ms();
     whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     wp.n_threads = threads;
     wp.language = lang;
@@ -71,14 +110,21 @@ static std::string run(whisper_context *ctx, const std::vector<float> &pcm, cons
     wp.suppress_blank = true;
     wp.no_timestamps = true;
     wp.initial_prompt = prompt && prompt[0] ? prompt : nullptr;
-    // বাক্যের মাপ অনুযায়ী এনকোডার (৩০ সে = 1500); একটু বাড়তি জায়গা
-    int ac = (int)(pcm.size() / 320) + 128;
-    wp.audio_ctx = ac > 1500 ? 0 : ac;
-    if (whisper_full(ctx, wp, pcm.data(), (int)pcm.size()) != 0) return std::string();
+    wp.audio_ctx = 0;                    // পুরো ঘর (ছোট করলে turbo ফাঁকা লেখা দিত)
+    int rc = whisper_full(ctx, wp, pcm.data(), (int)pcm.size());
     std::string r;
-    int n = whisper_full_n_segments(ctx);
-    for (int i = 0; i < n; i++) r += whisper_full_get_segment_text(ctx, i);
-    return r;
+    if (rc == 0) {
+        int n = whisper_full_n_segments(ctx);
+        for (int i = 0; i < n; i++) r += whisper_full_get_segment_text(ctx, i);
+    }
+    g_last_ms = now_ms() - t0;
+    std::string c = clean(r);
+    if (g_log) {
+        fprintf(g_log, "%.1f s audio, peak %.3f, gain %.1f, whisper %ld ms, rc %d: %s\n",
+                pcm.size() / 16000.0, peak, gain, g_last_ms, rc, r.c_str());
+        fflush(g_log);
+    }
+    return c;
 }
 
 static void quiet_log(enum ggml_log_level, const char *, void *) {}
@@ -105,6 +151,8 @@ int main(int argc, char **argv)
 
     std::thread th(reader);
     th.detach();
+    g_log = fopen("/tmp/rozvoice-live.log", "w");
+    if (g_log) { fprintf(g_log, "model %s, lang %s, threads %d\n", model, lang, threads); fflush(g_log); }
     out("R", "");
 
     const size_t FRAME = 1600;                 // 100 ms
@@ -145,11 +193,12 @@ int main(int argc, char **argv)
             vmax = 0;
             frames_v = 0;
         }
-        float thr = std::max(0.012f, floor_rms * 3.0f);
+        float thr = std::max(0.006f, floor_rms * 2.5f);         // নিচু মাইকও ধরা পড়ে
         bool voice = rms > thr;
         if (!speaking) {
             floor_rms = floor_rms * 0.95f + rms * 0.05f;          // চুপ থাকার সময়ের আওয়াজ শেখা
             if (floor_rms > 0.05f) floor_rms = 0.05f;
+            if (floor_rms < 0.0015f) floor_rms = 0.0015f;
             pre.insert(pre.end(), fr.begin(), fr.end());
             if (pre.size() > FRAME * 3) pre.erase(pre.begin(), pre.end() - FRAME * 3);
             if (voice) {
@@ -172,16 +221,19 @@ int main(int argc, char **argv)
             if (u.size() >= 16000 / 2) {
                 std::vector<float> pad(u);
                 if (pad.size() < 16000) pad.resize(16000, 0.0f);               // খুব ছোট হলে ১ সে
+                out("W", "");                                                    // লেখা হচ্ছে (turbo-তে কয়েক সে)
                 out("F", run(ctx, pad, lang, threads, prompt, translate));
             } else out("F", "");
             speaking = false;
             utt.clear();
-        } else if (since_partial >= 25 && utt.size() >= 16000) {              // ~2.5 সে পরপর আন্দাজ
+        } else if (since_partial >= 25 && utt.size() >= 16000 && utt.size() <= 16000 * 12 &&
+                   g_last_ms < 1500) {                     // ~2.5 সে পরপর আন্দাজ — শুধু whisper দ্রুত হলে
             since_partial = 0;
             out("P", run(ctx, utt, lang, threads, prompt, translate));
         }
     }
     if (speaking && utt.size() >= 16000 / 2) out("F", run(ctx, utt, lang, threads, prompt, translate));
     whisper_free(ctx);
+    if (g_log) fclose(g_log);
     return 0;
 }

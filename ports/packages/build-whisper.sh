@@ -19,9 +19,10 @@
 set -euo pipefail
 
 VERSION=1.9.6
-PKGREL=5                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
+PKGREL=6                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
                              # 1.9.6-4 (ধাপ খ): rozvoice জানালা (Start > Multimedia > rozVoice)
                              # 1.9.6-5 (ধাপ গ): মুখে বলে লেখা — whisper-listen, rozVoice-এর "Speak"
+                             # 1.9.6-6: Speak ঠিক করা (48 kHz মাইক, পুরো এনকোডার, জোর বাড়ানো, লগ) + লেখা কার্ডের ভেতরে
 COMMIT=96ec4d9823e9d0211944172da35f9f29134af990     # tag v1.9.6
 URL=https://github.com/ggml-org/whisper.cpp.git
 SRC=ports/packages/src/whisper.cpp-$VERSION
