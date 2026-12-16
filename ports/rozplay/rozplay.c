@@ -19,6 +19,9 @@
  * কী: Space = চালু/থামা, ←/→ = ৫ সেকেন্ড, ↑/↓ = ১ মিনিট, Home = শুরু, F বা ডাবল-ক্লিক =
  *     পুরো-ছবি (নিয়ন্ত্রণ লুকানো), O = খোলা, Esc = পুরো-ছবি থেকে বেরোনো / বন্ধ, Q = বন্ধ।
  *     নিচের দাগ টেনে যেকোনো জায়গায়।
+ *     ১.৫ (whisper ধাপ ঘ): subtitle — ভিডিওর পাশের movie.srt / movie.bn.srt / movie.en.srt / movie.mp4.srt
+ *     নিজে খোলে (rozVoice-এর "Subtitles (.srt)"); S বা "CC" = দেখানো/লুকানো, [ / ] = ০.১ সে আগে/পরে,
+ *     O দিয়ে একটা .srt বাছলে সেটা চলতি ভিডিওর subtitle হয়।
  * বানানো (rozOS-এ): make   (gcc; -lavformat -lavcodec -lswscale -lswresample -lavutil -lz) */
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +44,7 @@
 #include <sys/stat.h>
 #include <errno.h>
 
-#define VERSION "1.4"   /* 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো; 1.2: শব্দ (/dev/dsp), ঘড়ি = শব্দ;
+#define VERSION "1.5"   /* 1.5 (whisper ধাপ ঘ): .srt subtitle; 1.1: FFmpeg-এর x86 asm (AVX2), দেরির ফ্রেমেও কিছু দেখানো; 1.2: শব্দ (/dev/dsp), ঘড়ি = শব্দ;
                            1.3 (ধাপ ৩৩জ): --follow (নামতে থাকা ফাইল, rozTube), --title;
                            1.4 (ধাপ ৩৩ঠ): --audio / --audio-follow (শব্দ আলাদা ফাইল থেকে) */
 #define BAR_H 44
@@ -681,6 +684,188 @@ static void window_title(void)
     gfx_set_title(t);
 }
 
+/* ---------- subtitle (.srt) — ১.৫ ---------- */
+struct sub_line { double a, b; char *text; };
+static struct sub_line *subs;
+static int n_subs, subs_on = 1;
+static double sub_delay;                   /* সেকেন্ড; + = লেখা পরে আসে */
+static char sub_path[1024];
+static gfx_font *sub_font;
+static int sub_font_px;
+static long sub_msg_until;                 /* "Subtitles +0.3 s" কতক্ষণ দেখানো */
+static char sub_msg[80];
+
+static void free_subs(void)
+{
+    int i;
+    for (i = 0; i < n_subs; i++) free(subs[i].text);
+    free(subs);
+    subs = NULL;
+    n_subs = 0;
+    sub_path[0] = 0;
+    sub_delay = 0;
+}
+
+static int srt_time(const char *p, double *t)     /* 00:01:02,345 (বা .345) */
+{
+    int h, m, sec, ms = 0;
+    if (sscanf(p, "%d:%d:%d", &h, &m, &sec) != 3) return 0;
+    p = strpbrk(p, ",.");
+    if (p) ms = atoi(p + 1);
+    *t = h * 3600.0 + m * 60.0 + sec + ms / 1000.0;
+    return 1;
+}
+
+static int sub_cmp(const void *x, const void *y)
+{
+    const struct sub_line *a = x, *b = y;
+    return a->a < b->a ? -1 : a->a > b->a;
+}
+
+/* .srt পড়া: UTF-8 (BOM থাকলেও), CRLF, <i>/<b>/<font ...> ট্যাগ বাদ, এক বাক্যে কয়েক লাইন */
+static int load_srt(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    char line[2048], text[4096];
+    double a = 0, b = 0;
+    int have = 0, cap = 0, first = 1;
+    size_t tl = 0;
+    if (!f) return -1;
+    free_subs();
+    text[0] = 0;
+    for (;;) {
+        char *e = fgets(line, sizeof line, f), *p = line, *arrow;
+        if (e) {
+            if (first && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) p += 3;
+            first = 0;
+            p[strcspn(p, "\r\n")] = 0;
+        }
+        if (!e || !p[0]) {                            /* ফাঁকা লাইন = একটা বাক্য শেষ */
+            if (have && tl) {
+                if (n_subs == cap) {
+                    struct sub_line *ns = realloc(subs, (size_t)(cap ? cap * 2 : 256) * sizeof *subs);
+                    if (!ns) break;
+                    subs = ns;
+                    cap = cap ? cap * 2 : 256;
+                }
+                subs[n_subs].a = a; subs[n_subs].b = b; subs[n_subs].text = strdup(text);
+                if (subs[n_subs].text) n_subs++;
+            }
+            have = 0; tl = 0; text[0] = 0;
+            if (!e) break;
+            continue;
+        }
+        if (!have && (arrow = strstr(p, "-->")) != NULL) {
+            if (srt_time(p, &a) && srt_time(arrow + 3 + strspn(arrow + 3, " "), &b)) have = 1;
+            continue;
+        }
+        if (!have) continue;                          /* বাক্যের নম্বর */
+        {
+            char *q;
+            if (tl && tl < sizeof text - 2) text[tl++] = '\n';
+            for (q = p; *q && tl < sizeof text - 1; q++) {
+                if (*q == '<' || (*q == '{' && q[1] == '\\')) {   /* <i>, </b>, {\an8} */
+                    char close = *q == '<' ? '>' : '}', *z = strchr(q, close);
+                    if (z) { q = z; continue; }
+                }
+                text[tl++] = *q;
+            }
+            text[tl] = 0;
+        }
+    }
+    fclose(f);
+    if (n_subs == 0) { free_subs(); return -1; }
+    qsort(subs, (size_t)n_subs, sizeof *subs, sub_cmp);
+    snprintf(sub_path, sizeof sub_path, "%s", path);
+    return 0;
+}
+
+/* ভিডিওর পাশের .srt খোঁজা: movie.srt, movie.bn.srt, movie.en.srt, movie.mp4.srt */
+static void find_subs(const char *video)
+{
+    static const char *const suf[] = { ".srt", ".bn.srt", ".en.srt" };
+    char base[1024], p[1100];
+    char *dot, *sl;
+    int i;
+    free_subs();
+    if (!video || !video[0]) return;
+    snprintf(base, sizeof base, "%s", video);
+    dot = strrchr(base, '.');
+    sl = strrchr(base, '/');
+    if (dot && (!sl || dot > sl)) *dot = 0;
+    for (i = 0; i < 3; i++) {
+        snprintf(p, sizeof p, "%s%s", base, suf[i]);
+        if (load_srt(p) == 0) return;
+    }
+    snprintf(p, sizeof p, "%s.srt", video);
+    load_srt(p);
+}
+
+static const char *sub_at(double t)              /* এই মুহূর্তের লেখা (নেই = NULL) */
+{
+    int lo = 0, hi = n_subs - 1, i, best = -1;
+    t -= sub_delay;
+    while (lo <= hi) {                            /* শুরু ≤ t এমন শেষটা */
+        int mid = (lo + hi) / 2;
+        if (subs[mid].a <= t) { best = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    for (i = best; i >= 0 && i > best - 4; i--)  /* একটু ওপরে-নিচে মেশা বাক্যও */
+        if (t < subs[i].b) return subs[i].text;
+    return NULL;
+}
+
+/* ছবির নিচে মাঝখানে: শব্দ ধরে লাইন ভাঙা, আধা-স্বচ্ছ কালো পটি, সাদা লেখা (বাংলা ফন্ট fallback-এ) */
+static void draw_sub(gfx_surface *s, const char *txt, int fx, int fy, int fw, int fh)
+{
+    char lines[8][512];
+    int nl = 0, px = fh / 16, lh, i, maxw = fw * 9 / 10, y;
+    const char *p = txt;
+    gfx_font *F;
+    if (px < 16) px = 16;
+    if (px > 40) px = 40;
+    if (px != sub_font_px) {
+        if (sub_font) gfx_font_free(sub_font);
+        sub_font = gfx_font_system(0, px);
+        sub_font_px = px;
+    }
+    F = sub_font;
+    lh = F ? gfx_font_height(F) + 4 : 20;
+    while (*p && nl < 8) {                        /* '\n' আর চওড়া ধরে ভাঙা */
+        char cur[512] = "", word[512];
+        size_t cl = 0;
+        while (*p && *p != '\n') {
+            size_t wl = 0;
+            char tryb[1030];
+            while (*p == ' ') p++;
+            while (*p && *p != ' ' && *p != '\n' && wl < sizeof word - 1) word[wl++] = *p++;
+            word[wl] = 0;
+            if (!wl) break;
+            snprintf(tryb, sizeof tryb, "%s%s%s", cur, cl ? " " : "", word);
+            if (cl && gfx_text_width(F, tryb) > maxw) {
+                snprintf(lines[nl++], sizeof lines[0], "%s", cur);
+                if (nl >= 8) break;
+                snprintf(cur, sizeof cur, "%s", word);
+            } else snprintf(cur, sizeof cur, "%s", tryb);
+            cl = strlen(cur);
+        }
+        if (cl && nl < 8) snprintf(lines[nl++], sizeof lines[0], "%s", cur);
+        if (*p == '\n') p++;
+    }
+    y = fy + fh - fh / 14 - nl * lh;
+    for (i = 0; i < nl; i++, y += lh) {
+        int w = gfx_text_width(F, lines[i]), x = fx + (fw - w) / 2;
+        gfx_fill_rect_alpha(s, x - 8, y - 2, w + 16, lh, GFX_RGBA(0, 0, 0, 160));
+        gfx_text(s, F, x + 1, y + 1, lines[i], GFX_BLACK);       /* হালকা ছায়া */
+        gfx_text(s, F, x, y, lines[i], GFX_WHITE);
+    }
+}
+
+static int is_srt(const char *p)
+{
+    size_t l = strlen(p);
+    return l > 4 && !strcasecmp(p + l - 4, ".srt");
+}
+
 int main(int argc, char **argv)
 {
     ui_ctx U, *u = &U;
@@ -709,7 +894,8 @@ int main(int argc, char **argv)
                    "       rozplay --frames N FILE stop after N frames (test)\n"
                    "       rozplay --follow SIZE [--title T] FILE   play a file that is still downloading\n"
                    "       rozplay --audio AFILE [--audio-follow ASIZE] FILE   sound from a separate file\n"
-                   "keys: Space pause, Left/Right 5 s, Up/Down 1 min, Home start, F full picture, O open, Q quit\n");
+                   "keys: Space pause, Left/Right 5 s, Up/Down 1 min, Home start, F full picture, O open, Q quit\n"
+                   "      S subtitles on/off, [ ] subtitles 0.1 s earlier/later (movie.srt next to the video)\n");
             return 0;
         } else file = argv[ai];
     }
@@ -739,6 +925,7 @@ int main(int argc, char **argv)
     T = ui_theme_get();
     if (vst >= 0) {
         window_title();
+        find_subs(fol_size > 0 ? NULL : file);       /* ১.৫: পাশের .srt (নামতে থাকা ফাইলে নয়) */
         want_w = ww; want_h = wh - BAR_H;
         start_decoder();
         playing = 1;
@@ -817,6 +1004,16 @@ int main(int argc, char **argv)
                 ended = 0; cur_serial = -1;
                 u->key = 0;
             } else if (k == 'f' || k == 'F') { full = !full; u->key = 0; }
+            else if ((k == 's' || k == 'S') && n_subs) {                  /* ১.৫: subtitle */
+                subs_on = !subs_on;
+                snprintf(sub_msg, sizeof sub_msg, "Subtitles %s", subs_on ? "on" : "off");
+                sub_msg_until = now + 1500; u->key = 0;
+            } else if ((k == '[' || k == ']') && n_subs) {
+                sub_delay += k == ']' ? 0.1 : -0.1;
+                if (sub_delay > -0.05 && sub_delay < 0.05) sub_delay = 0;
+                snprintf(sub_msg, sizeof sub_msg, "Subtitles %+.1f s", sub_delay);
+                sub_msg_until = now + 1500; u->key = 0;
+            }
             if (u->dclick && u->my < vh) full = !full;          /* ছবিতে ডাবল-ক্লিক = পুরো-ছবি */
         }
         if (k == 27) { if (full) full = 0; else ui_quit(u); u->key = 0; }
@@ -830,6 +1027,15 @@ int main(int argc, char **argv)
             gfx_fill_rect(s, fx + fw, fy, W - fx - fw, fh, GFX_BLACK);
             if (cur->w == fw && cur->h == fh) gfx_blit(s, fx, fy, cur, 0, 0, fw, fh);
             else gfx_blit_scaled(s, fx, fy, fw, fh, cur);               /* মাপ বদলের মাঝে */
+            if (n_subs && subs_on) {                                    /* ১.৫ */
+                const char *st = sub_at(shown_pts);
+                if (st) draw_sub(s, st, fx, fy, fw, fh);
+            }
+            if (sub_msg_until > now) {
+                int mw2 = gfx_text_width(NULL, sub_msg) + 20;
+                gfx_fill_rect_alpha(s, W - mw2 - 10, 10, mw2, 26, GFX_RGBA(0, 0, 0, 170));
+                gfx_text(s, NULL, W - mw2, 15, sub_msg, GFX_WHITE);
+            }
             if (fol_waiting || afol_waiting) {                          /* ধাপ ৩৩জ */
                 gfx_fill_rect_alpha(s, 10, 10, 112, 26, GFX_RGBA(0, 0, 0, 170));
                 gfx_text(s, NULL, 18, 15, "Buffering...", GFX_WHITE);
@@ -858,7 +1064,7 @@ int main(int argc, char **argv)
             snprintf(tl, sizeof tl, "%s / %s", a, b);
             gfx_text(s, NULL, x, by + 14, tl, T->text);
             x += 120;
-            sw = W - x - 8 - 70 - 8 - (has_audio ? 70 : 0);
+            sw = W - x - 8 - 70 - 8 - (has_audio ? 70 : 0) - (n_subs ? 48 : 0);
             if (sw > 60 && duration > 0) {
                 if (!dragging) slider = (int)(shown_pts * 10);
                 if (ui_do_slider(u, x, by + 12, sw, &slider, 0, (int)(duration * 10))) {
@@ -873,11 +1079,26 @@ int main(int argc, char **argv)
                 }
             }
             if (has_audio) gfx_text(s, NULL, W - 78 - 70, by + 14, snd_on ? "sound" : "no sound", T->text_dim);
+            if (n_subs) {                                               /* ১.৫: subtitle দেখানো/লুকানো */
+                int cx = W - 78 - (has_audio ? 70 : 0) - 48;
+                if (ui_do_button(u, cx, by + 8, 42, 28, subs_on ? "CC" : "cc")) {
+                    subs_on = !subs_on;
+                    snprintf(sub_msg, sizeof sub_msg, "Subtitles %s", subs_on ? "on" : "off");
+                    sub_msg_until = now + 1500;
+                }
+            }
             if (ui_do_button(u, W - 78, by + 8, 70, 28, "Open") || k == 'o' || k == 'O') {
                 char path[1024];
                 snprintf(path, sizeof path, "%s", cur_path[0] ? cur_path : "/home/Videos/");
                 u->key = 0;
-                if (ui_filedlg("Open a video", path, sizeof path, 0)) {
+                int fok = ui_filedlg("Open a video", path, sizeof path, 0);
+                if (fok && is_srt(path) && vst >= 0) {
+                    if (load_srt(path) == 0) {                          /* ১.৫: চলতি ভিডিওর subtitle */
+                        subs_on = 1;
+                        snprintf(sub_msg, sizeof sub_msg, "Subtitles: %d lines", n_subs);
+                    } else snprintf(sub_msg, sizeof sub_msg, "Cannot read the subtitles");
+                    sub_msg_until = now + 2500;
+                } else if (fok && !is_srt(path)) {
                     stop_decoder();
                     close_media();
                     have_cur = 0; ended = 0; cur_serial = -1; shown_pts = 0;
@@ -886,6 +1107,7 @@ int main(int argc, char **argv)
                         if (vw2 > 1180) { vh2 = vh2 * 1180 / vw2; vw2 = 1180; }
                         if (vh2 > 660) { vw2 = vw2 * 660 / vh2; vh2 = 660; }
                         window_title();
+                        find_subs(path);                                /* ১.৫ */
                         gfx_set_size(vw2 < 360 ? 360 : vw2, vh2 + BAR_H);
                         want_w = fw; want_h = fh;
                         start_decoder();
@@ -908,6 +1130,13 @@ int main(int argc, char **argv)
             int wnow = fol_waiting || afol_waiting;
             if (wnow != last_wait) { changed_at = now; last_wait = wnow; }
         }
+        {                                            /* ১.৫: subtitle বা তার বার্তা বদলানোও একটা বদল */
+            static const char *last_sub;
+            static int last_msg;
+            const char *cs = n_subs && subs_on ? sub_at(shown_pts) : NULL;
+            int mnow = sub_msg_until > now;
+            if (cs != last_sub || mnow != last_msg) { changed_at = now; last_sub = cs; last_msg = mnow; }
+        }
         if (!newframe && playing && have_cur && now - changed_at > 200)
             u->skip_present = 1;
         last_mx = u->mx; last_my = u->my;
@@ -918,6 +1147,8 @@ int main(int argc, char **argv)
         printf("rozplay: shown %ld, decoded %ld, dropped %ld, %.1f s\n", n_shown, n_decoded, n_dropped,
                (gfx_ticks_ms() - play_start) / 1000.0);
     close_media();
+    free_subs();
+    if (sub_font) gfx_font_free(sub_font);
     gfx_quit();
     return 0;
 }

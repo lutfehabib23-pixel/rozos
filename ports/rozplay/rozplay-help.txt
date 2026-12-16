@@ -12,9 +12,19 @@ take the video's size; older versions keep the first size)
   Down / Up      1 minute back / forward
   Home           from the start
   F, double-click   the whole window for the picture (Esc = back)
-  O              open another video
+  O              open another video (or a .srt: subtitles for this video)
+  S              subtitles on / off (also the "CC" button)
+  [ / ]          subtitles 0.1 s earlier / later
   Esc, Q         quit
 Drag the bar at the bottom to jump anywhere.
+
+== Subtitles ==
+Since rozplay 1.5 a subtitle file next to the video is shown at the bottom
+of the picture: movie.srt, movie.bn.srt, movie.en.srt or movie.mp4.srt for
+movie.mp4. Bangla works. rozVoice makes one: choose the video, tick
+"Subtitles (.srt)", Transcribe (help rozvoice) - or `whisper --srt movie.mp4`.
+Another .srt: O and choose it while the video plays. If the words come too
+early or too late, press [ or ] (shown at the top right).
 
 == Sound ==
 Since rozplay 1.2 (rozOS 0.33.2+ with an HD Audio card) the sound track
