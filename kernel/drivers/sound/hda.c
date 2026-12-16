@@ -332,6 +332,16 @@ static void amp_unmute(int nid, uint32_t caps, int out, int index)
     verb4(nid, V4_SET_AMP, (out ? 0x8000 : 0x4000) | 0x3000 | ((index & 0xF) << 8) | offset);
 }
 
+/* ধাপ ৩৬স: রেকর্ডের ইনপুট amp-এ 0 dB-এর ওপরে (num/den) — মাইকের শব্দ খুব কম আসত */
+static void amp_gain_in(int nid, uint32_t caps, int index, int num, int den)
+{
+    uint32_t ac = (caps & (1u << 3)) ? param(nid, P_INAMP) : param(H.afg, P_INAMP);
+    int offset = (int)(ac & 0x7F), steps = (int)((ac >> 8) & 0x7F), g;
+    if (ac == 0xFFFFFFFF) { offset = 0; steps = 0; }
+    g = steps > offset ? offset + (steps - offset) * num / den : offset;
+    verb4(nid, V4_SET_AMP, 0x4000 | 0x3000 | ((index & 0xF) << 8) | (g & 0x7F));
+}
+
 static void setup_path(const struct path *p, uint32_t pincfg, uint32_t pincaps)
 {
     int k;
@@ -438,14 +448,15 @@ static void probe_input(void)
             verb12(nid, V_SET_POWER, 0);
             if (k + 1 < bp.n) {
                 if (t == 1 || t == 3) verb12(nid, V_SET_SEL, bp.idx[k]);
-                if (caps & (1u << 1)) amp_unmute(nid, caps, 0, t == 2 ? bp.idx[k] : 0);
+                if ((caps & (1u << 1)) && k == 0 && t == 1) amp_gain_in(nid, caps, 0, 1, 3);   /* ৩৬স: ADC +⅓ */
+                else if (caps & (1u << 1)) amp_unmute(nid, caps, 0, t == 2 ? bp.idx[k] : 0);
             }
             if (k > 0 && k + 1 < bp.n && (caps & (1u << 2))) amp_unmute(nid, caps, 1, 0);
         }
         caps = param(best, P_WCAPS);
-        if (caps & (1u << 1)) {                               /* পিনের boost amp: মাঝামাঝি */
+        if (caps & (1u << 1)) {                               /* পিনের boost amp: ৩৬স — সবচেয়ে বেশি (আগে মাঝামাঝি; শব্দ কম আসত) */
             uint32_t ac = (caps & (1u << 3)) ? param(best, P_INAMP) : param(H.afg, P_INAMP);
-            int steps = (int)((ac >> 8) & 0x7F), off = (int)(ac & 0x7F), g = off + (steps - off) / 2;
+            int steps = (int)((ac >> 8) & 0x7F), off = (int)(ac & 0x7F), g = steps > off ? steps : off;
             if (ac == 0xFFFFFFFF) g = 0;
             verb4(best, V4_SET_AMP, 0x4000 | 0x3000 | (g & 0x7F));
         }
@@ -789,6 +800,8 @@ static volatile uint64_t in_hw_abs, rd_abs;
 static uint32_t in_last_lpib;
 static volatile uint64_t in_last_read;
 static int mic_gain = 50;
+/* ধাপ ৩৬স: Mic স্লাইডার → গুণ (/50): ০-৫০ আগের মতো (৫০ = ১×), ৫০-১০০ = ১× থেকে ৪× (আগে সর্বোচ্চ ২×) */
+static int mic_eff(void) { return mic_gain <= 50 ? mic_gain : 50 + (mic_gain - 50) * 3; }
 static uint64_t overruns;
 
 static uint16_t in_fmt(void)
@@ -867,7 +880,7 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
         int64_t r;
         int t = !sched_bkl_held();                   /* ৩৪ঙ-৫ (dsp_write_l-এর মতো) */
         if (t) sched_bkl_enter();
-        r = uaudio_read(buf, len, rate, channels, mic_gain);
+        r = uaudio_read(buf, len, rate, channels, mic_eff());   /* ৩৬স */
         if (t) sched_bkl_exit();
         return r;
     }
@@ -905,7 +918,10 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
             uint32_t off = (uint32_t)(rd_abs % RING_SIZE);
             const int16_t *sp = (const int16_t *)(ring_in + off);
             int32_t l = sp[0], r = sp[1];
-            l = l * mic_gain / 50; r = r * mic_gain / 50;
+            {
+                int me = mic_eff();                      /* ৩৬স */
+                l = l * me / 50; r = r * me / 50;
+            }
             if (l > 32767) l = 32767;
             if (l < -32768) l = -32768;
             if (r > 32767) r = 32767;

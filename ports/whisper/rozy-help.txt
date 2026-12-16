@@ -1,0 +1,59 @@
+# Rozy - voice commands (whisper package)
+Say "Hello Roz" (English) or "রোজি আছো" (Bangla), then say what to do. Or
+hold Win+V, speak, and let go - then no wake words are needed (good when a TV
+is on). Everything runs on your computer with [[whisper]]; nothing goes to
+the internet.
+Needs: rozpkg install whisper whisper-model-turbo   and a microphone.
+
+== Start ==
+Start > Multimedia > Rozy (voice commands), or `rozy` in a terminal. While
+Rozy runs, a microphone icon sits in the top panel:
+  grey      Win+V only (or the model is loading: "...")
+  white     listening for "Hello Roz" / "রোজি আছো"
+  red       heard you - say the command now (7 seconds)
+Click the icon for Rozy's window: wake words on/off, model, distance, "Start
+Rozy with rozOS", your own commands, Quit Rozy. Messages ("Opening Files",
+"I did not understand: ...") appear on the screen for a few seconds; a short
+"ding" means Rozy heard the wake words.
+
+== What you can say ==
+  open files / ফাইলস খোলো       any program in the Start menu, by its name
+     (notepad, calculator, paint, settings, terminal, music, video, browser,
+      mail, weather, rozWord, rozVoice ... - Bangla names too: নোটপ্যাড,
+      ক্যালকুলেটর, গান, ভিডিও, ব্রাউজার ...)
+  volume up / down, mute, unmute    আওয়াজ বাড়াও / কমাও / বন্ধ করো
+  close the window                  জানালা বন্ধ করো
+  take a screenshot                 স্ক্রিনশট নাও
+  what time is it / what's the date কয়টা বাজে / আজ কত তারিখ
+  shut down / restart               কম্পিউটার বন্ধ করো / রিস্টার্ট
+     (Rozy asks first - say "yes" / "হ্যাঁ" within 9 seconds)
+  stop listening                    শোনা বন্ধ করো   (Win+V still works)
+  what can you do                   কী পারো         (this page)
+In one breath works too: "Hello Roz, open the calculator".
+
+== Your own commands ==
+"My commands..." in Rozy's window opens ~/.config/voice-commands:
+  words = command
+  open my project = code /home/projects
+  গান চালাও = rozmusic /home/Music
+The command runs like in a terminal. Rozy never runs your spoken words as a
+command by itself - only the lines in this file and the list above.
+
+== Distance ==
+Rozy only wakes whisper for sounds that are loud enough - your voice nearby,
+not a TV across the room. Open Rozy's window, speak from where you sit and
+watch "Your voice": the bar should pass the red line. Move "Distance" lower
+(1 = only close and loud) if far sounds wake Rozy, higher if it misses you.
+
+== Model, RAM and CPU ==
+turbo (default) writes Bangla best but keeps ~600 MB of RAM while Rozy
+listens; each sentence takes a few seconds on half of the CPU cores. On a
+4 GB PC choose small. With the wake words off (Win+V only) the model loads
+when you press Win+V and leaves RAM 2 minutes after the last use.
+
+== Something wrong? ==
+/tmp/rozy.log shows what Rozy heard and did. `rozy --test "hello roz open
+files"` shows how a sentence is understood (runs nothing). Quiet microphone:
+the "Mic" slider in the Sound recorder (help sound).
+Settings file: ~/.config/rozy.conf (wake=1, model=turbo, near=5).
+See also: help rozvoice, help whisper

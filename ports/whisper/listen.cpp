@@ -7,6 +7,9 @@
 //     S               কথা শুরু হলো
 //     P <লেখা>        চলতি বাক্যের আন্দাজ (কথা চলার সময়, প্রায় প্রতি 2.5 সে)
 //     W               বাক্য শেষ, whisper লিখছে (১.৯.৬-৬)
+//     K <লেখা>        push-to-talk-এর বাক্য (SIGUSR1 = কী চাপা, SIGUSR2 = ছাড়া) — Rozy (১.৯.৬-৭)
+//   Rozy-র জন্য (১.৯.৬-৭): --gate R (কথা শুরু হতে অন্তত এই জোর — দূরের শব্দে whisper নয়),
+//   --max-utt S (বাক্যের সর্বোচ্চ সেকেন্ড), --no-partial (P নয়)
 //     F <লেখা>        বাক্য শেষ — চূড়ান্ত লেখা
 //     E <বার্তা>      ভুল
 //
@@ -30,6 +33,7 @@
 #include <thread>
 #include <vector>
 #include <unistd.h>
+#include <csignal>
 
 static std::mutex g_mu;
 static std::vector<float> g_in;          // পড়া হয়েছে, এখনো প্রক্রিয়া হয়নি
@@ -63,6 +67,10 @@ static void out(const char *tag, const std::string &s)
     printf("%s %s\n", tag, a == std::string::npos ? "" : t.c_str() + a);
     fflush(stdout);
 }
+
+static volatile sig_atomic_t g_ptt_down, g_ptt_up;   // push-to-talk (Rozy: Win+V)
+static void on_usr1(int) { g_ptt_down = 1; }
+static void on_usr2(int) { g_ptt_up = 1; }
 
 static FILE *g_log;                     // /tmp/rozvoice-live.log
 static long g_last_ms = 0;              // শেষ whisper চালাতে কত ms লাগল
@@ -133,7 +141,9 @@ int main(int argc, char **argv)
 {
     const char *model = nullptr, *lang = "auto", *prompt = nullptr;
     int threads = (int)sysconf(_SC_NPROCESSORS_ONLN);
-    bool translate = false;
+    bool translate = false, partial = true;
+    float gate = 0.0f;
+    int max_utt = 20;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "-m" && i + 1 < argc) model = argv[++i];
@@ -141,8 +151,18 @@ int main(int argc, char **argv)
         else if (a == "-t" && i + 1 < argc) threads = atoi(argv[++i]);
         else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
         else if (a == "--translate") translate = true;
+        else if (a == "--gate" && i + 1 < argc) gate = (float)atof(argv[++i]);
+        else if (a == "--max-utt" && i + 1 < argc) max_utt = atoi(argv[++i]);
+        else if (a == "--no-partial") partial = false;
     }
     if (threads < 1) threads = 1;
+    if (max_utt < 2 || max_utt > 30) max_utt = 20;
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_usr1; sa.sa_flags = SA_RESTART; sigaction(SIGUSR1, &sa, nullptr);
+        sa.sa_handler = on_usr2; sigaction(SIGUSR2, &sa, nullptr);
+    }
     if (!model) { out("E", "no model (-m)"); return 2; }
     whisper_log_set(quiet_log, nullptr);
     whisper_context_params cp = whisper_context_default_params();
@@ -158,7 +178,7 @@ int main(int argc, char **argv)
     const size_t FRAME = 1600;                 // 100 ms
     std::vector<float> pre, utt;               // কথা শুরুর আগের 300 ms, চলতি বাক্য
     float floor_rms = 0.004f;                  // চারপাশের আওয়াজ (নিজে শেখে)
-    bool speaking = false;
+    bool speaking = false, ptt = false;
     int silent = 0, since_partial = 0, frames_v = 0;
     float vmax = 0;
     for (;;) {
@@ -171,6 +191,13 @@ int main(int argc, char **argv)
                 fr.assign(g_in.begin(), g_in.begin() + FRAME);
                 g_in.erase(g_in.begin(), g_in.begin() + FRAME);
             }
+        }
+        if (g_ptt_down) {                       // কী চাপা: এখনই বাক্য শুরু (জোরের সীমা ছাড়া)
+            g_ptt_down = 0;
+            g_ptt_up = 0;
+            if (!speaking) { speaking = true; utt = pre; pre.clear(); out("S", ""); }
+            ptt = true;
+            silent = 0;
         }
         if (fr.empty()) {
             if (eof) {
@@ -196,6 +223,7 @@ int main(int argc, char **argv)
         float thr = std::max(0.006f, floor_rms * 2.5f);         // নিচু মাইকও ধরা পড়ে
         bool voice = rms > thr;
         if (!speaking) {
+            voice = voice && rms > gate;                              // কাছের জোরালো শব্দেই শুরু
             floor_rms = floor_rms * 0.95f + rms * 0.05f;          // চুপ থাকার সময়ের আওয়াজ শেখা
             if (floor_rms > 0.05f) floor_rms = 0.05f;
             if (floor_rms < 0.0015f) floor_rms = 0.0015f;
@@ -214,7 +242,20 @@ int main(int argc, char **argv)
         utt.insert(utt.end(), fr.begin(), fr.end());
         silent = voice ? 0 : silent + 1;
         since_partial++;
-        bool done = silent >= 7 || utt.size() >= 16000 * 20;
+        if (ptt) {                              // কী ছাড়া পর্যন্ত (সর্বোচ্চ ৩০ সে) — তারপর K
+            if (g_ptt_up || utt.size() >= 16000 * 30) {
+                g_ptt_up = 0;
+                ptt = false;
+                std::vector<float> pad(utt);
+                if (pad.size() < 16000) pad.resize(16000, 0.0f);
+                out("W", "");
+                out("K", run(ctx, pad, lang, threads, prompt, translate));
+                speaking = false;
+                utt.clear();
+            }
+            continue;
+        }
+        bool done = silent >= 7 || utt.size() >= (size_t)16000 * max_utt;
         if (done) {
             std::vector<float> u(utt);
             if (silent >= 7 && u.size() > FRAME * 5) u.resize(u.size() - FRAME * 5);   // শেষের চুপ থাকা বাদ
@@ -226,7 +267,7 @@ int main(int argc, char **argv)
             } else out("F", "");
             speaking = false;
             utt.clear();
-        } else if (since_partial >= 25 && utt.size() >= 16000 && utt.size() <= 16000 * 12 &&
+        } else if (partial && since_partial >= 25 && utt.size() >= 16000 && utt.size() <= 16000 * 12 &&
                    g_last_ms < 1500) {                     // ~2.5 সে পরপর আন্দাজ — শুধু whisper দ্রুত হলে
             since_partial = 0;
             out("P", run(ctx, utt, lang, threads, prompt, translate));

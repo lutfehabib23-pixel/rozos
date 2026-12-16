@@ -216,7 +216,7 @@ int main(int argc, char **argv)
             int om = mic;
             gfx_text(s, NULL, 20, 146, "Microphone level", T->text_dim);
             if (ui_do_slider(u, 160, 144, W - 230, &mic, 0, 100) && mic != om) mic_set(mic);
-            snprintf(line, sizeof line, "%d%%", mic * 2);
+            snprintf(line, sizeof line, "%d%%", mic <= 50 ? mic * 2 : 100 + (mic - 50) * 6);   /* ৩৬স: ১০০ = ৪× */
             gfx_text(s, NULL, W - 60, 146, line, T->text_dim);
         }
         /* আগের রেকর্ড */

@@ -69,7 +69,8 @@ video, Transcribe, and the text - Bangla too - appears in the window
 right-click "Transcribe to text".
 
 == Coming next ==
-Subtitles in rozplay, voice commands (push-to-talk).
+(Subtitles: rozplay 1.5 shows movie.srt - help rozplay. Voice commands:
+Rozy - "Hello Roz" / "rozi acho" or hold Win+V - help rozy.)
 (Speak-to-type is here: rozVoice > Speak - help rozvoice. The engine is
 /usr/libexec/whisper/whisper-listen-avx2|sse: 16 kHz mono s16le on stdin,
 lines R / V level / S / P guess / F sentence / E error on stdout.)

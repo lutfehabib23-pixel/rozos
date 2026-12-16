@@ -19,9 +19,10 @@
 set -euo pipefail
 
 VERSION=1.9.6
-PKGREL=6                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
+PKGREL=7                     # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
                              # 1.9.6-4 (ধাপ খ): rozvoice জানালা (Start > Multimedia > rozVoice)
                              # 1.9.6-5 (ধাপ গ): মুখে বলে লেখা — whisper-listen, rozVoice-এর "Speak"
+                             # 1.9.6-7 (ধাপ ঙ): Rozy — "Hello Roz" / "রোজি আছো" ভয়েস কমান্ড, Win+V
                              # 1.9.6-6: Speak ঠিক করা (48 kHz মাইক, পুরো এনকোডার, জোর বাড়ানো, লগ) + লেখা কার্ডের ভেতরে
 COMMIT=96ec4d9823e9d0211944172da35f9f29134af990     # tag v1.9.6
 URL=https://github.com/ggml-org/whisper.cpp.git
@@ -122,6 +123,16 @@ cp ports/whisper/rozvoice.app "$ROOT/usr/share/apps/rozvoice.app"
 cp ports/whisper/rozvoice.png "$ROOT/usr/share/icons/rozvoice.png"
 cp ports/whisper/rozvoice-help.txt "$ROOT/usr/share/help/rozvoice.txt"
 
+echo "  CC      rozy.c"                           # ধাপ ঙ: Rozy — ভয়েস কমান্ড
+$CC $CFLAGS -Iuserland/lib -c ports/whisper/rozy.c -o "$WORK/rozy.o"
+$CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
+    build/libc/crt0.o "$WORK/rozy.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
+    build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozy"
+"$STRIP" "$ROOT/usr/bin/rozy"
+cp ports/whisper/rozy.app "$ROOT/usr/share/apps/rozy.app"
+for i in rozy rozy-off rozy-on rozy-heard; do cp "ports/whisper/$i.png" "$ROOT/usr/share/icons/$i.png"; done
+cp ports/whisper/rozy-help.txt "$ROOT/usr/share/help/rozy.txt"
+
 cp "$SRC/samples/jfk.wav" "$ROOT/usr/share/whisper/samples/"
 cp ports/whisper/whisper-help.txt "$ROOT/usr/share/help/whisper.txt"
 cp "$SRC/LICENSE" "$ROOT/usr/share/doc/whisper/LICENSE"
@@ -131,6 +142,7 @@ whisper.cpp $VERSION for rozOS - speech to text, offline, on the CPU (MIT licenc
   whisper -l bn --srt FILE     Bangla, and FILE.srt next to it
   whisper --info               CPU version (AVX2 or SSE), threads, installed models
   rozvoice                     the window: Start > Multimedia > rozVoice (help rozvoice)
+  rozy                         voice commands: "Hello Roz" / "rozi acho", or hold Win+V (help rozy)
 A model is a separate package:
   rozpkg install whisper-model-turbo   best for Bangla (large-v3-turbo, ~550 MB)
   rozpkg install whisper-model-small   Bangla + English (~180 MB)

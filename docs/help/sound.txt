@@ -28,7 +28,9 @@ microphone, then line in (the boot log and `dmesg | grep hda` say which:
 "record: microphone jack"). A program reads it with open("/dev/dsp",
 O_RDONLY) and read() - the same rate and channels as playing;
 SNDCTL_DSP_GETISPACE says how much is waiting; /dev/mixer MIC (or RECLEV)
-is the microphone level (50 = as it comes, 100 = twice as loud).
+is the microphone level (50 = as it comes, 100 = four times as loud;
+0.36.18+: the card's own microphone boost is set to the highest step and
+its recording gain a little above 0 dB - quiet microphones are louder).
 
 == USB microphone, speaker and headset (phases 33m, 34a) ==
 A USB microphone, speaker or headset (USB Audio Class 1 and 2 - almost

@@ -98,6 +98,7 @@ static gfx_surface *wallpaper;
 static char exit_action;            /* 't' text, 'r' restart, 'p' poweroff */
 /* ধাপ ৩৪চ: কিবোর্ড — Windows কী (একা চেপে ছাড়লে Start, Win+E = Files), Shift (Shift+Tab) */
 static int super_down, super_used, shift_down;
+static int ptt_on;                         /* whisper ধাপ ঙ: Win+V চেপে রাখা (Rozy-র push-to-talk) */
 /* ধাপ ৩৪চ: নিরাপদে বন্ধ — আগে সব জানালাকে বন্ধ হতে বলা (Save? জিজ্ঞেস করতে পারে), তারপর বের হওয়া */
 static char exit_pending;
 static long exit_t0;
@@ -1917,12 +1918,14 @@ static void draw_window(int idx)
  * প্যাকেজ /tmp/.rozpanel/NAME ফাইলে লেখে (key=value সারি):
  *   icon=/usr/share/…/sun.png   (১৮×১৮ PNG, স্বচ্ছতা সহ; না থাকলে শুধু লেখা)
  *   text=31°C                   click=weather   (ক্লিকে চালানোর কমান্ড)
+ *   osd=N বার্তা                (whisper ধাপ ঙ, Rozy: N বদলালে বার্তাটা পর্দায় ৪ সেকেন্ড — OSD)
  * ঘড়ির বাঁয়ে ডান থেকে বাঁয়ে (নামের ক্রমে) আঁকা; ১ ঘণ্টার বেশি পুরোনো ফাইল দেখানো হয় না (লেখক
  * বন্ধ/প্যাকেজ মুছে গেছে)। .pid/.tmp/. দিয়ে শুরু ফাইল বাদ। */
 #define PANEL_DIR   "/tmp/.rozpanel"
 #define MAX_APPLETS 6
 struct applet {
     char name[32], icon[128], text[48], click[160];
+    char osd[200];                             /* whisper ধাপ ঙ */
     gfx_surface *img;
     int x, w;                                  /* শেষবার কোথায় আঁকা (ক্লিকের জন্য) */
 };
@@ -1938,6 +1941,7 @@ static int applet_cmp(const void *a, const void *b)
 
 /* ফেরত 1 = কিছু বদলেছে (প্যানেল আবার আঁকা) */
 static int is_disabled_panel(const char *name);   /* ধাপ ৩৬ট (নিচে) */
+static void set_osd(const char *t);               /* whisper ধাপ ঙ (নিচে) */
 
 static int load_applets(void)
 {
@@ -1968,6 +1972,7 @@ static int load_applets(void)
             if (!strncmp(line, "icon=", 5)) snprintf(nw[n].icon, sizeof(nw[n].icon), "%s", line + 5);
             else if (!strncmp(line, "text=", 5)) snprintf(nw[n].text, sizeof(nw[n].text), "%s", line + 5);
             else if (!strncmp(line, "click=", 6)) snprintf(nw[n].click, sizeof(nw[n].click), "%s", line + 6);
+            else if (!strncmp(line, "osd=", 4)) snprintf(nw[n].osd, sizeof(nw[n].osd), "%s", line + 4);   /* ধাপ ঙ */
         }
         fclose(f);
         if (nw[n].text[0] || nw[n].icon[0]) n++;
@@ -1976,10 +1981,20 @@ static int load_applets(void)
     qsort(nw, (size_t)n, sizeof(nw[0]), applet_cmp);
     sig[0] = '\0';
     for (i = 0; i < n; i++)
-        sl += (size_t)snprintf(sig + sl, sl < sizeof(sig) ? sizeof(sig) - sl : 0, "%s|%s|%s|%s\n",
-                               nw[i].name, nw[i].icon, nw[i].text, nw[i].click);
+        sl += (size_t)snprintf(sig + sl, sl < sizeof(sig) ? sizeof(sig) - sl : 0, "%s|%s|%s|%s|%s\n",
+                               nw[i].name, nw[i].icon, nw[i].text, nw[i].click, nw[i].osd);
     if (sl >= sizeof(sig)) sig[sizeof(sig) - 1] = '\0';
     if (!strcmp(sig, applet_sig) && n == napplets) return 0;
+    for (i = 0; i < n; i++) {                  /* whisper ধাপ ঙ: নতুন osd= বার্তা (আগের ক্রমিক নম্বর থেকে আলাদা) */
+        int j, seen = 0;
+        char *msg;
+        if (!nw[i].osd[0]) continue;
+        for (j = 0; j < napplets; j++)
+            if (!strcmp(applets[j].name, nw[i].name)) { seen = !strcmp(applets[j].osd, nw[i].osd); break; }
+        if (j == napplets && applet_sig[0] == 0) seen = 1;   /* প্রথমবার পড়া: পুরোনো বার্তা নয় */
+        msg = strchr(nw[i].osd, ' ');
+        if (!seen && msg && msg[1]) set_osd(msg + 1);
+    }
     for (i = 0; i < napplets; i++) if (applets[i].img) gfx_surface_free(applets[i].img);
     for (i = 0; i < n; i++) nw[i].img = nw[i].icon[0] ? gfx_load_image(nw[i].icon) : NULL;
     memcpy(applets, nw, sizeof(nw));
@@ -1999,6 +2014,39 @@ static int applet_click(int mx)
         }
     }
     return 0;
+}
+
+/* whisper ধাপ ঙ: Rozy-র push-to-talk — Win+V চাপা/ছাড়া = Rozy-কে SIGUSR1/SIGUSR2 (না চললে চালু করা) */
+static void rozy_ptt(int down)
+{
+    FILE *f = fopen(PANEL_DIR "/rozy.pid", "r");
+    int pid = 0;
+    if (f) { if (fscanf(f, "%d", &pid) != 1) pid = 0; fclose(f); }
+    if (pid > 0 && kill(pid, 0) == 0) { kill(pid, down ? SIGUSR1 : SIGUSR2); return; }
+    if (down && access("/usr/bin/rozy", X_OK) == 0) {
+        spawn("exec rozy");
+        set_osd("Starting Rozy (voice commands) - press Win+V again in a moment");
+    } else if (down) set_osd("Voice commands need the whisper package: rozpkg install whisper");
+}
+
+/* whisper ধাপ ঙ: Rozy-র কাজ (PANEL_DIR/.wmcmd-এ এক লাইনে একটা): close, screenshot, shutdown, restart */
+static void request_close(int idx);
+static void take_screenshot(int window_only);
+static void wm_commands(void)
+{
+    char line[64];
+    FILE *f = fopen(PANEL_DIR "/.wmcmd", "r");
+    if (!f) return;
+    unlink(PANEL_DIR "/.wmcmd");
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "close")) {
+            if (focus >= 0 && wins[focus].used && !wins[focus].minimized) request_close(focus);
+        } else if (!strcmp(line, "screenshot")) take_screenshot(0);
+        else if (!strcmp(line, "shutdown")) begin_exit('p');
+        else if (!strcmp(line, "restart")) begin_exit('r');
+    }
+    fclose(f);
 }
 
 /* ধাপ ৩০ঘ: /usr/share/autostart আর $HOME/.config/autostart-এর .app ফাইলের run: — একবার করে চালু
@@ -4153,10 +4201,17 @@ int main(int argc, char **argv)
                 if (ev.key == GFX_KEY_LSUPER || ev.key == GFX_KEY_RSUPER) {
                     if (ev.type == GFX_EV_KEY_DOWN && !ev.repeat && !super_down) { super_down = 1; super_used = 0; }
                     else if (ev.type == GFX_EV_KEY_UP) {
+                        if (ptt_on) { ptt_on = 0; rozy_ptt(0); }            /* whisper ধাপ ঙ */
                         if (super_down && !super_used && !exit_pending) open_menu(!menu_open);   /* একা চাপা = Start */
                         super_down = 0;
                     }
                     continue;                            /* অ্যাপে যায় না */
+                }
+                /* whisper ধাপ ঙ: Win+V চেপে ধরে কথা = Rozy (ছাড়লে শেষ) */
+                if ((ev.key == 'v' || ev.key == 'V') && ((super_down && ev.type == GFX_EV_KEY_DOWN) || ptt_on)) {
+                    if (ev.type == GFX_EV_KEY_DOWN && !ev.repeat && !ptt_on) { ptt_on = 1; super_used = 1; rozy_ptt(1); }
+                    else if (ev.type == GFX_EV_KEY_UP && ptt_on) { ptt_on = 0; rozy_ptt(0); }
+                    continue;
                 }
                 if (super_down && ev.type == GFX_EV_KEY_DOWN && ev.key != GFX_KEY_LSHIFT && ev.key != GFX_KEY_RSHIFT &&
                     ev.key != GFX_KEY_LCTRL && ev.key != GFX_KEY_RCTRL && ev.key != GFX_KEY_LALT && ev.key != GFX_KEY_RALT) {
@@ -4199,6 +4254,7 @@ int main(int argc, char **argv)
             update_usb();                        /* ধাপ ৩৪চ: USB যন্ত্র / মাইক আইকন */
             if (load_disabled()) { applet_sig[0] = 0; autostart_scan(); }   /* ধাপ ৩৬ট: Startup apps বদলেছে */
             if (load_applets()) damage(0, 0, W, PANEL_H);   /* ধাপ ৩০ঘ */
+            wm_commands();                       /* whisper ধাপ ঙ: Rozy (জানালা বন্ধ, screenshot, shutdown) */
             if (++autostart_tick >= 10) { autostart_tick = 0; autostart_scan(); }
         }
         render();

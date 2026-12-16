@@ -350,13 +350,13 @@ static void wav_put(FILE *f, uint32_t bytes)
     fseek(f, 0, SEEK_END);
 }
 
-static int capture_main(void)
+static int capture_main(int save)        /* save = 0: /tmp/rozvoice-live.wav নয় (Rozy: `--capture --nosave`) */
 {
     int fd = open("/dev/dsp", O_RDONLY), fmt = AFMT_S16_LE, ch = 2, hz = 48000;
     static int16_t in[4800 * 2];
     static int16_t out[4800];
     double pos = 0.0;                                  /* ইনপুটের কোন জায়গা থেকে পরের নমুনা */
-    FILE *wf = fopen("/tmp/rozvoice-live.wav", "wb");
+    FILE *wf = save ? fopen("/tmp/rozvoice-live.wav", "wb") : NULL;
     uint32_t wbytes = 0;
     struct sigaction sa;
     if (fd < 0) return 1;
@@ -542,7 +542,7 @@ static void live_start(int lang, int model, int translate, const char *self)
         dup2(pa[1], 1);
         close(pa[0]); close(pa[1]); close(po[0]); close(po[1]);
         execl(self, "rozvoice", "--capture", (char *)NULL);      /* নতুন প্রোগ্রাম (জানালার মেমোরি ছাড়া) */
-        _exit(capture_main());
+        _exit(capture_main(1));
     }
     if (lv_cap < 0) { close(pa[0]); close(pa[1]); close(po[0]); close(po[1]); lv_cap = -1; return; }
     setpgid(lv_cap, lv_cap);
@@ -670,7 +670,8 @@ int main(int argc, char **argv)
     static const char *const lang_names[] = { "Auto", "Bangla (\xe0\xa6\xac\xe0\xa6\xbe\xe0\xa6\x82\xe0\xa6\xb2\xe0\xa6\xbe)", "English" };
     gfx_font *big;
 
-    if (argc > 1 && !strcmp(argv[1], "--capture")) return capture_main();   /* ধাপ গ: মাইকের child */
+    if (argc > 1 && !strcmp(argv[1], "--capture"))
+        return capture_main(!(argc > 2 && !strcmp(argv[2], "--nosave")));   /* ধাপ গ: মাইকের child; Rozy-তে --nosave */
     result = calloc(1, RESULT_MAX);
     if (!result) return 1;
     if (gfx_init_window("rozVoice - speech to text", 860, 600) < 0) {
