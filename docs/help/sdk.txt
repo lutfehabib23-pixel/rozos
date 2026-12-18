@@ -19,6 +19,13 @@ Windows: double-click rozos-env.bat. Linux/WSL: source rozos-env.sh.
 The same commands as rozOS's own gcc (help gcc), just with the
 x86_64-rozos- prefix. CMake: cmake/rozos-toolchain.cmake in the kit.
 
+== Windows .exe and VS Code (phase 37j) ==
+The Windows kit also makes a Windows .exe from the same code, to test it
+on Windows first:  rozos-build game.c --run   (game.exe + game for rozOS).
+Write the code in VS Code: `rozos-new mygame` makes a project folder with
+VS Code settings; Ctrl+Shift+B builds both and starts the .exe. Use SDL3,
+OpenGL 1.x and windows.h (on rozOS: rozwin32, help win32).
+
 == Bring it here (USB stick) ==
   1. On the PC copy the program onto a USB stick (FAT32 or exFAT).
   2. Plug it in here - it appears as /mnt/usb (Files: Disks /mnt).
@@ -34,4 +41,4 @@ x86_64-rozos- prefix. CMake: cmake/rozos-toolchain.cmake in the kit.
   - Windows headers (windows.h) and X11 do not exist for rozOS - use
     librozgfx or SDL for windows and graphics.
 
-See also: help gcc, help sdl, help opengl, help usb
+See also: help win32, help gcc, help sdl, help opengl, help usb

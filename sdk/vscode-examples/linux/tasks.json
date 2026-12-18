@@ -1,0 +1,16 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "rozOS: build this file",
+            "detail": "NAME for rozOS",
+            "type": "process",
+            "command": "${workspaceFolder}/../bin/rozos-build",
+            "args": ["${fileBasename}"],
+            "options": { "cwd": "${fileDirname}" },
+            "group": { "kind": "build", "isDefault": true },
+            "presentation": { "clear": true, "reveal": "always" },
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${fileDirname}"] }
+        }
+    ]
+}

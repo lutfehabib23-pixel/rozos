@@ -118,11 +118,17 @@ kit_extras() {   # kit_extras DIR linux|windows
         chmod +x "$k/bin/x86_64-rozos-pkg-config"
         cp "$ROZOS/sdk/rozos-env.sh" "$k/"
         gcc -O2 -Wall -I"$WORK" "$ROZOS/sdk/rozos-build.c" -o "$k/bin/rozos-build"
-        strip "$k/bin/rozos-build"
+        gcc -O2 -Wall "$ROZOS/sdk/rozos-new.c" -o "$k/bin/rozos-new"   # VS Code-এর প্রোজেক্ট (ধাপ ৩৭ঞ)
+        strip "$k/bin/rozos-build" "$k/bin/rozos-new"
+        mkdir -p "$k/examples/.vscode"
+        cp "$ROZOS/sdk/vscode-examples/linux/"*.json "$ROZOS/sdk/vscode-examples/extensions.json" "$k/examples/.vscode/"
     else
         command -v $WINHOST-gcc >/dev/null || die "$WINHOST-gcc নেই — sudo apt install mingw-w64"
         $WINHOST-gcc -O2 -Wall -static -I"$WORK" "$ROZOS/sdk/rozos-build.c" -o "$k/bin/rozos-build.exe"
-        $WINHOST-strip "$k/bin/rozos-build.exe"
+        $WINHOST-gcc -O2 -Wall -static "$ROZOS/sdk/rozos-new.c" -o "$k/bin/rozos-new.exe"
+        $WINHOST-strip "$k/bin/rozos-build.exe" "$k/bin/rozos-new.exe"
+        mkdir -p "$k/examples/.vscode"
+        cp "$ROZOS/sdk/vscode-examples/windows/"*.json "$ROZOS/sdk/vscode-examples/extensions.json" "$k/examples/.vscode/"
         win_parts "$k"
         cp "$ROZOS/sdk/rozos-env.bat" "$k/"
         # Windows-এর Notepad-এর জন্য CRLF

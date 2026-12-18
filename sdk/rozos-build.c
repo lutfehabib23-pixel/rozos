@@ -6,6 +6,7 @@
     rozos-build game.c --run              বানিয়ে game.exe চালায়
     rozos-build game.c --rozos-only       শুধু rozOS-এর জন্য (--win-only: শুধু Windows)
     rozos-build game.c --gui              Windows-এ কালো console জানালা ছাড়া (-mwindows)
+    rozos-build --all                     এই ফোল্ডারের সব .c/.cpp (নাম = ফোল্ডারের নাম) — VS Code-এর কাজে
 
   সোর্স পড়ে নিজেই লাইব্রেরি বেছে নেয়: SDL3 (SDL3/SDL.h), OpenGL (SDL_opengl.h, GL/gl.h, gl…),
   win32 (windows.h → rozOS-এ -lrozwin32), librozgfx/librozui (শুধু rozOS)। OpenGL-এর এমন ফাংশন
@@ -22,9 +23,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <process.h>
+#include <direct.h>
 #define EXE ".exe"
 #define SEP '\\'
 #else
+#include <dirent.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define EXE ""
@@ -187,6 +190,53 @@ static int is_source(const char *a)
     return !strcmp(e, ".c");
 }
 
+/* --all: এই ফোল্ডারের সোর্স ফাইল (নামের ক্রমে) */
+static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static int add_folder_sources(char **srcs, int ns, int max)
+{
+    int start = ns;
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA("*", &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && ns < max && is_source(fd.cFileName))
+                srcs[ns++] = strdup(fd.cFileName);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(".");
+    struct dirent *de;
+    if (d) {
+        while ((de = readdir(d)) != NULL) {
+            struct stat sb;
+            if (ns < max && stat(de->d_name, &sb) == 0 && S_ISREG(sb.st_mode) && is_source(de->d_name))
+                srcs[ns++] = strdup(de->d_name);
+        }
+        closedir(d);
+    }
+#endif
+    qsort(srcs + start, (size_t)(ns - start), sizeof *srcs, cmp_str);
+    return ns;
+}
+
+static void folder_name(char *out, size_t n)
+{
+    char cwd[2048], *b, *s;
+#ifdef _WIN32
+    if (!_getcwd(cwd, sizeof cwd)) snprintf(cwd, sizeof cwd, "program");
+#else
+    if (!getcwd(cwd, sizeof cwd)) snprintf(cwd, sizeof cwd, "program");
+#endif
+    for (b = s = cwd; *s; s++) if ((*s == '/' || *s == '\\') && s[1]) b = s + 1;
+    snprintf(out, n, "%s", b);
+    s = out + strlen(out);
+    while (s > out && (s[-1] == '/' || s[-1] == '\\')) *--s = 0;
+    if (!out[0]) snprintf(out, n, "program");
+}
+
 static void usage(void)
 {
     puts("usage: rozos-build [options] file.c [more.c ...] [compiler flags]\n"
@@ -195,6 +245,7 @@ static void usage(void)
          "  --win-only     only the Windows .exe\n"
          "  --gui          Windows: no console window (-mwindows)\n"
          "  --run          run the .exe after building (Windows)\n"
+         "  --all          every .c/.cpp in this folder (name: the folder's name)\n"
          "Libraries are picked from the #includes: SDL3, OpenGL, windows.h (rozwin32), rozgfx/rozui.\n"
          "Other flags (-O2, -I, -D, -l...) go to both compilers.");
 }
@@ -202,7 +253,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     char *srcs[MAXA], *flags[MAXA], *cmd[MAXA * 2 + 64];
-    int ns = 0, nf = 0, i, want_win = 1, want_roz = 1, gui = 0, runit = 0, rc_win = -1, rc_roz = -1;
+    int ns = 0, nf = 0, i, want_win = 1, want_roz = 1, gui = 0, runit = 0, all = 0, rc_win = -1, rc_roz = -1;
     char out[1024] = "", outexe[1100];
     char *wingcc, *rozgcc, *sdl;
 
@@ -215,10 +266,17 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--win-only")) want_roz = 0;
         else if (!strcmp(a, "--gui")) gui = 1;
         else if (!strcmp(a, "--run")) runit = 1;
+        else if (!strcmp(a, "--all")) all = 1;
         else if (is_source(a) && ns < MAXA) srcs[ns++] = argv[i];
         else if (nf < MAXA) flags[nf++] = argv[i];
     }
-    if (!ns) { usage(); return 2; }
+    if (all) ns = add_folder_sources(srcs, ns, MAXA);
+    if (!ns) {
+        if (all) { printf("rozos-build: no .c or .cpp file in this folder\n"); return 2; }
+        usage();
+        return 2;
+    }
+    if (!out[0] && all) folder_name(out, sizeof out);
     if (!out[0]) {
         const char *b = srcs[0], *s;
         char *dot;

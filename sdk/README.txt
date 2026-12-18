@@ -54,7 +54,26 @@ rozOS file to rozOS.
 
   On Linux/WSL rozos-build makes the rozOS program only.
 
-3. Build by hand
+3. Write code in VS Code
+------------------------
+  Install VS Code (code.visualstudio.com) and its "C/C++" extension (Microsoft).
+  New project (in the rozos-env.bat window, in the folder where you keep projects):
+     rozos-new mygame              mygame\mygame.c - an SDL3 + OpenGL start
+     rozos-new mytool --console    a console tool (windows.h: files, folders, time)
+     rozos-new mygame --cpp        C++
+  It makes the folder with .vscode settings and opens it in VS Code.
+  Then:  Ctrl+Shift+B  = build mygame.exe + mygame (rozOS) and start the .exe.
+  Every .c/.cpp in the project folder is part of the program. Errors are
+  underlined; click one in the Problems list to jump to the line.
+  Terminal > Run Task... : "build only", "rozOS program only".
+  IntelliSense (the box at the bottom right): "rozOS" underlines what rozOS
+  does not have - keep it on; "Windows" shows Windows' own headers.
+  The examples folder is ready too: File > Open Folder > <kit>\examples, open
+  a file (e.g. wingame.c), Ctrl+Shift+B builds and runs that file.
+  On Linux/WSL the same works (rozOS program only, no .exe).
+  Without VS Code: any editor + rozos-build in the rozos-env.bat window.
+
+4. Build by hand
 ----------------
   C:         x86_64-rozos-gcc hello.c -o hello
   C++:       x86_64-rozos-g++ hello.cpp -o hello_cpp
@@ -76,7 +95,7 @@ rozOS file to rozOS.
   Programs are static ELF files (everything inside one file), the same kind
   rozOS's own gcc makes. The file name needs no extension.
 
-4. Take the program to rozOS
+5. Take the program to rozOS
 ----------------------------
   1. Copy the program onto a USB stick (FAT32 or exFAT).
   2. Plug the stick into the rozOS PC - it shows up as /mnt/usb
@@ -89,7 +108,7 @@ rozOS file to rozOS.
   4. umount /mnt/usb before pulling the stick out.
   rozOS's own help: help sdk
 
-5. Good to know
+6. Good to know
 ---------------
   - rozOS has no shared libraries (.so/.dll) - link everything statically
     (the compiler does it by itself).

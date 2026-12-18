@@ -1,0 +1,26 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "rozOS: build + run this file",
+            "detail": "NAME.exe for Windows (then runs it) + NAME for rozOS",
+            "type": "process",
+            "command": "${workspaceFolder}\\..\\bin\\rozos-build.exe",
+            "args": ["${fileBasename}", "--run"],
+            "options": { "cwd": "${fileDirname}" },
+            "group": { "kind": "build", "isDefault": true },
+            "presentation": { "clear": true, "reveal": "always" },
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${fileDirname}"] }
+        },
+        {
+            "label": "rozOS: rozOS program only (this file)",
+            "type": "process",
+            "command": "${workspaceFolder}\\..\\bin\\rozos-build.exe",
+            "args": ["${fileBasename}", "--rozos-only"],
+            "options": { "cwd": "${fileDirname}" },
+            "group": "build",
+            "presentation": { "clear": true },
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${fileDirname}"] }
+        }
+    ]
+}
