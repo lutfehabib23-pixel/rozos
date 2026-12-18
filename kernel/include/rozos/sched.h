@@ -4,7 +4,9 @@
  *   - round-robin, প্রতি থ্রেড 10 ms (SCHED_SLICE_MS); টাইমারের tick hook দিয়ে গোনা।
  *   - preemption শুধু ইউজার-মোডে: ইন্টারাপ্ট বা syscall শেষে ইউজারে ফেরার মুহূর্তে
  *     সময় ফুরালে অন্য থ্রেডে যায়। কার্নেল কোড নিজে থেকে না ছাড়লে (sleep, block,
- *     sched_relax) মাঝপথে থামে না — তাই heap/PMM/VMM-এ lock লাগে না (একক CPU)।
+ *     sched_relax) মাঝপথে থামে না — তাই heap/PMM/VMM-এ lock লাগে না (ধাপ ৬-এ, একক CPU-তে)।
+ *     ধাপ ৩৬ভ-এর টীকা: এখন সব কোর চলে — কার্নেলের কাজ Big Kernel Lock-এ (একসাথে একজন), আর heap/PMM/VMM,
+ *     ইন্টারাপ্টের ভাগের ডেটা, unix socket ইত্যাদির নিজস্ব spinlock আছে (kernel/proc/sched.c-র মাথা দেখুন)।
  *   - কার্নেল-থ্রেডের proc = NULL; ইউজার থ্রেডের proc = তার প্রসেস (rozos/proc.h)।
  *   - প্রতিটি থ্রেডের নিজস্ব কার্নেল স্ট্যাক (32 KiB) ও FPU/SSE অবস্থা (fxsave)।
  *   - বুটের থ্রেড ("kmain", tid 0) Limine-এর স্ট্যাকেই চলে; idle থ্রেড hlt করে। */

@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.36.22-phase36w**).
+> Status: hobby / educational OS, under active development (current: **0.36.23-phase36x**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -192,8 +192,8 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 
 ## Known issues
 - KVM: an `iretq` #GP fault was seen during the in-OS kernel build. It is caught and logged (and a damaged GDT is repaired) instead of panicking; KVM stays off by default until confirmed. (A similar fault on AMD CPUs was found and fixed in phase 19k.)
-- Programs run on all CPU cores, but the kernel's own work (syscalls except a few fast ones, drivers) runs on CPU 0, so programs that mostly call the kernel (file copy) are not faster with more cores (`help smp`).
-- Sound plays and records through the HD Audio driver (also in rozplay, ffplay and SDL programs), but one program at a time and no HDMI sound.
+- Programs run on all CPU cores, and the kernel's own work runs on any core too, but under one Big Kernel Lock (one thread in the kernel at a time, except a few paths with their own locks), so programs that mostly call the kernel (file copy) are not faster with more cores (`help smp`).
+- Sound plays and records through the HD Audio driver (also in rozplay, ffplay and SDL programs). Several programs can record at once, but playback is one program at a time, and there is no HDMI sound.
 - `kmon` (kernel monitor) works only on the text console or serial line.
 - On an ISO pen drive `kinstall` cannot add kernels (the ISO is read-only); use the disk image, or install rozOS on a disk with `rozinstall`.
 - Bengali is not yet shown in the terminal or in `edit`.

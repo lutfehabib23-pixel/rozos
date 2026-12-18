@@ -16,7 +16,7 @@
 #include <rozos/sched.h>
 #include <rozos/spinlock.h>
 
-#define PROC_MAX            64
+#define PROC_MAX            256     /* ধাপ ৩৬ভ: ৬৪ → ২৫৬ (procs[] শুধু পয়েন্টার — ২ KiB) */
 #define PROC_NAME_MAX       32
 
 #define USER_STACK_TOP      0x00007FFFFFFFF000ULL

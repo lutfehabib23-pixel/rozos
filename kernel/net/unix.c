@@ -125,8 +125,13 @@ int unix_bind(struct vnode *vn, const char *path)
     uint64_t fl;
     int i;
     if (!path[0] || strlen(path) >= UNIX_PATH_MAX) return -EINVAL;
-    if (s->path[0] || s->state != US_NEW) return -EINVAL;
     fl = spin_lock_irqsave(&unix_lock);
+    /* ধাপ ৩৬ভ: আগে এই দেখা lock-এর আগে ছিল — একই socket-এ দুই থ্রেড একসাথে bind করলে দুজনেই পেরোত,
+     * নাম-তালিকায় একই socket দুবার বসত আর path ওপর-লেখা হত (বন্ধ করলে একটা ঘর থেকে যেত)। */
+    if (s->path[0] || s->state != US_NEW) {
+        spin_unlock_irqrestore(&unix_lock, fl);
+        return -EINVAL;
+    }
     if (find_name(path) >= 0) {
         spin_unlock_irqrestore(&unix_lock, fl);
         return -EADDRINUSE;
@@ -176,6 +181,13 @@ int unix_connect(struct vnode *vn, const char *path)
         return -ENOMEM;
     }
     fl = spin_lock_irqsave(&unix_lock);
+    if (s->state != US_NEW) {                    /* ধাপ ৩৬ভ: ওপরের দেখার পরে অন্য থ্রেড connect/listen করে থাকতে পারে */
+        int st = s->state;
+        spin_unlock_irqrestore(&unix_lock, fl);
+        kfree(a);
+        kfree(p1->buf); kfree(p1); kfree(p2->buf); kfree(p2);
+        return st == US_CONNECTED ? -EISCONN : -EINVAL;
+    }
     i = find_name(path);
     l = i >= 0 ? names[i] : NULL;
     if (!l || l->state != US_LISTEN) {

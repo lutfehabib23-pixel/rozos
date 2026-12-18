@@ -50,7 +50,7 @@
 #define NAV_W       150
 #define MAXIMG      64
 #define MAXAPP      96
-#define MAXROW      128
+#define MAXROW      256         /* ধাপ ৩৬ভ: ১২৮ → ২৫৬ (কার্নেলের PROC_MAX ২৫৬) */
 
 enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_COUNT };   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
@@ -702,7 +702,7 @@ static int prow_cmp(const void *a, const void *b)
 
 static void read_procs(void)
 {
-    static char buf[16384];
+    static char buf[32768];                   /* ধাপ ৩৬ভ: ১৬ → ৩২ KiB (২৫৬ প্রসেস; কার্নেলের সীমাও ৩২ KiB) */
     char *line, *save;
     long n = rozos_proc_list(buf, sizeof(buf) - 1);
     int sel_pid = proc_sel >= 0 && proc_sel < nprocs ? procs[proc_sel].pid : -1, i;
