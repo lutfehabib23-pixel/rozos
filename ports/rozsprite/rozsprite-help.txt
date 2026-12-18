@@ -1,4 +1,4 @@
-# rozsprite - game characters from videos (phase 36h)
+# rozsprite - game characters from videos or frames (phase 36h, 37k)
 `rozpkg install rozsprite`, then Start > Graphics > rozsprite, or:
   `rozsprite walk.mp4 -a walk -o /home/hero/hero.sprite`
   `rozsprite punch.mp4 -a punch -o /home/hero/hero.sprite --once --start 0.4 --end 1.1`
@@ -9,6 +9,32 @@ with an AI model (RobustVideoMatting), cuts the person out, puts the feet
 at the same place in every frame, shrinks every frame to 128x128 and
 writes a sprite sheet (PNG with transparency) and a .sprite file that a
 game loads with game_sprite_load ([[rozgame]]).
+
+== Frames as pictures (phase 37k) ==
+Already have the frames as pictures - one folder per action, e.g. from a
+3D program or a game asset pack (idle/tile000.png ... tile014.png,
+walk/..., punch/...)? No video and no AI needed:
+  `rozsprite /home/frames/walk -a walk -o /home/hero/hero.sprite`
+  `rozsprite /home/frames --auto -o /home/hero/hero.sprite`
+      every folder inside /home/frames is one action (its name)
+  `rozsprite /home/frames --auto -o /home/hero/hero.sprite --cell 128,256`
+      both sizes at once: hero-128.sprite and hero-256.sprite (each with
+      its own sheets hero-128-walk.png ...)
+  - The pictures of a folder are used in name order (tile2 before tile10),
+    up to 48 per action. .png .jpg .bmp .gif .tga.
+  - Transparent pictures (PNG with alpha) keep their own edges and their
+    real colors; pictures without transparency get the background
+    removal like a video (or --no-ai for a plain wall).
+  - Every picture of every action should have the same size and the same
+    camera - then the character keeps one size in every action. With
+    --auto the size comes from idle/stand/walk/run if such a folder exists.
+  - --auto: punch, kick, jump, attack, hit, die ... play once, the rest
+    loop (--once / --loop sets it for all). Boxes and events: draw them in
+    the window afterwards, or one action at a time with --hit/--event.
+  - Do not let the body touch the picture's edge - it would be cut there.
+  - The window: Open... and pick one picture of the folder; Size = 128,
+    256 ...
+  - --fps: the speed in the game (12); 15 pictures at 12 fps = 1.25 s.
 
 == Filming ==
   - The same camera place and the same distance for every action - all
@@ -36,7 +62,9 @@ game loads with game_sprite_load ([[rozgame]]).
 
 == Terminal options ==
   --start S --end E    seconds      --fps N        animation speed (12)
-  --once               play once    --cell N       frame size (128)
+  --once               play once    --cell N       frame size (128;
+                                    --cell 128,256 = both, two files)
+  --auto               a folder of action folders (frames as pictures)
   --colors N  --hard   palette, hard edges          --no-ai  plain wall
   --height F           size of a new character (0.86 of the frame)
   --hit F:x,y,w,h      hit box on frame F (* = every frame)

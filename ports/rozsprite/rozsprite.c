@@ -5,6 +5,11 @@
  *             [--cell 128] [--colors 32] [--hard] [--no-ai] [--height 0.86]
  *             [--hit F:x,y,w,h] [--hurt F:x,y,w,h] [--event F:name] [--skip F,F]
  *   rozsprite --info hero.sprite
+ *   ধাপ ৩৭ট — ভিডিওর বদলে ছবির ফোল্ডার (প্রতি অ্যাকশনে আলাদা ফ্রেম, যেমন ৩D থেকে রেন্ডার করা):
+ *   rozsprite frames/walk -a walk -o hero.sprite          এক ফোল্ডার = এক অ্যাকশন (নামের ক্রমে)
+ *   rozsprite frames --auto -o hero.sprite --cell 128,256 প্রতিটা ভেতরের ফোল্ডার একটা অ্যাকশন,
+ *             দুই মাপে একসাথে: hero-128.sprite আর hero-256.sprite
+ *   স্বচ্ছ পটভূমির ছবিতে (PNG alpha) AI লাগে না — ছবির নিজের alpha নেওয়া হয়; রং যেমন ছিল তেমন।
  *
  * কাজের ধাপ (প্রতিটা অ্যাকশনের ভিডিওর জন্য একবার; একই .sprite-এ জমা হয়):
  *   ১. FFmpeg দিয়ে start..end অংশ থেকে fps হারে ফ্রেম, 512x512 (চারপাশে ফাঁকা রেখে)
@@ -28,6 +33,8 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <ctype.h>
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
@@ -38,12 +45,13 @@
 #include "rozgfx.h"
 #include "rozui.h"
 
-#define VERSION "1.0.0"
+#define VERSION "1.1.0"   /* ধাপ ৩৭ট: ছবির ফোল্ডার, --auto, --cell 128,256 */
 #define WS 512                 /* কাজের মাপ (RVM-এর ইনপুট) */
 #define MAXF 48                /* এক অ্যাকশনে সর্বোচ্চ ফ্রেম */
 #define MAXBOX 64
 #define MAXEV 16
 #define MODEL_DIR "/usr/share/rozsprite"
+#define GAME_ACTIONS_MAX 32    /* librozgame-এর GAME_SPRITE_ACTIONS — একটা চরিত্রে সর্বোচ্চ অ্যাকশন */
 
 typedef struct { int frame, kind, x, y, w, h, autob; } box_t;   /* frame -1 = সব; kind 0 hurt 1 hit */
 typedef struct { int frame; char name[16]; } event_t;
@@ -209,6 +217,142 @@ static int vid_frame_at(const char *path, double t, uint8_t *rgb, double *dur)
     if (got) vid_rgb(&v, rgb);
     vid_close(&v);
     return got ? 0 : -1;
+}
+
+/* ================= ছবির ফোল্ডার (ধাপ ৩৭ট) ================= */
+static int is_dir(const char *p)
+{
+    struct stat sb;
+    return p && p[0] && stat(p, &sb) == 0 && S_ISDIR(sb.st_mode);
+}
+
+static int is_image_name(const char *n)
+{
+    static const char *const ext[] = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tga", ".ppm", NULL };
+    const char *e = strrchr(n, '.');
+    int i, k;
+    if (!e || n[0] == '.') return 0;
+    for (i = 0; ext[i]; i++) {
+        for (k = 0; e[k] && ext[i][k] && tolower((unsigned char)e[k]) == ext[i][k]; k++) {}
+        if (!e[k] && !ext[i][k]) return 1;
+    }
+    return 0;
+}
+
+/* স্বাভাবিক ক্রম: tile2 < tile10 (সংখ্যার অংশ সংখ্যা হিসেবে) */
+static int natcmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            const char *a0, *b0;
+            size_t la, lb;
+            while (*a == '0' && isdigit((unsigned char)a[1])) a++;
+            while (*b == '0' && isdigit((unsigned char)b[1])) b++;
+            a0 = a; b0 = b;
+            while (isdigit((unsigned char)*a)) a++;
+            while (isdigit((unsigned char)*b)) b++;
+            la = (size_t)(a - a0); lb = (size_t)(b - b0);
+            if (la != lb) return la < lb ? -1 : 1;
+            {
+                int c = strncmp(a0, b0, la);
+                if (c) return c;
+            }
+        } else {
+            int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
+            if (ca != cb) return ca - cb;
+            a++; b++;
+        }
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+static int natcmp_p(const void *a, const void *b) { return natcmp(*(char *const *)a, *(char *const *)b); }
+
+/* dir-এর ছবি (want_dirs = 0) বা ভেতরের ফোল্ডার (want_dirs = 1), স্বাভাবিক ক্রমে; ফেরত সংখ্যা ≤ max,
+ * *total = মোট। names[i] malloc করা */
+static int folder_list(const char *dir, char **names, int max, int *total, int want_dirs)
+{
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    char **all = NULL, path[1024];
+    int n = 0, cap = 0, i, k;
+    if (total) *total = 0;
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        int ok;
+        if (de->d_name[0] == '.') continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        ok = want_dirs ? is_dir(path) : (is_image_name(de->d_name) && !is_dir(path));
+        if (!ok) continue;
+        if (n == cap) {
+            char **na = realloc(all, (size_t)(cap ? cap * 2 : 64) * sizeof(char *));
+            if (!na) break;
+            all = na;
+            cap = cap ? cap * 2 : 64;
+        }
+        all[n] = strdup(de->d_name);
+        if (all[n]) n++;
+    }
+    closedir(d);
+    if (n) qsort(all, (size_t)n, sizeof(char *), natcmp_p);
+    k = n < max ? n : max;
+    for (i = 0; i < n; i++) {
+        if (i < k) names[i] = all[i];
+        else free(all[i]);
+    }
+    free(all);
+    if (total) *total = n;
+    return k;
+}
+
+/* একটা ছবি → কাজের মাপ (WS x WS, মাঝখানে, অনুপাত ঠিক রেখে) — premultiplied গড়, তাই স্বচ্ছ
+ * কিনারায় কালো দাগ পড়ে না। rgb = রং, al = alpha। ফেরত: ছবির কতগুলো পিক্সেল পুরো অস্বচ্ছ নয় */
+static long img_to_work(const gfx_surface *im, uint8_t *rgb, uint8_t *al, int *pdx, int *pdy, int *pdw, int *pdh)
+{
+    float sc = (float)WS / im->w < (float)WS / im->h ? (float)WS / im->w : (float)WS / im->h;
+    int w = (int)(im->w * sc + 0.5f), h = (int)(im->h * sc + 0.5f), dx, dy, x, y, ns;
+    float fp;
+    long see_through = 0;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (w > WS) w = WS;
+    if (h > WS) h = WS;
+    dx = (WS - w) / 2;
+    dy = (WS - h) / 2;
+    fp = (float)im->w / w;
+    ns = (int)ceilf(fp);
+    if (ns < 1) ns = 1;
+    if (ns > 8) ns = 8;
+    memset(rgb, 0, (size_t)WS * WS * 3);
+    memset(al, 0, (size_t)WS * WS);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            float sr = 0, sg = 0, sb = 0, sa = 0;
+            int a, b;
+            for (b = 0; b < ns; b++)
+                for (a = 0; a < ns; a++) {
+                    int sx = (int)((x + (a + 0.5f) / ns) * fp), sy = (int)((y + (b + 0.5f) / ns) * (float)im->h / h);
+                    uint32_t c;
+                    float wa;
+                    if (sx >= im->w) sx = im->w - 1;
+                    if (sy >= im->h) sy = im->h - 1;
+                    c = im->px[(size_t)sy * im->stride + sx];
+                    wa = (float)GFX_A(c);
+                    if (GFX_A(c) < 250) see_through++;
+                    sa += wa;
+                    sr += wa * GFX_R(c);
+                    sg += wa * GFX_G(c);
+                    sb += wa * GFX_B(c);
+                }
+            if (sa > 0) {
+                size_t q = (size_t)(y + dy) * WS + (x + dx);
+                rgb[q * 3] = (uint8_t)(sr / sa + 0.5f);
+                rgb[q * 3 + 1] = (uint8_t)(sg / sa + 0.5f);
+                rgb[q * 3 + 2] = (uint8_t)(sb / sa + 0.5f);
+                al[q] = (uint8_t)(sa / (ns * ns) + 0.5f);
+            }
+        }
+    *pdx = dx; *pdy = dy; *pdw = w; *pdh = h;
+    return see_through / (ns * ns);
 }
 
 /* ================= ব্যাকগ্রাউন্ড মোছা ================= */
@@ -522,6 +666,7 @@ static int job_process(job_t *j)
     rvm_t m;
     uint8_t *rgb[MAXF], *al[MAXF], *fg = NULL;
     int bb[MAXF][4], ok[MAXF], n = 0, f, use_ai = !j->no_ai, ground = 0, hs[MAXF], nh = 0;
+    int dx = 0, dy = 0, dw = WS, dh = WS, folder = is_dir(j->video), own_alpha = 0, total = 0;   /* ধাপ ৩৭ট */
     float ax[MAXF], axs[MAXF];
     double next, p, step = 1.0 / (j->fps > 0 ? j->fps : 12);
     char err[200];
@@ -536,8 +681,35 @@ static int job_process(job_t *j)
     if (!j->have_scale) read_sprite_head(j, j->out);
     if (j->colors <= 0 && !j->pal_from_file) j->npal = 0;
 
-    /* ১. ফ্রেম */
+    /* ১. ফ্রেম — ছবির ফোল্ডার (ধাপ ৩৭ট) বা ভিডিও */
     jmsg(j, "Reading %s", j->video);
+    if (folder) {
+        char *names[MAXF], path[1024];
+        int nn = folder_list(j->video, names, MAXF, &total, 0), k, clear = 0;
+        if (!nn) { jmsg(j, "no pictures (.png .jpg .bmp .gif .tga) in %s", j->video); return -1; }
+        for (k = 0; k < nn; k++) {
+            gfx_surface *im;
+            snprintf(path, sizeof(path), "%s/%s", j->video, names[k]);
+            im = gfx_load_image(path);
+            if (!im) {
+                jmsg(j, "cannot read %s", path);
+                for (; k < nn; k++) free(names[k]);
+                goto fail;
+            }
+            rgb[n] = malloc((size_t)WS * WS * 3);
+            al[n] = malloc((size_t)WS * WS);
+            if (!rgb[n] || !al[n]) { gfx_surface_free(im); for (; k < nn; k++) free(names[k]); goto fail; }
+            if (img_to_work(im, rgb[n], al[n], &dx, &dy, &dw, &dh) > (long)im->w * im->h / 50) clear++;   /* >২% স্বচ্ছ */
+            gfx_surface_free(im);
+            free(names[k]);
+            n++;
+            j->prog = n * 10 / nn;
+            jmsg(j, "Reading pictures: %d of %d", n, nn);
+        }
+        own_alpha = clear * 2 >= n;      /* বেশিরভাগ ছবি স্বচ্ছ পটভূমির → AI লাগে না */
+        if (!own_alpha) use_ai = !j->no_ai;
+        goto have_frames;
+    }
     if (vid_open(&v, j->video, err, sizeof(err)) < 0) { jmsg(j, "%s", err); return -1; }
     if (j->end <= j->start) j->end = vid_duration(&v);
     if (j->end <= j->start) j->end = j->start + 60;
@@ -554,11 +726,16 @@ static int job_process(job_t *j)
         j->prog = n * 10 / MAXF;
         jmsg(j, "Reading frames: %d", n);
     }
-    {
-        int dx = v.dx, dy = v.dy, dw = v.dw, dh = v.dh;
-        vid_close(&v);
-        if (!n) { jmsg(j, "no frames between %.2f and %.2f s", j->start, j->end); return -1; }
-
+    dx = v.dx; dy = v.dy; dw = v.dw; dh = v.dh;
+    vid_close(&v);
+    if (!n) { jmsg(j, "no frames between %.2f and %.2f s", j->start, j->end); return -1; }
+have_frames:
+    if (own_alpha) {                                    /* ২. ছবির নিজের alpha (ধাপ ৩৭ট) */
+        for (f = 0; f < n; f++) {
+            ok[f] = clean_alpha(al[f], &bb[f][0], &bb[f][1], &bb[f][2], &bb[f][3]) == 0;
+            j->prog = 10 + (f + 1) * 75 / n;
+        }
+    } else {
         /* ২. ব্যাকগ্রাউন্ড */
         if (use_ai && rvm_load(&m, err, sizeof(err)) < 0) { jmsg(j, "%s", err); goto fail; }
         fg = malloc((size_t)WS * WS * 3);
@@ -671,7 +848,12 @@ static int job_process(job_t *j)
     for (f = 0; f < n; f++) { free(rgb[f]); free(al[f]); }
     free(fg);
     j->prog = 100;
-    jmsg(j, "%d frames of \"%s\" - scale %.3f%s", n, j->action, j->scale, j->have_scale ? " (from the .sprite)" : "");
+    if (folder && total > n)
+        jmsg(j, "%d frames of \"%s\" (the first %d of %d pictures) - scale %.3f%s", n, j->action, n, total, j->scale,
+             j->have_scale ? " (from the .sprite)" : "");
+    else
+        jmsg(j, "%d frames of \"%s\"%s - scale %.3f%s", n, j->action, folder ? " (pictures)" : "", j->scale,
+             j->have_scale ? " (from the .sprite)" : "");
     return 0;
 fail:
     rvm_free(&m);
@@ -857,11 +1039,16 @@ static void usage(void)
     fprintf(stderr,
         "usage: rozsprite                        (the window)\n"
         "       rozsprite VIDEO -a ACTION -o CHARACTER.sprite [options]\n"
+        "       rozsprite FOLDER -a ACTION -o CHARACTER.sprite [options]   (pictures of one action)\n"
+        "       rozsprite FOLDER --auto -o CHARACTER.sprite [options]      (one inner folder per action)\n"
         "       rozsprite --info CHARACTER.sprite\n"
         "  --start S --end E   seconds of the video to use (default: all)\n"
         "  --fps N             frames per second of the animation (12)\n"
         "  --once              plays once (punch, kick, jump); default loops\n"
-        "  --cell N            frame size for a new character (128)\n"
+        "  --cell N            frame size for a new character (128); --cell 128,256 makes both\n"
+        "                      (CHARACTER-128.sprite and CHARACTER-256.sprite)\n"
+        "  --auto              FOLDER has one folder of pictures per action (idle, walk, punch ...);\n"
+        "                      punch/kick/jump/attack/hit/die... play once, the rest loop\n"
         "  --height F          the character is F of the frame height (0.86, first action only)\n"
         "  --colors N          N-color palette shared by every action (0 = all colors)\n"
         "  --hard              alpha only 0 or 255 (pixel art)\n"
@@ -872,12 +1059,85 @@ static void usage(void)
         "  --skip F,F,...      leave these frames out\n");
 }
 
+/* একটা অ্যাকশন বানিয়ে .sprite-এ রাখা (টার্মিনাল) */
+static int cli_run(job_t *j, const box_t *extra, int nextra, int user_hurt, const event_t *evs, int nevs, const char *skips)
+{
+    char res[300];
+    int i;
+    if (job_process(j) < 0) { fprintf(stderr, "\nrozsprite: %s\n", j->msg); return 1; }
+    fprintf(stderr, "\n");
+    if (user_hurt) j->nbox = 0;                          /* নিজের hurt বাক্স দিলে স্বয়ংক্রিয়টা নয় */
+    for (i = 0; i < nextra && j->nbox < MAXBOX; i++) {
+        j->box[j->nbox++] = extra[i];
+        if (extra[i].kind && extra[i].frame >= 0) {
+            int k, have = 0;
+            for (k = 0; k < nevs; k++) if (!strcmp(evs[k].name, "hit")) have = 1;
+            if (!have) add_event(j, extra[i].frame, "hit");
+        }
+    }
+    for (i = 0; i < nevs; i++) add_event(j, evs[i].frame, evs[i].name);
+    if (skips[0]) {
+        char buf[256], *p = buf;
+        snprintf(buf, sizeof(buf), "%s", skips);
+        while (*p) {
+            int fr = (int)strtol(p, &p, 10);
+            if (fr >= 0 && fr < j->nframes) j->skip[fr] = 1;
+            while (*p == ',' || *p == ' ') p++;
+            if (*p && (*p < '0' || *p > '9')) break;
+        }
+    }
+    if (job_export(j, res, sizeof(res)) < 0) { fprintf(stderr, "rozsprite: %s\n", res); return 1; }
+    printf("%s\n", res);
+    return 0;
+}
+
+/* --auto: এই নামের অ্যাকশন একবার চলে (ঘুষি, লাফ ...) */
+static int once_name(const char *n)
+{
+    static const char *const w[] = { "punch", "kick", "jump", "attack", "hit", "hurt", "die", "death", "dead", "shoot",
+                                     "throw", "fall", "slash", "strike", "block", "land", NULL };
+    char low[64];
+    int i;
+    for (i = 0; n[i] && i < 63; i++) low[i] = (char)tolower((unsigned char)n[i]);
+    low[i] = 0;
+    for (i = 0; w[i]; i++) if (strstr(low, w[i])) return 1;
+    return 0;
+}
+
+/* --auto-এ আগে যেগুলো: প্রথম অ্যাকশন থেকেই চরিত্রের মাপ ঠিক হয় — দাঁড়ানো/হাঁটা সবচেয়ে ভালো */
+static int auto_rank(const char *n)
+{
+    static const char *const first[] = { "idle", "stand", "walk", "run", NULL };
+    char low[64];
+    int i;
+    for (i = 0; n[i] && i < 63; i++) low[i] = (char)tolower((unsigned char)n[i]);
+    low[i] = 0;
+    for (i = 0; first[i]; i++) if (strstr(low, first[i])) return i;
+    return 10;
+}
+
+/* ফোল্ডারের নাম থেকে অ্যাকশনের নাম: অক্ষর, সংখ্যা, _ আর - (বাকি → _) */
+static void action_name(const char *src, char *out, size_t n)
+{
+    char tmp[512], *b;
+    size_t k = 0, l;
+    snprintf(tmp, sizeof(tmp), "%s", src);
+    l = strlen(tmp);
+    while (l > 1 && tmp[l - 1] == '/') tmp[--l] = 0;          /* শেষের '/' বাদ */
+    b = strrchr(tmp, '/');
+    b = b ? b + 1 : tmp;
+    for (; *b && k + 1 < n; b++)
+        out[k++] = (isalnum((unsigned char)*b) || *b == '_' || *b == '-') ? *b : '_';
+    out[k] = 0;
+    if (!k) snprintf(out, n, "action");
+}
+
 static int cli(int argc, char **argv)
 {
     job_t *j = calloc(1, sizeof(job_t));
     box_t extra[MAXBOX];
-    int nextra = 0, i, user_hurt = 0;
-    char skips[256] = "", res[300];
+    int nextra = 0, i, user_hurt = 0, auto_mode = 0, cells[4], ncells = 0, loop_set = 0;
+    char skips[256] = "";
     event_t evs[MAXEV];
     int nevs = 0;
     if (!j) return 1;
@@ -890,11 +1150,22 @@ static int cli(int argc, char **argv)
         else if (!strcmp(a, "--start")) { NEEDV; j->start = atof(v); }
         else if (!strcmp(a, "--end")) { NEEDV; j->end = atof(v); }
         else if (!strcmp(a, "--fps")) { NEEDV; j->fps = atoi(v); }
-        else if (!strcmp(a, "--cell")) { NEEDV; j->cell = atoi(v); }
+        else if (!strcmp(a, "--cell")) {               /* ধাপ ৩৭ট: --cell 128,256 */
+            const char *p = v;
+            NEEDV;
+            ncells = 0;
+            while (*p && ncells < 4) {
+                cells[ncells++] = (int)strtol(p, (char **)&p, 10);
+                while (*p == ',' || *p == ' ') p++;
+                if (*p && !isdigit((unsigned char)*p)) break;
+            }
+            j->cell = ncells ? cells[0] : 0;
+        }
+        else if (!strcmp(a, "--auto")) auto_mode = 1;
         else if (!strcmp(a, "--height")) { NEEDV; j->height = (float)atof(v); }
         else if (!strcmp(a, "--colors")) { NEEDV; j->colors = atoi(v); }
-        else if (!strcmp(a, "--once")) j->loop = 0;
-        else if (!strcmp(a, "--loop")) j->loop = 1;
+        else if (!strcmp(a, "--once")) { j->loop = 0; loop_set = 1; }
+        else if (!strcmp(a, "--loop")) { j->loop = 1; loop_set = 1; }
         else if (!strcmp(a, "--hard")) j->hard = 1;
         else if (!strcmp(a, "--no-ai")) j->no_ai = 1;
         else if (!strcmp(a, "--hit") || !strcmp(a, "--hurt")) {
@@ -918,33 +1189,64 @@ static int cli(int argc, char **argv)
         else if (a[0] == '-') { fprintf(stderr, "rozsprite: unknown option %s\n", a); usage(); return 2; }
         else snprintf(j->video, sizeof(j->video), "%s", a);
     }
-    if (!j->video[0] || !j->action[0] || !j->out[0]) { usage(); return 2; }
-    if (j->cell < 16 || j->cell > 512 || j->fps < 1 || j->fps > 60) { fprintf(stderr, "rozsprite: bad --cell or --fps\n"); return 2; }
+    if (!ncells) cells[ncells++] = j->cell;
+    if (!j->action[0] && !auto_mode && is_dir(j->video)) action_name(j->video, j->action, sizeof(j->action));
+    if (!j->video[0] || (!j->action[0] && !auto_mode) || !j->out[0]) { usage(); return 2; }
+    for (i = 0; i < ncells; i++)
+        if (cells[i] < 16 || cells[i] > 512) { fprintf(stderr, "rozsprite: bad --cell (16..512)\n"); return 2; }
+    if (j->fps < 1 || j->fps > 60) { fprintf(stderr, "rozsprite: bad --fps\n"); return 2; }
     verbose_cli = 1;
-    if (job_process(j) < 0) { fprintf(stderr, "\nrozsprite: %s\n", j->msg); return 1; }
-    fprintf(stderr, "\n");
-    if (user_hurt) j->nbox = 0;                          /* নিজের hurt বাক্স দিলে স্বয়ংক্রিয়টা নয় */
-    for (i = 0; i < nextra && j->nbox < MAXBOX; i++) {
-        j->box[j->nbox++] = extra[i];
-        if (extra[i].kind && extra[i].frame >= 0) {
-            int k, have = 0;
-            for (k = 0; k < nevs; k++) if (!strcmp(evs[k].name, "hit")) have = 1;
-            if (!have) add_event(j, extra[i].frame, "hit");
+
+    /* ধাপ ৩৭ট: --auto আর/অথবা কয়েকটা মাপ */
+    if (auto_mode || ncells > 1) {
+        char *acts[GAME_ACTIONS_MAX], base[512];
+        int na = 0, total = 0, c, a, rc = 0, order[GAME_ACTIONS_MAX];
+        const char *dot = strrchr(j->out, '.');
+        job_t tmpl = *j;
+        if (!dot || strcmp(dot, ".sprite")) { fprintf(stderr, "rozsprite: the character file must end in .sprite\n"); return 2; }
+        if (auto_mode) {
+            if (!is_dir(j->video)) { fprintf(stderr, "rozsprite: --auto needs a folder with one folder per action\n"); return 2; }
+            na = folder_list(j->video, acts, GAME_ACTIONS_MAX, &total, 1);
+            if (!na) { fprintf(stderr, "rozsprite: no folders in %s (one folder of pictures per action)\n", j->video); return 1; }
+            if (total > na) fprintf(stderr, "rozsprite: only the first %d of %d folders\n", na, total);
+            if (nextra || nevs || skips[0]) fprintf(stderr, "rozsprite: --hit/--hurt/--event/--skip are for one action - left out with --auto\n");
+        } else {
+            acts[0] = NULL;
+            na = 1;
         }
-    }
-    for (i = 0; i < nevs; i++) add_event(j, evs[i].frame, evs[i].name);
-    if (skips[0]) {
-        char *p = skips;
-        while (*p) {
-            int fr = (int)strtol(p, &p, 10);
-            if (fr >= 0 && fr < j->nframes) j->skip[fr] = 1;
-            while (*p == ',' || *p == ' ') p++;
-            if (*p && (*p < '0' || *p > '9')) break;
+        for (a = 0; a < na; a++) order[a] = a;
+        if (auto_mode)                                     /* idle/walk আগে (চরিত্রের মাপ) */
+            for (a = 1; a < na; a++) {
+                int k = order[a], b2 = a;
+                while (b2 > 0 && auto_rank(acts[order[b2 - 1]]) > auto_rank(acts[k])) { order[b2] = order[b2 - 1]; b2--; }
+                order[b2] = k;
+            }
+        snprintf(base, sizeof(base), "%.*s", (int)(dot - j->out), j->out);
+        for (c = 0; c < ncells && !rc; c++) {
+            for (a = 0; a < na && !rc; a++) {
+                job_t *jj = calloc(1, sizeof(job_t));
+                if (!jj) return 1;
+                *jj = tmpl;
+                memset(jj->cellpx, 0, sizeof(jj->cellpx));
+                jj->cell = cells[c];
+                if (ncells > 1) snprintf(jj->out, sizeof(jj->out), "%s-%d.sprite", base, cells[c]);
+                if (auto_mode) {
+                    snprintf(jj->video, sizeof(jj->video), "%s/%s", tmpl.video, acts[order[a]]);
+                    action_name(acts[order[a]], jj->action, sizeof(jj->action));
+                    if (!loop_set) jj->loop = !once_name(jj->action);
+                }
+                fprintf(stderr, "== %s: %s (%dx%d, %s) -> %s\n", jj->action, jj->video, jj->cell, jj->cell,
+                        jj->loop ? "loop" : "once", jj->out);
+                rc = cli_run(jj, auto_mode ? NULL : extra, auto_mode ? 0 : nextra, auto_mode ? 0 : user_hurt,
+                             evs, auto_mode ? 0 : nevs, auto_mode ? "" : skips);
+                job_free_frames(jj);
+                free(jj);
+            }
         }
+        if (auto_mode) for (a = 0; a < na; a++) free(acts[a]);
+        return rc;
     }
-    if (job_export(j, res, sizeof(res)) < 0) { fprintf(stderr, "rozsprite: %s\n", res); return 1; }
-    printf("%s\n", res);
-    return 0;
+    return cli_run(j, extra, nextra, user_hurt, evs, nevs, skips);
 }
 
 /* ================= জানালা ================= */
@@ -957,7 +1259,9 @@ static int g_have_prev;
 static double g_dur;
 static int g_s10, g_e10, g_last_s10 = -1, g_last_e10 = -1, g_prev_which;   /* দশমাংশ সেকেন্ড */
 static int g_sel, g_kind = 1, g_allframes, g_drag, g_dx0, g_dy0, g_dx1, g_dy1;
-static char g_fps[8] = "12", g_colors[8] = "0", g_status[300] = "Open a video of one action (walk, punch ...).";
+static char g_fps[8] = "12", g_colors[8] = "0", g_status[300] = "Open a video of one action (walk, punch ...) - or one picture of a folder of frames.";
+static char g_cell[8] = "128";         /* ধাপ ৩৭ট: ঘরের মাপ (128, 256 ...) */
+static int g_folder, g_nfolder;        /* ধাপ ৩৭ট: ইনপুট ছবির ফোল্ডার; কয়টা ছবি */
 static gfx_surface *g_cells[MAXF];
 static int g_cells_dirty = 1, g_anim_f;
 static long g_anim_t;
@@ -971,11 +1275,39 @@ static void *worker(void *arg)
     return NULL;
 }
 
+/* ধাপ ৩৭ট: ফোল্ডারের প্রথম/শেষ ছবি — ছক কাটা পটভূমির ওপর */
+static void load_folder_preview(int last)
+{
+    char *names[MAXF], path[1024];
+    int n = folder_list(G.video, names, MAXF, &g_nfolder, 0), k, x, y, dx, dy, dw, dh;
+    static uint8_t al[WS * WS];
+    gfx_surface *im;
+    g_have_prev = 0;
+    if (!n) return;
+    snprintf(path, sizeof(path), "%s/%s", G.video, names[last ? n - 1 : 0]);
+    for (k = 0; k < n; k++) free(names[k]);
+    im = gfx_load_image(path);
+    if (!im) return;
+    img_to_work(im, g_prev_rgb, al, &dx, &dy, &dw, &dh);
+    gfx_surface_free(im);
+    if (!g_prev) g_prev = gfx_surface_new(256, 256);
+    for (y = 0; y < 256; y++)
+        for (x = 0; x < 256; x++) {
+            size_t q = (size_t)(y * 2) * WS + x * 2;
+            int bg = ((x / 8 + y / 8) & 1) ? 200 : 235, a = al[q];
+            const uint8_t *p = g_prev_rgb + q * 3;
+            g_prev->px[y * g_prev->stride + x] = GFX_RGB((p[0] * a + bg * (255 - a)) / 255, (p[1] * a + bg * (255 - a)) / 255,
+                                                         (p[2] * a + bg * (255 - a)) / 255);
+        }
+    g_have_prev = 1;
+}
+
 static void load_preview(double t)
 {
     double d = 0;
     int x, y;
     if (!G.video[0]) return;
+    if (g_folder) { load_folder_preview(t > 0); return; }
     if (vid_frame_at(G.video, t, g_prev_rgb, &d) < 0) { g_have_prev = 0; return; }
     if (d > 0) g_dur = d;
     if (!g_prev) g_prev = gfx_surface_new(256, 256);
@@ -989,6 +1321,17 @@ static void load_preview(double t)
 
 static void open_video(const char *path)
 {
+    char dir[512];
+    /* ধাপ ৩৭ট: একটা ছবি বাছলে তার ফোল্ডারের সব ছবি = একটা অ্যাকশন */
+    g_folder = 0;
+    if (is_image_name(path) || is_dir(path)) {
+        const char *sl = strrchr(path, '/');
+        if (is_dir(path)) snprintf(dir, sizeof(dir), "%s", path);
+        else snprintf(dir, sizeof(dir), "%.*s", sl ? (int)(sl - path) : 1, sl ? path : ".");
+        path = dir;
+        g_folder = 1;
+        G.action[0] = 0;                  /* নাম = ফোল্ডারের নাম */
+    }
     snprintf(G.video, sizeof(G.video), "%s", path);
     g_dur = 0;
     load_preview(0);
@@ -999,13 +1342,18 @@ static void open_video(const char *path)
         const char *sl = strrchr(path, '/');
         snprintf(G.out, sizeof(G.out), "%.*s/character.sprite", sl ? (int)(sl - path) : 1, sl ? path : ".");
     }
+    if (!G.action[0] && g_folder) action_name(path, G.action, sizeof(G.action));
     if (!G.action[0]) {
         const char *b = strrchr(path, '/'), *dot;
         b = b ? b + 1 : path;
         dot = strrchr(b, '.');
         snprintf(G.action, sizeof(G.action), "%.*s", dot ? (int)(dot - b) : (int)strlen(b), b);
     }
-    snprintf(g_status, sizeof(g_status), g_have_prev ? "Choose the start and end, then Process." : "Cannot read this video.");
+    if (g_folder)
+        snprintf(g_status, sizeof(g_status), g_have_prev ? "%d pictures - set Size, Loop, then Process." : "No pictures in this folder.",
+                 g_nfolder);
+    else
+        snprintf(g_status, sizeof(g_status), g_have_prev ? "Choose the start and end, then Process." : "Cannot read this video.");
 }
 
 static void cells_rebuild(void)
@@ -1057,7 +1405,8 @@ static void start_process(void)
     G.have_scale = 0;
     G.pal_from_file = 0;
     G.npal = 0;
-    G.cell = 128;
+    G.cell = atoi(g_cell);                           /* ধাপ ৩৭ট: 128, 256 ... */
+    if (G.cell < 16 || G.cell > 512) G.cell = 128;
     if (!G.action[0]) snprintf(G.action, sizeof(G.action), "walk");
     G.done = G.err = 0;
     G.busy = 1;
@@ -1085,13 +1434,19 @@ static int gui(const char *video)
         gfx_clear(s, T->window_bg);
 
         /* ---- বাঁ দিক: ভিডিও ---- */
-        if (ui_do_button(u, x0, y, 120, 26, "Open video...") && !G.busy) {
+        if (ui_do_button(u, x0, y, 120, 26, "Open...") && !G.busy) {
             char p[512] = "/home";
-            if (ui_filedlg("Open a video", p, sizeof(p), 0)) open_video(p);
+            if (ui_filedlg("Open a video, or one picture of a folder of frames", p, sizeof(p), 0)) open_video(p);
         }
-        ui_label(s, x0 + 130, y + 6, G.video[0] ? G.video : "(no video)", T->text);
+        ui_label(s, x0 + 130, y + 6, G.video[0] ? G.video : "(no video or pictures)", T->text);
         y += 36;
-        if (G.video[0]) {
+        if (G.video[0] && g_folder) {                    /* ধাপ ৩৭ট: ছবির ফোল্ডার — সময় বাছাই লাগে না */
+            snprintf(t, sizeof(t), "%d pictures = one action (in name order)", g_nfolder);
+            ui_label(s, x0, y + 4, t, T->text);
+            if (ui_do_button(u, x0 + 300, y, 70, 24, "First")) { g_prev_which = 0; load_folder_preview(0); }
+            if (ui_do_button(u, x0 + 376, y, 70, 24, "Last")) { g_prev_which = 1; load_folder_preview(1); }
+            y += 58;
+        } else if (G.video[0]) {
             int mx = g_dur > 0 ? (int)(g_dur * 10) : 600;
             snprintf(t, sizeof(t), "Start %.1f s", g_s10 / 10.0);
             ui_label(s, x0, y + 4, t, T->text);
@@ -1121,6 +1476,14 @@ static int gui(const char *video)
             if (g_cells_dirty) cells_rebuild();
             checker(s, x0 + 266, y + 24, 128, 128);
             if (g_cells[ff] && G.cell <= 128) gfx_blit_alpha(s, x0 + 266, y + 24, g_cells[ff], 0, 0, G.cell, G.cell);
+            else if (g_cells[ff]) {                       /* ধাপ ৩৭ট: বড় ঘর ছোট করে দেখানো */
+                gfx_surface *sm = gfx_surface_new(128, 128);
+                if (sm) {
+                    gfx_blit_scaled(sm, 0, 0, 128, 128, g_cells[ff]);
+                    gfx_blit_alpha(s, x0 + 266, y + 24, sm, 0, 0, 128, 128);
+                    gfx_surface_free(sm);
+                }
+            }
             gfx_rect(s, x0 + 265, y + 23, 130, 130, T->dark);
             snprintf(t, sizeof(t), "%d frames, %s", nk, G.loop ? "loop" : "once");
             ui_label(s, x0 + 266, y + 160, t, T->text_dim);
@@ -1136,7 +1499,9 @@ static int gui(const char *video)
         ui_do_textbox(u, x0 + 60, y, 120, G.action, sizeof(G.action));
         ui_label(s, x0 + 195, y + 5, "FPS", T->text);
         ui_do_textbox(u, x0 + 230, y, 50, g_fps, sizeof(g_fps));
-        ui_do_check(u, x0 + 300, y + 4, "Loop", &G.loop);
+        ui_do_check(u, x0 + 290, y + 4, "Loop", &G.loop);
+        ui_label(s, x0 + 362, y + 5, "Size", T->text);            /* ধাপ ৩৭ট */
+        ui_do_textbox(u, x0 + 400, y, 50, g_cell, sizeof(g_cell));
         y += 32;
         ui_label(s, x0, y + 5, "Colors", T->text);
         if (ui_do_textbox(u, x0 + 60, y, 50, g_colors, sizeof(g_colors)) && G.nframes) {
@@ -1158,7 +1523,7 @@ static int gui(const char *video)
         }
         y += 36;
         if (ui_do_button(u, x0, y, 120, 28, G.busy ? "Working..." : "Process") && !G.busy) {
-            if (!G.video[0]) snprintf(g_status, sizeof(g_status), "Open a video first.");
+            if (!G.video[0]) snprintf(g_status, sizeof(g_status), "Open a video or pictures first.");
             else start_process();
         }
         ui_progress(s, x0 + 130, y + 4, 326, 20, G.busy || G.done ? G.prog : 0);
@@ -1280,6 +1645,10 @@ static int gui(const char *video)
             ui_label(s, gx + 10, 156, "4. Draw hit boxes, Export.", T->text_dim);
             ui_label(s, gx + 10, 176, "5. Next action into the same file.", T->text_dim);
             ui_label(s, gx + 10, 206, "Games: help rozgame (game_sprite_load)", T->text_dim);
+            ui_label(s, gx + 10, 236, "Frames as pictures (one folder per", T->text_dim);
+            ui_label(s, gx + 10, 254, "action)? Open one picture of it.", T->text_dim);
+            ui_label(s, gx + 10, 272, "All actions at once, 128 and 256:", T->text_dim);
+            ui_label(s, gx + 10, 290, "rozsprite DIR --auto --cell 128,256", T->text_dim);
         }
     }
     if (g_thread_on) pthread_join(g_th, NULL);

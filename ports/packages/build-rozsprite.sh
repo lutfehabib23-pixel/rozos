@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rozOS — rozpkg প্যাকেজ "rozsprite": ভিডিও থেকে গেমের sprite sheet (ধাপ ৩৬জ)
+# rozOS — rozpkg প্যাকেজ "rozsprite": ভিডিও বা ছবির ফোল্ডার থেকে গেমের sprite sheet (ধাপ ৩৬জ, ৩৭ট)
 #
 #   CROSS= ./ports/packages/build-rozsprite.sh    (রিপোর মূল থেকে; আগে make CROSS=,
 #                                                  build-ffmpeg.sh আর build-ncnn.sh)
@@ -10,7 +10,7 @@
 # লাইসেন্স আর উৎস /usr/share/doc/rozsprite-এ (মডেলটা ডেটা — rozsprite-এর কোডের সাথে মেশানো নয়)।
 set -euo pipefail
 
-VERSION=1.0.1                 # ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache)
+VERSION=1.1.0                 # ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache); ধাপ ৩৭ট: ছবির ফোল্ডার, --auto, --cell 128,256
 SRC=ports/rozsprite
 WORK=build/packages/rozsprite
 FF=build/packages/ffmpeg/root
