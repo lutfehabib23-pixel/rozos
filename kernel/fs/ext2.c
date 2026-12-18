@@ -124,13 +124,25 @@ static inline uint32_t now32(void) { return (uint32_t)clock_unix_time(); }
 
 /* ---------- নিম্নস্তরের I/O ---------- */
 
+/* ধাপ ৩৬য (hardening ১): নষ্ট ডিস্কের ব্লক নম্বর — 0 (মানে "নেই") বা ফাইলসিস্টেমের বাইরে। একবার লেখে, পরে চুপ। */
+static int blk_bad(struct ext2_fs *fs, uint32_t blk, const char *what)
+{
+    static int told;
+    if (blk != 0 && blk < fs->sb->blocks_count) return 0;
+    if (told++ < 8) kprintf("[ext2] %s: bad block number %u (filesystem has %u) - ignored\n", what, blk,
+                            fs->sb->blocks_count);
+    return 1;
+}
+
 static int read_block(struct ext2_fs *fs, uint32_t blk, void *buf)
 {
+    if (blk_bad(fs, blk, "read")) return -EIO;          /* ধাপ ৩৬য */
     return block_read_bytes(fs->dev, (uint64_t)blk * fs->block_size, buf, fs->block_size);
 }
 
 static int write_block(struct ext2_fs *fs, uint32_t blk, const void *buf)
 {
+    if (blk_bad(fs, blk, "write")) return -EIO;         /* ধাপ ৩৬য */
     return block_write_bytes(fs->dev, (uint64_t)blk * fs->block_size, buf, fs->block_size);
 }
 
@@ -318,6 +330,7 @@ static void free_inode(struct ext2_fs *fs, uint32_t ino, int is_dir)
     uint32_t g = (ino - 1) / fs->sb->inodes_per_group;
     uint32_t bit = (ino - 1) % fs->sb->inodes_per_group;
 
+    if (ino == 0 || ino > fs->sb->inodes_count) return;   /* ধাপ ৩৬য */
     bm = (uint8_t *)kmalloc(fs->block_size);
     if (!bm || read_block(fs, fs->gdt[g].inode_bitmap, bm) < 0) {
         kfree(bm);
@@ -371,7 +384,7 @@ static uint32_t get_block(struct ext2_vnode *ev, uint32_t lblock, int create)
     if (lblock < EXT2_NDIR_BLOCKS) {
         blk = ensure_slot(ev, &ev->inode.block[lblock], create, &dirty, create != 2);
         if (dirty) write_inode(ev);
-        return blk;
+        return blk && blk_bad(fs, blk, "data") ? 0 : blk;   /* ধাপ ৩৬য: নষ্ট নম্বর = ফাঁকা (লেখায় "ভরা") */
     }
     lblock -= EXT2_NDIR_BLOCKS;
     if (lblock < P) {
@@ -402,7 +415,7 @@ static uint32_t get_block(struct ext2_vnode *ev, uint32_t lblock, int create)
         if (!blk) break;
     }
     kfree(buf);
-    return blk;
+    return blk && blk_bad(fs, blk, "data") ? 0 : blk;   /* ধাপ ৩৬য */
 }
 
 /* first_lblock থেকে শুরু করে সব ব্লক মুক্ত (truncate) — level = এই ব্লকের নিচে কয় স্তর */
@@ -669,6 +682,7 @@ static int walk_dir(struct ext2_vnode *dir, dir_visit_t visit, void *ctx)
         while (pos + 8 <= fs->block_size) {
             struct ext2_dirent *e = (struct ext2_dirent *)(buf + pos);
             if (e->rec_len < 8 || pos + e->rec_len > fs->block_size) break;   /* নষ্ট এন্ট্রি */
+            if (e->inode && 8u + e->name_len > e->rec_len) break;            /* ধাপ ৩৬য: নাম এন্ট্রির বাইরে */
             if (e->inode && (r = visit(e, ctx)) != 0) break;
             pos += e->rec_len;
         }
@@ -776,6 +790,8 @@ static int add_entry(struct ext2_vnode *dir, const char *name, uint32_t ino, uin
             struct ext2_dirent *e = (struct ext2_dirent *)(buf + pos);
             uint16_t used = e->inode ? rec_len_for(e->name_len) : 0;
             if (e->rec_len < 8) break;
+            /* ধাপ ৩৬য: নষ্ট এন্ট্রি — ব্লকের বাইরে, ৪-এর গুণিতক নয়, বা নাম এন্ট্রির বাইরে; এখানে লিখলে বাফারের বাইরে লেখা হত */
+            if (pos + e->rec_len > fs->block_size || (e->rec_len & 3) || used > e->rec_len) break;
             if (e->rec_len - used >= need) {
                 struct ext2_dirent *n = e;
                 if (e->inode) {
@@ -834,6 +850,7 @@ static int remove_entry(struct ext2_vnode *dir, const char *name)
         while (pos + 8 <= fs->block_size) {
             struct ext2_dirent *e = (struct ext2_dirent *)(buf + pos);
             if (e->rec_len < 8) break;
+            if (pos + e->rec_len > fs->block_size || 8u + e->name_len > e->rec_len) break;   /* ধাপ ৩৬য */
             if (e->inode && e->name_len == len && !memcmp(e->name, name, len)) {
                 if (prev) {
                     prev->rec_len = (uint16_t)(prev->rec_len + e->rec_len);
@@ -990,7 +1007,7 @@ static int set_dotdot(struct ext2_vnode *dir, uint32_t parent_ino)
     if (read_block(fs, pblk, buf) == 0) {
         while (pos + 8 <= fs->block_size) {
             struct ext2_dirent *e = (struct ext2_dirent *)(buf + pos);
-            if (e->rec_len < 8) break;
+            if (e->rec_len < 8 || pos + e->rec_len > fs->block_size) break;   /* ধাপ ৩৬য */
             if (e->inode && e->name_len == 2 && e->name[0] == '.' && e->name[1] == '.') {
                 e->inode = parent_ino;
                 done = write_block(fs, pblk, buf) == 0;
@@ -1113,6 +1130,35 @@ static int ext2_mount(const void *arg, struct vnode **root)
         fs->read_only = 1;                              /* ধাপ ১৫খ: সুরক্ষিত ডিস্ক */
     }
 
+    /* ধাপ ৩৬য (hardening ১): superblock-এর সংখ্যা ভাগ/shift-এর আগে যাচাই। আগে blocks_per_group = 0 হলে শূন্য দিয়ে
+     * ভাগ (কার্নেল থামত), বড় log_block_size-এ shift উপচানো, বিশাল group সংখ্যায় gdt_bytes উপচে ছোট বাফার আর
+     * পরে তার বাইরে পড়া-লেখা, inodes_per_group > বিটম্যাপের বিট হলে বিটম্যাপ বাফারের বাইরে। */
+    {
+        const struct ext2_super *sb = fs->sb;
+        const char *why = NULL;
+        uint32_t bs = sb->log_block_size <= 6 ? 1024u << sb->log_block_size : 0;
+        uint32_t isz = sb->rev_level >= 1 ? sb->inode_size : 128;
+        uint64_t ngroups = 0;
+        if (!bs) why = "block size";
+        else if (sb->blocks_per_group == 0 || sb->blocks_per_group > 8 * bs) why = "blocks per group";
+        else if (sb->inodes_per_group == 0 || sb->inodes_per_group > 8 * bs) why = "inodes per group";
+        else if (sb->first_data_block >= sb->blocks_count || sb->first_data_block > 1) why = "first data block";
+        else if (isz < 128 || isz > bs || (isz & (isz - 1))) why = "inode size";
+        else {
+            ngroups = ((uint64_t)sb->blocks_count - sb->first_data_block + sb->blocks_per_group - 1) / sb->blocks_per_group;
+            if (ngroups == 0 || ngroups * sizeof(struct ext2_gd) > 16u * 1024 * 1024) why = "group count";
+            else if (sb->inodes_count == 0 || (uint64_t)sb->inodes_count > ngroups * sb->inodes_per_group) why = "inode count";
+            else if (sb->rev_level >= 1 && (sb->first_ino < 11 || sb->first_ino > sb->inodes_count)) why = "first inode";
+            else if (((uint64_t)sb->first_data_block + 1) * bs + ngroups * sizeof(struct ext2_gd) >
+                     (uint64_t)sb->blocks_count * bs) why = "group table outside the filesystem";
+        }
+        if (why) {
+            kprintf("[ext2] %s: damaged superblock (%s) - not mounted\n", dev->name, why);
+            kfree(fs);
+            return -EINVAL;
+        }
+    }
+
     fs->block_size = 1024u << fs->sb->log_block_size;
     fs->ptrs_per_block = fs->block_size / 4;
     fs->inode_size = fs->sb->rev_level >= 1 ? fs->sb->inode_size : 128;
@@ -1134,6 +1180,24 @@ static int ext2_mount(const void *arg, struct vnode **root)
         kfree(fs->gdt);
         kfree(fs);
         return -EIO;
+    }
+    /* ধাপ ৩৬য: প্রতিটা group-এর বিটম্যাপ আর inode table ফাইলসিস্টেমের ভেতরে কিনা (Linux-এর ext2_check_descriptors-এর
+     * মতো)। না হলে mount হয়, কিন্তু শুধু-পড়া — ফাইল উদ্ধার করা যায়, বিটম্যাপ ভেবে অন্য জায়গায় লেখা হয় না। */
+    {
+        uint32_t g, itb = (uint32_t)(((uint64_t)fs->sb->inodes_per_group * fs->inode_size + fs->block_size - 1) /
+                                     fs->block_size);
+        for (g = 0; g < fs->groups; g++) {
+            const struct ext2_gd *d = &fs->gdt[g];
+            if (d->block_bitmap <= fs->sb->first_data_block || d->block_bitmap >= fs->sb->blocks_count ||
+                d->inode_bitmap <= fs->sb->first_data_block || d->inode_bitmap >= fs->sb->blocks_count ||
+                d->inode_table <= fs->sb->first_data_block ||
+                (uint64_t)d->inode_table + itb > fs->sb->blocks_count) {
+                kprintf("[ext2] %s: group %u has bad bitmap/inode-table blocks (%u %u %u) - mounted read-only\n",
+                        dev->name, g, d->block_bitmap, d->inode_bitmap, d->inode_table);
+                fs->read_only = 1;
+                break;
+            }
+        }
     }
 
     r = get_vnode(fs, EXT2_ROOT_INO, NULL);

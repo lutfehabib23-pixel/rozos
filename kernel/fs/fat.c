@@ -70,6 +70,9 @@ struct fat_vnode {
 
 static const struct vnode_ops fat_ops;
 
+/* ধাপ ৩৬য: FAT-এ একটা ডিরেক্টরিতে সর্বোচ্চ ৬৫৫৩৬ এন্ট্রি (নিয়ম) — নষ্ট chain-এ হাঁটার সীমা */
+#define FAT_DIR_MAX 65536u
+
 static inline struct fat_vnode *FV(struct vnode *vn) { return (struct fat_vnode *)vn; }
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static inline uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
@@ -116,6 +119,13 @@ static uint64_t cluster_off(struct fat_fs *fs, uint32_t c)
 static int is_eoc(struct fat_fs *fs, uint32_t v)
 {
     return fs->type == 32 ? v >= 0x0FFFFFF8u : v >= 0xFFF8u;
+}
+
+/* ধাপ ৩৬য (hardening ১): chain-এর পরের cluster ব্যবহারযোগ্য কিনা — EOC নয়, 2-এর কম নয়, আর ফাইলসিস্টেমের ভেতরে।
+ * আগে শুধু "EOC বা < 2" দেখা হত: নষ্ট FAT-এর বড় মান (যেমন 0x0FFFFFF7 = খারাপ cluster) দিয়ে data এলাকার বাইরে পড়া/লেখা। */
+static int clus_next(struct fat_fs *fs, uint32_t v)
+{
+    return !is_eoc(fs, v) && v >= 2 && v < fs->clusters + 2;
 }
 
 static uint32_t eoc_value(struct fat_fs *fs)
@@ -209,7 +219,7 @@ static void free_chain(struct fat_fs *fs, uint32_t c)
         fat_set(fs, c, 0);
         fs->free_count++;
         if (c < fs->next_free) fs->next_free = c;
-        if (is_eoc(fs, next) || next < 2) break;
+        if (!clus_next(fs, next)) break;                /* ৩৬য */
         c = next;
     }
     fs->cache_first = 0;
@@ -221,7 +231,7 @@ static uint32_t chain_nth(struct fat_fs *fs, uint32_t c, uint32_t n)
 {
     uint32_t v;
     while (n--) {
-        if (fat_get(fs, c, &v) < 0 || is_eoc(fs, v) || v < 2) return 0;
+        if (fat_get(fs, c, &v) < 0 || !clus_next(fs, v)) return 0;   /* ৩৬য */
         c = v;
     }
     return c;
@@ -238,6 +248,7 @@ static int dir_slot(struct fat_fs *fs, uint32_t first, uint32_t idx, uint64_t *o
         *off = ((uint64_t)fs->reserved + (uint64_t)fs->nfats * fs->fat_sectors) * fs->bps + (uint64_t)idx * 32;
         return 0;
     }
+    if (first < 2 || first >= fs->clusters + 2) return -EIO;   /* ধাপ ৩৬য: নষ্ট এন্ট্রির cluster */
     if (fs->cache_first == first && fs->cache_index <= want) {
         c = fs->cache_cluster;
         k = fs->cache_index;
@@ -248,7 +259,7 @@ static int dir_slot(struct fat_fs *fs, uint32_t first, uint32_t idx, uint64_t *o
     while (k < want) {
         uint32_t v;
         if (fat_get(fs, c, &v) < 0) return -EIO;
-        if (is_eoc(fs, v) || v < 2) return 1;
+        if (!clus_next(fs, v)) return 1;               /* ৩৬য */
         c = v;
         k++;
     }
@@ -350,7 +361,9 @@ static int walk_dir(struct fat_fs *fs, uint32_t first, dir_visit_fn visit, void 
 
     for (idx = 0;; idx++) {
         uint64_t off;
-        int r = dir_slot(fs, first, idx, &off);
+        int r;
+        if (idx >= FAT_DIR_MAX) return 0;                  /* ধাপ ৩৬য: chain ঘুরে ফেরা ডিরেক্টরি — আগে চিরকাল ঘুরত */
+        r = dir_slot(fs, first, idx, &off);
         if (r < 0) return r;
         if (r > 0) return 0;
         if (block_read_bytes(fs->dev, off, e, 32) < 0) return -EIO;
@@ -440,6 +453,14 @@ static struct fat_vnode *get_vnode(struct fat_fs *fs, const struct dir_entry_inf
     fv->vn.type = (info->e[11] & ATTR_DIR) ? VNODE_DIR : VNODE_FILE;
     fv->vn.mode = fv->vn.type == VNODE_DIR ? 0755 : 0755;  /* FAT-এ অনুমতি নেই; চালানো যায় এমন ধরা */
     fv->vn.size = fv->vn.type == VNODE_DIR ? 0 : rd32(info->e + 28);
+    /* ধাপ ৩৬য: নষ্ট এন্ট্রির cluster (1, বা ফাইলসিস্টেমের বাইরে) — ফাইল খালি ধরা; ডিরেক্টরি পড়লে -EIO (dir_slot)।
+     * cluster 0-এর ডিরেক্টরি = FAT16-এ root ভেবে ভুল হত, তাই 1 (অচল চিহ্ন)। */
+    if ((fv->first && (fv->first < 2 || fv->first >= fs->clusters + 2)) || (fv->first == 0 && fv->vn.type == VNODE_DIR)) {
+        static int told;
+        if (told++ < 8) kprintf("[fat] bad first cluster %u in a directory entry - treated as empty\n", fv->first);
+        if (fv->vn.type == VNODE_DIR) fv->first = 1;
+        else { fv->first = 0; fv->vn.size = 0; }
+    }
     fv->vn.inode = info->off;
     fv->vn.mtime = fat_to_unix(rd16(info->e + 24), rd16(info->e + 22));
     fv->vn.nlink = 1;
@@ -505,7 +526,7 @@ static int64_t fat_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
         done += n;
         off += n;
         if (done < len) {
-            if (fat_get(fs, c, &v) < 0 || is_eoc(fs, v) || v < 2) break;
+            if (fat_get(fs, c, &v) < 0 || !clus_next(fs, v)) break;   /* ৩৬য */
             c = v;
         }
     }
@@ -527,8 +548,9 @@ static int ensure_clusters(struct fat_vnode *fv, uint64_t need)
     for (;;) {
         have++;
         last = c;
+        if (have > fs->clusters) return -EIO;          /* ধাপ ৩৬য: chain ঘুরে নিজের কাছে ফেরে (নষ্ট FAT) — আগে চিরকাল ঘুরত */
         if (fat_get(fs, c, &v) < 0) return -EIO;
-        if (is_eoc(fs, v) || v < 2) break;
+        if (!clus_next(fs, v)) break;
         c = v;
     }
     while (have < want) {
@@ -558,7 +580,7 @@ static int write_bytes(struct fat_vnode *fv, uint64_t off, const uint8_t *src, s
         done += n;
         off += n;
         if (done < len) {
-            if (fat_get(fs, c, &v) < 0 || is_eoc(fs, v) || v < 2) break;
+            if (fat_get(fs, c, &v) < 0 || !clus_next(fs, v)) break;   /* ৩৬য */
             c = v;
         }
     }
@@ -603,7 +625,7 @@ static int fat_truncate(struct vnode *vn, uint64_t size)
             fv->first = 0;
         } else {
             uint32_t last = chain_nth(fs, fv->first, keep - 1), v;
-            if (last && fat_get(fs, last, &v) == 0 && !is_eoc(fs, v) && v >= 2) {
+            if (last && fat_get(fs, last, &v) == 0 && clus_next(fs, v)) {   /* ৩৬য */
                 fat_set(fs, last, eoc_value(fs));
                 free_chain(fs, v);
             }
@@ -819,7 +841,9 @@ static int find_free_slots(struct fat_vnode *dir, uint32_t n, uint32_t *start)
     uint8_t b;
     for (idx = 0;; idx++) {
         uint64_t off;
-        int r = dir_slot(fs, first, idx, &off);
+        int r;
+        if (idx >= FAT_DIR_MAX) return -ENOSPC;            /* ধাপ ৩৬য */
+        r = dir_slot(fs, first, idx, &off);
         if (r < 0) return r;
         if (r > 0) {
             /* শেষ: নতুন cluster (শূন্য — সব এন্ট্রি খালি) */
@@ -1143,11 +1167,12 @@ static int fat_mount(const void *arg, struct vnode **root)
     }
     fs->cluster_size = fs->bps * fs->spc;
     fs->root_sectors = (fs->root_entries * 32 + fs->bps - 1) / fs->bps;
-    fs->first_data_sector = fs->reserved + fs->nfats * fs->fat_sectors + fs->root_sectors;
-    if (fs->first_data_sector >= fs->total_sectors) {
+    /* ধাপ ৩৬য: 64-বিটে যোগ — আগে nfats × fat_sectors ৩২-বিটে উপচে ছোট হতে পারত */
+    if ((uint64_t)fs->reserved + (uint64_t)fs->nfats * fs->fat_sectors + fs->root_sectors >= fs->total_sectors) {
         kfree(fs);
         return -EINVAL;
     }
+    fs->first_data_sector = fs->reserved + fs->nfats * fs->fat_sectors + fs->root_sectors;
     data_sectors = fs->total_sectors - fs->first_data_sector;
     fs->clusters = data_sectors / fs->spc;
     if (fs->clusters < 4085) {                       /* FAT12 */
@@ -1155,6 +1180,12 @@ static int fat_mount(const void *arg, struct vnode **root)
         return -EINVAL;
     }
     fs->type = fs->clusters < 65525 ? 16 : 32;
+    /* ধাপ ৩৬য: FAT টেবিলে সব cluster-এর ঘর আছে কিনা — না থাকলে fat_set পরের FAT/ডেটার ওপর লিখত */
+    if ((uint64_t)fs->fat_sectors * fs->bps < ((uint64_t)fs->clusters + 2) * (fs->type == 32 ? 4 : 2)) {
+        kprintf("[fat] %s: FAT too small for %u clusters - not mounted\n", dev->name, fs->clusters);
+        kfree(fs);
+        return -EINVAL;
+    }
     copy_trim(fs->oem, bs + 3, 8);
     if (fs->type == 32) {
         fs->root_cluster = rd32(bs + 44);

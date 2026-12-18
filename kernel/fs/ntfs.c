@@ -209,6 +209,7 @@ static int attr_name_is(const uint8_t *a, const char *name)
     int n = a[9], i;
     if (!name) return n == 0;
     if ((int)strlen(name) != n) return 0;
+    if ((uint32_t)rd16(a + 10) + 2u * n > rd32(a + 4)) return 0;   /* ধাপ ৩৬য: নাম attribute-এর বাইরে */
     for (i = 0; i < n; i++) if (rd16(a + rd16(a + 10) + 2 * i) != (uint8_t)name[i]) return 0;
     return 1;
 }
@@ -223,12 +224,14 @@ static int collect_in_record(struct ntfs_fs *fs, const uint8_t *rec, uint32_t ty
         const uint8_t *a = rec + off;
         uint32_t t = rd32(a), len = rd32(a + 4);
         if (t == AT_END || len < 16 || off + len > fs->rec_size) break;
+        if (len < (a[8] ? 64u : 24u)) return -EIO;      /* ধাপ ৩৬য: নিচের ঘরগুলো attribute-এর ভেতরে থাকতে হবে */
         if (t == type && attr_name_is(a, name)) {
             *found = 1;
             if (!a[8]) {                                 /* resident */
                 uint32_t vl = rd32(a + 16);
                 uint16_t vo = rd16(a + 20);
-                if (vo + vl > len) return -EIO;
+                if ((uint64_t)vo + vl > len) return -EIO;   /* ৩৬য: 64-বিটে (আগে ৩২-বিটে উপচাতে পারত) */
+                if (r->n) return -EIO;                       /* ৩৬য: আগেই non-resident অংশ — নষ্ট record (fuzz-এ পাওয়া) */
                 kfree(r->res_data);
                 r->res_data = (uint8_t *)kmalloc(vl ? vl : 1);
                 if (!r->res_data) return -ENOMEM;
@@ -239,11 +242,15 @@ static int collect_in_record(struct ntfs_fs *fs, const uint8_t *rec, uint32_t ty
             } else {
                 uint64_t svcn = rd64(a + 16);
                 int err;
+                /* ধাপ ৩৬য (fuzz-এ পাওয়া): একই attribute আগে resident ছিল — তখন size বড় হলে runs_read ছোট res_data-র
+                 * বাইরে কপি করত। resident আর non-resident মেশানো = নষ্ট record। */
+                if (r->resident) return -EIO;
                 if (svcn == 0) {
                     r->size = rd64(a + 48);
                     r->init_size = rd64(a + 56);
                     r->flags = rd16(a + 12);
                 }
+                if (rd16(a + 32) < 64 || rd16(a + 32) > len) return -EIO;   /* ধাপ ৩৬য: runlist attribute-এর ভেতরে */
                 err = decode_runs(r, a + rd16(a + 32), a + len, svcn);
                 if (err < 0) return err;
             }
@@ -273,6 +280,7 @@ static int load_attr(struct ntfs_fs *fs, uint64_t mftno, uint32_t type, const ch
         uint8_t *lb;
         uint64_t ll = list.size, i;
         found = 0;
+        if (ll > 256 * 1024) { err = -EIO; goto out; }   /* ধাপ ৩৬য: নষ্ট মাপে বিশাল kmalloc নয় */
         lb = list.resident ? list.res_data : (uint8_t *)kmalloc(ll ? ll : 1);
         if (!lb) { err = -ENOMEM; goto out; }
         if (!list.resident) {
@@ -289,11 +297,11 @@ static int load_attr(struct ntfs_fs *fs, uint64_t mftno, uint32_t type, const ch
             const uint8_t *e = lb + i;
             uint16_t elen = rd16(e + 4);
             uint64_t ref = rd64(e + 16) & 0xFFFFFFFFFFFFull;
-            if (elen < 26) break;
+            if (elen < 26 || i + elen > ll) break;          /* ৩৬য: entry তালিকার বাইরে নয় */
             if (rd32(e) == type) {
                 int nm = e[6], match = 1, k;
                 if (!name) match = nm == 0;
-                else if ((int)strlen(name) != nm) match = 0;
+                else if ((int)strlen(name) != nm || (uint32_t)e[7] + 2u * nm > elen) match = 0;   /* ৩৬য */
                 else for (k = 0; k < nm; k++) if (rd16(e + e[7] + 2 * k) != (uint8_t)name[k]) match = 0;
                 if (match) {
                     const uint8_t *src = rec;
@@ -340,7 +348,8 @@ static int64_t runs_read(struct ntfs_fs *fs, const struct ntfs_runs *r, uint64_t
         size_t n;
         lcn = runs_map(r, vcn, &left);
         n = (size_t)(left * fs->cluster_size - in);
-        if (left == 0) n = fs->cluster_size - (size_t)in;
+        if (left == 0 || left > (1ull << 40) / fs->cluster_size || n == 0)   /* ৩৬য: গুণ উপচে ০ বা আজব নয় */
+            n = fs->cluster_size - (size_t)in;
         if (n > len - done) n = len - done;
         if (pos >= r->init_size || lcn >= ~0ull - 1) {
             memset(out + done, 0, n);
@@ -450,6 +459,7 @@ static int walk_entries(const uint8_t *p, const uint8_t *end, dent_fn fn, void *
         uint16_t elen = rd16(p + 8), klen = rd16(p + 10), fl = rd16(p + 12);
         if (fl & 2) break;                               /* শেষ entry */
         if (elen < 16 || p + elen > end) break;
+        if (16u + klen > elen) break;                    /* ধাপ ৩৬য: key entry-র বাইরে */
         if (klen >= 66) {
             const uint8_t *k = p + 16;
             int nl = k[64], ns = k[65];
@@ -483,12 +493,15 @@ static int walk_dir(struct ntfs_vnode *dir, dent_fn fn, void *ctx)
     if (err < 0) return err;
     if (!root.resident || root.size < 32) { runs_free(&root); return -EIO; }
     ih = root.res_data + 16;
+    if ((uint64_t)16 + rd32(ih + 4) > root.size) { runs_free(&root); return -EIO; }   /* ধাপ ৩৬য */
     stop = walk_entries(ih + rd32(ih), ih + rd32(ih + 4), fn, ctx);
     runs_free(&root);
     if (stop) return 1;
     if (load_attr(fs, dir->mftno, AT_INDEX_ALLOCATION, "$I30", &alloc) < 0) return 0;
     blk = (uint8_t *)kmalloc(fs->idx_size);
     if (!blk) { runs_free(&alloc); return -ENOMEM; }
+    /* ধাপ ৩৬য: নষ্ট মাপে (২^৬৪-এর কাছে) প্রায় চিরকাল ঘোরা নয় — ডিস্কের মাপের বেশি index হয় না */
+    if (alloc.size > fs->total_clusters * fs->cluster_size) alloc.size = fs->total_clusters * fs->cluster_size;
     for (off = 0; off + fs->idx_size <= alloc.size && !stop; off += fs->idx_size) {
         if (runs_read(fs, &alloc, off, blk, fs->idx_size) != (int64_t)fs->idx_size) continue;
         if (memcmp(blk, "INDX", 4) || fixup(blk, fs->idx_size, fs->bps) < 0) continue;
@@ -592,15 +605,22 @@ static int ntfs_mount(const void *arg, struct vnode **root)
     if (!fs) return -ENOMEM;
     fs->dev = dev;
     fs->bps = rd16(bs + 11);
+    /* ধাপ ৩৬য (hardening ১): shift-এর আগে সীমা — আগে bs[13] > 128 বা ঋণাত্মক record-মাপে ১২৮ পর্যন্ত বিট সরানো (অনির্দিষ্ট) */
+    if (bs[13] > 128 && 256 - bs[13] > 21) { kfree(fs); return -EINVAL; }
     fs->cluster_size = bs[13] <= 128 ? fs->bps * bs[13] : 1u << (256 - bs[13]);
     fs->total_clusters = rd64(bs + 40) * fs->bps / (fs->cluster_size ? fs->cluster_size : 1);
     fs->mft_lcn = rd64(bs + 48);
     c = (int8_t)bs[64];
+    if (c <= 0 && -c > 16) { kfree(fs); return -EINVAL; }
     fs->rec_size = c > 0 ? (uint32_t)c * fs->cluster_size : 1u << (-c);
     c = (int8_t)bs[68];
+    if (c <= 0 && -c > 16) { kfree(fs); return -EINVAL; }
     fs->idx_size = c > 0 ? (uint32_t)c * fs->cluster_size : 1u << (-c);
-    if (fs->bps < 256 || fs->bps > 4096 || !fs->cluster_size || fs->rec_size < 512 || fs->rec_size > 65536 ||
-        fs->idx_size < 512 || fs->idx_size > 65536) {
+    if (fs->bps < 256 || fs->bps > 4096 || (fs->bps & (fs->bps - 1)) || !fs->cluster_size || fs->rec_size < 512 ||
+        fs->rec_size > 65536 || fs->idx_size < 512 || fs->idx_size > 65536 ||
+        fs->total_clusters == 0 || fs->mft_lcn >= fs->total_clusters ||                         /* ৩৬য */
+        fs->total_clusters * fs->cluster_size > dev->sector_count * dev->sector_size + fs->cluster_size) {
+        kprintf("[ntfs] %s: damaged boot sector - not mounted\n", dev->name);
         kfree(fs);
         return -EINVAL;
     }

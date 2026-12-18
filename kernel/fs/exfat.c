@@ -60,6 +60,8 @@ struct exfat_vnode {
 };
 
 static const struct vnode_ops exfat_ops;
+#define EXFAT_DIR_MAX (256ull * 1024 * 1024)   /* ধাপ ৩৬য */
+
 static inline struct exfat_vnode *XV(struct vnode *vn) { return (struct exfat_vnode *)vn; }
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static inline uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
@@ -149,9 +151,12 @@ static uint32_t fat_get(struct exfat_fs *fs, uint32_t c)
     return rd32(b);
 }
 
+static int valid_cl(struct exfat_fs *fs, uint32_t c);
+
 static int fat_set(struct exfat_fs *fs, uint32_t c, uint32_t v)
 {
     uint8_t b[4];
+    if (!valid_cl(fs, c)) return -EIO;          /* ধাপ ৩৬য: FAT-এর বাইরে (ডেটার ওপর) লেখা নয় */
     wr32(b, v);
     return block_write_bytes(fs->dev, fs->fat_off + (uint64_t)c * 4, b, 4);
 }
@@ -169,6 +174,7 @@ static uint32_t nth_cl(struct exfat_fs *fs, uint32_t first, int nofat, uint64_t 
 {
     uint32_t c = first;
     if (!valid_cl(fs, first)) return EOC;
+    if (n >= fs->clusters) return EOC;          /* ধাপ ৩৬য: নষ্ট আকার + ঘুরে ফেরা chain-এ প্রায় চিরকাল হাঁটা নয় */
     if (nofat) return n < fs->clusters && valid_cl(fs, (uint32_t)(first + n)) ? (uint32_t)(first + n) : EOC;
     while (n-- && c != EOC) c = next_cl(fs, c, 0);
     return c;
@@ -213,6 +219,7 @@ static int alloc_cl(struct exfat_fs *fs, uint32_t near, uint32_t *out)
 static void free_chain(struct exfat_fs *fs, uint32_t first, int nofat, uint64_t count)
 {
     uint32_t c = first;
+    if (count > fs->clusters) count = fs->clusters;   /* ধাপ ৩৬য */
     while (valid_cl(fs, c) && count--) {
         uint32_t n = next_cl(fs, c, nofat);
         if (bm_test(fs, c)) { bm_set(fs, c, 0); fs->free_count++; }
@@ -235,6 +242,8 @@ static int zero_cl(struct exfat_fs *fs, uint32_t c)
 static int make_chain(struct exfat_fs *fs, uint32_t first, uint64_t ncl)
 {
     uint64_t i;
+    /* ধাপ ৩৬য: নষ্ট আকারে (uint32_t)(first + i) উপচে সব জায়গায় FAT লেখা হত */
+    if (ncl > fs->clusters || (ncl && !valid_cl(fs, (uint32_t)(first + ncl - 1)))) return -EIO;
     for (i = 0; i < ncl; i++) {
         int err = fat_set(fs, (uint32_t)(first + i), i + 1 < ncl ? (uint32_t)(first + i + 1) : EOC);
         if (err < 0) return err;
@@ -381,6 +390,11 @@ static struct exfat_vnode *get_vnode(struct exfat_vnode *dir, const struct xent 
     v->vn.mode = 0755;
     v->vn.size = v->vn.type == VNODE_DIR ? 0 : x->size;
     v->dsize = v->vn.type == VNODE_DIR ? x->size : 0;
+    if (v->dsize > EXFAT_DIR_MAX) {             /* ধাপ ৩৬য: নিয়মে ডিরেক্টরি ≤ ২৫৬ MiB — নষ্ট আকারে বিশাল হাঁটা নয় */
+        static int told;
+        if (told++ < 8) kprintf("[exfat] directory size %llu too big - limited\n", (unsigned long long)v->dsize);
+        v->dsize = EXFAT_DIR_MAX;
+    }
     v->vn.inode = ((uint64_t)(uintptr_t)dir << 20) ^ x->slot ^ ((uint64_t)x->first << 32);
     v->vn.mtime = ts_to_unix(x->mtime);
     v->vn.nlink = 1;
@@ -852,6 +866,21 @@ static int exfat_mount(const void *arg, struct vnode **root)
     fs->root = rd32(bs + 96);
     fs->serial = rd32(bs + 100);
     fs->read_only = block_is_read_only(dev);
+    /* ধাপ ৩৬য (hardening ১): বিন্যাস যাচাই — FAT সব cluster ধরে, FAT আর heap একে অপরের ওপর নয়, heap ডিস্কের ভেতরে,
+     * root-এর cluster ঠিক। আগে নষ্ট boot sector-এ এসব না দেখেই পড়া-লেখা হত। */
+    {
+        uint64_t devb = dev->sector_count * dev->sector_size;
+        const char *why = NULL;
+        if (fs->clusters == 0) why = "cluster count";
+        else if (fs->fat_off < 24ull * fs->bps || fs->fat_off + ((uint64_t)fs->clusters + 2) * 4 > fs->heap_off) why = "FAT";
+        else if (fs->heap_off + (uint64_t)fs->clusters * fs->csize > devb) why = "cluster heap past the end of the disk";
+        else if (!valid_cl(fs, fs->root)) why = "root cluster";
+        if (why) {
+            kprintf("[exfat] %s: damaged boot sector (%s) - not mounted\n", dev->name, why);
+            kfree(fs);
+            return -EINVAL;
+        }
+    }
 
     r = (struct exfat_vnode *)kzalloc(sizeof(*r));
     if (!r) { kfree(fs); return -ENOMEM; }
