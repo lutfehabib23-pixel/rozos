@@ -134,7 +134,7 @@
 #define BMSR_ANDONE     0x0020
 
 #define NUM_RX          256
-#define NUM_TX          64
+#define NUM_TX          256     /* ধাপ ৩৬ব: ৬৪ → ২৫৬ (বড় TCP_SND_BUF-এর ঝাঁক; ring এখনো এক পেজ) */
 #define BUF_SIZE        2048
 #define LOG_SIZE        2048
 
@@ -178,6 +178,7 @@ struct rtl {
     int an_restarts;
     uint64_t rx_errors;
     uint64_t rx_zero_late;                /* ধাপ ২৪ক: হেডার শূন্য পেয়ে আবার পড়তে হয়েছে */
+    uint64_t tx_waits, tx_full_drop;      /* ধাপ ৩৬ব: ring ভরা — অপেক্ষা করতে হয়েছে / শেষে ফেলা */
     uint64_t rx_zero_drop;                /* ধাপ ২৪ক: অপেক্ষার পরেও শূন্য — ফেলে দেওয়া */
     uint16_t last_istatus;
     volatile uint32_t isr_acc;            /* ধাপ ২০ঙ: ISR যে স্ট্যাটাস মুছেছে — poll এখানে দেখে (৩৪ঙ-১: atomic, ৩২-বিট) */
@@ -345,6 +346,12 @@ static const char *chip_name(uint32_t xid)
 }
 
 /* ---------- পাঠানো ---------- */
+/* ধাপ ৩৬ব: ~১ µs (port 0x80-তে লেখা, rx_delay-এর মতো) — ring ভরা থাকলে অপেক্ষার মাপ */
+static void rtl_udelay1(void)
+{
+    __asm__ volatile("mfence; outb %%al, $0x80" : : "a"(0) : "memory");
+}
+
 static int rtl_transmit(struct net_device *dev, const void *frame, size_t len)
 {
     struct rtl *t = (struct rtl *)dev->priv;
@@ -357,15 +364,21 @@ static int rtl_transmit(struct net_device *dev, const void *frame, size_t len)
         dev->tx_errors++;
         return -1;
     }
-    /* চিপ আগের ফ্রেম শেষ না করলে একটু অপেক্ষা */
-    {
-        uint64_t t0 = timer_uptime_ms();
-        while (d->opts1 & D_OWN) {
-            if (timer_uptime_ms() - t0 > 50) {
-                dev->tx_errors++;
-                return -1;
-            }
-            cpu_pause();
+    /* চিপ আগের ফ্রেম শেষ না করলে একটু অপেক্ষা।
+     * ধাপ ৩৬ব: আগে ৫০ ms ঘুরত (net_lock ধরে — পুরো নেটওয়ার্ক থেমে থাকত), তারপর ফ্রেম ফেলত। এখন ring ২৫৬,
+     * তাই ভরা মানে চিপ সত্যিই পিছিয়ে বা ঘুমিয়ে: আবার খোঁচা (TXPOLL — কিছু চিপ খোঁচা হারায়), ~৩ ms পর্যন্ত
+     * অপেক্ষা (প্রতি ~২৫০ µs-এ খোঁচা), তারপর ফেলা — TCP নিজে আবার পাঠায়। */
+    if (d->opts1 & D_OWN) {
+        unsigned k;
+        t->tx_waits++;
+        for (k = 0; k < 3000 && (d->opts1 & D_OWN); k++) {
+            if ((k & 255) == 0) w8(t, R_TXPOLL, TXPOLL_NPQ);
+            rtl_udelay1();
+        }
+        if (d->opts1 & D_OWN) {
+            t->tx_full_drop++;
+            dev->tx_errors++;
+            return -1;
         }
     }
     memcpy(buf, frame, len);
@@ -592,6 +605,8 @@ static void rtl_diag(struct net_device *dev)
             t->rx_next, own, NUM_RX, t->tx_next, town, NUM_TX, (unsigned long long)t->rx_errors);
     kprintf("     zero-header frames: re-read %llu, dropped %llu\n",
             (unsigned long long)t->rx_zero_late, (unsigned long long)t->rx_zero_drop);
+    kprintf("     tx ring full: waited %llu, dropped %llu\n",   /* ধাপ ৩৬ব */
+            (unsigned long long)t->tx_waits, (unsigned long long)t->tx_full_drop);
     kprintf("     IntrStatus last %04x, seen %04x (01 RxOK 04 TxOK 08 TxErr 10 RxDescUnavail)"
             "  rx restarts %d\n", t->last_istatus, t->istatus_seen, t->rx_restarts);
     kprintf("     DLLPR %02x  MISC_1 %02x  ANAR %04x  GBCR %04x\n", r8(t, R_DLLPR),

@@ -34,6 +34,7 @@
 #include <rozgfx.h>
 #include <rozui.h>
 #include <rozbn.h>
+#include <rozglyph.h>                   /* ধাপ ৩৭: মসৃণ আইকন (ট্যাবের ×, গিয়ার) */
 #else
 long gfx_ticks_ms(void);
 #endif
@@ -44,8 +45,11 @@ long gfx_ticks_ms(void);
 #define SMALL_MAX  (16u * 1024 * 1024)  /* এর ছোট ফাইল পুরোটা মেমোরিতে */
 #define MAXTAB     32
 #define TABW       8
-#define TAB_H      28
-#define STATUS_H   24
+#define TAB_H      38                   /* ধাপ ৩৭: Windows 11-এর মতো ট্যাবের সারি (ওপরে) */
+#define MENUROW_H  34                   /* ধাপ ৩৭: File/Edit/View + ফরম্যাটের টুলবার এক সারিতে */
+#define STATUS_H   28                   /* ধাপ ৩৭: ঘরে ভাগ করা স্ট্যাটাস বার */
+#define PADX       14                   /* লেখার বাঁ দিকের ফাঁক */
+#define PADY       8                    /* লেখার ওপরের ফাঁক */
 #define UNDO_MAX   400
 
 /* ======================= ইঞ্জিন ======================= */
@@ -934,7 +938,12 @@ enum {
     /* ২৮ঘ-২ */
     A_FIND, A_FINDNEXT, A_FINDPREV, A_REPLACE, A_GOTO, A_WRAP, A_FONT, A_ZOOMIN, A_ZOOMOUT, A_ZOOM0,
     A_ENC8, A_ENC8BOM, A_ENC16LE, A_ENC16BE, A_REMEMBER, A_BANGLA, A_RECENTCLR, A_DARK,
-    A_RECENT0 = 100                               /* A_RECENT0 + i = Recent files-এর i */
+    A_RECENT0 = 100,                              /* A_RECENT0 + i = Recent files-এর i */
+    /* ধাপ ৩৭: ফরম্যাটের টুলবার — লেখা সাধারণ লেখাই থাকে, চিহ্ন Markdown-এর (Windows Notepad-এর মতো) */
+    A_HEAD0 = 200,                                /* A_HEAD0 + n: n = 0 সাধারণ লেখা, 1..6 = # .. ###### */
+    A_BULLET = 210, A_NUMLIST, A_UNLIST, A_BOLD, A_ITALIC, A_STRIKE, A_LINK,
+    A_TABLE0 = 220,                               /* A_TABLE0 + n: n কলামের টেবিল (2..5) */
+    A_SETTINGS = 230
 };
 static struct ui_menuitem file_items[9 + 2 + NRECENT + 1] = {
     { "New tab", "Ctrl+N", A_NEW }, { "Open...", "Ctrl+O", A_OPEN }, { "-", NULL, 0 },
@@ -1829,6 +1838,176 @@ static void close_tab(int i)
     if (act >= ntab) act = ntab - 1;
 }
 
+/* ======================= ধাপ ৩৭: ফরম্যাটের টুলবার =======================
+ * Windows 11-এর Notepad-এর মতো: লেখা সাধারণ লেখাই থাকে, বোতাম Markdown-এর চিহ্ন বসায় —
+ * Heading = লাইনের শুরুতে "# ", তালিকা = "- " / "1. ", Bold = **…**, Italic = *…*,
+ * Strikethrough = ~~…~~, Link = [লেখা](ঠিকানা), Table = | … | সারি। আবার চাপলে চিহ্ন সরে (টগল)। */
+
+/* লাইনের শুরুর চিহ্ন: kind 0 নেই, 1 heading (level 1..6), 2 "- " তালিকা, 3 "1. " তালিকা; ফেরত চিহ্নের বাইট */
+static int line_prefix_len(doc *d, uint64_t ls, int *kind, int *level)
+{
+    char b[16];
+    uint64_t n = ls < d->len ? d->len - ls : 0;
+    int i = 0;
+    *kind = 0;
+    *level = 0;
+    if (n > sizeof(b)) n = sizeof(b);
+    if (!n) return 0;
+    doc_read(d, ls, b, n);
+    while (i < (int)n && i < 6 && b[i] == '#') i++;
+    if (i > 0 && i < (int)n && b[i] == ' ') { *kind = 1; *level = i; return i + 1; }
+    if (n >= 2 && (b[0] == '-' || b[0] == '*' || b[0] == '+') && b[1] == ' ') { *kind = 2; return 2; }
+    for (i = 0; i < (int)n && i < 4 && b[i] >= '0' && b[i] <= '9'; i++) {}
+    if (i > 0 && i + 1 < (int)n && b[i] == '.' && b[i + 1] == ' ') { *kind = 3; return i + 2; }
+    return 0;
+}
+
+/* at-এ oldn বাইটের চিহ্ন newn বাইটে বদলালে অবস্থান p কোথায় যায় */
+static void adj_pos(uint64_t *p, uint64_t at, uint64_t oldn, uint64_t newn)
+{
+    if (*p >= at + oldn) *p = *p - oldn + newn;
+    else if (*p >= at) *p = at + newn;
+}
+
+/* কার্সরের লাইনের heading (0 = সাধারণ লেখা) — টুলবারে দেখাতে */
+static int cur_heading(doc *d)
+{
+    int kind, lev;
+    line_prefix_len(d, row_start_nowrap(d, d->cur), &kind, &lev);
+    return kind == 1 ? lev : 0;
+}
+
+/* বাছাই করা প্রতিটা লাইনে (বা কার্সরের লাইনে) চিহ্ন: what 0 heading(level), 1 "- ", 2 "1. ", 3 তালিকা সরানো */
+static void line_format(doc *d, int what, int level)
+{
+    uint64_t a, b, ls, re, nx;
+    int ow = wrap_cols, kind, lev, last, n = 0, num = 1, multi;
+    if (check_ro(d)) return;
+    sel_range(d, &a, &b);
+    if (b > a && doc_byte(d, b - 1) == '\n') b--;        /* পরের লাইনের শুরুতে শেষ = সেই লাইন বাদ */
+    wrap_cols = 0;
+    ls = row_start_nowrap(d, a);
+    row_next(d, ls, &re, &last);
+    multi = b > re;
+    line_prefix_len(d, ls, &kind, &lev);
+    /* টগল: প্রথম লাইনে আগে থেকেই একই চিহ্ন থাকলে সরানো */
+    if (what == 0 && kind == 1 && lev == level) level = 0;
+    if ((what == 1 && kind == 2) || (what == 2 && kind == 3)) what = 3;
+    undo_point(d, 0);
+    for (;;) {
+        char pre[16];
+        int plen = line_prefix_len(d, ls, &kind, &lev);
+        uint64_t nl;
+        row_next(d, ls, &re, &last);
+        pre[0] = 0;
+        if (what == 0) {
+            if (level > 0) { memset(pre, '#', (size_t)level); pre[level] = ' '; pre[level + 1] = 0; }
+        } else if (what == 3) {
+            if (kind != 2 && kind != 3) plen = 0;          /* heading থাকলে থাক */
+        } else if (multi && re == ls) {
+            plen = -1;                                     /* কয়েক লাইনের তালিকায় খালি লাইন বাদ */
+        } else if (what == 1) strcpy(pre, "- ");
+        else snprintf(pre, sizeof(pre), "%d. ", num++);
+        if (plen >= 0) {
+            nl = strlen(pre);
+            if (plen) doc_delete(d, ls, (uint64_t)plen);
+            if (nl && doc_insert(d, ls, pre, nl) < 0) { snprintf(status_msg, sizeof(status_msg), "Not enough memory"); break; }
+            adj_pos(&d->cur, ls, (uint64_t)plen, nl);
+            adj_pos(&d->anc, ls, (uint64_t)plen, nl);
+            adj_pos(&b, ls, (uint64_t)plen, nl);
+        }
+        nx = row_next(d, ls, &re, &last);
+        if (last || nx > b || nx <= ls || ++n > 20000) break;
+        ls = nx;
+    }
+    wrap_cols = ow;
+    d->want_col = -1;
+    d->group = 0;
+    sr.follow = 1;
+}
+
+/* বাছাইয়ের দুই পাশে চিহ্ন (** * ~~); আগে থেকেই থাকলে সরানো; বাছাই না থাকলে চিহ্নের মাঝে কার্সর */
+static void wrap_sel(doc *d, const char *m)
+{
+    uint64_t a, b, n = strlen(m);
+    char t1[8], t2[8];
+    if (check_ro(d)) return;
+    sel_range(d, &a, &b);
+    undo_point(d, 0);
+    if (a >= n && b + n <= d->len) {
+        doc_read(d, a - n, t1, n);
+        doc_read(d, b, t2, n);
+        if (!memcmp(t1, m, (size_t)n) && !memcmp(t2, m, (size_t)n)) {
+            doc_delete(d, b, n);
+            doc_delete(d, a - n, n);
+            d->anc = a - n;
+            d->cur = b - n;
+            goto done;
+        }
+    }
+    if (doc_insert(d, b, m, n) < 0 || doc_insert(d, a, m, n) < 0) { snprintf(status_msg, sizeof(status_msg), "Not enough memory"); return; }
+    d->anc = a + n;
+    d->cur = b + n;
+done:
+    d->want_col = -1;
+    d->group = 0;
+    sr.follow = 1;
+}
+
+static void insert_link(doc *d)
+{
+    static char url[400] = "https://";
+    char txt[400], out[900];
+    uint64_t a, b;
+    if (check_ro(d)) return;
+    if (!ui_inputbox("Insert link", "Link address:", url, sizeof(url)) || !url[0]) return;
+    sel_range(d, &a, &b);
+    txt[0] = 0;
+    if (b > a && b - a < sizeof(txt)) {
+        doc_read(d, a, txt, b - a);
+        txt[b - a] = 0;
+        if (strchr(txt, '\n') || strlen(txt) != b - a) txt[0] = 0;
+    }
+    snprintf(out, sizeof(out), "[%s](%s)", txt[0] ? txt : url, url);
+    type_text(d, out, strlen(out), 0);
+    sr.follow = 1;
+}
+
+static void insert_table(doc *d, int cols)
+{
+    char out[1200];
+    const char *nl = d->crlf ? "\r\n" : "\n";
+    int i, r;
+    size_t o = 0;
+    uint64_t a, b;
+    if (check_ro(d)) return;
+    sel_range(d, &a, &b);
+    if (a != row_start_nowrap(d, a)) o += (size_t)snprintf(out + o, sizeof(out) - o, "%s", nl);
+    for (r = 0; r < 4; r++) {                             /* মাথা, দাগ, দুটো খালি সারি */
+        o += (size_t)snprintf(out + o, sizeof(out) - o, "|");
+        for (i = 0; i < cols; i++)
+            o += (size_t)snprintf(out + o, sizeof(out) - o, r == 0 ? " Column %d |" : r == 1 ? " --- |" : "     |", i + 1);
+        o += (size_t)snprintf(out + o, sizeof(out) - o, "%s", nl);
+    }
+    type_text(d, out, o, 0);
+    sr.follow = 1;
+}
+
+/* অক্ষর গোনা (UTF-8-এর শুরুর বাইট); খুব বড় হলে -1 */
+static int64_t char_count(doc *d, uint64_t a, uint64_t b)
+{
+    static char buf[65536];
+    int64_t c = 0;
+    if (b - a > 4u * 1024 * 1024) return -1;
+    while (a < b) {
+        uint64_t n = b - a > sizeof(buf) ? sizeof(buf) : b - a, i;
+        doc_read(d, a, buf, n);
+        for (i = 0; i < n; i++) if (!is_cont((unsigned char)buf[i])) c++;
+        a += n;
+    }
+    return c;
+}
+
 static void action(int a)
 {
     doc *d = D();
@@ -1900,7 +2079,9 @@ static void action(int a)
         ui_msgbox("About Notepad", "Notepad for rozOS (phase 28d)\n\nTabs, undo/redo, and very big files:\n"
                   "a 2 GB file opens at once - only what you see is read.\n\nCtrl+N new tab, Ctrl+W close, Ctrl+Tab next tab.\n"
                   "Ctrl+F find, F3 / Shift+F3 next / previous, Ctrl+R replace, Ctrl+G go to line.\n"
-                  "Ctrl+= / Ctrl+- / Ctrl+0 (or Ctrl+wheel) zoom, Format > Word wrap, Font.\n"
+                  "Ctrl+= / Ctrl+- / Ctrl+0 (or Ctrl+wheel) zoom, View > Word wrap, Font.\n"
+                  "Toolbar: heading, lists, Ctrl+B bold, italic, strikethrough, Ctrl+K link, table\n"
+                  "(Markdown marks in plain text, like Windows 11 Notepad).\n"
                   "Ctrl+Space: Bangla typing (Avro phonetic).\n"
                   "Open tabs - even unsaved ones - come back next time (View > Remember open tabs).",
                   UI_MB_OK | UI_MB_INFO);
@@ -1931,8 +2112,18 @@ static void action(int a)
                                                                 : "English typing - Ctrl+Space for Bangla");
         break;
     case A_RECENTCLR: memset(recent, 0, sizeof(recent)); rebuild_file_menu(); save_conf(); break;
+    /* ধাপ ৩৭: ফরম্যাটের টুলবার */
+    case A_BULLET: line_format(d, 1, 0); break;
+    case A_NUMLIST: line_format(d, 2, 0); break;
+    case A_UNLIST: line_format(d, 3, 0); break;
+    case A_BOLD: wrap_sel(d, "**"); break;
+    case A_ITALIC: wrap_sel(d, "*"); break;
+    case A_STRIKE: wrap_sel(d, "~~"); break;
+    case A_LINK: insert_link(d); break;
     default:
-        if (a >= A_RECENT0 && a < A_RECENT0 + NRECENT && recent[a - A_RECENT0][0]) {
+        if (a >= A_HEAD0 && a <= A_HEAD0 + 6) line_format(d, 0, a - A_HEAD0);
+        else if (a >= A_TABLE0 + 2 && a <= A_TABLE0 + 5) insert_table(d, a - A_TABLE0);
+        else if (a >= A_RECENT0 && a < A_RECENT0 + NRECENT && recent[a - A_RECENT0][0]) {
             char p[512];
             snprintf(p, sizeof(p), "%s", recent[a - A_RECENT0]);
             if (access(p, F_OK) != 0) {
@@ -1950,6 +2141,123 @@ static const char *enc_name(doc *d)
     return d->enc == 1 ? "UTF-16 LE" : d->enc == 2 ? "UTF-16 BE" : d->bom ? "UTF-8 BOM" : "UTF-8";
 }
 
+/* ---------- ধাপ ৩৭: Windows 11 Notepad-ধাঁচের চেহারা (ট্যাব ওপরে, মেনু+টুলবার এক সারিতে, ঘরওয়ালা স্ট্যাটাস) ----------
+ * রং সবই চালু থিম থেকে (classic / modern / light) — নিজের কোনো নির্দিষ্ট রং নেই, পাতার রং আগের মতোই। */
+static uint32_t c_strip(const struct ui_theme *t) { return ug_mix(t->window_bg, t->dark, 30); }   /* ট্যাবের পেছনের ফিতা */
+static uint32_t c_line(const struct ui_theme *t) { return ug_mix(t->window_bg, t->dark, 45); }    /* সরু ভাগের রেখা */
+
+/* টুলবারের সমতল বোতাম: মাউস ওপরে বা চালু থাকলে গোল কোণের হালকা পটভূমি; ক্লিকে 1 */
+static int tb_button(int x, int y, int w, int h, int on)
+{
+    const struct ui_theme *t = ui_theme_get();
+    int hov = ui_hover(&U, x, y, w, h);
+    if (on || hov) ug_fill_rrect(U.s, x, y, w, h, 4, on ? t->face_down : t->face_hover);
+    if (ui_clicked(&U, x, y, w, h)) { U.pressed = 0; return 1; }
+    return 0;
+}
+
+static void chev_down(gfx_surface *s, int cx, int cy, uint32_t c)
+{
+    gfx_line(s, cx - 4, cy - 2, cx, cy + 2, c);
+    gfx_line(s, cx, cy + 2, cx + 4, cy - 2, c);
+}
+
+/* টুলবারের ছোট আঁকা আইকন (১৬×১৬ বাক্সে) */
+static void tool_icon(gfx_surface *s, int kind, int x, int y, uint32_t c)
+{
+    int i;
+    switch (kind) {
+    case 'L':                                        /* তালিকা: বিন্দু আর দাগ */
+        for (i = 0; i < 3; i++) {
+            ug_fill_circle(s, (float)x + 2.5f, (float)(y + 3 + i * 5) + 0.5f, 1.6f, c);
+            gfx_hline(s, x + 6, y + 3 + i * 5, 10, c);
+        }
+        break;
+    case 'B':                                        /* Bold: মোটা B */
+        gfx_text(s, NULL, x + 3, y, "B", c);
+        gfx_text(s, NULL, x + 4, y, "B", c);
+        break;
+    case 'I':                                        /* Italic: হেলানো I */
+        gfx_line(s, x + 10, y + 2, x + 6, y + 14, c);
+        gfx_line(s, x + 11, y + 2, x + 7, y + 14, c);
+        gfx_hline(s, x + 7, y + 2, 7, c);
+        gfx_hline(s, x + 3, y + 14, 7, c);
+        break;
+    case 'S':                                        /* Strikethrough */
+        gfx_text(s, NULL, x + 4, y, "S", c);
+        gfx_hline(s, x + 1, y + 8, 14, c);
+        break;
+    case 'K':                                        /* Link: দুটো জোড়া আংটা */
+        gfx_round_rect(s, x, y + 5, 9, 7, 3, c);
+        gfx_round_rect(s, x + 7, y + 5, 9, 7, 3, c);
+        break;
+    case 'T':                                        /* Table */
+        gfx_round_rect(s, x + 1, y + 2, 14, 12, 2, c);
+        gfx_hline(s, x + 1, y + 6, 14, c);
+        gfx_hline(s, x + 1, y + 10, 14, c);
+        gfx_vline(s, x + 6, y + 2, 12, c);
+        gfx_vline(s, x + 10, y + 2, 12, c);
+        break;
+    }
+}
+
+/* মেনু-সারির একটা শিরোনাম (File/Edit/View): সমতল, মাউসে গোল পটভূমি; ক্লিকে নিচে Windows 11-ধাঁচের মেনু */
+static int menu_title(int x, int y, const char *title, int *w_out)
+{
+    const struct ui_theme *t = ui_theme_get();
+    int w = gfx_text_width(NULL, title) + 22, h = MENUROW_H - 8, clicked;
+    clicked = tb_button(x, y + 4, w, h, 0);
+    gfx_text(U.s, NULL, x + 11, y + (MENUROW_H - 16) / 2, title, t->text);
+    *w_out = w;
+    return clicked;
+}
+
+/* View মেনু = আগের Format + View + Help একসাথে (ছবির মতো শুধু File, Edit, View) */
+static int view_menu_popup(int x, int y)
+{
+    static struct ui_menuitem all[4 + 1 + 16 + 1 + 1];
+    int n = 0, i;
+    for (i = 0; i < 4; i++) all[n++] = format_items[i];
+    all[n].label = "-"; all[n].shortcut = NULL; all[n++].id = 0;
+    for (i = 0; i < 16; i++) all[n++] = view_items[i];
+    all[n].label = "-"; all[n].shortcut = NULL; all[n++].id = 0;
+    all[n++] = help_items[0];
+    return ui_popup_menu(all, n, x, y);
+}
+
+/* ডানের গিয়ার: পছন্দগুলো এক জায়গায় */
+static int settings_popup(int x, int y)
+{
+    struct ui_menuitem m[10];
+    int n = 0;
+    m[n++] = format_items[0];                         /* Word wrap */
+    m[n++] = format_items[3];                         /* Bangla typing */
+    m[n++] = view_items[15];                          /* Dark page */
+    m[n++] = view_items[0];                           /* Status bar */
+    m[n++] = view_items[14];                          /* Remember open tabs */
+    m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
+    m[n++] = format_items[1];                         /* Font... */
+    m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
+    m[n++] = help_items[0];                           /* About */
+    return ui_popup_menu(m, n, x, y);
+}
+
+/* স্ট্যাটাস বারের একটা ঘর: লেখা বাঁ দিকে, ডানে সরু দাগ; ক্লিক করা যায় (1) */
+static int status_cell(int x, int y, int w, int h, const char *txt, int clickable, int sep)
+{
+    const struct ui_theme *t = ui_theme_get();
+    gfx_surface *s = U.s;
+    int clicked = 0;
+    if (w <= 0) return 0;
+    if (clickable && ui_hover(&U, x + 2, y + 3, w - 4, h - 6)) ug_fill_rrect(s, x + 2, y + 3, w - 4, h - 6, 4, t->face_hover);
+    if (clickable && ui_clicked(&U, x, y, w, h)) { U.pressed = 0; clicked = 1; }
+    gfx_set_clip(s, x, y, w - 8 > 0 ? w - 8 : 1, h);
+    gfx_text(s, NULL, x + 12, y + (h - 16) / 2, txt, t->text);
+    gfx_reset_clip(s);
+    if (sep) gfx_vline(s, x + w - 1, y + 6, h - 12, c_line(t));
+    return clicked;
+}
+
 /* ---------- একটা ফ্রেম ---------- */
 #define MAXROWS 200
 static uint64_t vis_rs[MAXROWS + 1], vis_re[MAXROWS + 1];
@@ -1960,7 +2268,7 @@ static void frame(void)
     const struct ui_theme *t = ui_theme_get();
     gfx_surface *s = U.s;
     doc *d;
-    int W = U.w, H = U.h, a, ty, ex, ey, ew, eh, rows, cols, i, nvis, k, shift, ctrl, fbh;
+    int W = U.w, H = U.h, a, ex, ey, ew, eh, rows, cols, i, nvis, k, shift, ctrl, fbh;
     char line[600];
     uint64_t pos;
     static int dragging;
@@ -1970,49 +2278,170 @@ static void frame(void)
     view_items[15].label = dark_page ? "[x] Dark page" : "[ ] Dark page";                    /* ৩১গ */
     format_items[0].label = word_wrap ? "[x] Word wrap" : "[ ] Word wrap";
     format_items[3].label = rozbn_mode() ? "[x] Bangla typing   Ctrl+Space" : "[ ] Bangla typing   Ctrl+Space";
-    a = ui_menubar(&U, 0, 0, W, menus, 5);
-    if (a) action(a);
+    /* ধাপ ৩৭: মেনু-ফিতা নেই (নিজের সমতল মেনু-সারি) — তাই মেনুর শর্টকাট এখানে নিজে দেখা */
+    a = 0;
+    if (U.key) {
+        int m, j;
+        for (m = 0; m < 5 && U.key; m++)
+            for (j = 0; j < menus[m].n; j++)
+                if (menus[m].items[j].shortcut && ui_shortcut_key(menus[m].items[j].shortcut) == U.key) {
+                    a = menus[m].items[j].id;
+                    U.key = 0;
+                    break;
+                }
+        if (U.key == 2) { a = A_BOLD; U.key = 0; }                 /* Ctrl+B */
+        else if (U.key == 11) { a = A_LINK; U.key = 0; }           /* Ctrl+K */
+        else if (U.key == GFX_KEY_F10) {                           /* F10 = File মেনু */
+            U.key = 0;
+            a = ui_popup_menu(file_items, menus[0].n, 4, TAB_H + MENUROW_H - 2);
+        }
+    }
+    if (a > 0) action(a);
     d = D();
-    gfx_fill_rect(s, 0, UI_MENUBAR_H, W, H - UI_MENUBAR_H, t->window_bg);
+    gfx_fill_rect(s, 0, 0, W, H, t->window_bg);
 
-    /* ---- ট্যাব ---- */
-    ty = UI_MENUBAR_H;
-    ui_panel(s, 0, ty, W, TAB_H, t->face, 0);
+    /* ---- ট্যাবের সারি (সবার ওপরে, Windows 11-এর মতো) ---- */
+    gfx_fill_rect(s, 0, 0, W, TAB_H, c_strip(t));
+    ui_draw_icon(s, 12, (TAB_H - 16) / 2 + 2, 16, "notepad", 'e');
     {
-        int avail = W - 40, tw = ntab ? avail / ntab : avail;
-        if (tw > 200) tw = 200;
-        if (tw < 110) tw = 110;
+        int x0 = 40, avail = W - x0 - 48, tw = ntab ? avail / ntab : avail, plus_x, ttop = 6, th = TAB_H - 6;
+        if (tw > 240) tw = 240;
+        if (tw < 120) tw = 120;
+        if (avail < tw) avail = tw;
         if (act * tw - tab_off > avail - tw) tab_off = act * tw - (avail - tw);
         if (act * tw < tab_off) tab_off = act * tw;
+        if (tab_off > ntab * tw - avail) tab_off = ntab * tw - avail;
         if (tab_off < 0) tab_off = 0;
-        gfx_set_clip(s, 0, ty, avail, TAB_H);
+        gfx_set_clip(s, x0, 0, avail, TAB_H);
         for (i = 0; i < ntab; i++) {
-            int x = 2 + i * tw - tab_off;
+            int x = x0 + i * tw - tab_off, hov, cx = x + tw - 32, cy = ttop + (th - 24) / 2, chov, closing = 0;
             char nm[100];
-            if (x + tw < 0 || x > avail) continue;
-            if (i == act) gfx_fill_rect(s, x, ty + 2, tw - 2, TAB_H - 2, t->window_bg);
-            else if (ui_hover(&U, x, ty, tw - 2, TAB_H)) gfx_fill_rect(s, x, ty + 2, tw - 2, TAB_H - 2, t->face_hover);
-            snprintf(nm, sizeof(nm), "%s%s", dirty(tabs[i]) ? "* " : "", tabs[i]->title);
-            gfx_set_clip(s, x + 6, ty, tw - 32 > 0 ? tw - 32 : 1, TAB_H);
-            gfx_text(s, NULL, x + 8, ty + 6, nm, i == act ? t->text : t->text_dim);
-            gfx_set_clip(s, 0, ty, avail, TAB_H);
-            ui_label(s, x + tw - 20, ty + 6, "x", ui_hover(&U, x + tw - 24, ty + 4, 18, 20) ? t->accent : t->text_dim);
-            if (ui_clicked(&U, x + tw - 24, ty + 4, 18, 20)) { close_tab(i); U.pressed = 0; d = D(); break; }
-            if (ui_clicked(&U, x, ty, tw - 26, TAB_H)) { act = i; d = D(); U.pressed = 0; }
-            if (i != act) gfx_vline(s, x + tw - 2, ty + 6, TAB_H - 12, t->dark);
+            if (x + tw < x0 || x > x0 + avail) continue;
+            hov = ui_hover(&U, x, ttop, tw, th);
+            chov = ui_hover(&U, cx, cy, 24, 24);
+            if (i == act) gfx_fill_round_rect(s, x, ttop, tw, th + 10, 8, t->window_bg);   /* নিচের গোল কোণ মেনু-সারিতে ঢাকা পড়ে */
+            else if (hov) gfx_fill_round_rect(s, x + 2, ttop + 2, tw - 4, th - 6, 6, ug_mix(c_strip(t), t->window_bg, 55));
+            snprintf(nm, sizeof(nm), "%s", tabs[i]->title);
+            gfx_set_clip(s, x + 10 > x0 ? x + 10 : x0, 0, tw - 46 > 1 ? tw - 46 : 1, TAB_H);
+            gfx_text(s, NULL, x + 14, ttop + (th - 16) / 2, nm, i == act ? t->text : t->text_dim);
+            gfx_set_clip(s, x0, 0, avail, TAB_H);
+            /* ডানে: মাউস থাকলে বা চালু ট্যাবে ×; সেভ না করা লেখা থাকলে (মাউস না থাকলে) গোল বিন্দু — Windows-এর মতো */
+            if (chov) ug_fill_rrect(s, cx, cy, 24, 24, 4, t->face_hover);
+            if (dirty(tabs[i]) && !chov) ug_fill_circle(s, (float)cx + 12.0f, (float)cy + 12.0f, 3.5f, i == act ? t->text : t->text_dim);
+            else if (i == act || hov) ug_glyph(s, UG_CLOSE, cx + 5, cy + 5, 14, i == act || chov ? t->text : t->text_dim);
+            if (ui_clicked(&U, cx, cy, 24, 24)) {
+                gfx_reset_clip(s);               /* "Save changes?" ডায়ালগ ট্যাবের সারিতে কাটা না পড়ে */
+                close_tab(i); U.pressed = 0; d = D(); closing = 1;
+            }
+            else if (ui_clicked(&U, x, ttop, tw - 34, th)) { act = i; d = D(); U.pressed = 0; }
+            if (closing) break;
+            /* ট্যাবের মাঝের সরু দাগ (চালু ট্যাবের পাশে নয়) */
+            if (i != act && i + 1 != act && i + 1 < ntab) gfx_vline(s, x + tw - 1, ttop + 9, th - 18, c_line(t));
         }
         gfx_reset_clip(s);
-        if (ui_do_button(&U, W - 36, ty + 2, 32, TAB_H - 4, "+")) action(A_NEW), d = D();
+        /* + (নতুন ট্যাব) — শেষ ট্যাবের ঠিক পরে */
+        plus_x = x0 + ntab * tw - tab_off + 6;
+        if (plus_x > W - 42) plus_x = W - 42;
+        if (tb_button(plus_x, ttop + 4, 34, th - 10, 0)) { action(A_NEW); d = D(); }
+        {
+            int px = plus_x + 17, py = ttop + 4 + (th - 10) / 2;
+            gfx_hline(s, px - 6, py, 13, t->text);
+            gfx_vline(s, px, py - 6, 13, t->text);
+        }
     }
     if (!d) return;
 
+    /* ---- মেনু + ফরম্যাটের টুলবার (এক সারিতে) ---- */
+    {
+        int y = TAB_H, x = 6, w, hl = cur_heading(d), bx, tbw, gy = y + 4, gh = MENUROW_H - 8;
+        char hlab[8];
+        gfx_fill_rect(s, 0, y, W, MENUROW_H, t->window_bg);
+        gfx_hline(s, 0, y + MENUROW_H - 1, W, c_line(t));
+        a = 0;
+        if (menu_title(x, y, "File", &w)) a = ui_popup_menu(file_items, menus[0].n, x, y + MENUROW_H - 2);
+        x += w + 2;
+        if (menu_title(x, y, "Edit", &w)) a = ui_popup_menu(edit_items, menus[1].n, x, y + MENUROW_H - 2);
+        x += w + 2;
+        if (menu_title(x, y, "View", &w)) a = view_menu_popup(x, y + MENUROW_H - 2);
+        x += w + 2;
+        if (a > 0) { action(a); d = D(); if (!d) return; }
+
+        /* মাঝখানে টুলবার: H1 ▾ | ☰ ▾ | B I S 🔗 | ▦ ▾ | অ */
+        tbw = 64 + 14 + 44 + 14 + 4 * 34 + 14 + 44 + 14 + 34;
+        bx = (W - tbw) / 2;
+        if (bx < x + 16) bx = x + 16;
+        a = 0;
+        if (bx + tbw < W - 48) {
+            uint32_t ic = t->text;
+            if (hl) snprintf(hlab, sizeof(hlab), "H%d", hl);
+            else strcpy(hlab, "Body");
+            /* Heading */
+            if (tb_button(bx, gy, 64, gh, 0)) {
+                static const struct ui_menuitem hm[] = {
+                    { "Heading 1", NULL, A_HEAD0 + 1 }, { "Heading 2", NULL, A_HEAD0 + 2 }, { "Heading 3", NULL, A_HEAD0 + 3 },
+                    { "Heading 4", NULL, A_HEAD0 + 4 }, { "Heading 5", NULL, A_HEAD0 + 5 }, { "Heading 6", NULL, A_HEAD0 + 6 },
+                    { "-", NULL, 0 }, { "Body text", NULL, A_HEAD0 }
+                };
+                a = ui_popup_menu(hm, 8, bx, y + MENUROW_H - 2);
+            }
+            gfx_text(s, NULL, bx + 8, y + (MENUROW_H - 16) / 2, hlab, ic);
+            chev_down(s, bx + 64 - 12, y + MENUROW_H / 2, ic);
+            bx += 64 + 14;
+            /* তালিকা */
+            if (tb_button(bx, gy, 44, gh, 0)) {
+                static const struct ui_menuitem lm[] = {
+                    { "Bulleted list", NULL, A_BULLET }, { "Numbered list", NULL, A_NUMLIST }, { "-", NULL, 0 }, { "Remove list", NULL, A_UNLIST }
+                };
+                if (U.mx < bx + 26) a = A_BULLET;
+                else a = ui_popup_menu(lm, 4, bx, y + MENUROW_H - 2);
+            }
+            tool_icon(s, 'L', bx + 6, y + (MENUROW_H - 16) / 2, ic);
+            chev_down(s, bx + 44 - 10, y + MENUROW_H / 2, ic);
+            bx += 44 + 14;
+            /* Bold, Italic, Strikethrough, Link */
+            if (tb_button(bx, gy, 34, gh, 0)) a = A_BOLD;
+            tool_icon(s, 'B', bx + 9, y + (MENUROW_H - 16) / 2, ic);
+            bx += 34;
+            if (tb_button(bx, gy, 34, gh, 0)) a = A_ITALIC;
+            tool_icon(s, 'I', bx + 9, y + (MENUROW_H - 16) / 2, ic);
+            bx += 34;
+            if (tb_button(bx, gy, 34, gh, 0)) a = A_STRIKE;
+            tool_icon(s, 'S', bx + 9, y + (MENUROW_H - 16) / 2, ic);
+            bx += 34;
+            if (tb_button(bx, gy, 34, gh, 0)) a = A_LINK;
+            tool_icon(s, 'K', bx + 9, y + (MENUROW_H - 16) / 2, ic);
+            bx += 34 + 14;
+            /* Table */
+            if (tb_button(bx, gy, 44, gh, 0)) {
+                static const struct ui_menuitem tm[] = {
+                    { "Table: 2 columns", NULL, A_TABLE0 + 2 }, { "Table: 3 columns", NULL, A_TABLE0 + 3 },
+                    { "Table: 4 columns", NULL, A_TABLE0 + 4 }, { "Table: 5 columns", NULL, A_TABLE0 + 5 }
+                };
+                if (U.mx < bx + 26) a = A_TABLE0 + 3;
+                else a = ui_popup_menu(tm, 4, bx, y + MENUROW_H - 2);
+            }
+            tool_icon(s, 'T', bx + 6, y + (MENUROW_H - 16) / 2, ic);
+            chev_down(s, bx + 44 - 10, y + MENUROW_H / 2, ic);
+            bx += 44 + 14;
+            /* বাংলা/ইংরেজি টাইপ (ছবির বানান-দেখার বোতামের জায়গায়) — চালু থাকলে চাপা দেখায় */
+            if (tb_button(bx, gy, 34, gh, rozbn_mode())) a = A_BANGLA;
+            gfx_text(s, NULL, bx + 34 / 2 - gfx_text_width(NULL, rozbn_mode() ? "অ" : "A") / 2, y + (MENUROW_H - 16) / 2,
+                     rozbn_mode() ? "অ" : "A", ic);
+        }
+        /* ডানে গিয়ার: পছন্দ */
+        if (tb_button(W - 42, gy, 34, gh, 0)) a = settings_popup(W - 42, y + MENUROW_H - 2);
+        ug_glyph(s, UG_SETTINGS, W - 42 + 8, y + (MENUROW_H - 18) / 2, 18, t->text);
+        if (a > 0) { action(a); d = D(); if (!d) return; }
+    }
+
+
     /* ---- লেখার জায়গা ---- */
     fbh = fb_open ? (fb_repl_on ? 62 : 32) : 0;         /* ২৮ঘ-২: খোঁজার ফিতা */
-    ex = 0; ey = ty + TAB_H; ew = W - 16; eh = H - ey - (show_status ? STATUS_H : 0) - fbh;
-    rows = (eh - 8) / chh;
+    ex = 0; ey = TAB_H + MENUROW_H; ew = W - 16; eh = H - ey - (show_status ? STATUS_H : 0) - fbh;
+    rows = (eh - PADY - 4) / chh;
     if (rows < 1) rows = 1;
     if (rows > MAXROWS) rows = MAXROWS;
-    cols = (ew - 12) / cw;
+    cols = (ew - PADX - 6) / cw;
     if (cols < 1) cols = 1;
     wrap_cols = word_wrap ? cols : 0;                    /* ২৮ঘ-২ */
     if (word_wrap) d->hcol = 0;
@@ -2024,7 +2453,8 @@ static void frame(void)
         int by = ey + eh, bx = 8, tw = W - 440;
         if (tw > 320) tw = 320;
         if (tw < 120) tw = 120;
-        ui_panel(s, 0, by, W, fbh, t->face, 1);
+        gfx_fill_rect(s, 0, by, W, fbh, t->window_bg);          /* ধাপ ৩৭: সমতল খোঁজার ফিতা */
+        gfx_hline(s, 0, by, W, c_line(t));
         ui_label(s, bx, by + 8, "Find", t->text);
         if (fb_focus) { ui_focus_next(&U); fb_focus = 0; }
         if (ui_do_textbox(&U, bx + 64, by + 4, tw, fb_find, sizeof(fb_find)) == 2) find_begin(shift ? -1 : 1, 0);
@@ -2153,7 +2583,7 @@ static void frame(void)
     }
 
     if (U.pressed && ui_hover(&U, ex, ey, ew, eh)) {
-        int r = (U.my - ey - 4) / chh, c = (U.mx - ex - 6 + cw / 2) / cw + d->hcol;
+        int r = (U.my - ey - PADY) / chh, c = (U.mx - ex - PADX + cw / 2) / cw + d->hcol;
         rozbn_reset(&bcomp);                             /* ২৮ঘ-২: ক্লিকে বাংলা শব্দ শেষ */
         if (r >= nvis) r = nvis - 1;
         if (r < 0) r = 0;
@@ -2167,7 +2597,7 @@ static void frame(void)
     if (dragging) {
         if (!(U.buttons & 1)) dragging = 0;
         else if (U.my >= ey && U.my < ey + eh) {
-            int r = (U.my - ey - 4) / chh, c = (U.mx - ex - 6 + cw / 2) / cw + d->hcol;
+            int r = (U.my - ey - PADY) / chh, c = (U.mx - ex - PADX + cw / 2) / cw + d->hcol;
             if (r >= nvis) r = nvis - 1;
             if (r < 0) r = 0;
             d->cur = off_at_col(d, vis_rs[r], vis_re[r], c < 0 ? 0 : c);
@@ -2228,15 +2658,15 @@ static void frame(void)
     uint32_t pg_bg = dark_page ? t->field : GFX_RGB(255, 255, 255), pg_fg = dark_page ? t->field_text : GFX_RGB(0, 0, 0);
     uint32_t pg_sel = dark_page ? t->select : GFX_RGB(173, 214, 255), pg_dim = dark_page ? t->text_dim : GFX_RGB(150, 150, 150);
     uint32_t pg_cur = dark_page ? t->accent : GFX_RGB(0, 0, 0);
-    ui_sunken(s, ex, ey, ew, eh, pg_bg);
-    gfx_set_clip(s, ex + 2, ey + 2, ew - 4, eh - 4);
+    gfx_fill_rect(s, ex, ey, ew, eh, pg_bg);                 /* ধাপ ৩৭: ফ্রেম ছাড়া সমতল পাতা (Windows 11-এর মতো) */
+    gfx_set_clip(s, ex, ey, ew, eh);
     {
         uint64_t s0, s1;
         static char raw[ROWMAX];
         sel_range(d, &s0, &s1);
         for (i = 0; i < nvis; i++) {
             uint64_t rs = vis_rs[i], re = vis_re[i], n = re > rs ? doc_read(d, rs, raw, re - rs) : 0, j;
-            int c = 0, y = ey + 4 + i * chh, scol = -1, ecol = -1, seg = -1, seg_col = 0, seg_kind = 0;
+            int c = 0, y = ey + PADY + i * chh, scol = -1, ecol = -1, seg = -1, seg_col = 0, seg_kind = 0;
             /* বাছাইয়ের কলাম — আগে দাগ, তারপর লেখা */
             if (s1 > s0 && s0 <= re && s1 > rs) {
                 scol = s0 <= rs ? 0 : col_of(d, rs, s0);
@@ -2245,7 +2675,7 @@ static void frame(void)
                     int x0 = scol - d->hcol, x1 = ecol - d->hcol;
                     if (x0 < 0) x0 = 0;
                     if (x1 > cols + 1) x1 = cols + 1;
-                    if (x1 > x0) gfx_fill_rect(s, ex + 6 + x0 * cw, y, (x1 - x0) * cw, chh, pg_sel);
+                    if (x1 > x0) gfx_fill_rect(s, ex + PADX + x0 * cw, y, (x1 - x0) * cw, chh, pg_sel);
                 }
             }
             /* ২৮ঘ-২: লেখা টুকরো ধরে আঁকা — ASCII একসাথে, বাংলা (ASCII-র বাইরের) অংশ পুরোটা একবারে
@@ -2264,14 +2694,14 @@ static void frame(void)
                     if (len > 0) {
                         memcpy(line, raw + from, (size_t)len);
                         line[len] = 0;
-                        gfx_text(s, mono, ex + 6 + (cl - d->hcol) * cw, y, line, pg_fg);
+                        gfx_text(s, mono, ex + PADX + (cl - d->hcol) * cw, y, line, pg_fg);
                     }
                     seg = -1;
                 }
                 if (kind == 3 || c > d->hcol + cols + 1) break;
                 nc = cell_next(raw, (int)n, (int)j, c);
                 if (kind == 2) {
-                    if (ch != '\t' && c >= d->hcol) gfx_text(s, mono, ex + 6 + (c - d->hcol) * cw, y, "?", pg_dim);
+                    if (ch != '\t' && c >= d->hcol) gfx_text(s, mono, ex + PADX + (c - d->hcol) * cw, y, "?", pg_dim);
                 } else if (seg < 0) { seg = (int)j; seg_col = c; seg_kind = kind; }
                 c = nc;
             }
@@ -2282,7 +2712,7 @@ static void frame(void)
             for (i = 0; i < nvis; i++)
                 if (vis_rs[i] == crs) {
                     int cc = col_of(d, crs, d->cur) - d->hcol;
-                    if (cc >= 0 && cc <= cols) gfx_fill_rect(s, ex + 6 + cc * cw, ey + 4 + i * chh, 2, chh, pg_cur);
+                    if (cc >= 0 && cc <= cols) gfx_fill_rect(s, ex + PADX + cc * cw, ey + PADY + i * chh, 2, chh, pg_cur);
                 }
         }
     }
@@ -2311,15 +2741,17 @@ static void frame(void)
         else ui_redraw(&U);
     }
 
-    /* ---- স্ট্যাটাস ---- */
+    /* ---- স্ট্যাটাস (ধাপ ৩৭: Windows 11-এর মতো ঘরে ভাগ — Ln/Col | অক্ষর | ধরন | Zoom | লাইনের শেষ | এনকোডিং) ---- */
     if (show_status) {
-        char ln[48], tl[48], sz[32], extra[64];
-        int64_t L = nl_before(d, d->cur), T = total_lines(d);
+        char ln[48], tl[48], sz[32], chars[96], kind[64], zm[16], eol[48];
+        int64_t L = nl_before(d, d->cur), T = total_lines(d), C;
         uint64_t rs = row_start_nowrap(d, d->cur);       /* ২৮ঘ-২: Col = লাইনের (wrap-এর সারির নয়) */
-        int ow = wrap_cols;
-        snprintf(extra, sizeof(extra), "%s", rozbn_mode() ? "  |  Bangla" : "");
-        if (zoom != 100) snprintf(extra, sizeof(extra), "  |  %d%%%s", zoom, rozbn_mode() ? "  |  Bangla" : "");
-        if (d->eol_conv) strncat(extra, d->eol_conv == 2 ? "  |  -> CRLF on save" : "  |  -> LF on save", sizeof(extra) - strlen(extra) - 1);
+        int ow = wrap_cols, sy = H - STATUS_H, w1, w2, w3 = 250, w4 = 70, w5 = 160, w6 = 130, x;
+        static const doc *cc_d;
+        static uint64_t cc_len, cc_id;
+        static int cc_npc;
+        static int64_t cc_val;
+        const char *tt = d->title, *dot = strrchr(tt, '.');
         wrap_cols = 0;
         pos = d->len;
         if (L >= 0) snprintf(ln, sizeof(ln), "Ln %lld, Col %d", (long long)L + 1, col_of(d, rs, d->cur) + 1);
@@ -2331,21 +2763,63 @@ static void frame(void)
         else if (pos < 1024 * 1024) snprintf(sz, sizeof(sz), "%.1f KB", pos / 1024.0);
         else if (pos < 1024ULL * 1024 * 1024) snprintf(sz, sizeof(sz), "%.1f MB", pos / 1048576.0);
         else snprintf(sz, sizeof(sz), "%.2f GB", pos / 1073741824.0);
+        /* মোট অক্ষর (লেখা বদলালে আবার গোনা; ৪ MB-র বড় হলে আকার আর লাইন দেখানো) */
+        if (cc_d != d || cc_len != d->len || cc_id != d->id || cc_npc != d->npc) {
+            cc_d = d; cc_len = d->len; cc_id = d->id; cc_npc = d->npc;
+            cc_val = char_count(d, 0, d->len);
+        }
+        C = cc_val;
         if (sr.on) {                                     /* ২৮ঘ-২ */
             uint64_t tot = d->len ? d->len : 1;
-            snprintf(line, sizeof(line), "%s... %d%%  (Esc stops)", sr.all ? "Replacing" : "Searching",
+            snprintf(chars, sizeof(chars), "%s... %d%%  (Esc stops)", sr.all ? "Replacing" : "Searching",
                      (int)((sr.all ? sr.pos : sr.done) * 100 / tot > 100 ? 100 : (sr.all ? sr.pos : sr.done) * 100 / tot));
-        } else if (status_msg[0]) snprintf(line, sizeof(line), "%s", status_msg);
+        } else if (status_msg[0]) snprintf(chars, sizeof(chars), "%s", status_msg);
         else if (has_sel(d)) {
             uint64_t x0, x1;
+            int64_t S;
             sel_range(d, &x0, &x1);
-            snprintf(line, sizeof(line), "%s  |  %llu selected  |  %s  |  %s  |  %s  |  %s%s%s", ln,
-                     (unsigned long long)(x1 - x0), tl, sz, d->crlf ? "Windows (CRLF)" : "Unix (LF)",
-                     enc_name(d), d->readonly ? "  |  read-only" : "", extra);
-        } else
-            snprintf(line, sizeof(line), "%s  |  %s  |  %s  |  %s  |  %s%s%s", ln, tl, sz, d->crlf ? "Windows (CRLF)" : "Unix (LF)",
-                     enc_name(d), d->readonly ? "  |  read-only" : "", extra);
-        ui_statusbar(s, 0, H - STATUS_H, W, STATUS_H, line);
+            S = char_count(d, x0, x1);
+            if (S >= 0 && C >= 0) snprintf(chars, sizeof(chars), "%lld of %lld characters", (long long)S, (long long)C);
+            else snprintf(chars, sizeof(chars), "%llu bytes selected", (unsigned long long)(x1 - x0));
+        } else if (C >= 0) snprintf(chars, sizeof(chars), "%lld character%s", (long long)C, C == 1 ? "" : "s");
+        else snprintf(chars, sizeof(chars), "%s, %s", sz, tl);
+        snprintf(kind, sizeof(kind), "%s%s%s", dot && !strcasecmp(dot, ".md") ? "Markdown" : "Plain text",
+                 rozbn_mode() ? "  -  Bangla" : "", d->readonly ? "  -  read-only" : "");
+        snprintf(zm, sizeof(zm), "%d%%", zoom);
+        snprintf(eol, sizeof(eol), "%s%s", d->crlf ? "Windows (CRLF)" : "Unix (LF)",
+                 d->eol_conv ? (d->eol_conv == 2 ? " -> CRLF" : " -> LF") : "");
+        w1 = gfx_text_width(NULL, ln) + 28;
+        if (w1 < 110) w1 = 110;
+        w2 = W - w1 - w3 - w4 - w5 - w6;
+        if (w2 < 200) { w3 -= 200 - w2; if (w3 < 0) w3 = 0; w2 = W - w1 - w3 - w4 - w5 - w6; }
+        if (sr.on || status_msg[0]) {                    /* বার্তা লম্বা হলে ধরনের ঘরও নেয় */
+            w2 += w3;
+            w3 = 0;
+        }
+        gfx_fill_rect(s, 0, sy, W, STATUS_H, t->window_bg);
+        gfx_hline(s, 0, sy, W, c_line(t));
+        x = 0;
+        if (status_cell(x, sy, w1, STATUS_H, ln, 1, 1)) action(A_GOTO);
+        x += w1;
+        status_cell(x, sy, w2, STATUS_H, chars, 0, w3 > 0);
+        x += w2;
+        if (w3 > 0) status_cell(x, sy, w3, STATUS_H, kind, 0, 1);
+        x += w3;
+        if (status_cell(x, sy, w4, STATUS_H, zm, 1, 1)) action(A_ZOOM0);
+        x += w4;
+        if (status_cell(x, sy, w5, STATUS_H, eol, 1, 1)) {
+            static const struct ui_menuitem em[] = { { "Windows (CRLF)", NULL, A_CRLF }, { "Unix (LF)", NULL, A_LF } };
+            int r = ui_popup_menu(em, 2, x, sy - 2 * UG_MENU_ROW - 2 * UG_MENU_PAD);
+            if (r > 0) action(r);
+        }
+        x += w5;
+        if (status_cell(x, sy, w6, STATUS_H, enc_name(d), 1, 0)) {
+            static const struct ui_menuitem nm[] = {
+                { "UTF-8", NULL, A_ENC8 }, { "UTF-8 with BOM", NULL, A_ENC8BOM }, { "UTF-16 LE", NULL, A_ENC16LE }, { "UTF-16 BE", NULL, A_ENC16BE }
+            };
+            int r = ui_popup_menu(nm, 4, x, sy - 4 * UG_MENU_ROW - 2 * UG_MENU_PAD);
+            if (r > 0) action(r);
+        }
     }
     {
         char tt[160];

@@ -332,6 +332,11 @@ static void create_window(struct client *c, const struct wm_msg *m)
         }
     }
     if (!w->fullscreen) clamp_window(w);
+    if (!w->fullscreen && w->y + w->h + BORDER > work_bottom()) {   /* ধাপ ৩৬ব: নতুন জানালার নিচটা taskbar-এর তলায় নয় */
+        int top = work_top() + TITLE_H + BORDER;
+        w->y = work_bottom() - w->h - BORDER;
+        if (w->y < top) w->y = top;
+    }
     snprintf(w->shm, sizeof(w->shm), "/rozwm-%d-%d", c->pid, w->id);
     w->size = (size_t)W * (size_t)H * 4;
     shm_unlink(w->shm);

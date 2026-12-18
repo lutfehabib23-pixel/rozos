@@ -14,13 +14,13 @@
 
 /* মেমোরি: lwIP-এর নিজস্ব heap (স্ট্যাটিক) ও pool */
 #define MEM_ALIGNMENT               8
-#define MEM_SIZE                    (512 * 1024)
+#define MEM_SIZE                    (1024 * 1024)   /* ধাপ ৩৬ব: ৫১২ KiB → ১ MiB (বড় TCP_SND_BUF-এর কপি এখানে) */
 #define MEMP_NUM_PBUF               64
 #define MEMP_NUM_RAW_PCB            8
 #define MEMP_NUM_UDP_PCB            16
 #define MEMP_NUM_TCP_PCB            32
 #define MEMP_NUM_TCP_PCB_LISTEN     8
-#define MEMP_NUM_TCP_SEG            256
+#define MEMP_NUM_TCP_SEG            1024        /* ধাপ ৩৬ব: ২৫৬ → ১০২৪ (TCP_SND_QUEUELEN ২৫৬, কয়েকটা সংযোগ) */
 #define MEMP_NUM_SYS_TIMEOUT        16
 #define PBUF_POOL_SIZE              512         /* ধাপ ২৫ক: ২৫৬ → ৫১২, বড় window-এর জন্য (~৮০০ KiB) */
 #define PBUF_POOL_BUFSIZE           1600
@@ -55,7 +55,9 @@
 #define TCP_RCV_SCALE               3
 #define TCP_WND                     (256 * 1024)
 /* আগে: #define TCP_WND (16 * TCP_MSS) */
-#define TCP_SND_BUF                 (16 * TCP_MSS)
+/* ধাপ ৩৬ব: পাঠানোর বাফার ১৬ × MSS (~২৩ KiB) → ৬৪ × MSS (~৯১ KiB)। আগে আপলোড গতি ≤ ২৩ KiB / RTT
+ * (২০০ ms-এ ~১১৫ KiB/s) — rozdroplet, rozmail, git push, scp ধীর। আগে: (16 * TCP_MSS) */
+#define TCP_SND_BUF                 (64 * TCP_MSS)
 #define TCP_SND_QUEUELEN            (4 * TCP_SND_BUF / TCP_MSS)
 #define TCP_LISTEN_BACKLOG          1
 #define LWIP_TCP_KEEPALIVE          1

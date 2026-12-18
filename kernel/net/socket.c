@@ -73,6 +73,7 @@ struct sock {
     struct thread *waiter;
     uint64_t rcvtimeo, sndtimeo;      /* মিলিসেকেন্ড, 0 = চিরকাল */
     int nonblock;
+    int poll_out;                     /* ধাপ ৩৬ব: শেষ বার lock ধরে দেখা POLLOUT (lock না পেলে এটা) */
 };
 
 static const struct vnode_ops sock_ops;
@@ -769,6 +770,7 @@ static int sock_vn_poll_l(struct vnode *vn, int events)
             if (s->rx || s->peer_closed) r |= VFS_POLLIN;
             if (s->peer_closed) r |= VFS_POLLHUP;
             if (s->pcb.tcp && tcp_sndbuf(s->pcb.tcp) > 0) r |= VFS_POLLOUT;
+            s->poll_out = (r & VFS_POLLOUT) != 0;   /* ধাপ ৩৬ব */
         } else if (s->state != SS_NEW && s->state != SS_CONNECTING) {
             r |= VFS_POLLIN | VFS_POLLHUP;          /* বন্ধ: read() সাথে সাথে 0 দেবে */
         }
@@ -788,9 +790,43 @@ static int sock_vn_poll(struct vnode *vn, int events)
      * (kmutex_lock → sched_relax) আর ছাড়ার সময় sched_event সবাইকে জাগালে — socket-এ poll করা প্রতিটা
      * প্রোগ্রাম (rozdropletd: UDP + TCP listen) netd-র সাথে লড়ে, ঘটনার ঢেউ তৈরি হয়: ডিস্ক/মাউস ধীর।
      * এখন শুধু চেষ্টা: না পেলে "এখনো কিছু নেই" — poll_wait পরের জাগায় (≤ ১০ ms) আবার দেখে। */
-    if (!net_lock_try()) return 0;
-    r = sock_vn_poll_l(vn, events);
-    net_lock_exit();
+    /* ধাপ ৩৬ব: আগে lock না পেলে সোজা 0 — poll(…, 0) (খেলা, rozdroplet-এর লুপ) ভাবত "কিছু নেই", ডেটা থাকলেও;
+     * netd ব্যস্ত থাকলে (বড় ডাউনলোড) বারবার, তাই পড়া পিছিয়ে যেত। এখন: (১) অল্প ক'বার আবার চেষ্টা
+     * (ঘুম বা sched_event নয়, শুধু cpu_pause — ~কয়েক µs), (২) তবুও না পেলে lock ছাড়া দেখা: rx / pending /
+     * dq_count / err / peer_closed — সাধারণ সংখ্যা আর পয়েন্টার, শুধু পড়া (sock নিজে fd ধরে থাকায় থাকে)।
+     * শুধু tcp_sndbuf (pcb — netd মুক্ত করতে পারে) ছোঁয়া নয়: POLLOUT শেষ বার lock ধরে যা দেখা গেছিল। */
+    {
+        int k;
+        for (k = 0; k < 32; k++) {
+            if (net_lock_try()) {
+                r = sock_vn_poll_l(vn, events);
+                net_lock_exit();
+                return r;
+            }
+            cpu_pause();
+        }
+    }
+    {
+        struct sock *s = (struct sock *)vn->fs_data;
+        r = 0;
+        if (!s) return 0;
+        __asm__ volatile("" ::: "memory");
+        if (s->err) r |= VFS_POLLERR;
+        if (s->type == SOCK_STREAM) {
+            if (s->state == SS_LISTENING) {
+                if (s->npending > 0) r |= VFS_POLLIN;
+            } else if (s->state == SS_CONNECTED) {
+                if (s->rx || s->peer_closed) r |= VFS_POLLIN;
+                if (s->peer_closed) r |= VFS_POLLHUP;
+                if (s->poll_out) r |= VFS_POLLOUT;
+            } else if (s->state != SS_NEW && s->state != SS_CONNECTING) {
+                r |= VFS_POLLIN | VFS_POLLHUP;
+            }
+        } else {
+            if (s->dq_count > 0) r |= VFS_POLLIN;
+            r |= VFS_POLLOUT;
+        }
+    }
     return r;
 }
 

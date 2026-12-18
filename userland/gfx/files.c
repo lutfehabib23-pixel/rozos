@@ -152,6 +152,12 @@ static void classify_base(struct ent *e)
     if (has_ext(n, ".docx")) {                   /* ধাপ ২৬খ-৩: Word (rozpkg install rozword) */
         e->kind = 'd'; e->image = "file"; e->type = "Word document"; return;
     }
+    if (has_ext(n, ".rsh")) {                    /* ধাপ ৩৬ব: rozSheets-এর খাতা (rozpkg install rozsheets) */
+        e->kind = 'd'; e->image = "file"; e->type = "rozSheets workbook"; return;
+    }
+    if (has_ext(n, ".xlsx")) {                   /* ধাপ ৩৬ব: Excel (rozpkg install rozsheets) */
+        e->kind = 'd'; e->image = "file"; e->type = "Excel workbook"; return;
+    }
     if (has_ext(n, ".pdf")) {                    /* ধাপ ২৬খ: PDF (rozpkg install rozpdf) */
         e->kind = 'd'; e->image = "file"; e->type = "PDF document"; return;
     }
@@ -444,6 +450,14 @@ static void open_entry(int i, int with_code)
         else ui_msgbox("Files", "To open Word documents, install the word processor:\n\n    rozpkg install rozword",
                        UI_MB_OK | UI_MB_INFO);
     }
+    /* ধাপ ৩৬ব: .rsh / .xlsx → rozSheets; না থাকলে বলে দেওয়া (.xlsx = ZIP — Code-এ খুলে লাভ নেই) */
+    else if (!with_code && (has_ext(E[i].name, ".rsh") || has_ext(E[i].name, ".xlsx"))) {
+        if (access("/usr/bin/rozsheets", X_OK) == 0) launch2("rozsheets", p);
+        else ui_msgbox("Files", "To open spreadsheets, install rozSheets:\n\n    rozpkg install rozsheets",
+                       UI_MB_OK | UI_MB_INFO);
+    }
+    /* ধাপ ৩৬ব: .csv → rozSheets (বসানো থাকলে; নইলে আগের মতো Notepad — ডান-ক্লিকে Notepad-এ খোলাও থাকে) */
+    else if (!with_code && has_ext(E[i].name, ".csv") && access("/usr/bin/rozsheets", X_OK) == 0) launch2("rozsheets", p);
     /* ধাপ ২৬খ: .pdf → rozpdf; না থাকলে বলে দেওয়া (Code-এ PDF খুলে লাভ নেই) */
     else if (!with_code && has_ext(E[i].name, ".pdf")) {
         if (access("/usr/bin/rozpdf", X_OK) == 0) launch2("rozpdf", p);

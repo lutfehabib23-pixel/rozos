@@ -6,9 +6,10 @@
 # rozword-এর মতোই: একই কম্পাইলার আর ফ্ল্যাগ, librozui + librozgfx + zlib (.xlsx), সাথে সোর্স
 # (/usr/src/rozsheets — rozOS-এর ভেতরে `make` দিলে TCC দিয়ে আবার বানানো যায়), Start মেনু, help, আইকন।
 # ২.০.১: মসৃণ (anti-aliased) আইকন, তীর আর বৃত্ত (rozMail-এর মতো); আইকনের লেখা আইকনের মাপে।
+# ২.০.২: নতুন librozui (OS 0.36.22) — লম্বা ডান-ক্লিক মেনু আর জানালার নিচে বেরোয় না (ওপরে খোলে / চাকায় সরে)।
 set -euo pipefail
 
-VERSION=2.0.1
+VERSION=2.0.2
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozsheets

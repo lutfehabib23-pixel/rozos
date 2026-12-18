@@ -1838,11 +1838,15 @@ int ui_passwordbox(const char *title, const char *prompt, char *buf, int size, i
  * id ফেরত, বাইরে ক্লিক বা Esc = 0। id < 0 = ধূসর (চাপা যায় না), label "-" = রেখা */
 /* ধাপ ৩৬ঙ: Windows 11-ধাঁচ (rozglyph) — গোল কোণ, পেছনের জানালার ঝাপসা ছবি (Acrylic), ছায়া, সারিতে আইকন
  * (লেখা দেখে: New, Copy, Paste, Delete, Settings …); কাজ আগের মতো (কী, Esc, বাইরে ক্লিক, ধূসর সারি) */
+/* ধাপ ৩৬ব: নিচে জায়গা না থাকলে মেনু ক্লিকের ওপরে খোলে (Windows-এর মতো), আর জানালার চেয়ে লম্বা
+ * মেনু জানালার ভেতরে থেকে চাকা / তীর-কী দিয়ে সরে (ওপরে-নিচে ছোট তীর) — আগে নিচের সারিগুলো জানালা আর
+ * পর্দার বাইরে চলে যেত, চাপা যেত না */
 int ui_popup_menu(const struct ui_menuitem *items, int n, int x, int y)
 {
     struct dlg d;
     gfx_surface *acr = NULL;
     int answer = -1, sel = -1, w = 200, h = 2 * UG_MENU_PAD, i, first = 1, apx = -1, apy = -1;
+    int full_h, sc = 0;                          /* ৩৬ব: পুরো মেনুর উচ্চতা, সরানো (পিক্সেল) */
     for (i = 0; i < n; i++) {
         int tw;
         if (!strcmp(items[i].label, "-")) { h += UG_MENU_SEP; continue; }
@@ -1850,34 +1854,51 @@ int ui_popup_menu(const struct ui_menuitem *items, int n, int x, int y)
         tw = ug_menu_width(items[i].label, items[i].shortcut, 0) + 2 * UG_MENU_PAD;
         if (tw > w) w = tw;
     }
+    full_h = h;
     dlg_open(&d, w, h);
     while (answer < 0 && ui_run(&d.u)) {
-        int px = x, py = y, yy, over = -1;
+        int px = x, py = y, yy, over = -1, maxsc;
         gfx_surface *s = d.u.s;
+        h = full_h <= d.u.h - 4 ? full_h : d.u.h - 4;        /* ৩৬ব: জানালার চেয়ে বড় নয় */
+        if (h < UG_MENU_ROW + 2 * UG_MENU_PAD) h = UG_MENU_ROW + 2 * UG_MENU_PAD;
+        maxsc = full_h - h;
         if (px + w > d.u.w - 2) px = d.u.w - 2 - w;
-        if (py + h > d.u.h - 2) py = d.u.h - 2 - h;
+        if (py + h > d.u.h - 2) py = y - h >= 2 ? y - h : d.u.h - 2 - h;   /* ৩৬ব: নিচে জায়গা নেই — ওপরে */
         if (px < 0) px = 0;
         if (py < 0) py = 0;
+        if (maxsc > 0 && d.u.wheel) {            /* ৩৬ব: চাকায় সরানো */
+            sc += d.u.wheel * UG_MENU_ROW;
+            ui_redraw(&d.u);
+        }
         if (d.snap) gfx_blit(s, 0, 0, d.snap, 0, 0, -1, -1);
         if (px != apx || py != apy) {            /* পেছনের ছবি ঝাপসা করে (জায়গা বদলালে আবার) */
             if (acr) gfx_surface_free(acr);
             acr = d.snap ? ug_menu_acrylic(d.snap, px, py, w, h) : NULL;
             apx = px; apy = py;
         }
-        yy = py + UG_MENU_PAD;
-        for (i = 0; i < n; i++) {
-            int ih = !strcmp(items[i].label, "-") ? UG_MENU_SEP : UG_MENU_ROW;
-            if (ih == UG_MENU_ROW && items[i].id > 0 && d.u.mx >= px && d.u.mx < px + w && d.u.my >= yy && d.u.my < yy + ih) over = i;
-            yy += ih;
-        }
-        if (over >= 0) sel = over;
         if (d.u.key == GFX_KEY_DOWN || d.u.key == GFX_KEY_UP) {
             int k, dir = d.u.key == GFX_KEY_DOWN ? 1 : -1;
             for (k = 0; k < n; k++) {
                 sel = (sel + dir + n) % n;
                 if (strcmp(items[sel].label, "-") && items[sel].id > 0) break;
             }
+            if (maxsc > 0 && sel >= 0) {         /* ৩৬ব: বাছাই করা সারি দেখা যাক */
+                int ry = UG_MENU_PAD;
+                for (i = 0; i < sel; i++) ry += !strcmp(items[i].label, "-") ? UG_MENU_SEP : UG_MENU_ROW;
+                if (ry - sc < UG_MENU_PAD) sc = ry - UG_MENU_PAD;
+                if (ry + UG_MENU_ROW - sc > h - UG_MENU_PAD) sc = ry + UG_MENU_ROW - h + UG_MENU_PAD;
+            }
         }
+        if (sc > maxsc) sc = maxsc;
+        if (sc < 0) sc = 0;
+        yy = py + UG_MENU_PAD - sc;
+        for (i = 0; i < n; i++) {
+            int ih = !strcmp(items[i].label, "-") ? UG_MENU_SEP : UG_MENU_ROW;
+            if (ih == UG_MENU_ROW && items[i].id > 0 && d.u.mx >= px && d.u.mx < px + w && d.u.my >= yy && d.u.my < yy + ih &&
+                d.u.my >= py && d.u.my < py + h) over = i;
+            yy += ih;
+        }
+        if (over >= 0) sel = over;
         if (d.u.key == '\n' && sel >= 0) answer = items[sel].id;
         if (d.u.key == GFX_KEY_ESC) answer = 0;
         /* প্রথম ফ্রেমের ঘটনা = যে ডান-ক্লিকে মেনু খুলেছে, সেটা গোনা নয় */
@@ -1888,7 +1909,8 @@ int ui_popup_menu(const struct ui_menuitem *items, int n, int x, int y)
         if (d.u.closing) { close_flag = 1; answer = 0; }
         first = 0;
         ug_menu_frame(s, px, py, w, h, acr);
-        yy = py + UG_MENU_PAD;
+        if (maxsc > 0) gfx_set_clip(s, px, py + 2, w, h - 4);   /* ৩৬ব: শুধু মেনুর ভেতরে */
+        yy = py + UG_MENU_PAD - sc;
         for (i = 0; i < n; i++) {
             if (!strcmp(items[i].label, "-")) {
                 ug_menu_sep(s, px + UG_MENU_PAD, yy, w - 2 * UG_MENU_PAD);
@@ -1898,6 +1920,13 @@ int ui_popup_menu(const struct ui_menuitem *items, int n, int x, int y)
             ug_menu_row(s, px + UG_MENU_PAD, yy, w - 2 * UG_MENU_PAD, items[i].label, items[i].shortcut,
                         i == sel && items[i].id > 0, items[i].id <= 0, 0, -2);
             yy += UG_MENU_ROW;
+        }
+        if (maxsc > 0) {                         /* ৩৬ব: আরও আছে — ওপরে/নিচে ছোট তীর */
+            const struct ui_theme *t = ui_theme_get();
+            int cx = px + w / 2;
+            gfx_reset_clip(s);
+            if (sc > 0) { gfx_line(s, cx - 4, py + 6, cx, py + 2, t->text_dim); gfx_line(s, cx, py + 2, cx + 4, py + 6, t->text_dim); }
+            if (sc < maxsc) { gfx_line(s, cx - 4, py + h - 7, cx, py + h - 3, t->text_dim); gfx_line(s, cx, py + h - 3, cx + 4, py + h - 7, t->text_dim); }
         }
     }
     if (acr) gfx_surface_free(acr);
