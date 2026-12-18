@@ -1,0 +1,50 @@
+# opengl - OpenGL 1.x for SDL programs (TinyGL, package)
+3D drawing with the classic OpenGL 1.x API (glBegin/glEnd, display lists,
+lights, textures, depth buffer). rozOS has no 3D graphics card driver, so
+TinyGL draws everything on the CPU.
+Install: `rozpkg install tinygl`  (with `rozpkg install sdl3` 3.4.8-2 or newer)
+
+== What is in it ==
+  /usr/lib/libGL.a          TinyGL (zlib-style licence) + rozOS additions
+  /usr/include/GL/gl.h      OpenGL 1.x header (TinyGL)
+  /usr/include/GL/glu.h     gluPerspective, gluLookAt, gluOrtho2D,
+                            gluBuild2DMipmaps, gluErrorString
+  /usr/include/GL/rozgl.h   OpenGL in a librozgfx window without SDL
+  /usr/src/tinygl           glgears.c (example), README
+  glgears, glgears2         spinning gears demo, SDL3 and SDL2
+                            (arrows = turn, Space = pause, z/Z = zoom,
+                            Esc = quit; the title shows FPS)
+
+== Build a program ==
+  SDL3:  gcc game.c -lSDL3 -lGL -lrozgfx -lm -o game
+  SDL2:  gcc old.c -I/usr/include/SDL2 -lSDL2 -lGL -lrozgfx -lm -o old
+  Put -lGL after -lSDL3/-lSDL2. Include <SDL3/SDL_opengl.h> (SDL2:
+  <SDL_opengl.h>) or <GL/gl.h>.
+  In the program: SDL_CreateWindow(..., SDL_WINDOW_OPENGL),
+  SDL_GL_CreateContext, draw, SDL_GL_SwapWindow - as on any computer.
+  A program that only uses SDL_GL_GetProcAddress (a GL "loader") and calls
+  no gl... function itself needs:  -Wl,-u,rozgl_proc -lGL
+  (or: pkg-config --libs gl)
+
+== What works ==
+  - glBegin/glEnd: points, lines, triangles, quads, strips, fans
+  - matrices: glFrustum, glOrtho, glRotate/Translate/Scale, push/pop
+  - lighting (8 lights), materials, smooth/flat shading, culling
+  - depth buffer, blending (glBlendFunc), polygon offset, display lists
+  - textures: glTexImage2D (RGB, RGBA, BGR, BGRA, LUMINANCE, ALPHA;
+    any size), glTexSubImage2D, glBindTexture
+  - vertex arrays, glDrawArrays, glDrawElements
+  - window resize; SDL_GL_GetProcAddress
+
+== Limits ==
+  - only OpenGL 1.x: no shaders (GLSL), no OpenGL 2/3 programs
+  - one OpenGL context per program
+  - textures become 256x256 inside, without alpha (RGB) and without
+    mipmaps; no fog, scissor, stencil, alpha test, line width;
+    the depth test always works like GL_LESS
+  - all on the CPU: small or medium 3D scenes are smooth, big games
+    are slow. A smaller window is faster.
+  - TinyGL prints a warning for things it does not know (each at most
+    3 times); export ROZGL_QUIET=1 hides them
+
+See also: help sdl, help gcc

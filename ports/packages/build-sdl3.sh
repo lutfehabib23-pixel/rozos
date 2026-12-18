@@ -19,7 +19,7 @@ URL=https://github.com/libsdl-org/SDL.git
 C2VER=2.32.74
 C2COMMIT=e4df8a55f20da762290a78c2bbe8f8d89d01486a        # release-2.32.74
 C2URL=https://github.com/libsdl-org/sdl2-compat.git
-PKGVER=$VERSION-1            # ধাপ ৩৩ঘ: dsp (OSS) অডিও ড্রাইভার — শব্দ
+PKGVER=$VERSION-2            # ধাপ ৩৩ঘ: dsp (OSS) অডিও ড্রাইভার — শব্দ; ধাপ ৩৭জ: OpenGL (TinyGL, -lGL)
 SRC=ports/packages/src/SDL3-$VERSION
 C2SRC=ports/packages/src/sdl2-compat-$C2VER
 WORK=build/packages/sdl3
@@ -183,8 +183,9 @@ SDL $VERSION + sdl2-compat $C2VER for rozOS (zlib licence, https://libsdl.org)
   sdltest / sdl2test          the two test programs (Esc = quit)
   gcc x.c -lSDL3 -lrozgfx -lm -o x
   gcc old.c -I/usr/include/SDL2 -lSDL2 -lrozgfx -lm -o old
-rozOS video driver "rozos" (librozgfx window), software renderer only, sound through /dev/dsp (SDL "dsp" driver).
+rozOS video driver "rozos" (librozgfx window), software renderer, sound through /dev/dsp (SDL "dsp" driver).
+OpenGL 1.x through TinyGL: rozpkg install tinygl, then add -lGL (help opengl).
 Help: help sdl
 TXT
 MKPKG_GZ=1 ports/packages/mkpkg.sh sdl3 "$PKGVER" "$ROOT" \
-    "SDL $VERSION + SDL2 API (sdl2-compat $C2VER) - window, keyboard, mouse, renderer and sound (/dev/dsp) for games and media apps (static libs)"
+    "SDL $VERSION + SDL2 API (sdl2-compat $C2VER) - window, keyboard, mouse, renderer, sound (/dev/dsp) and OpenGL 1.x with the tinygl package, for games and media apps (static libs)"

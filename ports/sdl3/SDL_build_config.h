@@ -101,6 +101,7 @@
 #define SDL_VIDEO_DRIVER_DUMMY 1
 #define SDL_VIDEO_DRIVER_OFFSCREEN 1
 #define SDL_VIDEO_RENDER_SW 1   /* সফটওয়্যার renderer (ডিফল্টে চালু থাকে) */
+#define SDL_VIDEO_OPENGL 1      /* ধাপ ৩৭জ: SDL_GL_* — TinyGL (ড্রাইভার: SDL_rozosvideo.c); GL renderer নয় */
 
 
 #endif /* SDL_build_config_h_ */

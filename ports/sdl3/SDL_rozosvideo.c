@@ -9,7 +9,10 @@
   - মাউস: নড়া/বোতাম/চাকা; relative mode = rozwm-এর dx/dy (কার্সর জানালার ধারে আটকায়)।
   - জানালার [X] → SDL_EVENT_WINDOW_CLOSE_REQUESTED (৩ সেকেন্ডে না থামলে rozwm বন্ধ করে)।
   - প্রোগ্রাম মাপ বদলাতে চাইলে gfx_set_size (rozOS 0.32.3+-এর rozwm; পুরোনোতে মাপ একই থাকে)।
-  এখনো নেই: OpenGL/Vulkan, একাধিক জানালা, জানালা সরানো/পূর্ণপর্দা বদলানো।
+  - OpenGL 1.x (ধাপ ৩৭জ): TinyGL দিয়ে CPU-তে আঁকা (tinygl প্যাকেজ, লিংকে -lGL)। TinyGL-এর
+    জোড়া (rozgl_*) এখানে weak — libGL ছাড়া লিংক করা SDL প্রোগ্রাম আগের মতোই চলে, শুধু
+    SDL_GL_CreateContext তখন বলে "-lGL দিন"। SwapWindow = TinyGL-এর ছবি জানালায় কপি + present।
+  এখনো নেই: Vulkan, OpenGL 2+/শেডার, একাধিক জানালা, জানালা সরানো/পূর্ণপর্দা বদলানো।
 */
 #include "SDL_internal.h"
 
@@ -31,6 +34,14 @@
 #define ROZOSVID_DRIVER_NAME "rozos"
 
 static SDL_Window *roz_window;      /* একমাত্র জানালা */
+static void *roz_gl;                /* TinyGL context (একটাই) */
+
+/* TinyGL-এর জোড়া (libGL.a-র rozgl.c) — weak: libGL লিংক না হলে NULL */
+extern void *rozgl_create(int w, int h) __attribute__((weak));
+extern int rozgl_resize(void *ctx, int w, int h) __attribute__((weak));
+extern void rozgl_copy(void *ctx, unsigned int *dst, int stride, int w, int h) __attribute__((weak));
+extern void rozgl_destroy(void *ctx) __attribute__((weak));
+extern void *rozgl_proc(const char *name) __attribute__((weak));
 static bool roz_raw;                /* কাঁচা কী-ঘটনা পাওয়া যায় */
 static int roz_last_buttons;
 
@@ -159,6 +170,7 @@ static void roz_handle(const gfx_event *e)
         else SDL_SendQuit();
         break;
     case GFX_EV_RESIZE:
+        if (roz_gl && rozgl_resize) rozgl_resize(roz_gl, e->x, e->y);   /* OpenGL-এর ছবিও নতুন মাপে */
         if (w) SDL_SendWindowEvent(w, SDL_EVENT_WINDOW_RESIZED, e->x, e->y);
         break;
     case GFX_EV_FOCUS:
@@ -222,8 +234,8 @@ static bool ROZOS_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_P
 {
     int w, h;
     if (roz_window) return SDL_SetError("rozos: only one window per program");
-    if (window->flags & (SDL_WINDOW_OPENGL | SDL_WINDOW_VULKAN | SDL_WINDOW_METAL))
-        return SDL_SetError("rozos: no OpenGL/Vulkan (use the software renderer)");
+    if (window->flags & (SDL_WINDOW_VULKAN | SDL_WINDOW_METAL))
+        return SDL_SetError("rozos: no Vulkan/Metal (OpenGL 1.x via TinyGL, or the software renderer)");
     if (gfx_init_window(window->title ? window->title : "SDL", window->floating.w, window->floating.h) < 0)
         return SDL_SetError("rozos: can't open a window (gfx_init_window failed)");
     roz_window = window;
@@ -261,8 +273,89 @@ static bool ROZOS_SetWindowPosition(SDL_VideoDevice *_this, SDL_Window *window)
 static void ROZOS_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     if (window != roz_window) return;
+    if (roz_gl && rozgl_destroy) { rozgl_destroy(roz_gl); roz_gl = NULL; }
     gfx_quit();
     roz_window = NULL;
+}
+
+/* ---------- OpenGL (TinyGL) — ধাপ ৩৭জ ---------- */
+static bool ROZOS_GL_LoadLibrary(SDL_VideoDevice *_this, const char *path)
+{
+    (void)path;   /* rozOS-এ dlopen নেই — TinyGL প্রোগ্রামের ভেতরেই (libGL.a) */
+    if (!rozgl_create || !rozgl_proc)
+        return SDL_SetError("rozos: OpenGL needs TinyGL - install the tinygl package and link with -lGL");
+    return true;
+}
+
+static SDL_FunctionPointer ROZOS_GL_GetProcAddress(SDL_VideoDevice *_this, const char *proc)
+{
+    return rozgl_proc ? (SDL_FunctionPointer)rozgl_proc(proc) : NULL;
+}
+
+static void ROZOS_GL_UnloadLibrary(SDL_VideoDevice *_this)
+{
+}
+
+static SDL_GLContext ROZOS_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    if (!rozgl_create) {
+        SDL_SetError("rozos: OpenGL needs TinyGL - install the tinygl package and link with -lGL");
+        return NULL;
+    }
+    if (window != roz_window) {
+        SDL_SetError("rozos: no window for OpenGL");
+        return NULL;
+    }
+    if (roz_gl) {
+        SDL_SetError("rozos: only one OpenGL context per program (TinyGL)");
+        return NULL;
+    }
+    roz_gl = rozgl_create(gfx_width(), gfx_height());
+    if (!roz_gl) {
+        SDL_SetError("rozos: TinyGL could not start (out of memory?)");
+        return NULL;
+    }
+    return (SDL_GLContext)roz_gl;
+}
+
+static bool ROZOS_GL_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+{
+    if (context && (void *)context != roz_gl) return SDL_SetError("rozos: unknown OpenGL context");
+    return true;   /* একটাই context — সবসময় চালু */
+}
+
+static bool ROZOS_GL_SetSwapInterval(SDL_VideoDevice *_this, int interval)
+{
+    return true;   /* vsync নেই — প্রতিটা Swap সাথে সাথে দেখায় */
+}
+
+static bool ROZOS_GL_GetSwapInterval(SDL_VideoDevice *_this, int *interval)
+{
+    *interval = 0;
+    return true;
+}
+
+static bool ROZOS_GL_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    gfx_surface *s;
+    int W, H;
+    if (!roz_gl || window != roz_window) return SDL_SetError("rozos: no OpenGL context");
+    s = gfx_screen();
+    if (!s) return SDL_SetError("rozos: no window");
+    W = gfx_width();
+    H = gfx_height();
+    rozgl_copy(roz_gl, (unsigned int *)s->px, s->stride, W, H);
+    gfx_present();
+    return true;
+}
+
+static bool ROZOS_GL_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context)
+{
+    if (context && (void *)context == roz_gl) {
+        if (rozgl_destroy) rozgl_destroy(roz_gl);
+        roz_gl = NULL;
+    }
+    return true;
 }
 
 static bool ROZOS_SetRelativeMouseMode(bool enabled)
@@ -321,6 +414,15 @@ static SDL_VideoDevice *ROZOS_CreateDevice(void)
     device->CreateWindowFramebuffer = ROZOS_CreateWindowFramebuffer;
     device->UpdateWindowFramebuffer = ROZOS_UpdateWindowFramebuffer;
     device->DestroyWindowFramebuffer = ROZOS_DestroyWindowFramebuffer;
+    device->GL_LoadLibrary = ROZOS_GL_LoadLibrary;
+    device->GL_GetProcAddress = ROZOS_GL_GetProcAddress;
+    device->GL_UnloadLibrary = ROZOS_GL_UnloadLibrary;
+    device->GL_CreateContext = ROZOS_GL_CreateContext;
+    device->GL_MakeCurrent = ROZOS_GL_MakeCurrent;
+    device->GL_SetSwapInterval = ROZOS_GL_SetSwapInterval;
+    device->GL_GetSwapInterval = ROZOS_GL_GetSwapInterval;
+    device->GL_SwapWindow = ROZOS_GL_SwapWindow;
+    device->GL_DestroyContext = ROZOS_GL_DestroyContext;
     device->free = ROZOS_DeleteDevice;
     return device;
 }
