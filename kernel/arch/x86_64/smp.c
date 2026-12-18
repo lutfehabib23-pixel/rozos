@@ -11,6 +11,7 @@
 #include <rozos/boot.h>
 #include <rozos/bootinfo.h>
 #include <rozos/heap.h>
+#include <rozos/pmm.h>
 #include <rozos/printf.h>
 #include <rozos/string.h>
 #include <rozos/timer.h>
@@ -131,7 +132,7 @@ void smp_ap_main(struct smp_cpu *c)
     __asm__ __volatile__("fninit");
     sched_fpu_cpu_init();                    /* ধাপ ৩২খ: XSAVE/AVX (BSP-র একই XCR0) */
 
-    gdt_init_cpu((uint64_t *)c->gdt, (struct tss *)c->tss, (uint8_t *)c->ist, AP_IST_SIZE);
+    gdt_init_cpu(c->index, (uint64_t *)c->gdt, (struct tss *)c->tss, (uint8_t *)c->ist, AP_IST_SIZE);
     idt_load();
     cpu_wrmsr(MSR_PAT, bsp_pat);             /* WC ফ্রেমবাফার ইত্যাদি — BSP-র মতো */
     syscall_init_cpu();
@@ -169,8 +170,12 @@ static int prepare_ap(struct smp_cpu *c)
     uint8_t *stack = (uint8_t *)kmalloc(AP_STACK_SIZE);
     c->stack = stack;
     c->ist = kmalloc(3 * AP_IST_SIZE);
-    c->gdt = kzalloc(7 * sizeof(uint64_t) + 16);
-    c->tss = kzalloc(sizeof(struct tss) + 16);
+    /* ধাপ ৩৬ম: GDT আর TSS নিজের একটা পুরো পেজে (আগে kzalloc — অন্য heap বস্তুর পাশে) */
+    {
+        uint64_t ph = pmm_alloc_zeroed_page();
+        c->gdt = ph ? pmm_phys_to_virt(ph) : NULL;
+        c->tss = c->gdt ? (uint8_t *)c->gdt + GDT_PAGE_TSS_OFF : NULL;
+    }
     c->gs_local = sched_new_cpu_local();
     if (!stack || !c->ist || !c->gdt || !c->tss || !c->gs_local) return 0;
     sched_register_cpu(c->index, c->gs_local, (uint8_t *)c->tss + 4);   /* ধাপ ২০খ: TSS rsp0 = offset 4 */

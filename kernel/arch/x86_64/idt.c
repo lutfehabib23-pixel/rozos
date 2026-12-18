@@ -178,15 +178,14 @@ static int bad_iret(struct interrupt_frame *f)
 {
     const uint64_t *b = (const uint64_t *)(uintptr_t)f->rsp;   /* rip, cs, rflags, rsp, ss */
     int to_user = (b[1] & 3) != 0, repaired;
-    static uint64_t last_retry_tick;
-    static unsigned retries, fails;
+    static unsigned fails;
     if (to_user) {
         __asm__ __volatile__(".byte 0x0f, 0x01, 0xf8");   /* swapgs (TCC-র assembler-এর জন্য বাইটে) */          /* iretq-র ঠিক আগে ইউজারের GS বসানো হয়েছিল */
     }
     tty_set_color(TTY_COLOR_YELLOW, TTY_COLOR_BLACK);
     /* ধাপ ১৯ঞ: ছোট ছোট লাইনে (চওড়া পর্দাতেও পুরোটা দেখা যায়) — আসল PC-র ছবি থেকে কারণ খোঁজা */
-    kprintf("\n[kernel] iretq to %s failed (%s, error 0x%llx) #%u\n", to_user ? "user" : "kernel",
-            exception_name(f->vector), (unsigned long long)f->error_code, ++fails);
+    kprintf("\n[kernel] iretq to %s failed (%s, error 0x%llx) #%u on CPU %u\n", to_user ? "user" : "kernel",
+            exception_name(f->vector), (unsigned long long)f->error_code, ++fails, sched_this_cpu());
     kprintf("  frame: RIP=%016llx CS=%04llx\n", (unsigned long long)b[0], (unsigned long long)b[1]);
     kprintf("         RFLAGS=%016llx\n", (unsigned long long)b[2]);
     kprintf("         RSP=%016llx SS=%04llx\n", (unsigned long long)b[3], (unsigned long long)b[4]);
@@ -204,6 +203,7 @@ static int bad_iret(struct interrupt_frame *f)
         cpu_brand(brand);
         kprintf("  kernel RSP=%016llx  CPU: %s\n", (unsigned long long)f->rsp, brand);
     }
+    if (fails == 1) gdt_dump_all();              /* ধাপ ৩৬ম: প্রথম ঘটনায় সব কোরের GDT/TSS (ঠিক করার আগের অবস্থা) */
     repaired = gdt_check_repair();
     tty_set_color(TTY_COLOR_LIGHT_GREY, TTY_COLOR_BLACK);
     if (!to_user) {
@@ -222,14 +222,9 @@ static int bad_iret(struct interrupt_frame *f)
         __asm__ __volatile__(".byte 0x0f, 0x01, 0xf8");   /* swapgs — আবার ইউজারের GS */
         return 1;
     }
-    /* ধাপ ১৯ঞ: ফ্রেম ঠিক দেখালে একবার আবার চেষ্টা (সেকেন্ডে একবারের বেশি নয়) — সফল হলে সমস্যা
-     * ক্ষণস্থায়ী, পরের ছবিতে "#2" না এলে সেটাই বোঝা যাবে */
-    if (b[1] == GDT_USER_CODE_SEL && b[4] == GDT_USER_DATA_SEL && timer_ticks() - last_retry_tick > 1000) {
-        last_retry_tick = timer_ticks();
-        kprintf("[kernel] frame looks right - retrying once (retry %u)\n", ++retries);
-        __asm__ __volatile__(".byte 0x0f, 0x01, 0xf8");   /* swapgs — আবার ইউজারের GS */
-        return 1;
-    }
+    /* ধাপ ১৯ঞ-এর "ফ্রেম ঠিক দেখালে একবার আবার চেষ্টা" ধাপ ৩৬ম-এ সরানো (hardening ২): কারণ না জেনে আবার চেষ্টা
+     * আসল দোষ ঢেকে রাখত। এখন ফ্রেম আর GDT ঠিক থাকলেও শুধু ওই প্রসেস SIGSEGV, কার্নেল চলে; প্রথম ঘটনায় ওপরে
+     * সব কোরের GDT/TSS লেখা থাকে। */
     if (user_fault_hook) {
         struct interrupt_frame u = *f;           /* ভাঙা ফ্রেমের প্রসেসটাকে দোষী ধরা */
         u.rip = b[0];

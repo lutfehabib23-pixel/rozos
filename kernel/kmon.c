@@ -911,6 +911,7 @@ static void cmd_help(void)
             "  echo <text>    print text\n"
             "  int3           breakpoint exception test (returns)\n"
             "  fault          invalid opcode test (panics)\n"
+            "  gdtdump        GDT and TSS of every core (differences from boot)\n"
             "  gdtcheck       break the user data descriptor: the next return to a\n"
             "                 program must repair it (the KVM iretq #GP fix, phase 15a)\n"
             "  reboot         reset the machine\n"
@@ -1130,6 +1131,8 @@ static void run_command(int argc, char **argv)
             kprintf("%s%s", argv[i], (i + 1 < argc) ? " " : "");
         }
         kprintf("\n");
+    } else if (!strcmp(cmd, "gdtdump")) {        /* ধাপ ৩৬ম: সব কোরের GDT/TSS (শুধু দেখা) */
+        gdt_dump_all();
     } else if (!strcmp(cmd, "gdtcheck")) {
         kprintf("gdtcheck: user data descriptor broken - watch for \"GDT repaired\"\n");
         gdt_debug_break_user_data();

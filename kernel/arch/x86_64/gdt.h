@@ -59,8 +59,13 @@ struct gdt_pointer {
 } ROZ_PACKED;
 
 void gdt_load(const struct gdt_pointer *ptr, uint16_t code_sel, uint16_t data_sel);
-/* ধাপ ২০ক: AP-র নিজের GDT (৭ ঘর) আর TSS; ist = তিনটা IST স্ট্যাক পরপর */
-void gdt_init_cpu(uint64_t *g, struct tss *t, uint8_t *ist, uint32_t ist_size);
+/* ধাপ ২০ক: AP-র নিজের GDT (৭ ঘর) আর TSS; ist = তিনটা IST স্ট্যাক পরপর
+ * ধাপ ৩৬ম: idx = কোরের নম্বর (smp_cpu.index); g আর t একই পেজে — g = পেজের শুরু, t = g + GDT_PAGE_TSS_OFF */
+#define GDT_PAGE_SIZE    4096
+#define GDT_PAGE_TSS_OFF 128
+void gdt_init_cpu(unsigned idx, uint64_t *g, struct tss *t, uint8_t *ist, uint32_t ist_size);
+/* ধাপ ৩৬ম: সব কোরের GDT/TSS লেখা (iretq ভাঙার প্রথম ঘটনা, kmon gdtdump) */
+void gdt_dump_all(void);
 void tss_load(uint16_t sel);
 
 #endif
