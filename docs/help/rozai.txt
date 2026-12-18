@@ -81,4 +81,4 @@ with tcc can use it - the engine does the heavy work.
 
 == Coming next ==
 Search by meaning is here (phase 37d): [[rozsearch]], text from pictures
-(phase 37e): [[rozocr]]. Next: Face Swap. See also [[packages]] and [[rozpkg]].
+(phase 37e): [[rozocr]], Face Swap (phase 37f): [[faceswap]]. See also [[packages]] and [[rozpkg]].

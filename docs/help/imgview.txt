@@ -7,6 +7,8 @@
 Reads .jpg .jpeg .png .bmp .gif .tga .ppm .pgm .pnm.
 Phase 37e: the page icon at the right of the top row copies the text in
 the picture to the clipboard ([[rozocr]]; rozpkg install rozocr).
+Phase 37f: the round arrows icon under it opens Face Swap with this
+picture ([[faceswap]]; rozpkg install rozfaceswap).
 
 == Thumbnails (phase 19e) ==
 Every picture of the folder small, with its name; they appear one by one

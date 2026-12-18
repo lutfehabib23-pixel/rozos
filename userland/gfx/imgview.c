@@ -1039,6 +1039,27 @@ int main(int argc, char **argv)
                         gfx_text(s, NULL, tx + 8, by + 10, tip, T->face);
                     }
                     if (ui_clicked(&ui, bx, by, 36, 36)) ocr_start(files[cur]);
+                    by += 44;                        /* ধাপ ৩৭চ: মুখ বদল — Face Swap জানালায় এই ছবিটা */
+                    hov = ui_hover(&ui, bx, by, 36, 36);
+                    ug_shadow(s, bx, by, 36, 36, 18, 6, 50);
+                    ug_fill_circle(s, bx + 18, by + 18, 18, ug_mix(T->face, T->text, hov ? 25 : 8));
+                    ug_glyph(s, UG_REFRESH, bx + 8, by + 8, 20, T->text);
+                    if (hov) {
+                        const char *tip = "Swap a face in this picture (Face Swap)";
+                        int tw = gfx_text_width(NULL, tip) + 16, tx = bx - 8 - tw;
+                        if (tx < 4) tx = 4;
+                        ug_fill_rrect(s, tx, by + 6, tw, 24, 6, ug_mix(T->face, T->text, 85));
+                        gfx_text(s, NULL, tx + 8, by + 10, tip, T->face);
+                    }
+                    if (ui_clicked(&ui, bx, by, 36, 36)) {
+                        if (access("/usr/bin/rozfaceswap", X_OK) != 0)
+                            ui_msgbox("Images", "To swap faces, install Face Swap:\n\n    rozpkg install rozfaceswap\n\n"
+                                      "(then it downloads its models once: rozfaceswap pull)", UI_MB_OK | UI_MB_INFO);
+                        else {
+                            const char *av[] = { "rozfaceswap", "--window", files[cur], NULL };
+                            ui_launch(av, NULL);
+                        }
+                    }
                 }
                 ocr_poll();                          /* ধাপ ৩৭ঙ */
                 if (ocr_msg[0] && (ocr_pid > 0 || gfx_ticks_ms() - ocr_msg_at < 6000)) {

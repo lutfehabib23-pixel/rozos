@@ -1,0 +1,56 @@
+# Face Swap - put a face onto another picture (phase 37f)
+Takes the face from one picture and puts it in place of a face in
+another picture - or in every picture of a folder, for example the
+frames of a game sprite. Local AI on the CPU: nothing leaves the PC.
+
+== Please ==
+Use only your own face, or faces of people who agreed. Never to deceive,
+harass, embarrass or harm anyone, and never to pass a picture off as
+real. The InsightFace models are for non-commercial use only - a game
+you sell needs other models.
+
+== Start ==
+  rozpkg install rozfaceswap      the program
+  rozfaceswap pull                the models once (about 1 GB, it asks
+                                  you to accept the license first)
+  Start > Graphics > Face Swap    the window
+Models: /var/lib/rozfaceswap/models (rozfaceswap status). They come from
+the FaceFusion project's GitHub releases and are checked (sha256).
+
+== The window ==
+Everything is an icon - rest the mouse on one to see its name:
+  folder       choose the picture of the face (left)
+  picture      choose the picture to change (right); click a face in it
+               to choose which one, the "select" icon = all faces
+  folder (2)   choose a folder: every picture in it gets the face; the
+               new pictures go into a new FOLDER-swapped folder
+  magnifier    sharpen the new face (GFPGAN; on by default)
+  the round play icon   swap
+  eye          compare with the original        save icon   save
+You can also drag pictures (or a folder) onto the two sides.
+Images: the round arrows icon (right edge of the picture) opens Face
+Swap with that picture.
+
+== In the terminal ==
+  rozfaceswap me.jpg photo.jpg            photo-swapped.png
+  rozfaceswap me.jpg photo.jpg -o new.jpg --all      every face
+  rozfaceswap me.jpg photo.jpg --face 2              the 2nd biggest face
+  rozfaceswap me.jpg frames/              frames-swapped/ (sprite frames)
+  rozfaceswap --faces photo.jpg           the faces it finds
+  --no-enhance    without sharpening (faster)   --enhance 50   half of it
+
+== Good pictures ==
+The face picture: one clear face, from the front, good light, no
+sunglasses. The new face is made at 128 x 128 pixels and then sharpened;
+a very big face still looks a little soft. Side views and faces smaller
+than about 40 pixels are often not found.
+
+== How it works (and how fast) ==
+SCRFD finds the faces and 5 points (eyes, nose, mouth); ArcFace turns the
+source face into 512 numbers (who it is); inswapper draws that person in
+place of the target face (128 x 128), which is set back with soft edges;
+GFPGAN sharpens it at 512 x 512. rozOS runs the ONNX models with its own
+small engine (C, AVX2 when the CPU has it, all cores). On a modern 8-core
+PC a swap takes a few seconds (sharpening about as long again); in QEMU
+it takes very long. Programs: rozfaceswap --threads 4 ... limits cores.
+See also [[imgview]], [[rozsprite]], [[rozai]].
