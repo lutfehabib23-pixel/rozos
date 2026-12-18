@@ -374,6 +374,35 @@ int rozai_transcribe(const char *wav_path, char *out, size_t out_size)
     return 0;
 }
 
+/* ধাপ ৩৭ঙ: rozocr চালিয়ে (rozai_transcribe-এর মতো) */
+int rozai_ocr(const char *path, char *out, size_t out_size)
+{
+    char cmd[1200];
+    FILE *f;
+    size_t n = 0;
+    const char *p;
+    err_buf[0] = '\0';
+    if (!out || !out_size) return fail("no output buffer", NULL);
+    out[0] = '\0';
+    if (!path || access(path, R_OK) != 0) return fail("cannot read %s", path);
+    if (access("/usr/bin/rozocr", X_OK) != 0)
+        return fail("reading text in pictures needs the rozocr package - run: rozpkg install rozocr", NULL);
+    for (p = path; *p; p++)                      /* শেলে পাঠানো: ' থাকলে নয় */
+        if (*p == '\'') return fail("file name with a quote is not supported", NULL);
+    snprintf(cmd, sizeof(cmd), "/usr/bin/rozocr -q '%s' 2>/dev/null", path);
+    f = popen(cmd, "r");
+    if (!f) return fail("cannot run rozocr", NULL);
+    while (n + 1 < out_size) {
+        size_t r = fread(out + n, 1, out_size - 1 - n, f);
+        if (r == 0) break;
+        n += r;
+    }
+    out[n] = '\0';
+    if (pclose(f) != 0 && n == 0) return fail("rozocr could not read %s", path);
+    while (n && (out[n - 1] == '\n' || out[n - 1] == ' ')) out[--n] = '\0';
+    return 0;
+}
+
 /* ধাপ ৩৭ঘ */
 int rozai_is_embed_model(const char *file)
 {

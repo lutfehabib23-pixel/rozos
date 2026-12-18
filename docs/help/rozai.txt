@@ -73,11 +73,12 @@ A chat with several messages, the answer piece by piece:
   rozai_chat(m, 2, &o, show, NULL);
 Also: rozai_embed (text -> vector), rozai_embed_ex(text,
 ROZAI_EMBED_SEARCH, v, n) (phase 37d: always the search model - see
-[[rozsearch]]), rozai_is_embed_model(file), rozai_info, rozai_load
+[[rozsearch]]), rozai_is_embed_model(file), rozai_ocr(path, buf, size)
+(phase 37e: text in a picture or PDF, [[rozocr]]), rozai_info, rozai_load
 (another model), rozai_transcribe (speech -> text with the whisper
 package), rozai_stop. All in /usr/include/rozai.h. Even programs built
 with tcc can use it - the engine does the heavy work.
 
 == Coming next ==
-Search by meaning is here (phase 37d): [[rozsearch]]. Next: text from
-pictures (OCR) and Face Swap. See also [[packages]] and [[rozpkg]].
+Search by meaning is here (phase 37d): [[rozsearch]], text from pictures
+(phase 37e): [[rozocr]]. Next: Face Swap. See also [[packages]] and [[rozpkg]].

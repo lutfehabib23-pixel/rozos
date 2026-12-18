@@ -38,8 +38,10 @@ works meanwhile with what is already in.
 What is read: the name and kind of every file and folder, and the text
 of text files: the beginning (up to 6 KB) of writing - txt, md, html ...,
 the first lines of code, settings and data files (c, py, json, csv ...).
-Pictures, PDF and Word files are found by their name and kind for now;
-their content comes in a later phase (text from pictures, OCR).
+Phase 37e: the text in pictures (with rozocr, [[rozocr]]) and in PDF files
+(with rozocr, or rozpdf for PDFs that have text; scanned pages need
+rozocr) - the first 3 pages. Installed later? Pictures and PDFs are read
+again by the next update. Word files are found by name and kind.
 
 == Safety ==
 rozsearch only reads, never changes a file. It stays inside your home

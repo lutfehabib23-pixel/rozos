@@ -2659,6 +2659,15 @@ static void test_phase37d(void)
     if (f) pclose(f);
     check(found, "rozsearch: rozai models lists the search model (embeddinggemma)");
     check(access("/usr/share/help/rozsearch.txt", R_OK) == 0, "rozsearch: help page is installed");
+    /* ধাপ ৩৭ঙ: OCR-এর help পাতা আর rozai_ocr-এর ঘোষণা */
+    {
+        FILE *h = fopen("/usr/include/rozai.h", "r");
+        char l[256];
+        int got = 0;
+        while (h && fgets(l, sizeof(l), h)) if (strstr(l, "rozai_ocr")) got = 1;
+        if (h) fclose(h);
+        check(access("/usr/share/help/rozocr.txt", R_OK) == 0 && got, "rozocr: help page and rozai_ocr() are installed");
+    }
 }
 
 static void test_phase36a(void)

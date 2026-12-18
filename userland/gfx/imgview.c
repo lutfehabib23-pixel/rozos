@@ -39,12 +39,14 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
 #include <pthread.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozglyph.h>                            /* ধাপ ৩৭ঙ */
 #include <rozthumb.h>
 
 #define MAX_FILES 512
@@ -163,6 +165,46 @@ static void mark_only(int i)
 }
 
 static int folder_mode(void) { return folder[0] == '/'; }   /* "(3 files)" তালিকায় Paste নেই */
+
+/* ---------- ধাপ ৩৭ঙ: ছবির লেখা clipboard-এ (rozocr প্যাকেজ) ----------
+ * পেছনে `rozocr --copy FILE` — জানালা আটকায় না; শেষ হলে নিচের লাইনে খবর। */
+static pid_t ocr_pid;
+static char ocr_msg[160];
+static long ocr_msg_at;
+
+static void ocr_start(const char *path)
+{
+    pid_t pid;
+    if (ocr_pid > 0) return;
+    if (access("/usr/bin/rozocr", X_OK) != 0) {
+        ui_msgbox("Images", "To copy the text in pictures, install the OCR package:\n\n    rozpkg install rozocr",
+                  UI_MB_OK | UI_MB_INFO);
+        return;
+    }
+    pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        int fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) { dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); }
+        for (fd = 3; fd < 256; fd++) close(fd);
+        execl("/usr/bin/rozocr", "rozocr", "--copy", path, (char *)NULL);
+        _exit(127);
+    }
+    ocr_pid = pid;
+    snprintf(ocr_msg, sizeof(ocr_msg), " Reading the text in the picture ... ");
+    ocr_msg_at = gfx_ticks_ms();
+}
+
+static void ocr_poll(void)
+{
+    int st;
+    if (ocr_pid <= 0 || waitpid(ocr_pid, &st, WNOHANG) != ocr_pid) return;
+    ocr_pid = 0;
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) snprintf(ocr_msg, sizeof(ocr_msg), " The text is copied - paste it with Ctrl+V ");
+    else if (WIFEXITED(st) && WEXITSTATUS(st) == 3) snprintf(ocr_msg, sizeof(ocr_msg), " No text found in this picture ");
+    else snprintf(ocr_msg, sizeof(ocr_msg), " Could not read the text in this picture ");
+    ocr_msg_at = gfx_ticks_ms();
+}
 
 static void clip_write(int cut, const char *path)
 {
@@ -983,6 +1025,26 @@ int main(int argc, char **argv)
                     TB(60, "Delete", 10);
                 }
 #undef TB
+                if (show && !crop) {                 /* ধাপ ৩৭ঙ: লেখা কপি — ছবির ওপরে ডান কোণে ভাসমান আইকন
+                                                      * (ওপরের সারিতে জায়গা নেই; বোতাম নয়), মাউস রাখলে নাম */
+                    int bx = W - 48, by = TOP_H + 10, hov = ui_hover(&ui, bx, by, 36, 36);
+                    ug_shadow(s, bx, by, 36, 36, 18, 6, 50);
+                    ug_fill_circle(s, bx + 18, by + 18, 18, ug_mix(T->face, T->text, hov || ocr_pid > 0 ? 25 : 8));
+                    ug_glyph(s, UG_FILE_TEXT, bx + 8, by + 8, 20, T->text);
+                    if (hov) {
+                        const char *tip = "Copy the text in this picture";
+                        int tw = gfx_text_width(NULL, tip) + 16, tx = bx - 8 - tw;
+                        if (tx < 4) tx = 4;
+                        ug_fill_rrect(s, tx, by + 6, tw, 24, 6, ug_mix(T->face, T->text, 85));
+                        gfx_text(s, NULL, tx + 8, by + 10, tip, T->face);
+                    }
+                    if (ui_clicked(&ui, bx, by, 36, 36)) ocr_start(files[cur]);
+                }
+                ocr_poll();                          /* ধাপ ৩৭ঙ */
+                if (ocr_msg[0] && (ocr_pid > 0 || gfx_ticks_ms() - ocr_msg_at < 6000)) {
+                    snprintf(info, sizeof(info), "%s", ocr_msg);
+                    if (ui.tick_ms == 0) ui.tick_ms = 300;          /* শেষ হলো কিনা / খবর সরানো */
+                }
                 ui_statusbar(s, 0, H - INFO_H, W, INFO_H, info);
                 {   /* ওপরের সারিতে আগে পুরো পথ ছিল — এখন বোতামের জায়গা, তাই পথ জানালার শিরোনামে */
                     char t[300];

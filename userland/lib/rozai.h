@@ -63,6 +63,9 @@ int   rozai_load(const char *model);
 /* কথা থেকে লেখা (whisper প্যাকেজ): WAV ফাইল → out-এ লেখা; ফেরত ০ / < ০ */
 int   rozai_transcribe(const char *wav_path, char *out, size_t out_size);
 
+/* ধাপ ৩৭ঙ: ছবি বা PDF থেকে লেখা (rozocr প্যাকেজ, OCR) → out-এ; ফেরত ০ / < ০ (লেখা না পেলে out খালি, ফেরত ০) */
+int   rozai_ocr(const char *path, char *out, size_t out_size);
+
 /* ইঞ্জিন বন্ধ (RAM ছাড়ে) — পরের ডাকে আবার চালু হয় */
 int   rozai_stop(void);
 

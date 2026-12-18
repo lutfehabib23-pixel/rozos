@@ -1,0 +1,37 @@
+# rozocr - read the text in pictures and scanned PDF files (phase 37e)
+OCR: rozocr finds the lines of text in a picture and reads them. It runs
+on this computer, nothing leaves it. Best with English (printed text,
+screenshots, photos of documents); it also reads Chinese and Japanese.
+Handwriting works less well.
+
+== Start ==
+  rozpkg install rozocr       once (13 MB, the models are inside)
+  rozocr receipt.jpg          the text, line by line
+  rozocr scan.pdf             a PDF: pages with text give their text,
+                              scanned pages are read as pictures
+                              (PDF files need rozpkg install rozpdf)
+  rozocr -p 2 book.pdf        only the first 2 pages
+  rozocr --copy note.png      the text goes to the clipboard (Ctrl+V)
+  rozocr --boxes shot.png     also where each line is: x y w h score
+
+== In the desktop ==
+  Images: the page icon at the right of the top row ("Copy the text in
+          this picture") - the status line says when it is copied.
+  Files:  right-click a picture or a PDF > Copy text from picture.
+  Search by meaning ([[rozsearch]]): with rozocr installed, the text in
+          your pictures and PDF files is found too. Pictures and PDFs
+          already in the index are read again by itself.
+Pictures: png jpg bmp gif tga ppm. A big picture is read at 960 pixels
+on its long side - very small writing in a huge photo may be missed;
+crop it first (Images > Crop).
+
+== For programs ==
+  #include <rozai.h>   rozai_ocr("scan.png", buf, sizeof(buf));   (-lrozai)
+
+== How it works ==
+Two small neural networks (PP-OCRv5 mobile by the PaddleOCR team, Apache
+License 2.0, converted for ncnn): the first marks every pixel that
+belongs to text, the marked parts become (also slanted) boxes; the
+second reads each box, straightened to 48 pixels high, character by
+character. Details: /usr/share/doc/rozocr/README.txt.
+See also [[imgview]], [[filemanager]], [[rozai]], [[ncnn]].

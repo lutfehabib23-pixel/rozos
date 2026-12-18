@@ -10,7 +10,8 @@
  * কীভাবে: প্রতিটা ফাইলের নাম আর (লেখার ফাইল হলে) লেখার টুকরো embeddinggemma দিয়ে সংখ্যার সারি (vector)
  * হয় — librozai-র rozai_embed_ex(ROZAI_EMBED_SEARCH)। সারিগুলো SQLite-এ sqlite-vec-এর vec0 টেবিলে
  * (~/.local/share/rozai/search.db)। খোঁজার কথাও vector হয়; সবচেয়ে কাছেরগুলো (cosine) = ফল।
- * ছবি/PDF-এর ভেতরটা এখনো পড়া হয় না — শুধু নাম আর ধরন (পরের ধাপে)।
+ * ধাপ ৩৭ঙ: ছবির লেখা rozocr দিয়ে (rozocr প্যাকেজ বসানো থাকলে), PDF-এর লেখা rozocr বা rozpdf -t দিয়ে
+ * (স্ক্যান করা পাতা হলে rozocr পাতার ছবি পড়ে)। এগুলো পরে বসালে ছবি/PDF আবার পড়া হয় (files.caps)।
  *
  * নিরাপত্তা: শুধু $HOME-এর ভেতরে; লুকানো (.) ফাইল/ফোল্ডার, symlink আর অন্য ডিস্কে (mount — NVMe, পেন
  * ড্রাইভ) কখনো যায় না (st_dev আলাদা হলে বাদ)। ফাইল শুধু পড়ে — কিছু বদলায় না।
@@ -179,6 +180,75 @@ static const char *kind_word(const char *name, int isdir, mode_t mode)
     return "file";
 }
 
+/* ---------- ধাপ ৩৭ঙ: ছবি আর PDF-এর লেখা (rozocr / rozpdf) ---------- */
+static int have_ocr = -1, have_pdf = -1;
+
+static int is_pdf(const char *name)
+{
+    const char *d = strrchr(name, '.');
+    return d && !strcasecmp(d, ".pdf");
+}
+
+/* এই ফাইলটা কোন সাহায্যকারী দিয়ে পড়া যায় (বিট: ১ = rozocr, ২ = rozpdf) — বদলালে আবার পড়া */
+static int want_caps(const char *name)
+{
+    if (have_ocr < 0) { have_ocr = access("/usr/bin/rozocr", X_OK) == 0; have_pdf = access("/usr/bin/rozpdf", X_OK) == 0; }
+    if (has_ext(name, pic_ext)) return have_ocr ? 1 : 0;
+    if (is_pdf(name)) return (have_ocr ? 1 : 0) | (have_pdf ? 2 : 0);
+    return 0;
+}
+
+/* প্রোগ্রাম চালিয়ে stdout (সর্বোচ্চ max বাইট) buf-এ; ফেরত বাইট, ভুলে -1 */
+static long run_capture(char *const argv[], char *buf, long max)
+{
+    int pfd[2], st;
+    long len = 0;
+    pid_t pid;
+    if (pipe(pfd) < 0) return -1;
+    pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (pid == 0) {
+        int fd;
+        dup2(pfd[1], 1);
+        fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) { dup2(fd, 0); dup2(fd, 2); }
+        for (fd = 3; fd < 256; fd++) close(fd);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    for (;;) {
+        char junk[4096];
+        ssize_t r = len < max ? read(pfd[0], buf + len, (size_t)(max - len)) : read(pfd[0], junk, sizeof(junk));
+        if (r <= 0) break;
+        if (len < max) len += r;
+    }
+    close(pfd[0]);
+    waitpid(pid, &st, 0);
+    return len;
+}
+
+/* ছবি/PDF-এর লেখা buf-এ (malloc করা, TEXT_READ পর্যন্ত); নেই = NULL */
+static char *helper_text(const char *path, const char *name, long *n)
+{
+    char *buf = malloc(TEXT_READ + 1), *argv[8];
+    *n = 0;
+    if (!buf) return NULL;
+    if (has_ext(name, pic_ext) && have_ocr) {
+        argv[0] = "/usr/bin/rozocr"; argv[1] = "-q"; argv[2] = (char *)path; argv[3] = NULL;
+        *n = run_capture(argv, buf, TEXT_READ);
+    } else if (is_pdf(name) && have_ocr) {                  /* লেখা থাকলে সেটা, স্ক্যান হলে ছবি পড়ে */
+        argv[0] = "/usr/bin/rozocr"; argv[1] = "-q"; argv[2] = "-p"; argv[3] = "3"; argv[4] = (char *)path; argv[5] = NULL;
+        *n = run_capture(argv, buf, TEXT_READ);
+    } else if (is_pdf(name) && have_pdf) {
+        argv[0] = "/usr/bin/rozpdf"; argv[1] = "-t"; argv[2] = (char *)path; argv[3] = "1"; argv[4] = "3"; argv[5] = NULL;
+        *n = run_capture(argv, buf, TEXT_READ);
+    }
+    if (*n <= 0) { free(buf); *n = 0; return NULL; }
+    buf[*n] = '\0';
+    return buf;
+}
+
 /* প্রথম ৪KB-তে NUL নেই আর বেশিরভাগ ছাপার অক্ষর = লেখা */
 static int looks_text(const unsigned char *b, size_t n)
 {
@@ -226,6 +296,8 @@ static int db_open(int create)
                 "CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, mtime INTEGER, size INTEGER, seen INTEGER);"
                 "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, file INTEGER, text TEXT);"
                 "CREATE INDEX IF NOT EXISTS chunks_file ON chunks(file);") < 0) return -1;
+    /* ধাপ ৩৭ঙ: কোন সাহায্যকারী (rozocr/rozpdf) দিয়ে পড়া হয়েছিল — আগে থেকে থাকলে ভুল আসে, সেটা ঠিক আছে */
+    sqlite3_exec(db, "ALTER TABLE files ADD COLUMN caps INTEGER DEFAULT 0", NULL, NULL, NULL);
     return 0;
 }
 
@@ -369,20 +441,21 @@ static size_t cut_at(const char *b, size_t n)
 static void index_one(const char *path, const char *name, const struct stat *st, int isdir)
 {
     sqlite3_stmt *q;
-    long fid = 0, om = -1, os = -1;
+    long fid = 0, om = -1, os = -1, oc = 0, wc = want_caps(name);
     char nice[300], doc[CHUNK + 600], keep[CHUNK + 8], parent[200];
     const char *sl;
     int chunks = 0;
 
-    if (sqlite3_prepare_v2(db, "SELECT id, mtime, size FROM files WHERE path=?", -1, &q, NULL) != SQLITE_OK) return;
+    if (sqlite3_prepare_v2(db, "SELECT id, mtime, size, caps FROM files WHERE path=?", -1, &q, NULL) != SQLITE_OK) return;
     sqlite3_bind_text(q, 1, path, -1, SQLITE_STATIC);
     if (sqlite3_step(q) == SQLITE_ROW) {
         fid = sqlite3_column_int64(q, 0);
         om = sqlite3_column_int64(q, 1);
         os = sqlite3_column_int64(q, 2);
+        oc = sqlite3_column_int64(q, 3);
     }
     sqlite3_finalize(q);
-    if (fid && om == (long)st->st_mtime && os == (long)st->st_size) {          /* বদলায়নি */
+    if (fid && om == (long)st->st_mtime && os == (long)st->st_size && oc == wc) {   /* বদলায়নি (৩৭ঙ: সাহায্যকারীও একই) */
         if (sqlite3_prepare_v2(db, "UPDATE files SET seen=1 WHERE id=?", -1, &q, NULL) == SQLITE_OK) {
             sqlite3_bind_int64(q, 1, fid);
             sqlite3_step(q);
@@ -419,6 +492,28 @@ static void index_one(const char *path, const char *name, const struct stat *st,
     snprintf(keep, sizeof(keep), "%s", "");
     if (add_chunk(fid, doc, keep) == 0) chunks++;
 
+    /* ২ক) ধাপ ৩৭ঙ: ছবি আর PDF-এর লেখা (rozocr / rozpdf) — লেখার মতোই টুকরো, MAX_CHUNKS পর্যন্ত */
+    if (!fatal && !isdir && wc && st->st_size > 0 && st->st_size < 64L * 1024 * 1024) {
+        long hn;
+        char *buf = helper_text(path, name, &hn);
+        if (buf) {
+            size_t len = clean_text(buf, (size_t)hn), pos = 0;
+            int k = 0;
+            while (pos < len && k < MAX_CHUNKS && !fatal) {
+                size_t c = cut_at(buf + pos, len - pos), j, nonsp = 0;
+                for (j = 0; j < c; j++) if (buf[pos + j] != ' ' && buf[pos + j] != '\n' && buf[pos + j] != '\t') nonsp++;
+                if (nonsp >= 4) {
+                    snprintf(keep, sizeof(keep), "%.*s", (int)c, buf + pos);
+                    snprintf(doc, sizeof(doc), "title: %s | text: %s", nice, keep);
+                    if (add_chunk(fid, doc, keep) == 0) chunks++;
+                    k++;
+                }
+                pos += c;
+            }
+            free(buf);
+        }
+    }
+
     /* ২) লেখার ফাইল হলে লেখার টুকরো */
     if (!fatal && !isdir && st->st_size > 0) {
         int maybe = has_ext(name, text_ext) || !strchr(name, '.');
@@ -453,10 +548,11 @@ static void index_one(const char *path, const char *name, const struct stat *st,
         if (!fatal) n_err++;
         return;
     }
-    if (sqlite3_prepare_v2(db, "UPDATE files SET mtime=?, size=?, seen=1 WHERE id=?", -1, &q, NULL) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "UPDATE files SET mtime=?, size=?, seen=1, caps=? WHERE id=?", -1, &q, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(q, 1, (long)st->st_mtime);
         sqlite3_bind_int64(q, 2, (long)st->st_size);
-        sqlite3_bind_int64(q, 3, fid);
+        sqlite3_bind_int64(q, 3, wc);
+        sqlite3_bind_int64(q, 4, fid);
         sqlite3_step(q);
         sqlite3_finalize(q);
     }
@@ -808,6 +904,10 @@ static int cmd_status(void)
     }
     if (running) printf("now:      updating (%ld of %ld)\n", d0, t0);
     printf("searched: %s (hidden files, links and other disks are never read)\n", home);
+    want_caps("");                                    /* ধাপ ৩৭ঙ */
+    printf("pictures: %s\n", have_ocr ? "their text is read (rozocr)" : "by name only - rozpkg install rozocr reads their text");
+    printf("PDF:      %s\n", have_ocr ? "text and scanned pages (rozocr)" : have_pdf ? "text pages (rozpdf); scanned pages need rozocr" :
+                                     "by name only - rozpkg install rozpdf rozocr");
     for (i = 0; i < nexcl; i++) printf("excluded: %s\n", excl[i]);
     return 0;
 }

@@ -1528,6 +1528,44 @@ static void terminal_here(void)
     ui_launch(argv, cwd);
 }
 
+/* ---------- ধাপ ৩৭ঙ: ছবি/PDF-এর লেখা clipboard-এ — পেছনে `rozocr --copy`, শেষে নিচের লাইনে খবর ---------- */
+static pid_t ocr_pid;
+static char ocr_name[256];
+
+static void ocr_start(const char *path)
+{
+    pid_t pid;
+    const char *b = strrchr(path, '/');
+    if (ocr_pid > 0) return;
+    if (access("/usr/bin/rozocr", X_OK) != 0) {
+        ui_msgbox("Files", "To copy the text in pictures and scanned PDF files, install the OCR package:\n\n    rozpkg install rozocr",
+                  UI_MB_OK | UI_MB_INFO);
+        return;
+    }
+    pid = fork();
+    if (pid < 0) { snprintf(status_msg, sizeof(status_msg), "Cannot start rozocr"); return; }
+    if (pid == 0) {
+        int fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) { dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); }
+        for (fd = 3; fd < 256; fd++) close(fd);
+        execl("/usr/bin/rozocr", "rozocr", "--copy", path, (char *)NULL);
+        _exit(127);
+    }
+    ocr_pid = pid;
+    snprintf(ocr_name, sizeof(ocr_name), "%s", b ? b + 1 : path);
+    snprintf(status_msg, sizeof(status_msg), "Reading the text in %s ...", ocr_name);
+}
+
+static void ocr_poll(void)
+{
+    int st;
+    if (ocr_pid <= 0 || waitpid(ocr_pid, &st, WNOHANG) != ocr_pid) return;
+    ocr_pid = 0;
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) snprintf(status_msg, sizeof(status_msg), "The text in %s is copied - paste it with Ctrl+V", ocr_name);
+    else if (WIFEXITED(st) && WEXITSTATUS(st) == 3) snprintf(status_msg, sizeof(status_msg), "No text found in %s", ocr_name);
+    else snprintf(status_msg, sizeof(status_msg), "Could not read the text in %s", ocr_name);
+}
+
 /* ---------- মেনু ---------- */
 enum {
     A_OPEN = 1, A_CODE, A_NOTEPAD, A_RUN, A_NEWDIR, A_NEWFILE, A_RENAME, A_DELETE, A_PROPS, A_QUIT,
@@ -1537,7 +1575,8 @@ enum {
     A_VLIST, A_VTHUMB, A_SNAME, A_SDATE, A_SSIZE, A_STYPE,  /* ধাপ ২৮খ */
     A_RENALL,                                    /* ধাপ ২৮চ-১ */
     A_RESTORE, A_EMPTY, A_TRASH,                 /* ধাপ ৩৬ট */
-    A_TRANSCRIBE                                 /* whisper ধাপ খ: rozvoice */
+    A_TRANSCRIBE,                                /* whisper ধাপ খ: rozvoice */
+    A_OCR                                        /* ধাপ ৩৭ঙ: ছবি/PDF-এর লেখা কপি (rozocr) */
 };
 static const struct ui_menuitem file_items[] = {
     { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Open with Notepad", NULL, A_NOTEPAD },
@@ -1635,6 +1674,7 @@ static void action(int a)
     case A_EMPTY: empty_trash(); break;
     case A_TRASH: if (trash_files[0]) go(trash_files, 1); break;
     case A_PROPS: do_props(); break;
+    case A_OCR: if (sel >= 0 && sel < ne) { char p[700]; join(p, sizeof(p), cwd, E[sel].name); ocr_start(p); } break;   /* ৩৭ঙ */
     case A_QUIT: ui_quit(&U); break;
     case A_COPY: do_copy(0); break;
     case A_CUT: do_copy(1); break;
@@ -1964,7 +2004,7 @@ static void frame(void)
         lmx = U.mx;
         lmy = U.my;
         if (input) rozthumb_busy();
-        if (view_thumbs && !input && gen == last_gen && !U.focus && !child_pid && sp_fd < 0 && rozthumb_pending()) {
+        if (view_thumbs && !input && gen == last_gen && !U.focus && !child_pid && sp_fd < 0 && ocr_pid <= 0 && rozthumb_pending()) {
             U.skip_present = 1;
             return;
         }
@@ -1973,6 +2013,7 @@ static void frame(void)
     if (U.pressed || U.key) status_msg[0] = '\0';    /* নতুন কাজে পুরোনো বার্তা মুছে যায় */
     {                                            /* ধাপ ৩৭ঘ: খোঁজার প্যানেলের ক্লিক তালিকায় যায় না */
         sp_poll();
+        ocr_poll();                              /* ধাপ ৩৭ঙ */
         sp_click = 0;
         if (sp_open && (U.pressed || U.released || U.rpressed || U.wheel)) {
             int in = U.mx >= sp_x && U.mx < sp_x + sp_w && U.my >= sp_y && U.my < sp_y + sp_h;
@@ -2235,6 +2276,9 @@ static void frame(void)
                 if (!dir && !lk && is_media_name(E[sel].name) && access("/usr/bin/rozvoice", X_OK) == 0) {   /* whisper ধাপ খ */
                     m[n].label = "Transcribe to text"; m[n].shortcut = NULL; m[n++].id = A_TRANSCRIBE;
                 }
+                if (!dir && !lk && (E[sel].kind == 'i' || has_ext(E[sel].name, ".pdf"))) {   /* ধাপ ৩৭ঙ */
+                    m[n].label = "Copy text from picture"; m[n].shortcut = NULL; m[n++].id = ocr_pid > 0 ? -1 : A_OCR;
+                }
                 m[n].label = "-"; m[n].shortcut = NULL; m[n++].id = 0;
                 m[n].label = "Copy"; m[n].shortcut = "Ctrl+C"; m[n++].id = A_COPY;
                 m[n].label = "Cut"; m[n].shortcut = "Ctrl+X"; m[n++].id = lk ? -1 : A_CUT;
@@ -2365,6 +2409,7 @@ static void frame(void)
         } else snprintf(st, sizeof(st), "%d items", ne);
         ui_statusbar(s, 0, H - STATUS_H, W, STATUS_H, st);
     }
+    if (ocr_pid > 0 && !child_pid) U.tick_ms = 300;   /* ধাপ ৩৭ঙ: rozocr শেষ হলো কিনা */
     if (sp_open && sp_bw) {                      /* ধাপ ৩৭ঘ: সবার ওপরে */
         sp_draw(s, t, sp_click);
         if (sp_fd >= 0 && !child_pid) U.tick_ms = 100;

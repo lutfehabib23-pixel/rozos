@@ -5,6 +5,8 @@
   `imgview pic.jpg`      that picture big; Back shows its folder
   `imgview a.bmp b.ppm`  these files
 Reads .jpg .jpeg .png .bmp .gif .tga .ppm .pgm .pnm.
+Phase 37e: the page icon at the right of the top row copies the text in
+the picture to the clipboard ([[rozocr]]; rozpkg install rozocr).
 
 == Thumbnails (phase 19e) ==
 Every picture of the folder small, with its name; they appear one by one
