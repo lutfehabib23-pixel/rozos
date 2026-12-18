@@ -1,0 +1,61 @@
+# win32 - windows.h on rozOS (rozwin32, package)
+A small part of the Win32 API, so a game, tool or file program written on
+Windows also builds and runs on rozOS - the same source file.
+Install: `rozpkg install rozwin32`
+Build:   gcc prog.c -lrozwin32 -o prog          (tcc and g++ work too)
+With SDL and OpenGL:  gcc game.c -lSDL3 -lGL -lrozwin32 -lrozgfx -lm -o game
+On a Windows PC the rozOS SDK builds both at once:  rozos-build game.c
+(game.exe for Windows and game for rozOS - help sdk)
+
+== What is there ==
+  time     GetTickCount(64), Sleep, QueryPerformanceCounter/Frequency,
+           GetLocalTime, GetSystemTime, GetSystemTimeAsFileTime,
+           FileTimeToSystemTime, SystemTimeToFileTime
+  files    CreateFile (CREATE_NEW / CREATE_ALWAYS / OPEN_EXISTING /
+           OPEN_ALWAYS / TRUNCATE_EXISTING, FILE_APPEND_DATA), ReadFile,
+           WriteFile, CloseHandle, GetFileSize(Ex), SetFilePointer(Ex),
+           SetEndOfFile, FlushFileBuffers, GetFileTime, DeleteFile,
+           CopyFile, MoveFile(Ex), GetFileAttributes
+  folders  CreateDirectory, RemoveDirectory, FindFirstFile /
+           FindNextFile / FindClose (with * and ? patterns),
+           Get/SetCurrentDirectory, GetModuleFileName, GetTempPath,
+           GetFullPathName
+  threads  CreateThread, WaitForSingleObject, WaitForMultipleObjects,
+           GetExitCodeThread, CRITICAL_SECTION, CreateMutex /
+           ReleaseMutex, CreateEvent / SetEvent / ResetEvent,
+           CreateSemaphore / ReleaseSemaphore, Interlocked... (32/64-bit,
+           pointers)
+  other    MessageBox (a rozOS message window; OK, OK/Cancel, Yes/No,
+           Yes/No/Cancel and the icons), OutputDebugString (to stderr),
+           GetLastError / SetLastError, Get/SetEnvironmentVariable,
+           GetSystemInfo, GetComputerName, ExitProcess,
+           MultiByteToWideChar / WideCharToMultiByte (UTF-8)
+  types    DWORD, WORD, BYTE, BOOL, LONG, HANDLE, LARGE_INTEGER,
+           SYSTEMTIME, FILETIME, TCHAR, TEXT("..."), MAX_PATH, ZeroMemory...
+  Every name has an A (UTF-8) and a W (wide) form; #define UNICODE picks W.
+  tchar.h: _T("..."), _TCHAR, _tcslen, _tprintf ...
+
+== Same code on Windows and rozOS ==
+  - Paths: \ and / both work; "C:\games\x" becomes /games/x. Paths
+    relative to the program's folder are best ("data\\level1.txt").
+  - _WIN32 is NOT defined on rozOS (ROZOS_WIN32 is). Put code that only
+    makes sense on Windows inside #ifdef _WIN32 ... #endif.
+  - WCHAR is 4 bytes on rozOS (2 on Windows). Code that uses L"...", WCHAR
+    and the W functions works on both; code that assumes 2 bytes does not.
+  - DWORD and LONG are 32-bit like on Windows.
+  - Use main(), not WinMain. Windows and drawing: SDL3 and OpenGL 1.x
+    (help sdl, help opengl) - CreateWindowEx, GDI and dialogs are not here.
+  - Named mutexes and events work only inside one program.
+
+== Not there ==
+  windows, GDI, the registry, COM, sockets via winsock (use BSD sockets),
+  services, DLLs (rozOS has no shared libraries), CREATE_SUSPENDED.
+
+== Try it ==
+  w32test        checks everything (77 tests); the same test passes on
+                 Windows (gcc w32test.c -o w32test.exe)
+  wintool DIR    counts files and writes report.txt (add --box: MessageBox)
+  wingame        click the falling boxes (SDL3 + OpenGL + win32)
+  Sources: /usr/src/rozwin32
+
+See also: help sdk, help sdl, help opengl, help gcc

@@ -100,6 +100,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[rozclaude]]       rozClaude: Claude checks your logs and writes reports (rozpkg install rozclaude)
   [[sdl]]             SDL3 + SDL2 for games and media apps (rozpkg install sdl3)
   [[opengl]]          OpenGL 1.x (TinyGL) for SDL programs (rozpkg install tinygl)
+  [[win32]]           windows.h on rozOS - Windows-style programs (rozpkg install rozwin32)
   [[packages]]        make and publish your own packages
 
 == How rozOS works ==

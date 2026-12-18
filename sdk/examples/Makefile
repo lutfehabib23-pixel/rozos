@@ -3,7 +3,7 @@
 CC  = x86_64-rozos-gcc
 CXX = x86_64-rozos-g++
 
-all: hello hello_cpp window glgears
+all: hello hello_cpp window glgears w32test wintool wingame
 
 hello: hello.c
 	$(CC) -O2 $< -o $@
@@ -14,5 +14,13 @@ window: window.c
 glgears: glgears.c
 	$(CC) -O2 $< -lSDL3 -lGL -lrozgfx -lm -o $@
 
+w32test: w32test.c
+	$(CC) -O2 $< -lrozwin32 -o $@
+wintool: wintool.c
+	$(CC) -O2 $< -lrozwin32 -o $@
+wingame: wingame.c
+	$(CC) -O2 $< -lSDL3 -lGL -lrozwin32 -lrozgfx -lm -o $@
+
+# Windows .exe + rozOS program together (Windows kit):  rozos-build wingame.c
 clean:
-	rm -f hello hello_cpp window glgears
+	rm -f hello hello_cpp window glgears w32test wintool wingame *.exe SDL3.dll

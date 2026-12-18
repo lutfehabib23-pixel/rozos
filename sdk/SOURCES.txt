@@ -1,0 +1,19 @@
+Where the source code of the programs in this kit is
+====================================================
+
+x86_64-rozos-gcc / g++ (GCC @GCC@, GPLv3 + GCC Runtime Library Exception) and binutils (GPLv3):
+  the GNU releases from https://ftp.gnu.org/gnu/gcc and https://ftp.gnu.org/gnu/binutils,
+  with rozOS's target patch: toolchain/rozos-target-patch.py and toolchain/build-rozos-sdk.sh
+  in the rozOS sources (https://github.com/lutfehabib23-pixel/rozos).
+
+windows\w64devkit (w64devkit @W64DK@ by Christopher Wellons - GCC, binutils, Mingw-w64,
+GNU Make, GDB, BusyBox-w32, CMake, ...; Fortran, Vim, ctest/cpack/ccmake and the onecore/nanosrv
+  import libraries removed to keep the kit small):
+  https://github.com/skeeto/w64devkit/releases/tag/v@W64DK@ - its Dockerfile names the exact
+  upstream source tarballs it is built from. Licences: windows\w64devkit\COPYING.MinGW-w64-runtime.txt
+  (the Mingw-w64 runtime licences - ship this file with .exe files you give to others).
+
+windows\SDL3 (SDL @SDL@, zlib licence): https://github.com/libsdl-org/SDL/releases/tag/release-@SDL@
+
+sysroot (rozlibc, librozgfx, librozui, rozwin32 ...): the rozOS sources. SDL3/SDL2 for rozOS and
+TinyGL: see licenses\LICENSE-*.txt.

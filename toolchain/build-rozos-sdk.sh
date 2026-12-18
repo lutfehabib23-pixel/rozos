@@ -14,7 +14,13 @@
 #   ./toolchain/build-rozos-sdk.sh windows    Windows-এর কিট (.exe) → dist/sdk/rozos-sdk-VER-windows-x86_64.zip
 #                                            (আগে linux; লাগে: sudo apt install mingw-w64 zip; ~১ ঘণ্টা)
 #   ./toolchain/build-rozos-sdk.sh sysroot    শুধু দুই কিটের sysroot হালনাগাদ (rozOS-এর লাইব্রেরি বদলালে)
+#   ./toolchain/build-rozos-sdk.sh repack     GCC আবার না বানিয়ে: sysroot, উদাহরণ, rozos-build, Windows-এর
+#                                            অংশ (w64devkit, SDL3) হালনাগাদ করে দুটো কিট আবার প্যাক (ধাপ ৩৭ঞ)
 #   ./toolchain/build-rozos-sdk.sh all        linux + windows
+#
+# ধাপ ৩৭ঞ: Windows-এর কিটে Windows-এর জন্য কম্পাইলারও (w64devkit — MinGW-w64 GCC) আর Windows-এর SDL3;
+# rozos-build এক কমান্ডে game.exe (Windows-এ পরীক্ষা) + game (rozOS) বানায়। sysroot-এ rozwin32 (windows.h)।
+# আগে লাগে: CROSS= ./ports/packages/build-rozwin32.sh; Windows-এর জন্য: sudo apt install 7zip (বা p7zip-full)
 #
 # পরিবেশ চলক: SRC_DIR (~/src/rozos-toolchain), WORK (build/sdk), JOBS (nproc),
 #             GCC_VERSION (15.3.0), BINUTILS_VERSION (2.46.0)
@@ -29,6 +35,13 @@ SRC_DIR="${SRC_DIR:-$HOME/src/rozos-toolchain}"
 WORK="${WORK:-$ROZOS/build/sdk}"
 JOBS="${JOBS:-$(nproc)}"
 VER=$(sed -n 's/^#define ROZOS_VERSION "\([0-9.]*\)-.*/\1/p' "$ROZOS/kernel/main.c")
+# Windows-এর অংশ (ধাপ ৩৭ঞ) — নির্দিষ্ট সংস্করণ আর sha256
+W64DK_VER=2.7.0
+W64DK_URL=https://github.com/skeeto/w64devkit/releases/download/v$W64DK_VER/w64devkit-x64-$W64DK_VER.7z.exe
+W64DK_SHA=0ed4248d260d823c2fca5a71d6be8e6332d3c46fe15f92181fc01f3f1297be93
+SDLW_VER=3.4.8
+SDLW_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDLW_VER/SDL3-devel-$SDLW_VER-mingw.zip
+SDLW_SHA=cae58ec9ed12070a26993d76e5fc30def9398e246fba70163cb5ed32e847b013
 LINUX_NAME=rozos-sdk-$VER-linux-x86_64
 WIN_NAME=rozos-sdk-$VER-windows-x86_64
 LINUX_KIT="$WORK/$LINUX_NAME"
@@ -66,7 +79,7 @@ fill_sysroot() {   # fill_sysroot DIR
     local s=$1 rs="$ROZOS/build/root-stage" p
     [ -f "$rs/usr/lib/libc.a" ] || die "build/root-stage নেই — আগে  make CROSS= iso"
     [ "$ROZOS/build/libc/libc.a" -nt "$rs/usr/lib/libc.a" ] && die "build/root-stage পুরোনো — আগে  make CROSS= iso"
-    for p in sdl3 tinygl; do
+    for p in sdl3 tinygl rozwin32; do
         [ -d "$ROZOS/build/packages/$p/root/usr/lib" ] || \
             die "$p প্যাকেজ বিল্ড নেই — আগে  CROSS= ./ports/packages/build-$p.sh"
     done
@@ -74,7 +87,7 @@ fill_sysroot() {   # fill_sysroot DIR
     rm -rf "$s"; mkdir -p "$s/usr/include" "$s/usr/lib"
     cp -r "$rs/usr/include/." "$s/usr/include/"
     (cd "$rs/usr/lib" && find . -maxdepth 1 -type f \( -name '*.a' -o -name '*.o' \) -exec cp {} "$s/usr/lib/" \;)
-    for p in sdl3 tinygl; do
+    for p in sdl3 tinygl rozwin32; do
         cp -r "$ROZOS/build/packages/$p/root/usr/include/." "$s/usr/include/"
         cp -r "$ROZOS/build/packages/$p/root/usr/lib/." "$s/usr/lib/"
     done
@@ -87,6 +100,7 @@ kit_extras() {   # kit_extras DIR linux|windows
     mkdir -p "$k/examples" "$k/cmake"
     cp "$ROZOS/sdk/examples/"* "$k/examples/"
     cp "$ROZOS/ports/tinygl/glgears.c" "$k/examples/"
+    cp "$ROZOS/ports/rozwin32/w32test.c" "$ROZOS/ports/rozwin32/wintool.c" "$ROZOS/ports/rozwin32/wingame.c" "$k/examples/"
     cp "$ROZOS/sdk/rozos-toolchain.cmake" "$k/cmake/"
     cp "$ROZOS/sdk/README.txt" "$k/README.txt"
     sed -i "s/@VER@/$VER/g; s/@GCC@/$GCC_VERSION/g" "$k/README.txt"
@@ -94,15 +108,68 @@ kit_extras() {   # kit_extras DIR linux|windows
     cp "$GCC_SRC/COPYING3" "$GCC_SRC/COPYING.RUNTIME" "$k/licenses/"
     cp "$ROZOS/build/packages/sdl3/root/usr/share/doc/sdl3/"* "$k/licenses/"
     cp "$ROZOS/build/packages/tinygl/root/usr/share/doc/tinygl/"* "$k/licenses/"
+    # rozos-build (ধাপ ৩৭ঞ): TinyGL-এর নামের তালিকা ভেতরে
+    local gln="$WORK/rozos_gl_names.h"
+    { echo "static const char *const rozos_gl_names[] = {"
+      sed 's/.*/    "&",/' "$ROZOS/build/packages/tinygl/procs.txt"
+      echo "    0"; echo "};"; } > "$gln"
     if [ "$host" = linux ]; then
         cp "$ROZOS/sdk/x86_64-rozos-pkg-config" "$k/bin/"
         chmod +x "$k/bin/x86_64-rozos-pkg-config"
         cp "$ROZOS/sdk/rozos-env.sh" "$k/"
+        gcc -O2 -Wall -I"$WORK" "$ROZOS/sdk/rozos-build.c" -o "$k/bin/rozos-build"
+        strip "$k/bin/rozos-build"
     else
+        command -v $WINHOST-gcc >/dev/null || die "$WINHOST-gcc নেই — sudo apt install mingw-w64"
+        $WINHOST-gcc -O2 -Wall -static -I"$WORK" "$ROZOS/sdk/rozos-build.c" -o "$k/bin/rozos-build.exe"
+        $WINHOST-strip "$k/bin/rozos-build.exe"
+        win_parts "$k"
         cp "$ROZOS/sdk/rozos-env.bat" "$k/"
         # Windows-এর Notepad-এর জন্য CRLF
         sed -i 's/$/\r/' "$k/README.txt" "$k/rozos-env.bat"
     fi
+}
+
+# ---------- Windows-এর জন্য কম্পাইলার আর SDL3 (ধাপ ৩৭ঞ) ----------
+dl_check() {   # dl_check FILE URL SHA — একবার নামিয়ে WORK/dl-এ রাখে, sha256 মেলায়
+    local f="$WORK/dl/$1"
+    mkdir -p "$WORK/dl"
+    if [ ! -s "$f" ]; then
+        log "ডাউনলোড: $2"
+        curl -fL --retry 3 -o "$f.part" "$2" || die "$1 নামানো গেল না"
+        mv "$f.part" "$f"
+    fi
+    echo "$3  $f" | sha256sum -c --quiet - || die "$1: sha256 মেলেনি — থামানো হলো"
+}
+
+win_parts() {   # win_parts KIT — KIT/windows/w64devkit আর KIT/windows/SDL3
+    local k=$1 t="$WORK/win-parts" z d G s
+    z=$(command -v 7z || command -v 7zz || command -v 7za || true)
+    [ -n "$z" ] || die "7z নেই — sudo apt install 7zip (বা p7zip-full)"
+    dl_check "w64devkit-x64-$W64DK_VER.7z.exe" "$W64DK_URL" "$W64DK_SHA"
+    dl_check "SDL3-devel-$SDLW_VER-mingw.zip" "$SDLW_URL" "$SDLW_SHA"
+    rm -rf "$t" "$k/windows"; mkdir -p "$t" "$k/windows"
+    log "w64devkit $W64DK_VER (Windows-এর জন্য GCC) — Fortran, Vim, ctest/cpack/ccmake আর onecore/nanosrv লাইব্রেরি বাদ (আকার কমাতে)"
+    (cd "$t" && "$z" x -y "$WORK/dl/w64devkit-x64-$W64DK_VER.7z.exe" >/dev/null)
+    d="$t/w64devkit"
+    G=$(ls -d "$d"/lib/gcc/x86_64-w64-mingw32/* | head -1)
+    rm -rf "$d/share/vim" "$d/bin/vim.bat" "$d/bin/gvim.bat" "$d/bin/vimtutor.bat" \
+           "$d/bin/gfortran.exe" "$d/bin/x86_64-w64-mingw32-gfortran.exe" "$G/finclude" "$G"/libgfortran.* \
+           "$d"/libexec/gcc/x86_64-w64-mingw32/*/f951.exe \
+           "$d/bin/ctest.exe" "$d/bin/cpack.exe" "$d/bin/ccmake.exe" \
+           "$d"/lib/libonecore*.a "$d"/lib/libnanosrv.a "$d"/lib/libwindowscoreheadless*.a
+    mv "$d" "$k/windows/w64devkit"
+    log "SDL $SDLW_VER (Windows, MinGW)"
+    (cd "$t" && unzip -q "$WORK/dl/SDL3-devel-$SDLW_VER-mingw.zip")
+    s="$t/SDL3-$SDLW_VER/x86_64-w64-mingw32"
+    mkdir -p "$k/windows/SDL3/lib" "$k/windows/SDL3/bin"
+    cp -r "$s/include" "$k/windows/SDL3/"
+    cp "$s/lib/libSDL3.dll.a" "$k/windows/SDL3/lib/"
+    cp "$s/bin/SDL3.dll" "$k/windows/SDL3/bin/"
+    cp "$t/SDL3-$SDLW_VER/LICENSE.txt" "$k/windows/SDL3/LICENSE.txt"
+    cp "$ROZOS/sdk/SOURCES.txt" "$k/licenses/SOURCES.txt"
+    sed -i "s/@W64DK@/$W64DK_VER/g; s/@SDL@/$SDLW_VER/g; s/@GCC@/$GCC_VERSION/g; s/\$/\r/" "$k/licenses/SOURCES.txt"
+    rm -rf "$t"
 }
 
 # ---------- Linux/WSL কিট ----------
@@ -132,10 +199,48 @@ linux() {
     "$P/bin/$TARGET-strip" -g "$P/lib/gcc/$TARGET/$GCC_VERSION/libgcc.a" "$P/$TARGET/lib/"libstdc++*.a 2>/dev/null || true
     kit_extras "$P" linux
     check_kit "$P/bin/$TARGET-gcc" "$P/bin/$TARGET-g++" "$P"
+    pack_linux
+}
+
+pack_linux() {
     mkdir -p "$OUT"
     log "প্যাক: $OUT/$LINUX_NAME.tar.xz"
     tar -C "$WORK" --owner=0 --group=0 --numeric-owner -cJf "$OUT/$LINUX_NAME.tar.xz" "$LINUX_NAME"
     (cd "$OUT" && sha256sum "$LINUX_NAME.tar.xz" > "$LINUX_NAME.tar.xz.sha256" && cat "$LINUX_NAME.tar.xz.sha256")
+}
+
+pack_windows() {
+    mkdir -p "$OUT"
+    log "প্যাক: $OUT/$WIN_NAME.zip"
+    rm -f "$OUT/$WIN_NAME.zip"
+    (cd "$WIN_STAGE" && zip -qr -9 "$OUT/$WIN_NAME.zip" "$WIN_NAME")
+    (cd "$OUT" && sha256sum "$WIN_NAME.zip" > "$WIN_NAME.zip.sha256" && cat "$WIN_NAME.zip.sha256")
+}
+
+# ধাপ ৩৭ঞ: GCC আবার না বানিয়ে দুটো কিট হালনাগাদ
+repack() {
+    local old
+    find_sources
+    # আগের সংস্করণের কিট থাকলে নতুন নামে (GCC নিজের জায়গা থেকে পথ খোঁজে, তাই সরানো নিরাপদ)
+    if [ ! -d "$LINUX_KIT" ]; then
+        old=$(ls -d "$WORK"/rozos-sdk-*-linux-x86_64 2>/dev/null | head -1 || true)
+        [ -n "$old" ] && { log "নতুন নাম: $(basename "$old") → $LINUX_NAME"; mv "$old" "$LINUX_KIT"; }
+    fi
+    if [ ! -d "$WIN_KIT" ]; then
+        old=$(ls -d "$WIN_STAGE"/rozos-sdk-*-windows-x86_64 2>/dev/null | head -1 || true)
+        [ -n "$old" ] && { log "নতুন নাম: $(basename "$old") → $WIN_NAME"; mv "$old" "$WIN_KIT"; }
+    fi
+    [ -x "$LINUX_KIT/bin/$TARGET-gcc" ] || die "Linux-এর কিট নেই — আগে  $0 linux"
+    [ -f "$WIN_KIT/bin/$TARGET-gcc.exe" ] || die "Windows-এর কিট নেই — আগে  $0 windows"
+    fill_sysroot "$LINUX_KIT/sysroot"
+    rm -rf "$LINUX_KIT/examples"
+    kit_extras "$LINUX_KIT" linux
+    check_kit "$LINUX_KIT/bin/$TARGET-gcc" "$LINUX_KIT/bin/$TARGET-g++" "$LINUX_KIT"
+    pack_linux
+    fill_sysroot "$WIN_KIT/sysroot"
+    rm -rf "$WIN_KIT/examples"
+    kit_extras "$WIN_KIT" windows
+    pack_windows
 }
 
 # কিট দিয়ে উদাহরণগুলো বানিয়ে দেখা (ELF, rozOS-এর ঠিকানা 0x400000)
@@ -147,7 +252,9 @@ check_kit() {   # check_kit GCC G++ KIT
     "$gxx" -O2 "$k/examples/hello.cpp" -o "$t/hello_cpp"
     "$gcc" -O2 "$k/examples/window.c" -lrozgfx -lm -o "$t/window"
     "$gcc" -O2 "$k/examples/glgears.c" -lSDL3 -lGL -lrozgfx -lm -o "$t/glgears"
-    for b in hello hello_cpp window glgears; do
+    "$gcc" -O2 "$k/examples/w32test.c" -lrozwin32 -o "$t/w32test"
+    (cd "$t" && "$k/bin/rozos-build" --rozos-only "$k/examples/wingame.c" -O2 >/dev/null) || die "rozos-build wingame.c"
+    for b in hello hello_cpp window glgears w32test wingame; do
         readelf -h "$t/$b" | grep -q 'EXEC (Executable' || die "$b: ELF নয়"
         readelf -l "$t/$b" | grep -q '0x0000000000400000' || die "$b: 0x400000-এ নয়"
     done
@@ -237,11 +344,7 @@ windows() {
     rm -rf "$K/share" "$K/include" "$K/$G/plugin" "$K/lib"/*.la 2>/dev/null || true
     find "$K" -name '*.exe' -exec $WINHOST-strip {} \;
     kit_extras "$K" windows
-    mkdir -p "$OUT"
-    log "প্যাক: $OUT/$WIN_NAME.zip"
-    rm -f "$OUT/$WIN_NAME.zip"
-    (cd "$WIN_STAGE" && zip -qr -9 "$OUT/$WIN_NAME.zip" "$WIN_NAME")
-    (cd "$OUT" && sha256sum "$WIN_NAME.zip" > "$WIN_NAME.zip.sha256" && cat "$WIN_NAME.zip.sha256")
+    pack_windows
 }
 
 sysroot_only() {
@@ -255,6 +358,7 @@ case "${1:-}" in
     linux)   linux ;;
     windows) windows ;;
     sysroot) sysroot_only ;;
+    repack)  repack ;;
     all)     linux; windows ;;
-    *) echo "usage: $0 linux|windows|sysroot|all   (sdk/README.txt)" >&2; exit 2 ;;
+    *) echo "usage: $0 linux|windows|sysroot|repack|all   (sdk/README.txt)" >&2; exit 2 ;;
 esac
