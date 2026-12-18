@@ -26,3 +26,14 @@ release, then drag index.txt and the .tar files into it.
 On the PC, in dist/packages: `python3 -m http.server 8000`, then in
 rozOS `rozpkg repo http://10.0.2.2:8000` and `rozpkg update`.
 See [[rozpkg]].
+
+== Version of a program (phase 37a) ==
+Every program built with ports/packages/appver.sh answers `NAME --version`
+("rozword 1.3.2"). The build scripts of our own apps (rozword, rozsheets,
+rozmail, rozpdf, rozdroplet, roztube, rozclaude, gemini, weather, rozsaver,
+rozsprite, rozcomic, rozpaint, knowthyself, whisper/rozvoice/rozy, rozplay,
+rozmusic) link it, so each package gets it at its next rebuild. Add it to a
+new build script with:
+  APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")
+  $CC ... build/libc/crt0.o "$APPVER_O" your.o ... -o prog
+`version NAME` works for every installed package already (rozpkg's record).

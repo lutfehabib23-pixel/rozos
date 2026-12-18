@@ -28,8 +28,9 @@ ROOT="$WORK/root"
 mkdir -p "$ROOT/usr/bin" "$ROOT/usr/src/rozsaver" "$ROOT/usr/share/apps" "$ROOT/usr/share/help" "$ROOT/usr/share/icons"
 echo "  CC      rozsaver.c"
 $CC $CFLAGS -c "$SRC/rozsaver.c" -o "$WORK/obj/rozsaver.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/obj/rozsaver.o" build/userland/lib/librozui.a build/userland/lib/librozgame.a \
+    build/libc/crt0.o "$APPVER_O" "$WORK/obj/rozsaver.o" build/userland/lib/librozui.a build/userland/lib/librozgame.a \
     build/userland/lib/librozgfx.a build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozsaver"
 "$STRIP" "$ROOT/usr/bin/rozsaver"
 

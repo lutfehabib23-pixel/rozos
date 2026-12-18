@@ -1,0 +1,22 @@
+# version - versions of rozOS, programs and packages (phase 37a)
+  `version`            rozOS and every installed package with its version
+  `version NAME`       one program or package:
+                         version rozword    -> rozword 1.3.2 (package)
+                         version rozvoice   -> rozvoice: package whisper 1.9.6-11
+                         version files      -> files 0.37.0-phase37a (rozOS)
+  `NAME --version`     the program says it itself:
+                         files --version    -> files 0.37.0-phase37a (rozOS)
+                         rozword --version  -> rozword 1.3.2
+
+Every rozOS program answers `--version` with the rozOS version. Packages
+answer with their own version once they are built again with the new
+build scripts (phase 37a); until then `version NAME` reads the version
+rozpkg wrote when it installed them (/var/lib/rozpkg/installed/NAME.ver).
+Ported programs with their own `--version` (gcc, ffmpeg, sqlite3, tcc ...)
+keep answering it their way.
+How it works: libc (__libc_start) prints "NAME VERSION" and ends when the
+program has a rozos_app_version string and was started as `NAME --version`.
+rozOS programs get the string from the Makefile (appver.o, from
+ROZOS_VERSION in kernel/main.c), packages from ports/packages/appver.sh
+([[packages]]).
+See also [[uname]] and [[rozpkg]].

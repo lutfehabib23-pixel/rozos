@@ -37,8 +37,9 @@ mkdir -p "$ROOT/usr/bin" "$ROOT/usr/src/rozsprite" "$ROOT/usr/share/apps" "$ROOT
          "$ROOT/usr/share/icons" "$ROOT/usr/share/rozsprite" "$ROOT/usr/share/doc/rozsprite"
 echo "  CC      rozsprite.c"
 $CC $CFLAGS -c "$SRC/rozsprite.c" -o "$WORK/obj/rozsprite.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/obj/rozsprite.o" \
+    build/libc/crt0.o "$APPVER_O" "$WORK/obj/rozsprite.o" \
     "$FF/usr/lib/libavformat.a" "$FF/usr/lib/libavcodec.a" "$FF/usr/lib/libswscale.a" "$FF/usr/lib/libswresample.a" \
     "$FF/usr/lib/libavutil.a" "$NC/lib/libncnn.a" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
     build/zlib/libz.a build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozsprite"

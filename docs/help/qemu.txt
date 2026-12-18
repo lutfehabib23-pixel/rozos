@@ -85,3 +85,12 @@ https uses the PC's CA list, copied at build time (see [[tls]]).
 Limine shows the installed kernels for 3 seconds, then the factory
 kernel and "factory (no init: kernel monitor)", which skips the shell
 and starts [[kmon]]. See [[boot-menu]], [[kinstall]].
+
+== KVM and phase 36y ==
+Phase 36y gave every core its own GDT and TSS page and made the first
+"iretq to user failed" print "on CPU N" and all cores' tables (the blind
+retry is gone: if the frame and GDT look right the one program ends,
+the kernel goes on). With `make run KVM=1` (4 cores, -cpu host) the tables
+stay "ok" (kmon `gdtdump`). Still to confirm: several kernel builds
+under KVM (`cd /usr/src/rozos && make clean && make`). If the message
+comes, send everything below it.

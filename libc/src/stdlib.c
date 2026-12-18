@@ -42,6 +42,11 @@ char *program_invocation_short_name = (char *)"";
 
 void __roz_tls_init(void);
 
+/* ধাপ ৩৭ক: `প্রোগ্রাম --version` — প্রোগ্রাম নিজে rozos_app_version রাখলে (rozOS-এর প্রোগ্রাম: Makefile-এর appver.o,
+ * প্যাকেজ: ports/packages/appver.sh) libc নিজেই "নাম সংস্করণ" লিখে শেষ করে। না রাখলে (gcc, ffmpeg … — নিজের
+ * --version আছে) কিছুই বদলায় না: weak, তাই ঠিকানা NULL। */
+extern const char rozos_app_version[] __attribute__((weak));
+
 void __libc_start(int argc, char **argv, char **envp)
 {
     __roz_tls_init();                    /* ধাপ ১৬খ-২: মূল থ্রেডের TLS (FS base) — errno, pthread_self */
@@ -53,6 +58,10 @@ void __libc_start(int argc, char **argv, char **envp)
         program_invocation_name = argv[0];
     }
     __stdio_init();
+    if (argc == 2 && rozos_app_version && argv[1] && !strcmp(argv[1], "--version")) {   /* ধাপ ৩৭ক */
+        printf("%s %s\n", __progname[0] ? __progname : "program", rozos_app_version);
+        exit(0);
+    }
     run_array(__preinit_array_start, __preinit_array_end, argc, argv, envp);
     run_array(__init_array_start, __init_array_end, argc, argv, envp);   /* C/C++ constructor */
     exit(main(argc, argv, envp));

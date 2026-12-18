@@ -41,8 +41,9 @@ done
 echo "  CC      FreeType type1 module"
 $CC $CFLAGS -w -DFT2_BUILD_LIBRARY $FTFLAGS '-DFT_CONFIG_MODULES_H=<rozft-module.h>' '-DFT_CONFIG_OPTIONS_H=<rozft-option.h>' \
     -c "$FT/src/type1/type1.c" -o "$WORK/obj/type1.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/obj/rozpdf.o" "$WORK/obj/pdfparse.o" "$WORK/obj/pdfrender.o" "$WORK/obj/type1.o" \
+    build/libc/crt0.o "$APPVER_O" "$WORK/obj/rozpdf.o" "$WORK/obj/pdfparse.o" "$WORK/obj/pdfrender.o" "$WORK/obj/type1.o" \
     build/userland/lib/librozui.a build/userland/lib/librozgfx.a build/devlib/libz.a \
     build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozpdf"
 "$STRIP" "$ROOT/usr/bin/rozpdf"

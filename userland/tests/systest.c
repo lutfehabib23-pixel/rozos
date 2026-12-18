@@ -2304,6 +2304,7 @@ static int file_has(const char *path, const char *a, const char *b)
 #include "../net/btproto.h"
 /* ধাপ ৩৬ক: WiFi — প্রোগ্রাম আর RTL8188EU firmware আছে (ডোঙ্গল ছাড়া এর বেশি দেখা যায় না) */
 static void test_phase36a(void);
+static void test_phase37a(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2602,8 +2603,30 @@ int main(int argc, char **argv)
     test_phase35a();                             /* ধাপ ৩৫ক */
     test_phase36a();                             /* ধাপ ৩৬ক */
     test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
+    test_phase37a();                             /* ধাপ ৩৭ক */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
+}
+
+/* ধাপ ৩৭ক: `NAME --version` (libc + appver.o) আর version কমান্ড */
+static void test_phase37a(void)
+{
+    char buf[160], rel[80];
+    struct utsname u;
+    FILE *f;
+    snprintf(rel, sizeof(rel), "%s", uname(&u) == 0 ? u.release : "?");
+    buf[0] = '\0';
+    f = popen("/bin/uname --version", "r");
+    if (f) { if (!fgets(buf, sizeof(buf), f)) buf[0] = '\0'; pclose(f); }
+    check(!strncmp(buf, "uname ", 6) && strstr(buf, rel) && strstr(buf, "(rozOS)"), "--version: uname --version says the rozOS version");
+    buf[0] = '\0';
+    f = popen("/bin/version files", "r");
+    if (f) { if (!fgets(buf, sizeof(buf), f)) buf[0] = '\0'; pclose(f); }
+    check(strstr(buf, "files") && strstr(buf, rel), "version: version files names the rozOS version");
+    buf[0] = '\0';
+    f = popen("/bin/uname -a", "r");                 /* সাধারণ আর্গুমেন্ট আগের মতো (--version শুধু একা হলে) */
+    if (f) { if (!fgets(buf, sizeof(buf), f)) buf[0] = '\0'; pclose(f); }
+    check(!strncmp(buf, "rozOS", 5), "--version: other arguments work as before (uname -a)");
 }
 
 static void test_phase36a(void)

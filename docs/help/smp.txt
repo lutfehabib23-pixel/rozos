@@ -7,6 +7,8 @@ SMP (symmetric multiprocessing) means the kernel uses all of them.
 == Summary: phase 20 is complete (0.30.0) ==
 - 20a  all cores are woken (`kmon cpus`)
 - 20b  programs run on every core; the kernel's work runs on CPU 0
+       (since 34e-2 the kernel's work runs on any core too, one thread at
+       a time under the big kernel lock - see "Later" below)
 - 20c  Settings > Performance: every core live, memory, rates
 - 20d  waits in the kernel sleep instead of spinning (CPU 0 ~0% idle)
 - 20e  interrupts (MSI/MSI-X) instead of polling: network (20e-1),
@@ -361,3 +363,16 @@ In any C program: pthread_create / pthread_join ([[threads]], `cref
 pthread_create`) and sysconf(_SC_NPROCESSORS_ONLN) for the core count.
 The source of the test program: /usr/src/examples/smptest.c.
 Plan of the next steps: [[threads]] (programs), [[kernel]].
+
+== Later: the kernel on every core (34e) and own GDT per core (36y) ==
+Since phase 34e-2 a syscall runs on the core where it was made, under one
+big kernel lock (BKL): one thread in the kernel at a time, so the old
+"CPU 0 = kernel" code stays safe. Files, pipes, Unix sockets and the
+network have their own locks and run without the BKL (34e-3..5).
+The text above about moving to CPU 0 describes phase 20b; boot option
+`nosmpk` brings that back.
+Phase 36y: every core has its own GDT and TSS in a memory page of its
+own (before, the other cores' tables sat in the kernel heap next to other
+data). The GDT check after a failed return to a program looks at the
+core's own table, and the first failure prints every core's tables -
+kmon `gdtdump` shows them any time ([[kmon]], [[qemu]]).

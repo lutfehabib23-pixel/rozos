@@ -81,3 +81,20 @@ The boot shows "[ahci] interrupts on (MSI vector 0x50)" and "[nvme]
 interrupts on (MSI-X vector 0x51)". Without interrupts (50 commands and
 none came) a driver goes back to polling by itself. Boot option `diskpoll`
 = always poll, as before. USB disks: see [[usb]].
+
+== Damaged disks (phase 36z) ==
+Before mounting, ext2, FAT, exFAT and NTFS check the numbers in the boot
+sector / superblock, and while working they check every block or cluster
+number, directory entry and chain against the disk. A damaged disk no
+longer stops the kernel or makes it run forever; it is refused with a
+reason in `dmesg`, for example:
+  [ext2] sdb: damaged superblock (blocks per group) - not mounted
+  [ext2] sda2: group 3 has bad bitmap/inode-table blocks (...) - mounted read-only
+  [fat] sdc: FAT too small for 81000 clusters - not mounted
+  [exfat] sdc: damaged boot sector (FAT) - not mounted
+  [ntfs] sdb1: damaged boot sector - not mounted
+  [ext2] read: bad block number 4294967295 (filesystem has 8192) - ignored
+An ext2 disk whose group table points outside the disk is mounted
+read-only, so its files can still be copied off. On the build PC,
+`./tools/fsfuzz/run.sh 2000` runs the four drivers against thousands of
+randomly damaged disk images (AddressSanitizer) - see the script.

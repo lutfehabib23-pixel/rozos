@@ -8,7 +8,8 @@ or a Realtek RTL8111/8168 gigabit card (most real PC boards, phase 22).
   lwIP          a small TCP/IP stack inside the kernel: ARP, IPv4,
                 ICMP (ping), UDP, TCP, DHCP, DNS
                 (since phase 25a: 256 KiB TCP window with window scaling -
-                fast downloads from far servers like GitHub)
+                fast downloads from far servers like GitHub; since 36w a
+                91 KiB send buffer - faster uploads, rozDroplet, mail)
   sockets       kernel/net/socket.c - turns lwIP into file descriptors
   rozlibc       socket(), connect(), send() ... ([[sockets]])
   TLS           BearSSL in userland ([[tls]], [[rozhttp]])
@@ -62,3 +63,12 @@ lists the last 32 frames - ARP, IP, ports and the DHCP message type
 (DISCOVER, OFFER, REQUEST, ACK) - and counts DHCP replies that were
 dropped (other MAC, old transaction id, bad options). A photo of it
 shows whether the router's OFFER arrives.
+
+== Phase 36w ==
+- TCP send buffer 23 KiB -> 91 KiB (lwIP TCP_SND_BUF 64 x MSS).
+- RTL8168: 256 transmit slots (was 64). When all are busy the driver waits
+  up to ~3 ms (it used to spin 50 ms with the network locked) and then
+  drops the frame; TCP sends it again. kmon `nic` shows
+  "tx ring full: waited N, dropped M".
+- poll() on a network socket no longer says "nothing" just because the
+  network was busy at that moment.

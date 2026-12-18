@@ -448,10 +448,20 @@ $(USER_BUILD)/obj/%.o: %.c config.mk
 	@echo "  CC      $< (user)"
 	@$(CC) $(USER_CFLAGS) -Iuserland/lib -MMD -MP -c $< -o $@
 
-$(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(LIBC_A) $(LIBC_CRT0) $(USER_LIBS)
+# ধাপ ৩৭ক: `প্রোগ্রাম --version` — rozOS-এর সংস্করণ (kernel/main.c-র ROZOS_VERSION) একটা ছোট object-এ, সব নিজের
+# প্রোগ্রামে জোড়া; libc-র __libc_start দেখে (libc/src/stdlib.c)। সংস্করণ বদলালে নতুন করে বানায়।
+ROZOS_VER_STR := $(shell sed -n 's/^\#define ROZOS_VERSION "\(.*\)"/\1/p' kernel/main.c)
+APPVER_O     := $(USER_BUILD)/obj/appver.o
+$(APPVER_O): kernel/main.c config.mk
+	@mkdir -p $(dir $@)
+	@echo "  GEN     appver.o (rozOS $(ROZOS_VER_STR))"
+	@printf 'const char rozos_app_version[] = "%s (rozOS)";\n' "$(ROZOS_VER_STR)" > $(USER_BUILD)/obj/appver.c
+	@$(CC) $(USER_CFLAGS) -c $(USER_BUILD)/obj/appver.c -o $@
+
+$(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(LIBC_A) $(LIBC_CRT0) $(USER_LIBS) $(APPVER_O)
 	@mkdir -p $(dir $@)
 	@echo "  LD      $@"
-	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $< $(USER_LIBS) $(LIBC_A) -lgcc -o $@
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(APPVER_O) $< $(USER_LIBS) $(LIBC_A) -lgcc -o $@
 
 # ---------- rozhttp ও BearSSL বিল্ড ----------
 $(USER_BUILD)/lib/%.o: userland/lib/%.c config.mk

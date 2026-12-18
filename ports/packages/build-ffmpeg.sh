@@ -130,8 +130,9 @@ rm -rf "$RP" && mkdir -p "$RP/usr/bin" "$RP/usr/src/rozplay" "$RP/usr/share/apps
 echo "  CC      rozplay"
 $CC -std=gnu11 -O2 -I$TOP/userland/lib $CFL -I"$ROOT/usr/include" -Wall -Wno-deprecated-declarations \
     -c ports/rozplay/rozplay.c -o "$WORK/rozplay.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver-rp" "$RPVER")   # ধাপ ৩৭ক: `rozplay --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/rozplay.o" "$ROOT/usr/lib/libavformat.a" "$ROOT/usr/lib/libavcodec.a" \
+    build/libc/crt0.o "$APPVER_O" "$WORK/rozplay.o" "$ROOT/usr/lib/libavformat.a" "$ROOT/usr/lib/libavcodec.a" \
     "$ROOT/usr/lib/libswscale.a" "$ROOT/usr/lib/libswresample.a" "$ROOT/usr/lib/libavutil.a" \
     build/userland/lib/librozui.a build/userland/lib/librozgfx.a build/zlib/libz.a \
     build/libc/libm.a build/libc/libc.a -lgcc -o "$RP/usr/bin/rozplay"
@@ -150,8 +151,9 @@ rm -rf "$RM" && mkdir -p "$RM/usr/bin" "$RM/usr/src/rozmusic" "$RM/usr/share/app
 echo "  CC      rozmusic"
 $CC -std=gnu11 -O2 -I$TOP/userland/lib $CFL -I"$ROOT/usr/include" -Wall -Wno-deprecated-declarations \
     -c ports/rozmusic/rozmusic.c -o "$WORK/rozmusic.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver-rm" "$RMVER")   # ধাপ ৩৭ক: `rozmusic --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/rozmusic.o" "$ROOT/usr/lib/libavformat.a" "$ROOT/usr/lib/libavcodec.a" \
+    build/libc/crt0.o "$APPVER_O" "$WORK/rozmusic.o" "$ROOT/usr/lib/libavformat.a" "$ROOT/usr/lib/libavcodec.a" \
     "$ROOT/usr/lib/libswresample.a" "$ROOT/usr/lib/libavutil.a" \
     build/userland/lib/librozui.a build/userland/lib/librozgfx.a build/zlib/libz.a \
     build/libc/libm.a build/libc/libc.a -lgcc -o "$RM/usr/bin/rozmusic"

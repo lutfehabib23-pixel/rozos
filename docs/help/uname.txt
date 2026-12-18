@@ -2,3 +2,6 @@
   `uname`      prints rozOS
   `uname -a`   name, host name (/etc/hostname), version, machine
 Back to [[programs]].
+
+For the version of a program or package: [[version]] (`version NAME`,
+`NAME --version`).

@@ -33,8 +33,9 @@ for f in mailcore rmgfx calendar rozmail; do
     echo "  CC      $f.c"
     $CC $CFLAGS -c "$SRC/$f.c" -o "$WORK/obj/$f.o"
 done
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/obj/rozmail.o" "$WORK/obj/mailcore.o" "$WORK/obj/rmgfx.o" "$WORK/obj/calendar.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
+    build/libc/crt0.o "$APPVER_O" "$WORK/obj/rozmail.o" "$WORK/obj/mailcore.o" "$WORK/obj/rmgfx.o" "$WORK/obj/calendar.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
     build/userland/lib/librozhttp.a $BEAR build/libc/libpthread.a build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozmail"
 "$STRIP" "$ROOT/usr/bin/rozmail"
 

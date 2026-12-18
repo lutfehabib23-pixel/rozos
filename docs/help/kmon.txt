@@ -25,6 +25,9 @@ kmon runs as a kernel thread; programs keep running meanwhile.
 kmon has its own current directory and does not see shell variables.
 See [[processes]] and [[kernel]].
 gdtcheck (phase 15a) damages the GDT on purpose: the kernel must
-repair it on the next return to a program ([[qemu]], KVM).
+repair it on the next return to a program ([[qemu]], KVM). Since 36y it
+damages the GDT of the core kmon runs on.
+gdtdump (phase 36y) lists every core's GDT and TSS: address, the kernel
+stack (rsp0) and "ok", or the entries that differ from boot ([[smp]]).
 Phase 14: kmon talks to the text console directly - in the [[desktop]]
 use the serial line or Start > Text mode first.

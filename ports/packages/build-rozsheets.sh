@@ -31,8 +31,9 @@ mkdir -p "$ROOT/usr/bin" "$ROOT/usr/src/rozsheets" "$ROOT/usr/share/apps" "$ROOT
          "$ROOT/usr/share/icons" "$ROOT/usr/share/doc/rozsheets"
 echo "  CC      rozsheets.c"
 $CC $CFLAGS -Ibuild/zlib/include -Iports/zlib/src -c "$SRC/rozsheets.c" -o "$WORK/obj/rozsheets.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/obj/rozsheets.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a build/devlib/libz.a \
+    build/libc/crt0.o "$APPVER_O" "$WORK/obj/rozsheets.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a build/devlib/libz.a \
     build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozsheets"
 "$STRIP" "$ROOT/usr/bin/rozsheets"
 

@@ -17,6 +17,7 @@
 
 == System ==
   [[uname]]    system name and version   [[date]]    date and time (TZ)
+  [[version]]  rozOS and package versions (`version`, `NAME --version`)
   [[echo]]     print text                [[clear]]   clear the screen
   [[sleep]]    wait some seconds         [[stty]]    console size
   [[kmon]]     kernel monitor            [[rozhelp]] this help viewer

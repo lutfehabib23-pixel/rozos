@@ -30,8 +30,9 @@ mkdir -p "$ROOT/usr/bin" "$ROOT/usr/src/roztube" "$ROOT/usr/share/apps" "$ROOT/u
          "$ROOT/usr/share/icons" "$ROOT/usr/share/doc/roztube"
 echo "  CC      roztube.c"
 $CC $CFLAGS -c "$SRC/roztube.c" -o "$WORK/obj/roztube.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/obj/roztube.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
+    build/libc/crt0.o "$APPVER_O" "$WORK/obj/roztube.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
     build/userland/lib/librozhttp.a build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/roztube"
 "$STRIP" "$ROOT/usr/bin/roztube"
 

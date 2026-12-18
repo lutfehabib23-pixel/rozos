@@ -113,14 +113,15 @@ echo "  CC      whisper.c"
 CFLAGS="-std=gnu99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
  -Ilibc/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
 $CC $CFLAGS -c ports/whisper/whisper.c -o "$WORK/whisper.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION-$PKGREL")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/whisper.o" build/libc/libc.a -lgcc -o "$ROOT/usr/bin/whisper"
+    build/libc/crt0.o "$APPVER_O" "$WORK/whisper.o" build/libc/libc.a -lgcc -o "$ROOT/usr/bin/whisper"
 "$STRIP" "$ROOT/usr/bin/whisper"
 
 echo "  CC      rozvoice.c"                       # ধাপ খ: জানালা
 $CC $CFLAGS -Iuserland/lib -c ports/whisper/rozvoice.c -o "$WORK/rozvoice.o"
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/rozvoice.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
+    build/libc/crt0.o "$APPVER_O" "$WORK/rozvoice.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
     build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozvoice"
 "$STRIP" "$ROOT/usr/bin/rozvoice"
 cp ports/whisper/rozvoice.app "$ROOT/usr/share/apps/rozvoice.app"
@@ -130,7 +131,7 @@ cp ports/whisper/rozvoice-help.txt "$ROOT/usr/share/help/rozvoice.txt"
 echo "  CC      rozy.c"                           # ধাপ ঙ: Rozy — ভয়েস কমান্ড
 $CC $CFLAGS -Iuserland/lib -c ports/whisper/rozy.c -o "$WORK/rozy.o"
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/rozy.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
+    build/libc/crt0.o "$APPVER_O" "$WORK/rozy.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a \
     build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozy"
 "$STRIP" "$ROOT/usr/bin/rozy"
 cp ports/whisper/rozy.app "$ROOT/usr/share/apps/rozy.app"

@@ -99,6 +99,11 @@ itself two seconds after the last sound.
 == Limits ==
 - Only one program at a time should play (no mixing yet).
 - No HDMI sound; recording takes one input at a time (no mixing).
+  Several programs can record at the same time (phase 36t: each reader
+  has its own place in the stream - e.g. Rozy listening while the sound
+  recorder records).
+- USB microphones (phase 36u): the microphone volume follows Settings >
+  Sound (slider 50 = 75 % of the microphone's range, 67 and up = full).
 - The volume is done in software (0-100 %); turn up the speakers too.
 - rozplay (1.2), ffplay (ffmpeg 7.1.6-3) and SDL programs (sdl3 3.4.8-1)
   play sound since phase 33d - `rozpkg upgrade`. SDL asks for a short

@@ -29,8 +29,9 @@ mkdir -p "$ROOT/usr/bin" "$ROOT/usr/src/gemini" "$ROOT/usr/share/apps" "$ROOT/us
          "$ROOT/usr/share/icons" "$ROOT/usr/share/doc/gemini"
 echo "  CC      gemini.c"
 $CC $CFLAGS -c "$SRC/gemini.c" -o "$WORK/obj/gemini.o"
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
-    build/libc/crt0.o "$WORK/obj/gemini.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a build/userland/lib/librozhttp.a \
+    build/libc/crt0.o "$APPVER_O" "$WORK/obj/gemini.o" build/userland/lib/librozui.a build/userland/lib/librozgfx.a build/userland/lib/librozhttp.a \
     build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/gemini"
 "$STRIP" "$ROOT/usr/bin/gemini"
 

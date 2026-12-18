@@ -92,3 +92,12 @@ go to the Trash - Files asks and then deletes it for ever.
 Kept in ~/.local/share/Trash (files/ and info/NAME.trashinfo with the old
 place and the date - the same layout as Linux desktops).
 The desktop's right-click "Delete..." and Images use the Trash too.
+
+== Spreadsheets (phase 36w) ==
+Double-click (or Open) on .rsh (rozSheets) and .xlsx (Excel) files opens
+rozSheets when it is installed (`rozpkg install rozsheets`); otherwise a
+message says how to install it. .csv files open in rozSheets when it is
+installed, otherwise in Notepad; right-click > Open with Notepad always
+works. Desktop icons do not follow this yet (they open Code).
+Right-click menus open upward when there is no room below the mouse, and
+a menu taller than the window scrolls with the wheel (arrows show more).

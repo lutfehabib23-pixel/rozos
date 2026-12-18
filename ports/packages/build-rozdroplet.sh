@@ -34,8 +34,9 @@ for c in rozdropletd noise rozdroplet rozdroplet_gui rmgfx; do
     echo "  CC      $c.c"
     $CC $CFLAGS -c "$SRC/$c.c" -o "$WORK/obj/$c.o"
 done
-$CC $LDF build/libc/crt0.o "$WORK/obj/rozdropletd.o" "$WORK/obj/noise.o" "$BEAR" build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozdropletd"
-$CC $LDF build/libc/crt0.o "$WORK/obj/rozdroplet.o" "$WORK/obj/rozdroplet_gui.o" "$WORK/obj/rmgfx.o" build/userland/lib/librozui.a \
+APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")   # ধাপ ৩৭ক: `NAME --version`
+$CC $LDF build/libc/crt0.o "$APPVER_O" "$WORK/obj/rozdropletd.o" "$WORK/obj/noise.o" "$BEAR" build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozdropletd"
+$CC $LDF build/libc/crt0.o "$APPVER_O" "$WORK/obj/rozdroplet.o" "$WORK/obj/rozdroplet_gui.o" "$WORK/obj/rmgfx.o" build/userland/lib/librozui.a \
     build/userland/lib/librozgfx.a build/libc/libm.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozdroplet"
 "$STRIP" "$ROOT/usr/bin/rozdropletd" "$ROOT/usr/bin/rozdroplet"
 
