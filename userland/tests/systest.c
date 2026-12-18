@@ -2643,6 +2643,8 @@ static void test_phase37b(void)
     while (f && fgets(buf, sizeof(buf), f)) if (strstr(buf, "gemma3-4b")) found = 1;
     if (f) pclose(f);
     check(found, "rozai: rozai models lists gemma3-4b");
+    check(access("/bin/rozaichat", X_OK) == 0 && access("/usr/share/apps/rozai.app", R_OK) == 0,
+          "rozai: the rozAI window is installed (Start > Tools)");
 }
 
 static void test_phase36a(void)

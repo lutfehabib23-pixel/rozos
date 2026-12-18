@@ -58,11 +58,17 @@ static void sleep_ms(long ms)
     nanosleep(&t, NULL);
 }
 
-/* ইঞ্জিনে সংযোগ; না চললে চালু করে (start = 0 হলে নয়) */
+/* ইঞ্জিনে সংযোগ; না চললে চালু করে (start = 0 হলে নয়)
+ * ৩৭গ: একবারই fork (আগে দুবার) — চালু হতে গিয়েই ইঞ্জিন বন্ধ হলে (ফাইল অর্ধেক বসানো, ভাঙা মডেল …) সাথে সাথে
+ * জানা যায়, ৬০ সেকেন্ড অপেক্ষা নয়। ইঞ্জিন পরে বন্ধ হলে zombie থাকে না: পরের ডাকে তুলে নেওয়া হয়। */
+static pid_t engine_pid;
+
 static int ai_connect(int start)
 {
-    int fd = try_connect(), i;
+    int fd, i;
     pid_t p;
+    if (engine_pid > 0 && waitpid(engine_pid, NULL, WNOHANG) == engine_pid) engine_pid = 0;
+    fd = try_connect();
     if (fd >= 0 || !start) {
         if (fd < 0) fail("the AI engine is not running", NULL);
         return fd;
@@ -71,20 +77,28 @@ static int ai_connect(int start)
         return fail("the AI engine is not installed - run: rozpkg install llama", NULL);
     p = fork();
     if (p < 0) return fail("cannot start the AI engine (fork)", NULL);
-    if (p == 0) {                                /* নাতি = ইঞ্জিন (zombie না রেখে) */
-        if (fork() != 0) _exit(0);
+    if (p == 0) {                                /* ইঞ্জিন — নিজের session-এ, টার্মিনাল থেকে আলাদা */
         setsid();
         {
             int nul = open("/dev/null", O_RDWR);
             if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
         }
+        for (i = 3; i < 256; i++) close(i);      /* প্রোগ্রামের খোলা ফাইল (জানালার সংযোগ …) ইঞ্জিনে নয় */
         execl(ROZAID_BIN, "rozaid", (char *)NULL);
         _exit(127);
     }
-    waitpid(p, NULL, 0);
+    engine_pid = p;
     for (i = 0; i < 300; i++) {                  /* ইঞ্জিন প্রথমে socket খোলে, তারপর মডেল লোড — ৬০ সেকেন্ড */
+        int st;
         sleep_ms(200);
         if ((fd = try_connect()) >= 0) return fd;
+        if (waitpid(p, &st, WNOHANG) == p) {     /* চালু হতে গিয়েই বন্ধ */
+            engine_pid = 0;
+            if ((fd = try_connect()) >= 0) return fd;   /* আরেকটা ইঞ্জিন আগেই চলছিল */
+            if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
+                return fail("the AI engine could not run - reinstall: rozpkg install llama", NULL);
+            return fail("the AI engine stopped while starting (see /tmp/rozaid.log)", NULL);
+        }
     }
     return fail("the AI engine did not start (see /tmp/rozaid.log)", NULL);
 }

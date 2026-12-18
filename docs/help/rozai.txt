@@ -10,6 +10,22 @@ GGUF files you download once.
   rozai                       chat in the terminal (/new = new chat, /quit)
   echo "fix: pritnf" | rozai -        the question from a pipe
 
+== The window: rozAI (phase 37c) ==
+Start > Tools > rozAI, or `rozaichat`. Answers appear while they are
+written, Bengali included; earlier chats are on the left (kept in
+~/.local/share/rozai/chats). Everything is an icon - rest the mouse on
+one to see its name:
+  (+)  new chat (Ctrl+N)            trash   delete a chat (on hover)
+  model name at the top: choose a downloaded model, or download one
+       (a progress bar shows the download), stop the engine
+  copy icons: the whole chat (top), one answer (under it, on hover)
+  microphone: speak, click again - the words go into the message
+       (needs the whisper package)
+  arrow: send (Enter; Shift+Enter = new line); X: stop the answer (Esc)
+If the engine or a model is missing, the window says so and offers to
+install the engine (in a terminal) or to download a model; it notices by
+itself when the engine is installed.
+
 == Models ==
   rozai models                the list; [downloaded], * = in use
   rozai use gemma4-e2b        choose (kept in ~/.config/rozai.conf)
@@ -56,5 +72,4 @@ package), rozai_stop. All in /usr/include/rozai.h. Even programs built
 with tcc can use it - the engine does the heavy work.
 
 == Coming next ==
-A chat window, search by meaning (sqlite-vec), text from pictures (OCR)
-and Face Swap. See also [[packages]] and [[rozpkg]].
+Search by meaning (sqlite-vec), text from pictures (OCR) and Face Swap. See also [[packages]] and [[rozpkg]].
