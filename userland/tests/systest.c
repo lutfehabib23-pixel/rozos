@@ -2669,6 +2669,7 @@ static void test_phase37d(void)
         check(access("/usr/share/help/rozocr.txt", R_OK) == 0 && got, "rozocr: help page and rozai_ocr() are installed");
     }
     check(access("/usr/share/help/faceswap.txt", R_OK) == 0, "faceswap: help page is installed");   /* ধাপ ৩৭চ */
+    check(access("/usr/share/help/sdk.txt", R_OK) == 0, "sdk: help page is installed");   /* ধাপ ৩৭ঝ */
 }
 
 static void test_phase36a(void)

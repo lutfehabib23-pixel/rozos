@@ -89,6 +89,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[sqlite]]          an SQL database in one file (sqlite3, -lsqlite3)
   [[binutils]]        GNU as, ld, ar, objdump ... inside rozOS
   [[gcc]]             GCC and G++ (C/C++) inside rozOS
+  [[sdk]]             build rozOS programs on Windows or Linux (compiler kit)
   [[rozword]]         word processor like Word (rozpkg install rozword)
   [[rozpdf]]          PDF reader, Bangla too (rozpkg install rozpdf)
   [[rozplay]]         video player: MP4, MKV, WebM ... (rozpkg install rozplay)

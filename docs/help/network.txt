@@ -46,7 +46,8 @@ There is no firewall and no IPv6 yet.
 == Real PC (Realtek) ==
 On a real PC plug in the cable before booting; the router gives the
 address by DHCP and the taskbar's network icon loses its red slash.
-Wi-Fi and 2.5G cards (RTL8125) are not supported yet.
+2.5G cards (RTL8125) are not supported yet. Wi-Fi: USB dongles with the
+Realtek RTL8188EU chip work (help wifi); other Wi-Fi chips not yet.
 If there is no network, run `kmon` then `nic`: it shows the chip (XID),
 its registers, the link (PHYstatus, BMCR/BMSR) and the driver's init
 log. If no driver is active it lists the PCI network devices instead.

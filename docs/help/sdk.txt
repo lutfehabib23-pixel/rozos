@@ -1,0 +1,37 @@
+# sdk - build rozOS programs on Windows or Linux (phase 37i)
+The rozOS SDK is a compiler kit for your other computer: GCC (C, C++) that
+makes rozOS programs, with rozOS's headers and libraries inside - rozlibc,
+librozgfx, librozui, librozhttp, librozai, zlib, Lua, SDL3/SDL2 and TinyGL
+(OpenGL 1.x). Write and build on Windows or Linux, run the result here.
+
+== Get it ==
+From the rozOS packages release (the same place rozpkg downloads from):
+  rozos-sdk-VERSION-windows-x86_64.zip     Windows 10/11 (64-bit)
+  rozos-sdk-VERSION-linux-x86_64.tar.xz    Linux and WSL (x86_64)
+Unpack anywhere - no installer. Its README.txt explains everything.
+Windows: double-click rozos-env.bat. Linux/WSL: source rozos-env.sh.
+
+== Build on the PC ==
+  x86_64-rozos-gcc hello.c -o hello
+  x86_64-rozos-g++ hello.cpp -o hello_cpp
+  x86_64-rozos-gcc win.c -lrozgfx -lm -o win                (a window)
+  x86_64-rozos-gcc game.c -lSDL3 -lGL -lrozgfx -lm -o game  (SDL + OpenGL)
+The same commands as rozOS's own gcc (help gcc), just with the
+x86_64-rozos- prefix. CMake: cmake/rozos-toolchain.cmake in the kit.
+
+== Bring it here (USB stick) ==
+  1. On the PC copy the program onto a USB stick (FAT32 or exFAT).
+  2. Plug it in here - it appears as /mnt/usb (Files: Disks /mnt).
+  3. cp /mnt/usb/hello ~/hello && chmod +x ~/hello && ~/hello
+     (or run it straight from the stick: /mnt/usb/hello)
+  4. umount /mnt/usb, then pull the stick out.
+
+== Good to know ==
+  - Programs are static: one file, nothing else to copy (except the data
+    files your program opens itself).
+  - Use the kit that matches your rozOS version. A program built with an
+    older kit keeps running on a newer rozOS.
+  - Windows headers (windows.h) and X11 do not exist for rozOS - use
+    librozgfx or SDL for windows and graphics.
+
+See also: help gcc, help sdl, help opengl, help usb
