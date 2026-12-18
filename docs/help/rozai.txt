@@ -1,0 +1,60 @@
+# rozai - AI on your own PC (phase 37b)
+Chat with a language model that runs on this computer: no internet, no key,
+nothing leaves the PC. The engine is llama.cpp (package), the models are
+GGUF files you download once.
+
+== Start ==
+  rozpkg install llama        the engine (rozaid), once
+  rozai pull gemma3-4b        a model, once (2.5 GB from Hugging Face)
+  rozai "Write a haiku about rain"
+  rozai                       chat in the terminal (/new = new chat, /quit)
+  echo "fix: pritnf" | rozai -        the question from a pipe
+
+== Models ==
+  rozai models                the list; [downloaded], * = in use
+  rozai use gemma4-e2b        choose (kept in ~/.config/rozai.conf)
+  rozai rm gemma3-1b          delete a downloaded model
+In the list (/usr/share/rozai/models.txt):
+  gemma3-4b    Gemma 3 4B  - medium, the default        2.5 GB, ~4 GB RAM
+  gemma4-e2b   Gemma 4 E2B - medium, newer               3.4 GB, ~5 GB RAM
+  gemma3-1b    Gemma 3 1B  - small and fast              0.8 GB, ~1.5 GB RAM
+Any other GGUF model works too:
+  rozai pull https://huggingface.co/OWNER/REPO/resolve/main/FILE.gguf
+  rozai pull hf:OWNER/REPO/FILE.gguf
+  rozai use /home/me/my-model.gguf
+Models live in /var/lib/rozai/models. Some Hugging Face models need a
+login: accept the license on huggingface.co, make a token (Settings >
+Access Tokens) and put  hf_token=hf_...  in ~/.config/rozai.conf.
+Gemma is under Google's Gemma Terms of Use (ai.google.dev/gemma/terms).
+
+== The engine (rozaid) ==
+One engine holds the model in memory for every program. The first
+question starts it (loading a 2.5 GB model takes a few seconds), and it
+stops by itself after 10 idle minutes, freeing the RAM. `rozai stop`
+stops it now, `rozai info` shows the model, context and threads. It uses
+all CPU cores; on a CPU with AVX2 (most PCs since 2015) it is several
+times faster than in QEMU. Log: /tmp/rozaid.log
+Settings in ~/.config/rozai.conf:
+  model=gemma3-4b    ctx=4096 (tokens the model remembers)
+  threads=0 (0 = all cores)    idle=10 (minutes; 0 = never stop)
+A long chat that no longer fits in ctx forgets its oldest messages.
+
+== In your own programs (C, librozai) ==
+  #include <rozai.h>          link: tcc prog.c -lrozai   (gcc too)
+  char *a = rozai_ask("What is a kernel?");    /* NULL: rozai_error() */
+  puts(a); free(a);
+A chat with several messages, the answer piece by piece:
+  static int show(const char *piece, int len, void *ud)
+  { fwrite(piece, 1, len, stdout); fflush(stdout); return 0; }   /* 1 = stop */
+  rozai_msg m[2] = { { "system", "Answer in one sentence." },
+                     { "user", "Why is the sky blue?" } };
+  rozai_opts o = { 200, 0.7f, 0 };       /* max tokens, temperature, seed */
+  rozai_chat(m, 2, &o, show, NULL);
+Also: rozai_embed (text -> vector, for search), rozai_info, rozai_load
+(another model), rozai_transcribe (speech -> text with the whisper
+package), rozai_stop. All in /usr/include/rozai.h. Even programs built
+with tcc can use it - the engine does the heavy work.
+
+== Coming next ==
+A chat window, search by meaning (sqlite-vec), text from pictures (OCR)
+and Face Swap. See also [[packages]] and [[rozpkg]].

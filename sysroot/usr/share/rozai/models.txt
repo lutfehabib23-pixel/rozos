@@ -1,0 +1,6 @@
+# rozOS — librozai-র মডেলের তালিকা (ধাপ ৩৭খ): rozai models / rozai pull NAME
+# প্রতি লাইনে: নাম  ফাইল  মাপ  ঠিকানা  বিবরণ...    (প্রথম নামানো মডেলই ডিফল্ট, ক্রম অনুযায়ী)
+# তালিকার বাইরে: rozai pull https://.../x.gguf   বা   rozai pull hf:REPO/FILE.gguf   বা নিজের .gguf: rozai use /path/x.gguf
+gemma3-4b  gemma-3-4b-it-Q4_K_M.gguf   2.5GB https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf   Gemma 3 4B (Google) - medium, the default; good answers, needs ~4 GB RAM
+gemma4-e2b gemma-4-E2B-it-Q4_K_M.gguf  3.4GB https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf  Gemma 4 E2B (Google) - medium, newer; needs ~5 GB RAM
+gemma3-1b  gemma-3-1b-it-Q4_K_M.gguf   806MB https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf   Gemma 3 1B (Google) - small and fast, simpler answers; ~1.5 GB RAM

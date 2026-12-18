@@ -180,7 +180,11 @@ ROZCREF_A    := $(USER_BUILD)/lib/librozcref.a
 ROZLOCK_SRCS := userland/lib/rozlock.c
 ROZLOCK_OBJS := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZLOCK_SRCS))
 ROZLOCK_A    := $(USER_BUILD)/lib/librozlock.a
-USER_LIBS    := $(ROZHTTP_A) $(ROZUI_A) $(ROZGAME_A) $(ROZCREF_A) $(ROZLOCK_A) $(ROZGFX_A)
+# ধাপ ৩৭খ: librozai — নিজের পিসিতে AI (rozaid ইঞ্জিনের সাথে Unix socket-এ; ইঞ্জিন "llama" প্যাকেজে)
+ROZAI_SRCS   := userland/lib/rozai.c
+ROZAI_OBJS   := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZAI_SRCS))
+ROZAI_A      := $(USER_BUILD)/lib/librozai.a
+USER_LIBS    := $(ROZHTTP_A) $(ROZUI_A) $(ROZGAME_A) $(ROZCREF_A) $(ROZLOCK_A) $(ROZAI_A) $(ROZGFX_A)
 ifeq ($(HAVE_BEARSSL),1)
   USER_CFLAGS += -DROZOS_HAVE_BEARSSL -I$(BEARSSL_SRC)/inc
   USER_LIBS += $(BEARSSL_A)
@@ -193,9 +197,9 @@ CA_EXTRA     ?=
 CA_PEM       := $(BUILD)/ssl/certs.pem
 # TCC দিয়ে rozOS-এর ভেতরে https প্রোগ্রাম লেখার জন্য: /usr/lib + /usr/include-এ বসে
 # (debug তথ্য ছাড়া কপি — libbearssl.a 4.5 MB থেকে অনেক ছোট হয়)
-DEV_LIBS     := $(BUILD)/devlib/librozhttp.a $(BUILD)/devlib/librozgfx.a $(BUILD)/devlib/librozui.a $(BUILD)/devlib/librozgame.a $(BUILD)/devlib/librozcref.a $(BUILD)/devlib/librozlock.a $(if $(HAVE_BEARSSL),$(BUILD)/devlib/libbearssl.a) \
+DEV_LIBS     := $(BUILD)/devlib/librozhttp.a $(BUILD)/devlib/librozgfx.a $(BUILD)/devlib/librozui.a $(BUILD)/devlib/librozgame.a $(BUILD)/devlib/librozcref.a $(BUILD)/devlib/librozlock.a $(BUILD)/devlib/librozai.a $(if $(HAVE_BEARSSL),$(BUILD)/devlib/libbearssl.a) \
                 $(if $(wildcard ports/lua/src/lua.h),$(BUILD)/devlib/liblua.a) $(if $(wildcard ports/zlib/src/zlib.h),$(BUILD)/devlib/libz.a)
-DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
+DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h userland/lib/rozai.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
 
 # ধাপ ১১: kernel-এর সোর্স rozOS-এর /usr/src/rozos-এ — ভেতরে `make` (pdpmake + tcc) দিয়ে বিল্ড।
 # সেখানকার Makefile হোস্টে toolchain/gen-kernel-mk.sh বানায় (ফাইলের তালিকা এখানের সাথে মেলে)।
@@ -338,7 +342,7 @@ AI_GAMES_DOC := $(BUILD)/rozos-for-games-ai.txt
 AI_SYS_DOC   := $(BUILD)/rozos-for-system-ai.txt
 AI_DOC       := $(AI_GAMES_DOC) $(AI_SYS_DOC)
 AI_GAMES_HDR := userland/lib/rozgame.h userland/lib/rozgfx.h userland/lib/rozui.h
-AI_SYS_HDR   := userland/lib/rozui.h userland/lib/rozgfx.h userland/lib/rozglyph.h libc/include/rozos.h
+AI_SYS_HDR   := userland/lib/rozui.h userland/lib/rozgfx.h userland/lib/rozglyph.h userland/lib/rozai.h libc/include/rozos.h
 AI_GAMES_REF := $(filter $(addprefix docs/cref/,00-% 10-% 11-% 12-% 13-% 14-% 15-% 23-% 30-% 31-% 32-% 34-%),$(CREF_FILES))
 AI_SYS_REF   := $(filter-out $(addprefix docs/cref/,32-% 34-%),$(CREF_FILES))
 EXAMPLE_SRC_FILES := userland/bin/smptest.c
@@ -509,6 +513,11 @@ $(ROZLOCK_A): $(ROZLOCK_OBJS)
 	@echo "  AR      $@"
 	@rm -f $@
 	@$(USER_AR) rcs $@ $(ROZLOCK_OBJS)
+
+$(ROZAI_A): $(ROZAI_OBJS)
+	@echo "  AR      $@"
+	@rm -f $@
+	@$(USER_AR) rcs $@ $(ROZAI_OBJS)
 
 # ধাপ ২৯গ: Mbed TLS আর zlib-এর inflate অংশ librozhttp.a-র ভেতরে (gzip/deflate উত্তর খোলা)
 ROZHTTP_ZOBJS := $(if $(HAVE_ZLIB),$(addprefix $(ZLIB_BUILD)/,inflate.o inftrees.o inffast.o zutil.o adler32.o crc32.o))
@@ -769,6 +778,10 @@ $(BUILD)/devlib/librozlock.a: $(ROZLOCK_A)
 	@mkdir -p $(dir $@)
 	@strip --strip-debug -o $@ $<
 
+$(BUILD)/devlib/librozai.a: $(ROZAI_A)
+	@mkdir -p $(dir $@)
+	@strip --strip-debug -o $@ $<
+
 $(BUILD)/devlib/libbearssl.a: $(BEARSSL_A)
 	@mkdir -p $(dir $@)
 	@echo "  STRIP   $@"
@@ -918,7 +931,7 @@ disk-check: $(DISK)
 # ভেতরে লেখা বাকি সব ফাইল থাকে। QEMU চলার সময় চালাবেন না।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -953,6 +966,8 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   echo "write sysroot/usr/share/autostart/rozbtd.app /usr/share/autostart/rozbtd.app"; \
 	   echo "rm /usr/share/autostart/rozwifid.app"; \
 	   echo "write sysroot/usr/share/autostart/rozwifid.app /usr/share/autostart/rozwifid.app"; \
+	   echo "mkdir /usr/share/rozai"; echo "rm /usr/share/rozai/models.txt"; \
+	   echo "write sysroot/usr/share/rozai/models.txt /usr/share/rozai/models.txt"; \
 	   echo "mkdir /lib"; echo "mkdir /lib/firmware"; echo "mkdir /lib/firmware/rtlwifi"; \
 	   for f in rtl8188eufw.bin LICENSE.txt; do echo "rm /lib/firmware/rtlwifi/$$f"; \
 	   echo "write sysroot/lib/firmware/rtlwifi/$$f /lib/firmware/rtlwifi/$$f"; done; \

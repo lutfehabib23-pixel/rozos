@@ -2305,6 +2305,7 @@ static int file_has(const char *path, const char *a, const char *b)
 /* ধাপ ৩৬ক: WiFi — প্রোগ্রাম আর RTL8188EU firmware আছে (ডোঙ্গল ছাড়া এর বেশি দেখা যায় না) */
 static void test_phase36a(void);
 static void test_phase37a(void);
+static void test_phase37b(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2604,6 +2605,7 @@ int main(int argc, char **argv)
     test_phase36a();                             /* ধাপ ৩৬ক */
     test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
     test_phase37a();                             /* ধাপ ৩৭ক */
+    test_phase37b();                             /* ধাপ ৩৭খ */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
 }
@@ -2627,6 +2629,20 @@ static void test_phase37a(void)
     f = popen("/bin/uname -a", "r");                 /* সাধারণ আর্গুমেন্ট আগের মতো (--version শুধু একা হলে) */
     if (f) { if (!fgets(buf, sizeof(buf), f)) buf[0] = '\0'; pclose(f); }
     check(!strncmp(buf, "rozOS", 5), "--version: other arguments work as before (uname -a)");
+}
+
+/* ধাপ ৩৭খ: rozai — মডেলের তালিকা আছে, rozai models চলে (ইঞ্জিন/মডেল ছাড়াও) */
+static void test_phase37b(void)
+{
+    char buf[256];
+    int found = 0;
+    FILE *f;
+    check(access("/usr/share/rozai/models.txt", R_OK) == 0 && access("/usr/include/rozai.h", R_OK) == 0,
+          "rozai: model list and rozai.h are installed");
+    f = popen("/bin/rozai models", "r");
+    while (f && fgets(buf, sizeof(buf), f)) if (strstr(buf, "gemma3-4b")) found = 1;
+    if (f) pclose(f);
+    check(found, "rozai: rozai models lists gemma3-4b");
 }
 
 static void test_phase36a(void)
