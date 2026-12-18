@@ -116,7 +116,8 @@ static int cmd_models(void)
     printf("models (rozai pull NAME, rozai use NAME):\n");
     for (i = 0; i < n; i++) {
         int dl = downloaded(e[i].file), use = cur[0] && (!strcmp(cur, e[i].id) || !strcmp(cur, e[i].file));
-        printf(" %c %-11s %-6s %s %s\n", use ? '*' : ' ', e[i].id, e[i].size, dl ? "[downloaded]" : "            ", e[i].desc);
+        printf(" %c %-14s %-6s %s %s\n", use ? '*' : ' ', e[i].id, e[i].size, dl ? "[downloaded]" : "            ", e[i].desc);
+        if (rozai_is_embed_model(e[i].file) && dl) printf("                  (search model: used by rozsearch, not for chat)\n");   /* ৩৭ঘ */
     }
     d = opendir(MODELS_DIR);                     /* তালিকার বাইরের নামানো ফাইল */
     while (d && (de = readdir(d))) {
@@ -203,7 +204,10 @@ static int cmd_pull(const char *what)
     }
     if (rename(part, path) < 0) { fprintf(stderr, "rozai: cannot rename %s\n", part); return 1; }
     printf("\nsaved %s (%ld MB)\n", path, r.bytes / (1024 * 1024));
-    printf("use it: rozai use %s     then: rozai \"Hello!\"\n", file);
+    if (rozai_is_embed_model(file))              /* ধাপ ৩৭ঘ: খোঁজার মডেল — চ্যাটে নয় */
+        printf("this is the search model - search by meaning can use it now: rozsearch index, rozsearch \"QUERY\"\n");
+    else
+        printf("use it: rozai use %s     then: rozai \"Hello!\"\n", file);
     return 0;
 }
 
@@ -220,6 +224,11 @@ static int cmd_use(const char *what)
     }
     if (known < 0) { fprintf(stderr, "rozai: %s is not downloaded yet - rozai pull %s\n", what, what); return 1; }
     if (!known) { fprintf(stderr, "rozai: no model %s (rozai models)\n", what); return 1; }
+    {                                            /* ধাপ ৩৭ঘ: খোঁজার মডেল চ্যাটের জন্য নয় */
+        int emb = rozai_is_embed_model(what);
+        for (i = 0; i < n; i++) if (!strcmp(what, e[i].id) && rozai_is_embed_model(e[i].file)) emb = 1;
+        if (emb) { fprintf(stderr, "rozai: %s is the search model (rozsearch uses it by itself), not a chat model\n", what); return 1; }
+    }
     if (conf_set("model", what) < 0) { fprintf(stderr, "rozai: cannot write ~/.config/rozai.conf\n"); return 1; }
     printf("model: %s\n", what);
     {

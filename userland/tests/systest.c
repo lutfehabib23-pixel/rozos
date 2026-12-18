@@ -2306,6 +2306,7 @@ static int file_has(const char *path, const char *a, const char *b)
 static void test_phase36a(void);
 static void test_phase37a(void);
 static void test_phase37b(void);
+static void test_phase37d(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2606,6 +2607,7 @@ int main(int argc, char **argv)
     test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
     test_phase37a();                             /* ধাপ ৩৭ক */
     test_phase37b();                             /* ধাপ ৩৭খ */
+    test_phase37d();                             /* ধাপ ৩৭ঘ */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
 }
@@ -2645,6 +2647,18 @@ static void test_phase37b(void)
     check(found, "rozai: rozai models lists gemma3-4b");
     check(access("/bin/rozaichat", X_OK) == 0 && access("/usr/share/apps/rozai.app", R_OK) == 0,
           "rozai: the rozAI window is installed (Start > Tools)");
+}
+
+/* ধাপ ৩৭ঘ: অর্থ দিয়ে খোঁজা — খোঁজার মডেল তালিকায়, help পাতা আছে */
+static void test_phase37d(void)
+{
+    char buf[512];
+    int found = 0;
+    FILE *f = popen("/bin/rozai models", "r");
+    while (f && fgets(buf, sizeof(buf), f)) if (strstr(buf, "embeddinggemma")) found = 1;
+    if (f) pclose(f);
+    check(found, "rozsearch: rozai models lists the search model (embeddinggemma)");
+    check(access("/usr/share/help/rozsearch.txt", R_OK) == 0, "rozsearch: help page is installed");
 }
 
 static void test_phase36a(void)

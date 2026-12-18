@@ -1,0 +1,56 @@
+# rozsearch - search your files by meaning (phase 37d)
+Find a file by what it is about, not only by its name: "tax papers 2025"
+finds the note that talks about your taxes, "cat pictures" finds
+cat_on_sofa.jpg. Local AI does it (the EmbeddingGemma model): nothing
+leaves the computer.
+
+== Start ==
+  rozpkg update && rozpkg install llama   the engine (rozsearch comes with it)
+  rozai pull embeddinggemma               the search model, once (334 MB)
+  rozsearch "cat pictures"                search (the first time it builds
+                                          the index in the background)
+
+== Where ==
+  Files: the box "Search by meaning" right of the Location box - type,
+         press Enter. Click a result to open it; the folder icon on a
+         result shows it in its folder. Esc closes the list.
+  Search on the taskbar: type at least 3 letters; after a short pause the
+         files found by meaning appear under "By meaning", with the
+         matching text on the right.
+  Terminal: rozsearch QUERY (or rozsearch search -n 20 QUERY).
+Typing Bengali works in Files and in the terminal; the taskbar box takes
+English letters only.
+
+== The index ==
+Your home folder is read once into an index
+(~/.local/share/rozai/search.db, SQLite with sqlite-vec); after that only
+new and changed files are read. A search starts an update in the
+background when the index is older than 15 minutes. The first index of a
+big home folder can take a while (every piece of text goes through the
+model; it uses half of the CPU cores so the PC stays usable) - searching
+works meanwhile with what is already in.
+  rozsearch index            update now (shows the progress)
+  rozsearch index ~/Notes    only one folder inside home
+  rozsearch status           how many files, when last updated
+  rozsearch exclude ~/Big    leave a folder out (include ~/Big = back in)
+  rozsearch excluded         the list (kept in ~/.config/rozsearch.conf)
+  rozsearch forget           delete the index (your files stay)
+What is read: the name and kind of every file and folder, and the text
+of text files: the beginning (up to 6 KB) of writing - txt, md, html ...,
+the first lines of code, settings and data files (c, py, json, csv ...).
+Pictures, PDF and Word files are found by their name and kind for now;
+their content comes in a later phase (text from pictures, OCR).
+
+== Safety ==
+rozsearch only reads, never changes a file. It stays inside your home
+folder and never reads hidden files or folders (names starting with .),
+links, or other disks (NVMe, pen drives, /mnt). At most 20000 files.
+
+== How it works ==
+Every piece of text becomes a list of 768 numbers (a vector) that holds
+its meaning; similar meanings give close vectors. Your question becomes a
+vector too, and the closest pieces are the results (the % is how close).
+For programs: rozai_embed_ex(text, ROZAI_EMBED_SEARCH, v, 768) in
+librozai ([[rozai]]), and SQLite ([[sqlite]]) with sqlite-vec
+(MIT/Apache-2.0, built into rozsearch).
+See also [[rozai]], [[filemanager]], [[desktop]].

@@ -3300,7 +3300,7 @@ static void pin_click(int p, int right)
 #define SR_MAX   40
 #define SR_ROW   34
 #define FIDX_MAX 4000
-struct sres { int kind, app; char path[256]; };      /* kind 0 = অ্যাপ, 1 = ফাইল, 2 = ফোল্ডার */
+struct sres { int kind, app; char path[256]; int isdir, score; char snip[100]; };   /* kind 0 = অ্যাপ, 1 = ফাইল, 2 = ফোল্ডার, 3 = অর্থে মেলা (৩৭ঘ) */
 static struct sres sr[SR_MAX];
 static int sr_n, sr_sel, sr_top, srch_x, srch_y, srch_w, srch_h;
 static int fidx_step(int budget_ms);
@@ -3309,6 +3309,109 @@ static unsigned char fidx_dir[FIDX_MAX];
 static int fidx_n;
 static long fidx_ms;
 static gfx_surface *srch_acr;
+
+/* ধাপ ৩৭ঘ: অর্থ দিয়ে খোঁজা — লেখা থামার ~০.৭ সেকেন্ড পরে পেছনে `rozsearch search --plain` (llama প্যাকেজ);
+ * ফল পাইপে আসে, rozwm আটকায় না। নামে মেলাগুলোর পরে "By meaning" দলে। */
+#define SEM_MAX 6
+static struct sres sem[SEM_MAX];
+static int sem_n, sem_fd = -1, sem_len;
+static pid_t sem_pid;
+static long sem_due, sem_t0;
+static char sem_q[48], sem_buf[4096], sem_msg[120];
+
+static void sem_cancel(void)
+{
+    if (sem_fd >= 0) { close(sem_fd); sem_fd = -1; }
+    if (sem_pid > 0) { kill(sem_pid, SIGKILL); sem_pid = 0; }        /* বাকিটা waitpid(-1)-এ */
+    sem_due = 0;
+}
+
+static void sem_start(void)
+{
+    int pfd[2];
+    pid_t pid;
+    sem_due = 0;
+    if (access("/usr/bin/rozsearch", X_OK) != 0) { sem_msg[0] = 0; return; }   /* ইঞ্জিন বসানো নেই — চুপচাপ */
+    if (pipe(pfd) < 0) return;
+    pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return; }
+    if (pid == 0) {
+        int fd;
+        setsid();
+        dup2(pfd[1], 1);
+        fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) { dup2(fd, 0); dup2(fd, 2); }
+        for (fd = 3; fd < 64; fd++) close(fd);
+        setenv("ROZWM_SERVER", "0", 1);
+        execl("/usr/bin/rozsearch", "rozsearch", "search", "--plain", "-n", "6", "--", sq, (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[1]);
+    fcntl(pfd[0], F_SETFL, fcntl(pfd[0], F_GETFL) | O_NONBLOCK);
+    sem_fd = pfd[0];
+    sem_pid = pid;
+    sem_len = 0;
+    sem_n = 0;
+    sem_msg[0] = 0;
+    sem_t0 = now_ms();
+    snprintf(sem_q, sizeof(sem_q), "%s", sq);
+}
+
+static void sem_parse(void)
+{
+    char *line = sem_buf, *nl;
+    sem_buf[sem_len] = 0;
+    while ((nl = strchr(line, '\n'))) {
+        char *f[4] = { line, NULL, NULL, NULL }, *c;
+        int k = 1;
+        *nl = 0;
+        for (c = line; *c && k < 4; c++) if (*c == '\t') { *c = 0; f[k++] = c + 1; }
+        if (f[0][0] == 'R' && k >= 3 && sem_n < SEM_MAX && f[2][0] == '/') {
+            struct stat st;
+            struct sres *r = &sem[sem_n];
+            memset(r, 0, sizeof(*r));
+            r->kind = 3; r->app = -1;
+            r->score = atoi(f[1]);
+            snprintf(r->path, sizeof(r->path), "%s", f[2]);
+            snprintf(r->snip, sizeof(r->snip), "%s", k >= 4 ? f[3] : "");
+            r->isdir = stat(r->path, &st) == 0 && S_ISDIR(st.st_mode);
+            sem_n++;
+        } else if (f[0][0] == 'I' && k >= 2) {
+            snprintf(sem_msg, sizeof(sem_msg), "%s", f[1]);
+        } else if (f[0][0] == 'E' && k >= 3) {
+            if (!strcmp(f[1], "nomodel")) snprintf(sem_msg, sizeof(sem_msg), "Search by meaning needs the search model: rozai pull embeddinggemma");
+            else if (!strcmp(f[1], "noengine")) snprintf(sem_msg, sizeof(sem_msg), "Search by meaning: the AI engine could not start");
+            else snprintf(sem_msg, sizeof(sem_msg), "%s", f[2]);
+        }
+        line = nl + 1;
+    }
+}
+
+/* প্রতি ঘুরে: 1 = ফল এল (তালিকা নতুন করে) */
+static int sem_poll(void)
+{
+    long t = now_ms();
+    if (sem_due && t >= sem_due && sem_fd < 0) sem_start();
+    if (sem_fd < 0) return 0;
+    for (;;) {
+        ssize_t n = read(sem_fd, sem_buf + sem_len, sizeof(sem_buf) - 1 - (size_t)sem_len);
+        if (n > 0) { sem_len += (int)n; if (sem_len >= (int)sizeof(sem_buf) - 1) n = 0; else continue; }
+        if (n == 0) {                                              /* শেষ */
+            close(sem_fd);
+            sem_fd = -1;
+            sem_pid = 0;
+            sem_parse();
+            return 1;
+        }
+        break;                                                     /* এখনো আসছে (EAGAIN) */
+    }
+    if (t - sem_t0 > 30000) {                                      /* খুব দেরি — থামা */
+        sem_cancel();
+        snprintf(sem_msg, sizeof(sem_msg), "Search by meaning took too long");
+        return 1;
+    }
+    return 0;
+}
 
 /* ফাইলের তালিকা অল্প অল্প করে (প্রতি ঘুরে ~১০ ms) — প্যানেল সাথে সাথে খোলে, ফাইলের ফল পরে আসতে থাকে */
 #define FQ_MAX 700
@@ -3398,6 +3501,13 @@ static void srch_filter(void)
             }
         }
     }
+    if (!strcmp(sem_q, sq)) {                                 /* ধাপ ৩৭ঘ: অর্থে মেলা — নামে আগেই পাওয়া গেলে বাদ */
+        for (i = 0; i < sem_n && sr_n < SR_MAX; i++) {
+            int k, dup = 0;
+            for (k = 0; k < sr_n; k++) if (sr[k].kind && !strcmp(sr[k].path, sem[i].path)) dup = 1;
+            if (!dup) sr[sr_n++] = sem[i];
+        }
+    }
 }
 
 static void srch_geometry(void)
@@ -3419,6 +3529,8 @@ static void srch_show(int on)
     if (srch_open) srch_damage();
     srch_open = on;
     if (srch_acr) { gfx_surface_free(srch_acr); srch_acr = NULL; }
+    sem_cancel();                                             /* ধাপ ৩৭ঘ */
+    sem_n = 0; sem_q[0] = 0; sem_msg[0] = 0;
     if (!on) return;
     if (menu_open) open_menu(0);
     set_tip("", 0);
@@ -3445,7 +3557,7 @@ static void sr_icon(const struct sres *r, int x, int y, int size)
         ui_draw_icon(S, x, y, size, a->icon, !strcmp(a->icon, "code") ? 'e' : !strcmp(a->icon, "files") ? 'f' : a->window ? 'g' : 't');
     } else {
         char k = 'd';
-        const char *img = ui_file_icon(sr_name(r), r->kind == 2, 0, &k);
+        const char *img = ui_file_icon(sr_name(r), r->kind == 2 || (r->kind == 3 && r->isdir), 0, &k);
         ui_draw_icon(S, x, y, size, img, k);
     }
 }
@@ -3459,7 +3571,8 @@ static void srch_activate(int i)
     if (r.kind == 0) {
         if (apps[r.app].window) spawn(apps[r.app].run);
         else spawn_terminal(apps[r.app].run, apps[r.app].wait);
-    } else open_by_type(r.path, r.kind == 2, r.kind == 1 && is_picture(r.path));
+    } else if (r.kind == 3) open_by_type(r.path, r.isdir, !r.isdir && is_picture(r.path));   /* ৩৭ঘ */
+    else open_by_type(r.path, r.kind == 2, r.kind == 1 && is_picture(r.path));
 }
 
 /* বাঁয়ের তালিকার k-তম সারির y (শিরোনাম "Best match"/"Apps"/"Files" বাদ দিয়ে); −1 = দেখা যায় না */
@@ -3474,6 +3587,35 @@ static int sr_row_y(int k)
         if (i == 0 && sr_top == 0) y += 4;
     }
     return -1;
+}
+
+/* ধাপ ৩৭ঘ: লেখা w চওড়ায় ভেঙে (শব্দের ফাঁকে, UTF-8 না কেটে) সর্বোচ্চ maxl লাইন */
+static void sem_wrap(int x, int y, int w, const char *p, uint32_t col, int maxl)
+{
+    int line;
+    for (line = 0; line < maxl && *p; line++) {
+        char buf[128];
+        int n = 0, fit = 0, sp = 0;
+        while (p[n] && n < (int)sizeof(buf) - 5) {
+            unsigned char c = (unsigned char)p[n];
+            int cl = (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1, j;
+            for (j = 0; j < cl && p[n + j]; j++) buf[n + j] = p[n + j];
+            if (j < cl) break;
+            buf[n + cl] = 0;
+            if (gfx_text_width(NULL, buf) > w) break;
+            n += cl;
+            fit = n;
+            if (c == ' ') sp = n;
+        }
+        if (!fit) break;
+        if (p[fit] && sp && line + 1 < maxl) fit = sp;           /* শব্দের মাঝে নয় (শেষ লাইন বাদে) */
+        buf[fit] = 0;
+        gfx_set_clip(S, x, y + line * 20, w, 20);
+        gfx_text(S, NULL, x, y + line * 20, buf, col);
+        gfx_reset_clip(S);
+        p += fit;
+        while (*p == ' ') p++;
+    }
 }
 
 static void draw_search(void)
@@ -3504,6 +3646,12 @@ static void draw_search(void)
     lw = srch_w * 52 / 100;
     rx = srch_x + lw;
     gfx_vline(S, rx, srch_y + 12, srch_h - 24, mc.border);
+    if (sq_len >= 3 && (sem_fd >= 0 || sem_due || sem_msg[0])) {   /* ধাপ ৩৭ঘ: অর্থ দিয়ে খোঁজার খবর (নিচে) */
+        if (sem_fd >= 0 || sem_due) {                         /* ডান পাশের নিচে */
+            ug_glyph(S, UG_SEARCH, rx + 20, srch_y + srch_h - 29, 16, mc.dim);
+            gfx_text(S, NULL, rx + 42, srch_y + srch_h - 28, "Searching by meaning...", mc.dim);
+        } else sem_wrap(rx + 20, srch_y + srch_h - 48, srch_w - lw - 40, sem_msg, mc.dim, 2);
+    }
     if (!sr_n) {
         gfx_text(S, NULL, srch_x + 22, srch_y + 22, "No results", mc.text);
         gfx_text(S, NULL, srch_x + 22, srch_y + 46, "Try another name.", mc.dim);
@@ -3515,7 +3663,7 @@ static void draw_search(void)
                                    (sr[i].kind == 2) != (sr[i - 1].kind == 2);
         if (y < 0) break;
         if (hdr) gfx_text(S, NULL, srch_x + 22, y - 21, i == 0 ? "Best match" : sr[i].kind == 0 ? "Apps" :
-                          sr[i].kind == 2 ? "Folders" : "Files", mc.text);
+                          sr[i].kind == 2 ? "Folders" : sr[i].kind == 3 ? "By meaning" : "Files", mc.text);
         if (i == sr_sel) ug_fill_rrect(S, srch_x + 12, y, lw - 22, SR_ROW - 2, 5, mc.hover);
         sr_icon(&sr[i], srch_x + 22, y + (SR_ROW - 2 - 24) / 2, 24);
         gfx_set_clip(S, srch_x + 54, y, lw - 66, SR_ROW);
@@ -3525,7 +3673,7 @@ static void draw_search(void)
     if (sr_sel >= 0 && sr_sel < sr_n) {                      /* ডানে বাছাই করাটা বড় করে */
         const struct sres *r = &sr[sr_sel];
         int cx = rx + (srch_w - lw) / 2, tw, by;
-        const char *nm = sr_name(r), *kind = r->kind == 0 ? "App" : r->kind == 2 ? "Folder" : "File";
+        const char *nm = sr_name(r), *kind = r->kind == 0 ? "App" : r->kind == 2 ? "Folder" : r->kind == 3 ? "Found by meaning" : "File";
         sr_icon(r, cx - 32, srch_y + 50, 64);
         gfx_set_clip(S, rx + 10, srch_y + 120, srch_w - lw - 20, 60);
         tw = gfx_text_width(NULL, nm);
@@ -3547,8 +3695,10 @@ static void draw_search(void)
         by = srch_y + 214;
         if (mx >= rx + 20 && mx < srch_x + srch_w - 20 && my >= by && my < by + 32) ug_fill_rrect(S, rx + 20, by, srch_w - lw - 40, 32, 5, mc.hover);
         else ug_stroke_rrect(S, rx + 20, by, srch_w - lw - 40, 32, 5, mc.border);
-        ug_glyph(S, r->kind == 2 ? UG_FOLDER_OPEN : UG_OPEN, rx + 32, by + 7, 18, mc.text);
+        ug_glyph(S, r->kind == 2 || (r->kind == 3 && r->isdir) ? UG_FOLDER_OPEN : UG_OPEN, rx + 32, by + 7, 18, mc.text);
         gfx_text(S, NULL, rx + 62, by + 8, "Open", mc.text);
+        if (r->kind == 3 && r->snip[0])                      /* ধাপ ৩৭ঘ: কোন লেখাটা মিলেছে (৩ লাইন পর্যন্ত) */
+            sem_wrap(rx + 20, by + 46, srch_w - lw - 40, r->snip, mc.dim, 3);
     }
 }
 
@@ -3582,6 +3732,9 @@ static int srch_key(int k)
     if (k == '\b' || k == 127) { if (sq_len) sq[--sq_len] = 0; }
     else if (k >= 32 && k < 127 && sq_len < (int)sizeof(sq) - 1) { sq[sq_len++] = (char)k; sq[sq_len] = 0; }
     else return 1;                                            /* অন্য কী প্যানেল খোলা থাকলে অ্যাপে নয় */
+    sem_cancel();                                             /* ধাপ ৩৭ঘ: লেখা থামলে অর্থ দিয়ে খোঁজা */
+    sem_msg[0] = 0;
+    if (sq_len >= 3) sem_due = now_ms() + 700;
     srch_filter();
     srch_damage();
     return 1;
@@ -4131,7 +4284,14 @@ int main(int argc, char **argv)
         }
         {
             int anim = anim_tick();              /* ধাপ ৩২চ: জানালার animation */
-            poll(p, (unsigned long)np, ndmg || dmg_full ? 0 : anim || (srch_open && fq_n) ? 15 : 250);   /* ৩৬চ */
+            poll(p, (unsigned long)np, ndmg || dmg_full ? 0 : anim || (srch_open && fq_n) ? 15 :
+                 srch_open && (sem_due || sem_fd >= 0) ? 50 : 250);   /* ৩৬চ; ৩৭ঘ */
+        }
+        if (srch_open && sem_poll()) {                    /* ধাপ ৩৭ঘ: অর্থে মেলার ফল */
+            int keep = sr_sel;
+            srch_filter();
+            if (keep < sr_n) sr_sel = keep;
+            srch_damage();
         }
         if (srch_open && fq_n && fidx_step(10) && sq_len && sr_n < SR_MAX) {   /* ধাপ ৩৬চ: ফাইলের তালিকা পেছনে */
             int keep = sr_sel;

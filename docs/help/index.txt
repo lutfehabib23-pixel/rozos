@@ -21,6 +21,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[programs]]        the full list, one line each
   [[version]]         versions: rozOS, every package, `NAME --version` (37a)
   [[rozai]]           AI on your own PC: Gemma and other models, librozai (37b)
+  [[rozsearch]]       search your files by meaning - Files, taskbar search (37d)
   [[sbase]]           grep, sed, sort, head, tail, find, xargs ... (sbase)
   [[modules]]         kernel modules: insmod, lsmod, rmmod, write your own
   [[mount]]           disks: mount, umount, NVMe, /mnt

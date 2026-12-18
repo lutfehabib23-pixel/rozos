@@ -5,6 +5,9 @@
 // rozaid-avx2 বা rozaid-sse), অনেকক্ষণ কেউ না ডাকলে (idle, ডিফল্ট ১০ মিনিট) বন্ধ হয়ে RAM ছাড়ে।
 //
 // পছন্দ ~/.config/rozai.conf:  model=gemma3-4b  ctx=4096  threads=0 (0 = সব core)  idle=10 (মিনিট, 0 = কখনো না)
+//                             embed=embeddinggemma (ধাপ ৩৭ঘ: খোঁজার মডেল; না দিলে নামানোগুলোর প্রথমটা)
+// ধাপ ৩৭ঘ: খোঁজার (embedding) মডেল আলাদা — চ্যাটের মডেলের পাশে নিজের জায়গায় (emb_model), প্রথম EMBED-এ লোড।
+// ইঞ্জিন চালুর সময় ROZAI_NO_PRELOAD=1 থাকলে (rozsearch) চ্যাটের মডেল আগে থেকে লোড নয়।
 // মডেল: /var/lib/rozai/models/*.gguf (rozai pull NAME), তালিকা /usr/share/rozai/models.txt
 // লগ: /tmp/rozaid.log
 //
@@ -38,7 +41,7 @@
 
 static FILE *logf_;
 static struct {
-    std::string model;
+    std::string model, embed;
     int ctx = 4096, threads = 0, idle_min = 10;
 } conf;
 
@@ -47,6 +50,9 @@ static llama_context *ctx, *ctx_emb;
 static const llama_vocab *vocab;
 static std::string model_path;
 static std::vector<llama_token> kv_tokens;        // ctx-এর memory-তে এখন কোন টোকেনগুলো (আগের অংশ আবার কাজে লাগাতে)
+static llama_model   *emb_model;                   // ধাপ ৩৭ঘ: খোঁজার মডেল (embeddinggemma)
+static llama_context *emb_ctx;
+static std::string emb_path;
 
 static void logmsg(const char *fmt, ...)
 {
@@ -92,6 +98,7 @@ static void read_conf()
         else if (!strcmp(line, "ctx")) conf.ctx = atoi(v);
         else if (!strcmp(line, "threads")) conf.threads = atoi(v);
         else if (!strcmp(line, "idle")) conf.idle_min = atoi(v);
+        else if (!strcmp(line, "embed")) conf.embed = v;
     }
     fclose(f);
     if (conf.ctx < 512) conf.ctx = 512;
@@ -102,6 +109,15 @@ static bool file_ok(const std::string &p)
 {
     struct stat st;
     return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// ধাপ ৩৭ঘ: খোঁজার (embedding) মডেল কিনা — ফাইলের নামে "embed" (librozai-র rozai_is_embed_model-এর মতো)
+static bool is_embed(const std::string &path)
+{
+    size_t sl = path.rfind('/');
+    std::string b = sl == std::string::npos ? path : path.substr(sl + 1);
+    for (char &ch : b) ch = (char)((ch >= 'A' && ch <= 'Z') ? ch + 32 : ch);
+    return b.find("embed") != std::string::npos;
 }
 
 // নাম → ফাইলের পথ: পুরো পথ, models ফোল্ডারে ফাইলের নাম (.gguf ছাড়াও), বা তালিকার নাম (gemma3-4b)
@@ -133,6 +149,7 @@ static std::string default_model()
     while (f && fgets(line, sizeof(line), f)) {
         char id[128], file[512];
         if (line[0] == '#' || sscanf(line, "%127s %511s", id, file) != 2) continue;
+        if (is_embed(file)) continue;                        // ধাপ ৩৭ঘ: খোঁজার মডেল চ্যাটে নয়
         if (file_ok(d + file)) { fclose(f); return d + file; }
     }
     if (f) fclose(f);
@@ -141,10 +158,35 @@ static std::string default_model()
     std::string any;
     while (dir && (e = readdir(dir))) {
         size_t n = strlen(e->d_name);
-        if (n > 5 && !strcmp(e->d_name + n - 5, ".gguf") && strncmp(e->d_name, "mmproj", 6)) {
+        if (n > 5 && !strcmp(e->d_name + n - 5, ".gguf") && strncmp(e->d_name, "mmproj", 6) && !is_embed(e->d_name)) {
             any = d + e->d_name;
             break;
         }
+    }
+    if (dir) closedir(dir);
+    return any;
+}
+
+// ধাপ ৩৭ঘ: খোঁজার মডেল — embed= (rozai.conf), নইলে তালিকার প্রথম নামানো embedding মডেল, নইলে ফোল্ডারের
+static std::string find_embed_model()
+{
+    std::string p = resolve_model(conf.embed);
+    if (!p.empty()) return p;
+    std::string d = std::string(MODELS_DIR) + "/";
+    FILE *f = fopen(CATALOG, "r");
+    char line[2048];
+    while (f && fgets(line, sizeof(line), f)) {
+        char id[128], file[512];
+        if (line[0] == '#' || sscanf(line, "%127s %511s", id, file) != 2) continue;
+        if (is_embed(file) && file_ok(d + file)) { fclose(f); return d + file; }
+    }
+    if (f) fclose(f);
+    DIR *dir = opendir(MODELS_DIR);
+    struct dirent *e;
+    std::string any;
+    while (dir && (e = readdir(dir))) {
+        size_t n = strlen(e->d_name);
+        if (n > 5 && !strcmp(e->d_name + n - 5, ".gguf") && is_embed(e->d_name)) { any = d + e->d_name; break; }
     }
     if (dir) closedir(dir);
     return any;
@@ -166,6 +208,13 @@ static void unload()
     vocab = nullptr;
     kv_tokens.clear();
     model_path.clear();
+}
+
+static void unload_emb()                          // ধাপ ৩৭ঘ
+{
+    if (emb_ctx) { llama_free(emb_ctx); emb_ctx = nullptr; }
+    if (emb_model) { llama_model_free(emb_model); emb_model = nullptr; }
+    emb_path.clear();
 }
 
 static std::string load(const std::string &path)
@@ -281,6 +330,35 @@ static std::vector<llama_token> tokenize(const std::string &text, bool add_speci
     return t;
 }
 
+static std::vector<llama_token> tokenize_with(const llama_vocab *vb, const std::string &text)   // ধাপ ৩৭ঘ
+{
+    std::vector<llama_token> t(text.size() + 16);
+    int n = llama_tokenize(vb, text.c_str(), (int32_t)text.size(), t.data(), (int32_t)t.size(), true, true);
+    if (n < 0) {
+        t.resize((size_t)-n);
+        n = llama_tokenize(vb, text.c_str(), (int32_t)text.size(), t.data(), (int32_t)t.size(), true, true);
+    }
+    t.resize(n > 0 ? (size_t)n : 0);
+    return t;
+}
+
+// ধাপ ৩৭ঘ: embedding-এর জন্য — সব টোকেন output চিহ্নিত (নইলে llama.cpp প্রতিবার সতর্কবার্তা লেখে)
+static int decode_all(llama_context *c, const std::vector<llama_token> &t)
+{
+    llama_batch b = llama_batch_init((int32_t)t.size(), 0, 1);
+    for (size_t i = 0; i < t.size(); i++) {
+        b.token[i] = t[i];
+        b.pos[i] = (llama_pos)i;
+        b.n_seq_id[i] = 1;
+        b.seq_id[i][0] = 0;
+        b.logits[i] = 1;
+    }
+    b.n_tokens = (int32_t)t.size();
+    int r = llama_decode(c, b);
+    llama_batch_free(b);
+    return r;
+}
+
 static std::string apply_template(const std::vector<llama_chat_message> &msgs)
 {
     const char *tmpl = llama_model_chat_template(model, nullptr);
@@ -363,8 +441,52 @@ static void do_chat(int fd, long max_tokens, long temp_milli, long seed, const s
     if (client_ok) sendf(fd, "D %d %ld\n", ntok, ms);
 }
 
-static void do_embed(int fd, const std::string &text)
+// ধাপ ৩৭ঘ: খোঁজার মডেল দিয়ে — "" = হলো, নইলে ভুলের কারণ। need = না থাকলে ভুল (ROZAI_EMBED_SEARCH)।
+static std::string embed_search(int fd, const std::string &text, bool need)
 {
+    if (!emb_model) {
+        std::string p = find_embed_model();
+        if (p.empty()) return need ? "no search model - run: rozai pull embeddinggemma" : "-";
+        llama_model_params mp = llama_model_default_params();
+        mp.load_mode = LLAMA_LOAD_MODE_NONE;
+        mp.n_gpu_layers = 0;
+        logmsg("loading the search model %s", p.c_str());
+        emb_model = llama_model_load_from_file(p.c_str(), mp);
+        if (!emb_model) return "cannot load the search model " + p + " (see " LOG_FILE ")";
+        llama_context_params cp = llama_context_default_params();
+        cp.n_ctx = 2048;
+        cp.n_batch = cp.n_ubatch = 2048;
+        cp.n_threads = cp.n_threads_batch = n_threads() > 1 ? (n_threads() + 1) / 2 : 1;   // অর্ধেক core — পেছনের
+        cp.embeddings = true;                       // তালিকা বানানোয় পিসি ধীর না হয়; pooling: মডেলের নিজেরটা (mean + dense)
+        emb_ctx = llama_init_from_model(emb_model, cp);
+        if (!emb_ctx) { unload_emb(); return "cannot make a context for the search model (not enough memory?)"; }
+        emb_path = p;
+    }
+    std::vector<llama_token> t = tokenize_with(llama_model_get_vocab(emb_model), text);
+    if (t.empty()) return "empty text";
+    if (t.size() > 2048) t.resize(2048);
+    llama_memory_clear(llama_get_memory(emb_ctx), true);
+    if (decode_all(emb_ctx, t) != 0) return "embedding failed";
+    const float *v = llama_get_embeddings_seq(emb_ctx, 0);
+    int dim = llama_model_n_embd_out(emb_model);
+    if (dim <= 0) dim = llama_model_n_embd(emb_model);
+    if (!v || dim <= 0) return "the search model gives no embeddings";
+    std::vector<float> out(v, v + dim);
+    double s = 0;
+    for (float x : out) s += (double)x * x;
+    s = s > 0 ? 1.0 / sqrt(s) : 1.0;
+    for (float &x : out) x = (float)(x * s);
+    if (sendf(fd, "V %d\n", dim) && write_all(fd, out.data(), out.size() * sizeof(float))) sendf(fd, "D 0 0\n");
+    return "";
+}
+
+static void do_embed(int fd, const std::string &text, long flags)
+{
+    {                                               // ধাপ ৩৭ঘ: খোঁজার মডেল থাকলে সেটাই (flags 1 = সেটাই লাগবে)
+        std::string r = embed_search(fd, text, flags & 1);
+        if (r.empty()) return;
+        if (r != "-") { send_error(fd, r); return; }
+    }
     std::string e = need_model();
     if (!e.empty()) { send_error(fd, e); return; }
     if (!ctx_emb) {
@@ -381,7 +503,7 @@ static void do_embed(int fd, const std::string &text)
     if (t.empty()) { send_error(fd, "empty text"); return; }
     if (t.size() > 2048) t.resize(2048);
     llama_memory_clear(llama_get_memory(ctx_emb), true);
-    if (llama_decode(ctx_emb, llama_batch_get_one(t.data(), (int32_t)t.size())) != 0) { send_error(fd, "embedding failed"); return; }
+    if (decode_all(ctx_emb, t) != 0) { send_error(fd, "embedding failed"); return; }   /* ৩৭ঘ: সতর্কবার্তা ছাড়া */
     const float *v = llama_get_embeddings_seq(ctx_emb, 0);
     int dim = llama_model_n_embd(model);
     if (!v || dim <= 0) { send_error(fd, "this model gives no embeddings"); return; }
@@ -409,6 +531,7 @@ static void do_load(int fd, const std::string &name)
 {
     std::string p = resolve_model(name);
     if (p.empty()) { send_error(fd, "no such model: " + name + " (rozai models)"); return; }
+    if (is_embed(p)) { send_error(fd, name + " is a search model (for rozsearch), not for chat"); return; }   // ৩৭ঘ
     std::string old = model_path;
     unload();
     std::string e = load(p);
@@ -442,7 +565,7 @@ static bool serve(int fd)
     std::string body(len, '\0');
     if (len && !read_all(fd, &body[0], len)) return true;
     if (!strcmp(cmd, "CHAT")) do_chat(fd, a, b, c, body);
-    else if (!strcmp(cmd, "EMBED")) do_embed(fd, body);
+    else if (!strcmp(cmd, "EMBED")) do_embed(fd, body, a);
     else if (!strcmp(cmd, "INFO")) do_info(fd);
     else if (!strcmp(cmd, "LOAD")) do_load(fd, body);
     else if (!strcmp(cmd, "QUIT")) { logmsg("asked to stop"); return false; }
@@ -491,8 +614,11 @@ int main(int argc, char **argv)
     if (lfd < 0) { logmsg("cannot listen on %s: %s", ROZAI_SOCKET, strerror(errno)); return 1; }
     logmsg("rozaid (llama.cpp) listening on %s, idle stop %d min", ROZAI_SOCKET, conf.idle_min);
     // মডেল আগেই লোড (প্রথম প্রশ্নের অপেক্ষা কমে); না থাকলে প্রথম অনুরোধে ভুলের কারণ যায়
-    std::string e = need_model();
-    if (!e.empty()) logmsg("%s", e.c_str());
+    const char *np = getenv("ROZAI_NO_PRELOAD");      // ধাপ ৩৭ঘ: rozsearch চালু করলে চ্যাটের মডেল পরে (দরকার হলে)
+    if (!np || strcmp(np, "1")) {
+        std::string e = need_model();
+        if (!e.empty()) logmsg("%s", e.c_str());
+    }
 
     for (;;) {
         struct pollfd pf = { lfd, POLLIN, 0 };
@@ -508,6 +634,7 @@ int main(int argc, char **argv)
     close(lfd);
     unlink(ROZAI_SOCKET);
     unload();
+    unload_emb();
     llama_backend_free();
     return 0;
 }

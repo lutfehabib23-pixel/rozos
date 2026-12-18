@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozglyph.h>                           /* ধাপ ৩৭ঘ */
 #include <rozthumb.h>                           /* ধাপ ২৮চ-১ */
 #include <rozos.h>                              /* ধাপ ২৪গ: rozos_mounts */
 #include <rozlock.h>
@@ -1751,6 +1752,201 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
     if (!child_pid) U.tick_ms = loaded || rozthumb_pending() ? 100 : 0;
 }
 
+/* ---------- ধাপ ৩৭ঘ: অর্থ দিয়ে খোঁজা ----------
+ * ঠিকানার সারির ডানে খোঁজার ঘর; Enter → পেছনে `rozsearch search --plain` (llama প্যাকেজ), ফল ঘরের নিচে
+ * ভাসমান প্যানেলে। সারিতে ক্লিক = খোলা (ফাইলের ধরন অনুযায়ী), ফোল্ডারের আইকন = ফোল্ডারে দেখানো। */
+#define SP_MAX 10
+static int sp_click;
+#define SP_ROW 54
+static char sp_q[200];
+static int sp_open, sp_fd = -1, sp_len, sp_n, sp_x, sp_y, sp_w, sp_h, sp_bx, sp_bw;
+static pid_t sp_pid, sp_reap;
+static long sp_t0;
+static char sp_buf[8192], sp_msg[200], sp_code[16];
+static struct { char path[512]; char snip[160]; int score, isdir; } sp_res[SP_MAX];
+
+static void sp_cancel(void)
+{
+    if (sp_fd >= 0) { close(sp_fd); sp_fd = -1; }
+    if (sp_pid > 0) { kill(sp_pid, SIGKILL); waitpid(sp_pid, NULL, 0); sp_pid = 0; }
+}
+
+static void sp_start(void)
+{
+    int pfd[2];
+    pid_t pid;
+    sp_cancel();
+    sp_open = 1;
+    sp_n = 0;
+    sp_len = 0;
+    sp_msg[0] = sp_code[0] = '\0';
+    if (access("/usr/bin/rozsearch", X_OK) != 0) {
+        snprintf(sp_code, sizeof(sp_code), "noengine");
+        snprintf(sp_msg, sizeof(sp_msg), "Search by meaning needs the AI engine (the llama package, with rozsearch).");
+        return;
+    }
+    if (pipe(pfd) < 0) { snprintf(sp_msg, sizeof(sp_msg), "Cannot start the search"); return; }
+    pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); snprintf(sp_msg, sizeof(sp_msg), "Cannot start the search"); return; }
+    if (pid == 0) {
+        int fd;
+        dup2(pfd[1], 1);
+        fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) { dup2(fd, 0); dup2(fd, 2); }
+        for (fd = 3; fd < 256; fd++) close(fd);
+        execl("/usr/bin/rozsearch", "rozsearch", "search", "--plain", "-n", "10", "--", sp_q, (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[1]);
+    fcntl(pfd[0], F_SETFL, fcntl(pfd[0], F_GETFL) | O_NONBLOCK);
+    sp_fd = pfd[0];
+    sp_pid = pid;
+    sp_t0 = gfx_ticks_ms();
+}
+
+static void sp_parse(void)
+{
+    char *line = sp_buf, *nl;
+    sp_buf[sp_len] = '\0';
+    while ((nl = strchr(line, '\n'))) {
+        char *f[4] = { line, NULL, NULL, NULL }, *c;
+        int k = 1;
+        *nl = '\0';
+        for (c = line; *c && k < 4; c++) if (*c == '\t') { *c = '\0'; f[k++] = c + 1; }
+        if (f[0][0] == 'R' && k >= 3 && sp_n < SP_MAX && f[2][0] == '/') {
+            struct stat st;
+            snprintf(sp_res[sp_n].path, sizeof(sp_res[sp_n].path), "%s", f[2]);
+            snprintf(sp_res[sp_n].snip, sizeof(sp_res[sp_n].snip), "%s", k >= 4 ? f[3] : "");
+            sp_res[sp_n].score = atoi(f[1]);
+            sp_res[sp_n].isdir = stat(f[2], &st) == 0 && S_ISDIR(st.st_mode);
+            sp_n++;
+        } else if (f[0][0] == 'I' && k >= 2) {
+            snprintf(sp_msg, sizeof(sp_msg), "%s", f[1]);
+        } else if (f[0][0] == 'E' && k >= 3) {
+            snprintf(sp_code, sizeof(sp_code), "%s", f[1]);
+            snprintf(sp_msg, sizeof(sp_msg), "%s", f[2]);
+        }
+        line = nl + 1;
+    }
+}
+
+static void sp_poll(void)
+{
+    if (sp_reap > 0 && waitpid(sp_reap, NULL, WNOHANG) != 0) sp_reap = 0;
+    if (sp_fd < 0) return;
+    for (;;) {
+        ssize_t n = read(sp_fd, sp_buf + sp_len, sizeof(sp_buf) - 1 - (size_t)sp_len);
+        if (n > 0) { sp_len += (int)n; if (sp_len < (int)sizeof(sp_buf) - 1) continue; n = 0; }
+        if (n == 0) {
+            close(sp_fd);
+            sp_fd = -1;
+            if (waitpid(sp_pid, NULL, WNOHANG) == 0) sp_reap = sp_pid;
+            sp_pid = 0;
+            sp_parse();
+            if (!sp_n && !sp_msg[0]) snprintf(sp_msg, sizeof(sp_msg), "nothing found by meaning");
+        }
+        break;
+    }
+    if (sp_fd >= 0 && gfx_ticks_ms() - sp_t0 > 30000) {
+        sp_cancel();
+        snprintf(sp_msg, sizeof(sp_msg), "The search took too long - try again");
+    }
+}
+
+/* ফলের ফোল্ডারে গিয়ে ফাইলটা বাছাই; open = খোলাও */
+static void sp_go(int i, int open)
+{
+    char dir[512];
+    const char *sl = strrchr(sp_res[i].path, '/'), *name;
+    int k;
+    if (!sl) return;
+    snprintf(dir, sizeof(dir), "%.*s", sl == sp_res[i].path ? 1 : (int)(sl - sp_res[i].path), sp_res[i].path);
+    name = sl + 1;
+    sp_open = 0;
+    go(dir, 1);
+    for (k = 0; k < ne; k++) if (!strcmp(E[k].name, name)) { sel = k; mark_only(k); break; }
+    if (k < ne && open) open_entry(k, 0);
+}
+
+/* লেখা w চওড়ায় এক লাইনে (UTF-8 না কেটে), শেষে .. */
+static void sp_text(gfx_surface *s, int x, int y, int w, const char *txt, uint32_t col)
+{
+    gfx_set_clip(s, x, y - 2, w, 20);
+    gfx_text(s, NULL, x, y, txt, col);
+    gfx_reset_clip(s);
+}
+
+static void sp_draw(gfx_surface *s, const struct ui_theme *t, int click)
+{
+    int i, y, hit = -1, folder_hit = -1, rows = sp_n;
+    uint32_t bg = t->window_bg, line = ug_mix(t->window_bg, t->text, 18);
+    int msg_h = (sp_fd >= 0 || sp_msg[0]) ? (sp_code[0] && strcmp(sp_code, "other") ? 92 : 40) : 0;
+    sp_h = 36 + rows * SP_ROW + msg_h + 8;
+    if (sp_y + sp_h > U.h - STATUS_H) sp_h = U.h - STATUS_H - sp_y;
+    ug_shadow(s, sp_x, sp_y, sp_w, sp_h, 8, 12, 60);
+    ug_fill_rrect(s, sp_x, sp_y, sp_w, sp_h, 8, bg);
+    ug_stroke_rrect(s, sp_x, sp_y, sp_w, sp_h, 8, line);
+    ug_glyph(s, UG_SEARCH, sp_x + 12, sp_y + 10, 16, t->text_dim);
+    {
+        char h[240];
+        snprintf(h, sizeof(h), "By meaning: %s", sp_q);
+        sp_text(s, sp_x + 36, sp_y + 10, sp_w - 80, h, t->text_dim);
+    }
+    {                                                       /* বন্ধের আইকন */
+        int cx = sp_x + sp_w - 30, cy = sp_y + 6, hov = ui_hover(&U, cx, cy, 24, 24);
+        if (hov) ug_fill_rrect(s, cx, cy, 24, 24, 6, ug_mix(bg, t->text, 12));
+        ug_glyph(s, UG_CLOSE, cx + 4, cy + 4, 16, t->text);
+        if (hov && click) { sp_open = 0; sp_cancel(); return; }
+    }
+    y = sp_y + 36;
+    gfx_set_clip(s, sp_x + 1, sp_y + 1, sp_w - 2, sp_h - 2);
+    for (i = 0; i < rows && y + SP_ROW <= sp_y + sp_h; i++, y += SP_ROW) {
+        const char *sl = strrchr(sp_res[i].path, '/'), *img;
+        char kind = 'd', dir[512];
+        int hov = ui_hover(&U, sp_x + 4, y, sp_w - 8, SP_ROW - 2), fx = sp_x + sp_w - 40, fh;
+        snprintf(dir, sizeof(dir), "%.*s", sl ? (int)(sl - sp_res[i].path) : 0, sp_res[i].path);
+        fh = ui_hover(&U, fx, y + 13, 28, 28);
+        if (hov) { ug_fill_rrect(s, sp_x + 4, y, sp_w - 8, SP_ROW - 2, 6, ug_mix(bg, t->text, 10)); hit = i; }
+        img = ui_file_icon(sl ? sl + 1 : sp_res[i].path, sp_res[i].isdir, 0, &kind);
+        ui_draw_icon(s, sp_x + 12, y + 11, 32, img, kind);
+        sp_text(s, sp_x + 54, y + 4, sp_w - 110, sl ? sl + 1 : sp_res[i].path, t->text);
+        sp_text(s, sp_x + 54, y + 20, sp_w - 110, sp_res[i].snip[0] ? sp_res[i].snip : dir, t->text_dim);
+        if (sp_res[i].snip[0]) sp_text(s, sp_x + 54, y + 36, sp_w - 110, dir, ug_mix(t->text_dim, bg, 35));
+        if (hov) {                                          /* ফোল্ডারে দেখানোর আইকন */
+            if (fh) { ug_fill_rrect(s, fx, y + 13, 28, 28, 6, ug_mix(bg, t->text, 20)); folder_hit = i; }
+            ug_glyph(s, UG_FOLDER_OPEN, fx + 5, y + 18, 18, t->text);
+        }
+    }
+    if (msg_h) {
+        int my = y + 6;
+        if (sp_fd >= 0) {
+            ug_glyph(s, UG_SEARCH, sp_x + 14, my + 2, 16, t->text_dim);
+            sp_text(s, sp_x + 38, my + 2, sp_w - 52, "Searching by meaning...", t->text_dim);
+        } else {
+            sp_text(s, sp_x + 14, my + 2, sp_w - 28, sp_msg, t->text_dim);
+            if (!strcmp(sp_code, "nomodel") || !strcmp(sp_code, "noengine")) {
+                int ix = sp_x + 14, iy = my + 30, hov = ui_hover(&U, ix, iy, sp_w - 28, 40);
+                const char *cap = !strcmp(sp_code, "nomodel") ? "Download the search model (334 MB, once)"
+                                                             : "Install or update the AI engine";
+                if (hov) ug_fill_rrect(s, ix, iy, sp_w - 28, 40, 8, ug_mix(bg, t->text, 10));
+                ug_glyph(s, UG_DOWNLOAD, ix + 8, iy + 10, 20, t->accent);
+                sp_text(s, ix + 38, iy + 12, sp_w - 80, cap, t->accent);
+                if (hov && click) {
+                    const char *av[5];
+                    av[0] = "rozterm"; av[1] = "-w"; av[2] = "-e";
+                    av[3] = !strcmp(sp_code, "nomodel") ? "rozai pull embeddinggemma" : "rozpkg update && rozpkg install llama";
+                    av[4] = NULL;
+                    ui_launch(av, NULL);
+                    sp_open = 0;
+                }
+            }
+        }
+    }
+    gfx_reset_clip(s);
+    if (click && folder_hit >= 0) sp_go(folder_hit, 0);
+    else if (click && hit >= 0) sp_go(hit, 1);
+}
+
 static void frame(void)
 {
     const struct ui_theme *t = ui_theme_get();
@@ -1768,13 +1964,24 @@ static void frame(void)
         lmx = U.mx;
         lmy = U.my;
         if (input) rozthumb_busy();
-        if (view_thumbs && !input && gen == last_gen && !U.focus && !child_pid && rozthumb_pending()) {
+        if (view_thumbs && !input && gen == last_gen && !U.focus && !child_pid && sp_fd < 0 && rozthumb_pending()) {
             U.skip_present = 1;
             return;
         }
         last_gen = gen;
     }
     if (U.pressed || U.key) status_msg[0] = '\0';    /* নতুন কাজে পুরোনো বার্তা মুছে যায় */
+    {                                            /* ধাপ ৩৭ঘ: খোঁজার প্যানেলের ক্লিক তালিকায় যায় না */
+        sp_poll();
+        sp_click = 0;
+        if (sp_open && (U.pressed || U.released || U.rpressed || U.wheel)) {
+            int in = U.mx >= sp_x && U.mx < sp_x + sp_w && U.my >= sp_y && U.my < sp_y + sp_h;
+            int inbox = U.mx >= sp_bx && U.mx < sp_bx + sp_bw && U.my >= UI_MENUBAR_H + TOOL_H && U.my < UI_MENUBAR_H + TOOL_H + ADDR_H;
+            if (in) { sp_click = U.pressed; U.pressed = U.released = U.rpressed = 0; U.wheel = 0; }
+            else if (U.pressed && !inbox) sp_open = 0;
+        }
+        if (sp_open && U.key == GFX_KEY_ESC) { sp_open = 0; sp_cancel(); U.key = 0; }
+    }
     /* লেখার ঘরে টাইপ চলছে: কী মেনুর শর্টকাটে নয়, ঘরেই যাবে (Delete যেন ফাইল না মোছে) */
     /* ধাপ ২৮খ; ২৮চ-৩: Ctrl+1/Ctrl+2 লেখার ঘরে (Location) কার্সর থাকলেও — এটা লেখা নয় */
     if ((U.mods & GFX_MOD_CTRL) && (U.key == '1' || U.key == '2')) {
@@ -1827,7 +2034,20 @@ static void frame(void)
     y = UI_MENUBAR_H + TOOL_H;
     ui_panel(s, 0, y, W, ADDR_H, t->face, 1);
     gfx_text(s, NULL, 10, y + 8, "Location:", t->text);
-    if (ui_do_textbox(&U, 90, y + 4, W - 100, addr, sizeof(addr)) == 2) { U.focus = 0; go(addr, 1); }
+    sp_bw = W >= 700 ? 260 : 0;                  /* ধাপ ৩৭ঘ: ডানে অর্থ দিয়ে খোঁজার ঘর (সরু উইন্ডোতে নয়) */
+    sp_bx = W - 8 - sp_bw;
+    if (ui_do_textbox(&U, 90, y + 4, W - 100 - (sp_bw ? sp_bw + 8 : 0), addr, sizeof(addr)) == 2) { U.focus = 0; go(addr, 1); }
+    if (sp_bw) {
+        int r = ui_do_textbox(&U, sp_bx + 26, y + 4, sp_bw - 26, sp_q, sizeof(sp_q)), sid = U.id;
+        ug_glyph(s, UG_SEARCH, sp_bx + 4, y + 6, 18, U.focus == sid ? t->accent : t->text_dim);
+        if (!sp_q[0] && U.focus != sid) gfx_text(s, NULL, sp_bx + 32, y + 8, "Search by meaning", t->text_dim);
+        if (r == 2 && sp_q[0]) {
+            sp_x = sp_bx - 200 > 8 ? sp_bx - 200 : 8;
+            sp_w = W - 8 - sp_x;
+            sp_y = y + ADDR_H;
+            sp_start();
+        }
+    }
     /* জায়গার তালিকা */
     ly = y + ADDR_H;
     lh = H - ly - STATUS_H;
@@ -2144,6 +2364,10 @@ static void frame(void)
                      E[sel].type, E[sel].isdir ? "" : sz, dt);
         } else snprintf(st, sizeof(st), "%d items", ne);
         ui_statusbar(s, 0, H - STATUS_H, W, STATUS_H, st);
+    }
+    if (sp_open && sp_bw) {                      /* ধাপ ৩৭ঘ: সবার ওপরে */
+        sp_draw(s, t, sp_click);
+        if (sp_fd >= 0 && !child_pid) U.tick_ms = 100;
     }
 }
 

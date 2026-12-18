@@ -12,15 +12,23 @@
 #   /usr/libexec/rozai/rozaid-avx2      AVX2+FMA+F16C (আসল পিসি)
 #   /usr/libexec/rozai/rozaid-sse       SSE2 (QEMU, পুরোনো CPU)
 #   /usr/share/doc/llama/{README.txt,LICENSE}
+#   /usr/bin/rozsearch                  ধাপ ৩৭ঘ: অর্থ দিয়ে ফাইল খোঁজা (SQLite + sqlite-vec + librozai — C)
 # librozai (rozai.h, -lrozai), rozai কমান্ড আর মডেলের তালিকা rozOS-এই আছে (help rozai)।
+# ধাপ ৩৭ঘ: rozsearch-এর জন্য SQLite-এর amalgamation লাগে (আগে ./ports/packages/build-sqlite.sh একবার) আর
+# sqlite-vec (https://github.com/asg017/sqlite-vec, MIT/Apache-2.0 — নিচের commit-এ আটকানো)।
 set -euo pipefail
 
 TAG=b13458
 VERSION=0.$TAG               # llama.cpp-র নিজের সংস্করণ নম্বর নেই — build নম্বর
-PKGREL=1
+PKGREL=2                     # ধাপ ৩৭ঘ: খোঁজার মডেলের আলাদা জায়গা + rozsearch
 COMMIT=611fd6b581083b87cd1d6eac6c2c5e4d06973513
 URL=https://github.com/ggml-org/llama.cpp.git
 SRC=ports/packages/src/llama.cpp-$TAG
+SQLITE_AMAL=ports/packages/src/sqlite-3.54.1/amalgamation
+VEC_VERSION=0.1.9
+VEC_COMMIT=e9f598abfa0c06b328d8fe5da9c3760cce74be10
+VEC_URL=https://github.com/asg017/sqlite-vec.git
+VEC_SRC=ports/packages/src/sqlite-vec-$VEC_VERSION
 WORK=build/packages/llama
 CROSSDIR=${CROSSDIR:-$HOME/opt/rozos-cross}
 export PATH="$CROSSDIR/bin:$PATH"
@@ -32,12 +40,22 @@ STRIP=${STRIP:-strip}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 
 [ -f libc/include/stdio.h ] || { echo "rozOS রিপোর মূল ডিরেক্টরি থেকে চালান" >&2; exit 1; }
-for f in build/libc/libc.a build/libc/crt0.o; do
+for f in build/libc/libc.a build/libc/crt0.o build/userland/lib/librozai.a; do
     [ -f "$f" ] || { echo "আগে make CROSS= চালান ($f লাগে)" >&2; exit 1; }
 done
 for t in "$XCC" "$XCXX" "$CC" cmake git; do
     command -v "$t" >/dev/null || { echo "$t নেই — ক্রস টুলচেইন: ./toolchain/build-rozos-toolchain.sh cross; sudo apt install cmake git" >&2; exit 1; }
 done
+
+[ -f "$SQLITE_AMAL/sqlite3.c" ] || { echo "SQLite-এর amalgamation নেই — আগে ./ports/packages/build-sqlite.sh চালান" >&2; exit 1; }
+if [ ! -f "$VEC_SRC/.rozos-commit" ] || [ "$(cat "$VEC_SRC/.rozos-commit")" != "$VEC_COMMIT" ]; then
+    echo "  FETCH   $VEC_URL (v$VEC_VERSION)"
+    rm -rf "$VEC_SRC"
+    git -c advice.detachedHead=false clone -q --depth 1 --branch "v$VEC_VERSION" "$VEC_URL" "$VEC_SRC"
+    GOT=$(git -C "$VEC_SRC" rev-parse HEAD)
+    [ "$GOT" = "$VEC_COMMIT" ] || { echo "sqlite-vec commit মেলেনি: পাওয়া $GOT, আশা $VEC_COMMIT" >&2; rm -rf "$VEC_SRC"; exit 1; }
+    echo "$VEC_COMMIT" > "$VEC_SRC/.rozos-commit"
+fi
 
 if [ ! -f "$SRC/.rozos-commit" ] || [ "$(cat "$SRC/.rozos-commit")" != "$COMMIT" ]; then
     if [ -d "$SRC/.git" ] && [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ]; then
@@ -106,6 +124,28 @@ $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -W
     build/libc/crt0.o "$APPVER_O" "$WORK/rozaid-launch.o" build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozaid"
 "$STRIP" "$ROOT/usr/bin/rozaid"
 
+# ধাপ ৩৭ঘ: rozsearch — SQLite (build-sqlite.sh-এর একই বাছাই) + sqlite-vec (একই প্রোগ্রামে, extension লোড নয়)
+echo "  GEN     sqlite-vec.h"
+sed -e "s/\${VERSION}/$VEC_VERSION/" -e 's/\${DATE}//' -e 's/\${SOURCE}//' \
+    -e "s/\${VERSION_MAJOR}/${VEC_VERSION%%.*}/" -e "s/\${VERSION_MINOR}/$(echo $VEC_VERSION | cut -d. -f2)/" \
+    -e "s/\${VERSION_PATCH}/${VEC_VERSION##*.}/" "$VEC_SRC/sqlite-vec.h.tmpl" > "$WORK/sqlite-vec.h"
+SQLFLAGS="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_DEFAULT_MMAP_SIZE=0 \
+ -DSQLITE_MAX_MMAP_SIZE=0 -DSQLITE_OMIT_RANDOMNESS=0 -DHAVE_USLEEP=1 -DSQLITE_DQS=0 \
+ -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_DEFAULT_FOREIGN_KEYS=1"
+echo "  CC      sqlite3.c (বড় ফাইল — একটু সময় লাগে)"
+$CC $CFLAGS -w $SQLFLAGS -c "$SQLITE_AMAL/sqlite3.c" -o "$WORK/sqlite3.o"
+echo "  CC      sqlite-vec.c"
+# __COSMOPOLITAN__: শুধু u_int8_t typedef-গুলো বাদ দিতে (rozlibc-তে নেই; stdint-এরগুলোই চলে)
+$CC $CFLAGS -w -D__COSMOPOLITAN__ -DSQLITE_CORE -DSQLITE_VEC_STATIC -I"$SQLITE_AMAL" -I"$WORK" \
+    -c "$VEC_SRC/sqlite-vec.c" -o "$WORK/sqlite-vec.o"
+echo "  CC      rozsearch.c"
+$CC $CFLAGS -Wall -I"$SQLITE_AMAL" -Iuserland/lib -c ports/llama/rozsearch.c -o "$WORK/rozsearch.o"
+$CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
+    build/libc/crt0.o "$APPVER_O" "$WORK/rozsearch.o" "$WORK/sqlite-vec.o" "$WORK/sqlite3.o" \
+    build/userland/lib/librozai.a build/libc/libc.a -lgcc -o "$ROOT/usr/bin/rozsearch"
+"$STRIP" "$ROOT/usr/bin/rozsearch"
+cp "$VEC_SRC/LICENSE-MIT" "$ROOT/usr/share/doc/llama/LICENSE-sqlite-vec"
+
 cp "$SRC/LICENSE" "$ROOT/usr/share/doc/llama/LICENSE"
 cat > "$ROOT/usr/share/doc/llama/README.txt" <<TXT
 llama.cpp $TAG (MIT, https://github.com/ggml-org/llama.cpp) for rozOS - the engine behind librozai.
@@ -114,9 +154,11 @@ llama.cpp $TAG (MIT, https://github.com/ggml-org/llama.cpp) for rozOS - the engi
   rozai "Hello!"            ask; rozai alone = chat in the terminal
   help rozai                everything: models, the C library (rozai.h, -lrozai), settings
 
+  rozai pull embeddinggemma then: rozsearch "cat pictures"   search your files by meaning (help rozsearch)
+
 rozaid starts by itself on the first question and stops after 10 idle minutes (frees the RAM).
 The CPU version (AVX2 or SSE) is chosen by /usr/bin/rozaid. Log: /tmp/rozaid.log
 TXT
 
 MKPKG_GZ=1 ports/packages/mkpkg.sh llama "$VERSION-$PKGREL" "$ROOT" \
-    "llama.cpp $TAG - the local AI engine for librozai and rozai (Gemma and other GGUF models, CPU only)"
+    "llama.cpp $TAG - the local AI engine for librozai and rozai (Gemma and other GGUF models, CPU only) + rozsearch"

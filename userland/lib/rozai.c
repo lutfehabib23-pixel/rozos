@@ -252,6 +252,12 @@ char *rozai_ask(const char *prompt)
 
 int rozai_embed(const char *text, float *out, int max)
 {
+    return rozai_embed_ex(text, 0, out, max);
+}
+
+/* ধাপ ৩৭ঘ: a = flags (পুরোনো ইঞ্জিন a দেখে না — তখন আগের মতো) */
+int rozai_embed_ex(const char *text, int flags, float *out, int max)
+{
     char line[256];
     int fd, dim = -1;
     err_buf[0] = '\0';
@@ -259,7 +265,7 @@ int rozai_embed(const char *text, float *out, int max)
     if (!text) text = "";
     fd = ai_connect(1);
     if (fd < 0) return -1;
-    if (send_req(fd, "EMBED", 0, 0, 0, text, strlen(text)) < 0) { close(fd); return -1; }
+    if (send_req(fd, "EMBED", flags & ROZAI_EMBED_SEARCH, 0, 0, text, strlen(text)) < 0) { close(fd); return -1; }
     while (read_line(fd, line, sizeof(line)) >= 0) {
         if (line[0] == 'V' && line[1] == ' ') {
             int d = atoi(line + 2), i;
@@ -365,5 +371,17 @@ int rozai_transcribe(const char *wav_path, char *out, size_t out_size)
     out[n] = '\0';
     if (pclose(f) != 0 && n == 0) return fail("whisper could not read %s", wav_path);
     while (n && (out[n - 1] == '\n' || out[n - 1] == ' ')) out[--n] = '\0';
+    return 0;
+}
+
+/* ধাপ ৩৭ঘ */
+int rozai_is_embed_model(const char *file)
+{
+    const char *b, *p;
+    if (!file) return 0;
+    b = strrchr(file, '/');
+    b = b ? b + 1 : file;
+    for (p = b; *p; p++)
+        if ((p[0] | 32) == 'e' && (p[1] | 32) == 'm' && (p[2] | 32) == 'b' && (p[3] | 32) == 'e' && (p[4] | 32) == 'd') return 1;
     return 0;
 }

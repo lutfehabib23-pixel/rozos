@@ -24,6 +24,8 @@ rozOS starts in the desktop (use `make run` to see the QEMU window):
                 /home appear (Best match, Apps, Folders, Files), the right
                 side shows the chosen one with an Open button. Up/Down or
                 Tab pick, Enter opens, Esc (or a click outside) closes.
+                Phase 37d: with 3 or more letters, files found by meaning
+                appear under "By meaning" after a short pause ([[rozsearch]]).
   Alt+F4        phase 36f: closes the window in front (it can still ask
                 "Save changes?"); with Start or a menu open it closes that.
                 The tray shows a USB plug when a pen drive or other

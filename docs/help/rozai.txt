@@ -34,6 +34,9 @@ In the list (/usr/share/rozai/models.txt):
   gemma3-4b    Gemma 3 4B  - medium, the default        2.5 GB, ~4 GB RAM
   gemma4-e2b   Gemma 4 E2B - medium, newer               3.4 GB, ~5 GB RAM
   gemma3-1b    Gemma 3 1B  - small and fast              0.8 GB, ~1.5 GB RAM
+  embeddinggemma  EmbeddingGemma 300M - the search model    334 MB, ~0.5 GB RAM
+               (phase 37d: for [[rozsearch]], not for chat - files with
+               "embed" in the name are search models, never the chat default)
 Any other GGUF model works too:
   rozai pull https://huggingface.co/OWNER/REPO/resolve/main/FILE.gguf
   rozai pull hf:OWNER/REPO/FILE.gguf
@@ -52,6 +55,8 @@ all CPU cores; on a CPU with AVX2 (most PCs since 2015) it is several
 times faster than in QEMU. Log: /tmp/rozaid.log
 Settings in ~/.config/rozai.conf:
   model=gemma3-4b    ctx=4096 (tokens the model remembers)
+  embed=embeddinggemma (phase 37d: the search model; default = the first
+                     downloaded one) - it sits next to the chat model
   threads=0 (0 = all cores)    idle=10 (minutes; 0 = never stop)
 A long chat that no longer fits in ctx forgets its oldest messages.
 
@@ -66,10 +71,13 @@ A chat with several messages, the answer piece by piece:
                      { "user", "Why is the sky blue?" } };
   rozai_opts o = { 200, 0.7f, 0 };       /* max tokens, temperature, seed */
   rozai_chat(m, 2, &o, show, NULL);
-Also: rozai_embed (text -> vector, for search), rozai_info, rozai_load
+Also: rozai_embed (text -> vector), rozai_embed_ex(text,
+ROZAI_EMBED_SEARCH, v, n) (phase 37d: always the search model - see
+[[rozsearch]]), rozai_is_embed_model(file), rozai_info, rozai_load
 (another model), rozai_transcribe (speech -> text with the whisper
 package), rozai_stop. All in /usr/include/rozai.h. Even programs built
 with tcc can use it - the engine does the heavy work.
 
 == Coming next ==
-Search by meaning (sqlite-vec), text from pictures (OCR) and Face Swap. See also [[packages]] and [[rozpkg]].
+Search by meaning is here (phase 37d): [[rozsearch]]. Next: text from
+pictures (OCR) and Face Swap. See also [[packages]] and [[rozpkg]].

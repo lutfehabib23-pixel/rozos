@@ -600,6 +600,19 @@ static void model_menu(int x, int y)
     struct dirent *e;
     load_catalog();
     for (k = 0; k < ncat && n < 36; k++) {
+        if (rozai_is_embed_model(cat[k].file)) {     /* ধাপ ৩৭ঘ: খোঁজার মডেল — চ্যাটে "Use" নয় */
+            if (downloaded(cat[k].file)) {
+                snprintf(labels[n], sizeof(labels[n]), "%s - search model (downloaded)", cat[k].id);
+                it[n].label = labels[n]; it[n].shortcut = NULL; it[n].id = -(k + 1);
+                n++;
+                continue;
+            }
+            snprintf(labels[n], sizeof(labels[n]), "Download %s (%s) - for search by meaning", cat[k].id, cat[k].size);
+            it[n].label = labels[n]; it[n].shortcut = NULL;
+            it[n].id = pull_pid > 0 ? -(k + 1) : k + 1;
+            n++;
+            continue;
+        }
         if (downloaded(cat[k].file)) snprintf(labels[n], sizeof(labels[n]), "Use %s", cat[k].id);
         else snprintf(labels[n], sizeof(labels[n]), "Download %s (%s)", cat[k].id, cat[k].size);
         it[n].label = labels[n];
@@ -613,7 +626,7 @@ static void model_menu(int x, int y)
         int known = 0;
         if (l < 6 || strcmp(e->d_name + l - 5, ".gguf")) continue;
         for (k = 0; k < ncat; k++) if (!strcmp(cat[k].file, e->d_name)) known = 1;
-        if (known) continue;
+        if (known || rozai_is_embed_model(e->d_name)) continue;   /* ৩৭ঘ */
         snprintf(extra_files[nextra], sizeof(extra_files[nextra]), "%s", e->d_name);
         snprintf(labels[n], sizeof(labels[n]), "Use %s", e->d_name);
         it[n].label = labels[n]; it[n].shortcut = NULL; it[n].id = 500 + nextra;
@@ -627,7 +640,8 @@ static void model_menu(int x, int y)
     id = ui_popup_menu(it, n, x, y);
     if (id >= 1 && id <= ncat) {
         k = id - 1;
-        if (downloaded(cat[k].file)) start_job(JOB_USE, cat[k].id);
+        if (rozai_is_embed_model(cat[k].file)) { if (!downloaded(cat[k].file)) start_pull(k); }   /* ৩৭ঘ */
+        else if (downloaded(cat[k].file)) start_job(JOB_USE, cat[k].id);
         else start_pull(k);
     } else if (id >= 500 && id < 500 + nextra) {
         start_job(JOB_USE, extra_files[id - 500]);

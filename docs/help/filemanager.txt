@@ -8,6 +8,9 @@ Toolbar: Back, Up, Home | New folder, Rename, Delete | Copy, Paste,
 Terminal (a terminal window in this folder). Location: type a path,
 Enter goes there. Left: places (Home, /, Programs, Sources, Images,
 Help pages, Icons, Temp). Right: the folder - name, size, type.
+Phase 37d: right of Location, "Search by meaning" - type what a file is
+about and press Enter; the results open with a click, the folder icon on
+a result shows it in its folder ([[rozsearch]]; needs the llama package).
 
 == Mouse and keys ==
   click             select              double-click / Enter   open
