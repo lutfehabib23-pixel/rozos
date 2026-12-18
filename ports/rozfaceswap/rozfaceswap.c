@@ -6,6 +6,7 @@
  *   rozfaceswap FACE.jpg PICTURE.jpg [-o OUT.png] [--all | --face N] [--enhance N | --no-enhance]
  *   rozfaceswap FACE.jpg FOLDER [-o OUTFOLDER] ...   ফোল্ডারের সব ছবি (sprite-এর ফ্রেম)
  *   rozfaceswap --faces PICTURE            ছবিতে কয়টা মুখ, কোথায়
+ *   rozfaceswap A.jpg,B.jpg PICTURE [--map 1=A,3=B]   ৩৭ছ: কয়েকটা মুখ — কোন উৎস কোন মুখে (ডিফল্ট A→১, B→২ …)
  *
  * FACE.jpg-এর সবচেয়ে বড় মুখটা উৎস; PICTURE-এ ডিফল্ট সবচেয়ে বড় মুখটা বদলায় (--all = সব, --face N = N-তম)।
  * GFPGAN নামানো থাকলে বদলানো মুখ স্পষ্ট করা হয় (ডিফল্ট ৮০% মেশানো; --no-enhance = নয়)।
@@ -202,6 +203,10 @@ static int cmd_status(void)
 
 /* ---------- বদল ---------- */
 
+#define MAXS 8
+static float embs[MAXS][512];                  /* ৩৭ছ: উৎস মুখগুলোর পরিচয় */
+static int nsrc, use_map, map_[32];           /* use_map: map_[লক্ষ্যের মুখ] = কোন উৎস (−১ = নয়) ধরে চলা */
+
 static int swap_one(const char *in, const char *out, const float *emb, int all, int which, int enhance, int quiet)
 {
     struct fs_img im;
@@ -212,8 +217,12 @@ static int swap_one(const char *in, const char *out, const float *emb, int all, 
     if (n < 0) { fprintf(stderr, "rozfaceswap: %s\n", fs_error()); free(im.rgb); return 1; }
     if (n == 0) { if (!quiet) fprintf(stderr, "rozfaceswap: no face found in %s\n", in); free(im.rgb); return 3; }
     for (k = 0; k < n; k++) {
-        if (!all && k != which) continue;
-        if (fs_swap(&im, &faces[k], emb, enhance) < 0) { fprintf(stderr, "rozfaceswap: %s\n", fs_error()); free(im.rgb); return 1; }
+        const float *e = emb;
+        if (use_map) {                                        /* ৩৭ছ: এই মুখে কোন উৎস */
+            if (map_[k] < 0 || map_[k] >= nsrc) continue;
+            e = embs[map_[k]];
+        } else if (!all && k != which) continue;
+        if (fs_swap(&im, &faces[k], e, enhance) < 0) { fprintf(stderr, "rozfaceswap: %s\n", fs_error()); free(im.rgb); return 1; }
         done++;
     }
     if (!done) { fprintf(stderr, "rozfaceswap: %s has only %d face(s)\n", in, n); free(im.rgb); return 1; }
@@ -239,12 +248,13 @@ static void usage(void)
            "  rozfaceswap FACE.jpg PICTURE.jpg [-o OUT.png] [--all | --face N] [--no-enhance | --enhance N]\n"
            "  rozfaceswap FACE.jpg FOLDER [-o OUTFOLDER]   every picture in a folder\n"
            "  rozfaceswap --faces PICTURE          the faces found in a picture\n"
+           "  rozfaceswap A.jpg,B.jpg PICTURE [--map 1=A,2=B]   several faces: which goes where\n"
            "Only your own face or faces of people who agreed. Help: help faceswap\n");
 }
 
 int main(int argc, char **argv)
 {
-    const char *src = NULL, *dst = NULL, *out = NULL;
+    const char *src = NULL, *dst = NULL, *out = NULL, *map = NULL;
     int i, all = 0, which = 0, enhance = -1, accept = 0, no_enh = 0, quiet = 0;
     float emb[512];
     struct stat st;
@@ -291,6 +301,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-enhance")) enhance = 0;
         else if (!strcmp(argv[i], "--enhance") && i + 1 < argc) enhance = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-q")) quiet = 1;
+        else if (!strcmp(argv[i], "--map") && i + 1 < argc) map = argv[++i];
         else if (!src) src = argv[i];
         else if (!dst) dst = argv[i];
     }
@@ -298,16 +309,42 @@ int main(int argc, char **argv)
     if (which < 0) which = 0;
     if (enhance < 0) enhance = fs_have(FS_ENH) ? 80 : 0;
     if (enhance > 100) enhance = 100;
-    {   /* উৎস মুখ */
-        struct fs_img im;
-        struct fs_face f[8];
-        int n;
-        if (fs_load_image(src, &im) < 0) { fprintf(stderr, "rozfaceswap: cannot read the face picture %s\n", src); return 1; }
-        n = fs_detect(&im, f, 8);
-        if (n < 0) { fprintf(stderr, "rozfaceswap: %s\n", fs_error()); return 1; }
-        if (n == 0) { fprintf(stderr, "rozfaceswap: no face found in %s\n", src); return 1; }
-        if (fs_embed(&im, &f[0], emb) < 0) { fprintf(stderr, "rozfaceswap: %s\n", fs_error()); return 1; }
-        free(im.rgb);
+    {   /* উৎস মুখ — ৩৭ছ: কমা দিয়ে কয়েকটা (A.jpg,B.jpg); পুরো নামটাই একটা ফাইল হলে সেটাই */
+        char list[2048], *p, *save = NULL;
+        snprintf(list, sizeof(list), "%s", src);
+        nsrc = 0;
+        for (p = access(src, R_OK) == 0 ? list : strtok_r(list, ",", &save); p && nsrc < MAXS;
+             p = access(src, R_OK) == 0 ? NULL : strtok_r(NULL, ",", &save)) {
+            struct fs_img im;
+            struct fs_face f[8];
+            int n;
+            if (fs_load_image(p, &im) < 0) { fprintf(stderr, "rozfaceswap: cannot read the face picture %s\n", p); return 1; }
+            n = fs_detect(&im, f, 8);
+            if (n < 0) { fprintf(stderr, "rozfaceswap: %s\n", fs_error()); return 1; }
+            if (n == 0) { fprintf(stderr, "rozfaceswap: no face found in %s\n", p); return 1; }
+            if (fs_embed(&im, &f[0], embs[nsrc]) < 0) { fprintf(stderr, "rozfaceswap: %s\n", fs_error()); return 1; }
+            free(im.rgb);
+            nsrc++;
+        }
+        if (!nsrc) { usage(); return 2; }
+        memcpy(emb, embs[0], sizeof(emb));
+        for (i = 0; i < 32; i++) map_[i] = nsrc > 1 && i < nsrc ? i : -1;   /* ডিফল্ট: A → ১, B → ২ … */
+        use_map = nsrc > 1;
+        if (map) {                                                /* --map 1=A,3=B (বা 1=1,3=2) */
+            char mb[512], *q, *sv = NULL;
+            use_map = 1;
+            for (i = 0; i < 32; i++) map_[i] = -1;
+            snprintf(mb, sizeof(mb), "%s", map);
+            for (q = strtok_r(mb, ",", &sv); q; q = strtok_r(NULL, ",", &sv)) {
+                char *eq = strchr(q, '=');
+                int tface, si;
+                if (!eq) continue;
+                tface = atoi(q) - 1;
+                si = (eq[1] >= 'A' && eq[1] <= 'H') ? eq[1] - 'A' : (eq[1] >= 'a' && eq[1] <= 'h') ? eq[1] - 'a' : atoi(eq + 1) - 1;
+                if (tface < 0 || tface >= 32 || si < 0 || si >= nsrc) { fprintf(stderr, "rozfaceswap: bad --map part %s\n", q); return 2; }
+                map_[tface] = si;
+            }
+        }
     }
     if (stat(dst, &st) == 0 && S_ISDIR(st.st_mode)) {           /* ফোল্ডার */
         char od[600];

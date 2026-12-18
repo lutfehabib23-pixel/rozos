@@ -10,7 +10,7 @@
 # ফল: dist/packages/rozfaceswap-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.0
+VERSION=1.1                  # ৩৭ছ: কয়েকটা মুখ (ক্লিক করে মেলানো, --map)
 PKGREL=1
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}

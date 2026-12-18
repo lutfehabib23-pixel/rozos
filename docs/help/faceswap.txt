@@ -20,14 +20,25 @@ the FaceFusion project's GitHub releases and are checked (sha256).
 == The window ==
 Everything is an icon - rest the mouse on one to see its name:
   folder       choose the picture of the face (left)
-  picture      choose the picture to change (right); click a face in it
-               to choose which one, the "select" icon = all faces
+  +            add another face (phase 37g): faces A, B, C ... (up to 8)
+               sit in a row on the left, each in its own colour
+  picture      choose the picture to change (right)
+  select       the chosen face on all faces of the picture (again: none)
   folder (2)   choose a folder: every picture in it gets the face; the
                new pictures go into a new FOLDER-swapped folder
   magnifier    sharpen the new face (GFPGAN; on by default)
   the round play icon   swap
   eye          compare with the original        save icon   save
-You can also drag pictures (or a folder) onto the two sides.
+You can also drag pictures (or a folder) onto the two sides; a picture
+dropped on the left is added as a new face.
+
+== Several faces (phase 37g) ==
+Add the faces (+), then click one in the row on the left (A, B ...) and
+click the face on the right where it should go - the box gets its
+letter and colour. Click again to leave that face as it is. Faces
+without a letter are not changed. Then swap: each face gets its own
+person. The x on a face in the row removes it. A folder uses the chosen
+face (the biggest face in every picture, or all with "select").
 Images: the round arrows icon (right edge of the picture) opens Face
 Swap with that picture.
 
@@ -36,7 +47,9 @@ Swap with that picture.
   rozfaceswap me.jpg photo.jpg -o new.jpg --all      every face
   rozfaceswap me.jpg photo.jpg --face 2              the 2nd biggest face
   rozfaceswap me.jpg frames/              frames-swapped/ (sprite frames)
-  rozfaceswap --faces photo.jpg           the faces it finds
+  rozfaceswap --faces photo.jpg           the faces it finds (numbered)
+  rozfaceswap a.jpg,b.jpg group.jpg       a on face 1, b on face 2
+  rozfaceswap a.jpg,b.jpg group.jpg --map 1=B,3=A    b on 1, a on 3
   --no-enhance    without sharpening (faster)   --enhance 50   half of it
 
 == Good pictures ==
