@@ -7,9 +7,11 @@
 # (/usr/src/rozsheets — rozOS-এর ভেতরে `make` দিলে TCC দিয়ে আবার বানানো যায়), Start মেনু, help, আইকন।
 # ২.০.১: মসৃণ (anti-aliased) আইকন, তীর আর বৃত্ত (rozMail-এর মতো); আইকনের লেখা আইকনের মাপে।
 # ২.০.২: নতুন librozui (OS 0.36.22) — লম্বা ডান-ক্লিক মেনু আর জানালার নিচে বেরোয় না (ওপরে খোলে / চাকায় সরে)।
+# ২.১.০: phase 3 (rozsheets.c 0.3) (HLOOKUP, INDEX, MATCH, XLOOKUP, COUNTIFS, SUMIFS, AVERAGEIFS, FILTER, spill, wrap text)
+#        + ২.০.৩-এর ডান-ক্লিক ঠিক (৩৭ঠ)।
 set -euo pipefail
 
-VERSION=2.0.3
+VERSION=2.1.0
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozsheets

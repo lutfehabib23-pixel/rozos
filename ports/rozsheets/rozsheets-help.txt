@@ -15,7 +15,15 @@ sheets Sheet2!A1 or 'My data'!A1:B9.
 Functions: SUM AVERAGE MIN MAX COUNT COUNTA IF AND OR NOT ROUND ABS SQRT
 POWER MOD INT LEN UPPER LOWER CONCAT CONCATENATE LEFT RIGHT MID TRIM TODAY
 NOW SUMIF COUNTIF VLOOKUP IFERROR PI.
-Errors: #DIV/0! #REF! #NAME? #VALUE! #NUM! #N/A #CIRC! (a cell uses itself).
+Version 2.1: HLOOKUP INDEX MATCH XLOOKUP COUNTIFS SUMIFS AVERAGEIFS FILTER.
+VLOOKUP, HLOOKUP, MATCH and XLOOKUP (match 2) take * and ? in text keys.
+A formula whose result is a block (FILTER, INDEX with row or column 0,
+XLOOKUP returning a row) fills the cells right and below it ("spills", a
+thin blue frame shows the block); other formulas can use those cells.
+FILTER conditions work over ranges: =FILTER(A2:C9,(B2:B9>10)*(C2:C9="East"))
+(* = and, + = or). Inserting a function shows its arguments in the status bar.
+Errors: #DIV/0! #REF! #NAME? #VALUE! #NUM! #N/A #CIRC! (a cell uses itself),
+#SPILL! (something is in the way of a block), #CALC! (FILTER found nothing).
 
 == Keys ==
   Arrows, Shift+arrows select; Ctrl+arrows jump to the edge of the data
@@ -26,6 +34,9 @@ Errors: #DIV/0! #REF! #NAME? #VALUE! #NUM! #N/A #CIRC! (a cell uses itself).
   Ctrl+B bold, Ctrl+U underline, Ctrl+F find, F9 calculate, F10 File menu
   Ctrl+N new, Ctrl+O open, Ctrl+S save, F12 save as, Ctrl+Q quit
   Ctrl+wheel zoom (50..200 %), F1 this list
+  Alt+Enter a new line inside a cell (the cell gets Wrap text; the row
+  height follows wrapped text unless you sized the row by hand - double-
+  click the row border to fit it again)
 Right-click cells, row / column headers or sheet tabs for more.
 
 == Ribbon ==

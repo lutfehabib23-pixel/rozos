@@ -1,4 +1,4 @@
-/* rozsheets - a spreadsheet for rozOS (phase 2)
+/* rozsheets - a spreadsheet for rozOS (phase 3)
  *
  * Author: Abu Hurairah
  *
@@ -35,11 +35,26 @@
  *     column widths, row heights, freeze panes); formulas that use functions rozsheets does
  *     not have keep the value Excel saved
  *
+ * Phase 3 features:
+ *   - functions HLOOKUP, INDEX, MATCH, XLOOKUP, COUNTIFS, SUMIFS, AVERAGEIFS, FILTER; VLOOKUP,
+ *     HLOOKUP and MATCH take * and ? wildcards in exact text lookups
+ *   - spilled results (as in Excel 365): a formula whose result is a block of values (FILTER,
+ *     INDEX with row or column 0, XLOOKUP returning several cells) fills the cells right and below
+ *     it; other formulas can use those cells. #SPILL! when something is in the way, #CALC! when
+ *     FILTER finds nothing. Only the formula is saved, so .rsh files keep their format.
+ *   - FILTER conditions work value by value over ranges: B2:B9>10, (C2:C9="East")*(B2:B9>5)
+ *     (* = and, + = or)
+ *   - wrap text: Alt+Enter line breaks, long words broken to fit, row height fitted to wrapped
+ *     text (rows sized by hand stay), double-click a row border to fit the row
+ *   - .xlsx: dynamic-array formulas (_xlfn._xlws.FILTER ...) are calculated, not just kept
+ *
  * .rsh format (UTF-8, line by line):
+
  *   rozsheets 2          (version 1 files - one sheet, no "s" lines - still open)
  *   s NAME               starts a worksheet; the lines below belong to it
  *   w COL WIDTH          column width in pixels (only non-default), COL starts at 0
- *   h ROW HEIGHT         row height in pixels (only non-default), ROW starts at 0
+ *   h ROW HEIGHT [a]     row height in pixels (only non-default), ROW starts at 0; "a" (phase 3):
+ *                        the height was fitted to wrapped text (else set by hand, kept as it is)
  *   c ROW COL TEXT       a cell, TEXT exactly as typed (\\ and \n are escaped)
  *   f ROW COL B I U HA VA WR NF DEC BRD FONT SIZE FG BG   cell format (FG/BG hex, 0 = default)
  *   x r ROW | x c COL    hidden row / column
@@ -68,7 +83,7 @@
 #include <rozui.h>
 #include <zlib.h>
 
-#define RS_VERSION "0.2 (phase 2)"
+#define RS_VERSION "0.3 (phase 3)"
 #define RS_AUTHOR "Abu Hurairah"
 
 #define MAXR 1000
@@ -153,13 +168,17 @@ static void report_error(const char *msg);
 
 /* ================= values ================= */
 
-enum { V_EMPTY, V_NUM, V_STR, V_BOOL, V_ERR };
-enum { E_NONE, E_DIV0, E_REF, E_NAME, E_VALUE, E_NUM, E_NA, E_CIRC };
-static const char *const err_names[] = { "", "#DIV/0!", "#REF!", "#NAME?", "#VALUE!", "#NUM!", "#N/A", "#CIRC!" };
-#define NERR 8
+/* V_ARR (phase 3): a block of values made while calculating (FILTER, INDEX, XLOOKUP, conditions
+ * over ranges); a cell never keeps one - a formula whose result is a block spills it */
+enum { V_EMPTY, V_NUM, V_STR, V_BOOL, V_ERR, V_ARR };
+enum { E_NONE, E_DIV0, E_REF, E_NAME, E_VALUE, E_NUM, E_NA, E_CIRC, E_SPILL, E_CALC };
+static const char *const err_names[] = { "", "#DIV/0!", "#REF!", "#NAME?", "#VALUE!", "#NUM!", "#N/A", "#CIRC!", "#SPILL!", "#CALC!" };
+#define NERR 10
 
+struct VArr;
 /* fmt: 0 plain number, 1 date, 2 date and time (TODAY, NOW) */
-typedef struct { int t, err, fmt; double n; const char *s; } Val;
+typedef struct { int t, err, fmt; double n; const char *s; const struct VArr *a; } Val;
+typedef struct VArr { int rows, cols; Val *v; } VArr;
 
 static Val v_empty(void) { Val v; memset(&v, 0, sizeof(v)); return v; }
 static Val v_num(double n) { Val v = v_empty(); v.t = V_NUM; v.n = n; return v; }
@@ -299,7 +318,9 @@ static void node_add(Node *n, Node *kid)
 enum {
     F_SUM, F_AVERAGE, F_MIN, F_MAX, F_COUNT, F_COUNTA, F_IF, F_AND, F_OR, F_NOT, F_ROUND, F_ABS, F_SQRT,
     F_POWER, F_MOD, F_INT, F_LEN, F_UPPER, F_LOWER, F_TRIM, F_CONCAT, F_LEFT, F_RIGHT, F_MID, F_TODAY, F_NOW,
-    F_PI, F_SUMIF, F_COUNTIF, F_VLOOKUP, F_IFERROR
+    F_PI, F_SUMIF, F_COUNTIF, F_VLOOKUP, F_IFERROR,
+    /* phase 3 */
+    F_HLOOKUP, F_INDEX, F_MATCH, F_XLOOKUP, F_COUNTIFS, F_SUMIFS, F_AVERAGEIFS, F_FILTER
 };
 
 static const struct { const char *name; int id, min, max; } fdefs[] = {
@@ -312,6 +333,9 @@ static const struct { const char *name; int id, min, max; } fdefs[] = {
     { "RIGHT", F_RIGHT, 1, 2 }, { "MID", F_MID, 3, 3 }, { "TODAY", F_TODAY, 0, 0 }, { "NOW", F_NOW, 0, 0 },
     { "PI", F_PI, 0, 0 }, { "SUMIF", F_SUMIF, 2, 3 }, { "COUNTIF", F_COUNTIF, 2, 2 },
     { "VLOOKUP", F_VLOOKUP, 3, 4 }, { "IFERROR", F_IFERROR, 2, 2 },
+    { "HLOOKUP", F_HLOOKUP, 3, 4 }, { "INDEX", F_INDEX, 2, 3 }, { "MATCH", F_MATCH, 2, 3 },
+    { "XLOOKUP", F_XLOOKUP, 3, 6 }, { "COUNTIFS", F_COUNTIFS, 2, 254 }, { "SUMIFS", F_SUMIFS, 3, 255 },
+    { "AVERAGEIFS", F_AVERAGEIFS, 3, 255 }, { "FILTER", F_FILTER, 2, 3 },
 };
 #define NFDEFS ((int)(sizeof(fdefs) / sizeof(fdefs[0])))
 
@@ -319,7 +343,8 @@ static const struct { const char *name; int id, min, max; } fdefs[] = {
 
 typedef struct { const char *s; int bad; } Par;
 
-static void skipws(Par *p) { while (*p->s == ' ' || *p->s == '\t') p->s++; }
+/* 2.1.0: a line break (Alt+Enter inside a formula) is space too - before, such a formula failed */
+static void skipws(Par *p) { while (*p->s == ' ' || *p->s == '\t' || *p->s == '\n' || *p->s == '\r') p->s++; }
 
 static Node *parse_expr(Par *p);
 
@@ -689,9 +714,19 @@ static void fmt_number(double v, int fmt, char *buf, size_t n)
     else snprintf(buf, n, "%.10g", v);
 }
 
+/* a block used where one value is wanted: its first value (phase 3) */
+static Val scalar_of(Val v)
+{
+    if (v.t != V_ARR) return v;
+    if (!v.a || v.a->rows < 1 || v.a->cols < 1) return v_err(E_VALUE);
+    v = v.a->v[0];
+    return v.t == V_ARR ? v_err(E_VALUE) : v;
+}
+
 /* text of a value the way & and LEN see it */
 static const char *str_of(Val v, char *buf, size_t n)
 {
+    v = scalar_of(v);
     switch (v.t) {
     case V_STR: return v.s ? v.s : "";
     case V_NUM: fmt_number(v.n, 0, buf, n); return buf;
@@ -728,6 +763,8 @@ typedef struct {
     char *vs;                   /* owns v.s */
     int state;                  /* 0 not calculated, 1 being calculated, 2 done */
     Fmt f;                      /* format (phase 2) */
+    int sp_rows, sp_cols;       /* phase 3: the block this formula spills (0 = none) */
+    Val *sp;                    /* its values, row by row; strings owned (freed by sp_free) */
 } Cell;
 
 /* conditional formatting rule */
@@ -751,6 +788,8 @@ typedef struct {
     unsigned tabcol;            /* COLSET | rgb or 0 */
     CRule rules[MAXRULES];
     int nrules;
+    unsigned char rowman[MAXR]; /* phase 3: row height set by hand (wrapped text does not refit it) */
+    int *anch, nanch, capanch;  /* phase 3: cells (r * MAXC + c) whose formula spills */
 } Sheet;
 
 static Sheet *SH[MAXSH];
@@ -766,9 +805,62 @@ static int circ_found, calc_depth;
 static Val cell_val(int r, int c);
 static Val eval(Node *n);
 
+/* ---------- spilled results (phase 3) ---------- */
+
+static int spill_changed;       /* a spill block appeared, went or changed size in this pass */
+
+static void sp_free(Cell *x)
+{
+    int i;
+    if (!x->sp) return;
+    for (i = 0; i < x->sp_rows * x->sp_cols; i++) if (x->sp[i].t == V_STR) free((char *)x->sp[i].s);
+    free(x->sp);
+    x->sp = NULL;
+    x->sp_rows = x->sp_cols = 0;
+}
+
+static void anch_add(Sheet *s, int r, int c)
+{
+    int i, k = r * MAXC + c;
+    for (i = 0; i < s->nanch; i++) if (s->anch[i] == k) return;
+    if (s->nanch >= s->capanch) {
+        int *na = (int *)realloc(s->anch, sizeof(int) * (size_t)(s->capanch * 2 + 16));
+        if (!na) oom();
+        s->anch = na;
+        s->capanch = s->capanch * 2 + 16;
+    }
+    s->anch[s->nanch++] = k;
+}
+
+/* the anchor (formula cell) whose spill block covers (r, c) on ES, not (r, c) itself; force:
+ * calculate the anchor first. 1 and the value in *out when there is one. */
+static int spill_lookup(int r, int c, Val *out, int force, int *anr, int *anc)
+{
+    int i;
+    for (i = 0; i < ES->nanch; i++) {
+        int ar = ES->anch[i] / MAXC, ac = ES->anch[i] % MAXC;
+        Cell *a;
+        if (ar > r || ac > c || (ar == r && ac == c)) continue;
+        a = ES->cells_[ar][ac];
+        if (!a || !a->isf) continue;
+        if (force && a->state == 0) cell_val(ar, ac);
+        else if (force && a->state == 1) {          /* the anchor needs this cell: circular */
+            if (a->sp && r < ar + a->sp_rows && c < ac + a->sp_cols) { circ_found = 1; *out = v_err(E_CIRC); return 1; }
+            continue;
+        }
+        if (!a->sp || r >= ar + a->sp_rows || c >= ac + a->sp_cols) continue;
+        *out = a->sp[(r - ar) * a->sp_cols + (c - ac)];
+        if (anr) *anr = ar;
+        if (anc) *anc = ac;
+        return 1;
+    }
+    return 0;
+}
+
 static void cell_free(Cell *x)
 {
     if (!x) return;
+    sp_free(x);
     free(x->raw);
     free(x->vs);
     node_free(x->ast);
@@ -789,6 +881,8 @@ static void cell_clear_content(int r, int c)
     Cell *x = G[r][c];
     if (!x) return;
     if (fmt_is_default(&x->f)) { cell_clear(r, c); return; }
+    if (x->sp) spill_changed = 1;
+    sp_free(x);
     free(x->raw);
     free(x->vs);
     node_free(x->ast);
@@ -841,6 +935,8 @@ static void cell_set(int r, int c, const char *text)
         if (!x) oom();
         G[r][c] = x;
     }
+    if (x->sp) spill_changed = 1;
+    sp_free(x);
     free(x->raw);
     free(x->vs);
     node_free(x->ast);
@@ -868,13 +964,50 @@ static void cell_set(int r, int c, const char *text)
     }
 }
 
+/* a formula's result is a block: spill it into the cells right and below (r, c), or #SPILL!
+ * when one of them has something in it, another block is there, or it leaves the sheet */
+static Val spill_store(int r, int c, Cell *x, Val v)
+{
+    const VArr *A = v.a;
+    int R = A->rows, C = A->cols, i, j, k, oldr = x->sp_rows, oldc = x->sp_cols;
+    sp_free(x);
+    if (R < 1 || C < 1) { if (oldr) spill_changed = 1; return v_err(E_CALC); }
+    if (R == 1 && C == 1) { if (oldr) spill_changed = 1; return A->v[0].t == V_ARR ? v_err(E_VALUE) : A->v[0]; }
+    if (r + R > MAXR || c + C > MAXC) { if (oldr) spill_changed = 1; return v_err(E_SPILL); }
+    for (i = 0; i < R; i++)
+        for (j = 0; j < C; j++) {
+            Val o;
+            int br = -1, bc = -1;
+            if (!i && !j) continue;
+            if (has_content(G[r + i][c + j])) { if (oldr) spill_changed = 1; return v_err(E_SPILL); }
+            if (spill_lookup(r + i, c + j, &o, 0, &br, &bc) && !(br == r && bc == c)) { if (oldr) spill_changed = 1; return v_err(E_SPILL); }
+        }
+    x->sp = (Val *)calloc((size_t)R * (size_t)C, sizeof(Val));
+    if (!x->sp) oom();
+    for (k = 0; k < R * C; k++) {
+        Val e = A->v[k];
+        if (e.t == V_EMPTY) e = v_num(0);
+        if (e.t == V_ARR) e = v_err(E_VALUE);
+        if (e.t == V_STR) e.s = xstrdup(e.s);
+        x->sp[k] = e;
+    }
+    x->sp_rows = R;
+    x->sp_cols = C;
+    anch_add(ES, r, c);
+    if (R != oldr || C != oldc) spill_changed = 1;
+    return A->v[0].t == V_EMPTY ? v_num(0) : A->v[0];
+}
+
 static Val cell_val(int r, int c)
 {
     Cell *x;
     Val v;
     if (r < 0 || r >= MAXR || c < 0 || c >= MAXC) return v_err(E_REF);
     x = G[r][c];
-    if (!x) return v_empty();
+    if (!x || !x->raw[0]) {
+        if (ES->nanch && spill_lookup(r, c, &v, 1, NULL, NULL)) return v;
+        return x ? x->v : v_empty();
+    }
     if (!x->isf || x->state == 2) return x->v;
     if (x->state == 1) { circ_found = 1; return v_err(E_CIRC); }
     if (calc_depth > 6000) return v_err(E_VALUE);
@@ -882,6 +1015,8 @@ static Val cell_val(int r, int c)
     calc_depth++;
     v = x->ast ? eval(x->ast) : v_err(E_NAME);
     calc_depth--;
+    if (v.t == V_ARR) v = spill_store(r, c, x, v);
+    else if (x->sp) { sp_free(x); spill_changed = 1; }
     cell_store(x, v);
     x->state = 2;
     return x->v;
@@ -901,28 +1036,38 @@ static Val cell_val_at(const Node *n, int r, int c)
     return v;
 }
 
-/* every sheet of the workbook */
+/* every sheet of the workbook. Phase 3: when a spill block appeared or changed size, cells that
+ * read the block before it was there are calculated again (one more pass, at most three) */
 static void recalc_all(void)
 {
-    int r, c, i;
+    int r, c, i, pass;
     Sheet *save = ES;
-    circ_found = 0;
-    calc_depth = 0;
-    for (i = 0; i < nsheets; i++) {
-        ES = SH[i];
-        for (r = 0; r < MAXR; r++)
-            for (c = 0; c < MAXC; c++)
-                if (G[r][c] && G[r][c]->isf) G[r][c]->state = 0;
-    }
-    for (i = 0; i < nsheets; i++) {
-        ES = SH[i];
-        for (r = 0; r < MAXR; r++)
-            for (c = 0; c < MAXC; c++)
-                if (G[r][c] && G[r][c]->isf) cell_val(r, c);
+    for (pass = 0; pass < 3; pass++) {
+        circ_found = 0;
+        calc_depth = 0;
+        spill_changed = 0;
+        for (i = 0; i < nsheets; i++) {
+            ES = SH[i];
+            ES->nanch = 0;
+            for (r = 0; r < MAXR; r++)
+                for (c = 0; c < MAXC; c++)
+                    if (G[r][c] && G[r][c]->isf) {
+                        G[r][c]->state = 0;
+                        if (G[r][c]->sp) anch_add(ES, r, c);
+                    }
+        }
+        for (i = 0; i < nsheets; i++) {
+            ES = SH[i];
+            for (r = 0; r < MAXR; r++)
+                for (c = 0; c < MAXC; c++)
+                    if (G[r][c] && G[r][c]->isf) cell_val(r, c);
+        }
+        if (!spill_changed) break;
     }
     ES = save;
     arena_reset();
 }
+
 
 /* fixed decimals, optional thousands separators */
 static void fmt_fixed(double v, int dec, int sep, const char *pre, const char *post, char *buf, size_t n)
@@ -967,18 +1112,36 @@ static void fmt_num_as(double v, int vfmt, const Fmt *f, char *buf, size_t n)
 }
 
 /* what the grid shows for a cell */
+/* the value a cell shows: its own, or (phase 3) the one spilled into it. 0 when it shows nothing. */
+static int disp_val(int r, int c, Val *out)
+{
+    Cell *x = G[r][c];
+    if (has_content(x)) { *out = x->v; return 1; }
+    if (ES->nanch && spill_lookup(r, c, out, 0, NULL, NULL)) return 1;
+    return 0;
+}
+
+/* a cell that has something in it or shows a spilled value */
+static int occupied(int r, int c)
+{
+    Val v;
+    return has_content(G[r][c]) || disp_val(r, c, &v);
+}
+
 static const char *cell_text(int r, int c, char *buf, size_t n)
 {
     Cell *x = G[r][c];
-    if (!x) return "";
-    switch (x->v.t) {
-    case V_NUM: fmt_num_as(x->v.n, x->v.fmt, &x->f, buf, n); return buf;
-    case V_STR: return x->v.s ? x->v.s : "";
-    case V_BOOL: return x->v.n != 0 ? "TRUE" : "FALSE";
-    case V_ERR: return err_names[x->v.err];
+    Val v;
+    if (!disp_val(r, c, &v)) return "";
+    switch (v.t) {
+    case V_NUM: fmt_num_as(v.n, v.fmt, x ? &x->f : NULL, buf, n); return buf;
+    case V_STR: return v.s ? v.s : "";
+    case V_BOOL: return v.n != 0 ? "TRUE" : "FALSE";
+    case V_ERR: return err_names[v.err];
     default: return "";
     }
 }
+
 
 /* empties the sheet the engine works on (ES) */
 static void book_reset(void);
@@ -995,6 +1158,8 @@ static void sheet_reset(void)
     for (c = 0; c < MAXC; c++) { colw[c] = DEF_CW; ES->hidc[c] = 0; }
     ES->frz_r = ES->frz_c = 0;
     ES->nrules = 0;
+    ES->nanch = 0;
+    memset(ES->rowman, 0, sizeof ES->rowman);
     ES->cr = ES->cc = ES->ar = ES->ac = ES->er = ES->ec = ES->scroll_r = ES->scroll_c = 0;
     arena_reset();
 }
@@ -1017,7 +1182,9 @@ static void sheet_free(Sheet *s)
     if (!s) return;
     for (r = 0; r < MAXR; r++)
         for (c = 0; c < MAXC; c++) cell_free(s->cells_[r][c]);
+    free(s->anch);
     free(s);
+
 }
 
 static int sheet_find(const char *name)
@@ -1111,6 +1278,13 @@ static int max_used(int *mr, int *mc)
                 any = 1;
                 if (r > *mr) *mr = r;
                 if (c > *mc) *mc = c;
+                /* 2.1.0: a spilled block counts too (CSV export, Ctrl+End) - before, rows of a block
+                 * below / right of the last typed cell were left out */
+                if (G[r][c]->sp) {
+                    int er = r + G[r][c]->sp_rows - 1, ec = c + G[r][c]->sp_cols - 1;
+                    if (er > *mr) *mr = er < MAXR ? er : MAXR - 1;
+                    if (ec > *mc) *mc = ec < MAXC ? ec : MAXC - 1;
+                }
             }
     return any;
 }
@@ -1120,6 +1294,7 @@ static int max_used(int *mr, int *mc)
 static Val num_of(Val v)
 {
     double d;
+    v = scalar_of(v);
     switch (v.t) {
     case V_NUM: return v;
     case V_EMPTY: return v_num(0);
@@ -1133,6 +1308,7 @@ static Val num_of(Val v)
 
 static int truth(Val v, int *t)
 {
+    v = scalar_of(v);
     switch (v.t) {
     case V_NUM: case V_BOOL: *t = v.n != 0; return 1;
     case V_EMPTY: *t = 0; return 1;
@@ -1246,6 +1422,19 @@ static Val agg_run(Node **a, int na, Agg *g)
         } else {
             Val v = eval(x);
             double d;
+            if (v.t == V_ARR) {                  /* phase 3: a block (FILTER ...) counts like a range */
+                int k;
+                for (k = 0; k < v.a->rows * v.a->cols; k++) {
+                    Val e = v.a->v[k];
+                    if (e.t == V_ERR) {
+                        if (g->lenient) { g->cnta++; continue; }
+                        return e;
+                    }
+                    if (e.t != V_EMPTY) g->cnta++;
+                    if (e.t == V_NUM) agg_num(g, e.n);
+                }
+                continue;
+            }
             if (v.t == V_ERR) {
                 if (g->lenient) { g->cnta++; continue; }
                 return v;
@@ -1268,6 +1457,8 @@ static void crit_parse(Val cv, Crit *c)
     const char *s;
     memset(c, 0, sizeof(*c));
     c->op = '=';
+    cv = scalar_of(cv);
+
     if (cv.t == V_NUM || cv.t == V_BOOL) { c->isnum = 1; c->n = cv.n; return; }
     s = cv.t == V_STR ? cv.s : "";
     if (!strncmp(s, "<=", 2)) { c->op = 'l'; s += 2; }
@@ -1309,7 +1500,291 @@ static int crit_match(const Crit *c, Val v)
     }
 }
 
+/* ---------- phase 3: blocks of values, ranges as sources, lookups ---------- */
+
+static int arr_ctx;             /* > 0: a range in an expression gives a block (FILTER's condition) */
+
+static Val arr_new(int rows, int cols)
+{
+    VArr *A = (VArr *)a_alloc(sizeof(VArr));
+    Val v = v_empty();
+    A->rows = rows;
+    A->cols = cols;
+    A->v = (Val *)a_alloc(sizeof(Val) * (size_t)(rows * cols > 0 ? rows * cols : 1));
+    memset(A->v, 0, sizeof(Val) * (size_t)(rows * cols > 0 ? rows * cols : 1));
+    v.t = V_ARR;
+    v.a = A;
+    return v;
+}
+
+/* where a function reads a table from: a range, a block, or one value */
+typedef struct { const Node *n; const VArr *a; Val one; int rows, cols; } Src;
+
+static int src_of(Node *x, Src *s, Val *err)
+{
+    memset(s, 0, sizeof *s);
+    if (is_area(x)) {
+        s->n = x;
+        s->rows = x->r2 - x->r1 + 1;
+        s->cols = x->c2 - x->c1 + 1;
+        return 1;
+    }
+    {
+        Val v = eval(x);
+        if (v.t == V_ERR) { *err = v; return 0; }
+        if (v.t == V_ARR) { s->a = v.a; s->rows = v.a->rows; s->cols = v.a->cols; return 1; }
+        s->one = v;
+        s->rows = s->cols = 1;
+        return 1;
+    }
+}
+
+static Val src_get(const Src *s, int i, int j)
+{
+    if (s->n) return cell_val_at(s->n, s->n->r1 + i, s->n->c1 + j);
+    if (s->a) return s->a->v[i * s->cols + j];
+    return s->one;
+}
+
+/* rows i0.. (n of them) and columns j0.. of a source as a block (one value when 1 x 1) */
+static Val src_block(const Src *s, int i0, int n, int j0, int m)
+{
+    Val o;
+    int i, j;
+    if (n == 1 && m == 1) return src_get(s, i0, j0);
+    o = arr_new(n, m);
+    for (i = 0; i < n; i++)
+        for (j = 0; j < m; j++) ((VArr *)o.a)->v[i * m + j] = src_get(s, i0 + i, j0 + j);
+    return o;
+}
+
+static int has_wild(const char *s) { return strpbrk(s, "*?") != NULL; }
+
+/* exact match of a lookup (wild: * and ? in a text key are wildcards) */
+static int lk_exact(Val key, Val v, int wild)
+{
+    if (v.t == V_ERR || v.t == V_EMPTY || v.t == V_ARR) return 0;
+    if (wild && key.t == V_STR && v.t == V_STR && has_wild(key.s)) return wild_match(key.s, v.s);
+    return rank_of(v) == rank_of(key) && cmp_vals(v, key) == 0;
+}
+
+/* comparable with the key for an approximate match (same kind: numbers with numbers ...) */
+static int lk_kind(Val key, Val v)
+{
+    return v.t != V_ERR && v.t != V_EMPTY && v.t != V_ARR && rank_of(v) == rank_of(key);
+}
+
+/* one operator on two single values (the arithmetic of phase 1/2) */
+static Val bin_scalar(int op, Val a, Val b)
+{
+    char b1[64], b2[64];
+    if (a.t == V_ERR) return a;
+    if (b.t == V_ERR) return b;
+    switch (op) {
+    case '&': {
+        const char *s1 = str_of(a, b1, sizeof b1), *s2 = str_of(b, b2, sizeof b2);
+        size_t l1 = strlen(s1), l2 = strlen(s2);
+        char *p = a_alloc(l1 + l2 + 1);
+        memcpy(p, s1, l1);
+        memcpy(p + l1, s2, l2 + 1);
+        return v_str(p);
+    }
+    case '=': case 'n': case '<': case '>': case 'l': case 'g':
+        return v_bool(op_holds(op, cmp_vals(a, b)));
+    default: {
+        double x, y, z;
+        a = num_of(a);
+        if (a.t == V_ERR) return a;
+        b = num_of(b);
+        if (b.t == V_ERR) return b;
+        x = a.n;
+        y = b.n;
+        switch (op) {
+        case '+': z = x + y; break;
+        case '-': z = x - y; break;
+        case '*': z = x * y; break;
+        case '/': if (y == 0) return v_err(E_DIV0); z = x / y; break;
+        default:
+            if (x == 0 && y < 0) return v_err(E_DIV0);
+            z = pow(x, y);
+            break;
+        }
+        return isfinite(z) ? v_num(z) : v_err(E_NUM);
+    }
+    }
+}
+
+/* an operator between blocks (and single values), value by value. A side with one row or one
+ * column is repeated to fit; places outside both get #N/A (as in Excel). */
+static Val bin_arr(int op, Val a, Val b)
+{
+    int ar = a.t == V_ARR ? a.a->rows : 1, ac = a.t == V_ARR ? a.a->cols : 1;
+    int br = b.t == V_ARR ? b.a->rows : 1, bc = b.t == V_ARR ? b.a->cols : 1;
+    int R = ar > br ? ar : br, C = ac > bc ? ac : bc, i, j;
+    Val o = arr_new(R, C);
+    for (i = 0; i < R; i++)
+        for (j = 0; j < C; j++) {
+            Val x, y;
+            int ai = ar == 1 ? 0 : i, aj = ac == 1 ? 0 : j, bi = br == 1 ? 0 : i, bj = bc == 1 ? 0 : j;
+            if (ai >= ar || aj >= ac || bi >= br || bj >= bc) { ((VArr *)o.a)->v[i * C + j] = v_err(E_NA); continue; }
+            x = a.t == V_ARR ? a.a->v[ai * ac + aj] : a;
+            y = b.t == V_ARR ? b.a->v[bi * bc + bj] : b;
+            ((VArr *)o.a)->v[i * C + j] = bin_scalar(op, x, y);
+        }
+    return o;
+}
+
+/* a range read as a block (inside FILTER's condition) */
+static Val range_block(Node *n)
+{
+    int R = n->r2 - n->r1 + 1, C = n->c2 - n->c1 + 1, i, j;
+    Val o = arr_new(R, C);
+    for (i = 0; i < R; i++)
+        for (j = 0; j < C; j++) ((VArr *)o.a)->v[i * C + j] = cell_val_at(n, n->r1 + i, n->c1 + j);
+    return o;
+}
+
+/* COUNTIFS / SUMIFS / AVERAGEIFS: the cells where every criterion holds */
+static Val ifs_run(Node *n, int id)
+{
+    int off = id == F_COUNTIFS ? 0 : 1, np, k, i, j, R, C;
+    Node *sr = off ? n->a[0] : NULL;
+    Crit *cr;
+    double sum = 0;
+    long cnt = 0, nn = 0;
+    if ((n->na - off) % 2 || n->na - off < 2) return v_err(E_VALUE);
+    np = (n->na - off) / 2;
+    if (!is_area(n->a[off])) return v_err(E_VALUE);
+    R = n->a[off]->r2 - n->a[off]->r1 + 1;
+    C = n->a[off]->c2 - n->a[off]->c1 + 1;
+    if (sr && (!is_area(sr) || sr->r2 - sr->r1 + 1 != R || sr->c2 - sr->c1 + 1 != C)) return v_err(E_VALUE);
+    for (k = 0; k < np; k++) {
+        Node *x = n->a[off + 2 * k];
+        if (!is_area(x) || x->r2 - x->r1 + 1 != R || x->c2 - x->c1 + 1 != C) return v_err(E_VALUE);
+    }
+    cr = (Crit *)malloc(sizeof(Crit) * (size_t)np);
+    if (!cr) oom();
+    for (k = 0; k < np; k++) {
+        Val cv = eval(n->a[off + 2 * k + 1]);
+        if (cv.t == V_ERR) { free(cr); return cv; }
+        crit_parse(cv, &cr[k]);
+    }
+    for (i = 0; i < R; i++)
+        for (j = 0; j < C; j++) {
+            int ok = 1;
+            for (k = 0; k < np && ok; k++) {
+                Node *x = n->a[off + 2 * k];
+                Val v = cell_val_at(x, x->r1 + i, x->c1 + j);
+                if (v.t == V_ERR && !(cr[k].op == '=' && !cr[k].isnum)) ok = 0;
+                else if (!crit_match(&cr[k], v)) ok = 0;
+            }
+            if (!ok) continue;
+            cnt++;
+            if (sr) {
+                Val sv = cell_val_at(sr, sr->r1 + i, sr->c1 + j);
+                if (sv.t == V_ERR) { free(cr); return sv; }
+                if (sv.t == V_NUM) { sum += sv.n; nn++; }
+            }
+        }
+    free(cr);
+    if (id == F_COUNTIFS) return v_num((double)cnt);
+    if (id == F_SUMIFS) return v_num(sum);
+    return nn ? v_num(sum / (double)nn) : v_err(E_DIV0);
+}
+
+/* VLOOKUP (vert 1) and HLOOKUP (vert 0) */
+static Val vh_lookup(Node *n, int vert)
+{
+    Src S;
+    Val err = v_empty(), key = scalar_of(eval(n->a[0]));
+    double d;
+    int approx = 1, hit = -1, len, idx, k, cmp;
+    if (key.t == V_ERR) return key;
+    if (!src_of(n->a[1], &S, &err)) return err;
+    if (!arg_dbl(n->a[2], &d, &err)) return err;
+    if (n->na > 3) {
+        Val av = eval(n->a[3]);
+        if (av.t == V_ERR) return av;
+        if (!truth(av, &approx)) return v_err(E_VALUE);
+    }
+    len = vert ? S.rows : S.cols;
+    idx = (int)d;
+    if (idx < 1) return v_err(E_VALUE);
+    if (idx > (vert ? S.cols : S.rows)) return v_err(E_REF);
+    for (k = 0; k < len; k++) {
+        Val v = vert ? src_get(&S, k, 0) : src_get(&S, 0, k);
+        if (!approx) { if (lk_exact(key, v, 1)) { hit = k; break; } continue; }
+        if (!lk_kind(key, v)) continue;
+        cmp = cmp_vals(v, key);
+        if (cmp <= 0) hit = k;
+        else break;
+    }
+    if (hit < 0) return v_err(E_NA);
+    {
+        Val v = vert ? src_get(&S, hit, idx - 1) : src_get(&S, idx - 1, hit);
+        return v.t == V_EMPTY ? v_num(0) : v;
+    }
+}
+
+/* the position (from 0) of key in a one-row or one-column source, -1 when not found.
+ * mode: 0 exact, -1 exact or next smaller, 1 exact or next larger, 2 wildcards (XLOOKUP);
+ * 10 / -10: MATCH types 1 / -1 (sorted, stop at the first value past the key).
+ * rev: search from the end. */
+static int lk_find(Val key, const Src *S, int mode, int rev)
+{
+    int len = S->rows == 1 ? S->cols : S->rows, k, step = rev ? -1 : 1, best = -1;
+    Val bv = v_empty();
+    for (k = rev ? len - 1 : 0; k >= 0 && k < len; k += step) {
+        Val v = S->rows == 1 ? src_get(S, 0, k) : src_get(S, k, 0);
+        int cmp;
+        if (mode == 0 || mode == 2) { if (lk_exact(key, v, mode == 2)) return k; continue; }
+        if (!lk_kind(key, v)) continue;
+        cmp = cmp_vals(v, key);
+        if (mode == 10) { if (cmp <= 0) best = k; else break; continue; }
+        if (mode == -10) { if (cmp >= 0) best = k; else break; continue; }
+        if (cmp == 0) return k;
+        if ((mode == -1 && cmp < 0) || (mode == 1 && cmp > 0))
+            if (best < 0 || (mode == -1 ? cmp_vals(v, bv) > 0 : cmp_vals(v, bv) < 0)) { best = k; bv = v; }
+    }
+    return best;
+}
+
+/* FILTER(array, include, [if_empty]) */
+static Val filter_fn(Node *n)
+{
+    Src S;
+    Val err = v_empty(), inc, o;
+    int ir, ic, byrow, len, k, keep = 0, i, j, *pick;
+    if (!src_of(n->a[0], &S, &err)) return err;
+    arr_ctx++;
+    inc = eval(n->a[1]);
+    arr_ctx--;
+    if (inc.t == V_ERR) return inc;
+    ir = inc.t == V_ARR ? inc.a->rows : 1;
+    ic = inc.t == V_ARR ? inc.a->cols : 1;
+    if (ic == 1 && ir == S.rows) byrow = 1;
+    else if (ir == 1 && ic == S.cols) byrow = 0;
+    else return v_err(E_VALUE);
+    len = byrow ? S.rows : S.cols;
+    pick = (int *)a_alloc(sizeof(int) * (size_t)(len > 0 ? len : 1));
+    for (k = 0; k < len; k++) {
+        Val e = inc.t == V_ARR ? inc.a->v[k] : inc;
+        int t;
+        if (e.t == V_ERR) return e;
+        if (!truth(e, &t)) return v_err(E_VALUE);
+        if (t) pick[keep++] = k;
+    }
+    if (!keep) return n->na > 2 ? eval(n->a[2]) : v_err(E_CALC);
+    o = arr_new(byrow ? keep : S.rows, byrow ? S.cols : keep);
+    for (k = 0; k < keep; k++) {
+        if (byrow) for (j = 0; j < S.cols; j++) ((VArr *)o.a)->v[k * S.cols + j] = src_get(&S, pick[k], j);
+        else for (i = 0; i < S.rows; i++) ((VArr *)o.a)->v[i * keep + k] = src_get(&S, i, pick[k]);
+    }
+    return o.a->rows * o.a->cols == 1 ? o.a->v[0] : o;
+}
+
 static double round_half_away(double x, int digits)
+
 {
     double p = pow(10.0, digits), y = x * p, t = trunc(y), f = fabs(y - t);
     if (fabs(f - 0.5) < 1e-9 * (fabs(y) > 1 ? fabs(y) : 1)) y = t + (y < 0 ? -1 : 1);
@@ -1463,8 +1938,17 @@ static Val call_fn(Node *n)
                         sb_str(&sb, str_of(v, b0, sizeof b0));
                     }
             } else {
-                if (!arg_str(x, b0, sizeof b0, &s, &err)) { free(sb.s); return err; }
-                sb_str(&sb, s);
+                Val v = eval(x);
+                if (v.t == V_ARR) {              /* phase 3: every value of a block */
+                    int k;
+                    for (k = 0; k < v.a->rows * v.a->cols; k++) {
+                        if (v.a->v[k].t == V_ERR) { free(sb.s); return v.a->v[k]; }
+                        sb_str(&sb, str_of(v.a->v[k], b0, sizeof b0));
+                    }
+                    continue;
+                }
+                if (v.t == V_ERR) { free(sb.s); return v; }
+                sb_str(&sb, str_of(v, b0, sizeof b0));
             }
         }
         s = a_str(sb.s ? sb.s : "", sb.n);
@@ -1524,33 +2008,71 @@ static Val call_fn(Node *n)
             }
         return id == F_SUMIF ? v_num(sum) : v_num((double)cnt);
     }
-    case F_VLOOKUP: {
-        Node *rg = n->a[1];
-        Val key = eval(n->a[0]);
-        int approx = 1, hit = -1, width, col;
+    case F_VLOOKUP: return vh_lookup(n, 1);
+    /* ---------- phase 3 ---------- */
+    case F_HLOOKUP: return vh_lookup(n, 0);
+    case F_COUNTIFS: case F_SUMIFS: case F_AVERAGEIFS: return ifs_run(n, id);
+    case F_FILTER: return filter_fn(n);
+    case F_MATCH: {
+        Src S;
+        Val key = scalar_of(eval(n->a[0]));
+        int mode = 1, k;
         if (key.t == V_ERR) return key;
-        if (!is_area(rg)) return v_err(E_VALUE);
-        if (!arg_dbl(n->a[2], &d, &err)) return err;
-        if (n->na > 3) {
-            Val av = eval(n->a[3]);
-            if (av.t == V_ERR) return av;
-            if (!truth(av, &approx)) return v_err(E_VALUE);
+        if (!src_of(n->a[1], &S, &err)) return err;
+        if (n->na > 2) {
+            if (!arg_dbl(n->a[2], &d, &err)) return err;
+            mode = d > 0 ? 1 : d < 0 ? -1 : 0;
         }
-        width = rg->c2 - rg->c1 + 1;
-        col = (int)d;
-        if (col < 1) return v_err(E_VALUE);
-        if (col > width) return v_err(E_REF);
-        for (r = rg->r1; r <= rg->r2; r++) {
-            Val v = cell_val_at(rg, r, rg->c1);
-            if (v.t == V_ERR || v.t == V_EMPTY || rank_of(v) != rank_of(key)) continue;
-            i = cmp_vals(v, key);
-            if (!approx) { if (i == 0) { hit = r; break; } }
-            else if (i <= 0) hit = r;
-            else break;
+        if (S.rows != 1 && S.cols != 1) return v_err(E_NA);
+        k = lk_find(key, &S, mode == 0 ? 2 : mode * 10, 0);
+        return k < 0 ? v_err(E_NA) : v_num((double)(k + 1));
+    }
+    case F_INDEX: {
+        Src S;
+        int ri, ci;
+        if (!src_of(n->a[0], &S, &err)) return err;
+        if (!arg_dbl(n->a[1], &d, &err)) return err;
+        if (n->na > 2) {
+            if (!arg_dbl(n->a[2], &e, &err)) return err;
+            ri = (int)d;
+            ci = (int)e;
+        } else if (S.rows == 1 && S.cols > 1) {     /* one row: the number picks a column */
+            ri = 1;
+            ci = (int)d;
+        } else {
+            ri = (int)d;
+            ci = S.cols == 1 ? 1 : 0;
         }
-        if (hit < 0) return v_err(E_NA);
+        if (d < 0 || (n->na > 2 && e < 0)) return v_err(E_VALUE);
+        if (ri > S.rows || ci > S.cols) return v_err(E_REF);
+        if (ri == 0 && ci == 0) return src_block(&S, 0, S.rows, 0, S.cols);
+        if (ri == 0) return src_block(&S, 0, S.rows, ci - 1, 1);
+        if (ci == 0) return src_block(&S, ri - 1, 1, 0, S.cols);
+        return src_get(&S, ri - 1, ci - 1);
+    }
+    case F_XLOOKUP: {
+        Src L, RS;
+        Val key = scalar_of(eval(n->a[0]));
+        int mode = 0, search = 1, k, vert;
+        if (key.t == V_ERR) return key;
+        if (!src_of(n->a[1], &L, &err) || !src_of(n->a[2], &RS, &err)) return err;
+        if (n->na > 4) {
+            if (!arg_dbl(n->a[4], &d, &err)) return err;
+            mode = (int)d;
+            if (mode < -1 || mode > 2 || d != floor(d)) return v_err(E_VALUE);
+        }
+        if (n->na > 5) {
+            if (!arg_dbl(n->a[5], &e, &err)) return err;
+            search = (int)e;
+            if (e != floor(e) || !(search == 1 || search == -1 || search == 2 || search == -2)) return v_err(E_VALUE);
+        }
+        if (L.rows != 1 && L.cols != 1) return v_err(E_VALUE);
+        vert = L.cols == 1;
+        if (vert ? RS.rows != L.rows : RS.cols != L.cols) return v_err(E_VALUE);
+        k = lk_find(key, &L, mode, search < 0);
+        if (k < 0) return n->na > 3 ? eval(n->a[3]) : v_err(E_NA);
         {
-            Val v = cell_val_at(rg, hit, rg->c1 + col - 1);
+            Val v = vert ? src_block(&RS, k, 1, 0, RS.cols) : src_block(&RS, 0, RS.rows, k, 1);
             return v.t == V_EMPTY ? v_num(0) : v;
         }
     }
@@ -1561,58 +2083,26 @@ static Val call_fn(Node *n)
 static Val eval(Node *n)
 {
     Val a, b;
-    char b1[64], b2[64];
     switch (n->k) {
     case N_NUM: return v_num(n->num);
     case N_STR: return v_str(n->str);
     case N_BOOL: return v_bool((int)n->num);
     case N_ERR: return v_err(n->err);
     case N_REF: return cell_val_at(n, n->r1, n->c1);
-    case N_RANGE: return v_err(E_VALUE);
-    case N_NEG:
-        a = num_of(eval(n->a[0]));
-        return a.t == V_ERR ? a : v_num(-a.n);
-    case N_PCT:
-        a = num_of(eval(n->a[0]));
-        return a.t == V_ERR ? a : v_num(a.n / 100.0);
+    case N_RANGE: return arr_ctx ? range_block(n) : v_err(E_VALUE);
+    case N_NEG: case N_PCT:
+        a = eval(n->a[0]);
+        if (a.t == V_ARR) return bin_arr(n->k == N_NEG ? '*' : '/', a, v_num(n->k == N_NEG ? -1 : 100));
+        a = num_of(a);
+        if (a.t == V_ERR) return a;
+        return v_num(n->k == N_NEG ? -a.n : a.n / 100.0);
     case N_FUN: return call_fn(n);
     case N_BIN:
         a = eval(n->a[0]);
         if (a.t == V_ERR) return a;
         b = eval(n->a[1]);
-        if (b.t == V_ERR) return b;
-        switch (n->op) {
-        case '&': {
-            const char *s1 = str_of(a, b1, sizeof b1), *s2 = str_of(b, b2, sizeof b2);
-            size_t l1 = strlen(s1), l2 = strlen(s2);
-            char *p = a_alloc(l1 + l2 + 1);
-            memcpy(p, s1, l1);
-            memcpy(p + l1, s2, l2 + 1);
-            return v_str(p);
-        }
-        case '=': case 'n': case '<': case '>': case 'l': case 'g':
-            return v_bool(op_holds(n->op, cmp_vals(a, b)));
-        default: {
-            double x, y, z;
-            a = num_of(a);
-            if (a.t == V_ERR) return a;
-            b = num_of(b);
-            if (b.t == V_ERR) return b;
-            x = a.n;
-            y = b.n;
-            switch (n->op) {
-            case '+': z = x + y; break;
-            case '-': z = x - y; break;
-            case '*': z = x * y; break;
-            case '/': if (y == 0) return v_err(E_DIV0); z = x / y; break;
-            default:
-                if (x == 0 && y < 0) return v_err(E_DIV0);
-                z = pow(x, y);
-                break;
-            }
-            return isfinite(z) ? v_num(z) : v_err(E_NUM);
-        }
-        }
+        if (a.t == V_ARR || b.t == V_ARR) return bin_arr(n->op, a, b);
+        return bin_scalar(n->op, a, b);
     }
     return v_err(E_VALUE);
 }
@@ -1870,7 +2360,7 @@ static void serialize(SB *b)
             }
         }
         for (c = 0; c < MAXC; c++) if (colw[c] != DEF_CW) sb_fmt(b, "w %d %d\n", c, colw[c]);
-        for (r = 0; r < MAXR; r++) if (rowh[r] != DEF_RH) sb_fmt(b, "h %d %d\n", r, rowh[r]);
+        for (r = 0; r < MAXR; r++) if (rowh[r] != DEF_RH) sb_fmt(b, ES->rowman[r] ? "h %d %d\n" : "h %d %d a\n", r, rowh[r]);
         for (r = 0; r < MAXR; r++)
             for (c = 0; c < MAXC; c++)
                 if (G[r][c]) {
@@ -1925,7 +2415,10 @@ static int load_rsh(const char *text)
         if (line[0] == 'w' && sscanf(line + 1, "%d %d", &a, &b) == 2) {
             if (a >= 0 && a < MAXC && b >= 12 && b <= 800) colw[a] = b;
         } else if (line[0] == 'h' && sscanf(line + 1, "%d %d", &a, &b) == 2) {
-            if (a >= 0 && a < MAXR && b >= 8 && b <= 400) rowh[a] = b;
+            /* phase 3: " a" at the end = height made by wrapped text, else set by hand */
+            size_t ll = strlen(line);
+            while (ll > 0 && (line[ll - 1] == '\r' || line[ll - 1] == ' ')) ll--;
+            if (a >= 0 && a < MAXR && b >= 8 && b <= 400) { rowh[a] = b; ES->rowman[a] = !(ll > 2 && line[ll - 1] == 'a' && line[ll - 2] == ' '); }
         } else if (line[0] == 'c' && sscanf(line + 1, "%d %d %n", &a, &b, &off) >= 2 && off > 0) {
             char *t = line + 1 + off;
             if (a >= 0 && a < MAXR && b >= 0 && b < MAXC) {
@@ -2875,20 +3368,21 @@ static int replace_all(const char *what, const char *with, int r1, int c1, int r
 static void effective_fmt(int r, int c, Fmt *out)
 {
     Cell *x = G[r][c];
-    int k;
+    Val xv;
+    int k, shown = disp_val(r, c, &xv);    /* phase 3: spilled values take part too */
     if (x) *out = x->f; else memset(out, 0, sizeof *out);
     for (k = 0; k < ES->nrules; k++) {
         const CRule *q = &ES->rules[k];
         int hit = 0;
-        if (r < q->r1 || r > q->r2 || c < q->c1 || c > q->c2 || !x) continue;
+        if (r < q->r1 || r > q->r2 || c < q->c1 || c > q->c2 || !shown) continue;
         if (q->op == CF_CONTAINS) {
             char b[64];
             hit = q->text[0] && ci_strstr(cell_text(r, c, b, sizeof b), q->text) != NULL;
         } else if (q->op == CF_EQ && q->text[0]) {
             char b[64];
             hit = !strcasecmp(cell_text(r, c, b, sizeof b), q->text);
-        } else if (x->v.t == V_NUM) {
-            double v = x->v.n;
+        } else if (xv.t == V_NUM) {
+            double v = xv.n;
             hit = q->op == CF_GT ? v > q->a : q->op == CF_LT ? v < q->a : q->op == CF_EQ ? v == q->a :
                   q->op == CF_BETWEEN ? (v >= (q->a < q->b ? q->a : q->b) && v <= (q->a < q->b ? q->b : q->a)) : 0;
         }
@@ -3060,8 +3554,9 @@ static void insert_rows(int at, int n)
         for (c = 0; c < MAXC; c++) { cell_clear(r, c); G[r][c] = G[r - n][c]; G[r - n][c] = NULL; }
         rowh[r] = rowh[r - n];
         ES->hidr[r] = ES->hidr[r - n];
+        ES->rowman[r] = ES->rowman[r - n];
     }
-    for (r = at; r < at + n; r++) { rowh[r] = DEF_RH; ES->hidr[r] = 0; }
+    for (r = at; r < at + n; r++) { rowh[r] = DEF_RH; ES->hidr[r] = 0; ES->rowman[r] = 0; }
     fix_formulas(RW_INSROW, at, n);
     recalc_all();
 }
@@ -3076,8 +3571,9 @@ static void delete_rows(int at, int n)
         for (c = 0; c < MAXC; c++) { G[r][c] = G[r + n][c]; G[r + n][c] = NULL; }
         rowh[r] = rowh[r + n];
         ES->hidr[r] = ES->hidr[r + n];
+        ES->rowman[r] = ES->rowman[r + n];
     }
-    for (r = MAXR - n; r < MAXR; r++) { rowh[r] = DEF_RH; ES->hidr[r] = 0; }
+    for (r = MAXR - n; r < MAXR; r++) { rowh[r] = DEF_RH; ES->hidr[r] = 0; ES->rowman[r] = 0; }
     fix_formulas(RW_DELROW, at, n);
     recalc_all();
 }
@@ -3481,6 +3977,7 @@ typedef struct {
     Fmt *xf; int nxf;                    /* cell styles (cellXfs) */
     int date1904;
     long unsupported, cut, merged;
+    struct { Sheet *s; int r1, c1, r2, c2; } *arr; int narr;   /* phase 3: dynamic-array formulas */
 } XCtx;
 
 static void xl_styles(const char *xml, XCtx *cx)
@@ -3655,7 +4152,8 @@ static char *xl_formula_fix(const char *f)
             i = j;
             continue;
         }
-        if (prevok && (!strncmp(f + i, "_xlfn.", 6) || !strncmp(f + i, "_xlws.", 6))) { i += 6; continue; }
+        /* phase 3: "_xlfn._xlws.FILTER" has two prefixes in a row */
+        if ((prevok || (i >= 6 && !strncmp(f + i - 6, "_xlfn.", 6))) && (!strncmp(f + i, "_xlfn.", 6) || !strncmp(f + i, "_xlws.", 6))) { i += 6; continue; }
         if (prevok && (ch == '$' || isalpha((unsigned char)ch) || isdigit((unsigned char)ch))) {
             /* [$]X:[$]Y with X, Y both column letters or both row numbers */
             size_t j = i, a0, a1, b0, b1;
@@ -3780,6 +4278,7 @@ static void xl_sheet(const char *xml, XCtx *cx)
                 if (xml_attr_int(&t, "customHeight", 0)) {
                     int px = (int)(xml_attr_dbl(&t, "ht", 15) * 4.0 / 3.0 + 0.5);
                     rowh[r] = px < 8 ? 8 : px > 400 ? 400 : px;
+                    ES->rowman[r] = 1;
                 }
                 if (xml_attr_int(&t, "hidden", 0)) ES->hidr[r] = 1;
             }
@@ -3829,6 +4328,22 @@ static void xl_sheet(const char *xml, XCtx *cx)
                             }
                             free(txt);
                         } else if (txt[0]) {
+                            char *aref = ft && !strcmp(ft, "array") ? xml_attr(&x, "ref") : NULL;
+                            Ref a1, a2;
+                            int l1, l2;
+                            /* phase 3: an array formula over several cells (FILTER ...): Excel saved
+                             * the spilled values as plain cells; remember the block (see load_xlsx) */
+                            if (aref && parse_ref_at(aref, &a1, &l1) == 1 && aref[l1] == ':' && parse_ref_at(aref + l1 + 1, &a2, &l2) == 1) {
+                                void *na = realloc(cx->arr, sizeof(*cx->arr) * (size_t)(cx->narr + 1));
+                                if (na) {
+                                    cx->arr = na;
+                                    cx->arr[cx->narr].s = ES;
+                                    cx->arr[cx->narr].r1 = a1.r; cx->arr[cx->narr].c1 = a1.c;
+                                    cx->arr[cx->narr].r2 = a2.r; cx->arr[cx->narr].c2 = a2.c;
+                                    cx->narr++;
+                                }
+                            }
+                            free(aref);
                             ftext = xl_formula_fix(txt);
                             free(txt);
                         } else {
@@ -4032,9 +4547,28 @@ static int load_xlsx(const char *data, size_t len, char *note, size_t nn)
     }
     reparse_all();
     recalc_all();
+    /* phase 3: the cells of a dynamic-array block hold Excel's saved values; when rozsheets spills
+     * the formula itself they go, so the block is not blocked (#SPILL!) by its own old values */
+    if (cx.narr) {
+        int any = 0, r, c;
+        Sheet *save = ES;
+        for (i = 0; i < cx.narr; i++) {
+            Cell *a;
+            ES = cx.arr[i].s;
+            a = G[cx.arr[i].r1][cx.arr[i].c1];
+            if (!a || !a->isf || !a->ast || a->v.t != V_ERR || a->v.err != E_SPILL) continue;
+            for (r = cx.arr[i].r1; r <= cx.arr[i].r2; r++)
+                for (c = cx.arr[i].c1; c <= cx.arr[i].c2; c++)
+                    if ((r != cx.arr[i].r1 || c != cx.arr[i].c1) && G[r][c] && !G[r][c]->isf) { cell_clear_content(r, c); any = 1; }
+        }
+        ES = save;
+        if (any) recalc_all();
+    }
+    free(cx.arr);
     {
         char b[400];
         size_t o = 0;
+
         o += (size_t)snprintf(b + o, sizeof b - o, "%d sheet%s", nsheets, nsheets == 1 ? "" : "s");
         if (cx.unsupported) o += (size_t)snprintf(b + o, sizeof b - o, "; %ld formula%s use functions rozsheets does not have (Excel's saved value%s kept)",
                                                   cx.unsupported, cx.unsupported == 1 ? "" : "s", cx.unsupported == 1 ? "" : "s");
@@ -4318,7 +4852,7 @@ static int self_test(void)
         if (strcmp(a, "SUM(A$1:A$1000)+CONCAT(\"A:A\",$B$1:$C$1000)+SUM($A2:$AZ3)")) { printf("FAIL xl fix: %s\n", a); st_fail++; }
         free(a);
         st_count++;
-        if (formula_supported("=XLOOKUP(1,A1:A2,B1:B2)") || !formula_supported("=SUM(A1:A3)") || formula_supported("=Gone!A1")) { printf("FAIL supported\n"); st_fail++; }
+        if (formula_supported("=SORT(A1:A2)") || !formula_supported("=XLOOKUP(1,A1:A2,B1:B2)") || !formula_supported("=SUM(A1:A3)") || formula_supported("=Gone!A1")) { printf("FAIL supported\n"); st_fail++; }
         {
             unsigned char nf, dec;
             st_count++;
@@ -4332,9 +4866,150 @@ static int self_test(void)
         }
         book_reset();
     }
+    /* ---------- phase 3: lookups, conditional aggregates, FILTER and spilling ---------- */
+    {
+        static const char *const tbl[6][3] = { { "Name", "Qty", "Region" }, { "apple", "10", "East" }, { "pear", "25", "West" },
+                                               { "plum", "5", "East" }, { "kiwi", "40", "West" }, { "fig", "15", "East" } };
+        SB o = { 0, 0, 0 };
+        int r, c;
+        book_reset();
+        for (r = 0; r < 6; r++) for (c = 0; c < 3; c++) cell_set(r, c, tbl[r][c]);
+        st_set("E1", "1"); st_set("F1", "2"); st_set("G1", "3"); st_set("H1", "4"); st_set("I1", "5");
+        st_set("E2", "a"); st_set("F2", "b"); st_set("G2", "c"); st_set("H2", "d"); st_set("I2", "e");
+        st_set("K1", "40"); st_set("K2", "30"); st_set("K3", "20"); st_set("K4", "10");
+        /* HLOOKUP, MATCH, INDEX, VLOOKUP wildcards */
+        st_set("E4", "=HLOOKUP(3,E1:I2,2,FALSE)"); st_set("E5", "=HLOOKUP(3.5,E1:I2,2)"); st_set("E6", "=HLOOKUP(3,E1:I2,3,FALSE)");
+        st_set("E7", "=HLOOKUP(0,E1:I2,2)"); st_set("E8", "=HLOOKUP(\"c\",E1:I2,1,FALSE)"); st_set("E9", "=HLOOKUP(3,E1:I2,0)");
+        st_set("F4", "=MATCH(\"plum\",A1:A6,0)"); st_set("F5", "=MATCH(\"p*\",A1:A6,0)"); st_set("F6", "=MATCH(3.7,E1:I1)");
+        st_set("F7", "=MATCH(9,E1:I1,0)"); st_set("F8", "=MATCH(1,A1:C6,0)"); st_set("F9", "=MATCH(25,K1:K4,-1)");
+        st_set("G4", "=INDEX(A1:C6,3,2)"); st_set("G5", "=INDEX(A2:A6,4)"); st_set("G6", "=INDEX(E1:I1,2)");
+        st_set("G7", "=INDEX(A1:C6,7,1)"); st_set("G8", "=INDEX(A1:C6,-1,1)"); st_set("G9", "=INDEX(A1:C6,MATCH(\"kiwi\",A1:A6,0),2)");
+        st_set("H4", "=VLOOKUP(\"ki*\",A2:B6,2,FALSE)"); st_set("H5", "=VLOOKUP(\"KIWI\",A2:B6,2,FALSE)"); st_set("H6", "=VLOOKUP(12,B2:B6,1)");
+        /* XLOOKUP */
+        st_set("I4", "=XLOOKUP(\"fig\",A2:A6,B2:B6)"); st_set("I5", "=XLOOKUP(\"zzz\",A2:A6,B2:B6,\"none\")");
+        st_set("I6", "=XLOOKUP(\"zzz\",A2:A6,B2:B6)"); st_set("I7", "=XLOOKUP(12,B2:B6,A2:A6,\"x\",-1)");
+        st_set("I8", "=XLOOKUP(12,B2:B6,A2:A6,\"x\",1)"); st_set("I9", "=XLOOKUP(\"k*\",A2:A6,B2:B6,\"x\",2)");
+        st_set("I10", "=XLOOKUP(\"East\",C2:C6,A2:A6,\"x\",0,-1)"); st_set("I11", "=XLOOKUP(\"East\",C2:C6,A2:A6)");
+        st_set("I12", "=XLOOKUP(1,B2:B6,A2:A6,\"x\",5)"); st_set("I13", "=XLOOKUP(1,B2:B6,A2:A5)");
+        st_set("I14", "=XLOOKUP(\"k*\",A2:A6,B2:B6)"); st_set("I15", "=XLOOKUP(4,E1:I1,E2:I2)");
+        st_set("M1", "=XLOOKUP(\"pear\",A2:A6,B2:C6)");
+        /* COUNTIFS, SUMIFS, AVERAGEIFS */
+        st_set("J4", "=COUNTIFS(C2:C6,\"East\",B2:B6,\">8\")"); st_set("J5", "=SUMIFS(B2:B6,C2:C6,\"East\")");
+        st_set("J6", "=SUMIFS(B2:B6,C2:C6,\"West\",A2:A6,\"k*\")"); st_set("J7", "=AVERAGEIFS(B2:B6,C2:C6,\"East\")");
+        st_set("J8", "=AVERAGEIFS(B2:B6,C2:C6,\"North\")"); st_set("J9", "=COUNTIFS(C2:C6,\"East\",B2:B5,\">1\")");
+        st_set("J10", "=COUNTIFS(C2:C6)"); st_set("J11", "=SUMIFS(B2:B6,C2:C6,\"East\",B2:B6)");
+        st_set("J12", "=COUNTIFS(C2:C6,\"<>East\")"); st_set("J13", "=SUMIFS(B2:B6,B2:B6,\">=15\",B2:B6,\"<=25\")");
+        st_set("J14", "=IF(COUNTIFS(C2:C6,\"East\")>2,\"many\",\"few\")"); st_set("J15", "=AND(COUNTIFS(C2:C6,\"West\")=2,OR(J5>100,J5=30))");
+        /* FILTER and spilling */
+        st_set("P1", "=FILTER(A2:B6,C2:C6=\"East\")"); st_set("R1", "=SUM(Q1:Q3)");
+        st_set("R2", "=SUM(FILTER(B2:B6,B2:B6>12))"); st_set("R3", "=FILTER(A2:A6,(C2:C6=\"West\")*(B2:B6>30))");
+        st_set("R4", "=FILTER(A2:A6,B2:B6>100)"); st_set("R5", "=FILTER(A2:A6,B2:B6>100,\"none\")");
+        st_set("R6", "=FILTER(A2:A6,B2:B5>1)"); st_set("R7", "=COUNT(FILTER(B2:B6,C2:C6=\"West\"))");
+        st_set("R8", "=FILTER(A1:C1,A1:C1<>\"Qty\")"); st_set("R9", "=CONCAT(FILTER(A2:A6,B2:B6<12))");
+        st_set("R10", "=INDEX(FILTER(A2:A6,C2:C6=\"West\"),2)"); st_set("R11", "=FILTER(A2:A6,C2:C6)");
+        st_set("S1", "=FILTER(A2:A6,B2:B6>0)"); st_set("T1", "=S2&\"!\"");
+        st_set("A8", "=Z21"); st_set("Z20", "=FILTER(A2:A6,-B2:B6<-1)");
+        st_set("U1", "=INDEX(A2:C6,0,2)"); st_set("W10", "=INDEX(A2:C6,2,0)");
+        st_set("A1000", "=FILTER(A2:A6,B2:B6>0)"); st_set("AZ30", "=INDEX(A2:C6,1,0)");
+        st_set("AA1", "=#SPILL!");
+        recalc_all();
+        st_check("E4", "c"); st_check("E5", "c"); st_check("E6", "#REF!"); st_check("E7", "#N/A"); st_check("E8", "#N/A"); st_check("E9", "#VALUE!");
+        st_check("F4", "4"); st_check("F5", "3"); st_check("F6", "3"); st_check("F7", "#N/A"); st_check("F8", "#N/A"); st_check("F9", "2");
+        st_check("G4", "25"); st_check("G5", "kiwi"); st_check("G6", "2"); st_check("G7", "#REF!"); st_check("G8", "#VALUE!"); st_check("G9", "40");
+        st_check("H4", "40"); st_check("H5", "40"); st_check("H6", "10");
+        st_check("I4", "15"); st_check("I5", "none"); st_check("I6", "#N/A"); st_check("I7", "apple"); st_check("I8", "fig");
+        st_check("I9", "40"); st_check("I10", "fig"); st_check("I11", "apple"); st_check("I12", "#VALUE!"); st_check("I13", "#VALUE!");
+        st_check("I14", "#N/A"); st_check("I15", "d"); st_check("M1", "25"); st_check("N1", "West");
+        st_check("J4", "2"); st_check("J5", "30"); st_check("J6", "40"); st_check("J7", "10"); st_check("J8", "#DIV/0!");
+        st_check("J9", "#VALUE!"); st_check("J10", "#VALUE!"); st_check("J11", "#VALUE!"); st_check("J12", "2"); st_check("J13", "40");
+        st_check("J14", "many"); st_check("J15", "TRUE");
+        st_check("P1", "apple"); st_check("Q1", "10"); st_check("P2", "plum"); st_check("Q2", "5"); st_check("P3", "fig"); st_check("Q3", "15");
+        st_check("P4", ""); st_check("R1", "30"); st_check("R2", "80"); st_check("R3", "kiwi"); st_check("R4", "#CALC!"); st_check("R5", "none");
+        st_check("R6", "#VALUE!"); st_check("R7", "2"); st_check("R8", "Name"); st_check("S8", "Region"); st_check("R9", "appleplum");
+        st_check("R10", "kiwi"); st_check("R11", "#VALUE!");
+        st_check("S1", "apple"); st_check("S5", "fig"); st_check("T1", "pear!");
+        st_check("A8", "pear"); st_check("Z24", "fig");
+        st_check("U1", "10"); st_check("U5", "15"); st_check("W10", "pear"); st_check("X10", "25"); st_check("Y10", "West");
+        st_check("A1000", "#SPILL!"); st_check("AZ30", "#SPILL!"); st_check("AA1", "#SPILL!");
+        /* something typed in the way: #SPILL!, the block comes back when it is cleared */
+        st_set("S3", "x");
+        recalc_all();
+        st_check("S1", "#SPILL!"); st_check("S2", ""); st_check("T1", "!"); st_check("S3", "x");
+        st_set("S3", "");
+        recalc_all();
+        st_check("S1", "apple"); st_check("S3", "plum"); st_check("T1", "pear!");
+        /* two blocks may not overlap */
+        st_set("Q20", "=INDEX(A2:C6,0,1)"); st_set("P22", "=INDEX(A2:C6,1,0)");
+        recalc_all();
+        st_check("Q20", "apple"); st_check("P22", "#SPILL!");
+        st_set("P22", "");
+        /* recalculation: a changed value moves through lookups and blocks */
+        st_set("B3", "50");
+        recalc_all();
+        st_check("G4", "50"); st_check("R2", "105"); st_check("J6", "40"); st_check("M1", "50"); st_check("I8", "fig");
+        st_set("C3", "East");
+        recalc_all();
+        st_check("P2", "pear"); st_check("Q2", "50"); st_check("P4", "fig"); st_check("R1", "65"); st_check("J5", "80");
+        /* .rsh keeps only the formula; the block is made again when the file is opened */
+        serialize(&o);
+        st_count++;
+        if (strstr(o.s, "c 1 15 ") || !strstr(o.s, "c 0 15 =FILTER(A2:B6,C2:C6=\"East\")")) { printf("FAIL spill saved\n"); st_fail++; }
+        load_rsh(o.s);
+        free(o.s); o.s = NULL; o.n = o.cap = 0;
+        st_check("P1", "apple"); st_check("P4", "fig"); st_check("Q4", "15"); st_check("A8", "pear"); st_check("U5", "15");
+        /* CSV export shows spilled values */
+        export_csv(&o);
+        st_count++;
+        if (!o.s || !strstr(o.s, ",apple,10,")) { printf("FAIL csv spill\n"); st_fail++; }
+        free(o.s); o.s = NULL; o.n = o.cap = 0;
+        /* rows inserted above a block: the formula moves, the block follows */
+        st_set("A1000", "");
+        insert_rows(0, 1);
+        st_check("P2", "apple"); st_check("P5", "fig"); st_check("P1", "");
+        delete_rows(0, 1);
+        st_check("P1", "apple");
+        /* Excel's prefixes for the new functions */
+        {
+            char *a = xl_formula_fix("_xlfn._xlws.FILTER(A1:A3,B1:B3>1)+_xlfn.XLOOKUP(1,A:A,B:B)");
+            st_count++;
+            if (strcmp(a, "FILTER(A1:A3,B1:B3>1)+XLOOKUP(1,A$1:A$1000,B$1:B$1000)")) { printf("FAIL xl fix 3: %s\n", a); st_fail++; }
+            free(a);
+        }
+        /* 2.1.0: a block reaching past the last typed cell is still exported; a formula over two lines */
+        book_reset();
+        st_set("A1", "1"); st_set("A2", "2"); st_set("A3", "3"); st_set("C1", "=FILTER(A1:A3,A1:A3>0)");
+        st_set("D1", "=SUM(A1,\nA2)");
+        recalc_all();
+        st_check("C3", "3"); st_check("D1", "3");
+        export_csv(&o);
+        st_count++;
+        if (!o.s || !strstr(o.s, "3,,3,\n")) { printf("FAIL csv spill past data: %s\n", o.s ? o.s : "(null)"); st_fail++; }
+        free(o.s); o.s = NULL; o.n = o.cap = 0;
+        /* wrapped text: line breaks survive .rsh, fitted row heights are marked " a" */
+        book_reset();
+        st_set("A1", "one\ntwo"); G[0][0]->f.wrap = 1;
+        rowh[3] = 40; ES->rowman[3] = 0;
+        rowh[4] = 50; ES->rowman[4] = 1;
+        serialize(&o);
+        st_count++;
+        if (!strstr(o.s, "\nh 3 40 a\n") || !strstr(o.s, "\nh 4 50\n") || !strstr(o.s, "one\\ntwo")) { printf("FAIL rsh rows: %s\n", o.s); st_fail++; }
+        load_rsh(o.s);
+        free(o.s); o.s = NULL; o.n = o.cap = 0;
+        st_count++;
+        if (rowh[3] != 40 || ES->rowman[3] || rowh[4] != 50 || !ES->rowman[4] || !G[0][0] || strcmp(G[0][0]->raw, "one\ntwo") || !G[0][0]->f.wrap) { printf("FAIL rsh rows load\n"); st_fail++; }
+        load_rsh("rozsheets 2\ns Sheet1\nh 2 33\nc 0 0 x\n");          /* a phase 2 file: its rows count as set by hand */
+        st_count++;
+        if (rowh[2] != 33 || !ES->rowman[2]) { printf("FAIL rsh rows v2\n"); st_fail++; }
+        insert_rows(0, 1);
+        st_count++;
+        if (rowh[3] != 33 || !ES->rowman[3] || ES->rowman[2]) { printf("FAIL rows move\n"); st_fail++; }
+
+        book_reset();
+    }
     free(s.s);
     sheet_reset();
     printf("rozsheets self-test: %d checks, %d failed\n", st_count, st_fail);
+
     return st_fail ? 1 : 0;
 }
 
@@ -4505,6 +5180,8 @@ static int u8_next(const char *s, int i)
     return i;
 }
 
+static void autofit_row(int r, int force);
+
 static void edit_commit(void)
 {
     if (!editing) return;
@@ -4512,7 +5189,9 @@ static void edit_commit(void)
     if (strcmp(ebuf, raw_of(cr, cc))) {
         undo_point();
         set_text(cr, cc, ebuf);
+        if (strchr(ebuf, '\n') && G[cr][cc]) G[cr][cc]->f.wrap = 1;     /* Alt+Enter: wrap, as in Excel */
         recalc_all();
+        autofit_row(cr, 0);
         if (G[cr][cc] && G[cr][cc]->isf && !G[cr][cc]->ast)
             snprintf(status_msg, sizeof(status_msg), "That formula is not valid");
         else if (circ_found)
@@ -4607,7 +5286,9 @@ static void edit_key(int k, int mods)
 {
     int shift = (mods & GFX_MOD_SHIFT) != 0;
     switch (k) {
-    case '\n': case '\r': edit_commit(); move_by(1, 0, 0); break;
+    case '\n': case '\r':
+        if (mods & GFX_MOD_ALT) { edit_insert("\n", 1); break; }      /* phase 3: Alt+Enter = new line in the cell */
+        edit_commit(); move_by(1, 0, 0); break;
     case '\t': edit_commit(); move_by(0, shift ? -1 : 1, 0); break;
     case GFX_KEY_ESC: edit_cancel(); break;
     case '\b': if (ecur > 0) { int p = u8_prev(ebuf, ecur); memmove(ebuf + p, ebuf + ecur, strlen(ebuf + ecur) + 1); ecur = p; } break;
@@ -4869,12 +5550,34 @@ static const char *const fn_cats[] = { "Math", "Statistical", "Logical", "Text",
 static int fn_category(int id)
 {
     switch (id) {
-    case F_SUM: case F_ROUND: case F_ABS: case F_SQRT: case F_POWER: case F_MOD: case F_INT: case F_PI: case F_SUMIF: return 0;
-    case F_AVERAGE: case F_MIN: case F_MAX: case F_COUNT: case F_COUNTA: case F_COUNTIF: return 1;
+    case F_SUM: case F_ROUND: case F_ABS: case F_SQRT: case F_POWER: case F_MOD: case F_INT: case F_PI: case F_SUMIF: case F_SUMIFS: return 0;
+    case F_AVERAGE: case F_MIN: case F_MAX: case F_COUNT: case F_COUNTA: case F_COUNTIF: case F_COUNTIFS: case F_AVERAGEIFS: return 1;
     case F_IF: case F_AND: case F_OR: case F_NOT: case F_IFERROR: return 2;
     case F_LEN: case F_UPPER: case F_LOWER: case F_TRIM: case F_CONCAT: case F_LEFT: case F_RIGHT: case F_MID: return 3;
     case F_TODAY: case F_NOW: return 4;
     default: return 5;
+    }
+}
+
+/* phase 3: the arguments of a function, shown in the status bar when it is inserted */
+static const char *fn_syntax(int id)
+{
+    switch (id) {
+    case F_IF: return "IF(test, value_if_true, [value_if_false])";
+    case F_AND: return "AND(test1, [test2], ...)";
+    case F_OR: return "OR(test1, [test2], ...)";
+    case F_SUMIF: return "SUMIF(range, criteria, [sum_range])";
+    case F_COUNTIF: return "COUNTIF(range, criteria)";
+    case F_VLOOKUP: return "VLOOKUP(key, table, column, [approximate TRUE/FALSE])";
+    case F_HLOOKUP: return "HLOOKUP(key, table, row, [approximate TRUE/FALSE])";
+    case F_INDEX: return "INDEX(range, row, [column])  - 0 gives the whole row / column";
+    case F_MATCH: return "MATCH(key, range, [type 1 / 0 / -1])";
+    case F_XLOOKUP: return "XLOOKUP(key, lookup_range, return_range, [if_not_found], [match 0/-1/1/2], [search 1/-1])";
+    case F_COUNTIFS: return "COUNTIFS(range1, criteria1, [range2, criteria2], ...)";
+    case F_SUMIFS: return "SUMIFS(sum_range, range1, criteria1, [range2, criteria2], ...)";
+    case F_AVERAGEIFS: return "AVERAGEIFS(average_range, range1, criteria1, [range2, criteria2], ...)";
+    case F_FILTER: return "FILTER(range, condition, [if_empty])  e.g. FILTER(A2:C9, B2:B9>10)";
+    default: return NULL;
     }
 }
 
@@ -4884,6 +5587,7 @@ static void show_keys(void)
               "Type to enter a value; Enter = down, Tab = right (Shift reverses)\n"
               "F2 edit the cell, Esc cancels, Delete clears the selection\n"
               "Formulas start with =   for example =SUM(A1:A9)*2   or =Sheet2!A1\n"
+              "Alt+Enter starts a new line inside a cell (the cell gets Wrap text)\n"
               "Arrows move; Shift+arrows select; Ctrl+arrows jump to the edge of data\n"
               "Ctrl+Home A1, Ctrl+End last used cell, PgUp / PgDn\n"
               "Ctrl+PgUp / Ctrl+PgDn previous / next sheet, F11 new sheet\n"
@@ -4934,7 +5638,7 @@ static void size_dialog(int cols)
     else { if (v < 12) v = 12; if (v > 300) v = 300; }
     undo_point();
     if (cols) for (i = c1; i <= c2; i++) colw[i] = v;
-    else for (i = r1; i <= r2; i++) rowh[i] = v;
+    else for (i = r1; i <= r2; i++) { rowh[i] = v; ES->rowman[i] = 1; }
 }
 
 /* ---------- phase 2 commands ---------- */
@@ -4962,6 +5666,10 @@ static void apply_format(int field, int val)
     undo_point();
     format_range(r1, c1, r2, c2, field, val, cr, cc);
     recalc_all();
+    if (field == FA_WRAP || field == FA_SIZE || field == FA_SIZEDELTA || field == FA_FONT || field == FA_BOLD) {    /* phase 3 */
+        int r;
+        for (r = r1; r <= r2; r++) autofit_row(r, 0);
+    }
 }
 
 /* the selection, or the block of data around the cursor when only one cell is selected */
@@ -5318,7 +6026,9 @@ static void insert_function(int cat)
     if (!ebuf[0]) edit_insert("=", 1);
     edit_insert(fdefs[id - M_FN_BASE].name, (int)strlen(fdefs[id - M_FN_BASE].name));
     edit_insert("(", 1);
-    snprintf(status_msg, sizeof(status_msg), "%s: type the arguments, then Enter", fdefs[id - M_FN_BASE].name);
+    if (fn_syntax(fdefs[id - M_FN_BASE].id)) snprintf(status_msg, sizeof(status_msg), "%s", fn_syntax(fdefs[id - M_FN_BASE].id));
+    else snprintf(status_msg, sizeof(status_msg), "%s: type the arguments, then Enter", fdefs[id - M_FN_BASE].name);
+
 }
 
 static void font_picker(void)
@@ -5450,7 +6160,8 @@ static void do_action(int a)
     case M_ABOUT:
         ui_msgbox("About rozsheets", "rozsheets " RS_VERSION "\nA spreadsheet for rozOS.\nAuthor: " RS_AUTHOR "\n\n"
                   "Workbooks with up to 64 sheets, each 1000 rows x 52 columns (A to AZ).\n"
-                  "Formulas, formatting, copy / paste, undo, sort, find.\n"
+                  "Formulas (lookups, conditional sums, FILTER with spilled results),\n"
+                  "formatting, wrapped text, copy / paste, undo, sort, find.\n"
                   "Files: .rsh (own format), .xlsx (open), CSV (import / export).",
                   UI_MB_OK | UI_MB_INFO);
         break;
@@ -6298,38 +7009,102 @@ static void grid_layout(void)
     if (vis_r == 0) vis_r = 1;
 }
 
-/* draws wrapped text inside the cell; returns nothing */
-static void draw_wrapped(gfx_font *ft, int x, int y, int w, int h, const char *t, const Fmt *f, uint32_t col, int fake, int tfh)
+/* the first k bytes of p fit in w pixels */
+static int wrap_fits(gfx_font *ft, const char *p, int k, int w)
 {
     char line[512];
+    if (k > (int)sizeof line - 1) return 0;      /* 2.1.0: longer than the buffer = does not fit (before: only
+                                                  * the first 511 bytes were measured, the line was then cut) */
+    memcpy(line, p, (size_t)k);
+    line[k] = 0;
+    return gfx_text_width(ft, line) <= w;
+}
+
+/* phase 3: break text into the lines of a wrapped cell w pixels wide: at spaces, at line breaks
+ * (Alt+Enter), and inside a word that is wider than the cell (never inside a UTF-8 character) */
+static int wrap_lines(gfx_font *ft, int w, const char *t, const char **starts, int *lens, int maxl)
+{
     const char *p = t;
-    int lines = 0, k, total;
-    const char *starts[64];
-    int lens[64];
-    /* break into lines */
-    while (*p && lines < 64) {
-        int best = 0, n = 0;
-        while (p[n] && p[n] != '\n') {
-            int m = n;
-            while (p[m] && p[m] != ' ' && p[m] != '\n') m++;
-            if (m - 0 > (int)sizeof line - 1) m = (int)sizeof line - 1;
-            memcpy(line, p, (size_t)m);
-            line[m] = 0;
-            if (gfx_text_width(ft, line) > w - 8 && best > 0) break;
-            best = m;
-            n = m;
-            if (p[n] == ' ') n++;
-            if (gfx_text_width(ft, line) > w - 8) break;      /* one long word */
+    int n = 0;
+    if (w < 8) w = 8;
+    while (*p && n < maxl) {
+        int best = 0, m = 0;
+        for (;;) {
+            int e = m;
+            if (!p[m] || p[m] == '\n') { best = m; break; }
+            while (p[e] == ' ') e++;
+            while (p[e] && p[e] != ' ' && p[e] != '\n') e++;
+            if (wrap_fits(ft, p, e, w)) { best = e; m = e; continue; }
+            if (best == 0) {                       /* one word wider than the cell: cut it */
+                int k = 0;
+                while (p[k] && p[k] != '\n') {
+                    int nx = k + 1;
+                    while (((unsigned char)p[nx] & 0xC0) == 0x80) nx++;
+                    if (k > 0 && !wrap_fits(ft, p, nx, w)) break;
+                    k = nx;
+                    if (p[k] == ' ') break;
+                }
+                best = k;
+            }
+            break;
         }
-        if (best == 0) best = n > 0 ? n : 1;
-        starts[lines] = p;
-        lens[lines] = best;
-        lines++;
+        starts[n] = p;
+        lens[n] = best;
+        n++;
         p += best;
         while (*p == ' ') p++;
         if (*p == '\n') p++;
     }
+    return n;
+}
+
+/* phase 3: fit the row height to its wrapped cells (force: also a row sized by hand, and rows
+ * without wrapped text go back to the height their text needs). Never lower than the default. */
+static void autofit_row(int r, int force)
+{
+    int c, need = 0, z = zoom_pct(), any = 0;
+    char buf[64];
+    if (!UF || r < 0 || r >= MAXR) return;
+    if (!force && ES->rowman[r]) return;
+    for (c = 0; c < MAXC; c++) {
+        Cell *x = G[r][c];
+        Fmt ef;
+        gfx_font *ft;
+        int fake, tfh, h;
+        const char *t;
+        if (!has_content(x)) continue;
+        effective_fmt(r, c, &ef);
+        ft = cell_font(&ef, &fake);
+        tfh = gfx_font_height(ft);
+        t = show_formulas && x->isf ? x->raw : cell_text(r, c, buf, sizeof buf);
+        if (ef.wrap && !(show_formulas && x->isf)) {
+            const char *st[64];
+            int ln[64], n = wrap_lines(ft, CW(c) - 8, t, st, ln, 64);
+            h = (n > 0 ? n : 1) * tfh + 6;
+            any = 1;
+        } else {
+            h = tfh + 6;
+        }
+        if (h > need) need = h;
+    }
+    if (!any && !force) return;
+    need = (need * 100 + z - 1) / z;
+    if (need < DEF_RH) need = DEF_RH;
+    if (need > 400) need = 400;
+    rowh[r] = need;
+    if (force) ES->rowman[r] = 0;
+}
+
+/* draws wrapped text inside the cell; returns nothing */
+static void draw_wrapped(gfx_font *ft, int x, int y, int w, int h, const char *t, const Fmt *f, uint32_t col, int fake, int tfh)
+{
+    char line[512];
+    int lines, k, total;
+    const char *starts[64];
+    int lens[64];
+    lines = wrap_lines(ft, w - 8, t, starts, lens, 64);
     total = lines * tfh;
+
     {
         int ty = f->valign == VA_TOP ? y + 2 : f->valign == VA_MIDDLE ? y + (h - total) / 2 : y + h - total - 3;
         if (ty < y + 1) ty = y + 1;
@@ -6362,8 +7137,9 @@ static void draw_grid(void)
     for (i = 0; i < vrn; i++)
         for (j = 0; j < vcn; j++) {
             Fmt ef;
-            if (!G[vri[i]][vci[j]]) continue;
+            if (!G[vri[i]][vci[j]] && !(ES->nanch && occupied(vri[i], vci[j]))) continue;
             effective_fmt(vri[i], vci[j], &ef);
+
             if (ef.bg) gfx_fill_rect(U.s, vcx[j], vry[i], vcw[j], vrh[i], rgb_of(ef.bg));
         }
     /* contents */
@@ -6377,8 +7153,18 @@ static void draw_grid(void)
             Fmt ef;
             gfx_font *ft;
             uint32_t col;
+            static Cell spc;                   /* phase 3: a value spilled into this cell */
+            Val sv;
             x = vcx[j];
-            if (!cl || (editing && r == cr && c == cc)) continue;
+            if (editing && r == cr && c == cc) continue;
+            if (!has_content(cl)) {
+                if (!ES->nanch || !spill_lookup(r, c, &sv, 0, NULL, NULL)) continue;
+                memset(&spc, 0, sizeof spc);
+                if (cl) spc.f = cl->f;
+                spc.raw = (char *)"";
+                spc.v = sv;
+                cl = &spc;
+            }
             t = show_formulas && cl->isf ? cl->raw : cell_text(r, c, buf, sizeof buf);
             if (!*t) continue;
             effective_fmt(r, c, &ef);
@@ -6397,9 +7183,9 @@ static void draw_grid(void)
                 if (show_formulas && cl->isf) ha = HA_LEFT;
                 else ha = cl->v.t == V_NUM ? HA_RIGHT : (cl->v.t == V_BOOL || cl->v.t == V_ERR) ? HA_CENTER : HA_LEFT;
                 if (ha == HA_LEFT)       /* text runs into empty cells on the right (phase 1) */
-                    for (k = j + 1; k < vcn && tw + 8 > clipw && !has_content(G[r][vci[k]]) && x + clipw < gx0 + gw; k++) clipw += vcw[k];
+                    for (k = j + 1; k < vcn && tw + 8 > clipw && !occupied(r, vci[k]) && x + clipw < gx0 + gw; k++) clipw += vcw[k];
             } else if (ha == HA_LEFT && cl->v.t == V_STR) {
-                for (k = j + 1; k < vcn && tw + 8 > clipw && !has_content(G[r][vci[k]]) && x + clipw < gx0 + gw; k++) clipw += vcw[k];
+                for (k = j + 1; k < vcn && tw + 8 > clipw && !occupied(r, vci[k]) && x + clipw < gx0 + gw; k++) clipw += vcw[k];
             }
             tx = ha == HA_RIGHT ? x + cw - 4 - tw : ha == HA_CENTER ? x + (cw - tw) / 2 : x + 4;
             if (ef.valign == VA_TOP) ty = y + 2;
@@ -6429,6 +7215,19 @@ static void draw_grid(void)
             if (b & BD_LEFT) gfx_fill_rect(U.s, x0, y0, th, y1 - y0 + 1, C_TEXT);
             if (b & BD_RIGHT) gfx_fill_rect(U.s, x1 - th + 1, y0, th, y1 - y0 + 1, C_TEXT);
         }
+    /* phase 3: a thin blue frame around the spill block the active cell belongs to (as in Excel) */
+    {
+        Val sv;
+        int sr = -1, sc = -1;
+        Cell *a = G[cr][cc];
+        if (a && a->isf && a->sp) { sr = cr; sc = cc; }
+        else if (!has_content(a) && ES->nanch) spill_lookup(cr, cc, &sv, 0, &sr, &sc);
+        if (sr >= 0 && G[sr][sc] && G[sr][sc]->sp) {
+            int r2s = sr + G[sr][sc]->sp_rows - 1, c2s = sc + G[sr][sc]->sp_cols - 1;
+            int xa = col_left(sc), xb = col_left(c2s) + CW(c2s), ya = row_top(sr), yb = row_top(r2s) + RH(r2s);
+            gfx_rect(U.s, xa - 1, ya - 1, xb - xa + 1, yb - ya + 1, GFX_RGB(70, 130, 230));
+        }
+    }
     /* frozen pane lines */
     if (ES->frz_c) gfx_vline(U.s, gx0 + frozen_w() - 1, gy0, gh, GFX_RGB(120, 120, 120));
     if (ES->frz_r) gfx_hline(U.s, gx0, gy0 + frozen_h() - 1, gw, GFX_RGB(120, 120, 120));
@@ -6450,7 +7249,35 @@ static void draw_grid(void)
     /* active cell */
     {
         int ax = col_left(cc), ay = row_top(cr), aw = CW(cc), ah = RH(cr);
-        if (editing) {
+        if (editing && strchr(ebuf, '\n')) {
+            /* phase 3: text with line breaks (Alt+Enter) is edited on several lines */
+            int st[64], nl = 0, k, tw = 0, ew, lh, cl = 0;
+            st[nl++] = 0;
+            for (k = 0; ebuf[k] && nl < 64; k++) if (ebuf[k] == '\n') st[nl++] = k + 1;
+            for (k = 0; k < nl; k++) {
+                int e = k + 1 < nl ? st[k + 1] - 1 : (int)strlen(ebuf), wdt = sub_w(ebuf, st[k], e);
+                if (wdt > tw) tw = wdt;
+                if (ecur >= st[k] && ecur <= e) cl = k;
+            }
+            tw += 12;
+            ew = aw > tw ? aw : tw;
+            if (ax + ew > gx0 + gw) ew = gx0 + gw - ax;
+            lh = nl * fh + 4;
+            if (ah < lh) ah = lh;
+            if (ay + ah > gy0 + gh) ah = gy0 + gh - ay;
+            gfx_fill_rect(U.s, ax, ay, ew, ah, GFX_WHITE);
+            gfx_set_clip(U.s, ax + 1, ay + 1, ew - 2, ah - 2);
+            for (k = 0; k < nl; k++) {
+                char line[EBUF + 4];
+                int e = k + 1 < nl ? st[k + 1] - 1 : (int)strlen(ebuf);
+                snprintf(line, sizeof line, "%.*s", e - st[k], ebuf + st[k]);
+                gfx_text(U.s, UF, ax + 3, ay + 2 + k * fh, line, C_TEXT);
+            }
+            if (U.blink) gfx_fill_rect(U.s, ax + 3 + sub_w(ebuf, st[cl], ecur), ay + 2 + cl * fh, 1, fh, C_TEXT);
+            gfx_set_clip(U.s, gx0, gy0, gw, gh);
+            gfx_rect(U.s, ax - 1, ay - 1, ew + 1, ah + 1, C_CUR);
+            gfx_rect(U.s, ax, ay, ew - 1, ah - 1, C_CUR);
+        } else if (editing) {
             int tw = txt_w(ebuf) + 12, ew = aw > tw ? aw : tw;
             if (ax + ew > gx0 + gw) ew = gx0 + gw - ax;
             if (ah < fh + 4) ah = fh + 4;
@@ -6515,9 +7342,10 @@ static int bar_lines(const char *s, int w, int *starts, int maxl)
     starts[n++] = 0;
     while (i < len && n < maxl) {
         int j = i, last = i;
-        while (j < len && sub_w(s, i, u8_next(s, j)) <= w) { last = u8_next(s, j); j = last; }
-        if (last == i) last = u8_next(s, i);
-        if (last >= len) break;
+        while (j < len && s[j] != '\n' && sub_w(s, i, u8_next(s, j)) <= w) { last = u8_next(s, j); j = last; }
+        if (j < len && s[j] == '\n') last = j + 1;          /* phase 3: a line break in the cell */
+        else if (last == i) last = u8_next(s, i);
+        if (last >= len && !(last == len && s[len - 1] == '\n')) break;
         starts[n++] = last;
         i = last;
     }
@@ -6577,6 +7405,7 @@ static void draw_bar(void)
             char line[EBUF + 4];
             int e = k + 1 < n ? starts[k + 1] : (int)strlen(s);
             snprintf(line, sizeof line, "%.*s", e - starts[k], s + starts[k]);
+            if (line[0] && line[strlen(line) - 1] == '\n') line[strlen(line) - 1] = 0;
             gfx_text(U.s, UF, field_x + 5, fy + 3 + k * fh, line, C_TEXT);
             if (editing && ecur >= starts[k] && (ecur < e || k == n - 1)) cl = k;
         }
@@ -6587,7 +7416,17 @@ static void draw_bar(void)
         gfx_text(U.s, UF, field_x + 5, fy + (BAR_H - 6 - fh) / 2, ebuf + bar_off, C_TEXT);
         if (U.blink) gfx_fill_rect(U.s, field_x + 5 + sub_w(ebuf, bar_off, ecur), fy + (BAR_H - 6 - fh) / 2, 1, fh, C_TEXT);
     } else {
-        gfx_text(U.s, UF, field_x + 5, fy + (BAR_H - 6 - fh) / 2, raw_of(cr, cc), C_TEXT);
+        char one[EBUF + 4], *q;
+        uint32_t tc = C_TEXT;
+        int sr = -1, sc = -1;
+        Val sv;
+        snprintf(one, sizeof one, "%s", raw_of(cr, cc));
+        if (!one[0] && ES->nanch && spill_lookup(cr, cc, &sv, 0, &sr, &sc)) {   /* phase 3: a spilled cell shows */
+            snprintf(one, sizeof one, "%s", raw_of(sr, sc));                     /* its formula, greyed (as Excel) */
+            tc = GFX_RGB(150, 150, 150);
+        }
+        for (q = one; *q; q++) if (*q == '\n') *q = ' ';     /* phase 3: line breaks shown as spaces */
+        gfx_text(U.s, UF, field_x + 5, fy + (BAR_H - 6 - fh) / 2, one, tc);
     }
     gfx_reset_clip(U.s);
     /* expand / collapse the formula bar */
@@ -6720,11 +7559,12 @@ static void status_bar(void)
         memcpy(st, sel, strlen(sel));
         for (r = r1; r <= r2; r++)
             for (c = c1; c <= c2; c++) {
-                Cell *x = G[r][c];
-                if (!has_content(x)) continue;
+                Val xv;
+                if (!disp_val(r, c, &xv)) continue;     /* phase 3: spilled values count too */
                 cnt++;
-                if (x->v.t == V_NUM) { num++; sum += x->v.n; }
+                if (xv.t == V_NUM) { num++; sum += xv.n; }
             }
+
         if (num) {
             char a[40], s[40];
             fmt_number(sum / (double)num, 0, a, sizeof a);
@@ -6891,7 +7731,7 @@ static void mouse(void)
             int br = border_row(U.my), r = row_at_y(U.my);
             edit_commit();
             if (br >= 0) {
-                if (U.dclick) { undo_point(); rowh[br] = DEF_RH; }
+                if (U.dclick) { undo_point(); rowh[br] = DEF_RH; ES->rowman[br] = 0; autofit_row(br, 1); }   /* phase 3: fit the content */
                 else { undo_point(); drag = D_RESIZE_ROW; drag_idx = br; drag_start = U.my; drag_size0 = rowh[br]; }
             } else if (r >= 0) {
                 if (!shift) { ar = r; cr = r; cc = first_sc(); ac = 0; }
@@ -6951,6 +7791,7 @@ static void mouse(void)
         } else if (drag == D_RESIZE_ROW) {
             int h = drag_size0 + (U.my - drag_start) * 100 / zp;
             rowh[drag_idx] = h < 12 ? 12 : h > 300 ? 300 : h;
+            ES->rowman[drag_idx] = 1;
         }
     }
     if (drag == D_FILL) {                          /* show where the fill goes */
