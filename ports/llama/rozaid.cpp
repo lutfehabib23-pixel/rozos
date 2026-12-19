@@ -368,7 +368,21 @@ static std::string trim_ws(const std::string &x)
     return a == std::string::npos ? "" : x.substr(a, b - a + 1);
 }
 
-static std::string gemma4_prompt(const std::vector<llama_chat_message> &msgs)
+// ৩৭ণ: আগের উত্তরের "ভাবনা" বাদ (অফিশিয়াল strip_thinking-এর মতো) — শেষ <channel|>-এর পরেরটুকু, তারপর খোলা
+// <|channel> থেকে বাকিটা বাদ। (৩৭ঢ-এর ভুলে জমা থাকা উত্তরে খোলার চিহ্ন ছাড়াই ভাবনা আর <channel|> আছে।)
+static std::string strip_thinking(const std::string &x)
+{
+    std::string r = x;
+    size_t c = r.rfind("<channel|>");
+    if (c != std::string::npos) r = r.substr(c + 10);
+    size_t o = r.find("<|channel>");
+    if (o != std::string::npos) r = r.substr(0, o);
+    return r;
+}
+
+// ৩৭ণ: empty_thought — শুধু মডেলের নিজের টেমপ্লেট চাইলে (31B: thinking বন্ধে খালি thought-চ্যানেল); E2B/E4B-এর
+// টেমপ্লেটে উত্তর শুরু শুধু "<|turn>model\n" — ৩৭ঢ-এ সবসময় খালি চ্যানেল দেওয়ায় ছোট মডেল ভাবনা লিখে <channel|> দিত
+static std::string gemma4_prompt(const std::vector<llama_chat_message> &msgs, bool empty_thought)
 {
     std::string out;
     size_t i = 0;
@@ -378,9 +392,10 @@ static std::string gemma4_prompt(const std::vector<llama_chat_message> &msgs)
     }
     for (; i < msgs.size(); i++) {
         std::string role = !strcmp(msgs[i].role, "assistant") ? "model" : msgs[i].role;
-        out += "<|turn>" + role + "\n" + trim_ws(msgs[i].content) + "<turn|>\n";
+        std::string text = role == "model" ? strip_thinking(msgs[i].content) : std::string(msgs[i].content);
+        out += "<|turn>" + role + "\n" + trim_ws(text) + "<turn|>\n";
     }
-    out += "<|turn>model\n<|channel>thought\n<channel|>";
+    out += empty_thought ? "<|turn>model\n<|channel>thought\n<channel|>" : "<|turn>model\n";
     return out;
 }
 
@@ -397,7 +412,8 @@ static std::string apply_template(const std::vector<llama_chat_message> &msgs)
         n = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), true, buf.data(), (int32_t)buf.size());
     }
     if (n < 0) {                                   // ধাপ ৩৭ঢ: llama.cpp চেনে না
-        if (strstr(tmpl, "<|turn>")) return gemma4_prompt(msgs);
+        if (strstr(tmpl, "<|turn>"))                // ৩৭ণ: খালি thought-চ্যানেল শুধু টেমপ্লেটে থাকলে (জিনজায় "\n" দুই অক্ষর)
+            return gemma4_prompt(msgs, strstr(tmpl, "<|channel>thought\\n<channel|>") || strstr(tmpl, "<|channel>thought\n<channel|>"));
         logmsg("unknown chat template - using chatml");
         n = llama_chat_apply_template("chatml", msgs.data(), msgs.size(), true, buf.data(), (int32_t)buf.size());
         if (n > (int)buf.size()) {
@@ -453,24 +469,42 @@ static void do_chat(int fd, long max_tokens, long temp_milli, long seed, const s
         llama_sampler_chain_add(smpl, llama_sampler_init_temp((float)temp_milli / 1000.0f));
         llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed ? (uint32_t)seed : (uint32_t)time(nullptr)));
     }
-    int ntok = 0;
-    bool client_ok = true;
+    int ntok = 0, nthink = 0;
+    bool client_ok = true, thinking = false;
     char piece[256];
+    // ৩৭ণ: Gemma 4 তবু ভাবলে (<|channel>thought … <channel|>) ভাবনা পাঠানো নয় — একবার "S think" (জানালায় "thinking..."),
+    // <channel|>-এর পরে আবার টুকরো টুকরো উত্তর। ভাবনার টোকেন উত্তরের সীমায় (max_tokens) গোনা নয়; নিজের সীমা n_ctx/2।
+    const char *ct = llama_model_chat_template(model, nullptr);
+    bool g4 = ct && strstr(ct, "<|turn>");
     while (ntok < max_tokens) {
         llama_token id = llama_sampler_sample(smpl, ctx, -1);
         if (llama_vocab_is_eog(vocab, id)) break;
-        int n = llama_token_to_piece(vocab, id, piece, sizeof(piece), 0, false);
-        if (n > 0) {
-            if (!sendf(fd, "T %d\n", n) || !write_all(fd, piece, (size_t)n)) { client_ok = false; break; }
+        const char *tt = g4 ? llama_vocab_get_text(vocab, id) : nullptr;
+        if (tt && !strcmp(tt, "<|channel>")) {
+            if (!thinking && !sendf(fd, "S think\n")) { client_ok = false; break; }
+            thinking = true;
+            nthink++;
+        } else if (tt && !strcmp(tt, "<channel|>")) {
+            thinking = false;                              // চিহ্নটা নিজে দেখানো নয়
+            nthink++;
+        } else if (thinking) {
+            nthink++;
+        } else {
+            int n = llama_token_to_piece(vocab, id, piece, sizeof(piece), 0, false);
+            if (n > 0) {
+                if (!sendf(fd, "T %d\n", n) || !write_all(fd, piece, (size_t)n)) { client_ok = false; break; }
+            }
+            ntok++;
         }
-        ntok++;
+        if (nthink > n_ctx / 2) break;
         if ((int)kv_tokens.size() + 1 >= n_ctx) break;
         if (llama_decode(ctx, llama_batch_get_one(&id, 1)) != 0) break;
         kv_tokens.push_back(id);
     }
     llama_sampler_free(smpl);
     long ms = (long)(time(nullptr) - t0) * 1000;
-    logmsg("chat: %zu prompt tokens, %d answer tokens, %ld s%s", toks.size(), ntok, ms / 1000,
+    logmsg("chat: %zu prompt tokens, %d answer tokens%s, %ld s%s", toks.size(), ntok,
+           nthink ? (" (+" + std::to_string(nthink) + " thinking)").c_str() : "", ms / 1000,
            client_ok ? "" : " (the program stopped reading)");
     if (client_ok) sendf(fd, "D %d %ld\n", ntok, ms);
 }

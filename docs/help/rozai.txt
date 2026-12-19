@@ -27,6 +27,8 @@ model cannot be loaded, the reason is shown under the list. Code in an
 answer (```c ... ```) is drawn in a box with a fixed-width font; its
 copy icon copies just that code, exactly as written.
 Gemma 4 models (gemma4-e2b, your own Gemma 4 .gguf) work since phase 37n.
+Phase 37o: if a Gemma 4 model "thinks" before answering, the thinking is
+not shown - the window says "thinking..." and then the answer appears.
   microphone: speak, click again - the words go into the message
        (needs the whisper package)
   arrow: send (Enter; Shift+Enter = new line); X: stop the answer (Esc)

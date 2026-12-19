@@ -8,6 +8,7 @@
  *   উত্তর (লাইন, কিছু লাইনের পরে বাইট):
  *     "T LEN\n"+বাইট   উত্তরের টুকরো          "V DIM\n"+DIM×float   embedding
  *     "I N_CTX NAME\n"  তথ্য                   "D NTOK MS\n"         শেষ
+ *     "S think\n"       ৩৭ণ: মডেল ভাবছে (ভাবনা পাঠানো হয় না) — on_piece("", 0)-এ জানানো
  *     "X বার্তা\n"       ভুল
  * সংযোগ বন্ধ করলে ইঞ্জিন উত্তর বানানো থামায় (কারও জন্য অপেক্ষা না করে)। প্রোটোকল ports/llama/rozaid.cpp-তেও। */
 #include <stdio.h>
@@ -204,6 +205,8 @@ int rozai_chat(const rozai_msg *msgs, int n, const rozai_opts *opts, rozai_piece
                 ntok = 0;
                 break;
             }
+        } else if (line[0] == 'S' && line[1] == ' ') {     /* ৩৭ণ: ভাবছে — ০ দৈর্ঘ্যের টুকরো */
+            if (!stop && on_piece && on_piece("", 0, ud)) { stop = 1; ntok = 0; break; }
         } else if (line[0] == 'D' && line[1] == ' ') {
             ntok = atoi(line + 2);
             break;

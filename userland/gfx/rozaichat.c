@@ -349,9 +349,12 @@ static void scan_chats(void)
 
 struct gen_ctx { int idx; };
 
+static volatile int ai_thinking;          /* ৩৭ণ: ইঞ্জিন বলেছে মডেল ভাবছে (০ দৈর্ঘ্যের টুকরো) */
+
 static int on_piece(const char *piece, int len, void *ud)
 {
     struct gen_ctx *g = (struct gen_ctx *)ud;
+    if (len == 0) ai_thinking = 1;
     pthread_mutex_lock(&mu);
     if (g->idx < nmsg) msg_append(&msgs[g->idx], piece, (size_t)len);
     pthread_mutex_unlock(&mu);
@@ -425,6 +428,7 @@ static void *worker(void *arg)
         pthread_mutex_unlock(&mu);
         if (!m) snprintf(job_err, sizeof(job_err), "out of memory");
         else {
+            ai_thinking = 0;
             r = rozai_chat(m, n, NULL, on_piece, &g);
             if (r < 0) snprintf(job_err, sizeof(job_err), "%s", rozai_error());
             else engine_ok = 1;
@@ -1097,6 +1101,8 @@ int main(int argc, char **argv)
                     int ph = (int)((u.now / 300) % 3);
                     for (k = 0; k < 3; k++)
                         ug_fill_circle(s, (float)(bx + 18 + k * 12), (float)(y + bh / 2), 3.5f, k == ph ? fg : ug_mix(fill, fg, 40));
+                    if (ai_thinking && i == nmsg - 1)                 /* ৩৭ণ: ভাবনা দেখানো নয় — শুধু এটুকু */
+                        gfx_text(s, NULL, bx + bw + 10, y + bh / 2 - 8, "thinking...", t->text_dim);
                 } else if (m->disp) {
                     gfx_set_clip(s, bx + 4, y > area_y ? y : area_y, bw - 8,
                                  (y + bh < area_y + area_h ? y + bh : area_y + area_h) - (y > area_y ? y : area_y));
