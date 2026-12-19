@@ -30,6 +30,8 @@
 #include <rozos/compiler.h>
 #include <rozos/printf.h>
 #include <rozos/random.h>
+#include <rozos/timer.h>                                /* ধাপ ৩৭প: fsck-এর সময় */
+int kernel_cmdline_has(const char *word);
 
 #define EXT2_MAGIC              0xEF53
 #define EXT2_ROOT_INO           2
@@ -48,6 +50,7 @@
 #define S_IFDIR  0x4000
 #define S_IFREG  0x8000
 #define S_IFCHR  0x2000
+#define S_IFLNK  0xA000                                 /* ধাপ ৩৭প (fsck) */
 
 #define FT_REG   1
 #define FT_DIR   2
@@ -107,6 +110,7 @@ struct ext2_fs {
     uint32_t gdt_block;
     int      read_only;
     struct ext2_vnode *vnodes;
+    struct ext2_fs *next_mounted;          /* ধাপ ৩৭প: বন্ধের সময় "clean" লেখার তালিকা */
 };
 
 struct ext2_vnode {
@@ -1119,12 +1123,192 @@ static int ext2_setflags(struct vnode *vn, uint32_t flags)
     return write_inode(ev);
 }
 
+/* ধাপ ৩৭প: ক্র্যাশ-লগ — ফাইলের ব্লক ডিস্কের কোন sector-এ (partition-এর শুরু যোগ করে আসল ডিস্কের)।
+ * ext2_ops-এর পরে সংজ্ঞা লাগে বলে আগে ঘোষণা আছে; vfs_bmap (vfs_lock ধরে) থেকে ডাকা */
+int ext2_bmap(struct vnode *vn, uint64_t lblock, struct block_device **disk, uint64_t *lba, uint32_t *nsec)
+{
+    struct ext2_vnode *ev = (struct ext2_vnode *)vn;
+    struct ext2_fs *fs;
+    struct block_device *d;
+    uint32_t blk, ss;
+    if (vn->ops != &ext2_ops) return -EOPNOTSUPP;
+    fs = ev->fs;
+    d = fs->dev->parent ? fs->dev->parent : fs->dev;
+    ss = d->sector_size ? d->sector_size : 512;
+    if (lblock > 0xFFFFFFFFull) return -EINVAL;
+    if (fs->block_size < ss || fs->block_size % ss) return -EOPNOTSUPP;
+    blk = get_block(ev, (uint32_t)lblock, 0);
+    if (!blk) return -ENOENT;
+    *disk = d;
+    *lba = (fs->dev->parent ? fs->dev->start_lba : 0) + (uint64_t)blk * (fs->block_size / ss);
+    *nsec = fs->block_size / ss;
+    return 0;
+}
+
 static const struct vnode_ops ext2_ops = {
     ext2_read, ext2_write, ext2_truncate, ext2_lookup, ext2_create,
     ext2_unlink, ext2_readdir, ext2_release, NULL,
     ext2_rename,                                        /* ধাপ ১৫ক */
     ext2_setflags                                       /* ধাপ ১৯ছ */
 };
+
+/* ---------- ধাপ ৩৭প: বুটে যাচাই (fsck) আর "clean" চিহ্ন ----------
+ * rw mount-এ superblock-এর state থেকে "clean" (বিট ০) মোছা হয়; restart/poweroff-এ (sys_reboot, sync-এর পরে)
+ * আবার বসে। পরের mount-এ "clean" না থাকলে (বিদ্যুৎ গেছে, প্যানিক, reset বোতাম) ফাইলসিস্টেম ব্যবহারের আগে যাচাই:
+ *   ১. প্রতিটা group-এর বিটম্যাপ গুনে free block/inode-এর হিসাব (group আর superblock) ঠিক করা;
+ *   ২. ব্যবহৃত প্রতিটা inode-এর (বিটম্যাপে চিহ্ন + links > 0) ব্লক — সরাসরি আর indirect — বিটম্যাপে "ব্যবহৃত" না
+ *      থাকলে চিহ্ন দেওয়া (নইলে পরে সেই ব্লক অন্য ফাইলকে দিয়ে দুটো ফাইলই নষ্ট হতো)।
+ * শুধু চিহ্ন দেওয়া আর হিসাব ঠিক — কিছু মুক্ত করা হয় না (ভুল হলেও ডেটা যায় না, বড়জোর কিছু জায়গা আটকে থাকে)।
+ * links = 0 অথচ বিটম্যাপে ব্যবহৃত (খোলা অবস্থায় মোছা ফাইল) আর ফাইলসিস্টেমের বাইরের পয়েন্টার শুধু জানানো হয়। */
+static struct ext2_fs *ext2_mounted;
+
+struct fsck_ctx {
+    struct ext2_fs *fs;
+    uint8_t *bm;                                        /* সব group-এর block বিটম্যাপ পরপর (group × block_size) */
+    uint8_t *gdirty;                                    /* কোন group-এর বিটম্যাপ বদলেছে */
+    uint32_t *ind;                                      /* indirect পড়ার বাফার (৩ স্তর) */
+    uint64_t marked, badptr;
+};
+
+static void fsck_mark(struct fsck_ctx *c, uint32_t blk)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t g, bit;
+    uint8_t *b;
+    if (blk < fs->sb->first_data_block || blk >= fs->sb->blocks_count) { c->badptr++; return; }
+    g = (blk - fs->sb->first_data_block) / fs->sb->blocks_per_group;
+    bit = (blk - fs->sb->first_data_block) % fs->sb->blocks_per_group;
+    b = c->bm + (size_t)g * fs->block_size + (bit >> 3);
+    if (!(*b & (1u << (bit & 7)))) {
+        *b |= (uint8_t)(1u << (bit & 7));
+        c->gdirty[g] = 1;
+        c->marked++;
+    }
+}
+
+/* level 0 = ডেটা ব্লক; 1–3 = indirect-এর গভীরতা */
+static void fsck_walk(struct fsck_ctx *c, uint32_t blk, int level)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t i, *buf;
+    if (!blk) return;
+    if (blk < fs->sb->first_data_block || blk >= fs->sb->blocks_count) { c->badptr++; return; }
+    fsck_mark(c, blk);
+    if (level == 0) return;
+    buf = c->ind + (size_t)(level - 1) * fs->ptrs_per_block;
+    if (block_read_bytes(fs->dev, (uint64_t)blk * fs->block_size, buf, fs->block_size) < 0) { c->badptr++; return; }
+    for (i = 0; i < fs->ptrs_per_block; i++) if (buf[i]) fsck_walk(c, buf[i], level - 1);
+}
+
+static void ext2_check(struct ext2_fs *fs)
+{
+    struct fsck_ctx c;
+    uint32_t g, ipg = fs->sb->inodes_per_group, bs = fs->block_size;
+    uint64_t t0 = timer_uptime_ms(), fixed_counts = 0, orphans = 0, inodes = 0, freeb = 0, freei = 0;
+    uint8_t *ibm = NULL, *itb = NULL;
+    uint32_t per_blk = bs / fs->inode_size;
+
+    kprintf("[ext2] %s: not cleanly shut down - checking the filesystem...\n", fs->dev->name);
+    memset(&c, 0, sizeof(c));
+    c.fs = fs;
+    c.bm = (uint8_t *)kmalloc((size_t)fs->groups * bs);
+    c.gdirty = (uint8_t *)kzalloc(fs->groups);
+    c.ind = (uint32_t *)kmalloc((size_t)3 * bs);
+    ibm = (uint8_t *)kmalloc(bs);
+    itb = (uint8_t *)kmalloc(bs);
+    if (!c.bm || !c.gdirty || !c.ind || !ibm || !itb) {
+        kprintf("[ext2] %s: not enough memory for the check (%u groups) - skipped\n", fs->dev->name, fs->groups);
+        goto out;
+    }
+    for (g = 0; g < fs->groups; g++) {
+        if (read_block(fs, fs->gdt[g].block_bitmap, c.bm + (size_t)g * bs) < 0) {
+            kprintf("[ext2] %s: cannot read the block bitmap of group %u - check stopped\n", fs->dev->name, g);
+            goto out;
+        }
+    }
+    /* ২. ব্যবহৃত inode-গুলোর ব্লক */
+    for (g = 0; g < fs->groups; g++) {
+        uint32_t i, cur_tb = 0xFFFFFFFFu;
+        if (read_block(fs, fs->gdt[g].inode_bitmap, ibm) < 0) continue;
+        for (i = 0; i < ipg; i++) {
+            uint32_t ino = g * ipg + i + 1, tb;
+            const struct ext2_inode *in;
+            uint16_t type;
+            int k;
+            if (!(ibm[i >> 3] & (1u << (i & 7))) || ino > fs->sb->inodes_count) continue;
+            tb = i / per_blk;
+            if (tb != cur_tb) {
+                if (read_block(fs, fs->gdt[g].inode_table + tb, itb) < 0) { cur_tb = 0xFFFFFFFFu; continue; }
+                cur_tb = tb;
+            }
+            in = (const struct ext2_inode *)(itb + (size_t)(i % per_blk) * fs->inode_size);
+            inodes++;
+            if (in->links == 0 || in->mode == 0) {
+                if (ino >= EXT2_ROOT_INO && ino >= fs->sb->first_ino) orphans++;
+                if (ino >= fs->sb->first_ino || ino == EXT2_ROOT_INO) continue;
+            }
+            type = in->mode & S_IFMT;
+            if (in->blocks == 0) continue;                  /* কোনো ব্লক নেই (fast symlink, ডিভাইস, খালি ফাইল) */
+            if (type != S_IFREG && type != S_IFDIR && type != S_IFLNK && ino >= fs->sb->first_ino) continue;
+            if (in->file_acl) fsck_mark(&c, in->file_acl);  /* extended attribute ব্লক */
+            if (type == S_IFLNK && in->size < 60 && in->blocks <= (in->file_acl ? bs / 512 : 0)) continue;   /* fast symlink: block[]-এ লেখা */
+            for (k = 0; k < EXT2_NDIR_BLOCKS; k++) if (in->block[k]) fsck_walk(&c, in->block[k], 0);
+            fsck_walk(&c, in->block[12], 1);
+            fsck_walk(&c, in->block[13], 2);
+            fsck_walk(&c, in->block[14], 3);
+        }
+    }
+    for (g = 0; g < fs->groups; g++) {
+        if (c.gdirty[g]) write_block(fs, fs->gdt[g].block_bitmap, c.bm + (size_t)g * bs);
+    }
+    /* ১. হিসাব — বিটম্যাপ গুনে */
+    for (g = 0; g < fs->groups; g++) {
+        uint32_t i, nb = blocks_in_group(fs, g), fb = 0, fi = 0;
+        const uint8_t *bm = c.bm + (size_t)g * bs;
+        for (i = 0; i < nb; i++) if (!(bm[i >> 3] & (1u << (i & 7)))) fb++;
+        if (read_block(fs, fs->gdt[g].inode_bitmap, ibm) < 0) { freeb += fs->gdt[g].free_blocks; freei += fs->gdt[g].free_inodes; continue; }
+        for (i = 0; i < ipg && g * ipg + i < fs->sb->inodes_count; i++) if (!(ibm[i >> 3] & (1u << (i & 7)))) fi++;
+        if (fb > 0xFFFF) fb = 0xFFFF;
+        if (fi > 0xFFFF) fi = 0xFFFF;
+        if (fs->gdt[g].free_blocks != fb || fs->gdt[g].free_inodes != fi) {
+            fs->gdt[g].free_blocks = (uint16_t)fb;
+            fs->gdt[g].free_inodes = (uint16_t)fi;
+            write_gd(fs, g);
+            fixed_counts++;
+        }
+        freeb += fb;
+        freei += fi;
+    }
+    if (fs->sb->free_blocks_count != freeb || fs->sb->free_inodes_count != freei) {
+        fs->sb->free_blocks_count = (uint32_t)freeb;
+        fs->sb->free_inodes_count = (uint32_t)freei;
+        fixed_counts++;
+    }
+    fs->sb->lastcheck = now32();
+    write_super(fs);
+    block_sync(fs->dev);
+    kprintf("[ext2] %s: check done in %llu ms - %llu inodes; free counts fixed in %llu place(s), %llu block(s) "
+            "marked in use, %llu bad pointer(s), %llu unlinked inode(s) left\n", fs->dev->name,
+            (unsigned long long)(timer_uptime_ms() - t0), (unsigned long long)inodes, (unsigned long long)fixed_counts,
+            (unsigned long long)c.marked, (unsigned long long)c.badptr, (unsigned long long)orphans);
+out:
+    kfree(c.bm);
+    kfree(c.gdirty);
+    kfree(c.ind);
+    kfree(ibm);
+    kfree(itb);
+}
+
+/* restart/poweroff: sync-এর পরে প্রতিটা লেখা-যায় ext2-তে "clean" */
+void ext2_mark_clean_all(void)
+{
+    struct ext2_fs *fs;
+    for (fs = ext2_mounted; fs; fs = fs->next_mounted) {
+        if (fs->read_only || fs->dev->offline) continue;
+        fs->sb->state |= 1;
+        write_super(fs);
+    }
+}
 
 /* ---------- mount / statfs ---------- */
 
@@ -1233,9 +1417,15 @@ static int ext2_mount(const void *arg, struct vnode **root)
         return -EINVAL;
     }
     if (!fs->read_only) {
+        /* ধাপ ৩৭প: আগের বার ঠিকমতো বন্ধ না হলে আগে যাচাই; তারপর "চলছে" (clean নয়) চিহ্ন */
+        if (!(fs->sb->state & 1) && !kernel_cmdline_has("nofsck")) ext2_check(fs);
+        fs->sb->state &= (uint16_t)~1u;
         fs->sb->mnt_count++;
         fs->sb->mtime = now32();
         write_super(fs);
+        block_sync(fs->dev);
+        fs->next_mounted = ext2_mounted;
+        ext2_mounted = fs;
     }
     *root = &r->vn;
     return 0;
@@ -1315,8 +1505,19 @@ static void ext2_info(struct vnode *root)
 static int ext2_umount(struct vnode *root)
 {
     struct ext2_vnode *ev;
+    struct ext2_fs *fs = EV(root)->fs, **pp;
     for (ev = EV(root)->fs->vnodes; ev; ev = ev->next) {
         if (&ev->vn != root && ev->vn.refcount > 0) return -EBUSY;
+    }
+    /* ধাপ ৩৭প: ঠিকমতো খুলে নেওয়া = "clean" (পরের mount-এ যাচাই লাগে না); বন্ধের তালিকা থেকে বাদ */
+    for (pp = &ext2_mounted; *pp; pp = &(*pp)->next_mounted) {
+        if (*pp == fs) { *pp = fs->next_mounted; break; }
+    }
+    if (!fs->read_only && !fs->dev->offline) {
+        block_sync(fs->dev);
+        fs->sb->state |= 1;
+        write_super(fs);
+        block_sync(fs->dev);
     }
     return 0;
 }

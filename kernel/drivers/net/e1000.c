@@ -62,7 +62,7 @@
 #define DESC_DD      0x01
 
 #define NUM_RX       32
-#define NUM_TX       32
+#define NUM_TX       128                 /* ধাপ ৩৭প: ৩২ → ১২৮ (২ KiB, এক পেজেই) — ভরা কম, অপেক্ষাও কম */
 #define BUF_SIZE     2048
 
 struct rx_desc {
@@ -94,6 +94,7 @@ struct e1000 {
     struct tx_desc *tx;
     uint8_t *rx_buf[NUM_RX];
     uint8_t *tx_buf[NUM_TX];
+    uint64_t tx_waits, tx_full_drop;           /* ধাপ ৩৭প: ring ভরা পাওয়া / ফেলা ফ্রেম (kmon `nic`) */
     unsigned rx_next;                     /* পরের যে descriptor দেখব */
     unsigned tx_next;
 };
@@ -137,10 +138,21 @@ static int e1000_transmit(struct net_device *dev, const void *frame, size_t len)
         dev->tx_errors++;
         return -1;
     }
-    /* আগের ব্যবহারের পর কার্ড এই descriptor শেষ করেছে কিনা (DD) — না হলে একটু অপেক্ষা */
+    /* আগের ব্যবহারের পর কার্ড এই descriptor শেষ করেছে কিনা (DD) — না হলে একটু অপেক্ষা
+     * ধাপ ৩৭প: আগে ৫০ ms পর্যন্ত ঘুরত (net_lock ধরে — পুরো নেটওয়ার্ক থেমে থাকত; RTL8168-এ ৩৬ব-এ ঠিক হয়েছিল)।
+     * এখন ring ১২৮, তাই ভরা মানে কার্ড সত্যিই পিছিয়ে: TDT আবার লিখে খোঁচা, ~৩ ms পর্যন্ত, তারপর ফ্রেম ফেলা —
+     * TCP নিজে আবার পাঠায়। আগে: while (…) { if (timer_uptime_ms() - start > 50) { tx_errors++; return -1; } } */
     start = timer_uptime_ms();
-    while (d->cmd && !(d->status & DESC_DD)) {
-        if (timer_uptime_ms() - start > 50) {
+    (void)start;
+    if (d->cmd && !(d->status & DESC_DD)) {
+        unsigned k;
+        e->tx_waits++;
+        for (k = 0; k < 3000 && !(d->status & DESC_DD); k++) {
+            if ((k & 255) == 0) wr(e, REG_TDT, e->tx_next);
+            __asm__ volatile("mfence; outb %%al, $0x80" : : "a"(0) : "memory");   /* ~১ µs */
+        }
+        if (!(d->status & DESC_DD)) {
+            e->tx_full_drop++;
             dev->tx_errors++;
             return -1;
         }
@@ -189,6 +201,14 @@ static size_t e1000_poll(struct net_device *dev, void *buf, size_t max)
             return len;
         }
     }
+}
+
+/* ধাপ ৩৭প: kmon `nic` — পাঠানোর ring কতবার ভরা পাওয়া গেছে */
+static void e1000_diag(struct net_device *dev)
+{
+    struct e1000 *e = (struct e1000 *)dev->priv;
+    kprintf("  %s: TX ring %d, full %llu times, frames dropped when full %llu\n", dev->name, NUM_TX,
+            (unsigned long long)e->tx_waits, (unsigned long long)e->tx_full_drop);
 }
 
 static int e1000_link(struct net_device *dev)
@@ -313,6 +333,7 @@ int e1000_init(void)
             e->dev.transmit = e1000_transmit;
             e->dev.poll = e1000_poll;
             e->dev.link_status = e1000_link;
+            e->dev.diag = e1000_diag;             /* ধাপ ৩৭প */
             e->dev.priv = e;
             e->dev.pci = pd;                      /* ধাপ ২০ঙ */
             e->dev.irq_enable = e1000_irq_enable;

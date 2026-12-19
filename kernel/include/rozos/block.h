@@ -25,6 +25,9 @@ struct block_ops {
     int (*read)(struct block_device *dev, uint64_t lba, uint32_t count, void *buf);
     int (*write)(struct block_device *dev, uint64_t lba, uint32_t count, const void *buf);
     int (*flush)(struct block_device *dev);          /* ডিস্কের নিজস্ব cache খালি করা */
+    /* ধাপ ৩৭প (ঐচ্ছিক): কার্নেল প্যানিকের সময় লেখা — ইন্টারাপ্ট বন্ধ, অন্য কোর থামা: ঘুম নয় (polling), lock
+     * শুধু trylock (না পেলে -EBUSY), লিখে flush। NULL = এই ডিস্কে ক্র্যাশ-লগ হয় না */
+    int (*panic_write)(struct block_device *dev, uint64_t lba, uint32_t count, const void *buf);
 };
 
 struct block_device {

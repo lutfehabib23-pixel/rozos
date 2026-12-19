@@ -84,6 +84,40 @@ static int64_t sys_execve(struct interrupt_frame *f, uint64_t upath, uint64_t ua
     return proc_execve(f, path, (char *const *)(uintptr_t)uargv, (char *const *)(uintptr_t)uenvp);
 }
 
+/* ধাপ ৩৭প: getpriority/setpriority — শুধু PRIO_PROCESS (0); who = 0 মানে নিজে। ফেরত getpriority: 20 − nice (Linux) */
+static struct process *prio_target(uint64_t which, uint64_t who)
+{
+    if (which != 0) return NULL;
+    return who == 0 ? proc_current() : proc_find((int)who);
+}
+
+static int64_t sys_getpriority(struct interrupt_frame *f, uint64_t which, uint64_t who, uint64_t a3,
+                               uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct process *p;
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (which != 0) return -EINVAL;
+    p = prio_target(which, who);
+    if (!p) return -ESRCH;
+    return 20 - p->nice;
+}
+
+static int64_t sys_setpriority(struct interrupt_frame *f, uint64_t which, uint64_t who, uint64_t val,
+                               uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct process *p;
+    int n = (int)(int64_t)val;
+    (void)f; (void)a4; (void)a5; (void)a6;
+    if (which != 0) return -EINVAL;
+    p = prio_target(which, who);
+    if (!p) return -ESRCH;
+    if (n < -20) n = -20;
+    if (n > 19) n = 19;
+    p->nice = n;
+    p->nice_auto = 0;
+    return 0;
+}
+
 /* ধাপ ১৬খ-২: exit (60) = শুধু এই থ্রেড (শেষ থ্রেড হলে পুরো প্রসেস — আগের মতো),
  * exit_group (231) = সব থ্রেডসহ প্রসেস। libc-র exit() exit_group ডাকে। */
 static int64_t sys_exit(struct interrupt_frame *f, uint64_t code, uint64_t a2, uint64_t a3,
@@ -222,7 +256,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.37.18-phase37t", "phase37t", "x86_64", "(none)"
+        "rozOS", "rozos", "0.37.19-phase37u", "phase37u", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -543,6 +577,8 @@ static int64_t sys_reboot(struct interrupt_frame *f, uint64_t m1, uint64_t m2, u
     else kprintf("\n[rozOS] halting\n");
     klog_flush();
     block_sync(NULL);
+    ext2_mark_clean_all();                       /* ধাপ ৩৭প: ঠিকমতো বন্ধ — পরের বুটে fsck লাগবে না */
+    block_sync(NULL);
     if ((uint32_t)cmd == REBOOT_RESTART) {
         machine_restart();                       /* ধাপ ২৪ক: ACPI/0xCF9/8042/triple fault */
     } else if ((uint32_t)cmd == REBOOT_POWER_OFF) {
@@ -624,6 +660,8 @@ void sys_proc_register(void)
     syscall_register(SYS_sysinfo, sys_sysinfo, "sysinfo");              /* ধাপ ১৯চ */
     syscall_register(SYS_rozos_proclist, sys_proclist, "proclist");
     syscall_register(SYS_getpid, sys_getpid, "getpid");
+    syscall_register(SYS_getpriority, sys_getpriority, "getpriority");   /* ধাপ ৩৭প */
+    syscall_register(SYS_setpriority, sys_setpriority, "setpriority");
     syscall_register(SYS_getppid, sys_getppid, "getppid");
     syscall_register(SYS_fork, sys_fork, "fork");
     syscall_register(SYS_execve, sys_execve, "execve");

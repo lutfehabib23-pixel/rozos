@@ -164,6 +164,7 @@ static struct conn {
     int gtk_len, gtk_idx, have_replay, keys, have_snonce;
     uint64_t tx_pn, rx_pn_u[17], rx_pn_g;
     uint64_t rx_ok, rx_bad, tx_ok, tx_err;
+    uint64_t amsdu;                                           /* ধাপ ৩৭প: A-MSDU ফ্রেম */
 } C = { .waiter = -1 };
 static int tapfd = -1;
 static long tap_retry;
@@ -582,6 +583,8 @@ static void reply_waiter(const char *fmt, const char *arg)
     C.waiter = -1;
 }
 
+static void ba_reset_all(void);                               /* ধাপ ৩৭প: A-MPDU-র সাজানোর বাফার */
+
 static void link_down(const char *why, int retry)
 {
     static const uint8_t d = 'D';
@@ -598,6 +601,7 @@ static void link_down(const char *why, int retry)
     memset(C.gtk, 0, sizeof C.gtk);
     memset(C.igtk, 0, sizeof C.igtk);                         /* ৩৭ন */
     C.igtk_len = 0; C.saq_deadline = 0; C.rx_pn_mgmt = 0;
+    ba_reset_all();                                           /* ৩৭প */
     snprintf(C.why, sizeof C.why, "%s", why);
     logf_("%s: %s (was %s)", C.ssid, why, st_name[was]);
     if (was != ST_UP) reply_waiter("ERR %s", why);
@@ -927,6 +931,27 @@ static void eapol_rx(uint8_t *p, int len)
 }
 
 /* ---------- পাওয়া ফ্রেম ---------- */
+/* একটা MSDU (LLC/SNAP সহ) — EAPOL হলে হ্যান্ডশেকে, নইলে wlan0-তে। da/sa = গন্তব্য/উৎস (A-MSDU-তে উপ-ফ্রেমের)
+ * ধাপ ৩৭প: rx_data-র শেষ অংশ আলাদা করা (A-MSDU-র প্রতিটা উপ-ফ্রেমের জন্য একই পথ) */
+static void rx_msdu(const uint8_t *da, const uint8_t *sa, const uint8_t *pl, int n, int prot)
+{
+    if (n < 8 || pl[0] != 0xAA || pl[1] != 0xAA || pl[2] != 0x03) return;   /* LLC/SNAP */
+    if ((pl[6] << 8 | pl[7]) == 0x888E) { eapol_rx((uint8_t *)pl + 8, n - 8); return; }
+    if (C.wpa && !prot) { C.rx_bad++; return; }                /* WPA2-তে খোলা ফ্রেম নেওয়া নয় */
+    if (C.st != ST_UP || !memcmp(sa, S.mac, 6)) return;        /* নিজের broadcast ফিরে এলে বাদ */
+    {
+        uint8_t e[1 + 14 + 2304];
+        int el = n - 6;                                       /* SNAP ৬ বাইট বাদ, type থাকে */
+        if (el < 2 || 13 + el > (int)sizeof e - 1) return;
+        e[0] = 'F';
+        memcpy(e + 1, da, 6);                                 /* DA = A1 */
+        memcpy(e + 7, sa, 6);                                 /* SA = A3 */
+        memcpy(e + 13, pl + 6, (size_t)el);
+        tap_msg(e, 13 + el);
+        C.rx_ok++;
+    }
+}
+
 static void rx_data(uint8_t *f, int len)
 {
     int hlen = 24, qos = (f[0] & 0x80) != 0, tid = 16, prot = (f[1] & 0x40) != 0, n;
@@ -961,29 +986,170 @@ static void rx_data(uint8_t *f, int len)
         pl = f + hlen;
         n = len - hlen;
     }
-    if (n < 8 || pl[0] != 0xAA || pl[1] != 0xAA || pl[2] != 0x03) return;   /* LLC/SNAP */
-    if ((pl[6] << 8 | pl[7]) == 0x888E) { eapol_rx(pl + 8, n - 8); return; }
-    if (C.wpa && !prot) { C.rx_bad++; return; }                /* WPA2-তে খোলা ফ্রেম নেওয়া নয় */
-    if (C.st != ST_UP || !memcmp(f + 16, S.mac, 6)) return;    /* নিজের broadcast ফিরে এলে বাদ */
-    {
-        uint8_t e[1 + 14 + 2304];
-        int el = n - 6;                                       /* SNAP ৬ বাইট বাদ, type থাকে */
-        if (el < 2 || 13 + el > (int)sizeof e - 1) return;
-        e[0] = 'F';
-        memcpy(e + 1, f + 4, 6);                              /* DA = A1 */
-        memcpy(e + 7, f + 16, 6);                             /* SA = A3 */
-        memcpy(e + 13, pl + 6, (size_t)el);
-        tap_msg(e, 13 + el);
-        C.rx_ok++;
+    /* ধাপ ৩৭প: A-MSDU (QoS control-এর বিট ৭) — কয়েকটা প্যাকেট এক ফ্রেমে: প্রতিটা DA(6) SA(6) দৈর্ঘ্য(2) +
+     * LLC/SNAP-সহ প্যাকেট, শেষেরটা বাদে ৪-বাইটে প্যাড। আগে এমন ফ্রেম LLC না মেলায় বাদ পড়ত */
+    if (qos && (f[24] & 0x80)) {
+        int off = 0;
+        if (C.wpa && !prot) { C.rx_bad++; return; }
+        while (off + 14 <= n) {
+            int sl = pl[off + 12] << 8 | pl[off + 13];
+            if (off + 14 + sl > n) { C.rx_bad++; break; }
+            rx_msdu(pl + off, pl + off + 6, pl + off + 14, sl, prot);
+            if (C.st == ST_IDLE) return;                      /* EAPOL-এ সংযোগ ভেঙে গেলে */
+            off += (14 + sl + 3) & ~3;
+        }
+        C.amsdu++;
+        return;
+    }
+    rx_msdu(f + 4, f + 16, pl, n, prot);                      /* DA = A1, SA = A3 */
+}
+
+/* ---------- ধাপ ৩৭প: A-MPDU (Block Ack) গ্রহণ ----------
+ * AP একসাথে অনেকগুলো ফ্রেম (A-MPDU) পাঠায়; Block Ack-এর উত্তর চিপ নিজেই দেয় (Realtek MAC), কিন্তু হারানো ফ্রেম
+ * আবার পাঠালে ক্রম বদলে আসে — তাই প্রতি TID-এ সাজানোর বাফার (mac80211-এর মতো): sequence number দেখে জমিয়ে ক্রমে
+ * দেওয়া (ডিক্রিপ্ট আর PN-এর replay যাচাই ক্রমে হয় — rx_data)। ফাঁক ১০০ ms-এ না ভরলে বাদ দিয়ে এগোনো।
+ * AP-র BAR (Block Ack Request) জানালা সরায়, DELBA বন্ধ করে। /etc/wifi/no-ampdu থাকলে আগের মতো "না" (status 37). */
+#define BA_RING 64                                            /* ৪০৯৬-কে ভাগ করে — sn & 63 = ঘর */
+#define BA_HOLD_MS 100
+#define SN_LESS(a, b) ((((a) - (b)) & 0xfff) > 2048)
+struct ba_tid {
+    int on;
+    uint16_t head, size;                                      /* পরের প্রত্যাশিত sn, জানালা (≤ ৬৪) */
+    int stored;
+    uint8_t *fr[BA_RING];
+    uint16_t fl[BA_RING];
+    long ft[BA_RING];
+};
+static struct ba_tid BA[8];
+static uint64_t ba_sessions, ba_reordered, ba_dups, ba_holes;
+
+static void ba_give(struct ba_tid *b, int i)                  /* ঘরের ফ্রেম ক্রমে দেওয়া (মালিকানা নিয়ে) */
+{
+    uint8_t *p = b->fr[i];
+    b->fr[i] = NULL;
+    b->stored--;
+    if (p) { rx_data(p, b->fl[i]); free(p); }
+}
+
+static void ba_move_to(struct ba_tid *b, uint16_t nh)         /* head → nh; মাঝের জমাগুলো ক্রমে, ফাঁক বাদ */
+{
+    while (b->on && SN_LESS(b->head, nh)) {
+        int i = b->head & (BA_RING - 1);
+        b->head = (b->head + 1) & 0xfff;
+        if (b->fr[i]) ba_give(b, i);
+        else if (b->stored > 0) ba_holes++;                   /* পরে জমা আছে অথচ এটা আসেনি = হারানো */
+    }
+}
+
+static void ba_release(struct ba_tid *b)                      /* head থেকে টানা যতগুলো জমা আছে */
+{
+    while (b->on && b->fr[b->head & (BA_RING - 1)]) {
+        int i = b->head & (BA_RING - 1);
+        b->head = (b->head + 1) & 0xfff;
+        ba_give(b, i);
+    }
+}
+
+static void ba_stop(int tid, int flush)
+{
+    struct ba_tid *b = &BA[tid];
+    int i;
+    if (!b->on) return;
+    if (flush) { ba_move_to(b, (b->head + b->size) & 0xfff); }  /* বাকি জমাগুলো ক্রমে */
+    for (i = 0; i < BA_RING; i++) { free(b->fr[i]); b->fr[i] = NULL; }
+    b->stored = 0;
+    b->on = 0;
+}
+
+static void ba_reset_all(void)
+{
+    int t;
+    for (t = 0; t < 8; t++) ba_stop(t, 0);
+}
+
+static void ba_start(int tid, uint16_t ssn, int size)
+{
+    struct ba_tid *b = &BA[tid];
+    ba_stop(tid, 1);
+    b->head = ssn & 0xfff;
+    b->size = (uint16_t)size;
+    b->on = 1;
+    ba_sessions++;
+}
+
+/* QoS data (TID-এ সেশন চালু): সাজানো */
+static void ba_rx(uint8_t *f, int len, int tid)
+{
+    struct ba_tid *b = &BA[tid];
+    uint16_t sn = (uint16_t)((f[22] | f[23] << 8) >> 4);
+    int i;
+    uint8_t *p;
+    if (SN_LESS(sn, b->head)) { ba_dups++; return; }          /* পুরোনো / আবার পাঠানো, আগেই দেওয়া হয়েছে */
+    if (!SN_LESS(sn, (b->head + b->size) & 0xfff)) {          /* জানালার বাইরে — জানালা সরানো */
+        ba_move_to(b, (uint16_t)((sn - b->size + 1) & 0xfff));
+        if (!b->on) return;
+    }
+    i = sn & (BA_RING - 1);
+    if (b->fr[i]) { ba_dups++; return; }
+    if (sn == b->head) {                                      /* ঠিক ক্রমে — সরাসরি */
+        b->head = (b->head + 1) & 0xfff;
+        rx_data(f, len);
+        ba_release(b);
+        return;
+    }
+    p = malloc((size_t)len);
+    if (!p) { rx_data(f, len); return; }
+    memcpy(p, f, (size_t)len);
+    b->fr[i] = p;
+    b->fl[i] = (uint16_t)len;
+    b->ft[i] = now_ms();
+    b->stored++;
+    ba_reordered++;
+}
+
+/* BAR: AP জানাল এর আগের sn আর আসবে না */
+static void ba_bar(const uint8_t *f, int len)
+{
+    int tid;
+    if (len < 20 || memcmp(f + 10, C.bssid, 6) || memcmp(f + 4, S.mac, 6)) return;
+    tid = f[17] >> 4;
+    if (tid >= 8 || !BA[tid].on) return;
+    ba_move_to(&BA[tid], (uint16_t)((f[18] | f[19] << 8) >> 4));
+    ba_release(&BA[tid]);
+}
+
+/* ১০০ ms ধরে ফাঁক না ভরলে বাদ দিয়ে এগোনো (main loop থেকে) */
+static void ba_tick(void)
+{
+    int t;
+    long now = now_ms();
+    for (t = 0; t < 8; t++) {
+        struct ba_tid *b = &BA[t];
+        while (b->on && b->stored > 0) {
+            int k, i = -1;
+            for (k = 0; k < b->size; k++) if (b->fr[(b->head + k) & (BA_RING - 1)]) { i = (b->head + k) & (BA_RING - 1); break; }
+            if (i < 0) { b->stored = 0; break; }              /* হওয়ার কথা নয় */
+            if (now - b->ft[i] < BA_HOLD_MS) break;
+            ba_move_to(b, (uint16_t)((b->head + k) & 0xfff));
+            ba_release(b);
+        }
     }
 }
 
 static void rx_frame(uint8_t *f, int len, int rssi)
 {
     int type = f[0] & 0x0c, sub = f[0] & 0xf0;
+    if (f[0] == 0x84 && C.st == ST_UP) { ba_bar(f, len); return; }   /* ৩৭প: BAR (২০ বাইট) */
+    if (len < 24) return;
     if (type == 0 && (sub == 0x80 || sub == 0x50)) { got_beacon(f, len, rssi, S.chan); return; }
     if (C.st == ST_IDLE || len < 24) return;
-    if (type == 0x08) { rx_data(f, len); return; }
+    if (type == 0x08) {
+        int tid = f[24] & 0x0f;                               /* ৩৭প: Block Ack সেশনের TID হলে সাজিয়ে */
+        if ((f[0] & 0xC0) == 0x80 && len >= 26 && !(f[4] & 1) && tid < 8 && BA[tid].on && (f[1] & 3) == 2 &&
+            !memcmp(f + 10, C.bssid, 6)) { ba_rx(f, len, tid); return; }
+        rx_data(f, len);
+        return;
+    }
 #ifdef ROZOS_HAVE_MBEDTLS
     /* ধাপ ৩৭ন: WPA3 — সবার জন্য (broadcast) deauth/disassoc শুধু BIP-এর MIC ঠিক থাকলে */
     if (type == 0 && (sub == 0xC0 || sub == 0xA0) && (f[4] & 1) && !memcmp(f + 10, C.bssid, 6) && C.mfp && C.igtk_len &&
@@ -1088,15 +1254,40 @@ static void rx_frame(uint8_t *f, int len, int rssi)
         return;
     }
     /* ধাপ ৩৭ধ: Block Ack (A-MPDU) চাওয়া — "না" (status 37): ফ্রেম ক্রম বদলে এলে সাজানোর বাফার এখনো নেই;
-     * উত্তর না দিলে AP বারবার চায়। AP তখন একটা একটা ফ্রেম পাঠায় (HT হারেই)। */
+     * উত্তর না দিলে AP বারবার চায়। AP তখন একটা একটা ফ্রেম পাঠায় (HT হারেই)।
+     * ধাপ ৩৭প: এখন সাজানোর বাফার আছে — "হ্যাঁ" (status 0), জানালা ≤ ৬৪, immediate policy। /etc/wifi/no-ampdu থাকলে
+     * বা delayed policy / TID ≥ 8 চাইলে আগের মতো "না" */
     if (sub == 0xD0 && C.st >= ST_KEYS && len >= 24 + 9 && f[24] == 3 && f[25] == 0) {
         uint8_t r[24 + 9];
+        int tid = (f[27] >> 2) & 15, bufsz = ((f[27] >> 6) | (f[28] << 2)) & 0x3ff, size, ok;
+        uint16_t ssn = (uint16_t)((f[31] | f[32] << 8) >> 4), param;
+        ok = C.ht && tid < 8 && (f[27] & 2) && access(WIFI_DIR "/no-ampdu", F_OK) != 0;
+        size = bufsz == 0 || bufsz > BA_RING ? BA_RING : bufsz;
         hdr80211(r, 0xD0, 0, C.bssid, S.mac, C.bssid);
         r[24] = 3; r[25] = 1; r[26] = f[26];                  /* ADDBA response, একই dialog token */
-        r[27] = 37; r[28] = 0;                                /* status: request declined */
-        memcpy(r + 29, f + 27, 4);                            /* BA parameter set, timeout — যেমন চেয়েছিল */
+        if (ok) {
+            r[27] = 0; r[28] = 0;                             /* status: সফল */
+            param = (uint16_t)((f[27] | f[28] << 8) & 0x3f);  /* A-MSDU বিট, policy, TID — যেমন চেয়েছিল */
+            param |= (uint16_t)(size << 6);
+            r[29] = (uint8_t)param; r[30] = (uint8_t)(param >> 8);
+            r[31] = f[29]; r[32] = f[30];                     /* timeout */
+            ba_start(tid, ssn, size);
+        } else {
+            r[27] = 37; r[28] = 0;                            /* status: request declined */
+            memcpy(r + 29, f + 27, 4);                        /* BA parameter set, timeout — যেমন চেয়েছিল */
+        }
         tx_mgmt_prot(r, 24 + 9);                              /* ৩৭ন: WPA3-তে সুরক্ষিত */
-        logf_("block ack (A-MPDU) for TID %d declined", (f[27] >> 2) & 15);
+        if (ok) logf_("block ack (A-MPDU) for TID %d accepted - window %d, start %d", tid, size, ssn);
+        else logf_("block ack (A-MPDU) for TID %d declined", tid);
+        return;
+    }
+    /* ধাপ ৩৭প: DELBA — AP (originator) সেশন শেষ করল: জমাগুলো ক্রমে দিয়ে বন্ধ */
+    if (sub == 0xD0 && C.st >= ST_KEYS && len >= 24 + 6 && f[24] == 3 && f[25] == 2) {
+        int tid = f[27] >> 4;
+        if ((f[27] & 0x08) && tid < 8 && BA[tid].on) {
+            ba_stop(tid, 1);
+            logf_("block ack (A-MPDU) for TID %d ended by the access point (reason %d)", tid, f[28] | f[29] << 8);
+        }
         return;
     }
     if ((sub == 0xC0 || sub == 0xA0) && len >= 26) {          /* deauth / disassoc */
@@ -1121,7 +1312,7 @@ static int rx_chunk(void)                                 /* -1 = ডোঙ্�
         off = rtw_rx_next(buf, n, off, &rx);
         if (off < 0) break;
         rx_frames++;
-        if (rx.crcerr || rx.len < 28) continue;
+        if (rx.crcerr || rx.len < 24) continue;               /* ৩৭প: ২০ বাইটের BAR-ও (আগে < 28 বাদ) */
         rx_frame((uint8_t *)rx.frame, rx.len - 4, rx.rssi);    /* FCS বাদ */
     }
     return 0;
@@ -1371,6 +1562,13 @@ static void cli_cmd(int fd, char *line)
         else say(fd, "MSG Connection:    %s%s%s", st_name[C.st], C.why[0] ? " - last: " : "", C.why);
         say(fd, "MSG Frames:        in %llu (dropped %llu), out %llu (failed %llu)", (unsigned long long)C.rx_ok,
             (unsigned long long)C.rx_bad, (unsigned long long)C.tx_ok, (unsigned long long)C.tx_err);
+        {                                                     /* ধাপ ৩৭প: A-MPDU / A-MSDU */
+            int t, on = 0;
+            for (t = 0; t < 8; t++) on += BA[t].on;
+            say(fd, "MSG A-MPDU:        %d session(s) open, %llu started; reordered %llu, duplicates %llu, gaps %llu; A-MSDU %llu",
+                on, (unsigned long long)ba_sessions, (unsigned long long)ba_reordered, (unsigned long long)ba_dups,
+                (unsigned long long)ba_holes, (unsigned long long)C.amsdu);
+        }
         say(fd, "MSG Saved networks: %d (%s)", nsv, NETCONF);
         say(fd, "MSG Log:           %s", DLOG);
         say(fd, "OK");
@@ -1517,5 +1715,6 @@ int main(void)
             conn_tick();
             auto_connect();
         }
+        ba_tick();                                            /* ৩৭প */
     }
 }

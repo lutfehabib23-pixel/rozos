@@ -186,6 +186,16 @@ static int raw_code(uint8_t code, int ext)
     return 0;
 }
 
+/* ধাপ ৩৭প: আলোর অবস্থা HID-এর ক্রমে (বিট ০ NumLock, ১ CapsLock, ২ ScrollLock) — Bluetooth কিবোর্ডে পাঠাতে (/dev/btinput) */
+uint8_t keyboard_led_bits(void)
+{
+    uint8_t m = mods, l = 0;
+    if (m & KEYMOD_NUM)    l |= 0x01;
+    if (m & KEYMOD_CAPS)   l |= 0x02;
+    if (m & KEYMOD_SCROLL) l |= 0x04;
+    return l;
+}
+
 static void update_leds(void)
 {
     uint8_t leds = 0;

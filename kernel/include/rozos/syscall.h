@@ -93,6 +93,8 @@
 #define SYS_rozos_proclist  509     /* ধাপ ১৯চ: (buf, len) "pid ppid state cpu_ms threads mem_kib name\n" */
 #define SYS_sysinfo         99      /* ধাপ ১৯চ: Linux struct sysinfo */
 #define SYS_statfs          137     /* ধাপ ১৯চ: (path, Linux struct statfs) */
+#define SYS_getpriority     140     /* ধাপ ৩৭প: (which, who) → 20 − nice (Linux-এর মতো) */
+#define SYS_setpriority     141     /* ধাপ ৩৭প: (which, who, nice) */
 #define SYS_ftruncate       77      /* ধাপ ১৩ */
 #define SYS_rozos_netconfig 502     /* ধাপ ৯: হাতে IP বসানো / আবার DHCP */
 /* ধাপ ১৬ক: libc সামঞ্জস্য */

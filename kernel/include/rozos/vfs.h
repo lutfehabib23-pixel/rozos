@@ -195,6 +195,12 @@ struct vnode *vfs_fd_vnode(int fd);
 /* ধাপ ১৯ছ: VN_IMMUTABLE পড়া/বসানো (ফাইলসিস্টেম সমর্থন না করলে -EOPNOTSUPP) */
 int vfs_getflags(int fd, uint32_t *out);
 int vfs_setflags(int fd, uint32_t flags);
+/* ধাপ ৩৭প: ফাইলের lblock-তম ব্লক ডিস্কের কোথায় — *disk = আসল ডিস্ক (partition-এর parent), *lba = তার sector,
+ * *nsec = কয়টা sector। শুধু ext2 (অন্যটায় -EOPNOTSUPP), ফাঁকা (hole) হলে -ENOENT। ক্র্যাশ-লগের জন্য */
+struct block_device;
+int vfs_bmap(int fd, uint64_t lblock, struct block_device **disk, uint64_t *lba, uint32_t *nsec);
+int ext2_bmap(struct vnode *vn, uint64_t lblock, struct block_device **disk, uint64_t *lba, uint32_t *nsec);
+void ext2_mark_clean_all(void);             /* ধাপ ৩৭প: restart/poweroff-এর আগে (fs/ext2.c) */
 /* ধাপ ১৩: fd-এর খোলার ফ্ল্যাগ (O_ACCMODE ইত্যাদি) — না থাকলে -EBADF */
 int  vfs_fd_flags(int fd);
 /* ধাপ ৩৬ঢ: F_SETFL — O_NONBLOCK আর O_APPEND বদলায় (খোলার মোড একই থাকে); socket-কেও জানায় */

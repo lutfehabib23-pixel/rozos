@@ -170,11 +170,11 @@ static void set_prps(struct nvme_ctrl *c, struct nvme_cmd *cmd, uint64_t bytes)
     }
 }
 
-static int rw(struct nvme_ctrl *c, int write, uint64_t lba, uint32_t count, uint8_t *buf)
+/* ধাপ ৩৭প: lock ছাড়া অংশ আলাদা (প্যানিকের লেখাও এটাই চালায়) */
+static int rw_nolock(struct nvme_ctrl *c, int write, uint64_t lba, uint32_t count, uint8_t *buf)
 {
     uint32_t ss = c->bdev.sector_size, max = c->max_xfer_pages * VMM_PAGE_SIZE / ss;
     int err = 0;
-    kmutex_lock(&c->lock);
     while (count && !err) {
         uint32_t n = count < max ? count : max;
         struct nvme_cmd cmd;
@@ -192,6 +192,14 @@ static int rw(struct nvme_ctrl *c, int write, uint64_t lba, uint32_t count, uint
         lba += n;
         count -= n;
     }
+    return err;
+}
+
+static int rw(struct nvme_ctrl *c, int write, uint64_t lba, uint32_t count, uint8_t *buf)
+{
+    int err;
+    kmutex_lock(&c->lock);
+    err = rw_nolock(c, write, lba, count, buf);
     kmutex_unlock(&c->lock);
     return err;
 }
@@ -220,7 +228,24 @@ static int nvme_flush(struct block_device *dev)
     return err;
 }
 
-static const struct block_ops nvme_ops = { nvme_read, nvme_write, nvme_flush };
+/* ধাপ ৩৭প: প্যানিকের সময় (ক্র্যাশ-লগ) — ইন্টারাপ্ট বন্ধ বলে submit() ঘোরে; lock অন্য কেউ ধরে থাকলে নয় */
+static int nvme_panic_write(struct block_device *dev, uint64_t lba, uint32_t count, const void *buf)
+{
+    struct nvme_ctrl *c = (struct nvme_ctrl *)dev->driver_data;
+    struct nvme_cmd cmd;
+    int err;
+    if (!kmutex_trylock(&c->lock)) return -EBUSY;
+    err = rw_nolock(c, 1, lba, count, (uint8_t *)(uintptr_t)buf);
+    if (!err) {
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.cdw0 = 0x00;                         /* flush */
+        cmd.nsid = c->nsid;
+        err = submit(c, &c->io, &cmd, NULL);
+    }
+    return err;
+}
+
+static const struct block_ops nvme_ops = { nvme_read, nvme_write, nvme_flush, nvme_panic_write };
 
 static void copy_trim(char *dst, const uint8_t *src, size_t n)
 {

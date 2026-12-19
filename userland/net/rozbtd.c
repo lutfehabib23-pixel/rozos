@@ -450,6 +450,7 @@ struct conn {
     struct chan ch[MAXCHAN];
     struct chan *hctl, *hint;                         /* ধাপ ৩৫ঙ: HID control / interrupt */
     struct chan *avc;                                 /* ধাপ ৩৭ত: AVRCP (AVCTP, PSM 0x17) */
+    struct chan *hsdp;                                /* ধাপ ৩৭প: কিবোর্ডের HID descriptor আনতে SDP */
     int hint_out;                                     /* আমরা খুলছি — control-এর পরে interrupt */
 };
 static struct conn C[MAXCONN];
@@ -2071,6 +2072,241 @@ static void bti_put(const uint8_t *p, int n)
 #endif
 }
 
+/* ---------- ধাপ ৩৭প: HID report mode (মিডিয়া কী) আর কিবোর্ডের আলো ----------
+ * boot mode-এ শুধু সাধারণ কী আর মাউস। যন্ত্রের HID descriptor (SDP: সেবা 0x1124, attribute 0x0206) পড়ে দেখা হয়;
+ * তাতে consumer page (0x0C: play/pause, ভলিউম …) থাকলে আর কিবোর্ড/মাউসের অংশ বোঝা গেলে তবেই report mode —
+ * তখন report-গুলো descriptor মতো ভেঙে আগের মতোই boot রূপে /dev/btinput-এ, আর মিডিয়া কী AVRCP-র একই পথে।
+ * descriptor না পেলে বা না বুঝলে আগের মতো boot mode (কিছু বদলায় না)। আলো: /dev/btinput পড়ে (কার্নেল), বদলালে
+ * কিবোর্ডে output report (boot: 0xA2 + বাইট; report mode: descriptor-এর LED report)। */
+#define HID_MAXF 40
+struct hidfield { uint8_t id, page, var, size, count, sgn; uint16_t off, umin, umax, nus, us[16]; };
+struct hidmap {
+    int report, has_ids, nf, led_ok;
+    struct hidfield f[HID_MAXF];
+    struct hidfield led;                              /* page 8 output (LED) */
+    uint8_t led_sent, cons_prev[4];
+    int sdp_n;
+    uint8_t sdp[3000];
+};
+static struct hidmap HM[MAXCONN];
+static void media_cmd(const char *cmd);
+static void mixer_step(int delta);
+
+static struct hidmap *hm_of(struct conn *c) { return &HM[c - C]; }
+
+static void hid_parse(struct hidmap *m, const uint8_t *d, int n)
+{
+    uint16_t off_in[256], off_out[256], us[16];
+    uint32_t page = 0, size = 0, count = 0, id = 0, umin = 0, umax = 0, nus = 0;
+    int32_t lmin = 0;
+    int i = 0;
+    memset(off_in, 0, sizeof off_in); memset(off_out, 0, sizeof off_out);
+    m->nf = 0; m->has_ids = 0; m->led_ok = 0;
+    while (i < n) {
+        int b0 = d[i], sz = b0 & 3, type = (b0 >> 2) & 3, tag = b0 >> 4, k;
+        uint32_t v = 0;
+        if (b0 == 0xFE) { if (i + 1 >= n) break; i += 3 + d[i + 1]; continue; }     /* long item */
+        if (sz == 3) sz = 4;
+        if (i + 1 + sz > n) break;
+        for (k = 0; k < sz; k++) v |= (uint32_t)d[i + 1 + k] << (8 * k);
+        i += 1 + sz;
+        if (type == 1) {                                         /* global */
+            if (tag == 0) page = v;
+            else if (tag == 1) lmin = sz == 1 ? (int8_t)v : sz == 2 ? (int16_t)v : (int32_t)v;
+            else if (tag == 7) size = v;
+            else if (tag == 8) { id = v & 255; m->has_ids = 1; }
+            else if (tag == 9) count = v;
+        } else if (type == 2) {                                  /* local */
+            if (tag == 0 && nus < 16) us[nus++] = (uint16_t)v;
+            else if (tag == 1) umin = v;
+            else if (tag == 2) umax = v;
+        } else if (type == 0 && (tag == 8 || tag == 9)) {       /* input / output */
+            uint16_t *off = tag == 8 ? off_in : off_out;
+            uint32_t bits = size * count;
+            if (!(v & 1) && size && count && size <= 16 && count <= 255) {     /* constant নয় */
+                struct hidfield f;
+                memset(&f, 0, sizeof f);
+                f.id = (uint8_t)id; f.page = (uint8_t)page; f.var = (v & 2) != 0; f.size = (uint8_t)size;
+                f.count = (uint8_t)count; f.off = off[id]; f.umin = (uint16_t)umin; f.umax = (uint16_t)umax;
+                f.sgn = lmin < 0; f.nus = (uint16_t)nus; memcpy(f.us, us, sizeof us);
+                if (tag == 9 && page == 8 && f.var) { m->led = f; m->led_ok = 1; }
+                else if (tag == 8 && (page == 7 || page == 0x0C || page == 9 || page == 1) && m->nf < HID_MAXF) m->f[m->nf++] = f;
+            }
+            off[id] = (uint16_t)(off[id] + bits);
+            nus = 0; umin = umax = 0;
+        } else if (type == 0) { nus = 0; umin = umax = 0; }      /* collection ইত্যাদি */
+    }
+}
+
+static uint32_t hid_bits(const uint8_t *p, int n, int off, int size)
+{
+    uint32_t v = 0;
+    int k;
+    for (k = 0; k < size; k++) {
+        int b = off + k;
+        if (b / 8 >= n) break;
+        if (p[b / 8] >> (b % 8) & 1) v |= 1u << k;
+    }
+    return v;
+}
+
+static uint16_t hid_usage(const struct hidfield *f, int i)
+{
+    if (f->nus) return f->us[i < f->nus ? i : f->nus - 1];
+    return (uint16_t)(f->umin + i);
+}
+
+/* report mode-এর একটা input report → boot রূপ/মিডিয়া */
+static void hid_report_in(struct conn *c, const uint8_t *d, int n)
+{
+    struct hidmap *m = hm_of(c);
+    uint8_t kb[8], cons[4], out[9];
+    int id = 0, j, i, nk = 0, kbd = 0, mouse = 0, nc = 0, mb = 0, mx = 0, my = 0, mw = 0;
+    if (m->has_ids) { if (n < 1) return; id = d[0]; d++; n--; }
+    memset(kb, 0, sizeof kb); memset(cons, 0, sizeof cons);
+    for (j = 0; j < m->nf; j++) {
+        const struct hidfield *f = &m->f[j];
+        if (f->id != id) continue;
+        for (i = 0; i < f->count; i++) {
+            uint32_t v = hid_bits(d, n, f->off + i * f->size, f->size);
+            int sv = (f->sgn && f->size < 32 && (v >> (f->size - 1) & 1)) ? (int)(v | (~0u << f->size)) : (int)v;
+            uint16_t u = f->var ? hid_usage(f, i) : (uint16_t)(f->umin + v);
+            if (f->page == 7) {
+                kbd = 1;
+                if (f->var) { if (v && u >= 0xE0 && u <= 0xE7) kb[0] |= (uint8_t)(1 << (u - 0xE0)); else if (v && u >= 4 && u < 0xE0 && nk < 6) kb[2 + nk++] = (uint8_t)u; }
+                else if (v && u >= 4 && u < 0xE0 && nk < 6) kb[2 + nk++] = (uint8_t)u;
+                else if (v && u >= 0xE0 && u <= 0xE7) kb[0] |= (uint8_t)(1 << (u - 0xE0));
+            } else if (f->page == 0x0C) {                     /* মিডিয়া: ২৫৫-এর বেশি usage (AC Home …) বাদ */
+                if (v && u && u <= 255 && nc < 4) cons[nc++] = (uint8_t)u;
+            } else if (f->page == 9 && f->var) { mouse = 1; if (v && u >= 1 && u <= 3) mb |= 1 << (u - 1); }
+            else if (f->page == 1 && f->var) {
+                if (u == 0x30) { mx = sv; mouse = 1; } else if (u == 0x31) { my = sv; mouse = 1; } else if (u == 0x38) mw = sv;
+            }
+        }
+    }
+    if (kbd) { out[0] = 'K'; memcpy(out + 1, kb, 8); bti_put(out, 9); hid_held = nk > 0; }
+    if (mouse) {
+        out[0] = 'M'; out[1] = (uint8_t)mb; out[2] = (uint8_t)mx; out[3] = (uint8_t)(mx >> 8); out[4] = (uint8_t)my;
+        out[5] = (uint8_t)(my >> 8); out[6] = (uint8_t)mw;
+        bti_put(out, 7);
+    }
+    for (j = 0; j < nc; j++) {                                  /* নতুন চাপা মিডিয়া কী */
+        int was = 0, u = cons[j];
+        for (i = 0; i < 4; i++) if (m->cons_prev[i] == u) was = 1;
+        if (was) continue;
+        logf_("HID: media key 0x%02x", u);
+        if (u == 0xCD || u == 0xB0) media_cmd("play");
+        else if (u == 0xB1) media_cmd("pause");
+        else if (u == 0xB7) media_cmd("stop");
+        else if (u == 0xB5) media_cmd("next");
+        else if (u == 0xB6) media_cmd("prev");
+        else if (u == 0xE9) mixer_step(5);
+        else if (u == 0xEA) mixer_step(-5);
+        else if (u == 0xE2) mixer_step(0);
+    }
+    for (j = 0; j < m->nf; j++)                                 /* এই report-এ consumer থাকলে তবেই আগের অবস্থা বদলায় */
+        if (m->f[j].id == id && m->f[j].page == 0x0C) { memcpy(m->cons_prev, cons, 4); break; }
+}
+
+/* কিবোর্ডের আলো: কার্নেলের অবস্থা বদলালে পাঠানো */
+static uint8_t bti_leds(void)
+{
+    uint8_t l = 0;
+#ifdef HOSTTEST
+    FILE *f = fopen("/tmp/bt-test/leds", "r");
+    if (f) { int v = 0; if (fscanf(f, "%d", &v) == 1) l = (uint8_t)v; fclose(f); }
+#else
+    if (bti_fd < 0) bti_fd = open("/dev/btinput", O_RDWR);
+    if (bti_fd >= 0 && pread(bti_fd, &l, 1, 0) != 1) l = 0;
+#endif
+    return l;
+}
+
+static void hid_leds(struct conn *c, int force)
+{
+    struct hidmap *m = hm_of(c);
+    uint8_t l = bti_leds(), o[8];
+    int n = 0, i;
+    if (!c->hint || c->hint->state != 3 || (!force && l == m->led_sent)) return;
+    o[n++] = 0xA2;                                              /* DATA | Output */
+    if (m->report && m->led_ok) {
+        uint8_t rep[4] = { 0, 0, 0, 0 };
+        if (m->has_ids) o[n++] = m->led.id;
+        for (i = 0; i < m->led.count && i < 8; i++) {
+            uint16_t u = m->led.var ? hid_usage(&m->led, i) : 0;
+            int on = (u == 1 && (l & 1)) || (u == 2 && (l & 2)) || (u == 3 && (l & 4));
+            int b = m->led.off + i * m->led.size;
+            if (on && b / 8 < 4) rep[b / 8] |= (uint8_t)(1 << (b % 8));
+        }
+        memcpy(o + n, rep, (size_t)((m->led.off + m->led.count * m->led.size + 7) / 8 > 4 ? 4 : (m->led.off + m->led.count * m->led.size + 7) / 8));
+        n += (m->led.off + m->led.count * m->led.size + 7) / 8 > 4 ? 4 : (m->led.off + m->led.count * m->led.size + 7) / 8;
+    } else if (m->report) {
+        return;                                                 /* report mode-এ LED report নেই */
+    } else {
+        o[n++] = l;                                             /* boot: বিট ০ Num, ১ Caps, ২ Scroll */
+    }
+    l2_send(c, c->hint->rcid, o, n);
+    m->led_sent = l;
+}
+
+/* descriptor-এর SDP (ServiceSearchAttribute: 0x1124, attribute 0x0206) */
+static void hid_sdp_req(struct conn *c, const uint8_t *cont, int cn)
+{
+    uint8_t b[40];
+    int n = 0;
+    b[n++] = 0x06; b[n++] = 0; b[n++] = 0x37; n += 2;
+    b[n++] = 0x35; b[n++] = 0x03; b[n++] = 0x19; b[n++] = 0x11; b[n++] = 0x24;
+    b[n++] = 0x04; b[n++] = 0x00;
+    b[n++] = 0x35; b[n++] = 0x03; b[n++] = 0x09; b[n++] = 0x02; b[n++] = 0x06;
+    b[n++] = (uint8_t)cn;
+    if (cn > 0 && cn <= 16) { memcpy(b + n, cont, (size_t)cn); n += cn; }
+    b[3] = (uint8_t)((n - 5) >> 8); b[4] = (uint8_t)(n - 5);
+    l2_send(c, c->hsdp->rcid, b, n);
+}
+
+static void hid_sdp_rx(struct conn *c, const uint8_t *d, int n)
+{
+    struct hidmap *m = hm_of(c);
+    int bc, cn;
+    const uint8_t *p, *end, *desc = NULL;
+    uint32_t dl = 0;
+    if (n < 7 || d[0] != 0x07) { logf_("HID: no SDP answer for the descriptor - boot mode"); goto done; }
+    bc = d[5] << 8 | d[6];
+    if (7 + bc + 1 > n) goto done;
+    if (m->sdp_n + bc <= (int)sizeof m->sdp) { memcpy(m->sdp + m->sdp_n, d + 7, (size_t)bc); m->sdp_n += bc; }
+    cn = d[7 + bc];
+    if (cn > 0 && 7 + bc + 1 + cn <= n) { hid_sdp_req(c, d + 8 + bc, cn); return; }
+    /* attribute 0x0206 → sequence → sequence (0x22, string) */
+    for (p = m->sdp, end = m->sdp + m->sdp_n; p + 3 < end; p++) {
+        int t, hl;
+        uint32_t l;
+        const uint8_t *q;
+        if (p[0] != 0x09 || p[1] != 0x02 || p[2] != 0x06) continue;
+        q = p + 3;
+        while (q < end && !de_hdr(q, end, &t, &l, &hl)) {
+            if (t == 6) { q += hl; continue; }                   /* sequence-এর ভেতরে */
+            if (t == 4 && l > 8) { desc = q + hl; dl = l; break; }   /* string = descriptor */
+            q += hl + l;
+        }
+        break;
+    }
+    if (!desc) { logf_("HID: descriptor not found - boot mode"); goto done; }
+    hid_parse(m, desc, (int)dl);
+    {
+        int j, cons = 0, kbm = 0;
+        for (j = 0; j < m->nf; j++) { if (m->f[j].page == 0x0C) cons = 1; if (m->f[j].page == 7 || m->f[j].page == 9) kbm = 1; }
+        logf_("HID: descriptor %u bytes, %d fields, media keys %s, LED report %s", dl, m->nf, cons ? "yes" : "no", m->led_ok ? "yes" : "no");
+        if (cons && kbm && c->hctl) {
+            uint8_t sp = 0x71;                                  /* SET_PROTOCOL: report */
+            l2_send(c, c->hctl->rcid, &sp, 1);
+            m->report = 1;
+            logf_("HID: report mode (media keys on)");
+        }
+    }
+done:
+    if (c->hsdp) { l2_close(c, c->hsdp); c->hsdp = NULL; }
+}
+
 static void hid_start(struct conn *c)
 {
     if (c->hctl) return;
@@ -2086,8 +2322,15 @@ static void hid_chan_opened(struct conn *c, struct chan *ch)
         if (!c->hint && c->hint_out) c->hint = l2_open(c, 0x0013);
     } else if (ch == c->hint) {
         struct bdev *d = dev_find_addr(c->a);
+        struct hidmap *m = hm_of(c);
         logf_("HID: %s ready (%s)", d && d->name[0] ? d->name : "device", d ? kind_of(d) : "?");
         if (!c->hint_out && d) hid_note(d);
+        memset(m, 0, sizeof *m);                              /* ৩৭প: নতুন সংযোগ — আবার boot থেকে */
+        m->led_sent = 0xFF;
+        hid_leds(c, 1);                                       /* ৩৭প: আলো এখনকার অবস্থায় */
+        if (!c->hsdp) c->hsdp = l2_open(c, 0x0001);           /* ৩৭প: descriptor আনতে */
+    } else if (ch == c->hsdp) {
+        hid_sdp_req(c, NULL, 0);                              /* ৩৭প */
     }
 }
 
@@ -2107,8 +2350,8 @@ static void hid_ctl_rx(struct conn *c, const uint8_t *d, int n)
 static void hid_int_rx(struct conn *c, const uint8_t *d, int n)
 {
     uint8_t m[9];
-    (void)c;
     if (n < 2 || d[0] != 0xA1) return;                        /* DATA | Input */
+    if (hm_of(c)->report) { hid_report_in(c, d + 1, n - 1); hid_leds(c, 0); return; }   /* ৩৭প: report mode */
     if (d[1] == 0x01 && n >= 10) {                            /* কিবোর্ড */
         int i;
         m[0] = 'K';
@@ -2116,6 +2359,7 @@ static void hid_int_rx(struct conn *c, const uint8_t *d, int n)
         bti_put(m, 9);
         hid_held = 0;
         for (i = 4; i < 10; i++) if (d[i] >= 4) hid_held = 1;
+        hid_leds(c, 0);                                       /* ৩৭প: CapsLock ইত্যাদি বদলালে আলো */
     } else if (d[1] == 0x02 && n >= 5) {                      /* মাউস */
         int dx = (int8_t)d[3], dy = (int8_t)d[4], w = n >= 6 ? (int8_t)d[5] : 0;
         m[0] = 'M'; m[1] = (uint8_t)(d[2] & 7);
@@ -2128,6 +2372,8 @@ static void hid_lost(struct conn *c)
 {
     if (c->hint) { uint8_t r = 'R'; bti_put(&r, 1); hid_held = 0; }
     c->hctl = c->hint = NULL;
+    c->hsdp = NULL;                                           /* ৩৭প */
+    hm_of(c)->report = 0;
 }
 
 /* ---------- ধাপ ৩৭ত: AVRCP — স্পিকার/হেডফোনের বোতাম (আমরা Target, যন্ত্র Controller) ----------
@@ -2361,6 +2607,7 @@ static void chan_opened(struct conn *c, struct chan *ch)
     }
     if (ch->psm == 3) rfc_chan_opened(c, ch);                /* ধাপ ৩৫ঘ */
     if (ch->psm == 0x11 || ch->psm == 0x13) hid_chan_opened(c, ch);   /* ধাপ ৩৫ঙ */
+    if (ch->psm == 1 && ch == c->hsdp) hid_chan_opened(c, ch);         /* ধাপ ৩৭প: descriptor-এর SDP */
     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch && c == sdp_c) sdp_req(NULL, 0);
     if (ch->psm == 0x19) a2dp_chan_open(c, ch);              /* ধাপ ৩৫গ */
     if (ch->psm == 0x000F) pan_chan_open(c, ch);             /* ধাপ ৩৭ধ */
@@ -2402,6 +2649,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 else if (res != 1) {
                     ch->used = 0;
                     if (ch == c->avc) c->avc = NULL;              /* ৩৭ত: যন্ত্র AVRCP নিল না */
+                    if (ch == c->hsdp) c->hsdp = NULL;            /* ৩৭প: SDP নেই — boot mode-ই থাকে */
                     if (ch == P.ch && c == P.c) { P.ch = NULL; pan_down(res == 3 ? "the phone said no (security) - is it paired and is tethering on?" : "the phone did not open PAN - turn on Bluetooth tethering"); }   /* ৩৭ধ */
                     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch) { sdp_ch = NULL; op_end(0, "the device refused the SDP channel (%d)", res); }
                 }
@@ -2440,6 +2688,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 if (ch) {
                     if (ch == sdp_ch) sdp_ch = NULL;
                     if (ch == c->avc) c->avc = NULL;              /* ৩৭ত */
+                    if (ch == c->hsdp) c->hsdp = NULL;            /* ৩৭প */
                     if (ch == P.ch && c == P.c) { ch->used = 0; P.ch = NULL; pan_down("the phone closed PAN"); break; }   /* ৩৭ধ */
                     if (c == A.c && ch == A.sig) { ch->used = 0; A.sig = NULL; a2dp_reset("the speaker closed the stream"); break; }
                     if (c == A.c && ch == A.media) { if (A.state == A_STREAM) bta_ctl("off"); A.media = NULL; A.state = A_SETCONF; }
@@ -2502,6 +2751,7 @@ static void acl_in(void)
             else if (ch && ch == R.ch) rfc_rx(c, ch, c->rx + 4, len);   /* ধাপ ৩৫ঘ */
             else if (ch && ch == c->hint) hid_int_rx(c, c->rx + 4, len);  /* ধাপ ৩৫ঙ */
             else if (ch && ch == c->hctl) hid_ctl_rx(c, c->rx + 4, len);
+            else if (ch && ch == c->hsdp) hid_sdp_rx(c, c->rx + 4, len);   /* ধাপ ৩৭প */
             else if (ch && ch == c->avc) avctp_rx(c, c->rx + 4, len);   /* ধাপ ৩৭ত */
             else if (ch && ch == P.ch && c == P.c) bnep_rx(c, c->rx + 4, len);   /* ধাপ ৩৭ধ */
             else if (ch && ch->psm == 1) sdps_rx(c, ch, c->rx + 4, len);
@@ -2974,6 +3224,16 @@ int main(void)
         if (A.state == A_STREAM && to > 8) to = 8;                  /* ধাপ ৩৫গ: শব্দ সময় মতো */
         if (hid_held && to > 30) to = 30;                           /* ৩৫ঙ: কী ধরে রাখা */
         if (A.start_at && to > 200) to = 200;
+        {   /* ধাপ ৩৭প: কিবোর্ডের আলো (CapsLock …) — অন্য কিবোর্ড বা কী-ছাড়া বদলালেও ~৩০০ ms-এ */
+            static long led_at;
+            int any = 0;
+            for (i = 0; i < MAXCONN; i++) if (C[i].used && C[i].hint) any = 1;
+            if (any && to > 300) to = 300;
+            if (any && now - led_at >= 300) {
+                led_at = now;
+                for (i = 0; i < MAXCONN; i++) if (C[i].used && C[i].hint) hid_leds(&C[i], 0);
+            }
+        }
         if (to < 0) to = 0;
         r = poll(pf, (unsigned)np, to);
         now = now_ms();

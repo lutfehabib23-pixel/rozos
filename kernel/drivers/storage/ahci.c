@@ -328,7 +328,19 @@ uint64_t ahci_irq_count(void) { return ahci_irqs; }
 
 int kernel_cmdline_has(const char *word);        /* main.c */
 
-static const struct block_ops ahci_ops = { ahci_read, ahci_write, ahci_flush };
+/* ধাপ ৩৭প: প্যানিকের সময় (ক্র্যাশ-লগ) — ইন্টারাপ্ট বন্ধ বলে issue() ঘোরে; lock অন্য কেউ ধরে থাকলে নয়।
+ * lock ছাড়া হয় না (সিস্টেম থেমে আছে; unlock-এ কাউকে জাগানো এখন অনিরাপদ) */
+static int ahci_panic_write(struct block_device *dev, uint64_t lba, uint32_t count, const void *buf)
+{
+    struct ahci_port *p = (struct ahci_port *)dev->driver_data;
+    int r;
+    if (!kmutex_trylock(&p->lock)) return -EBUSY;
+    r = ahci_write_nolock(dev, lba, count, buf);
+    if (!r) r = ahci_flush_nolock(dev);
+    return r;
+}
+
+static const struct block_ops ahci_ops = { ahci_read, ahci_write, ahci_flush, ahci_panic_write };
 
 /* ---------- চালু করা ---------- */
 

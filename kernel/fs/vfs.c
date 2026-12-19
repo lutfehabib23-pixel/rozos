@@ -1369,6 +1369,20 @@ int vfs_getflags(int fd, uint32_t *out)
     return r;
 }
 
+/* ধাপ ৩৭প: ফাইলের ব্লক ডিস্কের কোথায় (ক্র্যাশ-লগ) */
+int vfs_bmap(int fd, uint64_t lblock, struct block_device **disk, uint64_t *lba, uint32_t *nsec)
+{
+    struct file *f;
+    int r;
+    LOCK();
+    f = get_file(fd);
+    if (!f) r = -EBADF;
+    else if (f->vn->type != VNODE_FILE) r = -EOPNOTSUPP;
+    else r = ext2_bmap(f->vn, lblock, disk, lba, nsec);       /* ext2 নিজে দেখে vnode তার কিনা */
+    UNLOCK();
+    return r;
+}
+
 int vfs_setflags(int fd, uint32_t flags)
 {
     struct file *f;

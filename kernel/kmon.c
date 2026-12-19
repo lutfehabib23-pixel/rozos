@@ -46,6 +46,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/panic.h>                 /* ধাপ ৩৭প: panic yes */
 
 #define KMON_LINE_MAX 128
 #define KMON_MAX_ARGS 8
@@ -876,6 +877,8 @@ static void cmd_help(void)
             "  pmm            physical memory statistics\n"
             "  heap           kernel heap statistics\n"
             "  heaptest       run the heap self-test\n"
+            "  kbench         kmalloc/kfree and page alloc speed (rozbench uses it)\n"
+            "  panic yes      stop the kernel on purpose (tests the crash log)\n"
             "  v2p <hex>      translate a virtual address\n"
             "  acpi           list ACPI tables\n"
             "  apic           local APIC / I/O APIC information\n"
@@ -981,6 +984,7 @@ static void cmd_keys(void)
     }
 }
 
+static void cmd_kbench(void);              /* ধাপ ৩৭প (নিচে) */
 static void run_command(int argc, char **argv)
 {
     const char *cmd = argv[0];
@@ -1000,6 +1004,11 @@ static void run_command(int argc, char **argv)
         cmd_pmm();
     } else if (!strcmp(cmd, "heap")) {
         cmd_heap();
+    } else if (!strcmp(cmd, "kbench")) {         /* ধাপ ৩৭প: rozbench-এর কার্নেল অংশ */
+        cmd_kbench();
+    } else if (!strcmp(cmd, "panic")) {          /* ধাপ ৩৭প: ক্র্যাশ-লগ পরীক্ষা — "yes" না দিলে নয় */
+        if (argc > 1 && !strcmp(argv[1], "yes")) kpanic("kmon: panic requested by the user (crash log test)");
+        kprintf("this stops the whole system (unsaved work is lost). Type: panic yes\n");
     } else if (!strcmp(cmd, "heaptest")) {
         kprintf("heap self-test: %s\n", heap_selftest() ? "passed" : "FAILED");
     } else if (!strcmp(cmd, "v2p")) {
@@ -1197,12 +1206,37 @@ static void kmon_loop(void)
     }
 }
 
+/* ধাপ ৩৭প: kbench — kmalloc(64)/kfree, kmalloc(4096)/kfree আর pmm পেজ নেওয়া/ফেরত: প্রতি সেকেন্ডে কতবার।
+ * প্রতিটা অন্তত ~২০০ ms চলে (১০০০-এর দলে), যাতে timer-এর ms মাপ যথেষ্ট হয়। */
+static void kbench_one(const char *what, int kind)
+{
+    uint64_t t0 = timer_uptime_ms(), t, n = 0;
+    int i;
+    do {
+        for (i = 0; i < 1000; i++) {
+            if (kind == 0) { void *p = kmalloc(64); if (p) kfree(p); }
+            else if (kind == 1) { void *p = kmalloc(4096); if (p) kfree(p); }
+            else { uint64_t ph = pmm_alloc_page(); if (ph) pmm_free_page(ph); }
+        }
+        n += 1000;
+        t = timer_uptime_ms() - t0;
+    } while (t < 200);
+    kprintf("  %-34s %12llu per second\n", what, (unsigned long long)(n * 1000 / (t ? t : 1)));
+}
+
+static void cmd_kbench(void)
+{
+    kbench_one("kmalloc(64) + kfree", 0);
+    kbench_one("kmalloc(4096) + kfree", 1);
+    kbench_one("page alloc + free (pmm)", 2);
+}
+
 /* ধাপ ২৭ক-২: rozlog — একটা পড়ার-কমান্ড চালিয়ে তার লেখা out-এ (পর্দায় নয়); ফেরত মাপ বা -1 */
 int kmon_capture(const char *cmdline, char *out, size_t size)
 {
     static const char *const allowed[] = { "bootlog", "usbstat", "nic", "netlog", "net", "disks", "df",
                                            "mount", "ps", "pmm", "heap", "lspci", "shm", "date",
-                                           "irq", "acpi", "apic", "cpus", NULL };
+                                           "irq", "acpi", "apic", "cpus", "kbench", NULL };   /* ৩৭প: kbench */
     char line[KMON_LINE_MAX];
     char *argv[KMON_MAX_ARGS];
     int argc, i, ok = 0;

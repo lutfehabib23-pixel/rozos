@@ -40,8 +40,15 @@ signal strength.
 802.11n (phase 37s): when the router offers 802.11n (HT) and WMM,
 rozOS joins as an 802.11n station and sends at MCS rates (6.5 to
 65 Mb/s on one antenna, 20 MHz), chosen by the signal; `wifi status`
-shows the rate. Block-ack aggregation (A-MPDU) is not used yet, so
-the real speed is lower than the rate.
+shows the rate.
+A-MPDU (phase 37u): the router may send many frames at once (block
+ack). rozOS accepts it (window up to 64 frames), puts frames that
+arrive out of order back in order (a missing frame is waited for at
+most 100 ms), and also reads A-MSDU frames (several packets in one).
+This is where most of the real 802.11n download speed comes from.
+`wifi info` shows the A-MPDU counters. If a router misbehaves with
+it, create the file /etc/wifi/no-ampdu (`touch /etc/wifi/no-ampdu`) and
+reconnect - rozOS then says "no" like before.
 
 == WPA3 (phase 37t) ==
 A router that only offers WPA3 ("WPA3" in `wifi scan`) is joined with

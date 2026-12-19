@@ -942,7 +942,7 @@ static int msc_flush(struct block_device *dev)
     return 0;
 }
 
-static const struct block_ops msc_ops = { msc_read, msc_write, msc_flush };
+static const struct block_ops msc_ops = { msc_read, msc_write, msc_flush, NULL };   /* ৩৭প: প্যানিকে USB-তে লেখা নয় */
 
 static int msc_setup(struct usb_dev *d)
 {
@@ -1797,13 +1797,22 @@ static int64_t bti_write(void *ctx, uint64_t off, const void *buf, size_t len)
     return (int64_t)len;
 }
 
+/* ধাপ ৩৭প: read = ১ বাইট — কিবোর্ডের আলো (HID ক্রমে: Num 1, Caps 2, Scroll 4); rozbtd কিবোর্ডে পাঠায় */
+static int64_t bti_read(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    (void)ctx; (void)off;
+    if (len < 1) return 0;
+    *(uint8_t *)buf = keyboard_led_bits();
+    return 1;
+}
+
 static void bta_init_dev(void)
 {
     static int done;
     if (done) return;
     done = 1;
     devfs_register("btaudio", bta_dev_read, bta_dev_write, NULL);
-    devfs_register("btinput", NULL, bti_write, NULL);   /* ধাপ ৩৫ঙ */
+    devfs_register("btinput", bti_read, bti_write, NULL);   /* ধাপ ৩৫ঙ; ৩৭প: read = আলোর অবস্থা (আগে NULL) */
 }
 
 /* ================= ধাপ ৩৩ড + ৩৪ঘ: USB অডিও (USB Audio Class 1 আর 2) =================

@@ -605,6 +605,26 @@ int proc_spawn(const char *path, const char *const *argv, int autoreap)
 
 /* ---------- fork ---------- */
 
+/* ---------- ধাপ ৩৭প: অগ্রাধিকার ----------
+ * নাম দেখে: ডেস্কটপ (rozwm) আর Bluetooth-এর শব্দ (rozbtd) উঁচু, কম্পাইলার/make নিচু। অন্য প্রোগ্রাম আগে নাম দেখে বসানো
+ * মান পেলে (যেমন rozwm থেকে খোলা অ্যাপ) আবার সাধারণ; হাতে দেওয়া (nice/setpriority) থাকে। */
+static void proc_auto_nice(struct process *p)
+{
+    static const char *const high[] = { "rozwm", "rozbtd", NULL };
+    static const char *const low[] = { "tcc", "cc", "gcc", "g++", "c++", "cpp", "cc1", "cc1plus", "lto1", "as", "ld",
+                                       "collect2", "make", "x86_64-rozos-gcc", "x86_64-rozos-g++", NULL };
+    int i;
+    for (i = 0; high[i]; i++) if (!strcmp(p->name, high[i])) { p->nice = -5; p->nice_auto = 1; return; }
+    for (i = 0; low[i]; i++) if (!strcmp(p->name, low[i])) { p->nice = 10; p->nice_auto = 1; return; }
+    if (p->nice_auto) { p->nice = 0; p->nice_auto = 0; }
+}
+
+int proc_prio_class(const struct process *p)
+{
+    if (!p) return 0;                        /* কার্নেল থ্রেড (netd …) উঁচু */
+    return p->nice < 0 ? 0 : p->nice == 0 ? 1 : 2;
+}
+
 int64_t proc_fork(struct interrupt_frame *frame)
 {
     struct process *parent = proc_current(), *child;
@@ -624,6 +644,8 @@ int64_t proc_fork(struct interrupt_frame *frame)
         spin_unlock_irqrestore(&parent->cwd_lock, fl);
     }
     child->pgid = parent->pgid;              /* ধাপ ১৪ */
+    child->nice = parent->nice;              /* ধাপ ৩৭প: অগ্রাধিকার সন্তানও পায় */
+    child->nice_auto = parent->nice_auto;
     child->sid = parent->sid;
     child->sigignore = parent->sigignore;
     proc_signal_fork(child, parent);         /* ধাপ ১৬খ-১: handler, mask, বিকল্প স্ট্যাক */
@@ -844,6 +866,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     p->mmap_next = USER_MMAP_BASE;
     memset(p->name, 0, sizeof(p->name));
     strncpy(p->name, base_name(path), PROC_NAME_MAX - 1);
+    proc_auto_nice(p);                       /* ধাপ ৩৭প */
     memset(sched_current()->name, 0, SCHED_NAME_MAX);
     strncpy(sched_current()->name, p->name, SCHED_NAME_MAX - 1);
 

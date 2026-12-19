@@ -4,6 +4,19 @@ address space, open files and current directory. The kernel switches
 between ready processes every 10 ms (round robin), so a busy loop
 cannot freeze the system.
 
+== Priority (phase 37u) ==
+Each process has a "nice" value like Linux (-20 .. 19). The kernel uses
+three classes: high (below 0), normal (0), low (above 0); a ready
+process of a higher class runs first, the same class takes turns, and
+one that has waited 100 ms runs next anyway (nothing starves).
+Automatically: the desktop (rozwm) and Bluetooth sound (rozbtd) are
+high (-5); compilers and make (tcc, gcc, cc1, as, ld, make ...) are low
+(10) - so typing and music stay smooth while something builds.
+  `nice -n 10 prog`   start prog with low priority (`nice -n -5` = high)
+  `renice -n 5 -p PID`  change a running process
+getpriority()/setpriority()/nice() work in C. A value you set yourself
+stays; the automatic one is reset when the process runs another program.
+
 == Life of a process ==
   fork()     copies the running process (child gets 0, parent the pid)
   execve()   replaces the program in a process with a new one

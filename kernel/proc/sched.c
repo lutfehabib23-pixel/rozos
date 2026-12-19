@@ -624,23 +624,55 @@ static void reap_dead(void)
     }
 }
 
+/* ধাপ ৩৭প: অগ্রাধিকার — 0 উঁচু (কার্নেল থ্রেড, ডেস্কটপ, শব্দ), 1 সাধারণ, 2 নিচু (কম্পাইল)। একই শ্রেণিতে
+ * আগের মতো round-robin। কেউ STARVE_MS ধরে READY থেকেও না চললে এবার সে আগে (কেউ চিরকাল আটকে থাকে না;
+ * starve গোনে CPU 0-র টিক — sched_tick)। বাছাই বারবার হয় (প্রতি ঘুম/জাগা), তাই বাছাই গুনলে নিচুরাও প্রায়
+ * সমান পেত — সময় গোনা হয়। একই শ্রেণিতে যে বেশিক্ষণ অপেক্ষায় সে আগে (সমান হলে CUR-এর পরের প্রথমজন — আগের
+ * round-robin); না হলে উঁচু শ্রেণির কেউ (netd) চলার পরে সবসময় তালিকায় তার পরের জনই পেত। */
+#define STARVE_MS 100
+#define STARVE_TIE 10                    /* এর কম তফাতে (ms) আগের মতো CUR-এর পরের জন — pipe-এর জুটি দ্রুত পায় */
+static int prio_of(const struct thread *t)
+{
+    if (t->starve >= STARVE_MS) return -1;
+    return proc_prio_class(t->proc);
+}
+
+static void starve_mark(struct thread *best, int (*ok)(struct thread *, int), int arg)
+{
+    (void)ok; (void)arg;
+    best->starve = 0;
+}
+
+static int ok_cpu0(struct thread *t, int pass)
+{
+    return t != idle_thread && t->state == THREAD_READY && (!t->on_cpu || t == CUR) &&
+           (pass || !t->resume_any || !ap_sched);
+}
+
 /* CPU 0-র পছন্দ (sched_lock-এর ভেতরে): আগে যেগুলো শুধু CPU 0 চালাতে পারে (কার্নেলে
- * থেমে আছে, resume_any = 0), তারপর বাকি READY — round-robin */
+ * থেমে আছে, resume_any = 0), তারপর বাকি READY — round-robin
+ * ধাপ ৩৭প: প্রতি ধাপে সবচেয়ে উঁচু শ্রেণির, তার মধ্যে সবচেয়ে বেশি অপেক্ষার (CUR-এর পর থেকে খুঁজে)।
+ * আগে: প্রথম যে READY পাওয়া যেত সেটাই */
 static struct thread *pick_next(void)
 {
     int pass;
     for (pass = 0; pass < 2; pass++) {
-        struct thread *t = CUR ? CUR->next : NULL;
+        struct thread *t = CUR ? CUR->next : NULL, *best = NULL;
+        int bp = 99;
         size_t n;
         for (n = 0; n < thread_count; n++) {
             if (!t) {
                 t = all_threads;
             }
-            if (t != idle_thread && t->state == THREAD_READY && (!t->on_cpu || t == CUR) &&
-                (pass || !t->resume_any || !ap_sched)) {
-                return t;
+            if (ok_cpu0(t, pass)) {
+                int p = prio_of(t);
+                if (p < bp || (p == bp && t->starve / STARVE_TIE > best->starve / STARVE_TIE)) { best = t; bp = p; }
             }
             t = t->next;
+        }
+        if (best) {
+            starve_mark(best, ok_cpu0, pass);
+            return best;
         }
     }
     if (CUR && CUR->state == THREAD_RUNNING) {
@@ -649,12 +681,20 @@ static struct thread *pick_next(void)
     return idle_thread;
 }
 
-/* AP-র পছন্দ: শুধু resume_any (ইউজারে ফেরার মুখে থামা) READY থ্রেড */
+static int ok_ap(struct thread *t, int unused)
+{
+    (void)unused;
+    return t->state == THREAD_READY && t->proc && (t->resume_any || smpk) && !t->on_cpu;
+}
+
+/* AP-র পছন্দ: শুধু resume_any (ইউজারে ফেরার মুখে থামা) READY থ্রেড
+ * ধাপ ৩৭প: সবচেয়ে উঁচু শ্রেণির (একই শ্রেণিতে আগের মতো ঘুরে ঘুরে); আগে প্রথম যেটা মিলত */
 static struct thread *pick_ap(struct thread *after)
 {
     static unsigned rr;                      /* round-robin শুরুর জায়গা (পুরোনো পয়েন্টার রাখা নিরাপদ নয়) */
-    struct thread *t = all_threads;
+    struct thread *t = all_threads, *best = NULL;
     size_t n, skip = thread_count ? (rr++) % thread_count : 0;
+    int bp = 99;
     (void)after;
     while (t && skip--) t = t->next;
     for (n = 0; n < thread_count; n++) {
@@ -663,12 +703,14 @@ static struct thread *pick_ap(struct thread *after)
         }
         /* ধাপ ৩৪ঙ-২: smpk-এ কার্নেলের মাঝে থামা প্রোগ্রামের থ্রেডও (BKL আবার নিয়ে চলবে); কার্নেল থ্রেড
          * CPU 0-তেই। on_cpu = আগের কোর এখনো এর স্ট্যাকে (অবস্থা বদলেছে, switch বাকি) */
-        if (t->state == THREAD_READY && t->proc && (t->resume_any || smpk) && !t->on_cpu) {
-            return t;
+        if (ok_ap(t, 0)) {
+            int p = prio_of(t);
+            if (p < bp || (p == bp && t->starve / STARVE_TIE > best->starve / STARVE_TIE)) { best = t; bp = p; }
         }
         t = t->next;
     }
-    return NULL;
+    if (best) starve_mark(best, ok_ap, 0);
+    return best;
 }
 
 static uint64_t kernel_cr3(void) { return vmm_kernel_space()->pml4_phys; }
@@ -839,6 +881,10 @@ static void sched_tick(uint64_t ticks)
         if (t->state == THREAD_SLEEPING && t->wake_tick <= ticks) {
             t->state = THREAD_READY;
             if (t->proc) READY_BUMP();
+        } else if (t->state == THREAD_READY && t->starve < 0xFFFF) {
+            t->starve++;                     /* ধাপ ৩৭প: অপেক্ষার সময় (ms) */
+        } else if (t->state != THREAD_READY) {
+            t->starve = 0;
         }
     }
     spin_unlock(&sched_lock);

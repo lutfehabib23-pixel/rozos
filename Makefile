@@ -289,7 +289,7 @@ SBASE_SRC    := ports/sbase/src
 SBASE_BUILD  := $(BUILD)/sbase
 HAVE_SBASE   := $(if $(wildcard $(SBASE_SRC)/util.h),1,)
 SBASE_SKIP   := cat cp date echo ls mkdir mv rm rmdir sleep touch uname wc \
-                chgrp chown chroot cron getconf logger tftp mknod mkfifo nice renice setsid flock \
+                chgrp chown chroot cron getconf logger tftp mknod mkfifo setsid flock \
                 ln link readlink xinstall hostname logname
 SBASE_TOOLS  := $(filter-out $(SBASE_SKIP),$(notdir $(basename $(wildcard $(SBASE_SRC)/*.c))))
 SBASE_LIB_SRCS := $(wildcard $(SBASE_SRC)/libutil/*.c $(SBASE_SRC)/libutf/*.c)

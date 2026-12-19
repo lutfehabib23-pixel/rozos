@@ -67,6 +67,7 @@ struct thread {
     uint64_t ev_seen;                    /* ধাপ ২০ঘ: শেষবার দেখা ঘটনা-নম্বর (ev_gen) */
     volatile uint64_t *wq;               /* ধাপ ২০ঙ-২: sched_wq_wait-এ এই গণনার জন্য ঘুমিয়ে */
     struct process *proc;
+    uint16_t starve;                /* ধাপ ৩৭প: READY অবস্থায় কত ms বাছাই হয়নি (STARVE_MS হলে এবার এটাই) */
     struct thread *next;                 /* সব থ্রেডের তালিকা */
     /* ধাপ ৩৪ঙ-২: Big Kernel Lock আর কোরের মালিকানা */
     int bkl_depth;                       /* কতবার BKL নিয়েছে (০ = নেয়নি); চলার সময় >০ হলে lock সত্যিই ধরা,

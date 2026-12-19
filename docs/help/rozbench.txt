@@ -1,0 +1,21 @@
+# rozbench - how fast is rozOS? (phase 37u)
+`rozbench` measures the parts of the system that matter most and prints
+one number for each:
+  file write / read / copy   MB/s in a folder (default /home)
+  syscalls                   simple system calls per second
+  context switches           two processes passing a byte in a pipe
+  fork + exit + wait         new processes per second
+  start a program            fork + exec of /bin/true per second
+  malloc, memcpy             user memory speed
+  kmalloc, page alloc        kernel memory (from `kmon kbench`)
+  TCP loopback               MB/s over 127.0.0.1
+
+  `rozbench`         normal run (64 MiB files, about half a minute)
+  `rozbench -q`      quick run (16 MiB files, short loops)
+  `rozbench -s 128`  file size in MiB
+  `rozbench -d /mnt/usb`   test another disk
+
+Compare numbers on the same machine before and after a change. In QEMU
+without KVM everything is much slower than on a real PC. On the build
+machine: `python3 tools/qemu-test.py --bench` ([[qemu]]).
+See [[processes]] (priority), [[kmon]].

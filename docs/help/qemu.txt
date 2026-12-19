@@ -19,6 +19,14 @@ disk only when a source file changed, so normally `make run-serial` is
 all you need. `make clean` + `make` only after unpacking a new phase.
 `disk-reset` is only a command on the PC - never in the [[menu]].
 
+== Automatic test (phase 37u) ==
+  `python3 tools/qemu-test.py`          boot the disk image in QEMU (a
+                                         throw-away copy), run systest
+  `python3 tools/qemu-test.py --bench`  also run `rozbench -q`
+Options: --kvm, --smp N, --mem 2G, --cmd "a command" (more than once),
+--timeout S. Exit code 1 if a systest check fails; log in
+tools/qemu-test.log. See [[rozbench]].
+
 == Speed: KVM ==
 Without KVM, QEMU imitates every CPU instruction in software - building
 the kernel inside rozOS ([[kernel-build]]) is then slow. With KVM the

@@ -18,6 +18,13 @@ work now; "BLE only" keyboards/mice (Bluetooth Low Energy) come later.
 The device works in the simple "boot" mode: all normal keys, Shift/Ctrl/
 Alt/Win, F-keys, three mouse buttons and the wheel; extra media keys
 are not used yet.
+Phase 37u: rozOS reads the keyboard's own description (HID report map,
+over SDP) and, when it has media keys, switches it to "report" mode:
+Play/Pause, Stop, Next, Previous go to rozmusic/rozplay (like the
+speaker buttons, below), Volume up/down/Mute change the volume. The
+Caps Lock / Num Lock / Scroll Lock lights on the Bluetooth keyboard now
+follow the real state (they used to stay dark). Keyboards without media
+keys stay in boot mode as before.
 
 == Files to and from a phone (phase 35d) ==
 Pair the phone once: on the phone open Settings > Bluetooth, here run

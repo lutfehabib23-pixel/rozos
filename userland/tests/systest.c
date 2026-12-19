@@ -37,6 +37,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <sys/resource.h>                    /* ধাপ ৩৭প: অগ্রাধিকার */
 #include <netdb.h>                           /* ধাপ ৩৭থ: getaddrinfo (IPv6 পরীক্ষা) */
 #include <sys/random.h>
 #include <rozos.h>
@@ -2389,6 +2390,26 @@ static void test_phase37q(void)
     }
 }
 
+/* ধাপ ৩৭প: অগ্রাধিকার — getpriority/setpriority/nice, সন্তান পায়, ভুল which-এ EINVAL, rozbench আছে */
+static void test_phase37u(void)
+{
+    int pid, st, p0 = getpriority(PRIO_PROCESS, 0);
+    check(p0 == 0 || p0 == -5 || p0 == 10, "priority: getpriority works (systest's own nice)");
+    pid = fork();
+    if (pid == 0) {
+        if (setpriority(PRIO_PROCESS, 0, 7) != 0 || getpriority(PRIO_PROCESS, 0) != 7) _exit(1);
+        if (nice(2) != 9) _exit(2);
+        if (fork() == 0) _exit(getpriority(PRIO_PROCESS, 0) == 9 ? 0 : 3);
+        wait(&st);
+        _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 4);
+    }
+    check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0,
+          "priority: setpriority + nice, the child inherits it");
+    errno = 0;
+    check(setpriority(PRIO_USER, 0, 1) < 0 && errno == EINVAL, "priority: only PRIO_PROCESS (others EINVAL)");
+    check(access("/bin/rozbench", X_OK) == 0 && access("/bin/nice", X_OK) == 0, "priority: rozbench and nice are installed");
+}
+
 /* ধাপ ১৭গ: C++-এর সহায়িকা আর Code-এর C++ টেমপ্লেট */
 static void test_phase17c(void)
 {
@@ -2714,6 +2735,7 @@ int main(int argc, char **argv)
     test_phase17a();
     test_phase17b();
     test_phase37q();                                 /* ধাপ ৩৭থ: IPv6 */
+    test_phase37u();                                 /* ধাপ ৩৭প: অগ্রাধিকার */
     test_phase17c();
     test_phase25b();
     test_phase27a();

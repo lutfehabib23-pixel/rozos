@@ -24,6 +24,26 @@ With a second USB stick (FAT32 or exFAT) plugged in, rozlog copies the
 file and all kernel.log files to rozOS-logs/ on it. Take that stick to
 Windows and send the files. See [[screenshot]] for pictures of the screen.
 
+== Crash log (phase 37u) ==
+When the kernel stops with KERNEL PANIC, its last messages never reached
+kernel.log (it is written every 2 seconds). Now the kernel writes them
+straight to the disk at the moment of the panic ("Saving the crash log
+to disk ... done" under the panic text). After you restart, the boot
+says "the previous boot ended in a KERNEL PANIC" and the messages are
+in /var/log/crash.log (newest at the end). The space for it is
+/var/log/crash.dump (64 KiB, locked with chattr +i - do not try to
+delete it). Works when /var/log is on an ext2 disk on SATA or NVMe (not
+on a USB stick). Test it: `kmon`, then `panic yes`, then restart.
+
+== Disk check after a bad shutdown (phase 37u) ==
+rozOS marks its ext2 disk "in use" while running and "clean" on Restart
+/ Shut down. After a power cut, reset button or panic the next boot
+checks the disk first ("not cleanly shut down - checking"): free space
+counts are fixed, and blocks that files use but the free-space map
+called free are marked used (so they are not given to another file).
+It never frees anything. Usually well under a second. The result line
+is in `dmesg`. Boot option `nofsck` skips it.
+
 The kernel monitor's own output (kmon commands) is not written to the
 log; rozlog asks the kernel for usbstat, nic ... directly.
 See [[kmon]], [[usb]].

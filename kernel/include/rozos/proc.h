@@ -118,7 +118,11 @@ struct process {
                                      * (৩৪ঙ-৩খ: এগুলো এখন BKL ছাড়া; fork-এর কপি আর স্ট্যাক বাড়ানোও নেয়) */
     spinlock_t cwd_lock;            /* ধাপ ৩৪ঙ-৪: cwd — ফাইলের syscall BKL ছাড়া, এক থ্রেড chdir করলে অন্যজন
                                      * অর্ধেক-লেখা পথ যেন না পড়ে */
+    /* ধাপ ৩৭প: অগ্রাধিকার (Linux-এর nice: −২০ … ১৯) — < 0 উঁচু (ডেস্কটপ, শব্দ), 0 সাধারণ, > 0 নিচু (কম্পাইল)।
+     * nice_auto = নাম দেখে কার্নেল বসিয়েছে (exec-এ অন্য প্রোগ্রাম হলে আবার 0); setpriority দিলে 0 (থেকে যায়) */
+    int nice, nice_auto;
 };
+int proc_prio_class(const struct process *p);   /* ধাপ ৩৭প: 0 উঁচু, 1 সাধারণ, 2 নিচু */
 
 void proc_init(void);
 

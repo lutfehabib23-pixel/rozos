@@ -57,6 +57,7 @@ uint8_t  keyboard_modifiers(void);
 uint8_t  keyboard_last_scancode(void);  /* ডিবাগিং */
 const char *keyboard_key_name(int key);
 void     keyboard_inject_scancode(uint8_t sc);   /* ধাপ ১৫খ: USB কিবোর্ড থেকে */
+uint8_t  keyboard_led_bits(void);      /* ধাপ ৩৭প: HID ক্রমে আলো — বিট ০ Num, ১ Caps, ২ Scroll */
 int      keyboard_try_getraw(int *ev);  /* ধাপ ১৮ক: কাঁচা ঘটনা থাকলে 1 (কেউ পড়লে তবেই জমে) */
 int      keyboard_has_raw(void);
 

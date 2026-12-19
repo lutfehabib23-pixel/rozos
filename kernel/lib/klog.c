@@ -21,6 +21,7 @@
 #include <rozos/printf.h>
 #include <arch/x86_64/cpu.h>
 #include <rozos/spinlock.h>
+#include <rozos/crashlog.h>
 
 #define KLOG_SIZE (256 * 1024)              /* ২-এর ঘাত নয় — % দিয়ে */
 #define KLOG_FILE "/var/log/kernel.log"
@@ -160,6 +161,7 @@ static int klogd(void *arg)
     file_pos = total > KLOG_SIZE ? total - KLOG_SIZE : 0;
     file_ready = 1;
     kmutex_unlock(&file_lock);
+    crashlog_boot();                             /* ধাপ ৩৭প: আগের প্যানিক → crash.log; এবারের জন্য প্রস্তুত */
     for (;;) {
         klog_flush();
         timer_sleep_ms(2000);

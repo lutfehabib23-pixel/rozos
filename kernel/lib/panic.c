@@ -6,6 +6,8 @@
 #include <rozos/console.h>
 #include <arch/x86_64/cpu.h>
 #include <rozos/smp.h>
+#include <rozos/crashlog.h>
+#include <rozos/klog.h>
 
 void kpanic(const char *fmt, ...)
 {
@@ -13,6 +15,7 @@ void kpanic(const char *fmt, ...)
 
     cpu_cli();
     smp_stop_others();                   /* ধাপ ২০ক: অন্য কোরগুলোও থামানো */
+    klog_mute(NULL);                     /* ধাপ ৩৭প: kmon থেকে হলেও প্যানিকের বার্তা লগে (ক্র্যাশ-লগে যায়) */
     if (tty_quiet()) {                   /* ধাপ ২৪ক: শান্ত বুটেও প্যানিক পুরো দেখানো */
         tty_set_quiet(0);
         tty_screen_puts("\n");
@@ -27,6 +30,8 @@ void kpanic(const char *fmt, ...)
     kvprintf(fmt, ap);
     va_end(ap);
     /* স্ক্রিনের VGA ফন্টে শুধু ASCII আছে, তাই কার্নেলের বার্তা ইংরেজিতে */
+    kprintf("\n");
+    crashlog_panic_save();               /* ধাপ ৩৭প: লগের শেষ অংশ সরাসরি ডিস্কে (পারলে) */
     kprintf("\nSystem halted.\n");
     cpu_halt_forever();
 }

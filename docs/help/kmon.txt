@@ -21,6 +21,10 @@ kmon runs as a kernel thread; programs keep running meanwhile.
   `cpus`            CPU cores (phase 20a): state and timer ticks of each;
                     `cpus ipi` / `cpus tlb` test the messages between cores
                     - see [[smp]]
+  `kbench`          kmalloc/kfree and page alloc per second (phase 37u,
+                    used by [[rozbench]])
+  `panic yes`       stop the kernel on purpose - tests the crash log
+                    (phase 37u, see [[logs]])
   `reboot`, `halt`
 kmon has its own current directory and does not see shell variables.
 See [[processes]] and [[kernel]].

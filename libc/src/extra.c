@@ -592,7 +592,13 @@ int ttyname_r(int fd, char *buf, size_t n)
     return 0;
 }
 
-int nice(int inc) { (void)inc; return 0; }
+/* ধাপ ৩৭প: আসল অগ্রাধিকার (কার্নেলের setpriority) — আগে: int nice(int inc) { (void)inc; return 0; } */
+int nice(int inc)
+{
+    int cur = getpriority(0, 0);
+    if (setpriority(0, 0, cur + inc) < 0) return -1;
+    return getpriority(0, 0);
+}
 /* alarm ও pause ধাপ ১৬খ-১ থেকে signal.c-তে (আসল SIGALRM) */
 
 char *getpass(const char *prompt)
@@ -825,8 +831,16 @@ int getrusage(int who, struct rusage *u)
     return 0;
 }
 
-int getpriority(int which, int who) { (void)which; (void)who; errno = 0; return 0; }
-int setpriority(int which, int who, int prio) { (void)which; (void)who; (void)prio; return 0; }
+/* ধাপ ৩৭প: কার্নেলের syscall ১৪০/১৪১ (শুধু PRIO_PROCESS); কার্নেল 20 − nice ফেরায় (Linux-এর মতো)।
+ * আগে: দুটোই কিছু না করে 0 ফেরাত */
+int getpriority(int which, int who)
+{
+    long r = __syscall6(140, which, who, 0, 0, 0, 0);
+    if (r < 0) { errno = (int)-r; return -1; }
+    errno = 0;
+    return 20 - (int)r;
+}
+int setpriority(int which, int who, int prio) { return (int)__syscall_ret(__syscall6(141, which, who, prio, 0, 0, 0)); }
 
 clock_t times(struct tms *t)
 {
