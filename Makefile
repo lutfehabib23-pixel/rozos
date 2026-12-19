@@ -450,7 +450,11 @@ $(LIBC_RT): $(LIBC_BUILD)/time.o
 $(USER_BUILD)/obj/%.o: %.c config.mk
 	@mkdir -p $(dir $@)
 	@echo "  CC      $< (user)"
-	@$(CC) $(USER_CFLAGS) -Iuserland/lib -MMD -MP -c $< -o $@
+	@$(CC) $(USER_CFLAGS) $(PROG_EXTRA_CFLAGS) -Iuserland/lib -MMD -MP -c $< -o $@
+
+# ধাপ ৩৭ন: rozwifid-এর WPA3 (SAE) Mbed TLS-এর bignum/elliptic curve ব্যবহার করে (librozhttp-এ আগেই আছে)
+$(USER_BUILD)/obj/rozwifid.o: PROG_EXTRA_CFLAGS := $(if $(HAVE_MBEDTLS),-DROZOS_HAVE_MBEDTLS -Iports/mbedtls \
+    -I$(MBEDTLS_SRC)/include '-DMBEDTLS_USER_CONFIG_FILE="rozos-mbedtls-user.h"')
 
 # ধাপ ৩৭ক: `প্রোগ্রাম --version` — rozOS-এর সংস্করণ (kernel/main.c-র ROZOS_VERSION) একটা ছোট object-এ, সব নিজের
 # প্রোগ্রামে জোড়া; libc-র __libc_start দেখে (libc/src/stdlib.c)। সংস্করণ বদলালে নতুন করে বানায়।
