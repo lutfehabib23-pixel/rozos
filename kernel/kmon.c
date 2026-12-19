@@ -47,6 +47,7 @@
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/cpu.h>
 #include <rozos/panic.h>                 /* ধাপ ৩৭প: panic yes */
+#include <rozos/lockstat.h>              /* ধাপ ৩৭ফ: locks */
 
 #define KMON_LINE_MAX 128
 #define KMON_MAX_ARGS 8
@@ -879,6 +880,7 @@ static void cmd_help(void)
             "  heaptest       run the heap self-test\n"
             "  kbench         kmalloc/kfree and page alloc speed (rozbench uses it)\n"
             "  panic yes      stop the kernel on purpose (tests the crash log)\n"
+            "  locks [reset]  which kernel locks made threads wait, and how long\n"
             "  v2p <hex>      translate a virtual address\n"
             "  acpi           list ACPI tables\n"
             "  apic           local APIC / I/O APIC information\n"
@@ -1006,6 +1008,8 @@ static void run_command(int argc, char **argv)
         cmd_heap();
     } else if (!strcmp(cmd, "kbench")) {         /* ধাপ ৩৭প: rozbench-এর কার্নেল অংশ */
         cmd_kbench();
+    } else if (!strcmp(cmd, "locks")) {          /* ধাপ ৩৭ফ: লকের মাপ */
+        lockstat_print(argc > 1 && !strcmp(argv[1], "reset"));
     } else if (!strcmp(cmd, "panic")) {          /* ধাপ ৩৭প: ক্র্যাশ-লগ পরীক্ষা — "yes" না দিলে নয় */
         if (argc > 1 && !strcmp(argv[1], "yes")) kpanic("kmon: panic requested by the user (crash log test)");
         kprintf("this stops the whole system (unsaved work is lost). Type: panic yes\n");
@@ -1236,7 +1240,7 @@ int kmon_capture(const char *cmdline, char *out, size_t size)
 {
     static const char *const allowed[] = { "bootlog", "usbstat", "nic", "netlog", "net", "disks", "df",
                                            "mount", "ps", "pmm", "heap", "lspci", "shm", "date",
-                                           "irq", "acpi", "apic", "cpus", "kbench", NULL };   /* ৩৭প: kbench */
+                                           "irq", "acpi", "apic", "cpus", "kbench", "locks", NULL };   /* ৩৭প: kbench, ৩৭ফ: locks */
     char line[KMON_LINE_MAX];
     char *argv[KMON_MAX_ARGS];
     int argc, i, ok = 0;

@@ -14,6 +14,13 @@ one number for each:
   `rozbench -q`      quick run (16 MiB files, short loops)
   `rozbench -s 128`  file size in MiB
   `rozbench -d /mnt/usb`   test another disk
+  `rozbench -j 4`    (phase 37v) parallel: each test with 1 process and
+                     then with 4 at the same time. The "x" column says how
+                     many times more work the 4 did together - close to 4
+                     on 4 cores is ideal, close to 1 means they waited for
+                     each other (a lock). Then the lock waits during the
+                     test (`kmon locks`). Use as many processes as cores:
+  `rozbench -j 0`    (phase 37w) one process per CPU core, counted for you
 
 Compare numbers on the same machine before and after a change. In QEMU
 without KVM everything is much slower than on a real PC. On the build

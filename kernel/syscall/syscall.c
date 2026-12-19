@@ -38,6 +38,9 @@ void syscall_set_nobkl(unsigned nr)
 
 uint64_t syscall_nobkl_count(void) { return nobkl_calls; }
 
+/* ধাপ ৩৭ফ: নাম (kmon locks) */
+const char *syscall_name(unsigned nr) { return nr < SYSCALL_MAX ? names[nr] : NULL; }
+
 void syscall_register(unsigned nr, syscall_fn_t fn, const char *name)
 {
     if (nr < SYSCALL_MAX) {
@@ -71,6 +74,7 @@ void syscall_dispatch(struct interrupt_frame *f)
     {
         struct thread *t = sched_current();
         if (t) t->sys_nr = nr;                   /* ধাপ ১৬খ-১: SA_RESTART-এ আবার চালাতে */
+        if (t) t->bkl_sys = (uint16_t)(nr < SYSCALL_MAX ? nr + 1 : 0);   /* ধাপ ৩৭ফ: BKL-এর মাপ */
     }
     if (nr < SYSCALL_MAX && table[nr]) {
         f->rax = (uint64_t)table[nr](f, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);

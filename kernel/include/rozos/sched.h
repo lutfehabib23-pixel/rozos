@@ -68,6 +68,7 @@ struct thread {
     volatile uint64_t *wq;               /* ধাপ ২০ঙ-২: sched_wq_wait-এ এই গণনার জন্য ঘুমিয়ে */
     struct process *proc;
     uint16_t starve;                /* ধাপ ৩৭প: READY অবস্থায় কত ms বাছাই হয়নি (STARVE_MS হলে এবার এটাই) */
+    uint16_t bkl_sys;                    /* ধাপ ৩৭ফ: শেষ syscall + 1 (০ = কার্নেল থ্রেড) — BKL-এর মাপ কোন syscall-এ */
     struct thread *next;                 /* সব থ্রেডের তালিকা */
     /* ধাপ ৩৪ঙ-২: Big Kernel Lock আর কোরের মালিকানা */
     int bkl_depth;                       /* কতবার BKL নিয়েছে (০ = নেয়নি); চলার সময় >০ হলে lock সত্যিই ধরা,

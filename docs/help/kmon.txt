@@ -25,6 +25,14 @@ kmon runs as a kernel thread; programs keep running meanwhile.
                     used by [[rozbench]])
   `panic yes`       stop the kernel on purpose - tests the crash log
                     (phase 37u, see [[logs]])
+  `locks`           (phase 37v) which kernel locks made threads wait: how
+                    often, total, average and longest wait; and how long
+                    each system call held the Big Kernel Lock. `locks
+                    reset` starts counting again. Used by `rozbench -j`.
+                    Phase 37w: under each lock, "longest: A waited for B"
+                    (which thread waited, which one held it); the thread
+                    that held the BKL longest per system call; and kernel
+                    threads (klogd, bflush, kmon ...) each by name.
   `reboot`, `halt`
 kmon has its own current directory and does not see shell variables.
 See [[processes]] and [[kernel]].

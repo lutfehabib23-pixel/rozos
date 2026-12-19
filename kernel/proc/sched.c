@@ -32,6 +32,7 @@
 #include <stddef.h>
 #include <rozos/sched.h>
 #include <rozos/proc.h>
+#include <rozos/lockstat.h>                  /* ধাপ ৩৭ফ */
 #include <rozos/timer.h>
 #include <rozos/heap.h>
 #include <rozos/vmm.h>
@@ -319,11 +320,14 @@ void sched_set_fs_base(uint64_t base)
 
 /* সত্যিকারের নেওয়া। অপেক্ষার সময় ইন্টারাপ্ট চালু (TLB shootdown/resched-এর IPI যেন আটকে না থাকে);
  * নেওয়ার পরে আগের IF অবস্থায় ফেরে। ইন্টারাপ্ট হ্যান্ডলার থেকে কখনো নয়। */
+static uint64_t bkl_t0;                       /* ধাপ ৩৭ফ: BKL কখন নেওয়া (TSC) — ধরা অবস্থায়ই পড়া/লেখা */
+
 static int bkl_try(struct thread *me)
 {
     if (atomic_load32(&bkl_word) == 0 && atomic_cmpxchg32(&bkl_word, 0, 1) == 0) {
         bkl_owner = me;
         bkl_takes++;
+        bkl_t0 = cpu_rdtsc();                    /* ৩৭ফ */
         return 1;
     }
     return 0;
@@ -334,9 +338,17 @@ static int bkl_try(struct thread *me)
  * (বুট, idle) শুধু ঘোরে। */
 static void bkl_phys_lock(struct thread *me)
 {
-    uint64_t f;
+    uint64_t f, w0;
     uint32_t spins = 0;
+    char own[24];
     if (bkl_try(me)) return;
+    w0 = cpu_rdtsc();                            /* ধাপ ৩৭ফ: অপেক্ষার শুরু */
+    {                                            /* ধাপ ৩৭ব: এখন কার হাতে (নামের কপি — পরে বদলাতে পারে) */
+        struct thread *o = bkl_owner;
+        int i = 0;
+        if (o) for (; i < (int)sizeof(own) - 1 && o->name[i]; i++) own[i] = o->name[i];
+        own[i] = 0;
+    }
     f = cpu_irq_save();
     bkl_waits++;
     for (;;) {
@@ -346,6 +358,7 @@ static void bkl_phys_lock(struct thread *me)
             cpu_pause();
             if (bkl_try(me)) {
                 cpu_irq_restore(f);
+                lockstat_wait("BKL", cpu_rdtsc() - w0, me ? me->name : NULL, own);   /* ৩৭ফ/৩৭ব */
                 return;
             }
         }
@@ -363,6 +376,7 @@ static void bkl_phys_lock(struct thread *me)
             if (bkl_try(me)) {
                 atomic_fetch_add32(&bkl_sleepers, (uint32_t)-1);
                 cpu_irq_restore(f);
+                lockstat_wait("BKL", cpu_rdtsc() - w0, me ? me->name : NULL, own);   /* ৩৭ফ/৩৭ব */
                 return;
             }
             me->bkl_depth = 0;
@@ -379,6 +393,8 @@ static void wake_bkl_sleepers_locked(void);
 static void bkl_phys_unlock(struct thread *me, int locked)
 {
     if (bkl_owner != me) bkl_bad++;          /* হওয়ার কথা নয় — kmon cpus-এ দেখা যায় */
+    else lockstat_bkl_hold(!me ? 0 : !me->proc ? 0 : me->bkl_sys ? me->bkl_sys : LOCKSTAT_NSYS - 1,   /* ৩৭ফ/৩৭ব */
+                           cpu_rdtsc() - bkl_t0, me ? me->name : NULL);   /* এখনো ধরা; শেষ ঘর = নতুন প্রসেস */
     bkl_owner = NULL;
     compiler_barrier();
     atomic_store32(&bkl_word, 0);
@@ -1481,7 +1497,8 @@ static spinlock_t km_guard = SPINLOCK_INIT;
 void kmutex_lock(struct kmutex *m)
 {
     struct thread *self = gs_ready ? CUR : NULL;
-    uint64_t flags;
+    uint64_t flags, w0 = 0;
+    char own[24];                            /* ধাপ ৩৭ব */
 
     if (!self) {
         m->depth++;                          /* শিডিউলার চালুর আগে: একটাই থ্রেড */
@@ -1489,6 +1506,12 @@ void kmutex_lock(struct kmutex *m)
     }
     flags = spin_lock_irqsave(&km_guard);
     if (m->owner && m->owner != self) {
+        w0 = cpu_rdtsc();                    /* ধাপ ৩৭ফ: অপেক্ষার মাপ (শুধু এই ধীর পথে) */
+        {                                    /* ধাপ ৩৭ব: মালিকের নাম (km_guard ধরা — মালিক এখনো আছে) */
+            int i = 0;
+            for (; i < (int)sizeof(own) - 1 && m->owner->name[i]; i++) own[i] = m->owner->name[i];
+            own[i] = 0;
+        }
         m->waiting++;                        /* ধাপ ২৫ক: kmutex_unlock_yield দেখে */
         while (m->owner && m->owner != self) {
             struct thread *o = m->owner;
@@ -1517,6 +1540,7 @@ void kmutex_lock(struct kmutex *m)
     m->owner = self;
     m->depth++;
     spin_unlock_irqrestore(&km_guard, flags);
+    if (w0) lockstat_wait(m->name, cpu_rdtsc() - w0, self->name, own);   /* ৩৭ফ/৩৭ব */
 }
 
 int kmutex_trylock(struct kmutex *m)

@@ -4,6 +4,8 @@
  *   rozbench -q         ছোট (ফাইল ১৬ MiB, প্রতিটা ~০.৩ s) — QEMU-র script এটা চালায়
  *   rozbench -s MiB     ফাইলের মাপ (ডিফল্ট ৬৪)
  *   rozbench -d DIR     কোথায় ফাইল লেখা হবে (ডিফল্ট /home — ডিস্ক; /tmp = মেমোরি)
+ *   rozbench -j N       ধাপ ৩৭ফ: একসাথে N প্রসেস (৩৭ব: -j 0 = যত কোর; সংখ্যা না দিলে ভুল জানায়) — ১টায় আর Nটায় মোট কাজ/সে, কতগুণ বাড়ল, আর সেই সময়ের
+ *                       লকের অপেক্ষা (kmon locks)। লক ভাঙার আগে-পরে তুলনার জন্য
  *
  * মাপে: ফাইল লেখা/পড়া/কপি (MB/s), syscall/সে, context switch/সে (pipe-এ দুই প্রসেসের ping-pong),
  * fork+exit/সে, প্রোগ্রাম চালু/সে (fork+exec), malloc/সে, কার্নেলের kmalloc আর পেজ (kmon kbench),
@@ -19,6 +21,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <sys/stat.h>                                    /* ৩৭ফ: fstat */
 #include <rozos.h>
 
 static int quick;
@@ -188,18 +191,166 @@ static void bench_tcp(long mib)
     row("TCP loopback (127.0.0.1)", per_sec(got >> 20, t), "MB/s");
 }
 
+/* ---------- ধাপ ৩৭ফ: একসাথে কয়েকটা প্রসেস (-j N) ----------
+ * প্রতিটা কাজ প্রথমে ১টা প্রসেসে, তারপর Nটায় একসাথে (সবাই একই মুহূর্তে শুরু — "go" pipe)। প্রত্যেকে run_ms()
+ * ধরে চালিয়ে কতবার করল তা result pipe-এ পাঠায়। মোট/সে আর ১টার তুলনায় কতগুণ: N কোরে আদর্শ = N গুণ;
+ * ১-এর কাছে থাকলে কোনো লকে সবাই একে একে চলছে। */
+enum { PJ_SYSCALL, PJ_STAT, PJ_READ, PJ_CREATE, PJ_FORK, PJ_PIPE, PJ_COUNT };
+static const char *const pj_name[PJ_COUNT] = {
+    "syscalls (getppid) - no lock", "open + fstat + close", "read 64 KiB (cached file)",
+    "create + write 4 KiB + delete", "fork + exit + wait", "pipe ping-pong (own pair)" };
+
+static long pj_work(int kind, const char *dir, int id, long ms)
+{
+    char path[300];
+    static char buf[65536];
+    long n = 0, t0;
+    int fd = -1, a[2], b[2], pid = -1;
+    char c = 0;
+    snprintf(path, sizeof path, "%s/.rozbench-j%d.dat", dir, id);
+    if (kind == PJ_STAT || kind == PJ_READ) {
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) return -1;
+        memset(buf, 0x33, sizeof buf);
+        if (write(fd, buf, sizeof buf) != (ssize_t)sizeof buf) { close(fd); return -1; }
+        close(fd);
+        fd = kind == PJ_READ ? open(path, O_RDONLY) : -1;
+        if (kind == PJ_READ && fd < 0) return -1;
+    }
+    if (kind == PJ_PIPE) {
+        if (pipe(a) < 0 || pipe(b) < 0) return -1;
+        pid = fork();
+        if (pid == 0) {
+            while (read(a[0], &c, 1) == 1) if (c == 'q' || write(b[1], &c, 1) != 1) break;
+            _exit(0);
+        }
+        if (pid < 0) return -1;
+    }
+    t0 = rozos_now_ms();
+    while (rozos_now_ms() - t0 < ms) {
+        int i;
+        for (i = 0; i < 20; i++) {
+            if (kind == PJ_SYSCALL) { int k; for (k = 0; k < 50; k++) (void)getppid(); n += 49; }
+            else if (kind == PJ_STAT) {
+                struct stat st;
+                int f = open(path, O_RDONLY);
+                if (f < 0) return -1;
+                fstat(f, &st);
+                close(f);
+            } else if (kind == PJ_READ) {
+                if (pread(fd, buf, sizeof buf, 0) != (ssize_t)sizeof buf) return -1;
+            } else if (kind == PJ_CREATE) {
+                int f = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (f < 0) return -1;
+                if (write(f, buf, 4096) != 4096) { close(f); return -1; }
+                close(f);
+                unlink(path);
+            } else if (kind == PJ_FORK) {
+                int p = fork();
+                if (p == 0) _exit(0);
+                if (p > 0) waitpid(p, NULL, 0);
+            } else {
+                if (write(a[1], "x", 1) != 1 || read(b[0], &c, 1) != 1) return -1;
+            }
+            n++;
+        }
+    }
+    if (fd >= 0) close(fd);
+    if (kind == PJ_PIPE) {
+        if (write(a[1], "q", 1) < 0) {}
+        waitpid(pid, NULL, 0);
+        close(a[0]); close(a[1]); close(b[0]); close(b[1]);
+    }
+    if (kind == PJ_STAT || kind == PJ_READ) unlink(path);
+    return n;
+}
+
+/* nproc প্রসেস একসাথে; ফেরত: মোট কাজ (কেউ ব্যর্থ হলে -1) */
+static long pj_run(int kind, const char *dir, int nproc, long ms)
+{
+    int go[2], res[2], i, failed = 0;
+    long total = 0;
+    if (pipe(go) < 0 || pipe(res) < 0) return -1;
+    for (i = 0; i < nproc; i++) {
+        int pid = fork();
+        if (pid == 0) {
+            char g;
+            long n;
+            close(go[1]); close(res[0]);
+            if (read(go[0], &g, 1) != 1) _exit(1);
+            n = pj_work(kind, dir, i, ms);
+            if (write(res[1], &n, sizeof n) != (ssize_t)sizeof n) {}
+            _exit(0);
+        }
+        if (pid < 0) { failed = 1; break; }
+    }
+    close(go[0]); close(res[1]);
+    for (; i > 0; i--) if (write(go[1], "g", 1) != 1) break;
+    close(go[1]);
+    for (;;) {
+        long n;
+        ssize_t r = read(res[0], &n, sizeof n);
+        if (r != (ssize_t)sizeof n) break;
+        if (n < 0) failed = 1; else total += n;
+    }
+    close(res[0]);
+    while (waitpid(-1, NULL, 0) > 0) {}
+    return failed ? -1 : total;
+}
+
+static void bench_parallel(const char *dir, int nproc)
+{
+    long ms = quick ? 500 : 1500;
+    int k;
+    char out[16384];
+    long r;
+    printf("\nparallel: 1 process, then %d processes at the same time (%ld ms each, files in %s)\n", nproc, ms, dir);
+    printf("  %-34s %12s %12s %8s\n", "", "1 process/s", "all/s", "x");
+    (void)rozos_kcmd("locks reset", out, sizeof out - 1);
+    for (k = 0; k < PJ_COUNT; k++) {
+        long one = pj_run(k, dir, 1, ms), all = pj_run(k, dir, nproc, ms);
+        if (one < 0 || all < 0) { printf("  %-34s failed (%s)\n", pj_name[k], strerror(errno)); continue; }
+        printf("  %-34s %12.0f %12.0f %7.2fx\n", pj_name[k], per_sec(one, ms), per_sec(all, ms),
+               one > 0 ? (double)all / (double)one : 0.0);
+        fflush(stdout);
+    }
+    r = rozos_kcmd("locks", out, sizeof out - 1);
+    if (r > 0) {
+        out[r] = 0;
+        printf("\nlock waits during the parallel test (kmon locks):\n");
+        fputs(out, stdout);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = "/home";
     long mib = 64;
-    int o;
-    while ((o = getopt(argc, argv, "qs:d:h")) != -1) {
+    int o, jobs = 0;
+    while ((o = getopt(argc, argv, "qs:d:j:h")) != -1) {
         if (o == 'q') { quick = 1; mib = 16; }
         else if (o == 's') mib = atol(optarg);
         else if (o == 'd') dir = optarg;
-        else { fprintf(stderr, "usage: rozbench [-q] [-s MiB] [-d DIR]\n"); return o == 'h' ? 0 : 2; }
+        else if (o == 'j') {                              /* ৩৭ফ; ৩৭ব: ভুল লেখা ধরা, ০ = কোর */
+            char *end;
+            long v = strtol(optarg, &end, 10);
+            if (end == optarg || *end || v < 0) {
+                fprintf(stderr, "rozbench: -j needs a number of processes (for example -j 4, or -j 0 = one per CPU core), not \"%s\"\n", optarg);
+                return 2;
+            }
+            jobs = v == 0 ? (int)sysconf(_SC_NPROCESSORS_ONLN) : (int)v;
+            if (jobs < 1) jobs = 1;
+        }
+        else { fprintf(stderr, "usage: rozbench [-q] [-s MiB] [-d DIR] [-j N]   (-j 0 = one per CPU core)\n"); return o == 'h' ? 0 : 2; }
     }
     if (mib < 1) mib = 1;
+    if (jobs > 0) {                                       /* ৩৭ফ: শুধু একসাথের মাপ (৩৭ব: jobs > 0 মানে -j দেওয়া হয়েছে) */
+        if (jobs > 64) jobs = 64;
+        printf("rozbench - parallel, %d processes\n", jobs);
+        bench_parallel(dir, jobs);
+        printf("rozbench: done\n");
+        return 0;
+    }
     printf("rozbench - %s (%ld MiB files in %s)\n", quick ? "quick" : "full", mib, dir);
     bench_files(dir, mib);
     bench_syscall();

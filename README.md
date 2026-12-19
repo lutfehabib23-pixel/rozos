@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.37.19-phase37u**).
+> Status: hobby / educational OS, under active development (current: **0.37.21-phase37w**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -112,6 +112,7 @@ Write `rozos.iso` to a USB pen drive **as a raw image** (balenaEtcher, or Rufus 
 help            index of all help pages
 systest         self-test (271 checks should pass)
 rozbench -q      how fast: files, syscalls, fork, memory, TCP (also: python3 tools/qemu-test.py --bench)
+rozbench -j 4    the same work in 4 processes at once, and which kernel locks made them wait
 files           file manager;  notepad, paint, imgview, settings
 code hello.c    graphical editor (F5 runs);  edit hello.c in a terminal
 tcc hello.c -o hello && ./hello
