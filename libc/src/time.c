@@ -1,6 +1,7 @@
 /* rozlibc — সময়ের ফাংশন (ধাপ ১৬ক; আগে misc.c-তে শুধু UTC ছিল)
  *
- * সময় অঞ্চল: TZ পরিবেশ-চলক, না থাকলে /etc/TZ ফাইলের প্রথম লাইন, তাও না থাকলে UTC।
+ * সময় অঞ্চল: TZ পরিবেশ-চলক, না থাকলে /etc/TZ ফাইলের প্রথম লাইন, তাও না থাকলে /etc/rozos.conf-এর
+ * utc_offset (Settings-এর সময় অঞ্চল, ডেস্কটপের ঘড়ির মতো — ধাপ ৩৭ঠ), তাও না থাকলে UTC।
  * মান হতে পারে POSIX রূপে ("<+06>-6", "EST5EDT,M3.2.0,M11.1.0", "IST-5:30") বা কয়েকটা
  * চেনা নামে ("Asia/Dhaka", "Europe/London" …) — নামগুলো ভেতরের ছোট তালিকা থেকে POSIX
  * রূপে বদলে যায় (rozOS-এ tzdata নেই)। গ্রীষ্মকালীন সময় (DST) M/J/n নিয়মে হিসাব হয়।
@@ -244,6 +245,34 @@ done:
     daylight = tz.has_dst;
 }
 
+/* ধাপ ৩৭ঠ: /etc/rozos.conf-এর "utc_offset=+06:00" → POSIX TZ "<+06>-06:00" (POSIX-এ চিহ্ন উল্টো) */
+static void tz_from_rozos_conf(char *buf, size_t n)
+{
+    char conf[2048];
+    const char *p;
+    int fd = open("/etc/rozos.conf", O_RDONLY, 0);
+    ssize_t got;
+    buf[0] = '\0';
+    if (fd < 0) return;
+    got = read(fd, conf, sizeof(conf) - 1);
+    close(fd);
+    if (got <= 0) return;
+    conf[got] = '\0';
+    for (p = conf; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL) {
+        if (!strncmp(p, "utc_offset=", 11)) {
+            const char *v = p + 11;
+            int sign = 1, hh = 0, mm = 0;
+            if (*v == '+' || *v == '-') { if (*v == '-') sign = -1; v++; }
+            while (*v >= '0' && *v <= '9') hh = hh * 10 + (*v++ - '0');
+            if (*v == ':') { v++; while (*v >= '0' && *v <= '9') mm = mm * 10 + (*v++ - '0'); }
+            if (hh > 14 || mm > 59 || (hh == 0 && mm == 0)) return;
+            if (mm) snprintf(buf, n, "<%c%02d%02d>%c%d:%02d", sign > 0 ? '+' : '-', hh, mm, sign > 0 ? '-' : '+', hh, mm);
+            else snprintf(buf, n, "<%c%02d>%c%d", sign > 0 ? '+' : '-', hh, sign > 0 ? '-' : '+', hh);
+            return;
+        }
+    }
+}
+
 void tzset(void)
 {
     const char *spec = getenv("TZ");
@@ -258,6 +287,7 @@ void tzset(void)
             buf[n] = '\0';
             buf[strcspn(buf, "\r\n \t")] = '\0';
         }
+        if (!buf[0]) tz_from_rozos_conf(buf, sizeof(buf));   /* ধাপ ৩৭ঠ */
         spec = buf;
     }
     if (tz.loaded && !strcmp(spec, tz.spec)) return;

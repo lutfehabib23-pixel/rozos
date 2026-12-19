@@ -810,11 +810,29 @@ static void draw_menu_modern(void)
     gfx_fill_rect(S, menu_x + 1, menu_y + menu_h - MBAR_H, menu_w - 2, MBAR_H - 8, T->face);
     gfx_fill_round_rect(S, menu_x + 1, menu_y + menu_h - 16, menu_w - 2, 15, 7, T->face);
     gfx_hline(S, menu_x + 1, menu_y + menu_h - MBAR_H, menu_w - 2, T->line);
+    /* ধাপ ৩৭ঠ: লেখার বোতামের বদলে আইকন (জায়গা আর কাজ একই); নামটা আইকনের পাশে ছোট করে,
+     * আর ওপর দিয়ে গেলে বারের ওপরে পুরো নাম */
     for (i = 0; i < NFIXED; i++) {
-        int x, y, w, h, tw = gfx_text_width(NULL, fixed_names[i]);
+        static const int glyph[NFIXED] = { UG_TERMINAL, UG_INFO, UG_FILE_TEXT, UG_REFRESH, UG_POWER };
+        int x, y, w, h, tw = gfx_text_width(NULL, fixed_names[i]), hov = menu_hover == 1000 + i;
+        uint32_t ic = hov && i == FIXED_OFF ? GFX_WHITE : T->text;
         mfixed_rect(i, &x, &y, &w, &h);
-        if (menu_hover == 1000 + i) gfx_fill_round_rect(S, x, y, w, h, 4, i == FIXED_OFF ? T->close_hover : T->face_hover);
-        gfx_text(S, NULL, x + (w - tw) / 2, y + (h - 16) / 2, fixed_names[i], T->text);
+        if (hov) gfx_fill_round_rect(S, x, y, w, h, 4, i == FIXED_OFF ? T->close_hover : T->face_hover);
+        if (tw + 26 <= w) {                                  /* জায়গা আছে: আইকন + নাম */
+            int gx = x + (w - (tw + 26)) / 2;
+            ug_glyph(S, glyph[i], gx, y + (h - 20) / 2, 20, ic);
+            gfx_text(S, NULL, gx + 26, y + (h - 16) / 2, fixed_names[i], ic);
+        } else {                                             /* সরু: শুধু আইকন, নাম ওপরে */
+            ug_glyph(S, glyph[i], x + (w - 20) / 2, y + (h - 20) / 2, 20, ic);
+            if (hov) {
+                int bx = x + w / 2 - (tw + 16) / 2;
+                if (bx < menu_x + 4) bx = menu_x + 4;
+                if (bx + tw + 16 > menu_x + menu_w - 4) bx = menu_x + menu_w - 4 - (tw + 16);
+                gfx_fill_round_rect(S, bx, y - 30, tw + 16, 24, 6, T->window_bg);
+                gfx_round_rect(S, bx, y - 30, tw + 16, 24, 6, T->light);
+                gfx_text(S, NULL, bx + 8, y - 26, fixed_names[i], T->text);
+            }
+        }
     }
 }
 
@@ -1276,8 +1294,11 @@ static void open_by_type(const char *path, int isdir, int isimage)
                     (!strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".wav") || !strcasecmp(dot, ".ogg") ||
                      !strcasecmp(dot, ".opus") || !strcasecmp(dot, ".flac") || !strcasecmp(dot, ".m4a") ||
                      !strcasecmp(dot, ".aac") || !strcasecmp(dot, ".wma"));
+        /* ধাপ ৩৭ঠ: খাতা → rozSheets (প্যাকেজ বসানো থাকলে) — Files-এর মতো (.csv না থাকলে আগের মতো Notepad) */
+        int sheet = dot && !isdir && access("/usr/bin/rozsheets", X_OK) == 0 &&
+                    (!strcasecmp(dot, ".rsh") || !strcasecmp(dot, ".xlsx") || !strcasecmp(dot, ".csv"));
         snprintf(cmd, sizeof(cmd), "%s '%s'", isdir ? "files" : isimage ? "imgview" :
-                 video ? "rozplay" : music ? "rozmusic" : web ? "netsurf" : note ? "notepad" : "code", path);
+                 video ? "rozplay" : music ? "rozmusic" : web ? "netsurf" : sheet ? "rozsheets" : note ? "notepad" : "code", path);
     }
     spawn(cmd);
 }

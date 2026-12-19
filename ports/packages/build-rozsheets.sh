@@ -9,7 +9,7 @@
 # ২.০.২: নতুন librozui (OS 0.36.22) — লম্বা ডান-ক্লিক মেনু আর জানালার নিচে বেরোয় না (ওপরে খোলে / চাকায় সরে)।
 set -euo pipefail
 
-VERSION=2.0.2
+VERSION=2.0.3
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozsheets

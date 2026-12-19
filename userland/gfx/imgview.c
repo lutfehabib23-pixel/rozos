@@ -55,6 +55,22 @@
 #define THUMB_W   128
 #define THUMB_H   100
 #define TOP_H     34
+
+/* ধাপ ৩৭ঠ: টুলবারের আইকন-বোতাম (৩০×২৬): মাউস রাখলে হালকা পটভূমি আর নাম (*tip), ক্লিকে 1।
+ * glyph = -100: আইকনের বদলে "1:1" লেখা */
+static int tb_icon(ui_ctx *u, gfx_surface *s, int x, int glyph, const char *label, const char **tip, int *tipx)
+{
+    const struct ui_theme *T = ui_theme_get();
+    int hov = ui_hover(u, x, 4, 30, 26);
+    if (hov) {
+        ug_fill_rrect(s, x, 4, 30, 26, 5, ug_mix(T->face, T->text, 12));
+        *tip = label;
+        *tipx = x;
+    }
+    if (glyph == -100) gfx_text(s, NULL, x + (30 - gfx_text_width(NULL, "1:1")) / 2, 9, "1:1", T->text);
+    else ug_glyph(s, glyph, x + 5, 7, 20, T->text);
+    return ui_clicked(u, x, 4, 30, 26);
+}
 #define INFO_H    28
 
 static char *files[MAX_FILES];
@@ -993,37 +1009,49 @@ int main(int argc, char **argv)
             {
                 int x = 6, op = 0;               /* op: 1 rotL 2 rotR 3 flipH 4 flipV 5 crop 6 resize 7 undo 8 save 9 saveas 10 delete 11 apply 12 cancel */
 #define TB(wid, lab, code) do { if (x + (wid) <= W - 6) { if (ui_do_button(&ui, x, 4, (wid), 26, (lab))) op = (code); } x += (wid) + 4; } while (0)
+                /* ধাপ ৩৭ঠ: বোতামের বদলে আইকন (কাজ একই) — মাউস রাখলে নিচে নাম। শুধু Apply crop / Cancel বোতাম */
+                const char *tip = NULL;
+                int tipx = 0;
+#define TI(glyph, label, code) do { if (x + 30 <= W - 6) { if (tb_icon(&ui, s, x, (glyph), (label), &tip, &tipx)) op = (code); } x += 32; } while (0)
                 ui_panel(s, 0, 0, W, TOP_H, T->face, 1);
-                if (ui_do_button(&ui, x, 4, 70, 26, "< Back")) { if (ed_dirty) ask_leave = 1; else viewing = 0; }
-                x += 74;
-                if (ui_do_button(&ui, x, 4, 28, 26, "<")) cur = (cur + nfiles - 1) % nfiles;
-                x += 32;
-                if (ui_do_button(&ui, x, 4, 28, 26, ">")) cur = (cur + 1) % nfiles;
+                if (tb_icon(&ui, s, x, UG_APPS, "Back to all pictures", &tip, &tipx)) { if (ed_dirty) ask_leave = 1; else viewing = 0; }
                 x += 40;
+                if (tb_icon(&ui, s, x, UG_ARROW_LEFT, "Previous picture", &tip, &tipx)) cur = (cur + nfiles - 1) % nfiles;
+                x += 32;
+                if (tb_icon(&ui, s, x, UG_ARROW_RIGHT, "Next picture", &tip, &tipx)) cur = (cur + 1) % nfiles;
+                x += 44;
                 if (crop) {
                     TB(100, "Apply crop", 11);
                     TB(70, "Cancel", 12);
                 } else if (show) {
-                    if (x + 28 <= W - 6 && ui_do_button(&ui, x, 4, 28, 26, "-")) { zf = sc / 1.25; if (zf < 0.02) zf = 0.02; }
+                    if (x + 30 <= W - 6 && tb_icon(&ui, s, x, UG_ZOOM_OUT, "Zoom out", &tip, &tipx)) { zf = sc / 1.25; if (zf < 0.02) zf = 0.02; }
                     x += 32;
-                    if (x + 28 <= W - 6 && ui_do_button(&ui, x, 4, 28, 26, "+")) { zf = sc * 1.25; if (zf > 32) zf = 32; }
+                    if (x + 30 <= W - 6 && tb_icon(&ui, s, x, UG_ZOOM_IN, "Zoom in", &tip, &tipx)) { zf = sc * 1.25; if (zf > 32) zf = 32; }
                     x += 32;
-                    if (x + 40 <= W - 6 && ui_do_button(&ui, x, 4, 40, 26, "Fit")) { zf = 0; panx = pany = 0; }
+                    if (x + 30 <= W - 6 && tb_icon(&ui, s, x, UG_FIT, "Fit to the window", &tip, &tipx)) { zf = 0; panx = pany = 0; }
+                    x += 32;
+                    if (x + 30 <= W - 6 && tb_icon(&ui, s, x, -100, "Actual size (100%)", &tip, &tipx)) zf = 1;
                     x += 44;
-                    if (x + 48 <= W - 6 && ui_do_button(&ui, x, 4, 48, 26, "100%")) zf = 1;
-                    x += 60;
-                    TB(66, "Rotate L", 1);
-                    TB(66, "Rotate R", 2);
-                    TB(56, "Flip H", 3);
-                    TB(56, "Flip V", 4);
-                    TB(48, "Crop", 5);
-                    TB(58, "Resize", 6);
-                    TB(52, "Undo", 7);
-                    x += 8;
-                    TB(48, "Save", 8);
-                    TB(70, "Save as", 9);
-                    TB(60, "Delete", 10);
+                    TI(UG_ROTATE_L, "Rotate left", 1);
+                    TI(UG_ROTATE, "Rotate right", 2);
+                    TI(UG_FLIP_H, "Flip horizontally", 3);
+                    TI(UG_FLIP_V, "Flip vertically", 4);
+                    TI(UG_CROP, "Crop", 5);
+                    TI(UG_RESIZE, "Resize", 6);
+                    TI(UG_UNDO, "Undo", 7);
+                    x += 12;
+                    TI(UG_SAVE, "Save", 8);
+                    TI(UG_DOWNLOAD, "Save as...", 9);
+                    TI(UG_DELETE, "Delete", 10);
                 }
+                if (tip) {                           /* নাম: টুলবারের ঠিক নিচে */
+                    int tw = gfx_text_width(NULL, tip) + 16, tx = tipx;
+                    if (tx + tw > W - 4) tx = W - 4 - tw;
+                    if (tx < 4) tx = 4;
+                    ug_fill_rrect(s, tx, TOP_H + 4, tw, 24, 6, ug_mix(T->face, T->text, 85));
+                    gfx_text(s, NULL, tx + 8, TOP_H + 8, tip, T->face);
+                }
+#undef TI
 #undef TB
                 if (show && !crop) {                 /* ধাপ ৩৭ঙ: লেখা কপি — ছবির ওপরে ডান কোণে ভাসমান আইকন
                                                       * (ওপরের সারিতে জায়গা নেই; বোতাম নয়), মাউস রাখলে নাম */
@@ -1417,7 +1445,18 @@ int main(int argc, char **argv)
             }
 
             ui_panel(s, 0, 0, W, TOP_H, T->face, 1);
-            if (ui_do_button(&ui, 6, 4, 90, 26, "Folder...")) {
+            int fclick;
+            {   /* ধাপ ৩৭ঠ: "Folder..." বোতামের বদলে আইকন (কাজ একই) */
+                const char *ftip = NULL;
+                int ftx = 0;
+                fclick = tb_icon(&ui, s, 6, UG_FOLDER_OPEN, "Open a folder of pictures...", &ftip, &ftx);
+                if (ftip) {
+                    int tw = gfx_text_width(NULL, ftip) + 16;
+                    ug_fill_rrect(s, 6, TOP_H + 4, tw, 24, 6, ug_mix(T->face, T->text, 85));
+                    gfx_text(s, NULL, 14, TOP_H + 8, ftip, T->face);
+                }
+            }
+            if (fclick) {
                 char p[512];
                 snprintf(p, sizeof(p), "%s/", folder);
                 if (ui_filedlg("Choose a picture in the folder", p, sizeof(p), 0)) {

@@ -1070,6 +1070,41 @@ static unsigned long long dirty_bytes(void)
     return st.mem_dirty;
 }
 
+/* ধাপ ৩৭ঠ: ext2 বানানো একটা লম্বা কার্নেল-ডাক (বড় ডিস্কে/ধীর USB-তে কয়েক মিনিট) — আগে তখন অগ্রগতি একদম
+ * নড়ত না, জানালা "আটকে গেছে" মনে হতো। কাজ একই (একই ডাক, একই ফল), শুধু আলাদা প্রসেসে; এর মধ্যে
+ * প্রতি আধা সেকেন্ডে কেটে যাওয়া সময় আর আন্দাজি % (কখনো ১০০ নয়, শেষ হলে তবেই ১০০) */
+static int mkext2_with_progress(const char *part, unsigned long long gib)
+{
+    pid_t pid = fork();
+    int stt, ticks = 0;
+    if (pid < 0) return rozos_diskctl(ROZOS_DISK_MKEXT2, part, "rozos", 0);   /* আগের মতো সরাসরি */
+    if (pid == 0) _exit(rozos_diskctl(ROZOS_DISK_MKEXT2, part, "rozos", 0) < 0 ? (errno ? errno : EIO) : 0);
+    for (;;) {
+        pid_t w = waitpid(pid, &stt, WNOHANG);
+        if (w == pid) break;
+        if (w < 0 && errno != EINTR) { stt = 0; break; }
+        if (ticks % 2 == 0) {
+            int sec = ticks / 2, p = sec * 100 / (sec + 20);          /* ২০ সেকেন্ডে ৫০%, তারপর ধীরে */
+            if (p > 95) p = 95;
+            if (machine) {
+                all_pct(p);
+                printf("@info formatting %llu GiB - %d:%02d elapsed - do not unplug the disk\n", gib, sec / 60, sec % 60);
+            } else {
+                printf("\r  %d:%02d elapsed   ", sec / 60, sec % 60);
+            }
+            fflush(stdout);
+        }
+        ticks++;
+        usleep(500000);
+    }
+    if (machine) all_pct(100);
+    else printf("\r                    \r");
+    fflush(stdout);
+    if (WIFEXITED(stt) && WEXITSTATUS(stt)) { errno = WEXITSTATUS(stt); return -1; }
+    if (!WIFEXITED(stt)) { errno = EIO; return -1; }
+    return 0;
+}
+
 static void sync_with_progress(void)
 {
     unsigned long long d0 = dirty_bytes(), dn;
@@ -1523,7 +1558,7 @@ int main(int argc, char **argv)
         stage(sz);
         mkfs_fat32(bootp, pp[0].start, pp[0].count, "ROZOSBOOT");
         { char m[80]; snprintf(m, sizeof(m), "Formatting %s (ext2, this can take a minute)...", rootp); phase(3, 9); stage(m); }
-        if (rozos_diskctl(ROZOS_DISK_MKEXT2, rootp, "rozos", 0) < 0) die("ext2: %s", strerror(errno));
+        if (mkext2_with_progress(rootp, (pp[1].count * 512ULL) >> 30) < 0) die("ext2: %s", strerror(errno));   /* ধাপ ৩৭ঠ */
         if (data_s) {
             char datap[16];
             snprintf(datap, sizeof(datap), "%s3", d->name);

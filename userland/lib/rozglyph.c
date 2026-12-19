@@ -354,6 +354,21 @@ void ug_glyph(gfx_surface *s, int id, int x, int y, int size, uint32_t c)
     case UG_XMARK: seg(4, 4, 16, 16); seg(16, 4, 4, 16); stroke = 2.0f; break;
     case UG_SPEAKER: speaker_body(); break;
     case UG_CHEVRON: seg(8, 5, 13, 10); seg(13, 10, 8, 15); break;
+    case UG_POWER: arc(10, 11, 6.5f, -55, 235); seg(10, 3, 10, 10); break;   /* ধাপ ৩৭ঠ */
+    /* ধাপ ৩৭ঠ: Images-এর টুলবার */
+    case UG_ARROW_LEFT: seg(16, 10, 4, 10); seg(4, 10, 9, 5); seg(4, 10, 9, 15); break;
+    case UG_ARROW_RIGHT: seg(4, 10, 16, 10); seg(16, 10, 11, 5); seg(16, 10, 11, 15); break;
+    case UG_ROTATE_L: arc(10, 11, 6, -90, 180); seg(10, 5, 12.8f, 2.7f); seg(10, 5, 12.8f, 7.3f); break;
+    case UG_FLIP_H: { static const float A[] = { 8, 4.5f, 8, 15.5f, 2.5f, 15.5f };
+        static const float B[] = { 12, 4.5f, 12, 15.5f, 17.5f, 15.5f };
+        path(A, 3, 1); path(B, 3, 1); seg(10, 2.5f, 10, 4); seg(10, 6.5f, 10, 8); seg(10, 10.5f, 10, 12); seg(10, 14.5f, 10, 16); break; }
+    case UG_FLIP_V: { static const float A[] = { 4.5f, 8, 15.5f, 8, 15.5f, 2.5f };
+        static const float B[] = { 4.5f, 12, 15.5f, 12, 15.5f, 17.5f };
+        path(A, 3, 1); path(B, 3, 1); seg(2.5f, 10, 4, 10); seg(6.5f, 10, 8, 10); seg(10.5f, 10, 12, 10); seg(14.5f, 10, 16, 10); break; }
+    case UG_CROP: seg(6, 2.5f, 6, 14); seg(6, 14, 17.5f, 14); seg(2.5f, 6, 14, 6); seg(14, 6, 14, 17.5f); break;
+    case UG_RESIZE: rr(3, 9, 8, 8, 1); seg(10, 10, 16.5f, 3.5f); seg(16.5f, 3.5f, 12, 3.5f); seg(16.5f, 3.5f, 16.5f, 8); break;
+    case UG_FIT: seg(3, 7.5f, 3, 3); seg(3, 3, 7.5f, 3); seg(12.5f, 3, 17, 3); seg(17, 3, 17, 7.5f);
+        seg(17, 12.5f, 17, 17); seg(17, 17, 12.5f, 17); seg(7.5f, 17, 3, 17); seg(3, 17, 3, 12.5f); break;
     default: return;
     }
     raster(s, x, y, size, c, stroke);

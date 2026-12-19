@@ -6802,6 +6802,10 @@ static int in_selection(int r, int c)
     return r >= r1 && r <= r2 && c >= c1 && c <= c2;
 }
 
+/* ধাপ ৩৭ঠ: ডান-ক্লিকের মেনু ফ্রেমের শেষে খোলে — আগে নতুন বাছাইটা পর্দায় আঁকা হয় */
+static const struct ui_menuitem *pend_menu;
+static int pend_n, pend_x, pend_y, pend_ready;
+
 static void mouse(void)
 {
     int over_grid = ui_hover(&U, gx0, gy0, gw, gh);
@@ -6820,19 +6824,19 @@ static void mouse(void)
         if (over_grid && c >= 0 && r >= 0) {
             edit_commit();
             if (!in_selection(r, c)) set_active(r, c);
-            do_action(popup(cell_menu, NITEMS(cell_menu), U.mx, U.my));
+            pend_menu = cell_menu; pend_n = NITEMS(cell_menu); pend_x = U.mx; pend_y = U.my;
         } else if (over_chdr && c >= 0) {
             int r1, c1, r2, c2;
             edit_commit();
             sel_range(&r1, &c1, &r2, &c2);
             if (!(c >= c1 && c <= c2 && r1 == 0 && r2 == MAXR - 1)) { ac = c; cc = c; cr = first_sr(); ar = 0; er = MAXR - 1; ec = c; }
-            do_action(popup(col_menu, NITEMS(col_menu), U.mx, U.my));
+            pend_menu = col_menu; pend_n = NITEMS(col_menu); pend_x = U.mx; pend_y = U.my;
         } else if (over_rhdr && r >= 0) {
             int r1, c1, r2, c2;
             edit_commit();
             sel_range(&r1, &c1, &r2, &c2);
             if (!(r >= r1 && r <= r2 && c1 == 0 && c2 == MAXC - 1)) { ar = r; cr = r; cc = first_sc(); ac = 0; er = r; ec = MAXC - 1; }
-            do_action(popup(row_menu, NITEMS(row_menu), U.mx, U.my));
+            pend_menu = row_menu; pend_n = NITEMS(row_menu); pend_x = U.mx; pend_y = U.my;
         }
     }
     if (U.pressed) {
@@ -7045,6 +7049,19 @@ static void frame(void)
     sheet_bar();
     status_bar();
     palette_draw();
+    /* ধাপ ৩৭ঠ: ডান-ক্লিকের মেনু দুই ফ্রেম পরে — মেনুর পেছনের ছবি ui_run-এর শেষ দেখানো ফ্রেম (last_frame),
+     * তাই আগে নতুন বাছাইসহ পুরো ফ্রেম (নামের ঘর, fx সারিও — ওগুলো mouse()-এর আগে আঁকা) দেখানো হোক */
+    if (pend_menu) {
+        if (pend_ready < 2) {
+            pend_ready++;
+            ui_redraw(&U);
+        } else {
+            const struct ui_menuitem *m = pend_menu;
+            pend_menu = NULL;
+            pend_ready = 0;
+            do_action(popup(m, pend_n, pend_x, pend_y));
+        }
+    }
     /* AutoSave: every 2 minutes while there are changes */
     if (autosave && modified && !editing && !untitled && has_ext(path, ".rsh") && gfx_ticks_ms() - last_autosave > 120000L) {
         last_autosave = gfx_ticks_ms();
