@@ -819,8 +819,16 @@ static int copy_file(const char *src, const char *dst)
     while ((n = read(in, buf, bsz)) > 0) {
         if (job.cancel) { errno = ECANCELED; n = -1; break; }   /* ধাপ ২৭ক-৩ */
         {
-            ssize_t w = write(out, buf, (size_t)n);
-            if (w != n) { if (w >= 0) errno = ENOSPC; n = -1; break; }   /* ২৮ছ: আধা লেখা = জায়গা নেই (আগে ভুল বার্তা) */
+            /* ধাপ ৩৭ড: আধা লেখা হলে বাকিটা আবার — তখন কার্নেল আসল কারণ বলে (জায়গা নেই ENOSPC / ফাইল খুব বড়
+             * EFBIG / EIO); কিছুই না লিখলে তবেই "জায়গা নেই" (২৮ছ-এর মতো)। আগে যেকোনো আধা লেখাই "জায়গা নেই" ছিল। */
+            ssize_t w, put = 0;
+            while (put < n) {
+                w = write(out, buf + put, (size_t)(n - put));
+                if (w < 0) break;
+                if (w == 0) { errno = ENOSPC; w = -1; break; }
+                put += w;
+            }
+            if (put != n) { n = -1; break; }
         }
         done += (unsigned long long)n;
         copy_done_total += (unsigned long long)n;

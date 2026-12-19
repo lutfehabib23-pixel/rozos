@@ -52,7 +52,7 @@
 #define FT_REG   1
 #define FT_DIR   2
 
-#define EXT2_MAX_FILE 0xFFFFFFFFULL
+#define EXT2_MAX_FILE 0xFFFFFFFFULL           /* ধাপ ৩৭ড: শুধু large_file ছাড়া ডিস্কে (rev 0) — নইলে ext2_max_file() */
 
 struct ext2_super {
     uint32_t inodes_count, blocks_count, r_blocks_count, free_blocks_count, free_inodes_count;
@@ -150,6 +150,31 @@ static int write_super(struct ext2_fs *fs)
 {
     fs->sb->wtime = now32();
     return block_write_bytes(fs->dev, 1024, fs->sb_raw, 1024);
+}
+
+/* ধাপ ৩৭ড: একটা ফাইলের সর্বোচ্চ মাপ — আগে সবসময় ৪ GiB (মাপের ওপরের ৩২ বিট লেখা হতো না)। এখন ব্লক-পয়েন্টার
+ * যতদূর পৌঁছায় (১২ সরাসরি + single/double/triple indirect; ৪ KiB ব্লকে ~৪ TiB), লজিক্যাল ব্লক নম্বর ৩২ বিটে।
+ * rev 0 ডিস্কে (large_file চালু করা যায় না) আগের মতো ৪ GiB − ১। */
+static uint64_t ext2_max_file(struct ext2_fs *fs)
+{
+    uint64_t P = fs->ptrs_per_block, nblk = 12 + P + P * P + P * P * P;
+    if (fs->sb->rev_level == 0) return EXT2_MAX_FILE;
+    if (nblk > 0xFFFFFFFFULL) nblk = 0xFFFFFFFFULL;
+    return nblk * fs->block_size;
+}
+
+/* ধাপ ৩৭ড: মাপ inode-এ — সাধারণ ফাইলে ওপরের ৩২ বিট size_high-এ; ২ GiB ছাড়ালে large_file চালু (Linux-এর মতো,
+ * superblock লিখে)। ফোল্ডার আর অন্য ধরন আগের মতো (rev 0-তে ওই ঘর dir_acl)। */
+static void ext2_set_size(struct ext2_vnode *ev, uint64_t size)
+{
+    struct ext2_fs *fs = ev->fs;
+    ev->inode.size = (uint32_t)size;
+    if ((ev->inode.mode & S_IFMT) != S_IFREG) return;
+    ev->inode.size_high = (uint32_t)(size >> 32);
+    if (size > 0x7FFFFFFFULL && fs->sb->rev_level >= 1 && !(fs->sb->feature_ro_compat & EXT2_RO_LARGE_FILE)) {
+        fs->sb->feature_ro_compat |= EXT2_RO_LARGE_FILE;
+        write_super(fs);
+    }
 }
 
 static int write_gd(struct ext2_fs *fs, uint32_t g)
@@ -590,7 +615,8 @@ static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, size_
 
     if (fs->read_only) return -EROFS;
     if (len == 0) return 0;
-    if (off + len > EXT2_MAX_FILE) return -EFBIG;
+    if (off >= ext2_max_file(fs)) return -EFBIG;                     /* ধাপ ৩৭ড: সীমা ext2_max_file() */
+    if (off + len > ext2_max_file(fs)) len = (size_t)(ext2_max_file(fs) - off);   /* যতটা ধরে (আধা লেখা) */
 
     while (done < len) {
         uint32_t lblock = (uint32_t)((off + done) / fs->block_size);
@@ -626,7 +652,7 @@ static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, size_
     }
     if (off + done > vn->size) {
         vn->size = off + done;
-        ev->inode.size = (uint32_t)vn->size;
+        ext2_set_size(ev, vn->size);                    /* ধাপ ৩৭ড: ৪ GiB-এর ওপরেও */
     }
     ev->inode.mtime = ev->inode.ctime = now32();
     vn->mtime = ev->inode.mtime;
@@ -640,7 +666,7 @@ static int ext2_truncate(struct vnode *vn, uint64_t size)
     struct ext2_fs *fs = ev->fs;
 
     if (fs->read_only) return -EROFS;
-    if (size > EXT2_MAX_FILE) return -EFBIG;
+    if (size > ext2_max_file(fs)) return -EFBIG;       /* ধাপ ৩৭ড */
     if (size < vn->size) {
         uint64_t keep = (size + fs->block_size - 1) / fs->block_size;
         uint32_t tail = (uint32_t)(size % fs->block_size);
@@ -657,7 +683,7 @@ static int ext2_truncate(struct vnode *vn, uint64_t size)
         }
     }
     vn->size = size;
-    ev->inode.size = (uint32_t)size;
+    ext2_set_size(ev, size);                            /* ধাপ ৩৭ড */
     ev->inode.mtime = ev->inode.ctime = now32();
     vn->mtime = ev->inode.mtime;
     return write_inode(ev);
