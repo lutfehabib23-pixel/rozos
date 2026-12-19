@@ -34,7 +34,7 @@ struct sockaddr_in {
 #define INADDR_NONE      ((in_addr_t)0xffffffff)
 #define INADDR_LOOPBACK  ((in_addr_t)0x7f000001)   /* host order */
 
-/* ধাপ ১৭খ: IPv6-এর ধরন (শুধু হেডার — rozOS-এর নেটওয়ার্ক এখনো IPv4) */
+/* ধাপ ১৭খ: IPv6-এর ধরন। ধাপ ৩৭থ: কার্নেলে IPv6 চালু (AF_INET6 socket, ping6) */
 struct in6_addr {
     union {
         uint8_t  __s6_addr[16];
@@ -57,6 +57,31 @@ struct sockaddr_in6 {
 #define INET6_ADDRSTRLEN 46
 #define IN6ADDR_ANY_INIT      { { { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 } } }
 #define IN6ADDR_LOOPBACK_INIT { { { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 } } }
+
+/* ধাপ ৩৭থ: IPv6-এর বাকি (Linux-এর মান) */
+extern const struct in6_addr in6addr_any;
+extern const struct in6_addr in6addr_loopback;
+#define IPPROTO_ICMPV6      58
+#define IPV6_UNICAST_HOPS   16
+#define IPV6_MULTICAST_HOPS 18
+#define IPV6_V6ONLY         26
+#define IN6_IS_ADDR_UNSPECIFIED(a) (((const uint32_t *)(const void *)(a))[0] == 0 && \
+    ((const uint32_t *)(const void *)(a))[1] == 0 && ((const uint32_t *)(const void *)(a))[2] == 0 && \
+    ((const uint32_t *)(const void *)(a))[3] == 0)
+#define IN6_IS_ADDR_LOOPBACK(a) (((const uint32_t *)(const void *)(a))[0] == 0 && \
+    ((const uint32_t *)(const void *)(a))[1] == 0 && ((const uint32_t *)(const void *)(a))[2] == 0 && \
+    ((const uint8_t *)(const void *)(a))[12] == 0 && ((const uint8_t *)(const void *)(a))[13] == 0 && \
+    ((const uint8_t *)(const void *)(a))[14] == 0 && ((const uint8_t *)(const void *)(a))[15] == 1)
+#define IN6_IS_ADDR_MULTICAST(a) (((const uint8_t *)(const void *)(a))[0] == 0xff)
+#define IN6_IS_ADDR_LINKLOCAL(a) (((const uint8_t *)(const void *)(a))[0] == 0xfe && \
+    (((const uint8_t *)(const void *)(a))[1] & 0xc0) == 0x80)
+#define IN6_IS_ADDR_SITELOCAL(a) (((const uint8_t *)(const void *)(a))[0] == 0xfe && \
+    (((const uint8_t *)(const void *)(a))[1] & 0xc0) == 0xc0)
+#define IN6_IS_ADDR_V4MAPPED(a) (((const uint32_t *)(const void *)(a))[0] == 0 && \
+    ((const uint32_t *)(const void *)(a))[1] == 0 && \
+    ((const uint8_t *)(const void *)(a))[8] == 0 && ((const uint8_t *)(const void *)(a))[9] == 0 && \
+    ((const uint8_t *)(const void *)(a))[10] == 0xff && ((const uint8_t *)(const void *)(a))[11] == 0xff)
+#define IN6_ARE_ADDR_EQUAL(a, b) (__builtin_memcmp((a), (b), 16) == 0)
 
 #define INET_ADDRSTRLEN 16
 

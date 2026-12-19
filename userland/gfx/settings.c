@@ -868,7 +868,7 @@ static void page_network(ui_ctx *u, int x, int y, int w, int h)
     struct rozos_netinfo ni;
     int i, yy = y + 4, any = 0;
     (void)w;
-    for (i = 0; i < 4 && yy + 120 < y + h; i++) {
+    for (i = 0; i < 4 && yy + 140 < y + h; i++) {   /* ধাপ ৩৭থ: ১২০ → ১৪০ (IPv6-এর সারি) */
         struct in_addr a;
         char t[160], ip[20], gw[20], dns[20], mask[20];
         if (rozos_netinfo(i, &ni) < 0) break;
@@ -885,10 +885,31 @@ static void page_network(ui_ctx *u, int x, int y, int w, int h)
         ui_label(u->s, x + 16, yy + 42, t, T->text);
         snprintf(t, sizeof(t), "MAC %02x:%02x:%02x:%02x:%02x:%02x", ni.mac[0], ni.mac[1], ni.mac[2], ni.mac[3], ni.mac[4], ni.mac[5]);
         ui_label(u->s, x + 16, yy + 62, t, T->text);
+        {   /* ধাপ ৩৭থ: IPv6 — রাউটারের দেওয়া ঠিকানা (না থাকলে link-local) */
+            struct rozos_netinfo6 v6;
+            char a6[INET6_ADDRSTRLEN];
+            int k, best = -1;
+            if (rozos_netinfo6(i, &v6) == 0) {
+                for (k = 0; k < v6.naddr && k < ROZOS_NET6_ADDRS; k++) {
+                    int ll = v6.addr[k].a[0] == 0xfe && (v6.addr[k].a[1] & 0xc0) == 0x80;
+                    if (v6.addr[k].state != ROZOS_IP6_PREFERRED) continue;
+                    if (best < 0 || !ll) best = k;
+                    if (!ll) break;
+                }
+            }
+            if (best >= 0) {
+                int ll = v6.addr[best].a[0] == 0xfe && (v6.addr[best].a[1] & 0xc0) == 0x80;
+                inet_ntop(AF_INET6, v6.addr[best].a, a6, sizeof(a6));
+                snprintf(t, sizeof(t), "IPv6 %s   %s", a6, ll ? "(this network only - the router gives no IPv6)" : "(from the router)");
+            } else {
+                snprintf(t, sizeof(t), "IPv6 -");
+            }
+            ui_label(u->s, x + 16, yy + 82, t, T->text);
+        }
         snprintf(t, sizeof(t), "received %lu packets (%lu KiB), sent %lu packets (%lu KiB)", ni.rx_packets,
                  ni.rx_bytes / 1024, ni.tx_packets, ni.tx_bytes / 1024);
-        ui_label(u->s, x + 16, yy + 82, t, T->text_dim);
-        yy += 116;
+        ui_label(u->s, x + 16, yy + 102, t, T->text_dim);   /* ধাপ ৩৭থ: ৮২ → ১০২ */
+        yy += 136;                                          /* ধাপ ৩৭থ: ১১৬ → ১৩৬ */
     }
     if (!any) ui_label(u->s, x, yy, "No network card found.", T->text);
 }

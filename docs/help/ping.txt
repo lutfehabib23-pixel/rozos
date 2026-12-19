@@ -1,6 +1,7 @@
 # ping - is a computer answering?
   `ping host`          4 tries, one per second
   `ping -c 10 host`    10 tries
+  `ping -6 host`, `ping6 host`   over IPv6 (phase 37q); `ping -4` only IPv4
 host can be an address (`ping 10.0.2.2`) or a name (`ping google.com`).
 
 Each answer shows its size, the sender, the "time to live" and the
@@ -10,6 +11,9 @@ means the name could not be found (see [[nslookup]]).
 
 ping uses a raw ICMP socket: it sends an ICMP echo request and waits
 for the echo reply with the same id and sequence number.
+IPv6 (phase 37q): an address with ':' (`ping ::1`, `ping fe80::1%eth0`)
+or a name with only an IPv6 address uses ICMPv6 by itself. IPv6 answers
+show no "ttl".
 Note: in QEMU, pinging the internet works only if your PC allows it.
 On WSL/Linux the PC must let normal users open ICMP sockets, or
 every ping says "Request timeout". Run on the PC (not in rozOS):

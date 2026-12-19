@@ -431,8 +431,16 @@ static int parse_url(const char *s, struct url *u, char *err, size_t errlen)
     else if (!strncmp(s, "http://", 7)) { s += 7; u->port = 80; }
     else { snprintf(err, errlen, "URL must start with http:// or https://"); return -1; }
     hs = s;
-    p = s + strcspn(s, ":/?#");
-    hl = (size_t)(p - hs);
+    if (*s == '[') {                             /* ধাপ ৩৭থ: IPv6 ঠিকানা — http://[2001:db8::1]:8080/ */
+        const char *rb = strchr(s, ']');
+        if (!rb) { snprintf(err, errlen, "bad IPv6 address in URL (missing ])"); return -1; }
+        hs = s + 1;
+        hl = (size_t)(rb - hs);
+        p = rb + 1;
+    } else {
+        p = s + strcspn(s, ":/?#");
+        hl = (size_t)(p - hs);
+    }
     if (hl == 0 || hl >= sizeof(u->host)) { snprintf(err, errlen, "bad host name in URL"); return -1; }
     memcpy(u->host, hs, hl);
     u->host[hl] = '\0';
@@ -518,7 +526,8 @@ static struct conn *open_conn(const struct url *u, const struct rozhttp_opts *o,
     int r;
 
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
+    /* ধাপ ৩৭থ: AF_UNSPEC — আগের মতো আগে IPv4; নামের শুধু IPv6 থাকলে বা [IPv6] ঠিকানায় IPv6। আগে: AF_INET */
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     snprintf(port, sizeof(port), "%d", u->port);
     if ((r = getaddrinfo(u->host, port, &hints, &ai)) != 0) {
@@ -527,10 +536,11 @@ static struct conn *open_conn(const struct url *u, const struct rozhttp_opts *o,
     }
     c = (struct conn *)calloc(1, sizeof(*c));
     if (!c) { freeaddrinfo(ai); snprintf(err, errlen, "out of memory"); return NULL; }
-    c->fd = socket(AF_INET, SOCK_STREAM, 0);
+    c->fd = socket(ai->ai_family, SOCK_STREAM, 0);   /* ধাপ ৩৭থ: আগে socket(AF_INET, …) */
     if (o->verbose) {
-        fprintf(stderr, "connecting to %s (%s) port %d%s ...\n", u->host,
-                inet_ntoa(((struct sockaddr_in *)ai->ai_addr)->sin_addr), u->port, u->https ? " (TLS)" : "");
+        char ab[64];
+        if (getnameinfo(ai->ai_addr, ai->ai_addrlen, ab, sizeof(ab), NULL, 0, NI_NUMERICHOST) != 0) strcpy(ab, "?");
+        fprintf(stderr, "connecting to %s (%s) port %d%s ...\n", u->host, ab, u->port, u->https ? " (TLS)" : "");
     }
     if (c->fd < 0 || connect(c->fd, ai->ai_addr, ai->ai_addrlen) < 0) {
         snprintf(err, errlen, "connect to %s:%d: %s", u->host, u->port, strerror(errno));
@@ -965,10 +975,13 @@ static int one_request(const struct url *u, const struct rozhttp_req *q, const c
         size_t len;
         rq = (char *)malloc(cap);
         if (!rq) { snprintf(r->error, sizeof(r->error), "out of memory"); goto out; }
+        int v6 = strchr(u->host, ':') != NULL;   /* ধাপ ৩৭থ: IPv6 ঠিকানা Host-এ [ ] -এর ভেতরে */
         if ((u->https && u->port == 443) || (!u->https && u->port == 80)) {
-            len = (size_t)snprintf(rq, cap, "%s %s HTTP/1.1\r\nHost: %s\r\n", method, u->path, u->host);
+            len = (size_t)snprintf(rq, cap, "%s %s HTTP/1.1\r\nHost: %s%s%s\r\n", method, u->path, v6 ? "[" : "",
+                                   u->host, v6 ? "]" : "");
         } else {
-            len = (size_t)snprintf(rq, cap, "%s %s HTTP/1.1\r\nHost: %s:%d\r\n", method, u->path, u->host, u->port);
+            len = (size_t)snprintf(rq, cap, "%s %s HTTP/1.1\r\nHost: %s%s%s:%d\r\n", method, u->path, v6 ? "[" : "",
+                                   u->host, v6 ? "]" : "", u->port);
         }
         len += (size_t)snprintf(rq + len, cap - len, "User-Agent: rozOS-rozhttp/1.0\r\nAccept: */*\r\n");
 #ifdef ROZOS_HAVE_ZLIB
@@ -1089,8 +1102,9 @@ static int one_request(const struct url *u, const struct rozhttp_req *q, const c
         } else if (val[0] == '/' && val[1] == '/') {
             snprintf(next_url, ROZHTTP_URL_MAX, "%s:%s", u->https ? "https" : "http", val);
         } else {
-            snprintf(next_url, ROZHTTP_URL_MAX, "%s://%s:%d%s%s", u->https ? "https" : "http", u->host, u->port,
-                     val[0] == '/' ? "" : "/", val);
+            int v6 = strchr(u->host, ':') != NULL;   /* ধাপ ৩৭থ */
+            snprintf(next_url, ROZHTTP_URL_MAX, "%s://%s%s%s:%d%s%s", u->https ? "https" : "http", v6 ? "[" : "",
+                     u->host, v6 ? "]" : "", u->port, val[0] == '/' ? "" : "/", val);
         }
         ret = 1;
         goto out;

@@ -2,5 +2,8 @@
   `nslookup google.com`
 Looks in /etc/hosts first, then asks the DNS server from
 /etc/resolv.conf (UDP port 53, 2 seconds, 3 tries).
+Since phase 37q it shows the IPv6 address too ("has IPv6 address",
+AAAA record); `nslookup -4 name` / `nslookup -6 name` ask only one.
+The DNS servers can be IPv4 or IPv6 (all "nameserver" lines, in order).
 Errors: "name not found" (the name does not exist) or "DNS server did
 not answer". Back to [[network]].

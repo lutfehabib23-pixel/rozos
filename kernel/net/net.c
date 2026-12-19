@@ -30,6 +30,9 @@
 #include "lwip/timeouts.h"
 #include "lwip/pbuf.h"
 #include "netif/ethernet.h"
+#include "lwip/ethip6.h"                 /* ধাপ ৩৭থ: IPv6 */
+#include "lwip/nd6.h"
+#include "lwip/priv/nd6_priv.h"
 
 #define NET_MAX_DEVICES 4
 
@@ -41,6 +44,7 @@ struct nic {
     uint64_t dhcp_check_ms;                /* ধাপ ২২ঙ */
     /* ধাপ ২০ঙ: ইন্টারাপ্ট সত্যি আসছে কিনা পাহারা (না এলে poll-এ ফেরা) */
     uint64_t chk_ms, chk_frames, chk_irqs, frames;
+    uint8_t v6_told[LWIP_IPV6_NUM_ADDRESSES];   /* ধাপ ৩৭থ: কোন IPv6 ঠিকানার বার্তা দেখানো হয়েছে (তখনকার state) */
 };
 
 static struct nic nics[NET_MAX_DEVICES];
@@ -266,6 +270,8 @@ static err_t nic_netif_init(struct netif *netif)
     netif->hwaddr_len = 6;
     memcpy(netif->hwaddr, n->dev->mac, 6);
     netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+    netif->output_ip6 = ethip6_output;           /* ধাপ ৩৭থ: IPv6 — ND দিয়ে MAC খুঁজে পাঠানো */
+    netif->flags |= NETIF_FLAG_MLD6;             /* multicast group-এ যোগ দেওয়ার MLD বার্তা */
     return ERR_OK;
 }
 
@@ -287,17 +293,45 @@ int net_register_device(struct net_device *dev)
 
 /* ধাপ ৩৪ঙ-৫: দুই ভাগে — লেখা তৈরি net_lock-এর ভেতরে (lwIP পড়া), ফাইলে লেখা lock-এর বাইরে
  * (vfs_lock → net_lock ক্রম ভাঙা যাবে না)। শুধু netd ডাকে, তাই বাফারের আলাদা lock লাগে না। */
-static char resolv_buf[64];
+/* ধাপ ৩৭থ: সব DNS ঘর — আগে IPv4-এর (০, ১: DHCP বা হাতে), তারপর রাউটারের RA-র IPv6 (২)। বাফার ৬৪ → ২৫৬।
+ * আগে শুধু ঘর ০ লেখা হত: resolv_len = ksnprintf(resolv_buf, ..., "nameserver %s\n", ipaddr_ntoa(dns_getserver(0))) */
+static char resolv_buf[256];
 static int resolv_len;
+static ip_addr_t resolv_last[DNS_MAX_SERVERS];   /* শেষ যা লেখা হয়েছে (বদলালে আবার লেখা) */
 
 static void write_resolv_conf(void)
 {
-    const ip_addr_t *d = dns_getserver(0);
+    int i, n = 0, any = 0;
+    char line[64];
 
-    if (!d || ip_addr_isany(d)) {
+    for (i = 0; i < DNS_MAX_SERVERS; i++) {
+        const ip_addr_t *d = dns_getserver((u8_t)i);
+        if (d) resolv_last[i] = *d;
+        if (!d || ip_addr_isany(d)) continue;
+        if (!ipaddr_ntoa_r(d, line, sizeof(line))) continue;
+        {                                        /* IPv6: lwIP-এর বড় হাতের hex → ছোট হাতের */
+            char *c;
+            for (c = line; *c; c++) if (*c >= 'A' && *c <= 'F') *c = (char)(*c - 'A' + 'a');
+        }
+        n += ksnprintf(resolv_buf + n, sizeof(resolv_buf) - (size_t)n, "nameserver %s\n", line);
+        if (n >= (int)sizeof(resolv_buf)) n = (int)sizeof(resolv_buf) - 1;
+        any = 1;
+    }
+    if (!any) {
         return;
     }
-    resolv_len = ksnprintf(resolv_buf, sizeof(resolv_buf), "nameserver %s\n", ipaddr_ntoa(d));
+    resolv_len = n;
+}
+
+/* ধাপ ৩৭থ: DNS ঘর বদলেছে কি (RA-র RDNSS আসে ঠিকানা পাওয়ার পরে, আলাদা সময়ে) */
+static int dns_changed(void)
+{
+    int i;
+    for (i = 0; i < DNS_MAX_SERVERS; i++) {
+        const ip_addr_t *d = dns_getserver((u8_t)i);
+        if (d && !ip_addr_eq(d, &resolv_last[i])) return 1;
+    }
+    return 0;
 }
 
 static void flush_resolv_conf(void)
@@ -435,6 +469,43 @@ static void pick_default_route(void)
     }
 }
 
+/* ---------- ধাপ ৩৭থ: IPv6 ----------
+ * প্রতিটা কার্ডে link-local (fe80::, MAC থেকে) আর রাউটারের RA এলে SLAAC ঠিকানা (prefix + MAC থেকে)।
+ * DAD (একই ঠিকানা আর কারও আছে কি) lwIP নিজে করে; ঠিকানা "preferred" হলে একবার বার্তা। */
+static void net6_new_mac(struct nic *n)
+{
+    int i;
+    for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        netif_ip6_addr_set_state(&n->netif, (s8_t)i, IP6_ADDR_INVALID);
+        n->v6_told[i] = 0;
+    }
+    netif_create_ip6_linklocal_address(&n->netif, 1);
+}
+
+static void announce6(struct nic *n)
+{
+    int i;
+    for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        u8_t st = netif_ip6_addr_state(&n->netif, i);
+        int ok = ip6_addr_ispreferred(st);
+        char a[48];
+        if (ok == (n->v6_told[i] != 0)) continue;
+        n->v6_told[i] = (uint8_t)ok;
+        if (!ok) continue;
+        if (!ip6addr_ntoa_r(netif_ip6_addr(&n->netif, i), a, sizeof(a))) continue;
+        {                                        /* lwIP বড় হাতের hex লেখে — প্রচলিত রূপ ছোট হাতের (RFC 5952) */
+            char *c;
+            for (c = a; *c; c++) if (*c >= 'A' && *c <= 'F') *c = (char)(*c - 'A' + 'a');
+        }
+        if (ip6_addr_islinklocal(netif_ip6_addr(&n->netif, i))) {
+            net_event("%s: IPv6 link-local %s", n->dev->name, a);
+        } else {
+            kprintf("[net] %s: IPv6 %s (SLAAC)\n", n->dev->name, a);
+            net_event("%s: IPv6 address %s (from the router)", n->dev->name, a);
+        }
+    }
+}
+
 static int netd(void *arg)
 {
     int i;
@@ -454,6 +525,7 @@ static int netd(void *arg)
 
             if (memcmp(n->netif.hwaddr, n->dev->mac, 6)) {    /* ধাপ ৩৬খ: wlan0-র MAC আসে যুক্ত হওয়ার সময় */
                 memcpy(n->netif.hwaddr, n->dev->mac, 6);
+                net6_new_mac(n);                 /* ধাপ ৩৭থ: IPv6 ঠিকানা MAC থেকে — নতুন করে */
                 net_event("%s: MAC %02x:%02x:%02x:%02x:%02x:%02x", n->dev->name, n->dev->mac[0], n->dev->mac[1],
                           n->dev->mac[2], n->dev->mac[3], n->dev->mac[4], n->dev->mac[5]);
             }
@@ -484,6 +556,13 @@ static int netd(void *arg)
                         n->dev->rx_dropped++;
                         continue;
                     }
+                    /* ধাপ ৩৭থ: নিজের পাঠানো IPv6 ফ্রেম ফিরে এলে (কিছু hub/switch, QEMU-র multicast নেটওয়ার্ক) বাদ —
+                     * নইলে DAD নিজের প্রশ্ন শুনে ভাবে ঠিকানাটা অন্য কারও ("duplicate")। IPv4 আগের মতোই। */
+                    if (len >= 14 && rx_frame[12] == 0x86 && rx_frame[13] == 0xDD &&
+                        !memcmp(rx_frame + 6, n->netif.hwaddr, 6)) {
+                        pbuf_free(p);
+                        continue;
+                    }
                     pbuf_take(p, rx_frame, (u16_t)len);
                     n->frames++;                 /* ধাপ ২০ঙ */
                     if (n->netif.input(p, &n->netif) != ERR_OK) {
@@ -495,7 +574,9 @@ static int netd(void *arg)
                 n->announced = 1;
                 announce(n);
             }
+            announce6(n);                        /* ধাপ ৩৭থ */
         }
+        if (dns_changed()) write_resolv_conf(); /* ধাপ ৩৭থ: RA-র DNS বা DHCP-র নতুন DNS */
         pick_default_route();                    /* ধাপ ৩৬ঘ */
         netif_poll_all();                        /* loopback-এর জমা প্যাকেট */
         sys_check_timeouts();
@@ -539,6 +620,8 @@ int net_init(void)
         netif_add(&n->netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, n, nic_netif_init,
                   ethernet_input);
         netif_set_hostname(&n->netif, "rozos");
+        netif_create_ip6_linklocal_address(&n->netif, 1);   /* ধাপ ৩৭থ: fe80:: (MAC থেকে) */
+        netif_set_ip6_autoconfig_enabled(&n->netif, 1);       /* রাউটারের RA থেকে ঠিকানা (SLAAC) */
         if (i == 0) {
             netif_set_default(&n->netif);
         }
@@ -593,13 +676,59 @@ int net_get_info(int index, struct rozos_netinfo *out)
     out->gateway = ip_2_ip4(&n->netif.gw)->addr;
     out->configured = out->ip != 0;
     d = dns_getserver(0);
-    out->dns = d ? ip_2_ip4(d)->addr : 0;
+    out->dns = d && IP_IS_V4(d) ? ip_2_ip4(d)->addr : 0;   /* ধাপ ৩৭থ: ঘরটা IPv4 হলেই (আগে সোজা ip_2_ip4) */
     out->rx_packets = n->dev->rx_packets;
     out->tx_packets = n->dev->tx_packets;
     out->rx_bytes = n->dev->rx_bytes;
     out->tx_bytes = n->dev->tx_bytes;
     out->rx_dropped = n->dev->rx_dropped;
     out->tx_errors = n->dev->tx_errors;
+    if (locked) kmutex_unlock(&net_lock);
+    return 0;
+}
+
+/* ধাপ ৩৭থ: IPv6 তথ্য (ifconfig, Settings) — ঠিকানা, ডিফল্ট রাউটার, IPv6 DNS */
+int net_get_info6(int index, struct rozos_netinfo6 *out)
+{
+    struct nic *n;
+    int locked, i, k = 0;
+    const ip_addr_t *d;
+
+    if (index < 0 || index >= nic_count) {
+        return -ENODEV;
+    }
+    n = &nics[index];
+    locked = info_lock();
+    memset(out, 0, sizeof(*out));
+    for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES && k < ROZOS_NET6_ADDRS; i++) {
+        u8_t st = netif_ip6_addr_state(&n->netif, i);
+        if (ip6_addr_isinvalid(st)) continue;
+        memcpy(out->addr[k].a, &netif_ip6_addr(&n->netif, i)->addr[0], 16);
+        out->addr[k].state = ip6_addr_ispreferred(st) ? ROZOS_IP6_PREFERRED :
+                             ip6_addr_istentative(st) ? ROZOS_IP6_TENTATIVE :
+                             ip6_addr_isduplicated(st) ? ROZOS_IP6_DUPLICATED : ROZOS_IP6_DEPRECATED;
+#if LWIP_IPV6_ADDRESS_LIFETIMES
+        out->addr[k].valid_s = netif_ip6_addr_valid_life(&n->netif, i);
+#endif
+        k++;
+    }
+    out->naddr = (uint8_t)k;
+    for (i = 0; i < LWIP_ND6_NUM_ROUTERS; i++) {
+        struct nd6_router_list_entry *r = &default_router_list[i];
+        if (r->neighbor_entry && r->neighbor_entry->netif == &n->netif && r->invalidation_timer > 0) {
+            memcpy(out->router, &r->neighbor_entry->next_hop_address.addr[0], 16);
+            out->has_router = 1;
+            break;
+        }
+    }
+    for (i = 0; i < DNS_MAX_SERVERS; i++) {
+        d = dns_getserver((u8_t)i);
+        if (d && IP_IS_V6(d) && !ip_addr_isany(d)) {
+            memcpy(out->dns, &ip_2_ip6(d)->addr[0], 16);
+            out->has_dns = 1;
+            break;
+        }
+    }
     if (locked) kmutex_unlock(&net_lock);
     return 0;
 }
@@ -630,7 +759,7 @@ static int net_configure_l(uint32_t ip, uint32_t netmask, uint32_t gateway, uint
     netif_set_addr(&n->netif, &a, &m, &g);
     if (dns) {
         ip_addr_t d;
-        ip_addr_set_ip4_u32(&d, dns);
+        ip_addr_set_ip4_u32_val(d, dns);         /* ধাপ ৩৭থ: dual-stack-এ _val রূপ (আগে ip_addr_set_ip4_u32(&d, dns)) */
         dns_setserver(0, &d);
     }
     n->announced = 0;                            /* netd বার্তা দেখাবে ও resolv.conf লিখবে */

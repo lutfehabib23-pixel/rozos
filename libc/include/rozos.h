@@ -35,6 +35,24 @@ struct rozos_netinfo {
 };
 int  rozos_netinfo(int index, struct rozos_netinfo *out);      /* -1 + errno ENODEV = নেই */
 int  rozos_netconfig(unsigned ip, unsigned mask, unsigned gw, unsigned dns); /* ip 0 = DHCP */
+/* ধাপ ৩৭থ: IPv6 তথ্য — ঠিকানা (link-local, রাউটার থেকে), ডিফল্ট রাউটার, IPv6 DNS */
+#define ROZOS_NET6_ADDRS      4
+#define ROZOS_IP6_TENTATIVE   1                /* পরখ চলছে (DAD) */
+#define ROZOS_IP6_PREFERRED   2                /* ব্যবহারযোগ্য */
+#define ROZOS_IP6_DEPRECATED  3                /* মেয়াদ ফুরোচ্ছে */
+#define ROZOS_IP6_DUPLICATED  4                /* অন্য কারও একই ঠিকানা */
+struct rozos_netinfo6 {
+    unsigned char naddr, has_router, has_dns, reserved[5];
+    struct {
+        unsigned char a[16];
+        unsigned char state;                /* ROZOS_IP6_* */
+        unsigned char reserved[3];
+        unsigned int  valid_s;              /* বাকি মেয়াদ, সেকেন্ড (0 = চিরকাল) */
+    } addr[ROZOS_NET6_ADDRS];
+    unsigned char router[16];
+    unsigned char dns[16];
+};
+int  rozos_netinfo6(int index, struct rozos_netinfo6 *out);    /* -1 + errno ENODEV = নেই */
 long rozos_now_ms(void);               /* CLOCK_MONOTONIC, মিলিসেকেন্ড */
 
 /* ধাপ ১৫ক: কার্নেল মডিউল (insmod/rmmod/lsmod) */

@@ -6,6 +6,8 @@
  *   SOCK_STREAM (TCP): connect, bind, listen, accept, send, recv, shutdown
  *   SOCK_DGRAM  (UDP): bind, connect (ডিফল্ট ঠিকানা), sendto, recvfrom
  *   SOCK_RAW + IPPROTO_ICMP: ping-এর জন্য — recv-এ IP হেডার সহ (Linux-এর মতো)
+ *   ধাপ ৩৭থ: AF_INET6 — TCP/UDP dual-stack (IPv4-ও চলে, ঠিকানা ::ffff:a.b.c.d; IPV6_V6ONLY দিলে শুধু IPv6),
+ *   SOCK_RAW + IPPROTO_ICMPV6: ping6 — recv-এ IPv6 হেডার ছাড়া, checksum কার্নেল বসায় (Linux-এর মতো)
  *
  * lwIP-এর callback সবসময় netd থ্রেডে চলে; syscall-এর থ্রেড অপেক্ষা করে sched_block()
  * বা সময়সীমা থাকলে sched_sleep_ms() দিয়ে, callback তাকে sched_wake() করে।
@@ -28,6 +30,8 @@
 #include "lwip/raw.h"
 #include "lwip/pbuf.h"
 #include "lwip/ip_addr.h"
+#include "lwip/ip.h"                     /* ধাপ ৩৭থ: ip_current_header_tot_len (ICMPv6-এর হেডার বাদ) */
+#include "lwip/netif.h"
 
 #define DGRAM_QUEUE    32
 #define ACCEPT_QUEUE   16
@@ -45,13 +49,15 @@ enum sock_state {
 
 struct dgram {
     struct pbuf *p;
-    uint32_t ip;
+    ip_addr_t ip;                     /* ধাপ ৩৭থ: IPv4 বা IPv6 (আগে uint32_t ip) */
     uint16_t port;
 };
 
 struct sock {
     struct vnode vn;
     int type, proto;
+    int family;                       /* ধাপ ৩৭থ: AF_INET বা AF_INET6 */
+    int v6only;                       /* ধাপ ৩৭থ: IPV6_V6ONLY */
     enum sock_state state;
     int err;                          /* জমে থাকা ত্রুটি (-ERRNO), SO_ERROR */
     int peer_closed;                  /* TCP: অপর পক্ষ লেখা শেষ করেছে */
@@ -285,6 +291,8 @@ static err_t tcp_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
         tcp_abort(newpcb);
         return ERR_ABRT;
     }
+    s->family = ls->family;                      /* ধাপ ৩৭থ */
+    s->v6only = ls->v6only;
     s->state = SS_CONNECTED;
     s->bound = 1;
     tcp_setup(s, newpcb);
@@ -304,7 +312,7 @@ static void tcp_setup(struct sock *s, struct tcp_pcb *pcb)
 
 /* ---------- UDP ও RAW callback ---------- */
 
-static int dq_push(struct sock *s, struct pbuf *p, uint32_t ip, uint16_t port)
+static int dq_push(struct sock *s, struct pbuf *p, const ip_addr_t *ip, uint16_t port)
 {
     struct dgram *d;
     if (s->dq_count >= DGRAM_QUEUE) {
@@ -312,7 +320,7 @@ static int dq_push(struct sock *s, struct pbuf *p, uint32_t ip, uint16_t port)
     }
     d = &s->dq[(s->dq_head + s->dq_count) % DGRAM_QUEUE];
     d->p = p;
-    d->ip = ip;
+    ip_addr_copy(d->ip, *ip);                    /* ধাপ ৩৭থ (আগে d->ip = ip) */
     d->port = port;
     s->dq_count++;
     wake(s);
@@ -324,7 +332,7 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip
     sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     (void)pcb;
-    if (!s || !dq_push(s, p, ip_2_ip4(addr)->addr, port)) {
+    if (!s || !dq_push(s, p, addr, port)) {    /* ধাপ ৩৭থ: আগে ip_2_ip4(addr)->addr */
         pbuf_free(p);
     }
 }
@@ -340,7 +348,12 @@ static u8_t raw_recv_cb(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip
         return 0;
     }
     q = pbuf_clone(PBUF_RAW, PBUF_RAM, p);
-    if (q && !dq_push(s, q, ip_2_ip4(addr)->addr, 0)) {
+    /* ধাপ ৩৭থ: ICMPv6 — Linux-এর মতো IPv6 হেডার (আর extension) বাদ দিয়ে শুধু ICMPv6 বার্তা */
+    if (q && IP_IS_V6(addr) && pbuf_remove_header(q, ip_current_header_tot_len()) != 0) {
+        pbuf_free(q);
+        return 0;
+    }
+    if (q && !dq_push(s, q, addr, 0)) {         /* আগে ip_2_ip4(addr)->addr */
         pbuf_free(q);
     }
     return 0;
@@ -354,12 +367,12 @@ static int sock_create_l(int domain, int type, int protocol, struct vnode **out)
     int nonblock = (type & SOCK_NONBLOCK) != 0;
 
     type &= ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (domain != AF_INET) {
+    if (domain != AF_INET && domain != AF_INET6) {    /* ধাপ ৩৭থ: AF_INET6 (আগে শুধু AF_INET) */
         return -EAFNOSUPPORT;
     }
     if (type == SOCK_STREAM && protocol != 0 && protocol != IPPROTO_TCP) return -EPROTONOSUPPORT;
     if (type == SOCK_DGRAM && protocol != 0 && protocol != IPPROTO_UDP) return -EPROTONOSUPPORT;
-    if (type == SOCK_RAW && protocol != IPPROTO_ICMP) return -EPROTONOSUPPORT;
+    if (type == SOCK_RAW && protocol != (domain == AF_INET6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP)) return -EPROTONOSUPPORT;
     if (type != SOCK_STREAM && type != SOCK_DGRAM && type != SOCK_RAW) return -EPROTOTYPE;
 
     vfs_nobkl_ops(&sock_ops);                    /* ধাপ ৩৪ঙ-৫: নিজের lock আছে (net_lock) */
@@ -368,14 +381,23 @@ static int sock_create_l(int domain, int type, int protocol, struct vnode **out)
         return -ENOMEM;
     }
     s->nonblock = nonblock;
+    s->family = domain;
+    /* ধাপ ৩৭থ: AF_INET6-এর TCP/UDP pcb "ANY" ধরনের — IPv4 আর IPv6 দুটোই (Linux-এর ডিফল্ট dual-stack)।
+     * AF_INET আগের মতোই tcp_new()/udp_new()/raw_new() (শুধু IPv4)। */
     if (type == SOCK_STREAM) {
-        struct tcp_pcb *pcb = tcp_new();
+        struct tcp_pcb *pcb = domain == AF_INET6 ? tcp_new_ip_type(IPADDR_TYPE_ANY) : tcp_new();
         if (!pcb) { kfree(s); return -ENOBUFS; }
         tcp_setup(s, pcb);
     } else if (type == SOCK_DGRAM) {
-        s->pcb.udp = udp_new();
+        s->pcb.udp = domain == AF_INET6 ? udp_new_ip_type(IPADDR_TYPE_ANY) : udp_new();
         if (!s->pcb.udp) { kfree(s); return -ENOBUFS; }
         udp_recv(s->pcb.udp, udp_recv_cb, s);
+    } else if (domain == AF_INET6) {
+        s->pcb.raw = raw_new_ip_type(IPADDR_TYPE_V6, IP6_NEXTH_ICMP6);
+        if (!s->pcb.raw) { kfree(s); return -ENOBUFS; }
+        s->pcb.raw->chksum_reqd = 1;             /* ICMPv6-এর checksum (pseudo-header সহ) কার্নেল বসায় */
+        s->pcb.raw->chksum_offset = 2;
+        raw_recv(s->pcb.raw, raw_recv_cb, s);
     } else {
         s->pcb.raw = raw_new(IP_PROTO_ICMP);
         if (!s->pcb.raw) { kfree(s); return -ENOBUFS; }
@@ -433,15 +455,92 @@ static void sock_destroy(struct sock *s)
     kfree(s);
 }
 
+/* ---------- ধাপ ৩৭থ: ঠিকানা — struct sock_addr ↔ lwIP-এর ip_addr_t ---------- */
+
+/* link-local (fe80::) ঠিকানায় কোন কার্ড — scope না দিলে: ডিফল্ট কার্ড (তাতে IPv6 থাকলে), নইলে প্রথম চালু কার্ড */
+static struct netif *ll_netif(uint32_t scope)
+{
+    struct netif *nf;
+    if (scope) return netif_get_by_index((u8_t)scope);
+    if (netif_default && netif_is_up(netif_default) && netif_is_link_up(netif_default) &&
+        ip6_addr_isvalid(netif_ip6_addr_state(netif_default, 0))) return netif_default;
+    NETIF_FOREACH(nf) {
+        if (netif_is_up(nf) && netif_is_link_up(nf) && nf->hwaddr_len == 6 &&
+            ip6_addr_isvalid(netif_ip6_addr_state(nf, 0))) return nf;
+    }
+    return NULL;
+}
+
+/* ব্যবহারকারীর ঠিকানা → lwIP। AF_INET6 socket-এ ::ffff:a.b.c.d = IPv4 (v6only না হলে),
+ * :: (সব) = দুই ধরনেরই (v6only না হলে)। ফেরত 0 বা -ERRNO */
+static int addr_in(struct sock *s, const struct sock_addr *sa, ip_addr_t *out)
+{
+    if (s->family == AF_INET) {
+        uint32_t v;
+        if (sa->family != AF_INET) return -EAFNOSUPPORT;
+        memcpy(&v, sa->a, 4);
+        ip_addr_set_ip4_u32_val(*out, v);
+        return 0;
+    }
+    if (sa->family != AF_INET6) return -EAFNOSUPPORT;
+    {
+        static const uint8_t mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+        static const uint8_t zero[16];
+        uint32_t w[4];
+        if (!memcmp(sa->a, mapped, 12)) {
+            if (s->v6only || s->type == SOCK_RAW) return -ENETUNREACH;
+            memcpy(&w[0], sa->a + 12, 4);
+            ip_addr_set_ip4_u32_val(*out, w[0]);
+            return 0;
+        }
+        if (!memcmp(sa->a, zero, 16) && !s->v6only && s->type != SOCK_RAW) {
+            ip_addr_copy(*out, *IP_ANY_TYPE);
+            return 0;
+        }
+        memcpy(w, sa->a, 16);
+        IP_ADDR6(out, w[0], w[1], w[2], w[3]);
+        if (ip6_addr_lacks_zone(ip_2_ip6(out), IP6_UNICAST)) {
+            struct netif *nf = ll_netif(sa->scope);
+            if (!nf) return sa->scope ? -ENODEV : -ENETUNREACH;
+            ip6_addr_assign_zone(ip_2_ip6(out), IP6_UNICAST, nf);
+        }
+        return 0;
+    }
+}
+
+/* lwIP → ব্যবহারকারীর ঠিকানা, socket-এর family-তে */
+static void addr_out(struct sock *s, const ip_addr_t *ip, uint16_t port, struct sock_addr *sa)
+{
+    memset(sa, 0, sizeof(*sa));
+    sa->family = (uint16_t)s->family;
+    sa->port = port;
+    if (!ip) return;
+    if (s->family == AF_INET) {
+        if (IP_IS_V4(ip)) memcpy(sa->a, &ip_2_ip4(ip)->addr, 4);
+        return;
+    }
+    if (IP_IS_V6(ip)) {
+        memcpy(sa->a, &ip_2_ip6(ip)->addr[0], 16);
+        if (ip6_addr_has_zone(ip_2_ip6(ip)) && ip6_addr_islinklocal(ip_2_ip6(ip))) sa->scope = ip6_addr_zone(ip_2_ip6(ip));
+    } else if (IP_IS_V4(ip) && !ip4_addr_isany(ip_2_ip4(ip))) {
+        sa->a[10] = 0xff;                        /* ::ffff:a.b.c.d */
+        sa->a[11] = 0xff;
+        memcpy(sa->a + 12, &ip_2_ip4(ip)->addr, 4);
+    }                                            /* ANY ধরন বা 0.0.0.0 → :: */
+}
+
 /* ---------- সংযোগ ---------- */
 
 static int not_connecting(struct sock *s) { return s->state != SS_CONNECTING; }
 
-static int sock_bind_l(struct sock *s, uint32_t ip, uint16_t port)
+/* ধাপ ৩৭থ: ঠিকানা struct sock_addr (আগে uint32_t ip, uint16_t port; ip_addr_set_ip4_u32(&a, ip)) */
+static int sock_bind_l(struct sock *s, const struct sock_addr *sa)
 {
     ip_addr_t a;
+    uint16_t port = sa->port;
     err_t e;
-    ip_addr_set_ip4_u32(&a, ip);
+    int r = addr_in(s, sa, &a);
+    if (r < 0) return r;
     if (s->type == SOCK_STREAM) {
         if (!s->pcb.tcp || s->state != SS_NEW) return -EINVAL;
         e = tcp_bind(s->pcb.tcp, &a, port);
@@ -454,11 +553,12 @@ static int sock_bind_l(struct sock *s, uint32_t ip, uint16_t port)
     return lwip_err(e);
 }
 
-static int sock_connect_l(struct sock *s, uint32_t ip, uint16_t port)
+static int sock_connect_l(struct sock *s, const struct sock_addr *sa)   /* ধাপ ৩৭থ: আগে (s, ip, port) */
 {
     ip_addr_t a;
-    int r;
-    ip_addr_set_ip4_u32(&a, ip);
+    uint16_t port = sa->port;
+    int r = addr_in(s, sa, &a);
+    if (r < 0) return r;
 
     if (s->type == SOCK_DGRAM) return lwip_err(udp_connect(s->pcb.udp, &a, port));
     if (s->type == SOCK_RAW) return lwip_err(raw_connect(s->pcb.raw, &a));
@@ -499,7 +599,11 @@ static int sock_listen_l(struct sock *s, int backlog)
     if (s->state == SS_LISTENING) { s->backlog = backlog; return 0; }
     if (s->state != SS_NEW || !s->pcb.tcp) return -EINVAL;
     if (!s->bound) {
-        int r = sock_bind_l(s, 0, 0);
+        struct sock_addr any;                    /* ধাপ ৩৭থ: সব ঠিকানা, যে কোনো পোর্ট (আগে sock_bind_l(s, 0, 0)) */
+        int r;
+        memset(&any, 0, sizeof(any));
+        any.family = (uint16_t)s->family;
+        r = sock_bind_l(s, &any);
         if (r < 0) return r;
     }
     if (backlog < 1) backlog = 1;
@@ -520,7 +624,7 @@ static int sock_listen_l(struct sock *s, int backlog)
 
 static int has_pending(struct sock *s) { return s->npending > 0; }
 
-static int sock_accept_l(struct sock *s, struct vnode **out, uint32_t *ip, uint16_t *port)
+static int sock_accept_l(struct sock *s, struct vnode **out, struct sock_addr *sa)
 {
     struct sock *c;
     int r;
@@ -530,9 +634,9 @@ static int sock_accept_l(struct sock *s, struct vnode **out, uint32_t *ip, uint1
     c = s->pending[0];
     memmove(&s->pending[0], &s->pending[1], sizeof(s->pending[0]) * (size_t)(s->npending - 1));
     s->npending--;
-    if (c->pcb.tcp) {
-        if (ip) *ip = ip_2_ip4(&c->pcb.tcp->remote_ip)->addr;
-        if (port) *port = c->pcb.tcp->remote_port;
+    if (sa) {                                    /* ধাপ ৩৭থ (আগে *ip = ip_2_ip4(&remote_ip)->addr, *port) */
+        if (c->pcb.tcp) addr_out(s, &c->pcb.tcp->remote_ip, c->pcb.tcp->remote_port, sa);
+        else addr_out(s, NULL, 0, sa);
     }
     *out = &c->vn;
     return 0;
@@ -553,7 +657,7 @@ static int tcp_readable(struct sock *s)
 static int dgram_ready(struct sock *s) { return s->dq_count > 0; }
 
 static int64_t sock_send_l(struct sock *s, const void *buf, size_t len, int flags,
-                  int has_addr, uint32_t ip, uint16_t port)
+                  const struct sock_addr *to)    /* ধাপ ৩৭থ: আগে (…, int has_addr, uint32_t ip, uint16_t port) */
 {
     const uint8_t *p = (const uint8_t *)buf;
     int dontwait = (flags & MSG_DONTWAIT) != 0;
@@ -593,11 +697,17 @@ static int64_t sock_send_l(struct sock *s, const void *buf, size_t len, int flag
         struct pbuf *pb;
         ip_addr_t a;
         err_t e;
+        int has_addr = to != NULL;
+        uint16_t port = to ? to->port : 0;
         if (len > 65000) return -EMSGSIZE;
+        if (to) {
+            int r = addr_in(s, to, &a);
+            if (r < 0) return r;
+            if (s->family == AF_INET6 && ip_addr_isany(&a)) return -EINVAL;   /* :: -এ পাঠানো যায় না */
+        }
         pb = pbuf_alloc(s->type == SOCK_RAW ? PBUF_IP : PBUF_TRANSPORT, (u16_t)len, PBUF_RAM);
         if (!pb) return -ENOBUFS;
         memcpy(pb->payload, p, len);
-        ip_addr_set_ip4_u32(&a, ip);
         if (s->type == SOCK_DGRAM) {
             if (has_addr) e = udp_sendto(s->pcb.udp, pb, &a, port);
             else if (!ip_addr_isany(&s->pcb.udp->remote_ip)) e = udp_send(s->pcb.udp, pb);
@@ -612,8 +722,8 @@ static int64_t sock_send_l(struct sock *s, const void *buf, size_t len, int flag
     }
 }
 
-static int64_t sock_recv_l(struct sock *s, void *buf, size_t len, int flags, uint32_t *ip, uint16_t *port)
-{
+static int64_t sock_recv_l(struct sock *s, void *buf, size_t len, int flags, struct sock_addr *from)
+{                                                /* ধাপ ৩৭থ: আগে (…, uint32_t *ip, uint16_t *port) */
     int peek = (flags & MSG_PEEK) != 0, r;
 
     if (s->type == SOCK_STREAM) {
@@ -634,8 +744,10 @@ static int64_t sock_recv_l(struct sock *s, void *buf, size_t len, int flags, uin
             rx_promote(s);                          /* ধাপ ২৫ক */
             if (s->pcb.tcp) tcp_recved(s->pcb.tcp, n);
         }
-        if (ip && s->pcb.tcp) *ip = ip_2_ip4(&s->pcb.tcp->remote_ip)->addr;
-        if (port && s->pcb.tcp) *port = s->pcb.tcp->remote_port;
+        if (from) {
+            if (s->pcb.tcp) addr_out(s, &s->pcb.tcp->remote_ip, s->pcb.tcp->remote_port, from);
+            else addr_out(s, NULL, 0, from);
+        }
         return n;
     } else {
         struct dgram *d;
@@ -644,8 +756,7 @@ static int64_t sock_recv_l(struct sock *s, void *buf, size_t len, int flags, uin
         if (r < 0) return r == -ETIMEDOUT ? -EAGAIN : r;
         d = &s->dq[s->dq_head];
         n = pbuf_copy_partial(d->p, buf, (u16_t)(len > 0xFFFF ? 0xFFFF : len), 0);
-        if (ip) *ip = d->ip;
-        if (port) *port = d->port;
+        if (from) addr_out(s, &d->ip, d->port, from);
         if (!peek) {
             pbuf_free(d->p);
             s->dq_head = (s->dq_head + 1) % DGRAM_QUEUE;
@@ -662,18 +773,18 @@ static int sock_shutdown_l(struct sock *s, int how)
     return lwip_err(tcp_shutdown(s->pcb.tcp, how == 0 || how == 2, how == 1 || how == 2));
 }
 
-static int sock_name_l(struct sock *s, int peer, uint32_t *ip, uint16_t *port)
+/* ধাপ ৩৭থ: আগে (…, uint32_t *ip, uint16_t *port) আর ip_2_ip4(...)->addr */
+static int sock_name_l(struct sock *s, int peer, struct sock_addr *sa)
 {
-    *ip = 0;
-    *port = 0;
+    addr_out(s, NULL, 0, sa);
     if (s->type == SOCK_STREAM && s->pcb.tcp) {
         if (peer && s->state != SS_CONNECTED) return -ENOTCONN;
-        *ip = ip_2_ip4(peer ? &s->pcb.tcp->remote_ip : &s->pcb.tcp->local_ip)->addr;
-        *port = peer ? s->pcb.tcp->remote_port : s->pcb.tcp->local_port;
+        addr_out(s, peer ? &s->pcb.tcp->remote_ip : &s->pcb.tcp->local_ip,
+                 peer ? s->pcb.tcp->remote_port : s->pcb.tcp->local_port, sa);
     } else if (s->type == SOCK_DGRAM && s->pcb.udp) {
-        *ip = ip_2_ip4(peer ? &s->pcb.udp->remote_ip : &s->pcb.udp->local_ip)->addr;
-        *port = peer ? s->pcb.udp->remote_port : s->pcb.udp->local_port;
-        if (peer && !*ip) return -ENOTCONN;
+        if (peer && ip_addr_isany(&s->pcb.udp->remote_ip)) return -ENOTCONN;
+        addr_out(s, peer ? &s->pcb.udp->remote_ip : &s->pcb.udp->local_ip,
+                 peer ? s->pcb.udp->remote_port : s->pcb.udp->local_port, sa);
     } else if (peer) {
         return -ENOTCONN;
     }
@@ -713,6 +824,17 @@ static int sock_setopt_l(struct sock *s, int level, int name, const void *val, s
         }
         return -ENOPROTOOPT;
     }
+    /* ধাপ ৩৭থ: IPV6_V6ONLY — bind/connect-এর আগে; শুধু IPv6 (pcb-র ধরন V6)। বাঁধা হয়ে গেলে বদলানো নয় */
+    if (level == IPPROTO_IPV6 && name == IPV6_V6ONLY && s->family == AF_INET6 && s->type != SOCK_RAW) {
+        struct ip_pcb *ipcb = s->type == SOCK_STREAM ? (struct ip_pcb *)(void *)s->pcb.tcp :
+                              (struct ip_pcb *)(void *)s->pcb.udp;
+        if (!ipcb) return -EINVAL;
+        if (s->bound || (s->type == SOCK_STREAM && s->state != SS_NEW)) return -EINVAL;
+        s->v6only = on != 0;
+        IP_SET_TYPE_VAL(ipcb->local_ip, on ? IPADDR_TYPE_V6 : IPADDR_TYPE_ANY);
+        IP_SET_TYPE_VAL(ipcb->remote_ip, on ? IPADDR_TYPE_V6 : IPADDR_TYPE_ANY);
+        return 0;
+    }
     if (level == IPPROTO_TCP && name == 1 /* TCP_NODELAY */ && s->type == SOCK_STREAM && s->pcb.tcp) {
         if (on) tcp_nagle_disable(s->pcb.tcp);
         else tcp_nagle_enable(s->pcb.tcp);
@@ -724,6 +846,12 @@ static int sock_setopt_l(struct sock *s, int level, int name, const void *val, s
 static int sock_getopt_l(struct sock *s, int level, int name, void *val, size_t *len)
 {
     int v;
+    if (level == IPPROTO_IPV6 && name == IPV6_V6ONLY && s->family == AF_INET6 && *len >= sizeof(int)) {
+        v = s->v6only;                           /* ধাপ ৩৭থ */
+        memcpy(val, &v, sizeof(int));
+        *len = sizeof(int);
+        return 0;
+    }
     if (level != SOL_SOCKET || *len < sizeof(int)) return -ENOPROTOOPT;
     switch (name) {
     case SO_ERROR: v = -s->err; s->err = 0; break;
@@ -740,13 +868,13 @@ static int sock_getopt_l(struct sock *s, int level, int name, void *val, size_t 
 static int64_t sock_vn_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
 {
     (void)off;
-    return sock_recv((struct sock *)vn->fs_data, buf, len, 0, NULL, NULL);
+    return sock_recv((struct sock *)vn->fs_data, buf, len, 0, NULL);
 }
 
 static int64_t sock_vn_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
 {
     (void)off;
-    return sock_send((struct sock *)vn->fs_data, buf, len, 0, 0, 0, 0);
+    return sock_send((struct sock *)vn->fs_data, buf, len, 0, NULL);
 }
 
 static void sock_vn_release(struct vnode *vn)
@@ -841,16 +969,17 @@ static int sock_vn_poll(struct vnode *vn, int events)
     }
 
 NET_WRAP(int, sock_create, (int domain, int type, int protocol, struct vnode **out), (domain, type, protocol, out))
-NET_WRAP(int, sock_bind, (struct sock *s, uint32_t ip, uint16_t port), (s, ip, port))
-NET_WRAP(int, sock_connect, (struct sock *s, uint32_t ip, uint16_t port), (s, ip, port))
+/* ধাপ ৩৭থ: ঠিকানা struct sock_addr (আগে uint32_t ip, uint16_t port) */
+NET_WRAP(int, sock_bind, (struct sock *s, const struct sock_addr *a), (s, a))
+NET_WRAP(int, sock_connect, (struct sock *s, const struct sock_addr *a), (s, a))
 NET_WRAP(int, sock_listen, (struct sock *s, int backlog), (s, backlog))
-NET_WRAP(int, sock_accept, (struct sock *s, struct vnode **out, uint32_t *ip, uint16_t *port), (s, out, ip, port))
-NET_WRAP(int64_t, sock_send, (struct sock *s, const void *buf, size_t len, int flags, int has_addr, uint32_t ip, uint16_t port),
-         (s, buf, len, flags, has_addr, ip, port))
-NET_WRAP(int64_t, sock_recv, (struct sock *s, void *buf, size_t len, int flags, uint32_t *ip, uint16_t *port),
-         (s, buf, len, flags, ip, port))
+NET_WRAP(int, sock_accept, (struct sock *s, struct vnode **out, struct sock_addr *a), (s, out, a))
+NET_WRAP(int64_t, sock_send, (struct sock *s, const void *buf, size_t len, int flags, const struct sock_addr *to),
+         (s, buf, len, flags, to))
+NET_WRAP(int64_t, sock_recv, (struct sock *s, void *buf, size_t len, int flags, struct sock_addr *from),
+         (s, buf, len, flags, from))
 NET_WRAP(int, sock_shutdown, (struct sock *s, int how), (s, how))
-NET_WRAP(int, sock_name, (struct sock *s, int peer, uint32_t *ip, uint16_t *port), (s, peer, ip, port))
+NET_WRAP(int, sock_name, (struct sock *s, int peer, struct sock_addr *a), (s, peer, a))
 NET_WRAP(int, sock_setopt, (struct sock *s, int level, int name, const void *val, size_t len), (s, level, name, val, len))
 NET_WRAP(int, sock_getopt, (struct sock *s, int level, int name, void *val, size_t *len), (s, level, name, val, len))
 

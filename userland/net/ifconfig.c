@@ -2,7 +2,8 @@
  *
  *   ifconfig                                  সব কার্ড
  *   ifconfig eth0 <ip> [netmask <m>] [gw <g>] [dns <d>]   হাতে ঠিকানা
- *   ifconfig eth0 dhcp                        আবার DHCP */
+ *   ifconfig eth0 dhcp                        আবার DHCP
+ * ধাপ ৩৭থ: IPv6 ঠিকানাও দেখায় (inet6 …) — রাউটার থেকে নিজে আসে (SLAAC), হাতে বসানো নেই। */
 
 #include <stdio.h>
 #include <string.h>
@@ -19,6 +20,30 @@ static const char *ip_str(unsigned a)
     k = (k + 1) % 4;
     inet_ntop(AF_INET, &x, buf[k], sizeof(buf[k]));
     return buf[k];
+}
+
+/* ধাপ ৩৭থ: IPv6 সারি — link-local, রাউটারের দেওয়া ঠিকানা, ডিফল্ট রাউটার, IPv6 DNS */
+static void show6(int index)
+{
+    struct rozos_netinfo6 v;
+    char a[INET6_ADDRSTRLEN];
+    int i;
+    static const char *const st[] = { "", " (checking)", "", " (deprecated)", " (DUPLICATE - someone else has it)" };
+    if (rozos_netinfo6(index, &v) != 0) return;
+    for (i = 0; i < v.naddr && i < ROZOS_NET6_ADDRS; i++) {
+        int ll = v.addr[i].a[0] == 0xfe && (v.addr[i].a[1] & 0xc0) == 0x80;
+        inet_ntop(AF_INET6, v.addr[i].a, a, sizeof(a));
+        printf("    inet6 %s  prefixlen 64  scope %s%s", a, ll ? "link" : "global",
+               v.addr[i].state < 5 ? st[v.addr[i].state] : "");
+        if (!ll && v.addr[i].valid_s) printf("  valid %us", v.addr[i].valid_s);
+        printf("\n");
+    }
+    if (v.has_router || v.has_dns) {
+        printf("   ");
+        if (v.has_router) printf(" gateway6 %s", inet_ntop(AF_INET6, v.router, a, sizeof(a)));
+        if (v.has_dns) printf("  dns6 %s", inet_ntop(AF_INET6, v.dns, a, sizeof(a)));
+        printf("\n");
+    }
 }
 
 static void show(const struct rozos_netinfo *n)
@@ -40,6 +65,13 @@ static void show(const struct rozos_netinfo *n)
                    n->dhcp_state < 13 ? st[n->dhcp_state] : "?", (unsigned)n->dhcp_tries);
         else
             printf("    no address yet\n");
+    }
+    {                                            /* ধাপ ৩৭থ: কার্ডের নম্বর নাম থেকে (eth0 → 0, wlan0 → শেষে) */
+        struct rozos_netinfo x;
+        int k;
+        for (k = 0; rozos_netinfo(k, &x) == 0; k++) {
+            if (!strcmp(x.name, n->name)) { show6(k); break; }
+        }
     }
     printf("    RX %lu packets, %lu bytes, %lu dropped\n", n->rx_packets, n->rx_bytes, n->rx_dropped);
     printf("    TX %lu packets, %lu bytes, %lu errors\n", n->tx_packets, n->tx_bytes, n->tx_errors);

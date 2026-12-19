@@ -1,6 +1,6 @@
 /* rozOS — নেটওয়ার্ক (ধাপ ৯)
  *
- * স্তর:  NIC ড্রাইভার (e1000, ধাপ ২২ থেকে rtl8168) → struct net_device → lwIP (kernel/net/lwip, IPv4)
+ * স্তর:  NIC ড্রাইভার (e1000, ধাপ ২২ থেকে rtl8168) → struct net_device → lwIP (kernel/net/lwip, IPv4 + ধাপ ৩৭থ থেকে IPv6)
  *        → socket স্তর (kernel/net/socket.c) → BSD socket syscall (Linux নম্বর)
  *
  * "netd" কার্নেল-থ্রেড প্রতি মিলিসেকেন্ডে ড্রাইভার poll করে প্যাকেট lwIP-তে দেয় আর
@@ -76,29 +76,59 @@ struct rozos_netinfo {
 };
 
 int net_get_info(int index, struct rozos_netinfo *out);   /* 0 = পাওয়া গেছে, -ENODEV = নেই */
+
+/* ধাপ ৩৭থ: IPv6 তথ্য — rozos_netinfo syscall-এর তৃতীয় মান 6 হলে এটা (পুরোনো প্রোগ্রাম 0 দেয়, আগের মতোই পায়) */
+#define ROZOS_NET6_ADDRS      4
+#define ROZOS_IP6_TENTATIVE   1                /* DAD চলছে */
+#define ROZOS_IP6_PREFERRED   2                /* ব্যবহারযোগ্য */
+#define ROZOS_IP6_DEPRECATED  3                /* মেয়াদ ফুরোচ্ছে (পুরোনো সংযোগ চলে) */
+#define ROZOS_IP6_DUPLICATED  4                /* অন্য কারও একই ঠিকানা */
+struct rozos_netinfo6 {
+    uint8_t  naddr;
+    uint8_t  has_router, has_dns;
+    uint8_t  reserved[5];
+    struct {
+        uint8_t  a[16];                       /* network order */
+        uint8_t  state;                       /* ROZOS_IP6_* */
+        uint8_t  reserved[3];
+        uint32_t valid_s;                     /* বাকি মেয়াদ (সেকেন্ড, 0 = চিরকাল — link-local) */
+    } addr[ROZOS_NET6_ADDRS];
+    uint8_t  router[16];                      /* ডিফল্ট রাউটার (সাধারণত fe80::…) */
+    uint8_t  dns[16];                         /* রাউটারের দেওয়া IPv6 DNS */
+};
+int net_get_info6(int index, struct rozos_netinfo6 *out);
 /* হাতে ঠিকানা বসানো (ip = 0 হলে আবার DHCP) */
 int net_configure(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns);
 
-/* socket স্তর (socket.c) — syscall/sys_net.c ব্যবহার করে */
+/* socket স্তর (socket.c) — syscall/sys_net.c ব্যবহার করে
+ * ধাপ ৩৭থ: ঠিকানা এখন struct sock_addr (IPv4 বা IPv6) — আগে uint32_t ip + uint16_t port।
+ * socket.c ফেরত ঠিকানা দেয় socket-এর নিজের family-তে (AF_INET6 socket-এ IPv4 = ::ffff:a.b.c.d)। */
+struct sock_addr {
+    uint16_t family;                      /* AF_INET বা AF_INET6 */
+    uint16_t port;                        /* host order */
+    uint32_t scope;                       /* IPv6: sin6_scope_id (interface নম্বর, 1 থেকে; 0 = নেই) */
+    uint8_t  a[16];                       /* network order; AF_INET-এ প্রথম ৪ বাইট */
+};
 struct vnode;
 struct sock;
 int  sock_create(int domain, int type, int protocol, struct vnode **out);
 struct sock *sock_from_vnode(struct vnode *vn);
-int  sock_connect(struct sock *s, uint32_t ip, uint16_t port);
-int  sock_bind(struct sock *s, uint32_t ip, uint16_t port);
+int  sock_connect(struct sock *s, const struct sock_addr *a);
+int  sock_bind(struct sock *s, const struct sock_addr *a);
 int  sock_listen(struct sock *s, int backlog);
-int  sock_accept(struct sock *s, struct vnode **out, uint32_t *ip, uint16_t *port);
+int  sock_accept(struct sock *s, struct vnode **out, struct sock_addr *a);
 int64_t sock_send(struct sock *s, const void *buf, size_t len, int flags,
-                  int has_addr, uint32_t ip, uint16_t port);
+                  const struct sock_addr *to);                 /* to = NULL: connect-এর ঠিকানায় */
 int64_t sock_recv(struct sock *s, void *buf, size_t len, int flags,
-                  uint32_t *ip, uint16_t *port);
+                  struct sock_addr *from);                     /* from = NULL চলে */
 int  sock_shutdown(struct sock *s, int how);
-int  sock_name(struct sock *s, int peer, uint32_t *ip, uint16_t *port);
+int  sock_name(struct sock *s, int peer, struct sock_addr *a);
 int  sock_setopt(struct sock *s, int level, int name, const void *val, size_t len);
 int  sock_getopt(struct sock *s, int level, int name, void *val, size_t *len);
 
 /* Linux-এর মান */
 #define AF_INET        2
+#define AF_INET6       10                 /* ধাপ ৩৭থ */
 #define SOCK_STREAM    1
 #define SOCK_DGRAM     2
 #define SOCK_RAW       3
@@ -107,6 +137,9 @@ int  sock_getopt(struct sock *s, int level, int name, void *val, size_t *len);
 #define IPPROTO_ICMP   1
 #define IPPROTO_TCP    6
 #define IPPROTO_UDP    17
+#define IPPROTO_IPV6   41                 /* ধাপ ৩৭থ: setsockopt-এর level */
+#define IPPROTO_ICMPV6 58                 /* ধাপ ৩৭থ: ping (SOCK_RAW) */
+#define IPV6_V6ONLY    26
 #define SOL_SOCKET     1
 #define SO_REUSEADDR   2
 #define SO_ERROR       4

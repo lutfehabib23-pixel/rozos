@@ -6,7 +6,7 @@ or a Realtek RTL8111/8168 gigabit card (most real PC boards, phase 22).
   card driver   kernel/drivers/net/e1000.c, rtl8168.c - send and receive
                 frames
   lwIP          a small TCP/IP stack inside the kernel: ARP, IPv4,
-                ICMP (ping), UDP, TCP, DHCP, DNS
+                ICMP (ping), UDP, TCP, DHCP, DNS; IPv6 since phase 37q
                 (since phase 25a: 256 KiB TCP window with window scaling -
                 fast downloads from far servers like GitHub; since 36w a
                 91 KiB send buffer - faster uploads, rozDroplet, mail)
@@ -41,7 +41,27 @@ The DNS server is written to /etc/resolv.conf; fixed names are in
   `http-get http://example.com/`   fetch a web page
   `http-get -h https://example.com/`   the same over TLS
   `rozpkg update`            the package list ([[rozpkg]])
-There is no firewall and no IPv6 yet.
+There is no firewall yet.
+
+== IPv6 (phase 37q) ==
+Every card gets an IPv6 address by itself, next to the IPv4 one:
+  fe80::...    "link-local" - made from the MAC, works only on this
+               network (to the router, other PCs in the room)
+  2001:...     a real Internet address, when the router sends one
+               (SLAAC: the router tells the prefix, rozOS adds the
+               rest from the MAC). Also the router's DNS (RDNSS).
+`ifconfig` shows them as "inet6"; Settings > Network has an IPv6 line.
+  `ping6 ::1`                      rozOS itself over IPv6
+  `ping6 fe80::1%eth0`             link-local needs the card after %
+  `ping -6 google.com`             IPv6 to the Internet
+  `nslookup google.com`            IPv4 and IPv6 addresses
+  `http-get http://[2001:db8::1]:8080/`   IPv6 address in a URL
+Programs ask for IPv4 first as before (getaddrinfo with AF_UNSPEC); a
+name with only an IPv6 address goes over IPv6. Programs that open
+AF_INET6 sockets get both (an IPv4 client shows as ::ffff:a.b.c.d;
+IPV6_V6ONLY turns that off). No DHCPv6 and no fixed IPv6 address by
+hand yet. In QEMU add `ipv6=on` to the -netdev user option: the router
+is fe80::2, rozOS gets fec0::..., DNS fec0::3.
 
 == Real PC (Realtek) ==
 On a real PC plug in the cable before booting; the router gives the

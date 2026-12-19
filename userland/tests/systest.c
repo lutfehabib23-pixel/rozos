@@ -37,6 +37,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>                           /* ধাপ ৩৭থ: getaddrinfo (IPv6 পরীক্ষা) */
 #include <sys/random.h>
 #include <rozos.h>
 #include <rozlock.h>          /* ধাপ ১৯ছ */
@@ -2257,7 +2258,9 @@ static void test_phase17a(void)
     (void)p17_order;
 }
 
-/* ধাপ ১৭খ: GCC-র জন্য IPv6-এর হেডার; কার্নেলে IPv6 নেই — socket() পরিষ্কার ভাবে ব্যর্থ */
+/* ধাপ ১৭খ: GCC-র জন্য IPv6-এর হেডার; কার্নেলে IPv6 নেই — socket() পরিষ্কার ভাবে ব্যর্থ
+ * ধাপ ৩৭থ: কার্নেলে IPv6 এল — এখন socket(AF_INET6) চলে (আগের পরীক্ষা: fd < 0 "is refused (no IPv6 yet)");
+ * বাকি IPv6 পরীক্ষা test_phase37q-এ */
 static void test_phase17b(void)
 {
     struct sockaddr_in6 a6;
@@ -2268,8 +2271,122 @@ static void test_phase17b(void)
     check(AF_INET6 == 10 && sizeof(struct in6_addr) == 16 && sizeof(a6) == 28 && a6.sin6_addr.s6_addr32[3] != 0,
           "IPv6 types (sockaddr_in6, in6_addr)");
     fd = socket(AF_INET6, SOCK_STREAM, 0);
-    check(fd < 0, "socket(AF_INET6) is refused (no IPv6 yet)");
+    check(fd >= 0, "socket(AF_INET6) works (phase 37q - IPv6)");
     if (fd >= 0) close(fd);
+}
+
+/* ধাপ ৩৭থ: IPv6 — ঠিকানা লেখা/পড়া, ::1-এ TCP আর UDP, dual-stack (IPv4 ক্লায়েন্ট → ::ffff:127.0.0.1),
+ * IPV6_V6ONLY, getaddrinfo, ICMPv6 ping, link-local ঠিকানা */
+static void test_phase37q(void)
+{
+    struct sockaddr_in6 a, from;
+    socklen_t al;
+    unsigned char b16[16];
+    char t[INET6_ADDRSTRLEN], buf[64];
+    int ls, c, st, pid, one = 1, v = 0;
+    struct addrinfo hints, *res = NULL;
+
+    check(inet_pton(AF_INET6, "2001:db8:0:0:1:0:0:1", b16) == 1 && inet_ntop(AF_INET6, b16, t, sizeof t) &&
+          !strcmp(t, "2001:db8::1:0:0:1") && inet_pton(AF_INET6, "1::2::3", b16) == 0 &&
+          inet_pton(AF_INET6, "::ffff:10.0.2.15", b16) == 1 && inet_ntop(AF_INET6, b16, t, sizeof t) &&
+          !strcmp(t, "::ffff:10.0.2.15"), "ipv6: inet_pton / inet_ntop");
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    check(getaddrinfo("::1", "80", &hints, &res) == 0 && res->ai_family == AF_INET6 &&
+          ((struct sockaddr_in6 *)res->ai_addr)->sin6_port == htons(80), "ipv6: getaddrinfo(\"::1\")");
+    if (res) freeaddrinfo(res);
+    res = NULL;
+    check(getaddrinfo("127.0.0.1", NULL, &hints, &res) == 0 && res->ai_family == AF_INET,
+          "ipv6: getaddrinfo(AF_UNSPEC) still gives IPv4 first");
+    if (res) freeaddrinfo(res);
+
+    ls = socket(AF_INET6, SOCK_STREAM, 0);
+    if (ls < 0) { check(0, "ipv6: TCP socket"); return; }
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    memset(&a, 0, sizeof(a));
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons(7779);                   /* :: — IPv4 আর IPv6 দুটোই */
+    check(bind(ls, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(ls, 4) == 0, "ipv6: bind + listen on [::]:7779");
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        struct sockaddr_in6 d;
+        struct sockaddr_in d4;
+        int s = socket(AF_INET6, SOCK_STREAM, 0);
+        memset(&d, 0, sizeof(d));
+        d.sin6_family = AF_INET6;
+        d.sin6_port = htons(7779);
+        d.sin6_addr = in6addr_loopback;
+        if (connect(s, (struct sockaddr *)&d, sizeof(d)) < 0) _exit(1);
+        send(s, "ping over tcp6", 14, 0);
+        if (recv(s, buf, sizeof(buf), 0) != 14 || memcmp(buf, "PING OVER TCP6", 14)) _exit(2);
+        close(s);
+        s = socket(AF_INET, SOCK_STREAM, 0);     /* IPv4 ক্লায়েন্ট একই (dual-stack) সার্ভারে */
+        memset(&d4, 0, sizeof(d4));
+        d4.sin_family = AF_INET;
+        d4.sin_port = htons(7779);
+        d4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(s, (struct sockaddr *)&d4, sizeof(d4)) < 0) _exit(3);
+        send(s, "v4", 2, 0);
+        recv(s, buf, sizeof(buf), 0);
+        close(s);
+        _exit(0);
+    }
+    al = sizeof(from);
+    c = accept(ls, (struct sockaddr *)&from, &al);
+    check(c >= 0 && al == sizeof(struct sockaddr_in6) && from.sin6_family == AF_INET6 &&
+          IN6_IS_ADDR_LOOPBACK(&from.sin6_addr), "ipv6: accept from ::1");
+    if (c >= 0) {
+        int n = (int)recv(c, buf, sizeof(buf), 0), i;
+        for (i = 0; i < n; i++) buf[i] = (char)toupper((unsigned char)buf[i]);
+        send(c, buf, (size_t)(n > 0 ? n : 0), 0);
+        close(c);
+    }
+    al = sizeof(from);
+    c = accept(ls, (struct sockaddr *)&from, &al);
+    check(c >= 0 && IN6_IS_ADDR_V4MAPPED(&from.sin6_addr) && from.sin6_addr.s6_addr[12] == 127 &&
+          inet_ntop(AF_INET6, &from.sin6_addr, t, sizeof t) && !strcmp(t, "::ffff:127.0.0.1"),
+          "ipv6: dual-stack - IPv4 client shows as ::ffff:127.0.0.1");
+    if (c >= 0) {
+        int n = (int)recv(c, buf, sizeof(buf), 0);
+        send(c, buf, (size_t)(n > 0 ? n : 0), 0);
+        close(c);
+    }
+    check(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "ipv6: TCP client got the echo back");
+    close(ls);
+
+    {
+        int u1 = socket(AF_INET6, SOCK_DGRAM, 0), u2 = socket(AF_INET6, SOCK_DGRAM, 0);
+        socklen_t vl = sizeof(v);
+        struct sockaddr_in6 bb;
+        check(setsockopt(u1, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one)) == 0 &&
+              getsockopt(u1, IPPROTO_IPV6, IPV6_V6ONLY, &v, &vl) == 0 && v == 1, "ipv6: IPV6_V6ONLY");
+        memset(&bb, 0, sizeof(bb));
+        bb.sin6_family = AF_INET6;
+        bb.sin6_port = htons(7780);
+        bb.sin6_addr = in6addr_loopback;
+        bind(u1, (struct sockaddr *)&bb, sizeof(bb));
+        sendto(u2, "udp6", 4, 0, (struct sockaddr *)&bb, sizeof(bb));
+        al = sizeof(from);
+        check(recvfrom(u1, buf, sizeof(buf), 0, (struct sockaddr *)&from, &al) == 4 && !memcmp(buf, "udp6", 4) &&
+              from.sin6_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&from.sin6_addr), "ipv6: UDP datagram over ::1");
+        al = sizeof(bb);
+        check(getsockname(u1, (struct sockaddr *)&bb, &al) == 0 && al == sizeof(bb) && ntohs(bb.sin6_port) == 7780,
+              "ipv6: getsockname gives sockaddr_in6");
+        close(u1);
+        close(u2);
+    }
+    check(system("ping6 -c 1 ::1 >/dev/null") == 0, "ipv6: ping6 ::1 (ICMPv6 echo)");
+    {
+        struct rozos_netinfo6 n6;
+        int i, ll = 0;
+        if (rozos_netinfo6(0, &n6) == 0) {
+            for (i = 0; i < n6.naddr; i++) {
+                if (n6.addr[i].a[0] == 0xfe && (n6.addr[i].a[1] & 0xc0) == 0x80 && n6.addr[i].state == ROZOS_IP6_PREFERRED) ll = 1;
+            }
+            check(ll, "ipv6: eth0 has a link-local address (fe80::)");
+        }
+    }
 }
 
 /* ধাপ ১৭গ: C++-এর সহায়িকা আর Code-এর C++ টেমপ্লেট */
@@ -2596,6 +2713,7 @@ int main(int argc, char **argv)
     test_phase24a();
     test_phase17a();
     test_phase17b();
+    test_phase37q();                                 /* ধাপ ৩৭থ: IPv6 */
     test_phase17c();
     test_phase25b();
     test_phase27a();

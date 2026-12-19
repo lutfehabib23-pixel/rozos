@@ -27,7 +27,8 @@
 
 /* প্রোটোকল */
 #define LWIP_IPV4                   1
-#define LWIP_IPV6                   0
+/* ধাপ ৩৭থ: IPv6 চালু (dual-stack)। আগে: #define LWIP_IPV6 0 */
+#define LWIP_IPV6                   1
 #define LWIP_ARP                    1
 #define LWIP_ETHERNET               1
 #define LWIP_ICMP                   1
@@ -40,11 +41,31 @@
 #define LWIP_AUTOIP                 0
 #define LWIP_IGMP                   0
 #define LWIP_DNS                    1
-#define DNS_MAX_SERVERS             2
+/* ধাপ ৩৭থ: ২ → ৩ ঘর — ০, ১ DHCP-র (IPv4), ২ রাউটারের RA-র (IPv6 RDNSS; nd6.c-তে rozOS বদল)। আগে: DNS_MAX_SERVERS 2 */
+#define DNS_MAX_SERVERS             3
+#define LWIP_DHCP_MAX_DNS_SERVERS   2
+#define LWIP_ND6_RDNSS_MAX_DNS_SERVERS 1
+#define ROZOS_RDNSS_FIRST           2
 #define IP_REASSEMBLY               1
 #define IP_FRAG                     1
 #define ETH_PAD_SIZE                0
 #define SO_REUSE                    1
+
+/* ধাপ ৩৭থ: IPv6 — link-local (fe80::), রাউটারের RA থেকে SLAAC ঠিকানা, ND (প্রতিবেশী খোঁজা), MLD, ICMPv6 (ping),
+ * fragment। প্রতি কার্ডে ৩টা ঠিকানা (link-local + ২টা prefix)। DHCPv6 নয় (DNS আসে RA-র RDNSS বা IPv4 থেকে)। */
+#define LWIP_IPV6_NUM_ADDRESSES     3
+#define LWIP_IPV6_AUTOCONFIG        1
+#define LWIP_IPV6_SEND_ROUTER_SOLICIT 1
+#define LWIP_IPV6_MLD               1
+#define MEMP_NUM_MLD6_GROUP         16          /* প্রতি কার্ড: all-nodes + ঠিকানা-প্রতি solicited-node */
+#define LWIP_ICMP6                  1
+#define LWIP_IPV6_FRAG              1
+#define LWIP_IPV6_REASS             1
+#define IPV6_FRAG_COPYHEADER        1           /* 64-বিট: ip6_reass_helper (পয়েন্টার) ৮ বাইটের হেডারে আঁটে না */
+#define LWIP_IPV6_DHCP6             0
+#define LWIP_IPV6_DUP_DETECT_ATTEMPTS 1
+#define LWIP_ND6_NUM_NEIGHBORS      16
+#define LWIP_ND6_NUM_DESTINATIONS   16
 
 /* TCP */
 #define TCP_MSS                     1460

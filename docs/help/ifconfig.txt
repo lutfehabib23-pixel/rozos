@@ -10,4 +10,8 @@
 The output shows the driver, link state, MAC address (ether), the IPv4
 address, netmask, gateway and DNS server, and packet counters (RX =
 received, TX = sent). `kmon` has the same in its `net` command.
+Phase 37q: "inet6" lines - the IPv6 addresses (scope link = fe80::,
+only this network; scope global = from the router), then "gateway6"
+(the router) and "dns6". IPv6 addresses come by themselves; they can
+not be set by hand yet. See [[network]].
 Back to [[network]].

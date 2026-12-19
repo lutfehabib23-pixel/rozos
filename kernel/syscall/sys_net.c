@@ -24,35 +24,66 @@ struct k_sockaddr_in {
     uint8_t  zero[8];
 };
 
+/* ধাপ ৩৭থ: struct sockaddr_in6 (28 বাইট) */
+struct k_sockaddr_in6 {
+    uint16_t family;
+    uint16_t port;            /* network order */
+    uint32_t flowinfo;
+    uint8_t  addr[16];
+    uint32_t scope_id;
+};
+
 static uint16_t swap16(uint16_t v) { return (uint16_t)((v >> 8) | (v << 8)); }
 
-static int get_addr(uint64_t uaddr, uint64_t ulen, uint32_t *ip, uint16_t *port)
+/* ধাপ ৩৭থ: AF_INET (16 বাইট) বা AF_INET6 (≥ 24 বাইট; scope_id না থাকলে 0) → struct sock_addr।
+ * আগে শুধু AF_INET: get_addr(uaddr, ulen, uint32_t *ip, uint16_t *port) */
+static int get_addr(uint64_t uaddr, uint64_t ulen, struct sock_addr *out)
 {
-    struct k_sockaddr_in sa;
+    struct k_sockaddr_in6 sa;
     if (ulen < 8) return -EINVAL;
     memset(&sa, 0, sizeof(sa));
+    memset(out, 0, sizeof(*out));
     if (copy_from_user(&sa, (const void *)(uintptr_t)uaddr, ulen < sizeof(sa) ? ulen : sizeof(sa)) < 0) {
         return -EFAULT;
     }
-    if (sa.family != AF_INET) return -EAFNOSUPPORT;
-    *ip = sa.addr;
-    *port = swap16(sa.port);
+    if (sa.family == AF_INET) {
+        struct k_sockaddr_in *s4 = (struct k_sockaddr_in *)(void *)&sa;
+        out->family = AF_INET;
+        out->port = swap16(s4->port);
+        memcpy(out->a, &s4->addr, 4);
+        return 0;
+    }
+    if (sa.family != AF_INET6) return -EAFNOSUPPORT;
+    if (ulen < 24) return -EINVAL;
+    out->family = AF_INET6;
+    out->port = swap16(sa.port);
+    out->scope = sa.scope_id;
+    memcpy(out->a, sa.addr, 16);
     return 0;
 }
 
-/* *ulen-এ জায়গা জেনে লেখা, তারপর আসল দৈর্ঘ্য *ulen-এ */
-static int put_addr(uint64_t uaddr, uint64_t ulenp, uint32_t ip, uint16_t port)
+/* *ulen-এ জায়গা জেনে লেখা, তারপর আসল দৈর্ঘ্য *ulen-এ (ধাপ ৩৭থ: socket-এর family মতো sockaddr_in বা _in6) */
+static int put_addr(uint64_t uaddr, uint64_t ulenp, const struct sock_addr *a)
 {
-    struct k_sockaddr_in sa;
-    uint32_t len;
+    uint32_t len, need;
+    union { struct k_sockaddr_in v4; struct k_sockaddr_in6 v6; } sa;
     if (!uaddr || !ulenp) return 0;
     if (copy_from_user(&len, (const void *)(uintptr_t)ulenp, sizeof(len)) < 0) return -EFAULT;
     memset(&sa, 0, sizeof(sa));
-    sa.family = AF_INET;
-    sa.port = swap16(port);
-    sa.addr = ip;
-    if (copy_to_user((void *)(uintptr_t)uaddr, &sa, len < sizeof(sa) ? len : sizeof(sa)) < 0) return -EFAULT;
-    len = sizeof(sa);
+    if (a->family == AF_INET6) {
+        sa.v6.family = AF_INET6;
+        sa.v6.port = swap16(a->port);
+        memcpy(sa.v6.addr, a->a, 16);
+        sa.v6.scope_id = a->scope;
+        need = sizeof(sa.v6);
+    } else {
+        sa.v4.family = AF_INET;
+        sa.v4.port = swap16(a->port);
+        memcpy(&sa.v4.addr, a->a, 4);
+        need = sizeof(sa.v4);
+    }
+    if (copy_to_user((void *)(uintptr_t)uaddr, &sa, len < need ? len : need) < 0) return -EFAULT;
+    len = need;
     return copy_to_user((void *)(uintptr_t)ulenp, &len, sizeof(len));
 }
 
@@ -90,13 +121,12 @@ static int64_t sys_connect(struct interrupt_frame *f, uint64_t fd, uint64_t uadd
 {
     struct vnode *vn;
     struct sock *s;
-    uint32_t ip;
-    uint16_t port;
+    struct sock_addr sa;                         /* ধাপ ৩৭থ (আগে uint32_t ip; uint16_t port) */
     int r;
     (void)f; (void)a4; (void)a5; (void)a6;
     if (!(s = get_sock((int)fd, &vn, &r))) return r;
-    r = get_addr(uaddr, len, &ip, &port);
-    if (r == 0) r = sock_connect(s, ip, port);
+    r = get_addr(uaddr, len, &sa);
+    if (r == 0) r = sock_connect(s, &sa);
     vnode_unref(vn);
     return r;
 }
@@ -106,13 +136,12 @@ static int64_t sys_bind(struct interrupt_frame *f, uint64_t fd, uint64_t uaddr, 
 {
     struct vnode *vn;
     struct sock *s;
-    uint32_t ip;
-    uint16_t port;
+    struct sock_addr sa;                         /* ধাপ ৩৭থ */
     int r;
     (void)f; (void)a4; (void)a5; (void)a6;
     if (!(s = get_sock((int)fd, &vn, &r))) return r;
-    r = get_addr(uaddr, len, &ip, &port);
-    if (r == 0) r = sock_bind(s, ip, port);
+    r = get_addr(uaddr, len, &sa);
+    if (r == 0) r = sock_bind(s, &sa);
     vnode_unref(vn);
     return r;
 }
@@ -135,16 +164,16 @@ static int64_t sys_accept(struct interrupt_frame *f, uint64_t fd, uint64_t uaddr
 {
     struct vnode *vn, *cvn;
     struct sock *s;
-    uint32_t ip = 0;
-    uint16_t port = 0;
+    struct sock_addr sa;                         /* ধাপ ৩৭থ (আগে uint32_t ip; uint16_t port) */
     int r;
     (void)f; (void)flags; (void)a5; (void)a6;
+    memset(&sa, 0, sizeof(sa));
     if (!(s = get_sock((int)fd, &vn, &r))) return r;
-    r = sock_accept(s, &cvn, &ip, &port);
+    r = sock_accept(s, &cvn, &sa);
     vnode_unref(vn);
     if (r < 0) return r;
     r = install(cvn);
-    if (r >= 0) put_addr(uaddr, ulen, ip, port);
+    if (r >= 0) put_addr(uaddr, ulen, &sa);
     return r;
 }
 
@@ -153,19 +182,18 @@ static int64_t sys_sendto(struct interrupt_frame *f, uint64_t fd, uint64_t ubuf,
 {
     struct vnode *vn;
     struct sock *s;
-    uint32_t ip = 0;
-    uint16_t port = 0;
+    struct sock_addr sa;                         /* ধাপ ৩৭থ */
     void *kbuf;
     int64_t r;
     int ir;
     (void)f;
     if (len > IO_MAX) len = IO_MAX;
     if (!(s = get_sock((int)fd, &vn, &ir))) return ir;
-    if (uaddr && (ir = get_addr(uaddr, alen, &ip, &port)) < 0) { vnode_unref(vn); return ir; }
+    if (uaddr && (ir = get_addr(uaddr, alen, &sa)) < 0) { vnode_unref(vn); return ir; }
     kbuf = kmalloc(len ? len : 1);
     if (!kbuf) { vnode_unref(vn); return -ENOMEM; }
     if (copy_from_user(kbuf, (const void *)(uintptr_t)ubuf, len) < 0) r = -EFAULT;
-    else r = sock_send(s, kbuf, len, (int)flags, uaddr != 0, ip, port);
+    else r = sock_send(s, kbuf, len, (int)flags, uaddr ? &sa : NULL);
     kfree(kbuf);
     vnode_unref(vn);
     return r;
@@ -176,20 +204,20 @@ static int64_t sys_recvfrom(struct interrupt_frame *f, uint64_t fd, uint64_t ubu
 {
     struct vnode *vn;
     struct sock *s;
-    uint32_t ip = 0;
-    uint16_t port = 0;
+    struct sock_addr sa;                         /* ধাপ ৩৭থ */
     void *kbuf;
     int64_t r;
     int ir;
     (void)f;
+    memset(&sa, 0, sizeof(sa));
     if (len > IO_MAX) len = IO_MAX;
     if (!user_range_ok(ubuf, len, 1)) return -EFAULT;
     if (!(s = get_sock((int)fd, &vn, &ir))) return ir;
     kbuf = kmalloc(len ? len : 1);
     if (!kbuf) { vnode_unref(vn); return -ENOMEM; }
-    r = sock_recv(s, kbuf, len, (int)flags, &ip, &port);
+    r = sock_recv(s, kbuf, len, (int)flags, &sa);
     if (r > 0 && copy_to_user((void *)(uintptr_t)ubuf, kbuf, (size_t)r) < 0) r = -EFAULT;
-    if (r >= 0) put_addr(uaddr, ulenp, ip, port);
+    if (r >= 0) put_addr(uaddr, ulenp, &sa);
     kfree(kbuf);
     vnode_unref(vn);
     return r;
@@ -212,12 +240,11 @@ static int64_t do_name(uint64_t fd, uint64_t uaddr, uint64_t ulenp, int peer)
 {
     struct vnode *vn;
     struct sock *s;
-    uint32_t ip;
-    uint16_t port;
+    struct sock_addr sa;                         /* ধাপ ৩৭থ */
     int r;
     if (!(s = get_sock((int)fd, &vn, &r))) return r;
-    r = sock_name(s, peer, &ip, &port);
-    if (r == 0) r = put_addr(uaddr, ulenp, ip, port);
+    r = sock_name(s, peer, &sa);
+    if (r == 0) r = put_addr(uaddr, ulenp, &sa);
     vnode_unref(vn);
     return r;
 }
@@ -279,7 +306,13 @@ static int64_t sys_rozos_netinfo(struct interrupt_frame *f, uint64_t index, uint
 {
     struct rozos_netinfo info;
     int r;
-    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)f; (void)a4; (void)a5; (void)a6;
+    if (a3 == 6) {                               /* ধাপ ৩৭থ: IPv6 তথ্য (পুরোনো প্রোগ্রাম a3 = 0 দেয়) */
+        struct rozos_netinfo6 i6;
+        r = net_get_info6((int)index, &i6);
+        if (r < 0) return r;
+        return copy_to_user((void *)(uintptr_t)uinfo, &i6, sizeof(i6));
+    }
     r = net_get_info((int)index, &info);
     if (r < 0) return r;
     return copy_to_user((void *)(uintptr_t)uinfo, &info, sizeof(info));

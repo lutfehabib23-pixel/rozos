@@ -2,7 +2,9 @@
  *
  * নাম খোঁজার ক্রম: সংখ্যার ঠিকানা ("8.8.8.8") → /etc/hosts → DNS।
  * DNS: /etc/resolv.conf-এর "nameserver" (কার্নেল DHCP থেকে লেখে; না থাকলে 10.0.2.3,
- * QEMU-র DNS), UDP পোর্ট 53-এ A-রেকর্ডের প্রশ্ন, ২ সেকেন্ড অপেক্ষা, ৩ বার চেষ্টা। */
+ * QEMU-র DNS), UDP পোর্ট 53-এ A-রেকর্ডের প্রশ্ন, ২ সেকেন্ড অপেক্ষা, ৩ বার চেষ্টা।
+ * ধাপ ৩৭থ: IPv6 — inet_pton/ntop, AAAA-রেকর্ড, resolv.conf-এর সব nameserver (IPv4 বা IPv6; প্রথমটা আগে),
+ * getaddrinfo AF_INET6 (AF_UNSPEC-এ আগের মতো IPv4, নামের IPv4 না থাকলে তবেই IPv6), if_nametoindex। */
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -66,6 +68,40 @@ int rozos_netconfig(unsigned ip, unsigned mask, unsigned gw, unsigned dns)
     return (int)SC(ROZOS_SYS_NETCONFIG, ip, mask, gw, dns, 0, 0);
 }
 
+/* ধাপ ৩৭থ: IPv6 তথ্য — একই syscall, তৃতীয় মান 6 */
+int rozos_netinfo6(int index, struct rozos_netinfo6 *out)
+{
+    return (int)SC(ROZOS_SYS_NETINFO, index, out, 6, 0, 0, 0);
+}
+
+const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
+const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
+
+/* ধাপ ৩৭থ: interface নম্বর (sin6_scope_id) — কার্নেলের মতো: lo = 1, eth0 = 2, eth1 = 3 … (Linux-এর মতোই) */
+#include <net/if.h>
+unsigned if_nametoindex(const char *name)
+{
+    struct rozos_netinfo ni;
+    int i;
+    if (!name) return 0;
+    if (!strcmp(name, "lo")) return 1;
+    for (i = 0; i < 8 && rozos_netinfo(i, &ni) == 0; i++) {
+        if (!strcmp(ni.name, name)) return (unsigned)i + 2;
+    }
+    errno = ENXIO;
+    return 0;
+}
+
+char *if_indextoname(unsigned index, char *buf)
+{
+    struct rozos_netinfo ni;
+    if (index == 1) { strcpy(buf, "lo"); return buf; }
+    if (index < 2 || rozos_netinfo((int)index - 2, &ni) != 0) { errno = ENXIO; return NULL; }
+    strncpy(buf, ni.name, IF_NAMESIZE - 1);
+    buf[IF_NAMESIZE - 1] = '\0';
+    return buf;
+}
+
 /* ---------- byte order (x86 = little endian) ---------- */
 
 uint16_t htons(uint16_t v) { return (uint16_t)((v >> 8) | (v << 8)); }
@@ -105,9 +141,101 @@ in_addr_t inet_addr(const char *s)
     return inet_aton(s, &a) ? a.s_addr : INADDR_NONE;
 }
 
+/* ধাপ ৩৭থ: IPv6 লেখা (RFC 5952): সবচেয়ে লম্বা শূন্যের সারি (≥ ২ ঘর) "::", ছোট হাতের hex, ::ffff:a.b.c.d */
+static const char *ntop6(const unsigned char *b, char *dst, socklen_t size)
+{
+    char t[INET6_ADDRSTRLEN + 4];
+    int w[8], i, best = -1, bestlen = 0, cur = -1, curlen = 0, n = 0;
+    for (i = 0; i < 8; i++) w[i] = b[2 * i] << 8 | b[2 * i + 1];
+    for (i = 0; i < 8; i++) {
+        if (w[i] == 0) {
+            if (cur < 0) { cur = i; curlen = 0; }
+            if (++curlen > bestlen) { best = cur; bestlen = curlen; }
+        } else {
+            cur = -1;
+        }
+    }
+    if (bestlen < 2) best = -1;
+    if (best == 0 && bestlen == 5 && w[5] == 0xffff) {
+        n = snprintf(t, sizeof t, "::ffff:%u.%u.%u.%u", b[12], b[13], b[14], b[15]);
+    } else {
+        for (i = 0; i < 8; i++) {
+            if (i == best) {
+                n += snprintf(t + n, sizeof t - (size_t)n, "::");
+                i += bestlen - 1;
+                continue;
+            }
+            if (n && t[n - 1] != ':') t[n++] = ':';
+            n += snprintf(t + n, sizeof t - (size_t)n, "%x", w[i]);
+        }
+        t[n] = '\0';
+    }
+    if ((socklen_t)strlen(t) >= size) { errno = ENOSPC; return NULL; }
+    strcpy(dst, t);
+    return dst;
+}
+
+/* ধাপ ৩৭থ: IPv6 পড়া — "::", শেষে IPv4 ("::ffff:1.2.3.4"); % নয় (scope getaddrinfo দেখে) */
+static int pton6(const char *s, unsigned char *out)
+{
+    unsigned char a[16];
+    int n = 0, gap = -1;
+    memset(a, 0, sizeof a);
+    if (s[0] == ':') {
+        if (s[1] != ':') return 0;
+        s++;
+    }
+    while (*s) {
+        if (*s == ':') {
+            if (gap >= 0) return 0;               /* দুবার "::" নয় */
+            gap = n;
+            s++;
+            if (!*s) break;
+            continue;
+        }
+        if (strchr(s, '.') && !strchr(s, ':')) { /* শেষে IPv4 */
+            struct in_addr v4;
+            if (n > 12 || !inet_aton(s, &v4)) return 0;
+            memcpy(a + n, &v4.s_addr, 4);
+            n += 4;
+            break;
+        }
+        {
+            unsigned v = 0;
+            int k = 0;
+            while (isxdigit((unsigned char)*s)) {
+                if (++k > 4) return 0;
+                v = v * 16 + (unsigned)(isdigit((unsigned char)*s) ? *s - '0' : (tolower((unsigned char)*s) - 'a' + 10));
+                s++;
+            }
+            if (!k || n > 14) return 0;
+            a[n++] = (unsigned char)(v >> 8);
+            a[n++] = (unsigned char)v;
+            if (*s == ':') {
+                s++;
+                if (!*s) return 0;                /* শেষে একা ':' নয় */
+                if (*s == ':') continue;          /* "::" — উপরে ধরা হবে */
+            } else if (*s) {
+                return 0;
+            }
+        }
+    }
+    if (gap >= 0) {
+        int tail = n - gap;
+        if (n == 16) return 0;
+        memmove(a + 16 - tail, a + gap, (size_t)tail);
+        memset(a + gap, 0, (size_t)(16 - n));
+    } else if (n != 16) {
+        return 0;
+    }
+    memcpy(out, a, 16);
+    return 1;
+}
+
 const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)
 {
     const unsigned char *b = (const unsigned char *)src;
+    if (af == AF_INET6) return ntop6(b, dst, size);   /* ধাপ ৩৭থ */
     if (af != AF_INET) { errno = EAFNOSUPPORT; return NULL; }
     if (snprintf(dst, size, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]) >= (int)size) {
         errno = ENOSPC;
@@ -125,6 +253,7 @@ char *inet_ntoa(struct in_addr a)
 
 int inet_pton(int af, const char *s, void *dst)
 {
+    if (af == AF_INET6) return pton6(s, (unsigned char *)dst);   /* ধাপ ৩৭থ */
     if (af != AF_INET) { errno = EAFNOSUPPORT; return -1; }
     return inet_aton(s, (struct in_addr *)dst);
 }
@@ -156,7 +285,59 @@ static int lookup_hosts(const char *name, uint32_t *ip)
     return 0;
 }
 
-static uint32_t nameserver(void)
+/* ধাপ ৩৭থ: /etc/hosts-এর IPv6 সারি */
+static int lookup_hosts6(const char *name, unsigned char *ip6)
+{
+    FILE *f = fopen("/etc/hosts", "r");
+    char line[256];
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *save, *addr, *tok;
+        unsigned char a[16];
+        line[strcspn(line, "#\n")] = '\0';
+        addr = strtok_r(line, " \t", &save);
+        if (!addr || !pton6(addr, a)) continue;
+        while ((tok = strtok_r(NULL, " \t", &save))) {
+            if (!strcasecmp(tok, name)) {
+                memcpy(ip6, a, 16);
+                fclose(f);
+                return 1;
+            }
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+/* ধাপ ৩৭থ: resolv.conf-এর সব nameserver (সর্বোচ্চ ৩; IPv4 বা IPv6), লেখার ক্রমে। না থাকলে 10.0.2.3।
+ * আগের nameserver() (নিচে) থাকল — প্রথম IPv4-টা দেয়। */
+struct ns_addr { int v6; unsigned char a[16]; };
+
+static int nameservers(struct ns_addr *ns, int max)
+{
+    FILE *f = fopen("/etc/resolv.conf", "r");
+    char line[128];
+    int n = 0;
+    if (f) {
+        while (n < max && fgets(line, sizeof(line), f)) {
+            char a[64];
+            struct in_addr v4;
+            if (sscanf(line, "nameserver %63s", a) != 1) continue;
+            if (inet_aton(a, &v4)) { ns[n].v6 = 0; memcpy(ns[n].a, &v4.s_addr, 4); n++; }
+            else if (pton6(a, ns[n].a)) { ns[n].v6 = 1; n++; }
+        }
+        fclose(f);
+    }
+    if (n == 0) {
+        uint32_t q = htonl(0x0A000203);           /* 10.0.2.3: QEMU user-mode DNS */
+        ns[0].v6 = 0;
+        memcpy(ns[0].a, &q, 4);
+        n = 1;
+    }
+    return n;
+}
+
+static __attribute__((unused)) uint32_t nameserver(void)   /* ধাপ ৩৭থ: আর ডাকা হয় না (nameservers() নিচে) */
 {
     FILE *f = fopen("/etc/resolv.conf", "r");
     char line[128];
@@ -201,12 +382,15 @@ static int skip_name(const unsigned char *m, int len, int pos)
     return -1;
 }
 
-static int dns_query(const char *name, uint32_t *ip)
+/* ধাপ ৩৭থ: qtype 1 (A, ৪ বাইট) বা 28 (AAAA, ১৬ বাইট); resolv.conf-এর প্রতিটা সার্ভার পালা করে
+ * (মোট চেষ্টা = max(৩, সার্ভারের সংখ্যা); একটা সার্ভার হলে আগের মতোই ৩ বার)।
+ * আগে: dns_query(name, uint32_t *ip) — শুধু A, শুধু nameserver()-এর IPv4 সার্ভার */
+static int dns_query_t(const char *name, int qtype, unsigned char *out)
 {
     unsigned char q[512], r[512];
-    struct sockaddr_in ns;
+    struct ns_addr nsl[3];
     struct timeval tv;
-    int fd, qlen, n, tries;
+    int fd = -1, qlen, n, tries, nns, ntries, alen = qtype == 28 ? 16 : 4;
     uint16_t id = (uint16_t)(rozos_now_ms() ^ getpid());
 
     memset(q, 0, 12);
@@ -217,22 +401,36 @@ static int dns_query(const char *name, uint32_t *ip)
     n = encode_name(name, q + 12, (int)sizeof(q) - 16);
     if (n < 0) return EAI_NONAME;
     qlen = 12 + n;
-    q[qlen++] = 0; q[qlen++] = 1;                 /* type A */
+    q[qlen++] = 0; q[qlen++] = (unsigned char)qtype;   /* type A (1) বা AAAA (28) */
     q[qlen++] = 0; q[qlen++] = 1;                 /* class IN */
 
-    fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return EAI_SYSTEM;
+    nns = nameservers(nsl, 3);
+    ntries = nns > 3 ? nns : 3;
     tv.tv_sec = 2;
     tv.tv_usec = 0;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    memset(&ns, 0, sizeof(ns));
-    ns.sin_family = AF_INET;
-    ns.sin_port = htons(53);
-    ns.sin_addr.s_addr = nameserver();
 
-    for (tries = 0; tries < 3; tries++) {
+    for (tries = 0; tries < ntries; tries++) {
         int pos, an, i;
-        if (sendto(fd, q, (size_t)qlen, 0, (struct sockaddr *)&ns, sizeof(ns)) < 0) break;
+        const struct ns_addr *srv = &nsl[tries % nns];
+        struct sockaddr_in ns4;
+        struct sockaddr_in6 ns6;
+        if (fd >= 0) close(fd);
+        fd = socket(srv->v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) continue;                     /* এই ধরনের socket নেই — পরের সার্ভার */
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        if (srv->v6) {
+            memset(&ns6, 0, sizeof(ns6));
+            ns6.sin6_family = AF_INET6;
+            ns6.sin6_port = htons(53);
+            memcpy(&ns6.sin6_addr, srv->a, 16);
+            if (sendto(fd, q, (size_t)qlen, 0, (struct sockaddr *)&ns6, sizeof(ns6)) < 0) continue;
+        } else {
+            memset(&ns4, 0, sizeof(ns4));
+            ns4.sin_family = AF_INET;
+            ns4.sin_port = htons(53);
+            memcpy(&ns4.sin_addr.s_addr, srv->a, 4);
+            if (sendto(fd, q, (size_t)qlen, 0, (struct sockaddr *)&ns4, sizeof(ns4)) < 0) continue;
+        }
         n = (int)recv(fd, r, sizeof(r), 0);
         if (n < 12) continue;                     /* সময় শেষ — আবার */
         if (r[0] != q[0] || r[1] != q[1]) continue;
@@ -249,8 +447,8 @@ static int dns_query(const char *name, uint32_t *ip)
             type = (r[pos] << 8) | r[pos + 1];
             rdlen = (r[pos + 8] << 8) | r[pos + 9];
             pos += 10;
-            if (type == 1 && rdlen == 4 && pos + 4 <= n) {      /* A রেকর্ড (CNAME পার হয়ে) */
-                memcpy(ip, r + pos, 4);
+            if (type == qtype && rdlen == alen && pos + alen <= n) {   /* A/AAAA রেকর্ড (CNAME পার হয়ে) */
+                memcpy(out, r + pos, (size_t)alen);
                 close(fd);
                 return 0;
             }
@@ -259,8 +457,13 @@ static int dns_query(const char *name, uint32_t *ip)
         close(fd);
         return EAI_NONAME;
     }
-    close(fd);
+    if (fd >= 0) close(fd);
     return EAI_AGAIN;
+}
+
+static int dns_query(const char *name, uint32_t *ip)
+{
+    return dns_query_t(name, 1, (unsigned char *)ip);
 }
 
 static int resolve(const char *name, uint32_t *ip)
@@ -270,6 +473,15 @@ static int resolve(const char *name, uint32_t *ip)
     if (!strcasecmp(name, "localhost")) { *ip = htonl(INADDR_LOOPBACK); return 0; }
     if (lookup_hosts(name, ip)) return 0;
     return dns_query(name, ip);
+}
+
+/* ধাপ ৩৭থ: নাম → IPv6 (সংখ্যা, "localhost" = ::1, /etc/hosts, DNS AAAA) */
+static int resolve6(const char *name, unsigned char *ip6)
+{
+    if (pton6(name, ip6)) return 0;
+    if (!strcasecmp(name, "localhost")) { memcpy(ip6, &in6addr_loopback, 16); return 0; }
+    if (lookup_hosts6(name, ip6)) return 0;
+    return dns_query_t(name, 28, ip6);
 }
 
 struct hostent *gethostbyname(const char *name)
@@ -296,6 +508,9 @@ struct hostent *gethostbyname(const char *name)
     return &he;
 }
 
+/* ধাপ ৩৭থ: AF_INET6 ও AF_UNSPEC-এ IPv6। AF_UNSPEC-এ আগের মতোই আগে IPv4 — নামের IPv4 না থাকলে (NONAME) তবেই
+ * AAAA (এতে পুরোনো প্রোগ্রামের আচরণ আর গতি বদলায় না)। সংখ্যার IPv6 ("::1", "fe80::1%eth0") সরাসরি।
+ * আগে: hints-এ AF_INET ছাড়া কিছু হলে EAI_FAMILY। */
 int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints,
                 struct addrinfo **res)
 {
@@ -303,9 +518,12 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
     struct sockaddr_in *sa;
     uint32_t ip = 0;
     long port = 0;
-    int r;
+    int r, fam = hints ? hints->ai_family : AF_UNSPEC, use6 = 0;
+    unsigned char ip6[16];
+    unsigned scope = 0;
 
-    if (hints && hints->ai_family != AF_UNSPEC && hints->ai_family != AF_INET) return EAI_FAMILY;
+    if (fam != AF_UNSPEC && fam != AF_INET && fam != AF_INET6) return EAI_FAMILY;
+    if (fam == AF_INET6) use6 = 1;
     if (service) {
         char *end;
         port = strtol(service, &end, 10);
@@ -317,27 +535,66 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
         }
     }
     if (node) {
-        if (hints && (hints->ai_flags & AI_NUMERICHOST)) {
-            struct in_addr a;
-            if (!inet_aton(node, &a)) return EAI_NONAME;
-            ip = a.s_addr;
-        } else if ((r = resolve(node, &ip)) != 0) {
-            return r;
+        char host[INET6_ADDRSTRLEN + IF_NAMESIZE + 2];
+        const char *pct = strchr(node, '%');
+        struct in_addr a;
+        /* সংখ্যার IPv6, শেষে "%eth0" বা "%2" (link-local-এর কার্ড) থাকতে পারে */
+        if (strlen(node) < sizeof(host)) {
+            strcpy(host, node);
+            if (pct) host[pct - node] = '\0';
+        } else {
+            host[0] = '\0';
         }
+        if (host[0] && pton6(host, ip6)) {
+            if (fam == AF_INET) return EAI_NONAME;
+            use6 = 1;
+            if (pct) {
+                char *end;
+                scope = (unsigned)strtoul(pct + 1, &end, 10);
+                if (*end || end == pct + 1) scope = if_nametoindex(pct + 1);
+                if (!scope) return EAI_NONAME;
+            }
+        } else if (inet_aton(node, &a)) {
+            if (fam == AF_INET6) return EAI_NONAME;
+            ip = a.s_addr;
+        } else if (hints && (hints->ai_flags & AI_NUMERICHOST)) {
+            return EAI_NONAME;
+        } else if (use6) {
+            if ((r = resolve6(node, ip6)) != 0) return r;
+        } else if ((r = resolve(node, &ip)) != 0) {
+            if (r != EAI_NONAME || fam == AF_INET || resolve6(node, ip6) != 0) return r;
+            use6 = 1;                            /* নামের শুধু IPv6 আছে */
+        }
+    } else if (use6) {
+        memcpy(ip6, (hints && (hints->ai_flags & AI_PASSIVE)) ? &in6addr_any : &in6addr_loopback, 16);
     } else {
         ip = (hints && (hints->ai_flags & AI_PASSIVE)) ? INADDR_ANY : htonl(INADDR_LOOPBACK);
     }
-    ai = (struct addrinfo *)calloc(1, sizeof(*ai) + sizeof(*sa));
-    if (!ai) return EAI_MEMORY;
-    sa = (struct sockaddr_in *)(ai + 1);
-    sa->sin_family = AF_INET;
-    sa->sin_port = htons((uint16_t)port);
-    sa->sin_addr.s_addr = ip;
-    ai->ai_family = AF_INET;
+    if (use6) {
+        struct sockaddr_in6 *s6;
+        ai = (struct addrinfo *)calloc(1, sizeof(*ai) + sizeof(*s6));
+        if (!ai) return EAI_MEMORY;
+        s6 = (struct sockaddr_in6 *)(ai + 1);
+        s6->sin6_family = AF_INET6;
+        s6->sin6_port = htons((uint16_t)port);
+        memcpy(&s6->sin6_addr, ip6, 16);
+        s6->sin6_scope_id = scope;
+        ai->ai_family = AF_INET6;
+        ai->ai_addrlen = sizeof(*s6);
+        ai->ai_addr = (struct sockaddr *)s6;
+    } else {
+        ai = (struct addrinfo *)calloc(1, sizeof(*ai) + sizeof(*sa));
+        if (!ai) return EAI_MEMORY;
+        sa = (struct sockaddr_in *)(ai + 1);
+        sa->sin_family = AF_INET;
+        sa->sin_port = htons((uint16_t)port);
+        sa->sin_addr.s_addr = ip;
+        ai->ai_family = AF_INET;
+        ai->ai_addrlen = sizeof(*sa);
+        ai->ai_addr = (struct sockaddr *)sa;
+    }
     ai->ai_socktype = hints && hints->ai_socktype ? hints->ai_socktype : SOCK_STREAM;
     ai->ai_protocol = hints ? hints->ai_protocol : 0;
-    ai->ai_addrlen = sizeof(*sa);
-    ai->ai_addr = (struct sockaddr *)sa;
     if (node && hints && (hints->ai_flags & AI_CANONNAME)) ai->ai_canonname = strdup(node);
     *res = ai;
     return 0;
@@ -369,11 +626,28 @@ const char *gai_strerror(int err)
 }
 
 /* ধাপ ৩২ক: getnameinfo — ঠিকানা → লেখা। শুধু সংখ্যায় (rozOS-এ reverse DNS নেই): নাম চাইলেও
- * সংখ্যা দেয়, শুধু NI_NAMEREQD দিলে EAI_NONAME। IPv4 (AF_INET)। */
+ * সংখ্যা দেয়, শুধু NI_NAMEREQD দিলে EAI_NONAME। IPv4 (AF_INET)। ধাপ ৩৭থ: AF_INET6-ও ("fe80::1%eth0")। */
 int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
                 char *serv, socklen_t servlen, int flags)
 {
     const struct sockaddr_in *in = (const struct sockaddr_in *)sa;
+    if (sa && sa->sa_family == AF_INET6 && salen >= (socklen_t)sizeof(struct sockaddr_in6)) {
+        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)sa;
+        if (host && hostlen) {
+            char ifn[IF_NAMESIZE];
+            if (flags & NI_NAMEREQD) return EAI_NONAME;
+            if (!inet_ntop(AF_INET6, &in6->sin6_addr, host, hostlen)) return EAI_SYSTEM;
+            if (in6->sin6_scope_id && IN6_IS_ADDR_LINKLOCAL(&in6->sin6_addr)) {
+                size_t l = strlen(host);
+                if (!if_indextoname(in6->sin6_scope_id, ifn)) snprintf(ifn, sizeof ifn, "%u", in6->sin6_scope_id);
+                if (snprintf(host + l, hostlen - l, "%%%s", ifn) >= (int)(hostlen - l)) return EAI_SYSTEM;
+            }
+        }
+        if (serv && servlen) {
+            if (snprintf(serv, servlen, "%u", (unsigned)ntohs(in6->sin6_port)) >= (int)servlen) return EAI_SYSTEM;
+        }
+        return 0;
+    }
     if (!sa || salen < (socklen_t)sizeof(struct sockaddr_in) || sa->sa_family != AF_INET) return EAI_FAMILY;
     if (host && hostlen) {
         if (flags & NI_NAMEREQD) return EAI_NONAME;

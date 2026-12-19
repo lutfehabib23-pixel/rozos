@@ -48,6 +48,7 @@
 #define STATUS_LU    (1u << 1)            /* link up */
 #define RCTL_EN      (1u << 1)
 #define RCTL_BAM     (1u << 15)           /* broadcast গ্রহণ */
+#define RCTL_MPE     (1u << 4)            /* ধাপ ৩৭থ: সব multicast গ্রহণ (IPv6-এর 33:33:… — RA, ND) */
 #define RCTL_SECRC   (1u << 26)           /* CRC বাদ দিয়ে দেওয়া */
 #define TCTL_EN      (1u << 1)
 #define TCTL_PSP     (1u << 3)
@@ -254,7 +255,8 @@ static int setup_card(struct e1000 *e)
     wr(e, REG_RDH, 0);
     wr(e, REG_RDT, NUM_RX - 1);
     e->rx_next = 0;
-    wr(e, REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);   /* BSIZE 00 = 2048 */
+    /* ধাপ ৩৭থ: + RCTL_MPE (আগে RCTL_EN | RCTL_BAM | RCTL_SECRC) — নইলে কার্ড IPv6 multicast ফেলে দেয় */
+    wr(e, REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_MPE | RCTL_SECRC);   /* BSIZE 00 = 2048 */
 
     wr(e, REG_TDBAL, (uint32_t)tx_phys);
     wr(e, REG_TDBAH, (uint32_t)(tx_phys >> 32));
