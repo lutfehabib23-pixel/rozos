@@ -359,6 +359,31 @@ static int decode_all(llama_context *c, const std::vector<llama_token> &t)
     return r;
 }
 
+// ধাপ ৩৭ঢ: Gemma 4-এর চ্যাট ফরম্যাট — llama.cpp-এর C API (llama_chat_apply_template) এটা চেনে না
+// ("<start_of_turn>" শুধু Gemma 2/3), তাই −1 আর "chat template failed"। ফরম্যাট llama.cpp-এর
+// models/templates/google-gemma-4-31B-it.jinja থেকে (thinking বন্ধ, tool নেই); <bos> লেখা নয় — tokenize নিজে দেয়।
+static std::string trim_ws(const std::string &x)
+{
+    size_t a = x.find_first_not_of(" \t\r\n"), b = x.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : x.substr(a, b - a + 1);
+}
+
+static std::string gemma4_prompt(const std::vector<llama_chat_message> &msgs)
+{
+    std::string out;
+    size_t i = 0;
+    if (!msgs.empty() && (!strcmp(msgs[0].role, "system") || !strcmp(msgs[0].role, "developer"))) {
+        out += "<|turn>system\n" + trim_ws(msgs[0].content) + "<turn|>\n";
+        i = 1;
+    }
+    for (; i < msgs.size(); i++) {
+        std::string role = !strcmp(msgs[i].role, "assistant") ? "model" : msgs[i].role;
+        out += "<|turn>" + role + "\n" + trim_ws(msgs[i].content) + "<turn|>\n";
+    }
+    out += "<|turn>model\n<|channel>thought\n<channel|>";
+    return out;
+}
+
 static std::string apply_template(const std::vector<llama_chat_message> &msgs)
 {
     const char *tmpl = llama_model_chat_template(model, nullptr);
@@ -370,6 +395,15 @@ static std::string apply_template(const std::vector<llama_chat_message> &msgs)
     if (n > (int)buf.size()) {
         buf.resize((size_t)n + 1);
         n = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), true, buf.data(), (int32_t)buf.size());
+    }
+    if (n < 0) {                                   // ধাপ ৩৭ঢ: llama.cpp চেনে না
+        if (strstr(tmpl, "<|turn>")) return gemma4_prompt(msgs);
+        logmsg("unknown chat template - using chatml");
+        n = llama_chat_apply_template("chatml", msgs.data(), msgs.size(), true, buf.data(), (int32_t)buf.size());
+        if (n > (int)buf.size()) {
+            buf.resize((size_t)n + 1);
+            n = llama_chat_apply_template("chatml", msgs.data(), msgs.size(), true, buf.data(), (int32_t)buf.size());
+        }
     }
     if (n < 0) return "";
     return std::string(buf.data(), (size_t)n);

@@ -18,7 +18,15 @@ one to see its name:
   (+)  new chat (Ctrl+N)            trash   delete a chat (on hover)
   model name at the top: choose a downloaded model, or download one
        (a progress bar shows the download), stop the engine
-  copy icons: the whole chat (top), one answer (under it, on hover)
+  copy icons: the whole chat (top), one answer (under it, on hover),
+       and one piece of code (the corner of each code box)
+Phase 37n: opening the window loads no model - it lists the downloaded
+models ("Choose a model", the last used first); a model is loaded only
+when you click one. If the engine already runs, its model is shown. If a
+model cannot be loaded, the reason is shown under the list. Code in an
+answer (```c ... ```) is drawn in a box with a fixed-width font; its
+copy icon copies just that code, exactly as written.
+Gemma 4 models (gemma4-e2b, your own Gemma 4 .gguf) work since phase 37n.
   microphone: speak, click again - the words go into the message
        (needs the whisper package)
   arrow: send (Enter; Shift+Enter = new line); X: stop the answer (Esc)
@@ -76,7 +84,8 @@ ROZAI_EMBED_SEARCH, v, n) (phase 37d: always the search model - see
 [[rozsearch]]), rozai_is_embed_model(file), rozai_ocr(path, buf, size)
 (phase 37e: text in a picture or PDF, [[rozocr]]), rozai_info, rozai_load
 (another model), rozai_transcribe (speech -> text with the whisper
-package), rozai_stop. All in /usr/include/rozai.h. Even programs built
+package), rozai_stop, rozai_running (phase 37n: 1 if the engine runs -
+it does not start it). All in /usr/include/rozai.h. Even programs built
 with tcc can use it - the engine does the heavy work.
 
 == Coming next ==

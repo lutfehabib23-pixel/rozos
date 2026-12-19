@@ -68,6 +68,8 @@ int   rozai_ocr(const char *path, char *out, size_t out_size);
 
 /* ইঞ্জিন বন্ধ (RAM ছাড়ে) — পরের ডাকে আবার চালু হয় */
 int   rozai_stop(void);
+/* ৩৭ঢ: 1 = ইঞ্জিন এখন চলছে (সংযোগ করে দেখা; চালু করে না), 0 = নয় */
+int   rozai_running(void);
 
 /* শেষ ভুলের কারণ (ইংরেজি এক লাইন) */
 const char *rozai_error(void);

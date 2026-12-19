@@ -20,7 +20,7 @@ set -euo pipefail
 
 TAG=b13458
 VERSION=0.$TAG               # llama.cpp-র নিজের সংস্করণ নম্বর নেই — build নম্বর
-PKGREL=3                     # ধাপ ৩৭ঘ: খোঁজার মডেলের আলাদা জায়গা + rozsearch; ৩৭ঙ: rozsearch ছবি/PDF-এর লেখা পড়ে
+PKGREL=4                     # ধাপ ৩৭ঘ: খোঁজার মডেলের আলাদা জায়গা + rozsearch; ৩৭ঙ: rozsearch ছবি/PDF-এর লেখা পড়ে; ৩৭ঢ: Gemma 4-এর চ্যাট ফরম্যাট
 COMMIT=611fd6b581083b87cd1d6eac6c2c5e4d06973513
 URL=https://github.com/ggml-org/llama.cpp.git
 SRC=ports/packages/src/llama.cpp-$TAG

@@ -334,6 +334,16 @@ int rozai_load(const char *model)
     return ok;
 }
 
+/* ৩৭ঢ: ইঞ্জিন চলছে কিনা — সংযোগ করে দেখা (চালু করে না)। rozOS-এর Unix socket ফাইলসিস্টেমে ফাইল বানায় না,
+ * তাই access("/tmp/.rozai") সবসময় "নেই" বলত — `rozai use` তখন চলমান ইঞ্জিনে নতুন মডেল লোডই করাত না */
+int rozai_running(void)
+{
+    int fd = try_connect();
+    if (fd < 0) return 0;
+    close(fd);
+    return 1;
+}
+
 int rozai_stop(void)
 {
     int fd;

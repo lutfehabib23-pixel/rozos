@@ -229,12 +229,13 @@ static int cmd_use(const char *what)
         for (i = 0; i < n; i++) if (!strcmp(what, e[i].id) && rozai_is_embed_model(e[i].file)) emb = 1;
         if (emb) { fprintf(stderr, "rozai: %s is the search model (rozsearch uses it by itself), not a chat model\n", what); return 1; }
     }
+    {   /* ধাপ ৩৭ঢ: ইঞ্জিন চলছে — আগে লোড; ব্যর্থ হলে (ইঞ্জিন আগেরটা ফিরিয়ে আনে) conf বদলায় না আর ফল 1।
+         * আগে conf আগে লেখা হতো আর ব্যর্থতাতেও 0 — জানালা ভাবত বদলেছে, অথচ ইঞ্জিনে পুরোনো মডেল */
+        int fd_running = rozai_running();         /* ৩৭ঢ: access()-এ socket দেখা যায় না */
+        if (fd_running && rozai_load(what) < 0) { fprintf(stderr, "rozai: %s\n", rozai_error()); return 1; }
+    }
     if (conf_set("model", what) < 0) { fprintf(stderr, "rozai: cannot write ~/.config/rozai.conf\n"); return 1; }
     printf("model: %s\n", what);
-    {
-        int fd_running = access(ROZAI_SOCKET, F_OK) == 0;
-        if (fd_running && rozai_load(what) < 0) fprintf(stderr, "rozai: %s\n", rozai_error());
-    }
     return 0;
 }
 

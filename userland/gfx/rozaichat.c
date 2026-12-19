@@ -41,7 +41,9 @@ struct msg {
     char *disp;                           /* দেখানোর লেখা (** ছাড়া) */
     size_t wrap_len;
     int wrap_w, nlines, maxw, *ls, *ll;
+    unsigned char *lk;                    /* ৩৭ঢ: লাইনের ধরন — LK_* (কোড-বাক্স) */
 };
+enum { LK_TEXT, LK_FENCE, LK_CODE, LK_END };   /* ৩৭ঢ: লেখা, ```ভাষা (মাথা), কোড, ``` (শেষ) */
 
 static struct msg msgs[MAXMSG];
 static int nmsg;
@@ -51,7 +53,8 @@ enum { JOB_NONE, JOB_CHAT, JOB_INFO, JOB_USE, JOB_TRANSCRIBE };
 static volatile int job, job_done, stop_gen, dirty;
 static char job_arg[512], job_err[300];
 static char model_name[300] = "", status_line[300] = "";
-static int engine_ok = -1;                /* -1 অজানা, 0 নেই/ভুল, 1 চলছে */
+static int engine_ok = -1;                /* -1 অজানা, 0 নেই/ভুল, 1 চলছে, -2 (৩৭ঢ) মডেল বাছাইয়ের অপেক্ষা */
+#define ENGINE_CHOOSE (-2)
 static char input[INPUT_MAX];
 
 static char chat_file[512];               /* এখনকার কথোপকথনের ফাইল ("" = এখনো রাখা হয়নি) */
@@ -85,7 +88,7 @@ static void mkdirs(const char *path)
 
 static void msg_free(struct msg *m)
 {
-    free(m->text); free(m->disp); free(m->ls); free(m->ll);
+    free(m->text); free(m->disp); free(m->ls); free(m->ll); free(m->lk);
     memset(m, 0, sizeof(*m));
 }
 
@@ -150,6 +153,100 @@ static int downloaded(const char *file)
     struct stat st;
     snprintf(p, sizeof(p), MODELS_DIR "/%s", file);
     return stat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+/* ---------- ধাপ ৩৭ঢ: খোলার সময় মডেল লোড নয় — বসানো চ্যাট-মডেলের তালিকা, বাছলে তবেই লোড ---------- */
+
+#define MAXCHOICE 24
+static char choice_id[MAXCHOICE][256], choice_label[MAXCHOICE][320];
+static int nchoice;
+
+static void conf_model(char *out, size_t size)   /* ~/.config/rozai.conf-এর model= (শেষবার বাছা) */
+{
+    char p[512], line[600];
+    FILE *f;
+    out[0] = '\0';
+    snprintf(p, sizeof(p), "%s/.config/rozai.conf", home());
+    f = fopen(p, "r");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        if (!strncmp(line, "model=", 6)) {
+            snprintf(out, size, "%s", line + 6);
+            out[strcspn(out, "\r\n")] = '\0';
+        }
+    }
+    fclose(f);
+}
+
+static int same_model(const char *a, const char *b)   /* "x" আর "x.gguf" একই */
+{
+    size_t la = strlen(a), lb = strlen(b);
+    if (la > 5 && !strcmp(a + la - 5, ".gguf")) la -= 5;
+    if (lb > 5 && !strcmp(b + lb - 5, ".gguf")) lb -= 5;
+    return la == lb && !strncmp(a, b, la);
+}
+
+static void add_choice(const char *id, const char *label, const char *last)
+{
+    int k, first = last[0] && same_model(id, last);
+    if (nchoice >= MAXCHOICE) return;
+    if (first) {                                  /* শেষবারেরটা সবার আগে */
+        for (k = nchoice; k > 0; k--) {
+            memcpy(choice_id[k], choice_id[k - 1], sizeof(choice_id[0]));
+            memcpy(choice_label[k], choice_label[k - 1], sizeof(choice_label[0]));
+        }
+        k = 0;
+    } else {
+        k = nchoice;
+    }
+    snprintf(choice_id[k], sizeof(choice_id[k]), "%s", id);
+    snprintf(choice_label[k], sizeof(choice_label[k]), "%s%s", label, first ? "   (last used)" : "");
+    nchoice++;
+}
+
+static void build_choices(void)
+{
+    char last[256], l[320];
+    int k, known;
+    DIR *dir;
+    struct dirent *e;
+    nchoice = 0;
+    load_catalog();
+    conf_model(last, sizeof(last));
+    for (k = 0; k < ncat; k++) {
+        if (rozai_is_embed_model(cat[k].file) || !downloaded(cat[k].file)) continue;
+        snprintf(l, sizeof(l), "%s  -  %s", cat[k].id, cat[k].desc);
+        add_choice(cat[k].id, l, last);
+    }
+    dir = opendir(MODELS_DIR);                    /* তালিকার বাইরের নিজের .gguf */
+    while (dir && (e = readdir(dir))) {
+        size_t n = strlen(e->d_name);
+        if (n < 6 || strcmp(e->d_name + n - 5, ".gguf") || rozai_is_embed_model(e->d_name)) continue;
+        for (known = 0, k = 0; k < ncat; k++) if (!strcmp(cat[k].file, e->d_name)) known = 1;
+        if (!known && downloaded(e->d_name)) add_choice(e->d_name, e->d_name, last);
+    }
+    if (dir) closedir(dir);
+}
+
+/* বাছাইয়ের অবস্থা: ইঞ্জিন চালু না করে — বসানো না থাকলে / মডেল না থাকলে আগের মতো সেই বার্তা */
+static void enter_choose(void)
+{
+    job_err[0] = '\0';
+    if (access("/usr/bin/rozaid", X_OK) != 0) {
+        engine_ok = 0;
+        snprintf(job_err, sizeof(job_err), "the AI engine is not installed - run: rozpkg install llama");
+        snprintf(model_name, sizeof(model_name), "AI engine not installed");
+        return;
+    }
+    build_choices();
+    if (!nchoice) {
+        engine_ok = 0;
+        snprintf(job_err, sizeof(job_err), "no model downloaded yet - run: rozai pull gemma3-4b   (rozai models = the list)");
+        snprintf(model_name, sizeof(model_name), "no model yet");
+        return;
+    }
+    engine_ok = ENGINE_CHOOSE;
+    snprintf(model_name, sizeof(model_name), "Choose a model");
 }
 
 static void chats_dir(char *out, size_t size) { snprintf(out, size, "%s/.local/share/rozai/chats", home()); }
@@ -280,13 +377,28 @@ static void *worker(void *arg)
             engine_ok = 1;
         }
     } else if (j == JOB_USE) {
-        char cmd[700];
-        snprintf(cmd, sizeof(cmd), "/bin/rozai use '%s' >/dev/null 2>&1", job_arg);
-        if (system(cmd) != 0) snprintf(job_err, sizeof(job_err), "could not switch to %s", job_arg);
-        else if (rozai_info(model_name, sizeof(model_name), NULL) == 0) {
+        /* ৩৭ঢ: `rozai use`-এর আসল ভুল-বার্তা ধরা (আগে >/dev/null — লোড ব্যর্থ হলেও চুপ, ইঞ্জিনে পুরোনো মডেল থাকত);
+         * তারপর সবসময় info — মাথায় যে মডেল সত্যি লোড আছে তার নাম (ইঞ্জিন না চললে এখানেই চালু হয়ে লোড) */
+        char cmd[700], line[400], last[400] = "";
+        FILE *pf;
+        int rc = -1;
+        /* ইঞ্জিন চালু (না চললে) `rozai info`-এ — একক-থ্রেডের প্রসেস থেকে fork, জানালার থ্রেড থেকে নয়
+         * (QEMU-তে জানালা থেকে চালু করতে একবার ইঞ্জিন ওঠেনি) */
+        snprintf(cmd, sizeof(cmd), "/bin/rozai use '%s' 2>&1 && /bin/rozai info 2>&1", job_arg);
+        pf = popen(cmd, "r");
+        if (pf) {
+            while (fgets(line, sizeof(line), pf))
+                if (!strncmp(line, "rozai: ", 7)) { snprintf(last, sizeof(last), "%s", line + 7); last[strcspn(last, "\n")] = '\0'; }
+            rc = pclose(pf);
+        }
+        if (rc != 0 || last[0]) snprintf(job_err, sizeof(job_err), "%s", last[0] ? last : "could not switch the model");
+        if (rozai_info(model_name, sizeof(model_name), NULL) == 0) {
             char *bar = strchr(model_name, '|');
             if (bar) { while (bar > model_name && bar[-1] == ' ') bar--; *bar = '\0'; }
             engine_ok = 1;
+        } else {
+            if (!job_err[0]) snprintf(job_err, sizeof(job_err), "%s", rozai_error());
+            engine_ok = 0;
         }
     } else if (j == JOB_TRANSCRIBE) {
         static char text[4096];
@@ -356,6 +468,11 @@ static void finish_job(void)
     } else if (j == JOB_INFO && engine_ok == 0) {
         status_line[0] = '\0';                    /* কারণ মাঝখানেই দেখানো (খালি কথোপকথনে) */
         if (nmsg) snprintf(status_line, sizeof(status_line), "%s", job_err);
+    } else if (j == JOB_USE && engine_ok == 0) {     /* ৩৭ঢ: লোড হলো না — আবার বাছাই, কারণ নিচে */
+        char why[300];
+        snprintf(why, sizeof(why), "%s", job_err);
+        enter_choose();
+        snprintf(status_line, sizeof(status_line), "%s", why);
     } else if (j == JOB_INFO || j == JOB_USE || j == JOB_TRANSCRIBE) {
         if (job_err[0]) snprintf(status_line, sizeof(status_line), "%s", job_err);
         else status_line[0] = '\0';
@@ -370,6 +487,10 @@ static void send_input(void)
     n = strlen(s);
     while (n && (s[n - 1] == ' ' || s[n - 1] == '\n')) s[--n] = '\0';
     if (!*s || job != JOB_NONE) return;
+    if (engine_ok == ENGINE_CHOOSE) {                /* ৩৭ঢ: আগে মডেল (লেখা থাকে) */
+        snprintf(status_line, sizeof(status_line), "choose a model first - click \"Choose a model\" at the top");
+        return;
+    }
     pthread_mutex_lock(&mu);
     msg_add(1, s);
     msg_add(0, "");
@@ -440,14 +561,19 @@ static void start_pull(int k)
 
 static int utf8_len(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4; }
 
-static int width_of(const char *s, int n)
+static int width_of_f(gfx_font *f, const char *s, int n)   /* ৩৭ঢ: ফন্ট বেছে (কোডে সমান-চওড়া) */
 {
     static char buf[2048];
     if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
     memcpy(buf, s, (size_t)n);
     buf[n] = '\0';
-    return gfx_text_width(NULL, buf);
+    return gfx_text_width(f, buf);
 }
+
+static int width_of(const char *s, int n) { return width_of_f(NULL, s, n); }
+
+/* ৩৭ঢ: লাইন ``` দিয়ে শুরু (কোড-বাক্সের সীমা) */
+static int is_fence(const char *line) { return line[0] == '`' && line[1] == '`' && line[2] == '`'; }
 
 /* দেখানোর লেখা: **মোটা** চিহ্ন বাদ; ভাঙা UTF-8 আর নিয়ন্ত্রণ-অক্ষর বাদ (tab = ৪ ফাঁকা); শেষে অর্ধেক-আসা অক্ষর
  * (উত্তর আসার মাঝে একটা বাংলা অক্ষরের বাইট দুই টুকরোয় আসতে পারে) পরের টুকরো পর্যন্ত দেখানো নয় */
@@ -456,10 +582,13 @@ static char *make_disp(const char *t)
     size_t n = strlen(t);
     char *d = (char *)malloc(n * 4 + 1), *o = d;
     if (!d) return NULL;
+    int in_code = 0, bol = 1;                     /* ৩৭ঢ: কোড-বাক্সের ভেতরে ** মোছা নয় (char **argv) */
     while (*t) {
         unsigned char c = (unsigned char)*t;
-        if (t[0] == '*' && t[1] == '*') { t += 2; continue; }
-        if (c == '\n') { *o++ = *t++; continue; }
+        if (bol && is_fence(t)) in_code = !in_code;
+        bol = 0;
+        if (!in_code && t[0] == '*' && t[1] == '*') { t += 2; continue; }
+        if (c == '\n') { *o++ = *t++; bol = 1; continue; }
         if (c == '\t') { memcpy(o, "    ", 4); o += 4; t++; continue; }
         if (c < 0x20 || c == 0x7F) { t++; continue; }
         if (c < 0x80) { *o++ = *t++; continue; }
@@ -481,26 +610,35 @@ static char *make_disp(const char *t)
 
 static void wrap_msg(struct msg *m, int w)
 {
-    int cap = 64, pos = 0, n;
+    int cap = 64, pos = 0, n, kind = LK_TEXT, in_code = 0;   /* ৩৭ঢ: কোড-বাক্স */
+    gfx_font *mono = gfx_font_mono();
     const char *t;
     if (m->disp && m->wrap_w == w && m->wrap_len == m->len) return;
-    free(m->disp); free(m->ls); free(m->ll);
+    free(m->disp); free(m->ls); free(m->ll); free(m->lk);
     m->disp = make_disp(m->text ? m->text : "");
     m->ls = (int *)malloc(sizeof(int) * (size_t)cap);
     m->ll = (int *)malloc(sizeof(int) * (size_t)cap);
+    m->lk = (unsigned char *)malloc((size_t)cap);
     m->nlines = 0;
     m->maxw = 0;
     m->wrap_w = w;
     m->wrap_len = m->len;
-    if (!m->disp || !m->ls || !m->ll) return;
+    if (!m->disp || !m->ls || !m->ll || !m->lk) return;
     t = m->disp;
     n = (int)strlen(t);
     while (pos <= n) {
-        int start = pos, i = pos, last_sp = -1, end = -1, next = -1;
+        int start = pos, i = pos, last_sp = -1, end = -1, next = -1, wl;
+        gfx_font *wf;
+        if (start == 0 || t[start - 1] == '\n') {   /* ৩৭ঢ: নতুন লাইন — ``` হলে বাক্সের মাথা/শেষ */
+            if (is_fence(t + start)) { kind = in_code ? LK_END : LK_FENCE; in_code = !in_code; }
+            else kind = in_code ? LK_CODE : LK_TEXT;
+        }
+        wf = kind == LK_CODE ? mono : NULL;          /* কোড সমান-চওড়া ফন্টে, বাক্সের ভেতরের ফাঁক বাদে */
+        wl = kind == LK_CODE ? w - 24 : w;
         while (i < n && t[i] != '\n') {
             int cl = utf8_len((unsigned char)t[i]);
             if (t[i] == ' ') {
-                if (width_of(t + start, i - start) > w) break;
+                if (width_of_f(wf, t + start, i - start) > wl) break;
                 last_sp = i;
             }
             i += cl;
@@ -511,12 +649,12 @@ static void wrap_msg(struct msg *m, int w)
                 int k = start;
                 while (k < i) {
                     int cl = utf8_len((unsigned char)t[k]);
-                    if (k > start && width_of(t + start, k + cl - start) > w) break;
+                    if (k > start && width_of_f(wf, t + start, k + cl - start) > wl) break;
                     k += cl;
                 }
                 end = next = k;
             }
-        } else if (width_of(t + start, i - start) > w && last_sp > start) {
+        } else if (width_of_f(wf, t + start, i - start) > wl && last_sp > start) {
             end = last_sp; next = last_sp + 1;      /* শেষ শব্দটা আঁটেনি */
         } else {
             end = i;
@@ -526,12 +664,16 @@ static void wrap_msg(struct msg *m, int w)
             cap *= 2;
             m->ls = (int *)realloc(m->ls, sizeof(int) * (size_t)cap);
             m->ll = (int *)realloc(m->ll, sizeof(int) * (size_t)cap);
-            if (!m->ls || !m->ll) { m->nlines = 0; return; }
+            m->lk = (unsigned char *)realloc(m->lk, (size_t)cap);
+            if (!m->ls || !m->ll || !m->lk) { m->nlines = 0; return; }
         }
         m->ls[m->nlines] = start;
         m->ll[m->nlines] = end - start;
+        m->lk[m->nlines] = (unsigned char)kind;
         {
-            int lw = width_of(t + start, end - start);
+            int lw = kind == LK_CODE ? width_of_f(mono, t + start, end - start) + 24 :
+                     kind == LK_TEXT ? width_of(t + start, end - start) : 260;   /* মাথায় ভাষা + কপি আইকন */
+            if (lw > w) lw = w;
             if (lw > m->maxw) m->maxw = lw;
         }
         m->nlines++;
@@ -539,6 +681,37 @@ static void wrap_msg(struct msg *m, int w)
         pos = next;
         if (end == n) break;
     }
+}
+
+/* ৩৭ঢ: উত্তরের j-তম (০ থেকে) কোড-বাক্স ক্লিপবোর্ডে — আসল লেখা থেকে (tab, ** যেমন ছিল); শেষ না হওয়া বাক্স = শেষ পর্যন্ত */
+static int copy_code_block(const char *text, int j)
+{
+    const char *p = text, *start = NULL;
+    int idx = -1, in_code = 0;
+    while (p && *p) {
+        const char *eol = strchr(p, '\n');
+        if (is_fence(p)) {
+            if (!in_code) {
+                in_code = 1;
+                if (++idx == j) start = eol ? eol + 1 : p + strlen(p);
+            } else {
+                in_code = 0;
+                if (idx == j && start) {
+                    int n = p > start ? (int)(p - start) - 1 : 0;      /* ``` -এর আগের '\n' বাদ */
+                    ui_clip_set(start, n);
+                    return 1;
+                }
+            }
+        }
+        p = eol ? eol + 1 : NULL;
+    }
+    if (start) {
+        size_t n = strlen(start);
+        while (n && start[n - 1] == '\n') n--;
+        ui_clip_set(start, (int)n);
+        return 1;
+    }
+    return 0;
 }
 
 /* ---------- আঁকা ---------- */
@@ -591,6 +764,16 @@ static time_t retry_at;
 
 static char extra_files[8][256];          /* তালিকার বাইরের নামানো .gguf (নিজের মডেল) */
 
+/* ৩৭ঢ: বাছা মডেল লোড (আগের মতো `rozai use`; ইঞ্জিন না চললে info-তে চালু হয়ে লোড) */
+static void choose_model(const char *id)
+{
+    if (job != JOB_NONE) return;
+    snprintf(model_name, sizeof(model_name), "loading %s ...", id);
+    engine_ok = -1;
+    status_line[0] = '\0';
+    start_job(JOB_USE, id);
+}
+
 static void model_menu(int x, int y)
 {
     struct ui_menuitem it[40];
@@ -641,14 +824,14 @@ static void model_menu(int x, int y)
     if (id >= 1 && id <= ncat) {
         k = id - 1;
         if (rozai_is_embed_model(cat[k].file)) { if (!downloaded(cat[k].file)) start_pull(k); }   /* ৩৭ঘ */
-        else if (downloaded(cat[k].file)) start_job(JOB_USE, cat[k].id);
+        else if (downloaded(cat[k].file)) choose_model(cat[k].id);
         else start_pull(k);
     } else if (id >= 500 && id < 500 + nextra) {
-        start_job(JOB_USE, extra_files[id - 500]);
+        choose_model(extra_files[id - 500]);
     } else if (id == 1000) {
         rozai_stop();
-        engine_ok = -1;
-        snprintf(model_name, sizeof(model_name), "engine stopped");
+        enter_choose();                           /* ৩৭ঢ: আবার বাছাই (বাছলে তবেই লোড) */
+        snprintf(status_line, sizeof(status_line), "the AI engine is stopped (RAM freed)");
     } else if (id == 1001) {
         const char *av[] = { "rozhelp", "rozai", NULL };
         ui_launch(av, NULL);
@@ -675,8 +858,12 @@ int main(int argc, char **argv)
     u.want_focus = 1;
     load_catalog();
     scan_chats();
-    snprintf(model_name, sizeof(model_name), "starting the AI engine...");
-    start_job(JOB_INFO, NULL);
+    if (rozai_running()) {                       /* ৩৭ঢ: ইঞ্জিন আগে থেকেই চলছে — মডেল RAM-এ আছে, নামটা দেখানো */
+        snprintf(model_name, sizeof(model_name), "connecting to the AI engine...");
+        start_job(JOB_INFO, NULL);
+    } else {
+        enter_choose();                           /* নইলে লোড নয় — আগে বাছাই */
+    }
     while (ui_run(&u)) {
         const struct ui_theme *t = ui_theme_get();
         gfx_surface *s = u.s;
@@ -691,7 +878,7 @@ int main(int argc, char **argv)
                 pull_pid = 0;
                 if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
                     snprintf(status_line, sizeof(status_line), "%s downloaded", pull_file);
-                    if (engine_ok != 1) start_job(JOB_INFO, NULL);
+                    if (engine_ok != 1 && job == JOB_NONE) enter_choose();   /* ৩৭ঢ: নিজে লোড নয় — তালিকায় আসে */
                 } else {
                     snprintf(status_line, sizeof(status_line), "the download failed - see /tmp/rozai-pull.log");
                 }
@@ -724,9 +911,7 @@ int main(int argc, char **argv)
                 last_sz = -1;
             }
             if (access("/var/lib/rozpkg/installed/llama.ver", R_OK) == 0 || stable) {
-                snprintf(model_name, sizeof(model_name), "starting the AI engine...");
-                engine_ok = -1;
-                start_job(JOB_INFO, NULL);
+                enter_choose();                   /* ৩৭ঢ: বসানো হলো — বাছাই (নিজে লোড নয়) */
             }
         }
 
@@ -771,7 +956,8 @@ int main(int argc, char **argv)
             if (ui_hover(&u, mx - 6, 8, mw, 32))   /* ক্লিকে মেনু (নিজেই বোঝা যায় — tooltip নয়, মেনুর পেছনে আটকে যেত) */
                 ug_fill_rrect(s, mx - 6, 8, mw, 32, 8, ug_mix(bg, t->text, 8));
             ug_fill_circle(s, (float)mx + 4, 24.0f, 4.0f,
-                           engine_ok == 1 ? GFX_RGB(80, 200, 120) : engine_ok == 0 ? GFX_RGB(230, 90, 80) : GFX_RGB(220, 180, 60));
+                           engine_ok == 1 ? GFX_RGB(80, 200, 120) : engine_ok == 0 ? GFX_RGB(230, 90, 80) :
+                           engine_ok == ENGINE_CHOOSE ? dim : GFX_RGB(220, 180, 60));
             text_fit(s, mx + 16, 15, mw - 52, model_name, t->text);
             ug_glyph(s, UG_CHEVRON, mx + mw - 30, 14, 16, dim);
             if (ui_clicked(&u, mx - 6, 8, mw, 32)) model_menu(mx - 6, 42);
@@ -836,7 +1022,8 @@ int main(int argc, char **argv)
             gfx_surface *ic = ui_icon_image("rozai", 64);
             if (ic) gfx_blit_alpha(s, cx + cw / 2 - 32, my, ic, 0, 0, -1, -1);
             {
-                const char *h1 = engine_ok == 0 ? "The AI engine is not ready" : "Ask anything";
+                const char *h1 = engine_ok == 0 ? "The AI engine is not ready" :
+                                 engine_ok == ENGINE_CHOOSE ? "Choose a model to start" : "Ask anything";
                 gfx_text(s, NULL, cx + (cw - gfx_text_width(NULL, h1)) / 2, my + 78, h1, t->text);
             }
             if (engine_ok == 0) {
@@ -864,6 +1051,20 @@ int main(int argc, char **argv)
                         if (ui_clicked(&u, cx + 80, ry, w2, 34)) start_pull(k);
                     }
                     gfx_text(s, NULL, cx + 80, my + 270, "Click one to download it (about 5-30 minutes).", dim);
+                }
+            } else if (engine_ok == ENGINE_CHOOSE) {    /* ৩৭ঢ: বসানো মডেল — ক্লিকে লোড */
+                int k, w2 = cw - 160 > 600 ? 600 : cw - 160, rx = cx + (cw - w2) / 2;
+                for (k = 0; k < nchoice; k++) {
+                    int ry = my + 110 + k * 40;
+                    if (ry + 34 > area_y + area_h) break;
+                    if (ui_hover(&u, rx, ry, w2, 34)) ug_fill_rrect(s, rx, ry, w2, 34, 8, ug_mix(bg, t->text, 8));
+                    ug_glyph(s, UG_PLAY, rx + 10, ry + 7, 20, t->accent);
+                    text_fit(s, rx + 42, ry + 9, w2 - 52, choice_label[k], t->text);
+                    if (ui_clicked(&u, rx, ry, w2, 34) && job == JOB_NONE) {
+                        pthread_mutex_unlock(&mu);
+                        choose_model(choice_id[k]);
+                        pthread_mutex_lock(&mu);
+                    }
                 }
             } else {
                 int k;
@@ -899,12 +1100,37 @@ int main(int argc, char **argv)
                 } else if (m->disp) {
                     gfx_set_clip(s, bx + 4, y > area_y ? y : area_y, bw - 8,
                                  (y + bh < area_y + area_h ? y + bh : area_y + area_h) - (y > area_y ? y : area_y));
+                    int blk = 0;                                       /* ৩৭ঢ: কোড-বাক্সের ক্রম */
+                    uint32_t cbg = ug_mix(fill, GFX_RGB(0, 0, 0), 28);
                     for (k = 0; k < m->nlines; k++) {
                         char line[2048];
                         int ln = m->ll[k] < (int)sizeof(line) - 1 ? m->ll[k] : (int)sizeof(line) - 1;
+                        int lk = m->lk ? m->lk[k] : LK_TEXT, ly = y + 10 + k * LH;
                         memcpy(line, m->disp + m->ls[k], (size_t)ln);
                         line[ln] = '\0';
-                        gfx_text(s, NULL, bx + 14, y + 12 + k * LH, line, fg);
+                        if (lk == LK_FENCE) {                          /* বাক্সের মাথা: ভাষা + কপি আইকন */
+                            char lang[40];
+                            const char *q = line + 3;
+                            int li = 0;
+                            while (*q == ' ') q++;
+                            while (*q && *q != ' ' && li < (int)sizeof(lang) - 1) lang[li++] = *q++;
+                            lang[li] = '\0';
+                            ug_fill_rrect(s, bx + 8, ly, bw - 16, LH, 6, cbg);
+                            gfx_fill_rect(s, bx + 8, ly + LH / 2, bw - 16, LH - LH / 2, cbg);
+                            gfx_text(s, NULL, bx + 18, ly + 2, lang[0] ? lang : "code", ug_mix(cbg, fg, 60));
+                            if (icon_btn(&u, bx + bw - 38, ly - 1, 24, UG_COPY, "Copy the code", ug_mix(cbg, fg, 80), 0) &&
+                                copy_code_block(m->text, blk))
+                                snprintf(status_line, sizeof(status_line), "the code was copied");
+                            blk++;
+                        } else if (lk == LK_CODE) {                    /* কোড: সমান-চওড়া ফন্ট, গাঢ় পটভূমি */
+                            gfx_fill_rect(s, bx + 8, ly, bw - 16, LH, cbg);
+                            gfx_text(s, gfx_font_mono(), bx + 20, ly + 1, line, fg);
+                        } else if (lk == LK_END) {                     /* বাক্সের নিচ (গোল কোণ) */
+                            gfx_fill_rect(s, bx + 8, ly, bw - 16, LH / 2 - 6, cbg);
+                            ug_fill_rrect(s, bx + 8, ly, bw - 16, LH / 2, 6, cbg);
+                        } else {
+                            gfx_text(s, NULL, bx + 14, y + 12 + k * LH, line, fg);
+                        }
                     }
                     gfx_set_clip(s, cx, area_y, cw, area_h);           /* লেখা বুদবুদের বাইরে নয় */
                 }
