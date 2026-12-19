@@ -42,6 +42,7 @@ int  net_register_device(struct net_device *dev);
 int  e1000_init(void);                    /* পাওয়া কার্ডের সংখ্যা */
 int  rtl8168_init(void);                  /* ধাপ ২২: Realtek RTL8111/8168 */
 int  wltap_init(void);                    /* ধাপ ৩৬খ: wlan0 (WiFi, rozwifid-এর /dev/wlan0) */
+int  bnep_tap_init(void);                 /* ধাপ ৩৭ধ: bnep0 (Bluetooth PAN, rozbtd-এর /dev/bnep0) */
 void wltap_mark_evented(void);
 /* index-তম কার্ড (kmon `nic`); না থাকলে NULL */
 struct net_device *net_get_device(int index);

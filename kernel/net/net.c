@@ -450,9 +450,10 @@ static void net_check_irqs(struct nic *n)
 /* ধাপ ৩৬ঘ: LAN আর WiFi দুটো থাকলে কোনটা দিয়ে বাইরে যাবে (default route) — লিংক আর ঠিকানা আছে এমন
  * তারের কার্ড আগে, না থাকলে WiFi; কোনোটাই তৈরি না হলে যেমন ছিল তেমন। (একই subnet-এর ঠিকানা lwIP নিজেই
  * সেই কার্ড দিয়ে পাঠায়।) */
+/* ধাপ ৩৭ধ: Bluetooth PAN (bnep0)-ও WiFi-র মতো ধরা — তারের কার্ড থাকলে সেটাই আগে (ডিফল্ট রাস্তা) */
 static int nic_is_wifi(struct nic *n)
 {
-    return n->dev->driver && !strcmp(n->dev->driver, "wifi");
+    return n->dev->driver && (!strcmp(n->dev->driver, "wifi") || !strcmp(n->dev->driver, "bt-pan"));
 }
 
 static void pick_default_route(void)
@@ -610,6 +611,7 @@ int net_init(void)
     cards = e1000_init();
     cards += rtl8168_init();                 /* ধাপ ২২ */
     wltap_init();                            /* ধাপ ৩৬খ: wlan0 সবসময় (ডোঙ্গল পরে লাগালেও) — তারের কার্ডের পরে */
+    bnep_tap_init();                         /* ধাপ ৩৭ধ: bnep0 (Bluetooth PAN — ফোনের ইন্টারনেট) */
     if (nic_count == 0) {
         return 0;
     }

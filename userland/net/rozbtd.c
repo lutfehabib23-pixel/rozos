@@ -39,11 +39,14 @@
 #define MEDIA_FILE "/tmp/bt-test/media"         /* ৩৭ত */
 #define MIXER_DEV  "/tmp/bt-test/mixer"
 #define VOL_SAVED  "/tmp/bt-test/volume-saved"
+#define PAN_DEV    "/tmp/bt-test/bnep0"         /* ৩৭ধ: হোস্টে সাধারণ ফাইল (লেখা দেখা যায়) */
+#define PAN_TXDEV  "/tmp/bt-test/bnep0-tx"      /* ৩৭ধ: হোস্টে বাইরে যাওয়া ফ্রেম আলাদা FIFO থেকে (আসলে একই /dev/bnep0) */
 #endif
 #ifndef MEDIA_FILE
 #define MEDIA_FILE "/tmp/.rozmedia"             /* ৩৭ত: play/pause/next … — rozmusic, rozplay দেখে */
 #define MIXER_DEV  "/dev/mixer"
 #define VOL_SAVED  "/etc/rozos-volume"           /* `volume mute`-এর একই ফাইল */
+#define PAN_DEV    "/dev/bnep0"                  /* ৩৭ধ: কার্নেলের bnep0 (Bluetooth PAN) */
 #endif
 #ifndef LOGPATH
 #define LOGPATH  "/var/log/bt.btsnoop"
@@ -520,7 +523,10 @@ static void conf_req(struct conn *c, struct chan *ch)
 {
     uint8_t d[8];
     d[0] = (uint8_t)ch->rcid; d[1] = (uint8_t)(ch->rcid >> 8); d[2] = 0; d[3] = 0;
-    d[4] = 0x01; d[5] = 2; d[6] = (uint8_t)(1024 & 255); d[7] = (uint8_t)(1024 >> 8);     /* MTU 1024 */
+    {   /* ৩৭ধ: BNEP-এর জন্য MTU ১৬৯১ (BNEP-এর নিয়ম — ১৫০০ বাইটের ethernet ফ্রেম + হেডার); বাকিরা আগের মতো ১০২৪ */
+        int mtu = ch->psm == 0x000F ? 1691 : 1024;
+        d[4] = 0x01; d[5] = 2; d[6] = (uint8_t)(mtu & 255); d[7] = (uint8_t)(mtu >> 8);
+    }
     sig_send(c, 0x04, next_sid(c), d, 8);
 }
 
@@ -549,7 +555,7 @@ static void l2_close(struct conn *c, struct chan *ch)
 }
 
 /* ---------- চলমান কাজ (একসাথে একটা) ---------- */
-enum { OP_NONE, OP_SCAN, OP_PAIR, OP_CONNECT, OP_SERV, OP_AUDIO, OP_SEND };   /* ৩৫গ: OP_AUDIO, ৩৫ঘ: OP_SEND */
+enum { OP_NONE, OP_SCAN, OP_PAIR, OP_CONNECT, OP_SERV, OP_AUDIO, OP_SEND, OP_PAN };   /* ৩৫গ: OP_AUDIO, ৩৫ঘ: OP_SEND, ৩৭ধ: OP_PAN */
 static struct op {
     int kind, cfd, step, made_conn, lerun;
     struct bdev *d;
@@ -746,6 +752,7 @@ static void sdp_start(struct conn *c);
 static void a2dp_start(struct conn *c, struct bdev *d);   /* ধাপ ৩৫গ */
 static int sdp_find_rfcomm(const uint8_t *p, const uint8_t *end);   /* ধাপ ৩৫ঘ */
 static void send_start_rfcomm(struct conn *c, int chn);
+static void pan_start(struct conn *c, struct bdev *d);   /* ধাপ ৩৭ধ */
 
 static void link_start(int fd, int kind, struct bdev *d, const char *pin)
 {
@@ -762,6 +769,7 @@ static void link_start(int fd, int kind, struct bdev *d, const char *pin)
         if (kind == OP_CONNECT && c->enc) { op_end(1, "already connected to %s", d->name[0] ? d->name : "the device"); return; }
         if (kind == OP_SERV || (kind == OP_SEND && (c->enc || !d->paired))) { sdp_start(c); return; }
         if (kind == OP_AUDIO && c->enc) { a2dp_start(c, d); return; }
+        if (kind == OP_PAN && c->enc) { pan_start(c, d); return; }   /* ৩৭ধ */
         op_auth(c);
         return;
     }
@@ -778,7 +786,7 @@ static void link_start(int fd, int kind, struct bdev *d, const char *pin)
     }
 }
 
-static int op_on(const uint8_t *a) { return (O.kind == OP_PAIR || O.kind == OP_CONNECT || O.kind == OP_SERV || O.kind == OP_AUDIO || O.kind == OP_SEND) && O.d && !memcmp(O.d->a, a, 6); }
+static int op_on(const uint8_t *a) { return (O.kind == OP_PAIR || O.kind == OP_CONNECT || O.kind == OP_SERV || O.kind == OP_AUDIO || O.kind == OP_SEND || O.kind == OP_PAN) && O.d && !memcmp(O.d->a, a, 6); }   /* ৩৭ধ: + OP_PAN */
 
 /* ---------- SDP ক্লায়েন্ট ---------- */
 static struct chan *sdp_ch;
@@ -2222,6 +2230,129 @@ static void avctp_rx(struct conn *c, const uint8_t *d, int n)
     }
 }
 
+/* ---------- ধাপ ৩৭ধ: PAN — ফোনের ইন্টারনেট Bluetooth দিয়ে (BNEP 1.0, PANU → ফোনের NAP) ----------
+ * L2CAP PSM 0x0F (MTU ১৬৯১) → BNEP Setup Connection (আমরা PANU 0x1115, ফোন NAP 0x1116) → তারপর ethernet ফ্রেম।
+ * কার্নেলের bnep0 (/dev/bnep0, wlan0-র মতো): 'U'+MAC = link up (DHCP নিজে), 'F'+ফ্রেম = ভেতরে, read = বাইরে।
+ * ঠিকানা: আমাদের ethernet MAC = অ্যাডাপ্টারের BD_ADDR (বড়-প্রান্ত ক্রমে)। */
+enum { P_IDLE, P_OPEN, P_SETUP, P_UP };
+static struct { int state, fd, txfd; struct conn *c; struct chan *ch; struct bdev *d; long deadline; uint64_t rx, tx, drop; } P = { .fd = -1, .txfd = -1 };
+
+static void pan_mac(const uint8_t *bd, uint8_t *mac) { int i; for (i = 0; i < 6; i++) mac[i] = bd[5 - i]; }
+
+static void pan_down(const char *why)
+{
+    if (P.state == P_IDLE) return;
+    if (P.fd >= 0) { uint8_t m = 'D'; if (write(P.fd, &m, 1) < 0) {} }
+    if (P.state < P_UP && O.kind == OP_PAN) op_end(0, "%s", why);
+    logf_("PAN: down (%s) - %llu frames in, %llu out, %llu dropped", why, (unsigned long long)P.rx, (unsigned long long)P.tx,
+          (unsigned long long)P.drop);
+    P.state = P_IDLE; P.c = NULL; P.ch = NULL; P.d = NULL;
+}
+
+static void pan_start(struct conn *c, struct bdev *d)
+{
+    if (P.state != P_IDLE && P.c == c) { op_end(1, "already using the internet of %s", d->name[0] ? d->name : "the phone"); return; }
+    if (P.state != P_IDLE) pan_down("another phone was chosen");
+    P.c = c; P.d = d; P.state = P_OPEN; P.rx = P.tx = P.drop = 0;
+    P.ch = l2_open(c, 0x000F);
+    if (!P.ch) { P.state = P_IDLE; op_end(0, "no free L2CAP channel"); return; }
+    P.deadline = now_ms() + 15000;
+    if (O.kind == OP_PAN) say(O.cfd, "MSG Asking %s for its internet (PAN)...", d->name[0] ? d->name : "the phone");
+}
+
+static void pan_chan_open(struct conn *c, struct chan *ch)
+{
+    static const uint8_t setup[7] = { 0x01, 0x01, 0x02, 0x11, 0x16, 0x11, 0x15 };   /* control, setup req, UUID16 NAP ← PANU */
+    if (c != P.c || ch != P.ch) return;
+    if (ch->rmtu && ch->rmtu < 1691) logf_("PAN: the phone's L2CAP MTU is only %d (BNEP needs 1691)", ch->rmtu);
+    P.state = P_SETUP;
+    l2_send(c, ch->rcid, setup, 7);
+}
+
+static void bnep_ctl_reply(struct conn *c, uint8_t type, uint16_t code)
+{
+    uint8_t r[4] = { 0x01, type, (uint8_t)(code >> 8), (uint8_t)code };
+    l2_send(c, P.ch->rcid, r, 4);
+}
+
+static void bnep_rx(struct conn *c, const uint8_t *d, int n)
+{
+    int type, ext, off, k;
+    uint8_t f[1 + 14 + 1600], me[6], peer[6];
+    if (n < 1 || !P.ch) return;
+    type = d[0] & 0x7F; ext = d[0] & 0x80;
+    pan_mac(my_addr, me);
+    pan_mac(c->a, peer);
+    if (type == 0x01) {                                    /* control */
+        int ctl = n >= 2 ? d[1] : -1;
+        if (ctl == 0x02 && n >= 4) {                       /* setup connection response */
+            int code = d[2] << 8 | d[3];
+            if (code != 0) { pan_down(code == 4 ? "the phone did not allow the connection (tethering off?)" : "the phone refused BNEP setup"); return; }
+            if (P.state == P_UP) return;
+            P.fd = P.fd >= 0 ? P.fd : open(PAN_DEV, O_RDWR | O_CREAT, 0600);
+            if (P.fd < 0) { pan_down("no " PAN_DEV " (old kernel?)"); return; }
+#ifdef PAN_TXDEV
+            if (P.txfd < 0) P.txfd = open(PAN_TXDEV, O_RDWR | O_NONBLOCK);
+#else
+            P.txfd = P.fd;                                 /* rozOS-এ একই /dev/bnep0 — read = বাইরে যাওয়া ফ্রেম */
+#endif
+            f[0] = 'U'; memcpy(f + 1, me, 6);
+            if (write(P.fd, f, 7) != 7) logf_("PAN: link up write failed");
+            P.state = P_UP;
+            logf_("PAN: connected to %s - bnep0 up, DHCP starts", P.d && P.d->name[0] ? P.d->name : "the phone");
+            if (O.kind == OP_PAN) op_end(1, "internet through %s (Bluetooth PAN) - bnep0 is getting an address (ifconfig)",
+                                         P.d && P.d->name[0] ? P.d->name : "the phone");
+        } else if (ctl == 0x01) bnep_ctl_reply(c, 0x02, 0x0004);   /* কেউ আমাদের NAP ভাবলে: "অনুমতি নেই" */
+        else if (ctl == 0x03) bnep_ctl_reply(c, 0x04, 0x0000);     /* filter (net type) — ঠিক আছে */
+        else if (ctl == 0x05) bnep_ctl_reply(c, 0x06, 0x0000);     /* filter (multicast) — ঠিক আছে */
+        else if (ctl != 0x04 && ctl != 0x06 && ctl != 0x00) {      /* না-বোঝা */
+            uint8_t r[3] = { 0x01, 0x00, (uint8_t)ctl };
+            l2_send(c, P.ch->rcid, r, 3);
+        }
+        return;
+    }
+    if (P.state != P_UP) return;
+    /* ethernet: 0 = সাধারণ (dst src proto), 2 = শুধু proto (dst = আমরা, src = ফোন), 3 = src proto, 4 = dst proto */
+    if (type == 0x00 && n >= 15) { memcpy(f + 1, d + 1, 12); memcpy(f + 13, d + 13, 2); off = 15; }
+    else if (type == 0x02 && n >= 3) { memcpy(f + 1, me, 6); memcpy(f + 7, peer, 6); memcpy(f + 13, d + 1, 2); off = 3; }
+    else if (type == 0x03 && n >= 9) { memcpy(f + 1, me, 6); memcpy(f + 7, d + 1, 6); memcpy(f + 13, d + 7, 2); off = 9; }
+    else if (type == 0x04 && n >= 9) { memcpy(f + 1, d + 1, 6); memcpy(f + 7, peer, 6); memcpy(f + 13, d + 7, 2); off = 9; }
+    else return;
+    while (ext && off + 2 <= n) {                          /* extension header — বাদ */
+        ext = d[off] & 0x80;
+        off += 2 + d[off + 1];
+    }
+    if (off > n || n - off > 1500) { P.drop++; return; }
+    k = n - off;
+    f[0] = 'F';
+    memcpy(f + 15, d + off, (size_t)k);
+    if (P.fd >= 0 && write(P.fd, f, (size_t)(15 + k)) == 15 + k) P.rx++; else P.drop++;
+}
+
+/* bnep0 থেকে বাইরে যাওয়া ফ্রেম → ফোনে (ACL সারিতে জায়গা না থাকলে বাদ — TCP আবার পাঠায়) */
+static void pan_tx(void)
+{
+    uint8_t e[1600], b[1700], me[6], peer[6];
+    int n, k;
+    while (P.state == P_UP && P.txfd >= 0) {
+        struct pollfd q;
+        q.fd = P.txfd; q.events = POLLIN; q.revents = 0;
+        if (poll(&q, 1, 0) <= 0 || !(q.revents & POLLIN)) break;
+        n = (int)read(P.txfd, e, sizeof e);
+        if (n < 14) break;
+        if ((aq_h - aq_t - 1 + 64) % 64 < 3) { P.drop++; continue; }
+        pan_mac(my_addr, me);
+        pan_mac(P.c->a, peer);
+        if (!memcmp(e, peer, 6) && !memcmp(e + 6, me, 6)) {   /* compressed: শুধু proto */
+            b[0] = 0x02; memcpy(b + 1, e + 12, (size_t)(n - 12)); k = 1 + n - 12;
+        } else {
+            b[0] = 0x00; memcpy(b + 1, e, (size_t)n); k = 1 + n;
+        }
+        l2_send(P.c, P.ch->rcid, b, k);
+        P.tx++;
+    }
+}
+
 static void chan_opened(struct conn *c, struct chan *ch)
 {
     if (ch->psm == 0x17 && ch == c->avc) {                    /* ধাপ ৩৭ত */
@@ -2232,6 +2363,7 @@ static void chan_opened(struct conn *c, struct chan *ch)
     if (ch->psm == 0x11 || ch->psm == 0x13) hid_chan_opened(c, ch);   /* ধাপ ৩৫ঙ */
     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch && c == sdp_c) sdp_req(NULL, 0);
     if (ch->psm == 0x19) a2dp_chan_open(c, ch);              /* ধাপ ৩৫গ */
+    if (ch->psm == 0x000F) pan_chan_open(c, ch);             /* ধাপ ৩৭ধ */
 }
 
 /* ---------- L2CAP signaling ---------- */
@@ -2270,6 +2402,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 else if (res != 1) {
                     ch->used = 0;
                     if (ch == c->avc) c->avc = NULL;              /* ৩৭ত: যন্ত্র AVRCP নিল না */
+                    if (ch == P.ch && c == P.c) { P.ch = NULL; pan_down(res == 3 ? "the phone said no (security) - is it paired and is tethering on?" : "the phone did not open PAN - turn on Bluetooth tethering"); }   /* ৩৭ধ */
                     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch) { sdp_ch = NULL; op_end(0, "the device refused the SDP channel (%d)", res); }
                 }
             }
@@ -2307,6 +2440,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 if (ch) {
                     if (ch == sdp_ch) sdp_ch = NULL;
                     if (ch == c->avc) c->avc = NULL;              /* ৩৭ত */
+                    if (ch == P.ch && c == P.c) { ch->used = 0; P.ch = NULL; pan_down("the phone closed PAN"); break; }   /* ৩৭ধ */
                     if (c == A.c && ch == A.sig) { ch->used = 0; A.sig = NULL; a2dp_reset("the speaker closed the stream"); break; }
                     if (c == A.c && ch == A.media) { if (A.state == A_STREAM) bta_ctl("off"); A.media = NULL; A.state = A_SETCONF; }
                     if (ch == c->hint || ch == c->hctl) {       /* ৩৫ঙ */
@@ -2369,6 +2503,7 @@ static void acl_in(void)
             else if (ch && ch == c->hint) hid_int_rx(c, c->rx + 4, len);  /* ধাপ ৩৫ঙ */
             else if (ch && ch == c->hctl) hid_ctl_rx(c, c->rx + 4, len);
             else if (ch && ch == c->avc) avctp_rx(c, c->rx + 4, len);   /* ধাপ ৩৭ত */
+            else if (ch && ch == P.ch && c == P.c) bnep_rx(c, c->rx + 4, len);   /* ধাপ ৩৭ধ */
             else if (ch && ch->psm == 1) sdps_rx(c, ch, c->rx + 4, len);
         }
     }
@@ -2382,6 +2517,7 @@ static void conn_free(struct conn *c)
     if (c == R.c) { R.ch = NULL; if (R.client && O.kind == OP_SEND) send_fail("disconnected"); else rfc_reset("disconnected"); }   /* ৩৫ঘ */
     hid_lost(c);                                                                  /* ৩৫ঙ */
     c->avc = NULL;                                                                /* ৩৭ত */
+    if (c == P.c) { P.ch = NULL; pan_down("disconnected"); }                     /* ৩৭ধ */
     c->used = 0;
 }
 
@@ -2505,6 +2641,7 @@ static void event_in(void)
             if (!c->enc) { op_end(0, "encryption failed: %s", hci_err(p[0])); break; }
             if (O.kind == OP_SERV || O.kind == OP_SEND) sdp_start(c);
             else if (O.kind == OP_AUDIO) a2dp_start(c, O.d);
+            else if (O.kind == OP_PAN) pan_start(c, O.d);      /* ৩৭ধ */
             else {
                 struct bdev *d = O.d;
                 op_end(1, "%s %s", O.kind == OP_PAIR ? "paired and connected:" : "connected:", d->name[0] ? d->name : "the device");
@@ -2679,6 +2816,21 @@ static void cli_cmd(int fd, char *line)
         say(fd, "OK sound plays on this computer again");
         return;
     }
+    if (!strcmp(argv[0], "pan") && (argc < 2 || !strcmp(argv[1], "off"))) {   /* ধাপ ৩৭ধ: অবস্থা / বন্ধ */
+        if (argc < 2) {
+            if (P.state == P_UP) say(fd, "OK internet through %s (Bluetooth PAN, bnep0): %llu frames in, %llu out, %llu dropped",
+                                     P.d && P.d->name[0] ? P.d->name : "the phone", (unsigned long long)P.rx,
+                                     (unsigned long long)P.tx, (unsigned long long)P.drop);
+            else say(fd, "OK %s", P.state == P_IDLE ? "no Bluetooth PAN - bt pan PHONE (turn on Bluetooth tethering on the phone first)" :
+                     "connecting to the phone's PAN...");
+            return;
+        }
+        if (P.state == P_IDLE) { say(fd, "OK Bluetooth PAN is not on"); return; }
+        if (P.c && P.ch) l2_close(P.c, P.ch);
+        pan_down("asked (bt pan off)");
+        say(fd, "OK Bluetooth PAN off");
+        return;
+    }
     if (!strcmp(argv[0], "visible")) {
         int on = argc > 1 && (!strcmp(argv[1], "on") || !strcmp(argv[1], "1"));
         set_visible(on);
@@ -2711,7 +2863,7 @@ static void cli_cmd(int fd, char *line)
         return;
     }
     if (!strcmp(argv[0], "pair") || !strcmp(argv[0], "connect") || !strcmp(argv[0], "services") || !strcmp(argv[0], "audio") ||
-        !strcmp(argv[0], "disconnect") || !strcmp(argv[0], "remove")) {
+        !strcmp(argv[0], "disconnect") || !strcmp(argv[0], "remove") || !strcmp(argv[0], "pan")) {   /* ৩৭ধ: + pan */
         struct bdev *d;
         if (argc < 2) { say(fd, "ERR which device? give its address or a part of its name (bt devices)"); return; }
         d = dev_lookup(argv[1], &ambig);
@@ -2735,9 +2887,9 @@ static void cli_cmd(int fd, char *line)
             say(fd, "OK forgot %s", d->name[0] ? d->name : argv[1]);
             return;
         }
-        if ((!strcmp(argv[0], "connect") || !strcmp(argv[0], "audio")) && !d->paired) { say(fd, "ERR %s is not paired - run: bt pair %s", d->name[0] ? d->name : argv[1], argv[1]); return; }
+        if ((!strcmp(argv[0], "connect") || !strcmp(argv[0], "audio") || !strcmp(argv[0], "pan")) && !d->paired) { say(fd, "ERR %s is not paired - run: bt pair %s", d->name[0] ? d->name : argv[1], argv[1]); return; }
         link_start(fd, !strcmp(argv[0], "pair") ? OP_PAIR : !strcmp(argv[0], "connect") ? OP_CONNECT :
-                   !strcmp(argv[0], "audio") ? OP_AUDIO : OP_SERV, d,
+                   !strcmp(argv[0], "audio") ? OP_AUDIO : !strcmp(argv[0], "pan") ? OP_PAN : OP_SERV, d,
                    argc > 2 ? argv[2] : NULL);
         return;
     }
@@ -2754,6 +2906,7 @@ static void hci_lost(void)
     sdp_c = NULL; sdp_ch = NULL;
     if (A.state != A_IDLE) { A.sig = A.media = NULL; A.c = NULL; a2dp_reset("adapter unplugged"); }   /* ৩৫গ */
     if (R.state) { R.ch = NULL; R.c = NULL; rfc_reset("adapter unplugged"); }                       /* ৩৫ঘ */
+    if (P.state != P_IDLE) { P.ch = NULL; P.c = NULL; pan_down("adapter unplugged"); }               /* ৩৭ধ */
     cq_h = cq_t = 0; aq_h = aq_t = 0; cmd_credit = 1;
     if (O.kind != OP_NONE) op_end(0, "the Bluetooth adapter was unplugged");
     logf_("adapter gone");
@@ -2806,12 +2959,17 @@ int main(void)
     logf_("rozbtd started");
     hci_try();
     for (;;) {
-        struct pollfd pf[MAXCLI + 2];
-        int np = 0, to = 1000, r;
+        struct pollfd pf[MAXCLI + 3];                              /* ৩৭ধ: + bnep0 (আগে MAXCLI + 2) */
+        int np = 0, to = 1000, r, pk = -1;
         long now = now_ms();
         pf[np].fd = lfd; pf[np].events = POLLIN; pf[np].revents = 0; np++;
         if (hci >= 0) { pf[np].fd = hci; pf[np].events = POLLIN; pf[np].revents = 0; np++; }
         for (i = 0; i < MAXCLI; i++) if (cl[i].fd >= 0) { pf[np].fd = cl[i].fd; pf[np].events = POLLIN; pf[np].revents = 0; np++; }
+        if (P.state == P_UP && P.txfd >= 0) { pk = np; pf[np].fd = P.txfd; pf[np].events = POLLIN; pf[np].revents = 0; np++; }   /* ৩৭ধ */
+        if ((P.state == P_OPEN || P.state == P_SETUP) && now > P.deadline) {   /* ৩৭ধ: ফোন উত্তর দিল না */
+            if (P.c && P.ch) l2_close(P.c, P.ch);
+            pan_down("the phone did not answer (is Bluetooth tethering on?)");
+        }
         if (O.kind != OP_NONE && O.deadline - now < to) to = (int)(O.deadline - now);
         if (A.state == A_STREAM && to > 8) to = 8;                  /* ধাপ ৩৫গ: শব্দ সময় মতো */
         if (hid_held && to > 30) to = 30;                           /* ৩৫ঙ: কী ধরে রাখা */
@@ -2849,6 +3007,7 @@ int main(void)
             }
             for (; k < np; k++) {
                 int ci;
+                if (k == pk) { if (pf[k].revents & POLLIN) pan_tx(); continue; }   /* ৩৭ধ: bnep0 → ফোন */
                 if (!(pf[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
                 for (ci = 0; ci < MAXCLI && cl[ci].fd != pf[k].fd; ci++) {}
                 if (ci == MAXCLI) continue;

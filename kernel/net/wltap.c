@@ -7,7 +7,9 @@
  *   write('U' + MAC[6])        যুক্ত হলো — link up (DHCP নিজে শুরু হয়, netd দেখে)
  *   write('D')                 বিচ্ছিন্ন — link down
  * বুটে সবসময় নিবন্ধিত (ডোঙ্গল পরে লাগালেও lwIP-এ জায়গা থাকে), তাই LAN না থাকলেও lwIP চালু হয়।
- * netd যেন ১ ms poll-এ না পড়ে: irq_vector-এ নকল মান, প্রতিটা ফ্রেমে irqs++ আর sched_event()। */
+ * netd যেন ১ ms poll-এ না পড়ে: irq_vector-এ নকল মান, প্রতিটা ফ্রেমে irqs++ আর sched_event()।
+ * ধাপ ৩৭ধ: একই ব্যবস্থার দুটো কপি — wlan0 (rozwifid, আগের মতোই) আর bnep0 (rozbtd, Bluetooth PAN: ফোনের
+ * ইন্টারনেট)। আগের static ring/lock/link/dev এখন struct wtap-এর ভেতরে; /dev-এর ctx = কোন কপি। */
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/net.h>
@@ -26,11 +28,17 @@ struct wt_ring {
     volatile uint32_t h, t;
 };
 
-static struct wt_ring to_air, from_air;               /* to_air: lwIP → rozwifid, from_air: উল্টো */
-static spinlock_t wt_lock = SPINLOCK_INIT;
-static volatile uint64_t wt_wq;
-static volatile int wt_link, wt_have_reader;
-static struct net_device wt_dev;
+/* আগে: static struct wt_ring to_air, from_air; static spinlock_t wt_lock; static volatile uint64_t wt_wq;
+ *       static volatile int wt_link, wt_have_reader; static struct net_device wt_dev; */
+struct wtap {
+    struct wt_ring to_air, from_air;                  /* to_air: lwIP → rozwifid/rozbtd, from_air: উল্টো */
+    spinlock_t lock;
+    volatile uint64_t wq;
+    volatile int link;
+    struct net_device dev;
+    const char *name, *what;                          /* "wlan0" / "WiFi through rozwifid" */
+};
+static struct wtap TAP[2] = { { .lock = SPINLOCK_INIT }, { .lock = SPINLOCK_INIT } };
 
 static uint32_t r_used(struct wt_ring *r) { return (r->h - r->t) % WT_RING; }
 
@@ -60,79 +68,82 @@ static uint32_t r_get(struct wt_ring *r, uint8_t *o, uint32_t max)
 /* ---- net_device (netd ডাকে) ---- */
 static int wt_transmit(struct net_device *dev, const void *frame, size_t len)
 {
+    struct wtap *t = (struct wtap *)dev->priv;
     uint64_t f;
     int r;
-    if (!wt_link || len > NET_FRAME_MAX) { dev->tx_errors++; return -1; }
-    f = spin_lock_irqsave(&wt_lock);
-    r = r_put(&to_air, (const uint8_t *)frame, (uint32_t)len);
-    spin_unlock_irqrestore(&wt_lock, f);
+    if (!t->link || len > NET_FRAME_MAX) { dev->tx_errors++; return -1; }
+    f = spin_lock_irqsave(&t->lock);
+    r = r_put(&t->to_air, (const uint8_t *)frame, (uint32_t)len);
+    spin_unlock_irqrestore(&t->lock, f);
     if (r < 0) { dev->tx_errors++; return -1; }
     dev->tx_packets++;
     dev->tx_bytes += len;
-    sched_wq_wake(&wt_wq);
+    sched_wq_wake(&t->wq);
     return 0;
 }
 
 static size_t wt_poll(struct net_device *dev, void *buf, size_t max)
 {
-    uint64_t f = spin_lock_irqsave(&wt_lock);
-    uint32_t n = r_get(&from_air, (uint8_t *)buf, (uint32_t)max);
-    spin_unlock_irqrestore(&wt_lock, f);
+    struct wtap *t = (struct wtap *)dev->priv;
+    uint64_t f = spin_lock_irqsave(&t->lock);
+    uint32_t n = r_get(&t->from_air, (uint8_t *)buf, (uint32_t)max);
+    spin_unlock_irqrestore(&t->lock, f);
     if (n) { dev->rx_packets++; dev->rx_bytes += n; }
     return n;
 }
 
 static int wt_link_status(struct net_device *dev)
 {
-    (void)dev;
-    return wt_link;
+    return ((struct wtap *)dev->priv)->link;
 }
 
 /* ---- /dev/wlan0 (rozwifid) ---- */
 static int64_t wt_read(void *ctx, uint64_t off, void *buf, size_t len)
 {
-    (void)ctx; (void)off;
+    struct wtap *t = (struct wtap *)ctx;
+    (void)off;
     for (;;) {
-        uint64_t seen = wt_wq, f = spin_lock_irqsave(&wt_lock);
-        uint32_t n = r_used(&to_air) >= 2 ? r_get(&to_air, (uint8_t *)buf, (uint32_t)len) : 0;
-        int had = r_used(&to_air) >= 2;
-        spin_unlock_irqrestore(&wt_lock, f);
+        uint64_t seen = t->wq, f = spin_lock_irqsave(&t->lock);
+        uint32_t n = r_used(&t->to_air) >= 2 ? r_get(&t->to_air, (uint8_t *)buf, (uint32_t)len) : 0;
+        int had = r_used(&t->to_air) >= 2;
+        spin_unlock_irqrestore(&t->lock, f);
         if (n) return (int64_t)n;
         if (had) continue;                                   /* ছোট বাফারের জন্য বাদ পড়ল — পরেরটা */
         if (sched_should_abort()) return -EINTR;
-        sched_wq_wait(&wt_wq, seen, 250);
+        sched_wq_wait(&t->wq, seen, 250);
     }
 }
 
 static int64_t wt_write(void *ctx, uint64_t off, const void *buf, size_t len)
 {
+    struct wtap *t = (struct wtap *)ctx;
     const uint8_t *p = (const uint8_t *)buf;
-    (void)ctx; (void)off;
+    (void)off;
     if (len < 1) return -EINVAL;
     if (p[0] == 'F') {
         uint64_t f;
         int r;
         if (len < 15 || len - 1 > NET_FRAME_MAX) return -EINVAL;
-        f = spin_lock_irqsave(&wt_lock);
-        r = r_put(&from_air, p + 1, (uint32_t)(len - 1));
-        spin_unlock_irqrestore(&wt_lock, f);
-        if (r < 0) { wt_dev.rx_dropped++; return (int64_t)len; }
-        wt_dev.irqs++;                                       /* netd-র "ইন্টারাপ্ট আসছে" পাহারার জন্য */
+        f = spin_lock_irqsave(&t->lock);
+        r = r_put(&t->from_air, p + 1, (uint32_t)(len - 1));
+        spin_unlock_irqrestore(&t->lock, f);
+        if (r < 0) { t->dev.rx_dropped++; return (int64_t)len; }
+        t->dev.irqs++;                                       /* netd-র "ইন্টারাপ্ট আসছে" পাহারার জন্য */
         sched_event();
         return (int64_t)len;
     }
     if (p[0] == 'U' && len >= 7) {
-        memcpy(wt_dev.mac, p + 1, 6);
-        wt_link = 1;
+        memcpy(t->dev.mac, p + 1, 6);
+        t->link = 1;
         sched_event();
         return (int64_t)len;
     }
     if (p[0] == 'D') {
-        uint64_t f = spin_lock_irqsave(&wt_lock);
-        wt_link = 0;
-        to_air.h = to_air.t = 0;
-        from_air.h = from_air.t = 0;
-        spin_unlock_irqrestore(&wt_lock, f);
+        uint64_t f = spin_lock_irqsave(&t->lock);
+        t->link = 0;
+        t->to_air.h = t->to_air.t = 0;
+        t->from_air.h = t->from_air.t = 0;
+        spin_unlock_irqrestore(&t->lock, f);
         sched_event();
         return (int64_t)len;
     }
@@ -141,37 +152,54 @@ static int64_t wt_write(void *ctx, uint64_t off, const void *buf, size_t len)
 
 static int wt_devpoll(void *ctx, int events)
 {
+    struct wtap *t = (struct wtap *)ctx;
     int r = VFS_POLLOUT;
-    (void)ctx; (void)events;
-    if (r_used(&to_air) >= 2) r |= VFS_POLLIN;
+    (void)events;
+    if (r_used(&t->to_air) >= 2) r |= VFS_POLLIN;
     return r;
 }
 
 static void wt_diag(struct net_device *dev)
 {
-    (void)dev;
-    kprintf("  wlan0: WiFi through rozwifid (/dev/wlan0), link %s, waiting to air %u bytes, from air %u bytes\n",
-            wt_link ? "up" : "down", r_used(&to_air), r_used(&from_air));
+    struct wtap *t = (struct wtap *)dev->priv;
+    kprintf("  %s: %s (/dev/%s), link %s, waiting to air %u bytes, from air %u bytes\n", t->name, t->what, t->name,
+            t->link ? "up" : "down", r_used(&t->to_air), r_used(&t->from_air));
+}
+
+/* ধাপ ৩৭ধ: এক কপি চালু করা (আগে wltap_init-এর ভেতরের কাজ, শুধু wlan0-র জন্য) */
+static int tap_init(struct wtap *t, const char *name, const char *driver, const char *what)
+{
+    memset(&t->dev, 0, sizeof t->dev);
+    t->name = name;
+    t->what = what;
+    t->dev.driver = driver;
+    t->dev.mac[0] = 0x02;                                    /* rozwifid/rozbtd আসল MAC দেবে */
+    t->dev.transmit = wt_transmit;
+    t->dev.poll = wt_poll;
+    t->dev.link_status = wt_link_status;
+    t->dev.diag = wt_diag;
+    t->dev.priv = t;
+    if (net_register_device(&t->dev) < 0) return 0;
+    memcpy(t->dev.name, name, strlen(name) + 1);
+    devfs_register(name, wt_read, wt_write, t);
+    devfs_set_poll(name, wt_devpoll);
+    return 1;
 }
 
 int wltap_init(void)
 {
-    memset(&wt_dev, 0, sizeof wt_dev);
-    wt_dev.driver = "wifi";
-    wt_dev.mac[0] = 0x02;                                    /* rozwifid আসল MAC দেবে */
-    wt_dev.transmit = wt_transmit;
-    wt_dev.poll = wt_poll;
-    wt_dev.link_status = wt_link_status;
-    wt_dev.diag = wt_diag;
-    if (net_register_device(&wt_dev) < 0) return 0;
-    memcpy(wt_dev.name, "wlan0", 6);
-    devfs_register("wlan0", wt_read, wt_write, NULL);
-    devfs_set_poll("wlan0", wt_devpoll);
-    return 1;
+    return tap_init(&TAP[0], "wlan0", "wifi", "WiFi through rozwifid");
 }
 
-/* net.c: MSI-র চেষ্টা শেষে — wlan0 ঘটনা দিয়ে জাগায়, তাই ১ ms poll লাগে না */
+/* ধাপ ৩৭ধ: bnep0 — Bluetooth PAN (rozbtd)। wlan0-র পরে (কার্ড কম থাকলে জায়গা না পেলে নেই) */
+int bnep_tap_init(void)
+{
+    return tap_init(&TAP[1], "bnep0", "bt-pan", "Bluetooth PAN through rozbtd");
+}
+
+/* net.c: MSI-র চেষ্টা শেষে — wlan0 (আর bnep0) ঘটনা দিয়ে জাগায়, তাই ১ ms poll লাগে না */
 void wltap_mark_evented(void)
 {
-    wt_dev.irq_vector = 0xFE;
+    TAP[0].dev.irq_vector = 0xFE;
+    if (TAP[1].name) TAP[1].dev.irq_vector = 0xFE;           /* ৩৭ধ */
 }

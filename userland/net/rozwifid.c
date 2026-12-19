@@ -107,6 +107,7 @@ struct net {
     /* ধাপ ৩৬খ/গ: যুক্ত হতে যা লাগে */
     int bintval, grp, pw_ccmp, mfpr;
     uint32_t rates, basic;                                    /* RTWN_RIDX বিট */
+    int ht, ht_mcs, ht_sgi, wmm;                              /* ধাপ ৩৭ধ: 802.11n — HT Capabilities (MCS 0–7 বিট), WMM */
 };
 static struct net N[MAXNET];
 enum { SEC_OPEN, SEC_WEP, SEC_WPA, SEC_WPA2, SEC_WPA23, SEC_WPA3, SEC_ENT };
@@ -143,6 +144,7 @@ enum { ST_IDLE, ST_AUTH, ST_ASSOC, ST_KEYS, ST_UP };
 static const char *const st_name[] = { "idle", "authenticating", "associating", "handshake", "up" };
 static struct conn {
     int st, wpa, tries, aid, bintval, chan, rssi, ridx, waiter, user_off, fails, joined;
+    int ht, ht_mcs, wmm, qseq;                                /* ধাপ ৩৭ধ: 802.11n চালু, AP-র MCS, QoS data, TID 0-র sequence */
     char ssid[33], pass[65], why[100];
     uint8_t bssid[6];
     uint32_t rates, basic;
@@ -179,6 +181,12 @@ static void got_beacon(const uint8_t *f, int len, int rssi, int cur_chan)
         } else if (id == 3 && l == 1) chan = v[0];
         else if (id == 48) rsn = rsn_akm(v, l, &tmp);
         else if (id == 221 && l >= 4 && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xF2 && v[3] == 1) wpa = 1;
+        else if (id == 221 && l >= 5 && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xF2 && v[3] == 2 && v[4] <= 1) tmp.wmm = 1;   /* ৩৭ধ: WMM */
+        else if (id == 45 && l >= 26) {                       /* ৩৭ধ: HT Capabilities — MCS set-এর প্রথম বাইট = MCS 0–7 */
+            tmp.ht = 1;
+            tmp.ht_sgi = (v[0] & 0x20) != 0;
+            tmp.ht_mcs = v[3];
+        }
         else if (id == 1 || id == 50) {                       /* (extended) supported rates */
             int k;
             for (k = 0; k < l; k++) {
@@ -205,6 +213,7 @@ static void got_beacon(const uint8_t *f, int len, int rssi, int cur_chan)
     n->sec = sec;
     n->bintval = f[24 + 8] | f[24 + 9] << 8;
     n->grp = tmp.grp; n->pw_ccmp = tmp.pw_ccmp; n->mfpr = tmp.mfpr;
+    if (f[0] == 0x80 || tmp.ht) { n->ht = tmp.ht; n->ht_mcs = tmp.ht_mcs; n->ht_sgi = tmp.ht_sgi; n->wmm = tmp.wmm; }   /* ৩৭ধ */
     if (rates) { n->rates = rates; n->basic = basic; }
     if (rssi > n->rssi || now_ms() - n->seen > 10000) n->rssi = rssi;
     n->hits++;
@@ -396,6 +405,17 @@ static void send_assoc(void)
     f[n++] = 0; f[n++] = (uint8_t)l; memcpy(f + n, C.ssid, (size_t)l); n += l;
     memcpy(f + n, rates, sizeof rates); n += (int)sizeof rates;
     if (C.wpa) { memcpy(f + n, my_rsn, sizeof my_rsn); n += (int)sizeof my_rsn; }
+    if (C.ht) {                                               /* ধাপ ৩৭ধ: 802.11n — AP HT আর WMM দুটোই দিলে */
+        static const uint8_t htcap[28] = {
+            45, 26,
+            0x2C, 0x00,                                       /* 20 MHz, SM power save নেই, short GI (20 MHz) */
+            0x1B,                                             /* A-MPDU: সর্বোচ্চ 64 KiB, ফাঁক 8 µs */
+            0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0, 0, 0,   /* MCS 0–7 (১ antenna), TX MCS set */
+            0, 0, 0, 0, 0, 0, 0 };                            /* ext cap, TxBF, ASEL */
+        static const uint8_t wmm_ie[9] = { 221, 7, 0x00, 0x50, 0xF2, 2, 0, 1, 0 };   /* WMM info, U-APSD নেই */
+        memcpy(f + n, htcap, sizeof htcap); n += (int)sizeof htcap;
+        memcpy(f + n, wmm_ie, sizeof wmm_ie); n += (int)sizeof wmm_ie;
+    }
     tx_mgmt(f, n);
 }
 
@@ -411,6 +431,12 @@ static void send_deauth(int reason)
 static int pick_ridx(void)
 {
     int want = C.rssi >= -60 ? 11 : C.rssi >= -66 ? 9 : C.rssi >= -72 ? 8 : C.rssi >= -78 ? 6 : C.rssi >= -84 ? 4 : 0;
+    if (C.ht && C.ht_mcs && C.rssi >= -84) {              /* ধাপ ৩৭ধ: 802.11n — সংকেত দেখে MCS (AP যেগুলো নেয়) */
+        int m = C.rssi >= -58 ? 7 : C.rssi >= -61 ? 6 : C.rssi >= -64 ? 5 : C.rssi >= -68 ? 4 :
+                C.rssi >= -72 ? 3 : C.rssi >= -76 ? 2 : C.rssi >= -80 ? 1 : 0;
+        while (m > 0 && !(C.ht_mcs & (1 << m))) m--;
+        if (C.ht_mcs & (1 << m)) return RTWN_RIDX_HT_MCS(m);
+    }
     while (want > 0 && C.rates && !(C.rates & (1u << want))) want--;
     return want;
 }
@@ -419,9 +445,16 @@ static int pick_ridx(void)
 static int tx_data(const uint8_t *da, const uint8_t *sa, uint16_t type, const uint8_t *pl, int plen, int protect, int low_rate)
 {
     uint8_t f[2400];
-    int n = 24, body;
+    int n = 24, body, seq = -1;
     if (plen < 0 || plen > 2304 - 8 - 16) return -1;
     hdr80211(f, 0x08, (uint8_t)(0x01 | (protect ? 0x40 : 0)), C.bssid, sa, da);
+    if (C.wmm) {                                              /* ধাপ ৩৭ধ: QoS data (802.11n-এ দরকার), TID 0, sequence আমাদের */
+        f[0] = 0x88;
+        seq = C.qseq;
+        C.qseq = (C.qseq + 1) & 0x0fff;
+        f[22] = (uint8_t)(seq << 4); f[23] = (uint8_t)(seq >> 4);
+        f[n++] = 0; f[n++] = 0;
+    }
     if (protect) {
         uint64_t pn = ++C.tx_pn;
         f[n++] = (uint8_t)pn; f[n++] = (uint8_t)(pn >> 8); f[n++] = 0; f[n++] = 0x20;   /* keyid 0, ExtIV */
@@ -434,13 +467,13 @@ static int tx_data(const uint8_t *da, const uint8_t *sa, uint16_t type, const ui
     if (protect) {
         uint8_t aad[32], nonce[13], pn6[6];
         size_t al;
-        memcpy(pn6, f + 24, 2); memcpy(pn6 + 2, f + 28, 4);
-        al = ccmp_aad_nonce(f, 24, pn6, aad, nonce);
+        memcpy(pn6, f + body - 8, 2); memcpy(pn6 + 2, f + body - 4, 4);   /* ৩৭ধ: QoS-এ হেডার ২৬ (আগে f + 24, f + 28) */
+        al = ccmp_aad_nonce(f, (size_t)(body - 8), pn6, aad, nonce);
         aes_ccm(C.ptk + 32, nonce, aad, al, f + body, (size_t)(n - body), f + n, 1);
         n += 8;
     }
     C.last_tx = now_ms();
-    if (rtw_tx(&S, f, n, 0, low_rate ? 0 : C.ridx, 0) < 0) { C.tx_err++; return -1; }
+    if (rtw_tx2(&S, f, n, 0, low_rate ? 0 : C.ridx, 0, seq, seq >= 0) < 0) { C.tx_err++; return -1; }   /* ৩৭ধ: আগে rtw_tx */
     C.tx_ok++;
     return 0;
 }
@@ -498,7 +531,8 @@ static void link_up(void)
     tap_msg(m, 7);
     logf_("connected to \"%s\" (%02x:%02x:%02x:%02x:%02x:%02x, channel %d, %s, %d dBm, %d Mb/s) - wlan0 up, DHCP starts",
           C.ssid, C.bssid[0], C.bssid[1], C.bssid[2], C.bssid[3], C.bssid[4], C.bssid[5], C.chan, C.wpa ? "WPA2" : "open",
-          C.rssi, rtw_ridx_rate[C.ridx] / 2);
+          C.rssi, rtw_ridx_mbps(C.ridx));                   /* ৩৭ধ: আগে rtw_ridx_rate[C.ridx] / 2 */
+    if (C.ht) logf_("802.11n (HT, 20 MHz) - MCS rates up to 65 Mb/s");
     sv_put(C.ssid, C.wpa ? C.pass : "");
     reply_waiter("OK connected to %s - getting an address (DHCP)", C.ssid);
     state_write();
@@ -556,6 +590,10 @@ static int conn_start(const char *ssid, const char *pass, int fd)
     C.rates = n->rates;
     C.basic = n->basic;
     C.bintval = n->bintval;
+    C.wmm = n->wmm && n->ht;                                  /* ধাপ ৩৭ধ: 802.11n শুধু HT + WMM দুটো থাকলে */
+    C.ht = C.wmm;
+    C.ht_mcs = n->ht_mcs;
+    C.qseq = 0;
     C.tries = 0;
     C.user_off = 0;
     C.keys = 0;
@@ -817,6 +855,18 @@ static void rx_frame(uint8_t *f, int len, int rssi)
         conn_joined((f[28] | f[29] << 8) & 0x3fff);
         return;
     }
+    /* ধাপ ৩৭ধ: Block Ack (A-MPDU) চাওয়া — "না" (status 37): ফ্রেম ক্রম বদলে এলে সাজানোর বাফার এখনো নেই;
+     * উত্তর না দিলে AP বারবার চায়। AP তখন একটা একটা ফ্রেম পাঠায় (HT হারেই)। */
+    if (sub == 0xD0 && C.st >= ST_KEYS && len >= 24 + 9 && f[24] == 3 && f[25] == 0) {
+        uint8_t r[24 + 9];
+        hdr80211(r, 0xD0, 0, C.bssid, S.mac, C.bssid);
+        r[24] = 3; r[25] = 1; r[26] = f[26];                  /* ADDBA response, একই dialog token */
+        r[27] = 37; r[28] = 0;                                /* status: request declined */
+        memcpy(r + 29, f + 27, 4);                            /* BA parameter set, timeout — যেমন চেয়েছিল */
+        tx_mgmt(r, 24 + 9);
+        logf_("block ack (A-MPDU) for TID %d declined", (f[27] >> 2) & 15);
+        return;
+    }
     if ((sub == 0xC0 || sub == 0xA0) && len >= 26) {          /* deauth / disassoc */
         char w[80];
         snprintf(w, sizeof w, "the access point disconnected us (%s, reason %d)", sub == 0xC0 ? "deauth" : "disassoc",
@@ -1015,7 +1065,7 @@ static void conn_line(int fd)
 {
     say(fd, "CONN %s|%s|%02X:%02X:%02X:%02X:%02X:%02X|%d|%d|%s|%d|%s", st_name[C.st], C.st != ST_IDLE ? C.ssid : "-",
         C.bssid[0], C.bssid[1], C.bssid[2], C.bssid[3], C.bssid[4], C.bssid[5], C.chan, C.rssi,
-        C.st == ST_IDLE ? "-" : C.wpa ? "WPA2" : "OPEN", C.st == ST_UP ? rtw_ridx_rate[C.ridx] / 2 : 0, C.why[0] ? C.why : "-");
+        C.st == ST_IDLE ? "-" : C.wpa ? "WPA2" : "OPEN", C.st == ST_UP ? rtw_ridx_mbps(C.ridx) : 0, C.why[0] ? C.why : "-");
 }
 
 static void cli_cmd(int fd, char *line)
@@ -1085,7 +1135,7 @@ static void cli_cmd(int fd, char *line)
         say(fd, "MSG Register errors: %d", S.err);
         if (C.st == ST_UP)
             say(fd, "MSG Connection:    \"%s\" %s, channel %d, %d dBm, sending at %d Mb/s, up %ld s", C.ssid,
-                C.wpa ? "WPA2 (CCMP)" : "open", C.chan, C.rssi, rtw_ridx_rate[C.ridx] / 2, (now_ms() - C.up_since) / 1000);
+                C.wpa ? "WPA2 (CCMP)" : "open", C.chan, C.rssi, rtw_ridx_mbps(C.ridx), (now_ms() - C.up_since) / 1000);
         else say(fd, "MSG Connection:    %s%s%s", st_name[C.st], C.why[0] ? " - last: " : "", C.why);
         say(fd, "MSG Frames:        in %llu (dropped %llu), out %llu (failed %llu)", (unsigned long long)C.rx_ok,
             (unsigned long long)C.rx_bad, (unsigned long long)C.tx_ok, (unsigned long long)C.tx_err);

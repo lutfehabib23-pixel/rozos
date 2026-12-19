@@ -54,6 +54,18 @@ previous go to rozmusic and rozplay (the newest command is in
 /tmp/.rozmedia as "NUMBER COMMAND"). The speaker connects the buttons
 by itself when the sound starts; the log says "AVRCP: buttons of ...".
 
+== The phone's internet (PAN, phase 37s) ==
+Turn on "Bluetooth tethering" on the phone (Android: Settings >
+Hotspot & tethering), pair it once, then:
+  `bt pan PHONE`        use the phone's internet (rozOS = PANU, the
+                        phone = NAP); the kernel's bnep0 gets an address
+                        by DHCP by itself (`ifconfig bnep0`, `ping`)
+  `bt pan`              status (frames in/out)
+  `bt pan off`          stop
+A wired LAN or WiFi with an address stays the default way out; bnep0 is
+used when it is the only one. The frames are BNEP over L2CAP PSM 15
+(the kernel side is /dev/bnep0, like wlan0). Speed: a few hundred KB/s.
+
 == The adapter ==
 Plug in the dongle. `lsusb` shows it as "bluetooth", the panel shows a
 Bluetooth sign next to the clock, and the kernel makes /dev/hci0.
@@ -120,6 +132,8 @@ Use poll() to wait; read() needs a 4 KiB buffer.
 /dev/btaudio (phase 35c): rozbtd writes "on RATE DELAYMS" to take the
 /dev/dsp sound and "off" to give it back; read() gives 16-bit stereo
 frames at RATE (0 bytes = nothing waiting).
+/dev/bnep0 (phase 37s): like /dev/wlan0 - write 'U'+MAC = link up,
+'F'+ethernet frame = received, 'D' = link down; read = a frame to send.
 /dev/btinput (phase 35e): rozbtd writes 'K' + 8-byte boot keyboard
 report, 'M' + buttons, dx, dy (int16 LE), wheel; 'T' = key repeat tick,
 'R' = release all. When rozbtd runs, talk

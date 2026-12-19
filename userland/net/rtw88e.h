@@ -906,8 +906,18 @@ static int rtw_rx_next(const uint8_t *buf, int len, int off, struct rtw_rx *out)
     return -1;
 }
 /* ---------- ধাপ ৩৬খ: পাঠানো (rtwn_usb_tx_start, r92c_fill_tx_desc(_raw), r88e_tx_enable_seqnum, r92cu_tx) ---------- */
-/* হারের সূচক (RTWN_RIDX): 0–3 = CCK 1/2/5.5/11, 4–11 = OFDM 6/9/12/18/24/36/48/54 Mb/s — ৫০০ kb/s এককে */
+/* হারের সূচক (RTWN_RIDX): 0–3 = CCK 1/2/5.5/11, 4–11 = OFDM 6/9/12/18/24/36/48/54 Mb/s — ৫০০ kb/s এককে
+ * (৩৭ধ: 12–19 = HT MCS 0–7 — rtw_ridx_mbps দেখো) */
 static const uint8_t rtw_ridx_rate[12] = { 2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108 };
+
+/* ৩৭ধ: যেকোনো হারের সূচক → Mb/s (HT MCS 0–7, 20 MHz, long GI: 6.5 13 19.5 26 39 52 58.5 65 — পূর্ণ সংখ্যায়) */
+static int rtw_ridx_mbps(int ridx)
+{
+    static const uint8_t mcs[8] = { 6, 13, 19, 26, 39, 52, 58, 65 };
+    if (ridx >= RTWN_RIDX_HT_MCS(0) && ridx <= RTWN_RIDX_HT_MCS(7)) return mcs[ridx - RTWN_RIDX_HT_MCS(0)];
+    if (ridx >= 0 && ridx < 12) return rtw_ridx_rate[ridx] / 2;
+    return 0;
+}
 
 static int rtw_rate2ridx(int r500)
 {
@@ -918,7 +928,16 @@ static int rtw_rate2ridx(int r500)
 
 /* একটা 802.11 ফ্রেম (FCS ছাড়া) পাঠানো। mgmt = management (high queue, MGNT), নইলে data (BE)।
  * ridx = হার, macid = 63 (broadcast/যুক্ত হওয়ার আগে) বা 0 (AP, যুক্ত হওয়ার পরে) */
+/* ধাপ ৩৭ধ: 802.11n — rtw_tx2: ridx ≥ RTWN_RIDX_HT_MCS(0) হলে HT হার (RAID 11BGN); seq ≥ 0 হলে sequence নম্বর আমরা দিই
+ * (QoS data — rtwn-ও তাই করে, হার্ডওয়্যারের sequence শুধু non-QoS-এর), নইলে হার্ডওয়্যার; qos = TXDW4_QOS।
+ * rtw_tx আগের মতোই (rtw_tx2(…, -1, 0)) */
+static int rtw_tx2(struct rtw *sc, const uint8_t *frame, int len, int mgmt, int ridx, int macid, int seq, int qos);
 static int rtw_tx(struct rtw *sc, const uint8_t *frame, int len, int mgmt, int ridx, int macid)
+{
+    return rtw_tx2(sc, frame, len, mgmt, ridx, macid, -1, 0);
+}
+
+static int rtw_tx2(struct rtw *sc, const uint8_t *frame, int len, int mgmt, int ridx, int macid, int seq, int qos)
 {
     uint8_t buf[2400];
     uint32_t w1, w5;
@@ -930,13 +949,16 @@ static int rtw_tx(struct rtw *sc, const uint8_t *frame, int len, int mgmt, int r
     buf[0] = (uint8_t)len; buf[1] = (uint8_t)(len >> 8);
     buf[2] = (uint8_t)off;
     buf[3] = R92C_FLAGS0_FSG | R92C_FLAGS0_LSG | R92C_FLAGS0_OWN | ((frame[4] & 1) ? R92C_FLAGS0_BMCAST : 0);
+    /* ৩৭ধ: HT হারে RAID 11BGN (আগে: CCK হলে 11B, নইলে 11BG — এখনো তাই) */
     w1 = SM(R88E_TXDW1_MACID, (uint32_t)macid) | SM(R92C_TXDW1_QSEL, mgmt ? R92C_TXDW1_QSEL_MGNT : R92C_TXDW1_QSEL_BE) |
-         SM(R92C_TXDW1_RAID, ridx <= RTWN_RIDX_CCK11 ? R92C_RAID_11B : R92C_RAID_11BG);
+         SM(R92C_TXDW1_RAID, ridx <= RTWN_RIDX_CCK11 ? R92C_RAID_11B : ridx >= RTWN_RIDX_HT_MCS(0) ? R92C_RAID_11BGN : R92C_RAID_11BG);
     if (off == 40) w1 |= SM(R92C_TXDW1_PKTOFF, 1);
     buf[4] = (uint8_t)w1; buf[5] = (uint8_t)(w1 >> 8); buf[6] = (uint8_t)(w1 >> 16); buf[7] = (uint8_t)(w1 >> 24);
     if (!mgmt) buf[10] = (uint8_t)(R88E_TXDW2_AGGBK >> 16);
-    buf[15] = (uint8_t)(R88E_TXDSEQ_HWSEQ_EN >> 8);          /* sequence নম্বর হার্ডওয়্যার দেয় */
+    if (seq < 0) buf[15] = (uint8_t)(R88E_TXDSEQ_HWSEQ_EN >> 8);   /* sequence নম্বর হার্ডওয়্যার দেয় */
+    else { buf[14] = (uint8_t)seq; buf[15] = (uint8_t)((seq >> 8) & 0x0f); }   /* ৩৭ধ: QoS data — আমাদের নম্বর */
     buf[17] = (uint8_t)(R92C_TXDW4_DRVRATE >> 8);            /* হার আমরা ঠিক করি (88E-তে firmware rate control নেই) */
+    if (qos) buf[16] |= (uint8_t)R92C_TXDW4_QOS;             /* ৩৭ধ */
     w5 = SM(R92C_TXDW5_DATARATE, (uint32_t)ridx) | SM(R92C_TXDW5_DATARATE_FB_LMT, 0x1f) | R92C_TXDW5_RTY_LMT_ENA |
          SM(R92C_TXDW5_RTY_LMT, mgmt ? 8 : 12);
     buf[20] = (uint8_t)w5; buf[21] = (uint8_t)(w5 >> 8); buf[22] = (uint8_t)(w5 >> 16); buf[23] = (uint8_t)(w5 >> 24);

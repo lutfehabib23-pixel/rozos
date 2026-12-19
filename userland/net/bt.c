@@ -9,6 +9,7 @@
  *   bt audio NAME / off     ধাপ ৩৫গ: সব শব্দ Bluetooth স্পিকারে (A2DP, SBC) / আবার এই কম্পিউটারে
  *   bt send NAME FILE       ধাপ ৩৫ঘ: ফোনে ফাইল (OBEX Object Push); আসা ফাইল /home/Downloads/Bluetooth-এ
  *   bt pair KEYBOARD/MOUSE  ধাপ ৩৫ঙ: জোড়া বাঁধলেই কাজ করে (HID boot, /dev/btinput)
+ *   bt pan PHONE / off      ধাপ ৩৭ধ: ফোনের ইন্টারনেট Bluetooth দিয়ে (PAN, BNEP → bnep0); bt pan = অবস্থা
  *   bt visible on|off       ৩ মিনিট অন্যরা rozOS-কে খুঁজে পাবে (ফোন থেকে জোড়া বাঁধতে)
  *   bt status / bt log / bt stop
  * ৩৫ক-তে bt নিজে /dev/hci0 খুলত; ৩৫খ থেকে সব কাজ rozbtd করে (দরকার হলে bt নিজেই চালু করে)। */
@@ -55,6 +56,9 @@ int main(int argc, char **argv)
                "       bt audio off          sound back to this computer\n"
                "       bt send NAME FILE     send a file to a phone/computer (OBEX Object Push)\n"
                "                             files you get land in /home/Downloads/Bluetooth\n"
+               "       bt pan PHONE          use the phone's internet over Bluetooth (PAN, bnep0)\n"
+               "                             (turn on Bluetooth tethering on the phone first)\n"
+               "       bt pan / bt pan off   PAN status / stop\n"
                "       bt visible on|off     let phones find this computer (3 minutes)\n"
                "       bt status             adapter and connections\n"
                "       bt log                where the log is (btsnoop - open it with Wireshark)\n"

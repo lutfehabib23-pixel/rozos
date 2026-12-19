@@ -36,6 +36,11 @@ Works: OPEN and WPA2-Personal (also WPA2/3 "transition" routers) with
 AES (CCMP). Not yet: WEP, old WPA/TKIP, WPA3-only, WPA2-Enterprise.
 Speed: 802.11g rates up to 54 Mb/s, chosen by the
 signal strength.
+802.11n (phase 37s): when the router offers 802.11n (HT) and WMM,
+rozOS joins as an 802.11n station and sends at MCS rates (6.5 to
+65 Mb/s on one antenna, 20 MHz), chosen by the signal; `wifi status`
+shows the rate. Block-ack aggregation (A-MPDU) is not used yet, so
+the real speed is lower than the rate.
 
 == Hidden networks (phase 37p) ==
 A router that hides its name shows up in `wifi scan` as "(hidden)".
