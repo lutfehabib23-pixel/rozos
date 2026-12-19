@@ -48,6 +48,12 @@ lips in time. If the speaker is far away or behind a wall the sound
 breaks up: put it nearer to the dongle (a USB extension cable helps).
 If rozbtd stops, the sound goes back to this computer after 3 seconds.
 
+Buttons on the speaker or headphones (AVRCP, phase 37p): volume up /
+down and mute change the normal volume; play, pause, stop, next and
+previous go to rozmusic and rozplay (the newest command is in
+/tmp/.rozmedia as "NUMBER COMMAND"). The speaker connects the buttons
+by itself when the sound starts; the log says "AVRCP: buttons of ...".
+
 == The adapter ==
 Plug in the dongle. `lsusb` shows it as "bluetooth", the panel shows a
 Bluetooth sign next to the clock, and the kernel makes /dev/hci0.

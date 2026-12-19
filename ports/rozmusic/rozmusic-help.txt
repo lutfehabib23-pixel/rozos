@@ -24,3 +24,5 @@ the bottom: double-click or Enter plays a song.
   R / S          repeat / shuffle on or off
   O              add a song
   Q, Esc         quit
+The buttons on a Bluetooth speaker or headphones work too (phase 37p):
+play/pause, stop, next, previous - see [[bluetooth]].

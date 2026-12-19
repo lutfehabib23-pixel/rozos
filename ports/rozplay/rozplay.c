@@ -866,6 +866,24 @@ static int is_srt(const char *p)
     return l > 4 && !strcasecmp(p + l - 4, ".srt");
 }
 
+/* ধাপ ৩৭ত: Bluetooth স্পিকার/হেডফোনের বোতাম — rozbtd (AVRCP) /tmp/.rozmedia-তে "ক্রম কমান্ড" লেখে
+ * (play pause stop next prev)। নতুন ক্রম এলে কমান্ডটা ফেরত; প্রোগ্রাম খোলার আগের কমান্ড নয়। */
+static const char *media_poll(void)
+{
+    static unsigned last;
+    static int primed;
+    static char cmd[16];
+    unsigned seq;
+    FILE *f = fopen("/tmp/.rozmedia", "r");
+    if (!f) { primed = 1; return NULL; }
+    if (fscanf(f, "%u %15s", &seq, cmd) != 2) { fclose(f); return NULL; }
+    fclose(f);
+    if (!primed) { primed = 1; last = seq; return NULL; }
+    if (seq == last) return NULL;
+    last = seq;
+    return cmd;
+}
+
 int main(int argc, char **argv)
 {
     ui_ctx U, *u = &U;
@@ -938,6 +956,15 @@ int main(int argc, char **argv)
         long now = u->now;
         double clock;
         int newframe = 0, k = u->key;
+        {   /* ধাপ ৩৭ত: স্পিকারের বোতাম = নিজের কী (play = Space; next = ১ মিনিট সামনে, prev = শুরু) */
+            const char *mc = media_poll();
+            if (mc && !k) {
+                if (!strcmp(mc, "play")) k = ' ';
+                else if ((!strcmp(mc, "pause") || !strcmp(mc, "stop")) && playing) k = ' ';
+                else if (!strcmp(mc, "next")) k = GFX_KEY_UP;
+                else if (!strcmp(mc, "prev")) k = GFX_KEY_HOME;
+            }
+        }
 
         if (vst >= 0) fit_rect(W, vh, &fx, &fy, &fw, &fh);
         else { fx = fy = 0; fw = W; fh = vh; }
@@ -1120,7 +1147,7 @@ int main(int argc, char **argv)
         }
 
         /* পরের ফ্রেমের জন্য জাগা: চললে ফ্রেমের সময়ে, থামলে শুধু ঘটনায় */
-        u->tick_ms = (playing || (vst >= 0 && !have_cur)) ? 10 : 0;
+        u->tick_ms = (playing || (vst >= 0 && !have_cur)) ? 10 : 300;   /* ৩৭ত: থামা অবস্থায়ও স্পিকারের বোতাম দেখা (আগে 0) */
         /* কিছু বদলায়নি (নতুন ফ্রেম নেই, ইনপুট নেই) — পর্দায় পাঠানো নয়; প্রতি ১০ ms-এর ঘুম সস্তা থাকে।
          * কিছু বদলালে (কী, ক্লিক, মাপ) পরের ২০০ ms সব ফ্রেম পাঠানো — নতুন বিন্যাস পরের ফ্রেমেই আঁকা হয় */
         if (k || u->pressed || u->released || u->dclick || u->resized || dragging || u->mx != last_mx || u->my != last_my)

@@ -17,6 +17,8 @@ take the video's size; older versions keep the first size)
   [ / ]          subtitles 0.1 s earlier / later
   Esc, Q         quit
 Drag the bar at the bottom to jump anywhere.
+The buttons on a Bluetooth speaker or headphones work too (phase 37p):
+play/pause and stop; next = 1 minute forward, previous = from the start.
 
 == Subtitles ==
 Since rozplay 1.5 a subtitle file next to the video is shown at the bottom

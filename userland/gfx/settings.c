@@ -1537,6 +1537,23 @@ static void page_wifi(ui_ctx *u, int x, int y, int w, int h)
     }
     if (ui_do_button(u, x + 200, yy, 90, 28, "Refresh")) { wf_send("status"); wf_send("saved"); wf_send("list"); }
     if (wf_connssid[0] && ui_do_button(u, x + 300, yy, 110, 28, "Disconnect")) wf_send("disconnect");
+    if (!wf_noad && ui_do_button(u, x + 420, yy, 150, 28, "Hidden network...")) {   /* ৩৭ত: নাম দিয়ে (তালিকায় "(hidden)") */
+        char hn[40] = "", hpw[70] = "", c[400], hs[70], hp[140];
+        if (ui_inputbox("Hidden network", "Name of the network (SSID):", hn, sizeof(hn)) && hn[0] &&
+            ui_passwordbox("Hidden network", "Password (leave empty for an open network):", hpw, sizeof(hpw), 0)) {
+            size_t pl = strlen(hpw);
+            if (pl && (pl < 8 || pl > 63)) snprintf(status, sizeof(status), "A WPA2 password is 8 to 63 characters");
+            else {
+                wifid_hex(hn, hs);
+                hp[0] = 0;
+                if (pl) wifid_hex(hpw, hp);
+                snprintf(c, sizeof(c), "connect %s%s%s", hs, hp[0] ? " " : "", hp);
+                wf_send(c);
+                snprintf(status, sizeof(status), "Looking for the hidden network %s...", hn);
+            }
+        }
+        memset(hpw, 0, sizeof(hpw));
+    }
     yy += 40;
     gfx_text(u->s, gfx_font_mono(), x, yy, "NAME (SSID)                SIGNAL    CH  SECURITY", T->text_dim);
     yy += 20;

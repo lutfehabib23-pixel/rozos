@@ -514,6 +514,7 @@ static struct net *find_net(const char *ssid)
 }
 
 static void do_scan(int fd, int dwell);
+static void probe_ssid(const char *ssid);
 
 /* যুক্ত হওয়া শুরু: ঠিক থাকলে 0, না হলে -1 (why-তে কারণ) */
 static int conn_start(const char *ssid, const char *pass, int fd)
@@ -525,6 +526,11 @@ static int conn_start(const char *ssid, const char *pass, int fd)
     if (!n) {
         if (fd >= 0) say(fd, "MSG Looking for \"%s\"...", ssid);
         do_scan(-1, 160);
+        n = find_net(ssid);
+    }
+    if (!n && S.fd >= 0) {                                    /* ৩৭ত: লুকানো নেটওয়ার্ক — নাম দিয়ে জিজ্ঞেস */
+        if (fd >= 0) say(fd, "MSG Not heard - asking for \"%s\" by name (a hidden network?)...", ssid);
+        probe_ssid(ssid);
         n = find_net(ssid);
     }
     if (!n) { snprintf(C.why, sizeof C.why, "network \"%s\" not found (is it 2.4 GHz and in range?)", ssid); return -1; }
@@ -907,6 +913,17 @@ static void auto_connect(void)
         struct net *n = find_net(SV[i].ssid);
         if (n && n->rssi > brssi) { best = i; brssi = n->rssi; }
     }
+    if (best < 0) {                                           /* ৩৭ত: লুকানো নেটওয়ার্ক শোনা গেলে সংরক্ষিতগুলো নাম দিয়ে */
+        int hidden = 0;
+        for (i = 0; i < MAXNET; i++) if (N[i].used && !N[i].ssid[0] && now_ms() - N[i].seen < 90000) hidden = 1;
+        for (i = 0; hidden && i < nsv && S.fd >= 0; i++) {
+            struct net *n;
+            probe_ssid(SV[i].ssid);
+            n = find_net(SV[i].ssid);
+            if (n && n->rssi > brssi) { best = i; brssi = n->rssi; }
+        }
+        if (S.fd < 0) return;
+    }
     if (best < 0) {
         C.next_try = now_ms() + (C.fails < 3 ? 20000 : 60000);
         C.fails++;
@@ -961,6 +978,37 @@ static void do_scan(int fd, int dwell)
     net_lines(fd);
     if (!cnt) say(fd, "OK No WiFi network heard (%d frames). Is the router on 2.4 GHz? (this dongle has no 5 GHz)", rx_frames);
     else say(fd, "OK %d network(s)", cnt);
+}
+
+/* ৩৭ত: লুকানো নেটওয়ার্ক (beacon-এ নাম ফাঁকা) — প্রতিটা চ্যানেলে এই নামে probe request; রাউটার নামসহ probe response
+ * দেয়, got_beacon (sub 0x50) তালিকায় নামটা বসায়, তারপর যুক্ত হওয়া আগের মতো। যুক্ত থাকলে নিজের চ্যানেলে ফেরে। */
+static void probe_ssid(const char *ssid)
+{
+    static const uint8_t bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    static const uint8_t rates[] = { 1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 50, 4, 0x30, 0x48, 0x60, 0x6c };
+    static const int chans[] = { 1, 6, 11, 2, 7, 3, 8, 4, 9, 5, 10, 12, 13 };
+    uint8_t f[100];
+    int n = 24, l = (int)strlen(ssid);
+    unsigned c;
+    long t0 = now_ms();
+    if (l <= 0 || l > 32 || S.fd < 0) return;
+    hdr80211(f, 0x40, 0, bcast, S.mac, bcast);
+    f[n++] = 0; f[n++] = (uint8_t)l; memcpy(f + n, ssid, (size_t)l); n += l;
+    memcpy(f + n, rates, sizeof rates); n += (int)sizeof rates;
+    rtw_scan_mode(&S, 1);
+    for (c = 0; c < sizeof chans / sizeof chans[0] && S.fd >= 0; c++) {
+        rtw_set_chan(&S, chans[c]);
+        tx_mgmt(f, n);
+        rx_for(40);
+        if (S.fd < 0) break;
+        tx_mgmt(f, n);                                        /* দ্বিতীয়বার (প্রথমটা হারালে) */
+        rx_for(60);
+    }
+    if (S.fd >= 0) {
+        rtw_scan_mode(&S, 0);
+        if (C.st != ST_IDLE) { rtw_set_chan(&S, C.chan); C.last_bcn = now_ms(); }
+    }
+    logf_("probe for \"%s\": %s, %ld ms", ssid, find_net(ssid) ? "answered" : "no answer", now_ms() - t0);
 }
 
 static void conn_line(int fd)

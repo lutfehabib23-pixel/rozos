@@ -22,6 +22,10 @@
 #include <ctype.h>
 #include <sys/stat.h>
 #include <sys/random.h>
+#ifndef HOSTTEST
+#include <sys/ioctl.h>                          /* ৩৭ত: AVRCP-র ভলিউম (mixer) */
+#include <sys/soundcard.h>
+#endif
 #ifdef HOSTTEST                                 /* হোস্টে নকল controller দিয়ে পরীক্ষা (rozOS-এ নয়) */
 #define BTD_SOCK "/tmp/bt-test/sock"
 #define LOGPATH  "/tmp/bt-test/bt.btsnoop"
@@ -31,6 +35,16 @@
 #include "btproto.h"
 #include "sbcenc.h"                             /* ধাপ ৩৫গ: SBC এনকোডার */
 
+#ifdef HOSTTEST
+#define MEDIA_FILE "/tmp/bt-test/media"         /* ৩৭ত */
+#define MIXER_DEV  "/tmp/bt-test/mixer"
+#define VOL_SAVED  "/tmp/bt-test/volume-saved"
+#endif
+#ifndef MEDIA_FILE
+#define MEDIA_FILE "/tmp/.rozmedia"             /* ৩৭ত: play/pause/next … — rozmusic, rozplay দেখে */
+#define MIXER_DEV  "/dev/mixer"
+#define VOL_SAVED  "/etc/rozos-volume"           /* `volume mute`-এর একই ফাইল */
+#endif
 #ifndef LOGPATH
 #define LOGPATH  "/var/log/bt.btsnoop"
 #define DLOG     "/var/log/rozbtd.log"
@@ -39,7 +53,7 @@
 #define MAXDEV   64
 #define MAXCONN  8
 #define MAXCLI   8
-#define MAXCHAN  4
+#define MAXCHAN  6                               /* ৩৭ত: ৪ → ৬ (স্পিকারে A2DP ২ + AVRCP + SDP) */
 
 static int hci = -1;
 static FILE *snoop, *dlog;
@@ -432,6 +446,7 @@ struct conn {
     uint16_t nlcid;
     struct chan ch[MAXCHAN];
     struct chan *hctl, *hint;                         /* ধাপ ৩৫ঙ: HID control / interrupt */
+    struct chan *avc;                                 /* ধাপ ৩৭ত: AVRCP (AVCTP, PSM 0x17) */
     int hint_out;                                     /* আমরা খুলছি — control-এর পরে interrupt */
 };
 static struct conn C[MAXCONN];
@@ -1093,6 +1108,7 @@ static void a2dp_stream_begin(void)
     logf_("A2DP streaming to %s: SBC %d Hz %s, bitpool %d, %d-byte frames, media MTU %d", a2dp_name(), A.rate,
           A.nch == 2 ? "stereo" : "mono", A.maxbp, sbc_frame_bytes(&A.enc), A.media ? A.media->rmtu : 0);
     if (O.kind == OP_AUDIO) op_end(1, "sound now plays on %s (all programs; bt audio off = back to this computer)", a2dp_name());
+    if (A.c && !A.c->avc) A.c->avc = l2_open(A.c, 0x0017);   /* ৩৭ত: স্পিকার নিজে AVRCP না খুললে আমরা (ফোনের মতো) */
 }
 
 static int caps_codec(const uint8_t *p, int n, const uint8_t **sbc)
@@ -1335,6 +1351,25 @@ static const struct sattr OPP_REC[] = {
 };
 #define OPP_HANDLE 0x00010000u
 
+/* ৩৭ত: AVRCP Target — স্পিকার/হেডফোন (Controller) আমাদের বোতাম পাঠায়। AVCTP 1.3, AVRCP 1.3, ক্যাটাগরি ১ (player) */
+static const struct sattr AVR_REC[] = {
+    { 0x0000, 5, { 0x0A, 0x00, 0x01, 0x00, 0x01 } },
+    { 0x0001, 5, { 0x35, 0x03, 0x19, 0x11, 0x0C } },
+    { 0x0004, 18, { 0x35, 0x10, 0x35, 0x06, 0x19, 0x01, 0x00, 0x09, 0x00, 0x17,
+                    0x35, 0x06, 0x19, 0x00, 0x17, 0x09, 0x01, 0x03 } },
+    { 0x0005, 5, { 0x35, 0x03, 0x19, 0x10, 0x02 } },
+    { 0x0009, 10, { 0x35, 0x08, 0x35, 0x06, 0x19, 0x11, 0x0E, 0x09, 0x01, 0x03 } },
+    { 0x0100, 14, { 0x25, 0x0C, 'A', 'V', 'R', 'C', 'P', ' ', 'T', 'a', 'r', 'g', 'e', 't' } },
+    { 0x0311, 3, { 0x09, 0x00, 0x01 } },
+};
+static const uint32_t OPP_UU[] = { 0x1105, 0x0100, 0x0003, 0x0008, 0x1002 };
+static const uint32_t AVR_UU[] = { 0x110C, 0x0100, 0x0017, 0x1002, 0x110E };
+static const struct srec { uint32_t handle; const struct sattr *a; int n; const uint32_t *uu; int nu; } RECS[] = {
+    { OPP_HANDLE, OPP_REC, (int)(sizeof OPP_REC / sizeof OPP_REC[0]), OPP_UU, 5 },
+    { 0x00010001u, AVR_REC, (int)(sizeof AVR_REC / sizeof AVR_REC[0]), AVR_UU, 5 },
+};
+#define NRECS ((int)(sizeof RECS / sizeof RECS[0]))
+
 static int uuid16_of(const uint8_t *p, uint32_t l, uint32_t *u)
 {
     static const uint8_t base[12] = { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB };
@@ -1344,10 +1379,9 @@ static int uuid16_of(const uint8_t *p, uint32_t l, uint32_t *u)
     return -1;
 }
 
-/* pattern-এর সব UUID আমাদের রেকর্ডে আছে কিনা */
-static int sdps_match(const uint8_t *p, const uint8_t *end)
+/* pattern-এর সব UUID রেকর্ড r-এ আছে কিনা (৩৭ত: রেকর্ড অনুযায়ী) */
+static int sdps_match_rec(const uint8_t *p, const uint8_t *end, int r)
 {
-    static const uint32_t have[5] = { 0x1105, 0x0100, 0x0003, 0x0008, 0x1002 };
     int t, hl, any = 0;
     uint32_t l;
     if (de_hdr(p, end, &t, &l, &hl) < 0 || t != 6) return 0;
@@ -1356,12 +1390,20 @@ static int sdps_match(const uint8_t *p, const uint8_t *end)
         int t2, hl2, k, ok = 0;
         uint32_t l2, u;
         if (de_hdr(p, end, &t2, &l2, &hl2) < 0 || t2 != 3) return 0;
-        if (uuid16_of(p + hl2, l2, &u) == 0) for (k = 0; k < 5; k++) if (have[k] == u) ok = 1;
+        if (uuid16_of(p + hl2, l2, &u) == 0) for (k = 0; k < RECS[r].nu; k++) if (RECS[r].uu[k] == u) ok = 1;
         if (!ok) return 0;
         any = 1;
         p += hl2 + l2;
     }
     return any;
+}
+
+/* মেলা রেকর্ডগুলোর বিট (bit r = RECS[r]) */
+static int sdps_match(const uint8_t *p, const uint8_t *end)
+{
+    int r, m = 0;
+    for (r = 0; r < NRECS; r++) if (sdps_match_rec(p, end, r)) m |= 1 << r;
+    return m;
 }
 
 static int attr_wanted(const uint8_t *p, const uint8_t *end, uint16_t id)
@@ -1381,14 +1423,15 @@ static int attr_wanted(const uint8_t *p, const uint8_t *end, uint16_t id)
     return 0;
 }
 
-static int attr_list(uint8_t *o, const uint8_t *ids, const uint8_t *idend)
+static int attr_list(uint8_t *o, const uint8_t *ids, const uint8_t *idend, int r)   /* ৩৭ত: r = কোন রেকর্ড */
 {
     int n = 0, k;
     uint8_t tmp[200];
-    for (k = 0; k < (int)(sizeof OPP_REC / sizeof OPP_REC[0]); k++) {
-        if (!attr_wanted(ids, idend, OPP_REC[k].id)) continue;
-        tmp[n++] = 0x09; tmp[n++] = (uint8_t)(OPP_REC[k].id >> 8); tmp[n++] = (uint8_t)OPP_REC[k].id;
-        memcpy(tmp + n, OPP_REC[k].v, OPP_REC[k].n); n += OPP_REC[k].n;
+    const struct sattr *A_ = RECS[r].a;
+    for (k = 0; k < RECS[r].n; k++) {
+        if (!attr_wanted(ids, idend, A_[k].id)) continue;
+        tmp[n++] = 0x09; tmp[n++] = (uint8_t)(A_[k].id >> 8); tmp[n++] = (uint8_t)A_[k].id;
+        memcpy(tmp + n, A_[k].v, A_[k].n); n += A_[k].n;
     }
     o[0] = 0x35; o[1] = (uint8_t)n;
     memcpy(o + 2, tmp, (size_t)n);
@@ -1428,15 +1471,21 @@ static void sdps_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
         p += hl + l;
         if (p + 2 > end) goto bad;
         maxb = p[0] << 8 | p[1]; p += 2;
-        if (d[0] == 0x02) {
+        if (d[0] == 0x02) {                                   /* ৩৭ত: মেলা প্রতিটা রেকর্ডের handle */
+            int cnt = 0, rr;
             cn = p < end ? p[0] : 0;
-            body[0] = 0; body[1] = (uint8_t)m; body[2] = 0; body[3] = (uint8_t)m;
-            if (m) { body[4] = 0x00; body[5] = 0x01; body[6] = 0; body[7] = 0; }
+            for (rr = 0; rr < NRECS; rr++) {
+                if (!(m & (1 << rr))) continue;
+                body[4 + 4 * cnt] = (uint8_t)(RECS[rr].handle >> 24); body[5 + 4 * cnt] = (uint8_t)(RECS[rr].handle >> 16);
+                body[6 + 4 * cnt] = (uint8_t)(RECS[rr].handle >> 8); body[7 + 4 * cnt] = (uint8_t)RECS[rr].handle;
+                cnt++;
+            }
+            body[0] = 0; body[1] = (uint8_t)cnt; body[2] = 0; body[3] = (uint8_t)cnt;
             {
-                uint8_t r[24];
+                uint8_t r[48];
                 int k = 0;
-                r[k++] = 0x03; r[k++] = d[1]; r[k++] = d[2]; r[k++] = 0; r[k++] = (uint8_t)(4 + 4 * m + 1);
-                memcpy(r + k, body, (size_t)(4 + 4 * m)); k += 4 + 4 * m;
+                r[k++] = 0x03; r[k++] = d[1]; r[k++] = d[2]; r[k++] = 0; r[k++] = (uint8_t)(4 + 4 * cnt + 1);
+                memcpy(r + k, body, (size_t)(4 + 4 * cnt)); k += 4 + 4 * cnt;
                 r[k++] = 0;
                 (void)cn; (void)maxb;
                 l2_send(c, ch->rcid, r, k);
@@ -1448,8 +1497,17 @@ static void sdps_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
             const uint8_t *ids = p, *ide = p + hl + l;
             p = ide;
             cn = p < end ? p[0] : 0;
-            if (m) { uint8_t a[220]; int an = attr_list(a, ids, ide); body[0] = 0x35; body[1] = (uint8_t)an; memcpy(body + 2, a, (size_t)an); bn = an + 2; }
-            else { body[0] = 0x35; body[1] = 0; bn = 2; }
+            {                                                 /* ৩৭ত: মেলা প্রতিটা রেকর্ডের attribute তালিকা */
+                int rr, an = 0;
+                uint8_t a[290];
+                for (rr = 0; rr < NRECS; rr++) {
+                    if (!(m & (1 << rr))) continue;
+                    if (an + 204 > (int)sizeof a) break;
+                    an += attr_list(a + an, ids, ide, rr);
+                }
+                if (an > 255) an = 255;                       /* (দুটো রেকর্ড মিলিয়ে ~১৮০ বাইট) */
+                body[0] = 0x35; body[1] = (uint8_t)an; memcpy(body + 2, a, (size_t)an); bn = an + 2;
+            }
             sdps_reply(c, ch, 0x07, d + 1, body, bn, maxb, p + 1, cn > 2 ? 0 : cn);
         }
         return;
@@ -1458,9 +1516,13 @@ static void sdps_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
         uint32_t h = de_uint(p, 4);
         p += 4;
         maxb = p[0] << 8 | p[1]; p += 2;
-        if (h != OPP_HANDLE) { e[0] = 0x01; e[1] = d[1]; e[2] = d[2]; e[3] = 0; e[4] = 2; e[5] = 0; e[6] = 0x02; l2_send(c, ch->rcid, e, 7); return; }
-        if (de_hdr(p, end, &t, &l, &hl) < 0) goto bad;
-        bn = attr_list(body, p, p + hl + l);
+        {                                                     /* ৩৭ত: handle → রেকর্ড */
+            int rr, rec = -1;
+            for (rr = 0; rr < NRECS; rr++) if (RECS[rr].handle == h) rec = rr;
+            if (rec < 0) { e[0] = 0x01; e[1] = d[1]; e[2] = d[2]; e[3] = 0; e[4] = 2; e[5] = 0; e[6] = 0x02; l2_send(c, ch->rcid, e, 7); return; }
+            if (de_hdr(p, end, &t, &l, &hl) < 0) goto bad;
+            bn = attr_list(body, p, p + hl + l, rec);
+        }
         p += hl + l;
         cn = p < end ? p[0] : 0;
         sdps_reply(c, ch, 0x05, d + 1, body, bn, maxb, p + 1, cn > 2 ? 0 : cn);
@@ -1890,12 +1952,17 @@ static struct chan *l2_incoming(struct conn *c, int psm, uint16_t rcid)
         if (!((d && d->paired) || visible) || R.state) return NULL;
     }
     if ((psm == 0x11 || psm == 0x13) && !(d && d->paired)) return NULL;   /* ৩৫ঙ: শুধু জোড়া HID */
+    if (psm == 0x17 && !(d && d->paired)) return NULL;                    /* ৩৭ত: শুধু জোড়া যন্ত্রের AVRCP */
     for (i = 0; i < MAXCHAN; i++) if (!c->ch[i].used) break;
     if (i == MAXCHAN) return NULL;
     ch = &c->ch[i];
     memset(ch, 0, sizeof *ch);
     ch->used = 1; ch->psm = psm; ch->state = 2; ch->rmtu = 672; ch->rcid = rcid;
     ch->lcid = (uint16_t)(0x40 + (c->nlcid++ % 0x100));
+    if (psm == 0x17) {                                       /* ৩৭ত: আমাদের খোলাটা তখনো না খুললে সেটা বাদ, এটা নেওয়া */
+        if (c->avc && c->avc != ch && c->avc->used) l2_close(c, c->avc);
+        c->avc = ch;
+    }
     if (psm == 0x11) c->hctl = ch;                           /* ৩৫ঙ */
     if (psm == 0x13) c->hint = ch;
     if (psm == 3) {
@@ -2055,8 +2122,112 @@ static void hid_lost(struct conn *c)
     c->hctl = c->hint = NULL;
 }
 
+/* ---------- ধাপ ৩৭ত: AVRCP — স্পিকার/হেডফোনের বোতাম (আমরা Target, যন্ত্র Controller) ----------
+ * AVCTP (L2CAP PSM 0x17): [label<<4 | type<<2 | C/R<<1 | IPID] [PID 0x110E] তারপর AV/C: ctype, subunit, opcode, operands।
+ * UNIT/SUBUNIT INFO → STABLE (panel); PASS THROUGH → ACCEPTED, চাপার মুহূর্তে (ছাড়ায় নয়) কাজ; বাকি (AVRCP 1.3-র
+ * vendor dependent …) → NOT IMPLEMENTED; অন্য PID → IPID। play/pause/stop/next/prev → MEDIA_FILE-এ "ক্রম কমান্ড"
+ * (rozmusic, rozplay দেখে); ভলিউম/mute → mixer (`volume`-এর মতো)। */
+static unsigned media_seq;
+
+static void media_cmd(const char *cmd)
+{
+    FILE *f = fopen(MEDIA_FILE ".tmp", "w");
+    if (!f) return;
+    fprintf(f, "%u %s\n", ++media_seq, cmd);
+    fclose(f);
+    rename(MEDIA_FILE ".tmp", MEDIA_FILE);
+}
+
+static void mixer_step(int delta)                    /* delta = 0: mute / unmute */
+{
+#ifdef HOSTTEST
+    int v = 0x3232, l, r;
+    FILE *f = fopen(MIXER_DEV, "r");
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = 0x3232; fclose(f); }
+#else
+    int m = open(MIXER_DEV, O_RDWR), v = 0, l, r;
+    if (m < 0) return;
+    if (ioctl(m, SOUND_MIXER_READ_VOLUME, &v) < 0) { close(m); return; }
+#endif
+    l = v & 0xFF; r = (v >> 8) & 0xFF;
+    if (delta == 0) {
+        if (l || r) { FILE *s = fopen(VOL_SAVED, "w"); if (s) { fprintf(s, "%d\n", v); fclose(s); } l = r = 0; }
+        else {
+            FILE *s = fopen(VOL_SAVED, "r");
+            int old = 0x6464;
+            if (s) { if (fscanf(s, "%d", &old) != 1) old = 0x6464; fclose(s); }
+            l = old & 0xFF; r = (old >> 8) & 0xFF;
+            if (!l && !r) l = r = 100;
+        }
+    } else {
+        l += delta; r += delta;
+        if (l < 0) l = 0;
+        if (l > 100) l = 100;
+        if (r < 0) r = 0;
+        if (r > 100) r = 100;
+    }
+    v = l | (r << 8);
+#ifdef HOSTTEST
+    f = fopen(MIXER_DEV, "w");
+    if (f) { fprintf(f, "%d\n", v); fclose(f); }
+#else
+    ioctl(m, SOUND_MIXER_WRITE_VOLUME, &v);
+    close(m);
+#endif
+    logf_("AVRCP: volume %d%%", l);
+}
+
+static void avrcp_button(int op)
+{
+    switch (op) {
+    case 0x44: media_cmd("play"); break;
+    case 0x46: media_cmd("pause"); break;
+    case 0x45: media_cmd("stop"); break;
+    case 0x4B: media_cmd("next"); break;
+    case 0x4C: media_cmd("prev"); break;
+    case 0x41: mixer_step(5); break;
+    case 0x42: mixer_step(-5); break;
+    case 0x43: mixer_step(0); break;
+    default: logf_("AVRCP: button 0x%02x (not used)", op); return;
+    }
+    logf_("AVRCP: button 0x%02x", op);
+}
+
+static void avctp_rx(struct conn *c, const uint8_t *d, int n)
+{
+    uint8_t r[64];
+    int label, rn;
+    if (n < 3 || !c->avc) return;
+    label = d[0] >> 4;
+    if ((d[0] & 0x02) || ((d[0] >> 2) & 3) != 0) return;    /* উত্তর, বা ভাঙা (একাধিক টুকরোর) packet */
+    if (d[1] != 0x11 || d[2] != 0x0E) {                     /* অন্য profile — IPID */
+        r[0] = (uint8_t)(label << 4 | 0x03); r[1] = d[1]; r[2] = d[2];
+        l2_send(c, c->avc->rcid, r, 3);
+        return;
+    }
+    if (n < 6) return;
+    rn = n < (int)sizeof r ? n : (int)sizeof r;
+    memcpy(r, d, (size_t)rn);
+    r[0] = (uint8_t)(label << 4 | 0x02);
+    if ((d[5] == 0x30 || d[5] == 0x31) && n >= 11) {         /* UNIT INFO / SUBUNIT INFO */
+        r[3] = 0x0C; r[4] = 0xFF; r[6] = 0x07; r[7] = 0x48; r[8] = 0xFF; r[9] = 0xFF; r[10] = 0xFF;
+        l2_send(c, c->avc->rcid, r, 11);
+    } else if (d[5] == 0x7C && n >= 8) {                     /* PASS THROUGH */
+        r[3] = 0x09;                                          /* ACCEPTED */
+        l2_send(c, c->avc->rcid, r, rn);
+        if (!(d[6] & 0x80)) avrcp_button(d[6] & 0x7F);
+    } else {
+        r[3] = 0x08;                                          /* NOT IMPLEMENTED */
+        l2_send(c, c->avc->rcid, r, rn);
+    }
+}
+
 static void chan_opened(struct conn *c, struct chan *ch)
 {
+    if (ch->psm == 0x17 && ch == c->avc) {                    /* ধাপ ৩৭ত */
+        struct bdev *d = dev_find_addr(c->a);
+        logf_("AVRCP: buttons of %s connected", d && d->name[0] ? d->name : "the device");
+    }
     if (ch->psm == 3) rfc_chan_opened(c, ch);                /* ধাপ ৩৫ঘ */
     if (ch->psm == 0x11 || ch->psm == 0x13) hid_chan_opened(c, ch);   /* ধাপ ৩৫ঙ */
     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch && c == sdp_c) sdp_req(NULL, 0);
@@ -2076,7 +2247,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
             if (len >= 4) {
                 int psm = d[0] | (d[1] << 8);
                 struct chan *ch = psm == 0x19 ? a2dp_incoming(c, (uint16_t)(d[2] | (d[3] << 8))) :
-                                  psm == 1 || psm == 3 || psm == 0x11 || psm == 0x13 ?
+                                  psm == 1 || psm == 3 || psm == 0x11 || psm == 0x13 || psm == 0x17 ?   /* ৩৭ত: AVRCP */
                                   l2_incoming(c, psm, (uint16_t)(d[2] | (d[3] << 8))) : NULL;   /* ৩৫ঘ, ৩৫ঙ: HID */
                 if (ch) {
                     r[0] = (uint8_t)ch->lcid; r[1] = (uint8_t)(ch->lcid >> 8); r[2] = d[2]; r[3] = d[3];
@@ -2086,7 +2257,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 } else {
                     r[0] = 0; r[1] = 0; r[2] = d[2]; r[3] = d[3]; r[4] = psm == 0x19 || psm == 3 ? 0x04 : 0x02; r[5] = 0; r[6] = 0; r[7] = 0;
                     sig_send(c, 0x03, id, r, 8);
-                    logf_("refused L2CAP PSM 0x%04x (%s)", psm, psm == 0x19 || psm == 3 || psm == 0x11 || psm == 0x13 ? "busy or not paired" : "not supported yet");
+                    logf_("refused L2CAP PSM 0x%04x (%s)", psm, psm == 0x19 || psm == 3 || psm == 0x11 || psm == 0x13 || psm == 0x17 ? "busy or not paired" : "not supported yet");
                 }
             }
             break;
@@ -2098,6 +2269,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 if (res == 0) { ch->rcid = (uint16_t)(d[0] | (d[1] << 8)); ch->state = 2; conf_req(c, ch); }
                 else if (res != 1) {
                     ch->used = 0;
+                    if (ch == c->avc) c->avc = NULL;              /* ৩৭ত: যন্ত্র AVRCP নিল না */
                     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch) { sdp_ch = NULL; op_end(0, "the device refused the SDP channel (%d)", res); }
                 }
             }
@@ -2134,6 +2306,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 sig_send(c, 0x07, id, r, 4);
                 if (ch) {
                     if (ch == sdp_ch) sdp_ch = NULL;
+                    if (ch == c->avc) c->avc = NULL;              /* ৩৭ত */
                     if (c == A.c && ch == A.sig) { ch->used = 0; A.sig = NULL; a2dp_reset("the speaker closed the stream"); break; }
                     if (c == A.c && ch == A.media) { if (A.state == A_STREAM) bta_ctl("off"); A.media = NULL; A.state = A_SETCONF; }
                     if (ch == c->hint || ch == c->hctl) {       /* ৩৫ঙ */
@@ -2195,6 +2368,7 @@ static void acl_in(void)
             else if (ch && ch == R.ch) rfc_rx(c, ch, c->rx + 4, len);   /* ধাপ ৩৫ঘ */
             else if (ch && ch == c->hint) hid_int_rx(c, c->rx + 4, len);  /* ধাপ ৩৫ঙ */
             else if (ch && ch == c->hctl) hid_ctl_rx(c, c->rx + 4, len);
+            else if (ch && ch == c->avc) avctp_rx(c, c->rx + 4, len);   /* ধাপ ৩৭ত */
             else if (ch && ch->psm == 1) sdps_rx(c, ch, c->rx + 4, len);
         }
     }
@@ -2207,6 +2381,7 @@ static void conn_free(struct conn *c)
     if (c == A.c) { A.sig = NULL; A.media = NULL; a2dp_reset("disconnected"); }   /* ধাপ ৩৫গ */
     if (c == R.c) { R.ch = NULL; if (R.client && O.kind == OP_SEND) send_fail("disconnected"); else rfc_reset("disconnected"); }   /* ৩৫ঘ */
     hid_lost(c);                                                                  /* ৩৫ঙ */
+    c->avc = NULL;                                                                /* ৩৭ত */
     c->used = 0;
 }
 

@@ -33,9 +33,17 @@ was lost, or when the dongle is plugged in again) rozwifid joins it by
 itself. Several saved networks: the strongest one wins.
 
 Works: OPEN and WPA2-Personal (also WPA2/3 "transition" routers) with
-AES (CCMP). Not yet: WEP, old WPA/TKIP, WPA3-only, WPA2-Enterprise,
-hidden networks. Speed: 802.11g rates up to 54 Mb/s, chosen by the
+AES (CCMP). Not yet: WEP, old WPA/TKIP, WPA3-only, WPA2-Enterprise.
+Speed: 802.11g rates up to 54 Mb/s, chosen by the
 signal strength.
+
+== Hidden networks (phase 37p) ==
+A router that hides its name shows up in `wifi scan` as "(hidden)".
+Type the name yourself: `wifi connect NAME PASSWORD` (or Settings >
+WiFi > "Hidden network..."). When the name is not heard, rozwifid asks
+for it on every channel ("probe request") and the router answers; this
+takes a few seconds. The network is saved like any other and joined by
+itself next time.
 
 == Settings > WiFi and the panel ==
 Settings > WiFi lists the networks (signal, channel, security, which

@@ -124,7 +124,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh ffmpeg "$VERSION-$PKGREL" "$ROOT" \
     "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format, SSE2/AVX2 assembly (LGPL); ffplay plays sound through /dev/dsp"
 
 # ---------- প্যাকেজ "rozplay" (ভিডিও প্লেয়ার) ----------
-RPVER=1.5.0                  # whisper ধাপ ঘ: .srt subtitle; ধাপ ৩৩চ: মেনুর লেখা (শব্দসহ); ধাপ ৩৩জ: --follow (rozTube), --title; ধাপ ৩৩ঠ: --audio; ধাপ ৩৬ঠ: নতুন librozui
+RPVER=1.5.1                  # whisper ধাপ ঘ: .srt subtitle; ধাপ ৩৩চ: মেনুর লেখা (শব্দসহ); ধাপ ৩৩জ: --follow (rozTube), --title; ধাপ ৩৩ঠ: --audio; ধাপ ৩৬ঠ: নতুন librozui; ধাপ ৩৭ত: Bluetooth স্পিকারের বোতাম
 RP="$TOP/$WORK/rozplay-root"
 rm -rf "$RP" && mkdir -p "$RP/usr/bin" "$RP/usr/src/rozplay" "$RP/usr/share/apps" "$RP/usr/share/help" "$RP/usr/share/icons"
 echo "  CC      rozplay"
@@ -145,7 +145,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh rozplay "$RPVER" "$RP" \
     "rozplay $RPVER - video player: MP4, MKV, WebM, AVI, MOV (H.264, HEVC, VP9, AV1 ...) with FFmpeg $VERSION, with sound"
 
 # ---------- প্যাকেজ "rozmusic" (গান বাজানো, ধাপ ৩৩চ) ----------
-RMVER=1.0.2            # ধাপ ৩৬চ: seek-index সীমা (RAM বাড়ার বাগ); ধাপ ৩৬ঠ: নতুন librozui
+RMVER=1.0.3            # ধাপ ৩৬চ: seek-index সীমা (RAM বাড়ার বাগ); ধাপ ৩৬ঠ: নতুন librozui; ধাপ ৩৭ত: Bluetooth স্পিকারের বোতাম
 RM="$TOP/$WORK/rozmusic-root"
 rm -rf "$RM" && mkdir -p "$RM/usr/bin" "$RM/usr/src/rozmusic" "$RM/usr/share/apps" "$RM/usr/share/help" "$RM/usr/share/icons"
 echo "  CC      rozmusic"

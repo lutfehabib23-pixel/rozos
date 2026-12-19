@@ -355,6 +355,24 @@ static void text_fit(gfx_surface *s, int x, int y, int w, const char *t, uint32_
     gfx_text(s, NULL, x, y, b, c);
 }
 
+/* ধাপ ৩৭ত: Bluetooth স্পিকার/হেডফোনের বোতাম — rozbtd (AVRCP) /tmp/.rozmedia-তে "ক্রম কমান্ড" লেখে
+ * (play pause stop next prev)। নতুন ক্রম এলে কমান্ডটা ফেরত; প্রোগ্রাম খোলার আগের কমান্ড নয়। */
+static const char *media_poll(void)
+{
+    static unsigned last;
+    static int primed;
+    static char cmd[16];
+    unsigned seq;
+    FILE *f = fopen("/tmp/.rozmedia", "r");
+    if (!f) { primed = 1; return NULL; }
+    if (fscanf(f, "%u %15s", &seq, cmd) != 2) { fclose(f); return NULL; }
+    fclose(f);
+    if (!primed) { primed = 1; last = seq; return NULL; }
+    if (seq == last) return NULL;
+    last = seq;
+    return cmd;
+}
+
 int main(int argc, char **argv)
 {
     ui_ctx U, *u = &U;
@@ -399,6 +417,15 @@ int main(int argc, char **argv)
         gfx_surface *s = u->s;
         int W = u->w, H = u->h, k = u->key, art = 200, ax = 24, ay = 24, tx = ax + art + 24, by;
         char a[32], b[32], line[300];
+        {   /* ধাপ ৩৭ত: স্পিকারের বোতাম = নিজের কী (play = Space: চললে থামে, থামা থাকলে চলে) */
+            const char *mc = media_poll();
+            if (mc && !k) {
+                if (!strcmp(mc, "play")) k = ' ';
+                else if ((!strcmp(mc, "pause") || !strcmp(mc, "stop")) && p_playing) k = ' ';
+                else if (!strcmp(mc, "next")) k = 'n';
+                else if (!strcmp(mc, "prev")) k = 'p';
+            }
+        }
 
         /* নতুন গানের তথ্য */
         if (m_gen != seen_gen) {
