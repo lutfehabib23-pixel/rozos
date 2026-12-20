@@ -12,6 +12,7 @@
  *          (PIPE_BUF পর্যন্ত লেখা একবারে — অন্য লেখকের সাথে মেশে না)
  *   poll:  POLLIN (ডেটা বা EOF), POLLOUT (জায়গা), POLLHUP (অন্য মুখ বন্ধ), POLLERR
  * অপেক্ষা sched_relax() দিয়ে (devfs-এর মতো); প্রসেস kill হলে -EINTR।
+ * ধাপ ৩৮খ: অপেক্ষা এখন pipe-এর নিজের সারিতে (gen/sleepers, sched_wq_wait/wake) — নিচে struct pipe দেখুন।
  * এক CPU — বাফার বদলানো হয় interrupt বন্ধ রেখে (preemption-ও তখন হয় না)।
  * read/write VFS lock ছাড়াই ডাকা হয় (vfs.c do_rw, socket-এর মতো)। */
 
@@ -35,7 +36,31 @@ struct pipe {
     int rd_open, wr_open;
     uint64_t id;
     spinlock_t lock;                 /* ধাপ ৩৪ঙ-৩: read/write এখন BKL ছাড়া, যেকোনো কোরে — আগে "ইন্টারাপ্ট বন্ধ = একা" */
+    /* ধাপ ৩৮খ: নিজের অপেক্ষার সারি। আগে পাঠক/লেখক বৈশ্বিক ঘটনায় ঘুমাত (sched_relax) — প্রতিটা বার্তায় scheduler-এর
+     * lock নিয়ে পুরো থ্রেড-তালিকা খোঁজা, আর ডেস্কটপের ঘুমন্ত প্রোগ্রামও জাগত। এখন: ঘুমানোর আগে (p->lock ধরে)
+     * sleepers++ আর gen দেখা; অন্য পক্ষ বাফার বদলানোর পরে (p->lock ছেড়ে) sleepers থাকলে gen বাড়িয়ে জাগায়।
+     * একই p->lock-এর কারণে হারানো নয়: পাঠক "খালি" দেখার পরে লেখা হলে লেখক sleepers ≥ ১ দেখবেই, আর পাঠকের
+     * দেখা gen ততক্ষণে বদলে যায় — sched_wq_wait ঘুমায় না। সময়সীমা আগের মতো (SCHED_RELAX_MS)। */
+    volatile uint64_t gen;
+    volatile uint32_t sleepers;
 };
+
+/* ধাপ ৩৮খ: বাফার বদলেছে বা একটা মুখ বন্ধ হলো — এই pipe-এ কেউ ঘুমিয়ে থাকলে জাগানো (p->lock-এর বাইরে) */
+static void pipe_wake(struct pipe *p)
+{
+    if (atomic_load32(&p->sleepers)) sched_wq_wake(&p->gen);
+}
+
+/* ধাপ ৩৮খ: p->lock ধরা অবস্থায় ডাকা — ছাড়ে, ঘুমায় (বা সময়সীমা), IF = 1 করে ফেরে */
+static void pipe_sleep(struct pipe *p, uint64_t fl)
+{
+    uint64_t seen = p->gen;
+    atomic_fetch_add32(&p->sleepers, 1);
+    spin_unlock_irqrestore(&p->lock, fl);
+    sched_wq_wait(&p->gen, seen, SCHED_RELAX_MS);
+    atomic_fetch_add32(&p->sleepers, (uint32_t)-1);
+    cpu_sti();
+}
 
 static uint64_t next_pipe_id = 1;
 static const struct vnode_ops pipe_rd_ops, pipe_wr_ops;
@@ -68,18 +93,19 @@ static int64_t pipe_read(struct vnode *vn, uint64_t off, void *dst, size_t len)
                 n += chunk;
             }
             spin_unlock_irqrestore(&p->lock, fl);
+            pipe_wake(p);                            /* ধাপ ৩৮খ: জায়গা হলো — অপেক্ষমাণ লেখক */
             return (int64_t)n;
         }
         if (!p->wr_open) {
             spin_unlock_irqrestore(&p->lock, fl);
             return 0;                                /* EOF */
         }
-        spin_unlock_irqrestore(&p->lock, fl);
         if (sched_should_abort()) {
+            spin_unlock_irqrestore(&p->lock, fl);
             return -EINTR;
         }
-        cpu_cli();
-        sched_relax();                               /* IF = 1 করে ফেরে (৩৪ঙ-৩: শর্ত দেখার পরে লেখা এলে ev_gen বদলায় — হারায় না) */
+        /* IF = 1 করে ফেরে। ধাপ ৩৮খ: নিজের সারিতে (আগে sched_relax — বৈশ্বিক ঘটনা) */
+        pipe_sleep(p, fl);
     }
 }
 
@@ -111,16 +137,25 @@ static int64_t pipe_write(struct vnode *vn, uint64_t off, const void *src, size_
             }
             if (n == len) {
                 spin_unlock_irqrestore(&p->lock, fl);
+                pipe_wake(p);                        /* ধাপ ৩৮খ: ডেটা এলো — অপেক্ষমাণ পাঠক */
                 return (int64_t)n;
             }
         }
-        spin_unlock_irqrestore(&p->lock, fl);
-        if (n) sched_event();                        /* ধাপ ৩৪ঙ-৩: আংশিক লেখা — পাঠক অন্য কোরে ঘুমিয়ে থাকতে পারে */
+        if (n) {                                     /* ধাপ ৩৪ঙ-৩: আংশিক লেখা — পাঠক অন্য কোরে ঘুমিয়ে থাকতে পারে */
+            spin_unlock_irqrestore(&p->lock, fl);
+            pipe_wake(p);                            /* ৩৮খ: নিজের সারির পাঠক */
+            sched_event();                           /* poll/select-এ অপেক্ষমাণ (আগের মতো) */
+            fl = spin_lock_irqsave(&p->lock);
+            if (!p->rd_open || PIPE_BUF_SIZE - p->count > 0) {   /* ৩৮খ: এর মধ্যেই বদলেছে — আবার চেষ্টা */
+                spin_unlock_irqrestore(&p->lock, fl);
+                continue;
+            }
+        }
         if (sched_should_abort()) {
+            spin_unlock_irqrestore(&p->lock, fl);
             return n ? (int64_t)n : -EINTR;
         }
-        cpu_cli();
-        sched_relax();
+        pipe_sleep(p, fl);                           /* ধাপ ৩৮খ: নিজের সারিতে (আগে sched_relax) */
     }
 }
 
@@ -146,18 +181,27 @@ static void pipe_rd_release(struct vnode *vn)
 {
     struct pipe *p = (struct pipe *)vn->fs_data;
     uint64_t flags = spin_lock_irqsave(&p->lock);   /* ধাপ ৩৪ঙ-৩ */
+    int last;
     p->rd_open = 0;
+    /* ধাপ ৩৮খ: অপেক্ষমাণ লেখক EPIPE দেখুক — জাগানো p->lock ধরেই (ছাড়ার পরে অন্য মুখ বন্ধ হয়ে p মুক্ত হতে পারে;
+     * ক্রম p->lock → sched_lock, উল্টোটা কোথাও নেই)। "শেষজন কিনা"-ও lock ধরে ঠিক করা — আগে দুই মুখ একসাথে বন্ধ
+     * হলে দুজনেই pipe_maybe_free-এ দুটো বন্ধ দেখে দুবার মুক্ত করতে পারত */
+    if (p->wr_open && p->sleepers) sched_wq_wake(&p->gen);
+    last = !p->wr_open;
     spin_unlock_irqrestore(&p->lock, flags);
-    pipe_maybe_free(p);
+    if (last) pipe_maybe_free(p);
 }
 
 static void pipe_wr_release(struct vnode *vn)
 {
     struct pipe *p = (struct pipe *)vn->fs_data;
     uint64_t flags = spin_lock_irqsave(&p->lock);   /* ধাপ ৩৪ঙ-৩ */
+    int last;
     p->wr_open = 0;
+    if (p->rd_open && p->sleepers) sched_wq_wake(&p->gen);   /* ধাপ ৩৮খ: অপেক্ষমাণ পাঠক EOF দেখুক (উপরের মতো lock ধরে) */
+    last = !p->rd_open;
     spin_unlock_irqrestore(&p->lock, flags);
-    pipe_maybe_free(p);
+    if (last) pipe_maybe_free(p);
 }
 
 static const struct vnode_ops pipe_rd_ops = {

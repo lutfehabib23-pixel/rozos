@@ -1454,8 +1454,9 @@ void sched_ap_idle_loop(volatile uint64_t *wakeups)
         if (ap_sched && active && ready_gen != cl->seen_gen) {
             uint64_t g = ready_gen;              /* ধাপ ৩৪ঙ-২: খোঁজার আগে পড়া — পরে বাড়লে আবার খোঁজা হবে */
             /* ধাপ ৩৮ক: ফাঁকা কোর ticket নিয়ে লাইনে দাঁড়ায় না (ticket নিলে পালা না আসা পর্যন্ত বেরোনো যায় না,
-             * আর লাইনের সবার পরে আসল কাজের কোর দাঁড়াত)। lock খালি হওয়া পর্যন্ত বাইরে থেকে দেখা, তারপর trylock;
-             * অনেকক্ষণ না পেলে ঘুম (seen_gen বদলায় না — পরের টিক/ডাকে আবার চেষ্টা; CPU 0 নিজেও তোলে)। */
+             * আর লাইনের সবার পরে আসল কাজের কোর দাঁড়াত)। lock খালি হওয়া পর্যন্ত বাইরে থেকে দেখা, তারপর trylock।
+             * ধাপ ৩৮খ: অনেকক্ষণ না পেলে আগে ঘুমাত — তখন জাগানো থ্রেড পরের টিক (১০ ms) পর্যন্ত বসে থাকত, একা pipe
+             * জোড়া ~৪০% ধীর হয়েছিল (আসল পিসি)। এখন শেষে সাধারণ lock (লাইন) — শুধু এত চেষ্টার পরে, তাই কম। */
             unsigned tries = 0;
             int got = 0;
             while (tries < 4096) {
@@ -1463,10 +1464,7 @@ void sched_ap_idle_loop(volatile uint64_t *wakeups)
                 cpu_pause();
                 tries++;
             }
-            if (!got) {
-                cpu_sti_hlt();
-                continue;
-            }
+            if (!got) sl_lock(&sched_lock);      /* ৩৮খ: আগে cpu_sti_hlt(); continue; */
             t = pick_ap(cl->last);
             if (!t) cl->seen_gen = g;
             if (t) {
