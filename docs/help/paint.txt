@@ -55,5 +55,51 @@ lines from 400%. Edit colours: red/green/blue or hex, and 10 custom
 colours shown next to the palette (kept in $HOME/.rozpaint.conf).
 Esc still quits when nothing is selected or typed.
 
+== Phase 37x (0.37.22): the new Paint, like Windows 11 Paint ==
+The old keys and menus all still work. The window now has:
+  Top bar     File, Edit, View, Save, Share, Undo, Redo; on the right
+              What's new, Account (who you are, where things are kept)
+              and Settings (theme System/Light/Dark, gridlines, rulers,
+              status bar, transparent selection)
+  Ribbon      Selection (Rectangle, Free-form, Select all, Invert
+              selection, Delete, Transparent selection), Image (crop,
+              resize and skew, rotate, flip, canvas size, remove
+              background), Tools (pencil, fill, text, eraser, pick colour,
+              magnifier), Brushes (brush, calligraphy x2, airbrush, oil,
+              crayon, marker, natural pencil, watercolour), Shapes (23:
+              line, curve, oval, rectangle, rounded rectangle, polygon,
+              triangles, diamond, pentagon, hexagon, 4 arrows, 3 stars,
+              3 callouts, heart, lightning; Outline and Fill menus),
+              Colours (colour 1 / colour 2, 30 colours, Edit colours
+              wheel), Layers.  The ^ button folds the ribbon away (the
+              v button in the top bar brings it back).
+  Left        two sliders: size (1-100) and opacity (1-100%). The wheel
+              over a slider moves it; [ ] still change the size.
+  Canvas      8 handles: drag them to change the picture size.
+              Shapes stay editable after drawing: drag the handles or
+              the inside, then click outside (or Enter) to place them.
+              Curve: drag the line, then pull it twice. Polygon: click
+              the corners, double-click (or click the first point) to
+              close.
+  Layers      up to 16: add (+), duplicate, merge down, move up/down,
+              delete, eye = show/hide; right click a layer for the menu.
+              Erasing on a layer makes it see-through. Saving joins
+              the layers into one picture.
+  Text        click, type (Enter = new line), a small bar above the
+              text sets font, size, Bold, Italic, Underline,
+              Strikethrough and a background; click outside to place.
+  Status bar  pointer position, selection size, picture size, fit to
+              window, zoom list (12%-800%), - slider +.
+  View        zoom, rulers (Ctrl+R), gridlines (Ctrl+G), status bar,
+              full screen (F11, Esc leaves).
+  File        New, Open, the last opened files, Save, Save as (.png
+              .jpg .bmp .pdf), Export as PNG / JPEG / BMP / PDF, Set as
+              desktop background, Image properties, Settings, Quit.
+Changed from before: the mouse wheel over the picture now scrolls
+(Shift = sideways, Ctrl = zoom); size is changed with the left slider
+or [ ]. In the Text tool Enter makes a new line; click outside to place.
+The look follows the system theme (Light, Dark, Modern, Classic) or the
+choice in Settings. Settings are kept in $HOME/.rozpaint.conf.
+
 Look at the result with [[imgview]]. Source: /usr/src/gfx/paint.c.
 See [[graphics]], [[rozgfx]] (gfx_save_png).
