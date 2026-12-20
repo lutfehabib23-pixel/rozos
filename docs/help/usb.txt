@@ -20,6 +20,9 @@ says "over-current".
 == Pen drives ==
 Plug it in: rozOS finds the first FAT or ext2 partition and mounts it
 on /mnt/usb (a second drive goes to /mnt/usb2). Look in Files (Disks /mnt)
+(phase 37y: before this the second drive was put on top of the first one
+at /mnt/usb, so both looked like one drive; now it really gets /mnt/usb2,
+/mnt/usb3 ... up to /mnt/usb9. `mount` shows which drive is where.)
 or `ls /mnt/usb`. Before pulling it out:  `umount /mnt/usb`
 (phase 25b: small writes wait about 2 seconds in the cache so they can go
 to the drive together - umount, or `sync`, writes them at once and makes

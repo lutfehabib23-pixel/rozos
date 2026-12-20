@@ -413,6 +413,14 @@ static int do_vfs_mount(const char *path, const char *fs_name, const void *arg)
             vnode_unref(covered);
             return -EBUSY;
         }
+        /* ধাপ ৩৭ম: resolve() mount point পেরিয়ে ভেতরের ফাইলসিস্টেমের root-এ পৌঁছায়, তাই "/mnt/usb"-এ
+         * আগে থেকে কিছু থাকলে ওপরের পরীক্ষা ধরত না — দ্বিতীয় USB ডিস্ক প্রথমটার root-এর ওপর একই পথে
+         * বসে যেত (দুটো "এক হয়ে যাওয়া")। এখন অন্য mount-এর root-এর ওপর mount নিষেধ (-EBUSY), ফলে
+         * usbd পরের নাম (/mnt/usb2 ...) নেয়। "/"-এর root আগের মতোই (root_mount বাদ)। */
+        if (parent_mount && parent_mount != root_mount && covered == parent_mount->root) {
+            vnode_unref(covered);
+            return -EBUSY;
+        }
     }
 
     err = fs->mount(arg, &root);

@@ -13,3 +13,6 @@ Try it in QEMU: `make run NVME=1` adds a small NVMe SSD with a README.
 USB pen drives (phase 15b) are mounted on /mnt/usb by themselves ([[usb]]).
 A protected disk (a real computer's other disks, [[disks]]) mounts read-only.
 In C: #include <sys/mount.h>  mount(src, dir, "auto", 0, NULL); umount(dir)
+
+Phase 37y: a folder that already has a drive mounted on it cannot get a
+second one on top (mount says "device or resource busy"); umount it first.
