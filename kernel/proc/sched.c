@@ -77,6 +77,7 @@ struct cpu_local {
     volatile uint64_t wait_ms;           /* busy-র মধ্যে sched_relax-এ ঘুরে অপেক্ষা (ঘুম নয়, polling) */
     struct thread *switch_prev;          /* ধাপ ৩৪ঙ-২: switch_context-এর পরে যার on_cpu মুছতে হবে */
     uint64_t seen_gen;                   /* ধাপ ৩৪ঙ-২: AP idle — শেষ ফাঁকা খোঁজার সময়ের ready_gen */
+    volatile uint64_t kicked;            /* ধাপ ৩৮ক: kick_idle_ap ডেকেছে, এখনো এসে দেখেনি (০ = না; না হলে timer_ticks + 1) */
 };
 
 extern void switch_context(uint64_t *save_rsp, uint64_t new_rsp);
@@ -838,15 +839,28 @@ static void kick_idle_ap(void)
     /* ধাপ ২০গ: পালা করে — আগে সবসময় প্রথম ফাঁকা কোর (CPU 1) জাগত, তাতে কাজ এক কোরে জমত */
     static unsigned kick_rr;
     unsigned k, n;
+    uint64_t now;
     if (!ap_sched || ncls < 2) return;
     n = ncls - 1;
+    /* ধাপ ৩৮ক: একটা ফাঁকা কোরকে আগেই ডাকা হয়েছে আর সে এখনো এসে দেখেনি — আরেকজনকে নয়। আগে প্রতিটা জাগানোয়
+     * (pipe-এ সেকেন্ডে লাখ বার) নতুন কোর ডাকা হতো, সবাই এসে sched_lock-এর লাইনে দাঁড়াত (`-j 1`-এ একটা প্রসেসেই
+     * "cores" ৮.৬)। ২ ms-এর বেশি পুরোনো ডাক গোনা হয় না (IPI হারালেও আটকে থাকা নয়)। */
+    now = timer_ticks();
+    for (k = 1; k <= n; k++) {
+        uint64_t kk;
+        if (!cls[k]) continue;
+        kk = cls[k]->kicked;
+        if (kk && kk + 2 >= now + 1 && cls[k]->current == cls[k]->idle) return;
+    }
     for (k = 0; k < n; k++) {
         unsigned i = 1 + (kick_rr + k) % n;
         if (cls[i] && cls[i]->current == cls[i]->idle) {
+            cls[i]->kicked = now + 1;            /* ৩৮ক: IPI-র আগে — কোর এসে মুছবে */
             if (smp_send_resched(i) == 0) {
                 kick_rr = i % n;                 /* পরের বার এর পরের কোর থেকে খোঁজা */
                 return;
             }
+            cls[i]->kicked = 0;
         }
     }
 }
@@ -1436,9 +1450,23 @@ void sched_ap_idle_loop(volatile uint64_t *wakeups)
         (*wakeups)++;
         struct thread *t;
         cpu_cli();
+        cl->kicked = 0;                          /* ধাপ ৩৮ক: এসে দেখছি — এখন আবার ডাকা যায় */
         if (ap_sched && active && ready_gen != cl->seen_gen) {
             uint64_t g = ready_gen;              /* ধাপ ৩৪ঙ-২: খোঁজার আগে পড়া — পরে বাড়লে আবার খোঁজা হবে */
-            sl_lock(&sched_lock);
+            /* ধাপ ৩৮ক: ফাঁকা কোর ticket নিয়ে লাইনে দাঁড়ায় না (ticket নিলে পালা না আসা পর্যন্ত বেরোনো যায় না,
+             * আর লাইনের সবার পরে আসল কাজের কোর দাঁড়াত)। lock খালি হওয়া পর্যন্ত বাইরে থেকে দেখা, তারপর trylock;
+             * অনেকক্ষণ না পেলে ঘুম (seen_gen বদলায় না — পরের টিক/ডাকে আবার চেষ্টা; CPU 0 নিজেও তোলে)। */
+            unsigned tries = 0;
+            int got = 0;
+            while (tries < 4096) {
+                if (!spin_is_locked(&sched_lock) && spin_trylock(&sched_lock)) { got = 1; break; }
+                cpu_pause();
+                tries++;
+            }
+            if (!got) {
+                cpu_sti_hlt();
+                continue;
+            }
             t = pick_ap(cl->last);
             if (!t) cl->seen_gen = g;
             if (t) {
