@@ -8,6 +8,8 @@
  *   Ctrl+F খোঁজা, F3 আবার, Ctrl+E বদলানো, Ctrl+G লাইনে যাও
  *   Ctrl+B (F7) কম্পাইল, Ctrl+R (F5) কম্পাইল করে চালাও — আলাদা টার্মিনাল-উইন্ডোতে
  *   F8 Output প্যানেল, F1 সাহায্য
+ *   ধাপ ৩৮ঘ: F9 (View > C reference panel) — ডানে C সহায়িকার প্যানেল: কার্সর যে শব্দে (printf …) তার পাতা
+ *   নিজে থেকেই দেখায়; না মিললে সব নামের তালিকা (ক্লিকে পাতা)
  * C-র রঙিন লেখা (keyword, type, string, comment, #include), লাইন নম্বর, মাউসে কার্সর বসানো
  * ও টেনে বাছাই, ডাবল-ক্লিকে শব্দ, স্ক্রলবার, auto-indent। কম্পাইলের ভুলের লাইনে ক্লিক
  * করলে সেই লাইনে যায়। উইন্ডো বড়/ছোট (বা পুরো পর্দা) করলে সব নতুন মাপে বসে যায়।
@@ -26,6 +28,7 @@
 #include <rozgfx.h>
 #include <rozui.h>
 #include <rozbn.h>
+#include <rozcref.h>                             /* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল */
 
 #define TOOL_H   32
 #define STATUS_H 22
@@ -49,6 +52,7 @@ static int untitled, modified, makefile_mode;
 static gfx_font *font;
 static int cw = 8, chh = 16, font_px = 16;
 static int show_numbers = 1, show_output;
+static int show_cref;                            /* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল (F9) */
 static char status_msg[160];
 static char last_find[128], last_repl[128];
 static int hl_dirty = 1;
@@ -972,7 +976,8 @@ enum {
     M_CREF_WORD, M_CREF_INDEX,                   /* ধাপ ১৯ক */
     M_NEWCPP, M_CC_TCC, M_CC_GCC,                /* ধাপ ১৭গ */
     M_NEWGAME_SMP,                               /* ধাপ ৩০খ */
-    M_NEWGAME_FIGHT                              /* ধাপ ৩৬জ */
+    M_NEWGAME_FIGHT,                             /* ধাপ ৩৬জ */
+    M_CREFPANE                                   /* ধাপ ৩৮ঘ */
 };
 static const struct ui_menuitem file_items[] = {
     { "New", "Ctrl+N", M_NEW }, { "New C++ file", NULL, M_NEWCPP }, { "New game", NULL, M_NEWGAME },
@@ -998,7 +1003,8 @@ static struct ui_menuitem build_items[] = {
 };
 static struct ui_menuitem view_items[] = {
     { "[x] Line numbers", NULL, M_NUMS }, { "[ ] Output panel", "F8", M_OUT }, { "-", NULL, 0 },
-    { "(o) Text size 16", NULL, M_F16 }, { "( ) Text size 20", NULL, M_F20 }, { "( ) Text size 24", NULL, M_F24 }
+    { "(o) Text size 16", NULL, M_F16 }, { "( ) Text size 20", NULL, M_F20 }, { "( ) Text size 24", NULL, M_F24 },
+    { "-", NULL, 0 }, { "[ ] C reference panel", "F9", M_CREFPANE }   /* ধাপ ৩৮ঘ */
 };
 static const struct ui_menuitem help_items[] = {
     { "Keyboard shortcuts", "F1", M_KEYS },
@@ -1008,7 +1014,7 @@ static const struct ui_menuitem help_items[] = {
 };
 static const struct ui_menu menus[] = {
     { "File", file_items, 11 }, { "Edit", edit_items, 8 }, { "Search", search_items, 5 },
-    { "Build", build_items, 8 }, { "View", view_items, 6 }, { "Help", help_items, 5 }
+    { "Build", build_items, 8 }, { "View", view_items, 8 }, { "Help", help_items, 5 }   /* ৩৮ঘ: View 6 → 8 */
 };
 
 static void set_font(int px)
@@ -1043,8 +1049,109 @@ static void menu_labels(void)
     view_items[3].label = font_px == 16 ? "(o) Text size 16" : "( ) Text size 16";
     view_items[4].label = font_px == 20 ? "(o) Text size 20" : "( ) Text size 20";
     view_items[5].label = font_px == 24 ? "(o) Text size 24" : "( ) Text size 24";
+    view_items[7].label = show_cref ? "[x] C reference panel" : "[ ] C reference panel";   /* ৩৮ঘ */
     build_items[6].label = c_use_gcc ? "( ) C files: TCC (fast)" : "(o) C files: TCC (fast)";   /* ধাপ ১৭গ */
     build_items[7].label = c_use_gcc ? "(o) C files: GCC" : "( ) C files: GCC";
+}
+
+/* ধাপ ৩৮ঘ: কার্সরের শব্দ (cref_open-এর মতো নিয়ম) */
+static void word_at_cursor(char *w, size_t n)
+{
+    w[0] = 0;
+    if (cy >= 0 && cy < nl) {
+        const struct line *l = &L[cy];
+        int a = cx, b;
+        if (a > l->len) a = l->len;
+        if (a > 0 && (a == l->len || !(isalnum((unsigned char)l->s[a]) || l->s[a] == '_')) &&
+            (isalnum((unsigned char)l->s[a - 1]) || l->s[a - 1] == '_')) a--;
+        while (a > 0 && (isalnum((unsigned char)l->s[a - 1]) || l->s[a - 1] == '_')) a--;
+        b = a;
+        while (b < l->len && (isalnum((unsigned char)l->s[b]) || l->s[b] == '_')) b++;
+        if (b > a && (size_t)(b - a) < n) {
+            memcpy(w, l->s + a, (size_t)(b - a));
+            w[b - a] = 0;
+        }
+    }
+}
+
+/* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল — কার্সরের শব্দের পাতা (নিজে থেকে), না মিললে সব নামের তালিকা;
+ * তালিকা থেকে বাছলে সেই পাতা থাকে যতক্ষণ কার্সর অন্য শব্দে না যায়। চাকা = স্ক্রল। */
+static void cref_pane(gfx_surface *s, const struct ui_theme *t, int x, int y, int w, int h)
+{
+    static int loaded = -2, scroll, nn, lsel = -1, ltop, last_cols;
+    static const cref_entry *shown;
+    static char *txt, lastw[64];
+    static int pinned;
+    static const char **names;
+    char wd[64];
+    const cref_entry *e;
+    int cols, lh = chh > 0 ? chh : 16, ty;
+    ui_panel(s, x, y, w, 22, t->face, 1);
+    gfx_text(s, NULL, x + 8, y + 3, "C reference", t->text);
+    if (ui_do_tool(&U, x + w - 26, y + 2, 20, 18, NULL, 'x', NULL)) { show_cref = 0; return; }
+    if (shown) {                                 /* "Index" = সব নামের তালিকায় ফেরা */
+        int iw = gfx_text_width(NULL, "Index") + 12, ix = x + w - 34 - iw;
+        int hov = ui_hover(&U, ix, y + 2, iw, 18);
+        if (hov) gfx_fill_rect(s, ix, y + 2, iw, 18, t->light2);
+        gfx_text(s, NULL, ix + 6, y + 3, "Index", hov ? t->text : t->text_dim);
+        if (ui_clicked(&U, ix, y + 2, iw, 18)) { shown = NULL; pinned = 1; }
+    }
+    gfx_fill_rect(s, x, y + 22, w, h - 22, t->field);
+    gfx_vline(s, x, y, h, t->dark);
+    if (loaded == -2) {
+        int i;
+        loaded = cref_load(NULL);
+        if (loaded > 0) {
+            nn = cref_count();
+            names = (const char **)malloc(sizeof(char *) * (size_t)(nn > 0 ? nn : 1));
+            if (names) for (i = 0; i < nn; i++) names[i] = cref_at(i)->name;
+            else nn = 0;
+        }
+    }
+    if (loaded <= 0) {
+        gfx_text(s, NULL, x + 10, y + 32, "C reference not found (/usr/share/cref)", t->text_dim);
+        return;
+    }
+    word_at_cursor(wd, sizeof(wd));
+    if (strcmp(wd, lastw)) {                     /* কার্সর অন্য শব্দে — আবার নিজে থেকে */
+        snprintf(lastw, sizeof(lastw), "%s", wd);
+        pinned = 0;
+    }
+    e = wd[0] ? cref_find(wd) : NULL;
+    if (!pinned && e && e != shown) { shown = e; scroll = 0; free(txt); txt = NULL; }
+    cols = (w - 16) / (cw > 0 ? cw : 8) - 4;     /* cref_format কিছু লাইনে বাড়তি indent দেয় */
+    if (cols < 20) cols = 20;
+    if (shown && (!txt || cols != last_cols)) { free(txt); txt = cref_format(shown, cols); last_cols = cols; }
+    if (!shown) {                                /* তালিকা */
+        int r;
+        gfx_text(s, NULL, x + 8, y + 26, "Put the cursor on a name (like printf), or pick one:", t->text_dim);
+        r = ui_do_list(&U, x + 2, y + 46, w - 4, h - 48, names, nn, &lsel, &ltop);
+        if (r && lsel >= 0 && lsel < nn) { shown = cref_find(names[lsel]); pinned = 1; scroll = 0; free(txt); txt = NULL; }
+        return;
+    }
+    if (ui_hover(&U, x, y + 22, w, h - 22) && U.wheel) { scroll += U.wheel * 3; U.wheel = 0; }
+    if (scroll < 0) scroll = 0;
+    gfx_set_clip(s, x + 1, y + 23, w - 2, h - 24);
+    ty = y + 28 - scroll * lh;
+    if (txt) {
+        const char *p = txt;
+        int nlines = 0;
+        while (*p) {
+            const char *q = strchr(p, '\n');
+            size_t len = q ? (size_t)(q - p) : strlen(p);
+            char ln[512];
+            if (len >= sizeof(ln)) len = sizeof(ln) - 1;
+            memcpy(ln, p, len);
+            ln[len] = 0;
+            if (ty > y && ty < y + h) gfx_text(s, font, x + 8, ty, ln, t->field_text);
+            ty += lh;
+            nlines++;
+            if (!q) break;
+            p = q + 1;
+        }
+        if (scroll > nlines - 3) scroll = nlines > 3 ? nlines - 3 : 0;
+    }
+    gfx_reset_clip(s);
 }
 
 /* ধাপ ১৯ক: C সহায়িকা (crefview) — word = 1 হলে কার্সরের শব্দের পাতা */
@@ -1105,6 +1212,7 @@ static void do_action(int id)
     case M_RUN: case M_RUN2: run_program(); break;
     case M_NUMS: show_numbers = !show_numbers; break;
     case M_OUT: show_output = !show_output; break;
+    case M_CREFPANE: show_cref = !show_cref; break;   /* ধাপ ৩৮ঘ */
     case M_F16: set_font(16); break;
     case M_F20: set_font(20); break;
     case M_F24: set_font(24); break;
@@ -1114,7 +1222,7 @@ static void do_action(int id)
                   "Ctrl+Z undo  Ctrl+Y redo   Ctrl+X/C/V cut/copy/paste   Ctrl+A all\n"
                   "Ctrl+F find  F3 find next  Ctrl+E replace   Ctrl+G go to line\n"
                   "Ctrl+B or F7 compile        Ctrl+R or F5 compile and run\n"
-                  "F8 output panel   F10 menu   Shift+arrows select\n"
+                  "F8 output panel   F9 C reference panel   F10 menu   Shift+arrows select\n"
                   "Ctrl+F1 C help for the word   Shift+F1 C reference index\n"
                   "Ctrl+Left/Right word   Ctrl+Home/End start/end of file\n"
                   "Mouse: click, drag to select, double-click a word, wheel to scroll",
@@ -1218,6 +1326,7 @@ static void handle_key(int k, int mods, int page)
     case 18: do_action(M_RUN); return;
     case GFX_KEY_ESC: sel_on = 0; return;
     case GFX_KEY_F8: show_output = !show_output; return;
+    case GFX_KEY_F9: show_cref = !show_cref; return;  /* ধাপ ৩৮ঘ */
     case '\n': {
         int ind = 0;
         char pad[128];
@@ -1402,6 +1511,13 @@ static void frame(void)
     eh = H - ey - STATUS_H - outh;
     if (eh < chh * 3) { eh = chh * 3; }
     ew = W - 16;
+    if (show_cref) {                             /* ধাপ ৩৮ঘ: ডানে C সহায়িকা */
+        int pw = W * 36 / 100;
+        if (pw < 300) pw = 300;
+        if (pw > W - 260) pw = W - 260;
+        if (pw > 120) ew -= pw;
+        else show_cref = 0;
+    }
     gut = 0;
     if (show_numbers) {
         int d = 1, n = nl;
@@ -1463,6 +1579,7 @@ static void frame(void)
     if (top < 0) top = 0;
     draw_editor(0, ey, ew, eh, gut);
     ui_do_vscroll(&U, ew, ey, 16, eh, &top, nl + page - 1, page);
+    if (show_cref) cref_pane(s, t, ew + 16, ey, W - ew - 16, eh);   /* ধাপ ৩৮ঘ */
     /* Output প্যানেল */
     if (show_output) {
         int oy = ey + eh, r;

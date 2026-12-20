@@ -93,3 +93,13 @@ with tcc can use it - the engine does the heavy work.
 == Coming next ==
 Search by meaning is here (phase 37d): [[rozsearch]], text from pictures
 (phase 37e): [[rozocr]], Face Swap (phase 37f): [[faceswap]]. See also [[packages]] and [[rozpkg]].
+
+== Phase 38d: attach files ==
+Ctrl+O or the paper icon next to the microphone: pick a text file (code,
+.txt, .md, .csv, .json ...). It shows above the message box (x removes
+it); up to 4 files. With your next message the model reads them first -
+for example "find the bug in this", "summarize this". The chat shows only
+the file name. Only as much as half of the model's memory (context) is
+sent; a longer file is cut ("reads only the first N KB"). Binary files
+(pictures, PDF) are refused. Old chats opened later do not have the file
+any more - attach it again.

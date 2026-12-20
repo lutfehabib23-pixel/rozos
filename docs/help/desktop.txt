@@ -135,3 +135,14 @@ More: [[rozwm]], [[rozterm]], [[signals]], [[rozui]], [[code]], [[filemanager]].
 == Trash (phase 36k) ==
 The Trash icon opens the Trash in Files. Right-click > Delete... on a desktop
 icon moves it to the Trash (restore it from there). See [[filemanager]].
+
+== Phase 38d: several icons at once ==
+  Ctrl+click        add or remove an icon
+  Shift+click       all icons between the last one and this one
+  drag a box        press on an empty place and drag: every icon in the
+                    box is selected
+  Ctrl+A            select all icons
+Then Open, Cut, Copy, Delete (one question for all) and Properties in the
+right-click menu work on all of them; Delete, Ctrl+C and Ctrl+X too;
+dragging one of them takes all of them. Right-click > Properties shows
+[[properties]].

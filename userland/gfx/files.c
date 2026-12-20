@@ -57,6 +57,7 @@ struct ent {
     int hidden;                 /* .hidden তালিকায় (Hidden files চালু থাকলে দেখায়, ঝাপসা) */
     char *disp;                 /* দেখানো নাম (লক করা: ".rozlock" ছাড়া) */
     long mtime;                 /* ধাপ ২৮খ: শেষ বদল (UNIX সময়) */
+    long long dsize;            /* ধাপ ৩৮ঘ: ফোল্ডারের মোট মাপ (ভেতরের সব ফাইল); -1 = এখনো গোনা হয়নি */
 };
 
 /* ধাপ ২৮খ: ভিউ, সাজানো, বাঁ প্যানেলের চওড়া — $HOME/.rozfiles.conf-এ থাকে */
@@ -70,6 +71,10 @@ static long tz_off;                             /* /etc/rozos.conf-এর utc_of
 
 static struct ent E[MAXENT];
 static int dnd_armed, dnd_px, dnd_py, dnd_collapse = -1;   /* ধাপ ৩৩ঞ: Drag and drop */
+/* ধাপ ৩৮ঘ: মাউস টেনে বাছাই (rubber band) — ফাঁকা জায়গা থেকে (List-এ নামের ডানের কলাম থেকেও), Windows-এর মতো;
+ * Ctrl চেপে শুরু করলে আগের বাছাই থাকে */
+static int fb_on, fb_x0, fb_y0, fb_x1, fb_y1, fb_keep;
+static unsigned char fb_base[MAXENT];
 static int ne, sel = -1, top;
 static char cwd[512], addr[512];
 static char hist[16][512];
@@ -263,9 +268,13 @@ static void date_text(char *out, size_t n, long t)
     strftime(out, n, "%Y-%m-%d %H:%M", &tm);
 }
 
+static void ds_reset(void);                     /* ধাপ ৩৮ঘ: ফোল্ডারের মাপ (নিচে) */
+
 static void read_dir(const char *keep)
 {
-    DIR *d = opendir(cwd);
+    DIR *d;
+    ds_reset();                                  /* ৩৮ঘ: আগের গোনা বাদ (তালিকা নতুন) */
+    d = opendir(cwd);
     struct dirent *de;
     struct rozhide hid;
     int i;
@@ -288,6 +297,7 @@ static void read_dir(const char *keep)
         E[ne].name = strdup(de->d_name);
         if (!E[ne].name) break;
         E[ne].hidden = de->d_name[0] == '.' || rozhide_has(&hid, de->d_name);
+        E[ne].dsize = -1;                        /* ধাপ ৩৮ঘ */
         if (stat(p, &st) == 0) {
             E[ne].isdir = S_ISDIR(st.st_mode);
             E[ne].size = (long)st.st_size;
@@ -1472,17 +1482,139 @@ static void check_bg(void)
     if (bg_running() && (U.tick_ms == 0 || U.tick_ms > 500)) U.tick_ms = 500;
 }
 
+/* ধাপ ৩৮ঘ: ফোল্ডারের মাপ — তালিকা খোলা রেখেই পেছনে একটু একটু করে (প্রতি ফ্রেমে ~১২ ms), একটার পর একটা ফোল্ডার।
+ * অন্য ডিস্কে (mount, যেমন /mnt/nvmea3) ঢোকা হয় না — পুরো ডিস্ক গুনতে অনেক সময়; /proc /dev /sys-ও নয়।
+ * ফোল্ডার বদলালে আগের গোনা বাদ। ফল নাম মিলিয়ে বসে (সাজানো বদলালেও ঠিক থাকে)। */
+#define DS_STACK 2048
+static char ds_root[700], ds_name[256], *ds_stk[DS_STACK];
+static int ds_n, ds_active;
+static long long ds_total;
+static char ds_mounts[24][96];
+static int ds_nm;
+static long ds_mount_ms;
+
+static void ds_load_mounts(void)
+{
+    static char mb[4096];
+    long n;
+    char *line, *save;
+    if (ds_mount_ms && gfx_ticks_ms() - ds_mount_ms < 5000) return;
+    ds_mount_ms = gfx_ticks_ms();
+    ds_nm = 0;
+    n = rozos_mounts(mb, sizeof(mb) - 1);
+    if (n <= 0) return;
+    mb[n] = '\0';
+    for (line = strtok_r(mb, "\n", &save); line && ds_nm < 24; line = strtok_r(NULL, "\n", &save)) {
+        char dev[32], mp[96];
+        if (sscanf(line, "%31s %95s", dev, mp) == 2 && strcmp(mp, "/")) snprintf(ds_mounts[ds_nm++], sizeof(ds_mounts[0]), "%s", mp);
+    }
+}
+
+static int ds_skip(const char *p)
+{
+    int i;
+    if (!strcmp(p, "/proc") || !strcmp(p, "/dev") || !strcmp(p, "/sys")) return 1;
+    for (i = 0; i < ds_nm; i++) if (!strcmp(p, ds_mounts[i])) return 1;
+    return 0;
+}
+
+static void ds_reset(void)
+{
+    while (ds_n) free(ds_stk[--ds_n]);
+    ds_active = 0;
+}
+
+static void ds_push(const char *p)
+{
+    if (ds_n < DS_STACK) { ds_stk[ds_n] = strdup(p); if (ds_stk[ds_n]) ds_n++; }
+}
+
+/* ফ্রেমে একবার: শেষ হলে পরের ফোল্ডার; গোনা বাকি থাকলে ১ (ঘড়ি চালু রাখতে) */
+static int ds_step(void)
+{
+    long t0 = gfx_ticks_ms();
+    int i;
+    if (!ds_active) {
+        char p[700];
+        for (i = 0; i < ne; i++) if (E[i].isdir && !E[i].locked && E[i].dsize < 0) break;
+        if (i == ne) return 0;
+        ds_load_mounts();
+        join(p, sizeof(p), cwd, E[i].name);
+        snprintf(ds_root, sizeof(ds_root), "%s", p);
+        snprintf(ds_name, sizeof(ds_name), "%s", E[i].name);
+        ds_total = 0;
+        ds_active = 1;
+        if (ds_skip(p)) { E[i].dsize = -2; ds_active = 0; return 1; }   /* -2 = অন্য ডিস্ক: "-" */
+        ds_push(p);
+    }
+    while (ds_n && gfx_ticks_ms() - t0 < 12) {
+        char *dir = ds_stk[--ds_n];
+        DIR *d = opendir(dir);
+        struct dirent *de;
+        while (d && (de = readdir(d)) != NULL) {
+            char q[1024];
+            struct stat st;
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            snprintf(q, sizeof(q), "%s/%s", strcmp(dir, "/") ? dir : "", de->d_name);
+            if (lstat(q, &st) != 0) continue;
+            if (S_ISDIR(st.st_mode)) { if (!ds_skip(q)) ds_push(q); }
+            else ds_total += (long long)st.st_size;
+        }
+        if (d) closedir(d);
+        free(dir);
+    }
+    if (!ds_n) {                                  /* এই ফোল্ডার শেষ — নাম মিলিয়ে বসানো (ফোল্ডার বদলালে নয়) */
+        char p[700];
+        for (i = 0; i < ne; i++) {
+            if (!E[i].isdir || strcmp(E[i].name, ds_name)) continue;
+            join(p, sizeof(p), cwd, E[i].name);
+            if (!strcmp(p, ds_root)) E[i].dsize = ds_total;
+        }
+        ds_active = 0;
+    }
+    return 1;
+}
+
 static void size_text(char *out, size_t n, const struct ent *e)
 {
-    if (e->isdir) snprintf(out, n, "-");
+    if (e->isdir && e->dsize >= 0) {             /* ধাপ ৩৮ঘ: ফোল্ডারের মোট মাপ */
+        long long v = e->dsize;
+        if (v < 1024) snprintf(out, n, "%lld B", v);
+        else if (v < 1024LL * 1024) snprintf(out, n, "%lld KB", (v + 1023) / 1024);
+        else if (v < 1024LL * 1024 * 1024) snprintf(out, n, "%lld.%lld MB", v / (1024 * 1024), (v % (1024 * 1024)) * 10 / (1024 * 1024));
+        else snprintf(out, n, "%lld.%lld GB", v / (1024LL * 1024 * 1024), (v % (1024LL * 1024 * 1024)) * 10 / (1024LL * 1024 * 1024));
+    } else if (e->isdir && e->dsize == -1 && !e->locked) snprintf(out, n, "...");   /* ৩৮ঘ: গোনা চলছে */
+    else if (e->isdir) snprintf(out, n, "-");
     else if (e->size < 1024) snprintf(out, n, "%ld B", e->size);
     else if (e->size < 1024 * 1024) snprintf(out, n, "%ld KB", (e->size + 1023) / 1024);
     else snprintf(out, n, "%ld.%ld MB", e->size / (1024 * 1024), (e->size % (1024 * 1024)) * 10 / (1024 * 1024));
 }
 
+/* ধাপ ৩৮ঘ: Properties এখন নিজের জানালায় (propdlg — Windows-এর General পাতার মতো; একাধিক বাছাই হলে মোট)।
+ * propdlg চালানো না গেলে নিচের আগের বার্তা-বাক্স। */
+static int props_window(void)
+{
+    const char *argv[66];
+    static char pbuf[64][1100];
+    int i, n = 0;
+    argv[n++] = "propdlg";
+    for (i = 0; i < ne && n < 65; i++) {
+        if (!(mk[i] || (i == sel && !marked_count()))) continue;
+        snprintf(pbuf[n - 1], sizeof(pbuf[0]), "%s/%s", strcmp(cwd, "/") ? cwd : "", E[i].name);
+        argv[n] = pbuf[n - 1];
+        n++;
+        if (n - 1 >= 64) break;
+    }
+    if (n == 1) return -1;
+    argv[n] = NULL;
+    return ui_launch(argv, cwd);
+}
+
 static void do_props(void)
 {
     char m[900], sz[32];
+    if (sel < 0 && !marked_count()) return;
+    if (props_window() >= 0) return;          /* ৩৮ঘ */
     if (sel < 0) return;
     size_text(sz, sizeof(sz), &E[sel]);
     snprintf(m, sizeof(m), "Name:   %s\nFolder: %s\nType:   %s\nSize:   %s (%ld bytes)\nMode:   %03o\nHidden: %s%s",
@@ -2214,7 +2346,21 @@ static void frame(void)
             int r = hit_index(U.mx, U.my), i2;
             U.focus = 0;                         /* লেখার ঘর থেকে ফোকাস সরানো */
             /* ধাপ ২৭ক-৩: Ctrl+ক্লিক = যোগ/বাদ, Shift+ক্লিক = পরিসর, শুধু ক্লিক = একটাই */
-            if (r < 0 || r >= ne) {
+            /* ধাপ ৩৮ঘ: ফাঁকা জায়গা বা (List-এ) নামের ডানের কলাম — টেনে বাছাই শুরু */
+            if (!U.dclick && (r < 0 || r >= ne || (!view_thumbs && U.mx > lx + lw - 380))) {
+                fb_on = 1;
+                fb_x0 = fb_x1 = U.mx;
+                fb_y0 = fb_y1 = U.my;
+                fb_keep = (U.mods & GFX_MOD_CTRL) != 0;
+                if (!fb_keep) mark_only(-1);
+                memcpy(fb_base, mk, sizeof(fb_base));
+                if (r >= 0 && r < ne && !fb_keep) r = -1;      /* কলামে চাপ = আগে বাছাই মোছা, তারপর টানা */
+            }
+            if (fb_on && (r < 0 || r >= ne)) {
+                sel = -1;
+                if (!fb_keep) mark_only(-1);
+                anchor = -1;
+            } else if (r < 0 || r >= ne) {
                 sel = -1;
                 mark_only(-1);
                 anchor = -1;
@@ -2238,10 +2384,27 @@ static void frame(void)
                 anchor = r;
                 if (U.dclick) open_entry(sel, 0);
             }
-            if (r >= 0 && r < ne && !U.dclick && !(U.mods & (GFX_MOD_CTRL | GFX_MOD_SHIFT))) {
+            if (r >= 0 && r < ne && !U.dclick && !fb_on && !(U.mods & (GFX_MOD_CTRL | GFX_MOD_SHIFT))) {
                 dnd_armed = 1; dnd_px = U.mx; dnd_py = U.my;          /* ধাপ ৩৩ঞ */
             }
         }
+        /* ধাপ ৩৮ঘ: টেনে বাছাই চলছে — দেখা যাওয়া জিনিসের মধ্যে বাক্সে যা পড়ে তা বাছা */
+        if (fb_on && (U.buttons & GFX_BUTTON_LEFT)) {
+            int i4, bx, by, bw, bh, first = -1;
+            fb_x1 = U.mx < lx ? lx : U.mx > lx + lw ? lx + lw : U.mx;
+            fb_y1 = U.my < ly ? ly : U.my > ly + lh ? ly + lh : U.my;
+            bx = fb_x0 < fb_x1 ? fb_x0 : fb_x1; by = fb_y0 < fb_y1 ? fb_y0 : fb_y1;
+            bw = abs(fb_x1 - fb_x0); bh = abs(fb_y1 - fb_y0);
+            for (i4 = 0; i4 < per_page + g_cols && top + i4 < ne; i4++) {
+                int idx = top + i4, ex, ey2, ew2, eh2, in;
+                if (view_thumbs) { ex = lx + 2 + (i4 % g_cols) * CELL_W; ey2 = ly + 2 + (i4 / g_cols) * CELL_H; ew2 = CELL_W; eh2 = CELL_H; }
+                else { ex = lx + 2; ey2 = ly + 2 + i4 * ROW_H; ew2 = lw - 4; eh2 = ROW_H; }
+                in = (bw > 3 || bh > 3) && ex < bx + bw && ex + ew2 > bx && ey2 < by + bh && ey2 + eh2 > by;
+                mk[idx] = (unsigned char)(in || fb_base[idx]);
+                if (in && first < 0) first = idx;
+            }
+            if (first >= 0) { sel = first; anchor = first; }
+        } else if (fb_on) fb_on = 0;
         /* ধাপ ৩৩ঞ: Drag and drop — চেপে ৬ px সরালে বাছাই করা সব টেনে নেওয়া; ছাড়লে এখানে এলে
          * নিচের ফোল্ডারে (বা এই ফোল্ডারে) */
         if (dnd_armed && (U.buttons & GFX_BUTTON_LEFT) && (abs(U.mx - dnd_px) > 6 || abs(U.my - dnd_py) > 6)) {
@@ -2391,6 +2554,11 @@ static void frame(void)
         gfx_text(s, NULL, lx + lw - 110, ry + 3, e->type, t->text_dim);
     }
     if (ne == 0) gfx_text(s, NULL, lx + 30, ly + 10, "(empty folder)", t->text_dim);
+    if (fb_on && (abs(fb_x1 - fb_x0) > 3 || abs(fb_y1 - fb_y0) > 3)) {   /* ধাপ ৩৮ঘ: টেনে বাছাইয়ের বাক্স */
+        int bx = fb_x0 < fb_x1 ? fb_x0 : fb_x1, by = fb_y0 < fb_y1 ? fb_y0 : fb_y1;
+        gfx_fill_rect_alpha(s, bx, by, abs(fb_x1 - fb_x0), abs(fb_y1 - fb_y0), (t->select & 0x00FFFFFF) | 0x50000000u);
+        gfx_rect(s, bx, by, abs(fb_x1 - fb_x0), abs(fb_y1 - fb_y0), t->select);
+    }
     gfx_reset_clip(s);
     if (view_thumbs) {                           /* ধাপ ২৮খ: সারি ধরে স্ক্রল */
         int prow = top / g_cols, nrow = (ne + g_cols - 1) / g_cols;
@@ -2516,9 +2684,12 @@ int main(int argc, char **argv)
     ui_init(&U);
     go(start, 0);
     while (ui_run(&U)) {
+        int ds_more;
         check_child();                           /* ধাপ ১৯ছ */
         check_bg();                              /* ২৮ছ: পেছনের পেস্ট */
+        ds_more = ds_step();                     /* ধাপ ৩৮ঘ: ফোল্ডারের মাপ */
         frame();
+        if (ds_more && (U.tick_ms == 0 || U.tick_ms > 40)) U.tick_ms = 40;
         if (bg_running() && (U.tick_ms == 0 || U.tick_ms > 500)) U.tick_ms = 500;
         snprintf(title, sizeof(title), "%s - Files", cwd);
         {

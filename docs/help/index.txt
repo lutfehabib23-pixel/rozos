@@ -66,6 +66,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[notepad]]         Notepad - text editor with tabs, opens 2 GB files at once
   [[icons]]           put your own pictures on the icons
   [[rozlock]]         lock a folder with a secret (encrypted); hide and show
+  [[properties]]      file and folder Properties (size, type, contents)
 
 == Graphics (phase 13) ==
   [[graphics]]        the graphics programs, and how to write your own

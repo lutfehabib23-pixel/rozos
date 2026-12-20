@@ -106,3 +106,13 @@ installed, otherwise in Notepad; right-click > Open with Notepad always
 works. Desktop icons do not follow this yet (they open Code).
 Right-click menus open upward when there is no room below the mouse, and
 a menu taller than the window scrolls with the wheel (arrows show more).
+
+== Phase 38d ==
+- Folders show their size in the list (everything inside them). It is
+  counted in the background, "..." until ready; other disks (/mnt/...)
+  show "-".
+- Drag a box with the mouse to select: press on an empty place - or in
+  the Date/Size/Type columns of the list - and drag. Ctrl keeps what was
+  selected before.
+- Properties opens its own window ([[properties]]); with several selected
+  it shows the total.

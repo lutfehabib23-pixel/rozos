@@ -1,0 +1,17 @@
+# properties - what a file or folder is, where it is and how big (phase 38d)
+  `propdlg PATH [PATH ...]`   the Properties window (Files and the desktop
+                              open it: right-click > Properties)
+
+Like the "General" page in Windows:
+  Type           File folder, Text Document (.txt), PNG image (.png) ...
+  Opens with     the program that opens it from Files (files only)
+  Location       the folder it is in
+  Size           the size in bytes; for a folder everything inside it
+  Size on disk   the space it really takes on the disk (whole blocks)
+  Contains       for a folder: how many files and folders are inside
+  Modified, Accessed   dates (ext2 keeps no "created" date)
+
+A big folder is counted while the window is open ("counting...").
+Several things at once (selected on the desktop or in Files) show the
+total. There are no attributes on this page (read-only/hidden: see
+[[rozlock]] for Hide). See [[files]], [[desktop]].

@@ -1125,6 +1125,14 @@ static int desk_show_hidden;           /* ধাপ ১৯ছ: ডান-ক্�
 
 static int nicons_total(void) { return NICONS + nuser; }
 
+/* ধাপ ৩৮ঘ: ডেস্কটপে একাধিক বাছাই — icon_mk[i] = বাছা (icon_sel = ফোকাস/শুরু, সেটাও বাছা দেখায়);
+ * Ctrl+ক্লিক = যোগ/বাদ, Shift+ক্লিক = মাঝের সব, ফাঁকা জায়গায় চেপে টানা = বাক্সের ভেতরের সব (rubber band),
+ * Ctrl+A = সব। ডান-ক্লিক মেনুর Open/Cut/Copy/Delete/Properties আর টেনে নেওয়া বাছা সবগুলোতে। */
+static unsigned char icon_mk[NICONS + MAXUSER];
+static int band_on, band_x0, band_y0, band_x1, band_y1, click_reduce = -1;
+
+static int icon_marked(int i) { return i >= 0 && i < nicons_total() && (i == icon_sel || icon_mk[i]); }
+
 static int is_picture(const char *n)
 {
     static const char *const ext[] = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tga", ".ppm" };
@@ -1211,6 +1219,7 @@ static int load_user_icons(void)
     memcpy(uicons, tmp, sizeof(tmp[0]) * (size_t)n);
     nuser = n;
     if (icon_sel >= nicons_total()) icon_sel = -1;
+    memset(icon_mk, 0, sizeof(icon_mk));         /* ৩৮ঘ: তালিকা বদলেছে — বাছাই নতুন করে */
     return 1;
 }
 
@@ -1233,7 +1242,7 @@ static void draw_icons(void)
         int x, y, w, h, tw;
         char lbl[16];
         icon_rect(i, &x, &y, &w, &h);
-        if (i == icon_sel) gfx_fill_round_rect(S, x, y, w, h, 6, T->select);
+        if (icon_marked(i)) gfx_fill_round_rect(S, x, y, w, h, 6, T->select);   /* ৩৮ঘ: সব বাছা */
         /* ধাপ ১৪খ: ছবি থাকলে ৩২x৩২ ছবি, নইলে 3D বাক্সে আঁকা চিহ্ন */
         if (i < NICONS) ui_draw_icon(S, x + 20, y + 6, 32, icons[i].image, icons[i].kind);
         else {
@@ -1254,7 +1263,7 @@ static void draw_icons(void)
             gfx_text(S, NULL, x + (w - tw) / 2, y + 44, lbl,
                      (i >= NICONS && uicons[i - NICONS].hidden) ? GFX_RGB(190, 190, 190) : GFX_WHITE);
         } else
-        gfx_text(S, NULL, x + (w - tw) / 2, y + 44, lbl, i == icon_sel ? GFX_WHITE :
+        gfx_text(S, NULL, x + (w - tw) / 2, y + 44, lbl, icon_marked(i) ? GFX_WHITE :
                  (i >= NICONS && uicons[i - NICONS].hidden) ? T->text_dim : T->text);   /* ধাপ ১৯ছ: লুকানো = ঝাপসা */
     }
 }
@@ -1329,6 +1338,70 @@ static void launch_icon(int i)
 
 static void damage_icons(void) { damage(0, PANEL_H, W, H - PANEL_H - TASK_H); }
 
+/* ধাপ ৩৮ঘ: বাছাইয়ের সাহায্য */
+static void marks_clear(void)
+{
+    int i, x, y, w, h;
+    for (i = 0; i < nicons_total(); i++)
+        if (icon_mk[i]) { icon_mk[i] = 0; icon_rect(i, &x, &y, &w, &h); damage(x, y, w, h); }
+}
+
+static void icon_damage(int i)
+{
+    int x, y, w, h;
+    if (i < 0 || i >= nicons_total()) return;
+    icon_rect(i, &x, &y, &w, &h);
+    damage(x, y, w, h);
+}
+
+/* বাছা নিজের ফাইল/ফোল্ডারের (অ্যাপের শর্টকাট নয়) নম্বর; ফেরত কয়টা */
+static int marked_files(int *out, int max)
+{
+    int i, n = 0;
+    for (i = NICONS; i < nicons_total() && n < max; i++)
+        if (icon_marked(i) && uicons[i - NICONS].kind != UK_APP) out[n++] = i;
+    return n;
+}
+
+static int marked_count(void)
+{
+    int i, n = 0;
+    for (i = 0; i < nicons_total(); i++) if (icon_marked(i)) n++;
+    return n;
+}
+
+/* rubber band: বাক্সের সাথে মেলা আইকন বাছা */
+static void band_update(void)
+{
+    int i, bx = band_x0 < band_x1 ? band_x0 : band_x1, by = band_y0 < band_y1 ? band_y0 : band_y1;
+    int bw = abs(band_x1 - band_x0), bh = abs(band_y1 - band_y0);
+    for (i = 0; i < nicons_total(); i++) {
+        int x, y, w, h, in;
+        icon_rect(i, &x, &y, &w, &h);
+        in = x < bx + bw && x + w > bx && y < by + bh && y + h > by;
+        if (in != (icon_mk[i] != 0)) { icon_mk[i] = (unsigned char)in; damage(x, y, w, h); }
+    }
+}
+
+static void band_damage(void)
+{
+    int bx = band_x0 < band_x1 ? band_x0 : band_x1, by = band_y0 < band_y1 ? band_y0 : band_y1;
+    damage(bx - 1, by - 1, abs(band_x1 - band_x0) + 3, abs(band_y1 - band_y0) + 3);
+}
+
+static void draw_band(void)
+{
+    int bx, by, bw, bh;
+    if (!band_on) return;
+    bx = band_x0 < band_x1 ? band_x0 : band_x1;
+    by = band_y0 < band_y1 ? band_y0 : band_y1;
+    bw = abs(band_x1 - band_x0);
+    bh = abs(band_y1 - band_y0);
+    if (bw < 2 || bh < 2) return;
+    gfx_fill_rect_alpha(S, bx, by, bw, bh, (T->accent & 0x00FFFFFF) | 0x40000000u);
+    gfx_rect(S, bx, by, bw, bh, T->accent);
+}
+
 /* ধাপ ৩৪চ: ডেস্কটপে কিবোর্ড — Tab/Shift+Tab = পরের/আগের আইকন, তীর = ওপর-নিচ (কলামের ভেতরে) আর পাশের
  * কলাম, Enter = খোলা। 1 = কী নেওয়া হলো */
 static int desk_key(int k)
@@ -1348,6 +1421,7 @@ static int desk_key(int k)
     else if (k == GFX_KEY_LEFT) sel = sel < 0 ? 0 : sel - per >= 0 ? sel - per : sel;
     else return 0;
     if (icon_sel >= 0) { icon_rect(icon_sel, &x, &y, &w, &h); damage(x, y, w, h); }
+    marks_clear();                               /* ধাপ ৩৮ঘ: তীর/Tab-এ একটাই বাছা */
     icon_sel = sel;
     icon_rect(icon_sel, &x, &y, &w, &h);
     damage(x, y, w, h);
@@ -1362,28 +1436,33 @@ enum { CX_NEWTEXT = 1, CX_NEWFOLDER, CX_ADDICON, CX_WALLPAPER, CX_SETTINGS, CX_R
        CX_ABOUT,                                                      /* ধাপ ২১ */
        CX_DELETE,                                                     /* ধাপ ২৪ক */
        CX_CUT, CX_COPY, CX_PASTE, CX_PASTE_IN, CX_RENAME,             /* ধাপ ২৮ক */
-       CX_NEWMENU, CX_NEWC, CX_NEWCPP, CX_NEWRWD, CX_NEWHTML };      /* ধাপ ৩৩গ: New ▸ */
+       CX_NEWMENU, CX_NEWC, CX_NEWCPP, CX_NEWRWD, CX_NEWHTML,        /* ধাপ ৩৩গ: New ▸ */
+       CX_PROPS, CX_SELALL };                                         /* ধাপ ৩৮ঘ */
 struct ctxitem { const char *label; int id; };
 static const struct ctxitem ctx_desktop[] = {
     { "New", CX_NEWMENU }, { "-", 0 },                         /* ধাপ ৩৩গ: পাশে খোলে (ctx_new) */
     { "Add icon...", CX_ADDICON }, { "Change wallpaper...", CX_WALLPAPER }, { "Settings...", CX_SETTINGS },
-    { "-", 0 }, { "Show hidden icons", CX_SHOWHIDDEN }, { "Refresh", CX_REFRESH }, { "About rozOS", CX_ABOUT }
+    { "-", 0 }, { "Show hidden icons", CX_SHOWHIDDEN }, { "Refresh", CX_REFRESH }, { "About rozOS", CX_ABOUT },
+    { "Select all", CX_SELALL }                                     /* ধাপ ৩৮ঘ */
 };
 static const struct ctxitem ctx_builtin[] = { { "Open", CX_OPEN } };
 static const struct ctxitem ctx_app[] = { { "Open", CX_OPEN }, { "Remove from desktop", CX_REMOVE } };
 /* ধাপ ২৮ক: নিজের ফাইল/ফোল্ডারে Cut, Copy, Paste (ফোল্ডারের ভেতরে), Rename... */
 static const struct ctxitem ctx_file[] = { { "Open", CX_OPEN }, { "Show in Files", CX_SHOWFILES }, { "-", 0 },
                                            { "Cut", CX_CUT }, { "Copy", CX_COPY }, { "-", 0 },
-                                           { "Rename...", CX_RENAME }, { "Delete...", CX_DELETE } };
+                                           { "Rename...", CX_RENAME }, { "Delete...", CX_DELETE },
+                                           { "-", 0 }, { "Properties", CX_PROPS } };          /* ৩৮ঘ */
 /* ধাপ ১৯ছ: ফোল্ডার আর লক করা ফোল্ডার; সবশেষে Hide/Unhide যোগ হয় (ctx_show) */
 static const struct ctxitem ctx_dir[] = { { "Open", CX_OPEN }, { "Show in Files", CX_SHOWFILES }, { "-", 0 },
                                           { "Cut", CX_CUT }, { "Copy", CX_COPY }, { "Paste into folder", CX_PASTE_IN },
                                           { "-", 0 }, { "Rename...", CX_RENAME },
-                                          { "Lock...", CX_LOCK }, { "Delete...", CX_DELETE } };
+                                          { "Lock...", CX_LOCK }, { "Delete...", CX_DELETE },
+                                          { "-", 0 }, { "Properties", CX_PROPS } };           /* ৩৮ঘ */
 /* ধাপ ২৪ক: তালা দেওয়া ফোল্ডারেও Delete... — deldlg বলে দেয় যে আগে Unlock করতে হবে */
 static const struct ctxitem ctx_locked[] = { { "Unlock...", CX_UNLOCK }, { "Show in Files", CX_SHOWFILES }, { "-", 0 },
                                              { "Copy", CX_COPY }, { "-", 0 },   /* ২৮ক: তালা থাকলে সরানো নয়, কপি চলে */
-                                             { "Delete...", CX_DELETE }, { "-", 0 } };
+                                             { "Delete...", CX_DELETE }, { "-", 0 },
+                                             { "Properties", CX_PROPS } };                    /* ৩৮ঘ */
 static struct ctxitem ctx_dyn[20];
 /* ধাপ ৩৩গ: "New" — ডানে খোলা ছোট মেনু (rozword থাকলে তার দলিলও) */
 static const struct ctxitem ctx_new[] = {
@@ -1454,7 +1533,7 @@ static void ctx_show(int x, int y, int icon)
         const struct uicon *u = &uicons[icon - NICONS];
         const struct ctxitem *src = u->kind == UK_APP ? ctx_app : u->kind == UK_DIR ? ctx_dir :
                                     u->kind == UK_LOCKED ? ctx_locked : ctx_file;
-        int n = u->kind == UK_APP ? 2 : u->kind == UK_DIR ? 10 : u->kind == UK_LOCKED ? 7 : 8;   /* ২৪ক Delete, ২৮ক Cut/Copy/... */
+        int n = u->kind == UK_APP ? 2 : u->kind == UK_DIR ? 12 : u->kind == UK_LOCKED ? 8 : 10;   /* ২৪ক Delete, ২৮ক Cut/Copy/..., ৩৮ঘ Properties */
         memcpy(ctx_dyn, src, sizeof(ctx_dyn[0]) * (size_t)n);
         if (src[n - 1].label[0] != '-') { ctx_dyn[n].label = "-"; ctx_dyn[n++].id = 0; }
         ctx_dyn[n].label = u->hidden ? "Unhide" : "Hide";
@@ -1562,13 +1641,60 @@ static void unique_name(char *out, size_t size, const char *base, const char *ex
 
 static void load_config(void);
 
+/* ধাপ ৩৮ঘ: একাধিক বাছা থাকলে Open/Cut/Copy/Delete/Properties সবগুলোতে — হয়ে গেলে 1 */
+static int ctx_do_multi(int id)
+{
+    static char cmd[16384];
+    int idx[MAXUSER], n, i;
+    size_t L;
+    if (id != CX_OPEN && id != CX_CUT && id != CX_COPY && id != CX_DELETE && id != CX_PROPS) return 0;
+    if (marked_count() < 2 || !icon_marked(ctx_icon)) return 0;
+    if (id == CX_OPEN) {
+        for (i = 0; i < nicons_total(); i++) if (icon_marked(i)) launch_icon(i);
+        return 1;
+    }
+    n = marked_files(idx, MAXUSER);
+    if (n == 0) return 1;
+    if (id == CX_CUT || id == CX_COPY) {
+        FILE *f = fopen(CLIP_FILE, "w");
+        if (f) {
+            fprintf(f, "%s\n", id == CX_CUT ? "cut" : "copy");
+            for (i = 0; i < n; i++)
+                if (!(id == CX_CUT && uicons[idx[i] - NICONS].kind == UK_LOCKED)) fprintf(f, "%s\n", uicons[idx[i] - NICONS].path);
+            fclose(f);
+        }
+        return 1;
+    }
+    L = (size_t)snprintf(cmd, sizeof(cmd), "%s", id == CX_DELETE ? "deldlg" : "propdlg");
+    for (i = 0; i < n && L + 220 < sizeof(cmd); i++)
+        L += (size_t)snprintf(cmd + L, sizeof(cmd) - L, " '%s'", uicons[idx[i] - NICONS].path);
+    spawn(cmd);
+    return 1;
+}
+
 static void ctx_do(int id)
 {
     char path[240], cmd[480];
     int ic = ctx_icon;
     mkdir("/home", 0755);
     mkdir(DESKTOP_DIR, 0755);
+    if (ctx_do_multi(id)) {                      /* ধাপ ৩৮ঘ */
+        if (load_user_icons()) damage_icons();
+        return;
+    }
     switch (id) {
+    case CX_PROPS:                               /* ধাপ ৩৮ঘ: Properties-এর জানালা */
+        if (ic >= NICONS) {
+            snprintf(cmd, sizeof(cmd), "propdlg '%s'", uicons[ic - NICONS].path);
+            spawn(cmd);
+        }
+        break;
+    case CX_SELALL: {                            /* ধাপ ৩৮ঘ */
+        int i;
+        for (i = 0; i < nicons_total(); i++) icon_mk[i] = 1;
+        damage_icons();
+        break;
+    }
     case CX_NEWTEXT: {
         int fd;
         unique_name(path, sizeof(path), "New text file", ".txt");
@@ -2317,7 +2443,8 @@ static void win_icon(const char *t, const char **img, char *kind)
         { "Paint", "paint", 'g' }, { "Calculator", "calculator", 'g' }, { "Images", "images", 'g' },
         { "Help", "help", 'e' }, { "Settings", "settings", 's' }, { "Terminal", "terminal", 't' },
         { "Files", "files", 'f' }, { "Code", "code", 'e' }, { "Lock folder", "locked-folder", 'l' },
-        { "Unlock folder", "locked-folder", 'l' }, { "About rozOS", "about", 's' }
+        { "Unlock folder", "locked-folder", 'l' }, { "About rozOS", "about", 's' },
+        { " Properties", "information", 's' }                             /* ধাপ ৩৮ঘ: propdlg ("NAME Properties") */
     };
     size_t i;
     for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
@@ -2908,6 +3035,7 @@ static void render_rect(int x, int y, int w, int h)
     if (wallpaper) gfx_blit(S, 0, 0, wallpaper, 0, 0, -1, -1);
     else gfx_fill_rect(S, x, y, w, h, T->desktop);
     draw_icons();
+    draw_band();                                 /* ধাপ ৩৮ঘ: টেনে বাছাইয়ের বাক্স */
     for (i = 0; i < nz; i++) {
         struct window *wn = &wins[zorder[i]];
         int ox, oy, ow, oh;
@@ -3897,19 +4025,50 @@ static void mouse_event(const gfx_event *ev)
         }
         if (ev->type == GFX_EV_MOUSE_DOWN || ev->type == GFX_EV_MOUSE_WHEEL) return;
     }
+    /* ধাপ ৩৮ঘ: টেনে বাছাই (rubber band) চলছে */
+    if (band_on) {
+        if (ev->type == GFX_EV_MOUSE_MOVE) {
+            band_damage();
+            band_x1 = mx;
+            band_y1 = my < PANEL_H ? PANEL_H : my >= H - TASK_H ? H - TASK_H - 1 : my;
+            band_update();
+            band_damage();
+            return;
+        }
+        if (ev->type == GFX_EV_MOUSE_UP || !(mbuttons & GFX_BUTTON_LEFT)) {
+            band_damage();
+            band_on = 0;
+            if (ev->type == GFX_EV_MOUSE_UP) return;
+        }
+    }
+    /* ধাপ ৩৮ঘ: দলের একটায় ক্লিক করে না টেনে ছাড়া — শুধু সেটাই বাছা থাকে */
+    if (ev->type == GFX_EV_MOUSE_UP && click_reduce >= 0 && drag == DRAG_NONE) {
+        int keep = click_reduce;
+        click_reduce = -1;
+        marks_clear();
+        icon_sel = keep;
+        icon_damage(keep);
+    }
     /* ধাপ ৩৩ঞ: ডেস্কটপের আইকন চেপে ৬ px সরালে টানা শুরু */
     if (drag == DRAG_NONE && dnd_pend_icon >= 0) {
         if (!(mbuttons & GFX_BUTTON_LEFT)) dnd_pend_icon = -1;
         else if (ev->type == GFX_EV_MOUSE_MOVE && (abs(mx - dnd_px) > 6 || abs(my - dnd_py) > 6)) {
             int ic = dnd_pend_icon;
             dnd_pend_icon = -1;
+            click_reduce = -1;                       /* ধাপ ৩৮ঘ: টানা শুরু — দল থাকে */
             if (ic >= NICONS && ic < nicons_total() && uicons[ic - NICONS].kind != UK_APP) {
                 FILE *f = fopen(ROZWM_DND_FILE, "w");
                 if (f) {
                     const char *b = strrchr(uicons[ic - NICONS].path, '/');
-                    fprintf(f, "%s\n", uicons[ic - NICONS].path);
+                    int idx[MAXUSER], n = icon_marked(ic) ? marked_files(idx, MAXUSER) : 0, k;
+                    char lab[48];
+                    if (n > 1) {                     /* ধাপ ৩৮ঘ: বাছা সবগুলো একসাথে */
+                        for (k = 0; k < n; k++) fprintf(f, "%s\n", uicons[idx[k] - NICONS].path);
+                        snprintf(lab, sizeof(lab), "%d items", n);
+                    } else
+                        fprintf(f, "%s\n", uicons[ic - NICONS].path);
                     fclose(f);
-                    dnd_begin(-1, ic, b ? b + 1 : uicons[ic - NICONS].path);
+                    dnd_begin(-1, ic, n > 1 ? lab : b ? b + 1 : uicons[ic - NICONS].path);
                     return;
                 }
             }
@@ -3986,21 +4145,52 @@ static void mouse_event(const gfx_event *ev)
         idx = window_at(mx, my);
         if (idx < 0) {
             int ic = icon_at(mx, my);
+            int ctrl = (ev->mods & GFX_MOD_CTRL) != 0, shift = (ev->mods & GFX_MOD_SHIFT) != 0;
+            click_reduce = -1;
             if (ev->button == GFX_BUTTON_RIGHT) {        /* ধাপ ১৯চ: ডান-ক্লিক মেনু */
-                if (ic != icon_sel) {
-                    int x, y, w, h;
-                    if (icon_sel >= 0) { icon_rect(icon_sel, &x, &y, &w, &h); damage(x, y, w, h); }
-                    icon_sel = ic;
-                    if (ic >= 0) { icon_rect(ic, &x, &y, &w, &h); damage(x, y, w, h); }
-                }
+                /* ৩৮ঘ: বাছা দলের একটার ওপর হলে দল থাকে (মেনুর কাজ সবগুলোতে) */
+                if (!(ic >= 0 && icon_marked(ic) && marked_count() > 1)) {
+                    marks_clear();
+                    if (ic != icon_sel) {
+                        int x, y, w, h;
+                        if (icon_sel >= 0) { icon_rect(icon_sel, &x, &y, &w, &h); damage(x, y, w, h); }
+                        icon_sel = ic;
+                        if (ic >= 0) { icon_rect(ic, &x, &y, &w, &h); damage(x, y, w, h); }
+                    }
+                } else if (icon_sel >= 0 && !icon_mk[icon_sel]) { icon_mk[icon_sel] = 1; }
                 ctx_show(mx, my, ic);
                 return;
             }
+            /* ধাপ ৩৮ঘ: Ctrl = যোগ/বাদ, Shift = মাঝের সব, দলের একটায় সাধারণ ক্লিক = (ছাড়ার সময়) শুধু সেটা */
+            if (ic >= 0 && ctrl && ev->button == GFX_BUTTON_LEFT) {
+                if (icon_sel >= 0 && !icon_mk[icon_sel]) icon_mk[icon_sel] = 1;
+                icon_mk[ic] = (unsigned char)!icon_marked(ic);
+                if (icon_mk[ic]) icon_sel = ic;
+                else if (ic == icon_sel) icon_sel = -1;
+                icon_damage(ic);
+                desk_focus = 1;
+                return;
+            }
+            if (ic >= 0 && shift && icon_sel >= 0 && ev->button == GFX_BUTTON_LEFT) {
+                int a = icon_sel < ic ? icon_sel : ic, b = icon_sel < ic ? ic : icon_sel, k;
+                marks_clear();
+                for (k = a; k <= b; k++) { icon_mk[k] = 1; icon_damage(k); }
+                desk_focus = 1;
+                return;
+            }
+            if (ic >= 0 && icon_marked(ic) && marked_count() > 1 && !dbl) {
+                click_reduce = ic;                   /* টানলে দল যায়; না টেনে ছাড়লে শুধু এটা */
+            } else if (!ctrl) marks_clear();
             if (ic != icon_sel) {
                 int x, y, w, h;
                 if (icon_sel >= 0) { icon_rect(icon_sel, &x, &y, &w, &h); damage(x, y, w, h); }
                 icon_sel = ic;
                 if (ic >= 0) { icon_rect(ic, &x, &y, &w, &h); damage(x, y, w, h); }
+            }
+            if (ic < 0 && ev->button == GFX_BUTTON_LEFT) {   /* ৩৮ঘ: ফাঁকা জায়গা — টেনে বাছাই শুরু */
+                band_on = 1;
+                band_x0 = band_x1 = mx;
+                band_y0 = band_y1 = my;
             }
             desk_focus = 1;
             if (ic >= 0 && dbl) launch_icon(ic);
@@ -4376,10 +4566,22 @@ int main(int argc, char **argv)
                 else if (menu_open) menu_key_classic(ev.key);       /* ধাপ ৩৪চ: Classic-এ কিবোর্ড */
                 /* ধাপ ৩৪চ: ডেস্কটপে (জানালা ফোকাসে না থাকলে) Tab/তীর = আইকন বাছাই, Enter = খোলা */
                 else if ((desk_focus || focus < 0) && desk_key(ev.key)) { }
+                else if (desk_focus && !menu_open && ev.key == 1) {   /* ধাপ ৩৮ঘ: Ctrl+A = সব বাছাই */
+                    ctx_icon = -1;
+                    ctx_do(CX_SELALL);
+                }
+                else if (desk_focus && !menu_open && ev.key == GFX_KEY_DELETE && marked_count() > 1) {
+                    int idx[MAXUSER];
+                    if (marked_files(idx, MAXUSER) > 0) { ctx_icon = idx[0]; ctx_do(CX_DELETE); }   /* ৩৮ঘ: সব বাছা */
+                }
                 else if (desk_focus && !menu_open && ev.key == GFX_KEY_DELETE && icon_sel >= NICONS &&
                          icon_sel < nicons_total()) {
                     ctx_icon = icon_sel;                 /* ডান-ক্লিক মেনুর "Delete..." — deldlg জিজ্ঞেস করে */
                     ctx_do(CX_DELETE);
+                }
+                else if (desk_focus && !menu_open && (ev.key == 3 || ev.key == 24) && marked_count() > 1) {
+                    int idx[MAXUSER];
+                    if (marked_files(idx, MAXUSER) > 0) { ctx_icon = idx[0]; ctx_do(ev.key == 3 ? CX_COPY : CX_CUT); }   /* ৩৮ঘ */
                 }
                 /* ধাপ ৩৩ঝ: ডেস্কটপে Ctrl+C / Ctrl+X / Ctrl+V / F2 (ডান-ক্লিক মেনুর একই কাজ) */
                 else if (desk_focus && !menu_open && (ev.key == 3 || ev.key == 24 || ev.key == GFX_KEY_F2) &&

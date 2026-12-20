@@ -50,3 +50,9 @@ Maximise or resize and everything (text, panel, scroll bar) fits the
 new size. [X] with unsaved changes asks Save / Don't save / Cancel.
 Source: /usr/src/gfx/code.c - written with [[rozui]], so it is also an
 example of menus and dialogs.
+
+== Phase 38d: C reference panel ==
+F9 or View > C reference panel opens the C reference on the right side.
+It shows the page of the word under the cursor by itself (type printf and
+it is there); "Index" lists every name - click one. F9 or x closes it.
+Ctrl+F1 still opens the separate crefview window.

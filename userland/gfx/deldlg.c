@@ -6,6 +6,7 @@
  * তালা দেওয়া ফোল্ডার (.rozlock) মোছা যায় না — আগে Unlock করতে হয়।
  * ধাপ ৩৬ট: এখন Trash-এ সরায় (Files-এ গিয়ে ফেরত আনা যায়); অন্য ড্রাইভে হলে জিজ্ঞেস করে চিরতরে মোছে।
  *   deldlg --forever PATH   আগের মতো সরাসরি মোছা
+ * ধাপ ৩৮ঘ: deldlg [--forever] PATH PATH ... — কয়েকটা একসাথে (ডেস্কটপে একাধিক বাছাই): একবারই জিজ্ঞাসা।
  * ফেরত: 0 = মোছা হয়েছে, 1 = বাতিল, 2 = ভুল। */
 
 #include <stdio.h>
@@ -51,6 +52,40 @@ static int remove_tree(const char *p)
     return unlink(p);
 }
 
+/* ধাপ ৩৮ঘ: কয়েকটা জিনিস একসাথে — একবার জিজ্ঞাসা; তালা দেওয়া ফোল্ডার বাদ (জানিয়ে); Trash-এ না গেলে
+ * (অন্য ড্রাইভ) শেষে একবার জিজ্ঞেস করে চিরতরে */
+static int delete_many(char **paths, int n, int forever)
+{
+    char m[700];
+    int i, locked = 0, failed = 0, nf = 0, bad = 0;
+    char **left = (char **)calloc((size_t)n, sizeof(char *));
+    if (!left) return 2;
+    if (!forever) snprintf(m, sizeof(m), "Move these %d items to the Trash?", n);
+    else snprintf(m, sizeof(m), "Are you sure you want to delete\nthese %d items for ever?", n);
+    if (ui_msgbox_window("Delete", m, UI_MB_YESNO | (forever ? UI_MB_WARN : UI_MB_QUESTION)) != UI_YES) { free(left); return 1; }
+    for (i = 0; i < n; i++) {
+        struct stat st;
+        if (lstat(paths[i], &st) != 0) continue;
+        if (rozlock_is_lockfile(paths[i])) { locked++; continue; }
+        if (!forever && ui_trash_put(paths[i]) == 0) continue;
+        if (!forever) { left[nf++] = paths[i]; continue; }
+        if (remove_tree(paths[i]) != 0) failed++;
+    }
+    if (nf) {
+        snprintf(m, sizeof(m), "%d of them cannot go to the Trash\n(another drive).\n\nDelete them for ever instead?", nf);
+        if (ui_msgbox_window("Delete", m, UI_MB_YESNO | UI_MB_WARN) == UI_YES)
+            for (i = 0; i < nf; i++) if (remove_tree(left[i]) != 0) failed++;
+    }
+    free(left);
+    if (locked || failed) {
+        snprintf(m, sizeof(m), "%s%s", locked ? "Locked folders were not deleted - unlock them first.\n" : "",
+                 failed ? "Some items could not be deleted." : "");
+        ui_msgbox_window("Delete", m, UI_MB_OK | UI_MB_WARN);
+        bad = 1;
+    }
+    return bad ? 2 : 0;
+}
+
 int main(int argc, char **argv)
 {
     char m[700], shown[256];
@@ -60,9 +95,10 @@ int main(int argc, char **argv)
 
     if (argc > 2 && !strcmp(argv[1], "--forever")) { forever = 1; argv++; argc--; }   /* ধাপ ৩৬ট */
     if (argc < 2) {
-        fprintf(stderr, "usage: deldlg [--forever] PATH\n");
+        fprintf(stderr, "usage: deldlg [--forever] PATH [PATH ...]\n");
         return 2;
     }
+    if (argc > 2) return delete_many(argv + 1, argc - 1, forever);   /* ধাপ ৩৮ঘ: কয়েকটা */
     path = argv[1];
     if (lstat(path, &st) != 0) {
         fprintf(stderr, "deldlg: %s: %s\n", path, strerror(errno));

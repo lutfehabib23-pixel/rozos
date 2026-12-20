@@ -5,7 +5,9 @@
  *   - বাঁয়ে আগের কথোপকথন (~/.local/share/rozai/chats), নতুন / মোছা
  *   - ওপরে মডেলের নাম: ক্লিকে মডেল বাছাই বা নামানো (নামাতে নামাতে অগ্রগতি)
  *   - নিচে লেখার ঘর: Enter = পাঠানো, Shift+Enter = নতুন লাইন; মাইক (whisper প্যাকেজ থাকলে) = বলে লেখা
- * নিয়ম (ধাপ ৩৭গ): কাজের জন্য বোতাম নয়, আইকন (মাউস রাখলে নাম দেখায়)। help rozai */
+ * নিয়ম (ধাপ ৩৭গ): কাজের জন্য বোতাম নয়, আইকন (মাউস রাখলে নাম দেখায়)। help rozai
+ * ধাপ ৩৮ঘ: ফাইল জোড়া (Ctrl+O বা কাগজ-আইকন) — লেখার ফাইল (কোড, txt, md, csv …) ৪টা পর্যন্ত; পরের প্রশ্নের সাথে
+ * ফাইলের লেখা মডেলের কাছে যায় (মডেলের context-এর অর্ধেক পর্যন্ত, বেশি হলে প্রথম অংশ), বুদবুদে শুধু নাম। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +44,8 @@ struct msg {
     size_t wrap_len;
     int wrap_w, nlines, maxw, *ls, *ll;
     unsigned char *lk;                    /* ৩৭ঢ: লাইনের ধরন — LK_* (কোড-বাক্স) */
+    char *ctx;                            /* ধাপ ৩৮ঘ: জোড়া ফাইলের লেখা (মডেলের কাছে প্রশ্নের আগে যায়, দেখায় না,
+                                           * কথোপকথন ফাইলে রাখা হয় না) */
 };
 enum { LK_TEXT, LK_FENCE, LK_CODE, LK_END };   /* ৩৭ঢ: লেখা, ```ভাষা (মাথা), কোড, ``` (শেষ) */
 
@@ -56,6 +60,12 @@ static char model_name[300] = "", status_line[300] = "";
 static int engine_ok = -1;                /* -1 অজানা, 0 নেই/ভুল, 1 চলছে, -2 (৩৭ঢ) মডেল বাছাইয়ের অপেক্ষা */
 #define ENGINE_CHOOSE (-2)
 static char input[INPUT_MAX];
+
+/* ধাপ ৩৮ঘ: জোড়া ফাইল (পরের প্রশ্নের জন্য) */
+#define MAXATT 4
+static char *att_text[MAXATT], att_name[MAXATT][128];
+static size_t att_len[MAXATT];
+static int natt, ctx_tokens;              /* ctx_tokens: মডেলের context (rozai_info; ০ = অজানা) */
 
 static char chat_file[512];               /* এখনকার কথোপকথনের ফাইল ("" = এখনো রাখা হয়নি) */
 static char *chat_paths[MAXCHAT], *chat_titles[MAXCHAT];
@@ -88,7 +98,7 @@ static void mkdirs(const char *path)
 
 static void msg_free(struct msg *m)
 {
-    free(m->text); free(m->disp); free(m->ls); free(m->ll); free(m->lk);
+    free(m->text); free(m->disp); free(m->ls); free(m->ll); free(m->lk); free(m->ctx);   /* ৩৮ঘ: ctx */
     memset(m, 0, sizeof(*m));
 }
 
@@ -368,7 +378,7 @@ static void *worker(void *arg)
     (void)arg;
     job_err[0] = '\0';
     if (j == JOB_INFO) {
-        if (rozai_info(model_name, sizeof(model_name), NULL) < 0) {
+        if (rozai_info(model_name, sizeof(model_name), &ctx_tokens) < 0) {   /* ৩৮ঘ: context-ও */
             snprintf(job_err, sizeof(job_err), "%s", rozai_error());
             snprintf(model_name, sizeof(model_name), "%s",
                      strstr(job_err, "not installed") ? "AI engine not installed" :
@@ -395,7 +405,7 @@ static void *worker(void *arg)
             rc = pclose(pf);
         }
         if (rc != 0 || last[0]) snprintf(job_err, sizeof(job_err), "%s", last[0] ? last : "could not switch the model");
-        if (rozai_info(model_name, sizeof(model_name), NULL) == 0) {
+        if (rozai_info(model_name, sizeof(model_name), &ctx_tokens) == 0) {   /* ৩৮ঘ: context-ও */
             char *bar = strchr(model_name, '|');
             if (bar) { while (bar > model_name && bar[-1] == ' ') bar--; *bar = '\0'; }
             engine_ok = 1;
@@ -421,7 +431,13 @@ static void *worker(void *arg)
             for (i = 0; i < nmsg - 1; i++) {      /* শেষেরটা = এখন আসা উত্তরের ঘর */
                 if (msgs[i].user == 2 || !msgs[i].text) continue;
                 m[n].role = msgs[i].user ? "user" : "assistant";
-                m[n].content = strdup(msgs[i].text);
+                if (msgs[i].ctx) {                /* ৩৮ঘ: জোড়া ফাইল আগে, তারপর প্রশ্ন */
+                    size_t a = strlen(msgs[i].ctx), b = strlen(msgs[i].text);
+                    char *c = (char *)malloc(a + b + 1);
+                    if (c) { memcpy(c, msgs[i].ctx, a); memcpy(c + a, msgs[i].text, b + 1); }
+                    m[n].content = c ? c : strdup(msgs[i].text);
+                } else
+                    m[n].content = strdup(msgs[i].text);
                 n++;
             }
         g.idx = nmsg - 1;
@@ -483,6 +499,72 @@ static void finish_job(void)
     }
 }
 
+/* ধাপ ৩৮ঘ: কত অক্ষর পর্যন্ত জোড়া যায় — মডেলের context-এর অর্ধেক (~৩ অক্ষর/টোকেন); অজানা হলে ২৪ KB */
+static size_t att_limit(void)
+{
+    size_t lim = ctx_tokens > 0 ? (size_t)ctx_tokens * 3 / 2 : 24 * 1024;
+    if (lim < 4096) lim = 4096;
+    if (lim > 256 * 1024) lim = 256 * 1024;
+    return lim;
+}
+
+static size_t att_total(void)
+{
+    size_t t = 0;
+    int i;
+    for (i = 0; i < natt; i++) t += att_len[i];
+    return t;
+}
+
+static void att_remove(int k)
+{
+    if (k < 0 || k >= natt) return;
+    free(att_text[k]);
+    memmove(&att_text[k], &att_text[k + 1], sizeof(att_text[0]) * (size_t)(natt - k - 1));
+    memmove(&att_name[k], &att_name[k + 1], sizeof(att_name[0]) * (size_t)(natt - k - 1));
+    memmove(&att_len[k], &att_len[k + 1], sizeof(att_len[0]) * (size_t)(natt - k - 1));
+    natt--;
+}
+
+/* ফাইল বাছাই → পড়া (শুধু লেখার ফাইল; NUL থাকলে না) */
+static void attach_file(void)
+{
+    static char path[512];
+    FILE *f;
+    size_t room, n, i;
+    char *buf;
+    const char *b;
+    long sz;
+    if (natt >= MAXATT) { snprintf(status_line, sizeof(status_line), "at most %d files at a time - remove one first", MAXATT); return; }
+    if (!path[0]) snprintf(path, sizeof(path), "%s/", home());
+    if (!ui_filedlg("Attach a file for rozAI", path, (int)sizeof(path), 0)) return;
+    room = att_limit() > att_total() ? att_limit() - att_total() : 0;
+    if (room < 256) { snprintf(status_line, sizeof(status_line), "no more room - the model can only read so much at once"); return; }
+    f = fopen(path, "rb");
+    if (!f) { snprintf(status_line, sizeof(status_line), "cannot open %s: %s", path, strerror(errno)); return; }
+    fseek(f, 0, SEEK_END);
+    sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    buf = (char *)malloc(room + 1);
+    if (!buf) { fclose(f); return; }
+    n = fread(buf, 1, room, f);
+    fclose(f);
+    buf[n] = '\0';
+    for (i = 0; i < n; i++)
+        if (buf[i] == '\0') {
+            free(buf);
+            snprintf(status_line, sizeof(status_line), "only text files (code, .txt, .md, .csv ...) - this one looks like a binary file");
+            return;
+        }
+    b = strrchr(path, '/');
+    att_text[natt] = buf;
+    att_len[natt] = n;
+    snprintf(att_name[natt], sizeof(att_name[0]), "%s", b ? b + 1 : path);
+    natt++;
+    if (sz > (long)n) snprintf(status_line, sizeof(status_line), "%s is big - the model reads only the first %zu KB", b ? b + 1 : path, n / 1024);
+    else status_line[0] = '\0';
+}
+
 static void send_input(void)
 {
     char *s = input;
@@ -496,7 +578,30 @@ static void send_input(void)
         return;
     }
     pthread_mutex_lock(&mu);
-    msg_add(1, s);
+    if (natt) {                                      /* ধাপ ৩৮ঘ: জোড়া ফাইল — বুদবুদে নাম, মডেলের কাছে লেখা */
+        size_t need = 64, used = 0;
+        char *ctx, *lab;
+        int i, k;
+        for (i = 0; i < natt; i++) need += att_len[i] + strlen(att_name[i]) + 64;
+        ctx = (char *)malloc(need);
+        lab = (char *)malloc(strlen(s) + (size_t)natt * 160 + 8);
+        if (ctx && lab) {
+            lab[0] = '\0';
+            for (i = 0; i < natt; i++) {
+                used += (size_t)snprintf(ctx + used, need - used, "File `%s`:\n```\n%s\n```\n\n", att_name[i], att_text[i]);
+                sprintf(lab + strlen(lab), "[attached: %s, %zu KB]\n", att_name[i], (att_len[i] + 1023) / 1024);
+            }
+            strcat(lab, s);
+            k = msg_add(1, lab);
+            msgs[k].ctx = ctx;
+            ctx = NULL;
+        } else
+            msg_add(1, s);
+        free(ctx);
+        free(lab);
+        while (natt) att_remove(natt - 1);
+    } else
+        msg_add(1, s);
     msg_add(0, "");
     pthread_mutex_unlock(&mu);
     input[0] = '\0';
@@ -1167,16 +1272,23 @@ int main(int argc, char **argv)
                 u.key = 0;
                 send_input();
             }
+            if (u.key == 'o' - 'a' + 1) {                     /* ধাপ ৩৮ঘ: Ctrl+O = ফাইল জোড়া */
+                u.key = 0;
+                attach_file();
+            }
             if ((u.key == 'n' - 'a' + 1) && job == JOB_NONE) {  /* Ctrl+N */
                 u.key = 0;
                 clear_chat();
                 stick = 1;
             }
             if (u.key == GFX_KEY_ESC && busy) { u.key = 0; stop_gen = 1; }
-            r = ui_do_textarea(&u, ix + 10, iy + 8, iw - 110, ih - 16, input, sizeof(input));
+            r = ui_do_textarea(&u, ix + 10, iy + 8, iw - 152, ih - 16, input, sizeof(input));   /* ৩৮ঘ: -110 → -152 (জোড়ার আইকন) */
             if (r == 2) send_input();
             if (!input[0] && !busy)
                 gfx_text(s, NULL, ix + 16, iy + 14, rec_pid > 0 ? "Listening..." : "Message rozAI   (Enter = send, Shift+Enter = new line)", dim);
+            if (icon_btn(&u, ix + iw - 132, iy + (ih - 36) / 2, 36, UG_FILE_TEXT,   /* ধাপ ৩৮ঘ */
+                         "Attach a text file (Ctrl+O) - rozAI reads it with your next message", natt ? t->accent : dim, natt > 0))
+                attach_file();
             if (icon_btn(&u, ix + iw - 90, iy + (ih - 36) / 2, 36, UG_MIC,
                          rec_pid > 0 ? "Stop and turn into text" : "Speak (whisper package)", rec_pid > 0 ? GFX_RGB(230, 80, 70) : dim, rec_pid > 0))
                 mic_toggle();
@@ -1186,7 +1298,22 @@ int main(int argc, char **argv)
                                 input[0] ? t->accent : dim, 0)) {
                 send_input();
             }
-            if (status_line[0]) text_fit(s, ix + 8, iy - 22, iw - 16, status_line, dim);
+            {                                        /* ধাপ ৩৮ঘ: জোড়া ফাইলের চিপ (× = বাদ) */
+                int i, cxp = ix + 6, cy = iy - 30;
+                for (i = 0; i < natt; i++) {
+                    char lab[160];
+                    int w;
+                    snprintf(lab, sizeof(lab), "%s  %zu KB", att_name[i], (att_len[i] + 1023) / 1024);
+                    w = gfx_text_width(NULL, lab) + 56;
+                    if (cxp + w > ix + iw) break;
+                    ug_fill_rrect(s, cxp, cy, w, 26, 13, ug_mix(bg, t->accent, 22));
+                    ug_glyph(s, UG_FILE_TEXT, cxp + 8, cy + 5, 16, t->text);
+                    gfx_text(s, NULL, cxp + 28, cy + 5, lab, t->text);
+                    if (icon_btn(&u, cxp + w - 24, cy + 3, 20, UG_XMARK, "Remove this file", dim, 0)) { att_remove(i); break; }
+                    cxp += w + 6;
+                }
+            }
+            if (status_line[0]) text_fit(s, ix + 8, iy - (natt ? 52 : 22), iw - 16, status_line, dim);   /* ৩৮ঘ: চিপ থাকলে ওপরে */
         }
         draw_tip(&u);
         if (u.closing) break;
