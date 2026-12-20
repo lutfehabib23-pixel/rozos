@@ -195,9 +195,11 @@ struct kmutex {
     const char *name;
     uint64_t contended;                  /* কতবার অপেক্ষা করতে হয়েছে */
     unsigned waiting;                    /* ধাপ ২৫ক: এই মুহূর্তে কয়টা থ্রেড অপেক্ষায় */
+    volatile uint64_t wq_gen;            /* ধাপ ৩৭য: নিজের অপেক্ষার সারি (ছাড়লে বাড়ে) — আগে বৈশ্বিক ঘটনায় ঘুম,
+                                          * প্রতিটা ছাড়ায় ডেস্কটপের সব ঘুমন্ত প্রোগ্রামও জাগত */
 };
 
-#define KMUTEX_INIT(n) { NULL, 0, (n), 0, 0 }
+#define KMUTEX_INIT(n) { NULL, 0, (n), 0, 0, 0 }      /* ৩৭য: শেষে wq_gen */
 
 void kmutex_lock(struct kmutex *m);
 /* ধাপ ২৫গ: অপেক্ষা না করে নেওয়ার চেষ্টা — 1 = নেওয়া গেল (নিজের হাতে থাকলেও), 0 = অন্যের হাতে */

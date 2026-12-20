@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <rozos/syscall.h>
 #include <rozos/sched.h>
+#include <rozos/smp.h>                          /* ধাপ ৩৭য: SMP_MAX_CPUS */
 #include <rozos/errno.h>
 #include <arch/x86_64/cpu.h>
 #include <arch/x86_64/gdt.h>
@@ -26,7 +27,21 @@ extern char syscall_entry[];
 
 static syscall_fn_t table[SYSCALL_MAX];
 static const char *names[SYSCALL_MAX];
-static volatile uint64_t calls;
+static volatile uint64_t calls;             /* ধাপ ৩৭য: আর বাড়ে না — নিচের কোর-প্রতি ঘর (পুরোনো নাম রাখা) */
+/* ধাপ ৩৭য: গোনা কোর-প্রতি আলাদা cache line-এ। আগে সব কোর প্রতি syscall-এ একই বৈশ্বিক ঘরে লিখত (calls++,
+ * ap_calls++) — ১৬ কোরে সেই cache line কোর থেকে কোরে ছোটাছুটি করত, lock-ছাড়া getppid-ও মাত্র ~২ গুণ বাড়ত।
+ * পড়ার সময় (syscall_count ইত্যাদি) সব কোর যোগ করা হয়। */
+struct sc_pcpu { uint64_t calls, ap, apk, nobkl; uint64_t pad[4]; } __attribute__((aligned(64)));
+static struct sc_pcpu sc_pc[SMP_MAX_CPUS];
+#define SC_PC() (&sc_pc[sched_this_cpu() % SMP_MAX_CPUS])
+static uint64_t sc_sum(int k)
+{
+    uint64_t s = 0;
+    unsigned i;
+    for (i = 0; i < SMP_MAX_CPUS; i++)
+        s += k == 0 ? sc_pc[i].calls : k == 1 ? sc_pc[i].ap : k == 2 ? sc_pc[i].apk : sc_pc[i].nobkl;
+    return s;
+}
 static uint8_t nobkl[SYSCALL_MAX];          /* ধাপ ৩৪ঙ-৩: ১ = BKL ছাড়া */
 static int nobkl_mode = -1;                 /* -1 = এখনো দেখা হয়নি; ০ = `bklall` বা nosmpk */
 static volatile uint64_t nobkl_calls;
@@ -36,7 +51,7 @@ void syscall_set_nobkl(unsigned nr)
     if (nr < SYSCALL_MAX) nobkl[nr] = 1;
 }
 
-uint64_t syscall_nobkl_count(void) { return nobkl_calls; }
+uint64_t syscall_nobkl_count(void) { return nobkl_calls + sc_sum(3); }
 
 /* ধাপ ৩৭ফ: নাম (kmon locks) */
 const char *syscall_name(unsigned nr) { return nr < SYSCALL_MAX ? names[nr] : NULL; }
@@ -49,7 +64,7 @@ void syscall_register(unsigned nr, syscall_fn_t fn, const char *name)
     }
 }
 
-uint64_t syscall_count(void) { return calls; }
+uint64_t syscall_count(void) { return calls + sc_sum(0); }
 
 /* ধাপ ২০ঘ: যে syscall কারও অপেক্ষার অবস্থা বদলায় না (শুধু পড়া/সময়/অপেক্ষা) — শেষে sched_event নয় */
 static int quiet_syscall(uint64_t nr)
@@ -70,7 +85,7 @@ void syscall_dispatch(struct interrupt_frame *f)
 {
     uint64_t nr = f->rax;
 
-    calls++;
+    SC_PC()->calls++;                            /* ধাপ ৩৭য: আগে বৈশ্বিক calls++ */
     {
         struct thread *t = sched_current();
         if (t) t->sys_nr = nr;                   /* ধাপ ১৬খ-১: SA_RESTART-এ আবার চালাতে */
@@ -97,8 +112,8 @@ static int ap_sys_mode = -1;                                  /* -1 = এখন�
 static volatile uint64_t ap_calls;
 static volatile uint64_t ap_kernel_calls;                     /* ধাপ ৩৪ঙ-২: AP-তে BKL নিয়ে পুরো syscall */
 
-uint64_t syscall_ap_count(void) { return ap_calls + ap_kernel_calls; }
-uint64_t syscall_ap_kernel_count(void) { return ap_kernel_calls; }
+uint64_t syscall_ap_count(void) { return ap_calls + ap_kernel_calls + sc_sum(1) + sc_sum(2); }   /* ৩৭য: কোর-প্রতি যোগ */
+uint64_t syscall_ap_kernel_count(void) { return ap_kernel_calls + sc_sum(2); }
 
 static int ap_user_dst(uint64_t a, size_t len)
 {
@@ -154,8 +169,8 @@ void syscall_fast_entry(struct interrupt_frame *f)
     if (cpu != 0) {                              /* ধাপ ২০খ: কার্নেলের কাজ CPU 0-তে */
         if (ap_sys_mode < 0) ap_sys_mode = !kernel_cmdline_has("noapsys");
         if (ap_sys_mode && ap_syscall(f, cpu)) { /* ধাপ ২০চ: এই কোরেই হয়ে গেল */
-            calls++;
-            ap_calls++;
+            SC_PC()->calls++;                    /* ধাপ ৩৭য: কোর-প্রতি (আগে calls++, ap_calls++) */
+            SC_PC()->ap++;
             cpu_cli();
             sched_return_to_user(f);
             return;
@@ -165,12 +180,12 @@ void syscall_fast_entry(struct interrupt_frame *f)
             sched_migrate_cpu0();
             cpu_sti();
         } else {
-            ap_kernel_calls++;
+            SC_PC()->apk++;                      /* ধাপ ৩৭য: আগে ap_kernel_calls++ */
         }
     }
     if (nobkl_mode < 0) nobkl_mode = sched_smp_kernel() && !kernel_cmdline_has("bklall");
     if (nobkl_mode && f->rax < SYSCALL_MAX && nobkl[f->rax]) {
-        nobkl_calls++;                           /* ধাপ ৩৪ঙ-৩: নিজের lock-ওয়ালা syscall — BKL ছাড়া, সমান্তরালে */
+        SC_PC()->nobkl++;                        /* ধাপ ৩৭য: কোর-প্রতি; ধাপ ৩৪ঙ-৩: নিজের lock-ওয়ালা syscall — BKL ছাড়া, সমান্তরালে */
     } else {
         sched_bkl_enter();                       /* ধাপ ৩৪ঙ-২: যে কোরেই হোক, কার্নেলে একসাথে একটাই */
     }

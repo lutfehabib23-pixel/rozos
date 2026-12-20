@@ -298,6 +298,21 @@ static long pj_run(int kind, const char *dir, int nproc, long ms)
     return failed ? -1 : total;
 }
 
+/* ধাপ ৩৭য: কোর-প্রতি ব্যস্ত আর ফাঁকা সময় (ms) — দুবার পড়ে "গড়ে কয়টা কোর ব্যস্ত ছিল"। প্রতিটা কোরের
+ * ভাগ = Δব্যস্ত / (Δব্যস্ত + Δফাঁকা), সব কোর যোগ (টাইমারের হিসাব আর ঘড়ির তফাত নিজে থেকেই কাটে) */
+static struct rozos_sysstat bz0, bz1;
+static int busy_now(struct rozos_sysstat *st) { return rozos_sysstat(st) > 0 ? 0 : -1; }
+static double busy_cores(void)
+{
+    double c = 0;
+    unsigned i;
+    for (i = 0; i < bz1.ncpu && i < ROZOS_SYSSTAT_CPUS; i++) {
+        unsigned long long b = bz1.cpu_busy_ms[i] - bz0.cpu_busy_ms[i], d = bz1.cpu_idle_ms[i] - bz0.cpu_idle_ms[i];
+        if (b + d) c += (double)b / (double)(b + d);
+    }
+    return c;
+}
+
 static void bench_parallel(const char *dir, int nproc)
 {
     long ms = quick ? 500 : 1500;
@@ -305,15 +320,21 @@ static void bench_parallel(const char *dir, int nproc)
     char out[16384];
     long r;
     printf("\nparallel: 1 process, then %d processes at the same time (%ld ms each, files in %s)\n", nproc, ms, dir);
-    printf("  %-34s %12s %12s %8s\n", "", "1 process/s", "all/s", "x");
+    printf("  %-34s %12s %12s %8s %7s\n", "", "1 process/s", "all/s", "x", "cores");   /* ৩৭য: cores */
     (void)rozos_kcmd("locks reset", out, sizeof out - 1);
     for (k = 0; k < PJ_COUNT; k++) {
-        long one = pj_run(k, dir, 1, ms), all = pj_run(k, dir, nproc, ms);
+        long one = pj_run(k, dir, 1, ms), all;
+        int have = busy_now(&bz0) == 0;      /* ৩৭য: শুধু "সবাই একসাথে" অংশের সময় */
+        all = pj_run(k, dir, nproc, ms);
+        if (have) have = busy_now(&bz1) == 0;
         if (one < 0 || all < 0) { printf("  %-34s failed (%s)\n", pj_name[k], strerror(errno)); continue; }
-        printf("  %-34s %12.0f %12.0f %7.2fx\n", pj_name[k], per_sec(one, ms), per_sec(all, ms),
+        printf("  %-34s %12.0f %12.0f %7.2fx", pj_name[k], per_sec(one, ms), per_sec(all, ms),
                one > 0 ? (double)all / (double)one : 0.0);
+        if (have) printf(" %7.1f", busy_cores());   /* গড়ে কয়টা কোর ব্যস্ত */
+        printf("\n");
         fflush(stdout);
     }
+    printf("  (cores = how many CPU cores were busy on average while all ran; spinning on a lock counts as busy)\n");
     r = rozos_kcmd("locks", out, sizeof out - 1);
     if (r > 0) {
         out[r] = 0;

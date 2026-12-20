@@ -21,6 +21,10 @@ one number for each:
                      each other (a lock). Then the lock waits during the
                      test (`kmon locks`). Use as many processes as cores:
   `rozbench -j 0`    (phase 37w) one process per CPU core, counted for you
+                     Phase 37z: a "cores" column - how many CPU cores were
+                     busy on average while all of them ran (a core spinning
+                     on a lock also counts as busy, so many busy cores with a
+                     small "x" means lock waiting).
 
 Compare numbers on the same machine before and after a change. In QEMU
 without KVM everything is much slower than on a real PC. On the build

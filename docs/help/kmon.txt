@@ -33,6 +33,8 @@ kmon runs as a kernel thread; programs keep running meanwhile.
                     (which thread waited, which one held it); the thread
                     that held the BKL longest per system call; and kernel
                     threads (klogd, bflush, kmon ...) each by name.
+                    Phase 37z: "sched" = the scheduler's own lock (cores
+                    waiting to pick, wake or put a thread to sleep).
   `reboot`, `halt`
 kmon has its own current directory and does not see shell variables.
 See [[processes]] and [[kernel]].

@@ -121,6 +121,39 @@ static inline struct cpu_local *this_cl(void)
 #define CUR (this_cl()->current)
 #define idle_thread (this_cl()->idle)
 
+/* ধাপ ৩৭য: sched_lock-এর অপেক্ষার মাপ — spin_lock-এর মতোই (ticket), শুধু প্রথমবার না পেলে সময় গুনে
+ * `kmon locks`-এ "sched" নামে জমা (lockstat_wait; ls_lock নিজের, sched_lock-এর ভেতরে নেওয়া নিরাপদ)।
+ * না-ঘোরা দ্রুত পথে কিছু যোগ হয়নি। */
+static void sl_note(uint64_t cyc)
+{
+    struct thread *w = gs_ready ? this_cl()->current : NULL;
+    lockstat_wait("sched", cyc, w ? w->name : NULL, NULL);
+}
+
+static inline void sl_lock(spinlock_t *l)
+{
+    uint32_t me = atomic_fetch_add32(&l->next, 1);
+    if (atomic_load32(&l->owner) != me) {
+        uint64_t t0 = cpu_rdtsc();
+        uint32_t spins = 0;
+        while (atomic_load32(&l->owner) != me) {
+            cpu_pause();
+            if (++spins == SPIN_STUCK_LOOPS) spin_stuck_report(l, me);
+        }
+        compiler_barrier();
+        sl_note(cpu_rdtsc() - t0);
+        return;
+    }
+    compiler_barrier();
+}
+
+static inline uint64_t sl_lock_irqsave(spinlock_t *l)
+{
+    uint64_t f = cpu_irq_save();
+    sl_lock(l);
+    return f;
+}
+
 /* ধাপ ২০ক/২০খ: অন্য কোরের GS_BASE-এর জন্য struct cpu_local, সাথে সেই কোরের idle থ্রেড
  * (AP নিজে kmalloc করে না — BSP আগেই বানিয়ে রাখে) */
 void *sched_new_cpu_local(void)
@@ -401,8 +434,15 @@ static void bkl_phys_unlock(struct thread *me, int locked)
     if (locked) {
         atomic_fetch_add64(&bkl_gen, 1);
         if (bkl_sleepers) wake_bkl_sleepers_locked();
-    } else {
+    } else if (atomic_load32(&bkl_sleepers)) {
         sched_wq_wake(&bkl_gen);             /* gen বাড়ায়; ঘুমন্ত থাকলে জাগায় */
+    } else {
+        /* ধাপ ৩৭য: BKL-এর কেউ ঘুমিয়ে নেই — শুধু gen বাড়ানো। আগে প্রতিটা BKL ছাড়ায় sched_wq_wake, আর অন্য যেকোনো
+         * wq-তে কেউ ঘুমালেই (usbd প্রায় সবসময়) সেটা sched_lock নিয়ে পুরো থ্রেড-তালিকা ঘুরত। হারানো নয়: ঘুমাতে
+         * যাওয়া পক্ষ আগে bkl_sleepers বাড়ায় (lock xadd) তারপর bkl_try করে; এখানে word = 0 আর gen++ (lock xadd)
+         * হয়ে তবে bkl_sleepers পড়া — শূন্য দেখলে ওই পক্ষের bkl_try খালি BKL দেখবেই; আর তার আগের দেখা gen
+         * এখন বদলে গেছে, তাই sched_wq_wait ঘুমায় না */
+        atomic_fetch_add64(&bkl_gen, 1);
     }
 }
 
@@ -480,7 +520,7 @@ uint64_t sched_switch_count(void) { return switches; }
 
 struct thread *sched_thread_at(size_t index)
 {
-    uint64_t f = spin_lock_irqsave(&sched_lock);
+    uint64_t f = sl_lock_irqsave(&sched_lock);
     struct thread *t = all_threads;
     while (t && index--) {
         t = t->next;
@@ -554,7 +594,7 @@ struct thread *sched_create_kthread(const char *name, kthread_fn_t fn, void *arg
     prepare_stack(t, kstack_top(t) - 16, kthread_start,
                   (uint64_t)(uintptr_t)fn, (uint64_t)(uintptr_t)arg);
     t->bkl_depth = 1;                        /* ধাপ ৩৪ঙ-২: কার্নেল থ্রেড সবসময় BKL ধরে চলে (idle বাদে) */
-    flags = spin_lock_irqsave(&sched_lock);
+    flags = sl_lock_irqsave(&sched_lock);
     list_add(t);
     t->state = THREAD_READY;
     spin_unlock_irqrestore(&sched_lock, flags);
@@ -581,7 +621,7 @@ struct thread *sched_create_user_thread(const char *name, struct process *proc,
     memcpy(kf, frame, sizeof(*kf));
     prepare_stack(t, (uint64_t)(uintptr_t)kf, user_thread_start, (uint64_t)(uintptr_t)kf, 0);
     t->resume_any = 1;                       /* ধাপ ২০খ: প্রথমবার সরাসরি ইউজারে — যেকোনো কোরে */
-    flags = spin_lock_irqsave(&sched_lock);
+    flags = sl_lock_irqsave(&sched_lock);
     list_add(t);
     spin_unlock_irqrestore(&sched_lock, flags);
     return t;
@@ -591,7 +631,7 @@ static void kick_idle_ap(void);
 
 void sched_start_thread(struct thread *t)
 {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = sl_lock_irqsave(&sched_lock);
     int kick = 0;
     if (t->state == THREAD_BLOCKED) {
         t->state = THREAD_READY;
@@ -614,7 +654,7 @@ static void reap_dead(void)
     if (!dead_thread || !CUR || CUR->bkl_depth == 0) {
         return;
     }
-    f = spin_lock_irqsave(&sched_lock);
+    f = sl_lock_irqsave(&sched_lock);
     pp = &dead_thread;
     while ((t = *pp) != NULL) {
         if (!t->on_cpu && t != CUR) {
@@ -843,7 +883,7 @@ static void schedule_ex(int resume_any)
     if (resume_any && cl->index == 0 && cl->current->proc && ap_sched) {
         kick_idle_ap();                      /* ফাঁকা AP এসে এটা তুলে নিতে পারে (lock-এর অপেক্ষায় থাকবে) */
     }
-    spin_lock(&sched_lock);
+    sl_lock(&sched_lock);
     prev = cl->current;
     cl->need_resched = 0;
     if (cl->index == 0) slice_left = slice_ticks;
@@ -892,7 +932,7 @@ static void sched_tick(uint64_t ticks)
             if (CUR->in_relax) cpu0.wait_ms++;
         }
     }
-    spin_lock(&sched_lock);                  /* ধাপ ২০খ: AP-ও তালিকা দেখে */
+    sl_lock(&sched_lock);                  /* ধাপ ২০খ: AP-ও তালিকা দেখে */
     for (t = all_threads; t; t = t->next) {
         if (t->state == THREAD_SLEEPING && t->wake_tick <= ticks) {
             t->state = THREAD_READY;
@@ -939,7 +979,7 @@ void sched_thread_counts(unsigned *all, unsigned *user)
 {
     struct thread *t;
     unsigned a = 0, u = 0;
-    uint64_t f = spin_lock_irqsave(&sched_lock);
+    uint64_t f = sl_lock_irqsave(&sched_lock);
     for (t = all_threads; t; t = t->next) {
         if (t->state == THREAD_DEAD) continue;
         a++;
@@ -1083,7 +1123,7 @@ void sched_block(void)
 
 void sched_wake(struct thread *t)
 {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = sl_lock_irqsave(&sched_lock);
     int kick = 0;
     if (t && (t->state == THREAD_BLOCKED || t->state == THREAD_SLEEPING)) {
         t->state = THREAD_READY;
@@ -1113,6 +1153,14 @@ void sched_thread_exit(void)
  * নিরাপত্তা: max_ms পরে নিজেই জাগে (কোনো উৎস sched_event ডাকতে ভুলে গেলেও শুধু দেরি, আটকে থাকা নয়)। */
 static volatile uint64_t ev_gen, ev_count;
 static volatile uint32_t ev_sleepers;
+/* ধাপ ৩৭য: শেষ খোঁজার পরে কেউ নতুন করে ঘটনার ঘুমে গেছে কিনা। আগে ডেস্কটপ চালু থাকলে (rozwm ইত্যাদি সবসময়
+ * ev_wait-এ) প্রায় প্রতিটা syscall-এর শেষে sched_event() বৈশ্বিক sched_lock নিয়ে পুরো থ্রেড-তালিকা ঘুরত —
+ * ১৬ কোরে সবাই এই এক lock-এ সারি। এখন: খোঁজা সবাইকে জাগায় আর পতাকা মোছে; ঘুমাতে যাওয়া থ্রেড (sched_lock
+ * ধরে) পতাকা তোলে। পতাকা নামানো থাকলে ঘুমন্ত কেউ নেই — খোঁজার দরকার নেই।
+ * হারানো সংকেত নয় (Dekker): ঘুমানো পক্ষ আগে পতাকা তোলে (mfence), তারপর ev_gen দেখে; জাগানো পক্ষ আগে
+ * ev_gen বাড়ায় (lock xadd = পূর্ণ বেড়া), তারপর পতাকা দেখে — দুজনের অন্তত একজন অন্যজনকে দেখবেই।
+ * পতাকা বেশি সময় উঠে থাকলেও শুধু একটা বাড়তি খোঁজা (আগের মতো) — ভুল নয়। */
+static volatile uint32_t ev_scan_needed;
 
 uint64_t sched_event_count(void) { return ev_count; }
 
@@ -1122,9 +1170,13 @@ void sched_event(void)
     uint64_t flags;
     int woke = 0;
     atomic_fetch_add64(&ev_gen, 1);
-    if (!active || ev_sleepers == 0) return;
+    if (!active) return;
+    /* ধাপ ৩৭য: আগে `ev_sleepers == 0` দেখে ফিরত — কিন্তু ঘুমন্ত সেটা বাড়ায় ev_gen দেখার পরে, তাই মাঝের ঘটনা
+     * হারাতে পারত (max_ms পরে নিজে জাগত)। পতাকা ev_gen দেখার আগেই ওঠে — এটা দেখাই যথেষ্ট আর নিরাপদ। */
+    if (!atomic_load32(&ev_scan_needed)) return;   /* শেষ খোঁজার পরে কেউ ঘুমায়নি */
     /* sched_lock ধরা থাকলে সেই কোরে IF = 0 — তাই ইন্টারাপ্ট থেকে এখানে আসা নিরাপদ */
-    flags = spin_lock_irqsave(&sched_lock);
+    flags = sl_lock_irqsave(&sched_lock);
+    atomic_store32(&ev_scan_needed, 0);          /* ধাপ ৩৭য: নিচে সব ঘুমন্তকে জাগানো হচ্ছে (lock ধরে) */
     for (t = all_threads; t; t = t->next) {
         if (t->ev_wait && t->state == THREAD_SLEEPING) {
             t->state = THREAD_READY;
@@ -1151,7 +1203,9 @@ void sched_wait_event(uint64_t max_ms)
     me = CUR;
     me->in_relax = 1;                        /* ধাপ ২০গ: Performance-এর "waiting" (এখন শুধু শর্ত দেখার সময়) */
     cpu_cli();
-    spin_lock(&sched_lock);
+    sl_lock(&sched_lock);
+    atomic_store32(&ev_scan_needed, 1);      /* ধাপ ৩৭য: আগে পতাকা, তারপর ev_gen দেখা (Dekker) */
+    cpu_mfence();
     if (me->ev_seen != ev_gen) {             /* শর্ত দেখার পরে কিছু ঘটেছে — আবার দেখা */
         me->ev_seen = ev_gen;
         spin_unlock(&sched_lock);
@@ -1191,7 +1245,7 @@ void sched_wq_wait(volatile uint64_t *gen, uint64_t seen, uint64_t max_ms)
     }
     me = CUR;
     cpu_cli();
-    spin_lock(&sched_lock);
+    sl_lock(&sched_lock);
     if (*gen != seen) {
         spin_unlock(&sched_lock);
         cpu_sti();
@@ -1235,7 +1289,7 @@ void sched_wq_wake(volatile uint64_t *gen)
     int woke = 0;
     atomic_fetch_add64(gen, 1);
     if (!active || wq_sleepers == 0) return;
-    flags = spin_lock_irqsave(&sched_lock);
+    flags = sl_lock_irqsave(&sched_lock);
     for (t = all_threads; t; t = t->next) {
         if (t->wq == gen && t->state == THREAD_SLEEPING) {
             t->state = THREAD_READY;
@@ -1260,7 +1314,7 @@ int sched_should_abort(void)
 /* ধাপ ১৬খ-২ */
 void sched_for_each_proc_thread(struct process *p, void (*fn)(struct thread *t, void *arg), void *arg)
 {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = sl_lock_irqsave(&sched_lock);
     struct thread *t;
     for (t = all_threads; t; t = t->next) {
         if (t->proc == p && t->state != THREAD_DEAD) {
@@ -1272,7 +1326,7 @@ void sched_for_each_proc_thread(struct process *p, void (*fn)(struct thread *t, 
 
 struct thread *sched_find_utid(int utid)
 {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = sl_lock_irqsave(&sched_lock);
     struct thread *t;
     for (t = all_threads; t; t = t->next) {
         if (t->proc && t->utid == utid && t->state != THREAD_DEAD) {
@@ -1301,7 +1355,7 @@ void sched_migrate_cpu0(void)
     if (cl->index == 0 || !active) return;
     cpu_cli();                               /* ধাপ ৩৪ঙ-৬: sched_lock সবসময় IF = 0-তে */
     smp_send_resched(0);                     /* CPU 0 ঘুমিয়ে থাকলে জাগানো (lock-এর আগে) */
-    spin_lock(&sched_lock);
+    sl_lock(&sched_lock);
     prev = cl->current;
     prev->state = THREAD_READY;
     prev->resume_any = 0;                    /* এখন শুধু CPU 0 তুলবে — lock ছাড়ার আগে স্ট্যাক ছাড়া হয় */
@@ -1384,7 +1438,7 @@ void sched_ap_idle_loop(volatile uint64_t *wakeups)
         cpu_cli();
         if (ap_sched && active && ready_gen != cl->seen_gen) {
             uint64_t g = ready_gen;              /* ধাপ ৩৪ঙ-২: খোঁজার আগে পড়া — পরে বাড়লে আবার খোঁজা হবে */
-            spin_lock(&sched_lock);
+            sl_lock(&sched_lock);
             t = pick_ap(cl->last);
             if (!t) cl->seen_gen = g;
             if (t) {
@@ -1494,6 +1548,30 @@ static spinlock_t km_guard = SPINLOCK_INIT;
 
 #define KMUTEX_SPINS 5000                    /* ধাপ ৩৬প: ~১০০ মাইক্রো-সে. (আসল পিসিতে) */
 
+/* ধাপ ৩৭য: দ্রুত পথ — km_guard (সব kmutex-এর জন্য একটাই বৈশ্বিক spinlock) ছাড়া। আগে অপেক্ষা না থাকলেও প্রতিটা
+ * lock/unlock এই এক spinlock নিত — ১৬ কোরে vfs/block lock-এর প্রতিটা নেওয়া-ছাড়া একই cache line-এ সারি।
+ * এখন মালিকানা নেওয়া শুধু cmpxchg (NULL → নিজে); depth শুধু মালিক বদলায়। km_guard থাকে শুধু ধীর পথে
+ * (অপেক্ষার হিসাব, মালিকের নাম)। হারানো জাগানো নয় (Dekker): অপেক্ষমাণ আগে waiting বাড়ায় (lock xadd), তারপর
+ * cmpxchg; ছাড়া পক্ষ আগে owner = NULL (mfence), তারপর waiting দেখে — অন্তত একজন অন্যজনকে দেখে। */
+static inline int km_take(struct kmutex *m, struct thread *self)
+{
+    struct thread *prev, *volatile *p = (struct thread *volatile *)&m->owner;
+    __asm__ __volatile__("lock; cmpxchgq %2, %1"
+                         : "=a"(prev), "+m"(*p)
+                         : "r"(self), "0"((struct thread *)NULL)
+                         : "memory");
+    return prev == NULL;
+}
+
+/* owner = NULL, তারপর (বেড়ার পরে) কেউ অপেক্ষায় কিনা */
+static inline int km_release(struct kmutex *m)
+{
+    compiler_barrier();
+    *(struct thread *volatile *)&m->owner = NULL;
+    cpu_mfence();
+    return atomic_load32((volatile uint32_t *)&m->waiting) > 0;
+}
+
 void kmutex_lock(struct kmutex *m)
 {
     struct thread *self = gs_ready ? CUR : NULL;
@@ -1504,17 +1582,33 @@ void kmutex_lock(struct kmutex *m)
         m->depth++;                          /* শিডিউলার চালুর আগে: একটাই থ্রেড */
         return;
     }
+    if (m->owner == self) {                  /* ধাপ ৩৭য: নিজেরই (গভীরতা) — শুধু মালিক এটা দেখে/বদলায় */
+        m->depth++;
+        return;
+    }
+    if (km_take(m, self)) {                  /* ধাপ ৩৭য: দ্রুত পথ — কেউ ধরে নেই */
+        m->depth++;
+        return;
+    }
     flags = spin_lock_irqsave(&km_guard);
-    if (m->owner && m->owner != self) {
+    if (!km_take(m, self)) {
         w0 = cpu_rdtsc();                    /* ধাপ ৩৭ফ: অপেক্ষার মাপ (শুধু এই ধীর পথে) */
-        {                                    /* ধাপ ৩৭ব: মালিকের নাম (km_guard ধরা — মালিক এখনো আছে) */
+        own[0] = 0;
+        {                                    /* ধাপ ৩৭ব: মালিকের নাম (এই মুহূর্তে যে আছে; ৩৭য: ছেড়ে দিয়ে থাকলে খালি) */
+            struct thread *o = m->owner;
             int i = 0;
-            for (; i < (int)sizeof(own) - 1 && m->owner->name[i]; i++) own[i] = m->owner->name[i];
+            if (o) for (; i < (int)sizeof(own) - 1 && o->name[i]; i++) own[i] = o->name[i];
             own[i] = 0;
         }
-        m->waiting++;                        /* ধাপ ২৫ক: kmutex_unlock_yield দেখে */
-        while (m->owner && m->owner != self) {
-            struct thread *o = m->owner;
+        atomic_fetch_add32((volatile uint32_t *)&m->waiting, 1);   /* ধাপ ২৫ক: kmutex_unlock_yield দেখে; ৩৭য: lock xadd = বেড়া */
+        for (;;) {
+            /* ধাপ ৩৭য: চেষ্টার আগে সারির gen — এরপরে ছাড়লে gen বদলাবে, তাই নিচের ঘুম সংকেত হারায় না */
+            uint64_t seen = m->wq_gen;
+            struct thread *o;
+            cpu_mfence();
+            if (km_take(m, self)) break;
+            o = m->owner;
+            if (!o) continue;                /* ৩৭য: এইমাত্র ছেড়েছে — আবার চেষ্টা */
             m->contended++;
             spin_unlock(&km_guard);          /* ৩৪ঙ-১: ঘুমানোর আগে ছাড়া */
             /* ধাপ ৩৬প: মালিক অন্য কোরে চলছে — ছোট কাজ, একটু ঘুরে দেখা (adaptive spin)। আগে সাথে সাথে
@@ -1531,13 +1625,14 @@ void kmutex_lock(struct kmutex *m)
                     continue;                /* ছেড়ে দিয়েছে — আবার চেষ্টা */
                 }
             }
-            sched_relax();                   /* মালিককে চলতে দেওয়া (IF = 1 করে ফেরে) */
+            /* মালিককে চলতে দেওয়া (IF = 1 করে ফেরে)। ধাপ ৩৭য: আগে sched_relax() — বৈশ্বিক ঘটনার ঘুম; এখন এই
+             * mutex-এর নিজের সারিতে (ছাড়লে শুধু এর অপেক্ষমাণরা জাগে; সময়সীমা আগের মতো) */
+            sched_wq_wait(&m->wq_gen, seen, SCHED_RELAX_MS);
             cpu_cli();
             spin_lock(&km_guard);
         }
-        m->waiting--;
+        atomic_fetch_add32((volatile uint32_t *)&m->waiting, (uint32_t)-1);
     }
-    m->owner = self;
     m->depth++;
     spin_unlock_irqrestore(&km_guard, flags);
     if (w0) lockstat_wait(m->name, cpu_rdtsc() - w0, self->name, own);   /* ৩৭ফ/৩৭ব */
@@ -1546,44 +1641,35 @@ void kmutex_lock(struct kmutex *m)
 int kmutex_trylock(struct kmutex *m)
 {
     struct thread *self = gs_ready ? CUR : NULL;
-    uint64_t flags;
-    int ok = 0;
     if (!self) {
         m->depth++;
         return 1;
     }
-    flags = spin_lock_irqsave(&km_guard);    /* ৩৪ঙ-১ */
-    if (!m->owner || m->owner == self) {
-        m->owner = self;
+    /* ধাপ ৩৭য: km_guard ছাড়া (cmpxchg); আগে ৩৪ঙ-১-এর km_guard */
+    if (m->owner == self || km_take(m, self)) {
         m->depth++;
-        ok = 1;
+        return 1;
     }
-    spin_unlock_irqrestore(&km_guard, flags);
-    return ok;
+    return 0;
 }
 
 void kmutex_unlock(struct kmutex *m)
 {
     int wake = 0;
-    uint64_t flags = spin_lock_irqsave(&km_guard);   /* ৩৪ঙ-১ */
+    /* ধাপ ৩৭য: km_guard ছাড়া — depth শুধু মালিক বদলায়; শেষে owner = NULL আর অপেক্ষমাণ দেখা (km_release) */
     if (m->depth > 0 && --m->depth == 0) {
-        m->owner = NULL;
-        wake = m->waiting > 0;
+        wake = km_release(m);
     }
-    spin_unlock_irqrestore(&km_guard, flags);
-    if (wake) sched_event();                 /* ধাপ ২০ঘ: অপেক্ষমাণ ঘুমিয়ে আছে — জাগানো */
+    if (wake) sched_wq_wake(&m->wq_gen);     /* ধাপ ২০ঘ: অপেক্ষমাণ ঘুমিয়ে আছে — জাগানো (৩৭য: নিজের সারি; আগে sched_event) */
 }
 
 void kmutex_unlock_yield(struct kmutex *m)
 {
     int give = 0;
-    uint64_t flags = spin_lock_irqsave(&km_guard);   /* ৩৪ঙ-১ */
-    if (m->depth > 0 && --m->depth == 0) {
-        m->owner = NULL;
-        give = m->waiting > 0;
+    if (m->depth > 0 && --m->depth == 0) {   /* ধাপ ৩৭য: km_guard ছাড়া (kmutex_unlock-এর মতো) */
+        give = km_release(m);
     }
-    spin_unlock_irqrestore(&km_guard, flags);
-    if (give) sched_event();                 /* ধাপ ২০ঘ */
+    if (give) sched_wq_wake(&m->wq_gen);     /* ধাপ ২০ঘ (৩৭য: নিজের সারি; আগে sched_event) */
     if (give && sched_can_sleep()) {
         sched_yield();                       /* অপেক্ষমাণ থ্রেড এখন lock নিতে পারে */
     }
@@ -1591,14 +1677,16 @@ void kmutex_unlock_yield(struct kmutex *m)
 
 unsigned kmutex_release_all(struct kmutex *m)
 {
-    uint64_t flags = spin_lock_irqsave(&km_guard);   /* ৩৪ঙ-১ */
     unsigned d = 0;
+    int wake = 0;
+    /* ধাপ ৩৭য: km_guard ছাড়া (মালিক নিজেই ছাড়ে); অপেক্ষমাণ থাকলে জাগানো — আগে জাগানো হতো না, ঘুমন্ত
+     * অপেক্ষমাণ নিজের সময়সীমা (SCHED_RELAX_MS) পর্যন্ত বসে থাকত */
     if (m->owner == CUR || !CUR) {
         d = m->depth;
         m->depth = 0;
-        m->owner = NULL;
+        wake = km_release(m);
     }
-    spin_unlock_irqrestore(&km_guard, flags);
+    if (wake && CUR) sched_wq_wake(&m->wq_gen);
     return d;
 }
 
