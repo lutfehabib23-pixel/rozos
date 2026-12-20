@@ -874,6 +874,50 @@ slow:
     return n;
 }
 
+/* ধাপ ৩৮গ: pread/pwrite — আগে sys_fs-এ seek(পড়া) + seek(বসানো) + read + seek(ফেরানো) = চারবার vfs_lock; ১৬ কোরে
+ * vfs_lock-এর লাইন চারগুণ লম্বা হতো। এখন সাধারণ ফাইলে একবার, অবস্থান সরাসরি — f->offset বদলায় না (POSIX;
+ * আগে অন্য থ্রেড মাঝখানে read করলে ভুল জায়গা পেতে পারত)। O_APPEND-এ লেখা ফাইলের শেষে (আগের পথের মতোই)।
+ * নিয়মের পরীক্ষা do_rw-এর মতো। সাধারণ ফাইল না হলে VFS_PIO_NOTFILE। */
+static int64_t do_pio_file(int fd, void *rbuf, const void *wbuf, size_t len, uint64_t off)
+{
+    struct file *f;
+    struct vnode *vn;
+    int64_t n;
+    LOCK();
+    f = get_file(fd);
+    if (!f) {
+        UNLOCK();
+        return -EBADF;
+    }
+    vn = f->vn;
+    if (vn->type != VNODE_FILE) {
+        UNLOCK();
+        return VFS_PIO_NOTFILE;
+    }
+    if (rbuf) {
+        if ((f->flags & O_ACCMODE) == O_WRONLY) { UNLOCK(); return -EBADF; }
+        if (!vn->ops->read)                     { UNLOCK(); return -EINVAL; }
+    } else {
+        if ((f->flags & O_ACCMODE) == O_RDONLY) { UNLOCK(); return -EBADF; }
+        if (!vn->ops->write)                    { UNLOCK(); return -EROFS; }
+        if (vn->flags & VN_IMMUTABLE)           { UNLOCK(); return -EPERM; }
+        if (f->flags & O_APPEND) off = vn->size;
+    }
+    n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
+    UNLOCK();
+    return n;
+}
+
+int64_t vfs_pread_file(int fd, void *buf, size_t len, uint64_t off)
+{
+    return do_pio_file(fd, buf ? buf : (void *)"", NULL, len, off);
+}
+
+int64_t vfs_pwrite_file(int fd, const void *buf, size_t len, uint64_t off)
+{
+    return do_pio_file(fd, NULL, buf ? buf : "", len, off);
+}
+
 int64_t vfs_read(int fd, void *buf, size_t len)
 {
     if (!buf && len) {

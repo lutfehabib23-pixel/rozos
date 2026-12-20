@@ -276,11 +276,62 @@ static int64_t sys_readv(struct interrupt_frame *f, uint64_t fd, uint64_t uiov, 
 
 /* ধাপ ১৬ক: pread64/pwrite64 — অবস্থান সরিয়ে পড়া/লেখা, তারপর আগের অবস্থানে ফেরা
  * (ফাইলের offset বদলায় না; এক প্রসেসে থ্রেড নেই বলে এখন এটাই যথেষ্ট) */
+/* ধাপ ৩৮গ: সাধারণ ফাইলে pread/pwrite — vfs_pread_file/vfs_pwrite_file, প্রতি টুকরোয় একবার vfs_lock (আগে চারবার)।
+ * ফাইল না হলে (ডিভাইস ইত্যাদি) VFS_PIO_NOTFILE → নিচের আগের seek-পথ। */
+static int64_t do_pio_file(int fd, uint64_t ubuf, uint64_t len, int64_t off, int writing)
+{
+    uint8_t *kbuf;
+    int64_t total = 0;
+    uint64_t len0 = len;
+    if (len == 0) {
+        return VFS_PIO_NOTFILE;                  /* ০ বাইট: আগের পথ (ফাইল না হলে ESPIPE — আগের মতোই) */
+    }
+    if (!user_range_ok(ubuf, len, !writing)) {
+        return -EFAULT;
+    }
+    kbuf = io_buf_get(len);
+    if (!kbuf) {
+        return -ENOMEM;
+    }
+    while (len > 0) {
+        size_t n = len < IO_CHUNK ? (size_t)len : IO_CHUNK;
+        int64_t r;
+        if (writing && copy_from_user(kbuf, (const void *)(uintptr_t)(ubuf + (uint64_t)total), n) < 0) {
+            if (total == 0) total = -EFAULT;
+            break;
+        }
+        r = writing ? vfs_pwrite_file(fd, kbuf, n, (uint64_t)off + (uint64_t)total)
+                    : vfs_pread_file(fd, kbuf, n, (uint64_t)off + (uint64_t)total);
+        if (r < 0) {
+            if (total == 0) total = r;           /* VFS_PIO_NOTFILE প্রথম টুকরোতেই আসে */
+            break;
+        }
+        if (r == 0) {
+            break;
+        }
+        if (!writing && copy_to_user((void *)(uintptr_t)(ubuf + (uint64_t)total), kbuf, (size_t)r) < 0) {
+            total = total ? total : -EFAULT;
+            break;
+        }
+        total += r;
+        len -= (uint64_t)r;
+        if ((size_t)r < n) {
+            break;
+        }
+    }
+    io_buf_put(kbuf, len0);
+    return total;
+}
+
 static int64_t do_pio(int fd, uint64_t ubuf, uint64_t len, int64_t off, int writing)
 {
     int64_t cur, r;
     if (off < 0) {
         return -EINVAL;
+    }
+    r = do_pio_file(fd, ubuf, len, off, writing);  /* ধাপ ৩৮গ: সাধারণ ফাইল — একবার lock */
+    if (r != VFS_PIO_NOTFILE) {
+        return r;
     }
     cur = vfs_seek(fd, 0, 1 /* SEEK_CUR */);
     if (cur < 0) {

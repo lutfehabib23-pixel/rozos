@@ -170,6 +170,11 @@ int     vfs_close(int fd);
 int64_t vfs_read(int fd, void *buf, size_t len);
 int64_t vfs_write(int fd, const void *buf, size_t len);
 int64_t vfs_seek(int fd, int64_t offset, int whence);
+/* ধাপ ৩৮গ: সাধারণ ফাইলে নির্দিষ্ট অবস্থান থেকে পড়া/লেখা (pread/pwrite) — একবার vfs_lock, f->offset ছোঁয় না।
+ * সাধারণ ফাইল না হলে VFS_PIO_NOTFILE (ডাকা জায়গা আগের seek-পথে যায়) */
+#define VFS_PIO_NOTFILE (-100000)
+int64_t vfs_pread_file(int fd, void *buf, size_t len, uint64_t off);
+int64_t vfs_pwrite_file(int fd, const void *buf, size_t len, uint64_t off);
 int     vfs_fstat(int fd, struct vfs_stat *st);
 /* ডিরেক্টরি fd থেকে পরের এন্ট্রি: 1 = পাওয়া গেছে, 0 = শেষ, <0 = ত্রুটি
  * (ধাপ ৬: ডিরেক্টরিতে vfs_seek SEEK_SET/SEEK_CUR = এন্ট্রির index) */
