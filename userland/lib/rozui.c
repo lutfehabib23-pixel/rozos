@@ -2115,7 +2115,37 @@ int ui_filedlg(const char *title, char *path, int size, int save)
     fd_free(&l);
     if (answer < 0) answer = 0;
     dlg_close(&d);
+    if (answer == 1) ui_recent_add(path);       /* ধাপ ৩৮ঝ: Files-এর Home > Recent */
     return answer;
+}
+
+/* ধাপ ৩৮ঝ: সাম্প্রতিক ফাইল — $HOME/.rozrecent, প্রতি লাইনে "UNIXTIME<TAB>PATH", নতুনটা ওপরে, ৬০টা পর্যন্ত,
+ * একই পথ একবারই। Open/Save জানালা আর Files-এ খোলা ফাইল এখানে আসে; Files-এর Home পাতা দেখায়। */
+void ui_recent_add(const char *path)
+{
+    char rp[300], tp[310], line[700];
+    const char *h = getenv("HOME");
+    FILE *in, *out;
+    int n = 0;
+    if (!path || path[0] != '/') return;
+    snprintf(rp, sizeof(rp), "%s/.rozrecent", h && h[0] ? h : "/home");
+    snprintf(tp, sizeof(tp), "%s.new", rp);
+    if ((out = fopen(tp, "w")) == NULL) return;
+    fprintf(out, "%ld\t%s\n", (long)time(NULL), path);
+    if ((in = fopen(rp, "r")) != NULL) {
+        while (fgets(line, sizeof(line), in) && n < 59) {
+            char *tab = strchr(line, '\t');
+            if (!tab) continue;
+            *tab++ = '\0';
+            tab[strcspn(tab, "\r\n")] = '\0';
+            if (!strcmp(tab, path)) continue;
+            fprintf(out, "%s\t%s\n", line, tab);
+            n++;
+        }
+        fclose(in);
+    }
+    fclose(out);
+    rename(tp, rp);
 }
 
 /* ================= ধাপ ১৪খ: সাহায্য ================= */

@@ -28,8 +28,31 @@ Desktop shortcut: right-click a file or folder > Send to Desktop
 (shortcut) - the desktop shows it with a small arrow, a double-click opens
 the real file or folder (/home/Desktop/NAME.app with "target:"); Remove
 from desktop deletes only the shortcut.
-Coming next (phase 38i): tabs (+), a Home page with Quick access and
-Recent files, Gallery, and a Details pane.
+
+== Phase 38i: tabs, Home, Gallery, Details ==
+Tabs: one Files window holds several places. + (right of the tabs) = a new
+tab (it opens Home); x on a tab or Ctrl+W closes it (closing the last tab
+closes the window); Ctrl+Tab = next tab, Ctrl+Shift+Tab = previous; right-
+click a folder > Open in new tab. Every tab keeps its own place, Back/
+Forward history, scroll and selection. (Ctrl+T is still Terminal here.)
+Home (left panel, and where `files` starts): Quick access - your pinned
+folders as big tiles (right-click: Open, Open in new tab, Unpin) - and
+below Recent | Favorites:
+  Recent     files you opened lately, newest first: opened from Files and
+             from every Open/Save window (Notepad, Code, Paint ...) - kept
+             in ~/.rozrecent (60). Columns: Name, Date accessed, Size,
+             Location. Right-click > Remove from Recent, Open file location.
+  Favorites  files and folders you starred: right-click > Add to Favorites
+             (again: Remove from Favorites) - kept in ~/.rozfiles-favs.
+Gallery (left panel; `files --gallery`): every picture in Pictures (and its
+folders), Desktop and Downloads, newest first, as pictures. Open, copy,
+delete, Open file location work as usual.
+Details (button at the right of the command bar, Alt+Shift+P): a pane on
+the right with a big preview of the selected picture (or its icon), the
+name, type, size, Created, Modified, Accessed and the folder; for several
+files how many and their size.
+In Home and Gallery, New, Paste, Rename, Lock and Hide need the real folder
+- right-click > Open file location first.
 
 == Window (before phase 38h) ==
 Toolbar: Back, Up, Home | New folder, Rename, Delete | Copy, Paste,

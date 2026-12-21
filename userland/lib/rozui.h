@@ -224,6 +224,8 @@ int ui_popup_menu(const struct ui_menuitem *items, int n, int x, int y);
 /* ফাইল বাছাই: path-এ শুরুর ফোল্ডার বা ফাইল; ফেরত 1 হলে path = বাছাই করা ফাইল।
  * save = 1: নতুন নাম লেখা যায়, আগে থাকলে "Replace?" জিজ্ঞেস করে */
 int ui_filedlg(const char *title, char *path, int size, int save);
+/* ধাপ ৩৮ঝ: সাম্প্রতিক ফাইলের তালিকায় যোগ ($HOME/.rozrecent — Files-এর Home > Recent) */
+void ui_recent_add(const char *path);
 
 /* ---------- সাহায্য (ধাপ ১৪খ) ---------- */
 /* প্রোগ্রাম আলাদা চালানো (অপেক্ষা না করে); dir = কাজের ফোল্ডার (NULL = এখানেই) */
