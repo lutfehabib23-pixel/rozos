@@ -17,7 +17,13 @@
  * টেনে চওড়া/সরু। পছন্দ মনে থাকে: $HOME/.rozfiles.conf
  * ধাপ ৩৬ট: Delete = Trash-এ সরানো (Shift+Delete = চিরতরে); বাঁয়ে "Trash", `files --trash`।
  * Trash-এর ভেতরে: Restore (আগের জায়গায়), Delete (চিরতরে), Empty Trash। অন্য ড্রাইভের জিনিস
- * (USB) Trash-এ যায় না — তখন জিজ্ঞেস করে সরাসরি মোছে। */
+ * (USB) Trash-এ যায় না — তখন জিজ্ঞেস করে সরাসরি মোছে।
+ * ধাপ ৩৮জ: Windows 11-এর মতো চেহারা — ওপরে ← → ↑ ⟳, breadcrumb ঠিকানা (অংশে ক্লিক = সেখানে, ফাঁকায় ক্লিক =
+ * লেখা), ডানে খোঁজা (লিখলে এই ফোল্ডারের নাম ছাঁকা, Enter = অর্থ দিয়ে খোঁজা); কমান্ড বার (New ▾, Cut, Copy,
+ * Paste, Rename, Delete, Sort ▾, View ▾, … = আগের মেনুর সব); বাঁয়ে Home, পিন করা ফোল্ডার (Desktop,
+ * Downloads, Documents, Pictures, Music, Videos + নিজের পিন — $HOME/.rozfiles-pins), Trash, This PC (Root /,
+ * Programs … আর ডিস্কগুলো), Network; View: Large / Medium / Small icons, Details; ডান-ক্লিকে "Pin to Quick
+ * access" আর "Send to Desktop (shortcut)" (/home/Desktop/NAME.app, target: — rozwm খোলে)। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,10 +46,11 @@
 
 #define MAXENT   2048
 #define ROW_H    22
-#define TOOL_H   34
-#define ADDR_H   32
-#define PLACES_W 150
-#define STATUS_H 22
+#define TOOL_H   40                             /* ধাপ ৩৮জ: ← → ↑ ⟳, breadcrumb, খোঁজা */
+#define ADDR_H   42                             /* ধাপ ৩৮জ: কমান্ড বার (আগে ঠিকানার সারি) */
+#define PLACES_W 200
+#define STATUS_H 26
+#define NAV_ROW  28                             /* ধাপ ৩৮জ: বাঁ প্যানেলের এক সারি */
 
 struct ent {
     char *name;
@@ -64,10 +71,19 @@ struct ent {
 enum { SORT_NAME, SORT_DATE, SORT_SIZE, SORT_TYPE };
 static int view_thumbs, sort_col = SORT_NAME, sort_desc, places_w = PLACES_W;
 static long tz_off;                             /* /etc/rozos.conf-এর utc_offset (সেকেন্ড) */
-#define CELL_W  116
-#define CELL_H  118
-#define THUMB_W 100
-#define THUMB_H 76
+/* ধাপ ৩৮জ: Large / Medium / Small icons — ঘরের মাপ চলতি (আগে স্থির 116x118, ছবি 100x76) */
+static int cell_w = 116, cell_h = 118, thumb_w = 100, thumb_h = 76, icon_px = 48, view_size;  /* 0 বড়, 1 মাঝারি, 2 ছোট */
+#define CELL_W  cell_w
+#define CELL_H  cell_h
+#define THUMB_W thumb_w
+#define THUMB_H thumb_h
+static void set_view_size(int v)
+{
+    view_size = v < 0 || v > 2 ? 0 : v;
+    if (view_size == 0) { cell_w = 116; cell_h = 118; thumb_w = 100; thumb_h = 76; icon_px = 48; }
+    else if (view_size == 1) { cell_w = 92; cell_h = 92; thumb_w = 76; thumb_h = 54; icon_px = 40; }
+    else { cell_w = 210; cell_h = 26; thumb_w = 16; thumb_h = 16; icon_px = 16; }
+}
 
 static struct ent E[MAXENT];
 static int dnd_armed, dnd_px, dnd_py, dnd_collapse = -1;   /* ধাপ ৩৩ঞ: Drag and drop */
@@ -79,6 +95,13 @@ static int ne, sel = -1, top;
 static char cwd[512], addr[512];
 static char hist[16][512];
 static int nhist;
+static char fwd[16][512];                       /* ধাপ ৩৮জ: Forward (→) */
+static int nfwd;
+static char flt[200];                           /* ধাপ ৩৮জ: খোঁজার ঘরে লেখা = এই ফোল্ডারে নাম ছাঁকা */
+static char sp_q[200];                          /* ধাপ ৩৭ঘ: খোঁজার ঘর (৩৮জ: অন্য ফোল্ডারে গেলে মোছে) */
+#define MAXPIN 24
+static char pins[MAXPIN][512];                  /* ধাপ ৩৮জ: বাঁ প্যানেলে পিন করা ফোল্ডার */
+static int npins;
 static int show_hidden;
 static char clip_path[512];                     /* প্রথম জিনিস (আগের মতো; "আছে কিনা" দেখতে) */
 static int clip_cut;
@@ -232,6 +255,7 @@ static void prefs_load(void)
             else if (sscanf(line, "sort=%d", &v) == 1 && v >= 0 && v <= 3) sort_col = v;
             else if (sscanf(line, "desc=%d", &v) == 1) sort_desc = v != 0;
             else if (sscanf(line, "places_w=%d", &v) == 1 && v >= 100 && v <= 600) places_w = v;
+            else if (sscanf(line, "iconsz=%d", &v) == 1) set_view_size(v);   /* ধাপ ৩৮জ */
         }
         fclose(f);
     }
@@ -255,7 +279,7 @@ static void prefs_save(void)
     FILE *f;
     prefs_path(p, sizeof(p));
     if ((f = fopen(p, "w")) == NULL) return;
-    fprintf(f, "view=%d\nsort=%d\ndesc=%d\nplaces_w=%d\n", view_thumbs, sort_col, sort_desc, places_w);
+    fprintf(f, "view=%d\nsort=%d\ndesc=%d\nplaces_w=%d\niconsz=%d\n", view_thumbs, sort_col, sort_desc, places_w, view_size);
     fclose(f);
 }
 
@@ -292,6 +316,7 @@ static void read_dir(const char *keep)
         if (de->d_name[0] == '.' && !show_hidden) continue;
         if (!strcmp(de->d_name, ".hidden")) continue;          /* ধাপ ১৯ছ: তালিকাটা নিজে নয় */
         if (rozhide_has(&hid, de->d_name) && !show_hidden) continue;
+        if (flt[0] && !strcasestr(de->d_name, flt)) continue;   /* ধাপ ৩৮জ: খোঁজার ঘরে লেখা নাম */
         join(p, sizeof(p), cwd, de->d_name);
         memset(&E[ne], 0, sizeof(E[ne]));
         E[ne].name = strdup(de->d_name);
@@ -344,7 +369,10 @@ static void go(const char *dir, int remember)
     if (remember && strcmp(nd, cwd)) {
         if (nhist == 16) { memmove(hist[0], hist[1], sizeof(hist[0]) * 15); nhist--; }
         snprintf(hist[nhist++], sizeof(hist[0]), "%s", cwd);
+        nfwd = 0;                                /* ধাপ ৩৮জ: নতুন পথে গেলে Forward মোছে */
     }
+    flt[0] = '\0';                              /* ধাপ ৩৮জ: অন্য ফোল্ডারে খোঁজা নতুন করে */
+    sp_q[0] = '\0';
     /* /a/b/.. → /a */
     {
         char *p;
@@ -380,8 +408,101 @@ static void go_up(void)
 static void go_back(void)
 {
     if (nhist == 0) return;
+    if (nfwd == 16) { memmove(fwd[0], fwd[1], sizeof(fwd[0]) * 15); nfwd--; }
+    snprintf(fwd[nfwd++], sizeof(fwd[0]), "%s", cwd);   /* ধাপ ৩৮জ */
     nhist--;
     go(hist[nhist], 0);
+}
+
+/* ধাপ ৩৮জ: → (Back-এর উল্টো) */
+static void go_forward(void)
+{
+    char p[512];
+    if (nfwd == 0) return;
+    snprintf(p, sizeof(p), "%s", fwd[--nfwd]);
+    if (nhist == 16) { memmove(hist[0], hist[1], sizeof(hist[0]) * 15); nhist--; }
+    snprintf(hist[nhist++], sizeof(hist[0]), "%s", cwd);
+    go(p, 0);
+}
+
+/* ---------- ধাপ ৩৮জ: পিন করা ফোল্ডার ($HOME/.rozfiles-pins, এক লাইনে এক পথ) ---------- */
+static const char *home_dir(void) { return getenv("HOME") ? getenv("HOME") : "/home"; }
+
+static void pins_path(char *out, size_t n) { snprintf(out, n, "%s/.rozfiles-pins", home_dir()); }
+
+static void pins_load(void)
+{
+    char p[300], line[600];
+    FILE *f;
+    npins = 0;
+    pins_path(p, sizeof(p));
+    if ((f = fopen(p, "r")) == NULL) {           /* প্রথমবার: Windows-এর মতো ছয়টা */
+        static const char *const def[] = { "Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos" };
+        int k;
+        for (k = 0; k < 6; k++) snprintf(pins[npins++], sizeof(pins[0]), "%s/%s", home_dir(), def[k]);
+        return;
+    }
+    while (fgets(line, sizeof(line), f) && npins < MAXPIN) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (line[0] == '/') snprintf(pins[npins++], sizeof(pins[0]), "%s", line);
+    }
+    fclose(f);
+}
+
+static void pins_save(void)
+{
+    char p[300];
+    FILE *f;
+    int k;
+    pins_path(p, sizeof(p));
+    if ((f = fopen(p, "w")) == NULL) return;
+    for (k = 0; k < npins; k++) fprintf(f, "%s\n", pins[k]);
+    fclose(f);
+}
+
+static int pin_index(const char *path)
+{
+    int k;
+    for (k = 0; k < npins; k++) if (!strcmp(pins[k], path)) return k;
+    return -1;
+}
+
+static void pin_toggle(const char *path)
+{
+    int k = pin_index(path);
+    if (k >= 0) {
+        memmove(pins[k], pins[k + 1], sizeof(pins[0]) * (size_t)(npins - k - 1));
+        npins--;
+        snprintf(status_msg, sizeof(status_msg), "Unpinned from Quick access");
+    } else if (npins < MAXPIN) {
+        snprintf(pins[npins++], sizeof(pins[0]), "%s", path);
+        snprintf(status_msg, sizeof(status_msg), "Pinned to Quick access (left panel)");
+    } else snprintf(status_msg, sizeof(status_msg), "Quick access is full (%d folders)", MAXPIN);
+    pins_save();
+}
+
+/* ধাপ ৩৮জ: ডেস্কটপে শর্টকাট — /home/Desktop/NAME.app (target: আসল পথ); rozwm আইকনে তীর দেখায়, খুললে আসলটা */
+static void send_to_desktop(const char *path)
+{
+    char out[700], name[256];
+    const char *b = strrchr(path, '/');
+    FILE *f;
+    int n;
+    mkdir("/home/Desktop", 0755);
+    snprintf(name, sizeof(name), "%s", b && b[1] ? b + 1 : path);
+    if (strlen(name) > 4 && !strcmp(name + strlen(name) - 4, ".app")) name[strlen(name) - 4] = '\0';
+    for (n = 1; n < 100; n++) {
+        if (n == 1) snprintf(out, sizeof(out), "/home/Desktop/%s.app", name);
+        else snprintf(out, sizeof(out), "/home/Desktop/%s %d.app", name, n);
+        if (access(out, F_OK) != 0) break;
+    }
+    if ((f = fopen(out, "w")) == NULL) {
+        snprintf(status_msg, sizeof(status_msg), "Cannot make the shortcut: %s", strerror(errno));
+        return;
+    }
+    fprintf(f, "# shortcut made by Files - opens the file or folder below (help files)\nname: %s\ntarget: %s\n", name, path);
+    fclose(f);
+    snprintf(status_msg, sizeof(status_msg), "Shortcut to %s is on the desktop", name);
 }
 
 /* ---------- কাজ ---------- */
@@ -1716,7 +1837,8 @@ enum {
     A_RENALL,                                    /* ধাপ ২৮চ-১ */
     A_RESTORE, A_EMPTY, A_TRASH,                 /* ধাপ ৩৬ট */
     A_TRANSCRIBE,                                /* whisper ধাপ খ: rozvoice */
-    A_OCR                                        /* ধাপ ৩৭ঙ: ছবি/PDF-এর লেখা কপি (rozocr) */
+    A_OCR,                                       /* ধাপ ৩৭ঙ: ছবি/PDF-এর লেখা কপি (rozocr) */
+    A_FWD, A_PIN, A_SHORTCUT, A_VMED, A_VSMALL, A_ASC, A_DESC, A_MORE   /* ধাপ ৩৮জ */
 };
 static const struct ui_menuitem file_items[] = {
     { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Open with Notepad", NULL, A_NOTEPAD },
@@ -1741,6 +1863,7 @@ static struct ui_menuitem view_items[] = {
 static const struct ui_menuitem go_items[] = {
     { "Back", NULL, A_BACK }, { "Up", NULL, A_UP }, { "Home", NULL, A_HOME }, { "Root /", NULL, A_ROOT }
 };
+/* ধাপ ৩৮জ: মেনুবার নেই (Windows 11) — এই মেনুগুলো এখন কীবোর্ড-শর্টকাট আর "…" মেনুর জন্য */
 static const struct ui_menuitem help_items[] = { { "About Files", "F1", A_ABOUT } };
 static const struct ui_menu menus[] = {
     { "File", file_items, 18 }, { "Edit", edit_items, 5 }, { "View", view_items, 10 },
@@ -1823,6 +1946,7 @@ static void action(int a)
     case A_HIDDEN: show_hidden = !show_hidden; read_dir(NULL); break;
     case A_VLIST: case A_VTHUMB:                 /* ধাপ ২৮খ */
         view_thumbs = a == A_VTHUMB;
+        if (a == A_VTHUMB) set_view_size(0);     /* ধাপ ৩৮জ: Thumbnails = Large icons */
         top = 0;
         prefs_save();
         break;
@@ -1832,6 +1956,29 @@ static void action(int a)
         break;
     }
     case A_BACK: go_back(); break;
+    case A_FWD: go_forward(); break;             /* ধাপ ৩৮জ */
+    case A_PIN:
+        if (sel >= 0 && sel < ne && E[sel].isdir && !E[sel].locked) { char p[700]; join(p, sizeof(p), cwd, E[sel].name); pin_toggle(p); }
+        else if (sel < 0) pin_toggle(cwd);       /* কিছু বাছা নেই = এই ফোল্ডার */
+        break;
+    case A_SHORTCUT: {
+        char **pv = NULL;
+        int n = selected_paths(&pv), k;
+        if (n <= 0) send_to_desktop(cwd);
+        for (k = 0; k < n; k++) send_to_desktop(pv[k]);
+        if (n > 1) snprintf(status_msg, sizeof(status_msg), "%d shortcuts are on the desktop", n);
+        free_paths(pv, n);
+        break;
+    }
+    case A_VMED: case A_VSMALL:
+        view_thumbs = 1;
+        set_view_size(a == A_VMED ? 1 : 2);
+        top = 0;
+        prefs_save();
+        break;
+    case A_ASC: case A_DESC:
+        if (sort_desc != (a == A_DESC)) set_sort(sort_col);   /* একই কলাম আবার = উল্টো ক্রম */
+        break;
     case A_UP: go_up(); break;
     case A_HOME: go(getenv("HOME") ? getenv("HOME") : "/home", 1); break;
     case A_ROOT: go("/", 1); break;
@@ -1887,16 +2034,22 @@ static int hit_index(int mx, int my)
 static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly, int lw, int lh)
 {
     int i, loaded = 0;
-    (void)lw;
     for (i = 0; i < per_page + g_cols && top + i < ne; i++) {
         int idx = top + i, cx = lx + 2 + (i % g_cols) * CELL_W, cy = ly + 2 + (i / g_cols) * CELL_H;
         struct ent *e = &E[idx];
         char nm[40], full[300];
         const char *name = e->disp ? e->disp : e->name;
-        int maxc = 15;
+        int maxc = view_size == 1 ? 11 : 15;
         if (cy > ly + lh) break;
         if (mk[idx]) gfx_fill_rect(s, cx + 2, cy + 2, CELL_W - 4, CELL_H - 4, t->select);
         if (idx == sel) gfx_rect(s, cx + 2, cy + 2, CELL_W - 5, CELL_H - 5, mk[idx] ? GFX_WHITE : t->select);
+        if (view_size == 2) {                    /* ধাপ ৩৮জ: Small icons — ছোট আইকন আর পাশে নাম, সারি ধরে */
+            ui_draw_icon(s, cx + 6, cy + 5, 16, e->image, e->kind);
+            gfx_set_clip(s, cx + 26, cy, CELL_W - 30, CELL_H);
+            gfx_text(s, NULL, cx + 28, cy + 5, name, mk[idx] ? GFX_WHITE : e->hidden ? t->text_dim : t->field_text);
+            gfx_set_clip(s, lx + 2, ly + 2, lw - 4, lh - 4);
+            continue;
+        }
         /* ছবি: দেখা দিলে তবেই, প্রতি ফ্রেমে একটা তৈরি (উইন্ডো সাড়া দিতে থাকে)। ধাপ ২৮চ-১:
          * librozthumb — RAM-এ থাকলে সাথে সাথে (ফোল্ডার আবার পড়লেও), নইলে ডিস্ক-ক্যাশ/EXIF */
         {
@@ -1920,12 +2073,12 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
                 else gfx_blit_scaled(s, bx, by, tw, thh, th);
                 gfx_rect(s, bx - 1, by - 1, tw + 2, thh + 2, t->dark);
             } else {
-                ui_draw_icon(s, cx + (CELL_W - 48) / 2, cy + 8 + (THUMB_H - 48) / 2, 48, e->image, e->kind);
+                ui_draw_icon(s, cx + (CELL_W - icon_px) / 2, cy + 8 + (THUMB_H - icon_px) / 2, icon_px, e->image, e->kind);
             }
         }
         if ((int)strlen(name) > maxc) snprintf(nm, sizeof(nm), "%.*s..", maxc - 2, name);
         else snprintf(nm, sizeof(nm), "%s", name);
-        ui_label_center(s, cx, cy + THUMB_H + 14, CELL_W, 20, nm,
+        ui_label_center(s, cx, cy + THUMB_H + (view_size == 1 ? 10 : 14), CELL_W, 20, nm,
                         mk[idx] ? GFX_WHITE : e->hidden ? t->text_dim : t->field_text);
     }
     /* ২৮চ-২: থ্রেড কাজ করছে — ১০০ ms পরপর আবার আঁকা (lockdlg চললে তার নিজের tick) */
@@ -1938,7 +2091,6 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
 #define SP_MAX 10
 static int sp_click;
 #define SP_ROW 54
-static char sp_q[200];
 static int sp_open, sp_fd = -1, sp_len, sp_n, sp_x, sp_y, sp_w, sp_h, sp_bx, sp_bw;
 static pid_t sp_pid, sp_reap;
 static long sp_t0;
@@ -2127,11 +2279,66 @@ static void sp_draw(gfx_surface *s, const struct ui_theme *t, int click)
     else if (click && hit >= 0) sp_go(hit, 1);
 }
 
+/* ---------- ধাপ ৩৮জ: Windows 11-ধাঁচের ছোট আইকন-বোতাম (hover-এ নাম), বাঁ প্যানেলের সারি ---------- */
+static const char *tip_txt;
+static int tip_x, tip_y;
+
+static int ficon(int x, int y, int w, int h, int glyph, const char *label, const char *tip, int enabled)
+{
+    const struct ui_theme *t = ui_theme_get();
+    int hov = ui_hover(&U, x, y, w, h);
+    uint32_t col = enabled ? t->text : t->text_dim;
+    if (hov && enabled) gfx_fill_round_rect(U.s, x, y, w, h, 5, t->face_hover);
+    if (hov && tip) { tip_txt = tip; tip_x = x; tip_y = y + h + 4; }
+    if (label) {
+        ug_glyph(U.s, glyph, x + 8, y + (h - 18) / 2, 18, enabled ? t->accent : col);
+        gfx_text(U.s, NULL, x + 32, y + (h - 16) / 2, label, col);
+    } else ug_glyph(U.s, glyph, x + (w - 18) / 2, y + (h - 18) / 2, 18, col);
+    return enabled && hov && U.pressed;
+}
+
+static void draw_tip(void)
+{
+    const struct ui_theme *t = ui_theme_get();
+    int tw, x;
+    if (!tip_txt) return;
+    tw = gfx_text_width(NULL, tip_txt) + 14;
+    x = tip_x + tw > U.w - 4 ? U.w - 4 - tw : tip_x;
+    gfx_fill_round_rect(U.s, x, tip_y, tw, 24, 4, t->face);
+    gfx_rect(U.s, x, tip_y, tw, 24, t->dark);
+    gfx_text(U.s, NULL, x + 7, tip_y + 4, tip_txt, t->text);
+    tip_txt = NULL;
+}
+
+/* বাঁ প্যানেলের এক সারি: glyph (বা image/kind আইকন) আর নাম; flags 1 = ডানে পিন চিহ্ন, 2 = path দিয়ে শুরু হলেও
+ * "এখানে" দেখানো (ডিস্ক)। ফেরত: 1 = বাঁ-ক্লিক, 2 = ডান-ক্লিক, 0 = কিছু না */
+static int nav_item(int x, int py, int w, int glyph, const char *image, char kind, const char *label,
+                    const char *path, int flags, int ly, int lh)
+{
+    const struct ui_theme *t = ui_theme_get();
+    size_t L = strlen(path);
+    int cur = path[0] && (!strcmp(path, cwd) ||
+              ((flags & 2) && !strncmp(cwd, path, L) && (cwd[L] == '\0' || cwd[L] == '/')));
+    int vis = py + NAV_ROW > ly && py < ly + lh;
+    int hov = vis && U.my >= ly && U.my < ly + lh && ui_hover(&U, 4, py, w - 8, NAV_ROW - 2);
+    if (!vis) return 0;
+    if (cur || hov) gfx_fill_round_rect(U.s, 4, py, w - 8, NAV_ROW - 2, 4, cur ? t->select : t->face_hover);
+    if (cur) gfx_fill_rect(U.s, 4, py + 7, 3, NAV_ROW - 16, t->accent);
+    if (glyph != UG_NONE) ug_glyph(U.s, glyph, x + 14, py + 4, 18, cur ? GFX_WHITE : t->text);
+    else if (image) ui_draw_icon(U.s, x + 14, py + 5, 16, image, kind);
+    else ui_icon(U.s, x + 14, py + 5, kind, t->text);
+    gfx_text(U.s, NULL, x + 40, py + 5, label, cur ? GFX_WHITE : t->text);
+    if (flags & 1) ug_glyph(U.s, UG_PIN, w - 26, py + 6, 14, t->text_dim);
+    if (hov && U.pressed) { U.pressed = 0; return 1; }
+    if (hov && U.rpressed) { U.rpressed = 0; return 2; }
+    return 0;
+}
+
 static void frame(void)
 {
     const struct ui_theme *t = ui_theme_get();
     gfx_surface *s = U.s;
-    int W = U.w, H = U.h, a, x, y, ly, lh, lx, lw, rows, i, saved_key = 0, saved_mods = 0;
+    int W = U.w, H = U.h, x, y, ly, lh, lx, lw, rows, i, saved_key = 0, saved_mods = 0;
     clip_load();                                 /* ধাপ ২৮ক: অন্য প্রোগ্রামের Copy/Cut */
     /* ধাপ ২৮চ-৩: ইউজার কিছু করলে থাম্বনেইলের থ্রেড থামে; Thumbnails-এ শুধু অপেক্ষার tick আর
      * নতুন থাম্বনেইল আসেনি — আঁকা/পাঠানো বাদ (Files-এর পুরো উইন্ডো আঁকা ভারী) */
@@ -2157,7 +2364,7 @@ static void frame(void)
         sp_click = 0;
         if (sp_open && (U.pressed || U.released || U.rpressed || U.wheel)) {
             int in = U.mx >= sp_x && U.mx < sp_x + sp_w && U.my >= sp_y && U.my < sp_y + sp_h;
-            int inbox = U.mx >= sp_bx && U.mx < sp_bx + sp_bw && U.my >= UI_MENUBAR_H + TOOL_H && U.my < UI_MENUBAR_H + TOOL_H + ADDR_H;
+            int inbox = U.mx >= sp_bx && U.mx < sp_bx + sp_bw && U.my >= 0 && U.my < TOOL_H;   /* ধাপ ৩৮জ: খোঁজার ঘর এখন প্রথম সারিতে */
             if (in) { sp_click = U.pressed; U.pressed = U.released = U.rpressed = 0; U.wheel = 0; }
             else if (U.pressed && !inbox) sp_open = 0;
         }
@@ -2165,72 +2372,247 @@ static void frame(void)
     }
     /* লেখার ঘরে টাইপ চলছে: কী মেনুর শর্টকাটে নয়, ঘরেই যাবে (Delete যেন ফাইল না মোছে) */
     /* ধাপ ২৮খ; ২৮চ-৩: Ctrl+1/Ctrl+2 লেখার ঘরে (Location) কার্সর থাকলেও — এটা লেখা নয় */
-    if ((U.mods & GFX_MOD_CTRL) && (U.key == '1' || U.key == '2')) {
-        view_thumbs = U.key == '2';
+    if ((U.mods & GFX_MOD_CTRL) && U.key >= '1' && U.key <= '4') {   /* ধাপ ৩৮জ: 3 = মাঝারি, 4 = ছোট আইকন */
+        view_thumbs = U.key != '1';
+        if (U.key != '1') set_view_size(U.key == '2' ? 0 : U.key == '3' ? 1 : 2);
         top = 0;
         prefs_save();
         U.key = 0;
     }
-    if (U.focus) { saved_key = U.key; saved_mods = U.mods; U.key = 0; }
-    view_items[1].label = show_hidden ? "[x] Hidden files" : "[ ] Hidden files";
-    view_items[3].label = view_thumbs ? "( ) List" : "(o) List";             /* ধাপ ২৮খ */
-    view_items[4].label = view_thumbs ? "(o) Thumbnails" : "( ) Thumbnails";
-    a = ui_menubar(&U, 0, 0, W, menus, 5);
-    if (U.focus && !U.mb_open) { U.key = saved_key; U.mods = saved_mods; }
-    if (a) action(a);
-    gfx_fill_rect(s, 0, UI_MENUBAR_H, W, H - UI_MENUBAR_H, t->window_bg);
-    /* টুলবার */
-    ui_panel(s, 0, UI_MENUBAR_H, W, TOOL_H, t->face, 1);
-    x = 4;
-    y = UI_MENUBAR_H + 3;
-    if (ui_do_tool(&U, x, y, 64, TOOL_H - 6, "back", 'b', "Back")) go_back();
-    x += 66;
-    if (ui_do_tool(&U, x, y, 50, TOOL_H - 6, "up", 'u', "Up")) go_up();
-    x += 52;
-    if (ui_do_tool(&U, x, y, 64, TOOL_H - 6, "home", 'h', "Home")) action(A_HOME);
-    x += 70;
-    gfx_vline(s, x, y + 2, TOOL_H - 10, t->dark); gfx_vline(s, x + 1, y + 2, TOOL_H - 10, t->light2);
-    x += 6;
-    if (in_trash()) {                            /* ধাপ ৩৬ট: Trash-এর ভেতরে */
-        if (ui_do_tool(&U, x, y, 112, TOOL_H - 6, "restore", 'b', "Restore")) do_restore();
-        x += 114;
-        if (ui_do_tool(&U, x, y, 112, TOOL_H - 6, "empty-trash", 'm', "Empty Trash")) empty_trash();
-        x += 114;
-    } else {
-    if (ui_do_tool(&U, x, y, 112, TOOL_H - 6, "new-folder", 'k', "New folder")) do_new(1);
-    x += 114;
-    if (ui_do_tool(&U, x, y, 84, TOOL_H - 6, "rename", 'e', "Rename")) do_rename();
-    x += 86;
-    }
-    if (ui_do_tool(&U, x, y, 80, TOOL_H - 6, "delete", 'm', "Delete")) do_delete();
-    x += 86;
-    gfx_vline(s, x, y + 2, TOOL_H - 10, t->dark); gfx_vline(s, x + 1, y + 2, TOOL_H - 10, t->light2);
-    x += 6;
-    if (ui_do_tool(&U, x, y, 64, TOOL_H - 6, "copy", 'd', "Copy")) do_copy(0);
-    x += 66;
-    if (ui_do_tool(&U, x, y, 70, TOOL_H - 6, "paste", 'v', "Paste")) paste_bg();   /* ২৮ছ */
-    x += 76;
-    if (x + 100 < W && ui_do_tool(&U, x, y, 96, TOOL_H - 6, "terminal", 't', "Terminal")) terminal_here();
-    /* ঠিকানা */
-    y = UI_MENUBAR_H + TOOL_H;
-    ui_panel(s, 0, y, W, ADDR_H, t->face, 1);
-    gfx_text(s, NULL, 10, y + 8, "Location:", t->text);
-    sp_bw = W >= 700 ? 260 : 0;                  /* ধাপ ৩৭ঘ: ডানে অর্থ দিয়ে খোঁজার ঘর (সরু উইন্ডোতে নয়) */
-    sp_bx = W - 8 - sp_bw;
-    if (ui_do_textbox(&U, 90, y + 4, W - 100 - (sp_bw ? sp_bw + 8 : 0), addr, sizeof(addr)) == 2) { U.focus = 0; go(addr, 1); }
-    if (sp_bw) {
-        int r = ui_do_textbox(&U, sp_bx + 26, y + 4, sp_bw - 26, sp_q, sizeof(sp_q)), sid = U.id;
-        ug_glyph(s, UG_SEARCH, sp_bx + 4, y + 6, 18, U.focus == sid ? t->accent : t->text_dim);
-        if (!sp_q[0] && U.focus != sid) gfx_text(s, NULL, sp_bx + 32, y + 8, "Search by meaning", t->text_dim);
-        if (r == 2 && sp_q[0]) {
-            sp_x = sp_bx - 200 > 8 ? sp_bx - 200 : 8;
-            sp_w = W - 8 - sp_x;
-            sp_y = y + ADDR_H;
-            sp_start();
+    /* ধাপ ৩৮জ: মেনুবার নেই (Windows 11) — আগের মেনুর শর্টকাট (Ctrl+C, F2, Del, F5 …) এখানে ধরা;
+     * F10 = "…" মেনু; Alt+← / Alt+→ / Alt+↑ = Back / Forward / Up; Ctrl+F = খোঁজার ঘর */
+    {
+        static int more_req;
+        (void)saved_key; (void)saved_mods;
+        view_items[1].label = show_hidden ? "[x] Hidden files" : "[ ] Hidden files";
+        view_items[3].label = view_thumbs ? "( ) List" : "(o) List";             /* ধাপ ২৮খ */
+        view_items[4].label = view_thumbs ? "(o) Thumbnails" : "( ) Thumbnails";
+        if (U.key && !U.focus) {
+            int m2, k2, hit = 0;
+            if (U.key == GFX_KEY_F10) { more_req = 1; U.key = 0; }
+            else if ((U.mods & GFX_MOD_ALT) && U.key == GFX_KEY_LEFT) { go_back(); U.key = 0; }
+            else if ((U.mods & GFX_MOD_ALT) && U.key == GFX_KEY_RIGHT) { go_forward(); U.key = 0; }
+            else if ((U.mods & GFX_MOD_ALT) && U.key == GFX_KEY_UP) { go_up(); U.key = 0; }
+            else if (U.key == 6) { U.focus = U.id + 2; U.key = 0; }   /* Ctrl+F: ঠিকানার পরের ঘর = খোঁজা */
+            for (m2 = 0; m2 < 5 && U.key && !hit; m2++)
+                for (k2 = 0; k2 < menus[m2].n; k2++)
+                    if (menus[m2].items[k2].shortcut && ui_shortcut_key(menus[m2].items[k2].shortcut) == U.key) {
+                        U.key = 0;
+                        hit = 1;
+                        action(menus[m2].items[k2].id);
+                        break;
+                    }
+        }
+        gfx_fill_rect(s, 0, 0, W, H, t->window_bg);
+        /* ---- সারি ১: ← → ↑ ⟳ | breadcrumb | খোঁজা ---- */
+        ui_panel(s, 0, 0, W, TOOL_H, t->face, 0);
+        x = 6;
+        y = 4;
+        if (ficon(x, y, 32, 32, UG_ARROW_LEFT, NULL, "Back (Alt+Left)", nhist > 0)) go_back();
+        x += 34;
+        if (ficon(x, y, 32, 32, UG_ARROW_RIGHT, NULL, "Forward (Alt+Right)", nfwd > 0)) go_forward();
+        x += 34;
+        if (ficon(x, y, 32, 32, UG_ARROW_UP, NULL, "Up (Backspace)", strcmp(cwd, "/") != 0)) go_up();
+        x += 34;
+        if (ficon(x, y, 32, 32, UG_REFRESH, NULL, "Refresh (F5)", 1)) action(A_REFRESH);
+        x += 40;
+        sp_bw = W >= 700 ? (W >= 1000 ? 300 : 230) : 0;   /* ধাপ ৩৭ঘ: ডানে খোঁজার ঘর (সরু উইন্ডোতে নয়) */
+        sp_bx = W - 8 - sp_bw;
+        {
+            static int editing;
+            int bw = (sp_bw ? sp_bx - 8 : W - 8) - x, aid = U.id + 1;
+            ui_sunken(s, x, y + 2, bw, 28, t->field);
+            if (editing && U.focus != aid) editing = 0;
+            if (editing) {
+                if (U.key == GFX_KEY_ESC) { editing = 0; U.focus = 0; U.key = 0; snprintf(addr, sizeof(addr), "%s", cwd); U.id++; }
+                else if (ui_do_textbox(&U, x + 2, y + 4, bw - 4, addr, sizeof(addr)) == 2) { U.focus = 0; editing = 0; go(addr, 1); }
+            } else {
+                /* breadcrumb: 🖥 > home > Downloads >  — অংশে ক্লিক = সেখানে, ফাঁকায় ক্লিক = লেখা */
+                char segs[24][128], tmp[512];
+                int ns = 0, k, bx = x + 30, first = 0, total = 0;
+                const char *h = home_dir();
+                size_t hl = strlen(h);
+                U.id++;                          /* লেখার ঘরের id যেন বদলায় না (খোঁজার ঘর একই থাকে) */
+                ug_glyph(s, UG_PC, x + 6, y + 7, 18, t->text_dim);
+                snprintf(tmp, sizeof(tmp), "%s", cwd);
+                {
+                    char *q = tmp, *sl;
+                    if (!strncmp(cwd, h, hl) && (cwd[hl] == '\0' || cwd[hl] == '/') && hl > 1) {
+                        snprintf(segs[ns++], sizeof(segs[0]), "Home");
+                        q = tmp + hl;
+                    } else snprintf(segs[ns++], sizeof(segs[0]), "/");
+                    while (*q == '/') q++;
+                    while (*q && ns < 24) {
+                        sl = strchr(q, '/');
+                        if (sl) *sl = '\0';
+                        snprintf(segs[ns++], sizeof(segs[0]), "%s", q);
+                        if (!sl) break;
+                        q = sl + 1;
+                    }
+                }
+                for (k = 0; k < ns; k++) total += gfx_text_width(NULL, segs[k]) + 26;
+                while (first < ns - 1 && total > bw - 40) { total -= gfx_text_width(NULL, segs[first]) + 26; first++; }
+                if (first) { gfx_text(s, NULL, bx, y + 8, "..", t->text_dim); bx += 18; }
+                gfx_set_clip(s, x + 2, y + 2, bw - 4, 28);
+                for (k = first; k < ns; k++) {
+                    int tw = gfx_text_width(NULL, segs[k]), hov = ui_hover(&U, bx - 4, y + 4, tw + 8, 24);
+                    if (hov) gfx_fill_round_rect(s, bx - 4, y + 4, tw + 8, 24, 4, t->face_hover);
+                    gfx_text(s, NULL, bx, y + 8, segs[k], t->field_text);
+                    if (hov && U.pressed) {      /* এই অংশ পর্যন্ত পথ */
+                        char to[512];
+                        int j;
+                        if (!strcmp(segs[0], "Home")) snprintf(to, sizeof(to), "%s", h);
+                        else snprintf(to, sizeof(to), "/");
+                        for (j = 1; j <= k; j++) {
+                            size_t L = strlen(to);
+                            snprintf(to + L, sizeof(to) - L, "%s%s", L > 1 ? "/" : "", segs[j]);
+                        }
+                        U.pressed = 0;
+                        go(to, 1);
+                        break;
+                    }
+                    bx += tw + 8;
+                    ug_glyph(s, UG_CHEVRON, bx, y + 10, 12, t->text_dim);
+                    bx += 18;
+                }
+                gfx_reset_clip(s);
+                if (U.pressed && ui_hover(&U, x, y + 2, bw, 28)) {   /* ফাঁকা জায়গা: লিখে যাওয়া */
+                    editing = 1;
+                    snprintf(addr, sizeof(addr), "%s", cwd);
+                    U.focus = aid;
+                    U.pressed = 0;
+                }
+            }
+        }
+        if (sp_bw) {                             /* ধাপ ৩৮জ: লিখলে নাম ছাঁকা; Enter = অর্থ দিয়ে খোঁজা (৩৭ঘ) */
+            char ph[160];
+            const char *bn = strrchr(cwd, '/');
+            int r, sid;
+            ui_sunken(s, sp_bx, y + 2, sp_bw, 28, t->field);
+            r = ui_do_textbox(&U, sp_bx + 28, y + 4, sp_bw - 30, sp_q, sizeof(sp_q));
+            sid = U.id;
+            ug_glyph(s, UG_SEARCH, sp_bx + 6, y + 7, 18, U.focus == sid ? t->accent : t->text_dim);
+            snprintf(ph, sizeof(ph), "Search %s", bn && bn[1] ? bn + 1 : "/");
+            if (!sp_q[0] && U.focus != sid) gfx_text(s, NULL, sp_bx + 34, y + 9, ph, t->text_dim);
+            if (strcmp(flt, sp_q)) {             /* লেখা বদলেছে — এই ফোল্ডার আবার পড়া, ছাঁকা */
+                snprintf(flt, sizeof(flt), "%s", sp_q);
+                read_dir(NULL);
+            }
+            if (U.focus == sid && sp_q[0] && !sp_open)
+                snprintf(status_msg, sizeof(status_msg), "Showing names with \"%s\" - Enter searches inside files by meaning", sp_q);
+            if (r == 2 && sp_q[0]) {
+                sp_x = sp_bx - 200 > 8 ? sp_bx - 200 : 8;
+                sp_w = W - 8 - sp_x;
+                sp_y = TOOL_H;
+                sp_start();
+            }
+        }
+        /* ---- সারি ২: কমান্ড বার ---- */
+        y = TOOL_H;
+        ui_panel(s, 0, y, W, ADDR_H, t->face, 1);
+        x = 8;
+        y += 5;
+        {
+            int has = sel >= 0 && sel < ne, lk = has && E[sel].locked, bx0, nb;
+            if (ficon(x, y, 76, 32, UG_ADD, "New", "New folder or file", !in_trash())) {
+                static const struct ui_menuitem nm[] = { { "Folder", "Ctrl+N", A_NEWDIR }, { "Text file", NULL, A_NEWFILE } };
+                int r = ui_popup_menu(nm, 2, x, y + 34);
+                if (r > 0) action(r);
+            }
+            gfx_line(s, x + 62, y + 14, x + 66, y + 18, t->text_dim); gfx_line(s, x + 66, y + 18, x + 70, y + 14, t->text_dim);
+            x += 84;
+            gfx_vline(s, x, y + 4, 24, t->dark);
+            x += 8;
+            if (ficon(x, y, 36, 32, UG_CUT, NULL, "Cut (Ctrl+X)", has && !lk)) do_copy(1);
+            x += 38;
+            if (ficon(x, y, 36, 32, UG_COPY, NULL, "Copy (Ctrl+C)", has)) do_copy(0);
+            x += 38;
+            if (ficon(x, y, 36, 32, UG_PASTE, NULL, "Paste (Ctrl+V)", nclip > 0 && !in_trash())) paste_bg();   /* ২৮ছ */
+            x += 38;
+            if (ficon(x, y, 36, 32, UG_RENAME, NULL, "Rename (F2)", has && !lk)) action(A_RENAME);
+            x += 38;
+            if (ficon(x, y, 36, 32, UG_DELETE, NULL, in_trash() ? "Delete for ever (Del)" : "Move to Trash (Del)", has && !lk)) do_delete();
+            x += 42;
+            if (in_trash()) {                    /* ধাপ ৩৬ট: Trash-এর ভেতরে */
+                if (ficon(x, y, 100, 32, UG_UNDO, "Restore", "Put back where it was", has)) do_restore();
+                x += 104;
+                if (ficon(x, y, 126, 32, UG_REMOVE, "Empty Trash", "Delete everything in the Trash for ever", ne > 0)) empty_trash();
+                x += 130;
+            }
+            gfx_vline(s, x, y + 4, 24, t->dark);
+            x += 8;
+            if (ficon(x, y, 78, 32, UG_SORT, "Sort", "Sort by name, date, size or type", 1)) {
+                struct ui_menuitem sm[7] = {
+                    { sort_col == SORT_NAME ? "(o) Name" : "( ) Name", NULL, A_SNAME },
+                    { sort_col == SORT_DATE ? "(o) Date modified" : "( ) Date modified", NULL, A_SDATE },
+                    { sort_col == SORT_SIZE ? "(o) Size" : "( ) Size", NULL, A_SSIZE },
+                    { sort_col == SORT_TYPE ? "(o) Type" : "( ) Type", NULL, A_STYPE },
+                    { "-", NULL, 0 },
+                    { sort_desc ? "( ) Ascending" : "(o) Ascending", NULL, A_ASC },
+                    { sort_desc ? "(o) Descending" : "( ) Descending", NULL, A_DESC } };
+                int r = ui_popup_menu(sm, 7, x, y + 34);
+                if (r > 0) action(r);
+            }
+            gfx_line(s, x + 64, y + 14, x + 68, y + 18, t->text_dim); gfx_line(s, x + 68, y + 18, x + 72, y + 14, t->text_dim);
+            x += 82;
+            if (ficon(x, y, 80, 32, UG_VIEW, "View", "Large, medium or small icons, details", 1)) {
+                struct ui_menuitem vm[6] = {
+                    { view_thumbs && view_size == 0 ? "(o) Large icons" : "( ) Large icons", "Ctrl+2", A_VTHUMB },
+                    { view_thumbs && view_size == 1 ? "(o) Medium icons" : "( ) Medium icons", "Ctrl+3", A_VMED },
+                    { view_thumbs && view_size == 2 ? "(o) Small icons" : "( ) Small icons", "Ctrl+4", A_VSMALL },
+                    { !view_thumbs ? "(o) Details" : "( ) Details", "Ctrl+1", A_VLIST },
+                    { "-", NULL, 0 },
+                    { show_hidden ? "[x] Hidden files" : "[ ] Hidden files", NULL, A_HIDDEN } };
+                int r = ui_popup_menu(vm, 6, x, y + 34);
+                if (r > 0) action(r);
+            }
+            gfx_line(s, x + 66, y + 14, x + 70, y + 18, t->text_dim); gfx_line(s, x + 70, y + 18, x + 74, y + 14, t->text_dim);
+            x += 86;
+            gfx_vline(s, x, y + 4, 24, t->dark);
+            x += 8;
+            bx0 = x;
+            if (ficon(x, y, 36, 32, UG_MORE, NULL, "See more (F10)", 1) || more_req) {
+                /* ধাপ ৩৮জ: আগের মেনুবারের সব কাজ এখানে (কিছু বাদ নেই) */
+                struct ui_menuitem mm[40];
+                int dir = has && E[sel].isdir;
+                char pinp[700];
+                nb = 0;
+                if (has) join(pinp, sizeof(pinp), cwd, E[sel].name); else snprintf(pinp, sizeof(pinp), "%s", cwd);
+#define MM(l, sc, i) do { mm[nb].label = (l); mm[nb].shortcut = (sc); mm[nb].id = (i); nb++; } while (0)
+                MM("Open", "Enter", has ? A_OPEN : -1);
+                MM("Open with Code", NULL, has && !dir && !lk ? A_CODE : -1);
+                MM("Open with Notepad", NULL, has && !dir && !lk ? A_NOTEPAD : -1);
+                MM("Run in terminal", NULL, has && !dir ? A_RUN : -1);
+                MM("-", NULL, 0);
+                MM(pin_index(pinp) >= 0 ? "Unpin from Quick access" : "Pin to Quick access", NULL,
+                   (dir && !lk) || !has ? A_PIN : -1);
+                MM("Send to Desktop (shortcut)", NULL, in_trash() ? -1 : A_SHORTCUT);
+                MM("-", NULL, 0);
+                MM("Select all", "Ctrl+A", A_SELALL);
+                MM("Rename all...", NULL, A_RENALL);
+                MM("Lock / Unlock...", "Ctrl+L", has ? A_LOCK : -1);
+                MM("Hide / Unhide", NULL, has ? A_HIDE : -1);
+                MM("Properties", NULL, has ? A_PROPS : -1);
+                MM("-", NULL, 0);
+                MM("Terminal here", "Ctrl+T", A_TERM);
+                MM("Open Trash", NULL, trash_files[0] ? A_TRASH : -1);
+                MM("Empty Trash...", NULL, A_EMPTY);
+                MM("-", NULL, 0);
+                MM("About Files", "F1", A_ABOUT);
+                MM("Close", "Ctrl+Q", A_QUIT);
+#undef MM
+                more_req = 0;
+                {
+                    int r = ui_popup_menu(mm, nb, bx0, y + 34);
+                    if (r > 0) action(r);
+                }
+            }
+            x += 40;
+            if (x + 40 < W && ficon(W - 46, y, 36, 32, UG_TERMINAL, NULL, "Terminal here (Ctrl+T)", 1)) terminal_here();
         }
     }
-    /* জায়গার তালিকা */
-    ly = y + ADDR_H;
+    /* ---- ধাপ ৩৮জ: বাঁ প্যানেল — Home, পিন, Trash, This PC (জায়গা + ডিস্ক), Network ---- */
+    ly = TOOL_H + ADDR_H;
     lh = H - ly - STATUS_H;
     /* ধাপ ২৮খ: বাঁ প্যানেলের ডান কিনারা টেনে চওড়া/সরু */
     {
@@ -2246,26 +2628,17 @@ static void frame(void)
         }
         if (places_w > maxw) places_w = maxw;
     }
-    ui_sunken(s, 0, ly, places_w, lh, t->face);
-    for (i = 0; i < NPLACES; i++) {
-        int py = ly + 6 + i * 26;
-        const char *pp = places[i].path ? places[i].path : (getenv("HOME") ? getenv("HOME") : "/home");
-        if (pp[0] == '\0') { if (!trash_files[0]) continue; pp = trash_files; }   /* ধাপ ৩৬ট */
-        int cur = !strcmp(pp, cwd), hov = ui_hover(&U, 2, py, places_w - 4, 24);
-        if (cur || hov) gfx_fill_rect(s, 3, py, places_w - 6, 24, cur ? t->select : t->face_hover);
-        ui_icon(s, 10, py + 4, places[i].kind, t->text);
-        gfx_text(s, NULL, 32, py + 4, places[i].label, t->text);
-        if (hov && U.pressed) go(pp, 1);
-    }
-    /* ধাপ ২৪গ: Disks — mount করা প্রতিটা ডিস্ক (/mnt/...) আলাদা লাইনে, ক্লিকে খোলে */
+    gfx_fill_rect(s, 0, ly, places_w, lh, t->face);
     {
+        static int nav_top, pc_open = 1;
         static char mbuf[4096];
         static long last_ms;
         static int nd;
         static char dpath[12][64], dlabel[12][48];
         long now = gfx_ticks_ms();
-        int py = ly + 6 + NPLACES * 26 + 6, k;
-        if (!last_ms || now - last_ms > 2000) {             /* ২ সেকেন্ড পরপর তালিকা (পেন ড্রাইভ আসা-যাওয়া) */
+        int py = ly + 6 - nav_top, k, content_h;
+        /* ধাপ ২৪গ: Disks — mount করা প্রতিটা ডিস্ক (/mnt/...), ২ সেকেন্ড পরপর তালিকা (পেন ড্রাইভ আসা-যাওয়া) */
+        if (!last_ms || now - last_ms > 2000) {
             long n = rozos_mounts(mbuf, sizeof(mbuf) - 1);
             char *line, *save;
             last_ms = now;
@@ -2274,33 +2647,81 @@ static void frame(void)
                 mbuf[n] = '\0';
                 for (line = strtok_r(mbuf, "\n", &save); line && nd < 12; line = strtok_r(NULL, "\n", &save)) {
                     char dev[32], mp[64], fs[16], kind[16] = "-", label[48] = "-";
-                    const char *k;
+                    const char *kk;
                     if (sscanf(line, "%31s %63s %15s %15s %47[^\n]", dev, mp, fs, kind, label) < 3 ||
                         strncmp(mp, "/mnt/", 5)) continue;
                     /* ধাপ ২৪ঘ: নাম থাকলে নাম ("My Passport"), নইলে ধরন; পাশে USB/NVMe/SATA */
-                    k = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
+                    kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
                     snprintf(dpath[nd], sizeof(dpath[nd]), "%s", mp);
-                    if (strcmp(label, "-")) snprintf(dlabel[nd], sizeof(dlabel[nd]), "%s (%s)", label, k);
-                    else snprintf(dlabel[nd], sizeof(dlabel[nd]), "%s %s (%s)", k, mp + 5, fs);
+                    if (strcmp(label, "-")) snprintf(dlabel[nd], sizeof(dlabel[nd]), "%s (%s)", label, kk);
+                    else snprintf(dlabel[nd], sizeof(dlabel[nd]), "%s %s (%s)", kk, mp + 5, fs);
                     nd++;
                 }
             }
         }
-        if (nd && py + 20 < ly + lh) {
-            gfx_text(s, NULL, 10, py, "Disks", t->text_dim);
-            py += 20;
+        if (ui_hover(&U, 0, ly, places_w, lh) && U.wheel) nav_top += U.wheel * NAV_ROW;
+        gfx_set_clip(s, 0, ly, places_w - 2, lh);
+        /* Home */
+        if (nav_item(4, py, places_w, UG_HOME, NULL, 0, "Home", home_dir(), 0, ly, lh) == 1) go(home_dir(), 1);
+        py += NAV_ROW + 4;
+        gfx_hline(s, 12, py, places_w - 24, t->dark);
+        py += 6;
+        /* পিন করা ফোল্ডার (ডান-ক্লিক = Unpin) */
+        for (k = 0; k < npins; k++) {
+            const char *b = strrchr(pins[k], '/');
+            const char *nm = !strcmp(pins[k], home_dir()) ? "Home folder" : b && b[1] ? b + 1 : pins[k];
+            int r = nav_item(4, py, places_w, UG_NONE, "folder", 'f', nm, pins[k], 1, ly, lh);
+            if (r == 1) go(pins[k], 1);
+            else if (r == 2) {
+                static const struct ui_menuitem pm[] = { { "Open", NULL, 1 }, { "Unpin from Quick access", NULL, 2 },
+                                                         { "Send to Desktop (shortcut)", NULL, 3 } };
+                int a2 = ui_popup_menu(pm, 3, U.mx, U.my);
+                char pk[512];
+                snprintf(pk, sizeof(pk), "%s", pins[k]);
+                if (a2 == 1) go(pk, 1);
+                else if (a2 == 2) { pin_toggle(pk); break; }
+                else if (a2 == 3) send_to_desktop(pk);
+            }
+            py += NAV_ROW;
         }
-        for (k = 0; k < nd && py + 24 < ly + lh; k++, py += 26) {
-            int cur = !strncmp(cwd, dpath[k], strlen(dpath[k])) &&
-                      (cwd[strlen(dpath[k])] == '\0' || cwd[strlen(dpath[k])] == '/');
-            int hov = ui_hover(&U, 2, py, places_w - 4, 24);
-            if (cur || hov) gfx_fill_rect(s, 3, py, places_w - 6, 24, cur ? t->select : t->face_hover);
-            ui_icon(s, 10, py + 4, 'n', t->text);
-            gfx_set_clip(s, 32, py, places_w - 36, 24);
-            gfx_text(s, NULL, 32, py + 4, dlabel[k], t->text);
-            gfx_reset_clip(s);
-            if (hov && U.pressed) go(dpath[k], 1);
+        if (trash_files[0]) {                    /* ধাপ ৩৬ট */
+            if (nav_item(4, py, places_w, UG_DELETE, NULL, 0, "Trash", trash_files, 0, ly, lh) == 1) go(trash_files, 1);
+            py += NAV_ROW;
         }
+        py += 4;
+        gfx_hline(s, 12, py, places_w - 24, t->dark);
+        py += 6;
+        /* This PC — ভেতরে আগের জায়গাগুলো আর ডিস্ক */
+        {
+            int r = nav_item(4, py, places_w, UG_PC, NULL, 0, "This PC", "", 0, ly, lh);   /* "" = আলো নয় (Root / নিচে) */
+            int chx = 8, chy = py + 8;
+            if (pc_open) { gfx_line(s, chx, chy + 3, chx + 4, chy + 7, t->text_dim); gfx_line(s, chx + 4, chy + 7, chx + 8, chy + 3, t->text_dim); }
+            else { gfx_line(s, chx + 2, chy + 1, chx + 6, chy + 5, t->text_dim); gfx_line(s, chx + 6, chy + 5, chx + 2, chy + 9, t->text_dim); }
+            if (r == 1) {
+                if (U.mx < 22) pc_open = !pc_open;   /* তীরে ক্লিক = খোলা/বন্ধ */
+                else { pc_open = 1; go("/", 1); }
+            }
+            py += NAV_ROW;
+        }
+        if (pc_open) {
+            for (k = 0; k < NPLACES; k++) {
+                const char *pp = places[k].path;
+                if (!pp || !pp[0]) continue;     /* Home আর Trash ওপরে আছে */
+                if (nav_item(20, py, places_w, UG_NONE, NULL, places[k].kind, places[k].label, pp, 0, ly, lh) == 1) go(pp, 1);
+                py += NAV_ROW;
+            }
+            for (k = 0; k < nd; k++) {
+                if (nav_item(20, py, places_w, UG_USB, NULL, 0, dlabel[k], dpath[k], 2, ly, lh) == 1) go(dpath[k], 1);
+                py += NAV_ROW;
+            }
+        }
+        if (nav_item(4, py, places_w, UG_LAN, NULL, 0, "Network", "", 0, ly, lh) == 1)
+            snprintf(status_msg, sizeof(status_msg), "Network: other computers will be shown here later");
+        py += NAV_ROW;
+        gfx_reset_clip(s);
+        content_h = py + nav_top - ly + 6;
+        if (nav_top > content_h - lh) nav_top = content_h - lh;
+        if (nav_top < 0) nav_top = 0;
     }
     /* ফাইলের তালিকা (কলাম: নাম, তারিখ, মাপ, ধরন) — ধাপ ২৮খ: মাথায় ক্লিক = সাজানো */
     gfx_vline(s, places_w, ly + 4, lh - 8, t->dark);                 /* টানার দাগ */
@@ -2439,7 +2860,7 @@ static void frame(void)
             sel = r >= 0 && r < ne ? r : -1;
             if (sel >= 0 && !mk[sel]) { mark_only(sel); anchor = sel; }   /* ধাপ ২৭ক-৩: বাছাইয়ের বাইরে = শুধু এটা */
             if (sel >= 0) {
-                struct ui_menuitem m[20];
+                struct ui_menuitem m[24];
                 int n = 0, lk = E[sel].locked, dir = E[sel].isdir;
                 m[n].label = lk ? "Unlock..." : "Open"; m[n].shortcut = "Enter"; m[n++].id = A_OPEN;
                 if (!dir && !lk) { m[n].label = "Open with Code"; m[n].shortcut = NULL; m[n++].id = A_CODE; }
@@ -2463,18 +2884,31 @@ static void frame(void)
                 if (dir) { m[n].label = "Lock..."; m[n].shortcut = NULL; m[n++].id = A_LOCK; }
                 if (lk) { m[n].label = "Unlock..."; m[n].shortcut = NULL; m[n++].id = A_LOCK; }
                 m[n].label = E[sel].hidden ? "Unhide" : "Hide"; m[n].shortcut = NULL; m[n++].id = A_HIDE;
+                if (!in_trash()) {                   /* ধাপ ৩৮জ */
+                    char pp[700];
+                    join(pp, sizeof(pp), cwd, E[sel].name);
+                    if (dir && !lk) {
+                        m[n].label = pin_index(pp) >= 0 ? "Unpin from Quick access" : "Pin to Quick access";
+                        m[n].shortcut = NULL; m[n++].id = A_PIN;
+                    }
+                    m[n].label = "Send to Desktop (shortcut)"; m[n].shortcut = NULL; m[n++].id = A_SHORTCUT;
+                }
                 m[n].label = "Properties"; m[n].shortcut = NULL; m[n++].id = A_PROPS;
                 a = ui_popup_menu(m, n, U.mx, U.my);
             } else {
-                static const struct ui_menuitem bg[] = {
+                struct ui_menuitem bg[] = {
                     { "New folder...", "Ctrl+N", A_NEWDIR }, { "New file...", NULL, A_NEWFILE },
                     { "Paste", "Ctrl+V", A_PASTE }, { "-", NULL, 0 }, { "Refresh", "F5", A_REFRESH },
-                    { "Hidden files (show/hide)", NULL, A_HIDDEN }, { "Terminal here", "Ctrl+T", A_TERM }
+                    { "Hidden files (show/hide)", NULL, A_HIDDEN }, { "Terminal here", "Ctrl+T", A_TERM },
+                    { "-", NULL, 0 },                    /* ধাপ ৩৮জ: এই ফোল্ডারটাই */
+                    { pin_index(cwd) >= 0 ? "Unpin this folder" : "Pin this folder to Quick access", NULL, A_PIN },
+                    { "Send this folder to Desktop (shortcut)", NULL, A_SHORTCUT }
                 };
                 static const struct ui_menuitem tbg[] = {   /* ধাপ ৩৬ট */
                     { "Empty Trash", NULL, A_EMPTY }, { "-", NULL, 0 }, { "Refresh", "F5", A_REFRESH }
                 };
-                a = in_trash() ? ui_popup_menu(tbg, 3, U.mx, U.my) : ui_popup_menu(bg, 7, U.mx, U.my);
+                a = in_trash() ? ui_popup_menu(tbg, 3, U.mx, U.my) : ui_popup_menu(bg, 10, U.mx, U.my);
+                if (a == A_SHORTCUT || a == A_PIN) mark_only(-1);   /* ধাপ ৩৮জ: ফাঁকায় = এই ফোল্ডার */
             }
             if (a > 0) action(a);
         }
@@ -2584,12 +3018,20 @@ static void frame(void)
                      E[sel].type, E[sel].isdir ? "" : sz, dt);
         } else snprintf(st, sizeof(st), "%d items", ne);
         ui_statusbar(s, 0, H - STATUS_H, W, STATUS_H, st);
+        /* ধাপ ৩৮জ: ডানে Details / Large icons (Windows 11-এর মতো) */
+        gfx_fill_rect(s, W - 74, H - STATUS_H + 1, 72, STATUS_H - 2, t->face);
+        if (ficon(W - 72, H - STATUS_H + 1, 32, STATUS_H - 2, UG_DETAILS, NULL, "Details (Ctrl+1)", 1)) action(A_VLIST);
+        if (!view_thumbs) gfx_hline(s, W - 66, H - 3, 20, t->accent);
+        if (ficon(W - 38, H - STATUS_H + 1, 32, STATUS_H - 2, UG_APPS, NULL, "Large icons (Ctrl+2)", 1)) action(A_VTHUMB);
+        if (view_thumbs && view_size == 0) gfx_hline(s, W - 32, H - 3, 20, t->accent);
+        if (tip_txt && tip_y > H - STATUS_H) tip_y = H - STATUS_H - 28;   /* নিচের নামের লেখা ওপরে */
     }
     if (ocr_pid > 0 && !child_pid) U.tick_ms = 300;   /* ধাপ ৩৭ঙ: rozocr শেষ হলো কিনা */
     if (sp_open && sp_bw) {                      /* ধাপ ৩৭ঘ: সবার ওপরে */
         sp_draw(s, t, sp_click);
         if (sp_fd >= 0 && !child_pid) U.tick_ms = 100;
     }
+    draw_tip();                                  /* ধাপ ৩৮জ: আইকনের নাম (সবার ওপরে) */
 }
 
 /* ধাপ ২৮ক: ডেস্কটপ (rozwm) আর Images-এর জন্য ছোট কাজ — নিজের ছোট উইন্ডোতে, শেষে বেরিয়ে যায়:
@@ -2655,6 +3097,13 @@ static int helper_main(const char *what, const char *arg)
                 helper_msg(m, UI_MB_ERROR);
             }
         }
+    } else if (!strcmp(what, "--missing")) {     /* ধাপ ৩৮জ: ডেস্কটপের শর্টকাটের আসলটা নেই */
+        char m[700];
+        if (gfx_init_window("Shortcut", 460, 150) < 0) return 1;
+        ui_init(&U);
+        helper_mode = 1;
+        snprintf(m, sizeof(m), "This shortcut does not work any more:\n%s\nwas moved, renamed or deleted.", arg);
+        helper_msg(m, UI_MB_WARN);
     } else return 2;
     gfx_quit();
     return 0;
@@ -2664,7 +3113,8 @@ int main(int argc, char **argv)
 {
     const char *start = argc > 1 ? argv[1] : NULL;
     char title[96];
-    if (argc > 2 && (!strcmp(argv[1], "--paste") || !strcmp(argv[1], "--rename"))) return helper_main(argv[1], argv[2]);
+    if (argc > 2 && (!strcmp(argv[1], "--paste") || !strcmp(argv[1], "--rename") || !strcmp(argv[1], "--missing")))
+        return helper_main(argv[1], argv[2]);
     if (argc > 3 && !strcmp(argv[1], "--paste-list")) {         /* ধাপ ৩৩ঞ: Drag and drop (rozwm/Files থেকে) */
         int r;
         clip_file = argv[2];
@@ -2681,6 +3131,16 @@ int main(int argc, char **argv)
     if (start && !strcmp(start, "--trash")) start = trash_files[0] ? trash_files : NULL;
     if (!start) start = getenv("HOME") ? getenv("HOME") : "/home";
     prefs_load();                                /* ধাপ ২৮খ */
+    {                                            /* ধাপ ৩৮জ: বাঁ প্যানেলের ফোল্ডার না থাকলে বানানো */
+        static const char *const ud[] = { "Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos" };
+        char p2[600];
+        unsigned k;
+        for (k = 0; k < sizeof(ud) / sizeof(ud[0]); k++) {
+            snprintf(p2, sizeof(p2), "%s/%s", home_dir(), ud[k]);
+            mkdir(p2, 0755);
+        }
+    }
+    pins_load();
     ui_init(&U);
     go(start, 0);
     while (ui_run(&U)) {

@@ -126,6 +126,17 @@ static void load_conf(void)
     while (strlen(repo) > 1 && repo[strlen(repo) - 1] == '/') repo[strlen(repo) - 1] = '\0';
 }
 
+/* ধাপ ৩৮জ: GitHub-এর "latest" অন্য রিলিজ হয়ে গেলে (যেমন rozOS-এর os-update) সেখানে index.txt থাকে না —
+ * তখন ".../releases/latest/download" বদলে ".../releases/download/packages" (rozos-packages-এর আসল tag) */
+#define LATEST_PART "/releases/latest/download"
+static int repo_latest_alt(char *out, size_t n)
+{
+    size_t L = strlen(repo), P = strlen(LATEST_PART);
+    if (L < P || strcmp(repo + L - P, LATEST_PART)) return 0;
+    snprintf(out, n, "%.*s/releases/download/packages", (int)(L - P), repo);
+    return 1;
+}
+
 /* ধাপ ১৯ছ: repo একটা ফোল্ডার হলে ("/mnt/usb/packages") ইন্টারনেট ছাড়াই সেখান থেকে —
  * rozhttp_get-এর মতোই out_fd-তে লেখে আর on_data ডাকে */
 static int repo_get(const char *url, int out_fd, const struct rozhttp_opts *o, struct rozhttp_result *r)
@@ -221,7 +232,7 @@ static int load_index(int quiet)
     char line[1024];
     int cap = 0;
     if (!f) {
-        if (!quiet) fprintf(stderr, "rozpkg: no package index yet — run `rozpkg update` first\n");
+        if (!quiet) fprintf(stderr, "rozpkg: no package index yet - run `rozpkg update` first\n");
         return -1;
     }
     while (fgets(line, sizeof(line), f)) {
@@ -277,7 +288,7 @@ static int cmd_update(void)
     char *line, *save = NULL;
 
     if (strstr(repo, "github.com/OWNER/")) {
-        fprintf(stderr, "rozpkg: no repo configured yet — set yours first, e.g.\n"
+        fprintf(stderr, "rozpkg: no repo configured yet - set yours first, e.g.\n"
                         "    rozpkg repo YOUR-GITHUB-NAME/rozos-packages\n"
                         "(see `help rozpkg` for how to publish packages)\n");
         return 1;
@@ -289,11 +300,21 @@ static int cmd_update(void)
     o.on_data = mem_append;
     o.on_data_ctx = &m;
     if (repo_get(url, -1, &o, &r) < 0) {
+        char alt[1100];
+        if (r.status == 404 && repo_latest_alt(alt, sizeof(alt))) {   /* ধাপ ৩৮জ */
+            free(m.p);
+            m.p = NULL; m.len = m.cap = 0;
+            snprintf(repo, sizeof(repo), "%s", alt);
+            snprintf(url, sizeof(url), "%s/index.txt", repo);
+            printf("no index in the newest release - fetching %s\n", url);
+            if (repo_get(url, -1, &o, &r) >= 0) goto got;
+        }
         fprintf(stderr, "rozpkg: update failed: %s\n", r.error);
-        if (r.status == 404) fprintf(stderr, "rozpkg: is the repo right? (rozpkg repo — see `help rozpkg`)\n");
+        if (r.status == 404) fprintf(stderr, "rozpkg: is the repo right? (rozpkg repo - see `help rozpkg`)\n");
         free(m.p);
         return 1;
     }
+got:
     if (!m.p) {
         fprintf(stderr, "rozpkg: the index is empty\n");
         return 1;
@@ -608,11 +629,20 @@ static int fetch_pkg(const struct pkg *p, char *path, size_t size)
     o.on_data = sha_cb;
     o.on_data_ctx = &s;
     if (repo_get(url, fd, &o, &r) < 0) {
+        char alt[1100];
+        if (r.status == 404 && repo_latest_alt(alt, sizeof(alt)) &&        /* ধাপ ৩৮জ: "latest" অন্য রিলিজ */
+            ftruncate(fd, 0) == 0 && lseek(fd, 0, SEEK_SET) == 0) {
+            snprintf(repo, sizeof(repo), "%s", alt);
+            snprintf(url, sizeof(url), "%s/%s", repo, p->file);
+            rozhttp_sha256_init(&s);
+            if (repo_get(url, fd, &o, &r) >= 0) goto fetched;
+        }
         close(fd);
         unlink(path);
         fprintf(stderr, "rozpkg: download failed: %s\n", r.error);
         return -1;
     }
+fetched:
     close(fd);
     {                                                  /* ধাপ ৩৬ফ: যা এসেছে তা পুরোটা ফাইলে লেখা হলো কি */
         struct stat st;
@@ -627,7 +657,7 @@ static int fetch_pkg(const struct pkg *p, char *path, size_t size)
     rozhttp_sha256_hex(&s, hex);
     if (strcmp(hex, p->sha256) || (p->size > 0 && r.bytes != p->size)) {
         unlink(path);
-        fprintf(stderr, "rozpkg: %s: checksum mismatch — refusing to install\n  expected %s\n  got      %s\n",
+        fprintf(stderr, "rozpkg: %s: checksum mismatch - refusing to install\n  expected %s\n  got      %s\n",
                 p->file, p->sha256, hex);
         return -1;
     }
@@ -730,7 +760,7 @@ static int install_one(const char *name, int force)
         close(lfd);
     }
     sync();                                      /* ধাপ ২৫খ: পেন ড্রাইভে সাথে সাথে */
-    printf("installed %s %s (%d files) — see `rozpkg info %s`\n", p->name, p->version, nfiles, p->name);
+    printf("installed %s %s (%d files) - see `rozpkg info %s`\n", p->name, p->version, nfiles, p->name);
     return 0;
 }
 

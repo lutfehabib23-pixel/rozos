@@ -369,6 +369,18 @@ void ug_glyph(gfx_surface *s, int id, int x, int y, int size, uint32_t c)
     case UG_RESIZE: rr(3, 9, 8, 8, 1); seg(10, 10, 16.5f, 3.5f); seg(16.5f, 3.5f, 12, 3.5f); seg(16.5f, 3.5f, 16.5f, 8); break;
     case UG_FIT: seg(3, 7.5f, 3, 3); seg(3, 3, 7.5f, 3); seg(12.5f, 3, 17, 3); seg(17, 3, 17, 7.5f);
         seg(17, 12.5f, 17, 17); seg(17, 17, 12.5f, 17); seg(7.5f, 17, 3, 17); seg(3, 17, 3, 12.5f); break;
+    /* ধাপ ৩৮জ: Files */
+    case UG_ARROW_UP: seg(10, 16, 10, 4); seg(10, 4, 5, 9); seg(10, 4, 15, 9); break;
+    case UG_HOME: { static const float P[] = { 3, 9.5f, 10, 3, 17, 9.5f };
+        path(P, 3, 0); seg(5, 8, 5, 17); seg(15, 8, 15, 17); seg(5, 17, 15, 17); seg(8.5f, 17, 8.5f, 12); seg(8.5f, 12, 11.5f, 12); seg(11.5f, 12, 11.5f, 17); break; }
+    case UG_MORE: ring(4.5f, 10, 1.1f); ring(10, 10, 1.1f); ring(15.5f, 10, 1.1f); break;
+    case UG_PC: rr(2.5f, 3.5f, 15, 10, 1.2f); seg(10, 13.5f, 10, 16.5f); seg(6, 16.5f, 14, 16.5f); break;
+    case UG_DETAILS: seg(3, 5, 4.5f, 5); seg(7, 5, 17, 5); seg(3, 10, 4.5f, 10); seg(7, 10, 17, 10); seg(3, 15, 4.5f, 15); seg(7, 15, 17, 15); break;
+    case UG_SHORTCUT: rr(2.5f, 2.5f, 15, 15, 2); seg(7, 13, 13, 7); seg(13, 7, 9, 7); seg(13, 7, 13, 11); break;
+    case UG_STAR: { float P[20]; int k;
+        for (k = 0; k < 10; k++) { float a = (-90 + k * 36) * 3.14159265f / 180, r = (k & 1) ? 3.2f : 7.5f;
+            P[k * 2] = 10 + r * cosf(a); P[k * 2 + 1] = 10.5f + r * sinf(a); }
+        path(P, 10, 1); break; }
     default: return;
     }
     raster(s, x, y, size, c, stroke);

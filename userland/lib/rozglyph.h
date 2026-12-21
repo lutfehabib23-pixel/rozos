@@ -30,6 +30,7 @@ enum ug_glyph {
     UG_LAN, UG_USB, UG_BLUETOOTH, UG_MIC, UG_XMARK, UG_SPEAKER, UG_CHEVRON,
     UG_POWER,                              /* ধাপ ৩৭ঠ: বন্ধ করা (Start মেনু) — শেষে যোগ, আগের নম্বর অপরিবর্তিত */
     UG_ARROW_LEFT, UG_ARROW_RIGHT, UG_ROTATE_L, UG_FLIP_H, UG_FLIP_V, UG_CROP, UG_RESIZE, UG_FIT,   /* ধাপ ৩৭ঠ: Images */
+    UG_ARROW_UP, UG_HOME, UG_MORE, UG_PC, UG_DETAILS, UG_SHORTCUT, UG_STAR,   /* ধাপ ৩৮জ: Files (Windows 11-এর মতো) */
     UG_COUNT
 };
 void ug_glyph(gfx_surface *s, int id, int x, int y, int size, uint32_t c);

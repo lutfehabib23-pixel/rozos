@@ -1117,7 +1117,8 @@ static int icon_sel = -1;
 #define DESKTOP_DIR "/home/Desktop"
 #define MAXUSER 48
 enum { UK_APP, UK_DIR, UK_IMAGE, UK_FILE, UK_LOCKED };   /* ধাপ ১৯ছ: UK_LOCKED = NAME.rozlock */
-struct uicon { char label[40], path[200], run[200], image[64]; int kind, window, hidden; };
+struct uicon { char label[40], path[200], run[200], image[64]; int kind, window, hidden;
+               char target[200]; };   /* ধাপ ৩৮জ: শর্টকাট (.app-এ "target:") — খুললে এই ফাইল/ফোল্ডার */
 static struct uicon uicons[MAXUSER];
 static int nuser;
 static unsigned long desk_sig;         /* ফোল্ডারের নামগুলোর ছাপ — বদলালে আবার পড়া */
@@ -1163,6 +1164,7 @@ static void read_app_file(struct uicon *u)
         else if (!strcmp(line, "run")) snprintf(u->run, sizeof(u->run), "%s", v);
         else if (!strcmp(line, "icon")) snprintf(u->image, sizeof(u->image), "%s", v);
         else if (!strcmp(line, "window")) u->window = !strcmp(v, "yes");
+        else if (!strcmp(line, "target")) snprintf(u->target, sizeof(u->target), "%s", v);   /* ধাপ ৩৮জ */
     }
     fclose(f);
 }
@@ -1252,7 +1254,17 @@ static void draw_icons(void)
             /* ধাপ ২৮চ-৩: নিজের ফাইল/ফোল্ডারে ধরনের আইকন (folder, text-file, pdf-file … — help icons) */
             const char *img = u->kind == UK_IMAGE ? u->path : u->kind == UK_LOCKED ? "locked-folder" :
                               u->kind == UK_DIR ? "folder" : u->kind == UK_FILE ? ui_file_icon(u->label, 0, 0, NULL) : u->image;
+            if (u->kind == UK_APP && u->target[0]) {     /* ধাপ ৩৮জ: শর্টকাট — আসল জিনিসের আইকন + কোণে তীর */
+                struct stat tst;
+                int isdir = stat(u->target, &tst) == 0 && S_ISDIR(tst.st_mode);
+                k = isdir ? 'f' : is_picture(u->target) ? 'i' : 'd';
+                img = isdir ? "folder" : is_picture(u->target) ? u->target : ui_file_icon(u->target, 0, 0, NULL);
+            }
             ui_draw_icon(S, x + 20, y + 6, 32, img, k);
+            if (u->kind == UK_APP && u->target[0]) {
+                gfx_fill_round_rect(S, x + 18, y + 26, 14, 14, 3, GFX_WHITE);
+                ug_glyph(S, UG_SHORTCUT, x + 18, y + 26, 14, GFX_RGBA(20, 90, 200, 255));
+            }
         }
         /* ধাপ ১৯চ: লম্বা নাম কেটে */
         snprintf(lbl, sizeof(lbl), "%s", icon_label(i));
@@ -1322,6 +1334,16 @@ static void launch_icon(int i)
         return;
     }
     u = &uicons[i - NICONS];
+    if (u->kind == UK_APP && u->target[0]) {     /* ধাপ ৩৮জ: শর্টকাট */
+        struct stat tst;
+        if (stat(u->target, &tst) != 0) {        /* আসলটা সরানো/মোছা হয়েছে */
+            snprintf(cmd, sizeof(cmd), "files --missing '%s'", u->target);
+            spawn(cmd);
+            return;
+        }
+        open_by_type(u->target, S_ISDIR(tst.st_mode), is_picture(u->target));
+        return;
+    }
     if (u->kind == UK_APP) {
         if (!u->run[0]) return;
         if (u->window) spawn(u->run);
@@ -4474,6 +4496,12 @@ int main(int argc, char **argv)
     load_applets();                              /* ধাপ ৩০ঘ: প্যানেলের তথ্য */
     load_disabled();                             /* ধাপ ৩৬ট: আগে — বন্ধগুলো চালু নয় */
     load_apps();                                 /* ধাপ ৩৮ঙ: taskbar/title-এর .app icon — Start খোলার আগেও */
+    {                                            /* ধাপ ৩৮জ: Files-এর বাঁ প্যানেলের ফোল্ডারগুলো (না থাকলে) */
+        static const char *const ud[] = { "/home", DESKTOP_DIR, "/home/Downloads", "/home/Documents",
+                                          "/home/Pictures", "/home/Music", "/home/Videos" };
+        unsigned k;
+        for (k = 0; k < sizeof(ud) / sizeof(ud[0]); k++) mkdir(ud[k], 0755);
+    }
     autostart_scan();                            /* ধাপ ৩০ঘ: /usr/share/autostart */
     mx = W / 2;
     my = H / 2;

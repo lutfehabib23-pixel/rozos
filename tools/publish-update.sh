@@ -46,11 +46,15 @@ cp "$ISO" "$DIR/rozos.iso"
 echo "rozOS $VER  build #$BUILD  $((SIZE / 1048576)) MiB  sha256 $SHA"
 
 if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-    gh release create "$TAG" -R "$REPO" --title "rozOS update" \
+    # ধাপ ৩৮জ: --latest=false — নইলে GitHub এটাকে "Latest" করে, আর rozpkg-এর
+    # .../releases/latest/download/index.txt 404 দেয় (index আছে "packages" রিলিজে)
+    gh release create "$TAG" -R "$REPO" --title "rozOS update" --latest=false \
         --notes "Newest rozOS ISO for automatic updates (rozupdate). latest.txt describes it." >/dev/null
 fi
 # আগে ISO, তারপর latest.txt — যাতে পিসি কখনো নতুন latest.txt দেখে পুরনো ISO না নামায়
 gh release upload "$TAG" "$DIR/rozos.iso" -R "$REPO" --clobber
 gh release upload "$TAG" "$DIR/latest.txt" -R "$REPO" --clobber
+# ধাপ ৩৮জ: সাবধানতা — প্যাকেজের রিলিজই "Latest" থাকে (rozpkg-এর পুরনো সেটিং latest/download পড়ে)
+gh release edit packages -R "$REPO" --latest >/dev/null 2>&1 || true
 echo "published: https://github.com/$REPO/releases/tag/$TAG"
 echo "rozOS PCs find it within 6 hours (or now: Start > System > Check for rozOS updates)."

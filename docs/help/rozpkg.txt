@@ -27,6 +27,9 @@ A repo is any https (or http) folder with an index.txt and the .tar
 files. SOURCE can be:
   `OWNER/REPO`        GitHub, newest release: .../releases/latest/download
   `OWNER/REPO@TAG`    GitHub, one release tag
+Phase 38h: if the newest ("Latest") release has no index.txt - for
+example rozOS's own update release (os-update) - rozpkg tries the
+release "packages" by itself (.../releases/download/packages).
   `https://host/dir`  any web folder (e.g. a test server on the PC)
 A folder works too, without the internet (phase 19g):
 `rozpkg repo /mnt/usb/packages` - copy index.txt and the .tar files there.

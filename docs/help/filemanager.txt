@@ -3,7 +3,35 @@
   `files /usr/src`  start somewhere else
 Also: the Files icon on the desktop, or Start > System.
 
-== Window ==
+== Phase 38h: looks like Windows 11 ==
+Top row: <- -> (Back, Forward: Alt+Left / Alt+Right), up arrow (Up:
+Alt+Up or Backspace), Refresh (F5); the path as parts ("Home > Pictures"):
+click a part to go there, click the empty space to type a path (Enter
+goes, Esc cancels); right: "Search FOLDER" - typing shows only names with
+those letters, Enter also searches inside files by meaning (phase 37d).
+Command bar: New (folder, text file), Cut, Copy, Paste, Rename, Delete
+(hover shows the name), Sort (name, date, size, type, ascending or
+descending), View (Large, Medium, Small icons, Details, hidden files),
+... (everything the old menu bar had: Open with, Pin, Send to Desktop,
+Select all, Lock, Hide, Properties, Terminal here, Trash, About, Close -
+F10 opens it), and Terminal on the right. In the Trash: Restore and
+Empty Trash. All old shortcuts still work (Ctrl+C/X/V, F2, Del, Ctrl+N,
+Ctrl+T, Ctrl+L, Ctrl+A, Ctrl+1 Details, Ctrl+2/3/4 Large/Medium/Small).
+Left: Home, then Quick access - Desktop, Downloads, Documents, Pictures,
+Music, Videos (made if missing) and folders you pin yourself (right-click
+a folder > Pin to Quick access; right-click a pin > Unpin), Trash, This PC
+(click the arrow to open/close: Root /, Programs, Sources, Images, Help
+pages, Icons, Temp, Disks /mnt and every USB disk), Network (later).
+The pins are kept in ~/.rozfiles-pins.
+Bottom right: Details and Large icons.
+Desktop shortcut: right-click a file or folder > Send to Desktop
+(shortcut) - the desktop shows it with a small arrow, a double-click opens
+the real file or folder (/home/Desktop/NAME.app with "target:"); Remove
+from desktop deletes only the shortcut.
+Coming next (phase 38i): tabs (+), a Home page with Quick access and
+Recent files, Gallery, and a Details pane.
+
+== Window (before phase 38h) ==
 Toolbar: Back, Up, Home | New folder, Rename, Delete | Copy, Paste,
 Terminal (a terminal window in this folder). Location: type a path,
 Enter goes there. Left: places (Home, /, Programs, Sources, Images,
