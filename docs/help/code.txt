@@ -56,3 +56,18 @@ F9 or View > C reference panel opens the C reference on the right side.
 It shows the page of the word under the cursor by itself (type printf and
 it is there); "Index" lists every name - click one. F9 or x closes it.
 Ctrl+F1 still opens the separate crefview window.
+
+== Phase 38e: the C reference pinned beside the code ==
+F9 pins the whole C reference window (search box, list, page, icons) to
+the right of the code: 50 % code, 50 % reference. Drag the bar between
+them left or right to make either side bigger - the size is remembered.
+The buttons are now icons (hover for the name): Back, Index, Copy
+example, Try it (opens the example in Code - F5 runs it), Copy syntax.
+Click the search box and type - the keys go to the reference, not the
+code; Enter opens the first match, Esc goes back to the code.
+Click in the code to type there again. x (top right) or F9 closes it.
+
+== Phase 38g: Code remembers its View ==
+The Output panel (F8), the C reference panel (F9), Line numbers, the text
+size and where the bar between code and reference is are kept in
+/home/.rozcode-split - the next time Code opens, it looks the same.

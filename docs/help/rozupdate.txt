@@ -1,0 +1,56 @@
+# rozupdate - automatic rozOS updates (phase 38e)
+rozOS looks for a new version by itself. When one is found it is
+downloaded in the background, checked, and then you are asked:
+
+  "New update found for rozOS, install?"   Yes / No
+
+Yes opens the updater (the same as Install rozOS > Update this rozOS from
+an ISO file): the new system is copied next to the running one, then
+"Restart your PC". Restart now and the new version starts. If you restart
+later, the new version is put in place the next time rozOS starts.
+/home, your settings and installed packages stay. Nothing is erased.
+No = you are asked again after the next start.
+
+== When it looks ==
+1 minute after the desktop starts, then every 6 hours (every 15 minutes
+while the network or the download fails). It only says something when
+there is an update. Start > System > Check for rozOS updates looks now
+and always shows the answer ("rozOS is up to date", or the error).
+
+== In a terminal ==
+  `rozupdate --check`   this version, the newest version, on/off, server
+  `rozupdate --now`     look now (window)
+  `rozupdate --off`     no automatic looking (`--on` turns it back on)
+Settings > Startup apps can also switch off "rozOS updates".
+
+== How it decides ==
+Every kernel has a build number (uname -v: "#25 gcc ..."). The server's
+latest.txt says the build number of the newest ISO; only a BIGGER number
+is an update - an older or the same ISO is never installed by itself.
+The ISO is downloaded to /home/.cache/rozupdate (a stopped download goes
+on from where it stopped) and its sha256 must match latest.txt, so a
+broken download is never installed. It needs about 2 x the ISO size free
+on the rozOS disk (the download + the copy).
+
+== Where it works ==
+Only on rozOS installed on a disk (Install rozOS: USB HDD, SSD, pen drive
+installed with rozinstall). On a pen drive written straight from the ISO
+(live) it only tells you once that a new ISO exists - write that ISO to
+the pen drive yourself.
+
+== Server ==
+/etc/rozupdate.conf:
+  url=https://github.com/lutfehabib23-pixel/rozos-packages/releases/download/os-update/latest.txt
+  auto=1
+The ISO is public (a GitHub release). sha256 protects against a broken
+download, not against someone who can change that GitHub release - only
+use a server you trust.
+
+== Publishing an update (the rozOS developer, in WSL) ==
+Once: `sudo apt install gh` and `gh auth login`. Then, after a build:
+  make CROSS= iso
+  make CROSS= publish-update NOTES="what is new"
+(or `sh tools/publish-update.sh "what is new"`). It writes latest.txt
+(version, build number from build/rozos.elf, sha256, size) and uploads
+rozos.iso and latest.txt to the release "os-update".
+See also: [[rozinstall]] (Update this rozOS from an ISO file), [[settings]].

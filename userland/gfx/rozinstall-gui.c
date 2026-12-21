@@ -13,7 +13,9 @@
  * আর জানালা আঁকাই হতো না; এখন আগে poll() দেখে তবেই read। (২) "Update this rozOS from an ISO file":
  * যে ডিস্ক থেকে চলছে তার "rozOS data" ভাগের (Windows-এ সেই ড্রাইভ) .iso ফাইলের তালিকা (নতুনটা ওপরে,
  * Browse... দিয়ে অন্যখানেও) → যাচাই (rozinstall --iso-info) → rozinstall --iso FILE --self; শেষে
- * Restart now — নতুন সংস্করণ বসে চালুর সময়। (৩) অন্য ডিস্কে বসাতেও সিস্টেম ISO ফাইল থেকে নেওয়া যায়। */
+ * Restart now — নতুন সংস্করণ বসে চালুর সময়। (৩) অন্য ডিস্কে বসাতেও সিস্টেম ISO ফাইল থেকে নেওয়া যায়।
+ * ধাপ ৩৮চ: `rozinstall-gui --update ISO` — rozupdate নামানো ISO নিয়ে সরাসরি "Update this rozOS" নিশ্চিতকরণে
+ * আসে (ডিস্ক/ISO বাছাই নেই); শেষে "Restart your PC" (এখন না করলে পরের চালুতে নতুনটা বসে)। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +84,7 @@ static char err_text[200];
 static int all_pct = -1;              /* ধাপ ৩৬ছ: পুরো কাজের % */
 static char info_text[160];
 static long start_ms;
+static int from_ota;                   /* ধাপ ৩৮চ: rozupdate থেকে (--update ISO) */
 static int bios_state = -1;           /* -1 জানা নেই, 0 না, 1 হ্যাঁ */
 static char log_buf[16][160];
 static const char *log_lines[16];
@@ -423,7 +426,7 @@ static void poll_child(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     ui_ctx ui, *u = &ui;
     if (gfx_init_window("Install rozOS", WIN_W, WIN_H) < 0) {
@@ -433,6 +436,19 @@ int main(void)
     ui_init(u);
     ui_ask_before_close(u, 1);
     load();
+    if (argc > 2 && !strcmp(argv[1], "--update")) {       /* ধাপ ৩৮চ: rozupdate */
+        char err[200];
+        from_ota = 1;
+        iso_self = 1;
+        iso_return = 0;
+        if (!self_disk[0])
+            snprintf(status, sizeof(status), "This rozOS is not installed on a disk - it cannot update itself.");
+        else if (iso_check(argv[2], err, sizeof(err)) == 0) {
+            snprintf(iso_path, sizeof(iso_path), "%s", argv[2]);
+            snprintf(status, sizeof(status), "Downloaded update: rozOS %s", iso_ver);
+            step = 11;
+        } else snprintf(status, sizeof(status), "%s", err);
+    }
 
     while (ui_run(u)) {
         gfx_surface *s = u->s;
@@ -619,7 +635,7 @@ int main(void)
             ui_label(s, m, y + 156, "/home, your settings and installed packages stay. Nothing is erased.", t->text_dim);
             snprintf(buf, sizeof(buf), "Needs about %llu MiB free on rozOS root for the copy.", iso_mib + 256);
             ui_label(s, m, y + 176, buf, t->text_dim);
-            if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = 10; ui_redraw(u); }
+            if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = from_ota ? 0 : 10; if (from_ota) iso_scan(); ui_redraw(u); }
             if (ui_do_button(u, W - m - 130, by, 130, 30, "Update")) {
                 status[0] = '\0';
                 step = 3;
@@ -650,8 +666,9 @@ int main(void)
                          info_text[0] ? "  -  " : "", el / 60, el % 60);
                 ui_label(s, m, y + 60, buf, t->text_dim);
             } else if (done_ok && iso_self) {          /* ধাপ ৩৬ড */
-                snprintf(buf, sizeof(buf), "The update (%s) is ready.", iso_ver);
+                snprintf(buf, sizeof(buf), from_ota ? "Restart your PC - the update (%s) is ready." : "The update (%s) is ready.", iso_ver);
                 ui_label(s, m, y, buf, GFX_GREEN);
+                if (from_ota) ui_label(s, m, y + 62, "If you restart later, the new version is put in place the next time rozOS starts.", t->text_dim);
                 ui_label(s, m, y + 22, "Press Restart now: while rozOS starts, the new files are put in place", t->text);
                 ui_label(s, m, y + 42, "(do not switch off then), and the new version starts.", t->text);
             } else if (done_ok) {
@@ -667,6 +684,19 @@ int main(void)
                 ui_label(s, m, y + 22, err_text, t->text);
             }
             ui_do_list(u, m, y + 80, W - 2 * m, by - (y + 80) - 12, log_lines, nlog, &log_sel, &log_top);
+            if (step == 4 && from_ota == 1 && done_ok) {     /* ধাপ ৩৮চ: আগে "শেষ" পাতাটা আঁকা হোক */
+                from_ota = 2;
+                ui_redraw(u);
+            } else if (step == 4 && from_ota == 2) {         /* তারপর একবারই জিজ্ঞাসা */
+                from_ota = 3;
+                snprintf(buf, sizeof(buf), "Restart your PC.\n\nThe update (%s) is ready. Restart now?\n"
+                         "(If you restart later, it is put in place the next time rozOS starts.)", iso_ver);
+                if (ui_msgbox("rozOS update", buf, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) {
+                    const char *rb[] = { "reboot", NULL };
+                    ui_launch(rb, NULL);
+                }
+                ui_redraw(u);
+            }
             if (step == 4) {
                 if (done_ok && ui_do_button(u, m, by, 130, 30, "Restart now")) {
                     const char *rb[] = { "reboot", NULL };

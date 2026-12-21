@@ -208,6 +208,33 @@ static int write_inode(struct ext2_vnode *ev)
     return block_write_bytes(ev->fs->dev, inode_offset(ev->fs, ev->ino), &ev->inode, sizeof(ev->inode));
 }
 
+/* ধাপ ৩৮ছ: তৈরির সময় — ext4-এর মতো বড় inode-এর বাড়তি অংশে: 128-এ i_extra_isize (২ বাইট),
+ * 144-এ i_crtime (128 + 16)। 128-বাইট inode-এর পুরনো ডিস্কে জায়গা নেই → 0 (অজানা, "Created: -")। */
+#define EXT2_XTRA_ISIZE  32u
+#define EXT2_CRTIME_OFF  16u                     /* বাড়তি অংশের শুরু থেকে */
+static uint32_t read_crtime(struct ext2_fs *fs, uint32_t ino)
+{
+    uint8_t x[20];
+    uint32_t extra;
+    if (fs->inode_size < 128 + EXT2_XTRA_ISIZE) return 0;
+    if (block_read_bytes(fs->dev, inode_offset(fs, ino) + 128, x, sizeof(x)) < 0) return 0;
+    extra = (uint32_t)x[0] | ((uint32_t)x[1] << 8);
+    if (extra < EXT2_CRTIME_OFF + 4 || 128 + extra > fs->inode_size) return 0;
+    return (uint32_t)x[16] | ((uint32_t)x[17] << 8) | ((uint32_t)x[18] << 16) | ((uint32_t)x[19] << 24);
+}
+
+/* নতুন inode-এর বাড়তি অংশ (raw = পুরো inode-এর বাফার, শূন্য করা) */
+static void put_crtime(uint8_t *raw, uint32_t isz, uint32_t t)
+{
+    if (isz < 128 + EXT2_XTRA_ISIZE) return;
+    raw[128] = (uint8_t)EXT2_XTRA_ISIZE;
+    raw[129] = 0;
+    raw[128 + EXT2_CRTIME_OFF + 0] = (uint8_t)t;
+    raw[128 + EXT2_CRTIME_OFF + 1] = (uint8_t)(t >> 8);
+    raw[128 + EXT2_CRTIME_OFF + 2] = (uint8_t)(t >> 16);
+    raw[128 + EXT2_CRTIME_OFF + 3] = (uint8_t)(t >> 24);
+}
+
 static void sync_vnode_fields(struct ext2_vnode *ev)
 {
     struct vnode *vn = &ev->vn;
@@ -219,6 +246,7 @@ static void sync_vnode_fields(struct ext2_vnode *ev)
         vn->size |= (uint64_t)ev->inode.size_high << 32;
     }
     vn->mtime = ev->inode.mtime;
+    vn->atime = ev->inode.atime;                 /* ধাপ ৩৮ছ */
     vn->nlink = ev->inode.links;
     vn->flags = ev->inode.flags & EXT2_IMMUTABLE_FL;   /* ধাপ ১৯ছ */
 }
@@ -535,6 +563,7 @@ static struct ext2_vnode *get_vnode(struct ext2_fs *fs, uint32_t ino, struct vno
     ev->vn.inode = ino;
     ev->vn.refcount = 1;
     sync_vnode_fields(ev);
+    ev->vn.btime = read_crtime(fs, ino);         /* ধাপ ৩৮ছ */
     if (ev->vn.type == VNODE_DIR) {
         ev->vn.parent = parent;
     }
@@ -606,6 +635,16 @@ static int64_t ext2_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
             }
         }
         done += n;
+    }
+    /* ধাপ ৩৮ছ: শেষ পড়ার সময় — Linux-এর relatime: পড়া আগের পরিবর্তনের চেয়ে পুরনো হলে বা ২৪ ঘণ্টা
+     * পেরোলে তবেই inode লেখা (প্রতি পড়ায় নয়) */
+    if (done && !fs->read_only && !(ev->inode.flags & EXT2_IMMUTABLE_FL)) {
+        uint32_t now = now32(), at = ev->inode.atime;
+        if (now && (at <= ev->inode.mtime || at <= ev->inode.ctime || now - at >= 86400u || at > now)) {
+            ev->inode.atime = now;
+            vn->atime = now;
+            write_inode(ev);
+        }
     }
     return (int64_t)done;
 }
@@ -936,6 +975,7 @@ static int ext2_create(struct vnode *dirvn, const char *name, enum vnode_type ty
             return -ENOMEM;
         }
         memcpy(raw, &ino, sizeof(ino));
+        put_crtime(raw, fs->inode_size, t);      /* ধাপ ৩৮ছ: তৈরির সময় (বড় inode হলে) */
         werr = block_write_bytes(fs->dev, inode_offset(fs, inum), raw, fs->inode_size);
         kfree(raw);
         if (werr < 0) {
@@ -1541,7 +1581,8 @@ const struct filesystem ext2_filesystem = { "ext2", ext2_mount, ext2_statfs, ext
 #define MKFS_BS      4096u
 #define MKFS_BPG     32768u
 #define MKFS_IPG     1024u
-#define MKFS_ITB     (MKFS_IPG * 128u / MKFS_BS)        /* inode table: 32 block */
+#define MKFS_ISZ     256u                                /* ধাপ ৩৮ছ: 128 থেকে — বাড়তি অংশে তৈরির সময় (ext4-এর মতো) */
+#define MKFS_ITB     (MKFS_IPG * MKFS_ISZ / MKFS_BS)     /* inode table: 64 block (আগে 32) */
 
 static int mkfs_has_super(uint32_t g)
 {
@@ -1682,11 +1723,18 @@ int ext2_mkfs(struct block_device *dev, const char *label, void (*progress)(unsi
     ino.links = 3;
     ino.blocks = MKFS_BS / 512;
     ino.block[0] = root_blk;
-    if ((err = block_write_bytes(dev, (uint64_t)gdt[0].inode_table * MKFS_BS + 1 * 128, &ino, 128)) < 0) goto out;
-    ino.mode = (uint16_t)(S_IFDIR | 0700);
-    ino.links = 2;
-    ino.block[0] = lf_blk;
-    if ((err = block_write_bytes(dev, (uint64_t)gdt[0].inode_table * MKFS_BS + 10 * 128, &ino, 128)) < 0) goto out;
+    {                                            /* ধাপ ৩৮ছ: পুরো 256 বাইট, বাড়তি অংশে তৈরির সময় */
+        uint8_t raw[MKFS_ISZ];
+        memset(raw, 0, sizeof(raw));
+        memcpy(raw, &ino, sizeof(ino));
+        put_crtime(raw, MKFS_ISZ, ino.ctime);
+        if ((err = block_write_bytes(dev, (uint64_t)gdt[0].inode_table * MKFS_BS + 1 * MKFS_ISZ, raw, MKFS_ISZ)) < 0) goto out;
+        ino.mode = (uint16_t)(S_IFDIR | 0700);
+        ino.links = 2;
+        ino.block[0] = lf_blk;
+        memcpy(raw, &ino, sizeof(ino));
+        if ((err = block_write_bytes(dev, (uint64_t)gdt[0].inode_table * MKFS_BS + 10 * MKFS_ISZ, raw, MKFS_ISZ)) < 0) goto out;
+    }
 
     /* superblock আর group descriptor (sparse_super-এর group-গুলোতে কপি) */
     memset(sbraw, 0, sizeof(sbraw));
@@ -1707,8 +1755,10 @@ int ext2_mkfs(struct block_device *dev, const char *label, void (*progress)(unsi
     sb->errors = 1;
     sb->rev_level = 1;
     sb->first_ino = 11;
-    sb->inode_size = 128;
+    sb->inode_size = MKFS_ISZ;                   /* ধাপ ৩৮ছ */
     sb->feature_incompat = EXT2_INCOMPAT_FILETYPE | EXT2_INCOMPAT_FLEX_BG;
+    sbraw[0x15C] = (uint8_t)EXT2_XTRA_ISIZE;            /* ধাপ ৩৮ছ: s_min_extra_isize */
+    sbraw[0x15E] = (uint8_t)EXT2_XTRA_ISIZE;            /* s_want_extra_isize */
     sbraw[0x174] = 4;                                   /* s_log_groups_per_flex (e2fsck-এর জন্য) */
     sb->feature_ro_compat = EXT2_RO_SPARSE_SUPER | EXT2_RO_LARGE_FILE;
     random_get(sb->uuid, sizeof(sb->uuid));

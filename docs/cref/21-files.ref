@@ -182,6 +182,51 @@ int main(void)
 }
 @end
 
+@entry statx
+@also struct-statx stx_btime stx_atime STATX_BTIME STATX_ATIME AT_EMPTY_PATH
+@header sys/stat.h
+@syntax int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *sx);
+@summary Like stat, but also when the file was created (phase 38g).
+@desc
+Fills struct statx: stx_size, stx_mode, stx_mtime, stx_atime (last read)
+and stx_btime (created). Each time is a struct statx_timestamp: .tv_sec
+is the time_t seconds.
+stx_mask says what is really known: if STATX_BTIME is not in it, the disk
+keeps no created date (an older rozOS ext2 disk with 128-byte inodes).
+dirfd = AT_FDCWD for a normal path; path "" with flags AT_EMPTY_PATH = the
+open file dirfd itself. mask asks for fields (STATX_BASIC_STATS |
+STATX_BTIME); rozOS always fills all it knows.
+@returns
+0, or -1 (ENOENT if the file does not exist).
+@see stat fstatat
+@example
+#include <stdio.h>
+#include <time.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+int main(void)
+{
+    struct statx sx;
+    time_t t;
+    if (statx(AT_FDCWD, "/", 0, STATX_BASIC_STATS | STATX_BTIME, &sx) < 0) {
+        perror("statx");
+        return 1;
+    }
+    printf("size: %llu bytes\n", sx.stx_size);
+    t = (time_t)sx.stx_mtime.tv_sec;
+    printf("modified: %s", ctime(&t));
+    t = (time_t)sx.stx_atime.tv_sec;
+    printf("accessed: %s", ctime(&t));
+    if (sx.stx_mask & STATX_BTIME) {
+        t = (time_t)sx.stx_btime.tv_sec;
+        printf("created:  %s", ctime(&t));
+    } else
+        printf("created:  - (this disk does not keep it)\n");
+    return 0;
+}
+@end
+
 @entry mkdir
 @also mode_t
 @header sys/stat.h

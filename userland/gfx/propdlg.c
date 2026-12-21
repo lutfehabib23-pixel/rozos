@@ -7,7 +7,9 @@
  * Attributes (Read-only/Hidden) ইচ্ছে করে নেই। ফোল্ডারের মাপ গোনা চলে জানালা খোলা রেখেই (একটু একটু করে —
  * বড় ফোল্ডারেও জানালা আটকায় না)। কয়েকটা জিনিস একসাথে দিলে (ডেস্কটপ/Files-এ একাধিক বাছাই) মোট হিসাব।
  * ext2-এ "তৈরির সময়" রাখা হয় না — তাই Created নয়, Modified আর Accessed। Files আর ডেস্কটপের ডান-ক্লিক মেনু
- * এটা চালায়। help properties */
+ * এটা চালায়। help properties
+ * ধাপ ৩৮ছ: Created (statx-এর stx_btime — নতুন ext2 ডিস্কের 256-বাইট inode, FAT, exFAT, NTFS, tmpfs;
+ * পুরনো 128-বাইট inode-এর ext2 ডিস্কে "-") আর Accessed এখন আসল শেষ পড়া (relatime)। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +19,7 @@
 #include <dirent.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <rozgfx.h>
 #include <rozui.h>
 
@@ -196,6 +199,7 @@ static void row(int y, const char *key, const char *val)
 int main(int argc, char **argv)
 {
     struct stat st0;
+    time_t btime0 = 0;                           /* ধাপ ৩৮ছ: 0 = অজানা */
     char type[120], loc[600], name[300], line[200];
     const char *app = NULL;
     int i, multi;
@@ -210,6 +214,13 @@ int main(int argc, char **argv)
         return 2;
     }
     load_tz();
+    {                                            /* ধাপ ৩৮ছ: তৈরির সময় আর শেষ পড়া */
+        struct statx sx;
+        if (statx(AT_FDCWD, paths[0], 0, STATX_BTIME | STATX_ATIME, &sx) == 0) {
+            if (sx.stx_mask & STATX_BTIME) btime0 = (time_t)sx.stx_btime.tv_sec;
+            if (sx.stx_mask & STATX_ATIME) st0.st_atime = (time_t)sx.stx_atime.tv_sec;
+        }
+    }
     multi = np > 1;
     all_dirs = 1;
     for (i = 0; i < np; i++) {
@@ -249,7 +260,7 @@ int main(int argc, char **argv)
         else snprintf(loc, sizeof(loc), "/");
     }
     snprintf(line, sizeof(line), "%s Properties", multi ? name : base_name(paths[0]));
-    if (gfx_init_window(line, 440, 470) < 0) {
+    if (gfx_init_window(line, 440, 496) < 0) {   /* ধাপ ৩৮ছ: Created-এর সারি (+26) */
         fprintf(stderr, "propdlg: needs the desktop\n");
         return 2;
     }
@@ -292,6 +303,9 @@ int main(int argc, char **argv)
         ui_separator(U.s, 20, y, U.w - 40);
         y += 14;
         if (!multi) {
+            if (btime0 > 0) date_line(v, sizeof(v), btime0);   /* ধাপ ৩৮ছ */
+            else snprintf(v, sizeof(v), "-  (this disk does not keep it)");
+            row(y, "Created:", v); y += 26;
             date_line(v, sizeof(v), st0.st_mtime);
             row(y, "Modified:", v); y += 26;
             date_line(v, sizeof(v), st0.st_atime);

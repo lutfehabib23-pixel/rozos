@@ -108,6 +108,9 @@ file..." on step 2, or  rozinstall --iso FILE --disk sdb --fresh|--upgrade ...
 Note: this needs rozOS 0.36.12 or newer on the disk (its init does step 2) -
 the first time, upgrade the old way once.
 
+Phase 38e: rozupdate does this by itself - it downloads the new ISO and
+asks "New update found for rozOS, install?" (help rozupdate).
+
 == Progress in the window (phase 36m) ==
 The bar did not move on a real PC: the window waited for the installer's
 next line and could not draw. Fixed - it now draws while the copy runs.

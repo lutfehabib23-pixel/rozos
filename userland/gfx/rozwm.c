@@ -2444,7 +2444,8 @@ static void win_icon(const char *t, const char **img, char *kind)
         { "Help", "help", 'e' }, { "Settings", "settings", 's' }, { "Terminal", "terminal", 't' },
         { "Files", "files", 'f' }, { "Code", "code", 'e' }, { "Lock folder", "locked-folder", 'l' },
         { "Unlock folder", "locked-folder", 'l' }, { "About rozOS", "about", 's' },
-        { " Properties", "information", 's' }                             /* ধাপ ৩৮ঘ: propdlg ("NAME Properties") */
+        { " Properties", "information", 's' },                            /* ধাপ ৩৮ঘ: propdlg ("NAME Properties") */
+        { "rozOS update", "rozinstall", 'g' }                             /* ধাপ ৩৮চ: rozupdate-এর বার্তা */
     };
     size_t i;
     for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
@@ -4472,6 +4473,7 @@ int main(int argc, char **argv)
     splash_wait();
     load_applets();                              /* ধাপ ৩০ঘ: প্যানেলের তথ্য */
     load_disabled();                             /* ধাপ ৩৬ট: আগে — বন্ধগুলো চালু নয় */
+    load_apps();                                 /* ধাপ ৩৮ঙ: taskbar/title-এর .app icon — Start খোলার আগেও */
     autostart_scan();                            /* ধাপ ৩০ঘ: /usr/share/autostart */
     mx = W / 2;
     my = H / 2;

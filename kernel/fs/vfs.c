@@ -972,6 +972,8 @@ static void fill_stat(struct vnode *vn, struct mount *mnt, struct vfs_stat *st)
     st->mtime = vn->mtime;
     st->nlink = vn->nlink;
     st->fs_name = (mnt && mnt->fs) ? mnt->fs->name : "?";
+    st->atime = vn->atime;                       /* ধাপ ৩৮ছ */
+    st->btime = vn->btime;
 }
 
 static int do_vfs_fstat(int fd, struct vfs_stat *st)

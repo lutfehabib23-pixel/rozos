@@ -304,6 +304,7 @@ struct xent {
     uint32_t slot, nsec;
     uint16_t attr;
     uint32_t mtime, first;
+    uint32_t crtime, atime;                      /* ধাপ ৩৮ছ: তৈরি, শেষ ব্যবহার (exFAT timestamp) */
     int      nofat;
     uint64_t size;
     char     name[VFS_NAME_MAX + 1];
@@ -329,6 +330,8 @@ static int walk_dir(struct exfat_vnode *d, xvisit fn, void *ctx)
             x.nsec = nsec;
             x.attr = rd16(e + 4);
             x.mtime = rd32(e + 12);
+            x.crtime = rd32(e + 8);              /* ধাপ ৩৮ছ */
+            x.atime = rd32(e + 16);
             for (k = 1; k <= nsec && ok; k++) {
                 if (slot_rw(d, idx + k, s, 0) < 0) { ok = 0; break; }
                 if (s[0] == 0xC0) {
@@ -397,6 +400,8 @@ static struct exfat_vnode *get_vnode(struct exfat_vnode *dir, const struct xent 
     }
     v->vn.inode = ((uint64_t)(uintptr_t)dir << 20) ^ x->slot ^ ((uint64_t)x->first << 32);
     v->vn.mtime = ts_to_unix(x->mtime);
+    v->vn.btime = x->crtime ? ts_to_unix(x->crtime) : 0;   /* ধাপ ৩৮ছ */
+    v->vn.atime = x->atime ? ts_to_unix(x->atime) : 0;
     v->vn.nlink = 1;
     v->vn.refcount = 1;
     v->vn.ops = &exfat_ops;
@@ -643,7 +648,7 @@ static int free_slots(struct exfat_vnode *d, uint32_t n, uint32_t *start)
 
 /* নতুন entry set লেখা */
 static int write_set(struct exfat_vnode *d, const uint16_t *u, int nl, uint16_t attr, uint32_t first, int nofat,
-                     uint64_t size, uint32_t mtime, uint32_t *slot_out, uint32_t *nsec_out)
+                     uint64_t size, uint32_t mtime, uint32_t crtime, uint32_t *slot_out, uint32_t *nsec_out)
 {
     struct exfat_fs *fs = d->fs;
     uint32_t nsec = 1 + (uint32_t)((nl + 14) / 15), n = nsec + 1, i, start;
@@ -657,7 +662,7 @@ static int write_set(struct exfat_vnode *d, const uint16_t *u, int nl, uint16_t 
     set[0] = 0x85;
     set[1] = (uint8_t)nsec;
     wr16(set + 4, attr);
-    wr32(set + 8, mtime);
+    wr32(set + 8, crtime ? crtime : mtime);       /* ধাপ ৩৮ছ: নাম বদলালেও তৈরির সময় থাকে */
     wr32(set + 12, mtime);
     wr32(set + 16, mtime);
     set[32] = 0xC0;
@@ -730,7 +735,7 @@ static int exfat_create(struct vnode *dirvn, const char *name, enum vnode_type t
         nofat = 1;
     }
     err = write_set(d, u, nl, type == VNODE_DIR ? ATTR_DIR : 0x20, first, nofat,
-                    type == VNODE_DIR ? fs->csize : 0, now_ts(), &slot, &nsec);
+                    type == VNODE_DIR ? fs->csize : 0, now_ts(), 0, &slot, &nsec);
     if (err < 0) {
         if (first) free_chain(fs, first, 1, 1);
         return err;
@@ -740,6 +745,7 @@ static int exfat_create(struct vnode *dirvn, const char *name, enum vnode_type t
     x.nsec = nsec;
     x.attr = type == VNODE_DIR ? ATTR_DIR : 0x20;
     x.mtime = now_ts();
+    x.crtime = x.atime = x.mtime;                /* ধাপ ৩৮ছ */
     x.first = first;
     x.nofat = nofat;
     x.size = type == VNODE_DIR ? fs->csize : 0;
@@ -812,7 +818,7 @@ static int exfat_rename(struct vnode *odvn, const char *oname, struct vnode *ndv
         if (err < 0) return err;
         if (od == nd) { err = find(od, oname, &x); if (err < 0) return err; }
     }
-    err = write_set(nd, u, nl, x.attr, x.first, x.nofat, x.size, x.mtime, &slot, &nsec);
+    err = write_set(nd, u, nl, x.attr, x.first, x.nofat, x.size, x.mtime, x.crtime, &slot, &nsec);
     if (err < 0) return err;
     err = mark_deleted(od, x.slot, x.nsec);
     for (v = fs->vnodes; v; v = v->next) {

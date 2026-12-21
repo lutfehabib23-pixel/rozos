@@ -49,6 +49,7 @@ static struct vnode *new_node(enum vnode_type type, struct vnode *parent)
     n->vn.mode = (type == VNODE_DIR) ? 0755 : 0644;
     n->vn.inode = next_inode++;
     n->vn.mtime = (uint64_t)clock_unix_time();
+    n->vn.atime = n->vn.btime = n->vn.mtime;     /* ধাপ ৩৮ছ: তৈরির সময় */
     n->vn.ops = &tmpfs_ops;
     n->vn.fs_data = n;
     n->vn.parent = (type == VNODE_DIR) ? parent : NULL;

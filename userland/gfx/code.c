@@ -29,6 +29,7 @@
 #include <rozui.h>
 #include <rozbn.h>
 #include <rozcref.h>                             /* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল */
+#include "crefpane.h"                            /* ধাপ ৩৮ঙ: crefview-এর পুরো UI (খোঁজা, তালিকা, আইকন) */
 
 #define TOOL_H   32
 #define STATUS_H 22
@@ -53,6 +54,11 @@ static gfx_font *font;
 static int cw = 8, chh = 16, font_px = 16;
 static int show_numbers = 1, show_output;
 static int show_cref;                            /* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল (F9) */
+/* ধাপ ৩৮ঙ: পুরো C reference জানালা ডানে পিন — এডিটর আর প্যানেল ভাগ (এডিটরের অংশ %, শুরুতে ৫০), মাঝের দাগ টেনে বদলানো,
+ * মনে থাকে /home/.rozcode-split-এ */
+#define SPLIT_CONF "/home/.rozcode-split"
+#define SPLIT_W 6
+static int cref_split = 50, split_drag, cref_ready;
 static char status_msg[160];
 static char last_find[128], last_repl[128];
 static int hl_dirty = 1;
@@ -1074,84 +1080,72 @@ static void word_at_cursor(char *w, size_t n)
     }
 }
 
-/* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল — কার্সরের শব্দের পাতা (নিজে থেকে), না মিললে সব নামের তালিকা;
- * তালিকা থেকে বাছলে সেই পাতা থাকে যতক্ষণ কার্সর অন্য শব্দে না যায়। চাকা = স্ক্রল। */
+/* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল — কার্সরের শব্দের পাতা নিজে থেকে, Index-এ সব নাম।
+ * ধাপ ৩৮ঙ: এখন crefview-এর পুরো UI (crefpane.h) — খোঁজার ঘর, তালিকা, Back/Index/Copy/Try it/Copy syntax আইকন;
+ * কার্সর অনুসরণ আগের মতো (cp_follow: খোঁজার ঘর ফাঁকা থাকলে); ওপরের ডানে × = বন্ধ। */
+/* ধাপ ৩৮ছ: একই ফাইলের দ্বিতীয় সারিতে View-এর অবস্থা — "view NUMBERS OUTPUT CREF FONTPX"
+ * (Line numbers, Output panel F8, C reference F9, Text size); নতুন করে Code খুললে আগের মতো */
+static int view_saved[5] = { -1, -1, -1, -1, -1 };
+
+static void split_load(void)
+{
+    FILE *f = fopen(SPLIT_CONF, "r");
+    int v = 0, n, o, c, px;
+    if (f) {
+        if (fscanf(f, "%d", &v) == 1 && v >= 20 && v <= 80) cref_split = v;
+        if (fscanf(f, " view %d %d %d %d", &n, &o, &c, &px) == 4) {
+            show_numbers = n != 0;
+            show_output = o != 0;
+            show_cref = c != 0;
+            if (px == 20 || px == 24) set_font(px);
+        }
+        fclose(f);
+    }
+    view_saved[0] = cref_split; view_saved[1] = show_numbers; view_saved[2] = show_output;
+    view_saved[3] = show_cref; view_saved[4] = font_px;
+}
+
+static void split_save(void)
+{
+    FILE *f = fopen(SPLIT_CONF, "w");
+    if (f) {
+        fprintf(f, "%d\nview %d %d %d %d\n", cref_split, show_numbers, show_output, show_cref, font_px);
+        fclose(f);
+    }
+    view_saved[0] = cref_split; view_saved[1] = show_numbers; view_saved[2] = show_output;
+    view_saved[3] = show_cref; view_saved[4] = font_px;
+}
+
+/* ধাপ ৩৮ছ: F8/F9/×/View মেনু — যেখান থেকেই বদলাক, ফ্রেমের শেষে বদল থাকলে লেখা (টানার সময় নয়) */
+static void view_save_if_changed(void)
+{
+    if (split_drag) return;
+    if (view_saved[0] != cref_split || view_saved[1] != show_numbers || view_saved[2] != show_output ||
+        view_saved[3] != show_cref || view_saved[4] != font_px) split_save();
+}
+
 static void cref_pane(gfx_surface *s, const struct ui_theme *t, int x, int y, int w, int h)
 {
-    static int loaded = -2, scroll, nn, lsel = -1, ltop, last_cols;
-    static const cref_entry *shown;
-    static char *txt, lastw[64];
-    static int pinned;
-    static const char **names;
     char wd[64];
-    const cref_entry *e;
-    int cols, lh = chh > 0 ? chh : 16, ty;
-    ui_panel(s, x, y, w, 22, t->face, 1);
-    gfx_text(s, NULL, x + 8, y + 3, "C reference", t->text);
-    if (ui_do_tool(&U, x + w - 26, y + 2, 20, 18, NULL, 'x', NULL)) { show_cref = 0; return; }
-    if (shown) {                                 /* "Index" = সব নামের তালিকায় ফেরা */
-        int iw = gfx_text_width(NULL, "Index") + 12, ix = x + w - 34 - iw;
-        int hov = ui_hover(&U, ix, y + 2, iw, 18);
-        if (hov) gfx_fill_rect(s, ix, y + 2, iw, 18, t->light2);
-        gfx_text(s, NULL, ix + 6, y + 3, "Index", hov ? t->text : t->text_dim);
-        if (ui_clicked(&U, ix, y + 2, iw, 18)) { shown = NULL; pinned = 1; }
+    (void)s;
+    (void)t;
+    if (!cref_ready) {
+        if (cref_load(NULL) > 0) {
+            cp_init(&U, gfx_font_mono());
+            cp_start();
+            cref_ready = 1;
+        } else
+            cref_ready = -1;
     }
-    gfx_fill_rect(s, x, y + 22, w, h - 22, t->field);
-    gfx_vline(s, x, y, h, t->dark);
-    if (loaded == -2) {
-        int i;
-        loaded = cref_load(NULL);
-        if (loaded > 0) {
-            nn = cref_count();
-            names = (const char **)malloc(sizeof(char *) * (size_t)(nn > 0 ? nn : 1));
-            if (names) for (i = 0; i < nn; i++) names[i] = cref_at(i)->name;
-            else nn = 0;
-        }
-    }
-    if (loaded <= 0) {
-        gfx_text(s, NULL, x + 10, y + 32, "C reference not found (/usr/share/cref)", t->text_dim);
+    if (cref_ready < 0) {
+        ui_panel(U.s, x, y, w, h, t->face, 1);
+        gfx_text(U.s, NULL, x + 10, y + 12, "C reference not found (/usr/share/cref)", t->text_dim);
         return;
     }
     word_at_cursor(wd, sizeof(wd));
-    if (strcmp(wd, lastw)) {                     /* কার্সর অন্য শব্দে — আবার নিজে থেকে */
-        snprintf(lastw, sizeof(lastw), "%s", wd);
-        pinned = 0;
-    }
-    e = wd[0] ? cref_find(wd) : NULL;
-    if (!pinned && e && e != shown) { shown = e; scroll = 0; free(txt); txt = NULL; }
-    cols = (w - 16) / (cw > 0 ? cw : 8) - 4;     /* cref_format কিছু লাইনে বাড়তি indent দেয় */
-    if (cols < 20) cols = 20;
-    if (shown && (!txt || cols != last_cols)) { free(txt); txt = cref_format(shown, cols); last_cols = cols; }
-    if (!shown) {                                /* তালিকা */
-        int r;
-        gfx_text(s, NULL, x + 8, y + 26, "Put the cursor on a name (like printf), or pick one:", t->text_dim);
-        r = ui_do_list(&U, x + 2, y + 46, w - 4, h - 48, names, nn, &lsel, &ltop);
-        if (r && lsel >= 0 && lsel < nn) { shown = cref_find(names[lsel]); pinned = 1; scroll = 0; free(txt); txt = NULL; }
-        return;
-    }
-    if (ui_hover(&U, x, y + 22, w, h - 22) && U.wheel) { scroll += U.wheel * 3; U.wheel = 0; }
-    if (scroll < 0) scroll = 0;
-    gfx_set_clip(s, x + 1, y + 23, w - 2, h - 24);
-    ty = y + 28 - scroll * lh;
-    if (txt) {
-        const char *p = txt;
-        int nlines = 0;
-        while (*p) {
-            const char *q = strchr(p, '\n');
-            size_t len = q ? (size_t)(q - p) : strlen(p);
-            char ln[512];
-            if (len >= sizeof(ln)) len = sizeof(ln) - 1;
-            memcpy(ln, p, len);
-            ln[len] = 0;
-            if (ty > y && ty < y + h) gfx_text(s, font, x + 8, ty, ln, t->field_text);
-            ty += lh;
-            nlines++;
-            if (!q) break;
-            p = q + 1;
-        }
-        if (scroll > nlines - 3) scroll = nlines > 3 ? nlines - 3 : 0;
-    }
-    gfx_reset_clip(s);
+    cp_follow(wd);
+    cp_frame(x, y, w, h);
+    if (cp_icon(x + w - 32, y + 4, 28, UG_XMARK, "Close the C reference (F9)", 1)) show_cref = 0;
 }
 
 /* ধাপ ১৯ক: C সহায়িকা (crefview) — word = 1 হলে কার্সরের শব্দের পাতা */
@@ -1511,11 +1505,23 @@ static void frame(void)
     eh = H - ey - STATUS_H - outh;
     if (eh < chh * 3) { eh = chh * 3; }
     ew = W - 16;
-    if (show_cref) {                             /* ধাপ ৩৮ঘ: ডানে C সহায়িকা */
-        int pw = W * 36 / 100;
+    if (show_cref) {                             /* ধাপ ৩৮ঘ: ডানে C সহায়িকা; ৩৮ঙ: ভাগ টেনে বদলানো (শুরুতে ৫০%) */
+        static int loaded;
+        int pw;
+        if (!loaded) { loaded = 1; }             /* ধাপ ৩৮ছ: split_load এখন main-এ (শুরুতেই) */
+        if (split_drag) {
+            if (U.buttons & GFX_BUTTON_LEFT) {
+                int v = W > 0 ? U.mx * 100 / W : 50;
+                cref_split = v < 20 ? 20 : v > 80 ? 80 : v;
+            } else {
+                split_drag = 0;
+                split_save();
+            }
+        }
+        pw = W - W * cref_split / 100;
         if (pw < 300) pw = 300;
         if (pw > W - 260) pw = W - 260;
-        if (pw > 120) ew -= pw;
+        if (pw > 120) ew -= pw + SPLIT_W;
         else show_cref = 0;
     }
     gut = 0;
@@ -1527,8 +1533,10 @@ static void frame(void)
     }
     page = (eh - 4) / chh;
     if (page < 1) page = 1;
-    /* কী */
-    if (U.key) {
+    /* কী — ধাপ ৩৮ঙ: C reference-এর খোঁজার ঘরে লেখা চললে কী সেখানে যায় (F9 বন্ধ করে, Esc এডিটরে ফেরায়) */
+    if (U.key && show_cref && cref_ready > 0 && cp_search_focused() && U.key != GFX_KEY_F9) {
+        if (U.key == GFX_KEY_ESC) { U.focus = 0; U.key = 0; }
+    } else if (U.key) {
         handle_key(U.key, U.mods, page);
         U.key = 0;
     }
@@ -1537,6 +1545,7 @@ static void frame(void)
         int x0 = 2 + gut + 6, over = ui_hover(&U, 0, ey, ew, eh);
         if (over && U.wheel) top += U.wheel * 3;
         if (over && U.pressed) rozbn_reset(&bcomp);          /* ধাপ ২৩গ: ক্লিকে শব্দ শেষ */
+        if (over && U.pressed && show_cref) U.focus = 0;     /* ধাপ ৩৮ঙ: এডিটরে ক্লিক = লেখা আবার এডিটরে */
         if ((over && U.pressed) || (dragging && (U.buttons & GFX_BUTTON_LEFT))) {
             int ln = top + (U.my - ey - 2) / chh, colr;
             if (U.my < ey + 2 && dragging) ln = top - 1;
@@ -1579,7 +1588,13 @@ static void frame(void)
     if (top < 0) top = 0;
     draw_editor(0, ey, ew, eh, gut);
     ui_do_vscroll(&U, ew, ey, 16, eh, &top, nl + page - 1, page);
-    if (show_cref) cref_pane(s, t, ew + 16, ey, W - ew - 16, eh);   /* ধাপ ৩৮ঘ */
+    if (show_cref) {                             /* ধাপ ৩৮ঘ; ৩৮ঙ: মাঝের দাগ (টেনে ভাগ বদলানো) */
+        int sx = ew + 16, hov = ui_hover(&U, sx, ey, SPLIT_W, eh) || split_drag;
+        gfx_fill_rect(s, sx, ey, SPLIT_W, eh, hov ? t->accent : t->face);
+        gfx_vline(s, sx + SPLIT_W / 2, ey + eh / 2 - 12, 24, hov ? t->window_bg : t->text_dim);
+        if (ui_hover(&U, sx, ey, SPLIT_W, eh) && U.pressed) split_drag = 1;
+        cref_pane(s, t, sx + SPLIT_W, ey, W - sx - SPLIT_W, eh);
+    }
     /* Output প্যানেল */
     if (show_output) {
         int oy = ey + eh, r;
@@ -1632,6 +1647,7 @@ int main(int argc, char **argv)
         untitled = 1;
         snprintf(status_msg, sizeof(status_msg), "F10 or click the menu - Ctrl+S saves, F5 runs");
     }
+    split_load();                                /* ধাপ ৩৮ছ: আগের View (F8, F9, line numbers, text size, ভাগ) */
     ui_init(&U);
     ui_tab_navigation(&U, 0);                  /* ধাপ ৩৪চ: Tab = এডিটরে ইনডেন্ট, উইজেট বদল নয় */
     ui_ask_before_close(&U, 1);
@@ -1641,6 +1657,8 @@ int main(int argc, char **argv)
             if (confirm_discard()) { ui_quit(&U); continue; }
         }
         frame();
+        if (show_cref && cref_ready > 0) cp_draw_tip();   /* ধাপ ৩৮ঙ: C reference-এর আইকনের নাম (সবার ওপরে) */
+        view_save_if_changed();                  /* ধাপ ৩৮ছ */
         if (modified != was_modified || untitled != was_untitled || strcmp(path, was_path)) {
             was_modified = modified;
             was_untitled = untitled;

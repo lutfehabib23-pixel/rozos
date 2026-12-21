@@ -17,6 +17,7 @@
 #define SYS_open            2
 #define SYS_close           3
 #define SYS_stat            4
+#define SYS_statx           332     /* ধাপ ৩৮ছ: Linux-এর statx — তৈরির সময় (stx_btime) আর শেষ পড়া */
 #define SYS_fstat           5
 #define SYS_lseek           8
 #define SYS_mmap            9

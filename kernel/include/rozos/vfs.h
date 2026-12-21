@@ -100,6 +100,8 @@ struct vnode {
     struct mount *mount;         /* এই vnode কোন mount-এর */
     struct mount *covered_by;    /* এই ডিরেক্টরির ওপর কিছু mount করা থাকলে */
     uint32_t flags;              /* ধাপ ১৯ছ: VN_IMMUTABLE ইত্যাদি (ফাইলসিস্টেম ভরে) */
+    uint64_t atime;              /* ধাপ ৩৮ছ: শেষ পড়া (UNIX সময়); 0 = অজানা (তখন mtime দেখানো হয়) */
+    uint64_t btime;              /* ধাপ ৩৮ছ: তৈরির সময় (birth); 0 = অজানা (পুরনো ext2 ডিস্ক) */
 };
 
 struct vfs_dirent {
@@ -117,6 +119,7 @@ struct vfs_stat {
     uint64_t mtime;
     uint32_t nlink;
     const char *fs_name;         /* কোন ফাইলসিস্টেমে */
+    uint64_t atime, btime;       /* ধাপ ৩৮ছ: শেষ পড়া, তৈরি (0 = অজানা) */
 };
 
 /* df-এর জন্য ফাইলসিস্টেমের জায়গার হিসাব */

@@ -679,6 +679,21 @@ int fstatat(int dirfd, const char *path, struct stat *st, int flags)
     return (flags & 0x100) ? lstat(at_p_, st) : stat(at_p_, st);
 }
 
+/* ধাপ ৩৮ছ: statx — ফাঁকা পথ + AT_EMPTY_PATH = dirfd নিজেই; বাকিটা fstatat-এর মতো পুরো পথে */
+int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *sx)
+{
+    long __syscall6(long n, long a, long b, long c, long d, long e, long f);
+    long r;
+    if (!path || !path[0]) {
+        r = __syscall6(332, dirfd, (long)"", flags, (long)mask, (long)sx, 0);
+    } else {
+        AT_RESOLVE(dirfd, path);
+        r = __syscall6(332, AT_FDCWD, (long)at_p_, flags, (long)mask, (long)sx, 0);
+    }
+    if (r < 0 && r > -4096) { errno = (int)-r; return -1; }
+    return (int)r;
+}
+
 int mkdirat(int dirfd, const char *path, mode_t mode)
 {
     AT_RESOLVE(dirfd, path);

@@ -79,6 +79,36 @@ int mkdir(const char *path, mode_t mode);
 mode_t umask(mode_t mask);
 int chmod(const char *path, mode_t mode);
 
+/* ধাপ ৩৮ছ: Linux-এর statx — তৈরির সময় (stx_btime) আর শেষ পড়া (stx_atime)।
+ * stx_mask-এ STATX_BTIME না থাকলে তৈরির সময় অজানা (পুরনো ext2 ডিস্ক: 128-বাইট inode)। */
+struct statx_timestamp { long long tv_sec; unsigned int tv_nsec; int __reserved; };
+struct statx {
+    unsigned int stx_mask, stx_blksize;
+    unsigned long long stx_attributes;
+    unsigned int stx_nlink, stx_uid, stx_gid;
+    unsigned short stx_mode, __spare0;
+    unsigned long long stx_ino, stx_size, stx_blocks, stx_attributes_mask;
+    struct statx_timestamp stx_atime, stx_btime, stx_ctime, stx_mtime;
+    unsigned int stx_rdev_major, stx_rdev_minor, stx_dev_major, stx_dev_minor;
+    unsigned long long __spare2[14];
+};
+#define STATX_TYPE        0x0001u
+#define STATX_MODE        0x0002u
+#define STATX_NLINK       0x0004u
+#define STATX_UID         0x0008u
+#define STATX_GID         0x0010u
+#define STATX_ATIME       0x0020u
+#define STATX_MTIME       0x0040u
+#define STATX_CTIME       0x0080u
+#define STATX_INO         0x0100u
+#define STATX_SIZE        0x0200u
+#define STATX_BLOCKS      0x0400u
+#define STATX_BASIC_STATS 0x07FFu
+#define STATX_BTIME       0x0800u
+#define STATX_ALL         0x0FFFu
+#define AT_STATX_SYNC_AS_STAT 0x0000
+int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *sx);
+
 /* ধাপ ১১: সময় বদলানো — কার্নেলে এখনো নেই, ENOSYS দেয় */
 #define UTIME_NOW  ((1l << 30) - 1l)
 #define UTIME_OMIT ((1l << 30) - 2l)

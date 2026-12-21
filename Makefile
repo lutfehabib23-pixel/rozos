@@ -935,7 +935,7 @@ disk-check: $(DISK)
 # ভেতরে লেখা বাকি সব ফাইল থাকে। QEMU চলার সময় চালাবেন না।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -970,6 +970,8 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   echo "write sysroot/usr/share/autostart/rozbtd.app /usr/share/autostart/rozbtd.app"; \
 	   echo "rm /usr/share/autostart/rozwifid.app"; \
 	   echo "write sysroot/usr/share/autostart/rozwifid.app /usr/share/autostart/rozwifid.app"; \
+	   echo "rm /usr/share/autostart/rozupdate.app"; \
+	   echo "write sysroot/usr/share/autostart/rozupdate.app /usr/share/autostart/rozupdate.app"; \
 	   echo "mkdir /usr/share/rozai"; echo "rm /usr/share/rozai/models.txt"; \
 	   echo "write sysroot/usr/share/rozai/models.txt /usr/share/rozai/models.txt"; \
 	   echo "mkdir /lib"; echo "mkdir /lib/firmware"; echo "mkdir /lib/firmware/rtlwifi"; \
@@ -1056,6 +1058,12 @@ $(LIMINE_DIR)/limine:
 	@echo "Limine পাওয়া যায়নি — আগে ./toolchain/get-limine.sh চালান" && exit 1
 
 iso: $(ISO)
+
+# ধাপ ৩৮চ: নতুন ISO GitHub রিলিজ "os-update"-এ — rozOS পিসিগুলোর rozupdate নিজে থেকে পায় (gh auth login লাগে)
+#   make CROSS= publish-update NOTES="what is new"
+.PHONY: publish-update
+publish-update: $(ISO)
+	sh tools/publish-update.sh "$(NOTES)"
 
 # $(1) = kernel ELF, $(2) = ISO ফাইল, $(3) = অস্থায়ী ডিরেক্টরি (ধাপ ১১: self-iso-ও এটা ব্যবহার করে)
 define make_iso

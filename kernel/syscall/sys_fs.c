@@ -1043,7 +1043,64 @@ static int fill_linux_stat(const struct vfs_stat *st, uint64_t ust)
     ls.st_blksize = 4096;
     ls.st_blocks = (int64_t)((st->size + 511) / 512);
     ls.st_atime = ls.st_mtime = ls.st_ctime = st->mtime;
+    if (st->atime) ls.st_atime = st->atime;      /* ধাপ ৩৮ছ: জানা থাকলে আসল শেষ পড়া */
     return copy_to_user((void *)(uintptr_t)ust, &ls, sizeof(ls));
+}
+
+/* ধাপ ৩৮ছ: Linux-এর struct statx (256 বাইট) — struct stat বদলায় না, তৈরির সময় এখানে */
+struct linux_statx_ts { int64_t tv_sec; uint32_t tv_nsec; int32_t reserved; };
+struct linux_statx {
+    uint32_t stx_mask, stx_blksize;
+    uint64_t stx_attributes;
+    uint32_t stx_nlink, stx_uid, stx_gid;
+    uint16_t stx_mode, spare0;
+    uint64_t stx_ino, stx_size, stx_blocks, stx_attributes_mask;
+    struct linux_statx_ts stx_atime, stx_btime, stx_ctime, stx_mtime;
+    uint32_t stx_rdev_major, stx_rdev_minor, stx_dev_major, stx_dev_minor;
+    uint64_t spare2[14];                        /* stx_mnt_id ... (রাখা হয় না) */
+};
+typedef char linux_statx_size_check[(sizeof(struct linux_statx) == 256) ? 1 : -1];
+
+#define STATX_BASIC_STATS 0x7FFu
+#define STATX_BTIME       0x800u
+#define AT_FDCWD_X        (-100)
+#define AT_EMPTY_PATH_X   0x1000
+
+static int64_t sys_statx(struct interrupt_frame *f, uint64_t dirfd, uint64_t upath, uint64_t flags,
+                         uint64_t mask, uint64_t ubuf, uint64_t a6)
+{
+    char path[VFS_PATH_MAX], first = 0;
+    struct vfs_stat st;
+    struct linux_statx sx;
+    int err;
+    (void)f; (void)mask; (void)a6;
+    if (!ubuf) return -EFAULT;
+    if (upath && copy_from_user(&first, (const void *)(uintptr_t)upath, 1) < 0) return -EFAULT;
+    if (!upath || first == 0) {                  /* ফাঁকা পথ = dirfd নিজেই (AT_EMPTY_PATH) */
+        if (!(flags & AT_EMPTY_PATH_X)) return -ENOENT;
+        err = vfs_fstat((int)dirfd, &st);
+    } else {
+        if (first != '/' && (int)dirfd != AT_FDCWD_X) return -EINVAL;   /* dirfd-এর সাপেক্ষে পথ এখনো নেই */
+        err = user_path(upath, path);
+        if (err < 0) return err;
+        err = vfs_stat(path, &st);
+    }
+    if (err < 0) return err;
+    memset(&sx, 0, sizeof(sx));
+    sx.stx_mask = STATX_BASIC_STATS | (st.btime ? STATX_BTIME : 0);
+    sx.stx_blksize = 4096;
+    sx.stx_nlink = st.nlink;
+    sx.stx_mode = (uint16_t)((st.mode & 07777) |
+                  (st.type == VNODE_DIR ? S_IFDIR : st.type == VNODE_CHARDEV ? S_IFCHR :
+                   st.type == VNODE_SOCKET ? S_IFSOCK : st.type == VNODE_FIFO ? S_IFIFO : S_IFREG));
+    sx.stx_ino = st.inode;
+    sx.stx_size = st.size;
+    sx.stx_blocks = (st.size + 511) / 512;
+    sx.stx_mtime.tv_sec = sx.stx_ctime.tv_sec = (int64_t)st.mtime;
+    sx.stx_atime.tv_sec = (int64_t)(st.atime ? st.atime : st.mtime);
+    sx.stx_btime.tv_sec = (int64_t)st.btime;
+    sx.stx_dev_minor = 1;
+    return copy_to_user((void *)(uintptr_t)ubuf, &sx, sizeof(sx));
 }
 
 static int64_t sys_stat(struct interrupt_frame *f, uint64_t upath, uint64_t ust, uint64_t a3,
@@ -1394,6 +1451,7 @@ void sys_fs_register(void)
     syscall_register(SYS_dup2, sys_dup2, "dup2");
     syscall_register(SYS_stat, sys_stat, "stat");
     syscall_register(SYS_fstat, sys_fstat, "fstat");
+    syscall_register(SYS_statx, sys_statx, "statx");      /* ধাপ ৩৮ছ */
     syscall_register(SYS_getdents64, sys_getdents64, "getdents64");
     syscall_register(SYS_chdir, sys_chdir, "chdir");
     syscall_register(SYS_getcwd, sys_getcwd, "getcwd");

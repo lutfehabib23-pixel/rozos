@@ -1,4 +1,4 @@
-# properties - what a file or folder is, where it is and how big (phase 38d)
+# properties - what a file or folder is, where it is and how big (phase 38d, 38g)
   `propdlg PATH [PATH ...]`   the Properties window (Files and the desktop
                               open it: right-click > Properties)
 
@@ -9,7 +9,22 @@ Like the "General" page in Windows:
   Size           the size in bytes; for a folder everything inside it
   Size on disk   the space it really takes on the disk (whole blocks)
   Contains       for a folder: how many files and folders are inside
-  Modified, Accessed   dates (ext2 keeps no "created" date)
+  Created        when it was made (phase 38g) - "-" if the disk does not keep it
+  Modified       when its contents last changed
+  Accessed       when it was last read (phase 38g)
+
+== Created and Accessed (phase 38g) ==
+Created is kept by FAT32 and exFAT (USB sticks, the rozOS data part),
+NTFS (Windows disks, read only), the RAM /tmp, and ext2 disks with 256-byte
+inodes: the rozOS ISO disk, and disks made by Install rozOS (fresh install)
+from phase 38g on. An older rozOS disk (128-byte inodes)
+has no room for it: those files show "Created: -" (Upgrade keeps that disk
+as it is; only a fresh install makes it new).
+Accessed is updated like Linux "relatime": the first read after a change,
+and then at most once a day - not on every read (that would write to the
+disk all the time). FAT keeps only the date of the last access.
+C programs: statx(AT_FDCWD, path, 0, STATX_BTIME, &sx) - stx_btime, and
+STATX_BTIME in sx.stx_mask says it is known (help cref: statx).
 
 A big folder is counted while the window is open ("counting...").
 Several things at once (selected on the desktop or in Files) show the

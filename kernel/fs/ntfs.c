@@ -445,6 +445,7 @@ struct dent {
     uint64_t mft;
     int      isdir;
     uint64_t size, mtime;
+    uint64_t btime, atime;                       /* ধাপ ৩৮ছ: FILE_NAME-এর তৈরি (+8) আর শেষ পড়া (+32) */
     char     name[VFS_NAME_MAX + 1];
 };
 
@@ -470,6 +471,8 @@ static int walk_entries(const uint8_t *p, const uint8_t *end, dent_fn fn, void *
                 d.isdir = (rd32(k + 56) & 0x10000000u) != 0;
                 d.size = rd64(k + 48);
                 d.mtime = ntfs_time(rd64(k + 16));
+                d.btime = ntfs_time(rd64(k + 8));    /* ধাপ ৩৮ছ */
+                d.atime = ntfs_time(rd64(k + 32));
                 name_to_utf8(k + 66, nl, d.name, sizeof(d.name));
                 if (!d.isdir && d.size == 0 && walk_fs) d.size = real_size(walk_fs, ref);   /* ধাপ ২৪ঘ */
                 if (strcmp(d.name, ".") && fn(&d, ctx)) return 1;
@@ -538,6 +541,8 @@ static int ntfs_lookup(struct vnode *dirvn, const char *name, struct vnode **out
     if (!f.ok) return -ENOENT;
     c = get_vnode(NV(dirvn)->fs, f.found.mft, f.found.isdir, f.found.size, f.found.mtime, dirvn);
     if (!c) return -ENOMEM;
+    c->vn.btime = f.found.btime;                 /* ধাপ ৩৮ছ */
+    c->vn.atime = f.found.atime;
     *out = &c->vn;
     return 0;
 }

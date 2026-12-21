@@ -463,6 +463,8 @@ static struct fat_vnode *get_vnode(struct fat_fs *fs, const struct dir_entry_inf
     }
     fv->vn.inode = info->off;
     fv->vn.mtime = fat_to_unix(rd16(info->e + 24), rd16(info->e + 22));
+    fv->vn.btime = fat_to_unix(rd16(info->e + 16), rd16(info->e + 14));   /* ধাপ ৩৮ছ: তৈরি */
+    fv->vn.atime = fat_to_unix(rd16(info->e + 18), 0);                    /* শেষ ব্যবহারের তারিখ (সময় নেই) */
     fv->vn.nlink = 1;
     fv->vn.refcount = 1;
     fv->vn.ops = &fat_ops;
@@ -1102,6 +1104,7 @@ static int fat_rename(struct vnode *odvn, const char *oname, struct vnode *ndvn,
         child->first = oldfirst;
         child->vn.size = is_dir ? 0 : rd32(f.e + 28);
         child->vn.mtime = fat_to_unix(rd16(f.e + 24), rd16(f.e + 22));
+        child->vn.btime = fat_to_unix(rd16(f.e + 16), rd16(f.e + 14));   /* ধাপ ৩৮ছ */
         vnode_unref(cvn);
     }
     odvn->mtime = ndvn->mtime = (uint64_t)clock_unix_time();
