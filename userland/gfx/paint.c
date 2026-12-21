@@ -3624,8 +3624,10 @@ int main(int argc, char **argv)
         }
         org_x = view_x + MARGIN_X;
         org_y = view_y + MARGIN_Y;
-        /* ধাপ ১৪: উইন্ডো বড় হলে কাগজও বড় (সাদা দিয়ে) */
-        if (ui.resized && !canvas_fixed && nl == 1 && !drag && !shp_on && !sel_on) {
+        /* ধাপ ১৪: উইন্ডো বড় হলে কাগজও বড় (সাদা দিয়ে)।
+         * ধাপ ৩৮ঞ: ইউজারের কথায় বন্ধ — maximize করলে পুরো জানালা সাদা কাগজ হয়ে যেত; কাগজের মাপ এখন শুধু
+         * শুরুর মাপ বা ইউজার যা দেয় (Image > Canvas size / Resize) */
+        if (0 && ui.resized && !canvas_fixed && nl == 1 && !drag && !shp_on && !sel_on) {
             int nw = view_w - 2 * MARGIN_X, nh = view_h - 2 * MARGIN_Y;
             if (nw > DW || nh > DH) doc_resize(nw > DW ? nw : DW, nh > DH ? nh : DH, 0, 0);
             canvas_fixed = 0;

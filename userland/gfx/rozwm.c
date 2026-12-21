@@ -60,6 +60,7 @@ static int task_h = 46, tb_icon = 32;
 
 struct client {
     int fd, pid, used;
+    char prog[32];                  /* ধাপ ৩৮ঞ: প্রোগ্রামের নাম (WM_HELLO-র text; পুরনো প্যাকেজে ফাঁকা) */
     unsigned char rbuf[sizeof(struct wm_msg) * 4];
     size_t rlen;
 };
@@ -77,8 +78,11 @@ struct window {
     int fixed;
     long close_at;                  /* [X]-এর পর কখন জোর করে বন্ধ */
     long anim_t0;                   /* ধাপ ৩২চ: Modern-এ খোলা/ফেরার animation শুরুর সময় (0 = নেই) */
+    char geokey[64];                /* ধাপ ৩৮ঞ: মাপ/জায়গা মনে রাখার চাবি ("" = রাখা হয় না) */
     int fullscreen;                 /* ধাপ ৩৬ঝ: WMF_FULLSCREEN — পুরো পর্দা, ফ্রেম ছাড়া, সবার ওপরে */
+    int ctitle;                     /* ধাপ ৩৮ঞ: শিরোনাম-ফিতা অ্যাপের (WM_CTITLE) — rozwm ফিতা আঁকে না */
 };
+#define TH(w) ((w)->ctitle ? 0 : TITLE_H)   /* ধাপ ৩৮ঞ: এই জানালার শিরোনাম-ফিতার উচ্চতা */
 
 static gfx_surface *S;
 static int W, H;
@@ -144,9 +148,9 @@ static void outer_rect(const struct window *w, int *x, int *y, int *ww, int *hh)
 {
     if (w->fullscreen) { *x = 0; *y = 0; *ww = W; *hh = H; return; }   /* ধাপ ৩৬ঝ */
     *x = w->x - BORDER;
-    *y = w->y - TITLE_H - BORDER;
+    *y = w->y - TH(w) - BORDER;
     *ww = w->w + 2 * BORDER;
-    *hh = w->h + TITLE_H + 2 * BORDER;
+    *hh = w->h + TH(w) + 2 * BORDER;
 }
 
 /* ধাপ ৩২ঘ: Modern থিমে জানালার চারপাশে ছায়া — ক্ষতির হিসাবে এই বাড়তি জায়গা */
@@ -256,11 +260,74 @@ static void focus_top_visible(void)
     set_focus(-1);
 }
 
+/* ---------- ধাপ ৩৮ঞ: প্রতিটা প্রোগ্রামের জানালার মাপ, জায়গা আর বড়-করা অবস্থা মনে রাখা ----------
+ * /home/.rozwm-windows, প্রতি লাইনে "চাবি<TAB>x<TAB>y<TAB>w<TAB>h<TAB>max"। চাবি = প্রোগ্রামের নাম + চাওয়া মাপ
+ * (একই প্রোগ্রামের ছোট সাহায্য-জানালা আলাদা থাকে); পুরনো প্যাকেজ নাম পাঠায় না → শিরোনামের শেষ অংশ।
+ * মাপ-স্থির (dialog) আর পুরো-পর্দার জানালা বাদ। জানালা বন্ধ হলে লেখা, খোলার সময় পড়া। */
+#define GEO_FILE "/home/.rozwm-windows"
+#define GEO_MAX  120
+
+static void geo_key(char *out, size_t n, const struct client *c, const char *title, int rw, int rh)
+{
+    const char *k = c && c->prog[0] ? c->prog : NULL, *d;
+    char tk[64];
+    if (!k) {
+        d = title ? strstr(title, " - ") : NULL;
+        while (d && strstr(d + 3, " - ")) d = strstr(d + 3, " - ");
+        snprintf(tk, sizeof(tk), "%s", d ? d + 3 : title ? title : "");
+        k = tk;
+    }
+    snprintf(out, n, "%.40s:%dx%d", k, rw, rh);
+}
+
+static int geo_load(const char *key, int *x, int *y, int *w, int *h, int *mx2)
+{
+    FILE *f = fopen(GEO_FILE, "r");
+    char line[200];
+    int found = 0;
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = '\0';
+        if (strcmp(line, key)) continue;
+        if (sscanf(tab + 1, "%d %d %d %d %d", x, y, w, h, mx2) == 5) found = 1;
+    }
+    fclose(f);
+    return found;
+}
+
+static void geo_save(const struct window *w)
+{
+    char lines[GEO_MAX][200], line[200];
+    int n = 0, k, x, y, ww, hh;
+    FILE *f;
+    if (!w->geokey[0]) return;
+    if (w->maximized) { x = w->sx; y = w->sy; ww = w->sw; hh = w->sh; }
+    else { x = w->x; y = w->y; ww = w->w; hh = w->h; }
+    if (w->ctitle) { y += TITLE_H; hh -= TITLE_H; }   /* অ্যাপ-আঁকা ফিতা: সাধারণ জানালার মাপে রাখা */
+    if (ww < 80 || hh < 40) return;
+    if ((f = fopen(GEO_FILE, "r")) != NULL) {
+        size_t kl = strlen(w->geokey);
+        while (fgets(line, sizeof(line), f) && n < GEO_MAX - 1) {
+            if (!strncmp(line, w->geokey, kl) && line[kl] == '\t') continue;
+            snprintf(lines[n++], sizeof(lines[0]), "%s", line);
+        }
+        fclose(f);
+    }
+    if ((f = fopen(GEO_FILE ".new", "w")) == NULL) return;
+    fprintf(f, "%s\t%d %d %d %d %d\n", w->geokey, x, y, ww, hh, w->maximized);
+    for (k = 0; k < n; k++) fputs(lines[k], f);
+    fclose(f);
+    rename(GEO_FILE ".new", GEO_FILE);
+}
+
 static void destroy_window(int idx)
 {
     struct window *w = &wins[idx];
     int i, j;
     if (!w->used) return;
+    geo_save(w);                                 /* ধাপ ৩৮ঞ */
     if (!w->minimized) damage_window(w);
     if (w->px) munmap(w->px, w->size);
     shm_unlink(w->shm);
@@ -291,7 +358,7 @@ static void drop_client(struct client *c)
 
 static void clamp_window(struct window *w)
 {
-    int top = work_top() + TITLE_H + BORDER, bottom = work_bottom();
+    int top = work_top() + TH(w) + BORDER, bottom = work_bottom();
     if (w->w > W - 2 * BORDER) w->w = W - 2 * BORDER;
     if (w->h > bottom - top - BORDER) w->h = bottom - top - BORDER;
     if (w->w < MIN_W) w->w = MIN_W;
@@ -302,8 +369,13 @@ static void clamp_window(struct window *w)
     if (w->y > bottom - 20) w->y = bottom - 20;
 }
 
+static void toggle_max(int idx);
+static void winact_move(int i);   /* ধাপ ৩৮ঞ */
+static void minimize(int idx);
+static void request_close(int idx);
 static void create_window(struct client *c, const struct wm_msg *m)
 {
+    int geo_max = 0;                             /* ধাপ ৩৮ঞ */
     static int cascade;
     struct window *w = NULL;
     int i, fd, idx = -1;
@@ -317,6 +389,8 @@ static void create_window(struct client *c, const struct wm_msg *m)
     w->h = m->b > 0 ? m->b : (work_bottom() - work_top()) * 3 / 4;
     w->fixed = (m->flags & WMF_FIXED_SIZE) != 0;
     w->fullscreen = (m->flags & WMF_FULLSCREEN) != 0;   /* ধাপ ৩৬ঝ */
+    if (!w->fixed && !w->fullscreen && !(m->flags & WMF_CENTER) && !(m->c >= 0 && m->d >= 0))
+        geo_key(w->geokey, sizeof(w->geokey), c, w->title, m->a, m->b);   /* ধাপ ৩৮ঞ */
     if (w->fullscreen) {
         w->x = 0; w->y = 0; w->w = W; w->h = H; w->fixed = 1;
     } else if (m->c >= 0 && m->d >= 0) {
@@ -329,6 +403,18 @@ static void create_window(struct client *c, const struct wm_msg *m)
         if ((m->flags & WMF_CENTER) || w->x + w->w > W - 10) {
             w->x = (W - w->w) / 2;
             w->y = work_top() + (work_bottom() - work_top() - w->h - TITLE_H) / 2 + TITLE_H;
+        }
+    }
+    if (w->geokey[0]) {                          /* ধাপ ৩৮ঞ: আগের বারের মাপ আর জায়গা */
+        int gx, gy, gw, gh, gm, k2;
+        if (geo_load(w->geokey, &gx, &gy, &gw, &gh, &gm)) {
+            if (gw > W - 2 * BORDER) gw = W - 2 * BORDER;
+            if (gh > work_bottom() - work_top() - TITLE_H - 2 * BORDER) gh = work_bottom() - work_top() - TITLE_H - 2 * BORDER;
+            w->w = gw; w->h = gh; w->x = gx; w->y = gy;
+            for (k2 = 0; k2 < MAXWIN; k2++)        /* একই প্রোগ্রামের আরেকটা খোলা — একটু সরে */
+                if (wins[k2].used && &wins[k2] != w && !strcmp(wins[k2].geokey, w->geokey) &&
+                    abs(wins[k2].x - w->x) < 8 && abs(wins[k2].y - w->y) < 8) { w->x += 28; w->y += 28; k2 = -1; }
+            geo_max = gm;
         }
     }
     if (!w->fullscreen) clamp_window(w);
@@ -367,6 +453,7 @@ static void create_window(struct client *c, const struct wm_msg *m)
     zorder[nz++] = idx;
     send_msg(c, WM_CREATED, (uint32_t)w->id, w->w, w->h, W, H, 0, w->shm);
     set_focus(idx);
+    if (geo_max) toggle_max(idx);                /* ধাপ ৩৮ঞ: আগের বার বড় করা ছিল */
 }
 
 static int find_win(struct client *c, uint32_t id)
@@ -384,6 +471,7 @@ static void handle_msg(struct client *c, const struct wm_msg *m)
     switch (m->type) {
     case WM_HELLO:
         c->pid = m->a;
+        snprintf(c->prog, sizeof(c->prog), "%.31s", m->text);   /* ধাপ ৩৮ঞ */
         break;
     case WM_CREATE:
         create_window(c, m);
@@ -433,12 +521,33 @@ static void handle_msg(struct client *c, const struct wm_msg *m)
                 if (w->x < BORDER) w->x = BORDER;
                 damage_window(w);
             }
-            send_msg(c, WM_RESIZE, (uint32_t)w->id, w->w, w->h, 0, 0, 0, NULL);   /* আসল মাপ */
+            send_msg(c, WM_RESIZE, (uint32_t)w->id, w->w, w->h, w->maximized, 0, 0, NULL);   /* আসল মাপ (৩৮ঞ: c = বড়) */
         }
         break;
     case WM_DRAG_START:                              /* ধাপ ৩৩ঞ: অ্যাপ টানা শুরু করল */
         i = find_win(c, m->win);
         if (i >= 0) dnd_begin(i, -1, m->text);
+        break;
+    case WM_CTITLE:                                  /* ধাপ ৩৮ঞ: শিরোনাম-ফিতা অ্যাপের — জায়গাটা অ্যাপকে দেওয়া */
+        i = find_win(c, m->win);
+        if (i >= 0 && !wins[i].fullscreen && wins[i].ctitle != (m->a != 0)) {
+            struct window *w = &wins[i];
+            int d = m->a ? TITLE_H : -TITLE_H;
+            damage_window(w);
+            w->ctitle = m->a != 0;
+            w->y -= d; w->h += d;
+            if (w->maximized) { w->sy -= d; w->sh += d; }
+            damage_window(w);
+            send_msg(c, WM_RESIZE, (uint32_t)w->id, w->w, w->h, w->maximized, 0, 0, NULL);
+        }
+        break;
+    case WM_WINACT:                                  /* ধাপ ৩৮ঞ: অ্যাপের আঁকা ফিতা থেকে — সরানো, ছোট, বড়, বন্ধ */
+        i = find_win(c, m->win);
+        if (i < 0) break;
+        if (m->a == WMA_MOVE) winact_move(i);
+        else if (m->a == WMA_MIN) minimize(i);
+        else if (m->a == WMA_MAX) toggle_max(i);
+        else if (m->a == WMA_CLOSE) request_close(i);
         break;
     }
 }
@@ -1294,7 +1403,12 @@ static int icon_at(int px, int py)
 /* ধাপ ৩৬চ: ফাইল/ফোল্ডার ধরন অনুযায়ী খোলা (আগে launch_icon-এর ভেতরে ছিল; এখন খোঁজার প্যানেলও ব্যবহার করে) */
 static void open_by_type(const char *path, int isdir, int isimage)
 {
-    char cmd[480];
+    char cmd[480], prog[200];
+    if (!isdir && ui_assoc_get(path, prog, sizeof(prog))) {   /* ধাপ ৩৮ঞ: ইউজারের পছন্দ / /etc/rozopen.conf */
+        snprintf(cmd, sizeof(cmd), "%s '%s'", prog, path);
+        spawn(cmd);
+        return;
+    }
     /* ধাপ ২৮ঘ: লেখার ফাইল (.txt .md .log .conf .ini .csv) Notepad-এ, বাকি Code-এ */
     {
         const char *dot = strrchr(path, '.');
@@ -1459,7 +1573,8 @@ enum { CX_NEWTEXT = 1, CX_NEWFOLDER, CX_ADDICON, CX_WALLPAPER, CX_SETTINGS, CX_R
        CX_DELETE,                                                     /* ধাপ ২৪ক */
        CX_CUT, CX_COPY, CX_PASTE, CX_PASTE_IN, CX_RENAME,             /* ধাপ ২৮ক */
        CX_NEWMENU, CX_NEWC, CX_NEWCPP, CX_NEWRWD, CX_NEWHTML,        /* ধাপ ৩৩গ: New ▸ */
-       CX_PROPS, CX_SELALL };                                         /* ধাপ ৩৮ঘ */
+       CX_PROPS, CX_SELALL,                                           /* ধাপ ৩৮ঘ */
+       CX_OPENWITH };                                                 /* ধাপ ৩৮ঞ */
 struct ctxitem { const char *label; int id; };
 static const struct ctxitem ctx_desktop[] = {
     { "New", CX_NEWMENU }, { "-", 0 },                         /* ধাপ ৩৩গ: পাশে খোলে (ctx_new) */
@@ -1470,7 +1585,8 @@ static const struct ctxitem ctx_desktop[] = {
 static const struct ctxitem ctx_builtin[] = { { "Open", CX_OPEN } };
 static const struct ctxitem ctx_app[] = { { "Open", CX_OPEN }, { "Remove from desktop", CX_REMOVE } };
 /* ধাপ ২৮ক: নিজের ফাইল/ফোল্ডারে Cut, Copy, Paste (ফোল্ডারের ভেতরে), Rename... */
-static const struct ctxitem ctx_file[] = { { "Open", CX_OPEN }, { "Show in Files", CX_SHOWFILES }, { "-", 0 },
+static const struct ctxitem ctx_file[] = { { "Open", CX_OPEN }, { "Open with...", CX_OPENWITH },   /* ৩৮ঞ */
+                                           { "Show in Files", CX_SHOWFILES }, { "-", 0 },
                                            { "Cut", CX_CUT }, { "Copy", CX_COPY }, { "-", 0 },
                                            { "Rename...", CX_RENAME }, { "Delete...", CX_DELETE },
                                            { "-", 0 }, { "Properties", CX_PROPS } };          /* ৩৮ঘ */
@@ -1555,7 +1671,7 @@ static void ctx_show(int x, int y, int icon)
         const struct uicon *u = &uicons[icon - NICONS];
         const struct ctxitem *src = u->kind == UK_APP ? ctx_app : u->kind == UK_DIR ? ctx_dir :
                                     u->kind == UK_LOCKED ? ctx_locked : ctx_file;
-        int n = u->kind == UK_APP ? 2 : u->kind == UK_DIR ? 12 : u->kind == UK_LOCKED ? 8 : 10;   /* ২৪ক Delete, ২৮ক Cut/Copy/..., ৩৮ঘ Properties */
+        int n = u->kind == UK_APP ? 2 : u->kind == UK_DIR ? 12 : u->kind == UK_LOCKED ? 8 : 11;   /* ২৪ক Delete, ২৮ক Cut/Copy/..., ৩৮ঘ Properties, ৩৮ঞ Open with */
         memcpy(ctx_dyn, src, sizeof(ctx_dyn[0]) * (size_t)n);
         if (src[n - 1].label[0] != '-') { ctx_dyn[n].label = "-"; ctx_dyn[n++].id = 0; }
         ctx_dyn[n].label = u->hidden ? "Unhide" : "Hide";
@@ -1762,6 +1878,9 @@ static void ctx_do(int id)
         if (ic >= NICONS && uicons[ic - NICONS].kind == UK_APP) unlink(uicons[ic - NICONS].path);
         break;
     case CX_SHOWFILES: spawn("files '" DESKTOP_DIR "'"); break;
+    case CX_OPENWITH:                            /* ধাপ ৩৮ঞ: কোন প্রোগ্রামে খুলবে — Files-এর জানালা */
+        if (ic >= NICONS) { snprintf(cmd, sizeof(cmd), "files --openwith '%s'", uicons[ic - NICONS].path); spawn(cmd); }
+        break;
     case CX_LOCK:                                /* ধাপ ১৯ছ */
     case CX_UNLOCK:
         if (ic >= NICONS) {
@@ -2015,16 +2134,16 @@ static void draw_window_modern(int idx)
         const char *img;
         char kind;
         win_icon(w->title, &img, &kind);
-        ui_draw_icon(S, w->x + 6, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, 16, img, kind);
+        if (!w->ctitle) ui_draw_icon(S, w->x + 6, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, 16, img, kind);
     }
-    {
+    if (!w->ctitle) {                            /* ধাপ ৩৮ঞ: অ্যাপ-আঁকা ফিতায় rozwm-এর লেখা/বোতাম নয় */
         char t[64];
         int maxc = (w->w - 30 - 3 * 34 - 8) / 8;
         if (maxc < 0) maxc = 0;
         snprintf(t, sizeof(t), "%.*s", maxc > 63 ? 63 : maxc, w->title);
         gfx_text(S, NULL, w->x + 30, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, t, active ? T->text : T->text_dim);
     }
-    for (b = 0; b < 3; b++) {
+    for (b = 0; b < 3 && !w->ctitle; b++) {
         int bx, by, bw, bh, hover;
         title_button_rect(w, b, &bx, &by, &bw, &bh);
         hover = mx >= bx && mx < bx + bw && my >= by && my < by + bh;
@@ -2049,22 +2168,22 @@ static void draw_window(int idx)
     /* ফ্রেম: বাইরের 3D ধার + মুখ */
     ui_panel(S, ox, oy, ow, oh, T->face, 1);
     /* শিরোনাম-ফিতা */
-    gfx_gradient_v(S, w->x, w->y - TITLE_H, w->w, TITLE_H - 2,
+    if (!w->ctitle) gfx_gradient_v(S, w->x, w->y - TITLE_H, w->w, TITLE_H - 2,
                    active ? T->title_a1 : T->title_i1, active ? T->title_a2 : T->title_i2);
-    {                                            /* ধাপ ২৭ক-২: প্রোগ্রামের নিজের আইকন (taskbar-এর মতো) */
+    if (!w->ctitle) {                            /* ধাপ ২৭ক-২: প্রোগ্রামের নিজের আইকন (taskbar-এর মতো) */
         const char *img;
         char kind;
         win_icon(w->title, &img, &kind);
         ui_draw_icon(S, w->x + 4, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, 16, img, kind);
     }
-    {
+    if (!w->ctitle) {
         char t[64];
         int maxc = (w->w - 24 - 3 * 24 - 8) / 8;
         if (maxc < 0) maxc = 0;
         snprintf(t, sizeof(t), "%.*s", maxc > 63 ? 63 : maxc, w->title);
         gfx_text(S, NULL, w->x + 26, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, t, active ? GFX_WHITE : T->text_dim);
     }
-    for (b = 0; b < 3; b++) {
+    for (b = 0; b < 3 && !w->ctitle; b++) {
         int bx, by, bw, bh, hover;
         title_button_rect(w, b, &bx, &by, &bw, &bh);
         hover = mx >= bx && mx < bx + bw && my >= by && my < by + bh;
@@ -3415,13 +3534,47 @@ static void toggle_max(int idx)
     } else {
         w->sx = w->x; w->sy = w->y; w->sw = w->w; w->sh = w->h;
         w->x = BORDER;
-        w->y = work_top() + TITLE_H + BORDER;
+        w->y = work_top() + TH(w) + BORDER;
         w->w = W - 2 * BORDER;
         w->h = work_bottom() - w->y - BORDER;
         w->maximized = 1;
     }
     damage_window(w);
-    send_msg(w->cl, WM_RESIZE, (uint32_t)w->id, w->w, w->h, 0, 0, 0, NULL);
+    send_msg(w->cl, WM_RESIZE, (uint32_t)w->id, w->w, w->h, w->maximized, 0, 0, NULL);   /* ৩৮ঞ: c = বড় করা */
+}
+
+/* ধাপ ৩৮ঞ: অ্যাপের আঁকা শিরোনাম-ফিতা টানা — বড় অবস্থায় আগের মাপে ফিরে কার্সরের নিচে, তারপর সাধারণ সরানো */
+/* ধাপ ৩৮ঞ: app-আঁকা শিরোনাম টানা। প্রথম চাপে rozwm টানা ধরে নেয়, তাই app দুবার-চাপ দেখে না —
+ * দুবার-চাপ (৪৫০ ms, ৬ px-এর মধ্যে) এখানেই ধরা হয়। বড় জানালা চাপেই ছোট হয় না, ৪ px সরালে তবে। */
+static int wa_last_win = -1, wa_sx, wa_sy;
+static unsigned press_seq, wa_seq;               /* একই চাপে দুবার WA_MOVE এলে দুবার-চাপ নয় */
+static long wa_last_t;
+static void winact_unmax_drag(int i)
+{
+    struct window *w = &wins[i];
+    int fx = w->w ? (mx - w->x) * 1000 / w->w : 500;
+    toggle_max(i);
+    damage_window(w);
+    w->x = mx - w->w * fx / 1000;
+    w->y = my - 12;
+    clamp_window(w);
+    damage_window(w);
+    drag_dx = mx - w->x;
+    drag_dy = my - w->y;
+}
+
+static void winact_move(int i)
+{
+    struct window *w = &wins[i];
+    long t = now_ms();
+    if (wa_last_win == wins[i].id && press_seq == wa_seq) return;   /* একই চাপ */
+    if (wa_last_win == wins[i].id && t - wa_last_t < 450 && abs(mx - wa_sx) < 6 && abs(my - wa_sy) < 6) {
+        wa_last_t = 0; wa_seq = press_seq;       /* একই চাপের পরের WA_MOVE উপেক্ষা */
+        if (!w->fixed) toggle_max(i);
+        return;
+    }
+    wa_last_win = wins[i].id; wa_last_t = t; wa_sx = mx; wa_sy = my; wa_seq = press_seq;
+    if (mbuttons & 1) { drag = DRAG_MOVE; drag_win = i; drag_dx = mx - w->x; drag_dy = my - w->y; }
 }
 
 static void minimize(int idx)
@@ -4008,6 +4161,7 @@ static void mouse_event(const gfx_event *ev)
     if (ev->type == GFX_EV_MOUSE_MOVE || ev->type == GFX_EV_MOUSE_DOWN || ev->type == GFX_EV_MOUSE_UP) {
         mx = ev->x; my = ev->y;
     }
+    if ((ev->buttons & 1) && !(mbuttons & 1)) press_seq++;   /* ধাপ ৩৮ঞ: বাম চাপ গোনা */
     mbuttons = ev->buttons;
     if ((idx = fs_window()) >= 0) {             /* ধাপ ৩৬ঝ: পুরো-পর্দার জানালা সব মাউস পায় */
         send_mouse(idx, ev->type, ev->type == GFX_EV_MOUSE_WHEEL ? ev->wheel : ev->button);
@@ -4103,6 +4257,11 @@ static void mouse_event(const gfx_event *ev)
         struct window *w = &wins[drag_win];
         if (ev->type == GFX_EV_MOUSE_MOVE) {
             if (drag == DRAG_MOVE) {
+                if (w->maximized) {              /* ধাপ ৩৮ঞ: বড় জানালা — সরালে তবে ছোট */
+                    if (w->fixed || (abs(mx - wa_sx) < 4 && abs(my - wa_sy) < 4)) return;
+                    winact_unmax_drag(drag_win);
+                    wa_last_win = -1;
+                }
                 damage_window(w);
                 w->x = mx - drag_dx;
                 w->y = my - drag_dy;
@@ -4231,7 +4390,7 @@ static void mouse_event(const gfx_event *ev)
             for (b = 0; b < 3; b++) {
                 int bx, by, bw, bh;
                 title_button_rect(w, b, &bx, &by, &bw, &bh);
-                if (mx >= bx && mx < bx + bw && my >= by && my < by + bh) {
+                if (!w->ctitle && mx >= bx && mx < bx + bw && my >= by && my < by + bh) {   /* ৩৮ঞ */
                     drag = DRAG_TBUTTON; drag_win = idx; drag_btn = b;
                     damage_window(w);
                     return;
@@ -4243,7 +4402,7 @@ static void mouse_event(const gfx_event *ev)
                 drag_dy = my - w->y - w->h;
                 return;
             }
-            if (my < w->y && my >= w->y - TITLE_H) {
+            if (my < w->y && my >= w->y - TH(w)) {
                 if (dbl) { toggle_max(idx); return; }
                 if (!w->maximized) { drag = DRAG_MOVE; drag_win = idx; drag_dx = mx - w->x; drag_dy = my - w->y; }
                 return;

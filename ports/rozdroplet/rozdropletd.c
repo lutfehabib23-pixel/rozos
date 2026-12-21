@@ -59,6 +59,7 @@ typedef struct {
     uint32_t ip;                    /* network order */
     uint16_t port;
     long last_seen;                 /* খোঁজার প্যাকেট (ms) */
+    long seen_at;                   /* rozOS ধাপ ৩৮ঞ (1.3.0): শেষ দেখা — ঘড়ির সময় (সেকেন্ড), `seen` ফাইলে থাকে */
     int conn;                       /* -1 = নেই */
     int unread;
     long last_try;                  /* শেষ connect চেষ্টা */
@@ -230,6 +231,16 @@ static void save_peers(void)
             fprintf(f, "%s\t%d\t%s\n", hx, peers[i].trusted, peers[i].name);
         }
     if (fclose(f) == 0) rename(tmp, p);
+    /* 1.3.0: শেষ দেখার সময় আলাদা ফাইলে (peers-এর পুরনো ধাঁচ বদলায় না) — "pubhex<TAB>সেকেন্ড" */
+    path_of(p, sizeof(p), "seen");
+    snprintf(tmp, sizeof(tmp), "%s.tmp", p);
+    if ((f = fopen(tmp, "w")) == NULL) return;
+    for (i = 0; i < MAXPEERS; i++)
+        if (peers[i].used && peers[i].have_pub) {
+            dl_hex(peers[i].pub, 32, hx);
+            fprintf(f, "%s\t%ld\n", hx, peers[i].seen_at);
+        }
+    if (fclose(f) == 0) rename(tmp, p);
 }
 
 static void update_samename(void)
@@ -284,8 +295,20 @@ static void load_peers(void)
         compute_id(peers[i].pub, peers[i].id);
         peers[i].trusted = atoi(t1 + 1) ? 1 : 0;
         snprintf(peers[i].name, sizeof(peers[i].name), "%s", t2 + 1);
+        peers[i].seen_at = (long)time(NULL);     /* 1.3.0: `seen` ফাইলে না থাকলে আজ থেকে গোনা */
     }
     fclose(f);
+    path_of(p, sizeof(p), "seen");
+    if ((f = fopen(p, "r")) != NULL) {
+        while (fgets(line, sizeof(line), f)) {
+            uint8_t pub[32];
+            int i;
+            if (strlen(line) < 66 || line[64] != '\t' || dl_unhex(line, pub, 32) < 0) continue;
+            for (i = 0; i < MAXPEERS; i++)
+                if (peers[i].used && peers[i].have_pub && !memcmp(peers[i].pub, pub, 32)) peers[i].seen_at = atol(line + 65);
+        }
+        fclose(f);
+    }
     update_samename();
 }
 
@@ -852,6 +875,46 @@ static void send_announce(uint32_t to, int ask)
     sendto(ufd, b, o, 0, (struct sockaddr *)&a, sizeof(a));
 }
 
+static int has_pending(const uint8_t id[16]);
+
+/* 1.3.0 (rozOS ধাপ ৩৮ঞ): চুপ যন্ত্র তালিকা থেকে সরানো — যার সাথে কখনো কথা হয়নি (মেলানো নয়, ইতিহাস নেই)
+ * সে ১০ মিনিট না দেখা গেলে; যার সাথে কথা হয়েছে বা মেলানো, সে ৩০ দিন না দেখা গেলে। ইতিহাস মোছে না —
+ * আবার দেখা দিলে নতুন হিসেবে আসে, ইতিহাস ফিরে পায়। সংযুক্ত বা পাঠানোর-বাকি যন্ত্র কখনো নয়। */
+#define PRUNE_NEW_SEC   (10 * 60)
+#define PRUNE_KNOWN_SEC (30L * 24 * 3600)
+static int peer_talked(const peer *p)
+{
+    char path[520], hx[33];
+    if (p->trusted) return 1;
+    dl_hex(p->id, 16, hx);
+    snprintf(path, sizeof(path), "%s/history/%s.log", dir, hx);
+    return access(path, F_OK) == 0;
+}
+
+static void prune_peers(void)
+{
+    long now = (long)time(NULL), t = now_ms();
+    int i, gone = 0;
+    for (i = 0; i < MAXPEERS; i++) {
+        peer *p = &peers[i];
+        long quiet;
+        if (!p->used || p->conn >= 0 || has_pending(p->id)) continue;
+        if (!p->seen_at) p->seen_at = now - (t - p->last_seen) / 1000;
+        quiet = now - p->seen_at;
+        if (t - p->last_seen < 20000) continue;  /* এখনো খোঁজায় আসছে */
+        if (quiet > (peer_talked(p) ? PRUNE_KNOWN_SEC : PRUNE_NEW_SEC)) {
+            char hx[33];
+            peer_hex(p, hx);
+            logf_("forgetting %s (%s): not seen for %ld minutes", p->name, hx, quiet / 60);
+            BROADCAST("PEERDOWN\t%s\t%s", hx, p->name);
+            memset(p, 0, sizeof(*p));
+            gone++;
+        }
+    }
+    save_peers();                                /* শেষ দেখার সময়ও লেখা */
+    if (gone) update_samename();
+}
+
 static int has_pending(const uint8_t id[16])
 {
     int i;
@@ -884,6 +947,7 @@ static void udp_readable(void)
     p->ip = a.sin_addr.s_addr;
     p->port = (uint16_t)((b[6] << 8) | b[7]);
     p->last_seen = now_ms();
+    p->seen_at = (long)time(NULL);                  /* 1.3.0 */
     if (!p->have_pub || !p->trusted) {              /* মেলানো যন্ত্রের নাম handshake-এর HELLO থেকে */
         memcpy(p->name, b + 25, (size_t)nl);
         p->name[nl] = 0;
@@ -1590,7 +1654,7 @@ static int open_sockets(void)
 int main(int argc, char **argv)
 {
     const char *e;
-    long last_ann = 0;
+    long last_ann = 0, last_prune = 0;   /* 1.3.0 */
     int i;
     int verbose = argc > 1 && !strcmp(argv[1], "-v");
     if (argc > 1 && !verbose) {
@@ -1667,6 +1731,7 @@ int main(int argc, char **argv)
         }
         t = now_ms();
         panel_update(0);
+        if (t - last_prune >= 60000) { prune_peers(); last_prune = t; }   /* 1.3.0: মিনিটে একবার */
         if (t - last_ann >= 5000) {                     /* ৫ সেকেন্ডে একবার জানানো */
             send_announce(bcast_addr, 0);
             last_ann = t;

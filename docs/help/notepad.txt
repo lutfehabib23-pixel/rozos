@@ -73,3 +73,8 @@ Turn it off with View > Remember open tabs; then closing asks
 "Save changes?" as before. File menu: the last 8 files; "Clear recent
 list" empties it.
 Source: /usr/src/gfx/notepad.c
+
+== Phase 38j ==
+The tabs are in the title bar. Drag the free part of the bar to move the
+window, double-click it to maximize. Every window remembers its size and
+place ([[rozwm]]).

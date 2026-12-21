@@ -75,6 +75,17 @@ int  gfx_windowed(void);           /* 1 = rozwm-এর উইন্ডোতে 
 void gfx_set_title(const char *title);
 /* ধাপ ৩২ক: জানালার মাপ বদলাতে বলা (rozwm পর্দায় আঁটিয়ে GFX_EV_RESIZE পাঠায়); 0 = গেছে, −1 = জানালা নয় */
 int  gfx_set_size(int w, int h);
+/* ধাপ ৩৮ঞ: শিরোনাম-ফিতা অ্যাপ নিজে আঁকে (ট্যাব + — □ ✕) — rozwm তখন ফিতা আঁকে না আর জানালা ওপরে
+ * ফিতার সমান বাড়ে (GFX_EV_RESIZE আসে)। gfx_window_action: GFX_WA_MOVE (চাপা অবস্থায় টেনে সরানো শুরু),
+ * GFX_WA_MIN, GFX_WA_MAX (বড় / আগের মাপ), GFX_WA_CLOSE ([X]-এর মতো — GFX_EV_CLOSE আসে)।
+ * gfx_window_maximized: এখন বড় করা কিনা। rozui-র ui_caption() এগুলো দিয়ে — □ ✕ আঁকে। */
+#define GFX_WA_MOVE  1
+#define GFX_WA_MIN   2
+#define GFX_WA_MAX   3
+#define GFX_WA_CLOSE 4
+int  gfx_custom_title(int on);
+int  gfx_window_action(int act);
+int  gfx_window_maximized(void);
 /* ধাপ ১৪খ: GFX_EV_CLOSE পেয়ে যদি আগে প্রশ্ন করো ("Save changes?"), এটা ডাকো — নইলে
  * rozwm ৩ সেকেন্ড পরে প্রোগ্রাম বন্ধ করে দেয়। পরে নিজে gfx_quit()/exit করো। */
 void gfx_keep_open(void);

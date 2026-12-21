@@ -2304,7 +2304,7 @@ static void frame(void)
     gfx_fill_rect(s, 0, 0, W, TAB_H, c_strip(t));
     ui_draw_icon(s, 12, (TAB_H - 16) / 2 + 2, 16, "notepad", 'e');
     {
-        int x0 = 40, avail = W - x0 - 48, tw = ntab ? avail / ntab : avail, plus_x, ttop = 6, th = TAB_H - 6;
+        int x0 = 40, avail = W - x0 - 48 - UI_CAPTION_W, tw = ntab ? avail / ntab : avail, plus_x, ttop = 6, th = TAB_H - 6;   /* ৩৮ঞ: ডানে — □ ✕ */
         if (tw > 240) tw = 240;
         if (tw < 120) tw = 120;
         if (avail < tw) avail = tw;
@@ -2341,13 +2341,15 @@ static void frame(void)
         gfx_reset_clip(s);
         /* + (নতুন ট্যাব) — শেষ ট্যাবের ঠিক পরে */
         plus_x = x0 + ntab * tw - tab_off + 6;
-        if (plus_x > W - 42) plus_x = W - 42;
+        if (plus_x > W - 42 - UI_CAPTION_W) plus_x = W - 42 - UI_CAPTION_W;
         if (tb_button(plus_x, ttop + 4, 34, th - 10, 0)) { action(A_NEW); d = D(); }
         {
             int px = plus_x + 17, py = ttop + 4 + (th - 10) / 2;
             gfx_hline(s, px - 6, py, 13, t->text);
             gfx_vline(s, px, py - 6, 13, t->text);
         }
+        /* ধাপ ৩৮ঞ: ট্যাব জানালার শিরোনাম-ফিতাতেই (Windows 11) — ফাঁকা জায়গা টানলে সরে, ডাবল-ক্লিকে বড়; ডানে — □ ✕ */
+        ui_caption(&U, plus_x + 40, W - UI_CAPTION_W - plus_x - 40, 0, TAB_H);
     }
     if (!d) return;
 
@@ -2838,6 +2840,7 @@ int main(int argc, char **argv)
         return 1;
     }
     ui_init(&U);
+    gfx_custom_title(1);                         /* ধাপ ৩৮ঞ: শিরোনাম-ফিতায় ট্যাব */
     ui_tab_navigation(&U, 0);                  /* ধাপ ৩৪চ: Tab = লেখায়, উইজেট বদল নয় */
     ui_ask_before_close(&U, 1);
     mono = gfx_font_mono();

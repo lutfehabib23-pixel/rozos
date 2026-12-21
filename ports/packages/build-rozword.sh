@@ -9,7 +9,7 @@
 # ফল: dist/packages/rozword-VERSION.tar.gz আর index.txt (mkpkg.sh)।
 set -euo pipefail
 
-VERSION=1.3.2                 # ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache)
+VERSION=1.3.3                 # rozOS ধাপ ৩৮ঞ: নিজের আইকন (rozword.png)
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozword

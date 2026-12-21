@@ -226,6 +226,18 @@ int ui_popup_menu(const struct ui_menuitem *items, int n, int x, int y);
 int ui_filedlg(const char *title, char *path, int size, int save);
 /* ধাপ ৩৮ঝ: সাম্প্রতিক ফাইলের তালিকায় যোগ ($HOME/.rozrecent — Files-এর Home > Recent) */
 void ui_recent_add(const char *path);
+/* ধাপ ৩৮ঞ: অ্যাপের আঁকা শিরোনাম-ফিতা (gfx_custom_title(1)-এর পরে) — ডানে — □ ✕ আঁকে (y থেকে h উঁচু),
+ * আর [drag_x, drag_x+drag_w) ফাঁকা জায়গা টানলে জানালা সরে, ডাবল-ক্লিকে বড়/আগের মাপ। ফেরত: বোতামগুলোর
+ * বাঁ কিনারা (ট্যাব এর আগে শেষ করো)। */
+#define UI_CAPTION_W 138
+int ui_caption(ui_ctx *u, int drag_x, int drag_w, int y, int h);
+/* ধাপ ৩৮ঞ: কোন ধরনের ফাইল কোন প্রোগ্রামে খুলবে — $HOME/.rozopen (ইউজারের পছন্দ) আগে, তারপর
+ * /etc/rozopen.conf (rozOS-এর ডিফল্ট); প্রতি লাইনে ".ext PROGRAM"। প্রোগ্রাম বসানো না থাকলে বাদ।
+ * ui_assoc_get: পাওয়া গেলে 1 আর prog-এ নাম; ui_assoc_set: prog NULL/"" = ইউজারের পছন্দ মোছা।
+ * ui_assoc_ext: পথ থেকে ছোট-হাতের ".ext" (না থাকলে "") */
+int ui_assoc_get(const char *path, char *prog, int n);
+int ui_assoc_set(const char *ext, const char *prog);
+void ui_assoc_ext(const char *path, char *ext, int n);
 
 /* ---------- সাহায্য (ধাপ ১৪খ) ---------- */
 /* প্রোগ্রাম আলাদা চালানো (অপেক্ষা না করে); dir = কাজের ফোল্ডার (NULL = এখানেই) */

@@ -18,3 +18,11 @@ Phase 18a: rozwm also reads /dev/keyev (every key press and release)
 and sends it to the window in front as WM_RAWKEY - games use it
 ([[rozgame]]); other programs never see it.
 See [[desktop]].
+
+== Window memory (phase 38j) ==
+rozwm remembers the size and place of every program's window (and if it
+was maximized) in /home/.rozwm-windows, written when the window closes.
+Opening the same program again puts it back there; a second copy goes a
+bit lower-right. Delete the file to forget everything.
+Programs may draw their own title bar (Files, Notepad - tabs in the bar):
+gfx_custom_title(1), then ui_caption() draws - [] x and lets you drag.

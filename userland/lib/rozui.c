@@ -607,6 +607,7 @@ static void apply_event(ui_ctx *u, const gfx_event *ev)
         break;
     case GFX_EV_MOUSE_MOVE:
         u->mx = ev->x; u->my = ev->y; u->buttons = ev->buttons;
+        if (ev->buttons) u->mods = ev->mods;     /* ধাপ ৩৮ঞ: টানার সময় Shift (Paint-এ বর্গ/বৃত্ত/সোজা রেখা) */
         break;
     case GFX_EV_MOUSE_DOWN:
         u->mx = ev->x; u->my = ev->y; u->buttons = ev->buttons;
@@ -676,7 +677,8 @@ static void begin_frame(ui_ctx *u, const gfx_event *ev)
     u->now = gfx_ticks_ms();
     u->pressed = u->released = u->rpressed = u->dclick = u->wheel = 0;
     u->drop = 0;                                 /* ধাপ ৩৩ঞ */
-    u->key = u->mods = 0;
+    u->key = 0;
+    if (!u->buttons) u->mods = 0;                /* ধাপ ৩৮ঞ: বোতাম চেপে টানার সময় Shift/Ctrl থাকে (ঘটনা ছাড়া ফ্রেমেও) */
     u->closing = u->resized = 0;
     u->had_input = 0;
     u->id = 0;
@@ -2117,6 +2119,106 @@ int ui_filedlg(const char *title, char *path, int size, int save)
     dlg_close(&d);
     if (answer == 1) ui_recent_add(path);       /* ধাপ ৩৮ঝ: Files-এর Home > Recent */
     return answer;
+}
+
+/* ধাপ ৩৮ঞ: অ্যাপের আঁকা শিরোনাম-ফিতার — □ ✕ আর টেনে সরানো (rozui.h দেখো) */
+int ui_caption(ui_ctx *u, int drag_x, int drag_w, int y, int h)
+{
+    const struct ui_theme *t = ui_theme_get();
+    int bx0 = u->w - UI_CAPTION_W, k, mx2 = gfx_window_maximized();
+    for (k = 0; k < 3; k++) {
+        int bx = bx0 + k * 46, hov = ui_hover(u, bx, y, 46, h), cx = bx + 23, cy = y + h / 2;
+        uint32_t col = t->text;
+        if (hov) gfx_fill_rect(u->s, bx, y, 46, h, k == 2 ? t->close_hover : ((u->buttons & 1) ? t->face_down : t->face_hover));
+        if (hov && k == 2) col = GFX_WHITE;
+        if (k == 0) gfx_hline(u->s, cx - 5, cy, 11, col);
+        else if (k == 1) {
+            if (mx2) { gfx_rect(u->s, cx - 5, cy - 3, 8, 8, col); gfx_hline(u->s, cx - 3, cy - 5, 8, col); gfx_vline(u->s, cx + 5, cy - 5, 8, col); }
+            else gfx_rect(u->s, cx - 5, cy - 5, 10, 10, col);
+        } else { gfx_line(u->s, cx - 5, cy - 5, cx + 5, cy + 5, col); gfx_line(u->s, cx - 5, cy + 5, cx + 5, cy - 5, col); }
+        if (hov && u->pressed) {
+            u->pressed = 0;
+            gfx_window_action(k == 0 ? GFX_WA_MIN : k == 1 ? GFX_WA_MAX : GFX_WA_CLOSE);
+        }
+    }
+    if (drag_w > 0 && ui_hover(u, drag_x, y, drag_w, h) && u->pressed) {
+        u->pressed = 0;
+        gfx_window_action(u->dclick ? GFX_WA_MAX : GFX_WA_MOVE);
+    }
+    return bx0;
+}
+
+/* ধাপ ৩৮ঞ: ফাইলের ধরন → প্রোগ্রাম (rozui.h দেখো) */
+void ui_assoc_ext(const char *path, char *ext, int n)
+{
+    const char *b = strrchr(path, '/'), *d;
+    int i;
+    b = b ? b + 1 : path;
+    d = strrchr(b, '.');
+    if (!d || d == b || n < 2) { if (n > 0) ext[0] = '\0'; return; }
+    for (i = 0; d[i] && i < n - 1; i++) ext[i] = (char)((d[i] >= 'A' && d[i] <= 'Z') ? d[i] + 32 : d[i]);
+    ext[i] = '\0';
+}
+
+static void assoc_user_path(char *out, size_t n)
+{
+    const char *h = getenv("HOME");
+    snprintf(out, n, "%s/.rozopen", h && h[0] ? h : "/home");
+}
+
+static int prog_exists(const char *prog)
+{
+    char p[300];
+    if (prog[0] == '/') return access(prog, X_OK) == 0;
+    snprintf(p, sizeof(p), "/usr/bin/%s", prog);
+    if (access(p, X_OK) == 0) return 1;
+    snprintf(p, sizeof(p), "/bin/%s", prog);
+    return access(p, X_OK) == 0;
+}
+
+static int assoc_lookup(const char *file, const char *ext, char *prog, int n)
+{
+    FILE *f = fopen(file, "r");
+    char line[300], e[40], pr[200];
+    int found = 0;
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0] == '#' || sscanf(line, "%39s %199s", e, pr) != 2) continue;
+        if (!strcmp(e, ext)) { snprintf(prog, (size_t)n, "%s", pr); found = 1; }
+    }
+    fclose(f);
+    return found;
+}
+
+int ui_assoc_get(const char *path, char *prog, int n)
+{
+    char ext[40], up[300];
+    ui_assoc_ext(path, ext, sizeof(ext));
+    if (!ext[0]) return 0;
+    assoc_user_path(up, sizeof(up));
+    if (assoc_lookup(up, ext, prog, n) && prog_exists(prog)) return 1;
+    if (assoc_lookup("/etc/rozopen.conf", ext, prog, n) && prog_exists(prog)) return 1;
+    return 0;
+}
+
+int ui_assoc_set(const char *ext, const char *prog)
+{
+    char up[300], tp[310], line[300], e[40];
+    FILE *in, *out;
+    if (!ext || ext[0] != '.') return -1;
+    assoc_user_path(up, sizeof(up));
+    snprintf(tp, sizeof(tp), "%s.new", up);
+    if ((out = fopen(tp, "w")) == NULL) return -1;
+    if ((in = fopen(up, "r")) != NULL) {
+        while (fgets(line, sizeof(line), in)) {
+            if (sscanf(line, "%39s", e) == 1 && !strcmp(e, ext)) continue;
+            fputs(line, out);
+        }
+        fclose(in);
+    } else fprintf(out, "# rozOS: your own \"open with\" choices (.ext PROGRAM) - Files writes this; help files\n");
+    if (prog && prog[0]) fprintf(out, "%s %s\n", ext, prog);
+    fclose(out);
+    return rename(tp, up);
 }
 
 /* ধাপ ৩৮ঝ: সাম্প্রতিক ফাইল — $HOME/.rozrecent, প্রতি লাইনে "UNIXTIME<TAB>PATH", নতুনটা ওপরে, ৬০টা পর্যন্ত,

@@ -110,3 +110,10 @@ The clock and the date always stay. Saved in ~/.config/autostart-disabled
 Tab reaches the list of pages on the left (a frame shows it). There:
 Up / Down (Home / End) switch the page, Right or Enter jumps into the page,
 Tab / Shift+Tab go to the next / previous control as before.
+
+== Default apps (phase 38j) ==
+Which program opens which kind of file (.txt, .c, .png, ...). Your own
+choices come first ("your choice", Reset puts the rozOS default back);
+"Reset all mine" forgets all of them. Change one in Files: right-click >
+Open with... > "Always use this app". Scroll with the wheel or the bar.
+`settings defaultapps` opens this page.

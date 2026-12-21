@@ -52,10 +52,10 @@
 #define MAXAPP      96
 #define MAXROW      256         /* ধাপ ৩৬ভ: ১২৮ → ২৫৬ (কার্নেলের PROC_MAX ২৫৬) */
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_COUNT };   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_DEFAPPS, S_COUNT };   /* ৩৮ঞ Default apps */   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
                                                "Network", "WiFi", "Bluetooth", "Fonts", "Date & Time", "Appearance",
-                                               "Startup apps" };
+                                               "Startup apps", "Default apps" };
 static int section, nav_top;
 static char status[200];
 
@@ -1859,6 +1859,97 @@ static void page_startup(ui_ctx *u, int x, int y, int w, int h)
     if (ui_do_button(u, x, y + h - 46, 100, 26, "Refresh")) { read_startapps(); snprintf(status, sizeof(status), "%d startup programs", nsapps); }
 }
 
+/* ================= ধাপ ৩৮ঞ: Default apps — কোন ধরনের ফাইল কোন প্রোগ্রামে খোলে =================
+ * rozOS-এর ডিফল্ট /etc/rozopen.conf; ইউজারের নিজের পছন্দ ~/.rozopen (Files > Open with... > "Always use
+ * this app")। এখানে সব ধরন দেখা যায়; ইউজারের পছন্দ মুছলে (Reset) আবার rozOS-এর ডিফল্ট। */
+struct defapp { char ext[32], prog[64]; int mine; };
+static struct defapp dapps[200];
+static int ndapps, dapps_read, dapps_top;
+
+static void read_defapps(void)
+{
+    const char *files[2] = { "/etc/rozopen.conf", NULL };
+    char up[300], line[300], e[32], pr[64];
+    int f2, k;
+    const char *h = getenv("HOME");
+    snprintf(up, sizeof(up), "%s/.rozopen", h && h[0] ? h : "/home");
+    files[1] = up;
+    ndapps = 0;
+    for (f2 = 0; f2 < 2; f2++) {
+        FILE *f = fopen(files[f2], "r");
+        while (f && fgets(line, sizeof(line), f)) {
+            if (line[0] == '#' || sscanf(line, "%31s %63s", e, pr) != 2) continue;
+            for (k = 0; k < ndapps; k++) if (!strcmp(dapps[k].ext, e)) break;
+            if (k == ndapps) { if (ndapps >= 200) break; ndapps++; }
+            snprintf(dapps[k].ext, sizeof(dapps[k].ext), "%s", e);
+            snprintf(dapps[k].prog, sizeof(dapps[k].prog), "%s", pr);
+            dapps[k].mine = f2 == 1;
+        }
+        if (f) fclose(f);
+    }
+    {                                            /* ধাপ ৩৮ঞ: ব্যবহারকারীর নিজের বাছাই আগে (ক্রম ঠিক রেখে) */
+        int a, b;
+        for (a = 1; a < ndapps; a++)
+            for (b = a; b > 0 && dapps[b].mine && !dapps[b - 1].mine; b--) {
+                struct defapp t = dapps[b]; dapps[b] = dapps[b - 1]; dapps[b - 1] = t;
+            }
+    }
+    dapps_read = 1;
+}
+
+static void page_defapps(ui_ctx *u, int x, int y, int w, int h)
+{
+    const struct ui_theme *T = ui_theme_get();
+    int i, ly = y + 74, rowh = 30, vis, nmine = 0;
+    if (!dapps_read) read_defapps();
+    ui_label(u->s, x, y + 4, "Which program opens which kind of file", T->text);
+    ui_label(u->s, x, y + 26, "Change: right-click a file in Files > Open with... > tick \"Always use this app\".", T->text_dim);
+    ui_label(u->s, x, y + 46, "Yours are marked; Reset gives that kind back to the rozOS default.", T->text_dim);
+    vis = (h - (ly - y) - 44) / rowh;
+    if (vis < 1) vis = 1;
+    if (u->wheel && ui_hover(u, x, ly, w, vis * rowh)) dapps_top += u->wheel;
+    if (dapps_top > ndapps - vis) dapps_top = ndapps - vis;
+    if (dapps_top < 0) dapps_top = 0;
+    for (i = 0; i < ndapps; i++) if (dapps[i].mine) nmine++;
+    for (i = dapps_top; i < ndapps && i < dapps_top + vis; i++) {
+        int ry = ly + (i - dapps_top) * rowh;
+        if (i > dapps_top) gfx_fill_rect(u->s, x, ry - 3, w - 10, 1, T->face_hover);
+        ui_label(u->s, x + 4, ry + 3, dapps[i].ext, T->text);
+        ui_label(u->s, x + 110, ry + 3, dapps[i].prog, dapps[i].mine ? T->accent : T->text);
+        ui_label(u->s, x + 300, ry + 3, dapps[i].mine ? "your choice" : "rozOS default", T->text_dim);
+        if (dapps[i].mine && ui_do_button(u, x + w - 100, ry, 80, 24, "Reset")) {
+            ui_assoc_set(dapps[i].ext, NULL);
+            snprintf(status, sizeof(status), "%s files open with the rozOS default again", dapps[i].ext);
+            read_defapps();
+            break;
+        }
+    }
+    if (ndapps > vis) {                          /* পাশে স্ক্রলবার — চাকা বা টেনে */
+        int sh = vis * rowh - 6, th = sh * vis / ndapps, ty;
+        if (th < 20) th = 20;
+        if (u->buttons && ui_hover(u, x + w - 18, ly - 3, 16, sh)) {
+            dapps_top = (u->my - ly - th / 2) * (ndapps - vis) / (sh - th > 0 ? sh - th : 1);
+            if (dapps_top < 0) dapps_top = 0;
+            if (dapps_top > ndapps - vis) dapps_top = ndapps - vis;
+        }
+        ty = ly - 3 + (sh - th) * dapps_top / (ndapps - vis);
+        gfx_fill_rect(u->s, x + w - 12, ly - 3, 6, sh, T->face);
+        gfx_fill_rect(u->s, x + w - 12, ty, 6, th, T->text_dim);
+    }
+    if (ui_do_button(u, x, y + h - 46, 100, 26, "Refresh")) { read_defapps(); snprintf(status, sizeof(status), "%d file types", ndapps); }
+    if (nmine && ui_do_button(u, x + 110, y + h - 46, 150, 26, "Reset all mine")) {
+        const char *hm = getenv("HOME");
+        char up[300];
+        if (ui_msgbox("Default apps", "Forget all your own choices?\nEvery kind of file opens with the rozOS default again.",
+                      UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) {
+            snprintf(up, sizeof(up), "%s/.rozopen", hm && hm[0] ? hm : "/home");
+            unlink(up);
+            read_defapps();
+            snprintf(status, sizeof(status), "All file types open with the rozOS defaults");
+        }
+    }
+}
+
 /* ================= main ================= */
 
 int main(int argc, char **argv)
@@ -1867,7 +1958,7 @@ int main(int argc, char **argv)
     int i;
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
-                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup" };
+                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup", "defaultapps" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -1904,6 +1995,7 @@ int main(int argc, char **argv)
         case S_TIME: page_time(&ui, px, py, pw, ph); break;
         case S_APPEAR: page_appearance(&ui, px, py, pw, ph); break;
         case S_START: page_startup(&ui, px, py, pw, ph); break;
+        case S_DEFAPPS: page_defapps(&ui, px, py, pw, ph); break;   /* ধাপ ৩৮ঞ */
         }
         ui_statusbar(ui.s, 0, H - 26, W, 26, status);
         /* লেখার ঘর কী নিলে ui.key = 0 হয়ে যায় — তাই শেষে দেখা */

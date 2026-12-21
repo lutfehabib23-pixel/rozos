@@ -103,3 +103,9 @@ choice in Settings. Settings are kept in $HOME/.rozpaint.conf.
 
 Look at the result with [[imgview]]. Source: /usr/src/gfx/paint.c.
 See [[graphics]], [[rozgfx]] (gfx_save_png).
+
+== Phase 38j ==
+Shift while drawing a shape now works for every shape: straight lines go
+sideways, up/down or at 45 degrees, rectangles become squares, ellipses
+become circles. Maximizing the window no longer makes the page bigger -
+the page keeps the size you chose (Image > Resize to change it).

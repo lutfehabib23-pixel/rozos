@@ -93,7 +93,7 @@ static int wm_connect(const char *title, int w, int h)
         return -1;
     }
     wm_fd = fd;
-    wm_send(WM_HELLO, (int)getpid(), 0, 0, 0, 0, NULL);
+    wm_send(WM_HELLO, (int)getpid(), 0, 0, 0, 0, __progname);   /* ধাপ ৩৮ঞ: প্রোগ্রামের নাম (মাপ মনে রাখা) */
     wm_send(WM_CREATE, w, h, -1, -1, 0, title ? title : (__progname[0] ? __progname : "rozOS"));
     for (;;) {
         int r = wm_recv(&m, 1);
@@ -144,6 +144,22 @@ int gfx_drag_start(const char *label)
     if (wm_fd < 0) return -1;
     return wm_send(WM_DRAG_START, 0, 0, 0, 0, 0, label ? label : "") < 0 ? -1 : 0;
 }
+
+/* ধাপ ৩৮ঞ: শিরোনাম-ফিতা অ্যাপ নিজে আঁকবে (Windows 11-এর মতো ট্যাব ফিতায়) — rozgfx.h দেখুন */
+static int wm_maxed;
+int gfx_custom_title(int on)
+{
+    if (wm_fd < 0) return -1;
+    return wm_send(WM_CTITLE, on ? 1 : 0, 0, 0, 0, 0, NULL) < 0 ? -1 : 0;
+}
+
+int gfx_window_action(int act)
+{
+    if (wm_fd < 0) return -1;
+    return wm_send(WM_WINACT, act, 0, 0, 0, 0, NULL) < 0 ? -1 : 0;
+}
+
+int gfx_window_maximized(void) { return wm_maxed; }
 
 /* ধাপ ৩২ক: জানালার মাপ বদলানোর অনুরোধ — rozwm পর্দায় আঁটিয়ে GFX_EV_RESIZE পাঠায় (আসল মাপ)।
  * পুরো-পর্দায় (rozwm নেই) কিছু করে না; ফেরত 0 = অনুরোধ গেছে, −1 = জানালা নয় */
@@ -1545,6 +1561,7 @@ static void wm_to_event(const struct wm_msg *m)
         e.type = GFX_EV_CLOSE;
         break;
     case WM_RESIZE:
+        wm_maxed = m->c != 0;                        /* ধাপ ৩৮ঞ */
         if (back && m->a > 0 && m->b > 0) {
             back->w = m->a;
             back->h = m->b;

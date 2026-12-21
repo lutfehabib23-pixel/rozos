@@ -43,10 +43,18 @@ enum {
     WM_KEEP_OPEN,                  /* ধাপ ১৪খ: WM_CLOSE-এর পর জোর করে বন্ধ করা বাতিল */
     WM_SETSIZE,                    /* ধাপ ৩২ক: a=w b=h — অ্যাপের চাওয়া মাপ (উত্তর WM_RESIZE) */
     WM_DRAG_START,                 /* ধাপ ৩৩ঞ: text = নাম; তালিকা ROZWM_DND_FILE-এ */
+    WM_CTITLE,                     /* ধাপ ৩৮ঞ: a=1 — শিরোনাম-ফিতা অ্যাপ নিজে আঁকে (ট্যাব, — □ ✕); জানালা ওপরে
+                                    * TITLE_H বাড়ে (উত্তর WM_RESIZE) */
+    WM_WINACT,                     /* ধাপ ৩৮ঞ: a = WMA_MOVE (টেনে সরানো শুরু), WMA_MIN, WMA_MAX (বড়/আগের মাপ), WMA_CLOSE */
     WM_CREATED = 100, WM_KEY, WM_MOUSE, WM_CLOSE, WM_RESIZE, WM_FOCUS,
     WM_RAWKEY,                     /* ধাপ ১৮ক */
     WM_DROP                        /* ধাপ ৩৩ঞ: a,b = x,y, c = mods, text = নাম */
 };
+
+#define WMA_MOVE  1
+#define WMA_MIN   2
+#define WMA_MAX   3
+#define WMA_CLOSE 4
 
 /* WM_CREATE flags */
 #define WMF_FIXED_SIZE 0x01        /* মাপ বদলানো যাবে না */

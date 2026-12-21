@@ -3,6 +3,28 @@
   `files /usr/src`  start somewhere else
 Also: the Files icon on the desktop, or Start > System.
 
+== Phase 38j ==
+- Tabs live in the title bar (like Windows 11). Drag the empty part of the
+  bar to move the window, double-click it to maximize; - [] x are on the
+  right.
+- Open with...: right-click a file (or the ... menu, or the desktop) >
+  Open with... Pick a program from the list or type its name; tick
+  "Always use this app to open .ext files" to make it the default.
+  Files with no known type ask you the first time.
+  Your choices are in ~/.rozopen ("ext program" lines); rozOS defaults
+  are in /etc/rozopen.conf. See them in Settings > Default apps.
+- Details view: drag the line between two column names to make a column
+  wider or narrower; double-click it to fit. Widths are remembered.
+- Home: select several Recent files or Favorites (Ctrl/Shift click, or
+  Ctrl+A) and press Del or right-click > Remove - only the list entry
+  goes, the file stays. "Clear Recent..." empties Recent. Quick access
+  tiles: Ctrl+click several, right-click > Unpin.
+- Copy / move / delete show a Windows-11-like window: "N% complete",
+  speed graph, Name, Time remaining, Items remaining, pause (||) and
+  cancel (x), "Fewer details" to make it small.
+- Desktop, Documents, Downloads, Music, Pictures (and Gallery), Videos
+  and This PC have their own icons.
+
 == Phase 38h: looks like Windows 11 ==
 Top row: <- -> (Back, Forward: Alt+Left / Alt+Right), up arrow (Up:
 Alt+Up or Backspace), Refresh (F5); the path as parts ("Home > Pictures"):
