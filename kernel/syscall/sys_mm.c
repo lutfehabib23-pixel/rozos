@@ -19,6 +19,7 @@
 #include <rozos/shm.h>
 #include <rozos/uaccess.h>
 #include <rozos/fbdev.h>
+#include <rozos/fcache.h>
 
 
 #define PROT_WRITE    0x2
@@ -75,7 +76,7 @@ static int64_t sys_brk(struct interrupt_frame *f, uint64_t addr, uint64_t a2, ui
     (void)f; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     /* Linux-এর মতো: ব্যর্থ হলে পুরোনো brk ফেরত (ত্রুটি নয়) */
-    if (addr < p->brk_start || addr >= USER_MMAP_BASE) {
+    if (addr < p->brk_start || addr >= USER_INTERP_BASE) {   /* ৩৮ধ: ld-rozos.so-র নিচে */
         return (int64_t)p->brk_end;
     }
     old_top = PAGE_UP(p->brk_end);
@@ -168,6 +169,13 @@ static int64_t sys_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, 
         return err < 0 ? err : (int64_t)start;
     }
 
+    /* ধাপ ৩৮প: ফাইলের শুধু-পড়া private ম্যাপ (লাইব্রেরির কোড) — সব প্রসেস একই পাতা (kernel/mm/fcache.c);
+     * না চললে (COW বন্ধ, ফাইলের বাইরে, বিশেষ ফাইল …) আগের মতো পড়ে নেওয়া */
+    if (!(flags & MAP_ANONYMOUS) && !(prot & PROT_WRITE) &&
+        fcache_map((int)fd, p->space, start, off, len, vf) == 0) {
+        return (int64_t)start;
+    }
+
     err = map_zero_range(p, start, start + size, vf);
     if (err < 0) {
         return err;
@@ -208,6 +216,7 @@ static int64_t sys_munmap(struct interrupt_frame *f, uint64_t addr, uint64_t len
         return -EINVAL;
     }
     unmap_range(p, addr, end);
+    fcache_sweep();                              /* ধাপ ৩৮প: কেউ আর না দেখা ফাইলের পাতা মুক্ত */
     return 0;
 }
 
@@ -291,7 +300,7 @@ static int mm_needs_bkl(int kind, struct process *p, uint64_t a1, uint64_t a2, u
     int multi = p->nthreads > 1;
     switch (kind) {
     case MM_BRK:                                 /* ছোট হলে আনম্যাপ */
-        if (!(a1 >= p->brk_start && a1 < p->brk_end && a1 < USER_MMAP_BASE)) return 0;
+        if (!(a1 >= p->brk_start && a1 < p->brk_end && a1 < USER_INTERP_BASE)) return 0;
         return multi || range_has_shared(p, PAGE_UP(a1), PAGE_UP(p->brk_end));
     case MM_MMAP:                                /* a2 = len, a4 = flags */
         if (!(a4 & MAP_ANONYMOUS) || (a4 & MAP_SHARED) || !(a4 & MAP_PRIVATE)) return 1;   /* ফাইল/shm/fb */

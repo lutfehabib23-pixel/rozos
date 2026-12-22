@@ -108,7 +108,8 @@ USER_CFLAGS  := -std=c99 $(OPT) -g -pipe -Wall -Wextra -m64 -march=x86-64 \
                 -ffreestanding -nostdinc -isystem $(CC_INCLUDE) -Ilibc/include \
                 -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
                 -Werror=implicit-function-declaration -Werror=int-conversion \
-                -Werror=incompatible-pointer-types
+                -Werror=incompatible-pointer-types $(EXTRA_USER_CFLAGS)
+# ধাপ ৩৮ধ: EXTRA_USER_CFLAGS — .so-র PIC কপির sub-make এখানে -fPIC দেয় (সাধারণ বিল্ডে ফাঁকা)
 LIBC_CFLAGS  := $(USER_CFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns
 USER_LDFLAGS := -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 \
                 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000
@@ -448,6 +449,113 @@ $(LIBC_RT): $(LIBC_BUILD)/time.o
 	@rm -f $@
 	@$(USER_AR) rcs $@ $<
 
+# ---------- ধাপ ৩৮ধ: shared library (.so) আর ld-rozos.so ----------
+# PIC কপি: একই Makefile আবার (sub-make) BUILD=$(BUILD)/pic আর -fPIC দিয়ে — প্রতিটা ফাইলের নিজের flag
+# (FreeType, Mbed TLS …) একই থাকে। সেই অবজেক্ট থেকে .so; static .a আর /bin-এর প্রোগ্রাম আগের মতোই।
+# rozOS-এ: /lib/ld-rozos.so (dynamic linker), /usr/lib/lib*.so (debug তথ্য ছাড়া কপি)। help ld-rozos
+PIC_BUILD    := $(BUILD)/pic
+SO_BUILD     := $(BUILD)/so
+pic          = $(patsubst $(BUILD)/%,$(PIC_BUILD)/%,$(1))
+SO_LDFLAGS   := -nostdlib -shared -Wl,-z,max-page-size=0x1000 -Wl,--hash-style=both -Wl,-z,now \
+                -Wl,-z,relro -Wl,-z,noexecstack -Wl,--build-id=none -Wl,-z,defs -L$(SO_BUILD)
+LIBC_SO      := $(SO_BUILD)/libc.so
+LD_ROZOS     := $(SO_BUILD)/ld-rozos.so
+SO_LIBS      := $(LIBC_SO) $(SO_BUILD)/librozgfx.so $(SO_BUILD)/librozui.so $(SO_BUILD)/librozhttp.so \
+                $(if $(HAVE_ZLIB),$(SO_BUILD)/libz.so) $(if $(HAVE_LUA),$(SO_BUILD)/liblua.so)
+SO_STRIPPED  := $(patsubst $(SO_BUILD)/%,$(SO_BUILD)/strip/%,$(SO_LIBS))
+LD_STRIPPED  := $(SO_BUILD)/strip/ld-rozos.so
+PIC_STAMP    := $(PIC_BUILD)/.stamp
+PIC_OBJS_ALL := $(LIBC_OBJS) $(ROZGFX_OBJS) $(FT_OBJS) $(ROZUI_OBJS) $(ROZHTTP_OBJS) $(MBEDTLS_OBJS) \
+                $(if $(HAVE_ZLIB),$(ZLIB_OBJS)) $(if $(HAVE_LUA),$(LUA_OBJS))
+LD_CFLAGS    := -std=c99 $(OPT) -g -pipe -Wall -Wextra -m64 -march=x86-64 -ffreestanding -nostdinc \
+                -isystem $(CC_INCLUDE) -Ilibc/include -Ilibc/src -fPIC -fvisibility=hidden \
+                -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables
+
+# সাধারণ অবজেক্ট নতুন হলে (সোর্স বদলেছে) PIC কপিও — sub-make শুধু বদলানোগুলো আবার বানায়
+$(PIC_STAMP): $(PIC_OBJS_ALL) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF))
+	@echo "  PIC     -fPIC copies of libc, rozgfx, rozui, rozhttp$(if $(HAVE_ZLIB), zlib)$(if $(HAVE_LUA), lua) (for .so)"
+	@$(MAKE) --no-print-directory BUILD=$(PIC_BUILD) EXTRA_USER_CFLAGS=-fPIC \
+	  $(call pic,$(PIC_OBJS_ALL)) $(if $(HAVE_ZLIB),$(call pic,$(ZLIB_ZCONF)))
+	@touch $@
+
+$(LIBC_SO): $(PIC_STAMP)
+	@mkdir -p $(dir $@)
+	@echo "  SO      $@"
+	@$(CC) $(SO_LDFLAGS) -Wl,-soname,libc.so -o $@ $(call pic,$(LIBC_OBJS)) -lgcc
+
+$(SO_BUILD)/librozgfx.so: $(PIC_STAMP) $(LIBC_SO)
+	@echo "  SO      $@"
+	@$(CC) $(SO_LDFLAGS) -Wl,-soname,librozgfx.so -o $@ $(call pic,$(ROZGFX_OBJS) $(FT_OBJS)) -lc -lgcc
+
+$(SO_BUILD)/librozui.so: $(PIC_STAMP) $(SO_BUILD)/librozgfx.so $(LIBC_SO)
+	@echo "  SO      $@"
+	@$(CC) $(SO_LDFLAGS) -Wl,-soname,librozui.so -o $@ $(call pic,$(ROZUI_OBJS)) -lrozgfx -lc -lgcc
+
+$(SO_BUILD)/librozhttp.so: $(PIC_STAMP) $(LIBC_SO) $(if $(HAVE_ZLIB),$(SO_BUILD)/libz.so)
+	@echo "  SO      $@"
+	@$(CC) $(SO_LDFLAGS) -Wl,-soname,librozhttp.so -o $@ $(call pic,$(ROZHTTP_OBJS) $(MBEDTLS_OBJS)) \
+	  $(if $(HAVE_ZLIB),-lz) -lc -lgcc
+
+$(SO_BUILD)/libz.so: $(PIC_STAMP) $(LIBC_SO)
+	@echo "  SO      $@"
+	@$(CC) $(SO_LDFLAGS) -Wl,-soname,libz.so -o $@ $(call pic,$(ZLIB_OBJS)) -lc -lgcc
+
+$(SO_BUILD)/liblua.so: $(PIC_STAMP) $(LIBC_SO)
+	@echo "  SO      $@"
+	@$(CC) $(SO_LDFLAGS) -Wl,-soname,liblua.so -o $@ $(call pic,$(LUA_OBJS)) -lc -lgcc
+
+# ld-rozos.so: libc ছাড়া, নিজেকে নিজে relocate করে (শুধু RELATIVE থাকতে পারে — নিচে যাচাই)
+$(BUILD)/ld/%.o: userland/ld/%.c libc/src/rozdl.h libc/include/elf.h libc/include/link.h config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (ld-rozos.so)"
+	@$(CC) $(LD_CFLAGS) -c $< -o $@
+
+$(BUILD)/ld/%.o: userland/ld/%.S config.mk
+	@mkdir -p $(dir $@)
+	@echo "  AS      $< (ld-rozos.so)"
+	@$(CC) $(LD_CFLAGS) -c $< -o $@
+
+$(LD_ROZOS): $(BUILD)/ld/start.o $(BUILD)/ld/ld-rozos.o
+	@mkdir -p $(dir $@)
+	@echo "  SO      $@ (dynamic linker)"
+	@$(CC) -nostdlib -shared -Wl,-Bsymbolic -Wl,-e,_dl_start -Wl,-soname,ld-rozos.so -Wl,--hash-style=both \
+	  -Wl,-z,max-page-size=0x1000 -Wl,-z,now -Wl,-z,relro -Wl,-z,noexecstack -Wl,--build-id=none -o $@ $^
+	@if $(CROSS)readelf -rW $@ | grep -q "R_X86_64_" && $(CROSS)readelf -rW $@ | grep "R_X86_64_" | grep -vq "R_X86_64_RELATIVE"; then \
+	  echo "ld-rozos.so: relocation other than RELATIVE - it cannot relocate itself"; rm -f $@; exit 1; fi
+
+$(SO_BUILD)/strip/%.so: $(SO_BUILD)/%.so
+	@mkdir -p $(dir $@)
+	@$(USER_STRIP) --strip-unneeded -o $@ $<
+
+# dyntest (systest): GCC + GNU ld-এর dynamic প্রোগ্রাম আর তার লাইব্রেরি → /usr/lib/rozos-tests/
+# (RUNPATH=$$ORIGIN: libdyntest.so পাশেই থাকে)। zlib আর Lua লাগে।
+DYNTEST_DIR  := $(BUILD)/dyntest
+DYNTEST_FILES := $(if $(and $(HAVE_ZLIB),$(HAVE_LUA)),$(SO_BUILD)/strip/dyntest $(SO_BUILD)/strip/libdyntest.so)
+
+$(DYNTEST_DIR)/libdyntest.so: userland/dyntest/libdyntest.c $(LIBC_SO) config.mk
+	@mkdir -p $(dir $@)
+	@echo "  SO      $@ (test)"
+	@$(CC) $(USER_CFLAGS) -fPIC -c $< -o $(DYNTEST_DIR)/libdyntest.o
+	@$(CC) $(SO_LDFLAGS) -Wl,-soname,libdyntest.so -o $@ $(DYNTEST_DIR)/libdyntest.o -lc -lgcc
+
+$(DYNTEST_DIR)/dyntest: userland/dyntest/dyntest.c $(DYNTEST_DIR)/libdyntest.so $(SO_LIBS) $(LIBC_CRT0) config.mk
+	@echo "  LD      $@ (dynamic test)"
+	@$(CC) $(USER_CFLAGS) -Iuserland/lib -I$(ZLIB_BUILD)/include -I$(ZLIB_SRC) -I$(LUA_SRC) -c $< -o $(DYNTEST_DIR)/dyntest.o
+	@$(CC) -nostdlib -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--dynamic-linker=/lib/ld-rozos.so \
+	  -Wl,--hash-style=both -Wl,--build-id=none -Wl,-rpath,'$$ORIGIN' -Wl,--enable-new-dtags -Wl,--no-as-needed \
+	  $(LIBC_CRT0) $(DYNTEST_DIR)/dyntest.o -L$(DYNTEST_DIR) -ldyntest -L$(SO_BUILD) \
+	  -lrozui -lrozgfx -lrozhttp -lz -llua -lc -lgcc -o $@
+
+$(SO_BUILD)/strip/dyntest: $(DYNTEST_DIR)/dyntest
+	@mkdir -p $(dir $@)
+	@$(USER_STRIP) --strip-unneeded -o $@ $<
+
+$(SO_BUILD)/strip/libdyntest.so: $(DYNTEST_DIR)/libdyntest.so
+	@mkdir -p $(dir $@)
+	@$(USER_STRIP) --strip-unneeded -o $@ $<
+
+userland: $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES)
+
 # ---------- ইউজার প্রোগ্রাম বিল্ড ----------
 $(USER_BUILD)/obj/%.o: %.c config.mk
 	@mkdir -p $(dir $@)
@@ -472,6 +580,18 @@ $(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(LIBC_A) $(LIBC_CRT0) $(USER_LIBS) $
 	@mkdir -p $(dir $@)
 	@echo "  LD      $@"
 	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(APPVER_O) $< $(USER_LIBS) $(LIBC_A) -lgcc -o $@
+
+# ধাপ ৩৮প: ছোট সিস্টেম অ্যাপ dynamic — libc/rozgfx/rozui-র .so থেকে। কোড RAM-এ একবারই (kernel-এর ভাগ করা পাতা),
+# ফাইল ~১.২ MB-র জায়গায় কয়েক KB। ধাপে ধাপে: আগে ছোট গ্রাফিক্যাল অ্যাপ; শেল, init, coreutils, rozwm static থাকে
+# (লাইব্রেরি নষ্ট হলেও সিস্টেম চালু হয়, মেরামত করা যায়)। আরও অ্যাপ: নাম DYN_PROGS-এ যোগ (লাগলে -l… নিচে)।
+DYN_PROGS    := gcalc calendar about fontview gfxdemo gfxevents screenshot
+DYN_BINS     := $(addprefix $(USER_BUILD)/bin/,$(DYN_PROGS))
+$(DYN_BINS): $(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(SO_LIBS) $(LIBC_CRT0) $(APPVER_O)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@ (dynamic)"
+	@$(CC) -nostdlib -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--dynamic-linker=/lib/ld-rozos.so \
+	  -Wl,--hash-style=both -Wl,--build-id=none -Wl,--no-as-needed -Wl,-z,noexecstack \
+	  $(LIBC_CRT0) $(APPVER_O) $< -L$(SO_BUILD) -lrozui -lrozgfx -lc -lgcc -o $@
 
 # ---------- rozhttp ও BearSSL বিল্ড ----------
 $(USER_BUILD)/lib/%.o: userland/lib/%.c config.mk
@@ -683,7 +803,11 @@ $(USER_BUILD)/bin/menu: $(USER_BUILD)/bin/rozmenu
 	@cp $< $@
 
 # ---------- TCC বিল্ড (হোস্টের ক্রস-কম্পাইলার দিয়ে, rozlibc-র সাথে) ----------
-$(TCC_BUILD)/tcc.o: $(TCC_SRC)/tcc.c ports/tcc/config.h $(wildcard $(TCC_SRC)/*.c $(TCC_SRC)/*.h)
+# ধাপ ৩৮ধ: rozos.patch বদলালে আগের clone-এ নতুন প্যাচ (ইন্টারনেট লাগে না; toolchain/get-tcc.sh)
+$(TCC_SRC)/.rozos-commit: ports/tcc/rozos.patch
+	@./toolchain/get-tcc.sh && touch $@
+
+$(TCC_BUILD)/tcc.o: $(TCC_SRC)/tcc.c ports/tcc/config.h $(TCC_SRC)/.rozos-commit $(wildcard $(TCC_SRC)/*.c $(TCC_SRC)/*.h)
 	@mkdir -p $(dir $@)
 	@echo "  CC      $< (tcc)"
 	@$(CC) $(TCC_CFLAGS) -c $< -o $@
@@ -693,15 +817,19 @@ $(USER_BUILD)/bin/tcc: $(TCC_BUILD)/tcc.o $(LIBC_A) $(LIBC_CRT0)
 	@echo "  LD      $@"
 	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $< $(LIBC_A) -lgcc -o $@
 
-$(TCC_BUILD)/lib/%.o: $(TCC_SRC)/lib/%.c config.mk
+# ধাপ ৩৮ধ: libtcc1.a-র অবজেক্ট -fPIC (আর লুকানো): `tcc -shared`-এর .so-তেও বসে (absolute ঠিকানা নয়),
+# static প্রোগ্রামে আগের মতোই কাজ করে। runmain.o (tcc -run) আগের মতো।
+$(TCC_LIB1_OBJS): TCC_LIB_PIC := -fPIC -fvisibility=hidden
+
+$(TCC_BUILD)/lib/%.o: $(TCC_SRC)/lib/%.c config.mk $(TCC_SRC)/.rozos-commit
 	@mkdir -p $(dir $@)
 	@echo "  CC      $< (libtcc1)"
-	@$(CC) $(TCC_CFLAGS) -fno-omit-frame-pointer -c $< -o $@
+	@$(CC) $(TCC_CFLAGS) $(TCC_LIB_PIC) -fno-omit-frame-pointer -c $< -o $@
 
-$(TCC_BUILD)/lib/%.o: $(TCC_SRC)/lib/%.S config.mk
+$(TCC_BUILD)/lib/%.o: $(TCC_SRC)/lib/%.S config.mk $(TCC_SRC)/.rozos-commit
 	@mkdir -p $(dir $@)
 	@echo "  AS      $< (libtcc1)"
-	@$(CC) $(TCC_CFLAGS) -c $< -o $@
+	@$(CC) $(TCC_CFLAGS) $(TCC_LIB_PIC) -c $< -o $@
 
 $(TCC_LIB1): $(TCC_LIB1_OBJS)
 	@echo "  AR      $@"
@@ -736,6 +864,8 @@ define stage_root
 	@cp -r libc/include/. $(1)/usr/include/
 	@cp $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(1)/usr/lib/
 	@cp $(LIBC_CRT0) $(1)/usr/lib/crt1.o
+	@mkdir -p $(1)/lib && cp $(LD_STRIPPED) $(1)/lib/ && cp $(SO_STRIPPED) $(1)/usr/lib/
+	$(if $(DYNTEST_FILES),@mkdir -p $(1)/usr/lib/rozos-tests && cp $(DYNTEST_FILES) $(1)/usr/lib/rozos-tests/)
 	@mkdir -p $(1)/usr/share/help && cp $(HELP_FILES) $(1)/usr/share/help/
 	@mkdir -p $(1)/usr/share/doc/rozos/cref $(1)/usr/src/examples && cp $(AI_DOC) README.md $(1)/usr/share/doc/rozos/ && \
 	  cp $(CREF_FILES) $(1)/usr/share/doc/rozos/cref/ && cp $(EXAMPLE_SRC_FILES) $(1)/usr/src/examples/
@@ -822,7 +952,7 @@ $(AI_SYS_DOC): docs/ai-system-intro.txt $(AI_SYS_HDR) $(AI_SYS_REF)
 	   for h in $(AI_SYS_HDR); do echo; echo "==== $$(basename $$h) ===="; cat $$h; done; \
 	   echo; echo "== The reference =="; cat $(AI_SYS_REF); } > $@
 
-$(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
+$(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
 	@echo "  TAR     $@"
 	$(call stage_root,$(ROOT_STAGE))
@@ -864,7 +994,7 @@ disk: $(DISK)
 
 # প্রোগ্রামগুলো order-only: প্রোগ্রাম বদলালে পুরো ডিস্ক নতুন হয় না (disk-update দেখুন)
 # ধাপ ১১খ: GPT ডিস্ক — toolchain/mkdisk.sh (sgdisk, mkfs.fat, mtools লাগে)
-$(DISK): | $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(TCC_EXTRA) $(CA_PEM) $(DEV_LIBS) $(KSRC_MK) $(KERNEL) $(RESCUE_INITRD) $(LIMINE_FILES) $(MOD_KOS)
+$(DISK): | $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(CA_PEM) $(DEV_LIBS) $(KSRC_MK) $(KERNEL) $(RESCUE_INITRD) $(LIMINE_FILES) $(MOD_KOS)
 	@command -v mke2fs >/dev/null || { echo "mke2fs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@echo "  MKDISK  $@ ($(DISK_MIB) MiB: FAT32 boot $(ESP_MIB) MiB + ext2 root, from $(SYSROOT)/ + build/userland/bin)"
 	$(call stage_root,$(DISK_STAGE))
@@ -937,7 +1067,7 @@ disk-check: $(DISK)
 # ভেতরে লেখা বাকি সব ফাইল থাকে। QEMU চলার সময় চালাবেন না।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -948,6 +1078,14 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   for f in $(notdir $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS)); do echo "rm /usr/lib/$$f"; \
 	   echo "write $(LIBC_BUILD)/$$f /usr/lib/$$f"; done; \
 	   echo "rm /usr/lib/crt1.o"; echo "write $(LIBC_CRT0) /usr/lib/crt1.o"; \
+	   echo "mkdir /lib"; echo "rm /lib/ld-rozos.so"; echo "write $(LD_STRIPPED) /lib/ld-rozos.so"; \
+	   echo "rm /usr/lib/rozos-dynamic.specs"; echo "write sysroot/usr/lib/rozos-dynamic.specs /usr/lib/rozos-dynamic.specs"; \
+	   echo "sif /lib/ld-rozos.so mode 0100755"; \
+	   for f in $(SO_STRIPPED); do echo "rm /usr/lib/$$(basename $$f)"; echo "write $$f /usr/lib/$$(basename $$f)"; \
+	   echo "sif /usr/lib/$$(basename $$f) mode 0100755"; done; \
+	   $(if $(DYNTEST_FILES),echo "mkdir /usr/lib/rozos-tests"; for f in $(DYNTEST_FILES); do \
+	   echo "rm /usr/lib/rozos-tests/$$(basename $$f)"; echo "write $$f /usr/lib/rozos-tests/$$(basename $$f)"; \
+	   echo "sif /usr/lib/rozos-tests/$$(basename $$f) mode 0100755"; done;) \
 	   echo "write sysroot/etc/hosts /etc/hosts"; \
 	   echo "write sysroot/etc/rozos.conf /etc/rozos.conf"; \
 	   echo "write sysroot/etc/rozpkg.conf /etc/rozpkg.conf"; \

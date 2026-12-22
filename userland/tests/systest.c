@@ -64,6 +64,8 @@
 #include <math.h>
 #include <fenv.h>
 #include <pwd.h>
+#include <pthread.h>                         /* ধাপ ৩৮ধ */
+#include <sys/auxv.h>                        /* ধাপ ৩৮ধ */
 #include <grp.h>
 #include <inttypes.h>
 #include <search.h>
@@ -496,6 +498,42 @@ static void test_phase13(void)
     }
 }
 
+/* ধাপ ৩৮প: line discipline — echo, Backspace, Ctrl+U, Ctrl+D, তীর-কী বাদ, raw, poll */
+static void test_phase38u_tty(int m, int sl)
+{
+    char buf[64];
+    struct termios t, o;
+    struct pollfd pf;
+    ssize_t n;
+    n = read(m, buf, sizeof(buf));               /* আগের "key\n"-এর echo */
+    check(n == 4 && !memcmp(buf, "key\n", 4), "tty: typed text is echoed (ECHO)");
+    write(m, "kez\x7fy\x1b[Ab\x15hello\n", 16); /* Backspace, তীর-কী, Ctrl+U */
+    n = read(sl, buf, sizeof(buf));
+    check(n == 6 && !memcmp(buf, "hello\n", 6), "tty: Backspace, Ctrl+U, arrow keys left out (ICANON)");
+    n = read(m, buf, sizeof(buf));
+    check(n > 0, "tty: erase is echoed");
+    pf.fd = sl; pf.events = POLLIN; pf.revents = 0;
+    write(m, "par", 3);
+    check(poll(&pf, 1, 50) == 0, "tty: poll waits for the whole line");
+    write(m, "t\n", 2);
+    check(poll(&pf, 1, 50) == 1 && (pf.revents & POLLIN), "tty: poll sees the line after Enter");
+    n = read(sl, buf, 2);
+    check(n == 2 && read(sl, buf + 2, sizeof(buf) - 2) == 3 && !memcmp(buf, "part\n", 5), "tty: a line can be read in pieces");
+    write(m, "\x04", 1);
+    check(read(sl, buf, sizeof(buf)) == 0, "tty: Ctrl+D on an empty line = end of input");
+    while (poll(&(struct pollfd){ m, POLLIN, 0 }, 1, 0) == 1 && read(m, buf, sizeof(buf)) > 0) {}
+    check(tcgetattr(sl, &t) == 0 && (t.c_lflag & ICANON) && (t.c_lflag & ECHO) && t.c_cc[VERASE] == 0x7f,
+          "tty: tcgetattr shows ICANON, ECHO and VERASE");
+    o = t;
+    t.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+    tcsetattr(sl, TCSANOW, &t);
+    write(m, "ab", 2);
+    n = read(sl, buf, sizeof(buf));
+    check(n == 2 && !memcmp(buf, "ab", 2) && poll(&(struct pollfd){ m, POLLIN, 0 }, 1, 0) == 0,
+          "tty: raw mode (ICANON and ECHO off) gives keys at once, no echo");
+    tcsetattr(sl, TCSANOW, &o);
+}
+
 /* ধাপ ১৪: PTY, AF_UNIX socket, process group আর SIGINT */
 static void test_phase14(void)
 {
@@ -510,9 +548,10 @@ static void test_phase14(void)
         write(sl, "out", 3);
         n = read(m, buf, sizeof(buf));
         check(n == 3 && !memcmp(buf, "out", 3), "pty: slave output arrives at the master");
-        write(m, "key", 3);
+        write(m, "key\n", 4);                    /* ধাপ ৩৮প: নতুন pty লাইন ধরে পড়ে — Enter পর্যন্ত */
         n = read(sl, buf, sizeof(buf));
-        check(n == 3 && !memcmp(buf, "key", 3), "pty: master input arrives at the slave");
+        check(n == 4 && !memcmp(buf, "key\n", 4), "pty: master input arrives at the slave");
+        test_phase38u_tty(m, sl);
         ws.ws_row = 33; ws.ws_col = 77; ws.ws_xpixel = ws.ws_ypixel = 0;
         ioctl(m, TIOCSWINSZ, &ws);
         memset(&ws, 0, sizeof(ws));
@@ -2450,6 +2489,9 @@ static void test_phase37d(void);
 static void test_phase38n(void);
 static void test_phase38p(void);
 static void test_phase38q(void);
+static void test_phase38s(void);
+static void test_phase38u_share(void);
+static void test_phase38u_dbg(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2756,6 +2798,7 @@ int main(int argc, char **argv)
     test_phase38n();                             /* ধাপ ৩৮ঢ: Hardware Information */
     test_phase38p();                             /* ধাপ ৩৮ত: ptrace */
     test_phase38q();                             /* ধাপ ৩৮থ: rozdbg */
+    test_phase38s();                             /* ধাপ ৩৮ধ: shared library, ld-rozos.so */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
 }
@@ -2822,6 +2865,246 @@ static void test_phase38q(void)
         check(strstr(buf, "Program received SIGSEGV") && strstr(buf, "main () at dbgc2.c:3") && strstr(buf, "p = (int *) 0x0") &&
               strstr(buf, "[Program ended by SIGSEGV"), "rozdbg: a crash stops at its line, then continue ends the program");
     }
+}
+
+/* ধাপ ৩৮ধ: shared library — ld-rozos.so, libc.so আর বাকি .so, tcc -shared / -dynamic, dlopen, ldd,
+ * GCC + GNU ld-এর dynamic প্রোগ্রাম (dyntest: TLS, thread, COPY, $ORIGIN …), static প্রোগ্রামের __thread */
+static __thread int st_tls = 77;
+
+static void *st_tls_thread(void *arg)
+{
+    (void)arg;
+    st_tls += 5;
+    return (void *)(long)(st_tls == 82);
+}
+
+/* argv চালিয়ে stdout+stderr ফাইলে; envp নিজের; ফেরত exit-কোড (signal-এ 128+) */
+static int run_out(const char *path, char *const *argv, char *const *envp, const char *out, char *buf, size_t bufsz)
+{
+    int pid, st = 0, fd;
+    FILE *f;
+    size_t n;
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+        execve(path, argv, envp);
+        _exit(126);
+    }
+    if (pid < 0 || waitpid(pid, &st, 0) != pid) return -1;
+    f = fopen(out, "r");
+    n = f ? fread(buf, 1, bufsz - 1, f) : 0;
+    if (f) fclose(f);
+    buf[n] = '\0';
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
+static void test_phase38s(void)
+{
+    static char buf[8192];
+    char *e_plain[] = { "PATH=/bin", NULL };
+    char *e_tmp[] = { "PATH=/bin", "LD_LIBRARY_PATH=/tmp", NULL };
+    char *a_ld[] = { "ld-rozos.so", NULL };
+    char *a_dt[] = { "dyntest", NULL };
+    char *a_shared[] = { "tcc", "-shared", "-o", "/tmp/libsq.so", "/tmp/sq.c", NULL };
+    char *a_dyn[] = { "tcc", "-dynamic", "/tmp/dm.c", "-L/tmp", "-lsq", "-o", "/tmp/dynm", NULL };
+    char *a_dl[] = { "tcc", "-dynamic", "/tmp/dl.c", "-o", "/tmp/dynl", NULL };
+    char *a_dls[] = { "tcc", "/tmp/dl.c", "-o", "/tmp/dynls", NULL };
+    char *a_m[] = { "dynm", NULL };
+    char *a_l[] = { "dynl", "/tmp/libsq.so", NULL };
+    char *a_ldd[] = { "ldd", "/tmp/dynm", NULL };
+    char *a_ldds[] = { "ldd", "/bin/ls", NULL };
+    pthread_t th;
+    void *r = NULL;
+    FILE *f;
+    int rc;
+
+    check(access("/lib/ld-rozos.so", R_OK) == 0 && access("/usr/lib/libc.so", R_OK) == 0 &&
+          access("/usr/lib/librozgfx.so", R_OK) == 0 && access("/usr/lib/librozui.so", R_OK) == 0,
+          "shared: /lib/ld-rozos.so and /usr/lib/libc.so, librozgfx.so, librozui.so are installed");
+    rc = run_out("/lib/ld-rozos.so", a_ld, e_plain, "/tmp/ldo", buf, sizeof(buf));
+    check(rc == 1 && strstr(buf, "rozOS dynamic linker"), "shared: ld-rozos.so run by hand explains itself");
+    /* static প্রোগ্রামে __thread (libc auxv থেকে নিজের PT_TLS) আর getauxval */
+    check(st_tls == 77 && pthread_create(&th, NULL, st_tls_thread, NULL) == 0 && pthread_join(th, &r) == 0 &&
+          (long)r == 1 && st_tls == 77, "shared: __thread in a static program (each thread its own copy)");
+    check(getauxval(AT_PAGESZ) == 4096 && getauxval(AT_ENTRY) != 0 && getauxval(AT_RANDOM) != 0 &&
+          getauxval(AT_BASE) == 0, "shared: getauxval (AT_PAGESZ, AT_ENTRY, AT_RANDOM; AT_BASE 0 when static)");
+    if (access("/usr/lib/rozos-tests/dyntest", X_OK) == 0) {
+        rc = run_out("/usr/lib/rozos-tests/dyntest", a_dt, e_plain, "/tmp/dyo", buf, sizeof(buf));
+        if (!strstr(buf, "ok, 0 failed")) printf("%s", buf);
+        check(rc == 0 && strstr(buf, "dyntest: 14 ok, 0 failed") && strstr(buf, "library destructor ran"),
+              "shared: GCC-built dynamic program (TLS, threads, COPY, $ORIGIN, libz/lua/rozgfx/rozui/rozhttp .so, dlopen)");
+    }
+    if (access("/bin/tcc", X_OK) != 0) {
+        check(0, "shared: /bin/tcc is installed");
+        return;
+    }
+    f = fopen("/tmp/sq.c", "w");
+    if (f) {
+        fputs("#include <stdio.h>\nstatic int ready;\n__attribute__((constructor)) static void init(void) { ready = 1; }\n"
+              "int sq_count = 10;\nint square(int x) { sq_count++; return x * x; }\nint sq_ready(void) { return ready; }\n", f);
+        fclose(f);
+    }
+    f = fopen("/tmp/dm.c", "w");
+    if (f) {
+        fputs("#include <stdio.h>\nint square(int); int sq_ready(void); extern int sq_count;\n"
+              "int main(void) { int s = square(7); printf(\"square=%d ready=%d count=%d\\n\", s, sq_ready(), sq_count); return 0; }\n", f);
+        fclose(f);
+    }
+    f = fopen("/tmp/dl.c", "w");
+    if (f) {
+        fputs("#include <stdio.h>\n#include <dlfcn.h>\nint main(int c, char **v) { void *h = dlopen(v[1], RTLD_NOW);\n"
+              "  int (*f)(int); if (!h) { printf(\"dlopen failed: %s\\n\", dlerror()); return 1; }\n"
+              "  f = (int (*)(int))dlsym(h, \"square\"); printf(\"plugin %d\\n\", f ? f(9) : -1); return 0; }\n", f);
+        fclose(f);
+    }
+    rc = run_out("/bin/tcc", a_shared, e_plain, "/tmp/tco", buf, sizeof(buf));
+    check(rc == 0 && access("/tmp/libsq.so", R_OK) == 0, "shared: tcc -shared makes libsq.so");
+    rc = run_out("/bin/tcc", a_dyn, e_plain, "/tmp/tco", buf, sizeof(buf));
+    check(rc == 0, "shared: tcc -dynamic links a program with libsq.so");
+    rc = run_out("/tmp/dynm", a_m, e_tmp, "/tmp/dmo", buf, sizeof(buf));
+    check(rc == 0 && strstr(buf, "square=49 ready=1 count=11"), "shared: the program runs (library constructor, shared data)");
+    rc = run_out("/tmp/dynm", a_m, e_plain, "/tmp/dmo", buf, sizeof(buf));
+    check(rc == 127 && strstr(buf, "libsq.so: not found"), "shared: a missing library is reported (exit 127)");
+    rc = run_out("/bin/ldd", a_ldd, e_tmp, "/tmp/lddo", buf, sizeof(buf));
+    check(rc == 0 && strstr(buf, "libsq.so => /tmp/libsq.so") && strstr(buf, "libc.so => /usr/lib/libc.so") &&
+          strstr(buf, "/lib/ld-rozos.so"), "shared: ldd lists the libraries and where they are");
+    rc = run_out("/bin/ldd", a_ldds, e_plain, "/tmp/lddo", buf, sizeof(buf));
+    check(rc == 0 && strstr(buf, "not a dynamic executable"), "shared: ldd on a static program");
+    rc = run_out("/bin/tcc", a_dl, e_plain, "/tmp/tco", buf, sizeof(buf));
+    if (rc == 0) rc = run_out("/tmp/dynl", a_l, e_plain, "/tmp/dlo", buf, sizeof(buf));
+    check(rc == 0 && strstr(buf, "plugin 81"), "shared: dlopen + dlsym of a tcc library");
+    rc = run_out("/bin/tcc", a_dls, e_plain, "/tmp/tco", buf, sizeof(buf));
+    if (rc == 0) rc = run_out("/tmp/dynls", a_l, e_plain, "/tmp/dlo", buf, sizeof(buf));
+    check(rc == 1 && strstr(buf, "statically linked"), "shared: dlopen in a static program says why it fails");
+    test_phase38u_share();                       /* ধাপ ৩৮প: লাইব্রেরির পাতা ভাগ */
+    test_phase38u_dbg();                         /* ধাপ ৩৮প: rozdbg দিয়ে .so-র ভেতরে */
+}
+
+/* ধাপ ৩৮প: ফাইলের শুধু-পড়ার পাতা সব প্রসেসে একই (kernel fcache) — একই ফাইল দুবার mmap = একই পাতা (RAM একবার),
+ * লিখলে শুধু নিজের কপি, fork-এর সন্তান আলাদা, ফাইল বদলালে নতুন ম্যাপে নতুন লেখা */
+static void test_phase38u_share(void)
+{
+    static char pat[3 * 4096], chk[3 * 4096];
+    struct sysinfo s0, s1, s2, s3;
+    unsigned char *a, *b, *c, *l1, *l2;
+    int fd, i, ok, pid, st = 0;
+    long lsz;
+    for (i = 0; i < (int)sizeof(pat); i++) pat[i] = (char)('A' + i % 23);
+    fd = open("/tmp/fc.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    ok = fd >= 0 && write(fd, pat, sizeof(pat)) == (ssize_t)sizeof(pat);
+    sysinfo(&s0);
+    a = ok ? mmap(NULL, sizeof(pat), PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    sysinfo(&s1);
+    b = ok ? mmap(NULL, sizeof(pat), PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    sysinfo(&s2);
+    ok = a != MAP_FAILED && b != MAP_FAILED && !memcmp(a, pat, sizeof(pat)) && !memcmp(b, pat, sizeof(pat));
+    check(ok, "page sharing: a read-only private mmap of a file shows its contents (twice)");
+    check(ok && s1.sharedram >= s0.sharedram + sizeof(pat) && s2.sharedram < s1.sharedram + sizeof(pat),
+          "page sharing: the second mapping uses the same pages (sysinfo sharedram does not grow)");
+    if (!ok) { if (fd >= 0) close(fd); return; }
+    /* লেখা: mprotect দিয়ে লেখা চালু করে b-তে লিখলে a আর ফাইল বদলায় না */
+    ok = mprotect(b, 4096, PROT_READ | PROT_WRITE) == 0;
+    if (ok) b[10] = 'z';
+    ok = ok && a[10] == (unsigned char)pat[10] && b[10] == 'z' && pread(fd, chk, 16, 0) == 16 && chk[10] == pat[10];
+    check(ok, "page sharing: writing after mprotect makes a private copy (other mapping and the file stay)");
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        int good = a[4100] == (unsigned char)pat[4100];
+        if (mprotect(a + 4096, 4096, PROT_READ | PROT_WRITE) == 0) a[4100] = '#';
+        _exit(good && a[4100] == '#' ? 0 : 1);
+    }
+    ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && a[4100] == (unsigned char)pat[4100];
+    check(ok, "page sharing: a forked child sees the pages and its write stays its own");
+    /* ফাইল বদলালে: পুরোনো ম্যাপে পুরোনো লেখা, নতুন ম্যাপে নতুন */
+    ok = pwrite(fd, "NEW!", 4, 8192) == 4;
+    c = ok ? mmap(NULL, sizeof(pat), PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    ok = ok && c != MAP_FAILED && !memcmp(c + 8192, "NEW!", 4) && a[8192] == (unsigned char)pat[8192];
+    check(ok, "page sharing: after the file changes, a new mapping sees the new contents");
+    munmap(a, sizeof(pat));
+    munmap(b, sizeof(pat));
+    if (c != MAP_FAILED) munmap(c, sizeof(pat));
+    close(fd);
+    sysinfo(&s3);
+    check(s3.sharedram + sizeof(pat) <= s2.sharedram + 4096,
+          "page sharing: the pages are freed when nobody maps the file any more");
+    unlink("/tmp/fc.bin");
+    /* আসল লাইব্রেরি: libc.so-র শুরু দুবার — একই লেখা, ফাইলের সাথে মেলে */
+    fd = open("/usr/lib/libc.so", O_RDONLY);
+    lsz = fd >= 0 ? lseek(fd, 0, SEEK_END) : 0;
+    if (lsz > 65536) lsz = 65536;
+    lsz &= ~4095L;
+    l1 = lsz > 0 ? mmap(NULL, (size_t)lsz, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    l2 = lsz > 0 ? mmap(NULL, (size_t)lsz, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    ok = l1 != MAP_FAILED && l2 != MAP_FAILED && !memcmp(l1, l2, (size_t)lsz) && l1[0] == 0x7f && l1[1] == 'E' &&
+         pread(fd, chk, 4096, 4096) == 4096 && !memcmp(l1 + 4096, chk, 4096);
+    check(ok, "page sharing: libc.so mapped twice (code pages, same as the file)");
+    if (l1 != MAP_FAILED) munmap(l1, (size_t)lsz);
+    if (l2 != MAP_FAILED) munmap(l2, (size_t)lsz);
+    if (fd >= 0) close(fd);
+    sysinfo(&s0);
+    check(s0.sharedram >= 16 * 4096, "page sharing: running programs' code is shared too (sysinfo sharedram)");
+}
+
+/* ধাপ ৩৮প: rozdbg — নিজের .so-র ভেতরে: আগে থেকে (pending) breakpoint, step দিয়ে ঢোকা, call stack, info shared */
+static void test_phase38u_dbg(void)
+{
+    static char buf[8192];
+    char *a_lib[] = { "tcc", "-g", "-shared", "-o", "/tmp/libsqg.so", "/tmp/sqg.c", NULL };
+    char *a_prg[] = { "tcc", "-g", "-dynamic", "/tmp/dmg.c", "-L/tmp", "-lsqg", "-o", "/tmp/dmg", NULL };
+    char *e_plain[] = { "PATH=/bin", NULL };
+    FILE *f;
+    int rc, fd;
+    ssize_t n;
+    if (access("/bin/rozdbg", X_OK) != 0) { check(0, "rozdbg .so: /bin/rozdbg is installed"); return; }
+    f = fopen("/tmp/sqg.c", "w");
+    if (f) {
+        fputs("int sq_count = 10;\nint square(int x)\n{\n    int r = x * x;\n    sq_count++;\n    return r;\n}\n", f);
+        fclose(f);
+    }
+    f = fopen("/tmp/dmg.c", "w");
+    if (f) {
+        fputs("#include <stdio.h>\nint square(int);\nint main(void)\n{\n    int a = 6;\n    int b = square(a);\n"
+              "    printf(\"b = %d\\n\", b);\n    return 0;\n}\n", f);
+        fclose(f);
+    }
+    rc = run_out("/bin/tcc", a_lib, e_plain, "/tmp/tco", buf, sizeof(buf));
+    if (rc == 0) rc = run_out("/bin/tcc", a_prg, e_plain, "/tmp/tco", buf, sizeof(buf));
+    check(rc == 0, "rozdbg .so: tcc -g builds a library and a program that uses it");
+    if (rc != 0) return;
+    setenv("LD_LIBRARY_PATH", "/tmp", 1);
+    /* ১: লাইব্রেরি লোডের আগেই breakpoint (pending), call stack, info shared */
+    f = fopen("/tmp/dbgc", "w");
+    if (f) { fputs("break square\nrun\nbt\nnext\nprint r\ninfo shared\ncontinue\nquit\n", f); fclose(f); }
+    system("/bin/rozdbg /tmp/dmg < /tmp/dbgc > /tmp/dbgo 2>&1");
+    fd = open("/tmp/dbgo", O_RDONLY);
+    n = fd >= 0 ? read(fd, buf, sizeof(buf) - 1) : 0;
+    if (fd >= 0) close(fd);
+    buf[n > 0 ? n : 0] = '\0';
+    check(strstr(buf, "Breakpoint 1 (square) pending") && strstr(buf, "Breakpoint 1 is now set at"),
+          "rozdbg .so: a breakpoint in a library waits (pending) and is set when the library loads");
+    check(strstr(buf, "Breakpoint 1, square () at sqg.c:4") != NULL, "rozdbg .so: stops inside the library function");
+    check(strstr(buf, "#1  main () at dmg.c:6") != NULL, "rozdbg .so: call stack goes from the library back to main");
+    check(strstr(buf, "r = (int) 36") && strstr(buf, "/tmp/libsqg.so") && strstr(buf, "/usr/lib/libc.so"),
+          "rozdbg .so: next and print inside the library, info shared lists the libraries");
+    check(strstr(buf, "b = 36") && strstr(buf, "[Program exited with code 0]"), "rozdbg .so: continue runs to the end");
+    if (!strstr(buf, "[Program exited with code 0]")) printf("%s", buf);
+    /* ২: step দিয়ে main থেকে লাইব্রেরির ফাংশনে ঢোকা (PLT পেরিয়ে), finish দিয়ে ফেরা, printf (debug তথ্য নেই) পেরোনো */
+    f = fopen("/tmp/dbgc", "w");
+    if (f) { fputs("break dmg.c:6\nrun\nstep\nfinish\nnext\nstep\ncontinue\nquit\n", f); fclose(f); }
+    system("/bin/rozdbg /tmp/dmg < /tmp/dbgc > /tmp/dbgo 2>&1");
+    fd = open("/tmp/dbgo", O_RDONLY);
+    n = fd >= 0 ? read(fd, buf, sizeof(buf) - 1) : 0;
+    if (fd >= 0) close(fd);
+    buf[n > 0 ? n : 0] = '\0';
+    check(strstr(buf, "square () at sqg.c:4") && strstr(buf, "value returned in rax: 36"),
+          "rozdbg .so: step goes into the library function, finish comes back with the value");
+    check(strstr(buf, "main () at dmg.c:8") && strstr(buf, "[Program exited with code 0]"),
+          "rozdbg .so: step over printf (a library without debug information) stays in main");
+    if (!strstr(buf, "main () at dmg.c:8")) printf("%s", buf);
+    unsetenv("LD_LIBRARY_PATH");
 }
 
 /* ধাপ ৩৮ত: ptrace — int3-এ থামা, রেজিস্টার, PEEK/POKE (fork-এর ভাগ করা পেজে মা বদলায় না),

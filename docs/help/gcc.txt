@@ -12,8 +12,12 @@ GCC 15.3 (C and C++) running in rozOS itself (phase 17b). It is a
   `gcc a.o b.o -o prog -lm`         link several files
   `gcc -S prog.c`                   the assembly, in prog.s
   `gcc -E prog.c | less`            after the preprocessor
-Everything is linked statically (like [[tcc]]); programs start at 0x400000
-and run like any other rozOS program. __rozos__ is defined, so
+Everything is linked statically (like [[tcc]]); programs start at 0x400000.
+Phase 38s, shared libraries ([[ld-rozos]]):
+  `gcc -specs=/usr/lib/rozos-dynamic.specs -shared -fPIC lib.c -o libx.so`
+  `gcc -specs=/usr/lib/rozos-dynamic.specs m.c -L. -lx -o m`
+(a gcc package built from 0.38.17 on knows -dynamic and -shared itself).
+Programs run like any other rozOS program. __rozos__ is defined, so
   #ifdef __rozos__
 works in portable code.
 

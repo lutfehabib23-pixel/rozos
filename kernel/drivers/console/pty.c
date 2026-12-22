@@ -160,11 +160,56 @@ static int64_t master_write(struct vnode *vn, uint64_t off, const void *buf, siz
     return do_write(p, &p->in, &p->slave_open, buf, len, 1);
 }
 
+/* ধাপ ৩৮প: line discipline-এর জন্য — একটা বাইট (অপেক্ষা করে) আর echo (slave-এর লেখার পথে, master পড়ে) */
+static int pty_getc(void *ctx)
+{
+    struct pty *p = (struct pty *)ctx;
+    for (;;) {
+        cpu_cli();
+        if (p->in.count > 0) {
+            uint8_t c;
+            ring_get(&p->in, &c, 1);
+            cpu_sti();
+            return c;
+        }
+        if (!p->master_open) {
+            cpu_sti();
+            return TTY_HUP;
+        }
+        if (sched_should_abort()) {
+            cpu_sti();
+            return -EINTR;
+        }
+        sched_relax();
+    }
+}
+
+static void pty_echo(void *ctx, const char *s, size_t n)
+{
+    struct pty *p = (struct pty *)ctx;
+    uint64_t fl = cpu_irq_save();
+    ring_put(&p->out, (const uint8_t *)s, n);     /* ভরা থাকলে echo বাদ (লেখা আটকায় না) */
+    cpu_irq_restore(fl);
+}
+
 static int64_t slave_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
 {
     struct pty *p = (struct pty *)vn->fs_data;
+    size_t n;
     (void)off;
+    if (ttyctl_cooked(&p->tc)) return ttyctl_read(&p->tc, buf, len, pty_getc, pty_echo, p);   /* ৩৮প */
+    n = ttyctl_take_pending(&p->tc, buf, len);   /* ৩৮প: cooked থেকে raw হওয়ার আগে লেখা অংশ */
+    if (n) return (int64_t)n;
     return do_read(p, &p->in, &p->master_open, buf, len);
+}
+
+/* ধাপ ৩৮প: cooked-এ পড়ার মতো কিছু আছে কিনা — তৈরি লাইন, বা আসা বাইটে লাইনের শেষ */
+static int ring_has_eol(const struct ring *r, const struct ttyctl *t)
+{
+    size_t i;
+    for (i = 0; i < r->count; i++)
+        if (ttyctl_is_eol(t, r->buf[(r->head + i) % PTY_BUF])) return 1;
+    return 0;
 }
 
 static int64_t slave_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
@@ -190,7 +235,10 @@ static int slave_poll(struct vnode *vn, int events)
     struct pty *p = (struct pty *)vn->fs_data;
     int r = 0;
     (void)events;
-    if (p->in.count > 0) r |= VFS_POLLIN;
+    if (ttyctl_has_pending(&p->tc)) r |= VFS_POLLIN;                     /* ৩৮প */
+    else if (ttyctl_cooked(&p->tc) && (p->tc.lflag & TTY_ICANON)) {
+        if (ring_has_eol(&p->in, &p->tc)) r |= VFS_POLLIN;               /* ৩৮প: পুরো লাইন এলে তবেই */
+    } else if (p->in.count > 0) r |= VFS_POLLIN;
     if (!p->master_open) r |= VFS_POLLIN | VFS_POLLHUP;
     if (p->out.count < PTY_BUF) r |= VFS_POLLOUT;
     return r;

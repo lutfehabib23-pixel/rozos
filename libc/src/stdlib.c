@@ -11,7 +11,7 @@
 
 char **environ;
 
-extern int main(int argc, char **argv, char **envp);
+extern int main(int argc, char **argv, char **envp) __attribute__((weak));   /* ৩৮ধ: crt0 নিজেই দেয় */
 void __stdio_init(void);
 void __stdio_flush_all(void);
 
@@ -33,7 +33,8 @@ static void run_array(void (**a)(void), void (**e)(void), int argc, char **argv,
     }
 }
 
-void __libc_start(int argc, char **argv, char **envp) __attribute__((noreturn));
+void __libc_start(int argc, char **argv, char **envp, void (*rtld_fini)(void),
+                  int (*mainfn)(int, char **, char **)) __attribute__((noreturn));
 
 /* ধাপ ১৪: প্রোগ্রামের নাম (argv[0]-এর শেষ অংশ) — উইন্ডোর শিরোনাম, বার্তার জন্য */
 char *__progname = (char *)"";
@@ -41,15 +42,22 @@ char *program_invocation_name = (char *)"";
 char *program_invocation_short_name = (char *)"";
 
 void __roz_tls_init(void);
+#include "rozdl.h"
+extern unsigned long *__roz_auxv;        /* ধাপ ৩৮ধ: dl.c (getauxval) */
 
 /* ধাপ ৩৭ক: `প্রোগ্রাম --version` — প্রোগ্রাম নিজে rozos_app_version রাখলে (rozOS-এর প্রোগ্রাম: Makefile-এর appver.o,
  * প্যাকেজ: ports/packages/appver.sh) libc নিজেই "নাম সংস্করণ" লিখে শেষ করে। না রাখলে (gcc, ffmpeg … — নিজের
  * --version আছে) কিছুই বদলায় না: weak, তাই ঠিকানা NULL। */
 extern const char rozos_app_version[] __attribute__((weak));
 
-void __libc_start(int argc, char **argv, char **envp)
+void __libc_start(int argc, char **argv, char **envp, void (*rtld_fini)(void),
+                  int (*mainfn)(int, char **, char **))
 {
-    __roz_tls_init();                    /* ধাপ ১৬খ-২: মূল থ্রেডের TLS (FS base) — errno, pthread_self */
+    char **e = envp;
+    while (*e) e++;
+    __roz_auxv = (unsigned long *)(e + 1);   /* ধাপ ৩৮ধ: envp-র NULL-এর পরে auxv */
+    if (!mainfn) mainfn = main;          /* পুরনো crt0 (rcx/r8 শূন্য) */
+    __roz_tls_init();                    /* ধাপ ১৬খ-২: মূল থ্রেডের TLS (FS base) — errno, pthread_self; ৩৮ধ: __thread-ও */
     environ = envp;
     if (argc > 0 && argv[0]) {
         char *p = argv[0], *q;
@@ -62,9 +70,16 @@ void __libc_start(int argc, char **argv, char **envp)
         printf("%s %s\n", __progname[0] ? __progname : "program", rozos_app_version);
         exit(0);
     }
-    run_array(__preinit_array_start, __preinit_array_end, argc, argv, envp);
-    run_array(__init_array_start, __init_array_end, argc, argv, envp);   /* C/C++ constructor */
-    exit(main(argc, argv, envp));
+    if (rtld_fini) atexit(rtld_fini);    /* ধাপ ৩৮ধ: লাইব্রেরি আর প্রোগ্রামের destructor (শেষে) */
+    if (__roz_dl.active) {
+        /* ধাপ ৩৮ধ: dynamic — constructor ld-rozos.so চালায় (লাইব্রেরি আগে, প্রোগ্রাম পরে);
+         * এখানকার __init_array_* libc.so-র নিজের (লিংকারের লুকানো চিহ্ন), প্রোগ্রামের নয় */
+        if (__roz_dl.run_init) __roz_dl.run_init();
+    } else {
+        run_array(__preinit_array_start, __preinit_array_end, argc, argv, envp);
+        run_array(__init_array_start, __init_array_end, argc, argv, envp);   /* C/C++ constructor */
+    }
+    exit(mainfn(argc, argv, envp));
 }
 
 void _Exit(int code)

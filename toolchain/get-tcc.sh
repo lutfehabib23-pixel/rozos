@@ -12,8 +12,19 @@ URLS=("https://github.com/TinyCC/tinycc.git" "https://repo.or.cz/tinycc.git")
 cd "$(dirname "$0")/.."
 DEST=ports/tcc/src
 
-if [ -f "$DEST/.rozos-commit" ] && [ "$(cat "$DEST/.rozos-commit")" = "$TCC_COMMIT" ]; then
+# ধাপ ৩৮ধ: চিহ্ন = commit + প্যাচের চেকসাম। প্যাচ বদলালে (একই commit) ইন্টারনেট ছাড়াই আগের clone-এ
+# ফিরে গিয়ে নতুন প্যাচ বসে (make নিজেই এটা চালায় যখন rozos.patch নতুন)
+PATCH_SUM="$(cksum < ports/tcc/rozos.patch | cut -d' ' -f1)"
+MARK="$TCC_COMMIT $PATCH_SUM"
+if [ -f "$DEST/.rozos-commit" ] && [ "$(cat "$DEST/.rozos-commit")" = "$MARK" ]; then
     echo "TCC আগেই আছে ($TCC_COMMIT) — কিছু করার নেই"
+    exit 0
+fi
+if [ -d "$DEST/.git" ] && [ "$(cut -d' ' -f1 "$DEST/.rozos-commit" 2>/dev/null)" = "$TCC_COMMIT" ]; then
+    git -C "$DEST" checkout -q -f "$TCC_COMMIT"
+    patch -d "$DEST" -p1 < ports/tcc/rozos.patch
+    echo "$MARK" > "$DEST/.rozos-commit"
+    echo "==> TCC: নতুন rozOS প্যাচ বসানো হলো (commit ${TCC_COMMIT:0:12})"
     exit 0
 fi
 
@@ -29,5 +40,5 @@ done
 
 git -C "$DEST" checkout -q "$TCC_COMMIT"
 patch -d "$DEST" -p1 < ports/tcc/rozos.patch
-echo "$TCC_COMMIT" > "$DEST/.rozos-commit"
+echo "$MARK" > "$DEST/.rozos-commit"
 echo "==> TCC তৈরি: $DEST (commit ${TCC_COMMIT:0:12}, rozOS প্যাচ বসানো)"

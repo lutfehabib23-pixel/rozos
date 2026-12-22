@@ -601,6 +601,29 @@ int nice(int inc)
 }
 /* alarm ও pause ধাপ ১৬খ-১ থেকে signal.c-তে (আসল SIGALRM) */
 
+/* ধাপ ৩৮প: rozos.h দেখুন */
+static struct termios raw_saved;
+static int raw_depth, raw_fd = -1;
+
+int rozos_tty_raw(int fd, int on)
+{
+    struct termios t;
+    if (on) {
+        if (raw_depth++ > 0) return 0;
+        if (tcgetattr(fd, &raw_saved) < 0) { raw_fd = -1; return -1; }
+        raw_fd = fd;
+        t = raw_saved;
+        t.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ECHOE | ECHOK | ECHONL | IEXTEN);
+        return tcsetattr(fd, TCSANOW, &t);
+    }
+    if (raw_depth == 0 || --raw_depth > 0) return 0;
+    if (raw_fd >= 0) {
+        tcsetattr(raw_fd, TCSANOW, &raw_saved);
+        raw_fd = -1;
+    }
+    return 0;
+}
+
 char *getpass(const char *prompt)
 {
     static char buf[128];
@@ -931,36 +954,7 @@ void syslog(int pri, const char *fmt, ...)
 
 /* err.h (warn/err …) এখন err.c-তে — ধাপ ১৭ক: binutils নিজের warn() দেয়, আলাদা object লাগে */
 
-/* ================= dlfcn.h (stub) ================= */
-
-static const char *dl_msg;
-
-void *dlopen(const char *file, int mode)
-{
-    (void)mode;
-    if (!file) { dl_msg = NULL; return (void *)&dl_msg; }   /* নিজের প্রোগ্রাম: চিহ্ন হিসেবে */
-    dl_msg = "dlopen: rozOS does not support shared libraries yet (link statically)";
-    return NULL;
-}
-
-void *dlsym(void *handle, const char *name)
-{
-    (void)handle;
-    (void)name;
-    dl_msg = "dlsym: symbol lookup is not available (static binary)";
-    return NULL;
-}
-
-int dlclose(void *handle) { (void)handle; return 0; }
-
-char *dlerror(void)
-{
-    const char *m = dl_msg;
-    dl_msg = NULL;
-    return (char *)m;
-}
-
-int dladdr(const void *addr, Dl_info *info) { (void)addr; (void)info; return 0; }
+/* dlfcn.h — ধাপ ৩৮ধ থেকে dl.c-তে (dynamic প্রোগ্রামে আসল dlopen; static-এ আগের মতো ব্যর্থ, একই কারণ বলে) */
 
 /* ================= search.h ================= */
 

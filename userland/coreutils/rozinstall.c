@@ -135,6 +135,7 @@ static void ask(const char *q, char *ans, size_t n)
     printf("%s", q);
     fflush(stdout);
     if (isatty(0)) {                               /* ধাপ ৩০খ: নিজে দেখানো (কনসোল দেখায় না) */
+        rozos_tty_raw(0, 1);                       /* ধাপ ৩৮প: টার্মিনাল এখন নিজেও দেখায় — নিজেরটাই রাখা */
         l = 0;
         for (;;) {
             unsigned char c;
@@ -144,13 +145,14 @@ static void ask(const char *q, char *ans, size_t n)
                 if (l) { l--; printf("\b \b"); fflush(stdout); }
                 continue;
             }
-            if (c == 3) { printf("^C\n"); exit(1); }   /* Ctrl+C */
+            if (c == 3) { rozos_tty_raw(0, 0); printf("^C\n"); exit(1); }   /* Ctrl+C */
             if (c < 32 || l + 1 >= n) continue;
             ans[l++] = (char)c;
             putchar(c);
             fflush(stdout);
         }
         ans[l] = '\0';
+        rozos_tty_raw(0, 0);
         printf("\n");
     } else if (!fgets(ans, (int)n, stdin)) { ans[0] = '\0'; return; }
     l = strlen(ans);

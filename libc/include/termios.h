@@ -1,9 +1,11 @@
 /* rozlibc — termios.h (ধাপ ১৪, ছোট রূপ)
- * rozOS-এর কনসোল আর PTY সবসময় "raw" (কার্নেল echo বা লাইন-এডিটিং করে না) — তাই এখানে
- * আসলে মানে রাখে শুধু ISIG: চালু থাকলে Ctrl+C foreground প্রোগ্রামকে SIGINT দেয়।
- * এডিটরের মতো যারা Ctrl+C নিজে চায় তারা ISIG বন্ধ করে:
+ * ISIG: চালু থাকলে Ctrl+C foreground প্রোগ্রামকে SIGINT দেয়। এডিটরের মতো যারা Ctrl+C নিজে চায়
+ * তারা ISIG বন্ধ করে:
  *   struct termios t; tcgetattr(0, &t); t.c_lflag &= ~ISIG; tcsetattr(0, TCSANOW, &t);
- * বাকি ফিল্ড আর বিট রাখা হয় Linux-এর মাপে, যাতে বাইরের কোড কম্পাইল হয়। */
+ * ধাপ ৩৮প: ICANON (লাইন ধরে পড়া: Backspace, Ctrl+U, Ctrl+W, Ctrl+D) আর ECHO (লেখা দেখানো) এখন
+ * কার্নেল সত্যিই করে — নতুন pty আর shell-এর চালানো প্রোগ্রাম এভাবেই শুরু হয়। কী ধরে ধরে পড়তে
+ * cfmakeraw বা ICANON/ECHO বন্ধ (rozos.h-এর rozos_tty_raw)। c_cc-এর VERASE VKILL VEOF VWERASE মানে রাখে;
+ * বাকি ফিল্ড Linux-এর মাপে, যাতে বাইরের কোড কম্পাইল হয়। */
 #ifndef _TERMIOS_H
 #define _TERMIOS_H
 #ifdef __cplusplus
@@ -55,8 +57,13 @@ struct termios {
 #define TOSTOP  0000400
 /* c_cc */
 #define VINTR 0
+#define VQUIT 1
+#define VERASE 2                  /* ধাপ ৩৮প */
+#define VKILL 3
+#define VEOF  4
 #define VMIN  6
 #define VTIME 5
+#define VWERASE 14
 /* tcsetattr */
 #define TCSANOW   0
 #define TCSADRAIN 1

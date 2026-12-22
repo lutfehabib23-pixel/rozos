@@ -78,6 +78,15 @@ static int cow_get(uint64_t phys)
     return ok;
 }
 
+/* ধাপ ৩৮প: ফাইলের পাতা ভাগ (fcache.c) একই গণনা ব্যবহার করে — ক্যাশ নিজে একজন ভাগীদার */
+int vmm_share_get(uint64_t phys) { return cow_get(phys); }
+int vmm_share_put(uint64_t phys) { return cow_put(phys); }
+unsigned vmm_share_count(uint64_t phys)
+{
+    uint64_t fn = phys / VMM_PAGE_SIZE;
+    return (cow_cnt && fn < cow_frames) ? cow_cnt[fn] : 0;
+}
+
 static void (*shared_hook)(uint64_t phys, int delta);
 
 void vmm_set_shared_hook(void (*fn)(uint64_t phys, int delta))
@@ -654,7 +663,8 @@ int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src)
                         return 0;
                     }
                     memcpy(table_virt(np), table_virt(e & PTE_ADDR_MASK), VMM_PAGE_SIZE);
-                    if (e & PTE_WRITABLE) f |= VMM_WRITE;
+                    /* ধাপ ৩৮প: COW-এর লেখা-যোগ্য পেজ (PTE শুধু-পড়া, COWW) কপিতেও লেখা-যোগ্য — আগে বাদ পড়ত */
+                    if (e & (PTE_WRITABLE | PTE_COWW)) f |= VMM_WRITE;
                     if (!(e & PTE_NX))    f |= VMM_EXEC;
                     if (!vmm_map_page(dst, virt, np, f)) {
                         pmm_free_page(np);

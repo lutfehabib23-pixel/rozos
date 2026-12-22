@@ -7,6 +7,11 @@ the programs print, write the master to type for them. Window size:
 ioctl(m, TIOCSWINSZ, &ws). Ctrl+C written to the master stops the
 foreground program ([[signals]]). [[rozterm]] is built like this.
 When the slave side is closed, read(m) returns 0.
+Phase 38u: the slave starts in line mode (ICANON + ECHO): what is written
+to the master is shown back on the master as the slave program reads it,
+Backspace/Ctrl+U/Ctrl+W edit, and read(s) gets a whole line after Enter;
+poll(s) says "readable" only then. A program that wants every key clears
+ICANON/ECHO (tcsetattr) or calls rozos_tty_raw(fd, 1). [[stty]]
 
 == Unix domain sockets ==
   `#include <sys/un.h>`

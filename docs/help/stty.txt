@@ -8,4 +8,19 @@ themselves: they ask the serial terminal on the PC (it answers with
 its size, like `stty size` there). With both the QEMU window and the
 terminal, the smaller size is used so it fits in both.
 A size set by hand stays until `stty auto` or `stty detect`.
+
+== Typed text: the line discipline (phase 38u) ==
+The kernel now shows what you type to a program that reads a line (scanf,
+fgets, read on a terminal or pty), and gives it the line only when you
+press Enter - like Linux ("canonical" mode, ICANON + ECHO):
+  Backspace  erase a letter (Bangla too)      Ctrl+U  erase the line
+  Ctrl+W     erase a word                     Ctrl+D  end of input (EOF)
+  Ctrl+C     stop the program (as before)     arrow keys are ignored
+Terminal windows (rozterm, Code's Output) start like this, and a new
+foreground program always gets it back. Programs that read every key
+themselves - the shell, [[edit]], [[help]], [[menu]], rozdbg, rozinstall -
+switch to raw mode while they need it:
+  rozos_tty_raw(0, 1);  ...  rozos_tty_raw(0, 0);      (#include <rozos.h>)
+or with termios: tcgetattr, clear ICANON and ECHO in c_lflag, tcsetattr.
+The text console and the serial port stay raw (the shell edits there).
 Back to [[programs]] or [[qemu]].

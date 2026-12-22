@@ -27,6 +27,7 @@
 #include <rozos/spinlock.h>
 #include <rozos/unix.h>   /* ধাপ ৩৪ঙ-৩খ: unix_is_vnode */
 #include <rozos/net.h>    /* ধাপ ৩৬ঢ: sock_vn_set_nonblock */
+#include <rozos/fcache.h> /* ধাপ ৩৮প: লেখায় ভাগ করা পাতার ক্যাশ মোছা */
 
 #define VFS_MAX_FILESYSTEMS 8
 
@@ -115,10 +116,13 @@ static int vop_enter(struct vnode *vn)
 
 static int64_t vop_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
 { int t = vop_enter(vn); int64_t r = vn->ops->read(vn, off, buf, len); VOP_END(t); return r; }
+/* ধাপ ৩৮প: সাধারণ ফাইলে লেখা/মাপ বদল — ভাগ করা পাতার ক্যাশ (fcache) থেকে সেই ফাইলের পুরোনো পাতা সরানো */
 static int64_t vop_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
-{ int t = vop_enter(vn); int64_t r = vn->ops->write(vn, off, buf, len); VOP_END(t); return r; }
+{ int t; int64_t r; if (vn->type == VNODE_FILE) fcache_invalidate(vn);
+  t = vop_enter(vn); r = vn->ops->write(vn, off, buf, len); VOP_END(t); return r; }
 static int vop_truncate(struct vnode *vn, uint64_t size)
-{ int t = vop_enter(vn); int r = vn->ops->truncate(vn, size); VOP_END(t); return r; }
+{ int t, r; if (vn->type == VNODE_FILE) fcache_invalidate(vn);
+  t = vop_enter(vn); r = vn->ops->truncate(vn, size); VOP_END(t); return r; }
 static int vop_lookup(struct vnode *dir, const char *name, struct vnode **out)
 { int t = vop_enter(dir); int r = dir->ops->lookup(dir, name, out); VOP_END(t); return r; }
 static int vop_create(struct vnode *dir, const char *name, enum vnode_type type, struct vnode **out)
@@ -1395,6 +1399,10 @@ int vfs_poll_fd(int fd, int events)
     UNLOCK();
     return r;
 }
+
+/* ধাপ ৩৮প: fcache — ক্রম সবসময় vfs_lock → fcache-র lock (লেখার পথ vfs_lock ধরে ক্যাশ মোছে) */
+void vfs_lock_hold(void) { LOCK(); }
+void vfs_lock_drop(void) { UNLOCK(); }
 
 struct vnode *vfs_fd_vnode(int fd)
 {

@@ -96,4 +96,16 @@ Watch (add any expression: x, p.x, ptr->next, arr[2]).
 A crash (for example a NULL pointer) stops at its line in red, with the
 reason in the status line; Locals and Call stack show why.
 Breakpoints move with the lines when you add or delete lines above them.
+Phase 38u - your own libraries: build the library in a terminal
+(tcc -g -shared -o libsq.so sq.c) and put a line in the program's file:
+  // link: -dynamic -L. -lsq
+Code adds these flags when it compiles (and -Wl,-rpath=$ORIGIN, so the
+program finds libsq.so next to itself). Then F11 on a call goes into the
+library function,
+and Code shows the library's source file read-only, with the yellow line
+(the status line says "read-only"). F10/F11/Shift+F11 work there; Esc,
+Shift+F11 back to your code, or a stop in your own file brings your file
+back (unchanged, with its breakpoints). Library functions are in the Call
+stack too - click one to look at its source. Breakpoints are set in your
+own file; to stop inside a library use rozdbg: `break sq.c:5` ([[rozdbg]]).
 It uses [[rozdbg]] underneath. Code built with GCC gets -g -O0.

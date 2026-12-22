@@ -23,6 +23,11 @@
 #include <sys/mman.h>
 #include <rozos.h>
 #include "pthread_impl.h"
+#include "rozdl.h"
+
+/* ধাপ ৩৮ধ: dl.c — TLS-এর নকশা (static-এ নিজের PT_TLS, dynamic-এ ld-rozos.so-র) আর শুরুর মান কপি */
+void __roz_tls_layout(void);
+void __roz_tls_copy(char *tp);
 
 #define SYS_sched_yield 24
 #define SYS_gettid      186
@@ -39,7 +44,15 @@ long __roz_clone(int (*fn)(void *), void *stack, int flags, void *arg, int *ptid
 
 int __roz_threaded;
 static struct __pthread main_tcb;
+static struct __pthread *main_self = &main_tcb;   /* ৩৮ধ: __thread থাকলে mmap করা TCB (নিচে TLS) */
 static int tls_ready;
+
+/* ধাপ ৩৮ধ: TCB-র নিচে TLS-এর জায়গা — TCB-র ঠিকানা tls_align-এ মেলে, তাই এটা ১৬ আর align-এর গুণিতক */
+static size_t tls_area(void)
+{
+    size_t a = __roz_dl.tls_align > 16 ? __roz_dl.tls_align : 16;
+    return __roz_dl.tls_size ? (__roz_dl.tls_size + a - 1) & ~(a - 1) : 0;
+}
 
 /* ---------- TLS ও errno ---------- */
 
@@ -48,11 +61,24 @@ int errno;                           /* মূল থ্রেডের errno �
 
 void __roz_tls_init(void)
 {
+    struct __pthread *m = &main_tcb;
     if (tls_ready) return;
-    main_tcb.self = &main_tcb;
-    main_tcb.is_main = 1;
-    main_tcb.tid = (int)__syscall6(SYS_set_tid_address, 0, 0, 0, 0, 0, 0);
-    if (__syscall6(SYS_arch_prctl, ARCH_SET_FS, (long)&main_tcb, 0, 0, 0, 0) == 0) {
+    /* ধাপ ৩৮ধ: প্রোগ্রাম বা তার লাইব্রেরিতে __thread থাকলে মূল থ্রেডের TCB mmap-এ, নিচে TLS-ব্লক */
+    __roz_tls_layout();
+    if (tls_area()) {
+        size_t area = tls_area();
+        size_t size = area + ((sizeof(struct __pthread) + 4095) & ~(size_t)4095);
+        char *map = (char *)mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (map != MAP_FAILED) {
+            m = (struct __pthread *)(map + area);
+            __roz_tls_copy((char *)m);
+        }
+    }
+    main_self = m;
+    m->self = m;
+    m->is_main = 1;
+    m->tid = (int)__syscall6(SYS_set_tid_address, 0, 0, 0, 0, 0, 0);
+    if (__syscall6(SYS_arch_prctl, ARCH_SET_FS, (long)m, 0, 0, 0, 0) == 0) {
         tls_ready = 1;
     }
 }
@@ -60,7 +86,7 @@ void __roz_tls_init(void)
 struct __pthread *__roz_self(void)
 {
     struct __pthread *s;
-    if (!tls_ready) return &main_tcb;
+    if (!tls_ready) return main_self;
     __asm__ __volatile__("movq %%fs:0, %0" : "=r"(s));
     return s;
 }
@@ -221,12 +247,15 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*fn)(void 
 
     if (!fn) return EINVAL;
     reap_dead();
+    if (!tls_ready) __roz_tls_init();    /* ৩৮ধ: TLS-এর নকশা আগে লাগে */
     stack = (stack + 4095) & ~(size_t)4095;
-    size = stack + ((sizeof(struct __pthread) + 4095) & ~(size_t)4095);
+    /* ধাপ ৩৮ধ: [স্ট্যাক][TLS-ব্লক][TCB] — TLS না থাকলে আগের মতো [স্ট্যাক][TCB] */
+    size = stack + tls_area() + ((sizeof(struct __pthread) + 4095) & ~(size_t)4095);
     map = (char *)mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (map == MAP_FAILED) return EAGAIN;
-    s = (struct __pthread *)(map + stack);
+    s = (struct __pthread *)(map + stack + tls_area());
     memset(s, 0, sizeof(*s));
+    __roz_tls_copy((char *)s);
     s->self = s;
     s->start = fn;
     s->arg = arg;

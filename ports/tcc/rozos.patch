@@ -1,3 +1,5 @@
+diff --git a/libtcc.c b/libtcc.c
+index 44ea25fa..1f5052ae 100644
 --- a/libtcc.c
 +++ b/libtcc.c
 @@ -885,6 +885,9 @@ LIBTCCAPI TCCState *tcc_new(void)
@@ -5,8 +7,48 @@
      s->ms_extensions = 1;
      s->unwind_tables = 1;
 +#ifdef CONFIG_TCC_ROZOS
-+    s->static_link = 1; /* rozOS: no shared libraries yet - always link statically */
++    s->static_link = 1; /* rozOS: static by default; -dynamic or -shared use shared libraries */
 +#endif
  
  #ifdef CHAR_IS_UNSIGNED
      s->char_is_unsigned = 1;
+@@ -1564,6 +1567,9 @@ enum {
+     TCC_OPTION_dumpversion,
+     TCC_OPTION_d,
+     TCC_OPTION_static,
++#ifdef CONFIG_TCC_ROZOS
++    TCC_OPTION_dynamic,
++#endif
+     TCC_OPTION_std,
+     TCC_OPTION_shared,
+     TCC_OPTION_soname,
+@@ -1642,6 +1648,9 @@ static const TCCOption tcc_options[] = {
+     { "undefined", TCC_OPTION_undefined, TCC_OPTION_HAS_ARG },
+ #endif
+     { "c", TCC_OPTION_c, 0 },
++#ifdef CONFIG_TCC_ROZOS
++    { "dynamic", TCC_OPTION_dynamic, 0 }, /* before "d" (which takes -dXXX) */
++#endif
+     { "dumpmachine", TCC_OPTION_dumpmachine, 0},
+     { "dumpversion", TCC_OPTION_dumpversion, 0},
+     { "d", TCC_OPTION_d, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
+@@ -1991,11 +2000,19 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
+         case TCC_OPTION_static:
+             s->static_link = 1;
+             break;
++#ifdef CONFIG_TCC_ROZOS
++        case TCC_OPTION_dynamic: /* rozOS: link with shared libraries (/lib/ld-rozos.so) */
++            s->static_link = 0;
++            break;
++#endif
+         case TCC_OPTION_std:
+             if (strcmp(optarg, "=c11") == 0 || strcmp(optarg, "=gnu11") == 0)
+                 s->cversion = 201112;
+             break;
+         case TCC_OPTION_shared:
++#ifdef CONFIG_TCC_ROZOS
++            s->static_link = 0; /* rozOS: a shared library links with libc.so */
++#endif
+             x = TCC_OUTPUT_DLL;
+             goto set_output_type;
+         case TCC_OPTION_soname:

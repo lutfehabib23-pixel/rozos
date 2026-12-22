@@ -200,6 +200,9 @@ uint64_t vfs_lock_contended(void);
 int  vfs_install_vnode(struct vnode *vn, int flags);
 /* fd-এর vnode (ref বাড়িয়ে; শেষে vnode_unref) — না থাকলে NULL */
 struct vnode *vfs_fd_vnode(int fd);
+/* ধাপ ৩৮প: vfs_lock নিজে ধরা/ছাড়া (fcache.c: ক্রম vfs_lock → fcache) */
+void vfs_lock_hold(void);
+void vfs_lock_drop(void);
 /* ধাপ ১৯ছ: VN_IMMUTABLE পড়া/বসানো (ফাইলসিস্টেম সমর্থন না করলে -EOPNOTSUPP) */
 int vfs_getflags(int fd, uint32_t *out);
 int vfs_setflags(int fd, uint32_t flags);

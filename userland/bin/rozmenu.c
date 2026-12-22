@@ -22,6 +22,7 @@
 #include <sys/ioctl.h>
 #include <poll.h>
 #include <sys/wait.h>
+#include <rozos.h>                  /* ধাপ ৩৮প: rozos_tty_raw */
 
 #define APPS_DIR "/usr/share/apps"
 #define MAX_APPS 256
@@ -270,12 +271,14 @@ static int read_key(void)
 
 static void screen_on(void)
 {
+    rozos_tty_raw(0, 1);                         /* ধাপ ৩৮প: কী ধরে ধরে (মেনু চলার সময়) */
     printf("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[0m\x1b[2J");
     fflush(stdout);
 }
 
 static void screen_off(void)
 {
+    rozos_tty_raw(0, 0);                         /* ধাপ ৩৮প: প্রোগ্রাম চলার সময় সাধারণ টার্মিনাল */
     printf("\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l");
     fflush(stdout);
 }
@@ -321,7 +324,9 @@ static void run_app(const struct app *a)
         else if (WEXITSTATUS(st)) printf("\n[%s ended with code %d]\n", a->name, WEXITSTATUS(st));
         printf("\n-- press a key to return to the menu --");
         fflush(stdout);
+        rozos_tty_raw(0, 1);                         /* ধাপ ৩৮প: যেকোনো একটা কী */
         read_key();
+        rozos_tty_raw(0, 0);
     }
     screen_size();
     screen_on();

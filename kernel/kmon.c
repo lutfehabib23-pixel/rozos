@@ -48,6 +48,7 @@
 #include <arch/x86_64/cpu.h>
 #include <rozos/panic.h>                 /* ধাপ ৩৭প: panic yes */
 #include <rozos/lockstat.h>              /* ধাপ ৩৭ফ: locks */
+#include <rozos/fcache.h>                /* ধাপ ৩৮প: ভাগ করা ফাইলের পাতা */
 
 #define KMON_LINE_MAX 128
 #define KMON_MAX_ARGS 8
@@ -215,6 +216,13 @@ static void cmd_pmm(void)
                 "                 kept (last owner) %llu, copied at fork (count full) %llu\n",
                 vmm_cow_enabled() ? "on" : "off (nocow)", (unsigned long long)c[0], (unsigned long long)c[1],
                 (unsigned long long)c[2], (unsigned long long)c[3], (unsigned long long)c[4]);
+    }
+    {                                            /* ধাপ ৩৮প */
+        uint64_t c[4];
+        fcache_stats(c);
+        kprintf("  shared file pages (libraries, program code): %llu files, %llu KiB in RAM, %llu pages mapped,\n"
+                "                 %llu pages read from disk\n", (unsigned long long)c[0],
+                (unsigned long long)(c[1] * 4), (unsigned long long)c[2], (unsigned long long)c[3]);
     }
 }
 

@@ -1,0 +1,9 @@
+*startfile:
+%{!shared:crt0.o%s} crti.o%s crtbegin.o%s
+
+*endfile:
+crtend.o%s crtn.o%s
+
+*link:
+-z max-page-size=0x1000 -z noexecstack --hash-style=both %{shared:-shared} %{!shared:-dynamic-linker /lib/ld-rozos.so %{!Ttext*:%{!Ttext-segment*:-Ttext-segment=0x400000}}}
+

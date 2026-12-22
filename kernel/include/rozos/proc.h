@@ -25,6 +25,8 @@
 #define USER_MMAP_BASE      0x0000700000000000ULL
 #define USER_MMAP_END       (USER_STACK_TOP - USER_STACK_MAX - 0x100000ULL)
 #define USER_MIN_ADDR       0x0000000000001000ULL
+#define USER_PIE_BASE       0x0000555555554000ULL   /* ধাপ ৩৮ধ: PIE (ET_DYN) প্রোগ্রাম */
+#define USER_INTERP_BASE    0x00006FFF00000000ULL   /* ধাপ ৩৮ধ: ld-rozos.so; brk এর নিচে থামে */
 
 /* execve: আর্গুমেন্টের সীমা */
 #define PROC_ARG_MAX        64

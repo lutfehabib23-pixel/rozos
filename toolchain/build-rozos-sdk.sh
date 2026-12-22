@@ -86,7 +86,9 @@ fill_sysroot() {   # fill_sysroot DIR
     log "sysroot: $s"
     rm -rf "$s"; mkdir -p "$s/usr/include" "$s/usr/lib"
     cp -r "$rs/usr/include/." "$s/usr/include/"
-    (cd "$rs/usr/lib" && find . -maxdepth 1 -type f \( -name '*.a' -o -name '*.o' \) -exec cp {} "$s/usr/lib/" \;)
+    # ধাপ ৩৮ধ: .so (dynamic লিংকের জন্য) আর rozos-dynamic.specs-ও
+    (cd "$rs/usr/lib" && find . -maxdepth 1 -type f \( -name '*.a' -o -name '*.o' -o -name '*.so' -o -name '*.specs' \) \
+        -exec cp {} "$s/usr/lib/" \;)
     for p in sdl3 tinygl rozwin32; do
         cp -r "$ROZOS/build/packages/$p/root/usr/include/." "$s/usr/include/"
         cp -r "$ROZOS/build/packages/$p/root/usr/lib/." "$s/usr/lib/"

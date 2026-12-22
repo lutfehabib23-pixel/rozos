@@ -110,8 +110,13 @@ rozOS file to rozOS.
 
 6. Good to know
 ---------------
-  - rozOS has no shared libraries (.so/.dll) - link everything statically
-    (the compiler does it by itself).
+  - Programs are static by default (the compiler does it by itself).
+    Since rozOS 0.38.17 shared libraries (.so) work too (help ld-rozos):
+      x86_64-rozos-gcc -specs=<kit>/sysroot/usr/lib/rozos-dynamic.specs -shared -fPIC lib.c -o libfoo.so
+      x86_64-rozos-gcc -specs=<kit>/sysroot/usr/lib/rozos-dynamic.specs main.c -L. -lfoo -o main
+    (a kit built from 0.38.17 on also knows -dynamic and -shared by itself).
+    Put libfoo.so next to the program and link with -Wl,-rpath,'$ORIGIN',
+    or into /usr/lib on rozOS.
   - For rozOS, windows.h is rozwin32: files, folders, time, threads,
     MessageBox - no CreateWindowEx/GDI (use SDL3 + OpenGL for windows and
     drawing). WCHAR is 4 bytes on rozOS. rozOS help: help win32

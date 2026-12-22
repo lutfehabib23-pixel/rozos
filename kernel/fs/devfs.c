@@ -495,7 +495,7 @@ int console_query_size(uint32_t *rows, uint32_t *cols)
 }
 
 /* অন্তত একটা অক্ষর না আসা পর্যন্ত অপেক্ষা, তারপর যা জমে আছে তা */
-static int64_t console_read(void *ctx, uint64_t off, void *buf, size_t len)
+static int64_t console_read_raw(void *ctx, uint64_t off, void *buf, size_t len)
 {
     char *out = (char *)buf;
     size_t n = 0;
@@ -557,7 +557,7 @@ static int console_poll(void *ctx, int events)
             if (sl > 0) pending_add(seq, (size_t)sl);
         }
     }
-    if (pending_pos < pending_len) r |= VFS_POLLIN;
+    if (pending_pos < pending_len || ttyctl_has_pending(&console_tc)) r |= VFS_POLLIN;   /* ৩৮প */
     cpu_irq_restore(flags);
     return r;
 }
@@ -577,7 +577,7 @@ static int mouse_dev_poll(void *ctx, int events)
 static int serial_dev_poll(void *ctx, int events)
 {
     (void)ctx; (void)events;
-    return VFS_POLLOUT | ((serial_back_pos < serial_back_len || serial_rx_ready()) ? VFS_POLLIN : 0);
+    return VFS_POLLOUT | ((serial_back_pos < serial_back_len || serial_rx_ready() || ttyctl_has_pending(&serial_tc)) ? VFS_POLLIN : 0);
 }
 
 static int64_t console_write(void *ctx, uint64_t off, const void *buf, size_t len)
@@ -587,7 +587,33 @@ static int64_t console_write(void *ctx, uint64_t off, const void *buf, size_t le
     return (int64_t)len;
 }
 
-static int64_t serial_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
+/* ধাপ ৩৮প: কনসোলের line discipline — raw পড়া থেকে একটা করে বাইট, echo পর্দায় */
+static int console_getc(void *ctx)
+{
+    char c;
+    for (;;) {
+        int64_t r = console_read_raw(ctx, 0, &c, 1);
+        if (r == 1) return (unsigned char)c;
+        if (r < 0) return (int)r;
+    }
+}
+
+static void console_echo(void *ctx, const char *s, size_t n)
+{
+    (void)ctx;
+    tty_write(s, n);
+}
+
+static int64_t console_read(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    size_t n;
+    if (ttyctl_cooked(&console_tc)) return ttyctl_read(&console_tc, buf, len, console_getc, console_echo, ctx);
+    n = ttyctl_take_pending(&console_tc, buf, len);
+    if (n) return (int64_t)n;
+    return console_read_raw(ctx, off, buf, len);
+}
+
+static int64_t serial_dev_read_raw(void *ctx, uint64_t off, void *buf, size_t len)
 {
     char *out = (char *)buf;
     size_t n = 0;
@@ -611,6 +637,33 @@ static int64_t serial_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
         }
     }
     return (int64_t)n;
+}
+
+/* ধাপ ৩৮প: serial0-এর line discipline */
+static int serial_getc(void *ctx)
+{
+    char c;
+    for (;;) {
+        int64_t r = serial_dev_read_raw(ctx, 0, &c, 1);
+        if (r == 1) return (unsigned char)c;
+        if (r == 0) return TTY_HUP;
+        if (r < 0) return (int)r;
+    }
+}
+
+static void serial_echo(void *ctx, const char *s, size_t n)
+{
+    (void)ctx;
+    serial_write(s, n);
+}
+
+static int64_t serial_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    size_t n;
+    if (ttyctl_cooked(&serial_tc)) return ttyctl_read(&serial_tc, buf, len, serial_getc, serial_echo, ctx);
+    n = ttyctl_take_pending(&serial_tc, buf, len);
+    if (n) return (int64_t)n;
+    return serial_dev_read_raw(ctx, off, buf, len);
 }
 
 static int64_t serial_dev_write(void *ctx, uint64_t off, const void *buf, size_t len)
@@ -766,8 +819,8 @@ int devfs_init(void)
     devfs_set_poll("keyev", keyev_poll);
     devfs_set_poll("serial0", serial_dev_poll);
     /* ধাপ ১৪: Ctrl+C */
-    ttyctl_init(&console_tc);
-    ttyctl_init(&serial_tc);
+    ttyctl_init_raw(&console_tc);                 /* ধাপ ৩৮প: কনসোল/serial আগের মতো raw (শুধু ISIG) */
+    ttyctl_init_raw(&serial_tc);
     keyboard_set_intr_hook(kbd_intr);
     timer_add_tick_hook(console_tick);
     return vfs_register_filesystem(&devfs_filesystem);

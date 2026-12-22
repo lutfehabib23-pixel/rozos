@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 void __stdio_flush_all(void);
+#include "rozdl.h"
 
 extern void (*__fini_array_start[])(void) __attribute__((weak));
 extern void (*__fini_array_end[])(void) __attribute__((weak));
@@ -49,7 +50,8 @@ void exit(int code)
         if (atexit_tab[atexit_count].cxa) atexit_tab[atexit_count].fn(atexit_tab[atexit_count].arg);
         else ((void (*)(void))atexit_tab[atexit_count].fn)();
     }
-    if (__fini_array_start && __fini_array_end) {
+    /* ধাপ ৩৮ধ: dynamic প্রোগ্রামে destructor ld-rozos.so চালায় (atexit-এ বসানো rtld_fini) */
+    if (!__roz_dl.active && __fini_array_start && __fini_array_end) {
         void (**f)(void) = __fini_array_end;
         while (f > __fini_array_start) {
             (*--f)();                            /* C++ destructor, উল্টো ক্রমে */

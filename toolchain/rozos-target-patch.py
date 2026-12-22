@@ -27,8 +27,8 @@ def edit(path, old, new, marker):
 
 
 ROZOS_H = r'''/* rozOS টার্গেট (x86_64-rozos) — GCC-র জন্য OS-এর বিবরণ (ধাপ ১৭ক)
- * rozlibc: crt0.o (_start), crti.o/crtn.o (.init/.fini), libc.a। সব প্রোগ্রাম static,
- * ঠিকানা 0x400000 থেকে, পেজ ৪ KiB (rozOS-এর ELF লোডার)। */
+ * rozlibc: crt0.o (_start), crti.o/crtn.o (.init/.fini), libc.a। প্রোগ্রাম static (ডিফল্ট),
+ * ঠিকানা 0x400000 থেকে, পেজ ৪ KiB (rozOS-এর ELF লোডার)। ধাপ ৩৮ধ: -dynamic আর -shared। */
 
 #undef  TARGET_OS_CPP_BUILTINS
 #define TARGET_OS_CPP_BUILTINS()            \
@@ -41,8 +41,10 @@ ROZOS_H = r'''/* rozOS টার্গেট (x86_64-rozos) — GCC-র জন�
     builtin_assert ("system=posix");        \
   } while (0)
 
+/* ধাপ ৩৮ধ: -shared (নিজের .so, crt0 ছাড়া) আর -dynamic (shared library দিয়ে, /lib/ld-rozos.so);
+ * দুটোর কোনোটা না দিলে আগের মতো static। crtbegin/crtend PIC (t-crtstuff-pic), তাই .so-তেও চলে। */
 #undef  STARTFILE_SPEC
-#define STARTFILE_SPEC "crt0.o%s crti.o%s crtbegin.o%s"
+#define STARTFILE_SPEC "%{!shared:crt0.o%s} crti.o%s crtbegin.o%s"
 
 #undef  ENDFILE_SPEC
 #define ENDFILE_SPEC "crtend.o%s crtn.o%s"
@@ -51,7 +53,9 @@ ROZOS_H = r'''/* rozOS টার্গেট (x86_64-rozos) — GCC-র জন�
 #define LIB_SPEC "%{pthread:-lpthread} -lc"
 
 #undef  LINK_SPEC
-#define LINK_SPEC "-static -z max-page-size=0x1000 -z noexecstack %{!Ttext*:%{!Ttext-segment*:-Ttext-segment=0x400000}}"
+#define LINK_SPEC "%{shared:-shared} %{!shared:%{!dynamic:-static} %{dynamic:-dynamic-linker /lib/ld-rozos.so}} \
+-z max-page-size=0x1000 -z noexecstack %{shared|dynamic:--hash-style=both} \
+%{!shared:%{!Ttext*:%{!Ttext-segment*:-Ttext-segment=0x400000}}}"
 
 /* প্রতিটা .s ফাইলের শেষে .note.GNU-stack — stack executable নয় */
 #undef  TARGET_ASM_FILE_END
@@ -74,6 +78,9 @@ posix
 Driver
 
 rdynamic
+Driver
+
+dynamic
 Driver
 '''
 

@@ -23,6 +23,7 @@
 #include <dirent.h>
 #include <sys/ioctl.h>
 #include <poll.h>
+#include <rozos.h>                  /* ধাপ ৩৮প: rozos_tty_raw */
 
 #define HELP_DIR   "/usr/share/help"
 #define MAX_LINES  2000
@@ -422,6 +423,11 @@ static void print_plain(void)
     for (i = 0; i < nlines; i++) printf("%s\n", text[i]);
 }
 
+static void help_tty_restore(void)
+{
+    rozos_tty_raw(0, 0);
+}
+
 int main(int argc, char **argv)
 {
     struct winsize ws;
@@ -436,6 +442,8 @@ int main(int argc, char **argv)
         print_plain();
         return 0;
     }
+    rozos_tty_raw(0, 1);                         /* ধাপ ৩৮প: কী ধরে ধরে; শেষে আগের মতো */
+    atexit(help_tty_restore);
     /* ধাপ ১২: টার্মিনালের মাপ নিজে থেকে (stty দিয়ে বসানো থাকলে সেটাই) */
     if ((ioctl(1, TIOCROZDETECT, &ws) == 0 || ioctl(1, TIOCGWINSZ, &ws) == 0) && ws.ws_row >= 5 && ws.ws_col >= 20) {
         rows = ws.ws_row;

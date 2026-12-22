@@ -24,7 +24,9 @@
 #include <rozos/printf.h>
 #include <rozos/console.h>
 #include <rozos/fbdev.h>
+#include <rozos/random.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/fcache.h>    /* ধাপ ৩৮প */
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
 
@@ -35,7 +37,11 @@
 #define AT_PHENT  4
 #define AT_PHNUM  5
 #define AT_PAGESZ 6
+#define AT_BASE   7                 /* ধাপ ৩৮ধ: interpreter-এর লোড-ঠিকানা */
+#define AT_FLAGS  8
 #define AT_ENTRY  9
+#define AT_RANDOM 25                /* ধাপ ৩৮ধ: ১৬টা এলোমেলো বাইটের ঠিকানা */
+#define AT_EXECFN 31                /* ধাপ ৩৮ধ: execve-তে দেওয়া পথ ($ORIGIN-এর জন্য) */
 
 static struct process *procs[PROC_MAX];
 static int next_pid = 1;
@@ -422,9 +428,10 @@ static int pack_from_user(struct arg_pack *ap, char *const *uv, int env)
 /* ইউজার স্ট্যাক ম্যাপ করে SysV ABI অনুযায়ী সাজানো:
  *   [উঁচু] স্ট্রিংগুলো … auxv, NULL, envp…, NULL, argv…, argc ← rsp (16-byte aligned) */
 static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
-                       const struct elf_image *img, uint64_t *rsp_out)
+                       const struct elf_image *img, const char *path, uint64_t *rsp_out)
 {
-    uint64_t va, str_top = USER_STACK_TOP, sp_va;
+    uint64_t va, str_top = USER_STACK_TOP, sp_va, random_va, execfn_va;
+    uint8_t rnd[16];
     uint64_t argv_va[PROC_ARG_MAX], envp_va[PROC_ARG_MAX];
     uint64_t *words;
     size_t nwords, k;
@@ -439,6 +446,18 @@ static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
             pmm_free_page(phys);
             return -ENOMEM;
         }
+    }
+
+    /* ধাপ ৩৮ধ: AT_EXECFN-এর পথ আর AT_RANDOM-এর ১৬ বাইট (সবার ওপরে) */
+    {
+        size_t n = strlen(path) + 1;
+        str_top -= n;
+        execfn_va = str_top;
+        err = space_write(sp, str_top, path, n);
+        random_get(rnd, sizeof(rnd));
+        str_top = (str_top - sizeof(rnd)) & ~15ULL;
+        random_va = str_top;
+        if (err == 0) err = space_write(sp, str_top, rnd, sizeof(rnd));
     }
 
     /* স্ট্রিং (envp আগে, তারপর argv — ক্রম গুরুত্বপূর্ণ নয়) */
@@ -458,8 +477,8 @@ static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
         return err;
     }
 
-    /* argc + argv + NULL + envp + NULL + auxv (৬ জোড়া) */
-    nwords = 1 + (size_t)ap->argc + 1 + (size_t)ap->envc + 1 + 12;
+    /* argc + argv + NULL + envp + NULL + auxv (৬ জোড়া; ধাপ ৩৮ধ: ১০ জোড়া) */
+    nwords = 1 + (size_t)ap->argc + 1 + (size_t)ap->envc + 1 + 20;
     sp_va = ((str_top & ~15ULL) - nwords * 8) & ~15ULL;
     words = (uint64_t *)kmalloc(nwords * 8);
     if (!words) {
@@ -472,10 +491,14 @@ static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
     for (i = 0; i < ap->envc; i++) words[k++] = envp_va[i];
     words[k++] = 0;
     words[k++] = AT_PAGESZ; words[k++] = VMM_PAGE_SIZE;
-    words[k++] = AT_ENTRY;  words[k++] = img->entry;
+    words[k++] = AT_ENTRY;  words[k++] = img->prog_entry;     /* ৩৮ধ: interpreter থাকলেও প্রোগ্রামের */
     words[k++] = AT_PHDR;   words[k++] = img->phdr_vaddr;
     words[k++] = AT_PHENT;  words[k++] = 56;
     words[k++] = AT_PHNUM;  words[k++] = img->phnum;
+    words[k++] = AT_BASE;   words[k++] = img->interp_base;    /* ধাপ ৩৮ধ */
+    words[k++] = AT_FLAGS;  words[k++] = 0;
+    words[k++] = AT_RANDOM; words[k++] = random_va;
+    words[k++] = AT_EXECFN; words[k++] = execfn_va;
     words[k++] = AT_NULL;   words[k++] = 0;
     err = space_write(sp, sp_va, words, nwords * 8);
     kfree(words);
@@ -509,7 +532,7 @@ static int build_image(const char *path, const struct arg_pack *ap, struct vmm_s
     }
     err = elf_load(sp, path, img);
     if (err == 0) {
-        err = setup_stack(sp, ap, img, rsp);
+        err = setup_stack(sp, ap, img, path, rsp);
     }
     if (err < 0) {
         vmm_destroy_space(sp, 1);
@@ -862,6 +885,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     p->space = sp;
     vmm_switch(sp);
     vmm_destroy_space(old, 1);
+    fcache_sweep();                              /* ধাপ ৩৮প */
     p->brk_start = p->brk_end = img.brk_start;
     p->mmap_next = USER_MMAP_BASE;
     memset(p->name, 0, sizeof(p->name));
@@ -935,6 +959,7 @@ void proc_exit(int code, int sig)
     vmm_switch(vmm_kernel_space());
     vmm_destroy_space(p->space, 1);
     p->space = NULL;
+    fcache_sweep();                              /* ধাপ ৩৮প: কেউ আর না দেখা ফাইলের পাতা মুক্ত */
     fbdev_proc_exit(p->pid);             /* ধাপ ১৩: গ্রাফিক্স প্রোগ্রাম শেষ → টেক্সট কনসোল */
 
     p->exit_code = code & 0xFF;

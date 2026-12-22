@@ -72,6 +72,7 @@ static ui_ctx U;
 static void bp_shift(int at, int delta);         /* ধাপ ৩৮দ: breakpoint লাইনের সাথে সরে */
 static int bp_track = 1;                         /* set_text (undo, খোলা) চলার সময় সরানো নয় */
 static void bp_new_file(void);                   /* অন্য ফাইল খোলা: debugging থামানো, breakpoint মোছা */
+static void peek_close(void);                    /* ধাপ ৩৮প: লাইব্রেরির ফাইল দেখা বন্ধ — নিজের ফাইলে ফেরা */
 
 /* Output প্যানেল */
 static char *outl[400];
@@ -407,6 +408,7 @@ static int load_file(const char *p)
     if (!buf) { fclose(f); return -1; }
     n = (long)fread(buf, 1, (size_t)(n > 0 ? n : 0), f);
     fclose(f);
+    peek_close();                                /* ধাপ ৩৮প */
     bp_new_file();                               /* ধাপ ৩৮দ */
     set_text(buf, (size_t)n);
     free(buf);
@@ -462,6 +464,7 @@ static int confirm_discard(void)
 {
     char m[300];
     int a;
+    peek_close();                                /* ধাপ ৩৮প: নিজের ফাইলের বদলই জিজ্ঞেস করা */
     if (!modified) return 1;
     snprintf(m, sizeof(m), "Save changes to %s?", base_name(path));
     a = ui_msgbox("Code", m, UI_MB_YESNOCANCEL | UI_MB_QUESTION);
@@ -765,12 +768,38 @@ static int extra_libs(const char *file, const char **libs, int max)
     return n;
 }
 
+/* ধাপ ৩৮প: ফাইলে "// link: -dynamic -L. -lsq" লাইন — বাড়তি লিংক-ফ্ল্যাগ (নিজের .so ব্যবহার আর debug করা);
+ * -dynamic থাকলে -Wl,-rpath=$ORIGIN-ও (প্রোগ্রামের পাশের .so খুঁজে পায়, LD_LIBRARY_PATH ছাড়াই) */
+#define LINK_MAX 12
+static int link_flags(const char *file, char store[][96], const char **flags, int max)
+{
+    char line[512];
+    int n = 0, dyn = 0;
+    FILE *f = fopen(file, "r");
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line, *tok;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "// link:", 8)) continue;
+        for (tok = strtok(p + 8, " \t\r\n"); tok && n < max - 1; tok = strtok(NULL, " \t\r\n")) {
+            snprintf(store[n], 96, "%s", tok);
+            flags[n] = store[n];
+            if (!strcmp(tok, "-dynamic")) dyn = 1;
+            n++;
+        }
+    }
+    fclose(f);
+    if (dyn && n < max) { snprintf(store[n], 96, "-Wl,-rpath=$ORIGIN"); flags[n] = store[n]; n++; }
+    return n;
+}
+
 /* dbg = 1 (ধাপ ৩৮দ): debugger-এর জন্য -g (gcc/g++-এ -O0-ও) */
 static int compile_ex(int dbg)
 {
     char exe[512], dir[512], buf[512];
-    const char *extra[8], *cc;
-    int pfd[2], st = 0, errors = 0, warnings = 0, nextra, i, cpp, threads;
+    const char *extra[8], *cc, *lflags[LINK_MAX];
+    static char lstore[LINK_MAX][96];
+    int pfd[2], st = 0, errors = 0, warnings = 0, nextra, i, cpp, threads, nlink;
     pid_t pid;
     FILE *f;
     if (modified || untitled) {
@@ -802,10 +831,15 @@ static int compile_ex(int dbg)
     threads = strcmp(cc, "tcc") && uses_threads(path);
     /* ধাপ ১৮ক: -lrozgame -lm — গেমও Build হয় (না লাগলে কিছু যোগ হয় না) */
     nextra = extra_libs(path, extra, 8);
+    nlink = link_flags(path, lstore, lflags, LINK_MAX);   /* ধাপ ৩৮প */
     snprintf(buf, sizeof(buf), "%s%s -o %s %s", cc, dbg ? (strcmp(cc, "tcc") ? " -g -O0" : " -g") : "", base_name(exe), base_name(path));
     for (i = 0; i < nextra; i++) {
         strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
         strncat(buf, extra[i], sizeof(buf) - strlen(buf) - 1);
+    }
+    for (i = 0; i < nlink; i++) {
+        strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+        strncat(buf, lflags[i], sizeof(buf) - strlen(buf) - 1);
     }
     strncat(buf, " -lrozui -lrozgame -lrozgfx -lm", sizeof(buf) - strlen(buf) - 1);
     if (threads) strncat(buf, " -pthread", sizeof(buf) - strlen(buf) - 1);
@@ -820,12 +854,13 @@ static int compile_ex(int dbg)
         close(pfd[1]);
         chdir(dir);
         {
-            const char *av[20];
+            const char *av[20 + LINK_MAX];
             int n = 0;
             av[n++] = cc;
             if (dbg) { av[n++] = "-g"; if (strcmp(cc, "tcc")) av[n++] = "-O0"; }   /* ধাপ ৩৮দ */
             av[n++] = "-o"; av[n++] = base_name(exe); av[n++] = base_name(path);
             for (i = 0; i < nextra; i++) av[n++] = extra[i];
+            for (i = 0; i < nlink; i++) av[n++] = lflags[i];   /* ধাপ ৩৮প: "// link:" */
             av[n++] = "-lrozui"; av[n++] = "-lrozgame"; av[n++] = "-lrozgfx"; av[n++] = "-lm";
             if (threads) av[n++] = "-pthread";
             av[n] = NULL;
@@ -992,9 +1027,82 @@ static const char *field(const char *l, const char *key, char *out, size_t n)
     return out;
 }
 
+/* ---------- ধাপ ৩৮প: লাইব্রেরির (.so) উৎস-ফাইল দেখা (peek) ----------
+ * debugger নিজের ফাইলের বাইরে (যেমন নিজের লাইব্রেরির sq.c-তে) থামলে সেই ফাইলটা শুধু-পড়ার জন্য দেখানো;
+ * নিজের ফাইলের সব (লেখা, কার্সর, বদল, undo, breakpoint) সরিয়ে রাখা থাকে, Esc বা নিজের ফাইলে থামলে ফেরে */
+static struct {
+    int on, cx, cy, top, left, untitled, modified, makefile_mode, nl, capl, dbg_line;
+    struct line *L;
+    char path[512];
+} pk;
+
+static const char *main_path(void) { return pk.on ? pk.path : path; }
+
 static int same_file(const char *f)
 {
-    return f[0] && (!strcmp(f, path) || !strcmp(base_name(f), base_name(path)));
+    const char *p = main_path();
+    return f[0] && (!strcmp(f, p) || !strcmp(base_name(f), base_name(p)));
+}
+
+static void peek_close(void)
+{
+    int keep = bp_track;
+    if (!pk.on) return;
+    bp_track = 0;                                /* নিজের ফাইলের breakpoint লাইন যেমন আছে */
+    clear_all();
+    bp_track = keep;
+    free(L);
+    L = pk.L; nl = pk.nl; capl = pk.capl;
+    cx = pk.cx; cy = pk.cy; top = pk.top; left = pk.left;
+    untitled = pk.untitled; modified = pk.modified; makefile_mode = pk.makefile_mode;
+    snprintf(path, sizeof(path), "%s", pk.path);
+    dbg_line = pk.dbg_line;                      /* নিজের ফাইলের থামার তীর */
+    pk.on = 0;
+    sel_on = 0;
+    hl_dirty = 1;
+    follow_cursor = 1;
+}
+
+/* f ফাইলের ln লাইন (১ থেকে) দেখানো; 0 = খোলা গেল */
+static int peek_open(const char *f, int ln)
+{
+    FILE *fp;
+    char *buf;
+    long n;
+    int keep = bp_track;
+    if (!pk.on || strcmp(path, f)) {
+        if (!(fp = fopen(f, "rb"))) return -1;
+        fseek(fp, 0, SEEK_END);
+        n = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        buf = (char *)malloc((size_t)(n > 0 ? n : 0) + 1);
+        if (!buf) { fclose(fp); return -1; }
+        n = (long)fread(buf, 1, (size_t)(n > 0 ? n : 0), fp);
+        fclose(fp);
+        rozbn_reset(&bcomp);
+        bp_track = 0;
+        if (!pk.on) {                            /* নিজের ফাইল সরিয়ে রাখা */
+            pk.L = L; pk.nl = nl; pk.capl = capl;
+            pk.cx = cx; pk.cy = cy; pk.top = top; pk.left = left;
+            pk.untitled = untitled; pk.modified = modified; pk.makefile_mode = makefile_mode;
+            snprintf(pk.path, sizeof(pk.path), "%s", path);
+            pk.dbg_line = dbg_line;
+            L = NULL; nl = capl = 0;
+            pk.on = 1;
+        }
+        set_text(buf, (size_t)n);
+        bp_track = keep;
+        free(buf);
+        set_path(f);
+        untitled = 0;
+        modified = 0;
+        top = left = 0;
+    }
+    cy = ln > 0 && ln <= nl ? ln - 1 : 0;
+    cx = 0;
+    sel_on = 0;
+    follow_cursor = 1;
+    return 0;
 }
 
 static void dbg_close_fds(void)
@@ -1010,6 +1118,7 @@ static void dbg_end(void)
 {
     int st, i;
     if (!dbg_pid) return;
+    peek_close();                                /* ধাপ ৩৮প */
     dbg_send("kill\nquit\n");
     dbg_close_fds();
     for (i = 0; i < 50; i++) {                   /* ৫০০ ms পর্যন্ত নিজে বেরোক, নইলে জোর করে */
@@ -1077,20 +1186,29 @@ static void dbg_line_in(char *l)
         field(l, "file", b, sizeof(b));
         field(l, "func", d, sizeof(d));
         dbg_crash = !strcmp(field(l, "reason", c, sizeof(c)), "signal");
+        if (same_file(b)) peek_close();          /* ধাপ ৩৮প: নিজের ফাইলে ফেরা */
         if (same_file(b) && ln > 0 && ln <= nl) {
             dbg_line = ln - 1;
             cy = dbg_line;
             cx = 0;
             sel_on = 0;
             follow_cursor = 1;
-        } else dbg_line = -1;
+        } else if (!same_file(b) && ln > 0 && b[0] && (dbg_line = -1, peek_open(b, ln) == 0)) {
+            dbg_line = cy;                       /* ধাপ ৩৮প: লাইব্রেরির ফাইলে — শুধু দেখা */
+        } else {
+            peek_close();
+            dbg_line = -1;
+        }
         if (dbg_crash) {
             int sig = atoi(field(l, "signal", c, sizeof(c)));
             snprintf(status_msg, sizeof(status_msg), "Program crashed: %s in %s at line %d - see Locals and Call stack",
                      sig == 11 ? "SIGSEGV (bad memory access)" : sig == 8 ? "SIGFPE (e.g. divide by zero)" :
                      sig == 6 ? "SIGABRT (abort)" : sig == 4 ? "SIGILL" : sig == 2 ? "Ctrl+C" : "a signal", d, ln);
             bottom_tab = 2;
-        } else if (dbg_line >= 0)
+        } else if (dbg_line >= 0 && pk.on)
+            snprintf(status_msg, sizeof(status_msg), "Stopped in %s (%s:%d, read-only) - F10/F11 step, Shift+F11 back out, Esc shows your file",
+                     d, base_name(b), ln);
+        else if (dbg_line >= 0)
             snprintf(status_msg, sizeof(status_msg), "Stopped in %s, line %d - F5 continue, F10 next, F11 step into, Shift+F11 out", d, ln);
         else
             snprintf(status_msg, sizeof(status_msg), "Stopped in %s (%s:%d) - not this file; Shift+F11 goes back out", d, base_name(b), ln);
@@ -1281,7 +1399,13 @@ static void bp_new_file(void)
 
 static void dbg_toggle_bp(int ln)
 {
-    int i = bp_find(ln);
+    int i;
+    if (pk.on) {                                 /* ধাপ ৩৮প */
+        snprintf(status_msg, sizeof(status_msg), "This library file is read-only here - Esc shows your file (in rozdbg: break %s:%d)",
+                 base_name(path), ln + 1);
+        return;
+    }
+    i = bp_find(ln);
     if (i >= 0) {
         if (dbg_pid && bp_id[i]) { dbg_send("delete %d\n", bp_id[i]); exq_push(EX_OK, 0); }
         bp_line[i] = bp_line[nbp - 1];
@@ -1649,6 +1773,12 @@ static void cref_open(int word)
 
 static void do_action(int id)
 {
+    /* ধাপ ৩৮প: লাইব্রেরির ফাইল দেখার সময় শুধু দেখা/খোঁজা/debug চলে; বাকি সব নিজের ফাইলে ফিরে */
+    if (pk.on && id != M_COPY && id != M_ALL && id != M_FIND && id != M_NEXT && id != M_GOTO && id != M_NUMS &&
+        id != M_OUT && id != M_F16 && id != M_F20 && id != M_F24 && id != M_KEYS && id != M_ABOUT &&
+        id != M_CREF_WORD && id != M_CREF_INDEX && id != M_CREFPANE && id != M_DBG_START && id != M_DBG_CONT &&
+        id != M_DBG_NEXT && id != M_DBG_STEP && id != M_DBG_OUT && id != M_DBG_BP && id != M_DBG_HELP)
+        peek_close();
     switch (id) {
     case M_NEW: new_file(); break;
     case M_NEWGAME: new_game_file(); break;
@@ -1760,6 +1890,14 @@ static void handle_key(int k, int mods, int page)
         rozbn_reset(&bcomp);
         snprintf(status_msg, sizeof(status_msg), rozbn_toggle() ? "Bangla typing (Avro phonetic) - Ctrl+Space for English"
                                                                 : "English typing - Ctrl+Space for Bangla");
+        return;
+    }
+    if (pk.on && !nav && k != 2 && k != 18 && k != GFX_KEY_F6 && k != GFX_KEY_F8) {   /* ধাপ ৩৮প: শুধু পড়া */
+        if (k == GFX_KEY_ESC) {
+            peek_close();
+            snprintf(status_msg, sizeof(status_msg), "Back to %s (the program is still stopped in the library)", base_name(path));
+        } else
+            snprintf(status_msg, sizeof(status_msg), "%s is a library file, read-only here - Esc shows your file", base_name(path));
         return;
     }
     if (nav) {
@@ -1930,7 +2068,7 @@ static void draw_editor(int ex, int ey, int ew, int eh, int gut)
         if (gut) {                               /* ধাপ ৩৮দ: breakpoint = লাল বিন্দু, থামার লাইন = হলুদ তীর */
             int r0 = (chh < cw * 2 ? chh : cw * 2) / 2 - 2, cxp = ex + 2 + cw / 2 + 2, cyp = y + chh / 2;
             if (r0 < 3) r0 = 3;
-            if (bp_find(ln) >= 0) gfx_fill_circle(s, cxp, cyp, r0, GFX_RGB(220, 50, 50));
+            if (!pk.on && bp_find(ln) >= 0) gfx_fill_circle(s, cxp, cyp, r0, GFX_RGB(220, 50, 50));   /* ৩৮প */
             if (ln == dbg_line) {
                 int k;
                 for (k = 0; k <= r0; k++) gfx_vline(s, cxp - r0 / 2 + k, cyp - (r0 - k), 2 * (r0 - k) + 1,
@@ -2195,8 +2333,12 @@ static void frame(void)
         } else if (bottom_tab == 2) {
             r = ui_do_list(&U, 0, oy + 22, W, lh + UI_TEXTBOX_H + 6, (const char *const *)stk_items, nstk, &stk_sel, &stk_top);
             if (r && stk_sel >= 0 && stk_sel < nstk) {   /* ক্লিক: সেই লাইনে, আর Locals সেই ফ্রেমের */
+                if (same_file(stk_file[stk_sel])) peek_close();   /* ধাপ ৩৮প */
                 if (same_file(stk_file[stk_sel]) && stk_line[stk_sel] > 0 && stk_line[stk_sel] <= nl) {
                     cy = stk_line[stk_sel] - 1; cx = 0; sel_on = 0; follow_cursor = 1;
+                } else if (!same_file(stk_file[stk_sel]) && stk_line[stk_sel] > 0 &&
+                           peek_open(stk_file[stk_sel], stk_line[stk_sel]) == 0) {
+                    dbg_line = stk_sel == 0 ? cy : -1;   /* ধাপ ৩৮প: লাইব্রেরির ফ্রেম — শুধু দেখা */
                 }
                 if (dbg_state == 2) {
                     free_items(loc_items, &nloc);

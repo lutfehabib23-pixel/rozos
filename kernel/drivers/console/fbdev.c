@@ -19,6 +19,7 @@
 #include <rozos/proc.h>
 #include <rozos/errno.h>
 #include <rozos/string.h>
+#include <rozos/ttyctl.h>
 #include <arch/x86_64/cpu.h>
 
 static struct vnode *fb_vn;
@@ -31,6 +32,7 @@ static void set_text(void)
         tty_refresh();
     }
     owner_pid = 0;
+    ttyctl_graphics(console_ttyctl(), 0);        /* ধাপ ৩৮প: কনসোলের আগের line discipline */
 }
 
 static void set_graphics(void)
@@ -38,6 +40,7 @@ static void set_graphics(void)
     struct process *p = proc_current();
     fb_set_graphics(1);
     owner_pid = p ? p->pid : 0;
+    ttyctl_graphics(console_ttyctl(), 1);        /* ধাপ ৩৮প: গ্রাফিক্স প্রোগ্রাম কী সরাসরি পড়ে (raw) */
 }
 
 static int64_t fb0_read(void *ctx, uint64_t off, void *buf, size_t len)

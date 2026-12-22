@@ -154,7 +154,7 @@ static int read_escape(void)
 }
 
 /* ফেরত: দৈর্ঘ্য, -1 = EOF (Ctrl+D খালি লাইনে) */
-static int read_line(const char *prompt, char *buf, size_t size)
+static int read_line_edit(const char *prompt, char *buf, size_t size)
 {
     size_t len = 0, pos = 0;
     int hist_pos = hist_count;
@@ -271,6 +271,18 @@ static int read_line(const char *prompt, char *buf, size_t size)
             break;
         }
     }
+}
+
+/* ধাপ ৩৮প: টার্মিনাল এখন নিজে লাইন ধরে পড়ে আর লেখা দেখায় — shell-এর নিজের লাইন-এডিটরের সময় সেটা বন্ধ
+ * (raw), লেখা শেষ হলে আগের অবস্থা; তাই shell-এর চালানো প্রোগ্রাম (scanf, fgets) লেখা দেখায় */
+static int read_line(const char *prompt, char *buf, size_t size)
+{
+    int r;
+    if (!interactive) return read_line_edit(prompt, buf, size);
+    rozos_tty_raw(0, 1);
+    r = read_line_edit(prompt, buf, size);
+    rozos_tty_raw(0, 0);
+    return r;
 }
 
 /* ---------- পার্সিং ---------- */
@@ -1129,7 +1141,7 @@ int main(int argc, char **argv)
         int n;
         if (interactive) jobs_reap(1);           /* শেষ হওয়া পেছনের কাজ: "[1]+ Done ..." */
         make_prompt(prompt, sizeof(prompt));
-        n = read_line(prompt, line, sizeof(line));
+        n = read_line(prompt, line, sizeof(line));   /* ৩৮প: টার্মিনাল raw শুধু লেখার সময় */
         if (n < 0) break;
         if (n == 0) continue;
         if (interactive) history_add(line, 1);

@@ -15,6 +15,8 @@ TCC (TinyCC, mob branch) runs inside rozOS and makes rozOS programs.
                               (phase 38q: -g writes DWARF 5 for [[rozdbg]];
                               -gstabs gives the old stabs format)
   `tcc -v`                    version
+  `tcc -shared lib.c -o libx.so`   a shared library (phase 38s, [[ld-rozos]])
+  `tcc -dynamic m.c -L. -lx -o m`  a program that uses shared libraries
 
 == Where things are ==
   /bin/tcc                 the compiler
@@ -22,8 +24,9 @@ TCC (TinyCC, mob branch) runs inside rozOS and makes rozOS programs.
   /usr/lib/libc.a          the C library, crt1.o = program start
   /usr/lib/tcc/            libtcc1.a (helpers) and tcc's own headers
   /usr/src/tcc             TCC's source code ([[self-hosting]])
-Programs are always linked statically (no shared libraries yet) and
-start at address 0x400000.
+Programs are linked statically unless you give -dynamic (phase 38s: then
+they use /usr/lib/libc.so and other .so files through /lib/ld-rozos.so -
+help ld-rozos), and start at address 0x400000.
 
 == Example ==
 See [[c-programming]] for a walk-through.

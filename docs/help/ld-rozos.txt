@@ -1,0 +1,102 @@
+# ld-rozos - shared libraries (.so) and the dynamic linker
+Phase 38s. A program can now use shared libraries: the code of a library
+lives once on the disk in a .so file, and many programs use it. Updating the
+.so updates every program that uses it. Programs are still static unless you
+ask for dynamic linking. Phase 38u: the code of a library is in RAM only once,
+however many programs use it (see "Shared RAM" below), and the first system
+apps are dynamic: gcalc, calendar, about, fontview, screenshot, gfxdemo and
+gfxevents (about 14 KB each instead of 1.2 MB). The shell, init, the
+coreutils, rozwm and the other apps stay static for now, so rozOS still
+starts and can be repaired even if a library is broken.
+
+== Make a library and a program that uses it (tcc) ==
+  tcc -shared lib.c -o libfoo.so            the library (needs no -fPIC with tcc)
+  tcc -dynamic main.c -L. -lfoo -o main     the program, linked with libfoo.so
+  LD_LIBRARY_PATH=. ./main                  run it (or put libfoo.so in /usr/lib)
+Without -dynamic, tcc links statically as before (libc.a, the program has
+everything inside).
+
+== With gcc ==
+  gcc -specs=/usr/lib/rozos-dynamic.specs -shared -fPIC lib.c -o libfoo.so
+  gcc -specs=/usr/lib/rozos-dynamic.specs main.c -L. -lfoo -o main
+A gcc package built from rozOS 0.38.17 on also knows -dynamic and -shared
+by itself. Libraries for gcc must be built with -fPIC. (help gcc, help sdk)
+
+== Where libraries are looked for ==
+  1. the program's own RPATH/RUNPATH (gcc: -Wl,-rpath,'$ORIGIN' = the
+     program's own folder - libfoo.so next to the program)
+  2. LD_LIBRARY_PATH (folders separated by ':')
+  3. /lib and /usr/lib
+The libraries that come with rozOS (in /usr/lib, the .a files are still there):
+  libc.so         rozlibc (math, pthread, ... are inside it)
+  librozgfx.so    graphics (with FreeType)      librozui.so  windows, buttons
+  librozhttp.so   http/https (Mbed TLS)          libz.so      zlib
+  liblua.so       Lua
+
+== ldd - which libraries does a program need? ==
+  ldd ./main
+        libfoo.so => ./libfoo.so
+        libc.so => /usr/lib/libc.so
+        /lib/ld-rozos.so (dynamic linker)
+  "not found" means the program will not start. ldd only reads the file.
+
+== When something is missing ==
+  ld-rozos.so: ./main: library libfoo.so: not found (looked in
+  LD_LIBRARY_PATH, /lib and /usr/lib) - needed by ./main
+The program does not start (exit code 127). The same for a function the
+program needs that no library has ("symbol 'foo' not found").
+
+== Loading a library while running: dlopen ==
+  #include <dlfcn.h>
+  void *h = dlopen("libplugin.so", RTLD_NOW);       /* NULL: dlerror() says why */
+  int (*f)(int) = (int (*)(int))dlsym(h, "plugin_main");
+  dlclose(h);
+Works in dynamically linked programs (tcc -dynamic). dlsym(RTLD_DEFAULT,
+name) looks everywhere, RTLD_NEXT after the calling library. dladdr and
+dl_iterate_phdr work too. dlclose keeps the library in memory (like musl),
+so pointers into it never break. In a static program dlopen fails and
+dlerror says so.
+
+== Environment ==
+  LD_LIBRARY_PATH=dir1:dir2   also look there (before /lib and /usr/lib)
+  LD_PRELOAD=libx.so          load this library first (its functions win)
+  LD_DEBUG=1                  show each library: where it was tried and loaded
+
+== How it works ==
+  The kernel sees PT_INTERP (/lib/ld-rozos.so) in the program and loads it
+  too; it runs first, gets the program's place from the auxv (AT_PHDR,
+  AT_ENTRY, AT_BASE), reads DT_NEEDED and loads each library (breadth
+  first, each once), binds every symbol at once (no lazy binding), makes
+  the code read-only again, and jumps to the program. ld-rozos.so needs no
+  libc - libc.so is one of the libraries it loads. Thread-local variables
+  (__thread) of the program and of its libraries sit below each thread's
+  control block; libc makes the copy for every new thread. Constructors run
+  in dependency order (libc first, the program last), destructors in the
+  other order at exit.
+  PIE programs (gcc -fPIE -pie) load at 0x555555554000.
+  Debuggers find the list of libraries through r_debug/link_map (DT_DEBUG).
+
+== Shared RAM (phase 38u) ==
+  ld-rozos.so maps the read-only parts of each library (code, constants)
+  straight from the file with mmap, and the kernel gives every process the
+  SAME pages of the same file (same disk, inode, size and time) - libc.so's
+  code is in RAM once for ten programs. The kernel does the same for the
+  read-only parts of programs and of ld-rozos.so when it starts them.
+  The pages are shared read-only (copy-on-write): a program that makes them
+  writable and writes (text relocations), or a debugger breakpoint, gets its
+  own copy of that page only. Writing to the file (a new build of the
+  library) gives the next program the new contents; programs already
+  running keep the old ones. Pages nobody uses any more are freed.
+    kmon mem       "shared file pages": files, KiB in RAM, pages mapped
+    sysinfo()      .sharedram = bytes of shared file pages
+  With the boot option `nocow` nothing is shared (each program reads its
+  own copy, as before).
+
+== Not yet ==
+  - dlopen of a library that has __thread variables (a library the program
+    is linked with may have them).
+  - C++ exceptions thrown inside a gcc-built .so are untested.
+  - rozdbg cannot debug PIE programs (non-PIE programs with .so libraries
+    work, also inside the libraries - help rozdbg).
+
+See also: help tcc, help gcc, help rozdbg, help sdk

@@ -1,5 +1,5 @@
-/* rozlibc — dlfcn.h (ধাপ ১৬ক): rozOS-এ এখনো shared library নেই — dlopen সবসময়
- * ব্যর্থ হয় (dlerror বলে দেয় কেন); প্রোগ্রাম যেন কম্পাইল হয় সেজন্য */
+/* rozlibc — dlfcn.h (ধাপ ১৬ক)। ধাপ ৩৮ধ: dynamic প্রোগ্রামে আসল dlopen/dlsym (ld-rozos.so);
+ * static প্রোগ্রামে আগের মতো dlopen ব্যর্থ হয় (dlerror বলে দেয় কেন)। help ld-rozos */
 #ifndef _DLFCN_H
 #define _DLFCN_H
 #ifdef __cplusplus

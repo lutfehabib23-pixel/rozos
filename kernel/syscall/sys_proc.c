@@ -32,6 +32,7 @@
 #include <rozos/printf.h>
 #include <rozos/buildinfo.h>
 #include <rozos/klog.h>
+#include <rozos/fcache.h>    /* ধাপ ৩৮প: sysinfo sharedram */
 
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
@@ -256,7 +257,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.38.18-phase38t", "phase38t", "x86_64", "(none)"
+        "rozOS", "rozos", "0.38.19-phase38u", "phase38u", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -379,6 +380,7 @@ static int64_t sys_sysinfo(struct interrupt_frame *f, uint64_t uinfo, uint64_t a
     si.uptime = (int64_t)(timer_uptime_ms() / 1000);
     si.totalram = st.usable_pages * PMM_PAGE_SIZE;
     si.freeram = st.free_pages * PMM_PAGE_SIZE;
+    si.sharedram = fcache_bytes();               /* ধাপ ৩৮প: প্রসেসদের ভাগ করা ফাইলের পাতা (লাইব্রেরির কোড) */
     si.procs = (uint16_t)proc_count();
     si.mem_unit = 1;
     return copy_to_user((void *)(uintptr_t)uinfo, &si, sizeof(si)) < 0 ? -EFAULT : 0;

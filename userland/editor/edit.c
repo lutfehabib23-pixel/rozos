@@ -40,6 +40,7 @@
 #include <termios.h>
 #include <poll.h>
 #include <rozcref.h>
+#include <rozos.h>                  /* ধাপ ৩৮প: rozos_tty_raw */
 
 #define TAB_STOP   4
 #define MSG_MAX    160
@@ -1057,6 +1058,7 @@ static void set_isig(int on)
 
 static void leave(int code)
 {
+    rozos_tty_raw(0, 0);                /* ধাপ ৩৮প: টার্মিনাল আগের মতো (লাইন ধরে, echo) */
     set_isig(1);
     /* মাউস-রিপোর্টিং বন্ধ, আগের পর্দা ফেরত (ধাপ ১২) */
     ostr("\x1b[0m\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l");
@@ -1156,12 +1158,14 @@ static void run_c(void)
         snprintf(cmd, sizeof(cmd), "set -e; %s %s %s-lrozui -lrozgame -lrozgfx -lm -o /tmp/edit-run; /tmp/edit-run",
                  cc, filename, libs);
     }
+    rozos_tty_raw(0, 0);                /* ধাপ ৩৮প: চলন্ত প্রোগ্রাম লেখা দেখায় (scanf) */
     set_isig(1);                        /* চলন্ত প্রোগ্রাম Ctrl+C-তে থামে, এডিটর নয় */
     rc = system(cmd);
     set_isig(0);
     printf("\n== finished (exit status %d) - press Enter to return to the editor ==", WEXITSTATUS(rc));
     fflush(stdout);
     do { c = read_byte(); } while (c >= 0 && c != '\r' && c != '\n');
+    rozos_tty_raw(0, 1);
     ostr("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h");
     full_redraw();
     set_message("%s", WEXITSTATUS(rc) == 0 ? "Program finished (exit status 0)" : "Program or compile failed - see the output (^R again to retry)");
@@ -1625,6 +1629,7 @@ int main(int argc, char **argv)
     }
     if (!message[0]) set_message("%s", "^S save, ^Q quit");
     set_isig(0);                        /* ধাপ ১৪ */
+    rozos_tty_raw(0, 1);                /* ধাপ ৩৮প: কী ধরে ধরে, টার্মিনাল নিজে দেখায় না */
     /* ধাপ ১২: আলাদা পর্দা + মাউস (ক্লিক, টানা, SGR ভাষা) */
     ostr("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h");
     remember_winsize();                 /* ধাপ ১৪খ */

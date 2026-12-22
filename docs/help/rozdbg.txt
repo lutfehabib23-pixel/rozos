@@ -29,8 +29,11 @@ help code); `rozdbg --io IN,OUT` gives the program its own input/output.
                            char * and char[] are shown as text too
   locals / args            all local variables / the arguments
   info registers    (i r)  the CPU registers
+  info sharedlibrary (i shared)  the .so libraries, where they are, debug info or not
   list [N]          (l)    10 lines of source around the current one (or N)
-  kill                     end the program        quit (q)  leave rozdbg
+  kill                     end the program
+  quit                     (q) leave rozdbg (also Ctrl+D on an empty line)
+  Up / Down arrow          earlier commands (rozdbg 1.1, phase 38s)
 
 == When the program crashes ==
   rozdbg stops it where it happened: "Program received SIGSEGV (bad memory
@@ -51,11 +54,41 @@ help code); `rozdbg --io IN,OUT` gives the program its own input/output.
   @ready  @breakpoint  @running  @stopped (reason=breakpoint|step|signal,
   file, line, func)  @var (kind, name, type, value)  @value  @frame
   @returned  @exited (code or signal)  @ok  @error (msg).
+  Phase 38u: @breakpoint ... pending=1 (waits for a library), @bpresolved
+  (id, addr, file, line: now set), @library (path, addr, lines).
+
+== Typing (phase 38s) ==
+  rozdbg 1.1 has its own little line editor: what you type is shown,
+  Backspace and Ctrl+U erase, Up/Down bring back earlier commands. Since
+  phase 38u the terminal itself shows what a program reads (help stty);
+  rozdbg switches it to raw mode only while you type a command, so the
+  program being debugged gets normal line input (scanf shows what you type).
+
+== Shared libraries (phase 38s, inside them since 38u) ==
+  Build the library with -g too:
+    tcc -g -shared -o libsq.so sq.c
+    tcc -g -dynamic main.c -L. -lsq -o main
+    LD_LIBRARY_PATH=. rozdbg ./main
+  break square / break sq.c:5   before `run` the library is not loaded yet:
+                    the breakpoint is "pending" and is set by itself when
+                    the library loads ("Breakpoint 1 is now set at ...")
+  step              on a line that calls a library function goes into it
+                    (through the PLT); finish comes back with the value
+  bt                library functions are in the call stack with file:line
+  info sharedlibrary  which .so are loaded, where, with debug info or not
+  Libraries without debug information (the system's libc.so, librozui.so
+  ... are installed without it) are stepped over, and show their function
+  names only. How: rozdbg reads ld-rozos.so's r_debug list after every
+  load (an internal breakpoint on _dl_debug_state) and reads the DWARF of
+  each new library at its load address. A breakpoint only changes the
+  debugged program's own copy of the page (help ld-rozos: Shared RAM).
+  help ld-rozos
 
 == Not yet ==
   Watchpoints (stop when a variable changes), conditions on breakpoints,
   changing variables, programs with several threads (only the thread that
   stopped is stopped), optimized code (-O2: variables may be "optimized
-  out" or wrong).
+  out" or wrong), PIE programs (-fPIE -pie; non-PIE programs with .so
+  libraries work).
 
 See also: help ptrace, help tcc, help code

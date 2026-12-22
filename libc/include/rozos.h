@@ -18,6 +18,10 @@ long __syscall_ret(long r);
 #define ROZOS_SYS_NETCONFIG 502
 
 int  rozos_kmon(void);                 /* কার্নেল মনিটর; "exit" দিলে ফেরে */
+/* ধাপ ৩৮প: টার্মিনাল এখন লাইন ধরে পড়ে আর টাইপ করা লেখা দেখায় (ICANON, ECHO) — নিজে কী ধরে ধরে পড়া
+ * প্রোগ্রাম (shell, এডিটর, মেনু) on = 1 দিয়ে সেগুলো বন্ধ করে (আগের অবস্থা মনে থাকে), 0 দিয়ে ফেরায়।
+ * জোড়ায় জোড়ায় ডাকা যায় (ভেতরে গোনা হয়)। fd টার্মিনাল না হলে কিছু করে না (-1)। */
+int  rozos_tty_raw(int fd, int on);
 
 /* ধাপ ৯: নেটওয়ার্ক interface (ঠিকানা network byte order-এ) */
 struct rozos_netinfo {

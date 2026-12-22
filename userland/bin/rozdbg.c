@@ -29,8 +29,9 @@
 #include <sys/wait.h>
 #include <sys/ptrace.h>
 #include <sys/user.h>
+#include <termios.h>                         /* ধাপ ৩৮প */
 
-#define RD_VERSION "1.0"
+#define RD_VERSION "1.2"
 
 /* ====================================================================
  * সাধারণ
@@ -83,15 +84,34 @@ static size_t img_len;
 static struct span s_info, s_abbrev, s_line, s_str, s_line_str, s_str_off, s_addr;
 
 struct sym { char *name; uint64_t addr, size; int func; };
-struct seg { uint64_t vaddr, off, filesz; };
-static struct seg segs[16];
+/* ধাপ ৩৮প: প্রতিটা অংশ কোন ফাইলের (প্রোগ্রাম বা .so) ছবিতে — data/len; ঠিকানা লোডের পরের (bias সহ) */
+struct seg { uint64_t vaddr, off, filesz; const unsigned char *data; size_t len; };
+#define MAX_SEGS 128
+static struct seg segs[MAX_SEGS];
 static int nsegs;
 static struct sym *syms;
 static int nsyms;
+/* ধাপ ৩৮প: shared library (.so) — প্রোগ্রাম আর প্রতিটা লাইব্রেরি একটা "module"; সব টেবিল (লাইন, ফাংশন,
+ * symbol, DIE) এক জায়গায়, ঠিকানায় লাইব্রেরির লোড-সরানো (bias) যোগ করা; DIE-র অফসেট module-এর নম্বর
+ * দিয়ে আলাদা (module << 40)। পড়ার সময় cur_bias/cur_info_base সেই module-এর */
+#define MAX_MODS 64
+struct module { char path[256]; uint64_t bias; int lines, funcs; };
+static struct module mods[MAX_MODS];
+static int nmods;
+static uint64_t cur_bias, cur_info_base;
+static char interp_path[256];             /* প্রোগ্রামের PT_INTERP (dynamic হলে /lib/ld-rozos.so) */
 
 static uint16_t g16(const unsigned char *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t g32(const unsigned char *p) { return (uint32_t)g16(p) | (uint32_t)g16(p + 2) << 16; }
 static uint64_t g64(const unsigned char *p) { return (uint64_t)g32(p) | (uint64_t)g32(p + 4) << 32; }
+
+/* ৩৮প: এই ফাইলে .symtab আছে কিনা (না থাকলে .dynsym পড়া হয়) */
+static int have_symtab(const unsigned char *sh, unsigned shnum, unsigned shent)
+{
+    unsigned i;
+    for (i = 0; i < shnum; i++) if (g32(sh + i * shent + 4) == 2) return 1;
+    return 0;
+}
 
 static int load_elf(const char *path)
 {
@@ -104,7 +124,7 @@ static int load_elf(const char *path)
     fseek(f, 0, SEEK_END);
     len = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (len < 64 || !(img = (unsigned char *)malloc((size_t)len))) { fclose(f); return -1; }
+    if (len < 64 || !(img = (unsigned char *)malloc((size_t)len))) { fclose(f); return -1; }   /* ৩৮প: module-এর ছবি থেকে যায় (DIE-র নাম/location সেখানে) */
     if (fread(img, 1, (size_t)len, f) != (size_t)len) { fclose(f); return -1; }
     fclose(f);
     img_len = (size_t)len;
@@ -114,15 +134,22 @@ static int load_elf(const char *path)
     shnum = g16(img + 60);
     shstr = g16(img + 62);
     if (!shoff || shent < 64 || shoff + (uint64_t)shnum * shent > img_len || shstr >= shnum) return -2;
+    memset(&s_info, 0, sizeof(s_info)); memset(&s_abbrev, 0, sizeof(s_abbrev)); memset(&s_line, 0, sizeof(s_line));
+    memset(&s_str, 0, sizeof(s_str)); memset(&s_line_str, 0, sizeof(s_line_str));
+    memset(&s_str_off, 0, sizeof(s_str_off)); memset(&s_addr, 0, sizeof(s_addr));   /* ৩৮প: আগের module-এরটা নয় */
     {                                                /* PT_LOAD: ফাইলের কোড ঠিকানা দিয়ে পড়া (চালানোর আগে prologue দেখতে) */
         uint64_t phoff = g64(img + 32);
         unsigned phent = g16(img + 54), phnum = g16(img + 56), k;
-        for (k = 0; k < phnum && nsegs < 16 && phoff + (uint64_t)(k + 1) * phent <= img_len; k++) {
+        for (k = 0; k < phnum && nsegs < MAX_SEGS && phoff + (uint64_t)(k + 1) * phent <= img_len; k++) {
             const unsigned char *ph = img + phoff + k * phent;
+            if (g32(ph) == 3 && !nmods && g64(ph + 32) < sizeof(interp_path) && g64(ph + 8) + g64(ph + 32) <= img_len)
+                memcpy(interp_path, img + g64(ph + 8), (size_t)g64(ph + 32));   /* ৩৮প: PT_INTERP */
             if (g32(ph) != 1) continue;
             segs[nsegs].off = g64(ph + 8);
-            segs[nsegs].vaddr = g64(ph + 16);
+            segs[nsegs].vaddr = g64(ph + 16) + cur_bias;
             segs[nsegs].filesz = g64(ph + 32);
+            segs[nsegs].data = img;
+            segs[nsegs].len = img_len;
             nsegs++;
         }
     }
@@ -143,21 +170,25 @@ static int load_elf(const char *path)
         else if (!strcmp(nm, ".debug_line_str")) s_line_str = sp;
         else if (!strcmp(nm, ".debug_str_offsets")) s_str_off = sp;
         else if (!strcmp(nm, ".debug_addr")) s_addr = sp;
-        else if (g32(s + 4) == 2 /* SYMTAB */) {
+        else if (g32(s + 4) == 2 /* SYMTAB */ || (g32(s + 4) == 11 /* DYNSYM */ && !have_symtab(sh, shnum, shent))) {
+            /* ৩৮প: strip করা .so-তে .symtab নেই — তখন .dynsym (export করা ফাংশনের নাম) */
             unsigned link = g32(s + 40);
             uint64_t k, cnt = sz / 24;
             const unsigned char *ls;
+            struct sym *ns;
             if (link >= shnum) continue;
             ls = sh + link * shent;
             if (g64(ls + 24) + g64(ls + 32) > img_len) continue;
-            syms = (struct sym *)calloc((size_t)cnt + 1, sizeof(*syms));
-            for (k = 0; syms && k < cnt; k++) {
+            ns = (struct sym *)realloc(syms, ((size_t)nsyms + (size_t)cnt + 1) * sizeof(*syms));   /* ৩৮প: module যোগ হয় */
+            if (!ns) continue;
+            syms = ns;
+            for (k = 0; k < cnt; k++) {
                 const unsigned char *e = img + off + k * 24;
                 int type = e[4] & 15;
                 uint32_t no = g32(e);
-                if ((type != 2 && type != 1) || !g64(e + 8) || no >= g64(ls + 32)) continue;   /* FUNC, OBJECT */
+                if ((type != 2 && type != 1) || !g64(e + 8) || no >= g64(ls + 32) || g16(e + 6) == 0) continue;   /* FUNC, OBJECT; সংজ্ঞা */
                 syms[nsyms].name = (char *)img + g64(ls + 24) + no;
-                syms[nsyms].addr = g64(e + 8);
+                syms[nsyms].addr = g64(e + 8) + cur_bias;
                 syms[nsyms].size = g64(e + 16);
                 syms[nsyms].func = type == 2;
                 nsyms++;
@@ -172,8 +203,8 @@ static int code_byte(uint64_t a)
 {
     int i;
     for (i = 0; i < nsegs; i++)
-        if (a >= segs[i].vaddr && a < segs[i].vaddr + segs[i].filesz && segs[i].off + (a - segs[i].vaddr) < img_len)
-            return img[segs[i].off + (a - segs[i].vaddr)];
+        if (a >= segs[i].vaddr && a < segs[i].vaddr + segs[i].filesz && segs[i].off + (a - segs[i].vaddr) < segs[i].len)
+            return segs[i].data[segs[i].off + (a - segs[i].vaddr)];
     return -1;
 }
 
@@ -294,6 +325,7 @@ struct cuinfo {
     int file0;                       /* এই CU-র ফাইল-তালিকার প্রথমটা files[]-এ কোথায় */
     int *fmap;                       /* DW_AT_decl_file নম্বর → files[] */
     int nfmap;
+    uint64_t bias;                   /* ৩৮প: এই CU-র module-এর লোড-সরানো (DW_OP_addr-এ যোগ) */
 };
 
 static uint64_t strx(const struct cuinfo *cu, uint64_t i)
@@ -314,7 +346,7 @@ static int read_form(struct rd *r, unsigned form, const struct cuinfo *cu, int64
 {
     memset(v, 0, sizeof(*v));
     switch (form) {
-    case 0x01: v->u = cu->asz == 8 ? r64(r) : r32(r); break;                       /* addr */
+    case 0x01: v->u = (cu->asz == 8 ? r64(r) : r32(r)) + cur_bias; break;          /* addr (৩৮প: + লোড-সরানো) */
     case 0x0b: v->u = r8(r); break;                                                 /* data1 */
     case 0x05: v->u = r16(r); break;                                                /* data2 */
     case 0x06: v->u = r32(r); break;                                                /* data4 */
@@ -333,17 +365,17 @@ static int read_form(struct rd *r, unsigned form, const struct cuinfo *cu, int64
     case 0x26: v->str = str_at(s_str, strx(cu, r16(r))); v->is_str = 1; break;
     case 0x27: { uint64_t i = r16(r); i |= (uint64_t)r8(r) << 16; v->str = str_at(s_str, strx(cu, i)); v->is_str = 1; break; }
     case 0x28: v->str = str_at(s_str, strx(cu, r32(r))); v->is_str = 1; break;
-    case 0x1b: v->u = addrx(cu, ruleb(r)); break;                                   /* addrx */
-    case 0x29: v->u = addrx(cu, r8(r)); break;
-    case 0x2a: v->u = addrx(cu, r16(r)); break;
-    case 0x2b: { uint64_t i = r16(r); i |= (uint64_t)r8(r) << 16; v->u = addrx(cu, i); break; }
-    case 0x2c: v->u = addrx(cu, r32(r)); break;
-    case 0x11: v->u = (uint64_t)(cu->start - s_info.p) + r8(r); v->is_ref = 1; break;   /* ref1 */
-    case 0x12: v->u = (uint64_t)(cu->start - s_info.p) + r16(r); v->is_ref = 1; break;
-    case 0x13: v->u = (uint64_t)(cu->start - s_info.p) + r32(r); v->is_ref = 1; break;
-    case 0x14: v->u = (uint64_t)(cu->start - s_info.p) + r64(r); v->is_ref = 1; break;
-    case 0x15: v->u = (uint64_t)(cu->start - s_info.p) + ruleb(r); v->is_ref = 1; break;
-    case 0x10: v->u = roff(r, cu->dw64); v->is_ref = 1; break;                      /* ref_addr */
+    case 0x1b: v->u = addrx(cu, ruleb(r)) + cur_bias; break;                        /* addrx */
+    case 0x29: v->u = addrx(cu, r8(r)) + cur_bias; break;
+    case 0x2a: v->u = addrx(cu, r16(r)) + cur_bias; break;
+    case 0x2b: { uint64_t i = r16(r); i |= (uint64_t)r8(r) << 16; v->u = addrx(cu, i) + cur_bias; break; }
+    case 0x2c: v->u = addrx(cu, r32(r)) + cur_bias; break;
+    case 0x11: v->u = (uint64_t)(cu->start - s_info.p) + r8(r) + cur_info_base; v->is_ref = 1; break;   /* ref1 */
+    case 0x12: v->u = (uint64_t)(cu->start - s_info.p) + r16(r) + cur_info_base; v->is_ref = 1; break;
+    case 0x13: v->u = (uint64_t)(cu->start - s_info.p) + r32(r) + cur_info_base; v->is_ref = 1; break;
+    case 0x14: v->u = (uint64_t)(cu->start - s_info.p) + r64(r) + cur_info_base; v->is_ref = 1; break;
+    case 0x15: v->u = (uint64_t)(cu->start - s_info.p) + ruleb(r) + cur_info_base; v->is_ref = 1; break;
+    case 0x10: v->u = roff(r, cu->dw64) + cur_info_base; v->is_ref = 1; break;     /* ref_addr */
     case 0x20: r64(r); break;                                                       /* ref_sig8 */
     case 0x17: case 0x1d: case 0x22: case 0x23: v->u = roff(r, cu->dw64); break;    /* sec_offset, line_ptr …, loclistx/rnglistx (udata) */
     case 0x0a: v->blen = r8(r); goto blk;                                           /* block1 */
@@ -479,7 +511,7 @@ static void parse_lines(uint64_t off, struct cuinfo *cu)
             if (sub == 1) {                                  /* end_sequence */
                 add_row(addr, -1, 0, 0);
                 addr = 0; file = 1; line = 1; stmt = defstmt;
-            } else if (sub == 2) addr = n >= 9 ? r64(&r) : r32(&r);
+            } else if (sub == 2) addr = (n >= 9 ? r64(&r) : r32(&r)) + cur_bias;   /* ৩৮প: + লোড-সরানো */
             if (e <= r.end) r.p = e;
         } else {
             switch (op) {
@@ -596,6 +628,7 @@ static void parse_info(void)
         struct abbr *ab;
         memset(&cu, 0, sizeof(cu));
         cu.start = r.p;
+        cu.bias = cur_bias;                      /* ৩৮প */
         len = r32(&r);
         if (len == 0xFFFFFFFFu) { cu.dw64 = 1; len = r64(&r); }
         if (!len || len > (uint64_t)(r.end - r.p)) break;
@@ -611,7 +644,7 @@ static void parse_info(void)
         cus = (struct cuinfo *)realloc(cus, (size_t)(ncus + 1) * sizeof(*cus));
         stack[0] = -1;
         while (u.p < u.end) {
-            uint64_t doff = (uint64_t)(u.p - s_info.p), code = ruleb(&u), slo = 0;
+            uint64_t doff = (uint64_t)(u.p - s_info.p) + cur_info_base, code = ruleb(&u), slo = 0;   /* ৩৮প */
             struct abbr *x = NULL;
             struct die d;
             int i, stmt_list = -1;
@@ -691,12 +724,12 @@ static int cmp_row(const void *a, const void *b)
     return x->addr < y->addr ? -1 : x->addr > y->addr ? 1 : 0;
 }
 
-static void build_index(void)
+static void build_index_from(int d0)
 {
     int i;
     /* স্থিতিশীল সাজানো দরকার নেই: একই ঠিকানার শেষ সারিটাই আসল (end_sequence-এর file -1 আলাদা থাকে) */
     if (nrows) qsort(rows, (size_t)nrows, sizeof(*rows), cmp_row);
-    for (i = 0; i < ndies; i++) {
+    for (i = d0; i < ndies; i++) {                 /* ৩৮প: নতুন module-এর DIE থেকে */
         struct die *d = &dies[i];
         if (d->tag != T_SUB || !d->has_low || !d->high || d->declaration) continue;
         funcs = (struct func *)realloc(funcs, (size_t)(nfuncs + 1) * sizeof(*funcs));
@@ -712,6 +745,35 @@ static void build_index(void)
         if (!funcs[nfuncs].name) funcs[nfuncs].name = "?";
         nfuncs++;
     }
+}
+
+/* ধাপ ৩৮প: একটা module (প্রোগ্রাম, ld-rozos.so বা .so) bias-এ পড়া — সব টেবিলে যোগ */
+static int load_module(const char *path, uint64_t bias)
+{
+    int d0 = ndies, f0 = nfuncs, r0 = nrows, r;
+    if (nmods >= MAX_MODS) return -1;
+    cur_bias = bias;
+    cur_info_base = (uint64_t)nmods << 40;
+    r = load_elf(path);
+    if (r == 0) {
+        parse_info();
+        build_index_from(d0);
+    }
+    snprintf(mods[nmods].path, sizeof(mods[nmods].path), "%s", path);
+    mods[nmods].bias = bias;
+    mods[nmods].lines = nrows - r0;
+    mods[nmods].funcs = nfuncs - f0;
+    nmods++;
+    cur_bias = 0;
+    cur_info_base = 0;
+    return r;
+}
+
+static int mod_loaded(const char *path)
+{
+    int i;
+    for (i = 0; i < nmods; i++) if (!strcmp(mods[i].path, path)) return 1;
+    return 0;
 }
 
 static const struct func *func_at(uint64_t pc)
@@ -893,7 +955,9 @@ static void set_regs(void) { ptrace(PTRACE_SETREGS, child, 0, &regs); }
 
 /* ---------- breakpoint ---------- */
 
-struct bp { int id, enabled, temp, inserted, hits; uint64_t addr; unsigned char orig; char where[200]; };
+/* temp: 0 সাধারণ, 1 rozdbg-এর সাময়িক, 2 tbreak, 3 (৩৮প) ভেতরের — ld-rozos.so-র _dl_debug_state (লাইব্রেরি লোড হলো)।
+ * pending (৩৮প): এখনো লোড না হওয়া লাইব্রেরির ফাংশন/লাইন — লাইব্রেরি এলে বসে (spec মনে রাখা) */
+struct bp { int id, enabled, temp, inserted, hits, pending; uint64_t addr; unsigned char orig; char where[200], spec[200]; };
 #define MAX_BP 64
 static struct bp bps[MAX_BP];
 static int nbps, next_bp_id = 1;
@@ -903,7 +967,7 @@ static void insert_bps(uint64_t skip)
     int i;
     for (i = 0; i < nbps; i++) {
         struct bp *b = &bps[i];
-        if (!b->enabled || b->inserted || b->addr == skip) continue;
+        if (!b->enabled || b->inserted || b->addr == skip || !b->addr) continue;   /* ৩৮প: pending-এর ঠিকানা নেই */
         if (poke_byte(b->addr, 0xCC, &b->orig) == 0) b->inserted = 1;
     }
 }
@@ -922,7 +986,7 @@ static void remove_bps(void)
 static struct bp *bp_at(uint64_t a)
 {
     int i;
-    for (i = 0; i < nbps; i++) if (bps[i].enabled && bps[i].addr == a) return &bps[i];
+    for (i = 0; i < nbps; i++) if (bps[i].enabled && bps[i].addr && bps[i].addr == a) return &bps[i];
     return NULL;
 }
 
@@ -941,6 +1005,58 @@ static void describe(uint64_t pc, char *o, size_t n)
     if (f && r) snprintf(o, n, "%s () at %s:%d", f->name, base_name(files[r->file]), r->line);
     else if ((s = sym_at(pc))) snprintf(o, n, "%s+%llu (no line info)", s->name, (unsigned long long)(pc - s->addr));
     else snprintf(o, n, "0x%llx", (unsigned long long)pc);
+}
+
+/* ধাপ ৩৮প: ফাংশন বা file:line-এর ঠিকানা খোঁজা (চুপচাপ); 0 = এখনো জানা নেই */
+static uint64_t resolve_spec(const char *spec)
+{
+    const char *colon = strrchr(spec, ':');
+    int rl = 0, fid = -1;
+    if (colon && isdigit((unsigned char)colon[1])) {
+        char file[256];
+        snprintf(file, sizeof(file), "%.*s", (int)(colon - spec), spec);
+        return line_addr(file, atoi(colon + 1), &rl, &fid);
+    } else {
+        const struct func *f = func_named(spec);
+        const struct sym *s;
+        if (f) return after_prologue(f);
+        if ((s = sym_named(spec)) && s->func) return s->addr;
+    }
+    return 0;
+}
+
+/* ধাপ ৩৮প: নতুন লাইব্রেরি এলো — pending breakpoint বসানো যায় কিনা */
+static void resolve_pending(void)
+{
+    int i;
+    for (i = 0; i < nbps; i++) {
+        struct bp *b = &bps[i];
+        const struct lrow *r;
+        uint64_t a;
+        if (!b->pending || !(a = resolve_spec(b->spec))) continue;
+        b->addr = a;
+        b->pending = 0;
+        describe(a, b->where, sizeof(b->where));
+        r = row_at(a);
+        if (mi) out("@bpresolved\tid=%d\taddr=0x%llx\tfile=%s\tline=%d\n", b->id, (unsigned long long)a,
+                    r ? files[r->file] : "", r ? r->line : 0);
+        else out("Breakpoint %d is now set at 0x%llx: %s\n", b->id, (unsigned long long)a, b->where);
+    }
+}
+
+/* ধাপ ৩৮প: dynamic প্রোগ্রামে না পাওয়া জায়গা — লাইব্রেরি লোড হলে বসবে */
+static int add_pending(const char *spec)
+{
+    struct bp *b = &bps[nbps++];
+    memset(b, 0, sizeof(*b));
+    b->id = next_bp_id++;
+    b->enabled = 1;
+    b->pending = 1;
+    snprintf(b->spec, sizeof(b->spec), "%s", spec);
+    snprintf(b->where, sizeof(b->where), "%s (pending: set when a library with it is loaded)", spec);
+    if (mi) out("@breakpoint\tid=%d\taddr=0x0\tfile=\tline=0\tpending=1\n", b->id);
+    else out("Breakpoint %d (%s) pending - it is set when a shared library that has it is loaded\n", b->id, spec);
+    return b->id;
 }
 
 static int add_bp(const char *spec, int temp)
@@ -967,10 +1083,12 @@ static int add_bp(const char *spec, int temp)
         const struct sym *s;
         if (f) a = after_prologue(f);
         else if ((s = sym_named(spec)) && s->func) a = s->addr;
+        else if (interp_path[0] && !temp) return add_pending(spec);   /* ৩৮প: হয়তো কোনো .so-তে */
         else { err_msg("Function \"%s\" not found", spec); return -1; }
     }
     if (line) {
         a = line_addr(file, line, &rl, &fid);
+        if (!a && interp_path[0] && !temp) return add_pending(spec);   /* ৩৮প */
         if (!a) { err_msg("No code at %s:%d (is it built with -g? or another file name?)", file, line); return -1; }
     }
     b = &bps[nbps++];
@@ -1051,23 +1169,97 @@ static int step_insn(void)
     return ev;
 }
 
-/* breakpoint বসিয়ে চালানো (এখনকার জায়গায় breakpoint থাকলে আগে এক নির্দেশ এগোনো) */
+/* ---------- ধাপ ৩৮প: shared library — ld-rozos.so-র r_debug দেখে লাইব্রেরির তালিকা ---------- */
+static uint64_t rdebug_addr;          /* ld-rozos.so-র _r_debug (চলমান প্রোগ্রামে) */
+
+/* link_map-এর তালিকায় নতুন যা আছে পড়া (ld-rozos.so _dl_debug_state ডাকলে, বা শুরুতে) */
+static void sync_libs(void)
+{
+    uint64_t lm = 0;
+    int k, added = 0;
+    if (!rdebug_addr || mem_read(rdebug_addr + 8, &lm, 8) < 0) return;
+    for (k = 0; lm && k < 256; k++) {
+        uint64_t l_addr = 0, l_name = 0, next = 0;
+        char name[256];
+        int i;
+        if (mem_read(lm, &l_addr, 8) < 0 || mem_read(lm + 8, &l_name, 8) < 0 || mem_read(lm + 24, &next, 8) < 0) break;
+        name[0] = '\0';
+        for (i = 0; l_name && i < (int)sizeof(name) - 1; i++) {
+            char c;
+            if (mem_read(l_name + (uint64_t)i, &c, 1) < 0 || !c) break;
+            name[i] = c;
+            name[i + 1] = '\0';
+        }
+        if (name[0] && !mod_loaded(name) && load_module(name, l_addr) == 0) {
+            const struct module *m = &mods[nmods - 1];
+            added++;
+            if (mi) out("@library\tpath=%s\taddr=0x%llx\tlines=%d\n", name, (unsigned long long)l_addr, m->lines);
+            else if (m->lines) out("[library %s: %d functions with line information]\n", name, m->funcs);
+        }
+        lm = next;
+    }
+    if (added) resolve_pending();
+}
+
+/* শুরুতে (execve-র পরে থামা): auxv থেকে ld-rozos.so কোথায় (AT_BASE), তার _dl_debug_state-এ ভেতরের breakpoint */
+static void setup_dyn(void)
+{
+    uint64_t sp, argc = 0, v[2], base = 0, p;
+    const struct sym *ds;
+    int k;
+    if (!interp_path[0]) return;
+    get_regs();
+    sp = regs.rsp;
+    if (mem_read(sp, &argc, 8) < 0 || argc > 100000) return;
+    p = sp + 8 + (argc + 1) * 8;
+    for (k = 0; k < 100000; k++, p += 8) if (mem_read(p, &v[0], 8) < 0 || !v[0]) break;   /* envp */
+    p += 8;
+    for (k = 0; k < 64; k++, p += 16) {
+        if (mem_read(p, v, 16) < 0 || v[0] == 0) break;
+        if (v[0] == 7) base = v[1];                       /* AT_BASE */
+    }
+    if (!base) return;
+    if (!mod_loaded(interp_path) && load_module(interp_path, base) != 0) return;
+    ds = sym_named("_dl_debug_state");
+    if (!ds || !sym_named("_r_debug")) return;
+    rdebug_addr = sym_named("_r_debug")->addr;
+    for (k = 0; k < nbps; k++) if (bps[k].temp == 3) break;
+    if (k == nbps && nbps < MAX_BP) {
+        struct bp *b = &bps[nbps++];
+        memset(b, 0, sizeof(*b));
+        b->enabled = 1;
+        b->temp = 3;
+        snprintf(b->where, sizeof(b->where), "library list");
+    }
+    bps[k].addr = ds->addr;
+}
+
+/* breakpoint বসিয়ে চালানো (এখনকার জায়গায় breakpoint থাকলে আগে এক নির্দেশ এগোনো);
+ * ধাপ ৩৮প: লাইব্রেরি লোডের ভেতরের breakpoint ধরা পড়লে তালিকা পড়ে চুপচাপ চালিয়ে যাওয়া */
 static int cont(void)
 {
     int ev, sig;
-    get_regs();
-    if (bp_at(regs.rip)) {
-        ev = step_insn();
-        if (ev != EV_STEP) return ev;
+    for (;;) {
+        struct bp *b;
+        get_regs();
+        if (bp_at(regs.rip)) {
+            ev = step_insn();
+            if (ev != EV_STEP) return ev;
+        }
+        insert_bps(0);
+        sig = pending_sig;
+        pending_sig = 0;
+        if (ptrace(PTRACE_CONT, child, 0, (void *)(long)sig) < 0) { remove_bps(); return EV_ERR; }
+        ev = wait_event();
+        if (alive) remove_bps();
+        if (ev == EV_SIGNAL && last_sig != SIGINT) pending_sig = last_sig;   /* Ctrl+C প্রোগ্রামে যায় না */
+        if (ev == EV_BP && (b = bp_at(regs.rip)) && b->temp == 3) {
+            sync_libs();
+            if (bp_at(regs.rip) && bp_at(regs.rip)->temp != 3) return EV_BP;   /* নতুন breakpoint ঠিক এখানেই */
+            continue;
+        }
+        return ev;
     }
-    insert_bps(0);
-    sig = pending_sig;
-    pending_sig = 0;
-    if (ptrace(PTRACE_CONT, child, 0, (void *)(long)sig) < 0) { remove_bps(); return EV_ERR; }
-    ev = wait_event();
-    if (alive) remove_bps();
-    if (ev == EV_SIGNAL && last_sig != SIGINT) pending_sig = last_sig;   /* Ctrl+C প্রোগ্রামে যায় না */
-    return ev;
 }
 
 static int frame_sel;                 /* bt/up/down: কোন ফ্রেম দেখা হচ্ছে */
@@ -1149,6 +1341,7 @@ static int start_prog(void)
         return -1;
     }
     ptrace(PTRACE_SETOPTIONS, child, 0, (void *)(long)PTRACE_O_EXITKILL);
+    setup_dyn();                                         /* ধাপ ৩৮প */
     return 0;
 }
 
@@ -1226,13 +1419,31 @@ static int do_step(int over)
         if (bp_at(regs.rip) && guard > 1) return EV_BP;
         ev = step_insn();
         if (ev != EV_STEP) return ev;
+    landed:                                              /* ৩৮প: ডাক পেরিয়ে ফেরার জায়গাটাও দেখা */
         f = func_at(regs.rip);
         /* call: rsp ৮ কমেছে আর নতুন জায়গা কোনো ফাংশনের শুরু / অন্য ফাংশন */
         if (regs.rsp == prev_rsp - 8 && (!f || regs.rip == f->low || f != f0)) {
-            if (over || !f) {
+            if (!over && !f) {
+                /* ধাপ ৩৮প: shared library-র ফাংশন ডাকা হয় PLT-এর ছোট লাফ দিয়ে — কয়েকটা নির্দেশ এগিয়ে দেখা
+                 * debug তথ্যওয়ালা ফাংশনে পৌঁছায় কিনা; না পৌঁছালে আগের মতো পুরো ডাক পেরিয়ে যাওয়া */
+                uint64_t crsp = regs.rsp;
+                int k;
+                for (k = 0; k < 8 && !func_at(regs.rip) && regs.rsp == crsp; k++) {
+                    ev = step_insn();
+                    if (ev != EV_STEP) return ev;
+                }
+                f = func_at(regs.rip);
+                if (!(f && regs.rsp == crsp && regs.rip == f->low)) {
+                    ev = run_to_return(crsp + 8);
+                    if (ev != EV_STEP) return ev;
+                    goto landed;
+                }
+            } else if (over || !f) {
                 ev = run_to_return(regs.rsp + 8);
                 if (ev != EV_STEP) return ev;
-                continue;
+                /* ৩৮প: ফেরার ঠিকানাটাই পরের লাইনের শুরু হতে পারে (ডাকটা লাইনের শেষ নির্দেশ) — আগে এখানে
+                 * আরেকটা নির্দেশ এগিয়ে যেত, সেই লাইন বাদ পড়ত */
+                goto landed;
             }
             /* step: নতুন ফাংশনে — prologue পেরিয়ে থামা */
             {
@@ -1325,6 +1536,8 @@ static uint64_t reg_val(int dw, const struct frame *fr)
     return 0;
 }
 
+static uint64_t loc_bias;             /* ধাপ ৩৮প: যে ভেরিয়েবল দেখা হচ্ছে তার module-এর লোড-সরানো */
+
 /* DWARF location: ফেরত 1 = মেমোরির ঠিকানা (*addr), 2 = রেজিস্টারে মান (*addr = মান), 0 = বোঝা গেল না */
 static int eval_loc(const unsigned char *p, uint64_t n, const struct func *fn, const struct frame *fr, uint64_t *addr)
 {
@@ -1336,7 +1549,7 @@ static int eval_loc(const unsigned char *p, uint64_t n, const struct func *fn, c
     while (r.p < r.end) {
         unsigned op = r8(&r);
         if (sp >= 15) return 0;
-        if (op == 0x03) st[sp++] = r64(&r);                              /* addr */
+        if (op == 0x03) st[sp++] = r64(&r) + loc_bias;                   /* addr (৩৮প: + লোড-সরানো) */
         else if (op == 0x91) {                                           /* fbreg */
             int64_t o = rsleb(&r);
             uint64_t fb = fr->cfa;
@@ -1604,6 +1817,7 @@ static void show_var(int id, const struct func *fn, const struct frame *fr, cons
     b.k = 0;
     val[0] = '\0';
     type_name(t, tn, sizeof(tn));
+    loc_bias = cus[dies[id].cu].bias;                    /* ৩৮প */
     k = eval_loc(dies[id].loc, dies[id].loclen, fn, fr, &a);
     if (!k) sb(&b, "<optimized out>");
     else fmt_value(t, a, k == 2, a, &b, 0);
@@ -1632,6 +1846,7 @@ static void print_expr(const char *ex, const struct func *fn, const struct frame
     id = find_var(name, fn, fr->pc);
     if (id < 0) { err_msg("No variable \"%s\" here", name); return; }
     t = dies[id].type ? find_die(dies[id].type) : -1;
+    loc_bias = cus[dies[id].cu].bias;                    /* ৩৮প */
     k = eval_loc(dies[id].loc, dies[id].loclen, fn, fr, &a);
     if (!k) { err_msg("%s is optimized out", name); return; }
     isreg = k == 2;
@@ -1744,9 +1959,115 @@ static void help(void)
         "  print EXPR              (p) x, p.x, ptr->next, arr[3], *ptr\n"
         "  locals / args           all local variables / the arguments\n"
         "  info registers          (i r) the CPU registers\n"
+        "  info sharedlibrary      (i shared) the shared libraries (.so) and where they are\n"
         "  list [N]                (l) the source around the current line (or line N)\n"
-        "  kill                    end the program     quit (q) leave rozdbg\n"
+        "  kill                    end the program\n"
+        "  quit                    (q) leave rozdbg (also Ctrl+D on an empty line)\n"
+        "Up/Down arrows bring back earlier commands.\n"
         "Build with debug info and without optimizing: tcc -g x.c   or   gcc -g -O0 x.c\n");
+}
+
+/* ধাপ ৩৮ধ (rozdbg 1.1): rozOS-এর টার্মিনাল নিজে টাইপ করা অক্ষর দেখায় না (line discipline নেই —
+ * shell নিজেই দেখায়)। তাই টার্মিনালে (MI নয়) shell-এর মতো নিজের ছোট লাইন-এডিটর: অক্ষর দেখানো,
+ * Backspace, Ctrl+U (সব মোছা), ↑/↓ = আগের কমান্ড, Ctrl+D (ফাঁকা লাইনে) = বের হওয়া। */
+#define HIST_MAX 32
+static char hist[HIST_MAX][256];
+static int nhist;
+
+static void echo_str(const char *s, size_t n)
+{
+    while (n > 0) {
+        ssize_t w = write(1, s, n);
+        if (w <= 0) return;
+        s += w;
+        n -= (size_t)w;
+    }
+}
+
+static void erase_line(size_t n)
+{
+    while (n--) echo_str("\b \b", 3);
+}
+
+/* ফেরত 1 = একটা লাইন, 0 = শেষ (EOF বা Ctrl+D) */
+static int read_command_edit(char *buf, size_t size)
+{
+    size_t n = 0;
+    int hpos = nhist;
+    fflush(stdout);
+    for (;;) {
+        unsigned char c;
+        ssize_t r = read(0, &c, 1);
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR) continue;
+            buf[n] = '\0';
+            return n > 0;
+        }
+        if (c == '\r' || c == '\n') {
+            echo_str("\n", 1);
+            buf[n] = '\0';
+            if (n && (!nhist || strcmp(hist[(nhist - 1) % HIST_MAX], buf))) {
+                snprintf(hist[nhist % HIST_MAX], sizeof(hist[0]), "%s", buf);
+                nhist++;
+            }
+            return 1;
+        }
+        if (c == 4) {                               /* Ctrl+D */
+            if (!n) { echo_str("quit\n", 5); return 0; }
+            continue;
+        }
+        if (c == 0x7f || c == 8) {                  /* Backspace */
+            if (n) { n--; erase_line(1); }
+            continue;
+        }
+        if (c == 0x15) {                            /* Ctrl+U */
+            erase_line(n);
+            n = 0;
+            continue;
+        }
+        if (c == 0x1b) {                            /* ESC [ A/B (তীর), বাকি সব উপেক্ষা */
+            unsigned char s[8];
+            int k = 0;
+            while (k < 7 && read(0, &s[k], 1) == 1) {
+                if ((s[k] >= 'A' && s[k] <= 'Z') || (s[k] >= 'a' && s[k] <= 'z') || s[k] == '~') { k++; break; }
+                k++;
+            }
+            if (k >= 2 && s[0] == '[' && (s[k - 1] == 'A' || s[k - 1] == 'B')) {
+                int oldest = nhist > HIST_MAX ? nhist - HIST_MAX : 0;
+                if (s[k - 1] == 'A' && hpos > oldest) hpos--;
+                else if (s[k - 1] == 'B' && hpos < nhist) hpos++;
+                else continue;
+                erase_line(n);
+                if (hpos < nhist) snprintf(buf, size, "%s", hist[hpos % HIST_MAX]);
+                else buf[0] = '\0';
+                n = strlen(buf);
+                echo_str(buf, n);
+            }
+            continue;
+        }
+        if (c >= 32 && n + 1 < size) {
+            buf[n++] = (char)c;
+            echo_str((const char *)&c, 1);
+        }
+    }
+}
+
+/* ধাপ ৩৮প (rozdbg 1.2): টার্মিনাল এখন নিজেও লেখা দেখায় — কমান্ড লেখার সময় সেটা বন্ধ (নিজের এডিটর),
+ * তারপর আগের অবস্থা: প্রোগ্রাম চলার সময় তার scanf/fgets লেখা দেখায় */
+static int read_command(char *buf, size_t size)
+{
+    struct termios o, t;
+    int have, r;
+    if (mi || !isatty(0)) return fgets(buf, (int)size, stdin) != NULL;
+    have = tcgetattr(0, &o) == 0;
+    if (have) {
+        t = o;
+        t.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+        tcsetattr(0, TCSANOW, &t);
+    }
+    r = read_command_edit(buf, size);
+    if (have) tcsetattr(0, TCSANOW, &o);
+    return r;
 }
 
 static int need_alive(void)
@@ -1798,21 +2119,34 @@ static void command(char *line)
     }
     if (cmd_is(cmd, "delete", "d")) {
         int i, j = 0, id = *arg ? atoi(arg) : 0;
-        for (i = 0; i < nbps; i++) if (id && bps[i].id != id) bps[j++] = bps[i];
+        for (i = 0; i < nbps; i++) if ((id && bps[i].id != id) || bps[i].temp == 3) bps[j++] = bps[i];   /* ৩৮প: ভেতরেরটা থাকে */
         if (id && j == nbps) { err_msg("No breakpoint %d", id); return; }
         nbps = j;
         if (mi) out("@ok\n");
         return;
     }
     if ((cmd_is(cmd, "info", "i") && (!strcmp(arg, "breakpoints") || !strcmp(arg, "b"))) ) {
-        int i;
-        if (!nbps && !mi) out("No breakpoints.\n");
+        int i, shown = 0;
         for (i = 0; i < nbps; i++) {
             const struct lrow *r = row_at(bps[i].addr);
+            if (bps[i].temp == 3) continue;              /* ৩৮প: লাইব্রেরি দেখার ভেতরের breakpoint */
+            shown++;
             if (mi) out("@bp\tid=%d\taddr=0x%llx\tfile=%s\tline=%d\thits=%d\n", bps[i].id, (unsigned long long)bps[i].addr,
                         r ? files[r->file] : "", r ? r->line : 0, bps[i].hits);
             else out("%d\t0x%llx  %s%s  (hit %d times)\n", bps[i].id, (unsigned long long)bps[i].addr, bps[i].where,
                      bps[i].temp ? " [once]" : "", bps[i].hits);
+        }
+        if (!shown && !mi) out("No breakpoints.\n");
+        if (mi) out("@ok\n");
+        return;
+    }
+    if (cmd_is(cmd, "info", "i") && (!strcmp(arg, "sharedlibrary") || !strcmp(arg, "shared"))) {   /* ধাপ ৩৮প */
+        int i;
+        if (nmods <= 1 && !mi) out("No shared libraries loaded (a static program, or it is not running yet).\n");
+        for (i = 1; i < nmods; i++) {
+            if (mi) out("@library\tpath=%s\taddr=0x%llx\tlines=%d\n", mods[i].path, (unsigned long long)mods[i].bias, mods[i].lines);
+            else out("0x%012llx  %s  %s\n", (unsigned long long)mods[i].bias, mods[i].path,
+                     mods[i].lines ? "(debug information)" : "(no debug information - names only)");
         }
         if (mi) out("@ok\n");
         return;
@@ -1923,21 +2257,19 @@ int main(int argc, char **argv)
     prog_nargs = argc - i;
     prog_args = (char **)calloc((size_t)prog_nargs + 1, sizeof(char *));
     for (r = 0; r < prog_nargs; r++) prog_args[r] = argv[i + r];
-    r = load_elf(prog_path);
+    r = load_module(prog_path, 0);                   /* ৩৮প: module ০ = প্রোগ্রাম নিজে */
     if (r == -1) { fprintf(stderr, "rozdbg: cannot read %s\n", prog_path); return 1; }
     if (r == -2) { fprintf(stderr, "rozdbg: %s is not an x86-64 program\n", prog_path); return 1; }
-    parse_info();
-    build_index();
     signal(SIGINT, SIG_IGN);                         /* Ctrl+C প্রোগ্রামকে থামায়, rozdbg-কে নয় */
     if (mi) out("@ready\tversion=" RD_VERSION "\tfunctions=%d\tlines=%d\n", nfuncs, nrows);
     else {
         out("rozdbg " RD_VERSION " - %s: ", prog_path);
         if (!nrows) out("no debug information (build it with -g), only function names\n");
-        else out("%d functions with line information. Type help.\n", nfuncs);
+        else out("%d functions with line information. Type help (quit or Ctrl+D to leave).\n", nfuncs);
     }
     for (;;) {
         if (!mi) out("(rozdbg) ");
-        if (!fgets(line, sizeof(line), stdin)) break;
+        if (!read_command(line, sizeof(line))) break;   /* ৩৮ধ: টার্মিনালে লেখা দেখা যায় */
         command(line);
     }
     kill_prog();

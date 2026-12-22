@@ -83,6 +83,11 @@ void vmm_cow_init(int enable);
 int  vmm_cow_enabled(void);
 /* kmon: ভাগ থাকা ফ্রেম, fork, কপি, একাই-পাওয়া, সংখ্যা উপচে কপি */
 void vmm_cow_stats(uint64_t out[5]);
+/* ধাপ ৩৮প: ফাইল-পাতার ক্যাশের জন্য COW গণনা — get: 1 = আরেক ভাগীদার যোগ হলো (0 = জায়গা নেই/COW বন্ধ),
+ * put: 1 = শেষ জন (ফ্রেম মুক্ত করা যায়), count: এখনকার গণনা (0 বা 1 = একজনই) */
+int      vmm_share_get(uint64_t phys);
+int      vmm_share_put(uint64_t phys);
+unsigned vmm_share_count(uint64_t phys);
 /* ধাপ ১৩: VMM_SHARED পেজ ম্যাপ (+1, শুধু fork-এ) বা আনম্যাপ (-1) হলে ডাকা হয় */
 void vmm_set_shared_hook(void (*fn)(uint64_t phys, int delta));
 
