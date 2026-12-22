@@ -103,6 +103,10 @@ void ui_draw_icon(gfx_surface *s, int x, int y, int size, const char *image, cha
  * সেটা, নইলে সাধারণটা (file / folder); kind-এ আঁকা চিহ্ন (ছবি না থাকলে)। help icons */
 const char *ui_file_icon(const char *name, int isdir, int exec, char *kind);
 gfx_surface *ui_icon_image(const char *image, int size);   /* ছবি (cache-এ); না পেলে NULL */
+/* ধাপ ৩৮ন: ছবির স্বচ্ছ কিনারা বাদ দিয়ে আসল আঁকা অংশ size×size-এ (অনুপাত ঠিক রেখে) — taskbar-এর মতো
+ * জায়গায় সব আইকন সমান দেখায়; ছবি না থাকলে ui_draw_icon-এর মতো */
+gfx_surface *ui_icon_image_fit(const char *image, int size);
+void ui_draw_icon_fit(gfx_surface *s, int x, int y, int size, const char *image, char kind);
 void ui_progress(gfx_surface *s, int x, int y, int w, int h, int percent);
 void ui_groupbox(gfx_surface *s, int x, int y, int w, int h, const char *title);
 void ui_statusbar(gfx_surface *s, int x, int y, int w, int h, const char *text);

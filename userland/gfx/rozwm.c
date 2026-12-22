@@ -2538,6 +2538,9 @@ static const struct pin pins[] = {
 #define WIN_X   (PIN_X + NPINS * PIN_W + 12)
 #define WBTN_W  (tb_icon + 22)              /* small-এ ৪০ */
 #define TB_PAD  (tb_icon <= 18 ? 4 : tb_icon <= 32 ? 5 : 6)   /* বোতামের ওপরে-নিচে ফাঁক */
+/* ধাপ ৩৮ন: taskbar-এর আইকন আর Start-এর লোগো দেখতে কত বড় (Win11-এর মতো: ৪৬ px-এর বারে ২৪ px) — ছবির স্বচ্ছ
+ * কিনারা বাদ দিয়ে আসল অংশ এই মাপে (ui_draw_icon_fit), তাই সব আইকন সমান; বারের ওপরে-নিচে সমান ফাঁক */
+#define TB_FIT  (tb_icon <= 18 ? 16 : tb_icon * 3 / 4)
 /* ধাপ ৩৬ঙ: tray-এর আইকন (মসৃণ, rozglyph) — মাপ taskbar-এর সাথে; ঘরের চওড়া small-এ আগের মতো */
 #define TRAY_I  (tb_icon <= 18 ? 16 : tb_icon <= 32 ? 20 : 26)
 #define TC_LANG (TRAY_I + 16)                /* বা/EN (small ৩২) */
@@ -2891,7 +2894,7 @@ static void draw_taskbar_modern(void)
     start_rect(&sx, &sy, &sw, &sh);
     tb_cell(sx, sy, sw, sh, menu_open, in_start(mx, my));
     {                                            /* Start: চার খোপের লোগো (accent রঙে); ৩৬ঙ: মাপ আইকনের সাথে */
-        int cx = sx + sw / 2, cy = sy + sh / 2, q = tb_icon * 7 / 18, g = tb_icon <= 18 ? 1 : 2;
+        int cx = sx + sw / 2, cy = sy + sh / 2, g = tb_icon <= 18 ? 1 : 2, q = (TB_FIT - g) / 2;   /* ৩৮ন: আইকনের সমান উঁচু */
         int lo = q + g / 2 + (g & 1), hi = (g + 1) / 2;    /* small: আগের মতো −৮ আর +১ */
         gfx_fill_rect(S, cx - lo, cy - lo, q, q, T->accent);
         gfx_fill_rect(S, cx + hi, cy - lo, q, q, T->accent);
@@ -2903,10 +2906,10 @@ static void draw_taskbar_modern(void)
         int bx = sx + MSTART_W, bw = MSEARCH_W - 6, bh = sh - 4, by, hov = in_search(mx, my), gi;
         if (bh > tb_icon / 2 + 14) bh = tb_icon / 2 + 14;
         by = sy + (sh - bh) / 2;
-        gi = bh > 30 ? 20 : 14;
+        gi = bh * 11 / 20 < 14 ? 14 : bh * 11 / 20;   /* ৩৮ন: বাক্সের মাপে, আগের চেয়ে স্পষ্ট (Win11-এর মতো) */
         ug_fill_rrect(S, bx, by, bw, bh, bh / 2, srch_open ? T->field : hov ? T->face_hover : T->face);
         ug_stroke_rrect(S, bx, by, bw, bh, bh / 2, srch_open ? T->accent : T->light2);
-        ug_glyph(S, UG_SEARCH, bx + bh / 2 - 2, by + (bh - gi) / 2, gi, T->text_dim);
+        ug_glyph(S, UG_SEARCH, bx + bh / 2 - 2, by + (bh - gi) / 2, gi, T->text);
         if (srch_open) {                         /* ধাপ ৩৬চ: বাক্সেই লেখা আর কার্সর (লম্বা হলে শেষটা) */
             int tx = bx + bh / 2 + gi + 4, tw = gfx_text_width(NULL, sq), room = bw - (tx - bx) - bh / 2;
             gfx_set_clip(S, tx, by + 2, room, bh - 4);
@@ -2925,7 +2928,7 @@ static void draw_taskbar_modern(void)
             if (wins[i].used && win_pin(i) == p) { running = 1; if (i == focus && !wins[i].minimized) active = 1; }
         hov = mx >= x && mx < x + w && my >= y && my < y + h;
         tb_cell(x, y, w, h, active, hov);
-        ui_draw_icon(S, x + (w - tb_icon) / 2, y + (h - tb_icon) / 2 - 1, tb_icon, pins[p].image, pins[p].kind);
+        ui_draw_icon_fit(S, x + (w - TB_FIT) / 2, y + (h - TB_FIT) / 2, TB_FIT, pins[p].image, pins[p].kind);   /* ৩৮ন */
         if (running) gfx_fill_rect(S, x + w / 2 - (active ? 7 : 3), y + h - 2, active ? 14 : 6, 2, active ? T->accent : T->text_dim);
     }
     for (i = 0; i < MAXWIN; i++) {
@@ -2938,7 +2941,7 @@ static void draw_taskbar_modern(void)
         active = i == focus && !wins[i].minimized;
         tb_cell(x, y, w, h, active, hov);
         win_icon(wins[i].title, &img, &kind);
-        ui_draw_icon(S, x + (w - tb_icon) / 2, y + (h - tb_icon) / 2 - 1, tb_icon, img, kind);
+        ui_draw_icon_fit(S, x + (w - TB_FIT) / 2, y + (h - TB_FIT) / 2, TB_FIT, img, kind);   /* ৩৮ন */
         gfx_fill_rect(S, x + w / 2 - (active ? 7 : 3), y + h - 2, active ? 14 : 6, 2, active ? T->accent : T->text_dim);
     }
     draw_tray();
@@ -2969,7 +2972,7 @@ static void draw_taskbar(void)
             if (wins[i].used && win_pin(i) == p) { running = 1; if (i == focus && !wins[i].minimized) active = 1; }
         hov = mx >= x && mx < x + w && my >= y && my < y + h;
         ui_button(S, x, y, w, h, NULL, active ? UI_DOWN : hov ? UI_HOVER : UI_NORMAL);
-        ui_draw_icon(S, x + (w - tb_icon) / 2, y + (h - tb_icon) / 2 - 1, tb_icon, pins[p].image, pins[p].kind);
+        ui_draw_icon_fit(S, x + (w - TB_FIT) / 2, y + (h - TB_FIT) / 2, TB_FIT, pins[p].image, pins[p].kind);   /* ৩৮ন */
         if (running) gfx_fill_rect(S, x + 8, y + h - 3, w - 16, 2, T->accent);
     }
     gfx_vline(S, WIN_X - 7, H - TASK_H + 6, TASK_H - 12, T->dark);
@@ -2984,7 +2987,7 @@ static void draw_taskbar(void)
         hov = mx >= x && mx < x + w && my >= y && my < y + h;
         ui_button(S, x, y, w, h, NULL, (i == focus && !wins[i].minimized) ? UI_DOWN : hov ? UI_HOVER : UI_NORMAL);
         win_icon(wins[i].title, &img, &kind);
-        ui_draw_icon(S, x + (w - tb_icon) / 2, y + (h - tb_icon) / 2 - 1, tb_icon, img, kind);
+        ui_draw_icon_fit(S, x + (w - TB_FIT) / 2, y + (h - TB_FIT) / 2, TB_FIT, img, kind);   /* ৩৮ন */
         if (wins[i].minimized) gfx_fill_rect(S, x + 10, y + h - 3, w - 20, 2, T->text_dim);
     }
     draw_tray();

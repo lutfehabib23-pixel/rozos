@@ -392,7 +392,10 @@ static void icon_downscale(gfx_surface *dst, const gfx_surface *src)
     }
 }
 
-static gfx_surface *icon_try(const char *path, int size)
+/* ধাপ ৩৮ন: fit = 1 — ছবির চারপাশের স্বচ্ছ ফাঁকা অংশ (alpha ≤ 32) বাদ দিয়ে আসল আঁকা অংশটাই
+ * size×size-এ বসানো (অনুপাত ঠিক রেখে, মাঝখানে)। আইকনের ফাইলে ফাঁক কম-বেশি থাকায় taskbar-এ কোনোটা
+ * বড় কোনোটা ছোট দেখাত; এভাবে সবগুলো দেখতে সমান। fit = 0 আগের মতো হুবহু। */
+static gfx_surface *icon_try(const char *path, int size, int fit)
 {
     gfx_surface *img = gfx_load_image(path), *sc;
     int i, opaque = 0;
@@ -404,6 +407,41 @@ static gfx_surface *icon_try(const char *path, int size)
         for (y = 0; y < img->h; y++)
             for (x = 0; x < img->w; x++) img->px[y * img->stride + x] |= 0xFF000000u;
     }
+    if (fit) {
+        int x, y, x0 = img->w, y0 = img->h, x1 = -1, y1 = -1;
+        for (y = 0; y < img->h; y++)
+            for (x = 0; x < img->w; x++)
+                if (GFX_A(img->px[y * img->stride + x]) > 32) {
+                    if (x < x0) x0 = x;
+                    if (x > x1) x1 = x;
+                    if (y < y0) y0 = y;
+                    if (y > y1) y1 = y;
+                }
+        if (x1 >= x0 && y1 >= y0) {
+            int cw = x1 - x0 + 1, ch = y1 - y0 + 1, fw, fh;
+            gfx_surface *crop = gfx_surface_new(cw, ch), *part;
+            if (cw >= ch) { fw = size; fh = (ch * size + cw / 2) / cw; }
+            else { fh = size; fw = (cw * size + ch / 2) / ch; }
+            if (fw < 1) fw = 1;
+            if (fh < 1) fh = 1;
+            part = crop ? gfx_surface_new(fw, fh) : NULL;
+            sc = part ? gfx_surface_new(size, size) : NULL;
+            if (sc) {
+                for (y = 0; y < ch; y++)
+                    memcpy(crop->px + (size_t)y * crop->stride, img->px + (size_t)(y0 + y) * img->stride + x0,
+                           (size_t)cw * sizeof(uint32_t));
+                if (cw > fw || ch > fh) icon_downscale(part, crop);
+                else gfx_blit_scaled(part, 0, 0, fw, fh, crop);
+                for (y = 0; y < fh; y++)
+                    memcpy(sc->px + (size_t)((size - fh) / 2 + y) * sc->stride + (size - fw) / 2,
+                           part->px + (size_t)y * part->stride, (size_t)fw * sizeof(uint32_t));
+            }
+            gfx_surface_free(part);
+            gfx_surface_free(crop);
+            gfx_surface_free(img);
+            return sc;
+        }
+    }
     sc = gfx_surface_new(size, size);
     if (sc) {
         if (img->w > size || img->h > size) icon_downscale(sc, img);   /* ৩৮ট: মসৃণ */
@@ -413,26 +451,27 @@ static gfx_surface *icon_try(const char *path, int size)
     return sc;
 }
 
-gfx_surface *ui_icon_image(const char *image, int size)
+/* cache-এ fit-এর ছবি size-এর জায়গায় −size দিয়ে রাখা (একই নামের সাধারণটার সাথে মেশে না) */
+static gfx_surface *icon_get(const char *image, int size, int fit)
 {
     static const char *const ext[] = { ".png", ".bmp", ".jpg", ".gif", ".tga", ".ppm" };
     gfx_surface *img = NULL;
-    int i;
+    int i, key = fit ? -size : size;
     if (!image || !image[0] || size <= 0) return NULL;
     for (i = 0; i < icache_n; i++)
-        if (icache[i].size == size && !strncmp(icache[i].name, image, sizeof(icache[0].name) - 1))   /* লম্বা পথও (কাটা নাম) মেলে */
+        if (icache[i].size == key && !strncmp(icache[i].name, image, sizeof(icache[0].name) - 1))   /* লম্বা পথও (কাটা নাম) মেলে */
             return icache[i].img;
     if (image[0] == '/') {
-        img = icon_try(image, size);
+        img = icon_try(image, size, fit);
     } else {
         char path[160];
         if (ui_theme_get()->flat) {              /* ধাপ ৩২চ: Modern থিমের নিজের আইকন (থাকলে) আগে */
             snprintf(path, sizeof(path), "/usr/share/icons/modern/%s.png", image);
-            if (access(path, R_OK) == 0) img = icon_try(path, size);
+            if (access(path, R_OK) == 0) img = icon_try(path, size, fit);
         }
         for (i = 0; i < 6 && !img; i++) {
             snprintf(path, sizeof(path), "/usr/share/icons/%s%s", image, ext[i]);
-            if (access(path, R_OK) == 0) img = icon_try(path, size);
+            if (access(path, R_OK) == 0) img = icon_try(path, size, fit);
         }
     }
     if (icache_n == icache_cap) {                /* ধাপ ৩৬ঞ: জায়গা নেই — বাড়ানো */
@@ -442,7 +481,7 @@ gfx_surface *ui_icon_image(const char *image, int size)
     if (icache_n < icache_cap) {                 /* না পাওয়াও মনে রাখা — প্রতিবার ডিস্ক খোঁজা নয় */
         memset(&icache[icache_n], 0, sizeof(icache[0]));
         strncpy(icache[icache_n].name, image, sizeof(icache[0].name) - 1);
-        icache[icache_n].size = size;
+        icache[icache_n].size = key;
         icache[icache_n].img = img;
         icache_n++;
     } else if (img) {                            /* মেমোরি একদম নেই: হারাতে না দিয়ে পরেরবার ছাড়া */
@@ -450,6 +489,27 @@ gfx_surface *ui_icon_image(const char *image, int size)
         icon_spare = img;
     }
     return img;
+}
+
+gfx_surface *ui_icon_image(const char *image, int size)
+{
+    return icon_get(image, size, 0);
+}
+
+/* ধাপ ৩৮ন: আসল আঁকা অংশ size×size-এ (taskbar — সব আইকন সমান দেখায়); ছবি না থাকলে ui_draw_icon-এর মতো */
+gfx_surface *ui_icon_image_fit(const char *image, int size)
+{
+    return icon_get(image, size, 1);
+}
+
+void ui_draw_icon_fit(gfx_surface *s, int x, int y, int size, const char *image, char kind)
+{
+    gfx_surface *img = icon_get(image, size, 1);
+    if (img) {
+        gfx_blit_alpha(s, x, y, img, 0, 0, -1, -1);
+        return;
+    }
+    ui_draw_icon(s, x, y, size, image, kind);
 }
 
 /* ধাপ ২৮চ-৩: ফাইলের ধরনের আইকন — নির্দিষ্ট ছবি না থাকলে সাধারণটায় ফেরা */
