@@ -2805,6 +2805,23 @@ static void test_phase38q(void)
     check(strstr(buf, "p = {x = 4, y = 9}") && strstr(buf, "arr = {5, 6, 7}"), "rozdbg: locals with a struct and an array");
     check(strstr(buf, "p.y = (int) 9") && strstr(buf, "arr[1] = (int) 6"), "rozdbg: print member and element");
     check(strstr(buf, "[Program exited with code 7]") != NULL, "rozdbg: continue runs to the end (exit code 7)");
+    /* ধাপ ৩৮দ: crash — আগে কার্নেল সাথে সাথে শেষ করত, debugger দেখত না */
+    {
+        char *tcc2[] = { "tcc", "-g", "/tmp/dbgc2.c", "-o", "/tmp/dbgc2", NULL };
+        f = fopen("/tmp/dbgc2.c", "w");
+        if (f) { fputs("int main(void) {\n    int *p = 0;\n    *p = 1;\n    return 0;\n}\n", f); fclose(f); }
+        st = 0;
+        run("/bin/tcc", tcc2, &st);
+        f = fopen("/tmp/dbgc", "w");
+        if (f) { fputs("run\nprint p\ncontinue\nquit\n", f); fclose(f); }
+        system("/bin/rozdbg /tmp/dbgc2 < /tmp/dbgc > /tmp/dbgo 2>&1");
+        f = fopen("/tmp/dbgo", "r");
+        n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+        if (f) fclose(f);
+        buf[n] = '\0';
+        check(strstr(buf, "Program received SIGSEGV") && strstr(buf, "main () at dbgc2.c:3") && strstr(buf, "p = (int *) 0x0") &&
+              strstr(buf, "[Program ended by SIGSEGV"), "rozdbg: a crash stops at its line, then continue ends the program");
+    }
 }
 
 /* ধাপ ৩৮ত: ptrace — int3-এ থামা, রেজিস্টার, PEEK/POKE (fork-এর ভাগ করা পেজে মা বদলায় না),

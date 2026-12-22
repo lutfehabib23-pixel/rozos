@@ -8,7 +8,7 @@
  *   Ctrl+F খোঁজা, F3 আবার, Ctrl+E বদলানো, Ctrl+G লাইনে যাও
  *   Ctrl+B (F7) কম্পাইল, Ctrl+R (F5) কম্পাইল করে চালাও — আলাদা টার্মিনাল-উইন্ডোতে
  *   F8 Output প্যানেল, F1 সাহায্য
- *   ধাপ ৩৮ঘ: F9 (View > C reference panel) — ডানে C সহায়িকার প্যানেল: কার্সর যে শব্দে (printf …) তার পাতা
+ *   ধাপ ৩৮ঘ: F9 (৩৮দ থেকে F6; View > C reference panel) — ডানে C সহায়িকার প্যানেল: কার্সর যে শব্দে (printf …) তার পাতা
  *   নিজে থেকেই দেখায়; না মিললে সব নামের তালিকা (ক্লিকে পাতা)
  * C-র রঙিন লেখা (keyword, type, string, comment, #include), লাইন নম্বর, মাউসে কার্সর বসানো
  * ও টেনে বাছাই, ডাবল-ক্লিকে শব্দ, স্ক্রলবার, auto-indent। কম্পাইলের ভুলের লাইনে ক্লিক
@@ -25,6 +25,9 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <stdarg.h>
+#include <signal.h>
+#include <pty.h>
 #include <rozgfx.h>
 #include <rozui.h>
 #include <rozbn.h>
@@ -53,7 +56,7 @@ static int untitled, modified, makefile_mode;
 static gfx_font *font;
 static int cw = 8, chh = 16, font_px = 16;
 static int show_numbers = 1, show_output;
-static int show_cref;                            /* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল (F9) */
+static int show_cref;                            /* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল (F6; ৩৮দ-এর আগে F9) */
 /* ধাপ ৩৮ঙ: পুরো C reference জানালা ডানে পিন — এডিটর আর প্যানেল ভাগ (এডিটরের অংশ %, শুরুতে ৫০), মাঝের দাগ টেনে বদলানো,
  * মনে থাকে /home/.rozcode-split-এ */
 #define SPLIT_CONF "/home/.rozcode-split"
@@ -65,6 +68,10 @@ static int hl_dirty = 1;
 static int follow_cursor;             /* পরের ফ্রেমে কার্সর দেখা যায় এমন স্ক্রল */
 static int dragging;
 static ui_ctx U;
+
+static void bp_shift(int at, int delta);         /* ধাপ ৩৮দ: breakpoint লাইনের সাথে সরে */
+static int bp_track = 1;                         /* set_text (undo, খোলা) চলার সময় সরানো নয় */
+static void bp_new_file(void);                   /* অন্য ফাইল খোলা: debugging থামানো, breakpoint মোছা */
 
 /* Output প্যানেল */
 static char *outl[400];
@@ -91,6 +98,7 @@ static void insert_line(int at, const char *s, int len)
     }
     memmove(&L[at + 1], &L[at], sizeof(*L) * (size_t)(nl - at));
     memset(&L[at], 0, sizeof(*L));
+    bp_shift(at, 1);
     line_reserve(&L[at], len);
     if (len) memcpy(L[at].s, s, (size_t)len);
     L[at].len = len;
@@ -100,6 +108,7 @@ static void insert_line(int at, const char *s, int len)
 
 static void delete_line(int at)
 {
+    bp_shift(at, -1);
     free(L[at].s);
     memmove(&L[at], &L[at + 1], sizeof(*L) * (size_t)(nl - at - 1));
     nl--;
@@ -131,6 +140,8 @@ static char *join_text(size_t *len)
 static void set_text(const char *t, size_t len)
 {
     size_t i, st = 0;
+    int keep = bp_track;
+    bp_track = 0;                                /* ধাপ ৩৮দ: পুরো লেখা বদল — breakpoint যেমন আছে */
     clear_all();
     for (i = 0; i <= len; i++) {
         if (i == len || t[i] == '\n') {
@@ -141,6 +152,7 @@ static void set_text(const char *t, size_t len)
         }
     }
     if (nl == 0) insert_line(0, "", 0);
+    bp_track = keep;
     hl_dirty = 1;
 }
 
@@ -395,6 +407,7 @@ static int load_file(const char *p)
     if (!buf) { fclose(f); return -1; }
     n = (long)fread(buf, 1, (size_t)(n > 0 ? n : 0), f);
     fclose(f);
+    bp_new_file();                               /* ধাপ ৩৮দ */
     set_text(buf, (size_t)n);
     free(buf);
     set_path(p);
@@ -752,7 +765,8 @@ static int extra_libs(const char *file, const char **libs, int max)
     return n;
 }
 
-static int compile(void)
+/* dbg = 1 (ধাপ ৩৮দ): debugger-এর জন্য -g (gcc/g++-এ -O0-ও) */
+static int compile_ex(int dbg)
 {
     char exe[512], dir[512], buf[512];
     const char *extra[8], *cc;
@@ -788,7 +802,7 @@ static int compile(void)
     threads = strcmp(cc, "tcc") && uses_threads(path);
     /* ধাপ ১৮ক: -lrozgame -lm — গেমও Build হয় (না লাগলে কিছু যোগ হয় না) */
     nextra = extra_libs(path, extra, 8);
-    snprintf(buf, sizeof(buf), "%s -o %s %s", cc, base_name(exe), base_name(path));
+    snprintf(buf, sizeof(buf), "%s%s -o %s %s", cc, dbg ? (strcmp(cc, "tcc") ? " -g -O0" : " -g") : "", base_name(exe), base_name(path));
     for (i = 0; i < nextra; i++) {
         strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
         strncat(buf, extra[i], sizeof(buf) - strlen(buf) - 1);
@@ -808,7 +822,9 @@ static int compile(void)
         {
             const char *av[20];
             int n = 0;
-            av[n++] = cc; av[n++] = "-o"; av[n++] = base_name(exe); av[n++] = base_name(path);
+            av[n++] = cc;
+            if (dbg) { av[n++] = "-g"; if (strcmp(cc, "tcc")) av[n++] = "-O0"; }   /* ধাপ ৩৮দ */
+            av[n++] = "-o"; av[n++] = base_name(exe); av[n++] = base_name(path);
             for (i = 0; i < nextra; i++) av[n++] = extra[i];
             av[n++] = "-lrozui"; av[n++] = "-lrozgame"; av[n++] = "-lrozgfx"; av[n++] = "-lm";
             if (threads) av[n++] = "-pthread";
@@ -840,6 +856,8 @@ static int compile(void)
     return -1;
 }
 
+static int compile(void) { return compile_ex(0); }
+
 static void run_program(void)
 {
     char exe[512], dir[512], cmd[600];
@@ -869,6 +887,448 @@ static void jump_to_error(const char *s)
     clamp_cursor();
     sel_on = 0;
     follow_cursor = 1;
+}
+
+/* ---------- ধাপ ৩৮দ: Debugger (rozdbg --mi দিয়ে) ----------
+ * F9 = এই লাইনে breakpoint (লাল বিন্দু), F5 = debug শুরু / চালিয়ে যাও (breakpoint না থাকলে আগের মতো Run),
+ * F10 = পরের লাইন (debug চলার সময়; নইলে মেনু), F11 = ভেতরে ঢোকা (debug না চললে main-এ থেমে শুরু),
+ * Shift+F11 = ফাংশন থেকে বেরোনো, Shift+F5 = থামানো, Ctrl+F5 = debug ছাড়া চালানো।
+ * Code → rozdbg-এর stdin-এ কমান্ড; rozdbg-এর stdout "@ঘটনা\tkey=value…" লাইন। প্রোগ্রামের stdin/stdout
+ * আলাদা পাইপে (rozdbg --io 3,4): আউটপুট Output ট্যাবে, ইনপুট নিচের ঘর থেকে। সব পাইপ non-blocking —
+ * প্রতি ফ্রেমে (৫০ ms) পড়া, তাই প্রোগ্রাম চলার সময়ও Code চলে। */
+#define DBG_MAXBP 256
+static int bp_line[DBG_MAXBP], bp_id[DBG_MAXBP], nbp;   /* লাইন (০ থেকে), rozdbg-এর নম্বর (০ = এখনো নয়) */
+static pid_t dbg_pid;
+static int dbg_to = -1, dbg_from = -1, prog_to = -1, prog_from = -1;
+static int dbg_state;                    /* 0 নেই, 1 চলছে, 2 থেমে আছে */
+static int dbg_line = -1, dbg_crash;     /* থামার লাইন (এই ফাইলে, ০ থেকে); crash-এ থেমেছে */
+static int prog_pty;                     /* প্রোগ্রামের stdin/stdout একটা pty — printf লাইনে লাইনে আসে, crash-এও হারায় না */
+static char dbg_rb[8192], prog_rb[2048];
+static int dbg_rn, prog_rn;
+static int bottom_tab;                   /* 0 Output, 1 Locals, 2 Call stack, 3 Watch */
+#define DBG_MAXL 300
+static char *loc_items[DBG_MAXL], *stk_items[64], *wat_items[32];
+static int nloc, nstk, stk_line[64], loc_sel = -1, loc_top, stk_sel = -1, stk_top, wat_sel = -1, wat_top;
+static char stk_file[64][256];
+static char watch_expr[16][96], watch_val[16][400];
+static int nwatch;
+static char prog_input[256], watch_new[96];
+static int input_tb_id, watch_tb_id;     /* ui_do_textbox-এর id (আগের ফ্রেমের) — ফোকাস থাকলে লেখা এডিটরে যায় না */
+/* উত্তরের ক্রম: rozdbg কমান্ড একটার পর একটা করে, তাই প্রতিটা প্রশ্নের ধরন সারিতে */
+#define EXQ 128
+static int exq_kind[EXQ], exq_arg[EXQ], exq_h, exq_t;
+enum { EX_BP = 1, EX_LOCALS, EX_STACK, EX_WATCH, EX_OK };
+
+static int bp_find(int ln)
+{
+    int i;
+    for (i = 0; i < nbp; i++) if (bp_line[i] == ln) return i;
+    return -1;
+}
+
+/* লাইন যোগ/মোছায় breakpoint সাথে সরে (insert_line / delete_line থেকে) */
+static void bp_shift(int at, int delta)
+{
+    int i, j = 0;
+    if (!bp_track) return;
+    for (i = 0; i < nbp; i++) {
+        if (delta < 0 && bp_line[i] == at) continue;          /* মোছা লাইনের breakpoint যায় */
+        if (bp_line[i] >= at + (delta < 0)) bp_line[i] += delta;
+        bp_line[j] = bp_line[i];
+        bp_id[j] = bp_id[i];
+        j++;
+    }
+    nbp = j;
+}
+
+static void exq_push(int kind, int arg)
+{
+    if ((exq_t + 1) % EXQ == exq_h) return;
+    exq_kind[exq_t] = kind;
+    exq_arg[exq_t] = arg;
+    exq_t = (exq_t + 1) % EXQ;
+}
+static int exq_head(int *arg)
+{
+    if (exq_h == exq_t) return 0;
+    if (arg) *arg = exq_arg[exq_h];
+    return exq_kind[exq_h];
+}
+static void exq_pop(void) { if (exq_h != exq_t) exq_h = (exq_h + 1) % EXQ; }
+
+static void dbg_send(const char *fmt, ...)
+{
+    char b[700];
+    va_list ap;
+    int n;
+    if (dbg_to < 0) return;
+    va_start(ap, fmt);
+    n = vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    if (n > 0) write(dbg_to, b, (size_t)(n < (int)sizeof(b) ? n : (int)sizeof(b) - 1));
+}
+
+static void free_items(char **it, int *n)
+{
+    while (*n > 0) free(it[--(*n)]);
+}
+
+/* "@stopped\treason=x\tfile=..." থেকে key-র মান (না থাকলে "") */
+static const char *field(const char *l, const char *key, char *out, size_t n)
+{
+    size_t k = strlen(key);
+    const char *p = l;
+    out[0] = '\0';
+    while ((p = strchr(p, '\t'))) {
+        p++;
+        if (!strncmp(p, key, k) && p[k] == '=') {
+            size_t m = strcspn(p + k + 1, "\t");
+            if (m >= n) m = n - 1;
+            memcpy(out, p + k + 1, m);
+            out[m] = '\0';
+            return out;
+        }
+    }
+    return out;
+}
+
+static int same_file(const char *f)
+{
+    return f[0] && (!strcmp(f, path) || !strcmp(base_name(f), base_name(path)));
+}
+
+static void dbg_close_fds(void)
+{
+    if (dbg_to >= 0) close(dbg_to);
+    if (dbg_from >= 0) close(dbg_from);
+    if (prog_to >= 0) close(prog_to);
+    if (prog_from >= 0) close(prog_from);
+    dbg_to = dbg_from = prog_to = prog_from = -1;
+}
+
+static void dbg_end(void)
+{
+    int st, i;
+    if (!dbg_pid) return;
+    dbg_send("kill\nquit\n");
+    dbg_close_fds();
+    for (i = 0; i < 50; i++) {                   /* ৫০০ ms পর্যন্ত নিজে বেরোক, নইলে জোর করে */
+        if (waitpid(dbg_pid, &st, WNOHANG) == dbg_pid) break;
+        usleep(10000);
+    }
+    if (i == 50) { kill(dbg_pid, SIGKILL); waitpid(dbg_pid, &st, 0); }
+    dbg_pid = 0;
+    dbg_state = 0;
+    dbg_line = -1;
+    exq_h = exq_t = 0;
+    for (i = 0; i < nbp; i++) bp_id[i] = 0;
+    free_items(loc_items, &nloc);
+    free_items(stk_items, &nstk);
+    if (bottom_tab == 1 || bottom_tab == 2) bottom_tab = 0;   /* শেষ: Output-এ ফল দেখা */
+    U.tick_ms = 500;
+}
+
+static void prog_flush(int all)
+{
+    int i, s = 0, j = 0;
+    for (i = 0; i < prog_rn; i++) if (prog_rb[i] != '\r') prog_rb[j++] = prog_rb[i];   /* pty-র \r\n */
+    prog_rn = j;
+    for (i = 0; i < prog_rn; i++) {
+        if (prog_rb[i] == '\n') {
+            prog_rb[i] = '\0';
+            out_add(prog_rb + s);
+            s = i + 1;
+        }
+    }
+    if (all && s < prog_rn) {
+        prog_rb[prog_rn] = '\0';
+        out_add(prog_rb + s);
+        s = prog_rn;
+    }
+    memmove(prog_rb, prog_rb + s, (size_t)(prog_rn - s));
+    prog_rn -= s;
+    if (prog_rn >= (int)sizeof(prog_rb) - 1) { prog_rb[prog_rn] = '\0'; out_add(prog_rb); prog_rn = 0; }
+    out_top = nout > OUT_ROWS ? nout - OUT_ROWS : 0;
+}
+
+static void dbg_query(void)
+{
+    int i;
+    free_items(loc_items, &nloc);
+    free_items(stk_items, &nstk);
+    dbg_send("locals\nbt\n");
+    exq_push(EX_LOCALS, 0);
+    exq_push(EX_STACK, 0);
+    for (i = 0; i < nwatch; i++) {
+        snprintf(watch_val[i], sizeof(watch_val[i]), "...");
+        dbg_send("print %s\n", watch_expr[i]);
+        exq_push(EX_WATCH, i);
+    }
+}
+
+static void dbg_line_in(char *l)
+{
+    char a[512], b[512], c[256], d[128];
+    int arg = 0, k = exq_head(&arg);
+    if (!strncmp(l, "@stopped", 8)) {
+        int ln = atoi(field(l, "line", a, sizeof(a)));
+        prog_flush(1);
+        dbg_state = 2;
+        field(l, "file", b, sizeof(b));
+        field(l, "func", d, sizeof(d));
+        dbg_crash = !strcmp(field(l, "reason", c, sizeof(c)), "signal");
+        if (same_file(b) && ln > 0 && ln <= nl) {
+            dbg_line = ln - 1;
+            cy = dbg_line;
+            cx = 0;
+            sel_on = 0;
+            follow_cursor = 1;
+        } else dbg_line = -1;
+        if (dbg_crash) {
+            int sig = atoi(field(l, "signal", c, sizeof(c)));
+            snprintf(status_msg, sizeof(status_msg), "Program crashed: %s in %s at line %d - see Locals and Call stack",
+                     sig == 11 ? "SIGSEGV (bad memory access)" : sig == 8 ? "SIGFPE (e.g. divide by zero)" :
+                     sig == 6 ? "SIGABRT (abort)" : sig == 4 ? "SIGILL" : sig == 2 ? "Ctrl+C" : "a signal", d, ln);
+            bottom_tab = 2;
+        } else if (dbg_line >= 0)
+            snprintf(status_msg, sizeof(status_msg), "Stopped in %s, line %d - F5 continue, F10 next, F11 step into, Shift+F11 out", d, ln);
+        else
+            snprintf(status_msg, sizeof(status_msg), "Stopped in %s (%s:%d) - not this file; Shift+F11 goes back out", d, base_name(b), ln);
+        dbg_query();
+        return;
+    }
+    if (!strncmp(l, "@exited", 7)) {
+        prog_flush(1);
+        if (field(l, "signal", a, sizeof(a))[0]) snprintf(b, sizeof(b), "[Program ended by signal %s]", a);
+        else snprintf(b, sizeof(b), "[Program exited with code %s]", field(l, "code", a, sizeof(a)));
+        out_add(b);
+        snprintf(status_msg, sizeof(status_msg), "Debugging ended: %s", b + 1);
+        status_msg[strlen(status_msg) - 1] = '\0';
+        dbg_end();
+        return;
+    }
+    if (!strncmp(l, "@running", 8)) { dbg_state = 1; return; }
+    if (!strncmp(l, "@breakpoint", 11)) {
+        if (k == EX_BP) {
+            int i = bp_find(arg);
+            if (i >= 0) bp_id[i] = atoi(field(l, "id", a, sizeof(a)));
+            exq_pop();
+        }
+        return;
+    }
+    if (!strncmp(l, "@var", 4) && k == EX_LOCALS && nloc < DBG_MAXL) {
+        snprintf(b, sizeof(b), "%s = %s", field(l, "name", a, 128), field(l, "value", c, sizeof(c)));
+        field(l, "type", a, sizeof(a));
+        if (strlen(b) + strlen(a) + 8 < sizeof(b)) { strcat(b, "      ("); strcat(b, a); strcat(b, ")"); }
+        loc_items[nloc++] = strdup(b);
+        return;
+    }
+    if (!strncmp(l, "@frame", 6) && k == EX_STACK && nstk < 64) {
+        field(l, "file", c, sizeof(c));
+        snprintf(stk_file[nstk], sizeof(stk_file[nstk]), "%s", c);
+        stk_line[nstk] = atoi(field(l, "line", a, sizeof(a)));
+        snprintf(b, sizeof(b), "#%s  %s ()   %s:%d", field(l, "n", d, sizeof(d)), field(l, "func", a, sizeof(a)),
+                 c[0] ? base_name(c) : "?", stk_line[nstk]);
+        stk_items[nstk++] = strdup(b);
+        return;
+    }
+    if (!strncmp(l, "@value", 6) && k == EX_WATCH) {
+        if (arg < nwatch) snprintf(watch_val[arg], sizeof(watch_val[arg]), "%s", field(l, "value", b, sizeof(b)));
+        exq_pop();
+        return;
+    }
+    if (!strncmp(l, "@error", 6)) {
+        field(l, "msg", b, sizeof(b));
+        if (k == EX_WATCH) { if (arg < nwatch) snprintf(watch_val[arg], sizeof(watch_val[arg]), "<%s>", b); exq_pop(); }
+        else if (k == EX_BP) { snprintf(status_msg, sizeof(status_msg), "Breakpoint on line %d: %s", arg + 1, b); exq_pop(); }
+        else if (k == EX_LOCALS || k == EX_STACK || k == EX_OK) exq_pop();   /* "No debug information here" */
+        else { snprintf(c, sizeof(c), "rozdbg: %s", b); out_add(c); }
+        return;
+    }
+    if (!strncmp(l, "@ok", 3)) {
+        if (k == EX_LOCALS || k == EX_STACK || k == EX_OK) exq_pop();
+        return;
+    }
+    if (!strncmp(l, "@returned", 9)) {
+        snprintf(status_msg, sizeof(status_msg), "%s returned %s", field(l, "func", a, sizeof(a)), field(l, "value", b, sizeof(b)));
+        return;
+    }
+    if (l[0] && l[0] != '@') out_add(l);         /* rozdbg-এর নিজের অন্য লেখা (যেমন "cannot run") */
+}
+
+/* প্রতি ফ্রেমে: rozdbg আর প্রোগ্রামের পাইপ পড়া (কিছু না থাকলে সাথে সাথে ফেরে) */
+static void dbg_poll(void)
+{
+    int got = 0;
+    if (!dbg_pid) return;
+    for (;;) {
+        ssize_t n;
+        if (prog_from >= 0 && prog_rn < (int)sizeof(prog_rb) - 1) {
+            n = read(prog_from, prog_rb + prog_rn, sizeof(prog_rb) - 1 - (size_t)prog_rn);
+            if (n > 0) { prog_rn += (int)n; prog_flush(0); got = 1; continue; }
+        }
+        n = dbg_from >= 0 ? read(dbg_from, dbg_rb + dbg_rn, sizeof(dbg_rb) - 1 - (size_t)dbg_rn) : -1;
+        if (n == 0) {                            /* rozdbg শেষ */
+            prog_flush(1);
+            out_add("[rozdbg ended]");
+            dbg_end();
+            return;
+        }
+        if (n < 0) break;
+        dbg_rn += (int)n;
+        got = 1;
+        for (;;) {
+            char *e = memchr(dbg_rb, '\n', (size_t)dbg_rn);
+            int len;
+            if (!e) break;
+            *e = '\0';
+            len = (int)(e - dbg_rb) + 1;
+            dbg_line_in(dbg_rb);
+            if (!dbg_pid) return;
+            memmove(dbg_rb, dbg_rb + len, (size_t)(dbg_rn - len));
+            dbg_rn -= len;
+        }
+        if (dbg_rn >= (int)sizeof(dbg_rb) - 1) dbg_rn = 0;
+    }
+    if (got) ui_redraw(&U);
+}
+
+static void nonblock(int fd)
+{
+    int fl = fcntl(fd, F_GETFL);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static int compile_ex(int dbg);
+
+/* stop_main = 1: main-এর প্রথম লাইনে থামা (F11 দিয়ে শুরু) */
+static void dbg_start(int stop_main)
+{
+    char exe[512], dir[512], run[600];
+    int cmd[2], out[2], pin[2], pout[2], i, ptm = -1, pts = -1;
+    if (dbg_pid) return;
+    if (is_cpp_path(path) == 0 && makefile_mode) { snprintf(status_msg, sizeof(status_msg), "Debugging works on .c and .cpp files"); return; }
+    if (!have_prog("rozdbg")) { ui_msgbox("Debug", "rozdbg is not installed.", UI_MB_OK | UI_MB_ERROR); return; }
+    if (compile_ex(1) != 0) return;
+    exe_name(exe, sizeof(exe));
+    snprintf(dir, sizeof(dir), "%s", path);
+    if (strrchr(dir, '/')) *strrchr(dir, '/') = '\0';
+    if (!dir[0]) strcpy(dir, "/");
+    snprintf(run, sizeof(run), "./%s", base_name(exe));
+    if (pipe(cmd) < 0 || pipe(out) < 0) { out_add("cannot start the debugger (pipe)"); return; }
+    /* প্রোগ্রামের জন্য terminal (pty): stdout তখন লাইনে লাইনে (পাইপে পুরো বাফার — crash-এ লেখা হারাত);
+     * না পেলে পাইপ */
+    prog_pty = openpty(&ptm, &pts, NULL, NULL, NULL) == 0;
+    if (prog_pty) { pin[0] = pts; pin[1] = ptm; pout[0] = dup(ptm); pout[1] = dup(pts); }
+    else if (pipe(pin) < 0 || pipe(pout) < 0) { out_add("cannot start the debugger (pipe)"); return; }
+    dbg_pid = fork();
+    if (dbg_pid == 0) {
+        int keep[4];
+        dup2(cmd[0], 0);
+        dup2(out[1], 1);
+        dup2(out[1], 2);
+        keep[0] = dup(pin[0]);
+        keep[1] = dup(pout[1]);
+        dup2(keep[0], 3);
+        dup2(keep[1], 4);
+        for (i = 5; i < 256; i++) close(i);
+        if (chdir(dir) < 0) _exit(127);
+        execlp("rozdbg", "rozdbg", "--mi", "--io", "3,4", run, (char *)NULL);
+        _exit(127);
+    }
+    close(cmd[0]);
+    close(out[1]);
+    close(pin[0]);
+    close(pout[1]);
+    if (dbg_pid < 0) {
+        dbg_pid = 0;
+        close(cmd[1]); close(out[0]); close(pin[1]); close(pout[0]);
+        out_add("cannot start the debugger (fork)");
+        return;
+    }
+    dbg_to = cmd[1];
+    dbg_from = out[0];
+    prog_to = pin[1];
+    prog_from = pout[0];
+    nonblock(dbg_from);
+    nonblock(prog_from);
+    dbg_rn = prog_rn = 0;
+    exq_h = exq_t = 0;
+    dbg_state = 1;
+    dbg_line = -1;
+    dbg_crash = 0;
+    free_items(loc_items, &nloc);
+    free_items(stk_items, &nstk);
+    for (i = 0; i < nbp; i++) {
+        bp_id[i] = 0;
+        dbg_send("break %s:%d\n", path, bp_line[i] + 1);
+        exq_push(EX_BP, bp_line[i]);
+    }
+    if (stop_main) dbg_send("tbreak main\n");
+    dbg_send("run\n");
+    show_output = 1;
+    bottom_tab = 0;
+    out_add("--- debugging (F5 continue, F10 next, F11 step into, Shift+F11 out, Shift+F5 stop) ---");
+    snprintf(status_msg, sizeof(status_msg), "Debugging %s - running", base_name(exe));
+    U.tick_ms = 50;
+}
+
+static void bp_new_file(void)
+{
+    if (dbg_pid) dbg_end();
+    nbp = 0;
+}
+
+static void dbg_toggle_bp(int ln)
+{
+    int i = bp_find(ln);
+    if (i >= 0) {
+        if (dbg_pid && bp_id[i]) { dbg_send("delete %d\n", bp_id[i]); exq_push(EX_OK, 0); }
+        bp_line[i] = bp_line[nbp - 1];
+        bp_id[i] = bp_id[nbp - 1];
+        nbp--;
+        snprintf(status_msg, sizeof(status_msg), "Breakpoint on line %d removed", ln + 1);
+        return;
+    }
+    if (nbp >= DBG_MAXBP) return;
+    bp_line[nbp] = ln;
+    bp_id[nbp] = 0;
+    nbp++;
+    if (dbg_pid) { dbg_send("break %s:%d\n", path, ln + 1); exq_push(EX_BP, ln); }
+    snprintf(status_msg, sizeof(status_msg), "Breakpoint on line %d - F5 starts debugging", ln + 1);
+}
+
+static void dbg_cmd(const char *c)
+{
+    if (!dbg_pid || dbg_state != 2) return;
+    dbg_send("%s\n", c);
+    dbg_state = 1;
+    dbg_line = -1;
+    dbg_crash = 0;
+    snprintf(status_msg, sizeof(status_msg), "Running...");
+}
+
+/* F-কী (মেনুর আগে ধরা); 1 = নেওয়া হলো */
+static int dbg_key(int k, int mods)
+{
+    int shift = mods & GFX_MOD_SHIFT, ctrl = mods & GFX_MOD_CTRL;
+    if (k == GFX_KEY_F9 && !shift && !ctrl) { dbg_toggle_bp(cy); return 1; }
+    if (k == GFX_KEY_F5) {
+        if (shift) { if (dbg_pid) { out_add("[Debugging stopped]"); dbg_end(); snprintf(status_msg, sizeof(status_msg), "Debugging stopped"); } return 1; }
+        if (ctrl) { if (!dbg_pid) run_program(); return 1; }
+        if (dbg_pid) dbg_cmd("continue");
+        else if (nbp) dbg_start(0);
+        else run_program();                      /* breakpoint নেই: আগের মতো আলাদা জানালায় চালানো */
+        return 1;
+    }
+    if (k == GFX_KEY_F10 && dbg_pid) { dbg_cmd("next"); return 1; }
+    if (k == GFX_KEY_F11) {
+        if (shift) dbg_cmd("finish");
+        else if (dbg_pid) dbg_cmd("step");
+        else dbg_start(1);
+        return 1;
+    }
+    return 0;
 }
 
 /* ---------- রঙিন লেখা ---------- */
@@ -983,7 +1443,9 @@ enum {
     M_NEWCPP, M_CC_TCC, M_CC_GCC,                /* ধাপ ১৭গ */
     M_NEWGAME_SMP,                               /* ধাপ ৩০খ */
     M_NEWGAME_FIGHT,                             /* ধাপ ৩৬জ */
-    M_CREFPANE                                   /* ধাপ ৩৮ঘ */
+    M_CREFPANE,                                  /* ধাপ ৩৮ঘ */
+    M_DBG_START, M_DBG_MAIN, M_DBG_CONT, M_DBG_NEXT, M_DBG_STEP, M_DBG_OUT, M_DBG_STOP,   /* ধাপ ৩৮দ */
+    M_DBG_BP, M_DBG_CLEAR, M_RUN_NODBG, M_DBG_HELP
 };
 static const struct ui_menuitem file_items[] = {
     { "New", "Ctrl+N", M_NEW }, { "New C++ file", NULL, M_NEWCPP }, { "New game", NULL, M_NEWGAME },
@@ -1010,7 +1472,17 @@ static struct ui_menuitem build_items[] = {
 static struct ui_menuitem view_items[] = {
     { "[x] Line numbers", NULL, M_NUMS }, { "[ ] Output panel", "F8", M_OUT }, { "-", NULL, 0 },
     { "(o) Text size 16", NULL, M_F16 }, { "( ) Text size 20", NULL, M_F20 }, { "( ) Text size 24", NULL, M_F24 },
-    { "-", NULL, 0 }, { "[ ] C reference panel", "F9", M_CREFPANE }   /* ধাপ ৩৮ঘ */
+    { "-", NULL, 0 }, { "[ ] C reference panel", "F6", M_CREFPANE }   /* ধাপ ৩৮ঘ; ৩৮দ: F9 → F6 (F9 = breakpoint) */
+};
+/* ধাপ ৩৮দ: Debug মেনু — কী-গুলো frame()-এ মেনুর আগে ধরা হয় (Shift/Ctrl সহ), এখানে শুধু দেখানো */
+static const struct ui_menuitem debug_items[] = {
+    { "Start debugging", "F5", M_DBG_START }, { "Start, stop at main", "F11", M_DBG_MAIN },
+    { "Run without debugging", "Ctrl+F5", M_RUN_NODBG }, { "-", NULL, 0 },
+    { "Continue", "F5", M_DBG_CONT }, { "Step over (next line)", "F10", M_DBG_NEXT },
+    { "Step into", "F11", M_DBG_STEP }, { "Step out", "Shift+F11", M_DBG_OUT },
+    { "Stop debugging", "Shift+F5", M_DBG_STOP }, { "-", NULL, 0 },
+    { "Toggle breakpoint", "F9", M_DBG_BP }, { "Delete all breakpoints", NULL, M_DBG_CLEAR }, { "-", NULL, 0 },
+    { "How debugging works", NULL, M_DBG_HELP }
 };
 static const struct ui_menuitem help_items[] = {
     { "Keyboard shortcuts", "F1", M_KEYS },
@@ -1020,7 +1492,8 @@ static const struct ui_menuitem help_items[] = {
 };
 static const struct ui_menu menus[] = {
     { "File", file_items, 11 }, { "Edit", edit_items, 8 }, { "Search", search_items, 5 },
-    { "Build", build_items, 8 }, { "View", view_items, 8 }, { "Help", help_items, 5 }   /* ৩৮ঘ: View 6 → 8 */
+    { "Build", build_items, 8 }, { "Debug", debug_items, 14 },   /* ধাপ ৩৮দ */
+    { "View", view_items, 8 }, { "Help", help_items, 5 }   /* ৩৮ঘ: View 6 → 8 */
 };
 
 static void set_font(int px)
@@ -1145,7 +1618,7 @@ static void cref_pane(gfx_surface *s, const struct ui_theme *t, int x, int y, in
     word_at_cursor(wd, sizeof(wd));
     cp_follow(wd);
     cp_frame(x, y, w, h);
-    if (cp_icon(x + w - 32, y + 4, 28, UG_XMARK, "Close the C reference (F9)", 1)) show_cref = 0;
+    if (cp_icon(x + w - 32, y + 4, 28, UG_XMARK, "Close the C reference (F6)", 1)) show_cref = 0;
 }
 
 /* ধাপ ১৯ক: C সহায়িকা (crefview) — word = 1 হলে কার্সরের শব্দের পাতা */
@@ -1207,6 +1680,33 @@ static void do_action(int id)
     case M_NUMS: show_numbers = !show_numbers; break;
     case M_OUT: show_output = !show_output; break;
     case M_CREFPANE: show_cref = !show_cref; break;   /* ধাপ ৩৮ঘ */
+    /* ধাপ ৩৮দ: debugger */
+    case M_DBG_START: if (!dbg_pid) dbg_start(0); else dbg_cmd("continue"); break;
+    case M_DBG_MAIN: if (!dbg_pid) dbg_start(1); break;
+    case M_RUN_NODBG: if (!dbg_pid) run_program(); break;
+    case M_DBG_CONT: dbg_cmd("continue"); break;
+    case M_DBG_NEXT: dbg_cmd("next"); break;
+    case M_DBG_STEP: if (dbg_pid) dbg_cmd("step"); else dbg_start(1); break;
+    case M_DBG_OUT: dbg_cmd("finish"); break;
+    case M_DBG_STOP: if (dbg_pid) { out_add("[Debugging stopped]"); dbg_end(); snprintf(status_msg, sizeof(status_msg), "Debugging stopped"); } break;
+    case M_DBG_BP: dbg_toggle_bp(cy); break;
+    case M_DBG_CLEAR:
+        while (nbp) dbg_toggle_bp(bp_line[nbp - 1]);
+        snprintf(status_msg, sizeof(status_msg), "All breakpoints deleted");
+        break;
+    case M_DBG_HELP:
+        ui_msgbox("Debugging in Code",
+                  "F9 puts a breakpoint (red dot) on the cursor line - or click a line number.\n"
+                  "F5 compiles with -g and runs until a breakpoint (without breakpoints F5 runs\n"
+                  "the program in a terminal window as before; Ctrl+F5 always does that).\n"
+                  "F11 starts and stops at the first line of main.\n"
+                  "While stopped (yellow line): F5 continue, F10 next line, F11 into a function,\n"
+                  "Shift+F11 out of the function, Shift+F5 stop.\n"
+                  "Below: Output (the program's text; type input for it there), Locals,\n"
+                  "Call stack (click a line to go there) and Watch (add any expression).\n"
+                  "A crash stops at its line. Uses rozdbg - help rozdbg. C reference panel: F6.",
+                  UI_MB_OK | UI_MB_INFO);
+        break;
     case M_F16: set_font(16); break;
     case M_F20: set_font(20); break;
     case M_F24: set_font(24); break;
@@ -1215,8 +1715,10 @@ static void do_action(int id)
                   "Ctrl+N new   Ctrl+O open   Ctrl+S save   F12 save as   Ctrl+Q quit\n"
                   "Ctrl+Z undo  Ctrl+Y redo   Ctrl+X/C/V cut/copy/paste   Ctrl+A all\n"
                   "Ctrl+F find  F3 find next  Ctrl+E replace   Ctrl+G go to line\n"
-                  "Ctrl+B or F7 compile        Ctrl+R or F5 compile and run\n"
-                  "F8 output panel   F9 C reference panel   F10 menu   Shift+arrows select\n"
+                  "Ctrl+B or F7 compile        Ctrl+R or Ctrl+F5 compile and run\n"
+                  "F9 breakpoint   F5 debug/continue   F10 next   F11 step into   Shift+F11 out\n"
+                  "Shift+F5 stop debugging   (F5 without breakpoints = run as before)\n"
+                  "F8 output panel   F6 C reference panel   F10 menu   Shift+arrows select\n"
                   "Ctrl+F1 C help for the word   Shift+F1 C reference index\n"
                   "Ctrl+Left/Right word   Ctrl+Home/End start/end of file\n"
                   "Mouse: click, drag to select, double-click a word, wheel to scroll",
@@ -1320,7 +1822,7 @@ static void handle_key(int k, int mods, int page)
     case 18: do_action(M_RUN); return;
     case GFX_KEY_ESC: sel_on = 0; return;
     case GFX_KEY_F8: show_output = !show_output; return;
-    case GFX_KEY_F9: show_cref = !show_cref; return;  /* ধাপ ৩৮ঘ */
+    case GFX_KEY_F6: show_cref = !show_cref; return;  /* ধাপ ৩৮ঘ; ৩৮দ: F9 → F6 (F9 = breakpoint, frame()-এ) */
     case '\n': {
         int ind = 0;
         char pad[128];
@@ -1418,10 +1920,22 @@ static void draw_editor(int ex, int ey, int ew, int eh, int gut)
         int ln = top + r, y = ey + 2 + r * chh, i, rx = 0, x0 = ex + 2 + gut + 6;
         struct line *l = &L[ln];
         if (ln == cy && !has) gfx_fill_rect(s, x0 - 4, y, ew - gut - 6, chh, GFX_RGB(20, 30, 34));
-        if (gut) {
+        if (ln == dbg_line)                      /* ধাপ ৩৮দ: debugger এখানে থেমে আছে (crash হলে লালচে) */
+            gfx_fill_rect(s, x0 - 4, y, ew - gut - 6, chh, dbg_crash ? GFX_RGB(70, 22, 22) : GFX_RGB(70, 62, 14));
+        if (gut && show_numbers) {
             char num[16];
             snprintf(num, sizeof(num), "%*d", gut / cw - 1, ln + 1);
             gfx_text(s, font, ex + 2, y, num, ln == cy ? GFX_WHITE : GFX_RGB(110, 116, 106));
+        }
+        if (gut) {                               /* ধাপ ৩৮দ: breakpoint = লাল বিন্দু, থামার লাইন = হলুদ তীর */
+            int r0 = (chh < cw * 2 ? chh : cw * 2) / 2 - 2, cxp = ex + 2 + cw / 2 + 2, cyp = y + chh / 2;
+            if (r0 < 3) r0 = 3;
+            if (bp_find(ln) >= 0) gfx_fill_circle(s, cxp, cyp, r0, GFX_RGB(220, 50, 50));
+            if (ln == dbg_line) {
+                int k;
+                for (k = 0; k <= r0; k++) gfx_vline(s, cxp - r0 / 2 + k, cyp - (r0 - k), 2 * (r0 - k) + 1,
+                                                    dbg_crash ? GFX_RGB(255, 120, 120) : GFX_RGB(255, 214, 60));
+            }
         }
         if (l->len + 1 > ccap) { ccap = l->len + 64; col = (uint32_t *)realloc(col, sizeof(uint32_t) * (size_t)ccap); }
         if (!col) break;
@@ -1447,7 +1961,8 @@ static void draw_editor(int ex, int ey, int ew, int eh, int gut)
                 } else if (i < l->len && l->s[i] != '\t' && l->s[i] != ' ' && w > 0) {
                     unsigned char g = (unsigned char)l->s[i];
                     if (g >= 0x80) g = 0xF9;                 /* PSF ফন্টে UTF-8 অক্ষর: বিন্দু */
-                    gfx_glyph(s, font, px, y, g, col[i], field_bg(ln == cy && !has, sel));
+                    gfx_glyph(s, font, px, y, g, col[i], ln == dbg_line && !sel ? (dbg_crash ? GFX_RGB(70, 22, 22) : GFX_RGB(70, 62, 14))
+                                                                     : field_bg(ln == cy && !has, sel));   /* ৩৮দ */
                 }
             }
             rx += w;
@@ -1469,12 +1984,14 @@ static void frame(void)
     gfx_surface *s;
     int act, W, H, ey, eh, ew, gut, outh, page, i;
     menu_labels();
+    dbg_poll();                                  /* ধাপ ৩৮দ: rozdbg আর প্রোগ্রামের লেখা */
+    if (U.key && dbg_key(U.key, U.mods)) U.key = 0;   /* ধাপ ৩৮দ: F5/F9/F10/F11 (Shift/Ctrl সহ) মেনুর আগে */
     /* ধাপ ১৯ক: Ctrl+F1 / Shift+F1 — মেনুর "F1"-এর আগে ধরা */
     if (U.key == GFX_KEY_F1 && (U.mods & (GFX_MOD_CTRL | GFX_MOD_SHIFT))) {
         cref_open((U.mods & GFX_MOD_CTRL) != 0);
         U.key = 0;
     }
-    act = ui_menubar(&U, 0, 0, U.w, menus, 6);
+    act = ui_menubar(&U, 0, 0, U.w, menus, 7);   /* ধাপ ৩৮দ: Debug মেনু */
     if (act) do_action(act);
     s = U.s;
     W = U.w;
@@ -1495,6 +2012,23 @@ static void frame(void)
         x += 92;
         if (ui_do_tool(&U, x, y, 64, h, "run", 'y', "Run")) do_action(M_RUN);
         x += 70;
+        /* ধাপ ৩৮দ: debug — চলার সময় চালিয়ে যাও/পরের লাইন/ভেতরে/বাইরে/থামাও, নইলে Debug */
+        if (!dbg_pid) {
+            if (ui_do_tool(&U, x, y, 78, h, "debug", 'y', "Debug")) do_action(M_DBG_START);
+            x += 84;
+        } else {
+            int on = dbg_state == 2;
+            if (ui_do_tool(&U, x, y, 30, h, "debug-continue", 'y', NULL) && on) do_action(M_DBG_CONT);
+            x += 32;
+            if (ui_do_tool(&U, x, y, 30, h, "debug-stepover", 'r', NULL) && on) do_action(M_DBG_NEXT);
+            x += 32;
+            if (ui_do_tool(&U, x, y, 30, h, "debug-stepinto", 'u', NULL) && on) do_action(M_DBG_STEP);
+            x += 32;
+            if (ui_do_tool(&U, x, y, 30, h, "debug-stepout", 'b', NULL) && on) do_action(M_DBG_OUT);
+            x += 32;
+            if (ui_do_tool(&U, x, y, 30, h, "debug-stop", 'x', NULL)) do_action(M_DBG_STOP);
+            x += 36;
+        }
         gfx_vline(s, x, y + 2, h - 4, t->dark); gfx_vline(s, x + 1, y + 2, h - 4, t->light2);
         x += 6;
         if (ui_do_tool(&U, x, y, 70, h, "find", 'e', "Find")) do_action(M_FIND);
@@ -1502,6 +2036,7 @@ static void frame(void)
     /* মাপ — প্রতি ফ্রেমে উইন্ডো থেকে (বড় করলে সব নিজে বসে যায়) */
     ey = UI_MENUBAR_H + TOOL_H;
     outh = show_output ? OUT_ROWS * 20 + 4 + 22 : 0;
+    if (show_output && (dbg_pid || nloc || nstk || nwatch)) outh += 2 * 20 + UI_TEXTBOX_H + 6;   /* ধাপ ৩৮দ: ট্যাব + লেখার ঘর */
     eh = H - ey - STATUS_H - outh;
     if (eh < chh * 3) { eh = chh * 3; }
     ew = W - 16;
@@ -1531,11 +2066,15 @@ static void frame(void)
         if (d < 3) d = 3;
         gut = (d + 1) * cw;
     }
+    if (!gut && (nbp || dbg_pid)) gut = 2 * cw;  /* ধাপ ৩৮দ: breakpoint-এর বিন্দুর জায়গা */
+    if (gut) gut += cw;                          /* ধাপ ৩৮দ: বাঁয়ে breakpoint/তীরের ঘর */
     page = (eh - 4) / chh;
     if (page < 1) page = 1;
     /* কী — ধাপ ৩৮ঙ: C reference-এর খোঁজার ঘরে লেখা চললে কী সেখানে যায় (F9 বন্ধ করে, Esc এডিটরে ফেরায়) */
-    if (U.key && show_cref && cref_ready > 0 && cp_search_focused() && U.key != GFX_KEY_F9) {
+    if (U.key && show_cref && cref_ready > 0 && cp_search_focused() && U.key != GFX_KEY_F6) {
         if (U.key == GFX_KEY_ESC) { U.focus = 0; U.key = 0; }
+    } else if (U.key && U.focus && (U.focus == input_tb_id || U.focus == watch_tb_id)) {
+        if (U.key == GFX_KEY_ESC) { U.focus = 0; U.key = 0; }   /* ধাপ ৩৮দ: নিচের লেখার ঘরে টাইপ — এডিটরে নয় */
     } else if (U.key) {
         handle_key(U.key, U.mods, page);
         U.key = 0;
@@ -1553,7 +2092,10 @@ static void frame(void)
             if (ln < 0) ln = 0;
             colr = (U.mx - x0) / cw + left;
             if (colr < 0) colr = 0;
-            if (U.pressed) {
+            if (U.pressed && gut && U.mx < gut + 2 && !U.dclick) {   /* ধাপ ৩৮দ: লাইন নম্বরে ক্লিক = breakpoint */
+                dbg_toggle_bp(ln);
+                dragging = 0;
+            } else if (U.pressed) {
                 cy = ln;
                 cx = byte_at_render(&L[ln], colr);
                 sel_on = 1; sx = cx; sy = cy;
@@ -1596,13 +2138,103 @@ static void frame(void)
         cref_pane(s, t, sx + SPLIT_W, ey, W - sx - SPLIT_W, eh);
     }
     /* Output প্যানেল */
-    if (show_output) {
+    if (show_output && !(dbg_pid || nloc || nstk || nwatch)) {
         int oy = ey + eh, r;
         ui_panel(s, 0, oy, W, 22, t->face, 1);
         gfx_text(s, NULL, 8, oy + 3, "Output", t->text);
         if (ui_do_tool(&U, W - 26, oy + 2, 20, 18, NULL, 'x', NULL)) show_output = 0;
         r = ui_do_list(&U, 0, oy + 22, W, outh - 22, (const char *const *)outl, nout, &out_sel, &out_top);
         if (r && out_sel >= 0 && out_sel < nout) jump_to_error(outl[out_sel]);
+    } else if (show_output) {                    /* ধাপ ৩৮দ: debugging — Output | Locals | Call stack | Watch */
+        input_tb_id = watch_tb_id = 0;
+        static const char *const tabs[4] = { "Output", "Locals", "Call stack", "Watch" };
+        int oy = ey + eh, r, tx = 6, lh = outh - 22 - UI_TEXTBOX_H - 6, k;
+        ui_panel(s, 0, oy, W, 22, t->face, 1);
+        for (k = 0; k < 4; k++) {
+            int tw = gfx_text_width(NULL, tabs[k]) + 18;
+            if (k == bottom_tab) gfx_fill_rect(s, tx - 2, oy + 2, tw, 19, t->window_bg);
+            gfx_text(s, NULL, tx + 7, oy + 3, tabs[k], k == bottom_tab ? t->text : t->text_dim);
+            if (ui_clicked(&U, tx - 2, oy, tw, 22)) bottom_tab = k;
+            tx += tw + 4;
+        }
+        if (dbg_pid)
+            gfx_text(s, NULL, tx + 12, oy + 3, dbg_state == 2 ? (dbg_crash ? "crashed - stopped" : "stopped") : "running...",
+                     dbg_crash ? GFX_RGB(255, 120, 120) : dbg_state == 2 ? GFX_RGB(255, 214, 60) : t->text_dim);
+        if (ui_do_tool(&U, W - 26, oy + 2, 20, 18, NULL, 'x', NULL)) show_output = 0;
+        gfx_fill_rect(s, 0, oy + 22 + lh, W, UI_TEXTBOX_H + 6, t->face);   /* নিচের সারি (ট্যাব বদলালে আগেরটা মুছে) */
+        if (bottom_tab == 0) {
+            r = ui_do_list(&U, 0, oy + 22, W, lh, (const char *const *)outl, nout, &out_sel, &out_top);
+            if (r && out_sel >= 0 && out_sel < nout) jump_to_error(outl[out_sel]);
+            /* প্রোগ্রামকে লেখা দেওয়া (scanf, fgets) — Enter = এক লাইন পাঠানো */
+            gfx_text(s, NULL, 8, oy + 22 + lh + 7, "Input:", t->text_dim);
+            input_tb_id = U.id + 1;
+            if (ui_do_textbox(&U, 64, oy + 22 + lh + 3, W - 64 - 200, prog_input, sizeof(prog_input)) == 2 ||
+                ui_do_button(&U, W - 130, oy + 22 + lh + 3, 56, UI_TEXTBOX_H, "Send")) {
+                if (prog_to >= 0) {
+                    char ln[300];
+                    prog_flush(1);                   /* "your name? "-এর মতো অসম্পূর্ণ লাইন আগে */
+                    int n = snprintf(ln, sizeof(ln), "%s\n", prog_input);
+                    if (write(prog_to, ln, (size_t)n) > 0 && !prog_pty) { snprintf(ln, sizeof(ln), "> %s", prog_input); out_add(ln); }
+                    /* pty হলে terminal নিজেই লেখাটা ফেরত দেখায় (echo) */
+                    prog_input[0] = '\0';
+                } else snprintf(status_msg, sizeof(status_msg), "The program is not running");
+            }
+            if (ui_do_button(&U, W - 70, oy + 22 + lh + 3, 64, UI_TEXTBOX_H, "End") && prog_to >= 0) {
+                if (prog_pty) {                  /* terminal-এ Ctrl+D = ইনপুট শেষ */
+                    char eof = 4;
+                    if (write(prog_to, &eof, 1) < 0) { }
+                } else {
+                    close(prog_to);              /* EOF: "শেষ" (Ctrl+D-র মতো) */
+                    prog_to = -1;
+                }
+                out_add("[input ended]");
+            }
+        } else if (bottom_tab == 1) {
+            ui_do_list(&U, 0, oy + 22, W, lh + UI_TEXTBOX_H + 6, (const char *const *)loc_items, nloc, &loc_sel, &loc_top);
+            if (!nloc) gfx_text(s, NULL, 12, oy + 30, dbg_state == 2 ? "No local variables here" : "Variables show when the program stops", t->text_dim);
+        } else if (bottom_tab == 2) {
+            r = ui_do_list(&U, 0, oy + 22, W, lh + UI_TEXTBOX_H + 6, (const char *const *)stk_items, nstk, &stk_sel, &stk_top);
+            if (r && stk_sel >= 0 && stk_sel < nstk) {   /* ক্লিক: সেই লাইনে, আর Locals সেই ফ্রেমের */
+                if (same_file(stk_file[stk_sel]) && stk_line[stk_sel] > 0 && stk_line[stk_sel] <= nl) {
+                    cy = stk_line[stk_sel] - 1; cx = 0; sel_on = 0; follow_cursor = 1;
+                }
+                if (dbg_state == 2) {
+                    free_items(loc_items, &nloc);
+                    dbg_send("frame %d\nlocals\n", stk_sel);
+                    exq_push(EX_OK, 0);
+                    exq_push(EX_LOCALS, 0);
+                }
+            }
+            if (!nstk) gfx_text(s, NULL, 12, oy + 30, "The call stack shows when the program stops", t->text_dim);
+        } else {
+            char *items[16];
+            for (k = 0; k < nwatch; k++) {
+                char b[520];
+                snprintf(b, sizeof(b), "%s = %s", watch_expr[k], watch_val[k]);
+                if (wat_items[k]) free(wat_items[k]);
+                wat_items[k] = strdup(b);
+                items[k] = wat_items[k];
+            }
+            ui_do_list(&U, 0, oy + 22, W, lh, (const char *const *)items, nwatch, &wat_sel, &wat_top);
+            gfx_text(s, NULL, 8, oy + 22 + lh + 7, "Watch:", t->text_dim);
+            watch_tb_id = U.id + 1;
+            if ((ui_do_textbox(&U, 64, oy + 22 + lh + 3, W - 64 - 220, watch_new, sizeof(watch_new)) == 2 ||
+                 ui_do_button(&U, W - 150, oy + 22 + lh + 3, 64, UI_TEXTBOX_H, "Add")) && watch_new[0] && nwatch < 16) {
+                snprintf(watch_expr[nwatch], sizeof(watch_expr[nwatch]), "%s", watch_new);
+                snprintf(watch_val[nwatch], sizeof(watch_val[nwatch]), dbg_state == 2 ? "..." : "(when stopped)");
+                if (dbg_state == 2) { dbg_send("print %s\n", watch_new); exq_push(EX_WATCH, nwatch); }
+                nwatch++;
+                watch_new[0] = '\0';
+            }
+            if (ui_do_button(&U, W - 80, oy + 22 + lh + 3, 74, UI_TEXTBOX_H, "Remove") && wat_sel >= 0 && wat_sel < nwatch) {
+                for (k = wat_sel; k + 1 < nwatch; k++) {
+                    memcpy(watch_expr[k], watch_expr[k + 1], sizeof(watch_expr[k]));
+                    memcpy(watch_val[k], watch_val[k + 1], sizeof(watch_val[k]));
+                }
+                nwatch--;
+                wat_sel = -1;
+            }
+        }
     }
     /* অবস্থা-লাইন */
     {
@@ -1666,6 +2298,7 @@ int main(int argc, char **argv)
             update_title();
         }
     }
+    dbg_end();                                   /* ধাপ ৩৮দ: debug চলছিল — প্রোগ্রাম আর rozdbg বন্ধ */
     gfx_quit();
     return 0;
 }

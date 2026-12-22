@@ -1192,6 +1192,17 @@ int proc_user_fault(struct interrupt_frame *f)
     if (proc_signal_fault(p, sig, f->vector == EXC_PAGE_FAULT ? cpu_read_cr2() : f->rip)) {
         return 1;
     }
+    /* ধাপ ৩৮দ: debugger-এর অধীনে — সাথে সাথে শেষ নয়: signal অপেক্ষমাণ (জোর করে), পৌঁছানোর মুখে থামে, debugger
+     * crash-এর লাইন দেখায়; তারপর CONT-এ এই signal দিলে ডিফল্টে শেষ (Linux-এর মতো) */
+    if (p->traced) {
+        if (p->sigact[sig - 1].handler == 1 /* SIG_IGN */) p->sigact[sig - 1].handler = 0;
+        p->sigmask &= ~(1ULL << (sig - 1));
+        p->sigpending |= 1ULL << (sig - 1);
+        p->sig_code[sig - 1] = 1;
+        p->sig_sender[sig - 1] = 0;
+        p->fault_addr = f->vector == EXC_PAGE_FAULT ? cpu_read_cr2() : f->rip;
+        return 1;
+    }
     tty_set_color(TTY_COLOR_LIGHT_RED, TTY_COLOR_BLACK);
     kprintf("[proc] pid %d (%s): %s at rip 0x%llx", p->pid, p->name,
             exception_name(f->vector), (unsigned long long)f->rip);

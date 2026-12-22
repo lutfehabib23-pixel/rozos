@@ -1,6 +1,7 @@
 /* rozOS — rozdbg: C/C++ প্রোগ্রামের debugger (ধাপ ৩৮থ)
  *
  *   rozdbg ./prog [args]      প্রোগ্রাম লোড করে প্রম্পট দেয় (run দিলে চলে)
+ *   rozdbg --io 3,4 ...       প্রোগ্রামের stdin = fd 3, stdout/stderr = fd 4 (Code-এর পাইপ; ধাপ ৩৮দ)
  *   rozdbg --mi ./prog        Code-এর জন্য: প্রতিটা ঘটনা এক লাইনে "@ঘটনা\tkey=value\tkey=value…"
  *                             (ট্যাবে ভাগ, মানের ভেতরের নতুন লাইন = \n); প্রম্পট নেই
  *
@@ -854,6 +855,7 @@ static int pending_sig;               /* পরের চালানোয় �
 static char prog_path[512];
 static char **prog_args;
 static int prog_nargs;
+static int io_in = -1, io_out = -1;   /* --io: প্রোগ্রামের ইনপুট/আউটপুট (Code-এর Output প্যানেল) */
 
 static int mem_read(uint64_t a, void *buf, size_t n)
 {
@@ -1132,6 +1134,8 @@ static int start_prog(void)
     if (child < 0) { err_msg("fork failed"); return -1; }
     if (child == 0) {
         signal(SIGINT, SIG_DFL);
+        if (io_in >= 0) { dup2(io_in, 0); close(io_in); }
+        if (io_out >= 0) { dup2(io_out, 1); dup2(io_out, 2); close(io_out); }
         ptrace(PTRACE_TRACEME, 0, 0, 0);
         execv(prog_path, prog_args);
         fprintf(stderr, "rozdbg: cannot run %s\n", prog_path);
@@ -1896,10 +1900,20 @@ int main(int argc, char **argv)
 {
     char line[1024];
     int i = 1, r;
-    if (argc > 1 && !strcmp(argv[1], "--mi")) { mi = 1; i++; }
+    for (;;) {
+        if (argc > i && !strcmp(argv[i], "--mi")) { mi = 1; i++; continue; }
+        if (argc > i + 1 && !strcmp(argv[i], "--io")) {
+            char *c;
+            io_in = (int)strtol(argv[i + 1], &c, 10);
+            io_out = *c == ',' ? (int)strtol(c + 1, NULL, 10) : -1;
+            i += 2;
+            continue;
+        }
+        break;
+    }
     if (argc > i && (!strcmp(argv[i], "--version"))) { printf("rozdbg " RD_VERSION "\n"); return 0; }
     if (argc <= i || !strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-        printf("usage: rozdbg [--mi] PROGRAM [ARGS...]\n"
+        printf("usage: rozdbg [--mi] [--io IN,OUT] PROGRAM [ARGS...]\n"
                "Build the program with -g first: tcc -g prog.c -o prog\n"
                "Then: break main, run, next, step, print x, bt, continue, quit (help lists all)\n");
         return argc <= i ? 2 : 0;

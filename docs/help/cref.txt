@@ -21,7 +21,7 @@ printf and scanf codes, operators, the preprocessor ...
   Copy example   puts the program on the clipboard (Ctrl+V in Code/edit)
   Try it         opens the example in Code - press F5 to compile and run
   Phase 38e: these are icons now (hover shows the name): Back, Index,
-  Copy example, Try it, Copy syntax. Alt+Left = Back. In Code, F9 pins
+  Copy example, Try it, Copy syntax. Alt+Left = Back. In Code, F6 (F9 before phase 38r) pins
   the same window beside the code (help code).
 == In a terminal: cref ==
   `cref printf`        the page

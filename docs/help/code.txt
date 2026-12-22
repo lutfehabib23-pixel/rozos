@@ -10,7 +10,10 @@ a .c file in [[filemanager|Files]].
           Select All Ctrl+A
   Search  Find... Ctrl+F, Find Next F3, Replace... Ctrl+E, Go to Line Ctrl+G
   Build   Compile Ctrl+B (F7), Compile and Run Ctrl+R (F5)
-  View    line numbers, Output panel F8, text size 16 / 20 / 24
+  Debug   (phase 38r) Start debugging F5, Step over F10, Step into F11,
+          Step out Shift+F11, Stop Shift+F5, Toggle breakpoint F9
+  View    line numbers, Output panel F8, text size 16 / 20 / 24,
+          C reference panel F6 (F9 before phase 38r)
   Help    Keyboard shortcuts F1, C reference: word at cursor Ctrl+F1,
           C reference: index Shift+F1 ([[cref]] - every C function with an example)
 F10 opens the menu from the keyboard (arrows, Enter, Esc).
@@ -71,3 +74,26 @@ Click in the code to type there again. x (top right) or F9 closes it.
 The Output panel (F8), the C reference panel (F9), Line numbers, the text
 size and where the bar between code and reference is are kept in
 /home/.rozcode-split - the next time Code opens, it looks the same.
+
+== Phase 38r: debugging (like Visual Studio) ==
+The C reference panel moved from F9 to F6 - F9 is now the breakpoint key.
+  F9 / click a line number   breakpoint on that line (red dot); again = off
+  F5          start debugging (compiles with -g, runs to the first
+              breakpoint). Without any breakpoint F5 runs the program in a
+              terminal window as before; Ctrl+F5 always does that
+  F11         start and stop at the first line of main
+  While stopped (yellow line and arrow):
+  F5 continue   F10 next line (over calls)   F11 into the function
+  Shift+F11 out of the function   Shift+F5 stop
+The toolbar shows the same as icons (continue, next, into, out, stop) and
+the Debug menu lists everything. F10 opens the menu only when not
+debugging.
+Below the code: Output (the program's text - it runs in a small
+terminal, so printf shows at once; type input for scanf/fgets in the
+Input box, End = Ctrl+D), Locals (variables with their values and types),
+Call stack (click a line to go there and see that function's variables),
+Watch (add any expression: x, p.x, ptr->next, arr[2]).
+A crash (for example a NULL pointer) stops at its line in red, with the
+reason in the status line; Locals and Call stack show why.
+Breakpoints move with the lines when you add or delete lines above them.
+It uses [[rozdbg]] underneath. Code built with GCC gets -g -O0.

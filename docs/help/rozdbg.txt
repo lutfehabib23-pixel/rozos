@@ -1,6 +1,6 @@
 # rozdbg - find mistakes in your C program: stop it, look inside, go on step by step
-Phase 38q. Debugging inside Code (F9 breakpoint, F5, F10, F11) comes next and uses
-rozdbg underneath.
+Phase 38q. Since phase 38r Code debugs with it too (F9 breakpoint, F5, F10, F11 -
+help code); `rozdbg --io IN,OUT` gives the program its own input/output.
 
 == 1. Build with debug information, without optimizing ==
   tcc -g prog.c -o prog          (since phase 38q tcc -g writes DWARF 5)

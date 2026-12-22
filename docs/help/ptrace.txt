@@ -1,6 +1,6 @@
 # ptrace - let one program stop and look inside another (phase 38p)
 The kernel part of a debugger. The next phases build `rozdbg` (a debugger
-for the terminal) and debugging in Code (F9 breakpoint, F5, F10, F11) on it.
+for the terminal, phase 38q) and debugging in Code (phase 38r) on it.
 For your own programs: #include <sys/ptrace.h> and <sys/user.h>.
 
 == Who may trace whom ==
