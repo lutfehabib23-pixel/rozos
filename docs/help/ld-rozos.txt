@@ -3,11 +3,18 @@ Phase 38s. A program can now use shared libraries: the code of a library
 lives once on the disk in a .so file, and many programs use it. Updating the
 .so updates every program that uses it. Programs are still static unless you
 ask for dynamic linking. Phase 38u: the code of a library is in RAM only once,
-however many programs use it (see "Shared RAM" below), and the first system
-apps are dynamic: gcalc, calendar, about, fontview, screenshot, gfxdemo and
-gfxevents (about 14 KB each instead of 1.2 MB). The shell, init, the
-coreutils, rozwm and the other apps stay static for now, so rozOS still
-starts and can be repaired even if a library is broken.
+however many programs use it (see "Shared RAM" below), and the desktop apps
+are dynamic: Files, Notepad, Paint, Images, Settings, Code, Hardware
+Information, C reference, the calculator, calendar, About, font viewer,
+screenshot, recorder, rozaichat, the Properties/Delete/Lock windows and the
+games (14-140 KB each instead of 1.2-1.4 MB; `ldd /bin/files`).
+These stay static on purpose, so rozOS starts and can be repaired even if a
+library is broken: init, the shell, the coreutils and sbase tools, all of
+rescue mode, kinstall/rozinstall, tcc, make, rozpkg, rozdbg, systest, and
+on the desktop rozwm, desktop, the Terminal (rozterm), textmode, the
+updater (rozupdate) and the installer (rozinstall-gui). If an app says
+"ld-rozos.so: ... not found", the libraries in /usr/lib are missing or
+broken: open the Terminal and run rozupdate, or reinstall.
 
 == Make a library and a program that uses it (tcc) ==
   tcc -shared lib.c -o libfoo.so            the library (needs no -fPIC with tcc)

@@ -576,22 +576,33 @@ $(APPVER_O): kernel/main.c config.mk
 	@printf 'const char rozos_app_version[] = "%s (rozOS)";\n' "$(ROZOS_VER_STR)" > $(USER_BUILD)/obj/appver.c
 	@$(CC) $(USER_CFLAGS) -c $(USER_BUILD)/obj/appver.c -o $@
 
-$(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(LIBC_A) $(LIBC_CRT0) $(USER_LIBS) $(APPVER_O)
+$(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(LIBC_A) $(LIBC_CRT0) $(USER_LIBS) $(APPVER_O) $(USER_BUILD)/obj/dyn-progs.list
 	@mkdir -p $(dir $@)
 	@echo "  LD      $@"
 	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(APPVER_O) $< $(USER_LIBS) $(LIBC_A) -lgcc -o $@
 
-# ধাপ ৩৮প: ছোট সিস্টেম অ্যাপ dynamic — libc/rozgfx/rozui-র .so থেকে। কোড RAM-এ একবারই (kernel-এর ভাগ করা পাতা),
-# ফাইল ~১.২ MB-র জায়গায় কয়েক KB। ধাপে ধাপে: আগে ছোট গ্রাফিক্যাল অ্যাপ; শেল, init, coreutils, rozwm static থাকে
-# (লাইব্রেরি নষ্ট হলেও সিস্টেম চালু হয়, মেরামত করা যায়)। আরও অ্যাপ: নাম DYN_PROGS-এ যোগ (লাগলে -l… নিচে)।
-DYN_PROGS    := gcalc calendar about fontview gfxdemo gfxevents screenshot
+# ধাপ ৩৮প: সিস্টেমের গ্রাফিক্যাল অ্যাপ আর গেম dynamic — libc/rozgfx/rozui/rozhttp(/z/lua)-র .so থেকে। কোড RAM-এ
+# একবারই (kernel-এর ভাগ করা পাতা), ফাইল ~১.২ MB-র জায়গায় কয়েক KB থেকে কয়েকশো KB। যাদের .so নেই (rozgame, rozcref,
+# rozlock, rozai) তারা আগের মতো .a থেকে প্রোগ্রামের ভেতরে জোড়া। ইচ্ছা করে static থাকে (লাইব্রেরি নষ্ট হলেও
+# সিস্টেম চালু হয়, মেরামত করা যায়): init, শেল, coreutils/sbase, rescue-র সব, kinstall/rozinstall, tcc, make,
+# rozpkg, rozdbg, systest, আর গ্রাফিক্সে rozwm, desktop, rozterm, textmode, rozupdate, rozinstall-gui।
+# আরও অ্যাপ: নাম DYN_PROGS-এ যোগ।
+DYN_PROGS    := gcalc calendar about fontview gfxdemo gfxevents screenshot \
+                files notepad paint imgview settings hwinfo code crefview propdlg deldlg lockdlg rozrec rozaichat \
+                breakout fighter platformer snake tetris
 DYN_BINS     := $(addprefix $(USER_BUILD)/bin/,$(DYN_PROGS))
-$(DYN_BINS): $(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(SO_LIBS) $(LIBC_CRT0) $(APPVER_O)
+# তালিকা বদলালে (নতুন নাম যোগ বা বাদ) ওই প্রোগ্রামগুলো আবার লিংক হয় — শুধু তালিকা বদলালেই এই ফাইল লেখা হয়
+DYN_STAMP    := $(USER_BUILD)/obj/dyn-progs.list
+$(shell mkdir -p $(USER_BUILD)/obj && (echo '$(DYN_PROGS)' | cmp -s - $(DYN_STAMP) || echo '$(DYN_PROGS)' > $(DYN_STAMP)))
+DYN_STATIC_A := $(ROZGAME_A) $(ROZCREF_A) $(ROZLOCK_A) $(ROZAI_A) $(if $(filter 1,$(HAVE_BEARSSL)),$(BEARSSL_A))
+DYN_SO_LIBS  := -lrozhttp -lrozui -lrozgfx $(if $(HAVE_ZLIB),-lz) $(if $(HAVE_LUA),-llua) -lc
+$(DYN_BINS): $(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(SO_LIBS) $(DYN_STATIC_A) $(LIBC_CRT0) $(APPVER_O) $(DYN_STAMP)
 	@mkdir -p $(dir $@)
 	@echo "  LD      $@ (dynamic)"
 	@$(CC) -nostdlib -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--dynamic-linker=/lib/ld-rozos.so \
-	  -Wl,--hash-style=both -Wl,--build-id=none -Wl,--no-as-needed -Wl,-z,noexecstack \
-	  $(LIBC_CRT0) $(APPVER_O) $< -L$(SO_BUILD) -lrozui -lrozgfx -lc -lgcc -o $@
+	  -Wl,--hash-style=both -Wl,--build-id=none -Wl,-z,noexecstack \
+	  $(LIBC_CRT0) $(APPVER_O) $< -Wl,--start-group $(DYN_STATIC_A) -Wl,--end-group \
+	  -L$(SO_BUILD) -Wl,--as-needed $(DYN_SO_LIBS) -Wl,--no-as-needed -lgcc -o $@
 
 # ---------- rozhttp ও BearSSL বিল্ড ----------
 $(USER_BUILD)/lib/%.o: userland/lib/%.c config.mk

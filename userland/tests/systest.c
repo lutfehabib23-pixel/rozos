@@ -2492,6 +2492,7 @@ static void test_phase38q(void);
 static void test_phase38s(void);
 static void test_phase38u_share(void);
 static void test_phase38u_dbg(void);
+static void test_phase38u_apps(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2980,6 +2981,32 @@ static void test_phase38s(void)
     check(rc == 1 && strstr(buf, "statically linked"), "shared: dlopen in a static program says why it fails");
     test_phase38u_share();                       /* ধাপ ৩৮প: লাইব্রেরির পাতা ভাগ */
     test_phase38u_dbg();                         /* ধাপ ৩৮প: rozdbg দিয়ে .so-র ভেতরে */
+    test_phase38u_apps();                        /* ধাপ ৩৮প: সিস্টেমের অ্যাপ dynamic */
+}
+
+/* ধাপ ৩৮প: ডেস্কটপ অ্যাপ dynamic (libc/rozui/rozgfx .so), মেরামতের প্রোগ্রাম static */
+static void test_phase38u_apps(void)
+{
+    static char buf[4096];
+    static const char *const dyn[] = { "gcalc", "files", "notepad", "paint", "settings", "code", "hwinfo", "snake" };
+    char *e_plain[] = { "PATH=/bin", NULL };
+    char *a_ver[] = { "x", "--version", NULL };
+    char *a_ldd[] = { "ldd", "/bin/files", NULL };
+    char *a_ldds[] = { "ldd", "/bin/rozsh", NULL };
+    char path[64];
+    int i, rc, ok = 1;
+    for (i = 0; i < (int)(sizeof(dyn) / sizeof(dyn[0])); i++) {
+        snprintf(path, sizeof(path), "/bin/%s", dyn[i]);
+        a_ver[0] = (char *)dyn[i];
+        rc = run_out(path, a_ver, e_plain, "/tmp/vo", buf, sizeof(buf));
+        if (rc != 0 || !strstr(buf, "(rozOS)")) { printf("%s --version: rc %d: %s\n", dyn[i], rc, buf); ok = 0; }
+    }
+    check(ok, "dynamic apps: calculator, Files, Notepad, Paint, Settings, Code, hwinfo, snake start (--version)");
+    rc = run_out("/bin/ldd", a_ldd, e_plain, "/tmp/lddo", buf, sizeof(buf));
+    check(rc == 0 && strstr(buf, "librozui.so => /usr/lib/librozui.so") && strstr(buf, "libc.so => /usr/lib/libc.so"),
+          "dynamic apps: Files uses librozui.so and libc.so from /usr/lib");
+    rc = run_out("/bin/ldd", a_ldds, e_plain, "/tmp/lddo", buf, sizeof(buf));
+    check(rc == 0 && strstr(buf, "not a dynamic executable"), "dynamic apps: the shell stays static (repair works without libraries)");
 }
 
 /* ধাপ ৩৮প: ফাইলের শুধু-পড়ার পাতা সব প্রসেসে একই (kernel fcache) — একই ফাইল দুবার mmap = একই পাতা (RAM একবার),
