@@ -111,3 +111,23 @@ is held (key repeat).
 - Boot option `usbpoll`: never use interrupts (as before).
 See [[disks]], [[mount]], [[filemanager]].
 Bluetooth dongles show as "bluetooth" - see [[bluetooth]] (phase 35a).
+
+== Plugging and pulling (phase 38l) ==
+- A drive that is pulled out is noticed at once: its commands stop with
+  "no device" instead of waiting 5-20 s each (before, everything on the
+  same USB controller - keyboard, mouse, the rozOS disk - waited too, and
+  the computer looked frozen).
+- A new device is only set up when its plug has been steady for 1/4 s.
+  Pulled and plugged in again quickly is seen as a new device.
+- A port whose device disconnects more than 6 times in 10 s is left alone
+  for 10 s ("the device keeps disconnecting - loose plug or cable?").
+- While a device is being set up (or a drive waits), the keyboard and
+  mouse on the same controller keep working.
+- A message (top right) says when a USB drive is connected or removed;
+  Files > This PC and the left panel update by themselves.
+- hangwatch also shows "USB controller N busy ... s: what" and "USB
+  keyboard/mouse not served for ... s"; when it is over, the line is in
+  dmesg ("[hangwatch] USB was slow or busy"). If the computer does not
+  come back, photograph the red lines at the top before switching off.
+- Each new drive still gets the next name (sdb, sdc, ...) until restart.
+

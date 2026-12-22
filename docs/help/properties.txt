@@ -30,3 +30,9 @@ A big folder is counted while the window is open ("counting...").
 Several things at once (selected on the desktop or in Files) show the
 total. There are no attributes on this page (read-only/hidden: see
 [[rozlock]] for Hide). See [[files]], [[desktop]].
+
+== Phase 38k ==
+A disk (/, or a disk under /mnt such as an NVMe or a USB drive) shows Used
+space, Free space and Capacity with a bar - nothing is counted, so it is
+instant. A folder is counted in small steps (the desktop never stops) and
+other disks mounted inside it are not counted.

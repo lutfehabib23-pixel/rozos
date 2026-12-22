@@ -30,6 +30,12 @@ static char saved1[160], saved2[160], saved3[160];
 static volatile int have_event;
 static volatile int armed;                       /* ধাপ ২৮গ-২: init চালু হওয়ার পরে তবেই পাহারা */
 static uint64_t event_secs;
+/* ধাপ ৩৮ঠ: USB-র লম্বা ব্যস্ততা (controller ধরা, কিবোর্ড/মাউস সেবা না পাওয়া) — শেষ হলে লগে লেখা।
+ * না সারলে লেখাটা RAM-এ (usb_saved) আর পর্দার ওপরে থাকে — ছবি তুলুন */
+static uint64_t usb_since;
+static char usb_saved[160];
+static volatile int have_usb_event;
+static uint64_t usb_event_secs;
 
 static const char *tname(struct thread *t)
 {
@@ -60,6 +66,14 @@ static void hook(uint64_t ticks)
     stuck = now - last_change_ms >= 3000;
     line2[0] = 0;
     usb = usb_watch_text(line2, sizeof(line2));
+    if (usb) {                                   /* ৩৮ঠ */
+        if (!usb_since) usb_since = now;
+        memcpy(usb_saved, line2, sizeof(usb_saved));
+    } else if (usb_since) {
+        usb_event_secs = (now - usb_since) / 1000 + 3;   /* +৩: দেখানোর আগের ৩-৫ s */
+        usb_since = 0;
+        have_usb_event = 1;
+    }
     if (!stuck && !usb) return;
     if (stuck) {
         struct thread *t = sched_current();
@@ -73,7 +87,7 @@ static void hook(uint64_t ticks)
         }
         event_secs = secs;
     } else {
-        ksnprintf(line1, sizeof(line1), "rozOS hangwatch: a USB command is slow");
+        ksnprintf(line1, sizeof(line1), "rozOS hangwatch: USB is slow or busy - if this stays, photo these lines");   /* ৩৮ঠ */
     }
     ksnprintf(line3, sizeof(line3), "locks: vfs=%s block=%s bkl=%s   (photo this line for Claude)",
               tname(vfs_lock_owner()), tname(block_lock_owner()), tname(sched_bkl_owner()));   /* ৩৪ঙ-২ */
@@ -97,6 +111,10 @@ static int hangwatch_main(void *arg)
             if (saved2[0]) kprintf("  %s\n", saved2);
             kprintf("  %s\n", saved3);
             event_secs = 0;
+        }
+        if (have_usb_event) {                    /* ধাপ ৩৮ঠ */
+            have_usb_event = 0;
+            kprintf("[hangwatch] USB was slow or busy (about %u s): %s\n", (unsigned)usb_event_secs, usb_saved);
         }
     }
     return 0;

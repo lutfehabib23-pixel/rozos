@@ -3,6 +3,25 @@
   `files /usr/src`  start somewhere else
 Also: the Files icon on the desktop, or Start > System.
 
+== Phase 38l ==
+- Plugging in or pulling out a USB drive: This PC and the left panel update
+  by themselves (within 1-2 s), and a message appears at the top right.
+- If the drive you are looking at is pulled out, Files goes back to This PC
+  ("/mnt/usb was removed").
+
+== Phase 38k ==
+- This PC (left panel) opens a page with every disk - rozOS (/) and the
+  disks under /mnt (NVMe, SATA, USB) - with a bar and "X free of Y", like
+  Windows. Double-click opens a disk; right-click > Properties shows used
+  space, free space and capacity. Disks cannot be deleted, moved or copied
+  from this page. Root / and the disks are still under This PC on the left.
+- Folder sizes are no longer counted in the list (the Size column is empty
+  for folders, like Windows). Counting a whole disk (Windows C:, Root /)
+  could stop the whole desktop. To see a folder's size: right-click >
+  Properties - it counts in small steps, everything keeps working, and
+  it does not go into other disks.
+- Icons are drawn smoother when they are made small.
+
 == Phase 38j ==
 - Tabs live in the title bar (like Windows 11). Drag the empty part of the
   bar to move the window, double-click it to maximize; - [] x are on the

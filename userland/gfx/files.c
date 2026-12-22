@@ -34,6 +34,7 @@
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>                         /* ধাপ ৩৮ট: This PC — ডিস্কের খালি জায়গা */
 #include <rozgfx.h>
 #include <rozui.h>
 #include <rozglyph.h>                           /* ধাপ ৩৭ঘ */
@@ -68,6 +69,7 @@ struct ent {
     long mtime;                 /* ধাপ ২৮খ: শেষ বদল (UNIX সময়) */
     long long dsize;            /* ধাপ ৩৮ঘ: ফোল্ডারের মোট মাপ (ভেতরের সব ফাইল); -1 = এখনো গোনা হয়নি */
     char *loc;                  /* ধাপ ৩৮ঝ: Home/Gallery-তে কোন ফোল্ডারে (name তখন পুরো পথ) */
+    long long dtot, dfree;      /* ধাপ ৩৮ট: This PC — ডিস্কের মোট আর খালি (বাইট, statvfs) */
 };
 
 /* ধাপ ২৮খ: ভিউ, সাজানো, বাঁ প্যানেলের চওড়া — $HOME/.rozfiles.conf-এ থাকে */
@@ -76,16 +78,19 @@ static int view_thumbs, sort_col = SORT_NAME, sort_desc, places_w = PLACES_W;
 /* ধাপ ৩৮ঝ: page 0 = আসল ফোল্ডার, 1 = Home পাতা (Quick access + Recent/Favorites — সবসময় Details),
  * 2 = Gallery (ছবিগুলো — সবসময় আইকনের ছক)। GRID = এখন ছক আঁকা হবে কিনা (view_thumbs = ইউজারের পছন্দ) */
 static int page;
+/* ধাপ ৩৮ট: page 3 = This PC (ডিস্কগুলো — Windows-এর মতো বার আর "X free of Y") */
+static const char *page_label(void) { return page == 1 ? "Home" : page == 2 ? "Gallery" : "This PC"; }
+static const char *page_loc(void) { return page == 1 ? "::home" : page == 2 ? "::gallery" : "::pc"; }
 /* ধাপ ৩৮ঞ: Details-এর কলামের চওড়া (Name, Date, Size, Type/Location) — টেনে বদল, মনে রাখা;
  * Name -1 = বাকি জায়গা। Home পাতার কলাম আলাদা। */
 static int colw_norm[4] = { -1, 150, 90, 100 }, colw_home[4] = { -1, 150, 90, 260 };
 static int details_on;                          /* ধাপ ৩৮ঝ: ডানে Details প্যানেল */
-#define GRID (page == 1 ? 0 : page == 2 ? 1 : view_thumbs)
+#define GRID (page == 1 ? 0 : page >= 2 ? 1 : view_thumbs)
 static long tz_off;                             /* /etc/rozos.conf-এর utc_offset (সেকেন্ড) */
 /* ধাপ ৩৮জ: Large / Medium / Small icons — ঘরের মাপ চলতি (আগে স্থির 116x118, ছবি 100x76) */
 static int cell_w = 116, cell_h = 118, thumb_w = 100, thumb_h = 76, icon_px = 48, view_size;  /* 0 বড়, 1 মাঝারি, 2 ছোট */
-#define CELL_W  cell_w
-#define CELL_H  cell_h
+#define CELL_W  (page == 3 ? 300 : cell_w)     /* ধাপ ৩৮ট: This PC-তে চওড়া ডিস্কের ঘর */
+#define CELL_H  (page == 3 ? 80 : cell_h)
 #define THUMB_W thumb_w
 #define THUMB_H thumb_h
 static void set_view_size(int v)
@@ -331,6 +336,10 @@ static void date_text(char *out, size_t n, long t)
 }
 
 static void ds_reset(void);                     /* ধাপ ৩৮ঘ: ফোল্ডারের মাপ (নিচে) */
+/* ধাপ ৩৮ট: তালিকায় ফোল্ডারের মাপ গোনা বন্ধ (Windows-এর মতো Size ফাঁকা) — বড় ডিস্কে (NVMe/NTFS, Root /)
+ * হাজার হাজার lstat কার্নেলের BKL আটকে রেখে পুরো ডেস্কটপ থামিয়ে দিত। মাপ: ডান-ক্লিক > Properties।
+ * গোনার কোড (ds_step) রাখা আছে, শুধু ডাকা হয় না। */
+#define FOLDER_SIZES 0
 
 /* ---------- ধাপ ৩৮ঝ: Home পাতা (Recent / Favorites) আর Gallery — E-তে পুরো পথ (join পুরো পথ রাখে) ---------- */
 static const char *home_dir(void);
@@ -426,6 +435,46 @@ static void read_gallery(void)
     gallery_scan(p, 0);
 }
 
+/* ধাপ ৩৮ট: This PC — rozOS-এর ডিস্ক (/) আর /mnt-এ mount করা প্রতিটা ডিস্ক; মাপ ফাইলসিস্টেমের নিজের হিসাব
+ * (statvfs) থেকে — কিছু গোনা হয় না, তাই সাথে সাথে আসে */
+static void pc_add(const char *path, const char *label, const char *icon, const char *type)
+{
+    struct statvfs v;
+    struct ent *e;
+    if (add_abs(path, 0) < 0) return;
+    e = &E[ne - 1];
+    free(e->disp);
+    e->disp = strdup(label);
+    e->image = icon;
+    e->kind = 'f';
+    e->type = type;
+    if (statvfs(path, &v) == 0) {
+        unsigned long long bs = v.f_frsize ? v.f_frsize : v.f_bsize;
+        e->dtot = (long long)(v.f_blocks * bs);
+        e->dfree = (long long)(v.f_bavail * bs);
+    }
+}
+
+static void read_pc(void)
+{
+    static char mb[4096];
+    long n;
+    char *line, *save;
+    pc_add("/", "rozOS (/)", "drive-system", "rozOS disk");
+    n = rozos_mounts(mb, sizeof(mb) - 1);
+    if (n <= 0) return;
+    mb[n] = '\0';
+    for (line = strtok_r(mb, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char dev[32], mp[96], fs[16], kind[16] = "-", label[48] = "-", nm[160];
+        const char *kk;
+        if (sscanf(line, "%31s %95s %15s %15s %47[^\n]", dev, mp, fs, kind, label) < 3 || strncmp(mp, "/mnt/", 5)) continue;
+        kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
+        if (strcmp(label, "-")) snprintf(nm, sizeof(nm), "%s (%s)", label, mp + 5);
+        else snprintf(nm, sizeof(nm), "%s %s (%s)", kk, mp + 5, fs);
+        pc_add(mp, nm, !strcmp(kind, "usb") ? "drive-usb" : "drive", !strcmp(kind, "usb") ? "USB drive" : "Local disk");
+    }
+}
+
 static void read_dir(const char *keep)
 {
     DIR *d;
@@ -434,16 +483,16 @@ static void read_dir(const char *keep)
         int i, sc = sort_col, sd = sort_desc;
         free_ents();
         sel = -1;
-        if (page == 1) read_home(); else read_gallery();
+        if (page == 1) read_home(); else if (page == 3) read_pc(); else read_gallery();   /* ৩৮ট: This PC */
         if (page == 2) { sort_col = SORT_DATE; sort_desc = 1; }   /* Gallery: নতুন ছবি আগে */
-        if (!(page == 1 && home_tab == 0)) qsort(E, (size_t)ne, sizeof(E[0]), ent_cmp);   /* Recent: খোলার ক্রমে */
+        if (!(page == 1 && home_tab == 0) && page != 3) qsort(E, (size_t)ne, sizeof(E[0]), ent_cmp);   /* Recent: খোলার ক্রমে */
         sort_col = sc; sort_desc = sd;
         if (keep) for (i = 0; i < ne; i++) if (!strcmp(E[i].name, keep)) sel = i;
         memset(mk, 0, sizeof(mk));
         if (sel >= 0) mk[sel] = 1;
         anchor = sel;
         if (top > ne) top = 0;
-        snprintf(addr, sizeof(addr), "%s", page == 1 ? "Home" : "Gallery");
+        snprintf(addr, sizeof(addr), "%s", page_label());
         return;
     }
     d = opendir(cwd);
@@ -503,7 +552,7 @@ static void read_dir(const char *keep)
 /* ধাপ ৩৮ঝ: এখন কোথায় — ইতিহাস আর ট্যাবে এটাই থাকে ("::home", "::gallery" বা আসল পথ) */
 static void cur_loc(char *out, size_t n)
 {
-    snprintf(out, n, "%s", page == 1 ? "::home" : page == 2 ? "::gallery" : cwd);
+    snprintf(out, n, "%s", page ? page_loc() : cwd);
 }
 
 static void hist_push(void)
@@ -517,11 +566,12 @@ static void go(const char *dir, int remember)
 {
     char nd[512];
     struct stat st;
-    if (!strcmp(dir, "::home") || !strcmp(dir, "::gallery")) {   /* ধাপ ৩৮ঝ: Home পাতা / Gallery */
-        int np = dir[2] == 'h' ? 1 : 2;
+    if (!strcmp(dir, "::home") || !strcmp(dir, "::gallery") || !strcmp(dir, "::pc")) {   /* ধাপ ৩৮ঝ: Home পাতা / Gallery; ৩৮ট: This PC */
+        int np = dir[2] == 'h' ? 1 : dir[2] == 'g' ? 2 : 3;
         if (remember && page != np) { hist_push(); nfwd = 0; }
         page = np;
         if (np == 1) snprintf(cwd, sizeof(cwd), "%s", home_dir());
+        else if (np == 3) snprintf(cwd, sizeof(cwd), "/");
         else snprintf(cwd, sizeof(cwd), "%s/Pictures", home_dir());
         flt[0] = '\0';
         sp_q[0] = '\0';
@@ -675,6 +725,7 @@ static void tab_label(int i, char *out, size_t n)
     if (i == cur_tab) cur_loc(l, sizeof(l)); else snprintf(l, sizeof(l), "%s", tabs[i].loc);
     if (!strcmp(l, "::home")) { snprintf(out, n, "Home"); return; }
     if (!strcmp(l, "::gallery")) { snprintf(out, n, "Gallery"); return; }
+    if (!strcmp(l, "::pc")) { snprintf(out, n, "This PC"); return; }   /* ৩৮ট */
     b = strrchr(l, '/');
     snprintf(out, n, "%s", b && b[1] ? b + 1 : "/");
 }
@@ -2123,14 +2174,19 @@ static int ds_step(void)
 
 static void size_text(char *out, size_t n, const struct ent *e)
 {
-    if (e->isdir && e->dsize >= 0) {             /* ধাপ ৩৮ঘ: ফোল্ডারের মোট মাপ */
+    if (e->dtot > 0) {                           /* ধাপ ৩৮ট: This PC-র ডিস্ক */
+        char a[32], b[32];
+        fmt_bytes(a, sizeof(a), (unsigned long long)e->dfree);
+        fmt_bytes(b, sizeof(b), (unsigned long long)e->dtot);
+        snprintf(out, n, "%s free of %s", a, b);
+    } else if (e->isdir && e->dsize >= 0) {      /* ধাপ ৩৮ঘ: ফোল্ডারের মোট মাপ */
         long long v = e->dsize;
         if (v < 1024) snprintf(out, n, "%lld B", v);
         else if (v < 1024LL * 1024) snprintf(out, n, "%lld KB", (v + 1023) / 1024);
         else if (v < 1024LL * 1024 * 1024) snprintf(out, n, "%lld.%lld MB", v / (1024 * 1024), (v % (1024 * 1024)) * 10 / (1024 * 1024));
         else snprintf(out, n, "%lld.%lld GB", v / (1024LL * 1024 * 1024), (v % (1024LL * 1024 * 1024)) * 10 / (1024LL * 1024 * 1024));
-    } else if (e->isdir && e->dsize == -1 && !e->locked) snprintf(out, n, "...");   /* ৩৮ঘ: গোনা চলছে */
-    else if (e->isdir) snprintf(out, n, "-");
+    } else if (FOLDER_SIZES && e->isdir && e->dsize == -1 && !e->locked) snprintf(out, n, "...");   /* ৩৮ঘ: গোনা চলছে */
+    else if (e->isdir) { if (n) out[0] = '\0'; }   /* ৩৮ট: ফাঁকা (Windows-এর মতো) */
     else if (e->size < 1024) snprintf(out, n, "%ld B", e->size);
     else if (e->size < 1024 * 1024) snprintf(out, n, "%ld KB", (e->size + 1023) / 1024);
     else snprintf(out, n, "%ld.%ld MB", e->size / (1024 * 1024), (e->size % (1024 * 1024)) * 10 / (1024 * 1024));
@@ -2349,6 +2405,11 @@ static void action(int a)
 {
     /* ধাপ ৩৮ঝ: Home/Gallery-তে এখানে-ফোল্ডার-ধরা কাজ নয় (নতুন, পেস্ট, নাম বদল, লক, লুকানো; Home-এ মোছাও) */
     if (page == 1 && a == A_DELETE) a = home_tab ? A_FAV : A_RMRECENT;   /* ধাপ ৩৮ঞ: Home-এ Del = তালিকা থেকে সরানো */
+    if (page == 3 && (a == A_DELETE || a == A_CUT || a == A_COPY || a == A_OPENLOC || a == A_CODE || a == A_NOTEPAD ||
+                      a == A_RUN || a == A_OPENWITH || a == A_TRANSCRIBE || a == A_OCR || a == A_RMRECENT || a == A_CLRRECENT)) {
+        snprintf(status_msg, sizeof(status_msg), "Open the disk first (double-click it)");   /* ধাপ ৩৮ট: ডিস্ক মোছা/সরানো নয় */
+        return;
+    }
     if (page && (a == A_NEWDIR || a == A_NEWFILE || a == A_PASTE || a == A_RENAME || a == A_RENALL ||
                  a == A_LOCK || a == A_HIDE || a == A_RESTORE)) {
         snprintf(status_msg, sizeof(status_msg), "Open the folder first (right-click > Open file location)");
@@ -2534,6 +2595,24 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
         if (cy > ly + lh) break;
         if (mk[idx]) gfx_fill_rect(s, cx + 2, cy + 2, CELL_W - 4, CELL_H - 4, t->select);
         if (idx == sel) gfx_rect(s, cx + 2, cy + 2, CELL_W - 5, CELL_H - 5, mk[idx] ? GFX_WHITE : t->select);
+        if (page == 3) {                         /* ধাপ ৩৮ট: ডিস্কের ঘর — আইকন, নাম, ভরা-বার, "X free of Y" */
+            int bx = cx + 76, bw = CELL_W - 92, used = 0;
+            char sz[64];
+            uint32_t fg = mk[idx] ? GFX_WHITE : t->field_text;
+            ui_draw_icon(s, cx + 12, cy + 16, 48, e->image, e->kind);
+            gfx_set_clip(s, bx, cy, bw, CELL_H);
+            gfx_text(s, NULL, bx, cy + 12, name, fg);
+            gfx_set_clip(s, lx + 2, ly + 2, lw - 4, lh - 4);
+            if (e->dtot > 0) {
+                used = (int)((e->dtot - e->dfree) * 1000 / e->dtot);
+                gfx_fill_rect(s, bx, cy + 34, bw, 12, t->dark);
+                gfx_fill_rect(s, bx, cy + 34, bw * used / 1000, 12, used >= 900 ? GFX_RGB(218, 38, 38) : t->accent);
+                gfx_rect(s, bx, cy + 34, bw, 12, t->light2);
+            }
+            size_text(sz, sizeof(sz), e);
+            gfx_text(s, NULL, bx, cy + 52, e->dtot > 0 ? sz : "size unknown", mk[idx] ? GFX_WHITE : t->text_dim);
+            continue;
+        }
         if (view_size == 2) {                    /* ধাপ ৩৮জ: Small icons — ছোট আইকন আর পাশে নাম, সারি ধরে */
             ui_draw_icon(s, cx + 6, cy + 5, 16, e->image, e->kind);
             gfx_set_clip(s, cx + 26, cy, CELL_W - 30, CELL_H);
@@ -2809,6 +2888,7 @@ static int nav_item(int x, int py, int w, int glyph, const char *image, char kin
     const struct ui_theme *t = ui_theme_get();
     size_t L = strlen(path);
     int cur = !strcmp(path, "::home") ? page == 1 : !strcmp(path, "::gallery") ? page == 2 :   /* ধাপ ৩৮ঝ */
+              !strcmp(path, "::pc") ? page == 3 :                                          /* ধাপ ৩৮ট */
               !page && path[0] && (!strcmp(path, cwd) ||
               ((flags & 2) && !strncmp(cwd, path, L) && (cwd[L] == '\0' || cwd[L] == '/')));
     int vis = py + NAV_ROW > ly && py < ly + lh;
@@ -2951,7 +3031,7 @@ static void draw_details(gfx_surface *s, const struct ui_theme *t)
             const char *lab[5] = { "Size", "Created", "Modified", "Accessed", "Location" };
             for (k = 0; k < 5; k++) {
                 char val[700];
-                if (k == 0) size_text(val, sizeof(val), e);
+                if (k == 0) { size_text(val, sizeof(val), e); if (!val[0]) snprintf(val, sizeof(val), "Right-click > Properties"); }   /* ৩৮ট */
                 else if (k == 1) { if (have && (sx.stx_mask & STATX_BTIME)) date_text(val, sizeof(val), (long)sx.stx_btime.tv_sec); else snprintf(val, sizeof(val), "-"); }
                 else if (k == 2) date_text(val, sizeof(val), have ? (long)sx.stx_mtime.tv_sec : e->mtime);
                 else if (k == 3) date_text(val, sizeof(val), have ? (long)sx.stx_atime.tv_sec : 0);
@@ -2963,9 +3043,9 @@ static void draw_details(gfx_surface *s, const struct ui_theme *t)
         }
     } else {                                     /* কিছু বাছা নেই: এই জায়গা */
         const char *b = strrchr(cwd, '/');
-        ui_draw_icon(s, x + (w - 96) / 2, yy, 96, page == 2 ? "image-file" : "folder", page == 2 ? 'i' : 'f');
+        ui_draw_icon(s, x + (w - 96) / 2, yy, 96, page == 2 ? "image-file" : page == 3 ? "this-pc" : "folder", page == 2 ? 'i' : 'f');
         yy += 112;
-        gfx_text(s, NULL, x + 16, yy, page == 1 ? "Home" : page == 2 ? "Gallery" : b && b[1] ? b + 1 : "/", t->text);
+        gfx_text(s, NULL, x + 16, yy, page ? page_label() : b && b[1] ? b + 1 : "/", t->text);
         snprintf(p, sizeof(p), "%d items", ne);
         gfx_text(s, NULL, x + 16, yy + 24, p, t->text_dim);
         gfx_text(s, NULL, x + 16, yy + 56, "Select a file to see its details.", t->text_dim);
@@ -3061,6 +3141,7 @@ static void frame(void)
                 tab_label(k, lb, sizeof(lb));
                 if (act ? page == 1 : !strcmp(l, "::home")) gl = UG_HOME;
                 else if (act ? page == 2 : !strcmp(l, "::gallery")) gl = UG_IMAGE;
+                else if (act ? page == 3 : !strcmp(l, "::pc")) gl = UG_PC;   /* ৩৮ট */
                 if (act || hov) gfx_fill_round_rect(s, tx, 4, tw, TAB_H + 6, 7, act ? t->face : t->face_hover);
                 ug_glyph(s, gl, tx + 10, 12, 16, act ? t->accent : t->text_dim);
                 gfx_set_clip(s, tx + 32, 4, tw - 64, TAB_H - 4);
@@ -3109,9 +3190,9 @@ static void frame(void)
                 const char *h = home_dir();
                 size_t hl = strlen(h);
                 U.id++;                          /* লেখার ঘরের id যেন বদলায় না (খোঁজার ঘর একই থাকে) */
-                ug_glyph(s, page == 1 ? UG_HOME : page == 2 ? UG_IMAGE : UG_PC, x + 6, y + 7, 18, t->text_dim);
+                ug_glyph(s, page == 1 ? UG_HOME : page == 2 ? UG_IMAGE : UG_PC, x + 6, y + 7, 18, t->text_dim);   /* page 3 = UG_PC */
                 snprintf(tmp, sizeof(tmp), "%s", cwd);
-                if (page) snprintf(segs[ns++], sizeof(segs[0]), "%s", page == 1 ? "Home" : "Gallery");   /* ধাপ ৩৮ঝ */
+                if (page) snprintf(segs[ns++], sizeof(segs[0]), "%s", page_label());   /* ধাপ ৩৮ঝ, ৩৮ট */
                 else {
                     char *q = tmp, *sl;
                     if (!strncmp(cwd, h, hl) && (cwd[hl] == '\0' || cwd[hl] == '/') && hl > 1) {
@@ -3138,7 +3219,7 @@ static void frame(void)
                     if (hov && U.pressed) {      /* এই অংশ পর্যন্ত পথ */
                         char to[512];
                         int j;
-                        if (page) snprintf(to, sizeof(to), "%s", page == 1 ? "::home" : "::gallery");   /* ধাপ ৩৮ঝ */
+                        if (page) snprintf(to, sizeof(to), "%s", page_loc());   /* ধাপ ৩৮ঝ, ৩৮ট */
                         else if (!strcmp(segs[0], "Home")) snprintf(to, sizeof(to), "%s", h);
                         else snprintf(to, sizeof(to), "/");
                         for (j = 1; j <= k; j++) {
@@ -3171,7 +3252,7 @@ static void frame(void)
             r = ui_do_textbox(&U, sp_bx + 28, y + 4, sp_bw - 30, sp_q, sizeof(sp_q));
             sid = U.id;
             ug_glyph(s, UG_SEARCH, sp_bx + 6, y + 7, 18, U.focus == sid ? t->accent : t->text_dim);
-            snprintf(ph, sizeof(ph), "Search %s", page == 1 ? "Home" : page == 2 ? "Gallery" : bn && bn[1] ? bn + 1 : "/");
+            snprintf(ph, sizeof(ph), "Search %s", page ? page_label() : bn && bn[1] ? bn + 1 : "/");
             if (!sp_q[0] && U.focus != sid) gfx_text(s, NULL, sp_bx + 34, y + 9, ph, t->text_dim);
             if (strcmp(flt, sp_q)) {             /* লেখা বদলেছে — এই ফোল্ডার আবার পড়া, ছাঁকা */
                 snprintf(flt, sizeof(flt), "%s", sp_q);
@@ -3385,13 +3466,13 @@ static void frame(void)
         py += 6;
         /* This PC — ভেতরে আগের জায়গাগুলো আর ডিস্ক */
         {
-            int r = nav_item(4, py, places_w, UG_NONE, "this-pc", 'f', "This PC", "", 0, ly, lh);   /* ৩৮ঞ: নিজের আইকন */   /* "" = আলো নয় (Root / নিচে) */
+            int r = nav_item(4, py, places_w, UG_NONE, "this-pc", 'f', "This PC", "::pc", 0, ly, lh);   /* ৩৮ঞ: নিজের আইকন; ৩৮ট: This PC পাতা */
             int chx = 8, chy = py + 8;
             if (pc_open) { gfx_line(s, chx, chy + 3, chx + 4, chy + 7, t->text_dim); gfx_line(s, chx + 4, chy + 7, chx + 8, chy + 3, t->text_dim); }
             else { gfx_line(s, chx + 2, chy + 1, chx + 6, chy + 5, t->text_dim); gfx_line(s, chx + 6, chy + 5, chx + 2, chy + 9, t->text_dim); }
             if (r == 1) {
                 if (U.mx < 22) pc_open = !pc_open;   /* তীরে ক্লিক = খোলা/বন্ধ */
-                else { pc_open = 1; go("/", 1); }
+                else { pc_open = 1; go("::pc", 1); }   /* ধাপ ৩৮ট: ডিস্কগুলোর পাতা (আগে Root /) */
             }
             py += NAV_ROW;
         }
@@ -3427,7 +3508,8 @@ static void frame(void)
         lh -= used;
     }
     ui_panel(s, lx, ly, lw, 22, t->face, 1);
-    {
+    if (page == 3) gfx_text(s, NULL, lx + 12, ly + 3, "Devices and drives", t->text);   /* ধাপ ৩৮ট: কলাম নয় (সাজানো বদলায় না) */
+    else {
         /* ধাপ ৩৮ঝ: Home-এ "Date accessed" আর "Location" (চওড়া) */
         const char *cname[4] = { "Name", page == 1 && home_tab == 0 ? "Date accessed" : "Date modified", "Size", page == 1 ? "Location" : "Type" };
         int cx[4], cw[4], c, *cv = page == 1 ? colw_home : colw_norm, d;
@@ -3541,7 +3623,7 @@ static void frame(void)
                 anchor = r;
                 if (U.dclick) open_entry(sel, 0);
             }
-            if (r >= 0 && r < ne && !U.dclick && !fb_on && !(U.mods & (GFX_MOD_CTRL | GFX_MOD_SHIFT))) {
+            if (page != 3 && r >= 0 && r < ne && !U.dclick && !fb_on && !(U.mods & (GFX_MOD_CTRL | GFX_MOD_SHIFT))) {   /* ৩৮ট: ডিস্ক টেনে সরানো নয় */
                 dnd_armed = 1; dnd_px = U.mx; dnd_py = U.my;          /* ধাপ ৩৩ঞ */
             }
         }
@@ -3644,7 +3726,8 @@ static void frame(void)
                     int q;
                     for (q = 0; q < n; q++)
                         if (m[q].id == A_PASTE || m[q].id == A_RENAME || m[q].id == A_RENALL || m[q].id == A_LOCK ||
-                            m[q].id == A_HIDE || m[q].id == A_RESTORE || (page == 1 && m[q].id == A_DELETE)) m[q].id = -1;
+                            m[q].id == A_HIDE || m[q].id == A_RESTORE || (page == 1 && m[q].id == A_DELETE) ||
+                            (page == 3 && (m[q].id == A_DELETE || m[q].id == A_CUT || m[q].id == A_COPY || m[q].id == A_OPENLOC))) m[q].id = -1;   /* ৩৮ট */
                 }
                 a = ui_popup_menu(m, n, U.mx, U.my);
             } else {
@@ -4013,11 +4096,40 @@ int main(int argc, char **argv)
         int ds_more;
         check_child();                           /* ধাপ ১৯ছ */
         check_bg();                              /* ২৮ছ: পেছনের পেস্ট */
-        ds_more = ds_step();                     /* ধাপ ৩৮ঘ: ফোল্ডারের মাপ */
+        ds_more = FOLDER_SIZES ? ds_step() : 0;  /* ধাপ ৩৮ঘ: ফোল্ডারের মাপ (৩৮ট: বন্ধ) */
+        {                                        /* ধাপ ৩৮ঠ: ডিস্ক/পেন ড্রাইভ লাগানো-খোলা — নিজে হালনাগাদ */
+            static long mlast;
+            static unsigned msig;
+            static char mb[4096];
+            long tnow = gfx_ticks_ms();
+            if (tnow - mlast >= 1500) {
+                long n = rozos_mounts(mb, sizeof(mb) - 1), k;
+                unsigned h = 5381;
+                mlast = tnow;
+                if (n < 0) n = 0;
+                mb[n] = '\0';
+                for (k = 0; k < n; k++) h = h * 33u + (unsigned char)mb[k];
+                if (msig && h != msig) {
+                    if (page == 3) read_dir(NULL);
+                    else if (!page && !strncmp(cwd, "/mnt/", 5)) {
+                        char mp[160], pat[170];
+                        const char *sl = strchr(cwd + 5, '/');
+                        snprintf(mp, sizeof(mp), "%.*s", sl ? (int)(sl - cwd) : (int)strlen(cwd), cwd);
+                        snprintf(pat, sizeof(pat), " %s ", mp);
+                        if (!strstr(mb, pat)) {  /* যে ডিস্কে ছিলাম সেটা খুলে ফেলা হয়েছে */
+                            go("::pc", 0);
+                            snprintf(status_msg, sizeof(status_msg), "%s was removed", mp);
+                        }
+                    }
+                }
+                msig = h;
+            }
+        }
         frame();
+        if (U.tick_ms == 0 || U.tick_ms > 1500) U.tick_ms = 1500;   /* ৩৮ঠ: ডিস্ক বদল দেখতে (frame()-এর পরে) */
         if (ds_more && (U.tick_ms == 0 || U.tick_ms > 40)) U.tick_ms = 40;
         if (bg_running() && (U.tick_ms == 0 || U.tick_ms > 500)) U.tick_ms = 500;
-        if (page) snprintf(title, sizeof(title), "%s - Files", page == 1 ? "Home" : "Gallery");   /* ধাপ ৩৮ঝ */
+        if (page) snprintf(title, sizeof(title), "%s - Files", page_label());   /* ধাপ ৩৮ঝ, ৩৮ট */
         else snprintf(title, sizeof(title), "%s - Files", cwd);
         {
             static char last[96];

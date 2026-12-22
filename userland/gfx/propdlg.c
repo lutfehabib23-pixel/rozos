@@ -19,9 +19,11 @@
 #include <dirent.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>                         /* ধাপ ৩৮ট: ডিস্কের Used/Free */
 #include <fcntl.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozos.h>                               /* ধাপ ৩৮ট: rozos_mounts */
 
 #define MAXP   256
 #define STACK  4096
@@ -38,6 +40,14 @@ static int counting, all_dirs, any_dir;
 static char *stk[STACK];
 static int nstk;
 static unsigned long skipped;
+/* ধাপ ৩৮ট: গোনা থামা যায় এক ফোল্ডারের মাঝখানেও (cur_d খোলা থাকে) — বড় ফোল্ডারেও প্রতি ধাপ ছোট,
+ * অন্য প্রোগ্রাম (rozwm) কার্নেল পায়; অন্য ডিস্কের mount-এ ঢোকা নয় (শুরুর পথ নিজে ছাড়া) */
+static DIR *cur_d;
+static char *cur_dir;
+static char mnts[24][96];
+static int nmnts;
+static int is_disk;                              /* একটা পথ, আর সেটা একটা ডিস্ক (/ বা mount) */
+static unsigned long long disk_tot, disk_free;
 
 static const char *base_name(const char *p)
 {
@@ -160,33 +170,59 @@ static void push(const char *p)
     if (stk[nstk]) nstk++;
 }
 
-/* একটু গোনা (প্রায় ms সময় ধরে) — শেষ হলে counting = 0 */
+static void load_mounts(void)
+{
+    static char mb[4096];
+    long n = rozos_mounts(mb, sizeof(mb) - 1);
+    char *line, *save;
+    if (n <= 0) return;
+    mb[n] = '\0';
+    for (line = strtok_r(mb, "\n", &save); line && nmnts < 24; line = strtok_r(NULL, "\n", &save)) {
+        char dev[32], mp[96];
+        if (sscanf(line, "%31s %95s", dev, mp) == 2 && strcmp(mp, "/")) snprintf(mnts[nmnts++], sizeof(mnts[0]), "%s", mp);
+    }
+}
+
+static int other_mount(const char *p)
+{
+    int i;
+    if (!strcmp(p, "/proc") || !strcmp(p, "/dev") || !strcmp(p, "/sys")) return 1;
+    for (i = 0; i < nmnts; i++) if (!strcmp(p, mnts[i])) return 1;
+    return 0;
+}
+
+/* একটু গোনা (প্রায় budget_ms সময় ধরে) — শেষ হলে counting = 0। ধাপ ৩৮ট: সময় দেখা হয় প্রতি ১৬টা
+ * জিনিসে (আগে শুধু এক ফোল্ডার শেষ হলে — হাজার ফাইলের ফোল্ডারে এক ধাক্কায় অনেকক্ষণ আটকে থাকত) */
 static void count_step(long budget_ms)
 {
     long t0 = gfx_ticks_ms();
-    while (nstk && gfx_ticks_ms() - t0 < budget_ms) {
-        char *dir = stk[--nstk];
-        DIR *d = opendir(dir);
+    int k = 0;
+    for (;;) {
         struct dirent *de;
-        while (d && (de = readdir(d)) != NULL) {
-            char p[1024];
-            struct stat st;
-            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-            snprintf(p, sizeof(p), "%s/%s", strcmp(dir, "/") ? dir : "", de->d_name);
-            if (lstat(p, &st) != 0) continue;
-            if (S_ISDIR(st.st_mode)) {
-                ndirs++;
-                if (strncmp(p, "/proc", 5) && strncmp(p, "/dev", 4)) push(p);
-            } else {
-                nfiles++;
-                tot_size += (unsigned long long)st.st_size;
-                tot_disk += on_disk(&st);
-            }
+        char p[1024];
+        struct stat st;
+        if (!cur_d) {
+            if (!nstk || gfx_ticks_ms() - t0 >= budget_ms) break;
+            cur_dir = stk[--nstk];
+            cur_d = opendir(cur_dir);
+            if (!cur_d) { free(cur_dir); cur_dir = NULL; continue; }
         }
-        if (d) closedir(d);
-        free(dir);
+        if ((++k & 15) == 0 && gfx_ticks_ms() - t0 >= budget_ms) break;
+        de = readdir(cur_d);
+        if (!de) { closedir(cur_d); cur_d = NULL; free(cur_dir); cur_dir = NULL; continue; }
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        snprintf(p, sizeof(p), "%s/%s", strcmp(cur_dir, "/") ? cur_dir : "", de->d_name);
+        if (lstat(p, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            ndirs++;
+            if (!other_mount(p)) push(p);
+        } else {
+            nfiles++;
+            tot_size += (unsigned long long)st.st_size;
+            tot_disk += on_disk(&st);
+        }
     }
-    if (!nstk) counting = 0;
+    if (!nstk && !cur_d) counting = 0;
 }
 
 static void row(int y, const char *key, const char *val)
@@ -222,6 +258,16 @@ int main(int argc, char **argv)
         }
     }
     multi = np > 1;
+    load_mounts();                               /* ধাপ ৩৮ট */
+    if (!multi && S_ISDIR(st0.st_mode) && (!strcmp(paths[0], "/") || other_mount(paths[0]))) {
+        struct statvfs v;                        /* ডিস্ক: Windows-এর মতো Used/Free/Capacity, গোনা নয় */
+        if (statvfs(paths[0], &v) == 0) {
+            unsigned long long bs = v.f_frsize ? v.f_frsize : v.f_bsize;
+            is_disk = 1;
+            disk_tot = (unsigned long long)v.f_blocks * bs;
+            disk_free = (unsigned long long)v.f_bavail * bs;
+        }
+    }
     all_dirs = 1;
     for (i = 0; i < np; i++) {
         struct stat st;
@@ -229,7 +275,7 @@ int main(int argc, char **argv)
         if (S_ISDIR(st.st_mode)) {
             any_dir = 1;
             if (multi) ndirs++;
-            push(paths[i]);
+            if (!is_disk) push(paths[i]);        /* ৩৮ট: ডিস্ক গোনা নয় */
         } else {
             all_dirs = 0;
             if (multi) nfiles++;
@@ -239,6 +285,7 @@ int main(int argc, char **argv)
     }
     counting = nstk > 0;
     type_of(paths[0], &st0, type, sizeof(type), &app);
+    if (is_disk) snprintf(type, sizeof(type), "%s", !strcmp(paths[0], "/") ? "rozOS disk" : "Local disk");   /* ৩৮ট */
     if (multi) {
         int same = 1;
         for (i = 1; i < np && same; i++) {
@@ -276,7 +323,7 @@ int main(int argc, char **argv)
         ui_label(U.s, 22, 14, "General", t->text);
         gfx_fill_rect(U.s, 18, 34, gfx_text_width(NULL, "General") + 10, 2, t->accent);
         ui_separator(U.s, 10, 38, U.w - 20);
-        ui_draw_icon(U.s, 20, y, 32, multi ? (any_dir ? "folder" : "file") : (S_ISDIR(st0.st_mode) ? "folder" : ui_file_icon(paths[0], 0, (st0.st_mode & 0111) != 0, NULL)),
+        ui_draw_icon(U.s, 20, y, 32, multi ? (any_dir ? "folder" : "file") : is_disk ? (!strcmp(paths[0], "/") ? "drive-system" : "drive") : (S_ISDIR(st0.st_mode) ? "folder" : ui_file_icon(paths[0], 0, (st0.st_mode & 0111) != 0, NULL)),
                      S_ISDIR(st0.st_mode) ? 'f' : 'd');
         gfx_fill_rect(U.s, 130, y + 6, U.w - 150, 24, ui_theme_get()->window_bg);
         ui_label(U.s, 136, y + 10, name, t->text);
@@ -289,6 +336,21 @@ int main(int argc, char **argv)
         ui_separator(U.s, 20, y, U.w - 40);
         y += 14;
         row(y, "Location:", loc); y += 26;
+        if (is_disk) {                           /* ধাপ ৩৮ট: ডিস্ক — বার আর Used/Free/Capacity */
+            unsigned long long used = disk_tot > disk_free ? disk_tot - disk_free : 0;
+            int bw = U.w - 40;
+            size_line(v, sizeof(v), used);
+            row(y, "Used space:", v); y += 26;
+            size_line(v, sizeof(v), disk_free);
+            row(y, "Free space:", v); y += 26;
+            size_line(v, sizeof(v), disk_tot);
+            row(y, "Capacity:", v); y += 26;
+            gfx_fill_rect(U.s, 20, y + 2, bw, 14, t->dark);
+            if (disk_tot) gfx_fill_rect(U.s, 20, y + 2, (int)(bw * (used * 1000 / disk_tot) / 1000), 14,
+                                        used * 10 >= disk_tot * 9 ? GFX_RGB(218, 38, 38) : t->accent);
+            gfx_rect(U.s, 20, y + 2, bw, 14, t->light2);
+            y += 24;
+        } else {
         size_line(v, sizeof(v), tot_size);
         row(y, "Size:", counting ? (strcat(v, " ..."), v) : v); y += 26;
         size_line(v, sizeof(v), tot_disk);
@@ -300,6 +362,7 @@ int main(int argc, char **argv)
             snprintf(v, sizeof(v), "%s Files, %s Folders%s", a, b, counting ? "  (counting...)" : skipped ? "  (very deep - not all counted)" : "");
             row(y, "Contains:", v); y += 26;
         }
+        }                                        /* ৩৮ট: is_disk-এর else শেষ */
         ui_separator(U.s, 20, y, U.w - 40);
         y += 14;
         if (!multi) {

@@ -3114,6 +3114,45 @@ static void set_osd(const char *t)
     if (osd[0]) { osd_rect(&x, &y, &w, &h); damage(x, y, w, h); }
 }
 
+/* ধাপ ৩৮ঠ: USB ড্রাইভ লাগানো/খোলা — mount তালিকা সেকেন্ডে একবার দেখে ছোট বার্তা (Files নিজে হালনাগাদ হয়)।
+ * প্রথমবার শুধু মনে রাখা (বুটে আগে থেকে লাগানো ড্রাইভের বার্তা নয়) */
+static void usb_mount_watch(void)
+{
+    static char prev[1024];
+    static int primed;
+    static long last;
+    static char mb[4096];
+    char cur[1024], msg[200];
+    char *line, *save;
+    long n, t = now_ms();
+    size_t cl = 0;
+    if (t - last < 1000) return;
+    last = t;
+    n = rozos_mounts(mb, sizeof(mb) - 1);
+    if (n < 0) return;
+    mb[n] = '\0';
+    cur[0] = '\0';
+    msg[0] = '\0';
+    for (line = strtok_r(mb, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char dev[32], mp[96], fs[16], kind[16] = "-", label[48] = "-";
+        if (sscanf(line, "%31s %95s %15s %15s %47[^\n]", dev, mp, fs, kind, label) < 3 || strcmp(kind, "usb")) continue;
+        if (!strncmp(mp, "/mnt/", 5) && cl + strlen(mp) + 2 < sizeof(cur)) {
+            cl += (size_t)snprintf(cur + cl, sizeof(cur) - cl, "%s\n", mp);
+            if (primed && !strstr(prev, mp))
+                snprintf(msg, sizeof(msg), "USB drive connected: %s - %s (Files > This PC)", strcmp(label, "-") ? label : dev, mp);
+        }
+    }
+    if (primed && !msg[0]) {                     /* কোনটা চলে গেল */
+        char tmp[1024], *l2, *s2;
+        snprintf(tmp, sizeof(tmp), "%s", prev);
+        for (l2 = strtok_r(tmp, "\n", &s2); l2; l2 = strtok_r(NULL, "\n", &s2))
+            if (!strstr(cur, l2)) { snprintf(msg, sizeof(msg), "USB drive removed: %s", l2); break; }
+    }
+    if (msg[0]) set_osd(msg);
+    snprintf(prev, sizeof(prev), "%s", cur);
+    primed = 1;
+}
+
 static void draw_cursor(void)
 {
     int i, j;
@@ -4823,6 +4862,7 @@ int main(int argc, char **argv)
         if (shot_nwait) shot_poll();                    /* ধাপ ২৭ক-৩: পেছনের সেভ শেষ হলো কিনা */
         if (shot_nwait && now_ms() - shot_last_ms > 120000) shot_nwait = 0;   /* সেভকারী সাড়া দেয়নি */
         if (osd[0] && now_ms() > osd_until && !shot_nwait) set_osd("");   /* ধাপ ২৭ক */
+        usb_mount_watch();                              /* ধাপ ৩৮ঠ */
         /* [X]-এর পর সাড়া না দেওয়া অ্যাপ */
         for (i = 0; i < MAXWIN; i++) {
             if (wins[i].used && wins[i].close_at && t > wins[i].close_at) {

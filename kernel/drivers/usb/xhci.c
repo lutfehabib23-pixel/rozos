@@ -63,6 +63,7 @@
 #define PORTSC_PP     (1u << 9)
 #define PORTSC_CHANGE 0x00FE0000u        /* CSC PEC WRC OCC PRC PLC CEC — লিখে ১ = মোছা */
 #define PORTSC_PRC    (1u << 21)
+#define PORTSC_CSC    (1u << 17)         /* ধাপ ৩৮ঠ: সংযোগ বদলেছে (খোলা/লাগানো) */
 
 /* TRB ধরন */
 enum {
@@ -215,6 +216,12 @@ struct xhci {
     volatile uint64_t irqs;               /* কতবার ইন্টারাপ্ট এল */
     uint64_t evs;                         /* handle_events কতগুলো ঘটনা পড়ল */
     uint64_t chk_ms, chk_evs, chk_irqs;   /* ইন্টারাপ্ট সত্যি আসছে কিনা পাহারা */
+    /* ধাপ ৩৮ঠ: কে কতক্ষণ এই controller ধরে আছে (hangwatch দেখায়) আর বারবার খোলা-লাগানো পোর্ট */
+    volatile uint64_t busy_since;          /* 0 = কেউ ধরে নেই (বা ছোট কাজ) */
+    char busy_what[64];
+    uint64_t flap_ms[256];                 /* এই পোর্টে শেষ খোলার সময় */
+    uint8_t flaps[256];                    /* অল্প সময়ে কতবার */
+    uint64_t flap_quiet_until[256];        /* এর আগে এই পোর্ট উপেক্ষা */
 };
 
 static struct xhci hcs[MAX_HC];
@@ -374,16 +381,64 @@ static struct xhci *msc_busy_hc;
 static int hid_in_wait;
 static uint64_t hid_wait_ms;
 
-static int wait_ep(struct xhci *hc, struct usb_ep *ep, uint64_t ms)
+/* ধাপ ৩৮ঠ: usbd নিজে এই controller ধরে নতুন ডিভাইস চেনাচ্ছে — তখনো অপেক্ষার ফাঁকে কিবোর্ড/মাউস
+ * (আগে শুধু পেন ড্রাইভের কমান্ডে; চেনানো কয়েক সেকেন্ড নিলে একই controller-এর মাউস থেমে থাকত) */
+static struct xhci *enum_busy_hc;
+
+static void hc_busy(struct xhci *hc, const char *what)
+{
+    ksnprintf(hc->busy_what, sizeof(hc->busy_what), "%s", what);
+    hc->busy_since = timer_uptime_ms();
+}
+
+static void hc_idle(struct xhci *hc)
+{
+    hc->busy_since = 0;
+}
+
+/* ধাপ ৩৮ঠ: ডিভাইসটা কি খুলে ফেলা হয়েছে? root port-এ আর সংযোগ নেই → সাথে সাথে gone।
+ * আগে usbd-র পোর্ট দেখা (lock লাগে) পর্যন্ত অপেক্ষা হতো — কিন্তু lock তখন অপেক্ষাকারীর হাতেই,
+ * তাই খোলা পেন ড্রাইভের প্রতিটা কমান্ড পুরো সময় (৫-১০ s, কয়েকবার) বসে থাকত, controller-এর
+ * মাউস/কিবোর্ড/ডিস্ক সব থেমে। (hub-এর পেছনের ডিভাইস: hub খুললে ধরা পড়ে, নইলে সময়সীমা।) */
+static int dev_unplugged(struct usb_dev *d)
+{
+    uint32_t v;
+    if (!d) return 0;
+    if (d->gone) return 1;
+    if (d->port < 1 || (uint32_t)d->port > d->hc->max_ports) return 0;
+    v = r32(d->hc->op, OP_PORTSC(d->port));
+    if (v == 0xFFFFFFFFu || !(v & PORTSC_CCS)) {
+        d->gone = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* ধাপ ৩৮ঠ: অপেক্ষা (ms), ৮ ms পরপর কিবোর্ড/মাউস — hc->lock হাতে থাকা অবস্থায় ডাকতে হয় */
+static void hid_sleep(struct xhci *hc, uint64_t ms)
+{
+    uint64_t end = timer_uptime_ms() + ms;
+    while (timer_uptime_ms() < end) {
+        if (!hid_in_wait) {
+            hid_in_wait = 1;
+            hid_service_hc(hc);
+            hid_in_wait = 0;
+        }
+        timer_sleep_ms(8);
+    }
+}
+
+static int wait_ep(struct xhci *hc, struct usb_dev *d, struct usb_ep *ep, uint64_t ms)
 {
     uint64_t end = timer_uptime_ms() + ms;
     while (!ep->done) {
         uint64_t now, seen = usb_wq;             /* ধাপ ২০ঙ-২ */
         handle_events(hc);
         if (ep->done) break;
+        if (dev_unplugged(d)) return -ENODEV;    /* ধাপ ৩৮ঠ */
         now = timer_uptime_ms();
         if (now > end) return -ETIMEDOUT;
-        if (msc_busy_hc == hc && !hid_in_wait && now - hid_wait_ms >= 8) {
+        if ((msc_busy_hc == hc || enum_busy_hc == hc) && !hid_in_wait && now - hid_wait_ms >= 8) {
             hid_wait_ms = now;
             hid_in_wait = 1;
             hid_service_hc(hc);
@@ -418,7 +473,7 @@ static int control(struct usb_dev *d, uint8_t rt, uint8_t req, uint16_t val, uin
                        (TRB_DATA << 10) | (in ? (1u << 16) : 0));
     ring_push(&d->ep0.ring, 0, 0, 0, (TRB_STATUS << 10) | (1u << 5) | ((len && in) ? 0 : (1u << 16)));
     ring_doorbell(hc, d->slot, 1);
-    cc = wait_ep(hc, &d->ep0, 2000);
+    cc = wait_ep(hc, d, &d->ep0, 2000);
     if (cc == CC_STALL) {                        /* ধাপ ৩৩ড: অচেনা অনুরোধে STALL — EP0 আবার চালু (Reset EP + dequeue) */
         command(hc, 0, 0, 0, (TRB_RESET_EP << 10) | ((uint32_t)d->slot << 24) | (1u << 16), NULL);
         command(hc, (uint32_t)((d->ep0.ring.phys + d->ep0.ring.enq * 16) | d->ep0.ring.cycle),
@@ -477,7 +532,7 @@ static int transfer(struct usb_dev *d, int dci, uint64_t phys, uint32_t len, uin
     } while (off < len);
     ring_doorbell(d->hc, d->slot, dci | (ep->stream << 16));   /* ৩৬চ: UAS-এ stream নম্বর */
     if (!ms) return 0;                           /* HID: পরে দেখা হবে */
-    return wait_ep(d->hc, ep, ms);
+    return wait_ep(d->hc, d, ep, ms);
 }
 
 /* endpoint আটকে গেলে (STALL): Reset Endpoint + TR Dequeue + CLEAR_FEATURE(HALT) */
@@ -648,7 +703,7 @@ static void bot_reset_recovery(struct usb_dev *d)
     control(d, 0x21, 0xFF, 0, d->iface, 0, NULL);
     clear_halt(d, d->bin, d->bin_addr);
     clear_halt(d, d->bout, d->bout_addr);
-    timer_sleep_ms(50);
+    hid_sleep(d->hc, 50);                        /* ৩৮ঠ */
 }
 
 /* ================= ধাপ ৩৬চ: UAS (USB Attached SCSI) =================
@@ -675,12 +730,12 @@ static int uas_once(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, u
         if (cc == CC_STALL) { d->st_stalls++; return -EIO; }
         if (cc != CC_SUCCESS) return -EIO;
         if (len) {
-            cc = wait_ep(d->hc, &d->ep[ddci], 10000);
+            cc = wait_ep(d->hc, d, &d->ep[ddci], 10000);
             if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
             if (cc == CC_STALL) { d->st_stalls++; return -EIO; }
             if (cc != CC_SUCCESS && cc != CC_SHORT) return -EIO;
         }
-        cc = wait_ep(d->hc, &d->ep[d->ustat], 5000);
+        cc = wait_ep(d->hc, d, &d->ep[d->ustat], 5000);
         if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
         if (cc != CC_SUCCESS && cc != CC_SHORT) return -EIO;
     } else {
@@ -726,13 +781,15 @@ static void uas_reset_recovery(struct usb_dev *d)
     clear_halt(d, d->ustat, d->ustat_addr);
     clear_halt(d, d->bin, d->bin_addr);
     clear_halt(d, d->bout, d->bout_addr);
-    timer_sleep_ms(50);
+    hid_sleep(d->hc, 50);                        /* ৩৮ঠ */
 }
 
 /* transport যেটা চালু — UAS বা Bulk-Only */
 static int msc_once(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len, uint64_t data_phys)
 {
-    return d->uas ? uas_once(d, cdb, cdblen, in, len, data_phys) : bot_once(d, cdb, cdblen, in, len, data_phys);
+    int r = d->uas ? uas_once(d, cdb, cdblen, in, len, data_phys) : bot_once(d, cdb, cdblen, in, len, data_phys);
+    if (r != 0 && d->gone) return -ENODEV;       /* ধাপ ৩৮ঠ: খুলে ফেলা — আবার চেষ্টা বা reset নয় */
+    return r;
 }
 
 static void msc_reset_recovery(struct usb_dev *d)
@@ -753,10 +810,28 @@ static volatile struct {
     uint64_t start_ms;                           /* 0 = কিছু চলছে না */
 } usb_watch;
 
+static int hid_present(void);
 int usb_watch_text(char *out, size_t size)
 {
     uint64_t st = usb_watch.start_ms, now = timer_uptime_ms();
-    if (!st || now < st || now - st < 5000) return 0;
+    if (!st || now < st || now - st < 5000) {
+        int h;
+        /* ধাপ ৩৮ঠ: কোনো controller ৩ s-এর বেশি ধরা (নতুন ডিভাইস চেনানো, ডিস্ক) — বা কিবোর্ড/মাউস
+         * ৩ s সেবা পায়নি। আগে এগুলো দেখা যেত না (task switch চলতে থাকায় "stuck" নয়) */
+        for (h = 0; h < nhc; h++) {
+            uint64_t b = hcs[h].busy_since;
+            if (b && now > b && now - b >= 3000) {
+                ksnprintf(out, size, "USB controller %d busy %u s: %s (its keyboard/mouse wait)", h,
+                          (unsigned)((now - b) / 1000), hcs[h].busy_what);
+                return 1;
+            }
+        }
+        if (hid_last_ms && now > hid_last_ms && now - hid_last_ms >= 3000 && hid_present()) {
+            ksnprintf(out, size, "USB keyboard/mouse not served for %u s", (unsigned)((now - hid_last_ms) / 1000));
+            return 1;
+        }
+        return 0;
+    }
     ksnprintf(out, size, "USB /dev/%s: %s sector %u (%u sectors) waiting %u s, attempt %d",
               usb_watch.dev ? usb_watch.dev : "?", usb_watch.write ? "write" : "read",
               (unsigned)usb_watch.lba, (unsigned)usb_watch.sectors, (unsigned)((now - st) / 1000),
@@ -818,8 +893,8 @@ static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, ui
             }
             if (key == 5) { usb_watch.start_ms = 0; return -EINVAL; }
             if (key == 7) { usb_watch.start_ms = 0; return -EROFS; }
-            if (key == 2) timer_sleep_ms(200);
-            else if (key == 3 || key == 4 || key < 0) timer_sleep_ms(50);
+            if (key == 2) hid_sleep(d->hc, 200);            /* ৩৮ঠ: অপেক্ষাতেও মাউস/কিবোর্ড */
+            else if (key == 3 || key == 4 || key < 0) hid_sleep(d->hc, 50);
             continue;
         }
         /* transport-এর গোলমাল বা সময় পেরোনো */
@@ -856,6 +931,14 @@ static void wl_stat_dump(void);
 static void bta_init_dev(void);                  /* ধাপ ৩৫গ: /dev/btaudio */
 static void bta_stat_dump(void);           /* ধাপ ৩৫ক */
 /* (hid_last_ms, hid_gap_max_ms ধাপ ২৫খ থেকে wait_ep-এর ওপরে) */
+/* ধাপ ৩৮ঠ: কোনো USB কিবোর্ড/মাউস আছে কিনা (hangwatch-এর "সেবা পায়নি" শুধু তখনই) */
+static int hid_present(void)
+{
+    int i;
+    for (i = 0; i < MAX_DEVS; i++)
+        if (devs[i].used && !devs[i].gone && (devs[i].kind == 2 || devs[i].kind == 3) && devs[i].queued) return 1;
+    return 0;
+}
 static void hid_service_hc(struct xhci *hc)
 {
     int i, any = 0;
@@ -887,6 +970,8 @@ static int scsi_rw(struct usb_dev *d, int write, uint64_t lba, uint32_t count, u
     d->st_lock_ns += t1 - t0;
     if (t1 - t0 > d->st_lock_max_ns) d->st_lock_max_ns = t1 - t0;
     msc_busy_hc = hc;                            /* ধাপ ২৫খ: wait_ep-এ HID সেবা চালু */
+    /* ধাপ ৩৮ঠ: ডিস্কের কাজে hc_busy নয় — বড় কপি ঠিকভাবেই ৩ s-এর বেশি ধরে রাখে (মাউস তখন wait_ep-এ
+     * সেবা পায়); একটা কমান্ড ৫ s-এর বেশি হলে usb_watch আগের মতোই দেখায় */
     while (count && !err) {
         uint32_t n = count < max ? count : max;
         uint8_t cdb[10];
@@ -965,13 +1050,15 @@ static int msc_setup(struct usb_dev *d)
         ksnprintf(d->bdev.model, sizeof(d->bdev.model), "%s %s", v, p);
     }
     for (i = 0; i < 20 && !ok; i++) {            /* TEST UNIT READY — কার্ড/ড্রাইভ জেগে উঠতে সময় নেয় */
+        if (d->gone) return -ENODEV;             /* ধাপ ৩৮ঠ: চেনানোর মাঝে খুলে ফেলা */
         memset(cdb, 0, sizeof(cdb));
         if (bot(d, cdb, 6, 0, 0) == 0) { ok = 1; break; }
         memset(cdb, 0, sizeof(cdb));
         cdb[0] = 0x03; cdb[4] = 18;              /* REQUEST SENSE */
         bot(d, cdb, 6, 1, 18);
-        timer_sleep_ms(100);
+        hid_sleep(d->hc, 100);                   /* ৩৮ঠ: অপেক্ষাতেও মাউস/কিবোর্ড */
     }
+    if (d->gone) return -ENODEV;
     memset(cdb, 0, sizeof(cdb));
     cdb[0] = 0x25;                               /* READ CAPACITY(10) */
     if (bot(d, cdb, 10, 1, 8) < 0) return -EIO;
@@ -2924,6 +3011,11 @@ static int enumerate(struct xhci *hc, int port)
 {
     struct usb_dev *d = NULL;
     int r;
+    {                                            /* ধাপ ৩৮ঠ: hangwatch */
+        char w[64];
+        ksnprintf(w, sizeof(w), "setting up a new device on port %d", port);
+        hc_busy(hc, w);
+    }
     if (port_reset(hc, port) < 0) return -EIO;
     r = enumerate_dev(hc, port, NULL, 0, (int)((r32(hc->op, OP_PORTSC(port)) >> 10) & 0xF), &d);
     if (d && d->used) hc->port_dev[port] = d;
@@ -3040,7 +3132,8 @@ static void hub_scan(struct usb_dev *h)
         if (!h->child[p] && !h->child_failed[p]) {
             int sp = 1;
             struct usb_dev *c = NULL;
-            timer_sleep_ms(100);                 /* লাগানোর ঝাঁকুনি থামুক */
+            hid_sleep(h->hc, 100);               /* লাগানোর ঝাঁকুনি থামুক (৩৮ঠ: মাউস/কিবোর্ড চলে) */
+            if (h->gone) return;
             if (hub_port_reset(h, p, &sp) < 0) {
                 h->child_failed[p] = 1;
                 kprintf("[usb] port %s.%d: reset failed\n", pl, p);
@@ -3110,18 +3203,56 @@ static void detach_dev(struct xhci *hc, struct usb_dev *d)
     if (d->kind != 1) d->used = 0;
 }
 
+/* ধাপ ৩৮ঠ: লাগানোর পর সংযোগ ২৫০ ms স্থির থাকলে তবেই চেনানো (আধা-ঢোকানো অবস্থায় শুরু নয়)।
+ * এর মধ্যে আবার নড়লে গোনা নতুন করে, সব মিলিয়ে ২ s-এর বেশি নয় (তখন পরের বারের দেখায়) */
+static int port_stable(struct xhci *hc, uint32_t p)
+{
+    int i, good = 0;
+    for (i = 0; i < 40 && good < 5; i++) {
+        uint32_t v;
+        hid_sleep(hc, 50);
+        v = r32(hc->op, OP_PORTSC(p));
+        if (!(v & PORTSC_CCS)) return 0;
+        if (v & PORTSC_CSC) {
+            w32(hc->op, OP_PORTSC(p), (v & ~(PORTSC_CHANGE | PORTSC_PED)) | PORTSC_CSC);
+            good = 0;
+            continue;
+        }
+        good++;
+    }
+    return good >= 5;
+}
+
 static void scan_ports(struct xhci *hc)
 {
     uint32_t p;
     for (p = 1; p <= hc->max_ports; p++) {
         uint32_t v = r32(hc->op, OP_PORTSC(p));
+        uint64_t now = timer_uptime_ms();
         if (v & PORTSC_CHANGE) w32(hc->op, OP_PORTSC(p), (v & ~(PORTSC_CHANGE | PORTSC_PED)) | (v & PORTSC_CHANGE));
+        /* ধাপ ৩৮ঠ: দুই দেখার মাঝে (৩০০ ms) খুলে আবার লাগানো — CCS তখনো ১ কিন্তু CSC আছে: আগে পুরোনোটা
+         * সরানো (আগে পুরোনো ডিভাইসই থেকে যেত, নতুনটার কমান্ড তার নামে গিয়ে আটকাত) */
+        if ((v & PORTSC_CSC) && (v & PORTSC_CCS) && hc->port_dev[p]) {
+            detach(hc, (int)p);
+            hc->port_failed[p] = 0;
+        }
         if ((v & PORTSC_CCS) && !hc->port_dev[p] && !hc->port_failed[p]) {
-            timer_sleep_ms(50);                  /* লাগানোর ঝাঁকুনি থামুক */
+            if (hc->flap_quiet_until[p] > now) continue;   /* ৩৮ঠ: খুব বেশি আসা-যাওয়া — একটু থামা */
+            if (!booting && !port_stable(hc, p)) continue;  /* ৩৮ঠ: সংযোগ স্থির হোক (বুটে আগেই স্থির) */
             if (enumerate(hc, (int)p) < 0) hc->port_failed[p] = 1;
         } else if (!(v & PORTSC_CCS)) {
             hc->port_failed[p] = 0;
-            if (hc->port_dev[p]) detach(hc, (int)p);
+            if (hc->port_dev[p]) {
+                detach(hc, (int)p);
+                /* ৩৮ঠ: ১০ সেকেন্ডে ৬ বারের বেশি খোলা = সংযোগ ঢিলা — ১০ সেকেন্ড এই পোর্ট উপেক্ষা */
+                if (now - hc->flap_ms[p] > 10000) hc->flaps[p] = 0;
+                hc->flap_ms[p] = now;
+                if (++hc->flaps[p] > 6) {
+                    hc->flaps[p] = 0;
+                    hc->flap_quiet_until[p] = now + 10000;
+                    kprintf("[usb] port %u: the device keeps disconnecting - waiting 10 s (loose plug or cable?)\n", (unsigned)p);
+                }
+            }
         }
     }
     {                                            /* ধাপ ৩৪ক: hub-এর পোর্টগুলো */
@@ -3420,7 +3551,13 @@ static int usbd(void *arg)
             }
             hid_service_hc(hc);                      /* ধাপ ২৫ক: একই কাজ, এক জায়গায় (handle_events সহ) */
             au_service_hc(hc);                       /* ধাপ ৩৩ড: USB অডিও চালু/থামা */
-            if (now - last_scan >= 300) scan_ports(hc);
+            if (now - last_scan >= 300) {
+                hc_busy(hc, "checking the USB ports");   /* ৩৮ঠ: hangwatch */
+                enum_busy_hc = hc;                       /* ৩৮ঠ: চেনানোর অপেক্ষাতেও HID */
+                scan_ports(hc);
+                enum_busy_hc = NULL;
+                hc_idle(hc);
+            }
             xhci_check_irq(hc);                      /* ধাপ ২০ঙ-২ */
             kmutex_unlock(&hc->lock);
         }
@@ -3504,6 +3641,7 @@ int usb_init(void)
     for (i = 0; i < nhc; i++) {
         kmutex_lock(&hcs[i].lock);
         scan_ports(&hcs[i]);
+        hc_idle(&hcs[i]);                        /* ৩৮ঠ: enumerate-এর busy চিহ্ন মোছা */
         kmutex_unlock(&hcs[i].lock);
     }
     booting = 0;

@@ -361,6 +361,35 @@ static struct icon_entry *icache;
 static int icache_n, icache_cap;
 static gfx_surface *icon_spare;                  /* cache বাড়ানো না গেলে শেষ ছবিটা এখানে (পরেরবার ছাড়া হয়) */
 
+/* ধাপ ৩৮ট: আইকন ছোট করা — ঘরের সব পিক্সেলের গড় (box filter, alpha-সহ premultiplied)। আগে nearest
+ * (প্রতি ঘর থেকে একটা পিক্সেল) — ২৫৬px থেকে ২০/২৪px-এ রেখা ভাঙত, আইকন খসখসে দেখাত। */
+static void icon_downscale(gfx_surface *dst, const gfx_surface *src)
+{
+    int dw = dst->w, dh = dst->h, x, y;
+    for (y = 0; y < dh; y++) {
+        int y0 = (int)((long)y * src->h / dh), y1 = (int)((long)(y + 1) * src->h / dh);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (x = 0; x < dw; x++) {
+            int x0 = (int)((long)x * src->w / dw), x1 = (int)((long)(x + 1) * src->w / dw), sx, sy;
+            unsigned long a = 0, r = 0, g = 0, b = 0, n;
+            if (x1 <= x0) x1 = x0 + 1;
+            for (sy = y0; sy < y1; sy++) {
+                const uint32_t *row = src->px + (size_t)sy * src->stride;
+                for (sx = x0; sx < x1; sx++) {
+                    uint32_t c = row[sx], ca = GFX_A(c);
+                    a += ca;
+                    r += ((c >> 16) & 0xFF) * ca;
+                    g += ((c >> 8) & 0xFF) * ca;
+                    b += (c & 0xFF) * ca;
+                }
+            }
+            n = (unsigned long)(x1 - x0) * (unsigned long)(y1 - y0);
+            dst->px[(size_t)y * dst->stride + x] = a ? ((uint32_t)((a + n / 2) / n) << 24) |
+                ((uint32_t)((r + a / 2) / a) << 16) | ((uint32_t)((g + a / 2) / a) << 8) | (uint32_t)((b + a / 2) / a) : 0;
+        }
+    }
+}
+
 static gfx_surface *icon_try(const char *path, int size)
 {
     gfx_surface *img = gfx_load_image(path), *sc;
@@ -374,7 +403,10 @@ static gfx_surface *icon_try(const char *path, int size)
             for (x = 0; x < img->w; x++) img->px[y * img->stride + x] |= 0xFF000000u;
     }
     sc = gfx_surface_new(size, size);
-    if (sc) gfx_blit_scaled(sc, 0, 0, size, size, img);
+    if (sc) {
+        if (img->w > size || img->h > size) icon_downscale(sc, img);   /* ৩৮ট: মসৃণ */
+        else gfx_blit_scaled(sc, 0, 0, size, size, img);
+    }
     gfx_surface_free(img);
     return sc;
 }
