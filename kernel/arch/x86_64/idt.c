@@ -337,6 +337,8 @@ void idt_init(void)
     idt_set_gate_options(EXC_MACHINE_CHECK, IST_MACHINE_CHECK, 0);
 
     idt_register_handler(EXC_BREAKPOINT, breakpoint_handler);
+    /* ধাপ ৩৮ত: ইউজার প্রোগ্রামের int3 (debugger-এর breakpoint) — DPL 3 না হলে #GP হতো */
+    idt_set_gate_options(EXC_BREAKPOINT, 0, 3);
 
     ptr.limit = sizeof(idt) - 1;
     ptr.base  = (uint64_t)(uintptr_t)idt;

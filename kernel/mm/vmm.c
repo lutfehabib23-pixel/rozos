@@ -829,6 +829,72 @@ int vmm_cow_break(struct vmm_space *sp, uint64_t va)
     return 1;
 }
 
+/* ধাপ ৩৮ত: ptrace-এর PEEK/POKE — অন্য প্রসেসের (থামানো) মেমোরি পড়া/লেখা, HHDM দিয়ে, পেজ পেরিয়েও।
+ * লেখায় শুধু-পড়া পেজেও লেখা যায় (debugger breakpoint বসায় কোডে)। fork-এ ভাগ হওয়া (COW) ফ্রেমে
+ * সরাসরি লিখলে অন্য প্রসেসও বদলাত — তাই আগে এই প্রসেসের নিজস্ব কপি (ফ্ল্যাগ একই থাকে: কোড শুধু-পড়াই)।
+ * ফেরত 0, -1 = ম্যাপ নেই / ইউজার পেজ নয়, -2 = মেমোরি নেই। ডাকা জায়গা প্রসেসের mm_lock ধরে। */
+static int ptrace_private(struct vmm_space *sp, uint64_t va, uint64_t **pte)
+{
+    uint64_t *pml4, *pdpt, *pd, *pt, e, phys, np, fn, fl;
+    unsigned i;
+    int shared;
+    pml4 = table_virt(sp->pml4_phys);
+    if (!(pdpt = next_table(pml4, idx(va, 39), 0, 0))) return -1;
+    if (!(pd   = next_table(pdpt, idx(va, 30), 0, 0))) return -1;
+    if (!(pt   = next_table(pd,   idx(va, 21), 0, 0))) return -1;
+    i = idx(va, 12);
+    e = pt[i];
+    if (!(e & PTE_PRESENT) || !(e & PTE_USER)) return -1;
+    *pte = &pt[i];
+    if (!(e & PTE_COW)) return 0;                  /* নিজস্ব (বা ইচ্ছা করে ভাগ করা shm) — সরাসরি */
+    if (e & PTE_COWW) {                            /* লেখা-যোগ্য COW: সাধারণ পথ */
+        return vmm_cow_break(sp, va) < 0 ? -2 : 0;
+    }
+    phys = e & PTE_ADDR_MASK;
+    fn = phys / VMM_PAGE_SIZE;
+    fl = spin_lock_irqsave(&cow_lock);
+    shared = cow_cnt && fn < cow_frames && cow_cnt[fn] > 1;
+    spin_unlock_irqrestore(&cow_lock, fl);
+    if (!shared) {                                 /* একাই — শুধু চিহ্ন সরানো */
+        cow_put(phys);
+        pt[i] = e & ~(PTE_COW | PTE_COWW);
+        return 0;
+    }
+    np = pmm_alloc_page();
+    if (!np) return -2;
+    memcpy(table_virt(np), table_virt(phys), VMM_PAGE_SIZE);
+    if (cow_put(phys)) pmm_free_page(phys);
+    pt[i] = np | (e & ~(PTE_ADDR_MASK | PTE_COW | PTE_COWW));   /* শুধু-পড়া থাকে */
+    invlpg(va & ~(VMM_PAGE_SIZE - 1));
+    shootdown_if_on_ap(sp, va & ~(VMM_PAGE_SIZE - 1));
+    cow_st_copies++;
+    return 0;
+}
+
+int vmm_ptrace_rw(struct vmm_space *sp, uint64_t va, void *buf, size_t len, int write)
+{
+    uint8_t *b = (uint8_t *)buf;
+    if (!sp || va >= VMM_USER_TOP || len > VMM_USER_TOP - va) return -1;
+    while (len) {
+        uint64_t off = va & (VMM_PAGE_SIZE - 1), n = VMM_PAGE_SIZE - off, phys;
+        uint32_t fl;
+        if (n > len) n = len;
+        if (write) {
+            uint64_t *pte;
+            int r = ptrace_private(sp, va & ~(VMM_PAGE_SIZE - 1), &pte);
+            if (r < 0) return r;
+            memcpy((uint8_t *)table_virt(*pte & PTE_ADDR_MASK) + off, b, n);
+        } else {
+            if (!vmm_query(sp, va, &phys, &fl) || !(fl & VMM_USER)) return -1;
+            memcpy(b, (const uint8_t *)table_virt(phys & ~(uint64_t)(VMM_PAGE_SIZE - 1)) + off, n);
+        }
+        va += n;
+        b += n;
+        len -= n;
+    }
+    return 0;
+}
+
 /* ধাপ ১৯চ: প্রসেসের ইউজার-অর্ধেকে কয়টা পেজ ম্যাপ করা (Settings-এর প্রসেস তালিকার "memory") */
 uint64_t vmm_user_pages(struct vmm_space *sp)
 {

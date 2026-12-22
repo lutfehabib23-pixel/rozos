@@ -12,6 +12,8 @@ TCC (TinyCC, mob branch) runs inside rozOS and makes rozOS programs.
   `tcc -run file.c args`      compile in memory and run at once
   `tcc -E file.c`             only run the preprocessor
   `tcc -Wall -g -O`           warnings, debug info (no real optimizer)
+                              (phase 38q: -g writes DWARF 5 for [[rozdbg]];
+                              -gstabs gives the old stabs format)
   `tcc -v`                    version
 
 == Where things are ==

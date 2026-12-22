@@ -312,6 +312,18 @@ void proc_signal_deliver(struct interrupt_frame *f)
     }
     sig = lowest_bit(ready) + 1;
     p->sigpending &= ~BIT(sig);
+    /* ধাপ ৩৮ত: debugger-এর অধীনে — পৌঁছানোর আগে থামা; debugger ঠিক করে কোন signal (বা কিছু না) যাবে */
+    if (p->traced && sig != SIGKILL) {
+        sig = ptrace_signal_stop(p, f, sig);
+        if (p->killed) die(p, p->killed);
+        if (!sig) {
+            if (p->have_saved_mask) {
+                p->sigmask = p->saved_sigmask;
+                p->have_saved_mask = 0;
+            }
+            return;
+        }
+    }
     a = p->sigact[sig - 1];
 
     if (a.handler == SIG_IGN_H || (a.handler == SIG_DFL_H && default_ignored(sig))) {

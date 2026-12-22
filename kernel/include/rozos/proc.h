@@ -121,8 +121,27 @@ struct process {
     /* ধাপ ৩৭প: অগ্রাধিকার (Linux-এর nice: −২০ … ১৯) — < 0 উঁচু (ডেস্কটপ, শব্দ), 0 সাধারণ, > 0 নিচু (কম্পাইল)।
      * nice_auto = নাম দেখে কার্নেল বসিয়েছে (exec-এ অন্য প্রোগ্রাম হলে আবার 0); setpriority দিলে 0 (থেকে যায়) */
     int nice, nice_auto;
+    /* ---- ধাপ ৩৮ত: ptrace (kernel/proc/ptrace.c) — মা debugger ---- */
+    int traced;                     /* মা (ppid) এই প্রসেস ধরে আছে */
+    int pt_options;                 /* PTRACE_O_* (এখন শুধু EXITKILL) */
+    volatile int pt_stopped;        /* ptrace-stop: থেমে আছে, মা ছাড়বে */
+    int pt_reported;                /* wait4 এই থামা মা-কে জানিয়েছে */
+    int pt_stopsig, pt_sigcode;     /* কোন signal-এ, siginfo-র code */
+    int pt_resume_sig;              /* CONT/STEP-এর data — যে signal আসলে পৌঁছাবে */
+    int pt_step;                    /* single-step চলছে (TF) */
+    uint64_t pt_addr;               /* siginfo-র addr (breakpoint-এর পরের rip, ফল্টের ঠিকানা) */
+    struct interrupt_frame *pt_frame;   /* থামা থ্রেডের ইউজার ফ্রেম (তার কার্নেল-স্ট্যাকে) */
+    struct thread *pt_thread;       /* থামা থ্রেড */
 };
 int proc_prio_class(const struct process *p);   /* ধাপ ৩৭প: 0 উঁচু, 1 সাধারণ, 2 নিচু */
+/* ধাপ ৩৮ত: ptrace (ptrace.c) */
+void ptrace_init(void);
+int  ptrace_signal_stop(struct process *p, struct interrupt_frame *f, int sig);
+void ptrace_trap(struct process *p, struct interrupt_frame *f);
+void ptrace_exec(struct process *p);
+void ptrace_parent_gone(struct process *c);
+int  ptrace_wait_report(struct process *c, int *status);
+void proc_wake_wait4_all(struct process *p);
 
 void proc_init(void);
 

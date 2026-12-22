@@ -29,6 +29,8 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/wait.h>
+#include <sys/ptrace.h>
+#include <sys/user.h>
 #include <sys/mman.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -2446,6 +2448,8 @@ static void test_phase37a(void);
 static void test_phase37b(void);
 static void test_phase37d(void);
 static void test_phase38n(void);
+static void test_phase38p(void);
+static void test_phase38q(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2750,8 +2754,116 @@ int main(int argc, char **argv)
     test_phase37b();                             /* ধাপ ৩৭খ */
     test_phase37d();                             /* ধাপ ৩৭ঘ */
     test_phase38n();                             /* ধাপ ৩৮ঢ: Hardware Information */
+    test_phase38p();                             /* ধাপ ৩৮ত: ptrace */
+    test_phase38q();                             /* ধাপ ৩৮থ: rozdbg */
     printf("systest: %d passed, %d failed\n", passed, failed);
     return failed;
+}
+
+/* ধাপ ৩৮থ: rozdbg — tcc -g দিয়ে বানানো প্রোগ্রাম, কমান্ড ফাইল থেকে: breakpoint, args, finish, locals,
+ * print struct/array, next, শেষ পর্যন্ত */
+static void test_phase38q(void)
+{
+    static const char *src =
+        "struct pt { int x, y; };\n"
+        "static int add(int a, int b) {\n"
+        "    int s = a + b;\n"
+        "    return s;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    struct pt p = { 4, 9 };\n"
+        "    int arr[3] = { 5, 6, 7 };\n"
+        "    int r = add(2, 3);\n"
+        "    r = r + arr[2] - 5;\n"
+        "    return r + p.x - 4;\n"
+        "}\n";
+    char buf[4096], *tcc[] = { "tcc", "-g", "/tmp/dbgt.c", "-o", "/tmp/dbgt", NULL };
+    FILE *f;
+    size_t n;
+    int st = 0;
+    if (access("/bin/tcc", X_OK) != 0 || access("/bin/rozdbg", X_OK) != 0) {
+        check(0, "rozdbg: /bin/tcc and /bin/rozdbg are installed");
+        return;
+    }
+    f = fopen("/tmp/dbgt.c", "w");
+    if (f) { fputs(src, f); fclose(f); }
+    check(run("/bin/tcc", tcc, &st) > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0, "rozdbg: tcc -g builds the test program");
+    f = fopen("/tmp/dbgc", "w");
+    if (f) {
+        fputs("break add\nrun\nargs\nbt\nfinish\nnext\nlocals\nprint p.y\nprint arr[1]\ncontinue\nquit\n", f);
+        fclose(f);
+    }
+    system("/bin/rozdbg /tmp/dbgt < /tmp/dbgc > /tmp/dbgo 2>&1");
+    f = fopen("/tmp/dbgo", "r");
+    n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+    if (f) fclose(f);
+    buf[n] = '\0';
+    check(strstr(buf, "Breakpoint 1, add () at dbgt.c:3") != NULL, "rozdbg: stops at the breakpoint in add (after the prologue)");
+    check(strstr(buf, "a = 2") && strstr(buf, "b = 3"), "rozdbg: shows the arguments");
+    check(strstr(buf, "#1  main () at dbgt.c:9") != NULL, "rozdbg: call stack (bt)");
+    check(strstr(buf, "value returned in rax: 5") != NULL, "rozdbg: finish returns to main with the value");
+    check(strstr(buf, "p = {x = 4, y = 9}") && strstr(buf, "arr = {5, 6, 7}"), "rozdbg: locals with a struct and an array");
+    check(strstr(buf, "p.y = (int) 9") && strstr(buf, "arr[1] = (int) 6"), "rozdbg: print member and element");
+    check(strstr(buf, "[Program exited with code 7]") != NULL, "rozdbg: continue runs to the end (exit code 7)");
+}
+
+/* ধাপ ৩৮ত: ptrace — int3-এ থামা, রেজিস্টার, PEEK/POKE (fork-এর ভাগ করা পেজে মা বদলায় না),
+ * single-step, CONT, execve-র পরে থামা, অন্যের প্রসেস ধরা যায় না */
+static volatile long pt_var = 5;
+static int pt_dummy(int x) { return x * 3 + 1; }
+
+static void test_phase38p(void)
+{
+    struct user_regs_struct r1, r2;
+    siginfo_t si;
+    int st = 0, ok;
+    long v, code0;
+    pid_t pid = fork();
+    if (pid == 0) {
+        ptrace(PTRACE_TRACEME, 0, 0, 0);
+        __asm__ __volatile__("int3");
+        _exit((int)pt_var);
+    }
+    ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTRAP;
+    check(ok, "ptrace: child stops at int3 with SIGTRAP");
+    if (!ok) { if (pid > 0) { kill(pid, SIGKILL); waitpid(pid, &st, 0); } return; }
+    memset(&si, 0, sizeof(si));
+    check(ptrace(PTRACE_GETREGS, pid, 0, &r1) == 0 && r1.rip > 0x400000 &&
+          ptrace(PTRACE_GETSIGINFO, pid, 0, &si) == 0 && si.si_code == TRAP_BRKPT, "ptrace: GETREGS and GETSIGINFO (TRAP_BRKPT)");
+    errno = 0;
+    v = ptrace(PTRACE_PEEKDATA, pid, (void *)&pt_var, 0);
+    check(v == 5 && errno == 0 && ptrace(PTRACE_POKEDATA, pid, (void *)&pt_var, (void *)42L) == 0 && pt_var == 5,
+          "ptrace: PEEKDATA/POKEDATA (the parent's copy stays)");
+    code0 = *(volatile long *)(void *)pt_dummy;
+    errno = 0;
+    v = ptrace(PTRACE_PEEKTEXT, pid, (void *)pt_dummy, 0);
+    check(v == code0 && ptrace(PTRACE_POKETEXT, pid, (void *)pt_dummy, (void *)(code0 ^ 0xFF)) == 0 &&
+          ptrace(PTRACE_PEEKTEXT, pid, (void *)pt_dummy, 0) == (code0 ^ 0xFF) &&
+          *(volatile long *)(void *)pt_dummy == code0 && pt_dummy(2) == 7,
+          "ptrace: POKETEXT into shared code makes a private copy");
+    ptrace(PTRACE_POKETEXT, pid, (void *)pt_dummy, (void *)code0);
+    memset(&si, 0, sizeof(si));
+    ok = ptrace(PTRACE_SINGLESTEP, pid, 0, 0) == 0 && waitpid(pid, &st, 0) == pid && WIFSTOPPED(st) &&
+         WSTOPSIG(st) == SIGTRAP && ptrace(PTRACE_GETSIGINFO, pid, 0, &si) == 0 && si.si_code == TRAP_TRACE &&
+         ptrace(PTRACE_GETREGS, pid, 0, &r2) == 0 && r2.rip != r1.rip;
+    check(ok, "ptrace: SINGLESTEP moves one instruction (TRAP_TRACE)");
+    ok = ptrace(PTRACE_CONT, pid, 0, 0) == 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 42;
+    check(ok, "ptrace: CONT, the child sees the poked value (exit 42)");
+    if (!ok) { kill(pid, SIGKILL); waitpid(pid, &st, 0); }
+    pid = fork();
+    if (pid == 0) {
+        char *a[] = { "hello", NULL };
+        ptrace(PTRACE_TRACEME, 0, 0, 0);
+        execv("/bin/hello", a);
+        _exit(99);
+    }
+    ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTRAP &&
+         ptrace(PTRACE_GETREGS, pid, 0, &r1) == 0 && ptrace(PTRACE_CONT, pid, 0, 0) == 0 &&
+         waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 7;
+    check(ok, "ptrace: stops after execve, then runs the new program");
+    if (!ok && pid > 0) { kill(pid, SIGKILL); waitpid(pid, &st, 0); }
+    errno = 0;
+    check(ptrace(PTRACE_ATTACH, 1, 0, 0) == -1 && errno == EPERM, "ptrace: cannot attach to a process that is not our child");
 }
 
 /* ধাপ ৩৮ঢ: Hardware Information — নিজের self-test (বানানো SMBIOS/EDID সহ), তালিকা আর লাইসেন্স,

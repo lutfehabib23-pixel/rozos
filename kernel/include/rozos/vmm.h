@@ -76,6 +76,8 @@ int vmm_clone_user_cow(struct vmm_space *dst, struct vmm_space *src);
 /* লেখার ফল্টে: 1 = এখন লেখা যায় (কপি বা একাই), 0 = COW-লেখার পেজ নয়, -1 = মেমোরি নেই।
  * ডাকা জায়গা প্রসেসের mm_lock ধরে */
 int vmm_cow_break(struct vmm_space *sp, uint64_t va);
+/* ধাপ ৩৮ত: ptrace PEEK/POKE — অন্য প্রসেসের মেমোরি (লেখায় ভাগ করা পেজ আগে নিজস্ব কপি); 0 / -1 নেই / -2 মেমোরি নেই */
+int vmm_ptrace_rw(struct vmm_space *sp, uint64_t va, void *buf, size_t len, int write);
 /* বুটে একবার (heap_init-এর পরে): গণনার টেবিল; `nocow` দিলে বন্ধ (fork আগের মতো পুরো কপি) */
 void vmm_cow_init(int enable);
 int  vmm_cow_enabled(void);

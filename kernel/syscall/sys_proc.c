@@ -256,7 +256,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.38.13-phase38o", "phase38o", "x86_64", "(none)"
+        "rozOS", "rozos", "0.38.15-phase38q", "phase38q", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -681,5 +681,6 @@ void sys_proc_register(void)
     syscall_register(309, sys_getcpu, "getcpu");
     syscall_register(512, sys_rozos_sysstat, "rozos_sysstat");      /* ধাপ ২০গ */
     proc_signal_init();                          /* ধাপ ১৬খ-১: rt_sigaction … sigaltstack, alarm */
+    ptrace_init();                               /* ধাপ ৩৮ত: debugger (rozdbg) */
     futex_init();                                /* ধাপ ১৬খ-২ */
 }

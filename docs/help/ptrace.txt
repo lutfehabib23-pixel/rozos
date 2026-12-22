@@ -1,0 +1,56 @@
+# ptrace - let one program stop and look inside another (phase 38p)
+The kernel part of a debugger. The next phases build `rozdbg` (a debugger
+for the terminal) and debugging in Code (F9 breakpoint, F5, F10, F11) on it.
+For your own programs: #include <sys/ptrace.h> and <sys/user.h>.
+
+== Who may trace whom ==
+  Only a parent its own child:
+    the child calls  ptrace(PTRACE_TRACEME, 0, 0, 0)  and then usually
+    execve()s the program to debug, or
+    the parent calls ptrace(PTRACE_ATTACH, pid, 0, 0) on its own child.
+  Other people's processes, init and the desktop cannot be traced (EPERM).
+
+== When a traced program stops ==
+  Every signal it would get stops it first (SIGKILL never does). The parent
+  sees it with waitpid(): WIFSTOPPED(st), WSTOPSIG(st) = the signal.
+    int3 (a breakpoint)  SIGTRAP, si_code TRAP_BRKPT; rip is the byte after
+                         the int3 (put the old byte back, rip - 1, go on)
+    one step done        SIGTRAP, si_code TRAP_TRACE
+    after execve         SIGTRAP, before the first instruction of the program
+    PTRACE_ATTACH        SIGSTOP
+  Without a debugger an int3 now ends the program with SIGTRAP (before
+  phase 38p it was SIGSEGV).
+
+== Requests (Linux numbers) ==
+  PTRACE_PEEKTEXT/PEEKDATA  read 8 bytes (the value is the return value:
+                            set errno = 0 first, -1 can be real data)
+  PTRACE_POKETEXT/POKEDATA  write 8 bytes - also into code (breakpoints).
+                            A page shared with another process after fork
+                            is copied first, so only the traced one changes
+  PTRACE_PEEKUSER           one register by offset in struct user_regs_struct
+  PTRACE_GETREGS/SETREGS    all registers (struct user_regs_struct); cs, ss
+                            and fs_base cannot be changed
+  PTRACE_GETSIGINFO         why it stopped: si_signo, si_code, si_addr
+  PTRACE_CONT, data = sig   go on; sig = the signal it really gets (0 = none)
+  PTRACE_SINGLESTEP         run one instruction, then stop again
+  PTRACE_KILL               end it
+  PTRACE_DETACH, data = sig stop tracing; it runs on by itself
+  PTRACE_SETOPTIONS         PTRACE_O_EXITKILL: if the debugger ends, the
+                            program ends too (otherwise it is let go)
+
+== Small example ==
+  pid_t pid = fork();
+  if (pid == 0) { ptrace(PTRACE_TRACEME, 0, 0, 0); execl("./prog", "prog", NULL); _exit(1); }
+  waitpid(pid, &st, 0);                     /* stopped after execve */
+  struct user_regs_struct r;
+  ptrace(PTRACE_GETREGS, pid, 0, &r);       /* r.rip = the entry point */
+  ptrace(PTRACE_CONT, pid, 0, 0);
+  waitpid(pid, &st, 0);                     /* exited, or stopped again */
+
+== Not yet ==
+  Only the thread that got the signal stops (other threads run on);
+  PTRACE_SYSCALL, SEIZE/INTERRUPT, fork/exec events and hardware
+  watchpoints (debug registers) are not there yet. After stepping over a
+  `syscall` instruction the next stop can be one instruction later.
+
+See also: help signals, help processes

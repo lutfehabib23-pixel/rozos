@@ -872,6 +872,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
 
     user_frame(frame, img.entry, rsp);
     proc_signal_exec(p);                         /* ধাপ ১৬খ-১: ধরা signal ডিফল্টে ফেরে */
+    ptrace_exec(p);                              /* ধাপ ৩৮ত: debugger-এর অধীনে — প্রথম নির্দেশের আগে থামা */
     sched_set_fs_base(0);
     sched_fpu_load(sched_fpu_initial_state());
     return 0;
@@ -886,6 +887,12 @@ static void wake_wait4(struct thread *t, void *arg)
     if (t->in_wait4 && t->state == THREAD_BLOCKED) {
         t->state = THREAD_READY;
     }
+}
+
+/* ধাপ ৩৮ত: ptrace.c — সন্তান থামলে মা-র সব wait4-এর থ্রেড জাগানো */
+void proc_wake_wait4_all(struct process *p)
+{
+    sched_for_each_proc_thread(p, wake_wait4, NULL);
 }
 
 void proc_exit(int code, int sig)
@@ -913,6 +920,7 @@ void proc_exit(int code, int sig)
     for (i = 0; i < PROC_MAX; i++) {
         struct process *c = procs[i];
         if (c && c->ppid == p->pid) {
+            ptrace_parent_gone(c);               /* ধাপ ৩৮ত: debugger চলে গেল — ছেড়ে দেওয়া (বা EXITKILL) */
             c->ppid = 0;
             if (c->state == PROC_ZOMBIE && !c->thread) {
                 proc_free(c);
@@ -974,6 +982,16 @@ int64_t proc_wait4(int pid, int *ustatus, int options)
                 continue;
             }
             found = 1;
+            {                                    /* ধাপ ৩৮ত: debugger-এর সন্তান থেমেছে (WIFSTOPPED) */
+                int st;
+                if (c->state != PROC_ZOMBIE && ptrace_wait_report(c, &st)) {
+                    if (ustatus && copy_to_user(ustatus, &st, sizeof(st)) < 0) {
+                        c->pt_reported = 0;
+                        return -EFAULT;
+                    }
+                    return c->pid;
+                }
+            }
             if (c->state == PROC_ZOMBIE) {
                 int status = encode_status(c), cpid = c->pid;
                 if (ustatus && copy_to_user(ustatus, &status, sizeof(status)) < 0) {
@@ -1153,7 +1171,11 @@ int proc_user_fault(struct interrupt_frame *f)
     }
     switch (f->vector) {
     case EXC_BREAKPOINT:
-        return 0;                                /* idt.c-র breakpoint হ্যান্ডলার */
+    case EXC_DEBUG:
+        /* ধাপ ৩৮ত: int3 / single-step → SIGTRAP (debugger থাকলে সেখানে থামে; না থাকলে Linux-এর মতো শেষ)।
+         * আগে ইউজারের int3 #GP হয়ে SIGSEGV হতো (gate DPL 0) — এখন gate DPL 3 */
+        ptrace_trap(p, f);
+        return 1;
     case EXC_DIVIDE_ERROR:
     case EXC_X87_FP:
     case EXC_SIMD_FP:

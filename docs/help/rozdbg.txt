@@ -1,0 +1,61 @@
+# rozdbg - find mistakes in your C program: stop it, look inside, go on step by step
+Phase 38q. Debugging inside Code (F9 breakpoint, F5, F10, F11) comes next and uses
+rozdbg underneath.
+
+== 1. Build with debug information, without optimizing ==
+  tcc -g prog.c -o prog          (since phase 38q tcc -g writes DWARF 5)
+  gcc -g -O0 prog.c -o prog      (gcc from the package)
+  Without -g rozdbg only knows function names.
+
+== 2. Start ==
+  rozdbg ./prog [arguments]
+  (rozdbg) break main            stop at the start of main
+  (rozdbg) run                   start the program
+
+== Commands (short form in brackets) ==
+  run [args]        (r)    start (again), with new arguments if given
+  break WHERE       (b)    WHERE = main   add   prog.c:42   42   *0x401234
+                           a line without code: the next line that has code
+  tbreak WHERE             stop there only once
+  delete [N]        (d)    remove breakpoint N (no N: all)
+  info breakpoints  (i b)  list them, with how often each was hit
+  continue          (c)    go on to the next breakpoint (or the end)
+  next              (n)    next line; a called function runs through
+  step              (s)    next line; goes into a called function
+  finish            (fin)  run until this function returns (shows rax)
+  bt                       the call stack: which function called which
+  up / down / frame N      look at the variables of a caller
+  print EXPR        (p)    x   p.x   ptr->next->v   arr[3]   *ptr   name
+                           char * and char[] are shown as text too
+  locals / args            all local variables / the arguments
+  info registers    (i r)  the CPU registers
+  list [N]          (l)    10 lines of source around the current one (or N)
+  kill                     end the program        quit (q)  leave rozdbg
+
+== When the program crashes ==
+  rozdbg stops it where it happened: "Program received SIGSEGV (bad memory
+  access) at crash () at prog.c:9". Then bt, print, locals show why.
+  continue passes the signal on (the program ends), kill ends it.
+  Ctrl+C stops the program (not rozdbg) - continue goes on.
+
+== How it works ==
+  rozdbg starts the program under ptrace (help ptrace), puts an int3 at
+  each breakpoint (only while the program runs; the code is clean when it
+  stops), reads the line table and the variables from DWARF (.debug_line,
+  .debug_info) and walks the call stack through rbp (tcc and gcc -O0 keep
+  it). Source: /usr/src/... is not needed; the file named in the debug
+  information is opened to show lines.
+
+== For other programs: rozdbg --mi ==
+  One line per event, fields separated by a tab:
+  @ready  @breakpoint  @running  @stopped (reason=breakpoint|step|signal,
+  file, line, func)  @var (kind, name, type, value)  @value  @frame
+  @returned  @exited (code or signal)  @ok  @error (msg).
+
+== Not yet ==
+  Watchpoints (stop when a variable changes), conditions on breakpoints,
+  changing variables, programs with several threads (only the thread that
+  stopped is stopped), optimized code (-O2: variables may be "optimized
+  out" or wrong).
+
+See also: help ptrace, help tcc, help code
