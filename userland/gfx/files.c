@@ -469,8 +469,8 @@ static void read_pc(void)
         const char *kk;
         if (sscanf(line, "%31s %95s %15s %15s %47[^\n]", dev, mp, fs, kind, label) < 3 || strncmp(mp, "/mnt/", 5)) continue;
         kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
-        if (strcmp(label, "-")) snprintf(nm, sizeof(nm), "%s (%s)", label, mp + 5);
-        else snprintf(nm, sizeof(nm), "%s %s (%s)", kk, mp + 5, fs);
+        (void)kk;
+        ui_disk_name(dev, mp, fs, kind, label, nm, sizeof(nm));   /* ধাপ ৩৮ড: "JetFlash Transcend 4GB (USB)" */
         pc_add(mp, nm, !strcmp(kind, "usb") ? "drive-usb" : "drive", !strcmp(kind, "usb") ? "USB drive" : "Local disk");
     }
 }
@@ -3423,8 +3423,8 @@ static void frame(void)
                     /* ধাপ ২৪ঘ: নাম থাকলে নাম ("My Passport"), নইলে ধরন; পাশে USB/NVMe/SATA */
                     kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
                     snprintf(dpath[nd], sizeof(dpath[nd]), "%s", mp);
-                    if (strcmp(label, "-")) snprintf(dlabel[nd], sizeof(dlabel[nd]), "%s (%s)", label, kk);
-                    else snprintf(dlabel[nd], sizeof(dlabel[nd]), "%s %s (%s)", kk, mp + 5, fs);
+                    (void)kk;                    /* ধাপ ৩৮ড: নাম ui_disk_name থেকে (USB-তে মডেল) */
+                    ui_disk_name(dev, mp, fs, kind, label, dlabel[nd], sizeof(dlabel[nd]));
                     nd++;
                 }
             }

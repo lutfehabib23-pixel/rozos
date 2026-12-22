@@ -8,6 +8,9 @@ Also: the Files icon on the desktop, or Start > System.
   by themselves (within 1-2 s), and a message appears at the top right.
 - If the drive you are looking at is pulled out, Files goes back to This PC
   ("/mnt/usb was removed").
+- Phase 38m: a USB drive with a name shows it ("PENTEST (USB)"); one without
+  a name shows its model ("JetFlash Transcend 4GB (USB)") - in This PC, the
+  left panel and the "USB drive connected" message.
 
 == Phase 38k ==
 - This PC (left panel) opens a page with every disk - rozOS (/) and the

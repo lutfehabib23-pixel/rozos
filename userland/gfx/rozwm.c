@@ -3139,7 +3139,11 @@ static void usb_mount_watch(void)
         if (!strncmp(mp, "/mnt/", 5) && cl + strlen(mp) + 2 < sizeof(cur)) {
             cl += (size_t)snprintf(cur + cl, sizeof(cur) - cl, "%s\n", mp);
             if (primed && !strstr(prev, mp))
-                snprintf(msg, sizeof(msg), "USB drive connected: %s - %s (Files > This PC)", strcmp(label, "-") ? label : dev, mp);
+            {
+                char nm[96];                     /* ধাপ ৩৮ড: "JetFlash Transcend 4GB (USB)" */
+                ui_disk_name(dev, mp, fs, kind, label, nm, sizeof(nm));
+                snprintf(msg, sizeof(msg), "USB drive connected: %s - %s (Files > This PC)", nm, mp);
+            }
         }
     }
     if (primed && !msg[0]) {                     /* কোনটা চলে গেল */

@@ -68,6 +68,13 @@ int bootinfo_save(void)
     if (dt) {
         info.boot_unix_time = dt->timestamp;
     }
+    if (limine_smbios_req.response) {
+        /* rsdp-র মতোই: base revision 3-এ ফিজিক্যাল, আগেরগুলোতে HHDM ভার্চুয়াল */
+        struct limine_smbios_response *sm = limine_smbios_req.response;
+        uint64_t a = (uint64_t)(uintptr_t)sm->entry_32, b = (uint64_t)(uintptr_t)sm->entry_64;
+        if (a) info.smbios32_phys = (a >= info.hhdm_offset) ? a - info.hhdm_offset : a;
+        if (b) info.smbios64_phys = (b >= info.hhdm_offset) ? b - info.hhdm_offset : b;
+    }
 
     for (i = 0; i < mm->entry_count; i++) {
         struct limine_memmap_entry *e = mm->entries[i];

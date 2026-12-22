@@ -1,6 +1,7 @@
 /* rozOS — rozui (ধাপ ১৪, ১৪খ), rozui.h দেখুন */
 
 #include <string.h>
+#include <strings.h>                         /* ধাপ ৩৮ড: strcasecmp */
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -12,6 +13,7 @@
 #include "rozglyph.h"                       /* ধাপ ৩৬ঙ: Windows 11-ধাঁচের ডান-ক্লিক মেনু */
 #include "rozui.h"
 #include "rozbn.h"
+#include <rozos.h>                           /* ধাপ ৩৮ড: rozos_diskctl (ডিস্কের মডেল) */
 
 /* ধাপ ১৪খ: ব্যবহারকারীর থিম — Ebony, Obsidian, Black, Dark Charcoal, Onyx, Jet Black,
  * White, Grey (আগের ধাপ ১৪ক-এর রং ছিল ওয়ালপেপার থেকে: #282C35 / #0D031B) */
@@ -2517,4 +2519,33 @@ int ui_trash_count(void)
     while ((e = readdir(dd))) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) n++;
     closedir(dd);
     return n;
+}
+
+/* ধাপ ৩৮ড: ডিস্কের দেখানোর নাম (rozui.h দেখুন) */
+void ui_disk_name(const char *dev, const char *mp, const char *fs, const char *kind, const char *label, char *out, size_t n)
+{
+    const char *kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
+    const char *tail = !strncmp(mp, "/mnt/", 5) ? mp + 5 : mp;
+    if (!n) return;
+    if (label && label[0] && strcmp(label, "-") && strcasecmp(label, "NO NAME")) {   /* FAT-এর ফাঁকা নাম "NO NAME" = নাম নেই */
+        snprintf(out, n, "%s (%s)", label, kk);
+        return;
+    }
+    if (!strcmp(kind, "usb")) {
+        static struct rozos_diskinfo di[64];
+        long k, c = rozos_diskctl(ROZOS_DISK_LIST, NULL, di, sizeof(di));
+        for (k = 0; k < c && k < 64; k++) {
+            if (!strcmp(di[k].name, dev) && di[k].model[0]) {
+                char m[48];
+                int e;
+                snprintf(m, sizeof(m), "%s", di[k].model);
+                for (e = (int)strlen(m) - 1; e >= 0 && m[e] == ' '; e--) m[e] = '\0';
+                if (m[0]) {
+                    snprintf(out, n, "%s (USB)", m);
+                    return;
+                }
+            }
+        }
+    }
+    snprintf(out, n, "%s %s (%s)", kk, tail, fs);
 }

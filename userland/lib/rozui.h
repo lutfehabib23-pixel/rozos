@@ -237,6 +237,11 @@ int ui_caption(ui_ctx *u, int drag_x, int drag_w, int y, int h);
  * ui_assoc_ext: পথ থেকে ছোট-হাতের ".ext" (না থাকলে "") */
 int ui_assoc_get(const char *path, char *prog, int n);
 int ui_assoc_set(const char *ext, const char *prog);
+
+/* ধাপ ৩৮ড: ডিস্কের দেখানোর নাম (Files-এর This PC/বাঁ তালিকা, rozwm-এর USB বার্তা) — rozos_mounts-এর এক
+ * লাইনের অংশ থেকে: নাম (label) থাকলে "PENTEST (USB)"; USB-তে নাম না থাকলে মডেল "JetFlash Transcend 4GB (USB)";
+ * নইলে আগের মতো "NVMe nvmea3 (ntfs)" */
+void ui_disk_name(const char *dev, const char *mp, const char *fs, const char *kind, const char *label, char *out, size_t n);
 void ui_assoc_ext(const char *path, char *ext, int n);
 
 /* ---------- সাহায্য (ধাপ ১৪খ) ---------- */

@@ -366,6 +366,7 @@ static int setup(struct nvme_ctrl *c, struct pci_device *d)
     c->bdev.ops = &nvme_ops;
     c->bdev.driver_data = c;
     if (!c->bdev.model[0]) strcpy(c->bdev.model, "NVMe SSD");
+    c->bdev.rotation = 1;                        /* ধাপ ৩৮ঢ: NVMe সবসময় solid-state */
     if (block_register(&c->bdev, "nvme") < 0) return -ENOMEM;
     return 0;
 }

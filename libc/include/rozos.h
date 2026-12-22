@@ -103,7 +103,7 @@ struct rozos_diskinfo {
     unsigned int sector_size, part_number;        /* part_number 0 = পুরো ডিস্ক */
     int removable, read_only, offline, partitions;
     int is_boot;                                  /* এই ডিস্ক থেকে বুট হয়েছে (GPT GUID মিলেছে) */
-    int reserved;
+    int rotation;                                 /* ধাপ ৩৮ঢ (আগে reserved): 0 অজানা, 1 SSD, >1 rpm */
     unsigned char disk_guid[16], part_guid[16];   /* GPT-র বাইট-ক্রমে; শূন্য = নেই */
     char name[16], parent[16], table[8], part_type[24], part_label[40], model[48];
 };

@@ -107,6 +107,12 @@ volatile struct limine_mp_request limine_mp_req = {
     .id = LIMINE_MP_REQUEST_ID, .revision = 0, .response = NULL, .flags = 0
 };
 
+/* ধাপ ৩৮ঢ: SMBIOS (মাদারবোর্ড, BIOS, RAM-এর তথ্য) — /dev/smbios (hwdata.c), শুধু পড়ার জন্য */
+ROZ_USED ROZ_SECTION(".limine_requests") ROZ_ALIGNED(8)
+volatile struct limine_smbios_request limine_smbios_req = {
+    .id = LIMINE_SMBIOS_REQUEST_ID, .revision = 0, .response = NULL
+};
+
 /* ---------- শেষের marker ---------- */
 ROZ_USED ROZ_SECTION(".limine_requests_end") ROZ_ALIGNED(8)
 static volatile uint64_t limine_requests_end_marker[2] = LIMINE_REQUESTS_END_MARKER;

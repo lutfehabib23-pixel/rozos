@@ -60,6 +60,8 @@ struct block_device {
     /* ধাপ ৩৬ণ: read-ahead — পরের প্রত্যাশিত chunk (4 KiB) আর এখনকার জানালা (chunk) */
     uint64_t ra_next;
     uint32_t ra_win;
+    /* ধাপ ৩৮ঢ: ডিস্ক নিজে যা জানায় — 0 অজানা, 1 SSD (ঘোরে না), >1 = ঘূর্ণন (rpm) */
+    uint32_t rotation;
 };
 
 /* ধাপ ৩৬ণ: read-ahead আর cache-এর হিসাব */

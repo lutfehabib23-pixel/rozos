@@ -24,6 +24,9 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
+#include <sys/socket.h>                      /* ধাপ ৩৮ড: ডেস্কটপ চালু আছে কিনা */
+#include <sys/un.h>
+#include <rozwm_proto.h>
 #include <rozui.h>
 #include <rozhttp.h>
 
@@ -204,12 +207,28 @@ static void write_num(const char *path, long v)
     if (f) { fprintf(f, "%ld\n", v); fclose(f); }
 }
 
+/* ধাপ ৩৮ড: ডেস্কটপ (rozwm) চালু আছে? না থাকলে (Text mode) পেছনের খোঁজা কোনো জানালা দেখায় না —
+ * আগে rozgfx তখন জানালাটা পুরো পর্দায় সরাসরি আঁকত (মাউস নেই, বন্ধ করা যেত না) */
+static int desktop_up(void)
+{
+    struct sockaddr_un a;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0), ok;
+    if (fd < 0) return 0;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof(a.sun_path), "%s", ROZWM_SOCKET);
+    ok = connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0;
+    close(fd);
+    return ok;
+}
+
 /* একবার খোঁজা। interactive = জানালায় ফল (আপ-টু-ডেট/ভুল)। ফেরত: 0 ঠিক (আপডেট নেই বা হলো), 1 পরে আবার চেষ্টা */
 static int check_once(int interactive)
 {
     struct latest L;
     char err[300] = "", mver[64], msg[700];
     long mine = local_build(mver, sizeof(mver));
+    if (!interactive && !desktop_up()) return 1;  /* ধাপ ৩৮ড: Text mode — পরে */
     if (fetch_latest(&L, err, sizeof(err)) != 0) {
         if (interactive) ui_msgbox_window("rozOS update", err, UI_MB_OK | UI_MB_WARN);
         return 1;
@@ -254,6 +273,7 @@ static int check_once(int interactive)
         if (interactive) ui_msgbox_window("rozOS update", err, UI_MB_OK | UI_MB_WARN);
         return 1;
     }
+    if (!interactive && !desktop_up()) return 1;  /* ধাপ ৩৮ড: নামানোর মধ্যে Text mode-এ গেছে — জিজ্ঞাসা পরে */
     snprintf(msg, sizeof(msg), "New update found for rozOS, install?\n\nThis rozOS: %s\nNew: %s%s%s\n\n"
              "Your files, settings and packages stay.", mver, L.version, L.notes[0] ? "\n" : "", L.notes);
     if (ui_msgbox_window("rozOS update", msg, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) {
@@ -328,6 +348,8 @@ int main(int argc, char **argv)
         sleep(60);                                   /* নেট চালু হতে দেওয়া */
         for (;;) {
             int again = 0;
+            /* ধাপ ৩৮ড: ডেস্কটপ বন্ধ (Text mode) — চুপচাপ শেষ; ডেস্কটপ আবার চালু হলে autostart আবার চালায় */
+            if (!desktop_up()) { unlink(LOCK_FILE); return 0; }
             conf_load();
             if (conf_auto && take_lock(WORK_LOCK) == 0) {   /* --now চললে এবার বাদ */
                 again = check_once(0);

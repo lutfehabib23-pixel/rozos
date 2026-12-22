@@ -36,6 +36,7 @@
 #include <rozos/kshot.h>
 #include <rozos/klog.h>
 #include <rozos/devfs.h>
+#include <rozos/hwdata.h>
 #include <rozos/fbdev.h>
 #include <rozos/shm.h>
 #include <rozos/initrd.h>
@@ -66,7 +67,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.38.10-phase38l"
+#define ROZOS_VERSION "0.38.12-phase38n"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -746,6 +747,7 @@ static void init_storage(void)
     vfs_init();
     devfs_init();
     register_boot_initrd();                          /* ধাপ ৩০ক: /dev/bootinitrd (installer) */
+    hwdata_init();                                   /* ধাপ ৩৮ঢ: /dev/smbios, /dev/edid (শুধু পড়া) */
 
     n = pci_init();
     ksnprintf(msg, sizeof(msg), "PCI: %d device(s)", n);

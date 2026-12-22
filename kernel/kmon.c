@@ -418,11 +418,17 @@ static void cmd_lspci(void)
     size_t i;
     for (i = 0; i < pci_device_count(); i++) {
         const struct pci_device *d = pci_device_at(i);
-        kprintf("  %02x:%02x.%u  %04x:%04x  %02x%02x%02x  %s\n",
+        char sub[24] = "";
+        /* ধাপ ৩৮ঢ: subsystem (কার্ডের ব্র্যান্ড, যেমন ASUS-এর বানানো NVIDIA কার্ড) — শুধু header type 0-তে */
+        if ((d->header_type & 0x7F) == 0) {
+            uint16_t sv = pci_read16(d, 0x2C), sd = pci_read16(d, 0x2E);
+            if (sv && sv != 0xFFFF) ksnprintf(sub, sizeof(sub), "  [sub %04x:%04x]", (unsigned)sv, (unsigned)sd);
+        }
+        kprintf("  %02x:%02x.%u  %04x:%04x  %02x%02x%02x  %s%s\n",
                 (unsigned)d->bus, (unsigned)d->slot, (unsigned)d->func,
                 (unsigned)d->vendor_id, (unsigned)d->device_id,
                 (unsigned)d->class_code, (unsigned)d->subclass, (unsigned)d->prog_if,
-                pci_class_name(d->class_code, d->subclass));
+                pci_class_name(d->class_code, d->subclass), sub);
     }
     kprintf("  %u device(s)\n", (unsigned)pci_device_count());
 }
@@ -908,6 +914,7 @@ static void cmd_help(void)
             "  net            network cards, addresses and counters\n"
             "  nic            network driver details: chip, registers, link, init log\n"
             "  usbstat [reset] USB disk speed: commands, time, waits, errors (and USB audio)\n"
+            "  usbports        every USB root port: USB 2/3, in use or free, built-in\n"
             "  uaudio tone [ms] play a 440 Hz test tone on a USB speaker/headset\n"
             "  uaudio route usb|hda  where /dev/dsp plays when a USB speaker is plugged in\n"
             "  screenshot      save the screen as PNG (/home/Pictures/Screenshots, + USB stick)\n"
@@ -1092,6 +1099,8 @@ static void run_command(int argc, char **argv)
         else kprintf("playing 440 Hz for %d ms on the USB speaker\n", ms);
     } else if (!strcmp(cmd, "usbstat")) {
         usb_stat_dump(argc > 1 && !strcmp(argv[1], "reset"));   /* ধাপ ২৪ঘ */
+    } else if (!strcmp(cmd, "usbports")) {
+        usb_ports_dump();                                       /* ধাপ ৩৮ঢ */
     } else if (!strcmp(cmd, "screenshot")) {
         char a[160], b[200];                     /* ধাপ ২৭ক: পর্দা → PNG */
         int r = kshot_save(a, sizeof(a), b, sizeof(b));
@@ -1240,7 +1249,8 @@ int kmon_capture(const char *cmdline, char *out, size_t size)
 {
     static const char *const allowed[] = { "bootlog", "usbstat", "nic", "netlog", "net", "disks", "df",
                                            "mount", "ps", "pmm", "heap", "lspci", "shm", "date",
-                                           "irq", "acpi", "apic", "cpus", "kbench", "locks", NULL };   /* ৩৭প: kbench, ৩৭ফ: locks */
+                                           "irq", "acpi", "apic", "cpus", "kbench", "locks",
+                                           "usbports", NULL };   /* ৩৭প: kbench, ৩৭ফ: locks, ৩৮ঢ: usbports */
     char line[KMON_LINE_MAX];
     char *argv[KMON_MAX_ARGS];
     int argc, i, ok = 0;

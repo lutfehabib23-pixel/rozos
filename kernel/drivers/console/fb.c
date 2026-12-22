@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <rozos/console.h>
 #include <rozos/boot.h>
+#include <rozos/string.h>
+#include <rozos/hwdata.h>
 
 /* VGA-র স্ট্যান্ডার্ড 16 রঙ, 0xRRGGBB */
 static const uint32_t fb_palette_rgb[16] = {
@@ -29,6 +31,9 @@ static const struct rozos_font *fnt;
 static int fb_ready;
 static int fb_graphics;                   /* ধাপ ১৩: /dev/fb0-এর মালিক আঁকছে — কনসোল আঁকে না */
 static struct fb_info_k fb_info_v;        /* ধাপ ১৩: /dev/fb0-এর জন্য */
+/* ধাপ ৩৮ঢ: মনিটরের EDID (বুটলোডার দেয়; তার মেমোরি পরে ফেরত যায়, তাই এখানে কপি) — /dev/edid */
+static uint8_t fb_edid_buf[HWDATA_EDID_MAX];
+static uint32_t fb_edid_len;
 
 static uint32_t pack_channel(uint32_t value8, uint8_t size, uint8_t shift)
 {
@@ -53,6 +58,13 @@ int fb_init(void)
         return 0;
     }
     f = r->framebuffers[0];
+    if (f && f->edid && f->edid_size >= 128) {       /* ধাপ ৩৮ঢ: শুধু কপি, কিছু বদলায় না */
+        uint64_t a = (uint64_t)(uintptr_t)f->edid, hh = boot_hhdm_offset();
+        size_t n = f->edid_size > sizeof(fb_edid_buf) ? sizeof(fb_edid_buf) : (size_t)f->edid_size;
+        if (hh && a < hh) a += hh;
+        memcpy(fb_edid_buf, (const void *)(uintptr_t)a, n);
+        fb_edid_len = (uint32_t)n;
+    }
     if (!f || f->bpp != 32 || f->memory_model != LIMINE_FRAMEBUFFER_RGB) {
         return 0;
     }
@@ -85,6 +97,13 @@ int fb_init(void)
     }
     fb_ready = 1;
     return 1;
+}
+
+/* ধাপ ৩৮ঢ: বুটের সময় কপি করা EDID; ফেরত = বাইট (0 = বুটলোডার দেয়নি) */
+uint32_t fb_edid(const uint8_t **data)
+{
+    *data = fb_edid_buf;
+    return fb_edid_len;
 }
 
 /* ধাপ ১৩: ফন্ট থেকে ঘরের মাপ আর কলাম/সারি (fb_init আর setfont-এর পরে) */

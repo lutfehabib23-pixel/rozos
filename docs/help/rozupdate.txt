@@ -54,3 +54,11 @@ Once: `sudo apt install gh` and `gh auth login`. Then, after a build:
 (version, build number from build/rozos.elf, sha256, size) and uploads
 rozos.iso and latest.txt to the release "os-update".
 See also: [[rozinstall]] (Update this rozOS from an ISO file), [[settings]].
+
+== Text mode (phase 38m) ==
+The background check only runs while the desktop is on. In text mode it
+stops quietly (it starts again with the desktop) and never shows its
+questions there - before, its window took the whole screen without a
+mouse and could not be closed. If the download finished while you were
+in text mode, you are asked the next time on the desktop.
+

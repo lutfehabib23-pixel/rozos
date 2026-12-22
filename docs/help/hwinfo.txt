@@ -1,0 +1,57 @@
+# hwinfo - Hardware Information
+  `hwinfo`            the window (Start > System > Hardware Information)
+  `hwinfo --text`     the same information as text in the terminal
+  `hwinfo -T`         self-test; it should end with "0 failed"
+  `hwinfo --version`  the version
+Author: Abu Hurairah. rozOS integration (built in since rozOS 0.38.12,
+kernel data: SMBIOS, EDID, PCI subsystem IDs, drive rotation, USB root
+ports): rozOS project.
+
+Shows which hardware is in this computer: processor, motherboard, memory,
+graphics, storage, displays, peripherals, ports, network, Bluetooth, audio.
+It identifies hardware; it does not measure usage, temperatures or fans.
+It only reads. It changes no setting, disk or driver.
+
+== The window ==
+  Overview       one card for each kind of hardware; click it to open
+  All hardware   everything in one list; click to fold or unfold
+  Details        where each value came from, or why it is missing
+  Refresh        look again, for example after plugging something in
+  Copy report    everything as text, without network and Bluetooth addresses
+  Keys: Tab and Enter move and open, Page Up / Page Down scroll,
+        F5 refresh, Esc back, Ctrl+C copy the report
+
+== What the words mean ==
+  Not available  rozOS gives programs no way to read this value.
+  Unknown        the hardware, the firmware or a name list gave no usable
+                 answer (Details says which, for example a placeholder such
+                 as "To be filled by O.E.M." that the firmware left).
+Nothing is guessed. Still "Not available": video memory (VRAM), the refresh
+rate of the mode in use (the monitor's preferred mode is shown), other
+monitors, makers of Bluetooth devices, which USB socket is which.
+
+== Where the values come from (phase 38n) ==
+  /dev/smbios   the firmware's SMBIOS table: motherboard maker and model,
+                BIOS, the computer, memory modules (size, type, speed, maker,
+                part number, slot), processor socket, expansion slots and the
+                ports on the case. Serial numbers in it are never shown.
+  /dev/edid     the monitor: maker, model, size, native mode, input, year
+  lspci         "[sub vvvv:dddd]" at the end of a line = who made the card
+                (graphics card brand) or the computer
+  disks         SATA drives say SSD or hard disk (rpm); NVMe is always SSD;
+                USB boxes do not pass it on
+  kmon usbports every USB root port: USB 2 or 3, in use or free, built in
+
+== Files ==
+  /usr/bin/hwinfo                 the program
+  /usr/src/gfx/hwinfo.c           its source, an example for programs that
+                                  read the hardware (tcc hwinfo.c -lrozui
+                                  -lrozgfx -lm -o hwinfo)
+  /usr/share/hwinfo/pci.ids       names of PCI devices (pci-ids.ucw.cz)
+  /usr/share/hwinfo/usb.ids       names of USB devices (linux-usb.org)
+  /usr/share/hwinfo/LICENSES.txt  the licence of the two lists (BSD 3-clause)
+  /usr/share/hwinfo/README.txt    the program's own notes
+Newer lists can replace the two .ids files; copies in the folder you start
+hwinfo from are used first.
+
+See also: help files (This PC), help usb, help properties

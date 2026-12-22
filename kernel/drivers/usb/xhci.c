@@ -3442,6 +3442,38 @@ static int hc_setup(struct xhci *hc, struct pci_device *pd)
 }
 
 /* ধাপ ২৪ঘ: kmon "usbstat" — পেন ড্রাইভ/USB ডিস্কের কমান্ড, সময়, ভুল; reset = শূন্য থেকে */
+/* ধাপ ৩৮ঢ: kmon usbports — প্রতিটা controller-এর প্রতিটা root port, এক লাইনে:
+ *   "<controller> <port> usb<2|3> <in-use|free> <removable|built-in>"
+ * USB 2/3 আসে Supported Protocol capability থেকে (একটা USB 3 সকেট দুটো port: একটা USB 2,
+ * একটা USB 3)। শুধু PORTSC পড়া — কিছুই লেখে না, lock লাগে না। */
+void usb_ports_dump(void)
+{
+    int h;
+    for (h = 0; h < nhc; h++) {
+        struct xhci *hc = &hcs[h];
+        uint8_t major[256];
+        uint32_t off, p;
+        if (!hc->base || !hc->op) continue;
+        memset(major, 0, sizeof(major));
+        off = (r32(hc->base, CAP_HCCP1) >> 16) * 4;
+        while (off && off < 0x10000) {
+            uint32_t v = r32(hc->base, off);
+            if ((v & 0xFF) == 2) {                       /* Supported Protocol */
+                uint32_t w2 = r32(hc->base, off + 8), first = w2 & 0xFF, cnt = (w2 >> 8) & 0xFF, k;
+                for (k = 0; k < cnt && first + k < 256; k++) major[first + k] = (uint8_t)(v >> 24);
+            }
+            if (!((v >> 8) & 0xFF)) break;
+            off += ((v >> 8) & 0xFF) * 4;
+        }
+        for (p = 1; p <= hc->max_ports && p < 256; p++) {
+            uint32_t v = r32(hc->op, OP_PORTSC(p));
+            if (v == 0xFFFFFFFFu) continue;
+            kprintf("%d %u usb%u %s %s\n", h, (unsigned)p, major[p] ? (unsigned)major[p] : 0u,
+                    (v & PORTSC_CCS) ? "in-use" : "free", (v & (1u << 30)) ? "built-in" : "removable");
+        }
+    }
+}
+
 void usb_stat_dump(int reset)
 {
     int i, any = 0;

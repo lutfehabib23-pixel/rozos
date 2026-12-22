@@ -436,6 +436,8 @@ static int setup_port(unsigned index)
     p->bdev.ops = &ahci_ops;
     p->bdev.driver_data = p;
     ata_string(p->bdev.model, id + 27, 20);
+    /* ধাপ ৩৮ঢ: IDENTIFY word 217 — 1 = SSD, 0x401..0xFFFE = rpm, বাকিটা অজানা */
+    p->bdev.rotation = id[217] == 1 ? 1 : (id[217] >= 0x401 && id[217] <= 0xFFFE) ? id[217] : 0;
 
     if (block_register(&p->bdev, "sd") < 0) {
         stop_port(p);

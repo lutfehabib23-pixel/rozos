@@ -688,7 +688,7 @@ static int64_t sys_mounts(struct interrupt_frame *f, uint64_t ubuf, uint64_t len
 struct diskctl_info {
     uint64_t sector_count, start_lba;
     uint32_t sector_size, part_number;
-    int32_t  removable, read_only, offline, partitions, is_boot, reserved;
+    int32_t  removable, read_only, offline, partitions, is_boot, rotation;   /* ধাপ ৩৮ঢ: rotation (আগে reserved) */
     uint8_t  disk_guid[16], part_guid[16];
     char     name[16], parent[16], table[8], part_type[24], part_label[40], model[48];
 };
@@ -755,6 +755,7 @@ static int64_t sys_diskctl(struct interrupt_frame *f, uint64_t op, uint64_t udev
             o->offline = d->offline || top->offline;
             o->partitions = (int32_t)d->partitions;
             o->is_boot = boot_guid && !memcmp(top->disk_guid, boot_guid, 16);
+            o->rotation = (int32_t)top->rotation;
             memcpy(o->disk_guid, top->disk_guid, 16);
             memcpy(o->part_guid, d->part_guid, 16);
             dc_copy(o->name, sizeof(o->name), d->name);

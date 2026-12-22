@@ -52,6 +52,10 @@ struct bootinfo {
 
     uint64_t module_count;
     struct boot_module modules[BOOTINFO_MAX_MODULES];
+
+    /* ধাপ ৩৮ঢ: SMBIOS entry point-এর ফিজিক্যাল ঠিকানা (0 = নেই); response-টা bootloader-reclaimable
+     * মেমোরিতে থাকে, তাই ঠিকানাটা এখানেই কপি হয় */
+    uint64_t smbios32_phys, smbios64_phys;
 };
 
 /* Limine response থেকে কপি; HHDM ও memmap না থাকলে 0 */
