@@ -30,6 +30,7 @@
 #include <rozos/heap.h>
 #include <rozos/timer.h>
 #include <rozos/printf.h>
+#include <rozos/vfs.h>
 
 #define CHUNK_SIZE     4096ULL
 #define CACHE_ENTRIES  4096          /* ধাপ ২৫খ: 16 MiB (আগে 256 = 1 MiB); পেজ লাগলে তবেই নেওয়া
@@ -161,10 +162,21 @@ int block_register(struct block_device *dev, const char *prefix)
     if (plen + 2 > BLOCK_NAME_MAX) {
         return -ENAMETOOLONG;
     }
-    for (i = 0; i < dev_count; i++) {
-        if (!devices[i]->parent && !strncmp(devices[i]->name, prefix, plen)) {   /* partition গোনা নয় */
-            n++;
+    /* ধাপ ৩৮ণ: প্রথম খালি অক্ষর (আগে = কয়টা আছে) — খুলে নেওয়া USB ডিস্ক block_release হলে তার নাম
+     * আবার পাওয়া যায় (sdb খুলে আবার লাগালে আবার sdb, sdc-sdd… নয়); বুটে আগের মতোই পরপর */
+    for (n = 0; n < 26; n++) {
+        int taken = 0;
+        for (i = 0; i < dev_count; i++) {
+            if (!devices[i]->parent && !strncmp(devices[i]->name, prefix, plen) &&
+                devices[i]->name[plen] == (char)('a' + n) && !devices[i]->name[plen + 1]) {
+                taken = 1;
+                break;
+            }
         }
+        if (!taken) break;
+    }
+    if (n >= 26) {
+        return -ENOMEM;
     }
     memcpy(dev->name, prefix, plen);
     dev->name[plen] = (char)('a' + n);
@@ -201,9 +213,55 @@ int block_register_partition(struct block_device *part)
 
 size_t block_device_count(void) { return dev_count; }
 
+/* ধাপ ৩৮ণ: block_release তালিকা ছোট করতে পারে, আর অনেকে lock ছাড়া count → at(i) ঘোরে —
+ * মাঝখানে ছোট হলে NULL-এর বদলে এই খালি, খুলে-নেওয়া ডিস্ক (কেউ ছোঁয় না, কিছু করে না) */
+static struct block_device gone_dev = { .offline = 1 };
+static void cache_drop(struct cache_entry *e);
+
 struct block_device *block_device_at(size_t index)
 {
-    return index < dev_count ? devices[index] : NULL;
+    return index < dev_count ? devices[index] : &gone_dev;
+}
+
+/* ধাপ ৩৮ণ: খুলে নেওয়া (offline) ডিস্ক আর তার partition তালিকা থেকে সরানো, যাতে নাম আর ঘর
+ * আবার ব্যবহার হয় (আগে USB পেন খুলে-লাগালে sdb, sdc, sdd… বাড়ত, ৩২-এ থামত)। শুধু যখন
+ * কিছুই mount করা নেই; cache-এর অংশ ফেলে দেওয়া হয় (dirty আগেই হারিয়েছে — offline)।
+ * partition-এর struct ছেড়ে দেওয়া হয় না (lock ছাড়া কেউ pointer ধরে থাকতে পারে — ছোট, নিরাপদ)।
+ * ফেরত 0 = সরানো হলো, -EBUSY = এখনো mount করা, -EINVAL = online বা partition */
+int block_release(struct block_device *disk)
+{
+    size_t i, j, k;
+    if (!disk || disk->parent || !disk->offline || !disk->name[0]) {
+        return -EINVAL;
+    }
+    for (k = 0; k < vfs_mount_count(); k++) {
+        const struct mount *m = vfs_mount_at(k);
+        struct block_device *s;
+        if (!m || !m->active) continue;
+        s = block_find(m->source);
+        while (s && s->parent) s = s->parent;
+        if (s == disk) return -EBUSY;
+    }
+    kmutex_lock(&block_lock);
+    for (i = 0; i < cache_n; i++) {
+        if (cache[i].valid && cache[i].dev == disk) {
+            cache_drop(&cache[i]);
+        }
+    }
+    for (i = j = 0; i < dev_count; i++) {
+        struct block_device *d = devices[i];
+        if (d == disk || d->parent == disk) {
+            d->offline = 1;
+            continue;
+        }
+        devices[j++] = d;
+    }
+    for (i = j; i < dev_count; i++) {
+        devices[i] = &gone_dev;
+    }
+    dev_count = j;
+    kmutex_unlock(&block_lock);
+    return 0;
 }
 
 struct block_device *block_find(const char *name)

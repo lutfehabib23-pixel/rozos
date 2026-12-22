@@ -1,5 +1,5 @@
-Hardware Information 1.1 for rozOS
-==================================
+Hardware Information 1.1.1 for rozOS
+======================================
 Author: Abu Hurairah
 rozOS integration (built in since rozOS 0.38.12, kernel data: SMBIOS, EDID,
 PCI subsystem IDs, drive rotation, USB root ports): rozOS project
@@ -39,6 +39,8 @@ rate of the mode in use, other monitors, makers of Bluetooth devices.
 Since 1.1 the motherboard, BIOS, memory modules, monitor, card brands, SSD or
 hard disk, and free USB ports come from the firmware and the hardware.
 "Usable memory" is a little less than what is installed.
+1.1.1: SATA connectors are counted as SATA (not "other"), a Bluetooth chip
+maker of "other" is not shown, and USB names lose trailing junk characters.
 
 If something is wrong
 ---------------------

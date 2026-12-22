@@ -42,6 +42,10 @@ monitors, makers of Bluetooth devices, which USB socket is which.
                 USB boxes do not pass it on
   kmon usbports every USB root port: USB 2 or 3, in use or free, built in
 
+1.1.1 (phase 38o): SATA connectors are counted as SATA, a Bluetooth chip
+maker "other" is not shown, USB device names lose junk at the end
+("USB Hub 2.0????" -> "USB Hub 2.0").
+
 == Files ==
   /usr/bin/hwinfo                 the program
   /usr/src/gfx/hwinfo.c           its source, an example for programs that

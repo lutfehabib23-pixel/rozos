@@ -93,3 +93,20 @@ shows whether the router's OFFER arrives.
   "tx ring full: waited N, dropped M".
 - poll() on a network socket no longer says "nothing" just because the
   network was busy at that moment.
+
+== RTL8168: speed and receive (phase 38o) ==
+- If the link comes up below 1000 Mb/s, dmesg says why, from what the other
+  end (router or switch) announces:
+    "not 1000 Mb/s: the other end ... offers at most 100 Mb/s" - the router
+       port is a 100 Mb/s port; nothing in rozOS can make it faster.
+    "not 1000 Mb/s: the other end offers 1000 Mb/s too, so the cable or a
+       socket has a bad pair" - 1000 Mb/s needs all 4 pairs of the cable;
+       try another Cat5e/Cat6 cable.
+  kmon `nic` shows the same, with ANAR/GBCR (ours) and ANLPAR/GBSR (theirs).
+- After the boot-time link start, the first new start waits 12 s (was 8 s):
+  the chip needs a few seconds to fall back from 1000 to 100 Mb/s.
+- If the chip counts frames that never reach the ring, the driver first
+  looks for the slot the chip is really writing and follows it ("RX: chip
+  was writing slot N ... following the chip") - nothing is lost. Only if
+  there is no such slot does it restart the ring as before.
+

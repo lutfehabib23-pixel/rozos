@@ -125,6 +125,8 @@
 #define MII_BMSR        1
 #define MII_ANAR        4
 #define MII_GBCR        9
+#define MII_ANLPAR      5                  /* ধাপ ৩৮ণ: অন্য প্রান্ত (রাউটার/সুইচ) যা ঘোষণা করে */
+#define MII_GBSR        10                 /* 1000BASE-T status: bit 11/10 = অন্য প্রান্ত 1000 full/half */
 #define ANAR_ALL        0x05E1             /* 10/100 half+full, pause, 802.3 */
 #define GBCR_1000F      0x0200
 #define BMCR_ANENABLE   0x1000
@@ -190,6 +192,7 @@ struct rtl {
     uint64_t wd_ms;                       /* শেষ watchdog */
     uint64_t wd_chip_rx, wd_our_rx;       /* তখনকার গণনা */
     int stall_restarts;
+    int stall_resyncs;                    /* ধাপ ৩৮ণ: চিপের ঘরে মিলিয়ে নেওয়া (restart ছাড়া) */
     uint32_t rxcfg;                       /* RxConfig-এর মান (আবার চালুর সময় লেখা) */
     char log[LOG_SIZE];
     size_t log_len;
@@ -494,13 +497,30 @@ static size_t rtl_poll(struct net_device *dev, void *buf, size_t max)
             uint64_t chip_rx = t->tally->rx_packets;
             if (chip_rx > t->wd_chip_rx && dev->rx_packets == t->wd_our_rx &&
                 (t->rx[t->rx_next].opts1 & D_OWN)) {
-                t->stall_restarts++;
-                if (t->stall_restarts <= 5) {
-                    tlog(t, "RX stall: chip counted %llu new frames, ring got none (rx next %u):"
-                         " restart #%d", (unsigned long long)(chip_rx - t->wd_chip_rx),
-                         t->rx_next, t->stall_restarts);
+                /* ধাপ ৩৮ণ: আগে দেখা — চিপ কি অন্য ঘরে লিখছে (তার ঘর-গণনা আমাদের থেকে আলাদা হয়ে গেছে,
+                 * যেমন লিংক নামা-ওঠার পর)? আমাদের পরের ঘর থেকে সামনে প্রথম লেখা ঘর পেলে সেখান থেকে
+                 * পড়া — ring আবার চালু করতে হয় না, ফ্রেমও হারায় না। কিছু না পেলে আগের মতো restart */
+                unsigned k, j = NUM_RX;
+                for (k = 1; k < NUM_RX; k++) {
+                    unsigned c = (t->rx_next + k) % NUM_RX;
+                    if (!(t->rx[c].opts1 & D_OWN)) { j = c; break; }
                 }
-                rx_restart(t);
+                if (j < NUM_RX) {
+                    t->stall_resyncs++;
+                    if (t->stall_resyncs <= 5) {
+                        tlog(t, "RX: chip was writing slot %u, we waited at slot %u - following the chip"
+                             " (no restart, nothing lost) #%d", j, t->rx_next, t->stall_resyncs);
+                    }
+                    t->rx_next = j;
+                } else {
+                    t->stall_restarts++;
+                    if (t->stall_restarts <= 5) {
+                        tlog(t, "RX stall: chip counted %llu new frames, ring got none (rx next %u, link %s):"
+                             " restart #%d", (unsigned long long)(chip_rx - t->wd_chip_rx),
+                             t->rx_next, (r8(t, R_PHYSTATUS) & PHY_LINK) ? "up" : "down", t->stall_restarts);
+                    }
+                    rx_restart(t);
+                }
             }
             t->wd_chip_rx = chip_rx;
             t->wd_our_rx = dev->rx_packets;
@@ -558,21 +578,45 @@ static size_t rtl_poll(struct net_device *dev, void *buf, size_t max)
 }
 
 /* ---------- লিংক ---------- */
+/* ধাপ ৩৮ণ: লিংক 1000-এর কম হলে কেন — অন্য প্রান্তের ঘোষণা (MII 5 আর 10) দেখে এক লাইনে।
+ * অনুমান নয়: অন্য প্রান্ত 1000 না দিলে সেটাই সীমা; দিলে কিন্তু 100 হলে তারের ৪ জোড়ার কোনোটা কাজ করছে না
+ * (PHY নিজে গতি কমায় — downshift) */
+static void link_why(struct rtl *t, uint8_t ps, char *out, size_t n)
+{
+    int lp = phy_read(t, MII_ANLPAR), gs = phy_read(t, MII_GBSR), gc = phy_read(t, MII_GBCR);
+    out[0] = '\0';
+    if ((ps & PHY_1000F) || lp < 0 || gs < 0) return;
+    if (gs & 0x0C00) {
+        ksnprintf(out, n, "the other end offers 1000 Mb/s too, so the cable or a socket has a bad pair "
+                  "(1000 Mb/s needs all 4 pairs: try another Cat5e/Cat6 cable)%s",
+                  (gc >= 0 && !(gc & GBCR_1000F)) ? " - and our 1000 offer is off" : "");
+    } else {
+        ksnprintf(out, n, "the other end (router or switch port) offers at most %s Mb/s - "
+                  "not a rozOS limit (partner %04x)", (lp & 0x0180) ? "100" : "10", lp & 0xFFFF);
+    }
+}
+
 static int rtl_link(struct net_device *dev)
 {
     struct rtl *t = (struct rtl *)dev->priv;
     uint8_t ps = r8(t, R_PHYSTATUS);
     int up = (ps & PHY_LINK) != 0;
 
-    /* লিংক না থাকলে প্রতি ৮ সেকেন্ডে একবার autoneg আবার (সর্বোচ্চ ৪ বার) */
-    if (!up && t->an_restarts < 4 && timer_uptime_ms() - t->link_check_ms > 8000) {
+    /* লিংক না থাকলে প্রতি ৮ সেকেন্ডে একবার autoneg আবার (সর্বোচ্চ ৪ বার)। ৩৮ণ: প্রথমবার ১২ সেকেন্ড —
+     * 1000-এর চেষ্টা ব্যর্থ হয়ে PHY নিজে 100-এ নামতে (downshift) কয়েক সেকেন্ড লাগে; আগে ৮ সেকেন্ডে
+     * আবার শুরু করায় প্রতি বুটে একবার বাড়তি "link down: autoneg restart" আর লিংক দেরিতে আসত */
+    if (!up && t->an_restarts < 4 &&
+        timer_uptime_ms() - t->link_check_ms > (t->an_restarts ? 8000u : 12000u)) {
         t->link_check_ms = timer_uptime_ms();
         phy_restart_an(t);
         tlog(t, "link down: autoneg restart #%d", t->an_restarts);
     }
     if (up && !dev->link_up) {
+        char why[200];
         tlog(t, "link up: %s %s-duplex", (ps & PHY_1000F) ? "1000" : (ps & PHY_100) ? "100" :
              (ps & PHY_10) ? "10" : "?", (ps & PHY_FULL) ? "full" : "half");
+        link_why(t, ps, why, sizeof(why));
+        if (why[0]) tlog(t, "not 1000 Mb/s: %s", why);
     }
     return up;
 }
@@ -601,6 +645,16 @@ static void rtl_diag(struct net_device *dev)
             (ps & PHY_LINK) ? "up" : "down",
             (ps & PHY_1000F) ? "1000" : (ps & PHY_100) ? "100" : (ps & PHY_10) ? "10" : "-",
             bmcr & 0xFFFF, bmsr & 0xFFFF, t->an_restarts);
+    {                                     /* ধাপ ৩৮ণ: অন্য প্রান্তের ঘোষণা আর 1000 না হওয়ার কারণ */
+        char why[200];
+        kprintf("     ANAR %04x GBCR %04x (ours)  ANLPAR %04x GBSR %04x (other end)\n",
+                phy_read(t, MII_ANAR) & 0xFFFF, phy_read(t, MII_GBCR) & 0xFFFF,
+                phy_read(t, MII_ANLPAR) & 0xFFFF, phy_read(t, MII_GBSR) & 0xFFFF);
+        if (ps & PHY_LINK) {
+            link_why(t, ps, why, sizeof(why));
+            if (why[0]) kprintf("     not 1000 Mb/s: %s\n", why);
+        }
+    }
     kprintf("     rx next %u (chip owns %u/%u)  tx next %u (chip owns %u/%u)  rx errors %llu\n",
             t->rx_next, own, NUM_RX, t->tx_next, town, NUM_TX, (unsigned long long)t->rx_errors);
     kprintf("     zero-header frames: re-read %llu, dropped %llu\n",
@@ -624,7 +678,7 @@ static void rtl_diag(struct net_device *dev)
     } else {
         kprintf("     chip tally: not available\n");
     }
-    kprintf("     stall restarts %d   desc: ", t->stall_restarts);
+    kprintf("     stall restarts %d  resyncs %d   desc: ", t->stall_restarts, t->stall_resyncs);
     {
         unsigned idx[4];
         int k;

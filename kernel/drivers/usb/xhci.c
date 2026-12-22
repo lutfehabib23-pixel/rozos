@@ -2725,7 +2725,12 @@ static void utf16_to_ascii(char *out, size_t size, const uint8_t *s, int bytes)
 {
     size_t o = 0;
     int i;
-    for (i = 2; i + 1 < bytes && o + 1 < size; i += 2) out[o++] = (s[i + 1] || s[i] < 32 || s[i] > 126) ? '?' : (char)s[i];
+    for (i = 2; i + 1 < bytes && o + 1 < size; i += 2) {
+        if (!s[i] && !s[i + 1]) break;           /* ধাপ ৩৮ণ: কিছু ডিভাইস নামের পরে শূন্য দিয়ে ভরায় */
+        out[o++] = (s[i + 1] || s[i] < 32 || s[i] > 126) ? '?' : (char)s[i];
+    }
+    /* ধাপ ৩৮ণ: শেষের অচেনা অক্ষর আর ফাঁকা বাদ ("USB Hub 2.0????" → "USB Hub 2.0"); মাঝখানেরগুলো থাকে */
+    while (o && (out[o - 1] == '?' || out[o - 1] == ' ')) o--;
     out[o] = '\0';
 }
 
@@ -3615,11 +3620,21 @@ static int usbd(void *arg)
                     if (m && !strcmp(m->path, d->mountpoint) && !strncmp(m->source, d->bdev.name, strlen(d->bdev.name))) still = 1;
                 }
                 if (!still) kprintf("[usb] /dev/%s removed\n", d->bdev.name);
-                else if (vfs_umount(d->mountpoint) == 0)
+                else if (vfs_umount(d->mountpoint) == 0) {
                     kprintf("[usb] /dev/%s removed - %s unmounted\n", d->bdev.name, d->mountpoint);
-                else
+                    still = 0;
+                } else
                     kprintf("[usb] /dev/%s removed while files were open on %s! (umount it next time)\n",
                             d->bdev.name, d->mountpoint);
+                /* ধাপ ৩৮ণ: কিছু mount না থাকলে ডিস্কের নাম আর এই ঘর ছেড়ে দেওয়া — আবার লাগালে
+                 * একই নাম (sdb), ৩২টা লাগানোর পরেও কাজ করে। mount থেকে গেলে আগের মতো রাখা */
+                if (!still && d->gone && block_release(&d->bdev) == 0) {
+                    kprintf("[usb] /dev/%s: name and slot free again\n", d->bdev.name);
+                    if (d->buf_phys) pmm_free_pages(d->buf_phys, MSC_PAGES + 1);
+                    d->buf_phys = 0;
+                    d->registered = 0;
+                    d->used = 0;
+                }
             }
         }
         if (fs_ready) {

@@ -61,7 +61,7 @@
 #include <rozglyph.h>
 #include <math.h>
 
-#define HW_VERSION "1.1"
+#define HW_VERSION "1.1.1"
 #define HW_AUTHOR  "Abu Hurairah"
 
 /* ====================================================================
@@ -1899,8 +1899,8 @@ static void scan_ports(struct model *m, const struct raw *r, const struct bus *b
     struct smb sm;
     struct smbent e;
     long pos = 0;
-    int kinds[8] = { 0 }, nfw = 0;
-    static const char *const kname[8] = { "USB", "network", "audio", "video", "PS/2", "serial", "other", "USB-C" };
+    int kinds[9] = { 0 }, nfw = 0;
+    static const char *const kname[9] = { "USB", "network", "audio", "video", "PS/2", "serial", "other", "USB-C", "SATA" };
 
     nup = parse_uports(r->usbports, up, 256);
     /* The firmware's list of connectors (type 8) */
@@ -1914,7 +1914,7 @@ static void scan_ports(struct model *m, const struct raw *r, const struct bus *b
             if (ext <= 0 && !smb_good(eref)) continue;          /* only connectors on the outside */
             nfw++;
             k = pt == 0x10 ? (ext == 0x23 ? 7 : 0) : pt == 0x1F ? 1 : pt == 0x1D ? 2 : pt == 0x1C ? 3 :
-                pt == 0x0D || pt == 0x0E ? 4 : pt >= 0x09 && pt <= 0x0C ? 5 : 6;
+                pt == 0x0D || pt == 0x0E ? 4 : pt >= 0x09 && pt <= 0x0C ? 5 : pt == 0x20 ? 8 : 6;
             kinds[k]++;
             snprintf(title, sizeof(title), "%s port%s%s%s", tn ? tn : "Other", smb_good(eref) || smb_good(iref) ? " (" : "",
                      smb_good(eref) ? eref : smb_good(iref) ? iref : "", smb_good(eref) || smb_good(iref) ? ")" : "");
@@ -1932,7 +1932,7 @@ static void scan_ports(struct model *m, const struct raw *r, const struct bus *b
         size_t q;
         int first = 1;
         snprintf(t, sizeof(t), "%d:", nfw);
-        for (i = 0; i < 8; i++) {
+        for (i = 0; i < 9; i++) {
             if (!kinds[i]) continue;
             q = strlen(t);
             snprintf(t + q, sizeof(t) - q, "%s %d %s", first ? "" : ",", kinds[i], kname[i]);
@@ -2149,7 +2149,9 @@ static void scan_bluetooth(struct model *m, const struct raw *r, const struct bu
         if (!strcmp(u->kind, "bluetooth") && !adapters) {
             if (ver[0]) add_val(d, "Bluetooth version", ver, "Reported by the adapter");
             else add_unknown(d, "Bluetooth version", "The Bluetooth service is not running or has no answer yet");
-            if (maker[0]) add_val(d, "Chip maker", maker, "Reported by the adapter");
+            /* 1.1: "other" or "unknown" is not a maker name */
+            if (maker[0] && strcasecmp(maker, "other") && strcasecmp(maker, "unknown") && strcmp(maker, "?"))
+                add_val(d, "Chip maker", maker, "Reported by the adapter");
         }
         adapters++;
         add_usb_ids(d, u);
@@ -2673,6 +2675,8 @@ static int self_test(void)
         TSTR("LAN\0");
         TS(8, 9, 10, 0, 1, 0x12, 0, 0, 0x10);
         TSTR("F_USB1\0");
+        TS(8, 9, 11, 0, 1, 0, 2, 0, 0x20);              /* 1.1.1: a SATA connector counts as SATA */
+        TSTR("J1700\0" "iSATA\0");
         /* type 16 system memory: 64 GB, 4 slots, handle 0x20 */
         TS(16, 0x17, 0x20, 0, 3, 3, 3, 0, 0, 0, 4, 0xFE, 0xFF, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         TS(0, 0);
@@ -2750,7 +2754,7 @@ static int self_test(void)
             check_val(m, C_GPU, 0, "Card model", "TUF Gaming GeForce RTX 5050");
             check_val(m, C_STORAGE, 0, "Kind", "Hard disk, 7200 rpm");
             check_val(m, C_STORAGE, 1, "Kind", "Solid-state drive (SSD)");
-            check_val(m, C_PORTS, 0, "Number of ports", "3: 1 USB, 1 network, 1 USB-C");
+            check_val(m, C_PORTS, 0, "Number of ports", "4: 1 USB, 1 network, 1 USB-C, 1 SATA");
             check_val(m, C_PORTS, 0, "Unused ports", "USB 3: 1 of 2 free, USB 2: 1 of 2 free");
             check_val(m, C_PORTS, 0, "Built-in USB ports", "1");
             check_val(m, C_PORTS, 2, "Connector shape", "USB-C");

@@ -130,4 +130,10 @@ Bluetooth dongles show as "bluetooth" - see [[bluetooth]] (phase 35a).
   dmesg ("[hangwatch] USB was slow or busy"). If the computer does not
   come back, photograph the red lines at the top before switching off.
 - Each new drive still gets the next name (sdb, sdc, ...) until restart.
+  Phase 38o: no longer - once a pulled drive is unmounted (or was never
+  mounted), its name and slot are free again: pull sdb, plug it back, and
+  it is sdb again (dmesg: "/dev/sdb: name and slot free again"). If files
+  were still open on it, it keeps its name until restart, as before.
+- Phase 38o: names a device reports with junk at the end lose it
+  ("USB Hub 2.0????" -> "USB Hub 2.0").
 

@@ -79,6 +79,7 @@ int block_register(struct block_device *dev, const char *prefix);
 /* ধাপ ১১খ: partition নিবন্ধন — part->parent, start_lba, sector_count, part_number আগে বসানো;
  * নাম = parent-এর নাম + নম্বর ("sda2"), /dev-এও যোগ হয় */
 int block_register_partition(struct block_device *part);
+int block_release(struct block_device *disk);     /* ধাপ ৩৮ণ: খুলে নেওয়া ডিস্ক তালিকা থেকে (নাম আবার পাওয়া যায়) */
 /* ধাপ ১১খ: ডিস্কের GPT বা MBR পড়ে partition-গুলো নিবন্ধন; ফেরত: কয়টা পাওয়া গেল */
 int partition_scan(struct block_device *disk);
 /* ধাপ ৩০ক: partition table আবার পড়া (installer নতুন GPT লেখার পরে)। ডিস্কের কোনো
