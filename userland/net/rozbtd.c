@@ -1382,11 +1382,24 @@ static const struct sattr AVR_REC[] = {
     { 0x0100, 14, { 0x25, 0x0C, 'A', 'V', 'R', 'C', 'P', ' ', 'T', 'a', 'r', 'g', 'e', 't' } },
     { 0x0311, 3, { 0x09, 0x00, 0x01 } },
 };
+/* ৩৮ম: AVRCP Controller — আমরা স্পিকারের ভলিউম বদলাই (absolute volume, AVRCP 1.4+)। AVCTP 1.4, AVRCP 1.6, ক্যাটাগরি ২ */
+static const struct sattr AVRCT_REC[] = {
+    { 0x0000, 5, { 0x0A, 0x00, 0x01, 0x00, 0x02 } },
+    { 0x0001, 8, { 0x35, 0x06, 0x19, 0x11, 0x0E, 0x19, 0x11, 0x0F } },
+    { 0x0004, 18, { 0x35, 0x10, 0x35, 0x06, 0x19, 0x01, 0x00, 0x09, 0x00, 0x17,
+                    0x35, 0x06, 0x19, 0x00, 0x17, 0x09, 0x01, 0x04 } },
+    { 0x0005, 5, { 0x35, 0x03, 0x19, 0x10, 0x02 } },
+    { 0x0009, 10, { 0x35, 0x08, 0x35, 0x06, 0x19, 0x11, 0x0E, 0x09, 0x01, 0x06 } },
+    { 0x0100, 18, { 0x25, 0x10, 'A', 'V', 'R', 'C', 'P', ' ', 'C', 'o', 'n', 't', 'r', 'o', 'l', 'l', 'e', 'r' } },
+    { 0x0311, 3, { 0x09, 0x00, 0x02 } },
+};
 static const uint32_t OPP_UU[] = { 0x1105, 0x0100, 0x0003, 0x0008, 0x1002 };
 static const uint32_t AVR_UU[] = { 0x110C, 0x0100, 0x0017, 0x1002, 0x110E };
+static const uint32_t AVRCT_UU[] = { 0x110E, 0x110F, 0x0100, 0x0017, 0x1002 };   /* ৩৮ম */
 static const struct srec { uint32_t handle; const struct sattr *a; int n; const uint32_t *uu; int nu; } RECS[] = {
     { OPP_HANDLE, OPP_REC, (int)(sizeof OPP_REC / sizeof OPP_REC[0]), OPP_UU, 5 },
     { 0x00010001u, AVR_REC, (int)(sizeof AVR_REC / sizeof AVR_REC[0]), AVR_UU, 5 },
+    { 0x00010002u, AVRCT_REC, (int)(sizeof AVRCT_REC / sizeof AVRCT_REC[0]), AVRCT_UU, 5 },   /* ৩৮ম */
 };
 #define NRECS ((int)(sizeof RECS / sizeof RECS[0]))
 
@@ -2605,12 +2618,172 @@ static void avrcp_button(int op)
     logf_("AVRCP: button 0x%02x", op);
 }
 
+/* ---------- ধাপ ৩৮ম: AVRCP absolute volume — আমরা Controller, স্পিকার Target ----------
+ * AVRCP চ্যানেল খুললে GetCapabilities (events); স্পিকারের EVENT_VOLUME_CHANGED (0x0D) থাকলে:
+ *   - kernel-কে "absvol 1" (শব্দ পুরো জোরে যায়, স্পিকারই কমায় — দুবার কমানো নয়)
+ *   - rozOS-এর এখনকার ভলিউম স্পিকারে (SetAbsoluteVolume, ০–১২৭) — ফোনের মতো, কম্পিউটারের ভলিউমই আসল
+ *   - RegisterNotification(0x0D): স্পিকারের বোতামে বদলালে CHANGED → /dev/mixer (আবার register)
+ *   - /dev/mixer প্রতি ২৫০ ms দেখা: `volume`/Settings/প্যানেলে বদলালে স্পিকারে পাঠানো
+ * না থাকলে (পুরোনো স্পিকার) আগের মতোই: ভলিউম rozOS-এ, বোতাম PASS THROUGH। */
+static struct { struct conn *c; int state, label, nlabel, vol; long caps_until, poll_at; } V;   /* state: 0 নেই, 1 জিজ্ঞাসা, 2 চালু */
+
+static int vol_abs(int p) { return (p * 127 + 50) / 100; }      /* ০–১০০ → ০–১২৭ */
+static int vol_pct(int a) { return (a * 100 + 63) / 127; }      /* ০–১২৭ → ০–১০০ (vol_abs-এর উল্টো, একই মান ফেরে) */
+
+static int mixer_get(void)                           /* বাঁ চ্যানেল ০–১০০, -১ = পড়া গেল না */
+{
+#ifdef HOSTTEST
+    int v = 0x3232;
+    FILE *f = fopen(MIXER_DEV, "r");
+    if (!f) return -1;
+    if (fscanf(f, "%d", &v) != 1) v = 0x3232;
+    fclose(f);
+#else
+    int m = open(MIXER_DEV, O_RDWR), v = 0;
+    if (m < 0) return -1;
+    if (ioctl(m, SOUND_MIXER_READ_VOLUME, &v) < 0) { close(m); return -1; }
+    close(m);
+#endif
+    return v & 0xFF;
+}
+
+static void mixer_set(int l)                         /* দুই চ্যানেল একই */
+{
+    int v;
+#ifndef HOSTTEST
+    int m;
+#endif
+    if (l < 0) l = 0;
+    if (l > 100) l = 100;
+    v = l | (l << 8);
+#ifdef HOSTTEST
+    {
+        FILE *f = fopen(MIXER_DEV, "w");
+        if (f) { fprintf(f, "%d\n", v); fclose(f); }
+    }
+#else
+    m = open(MIXER_DEV, O_RDWR);
+    if (m < 0) return;
+    ioctl(m, SOUND_MIXER_WRITE_VOLUME, &v);
+    close(m);
+#endif
+}
+
+static void avrcp_ct_send(int ctype, int pdu, const uint8_t *prm, int plen, int *label_out)
+{
+    uint8_t b[32];
+    int label = V.label++ & 15;
+    if (!V.c || !V.c->avc || plen > 16) return;
+    b[0] = (uint8_t)(label << 4);                    /* single packet, command */
+    b[1] = 0x11; b[2] = 0x0E;
+    b[3] = (uint8_t)ctype;                           /* 0 CONTROL, 1 STATUS, 3 NOTIFY */
+    b[4] = 0x48;                                     /* panel */
+    b[5] = 0x00;                                     /* VENDOR DEPENDENT */
+    b[6] = 0x00; b[7] = 0x19; b[8] = 0x58;           /* Bluetooth SIG */
+    b[9] = (uint8_t)pdu; b[10] = 0;
+    b[11] = (uint8_t)(plen >> 8); b[12] = (uint8_t)plen;
+    if (plen) memcpy(b + 13, prm, (size_t)plen);
+    l2_send(V.c, V.c->avc->rcid, b, 13 + plen);
+    if (label_out) *label_out = label;
+}
+
+static void avrcp_set_volume(int pct)
+{
+    uint8_t a = (uint8_t)vol_abs(pct);
+    avrcp_ct_send(0x00, 0x50, &a, 1, NULL);          /* SetAbsoluteVolume */
+}
+
+static void avrcp_watch_volume(void)
+{
+    uint8_t p[5] = { 0x0D, 0, 0, 0, 0 };             /* EVENT_VOLUME_CHANGED, interval 0 */
+    avrcp_ct_send(0x03, 0x31, p, 5, &V.nlabel);       /* RegisterNotification */
+}
+
+static void avrcp_ct_off(struct conn *c, const char *why)
+{
+    if (!V.c || (c && V.c != c)) return;
+    if (V.state == 2) { bta_ctl("absvol 0"); logf_("AVRCP: absolute volume off (%s)", why); }
+    V.c = NULL;
+    V.state = 0;
+}
+
+static void avrcp_ct_start(struct conn *c)
+{
+    uint8_t cap = 0x03;                              /* events */
+    if (V.c && V.c != c) avrcp_ct_off(NULL, "another device");
+    V.c = c;
+    V.state = 1;
+    V.caps_until = now_ms() + 4000;
+    bta_ctl("absvol 0");                             /* উত্তর না আসা পর্যন্ত আগের মতো */
+    avrcp_ct_send(0x01, 0x10, &cap, 1, NULL);        /* GetCapabilities */
+}
+
+/* স্পিকারের উত্তর (আমাদের কমান্ডের) */
+static void avrcp_ct_resp(const uint8_t *d, int n)
+{
+    int rtype, pdu, plen;
+    const uint8_t *p;
+    if (!V.c || n < 13 || d[5] != 0x00 || d[6] != 0x00 || d[7] != 0x19 || d[8] != 0x58) return;
+    rtype = d[3]; pdu = d[9];
+    plen = d[11] << 8 | d[12];
+    p = d + 13;
+    if (plen > n - 13) plen = n - 13;
+    if (pdu == 0x10 && V.state == 1) {                /* GetCapabilities */
+        int i, ok = 0;
+        if (rtype == 0x0C && plen >= 2 && p[0] == 0x03)
+            for (i = 0; i < p[1] && 2 + i < plen; i++) if (p[2 + i] == 0x0D) ok = 1;
+        if (!ok) {
+            logf_("AVRCP: the speaker has no absolute volume - the volume stays in rozOS");
+            V.state = 0;
+            return;
+        }
+        V.state = 2;
+        bta_ctl("absvol 1");
+        V.vol = mixer_get();
+        if (V.vol < 0) V.vol = 100;
+        avrcp_set_volume(V.vol);
+        avrcp_watch_volume();
+        V.poll_at = now_ms() + 250;
+        logf_("AVRCP: absolute volume on - the speaker follows rozOS (%d%%)", V.vol);
+        return;
+    }
+    if (V.state != 2) return;
+    if (pdu == 0x31 && plen >= 2 && p[0] == 0x0D) {  /* RegisterNotification: INTERIM বা CHANGED */
+        int pct = vol_pct(p[1] & 0x7F);
+        if (rtype == 0x0D) {                          /* স্পিকারের বোতাম */
+            if (pct != V.vol) { V.vol = pct; mixer_set(pct); logf_("AVRCP: speaker volume %d%%", pct); }
+            avrcp_watch_volume();                     /* CHANGED-এর পরে আবার register (নিয়ম) */
+        }
+        return;
+    }
+    if (pdu == 0x31 && (rtype == 0x0A || rtype == 0x08)) { logf_("AVRCP: the speaker does not report its volume"); return; }
+    if (pdu == 0x50 && rtype == 0x09 && plen >= 1) { /* SetAbsoluteVolume ACCEPTED: আসলে কত হলো */
+        int pct = vol_pct(p[0] & 0x7F);
+        if (pct != V.vol && (pct - V.vol > 1 || V.vol - pct > 1)) { V.vol = pct; mixer_set(pct); }
+    }
+}
+
+static void avrcp_tick(long now)
+{
+    int m;
+    if (V.state == 1 && now >= V.caps_until) { logf_("AVRCP: no answer about absolute volume - the volume stays in rozOS"); V.state = 0; V.c = NULL; return; }
+    if (V.state != 2 || now < V.poll_at) return;
+    V.poll_at = now + 250;
+    if (!V.c || !V.c->avc) { avrcp_ct_off(NULL, "closed"); return; }
+    m = mixer_get();
+    if (m >= 0 && m != V.vol) { V.vol = m; avrcp_set_volume(m); logf_("AVRCP: volume %d%% sent to the speaker", m); }
+}
+
 static void avctp_rx(struct conn *c, const uint8_t *d, int n)
 {
     uint8_t r[64];
     int label, rn;
     if (n < 3 || !c->avc) return;
     label = d[0] >> 4;
+    if ((d[0] & 0x02) && ((d[0] >> 2) & 3) == 0 && c == V.c && d[1] == 0x11 && d[2] == 0x0E) {   /* ৩৮ম: আমাদের কমান্ডের উত্তর */
+        avrcp_ct_resp(d, n);
+        return;
+    }
     if ((d[0] & 0x02) || ((d[0] >> 2) & 3) != 0) return;    /* উত্তর, বা ভাঙা (একাধিক টুকরোর) packet */
     if (d[1] != 0x11 || d[2] != 0x0E) {                     /* অন্য profile — IPID */
         r[0] = (uint8_t)(label << 4 | 0x03); r[1] = d[1]; r[2] = d[2];
@@ -2762,6 +2935,7 @@ static void chan_opened(struct conn *c, struct chan *ch)
     if (ch->psm == 0x17 && ch == c->avc) {                    /* ধাপ ৩৭ত */
         struct bdev *d = dev_find_addr(c->a);
         logf_("AVRCP: buttons of %s connected", d && d->name[0] ? d->name : "the device");
+        avrcp_ct_start(c);                                    /* ৩৮ম: absolute volume আছে কি */
     }
     if (ch->psm == 3) rfc_chan_opened(c, ch);                /* ধাপ ৩৫ঘ */
     if (ch->psm == 0x11 || ch->psm == 0x13) hid_chan_opened(c, ch);   /* ধাপ ৩৫ঙ */
@@ -2806,7 +2980,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 if (res == 0) { ch->rcid = (uint16_t)(d[0] | (d[1] << 8)); ch->state = 2; conf_req(c, ch); }
                 else if (res != 1) {
                     ch->used = 0;
-                    if (ch == c->avc) c->avc = NULL;              /* ৩৭ত: যন্ত্র AVRCP নিল না */
+                    if (ch == c->avc) { c->avc = NULL; avrcp_ct_off(c, "refused"); }   /* ৩৭ত: যন্ত্র AVRCP নিল না; ৩৮ম */
                     if (ch == c->hsdp) c->hsdp = NULL;            /* ৩৭প: SDP নেই — boot mode-ই থাকে */
                     if (ch == P.ch && c == P.c) { P.ch = NULL; pan_down(res == 3 ? "the phone said no (security) - is it paired and is tethering on?" : "the phone did not open PAN - turn on Bluetooth tethering"); }   /* ৩৭ধ */
                     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch) { sdp_ch = NULL; op_end(0, "the device refused the SDP channel (%d)", res); }
@@ -2852,7 +3026,7 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                 sig_send(c, 0x07, id, r, 4);
                 if (ch) {
                     if (ch == sdp_ch) sdp_ch = NULL;
-                    if (ch == c->avc) c->avc = NULL;              /* ৩৭ত */
+                    if (ch == c->avc) { c->avc = NULL; avrcp_ct_off(c, "the speaker closed it"); }   /* ৩৭ত; ৩৮ম */
                     if (ch == c->hsdp) c->hsdp = NULL;            /* ৩৭প */
                     if (ch == P.ch && c == P.c) { ch->used = 0; P.ch = NULL; pan_down("the phone closed PAN"); break; }   /* ৩৭ধ */
                     if (c == A.c && ch == A.sig) { ch->used = 0; A.sig = NULL; a2dp_reset("the speaker closed the stream"); break; }
@@ -2932,6 +3106,7 @@ static void conn_free(struct conn *c)
     if (c == R.c) { R.ch = NULL; if (R.client && O.kind == OP_SEND) send_fail("disconnected"); else rfc_reset("disconnected"); }   /* ৩৫ঘ */
     hid_lost(c);                                                                  /* ৩৫ঙ */
     c->avc = NULL;                                                                /* ৩৭ত */
+    avrcp_ct_off(c, "disconnected");                                              /* ৩৮ম */
     if (c == P.c) { P.ch = NULL; pan_down("disconnected"); }                     /* ৩৭ধ */
     c->used = 0;
 }
@@ -3202,6 +3377,7 @@ static void cli_cmd(int fd, char *line)
             if (d) { dev_line(fd, d); nc++; }
         }
         if (A.state == A_STREAM) say(fd, "MSG Sound plays on %s (SBC %d Hz, bitpool %d)", a2dp_name(), A.rate, A.maxbp);
+        if (V.state == 2) say(fd, "MSG Volume: the speaker follows rozOS (absolute volume, now %d%%)", V.vol);   /* ৩৮ম */
         say(fd, "OK %d connection(s)", nc);
         return;
     }
@@ -3488,6 +3664,7 @@ int main(void)
             if (A.state == A_IDLE && A.d) { struct conn *c = conn_by_a(A.d->a); if (c && c->enc) a2dp_start(c, A.d); }
         }
         a2dp_pump();
+        avrcp_tick(now);                                           /* ৩৮ম */
         if (hid_held && now >= hid_tick_at) { uint8_t t = 'T'; bti_put(&t, 1); hid_tick_at = now + 30; }   /* ৩৫ঙ */
         if (R.state == 5) {                                    /* ৩৫ঘ */
             rfc_flush();

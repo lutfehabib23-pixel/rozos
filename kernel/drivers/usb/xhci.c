@@ -1692,6 +1692,7 @@ static int16_t bta_ring[BTA_RING_FRAMES * 2];
 static volatile uint64_t bta_wr, bta_rd, bta_last_read, bta_last_write;
 static volatile int bta_on;
 static int bta_rate = 44100, bta_delay_ms = 150, bta_have_prev, bta_src_rate, bta_src_ch;
+static volatile int bta_absvol;                  /* ধাপ ৩৮ম: স্পিকার নিজে ভলিউম বদলায় (AVRCP absolute volume) — এখানে পুরো জোরে */
 static uint32_t bta_limit = BTA_RING_FRAMES / 2, bta_pos;
 static int32_t bta_prev[2];
 static uint64_t bta_underrun_reads, bta_frames_total;
@@ -1752,6 +1753,8 @@ static int64_t bta_dev_write(void *ctx, uint64_t off, const void *buf, size_t le
     } else if (!strncmp(c, "off", 3)) {
         if (bta_on) kprintf("[bt] Bluetooth speaker off - playing on this computer again\n");
         bta_on = 0;
+    } else if (!strncmp(c, "absvol ", 7)) {          /* ধাপ ৩৮ম: rozbtd — "absvol 1" = ভলিউম স্পিকারে, "absvol 0" = এখানে (আগের মতো) */
+        bta_absvol = c[7] == '1';
     } else return -EINVAL;
     return (int64_t)len;
 }
@@ -1799,6 +1802,7 @@ static int64_t bta_write(const void *buf, size_t len, int rate, int channels, in
     unsigned fb = channels == 1 ? 2u : 4u;
     uint32_t step, maxout;
     int gl = vol_l * vol_l * 32768 / 10000, gr = vol_r * vol_r * 32768 / 10000;
+    if (bta_absvol) { gl = 32768; gr = 32768; }      /* ধাপ ৩৮ম: স্পিকারই কমায় (AVRCP absolute volume) — দুবার কমানো নয় */
     uint64_t moved_at = timer_uptime_ms(), last_rd = bta_rd;
     if (rate < 4000) rate = 48000;
     len -= len % fb;
@@ -1849,9 +1853,9 @@ static void bta_stat_dump(void)
     if (bti_keys || bti_moves)                       /* ধাপ ৩৫ঙ */
         kprintf("bluetooth input: %lu keyboard reports, %lu mouse moves\n", (unsigned long)bti_keys, (unsigned long)bti_moves);
     if (bta_on || bta_frames_total)
-        kprintf("bluetooth sound: %s, %d Hz, taken %lu frames, waiting now %lu, empty reads %lu\n",
+        kprintf("bluetooth sound: %s, %d Hz, taken %lu frames, waiting now %lu, empty reads %lu%s\n",
                 bta_on ? "on" : "off", bta_rate, (unsigned long)bta_frames_total, (unsigned long)(bta_wr - bta_rd),
-                (unsigned long)bta_underrun_reads);
+                (unsigned long)bta_underrun_reads, bta_absvol ? ", volume set on the speaker (AVRCP)" : "");   /* ৩৮ম */
 }
 
 /* ধাপ ৩৫ঙ: /dev/btinput — rozbtd Bluetooth কিবোর্ড/মাউসের boot report এখানে লেখে, USB HID-এর একই পথে যায়:

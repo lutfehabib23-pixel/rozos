@@ -2449,6 +2449,19 @@ static void test_phase38x_dhcp6(void)
     check(system("ifconfig eth0 >/dev/null") == 0, "dhcpv6: ifconfig still shows the card");
 }
 
+/* ধাপ ৩৮ম: AVRCP absolute volume — /dev/btaudio "absvol 1/0" নেয় (ভুল কমান্ড আগের মতো ফেরত দেয়), ভলিউম বদলায় না।
+ * আসল আদান-প্রদান (GetCapabilities, SetAbsoluteVolume, স্পিকারের বোতামে CHANGED) হোস্টে নকল স্পিকারে দেখা। */
+static void test_phase38y_absvol(void)
+{
+    int fd = open("/dev/btaudio", O_WRONLY), a, b, c;
+    if (fd < 0) { check(1, "absvol: no /dev/btaudio here (no Bluetooth dongle) - skipped"); return; }
+    a = (int)write(fd, "absvol 1", 8);
+    b = (int)write(fd, "absvol 0", 8);
+    c = (int)write(fd, "nonsense", 8);
+    close(fd);
+    check(a == 8 && b == 8 && c < 0, "absvol: /dev/btaudio takes \"absvol 1/0\" (volume on the speaker) and still refuses unknown words");
+}
+
 /* ধাপ ৩৭প: অগ্রাধিকার — getpriority/setpriority/nice, সন্তান পায়, ভুল which-এ EINVAL, rozbench আছে */
 static void test_phase37u(void)
 {
@@ -2514,6 +2527,7 @@ static void test_phase38u_apps(void);
 static void test_phase38v_print(void);
 static void test_phase38w_printers(void);
 static void test_phase38x_dhcp6(void);
+static void test_phase38y_absvol(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3006,6 +3020,7 @@ static void test_phase38s(void)
     test_phase38v_print();                       /* ধাপ ৩৮ফ: Bluetooth প্রিন্টার */
     test_phase38w_printers();                    /* ধাপ ৩৮ব: প্রিন্টারের তালিকা, ড্রাইভার, Print অ্যাপ */
     test_phase38x_dhcp6();                       /* ধাপ ৩৮ভ: DHCPv6 */
+    test_phase38y_absvol();                      /* ধাপ ৩৮ম: AVRCP absolute volume */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

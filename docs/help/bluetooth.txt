@@ -61,6 +61,18 @@ previous go to rozmusic and rozplay (the newest command is in
 /tmp/.rozmedia as "NUMBER COMMAND"). The speaker connects the buttons
 by itself when the sound starts; the log says "AVRCP: buttons of ...".
 
+Volume on the speaker (AVRCP absolute volume, phase 38y): newer speakers
+and headphones (JBL, Sony, ...) set the loudness themselves. rozOS asks
+when the buttons connect; if the speaker can, then
+  - the sound goes to it at full strength and the speaker turns it down
+    (better quality than turning it down in rozOS first)
+  - the speaker starts at rozOS's volume; `volume 40`, Settings or the
+    taskbar change the speaker's own volume
+  - the speaker's + / - buttons move rozOS's volume too
+`bt status` says "Volume: the speaker follows rozOS"; the log says
+"AVRCP: absolute volume on". Older speakers work as before (rozOS turns
+the sound down itself).
+
 == The phone's internet (PAN, phase 37s) ==
 Turn on "Bluetooth tethering" on the phone (Android: Settings >
 Hotspot & tethering), pair it once, then:
