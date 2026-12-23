@@ -2462,6 +2462,32 @@ static void test_phase38y_absvol(void)
     check(a == 8 && b == 8 && c < 0, "absvol: /dev/btaudio takes \"absvol 1/0\" (volume on the speaker) and still refuses unknown words");
 }
 
+/* ধাপ ৩৮য: SAE-H2E — ডোঙ্গল ছাড়া রাউটার নেই, তাই rozwifid-এ H2E আছে কিনা (বাইনারিতে বার্তা)। গণিত (IEEE ভেক্টর) আর
+ * পুরো আদান-প্রদান (commit 126, token container, RSNXE, 2/4-এর MIC) হোস্টে rozwifid-এর নিজের কোড দিয়ে দেখা। */
+static int bin_has(const char *path, const char *needle)
+{
+    static char b[65536];
+    size_t nl = strlen(needle);
+    int fd = open(path, O_RDONLY), found = 0, carry = 0;
+    if (fd < 0) return 0;
+    for (;;) {
+        int r = (int)read(fd, b + carry, sizeof(b) - (size_t)carry), k;
+        if (r <= 0) break;
+        r += carry;
+        for (k = 0; k + (int)nl <= r && !found; k++) if (!memcmp(b + k, needle, nl)) found = 1;
+        carry = r >= (int)nl ? (int)nl - 1 : r;
+        memmove(b, b + r - carry, (size_t)carry);
+    }
+    close(fd);
+    return found;
+}
+
+static void test_phase38z_h2e(void)
+{
+    check(bin_has("/bin/rozwifid", "SAE Hash to Element u1 P1") && bin_has("/bin/rozwifid", "WPA3 (SAE H2E, protected management)"),
+          "wifi: rozwifid knows WPA3 SAE hash-to-element (H2E)");
+}
+
 /* ধাপ ৩৭প: অগ্রাধিকার — getpriority/setpriority/nice, সন্তান পায়, ভুল which-এ EINVAL, rozbench আছে */
 static void test_phase37u(void)
 {
@@ -2528,6 +2554,7 @@ static void test_phase38v_print(void);
 static void test_phase38w_printers(void);
 static void test_phase38x_dhcp6(void);
 static void test_phase38y_absvol(void);
+static void test_phase38z_h2e(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3021,6 +3048,7 @@ static void test_phase38s(void)
     test_phase38w_printers();                    /* ধাপ ৩৮ব: প্রিন্টারের তালিকা, ড্রাইভার, Print অ্যাপ */
     test_phase38x_dhcp6();                       /* ধাপ ৩৮ভ: DHCPv6 */
     test_phase38y_absvol();                      /* ধাপ ৩৮ম: AVRCP absolute volume */
+    test_phase38z_h2e();                         /* ধাপ ৩৮য: WPA3 SAE-H2E */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

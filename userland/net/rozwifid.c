@@ -111,6 +111,7 @@ struct net {
     int bintval, grp, pw_ccmp, mfpr;
     uint32_t rates, basic;                                    /* RTWN_RIDX বিট */
     int ht, ht_mcs, ht_sgi, wmm;                              /* ধাপ ৩৭ধ: 802.11n — HT Capabilities (MCS 0–7 বিট), WMM */
+    int h2e;                                                  /* ধাপ ৩৮য: RSNXE-তে SAE H2E (বা rates-এ "শুধু H2E" selector) */
 };
 static struct net N[MAXNET];
 enum { SEC_OPEN, SEC_WEP, SEC_WPA, SEC_WPA2, SEC_WPA23, SEC_WPA3, SEC_ENT };
@@ -151,6 +152,7 @@ static struct conn {
     /* ধাপ ৩৭ন: WPA3 — sae = SAE দিয়ে যুক্ত, mfp = management frame সুরক্ষা (802.11w), sae_st 1 = commit পাঠানো,
      * 2 = confirm পাঠানো; commit (+ anti-clogging token); IGTK (BIP); SA Query */
     int sae, mfp, sae_st, commit_len, token_len, igtk_len, igtk_idx, saq_tries;
+    int h2e;                                                  /* ধাপ ৩৮য: SAE hash-to-element (commit-এ status 126, RSNXE) */
     uint8_t commit[98 + 64], token[64], igtk[16];
     uint64_t rx_pn_mgmt, ipn;
     uint16_t saq_id;
@@ -173,6 +175,7 @@ static const uint8_t my_rsn[22] = { 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x0
 /* ধাপ ৩৭ন: WPA3 — AKM 8 (SAE), RSN capabilities: MFPC + MFPR (management frame সুরক্ষা লাগবেই) */
 static const uint8_t my_rsn_sae[22] = { 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 8, 0xC0, 0 };
 #define WPA_NAME (C.sae ? "WPA3" : "WPA2")
+static const uint8_t my_rsnxe[3] = { 244, 1, 0x20 };          /* ধাপ ৩৮য: RSN Extension — SAE H2E (field length 0, বিট ৫) */
 #ifdef ROZOS_HAVE_MBEDTLS
 static struct sae SAE;
 #endif
@@ -197,6 +200,7 @@ static void got_beacon(const uint8_t *f, int len, int rssi, int cur_chan)
             if (ok) { memcpy(ssid, v, (size_t)l); ssid[l] = 0; }
         } else if (id == 3 && l == 1) chan = v[0];
         else if (id == 48) rsn = rsn_akm(v, l, &tmp);
+        else if (id == 244 && l >= 1 && (v[0] & 0x20)) tmp.h2e = 1;   /* ৩৮য: RSN Extension — SAE hash-to-element */
         else if (id == 221 && l >= 4 && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xF2 && v[3] == 1) wpa = 1;
         else if (id == 221 && l >= 5 && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xF2 && v[3] == 2 && v[4] <= 1) tmp.wmm = 1;   /* ৩৭ধ: WMM */
         else if (id == 45 && l >= 26) {                       /* ৩৭ধ: HT Capabilities — MCS set-এর প্রথম বাইট = MCS 0–7 */
@@ -208,6 +212,7 @@ static void got_beacon(const uint8_t *f, int len, int rssi, int cur_chan)
             int k;
             for (k = 0; k < l; k++) {
                 int r = rtw_rate2ridx(v[k]);
+                if (v[k] == 0xFB) tmp.h2e = 1;               /* ৩৮য: BSS membership selector 123 = শুধু H2E */
                 if (r < 0) continue;
                 rates |= 1u << r;
                 if (v[k] & 0x80) basic |= 1u << r;
@@ -230,6 +235,7 @@ static void got_beacon(const uint8_t *f, int len, int rssi, int cur_chan)
     n->sec = sec;
     n->bintval = f[24 + 8] | f[24 + 9] << 8;
     n->grp = tmp.grp; n->pw_ccmp = tmp.pw_ccmp; n->mfpr = tmp.mfpr;
+    if (f[0] == 0x80 || rsn >= 0) n->h2e = tmp.h2e;          /* ৩৮য: beacon বা RSN-সহ probe response */
     if (f[0] == 0x80 || tmp.ht) { n->ht = tmp.ht; n->ht_mcs = tmp.ht_mcs; n->ht_sgi = tmp.ht_sgi; n->wmm = tmp.wmm; }   /* ৩৭ধ */
     if (rates) { n->rates = rates; n->basic = basic; }
     if (rssi > n->rssi || now_ms() - n->seen > 10000) n->rssi = rssi;
@@ -405,15 +411,20 @@ static void tx_mgmt(uint8_t *f, int len)
 
 static void send_auth(void)
 {
-    uint8_t f[30 + 98 + 64];
+    uint8_t f[30 + 98 + 64 + 8];                              /* ৩৮য: +৮ — H2E-তে token-এর container element */
     hdr80211(f, 0xB0, 0, C.bssid, S.mac, C.bssid);
     f[24] = 0; f[25] = 0; f[26] = 1; f[27] = 0; f[28] = 0; f[29] = 0;   /* open, seq 1, status 0 */
     if (C.sae && C.commit_len) {                              /* ধাপ ৩৭ন: SAE commit (algorithm 3, seq 1) */
         int n = 30;
         f[24] = 3;
+        if (C.h2e) f[28] = 126;                               /* ৩৮য: status 126 = SAE_HASH_TO_ELEMENT */
         f[n++] = C.commit[0]; f[n++] = C.commit[1];           /* group 19 */
-        if (C.token_len) { memcpy(f + n, C.token, (size_t)C.token_len); n += C.token_len; }   /* anti-clogging token */
+        if (C.token_len && !C.h2e) { memcpy(f + n, C.token, (size_t)C.token_len); n += C.token_len; }   /* anti-clogging token */
         memcpy(f + n, C.commit + 2, 96); n += 96;             /* scalar, element */
+        if (C.token_len && C.h2e) {                           /* ৩৮য: H2E-তে token শেষে, Anti-Clogging Token Container (ext 93) */
+            f[n++] = 255; f[n++] = (uint8_t)(1 + C.token_len); f[n++] = 93;
+            memcpy(f + n, C.token, (size_t)C.token_len); n += C.token_len;
+        }
         tx_mgmt(f, n);
         return;
     }
@@ -431,6 +442,7 @@ static void send_assoc(void)
     f[n++] = 0; f[n++] = (uint8_t)l; memcpy(f + n, C.ssid, (size_t)l); n += l;
     memcpy(f + n, rates, sizeof rates); n += (int)sizeof rates;
     if (C.wpa) { memcpy(f + n, C.sae ? my_rsn_sae : my_rsn, sizeof my_rsn); n += (int)sizeof my_rsn; }   /* ৩৭ন: WPA3-এ AKM 8 */
+    if (C.sae && C.h2e) { memcpy(f + n, my_rsnxe, sizeof my_rsnxe); n += (int)sizeof my_rsnxe; }   /* ৩৮য */
     if (C.ht) {                                               /* ধাপ ৩৭ধ: 802.11n — AP HT আর WMM দুটোই দিলে */
         static const uint8_t htcap[28] = {
             45, 26,
@@ -677,11 +689,14 @@ static int conn_start(const char *ssid, const char *pass, int fd)
         C.sae = n->sec == SEC_WPA3;                           /* ধাপ ৩৭ন: শুধু-WPA3 রাউটার — SAE; WPA2/3 মিশ্রে আগের মতো WPA2 */
         C.mfp = C.sae;
         C.commit_len = C.token_len = C.sae_st = C.igtk_len = 0;
+        C.h2e = C.sae && n->h2e;                              /* ৩৮য: রাউটার H2E বললে hash-to-element, নইলে hunting-and-pecking */
         if (C.sae) {
 #ifdef ROZOS_HAVE_MBEDTLS
             if (pl < 1 || pl > 63) { snprintf(C.why, sizeof C.why, "a WPA3 password is 1 to 63 characters"); return -1; }
             sae_free(&SAE);
-            if (sae_init(&SAE) != 0 || sae_pwe(&SAE, S.mac, n->bssid, C.pass, pl) != 0 ||
+            if (sae_init(&SAE) != 0 ||
+                (C.h2e ? sae_pwe_h2e(&SAE, S.mac, n->bssid, (const uint8_t *)ssid, strlen(ssid), C.pass, pl, NULL, 0)
+                       : sae_pwe(&SAE, S.mac, n->bssid, C.pass, pl)) != 0 ||
                 sae_commit(&SAE, NULL, NULL, C.commit) != 0) {
                 snprintf(C.why, sizeof C.why, "WPA3 (SAE) setup failed");
                 return -1;
@@ -701,6 +716,7 @@ static int conn_start(const char *ssid, const char *pass, int fd)
         }
     } else {
         C.sae = C.mfp = 0;                                    /* ৩৭ন */
+        C.h2e = 0;                                            /* ৩৮য */
     }
     memcpy(C.bssid, n->bssid, 6);
     C.chan = n->chan;
@@ -899,6 +915,12 @@ static void eapol_rx(uint8_t *p, int len)
             memcpy(C.replay, p + 9, 8);
             C.have_replay = 1;
             logf_("%s: message 1/4 - sending 2/4", WPA_NAME);
+            if (C.sae && C.h2e) {                             /* ৩৮য: assoc-এর মতো RSN IE + RSNXE (802.11-2020 §12.7.6.3) */
+                uint8_t kd[sizeof my_rsn_sae + sizeof my_rsnxe];
+                memcpy(kd, my_rsn_sae, sizeof my_rsn_sae);
+                memcpy(kd + sizeof my_rsn_sae, my_rsnxe, sizeof my_rsnxe);
+                eapol_send(KI_MIC | KI_PAIR | 2, C.snonce, kd, (int)sizeof kd, 0);
+            } else
             eapol_send(KI_MIC | KI_PAIR | 2, C.snonce, C.sae ? my_rsn_sae : my_rsn, (int)sizeof my_rsn, 0);   /* ৩৭ন */
             C.deadline = now_ms() + 5000;
             return;
@@ -1194,13 +1216,30 @@ static void rx_frame(uint8_t *f, int len, int rssi)
         const uint8_t *b = f + 30;
         if (seq == 1) {
             if (status == 76 && bl > 2) {                     /* anti-clogging token চাইছে */
+                if (C.h2e && bl >= 5 && b[2] == 255 && b[4] == 93 && b[3] >= 1 && 4 + b[3] <= bl) {   /* ৩৮য: H2E — container element-এ */
+                    C.token_len = b[3] - 1 > (int)sizeof C.token ? (int)sizeof C.token : b[3] - 1;
+                    memcpy(C.token, b + 5, (size_t)C.token_len);
+                } else {
                 C.token_len = bl - 2 > (int)sizeof C.token ? (int)sizeof C.token : bl - 2;
                 memcpy(C.token, b + 2, (size_t)C.token_len);
+                }
                 logf_("WPA3: the router asked for an anti-clogging token - commit again");
                 C.tries = 0; C.deadline = now_ms() + 400;
                 send_auth();
                 return;
             }
+            if (status == 126 && !C.h2e) {                    /* ৩৮য: রাউটার H2E চায় (beacon-এ বলেনি) — H2E দিয়ে আবার commit */
+                sae_free(&SAE);
+                if (sae_init(&SAE) != 0 || sae_pwe_h2e(&SAE, S.mac, C.bssid, (const uint8_t *)C.ssid, strlen(C.ssid), C.pass, strlen(C.pass), NULL, 0) != 0 ||
+                    sae_commit(&SAE, NULL, NULL, C.commit) != 0) { link_down("WPA3 (SAE H2E) setup failed", 1); return; }
+                C.h2e = 1;
+                C.token_len = 0;
+                logf_("WPA3: the router wants SAE hash-to-element - commit again with H2E");
+                C.tries = 0; C.deadline = now_ms() + 400;
+                send_auth();
+                return;
+            }
+            if (status == 126 && C.h2e) status = 0;          /* ৩৮য: H2E-তে রাউটারের commit-এর status 126 = ঠিক আছে */
             if (status) {
                 char w[100];
                 snprintf(w, sizeof w, status == 77 ? "WPA3: the router wants another SAE group (only group 19 here)" :
@@ -1221,7 +1260,7 @@ static void rx_frame(uint8_t *f, int len, int rssi)
             if (sae_check_confirm(&SAE, b, (size_t)bl) != 0) { link_down("WPA3: the router's confirm did not match - wrong password?", 0); return; }
             memcpy(C.pmk, SAE.pmk, 32);
             C.sae_st = 3;
-            logf_("WPA3: SAE done (PMKID %02x%02x%02x%02x...) - associating", SAE.pmkid[0], SAE.pmkid[1], SAE.pmkid[2], SAE.pmkid[3]);
+            logf_("WPA3: SAE%s done (PMKID %02x%02x%02x%02x...) - associating", C.h2e ? " (H2E)" : "", SAE.pmkid[0], SAE.pmkid[1], SAE.pmkid[2], SAE.pmkid[3]);   /* ৩৮য: H2E লেখা */
             C.st = ST_ASSOC;
             C.tries = 0;
             C.deadline = now_ms() + 400;
@@ -1558,7 +1597,7 @@ static void cli_cmd(int fd, char *line)
         say(fd, "MSG Register errors: %d", S.err);
         if (C.st == ST_UP)
             say(fd, "MSG Connection:    \"%s\" %s, channel %d, %d dBm, sending at %d Mb/s, up %ld s", C.ssid,
-                C.wpa ? (C.sae ? "WPA3 (SAE, protected management)" : "WPA2 (CCMP)") : "open", C.chan, C.rssi, rtw_ridx_mbps(C.ridx), (now_ms() - C.up_since) / 1000);
+                C.wpa ? (C.sae ? (C.h2e ? "WPA3 (SAE H2E, protected management)" : "WPA3 (SAE, protected management)") : "WPA2 (CCMP)") : "open",   /* ৩৮য */ C.chan, C.rssi, rtw_ridx_mbps(C.ridx), (now_ms() - C.up_since) / 1000);
         else say(fd, "MSG Connection:    %s%s%s", st_name[C.st], C.why[0] ? " - last: " : "", C.why);
         say(fd, "MSG Frames:        in %llu (dropped %llu), out %llu (failed %llu)", (unsigned long long)C.rx_ok,
             (unsigned long long)C.rx_bad, (unsigned long long)C.tx_ok, (unsigned long long)C.tx_err);

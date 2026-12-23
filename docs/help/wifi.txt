@@ -58,8 +58,12 @@ AES-CMAC, and protected management frames (802.11w): a fake "you are
 disconnected" frame from someone else is ignored - rozOS asks the
 router (SA Query) instead. WPA2/WPA3 "transition" routers still use
 WPA2 (works everywhere). `wifi status` says "WPA3 (SAE, protected
-management)". Not yet: SAE hash-to-element (H2E, needed by some 6 GHz
-and some newer routers set to "WPA3 only, H2E"), WPA3-Enterprise.
+management)". Not yet: WPA3-Enterprise.
+Phase 38z: SAE hash-to-element (H2E) too - newer routers (and ones set
+to "WPA3 only, H2E") use it. rozOS takes it when the router says so in
+its beacon, or when the router answers that it needs it (then rozOS
+tries again at once). Checked against the IEEE 802.11 H2E test vector.
+`wifi status` then says "WPA3 (SAE H2E, protected management)".
 
 == Hidden networks (phase 37p) ==
 A router that hides its name shows up in `wifi scan` as "(hidden)".
