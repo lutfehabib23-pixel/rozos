@@ -1563,6 +1563,7 @@ static struct rfc {
     FILE *f;
     long size, done, lastpct, notify_until, msc_wait;
     long pn_at;                                     /* ধাপ ৩৮ফ: PN পাঠানোর সময় (উত্তর না এলে PN ছাড়াই) */
+    int dbg;                                        /* ধাপ ৩৮ফ: লগে লেখা ফ্রেম */
     char path[300], name[128], tmp[300];
     uint8_t in[70000];
     uint8_t out[20000];
@@ -1592,7 +1593,9 @@ static void rfc_frame(int dlci, int ctrl, int cmd, const uint8_t *data, int n, i
     int k = 0, cr = cmd ? R.initiator : !R.initiator, hl;
     if (!R.c || !R.ch || n > 1050) return;
     b[k++] = (uint8_t)((dlci << 2) | (cr << 1) | 1);
-    b[k++] = (uint8_t)(ctrl | (credits ? 0x10 : 0));
+    /* ধাপ ৩৮ফ: SABM/DISC-এ P বিট, UA/DM-এ F বিট (RFCOMM/TS 07.10) — আগে বাদ ছিল; ফোন মেনে নিত, কিন্তু
+     * JieLi-র মডিউল (YHK প্রিন্টার) P ছাড়া SABM-এর উত্তরই দেয় না। UIH-এ এই বিট = credit আছে। */
+    b[k++] = (uint8_t)(ctrl | (credits || ctrl == 0x2F || ctrl == 0x43 || ctrl == 0x63 || ctrl == 0x0F ? 0x10 : 0));
     if (n < 128) b[k++] = (uint8_t)((n << 1) | 1);
     else { b[k++] = (uint8_t)(n << 1); b[k++] = (uint8_t)(n >> 7); }
     hl = k;
@@ -1601,6 +1604,13 @@ static void rfc_frame(int dlci, int ctrl, int cmd, const uint8_t *data, int n, i
     k += n;
     b[k] = fcs(b, ctrl == 0xEF ? 2 : hl);
     k++;
+    if (R.client && O.raw && R.dbg < 24) {                    /* ৩৮ফ: প্রিন্টারের সাথে প্রথম কয়েকটা ফ্রেম লগে */
+        char hx[60];
+        int j, m = k < 16 ? k : 16;
+        for (j = 0; j < m; j++) sprintf(hx + j * 3, "%02x ", b[j]);
+        R.dbg++;
+        logf_("RFCOMM >> %s(%d bytes)", hx, k);
+    }
     l2_send(R.c, R.ch->rcid, b, k);
 }
 
@@ -1925,6 +1935,13 @@ static void rfc_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
     int dlci, ctrl, len, hl;
     const uint8_t *p;
     if (n < 4 || c != R.c || ch != R.ch) return;
+    if (R.client && O.raw && R.dbg < 24) {                    /* ৩৮ফ */
+        char hx[60];
+        int j, m = n < 16 ? n : 16;
+        for (j = 0; j < m; j++) sprintf(hx + j * 3, "%02x ", d[j]);
+        R.dbg++;
+        logf_("RFCOMM << %s(%d bytes)", hx, n);
+    }
     dlci = d[0] >> 2; ctrl = d[1] & ~0x10;
     if (d[2] & 1) { len = d[2] >> 1; hl = 3; } else { len = (d[2] >> 1) | (d[3] << 7); hl = 4; }
     p = d + hl;
@@ -3489,6 +3506,11 @@ int main(void)
             if (O.kind == OP_SCAN) scan_next();
             else {
                 if (sdp_ch && sdp_c) { l2_close(sdp_c, sdp_ch); sdp_ch = NULL; }
+                if (O.kind == OP_SEND && R.client && R.state) {   /* ৩৮ফ: অর্ধেক খোলা RFCOMM-ও বন্ধ (নইলে "another file transfer is running") */
+                    char m[60];
+                    snprintf(m, sizeof m, "no answer in time (step %d)", O.step);
+                    send_fail(m);
+                } else
                 op_end(0, "no answer in time (step %d)", O.step);
             }
         }
