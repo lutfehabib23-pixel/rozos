@@ -80,7 +80,7 @@ The steps are in `kmon` > `netlog` (network events).
 == Real PC (Realtek) ==
 On a real PC plug in the cable before booting; the router gives the
 address by DHCP and the taskbar's network icon loses its red slash.
-2.5G cards (RTL8125) are not supported yet. Wi-Fi: USB dongles with the
+2.5G cards (RTL8125) work since phase 39c - see "RTL8125" below. Wi-Fi: USB dongles with the
 Realtek RTL8188EU chip work (help wifi); other Wi-Fi chips not yet.
 If there is no network, run `kmon` then `nic`: it shows the chip (XID),
 its registers, the link (PHYstatus, BMCR/BMSR) and the driver's init
@@ -107,6 +107,19 @@ shows whether the router's OFFER arrives.
   "tx ring full: waited N, dropped M".
 - poll() on a network socket no longer says "nothing" just because the
   network was busy at that moment.
+
+== RTL8125: 2.5 Gb/s cards (phase 39c) ==
+Realtek RTL8125 (PCI 10ec:8125: RTL8125A, 8125B, 8125BP, 8125D) and the
+Killer E3000 (10ec:3000, an RTL8125 inside) use the same driver as the
+RTL8168, with their own start-up steps (like Linux's r8169). The link can
+be 10, 100, 1000 or 2500 Mb/s: dmesg says "link up: 2500 full-duplex".
+Hardware Information shows the driver as "rtl8168 (8125B, 2.5G)".
+Not tried on a real RTL8125 yet. If the card shows no link or no
+address: `kmon` then `nic` - it shows "(8125 path, 2.5G)", whether we and
+the other end offer 2.5G, and the init log; take a photo of it.
+Not done yet (Linux does them, usually not needed): the PCIe PHY tuning,
+the PHY's firmware/parameters and power saving (EEE). rozOS sends and
+receives over the same lwIP path, so the speed will be lower than 2.5 Gb/s.
 
 == RTL8168: speed and receive (phase 38o) ==
 - If the link comes up below 1000 Mb/s, dmesg says why, from what the other

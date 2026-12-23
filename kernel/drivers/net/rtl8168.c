@@ -12,7 +12,14 @@
  *
  * Descriptor (১৬ বাইট): opts1 (OWN 31, EOR 30, FS 29, LS 28, দৈর্ঘ্য 0-13), opts2,
  * ৬৪-বিট বাফার ঠিকানা। চিপ ফ্রেম লিখে OWN মুছে দেয়; আমরা কপি করে OWN আবার বসাই।
- * সব DMA মেমোরি 4 GiB-এর নিচে (pmm_alloc_contiguous), যাতে পুরোনো চিপেও চলে। */
+ * সব DMA মেমোরি 4 GiB-এর নিচে (pmm_alloc_contiguous), যাতে পুরোনো চিপেও চলে।
+ *
+ * ধাপ ৩৯গ: RTL8125 (2.5 Gb/s; PCI 10ec:8125, Killer E3000 10ec:3000) — Linux r8169-এর মতো একই ড্রাইভারে,
+ * আলাদা চালুর পথ setup_chip_8125() (rtl_hw_start_8125 + _8125_common)। 8168-এর পথ বদলায়নি।
+ * 8125-এ যা আলাদা: IntrMask/IntrStatus ৩২-বিট 0x38/0x3C (8168-এর TxPoll 0x38-এ!), TxPoll 0x90 (১৬-বিট),
+ * রেজিস্টার এলাকা ৬৪ KiB, MAC-এর কপি 0x19E0-এ, PHYstatus ১৬-বিট (0x400 = 2500 full), 2.5G ঘোষণা PHY OCP 0xA5D4।
+ * বাদ (Linux করে): PCIe EPHY টিউনিং, PHY-র firmware/প্যারামিটার, EEE — BIOS-এর অবস্থাতেই চলার কথা;
+ * না চললে `kmon` > `nic`-এর লগ দেখে যোগ করা হবে। আসল কার্ডে এখনো পরীক্ষা হয়নি (QEMU-তে এই চিপ নেই)। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -61,6 +68,23 @@
 #define R_MAXTXPKT      0xEC
 #define R_MISC          0xF0
 #define R_MISC_1        0xF2
+/* ধাপ ৩৯গ: RTL8125 */
+#define R_CONFIG1       0x52
+#define R_CONFIG3       0x54
+#define CONFIG3_RDY_L23 0x02
+#define R_MAC4          0x04
+#define R_INT_CFG0_8125 0x34
+#define R_INTRMASK_8125 0x38               /* ৩২-বিট */
+#define R_INTRSTAT_8125 0x3C               /* ৩২-বিট */
+#define R_INT_CFG1_8125 0x7A
+#define R_TXPOLL_8125   0x90               /* ১৬-বিট, বিট ০ */
+#define R_MAC0_BKP_8125 0x19E0             /* firmware-এর রাখা MAC-এর কপি */
+#define RX_FETCH_8125   (8u << 27)
+#define RX_PAUSE_SLOT   (1u << 11)         /* 8125B+ */
+#define PHY_2500F_8125  0x0400             /* PHYstatus (১৬-বিট) */
+#define OCP_ADV_2500    0xA5D4             /* PHY OCP: বিট ৭ = আমরা 2500 ঘোষণা করি */
+#define OCP_LPA_2500    0xA5D6             /* PHY OCP: বিট ৫ = অন্য প্রান্ত 2500 ঘোষণা করে */
+#define MMIO_8125       0x10000
 
 #define CMD_RESET       0x10
 #define CMD_RX_EN       0x08
@@ -170,6 +194,7 @@ struct rtl {
     volatile uint8_t *regs;
     uint32_t xid;                         /* TxConfig[31:20] থেকে চিপের সংস্করণ */
     int modern;                           /* 8168G বা নতুন (RXDV gate, OCP PHY) */
+    int is8125;                           /* ধাপ ৩৯গ: RTL8125 (2.5G) — আলাদা ইন্টারাপ্ট/TxPoll রেজিস্টার */
     const char *chip;
     struct rtl_desc *rx, *tx;             /* HHDM ঠিকানা */
     uint64_t rx_phys, tx_phys;
@@ -317,6 +342,68 @@ static void phy_write(struct rtl *t, unsigned reg, uint16_t val)
     wait32(t, R_PHYAR, 0x80000000u, 0, 10);
 }
 
+/* ধাপ ৩৯গ: PHY OCP-র যেকোনো ঠিকানা (8125-এর 2.5G রেজিস্টার); -1 = উত্তর নেই */
+static int phy_ocp_read(struct rtl *t, uint32_t addr)
+{
+    w32(t, R_GPHY_OCP, addr << 15);
+    if (!wait32(t, R_GPHY_OCP, 0x80000000u, 1, 10)) return -1;
+    return (int)(r32(t, R_GPHY_OCP) & 0xFFFF);
+}
+
+static void phy_ocp_write(struct rtl *t, uint32_t addr, uint16_t val)
+{
+    w32(t, R_GPHY_OCP, 0x80000000u | (addr << 15) | val);
+    wait32(t, R_GPHY_OCP, 0x80000000u, 0, 10);
+}
+
+/* ধাপ ৩৯গ: ইন্টারাপ্ট-স্ট্যাটাস, mask আর TxPoll — 8125-এ অন্য ঠিকানা ও মাপ */
+static uint32_t is_read(struct rtl *t)
+{
+    return t->is8125 ? r32(t, R_INTRSTAT_8125) : r16(t, R_INTRSTATUS);
+}
+
+static void is_clear(struct rtl *t, uint32_t v)
+{
+    if (t->is8125) w32(t, R_INTRSTAT_8125, v);
+    else w16(t, R_INTRSTATUS, (uint16_t)v);
+}
+
+static void im_write(struct rtl *t, uint32_t v)
+{
+    if (t->is8125) w32(t, R_INTRMASK_8125, v);
+    else w16(t, R_INTRMASK, (uint16_t)v);
+}
+
+static void tx_kick(struct rtl *t)
+{
+    if (t->is8125) w16(t, R_TXPOLL_8125, 0x0001);
+    else w8(t, R_TXPOLL, TXPOLL_NPQ);
+}
+
+/* PHYstatus: 8125-এ ১৬-বিট (2500-এর বিট উপরের বাইটে) */
+static uint16_t phystatus(struct rtl *t)
+{
+    return t->is8125 ? r16(t, R_PHYSTATUS) : r8(t, R_PHYSTATUS);
+}
+
+/* ধাপ ৩৯গ: লিংক 2500 Mb/s? PHYstatus-এর বিট, না থাকলে (কোনো গতির বিট নেই) দুই প্রান্তের 2500 ঘোষণা */
+static int link_2500(struct rtl *t, uint16_t ps)
+{
+    int lpa, adv;
+    if (!t->is8125 || !(ps & PHY_LINK)) return 0;
+    if (ps & PHY_2500F_8125) return 1;
+    if (ps & (PHY_1000F | PHY_100 | PHY_10)) return 0;
+    lpa = phy_ocp_read(t, OCP_LPA_2500);
+    adv = phy_ocp_read(t, OCP_ADV_2500);
+    return lpa >= 0 && adv >= 0 && (lpa & 0x0020) && (adv & 0x0080);
+}
+
+static const char *speed_name(struct rtl *t, uint16_t ps)
+{
+    if (link_2500(t, ps)) return "2500";
+    return (ps & PHY_1000F) ? "1000" : (ps & PHY_100) ? "100" : (ps & PHY_10) ? "10" : "?";
+}
+
 /* PHY চালু রাখা আর autoneg আবার শুরু */
 static void phy_restart_an(struct rtl *t)
 {
@@ -328,6 +415,10 @@ static void phy_restart_an(struct rtl *t)
     /* ধাপ ২২খ: Windows বন্ধের পর PHY শুধু 10M ঘোষণা করে (WoL power saving) — সব গতি */
     phy_write(t, MII_ANAR, ANAR_ALL);
     phy_write(t, MII_GBCR, GBCR_1000F);
+    if (t->is8125) {                      /* ধাপ ৩৯গ: 2.5G-ও ঘোষণা */
+        int a = phy_ocp_read(t, OCP_ADV_2500);
+        if (a >= 0) phy_ocp_write(t, OCP_ADV_2500, (uint16_t)(a | 0x0080));
+    }
     phy_write(t, MII_BMCR, (uint16_t)((bmcr & ~BMCR_PDOWN) | BMCR_ANENABLE | BMCR_ANRESTART));
     t->an_restarts++;
 }
@@ -336,6 +427,10 @@ static void phy_restart_an(struct rtl *t)
 static const char *chip_name(uint32_t xid)
 {
     /* Linux r8169-এর টেবিলের কয়েকটা (mask, মান) */
+    if ((xid & 0x7CF) == 0x608 || (xid & 0x7CF) == 0x609) return "RTL8125A";     /* ধাপ ৩৯গ */
+    if ((xid & 0x7CF) == 0x641) return "RTL8125B";
+    if ((xid & 0x7CF) == 0x681) return "RTL8125BP";
+    if ((xid & 0x7CF) == 0x688 || (xid & 0x7CF) == 0x689) return "RTL8125D";
     if ((xid & 0x7C8) == 0x540 || (xid & 0x7CF) == 0x541) return "RTL8168H/8111H";
     if ((xid & 0x7CF) == 0x4C0 || (xid & 0x7CF) == 0x509) return "RTL8168G/8111G";
     if ((xid & 0x7CF) == 0x5C8) return "RTL8411B";
@@ -375,7 +470,7 @@ static int rtl_transmit(struct net_device *dev, const void *frame, size_t len)
         unsigned k;
         t->tx_waits++;
         for (k = 0; k < 3000 && (d->opts1 & D_OWN); k++) {
-            if ((k & 255) == 0) w8(t, R_TXPOLL, TXPOLL_NPQ);
+            if ((k & 255) == 0) tx_kick(t);
             rtl_udelay1();
         }
         if (d->opts1 & D_OWN) {
@@ -399,7 +494,7 @@ static int rtl_transmit(struct net_device *dev, const void *frame, size_t len)
     d->opts1 = opts;
     barrier();
     t->tx_next = (i + 1) % NUM_TX;
-    w8(t, R_TXPOLL, TXPOLL_NPQ);
+    tx_kick(t);                           /* ধাপ ৩৯গ: 8125-এ 0x90 */
     dev->tx_packets++;
     dev->tx_bytes += len;
     return 0;
@@ -470,7 +565,7 @@ static int tally_dump(struct rtl *t)
 static size_t rtl_poll(struct net_device *dev, void *buf, size_t max)
 {
     struct rtl *t = (struct rtl *)dev->priv;
-    uint16_t is = r16(t, R_INTRSTATUS);
+    uint16_t is = (uint16_t)is_read(t);  /* ধাপ ৩৯গ: 8125-এ ৩২-বিট 0x3C (নিচের ১৬ বিট একই অর্থ) */
     {                                     /* ধাপ ২০ঙ: ইন্টারাপ্ট-মোডে ISR আগেই মুছে জমিয়ে রেখেছে */
         is |= (uint16_t)atomic_xchg32(&t->isr_acc, 0);   /* ৩৪ঙ-১: ISR অন্য কোরে হলেও হারায় না */
     }
@@ -479,7 +574,7 @@ static size_t rtl_poll(struct net_device *dev, void *buf, size_t max)
     if (is) {
         t->last_istatus = is;
         t->istatus_seen |= is;
-        w16(t, R_INTRSTATUS, is);
+        is_clear(t, is);
         /* ধাপ ২২খ: descriptor নেই বলে চিপ থেমেছে অথচ সব descriptor চিপের হাতে */
         if ((is & IS_RX_DESC_UNAV) && (t->rx[t->rx_next].opts1 & D_OWN)) {
             t->rx_restarts++;
@@ -517,7 +612,7 @@ static size_t rtl_poll(struct net_device *dev, void *buf, size_t max)
                     if (t->stall_restarts <= 5) {
                         tlog(t, "RX stall: chip counted %llu new frames, ring got none (rx next %u, link %s):"
                              " restart #%d", (unsigned long long)(chip_rx - t->wd_chip_rx),
-                             t->rx_next, (r8(t, R_PHYSTATUS) & PHY_LINK) ? "up" : "down", t->stall_restarts);
+                             t->rx_next, (phystatus(t) & PHY_LINK) ? "up" : "down", t->stall_restarts);
                     }
                     rx_restart(t);
                 }
@@ -581,11 +676,11 @@ static size_t rtl_poll(struct net_device *dev, void *buf, size_t max)
 /* ধাপ ৩৮ণ: লিংক 1000-এর কম হলে কেন — অন্য প্রান্তের ঘোষণা (MII 5 আর 10) দেখে এক লাইনে।
  * অনুমান নয়: অন্য প্রান্ত 1000 না দিলে সেটাই সীমা; দিলে কিন্তু 100 হলে তারের ৪ জোড়ার কোনোটা কাজ করছে না
  * (PHY নিজে গতি কমায় — downshift) */
-static void link_why(struct rtl *t, uint8_t ps, char *out, size_t n)
+static void link_why(struct rtl *t, uint16_t ps, char *out, size_t n)
 {
     int lp = phy_read(t, MII_ANLPAR), gs = phy_read(t, MII_GBSR), gc = phy_read(t, MII_GBCR);
     out[0] = '\0';
-    if ((ps & PHY_1000F) || lp < 0 || gs < 0) return;
+    if ((ps & PHY_1000F) || link_2500(t, ps) || lp < 0 || gs < 0) return;   /* ৩৯গ: 2500-ও ঠিক */
     if (gs & 0x0C00) {
         ksnprintf(out, n, "the other end offers 1000 Mb/s too, so the cable or a socket has a bad pair "
                   "(1000 Mb/s needs all 4 pairs: try another Cat5e/Cat6 cable)%s",
@@ -599,7 +694,7 @@ static void link_why(struct rtl *t, uint8_t ps, char *out, size_t n)
 static int rtl_link(struct net_device *dev)
 {
     struct rtl *t = (struct rtl *)dev->priv;
-    uint8_t ps = r8(t, R_PHYSTATUS);
+    uint16_t ps = phystatus(t);           /* ধাপ ৩৯গ: 8125-এ ১৬-বিট */
     int up = (ps & PHY_LINK) != 0;
 
     /* লিংক না থাকলে প্রতি ৮ সেকেন্ডে একবার autoneg আবার (সর্বোচ্চ ৪ বার)। ৩৮ণ: প্রথমবার ১২ সেকেন্ড —
@@ -613,8 +708,8 @@ static int rtl_link(struct net_device *dev)
     }
     if (up && !dev->link_up) {
         char why[200];
-        tlog(t, "link up: %s %s-duplex", (ps & PHY_1000F) ? "1000" : (ps & PHY_100) ? "100" :
-             (ps & PHY_10) ? "10" : "?", (ps & PHY_FULL) ? "full" : "half");
+        tlog(t, "link up: %s %s-duplex", speed_name(t, ps),   /* ৩৯গ: 2500-ও */
+             (ps & PHY_FULL) || link_2500(t, ps) ? "full" : "half");
         link_why(t, ps, why, sizeof(why));
         if (why[0]) tlog(t, "not 1000 Mb/s: %s", why);
     }
@@ -625,7 +720,7 @@ static int rtl_link(struct net_device *dev)
 static void rtl_diag(struct net_device *dev)
 {
     struct rtl *t = (struct rtl *)dev->priv;
-    uint8_t ps = r8(t, R_PHYSTATUS);
+    uint16_t ps = phystatus(t);           /* ধাপ ৩৯গ */
     int bmcr = phy_read(t, MII_BMCR), bmsr = phy_read(t, MII_BMSR);
     unsigned own = 0, town = 0, i;
 
@@ -637,14 +732,19 @@ static void rtl_diag(struct net_device *dev)
     }
     kprintf("     chip %s  PCI %02x:%02x.%u rev %02x  XID %03x  %s\n", t->chip, t->pci->bus,
             t->pci->slot, t->pci->func, t->pci->revision, t->xid,
-            t->modern ? "(8168G+ path)" : "(classic path)");
+            t->is8125 ? "(8125 path, 2.5G)" : t->modern ? "(8168G+ path)" : "(classic path)");
     kprintf("     ChipCmd %02x  TxConfig %08x  RxConfig %08x  CPlusCmd %04x  MISC %08x\n",
             r8(t, R_CHIPCMD), r32(t, R_TXCONFIG), r32(t, R_RXCONFIG), r16(t, R_CPLUSCMD),
             r32(t, R_MISC));
     kprintf("     PHYstatus %02x (link %s, %s)  BMCR %04x  BMSR %04x  autoneg restarts %d\n", ps,
             (ps & PHY_LINK) ? "up" : "down",
-            (ps & PHY_1000F) ? "1000" : (ps & PHY_100) ? "100" : (ps & PHY_10) ? "10" : "-",
+            (ps & PHY_LINK) ? speed_name(t, ps) : "-",   /* ৩৯গ */
             bmcr & 0xFFFF, bmsr & 0xFFFF, t->an_restarts);
+    if (t->is8125) {                      /* ধাপ ৩৯গ */
+        kprintf("     2.5G: we offer %s (OCP A5D4 %04x), other end offers %s (OCP A5D6 %04x)\n",
+                (phy_ocp_read(t, OCP_ADV_2500) & 0x0080) ? "yes" : "no", phy_ocp_read(t, OCP_ADV_2500) & 0xFFFF,
+                (phy_ocp_read(t, OCP_LPA_2500) & 0x0020) ? "yes" : "no", phy_ocp_read(t, OCP_LPA_2500) & 0xFFFF);
+    }
     {                                     /* ধাপ ৩৮ণ: অন্য প্রান্তের ঘোষণা আর 1000 না হওয়ার কারণ */
         char why[200];
         kprintf("     ANAR %04x GBCR %04x (ours)  ANLPAR %04x GBSR %04x (other end)\n",
@@ -735,14 +835,170 @@ static int setup_rings(struct rtl *t)
     return 1;
 }
 
+/* ধাপ ৩৯গ: MAC বৈধ? (সব শূন্য/সব FF বা multicast নয়) */
+static int mac_ok(const uint8_t *m)
+{
+    int k, z = 1, f = 1;
+    for (k = 0; k < 6; k++) {
+        if (m[k]) z = 0;
+        if (m[k] != 0xFF) f = 0;
+    }
+    return !z && !f && !(m[0] & 1);
+}
+
+/* ধাপ ৩৯গ: RTL8125 চালু — Linux r8169-এর rtl_hw_start_8125 + rtl_hw_start_8125_common + rtl_hw_start-এর ক্রম।
+ * EPHY টিউনিং, EEE আর PHY firmware বাদ। প্রতিটা ধাপ লগে (`kmon` > `nic`)। */
+static int setup_chip_8125(struct rtl *t)
+{
+    int newer = !((t->xid & 0x7CF) == 0x608 || (t->xid & 0x7CF) == 0x609);   /* 8125B ও পরের */
+    uint8_t m[6], bk[6];
+    uint32_t rxcfg, txcfg, reg;
+    uint16_t cp;
+    int i;
+
+    t->modern = 1;                        /* PHY OCP পথ */
+    tlog(t, "XID %03x -> %s (8125 path%s)", t->xid, t->chip, newer ? ", 8125B settings" : ", 8125A settings");
+    if ((t->xid & 0x7C0) != 0x600 && (t->xid & 0x7C0) != 0x640 && (t->xid & 0x7C0) != 0x680) {
+        tlog(t, "warning: XID %03x is not a known RTL8125 - trying anyway", t->xid);
+    }
+    im_write(t, 0);
+    is_clear(t, 0xFFFFFFFFu);
+    w8(t, R_PMCH, r8(t, R_PMCH) | 0xC0);                           /* PLL/PHY পাওয়ার */
+    w32(t, R_MISC, r32(t, R_MISC) | MISC_RXDV_GATE);
+    w8(t, R_CHIPCMD, CMD_RESET);
+    if (!wait8(t, R_CHIPCMD, CMD_RESET, 0, 100)) {
+        tlog(t, "reset did not finish (ChipCmd %02x)", r8(t, R_CHIPCMD));
+        return 0;
+    }
+    tlog(t, "reset ok");
+
+    /* MAC: firmware-এর কপি (0x19E0) আগে, না হলে IDR0-5; কপিটা IDR-এ লেখা হয় (চিপ IDR দিয়ে নিজের ফ্রেম চেনে) */
+    for (i = 0; i < 6; i++) {
+        bk[i] = r8(t, R_MAC0_BKP_8125 + (uint32_t)i);
+        m[i] = r8(t, R_MAC0 + (uint32_t)i);
+    }
+    if (mac_ok(bk)) {
+        memcpy(t->dev.mac, bk, 6);
+    } else {
+        memcpy(t->dev.mac, m, 6);
+    }
+    tlog(t, "MAC %02x:%02x:%02x:%02x:%02x:%02x (from %s)", t->dev.mac[0], t->dev.mac[1], t->dev.mac[2],
+         t->dev.mac[3], t->dev.mac[4], t->dev.mac[5], mac_ok(bk) ? "backup 0x19e0" : "IDR");
+    if (!mac_ok(t->dev.mac)) {
+        tlog(t, "warning: no valid MAC address on the card");
+    }
+
+    w8(t, R_CFG9346, CFG9346_UNLOCK);
+    if (memcmp(m, t->dev.mac, 6)) {                                 /* Linux rtl_rar_set */
+        w32(t, R_MAC4, (uint32_t)t->dev.mac[4] | ((uint32_t)t->dev.mac[5] << 8));
+        (void)r32(t, R_MAC4);
+        w32(t, R_MAC0, (uint32_t)t->dev.mac[0] | ((uint32_t)t->dev.mac[1] << 8) |
+                       ((uint32_t)t->dev.mac[2] << 16) | ((uint32_t)t->dev.mac[3] << 24));
+        (void)r32(t, R_MAC0);
+        tlog(t, "MAC written to IDR (was %02x:%02x:%02x:%02x:%02x:%02x)", m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+
+    /* ASPM আর CLKREQ বন্ধ */
+    w8(t, R_CONFIG2, r8(t, R_CONFIG2) & ~CONFIG2_CLKREQ);
+    w8(t, R_CONFIG5, r8(t, R_CONFIG5) & ~CONFIG5_ASPM);
+    cp = r16(t, R_CPLUSCMD);
+    cp &= (uint16_t)~(CP_RXCHKSUM | CP_RXVLAN);
+    w16(t, R_CPLUSCMD, cp);
+
+    /* rtl_hw_start_8125: interrupt coalescing বন্ধ */
+    w8(t, R_INT_CFG0_8125, 0x00);
+    if (newer) {
+        for (reg = 0xA00; reg < 0xA80; reg += 4) w32(t, reg, 0);
+        w16(t, R_INT_CFG1_8125, 0x0000);
+    } else {
+        for (reg = 0xA00; reg < 0xB00; reg += 4) w32(t, reg, 0);
+    }
+
+    /* rtl_hw_start_8125_common */
+    w8(t, R_CONFIG3, r8(t, R_CONFIG3) & ~CONFIG3_RDY_L23);         /* L2/L3 বন্ধ */
+    w16(t, 0x382, 0x221B);
+    w8(t, 0x4500, 0);
+    w16(t, 0x4800, 0);
+    mac_ocp_modify(t, 0xD40A, 0x0010, 0x0000);                      /* UPS বন্ধ */
+    w8(t, R_CONFIG1, r8(t, R_CONFIG1) & ~0x10);
+    mac_ocp_write(t, 0xC140, 0xFFFF);
+    mac_ocp_write(t, 0xC142, 0xFFFF);
+    mac_ocp_modify(t, 0xD3E2, 0x0FFF, 0x03A9);
+    mac_ocp_modify(t, 0xD3E4, 0x00FF, 0x0000);
+    mac_ocp_modify(t, 0xE860, 0x0000, 0x0080);
+    mac_ocp_modify(t, 0xEB58, 0x0001, 0x0000);                      /* নতুন TX descriptor-রূপ বন্ধ (১৬ বাইটের পুরোনোটাই) */
+    mac_ocp_modify(t, 0xE614, 0x0700, newer ? 0x0200 : 0x0400);
+    mac_ocp_modify(t, 0xE63E, 0x0C30, newer ? 0x0000 : 0x0020);
+    mac_ocp_modify(t, 0xC0B4, 0x0000, 0x000C);
+    mac_ocp_modify(t, 0xEB6A, 0x00FF, 0x0033);
+    mac_ocp_modify(t, 0xEB50, 0x03E0, 0x0040);
+    mac_ocp_modify(t, 0xE056, 0x00F0, 0x0030);
+    mac_ocp_modify(t, 0xE040, 0x1000, 0x0000);
+    mac_ocp_modify(t, 0xEA1C, 0x0003, 0x0001);
+    mac_ocp_modify(t, 0xE0C0, 0x4F0F, 0x4403);
+    mac_ocp_modify(t, 0xE052, 0x0080, 0x0068);
+    mac_ocp_modify(t, 0xD430, 0x0FFF, 0x047F);
+    mac_ocp_modify(t, 0xEA1C, 0x0004, 0x0000);
+    mac_ocp_modify(t, 0xEB54, 0x0000, 0x0001);
+    rtl_udelay1();
+    mac_ocp_modify(t, 0xEB54, 0x0001, 0x0000);
+    w16(t, 0x1880, (uint16_t)(r16(t, 0x1880) & ~0x0030));
+    mac_ocp_write(t, 0xE098, 0xC302);
+    {
+        uint64_t t0 = timer_uptime_ms();
+        while ((mac_ocp_read(t, 0xE00E) & 0x2000) && timer_uptime_ms() - t0 < 10) cpu_pause();
+        if (mac_ocp_read(t, 0xE00E) & 0x2000) tlog(t, "warning: MAC OCP E00E bit 13 did not clear");
+    }
+    w32(t, R_MISC, r32(t, R_MISC) & ~MISC_RXDV_GATE);               /* RXDV gate বন্ধ */
+    mac_ocp_modify(t, 0xC0AC, 0x0000, 0x1F80);                      /* rtl_enable_exit_l1 */
+    tlog(t, "8125 setup: coalescing off, MAC OCP, RXDV gate off (MISC %08x)", r32(t, R_MISC));
+
+    w16(t, R_INTRMITIGATE, 0);
+    w16(t, R_RXMAXSIZE, BUF_SIZE);
+    w32(t, R_TXDESC_HI, (uint32_t)(t->tx_phys >> 32));
+    w32(t, R_TXDESC_LO, (uint32_t)t->tx_phys);
+    w32(t, R_RXDESC_HI, (uint32_t)(t->rx_phys >> 32));
+    w32(t, R_RXDESC_LO, (uint32_t)t->rx_phys);
+    w8(t, R_CFG9346, CFG9346_LOCK);
+    (void)r8(t, R_CHIPCMD);               /* PCI commit */
+    w8(t, R_CHIPCMD, CMD_TX_EN | CMD_RX_EN);
+
+    rxcfg = RX_FETCH_8125 | RX_DMA_BURST | (newer ? RX_PAUSE_SLOT : 0);
+    txcfg = TX_DMA_BURST | TX_IFG | TX_AUTO_FIFO;
+    w32(t, R_TXCONFIG, txcfg);
+    w32(t, R_MAR0 + 4, 0xFFFFFFFF);
+    w32(t, R_MAR0, 0xFFFFFFFF);
+    t->rxcfg = (rxcfg & ~RX_ACCEPT_MASK) | RX_ACCEPT_BCAST | RX_ACCEPT_MULTI | RX_ACCEPT_PHYS;
+    w32(t, R_RXCONFIG, t->rxcfg);
+    im_write(t, 0);                       /* ইন্টারাপ্ট নয়, netd poll করে */
+    is_clear(t, 0xFFFFFFFFu);
+    tlog(t, "rx/tx on: ChipCmd %02x RxConfig %08x TxConfig %08x", r8(t, R_CHIPCMD),
+         r32(t, R_RXCONFIG), r32(t, R_TXCONFIG));
+
+    {
+        int bmcr = phy_read(t, MII_BMCR);
+        tlog(t, "PHY BMCR %04x BMSR %04x PHYstatus %04x 2.5G-adv %04x", bmcr & 0xFFFF,
+             phy_read(t, MII_BMSR) & 0xFFFF, phystatus(t), phy_ocp_read(t, OCP_ADV_2500) & 0xFFFF);
+        if (bmcr >= 0) {
+            tlog(t, "PHY -> advertise 10/100/1000/2500, autoneg restart");
+            phy_restart_an(t);
+            t->an_restarts = 0;
+        } else {
+            tlog(t, "PHY does not answer (no PHY firmware/parameters loaded - see `help network`)");
+        }
+    }
+    t->link_check_ms = timer_uptime_ms();
+    return 1;
+}
+
 static int setup_chip(struct rtl *t)
 {
     uint16_t cp;
     uint32_t rxcfg, txcfg;
     int i;
 
-    w16(t, R_INTRMASK, 0);
-    w16(t, R_INTRSTATUS, 0xFFFF);
+    im_write(t, 0);                       /* ধাপ ৩৯গ: 8168-এ আগের মতোই w16(0x3C), 8125-এ w32(0x38) */
+    is_clear(t, 0xFFFFFFFFu);
 
     t->xid = (r32(t, R_TXCONFIG) >> 20) & 0xFCF;
     if (t->xid == 0xFCF || t->xid == 0) {
@@ -750,6 +1006,9 @@ static int setup_chip(struct rtl *t)
         return 0;
     }
     t->chip = chip_name(t->xid);
+    if (t->is8125) {                      /* ধাপ ৩৯গ */
+        return setup_chip_8125(t);
+    }
     /* 8168G (0x4c0) ও তার পরের সব: RXDV gate, OCP PHY, ERI FIFO */
     t->modern = (t->xid & 0x7C8) >= 0x4C0 && (t->xid & 0x7C8) != 0x7C8;
     tlog(t, "XID %03x -> %s", t->xid, t->chip);
@@ -878,26 +1137,26 @@ static int setup_chip(struct rtl *t)
 static void rtl_irq_enable(struct net_device *dev, int on)
 {
     struct rtl *t = (struct rtl *)dev->priv;
-    w16(t, R_INTRMASK, on ? RTL_IRQS : 0);
+    im_write(t, on ? RTL_IRQS : 0);       /* ধাপ ৩৯গ: 8125-এ ৩২-বিট 0x38 */
 }
 
 /* Linux r8169-এর মতো: mask বন্ধ → স্ট্যাটাস পড়ে মোছা → mask আবার; বাকি থাকা বিট থাকলে নতুন MSI আসে */
 static void rtl_irq_ack(struct net_device *dev)
 {
     struct rtl *t = (struct rtl *)dev->priv;
-    uint16_t is;
-    w16(t, R_INTRMASK, 0);
-    is = r16(t, R_INTRSTATUS);
-    if (is && is != 0xFFFF) {
-        w16(t, R_INTRSTATUS, is);
-        atomic_or32(&t->isr_acc, is);   /* ৩৪ঙ-১ */
+    uint32_t is;                          /* ধাপ ৩৯গ: ৩২-বিট (8125); 8168-এ নিচের ১৬ বিট */
+    im_write(t, 0);
+    is = is_read(t);
+    if (is && is != 0xFFFF && is != 0xFFFFFFFFu) {
+        is_clear(t, is);
+        atomic_or32(&t->isr_acc, is & 0xFFFF);   /* ৩৪ঙ-১ */
     }
-    w16(t, R_INTRMASK, RTL_IRQS);
+    im_write(t, RTL_IRQS);
 }
 
 int rtl8168_init(void)
 {
-    static const uint16_t ids[] = { 0x8168 };
+    static const uint16_t ids[] = { 0x8168, 0x8125, 0x3000 };   /* ধাপ ৩৯গ: RTL8125, Killer E3000 (=8125) */
     size_t k, n;
     int found = 0;
 
@@ -924,6 +1183,8 @@ int rtl8168_init(void)
             }
             t->pci = pd;
             t->chip = "RTL8168";
+            t->is8125 = ids[k] != 0x8168;     /* ধাপ ৩৯গ */
+            if (t->is8125) t->chip = "RTL8125";
             tlog(t, "found 10ec:%04x rev %02x at %02x:%02x.%u, MMIO BAR%d %llx", ids[k],
                  pd->revision, pd->bus, pd->slot, pd->func, b, (unsigned long long)mmio);
             if (!mmio) {
@@ -950,7 +1211,7 @@ int rtl8168_init(void)
                 }
             }
             pci_enable_device(pd);
-            t->regs = (volatile uint8_t *)vmm_map_mmio(mmio, 0x1000);
+            t->regs = (volatile uint8_t *)vmm_map_mmio(mmio, t->is8125 ? MMIO_8125 : 0x1000);   /* ৩৯গ: 8125 = ৬৪ KiB */
             if (!t->regs || !setup_rings(t) || !setup_chip(t)) {
                 kprintf("[WARN] rtl8168: setup failed (see messages above)\n");
                 /* DMA মেমোরি ফেরত নয় — চিপ হয়তো এখনো ঠিকানাগুলো জানে */
@@ -961,6 +1222,12 @@ int rtl8168_init(void)
             if (!strcmp(t->chip, "RTL8168H/8111H")) {
                 t->dev.driver = "rtl8168 (8168H)";
             }
+            if (t->is8125) {                  /* ধাপ ৩৯গ */
+                t->dev.driver = !strcmp(t->chip, "RTL8125A") ? "rtl8168 (8125A, 2.5G)" :
+                                !strcmp(t->chip, "RTL8125B") ? "rtl8168 (8125B, 2.5G)" :
+                                !strcmp(t->chip, "RTL8125BP") ? "rtl8168 (8125BP, 2.5G)" :
+                                !strcmp(t->chip, "RTL8125D") ? "rtl8168 (8125D, 2.5G)" : "rtl8168 (8125, 2.5G)";
+            }
             t->dev.transmit = rtl_transmit;
             t->dev.poll = rtl_poll;
             t->dev.link_status = rtl_link;
@@ -969,7 +1236,7 @@ int rtl8168_init(void)
             t->dev.pci = pd;                      /* ধাপ ২০ঙ: MSI */
             t->dev.irq_enable = rtl_irq_enable;
             t->dev.irq_ack = rtl_irq_ack;
-            t->dev.link_up = (r8(t, R_PHYSTATUS) & PHY_LINK) != 0;
+            t->dev.link_up = (phystatus(t) & PHY_LINK) != 0;
             if (net_register_device(&t->dev) == 0) {
                 found++;
             }

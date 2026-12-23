@@ -2552,6 +2552,16 @@ static void test_phase39b_sign(void)
           "sign: rozpkg and rozupdate check the signatures");
 }
 
+/* ধাপ ৩৯গ: RTL8125 — QEMU-তে এই চিপ নেই, তাই শুধু: kernel-এর সোর্সে (/usr/src/rozos) 8125-এর পথ আছে, help বলে।
+ * আসল চালু-পথ host-এ নকল-চিপে পরীক্ষিত (8168-এর রেজিস্টার-লেখা আগের সাথে হুবহু এক) */
+static void test_phase39c_rtl8125(void)
+{
+    check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
+          bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "0x8125, 0x3000"),
+          "network: the RTL8125 (2.5G) and Killer E3000 driver path is in the kernel");
+    check(bin_has("/usr/share/help/network.txt", "RTL8125: 2.5 Gb/s cards"), "network: `help network` explains RTL8125");
+}
+
 /* ধাপ ৩৭প: অগ্রাধিকার — getpriority/setpriority/nice, সন্তান পায়, ভুল which-এ EINVAL, rozbench আছে */
 static void test_phase37u(void)
 {
@@ -2621,6 +2631,7 @@ static void test_phase38y_absvol(void);
 static void test_phase38z_h2e(void);
 static void test_phase39a_ent(void);
 static void test_phase39b_sign(void);
+static void test_phase39c_rtl8125(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3117,6 +3128,7 @@ static void test_phase38s(void)
     test_phase38z_h2e();                         /* ধাপ ৩৮য: WPA3 SAE-H2E */
     test_phase39a_ent();                         /* ধাপ ৩৯ক: WPA2-Enterprise */
     test_phase39b_sign();                        /* ধাপ ৩৯খ: আপডেট/প্যাকেজ তালিকার Ed25519 স্বাক্ষর */
+    test_phase39c_rtl8125();                     /* ধাপ ৩৯গ: RTL8125 (2.5G) */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */
