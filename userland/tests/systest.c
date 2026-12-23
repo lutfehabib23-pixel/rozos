@@ -3079,6 +3079,31 @@ static void test_phase38w_printers(void)
           access("/usr/share/help/rozprint.txt", R_OK) == 0, "print: the Print app starts (dynamic), is in the menu and has help");
     if (rc != 0) printf("rozprint --version: rc %d: %s\n", rc, buf);
     unlink("/tmp/pw1.png"); unlink("/tmp/pw2.png");
+    {   /* ধাপ ৩৮ব-২: Start মেনুর সীমা ২৫৬ — সব .app (Print-সহ) জায়গা পায়, ভরলে লগে বলে */
+        static char wm[65536];
+        const char *needle = "Start menu is full (%d apps)";
+        size_t nl = strlen(needle);
+        int napp = 0, found = 0, carry = 0;
+        DIR *ad = opendir("/usr/share/apps");
+        struct dirent *ae;
+        while (ad && (ae = readdir(ad)) != NULL) {
+            size_t L = strlen(ae->d_name);
+            if (L > 4 && !strcmp(ae->d_name + L - 4, ".app")) napp++;
+        }
+        if (ad) closedir(ad);
+        if ((fd = open("/bin/rozwm", O_RDONLY)) >= 0) {
+            for (;;) {                                   /* বাইনারিতে খোঁজা (NUL পেরিয়ে) */
+                int r = (int)read(fd, wm + carry, sizeof(wm) - (size_t)carry), k;
+                if (r <= 0) break;
+                r += carry;
+                for (k = 0; k + (int)nl <= r && !found; k++) if (!memcmp(wm + k, needle, nl)) found = 1;
+                carry = r >= (int)nl ? (int)nl - 1 : r;
+                memmove(wm, wm + r - carry, (size_t)carry);
+            }
+            close(fd);
+        }
+        check(found && napp > 40 && napp <= 256, "desktop: the Start menu takes up to 256 apps (Print is not dropped)");
+    }
 }
 
 /* ধাপ ৩৮প: ডেস্কটপ অ্যাপ dynamic (libc/rozui/rozgfx .so), মেরামতের প্রোগ্রাম static */

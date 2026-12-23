@@ -599,8 +599,8 @@ static void spawn_terminal(const char *cmd, int wait_key)
 }
 
 /* ---------- Start মেনু ---------- */
-#define MAXAPPS 64
-#define MAXCATS 12
+#define MAXAPPS 256                   /* ধাপ ৩৮ব-২: ৬৪ ছিল — প্যাকেজসহ ৬৫টা হলে Print বাদ পড়ছিল */
+#define MAXCATS 24
 struct app {
     char name[48], category[24], run[160], about[96];
     char icon[64];                    /* ধাপ ১৪খ: icon: নাম (/usr/share/icons/নাম.png) বা পুরো পথ */
@@ -617,12 +617,16 @@ static void load_apps(void)
     struct dirent *e;
     napps = ncats = 0;
     if (!d) return;
-    while ((e = readdir(d)) && napps < MAXAPPS) {
+    while ((e = readdir(d))) {
         char path[300], line[256];
         FILE *f;
         struct app *a = &apps[napps];
         size_t n = strlen(e->d_name);
         if (n < 5 || strcmp(e->d_name + n - 4, ".app")) continue;
+        if (napps >= MAXAPPS) {                       /* ধাপ ৩৮ব-২: চুপচাপ হারায় না — লগে বলে */
+            fprintf(stderr, "rozwm: Start menu is full (%d apps) - %s is not shown\n", MAXAPPS, e->d_name);
+            continue;
+        }
         snprintf(path, sizeof(path), "/usr/share/apps/%s", e->d_name);
         f = fopen(path, "r");
         if (!f) continue;
@@ -649,6 +653,7 @@ static void load_apps(void)
             int i, found = 0;
             for (i = 0; i < ncats; i++) if (!strcmp(cats[i], a->category)) found = 1;
             if (!found && ncats < MAXCATS) strcpy(cats[ncats++], a->category);
+            else if (!found) fprintf(stderr, "rozwm: too many Start menu groups - \"%s\" (%s) is not shown\n", a->category, a->name);
         }
         napps++;
     }
