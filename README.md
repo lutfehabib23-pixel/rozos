@@ -126,7 +126,7 @@ rozpkg install whisper          rozvoice (speech to text) and Rozy ("hello Roz, 
 version         rozOS and every package's version;  NAME --version  one program
 rozpkg install llama            local AI engine; then  rozai pull gemma3-4b  and  rozai "Hello!"  (help rozai)
                                 search by meaning: rozai pull embeddinggemma, then rozsearch "QUERY" (help rozsearch)
-rozpkg install rozocr           the text in pictures and scanned PDFs: rozocr scan.png (help rozocr)
+rozpkg install rozocr           the text in pictures and scanned PDFs, on all cores: rozocr scan.png (help rozocr)
 rozpkg install rozfaceswap      Face Swap; then rozfaceswap pull (models, ~1 GB) - help faceswap
 rozpkg install rozclaude        rozClaude: Claude reads dmesg/kmon, finds problems, saves a report (API key)
 rozpkg install rozsprite        rozsprite: videos of a person → game sprite sheets (help rozsprite)
@@ -211,7 +211,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - `kmon` (kernel monitor) works only on the text console or serial line.
 - On an ISO pen drive `kinstall` cannot add kernels (the ISO is read-only); use the disk image, or install rozOS on a disk with `rozinstall`.
 - Bengali is not yet shown in the terminal or in `edit`.
-- Programs that run neural networks with ncnn (OCR in `rozocr`, background removal in `rozsprite`) use one thread: with several threads on several CPU cores the results come out wrong. The cause is inside rozOS (the same program is correct on Linux) and is still being looked for.
+- Fixed (packages ncnn 20250503-2, rozocr 1.0-2, rozsprite 1.1.1): programs that run neural networks with ncnn (OCR in `rozocr`, background removal in `rozsprite`) gave wrong results with several threads in big pictures. The cause was not in rozOS but in ncnn's own small OpenMP (simpleomp): after an inner one-thread region a thread forgot its number, so threads shared one work buffer. Now they use all CPU cores (`ROZOCR_THREADS=1` = one thread). Programs built with the older ncnn package need to be built again.
 
 ---
 
