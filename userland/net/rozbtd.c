@@ -935,6 +935,7 @@ static void sdp_done(void)
         struct conn *c = sdp_c;
         if (sdp_ch) { l2_close(sdp_c, sdp_ch); sdp_ch = NULL; }
         if (!chn && O.raw) { op_end(0, "%s has no serial port (SPP)", O.d && O.d->name[0] ? O.d->name : "the device"); return; }
+        if (O.raw) logf_("SDP answer (%d bytes): serial port = RFCOMM channel %d", O.sdpn, chn);   /* ৩৮ফ */
         if (!chn) { op_end(0, "%s does not take files (no Object Push)", O.d && O.d->name[0] ? O.d->name : "the device"); return; }
         send_start_rfcomm(c, chn);
         return;
@@ -1561,6 +1562,7 @@ static struct rfc {
     struct bdev *d;
     FILE *f;
     long size, done, lastpct, notify_until, msc_wait;
+    long pn_at;                                     /* ধাপ ৩৮ফ: PN পাঠানোর সময় (উত্তর না এলে PN ছাড়াই) */
     char path[300], name[128], tmp[300];
     uint8_t in[70000];
     uint8_t out[20000];
@@ -1946,13 +1948,16 @@ static void rfc_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
             v[4] = (uint8_t)R.mtu; v[5] = (uint8_t)(R.mtu >> 8); v[6] = 0; v[7] = 7;
             R.rxc = 7;
             rfc_mcc(0x20, 1, v, 8);
+            if (R.client) { O.step = 7; R.pn_at = now_ms(); logf_("RFCOMM: session up - asking for channel %d (PN)", R.dlci / 2); }
         } else if (dlci == R.dlci && R.state == 4) {
             R.state = 5;
             rfc_msc(1);
             R.msc_wait = now_ms() + 1000;
+            if (R.client) { O.step = 9; logf_("RFCOMM: channel %d open", R.dlci / 2); }
         } else if (dlci == 0 && R.state == 6) rfc_reset(NULL);
         break;
     case 0x0F:                                                /* DM */
+        if (R.client) logf_("RFCOMM: the device refused DLCI %d (state %d)", dlci, R.state);   /* ৩৮ফ */
         if (R.client) send_fail("the device refused the file channel (RFCOMM)");
         break;
     case 0x43:                                                /* DISC */
@@ -1985,6 +1990,8 @@ static void rfc_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
                     R.mtu = v[4] | v[5] << 8;
                     if (R.mtu < 16) R.mtu = 127;
                     R.state = 4;
+                    R.pn_at = 0;
+                    if (R.client) { O.step = 8; logf_("RFCOMM: PN answer (credit flow %d, credits %d, frame %d) - opening the channel", R.cfc, R.txc, R.mtu); }
                     rfc_frame(R.dlci, 0x2F, 1, NULL, 0, 0);
                 }
             } else if (type == 0x38) {                         /* MSC */
@@ -2064,6 +2071,8 @@ static void send_start_rfcomm(struct conn *c, int chn)
     R.size = (long)st.st_size;
     snprintf(R.name, sizeof R.name, "%s", strrchr(O.path, '/') ? strrchr(O.path, '/') + 1 : O.path);
     R.c = c; R.d = O.d; R.client = 1; R.initiator = 1; R.dlci = chn * 2; R.mtu = 1000; R.state = 1;
+    O.step = 5;                                               /* ৩৮ফ: ধাপগুলো আলাদা নম্বরে (কোথায় আটকায়) */
+    logf_("RFCOMM: opening the L2CAP channel (PSM 3) for channel %d", chn);
     R.ch = l2_open(c, 0x0003);
     if (!R.ch) { send_fail("no free L2CAP channel"); return; }
 }
@@ -2072,6 +2081,8 @@ static void rfc_chan_opened(struct conn *c, struct chan *ch)
 {
     if (c != R.c || ch != R.ch || !R.client) return;
     R.mtu = ch->rmtu > 20 && ch->rmtu - 10 < 1000 ? ch->rmtu - 10 : 1000;
+    O.step = 6;
+    logf_("RFCOMM: L2CAP open (their MTU %d) - starting the session", ch->rmtu);
     rfc_frame(0, 0x2F, 1, NULL, 0, 0);                        /* SABM DLCI 0 */
 }
 
@@ -2782,6 +2793,13 @@ static void l2_sig(struct conn *c, const uint8_t *p, int n)
                     if (ch == c->hsdp) c->hsdp = NULL;            /* ৩৭প: SDP নেই — boot mode-ই থাকে */
                     if (ch == P.ch && c == P.c) { P.ch = NULL; pan_down(res == 3 ? "the phone said no (security) - is it paired and is tethering on?" : "the phone did not open PAN - turn on Bluetooth tethering"); }   /* ৩৭ধ */
                     if ((O.kind == OP_SERV || O.kind == OP_SEND) && ch == sdp_ch) { sdp_ch = NULL; op_end(0, "the device refused the SDP channel (%d)", res); }
+                    if (ch == R.ch && c == R.c && R.client) {     /* ৩৮ফ: RFCOMM-এর L2CAP নিল না */
+                        char m[80];
+                        R.ch = NULL;
+                        logf_("RFCOMM: the device refused L2CAP PSM 3 (result %d)", res);
+                        snprintf(m, sizeof m, "the device refused the serial connection (L2CAP result %d)", res);
+                        send_fail(m);
+                    }
                 }
             }
             break;
@@ -3458,6 +3476,11 @@ int main(void)
             rfc_flush();
             if (R.client && !R.ob && R.msc_wait && now >= R.msc_wait) ob_start_client();
             if (R.client && O.raw && R.ob >= 10) raw_pump();   /* ৩৮ফ */
+        }
+        if (R.state == 3 && R.client && R.pn_at && now - R.pn_at > 2500) {   /* ৩৮ফ: PN-এর উত্তর নেই — PN ছাড়াই */
+            logf_("RFCOMM: no PN answer - opening channel %d without credit flow", R.dlci / 2);
+            R.pn_at = 0; R.cfc = 0; R.state = 4; O.step = 8; R.mtu = 127;   /* PN ছাড়া: ডিফল্ট ফ্রেম ১২৭ */
+            rfc_frame(R.dlci, 0x2F, 1, NULL, 0, 0);
         }
         if (R.notify_until && now >= R.notify_until) { unlink(PANEL_BT); R.notify_until = 0; }
         if (hci >= 0 && cmd_credit == 0 && now - cmd_sent_at > 3000) { cmd_credit = 1; cmd_pump(); }   /* উত্তর হারালে */
