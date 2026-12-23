@@ -1,0 +1,36 @@
+# Print - the printing app (phase 38w)
+Start menu > Graphics > Print, or in a terminal:  rozprint [PICTURE]
+
+== Using it ==
+  Choose       pick a picture (.png .jpg .bmp .gif ...), or drag one from
+               Files and drop it on the window
+  Rotate       turn the picture 90 degrees (wide pictures print along
+               the paper)
+  Remove       print without a picture
+  Text above / Text below    any text, Bangla too (several lines)
+  Text size    size of that text
+  Brightness   lighter or darker picture (the preview changes)
+  Darkness     how hot the printer prints; "the printer's" = its own
+               setting (only on paper, not in the preview)
+  Printer      choose the printer; the same menu adds a paired Bluetooth
+               printer, makes one the default, or removes one
+  Copies       how many times to print it
+  Print        (or Ctrl+P) prints; the line under it shows
+               "Connecting...", the percent sent, then "Printed"
+  Esc          closes the window
+
+The big preview on the left shows exactly the dots that go on the paper
+(black and white). The mouse wheel scrolls a long one.
+
+== First time ==
+Pair the printer once: turn it on, then Printer > "Add a Bluetooth
+printer..." lists the paired ones. Not there? Pair it in a terminal:
+  bt scan
+  bt pair YHK-182A        (PIN 0000 if it asks)
+or in Settings > Bluetooth.
+
+== How it works ==
+The app runs the `print` command for the preview (print -o) and for
+printing, so both always agree. print uses the printer's driver, so a
+new kind of printer only needs a new driver. See [[print]] and
+[[bluetooth]].

@@ -1,4 +1,6 @@
-# print - small Bluetooth thermal printers (phase 38v)
+# print - small Bluetooth thermal printers (phase 38v, printers and drivers 38w)
+The Print app (Start menu > Graphics > Print) does all of this with the
+mouse: choose a picture, add text, see the preview. See [[rozprint]].
 Prints text (Bangla too) and pictures on a small 58 mm thermal printer
 over Bluetooth, like the "cat" printers used with the WalkPrint app
 (Bluetooth name YHK-...). Other 58 mm printers that take ESC/POS raster
@@ -21,9 +23,10 @@ its name (BT_Name) and Bluetooth address.
 The paper is 384 dots wide (48 mm, 8 dots per mm).
 
 == Options ==
-  -p NAME      which printer: its Bluetooth name, part of it, or its address
-               (default: printer= in /etc/print.conf, else "YHK")
-  print --set-printer NAME     remember the printer
+  -p NAME      which printer: a name from `print --list`, or a Bluetooth
+               name, part of it, or its address (default: the default
+               printer, else printer= in /etc/print.conf, else "YHK")
+  print --set-printer NAME     remember the printer (same as --default)
   -s PX        text size in dots (default 24, about 3 mm; 32 = bigger)
   -m           fixed-width font (lines up columns)
   -d N         darkness; the values depend on the printer's firmware
@@ -34,6 +37,31 @@ The paper is 384 dots wide (48 mm, 8 dots per mm).
                picture, to look at it first
   --job FILE   do not print - save the bytes for the printer; send them
                later with  bt raw NAME 10000 FILE
+  -b N         brightness of pictures, -100 (darker) ... 100 (lighter)
+  --rotate     turn pictures 90 degrees (a wide picture prints along the paper)
+  -c N         copies (1 to 50)
+
+== Printers and drivers (38w) ==
+The printers are listed in /etc/printers.conf:
+  default Pocket
+  printer Pocket driver=escpos-bt device=24:00:18:00:18:2A
+  print --list                       the printers (* = the default)
+  print --add NAME DRIVER DEVICE     e.g. print --add Pocket escpos-bt YHK-182A
+  print --default NAME               make it the default
+  print --remove NAME                take it off the list
+A name that is not in the list still works as before: it is a Bluetooth
+printer with that name (driver escpos-bt).
+
+A driver is a small program, /usr/lib/print/NAME (from a package) or
+/bin/printdrv-NAME (built in). It knows two commands:
+  DRIVER info      prints key=value lines; dots=N is the paper width in dots
+  DRIVER print DEVICE FILE.pbm [density=N] [rate=N] [copies=N]
+                   prints a 1-bit PBM (P4) picture; progress lines on the
+                   output; exit code 0 = printed
+print draws everything at the driver's width and hands it the picture,
+so a new kind of printer needs only a new driver - print and the Print
+app stay the same. Built in now: escpos-bt (58 mm Bluetooth thermal
+printers, 384 dots).
 
 == If it does not print ==
   - "no device": pair the printer first (above), or give -p ADDRESS
@@ -48,6 +76,7 @@ The paper is 384 dots wide (48 mm, 8 dots per mm).
 print draws the text with the system fonts (Bangla shaped correctly)
 and turns pictures into black dots (Floyd-Steinberg dithering). Then it
 writes ESC/POS commands - ESC @, GS v 0 raster lines of 48 bytes,
-four line feeds - and hands them to `bt raw`. rozbtd finds the printer's
+four line feeds (the escpos-bt driver does this part) - and hands them
+to `bt raw`. rozbtd finds the printer's
 serial port (SDP, Serial Port 0x1101), opens RFCOMM and sends the bytes
 at the given speed. See [[bluetooth]].

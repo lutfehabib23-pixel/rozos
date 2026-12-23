@@ -2494,6 +2494,7 @@ static void test_phase38u_share(void);
 static void test_phase38u_dbg(void);
 static void test_phase38u_apps(void);
 static void test_phase38v_print(void);
+static void test_phase38w_printers(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2984,6 +2985,7 @@ static void test_phase38s(void)
     test_phase38u_dbg();                         /* ধাপ ৩৮প: rozdbg দিয়ে .so-র ভেতরে */
     test_phase38u_apps();                        /* ধাপ ৩৮প: সিস্টেমের অ্যাপ dynamic */
     test_phase38v_print();                       /* ধাপ ৩৮ফ: Bluetooth প্রিন্টার */
+    test_phase38w_printers();                    /* ধাপ ৩৮ব: প্রিন্টারের তালিকা, ড্রাইভার, Print অ্যাপ */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */
@@ -3025,6 +3027,58 @@ static void test_phase38v_print(void)
     check(rc != 0 && strstr(buf, "not printed"), "print: without the printer it stops with a message (no hang)");
     if (rc == 0 || !strstr(buf, "not printed")) printf("%s", buf);
     unlink("/tmp/pv.png"); unlink("/tmp/pj.bin"); unlink("/tmp/pk.bin");
+}
+
+/* ধাপ ৩৮ব: প্রিন্টারের তালিকা (ROZ_PRINTERS = পরীক্ষার ফাইল, আসল /etc/printers.conf ছোঁয় না), ড্রাইভার, ঘোরানো, Print অ্যাপ */
+static void test_phase38w_printers(void)
+{
+    static char buf[4096];
+    static unsigned char b[64];
+    char *e_plain[] = { "PATH=/bin", NULL };
+    char *e_pc[] = { "PATH=/bin", "ROZ_PRINTERS=/tmp/ptest-printers.conf", NULL };
+    char *a_info[] = { "printdrv-escpos-bt", "info", NULL };
+    char *a_add[] = { "print", "--add", "Pocket", "escpos-bt", "AA:BB:CC:DD:EE:FF", NULL };
+    char *a_add2[] = { "print", "--add", "Other", "escpos-bt", "YHK", NULL };
+    char *a_nodrv[] = { "print", "--add", "X", "no-such-driver", "Y", NULL };
+    char *a_def[] = { "print", "--default", "Other", NULL };
+    char *a_rm[] = { "print", "--remove", "Other", NULL };
+    char *a_list[] = { "print", "--list", NULL };
+    char *a_txt[] = { "print", "-o", "/tmp/pw1.png", "wide", NULL };
+    char *a_rot[] = { "print", "--rotate", "-b", "30", "-o", "/tmp/pw2.png", "/tmp/pw1.png", NULL };
+    char *a_bad[] = { "printdrv-escpos-bt", "print", "X", "/tmp/pw1.png", NULL };
+    char *a_app[] = { "rozprint", "--version", NULL };
+    int rc, rc2, fd, n, h1 = 0, h2 = 0, ok;
+    rc = run_out("/bin/printdrv-escpos-bt", a_info, e_plain, "/tmp/po", buf, sizeof(buf));
+    check(rc == 0 && strstr(buf, "dots=384") && strstr(buf, "connection=bluetooth"), "print: the escpos-bt driver says its paper width (info)");
+    unlink("/tmp/ptest-printers.conf");
+    rc = run_out("/bin/print", a_add, e_pc, "/tmp/po", buf, sizeof(buf));
+    rc2 = run_out("/bin/print", a_add2, e_pc, "/tmp/po", buf, sizeof(buf));
+    ok = rc == 0 && rc2 == 0;
+    rc = run_out("/bin/print", a_nodrv, e_pc, "/tmp/po", buf, sizeof(buf));
+    ok = ok && rc != 0 && strstr(buf, "no driver");
+    rc = run_out("/bin/print", a_list, e_pc, "/tmp/po", buf, sizeof(buf));
+    check(ok && rc == 0 && strstr(buf, "* Pocket") && strstr(buf, "  Other") && !strstr(buf, " X "),
+          "print: --add puts printers on the list (the first is the default), an unknown driver is refused");
+    rc = run_out("/bin/print", a_def, e_pc, "/tmp/po", buf, sizeof(buf));
+    rc2 = run_out("/bin/print", a_list, e_pc, "/tmp/po", buf, sizeof(buf));
+    ok = rc == 0 && rc2 == 0 && strstr(buf, "* Other");
+    rc = run_out("/bin/print", a_rm, e_pc, "/tmp/po", buf, sizeof(buf));
+    rc2 = run_out("/bin/print", a_list, e_pc, "/tmp/po", buf, sizeof(buf));
+    check(ok && rc == 0 && rc2 == 0 && strstr(buf, "* Pocket") && !strstr(buf, "Other"),
+          "print: --default changes the default printer, --remove takes one off");
+    unlink("/tmp/ptest-printers.conf");
+    rc = run_out("/bin/print", a_txt, e_plain, "/tmp/po", buf, sizeof(buf));
+    rc2 = rc == 0 ? run_out("/bin/print", a_rot, e_plain, "/tmp/po", buf, sizeof(buf)) : -1;
+    if ((fd = open("/tmp/pw1.png", O_RDONLY)) >= 0) { n = (int)read(fd, b, 24); close(fd); if (n == 24) h1 = b[20] << 24 | b[21] << 16 | b[22] << 8 | b[23]; }
+    if ((fd = open("/tmp/pw2.png", O_RDONLY)) >= 0) { n = (int)read(fd, b, 24); close(fd); if (n == 24) h2 = b[20] << 24 | b[21] << 16 | b[22] << 8 | b[23]; }
+    check(rc == 0 && rc2 == 0 && h1 > 8 && h2 > h1 * 4, "print: --rotate turns a wide picture along the paper (-b brightness)");
+    rc = run_out("/bin/printdrv-escpos-bt", a_bad, e_plain, "/tmp/po", buf, sizeof(buf));
+    check(rc != 0 && strstr(buf, "not a 1-bit PBM"), "print: the driver checks its picture (PBM P4) and stops with a message");
+    rc = run_out("/bin/rozprint", a_app, e_plain, "/tmp/po", buf, sizeof(buf));
+    check(rc == 0 && strstr(buf, "rozprint") && strstr(buf, "(rozOS)") && access("/usr/share/apps/rozprint.app", R_OK) == 0 &&
+          access("/usr/share/help/rozprint.txt", R_OK) == 0, "print: the Print app starts (dynamic), is in the menu and has help");
+    if (rc != 0) printf("rozprint --version: rc %d: %s\n", rc, buf);
+    unlink("/tmp/pw1.png"); unlink("/tmp/pw2.png");
 }
 
 /* ধাপ ৩৮প: ডেস্কটপ অ্যাপ dynamic (libc/rozui/rozgfx .so), মেরামতের প্রোগ্রাম static */
