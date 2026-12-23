@@ -566,6 +566,27 @@ $(USER_BUILD)/obj/%.o: %.c config.mk
 $(USER_BUILD)/obj/rozwifid.o: PROG_EXTRA_CFLAGS := $(if $(HAVE_MBEDTLS),-DROZOS_HAVE_MBEDTLS -Iports/mbedtls \
     -I$(MBEDTLS_SRC)/include '-DMBEDTLS_USER_CONFIG_FILE="rozos-mbedtls-user.h"')
 
+# ধাপ ৩৯খ: আপডেট/প্যাকেজ তালিকার Ed25519 স্বাক্ষর (userland/lib/rozsign.h) — keys/*.pub থেকে প্রকাশ্য চাবি
+# build/gen/rozos_keys.h হয়ে rozpkg, rozupdate আর systest-এর ভেতরে বসে। চাবি নেই → make CROSS= keygen
+KEYS_H       := $(BUILD)/gen/rozos_keys.h
+KEY_PUBS     := $(wildcard keys/rozos-sign.pub keys/rozos-sign-next.pub)
+$(KEYS_H): $(KEY_PUBS)
+	@test -f keys/rozos-sign.pub || { echo "  ERROR   no signing key yet (keys/rozos-sign.pub) - run first:  make CROSS= keygen"; exit 1; }
+	@mkdir -p $(dir $@)
+	@echo "  GEN     $@ ($(words $(KEY_PUBS)) key$(if $(filter 1,$(words $(KEY_PUBS))),,s))"
+	@{ echo "/* keys ফোল্ডারের .pub থেকে বানানো (Makefile) - হাতে বদলাবেন না */"; \
+	   for f in $(KEY_PUBS); do \
+	     k=$$(sed -n 's/^ed25519 \([0-9a-f]\{64\}\)$$/\1/p' $$f); \
+	     test -n "$$k" || { echo "  ERROR   $$f is not an ed25519 public key" >&2; exit 1; }; \
+	     echo "\"$$k\","; \
+	   done; } > $@.tmp && mv $@.tmp $@
+$(USER_BUILD)/obj/rozpkg.o $(USER_BUILD)/obj/rozupdate.o $(USER_BUILD)/obj/systest.o: $(KEYS_H)
+$(USER_BUILD)/obj/rozpkg.o $(USER_BUILD)/obj/rozupdate.o $(USER_BUILD)/obj/systest.o: PROG_EXTRA_CFLAGS := -I$(BUILD)/gen
+
+.PHONY: keygen
+keygen:
+	sh tools/rozos-keygen.sh
+
 # ধাপ ৩৭ক: `প্রোগ্রাম --version` — rozOS-এর সংস্করণ (kernel/main.c-র ROZOS_VERSION) একটা ছোট object-এ, সব নিজের
 # প্রোগ্রামে জোড়া; libc-র __libc_start দেখে (libc/src/stdlib.c)। সংস্করণ বদলালে নতুন করে বানায়।
 ROZOS_VER_STR := $(shell sed -n 's/^\#define ROZOS_VERSION "\(.*\)"/\1/p' kernel/main.c)
@@ -757,7 +778,7 @@ ifeq ($(HAVE_ZLIB),1)
 $(USER_BUILD)/obj/rozpkg.o: userland/net/rozpkg.c $(ZLIB_ZCONF) config.mk
 	@mkdir -p $(dir $@)
 	@echo "  CC      $< (user, zlib)"
-	@$(CC) $(USER_CFLAGS) -Iuserland/lib -DROZPKG_ZLIB -I$(ZLIB_BUILD)/include -I$(ZLIB_SRC) -MMD -MP -c $< -o $@
+	@$(CC) $(USER_CFLAGS) $(PROG_EXTRA_CFLAGS) -Iuserland/lib -DROZPKG_ZLIB -I$(ZLIB_BUILD)/include -I$(ZLIB_SRC) -MMD -MP -c $< -o $@
 
 $(USER_BUILD)/bin/rozpkg: $(USER_BUILD)/obj/rozpkg.o $(ZLIB_A) $(USER_LIBS) $(LIBC_A) $(LIBC_CRT0)
 	@mkdir -p $(dir $@)

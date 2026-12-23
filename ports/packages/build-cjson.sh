@@ -56,7 +56,7 @@ cat <<MSG
 এখন dist/packages/-এর ফাইলগুলো GitHub Release-এ তুলুন (একবার রিপো বানাতে হয়):
     gh repo create rozos-packages --public
     gh release create packages -R YOUR-NAME/rozos-packages --title "rozOS packages" \\
-        dist/packages/index.txt dist/packages/cjson-$VERSION.tar
+        dist/packages/index.txt dist/packages/index.txt.sig dist/packages/cjson-$VERSION.tar
   (পরে নতুন/হালনাগাদ প্যাকেজ:  gh release upload packages -R YOUR-NAME/rozos-packages --clobber dist/packages/*)
 rozOS-এ:
     rozpkg repo YOUR-NAME/rozos-packages

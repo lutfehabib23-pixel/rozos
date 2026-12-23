@@ -12,7 +12,9 @@
  * তারপর জিজ্ঞাসা "New update found for rozOS, install?" — Yes = rozinstall-gui --update ISO (ধাপ ৩৬ড-এর নিজেকে
  * আপডেট: নতুন সিস্টেম পাশে কপি, চালুর সময় বসে; /home আর সেটিং থাকে) → শেষে "Restart your PC"; রিস্টার্ট না করলে
  * পরের বার চালুর সময় বসে। Later = এই চালুতে আর জিজ্ঞেস নয়।
- * শুধু Install করা ডিস্কে (/etc/rozos-install আর /boot/limine.conf); ISO লেখা "live" পেন ড্রাইভে শুধু জানায়। help rozupdate */
+ * শুধু Install করা ডিস্কে (/etc/rozos-install আর /boot/limine.conf); ISO লেখা "live" পেন ড্রাইভে শুধু জানায়। help rozupdate
+ * ধাপ ৩৯খ: latest.txt-এর পাশে latest.txt.sig (Ed25519, tools/publish-update.sh বানায়) — rozOS-এর নিজের রিপোতে না থাকলে
+ * বা না মিললে আপডেট দেখায় না (ISO-র sha256 latest.txt-এ, তাই ISO-ও নিশ্চিত); অন্য url=-এ শুধু সতর্কবার্তা। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +31,7 @@
 #include <rozwm_proto.h>
 #include <rozui.h>
 #include <rozhttp.h>
+#include <rozsign.h>                        /* ধাপ ৩৯খ: latest.txt-এর Ed25519 স্বাক্ষর */
 
 #define CONF       "/etc/rozupdate.conf"
 #define DEF_URL    "https://github.com/lutfehabib23-pixel/rozos-packages/releases/download/os-update/latest.txt"
@@ -84,6 +87,57 @@ static int installed(void)
     return access("/etc/rozos-install", F_OK) == 0 && access("/boot/limine.conf", F_OK) == 0;
 }
 
+/* ধাপ ৩৯খ: পুরো ফাইল স্মৃতিতে (ছোট ফাইল — latest.txt/.sig); n = পড়া বাইট, -1 = পড়া গেল না */
+static long read_small(const char *path, char *buf, long cap)
+{
+    int fd = open(path, O_RDONLY);
+    long n = 0, k;
+    if (fd < 0) return -1;
+    while (n < cap && (k = read(fd, buf + n, (size_t)(cap - n))) > 0) n += k;
+    close(fd);
+    return n;
+}
+
+/* ধাপ ৩৯খ: latest.txt (tmp) যাচাই: 0 = চলবে, -1 = বাতিল (err-এ কারণ) */
+static int verify_latest(const char *tmp, char *err, size_t en)
+{
+    static char data[16384];
+    char sigtmp[] = "/tmp/rozupdate-latest.sig", sig[400], url[600];
+    struct rozhttp_result r;
+    long n, sn = -1;
+    int fd, res = 1, official = rozsign_official(conf_url);
+
+    n = read_small(tmp, data, (long)sizeof(data));
+    if (n < 0 || n >= (long)sizeof(data)) { snprintf(err, en, "the update information is too big or unreadable"); return -1; }
+    snprintf(url, sizeof(url), "%s.sig", conf_url);
+    memset(&r, 0, sizeof(r));
+    fd = open(sigtmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        int ok = rozhttp_get(url, fd, NULL, &r) == 0 && r.status == 200;
+        close(fd);
+        if (ok) sn = read_small(sigtmp, sig, (long)sizeof(sig));
+    }
+    unlink(sigtmp);
+    if (sn > 0) res = rozsign_check(data, (size_t)n, sig, (size_t)sn, NULL);
+    if (res == 0) return 0;
+    if (!official) {
+        fprintf(stderr, "rozupdate: warning: the update information from %s is not signed with rozOS's key\n", conf_url);
+        return 0;
+    }
+    if (sn <= 0 && r.status != 404 && r.status != 0 && r.status != 200)
+        snprintf(err, en, "cannot download the update's signature (HTTP %d)", r.status);
+    else if (sn <= 0 && r.status != 404)
+        snprintf(err, en, "cannot download the update's signature: %s", r.error[0] ? r.error : "no answer");
+    else if (sn <= 0)
+        snprintf(err, en, "the update is not signed (no latest.txt.sig) - not trusting it");
+    else if (res == -1)
+        snprintf(err, en, "the update's signature file is damaged - not trusting it");
+    else
+        snprintf(err, en, "the update's signature does not match rozOS's key - not trusting it%s",
+                 rozsign_nkeys() ? " (if it was just published, try again in a minute)" : " (this rozOS has no signing key)");
+    return -1;
+}
+
 static int fetch_latest(struct latest *L, char *err, size_t en)
 {
     char tmp[] = "/tmp/rozupdate-latest.txt", l[700];
@@ -101,6 +155,7 @@ static int fetch_latest(struct latest *L, char *err, size_t en)
     }
     close(fd);
     if (r.status != 200) { snprintf(err, en, "the update server answered HTTP %d", r.status); return -1; }
+    if (verify_latest(tmp, err, en) != 0) return -1;   /* ধাপ ৩৯খ */
     f = fopen(tmp, "r");
     while (f && fgets(l, sizeof(l), f)) {
         l[strcspn(l, "\r\n")] = 0;

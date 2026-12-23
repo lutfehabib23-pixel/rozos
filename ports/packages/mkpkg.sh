@@ -7,6 +7,8 @@
 # ফল: OUTDIR/NAME-VERSION.tar আর OUTDIR/index.txt (একই নামের পুরোনো লাইন বদলে যায়)।
 # OUTDIR ডিফল্ট dist/packages। তারপর OUTDIR-এর সব ফাইল GitHub Release-এ তুলুন (help rozpkg)।
 # ধাপ ১৭খ: MKPKG_GZ=1 দিলে NAME-VERSION.tar.gz (gzip -9 -n; rozOS ১৭খ-এর rozpkg লাগে)।
+# ধাপ ৩৯খ: index.txt বদলের পর "#serial" নতুন করে Ed25519 স্বাক্ষর → OUTDIR/index.txt.sig (tools/rozos-sign.sh)।
+# rozOS-এর নিজের রিপোতে rozpkg স্বাক্ষর ছাড়া index মানে না — তাই index.txt-এর সাথে index.txt.sig-ও তুলুন।
 set -euo pipefail
 
 if [ $# -lt 4 ]; then
@@ -47,3 +49,12 @@ mv "$INDEX.tmp" "$INDEX"
 echo "  PKG     $OUTDIR/$FILE ($SIZE bytes)"
 echo "          sha256 $SHA"
 echo "  INDEX   $INDEX"
+
+# ধাপ ৩৯খ: স্বাক্ষর (গোপন চাবি না থাকলে শুধু সতর্কবার্তা — অন্য/নিজের ফোল্ডারের রিপোতে rozpkg সতর্ক করে চালায়)
+SIGN="$(dirname "$0")/../../tools/rozos-sign.sh"
+if [ -f "${ROZOS_SIGN_KEY:-${ROZOS_KEY_DIR:-$HOME/.rozos-keys}/rozos-sign.key}" ]; then
+    sh "$SIGN" --index "$INDEX"
+else
+    rm -f "$INDEX.sig"
+    echo "  WARNING index.txt is NOT signed (no key - make CROSS= keygen); rozOS refuses unsigned lists from its own repo" >&2
+fi

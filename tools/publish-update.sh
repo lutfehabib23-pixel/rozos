@@ -8,6 +8,8 @@
 # rozOS-এর rozupdate latest.txt পড়ে — বিল্ড নম্বর নিজেরটার চেয়ে বড় হলে নামায়, sha256 মিলিয়ে জিজ্ঞেস করে।
 # আগে একবার: sudo apt install gh && gh auth login     (help rozupdate)
 # অন্য রিপো/ট্যাগ: ROZOS_UPDATE_REPO=owner/repo ROZOS_UPDATE_TAG=tag sh tools/publish-update.sh
+# ধাপ ৩৯খ: latest.txt-এ Ed25519 স্বাক্ষর (tools/rozos-sign.sh → latest.txt.sig) — rozupdate স্বাক্ষর ছাড়া মানে না।
+# গোপন চাবি ~/.rozos-keys/rozos-sign.key (make CROSS= keygen)।
 set -e
 REPO="${ROZOS_UPDATE_REPO:-lutfehabib23-pixel/rozos-packages}"
 TAG="${ROZOS_UPDATE_TAG:-os-update}"
@@ -22,6 +24,10 @@ if [ "$ELF" -nt "$ISO" ]; then
     echo "publish-update: the kernel is newer than $ISO - run: make CROSS= iso" >&2; exit 1
 fi
 command -v gh >/dev/null 2>&1 || { echo "publish-update: needs gh (sudo apt install gh && gh auth login)" >&2; exit 1; }
+# ধাপ ৩৯খ: যে চাবিতে স্বাক্ষর হবে, সেটা এই ISO-তে বসানো আছে কিনা (না থাকলে নতুন rozOS নিজের আপডেটই মানবে না)
+if [ ! -f build/gen/rozos_keys.h ] || [ keys/rozos-sign.pub -nt build/gen/rozos_keys.h ]; then
+    echo "publish-update: the signing key is not built in yet - run: make CROSS= && make CROSS= iso" >&2; exit 1
+fi
 
 VER=$(sed -n 's/^#define ROZOS_VERSION "\(.*\)"/\1/p' kernel/main.c | head -n 1)
 TAGLINE=$(strings -a "$ELF" | grep -m 1 '^ROZOS-BUILD:' || true)
@@ -44,6 +50,7 @@ cp "$ISO" "$DIR/rozos.iso"
     [ -n "$NOTES" ] && echo "notes=$NOTES"
 } > "$DIR/latest.txt"
 echo "rozOS $VER  build #$BUILD  $((SIZE / 1048576)) MiB  sha256 $SHA"
+sh tools/rozos-sign.sh "$DIR/latest.txt"   # ধাপ ৩৯খ: চাবি না থাকলে/না মিললে এখানেই থামে (set -e)
 
 if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
     # ধাপ ৩৮জ: --latest=false — নইলে GitHub এটাকে "Latest" করে, আর rozpkg-এর
@@ -53,7 +60,7 @@ if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
 fi
 # আগে ISO, তারপর latest.txt — যাতে পিসি কখনো নতুন latest.txt দেখে পুরনো ISO না নামায়
 gh release upload "$TAG" "$DIR/rozos.iso" -R "$REPO" --clobber
-gh release upload "$TAG" "$DIR/latest.txt" -R "$REPO" --clobber
+gh release upload "$TAG" "$DIR/latest.txt.sig" "$DIR/latest.txt" -R "$REPO" --clobber   # ধাপ ৩৯খ: .sig-সহ
 # ধাপ ৩৮জ: সাবধানতা — প্যাকেজের রিলিজই "Latest" থাকে (rozpkg-এর পুরনো সেটিং latest/download পড়ে)
 gh release edit packages -R "$REPO" --latest >/dev/null 2>&1 || true
 echo "published: https://github.com/$REPO/releases/tag/$TAG"

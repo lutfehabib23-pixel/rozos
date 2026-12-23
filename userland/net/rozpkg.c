@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include "rozhttp.h"
+#include "rozsign.h"            /* ধাপ ৩৯খ: index.txt-এর Ed25519 স্বাক্ষর */
 
 /* ধাপ ১৭খ: tar পড়ার উৎস — zlib থাকলে gz* (.tar আর .tar.gz দুটোই), না থাকলে সাধারণ fd */
 #ifdef ROZPKG_ZLIB
@@ -51,6 +52,7 @@ typedef int tarin_t;
 #define CACHE_DIR   "/var/cache/rozpkg"
 #define INDEX_FILE  CACHE_DIR "/index.txt"
 #define DB_DIR      "/var/lib/rozpkg/installed"
+#define SERIAL_FILE "/var/lib/rozpkg/index-serial"   /* ধাপ ৩৯খ: শেষ মেনে নেওয়া স্বাক্ষরিত index-এর #serial */
 #define DEFAULT_REPO "https://github.com/OWNER/rozos-packages/releases/latest/download"
 
 struct pkg {
@@ -278,13 +280,76 @@ static void mem_append(void *ctx, const void *data, size_t len)
     m->p[m->len] = '\0';
 }
 
+/* ধাপ ৩৯খ: index-এর "#serial N" (tools/rozos-sign.sh --index বসায়); না থাকলে 0 */
+static unsigned long long index_serial(const char *p)
+{
+    const char *q = p;
+    while ((q = strstr(q, "#serial ")) != NULL) {
+        if (q == p || q[-1] == '\n') return strtoull(q + 8, NULL, 10);
+        q++;
+    }
+    return 0;
+}
+
+/* আগের স্বাক্ষরিত index-এর serial — একই উৎসের হলে (নিজের রিপো = "official", নইলে repo-র URL) */
+static unsigned long long saved_serial(const char *key)
+{
+    char l[1200], k[1100];
+    unsigned long long n = 0;
+    FILE *f = fopen(SERIAL_FILE, "r");
+    if (!f) return 0;
+    if (fgets(l, sizeof(l), f) && sscanf(l, "%llu %1099s", &n, k) == 2 && !strcmp(k, key)) { fclose(f); return n; }
+    fclose(f);
+    return 0;
+}
+
+/* ধাপ ৩৯খ: index.txt.sig নামিয়ে যাচাই। 1 = স্বাক্ষর মিলেছে, 0 = স্বাক্ষর নেই/মেলেনি কিন্তু অন্য রিপো (সতর্কবার্তা দিয়ে চলে),
+ * -1 = বাতিল (rozOS-এর নিজের রিপো: স্বাক্ষর বাধ্যতামূলক — ব্যবহারকারীর নিয়ম (ক))।
+ * *which = কোন চাবি (0 এখনকার, 1 অতিরিক্ত) */
+static int verify_index(const char *index_url, const struct membuf *m, int *which)
+{
+    char url[1300];
+    struct rozhttp_opts o;
+    struct rozhttp_result r;
+    struct membuf s = { NULL, 0, 0 };
+    int official = rozsign_official(repo), got, res;
+
+    snprintf(url, sizeof(url), "%s.sig", index_url);
+    memset(&o, 0, sizeof(o));
+    o.header_fd = -1;
+    o.on_data = mem_append;
+    o.on_data_ctx = &s;
+    got = repo_get(url, -1, &o, &r) >= 0 && r.status == 200 && s.p;
+    res = got ? rozsign_check(m->p, m->len, s.p, s.len, which) : 1;
+    free(s.p);
+    if (res == 0) return 1;
+    if (official) {
+        if (!got && r.status != 404)
+            fprintf(stderr, "rozpkg: could not download the signature (index.txt.sig): %s\n", r.error[0] ? r.error : "no answer");
+        else if (!got)
+            fprintf(stderr, "rozpkg: the package list is not signed (no index.txt.sig) - refusing it\n");
+        else if (res == -1)
+            fprintf(stderr, "rozpkg: the package list's signature file is damaged - refusing it\n");
+        else
+            fprintf(stderr, "rozpkg: the package list's signature does not match rozOS's key - refusing it\n"
+                            "rozpkg: someone may have changed it, or the repo is being updated right now (try again in a minute)\n");
+        if (!rozsign_nkeys()) fprintf(stderr, "rozpkg: this rozOS was built without a signing key\n");
+        fprintf(stderr, "rozpkg: keeping the old package list (help rozpkg)\n");
+        return -1;
+    }
+    if (!got) printf("warning: this repo's package list is not signed - install only from repos you trust\n");
+    else printf("warning: this repo's package list is not signed with rozOS's key - install only from repos you trust\n");
+    return 0;
+}
+
 static int cmd_update(void)
 {
     char url[1200];
     struct rozhttp_opts o;
     struct rozhttp_result r;
     struct membuf m = { NULL, 0, 0 };
-    int fd, count = 0;
+    int fd, count = 0, sig, which = 0;
+    unsigned long long ser = 0;
     char *line, *save = NULL;
 
     if (strstr(repo, "github.com/OWNER/")) {
@@ -319,6 +384,19 @@ got:
         fprintf(stderr, "rozpkg: the index is empty\n");
         return 1;
     }
+    /* ধাপ ৩৯খ: স্বাক্ষর আর পুরোনো তালিকা ফেরত পাঠানো (serial) যাচাই — বাতিল হলে আগের index থাকে */
+    sig = verify_index(url, &m, &which);
+    if (sig < 0) { free(m.p); return 1; }
+    if (sig > 0) {
+        const char *key = rozsign_official(repo) ? "official" : repo;
+        ser = index_serial(m.p);
+        if (ser < saved_serial(key)) {
+            fprintf(stderr, "rozpkg: this package list is older than the one you already have - refusing it\n"
+                            "rozpkg: (someone may be sending an old list on purpose) keeping yours\n");
+            free(m.p);
+            return 1;
+        }
+    }
     mkdirs(CACHE_DIR);
     fd = open(INDEX_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0 || write(fd, m.p, m.len) != (ssize_t)m.len) {
@@ -328,12 +406,19 @@ got:
         return 1;
     }
     close(fd);
+    if (sig > 0) {   /* ধাপ ৩৯খ */
+        FILE *sf;
+        mkdirs("/var/lib/rozpkg");
+        sf = fopen(SERIAL_FILE, "w");
+        if (sf) { fprintf(sf, "%llu %s\n", ser, rozsign_official(repo) ? "official" : repo); fclose(sf); }
+    }
     for (line = strtok_r(m.p, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         struct pkg p;
         count += parse_index_line(line, &p);
     }
     free(m.p);
-    printf("%d package%s available%s\n", count, count == 1 ? "" : "s", r.tls ? " (verified over TLS)" : "");
+    printf("%d package%s available%s%s\n", count, count == 1 ? "" : "s", r.tls ? " (verified over TLS)" : "",
+           sig > 0 ? (which ? " (signed by rozOS - spare key)" : " (signed by rozOS)") : "");
     return 0;
 }
 
@@ -795,7 +880,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: rozpkg [-r ROOT] COMMAND [ARGS]\n"
-            "  update              download the package index from the repo\n"
+            "  update              download the package index from the repo (checks its signature)\n"
             "  list                all packages ([i] installed, [u] update available)\n"
             "  search WORD         find packages by name or description\n"
             "  info NAME           details and installed files\n"

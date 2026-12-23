@@ -2506,6 +2506,52 @@ static void test_phase39a_ent(void)
     check(n == 0 && strstr(out, "--user USER") && strstr(out, "--ca none|system|FILE.pem"), "wifi: `wifi help` shows the WPA2-Enterprise options");
 }
 
+/* ধাপ ৩৯খ: Ed25519 যাচাই — RFC 8032-এর নমুনা ১-৩, বদলানো বার্তা/স্বাক্ষর আর S+L বাতিল, বিল্ডে চাবি আছে,
+ * নিজের রিপো চেনা, rozpkg/rozupdate-এ যাচাই আছে */
+#include "rozsign.h"
+static int sig_vec(const char *pk, const char *msg, const char *sig, int flip_msg, int flip_sig, int add_l)
+{
+    uint8_t P[32], S[64], M[8];
+    int n = (int)strlen(msg) / 2, i, c = 0;
+    rzs_unhex(pk, P, 32);
+    rzs_unhex(sig, S, 64);
+    if (n) rzs_unhex(msg, M, n);
+    if (flip_msg && n) M[0] ^= 1;
+    if (flip_sig) S[5] ^= 0x10;
+    if (add_l) for (i = 0; i < 32; i++) { int v = S[32 + i] + (int)rzs_L[i] + c; S[32 + i] = (uint8_t)v; c = v >> 8; }
+    return rozsign_ed25519_verify(S, M, (size_t)n, P);
+}
+
+static void test_phase39b_sign(void)
+{
+    static const char *pk[3] = { "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                                 "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                                 "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025" };
+    static const char *msg[3] = { "", "72", "af82" };
+    static const char *sg[3] = {
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a" };
+    const char *badsig = "ed25519 xyz\n";
+    int i, good = 1, bad = 1;
+    for (i = 0; i < 3; i++) {
+        good &= sig_vec(pk[i], msg[i], sg[i], 0, 0, 0) == 0;
+        bad &= sig_vec(pk[i], msg[i], sg[i], 1, 0, 0) != 0 || !msg[i][0];
+        bad &= sig_vec(pk[i], msg[i], sg[i], 0, 1, 0) != 0;
+        bad &= sig_vec(pk[i], msg[i], sg[i], 0, 0, 1) != 0;
+    }
+    check(good, "sign: Ed25519 accepts the RFC 8032 test signatures");
+    check(bad, "sign: Ed25519 refuses a changed message, a changed signature and S+L");
+    check(rozsign_nkeys() >= 1 && rozsign_check("x", 1, badsig, strlen(badsig), NULL) == -1,
+          "sign: rozOS has its public signing key built in; a damaged .sig is refused");
+    check(rozsign_official("https://github.com/lutfehabib23-pixel/rozos-packages/releases/latest/download") &&
+          !rozsign_official("https://github.com/someone/rozos-packages/releases/latest/download") &&
+          !rozsign_official("/mnt/usb/packages"), "sign: rozOS's own repo needs a signature, others only warn");
+    check(bin_has("/bin/rozpkg", "signed by rozOS") && bin_has("/bin/rozpkg", "not signed (no index.txt.sig)") &&
+          bin_has("/bin/rozupdate", "the update is not signed (no latest.txt.sig)"),
+          "sign: rozpkg and rozupdate check the signatures");
+}
+
 /* ধাপ ৩৭প: অগ্রাধিকার — getpriority/setpriority/nice, সন্তান পায়, ভুল which-এ EINVAL, rozbench আছে */
 static void test_phase37u(void)
 {
@@ -2574,6 +2620,7 @@ static void test_phase38x_dhcp6(void);
 static void test_phase38y_absvol(void);
 static void test_phase38z_h2e(void);
 static void test_phase39a_ent(void);
+static void test_phase39b_sign(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3069,6 +3116,7 @@ static void test_phase38s(void)
     test_phase38y_absvol();                      /* ধাপ ৩৮ম: AVRCP absolute volume */
     test_phase38z_h2e();                         /* ধাপ ৩৮য: WPA3 SAE-H2E */
     test_phase39a_ent();                         /* ধাপ ৩৯ক: WPA2-Enterprise */
+    test_phase39b_sign();                        /* ধাপ ৩৯খ: আপডেট/প্যাকেজ তালিকার Ed25519 স্বাক্ষর */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

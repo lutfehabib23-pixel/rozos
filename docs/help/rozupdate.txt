@@ -43,8 +43,15 @@ the pen drive yourself.
   url=https://github.com/lutfehabib23-pixel/rozos-packages/releases/download/os-update/latest.txt
   auto=1
 The ISO is public (a GitHub release). sha256 protects against a broken
-download, not against someone who can change that GitHub release - only
-use a server you trust.
+download. Phase 39b: latest.txt is also signed (latest.txt.sig, Ed25519)
+with the rozOS developer's secret key, and rozupdate has the public key
+built in - so even someone who can change that GitHub release cannot
+make rozOS install their ISO (latest.txt has the ISO's sha256). On
+rozOS's own server an update with no signature or a wrong one is not
+shown: "the update is not signed" / "does not match rozOS's key" (if it
+was just published, look again in a minute). Another url= in
+/etc/rozupdate.conf still works, with a warning - only use a server you
+trust. More about the keys: [[rozpkg]] (Signatures).
 
 == Publishing an update (the rozOS developer, in WSL) ==
 Once: `sudo apt install gh` and `gh auth login`. Then, after a build:
@@ -53,6 +60,10 @@ Once: `sudo apt install gh` and `gh auth login`. Then, after a build:
 (or `sh tools/publish-update.sh "what is new"`). It writes latest.txt
 (version, build number from build/rozos.elf, sha256, size) and uploads
 rozos.iso and latest.txt to the release "os-update".
+Phase 39b: it signs latest.txt too (latest.txt.sig) with
+~/.rozos-keys/rozos-sign.key - make the keys once with
+`make CROSS= keygen`, then build rozOS again (the public key goes into
+the ISO).
 See also: [[rozinstall]] (Update this rozOS from an ISO file), [[settings]].
 
 == Text mode (phase 38m) ==

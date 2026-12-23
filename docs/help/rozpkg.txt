@@ -9,7 +9,8 @@ checks them with SHA-256, and unpacks them into / .
 Then use it: `tcc prog.c -lcjson` (see [[cjson]]).
 
 == Commands ==
-  `rozpkg update`             fetch index.txt from the repo
+  `rozpkg update`             fetch index.txt from the repo (and check
+                              its signature - see Signatures below)
   `rozpkg list`               all packages ([i] installed, [u] newer)
   `rozpkg search WORD`        search names and descriptions
   `rozpkg info NAME`          version, sha256, the installed files
@@ -51,9 +52,43 @@ mismatch is refused and deleted. The index itself comes over https,
 so its certificate is verified. Paths with ".." or a leading / in a
 package are refused.
 
+== Signatures (phase 39b) ==
+https only proves you talk to GitHub - not that the files there are
+the real ones. So the package list has a signature: index.txt.sig next
+to index.txt (Ed25519). Only the rozOS developer's secret key can make
+it, and rozOS has the matching public key built into rozpkg. The list
+has the sha256 of every package, so a good signature on the list
+protects every package too.
+  rozOS's own repo (github.com/lutfehabib23-pixel/rozos-packages):
+    no signature, or a wrong one = the new list is refused, the old one
+    stays ("not signed" / "does not match rozOS's key").
+  any other repo, or a folder (/mnt/usb/...): it still works, with a
+    warning "not signed" - only use repos you trust.
+The list also has a "#serial" number. A signed list older than the one
+you already have is refused, so nobody can send you an old list with
+old, broken packages. `rozpkg update` says "(signed by rozOS)" when
+everything is right.
+rozOS has two public keys built in: the one used now, and a spare one
+in case the developer loses the first or wants to change it.
+
+== Signing (the rozOS developer, in WSL) ==
+Once: `make CROSS= keygen` - makes the keys: the secret ones in
+~/.rozos-keys (never in the repo, never send them to anyone; keep a
+copy on a pen drive), the public ones in keys/*.pub (commit them), then
+build rozOS again. ports/packages/mkpkg.sh then signs index.txt by
+itself (index.txt.sig, new #serial) - always upload both:
+  gh release upload packages -R OWNER/rozos-packages --clobber \
+      dist/packages/index.txt dist/packages/index.txt.sig ...
+Sign an index by hand: `sh tools/rozos-sign.sh --index index.txt`.
+Lost the main key? Sign with the spare one:
+  ROZOS_SIGN_KEY=~/.rozos-keys/rozos-sign-next.key sh tools/rozos-sign.sh --index index.txt
+then make the spare the main key: `sh tools/rozos-keygen.sh promote`,
+`make CROSS= keygen` (a new spare), build and publish rozOS.
+
 == Files ==
   /etc/rozpkg.conf                    repo URL
   /var/cache/rozpkg/                  index.txt + downloaded .tar files
+  /var/lib/rozpkg/index-serial        #serial of the last signed list
   /var/lib/rozpkg/installed/NAME.list files a package installed
   /var/lib/rozpkg/installed/NAME.ver  its version
 A cached .tar with the right sha256 is reused (no download).
@@ -63,3 +98,8 @@ A cached .tar with the right sha256 is reused (no download).
   "HTTP 404"                 wrong OWNER/REPO, or no release yet
   TLS errors                 see [[tls]] (often the clock: `date`)
   "unknown host"             see [[network]] and [[nslookup]]
+  "not signed" / "does not match rozOS's key"
+                             the list was refused, the old one stays;
+                             if the repo was just updated, try again in
+                             a minute - otherwise do not trust it
+  "older than the one you already have"   someone sent an old list

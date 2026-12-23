@@ -85,7 +85,7 @@ TXT
 cat <<MSG
 
 এখন dist/packages/-এর ফাইলগুলো GitHub Release-এ তুলুন:
-    gh release upload packages -R YOUR-NAME/rozos-packages --clobber dist/packages/index.txt dist/packages/sqlite-$VERSION.tar
+    gh release upload packages -R YOUR-NAME/rozos-packages --clobber dist/packages/index.txt dist/packages/index.txt.sig dist/packages/sqlite-$VERSION.tar
   (প্রথমবার হলে: gh repo create rozos-packages --public ;
    gh release create packages -R YOUR-NAME/rozos-packages --title "rozOS packages" dist/packages/*)
 rozOS-এ:
