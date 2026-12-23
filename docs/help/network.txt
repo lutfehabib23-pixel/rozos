@@ -59,9 +59,23 @@ Every card gets an IPv6 address by itself, next to the IPv4 one:
 Programs ask for IPv4 first as before (getaddrinfo with AF_UNSPEC); a
 name with only an IPv6 address goes over IPv6. Programs that open
 AF_INET6 sockets get both (an IPv4 client shows as ::ffff:a.b.c.d;
-IPV6_V6ONLY turns that off). No DHCPv6 and no fixed IPv6 address by
-hand yet. In QEMU add `ipv6=on` to the -netdev user option: the router
+IPV6_V6ONLY turns that off). No fixed IPv6 address by hand yet. In QEMU add `ipv6=on` to the -netdev user option: the router
 is fe80::2, rozOS gets fec0::..., DNS fec0::3.
+
+== DHCPv6 (phase 38x) ==
+Some routers (offices, universities, some ISPs) hand out IPv6 addresses
+or DNS with DHCPv6 instead of (or next to) SLAAC. The router says so in
+its advertisement, and rozOS follows by itself:
+  "M" (managed)   rozOS asks a DHCPv6 server for an address (shown as
+                  "dhcpv6", prefixlen 128) and its DNS; renews it in time,
+                  gives it back when the PC shuts down or restarts
+  "O" (other)     rozOS asks only for the DNS server
+`ifconfig` shows a "dhcpv6" line (looking for a server, address from the
+server, renewing ...); Settings > Network says "(from the DHCPv6
+server)". If the address is used by another computer rozOS gives it back
+and asks for a new one. Unplugging the cable or moving to another Wi-Fi
+forgets the old address; the router's next advertisement starts again.
+The steps are in `kmon` > `netlog` (network events).
 
 == Real PC (Realtek) ==
 On a real PC plug in the cable before booting; the router gives the

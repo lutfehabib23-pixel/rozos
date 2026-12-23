@@ -84,20 +84,27 @@ int net_get_info(int index, struct rozos_netinfo *out);   /* 0 = পাওয়
 #define ROZOS_IP6_PREFERRED   2                /* ব্যবহারযোগ্য */
 #define ROZOS_IP6_DEPRECATED  3                /* মেয়াদ ফুরোচ্ছে (পুরোনো সংযোগ চলে) */
 #define ROZOS_IP6_DUPLICATED  4                /* অন্য কারও একই ঠিকানা */
+#define ROZOS_IP6_FROM_DHCP6  1                /* ধাপ ৩৮ভ: addr[].origin — DHCPv6 সার্ভারের দেওয়া (/128) */
+/* ধাপ ৩৮ভ: dhcp6 = ROZOS_DHCP6_* (0 বন্ধ, 1 DNS চাওয়া, 2 DNS পাওয়া, 3 সার্ভার খোঁজা, 4 ঠিকানা চাওয়া, 5 পাওয়া,
+ * 6 নবায়ন, 7 যেকোনো সার্ভারে নবায়ন) — reserved ঘর থেকে, মাপ একই (পুরোনো প্রোগ্রাম চলে)।
+ * আগে: uint8_t reserved[5]; আর addr[]-এ uint8_t reserved[3]; */
 struct rozos_netinfo6 {
     uint8_t  naddr;
     uint8_t  has_router, has_dns;
-    uint8_t  reserved[5];
+    uint8_t  dhcp6;
+    uint8_t  reserved[4];
     struct {
         uint8_t  a[16];                       /* network order */
         uint8_t  state;                       /* ROZOS_IP6_* */
-        uint8_t  reserved[3];
+        uint8_t  origin;                      /* 0 = link-local/SLAAC, ROZOS_IP6_FROM_DHCP6 */
+        uint8_t  reserved[2];
         uint32_t valid_s;                     /* বাকি মেয়াদ (সেকেন্ড, 0 = চিরকাল — link-local) */
     } addr[ROZOS_NET6_ADDRS];
     uint8_t  router[16];                      /* ডিফল্ট রাউটার (সাধারণত fe80::…) */
     uint8_t  dns[16];                         /* রাউটারের দেওয়া IPv6 DNS */
 };
 int net_get_info6(int index, struct rozos_netinfo6 *out);
+void net_release_leases(void);                /* ধাপ ৩৮ভ: বন্ধের আগে DHCPv6 Release */
 /* হাতে ঠিকানা বসানো (ip = 0 হলে আবার DHCP) */
 int net_configure(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns);
 

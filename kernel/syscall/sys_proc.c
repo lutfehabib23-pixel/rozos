@@ -257,7 +257,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.38.22-phase38w2", "phase38w2", "x86_64", "(none)"
+        "rozOS", "rozos", "0.38.23-phase38x", "phase38x", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -577,6 +577,7 @@ static int64_t sys_reboot(struct interrupt_frame *f, uint64_t m1, uint64_t m2, u
     if ((uint32_t)cmd == REBOOT_RESTART) kprintf("\n[rozOS] restarting...\n");
     else if ((uint32_t)cmd == REBOOT_POWER_OFF) kprintf("\n[rozOS] power off\n");
     else kprintf("\n[rozOS] halting\n");
+    net_release_leases();                        /* ধাপ ৩৮ভ: DHCPv6 ঠিকানা সার্ভারকে ফেরত */
     klog_flush();
     block_sync(NULL);
     ext2_mark_clean_all();                       /* ধাপ ৩৭প: ঠিকমতো বন্ধ — পরের বুটে fsck লাগবে না */

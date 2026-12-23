@@ -14,4 +14,7 @@ Phase 37q: "inet6" lines - the IPv6 addresses (scope link = fe80::,
 only this network; scope global = from the router), then "gateway6"
 (the router) and "dns6". IPv6 addresses come by themselves; they can
 not be set by hand yet. See [[network]].
+Phase 38x: an address from a DHCPv6 server shows "prefixlen 128 ...
+dhcpv6", and a "dhcpv6" line tells what DHCPv6 is doing (only when the
+router asks for it). See [[network]], part DHCPv6.
 Back to [[network]].

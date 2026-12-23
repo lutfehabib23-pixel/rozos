@@ -45,12 +45,16 @@ int  rozos_netconfig(unsigned ip, unsigned mask, unsigned gw, unsigned dns); /* 
 #define ROZOS_IP6_PREFERRED   2                /* ব্যবহারযোগ্য */
 #define ROZOS_IP6_DEPRECATED  3                /* মেয়াদ ফুরোচ্ছে */
 #define ROZOS_IP6_DUPLICATED  4                /* অন্য কারও একই ঠিকানা */
+#define ROZOS_IP6_FROM_DHCP6  1                /* ধাপ ৩৮ভ: addr[].origin — DHCPv6 সার্ভারের দেওয়া */
+/* ধাপ ৩৮ভ: dhcp6 — 0 বন্ধ (রাউটার চায়নি), 1 DNS চাওয়া, 2 DNS পাওয়া, 3 সার্ভার খোঁজা, 4 ঠিকানা চাওয়া,
+ * 5 পাওয়া, 6 নবায়ন, 7 যেকোনো সার্ভারে নবায়ন। আগে: reserved[5] আর addr[]-এ reserved[3] (মাপ একই) */
 struct rozos_netinfo6 {
-    unsigned char naddr, has_router, has_dns, reserved[5];
+    unsigned char naddr, has_router, has_dns, dhcp6, reserved[4];
     struct {
         unsigned char a[16];
         unsigned char state;                /* ROZOS_IP6_* */
-        unsigned char reserved[3];
+        unsigned char origin;               /* 0 = link-local/রাউটার (SLAAC), ROZOS_IP6_FROM_DHCP6 */
+        unsigned char reserved[2];
         unsigned int  valid_s;              /* বাকি মেয়াদ, সেকেন্ড (0 = চিরকাল) */
     } addr[ROZOS_NET6_ADDRS];
     unsigned char router[16];

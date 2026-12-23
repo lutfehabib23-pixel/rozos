@@ -33,10 +33,17 @@ static void show6(int index)
     for (i = 0; i < v.naddr && i < ROZOS_NET6_ADDRS; i++) {
         int ll = v.addr[i].a[0] == 0xfe && (v.addr[i].a[1] & 0xc0) == 0x80;
         inet_ntop(AF_INET6, v.addr[i].a, a, sizeof(a));
-        printf("    inet6 %s  prefixlen 64  scope %s%s", a, ll ? "link" : "global",
+        /* ধাপ ৩৮ভ: DHCPv6-এর ঠিকানা /128 (আগে সবসময় "prefixlen 64") */
+        printf("    inet6 %s  prefixlen %d  scope %s%s%s", a, v.addr[i].origin == ROZOS_IP6_FROM_DHCP6 ? 128 : 64,
+               ll ? "link" : "global", v.addr[i].origin == ROZOS_IP6_FROM_DHCP6 ? "  dhcpv6" : "",
                v.addr[i].state < 5 ? st[v.addr[i].state] : "");
         if (!ll && v.addr[i].valid_s) printf("  valid %us", v.addr[i].valid_s);
         printf("\n");
+    }
+    if (v.dhcp6) {                               /* ধাপ ৩৮ভ: রাউটার DHCPv6 চাইলে তার অবস্থা */
+        static const char *const d6[] = { "off", "asking for DNS", "DNS from the server", "looking for a DHCPv6 server",
+                                          "asking for an address", "address from the server", "renewing", "rebinding" };
+        printf("    dhcpv6 %s\n", v.dhcp6 < 8 ? d6[v.dhcp6] : "?");
     }
     if (v.has_router || v.has_dns) {
         printf("   ");

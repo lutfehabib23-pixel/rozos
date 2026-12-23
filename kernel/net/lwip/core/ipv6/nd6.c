@@ -59,6 +59,7 @@
 #include "lwip/icmp6.h"
 #include "lwip/mld6.h"
 #include "lwip/dhcp6.h"
+#include "rozos_dhcp6.h"                  /* rozOS ধাপ ৩৮ভ: নিজের DHCPv6 client */
 #include "lwip/ip.h"
 #include "lwip/stats.h"
 #include "lwip/dns.h"
@@ -224,7 +225,8 @@ nd6_process_autoconfig_prefix(struct netif *netif,
    * and duplicate addresses. Skip address slot 0 (the link-local address). */
   for (i = 1; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
     addr_state = netif_ip6_addr_state(netif, i);
-    if (!ip6_addr_isinvalid(addr_state) && !netif_ip6_addr_isstatic(netif, i) &&
+    /* rozOS ধাপ ৩৮ভ: DHCPv6-এর ঠিকানা SLAAC-এর নয় — তার মেয়াদ সার্ভার ঠিক করে (!dhcp6c_is_lease যোগ) */
+    if (!ip6_addr_isinvalid(addr_state) && !netif_ip6_addr_isstatic(netif, i) && !dhcp6c_is_lease(netif, i) &&
         ip6_addr_net_eq(prefix_addr, netif_ip6_addr(netif, i))) {
       /* Update the valid lifetime, as per RFC 4862 Sec. 5.5.3 point (e).
        * The valid lifetime will never drop to zero as a result of this. */
@@ -649,6 +651,9 @@ nd6_input(struct pbuf *p, struct netif *inp)
     dhcp6_nd6_ra_trigger(inp, ra_hdr->flags & ND6_RA_FLAG_MANAGED_ADDR_CONFIG,
       ra_hdr->flags & ND6_RA_FLAG_OTHER_CONFIG);
 #endif
+    /* rozOS ধাপ ৩৮ভ: M (ঠিকানা) / O (শুধু DNS) পতাকা → kernel/net/dhcp6c.c */
+    dhcp6c_ra(inp, (ra_hdr->flags & ND6_RA_FLAG_MANAGED_ADDR_CONFIG) != 0,
+      (ra_hdr->flags & ND6_RA_FLAG_OTHER_CONFIG) != 0);
 
     /* Offset to options. */
     offset = sizeof(struct ra_header);
@@ -783,7 +788,8 @@ nd6_input(struct pbuf *p, struct netif *inp)
 
         rdnss_opt = (struct rdnss_option *)buffer;
         num = (rdnss_opt->length - 1) / 2;
-        for (n = 0; (rdnss_server_idx < DNS_MAX_SERVERS) && (n < num); n++, copy_offset += sizeof(ip6_addr_p_t)) {
+        /* rozOS ধাপ ৩৮ভ: ঘর ৩ DHCPv6-এর — RDNSS শুধু নিজের ঘরে। আগে: (rdnss_server_idx < DNS_MAX_SERVERS) */
+        for (n = 0; (rdnss_server_idx < ROZOS_RDNSS_FIRST + LWIP_ND6_RDNSS_MAX_DNS_SERVERS) && (n < num); n++, copy_offset += sizeof(ip6_addr_p_t)) {
           ip_addr_t rdnss_address;
 
           /* Copy directly from pbuf to get an aligned, zoned copy of the prefix. */

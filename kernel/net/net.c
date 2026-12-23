@@ -33,6 +33,7 @@
 #include "lwip/ethip6.h"                 /* ধাপ ৩৭থ: IPv6 */
 #include "lwip/nd6.h"
 #include "lwip/priv/nd6_priv.h"
+#include "rozos_dhcp6.h"                 /* ধাপ ৩৮ভ: DHCPv6 client (dhcp6c.c) */
 
 #define NET_MAX_DEVICES 4
 
@@ -137,6 +138,17 @@ static void net_event(const char *fmt, ...)
     va_end(ap);
 }
 extern unsigned long rozos_dhcp_stat[8];  /* lwip/core/ipv4/dhcp.c */
+
+/* ধাপ ৩৮ভ: dhcp6c.c-ও ঘটনা লেখে (net_event static) */
+void net_log_event(const char *fmt, ...)
+{
+    va_list ap;
+    unsigned i = evt_total++ % EVT_N;
+    evt[i].ms = (uint32_t)timer_uptime_ms();
+    va_start(ap, fmt);
+    kvsnprintf(evt[i].text, sizeof(evt[i].text), fmt, ap);
+    va_end(ap);
+}
 
 static void flog_add(char dir, const uint8_t *f, size_t len)
 {
@@ -480,6 +492,7 @@ static void net6_new_mac(struct nic *n)
         netif_ip6_addr_set_state(&n->netif, (s8_t)i, IP6_ADDR_INVALID);
         n->v6_told[i] = 0;
     }
+    dhcp6c_reset(&n->netif);                     /* ধাপ ৩৮ভ: পুরোনো DHCPv6 lease বাদ */
     netif_create_ip6_linklocal_address(&n->netif, 1);
 }
 
@@ -500,6 +513,8 @@ static void announce6(struct nic *n)
         }
         if (ip6_addr_islinklocal(netif_ip6_addr(&n->netif, i))) {
             net_event("%s: IPv6 link-local %s", n->dev->name, a);
+        } else if (dhcp6c_is_lease(&n->netif, i)) {
+            /* ধাপ ৩৮ভ: DHCPv6-এর ঠিকানা — বার্তা dhcp6c.c দেয় */
         } else {
             kprintf("[net] %s: IPv6 %s (SLAAC)\n", n->dev->name, a);
             net_event("%s: IPv6 address %s (from the router)", n->dev->name, a);
@@ -536,6 +551,7 @@ static int netd(void *arg)
                 if (!link && nic_is_wifi(n)) n->announced = 0;   /* ৩৬খ: অন্য নেটওয়ার্কে নতুন ঠিকানা জানানো */
                 if (link) netif_set_link_up(&n->netif);
                 else netif_set_link_down(&n->netif);
+                if (!link) dhcp6c_reset(&n->netif);  /* ধাপ ৩৮ভ: অন্য নেটওয়ার্কে পুরোনো lease চলে না — পরের RA আবার */
             }
             /* ধাপ ২২ঙ: DHCP চাওয়া হয়েছে অথচ বন্ধ (হাতে ঠিকানা নয়) — প্রতি ৫ সেকেন্ডে দেখে আবার চালু */
             if (n->dhcp && link && timer_uptime_ms() - n->dhcp_check_ms >= 5000) {
@@ -577,6 +593,7 @@ static int netd(void *arg)
             }
             announce6(n);                        /* ধাপ ৩৭থ */
         }
+        dhcp6c_tick();                           /* ধাপ ৩৮ভ: DHCPv6 পাঠানো/মেয়াদ */
         if (dns_changed()) write_resolv_conf(); /* ধাপ ৩৭থ: RA-র DNS বা DHCP-র নতুন DNS */
         pick_default_route();                    /* ধাপ ৩৬ঘ */
         netif_poll_all();                        /* loopback-এর জমা প্যাকেট */
@@ -706,6 +723,7 @@ int net_get_info6(int index, struct rozos_netinfo6 *out)
         u8_t st = netif_ip6_addr_state(&n->netif, i);
         if (ip6_addr_isinvalid(st)) continue;
         memcpy(out->addr[k].a, &netif_ip6_addr(&n->netif, i)->addr[0], 16);
+        out->addr[k].origin = dhcp6c_is_lease(&n->netif, i) ? ROZOS_IP6_FROM_DHCP6 : 0;   /* ধাপ ৩৮ভ */
         out->addr[k].state = ip6_addr_ispreferred(st) ? ROZOS_IP6_PREFERRED :
                              ip6_addr_istentative(st) ? ROZOS_IP6_TENTATIVE :
                              ip6_addr_isduplicated(st) ? ROZOS_IP6_DUPLICATED : ROZOS_IP6_DEPRECATED;
@@ -715,6 +733,7 @@ int net_get_info6(int index, struct rozos_netinfo6 *out)
         k++;
     }
     out->naddr = (uint8_t)k;
+    out->dhcp6 = (uint8_t)dhcp6c_state(&n->netif);   /* ধাপ ৩৮ভ */
     for (i = 0; i < LWIP_ND6_NUM_ROUTERS; i++) {
         struct nd6_router_list_entry *r = &default_router_list[i];
         if (r->neighbor_entry && r->neighbor_entry->netif == &n->netif && r->invalidation_timer > 0) {
@@ -775,6 +794,15 @@ int net_configure(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns)
     r = net_configure_l(ip, netmask, gateway, dns);
     net_lock_exit();
     return r;
+}
+
+/* ধাপ ৩৮ভ: বন্ধ/রিস্টার্টের আগে (sys_reboot) — DHCPv6 ঠিকানা সার্ভারকে ফেরত */
+void net_release_leases(void)
+{
+    if (!lwip_ready) return;
+    net_lock_enter();
+    dhcp6c_release_all();
+    net_lock_exit();
 }
 
 int net_ready(void)

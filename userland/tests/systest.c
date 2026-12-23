@@ -2431,6 +2431,24 @@ static void test_phase37q(void)
     }
 }
 
+/* ধাপ ৩৮ভ: DHCPv6 — তথ্যের মাপ আগের মতো (পুরোনো প্রোগ্রাম চলে), অবস্থা আর ঠিকানার উৎস ঠিক ঘরে,
+ * QEMU-র রাউটার (M/O পতাকা নেই) DHCPv6 চায় না, ifconfig চলে। আসল DHCPv6 আদান-প্রদান হোস্টের নকল রাউটারে দেখা। */
+static void test_phase38x_dhcp6(void)
+{
+    struct rozos_netinfo6 n6;
+    int i, ok = 1;
+    check(sizeof(struct rozos_netinfo6) == 8 + ROZOS_NET6_ADDRS * 24 + 32, "dhcpv6: IPv6 info keeps its size (old programs still work)");
+    if (rozos_netinfo6(0, &n6) == 0) {
+        for (i = 0; i < n6.naddr && i < ROZOS_NET6_ADDRS; i++) {
+            int ll = n6.addr[i].a[0] == 0xfe && (n6.addr[i].a[1] & 0xc0) == 0x80;
+            if (ll && n6.addr[i].origin != 0) ok = 0;
+            if (n6.addr[i].origin > ROZOS_IP6_FROM_DHCP6) ok = 0;
+        }
+        check(ok && n6.dhcp6 <= 7, "dhcpv6: state and address source are reported (link-local is not DHCPv6)");
+    }
+    check(system("ifconfig eth0 >/dev/null") == 0, "dhcpv6: ifconfig still shows the card");
+}
+
 /* ধাপ ৩৭প: অগ্রাধিকার — getpriority/setpriority/nice, সন্তান পায়, ভুল which-এ EINVAL, rozbench আছে */
 static void test_phase37u(void)
 {
@@ -2495,6 +2513,7 @@ static void test_phase38u_dbg(void);
 static void test_phase38u_apps(void);
 static void test_phase38v_print(void);
 static void test_phase38w_printers(void);
+static void test_phase38x_dhcp6(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2986,6 +3005,7 @@ static void test_phase38s(void)
     test_phase38u_apps();                        /* ধাপ ৩৮প: সিস্টেমের অ্যাপ dynamic */
     test_phase38v_print();                       /* ধাপ ৩৮ফ: Bluetooth প্রিন্টার */
     test_phase38w_printers();                    /* ধাপ ৩৮ব: প্রিন্টারের তালিকা, ড্রাইভার, Print অ্যাপ */
+    test_phase38x_dhcp6();                       /* ধাপ ৩৮ভ: DHCPv6 */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

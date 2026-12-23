@@ -900,7 +900,10 @@ static void page_network(ui_ctx *u, int x, int y, int w, int h)
             if (best >= 0) {
                 int ll = v6.addr[best].a[0] == 0xfe && (v6.addr[best].a[1] & 0xc0) == 0x80;
                 inet_ntop(AF_INET6, v6.addr[best].a, a6, sizeof(a6));
-                snprintf(t, sizeof(t), "IPv6 %s   %s", a6, ll ? "(this network only - the router gives no IPv6)" : "(from the router)");
+                /* ধাপ ৩৮ভ: DHCPv6-এর ঠিকানা আলাদা লেখা */
+                snprintf(t, sizeof(t), "IPv6 %s   %s", a6, ll ? (v6.dhcp6 >= 3 ? "(this network only - waiting for the DHCPv6 server)"
+                                                                   : "(this network only - the router gives no IPv6)")
+                                                        : v6.addr[best].origin == ROZOS_IP6_FROM_DHCP6 ? "(from the DHCPv6 server)" : "(from the router)");
             } else {
                 snprintf(t, sizeof(t), "IPv6 -");
             }
