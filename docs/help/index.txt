@@ -29,6 +29,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[mount]]           disks: mount, umount, NVMe, /mnt
   [[usb]]             USB pen drives, keyboards and mice (lsusb)
   [[bluetooth]]       Bluetooth: speakers, phone files, keyboards, mice - bt, Settings (35a-35e)
+  [[print]]           print text and pictures on a small Bluetooth thermal printer (38v)
   [[wifi]]            WiFi: USB dongle (RTL8188EU), wifi scan (phase 36a)
   [[screenshot]]      Print Screen: the screen as PNG, also on a USB stick
   [[logs]]            dmesg, /var/log/kernel.log, rozlog (one file to send)

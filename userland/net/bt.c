@@ -10,6 +10,7 @@
  *   bt send NAME FILE       ধাপ ৩৫ঘ: ফোনে ফাইল (OBEX Object Push); আসা ফাইল /home/Downloads/Bluetooth-এ
  *   bt pair KEYBOARD/MOUSE  ধাপ ৩৫ঙ: জোড়া বাঁধলেই কাজ করে (HID boot, /dev/btinput)
  *   bt pan PHONE / off      ধাপ ৩৭ধ: ফোনের ইন্টারনেট Bluetooth দিয়ে (PAN, BNEP → bnep0); bt pan = অবস্থা
+ *   bt raw NAME RATE FILE   ধাপ ৩৮ফ: ফাইলের বাইট সরাসরি যন্ত্রের Serial Port-এ (SPP) — RATE বাইট/সেকেন্ড (প্রিন্টার, print)
  *   bt visible on|off       ৩ মিনিট অন্যরা rozOS-কে খুঁজে পাবে (ফোন থেকে জোড়া বাঁধতে)
  *   bt status / bt log / bt stop
  * ৩৫ক-তে bt নিজে /dev/hci0 খুলত; ৩৫খ থেকে সব কাজ rozbtd করে (দরকার হলে bt নিজেই চালু করে)। */
@@ -59,6 +60,8 @@ int main(int argc, char **argv)
                "       bt pan PHONE          use the phone's internet over Bluetooth (PAN, bnep0)\n"
                "                             (turn on Bluetooth tethering on the phone first)\n"
                "       bt pan / bt pan off   PAN status / stop\n"
+               "       bt raw NAME RATE FILE send a file's bytes to a device's serial port (SPP),\n"
+               "                             RATE bytes per second (printers - see `help print`)\n"
                "       bt visible on|off     let phones find this computer (3 minutes)\n"
                "       bt status             adapter and connections\n"
                "       bt log                where the log is (btsnoop - open it with Wireshark)\n"
@@ -79,6 +82,10 @@ int main(int argc, char **argv)
     if (!strcmp(c, "send") && argc > 3 && argv[3][0] != '/') {     /* ৩৫ঘ: rozbtd-এর জন্য পুরো পথ */
         static char full[600], cwd[400];
         if (getcwd(cwd, sizeof cwd)) { snprintf(full, sizeof full, "%s/%s", cwd, argv[3]); argv[3] = full; }
+    }
+    if (!strcmp(c, "raw") && argc > 4 && argv[4][0] != '/') {      /* ৩৮ফ */
+        static char full[600], cwd[400];
+        if (getcwd(cwd, sizeof cwd)) { snprintf(full, sizeof full, "%s/%s", cwd, argv[4]); argv[4] = full; }
     }
     for (i = 2; i < argc; i++) {
         if (strlen(cmd) + strlen(argv[i]) + 2 >= sizeof cmd) break;

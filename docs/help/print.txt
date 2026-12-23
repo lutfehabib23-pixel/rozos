@@ -1,0 +1,53 @@
+# print - small Bluetooth thermal printers (phase 38v)
+Prints text (Bangla too) and pictures on a small 58 mm thermal printer
+over Bluetooth, like the "cat" printers used with the WalkPrint app
+(Bluetooth name YHK-...). Other 58 mm printers that take ESC/POS raster
+pictures over a Bluetooth serial port should work too.
+
+== Once: pair the printer ==
+Turn the printer on, then in a terminal:
+  bt scan              the printer shows up (e.g. YHK-182A)
+  bt pair YHK          pair it (if it asks for a PIN: bt pair YHK 0000)
+Or use Settings > Bluetooth. Pressing the printer's button twice prints
+its name (BT_Name) and Bluetooth address.
+
+== Printing ==
+  print "Hello - হ্যালো"         some text
+  print notes.txt               a text file (long lines are wrapped)
+  print photo.jpg               a picture (.png .jpg .bmp .gif .ppm .tga),
+                                scaled to the paper width, grey shown as dots
+  print list.txt logo.png "Thanks!"   several things one after the other
+  ls -l | print                 text from another program
+The paper is 384 dots wide (48 mm, 8 dots per mm).
+
+== Options ==
+  -p NAME      which printer: its Bluetooth name, part of it, or its address
+               (default: printer= in /etc/print.conf, else "YHK")
+  print --set-printer NAME     remember the printer
+  -s PX        text size in dots (default 24, about 3 mm; 32 = bigger)
+  -m           fixed-width font (lines up columns)
+  -d N         darkness; the values depend on the printer's firmware
+               (for example 10, 15, 18 or 25, 30). Default: the printer's own
+  -r BPS       sending speed, bytes per second (default 10000 - a slower
+               speed helps if the printer leaves out parts of a picture)
+  -o FILE.png  do not print - save exactly what would be printed as a
+               picture, to look at it first
+  --job FILE   do not print - save the bytes for the printer; send them
+               later with  bt raw NAME 10000 FILE
+
+== If it does not print ==
+  - "no device": pair the printer first (above), or give -p ADDRESS
+  - "has no serial port (SPP)": this printer only speaks BLE - not yet
+  - "cannot connect": the printer is off, asleep or too far away; press
+    its button and try again
+  - the printer must not be connected to the phone at the same time
+  - pale print: try -d with a higher number; dark pictures use a lot of
+    battery and paper heat
+
+== How it works ==
+print draws the text with the system fonts (Bangla shaped correctly)
+and turns pictures into black dots (Floyd-Steinberg dithering). Then it
+writes ESC/POS commands - ESC @, GS v 0 raster lines of 48 bytes,
+four line feeds - and hands them to `bt raw`. rozbtd finds the printer's
+serial port (SDP, Serial Port 0x1101), opens RFCOMM and sends the bytes
+at the given speed. See [[bluetooth]].

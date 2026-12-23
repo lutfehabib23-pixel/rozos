@@ -563,6 +563,7 @@ static struct op {
     long deadline;
     char pin[17];
     char path[300];                                 /* ধাপ ৩৫ঘ: পাঠানোর ফাইল */
+    int raw, rate;                                  /* ধাপ ৩৮ফ: raw = Serial Port-এ বাইট (প্রিন্টার), rate বাইট/সেকেন্ড */
     uint16_t tid;
     uint8_t sdp[16384];
     int sdpn;
@@ -755,11 +756,15 @@ static int sdp_find_rfcomm(const uint8_t *p, const uint8_t *end);   /* ধাপ
 static void send_start_rfcomm(struct conn *c, int chn);
 static void pan_start(struct conn *c, struct bdev *d);   /* ধাপ ৩৭ধ */
 
+static int raw_next, raw_rate_next;                 /* ধাপ ৩৮ফ: পরের OP_SEND = raw (link_start O মুছে দেয়) */
+
 static void link_start(int fd, int kind, struct bdev *d, const char *pin)
 {
     struct conn *c = conn_by_a(d->a);
     memset(&O, 0, sizeof O);
     O.kind = kind; O.cfd = fd; O.d = d; O.step = 1;
+    O.raw = kind == OP_SEND && raw_next; O.rate = raw_rate_next;
+    raw_next = raw_rate_next = 0;
     O.deadline = now_ms() + 40000;
     if (pin) snprintf(O.pin, sizeof O.pin, "%s", pin);
     if (kind == OP_PAIR && d->paired) {
@@ -815,8 +820,9 @@ static void sdp_start(struct conn *c)
     sdp_c = c;
     sdp_ch = l2_open(c, 0x0001);
     O.sdpn = 0; O.step = 4;
-    sdp_uuid = O.kind == OP_SEND ? 0x1105 : 0x0100;
+    sdp_uuid = O.kind == OP_SEND ? (O.raw ? 0x1101 : 0x1105) : 0x0100;   /* ৩৮ফ: raw = Serial Port */
     if (!sdp_ch) op_end(0, "no free L2CAP channel");
+    else if (O.kind == OP_SEND && O.raw) say(O.cfd, "MSG Looking for the serial port (SPP)...");
     else if (O.kind == OP_SEND) say(O.cfd, "MSG Looking for the file service (Object Push)...");
     else say(O.cfd, "MSG Asking the device what it can do (SDP)...");
 }
@@ -925,6 +931,7 @@ static void sdp_done(void)
         int chn = sdp_find_rfcomm(p, end);
         struct conn *c = sdp_c;
         if (sdp_ch) { l2_close(sdp_c, sdp_ch); sdp_ch = NULL; }
+        if (!chn && O.raw) { op_end(0, "%s has no serial port (SPP)", O.d && O.d->name[0] ? O.d->name : "the device"); return; }
         if (!chn) { op_end(0, "%s does not take files (no Object Push)", O.d && O.d->name[0] ? O.d->name : "the device"); return; }
         send_start_rfcomm(c, chn);
         return;
@@ -1845,11 +1852,67 @@ static void ob_rx_stream(void)
     }
 }
 
+/* ---- ধাপ ৩৮ফ: raw — ফাইলের বাইট সরাসরি Serial Port-এ (Bluetooth প্রিন্টার) ----
+ * R.ob = 10 পাঠানো চলছে, 11 সব গেছে (শেষ হওয়ার অপেক্ষা)। হার O.rate বাইট/সেকেন্ড (প্রিন্টারের ছোট বাফার
+ * উপচে না পড়ে — RFCOMM credit ছাড়াও); যন্ত্রের পাঠানো উত্তর শুধু লগে। */
+static long raw_t0, raw_end_at;
+
+static void raw_finish(void)
+{
+    char m[200];
+    snprintf(m, sizeof m, "sent %ld bytes to %s", R.done, R.d && R.d->name[0] ? R.d->name : "the device");
+    rfc_frame(R.dlci, 0x43, 1, NULL, 0, 0);
+    rfc_frame(0, 0x43, 1, NULL, 0, 0);
+    if (O.kind == OP_SEND) op_end(1, "%s", m);
+    rfc_reset(NULL);
+}
+
+static void raw_pump(void)
+{
+    long now = now_ms(), allow;
+    uint8_t b[512];
+    if (R.ob == 11) {
+        if (R.outn == 0 && now >= raw_end_at) raw_finish();
+        return;
+    }
+    allow = (now - raw_t0) * (long)O.rate / 1000 + 512 - R.done;   /* এ পর্যন্ত যত পাঠানো চলে */
+    while (allow > 0 && R.done < R.size && R.outn < 2048) {
+        int m = (int)(R.size - R.done < (long)sizeof b ? R.size - R.done : (long)sizeof b);
+        if (m > allow) m = (int)allow;
+        if (fread(b, 1, (size_t)m, R.f) != (size_t)m) { send_fail("cannot read the file"); return; }
+        rfc_write(b, m);
+        R.done += m;
+        allow -= m;
+    }
+    {
+        long pct = R.size ? R.done * 100 / R.size : 100;
+        if (pct / 20 != R.lastpct / 20) { say(O.cfd, "MSG %ld%%", pct); R.lastpct = pct; }
+    }
+    O.deadline = now + 60000;
+    if (R.done >= R.size) {
+        R.ob = 11;
+        raw_end_at = now + 1500;                                /* শেষ বাইটগুলো যন্ত্রে পৌঁছানোর সময় */
+    }
+}
+
+static void raw_start(void)
+{
+    R.ob = 10;
+    R.lastpct = -1;
+    raw_t0 = now_ms();
+    if (O.rate <= 0) O.rate = 8000;
+    say(O.cfd, "MSG Connected - sending %ld bytes", R.size);
+    raw_pump();
+}
+
 static void ob_start_client(void)
 {
+    if (O.raw) { raw_start(); return; }                       /* ৩৮ফ */
+    {
     uint8_t p[7] = { 0x80, 0x00, 0x07, 0x10, 0x00, 0x20, 0x00 };
     R.ob = 1;
     rfc_write(p, 7);
+    }
 }
 
 static void rfc_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
@@ -1892,7 +1955,8 @@ static void rfc_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
     case 0x43:                                                /* DISC */
         rfc_frame(dlci, 0x63, 0, NULL, 0, 0);
         if (dlci == 0 || dlci == R.dlci) {
-            if (R.client && O.kind == OP_SEND && R.ob != 4) send_fail("the device closed the file channel");
+            if (R.client && O.kind == OP_SEND && O.raw && R.ob == 11) raw_finish();   /* ৩৮ফ: সব পাঠানো হয়ে গেছে */
+            else if (R.client && O.kind == OP_SEND && R.ob != 4) send_fail("the device closed the file channel");
             else if (dlci == 0) rfc_reset(NULL);
         }
         break;
@@ -1935,7 +1999,10 @@ static void rfc_rx(struct conn *c, struct chan *ch, const uint8_t *d, int n)
                 } else rfc_mcc(type, 0, v, ml > 8 ? 8 : ml);   /* একই মান ফেরত */
             }
         } else if (dlci == R.dlci && R.state == 5) {
-            if (len > 0) {
+            if (len > 0 && R.client && O.raw) {                /* ৩৮ফ: প্রিন্টারের উত্তর — শুধু লগে */
+                if (R.cfc) R.rxc--;
+                logf_("serial port: %d byte(s) from the device", len);
+            } else if (len > 0) {
                 if (R.inn + len > (int)sizeof R.in) { send_fail("OBEX packet too big"); return; }
                 memcpy(R.in + R.inn, p, (size_t)len);
                 R.inn += len;
@@ -3105,6 +3172,30 @@ static void cli_cmd(int fd, char *line)
         if (O.kind == OP_SEND) { snprintf(O.path, sizeof O.path, "%s", path); O.deadline = now_ms() + 60000; }
         return;
     }
+    if (!strcmp(argv[0], "raw")) {                           /* ৩৮ফ: raw NAME RATE FILE — Serial Port-এ বাইট (প্রিন্টার) */
+        struct bdev *d;
+        char *path = orig + 3;
+        struct stat st;
+        int rate, k;
+        if (argc < 4) { say(fd, "ERR usage: raw NAME BYTES_PER_SECOND FILE"); return; }
+        for (k = 0; k < 2; k++) {                              /* NAME আর RATE বাদ */
+            while (*path == ' ') path++;
+            while (*path && *path != ' ') path++;
+        }
+        while (*path == ' ') path++;
+        rate = atoi(argv[2]);
+        if (rate < 500) rate = 500;
+        if (rate > 200000) rate = 200000;
+        if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { say(fd, "ERR no such file: %s", path); return; }
+        d = dev_lookup(argv[1], &ambig);
+        if (!d) { say(fd, "ERR no device \"%s\" - run bt scan first, or give the address", argv[1]); return; }
+        if (d->le) { say(fd, "ERR %s is a BLE device - it has no serial port", d->name); return; }
+        if (R.state) { say(fd, "ERR another file transfer is running"); return; }
+        raw_next = 1; raw_rate_next = rate;
+        link_start(fd, OP_SEND, d, NULL);
+        if (O.kind == OP_SEND) { snprintf(O.path, sizeof O.path, "%s", path); O.deadline = now_ms() + 60000; }
+        return;
+    }
     if (!strcmp(argv[0], "scan")) {
         int sec = argc > 1 ? atoi(argv[1]) : 10;
         if (sec < 2) sec = 2;
@@ -3224,6 +3315,7 @@ int main(void)
         if (A.state == A_STREAM && to > 8) to = 8;                  /* ধাপ ৩৫গ: শব্দ সময় মতো */
         if (hid_held && to > 30) to = 30;                           /* ৩৫ঙ: কী ধরে রাখা */
         if (A.start_at && to > 200) to = 200;
+        if (R.state == 5 && R.client && O.raw && R.ob >= 10 && to > 20) to = 20;   /* ৩৮ফ: প্রিন্টারে পাঠানো */
         {   /* ধাপ ৩৭প: কিবোর্ডের আলো (CapsLock …) — অন্য কিবোর্ড বা কী-ছাড়া বদলালেও ~৩০০ ms-এ */
             static long led_at;
             int any = 0;
@@ -3302,6 +3394,7 @@ int main(void)
         if (R.state == 5) {                                    /* ৩৫ঘ */
             rfc_flush();
             if (R.client && !R.ob && R.msc_wait && now >= R.msc_wait) ob_start_client();
+            if (R.client && O.raw && R.ob >= 10) raw_pump();   /* ৩৮ফ */
         }
         if (R.notify_until && now >= R.notify_until) { unlink(PANEL_BT); R.notify_until = 0; }
         if (hci >= 0 && cmd_credit == 0 && now - cmd_sent_at > 3000) { cmd_credit = 1; cmd_pump(); }   /* উত্তর হারালে */

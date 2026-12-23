@@ -2493,6 +2493,7 @@ static void test_phase38s(void);
 static void test_phase38u_share(void);
 static void test_phase38u_dbg(void);
 static void test_phase38u_apps(void);
+static void test_phase38v_print(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2982,6 +2983,48 @@ static void test_phase38s(void)
     test_phase38u_share();                       /* ধাপ ৩৮প: লাইব্রেরির পাতা ভাগ */
     test_phase38u_dbg();                         /* ধাপ ৩৮প: rozdbg দিয়ে .so-র ভেতরে */
     test_phase38u_apps();                        /* ধাপ ৩৮প: সিস্টেমের অ্যাপ dynamic */
+    test_phase38v_print();                       /* ধাপ ৩৮ফ: Bluetooth প্রিন্টার */
+}
+
+/* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */
+static void test_phase38v_print(void)
+{
+    static char buf[4096];
+    static unsigned char b[16384];
+    char *e_plain[] = { "PATH=/bin", NULL };
+    char *a_png[] = { "print", "-o", "/tmp/pv.png", "Hello - হ্যালো", NULL };
+    char *a_job[] = { "print", "--job", "/tmp/pj.bin", "ABC", NULL };
+    char *a_den[] = { "print", "-d", "15", "--job", "/tmp/pk.bin", "ABC", NULL };
+    char *a_bad[] = { "print", "-o", "/tmp/pz.png", "/tmp/no-such-picture.png", NULL };
+    char *a_bt[] = { "print", "-p", "NoSuchPrinter", "test", NULL };
+    int rc, fd, n, rows;
+    rc = run_out("/bin/print", a_png, e_plain, "/tmp/po", buf, sizeof(buf));
+    fd = open("/tmp/pv.png", O_RDONLY);
+    n = fd >= 0 ? (int)read(fd, b, 32) : 0;
+    if (fd >= 0) close(fd);
+    check(rc == 0 && n >= 24 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' && (b[16] << 24 | b[17] << 16 | b[18] << 8 | b[19]) == 384,
+          "print: -o makes a 384-dot-wide picture of the text (Bangla too)");
+    if (rc) printf("%s", buf);
+    rc = run_out("/bin/print", a_job, e_plain, "/tmp/po", buf, sizeof(buf));
+    fd = open("/tmp/pj.bin", O_RDONLY);
+    n = fd >= 0 ? (int)read(fd, b, sizeof(b)) : 0;
+    if (fd >= 0) close(fd);
+    rows = n >= 10 ? b[8] | b[9] << 8 : 0;
+    check(rc == 0 && n >= 14 && b[0] == 0x1B && b[1] == 0x40 && b[2] == 0x1D && b[3] == 0x76 && b[4] == 0x30 && b[5] == 0 &&
+          b[6] == 48 && b[7] == 0 && rows > 8 && n == 2 + 8 + rows * 48 + 4 && !memcmp(b + n - 4, "\n\n\n\n", 4),
+          "print: --job writes ESC @, GS v 0 raster (48 bytes a line) and paper feed");
+    rc = run_out("/bin/print", a_den, e_plain, "/tmp/po", buf, sizeof(buf));
+    fd = open("/tmp/pk.bin", O_RDONLY);
+    n = fd >= 0 ? (int)read(fd, b, 8) : 0;
+    if (fd >= 0) close(fd);
+    check(rc == 0 && n >= 6 && b[0] == 0x1D && b[1] == 0x49 && b[2] == 0xF0 && b[3] == 15 && b[4] == 0x1B && b[5] == 0x40,
+          "print: -d sets the darkness first");
+    rc = run_out("/bin/print", a_bad, e_plain, "/tmp/po", buf, sizeof(buf));
+    check(rc != 0 && strstr(buf, "no such picture"), "print: a missing picture is an error, not printed as text");
+    rc = run_out("/bin/print", a_bt, e_plain, "/tmp/po", buf, sizeof(buf));
+    check(rc != 0 && strstr(buf, "not printed"), "print: without the printer it stops with a message (no hang)");
+    if (rc == 0 || !strstr(buf, "not printed")) printf("%s", buf);
+    unlink("/tmp/pv.png"); unlink("/tmp/pj.bin"); unlink("/tmp/pk.bin");
 }
 
 /* ধাপ ৩৮প: ডেস্কটপ অ্যাপ dynamic (libc/rozui/rozgfx .so), মেরামতের প্রোগ্রাম static */

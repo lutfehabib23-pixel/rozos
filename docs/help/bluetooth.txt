@@ -107,6 +107,8 @@ Click the Bluetooth sign in the panel (or Settings > Bluetooth):
                         sending ...)
   `bt audio NAME|off`   sound to a Bluetooth speaker / back (see above)
   `bt send NAME FILE`   send a file (see above)
+  `bt raw NAME RATE FILE`  send a file's bytes to a device's serial port
+                        (SPP), RATE bytes per second - used by [[print]]
   `bt pair KEYBOARD`    pair a keyboard/mouse (see above)
   `bt visible on|off`   let phones find this computer (3 minutes)
   `bt status`           the adapter and the connections

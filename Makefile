@@ -589,7 +589,7 @@ $(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(LIBC_A) $(LIBC_CRT0) $(USER_LIBS) $
 # আরও অ্যাপ: নাম DYN_PROGS-এ যোগ।
 DYN_PROGS    := gcalc calendar about fontview gfxdemo gfxevents screenshot \
                 files notepad paint imgview settings hwinfo code crefview propdlg deldlg lockdlg rozrec rozaichat \
-                breakout fighter platformer snake tetris
+                breakout fighter platformer snake tetris print
 DYN_BINS     := $(addprefix $(USER_BUILD)/bin/,$(DYN_PROGS))
 # তালিকা বদলালে (নতুন নাম যোগ বা বাদ) ওই প্রোগ্রামগুলো আবার লিংক হয় — শুধু তালিকা বদলালেই এই ফাইল লেখা হয়
 DYN_STAMP    := $(USER_BUILD)/obj/dyn-progs.list
