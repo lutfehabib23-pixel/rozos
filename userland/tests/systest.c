@@ -2488,6 +2488,24 @@ static void test_phase38z_h2e(void)
           "wifi: rozwifid knows WPA3 SAE hash-to-element (H2E)");
 }
 
+/* ধাপ ৩৯ক: WPA2-Enterprise — ডোঙ্গল/রাউটার নেই, তাই rozwifid-এ PEAP/TTLS আছে কিনা আর wifi-র নতুন অপশন। আসল লগইন
+ * (hostapd-এর EAP সার্ভার, PEAP/MSCHAPv2, TTLS/PAP, ভুল পাসওয়ার্ড, সার্টিফিকেট) হোস্টে rozwifid-এর নিজের কোড দিয়ে দেখা। */
+static void test_phase39a_ent(void)
+{
+    char out[2048];
+    int fd, n;
+    check(bin_has("/bin/rozwifid", "client EAP encryption") && bin_has("/bin/rozwifid", "ttls keying material") &&
+          bin_has("/bin/rozwifid", "WPA2-Enterprise (802.1X, CCMP)"), "wifi: rozwifid knows WPA2-Enterprise (PEAP, TTLS)");
+    fd = open("/tmp/wifihelp.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) close(fd);
+    n = system("wifi help > /tmp/wifihelp.txt 2>&1");
+    fd = open("/tmp/wifihelp.txt", O_RDONLY);
+    out[0] = 0;
+    if (fd >= 0) { int r = (int)read(fd, out, sizeof(out) - 1); if (r > 0) out[r] = 0; close(fd); }
+    unlink("/tmp/wifihelp.txt");
+    check(n == 0 && strstr(out, "--user USER") && strstr(out, "--ca none|system|FILE.pem"), "wifi: `wifi help` shows the WPA2-Enterprise options");
+}
+
 /* ধাপ ৩৭প: অগ্রাধিকার — getpriority/setpriority/nice, সন্তান পায়, ভুল which-এ EINVAL, rozbench আছে */
 static void test_phase37u(void)
 {
@@ -2555,6 +2573,7 @@ static void test_phase38w_printers(void);
 static void test_phase38x_dhcp6(void);
 static void test_phase38y_absvol(void);
 static void test_phase38z_h2e(void);
+static void test_phase39a_ent(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3049,6 +3068,7 @@ static void test_phase38s(void)
     test_phase38x_dhcp6();                       /* ধাপ ৩৮ভ: DHCPv6 */
     test_phase38y_absvol();                      /* ধাপ ৩৮ম: AVRCP absolute volume */
     test_phase38z_h2e();                         /* ধাপ ৩৮য: WPA3 SAE-H2E */
+    test_phase39a_ent();                         /* ধাপ ৩৯ক: WPA2-Enterprise */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

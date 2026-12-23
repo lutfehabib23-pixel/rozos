@@ -33,8 +33,8 @@ was lost, or when the dongle is plugged in again) rozwifid joins it by
 itself. Several saved networks: the strongest one wins.
 
 Works: OPEN and WPA2-Personal (also WPA2/3 "transition" routers) with
-AES (CCMP), and WPA3-Personal (phase 37t - see below). Not yet: WEP, old
-WPA/TKIP, WPA2-Enterprise.
+AES (CCMP), WPA3-Personal (phase 37t - see below) and WPA2-Enterprise
+(phase 39a - see below). Not yet: WEP, old WPA/TKIP, WPA3-Enterprise.
 Speed: 802.11g rates up to 54 Mb/s, chosen by the
 signal strength.
 802.11n (phase 37s): when the router offers 802.11n (HT) and WMM,
@@ -49,6 +49,32 @@ This is where most of the real 802.11n download speed comes from.
 `wifi info` shows the A-MPDU counters. If a router misbehaves with
 it, create the file /etc/wifi/no-ampdu (`touch /etc/wifi/no-ampdu`) and
 reconnect - rozOS then says "no" like before.
+
+== WPA2-Enterprise - office and university WiFi (phase 39a) ==
+Networks shown as "WPA2-ENT" need a username and a password (802.1X).
+Settings > WiFi: pick the network, type the username and password,
+Connect. Or in a terminal:
+  wifi connect "Office" --user alice MyPassword
+More options (the IT people tell you which):
+  --anon NAME        outer identity sent before the encrypted tunnel
+                     (e.g. anonymous) - hides your username from the air
+  --ca system        check the login server's certificate with the
+                     trusted list (/etc/ssl/certs.pem); --ca FILE.pem for
+                     the office's own certificate; --ca none (default)
+                     does not check it
+  --domain NAME      the login server's name in its certificate, e.g.
+                     radius.office.com (only with --ca)
+  --method peap|ttls force one method (default: what the server asks)
+Methods: PEAP with MS-CHAPv2 (the common one, Windows/Android default)
+and TTLS with PAP. DOMAIN\user usernames work. The login details are
+saved encrypted like WiFi passwords; `wifi forget NAME` removes them.
+Without --ca, anybody near you can put up a fake access point with the
+same name and try to catch the login - use --ca and --domain when the IT
+department gives them. `wifi status` says "WPA2-Enterprise (802.1X,
+CCMP)"; problems show in the log (wifi log): "wrong username or
+password", "the server's certificate is not trusted" ...
+Checked against a real login server (hostapd): PEAP/MS-CHAPv2 and
+TTLS/PAP, the keys match the server's.
 
 == WPA3 (phase 37t) ==
 A router that only offers WPA3 ("WPA3" in `wifi scan`) is joined with

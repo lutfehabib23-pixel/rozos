@@ -257,7 +257,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.38.25-phase38z", "phase38z", "x86_64", "(none)"
+        "rozOS", "rozos", "0.39.0-phase39a", "phase39a", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;

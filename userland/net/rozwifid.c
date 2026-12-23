@@ -30,6 +30,7 @@
 #include "wpa.h"
 #ifdef ROZOS_HAVE_MBEDTLS
 #include "sae.h"                                 /* ধাপ ৩৭ন: WPA3 (SAE, KDF-SHA256, CMAC, BIP) — Mbed TLS দিয়ে */
+#include "eap.h"                                 /* ধাপ ৩৮র: WPA2-Enterprise (PEAP/MSCHAPv2, TTLS/PAP) — Mbed TLS দিয়ে */
 #endif
 
 #ifdef HOSTTEST
@@ -49,6 +50,8 @@ int sim_tap(void);
 #define MAXCLI 8
 #define MAXNET 64
 #define MAXSAVED 32
+/* ধাপ ৩৮র: পাসওয়ার্ডের জায়গা ৬৫ → ৬০০ — WPA2-Enterprise-এ "\001eap\n" দিয়ে শুরু করা লগইন-তথ্য (identity=, password=, …) */
+#define CRED_MAX 600
 
 static FILE *dlog;
 static struct rtw S;
@@ -112,6 +115,7 @@ struct net {
     uint32_t rates, basic;                                    /* RTWN_RIDX বিট */
     int ht, ht_mcs, ht_sgi, wmm;                              /* ধাপ ৩৭ধ: 802.11n — HT Capabilities (MCS 0–7 বিট), WMM */
     int h2e;                                                  /* ধাপ ৩৮য: RSNXE-তে SAE H2E (বা rates-এ "শুধু H2E" selector) */
+    int akm1;                                                 /* ধাপ ৩৮র: AKM 1 (802.1X, SHA-1) — WPA2-Enterprise */
 };
 static struct net N[MAXNET];
 enum { SEC_OPEN, SEC_WEP, SEC_WPA, SEC_WPA2, SEC_WPA23, SEC_WPA3, SEC_ENT };
@@ -121,7 +125,7 @@ static const char *const sec_name[] = { "OPEN", "WEP", "WPA", "WPA2", "WPA2/3", 
 static int rsn_akm(const uint8_t *ie, int l, struct net *o)
 {
     int i = 2 + 4, n, psk = 0, sae = 0, ent = 0, k;
-    if (o) { o->grp = l >= 6 ? ie[5] : 4; o->pw_ccmp = 0; o->mfpr = 0; }
+    if (o) { o->grp = l >= 6 ? ie[5] : 4; o->pw_ccmp = 0; o->mfpr = 0; o->akm1 = 0; }   /* ৩৮র: akm1 */
     if (l < 8) return SEC_WPA2;
     n = ie[i] | ie[i + 1] << 8;                               /* pairwise */
     for (k = 0; k < n && i + 2 + 4 * k + 4 <= l; k++)
@@ -134,7 +138,7 @@ static int rsn_akm(const uint8_t *ie, int l, struct net *o)
         if (ie[i] != 0x00 || ie[i + 1] != 0x0F || ie[i + 2] != 0xAC) continue;
         if (ie[i + 3] == 2 || ie[i + 3] == 6) psk = 1;
         else if (ie[i + 3] == 8) sae = 1;
-        else if (ie[i + 3] == 1 || ie[i + 3] == 5) ent = 1;
+        else if (ie[i + 3] == 1 || ie[i + 3] == 5) { ent = 1; if (o && ie[i + 3] == 1) o->akm1 = 1; }   /* ৩৮র */
     }
     if (o && i + 2 <= l) o->mfpr = (ie[i] & 0x40) != 0;      /* RSN capabilities: MFPR */
     if (psk && sae) return SEC_WPA23;
@@ -153,11 +157,13 @@ static struct conn {
      * 2 = confirm পাঠানো; commit (+ anti-clogging token); IGTK (BIP); SA Query */
     int sae, mfp, sae_st, commit_len, token_len, igtk_len, igtk_idx, saq_tries;
     int h2e;                                                  /* ধাপ ৩৮য: SAE hash-to-element (commit-এ status 126, RSNXE) */
+    int ent, eap_st, eap_starts;                              /* ধাপ ৩৮র: WPA2-Enterprise; 1 = EAP চলছে, 2 = PMK পাওয়া; EAPOL-Start কবার */
+    long eap_start_at;
     uint8_t commit[98 + 64], token[64], igtk[16];
     uint64_t rx_pn_mgmt, ipn;
     uint16_t saq_id;
     long saq_deadline;
-    char ssid[33], pass[65], why[100];
+    char ssid[33], pass[CRED_MAX], why[100];                  /* ৩৮র: pass ৬৫ → CRED_MAX */
     uint8_t bssid[6];
     uint32_t rates, basic;
     long deadline, next_try, last_bcn, last_rx, last_tx, up_since, state_at;
@@ -176,6 +182,12 @@ static const uint8_t my_rsn[22] = { 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x0
 static const uint8_t my_rsn_sae[22] = { 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 8, 0xC0, 0 };
 #define WPA_NAME (C.sae ? "WPA3" : "WPA2")
 static const uint8_t my_rsnxe[3] = { 244, 1, 0x20 };          /* ধাপ ৩৮য: RSN Extension — SAE H2E (field length 0, বিট ৫) */
+/* ধাপ ৩৮র: WPA2-Enterprise — AKM 1 (802.1X), CCMP, MFP নেই */
+static const uint8_t my_rsn_ent[22] = { 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 1, 0, 0 };
+#ifdef ROZOS_HAVE_MBEDTLS
+static struct eap EAPS;
+static struct eap_cfg ECFG;
+#endif
 #ifdef ROZOS_HAVE_MBEDTLS
 static struct sae SAE;
 #endif
@@ -234,7 +246,7 @@ static void got_beacon(const uint8_t *f, int len, int rssi, int cur_chan)
     n->chan = chan;
     n->sec = sec;
     n->bintval = f[24 + 8] | f[24 + 9] << 8;
-    n->grp = tmp.grp; n->pw_ccmp = tmp.pw_ccmp; n->mfpr = tmp.mfpr;
+    n->grp = tmp.grp; n->pw_ccmp = tmp.pw_ccmp; n->mfpr = tmp.mfpr; n->akm1 = tmp.akm1;   /* ৩৮র: akm1 */
     if (f[0] == 0x80 || rsn >= 0) n->h2e = tmp.h2e;          /* ৩৮য: beacon বা RSN-সহ probe response */
     if (f[0] == 0x80 || tmp.ht) { n->ht = tmp.ht; n->ht_mcs = tmp.ht_mcs; n->ht_sgi = tmp.ht_sgi; n->wmm = tmp.wmm; }   /* ৩৭ধ */
     if (rates) { n->rates = rates; n->basic = basic; }
@@ -245,7 +257,8 @@ static void got_beacon(const uint8_t *f, int len, int rssi, int cur_chan)
 }
 
 /* ---------- ধাপ ৩৬ঘ: সংরক্ষিত নেটওয়ার্ক (পাসওয়ার্ড এই মেশিনের চাবিতে AES-CCM দিয়ে গোপন) ---------- */
-struct saved { char ssid[33], pass[65]; };
+/* ধাপ ৩৮র: pass ৬৫ → CRED_MAX (ওপরে) */
+struct saved { char ssid[33], pass[CRED_MAX]; };
 static struct saved SV[MAXSAVED];
 static int nsv;
 
@@ -297,7 +310,7 @@ static void sv_save(void)
     if (!f) { logf_("cannot write %s", NETCONF); return; }
     fprintf(f, "# rozwifid: saved WiFi networks (name in hex, password encrypted with %s - this machine only)\n", KEYFILE);
     for (i = 0; i < nsv; i++) {
-        uint8_t blob[13 + 64 + 8], aad[7] = { 'r', 'o', 'z', 'w', 'i', 'f', 'i' };
+        uint8_t blob[13 + CRED_MAX + 8], aad[7] = { 'r', 'o', 'z', 'w', 'i', 'f', 'i' };   /* ৩৮র: ৬৪ → CRED_MAX */
         char hs[70], hb[2 * sizeof blob + 1];
         int pl = (int)strlen(SV[i].pass);
         rnd(blob, 13);
@@ -315,16 +328,16 @@ static void sv_save(void)
 static void sv_load(void)
 {
     uint8_t k[16];
-    char line[400];
+    static char line[2 * (13 + CRED_MAX + 8) + 120];          /* ৩৮র: ৪০০ → বড় (Enterprise-এর লগইন-তথ্য) */
     FILE *f = fopen(NETCONF, "r");
     nsv = 0;
     if (!f) return;
     if (sv_key(k) < 0) { fclose(f); return; }
     while (nsv < MAXSAVED && fgets(line, sizeof line, f)) {
-        char hs[100], hb[300];
-        uint8_t s[33], blob[13 + 64 + 8], aad[7] = { 'r', 'o', 'z', 'w', 'i', 'f', 'i' };
+        static char hs[100], hb[2 * (13 + CRED_MAX + 8) + 4];   /* ৩৮র: ৩০০ → বড় */
+        uint8_t s[33], blob[13 + CRED_MAX + 8], aad[7] = { 'r', 'o', 'z', 'w', 'i', 'f', 'i' };
         int sl, bl;
-        if (line[0] == '#' || sscanf(line, "%99s %299s", hs, hb) != 2) continue;
+        if (line[0] == '#' || sscanf(line, "%99s %1250s", hs, hb) != 2) continue;
         sl = unhex(hs, s, 32);
         bl = unhex(hb, blob, (int)sizeof blob);
         if (sl <= 0 || bl < 21) continue;
@@ -441,7 +454,7 @@ static void send_assoc(void)
     f[n++] = 10; f[n++] = 0;                                  /* listen interval */
     f[n++] = 0; f[n++] = (uint8_t)l; memcpy(f + n, C.ssid, (size_t)l); n += l;
     memcpy(f + n, rates, sizeof rates); n += (int)sizeof rates;
-    if (C.wpa) { memcpy(f + n, C.sae ? my_rsn_sae : my_rsn, sizeof my_rsn); n += (int)sizeof my_rsn; }   /* ৩৭ন: WPA3-এ AKM 8 */
+    if (C.wpa) { memcpy(f + n, C.ent ? my_rsn_ent : C.sae ? my_rsn_sae : my_rsn, sizeof my_rsn); n += (int)sizeof my_rsn; }   /* ৩৭ন: WPA3-এ AKM 8; ৩৮র: Enterprise-এ AKM 1 */
     if (C.sae && C.h2e) { memcpy(f + n, my_rsnxe, sizeof my_rsnxe); n += (int)sizeof my_rsnxe; }   /* ৩৮য */
     if (C.ht) {                                               /* ধাপ ৩৭ধ: 802.11n — AP HT আর WMM দুটোই দিলে */
         static const uint8_t htcap[28] = {
@@ -614,6 +627,10 @@ static void link_down(const char *why, int retry)
     memset(C.igtk, 0, sizeof C.igtk);                         /* ৩৭ন */
     C.igtk_len = 0; C.saq_deadline = 0; C.rx_pn_mgmt = 0;
     ba_reset_all();                                           /* ৩৭প */
+#ifdef ROZOS_HAVE_MBEDTLS
+    if (C.eap_st) eap_free(&EAPS);                            /* ৩৮র: TLS-এর স্মৃতি, চাবি মোছা */
+#endif
+    C.eap_st = 0; C.eap_start_at = 0;
     snprintf(C.why, sizeof C.why, "%s", why);
     logf_("%s: %s (was %s)", C.ssid, why, st_name[was]);
     if (was != ST_UP) reply_waiter("ERR %s", why);
@@ -675,8 +692,9 @@ static int conn_start(const char *ssid, const char *pass, int fd)
     }
     if (!n) { snprintf(C.why, sizeof C.why, "network \"%s\" not found (is it 2.4 GHz and in range?)", ssid); return -1; }
     /* ধাপ ৩৭ন: WPA3 (SAE) এখন চলে — আগে এখানে SEC_WPA3-ও ফেরানো হত */
-    if (n->sec == SEC_WEP || n->sec == SEC_WPA || n->sec == SEC_ENT) {
-        snprintf(C.why, sizeof C.why, "\"%s\" uses %s - only OPEN, WPA2-Personal and WPA3-Personal work for now", ssid, sec_name[n->sec]);
+    /* ধাপ ৩৮র: WPA2-Enterprise (SEC_ENT) এখন চলে — আগে এখানে SEC_ENT-ও ফেরানো হত */
+    if (n->sec == SEC_WEP || n->sec == SEC_WPA) {
+        snprintf(C.why, sizeof C.why, "\"%s\" uses %s - only OPEN, WPA2-Personal, WPA2-Enterprise and WPA3-Personal work for now", ssid, sec_name[n->sec]);
         return -1;
     }
     C.wpa = n->sec != SEC_OPEN;
@@ -689,8 +707,40 @@ static int conn_start(const char *ssid, const char *pass, int fd)
         C.sae = n->sec == SEC_WPA3;                           /* ধাপ ৩৭ন: শুধু-WPA3 রাউটার — SAE; WPA2/3 মিশ্রে আগের মতো WPA2 */
         C.mfp = C.sae;
         C.commit_len = C.token_len = C.sae_st = C.igtk_len = 0;
+        C.ent = n->sec == SEC_ENT;                            /* ৩৮র */
+        C.eap_st = 0; C.eap_starts = 0; C.eap_start_at = 0;
+        if (C.ent) {                                          /* ৩৮র: WPA2-Enterprise — লগইন-তথ্য "\001eap\nidentity=…\npassword=…" */
+#ifdef ROZOS_HAVE_MBEDTLS
+            char tmp[CRED_MAX], *ln, *save = NULL;
+            if (!n->akm1) { snprintf(C.why, sizeof C.why, "\"%s\" uses 802.1X with SHA-256 (WPA3-Enterprise) - not supported yet", ssid); return -1; }
+            if (n->mfpr) { snprintf(C.why, sizeof C.why, "\"%s\" requires protected management frames with WPA2-Enterprise - not supported yet", ssid); return -1; }
+            if (strncmp(C.pass, "\001eap\n", 5)) {
+                snprintf(C.why, sizeof C.why, "\"%s\" is WPA2-Enterprise - give a username: wifi connect \"%s\" --user NAME PASSWORD", ssid, ssid);
+                return -1;
+            }
+            memset(&ECFG, 0, sizeof ECFG);
+            snprintf(tmp, sizeof tmp, "%s", C.pass + 5);
+            for (ln = strtok_r(tmp, "\n", &save); ln; ln = strtok_r(NULL, "\n", &save)) {
+                char *v = strchr(ln, '=');
+                if (!v) continue;
+                *v++ = 0;
+                if (!strcmp(ln, "identity")) snprintf(ECFG.identity, sizeof ECFG.identity, "%s", v);
+                else if (!strcmp(ln, "password")) snprintf(ECFG.password, sizeof ECFG.password, "%s", v);
+                else if (!strcmp(ln, "anon")) snprintf(ECFG.anon, sizeof ECFG.anon, "%s", v);
+                else if (!strcmp(ln, "ca")) snprintf(ECFG.ca, sizeof ECFG.ca, "%s", v);
+                else if (!strcmp(ln, "domain")) snprintf(ECFG.domain, sizeof ECFG.domain, "%s", v);
+                else if (!strcmp(ln, "method")) ECFG.method = !strcmp(v, "peap") ? 25 : !strcmp(v, "ttls") ? 21 : 0;
+            }
+            memset(tmp, 0, sizeof tmp);
+            if (!ECFG.identity[0]) { snprintf(C.why, sizeof C.why, "WPA2-Enterprise needs a username (--user)"); return -1; }
+#else
+            snprintf(C.why, sizeof C.why, "\"%s\" is WPA2-Enterprise - this rozwifid was built without Mbed TLS", ssid);
+            return -1;
+#endif
+        }
         C.h2e = C.sae && n->h2e;                              /* ৩৮য: রাউটার H2E বললে hash-to-element, নইলে hunting-and-pecking */
-        if (C.sae) {
+        if (C.ent) { /* ৩৮র: পাসওয়ার্ড/PMK EAP-এর পরে (eapol_rx) */ }
+        else if (C.sae) {
 #ifdef ROZOS_HAVE_MBEDTLS
             if (pl < 1 || pl > 63) { snprintf(C.why, sizeof C.why, "a WPA3 password is 1 to 63 characters"); return -1; }
             sae_free(&SAE);
@@ -717,6 +767,7 @@ static int conn_start(const char *ssid, const char *pass, int fd)
     } else {
         C.sae = C.mfp = 0;                                    /* ৩৭ন */
         C.h2e = 0;                                            /* ৩৮য */
+        C.ent = 0; C.eap_st = 0;                              /* ৩৮র */
     }
     memcpy(C.bssid, n->bssid, 6);
     C.chan = n->chan;
@@ -746,6 +797,8 @@ static int conn_start(const char *ssid, const char *pass, int fd)
     return 0;
 }
 
+static void eapol_eap_send(int type, const uint8_t *eap, int n);   /* ৩৮র */
+
 /* সময় পেরোলে আবার পাঠানো / ছেড়ে দেওয়া */
 static void conn_tick(void)
 {
@@ -762,6 +815,17 @@ static void conn_tick(void)
 #endif
         if (C.st == ST_AUTH) send_auth(); else send_assoc();
     } else if (C.st == ST_KEYS) {
+        if (C.ent && C.eap_st == 1) {                         /* ৩৮র: 802.1X লগইন চলছে */
+            if (C.eap_start_at && t >= C.eap_start_at) {      /* AP চায়নি — EAPOL-Start (৩ বার পর্যন্ত) */
+                if (C.eap_starts++ < 3) { logf_("802.1X: asking the access point to start the login (EAPOL-Start)"); eapol_eap_send(1, NULL, 0); C.eap_start_at = t + 3000; }
+                else C.eap_start_at = 0;
+            }
+#ifdef ROZOS_HAVE_MBEDTLS
+            if (t >= C.deadline) link_down(EAPS.tls_on ? "WPA2-Enterprise login timed out (the login server did not answer)" :
+                                                         "the access point did not start the 802.1X login", 1);
+#endif
+            return;
+        }
         if (t >= C.deadline) link_down(C.have_snonce ? (C.sae ? "WPA3 handshake failed" : "WPA2 handshake failed - wrong password?") :
                                        (C.sae ? "the access point did not start the WPA3 handshake" : "the access point did not start the WPA2 handshake"), 1);   /* ৩৭ন */
     } else if (C.st == ST_UP) {
@@ -785,6 +849,17 @@ static void conn_joined(int aid)
     if (!C.wpa) { link_up(); return; }
     C.st = ST_KEYS;
     C.deadline = now_ms() + 5000;
+#ifdef ROZOS_HAVE_MBEDTLS
+    if (C.ent) {                                              /* ৩৮র: আগে 802.1X লগইন (EAP), তারপর WPA2-র চাবি */
+        eap_setup(&EAPS, &ECFG, logf_);
+        C.eap_st = 1;
+        C.eap_start_at = now_ms() + 1500;                     /* AP নিজে না চাইলে EAPOL-Start */
+        C.deadline = now_ms() + 30000;
+        logf_("associated (AID %d) - logging in (802.1X, user \"%s\")", aid, ECFG.identity);
+        state_write();
+        return;
+    }
+#endif
     logf_("associated (AID %d) - waiting for the WPA2 handshake", aid);
     state_write();
 }
@@ -858,11 +933,48 @@ static void gtk_from_kd(const uint8_t *kd, int l, const uint8_t *rsc)
     }
 }
 
+/* ধাপ ৩৮র: EAPOL-এ EAP প্যাকেট (type 0) বা EAPOL-Start (type 1, eap = NULL) */
+static void eapol_eap_send(int type, const uint8_t *eap, int n)
+{
+    uint8_t o[4 + 1100];
+    if (n > 1100) return;
+    o[0] = 1; o[1] = (uint8_t)type;                           /* 802.1X-2001 */
+    o[2] = (uint8_t)(n >> 8); o[3] = (uint8_t)n;
+    if (n) memcpy(o + 4, eap, (size_t)n);
+    tx_data(C.bssid, S.mac, 0x888E, o, 4 + n, 0, 1);
+}
+
 static void eapol_rx(uint8_t *p, int len)
 {
     uint16_t ki;
     int body, kdlen;
     uint8_t mic[16], h[20], kd[256];
+#ifdef ROZOS_HAVE_MBEDTLS
+    if (C.ent && C.st == ST_KEYS && len >= 4 && p[1] == 0) {  /* ৩৮র: 802.1X লগইন (EAP) */
+        static uint8_t out[1100];
+        int bl = p[2] << 8 | p[3], ol = 0, r;
+        if (C.eap_st != 1 || 4 + bl > len) return;
+        r = eap_rx(&EAPS, p + 4, bl, out, &ol);
+        if (ol > 0) eapol_eap_send(0, out, ol);
+        C.eap_start_at = 0;
+        C.deadline = now_ms() + 15000;
+        if (r < 0) {
+            char w[160];
+            snprintf(w, sizeof w, "WPA2-Enterprise login failed: %s", EAPS.why[0] ? EAPS.why : "the server said no");
+            link_down(w, 0);
+            return;
+        }
+        if (r == 1) {
+            memcpy(C.pmk, EAPS.msk, 32);                      /* PMK = MSK-এর প্রথম ৩২ বাইট (802.11 §12.7.1.3) */
+            C.eap_st = 2;
+            eap_free(&EAPS);
+            C.deadline = now_ms() + 5000;
+            logf_("802.1X login accepted - waiting for the WPA2 handshake");
+        }
+        return;
+    }
+    if (C.ent && C.eap_st != 2 && len >= 2 && p[1] == 3) return;   /* ৩৮র: লগইনের আগে চাবি নয় */
+#endif
     if (!C.wpa || C.st < ST_KEYS || len < 99 || p[1] != 3) return;
     body = p[2] << 8 | p[3];
     if (4 + body > len || body < 95 || p[4] != 2) return;
@@ -921,7 +1033,7 @@ static void eapol_rx(uint8_t *p, int len)
                 memcpy(kd + sizeof my_rsn_sae, my_rsnxe, sizeof my_rsnxe);
                 eapol_send(KI_MIC | KI_PAIR | 2, C.snonce, kd, (int)sizeof kd, 0);
             } else
-            eapol_send(KI_MIC | KI_PAIR | 2, C.snonce, C.sae ? my_rsn_sae : my_rsn, (int)sizeof my_rsn, 0);   /* ৩৭ন */
+            eapol_send(KI_MIC | KI_PAIR | 2, C.snonce, C.ent ? my_rsn_ent : C.sae ? my_rsn_sae : my_rsn, (int)sizeof my_rsn, 0);   /* ৩৭ন; ৩৮র: Enterprise-এ AKM 1 (assoc-এর একই) */
             C.deadline = now_ms() + 5000;
             return;
         }
@@ -1450,7 +1562,7 @@ static void auto_connect(void)
 }
 
 /* ---------- ক্লায়েন্ট ---------- */
-static struct cli { int fd; char buf[512]; int n; } cl[MAXCLI];
+static struct cli { int fd; char buf[2048]; int n; } cl[MAXCLI];   /* ৩৮র: ৫১২ → ২০৪৮ (Enterprise-এর লগইন-তথ্য hex-এ) */
 
 static void net_lines(int fd)
 {
@@ -1549,7 +1661,7 @@ static void cli_cmd(int fd, char *line)
     }
     if (!strcmp(a, "saved")) {                                /* ৩৬ঘ: সংরক্ষিত নেটওয়ার্ক (ডোঙ্গল ছাড়াও) */
         int i;
-        for (i = 0; i < nsv; i++) say(fd, "SAVED %s %s", SV[i].pass[0] ? "WPA2" : "OPEN", SV[i].ssid);
+        for (i = 0; i < nsv; i++) say(fd, "SAVED %s %s", !strncmp(SV[i].pass, "\001eap\n", 5) ? "WPA2-ENT" : SV[i].pass[0] ? "WPA2" : "OPEN", SV[i].ssid);   /* ৩৮র */
         say(fd, "OK %d saved network(s)", nsv);
         return;
     }
@@ -1597,7 +1709,7 @@ static void cli_cmd(int fd, char *line)
         say(fd, "MSG Register errors: %d", S.err);
         if (C.st == ST_UP)
             say(fd, "MSG Connection:    \"%s\" %s, channel %d, %d dBm, sending at %d Mb/s, up %ld s", C.ssid,
-                C.wpa ? (C.sae ? (C.h2e ? "WPA3 (SAE H2E, protected management)" : "WPA3 (SAE, protected management)") : "WPA2 (CCMP)") : "open",   /* ৩৮য */ C.chan, C.rssi, rtw_ridx_mbps(C.ridx), (now_ms() - C.up_since) / 1000);
+                C.wpa ? (C.sae ? (C.h2e ? "WPA3 (SAE H2E, protected management)" : "WPA3 (SAE, protected management)") : C.ent ? "WPA2-Enterprise (802.1X, CCMP)" : "WPA2 (CCMP)") : "open",   /* ৩৮য; ৩৮র */ C.chan, C.rssi, rtw_ridx_mbps(C.ridx), (now_ms() - C.up_since) / 1000);
         else say(fd, "MSG Connection:    %s%s%s", st_name[C.st], C.why[0] ? " - last: " : "", C.why);
         say(fd, "MSG Frames:        in %llu (dropped %llu), out %llu (failed %llu)", (unsigned long long)C.rx_ok,
             (unsigned long long)C.rx_bad, (unsigned long long)C.tx_ok, (unsigned long long)C.tx_err);
@@ -1629,13 +1741,13 @@ static void cli_cmd(int fd, char *line)
     }
     if (!strcmp(a, "connect")) {                              /* connect SSIDHEX [PASSHEX] */
         char *p2 = strchr(b, ' ');
-        uint8_t s[33], pw[65];
+        static uint8_t s[33], pw[CRED_MAX];                   /* ৩৮র: ৬৫ → CRED_MAX (Enterprise-এর লগইন-তথ্য) */
         int sl, pl = 0, k;
         if (p2) *p2++ = 0;
         sl = unhex(b, s, 32);
         if (sl <= 0) { say(fd, "ERR connect needs a network name"); return; }
         s[sl] = 0;
-        if (p2 && *p2) { pl = unhex(p2, pw, 64); if (pl < 0) { say(fd, "ERR bad password"); return; } }
+        if (p2 && *p2) { pl = unhex(p2, pw, CRED_MAX - 1); if (pl < 0) { say(fd, "ERR bad password"); return; } }
         pw[pl] = 0;
         if (!pl && (k = sv_find((char *)s)) >= 0) { pl = (int)strlen(SV[k].pass); memcpy(pw, SV[k].pass, (size_t)pl + 1); }
         if (C.waiter >= 0 && C.waiter != fd) say(C.waiter, "ERR another connect started");

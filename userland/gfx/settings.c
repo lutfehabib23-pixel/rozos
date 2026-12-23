@@ -1391,17 +1391,18 @@ static void page_bluetooth(ui_ctx *u, int x, int y, int w, int h)
 static int wf_fd = -1, wf_busy, wf_n, wf_sel = -1, wf_top, wf_noad, wf_newn, wf_qn, wf_nsaved;
 static long wf_spawned, wf_last;
 static char wf_in[8192], wf_adapter[160], wf_conn[200], wf_cmd[24], wf_connssid[40], wf_pass[70];
+static char wf_user[121], wf_epass[121];                       /* ধাপ ৩৮র: WPA2-Enterprise — username, password */
 static int wf_inn;
-static char wf_q[4][400];
+static char wf_q[4][1400];                                   /* ৩৮র: ৪০০ → ১৪০০ (Enterprise-এর লগইন-তথ্য) */
 static char wf_row[WF_MAXN][120], wf_ssid[WF_MAXN][40], wf_sec[WF_MAXN][12];
 static int wf_saved_f[WF_MAXN];
 static char wf_tssid[WF_MAXN][40], wf_tsec[WF_MAXN][12];
 static int wf_trssi[WF_MAXN], wf_tch[WF_MAXN];
-static char wf_saved[32][40], wf_savedsec[32][8];
+static char wf_saved[32][40], wf_savedsec[32][12];          /* ৩৮র: ৮ → ১২ ("WPA2-ENT") */
 
 static int wf_send_now(const char *cmd)
 {
-    char b[420];
+    static char b[1420];                                        /* ৩৮র: ৪২০ → ১৪২০ */
     if (wf_fd < 0) wf_fd = wifid_connect();
     if (wf_fd < 0) {
         if (bt_now() - wf_spawned > 4000) { wifid_spawn(); wf_spawned = bt_now(); }
@@ -1470,9 +1471,10 @@ static void wf_line(char *l)
             wf_newn++;
         }
     } else if (!strncmp(l, "SAVED ", 6)) {
-        if (wf_nsaved < 32 && strlen(l) > 11) {
-            snprintf(wf_saved[wf_nsaved], 40, "%s", l + 11);
-            snprintf(wf_savedsec[wf_nsaved], 8, "%.4s", l + 6);
+        const char *sp = strchr(l + 6, ' ');                  /* ৩৮র: নিরাপত্তার লেখা ৪ অক্ষরের বেশিও (WPA2-ENT) — আগে l + 11 / "%.4s" */
+        if (wf_nsaved < 32 && sp && sp[1]) {
+            snprintf(wf_saved[wf_nsaved], 40, "%s", sp + 1);
+            snprintf(wf_savedsec[wf_nsaved], 12, "%.*s", (int)(sp - (l + 6)) < 11 ? (int)(sp - (l + 6)) : 11, l + 6);
             wf_nsaved++;
         }
     } else if (!strncmp(l, "MSG ", 4)) snprintf(status, sizeof(status), "%s", l + 4);
@@ -1527,7 +1529,7 @@ static void wf_poll(void)
         }
     }
     if (!wf_busy && wf_qn > 0) {
-        char c[400];
+        static char c[1400];                                    /* ৩৮র: ৪০০ → ১৪০০ */
         int i;
         snprintf(c, sizeof(c), "%s", wf_q[0]);
         for (i = 1; i < wf_qn; i++) memcpy(wf_q[i - 1], wf_q[i], sizeof(wf_q[0]));
@@ -1589,24 +1591,49 @@ static void page_wifi(ui_ctx *u, int x, int y, int w, int h)
     ui_list_font(NULL);
     yy += lh + 10;
     if (wf_sel >= 0 && wf_sel < wf_n) {
-        char c[400], hs[70], hp[140];
+        static char c[1400], hs[70], hp[1300];                     /* ৩৮র: Enterprise-এর লগইন-তথ্য hex-এ — আগে c[400], hp[140] */
         const char *ss = wf_ssid[wf_sel];
         int open = !strcmp(wf_sec[wf_sel], "OPEN") || !strcmp(wf_sec[wf_sel], "open");
         int wpa2 = !strcmp(wf_sec[wf_sel], "WPA2") || !strcmp(wf_sec[wf_sel], "WPA2/3");
+        int wpa3 = !strcmp(wf_sec[wf_sel], "WPA3");                /* ৩৮র: WPA3-Personal-ও এখানে (৩৭ন থেকে চলে) */
+        int ent = !strcmp(wf_sec[wf_sel], "WPA2-ENT");             /* ৩৮র: WPA2-Enterprise */
         int bx = x;
-        if (strcmp(lastsel, ss)) { snprintf(lastsel, sizeof(lastsel), "%s", ss); memset(wf_pass, 0, sizeof(wf_pass)); }
-        if (!open && wpa2 && !wf_saved_f[wf_sel]) {
+        if (strcmp(lastsel, ss)) { snprintf(lastsel, sizeof(lastsel), "%s", ss); memset(wf_pass, 0, sizeof(wf_pass)); memset(wf_epass, 0, sizeof(wf_epass)); }
+        if (!open && (wpa2 || wpa3) && !wf_saved_f[wf_sel]) {
             ui_label(u->s, x, yy + 5, "Password:", T->text);
             ui_do_password(u, x + 90, yy, 260, wf_pass, sizeof(wf_pass));
             yy += 36;
-        } else if (!open && !wpa2 && !wf_saved_f[wf_sel]) {
-            snprintf(t, sizeof(t), "%s uses %s - only open and WPA2-Personal networks work for now.", ss, wf_sec[wf_sel]);
+        } else if (ent && !wf_saved_f[wf_sel]) {                   /* ৩৮র: username + password (PEAP/MSCHAPv2 বা TTLS) */
+            ui_label(u->s, x, yy + 5, "Username:", T->text);
+            ui_do_textbox(u, x + 90, yy, 260, wf_user, sizeof(wf_user));
+            yy += 34;
+            ui_label(u->s, x, yy + 5, "Password:", T->text);
+            ui_do_password(u, x + 90, yy, 260, wf_epass, sizeof(wf_epass));
+            yy += 30;
+            ui_label(u->s, x, yy + 4, "Office login (802.1X). The server's certificate is not checked - for more: help wifi", T->text_dim);
+            yy += 24;
+        } else if (!open && !wpa2 && !wpa3 && !ent && !wf_saved_f[wf_sel]) {
+            snprintf(t, sizeof(t), "%s uses %s - only open, WPA2, WPA2-Enterprise and WPA3 networks work for now.", ss, wf_sec[wf_sel]);
             ui_label(u->s, x, yy + 5, t, T->text_dim);
             yy += 36;
         }
-        if (strcmp(wf_connssid, ss) && (open || wpa2 || wf_saved_f[wf_sel])) {
+        if (strcmp(wf_connssid, ss) && (open || wpa2 || wpa3 || ent || wf_saved_f[wf_sel])) {
             if (ui_do_button(u, bx, yy, 100, 28, "Connect")) {
-                if (!open && !wf_saved_f[wf_sel] && strlen(wf_pass) < 8) snprintf(status, sizeof(status), "A WPA2 password is 8 to 63 characters");
+                if (ent && !wf_saved_f[wf_sel]) {                  /* ৩৮র */
+                    static char cred[620];
+                    if (!wf_user[0] || !wf_epass[0]) snprintf(status, sizeof(status), "Give the username and the password");
+                    else if (strchr(wf_user, '\n') || strchr(wf_epass, '\n')) snprintf(status, sizeof(status), "No line breaks in the username or password");
+                    else {
+                        snprintf(cred, sizeof(cred), "\001eap\nidentity=%s\npassword=%s\n", wf_user, wf_epass);
+                        wifid_hex(ss, hs);
+                        wifid_hex(cred, hp);
+                        snprintf(c, sizeof(c), "connect %s %s", hs, hp);
+                        wf_send(c);
+                        memset(cred, 0, sizeof(cred)); memset(hp, 0, sizeof(hp)); memset(wf_epass, 0, sizeof(wf_epass));
+                        snprintf(status, sizeof(status), "Logging in to %s...", ss);
+                    }
+                } else if (!open && !wf_saved_f[wf_sel] && wpa3 && !wf_pass[0]) snprintf(status, sizeof(status), "Give the WPA3 password");
+                else if (!open && !wf_saved_f[wf_sel] && !wpa3 && strlen(wf_pass) < 8) snprintf(status, sizeof(status), "A WPA2 password is 8 to 63 characters");
                 else {
                     wifid_hex(ss, hs);
                     hp[0] = 0;
