@@ -753,6 +753,7 @@ static void op_auth(struct conn *c)
 static void sdp_start(struct conn *c);
 static void a2dp_start(struct conn *c, struct bdev *d);   /* ধাপ ৩৫গ */
 static int sdp_find_rfcomm(const uint8_t *p, const uint8_t *end);   /* ধাপ ৩৫ঘ */
+static int sdp_find_rfcomm_class(const uint8_t *p, const uint8_t *end, uint32_t want);   /* ধাপ ৩৮ফ */
 static void send_start_rfcomm(struct conn *c, int chn);
 static void pan_start(struct conn *c, struct bdev *d);   /* ধাপ ৩৭ধ */
 
@@ -820,7 +821,9 @@ static void sdp_start(struct conn *c)
     sdp_c = c;
     sdp_ch = l2_open(c, 0x0001);
     O.sdpn = 0; O.step = 4;
-    sdp_uuid = O.kind == OP_SEND ? (O.raw ? 0x1101 : 0x1105) : 0x0100;   /* ৩৮ফ: raw = Serial Port */
+    /* ৩৮ফ: raw = সব সেবা (0x0100) চেয়ে তার মধ্যে Serial Port — JieLi-র "JL_SPP" মডিউল (YHK প্রিন্টার)
+     * সরাসরি 0x1101 খুঁজলে উত্তরই দেয় না, সব সেবার তালিকা দেয় */
+    sdp_uuid = O.kind == OP_SEND ? (O.raw ? 0x0100 : 0x1105) : 0x0100;
     if (!sdp_ch) op_end(0, "no free L2CAP channel");
     else if (O.kind == OP_SEND && O.raw) say(O.cfd, "MSG Looking for the serial port (SPP)...");
     else if (O.kind == OP_SEND) say(O.cfd, "MSG Looking for the file service (Object Push)...");
@@ -928,7 +931,7 @@ static void sdp_done(void)
     int t, hl, nrec = 0;
     uint32_t l;
     if (O.kind == OP_SEND) {                                 /* ধাপ ৩৫ঘ */
-        int chn = sdp_find_rfcomm(p, end);
+        int chn = O.raw ? sdp_find_rfcomm_class(p, end, 0x1101) : sdp_find_rfcomm(p, end);   /* ৩৮ফ: Serial Port-এর রেকর্ড */
         struct conn *c = sdp_c;
         if (sdp_ch) { l2_close(sdp_c, sdp_ch); sdp_ch = NULL; }
         if (!chn && O.raw) { op_end(0, "%s has no serial port (SPP)", O.d && O.d->name[0] ? O.d->name : "the device"); return; }
@@ -2070,6 +2073,66 @@ static void rfc_chan_opened(struct conn *c, struct chan *ch)
     if (c != R.c || ch != R.ch || !R.client) return;
     R.mtu = ch->rmtu > 20 && ch->rmtu - 10 < 1000 ? ch->rmtu - 10 : 1000;
     rfc_frame(0, 0x2F, 1, NULL, 0, 0);                        /* SABM DLCI 0 */
+}
+
+/* ধাপ ৩৮ফ: যে রেকর্ডের ServiceClassIDList-এ want আছে তার RFCOMM channel; না থাকলে প্রথম RFCOMM channel */
+static int rec_rfcomm(const uint8_t *q, const uint8_t *qe, uint32_t want, int *has)
+{
+    int chn = 0;
+    *has = 0;
+    while (q < qe) {
+        int t3, hl3, t4, hl4;
+        uint32_t l3, l4, id;
+        if (de_hdr(q, qe, &t3, &l3, &hl3) < 0) break;
+        id = de_uint(q + hl3, l3);
+        q += hl3 + l3;
+        if (de_hdr(q, qe, &t4, &l4, &hl4) < 0) break;
+        if (id == 0x0001 && t4 == 6) {                        /* ServiceClassIDList */
+            const uint8_t *r = q + hl4, *re = r + l4;
+            while (r < re) {
+                int t5, hl5;
+                uint32_t l5, u;
+                if (de_hdr(r, re, &t5, &l5, &hl5) < 0) break;
+                if (t5 == 3 && uuid16_of(r + hl5, l5, &u) == 0 && u == want) *has = 1;
+                r += hl5 + l5;
+            }
+        } else if (id == 0x0004 && t4 == 6 && !chn) {         /* ProtocolDescriptorList */
+            const uint8_t *r = q + hl4, *re = r + l4;
+            while (r < re) {
+                int t5, hl5, t6, hl6;
+                uint32_t l5, l6, u;
+                if (de_hdr(r, re, &t5, &l5, &hl5) < 0) break;
+                if (de_hdr(r + hl5, r + hl5 + l5, &t6, &l6, &hl6) == 0 && t6 == 3 &&
+                    uuid16_of(r + hl5 + hl6, l6, &u) == 0 && u == 0x0003) {
+                    const uint8_t *s = r + hl5 + hl6 + l6;
+                    int t7, hl7;
+                    uint32_t l7;
+                    if (de_hdr(s, r + hl5 + l5, &t7, &l7, &hl7) == 0 && t7 == 1) chn = (int)de_uint(s + hl7, l7);
+                }
+                r += hl5 + l5;
+            }
+        }
+        q += hl4 + l4;
+    }
+    return chn;
+}
+
+static int sdp_find_rfcomm_class(const uint8_t *p, const uint8_t *end, uint32_t want)
+{
+    int t, hl, first = 0;
+    uint32_t l;
+    if (de_hdr(p, end, &t, &l, &hl) < 0 || t != 6) return 0;
+    p += hl; end = p + l;
+    while (p < end) {
+        int t2, hl2, has, chn;
+        uint32_t l2;
+        if (de_hdr(p, end, &t2, &l2, &hl2) < 0) break;
+        chn = rec_rfcomm(p + hl2, p + hl2 + l2, want, &has);
+        if (chn && has) return chn;
+        if (chn && !first) first = chn;
+        p += hl2 + l2;
+    }
+    return want == 0x1101 ? first : 0;                        /* Serial Port: নাম না মিললেও একমাত্র RFCOMM চলে */
 }
 
 /* SDP উত্তর থেকে UUID-এর RFCOMM channel */
