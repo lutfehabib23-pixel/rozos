@@ -39,6 +39,7 @@
 #include <arpa/inet.h>
 #include <rozos.h>
 #include <rozui.h>
+#include <rozglyph.h>                                  /* ধাপ ৩৯ছ: আগের সংস্করণে ফেরার আইকন */
 #include <poll.h>
 #include "../net/btproto.h"
 #include "../net/wifiproto.h"                          /* ধাপ ৩৬ঘ */
@@ -446,6 +447,26 @@ static void page_system(ui_ctx *u, int x, int y, int w, int h)
         argv[0] = "about";
         argv[1] = NULL;
         ui_launch(argv, NULL);
+    }
+    {   /* ধাপ ৩৯ছ: আপডেটের আগের সংস্করণ রাখা থাকলে — আইকন (বোতাম নয়); নিশ্চিত করা rozupdate --rollback-এ */
+        FILE *pf = fopen("/.rozprevious/.ROZPREVIOUS", "r");
+        char ver[64] = "";
+        if (pf) {
+            int iy = yy + 44, iw = 420;
+            if (fgets(ver, sizeof(ver), pf)) ver[strcspn(ver, "\n")] = 0;
+            fclose(pf);
+            if (ui_hover(u, x, iy, iw, 30)) gfx_fill_round_rect(u->s, x, iy, iw, 30, 5, T->face_hover);
+            ug_glyph(u->s, UG_UNDO, x + 8, iy + 6, 18, T->accent);
+            snprintf(line, sizeof(line), "Go back to the previous version (%s)", ver);
+            ui_label(u->s, x + 34, iy + 7, line, T->text);
+            if (ui_clicked(u, x, iy, iw, 30)) {
+                const char *argv[3];
+                argv[0] = "rozupdate";
+                argv[1] = "--rollback";
+                argv[2] = NULL;
+                ui_launch(argv, NULL);
+            }
+        }
     }
 }
 

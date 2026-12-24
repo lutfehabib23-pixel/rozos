@@ -954,6 +954,23 @@ static void copy_file(const char *from, const char *to)
     close(in);
 }
 
+/* ধাপ ৩৯ছ: ভুলে থামে না (আগের kernel রাখা না গেলে আপডেট তবুও চলে) — ০ = ঠিক */
+static int try_copy(const char *from, const char *to)
+{
+    char buf[65536];
+    int in = open(from, O_RDONLY), out;
+    ssize_t r;
+    if (in < 0) return -1;
+    out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) { close(in); return -1; }
+    while ((r = read(in, buf, sizeof(buf))) > 0)
+        if (write(out, buf, (size_t)r) != r) { r = -1; break; }
+    close(in);
+    if (close(out) != 0) r = -1;
+    if (r < 0) unlink(to);
+    return r < 0 ? -1 : 0;
+}
+
 static void write_text(const char *path, const char *text)
 {
     FILE *f = fopen(path, "w");
@@ -1303,6 +1320,7 @@ static int root_source(char *part, size_t n)
 
 static void self_update(const char *opt_confirm)
 {
+    int keep_prev;                                     /* ধাপ ৩৯ছ */
     char part[64], disk[64] = "", m[200];
     struct statfs fs;
     unsigned long long freeb;
@@ -1324,6 +1342,8 @@ static void self_update(const char *opt_confirm)
     if (strcmp(opt_confirm ? opt_confirm : "", "upgrade")) die("--self needs --confirm upgrade - nothing changed%s", "");
     if (statfs("/", &fs) != 0) die("cannot read the free space: %s", strerror(errno));
     freeb = (unsigned long long)fs.f_bavail * (unsigned long long)fs.f_bsize;
+    /* ধাপ ৩৯ছ: আগের সংস্করণ রাখতে আরও প্রায় এক সিস্টেম লাগে (পুরোনো ফাইল মোছা নয়, /.rozprevious-এ) */
+    keep_prev = freeb >= 2 * iso_tar_size + 256 * MIB;
     if (freeb < iso_tar_size + 256 * MIB) {
         char a[32], b[32];
         size_str(iso_tar_size + 256 * MIB, a, sizeof(a));
@@ -1345,7 +1365,40 @@ static void self_update(const char *opt_confirm)
     if (lseek(iso_fd, (off_t)iso_tar_off, SEEK_SET) < 0) die("cannot read the ISO: %s", strerror(errno));
     extract_tar_fd(iso_fd, STAGE_DIR, iso_tar_size);
     phase(82, 4);
+    /* ধাপ ৩৯ছ: এখনকার kernel আর rescue initrd "previous" হিসেবে রাখা — বুট মেনুতে "rozOS previous version" */
+    if (keep_prev && access("/boot/rozos-factory.elf", F_OK) == 0) {
+        stage("Keeping the running version's kernel (to go back if the update fails)...");
+        if (try_copy("/boot/rozos-factory.elf", "/boot/rozos-previous.elf") != 0 ||
+            try_copy("/boot/initrd.tar", "/boot/initrd-previous.tar") != 0) {
+            unlink("/boot/rozos-previous.elf");
+            unlink("/boot/initrd-previous.tar");
+            keep_prev = 0;
+        } else {
+            char rel[80];
+            snprintf(rel, sizeof(rel), "%s\n", u.release);
+            write_text("/boot/kernels/previous", rel);
+        }
+    }
+    if (!keep_prev) {                                  /* রাখা যাচ্ছে না — পুরোনো "previous" আর মেলে না */
+        unlink("/boot/rozos-previous.elf");
+        unlink("/boot/initrd-previous.tar");
+        unlink("/boot/kernels/previous");
+        write_text(STAGE_DIR "/.NO-PREVIOUS", "no room to keep the previous version\n");
+        printf("\n  Not enough free space to keep the running version - this update cannot be undone.\n");
+    }
     install_boot_to(STAGE_DIR, "/boot", 0);           /* নতুন factory kernel, rescue, Limine, মেনু */
+    if (keep_prev) {                                   /* ৩৯ছ: মেনুর শেষে আগের সংস্করণ (kinstall -m-ও রাখে) */
+        FILE *mf = fopen("/boot/limine.conf", "a");
+        if (mf) {
+            fprintf(mf, "\n/rozOS previous version (%s) - undo the update\n"
+                        "    protocol: limine\n"
+                        "    path: boot():/rozos-previous.elf\n"
+                        "    cmdline: console=fb,serial rollback\n"
+                        "    module_path: boot():/initrd-previous.tar\n"
+                        "    module_cmdline: initrd\n", u.release);
+            fclose(mf);
+        }
+    }
     if (has_bios && access("/bin/limine", X_OK) == 0) {   /* BIOS ভাগ আগে থেকে থাকলে শুধু নতুন বুট কোড */
         char dev[32];
         pid_t pid;

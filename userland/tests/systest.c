@@ -2651,6 +2651,21 @@ static void test_phase39f_heap(void)
           "kernel heap: `help kmon` explains the page map");
 }
 
+/* ধাপ ৩৯ছ: আপডেটের পরে আগের সংস্করণে ফেরা — উৎস, help; এখন কোনো "trial" বা ফেরার চিহ্ন ঝুলে নেই */
+static void test_phase39g_rollback(void)
+{
+    check(bin_has("/bin/init", "going back to the previous rozOS") &&
+          bin_has("/bin/init", "after the update - if rozOS does not keep running") &&
+          bin_has("/usr/src/rozos/kernel/main.c", "/.rozprevious/bin/init"),
+          "rollback: init keeps and puts back the previous version; the kernel's \"rollback\" word");
+    check(bin_has("/bin/rozinstall", "rozos-previous.elf") && bin_has("/bin/kinstall", "rozos-previous.elf") &&
+          bin_has("/bin/rozupdate", "--rollback"),
+          "rollback: rozinstall keeps the previous kernel, kinstall's menu entry, rozupdate --rollback");
+    check(file_has("/usr/share/help/rozupdate.txt", "Going back to the previous version", "rozupdate --rollback"),
+          "rollback: `help rozupdate` explains going back");
+    check(access("/.rozprevious/.ROLLBACK-NOW", F_OK) != 0, "rollback: no going back is pending");
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -2732,6 +2747,7 @@ static void test_phase39c_rtl8125(void);
 static void test_phase39d_mix(void);
 static void test_phase39e_jack(void);
 static void test_phase39f_heap(void);
+static void test_phase39g_rollback(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3232,6 +3248,7 @@ static void test_phase38s(void)
     test_phase39d_mix();                         /* ধাপ ৩৯ঘ: একসাথে একাধিক প্রোগ্রামের শব্দ */
     test_phase39e_jack();                        /* ধাপ ৩৯ঙ: জ্যাক চেনা */
     test_phase39f_heap();                        /* ধাপ ৩৯চ: kernel heap-এর পেজ-মানচিত্র */
+    test_phase39g_rollback();                    /* ধাপ ৩৯ছ: আগের সংস্করণে ফেরা */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

@@ -32,6 +32,8 @@ void kpanic(const char *fmt, ...)
     /* স্ক্রিনের VGA ফন্টে শুধু ASCII আছে, তাই কার্নেলের বার্তা ইংরেজিতে */
     kprintf("\n");
     crashlog_panic_save();               /* ধাপ ৩৭প: লগের শেষ অংশ সরাসরি ডিস্কে (পারলে) */
-    kprintf("\nSystem halted.\n");
+    /* ধাপ ৩৯ছ: আপডেটের পরে এমন হলে বুট মেনু থেকে আগের সংস্করণ (init চলেনি — নিজে ফেরা যায় না) */
+    kprintf("\nIf this started after a rozOS update: restart and choose \"rozOS previous version\" in the boot menu.\n");
+    kprintf("System halted.\n");
     cpu_halt_forever();
 }

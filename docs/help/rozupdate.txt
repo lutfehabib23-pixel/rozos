@@ -11,6 +11,29 @@ later, the new version is put in place the next time rozOS starts.
 /home, your settings and installed packages stay. Nothing is erased.
 No = you are asked again after the next start.
 
+== Going back to the previous version (0.39.6+) ==
+An update keeps the version that was running: its kernel (the boot menu
+gets "rozOS previous version (X) - undo the update") and its system
+files (the replaced and removed ones move to /.rozprevious - only the
+last version is kept; it needs about one system size of free space,
+otherwise the update says it cannot be undone).
+By itself: after an update rozOS counts its starts. When rozOS keeps
+running for a minute, the update is good. When it does not get that far
+twice (a crash, a freeze, the power button), the third start puts the
+previous version back - files and kernel - and restarts. On the desktop
+a window then says so, and that update is not offered again (a newer
+one will be).
+By hand:
+  rozupdate --rollback   (or Settings > System > "Go back to the previous
+                         version") - asks, then rozOS goes back while it
+                         starts the next time
+  boot menu: "rozOS previous version" - when even the kernel does not start
+If the kernel stops with KERNEL PANIC after an update, the screen says to
+restart and choose "rozOS previous version". /home, your settings and
+packages are never touched. The first update after 0.39.6 is installed by
+the older version, so the "keep the previous version" part starts with the
+update after that.
+
 == When it looks ==
 1 minute after the desktop starts, then every 6 hours (every 15 minutes
 while the network or the download fails). It only says something when

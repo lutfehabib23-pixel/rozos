@@ -14,7 +14,12 @@
  * ধাপ ৩৬ড: ISO ফাইল থেকে আপডেটের দ্বিতীয় ধাপ — /.rozupgrade/.ROZUPGRADE-READY থাকলে (rozinstall
  * --iso FILE --self সব লিখে শেষে বানায়) সবার আগে নতুন ফাইলগুলো জায়গায় সরায় (একই ভাগে rename —
  * দ্রুত); /home আর নিজের সেটিং (persistence-এর তালিকা) থাকলে বদলায় না; /dev /tmp /mnt /boot /proc
- * বাদ। মাঝপথে বিদ্যুৎ গেলে পরের চালুতে বাকিটা (চিহ্ন শেষে মোছে)। তারপর নতুন /bin/init চালায়। */
+ * বাদ। মাঝপথে বিদ্যুৎ গেলে পরের চালুতে বাকিটা (চিহ্ন শেষে মোছে)। তারপর নতুন /bin/init চালায়।
+ * ধাপ ৩৯ছ: আগের সংস্করণে ফেরা — আপডেট বসানোর সময় বদলানো/বাদ পড়া পুরোনো ফাইল মোছা নয়, /.rozprevious-এ
+ * সরানো (একই ভাগে rename); নতুন আসা ফাইলের তালিকা .added। তারপর "trial": প্রতি চালুতে গোনা বাড়ে, ৬০ s চললে
+ * মোছে; ২ বার চালু হয়েও টিকল না → তৃতীয় চালুতে নিজে আগের সংস্করণে ফেরে (আগের kernel-ও) আর রিস্টার্ট।
+ * হাতে: বুট মেনুর "rozOS previous version" (kernel "rollback" দেখে /.rozprevious/bin/init চালায়) বা
+ * `rozupdate --rollback` (চিহ্ন .ROLLBACK-NOW, পরের চালুতে)। rozinstall জায়গা না পেলে .NO-PREVIOUS — রাখা নয়। */
 
 #include <stdio.h>
 #include <unistd.h>
@@ -27,6 +32,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <sys/reboot.h>                      /* ধাপ ৩৯ছ: ফেরার পরে আগের kernel-এ রিস্টার্ট */
+#include <sys/utsname.h>
 
 #define SHELL "/bin/rozsh"
 
@@ -205,6 +212,99 @@ static int upg_keep(const char *p)
     return 0;
 }
 
+/* ================= ধাপ ৩৯ছ: আগের সংস্করণ রাখা ================= */
+#define PREV_DIR     "/.rozprevious"
+#define PREV_INFO    PREV_DIR "/.ROZPREVIOUS"     /* ১ম লাইন আগের সংস্করণ (uname -r), ২য় আপডেটের বিবরণ */
+#define PREV_ADDED   PREV_DIR "/.added"           /* আপডেটে নতুন আসা ফাইল — ফেরার সময় মোছা */
+#define PREV_TRIAL   PREV_DIR "/.TRIAL"           /* আপডেটের পরে চালুর চেষ্টা (৬০ s টিকলে মোছে) */
+#define PREV_NOW     PREV_DIR "/.ROLLBACK-NOW"    /* rozupdate --rollback: পরের চালুতে ফেরা */
+#define UPG_NOPREV   UPG_DIR "/.NO-PREVIOUS"      /* rozinstall: জায়গা কম — আগেরটা রাখা নয় */
+#define RB_DIR       "/var/lib/rozupdate"
+#define RB_FAILED    RB_DIR "/failed-build"       /* rozupdate এই build আর দেখায় না */
+#define RB_MSG       RB_DIR "/rolled-back"        /* ডেস্কটপে একবার জানানো (rozupdate --daemon) */
+#define TRIAL_OK_S   60
+static int prev_on;
+static FILE *prev_added;
+static long prev_saved, prev_new;
+
+static void mkdir_parents(const char *path)
+{
+    char p[1100];
+    char *s;
+    snprintf(p, sizeof(p), "%s", path);
+    for (s = p + 1; *s; s++)
+        if (*s == '/') { *s = 0; mkdir(p, 0755); *s = '/'; }
+}
+
+/* ফোল্ডারসহ মোছা (নাম আগে পড়ে নিয়ে — readdir চলাকালীন মোছা নয়) */
+static void rm_tree(const char *p)
+{
+    struct stat st;
+    if (lstat(p, &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(p);
+        struct dirent *e;
+        char **names = NULL;
+        int n = 0, cap = 0, i;
+        if (d) {
+            while ((e = readdir(d))) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                if (n == cap) {
+                    char **nn = realloc(names, sizeof(char *) * (size_t)(cap ? cap * 2 : 64));
+                    if (!nn) break;
+                    names = nn;
+                    cap = cap ? cap * 2 : 64;
+                }
+                if (!(names[n] = strdup(e->d_name))) break;
+                n++;
+            }
+            closedir(d);
+        }
+        for (i = 0; i < n; i++) {
+            char c[1100];
+            snprintf(c, sizeof(c), "%s/%s", p, names[i]);
+            free(names[i]);
+            rm_tree(c);
+        }
+        free(names);
+        rmdir(p);
+    } else {
+        unlink(p);
+    }
+}
+
+static int copy_file(const char *from, const char *to)
+{
+    char buf[65536];
+    int in = open(from, O_RDONLY), out;
+    ssize_t r;
+    if (in < 0) return -1;
+    out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) { close(in); return -1; }
+    while ((r = read(in, buf, sizeof(buf))) > 0)
+        if (write(out, buf, (size_t)r) != r) { r = -1; break; }
+    close(in);
+    if (close(out) != 0) r = -1;
+    return r < 0 ? -1 : 0;
+}
+
+/* আপডেটে বদলাতে যাওয়া পুরোনো ফাইল → /.rozprevious/<পথ>; না থাকলে "নতুন" তালিকায় */
+static void prev_save(const char *to)
+{
+    struct stat st;
+    char dst[1100];
+    if (!prev_on) return;
+    if (lstat(to, &st) != 0) {
+        if (prev_added) fprintf(prev_added, "%s\n", to);
+        prev_new++;
+        return;
+    }
+    if (S_ISDIR(st.st_mode)) return;
+    snprintf(dst, sizeof(dst), PREV_DIR "%s", to);
+    mkdir_parents(dst);
+    if (rename(to, dst) == 0) prev_saved++;
+}
+
 /* rel = "" বা "/usr/bin" — staging-এর এই ফোল্ডারের সব কিছু "/"-এ */
 static void upg_dir(const char *rel)
 {
@@ -248,6 +348,7 @@ static void upg_dir(const char *rel)
             upg_kept++;
             continue;
         }
+        prev_save(to);                                /* ধাপ ৩৯ছ: পুরোনোটা /.rozprevious-এ (বা "নতুন" তালিকায়) */
         if (rename(from, to) != 0) {                  /* আগেরটা সরিয়ে আবার চেষ্টা */
             unlink(to);
             if (rename(from, to) != 0) { upg_bad++; continue; }
@@ -338,7 +439,7 @@ static void sl_free(struct strlist *l)
 static int obs_protected(const char *p)
 {
     static const char *const pre[] = { "/home/", "/var/", "/dev/", "/proc/", "/tmp/", "/mnt/", "/boot/",
-                                       "/.rozupgrade/", NULL };
+                                       "/.rozupgrade/", "/.rozprevious/", NULL };   /* ৩৯ছ */
     int i;
     if (upg_keep(p)) return 1;
     for (i = 0; pre[i]; i++) if (!strncmp(p, pre[i], strlen(pre[i]))) return 1;
@@ -374,6 +475,12 @@ static void obsolete_cleanup(void)
         struct stat st;
         if (sl_has(&now, p) || sl_has(&pkg, p) || obs_protected(p)) continue;
         if (lstat(p, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (access(PREV_INFO, F_OK) == 0) {          /* ধাপ ৩৯ছ: মোছা নয় — আগের সংস্করণের সাথে রাখা */
+            char d[1100];
+            snprintf(d, sizeof(d), PREV_DIR "%s", p);
+            mkdir_parents(d);
+            if (rename(p, d) == 0) { removed++; continue; }
+        }
         if (unlink(p) == 0) removed++;
     }
     sl_free(&now); sl_free(&pkg); sl_free(&gone);
@@ -393,11 +500,38 @@ static void apply_upgrade(char **argv)
     }
     printf("\ninit: installing the update%s%s - do not switch off\n", what[0] ? ": " : "", what);
     fflush(stdout);
+    if (access(UPG_NOPREV, F_OK) == 0) {             /* ধাপ ৩৯ছ: জায়গা কম — আগেরটা রাখা নয় (পুরোনো রাখাটাও আর মেলে না) */
+        rm_tree(PREV_DIR);
+        unlink(UPG_NOPREV);
+        printf("init: not enough room to keep the previous version - this update cannot be undone\n");
+    } else {
+        struct utsname u;
+        FILE *pi;
+        rm_tree(PREV_DIR);                           /* শুধু শেষ একটা সংস্করণ */
+        if (mkdir(PREV_DIR, 0700) == 0 && (pi = fopen(PREV_INFO, "w"))) {
+            fprintf(pi, "%s\n%s\n", uname(&u) == 0 ? u.release : "?", what);
+            fclose(pi);
+            prev_added = fopen(PREV_ADDED, "w");
+            prev_on = 1;
+        }
+    }
     if (rename(FL_NEW, FL_OLD) != 0) {               /* ধাপ ৩৬ঢ: আগের ফাইল-তালিকা — obsolete_cleanup মেলায় */
         FILE *o = fopen(FL_OLD, "w");                /* না থাকলে খালি = পুরোনো সংস্করণ (শুধু obsolete.list) */
         if (o) fclose(o);
+    } else if (prev_on) {                            /* ৩৯ছ: ফেরার সময় আগের তালিকাও ফিরবে */
+        char d[300];
+        snprintf(d, sizeof(d), PREV_DIR "%s", FL_NEW);
+        mkdir_parents(d);
+        copy_file(FL_OLD, d);
     }
     upg_dir("");
+    if (prev_on) {                                   /* ৩৯ছ: শেষ — এবার "trial" (init-এর trial_boot গোনে) */
+        FILE *tf;
+        if (prev_added) fclose(prev_added);
+        prev_added = NULL;
+        if ((tf = fopen(PREV_TRIAL, "w"))) { fputs("0\n", tf); fclose(tf); }
+        printf("\rinit: the previous version is kept (%ld files, %ld new) - it can be undone\n", prev_saved, prev_new);
+    }
     unlink(UPG_READY);
     {
         static const char *const skip[] = { "dev", "tmp", "mnt", "boot", "proc", NULL };
@@ -418,6 +552,164 @@ static void apply_upgrade(char **argv)
     printf("init: cannot start the new /bin/init - going on with the old one\n");
 }
 
+/* ================= ধাপ ৩৯ছ: আগের সংস্করণে ফেরা ================= */
+static long restored, restore_bad;
+
+/* /.rozprevious<rel>-এর সব কিছু "/"-এ ফেরানো (upg_dir-এর মতো) */
+static void restore_dir(const char *rel)
+{
+    char src[1100], **names = NULL;
+    int n = 0, cap = 0, i;
+    DIR *d;
+    struct dirent *e;
+    snprintf(src, sizeof(src), PREV_DIR "%s", rel);
+    if (!(d = opendir(src))) return;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!rel[0] && e->d_name[0] == '.') continue;          /* .ROZPREVIOUS, .added, .TRIAL ... */
+        if (n == cap) {
+            char **nn = realloc(names, sizeof(char *) * (size_t)(cap ? cap * 2 : 64));
+            if (!nn) break;
+            names = nn;
+            cap = cap ? cap * 2 : 64;
+        }
+        if (!(names[n] = strdup(e->d_name))) break;
+        n++;
+    }
+    closedir(d);
+    for (i = 0; i < n; i++) {
+        char r[1100], from[1200];
+        struct stat st, dt;
+        snprintf(r, sizeof(r), "%s/%s", rel, names[i]);
+        snprintf(from, sizeof(from), PREV_DIR "%s", r);
+        free(names[i]);
+        if (lstat(from, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (lstat(r, &dt) != 0) mkdir(r, 0755);
+            restore_dir(r);
+            continue;
+        }
+        if (rename(from, r) != 0) {
+            unlink(r);
+            if (rename(from, r) != 0) { restore_bad++; continue; }
+        }
+        if (++restored % 500 == 0) { printf("\rinit: going back: %ld files", restored); fflush(stdout); }
+    }
+    free(names);
+}
+
+/* কোন build ব্যর্থ হলো: /boot/rozos-factory.elf-এর "ROZOS-BUILD:<id>:" (kinstall-এর মতো) */
+static long boot_build(const char *path)
+{
+    static char buf[65536];
+    const char *key = "ROZOS-BUILD:";
+    size_t kl = strlen(key), have = 0;
+    long id = 0;
+    int fd = open(path, O_RDONLY);
+    ssize_t r;
+    if (fd < 0) return 0;
+    while (!id && (r = read(fd, buf + have, sizeof(buf) - 1 - have)) > 0) {
+        size_t i, end = have + (size_t)r;
+        buf[end] = 0;
+        for (i = 0; i + kl + 1 < end; i++)
+            if (!memcmp(buf + i, key, kl) && buf[i + kl] >= '0' && buf[i + kl] <= '9') { id = strtol(buf + i + kl, NULL, 10); break; }
+        have = end > 64 ? 64 : end;                  /* শেষের কিছু বাইট রেখে (মাঝে কাটা পড়লে) */
+        memmove(buf, buf + end - have, have);
+    }
+    close(fd);
+    return id;
+}
+
+static void rollback_now(const char *why, int restart, int text)
+{
+    char oldrel[100] = "?", line[1100];
+    FILE *f;
+    long failed = boot_build("/boot/rozos-factory.elf");
+    if ((f = fopen(PREV_INFO, "r"))) {
+        if (fgets(oldrel, sizeof(oldrel), f)) oldrel[strcspn(oldrel, "\n")] = 0;
+        fclose(f);
+    }
+    printf("\ninit: going back to the previous rozOS (%s): %s - do not switch off\n", oldrel, why);
+    fflush(stdout);
+    if ((f = fopen(PREV_ADDED, "r"))) {               /* ১. আপডেটে নতুন আসা ফাইল মোছা */
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\n")] = 0;
+            if (line[0] == '/' && !obs_protected(line)) unlink(line);
+        }
+        fclose(f);
+    }
+    restore_dir("");                                 /* ২. পুরোনো ফাইল জায়গায় */
+    unlink(FL_OLD);
+    if (access("/boot/rozos-previous.elf", F_OK) == 0) {   /* ৩. আগের kernel আবার ডিফল্ট (factory) */
+        if (copy_file("/boot/rozos-previous.elf", "/boot/rozos-factory.elf") == 0 &&
+            (access("/boot/initrd-previous.tar", F_OK) != 0 || copy_file("/boot/initrd-previous.tar", "/boot/initrd.tar") == 0)) {
+            pid_t pid;
+            unlink("/boot/rozos-previous.elf");
+            unlink("/boot/initrd-previous.tar");
+            unlink("/boot/kernels/previous");
+            pid = fork();
+            if (pid == 0) {                           /* মেনু নতুন করে (previous-এর লাইন বাদ) */
+                int nul = open("/dev/null", O_WRONLY);
+                char *const kargv[] = { "kinstall", "-m", NULL };
+                if (nul >= 0) { dup2(nul, 1); close(nul); }
+                execv("/bin/kinstall", kargv);
+                _exit(127);
+            }
+            if (pid > 0) waitpid(pid, NULL, 0);
+        } else {
+            printf("init: could not put the previous kernel back - choose it in the boot menu\n");
+        }
+    }
+    mkdir("/var/lib", 0755);
+    mkdir(RB_DIR, 0755);
+    if (failed > 0 && (f = fopen(RB_FAILED, "w"))) { fprintf(f, "%ld\n", failed); fclose(f); }   /* ৪. আর দেখানো নয় */
+    if ((f = fopen(RB_MSG, "w"))) { fprintf(f, "%s\n%s\n", oldrel, why); fclose(f); }
+    rm_tree(PREV_DIR);
+    sync();
+    printf("\rinit: rozOS went back to %s (%ld files)%s\n", oldrel, restored,
+           restore_bad ? " - some files could not be put back" : "");
+    fflush(stdout);
+    if (restart) {                                   /* নতুন kernel চলছে — আগের kernel দিয়ে আবার চালু */
+        printf("init: restarting with the previous kernel\n");
+        fflush(stdout);
+        sleep(2);
+        reboot(RB_AUTOBOOT);
+    }
+    {
+        char *const a_text[] = { "/bin/init", "text", NULL }, *const a_desk[] = { "/bin/init", NULL };
+        execv("/bin/init", text ? a_text : a_desk);   /* ফেরানো init দিয়ে আবার শুরু */
+    }
+    printf("init: cannot start the previous /bin/init\n");
+}
+
+/* আপডেটের পরের চালু: গোনা; ২ বার টিকল না → ফেরা; ৬০ s টিকলে সফল (চিহ্ন মোছা) */
+static void trial_boot(void)
+{
+    char b[32] = "";
+    long n = 0;
+    FILE *f;
+    pid_t pid;
+    if (access(PREV_TRIAL, F_OK) != 0) return;
+    if ((f = fopen(PREV_TRIAL, "r"))) {
+        if (fgets(b, sizeof(b), f)) n = strtol(b, NULL, 10);
+        fclose(f);
+    }
+    if (n >= 2) {
+        rollback_now("the new version did not start properly twice", 1, 0);
+        return;
+    }
+    if ((f = fopen(PREV_TRIAL, "w"))) { fprintf(f, "%ld\n", n + 1); fclose(f); }
+    sync();
+    printf("init: start %ld after the update - if rozOS does not keep running, it goes back by itself\n", n + 1);
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {                                  /* init-এর wait লুপ এটাকে সরায় */
+        sleep(TRIAL_OK_S);
+        if (access(PREV_TRIAL, F_OK) == 0) { unlink(PREV_TRIAL); sync(); }
+        _exit(0);
+    }
+}
+
 int main(int argc, char **argv)
 {
     int fails = 0;
@@ -426,8 +718,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "init: must run as pid 1 (started by the kernel)\n");
         return 1;
     }
+    {   /* ধাপ ৩৯ছ: বুট মেনুর "previous version" (kernel "rollback") বা rozupdate --rollback */
+        int menu = argc > 1 && !strcmp(argv[1], "rollback");
+        if (menu || access(PREV_NOW, F_OK) == 0) {
+            unlink(PREV_NOW);
+            if (access(PREV_INFO, F_OK) == 0)
+                rollback_now(menu ? "chosen in the boot menu" : "asked for (rozupdate --rollback)", !menu, 0);
+            else
+                printf("init: no previous version is kept - starting normally\n");
+        }
+    }
     apply_upgrade(argv);                         /* ধাপ ৩৬ড: সবার আগে */
     obsolete_cleanup();                          /* ধাপ ৩৬ঢ: আপডেটের পরে বাদ পড়া পুরোনো ফাইল */
+    trial_boot();                                /* ধাপ ৩৯ছ: আপডেটের পরের চালু গোনা */
     apply_console_font();
     setup_clock();                               /* ধাপ ২৮ক */
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {

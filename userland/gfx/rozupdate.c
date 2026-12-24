@@ -14,7 +14,10 @@
  * পরের বার চালুর সময় বসে। Later = এই চালুতে আর জিজ্ঞেস নয়।
  * শুধু Install করা ডিস্কে (/etc/rozos-install আর /boot/limine.conf); ISO লেখা "live" পেন ড্রাইভে শুধু জানায়। help rozupdate
  * ধাপ ৩৯খ: latest.txt-এর পাশে latest.txt.sig (Ed25519, tools/publish-update.sh বানায়) — rozOS-এর নিজের রিপোতে না থাকলে
- * বা না মিললে আপডেট দেখায় না (ISO-র sha256 latest.txt-এ, তাই ISO-ও নিশ্চিত); অন্য url=-এ শুধু সতর্কবার্তা। */
+ * বা না মিললে আপডেট দেখায় না (ISO-র sha256 latest.txt-এ, তাই ISO-ও নিশ্চিত); অন্য url=-এ শুধু সতর্কবার্তা।
+ * ধাপ ৩৯ছ: `rozupdate --rollback` — আগের সংস্করণে ফেরা (init পরের চালুতে করে; /.rozprevious থাকলে)। init নিজে
+ * ফিরলে ব্যর্থ build /var/lib/rozupdate/failed-build-এ — সেটা আর দেখানো হয় না (নতুনতর হলে হয়); আর ডেস্কটপ
+ * চালু হলে একবার জানানো (rolled-back)। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +45,10 @@
 #define WORK_LOCK  "/tmp/rozupdate-work.lock"      /* খোঁজা/নামানো চলছে (--daemon বা --now) */
 #define ASKED_FILE "/tmp/rozupdate-asked"          /* এই চালুতে Later বলা বিল্ড (রিস্টার্টে মোছে) */
 #define TOLD_FILE  CACHE_DIR "/told"                /* live পেন ড্রাইভে একবার জানানো বিল্ড */
+#define PREV_INFO  "/.rozprevious/.ROZPREVIOUS"     /* ধাপ ৩৯ছ: আগের সংস্করণ রাখা আছে (init রাখে) */
+#define PREV_NOW   "/.rozprevious/.ROLLBACK-NOW"    /* ৩৯ছ: পরের চালুতে init ফেরাবে */
+#define FAILED_FILE "/var/lib/rozupdate/failed-build"   /* ৩৯ছ: চালু হয়নি বলে ফেরা হয়েছিল — আর দেখানো নয় */
+#define ROLLED_FILE "/var/lib/rozupdate/rolled-back"    /* ৩৯ছ: ডেস্কটপে একবার জানানো */
 
 struct latest {
     char version[64], sha[65], url[512], notes[300];
@@ -297,6 +304,14 @@ static int check_once(int interactive)
         }
         return 0;
     }
+    if (L.build == read_num(FAILED_FILE)) {          /* ধাপ ৩৯ছ: এটাই চালু হয়নি — আর দেওয়া নয় */
+        if (interactive) {
+            snprintf(msg, sizeof(msg), "rozOS %s did not start properly on this PC, so rozOS went back to %s.\n\n"
+                     "It is not offered again; the next newer version will be.", L.version, mver);
+            ui_msgbox_window("rozOS update", msg, UI_MB_OK | UI_MB_INFO);
+        }
+        return 0;
+    }
     if (!installed()) {                              /* live পেন ড্রাইভ — নিজেকে বদলাতে পারে না */
         if (interactive || read_num(TOLD_FILE) != L.build) {
             mkdir("/home/.cache", 0755);
@@ -358,13 +373,72 @@ static int take_lock(const char *path)
     return 0;
 }
 
+/* ধাপ ৩৯ছ: আগের সংস্করণে ফেরা — চিহ্ন রাখা, পরের চালুতে init সব ফেরায় (আগের kernel-ও) */
+static int do_rollback(int yes)
+{
+    char ver[100] = "", msg[400];
+    FILE *f = fopen(PREV_INFO, "r");
+    int gui = !isatty(1);
+    if (!f) {
+        const char *no = "No previous version is kept on this PC.\n\nrozOS keeps the version before an update "
+                         "(from the next update on, when there is enough free space).";
+        if (gui) ui_msgbox_window("rozOS update", no, UI_MB_OK | UI_MB_INFO);
+        else printf("rozupdate: no previous version is kept (it is kept from the next update on, with enough free space)\n");
+        return 1;
+    }
+    if (fgets(ver, sizeof(ver), f)) ver[strcspn(ver, "\n")] = 0;
+    fclose(f);
+    snprintf(msg, sizeof(msg), "Go back to the previous rozOS (%s)?\n\nThe update is undone the next time rozOS starts.\n"
+             "Your files, settings and packages stay.", ver);
+    if (!yes) {
+        if (gui) {
+            if (ui_msgbox_window("rozOS update", msg, UI_MB_YESNO | UI_MB_QUESTION) != UI_YES) return 1;
+        } else {
+            char a[16] = "";
+            printf("%s\nType yes to go back: ", msg);
+            fflush(stdout);
+            if (!fgets(a, sizeof(a), stdin) || strncmp(a, "yes", 3)) { printf("nothing changed\n"); return 1; }
+        }
+    }
+    f = fopen(PREV_NOW, "w");
+    if (!f) {
+        snprintf(msg, sizeof(msg), "cannot write %s: %s", PREV_NOW, strerror(errno));
+        if (gui) ui_msgbox_window("rozOS update", msg, UI_MB_OK | UI_MB_ERROR);
+        else fprintf(stderr, "rozupdate: %s\n", msg);
+        return 1;
+    }
+    fputs("rozupdate --rollback\n", f);
+    fclose(f);
+    sync();
+    snprintf(msg, sizeof(msg), "Restart rozOS: while it starts, it goes back to %s\n(then it restarts once more with that kernel).", ver);
+    if (gui) ui_msgbox_window("rozOS update", msg, UI_MB_OK | UI_MB_INFO);
+    else printf("%s\n", msg);
+    return 0;
+}
+
+/* ধাপ ৩৯ছ: init নিজে ফিরেছিল — ডেস্কটপে একবার জানানো */
+static void tell_rolled_back(void)
+{
+    char ver[100] = "", why[200] = "", msg[500];
+    FILE *f = fopen(ROLLED_FILE, "r");
+    if (!f) return;
+    if (fgets(ver, sizeof(ver), f)) ver[strcspn(ver, "\n")] = 0;
+    if (fgets(why, sizeof(why), f)) why[strcspn(why, "\n")] = 0;
+    fclose(f);
+    unlink(ROLLED_FILE);
+    snprintf(msg, sizeof(msg), "The rozOS update was undone - rozOS went back to %s.\n\nReason: %s.\n"
+             "That update is not offered again; a newer one will be.", ver, why);
+    ui_msgbox_window("rozOS update", msg, UI_MB_OK | UI_MB_WARN);
+}
+
 static void usage(void)
 {
-    printf("usage: rozupdate --daemon | --now | --check | --on | --off\n"
+    printf("usage: rozupdate --daemon | --now | --check | --on | --off | --rollback\n"
            "  --daemon  check 1 minute after start, then every 6 hours (the desktop starts it)\n"
            "  --now     check now and show the result in a window\n"
            "  --check   print this and the newest version (terminal)\n"
            "  --on/--off  turn the automatic check on or off\n"
+           "  --rollback  go back to the version before the last update (at the next start)\n"
            "  server: url= in " CONF "\n");
 }
 
@@ -398,9 +472,12 @@ int main(int argc, char **argv)
         unlink(WORK_LOCK);
         return 0;
     }
+    if (!strcmp(a, "--rollback")) return do_rollback(argc > 2 && !strcmp(argv[2], "--yes"));   /* ধাপ ৩৯ছ */
     if (!strcmp(a, "--daemon")) {
         if (take_lock(LOCK_FILE) != 0) return 0;     /* আরেকটা চলছে */
-        sleep(60);                                   /* নেট চালু হতে দেওয়া */
+        sleep(5);
+        if (desktop_up()) tell_rolled_back();        /* ধাপ ৩৯ছ: আপডেট নিজে থেকে ফেরানো হয়েছিল */
+        sleep(55);                                   /* নেট চালু হতে দেওয়া (মোট ৬০ s, আগের মতো) */
         for (;;) {
             int again = 0;
             /* ধাপ ৩৮ড: ডেস্কটপ বন্ধ (Text mode) — চুপচাপ শেষ; ডেস্কটপ আবার চালু হলে autostart আবার চালায় */

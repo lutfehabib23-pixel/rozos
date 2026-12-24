@@ -237,6 +237,21 @@ static int write_menu(void)
     entry(f, title, "/rozos-factory.elf", " text");
     snprintf(title, sizeof(title), "rozOS factory (no init: kernel monitor)");
     entry(f, title, "/rozos-factory.elf", " noinit");
+    if (access(BOOT "/rozos-previous.elf", F_OK) == 0) {   /* ধাপ ৩৯ছ: আপডেটের আগের সংস্করণ (rozinstall রাখে) */
+        char ver[64] = "?";
+        FILE *pv = fopen(KDIR "/previous", "r");
+        if (pv) {
+            if (fgets(ver, sizeof(ver), pv)) ver[strcspn(ver, "\r\n")] = '\0';
+            fclose(pv);
+        }
+        fprintf(f, "/rozOS previous version (%s) - undo the update\n", ver);
+        fprintf(f, "    protocol: limine\n");
+        if (resolution[0]) fprintf(f, "    resolution: %s\n", resolution);
+        fprintf(f, "    path: boot():/rozos-previous.elf\n");
+        fprintf(f, "    cmdline: console=fb,serial rollback\n");
+        fprintf(f, "    module_path: boot():%s\n", access(BOOT "/initrd-previous.tar", F_OK) == 0 ? "/initrd-previous.tar" : "/initrd.tar");
+        fprintf(f, "    module_cmdline: initrd\n\n");
+    }
     fclose(f);
     unlink(CONF_FILE);
     {

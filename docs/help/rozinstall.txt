@@ -107,6 +107,12 @@ Another disk with the system from an ISO file: the window's "Use an ISO
 file..." on step 2, or  rozinstall --iso FILE --disk sdb --fresh|--upgrade ...
 Note: this needs rozOS 0.36.12 or newer on the disk (its init does step 2) -
 the first time, upgrade the old way once.
+Phase 39g (0.39.6): the running version is kept to go back to - the boot
+partition gets rozos-previous.elf + initrd-previous.tar and a "rozOS
+previous version" menu entry, and step 2 moves the replaced files to
+/.rozprevious instead of deleting them. That needs about twice the system
+size + 256 MiB free; with less, the update still runs but cannot be
+undone (it says so). See [[rozupdate]].
 
 Phase 38e: rozupdate does this by itself - it downloads the new ISO and
 asks "New update found for rozOS, install?" (help rozupdate).

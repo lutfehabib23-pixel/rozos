@@ -67,7 +67,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.39.5-phase39f"
+#define ROZOS_VERSION "0.39.6-phase39g"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -416,7 +416,9 @@ static void start_init(void)
     /* ধাপ ১৪: কমান্ড লাইনে "text" থাকলে init ডেস্কটপ নয়, টেক্সট মোড চালায় */
     static const char *const argv_desktop[] = { "/bin/init", NULL };
     static const char *const argv_text[] = { "/bin/init", "text", NULL };
+    static const char *const argv_rollback[] = { "/bin/init", "rollback", NULL };   /* ধাপ ৩৯ছ */
     const char *const *argv = cmdline_has("text") ? argv_text : argv_desktop;
+    const char *path = "/bin/init";
     struct vfs_stat st;
     char msg[96];
     int pid, status, r;
@@ -425,11 +427,18 @@ static void start_init(void)
         print_warn("'noinit' on the kernel command line: /bin/init not started");
         return;
     }
-    if (vfs_stat("/bin/init", &st) < 0) {
+    /* ধাপ ৩৯ছ: বুট মেনুর "rozOS previous version" — আপডেটের আগের init (ব্যাকআপে, জানা-ভালো) সব ফেরায়;
+     * নতুন /bin/init ভাঙা হলেও কাজ করে */
+    if (cmdline_has("rollback")) {
+        argv = argv_rollback;
+        if (vfs_stat("/.rozprevious/bin/init", &st) == 0) path = "/.rozprevious/bin/init";
+        print_ok("'rollback' on the kernel command line: going back to the previous rozOS");
+    }
+    if (vfs_stat(path, &st) < 0) {
         print_warn("no /bin/init (run 'make disk-update' or 'make disk-reset')");
         return;
     }
-    pid = proc_spawn("/bin/init", argv, 0);
+    pid = proc_spawn(path, argv, 0);
     if (pid < 0) {
         ksnprintf(msg, sizeof(msg), "could not start /bin/init: %s", kstrerror(pid));
         print_warn(msg);
