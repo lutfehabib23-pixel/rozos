@@ -72,6 +72,19 @@ with analog outputs. `dmesg | grep hda` shows what was found:
   hda: codec 0 id 10ec0887
   hda: codec 0 pin 0x14 (line out, jack) -> DAC 0x2 via 2 node(s)
 
+== Headphones (0.39.4+) ==
+rozOS looks at the jacks twice a second. When headphones are plugged
+into the headphone jack, the built-in speakers turn off (laptops); pull
+them out and the speakers come back. The line out at the back of a
+desktop keeps playing. The taskbar speaker's tooltip then says
+"(headphones)". Recording follows the jacks too: a microphone plugged
+into the microphone jack is used; with nothing there, the built-in
+microphone (or a plugged line in). Outputs whose jack cannot tell if
+something is plugged in ("detects plugs" missing in `dmesg | grep hda`)
+always play, as before. `kmon` > `sound` lists every pin: plugged in /
+empty, on / off, and which input records; dmesg says
+"hda: headphone jack (pin 0x21): plugged in" and "speaker ... off".
+
 == Writing a program ==
   #include <sys/soundcard.h>
   int fd = open("/dev/dsp", O_WRONLY);

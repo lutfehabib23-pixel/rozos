@@ -2673,6 +2673,7 @@ static int task_count(void)
 
 /* ধাপ ৩৩খ: শব্দ — −1 = ড্রাইভার নেই, নইলে ভলিউম ০–১০০ (বাম) */
 static int snd_vol = -1, snd_saved = 0x6464;
+static int snd_hp;                               /* ধাপ ৩৯ঙ: হেডফোন লাগানো (tooltip-এ লেখা) */
 
 static void update_snd(void)
 {
@@ -2726,6 +2727,7 @@ static void update_usb(void)
     if (m >= 0) {
         int v = 0;
         if (ioctl(m, 0x80044DF0, &v) == 0) mic = v & 1;   /* rozOS: bit0 = USB মাইক আছে */
+        snd_hp = (v & 4) != 0;                       /* ধাপ ৩৯ঙ: bit2 = হেডফোন লাগানো */
         close(m);
     }
     if (n != usb_n || mic != mic_on || bt != bt_on || wl != wifi_on || strcmp(names, usb_names)) {
@@ -3075,8 +3077,9 @@ static void taskbar_hover(void)
     if (mx >= W - TRAY_W + TC_LANG + TC_NET) {                /* ধাপ ৩৩খ */
         char tip[96];
         if (snd_vol < 0) snprintf(tip, sizeof(tip), "Sound: no sound card driver (help sound)");
-        else if (snd_vol == 0) snprintf(tip, sizeof(tip), "Sound: muted - click to unmute");
-        else snprintf(tip, sizeof(tip), "Sound: %d%% - click to mute, wheel = louder/softer", snd_vol);
+        else if (snd_vol == 0) snprintf(tip, sizeof(tip), "Sound: muted%s - click to unmute", snd_hp ? " (headphones)" : "");
+        else snprintf(tip, sizeof(tip), "Sound: %d%%%s - click to mute, wheel = louder/softer", snd_vol,
+                      snd_hp ? " (headphones)" : "");   /* ধাপ ৩৯ঙ: হেডফোনে বাজছে */
         set_tip(tip, mx);
         return;
     }

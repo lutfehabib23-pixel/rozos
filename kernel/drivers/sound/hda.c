@@ -76,6 +76,8 @@
 #define V_SET_STREAM  0x706
 #define V_SET_PINCTL  0x707
 #define V_SET_EAPD    0x70C
+#define V_SET_SENSE   0x709                      /* ধাপ ৩৯ঙ: Execute Pin Sense (trigger লাগে এমন পিনে) */
+#define V_GET_SENSE   0xF09                      /* ধাপ ৩৯ঙ: বিট ৩১ = জ্যাকে কিছু লাগানো */
 #define V4_SET_FMT    0x2
 #define V4_SET_AMP    0x3
 
@@ -113,6 +115,30 @@ struct hda {
 
 static struct hda H;
 static struct hda_info info;
+
+/* ---------- ধাপ ৩৯ঙ: জ্যাক চেনা ----------
+ * বুটে প্রতিটা চালু আউটপুট পিন আর রেকর্ডের প্রার্থী পিন মনে রাখা হয়। "sndmix" thread প্রতি ৫০০ ms-এ
+ * (dsp_mu ধরে — CORB একসাথে একজনই) Get Pin Sense পড়ে (jack_poll)। নিয়ম: হেডফোন জ্যাকে কিছু লাগানো
+ * থাকলে স্পিকার পিন বন্ধ (pin ctl-এর OUT বিট), খুললে আবার চালু; line out বদলায় না। রেকর্ড: লাগানো জ্যাক বা
+ * বিল্ট-ইন মাইকের মধ্যে আগের পছন্দের ক্রম (মাইক জ্যাক > বিল্ট-ইন > line in); কিছুই লাগানো না থাকলে আগের
+ * মতো। জ্যাক চিনতে পারে না এমন পিন (pincaps বিট ২ নেই, বা config-এ "no presence detect") সবসময় আগের মতো। */
+struct jpin {
+    int nid, dev;                  /* dev: ০ line out, ১ speaker, ২ headphone (আউটপুট); ৮/৯/A (ইনপুট) */
+    int jack;                      /* ১ = জ্যাক (বিল্ট-ইন নয়) */
+    int detect, trig;              /* জ্যাক চিনতে পারে / আগে Execute Pin Sense লাগে */
+    int present;                   /* শেষ দেখা: কিছু লাগানো */
+    int on;                        /* আউটপুট: পিন এখন চালু */
+    uint8_t ctl;                   /* আউটপুট: চালু অবস্থার pin ctl */
+};
+static struct jpin outp[MAX_PINS];
+static int n_outp;
+struct path { int n; int node[MAX_PATH]; int idx[MAX_PATH]; };
+#define MAX_ICAND 4
+struct icand { struct jpin j; int pri, conn; struct path p; };
+static struct icand icands[MAX_ICAND];
+static int n_icand, in_cur = -1;
+static volatile int hp_plugged, hp_detect;      /* tray (mixer 0xF0) আর kmon */
+static uint64_t jack_last;
 static int controllers;
 static int dsp_registered;                       /* ধাপ ৩৩ড: /dev/dsp বসানো হয়েছে */
 
@@ -280,7 +306,7 @@ static int reset_controller(void)
 }
 
 /* ---------- widget গাছ ---------- */
-struct path { int n; int node[MAX_PATH]; int idx[MAX_PATH]; };
+/* (struct path — ধাপ ৩৯ঙ থেকে ওপরে, struct icand-এর আগে) */
 
 static int conn_list(int nid, int *out, int max)
 {
@@ -408,53 +434,51 @@ static const char *in_name(int dev, int conn)
     return dev == 0xA ? (conn == 2 ? "built-in microphone" : "microphone jack") : dev == 0x8 ? "line in" : "aux in";
 }
 
-/* পছন্দ: মাইক জ্যাক > বিল্ট-ইন মাইক > line in; যেকোনো analog ADC যেটা পিনে পৌঁছায় */
-static void probe_input(void)
+/* ধাপ ৩৯ঙ: জ্যাকে কিছু লাগানো আছে কিনা (১/০; -১ = উত্তর নেই) */
+static int pin_sense(const struct jpin *j)
 {
-    uint32_t s = param(H.afg, P_SUBNODES), ws = (s >> 16) & 0xFF, wc = s & 0xFF, w, a;
-    int pri, best = -1, best_pri = 99, best_dev = 0, best_conn = 0;
-    struct path bp;
-    memset(&bp, 0, sizeof(bp));
-    if (!H.sdi) return;
-    for (w = ws; w < ws + wc; w++) {
-        uint32_t caps = param((int)w, P_WCAPS), cfg, pc;
-        int dev, conn;
-        if (((caps >> 20) & 0xF) != 4 || (caps & (1u << 9))) continue;
-        pc = param((int)w, P_PINCAPS);
-        if (!(pc & (1u << 5))) continue;                      /* ইনপুট পারে না */
-        cfg = verb12((int)w, V_GET_CONFIG, 0);
-        dev = (int)((cfg >> 20) & 0xF);
-        conn = (int)((cfg >> 30) & 3);
-        if (conn == 1 || (dev != 0xA && dev != 0x8 && dev != 0x9)) continue;
-        pri = dev == 0xA ? (conn == 2 ? 1 : 0) : dev == 0x8 ? 2 : 3;
-        if (pri >= best_pri) continue;
-        for (a = ws; a < ws + wc; a++) {                      /* কোন ADC এই পিনে পৌঁছায় */
-            uint32_t ac = param((int)a, P_WCAPS);
-            struct path p;
-            if (((ac >> 20) & 0xF) != 1 || (ac & (1u << 9))) continue;
-            memset(&p, 0, sizeof(p));
-            if (find_pin_from((int)a, (int)w, &p, 0)) {
-                best = (int)w; best_pri = pri; best_dev = dev; best_conn = conn; bp = p;
-                break;
-            }
-        }
+    uint32_t r;
+    if (j->trig) verb12(j->nid, V_SET_SENSE, 0);
+    r = verb12(j->nid, V_GET_SENSE, 0);
+    if (r == 0xFFFFFFFF) return -1;
+    return (int)(r >> 31);
+}
+
+/* ধাপ ৩৯ঙ: প্রার্থী এখন ব্যবহারযোগ্য — বিল্ট-ইন, জ্যাক চিনতে পারে না, বা জ্যাকে কিছু লাগানো */
+static int in_avail(const struct icand *c) { return !c->j.jack || !c->j.detect || c->j.present; }
+
+/* পছন্দের ক্রমে প্রথম ব্যবহারযোগ্য; কোনোটাই না হলে আগের মতো সবচেয়ে পছন্দেরটা */
+static int select_input(void)
+{
+    int i, best = -1, any = -1;
+    for (i = 0; i < n_icand; i++) {
+        if (any < 0 || icands[i].pri < icands[any].pri) any = i;
+        if (in_avail(&icands[i]) && (best < 0 || icands[i].pri < icands[best].pri)) best = i;
     }
-    if (best < 0) return;
+    return best >= 0 ? best : any;
+}
+
+/* রেকর্ডের পথ বসানো (ধাপ ৩৩ছ/৩৬স-এর কোড, ৩৯ঙ-এ probe_input থেকে আলাদা করা — জ্যাক বদলালে আবার ডাকা হয়) */
+static void apply_input(int ci)
+{
+    const struct icand *c = &icands[ci];
+    int best = c->j.nid, best_dev = c->j.dev, best_conn = c->conn;
+    const struct path *bpp = &c->p;
     {
         int k;
         uint32_t pc = param(best, P_PINCAPS), caps;
-        for (k = 0; k < bp.n; k++) {
-            int nid = bp.node[k];
+        for (k = 0; k < bpp->n; k++) {
+            int nid = bpp->node[k];
             int t;
             caps = param(nid, P_WCAPS);
             t = (int)((caps >> 20) & 0xF);
             verb12(nid, V_SET_POWER, 0);
-            if (k + 1 < bp.n) {
-                if (t == 1 || t == 3) verb12(nid, V_SET_SEL, bp.idx[k]);
+            if (k + 1 < bpp->n) {
+                if (t == 1 || t == 3) verb12(nid, V_SET_SEL, bpp->idx[k]);
                 if ((caps & (1u << 1)) && k == 0 && t == 1) amp_gain_in(nid, caps, 0, 1, 3);   /* ৩৬স: ADC +⅓ */
-                else if (caps & (1u << 1)) amp_unmute(nid, caps, 0, t == 2 ? bp.idx[k] : 0);
+                else if (caps & (1u << 1)) amp_unmute(nid, caps, 0, t == 2 ? bpp->idx[k] : 0);
             }
-            if (k > 0 && k + 1 < bp.n && (caps & (1u << 2))) amp_unmute(nid, caps, 1, 0);
+            if (k > 0 && k + 1 < bpp->n && (caps & (1u << 2))) amp_unmute(nid, caps, 1, 0);
         }
         caps = param(best, P_WCAPS);
         if (caps & (1u << 1)) {                               /* পিনের boost amp: ৩৬স — সবচেয়ে বেশি (আগে মাঝামাঝি; শব্দ কম আসত) */
@@ -468,7 +492,7 @@ static void probe_input(void)
             if (best_dev == 0xA) vref = (pc & (1u << 10)) ? 4 : (pc & (1u << 8)) ? 1 : 0;   /* 80% / 50% */
             verb12(best, V_SET_PINCTL, 0x20 | vref);
         }
-        H.adc = bp.node[0];
+        H.adc = bpp->node[0];
         H.in_pin = best;
         info.in_present = 1;
         {
@@ -479,8 +503,63 @@ static void probe_input(void)
             info.in_desc[l] = '\0';
         }
         kprintf("hda: record from pin 0x%x (%s) <- ADC 0x%x via %d node(s)\n", (unsigned)best,
-                in_name(best_dev, best_conn), (unsigned)H.adc, bp.n);
+                in_name(best_dev, best_conn), (unsigned)H.adc, bpp->n);
     }
+}
+
+/* পছন্দ: মাইক জ্যাক > বিল্ট-ইন মাইক > line in; যেকোনো analog ADC যেটা পিনে পৌঁছায়।
+ * ধাপ ৩৯ঙ: সবচেয়ে পছন্দের ৪টা প্রার্থী মনে রাখা (আগে শুধু একটা), জ্যাক খালি হলে পরেরটা */
+static void probe_input(void)
+{
+    uint32_t s = param(H.afg, P_SUBNODES), ws = (s >> 16) & 0xFF, wc = s & 0xFF, w, a;
+    int pri;
+    n_icand = 0;
+    in_cur = -1;
+    if (!H.sdi) return;
+    for (w = ws; w < ws + wc; w++) {
+        uint32_t caps = param((int)w, P_WCAPS), cfg, pc;
+        int dev, conn, slot;
+        if (((caps >> 20) & 0xF) != 4 || (caps & (1u << 9))) continue;
+        pc = param((int)w, P_PINCAPS);
+        if (!(pc & (1u << 5))) continue;                      /* ইনপুট পারে না */
+        cfg = verb12((int)w, V_GET_CONFIG, 0);
+        dev = (int)((cfg >> 20) & 0xF);
+        conn = (int)((cfg >> 30) & 3);
+        if (conn == 1 || (dev != 0xA && dev != 0x8 && dev != 0x9)) continue;
+        pri = dev == 0xA ? (conn == 2 ? 1 : 0) : dev == 0x8 ? 2 : 3;
+        slot = n_icand < MAX_ICAND ? n_icand : -1;           /* ভরা হলে সবচেয়ে কম পছন্দেরটার জায়গায় */
+        if (slot < 0) {
+            int k, worst = 0;
+            for (k = 1; k < n_icand; k++) if (icands[k].pri > icands[worst].pri) worst = k;
+            if (icands[worst].pri <= pri) continue;
+            slot = worst;
+        }
+        for (a = ws; a < ws + wc; a++) {                      /* কোন ADC এই পিনে পৌঁছায় */
+            uint32_t ac = param((int)a, P_WCAPS);
+            struct path p;
+            if (((ac >> 20) & 0xF) != 1 || (ac & (1u << 9))) continue;
+            memset(&p, 0, sizeof(p));
+            if (find_pin_from((int)a, (int)w, &p, 0)) {
+                struct icand *c = &icands[slot];
+                memset(c, 0, sizeof(*c));
+                c->j.nid = (int)w;
+                c->j.dev = dev;
+                c->j.jack = conn != 2;
+                c->j.detect = (pc & (1u << 2)) && !(cfg & (1u << 8));
+                c->j.trig = (pc & (1u << 3)) != 0;
+                c->j.present = 1;
+                if (c->j.jack && c->j.detect) c->j.present = pin_sense(&c->j) == 1;
+                c->pri = pri;
+                c->conn = conn;
+                c->p = p;
+                if (slot == n_icand) n_icand++;
+                break;
+            }
+        }
+    }
+    if (!n_icand) return;
+    in_cur = select_input();
+    apply_input(in_cur);
 }
 
 static int probe_codec(int cad)
@@ -497,6 +576,7 @@ static int probe_codec(int cad)
         if ((param((int)n, P_FGTYPE) & 0xFF) != 1) continue;   /* Audio Function Group */
         H.afg = (int)n;
         H.ndac = 0;
+        n_outp = 0;                                  /* ধাপ ৩৯ঙ */
         info.desc[0] = '\0';
         verb12(H.afg, V_SET_POWER, 0);
         delay_ms(10);
@@ -517,8 +597,21 @@ static int probe_codec(int cad)
             memset(&p, 0, sizeof(p));
             if (!find_dac((int)w, &p, 0)) continue;
             setup_path(&p, cfg, pc);
-            kprintf("hda: codec %d pin 0x%x (%s, %s) -> DAC 0x%x via %d node(s)\n", cad, (unsigned)w,
-                    devname[dev], conn == 2 ? "built in" : "jack", (unsigned)p.node[p.n - 1], p.n);
+            if (n_outp < MAX_PINS) {                 /* ধাপ ৩৯ঙ: জ্যাক চেনার জন্য মনে রাখা */
+                struct jpin *jp = &outp[n_outp++];
+                memset(jp, 0, sizeof(*jp));
+                jp->nid = (int)w;
+                jp->dev = dev;
+                jp->jack = conn != 2;
+                jp->detect = (pc & (1u << 2)) && !(cfg & (1u << 8));   /* presence detect, override নয় */
+                jp->trig = (pc & (1u << 3)) != 0;
+                jp->present = jp->jack && jp->detect ? pin_sense(jp) == 1 : 1;   /* বুটের অবস্থা (প্রথম poll-এ ভুল খবর নয়) */
+                jp->on = 1;
+                jp->ctl = (uint8_t)(0x40 | (dev == 2 ? 0x80 : 0));      /* setup_path-এর মতো */
+            }
+            kprintf("hda: codec %d pin 0x%x (%s, %s%s) -> DAC 0x%x via %d node(s)\n", cad, (unsigned)w,
+                    devname[dev], conn == 2 ? "built in" : "jack", (pc & (1u << 2)) && !(cfg & (1u << 8)) ? ", detects plugs" : "",
+                    (unsigned)p.node[p.n - 1], p.n);
             add_desc(devname[dev]);
             pins++;
         }
@@ -694,6 +787,7 @@ static unsigned frame_bytes(void);
 static void in_tick(uint64_t ticks);
 static volatile int in_running;
 static void hw_fill_locked(void);                /* ধাপ ৩৯ঘ */
+static void in_stop(void);                       /* ধাপ ৩৯ঙ: jack_poll */
 static int ps_active_locked(void);
 
 static void hda_tick(uint64_t ticks)
@@ -995,6 +1089,55 @@ static void hw_ensure_running(void)
     spin_unlock_irqrestore(&lk, f);
 }
 
+/* ---------- ধাপ ৩৯ঙ: জ্যাক দেখা (sndmix থেকে, প্রতি ৫০০ ms; dsp_mu ধরে ডাকো) ---------- */
+static void jack_poll(void)
+{
+    int i, hp = 0, det = 0, ni;
+    if (!info.present || !n_outp) return;
+    for (i = 0; i < n_outp; i++) {
+        struct jpin *j = &outp[i];
+        int pr;
+        if (!j->detect || !j->jack) continue;
+        pr = pin_sense(j);
+        if (pr < 0) continue;
+        if (pr != j->present) {
+            j->present = pr;
+            kprintf("hda: %s jack (pin 0x%x): %s\n", devname[j->dev], (unsigned)j->nid, pr ? "plugged in" : "pulled out");
+        }
+        if (j->dev == 2) { det = 1; if (pr) hp = 1; }
+    }
+    for (i = 0; i < n_outp; i++) {                   /* হেডফোন লাগানো → স্পিকার বন্ধ; line out যেমন ছিল */
+        struct jpin *j = &outp[i];
+        int want = j->dev == 1 ? !hp : 1;
+        if (want == j->on) continue;
+        verb12(j->nid, V_SET_PINCTL, want ? j->ctl : 0);
+        j->on = want;
+        kprintf("hda: speaker (pin 0x%x) %s\n", (unsigned)j->nid, want ? "on" : "off - headphones are plugged in");
+    }
+    hp_plugged = hp;
+    hp_detect = det;
+    for (i = 0; i < n_icand; i++) {                  /* রেকর্ড: জ্যাকে মাইক লাগানো / খোলা */
+        struct icand *c = &icands[i];
+        int pr;
+        if (!c->j.jack || !c->j.detect) continue;
+        pr = pin_sense(&c->j);
+        if (pr >= 0 && pr != c->j.present) {
+            c->j.present = pr;
+            kprintf("hda: %s (pin 0x%x): %s\n", in_name(c->j.dev, c->conn), (unsigned)c->j.nid, pr ? "plugged in" : "pulled out");
+        }
+    }
+    ni = select_input();
+    if (ni >= 0 && ni != in_cur) {
+        uint64_t f;
+        if (in_running) in_stop();                   /* পরের read নতুন পথে আবার শুরু করে */
+        f = spin_lock_irqsave(&lk);
+        info.in_desc[0] = '\0';
+        spin_unlock_irqrestore(&lk, f);
+        in_cur = ni;
+        apply_input(ni);
+    }
+}
+
 /* ---------- USB/Bluetooth-এ মেশানো: "sndmix" kernel thread (BKL ধরে চলে) ---------- */
 #define USB_CHUNK 480                            /* ১০ ms @ 48 kHz */
 static int sndmix_main(void *arg)
@@ -1004,6 +1147,12 @@ static int sndmix_main(void *arg)
     for (;;) {
         uint64_t f;
         int act;
+        if (info.present && n_outp && timer_uptime_ms() - jack_last >= 500) {   /* ধাপ ৩৯ঙ: জ্যাক */
+            jack_last = timer_uptime_ms();
+            kmutex_lock(&dsp_mu);
+            jack_poll();
+            kmutex_unlock(&dsp_mu);
+        }
         usb_route = uaudio_out_active();
         if (!usb_route) {
             if (info.present && !running) {          /* প্রোগ্রাম শেষ অথচ শব্দ বাকি (যেমন USB খুলে নেওয়া হলো) */
@@ -1460,7 +1609,8 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
             else if (nr == MIXER_STEREODEVS) v = (1 << MIX_VOLUME) | (1 << MIX_PCM);
             else if (nr == MIXER_RECMASK || nr == 0xFF) v = info.in_present || uaudio_mic_present() ? (1 << 7) : 0;   /* RECMASK, RECSRC */
             else if (nr == MIXER_CAPS) v = 0;
-            else if (nr == 0xF0) v = (uaudio_mic_present() ? 1 : 0) | (uaudio_out_active() ? 2 : 0);   /* ধাপ ৩৪চ: rozOS — USB মাইক/স্পিকার আছে কিনা (tray) */
+            else if (nr == 0xF0) v = (uaudio_mic_present() ? 1 : 0) | (uaudio_out_active() ? 2 : 0)    /* ধাপ ৩৪চ: rozOS — USB মাইক/স্পিকার আছে কিনা (tray) */
+                                   | (hp_plugged ? 4 : 0) | (hp_detect ? 8 : 0);                    /* ধাপ ৩৯ঙ: হেডফোন লাগানো / জ্যাক চেনে */
             else return -EINVAL;
             return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
         }
@@ -1738,6 +1888,7 @@ int hda_init(void)
             devfs_register("mixer", mixer_rw, mixer_w, NULL);
         }
         timer_add_tick_hook(hda_tick);
+        mix_thread_ensure();                         /* ধাপ ৩৯ঙ: জ্যাক দেখা বুট থেকেই (বাজানো ছাড়াও) */
     }
     return info.present;
 }
@@ -1769,6 +1920,15 @@ void hda_dump(void)
             info.present ? (running ? "running" : "idle") : "not found", rate,
             (unsigned long long)(lead_bytes() * 1000 / ((uint64_t)rate * frame_bytes())),
             (unsigned long long)underruns, (unsigned long long)max_gap_ms);
+    for (i = 0; i < n_outp; i++)                     /* ধাপ ৩৯ঙ: আউটপুট পিন আর জ্যাক */
+        kprintf("  output pin 0x%x %s (%s): %s, %s\n", (unsigned)outp[i].nid, devname[outp[i].dev],
+                outp[i].jack ? "jack" : "built in",
+                !outp[i].detect || !outp[i].jack ? "always on (no plug detection)" : outp[i].present ? "plugged in" : "empty",
+                outp[i].on ? "on" : "off");
+    for (i = 0; i < n_icand; i++)
+        kprintf("  input pin 0x%x %s: %s%s\n", (unsigned)icands[i].j.nid, in_name(icands[i].j.dev, icands[i].conn),
+                !icands[i].j.detect || !icands[i].j.jack ? "no plug detection" : icands[i].j.present ? "plugged in" : "empty",
+                i == in_cur ? " - recording uses it" : "");
     f = spin_lock_irqsave(&lk);
     for (i = 0; i < MAX_PS; i++) {
         struct pstream *s = &ps[i];

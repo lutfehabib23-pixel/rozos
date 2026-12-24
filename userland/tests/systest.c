@@ -2630,6 +2630,18 @@ static void test_phase39d_mix(void)
     }
 }
 
+static int file_has(const char *path, const char *a, const char *b);   /* ধাপ ৩৯ঙ: নিচে সংজ্ঞা */
+
+/* ধাপ ৩৯ঙ: জ্যাক চেনা — উৎসে আছে, help-এ লেখা, kmon sound-এ দেখায় (QEMU-র codec জ্যাক বদলায় না) */
+static void test_phase39e_jack(void)
+{
+    check(bin_has("/usr/src/rozos/kernel/drivers/sound/hda.c", "jack_poll") &&
+          bin_has("/usr/src/rozos/kernel/drivers/sound/hda.c", "V_GET_SENSE"),
+          "sound: headphone jack detection is in the driver (jack_poll, Get Pin Sense)");
+    check(file_has("/usr/share/help/sound.txt", "Headphones (0.39.4+)", "speakers turn off"),
+          "sound: `help sound` explains headphone jack detection");
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -2709,6 +2721,7 @@ static void test_phase39a_ent(void);
 static void test_phase39b_sign(void);
 static void test_phase39c_rtl8125(void);
 static void test_phase39d_mix(void);
+static void test_phase39e_jack(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -2761,9 +2774,9 @@ static void test_phase34f(void)
           "ai docs: rozos-for-system-ai.txt has the prompt and the current rozui.h");
     check(access("/usr/share/doc/rozos/rozos-for-ai.txt", F_OK) != 0, "ai docs: old rozos-for-ai.txt is gone");
     m = open("/dev/mixer", O_RDONLY);
-    ok = m < 0 || (ioctl(m, 0x80044DF0, &v) == 0 && v >= 0 && v <= 3);
+    ok = m < 0 || (ioctl(m, 0x80044DF0, &v) == 0 && v >= 0 && v <= 15);   /* ৩৯ঙ: bit2/3 = হেডফোন */
     if (m >= 0) close(m);
-    check(ok, "mixer: rozOS query 0xF0 (USB mic / USB speaker) answers 0..3");
+    check(ok, "mixer: rozOS query 0xF0 (USB mic / USB speaker / headphones) answers 0..15");
 }
 
 static void test_phase34e6(void)
@@ -3207,6 +3220,7 @@ static void test_phase38s(void)
     test_phase39b_sign();                        /* ধাপ ৩৯খ: আপডেট/প্যাকেজ তালিকার Ed25519 স্বাক্ষর */
     test_phase39c_rtl8125();                     /* ধাপ ৩৯গ: RTL8125 (2.5G) */
     test_phase39d_mix();                         /* ধাপ ৩৯ঘ: একসাথে একাধিক প্রোগ্রামের শব্দ */
+    test_phase39e_jack();                        /* ধাপ ৩৯ঙ: জ্যাক চেনা */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */
