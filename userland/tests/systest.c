@@ -2664,6 +2664,9 @@ static void test_phase39g_rollback(void)
     check(file_has("/usr/share/help/rozupdate.txt", "Going back to the previous version", "rozupdate --rollback"),
           "rollback: `help rozupdate` explains going back");
     check(access("/.rozprevious/.ROLLBACK-NOW", F_OK) != 0, "rollback: no going back is pending");
+    check(bin_has("/bin/init", "going on with the update that stopped half way") &&
+          bin_has("/bin/init", "finishing going back after the power went off") && access("/.rozprevious-old", F_OK) != 0,
+          "rollback: a power cut while installing or going back is finished at the next start (0.39.9)");
 }
 
 /* ধাপ ৩৯জ: SMEP/SMAP — উৎস; CPU-তে SMAP থাকলেও systest-এর সব কাজ copy-রুটিনের বাইরে ইউজারের মেমরি ছোঁয় না

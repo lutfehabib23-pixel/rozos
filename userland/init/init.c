@@ -218,6 +218,9 @@ static int upg_keep(const char *p)
 #define PREV_ADDED   PREV_DIR "/.added"           /* আপডেটে নতুন আসা ফাইল — ফেরার সময় মোছা */
 #define PREV_TRIAL   PREV_DIR "/.TRIAL"           /* আপডেটের পরে চালুর চেষ্টা (৬০ s টিকলে মোছে) */
 #define PREV_NOW     PREV_DIR "/.ROLLBACK-NOW"    /* rozupdate --rollback: পরের চালুতে ফেরা */
+#define PREV_APPLYING PREV_DIR "/.APPLYING"       /* ৩৯ঞ: আপডেট বসানো চলছে — মাঝে বিদ্যুৎ গেলে পরের চালুতে রেখে বাকিটা */
+#define PREV_ROLLING PREV_DIR "/.ROLLING"         /* ৩৯ঞ: ফেরা চলছে — মাঝে থামলে পরের চালুতে শেষ করা */
+#define PREV_OLD     "/.rozprevious-old"          /* ৩৯ঞ: মোছার আগে এক rename-এ এখানে; বুটে থাকলে মোছা */
 #define UPG_NOPREV   UPG_DIR "/.NO-PREVIOUS"      /* rozinstall: জায়গা কম — আগেরটা রাখা নয় */
 #define RB_DIR       "/var/lib/rozupdate"
 #define RB_FAILED    RB_DIR "/failed-build"       /* rozupdate এই build আর দেখায় না */
@@ -489,8 +492,28 @@ static void obsolete_cleanup(void)
     if (removed) { printf("init: removed %ld old system files that the new version no longer has\n", removed); fflush(stdout); }
 }
 
+/* ৩৯ঞ: /.rozprevious সরানো — আগে এক rename-এ /.rozprevious-old (মাঝে থামলে আধা-মোছা ফোল্ডার আসলটার সাথে মেশে না) */
+static void prev_drop(void)
+{
+    rm_tree(PREV_OLD);
+    if (rename(PREV_DIR, PREV_OLD) == 0) rm_tree(PREV_OLD);
+    else rm_tree(PREV_DIR);
+}
+
+/* ৩৯ঞ: /.rozprevious-এ এই একই আপডেটের বসানো মাঝপথে থেমেছিল কিনা (.APPLYING-এ আপডেটের বিবরণ) */
+static int same_update(const char *what)
+{
+    char b[200] = "";
+    FILE *f = fopen(PREV_APPLYING, "r");
+    if (!f) return 0;
+    if (fgets(b, sizeof(b), f)) b[strcspn(b, "\n")] = 0;
+    fclose(f);
+    return !strcmp(b, what);
+}
+
 static void apply_upgrade(char **argv)
 {
+    int resumed = 0;                                 /* ৩৯ঞ */
     char what[200] = "";
     FILE *f;
     if (access(UPG_READY, F_OK) != 0) return;        /* চিহ্ন নেই = আপডেট নেই বা অর্ধেক কপি (বসানো নয়) */
@@ -501,21 +524,31 @@ static void apply_upgrade(char **argv)
     printf("\ninit: installing the update%s%s - do not switch off\n", what[0] ? ": " : "", what);
     fflush(stdout);
     if (access(UPG_NOPREV, F_OK) == 0) {             /* ধাপ ৩৯ছ: জায়গা কম — আগেরটা রাখা নয় (পুরোনো রাখাটাও আর মেলে না) */
-        rm_tree(PREV_DIR);
-        unlink(UPG_NOPREV);
+        prev_drop();                                 /* ৩৯ঞ: চিহ্ন (UPG_NOPREV) শেষে মোছে — মাঝে থামলেও আবার একই */
         printf("init: not enough room to keep the previous version - this update cannot be undone\n");
+    } else if (access(PREV_INFO, F_OK) == 0 && same_update(what)) {
+        /* ৩৯ঞ: আগের চালুতে বসানোর মাঝে থেমেছিল — যা রাখা হয়েছে তা রেখে বাকিটা (আগে সব মুছে নতুন করত:
+         * ততক্ষণে বদলানো পুরোনো ফাইল হারাত, আর পুরো ফেরা যেত না) */
+        resumed = 1;
+        prev_added = fopen(PREV_ADDED, "a");
+        prev_on = 1;
+        printf("init: going on with the update that stopped half way - the previous version stays kept\n");
     } else {
         struct utsname u;
         FILE *pi;
-        rm_tree(PREV_DIR);                           /* শুধু শেষ একটা সংস্করণ */
+        prev_drop();                                 /* শুধু শেষ একটা সংস্করণ */
         if (mkdir(PREV_DIR, 0700) == 0 && (pi = fopen(PREV_INFO, "w"))) {
             fprintf(pi, "%s\n%s\n", uname(&u) == 0 ? u.release : "?", what);
             fclose(pi);
+            if ((pi = fopen(PREV_APPLYING, "w"))) { fprintf(pi, "%s\n", what); fclose(pi); }   /* ৩৯ঞ: কোন আপডেট */
+            sync();
             prev_added = fopen(PREV_ADDED, "w");
             prev_on = 1;
         }
     }
-    if (rename(FL_NEW, FL_OLD) != 0) {               /* ধাপ ৩৬ঢ: আগের ফাইল-তালিকা — obsolete_cleanup মেলায় */
+    if (resumed && access(FL_OLD, F_OK) == 0) {
+        /* ৩৯ঞ: আগের তালিকা আগেই সরানো (আর PREV-এ কপি) — আবার rename করলে নতুনটা দিয়ে চাপা পড়ত */
+    } else if (rename(FL_NEW, FL_OLD) != 0) {        /* ধাপ ৩৬ঢ: আগের ফাইল-তালিকা — obsolete_cleanup মেলায় */
         FILE *o = fopen(FL_OLD, "w");                /* না থাকলে খালি = পুরোনো সংস্করণ (শুধু obsolete.list) */
         if (o) fclose(o);
     } else if (prev_on) {                            /* ৩৯ছ: ফেরার সময় আগের তালিকাও ফিরবে */
@@ -530,9 +563,12 @@ static void apply_upgrade(char **argv)
         if (prev_added) fclose(prev_added);
         prev_added = NULL;
         if ((tf = fopen(PREV_TRIAL, "w"))) { fputs("0\n", tf); fclose(tf); }
+        sync();
         printf("\rinit: the previous version is kept (%ld files, %ld new) - it can be undone\n", prev_saved, prev_new);
     }
+    unlink(UPG_NOPREV);                              /* ৩৯ঞ: এখানে (আগে শুরুতেই মুছত) */
     unlink(UPG_READY);
+    if (prev_on) { sync(); unlink(PREV_APPLYING); }  /* ৩৯ঞ: READY-র পরে — মাঝে থামলেও "নতুন আপডেট" ভেবে ব্যাকআপ মোছা নয় */
     {
         static const char *const skip[] = { "dev", "tmp", "mnt", "boot", "proc", NULL };
         int i;
@@ -631,6 +667,7 @@ static void rollback_now(const char *why, int restart, int text)
     }
     printf("\ninit: going back to the previous rozOS (%s): %s - do not switch off\n", oldrel, why);
     fflush(stdout);
+    if ((f = fopen(PREV_ROLLING, "w"))) { fprintf(f, "%s\n", why); fclose(f); sync(); }   /* ৩৯ঞ: মাঝে থামলে পরের চালুতে শেষ */
     if ((f = fopen(PREV_ADDED, "r"))) {               /* ১. আপডেটে নতুন আসা ফাইল মোছা */
         while (fgets(line, sizeof(line), f)) {
             line[strcspn(line, "\n")] = 0;
@@ -664,7 +701,7 @@ static void rollback_now(const char *why, int restart, int text)
     mkdir(RB_DIR, 0755);
     if (failed > 0 && (f = fopen(RB_FAILED, "w"))) { fprintf(f, "%ld\n", failed); fclose(f); }   /* ৪. আর দেখানো নয় */
     if ((f = fopen(RB_MSG, "w"))) { fprintf(f, "%s\n%s\n", oldrel, why); fclose(f); }
-    rm_tree(PREV_DIR);
+    prev_drop();                                     /* ৩৯ঞ: এক rename-এ সরিয়ে মোছা (ROLLING, ROLLBACK-NOW সহ) */
     sync();
     printf("\rinit: rozOS went back to %s (%ld files)%s\n", oldrel, restored,
            restore_bad ? " - some files could not be put back" : "");
@@ -720,12 +757,16 @@ int main(int argc, char **argv)
     }
     {   /* ধাপ ৩৯ছ: বুট মেনুর "previous version" (kernel "rollback") বা rozupdate --rollback */
         int menu = argc > 1 && !strcmp(argv[1], "rollback");
-        if (menu || access(PREV_NOW, F_OK) == 0) {
-            unlink(PREV_NOW);
-            if (access(PREV_INFO, F_OK) == 0)
-                rollback_now(menu ? "chosen in the boot menu" : "asked for (rozupdate --rollback)", !menu, 0);
-            else
+        int rolling = access(PREV_ROLLING, F_OK) == 0;   /* ৩৯ঞ: আগের চালুতে ফেরার মাঝে থেমেছিল */
+        rm_tree(PREV_OLD);                           /* ৩৯ঞ: আগের মোছা মাঝপথে থেমেছিল */
+        if (menu || rolling || access(PREV_NOW, F_OK) == 0) {
+            if (access(PREV_INFO, F_OK) == 0)        /* ৩৯ঞ: চিহ্ন শেষে prev_drop-এ মোছে (আগে শুরুতেই) */
+                rollback_now(rolling ? "finishing going back after the power went off" :
+                             menu ? "chosen in the boot menu" : "asked for (rozupdate --rollback)", !menu, 0);
+            else {
+                unlink(PREV_NOW);
                 printf("init: no previous version is kept - starting normally\n");
+            }
         }
     }
     apply_upgrade(argv);                         /* ধাপ ৩৬ড: সবার আগে */

@@ -30,7 +30,11 @@ By hand:
   boot menu: "rozOS previous version" - when even the kernel does not start
 If the kernel stops with KERNEL PANIC after an update, the screen says to
 restart and choose "rozOS previous version". /home, your settings and
-packages are never touched. The first update after 0.39.6 is installed by
+packages are never touched. If the power goes off while an update is put
+in place, or while rozOS goes back, the next start finishes it and the
+previous version stays complete (0.39.9; before, an update stopped half
+way lost the old copies of the files it had already replaced).
+The first update after 0.39.6 is installed by
 the older version, so the "keep the previous version" part starts with the
 update after that.
 
