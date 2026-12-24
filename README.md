@@ -100,7 +100,7 @@ Other targets:
 | `make disk-reset` | recreate the disk image from scratch (**erases** files you made inside rozOS) |
 | `make clean` | remove build output |
 
-KVM is off by default (see *Known issues*). Turn it on with `make run KVM=1`. Memory is set with `QEMU_MEM=2G`.
+KVM is used automatically when `/dev/kvm` can be used (WSL2: `sudo usermod -aG kvm $USER`, then `wsl --shutdown`); `make run KVM=0` turns it off, `KVM=1` forces it. Memory is set with `QEMU_MEM=2G`.
 
 ### On a real PC
 Write `rozos.iso` to a USB pen drive **as a raw image** (balenaEtcher, or Rufus in "DD image" mode), turn Secure Boot off, and boot from the stick. The first boot prepares the persistence area (this takes a while once); after that your files are kept. See `help real-hardware` and `help persistence`.
@@ -185,7 +185,6 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - **Drivers:** more Wi-Fi chips (5 GHz, PCIe cards; USB dongles with the RTL8188EU chip work), testing the 2.5G RTL8125 driver (phase 39c) on real cards and Intel 2.5G (I225/I226), NTFS compressed files (USB hubs work since phase 34a).
 - **Desktop:** Bengali in the terminal and `edit`, more icons (`/usr/share/icons`, see `help icons`).
 - **libc:** `posix_spawn`, per-thread signal masks (shared libraries are done: `/lib/ld-rozos.so`, phase 38s).
-- **Bug:** under KVM, the in-OS kernel build hit a #GP at `iretq` (error 0x18). It is caught and logged with every core's GDT/TSS (phase 36y) - help find the root cause with `make run KVM=1`.
 - **Hardware testing:** boot the ISO on your PC and report what happens (`rozlog` collects the logs onto a USB stick).
 
 **How to contribute**
@@ -204,7 +203,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 ---
 
 ## Known issues
-- KVM: an `iretq` #GP fault was seen during the in-OS kernel build. It is caught and logged (and a damaged GDT is repaired) instead of panicking. Since phase 36y every core has its own GDT/TSS page and the first fault prints all of them; with KVM (4 cores) the tables stay correct, but KVM stays off by default until several in-OS kernel builds under KVM are confirmed. (A similar fault on AMD CPUs was found and fixed in phase 19k.)
+- Fixed: the old KVM `iretq` #GP (error 0x18) during the in-OS kernel build came from AMD's `sysret` not setting the RPL of SS (fixed in phase 19k). Five in-OS kernel builds in a row under KVM on a Ryzen (4 cores) passed, so KVM is on by default again. If the fault ever comes back it is still caught and logged with every core's GDT/TSS (phase 36y), and only that program ends.
 - Process priority (phase 37u) has three classes (high/normal/low, from `nice`); it is not a full weighted scheduler yet. The boot-time ext2 check after a bad shutdown only fixes free-space counts and marks used blocks; it is not a full e2fsck (it never frees anything). The crash log needs /var/log on an ext2 SATA or NVMe disk.
 - Programs run on all CPU cores, and the kernel's own work runs on any core too, but under one Big Kernel Lock (one thread in the kernel at a time, except a few paths with their own locks), so programs that mostly call the kernel (file copy) are not faster with more cores (`help smp`).
 - Sound plays and records through the HD Audio driver (also in rozplay, ffplay and SDL programs). Several programs can record at once and, since phase 39d, play at once (mixed in the kernel); there is no HDMI sound yet.

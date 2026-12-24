@@ -77,10 +77,10 @@ QEMU        ?= qemu-system-x86_64
 # ধাপ ১২ক: ডিফল্ট 1 GiB (বেশি চাইলে: make run-serial QEMU_MEM=2G)
 QEMU_MEM    ?= 1G
 # ধাপ ১২ক: KVM (TCG emulation-এর চেয়ে অনেক গুণ দ্রুত; WSL2-তে: sudo usermod -aG kvm $USER,
-# তারপর wsl --shutdown)। ধাপ ১৩: ডিফল্ট বন্ধ — KVM-এ rozOS-এর ভেতরে kernel বিল্ড করলে একটা
-# জানা #GP crash আছে (claude/rozos-phase12a.md "Known issue"), ঠিক না হওয়া পর্যন্ত।
-# চালু করতে: make run-serial KVM=1   (KVM=auto: /dev/kvm ব্যবহারযোগ্য হলে চালু)
-KVM         ?= 0
+# তারপর wsl --shutdown)। ধাপ ১৩-এ ডিফল্ট বন্ধ ছিল (KVM-এ ভেতরের kernel বিল্ডে iretq #GP 0x18); কারণ AMD-র
+# sysret SS-এ RPL না বসানো, ধাপ ১৯ট-এ ঠিক — ২০২৬-১২-২৫ Ryzen-এ KVM, ৪ কোরে পরপর ৫ বিল্ড ঠিক। তাই ডিফল্ট auto:
+# /dev/kvm ব্যবহারযোগ্য হলে চালু, নইলে TCG। জোর করে: make run KVM=1 / KVM=0
+KVM         ?= auto
 ifeq ($(KVM),auto)
 override KVM := $(shell [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo 1 || echo 0)
 endif

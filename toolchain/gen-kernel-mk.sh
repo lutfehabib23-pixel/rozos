@@ -66,7 +66,7 @@ build/rozos.elf: $(OBJS) $(LIBS) objs.list
 	@echo "kernel ready: /usr/src/rozos/build/rozos.elf  (install: kinstall, then reboot)"
 
 clean:
-	rm -r build
+	rm -rf build
 
 $(OBJS): $(HDRS)
 

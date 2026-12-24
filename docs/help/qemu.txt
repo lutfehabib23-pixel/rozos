@@ -31,15 +31,17 @@ tools/qemu-test.log. See [[rozbench]].
 Without KVM, QEMU imitates every CPU instruction in software - building
 the kernel inside rozOS ([[kernel-build]]) is then slow. With KVM the
 real CPU runs rozOS and it is many times faster.
-Since phase 13 KVM is OFF by default: building the kernel inside rozOS
-under KVM crashed (#GP in interrupt return). Phase 15a: that fault no
-longer stops the kernel - it prints "[kernel] iretq to user failed"
-with the details, repairs the GDT if it was damaged, otherwise only the
-one program ends. Please try `make run KVM=1`, build the kernel, and
-report those lines. kmon's `gdtcheck` shows the repair working.
-  `make run-serial KVM=1`      fast; fine for the shell, edit, graphics
-  `make run-serial KVM=auto`   on when /dev/kvm can be used
-  `make run-serial`            no KVM (safe for kernel builds)
+KVM is ON by default when /dev/kvm can be used (KVM=auto). From phase
+13 it was off: building the kernel inside rozOS under KVM hit a #GP in
+interrupt return (error 0x18). The cause was AMD's sysret, which does
+not set the RPL of SS; phase 19k fixed it (STAR MSR). Five in-OS kernel
+builds in a row under KVM on a Ryzen (4 cores) passed, so it is on again.
+If "[kernel] iretq to user failed" ever comes, the kernel still keeps
+running (only that program ends) - please report those lines.
+kmon's `gdtcheck` shows the GDT repair working.
+  `make run-serial`            KVM when /dev/kvm can be used, else TCG
+  `make run-serial KVM=1`      always KVM
+  `make run-serial KVM=0`      no KVM (TCG; `make debug` never uses KVM)
 The first lines say "KVM (fast)" or "TCG emulation".
 
 == USB (phase 15b) ==
