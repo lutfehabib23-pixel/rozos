@@ -34,8 +34,13 @@ lines show where.
 Works: the screen (UEFI framebuffer), keyboard and mouse (USB or PS/2),
 SATA and NVMe disks (read-only), USB pen drives, wired network on
 Realtek RTL8111/8168 or Intel e1000 cards (phase 22; `kmon` then `nic`
-if it does not work - see [[network]]). Not yet: sound, Wi-Fi, more
-than one CPU core (all run on one). With the DD (Rufus "DD Image")
+if it does not work - see [[network]]). Since then also: every CPU
+core ([[smp]]), sound - HD Audio jacks, USB and Bluetooth speakers and
+headphones, several programs at once, headphone jack detection
+([[sound]]), Wi-Fi with USB dongles that have the RTL8188EU chip
+([[wifi]]), Bluetooth ([[bluetooth]]) and 2.5G RTL8125 network cards
+(0.39.2, not yet tested on a real card). Not yet: HDMI sound, Wi-Fi on
+PCIe cards or 5 GHz. With the DD (Rufus "DD Image")
 pen drive everything is kept since phase 24b - see [[persistence]];
 with the FAT32 copy (`make usb`) it all runs from memory and changes
 are lost at power off - save to the pen drive (/mnt/usb).
