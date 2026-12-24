@@ -2770,6 +2770,18 @@ static void test_phase39k_ssp(void)
           "stack protector: libc.a and libc.so have __stack_chk_guard / __stack_chk_fail (tcc and gcc programs link)");
 }
 
+/* ধাপ ৪০ক: mesa প্যাকেজ বসানো থাকলে — glshader --test: OpenGL 3.3 core context, GLSL শেডার, ত্রুটি নেই */
+static void test_phase40a_mesa(void)
+{
+    char out[512];
+    int st = -1;
+    char *const gs[] = { "/usr/bin/glshader", "--test", "3", NULL };
+    if (access("/usr/bin/glshader", X_OK) != 0) return;   /* প্যাকেজ নেই — পরীক্ষা নয় */
+    run_capture(gs, out, sizeof(out), &st);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && strstr(out, "Core Profile) Mesa") && strstr(out, "softpipe") &&
+          strstr(out, "error 0x0"), "mesa: glshader draws with OpenGL 3.3 core and GLSL shaders (Mesa softpipe)");
+}
+
 /* ধাপ ৩৯ঠ: ফায়ারওয়াল — /dev/firewall-এর নিয়ম আর সিদ্ধান্ত ("check"), নিজের পোর্ট 40999 দিয়ে; শেষে আগের অবস্থা */
 static int fw_read(char *b, size_t n)
 {
@@ -2922,6 +2934,7 @@ static void test_phase39h_smap(void);
 static void test_phase39i_aslr(void);
 static void test_phase39k_ssp(void);
 static void test_phase39l_fw(void);
+static void test_phase40a_mesa(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -3441,6 +3454,7 @@ static void test_phase38s(void)
     test_phase39i_aslr();                        /* ধাপ ৩৯ঝ: ASLR + stack protector */
     test_phase39k_ssp();                         /* ধাপ ৩৯ট: প্রোগ্রামের stack protector */
     test_phase39l_fw();                          /* ধাপ ৩৯ঠ: ফায়ারওয়াল */
+    test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

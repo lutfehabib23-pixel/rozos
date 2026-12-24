@@ -37,7 +37,8 @@ Install: `rozpkg install tinygl`  (with `rozpkg install sdl3` 3.4.8-2 or newer)
   - window resize; SDL_GL_GetProcAddress
 
 == Limits ==
-  - only OpenGL 1.x: no shaders (GLSL), no OpenGL 2/3 programs
+  - only OpenGL 1.x: no shaders (GLSL), no OpenGL 2/3 programs - for those
+    install Mesa (`rozpkg install mesa`, -lOSMesa; see help mesa)
   - one OpenGL context per program
   - textures become 256x256 inside, without alpha (RGB) and without
     mipmaps; no fog, scissor, stencil, alpha test, line width;
@@ -47,4 +48,4 @@ Install: `rozpkg install tinygl`  (with `rozpkg install sdl3` 3.4.8-2 or newer)
   - TinyGL prints a warning for things it does not know (each at most
     3 times); export ROZGL_QUIET=1 hides them
 
-See also: help sdl, help gcc
+See also: help sdl, help gcc, help mesa

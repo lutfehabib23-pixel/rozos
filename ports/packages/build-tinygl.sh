@@ -18,7 +18,7 @@ set -euo pipefail
 VERSION=1.0
 COMMIT=36a7987e7bebfda19615ea33341b1cc0ff9c3b13          # C-Chads/tinygl main, 2023-11-04
 URL=https://github.com/C-Chads/tinygl.git
-PKGVER=$VERSION-1
+PKGVER=$VERSION-2                # ধাপ ৪০ক: help opengl-এ Mesa-র কথা। আগে: $VERSION-1
 SRC=ports/packages/src/tinygl-$VERSION
 WORK=build/packages/tinygl
 SDLROOT=build/packages/sdl3/root

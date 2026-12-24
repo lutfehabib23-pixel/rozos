@@ -12,7 +12,10 @@
   - OpenGL 1.x (ধাপ ৩৭জ): TinyGL দিয়ে CPU-তে আঁকা (tinygl প্যাকেজ, লিংকে -lGL)। TinyGL-এর
     জোড়া (rozgl_*) এখানে weak — libGL ছাড়া লিংক করা SDL প্রোগ্রাম আগের মতোই চলে, শুধু
     SDL_GL_CreateContext তখন বলে "-lGL দিন"। SwapWindow = TinyGL-এর ছবি জানালায় কপি + present।
-  এখনো নেই: Vulkan, OpenGL 2+/শেডার, একাধিক জানালা, জানালা সরানো/পূর্ণপর্দা বদলানো।
+  - OpenGL 2+/GLSL শেডার (ধাপ ৪০ক): Mesa (mesa প্যাকেজ, -lOSMesa — softpipe, CPU-তে)। জোড়া rozmesa_*
+    (libOSMesa.a-র rozmesa.c) একইভাবে weak; থাকলে Mesa আগে, না থাকলে TinyGL। SDL_GL_CONTEXT_MAJOR/MINOR_VERSION
+    আর PROFILE_CORE Mesa-কে যায়।
+  এখনো নেই: Vulkan, একাধিক জানালা, জানালা সরানো/পূর্ণপর্দা বদলানো।
 */
 #include "SDL_internal.h"
 
@@ -34,7 +37,8 @@
 #define ROZOSVID_DRIVER_NAME "rozos"
 
 static SDL_Window *roz_window;      /* একমাত্র জানালা */
-static void *roz_gl;                /* TinyGL context (একটাই) */
+static void *roz_gl;                /* TinyGL বা Mesa-র context (একটাই) */
+static bool roz_gl_mesa;            /* ধাপ ৪০ক: roz_gl Mesa-র (rozmesa_*), নইলে TinyGL-এর */
 
 /* TinyGL-এর জোড়া (libGL.a-র rozgl.c) — weak: libGL লিংক না হলে NULL */
 extern void *rozgl_create(int w, int h) __attribute__((weak));
@@ -42,6 +46,13 @@ extern int rozgl_resize(void *ctx, int w, int h) __attribute__((weak));
 extern void rozgl_copy(void *ctx, unsigned int *dst, int stride, int w, int h) __attribute__((weak));
 extern void rozgl_destroy(void *ctx) __attribute__((weak));
 extern void *rozgl_proc(const char *name) __attribute__((weak));
+/* ধাপ ৪০ক: Mesa-র জোড়া (libOSMesa.a-র rozmesa.c) — weak: -lOSMesa না থাকলে NULL */
+extern void *rozmesa_create(int w, int h, int major, int minor, int core) __attribute__((weak));
+extern int rozmesa_resize(void *ctx, int w, int h) __attribute__((weak));
+extern void rozmesa_copy(void *ctx, unsigned int *dst, int stride, int w, int h) __attribute__((weak));
+extern void rozmesa_destroy(void *ctx) __attribute__((weak));
+extern void *rozmesa_proc(const char *name) __attribute__((weak));
+#define ROZ_GL_MISSING "rozos: OpenGL needs Mesa (rozpkg install mesa, link with -lOSMesa) or TinyGL (rozpkg install tinygl, -lGL)"
 static bool roz_raw;                /* কাঁচা কী-ঘটনা পাওয়া যায় */
 static int roz_last_buttons;
 
@@ -170,7 +181,8 @@ static void roz_handle(const gfx_event *e)
         else SDL_SendQuit();
         break;
     case GFX_EV_RESIZE:
-        if (roz_gl && rozgl_resize) rozgl_resize(roz_gl, e->x, e->y);   /* OpenGL-এর ছবিও নতুন মাপে */
+        if (roz_gl && roz_gl_mesa && rozmesa_resize) rozmesa_resize(roz_gl, e->x, e->y);   /* ধাপ ৪০ক */
+        else if (roz_gl && rozgl_resize) rozgl_resize(roz_gl, e->x, e->y);   /* OpenGL-এর ছবিও নতুন মাপে */
         if (w) SDL_SendWindowEvent(w, SDL_EVENT_WINDOW_RESIZED, e->x, e->y);
         break;
     case GFX_EV_FOCUS:
@@ -273,6 +285,7 @@ static bool ROZOS_SetWindowPosition(SDL_VideoDevice *_this, SDL_Window *window)
 static void ROZOS_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     if (window != roz_window) return;
+    if (roz_gl && roz_gl_mesa && rozmesa_destroy) { rozmesa_destroy(roz_gl); roz_gl = NULL; }   /* ধাপ ৪০ক */
     if (roz_gl && rozgl_destroy) { rozgl_destroy(roz_gl); roz_gl = NULL; }
     gfx_quit();
     roz_window = NULL;
@@ -281,14 +294,16 @@ static void ROZOS_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 /* ---------- OpenGL (TinyGL) — ধাপ ৩৭জ ---------- */
 static bool ROZOS_GL_LoadLibrary(SDL_VideoDevice *_this, const char *path)
 {
-    (void)path;   /* rozOS-এ dlopen নেই — TinyGL প্রোগ্রামের ভেতরেই (libGL.a) */
+    (void)path;   /* rozOS-এ dlopen নেই — TinyGL (libGL.a) বা Mesa (libOSMesa.a) প্রোগ্রামের ভেতরেই */
+    if (rozmesa_create && rozmesa_proc) return true;   /* ধাপ ৪০ক */
     if (!rozgl_create || !rozgl_proc)
-        return SDL_SetError("rozos: OpenGL needs TinyGL - install the tinygl package and link with -lGL");
+        return SDL_SetError(ROZ_GL_MISSING);
     return true;
 }
 
 static SDL_FunctionPointer ROZOS_GL_GetProcAddress(SDL_VideoDevice *_this, const char *proc)
 {
+    if (rozmesa_proc) return (SDL_FunctionPointer)rozmesa_proc(proc);   /* ধাপ ৪০ক */
     return rozgl_proc ? (SDL_FunctionPointer)rozgl_proc(proc) : NULL;
 }
 
@@ -298,8 +313,8 @@ static void ROZOS_GL_UnloadLibrary(SDL_VideoDevice *_this)
 
 static SDL_GLContext ROZOS_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
 {
-    if (!rozgl_create) {
-        SDL_SetError("rozos: OpenGL needs TinyGL - install the tinygl package and link with -lGL");
+    if (!rozgl_create && !rozmesa_create) {
+        SDL_SetError(ROZ_GL_MISSING);
         return NULL;
     }
     if (window != roz_window) {
@@ -307,9 +322,21 @@ static SDL_GLContext ROZOS_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *
         return NULL;
     }
     if (roz_gl) {
-        SDL_SetError("rozos: only one OpenGL context per program (TinyGL)");
+        SDL_SetError("rozos: only one OpenGL context per program");
         return NULL;
     }
+    if (rozmesa_create) {                        /* ধাপ ৪০ক: Mesa — চাওয়া সংস্করণ আর core profile */
+        roz_gl = rozmesa_create(gfx_width(), gfx_height(), _this->gl_config.major_version, _this->gl_config.minor_version,
+                                (_this->gl_config.profile_mask & SDL_GL_CONTEXT_PROFILE_CORE) != 0);
+        if (!roz_gl) {
+            SDL_SetError("rozos: Mesa could not make an OpenGL %d.%d context", _this->gl_config.major_version,
+                         _this->gl_config.minor_version);
+            return NULL;
+        }
+        roz_gl_mesa = true;
+        return (SDL_GLContext)roz_gl;
+    }
+    roz_gl_mesa = false;
     roz_gl = rozgl_create(gfx_width(), gfx_height());
     if (!roz_gl) {
         SDL_SetError("rozos: TinyGL could not start (out of memory?)");
@@ -344,7 +371,8 @@ static bool ROZOS_GL_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
     if (!s) return SDL_SetError("rozos: no window");
     W = gfx_width();
     H = gfx_height();
-    rozgl_copy(roz_gl, (unsigned int *)s->px, s->stride, W, H);
+    if (roz_gl_mesa) rozmesa_copy(roz_gl, (unsigned int *)s->px, s->stride, W, H);   /* ধাপ ৪০ক */
+    else rozgl_copy(roz_gl, (unsigned int *)s->px, s->stride, W, H);
     gfx_present();
     return true;
 }
@@ -352,7 +380,8 @@ static bool ROZOS_GL_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
 static bool ROZOS_GL_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context)
 {
     if (context && (void *)context == roz_gl) {
-        if (rozgl_destroy) rozgl_destroy(roz_gl);
+        if (roz_gl_mesa) { if (rozmesa_destroy) rozmesa_destroy(roz_gl); }   /* ধাপ ৪০ক */
+        else if (rozgl_destroy) rozgl_destroy(roz_gl);
         roz_gl = NULL;
     }
     return true;

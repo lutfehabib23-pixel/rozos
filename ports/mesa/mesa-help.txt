@@ -1,0 +1,40 @@
+mesa - OpenGL 2+ and GLSL shaders for SDL programs (Mesa, package)
+
+Modern OpenGL (vertex/fragment shaders, VBO, VAO, FBO, OpenGL 3.3 core
+and more) for SDL3/SDL2 programs. rozOS has no 3D graphics card driver,
+so Mesa draws on the CPU with its "softpipe" driver - like TinyGL, but
+with the whole modern API.
+Install: `rozpkg install mesa`  (with `rozpkg install sdl3` 3.4.8-3 or newer)
+The older OpenGL 1.x package (TinyGL, -lGL, help opengl) stays as it is.
+
+== What is in it ==
+  /usr/lib/libOSMesa.a        Mesa 25.1.7 + softpipe + OSMesa (static)
+  /usr/include/mesa/GL/       gl.h, glext.h, osmesa.h (its own folder, so
+                              TinyGL's /usr/include/GL/gl.h is not touched)
+  /usr/lib/pkgconfig/osmesa.pc
+  glshader                    demo: a turning triangle and a wavy
+                              background, both drawn by GLSL shaders
+                              (Space = pause, Esc = quit; FPS in the title)
+  /usr/src/mesa/glshader.c    its source
+
+== Build a program ==
+  gcc game.c -I/usr/include/mesa -lSDL3 -lOSMesa -lstdc++ -lrozgfx -lm -o game
+  or:  gcc game.c $(pkg-config --cflags osmesa) -lSDL3 $(pkg-config --libs osmesa) -lrozgfx
+  Use -lOSMesa INSTEAD of -lGL (not both). In the program, as anywhere:
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_CreateWindow(..., SDL_WINDOW_OPENGL); SDL_GL_CreateContext; draw; SDL_GL_SwapWindow
+  Functions: #define GL_GLEXT_PROTOTYPES before <GL/gl.h> and <GL/glext.h>,
+  or SDL_GL_GetProcAddress / a loader (glad, GLEW).
+  `glshader --test 30` draws 30 frames and prints the GL version and the
+  centre pixel (handy to check that it works).
+
+== Limits ==
+  - all on the CPU, one core (softpipe): fine for demos, 2D games with
+    shaders and small 3D scenes; big 3D games are slow. A smaller window
+    is much faster. (The faster llvmpipe needs LLVM - a later step.)
+  - one OpenGL context per program; no OpenGL ES, no Vulkan
+  - the program is big (Mesa is linked in, about 20-30 MB)
+
+See also: help sdl, help opengl, help gcc

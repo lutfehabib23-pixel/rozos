@@ -29,12 +29,19 @@ Install: `rozpkg install sdl3`  (needs rozOS 0.32.2+)
     SDL_GL_SwapWindow, SDL_GL_GetProcAddress - drawn by TinyGL on the CPU.
     Needs `rozpkg install tinygl` and -lGL:
       gcc game.c -lSDL3 -lGL -lrozgfx -lm -o game      (help opengl)
+  - OpenGL 2+ with GLSL shaders since package 3.4.8-3 (rozOS 0.40.2): Mesa,
+    also drawn on the CPU (softpipe). Needs `rozpkg install mesa`, Mesa's
+    headers and -lOSMesa instead of -lGL (help mesa):
+      gcc game.c -I/usr/include/mesa -lSDL3 -lOSMesa -lstdc++ -lrozgfx -lm -o game
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) ... and
+    SDL_GL_CONTEXT_PROFILE_CORE are passed to Mesa. With Mesa linked, Mesa
+    is used; otherwise TinyGL, as before.
 
 == Not yet ==
   - recording (microphone); sound PLAYS since package 3.4.8-1 through SDL's
     "dsp" driver (/dev/dsp, help sound) - without a sound card SDL uses
     "dummy" (silent, but keeps time)
-  - OpenGL 2+ (shaders), Vulkan, SDL_GPU, joysticks, camera
+  - Vulkan, SDL_GPU, joysticks, camera
   - a second window, moving the window or switching to full screen from
     the program
   - SDL_LoadObject (rozOS has no dlopen)
