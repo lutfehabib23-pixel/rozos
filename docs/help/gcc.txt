@@ -17,6 +17,11 @@ Phase 38s, shared libraries ([[ld-rozos]]):
   `gcc -specs=/usr/lib/rozos-dynamic.specs -shared -fPIC lib.c -o libx.so`
   `gcc -specs=/usr/lib/rozos-dynamic.specs m.c -L. -lx -o m`
 (a gcc package built from 0.38.17 on knows -dynamic and -shared itself).
+Stack protector for your own programs (0.40.0+ libc):
+  `gcc -fstack-protector-strong -mstack-protector-guard=global prog.c -o prog`
+(-mstack-protector-guard=global is needed in rozOS: the guard is libc's
+__stack_chk_guard, not %fs:0x28). Writing past a local array then stops
+the program with "*** stack smashing detected ***". tcc has no canaries.
 Programs run like any other rozOS program. __rozos__ is defined, so
   #ifdef __rozos__
 works in portable code.

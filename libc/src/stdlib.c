@@ -42,6 +42,7 @@ char *program_invocation_name = (char *)"";
 char *program_invocation_short_name = (char *)"";
 
 void __roz_tls_init(void);
+void __roz_ssp_init(unsigned long *auxv);   /* ধাপ ৩৯ট: ssp.c — stack protector-এর guard */
 #include "rozdl.h"
 extern unsigned long *__roz_auxv;        /* ধাপ ৩৮ধ: dl.c (getauxval) */
 
@@ -50,12 +51,16 @@ extern unsigned long *__roz_auxv;        /* ধাপ ৩৮ধ: dl.c (getauxval
  * --version আছে) কিছুই বদলায় না: weak, তাই ঠিকানা NULL। */
 extern const char rozos_app_version[] __attribute__((weak));
 
+#if defined(__GNUC__) && !defined(__TINYC__) && !defined(__clang__) && __GNUC__ >= 11
+__attribute__((no_stack_protector))         /* ধাপ ৩৯ট: guard এখানেই বদলায় */
+#endif
 void __libc_start(int argc, char **argv, char **envp, void (*rtld_fini)(void),
                   int (*mainfn)(int, char **, char **))
 {
     char **e = envp;
     while (*e) e++;
     __roz_auxv = (unsigned long *)(e + 1);   /* ধাপ ৩৮ধ: envp-র NULL-এর পরে auxv */
+    __roz_ssp_init(__roz_auxv);              /* ধাপ ৩৯ট: সবার আগে — প্রোগ্রামের stack protector-এর র‍্যান্ডম guard */
     if (!mainfn) mainfn = main;          /* পুরনো crt0 (rcx/r8 শূন্য) */
     __roz_tls_init();                    /* ধাপ ১৬খ-২: মূল থ্রেডের TLS (FS base) — errno, pthread_self; ৩৮ধ: __thread-ও */
     environ = envp;

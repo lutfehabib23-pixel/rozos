@@ -36,6 +36,11 @@ their code at 0x400000.
 Kernel stack protector (0.39.8+, gcc-built kernel): when a kernel function
 writes past the end of a local array, the kernel stops with "stack smashing
 detected" instead of running on with a broken stack.
+Programs too (0.40.0+): rozOS's own programs, libc and its libraries are
+built with the stack protector; a program that writes past a local array
+stops with "*** stack smashing detected ***: NAME terminated" (SIGABRT).
+The guard is new for every program start (the kernel's AT_RANDOM).
+Packages get it when they are built again; your own programs: [[gcc]].
 Screen resolution (phase 13): `kinstall --resolution 1024x768` adds a
 "resolution:" line to every entry (`auto` removes it) - see [[fonts]].
 

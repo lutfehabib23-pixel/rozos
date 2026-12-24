@@ -2718,6 +2718,58 @@ static void test_phase39i_aslr(void)
           "kernel stack protector and ASLR are in the kernel (stackprot.c, process.c)");
 }
 
+/* ধাপ ৩৯ট: প্রোগ্রামের stack protector — অ্যারের সীমা পেরিয়ে লিখলে বার্তা দিয়ে SIGABRT; guard প্রতিবার আলাদা */
+__attribute__((noinline)) void smash_probe(int n)
+{
+    char b[16];
+    memset(b, 0x41, (size_t)n);
+    __asm__ __volatile__("" : : "r"(b) : "memory");
+}
+
+static int run_capture(char *const a[], char *out, size_t n, int *st)
+{
+    int fds[2];
+    ssize_t r, got = 0;
+    pid_t pid;
+    if (pipe(fds) != 0) return -1;
+    pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 1);
+        dup2(fds[1], 2);
+        close(fds[0]);
+        close(fds[1]);
+        execv(a[0], a);
+        _exit(127);
+    }
+    close(fds[1]);
+    while ((size_t)got < n - 1 && (r = read(fds[0], out + got, n - 1 - (size_t)got)) > 0) got += r;
+    close(fds[0]);
+    out[got] = 0;
+    *st = -1;
+    if (pid > 0) waitpid(pid, st, 0);
+    return 0;
+}
+
+static void test_phase39k_ssp(void)
+{
+    char out[256], g1[64], g2[64];
+    int st = -1;
+    unsigned long a = 0, b = 0;
+    char *const smash[] = { "/bin/systest", "--smash-probe", NULL };
+    char *const guard[] = { "/bin/systest", "--smash-probe", "guard", NULL };
+    run_capture(smash, out, sizeof(out), &st);
+    check(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT && strstr(out, "stack smashing detected"),
+          "stack protector: a program that writes past its array stops (SIGABRT, \"stack smashing detected\")");
+    run_capture(guard, g1, sizeof(g1), &st);
+    run_capture(guard, g2, sizeof(g2), &st);
+    sscanf(g1, "%lx", &a);
+    sscanf(g2, "%lx", &b);
+    check(a && b && a != b && !(a & 0xFF) && !(b & 0xFF),
+          "stack protector: the guard is random in every program start (from AT_RANDOM), its low byte 0");
+    check(bin_has("/usr/lib/libc.a", "__stack_chk_guard") && bin_has("/usr/lib/libc.so", "__stack_chk_fail"),
+          "stack protector: libc.a and libc.so have __stack_chk_guard / __stack_chk_fail (tcc and gcc programs link)");
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -2802,6 +2854,8 @@ static void test_phase39f_heap(void);
 static void test_phase39g_rollback(void);
 static void test_phase39h_smap(void);
 static void test_phase39i_aslr(void);
+static void test_phase39k_ssp(void);
+void smash_probe(int n);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3057,6 +3111,12 @@ static void test_phase25b(void)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--smash-probe")) {   /* ধাপ ৩৯ট: test_phase39k_ssp — ইচ্ছাকৃত overflow */
+        extern uintptr_t __stack_chk_guard;
+        if (argc > 2) { printf("%lx\n", (unsigned long)__stack_chk_guard); return 0; }
+        smash_probe(64);
+        return 0;                                     /* এখানে আসার কথা নয় */
+    }
     if (argc > 1 && !strcmp(argv[1], "--aslr-probe")) {   /* ধাপ ৩৯ঝ: test_phase39i_aslr নিজেকে চালায় */
         int local = 0;
         void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -3312,6 +3372,7 @@ static void test_phase38s(void)
     test_phase39g_rollback();                    /* ধাপ ৩৯ছ: আগের সংস্করণে ফেরা */
     test_phase39h_smap();                        /* ধাপ ৩৯জ: SMEP/SMAP */
     test_phase39i_aslr();                        /* ধাপ ৩৯ঝ: ASLR + stack protector */
+    test_phase39k_ssp();                         /* ধাপ ৩৯ট: প্রোগ্রামের stack protector */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

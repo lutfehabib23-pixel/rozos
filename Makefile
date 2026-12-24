@@ -106,7 +106,7 @@ USER_BINS    := $(addprefix $(USER_BUILD)/bin/,$(USER_PROGS))
 USER_STRIPPED := $(addprefix $(USER_BUILD)/stripped/,$(USER_PROGS))
 USER_CFLAGS  := -std=c99 $(OPT) -g -pipe -Wall -Wextra -m64 -march=x86-64 \
                 -ffreestanding -nostdinc -isystem $(CC_INCLUDE) -Ilibc/include \
-                -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
+                $(USER_SSP_FLAGS) -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
                 -Werror=implicit-function-declaration -Werror=int-conversion \
                 -Werror=incompatible-pointer-types $(EXTRA_USER_CFLAGS)
 # ধাপ ৩৮ধ: EXTRA_USER_CFLAGS — .so-র PIC কপির sub-make এখানে -fPIC দেয় (সাধারণ বিল্ডে ফাঁকা)

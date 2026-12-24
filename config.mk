@@ -33,6 +33,10 @@ OPT ?= -O2
 KERNEL_ARCH_FLAGS := -m64 -march=x86-64 -mno-red-zone -mcmodel=kernel \
                      -mno-80387 -mno-mmx -mno-sse -mno-sse2 -mgeneral-regs-only
 
+# ধাপ ৩৯ট: প্রোগ্রাম আর libc-ও (Makefile-এর USER_CFLAGS) — global guard (libc/src/ssp.c; TLS-এর %fs:0x28 নয়,
+# rozlibc-র থ্রেড-কাঠামোয় ওই ঘরে অন্য জিনিস)। ld-rozos.so (LD_CFLAGS) protector ছাড়া — libc-র guard বসার আগে চলে।
+USER_SSP_FLAGS := -fstack-protector-strong -mstack-protector-guard=global
+
 # ধাপ ৩৯ঝ: -fstack-protector-strong -mstack-protector-guard=global (আগে -fno-stack-protector) — অ্যারে/ঠিকানা-নেওয়া
 # লোকালের ফাংশনে canary; guard global (__stack_chk_guard, kernel/lib/stackprot.c) — FS ইউজারের, তাই %fs:0x28 নয়
 KERNEL_COMMON_FLAGS := $(OPT) -g -pipe -Wall -Wextra \
