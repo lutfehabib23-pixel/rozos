@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.40.1-phase39l**).
+> Status: hobby / educational OS, under active development (current: **0.40.2-phase40a**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -25,7 +25,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 | **Network** | lwIP TCP/IP (256 KiB TCP window, 91 KiB send buffer), DHCP, DNS, **IPv6** (since phase 37q: link-local and SLAAC addresses from the router, router DNS, dual-stack `AF_INET6` sockets, `ping6`, AAAA lookups; phase 38x: **DHCPv6** - an address and DNS from a DHCPv6 server when the router asks (M flag), or DNS only (O flag), renew/rebind, rapid commit, release at shutdown), BSD sockets, TLS 1.3 + 1.2 with Mbed TLS (HTTPS; BearSSL as an option), HTTP POST/PUT/DELETE, cookies and gzip in `rozhttp`/`http-get`, TLS sockets for other protocols (`rozhttp_sock_*`), clock sync over the internet (`rozntp`, SNTP), a **firewall** (phase 39l): new connections from outside are blocked by default (answers to your own connections pass, ping answered only from the local network, rozDroplet's port open to the local network), `firewall allow tcp 8080 [lan]`, Settings > Firewall, `/etc/firewall.conf`, `nofirewall` boot word |
 | **Web** | **NetSurf** package: a web browser in a window - HTML, CSS, JPEG/PNG/GIF/SVG pictures, forms, cookies, HTTPS with TLS 1.3 (through rozOS's own HTTP library), opens `.html` files from Files; no JavaScript |
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS (Gmail with an App Password, or any server), folders, reading HTML and Bengali mail, reply/forward, attachments (big ones load part by part), multi-select delete, search, unread count in the top panel at start-up |
-| **Multimedia** | **FFmpeg 7.1** package (`ffmpeg`, `ffprobe`, `ffplay` and the libav* C libraries, SSE2-AVX2 assembly) and **rozplay**, a video player (MP4, MKV, WebM, AVI, MOV; H.264, HEVC, VP9, AV1 ...) opened from Files; **SDL 3** with the **SDL2 API** (sdl2-compat, static) so SDL games and apps build unchanged, with **OpenGL 1.x** (TinyGL, on the CPU) for 3D; sound in rozplay, ffplay and SDL programs; `.srt` subtitles in rozplay |
+| **Multimedia** | **FFmpeg 7.1** package (`ffmpeg`, `ffprobe`, `ffplay` and the libav* C libraries, SSE2-AVX2 assembly) and **rozplay**, a video player (MP4, MKV, WebM, AVI, MOV; H.264, HEVC, VP9, AV1 ...) opened from Files; **SDL 3** with the **SDL2 API** (sdl2-compat, static) so SDL games and apps build unchanged, with **OpenGL 1.x** (TinyGL, on the CPU) for 3D and, since phase 40a, **OpenGL 2+/3.3 core with GLSL shaders** (package `mesa`: Mesa 25.1.7, softpipe, on the CPU, `-lOSMesa`); sound in rozplay, ffplay and SDL programs; `.srt` subtitles in rozplay |
 | **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthread — exact printf, wchar/UTF-8, locale, iconv, regex, getopt_long, time zones (e.g. Asia/Dhaka; `date` follows the desktop clock's time zone from Settings), full libm, select/readv, `clock_settime`; C++-ready headers; Lua and zlib build unchanged with the in-OS tcc |
 | **Kernel modules** | `insmod`/`lsmod`/`rmmod`: ELF relocatable `.ko` files (gcc or the in-OS tcc), exported-symbol table, example `/lib/modules/hello.ko` |
 | **Toolchain in the OS** | TinyCC (`tcc`), `make` (pdpmake), **GCC 15.3 / G++ and binutils 2.46** as packages (`rozpkg install binutils gcc`), Lua 5.4 (`lua`, `liblua.a`), zlib (`gzip`/`gunzip`, `libz.a`); a host cross toolchain `x86_64-rozos` can be built with `toolchain/build-rozos-toolchain.sh` |
@@ -181,7 +181,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - **Install:** BIOS (non-UEFI) boot for `rozinstall` (phase 36g) and UAS for faster USB 3 disks (phase 36f) already work - test them on more PCs and report.
 - **Tools:** `rozpkg pack`/`publish` to make and upload packages from inside rozOS (the debugger is done: `rozdbg` and debugging in Code, phases 38p-38r).
 - **Network apps:** a fuller JavaScript DOM for the browser (NetSurf has simple JavaScript now), more for rozTube (above 720p and live streams; 720p with separate sound works since rozTube 1.1), OAuth for Outlook mail, shared folders on the LAN (rozdroplet already sends files and chats).
-- **Multimedia:** OpenGL 2+ with shaders (Mesa software rendering; OpenGL 1.x already works through TinyGL) and joysticks for SDL.
+- **Multimedia:** joysticks for SDL; a faster OpenGL (Mesa llvmpipe needs LLVM - OpenGL 2+/3.3 with shaders already works through Mesa softpipe, phase 40a).
 - **Drivers:** more Wi-Fi chips (5 GHz, PCIe cards; USB dongles with the RTL8188EU chip work), testing the 2.5G RTL8125 driver (phase 39c) on real cards and Intel 2.5G (I225/I226), NTFS compressed files (USB hubs work since phase 34a).
 - **Desktop:** Bengali in the terminal and `edit`, more icons (`/usr/share/icons`, see `help icons`).
 - **libc:** `posix_spawn`, per-thread signal masks (shared libraries are done: `/lib/ld-rozos.so`, phase 38s).
@@ -236,6 +236,8 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 | [SQLite](https://sqlite.org) | database (package) | public domain |
 | [SDL](https://libsdl.org) 3 + [sdl2-compat](https://github.com/libsdl-org/sdl2-compat) | games and media apps (package) | zlib |
 | [TinyGL](https://github.com/C-Chads/tinygl) (C-Chads, from Fabrice Bellard's TinyGL) | OpenGL 1.x for SDL programs (package `tinygl`) | zlib-style |
+| [Mesa](https://mesa3d.org) 25.1.7 (softpipe, OSMesa; Debian/Ubuntu's osmesa patch) | OpenGL 2+/GLSL for SDL programs (package `mesa`) | MIT |
+| [Ladybird LibJS](https://github.com/LadybirdBrowser/ladybird) (with ICU, simdutf, fast_float, zmij, LLVM libc headers, Rust crates) | JavaScript engine and `js` prompt (package `js`; needs SSE4.2 and POPCNT) | BSD-2-Clause (ICU: Unicode License; the others: see /usr/share/doc/js) |
 | [NetSurf](https://www.netsurf-browser.org) and its libraries, [expat](https://libexpat.github.io), Duktape (inside NetSurf), [libwebp](https://chromium.googlesource.com/webm/libwebp) | web browser (package) | GPL-2.0 / MIT / BSD-3-Clause |
 | [FFmpeg](https://ffmpeg.org) 7.1 | video/audio formats, `ffmpeg`, rozplay (packages; LGPL build) | LGPL-2.1+ |
 | [cJSON](https://github.com/DaveGamble/cJSON) | JSON (package) | MIT |
