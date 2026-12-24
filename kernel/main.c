@@ -67,8 +67,9 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
+#include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.39.7-phase39h"
+#define ROZOS_VERSION "0.39.8-phase39i"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -389,6 +390,11 @@ static void init_processes(void)
     {   /* ধাপ ৩৯জ: SMEP/SMAP — AP জাগার আগে (প্রতিটা AP smp_ap_main-এ একই) */
         char sec[96];
         cpusec_setup(!cmdline_has("nosmep"), !cmdline_has("nosmap"), cmdline_has("smapstrict"), sec, sizeof(sec));
+        print_ok(sec);
+        /* ধাপ ৩৯ঝ: ইউজার ASLR আর kernel stack protector */
+        proc_set_aslr(!cmdline_has("noaslr"));
+        ksnprintf(sec, sizeof(sec), "Address randomisation (ASLR) for programs %s; kernel stack protector %s",
+                  proc_aslr() ? "on" : "off (noaslr)", stackprot_on() ? "on" : "off (tcc build)");
         print_ok(sec);
     }
 }
@@ -1062,10 +1068,12 @@ static void init_vfs(void)
     }
 }
 
-void kmain(void)
+ROZ_NO_STACK_PROTECTOR void kmain(void)      /* ধাপ ৩৯ঝ: guard এর ভেতরেই বদলায় — canary ছাড়া (ফেরেও না) */
 {
     int revision, revision_ok;
     int have_serial, have_font;
+
+    stackprot_init();                        /* ধাপ ৩৯ঝ: সবার আগে — kernel stack protector-এর র‍্যান্ডম guard */
 
     /* ১. serial — সবার আগে, যাতে পরের যেকোনো সমস্যা লগে ধরা পড়ে */
     have_serial = serial_init(SERIAL_COM1);

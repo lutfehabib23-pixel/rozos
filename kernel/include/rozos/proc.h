@@ -27,6 +27,11 @@
 #define USER_MIN_ADDR       0x0000000000001000ULL
 #define USER_PIE_BASE       0x0000555555554000ULL   /* ধাপ ৩৮ধ: PIE (ET_DYN) প্রোগ্রাম */
 #define USER_INTERP_BASE    0x00006FFF00000000ULL   /* ধাপ ৩৮ধ: ld-rozos.so; brk এর নিচে থামে */
+/* ধাপ ৩৯ঝ: ASLR — ওপরের ঠিকানাগুলো এখন সীমা/শুরু; প্রতিটা exec-এ র‍্যান্ডম পেজ সরানো (noaslr = আগের মতো ঠিক এগুলোই):
+ * স্ট্যাকের মাথা নিচে ≤16 GiB, ld-rozos.so নিচে ≤16 GiB, PIE ওপরে ≤16 GiB, mmap-এর শুরু ওপরে ≤16 GiB, brk ওপরে ≤32 MiB।
+ * প্রসেসের নিজের মান: stack_top, brk_limit (= ld-rozos.so-র জায়গা), mmap_next-এর শুরু। */
+#define ASLR_BIG_PAGES      (1ULL << 22)
+#define ASLR_BRK_PAGES      8192ULL
 
 /* execve: আর্গুমেন্টের সীমা */
 #define PROC_ARG_MAX        64
@@ -95,6 +100,8 @@ struct process {
     char cwd[VFS_PATH_MAX];
     uint64_t brk_start, brk_end;    /* heap: [brk_start, brk_end) ম্যাপ করা */
     uint64_t mmap_next;
+    uint64_t stack_top;             /* ধাপ ৩৯ঝ: স্ট্যাকের মাথা (ASLR; noaslr-এ USER_STACK_TOP) */
+    uint64_t brk_limit;             /* ধাপ ৩৯ঝ: brk এর নিচে থামে (ld-rozos.so-র জায়গা; আগে USER_INTERP_BASE) */
     uint64_t start_tick;
     struct thread *thread;
     /* ---- ধাপ ১৬খ-১: signal ---- */
@@ -146,6 +153,8 @@ int  ptrace_wait_report(struct process *c, int *status);
 void proc_wake_wait4_all(struct process *p);
 
 void proc_init(void);
+void proc_set_aslr(int on);                    /* ধাপ ৩৯ঝ: cmdline noaslr → 0 */
+int  proc_aslr(void);
 
 /* কার্নেল থেকে নতুন প্রসেস (ppid 0), stdin/stdout/stderr = /dev/console।
  * argv NULL-সমাপ্ত (NULL হলে argv[0] = path)। ফেরত pid বা -ERRNO। */

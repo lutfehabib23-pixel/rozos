@@ -282,6 +282,12 @@ static int load_object(struct vmm_space *space, const char *path, int want_dyn, 
 
 int elf_load(struct vmm_space *space, const char *path, struct elf_image *out)
 {
+    return elf_load_at(space, path, out, ELF_PIE_BASE, ELF_INTERP_BASE, USER_MMAP_BASE);
+}
+
+int elf_load_at(struct vmm_space *space, const char *path, struct elf_image *out,
+                uint64_t pie_base, uint64_t interp_base, uint64_t mmap_base)
+{
     char interp[ELF_INTERP_MAX];
     uint64_t entry, top, bias, phdr, ientry, itop, ibias, iphdr;
     uint16_t phnum, iphnum;
@@ -289,7 +295,7 @@ int elf_load(struct vmm_space *space, const char *path, struct elf_image *out)
 
     memset(out, 0, sizeof(*out));
     /* প্রোগ্রাম: ET_EXEC নিজের ঠিকানায়, PIE (ET_DYN) ELF_PIE_BASE-এ; interpreter-এর জায়গার নিচে থাকতে হবে */
-    err = load_object(space, path, 0, ELF_PIE_BASE, ELF_INTERP_BASE, interp, &entry, &top, &bias,
+    err = load_object(space, path, 0, pie_base, interp_base, interp, &entry, &top, &bias,
                       &phdr, &phnum);
     if (err < 0) {
         return err;
@@ -301,7 +307,7 @@ int elf_load(struct vmm_space *space, const char *path, struct elf_image *out)
     out->load_bias = bias;
     if (interp[0]) {
         /* ধাপ ৩৮ধ: dynamic প্রোগ্রাম — interpreter (ld-rozos.so) প্রথমে চলে, সে লাইব্রেরি এনে প্রোগ্রামে যায় */
-        err = load_object(space, interp, 1, ELF_INTERP_BASE, USER_MMAP_BASE, NULL, &ientry, &itop,
+        err = load_object(space, interp, 1, interp_base, mmap_base, NULL, &ientry, &itop,
                           &ibias, &iphdr, &iphnum);
         if (err < 0) {
             kprintf("[exec] %s: dynamic linker %s: %s\n", path, interp,

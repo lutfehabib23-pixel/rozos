@@ -2678,6 +2678,43 @@ static void test_phase39h_smap(void)
           "cpu protection: `help boot-menu` explains nosmep / nosmap / smapstrict");
 }
 
+/* ধাপ ৩৯ঝ: ASLR — একই প্রোগ্রাম দুবার: স্ট্যাক, brk আর mmap-এর ঠিকানা আলাদা; kernel stack protector-এর উৎস */
+static int aslr_probe(char *out, size_t n)
+{
+    int fds[2], st = -1;
+    ssize_t r;
+    pid_t pid;
+    if (pipe(fds) != 0) return -1;
+    pid = fork();
+    if (pid == 0) {
+        char *const a[] = { "systest", "--aslr-probe", NULL };
+        dup2(fds[1], 1);
+        close(fds[0]);
+        close(fds[1]);
+        execv("/bin/systest", a);
+        _exit(127);
+    }
+    close(fds[1]);
+    r = read(fds[0], out, n - 1);
+    close(fds[0]);
+    if (pid > 0) waitpid(pid, &st, 0);
+    out[r > 0 ? r : 0] = 0;
+    return r > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
+}
+
+static void test_phase39i_aslr(void)
+{
+    char a[128], b[128];
+    unsigned long s1 = 0, h1 = 0, m1 = 0, s2 = 0, h2 = 0, m2 = 0;
+    int ok = aslr_probe(a, sizeof(a)) == 0 && aslr_probe(b, sizeof(b)) == 0 &&
+             sscanf(a, "%lx %lx %lx", &s1, &h1, &m1) == 3 && sscanf(b, "%lx %lx %lx", &s2, &h2, &m2) == 3;
+    check(ok && s1 != s2 && h1 != h2 && m1 != m2 && s1 > 0x7ffb00000000UL && s1 < 0x7ffffffff000UL,
+          "ASLR: the stack, brk and mmap of a program are somewhere else each time it starts");
+    check(bin_has("/usr/src/rozos/kernel/lib/stackprot.c", "__stack_chk_fail") &&
+          bin_has("/usr/src/rozos/kernel/proc/process.c", "aslr_off"),
+          "kernel stack protector and ASLR are in the kernel (stackprot.c, process.c)");
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -2761,6 +2798,7 @@ static void test_phase39e_jack(void);
 static void test_phase39f_heap(void);
 static void test_phase39g_rollback(void);
 static void test_phase39h_smap(void);
+static void test_phase39i_aslr(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3016,6 +3054,13 @@ static void test_phase25b(void)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--aslr-probe")) {   /* ধাপ ৩৯ঝ: test_phase39i_aslr নিজেকে চালায় */
+        int local = 0;
+        void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        printf("%lx %lx %lx\n", (unsigned long)(uintptr_t)&local, (unsigned long)(uintptr_t)sbrk(0),
+               (unsigned long)(uintptr_t)m);
+        return 0;
+    }
     (void)argc;
     printf("systest: running in ring 3 (%s, pid %d)\n", argv[0], getpid());
     test_basics();
@@ -3263,6 +3308,7 @@ static void test_phase38s(void)
     test_phase39f_heap();                        /* ধাপ ৩৯চ: kernel heap-এর পেজ-মানচিত্র */
     test_phase39g_rollback();                    /* ধাপ ৩৯ছ: আগের সংস্করণে ফেরা */
     test_phase39h_smap();                        /* ধাপ ৩৯জ: SMEP/SMAP */
+    test_phase39i_aslr();                        /* ধাপ ৩৯ঝ: ASLR + stack protector */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

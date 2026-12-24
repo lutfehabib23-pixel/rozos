@@ -27,6 +27,15 @@ touches a program's memory anywhere else, dmesg says "SMAP: kernel touched
 user memory at RIP ..." once and it goes on (`kmon` > `smap` lists them).
 Words: `nosmep`, `nosmap` turn them off; `smapstrict` stops (panic) instead
 of going on.
+Address randomisation (ASLR, 0.39.8+): every time a program starts, its
+stack, heap (brk), mmap area, /lib/ld-rozos.so and (for PIE programs) the
+program itself are put at a different random place - an attack cannot
+guess where things are. `noaslr` keeps the old fixed places (handy when
+comparing addresses in a debugger). Programs built static (-no-pie) keep
+their code at 0x400000.
+Kernel stack protector (0.39.8+, gcc-built kernel): when a kernel function
+writes past the end of a local array, the kernel stops with "stack smashing
+detected" instead of running on with a broken stack.
 Screen resolution (phase 13): `kinstall --resolution 1024x768` adds a
 "resolution:" line to every entry (`auto` removes it) - see [[fonts]].
 

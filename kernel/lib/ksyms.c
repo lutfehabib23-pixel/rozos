@@ -17,12 +17,16 @@
 #include <rozos/block.h>
 #include <rozos/sched.h>
 #include "arch/x86_64/pic.h"
+#include <rozos/stackprot.h>             /* ধাপ ৩৯ঝ: মডিউলও একই flag-এ বানানো — guard আর fail লাগে */
+void __stack_chk_fail(void);
 
 #define KSYM(f) { #f, (uint64_t)(uintptr_t)&f }
 
 const struct ksym ksym_table[] = {
     /* লেখা */
     KSYM(kprintf), KSYM(ksnprintf), KSYM(kvsnprintf), KSYM(kvprintf),
+    /* ধাপ ৩৯ঝ: stack protector */
+    KSYM(__stack_chk_guard), KSYM(__stack_chk_fail),
     /* মেমোরি */
     KSYM(kmalloc), KSYM(kzalloc), KSYM(kcalloc), KSYM(krealloc), KSYM(kfree),
     KSYM(pmm_alloc_page), KSYM(pmm_alloc_zeroed_page), KSYM(pmm_alloc_contiguous),

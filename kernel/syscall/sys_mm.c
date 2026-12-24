@@ -76,7 +76,7 @@ static int64_t sys_brk(struct interrupt_frame *f, uint64_t addr, uint64_t a2, ui
     (void)f; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     /* Linux-এর মতো: ব্যর্থ হলে পুরোনো brk ফেরত (ত্রুটি নয়) */
-    if (addr < p->brk_start || addr >= USER_INTERP_BASE) {   /* ৩৮ধ: ld-rozos.so-র নিচে */
+    if (addr < p->brk_start || addr >= p->brk_limit) {   /* ৩৮ধ: ld-rozos.so-র নিচে (৩৯ঝ: ASLR-এর জায়গা) */
         return (int64_t)p->brk_end;
     }
     old_top = PAGE_UP(p->brk_end);
@@ -125,14 +125,14 @@ static int64_t sys_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, 
         }
         if (flags & MAP_FIXED) {
             if ((addr & (VMM_PAGE_SIZE - 1)) || addr < USER_MIN_ADDR ||
-                addr + size < addr || addr + size > USER_STACK_TOP - USER_STACK_MAX) {
+                addr + size < addr || addr + size > p->stack_top - USER_STACK_MAX) {
                 vnode_unref(vn);
                 return -EINVAL;
             }
             start = addr;
             unmap_range(p, start, start + size);
         } else {
-            if (p->mmap_next + size > USER_MMAP_END || p->mmap_next + size < p->mmap_next) {
+            if (p->mmap_next + size > (p->stack_top - USER_STACK_MAX - 0x100000ULL) || p->mmap_next + size < p->mmap_next) {
                 vnode_unref(vn);
                 return -ENOMEM;
             }
@@ -147,13 +147,13 @@ static int64_t sys_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, 
 
     if (flags & MAP_FIXED) {
         if ((addr & (VMM_PAGE_SIZE - 1)) || addr < USER_MIN_ADDR ||
-            addr + size < addr || addr + size > USER_STACK_TOP - USER_STACK_MAX) {
+            addr + size < addr || addr + size > p->stack_top - USER_STACK_MAX) {
             return -EINVAL;
         }
         start = addr;
         unmap_range(p, start, start + size);
     } else {
-        if (p->mmap_next + size > USER_MMAP_END || p->mmap_next + size < p->mmap_next) {
+        if (p->mmap_next + size > (p->stack_top - USER_STACK_MAX - 0x100000ULL) || p->mmap_next + size < p->mmap_next) {
             return -ENOMEM;
         }
         start = p->mmap_next;
@@ -300,7 +300,7 @@ static int mm_needs_bkl(int kind, struct process *p, uint64_t a1, uint64_t a2, u
     int multi = p->nthreads > 1;
     switch (kind) {
     case MM_BRK:                                 /* ছোট হলে আনম্যাপ */
-        if (!(a1 >= p->brk_start && a1 < p->brk_end && a1 < USER_INTERP_BASE)) return 0;
+        if (!(a1 >= p->brk_start && a1 < p->brk_end && a1 < p->brk_limit)) return 0;   /* ৩৯ঝ */
         return multi || range_has_shared(p, PAGE_UP(a1), PAGE_UP(p->brk_end));
     case MM_MMAP:                                /* a2 = len, a4 = flags */
         if (!(a4 & MAP_ANONYMOUS) || (a4 & MAP_SHARED) || !(a4 & MAP_PRIVATE)) return 1;   /* ফাইল/shm/fb */

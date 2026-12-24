@@ -128,6 +128,8 @@ static struct process *proc_alloc(const char *name, int ppid)
     p->sid = p->pid;
     p->state = PROC_ALIVE;
     p->mmap_next = USER_MMAP_BASE;
+    p->stack_top = USER_STACK_TOP;           /* ধাপ ৩৯ঝ: exec-এ ASLR বদলায় */
+    p->brk_limit = USER_INTERP_BASE;
     p->mm_lock.name = "mm";                  /* ধাপ ৩৪ঙ-৩খ (বাকিটা memset-এ শূন্য) */
     p->start_tick = timer_ticks();
     strcpy(p->cwd, "/");
@@ -201,9 +203,23 @@ int proc_abs_path(const char *in, char *out, size_t size)
 
 /* ---------- ইউজার মেমোরি ---------- */
 
-static int in_stack_area(uint64_t addr)
+static int in_stack_area(const struct process *p, uint64_t addr)   /* ধাপ ৩৯ঝ: প্রসেসের নিজের স্ট্যাক-মাথা */
 {
-    return addr < USER_STACK_TOP && addr >= USER_STACK_TOP - USER_STACK_MAX;
+    return addr < p->stack_top && addr >= p->stack_top - USER_STACK_MAX;
+}
+
+/* ---------- ধাপ ৩৯ঝ: ASLR ---------- */
+static int aslr_on = 1;
+void proc_set_aslr(int on) { aslr_on = on; }
+int proc_aslr(void) { return aslr_on; }
+
+/* [0, maxpages) থেকে র‍্যান্ডম পেজ-সংখ্যা × পেজ (noaslr-এ 0) — CSPRNG */
+static uint64_t aslr_off(uint64_t maxpages)
+{
+    uint64_t r = 0;
+    if (!aslr_on) return 0;
+    random_get(&r, sizeof(r));
+    return (r % maxpages) * VMM_PAGE_SIZE;
 }
 
 /* স্ট্যাক এলাকার না-আসা পেজ আনা (শূন্য, RW) */
@@ -211,7 +227,7 @@ static int fault_in_stack(struct process *p, uint64_t addr)
 {
     uint64_t va = addr & ~(VMM_PAGE_SIZE - 1), phys;
 
-    if (!p || !in_stack_area(addr)) {
+    if (!p || !in_stack_area(p, addr)) {
         return 0;
     }
     kmutex_lock(&p->mm_lock);                    /* ধাপ ৩৪ঙ-৩খ: BKL ছাড়া mmap/munmap-এর সাথে */
@@ -431,14 +447,14 @@ static int pack_from_user(struct arg_pack *ap, char *const *uv, int env)
 static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
                        const struct elf_image *img, const char *path, uint64_t *rsp_out)
 {
-    uint64_t va, str_top = USER_STACK_TOP, sp_va, random_va, execfn_va;
+    uint64_t va, str_top = img->stack_top, sp_va, random_va, execfn_va;   /* ধাপ ৩৯ঝ: ASLR-এর মাথা */
     uint8_t rnd[16];
     uint64_t argv_va[PROC_ARG_MAX], envp_va[PROC_ARG_MAX];
     uint64_t *words;
     size_t nwords, k;
     int i, err = 0;
 
-    for (va = USER_STACK_TOP - USER_STACK_INITIAL; va < USER_STACK_TOP; va += VMM_PAGE_SIZE) {
+    for (va = img->stack_top - USER_STACK_INITIAL; va < img->stack_top; va += VMM_PAGE_SIZE) {
         uint64_t phys = pmm_alloc_zeroed_page();
         if (!phys) {
             return -ENOMEM;
@@ -531,7 +547,19 @@ static int build_image(const char *path, const struct arg_pack *ap, struct vmm_s
     if (!sp) {
         return -ENOMEM;
     }
-    err = elf_load(sp, path, img);
+    {   /* ধাপ ৩৯ঝ: ASLR — প্রতিটা exec-এ নতুন জায়গা (noaslr-এ আগের স্থির ঠিকানা) */
+        uint64_t stack_top = USER_STACK_TOP - aslr_off(ASLR_BIG_PAGES);
+        uint64_t interp = USER_INTERP_BASE - aslr_off(ASLR_BIG_PAGES);
+        uint64_t pie = USER_PIE_BASE + aslr_off(ASLR_BIG_PAGES);
+        uint64_t mmapb = USER_MMAP_BASE + aslr_off(ASLR_BIG_PAGES);
+        err = elf_load_at(sp, path, img, pie, interp, mmapb);
+        if (err == 0) {
+            img->brk_start += aslr_off(ASLR_BRK_PAGES);
+            img->stack_top = stack_top;
+            img->mmap_base = mmapb;
+            img->brk_limit = interp;
+        }
+    }
     if (err == 0) {
         err = setup_stack(sp, ap, img, path, rsp);
     }
@@ -606,6 +634,9 @@ int proc_spawn(const char *path, const char *const *argv, int autoreap)
     }
     if (err == 0) {
         p->brk_start = p->brk_end = img.brk_start;
+        p->stack_top = img.stack_top;            /* ধাপ ৩৯ঝ: ASLR */
+        p->brk_limit = img.brk_limit;
+        p->mmap_next = img.mmap_base;
         user_frame(&f, img.entry, rsp);
         t = sched_create_user_thread(p->name, p, &f, NULL);
         if (!t) {
@@ -679,6 +710,8 @@ int64_t proc_fork(struct interrupt_frame *frame)
     child->brk_start = parent->brk_start;
     child->brk_end = parent->brk_end;
     child->mmap_next = parent->mmap_next;
+    child->stack_top = parent->stack_top;    /* ধাপ ৩৯ঝ: একই ঠিকানা-স্থানের কপি — একই বিন্যাস */
+    child->brk_limit = parent->brk_limit;
     /* ধাপ ৩৪ঙ-৬: এক থ্রেডের প্রসেসে copy-on-write (পেজ কপি নয়, লিখলে তখন); কয়েক থ্রেডে আগের মতো পুরো
      * কপি — অন্য থ্রেড তখন অন্য কোরে লিখতে পারে, তাই মা-র পেজ হঠাৎ শুধু-পড়া করা হয় না */
     if (!child->space || !child->fdt ||
@@ -888,7 +921,9 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     vmm_destroy_space(old, 1);
     fcache_sweep();                              /* ধাপ ৩৮প */
     p->brk_start = p->brk_end = img.brk_start;
-    p->mmap_next = USER_MMAP_BASE;
+    p->mmap_next = img.mmap_base;                /* ধাপ ৩৯ঝ: ASLR (আগে USER_MMAP_BASE) */
+    p->stack_top = img.stack_top;
+    p->brk_limit = img.brk_limit;
     memset(p->name, 0, sizeof(p->name));
     strncpy(p->name, base_name(path), PROC_NAME_MAX - 1);
     proc_auto_nice(p);                       /* ধাপ ৩৭প */
@@ -1192,7 +1227,7 @@ int proc_user_fault(struct interrupt_frame *f)
     if (f->vector == EXC_PAGE_FAULT && !(f->error_code & 1)) {
         uint64_t addr = cpu_read_cr2();
         /* স্ট্যাক বাড়ানো: rsp-এর একটু নিচে (push/call) পর্যন্ত গ্রহণযোগ্য */
-        if (in_stack_area(addr) && addr + 65536 >= f->rsp && fault_in_stack(p, addr)) {
+        if (in_stack_area(p, addr) && addr + 65536 >= f->rsp && fault_in_stack(p, addr)) {
             return 1;
         }
     }

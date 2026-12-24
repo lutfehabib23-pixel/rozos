@@ -33,8 +33,10 @@ OPT ?= -O2
 KERNEL_ARCH_FLAGS := -m64 -march=x86-64 -mno-red-zone -mcmodel=kernel \
                      -mno-80387 -mno-mmx -mno-sse -mno-sse2 -mgeneral-regs-only
 
+# ধাপ ৩৯ঝ: -fstack-protector-strong -mstack-protector-guard=global (আগে -fno-stack-protector) — অ্যারে/ঠিকানা-নেওয়া
+# লোকালের ফাংশনে canary; guard global (__stack_chk_guard, kernel/lib/stackprot.c) — FS ইউজারের, তাই %fs:0x28 নয়
 KERNEL_COMMON_FLAGS := $(OPT) -g -pipe -Wall -Wextra \
-                       -ffreestanding -fno-stack-protector -fno-stack-check \
+                       -ffreestanding -fstack-protector-strong -mstack-protector-guard=global -fno-stack-check \
                        -fno-pie -fno-pic -fno-lto -fno-omit-frame-pointer \
                        -fno-asynchronous-unwind-tables -fno-unwind-tables \
                        -ffunction-sections -fdata-sections \
