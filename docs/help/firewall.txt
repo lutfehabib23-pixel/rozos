@@ -1,0 +1,45 @@
+firewall - incoming connections blocked by default (0.40.1)
+
+rozOS blocks NEW connections that come from outside. What you start
+yourself (web pages, rozpkg, updates, DNS, the time server) and the
+answers to it work as before. Nothing going out is blocked.
+
+== What the default rules do ==
+  TCP  a program listening on a port cannot be reached from outside
+       (no answer at all - the port does not even look closed)
+  UDP  only answers to what rozOS sent (60 seconds) come in; DHCP and
+       DHCPv6 always work
+  ping rozOS answers ping from the local network only (`ping lan`)
+  rozDroplet  port 47474 (tcp and udp) is open, but only from the local
+       network - it finds and talks to other PCs in the room
+  Loopback (127.0.0.1, ::1) and your own addresses are never blocked.
+"Local network" (lan): 10.x, 172.16-31.x, 192.168.x, 169.254.x, the
+subnet of any network card, and IPv6 fe80:: and fc00::/fd00::.
+
+== The firewall command ==
+  `firewall`                         status, rules, counts, last blocks
+  `firewall allow tcp 8080`          let anyone reach tcp port 8080
+  `firewall allow tcp 8080 lan`      ... only from the local network
+  `firewall allow udp 5000-5010`     a range of ports
+  `firewall deny tcp 8080`           take the rule away again
+  `firewall ping all`                answer ping from anywhere (or lan, off)
+  `firewall off` / `firewall on`     turn it off / on
+  `firewall reset`                   back to the default rules
+  `firewall check tcp 80 8.8.8.8`    would this be let in? (also: check ping ADDR)
+Every change is saved in /etc/firewall.conf and comes back after a
+restart (init loads it at boot). Without that file the default rules
+are used. Settings > Firewall does the same with icons ([[settings]]).
+
+== When something is blocked ==
+dmesg shows at most one line a second, e.g.
+  [fw] blocked tcp 192.168.1.20:51514 -> :8080 (+3 more)
+`firewall` and kmon `fw` list the last 16. If a wrong rule locks
+something out, boot with the word `nofirewall` (see [[boot-menu]]): the
+firewall stays off until you run `firewall on`.
+
+== For developers ==
+The kernel part is kernel/net/firewall.c; /dev/firewall takes one
+command per line (on, off, reset, clear, allow, deny, ping, check) and
+reading it gives the status text. lwIP hooks: IPv4/IPv6 input (ping
+only), the TCP listen hook, and two marked places in lwIP's udp.c.
+See also [[network]], [[sockets]], [[kmon]].

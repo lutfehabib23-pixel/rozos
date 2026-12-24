@@ -34,6 +34,7 @@
 #include "lwip/nd6.h"
 #include "lwip/priv/nd6_priv.h"
 #include "rozos_dhcp6.h"                 /* ধাপ ৩৮ভ: DHCPv6 client (dhcp6c.c) */
+#include <rozos/firewall.h>              /* ধাপ ৩৯ঠ */
 
 #define NET_MAX_DEVICES 4
 
@@ -625,6 +626,7 @@ int net_init(void)
 {
     int i, cards;
 
+    fw_init();                               /* ধাপ ৩৯ঠ: ফায়ারওয়াল — কার্ড আসার আগেই নিয়ম তৈরি */
     cards = e1000_init();
     cards += rtl8168_init();                 /* ধাপ ২২ */
     wltap_init();                            /* ধাপ ৩৬খ: wlan0 সবসময় (ডোঙ্গল পরে লাগালেও) — তারের কার্ডের পরে */

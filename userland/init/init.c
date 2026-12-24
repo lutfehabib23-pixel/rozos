@@ -105,6 +105,25 @@ static void setup_clock(void)
     }
 }
 
+/* ধাপ ৩৯ঠ: ফায়ারওয়ালের নিয়ম (/etc/firewall.conf, `firewall` লেখে) কার্নেলে বসানো। ফাইল না থাকলে কার্নেলের
+ * ডিফল্টই থাকে। "boot" লাইন: cmdline-এ nofirewall থাকলে conf-এর "on" কার্নেল মানবে না। */
+static void setup_firewall(void)
+{
+    char b[2200];
+    int fd, n, k;
+    FILE *f = fopen("/etc/firewall.conf", "r");
+    if (!f) return;
+    strcpy(b, "boot\nclear\n");
+    k = (int)strlen(b);
+    while (k < (int)sizeof(b) - 1 && (n = (int)fread(b + k, 1, sizeof(b) - 1 - (size_t)k, f)) > 0) k += n;
+    fclose(f);
+    b[k] = 0;
+    fd = open("/dev/firewall", O_WRONLY);
+    if (fd < 0) return;
+    if (write(fd, b, (size_t)k) < 0) printf("init: /etc/firewall.conf has a line the kernel does not know (help firewall)\n");
+    close(fd);
+}
+
 /* serial-এ shell (ডেস্কটপ চলার সময়) */
 static pid_t start_serial_shell(void)
 {
@@ -773,6 +792,7 @@ int main(int argc, char **argv)
     obsolete_cleanup();                          /* ধাপ ৩৬ঢ: আপডেটের পরে বাদ পড়া পুরোনো ফাইল */
     trial_boot();                                /* ধাপ ৩৯ছ: আপডেটের পরের চালু গোনা */
     apply_console_font();
+    setup_firewall();                            /* ধাপ ৩৯ঠ: নেটের কাজ শুরুর আগে */
     setup_clock();                               /* ধাপ ২৮ক */
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {
         int r = run_desktop();

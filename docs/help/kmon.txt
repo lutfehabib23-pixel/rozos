@@ -12,6 +12,9 @@ kmon runs as a kernel thread; programs keep running meanwhile.
   `smap`            SMEP/SMAP (0.39.7+): on or off, and every place in the
                    kernel that touched user memory outside the copy routine
                    (should be none - tell the developer the RIP if one shows)
+  `fw`              firewall (0.40.1+): on/off, allowed ports, how many
+                   packets were blocked or let in, the last blocks - see
+                   [[firewall]]
   `mem`, `heap`     memory map and kernel heap (0.39.5+: no header in the
                    pages - two 2048-byte pieces per page, a 4 KiB kmalloc is
                    one page; empty pages go back; "page map" = its own table)

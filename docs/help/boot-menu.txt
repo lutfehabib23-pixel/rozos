@@ -41,6 +41,8 @@ built with the stack protector; a program that writes past a local array
 stops with "*** stack smashing detected ***: NAME terminated" (SIGABRT).
 The guard is new for every program start (the kernel's AT_RANDOM).
 Packages get it when they are built again; your own programs: [[gcc]].
+Firewall (0.40.1+): `nofirewall` boots with the firewall off - use it if a
+wrong rule locked something out, then fix it with `firewall` ([[firewall]]).
 Screen resolution (phase 13): `kinstall --resolution 1024x768` adds a
 "resolution:" line to every entry (`auto` removes it) - see [[fonts]].
 

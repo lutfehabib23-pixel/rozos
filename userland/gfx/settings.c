@@ -1,6 +1,7 @@
 /* rozOS — settings: ডেস্কটপ আর সিস্টেমের সেটিং ও তথ্য (ধাপ ১৯চ)
  *
  *   settings [wallpaper|icons|system|performance|processes|disks|network|wifi|bluetooth|fonts|time|appearance]
+ *            (আরও: startup, defaultapps, firewall — ধাপ ৩৯ঠ)
  *
  *   Wallpaper      /usr/share/images-এর ছবি থাম্বনেইলে, ক্লিকেই বসে; Browse..., None;
  *                  ধরন Stretch / Fill; শুরুতে লোগো (splash) চালু/বন্ধ → /etc/rozos.conf
@@ -53,10 +54,10 @@
 #define MAXAPP      96
 #define MAXROW      256         /* ধাপ ৩৬ভ: ১২৮ → ২৫৬ (কার্নেলের PROC_MAX ২৫৬) */
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_DEFAPPS, S_COUNT };   /* ৩৮ঞ Default apps */   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_DEFAPPS, S_FW, S_COUNT };   /* ৩৯ঠ Firewall (শেষে — আগের নম্বর অপরিবর্তিত) */   /* ৩৮ঞ Default apps */   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
                                                "Network", "WiFi", "Bluetooth", "Fonts", "Date & Time", "Appearance",
-                                               "Startup apps", "Default apps" };
+                                               "Startup apps", "Default apps", "Firewall" };
 static int section, nav_top;
 static char status[200];
 
@@ -883,6 +884,92 @@ static void page_disks(ui_ctx *u, int x, int y, int w, int h)
 
 /* ================= Network ================= */
 
+/* ধাপ ৩৯ঠ: ফায়ারওয়াল — /dev/firewall থেকে পড়া (সেকেন্ডে একবার); বদল `firewall` প্রোগ্রাম দিয়ে (conf-এ লেখে) */
+static char fw_text[4096];
+static time_t fw_read_at;
+
+static void fw_refresh(int now)
+{
+    int fd, n, k = 0;
+    if (!now && fw_text[0] && time(NULL) == fw_read_at) return;
+    fw_read_at = time(NULL);
+    fd = open("/dev/firewall", O_RDONLY);
+    if (fd < 0) { fw_text[0] = 0; return; }
+    while ((n = (int)read(fd, fw_text + k, sizeof(fw_text) - 1 - (size_t)k)) > 0) k += n;
+    close(fd);
+    fw_text[k] = 0;
+}
+
+static void fw_run(const char *a1, const char *a2, const char *a3, const char *a4)
+{
+    const char *argv[6] = { "firewall", a1, a2, a3, a4, NULL };
+    ui_launch(argv, NULL);
+}
+
+/* আইকন (বোতাম নয়): ঢাল = তালা আইকনে চালু/বন্ধ; প্রতি অনুমতির পাশে মোছার আইকন; + দিয়ে নতুন পোর্ট */
+static int fw_section(ui_ctx *u, int x, int y, int w)
+{
+    const struct ui_theme *T = ui_theme_get();
+    char t[200], l[96];
+    const char *p;
+    int on, yy = y, iw = w - 20 < 560 ? w - 20 : 560;
+    fw_refresh(0);
+    if (!fw_text[0]) return y;
+    on = strstr(fw_text, "firewall: on") != NULL;
+    if (ui_hover(u, x, yy, iw, 30)) gfx_fill_round_rect(u->s, x, yy, iw, 30, 5, T->face_hover);
+    ug_glyph(u->s, on ? UG_LOCK : UG_UNLOCK, x + 8, yy + 6, 18, on ? T->accent : T->text_dim);
+    ui_label(u->s, x + 34, yy + 7, on ? "On - new connections from outside are blocked (click to turn off)"
+                                      : "Off - everything from outside can come in (click to turn on)", T->text);
+    if (ui_clicked(u, x, yy, iw, 30)) {
+        if (!on) fw_run("on", NULL, NULL, NULL);
+        else if (ui_msgbox("Firewall", "Turn the firewall off? Every program that listens on a port can then be reached from outside.",
+                           UI_MB_YESNO | UI_MB_WARN) == UI_YES) fw_run("off", NULL, NULL, NULL);
+        fw_text[0] = 0;
+    }
+    yy += 34;
+    {
+        unsigned long long bt = 0, bu = 0, bp = 0;
+        char pg[8] = "?";
+        p = strstr(fw_text, "ping: ");
+        if (p) sscanf(p, "ping: %7s", pg);
+        p = strstr(fw_text, "blocked: ");
+        if (p) sscanf(p, "blocked: tcp %llu udp %llu ping %llu", &bt, &bu, &bp);
+        snprintf(t, sizeof(t), "answer ping: %s   -   blocked so far: tcp %llu, udp %llu, ping %llu", pg, bt, bu, bp);
+        ui_label(u->s, x + 16, yy, t, T->text_dim);
+        yy += 24;
+    }
+    for (p = fw_text; (p = strstr(p, "\nallow ")) != NULL; ) {
+        char pr[8] = "", ps[24] = "", lan[8] = "";
+        size_t n = strcspn(p + 1, "\n");
+        snprintf(l, sizeof(l), "%.*s", (int)(n < sizeof(l) - 1 ? n : sizeof(l) - 1), p + 1);
+        p += 1 + n;
+        if (sscanf(l, "allow %7s %23s %7s", pr, ps, lan) < 2) continue;
+        snprintf(t, sizeof(t), "%s %s %s%s", pr, ps, lan[0] ? "only from the local network" : "from anywhere",
+                 !strcmp(ps, "47474") ? "  (rozDroplet)" : "");
+        if (ui_hover(u, x + 16, yy, 28, 26)) gfx_fill_round_rect(u->s, x + 16, yy, 28, 26, 5, T->face_hover);
+        ug_glyph(u->s, UG_DELETE, x + 21, yy + 4, 18, T->text_dim);
+        ui_label(u->s, x + 52, yy + 5, t, T->text);
+        if (ui_clicked(u, x + 16, yy, 28, 26)) {
+            char q[160];
+            snprintf(q, sizeof(q), "Stop allowing %s %s from outside?", pr, ps);
+            if (ui_msgbox("Firewall", q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) fw_run("deny", pr, ps, NULL);
+            fw_text[0] = 0;
+            break;
+        }
+        yy += 28;
+    }
+    if (ui_hover(u, x + 16, yy, 260, 26)) gfx_fill_round_rect(u->s, x + 16, yy, 260, 26, 5, T->face_hover);
+    ug_glyph(u->s, UG_ADD, x + 21, yy + 4, 18, T->accent);
+    ui_label(u->s, x + 52, yy + 5, "Allow a port from outside...", T->text);
+    if (ui_clicked(u, x + 16, yy, 260, 26)) {
+        char in[64] = "tcp 8080 lan", pr[8] = "", ps[24] = "", lan[8] = "";
+        if (ui_inputbox("Firewall", "tcp or udp, the port (or 1000-2000), and \"lan\" for the local network only:", in, sizeof(in)) &&
+            sscanf(in, "%7s %23s %7s", pr, ps, lan) >= 2) fw_run("allow", pr, ps, lan[0] ? lan : NULL);
+        fw_text[0] = 0;
+    }
+    return yy + 32;
+}
+
 static void page_network(ui_ctx *u, int x, int y, int w, int h)
 {
     const struct ui_theme *T = ui_theme_get();
@@ -936,6 +1023,32 @@ static void page_network(ui_ctx *u, int x, int y, int w, int h)
         yy += 136;                                          /* ধাপ ৩৭থ: ১১৬ → ১৩৬ */
     }
     if (!any) ui_label(u->s, x, yy, "No network card found.", T->text);
+}
+
+/* ধাপ ৩৯ঠ: Settings → Firewall */
+static void page_firewall(ui_ctx *u, int x, int y, int w, int h)
+{
+    const struct ui_theme *T = ui_theme_get();
+    char t[200];
+    const char *p;
+    int yy;
+    (void)h;
+    yy = fw_section(u, x, y + 4, w);
+    if (!fw_text[0]) { ui_label(u->s, x, y + 4, "No firewall in this kernel (/dev/firewall is missing).", T->text); return; }
+    ui_label(u->s, x, yy, "Your own connections (web, updates, DNS) and their answers always work.", T->text_dim);
+    yy += 22;
+    ui_label(u->s, x, yy, "Last blocked:", T->text);
+    yy += 22;
+    p = strstr(fw_text, "recent: ");
+    if (p) p = strchr(p, '\n');
+    if (!p || p[1] != ' ') ui_label(u->s, x + 16, yy, "nothing yet", T->text_dim);
+    while (p && p[1] == ' ' && yy + 20 < y + h) {
+        size_t n = strcspn(p + 1, "\n");
+        snprintf(t, sizeof(t), "%.*s", (int)(n < sizeof(t) - 1 ? n : sizeof(t) - 1), p + 1);
+        ui_label(u->s, x + 16, yy, t, T->text_dim);
+        yy += 20;
+        p = strchr(p + 1, '\n');
+    }
 }
 
 /* ================= Fonts (ধাপ ২৩ক) ================= */
@@ -2009,7 +2122,7 @@ int main(int argc, char **argv)
     int i;
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
-                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup", "defaultapps" };
+                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup", "defaultapps", "firewall" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -2027,11 +2140,12 @@ int main(int argc, char **argv)
         gfx_clear(ui.s, T->window_bg);
         ui_panel(ui.s, 0, 0, NAV_W, H - 26, T->face, 1);
         /* ধাপ ৩৬ঠ: আগের মতোই দেখতে, এখন Tab-এ ফোকাস পায় আর ↑ ↓ দিয়ে পাতা বদলায় (→/Enter = পাতার ভেতরে) */
-        ui_do_nav(&ui, 6, 10, NAV_W - 12, 34, 30, sections, S_COUNT, &section);
+        /* ধাপ ৩৯ঠ: ১৫টা পাতা — ধাপ ৩৪ → ৩৩ যাতে শেষটা নিচের status-এর ওপরে থাকে। আগে: step 34 */
+        ui_do_nav(&ui, 6, 10, NAV_W - 12, 33, 30, sections, S_COUNT, &section);
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
         ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||
-                     section == S_PERF ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
+                     section == S_PERF || section == S_FW ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
         switch (section) {
         case S_WALL: page_wallpaper(&ui, px, py, pw, ph); break;
         case S_ICONS: page_icons(&ui, px, py, pw, ph); break;
@@ -2047,6 +2161,7 @@ int main(int argc, char **argv)
         case S_APPEAR: page_appearance(&ui, px, py, pw, ph); break;
         case S_START: page_startup(&ui, px, py, pw, ph); break;
         case S_DEFAPPS: page_defapps(&ui, px, py, pw, ph); break;   /* ধাপ ৩৮ঞ */
+        case S_FW: page_firewall(&ui, px, py, pw, ph); break;       /* ধাপ ৩৯ঠ */
         }
         ui_statusbar(ui.s, 0, H - 26, W, 26, status);
         /* লেখার ঘর কী নিলে ui.key = 0 হয়ে যায় — তাই শেষে দেখা */

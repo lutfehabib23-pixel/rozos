@@ -65,6 +65,12 @@
 
 #include <string.h>
 
+#ifdef ROZOS_FW_UDP
+/* rozOS (ধাপ ৩৯ঠ): kernel/net/firewall.c */
+int  rozos_fw_udp_input(struct udp_pcb *pcb, u16_t dport, u16_t sport);
+void rozos_fw_udp_output(struct udp_pcb *pcb, const ip_addr_t *dst, u16_t dport);
+#endif
+
 #ifndef UDP_LOCAL_PORT_RANGE_START
 /* From http://www.iana.org/assignments/port-numbers:
    "The Dynamic and/or Private Ports are those from 49152 through 65535" */
@@ -309,6 +315,15 @@ udp_input(struct pbuf *p, struct netif *inp)
   if (pcb == NULL) {
     pcb = uncon_pcb;
   }
+
+#ifdef ROZOS_FW_UDP
+  /* rozOS (ধাপ ৩৯ঠ): ফায়ারওয়াল — অনুমতি নেই, আমাদের পাঠানোর উত্তরও নয় → চুপচাপ ফেলা (port unreachable-ও নয়) */
+  if (!rozos_fw_udp_input(pcb, dest, src)) {
+    UDP_STATS_INC(udp.drop);
+    pbuf_free(p);
+    goto end;
+  }
+#endif /* ROZOS_FW_UDP */
 
   /* Check checksum if this is a match or if it was directed at us. */
   if (pcb != NULL) {
@@ -889,6 +904,9 @@ udp_sendto_if_src_chksum(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *d
   LWIP_DEBUGF(UDP_DEBUG, ("udp_send: UDP checksum 0x%04"X16_F"\n", udphdr->chksum));
   LWIP_DEBUGF(UDP_DEBUG, ("udp_send: ip_output_if (,,,,0x%02"X16_F",)\n", (u16_t)ip_proto));
   /* output to IP */
+#ifdef ROZOS_FW_UDP
+  rozos_fw_udp_output(pcb, dst_ip, dst_port);   /* rozOS (ধাপ ৩৯ঠ): উত্তর এলে ফায়ারওয়াল চিনবে */
+#endif /* ROZOS_FW_UDP */
   NETIF_SET_HINTS(netif, &(pcb->netif_hints));
   err = ip_output_if_src(q, src_ip, dst_ip, ttl, pcb->tos, ip_proto, netif);
   NETIF_RESET_HINTS(netif);

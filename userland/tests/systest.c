@@ -2770,6 +2770,72 @@ static void test_phase39k_ssp(void)
           "stack protector: libc.a and libc.so have __stack_chk_guard / __stack_chk_fail (tcc and gcc programs link)");
 }
 
+/* ধাপ ৩৯ঠ: ফায়ারওয়াল — /dev/firewall-এর নিয়ম আর সিদ্ধান্ত ("check"), নিজের পোর্ট 40999 দিয়ে; শেষে আগের অবস্থা */
+static int fw_read(char *b, size_t n)
+{
+    int fd = open("/dev/firewall", O_RDONLY), r, k = 0;
+    if (fd < 0) return -1;
+    while ((r = (int)read(fd, b + k, n - 1 - (size_t)k)) > 0) k += r;
+    close(fd);
+    b[k] = 0;
+    return k;
+}
+
+static int fw_write(const char *s)
+{
+    int fd = open("/dev/firewall", O_WRONLY), r;
+    if (fd < 0) return -1;
+    r = (int)write(fd, s, strlen(s));
+    close(fd);
+    return r;
+}
+
+static int fw_check(const char *what, const char *expect)
+{
+    char cmd[96], b[4096], *p;
+    snprintf(cmd, sizeof(cmd), "check %s\n", what);
+    if (fw_write(cmd) < 0 || fw_read(b, sizeof(b)) < 0 || !(p = strstr(b, "check: "))) return 0;
+    p[strcspn(p, "\n")] = 0;
+    return strstr(p, expect) != NULL;
+}
+
+static void test_phase39l_fw(void)
+{
+    char b[4096], ping0[8] = "lan", out[256];
+    int was_on, st = -1;
+    char *const fwcheck[] = { "/bin/firewall", "check", "tcp", "40998", "8.8.8.8", NULL };
+    if (fw_read(b, sizeof(b)) < 0) { check(0, "firewall: /dev/firewall is there"); return; }
+    check(strstr(b, "firewall: ") && strstr(b, "blocked: tcp ") && strstr(b, "udp-replies: "),
+          "firewall: /dev/firewall shows the state, counts and UDP answer table");
+    was_on = strstr(b, "firewall: on") != NULL;
+    if (strstr(b, "ping: ")) sscanf(strstr(b, "ping: "), "ping: %7s", ping0);
+    fw_write("on\nping lan\nallow tcp 40999 lan\nallow udp 40999 lan\n");
+    fw_read(b, sizeof(b));
+    check(strstr(b, "allow tcp 40999 lan") && strstr(b, "allow udp 40999 lan"), "firewall: allow ... lan adds a rule");
+    check(fw_check("tcp 40998 8.8.8.8", "blocked") && fw_check("tcp 40998 2001:db8::1", "blocked"),
+          "firewall: a new TCP connection from the internet to a port without a rule is blocked (IPv4 and IPv6)");
+    check(fw_check("tcp 40999 192.168.1.5", "allowed") && fw_check("tcp 40999 10.1.2.3", "allowed") &&
+          fw_check("udp 40999 fe80::1", "allowed") && fw_check("udp 40999 fd12::5", "allowed"),
+          "firewall: a lan rule lets the local network in (192.168, 10., fe80::, fd00::)");
+    check(fw_check("tcp 40999 8.8.8.8", "blocked") && fw_check("udp 40999 2001:db8::1", "blocked"),
+          "firewall: a lan rule keeps the internet out");
+    check(fw_check("tcp 40998 127.0.0.1", "allowed") && fw_check("udp 40998 ::1", "allowed"),
+          "firewall: loopback is never blocked");
+    check(fw_check("ping 192.168.1.5", "allowed") && fw_check("ping 8.8.8.8", "blocked"),
+          "firewall: ping lan - answered from the local network, not from the internet");
+    check(fw_write("allow tcp 0\n") < 0 && fw_write("allow sctp 80\n") < 0 && fw_write("bogus\n") < 0,
+          "firewall: wrong lines are refused (EINVAL)");
+    run_capture(fwcheck, out, sizeof(out), &st);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && strstr(out, "blocked"), "firewall: the `firewall check` command works");
+    fw_write("deny tcp 40999\ndeny udp 40999\n");
+    snprintf(out, sizeof(out), "ping %s\n%s\n", ping0, was_on ? "on" : "off");
+    fw_write(out);
+    fw_read(b, sizeof(b));
+    check(!strstr(b, "40999") && (strstr(b, "firewall: on") != NULL) == was_on, "firewall: deny removes the rule; state restored");
+    check(access("/bin/firewall", X_OK) == 0 && bin_has("/usr/share/help/firewall.txt", "firewall allow tcp 8080 lan"),
+          "firewall: the firewall command and `help firewall` are installed");
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -2855,6 +2921,7 @@ static void test_phase39g_rollback(void);
 static void test_phase39h_smap(void);
 static void test_phase39i_aslr(void);
 static void test_phase39k_ssp(void);
+static void test_phase39l_fw(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -3373,6 +3440,7 @@ static void test_phase38s(void)
     test_phase39h_smap();                        /* ধাপ ৩৯জ: SMEP/SMAP */
     test_phase39i_aslr();                        /* ধাপ ৩৯ঝ: ASLR + stack protector */
     test_phase39k_ssp();                         /* ধাপ ৩৯ট: প্রোগ্রামের stack protector */
+    test_phase39l_fw();                          /* ধাপ ৩৯ঠ: ফায়ারওয়াল */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

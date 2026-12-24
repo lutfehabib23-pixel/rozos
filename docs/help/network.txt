@@ -41,7 +41,8 @@ The DNS server is written to /etc/resolv.conf; fixed names are in
   `http-get http://example.com/`   fetch a web page
   `http-get -h https://example.com/`   the same over TLS
   `rozpkg update`            the package list ([[rozpkg]])
-There is no firewall yet.
+Since 0.40.1 a firewall blocks new connections from outside (your own
+connections and their answers work as before) - see [[firewall]].
 
 == IPv6 (phase 37q) ==
 Every card gets an IPv6 address by itself, next to the IPv4 one:

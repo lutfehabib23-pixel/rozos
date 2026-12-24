@@ -82,6 +82,7 @@ Type [[help|how to use this viewer]] if you are new here.
 
 == Network ==
   [[network]]         how rozOS talks TCP/IP (lwIP, DHCP, DNS)
+  [[firewall]]        incoming connections blocked by default; allow a port (0.40.1)
   [[ifconfig]] [[ping]] [[nslookup]] [[http-get]]   the network programs
   [[tls]]             https: encryption and certificates (BearSSL)
   [[sockets]]         network programming in C

@@ -105,4 +105,18 @@
 uint32_t rozos_net_rand(void);
 #define LWIP_RAND()                 rozos_net_rand()
 
+/* ধাপ ৩৯ঠ: ফায়ারওয়াল (kernel/net/firewall.c, rozos/firewall.h) — বাইরে থেকে নতুন সংযোগ ডিফল্টে আটকানো।
+ * IP hook: শুধু echo request (ping) দেখে; TCP hook: LISTEN pcb-তে নতুন সংযোগ; UDP: udp.c-র দুই জায়গা (rozOS চিহ্ন)। */
+struct pbuf;
+struct netif;
+struct tcp_pcb;
+struct udp_pcb;
+int  rozos_fw_ip4_input(struct pbuf *p, struct netif *inp);
+int  rozos_fw_ip6_input(struct pbuf *p, struct netif *inp);
+int  rozos_fw_tcp_input(struct tcp_pcb *pcb, const void *tcphdr);
+#define LWIP_HOOK_IP4_INPUT(p, inp)  rozos_fw_ip4_input((p), (inp))
+#define LWIP_HOOK_IP6_INPUT(p, inp)  rozos_fw_ip6_input((p), (inp))
+#define LWIP_HOOK_TCP_INPACKET_PCB(pcb, hdr, optlen, opt1len, opt2, p) ((err_t)rozos_fw_tcp_input((struct tcp_pcb *)(pcb), (hdr)))
+#define ROZOS_FW_UDP                1   /* udp.c: rozos_fw_udp_input / rozos_fw_udp_output (প্রোটোটাইপ সেখানে) */
+
 #endif

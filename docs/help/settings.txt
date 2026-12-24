@@ -117,3 +117,11 @@ choices come first ("your choice", Reset puts the rozOS default back);
 "Reset all mine" forgets all of them. Change one in Files: right-click >
 Open with... > "Always use this app". Scroll with the wheel or the bar.
 `settings defaultapps` opens this page.
+
+== Firewall (0.40.1) ==
+The lock icon turns the firewall on or off (turning it off asks first).
+Below: whether rozOS answers ping, how much was blocked, and the ports
+that may be reached from outside - the bin icon removes one, + adds one
+("tcp 8080 lan" = only from the local network). The last blocked
+connections are listed at the bottom. Same as the `firewall` command;
+see [[firewall]]. `settings firewall` opens this page.
