@@ -19,7 +19,7 @@
 set -euo pipefail
 
 VERSION=20250503
-PKGREL=1
+PKGREL=2                       # ধাপ ৩৯ঘ: simpleomp-এর থ্রেড-নম্বর মেরামত (patch-ncnn.py)
 COMMIT=305837fd4a722ebc47c5d72e72d8ec9ae970e932      # tag 20250503
 URL=https://github.com/Tencent/ncnn.git
 SRC=ports/packages/src/ncnn-$VERSION

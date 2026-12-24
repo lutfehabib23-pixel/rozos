@@ -11,7 +11,7 @@
 set -euo pipefail
 
 VERSION=1.0
-PKGREL=1
+PKGREL=2                       # ধাপ ৩৯ঘ: ncnn 20250503-2 (বহু-থ্রেড ঠিক) — ডিফল্ট সব কোর
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 NC=build/packages/ncnn/roz/install

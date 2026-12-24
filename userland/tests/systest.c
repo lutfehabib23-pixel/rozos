@@ -23,6 +23,7 @@
 #include <pty.h>
 #include <sys/un.h>
 #include <sys/ioctl.h>
+#include <sys/soundcard.h>                   /* ধাপ ৩৯ঘ */
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -2554,6 +2555,81 @@ static void test_phase39b_sign(void)
 
 /* ধাপ ৩৯গ: RTL8125 — QEMU-তে এই চিপ নেই, তাই শুধু: kernel-এর সোর্সে (/usr/src/rozos) 8125-এর পথ আছে, help বলে।
  * আসল চালু-পথ host-এ নকল-চিপে পরীক্ষিত (8168-এর রেজিস্টার-লেখা আগের সাথে হুবহু এক) */
+/* ধাপ ৩৯ঘ: একসাথে একাধিক প্রোগ্রামের শব্দ — একটা প্রোগ্রাম সুর বাজায়: rate হুবহু ফেরত, GETODELAY শুধু নিজের */
+static int snd_tone39d(int hz, int ch, double freq, int ms, int *delay_ok)
+{
+    int fd = open("/dev/dsp", O_WRONLY), v, total, done = 0, n = 0;
+    int16_t buf[2400 * 2];
+    if (fd < 0) return 1;
+    v = AFMT_S16_LE; ioctl(fd, SNDCTL_DSP_SETFMT, &v);
+    v = ch; ioctl(fd, SNDCTL_DSP_CHANNELS, &v);
+    if (v != ch) { close(fd); return 2; }
+    v = hz; ioctl(fd, SNDCTL_DSP_SPEED, &v);
+    if (v != hz) { close(fd); return 3; }               /* ৩৯ঘ: যেকোনো rate হুবহু */
+    total = hz * ms / 1000;
+    while (done < total) {
+        int k, c = total - done > hz / 20 ? hz / 20 : total - done;   /* ৫০ ms করে */
+        for (k = 0; k < c; k++) {
+            int16_t s = (int16_t)(8000 * sin(2 * M_PI * freq * (double)(done + k) / hz));
+            buf[k * ch] = s;
+            if (ch == 2) buf[k * 2 + 1] = s;
+        }
+        if (write(fd, buf, (size_t)c * ch * 2) != c * ch * 2) { close(fd); return 4; }
+        done += c;
+        if (++n == 2 && delay_ok) {                  /* ১০০ ms লেখা হলো: দেরি ≤ নিজের লেখা + ২০০ ms */
+            int d = -1;
+            ioctl(fd, SNDCTL_DSP_GETODELAY, &d);
+            *delay_ok = d >= 0 && d <= done * ch * 2 + hz * ch * 2 / 5;
+        }
+    }
+    ioctl(fd, SNDCTL_DSP_SYNC, 0);
+    close(fd);
+    return 0;
+}
+
+static void test_phase39d_mix(void)
+{
+    struct timespec a, b;
+    int st = -1, rc, dok = 0;
+    long ms;
+    pid_t pid;
+    check(bin_has("/usr/src/rozos/kernel/drivers/sound/hda.c", "mix_chunk") &&
+          bin_has("/usr/src/rozos/kernel/drivers/sound/hda.c", "hda_proc_exit"),
+          "sound: the kernel mixes several programs (hda.c mix_chunk, hda_proc_exit)");
+    if (access("/dev/dsp", F_OK) != 0) return;   /* কার্ড নেই (সাধারণ QEMU) — বাজানোর পরীক্ষা বাদ */
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    pid = fork();
+    if (pid == 0) _exit(snd_tone39d(22050, 1, 1000.0, 1500, NULL));
+    rc = snd_tone39d(48000, 2, 440.0, 1500, &dok);
+    if (pid > 0) waitpid(pid, &st, 0);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+    check(rc == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0,
+          "sound: two programs play at once (22050 Hz mono + 48000 Hz stereo, rate given back exactly)");
+    check(ms < 2700, "sound: they play together, not one after the other (1.5 s each)");
+    check(dok, "sound: GETODELAY counts only the program's own sound");
+    {   /* প্রোগ্রাম SYNC ছাড়া শেষ — লেখা শব্দ তবুও শেষ পর্যন্ত বাজে (kernel রাখে); প্রোগ্রাম আটকায় না */
+        int fd, v, k;
+        int16_t t16[44100 / 5];
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        pid = fork();
+        if (pid == 0) {
+            fd = open("/dev/dsp", O_WRONLY);
+            v = 1; ioctl(fd, SNDCTL_DSP_CHANNELS, &v);
+            v = 44100; ioctl(fd, SNDCTL_DSP_SPEED, &v);
+            for (k = 0; k < 44100 / 5; k++) t16[k] = (int16_t)(8000 * sin(2 * M_PI * 1500.0 * k / 44100));
+            if (fd < 0 || write(fd, t16, sizeof(t16)) != (ssize_t)sizeof(t16)) _exit(1);
+            _exit(0);                                /* ২০০ ms, SYNC ছাড়া */
+        }
+        st = -1;
+        if (pid > 0) waitpid(pid, &st, 0);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && ms < 1000, "sound: a program that ends without SYNC does not wait");
+        usleep(600000);                              /* বাজা শেষ হোক (পরের পরীক্ষার আগে) */
+    }
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -2632,6 +2708,7 @@ static void test_phase38z_h2e(void);
 static void test_phase39a_ent(void);
 static void test_phase39b_sign(void);
 static void test_phase39c_rtl8125(void);
+static void test_phase39d_mix(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3129,6 +3206,7 @@ static void test_phase38s(void)
     test_phase39a_ent();                         /* ধাপ ৩৯ক: WPA2-Enterprise */
     test_phase39b_sign();                        /* ধাপ ৩৯খ: আপডেট/প্যাকেজ তালিকার Ed25519 স্বাক্ষর */
     test_phase39c_rtl8125();                     /* ধাপ ৩৯গ: RTL8125 (2.5G) */
+    test_phase39d_mix();                         /* ধাপ ৩৯ঘ: একসাথে একাধিক প্রোগ্রামের শব্দ */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

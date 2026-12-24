@@ -78,7 +78,7 @@ with analog outputs. `dmesg | grep hda` shows what was found:
   int fmt = AFMT_S16_LE, ch = 2, hz = 48000;
   ioctl(fd, SNDCTL_DSP_SETFMT, &fmt);     /* always 16-bit little endian */
   ioctl(fd, SNDCTL_DSP_CHANNELS, &ch);    /* 1 or 2 */
-  ioctl(fd, SNDCTL_DSP_SPEED, &hz);       /* the card's nearest rate comes back */
+  ioctl(fd, SNDCTL_DSP_SPEED, &hz);       /* 4000-192000 Hz, comes back as asked (0.39.3+) */
   write(fd, samples, bytes);              /* waits while the buffer is full */
   ioctl(fd, SNDCTL_DSP_SYNC, 0);          /* wait until everything is heard */
 Also SNDCTL_DSP_GETOSPACE (free bytes, for programs that must not wait),
@@ -95,9 +95,24 @@ sound interrupts: a writer looks at the card's position (LPIB) to know how
 much room there is, and the system timer clears what was already played,
 so silence follows when a program stops writing. The stream stops by
 itself two seconds after the last sound.
+Mixing (0.39.3+): every program that plays has its own stream - its own
+64 KiB buffer, rate, channels and buffer limit (SETFRAGMENT). The card
+always runs at 48 kHz stereo; the kernel converts each stream (linear,
+a 48 kHz stream is copied exactly), adds them up, applies the volume and
+clips. The timer keeps about 40 ms of mixed sound ahead of the card (up
+to 150 ms when the timer comes late). On a USB or Bluetooth speaker the
+kernel thread "sndmix" sends the mixed sound in 10 ms pieces. When one
+program stops writing only its part goes quiet; when a program ends, what
+it already wrote still plays to the end.
+  kmon > sound      where sound plays, and every program playing: rate,
+                    what is queued, its limit and underruns
+  dmesg | grep hda  "hda: rozmusic (pid 31) played 5120 KiB, underruns 0"
 
 == Limits ==
-- Only one program at a time should play (no mixing yet).
+- Up to 8 programs can play at the same time (0.39.3+: mixing - music in
+  rozmusic and a game or video together). Before, only one could.
+  SNDCTL_DSP_RESET, SYNC, GETOSPACE, GETODELAY and SETFRAGMENT work on the
+  program's own stream only.
 - No HDMI sound; recording takes one input at a time (no mixing).
   Several programs can record at the same time (phase 36t: each reader
   has its own place in the stream - e.g. Rozy listening while the sound

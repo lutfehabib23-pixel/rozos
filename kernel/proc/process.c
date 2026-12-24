@@ -27,6 +27,7 @@
 #include <rozos/random.h>
 #include <arch/x86_64/cpu.h>
 #include <rozos/fcache.h>    /* ধাপ ৩৮প */
+#include <rozos/hda.h>       /* ধাপ ৩৯ঘ */
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
 
@@ -961,6 +962,7 @@ void proc_exit(int code, int sig)
     p->space = NULL;
     fcache_sweep();                              /* ধাপ ৩৮প: কেউ আর না দেখা ফাইলের পাতা মুক্ত */
     fbdev_proc_exit(p->pid);             /* ধাপ ১৩: গ্রাফিক্স প্রোগ্রাম শেষ → টেক্সট কনসোল */
+    hda_proc_exit(p->pid);               /* ধাপ ৩৯ঘ: তার শব্দ-stream (জমা শব্দ বাজা শেষে খালি) */
 
     p->exit_code = code & 0xFF;
     p->term_signal = sig;

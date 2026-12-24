@@ -49,6 +49,7 @@
 #include <rozos/panic.h>                 /* ধাপ ৩৭প: panic yes */
 #include <rozos/lockstat.h>              /* ধাপ ৩৭ফ: locks */
 #include <rozos/fcache.h>                /* ধাপ ৩৮প: ভাগ করা ফাইলের পাতা */
+#include <rozos/hda.h>                   /* ধাপ ৩৯ঘ: sound */
 
 #define KMON_LINE_MAX 128
 #define KMON_MAX_ARGS 8
@@ -925,6 +926,7 @@ static void cmd_help(void)
             "  usbports        every USB root port: USB 2/3, in use or free, built-in\n"
             "  uaudio tone [ms] play a 440 Hz test tone on a USB speaker/headset\n"
             "  uaudio route usb|hda  where /dev/dsp plays when a USB speaker is plugged in\n"
+            "  sound           sound: where it plays, and every program playing (mixing)\n"
             "  screenshot      save the screen as PNG (/home/Pictures/Screenshots, + USB stick)\n"
             "  bootlog        everything the kernel printed while booting (quiet boot)\n"
             "  netlog [dhcp]  network events, DHCP frames, last 32 frames, DHCP counters\n"
@@ -1105,6 +1107,8 @@ static void run_command(int argc, char **argv)
         } else if (argc < 2 || strcmp(argv[1], "tone")) kprintf("usage: uaudio tone [ms] | uaudio route usb|hda   (details: usbstat)\n");
         else if (uaudio_tone(ms) < 0) kprintf("no USB speaker or headset\n");
         else kprintf("playing 440 Hz for %d ms on the USB speaker\n", ms);
+    } else if (!strcmp(cmd, "sound")) {         /* ধাপ ৩৯ঘ */
+        hda_dump();
     } else if (!strcmp(cmd, "usbstat")) {
         usb_stat_dump(argc > 1 && !strcmp(argv[1], "reset"));   /* ধাপ ২৪ঘ */
     } else if (!strcmp(cmd, "usbports")) {
@@ -1258,7 +1262,7 @@ int kmon_capture(const char *cmdline, char *out, size_t size)
     static const char *const allowed[] = { "bootlog", "usbstat", "nic", "netlog", "net", "disks", "df",
                                            "mount", "ps", "pmm", "heap", "lspci", "shm", "date",
                                            "irq", "acpi", "apic", "cpus", "kbench", "locks",
-                                           "usbports", NULL };   /* ৩৭প: kbench, ৩৭ফ: locks, ৩৮ঢ: usbports */
+                                           "usbports", "sound", NULL };   /* ৩৭প: kbench, ৩৭ফ: locks, ৩৮ঢ: usbports, ৩৯ঘ: sound */
     char line[KMON_LINE_MAX];
     char *argv[KMON_MAX_ARGS];
     int argc, i, ok = 0;

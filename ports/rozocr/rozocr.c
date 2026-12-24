@@ -83,13 +83,14 @@ static int load_dict(const char *path)
     return ndict > 0 ? 0 : -1;
 }
 
-/* থ্রেড: ডিফল্ট ১টা। QEMU-তে ncnn-এর simpleomp একাধিক থ্রেডে ভুল ফল দিল (লাইন হারায়, অক্ষর বদলায়),
- * এক থ্রেডে হোস্টের সাথে হুবহু মেলে — তাই নিরাপদ পথ (nihui-র উদাহরণেও rec ১ থ্রেডে)। পরীক্ষার জন্য
- * export ROZOCR_THREADS=4 দিয়ে বদলানো যায়। */
+/* থ্রেড: আগে ডিফল্ট ১টা ছিল — ncnn-এর simpleomp একাধিক থ্রেডে ভুল ফল দিত (লাইন হারায়, অক্ষর বদলায়)।
+ * ধাপ ৩৯ঘ: কারণ simpleomp-এর বাগ (ভেতরের ১-থ্রেড অঞ্চল বাইরের থ্রেডের নম্বর মুছত; claude/rozos-ncnn-mt-bug.md),
+ * ncnn 20250503-2-এ ঠিক — তাই এখন ডিফল্ট সব কোর (সর্বোচ্চ ৮)। export ROZOCR_THREADS=N দিয়ে বদলানো যায়
+ * (ROZOCR_THREADS=1 = আগের মতো এক থ্রেড)। */
 static int ncpu(void)
 {
     const char *e = getenv("ROZOCR_THREADS");
-    long n = e && atoi(e) > 0 ? atoi(e) : 1;
+    long n = e && atoi(e) > 0 ? atoi(e) : sysconf(_SC_NPROCESSORS_ONLN);
     if (n < 1) n = 1;
     if (n > 8) n = 8;
     return (int)n;

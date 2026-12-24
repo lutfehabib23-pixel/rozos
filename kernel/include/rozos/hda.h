@@ -8,7 +8,8 @@
  * /dev/dsp: OSS-এর মতো — write() করলে বাজে (16-bit LE, mono/stereo, 8000–96000 Hz),
  * ioctl SNDCTL_DSP_* (speed, channels, setfmt, getospace, getodelay, sync, reset ...)।
  * /dev/mixer: SOUND_MIXER_READ/WRITE_VOLUME, _PCM (0–100, বাম | ডান << 8) — সফটওয়্যার ভলিউম।
- * ধাপ ৩৩ছ: রেকর্ড — read() মাইক/line in থেকে (একই rate/channels), MIC/RECLEV = মাইকের জোর। */
+ * ধাপ ৩৩ছ: রেকর্ড — read() মাইক/line in থেকে (একই rate/channels), MIC/RECLEV = মাইকের জোর।
+ * ধাপ ৩৯ঘ: একসাথে একাধিক প্রোগ্রাম বাজাতে পারে — প্রতিটার নিজের stream (rate/channels), kernel মেশায়। */
 #ifndef ROZOS_HDA_H
 #define ROZOS_HDA_H
 
@@ -34,5 +35,7 @@ void hda_dsp_for_usb_mic(void);                  /* ধাপ ৩৩ড: HDA ছ
 int  hda_ioctl(int mixer, uint64_t req, uint64_t arg,
                int (*cfu)(void *dst, const void *src, size_t n),
                int (*ctu)(void *dst, const void *src, size_t n));
+void hda_proc_exit(int pid);                     /* ধাপ ৩৯ঘ: প্রোগ্রাম শেষ — তার শব্দ-stream (জমা থাকলে বাজা শেষে) */
+void hda_dump(void);                             /* ধাপ ৩৯ঘ: kmon `sound` */
 
 #endif

@@ -10,7 +10,7 @@
 # লাইসেন্স আর উৎস /usr/share/doc/rozsprite-এ (মডেলটা ডেটা — rozsprite-এর কোডের সাথে মেশানো নয়)।
 set -euo pipefail
 
-VERSION=1.1.0                 # ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache); ধাপ ৩৭ট: ছবির ফোল্ডার, --auto, --cell 128,256
+VERSION=1.1.1                 # ধাপ ৩৯ঘ (1.1.1): ncnn 20250503-2 — বহু-থ্রেডে RVM-এর ভুল ফল ঠিক; ধাপ ৩৬ঠ: নতুন librozui (শুধু বদলানো অংশ পর্দায়, Trash, আইকন cache); ধাপ ৩৭ট: ছবির ফোল্ডার, --auto, --cell 128,256
 SRC=ports/rozsprite
 WORK=build/packages/rozsprite
 FF=build/packages/ffmpeg/root

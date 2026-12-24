@@ -1,6 +1,10 @@
 # ncnn - run neural networks (phase 36h)
 `rozpkg install ncnn` - Tencent's ncnn 20250503 (BSD 3-Clause), CPU only,
 all cores (its own small OpenMP on rozOS threads).
+Since 20250503-2 (phase 39d) the results with many threads are right:
+the small OpenMP used to forget a thread's number after an inner
+one-thread region, so threads shared one work buffer (wrong output in
+big pictures). Programs built with the older package: build them again.
 
 From C (no C++ needed):
   #include <ncnn/c_api.h>

@@ -14,6 +14,8 @@
  *      বাজানো অংশ শূন্য করে দেয়, যাতে নতুন লেখা না এলে আগের শব্দ ফিরে না বাজে (চুপ থাকে);
  *      সব বাজানো শেষে ২ সেকেন্ড পরে stream থামে, পরের write-এ আবার চলে।
  *   ৪. /dev/dsp (OSS-এর মতো) আর /dev/mixer (সফটওয়্যার ভলিউম, ০–১০০)।
+ *   ৫. ধাপ ৩৯ঘ: একসাথে একাধিক প্রোগ্রাম — প্রতিটার নিজের stream, kernel মেশায় (নিচে "mixing" দেখুন);
+ *      কার্ড সবসময় ~48 kHz স্টেরিও, ring-এ লেখে শুধু মেশানো (টিক/লেখক), USB/Bluetooth-এ "sndmix" thread।
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -564,12 +566,47 @@ static unsigned fifo;
 static int rate = 48000, channels = 2;
 static int vol_l = 100, vol_r = 100;
 static int nonblock;                             /* ধাপ ৩৩ঘ: আর বসানো হয় না (নিচে) — থাকল পরের জন্য */
-static uint32_t lat_limit = RING_SIZE;           /* ধাপ ৩৩ঘ: SETFRAGMENT — কত বাইট আগে থেকে জমা থাকতে পারে */
+/* ধাপ ৩৯ঘ: rate/channels এখন কার্ডের ফরম্যাট (সবসময় ~48 kHz স্টেরিও); প্রোগ্রামের ফরম্যাট আর
+ * SETFRAGMENT-এর সীমা প্রতিটা stream-এর নিজের (নিচে struct pstream) */
 static uint64_t underruns;
 /* ধাপ ৩৩ঝ: দেরির হিসাব (শেষে dmesg-এ) — টিক কত দেরিতে এল, কতবার শব্দ ফুরাল */
 static volatile uint64_t last_tick_ms, max_gap_ms, played_abs_last;
 static volatile uint64_t rep_underruns, rep_gap, rep_bytes;
 static volatile int rep_pending;
+
+/* ---------- ধাপ ৩৯ঘ: একসাথে একাধিক প্রোগ্রাম (mixing) ----------
+ * প্রতিটা প্রোগ্রামের (pid) নিজের stream: নিজের ৬৪ KiB buffer, নিজের rate/channels, নিজের দেরির সীমা।
+ * লেখক শুধু নিজের buffer-এ লেখে। মেশানো (mix_chunk): সব stream কার্ডের rate-এ (রৈখিক interpolation —
+ * একই rate হলে হুবহু) যোগ, তারপর মূল ভলিউম আর ±32767-এ কাটা। HDA: টাইমার টিক (আর লেখক) কার্ডের ring
+ * hw_abs থেকে lead_bytes() পর্যন্ত ভরে রাখে (৪০ ms, টিক দেরিতে এলে ১৫০ ms পর্যন্ত)। USB/Bluetooth:
+ * "sndmix" kernel thread ১০ ms করে মিশিয়ে uaudio_write-এ দেয়। কোনো stream ফুরালে শুধু তার অংশ চুপ।
+ * প্রোগ্রাম শেষ হলে (hda_proc_exit) জমা শব্দ বাজা শেষ হওয়া পর্যন্ত stream থাকে (PS_ORPHAN), আগের মতো। */
+#define MAX_PS       8
+#define PS_PAGES     16
+#define PS_SIZE      (PS_PAGES * 4096u)          /* ২-এর ঘাত — ফ্রেম (২/৪ বাইট) কখনো ভাঙে না */
+#define PS_ORPHAN    (-2)                        /* প্রোগ্রাম শেষ, জমা শব্দ বাজছে */
+#define PS_DEF_MS    341                         /* আগের মতো: ৬৪ KiB @ 48 kHz স্টেরিও */
+#define MIX_CHUNK    256                         /* ফ্রেম (স্ট্যাকে ২ KiB) */
+#define LEAD_MIN_MS  40
+#define LEAD_MAX_MS  150
+struct pstream {
+    int pid;                       /* ০ = খালি, PS_ORPHAN = প্রোগ্রাম শেষ */
+    char name[16];
+    int opid;                      /* dmesg-এর জন্য (pid পরে ০/PS_ORPHAN হতে পারে) */
+    int rate, ch;                  /* প্রোগ্রামের ফরম্যাট */
+    uint8_t *buf;                  /* PS_SIZE (একবার নেওয়া, পরে আবার ব্যবহার) */
+    volatile uint64_t wr, rd;      /* বাইট (প্রোগ্রামের ফরম্যাটে): লেখা মোট, মেশানো মোট */
+    uint32_t frac;                 /* prev-এর পরে কতটা (Q16) */
+    int32_t prev[2];
+    int have_prev;
+    uint32_t lat_ms;               /* SETFRAGMENT: জমার সীমা (ms) */
+    uint64_t last, last_write;     /* শেষ ব্যবহার / লেখা (ms) */
+    uint64_t underruns, rep_bytes; /* dmesg-এর হিসাব */
+    int starving;                  /* ফুরিয়ে গিয়েছিল — পরের লেখায় underrun */
+};
+static struct pstream ps[MAX_PS];
+static volatile int usb_route;                   /* ১ = বাজানো USB/Bluetooth-এ (sndmix), HDA-র ring চুপ */
+static struct thread *mix_thr;
 
 static const struct { int hz; uint16_t fmt; int bit; } rate_tab[] = {
     { 8000, 0x0500, 0 }, { 11025, 0x4300, 1 }, { 16000, 0x0200, 2 }, { 22050, 0x4100, 3 },
@@ -656,6 +693,8 @@ static unsigned frame_bytes(void);
 /* টাইমার টিক: হার্ডওয়্যারের অবস্থান, বাজানো অংশ শূন্য, অলস হলে থামা */
 static void in_tick(uint64_t ticks);
 static volatile int in_running;
+static void hw_fill_locked(void);                /* ধাপ ৩৯ঘ */
+static int ps_active_locked(void);
 
 static void hda_tick(uint64_t ticks)
 {
@@ -686,7 +725,8 @@ static void hda_tick(uint64_t ticks)
         memset(ring + off, 0, n);
         zeroed_abs += n;
     }
-    if (hw_abs >= wr_abs) {
+    if (!usb_route) hw_fill_locked();                /* ধাপ ৩৯ঘ: সব stream মিশিয়ে সামনে ভরা */
+    if (usb_route || !ps_active_locked()) {          /* ৩৯ঘ: কোনো stream-এ শব্দ নেই (আগে: hw_abs >= wr_abs) */
         if (!idle_since) idle_since = ticks;
         else if (ticks - idle_since > 2000) {   /* সব বাজানো শেষ — থামা (ইন্টারাপ্টে, অপেক্ষা ছাড়া) */
             w8(H.sd + SD_CTL, (uint8_t)(r8(H.sd + SD_CTL) & ~0x02));
@@ -714,78 +754,378 @@ static void report_stats(void)
             (unsigned long long)(rep_bytes / 1024), (unsigned long long)rep_underruns, (unsigned long long)rep_gap);
 }
 
-/* কত বাইট লেখা যায় (lock ধরে ডাকো) */
-static uint64_t space_locked(void)
+/* ---------- ধাপ ৩৯ঘ: stream, মেশানো, লেখা ----------
+ * (আগে: space_locked — কার্ডের ring-এ কত জায়গা; copy_scaled — লেখার সময় ভলিউম। এখন ভলিউম মেশানোর সময়,
+ * তাই বদলালে ~৪০ ms-এ শোনা যায়; কার্ডের ring-এর হিসাব hw_fill_locked-এ) */
+static unsigned ps_fb(const struct pstream *s) { return s->ch == 1 ? 2u : 4u; }
+
+static uint64_t ps_limit(const struct pstream *s)   /* কত বাইট জমা থাকতে পারে */
 {
-    uint64_t lim = zeroed_abs + RING_SIZE - 1024;
-    uint64_t min_wr = hw_abs + fifo + 256;
-    if (wr_abs < min_wr) {                           /* underrun — সামনে থেকে শুরু */
-        if (wr_abs && running) underruns++;
-        wr_abs = (min_wr + frame_bytes() - 1) / frame_bytes() * frame_bytes();
-    }
-    if (lat_limit < RING_SIZE && hw_abs + lat_limit < lim) lim = hw_abs + lat_limit;   /* ধাপ ৩৩ঘ: কম দেরি */
-    return wr_abs < lim ? (lim - wr_abs) / frame_bytes() * frame_bytes() : 0;
+    unsigned fb = ps_fb(s);
+    uint64_t b = (uint64_t)s->rate * fb * (s->lat_ms ? s->lat_ms : PS_DEF_MS) / 1000;
+    if (b > PS_SIZE - 1024) b = PS_SIZE - 1024;
+    return b / fb * fb;
 }
 
-static void copy_scaled(uint32_t off, const uint8_t *src, uint32_t n)
+static uint64_t ps_space_locked(const struct pstream *s)
 {
-    int16_t *d = (int16_t *)(ring + off);
-    uint32_t i, cnt = n / 2;
-    int gl = vol_l * vol_l * 32768 / 10000, gr = vol_r * vol_r * 32768 / 10000;
-    if (gl >= 32768 && gr >= 32768) { memcpy(ring + off, src, n); return; }
-    for (i = 0; i < cnt; i++) {
-        int16_t s;
-        int g = (channels == 2 && (((off / 2) + i) & 1)) ? gr : gl;
-        memcpy(&s, src + i * 2, 2);
-        d[i] = (int16_t)(((int32_t)s * g) >> 15);
+    uint64_t used = s->wr - s->rd, lim = ps_limit(s);
+    return used + ps_fb(s) <= lim ? (lim - used) / ps_fb(s) * ps_fb(s) : 0;
+}
+
+static int ps_cur_pid(void)
+{
+    struct process *pr = proc_current();
+    return pr && pr->pid ? pr->pid : -1;
+}
+
+/* এই প্রসেসের stream (create = না থাকলে নতুন; buffer নয় — সেটা প্রথম লেখায়) */
+static struct pstream *ps_get(int create)
+{
+    int pid = ps_cur_pid(), i, pick = -1;
+    uint64_t now = timer_uptime_ms(), oldest = ~0ull, f;
+    struct pstream *s = NULL;
+    f = spin_lock_irqsave(&lk);
+    for (i = 0; i < MAX_PS; i++)
+        if (ps[i].pid == pid) { s = &ps[i]; s->last = now; break; }
+    if (!s && create) {
+        for (i = 0; i < MAX_PS; i++)
+            if (!ps[i].pid) { pick = i; break; }
+        if (pick < 0)                                /* সব ভরা — ১০ s অলস, শব্দ নেই এমন সবচেয়ে পুরোনোটা */
+            for (i = 0; i < MAX_PS; i++)
+                if (ps[i].pid != PS_ORPHAN && ps[i].wr == ps[i].rd && now - ps[i].last > 10000 && ps[i].last < oldest) {
+                    oldest = ps[i].last;
+                    pick = i;
+                }
+        if (pick >= 0) {
+            struct process *pr = proc_current();
+            s = &ps[pick];
+            s->pid = pid;
+            s->opid = pid;
+            memset(s->name, 0, sizeof(s->name));
+            if (pr) strncpy(s->name, pr->name, sizeof(s->name) - 1);
+            s->rate = 48000;                         /* আগের মতো: শুরুতে 48 kHz স্টেরিও */
+            s->ch = 2;
+            s->rd = s->wr;
+            s->frac = 0;
+            s->have_prev = 0;
+            s->lat_ms = 0;
+            s->last = s->last_write = now;
+            s->underruns = s->rep_bytes = 0;
+            s->starving = 0;
+        }
     }
+    spin_unlock_irqrestore(&lk, f);
+    return s;
+}
+
+/* রেকর্ডের জন্য (lk ধরে ডাকা হতে পারে — তাই lock ছাড়া): এই প্রসেসের ফরম্যাট, না থাকলে 48 kHz স্টেরিও */
+static void ps_cfg_nolock(int *r, int *c)
+{
+    int pid = ps_cur_pid(), i;
+    *r = 48000;
+    *c = 2;
+    for (i = 0; i < MAX_PS; i++)
+        if (ps[i].pid == pid) { *r = ps[i].rate; *c = ps[i].ch; return; }
+}
+
+static int ps_active_locked(void)                /* কোনো stream-এ শব্দ জমা আছে */
+{
+    int i;
+    for (i = 0; i < MAX_PS; i++)
+        if (ps[i].pid && ps[i].buf && ps[i].wr - ps[i].rd >= ps_fb(&ps[i])) return 1;
+    return 0;
+}
+
+static int ps_others_active(const struct pstream *me)
+{
+    uint64_t f = spin_lock_irqsave(&lk);
+    int i, r = 0;
+    for (i = 0; i < MAX_PS; i++)
+        if (&ps[i] != me && ps[i].pid && ps[i].buf && ps[i].wr - ps[i].rd >= ps_fb(&ps[i])) r = 1;
+    spin_unlock_irqrestore(&lk, f);
+    return r;
+}
+
+static void ps_load(const struct pstream *s, int32_t v[2])
+{
+    int16_t a[2];
+    uint32_t off = (uint32_t)(s->rd & (PS_SIZE - 1));
+    if (s->ch == 1) { memcpy(a, s->buf + off, 2); a[1] = a[0]; }
+    else memcpy(a, s->buf + off, 4);
+    v[0] = a[0];
+    v[1] = a[1];
+}
+
+/* lk ধরে ডাকো। out-এ nfr (≤ MIX_CHUNK) স্টেরিও ফ্রেম, hz-এ: সব stream-এর যোগফল; vol = মূল ভলিউমও লাগানো।
+ * ফেরত: কয়টা stream শব্দ দিল */
+static int mix_chunk(int16_t *out, unsigned nfr, int hz, int vol)
+{
+    int32_t acc[MIX_CHUNK * 2];
+    unsigned i;
+    int k, n = 0;
+    if (nfr > MIX_CHUNK) nfr = MIX_CHUNK;
+    memset(acc, 0, nfr * 2 * sizeof(int32_t));
+    for (k = 0; k < MAX_PS; k++) {
+        struct pstream *s = &ps[k];
+        unsigned fb, got = 0;
+        uint32_t step;
+        uint64_t rd0;
+        int dry = 0;
+        if (!s->pid || !s->buf) continue;
+        fb = ps_fb(s);
+        step = (uint32_t)(((uint64_t)s->rate << 16) / (uint64_t)(hz > 0 ? hz : 48000));
+        if (!step) step = 1;
+        rd0 = s->rd;
+        for (i = 0; i < nfr && !dry; i++) {
+            int32_t cur[2];
+            if (!s->have_prev) {
+                if (s->wr - s->rd < fb) { dry = 1; break; }
+                ps_load(s, s->prev);
+                s->rd += fb;
+                s->have_prev = 1;
+                s->frac = 0;
+            }
+            while (s->frac >= 65536) {
+                if (s->wr - s->rd < fb) { dry = 1; break; }
+                ps_load(s, s->prev);
+                s->rd += fb;
+                s->frac -= 65536;
+            }
+            if (dry) break;
+            if (s->frac) {                           /* দুই ফ্রেমের মাঝে — রৈখিক */
+                int32_t nx[2];
+                if (s->wr - s->rd < fb) { dry = 1; break; }
+                ps_load(s, nx);
+                cur[0] = s->prev[0] + (int32_t)(((int64_t)(nx[0] - s->prev[0]) * s->frac) >> 16);
+                cur[1] = s->prev[1] + (int32_t)(((int64_t)(nx[1] - s->prev[1]) * s->frac) >> 16);
+            } else {
+                cur[0] = s->prev[0];
+                cur[1] = s->prev[1];
+            }
+            acc[i * 2] += cur[0];
+            acc[i * 2 + 1] += cur[1];
+            s->frac += step;
+            got++;
+        }
+        if (got) { n++; s->starving = 0; }
+        s->rep_bytes += s->rd - rd0;
+        if (dry) {
+            s->starving = 1;
+            if (s->pid == PS_ORPHAN) { s->pid = 0; s->have_prev = 0; }   /* প্রোগ্রাম নেই, শব্দও শেষ */
+        }
+    }
+    {
+        int gl = 32768, gr = 32768;
+        if (vol) { gl = vol_l * vol_l * 32768 / 10000; gr = vol_r * vol_r * 32768 / 10000; }
+        for (i = 0; i < nfr; i++) {
+            int32_t l = acc[i * 2], r = acc[i * 2 + 1];
+            if (gl < 32768) l = (int32_t)(((int64_t)l * gl) >> 15);
+            if (gr < 32768) r = (int32_t)(((int64_t)r * gr) >> 15);
+            if (l > 32767) l = 32767;
+            if (l < -32768) l = -32768;
+            if (r > 32767) r = 32767;
+            if (r < -32768) r = -32768;
+            out[i * 2] = (int16_t)l;
+            out[i * 2 + 1] = (int16_t)r;
+        }
+    }
+    return n;
+}
+
+static uint64_t lead_bytes(void)                 /* কার্ডের ring-এ কতটা আগে থেকে মেশানো থাকবে */
+{
+    uint64_t ms = LEAD_MIN_MS;
+    if (max_gap_ms * 2 + 10 > ms) ms = max_gap_ms * 2 + 10;   /* টিক দেরিতে এসেছিল — বেশি */
+    if (ms > LEAD_MAX_MS) ms = LEAD_MAX_MS;
+    return (uint64_t)rate * frame_bytes() * ms / 1000 / frame_bytes() * frame_bytes();
+}
+
+/* lk ধরে ডাকো: কার্ডের ring hw_abs + lead পর্যন্ত মেশানো শব্দে ভরা (wr_abs = কতদূর ভরা) */
+static void hw_fill_locked(void)
+{
+    uint64_t min_wr = hw_abs + fifo + 256, target, lim;
+    unsigned fbh = frame_bytes();
+    if (!running) return;
+    if (wr_abs < min_wr) {                           /* টিক এত দেরিতে এল যে কার্ড সামনে চলে গেছে */
+        if (wr_abs && ps_active_locked()) underruns++;
+        wr_abs = (min_wr + fbh - 1) / fbh * fbh;
+    }
+    target = hw_abs + lead_bytes();
+    lim = zeroed_abs + RING_SIZE - 1024;
+    if (target > lim) target = lim;
+    while (wr_abs + fbh <= target) {
+        uint32_t off = (uint32_t)(wr_abs % RING_SIZE);
+        uint64_t n = RING_SIZE - off;
+        if (n > target - wr_abs) n = target - wr_abs;
+        if (n > MIX_CHUNK * fbh) n = MIX_CHUNK * fbh;
+        n -= n % fbh;
+        if (!n) break;
+        if (!usb_route) mix_chunk((int16_t *)(ring + off), (unsigned)(n / fbh), rate, 1);
+        wr_abs += n;                                 /* USB-তে বাজলে এখানে চুপ (আগেই ০) */
+    }
+    __asm__ __volatile__("sfence" ::: "memory");
+}
+
+/* dmesg: প্রতিটা প্রোগ্রামের হিসাব, শব্দ থামার ২ s পরে (syscall থেকে ডাকা, IRQ নয়) */
+static void ps_report(void)
+{
+    uint64_t now = timer_uptime_ms();
+    int i;
+    for (i = 0; i < MAX_PS; i++) {
+        struct pstream *s = &ps[i];
+        if (s->rep_bytes < 65536 || s->wr != s->rd || now - s->last_write < 2000) continue;
+        kprintf("hda: %s (pid %d) played %llu KiB, underruns %llu\n", s->name[0] ? s->name : "?",
+                s->opid, (unsigned long long)(s->rep_bytes / 1024), (unsigned long long)s->underruns);
+        s->rep_bytes = 0;
+        s->underruns = 0;
+    }
+}
+
+/* কার্ড থামা থাকলে চালু (dsp_mu ধরে; stream_program-এ অপেক্ষা আছে) */
+static void hw_ensure_running(void)
+{
+    uint64_t f;
+    if (usb_route || !info.present || running) return;
+    stream_program();
+    max_gap_ms = 0;
+    stream_start();
+    f = spin_lock_irqsave(&lk);
+    hw_fill_locked();
+    spin_unlock_irqrestore(&lk, f);
+}
+
+/* ---------- USB/Bluetooth-এ মেশানো: "sndmix" kernel thread (BKL ধরে চলে) ---------- */
+#define USB_CHUNK 480                            /* ১০ ms @ 48 kHz */
+static int sndmix_main(void *arg)
+{
+    static int16_t ub[USB_CHUNK * 2];
+    (void)arg;
+    for (;;) {
+        uint64_t f;
+        int act;
+        usb_route = uaudio_out_active();
+        if (!usb_route) {
+            if (info.present && !running) {          /* প্রোগ্রাম শেষ অথচ শব্দ বাকি (যেমন USB খুলে নেওয়া হলো) */
+                f = spin_lock_irqsave(&lk);
+                act = ps_active_locked();
+                spin_unlock_irqrestore(&lk, f);
+                if (act) {
+                    kmutex_lock(&dsp_mu);
+                    hw_ensure_running();
+                    kmutex_unlock(&dsp_mu);
+                }
+            }
+            sched_sleep_ms(20);
+            continue;
+        }
+        f = spin_lock_irqsave(&lk);
+        act = ps_active_locked();
+        if (act) {
+            mix_chunk(ub, USB_CHUNK / 2, 48000, 0);  /* ভলিউম uaudio/bta নিজে (Bluetooth-এ স্পিকারের নিজের ভলিউম) */
+            mix_chunk(ub + USB_CHUNK, USB_CHUNK / 2, 48000, 0);
+        }
+        spin_unlock_irqrestore(&lk, f);
+        if (!act) { sched_sleep_ms(10); continue; }
+        uaudio_out_latency(48000u * 4u * 100u / 1000u, 48000, 2);   /* যন্ত্রে ~১০০ ms — নতুন শব্দ দ্রুত শোনা যায় */
+        if (uaudio_write(ub, sizeof(ub), 48000, 2, vol_l, vol_r) < 0) sched_sleep_ms(10);
+    }
+    return 0;
+}
+
+static void mix_thread_ensure(void)
+{
+    if (mix_thr) return;
+    mix_thr = sched_create_kthread("sndmix", sndmix_main, NULL);
+    if (!mix_thr) kprintf("hda: cannot start the sndmix thread (USB/Bluetooth sound)\n");
+}
+
+/* প্রোগ্রাম শেষ (proc_exit): জমা শব্দ থাকলে বাজা শেষ হওয়া পর্যন্ত রাখা, না থাকলে খালি */
+void hda_proc_exit(int pid)
+{
+    uint64_t f = spin_lock_irqsave(&lk);
+    int i;
+    for (i = 0; i < MAX_PS; i++)
+        if (ps[i].pid == pid && pid > 0) {
+            if (ps[i].buf && ps[i].wr - ps[i].rd >= ps_fb(&ps[i])) ps[i].pid = PS_ORPHAN;
+            else { ps[i].pid = 0; ps[i].have_prev = 0; }
+        }
+    spin_unlock_irqrestore(&lk, f);
 }
 
 static int64_t dsp_write_l(void *ctx, uint64_t o, const void *buf, size_t len)
 {
     const uint8_t *src = (const uint8_t *)buf;
     size_t done = 0;
+    struct pstream *s;
+    unsigned fb;
     (void)ctx; (void)o;
-    if (uaudio_out_active()) {                       /* ধাপ ৩৪ঘ: USB স্পিকার */
-        int64_t r;
-        int t = !sched_bkl_held();                   /* ৩৪ঙ-৫: সাধারণত dsp_enter আগেই নিয়েছে; মাঝপথে লাগানো হলে এখানে */
-        if (t) sched_bkl_enter();
-        r = uaudio_write(buf, len, rate, channels, vol_l, vol_r);
-        if (t) sched_bkl_exit();
-        return r;
-    }
-    if (!info.present) return -ENODEV;
-    len -= len % frame_bytes();
+    usb_route = uaudio_out_active();                 /* ধাপ ৩৪ঘ: USB স্পিকার / ৩৫গ: Bluetooth — sndmix পাঠায় */
+    if (!usb_route && !info.present) return -ENODEV;
     report_stats();                                  /* ধাপ ৩৩ঝ */
-    if (!running) stream_program();                  /* থামা ছিল — নতুন করে (lock-এর বাইরে: অপেক্ষা আছে) */
+    ps_report();
+    s = ps_get(1);
+    if (!s) return -EBUSY;                           /* ৮টা প্রোগ্রাম একসাথে বাজাচ্ছে */
+    if (!s->buf) {
+        uint64_t ph = alloc_dma(PS_PAGES);
+        if (!ph) return -ENOMEM;
+        s->buf = (uint8_t *)pmm_phys_to_virt(ph);
+    }
+    mix_thread_ensure();
+    fb = ps_fb(s);
+    len -= len % fb;
     while (done < len) {
-        uint64_t f = spin_lock_irqsave(&lk), sp;
-        sp = space_locked();
+        uint64_t f, sp;
+        usb_route = uaudio_out_active();
+        if (!usb_route && !info.present) return done ? (int64_t)done : -ENODEV;
+        hw_ensure_running();
+        f = spin_lock_irqsave(&lk);
+        s->last = timer_uptime_ms();
+        sp = ps_space_locked(s);
+        spin_unlock_irqrestore(&lk, f);
         if (sp == 0) {
-            spin_unlock_irqrestore(&lk, f);
-            if (!running) stream_start();
             if (nonblock) return done ? (int64_t)done : -EAGAIN;
             if (sched_should_abort()) return done ? (int64_t)done : -EINTR;
             dsp_sleep(4);                            /* ৩৪ঙ-৫: dsp_mu ছেড়ে */
             continue;
         }
         {
-            uint64_t w = wr_abs;
-            uint32_t off = (uint32_t)(w % RING_SIZE);
-            uint32_t n = RING_SIZE - off;
-            if (n > sp) n = (uint32_t)sp;
-            if (n > len - done) n = (uint32_t)(len - done);
-            spin_unlock_irqrestore(&lk, f);
-            copy_scaled(off, src + done, n);
-            __asm__ __volatile__("sfence" ::: "memory");
+            uint32_t off = (uint32_t)(s->wr & (PS_SIZE - 1));
+            uint64_t n = PS_SIZE - off;
+            if (n > sp) n = sp;
+            if (n > len - done) n = len - done;
+            memcpy(s->buf + off, src + done, n);     /* মেশানো [rd, wr) পড়ে — এখানে তার বাইরে */
             f = spin_lock_irqsave(&lk);
-            if (wr_abs == w) wr_abs = w + n;         /* মাঝে underrun হয়ে সরলে আবার */
+            if (s->starving && s->have_prev) s->underruns++;   /* ফুরিয়ে যাওয়ার পরে আবার লেখা */
+            s->starving = 0;
+            s->wr += n;
+            s->last_write = timer_uptime_ms();
+            if (!usb_route) hw_fill_locked();        /* টিকের অপেক্ষা ছাড়াই */
             spin_unlock_irqrestore(&lk, f);
-            if (wr_abs == w + n) done += n;
+            done += n;
         }
-        if (!running && (wr_abs - hw_abs >= RING_SIZE / 4 || done == len)) stream_start();
     }
     return (int64_t)done;
+}
+
+/* SYNC: নিজের জমা শব্দ মেশানো শেষ, তারপর কার্ড/যন্ত্রে যা আছে তা বাজা পর্যন্ত (৩ s সীমা) */
+static void ps_drain(struct pstream *s)
+{
+    uint64_t end = timer_uptime_ms() + 3000, f, tail;
+    while (s->wr - s->rd >= ps_fb(s) && timer_uptime_ms() < end && !sched_should_abort()) {
+        if (!usb_route) hw_ensure_running();
+        dsp_sleep(5);
+    }
+    if (usb_route) {
+        uint64_t ms = uaudio_out_delay(48000, 2) / 4 * 1000 / 48000;
+        if (ms > 1000) ms = 1000;
+        if (ms) dsp_sleep((unsigned)ms);
+        return;
+    }
+    f = spin_lock_irqsave(&lk);
+    tail = wr_abs;
+    spin_unlock_irqrestore(&lk, f);
+    while (running && hw_abs < tail && timer_uptime_ms() < end && !sched_should_abort()) dsp_sleep(5);
 }
 
 /* ---------- ধাপ ৩৩ছ: রেকর্ড (input stream, tag 2) ----------
@@ -838,8 +1178,7 @@ static struct dsp_reader *rdr_get(int create)
     rdrs[pick].pos = in_hw_abs - in_hw_abs % 4;   /* এখন থেকে (পুরোনো শব্দ নয়) */
     rdrs[pick].acc = 0;
     rdrs[pick].upos = uaudio_mic_present() ? uaudio_pos_now() : 0;
-    rdrs[pick].rate = rate;
-    rdrs[pick].ch = channels;
+    ps_cfg_nolock(&rdrs[pick].rate, &rdrs[pick].ch);   /* ৩৯ঘ: এই প্রসেসের ফরম্যাট (আগে সবার একটাই) */
     rdrs[pick].last = now;
     return &rdrs[pick];
 }
@@ -1001,14 +1340,15 @@ static int64_t dsp_read_l(void *ctx, uint64_t o, void *buf, size_t len)
 
 static int dsp_poll_l(void *ctx, int events)
 {
-    uint64_t f, sp;
+    uint64_t f, sp, want = 4096;
+    struct pstream *s = (events & VFS_POLLOUT) ? ps_get(0) : NULL;   /* ৩৯ঘ: নিজের stream-এ জায়গা (USB-তেও) */
     (void)ctx;
     f = spin_lock_irqsave(&lk);
-    sp = info.present ? space_locked() : 0;
+    if (s) { sp = ps_space_locked(s); if (ps_limit(s) / 2 < want) want = ps_limit(s) / 2; }
+    else sp = info.present || uaudio_out_active() ? 4096 : 0;          /* এখনো লেখেনি — পুরোটা খালি */
     spin_unlock_irqrestore(&lk, f);
-    if (uaudio_out_active()) sp = uaudio_out_space(rate, channels);   /* ধাপ ৩৪ঘ */
     {
-        int rv = (events & VFS_POLLOUT) && sp >= 4096 ? VFS_POLLOUT : 0;
+        int rv = (events & VFS_POLLOUT) && sp >= want ? VFS_POLLOUT : 0;
         if (events & VFS_POLLIN) {                   /* ৩৬ষ: এই প্রসেসের অবস্থান থেকে */
             struct dsp_reader *rd = rdr_get(1);
             if (info.in_present && in_running && in_hw_abs >= rd->pos && in_hw_abs - rd->pos >= 4096) rv |= VFS_POLLIN;   /* ধাপ ৩৩ছ */
@@ -1038,7 +1378,7 @@ static void dsp_exit(int t)
 
 static int64_t dsp_write(void *ctx, uint64_t o, const void *buf, size_t len)
 {
-    int t = dsp_enter(uaudio_out_active());
+    int t = dsp_enter(0);                            /* ৩৯ঘ: লেখা শুধু নিজের buffer-এ — USB sndmix পাঠায় (BKL নয়) */
     int64_t r = dsp_write_l(ctx, o, buf, len);
     dsp_exit(t);
     return r;
@@ -1073,11 +1413,7 @@ static int64_t mixer_w(void *ctx, uint64_t o, const void *buf, size_t len)
     return (int64_t)len;
 }
 
-static void drain(void)
-{
-    uint64_t end = timer_uptime_ms() + 3000;
-    while (running && hw_abs < wr_abs && timer_uptime_ms() < end && !sched_should_abort()) dsp_sleep(5);
-}
+/* (ধাপ ৩৯ঘ: drain() — এখন ps_drain, প্রতিটা প্রোগ্রামের নিজের) */
 
 /* OSS ioctl (sys/soundcard.h) */
 #define SNDCTL_DSP_RESET       0x00005000UL
@@ -1113,6 +1449,7 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
     uint64_t f;
     void *ua = (void *)(uintptr_t)arg;
     report_stats();                                  /* ধাপ ৩৩ঝ: যেমন `volume` চালালে */
+    ps_report();                                     /* ধাপ ৩৯ঘ */
     if (!info.present && !uaudio_mic_present() && !uaudio_out_active()) return -ENODEV;   /* ধাপ ৩৩ড/৩৪ঘ: HDA ছাড়া USB অডিও */
     if (mixer || (req & 0xFF00) == 0x4D00) {
         unsigned nr = (unsigned)(req & 0xFF);
@@ -1146,22 +1483,35 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
         return -EINVAL;
     }
     switch (req) {
-    case SNDCTL_DSP_RESET:
-        stream_stop();                               /* পরের write নতুন করে শুরু করে */
-        lat_limit = RING_SIZE;                       /* ধাপ ৩৩ঘ */
+    case SNDCTL_DSP_RESET: {
+        /* ৩৯ঘ: শুধু নিজের জমা শব্দ বাদ আর নিজের দেরির সীমা আগের মতো — অন্য প্রোগ্রামের শব্দ চলতে থাকে
+         * (আগে: পুরো কার্ড থামা) */
+        struct pstream *s = ps_get(0);
+        int others = ps_others_active(s);
+        if (s) {
+            f = spin_lock_irqsave(&lk);
+            s->rd = s->wr;
+            s->have_prev = 0;
+            s->frac = 0;
+            s->starving = 0;
+            s->lat_ms = 0;                           /* ধাপ ৩৩ঘ */
+            spin_unlock_irqrestore(&lk, f);
+        }
         {                                            /* ৩৬ষ: শুধু নিজের রেকর্ড শেষ; অন্য কেউ পড়ছে না হলে তবেই কার্ড থামা */
             struct dsp_reader *rd = rdr_get(0);
             if (rd) rd->pid = 0;
             if (in_running && !rdr_others_active(rd)) in_stop();   /* ধাপ ৩৩ছ: রেকর্ডও (পরের read নতুন করে) */
         }
         uaudio_flush();                              /* ধাপ ৩৩ড: USB মাইকের পুরোনো শব্দ বাদ */
-        uaudio_out_flush();                          /* ধাপ ৩৪ঘ: USB স্পিকারে জমা শব্দও */
+        if (!others) uaudio_out_flush();             /* ধাপ ৩৪ঘ: USB স্পিকারে জমা শব্দও (৩৯ঘ: অন্য কেউ না বাজালে) */
         return 0;
+    }
     case SNDCTL_DSP_SYNC:
     case SNDCTL_DSP_POST:
-        if (req == SNDCTL_DSP_SYNC) {
-            if (uaudio_out_active()) uaudio_out_drain();   /* ধাপ ৩৪ঘ */
-            else drain();
+        if (req == SNDCTL_DSP_SYNC) {                /* ৩৯ঘ: নিজের শব্দ (USB/Bluetooth-এও — ps_drain) */
+            struct pstream *s = ps_get(0);
+            usb_route = uaudio_out_active();
+            if (s) ps_drain(s);
         }
         return 0;
     case SNDCTL_DSP_NONBLOCK:
@@ -1172,20 +1522,30 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
     case SNDCTL_DSP_CHANNELS:
     case SNDCTL_DSP_STEREO:
     case SNDCTL_DSP_SETFMT: {
-        int nr = rate, nc = channels;
+        /* ৩৯ঘ: শুধু এই প্রোগ্রামের stream-এর ফরম্যাট — কার্ড 48 kHz-এ চলে, মেশানোর সময় বদল। তাই যেকোনো
+         * rate (4000–192000) হুবহু ফেরত (আগে: কার্ডের কাছের rate, আর বদলালে পুরো কার্ড থামা) */
+        struct pstream *s = ps_get(1);
+        int nr, nc;
+        if (!s) return -EBUSY;
+        nr = s->rate; nc = s->ch;
         if (cfu(&v, ua, 4) < 0) return -EFAULT;
-        if (req == SNDCTL_DSP_SPEED && v > 0) nr = pick_rate(v);
+        if (req == SNDCTL_DSP_SPEED && v > 0) nr = v < 4000 ? 4000 : v > 192000 ? 192000 : v;
         if (req == SNDCTL_DSP_CHANNELS && v > 0) nc = v >= 2 ? 2 : 1;
         if (req == SNDCTL_DSP_STEREO) nc = v ? 2 : 1;
-        if (nr != rate || nc != channels) {
-            if (uaudio_out_active()) uaudio_out_drain();   /* ধাপ ৩৪ঘ */
-            drain();
-            stream_stop();
+        if (nr != s->rate || nc != s->ch) {
+            usb_route = uaudio_out_active();
+            ps_drain(s);                             /* পুরোনো ফরম্যাটের শব্দ আগে বাজা শেষ */
             /* ৩৬ষ: রেকর্ড সবসময় 48 kHz-এ চলে (পাঠক নিজের rate পায়) — আর থামানো নয় */
-            rate = nr; channels = nc;
+            f = spin_lock_irqsave(&lk);
+            s->rd = s->wr;
+            s->rate = nr;
+            s->ch = nc;
+            s->have_prev = 0;
+            s->frac = 0;
+            spin_unlock_irqrestore(&lk, f);
         }
-        v = req == SNDCTL_DSP_SPEED ? rate : req == SNDCTL_DSP_CHANNELS ? channels :
-            req == SNDCTL_DSP_STEREO ? channels == 2 : AFMT_S16_LE;
+        v = req == SNDCTL_DSP_SPEED ? s->rate : req == SNDCTL_DSP_CHANNELS ? s->ch :
+            req == SNDCTL_DSP_STEREO ? s->ch == 2 : AFMT_S16_LE;
         return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
     }
     case SNDCTL_DSP_GETFMTS:
@@ -1197,14 +1557,18 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
     case SNDCTL_DSP_SETFRAGMENT: {
         /* ধাপ ৩৩ঘ: চাওয়া মাপ (fragments × 2^size) দিয়ে জমার সীমা — কম দেরি (SDL, ffplay);
          * ৮৫ ms-এর কম নয় (৪ ms টিক আর ঘুমের ফাঁকেও যেন না ফুরোয়), পুরো ring-এর বেশি নয় */
-        uint32_t want, minb;
+        uint32_t want, minb, bps;
+        struct pstream *s = ps_get(1);               /* ৩৯ঘ: নিজের stream-এর সীমা */
+        if (!s) return -EBUSY;
         if (cfu(&v, ua, 4) < 0) return -EFAULT;
         want = (uint32_t)(((v >> 16) & 0x7FFF) ? ((v >> 16) & 0x7FFF) : 2) << (v & 0xFFFF ? (v & 0x1F) : 12);
-        minb = (uint32_t)rate * frame_bytes() * 85 / 1000;
+        bps = (uint32_t)s->rate * ps_fb(s);
+        minb = bps * 85 / 1000;
         if (want < minb) want = minb;
-        if (want > RING_SIZE) want = RING_SIZE;
-        lat_limit = want;
-        uaudio_out_latency(want, rate, channels);    /* ধাপ ৩৪ঘ: USB স্পিকারেও একই দেরির সীমা */
+        if (want > PS_SIZE - 1024) want = PS_SIZE - 1024;
+        s->lat_ms = (uint32_t)((uint64_t)want * 1000 / bps);
+        if (s->lat_ms < 85) s->lat_ms = 85;
+        /* ধাপ ৩৪ঘ: USB স্পিকারের দেরি — ৩৯ঘ থেকে sndmix নিজে (~১০০ ms) */
         v = (NBDL << 16) | 12;                       /* ১৬ × ৪ KiB */
         return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
     }
@@ -1214,10 +1578,10 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
     case SNDCTL_DSP_GETOSPACE: {
         int bi[4];
         uint64_t sp;
+        struct pstream *s = ps_get(0);               /* ৩৯ঘ: নিজের stream-এ জায়গা (USB/Bluetooth-এও) */
         f = spin_lock_irqsave(&lk);
-        sp = running ? space_locked() : RING_SIZE - 1024 - fifo - 256;
+        sp = s ? ps_space_locked(s) : (uint64_t)48000 * 4 * PS_DEF_MS / 1000;
         spin_unlock_irqrestore(&lk, f);
-        if (uaudio_out_active()) sp = uaudio_out_space(rate, channels);   /* ধাপ ৩৪ঘ */
         bi[0] = (int)(sp / (RING_SIZE / NBDL));      /* fragments */
         bi[1] = NBDL;                                /* fragstotal */
         bi[2] = RING_SIZE / NBDL;                    /* fragsize */
@@ -1238,24 +1602,29 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
         bi[0] = (int)(av / (RING_SIZE / NBDL)); bi[1] = NBDL; bi[2] = RING_SIZE / NBDL; bi[3] = (int)av;
         return ctu(ua, bi, sizeof(bi)) < 0 ? -EFAULT : 0;
     }
-    case SNDCTL_DSP_GETODELAY:
-        f = spin_lock_irqsave(&lk);
-        v = running && wr_abs > hw_abs ? (int)(wr_abs - hw_abs) : 0;
-        spin_unlock_irqrestore(&lk, f);
-        if (uaudio_out_active()) v = (int)uaudio_out_delay(rate, channels);   /* ধাপ ৩৪ঘ: শব্দ-ঘড়ি (rozplay) */
+    case SNDCTL_DSP_GETODELAY: {
+        /* ৩৯ঘ: নিজের জমা + কার্ডে/যন্ত্রে আগে থেকে মেশানো অংশ (নিজের ফরম্যাটে) — rozplay-এর শব্দ-ঘড়ি */
+        struct pstream *s = ps_get(0);
+        uint64_t d = 0;
+        if (s) {
+            int usb = uaudio_out_active();
+            f = spin_lock_irqsave(&lk);
+            d = s->wr - s->rd;
+            if (!usb && running && wr_abs > hw_abs)
+                d += (wr_abs - hw_abs) / frame_bytes() * (uint64_t)s->rate / (uint64_t)rate * ps_fb(s);
+            spin_unlock_irqrestore(&lk, f);
+            if (usb) d += uaudio_out_delay(s->rate, s->ch);   /* ধাপ ৩৪ঘ */
+        }
+        v = (int)d;
         return ctu(ua, &v, 4) < 0 ? -EFAULT : 0;
+    }
     case SNDCTL_DSP_GETOPTR: {
         int ci[3];
-        f = spin_lock_irqsave(&lk);
-        ci[0] = (int)hw_abs;
+        struct pstream *s = ps_get(0);               /* ৩৯ঘ: নিজের মেশানো বাইট (আগে কার্ডের/USB-র মোট) */
+        uint64_t pb = s ? s->rd : 0;
+        ci[0] = (int)pb;
         ci[1] = 0;
-        ci[2] = (int)(hw_abs % RING_SIZE);
-        spin_unlock_irqrestore(&lk, f);
-        if (uaudio_out_active()) {                   /* ধাপ ৩৪ঘ */
-            uint64_t pb = uaudio_out_played(rate, channels);
-            ci[0] = (int)pb;
-            ci[2] = (int)(pb % RING_SIZE);
-        }
+        ci[2] = (int)(pb % RING_SIZE);
         return ctu(ua, ci, sizeof(ci)) < 0 ? -EFAULT : 0;
     }
     default:
@@ -1388,4 +1757,30 @@ void hda_dsp_for_usb_mic(void)
 void hda_get_info(struct hda_info *out)
 {
     *out = info;
+}
+
+/* ধাপ ৩৯ঘ: kmon `sound` — কার্ড, পথ আর প্রতিটা প্রোগ্রামের stream */
+void hda_dump(void)
+{
+    uint64_t f, now = timer_uptime_ms();
+    int i, n = 0;
+    kprintf("sound: plays on %s; HD Audio %s, card %d Hz, mixed ahead %llu ms, underruns %llu, longest tick gap %llu ms\n",
+            uaudio_out_active() ? "USB/Bluetooth" : info.present ? "HD Audio" : "nothing",
+            info.present ? (running ? "running" : "idle") : "not found", rate,
+            (unsigned long long)(lead_bytes() * 1000 / ((uint64_t)rate * frame_bytes())),
+            (unsigned long long)underruns, (unsigned long long)max_gap_ms);
+    f = spin_lock_irqsave(&lk);
+    for (i = 0; i < MAX_PS; i++) {
+        struct pstream *s = &ps[i];
+        uint64_t q;
+        if (!s->pid) continue;
+        q = (s->wr - s->rd) * 1000 / ((uint64_t)s->rate * ps_fb(s));
+        kprintf("  pid %d %s: %d Hz %s, queued %llu ms, limit %u ms, underruns %llu, last write %llu ms ago\n",
+                s->pid, s->pid == PS_ORPHAN ? "(ended, finishing)" : s->name, s->rate, s->ch == 1 ? "mono" : "stereo",
+                (unsigned long long)q, s->lat_ms ? s->lat_ms : PS_DEF_MS, (unsigned long long)s->underruns,
+                (unsigned long long)(now - s->last_write));
+        n++;
+    }
+    spin_unlock_irqrestore(&lk, f);
+    if (!n) kprintf("  no program is playing\n");
 }
