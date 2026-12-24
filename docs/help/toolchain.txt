@@ -36,6 +36,7 @@ and makes the [[gcc]] package (gcc-15.3.0.tar.gz).
 - The rozlibc headers are C++-ready (extern "C") since phase 17a, so
   C++ code can call any libc function.
 - [[tcc]] stays the default C compiler of Code and edit.
-- The kernel is still built with the x86_64-elf compiler
-  (toolchain/build-cross.sh) or TCC; see [[kernel-build]].
+- The kernel is built with the normal gcc, optionally with the x86_64-elf
+  cross compiler (toolchain/build-cross.sh: make CROSS=x86_64-elf- kernel)
+  or TCC; see [[kernel-build]].
 See [[c-programming]], [[packages]].

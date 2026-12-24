@@ -4,10 +4,11 @@
 #             make OPT=-O0            — ডিবাগিংয়ের জন্য অপ্টিমাইজেশন বন্ধ
 
 # ---------- টুলচেইন ----------
-# gcc : হোস্টের x86_64-elf ক্রস-কম্পাইলার (toolchain/build-cross.sh)
+# gcc : সাধারণ gcc (হোস্টের), ঐচ্ছিকভাবে x86_64-elf ক্রস-কম্পাইলার (toolchain/build-cross.sh) — শুধু kernel:
+#       make CROSS=x86_64-elf- kernel (ওটা দিয়ে mbedtls, zlib, ld-rozos.so হয় না)
 # tcc : rozOS-এর ভেতরের সেলফ-হোস্টিং বিল্ড (ধাপ ৮-১১-এ চালু হবে)
 TOOLCHAIN ?= gcc
-CROSS     ?= x86_64-elf-
+CROSS     ?=
 
 ifeq ($(TOOLCHAIN),gcc)
   CC          := $(CROSS)gcc

@@ -24,7 +24,7 @@ def run(h, fs, path, mode):
 def main(idx, iters, harnesses):
     fs, seed = seed_fs[idx]; rnd = random.Random(int(os.environ.get("FZ_SEED", "1000")) + idx)
     base = open(seed,'rb').read(); stats = {h:{} for h in harnesses}
-    os.makedirs('crash', exist_ok=True)
+    os.makedirs('crash', exist_ok=True); os.makedirs('/tmp/fz', exist_ok=True)
     for it in range(iters):
         b = bytearray(base); mutate(b, rnd)
         path = '/tmp/fz/w%d.img' % idx; open(path,'wb').write(b)

@@ -31,6 +31,8 @@ void *kzalloc(size_t n) { return n > (256u << 20) ? NULL : calloc(1, n ? n : 1);
 void kfree(void *p) { free(p); }
 int kprintf(const char *f, ...) { va_list a; if (quiet) return 0; va_start(a, f); vprintf(f, a); va_end(a); return 0; }
 int64_t clock_unix_time(void) { return 1766000000; }
+int kernel_cmdline_has(const char *w) { (void)w; return 0; }
+uint64_t timer_uptime_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 void clock_format(int64_t t, char *b, size_t n) { snprintf(b, n, "%lld", (long long)t); }
 struct rtm { int year, month, day, hour, minute, second; };
 void clock_to_tm(int64_t t, struct rtm *tm) { (void)t; memset(tm, 0, sizeof(*tm)); tm->year = 2026; tm->month = 12; tm->day = 18; }
