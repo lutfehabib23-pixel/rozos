@@ -67,7 +67,7 @@
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
 
-#define ROZOS_VERSION "0.39.4-phase39e"
+#define ROZOS_VERSION "0.39.5-phase39f"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -300,7 +300,9 @@ static void init_memory(void)
               (unsigned long long)vmm_table_pages(), vmm_nx_enabled() ? "on" : "off");
     print_ok(msg);
 
-    heap_init();
+    if (!heap_init()) {
+        kpanic("kernel heap: no memory for the page map");   /* ধাপ ৩৯চ */
+    }
     if (!heap_selftest()) {
         kpanic("kernel heap self-test failed");
     }

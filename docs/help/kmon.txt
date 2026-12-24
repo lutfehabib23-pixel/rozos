@@ -9,7 +9,9 @@ kmon runs as a kernel thread; programs keep running meanwhile.
   `ps`              processes and kernel threads, CPU time, states
   `kill <pid> [s]`  end a process (default signal 9)
   `run p args`      start a program and wait; `spawn p args` in background
-  `mem`, `heap`     memory map and kernel heap
+  `mem`, `heap`     memory map and kernel heap (0.39.5+: no header in the
+                   pages - two 2048-byte pieces per page, a 4 KiB kmalloc is
+                   one page; empty pages go back; "page map" = its own table)
   `usbstat [reset]` speed of USB disks: commands, time, lock waits, errors (and mouse/keyboard pauses);
                    the longest pause of the USB keyboard/mouse; and the
                    write cache (small writes cached, KiB per command)

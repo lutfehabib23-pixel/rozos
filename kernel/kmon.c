@@ -242,6 +242,8 @@ static void cmd_heap(void)
     kprintf("  total kmalloc %llu, kfree %llu, bad frees %llu\n",
             (unsigned long long)st.total_allocs, (unsigned long long)st.total_frees,
             (unsigned long long)st.bad_frees);
+    kprintf("  page map %llu KiB, empty class pages given back %llu\n",   /* ধাপ ৩৯চ */
+            (unsigned long long)(st.map_pages * 4), (unsigned long long)st.pages_returned);
 }
 
 static void cmd_v2p(int argc, char **argv)

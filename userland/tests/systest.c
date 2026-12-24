@@ -2642,6 +2642,15 @@ static void test_phase39e_jack(void)
           "sound: `help sound` explains headphone jack detection");
 }
 
+/* ধাপ ৩৯চ: kernel heap — পেজে হেডার নেই (পেজ-মানচিত্র); বুটের self-test-এ kmalloc(4096) = ১ পেজ ইত্যাদি */
+static void test_phase39f_heap(void)
+{
+    check(bin_has("/usr/src/rozos/kernel/mm/heap.c", "pmap") && bin_has("/usr/src/rozos/kernel/mm/heap.c", "sweep_class"),
+          "kernel heap: page map instead of a header in every page; empty pages go back (heap.c)");
+    check(file_has("/usr/share/help/kmon.txt", "page map", "4 KiB kmalloc"),
+          "kernel heap: `help kmon` explains the page map");
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -2722,6 +2731,7 @@ static void test_phase39b_sign(void);
 static void test_phase39c_rtl8125(void);
 static void test_phase39d_mix(void);
 static void test_phase39e_jack(void);
+static void test_phase39f_heap(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3221,6 +3231,7 @@ static void test_phase38s(void)
     test_phase39c_rtl8125();                     /* ধাপ ৩৯গ: RTL8125 (2.5G) */
     test_phase39d_mix();                         /* ধাপ ৩৯ঘ: একসাথে একাধিক প্রোগ্রামের শব্দ */
     test_phase39e_jack();                        /* ধাপ ৩৯ঙ: জ্যাক চেনা */
+    test_phase39f_heap();                        /* ধাপ ৩৯চ: kernel heap-এর পেজ-মানচিত্র */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */
