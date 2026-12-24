@@ -65,6 +65,11 @@ isr_common:
     pushq   %r14
     pushq   %r15
 
+    movzbl  smap_on(%rip), %eax /* ধাপ ৩৯জ: ইউজারের (বা stac-এর মাঝের) AC মোছা — iretq আগেরটা ফেরায়; */
+    testl   %eax, %eax          /* rax আগেই রাখা (TCC: testb $1,x(%rip)-এর addend ভুল, তাই movzbl) */
+    jz      2f
+    .byte   0x0f, 0x01, 0xca    /* clac */
+2:
     movq    %rsp, %rdi          /* struct interrupt_frame * */
     call    interrupt_dispatch
 

@@ -2666,6 +2666,18 @@ static void test_phase39g_rollback(void)
     check(access("/.rozprevious/.ROLLBACK-NOW", F_OK) != 0, "rollback: no going back is pending");
 }
 
+/* ধাপ ৩৯জ: SMEP/SMAP — উৎস; CPU-তে SMAP থাকলেও systest-এর সব কাজ copy-রুটিনের বাইরে ইউজারের মেমরি ছোঁয় না
+ * (ছুঁলে kernel লগে "SMAP:" — systest-এর শেষে QEMU-র পরীক্ষায় দেখা হয়) */
+static void test_phase39h_smap(void)
+{
+    check(bin_has("/usr/src/rozos/kernel/arch/x86_64/cpusec.c", "cpusec_smap_fault") &&
+          bin_has("/usr/src/rozos/kernel/arch/x86_64/ap_copy.S", "stac") &&
+          bin_has("/usr/src/rozos/kernel/arch/x86_64/isr.S", "clac"),
+          "cpu protection: SMEP/SMAP in the kernel (cpusec.c; stac/clac around the user copy)");
+    check(file_has("/usr/share/help/boot-menu.txt", "smapstrict", "nosmap"),
+          "cpu protection: `help boot-menu` explains nosmep / nosmap / smapstrict");
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -2748,6 +2760,7 @@ static void test_phase39d_mix(void);
 static void test_phase39e_jack(void);
 static void test_phase39f_heap(void);
 static void test_phase39g_rollback(void);
+static void test_phase39h_smap(void);
 static void test_phase36b(void);
 
 /* ধাপ ৩৫ক: Bluetooth — ডঙ্গল থাকলে /dev/hci0-এ Reset-এর উত্তর; না থাকলে /dev/hci0 নেই; bt প্রোগ্রাম আছে */
@@ -3249,6 +3262,7 @@ static void test_phase38s(void)
     test_phase39e_jack();                        /* ধাপ ৩৯ঙ: জ্যাক চেনা */
     test_phase39f_heap();                        /* ধাপ ৩৯চ: kernel heap-এর পেজ-মানচিত্র */
     test_phase39g_rollback();                    /* ধাপ ৩৯ছ: আগের সংস্করণে ফেরা */
+    test_phase39h_smap();                        /* ধাপ ৩৯জ: SMEP/SMAP */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

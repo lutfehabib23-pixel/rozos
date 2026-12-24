@@ -20,6 +20,13 @@ older init puts the previous system files back, then rozOS starts. See
 Other words for the kernel command line (in the menu press e on an entry,
 add to the `cmdline:` line, F10 to boot): `diskwrite` lets rozOS write to
 every disk on a real computer ([[disks]], phase 15b).
+CPU protection (0.39.7+): SMEP (the kernel never runs code from a
+program's memory) and SMAP (the kernel reads and writes a program's memory
+only through its copy routine) are on when the CPU has them. If the kernel
+touches a program's memory anywhere else, dmesg says "SMAP: kernel touched
+user memory at RIP ..." once and it goes on (`kmon` > `smap` lists them).
+Words: `nosmep`, `nosmap` turn them off; `smapstrict` stops (panic) instead
+of going on.
 Screen resolution (phase 13): `kinstall --resolution 1024x768` adds a
 "resolution:" line to every entry (`auto` removes it) - see [[fonts]].
 

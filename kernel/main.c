@@ -66,8 +66,9 @@
 #include <arch/x86_64/pic.h>
 #include <arch/x86_64/pit.h>
 #include <arch/x86_64/apic.h>
+#include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 
-#define ROZOS_VERSION "0.39.6-phase39g"
+#define ROZOS_VERSION "0.39.7-phase39h"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -385,6 +386,11 @@ static void init_processes(void)
     shm_init();                              /* ধাপ ১৩: shared memory-র vmm hook */
     syscall_init();
     print_ok("Syscalls: syscall/sysret (fast) and int 0x80, Linux x86-64 numbers");
+    {   /* ধাপ ৩৯জ: SMEP/SMAP — AP জাগার আগে (প্রতিটা AP smp_ap_main-এ একই) */
+        char sec[96];
+        cpusec_setup(!cmdline_has("nosmep"), !cmdline_has("nosmap"), cmdline_has("smapstrict"), sec, sizeof(sec));
+        print_ok(sec);
+    }
 }
 
 /* কার্নেলের command line-এ word আছে কিনা (স্পেস দিয়ে আলাদা শব্দ) */

@@ -9,6 +9,9 @@ kmon runs as a kernel thread; programs keep running meanwhile.
   `ps`              processes and kernel threads, CPU time, states
   `kill <pid> [s]`  end a process (default signal 9)
   `run p args`      start a program and wait; `spawn p args` in background
+  `smap`            SMEP/SMAP (0.39.7+): on or off, and every place in the
+                   kernel that touched user memory outside the copy routine
+                   (should be none - tell the developer the RIP if one shows)
   `mem`, `heap`     memory map and kernel heap (0.39.5+: no header in the
                    pages - two 2048-byte pieces per page, a 4 KiB kmalloc is
                    one page; empty pages go back; "page map" = its own table)

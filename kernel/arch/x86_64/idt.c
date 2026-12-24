@@ -13,6 +13,7 @@
 #include "pic.h"
 #include "cpu.h"
 #include <rozos/timer.h>    /* ধাপ ১৯ঞ: timer_ticks */
+#include <rozos/cpusec.h>   /* ধাপ ৩৯জ: SMAP */
 
 #define IDT_TYPE_INTERRUPT_GATE 0x0E   /* ঢোকার সময় IF মুছে দেয় */
 #define IDT_PRESENT             0x80
@@ -253,6 +254,10 @@ void interrupt_dispatch(struct interrupt_frame *frame)
     uint64_t v = frame->vector;
     int from_user = (frame->cs & 3) != 0;
 
+    /* ধাপ ৩৯জ: SMAP — kernel copy-রুটিনের বাইরে ইউজারের মেমরি ছুঁয়েছে (dmesg-এ একবার, AC দিয়ে আবার) */
+    if (v == EXC_PAGE_FAULT && !from_user && cpusec_smap_fault(frame)) {
+        return;
+    }
     /* ধাপ ৩৪ঙ-৬: কার্নেল ইউজারের copy-on-write পেজে লিখছিল (ইন্টারাপ্ট চালু থাকলে) — কপি করে আবার */
     if (v == EXC_PAGE_FAULT && !from_user && proc_kernel_cow_fault(frame)) {
         return;

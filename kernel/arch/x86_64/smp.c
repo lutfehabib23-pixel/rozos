@@ -21,6 +21,7 @@
 #include "gdt.h"
 #include "idt.h"
 #include "cpu.h"
+#include <rozos/cpusec.h>         /* ধাপ ৩৯জ */
 
 #define AP_STACK_SIZE   (32 * 1024)
 #define AP_IST_SIZE     (16 * 1024)          /* gdt.c-র IST_STACK_SIZE-এর সমান */
@@ -131,6 +132,7 @@ void smp_ap_main(struct smp_cpu *c)
     write_cr4(cpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
     __asm__ __volatile__("fninit");
     sched_fpu_cpu_init();                    /* ধাপ ৩২খ: XSAVE/AVX (BSP-র একই XCR0) */
+    cpusec_cpu_init();                       /* ধাপ ৩৯জ: SMEP/SMAP (BSP-র মতো) */
 
     gdt_init_cpu(c->index, (uint64_t *)c->gdt, (struct tss *)c->tss, (uint8_t *)c->ist, AP_IST_SIZE);
     idt_load();
