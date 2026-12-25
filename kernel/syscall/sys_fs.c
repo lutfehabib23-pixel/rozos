@@ -382,23 +382,9 @@ static int64_t sys_fcntl(struct interrupt_frame *f, uint64_t fd, uint64_t cmd, u
     }
     switch ((int)cmd) {
     case K_F_DUPFD:
-    case K_F_DUPFD_CLOEXEC: {
-        /* arg-এর সমান বা বড় সবচেয়ে ছোট খালি fd: dup করে করে খোঁজা, মাঝেরগুলো বন্ধ */
-        int tmp[64], nt = 0, nfd, i;
-        if ((int64_t)arg < 0) return -EINVAL;
-        for (;;) {
-            nfd = vfs_dup((int)fd);
-            if (nfd < 0 || nfd >= (int)arg || nt == 64) break;
-            tmp[nt++] = nfd;
-        }
-        for (i = 0; i < nt; i++) vfs_close(tmp[i]);
-        if (nfd >= 0 && nfd < (int)arg) {
-            vfs_close(nfd);
-            return -EMFILE;
-        }
-        if (nfd >= 0 && (int)cmd == K_F_DUPFD_CLOEXEC) vfs_fd_set_cloexec(nfd, 1);   /* ধাপ ৪০গ */
-        return nfd;
-    }
+    case K_F_DUPFD_CLOEXEC:
+        /* arg-এর সমান বা বড় সবচেয়ে ছোট খালি fd (ধাপ ৪০ছ: এক ধাপে, vfs_lock-এর ভেতরে) */
+        return vfs_dup_from((int)fd, (int)arg, (int)cmd == K_F_DUPFD_CLOEXEC);
     case K_F_GETFD:
         return vfs_fd_get_cloexec((int)fd);         /* ধাপ ৪০গ: FD_CLOEXEC = 1 (আগে সবসময় 0) */
     case K_F_SETFD:

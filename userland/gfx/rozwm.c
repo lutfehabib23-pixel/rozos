@@ -579,7 +579,7 @@ static void spawn(const char *cmd)
     if (pid == 0) {
         int fd;
         setsid();
-        for (fd = 3; fd < 64; fd++) close(fd);
+        for (fd = 3; fd < 256; fd++) close(fd);     /* ধাপ ৪০ছ: আগে 64 (প্রতি প্রসেসে এখন ২৫৬ fd) */
         setenv("ROZWM_SERVER", "0", 1);
         chdir(getenv("HOME") ? getenv("HOME") : "/home");
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
@@ -3720,7 +3720,7 @@ static void sem_start(void)
         dup2(pfd[1], 1);
         fd = open("/dev/null", O_RDWR);
         if (fd >= 0) { dup2(fd, 0); dup2(fd, 2); }
-        for (fd = 3; fd < 64; fd++) close(fd);
+        for (fd = 3; fd < 256; fd++) close(fd);     /* ধাপ ৪০ছ */
         setenv("ROZWM_SERVER", "0", 1);
         execl("/usr/bin/rozsearch", "rozsearch", "search", "--plain", "-n", "6", "--", sq, (char *)NULL);
         _exit(127);

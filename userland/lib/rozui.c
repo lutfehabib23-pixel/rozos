@@ -2353,7 +2353,7 @@ int ui_launch(const char *const argv[], const char *dir)
     if (pid == 0) {
         int fd;
         setsid();
-        for (fd = 3; fd < 64; fd++) close(fd);
+        for (fd = 3; fd < 256; fd++) close(fd);
         if (dir) chdir(dir);
         execvp(argv[0], (char *const *)argv);
         _exit(127);

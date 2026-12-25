@@ -778,7 +778,7 @@ static void start_child(const char *cmd)
         dup2(slave, 0);
         dup2(slave, 1);
         dup2(slave, 2);
-        for (fd = 3; fd < 64; fd++) close(fd);
+        for (fd = 3; fd < 256; fd++) close(fd);
         setenv("TERM", "rozos", 1);
         signal(SIGINT, SIG_DFL);
         if (cmd) execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);

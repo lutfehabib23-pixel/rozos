@@ -816,7 +816,7 @@ static void cmd_mount(void)
         const struct mount *m = vfs_mount_at(i);
         kprintf("  %-8s on %s\n", m->fs->name, m->path);
     }
-    kprintf("  open files: %d/%d\n", vfs_open_count(), VFS_MAX_FDS);
+    kprintf("  open files: %d/%d\n", vfs_open_count(), VFS_MAX_FILES);
 }
 
 static void cmd_cd(int argc, char **argv)

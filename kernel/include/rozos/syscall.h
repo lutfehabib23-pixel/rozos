@@ -38,11 +38,14 @@
 #define SYS_accept          43
 #define SYS_sendto          44
 #define SYS_recvfrom        45
+#define SYS_sendmsg         46      /* ধাপ ৪০ছ */
+#define SYS_recvmsg         47      /* ধাপ ৪০ছ */
 #define SYS_shutdown        48
 #define SYS_bind            49
 #define SYS_listen          50
 #define SYS_getsockname     51
 #define SYS_getpeername     52
+#define SYS_socketpair      53      /* ধাপ ৪০ছ */
 #define SYS_setsockopt      54
 #define SYS_getsockopt      55
 #define SYS_accept4         288

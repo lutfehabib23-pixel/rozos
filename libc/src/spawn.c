@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <signal.h>
@@ -72,7 +73,7 @@ static struct __spawn_action *fa_add(posix_spawn_file_actions_t *fa)
     return &fa->__actions[fa->__used++];
 }
 
-static int fd_ok(int fd) { return fd >= 0 && fd < 64; }   /* কার্নেলের VFS_MAX_FDS */
+static int fd_ok(int fd) { return fd >= 0 && fd < OPEN_MAX; }   /* কার্নেলের VFS_MAX_FDS (ধাপ ৪০ছ: আগে 64) */
 
 int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *fa, int fd, const char *path, int oflag, mode_t mode)
 {

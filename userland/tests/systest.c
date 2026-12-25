@@ -2966,6 +2966,270 @@ static void test_phase40d_sigmask(void)
     sigaction(SIGUSR2, &o2, NULL);
 }
 
+/* ধাপ ৪০ছ: প্রতি প্রসেসে ২৫৬ fd; socketpair, sendmsg/recvmsg আর SCM_RIGHTS */
+static int fds_send(int s, const char *data, size_t len, const int *fds, int n, int flags)
+{
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int) * 128)]; } c;
+    struct iovec io;
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    memset(&c, 0, sizeof(c));
+    io.iov_base = (void *)(uintptr_t)data;
+    io.iov_len = len;
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    if (n > 0) {
+        m.msg_control = c.b;
+        m.msg_controllen = CMSG_SPACE(sizeof(int) * (size_t)n);
+        CMSG_FIRSTHDR(&m)->cmsg_len = CMSG_LEN(sizeof(int) * (size_t)n);
+        CMSG_FIRSTHDR(&m)->cmsg_level = SOL_SOCKET;
+        CMSG_FIRSTHDR(&m)->cmsg_type = SCM_RIGHTS;
+        memcpy(CMSG_DATA(CMSG_FIRSTHDR(&m)), fds, sizeof(int) * (size_t)n);
+    }
+    return (int)sendmsg(s, &m, flags);
+}
+
+/* ফেরত recvmsg-এর মান; *got = কয়টা fd এল (fds-এ), *mflags = msg_flags */
+static int fds_recv(int s, char *data, size_t len, int *fds, int max, int *got, int *mflags, int flags)
+{
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int) * 128)]; } c;
+    struct iovec io[2];
+    struct msghdr m;
+    struct cmsghdr *h;
+    int r;
+    memset(&m, 0, sizeof(m));
+    io[0].iov_base = data;                                     /* দুই টুকরোয় — iovec-ও পরীক্ষা হয় */
+    io[0].iov_len = 1;
+    io[1].iov_base = data + 1;
+    io[1].iov_len = len - 1;
+    m.msg_iov = io;
+    m.msg_iovlen = 2;
+    m.msg_control = max ? c.b : NULL;
+    m.msg_controllen = max ? CMSG_LEN(sizeof(int) * (size_t)max) : 0;
+    *got = 0;
+    r = (int)recvmsg(s, &m, flags);
+    *mflags = m.msg_flags;
+    if (r < 0) return r;
+    for (h = CMSG_FIRSTHDR(&m); h; h = CMSG_NXTHDR(&m, h)) {
+        int n = (int)((h->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+        if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS || *got + n > max) return -2;
+        memcpy(fds + *got, CMSG_DATA(h), sizeof(int) * (size_t)n);
+        *got += n;
+    }
+    return r;
+}
+
+/* pipe-এর লেখার মুখ আর কেউ ধরে নেই? (পাঠানো fd সত্যিই বন্ধ হয়েছে কিনা) */
+static int pipe_at_eof(int rd)
+{
+    struct pollfd p;
+    char b;
+    p.fd = rd;
+    p.events = POLLIN;
+    return poll(&p, 1, 2000) == 1 && read(rd, &b, 1) == 0;
+}
+
+static void test_phase40g_fds(void)
+{
+    int fd[256], n = 0, i, ok, st = -1, p[2], q[2], hi;
+    char a1[8], a2[8], a3[8], buf[128];
+    char *probe[] = { "/bin/systest", "--fd-probe", a1, a2, a3, NULL };
+    posix_spawn_file_actions_t fa;
+    struct pollfd pf;
+    struct timeval tv;
+    fd_set rd;
+    pid_t pid = -1, kid[3];
+
+    /* অনেক fd */
+    while (n < 256 && (fd[n] = open("/bin/systest", O_RDONLY)) >= 0) n++;
+    check(n >= 200 && errno == EMFILE && fd[n - 1] == 255, "fds: one process opens files up to descriptor 255, then EMFILE");
+    ok = n >= 200 && lseek(fd[n - 1], 1, SEEK_SET) == 1 && read(fd[n - 1], buf, 3) == 3 && !memcmp(buf, "ELF", 3) &&
+         lseek(fd[n - 2], 0, SEEK_CUR) == 0;
+    check(ok, "fds: a descriptor above 64 reads its own file at its own offset");
+    for (i = 0; i < n; i++) close(fd[i]);
+    errno = 0;
+    ok = dup2(0, 256) < 0 && errno == EBADF;
+    errno = 0;
+    ok = ok && fcntl(0, F_DUPFD, 256) < 0 && errno == EINVAL;
+    check(ok && sysconf(_SC_OPEN_MAX) == 256, "fds: 256 itself is refused (dup2 EBADF, F_DUPFD EINVAL), sysconf agrees");
+
+    ok = pipe(p) == 0;
+    hi = ok ? fcntl(p[0], F_DUPFD, 200) : -1;
+    ok = ok && hi == 200;
+    pf.fd = hi;
+    pf.events = POLLIN;
+    FD_ZERO(&rd);
+    FD_SET(hi, &rd);
+    tv.tv_sec = tv.tv_usec = 0;
+    ok = ok && poll(&pf, 1, 0) == 0 && select(hi + 1, &rd, NULL, NULL, &tv) == 0;
+    ok = ok && write(p[1], "x", 1) == 1;
+    FD_ZERO(&rd);
+    FD_SET(hi, &rd);
+    FD_SET(p[0], &rd);
+    tv.tv_sec = 2;
+    ok = ok && poll(&pf, 1, 2000) == 1 && (pf.revents & POLLIN) && select(hi + 1, &rd, NULL, NULL, &tv) == 2 && FD_ISSET(hi, &rd);
+    check(ok, "fds: poll and select work on descriptor 200");
+
+    /* FD_CLOEXEC-এর বিট 64-এর ওপরে: 136 = 200 - 64, এক ঘরে গোলমাল হলে ধরা পড়ে */
+    dup2(p[0], 136);
+    fcntl(200, F_SETFD, FD_CLOEXEC);
+    snprintf(a1, sizeof(a1), "200");
+    snprintf(a2, sizeof(a2), "136");
+    snprintf(a3, sizeof(a3), "250");
+    ok = fcntl(200, F_GETFD) == FD_CLOEXEC && fcntl(136, F_GETFD) == 0 && fcntl(8, F_GETFD) != FD_CLOEXEC;
+    posix_spawn_file_actions_init(&fa);
+    ok = ok && posix_spawn_file_actions_adddup2(&fa, p[1], 250) == 0 && posix_spawn_file_actions_adddup2(&fa, p[1], 1) == 0;
+    read(p[0], buf, 1);
+    ok = ok && posix_spawn(&pid, "/bin/systest", &fa, NULL, probe, environ) == 0;
+    posix_spawn_file_actions_destroy(&fa);
+    memset(buf, 0, sizeof(buf));
+    if (ok) {
+        waitpid(pid, &st, 0);
+        read(p[0], buf, sizeof(buf) - 1);
+    }
+    check(ok && strstr(buf, "200:0") && strstr(buf, "136:1") && strstr(buf, "250:1"),
+          "fds: close-on-exec is right for descriptors above 64 (fork + exec)");
+    close(200); close(136); close(p[0]); close(p[1]);
+
+    /* সব মিলিয়ে: তিন সন্তান একসাথে ২০০ করে = ৬০০ (আগের সীমা ২৫৬) */
+    ok = pipe(p) == 0 && pipe(q) == 0;
+    for (i = 0; i < 3; i++) {
+        kid[i] = ok ? fork() : -1;
+        if (kid[i] == 0) {
+            int k, bad = 0;
+            close(q[1]);
+            for (k = 0; k < 200; k++) if (open("/bin/systest", O_RDONLY) < 0) bad = 1;
+            write(p[1], bad ? "n" : "y", 1);
+            read(q[0], buf, 1);                                /* সবাই খোলা পর্যন্ত ধরে রাখা */
+            _exit(0);
+        }
+    }
+    for (i = 0; ok && i < 3; i++) if (read(p[0], buf, 1) != 1 || buf[0] != 'y') ok = 0;
+    close(q[1]);
+    for (i = 0; i < 3; i++) if (kid[i] > 0) waitpid(kid[i], NULL, 0);
+    close(q[0]); close(p[0]); close(p[1]);
+    check(ok, "fds: three processes hold 200 open files each at the same time");
+}
+
+static void test_phase40g_scm(void)
+{
+    int s[2], t[2], p[2], fds[128], in[128], got, mf, i, ok, st = -1, r, fd;
+    char buf[64];
+    struct pollfd pf;
+    pid_t pid;
+
+    /* socketpair */
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0;
+    ok = ok && write(s[0], "ping", 4) == 4 && read(s[1], buf, sizeof(buf)) == 4 && !memcmp(buf, "ping", 4);
+    ok = ok && write(s[1], "pong", 4) == 4 && read(s[0], buf, sizeof(buf)) == 4 && !memcmp(buf, "pong", 4);
+    close(s[1]);
+    ok = ok && read(s[0], buf, 1) == 0 && write(s[0], "x", 1) < 0 && errno == EPIPE;
+    close(s[0]);
+    check(ok, "socketpair: both ways, EOF and EPIPE after one end closes");
+    ok = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, s) == 0;
+    ok = ok && fcntl(s[0], F_GETFD) == FD_CLOEXEC && fcntl(s[1], F_GETFD) == FD_CLOEXEC && (fcntl(s[1], F_GETFL) & O_NONBLOCK);
+    ok = ok && recv(s[0], buf, 1, 0) < 0 && errno == EAGAIN;
+    close(s[0]); close(s[1]);
+    ok = ok && socketpair(AF_INET, SOCK_STREAM, 0, s) < 0 && errno == EAFNOSUPPORT;
+    ok = ok && socketpair(AF_UNIX, SOCK_DGRAM, 0, s) < 0 && errno == EPROTONOSUPPORT;
+    ok = ok && socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0 && fcntl(s[0], F_SETFL, O_NONBLOCK) == 0;
+    ok = ok && recv(s[0], buf, 1, 0) < 0 && errno == EAGAIN;    /* fcntl-এর O_NONBLOCK recv-ও মানে */
+    close(s[0]); close(s[1]);
+    check(ok, "socketpair: SOCK_CLOEXEC, SOCK_NONBLOCK, fcntl O_NONBLOCK; other types are refused");
+
+    /* fork-এর ওপারে fd পাঠানো: সন্তান ফাইল খুলে পাঠিয়ে শেষ হয়ে যায় */
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0;
+    pid = ok ? fork() : -1;
+    if (pid == 0) {
+        close(s[0]);
+        fd = open("/tmp/scm-test.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0 || write(fd, "hello from child", 16) != 16 || lseek(fd, 6, SEEK_SET) != 6) _exit(1);
+        unlink("/tmp/scm-test.txt");
+        _exit(fds_send(s[1], "file", 4, &fd, 1, 0) == 4 ? 0 : 2);
+    }
+    close(s[1]);
+    waitpid(pid, &st, 0);
+    memset(buf, 0, sizeof(buf));
+    r = fds_recv(s[0], buf, sizeof(buf), in, 4, &got, &mf, MSG_CMSG_CLOEXEC);
+    ok = ok && WIFEXITED(st) && WEXITSTATUS(st) == 0 && r == 4 && !strcmp(buf, "file") && got == 1 && mf == 0;
+    ok = ok && fcntl(in[0], F_GETFD) == FD_CLOEXEC;
+    memset(buf, 0, sizeof(buf));
+    ok = ok && read(in[0], buf, sizeof(buf)) == 10 && !strcmp(buf, "from child");
+    if (got == 1) close(in[0]);
+    close(s[0]);
+    check(ok, "SCM_RIGHTS: a file opened in a child arrives in the parent with its offset, after the child is gone");
+
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, t) == 0;
+    pid = ok ? fork() : -1;
+    if (pid == 0) {                                            /* সন্তান একটা socket পায়, সেটা দিয়েই উত্তর দেয় */
+        close(s[0]); close(t[0]); close(t[1]);
+        if (fds_recv(s[1], buf, sizeof(buf), in, 4, &got, &mf, 0) != 1 || got != 1) _exit(1);
+        _exit(write(in[0], "via passed socket", 17) == 17 ? 0 : 2);
+    }
+    ok = ok && fds_send(s[0], "s", 1, &t[1], 1, 0) == 1;
+    close(t[1]);
+    memset(buf, 0, sizeof(buf));
+    ok = ok && read(t[0], buf, sizeof(buf)) == 17 && !strcmp(buf, "via passed socket") && read(t[0], buf, 1) == 0;
+    waitpid(pid, &st, 0);
+    close(t[0]);
+    check(ok && WIFEXITED(st) && WEXITSTATUS(st) == 0, "SCM_RIGHTS: a socket passed to a child works there and closes with it");
+
+    /* সীমানা: এক recvmsg = এক sendmsg-এর fd; আগের সাধারণ বাইট মিশতে পারে */
+    close(s[0]); close(s[1]);
+    ok = pipe(p) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0;
+    ok = ok && write(s[0], "ab", 2) == 2 && fds_send(s[0], "cd", 2, &p[0], 1, 0) == 2 && fds_send(s[0], "ef", 2, p, 2, 0) == 2;
+    memset(buf, 0, sizeof(buf));
+    ok = ok && recv(s[1], buf, sizeof(buf), MSG_PEEK) == 4 && !memcmp(buf, "abcd", 4);
+    ok = ok && fds_recv(s[1], buf, sizeof(buf), in, 8, &got, &mf, 0) == 4 && !memcmp(buf, "abcd", 4) && got == 1;
+    if (got == 1) close(in[0]);
+    ok = ok && fds_recv(s[1], buf, sizeof(buf), in, 8, &got, &mf, 0) == 2 && !memcmp(buf, "ef", 2) && got == 2;
+    if (got == 2) { close(in[0]); close(in[1]); }
+    check(ok, "SCM_RIGHTS: one recvmsg brings the descriptors of one sendmsg; MSG_PEEK takes nothing");
+
+    /* না নেওয়া fd বন্ধ হয়: ছোট জায়গা (MSG_CTRUNC), সাধারণ read, না পড়েই socket বন্ধ */
+    fds[0] = p[0]; fds[1] = p[1];
+    ok = fds_send(s[0], "1", 1, fds, 2, 0) == 1 && fds_recv(s[1], buf, 8, in, 1, &got, &mf, 0) == 1 && got == 1 && (mf & MSG_CTRUNC);
+    if (got == 1) close(in[0]);
+    ok = ok && fds_send(s[0], "2", 1, &p[1], 1, 0) == 1 && read(s[1], buf, 8) == 1;
+    ok = ok && fds_send(s[0], "3", 1, &p[1], 1, 0) == 1;
+    close(p[1]);
+    pf.fd = p[0];
+    pf.events = POLLIN;
+    ok = ok && poll(&pf, 1, 0) == 0;                           /* "3"-এর সাথে লেখার মুখ এখনো পথে */
+    close(s[1]);
+    ok = ok && pipe_at_eof(p[0]);
+    close(p[0]); close(s[0]);
+    check(ok, "SCM_RIGHTS: descriptors nobody takes are closed (MSG_CTRUNC, plain read, socket closed unread)");
+
+    /* ভুল আর সীমা */
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0;
+    fds[0] = 0; fds[1] = 255;
+    ok = ok && fds_send(s[0], "x", 1, fds, 2, 0) < 0 && errno == EBADF;
+    for (i = 0; i < 128; i++) fds[i] = 0;
+    ok = ok && fds_send(s[0], "x", 1, fds, 128, 0) == 1 && fds_recv(s[1], buf, 8, in, 128, &got, &mf, 0) == 1 && got == 128 && mf == 0;
+    for (i = 0; i < got; i++) close(in[i]);
+    for (i = 0; i < 1000 && fds_send(s[0], "x", 1, fds, 1, MSG_DONTWAIT) == 1; i++) { }
+    pf.fd = s[0];
+    pf.events = POLLOUT;
+    ok = ok && i > 0 && i < 1000 && errno == EAGAIN && poll(&pf, 1, 0) == 0;
+    ok = ok && read(s[1], buf, 8) == 1 && poll(&pf, 1, 2000) == 1 && (pf.revents & POLLOUT);
+    close(s[0]); close(s[1]);
+    check(ok, "SCM_RIGHTS: bad descriptor EBADF, 128 at once, a full queue gives EAGAIN and no POLLOUT");
+
+    /* socket-এর ভেতর socket, ২০০ গভীর — বন্ধে কার্নেল স্ট্যাক বাড়ে না; সিস্টেমের ১০২৪ ফাইল বারবার ফেরত আসে */
+    ok = 1;
+    for (r = 0; ok && r < 10; r++) {
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, s) < 0) { ok = 0; break; }
+        for (i = 0; ok && i < 200; i++) {
+            if (socketpair(AF_UNIX, SOCK_STREAM, 0, t) < 0 || fds_send(t[0], "n", 1, s, 2, 0) != 1) { ok = 0; break; }
+            close(s[0]); close(s[1]);
+            s[0] = t[0]; s[1] = t[1];
+        }
+        close(s[0]); close(s[1]);
+    }
+    check(ok, "SCM_RIGHTS: 200 sockets nested in each other are freed, ten times over");
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -3236,6 +3500,8 @@ static void test_phase40a_mesa(void);
 static void test_phase40b_joy(void);
 static void test_phase40c_spawn(void);
 static void test_phase40d_sigmask(void);
+static void test_phase40g_fds(void);
+static void test_phase40g_scm(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -3769,6 +4035,8 @@ static void test_phase38s(void)
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */
     test_phase40d_sigmask();                     /* ধাপ ৪০ঘ: প্রতি থ্রেডের signal mask */
     test_phase40e_bangla();                      /* ধাপ ৪০ঙ: টার্মিনালে বাংলা */
+    test_phase40g_fds();                         /* ধাপ ৪০ছ: প্রতি প্রসেসে ২৫৬ fd */
+    test_phase40g_scm();                         /* ধাপ ৪০ছ: socketpair, SCM_RIGHTS */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

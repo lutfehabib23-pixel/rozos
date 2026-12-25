@@ -47,5 +47,8 @@
   17c) C++ reference pages, Code's C++ template ([[cref]]).
   25b) the write cache: small, large and in-place writes read back
       the same at once; fsync() and sync(); 20 small files ([[disks]]).
+  40g) 256 descriptors per process (poll, select, close-on-exec above
+      64), 600 open files at once; socketpair, sendmsg/recvmsg and
+      passing descriptors with SCM_RIGHTS ([[sockets]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

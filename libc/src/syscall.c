@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -265,11 +266,11 @@ int chmod(const char *p, mode_t m) { struct stat st; (void)m; return stat(p, &st
 /* ধাপ ১৯জ: O_DIRECTORY দিয়ে খোলা ফোল্ডারের পুরো পথ মনে রাখা — openat/fstatat/unlinkat ...
  * আসল dirfd + আপেক্ষিক পথ পেলে "পথ/নাম" বানিয়ে চলে (কার্নেলে *at syscall নেই)।
  * sbase-এর tar, du, chmod -R এভাবে ফোল্ডারের ভেতরে ঘোরে। */
-static char *dirfd_path[64];
+static char *dirfd_path[OPEN_MAX];              /* ধাপ ৪০ছ: আগে 64 */
 
 void __rozlibc_dirfd_set(int fd, const char *path)
 {
-    if (fd < 0 || fd >= 64) return;
+    if (fd < 0 || fd >= OPEN_MAX) return;
     free(dirfd_path[fd]);
     dirfd_path[fd] = NULL;
     if (!path) return;
@@ -287,7 +288,7 @@ void __rozlibc_dirfd_set(int fd, const char *path)
 
 const char *__rozlibc_dirfd_get(int fd)
 {
-    return fd >= 0 && fd < 64 ? dirfd_path[fd] : NULL;
+    return fd >= 0 && fd < OPEN_MAX ? dirfd_path[fd] : NULL;
 }
 
 int open(const char *path, int flags, ...)

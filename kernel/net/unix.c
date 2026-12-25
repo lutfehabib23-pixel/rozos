@@ -10,7 +10,13 @@
  * বন্ধ হলে নাম মুছে যায়। প্রতিটা সংযোগে দুই দিকের দুটো ঘুরন্ত বাফার (UNIX_BUF)।
  * নিয়ম pipe-এর মতো: অপর পক্ষ বন্ধ → read 0, write -EPIPE। MSG_DONTWAIT (বা socket-এর
  * nonblock) দিলে অপেক্ষা নয়: -EAGAIN — window server যাতে কোনো ঝিমানো অ্যাপের জন্য
- * আটকে না যায়। */
+ * আটকে না যায়।
+ *
+ * ধাপ ৪০ছ: socketpair (নাম ছাড়াই জোড়া) আর SCM_RIGHTS (sendmsg/recvmsg দিয়ে fd পাঠানো)। fd-গুলো বাফারের
+ * পাশে একটা তালিকায় (upipe.scm) থাকে, যে বাইটের সাথে পাঠানো তার নম্বর সহ। Linux-এর মতো: এক recvmsg এক
+ * sendmsg-এর বেশি fd আনে না; সাধারণ read/recv ঐ বাইট পড়লে fd-গুলো বন্ধ হয়; না পড়া fd socket বন্ধ হলে ছাড়ে।
+ * সীমা: একটা socket নিজের ভেতরেই পাঠিয়ে সব fd বন্ধ করলে (চক্র) সেটা আর মুক্ত হয় না — Linux-এর মতো
+ * আবর্জনা-সংগ্রাহক নেই। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -26,6 +32,7 @@
 #define UNIX_BUF     32768
 #define UNIX_BACKLOG 16
 #define UNIX_NAMES   32
+#define UNIX_SCM_MAX 64               /* এক দিকে একসাথে কয়টা না-পড়া fd-বার্তা (বেশি হলে বাফার ভরার মতো অপেক্ষা) */
 
 enum { US_NEW = 0, US_LISTEN, US_CONNECTED, US_CLOSED };
 
@@ -33,6 +40,9 @@ struct upipe {                        /* এক দিকের বাফার 
     uint8_t *buf;
     size_t head, count;
     int refs;                         /* কয়টা socket এটা দেখে (২ → ১ → ০ মুক্ত) */
+    uint64_t rpos;                    /* ধাপ ৪০ছ: এ পর্যন্ত কত বাইট পড়া হয়েছে (লেখা = rpos + count) */
+    struct unix_scm *scm, *scm_last;  /* ধাপ ৪০ছ: না-পড়া fd-বার্তা, pos-এর ক্রমে */
+    int nscm;
 };
 
 struct usock {
@@ -79,9 +89,63 @@ static struct upipe *upipe_new(void)
     return p;
 }
 
+/* ---------- ধাপ ৪০ছ: fd-বার্তা ----------
+ * fd-র ref ছাড়তে vfs_lock/BKL লাগে (ঘুমাতে পারে) — unix_lock ধরে করা যায় না। তাই বাতিল বার্তা আগে
+ * scm_dead তালিকায়, lock ছেড়ে scm_drain()। পাঠানো fd নিজেও socket হতে পারে, তার ভেতরে আবার fd ...:
+ * scm_draining থাকায় ভেতরের release শুধু তালিকায় যোগ করে — যত গভীরই হোক স্ট্যাক বাড়ে না। */
+static struct unix_scm *scm_dead;
+static int scm_draining;
+
+void unix_scm_free(struct unix_scm *m)
+{
+    int i;
+    if (!m) return;
+    for (i = 0; i < m->n; i++) vfs_file_drop(m->f[i]);
+    kfree(m);
+}
+
+static void scm_drain(void)
+{
+    uint64_t fl = spin_lock_irqsave(&unix_lock);
+    if (!scm_draining) {
+        scm_draining = 1;
+        while (scm_dead) {
+            struct unix_scm *m = scm_dead;
+            scm_dead = m->next;
+            spin_unlock_irqrestore(&unix_lock, fl);
+            unix_scm_free(m);
+            fl = spin_lock_irqsave(&unix_lock);
+        }
+        scm_draining = 0;
+    }
+    spin_unlock_irqrestore(&unix_lock, fl);
+}
+
+/* p-র প্রথম বার্তা খুলে নেওয়া (unix_lock ধরে) */
+static struct unix_scm *scm_pop(struct upipe *p)
+{
+    struct unix_scm *m = p->scm;
+    p->scm = m->next;
+    if (!p->scm) p->scm_last = NULL;
+    p->nscm--;
+    m->next = NULL;
+    return m;
+}
+
+/* পাঠক আর নেই — না-পড়া সব বার্তা বাতিল (unix_lock ধরে; পরে scm_drain) */
+static void scm_purge(struct upipe *p)
+{
+    while (p && p->scm) {
+        struct unix_scm *m = scm_pop(p);
+        m->next = scm_dead;
+        scm_dead = m;
+    }
+}
+
 static void upipe_put(struct upipe *p)
 {
     if (p && --p->refs == 0) {
+        scm_purge(p);
         kfree(p->buf);
         kfree(p);
     }
@@ -107,6 +171,39 @@ int unix_create(int type, struct vnode **out)
 int unix_set_nonblock(struct vnode *vn, int on)
 {
     ((struct usock *)vn->fs_data)->nonblock = on ? 1 : 0;
+    return 0;
+}
+
+/* ধাপ ৪০ছ: socketpair — নাম/listen/accept ছাড়াই দুটো সংযুক্ত socket */
+int unix_socketpair(int type, struct vnode *out[2])
+{
+    struct vnode *va, *vb;
+    struct usock *a, *b;
+    struct upipe *p1, *p2;
+    int r = unix_create(type, &va);
+    if (r < 0) return r;
+    r = unix_create(type, &vb);
+    if (r < 0) {
+        vnode_unref(va);
+        return r;
+    }
+    p1 = upipe_new();
+    p2 = upipe_new();
+    if (!p1 || !p2) {
+        if (p1) { kfree(p1->buf); kfree(p1); }
+        if (p2) { kfree(p2->buf); kfree(p2); }
+        vnode_unref(va);
+        vnode_unref(vb);
+        return -ENOMEM;
+    }
+    a = (struct usock *)va->fs_data;             /* আর কেউ এখনো দেখে না — lock লাগে না */
+    b = (struct usock *)vb->fs_data;
+    a->rx = p1; a->tx = p2;
+    b->rx = p2; b->tx = p1;
+    a->peer = b; b->peer = a;
+    a->state = b->state = US_CONNECTED;
+    out[0] = va;
+    out[1] = vb;
     return 0;
 }
 
@@ -246,6 +343,11 @@ int unix_accept(struct vnode *vn, struct vnode **out, int nonblock)
 
 int64_t unix_recv(struct vnode *vn, void *buf, size_t len, int dontwait)
 {
+    return unix_recv_scm(vn, buf, len, dontwait, 0, NULL);
+}
+
+int64_t unix_recv_scm(struct vnode *vn, void *buf, size_t len, int dontwait, int peek, struct unix_scm **scm)
+{
     struct usock *s = (struct usock *)vn->fs_data;
     uint8_t *out = (uint8_t *)buf;
     if (len == 0) return 0;
@@ -255,17 +357,37 @@ int64_t unix_recv(struct vnode *vn, void *buf, size_t len, int dontwait)
         uint64_t fl = spin_lock_irqsave(&unix_lock);
         p = s->rx;
         if (p && p->count > 0) {
-            size_t n = 0;
-            while (n < len && p->count > 0) {
-                size_t chunk = UNIX_BUF - p->head;
-                if (chunk > p->count) chunk = p->count;
+            size_t n = 0, head = p->head;
+            struct unix_scm *m = p->scm;
+            if (len > p->count) len = p->count;
+            if (m && m->pos < p->rpos + len) {   /* ধাপ ৪০ছ: এই পড়ায় fd আছে — ঐ sendmsg-এর শেষে থামা */
+                if (len > m->pos + m->len - p->rpos) len = (size_t)(m->pos + m->len - p->rpos);
+            } else {
+                m = NULL;
+            }
+            while (n < len) {
+                size_t chunk = UNIX_BUF - head;
                 if (chunk > len - n) chunk = len - n;
-                memcpy(out + n, p->buf + p->head, chunk);
-                p->head = (p->head + chunk) % UNIX_BUF;
-                p->count -= chunk;
+                memcpy(out + n, p->buf + head, chunk);
+                head = (head + chunk) % UNIX_BUF;
                 n += chunk;
             }
+            if (!peek) {
+                p->head = head;
+                p->count -= n;
+                p->rpos += n;
+                if (m) {
+                    scm_pop(p);
+                    if (scm) {
+                        *scm = m;
+                    } else {                     /* read/recv: fd নেওয়ার জায়গা নেই — বন্ধ */
+                        m->next = scm_dead;
+                        scm_dead = m;
+                    }
+                }
+            }
             spin_unlock_irqrestore(&unix_lock, fl);
+            if (m && !peek && !scm) scm_drain();
             return (int64_t)n;
         }
         if (s->peer_closed || !p) {
@@ -288,6 +410,11 @@ int64_t unix_recv(struct vnode *vn, void *buf, size_t len, int dontwait)
 
 int64_t unix_send(struct vnode *vn, const void *buf, size_t len, int dontwait)
 {
+    return unix_send_scm(vn, buf, len, dontwait, NULL);
+}
+
+int64_t unix_send_scm(struct vnode *vn, const void *buf, size_t len, int dontwait, struct unix_scm **scm)
+{
     struct usock *s = (struct usock *)vn->fs_data;
     const uint8_t *in = (const uint8_t *)buf;
     size_t done = 0;
@@ -301,7 +428,18 @@ int64_t unix_send(struct vnode *vn, const void *buf, size_t len, int dontwait)
             spin_unlock_irqrestore(&unix_lock, fl);
             return done ? (int64_t)done : -EPIPE;
         }
-        while (done < len && p->count < UNIX_BUF) {
+        if (scm && *scm && p->count < UNIX_BUF && p->nscm < UNIX_SCM_MAX) {   /* ধাপ ৪০ছ: প্রথম বাইটের সাথে fd */
+            struct unix_scm *m = *scm;
+            m->next = NULL;
+            m->pos = p->rpos + p->count;
+            m->len = UNIX_BUF - p->count < len ? UNIX_BUF - p->count : len;
+            if (p->scm_last) p->scm_last->next = m;
+            else p->scm = m;
+            p->scm_last = m;
+            p->nscm++;
+            *scm = NULL;
+        }
+        while (done < len && p->count < UNIX_BUF && !(scm && *scm)) {
             size_t tail = (p->head + p->count) % UNIX_BUF;
             size_t chunk = UNIX_BUF - tail;
             if (chunk > UNIX_BUF - p->count) chunk = UNIX_BUF - p->count;
@@ -354,7 +492,7 @@ static int unix_vn_poll(struct vnode *vn, int events)
     if (s->state != US_CONNECTED && s->state != US_CLOSED) return 0;
     if ((s->rx && s->rx->count > 0) || s->peer_closed) r |= VFS_POLLIN;
     if (s->peer_closed) r |= VFS_POLLHUP;
-    else if (s->tx && s->tx->count < UNIX_BUF) r |= VFS_POLLOUT;
+    else if (s->tx && s->tx->count < UNIX_BUF && s->tx->nscm < UNIX_SCM_MAX) r |= VFS_POLLOUT;
     return r;
 }
 
@@ -370,6 +508,7 @@ static void unix_vn_release(struct vnode *vn)
     for (i = 0; i < s->npending; i++) {
         struct usock *a = s->pending[i];
         if (a->peer) { a->peer->peer_closed = 1; a->peer->peer = NULL; }
+        scm_purge(a->rx);
         upipe_put(a->rx);
         upipe_put(a->tx);
         kfree(a);
@@ -379,10 +518,12 @@ static void unix_vn_release(struct vnode *vn)
         s->peer->peer_closed = 1;
         s->peer->peer = NULL;
     }
+    scm_purge(s->rx);                            /* ধাপ ৪০ছ: আমার না-পড়া fd আর কেউ পড়বে না */
     upipe_put(s->rx);
     upipe_put(s->tx);
     spin_unlock_irqrestore(&unix_lock, fl);
     kfree(s);
+    scm_drain();
 }
 
 static const struct vnode_ops unix_ops = {

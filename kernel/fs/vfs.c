@@ -49,8 +49,12 @@ static struct file files[VFS_MAX_FILES];
 
 struct vfs_fdtable {
     struct file *fd[VFS_MAX_FDS];
-    uint64_t cloexec;                        /* ধাপ ৪০গ: FD_CLOEXEC — বিট N = fd N (exec-এ বন্ধ); VFS_MAX_FDS ≤ 64 */
+    uint64_t cloexec[(VFS_MAX_FDS + 63) / 64];   /* ধাপ ৪০গ: FD_CLOEXEC — বিট N = fd N (exec-এ বন্ধ); ৪০ছ: আগে একটাই uint64_t */
 };
+#define CLOEXEC_BIT(fd)     (1ull << ((fd) & 63))
+#define CLOEXEC_GET(t, fd)  (((t)->cloexec[(fd) >> 6] & CLOEXEC_BIT(fd)) != 0)
+#define CLOEXEC_ON(t, fd)   ((t)->cloexec[(fd) >> 6] |= CLOEXEC_BIT(fd))
+#define CLOEXEC_OFF(t, fd)  ((t)->cloexec[(fd) >> 6] &= ~CLOEXEC_BIT(fd))
 
 static struct vfs_fdtable kernel_fdt;
 static struct vfs_fdtable *(*fdt_hook)(void);
@@ -505,22 +509,29 @@ static struct file *fd_set(struct vfs_fdtable *t, int fd, struct file *f)
     uint64_t fl = spin_lock_irqsave(&fd_lock);
     struct file *old = t->fd[fd];
     t->fd[fd] = f;
-    t->cloexec &= ~(1ull << fd);             /* ধাপ ৪০গ: নতুন/বন্ধ ঘর — FD_CLOEXEC নেই (dup2-ও তাই, POSIX) */
+    CLOEXEC_OFF(t, fd);                      /* ধাপ ৪০গ: নতুন/বন্ধ ঘর — FD_CLOEXEC নেই (dup2-ও তাই, POSIX) */
     if (f) f->refs++;
     spin_unlock_irqrestore(&fd_lock, fl);
     return old;
+}
+
+/* from বা তার পরের সবচেয়ে ছোট খালি fd; না থাকলে -EMFILE (vfs_lock ধরে ডাকা) */
+static int free_fd(const struct vfs_fdtable *t, int from)
+{
+    int fd;
+    for (fd = from; fd < VFS_MAX_FDS && t->fd[fd]; fd++) {
+    }
+    return fd < VFS_MAX_FDS ? fd : -EMFILE;
 }
 
 /* নতুন description বানিয়ে চলমান টেবিলের সবচেয়ে ছোট খালি fd-তে বসানো */
 static int install_file(int flags, struct vnode *vn, struct mount *mnt)
 {
     struct vfs_fdtable *t = cur_fdt();
-    int fd, i;
+    int fd = free_fd(t, 0), i;
 
-    for (fd = 0; fd < VFS_MAX_FDS && t->fd[fd]; fd++) {
-    }
-    if (fd == VFS_MAX_FDS) {
-        return -EMFILE;
+    if (fd < 0) {
+        return fd;
     }
     for (i = 0; i < VFS_MAX_FILES; i++) {
         if (!files[i].used) {
@@ -532,9 +543,9 @@ static int install_file(int flags, struct vnode *vn, struct mount *mnt)
             files[i].vn = vn;
             files[i].mnt = mnt;
             t->fd[fd] = &files[i];
-            t->cloexec &= ~(1ull << fd);     /* ধাপ ৪০গ */
+            CLOEXEC_OFF(t, fd);              /* ধাপ ৪০গ */
             if (flags & O_CLOEXEC) {         /* ধাপ ৪০গ: open(O_CLOEXEC) ইত্যাদি — description-এ নয়, fd-এ */
-                t->cloexec |= 1ull << fd;
+                CLOEXEC_ON(t, fd);
                 files[i].flags = flags & ~O_CLOEXEC;
             }
             spin_unlock_irqrestore(&fd_lock, fl);
@@ -588,7 +599,7 @@ struct vfs_fdtable *vfs_fdtable_clone(void)
                 t->fd[i]->refs++;
             }
         }
-        t->cloexec = src->cloexec;           /* ধাপ ৪০গ: fork-এ FD_CLOEXEC থাকে */
+        memcpy(t->cloexec, src->cloexec, sizeof(t->cloexec));   /* ধাপ ৪০গ: fork-এ FD_CLOEXEC থাকে */
         spin_unlock_irqrestore(&fd_lock, fl);
     }
     UNLOCK();
@@ -625,6 +636,12 @@ int vfs_fdtable_used(const struct vfs_fdtable *t)
 
 int vfs_dup(int oldfd)
 {
+    return vfs_dup_from(oldfd, 0, 0);
+}
+
+/* ধাপ ৪০ছ: fcntl(F_DUPFD/F_DUPFD_CLOEXEC)-ও এটা দিয়ে (আগে সেখানে dup করে করে খোঁজা হতো, সর্বোচ্চ ৬৪ বার) */
+int vfs_dup_from(int oldfd, int min, int cloexec)
+{
     struct vfs_fdtable *t;
     struct file *f;
     int fd;
@@ -636,13 +653,15 @@ int vfs_dup(int oldfd)
         UNLOCK();
         return -EBADF;
     }
-    for (fd = 0; fd < VFS_MAX_FDS && t->fd[fd]; fd++) {
-    }
-    if (fd == VFS_MAX_FDS) {
+    if (min < 0 || min >= VFS_MAX_FDS) {
         UNLOCK();
-        return -EMFILE;
+        return -EINVAL;
     }
-    fd_set(t, fd, f);                        /* ধাপ ৩৪ঙ-৩ (ঘর খালি ছিল) */
+    fd = free_fd(t, min);
+    if (fd >= 0) {
+        fd_set(t, fd, f);                    /* ধাপ ৩৪ঙ-৩ (ঘর খালি ছিল) */
+        if (cloexec) CLOEXEC_ON(t, fd);
+    }
     UNLOCK();
     return fd;
 }
@@ -778,6 +797,38 @@ static void file_put_nolock(struct file *f)
     LOCK();
     file_put(f);
     UNLOCK();
+}
+
+/* ---------- ধাপ ৪০ছ: SCM_RIGHTS (net/unix.c, syscall/sys_net.c) ---------- */
+
+struct file *vfs_file_get(int fd)
+{
+    struct file *f;
+    LOCK();
+    f = get_file(fd);
+    if (f) file_ref(f);
+    UNLOCK();
+    return f;
+}
+
+int vfs_file_install(struct file *f, int cloexec)
+{
+    struct vfs_fdtable *t;
+    int fd;
+    LOCK();
+    t = cur_fdt();
+    fd = free_fd(t, 0);
+    if (fd >= 0) {
+        fd_set(t, fd, f);
+        if (cloexec) CLOEXEC_ON(t, fd);
+    }
+    UNLOCK();
+    return fd;
+}
+
+void vfs_file_drop(struct file *f)
+{
+    file_put_nolock(f);
 }
 
 /* ধাপ ৩৪ঙ-৩: fd থেকে stream description (ডিভাইস/pipe/socket) ধরে রাখা — refs বাড়ানো lock-এ।
@@ -1347,7 +1398,7 @@ int vfs_fd_get_cloexec(int fd)
     if (fd < 0 || fd >= VFS_MAX_FDS) return -EBADF;
     LOCK();
     t = cur_fdt();
-    r = t->fd[fd] ? (int)((t->cloexec >> fd) & 1) : -EBADF;
+    r = t->fd[fd] ? CLOEXEC_GET(t, fd) : -EBADF;
     UNLOCK();
     return r;
 }
@@ -1360,8 +1411,8 @@ int vfs_fd_set_cloexec(int fd, int on)
     LOCK();
     t = cur_fdt();
     if (!t->fd[fd]) r = -EBADF;
-    else if (on) t->cloexec |= 1ull << fd;
-    else t->cloexec &= ~(1ull << fd);
+    else if (on) CLOEXEC_ON(t, fd);
+    else CLOEXEC_OFF(t, fd);
     UNLOCK();
     return r;
 }
@@ -1373,10 +1424,10 @@ void vfs_close_on_exec(void)
     int i;
     LOCK();
     t = cur_fdt();
-    for (i = 0; i < VFS_MAX_FDS && t->cloexec; i++)
-        if ((t->cloexec >> i) & 1) {
+    for (i = 0; i < VFS_MAX_FDS; i++)
+        if (CLOEXEC_GET(t, i)) {
             if (t->fd[i]) file_put(fd_set(t, i, NULL));   /* fd_set বিটও মোছে */
-            else t->cloexec &= ~(1ull << i);
+            else CLOEXEC_OFF(t, i);
         }
     UNLOCK();
 }
@@ -1403,7 +1454,8 @@ int vfs_fd_setfl(int fd, int flags)
     f->flags = (f->flags & ~(O_NONBLOCK | O_APPEND)) | (flags & (O_NONBLOCK | O_APPEND));
     if (f->vn && f->vn->type == VNODE_SOCKET) vn = f->vn;
     UNLOCK();
-    if (vn) sock_vn_set_nonblock(vn, (flags & O_NONBLOCK) != 0);
+    if (vn && unix_is_vnode(vn)) unix_set_nonblock(vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০ছ: আগে Unix socket-এ recv/send আটকাত */
+    else if (vn) sock_vn_set_nonblock(vn, (flags & O_NONBLOCK) != 0);
     return 0;
 }
 

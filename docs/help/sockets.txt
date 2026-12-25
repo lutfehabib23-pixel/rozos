@@ -2,6 +2,7 @@
 rozlibc has the usual BSD socket API ([[rozlibc]]):
   `sys/socket.h`  socket connect bind listen accept send recv sendto
                   recvfrom shutdown setsockopt getsockname ...
+                  socketpair sendmsg recvmsg
   `netinet/in.h`  struct sockaddr_in, htons, htonl, INADDR_ANY
   `arpa/inet.h`   inet_addr, inet_aton, inet_ntoa, inet_ntop
   `netdb.h`       getaddrinfo, freeaddrinfo, gethostbyname
@@ -14,6 +15,14 @@ rozlibc has the usual BSD socket API ([[rozlibc]]):
      connect(fd, ai->ai_addr, ai->ai_addrlen);
      send(fd, "GET / HTTP/1.0\r\n\r\n", 18, 0);
      char buf[512]; int n = recv(fd, buf, sizeof buf, 0);
+
+== Passing open files to another program ==
+socketpair(AF_UNIX, SOCK_STREAM, 0, sv) gives two connected sockets
+without a name (keep one, give the other to a fork()ed child).
+sendmsg() with an SCM_RIGHTS control message sends open descriptors
+through an AF_UNIX socket; recvmsg() gives the receiver its own copies.
+At most 253 per message, and at least one byte of data with them.
+Example: `cref sendmsg`.
 
 == Supported ==
 TCP (client and server), UDP, raw ICMP; IPv4 only. Sockets are file

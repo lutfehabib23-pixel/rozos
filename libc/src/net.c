@@ -24,11 +24,14 @@
 #define SYS_accept      43
 #define SYS_sendto      44
 #define SYS_recvfrom    45
+#define SYS_sendmsg     46
+#define SYS_recvmsg     47
 #define SYS_shutdown    48
 #define SYS_bind        49
 #define SYS_listen      50
 #define SYS_getsockname 51
 #define SYS_getpeername 52
+#define SYS_socketpair  53
 #define SYS_setsockopt  54
 #define SYS_getsockopt  55
 
@@ -44,6 +47,11 @@ int getsockname(int fd, struct sockaddr *a, socklen_t *l) { return (int)SC(SYS_g
 int getpeername(int fd, struct sockaddr *a, socklen_t *l) { return (int)SC(SYS_getpeername, fd, a, l, 0, 0, 0); }
 int setsockopt(int fd, int lv, int n, const void *v, socklen_t l) { return (int)SC(SYS_setsockopt, fd, lv, n, v, l, 0); }
 int getsockopt(int fd, int lv, int n, void *v, socklen_t *l)      { return (int)SC(SYS_getsockopt, fd, lv, n, v, l, 0); }
+
+/* ধাপ ৪০ছ */
+int socketpair(int d, int t, int p, int sv[2])            { return (int)SC(SYS_socketpair, d, t, p, sv, 0, 0); }
+ssize_t sendmsg(int fd, const struct msghdr *m, int flags) { return SC(SYS_sendmsg, fd, m, flags, 0, 0, 0); }
+ssize_t recvmsg(int fd, struct msghdr *m, int flags)      { return SC(SYS_recvmsg, fd, m, flags, 0, 0, 0); }
 
 ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *to, socklen_t tl)
 {

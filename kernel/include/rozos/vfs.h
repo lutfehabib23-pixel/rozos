@@ -17,8 +17,8 @@
 
 #define VFS_NAME_MAX   255
 #define VFS_PATH_MAX   1024
-#define VFS_MAX_FDS    64       /* প্রতি fd টেবিলে */
-#define VFS_MAX_FILES  256      /* সব মিলিয়ে খোলা file description (ধাপ ৬) */
+#define VFS_MAX_FDS    256      /* প্রতি fd টেবিলে (ধাপ ৪০ছ: আগে 64; libc-র OPEN_MAX-এর সমান রাখতে হবে) */
+#define VFS_MAX_FILES  1024     /* সব মিলিয়ে খোলা file description (ধাপ ৬; ৪০ছ: আগে 256) */
 #define VFS_MAX_MOUNTS 16
 
 /* open() ফ্ল্যাগ — Linux-এর একই মান */
@@ -195,12 +195,19 @@ void vfs_fdtable_destroy(struct vfs_fdtable *t);      /* সব fd বন্ধ 
 int  vfs_fdtable_used(const struct vfs_fdtable *t);   /* NULL = কার্নেল টেবিল */
 int  vfs_dup(int oldfd);
 int  vfs_dup2(int oldfd, int newfd);
+int  vfs_dup_from(int oldfd, int min, int cloexec);   /* ধাপ ৪০ছ: F_DUPFD — min বা তার পরের প্রথম খালি fd */
 uint64_t vfs_lock_contended(void);
 /* ধাপ ৯: ফাইলসিস্টেমের বাইরের vnode (যেমন socket) চলমান টেবিলে fd হিসেবে বসানো —
  * vnode-এর একটা ref fd নিয়ে নেয়; ফেরত fd বা -ERRNO */
 int  vfs_install_vnode(struct vnode *vn, int flags);
 /* fd-এর vnode (ref বাড়িয়ে; শেষে vnode_unref) — না থাকলে NULL */
 struct vnode *vfs_fd_vnode(int fd);
+/* ধাপ ৪০ছ: SCM_RIGHTS — fd-এর description নিজেই (offset, flag সহ) এক প্রসেস থেকে আরেকটায়।
+ * get ref বাড়ায় (না থাকলে NULL), install চলমান টেবিলে নতুন fd দেয় (নিজের ref নেয়), drop ref ছাড়ে */
+struct file;
+struct file *vfs_file_get(int fd);
+int  vfs_file_install(struct file *f, int cloexec);
+void vfs_file_drop(struct file *f);
 /* ধাপ ৩৮প: vfs_lock নিজে ধরা/ছাড়া (fcache.c: ক্রম vfs_lock → fcache) */
 void vfs_lock_hold(void);
 void vfs_lock_drop(void);

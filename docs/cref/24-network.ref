@@ -61,6 +61,115 @@ int main(void)
 }
 @end
 
+@entry socketpair
+@header sys/socket.h
+@syntax int socketpair(int domain, int type, int protocol, int sv[2]);
+@summary Make two sockets that are already connected to each other.
+@desc
+Like pipe, but both ends can read and write. domain is AF_UNIX, type is
+SOCK_STREAM (may add SOCK_NONBLOCK, SOCK_CLOEXEC). Usually one end stays
+in the parent and the other goes to a child made with fork.
+@returns
+0, or -1 (EPROTONOSUPPORT: other type; EMFILE: no free descriptor).
+@see socket pipe sendmsg fork
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    int sv[2];
+    char buf[32];
+    ssize_t n;
+
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { perror("socketpair"); return 1; }
+    if (fork() == 0) {                       /* child: answer on its end */
+        close(sv[0]);
+        n = read(sv[1], buf, sizeof buf);
+        write(sv[1], buf, (size_t)(n > 0 ? n : 0));
+        _exit(0);
+    }
+    close(sv[1]);
+    write(sv[0], "hello", 5);
+    n = read(sv[0], buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = '\0';
+    printf("child sent back: %s\n", buf);
+    close(sv[0]);
+    wait(NULL);
+    return 0;
+}
+@end
+
+@entry sendmsg
+@also recvmsg msghdr cmsghdr SCM_RIGHTS CMSG_FIRSTHDR CMSG_NXTHDR CMSG_DATA CMSG_LEN CMSG_SPACE MSG_CMSG_CLOEXEC MSG_CTRUNC
+@header sys/socket.h
+@syntax ssize_t sendmsg(int fd, const struct msghdr *msg, int flags);
+ssize_t recvmsg(int fd, struct msghdr *msg, int flags);
+@summary Send or receive from several buffers, and pass open descriptors.
+@desc
+msg_iov / msg_iovlen list the buffers (like writev and readv). On an
+AF_UNIX socket msg_control can hold a control message with cmsg_level =
+SOL_SOCKET and cmsg_type = SCM_RIGHTS: an array of open descriptors. The
+receiver gets new descriptors for the same open files (same offset).
+At least one byte of data must go with them, at most 253 descriptors in
+one message. One recvmsg returns the descriptors of one sendmsg.
+If the receiver's msg_control is too small, the rest is closed and
+MSG_CTRUNC is set in msg_flags. MSG_CMSG_CLOEXEC marks the new
+descriptors close-on-exec. One call moves at most 64 KB.
+@returns
+The number of bytes, or -1 (EBADF: a descriptor to send is not open).
+@see socketpair send readv dup
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+/* the child opens a file and gives it to the parent */
+int main(void)
+{
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } c;
+    struct msghdr m;
+    struct iovec io;
+    char byte = 'f', buf[64];
+    int sv[2], fd;
+    ssize_t n;
+
+    memset(&m, 0, sizeof m);
+    memset(&c, 0, sizeof c);
+    io.iov_base = &byte;
+    io.iov_len = 1;
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    m.msg_control = c.b;
+    m.msg_controllen = sizeof c.b;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { perror("socketpair"); return 1; }
+
+    if (fork() == 0) {
+        fd = open("/etc/passwd", O_RDONLY);
+        c.h.cmsg_len = CMSG_LEN(sizeof(int));
+        c.h.cmsg_level = SOL_SOCKET;
+        c.h.cmsg_type = SCM_RIGHTS;
+        memcpy(CMSG_DATA(&c.h), &fd, sizeof fd);
+        _exit(sendmsg(sv[1], &m, 0) == 1 ? 0 : 1);
+    }
+    close(sv[1]);
+    if (recvmsg(sv[0], &m, 0) == 1 && CMSG_FIRSTHDR(&m)) {
+        memcpy(&fd, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof fd);
+        n = read(fd, buf, sizeof buf - 1);
+        buf[n > 0 ? n : 0] = '\0';
+        printf("read through the passed descriptor: %s\n", buf);
+        close(fd);
+    }
+    wait(NULL);
+    return 0;
+}
+@end
+
 @entry connect
 @also sockaddr_in sin_family sin_port sin_addr
 @header sys/socket.h

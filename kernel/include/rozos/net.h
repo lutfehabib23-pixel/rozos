@@ -157,5 +157,7 @@ int  sock_getopt(struct sock *s, int level, int name, void *val, size_t *len);
 #define SO_SNDTIMEO    21
 #define MSG_PEEK       0x2
 #define MSG_DONTWAIT   0x40
+#define MSG_CTRUNC     0x8                /* ধাপ ৪০ছ: recvmsg — সব fd-র জায়গা হয়নি */
+#define MSG_CMSG_CLOEXEC 0x40000000       /* ধাপ ৪০ছ: recvmsg — পাওয়া fd-তে FD_CLOEXEC */
 
 #endif

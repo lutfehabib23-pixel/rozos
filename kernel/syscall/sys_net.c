@@ -464,7 +464,7 @@ static int64_t sys_recvfrom_x(struct interrupt_frame *f, uint64_t fd, uint64_t u
         if (!user_range_ok(ubuf, len, 1)) { vnode_unref(vn); return -EFAULT; }
         kbuf = kmalloc(len ? len : 1);
         if (!kbuf) { vnode_unref(vn); return -ENOMEM; }
-        r = unix_recv(vn, kbuf, len, (flags & MSG_DONTWAIT) != 0);
+        r = unix_recv_scm(vn, kbuf, len, (flags & MSG_DONTWAIT) != 0, (flags & MSG_PEEK) != 0, NULL);   /* ৪০ছ: MSG_PEEK */
         if (r > 0 && copy_to_user((void *)(uintptr_t)ubuf, kbuf, (size_t)r) < 0) r = -EFAULT;
         kfree(kbuf);
         vnode_unref(vn);
@@ -496,8 +496,244 @@ static int64_t sys_sockopt_x(struct interrupt_frame *f, uint64_t fd, uint64_t le
     return sys_setsockopt(f, fd, level, name, a4, a5, a6);
 }
 
+/* ---------- ধাপ ৪০ছ: socketpair, sendmsg, recvmsg (SCM_RIGHTS) ---------- */
+
+static int64_t sys_socketpair(struct interrupt_frame *f, uint64_t domain, uint64_t type, uint64_t proto,
+                              uint64_t usv, uint64_t a5, uint64_t a6)
+{
+    struct vnode *vn[2];
+    int fd[2], r, flags = O_RDWR | ((type & 04000) ? O_NONBLOCK : 0) | ((type & 0x80000) ? O_CLOEXEC : 0);
+    (void)f; (void)proto; (void)a5; (void)a6;
+    if (domain != AF_UNIX_K) return -EAFNOSUPPORT;
+    if (!user_range_ok(usv, sizeof(fd), 1)) return -EFAULT;
+    r = unix_socketpair((int)type, vn);
+    if (r < 0) return r;
+    fd[0] = vfs_install_vnode(vn[0], flags);
+    if (fd[0] < 0) {
+        vnode_unref(vn[0]);
+        vnode_unref(vn[1]);
+        return fd[0];
+    }
+    fd[1] = vfs_install_vnode(vn[1], flags);
+    if (fd[1] < 0) {
+        vfs_close(fd[0]);
+        vnode_unref(vn[1]);
+        return fd[1];
+    }
+    if (copy_to_user((void *)(uintptr_t)usv, fd, sizeof(fd)) < 0) {
+        vfs_close(fd[0]);
+        vfs_close(fd[1]);
+        return -EFAULT;
+    }
+    return 0;
+}
+
+/* Linux x86-64-এর গঠন (libc-র <sys/socket.h>-এর একই) */
+struct k_msghdr {
+    uint64_t name;
+    uint32_t namelen, pad0;
+    uint64_t iov, iovlen;
+    uint64_t control, controllen;
+    uint32_t flags, pad1;
+};
+struct k_iovec { uint64_t base, len; };
+struct k_cmsghdr { uint64_t len; int32_t level, type; };   /* এর পরেই data; পরেরটা ৮-এর গুণিতকে */
+
+#define K_SOL_SOCKET 1
+#define K_SCM_RIGHTS 1
+#define K_IOV_MAX    1024
+#define K_CTL_MAX    4096
+
+/* msghdr আর iovec-গুলো কার্নেলে; *total = মোট বাইট (সর্বোচ্চ IO_MAX, sendto/recvfrom-এর মতো)।
+ * ফেরত iovec (kfree করতে হয়) বা NULL (*err) */
+static struct k_iovec *get_msg(uint64_t umsg, struct k_msghdr *m, size_t *total, int write, int *err)
+{
+    struct k_iovec *iov;
+    uint64_t i;
+    if (copy_from_user(m, (const void *)(uintptr_t)umsg, sizeof(*m)) < 0) { *err = -EFAULT; return NULL; }
+    if (m->iovlen > K_IOV_MAX) { *err = -EMSGSIZE; return NULL; }
+    iov = (struct k_iovec *)kmalloc((m->iovlen ? m->iovlen : 1) * sizeof(*iov));
+    if (!iov) { *err = -ENOMEM; return NULL; }
+    if (m->iovlen && copy_from_user(iov, (const void *)(uintptr_t)m->iov, m->iovlen * sizeof(*iov)) < 0) goto fault;
+    *total = 0;
+    for (i = 0; i < m->iovlen; i++) {
+        if (iov[i].len > IO_MAX - *total) iov[i].len = IO_MAX - *total;
+        if (iov[i].len && !user_range_ok(iov[i].base, iov[i].len, write)) goto fault;
+        *total += iov[i].len;
+    }
+    return iov;
+fault:
+    kfree(iov);
+    *err = -EFAULT;
+    return NULL;
+}
+
+/* msg_control থেকে SCM_RIGHTS-এর fd-গুলো → description (ref সহ)। ফেরত 0 (*out NULL হতে পারে) বা -ERRNO */
+static int get_scm(const struct k_msghdr *m, struct unix_scm **out)
+{
+    struct unix_scm *scm = NULL;
+    uint8_t *ctl;
+    uint64_t off = 0;
+    int r = 0;
+    *out = NULL;
+    if (!m->control || m->controllen < sizeof(struct k_cmsghdr)) return 0;
+    if (m->controllen > K_CTL_MAX) return -ENOBUFS;
+    ctl = (uint8_t *)kmalloc(m->controllen);
+    if (!ctl) return -ENOMEM;
+    if (copy_from_user(ctl, (const void *)(uintptr_t)m->control, m->controllen) < 0) r = -EFAULT;
+    while (r == 0 && off + sizeof(struct k_cmsghdr) <= m->controllen) {
+        struct k_cmsghdr h;
+        size_t i, n;
+        memcpy(&h, ctl + off, sizeof(h));
+        if (h.len < sizeof(h) || h.len > m->controllen - off) { r = -EINVAL; break; }
+        if (h.level == K_SOL_SOCKET) {
+            if (h.type != K_SCM_RIGHTS) { r = -EINVAL; break; }
+            n = (size_t)(h.len - sizeof(h)) / sizeof(int32_t);
+            if (n && !scm) {
+                scm = (struct unix_scm *)kzalloc(sizeof(*scm));
+                if (!scm) { r = -ENOMEM; break; }
+            }
+            for (i = 0; i < n; i++) {
+                int32_t fd;
+                memcpy(&fd, ctl + off + sizeof(h) + i * sizeof(fd), sizeof(fd));
+                if (scm->n == UNIX_SCM_FDS) { r = -EINVAL; break; }
+                if (!(scm->f[scm->n] = vfs_file_get(fd))) { r = -EBADF; break; }
+                scm->n++;
+            }
+        }
+        off += (h.len + 7) & ~7ull;
+    }
+    kfree(ctl);
+    if (r < 0) unix_scm_free(scm);
+    else *out = scm;
+    return r;
+}
+
+static int64_t sys_sendmsg(struct interrupt_frame *f, uint64_t fd, uint64_t umsg, uint64_t flags,
+                           uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct vnode *vn;
+    struct sock *s = NULL;
+    struct sock_addr sa;
+    struct k_msghdr m;
+    struct k_iovec *iov;
+    struct unix_scm *scm = NULL;
+    uint8_t *kbuf;
+    size_t total, off = 0;
+    uint64_t i;
+    int64_t r = 0;
+    int e;
+    (void)f; (void)a4; (void)a5; (void)a6;
+    vn = unix_fd((int)fd);
+    if (!vn && !(s = get_sock((int)fd, &vn, &e))) return e;
+    if (!(iov = get_msg(umsg, &m, &total, 0, &e))) { vnode_unref(vn); return e; }
+    kbuf = (uint8_t *)kmalloc(total ? total : 1);
+    if (!kbuf) r = -ENOMEM;
+    for (i = 0; r == 0 && i < m.iovlen; i++) {
+        if (iov[i].len && copy_from_user(kbuf + off, (const void *)(uintptr_t)iov[i].base, iov[i].len) < 0) r = -EFAULT;
+        off += iov[i].len;
+    }
+    if (r == 0 && s) {                           /* TCP/UDP: sendto-র মতো, msg_control উপেক্ষা */
+        if (m.name) r = get_addr(m.name, m.namelen, &sa);
+        if (r == 0) r = sock_send(s, kbuf, total, (int)flags, m.name ? &sa : NULL);
+    } else if (r == 0) {
+        r = get_scm(&m, &scm);
+        if (r == 0) r = unix_send_scm(vn, kbuf, total, (flags & MSG_DONTWAIT) != 0, &scm);
+        unix_scm_free(scm);                      /* স্রোতে বসলে NULL */
+    }
+    kfree(kbuf);
+    kfree(iov);
+    vnode_unref(vn);
+    return r;
+}
+
+/* পাওয়া fd-গুলো চলমান প্রসেসে বসিয়ে msg_control-এ লেখা; জায়গা বা fd না কুলালে বাকিগুলো বন্ধ, MSG_CTRUNC */
+static int put_scm(struct k_msghdr *m, struct unix_scm *scm, int cloexec)
+{
+    int32_t fds[UNIX_SCM_FDS];
+    struct k_cmsghdr h;
+    uint64_t space;
+    int n = 0, max = 0;
+    if (m->control && m->controllen > sizeof(h)) {
+        uint64_t room = (m->controllen - sizeof(h)) / sizeof(int32_t);
+        max = room < (uint64_t)scm->n ? (int)room : scm->n;
+    }
+    while (n < max) {
+        int fd = vfs_file_install(scm->f[n], cloexec);
+        if (fd < 0) break;
+        fds[n++] = fd;
+    }
+    if (n < scm->n) m->flags |= MSG_CTRUNC;
+    if (n == 0) {
+        m->controllen = 0;
+        return 0;
+    }
+    h.len = sizeof(h) + (uint64_t)n * sizeof(int32_t);
+    h.level = K_SOL_SOCKET;
+    h.type = K_SCM_RIGHTS;
+    if (copy_to_user((void *)(uintptr_t)m->control, &h, sizeof(h)) < 0 ||
+        copy_to_user((void *)(uintptr_t)(m->control + sizeof(h)), fds, (size_t)n * sizeof(int32_t)) < 0) {
+        while (n > 0) vfs_close(fds[--n]);
+        return -EFAULT;
+    }
+    space = (h.len + 7) & ~7ull;
+    if (space < m->controllen) m->controllen = space;
+    return 0;
+}
+
+static int64_t sys_recvmsg(struct interrupt_frame *f, uint64_t fd, uint64_t umsg, uint64_t flags,
+                           uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct vnode *vn;
+    struct sock *s = NULL;
+    struct sock_addr sa;
+    struct k_msghdr m;
+    struct k_iovec *iov;
+    struct unix_scm *scm = NULL;
+    uint8_t *kbuf;
+    size_t total, off = 0;
+    uint64_t i;
+    int64_t r;
+    int e;
+    (void)f; (void)a4; (void)a5; (void)a6;
+    memset(&sa, 0, sizeof(sa));
+    if (!user_range_ok(umsg, sizeof(m), 1)) return -EFAULT;
+    vn = unix_fd((int)fd);
+    if (!vn && !(s = get_sock((int)fd, &vn, &e))) return e;
+    if (!(iov = get_msg(umsg, &m, &total, 1, &e))) { vnode_unref(vn); return e; }
+    kbuf = (uint8_t *)kmalloc(total ? total : 1);
+    if (!kbuf) r = -ENOMEM;
+    else if (s) r = sock_recv(s, kbuf, total, (int)flags, &sa);
+    else r = unix_recv_scm(vn, kbuf, total, (flags & MSG_DONTWAIT) != 0, (flags & MSG_PEEK) != 0, &scm);
+    for (i = 0; r > 0 && i < m.iovlen && off < (size_t)r; i++) {
+        size_t n = (size_t)r - off < iov[i].len ? (size_t)r - off : (size_t)iov[i].len;
+        if (n && copy_to_user((void *)(uintptr_t)iov[i].base, kbuf + off, n) < 0) r = -EFAULT;
+        off += n;
+    }
+    if (r >= 0) {
+        m.flags = 0;
+        if (scm) {
+            e = put_scm(&m, scm, (flags & MSG_CMSG_CLOEXEC) != 0);
+            if (e < 0) r = e;
+        } else {
+            m.controllen = 0;
+        }
+        if (!s) m.namelen = 0;
+        if (r >= 0 && copy_to_user((void *)(uintptr_t)umsg, &m, sizeof(m)) < 0) r = -EFAULT;
+        if (r >= 0 && s) put_addr(m.name, umsg + offsetof(struct k_msghdr, namelen), &sa);
+    }
+    unix_scm_free(scm);
+    kfree(kbuf);
+    kfree(iov);
+    vnode_unref(vn);
+    return r;
+}
+
 void sys_net_register(void)
 {
+    syscall_register(SYS_socketpair, sys_socketpair, "socketpair");   /* ধাপ ৪০ছ */
+    syscall_register(SYS_sendmsg, sys_sendmsg, "sendmsg");
+    syscall_register(SYS_recvmsg, sys_recvmsg, "recvmsg");
     syscall_register(SYS_socket, sys_socket_x, "socket");
     syscall_register(SYS_connect, sys_connect_x, "connect");
     syscall_register(SYS_accept, sys_accept_x, "accept");

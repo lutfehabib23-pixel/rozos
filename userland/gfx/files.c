@@ -905,7 +905,7 @@ static void run_lockdlg(const char *mode, const char *path, const char *keep)
     if (pid < 0) { snprintf(status_msg, sizeof(status_msg), "Cannot start lockdlg"); return; }
     if (pid == 0) {
         int fd;
-        for (fd = 3; fd < 64; fd++) close(fd);
+        for (fd = 3; fd < 256; fd++) close(fd);
         execlp("lockdlg", "lockdlg", mode, path, (char *)NULL);
         _exit(127);
     }
@@ -1996,7 +1996,7 @@ static void paste_bg(void)
     if (pid < 0) { do_paste(); return; }         /* আলাদা প্রসেস না হলে আগের মতো এখানেই */
     if (pid == 0) {
         int fd;
-        for (fd = 3; fd < 64; fd++) close(fd);
+        for (fd = 3; fd < 256; fd++) close(fd);
         execlp("files", "files", "--paste", cwd, (char *)NULL);
         _exit(127);
     }
@@ -2046,7 +2046,7 @@ static void drop_into(const char *dir, int mods)
     pid = slot >= 0 ? fork() : -1;
     if (pid == 0) {
         int fd;
-        for (fd = 3; fd < 64; fd++) close(fd);
+        for (fd = 3; fd < 256; fd++) close(fd);
         execlp("files", "files", "--paste-list", job, dir, (char *)NULL);
         _exit(127);
     }
