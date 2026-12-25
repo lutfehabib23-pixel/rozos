@@ -1,0 +1,33 @@
+joystick - gamepads and joysticks (0.40.3)
+
+USB gamepads that speak plain HID work: PlayStation DualShock 4 and
+DualSense by USB cable, Logitech F310/F710 and 8BitDo pads in "D" mode,
+and most cheap "USB gamepad" / arcade sticks. Plug in and play: the
+kernel finds the sticks, buttons and the D-pad by itself.
+Not yet: Xbox 360/One/Series controllers (they use Microsoft's own
+"XInput" protocol), Bluetooth gamepads, rumble and lights.
+
+== Try it ==
+  `jstest`            the plugged-in pads, then live axes and buttons of
+                      the first one (Ctrl+C stops); `jstest 1` = /dev/js1
+  `sdlgamepad`        the same through SDL (sdl3 package 3.4.8-4+): it
+                      prints "button a down", "axis leftx ..."
+  kmon `joy`          what the kernel sees (axes, buttons, hats)
+  kmon `joytest on`   makes /dev/js0 a test pad - its stick moves and
+                      button 1 blinks by itself - to try a game without
+                      a pad; `joytest off` removes it
+dmesg says e.g. "[usb] port 3: USB gamepad "Wireless Controller" (full
+speed) -> /dev/js0".
+
+== In programs ==
+SDL3/SDL2 games need nothing special: SDL_OpenGamepad (SDL2:
+SDL_GameControllerOpen), SDL_EVENT_GAMEPAD_BUTTON_DOWN ... Pads that
+SDL's list does not know get the usual "DirectInput" button order:
+1 = X (left), 2 = A (bottom), 3 = B (right), 4 = Y (top), 5/6 = LB/RB,
+7/8 = LT/RT, 9 = Back, 10 = Start, 11/12 = stick presses, 13 = Guide;
+left stick X/Y, right stick Z/Rz (or Rx/Ry), D-pad = hat.
+Without SDL: read /dev/jsN from offset 0 (pread) into struct
+rozos_js_state from <sys/joystick.h> - axes -32768..32767, a button
+bit mask, the hats and a "pressed" mask that also keeps very quick
+presses between two reads.
+Up to 4 pads at once (/dev/js0..3). See also [[sdl]], [[usb]], [[kmon]].

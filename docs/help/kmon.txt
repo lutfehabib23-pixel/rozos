@@ -15,6 +15,10 @@ kmon runs as a kernel thread; programs keep running meanwhile.
   `fw`              firewall (0.40.1+): on/off, allowed ports, how many
                    packets were blocked or let in, the last blocks - see
                    [[firewall]]
+  `joy`             gamepads (0.40.3+): name, axes, buttons, hats of
+                   /dev/js0..3; `joytest on` makes js0 a test gamepad
+                   (axes move by themselves, button 1 blinks) so games
+                   can be tried without one; `joytest off` - see [[joystick]]
   `mem`, `heap`     memory map and kernel heap (0.39.5+: no header in the
                    pages - two 2048-byte pieces per page, a 4 KiB kmalloc is
                    one page; empty pages go back; "page map" = its own table)

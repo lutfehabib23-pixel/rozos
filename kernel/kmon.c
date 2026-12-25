@@ -52,6 +52,7 @@
 #include <rozos/hda.h>                   /* ধাপ ৩৯ঘ: sound */
 #include <rozos/cpusec.h>                /* ধাপ ৩৯জ: smap */
 #include <rozos/firewall.h>              /* ধাপ ৩৯ঠ: fw */
+#include <rozos/joystick.h>              /* ধাপ ৪০খ: joy, joytest */
 
 #define KMON_LINE_MAX 128
 #define KMON_MAX_ARGS 8
@@ -933,6 +934,7 @@ static void cmd_help(void)
             "  sound           sound: where it plays, and every program playing (mixing)\n"
             "  smap            SMEP/SMAP: on or off, places that touched user memory\n"
             "  fw              firewall: rules, blocked/passed counts, recent blocks\n"
+            "  joy             gamepads (/dev/js0..3); joytest on|off = a test one on js0\n"
             "  screenshot      save the screen as PNG (/home/Pictures/Screenshots, + USB stick)\n"
             "  bootlog        everything the kernel printed while booting (quiet boot)\n"
             "  netlog [dhcp]  network events, DHCP frames, last 32 frames, DHCP counters\n"
@@ -1117,6 +1119,13 @@ static void run_command(int argc, char **argv)
         hda_dump();
     } else if (!strcmp(cmd, "smap")) {          /* ধাপ ৩৯জ */
         cpusec_dump();
+    } else if (!strcmp(cmd, "joy")) {           /* ধাপ ৪০খ */
+        joy_dump();
+    } else if (!strcmp(cmd, "joytest")) {       /* ধাপ ৪০খ: js0-এ নকল গেমপ্যাড */
+        int on = !(argc > 1 && !strcmp(argv[1], "off"));
+        joy_test(on);
+        kprintf("%s\n", on ? "js0 is now a test gamepad (axes move, button 1 blinks, hat up/centre) - `joytest off` removes it"
+                           : "test gamepad removed");
     } else if (!strcmp(cmd, "fw")) {            /* ধাপ ৩৯ঠ */
         static char fwb[4096];
         fw_format(fwb, sizeof(fwb));
@@ -1274,7 +1283,7 @@ int kmon_capture(const char *cmdline, char *out, size_t size)
     static const char *const allowed[] = { "bootlog", "usbstat", "nic", "netlog", "net", "disks", "df",
                                            "mount", "ps", "pmm", "heap", "lspci", "shm", "date",
                                            "irq", "acpi", "apic", "cpus", "kbench", "locks",
-                                           "usbports", "sound", "smap", "fw", NULL };   /* ৩৭প: kbench, ৩৭ফ: locks, ৩৮ঢ: usbports, ৩৯ঘ: sound, ৩৯ঠ: fw */
+                                           "usbports", "sound", "smap", "fw", "joy", NULL };   /* ৩৭প: kbench, ৩৭ফ: locks, ৩৮ঢ: usbports, ৩৯ঘ: sound, ৩৯ঠ: fw, ৪০খ: joy */
     char line[KMON_LINE_MAX];
     char *argv[KMON_MAX_ARGS];
     int argc, i, ok = 0;

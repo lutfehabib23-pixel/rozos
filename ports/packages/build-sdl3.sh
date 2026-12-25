@@ -19,7 +19,8 @@ URL=https://github.com/libsdl-org/SDL.git
 C2VER=2.32.74
 C2COMMIT=e4df8a55f20da762290a78c2bbe8f8d89d01486a        # release-2.32.74
 C2URL=https://github.com/libsdl-org/sdl2-compat.git
-PKGVER=$VERSION-3            # ধাপ ৩৩ঘ: dsp (OSS) অডিও ড্রাইভার — শব্দ; ধাপ ৩৭জ: OpenGL (TinyGL, -lGL); ধাপ ৪০ক: Mesa (OpenGL 2+, -lOSMesa)
+PKGVER=$VERSION-4            # ধাপ ৪০খ: জয়স্টিক/গেমপ্যাড (/dev/jsN), sdlgamepad; আগে: $VERSION-3
+# ধাপ ৩৩ঘ: dsp (OSS) অডিও ড্রাইভার — শব্দ; ধাপ ৩৭জ: OpenGL (TinyGL, -lGL); ধাপ ৪০ক: Mesa (OpenGL 2+, -lOSMesa)
 # আগে: PKGVER=$VERSION-2
 SRC=ports/packages/src/SDL3-$VERSION
 C2SRC=ports/packages/src/sdl2-compat-$C2VER
@@ -62,6 +63,12 @@ cp -r "$SRC/include" "$SRC/src" "$W/"
 cp ports/sdl3/SDL_build_config.h "$W/include/build_config/SDL_build_config.h"
 mkdir -p "$W/src/video/rozos"
 cp ports/sdl3/SDL_rozosvideo.c "$W/src/video/rozos/"
+# ধাপ ৪০খ: জয়স্টিক ড্রাইভার "rozos" (/dev/js0..3) — তালিকায় virtual/dummy-র আগে
+mkdir -p "$W/src/joystick/rozos"
+cp ports/sdl3/SDL_rozosjoystick.c "$W/src/joystick/rozos/"
+sed -i 's|^extern SDL_JoystickDriver SDL_DUMMY_JoystickDriver;|extern SDL_JoystickDriver SDL_ROZOS_JoystickDriver;\n&|' "$W/src/joystick/SDL_sysjoystick.h"
+sed -i '/^static SDL_JoystickDriver \*SDL_joystick_drivers\[\] = {$/,/^};$/ s|^#ifdef SDL_JOYSTICK_VIRTUAL$|#ifdef SDL_JOYSTICK_ROZOS\n    \&SDL_ROZOS_JoystickDriver,\n#endif\n&|' "$W/src/joystick/SDL_joystick.c"
+[ "$(grep -c '&SDL_ROZOS_JoystickDriver' "$W/src/joystick/SDL_joystick.c")" = 1 ] || { echo "SDL_joystick.c-তে জয়স্টিক ড্রাইভার বসানো গেল না" >&2; exit 1; }
 # ভিডিও ড্রাইভারের তালিকায় "rozos" (offscreen/dummy-র আগে)
 sed -i 's|^extern VideoBootStrap DUMMY_bootstrap;|extern VideoBootStrap ROZOS_bootstrap;\n&|' "$W/src/video/SDL_sysvideo.h"
 sed -i 's|^#ifdef SDL_VIDEO_DRIVER_OFFSCREEN$|#ifdef SDL_VIDEO_DRIVER_ROZOS\n    \&ROZOS_bootstrap,\n#endif\n&|' "$W/src/video/SDL_video.c"
@@ -90,7 +97,7 @@ add $S/*.c $S/atomic/*.c $S/cpuinfo/*.c $S/events/*.c $S/io/*.c $S/io/generic/*.
     $S/timer/*.c $S/timer/unix/*.c $S/locale/*.c $S/locale/dummy/*.c $S/misc/SDL_url.c $S/misc/dummy/*.c \
     $S/power/*.c $S/process/*.c $S/process/dummy/*.c $S/sensor/*.c $S/sensor/dummy/*.c \
     $S/haptic/*.c $S/haptic/dummy/*.c $S/hidapi/SDL_hidapi.c $S/joystick/*.c $S/joystick/dummy/*.c \
-    $S/joystick/virtual/*.c $S/loadso/dummy/*.c $S/filesystem/*.c $S/filesystem/unix/*.c \
+    $S/joystick/virtual/*.c $S/joystick/rozos/*.c $S/loadso/dummy/*.c $S/filesystem/*.c $S/filesystem/unix/*.c \
     $S/filesystem/posix/*.c $S/storage/*.c $S/storage/generic/*.c $S/dialog/SDL_dialog.c \
     $S/dialog/SDL_dialog_utils.c $S/dialog/dummy/*.c $S/tray/*.c $S/tray/dummy/*.c \
     $S/camera/*.c $S/camera/dummy/*.c $S/audio/*.c $S/audio/dummy/*.c $S/audio/disk/*.c $S/audio/dsp/*.c \
@@ -120,6 +127,9 @@ LINK() {   # LINK OUT OBJ... — rozOS-এর স্ট্যাটিক প্
 echo "  CC      sdltest"
 $CC $APPFLAGS -c ports/sdl3/sdltest.c -o "$WORK/sdltest.o"
 LINK "$ROOT/usr/bin/sdltest" "$WORK/sdltest.o" "$ROOT/usr/lib/libSDL3.a"
+echo "  CC      sdlgamepad"                      # ধাপ ৪০খ: গেমপ্যাডের ঘটনা টার্মিনালে
+$CC $APPFLAGS -c ports/sdl3/sdlgamepad.c -o "$WORK/sdlgamepad.o"
+LINK "$ROOT/usr/bin/sdlgamepad" "$WORK/sdlgamepad.o" "$ROOT/usr/lib/libSDL3.a"
 
 # ---------- sdl2-compat (SDL2-এর API) — স্ট্যাটিক, dlopen ছাড়া ----------
 C2="$WORK/sdl2-compat"
@@ -154,7 +164,7 @@ $CC -std=gnu11 $BASEFLAGS -I$ROOT/usr/include/SDL2 -w -c ports/sdl3/sdl2test.c -
 LINK "$ROOT/usr/bin/sdl2test" "$WORK/sdl2test.o" "$ROOT/usr/lib/libSDL2.a"
 
 # ---------- উদাহরণ, help, pkg-config, README ----------
-cp ports/sdl3/sdltest.c ports/sdl3/sdl2test.c "$ROOT/usr/src/sdl3/"
+cp ports/sdl3/sdltest.c ports/sdl3/sdl2test.c ports/sdl3/sdlgamepad.c "$ROOT/usr/src/sdl3/"
 mkdir -p "$ROOT/usr/share/help" "$ROOT/usr/lib/pkgconfig"
 cp ports/sdl3/sdl-help.txt "$ROOT/usr/share/help/sdl.txt"
 cp "$SRC/LICENSE.txt" "$ROOT/usr/share/doc/sdl3/LICENSE-SDL3.txt"
@@ -182,6 +192,7 @@ PC
 cat > "$ROOT/usr/src/sdl3/README" <<TXT
 SDL $VERSION + sdl2-compat $C2VER for rozOS (zlib licence, https://libsdl.org)
   sdltest / sdl2test          the two test programs (Esc = quit)
+  sdlgamepad                  gamepad events in the terminal (Ctrl+C = quit)
   gcc x.c -lSDL3 -lrozgfx -lm -o x
   gcc old.c -I/usr/include/SDL2 -lSDL2 -lrozgfx -lm -o old
 rozOS video driver "rozos" (librozgfx window), software renderer, sound through /dev/dsp (SDL "dsp" driver).

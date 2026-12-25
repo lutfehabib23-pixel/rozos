@@ -34,6 +34,7 @@
 #include <rozos/devfs.h>
 #include <rozos/hda.h>                           /* ধাপ ৩৩ড: hda_dsp_for_usb_mic */
 #include <rozos/spinlock.h>                      /* ধাপ ৩৫ক: Bluetooth-এর ring */
+#include <rozos/joystick.h>                      /* ধাপ ৪০খ: গেমপ্যাড */
 #include <arch/x86_64/cpu.h>
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/apic.h>
@@ -124,7 +125,8 @@ struct usb_dev {
     uint16_t vid, pid;
     uint8_t cls, sub, proto, iface;
     char product[48];
-    int kind;                            /* 1 পেন ড্রাইভ, 2 কিবোর্ড, 3 মাউস, 4 অডিও (ধাপ ৩৩ড), 5 hub (ধাপ ৩৪ক) */
+    int kind;                            /* 1 পেন ড্রাইভ, 2 কিবোর্ড, 3 মাউস, 4 অডিও (ধাপ ৩৩ড), 5 hub (ধাপ ৩৪ক),
+                                            6 Bluetooth, 7 WiFi, 8 গেমপ্যাড (ধাপ ৪০খ) */
     /* mass storage */
     int bin, bout;                       /* dci */
     uint8_t bin_addr, bout_addr;
@@ -159,6 +161,8 @@ struct usb_dev {
     int mbtn_off, mbtn_n;                /* বোতাম ১.. — বিট অবস্থান (report ID-এর পরে), কয়টা */
     int mx_off, mx_sz, my_off, my_sz, mw_off, mw_sz;   /* X, Y, চাকা (মাপ 0 = নেই) */
     int rep_len;                         /* interrupt transfer-এর মাপ */
+    int joy_slot;                        /* ধাপ ৪০খ: গেমপ্যাড — /dev/jsN-এর N */
+    uint16_t bcd_dev;                    /* ধাপ ৪০খ: device descriptor-এর bcdDevice (গেমপ্যাডের version) */
     /* ধাপ ৩৩ড + ৩৪ঘ: USB Audio Class 1 আর 2 — aus[0] মাইক (IN), aus[1] স্পিকার (OUT) */
     int au_ac_if, au_uac2;                    /* AudioControl interface; 1 = Audio Class 2 */
     uint8_t au_fu[4];                         /* Feature Unit (mute/volume) */
@@ -949,7 +953,7 @@ static void hid_service_hc(struct xhci *hc)
         if (!d->used || d->gone || d->hc != hc) continue;
         if (d->kind == 6) { bt_service(d); continue; }            /* ধাপ ৩৫ক */
         if (d->kind == 7) { wl_service(d); continue; }            /* ধাপ ৩৬ক */
-        if (d->kind < 2 || d->kind > 3) continue;
+        if ((d->kind < 2 || d->kind > 3) && d->kind != 8) continue;   /* ৪০খ: গেমপ্যাডও */
         hid_service(d);
         any = 1;
     }
@@ -1275,6 +1279,7 @@ static void hid_service(struct usb_dev *d)
     d->queued = 0;
     if (ep->cc == CC_SUCCESS || ep->cc == CC_SHORT) {
         if (d->kind == 2) kbd_report(d, rep);
+        else if (d->kind == 8) joy_hid_report(d->joy_slot, rep, d->rep_len - (int)ep->residual);   /* ধাপ ৪০খ */
         else if (d->mlayout) {                       /* ধাপ ২৫গ: report protocol */
             const uint8_t *r = rep;
             int len = d->rep_len - (int)ep->residual, b, btn = 0;
@@ -2836,6 +2841,7 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
     }
     if (get_desc(d, 1, 0, 0, desc, 18) < 0) goto fail;
     d->vid = (uint16_t)(desc[8] | (desc[9] << 8));
+    d->bcd_dev = (uint16_t)(desc[12] | (desc[13] << 8));   /* ধাপ ৪০খ */
     d->pid = (uint16_t)(desc[10] | (desc[11] << 8));
     if (desc[15]) {                              /* নাম (string descriptor) */
         uint8_t s[64];
@@ -2881,6 +2887,14 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
             else if (p[5] == 9 && d->depth < 5) d->kind = 5;                  /* ধাপ ৩৪ক: hub */
             else if (p[5] == 0xE0 && p[6] == 1 && p[7] == 1) d->kind = 6;     /* ধাপ ৩৫ক: Bluetooth */
             if (d->kind) { d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2]; }
+        }
+        /* ধাপ ৪০খ: আর কিছু না মিললে প্রথম non-boot HID interface (class 3, subclass 0) — গেমপ্যাড হতে পারে;
+         * report descriptor দেখে পরে ঠিক হয় (না হলে kind 0, আগের মতো "no driver"-এর মতো থাকে) */
+        for (off = 0; off + 2 <= total && cfg[off] >= 2 && !d->kind; off += cfg[off]) {
+            uint8_t *p = cfg + off;
+            if (p[1] == 4 && p[3] == 0 && p[5] == 3 && p[6] == 0) {
+                d->kind = 8; d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2];
+            }
         }
         if (!d->kind) {
             d->cls = desc[4];
@@ -2938,7 +2952,7 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
                         if ((attr & 3) == 3 && (addr & 0x80) && !d->bt_ev) { d->bt_ev = dci; d->bt_ev_addr = addr; }
                         else if ((attr & 3) == 2 && (addr & 0x80) && !d->bt_in) { d->bt_in = dci; d->bt_in_addr = addr; }
                         else if ((attr & 3) == 2 && !(addr & 0x80) && !d->bt_out) { d->bt_out = dci; d->bt_out_addr = addr; }
-                    } else if ((d->kind == 2 || d->kind == 3) && (attr & 3) == 3 && (addr & 0x80) && !d->iin) {
+                    } else if ((d->kind == 2 || d->kind == 3 || d->kind == 8) && (attr & 3) == 3 && (addr & 0x80) && !d->iin) {
                         dci = add_endpoint(d, addr, attr, mps, ivl);
                         if (dci < 0) { kfree(cfg); goto fail; }
                         d->iin = dci;
@@ -2988,6 +3002,27 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
             kprintf("[usb] port %s: storage %04x:%04x did not answer (no medium?)\n", pl, d->vid, d->pid);
             return 0;
         }
+    } else if (d->kind == 8) {                   /* ধাপ ৪০খ: গেমপ্যাড — report descriptor বুঝলে /dev/jsN */
+        uint8_t *rd = NULL;
+        int n = d->hid_rlen, bytes = 0;
+        d->joy_slot = -1;
+        if (n > 0 && n <= 4096 && d->iin && (rd = (uint8_t *)kmalloc((size_t)n)) != NULL &&
+            control(d, 0x81, 6, 0x2200, d->iface, (uint16_t)n, rd) >= 0)
+            d->joy_slot = joy_hid_attach(rd, n, d->product, d->vid, d->pid, d->bcd_dev, &bytes);
+        if (rd) kfree(rd);
+        if (d->joy_slot < 0) {
+            kprintf("[usb] port %s: %04x:%04x \"%s\" (HID, not a gamepad) - no driver yet\n", pl, d->vid, d->pid,
+                    d->product);
+            d->kind = 0;
+            return 0;
+        }
+        control(d, 0x21, 0x0A, 0, d->iface, 0, NULL);   /* SET_IDLE(0) — না মানলেও চলে */
+        d->rep_len = d->ep[d->iin].mps > 64 ? 64 : d->ep[d->iin].mps;
+        if (bytes > d->rep_len) kprintf("[usb] port %s: gamepad report %d bytes > endpoint %d\n", pl, bytes, d->rep_len);
+        transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)d->rep_len, 0);
+        d->queued = 1;
+        kprintf("[usb] port %s: USB gamepad \"%s\" (%s) -> /dev/js%d\n", pl, d->product[0] ? d->product : "?",
+                speed_name(d->speed), d->joy_slot);
     } else {
         /* ধাপ ২৫গ: মাউস — report descriptor বুঝতে পারলে report protocol (চাকা সহ), নইলে boot */
         if (d->kind == 3) mouse_setup_layout(d);
@@ -3199,6 +3234,9 @@ static void detach_dev(struct xhci *hc, struct usb_dev *d)
         kprintf("[usb] audio device \"%s\" removed\n", d->product[0] ? d->product : "?");
     } else if (d->kind == 2 || d->kind == 3) {
         kprintf("[usb] %s removed\n", d->kind == 2 ? "keyboard" : "mouse");
+    } else if (d->kind == 8) {                   /* ধাপ ৪০খ */
+        joy_detach(d->joy_slot);
+        kprintf("[usb] gamepad \"%s\" removed (/dev/js%d)\n", d->product[0] ? d->product : "?", d->joy_slot);
     } else if (d->kind == 6) {                   /* ধাপ ৩৫ক */
         bt_detach(d);
     } else if (d->kind == 7) {                   /* ধাপ ৩৬ক */
@@ -3673,6 +3711,7 @@ int usb_init(void)
     size_t n;
     int i;
     nhc = 0;
+    joy_init();                                  /* ধাপ ৪০খ: /dev/js0..3 (কন্ট্রোলার না থাকলেও — kmon joytest) */
     for (n = 0; n < MAX_HC; n++) {
         struct pci_device *pd = pci_find_class(0x0C, 0x03, 0x30, n);
         struct xhci *hc;
@@ -3714,7 +3753,7 @@ int64_t usb_list(char *buf, size_t len)
         const char *k;
         if (!d->used || d->gone) continue;
         k = d->kind == 1 ? "storage" : d->kind == 2 ? "keyboard" : d->kind == 3 ? "mouse" : d->kind == 4 ? "audio" :
-            d->kind == 5 ? "hub" : d->kind == 6 ? "bluetooth" : d->kind == 7 ? "wifi" : "other";
+            d->kind == 5 ? "hub" : d->kind == 6 ? "bluetooth" : d->kind == 7 ? "wifi" : d->kind == 8 ? "gamepad" : "other";
         {
             char pl[32] = "";
             if (d->parent) {                     /* ধাপ ৩৪ক: hub-এর পেছনে — নামের আগে "[3.2] " */

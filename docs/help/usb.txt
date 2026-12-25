@@ -4,6 +4,7 @@ rozOS drives the xHCI USB controller (USB 3, 2 and 1.1 ports):
   keyboards and mice          -> work like the PS/2 ones (console, desktop)
   microphones, speakers, headsets -> /dev/dsp (phases 33m, 34a; help sound)
   USB hubs                    -> the devices behind them work (phase 34a)
+  gamepads, joysticks         -> /dev/js0..3, SDL games (0.40.3; help joystick)
 `lsusb` lists what is plugged in (port, ID, speed, type, disk, name).
 
 == USB hubs (phase 34a) ==

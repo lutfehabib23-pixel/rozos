@@ -36,12 +36,19 @@ Install: `rozpkg install sdl3`  (needs rozOS 0.32.2+)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) ... and
     SDL_GL_CONTEXT_PROFILE_CORE are passed to Mesa. With Mesa linked, Mesa
     is used; otherwise TinyGL, as before.
+  - gamepads and joysticks since package 3.4.8-4 (rozOS 0.40.3): USB HID
+    gamepads (DualShock 4/DualSense by cable, Logitech/8BitDo in D-mode,
+    most "USB gamepad" pads) through /dev/js0..3 - SDL_OpenGamepad,
+    SDL_OpenJoystick, SDL_EVENT_GAMEPAD_* as anywhere. Pads SDL does not
+    know get the usual DirectInput button order (help joystick).
+    `sdlgamepad` prints the events in the terminal.
 
 == Not yet ==
   - recording (microphone); sound PLAYS since package 3.4.8-1 through SDL's
     "dsp" driver (/dev/dsp, help sound) - without a sound card SDL uses
     "dummy" (silent, but keeps time)
-  - Vulkan, SDL_GPU, joysticks, camera
+  - Vulkan, SDL_GPU, camera; rumble and LEDs of gamepads; Xbox (XInput)
+    controllers
   - a second window, moving the window or switching to full screen from
     the program
   - SDL_LoadObject (rozOS has no dlopen)

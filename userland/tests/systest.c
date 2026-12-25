@@ -14,6 +14,7 @@
  * ধাপ ১৬খ-২: থ্রেড — pthread_create/join, mutex, cond, errno প্রতি থ্রেডে, TSD, once,
  * semaphore, barrier, detached, FPU, exit/pthread_exit/execve-এর সাথে থ্রেড। */
 
+#include <sys/joystick.h>                /* ধাপ ৪০খ */
 #include <sys/sysinfo.h>
 #include <sys/statvfs.h>
 #include <stdio.h>
@@ -2770,6 +2771,28 @@ static void test_phase39k_ssp(void)
           "stack protector: libc.a and libc.so have __stack_chk_guard / __stack_chk_fail (tcc and gcc programs link)");
 }
 
+/* ধাপ ৪০খ: গেমপ্যাড — /dev/js0..3 আছে, ঠিক গঠন; jstest আর help আছে (যন্ত্র লাগানো না থাকলে connected 0) */
+static void test_phase40b_joy(void)
+{
+    struct rozos_js_state js;
+    int i, fd, ok = 1, part = 0;
+    for (i = 0; i < ROZOS_JS_MAX; i++) {
+        char path[16];
+        snprintf(path, sizeof(path), "/dev/js%d", i);
+        fd = open(path, O_RDONLY);
+        if (fd < 0) { ok = 0; break; }
+        memset(&js, 0, sizeof(js));
+        if (pread(fd, &js, sizeof(js), 0) != (ssize_t)sizeof(js) || js.magic != ROZOS_JS_MAGIC) ok = 0;
+        if (js.connected && (js.naxes > ROZOS_JS_AXES || js.nhats > ROZOS_JS_HATS || js.nbuttons > 32)) ok = 0;
+        memset(&js, 0, sizeof(js));
+        if (pread(fd, &js, 12, 0) == 12 && js.magic == ROZOS_JS_MAGIC) part++;
+        close(fd);
+    }
+    check(ok && part == ROZOS_JS_MAX, "joystick: /dev/js0..3 give struct rozos_js_state (whole and partial reads)");
+    check(access("/bin/jstest", X_OK) == 0 && bin_has("/usr/share/help/joystick.txt", "joytest on"),
+          "joystick: jstest and `help joystick` are installed");
+}
+
 /* ধাপ ৪০ক: mesa প্যাকেজ বসানো থাকলে — glshader --test: OpenGL 3.3 core context, GLSL শেডার, ত্রুটি নেই */
 static void test_phase40a_mesa(void)
 {
@@ -2935,6 +2958,7 @@ static void test_phase39i_aslr(void);
 static void test_phase39k_ssp(void);
 static void test_phase39l_fw(void);
 static void test_phase40a_mesa(void);
+static void test_phase40b_joy(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -3455,6 +3479,7 @@ static void test_phase38s(void)
     test_phase39k_ssp();                         /* ধাপ ৩৯ট: প্রোগ্রামের stack protector */
     test_phase39l_fw();                          /* ধাপ ৩৯ঠ: ফায়ারওয়াল */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
+    test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */
