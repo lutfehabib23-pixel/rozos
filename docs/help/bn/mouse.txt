@@ -1,0 +1,17 @@
+# মাউস (The mouse)
+== WSL টার্মিনালে (In the WSL terminal, make run-serial) ==
+মাউস চাওয়া প্রোগ্রাম ([[edit]], [[help]], [[menu]]) টার্মিনালের মাউস-রিপোর্ট চালু
+করে; ক্লিক, টানা আর চাকা তখন serial লাইন দিয়ে rozOS-এ পৌঁছায়।
+
+== QEMU জানালায় (make run) বা আসল PC-তে (In the QEMU window (make run) or on a real PC) ==
+PS/2 মাউস (scroll চাকাসহ) একটা pointer সরায় - উল্টো রঙের একটা ঘর। মাউস দিতে QEMU
+জানালায় ক্লিক করুন; Ctrl+Alt+G PC-কে ফেরত দেয়। কার্নেল PS/2 মাউসকে টার্মিনালের
+পাঠানো একই বার্তায় বদলায়, তাই প্রোগ্রাম একইভাবে চলে।
+
+== প্রোগ্রামারদের জন্য (For programmers) ==
+লেখার প্রোগ্রাম: ESC[?1000h (ক্লিক আর চাকা), ESC[?1002h (টানা) আর ESC[?1006h লিখুন,
+তারপর ESC[<b;x;yM (চাপা) আর ESC[<b;x;ym (ছাড়া) পড়ুন: b 0 বাঁ, 1 মাঝখান, 2 ডান,
++32 নড়ছে, 64/65 চাকা ওপরে/নিচে; x, y 1 থেকে গোনে। ESC[?1000l দিয়ে বন্ধ করুন।
+গ্রাফিক্স প্রোগ্রাম (ধাপ 13) /dev/mouse পড়ে: struct mouse_event (x, y, dx, dy,
+buttons, wheel)।
+#en-sha eadd317e7c181ab827672971db4849eceea2dcde7eeed0010acc5df6ac0575cd

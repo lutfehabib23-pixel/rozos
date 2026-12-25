@@ -1,0 +1,20 @@
+# rozterm - টার্মিনাল জানালা (terminal window, ধাপ 14)
+  `rozterm`              জানালায় একটা shell (Start > Terminal)
+  `rozterm -e 'cmd'`     cmd চালানো; শেষ হলে জানালা বন্ধ হয়
+  `rozterm -w -e 'cmd'`  ... আগে একটা কী-র অপেক্ষা করে (মেনু "wait: yes")
+ভেতরে একটা [[pty]]: rozsh, edit, help, make ঠিক console-এর মতো চলে (রং, cursor,
+editor-এর নিজের পর্দা, তার মাউস)।
+  মাউসের চাকা, Shift+PgUp/PgDn   পেছনে scroll (১০০০ লাইন)
+  বাঁ বোতাম দিয়ে টানা           বাছা, ছাড়লে কপি হয়
+  ডান ক্লিক                      paste  (clipboard: /tmp/.clipboard,
+                                 সব টার্মিনালে ভাগ করা)
+  Ctrl+C                         চলমান প্রোগ্রাম থামানো ([[signals]])
+cursor একটা সাদা block যা জানালা সামনে থাকলে জ্বলে-নেভে।
+জানালার মাপ বদলালে টার্মিনাল বেশি সারি/কলাম পায় (প্রোগ্রাম TIOCGWINSZ দিয়ে দেখে;
+editor-এ Ctrl+L চাপুন)।
+বাংলা (ধাপ 40e): লেখা UTF-8 হিসেবে পড়া হয়; বাংলা অক্ষর জোড়া লাগে (যুক্তাক্ষর,
+অক্ষরের আগে ি) আর ঘরে বসানো হয়। একটা অক্ষর ১ ঘর নেয়, ্ ু ঁ-এর মতো চিহ্ন 0, চীনা/
+emoji 2 (wcwidth-এর মতোই, তাই ls আর edit সারিতে থাকে)। Ctrl+Space অভ্র টাইপ বদলায়
+([[bangla]]); কপি করলে UTF-8 থাকে।
+সোর্স: /usr/src/gfx/rozterm.c। [[desktop]] দেখুন।
+#en-sha 709ae6900f4f3e779b11c5bcd8ea4eb11a330f27b166518ddfa9182133aa6fc3

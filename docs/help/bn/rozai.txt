@@ -1,0 +1,102 @@
+# rozai - আপনার নিজের PC-তে AI (AI on your own PC, ধাপ 37b)
+এই কম্পিউটারে চলা একটা ভাষা model-এর সাথে কথা বলুন: ইন্টারনেট নেই, চাবি নেই, কিছুই PC
+থেকে বাইরে যায় না। engine হলো llama.cpp (প্যাকেজ), model হলো GGUF ফাইল যা একবার
+নামান।
+
+== শুরু (Start) ==
+  rozpkg install llama        engine (rozaid), একবার
+  rozai pull gemma3-4b        একটা model, একবার (Hugging Face থেকে 2.5 GB)
+  rozai "Write a haiku about rain"
+  rozai                       টার্মিনালে কথা (/new = নতুন কথা, /quit)
+  echo "fix: pritnf" | rozai -        একটা pipe থেকে প্রশ্ন
+
+== জানালা: rozAI (The window: rozAI, ধাপ 37c) ==
+Start > Tools > rozAI, বা `rozaichat`। লেখার সময়েই উত্তর দেখা দেয়, বাংলাসহ; আগের কথা
+বাঁয়ে (~/.local/share/rozai/chats-এ রাখা)। সবকিছু আইকন - নাম দেখতে একটার ওপর মাউস
+রাখুন:
+  (+)  নতুন কথা (Ctrl+N)            trash   একটা কথা মোছা (মাউস রাখলে)
+  ওপরে model-এর নাম: একটা নামানো model বাছা, বা একটা নামানো
+       (একটা অগ্রগতির দাগ নামানো দেখায়), engine থামানো
+  কপির আইকন: পুরো কথা (ওপরে), একটা উত্তর (তার নিচে, মাউস রাখলে),
+       আর এক টুকরো কোড (প্রতিটা কোড বাক্সের কোনায়)
+ধাপ 37n: জানালা খুললে কোনো model load হয় না - নামানো model-এর তালিকা দেয় ("Choose a
+model", শেষ ব্যবহৃতটা আগে); একটায় ক্লিক করলেই শুধু model load হয়। engine আগে থেকে
+চললে তার model দেখানো হয়। একটা model load না হলে তালিকার নিচে কারণ দেখানো হয়। উত্তরে
+কোড (```c ... ```) একটা বাক্সে সমান-চওড়া font-এ আঁকা হয়; তার কপি আইকন শুধু সেই কোড
+কপি করে, হুবহু যেমন লেখা।
+ধাপ 37n থেকে Gemma 4 model (gemma4-e2b, আপনার নিজের Gemma 4 .gguf) চলে।
+ধাপ 37o: একটা Gemma 4 model উত্তরের আগে "ভাবলে", ভাবনা দেখানো হয় না - জানালা বলে
+"thinking..." আর তারপর উত্তর দেখা দেয়।
+  microphone: বলুন, আবার ক্লিক করুন - কথাগুলো বার্তায় যায়
+       (whisper প্যাকেজ লাগে)
+  arrow: পাঠানো (Enter; Shift+Enter = নতুন লাইন); X: উত্তর থামানো (Esc)
+engine বা একটা model না থাকলে জানালা তা বলে আর engine বসাতে (একটা টার্মিনালে) বা একটা
+model নামাতে বলে; engine বসানো হলে নিজেই টের পায়।
+
+== model (Models) ==
+  rozai models                তালিকা; [downloaded], * = ব্যবহারে
+  rozai use gemma4-e2b        বাছা (~/.config/rozai.conf-এ রাখা)
+  rozai rm gemma3-1b          একটা নামানো model মোছা
+তালিকায় (/usr/share/rozai/models.txt):
+  gemma3-4b    Gemma 3 4B  - মাঝারি, স্বাভাবিক               2.5 GB, ~4 GB RAM
+  gemma4-e2b   Gemma 4 E2B - মাঝারি, নতুনতর                 3.4 GB, ~5 GB RAM
+  gemma3-1b    Gemma 3 1B  - ছোট আর দ্রুত                   0.8 GB, ~1.5 GB RAM
+  embeddinggemma  EmbeddingGemma 300M - খোঁজার model    334 MB, ~0.5 GB RAM
+               (ধাপ 37d: [[rozsearch]]-এর জন্য, কথার জন্য নয় - নামে "embed"
+               থাকা ফাইল খোঁজার model, কখনো কথার স্বাভাবিক নয়)
+অন্য যেকোনো GGUF model-ও চলে:
+  rozai pull https://huggingface.co/OWNER/REPO/resolve/main/FILE.gguf
+  rozai pull hf:OWNER/REPO/FILE.gguf
+  rozai use /home/me/my-model.gguf
+model থাকে /var/lib/rozai/models-এ। কিছু Hugging Face model-এ login লাগে:
+huggingface.co-তে license মেনে নিন, একটা token বানান (Settings > Access Tokens) আর
+~/.config/rozai.conf-এ  hf_token=hf_...  রাখুন।
+Gemma 3 আর EmbeddingGemma Google-এর Gemma Terms of Use-এর অধীনে
+(ai.google.dev/gemma/terms); Gemma 4 Apache 2.0 license-এর অধীনে।
+
+== engine (The engine, rozaid) ==
+একটা engine প্রতিটা প্রোগ্রামের জন্য model memory-তে রাখে। প্রথম প্রশ্ন এটা চালু করে
+(একটা 2.5 GB model load হতে কয়েক সেকেন্ড লাগে), আর ১০ মিনিট অলস থাকলে নিজেই থামে,
+RAM খালি করে। `rozai stop` এখনই থামায়, `rozai info` model, context আর থ্রেড দেখায়। এটা
+সব CPU core ব্যবহার করে; AVX2-ওয়ালা CPU-তে (২০১৫ থেকে বেশিরভাগ PC) QEMU-র চেয়ে কয়েক
+গুণ দ্রুত। log: /tmp/rozaid.log
+~/.config/rozai.conf-এ সেটিং:
+  model=gemma3-4b    ctx=4096 (model যত token মনে রাখে)
+  embed=embeddinggemma (ধাপ 37d: খোঁজার model; স্বাভাবিক = প্রথম
+                     নামানোটা) - এটা কথার model-এর পাশে থাকে
+  threads=0 (0 = সব core)    idle=10 (মিনিট; 0 = কখনো থামে না)
+ctx-এ আর না আঁটা লম্বা কথা তার সবচেয়ে পুরোনো বার্তা ভুলে যায়।
+
+== আপনার নিজের প্রোগ্রামে (In your own programs, C, librozai) ==
+  #include <rozai.h>          link: tcc prog.c -lrozai   (gcc-ও)
+  char *a = rozai_ask("What is a kernel?");    /* NULL: rozai_error() */
+  puts(a); free(a);
+কয়েকটা বার্তার একটা কথা, উত্তর টুকরো টুকরো:
+  static int show(const char *piece, int len, void *ud)
+  { fwrite(piece, 1, len, stdout); fflush(stdout); return 0; }   /* 1 = stop */
+  rozai_msg m[2] = { { "system", "Answer in one sentence." },
+                     { "user", "Why is the sky blue?" } };
+  rozai_opts o = { 200, 0.7f, 0 };       /* max tokens, temperature, seed */
+  rozai_chat(m, 2, &o, show, NULL);
+আরও: rozai_embed (লেখা -> vector), rozai_embed_ex(text, ROZAI_EMBED_SEARCH, v,
+n) (ধাপ
+37d: সবসময় খোঁজার model - [[rozsearch]] দেখুন), rozai_is_embed_model(file),
+rozai_ocr(path, buf, size) (ধাপ 37e: একটা ছবি বা PDF-এর লেখা, [[rozocr]]),
+rozai_info,
+rozai_load (অন্য একটা model), rozai_transcribe (whisper প্যাকেজ দিয়ে কথা -> লেখা),
+rozai_stop, rozai_running (ধাপ 37n: engine চললে 1 - এটা চালু করে না)। সব
+/usr/include/rozai.h-এ। tcc দিয়ে build করা প্রোগ্রামও এটা ব্যবহার করতে পারে - ভারী কাজ
+engine করে।
+
+== এরপর আসছে (Coming next) ==
+অর্থ দিয়ে খোঁজা এসেছে (ধাপ 37d): [[rozsearch]], ছবি থেকে লেখা (ধাপ 37e): [[rozocr]],
+Face Swap (ধাপ 37f): [[faceswap]]। আরও দেখুন [[packages]] আর [[rozpkg]]।
+
+== ধাপ 38d: ফাইল সংযুক্ত করা (Phase 38d: attach files) ==
+Ctrl+O বা microphone-এর পাশের কাগজের আইকন: একটা লেখার ফাইল বাছুন (কোড, .txt, .md, .csv,
+.json ...)। এটা বার্তার বাক্সের ওপরে দেখায় (x সরায়); ৪টা ফাইল পর্যন্ত। আপনার পরের
+বার্তার সাথে model আগে সেগুলো পড়ে - যেমন "find the bug in this", "summarize this"। কথা
+শুধু ফাইলের নাম দেখায়। model-এর memory-র (context) শুধু অর্ধেক পরিমাণ পাঠানো হয়; লম্বা
+ফাইল কাটা হয় ("reads only the first N KB")। binary ফাইল (ছবি, PDF) প্রত্যাখ্যাত। পরে খোলা
+পুরোনো কথায় আর ফাইলটা থাকে না - আবার সংযুক্ত করুন।
+#en-sha 7e2a803b438dd0b149f23a935576f6312a3dff056d019873f099e607e5c726b6

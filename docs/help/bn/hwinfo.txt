@@ -1,0 +1,61 @@
+# hwinfo - হার্ডওয়্যারের তথ্য (Hardware Information)
+  `hwinfo`            জানালা (Start > System > Hardware Information)
+  `hwinfo --text`     একই তথ্য টার্মিনালে লেখা হিসেবে
+  `hwinfo -T`         নিজে পরীক্ষা; শেষে "0 failed" আসা উচিত
+  `hwinfo --version`  সংস্করণ
+লেখক: আবু হুরায়রা (Abu Hurairah)। rozOS-এ মেলানো (rozOS 0.38.12 থেকে ভেতরে, কার্নেলের
+ডেটা: SMBIOS, EDID, PCI subsystem ID, ড্রাইভের ঘূর্ণন, USB root port): rozOS project।
+
+এই কম্পিউটারে কোন হার্ডওয়্যার আছে দেখায়: processor, motherboard, memory, গ্রাফিক্স,
+storage, display, পেরিফেরাল, port, নেটওয়ার্ক, Bluetooth, শব্দ।
+এটা হার্ডওয়্যার চেনায়; ব্যবহার, তাপমাত্রা বা পাখা মাপে না।
+এটা শুধু পড়ে। কোনো সেটিং, ডিস্ক বা driver বদলায় না।
+
+== জানালা (The window) ==
+  Overview       প্রতিটা ধরনের হার্ডওয়্যারে একটা card; খুলতে ক্লিক করুন
+  All hardware   সব এক তালিকায়; ভাঁজ করতে বা খুলতে ক্লিক করুন
+  Details        প্রতিটা মান কোথা থেকে এল, বা কেন নেই
+  Refresh        আবার দেখা, যেমন কিছু লাগানোর পরে
+  Copy report    নেটওয়ার্ক আর Bluetooth ঠিকানা ছাড়া সব লেখা হিসেবে
+  কী: Tab আর Enter সরায় আর খোলে, Page Up / Page Down scroll করে,
+        F5 refresh, Esc ফেরা, Ctrl+C report কপি
+
+== শব্দগুলোর মানে (What the words mean) ==
+  Not available  rozOS প্রোগ্রামকে এই মান পড়ার কোনো উপায় দেয় না।
+  Unknown        হার্ডওয়্যার, firmware বা একটা নামের তালিকা কাজে লাগার মতো
+                 উত্তর দেয়নি (Details বলে কোনটা, যেমন firmware-এর রেখে যাওয়া
+                 "To be filled by O.E.M."-এর মতো একটা ফাঁকা জায়গা)।
+কিছুই অনুমান করা হয় না। এখনো "Not available": video memory (VRAM), ব্যবহৃত mode-এর
+refresh rate (মনিটরের পছন্দের mode দেখানো হয়), অন্য মনিটর, Bluetooth ডিভাইসের নির্মাতা,
+কোন USB সকেট কোনটা।
+
+== মানগুলো কোথা থেকে আসে (Where the values come from, ধাপ 38n) ==
+  /dev/smbios   firmware-এর SMBIOS টেবিল: motherboard-এর নির্মাতা আর মডেল,
+                BIOS, কম্পিউটার, memory module (মাপ, ধরন, গতি, নির্মাতা,
+                part number, slot), processor socket, expansion slot আর
+                কেসের port। এতে থাকা serial নম্বর কখনো দেখানো হয় না।
+  /dev/edid     মনিটর: নির্মাতা, মডেল, মাপ, native mode, ইনপুট, বছর
+  lspci         লাইনের শেষে "[sub vvvv:dddd]" = কে কার্ড বানিয়েছে
+                (গ্রাফিক্স কার্ডের brand) বা কম্পিউটার
+  disks         SATA ড্রাইভ SSD বা hard disk বলে (rpm); NVMe সবসময় SSD;
+                USB বাক্স এটা জানায় না
+  kmon usbports প্রতিটা USB root port: USB 2 বা 3, ব্যবহারে বা খালি, ভেতরের
+
+1.1.1 (ধাপ 38o): SATA connector SATA হিসেবে গোনা হয়, Bluetooth চিপের নির্মাতা "other"
+দেখানো হয় না, USB ডিভাইসের নামের শেষের আবর্জনা বাদ যায় ("USB Hub 2.0????" -> "USB Hub
+2.0")।
+
+== ফাইল (Files) ==
+  /usr/bin/hwinfo                 প্রোগ্রাম
+  /usr/src/gfx/hwinfo.c           তার সোর্স, হার্ডওয়্যার পড়া প্রোগ্রামের একটা
+                                  উদাহরণ (tcc hwinfo.c -lrozui
+                                  -lrozgfx -lm -o hwinfo)
+  /usr/share/hwinfo/pci.ids       PCI ডিভাইসের নাম (pci-ids.ucw.cz)
+  /usr/share/hwinfo/usb.ids       USB ডিভাইসের নাম (linux-usb.org)
+  /usr/share/hwinfo/LICENSES.txt  দুটো তালিকার licence (BSD 3-clause)
+  /usr/share/hwinfo/README.txt    প্রোগ্রামের নিজের নোট
+নতুনতর তালিকা দুটো .ids ফাইলের জায়গা নিতে পারে; যে ফোল্ডার থেকে hwinfo চালু করেন সেখানকার
+কপি আগে ব্যবহার হয়।
+
+আরও দেখুন: help files (This PC), help usb, help properties
+#en-sha 8ba478c60387bf25ae3cdeaeb6f7747c94dabe75a51794e121b1b4f10a566f4c

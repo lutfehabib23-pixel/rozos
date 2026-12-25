@@ -1,0 +1,20 @@
+# menu - একটা তালিকা থেকে প্রোগ্রাম চালু করা (start programs from a list)
+  `menu`    (প্রোগ্রামটা হলো /bin/rozmenu)
+প্রোগ্রাম দলে সাজানো: Development, System, Network, Packages, Tools, Demos, My
+programs ... তীর কী বাছে, Enter চালু করে; খুঁজতে টাইপ শুরু করুন বা `/` চাপুন; `Esc`
+খোঁজা মোছে, `q` বেরোয়। [[mouse]] দিয়ে: বাছতে ক্লিক, চালু করতে আবার ক্লিক, scroll
+করতে চাকা।
+মেনুর নিজের পর্দা আছে; বেরোলে shell ফিরে আসে।
+Development-এ আছে "New C program": [[edit|editor]] /home-এ FILE001.c খোলে; Ctrl+S
+নাম চায়, Ctrl+R compile করে চালায়।
+
+== ঘরগুলো কোথা থেকে আসে (Where the entries come from) ==
+/usr/share/apps-এ .app দিয়ে শেষ হওয়া প্রতিটা ফাইল একটা ঘর:
+  name: Calculator
+  category: Tools
+  run: /usr/local/bin/calc          (যেকোনো shell কমান্ড লাইন)
+  about: a simple calculator
+  wait: yes      শেষে একটা কী-র অপেক্ষা (আউটপুট পড়ার জন্য)
+  confirm: yes   চালুর আগে জিজ্ঞেস (reboot ...)
+[[install]] আপনার নিজের প্রোগ্রামের জন্য এগুলো লেখে।
+#en-sha 226dec585a19321e00e1ca58803df22aa26e3cfdfd6c3514186a575111bd55e1

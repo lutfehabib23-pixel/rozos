@@ -1,0 +1,19 @@
+# install - rozOS-এ আপনার নিজের প্রোগ্রাম যোগ করা (add your own program to rozOS)
+  `tcc calc.c -o calc`
+  `install -t Calculator -c Tools -a "adds numbers" -w calc`
+এখন `calc` যেকোনো ফোল্ডার থেকে চলে, আর [[menu]] এটা দেখায়।
+  `install calc`      /usr/local/bin-এ কপি করে একটা মেনু ঘর যোগ করা
+  `install -h calc`   বদলে ~/bin-এ (/home/bin)
+  `install -n calc`   মেনু ঘর ছাড়া
+  `install -l`        কী বসানো আছে
+  `install -u calc`   আবার সরানো (প্রোগ্রাম আর মেনু ঘর)
+option: `-t` মেনুতে শিরোনাম, `-c` শ্রেণি, `-a` এটা নিয়ে এক লাইন, `-w` শেষ হলে মেনু
+একটা কী-র অপেক্ষা করে (যে প্রোগ্রাম কিছু ছাপে তাদের জন্য)।
+
+== প্রোগ্রাম কোথায় থাকে (Where programs live) ==
+  /bin             rozOS-এর নিজের প্রোগ্রাম
+  /usr/local/bin   আপনার বসানো প্রোগ্রাম (সবার জন্য)
+  /home/bin        আপনার ব্যক্তিগত প্রোগ্রাম (~/bin)
+PATH হলো /bin:/usr/bin:/usr/local/bin:/home/bin। [[files]], [[c-programming]]
+দেখুন।
+#en-sha a65b5eeee55e89cd7dfeee9d42bdedb27521a2fe3cc4e2a5173703a078f2a47d

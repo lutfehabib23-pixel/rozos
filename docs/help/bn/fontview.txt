@@ -1,0 +1,11 @@
+# fontview - font দেখা (look at fonts, ধাপ 23a)
+  `fontview`          /usr/share/fonts-এর প্রতিটা TrueType font: বাঁয়ে তালিকা,
+                      ডানে বাছা font 11 থেকে 40 px-এ
+  `fontview FILE`     একটা font ফাইল (.ttf বা .otf)
+  `fontview -l`       টার্মিনালে font আর তাদের মাপের তালিকা, আর TrueType
+                      (FreeType) চলে কিনা
+Text বাক্সে নিজের নমুনা লিখুন; - আর + (বোতাম বা কী) প্রতিটা লাইন ছোট বা বড় করে।
+q বা Esc বন্ধ করে। Start > Graphics > Fonts।
+পুরো ডেস্কটপে একটা font ব্যবহার করতে Settings > Fonts দেখুন ([[settings]])।
+[[fonts]] দেখুন।
+#en-sha 331c131e5370a6fe0f78366bd8104d7859d481359ad528d3e80128ecf2ef3d8b

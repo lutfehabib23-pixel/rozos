@@ -1,0 +1,4 @@
+# textmode - ডেস্কটপ ছেড়ে যাওয়া (leave the desktop)
+[[desktop]] দেখুন: `textmode` (লেখার console), `textmode -r` (আবার চালু),
+`textmode -p` (বন্ধ)। ডেস্কটপে ফেরা: `desktop`।
+#en-sha 902612f24266496010ec7fd9106cce8cf576ca6312cfe3564befc6f1ab713507

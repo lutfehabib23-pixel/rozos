@@ -1,0 +1,54 @@
+# rozsearch - অর্থ দিয়ে আপনার ফাইল খোঁজা (search your files by meaning, ধাপ 37d)
+একটা ফাইল খুঁজুন সেটা কী নিয়ে তা দিয়ে, শুধু নাম দিয়ে নয়: "tax papers 2025" আপনার কর নিয়ে
+বলা নোট খুঁজে পায়, "cat pictures" cat_on_sofa.jpg খুঁজে পায়। স্থানীয় AI এটা করে
+(EmbeddingGemma model): কিছুই কম্পিউটার থেকে বাইরে যায় না।
+
+== শুরু (Start) ==
+  rozpkg update && rozpkg install llama   engine (rozsearch এর সাথে আসে)
+  rozai pull embeddinggemma               খোঁজার model, একবার (334 MB)
+  rozsearch "cat pictures"                খোঁজা (প্রথমবার পেছনে index
+                                          বানায়)
+
+== কোথায় (Where) ==
+  Files: Location বাক্সের ডানে "Search by meaning" বাক্স - টাইপ করে Enter
+         চাপুন। খুলতে একটা ফলে ক্লিক করুন; একটা ফলের ফোল্ডার আইকন সেটা তার
+         ফোল্ডারে দেখায়। Esc তালিকা বন্ধ করে।
+  taskbar-এ Search: অন্তত ৩টা অক্ষর টাইপ করুন; একটু থামার পরে অর্থ দিয়ে পাওয়া
+         ফাইল "By meaning"-এর নিচে দেখা দেয়, ডানে মেলা লেখাসহ।
+  টার্মিনাল: rozsearch QUERY (বা rozsearch search -n 20 QUERY)।
+Files-এ আর টার্মিনালে বাংলা টাইপ চলে; taskbar-এর বাক্স শুধু English অক্ষর নেয়।
+
+== index (The index) ==
+আপনার home ফোল্ডার একবার একটা index-এ পড়া হয় (~/.local/share/rozai/search.db,
+sqlite-vec-সহ SQLite); তারপর শুধু নতুন আর বদলানো ফাইল পড়া হয়। index ১৫ মিনিটের বেশি
+পুরোনো হলে একটা খোঁজা পেছনে একটা হালনাগাদ শুরু করে। বড় home ফোল্ডারের প্রথম index-এ
+সময় লাগতে পারে (লেখার প্রতিটা টুকরো model-এর মধ্য দিয়ে যায়; PC ব্যবহারযোগ্য রাখতে
+এটা CPU-র অর্ধেক core ব্যবহার করে) - এর মধ্যে যা আছে তা দিয়ে খোঁজা চলে।
+  rozsearch index            এখনই হালনাগাদ (অগ্রগতি দেখায়)
+  rozsearch index ~/Notes    home-এর ভেতরে শুধু একটা ফোল্ডার
+  rozsearch status           কয়টা ফাইল, কখন শেষ হালনাগাদ
+  rozsearch exclude ~/Big    একটা ফোল্ডার বাদ (include ~/Big = আবার ভেতরে)
+  rozsearch excluded         তালিকা (~/.config/rozsearch.conf-এ রাখা)
+  rozsearch forget           index মোছা (আপনার ফাইল থাকে)
+যা পড়া হয়: প্রতিটা ফাইল আর ফোল্ডারের নাম আর ধরন, আর লেখার ফাইলের লেখা: লেখার শুরু
+(৬ KB পর্যন্ত) - txt, md, html ..., কোড, সেটিং আর ডেটা ফাইলের প্রথম লাইনগুলো (c, py,
+json, csv ...)।
+ধাপ 37e: ছবির লেখা (rozocr-সহ, [[rozocr]]) আর PDF ফাইলের লেখা (rozocr-সহ, বা লেখাওয়ালা
+PDF-এ rozpdf; স্ক্যান করা পাতায় rozocr লাগে) - প্রথম ৩ পাতা। পরে বসিয়েছেন? পরের
+হালনাগাদ ছবি আর PDF আবার পড়ে। Word ফাইল নাম আর ধরন দিয়ে খুঁজে পাওয়া যায়।
+
+== নিরাপত্তা (Safety) ==
+rozsearch শুধু পড়ে, কখনো কোনো ফাইল বদলায় না। এটা আপনার home ফোল্ডারের ভেতরে থাকে আর
+কখনো লুকানো ফাইল বা ফোল্ডার (. দিয়ে শুরু হওয়া নাম), link, বা অন্য ডিস্ক (NVMe, pen
+drive, /mnt) পড়ে না। সর্বোচ্চ ২০০০০ ফাইল।
+
+== কীভাবে চলে (How it works) ==
+লেখার প্রতিটা টুকরো ৭৬৮টা সংখ্যার একটা তালিকা (একটা vector) হয় যা তার অর্থ ধরে রাখে;
+একই রকম অর্থ কাছাকাছি vector দেয়। আপনার প্রশ্নও একটা vector হয়, আর সবচেয়ে কাছের
+টুকরোগুলো ফল (% হলো কত কাছে)।
+প্রোগ্রামের জন্য: librozai-তে rozai_embed_ex(text, ROZAI_EMBED_SEARCH, v, 768)
+([[rozai]]), আর sqlite-vec-সহ SQLite ([[sqlite]]) (MIT/Apache-2.0,
+rozsearch-এর ভেতরে
+build করা)।
+আরও দেখুন [[rozai]], [[filemanager]], [[desktop]]।
+#en-sha 2b99f8514280f6fe2ee5deb06595becdfec289c70be1e6e4b76a155b390726e3

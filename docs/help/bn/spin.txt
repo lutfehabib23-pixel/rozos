@@ -1,0 +1,3 @@
+# spin - একটা demo প্রোগ্রাম (a demo program)
+[[demos]] দেখুন।
+#en-sha a53d4134d6d59395da81ed32c38e54701bff0fdcb6e873622b30b7de2f06758c

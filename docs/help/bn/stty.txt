@@ -1,0 +1,25 @@
+# stty - console-এর মাপ (console size)
+  `stty`           সারি আর কলাম দেখানো
+  `stty detect`    টার্মিনালের কাছে মাপ জেনে সেটা ব্যবহার
+  `stty 30 120`    হাতে সারি আর কলাম বসানো
+  `stty auto`      আবার পর্দার মাপে (framebuffer-এ 142x50)
+পুরো-পর্দার প্রোগ্রাম ([[edit]], [[help]], [[menu]]) নিজেরাই মাপ খুঁজে পায়: তারা PC-র
+serial টার্মিনালকে জিজ্ঞেস করে (সেখানে `stty size`-এর মতো এটা তার মাপ দিয়ে উত্তর
+দেয়)। QEMU জানালা আর টার্মিনাল দুটোই থাকলে ছোট মাপটা ব্যবহার হয় যাতে দুটোতেই আঁটে।
+হাতে বসানো মাপ `stty auto` বা `stty detect` পর্যন্ত থাকে।
+
+== টাইপ করা লেখা: line discipline (Typed text: the line discipline, ধাপ 38u) ==
+লাইন পড়া একটা প্রোগ্রামের জন্য (scanf, fgets, টার্মিনাল বা pty-তে read) কার্নেল এখন
+আপনি যা টাইপ করেন তা দেখায়, আর Enter চাপলেই শুধু লাইনটা দেয় - Linux-এর মতো
+("canonical" mode, ICANON + ECHO):
+  Backspace  একটা অক্ষর মোছা (বাংলাও)        Ctrl+U  লাইন মোছা
+  Ctrl+W     একটা শব্দ মোছা                  Ctrl+D  ইনপুটের শেষ (EOF)
+  Ctrl+C     প্রোগ্রাম থামানো (আগের মতো)      তীর কী উপেক্ষিত
+টার্মিনাল জানালা (rozterm, Code-এর Output) এভাবে শুরু হয়, আর নতুন সামনের প্রোগ্রাম
+সবসময় এটা ফেরত পায়। যে প্রোগ্রাম নিজে প্রতিটা কী পড়ে - shell, [[edit]], [[help]],
+[[menu]], rozdbg, rozinstall - দরকারের সময় raw mode-এ বদলায়:
+  rozos_tty_raw(0, 1);  ...  rozos_tty_raw(0, 0);      (#include <rozos.h>)
+বা termios দিয়ে: tcgetattr, c_lflag-এ ICANON আর ECHO মুছুন, tcsetattr।
+লেখার console আর serial port raw থাকে (shell সেখানে সম্পাদনা করে)।
+[[programs]] বা [[qemu]]-তে ফিরুন।
+#en-sha e15ddb492d291d2809100a39a81efbfb0840f97391e5decdbde2b4c81cc045d9

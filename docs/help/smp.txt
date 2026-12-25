@@ -359,8 +359,8 @@ moving background painted by all cores + 40000 particles, F2 switches
 1 core / all cores and shows the time in ms):
   `edit --new game-smp`   or Code: File > New multi-core game
   (/usr/share/templates/game-smp.c), then F5. `cref game_parallel_for`.
-In any C program: pthread_create / pthread_join ([[threads]], `cref
-pthread_create`) and sysconf(_SC_NPROCESSORS_ONLN) for the core count.
+In any C program: pthread_create / pthread_join ([[threads]],
+`cref pthread_create`) and sysconf(_SC_NPROCESSORS_ONLN) for the core count.
 The source of the test program: /usr/src/examples/smptest.c.
 Plan of the next steps: [[threads]] (programs), [[kernel]].
 

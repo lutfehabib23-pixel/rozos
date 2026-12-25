@@ -1,0 +1,5 @@
+# gfxdemo - গ্রাফিক্সের demo (graphics demo)
+আকার, রঙের gradient, একটা ছবি (সাধারণ আর মাপ বদলানো), bitmap আর TrueType লেখা আর
+একটা লাফানো বল; বল সরাতে ক্লিক করুন। q বেরোয়।
+সোর্স: /usr/src/gfx/gfxdemo.c। [[graphics]], [[rozgfx]] দেখুন।
+#en-sha 45de3a5f44e86c1af6e365defe6461725827ab2ed072c1c77fe15d5d428ac649

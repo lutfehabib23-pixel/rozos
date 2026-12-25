@@ -1,0 +1,42 @@
+# ফোল্ডারে তালা আর লুকানো (Lock and hide folders, ধাপ 19g)
+== একটা ফোল্ডারে তালা (Lock a folder, encrypted) ==
+[[filemanager|Files]]-এ বা [[desktop]]-এ: একটা ফোল্ডারে ডান-ক্লিক > Lock... দুবার একটা
+গোপন কথা লিখে Lock চাপুন। ফোল্ডারটা একটা গোপন করা ফাইল NAME.rozlock হয়ে যায়, পুরোনো
+নামে তালাসহ একটা ফোল্ডার হিসেবে দেখায়। গোপন কথা ছাড়া কেউ পড়তে পারে না - অন্য প্রোগ্রাম
+নয়, টার্মিনাল নয়, অন্য কম্পিউটারে ডিস্ক খুললেও নয়।
+  !!  গোপন কথা ভুলে গেলে ফাইলগুলো আর কখনো ফেরত পাওয়া যাবে না।  !!
+তালা দেওয়া ফোল্ডার মোছা, নাম বদলানো বা সরানো যায় না (Files সেগুলো ধূসর করে; rm বলে
+"Operation not permitted")। কপি চলে - কপিটাও তালা দেওয়া।
+
+== তালা খোলা (Unlock) ==
+তালা দেওয়া ফোল্ডারে double-click করুন (বা ডান-ক্লিক > Unlock...), গোপন কথা লিখুন।
+ভুল গোপন কথা শুধু বলে "Wrong secret" - আবার চেষ্টা করুন। ঠিকটা দিলে ফোল্ডার হুবহু আগের
+মতো ফেরে (NAME ব্যবহৃত হলে "NAME 2" হিসেবে) আর .rozlock ফাইল চলে যায়। আবার তালা দিতে
+আবার Lock... ব্যবহার করুন।
+
+== লুকানো আর দেখানো (Hide and show) ==
+ডান-ক্লিক > Hide। নাম বদলায় না: এটা ফোল্ডারের .hidden তালিকায় যায় (প্রতি লাইনে একটা
+নাম, GNOME আর macOS-এর মতো)। Files, ডেস্কটপ আর ls এটা বাদ দেয়। লুকানো জিনিস দেখতে:
+Files > View > Hidden files, ডেস্কটপে ডান-ক্লিক > Show hidden icons, বা `ls -a`।
+তারপর ডান-ক্লিক > Unhide। লুকানো শুধু চোখের আড়াল - যা গোপন থাকতেই হবে তাতে তালা দিন।
+
+== টার্মিনালে (In the terminal) ==
+  `rozlock lock Photos`        দুবার গোপন কথা চায় (দেখায় না)
+  `rozlock unlock Photos`      বা Photos.rozlock
+  `rozlock check Photos`       শুধু গোপন কথা পরীক্ষা
+  `rozlock status Photos.rozlock`   তালা? লুকানো? মোছা যায় না?
+  `rozlock hide notes.txt`     `rozlock unhide notes.txt`
+  `chattr +i FILE` / `chattr -i FILE` / `lsattr FILE`   মোছা-যায়-না flag
+stdin টার্মিনাল না হলে প্রথম লাইনটাই গোপন কথা:
+  `echo "my words" | rozlock unlock Photos`
+
+== কীভাবে চলে (How it works) ==
+চাবি: একটা এলোমেলো ১৬-বাইট salt-সহ গোপন কথার PBKDF2-HMAC-SHA256, ১০০০০০ round।
+ডেটা: ৬৪ KiB টুকরোয় ChaCha20-Poly1305 (BearSSL), প্রত্যেকটার নিজের tag - ভুল গোপন
+কথা, একটা বদলানো বাইট বা কাটা ফাইল সবই ধরা পড়ে। গোপন করা ফাইল আগে লেখা আর যাচাই হয়;
+তারপরই শুধু মূল ফাইলগুলো শূন্য দিয়ে মুছে লিখে সরানো হয়। ext2-এ .rozlock ফাইল immutable
+flag বহন করে (FS_IOC_SETFLAGS); FAT ডিস্কে এটা তবুও তালা দেওয়া কিন্তু মোছা যায়।
+সিস্টেম ফোল্ডারে (/, /bin, /home, Desktop, mount করা ডিস্ক) তালা দেওয়া যায় না।
+আপনার নিজের প্রোগ্রামের জন্য: `cref rozlock_lock` (librozlock, -lrozlock -lbearssl)।
+সোর্স: /usr/src/gfx/lockdlg.c আর userland/lib/rozlock.c।
+#en-sha 1e597e4f9d516c60d33e07e1e07c6dab5b273b051e12c0aa657468f41c5d71cb

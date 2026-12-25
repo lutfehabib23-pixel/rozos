@@ -1,0 +1,35 @@
+# rozocr - ছবি আর স্ক্যান করা PDF ফাইলের লেখা পড়া (read the text in pictures and scanned PDF files, ধাপ 37e)
+OCR: rozocr একটা ছবিতে লেখার লাইন খুঁজে পড়ে। এটা এই কম্পিউটারেই চলে, কিছুই বাইরে যায়
+না। English-এ সবচেয়ে ভালো (ছাপা লেখা, screenshot, নথির ছবি); চীনা আর জাপানিও পড়ে।
+হাতের লেখায় কম ভালো চলে।
+
+== শুরু (Start) ==
+  rozpkg install rozocr       একবার (13 MB, model ভেতরে)
+  rozocr receipt.jpg          লেখা, লাইন ধরে
+  rozocr scan.pdf             একটা PDF: লেখাওয়ালা পাতা তাদের লেখা দেয়,
+                              স্ক্যান করা পাতা ছবি হিসেবে পড়া হয়
+                              (PDF ফাইলে rozpkg install rozpdf লাগে)
+  rozocr -p 2 book.pdf        শুধু প্রথম ২ পাতা
+  rozocr --copy note.png      লেখা clipboard-এ যায় (Ctrl+V)
+  rozocr --boxes shot.png     আর প্রতিটা লাইন কোথায়: x y w h score
+
+== ডেস্কটপে (In the desktop) ==
+  Images: ওপরের সারির ডানে পাতার আইকন ("Copy the text in this picture") -
+          কপি হলে status লাইন বলে।
+  Files:  একটা ছবি বা PDF-এ ডান-ক্লিক > Copy text from picture।
+  অর্থ দিয়ে খোঁজা ([[rozsearch]]): rozocr বসানো থাকলে আপনার ছবি আর PDF ফাইলের
+          লেখাও খুঁজে পাওয়া যায়। index-এ আগে থাকা ছবি আর PDF নিজেই আবার পড়া হয়।
+ছবি: png jpg bmp gif tga ppm। বড় ছবি তার লম্বা দিকে 960 pixel-এ পড়া হয় - বিশাল ছবিতে
+খুব ছোট লেখা বাদ যেতে পারে; আগে কেটে নিন (Images > Crop)।
+
+== প্রোগ্রামের জন্য (For programs) ==
+  #include <rozai.h>   rozai_ocr("scan.png", buf, sizeof(buf));   (-lrozai)
+
+== কীভাবে চলে (How it works) ==
+দুটো ছোট neural network (PaddleOCR দলের PP-OCRv5 mobile, Apache License 2.0,
+ncnn-এর
+জন্য বদলানো): প্রথমটা লেখার অংশ এমন প্রতিটা pixel চিহ্নিত করে, চিহ্নিত অংশ বাক্স হয়
+(কাত হওয়াও); দ্বিতীয়টা প্রতিটা বাক্স 48 pixel উঁচুতে সোজা করে অক্ষর ধরে পড়ে।
+খুঁটিনাটি: /usr/share/doc/rozocr/README.txt।
+আরও দেখুন [[imgview]], [[filemanager]], [[rozai]], [[ncnn]]।
+#en-sha f45905b1cb2e6911a6c17f8aadbda58cf317d2f3bc157f149a4d4f042d32d6d1

@@ -1,0 +1,351 @@
+# SMP - সব CPU core ব্যবহার (using all CPU cores, ধাপ 20)
+একটা আধুনিক PC-তে কয়েকটা CPU core থাকে (পরীক্ষার PC: AMD Ryzen 7 5700X = ৮ core,
+১৬ থ্রেড)। একটা core কম্পিউটার চালু করে - "boot CPU", CPU 0 - আর অন্যগুলো ("AP")
+কার্নেল জাগানো পর্যন্ত অপেক্ষা করে।
+SMP (symmetric multiprocessing) মানে কার্নেল সবগুলো ব্যবহার করে।
+
+== সারাংশ: ধাপ 20 সম্পূর্ণ (Summary: phase 20 is complete, 0.30.0) ==
+- 20a  সব core জাগানো হয় (`kmon cpus`)
+- 20b  প্রোগ্রাম প্রতিটা core-এ চলে; কার্নেলের কাজ CPU 0-তে চলে
+       (34e-2 থেকে কার্নেলের কাজও যেকোনো core-এ চলে, big kernel lock-এর
+       অধীনে একবারে এক থ্রেড - নিচে "পরে" দেখুন)
+- 20c  Settings > Performance: প্রতিটা core সরাসরি, memory, হার
+- 20d  কার্নেলে অপেক্ষা ঘোরার বদলে ঘুমায় (CPU 0 অলস অবস্থায় ~0%)
+- 20e  polling-এর বদলে interrupt (MSI/MSI-X): নেটওয়ার্ক (20e-1),
+       USB (20e-2), SATA আর NVMe ডিস্ক (20e-3)
+- 20f  কয়েকটা syscall প্রোগ্রামের নিজের core-এ চলে (নিচে)
+boot option, কোনো PC-তে সমস্যা হলে ধাপে ধাপে ফিরে যাওয়ার জন্য:
+  nosmp     অন্য core জাগায় না
+  smpidle   জাগায়, কিন্তু প্রোগ্রাম শুধু CPU 0-তে চালায়
+  nosmpk    কার্নেলের কাজ শুধু CPU 0-তে (34e-2 big kernel lock নেই)
+  bklall    প্রতিটা system call big lock-এর অধীনে (34e-3 নেই)
+  irqcpu0   সব ডিভাইসের interrupt CPU 0-তে (34e-5 ছড়ানো নেই)
+  nocow     fork সব memory একবারে কপি করে (34e-6 copy-on-write নেই)
+  noapsys   প্রতিটা syscall CPU 0-তে (20f নেই)
+  netpoll   নেটওয়ার্ক কার্ড প্রতি ১ ms-এ poll (interrupt নেই)
+  usbpoll   USB poll (interrupt নেই)
+  diskpoll  SATA/NVMe poll (interrupt নেই)
+কাজ হচ্ছে কিন্তু interrupt আসছে না দেখলে প্রতিটা driver নিজেই polling-এ ফেরে (`dmesg`-এ
+একটা লাইন)।
+
+== প্রোগ্রামের নিজের core-এ syscall (Syscalls on the program's own core, ধাপ 20f) ==
+সাধারণত অন্য core-এর একটা থ্রেড প্রতিটা syscall-এর জন্য CPU 0-তে যায় আর ফিরে আসে। সবচেয়ে
+ঘন ঘন ছোট গুলোর জন্য খরচের বেশিরভাগ এটাই ছিল: getpid, getppid, gettid, sched_yield,
+clock_gettime (MONOTONIC আর REALTIME) আর getcpu এখন যেখানে ডাকা হয় সেখানেই চলে। প্রতিটা
+frame-এ ঘড়ি পড়া একটা খেলা, বা নিজের কাজের সময় মাপা থ্রেড, আর CPU 0-তে কার্নেলের অন্য
+কাজের পেছনে সারিতে দাঁড়ায় না।
+QEMU-তে মাপা (৪ core, ৪ থ্রেড, 800,000 clock_gettime):
+  before 20f: 16,662 ms      phase 20f: 149 ms
+প্রোগ্রামের memory-তে উত্তর লিখতে fault হলে (একটা পাতা এখনো নেই, বা শুধু-পড়া), syscall
+শুধু CPU 0-তে সরে সাধারণভাবে চলে (সেখানে fault আগের মতো EFAULT দেয়) - "exception
+fixup"।
+Settings > Performance দেখায় "syscalls/s (N on own core)"।
+উদাহরণ (C, TCC দিয়ে):
+  #include <stdio.h>
+  #include <time.h>
+  #include <sched.h>
+  int main(void) {
+      struct timespec t;
+      clock_gettime(CLOCK_MONOTONIC, &t);   /* on this core */
+      printf("core %d, %ld s since boot\n", sched_getcpu(), (long)t.tv_sec);
+      return 0;
+  }
+
+== এখন যা চলে (What works now, ধাপ 20b, 0.29.1) ==
+প্রোগ্রাম প্রতিটা core-এ চলে। কয়েকটা প্রোগ্রাম, বা কয়েকটা থ্রেডসহ একটা প্রোগ্রাম চালান, আর
+সেগুলো সত্যিই একই মুহূর্তে চলে:
+  [ OK ] SMP: 16 of 16 CPUs online
+  [ OK ] Scheduler: programs run on all cores (kernel work on CPU 0)
+কীভাবে চলে ("CPU 0 = কার্নেল"): অন্য core ("AP") শুধু প্রোগ্রামের নিজের কোড চালায় - user
+mode। একটা AP-র থ্রেডের কার্নেল লাগলে (একটা syscall, page fault, signal, exit), সেটা CPU
+0-তে সরে, কার্নেল সেখানে কাজ করে, আর প্রোগ্রামে ফেরার পথে থ্রেড আবার যেকোনো খালি core-এ
+যেতে পারে। তাই কার্নেল নিজে এখনো একবারে এক core-এ চলে (সহজ আর নিরাপদ), আর হিসাব,
+খেলা, compiler-এর ভেতরের loop, ছবির filter ... সব core ব্যবহার করে।
+- কম syscall-এ বেশি হিসাব করা প্রোগ্রাম সবচেয়ে বেশি পায় (৪-৮ core-এ ২-৮ গুণ দ্রুত)।
+  বেশিরভাগ সময় কার্নেল ডাকা প্রোগ্রাম (ফাইল কপি, নেটওয়ার্ক) আগের মতোই দ্রুত।
+- একটা তালা (sched_lock) থ্রেডের তালিকা রক্ষা করে; পরের থ্রেড বাছার সময় প্রতিটা core এক
+  মুহূর্তের জন্য এটা নেয়।
+- একটা প্রোগ্রামের memory বদলালে (munmap, mprotect, exit), অন্য core-দের পুরোনো
+  page-table ঘর ভুলে যেতে বলা হয় (TLB shootdown) - `kmon cpus` "tlb" কলামে এগুলো গোনে।
+
+=== উদাহরণ ১: smptest (Example 1: smptest) ===
+  $ smptest
+  smptest: 4 cores online, 4 in affinity mask; 4 threads x 40 units
+    1 thread : 305 ms
+    4 threads: 563 ms  (4.0x the work in 1.85x the time)
+      thread  0: cpu 2 -> 3  ok
+      thread  1: cpu 1 -> 1  ok
+      ...
+    speed-up: 2.2x
+  smptest: ok
+`smptest [threads] [work]` একটা হিসাব এক থ্রেডে করে, তারপর একই হিসাব একসাথে N থ্রেডে। "cpu
+2 -> 3" = শুরুতে আর শেষে core (থ্রেড সরতে পারে)। "ok" = ফল ঠিক (প্রতিটা core থ্রেডের
+FPU/SSE register ঠিকভাবে রাখে)।
+এক core-এ গতি বাড়া প্রায় 1.0x।
+
+=== উদাহরণ ২: আপনার নিজের প্রোগ্রাম (Example 2: your own program, C, TCC দিয়ে) ===
+  #define _GNU_SOURCE
+  #include <stdio.h>
+  #include <unistd.h>
+  #include <sched.h>
+  #include <pthread.h>
+  static void *work(void *a) {
+      volatile double x = 0; long i;
+      for (i = 0; i < 200000000; i++) x += 0.5;   /* no syscalls here */
+      printf("thread %ld ran on core %d\n", (long)a, sched_getcpu());
+      return NULL;
+  }
+  int main(void) {
+      long n = sysconf(_SC_NPROCESSORS_ONLN), i;   /* = number of cores */
+      pthread_t t[64];
+      printf("%ld cores\n", n);
+      for (i = 0; i < n && i < 64; i++) pthread_create(&t[i], NULL, work, (void *)i);
+      for (i = 0; i < n && i < 64; i++) pthread_join(t[i], NULL);
+      return 0;
+  }
+  $ tcc -o /tmp/par par.c -lpthread && /tmp/par
+- sysconf(_SC_NPROCESSORS_ONLN) / _CONF: ব্যবহারে থাকা core (syscall 204)।
+- sched_getaffinity(0, size, &set) + CPU_COUNT(&set): একই, mask হিসেবে।
+- sched_getcpu(): থ্রেড তার শেষ syscall-এ যে core-এ চলেছিল (syscall 309, getcpu)।
+  কার্নেলের কাজ নিজে সবসময় CPU 0-তে চলে।
+
+== ঘুমিয়ে অপেক্ষা (Waiting that sleeps, ধাপ 20d, 0.29.3) ==
+20d-র আগে কার্নেলে অপেক্ষা করা একটা প্রোগ্রাম - ডেস্কটপের socket-এ poll(), একটা pipe,
+টার্মিনাল বা কীবোর্ডের read(), একটা ব্যস্ত kmutex - ঘুমাত না: অন্যদের চলতে দিয়ে বারবার
+আবার দেখত। ডেস্কটপ খোলা থাকলে CPU 0 কখনো অলস ছিল না (এক core-এও সেকেন্ডে প্রায়
+১৮০,০০০ থ্রেড বদল)। এখন এমন অপেক্ষা ঘুমায়:
+- একটা ঘটনা জাগায়: একটা pipe/pty/socket-এ লেখা ডেটা, একটা কী, মাউস, একটা নেটওয়ার্ক
+  packet, একটা signal, একটা তালা ছাড়া, কিছু বদলাতে পারে এমন যেকোনো syscall (write,
+  close, kill ...);
+- তখন আবার দেখে আর এখনো অপেক্ষা করতে হলে আবার ঘুমায়;
+- সর্বোচ্চ ১০ ms পরে যাই হোক দেখে (একটা নিরাপত্তা জাল), আর timeout-সহ poll() ঠিক তার
+  সময়ে জাগে।
+অলস ডেস্কটপ: CPU 0 প্রায় 0%, সেকেন্ডে কয়েক হাজার বদল (বেশিরভাগ নেটওয়ার্ক থ্রেড থেকে, যা
+এখনো প্রতি মিলিসেকেন্ডে কার্ড দেখত)। ধাপ 20e: নেটওয়ার্ক কার্ড interrupt করে (MSI) আর থ্রেড
+ঘুমায় - অলস অবস্থায় সেকেন্ডে প্রায় ৬০০ বদল ([[network]])।
+ধাপ 20e-2: USB কমান্ডও একটা interrupt দিয়ে শেষ হয়, তাই ড্রাইভ কাজ করার সময় pen drive-এ
+কপি আর CPU 0-কে ব্যস্ত রাখে না ([[usb]])।
+ধাপ 20e-3: SATA (AHCI) আর NVMe ডিস্কেও একই ([[disks]]); আগে একটা কমান্ড ব্যস্ত থাকার
+সময় তারা অন্য থ্রেডকে চলতেও দিত না।
+কার্নেল প্রোগ্রামারদের জন্য: sched_wq_wait(&gen, seen, ms) / sched_wq_wake(&gen) শুধু সেই
+একটা গণকের জন্য অপেক্ষারত থ্রেডদের জাগায় (sched_event সবাইকে জাগায়) - ঘন ঘন ডিভাইসের
+ঘটনায় এটা ব্যবহার করুন।
+কার্নেল প্রোগ্রামারদের জন্য: পুরোনো নকশা রাখুন,
+      while (!ready) { if (sched_should_abort()) return -EINTR; sched_relax(); }
+  আর অন্যরা যার অপেক্ষা করে তা বদলানোর পরে sched_event() ডাকুন (বাফারে ডেটা রাখা, জায়গা
+  খালি করা, বন্ধ করা)। sched_wait_event(ms) সর্বোচ্চ ms ঘুমায়। sched_event() যেকোনো
+  জায়গায় ডাকা যায়, এমনকি একটা interrupt-এ।
+
+=== উদাহরণ ৩: Settings-এ দেখা (Example 3: watch it in Settings, ধাপ 20c) ===
+Settings > Performance প্রতিটা core সরাসরি graph হিসেবে দেখায়, মোট CPU ব্যবহার, memory,
+আর সেকেন্ডে বদল/syscall - [[settings]] দেখুন।
+ধাপ 20c থেকে একটা জাগানো প্রোগ্রাম পালা করে অলস core-এ যায় (আগে CPU 1 সবসময় আগে জাগত
+আর বেশিরভাগ কাজ পেত)।
+
+=== উদাহরণ ৪: kmon-এ দেখা (Example 4: watch it in kmon) ===
+  kmon:/> cpus
+  CPU  LAPIC ... IPIs (resched/tlb)  running
+    0      0 ... 2610/0              kmon (kernel, devices, clock)
+    1      1 ... 2638/387            smptest
+    2      2 ... 128/387             idle
+"running" কলাম এই মুহূর্তে প্রতিটা core-এর থ্রেড দেখায়।
+
+=== boot option (Boot options) ===
+- `smpidle`: সব core জাগায় কিন্তু প্রোগ্রাম শুধু CPU 0-তে চালায় (ঠিক ধাপ 20a-র মতো)।
+  একটা প্রোগ্রাম শুধু SMP-তে গোলমাল করলে এটা ব্যবহার করুন।
+- `nosmp`: অন্য core একদম জাগায় না (শুধু CPU 0)।
+boot মেনুতে যোগ করুন - [[boot-menu]] দেখুন।
+
+== ধাপ 20a (0.29.0) - প্রথম ধাপ (Phase 20a (0.29.0) - the first step) ==
+চালুর সময় কার্নেল প্রতিটা core জাগায়। প্রতিটা core নিজের stack, GDT আর TSS, ভাগ করা IDT,
+কার্নেলের page table, নিজের local APIC আর নিজের APIC timer পায়। চালুর পর্দা বলে, যেমন:
+  [ OK ] SMP: 16 of 16 CPUs online; programs still run on CPU 0 (phase 20a)
+অন্য core জেগে কিন্তু অলস: ঘুমায় (`hlt`) আর শুধু তাদের timer আর অন্য core-এর বার্তার
+("IPI") জন্য জাগে।
+প্রোগ্রাম, ডেস্কটপ আর সব driver এখনো শুধু CPU 0-তে চলে - তাই এখনো কিছু দ্রুত হয় না, আর এর
+কারণে কিছু ভাঙতেও পারে না।
+ধাপ 20b (ওপরে) সব core-এ প্রোগ্রাম চালায়; পরের ধাপগুলো কার্নেলের অংশকেও পাশাপাশি কাজ করতে
+দিতে পারে।
+
+== core দেখা: kmon cpus (See the cores: kmon cpus) ==
+একটা টার্মিনালে: `kmon`, তারপর:
+  kmon:/> cpus
+  CPU  LAPIC  ACPI  state     timer ticks   wakeups  IPIs (resched/tlb)
+    0      0     0  online          17197         -  0/0   (boot CPU ...)
+    1      1     1  online           1707      1707  0/0
+    2      2     2  online           1707      1707  0/0
+    3      3     3  online           1707      1707  0/0
+  4 of 4 CPUs online. ...
+- LAPIC = core-এর APIC id, ACPI = firmware টেবিলে তার নম্বর।
+- timer tick: CPU 0 সেকেন্ডে ১০০০ গোনে (এটা ঘড়ি রাখে); অন্য core সেকেন্ডে ১০০ গোনে -
+  তাদের সংখ্যা বাড়লে তারা জীবিত।
+- state: online, FAILED (২ সেকেন্ডে উত্তর দেয়নি), off (`nosmp`), stopped (kernel
+  panic-এর পরে প্রতিটা core থামানো)।
+দুটো পরীক্ষা:
+  kmon:/> cpus ipi
+    CPU 1: answered ... IPI test: 3 sent, 3 answered
+  kmon:/> cpus tlb
+    TLB shootdown: 3 other CPUs, 3 confirmed
+`cpus ipi` প্রতিটা core-এ একটা "জাগো" বার্তা পাঠায়; `cpus tlb` প্রতিটা অন্য core-কে তার cache
+করা page-table ঘর ভুলে যেতে বলে (পরে প্রোগ্রাম কয়েকটা core-এ চললে লাগে)। `rozlog`-ও `cpus`
+রাখে।
+
+== QEMU-তে চেষ্টা (Try it in QEMU) ==
+  make run SMP=4          four cores (default is 4 from phase 20b)
+  make run SMP=1          one core, as before
+  make run-uefi SMP=8     eight cores, UEFI
+  make run-serial SMP=2
+বা config.mk-এ `SMP ?= 4` বসান।
+
+== আসল PC-তে; কিছু ভুল হলে (On a real PC; if something goes wrong) ==
+কিছু বসাতে হয় না: সব core নিজে থেকেই জাগানো হয়। কম্পিউটার "Limine boot protocol"-এর পরে
+আটকে গেলে বা SMP-সহ একটা panic দেখালে, কার্নেলের কমান্ড লাইনে `smpidle` (প্রোগ্রাম শুধু CPU
+0-তে) বা `nosmp` (অন্য core জাগানো হয় না) যোগ করুন ([[boot-menu]]): শুধু CPU 0 ব্যবহার হয়,
+ঠিক আগের মতো। `kmon cpus` তখন অন্য core-দের "off" দেখায়। একটা ছবি বা `rozlog` পাঠান -
+[[real-hardware]] দেখুন।
+
+== প্রোগ্রামারদের জন্য (For programmers, কার্নেল) ==
+- <rozos/smp.h>: smp_cpu_count(), smp_online_count(), smp_this_cpu(),
+  smp_send_resched(i), smp_tlb_shootdown(), smp_stop_others()।
+- <rozos/sched.h> (20b): sched_this_cpu(), sched_migrate_cpu0() (একটা AP থ্রেড
+  CPU 0-তে সরে - syscall আর interrupt-এর প্রবেশে আপনার হয়ে করা),
+  sched_space_on_ap(sp), sched_kick_aps(), sched_cpu_current(i)। এখনকার থ্রেড প্রতি
+  core-এ (%gs:32 -> struct cpu_local)। কার্নেলের কোড শুধু CPU 0-তে চলতে থাকে, তাই
+  driver-দের এখনো তালা লাগে না। কার্নেলের ভেতরে থামা একটা থ্রেড (resume_any = 0) শুধু CPU 0-তে আবার
+  চলে; user mode-এ ফেরার পথে থামা একটা (resume_any = 1) যেকোনো core-এ আবার চলতে পারে।
+- <rozos/spinlock.h>: atomic_fetch_add32/64, atomic_xchg32, atomic_cmpxchg32,
+  আর একটা ন্যায্য ticket spinlock:
+      static spinlock_t lock = SPINLOCK_INIT;
+      uint64_t f = spin_lock_irqsave(&lock);   /* other cores wait here */
+      counter++;                               /* only one core at a time */
+      spin_unlock_irqrestore(&lock, f);
+  spinlock ধরে রেখে কখনো ঘুমাবেন না। একটা interrupt handler-ও যে তালা নেয় তা সবসময়
+  _irqsave দিয়ে নিতে হবে।
+- core জাগানো হয় Limine-এর MP request দিয়ে (INIT/SIPI কোড নেই):
+  kernel/arch/x86_64/smp.c, smp_entry.S। IPI vector 0xF0 (resched), 0xF1 (TLB), 0xF2
+  (stop)। ডিভাইসের interrupt সব CPU 0-তে যায়।
+- সবকিছু OS-এর ভেতরের TCC দিয়েও build হয় ([[kernel-build]])।
+== সব core-এ কার্নেল - ভিত্তি (Kernel on all cores - groundwork, ধাপ 34e-1, 0.34.1) ==
+এ পর্যন্ত কার্নেলের নিজের কাজ শুধু CPU 0-তে চলে, তাই একা থাকতে "interrupt বন্ধ" যথেষ্ট ছিল।
+কার্নেল একসাথে কয়েকটা core-এ চলার আগে (34e-2 থেকে) একটা interrupt সাধারণ কোডের সাথে ভাগ
+করে এমন প্রতিটা জায়গা নিজের spinlock পেয়েছে: kmalloc/kfree, physical পাতা, কার্নেলের log,
+এলোমেলো pool, কীবোর্ড আর মাউসের সারি, serial ইনপুটের বাফার, কার্নেলের mutex।
+নেটওয়ার্ক/SATA interrupt-এর অবস্থা atomic operation ব্যবহার করে, uptime ঘড়ি একটা
+sequence
+গণক। আপনি যা দেখেন তাতে কিছু বদলায় না।
+- Ctrl+C (কীবোর্ড, serial) আর alarm()/setitimer আর interrupt-এর ভেতর থেকে signal পাঠায়
+  না: interrupt এটা সারিতে রাখে আর "kworker" কার্নেল থ্রেড এক মুহূর্ত পরে পাঠায় (সাধারণত < 1 ms)।
+- কয়েক সেকেন্ড ধরে নেওয়া যায় না এমন একটা spinlock (একটা deadlock) serial-এ একটা "[SMP]
+  spinlock ... stuck" লাইন ছাপে আর অপেক্ষা করতে থাকে। `kmon cpus` গণনা আর kworker-এর
+  সংখ্যা দেখায়।
+- /bin/smpstress [threads] [rounds]: একসাথে অনেক থ্রেডে mutex, cond, pipe, ফাইল,
+  mmap, fork আর unix-socket-এর কাজ, প্রতিটা ফল যাচাই। PASS বা FAIL দিয়ে শেষ হয় (exit
+  code 0/1)।
+      smpstress          threads = cores x 2, 20 rounds
+      smpstress 16 50
+== সব core-এ কার্নেল - Big Kernel Lock (The kernel on all cores - Big Kernel Lock, ধাপ 34e-2, 0.34.2) ==
+এ পর্যন্ত একটা প্রোগ্রামের থ্রেড প্রতিটা system call-এর জন্য CPU 0-তে সরত আর পরে ফিরে আসত;
+CPU 0 কার্নেলের সব কাজ করত। এখন একটা system call (আর একটা page fault, signal, exit)
+চলে যে
+core-এ প্রোগ্রাম আগে থেকে আছে সেখানে। একবারে শুধু একটা core কার্নেলের ভেতরে - সে "Big
+Kernel Lock" (BKL) ধরে রাখে। যে থ্রেডকে অপেক্ষা করতে হয় (একটা pipe, ডিস্ক, নেটওয়ার্ক) সে
+ঘুমানোর সময় তালা ছেড়ে দেয়, তাই এর মধ্যে অন্য core কার্নেল ব্যবহার করতে পারে। interrupt
+এখনো CPU 0-তে যায় আর কার্নেলের নিজের থ্রেড (নেটওয়ার্ক, ডিস্ক flush, USB) CPU 0-তে থাকে।
+- তালার অপেক্ষায় থাকা core প্রথমে একটু ঘোরে, তারপর ঘুমায় (core অন্য কিছু চালায় বা
+  বিশ্রাম নেয়)।
+- `kmon cpus` দেখায় তালা কতবার নেওয়া হয়েছে / অপেক্ষা করতে হয়েছে, এখন কে ধরে রেখেছে আর
+  অন্য core-এ কয়টা system call চলেছে। hangwatch-এর লাল লাইনও তালার ধারকের নাম বলে
+  (bkl=...)।
+- boot option `nosmpk` = পুরোনো পথ (কার্নেলের কাজ শুধু CPU 0-তে), কোনো PC-তে সমস্যা হলে
+  `smpidle`/`nosmp`-এর মতোই যোগ করা (নিচে)।
+QEMU-তে মাপা (৪ core, smpstress ৮ থ্রেড x ২০ round):
+  phase 34e-1 (kernel on CPU 0): 28.5 s      phase 34e-2: 4.6 s
+পরের ধাপ: কার্নেলের আরও অংশকে একসাথে কয়েকটা core-এ চলতে দেওয়া (memory, pipe, futex, তারপর
+ফাইল, ডিস্ক, নেটওয়ার্ক) - প্রত্যেকটা নিজের ছোট তালা দিয়ে big lock থেকে বের করা।
+== big lock থেকে প্রথম অংশ বের করা (First parts out of the big lock, ধাপ 34e-3, 0.34.3) ==
+এই system call-গুলো এখন Big Kernel Lock ছাড়া, একই সময়ে কয়েকটা core-এ চলে, প্রত্যেকটা নিজের
+ছোট তালাসহ:
+- একটা pipe-এ read/write (`a | b`), futex (pthread mutex, condition, join), ঘুম
+  (nanosleep), sched_yield, ঘড়ি, getpid/gettid, getcpu, getrandom।
+- pipe নয় এমন যেকোনো কিছুতে read/write (ফাইল, ডিভাইস, socket) এখনো ভেতরে big lock নেয়,
+  ঠিক আগের মতো।
+- একটা প্রোগ্রামের memory-তে/থেকে কপি করার সময় একই প্রোগ্রামের অন্য থ্রেড সেটা unmap করলেও
+  টিকে থাকে (ডাকটা EFAULT পায়)।
+`kmon cpus` দেখায় "syscalls without the big lock"। boot option `bklall` = প্রতিটা
+system call
+আবার big lock নেয় (34e-2)।
+
+== big lock থেকে আরও বের করা (More out of the big lock, ধাপ 34e-3b, 0.34.4) ==
+- Unix socket (read/write - ডেস্কটপ আর তার প্রোগ্রাম এভাবে কথা বলে), poll আর select (pipe
+  আর unix socket তালা ছাড়া দেখা হয়, অন্য যেকোনো ধরনের fd এর অধীনে)।
+- mmap, munmap, mprotect, brk: big lock-এর বদলে প্রতি প্রোগ্রামে একটা memory তালা। একাধিক
+  থ্রেডের প্রোগ্রামে memory ছোট করা বা সরানো, ভাগ করা memory, ফাইল আর frame buffer এখনো
+  big lock-এর অধীনেও যায় (সেই মুহূর্তে অন্য থ্রেড কার্নেলের ভেতরে সেই memory ব্যবহার করতে
+  পারে)।
+- একসাথে page table flush করা দুটো core আর এক সেকেন্ড পর্যন্ত একে অপরের অপেক্ষা করে না।
+- `uname` এখন -s -n -r -v -m বোঝে (যেমন `uname -r`)।
+
+== big lock থেকে ফাইল বের করা (Files out of the big lock, ধাপ 34e-4, 0.34.5) ==
+open, close, ফাইলে read/write, stat, fstat, lseek, pread/pwrite, readv/writev,
+dup, fcntl,
+fsync, truncate, getcwd, chdir, rename, mkdir, rmdir, unlink, getdents এখন Big
+Kernel Lock
+ছাড়া চলে। file system (ext2, FAT, exFAT, NTFS, tmpfs) নিজের তালা রাখে (file-system তালা)
+আর ডিস্কের cache আর ডিস্কের driver-দের নিজেদের আছে, তাই এক core-এ ফাইলের কাজ আর অন্য
+core-এর fork, exec, নেটওয়ার্ক বা টার্মিনালের কাজ থামায় না। /dev-এর ডিভাইস, নেটওয়ার্ক
+socket, টার্মিনাল আর ভাগ করা memory এখনো big lock-এর অধীনে সামলানো হয় (কার্নেল নিজেই তাদের
+জন্য নেয়)। একই মুহূর্তে ফাইল নিয়ে কাজ করা দুটো প্রোগ্রাম এখনো file-system তালায় পালা করে -
+পরের ধাপ সেটাও ভাগ করবে।
+== সব core-এ নেটওয়ার্ক, শব্দ আর interrupt (Network, sound and interrupts on all cores, ধাপ 34e-5, 0.34.6) ==
+- নেটওয়ার্ক: নেটওয়ার্ক stack-এর (lwIP) এখন নিজের তালা আছে। socket, connect, accept,
+  send/recv, bind, listen, setsockopt আর বাকিগুলো আর big lock নেয় না, socket-এ
+  read/write/poll-ও নয়। নেটওয়ার্ক থ্রেড (netd)-ও big lock ছাড়া চলে।
+- শব্দ: /dev/dsp-এর (play, rec, Music অ্যাপ) নিজের তালা আছে। বাজানো আর রেকর্ড big lock-এর
+  অপেক্ষা করে না; লম্বা একটা শব্দ বাজার সময়ও `volume` চলে। USB স্পিকার/মাইক্রোফোন এখনো
+  big lock ব্যবহার করে (তারা USB driver ভাগ করে)।
+- interrupt: অন্য core জাগার পরে নেটওয়ার্ক কার্ড, USB controller, SATA আর NVMe ডিস্কের
+  interrupt পালা করে অন্য core-দের দেওয়া হয় (CPU 1, 2, 3...), তাই CPU 0-র (ডেস্কটপ, ঘড়ি)
+  কম কাজ থাকে। `kmon cpus` দেখায় কোন core কোন ডিভাইস পায় আর প্রতিটা core কয়টা interrupt
+  পেয়েছে। boot option `irqcpu0` = আবার সব CPU 0-তে। `nosmpk`-এ করা হয় না (সেখানে কার্নেল
+  শুধু CPU 0-তে কাজ করে)।
+== copy-on-write fork (Copy-on-write fork, ধাপ 34e-6, 0.34.7) ==
+fork() আর পুরো প্রোগ্রাম একবারে কপি করে না। parent আর child প্রতিটা পাতা শুধু-পড়া হিসেবে ভাগ
+করে; একটা পাতা কপি হয় শুধু যখন তাদের একজন তাতে লেখে (বা, অন্যজন আগেই চলে গেলে, শুধু আবার
+লেখার যোগ্য হয়)। প্রোগ্রাম চালু করা (fork + exec) অনেক সস্তা, আর কেউ বদলায় না এমন পাতায়
+memory নষ্ট হয় না।
+- শুধু এক-থ্রেডের প্রোগ্রামে; কয়েকটা থ্রেডের প্রোগ্রাম এখনো একবারে কপি হয় (সেই মুহূর্তে অন্য
+  থ্রেড লিখতে পারে)।
+- `kmon pmm` দেখায় "copy-on-write": এখন ভাগ করা পাতা, fork, লেখার সময় কপি হওয়া পাতা,
+  শেষ মালিকের রাখা পাতা।
+- interrupt চালু অবস্থায় কখনো scheduler-এ ঢোকা হলে `kmon cpus` একটা লাইন দেখায় (সাথে সাথে
+  ঠিক করা হয়; 34e-5-এ সেই মুহূর্তে একটা ডিভাইসের interrupt এলে এটা একটা বিরল আটকে যাওয়া
+  ঘটাত)।
+- boot option `nocow` = পুরোনো পুরো কপি।
+== আপনার নিজের প্রোগ্রাম বা খেলায় সব core ব্যবহার (Using all cores in your own program or game, 0.31) ==
+খেলায় সহজ পথ ([[rozgame]]): game_parallel_for(count, fn, data) count-টা জিনিসকে (কণা,
+শত্রু,
+পর্দার সারি) প্রতি core-এ এক অংশে ভাগ করে, একই সময়ে চালায় আর সব শেষ হলে ফেরে:
+    static void move(int first, int last, int worker, void *data) {
+        for (int i = first; i < last; i++) { /* only items first..last-1 */ }
+    }
+    game_parallel_for(N, move, NULL);
+প্রতিটা অংশ শুধু নিজের জিনিস লেখে - তখন কোনো তালা লাগে না। game_* function দিয়ে আঁকা এক
+থ্রেডেই থাকে। একটা পুরো চলা উদাহরণ (সব core-এর আঁকা একটা চলমান পটভূমি + ৪০০০০ কণা, F2 ১
+core / সব core বদলায় আর ms-এ সময় দেখায়):
+  `edit --new game-smp`   বা Code: File > New multi-core game
+  (/usr/share/templates/game-smp.c), তারপর F5। `cref game_parallel_for`।
+যেকোনো C প্রোগ্রামে: pthread_create / pthread_join ([[threads]],
+`cref pthread_create`) আর core-এর সংখ্যার জন্য sysconf(_SC_NPROCESSORS_ONLN)।
+পরীক্ষার প্রোগ্রামের সোর্স: /usr/src/examples/smptest.c।
+পরের ধাপের পরিকল্পনা: [[threads]] (প্রোগ্রাম), [[kernel]]।
+
+== পরে: প্রতিটা core-এ কার্নেল (34e) আর প্রতি core-এ নিজের GDT (36y) (Later: the kernel on every core (34e) and own GDT per core (36y)) ==
+ধাপ 34e-2 থেকে একটা syscall যে core-এ করা হয়েছে সেখানেই চলে, একটা big kernel lock-এর (BKL)
+অধীনে: একবারে কার্নেলে এক থ্রেড, তাই পুরোনো "CPU 0 = কার্নেল" কোড নিরাপদ থাকে। ফাইল, pipe,
+Unix socket আর নেটওয়ার্কের নিজেদের তালা আছে আর BKL ছাড়া চলে (34e-3..5)।
+CPU 0-তে সরা নিয়ে ওপরের লেখা ধাপ 20b-র বর্ণনা; boot option `nosmpk` সেটা ফিরিয়ে আনে।
+ধাপ 36y: প্রতিটা core-এর নিজের GDT আর TSS আছে নিজের একটা memory পাতায় (আগে অন্য core-দের
+টেবিল কার্নেলের heap-এ অন্য ডেটার পাশে থাকত)। একটা প্রোগ্রামে ফেরা ব্যর্থ হলে GDT যাচাই core-এর
+নিজের টেবিল দেখে, আর প্রথম ব্যর্থতা প্রতিটা core-এর টেবিল ছাপে - kmon `gdtdump` যেকোনো সময়
+সেগুলো দেখায় ([[kmon]], [[qemu]])।
+#en-sha ca427680716006715fcea2febd2fbf077f282610c72c1b2a89e1d729782a79e8

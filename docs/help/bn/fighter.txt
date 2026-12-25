@@ -1,0 +1,26 @@
+# fighter - একটা ছোট মারামারির খেলা (a small fighting game, ধাপ 36h)
+  `fighter`                      নমুনা চরিত্র
+  `fighter my.sprite`            নমুনার বিরুদ্ধে আপনার নিজের চরিত্র
+  `fighter my.sprite his.sprite` দুটোই আপনার নিজের
+
+আপনি (নীল, বাঁয়ে) কম্পিউটারের (লাল) বিরুদ্ধে। কম্পিউটারের স্বাস্থ্যের দাগে প্রতিটা
+আঘাত হলো একটা ঘুষি (9) বা লাথি (14)।
+
+  Left / Right   হাঁটা         Up     লাফ         Down   কুঁজো হওয়া
+  J              ঘুষি          K      লাথি
+  F1             বাক্স দেখানো (লাল = আঘাত, সবুজ = আঘাত লাগতে পারে,
+                 হলুদ বিন্দু = পা)
+  R              আবার লড়া     Esc    বেরোনো
+
+== আপনার নিজের চরিত্র (Your own character) ==
+নিজের ভিডিও করুন (হাঁটা, ঘুষি, লাথি ...), [[rozsprite]] দিয়ে ভিডিওগুলো একটা .sprite-এ
+বদলান, তারপর `fighter /home/me/hero.sprite`। খেলা idle walk punch kick jump crouch
+hurt কাজগুলো ব্যবহার করে - না থাকা একটা শুধু বাদ যায়। একটা ঘুষি বা লাথি লাগে যখন তার
+একটা "hit" বাক্স অন্য যোদ্ধার একটা "hurt" বাক্স ছোঁয়, তার "hit" ঘটনার frame-এ
+(rozsprite: বাক্স আঁকুন আর frame চিহ্নিত করুন)।
+
+নমুনা চরিত্রগুলো একটা প্রোগ্রাম এঁকেছে (toolchain/mk-fighter-sprite.py):
+/usr/share/games/fighter-*।
+সোর্স: /usr/src/games/fighter.c - library-র অংশ হলো [[rozgame]]-এ game_sprite_*।
+নিজের খেলার জন্য ছোট শুরু: Code: File > New fighter game।
+#en-sha db8207e1d6298313941835c1d9ae4524dceabd9fbbb1cb4fbcd0116152b05275

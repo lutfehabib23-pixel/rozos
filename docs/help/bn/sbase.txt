@@ -1,0 +1,33 @@
+# sbase - চিরাচরিত Unix টুল (the classic Unix tools, ধাপ 19g)
+sbase হলো suckless.org-এর Unix প্রোগ্রামের একটা ছোট সেট (MIT license), rozOS-এর জন্য
+build করা। Linux-এর মতো pipe-এ চলে:
+  `grep -n main *.c`              `ls /bin | sort | head -5`
+  `find /usr/src -name '*.h' | wc -l`
+  `sed 's/old/new/g' a.txt > b.txt`    `cut -d: -f1 /etc/passwd`
+  `tail -n 20 /tmp/kb.log`        `sha256sum /bin/tcc`
+
+== লেখা (Text) ==
+  grep  sed  sort  uniq  cut  tr  head  tail  tee  paste  join  comm
+  fold  nl  expand  unexpand  rev  cols  strings  od  printf  seq  ed
+== ফাইল (Files) ==
+  find  xargs  du  dd  cmp  split  sponge  mktemp  basename  dirname
+  unlink  chmod  tar  pathchk  sync  which
+  (ধাপ 40i থেকে chmod ext2 আর tmpfs-এ সত্যিই চলে - যেমন
+  `chmod +x hello` - আর Files তখন ফাইলটাকে প্রোগ্রাম হিসেবে দেখায়। FAT,
+  exFAT আর NTFS Unix mode রাখে না: সেখানে chmod কিছু বদলায় না।)
+== checksum (Checksums) ==
+  md5sum  sha1sum  sha224sum  sha256sum  sha384sum  sha512sum ...
+  cksum  uuencode  uudecode
+== অন্যান্য (Other) ==
+  env  printenv  pwd  test  true  false  yes  expr  kill  time  cal
+  tty  whoami  nohup  tsort
+rozOS-এর নিজের ls, cat, cp, mv, rm, mkdir, rmdir, touch, echo, date, sleep,
+uname আর
+wc যেমন আছে থাকে। rozOS-এ এখনো কাজে লাগে না বলে বাদ: chown, chgrp, chroot, ln, link,
+readlink, mknod, mkfifo, nice, renice, setsid, flock, cron, logger, tftp,
+hostname,
+logname, getconf।
+বেশিরভাগ টুল শুধু --help-ধাঁচের ভুল দেয়; প্রতিটা option-এর জন্য ওয়েবে sbase-এর
+manual পাতা দেখুন (man.suckless.org)।
+ports/sbase/src থেকে build করা (./toolchain/get-sbase.sh)। [[programs]] দেখুন।
+#en-sha 70c62b7e297ea209ae4b7a77fc2bd86032cc1b1b80c7233bc5a540648cc928e6

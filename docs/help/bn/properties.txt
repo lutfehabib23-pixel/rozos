@@ -1,0 +1,36 @@
+# properties - একটা ফাইল বা ফোল্ডার কী, কোথায় আর কত বড় (what a file or folder is, where it is and how big, ধাপ 38d, 38g)
+  `propdlg PATH [PATH ...]`   Properties জানালা (Files আর ডেস্কটপ এটা খোলে:
+                              ডান-ক্লিক > Properties)
+
+Windows-এর "General" পাতার মতো:
+  Type           File folder, Text Document (.txt), PNG image (.png) ...
+  Opens with     যে প্রোগ্রাম Files থেকে এটা খোলে (শুধু ফাইল)
+  Location       যে ফোল্ডারে আছে
+  Size           বাইটে মাপ; ফোল্ডারে ভেতরের সবকিছু
+  Size on disk   ডিস্কে সত্যিই যে জায়গা নেয় (পুরো block)
+  Contains       ফোল্ডারে: ভেতরে কয়টা ফাইল আর ফোল্ডার
+  Created        কখন বানানো (ধাপ 38g) - ডিস্ক না রাখলে "-"
+  Modified       কখন বিষয়বস্তু শেষ বদলেছে
+  Accessed       কখন শেষ পড়া হয়েছে (ধাপ 38g)
+
+== Created আর Accessed (Created and Accessed, ধাপ 38g) ==
+Created রাখে FAT32 আর exFAT (USB stick, rozOS data অংশ), NTFS (Windows ডিস্ক, শুধু-
+পড়া), RAM-এর /tmp, আর 256-বাইট inode-ওয়ালা ext2 ডিস্ক: rozOS ISO ডিস্ক, আর ধাপ 38g
+থেকে Install rozOS (নতুন করে বসানো) দিয়ে বানানো ডিস্ক। পুরোনো rozOS ডিস্কে (128-বাইট
+inode) এর জায়গা নেই: সেই ফাইলগুলো "Created: -" দেখায় (Upgrade সেই ডিস্ক যেমন আছে রাখে;
+শুধু নতুন করে বসানো এটা নতুন বানায়)।
+Accessed হালনাগাদ হয় Linux "relatime"-এর মতো: বদলের পরে প্রথম পড়ায়, তারপর দিনে
+সর্বোচ্চ একবার - প্রতিটা পড়ায় নয় (তাতে সারাক্ষণ ডিস্কে লেখা হতো)। FAT শুধু শেষ পড়ার
+তারিখ রাখে।
+C প্রোগ্রাম: statx(AT_FDCWD, path, 0, STATX_BTIME, &sx) - stx_btime, আর
+sx.stx_mask-এ STATX_BTIME বলে এটা জানা (help cref: statx)।
+
+জানালা খোলা থাকার সময় একটা বড় ফোল্ডার গোনা হয় ("counting...")। একসাথে কয়েকটা জিনিস
+(ডেস্কটপে বা Files-এ বাছা) মোট দেখায়। এই পাতায় কোনো attribute নেই (শুধু-পড়া/লুকানো:
+Hide-এর জন্য [[rozlock]] দেখুন)। [[files]], [[desktop]] দেখুন।
+
+== ধাপ 38k (Phase 38k) ==
+একটা ডিস্ক (/, বা /mnt-এর নিচে NVMe বা USB ড্রাইভের মতো একটা ডিস্ক) Used space, Free
+space আর Capacity একটা দাগসহ দেখায় - কিছুই গোনা হয় না, তাই সাথে সাথে। একটা ফোল্ডার ছোট
+ছোট ধাপে গোনা হয় (ডেস্কটপ কখনো থামে না) আর তার ভেতরে mount করা অন্য ডিস্ক গোনা হয় না।
+#en-sha 14963408af5e5926182ed0d82ac96713043fd1b2dd87a7cbbed78f2c7ad4255f

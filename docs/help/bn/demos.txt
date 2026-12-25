@@ -1,0 +1,11 @@
+# demo প্রোগ্রাম: hello, spin, crash (Demo programs)
+  `hello a "b c"`  তার pid, argument আর পরিবেশ ছাপে, 7 দিয়ে বেরোয়
+                   (তাই `echo $?` 7 ছাপে)
+  `spin X 20`      দশমিক সংখ্যা ব্যবহার করে X0 X1 ... ছাপতে ছাপতে ব্যস্ত loop।
+                   scheduler কীভাবে CPU ভাগ করে দেখতে [[kmon]]-এ দুটো চালু
+                   করুন (`spawn spin A`, `spawn spin B`)।
+  `crash`          ঠিকানা 0-তে লেখে: কার্নেল শুধু এই process-কে signal 11
+                   দিয়ে মারে ("segmentation fault")
+  `crash ud`       একটা অবৈধ নির্দেশ চালায়: signal 4
+[[processes]] দেখুন।
+#en-sha 2399219d9f17f7b522fe0b515771186c1c7f4bad854fe1a4407e74fa51fee8c0

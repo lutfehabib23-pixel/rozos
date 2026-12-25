@@ -1,0 +1,40 @@
+# খেলা (Games, ধাপ 18a, 18b)
+Start মেনু > Games, বা একটা টার্মিনালে নাম টাইপ করুন।
+
+  [[snake]]      আপেল খাওয়া, বড় হওয়া, দেয়াল বা নিজেকে ধাক্কা নয়
+  [[breakout]]   বল আর paddle দিয়ে সব ইট ভাঙা
+  [[tetris]]     পড়ন্ত টুকরো সাজানো, ভরা সারি মোছা
+  [[platformer]] দৌড়, লাফ, কয়েন জোগাড়, পতাকায় পৌঁছানো (২টা level,
+                 একটা লেখার ফাইলে নিজের level বানান)
+  [[fighter]]    কম্পিউটারকে ঘুষি আর লাথি (ধাপ 36h) - [[rozsprite]] দিয়ে
+                 ভিডিও থেকে বানানো নিজের চরিত্র আনুন
+  Star catcher   Lua-তে লেখা একটা ছোট খেলা ([[luagame]])
+
+সবগুলো [[rozgame]] - খেলার library - দিয়ে লেখা, আর তাদের পুরো সোর্স /usr/src/games-এ।
+বদলে নিজের কপি build করুন:
+  `cd /usr/src/games`
+  `tcc snake.c -lrozgame -lrozgfx -lm -o /home/bin/mysnake`
+  `mysnake`
+(/home/bin PATH-এ আছে।) Code (editor)-ও এগুলো build করতে পারে।
+
+== option (Options, সব খেলায়) ==
+  -f   সেকেন্ডে frame দেখানো
+  -p   সাথে সাথে খেলা শুরু (মেনু ছাড়া)
+নিজের নতুন খেলা: `edit --new game`, Code: File > New game, বা Lua-তে: [[luagame]]।
+Breakout-এ -s-ও আছে: বড় পর্দায় মসৃণ (bilinear) বড় করা।
+
+== ছবি (Pictures) ==
+ছবিগুলো /usr/share/games-এ (PNG আর JPG)। একটাকে একই মাপের নিজের ছবি দিয়ে বদলান আর
+খেলা সেটা ব্যবহার করবে।
+এগুলো একটা প্রোগ্রাম এঁকেছে (toolchain/mkgameart.py), কপি করা নয়।
+
+== সেরা score (Best scores) ==
+রাখা হয় /home/.rozgame/<game>.score-এ (snake, breakout, tetris, platformer,
+stars) -
+আবার শুরু করতে ফাইলটা মুছুন।
+
+== খেলায় কী (Keys in games) ==
+খেলা /dev/keyev থেকে প্রতিটা কী-র আসল "চাপা" আর "ছাড়া" পায়, তাই একটা তীর চেপে রাখলে
+মসৃণভাবে সরে। ডেস্কটপের জানালায় rozwm সেগুলো সামনের জানালায় পাঠায়। serial লাইনে কোনো
+"ছাড়া" নেই, তাই একটা কী এক মুহূর্ত চেপে রাখা হিসেবে গণ্য হয়।
+#en-sha 3529ce9de694bd979f46d45b0a9047e6a900114d57e0dbc1977b52873c310aff

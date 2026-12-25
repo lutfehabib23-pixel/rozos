@@ -1,0 +1,54 @@
+# font আর পর্দার resolution (Fonts and screen resolution, ধাপ 13, মসৃণ font ধাপ 23a)
+== console-এর font (Console font) ==
+  `setfont`                  /usr/share/fonts-এর font-এর তালিকা
+  `setfont rozos-mono-20`    10x20 pixel (বড় অক্ষর, কম কলাম)
+  `setfont rozos-mono-16`    8x16, boot font-এর একই grid
+  `setfont -d`               আবার boot font-এ (Limine-এর)
+font: rozos-mono-16, -20, -24, -32 (DejaVu Sans Mono থেকে বানানো; 16x32 পর্যন্ত যেকোনো
+PSF1/PSF2 font চলে)। বদলালে পর্দা মোছা হয়।
+একটা রাখতে: `echo rozos-mono-20 > /etc/console-font` - init প্রতিটা চালুতে এটা load
+করে। শুধু framebuffer console বদলায়; serial টার্মিনাল আপনার PC-র font ব্যবহার করে।
+[[setfont]] দেখুন।
+
+== ডেস্কটপে মসৃণ font (Smooth fonts on the desktop, ধাপ 23a) ==
+প্রতিটা জানালা মসৃণ (anti-aliased) TrueType অক্ষরে লেখে, FreeType হালকা hinting দিয়ে
+আঁকে যাতে ছোট লেখা ধারালো থাকে:
+  মেনু, বোতাম, শিরোনাম    Inter 14 px
+  টার্মিনাল, Code, cref   JetBrains Mono 15 px (সমান-চওড়া ঘর)
+Settings > Fonts-এ বদলান ([[settings]]): একটা font, একটা মাপ বাছুন, নমুনা দেখুন, Apply।
+নতুন জানালা এটা ব্যবহার করে; সবার জন্য Start > Restart।
+এগুলো /etc/rozos.conf-এর লাইন:
+  ui_font=/usr/share/fonts/Inter-Regular.ttf      ui_font_size=14
+  mono_font=/usr/share/fonts/JetBrainsMono-Regular.ttf   mono_font_size=15
+/usr/share/fonts-এর font (সব বিনামূল্যে, SIL Open Font License; LICENSE-*.txt ফাইল
+তাদের পাশে):
+  sans      Inter (Regular, Medium, SemiBold, Bold, Italic), Noto Sans,
+            Roboto, Open Sans, Source Sans 3, DejaVu Sans
+  serif     Noto Serif, Source Serif 4
+  mono      JetBrains Mono (Regular, Bold), Fira Code, DejaVu Sans Mono
+  বাংলা     Noto Sans Bengali, Noto Serif Bengali, Hind Siliguri, Tiro
+            Bangla (ধাপ 23b, নিচে দেখুন)
+`fontview` প্রতিটা font অনেক মাপে দেখায় ([[fontview]]); `fontview -l` তালিকা দেয়।
+নিজেরটা যোগ করুন: একটা .ttf বা .otf /usr/share/fonts-এ কপি করুন।
+C-তে: gfx_font_ui, gfx_font_mono, gfx_font_load_ttf ([[rozgfx]],
+`cref gfx_font_ui`);
+gfx_ttf_text-ও এখনো চলে। FreeType ছাড়া (ports/freetype ছাড়া একটা build) সবকিছু bitmap
+font ব্যবহার করে।
+লেখার console ওপরের bitmap rozos-mono font রাখে।
+
+== বাংলা (Bengali, ধাপ 23b) ==
+বাংলা লেখা জোড়া অক্ষরসহ দেখানো হয়: ই-কার তার অক্ষরের আগে যায়, রেফ ওপরে বসে, ক্ষ,
+স্ত্র, জ্ঞ-এর মতো যুক্তাক্ষর একটা আকার হয়। kb_text_shape (zlib licence,
+./toolchain/get-kbts.sh) font-এর OpenType নিয়ম পড়ে; UI font-এ না থাকা অক্ষর বাংলা font
+থেকে আসে: /etc/rozos.conf-এ bengali_font=/usr/share/fonts/NotoSansBengali.ttf, বা
+Settings > Fonts-এ "Bengali:" বোতাম।
+প্রতিটা জানালার লেখায় চলে: Files-এ ফাইলের নাম, শিরোনাম, মেনু, dialog, fontview আর (ধাপ
+23c) Code। টাইপ: Ctrl+Space, অভ্র phonetic - [[bangla]] দেখুন। এখনো নয়: টার্মিনাল।
+
+== resolution (Resolution) ==
+পর্দার মাপ Limine চালুর সময় বাছে, তাই আবার চালু করলে বদলায়:
+`kinstall --resolution 1024x768` (বা 1920x1080, ...), তারপর `reboot`।
+`kinstall --resolution auto` = Limine বাছে (QEMU-তে 1280x800)। firmware কোনো মাপ না
+পারলে Limine অন্য একটা বাছে।
+[[kinstall]], [[boot-menu]] দেখুন।
+#en-sha 8d2001d6865a8eba2602e8702f71ab661ea78899a86b4f081a3d493b208b1a23

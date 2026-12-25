@@ -3932,7 +3932,7 @@ static void test_phase40m_lang(void)
     int ok, fd;
     char *a_save[] = { "/bin/rozhelp", "-b", NULL };
     char *a_keys[] = { "/bin/rozhelp", "-b", "keys", NULL };
-    char *a_smp[] = { "/bin/rozhelp", "-b", "smp", NULL };
+    char *a_smp[] = { "/bin/rozhelp", "-b", "zz-langtest", NULL };   /* ধাপ ৪০ত: সব পাতা অনূদিত, তাই একটা অস্থায়ী English-only পাতা */
     char *a_en[] = { "/bin/rozhelp", "-e", "keys", NULL };
     char *e_term[] = { "PATH=/bin", "HOME=/tmp/langtest", "TERM=rozos", NULL };
     char *e_cons[] = { "PATH=/bin", "HOME=/tmp/langtest", "TERM=linux", NULL };
@@ -3963,7 +3963,10 @@ static void test_phase40m_lang(void)
     ok = ok && run_capture_env(a_keys, e_cons, buf, sizeof(buf)) == 0 && strstr(buf, "Keys\n") &&
          !strstr(buf, "কী (Keys)");
     ok = ok && run_capture_env(a_en, e_term, buf, sizeof(buf)) == 0 && !strstr(buf, "কী (Keys)");
-    ok = ok && run_capture_env(a_smp, e_term, buf, sizeof(buf)) == 0 && strstr(buf, "এই পাতার বাংলা এখনো নেই");
+    fd = open("/usr/share/help/zz-langtest.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { (void)!write(fd, "# zz-langtest\nOnly English here.\n", 33); close(fd); }
+    ok = ok && fd >= 0 && run_capture_env(a_smp, e_term, buf, sizeof(buf)) == 0 && strstr(buf, "এই পাতার বাংলা এখনো নেই");
+    unlink("/usr/share/help/zz-langtest.txt");
     check(ok, "help -b: Bangla page in the Terminal, English on the console, a note where Bangla is missing");
     unlink("/tmp/langtest/.config/rozlang.conf");
     rmdir("/tmp/langtest/.config");
@@ -4310,6 +4313,36 @@ static void test_phase40o_help_bn(void)
          !strstr(buf, "#en-sha") && !strstr(buf, "এই পাতার বাংলা এখনো নেই");
     check(ok, "help -b tcc: the Bangla page with the same commands");
     rmdir("/tmp/langtest3");
+}
+
+/* ধাপ ৪০ত: kernel আর বাকি পাতা - এখন প্রতিটা English পাতার বাংলা আছে */
+static void test_phase40p_help_bn(void)
+{
+    static char buf[16384];
+    char path[300];
+    int total = 0, bn = 0, ok;
+    DIR *d = opendir("/usr/share/help");
+    struct dirent *e;
+    char *a_smp[] = { "/bin/rozhelp", "-b", "smp", NULL };
+    char *e_term[] = { "PATH=/bin", "HOME=/tmp/langtest4", "TERM=rozos", NULL };
+
+    while (d && (e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        struct stat st;
+        if (n < 5 || strcmp(e->d_name + n - 4, ".txt") != 0) continue;
+        total++;
+        snprintf(path, sizeof(path), "/usr/share/help/bn/%s", e->d_name);
+        if (stat(path, &st) == 0 && st.st_size > 0) bn++;
+        else printf("  no Bangla page for %s\n", e->d_name);
+    }
+    if (d) closedir(d);
+    check(total >= 147 && bn == total, "help -b: every help page has a Bangla page");
+    mkdir("/tmp/langtest4", 0755);
+    ok = run_capture_env(a_smp, e_term, buf, sizeof(buf)) == 0 &&
+         strstr(buf, "smptest [threads] [work]") && strstr(buf, "এখন যা চলে (What works now") &&
+         !strstr(buf, "এই পাতার বাংলা এখনো নেই");
+    check(ok, "help -b smp: the longest page in Bangla");
+    rmdir("/tmp/langtest4");
 }
 
 static void test_phase40j_fopen_threads(void);
@@ -4865,6 +4898,7 @@ static void test_phase38s(void)
     test_phase40m_lang();                        /* ধাপ ৪০ড */
     test_phase40n_help_bn();                     /* ধাপ ৪০ঢ */
     test_phase40o_help_bn();                     /* ধাপ ৪০ণ */
+    test_phase40p_help_bn();                     /* ধাপ ৪০ত */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

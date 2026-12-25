@@ -1,0 +1,28 @@
+# কার্নেল module (Kernel modules, ধাপ 15a)
+module হলো rozOS চলার সময় load করা কার্নেল কোডের একটা টুকরো - একটা driver, একটা
+নতুন /dev ফাইল - নতুন কার্নেল build বা আবার চালু ছাড়াই।
+  `lsmod`             load করা module (নাম, মাপ, বর্ণনা)
+  `insmod hello`      /lib/modules/hello.ko load করা (বা `insmod ./my.ko`)
+  `rmmod hello`       সেটা নামানো
+  `lsmod -k`          একটা module যে কার্নেল function ডাকতে পারে
+চেষ্টা করুন: `insmod hello`, `cat /dev/hello`, `echo hi > /dev/hello`,
+`rmmod hello`। কার্নেলের বার্তা পর্দায়/serial-এ দেখা দেয়।
+
+== একটা লেখা (Writing one) ==
+  cp /usr/src/modules/hello.c mine.c ; edit mine.c
+  tcc -c -I/usr/src/rozos/kernel/include mine.c -o mine.ko
+  insmod ./mine.ko
+ফাইলে লাগে:
+  #include <rozos/module.h>
+  ROZMOD_INFO("mine", "what it does");      (ঐচ্ছিক)
+  int rozmod_init(void) { ... return 0; }     (< 0 = load করতে অস্বীকার)
+  void rozmod_exit(void) { ... }              (এখানে সব ফিরিয়ে দিন)
+শুধু export করা কার্নেল function ব্যবহার করা যায় (lsmod -k: kprintf, kmalloc,
+devfs_register / devfs_unregister, pci_*, block_*, irq_register, timer_* ...)।
+না
+থাকলে "unknown kernel symbol" দেয় - kernel/lib/ksyms.c-তে যোগ করে কার্নেল আবার build
+করুন ([[kernel-build]])।
+module কার্নেলের ভেতরে চলে: এতে একটা bug পুরো সিস্টেম থামাতে পারে।
+PC-তে modules/*.c gcc দিয়ে /lib/modules-এ build হয় (make)।
+[[syscalls]] দেখুন (175 init_module, 176 delete_module)।
+#en-sha 76425aa0cbedf55b385a37325f38f0a9885b41abe2ffbd7c7f68f58d071c3039

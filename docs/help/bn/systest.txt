@@ -1,0 +1,60 @@
+# systest - নিজে পরীক্ষা (self-test)
+`systest` ২৪৫টা যাচাই চালায় আর প্রতিটার জন্য [ ok ] বা [FAIL] ছাপে:
+  `syscall` আর `int 0x80` দিয়ে syscall, খারাপ ঠিকানা প্রত্যাখ্যান,
+  brk আর mmap memory, দরকারমতো stack বাড়া, /tmp-এ ফাইল,
+  chdir/getcwd, getdents64, fork/execve/wait, crash করা child,
+  CPU ভাগ করা দুটো ব্যস্ত process (preemption + FPU-র অবস্থা),
+  nanosleep, kill, আর rozlibc: printf, strtol, qsort, malloc,
+  realloc, setenv, fopen/fgets, আর নেটওয়ার্ক: 127.0.0.1-এ একটা TCP server আর
+  client আর একটা UDP datagram ([[network]]), আর
+  এলোমেলো সংখ্যা ([[random]]), double-সহ sscanf আর SHA-256,
+  আর scanf পরিবার (%[...], %n, fscanf), আর (ধাপ 13) pipe,
+  poll(), shm_open আর process-এর মধ্যে MAP_SHARED memory, আর (ধাপ
+  14) PTY, AF_UNIX socket, process group আর SIG_IGN।
+  14b) Code আর Files বসানো, rozui shortcut আর clipboard, আইকনের
+      ফোল্ডার, একটা rozui প্রোগ্রাম tcc-তে compile।
+  15a) rename (ext2 ফাইল আর ফোল্ডার, tmpfs, EXDEV, নিজের ভেতরে),
+      hello.ko-র insmod/lsmod/rmmod, export করা symbol, mount তালিকা আর
+      umount /, NVMe mount (make run NVME=1-সহ)।
+  15b) USB তালিকা; pen drive-এ লেখা+পড়া (make run USB=1)।
+  16a) libc: select, readv/writev, pread/pwrite, fcntl, fsync, হুবহু
+      printf (%a, অবস্থান, %ls), scanf %Lf/%ms, memstream, tmpfile,
+      mkstemp, সময়ের অঞ্চল (Asia/Dhaka, DST), strptime, UTF-8 আর wchar,
+      locale, iconv, regex, getopt_long, qsort, tsearch, libm (expm1,
+      erf, tgamma, pow-এর বিশেষ ক্ষেত্র), fenv, getpwuid, syslog, dlopen
+      stub, sigsetjmp, posix_memalign ([[posix]])।
+  16b-1) signal handler: SA_SIGINFO, sigprocmask, sigsuspend,
+      setitimer, EINTR আর SA_RESTART, SIGCHLD, SIGSEGV আর SIGFPE ধরা,
+      sigaltstack, nanosleep, sigwait, SIGWINCH ([[signals]]);
+      /bin/lua আর একটা gzip/gunzip ঘুরে আসা ([[lua]], [[zlib]])।
+  16b-2) থ্রেড: create/join, একটা mutex-সহ ৮টা থ্রেড, প্রতি থ্রেডে errno,
+      cond, key, once, semaphore, barrier, প্রতি থ্রেডে FPU, detached,
+      থ্রেডসহ exit/pthread_exit/execve, একটা থ্রেডে sigwait
+      ([[threads]])।
+  18a) খেলা: /dev/keyev, rozgame-এর ধাক্কা, animation, কী-র অবস্থা
+      (একবার চাপা, repeat, ছাড়া), ছবির সারি আর মসৃণ মাপ বদল,
+      এলোমেলো/রঙের সাহায্যকারী, সেরা score ([[rozgame]])।
+  18b) ক্যামেরা, tile মানচিত্র (সরানো, .map ফাইল), কণা, আর Lua
+      খেলার module ([[luagame]])।
+  19a-19f) C reference, PNG রাখা, sysinfo/statvfs, process-এর তালিকা।
+  19g) মোছা-যায়-না flag (tmpfs আর ext2), ফোল্ডারে তালা আর খোলা
+      (ভুল গোপন কথা প্রত্যাখ্যাত, ফাইল হুবহু ফেরে), .hidden, *at()
+      function, আর একটা pipe-এ sbase টুল ([[rozlock]], [[sbase]])।
+  19h) একটা আসল ফোল্ডার descriptor-সহ *at() (একটা ফোল্ডারে tar)।
+  17a) libc-তে C++ সমর্থন: __cxa_atexit-এর ক্রম, vfork, DT_* ধরন,
+      fnmatch, স্বাভাবিক প্রোগ্রামের পথ ([[toolchain]])।
+  17b) GCC-র জন্য IPv6 ধরন; socket(AF_INET6) প্রত্যাখ্যাত ([[gcc]])।
+  17c) C++ reference পাতা, Code-এর C++ template ([[cref]])।
+  25b) লেখার cache: ছোট, বড় আর জায়গায় লেখা সাথে সাথে একই পড়ে;
+      fsync() আর sync(); ২০টা ছোট ফাইল ([[disks]])।
+  40g) প্রতি process-এ ২৫৬টা descriptor (poll, select, 64-র ওপরে
+      close-on-exec), একসাথে ৬০০টা খোলা ফাইল; socketpair, sendmsg/recvmsg আর
+      SCM_RIGHTS দিয়ে descriptor দেওয়া ([[sockets]])।
+  40h) memfd (seal, দুটো process), tmpfs আর ext2-তে সাধারণ ফাইলের MAP_SHARED
+      ([[shm]]), eventfd, epoll ([[pipes]]), getservbyname, প্রতি থ্রেডে
+      একটা sigaltstack।
+  40i) tmpfs আর ext2-তে chmod, fchmod আর open-এর mode; cp mode রাখে
+      ([[sbase]])।
+exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
+সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
+#en-sha 53ea4b855e021df7492c29296c2fcc83dbd4a8dda6f2c8b06d78184e1a0be590

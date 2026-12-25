@@ -1,0 +1,6 @@
+# mkbuildinfo - rozOS-এর ভেতরে build করা কার্নেলের build নম্বর (build number for a kernel built inside rozOS)
+/usr/src/rozos-এর কার্নেল Makefile link-এর ধাপে এটা চালায়:
+  `mkbuildinfo . > build/buildinfo.c`
+এটা .build-base (PC-র build) পড়ে আর .build-self-এ এক যোগ করে, তাই কার্নেলের
+নাম হয় যেমন 42.3। [[kinstall]], [[kernel-build]] দেখুন।
+#en-sha 53471a30096df418f857828fcd8dfb4a28e9c27107f892f62a7c0422ebfb22b7

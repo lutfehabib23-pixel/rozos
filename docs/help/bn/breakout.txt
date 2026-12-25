@@ -1,0 +1,16 @@
+# breakout - ইট ভাঙার খেলা (the brick game, ধাপ 18a)
+  `breakout`  `breakout -f` (fps)  `breakout -p` (মেনু ছাড়া)  `-s` (মসৃণ)
+
+বলের নিচে paddle সরিয়ে প্রতিটা ইট ভাঙুন। বেগুনি (আর পরের level-এ ওপরের) ইটে দুটো
+আঘাত লাগে। বল paddle-এর কোথায় লাগে তা কোণ ঠিক করে; চলমান paddle একটু ঘূর্ণি যোগ
+করে। প্রতিটা level দ্রুততর আর আলাদা নকশার; আপনার ৩টা বল আছে।
+
+  মাউস, বা তীর / A D       paddle সরানো
+  Space বা ক্লিক           বল ছোড়া
+  P   থামা        Esc   মেনুতে ফেরা
+
+পটভূমি একটা 1280x960 ছবি, খেলা শুরুর সময় একবার মসৃণভাবে পর্দার মাপে ছোট করা
+([[rozgame]]-এ game_image_resize)।
+সেরা score: /home/.rozgame/breakout.score।
+সোর্স: /usr/src/games/breakout.c - [[games]] দেখুন।
+#en-sha 3f661491b88b17322cf2f2dc7be0c0332d8dee4f0c09f98fe7985e65cb1b0eda

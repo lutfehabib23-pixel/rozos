@@ -1,0 +1,28 @@
+# rozOS-এর ভেতরে rozOS কার্নেল build করা (Building the rozOS kernel inside rozOS)
+কার্নেলের সোর্স /usr/src/rozos-এ, [[make]] আর [[tcc]]-এর জন্য একটা Makefile-সহ। এটাই
+[[self-hosting]]-এর হৃদয়।
+
+== build (Build) ==
+  `cd /usr/src/rozos`
+  `time make`           প্রায় ৮০টা ফাইল; ফল build/rozos.elf
+  `make clean`          শূন্য থেকে আবার শুরু
+[[edit]] দিয়ে একটা ফাইল বদলান (যেমন kernel/main.c-এর একটা বার্তা) আর আবার `make`
+চালান: শুধু যা বদলেছে তা compile হয়। একটা header (.h) বদলালে সব আবার compile হয়।
+
+== নতুন কার্নেল চালু করা (Boot the new kernel) ==
+  `kinstall`    boot partition-এ রেখে স্বাভাবিক বানানো
+  `reboot`      boot মেনু এটা চালু করে ([[kinstall]], [[boot-menu]])
+প্রথম লাইন তখন বলে "kernel built inside rozOS with TCC" আর "build 42.3, tcc on
+rozOS"। যাচাই করতে `systest` চালান। নতুনটা চালু না হলে পুরোনো কার্নেলগুলো মেনুতে থাকে।
+(PC থেকেও সম্ভব: `make run-self` ডিস্ক থেকে কার্নেল rozos-self.iso-তে কপি করে সেটা
+চালু করে।)
+
+== PC-র build (gcc) থেকে পার্থক্য (Differences from the PC build (gcc)) ==
+  - C++ অংশ নেই (kernel/cxx): TCC শুধু C compile করে
+  - kernel/linker.ld-এর বদলে TCC-র নিজের linker; কার্নেল নিজের ELF program
+    header পড়ে তার অংশগুলো map করে
+  - TCC-র assembler যে কয়েকটা নির্দেশ চেনে না সেগুলো বাইট হিসেবে লেখা
+    (rozos/asm_compat.h), আর একদম শুরুতে SSE চালু করা হয়
+এ সবই `#ifdef __TINYC__`-এর নিচে; gcc build অপরিবর্তিত।
+[[kernel]], [[boot]] দেখুন।
+#en-sha 029840f14238b2c746943db62463db1806ae20e6ddd360899e49178e6bd52acb

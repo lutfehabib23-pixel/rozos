@@ -1,0 +1,4 @@
+# rozmenu - প্রোগ্রামের মেনু (the program menu)
+/bin/rozmenu হলো [[menu]] প্রোগ্রাম; `menu` একই ফাইল।
+[[menu]] আর [[install]] দেখুন।
+#en-sha 79b6f9e92023c11ab54f387d1c0a6bfcf19fd29191c1d473a23b23139672f10b

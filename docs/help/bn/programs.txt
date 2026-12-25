@@ -1,0 +1,66 @@
+# /bin-এর প্রোগ্রাম (Programs in /bin)
+== ফাইল (Files) ==
+  [[ls]]       একটা ফোল্ডারের তালিকা      [[cat]]     ফাইল ছাপা
+  [[cp]]       ফাইল কপি                 [[mv]]      ফাইল সরানো/নাম বদল
+  [[rm]]       ফাইল বা গাছ মোছা           [[mkdir]]   ফোল্ডার বানানো
+  [[rmdir]]    খালি ফোল্ডার মোছা          [[touch]]   খালি ফাইল বানানো
+  [[wc]]       লাইন, শব্দ, বাইট গোনা  ([[redirect|ls | wc -l]])
+  [[rozlock]]  তালা/খোলা, লুকানো/দেখানো  chattr, lsattr  মোছা-যায়-না flag
+  about        rozOS সম্পর্কে: সংস্করণ, build নম্বর, CPU, memory ([[desktop]])
+  [[sbase]]    grep sed sort head tail find xargs cut tr uniq ... (আরও ৭০)
+
+== লেখা আর development (Text and development) ==
+  [[edit]]     লেখার editor             [[tcc]]     C compiler
+  [[make]]     Makefile থেকে build       sh         = [[rozsh]] (script-এর জন্য)
+  [[lua]]      Lua 5.4 ভাষা             [[zlib|gzip]]   সংকোচন (gunzip: ফেরানো)
+  [[menu]]     তালিকা থেকে প্রোগ্রাম চালু [[install]]  নিজের প্রোগ্রাম যোগ করা
+
+== সিস্টেম (System) ==
+  [[uname]]    সিস্টেমের নাম আর সংস্করণ   [[date]]    তারিখ আর সময় (TZ)
+  [[version]]  rozOS আর প্যাকেজের সংস্করণ (`version`, `NAME --version`)
+  [[echo]]     লেখা ছাপা                 [[clear]]   পর্দা মোছা
+  [[sleep]]    কয়েক সেকেন্ড অপেক্ষা        [[stty]]    console-এর মাপ
+  [[kmon]]     কার্নেল monitor           [[rozhelp]] এই সাহায্যের viewer
+  [[init]]     process 1 (shell চালু করে)
+  [[kinstall]] একটা কার্নেল বসানো        [[reboot]]  reboot, poweroff
+  [[setfont]]  console-এর font           [[fonts]]   font আর resolution
+  mkbuildinfo  কার্নেল Makefile-এর build নম্বর ([[kinstall]])
+  [[rozsh]]    shell
+  [[mount]]    একটা ডিস্ক লাগানো (umount: খোলা)
+  [[usb|lsusb]]    USB ডিভাইসের তালিকা
+  [[modules|insmod]]   একটা কার্নেল module load করা (lsmod, rmmod)
+
+== নেটওয়ার্ক (Network, [[network]]) ==
+  [[ifconfig]] কার্ড আর ঠিকানা     [[ping]]     একটা host উত্তর দিচ্ছে?
+  [[nslookup]] নাম থেকে ঠিকানা     [[http-get]] একটা ওয়েব পাতা নামানো
+  [[rozpkg]]   প্যাকেজ বসানো
+
+== ডেস্কটপ (Desktop, [[desktop]]) ==
+  [[rozwm]]    window server (চালুর সময় শুরু হয়)
+  [[rozterm]]  টার্মিনাল জানালা          [[desktop|desktop, textmode]] বদল
+  [[settings]] wallpaper, আইকন, memory, process, ডিস্ক, নেটওয়ার্ক, font
+  [[code]]     গ্রাফিক্যাল C editor (মেনু, compile, চালানো)
+  [[filemanager|files]]    ফাইল ম্যানেজার (খোলা, কপি, নাম বদল, মোছা)
+
+== গ্রাফিক্স (Graphics, [[graphics]]) ==
+  [[gfxdemo]]  আকার, ছবি, font           [[paint]]    মাউস দিয়ে আঁকা
+  [[imgview]]  ছবি দেখা                  [[gcalc]]    বোতামওয়ালা ক্যালকুলেটর
+  [[fontview]] যেকোনো মাপে font দেখা
+  gfxevents   কীবোর্ড/মাউসের ঘটনা লেখা হিসেবে দেখানো ([[rozgfx]])
+
+== খেলা (Games, [[games]]) ==
+  [[snake]]    আপেল খাওয়া, বড় হওয়া        [[breakout]] ইট ভাঙা
+  [[tetris]]   পড়ন্ত ব্লক                 [[platformer]] দৌড় আর লাফ
+  [[fighter]]  ঘুষি আর লাথি (নিজের চরিত্র: [[rozsprite]])
+  [[luagame]]  Lua-তে লেখা একটা খেলা চালানো (Star catcher)
+
+== C reference ([[cref]]) ==
+  cref        টার্মিনালে পাতা           crefview   reference জানালা
+
+== পরীক্ষা আর demo (Tests and demos) ==
+  [[systest]]  কার্নেল আর libc পরীক্ষা  [[demos|hello, spin, crash]]
+  [[smp|smptest]]  সব CPU core কাজ করছে? (থ্রেড, গতি বাড়া)
+
+প্রতিটা প্রোগ্রাম সোর্স গাছের userland/ থেকে build করা একটা সাধারণ ELF ফাইল; আপনি
+[[c-programming|tcc]] দিয়ে নিজেরটা লিখতে পারেন।
+#en-sha 2c23a1e96a89d6dd1df26c390452609b65c8bb51bc46fbc14a2843b9d27326f8

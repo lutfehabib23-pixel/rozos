@@ -1,0 +1,18 @@
+# rozOS কার্নেল (The rozOS kernel)
+C99 আর GNU assembler-এ লেখা একটা 64-বিট x86 কার্নেল (সোর্সে kernel/)। নিচ থেকে
+ওপরে তার অংশ:
+
+  boot      Limine এটা 0xffffffff80000000-এ load করে ([[boot]])
+  arch      GDT, IDT, interrupt, 1000 Hz-এ APIC timer, syscall
+  memory    পাতার bitmap (PMM), প্রতি process-এ page table (VMM), kmalloc
+  drivers   serial, ANSI রংসহ framebuffer/VGA console, PS/2 কীবোর্ড আর
+            মাউস, ACPI, PCI, AHCI ডিস্ক, e1000 আর rtl8168 নেটওয়ার্ক
+  net       lwIP TCP/IP আর socket ([[network]])
+  fs        VFS + ext2, tmpfs, devfs, initrd ([[disks]])
+  proc      থ্রেড, scheduler, process, ELF loader ([[processes]])
+  syscall   system call-এর স্তর ([[syscalls]])
+  kmon      কার্নেল monitor ([[kmon]])
+
+কার্নেলের কোড অপেক্ষা না করলে (sleep, ডিস্ক, কীবোর্ড) অন্য থ্রেডের জন্য মাঝপথে
+থামে না - শুধু user প্রোগ্রাম preempt হয়। এতে এক CPU-তে কার্নেল সহজ থাকে।
+#en-sha 9f33aa535a9c5cdea0b0d60db6ff12b6ee32e3247db757ac6897d863f63ef4ad

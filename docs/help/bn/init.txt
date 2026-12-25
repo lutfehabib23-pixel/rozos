@@ -1,0 +1,7 @@
+# init - process 1
+কার্নেল /bin/init-কে প্রথম ring-3 প্রোগ্রাম হিসেবে চালু করে (pid 1)।
+init /home-এ [[rozsh]] চালু করে অপেক্ষা করে। shell বেরোলে init নতুন একটা চালু
+করে; পরপর তিনবার ব্যর্থ হলে init হাল ছেড়ে দেয় আর কার্নেল console [[kmon]]-কে দেয়।
+শেষ হওয়া অন্য child-দের init-এর wait() loop সংগ্রহ করে।
+এটা বাদ দিতে boot মেনুতে "rozOS (no init)" দিয়ে চালু করুন ([[boot]])।
+#en-sha 3ab9035efc4a96a14e2b6c1cca8555976c78c28b7b4f51384c5e4702082d7184

@@ -1,0 +1,31 @@
+# rozbench - rozOS কত দ্রুত? (how fast is rozOS?, ধাপ 37u)
+`rozbench` সিস্টেমের সবচেয়ে গুরুত্বপূর্ণ অংশগুলো মাপে আর প্রতিটার জন্য একটা সংখ্যা
+ছাপে:
+  file write / read / copy   একটা ফোল্ডারে MB/s (স্বাভাবিক /home)
+  syscalls                   সেকেন্ডে সহজ system call
+  context switches           দুটো process একটা pipe-এ একটা বাইট চালাচালি করে
+  fork + exit + wait         সেকেন্ডে নতুন process
+  start a program            সেকেন্ডে /bin/true-র fork + exec
+  malloc, memcpy             user memory-র গতি
+  kmalloc, page alloc        কার্নেলের memory (`kmon kbench` থেকে)
+  TCP loopback               127.0.0.1-এ MB/s
+
+  `rozbench`         সাধারণ চালানো (64 MiB ফাইল, প্রায় আধা মিনিট)
+  `rozbench -q`      দ্রুত চালানো (16 MiB ফাইল, ছোট loop)
+  `rozbench -s 128`  MiB-এ ফাইলের মাপ
+  `rozbench -d /mnt/usb`   অন্য একটা ডিস্ক পরীক্ষা
+  `rozbench -j 4`    (ধাপ 37v) সমান্তরাল: প্রতিটা পরীক্ষা ১টা process দিয়ে আর
+                     তারপর একসাথে ৪টা দিয়ে। "x" কলাম বলে ৪টা মিলে কত গুণ বেশি
+                     কাজ করল - ৪ core-এ ৪-এর কাছে আদর্শ, ১-এর কাছে মানে তারা
+                     একে অপরের অপেক্ষা করেছে (একটা তালা)। তারপর পরীক্ষার
+                     সময়ের তালার অপেক্ষা (`kmon locks`)। core-এর সমান process
+                     ব্যবহার করুন:
+  `rozbench -j 0`    (ধাপ 37w) প্রতি CPU core-এ একটা process, আপনার জন্য গোনা
+                     ধাপ 37z: একটা "cores" কলাম - সবগুলো চলার সময় গড়ে কয়টা
+                     CPU core ব্যস্ত ছিল (একটা তালায় ঘুরতে থাকা core-ও ব্যস্ত
+                     গণ্য, তাই ছোট "x"-সহ অনেক ব্যস্ত core মানে তালার অপেক্ষা)।
+
+একটা বদলের আগে আর পরে একই মেশিনে সংখ্যা তুলনা করুন। KVM ছাড়া QEMU-তে সবকিছু আসল
+PC-র চেয়ে অনেক ধীর। build মেশিনে: `python3 tools/qemu-test.py --bench` ([[qemu]])।
+[[processes]] (অগ্রাধিকার), [[kmon]] দেখুন।
+#en-sha 5f02a26cfac07b46aa87448d5f85fa5f89d3923f2a05e2e8542575c665550bdb

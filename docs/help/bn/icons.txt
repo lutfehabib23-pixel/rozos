@@ -1,0 +1,54 @@
+# ছবিওয়ালা আইকন (Icons with pictures, ধাপ 14b, পুরো তালিকা ধাপ 28f-3)
+প্রতিটা আইকন rozOS আঁকে, কিন্তু /usr/share/icons-এর একটা ছবি তার জায়গা নেয়: NAME.png
+(স্বচ্ছতাসহ), .bmp, .jpg, .gif, .tga বা .ppm, যেকোনো মাপ - 256x256 PNG সবচেয়ে ভালো
+(ধাপ 40f: Files Large icons-এ 96x96 আর Medium-এ 64x64 দেখায়; ডেস্কটপে 32x32, মেনু,
+তালিকা আর toolbar-এ 16x16)। নাম: শুধু ছোট হাতের অক্ষর, সংখ্যা, - _ . (স্পেস নয়, "(1)"
+নয়)। ছবি ছাড়া নাম আঁকা চিহ্ন রাখে, তাই একটা প্যাকে প্রতিটা নাম লাগে না।
+
+== ডেস্কটপ আর taskbar (Desktop and taskbar) ==
+  terminal  files  code  calculator  paint  images  help
+== Files আর ডেস্কটপ: ফাইলের ধরন (Files and the desktop: kinds of files) ==
+  folder  locked-folder  file  program  c-file  image-file
+  text-file     .txt .md .log .conf .ini .csv .cfg
+  pdf-file      .pdf
+  doc-file      .docx .doc .rwd .odt .rtf
+  sheet-file    .xlsx .xls .ods
+  archive-file  .zip .tar .gz .tgz .xz .bz2 .7z .rar
+  app-file      .app (ফাইল হিসেবে ডেস্কটপ shortcut)
+  script-file   .sh .lua .py .pl .mk .S .ld Makefile
+  web-file      .html .htm .css .js .json .xml
+  audio-file    .mp3 .wav .ogg .flac .m4a
+  video-file    .mp4 .mkv .avi .webm .mov
+  font-file     .ttf .otf .psf
+  (ধাপ 28f-3: নিজের ছবি ছাড়া একটা ধরন "file" ব্যবহার করে)
+== toolbar (Toolbars) ==
+  Files   back  up  home  new-folder  rename  delete  copy  paste  terminal
+  Code    new  open  save  compile  run  find
+== Start মেনু আর জানালার শিরোনাম (Start menu and window titles) ==
+  /usr/share/apps-এ একটা .app ফাইলের "icon:" লাইন, যেমন  icon: code
+  (বা একটা পুরো পথ: icon: /home/me/x.png)। এখন ব্যবহৃত নাম:
+  settings  about  edit  notepad  doc  snake  tetris  platformer
+  stars  breakout  fighter  files  code  help
+  ধাপ 40f (এখন প্রতিটা ভেতরের মেনু ঘরের একটা আছে): clock  font-file
+  calculator  demo  run  download  net-tool  images  package  kernel
+  monitor  c-file  game-new  paint  power  reboot  terminal  spinner
+  selftest  system-info  (আর this-pc  rozinstall  rozai  rozprint  rozrec)
+
+== rozOS নিজেই আঁকে (Drawn by rozOS itself, ধাপ 40f) ==
+`toolchain/mk-icons.py` না থাকা ছবিগুলো আঁকে - Classic (রঙের gradient, ছায়া)
+/usr/share/icons-এ আর সমতল-গুলো .../modern-এ - আর `toolchain/mk-modern-icons.py`
+প্রথম
+Modern সেট; সব 256x256। এরা আগে থেকে থাকা ছবি কখনো মুছে লেখে না, তাই আপনার নিজের প্যাক
+নিরাপদ। tray (নেটওয়ার্ক, শব্দ, বাংলা/English ...) আঁকা রেখাই থাকে।
+
+== একটা পুরো প্যাক বসানো (Install a whole pack, Windows থেকে, WSL-এ) ==
+  cp /mnt/c/Users/USER/Downloads/icon/*.png ~/rozOS/sysroot/usr/share/icons/
+  cd ~/rozOS && make CROSS= && make CROSS= disk-update && make CROSS= iso
+rozOS-এর ভেতরে (পরের ISO হালনাগাদ পর্যন্ত):
+`cp /mnt/usb/icon/*.png /usr/share/icons/`  তারপর Files আবার চালু করুন (ছবি প্রতি
+প্রোগ্রামে একবার পড়া হয়)। ডেস্কটপের আইকনের জন্য: Start > Restart, বা `textmode` আর
+`desktop`।
+আপনার নিজের প্রোগ্রামে: `ui_draw_icon(s, x, y, 32, "myicon", 'p');` - ছবি থাকলে ছবি,
+নইলে আঁকা চিহ্ন ([[rozui]]); `ui_file_icon(name, isdir, exec, &kind)` একটা ফাইলের জন্য
+ধরনের নাম বাছে।
+#en-sha 098b5df58c28528a9897c884d52a57d870ddb8432eef2d966fac2cff642acdab

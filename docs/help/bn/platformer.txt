@@ -1,0 +1,27 @@
+# platformer - দৌড় আর লাফ (run and jump, ধাপ 18b)
+  `platformer`  `platformer -f` (fps)  `platformer -p` (মেনু ছাড়া)
+  `platformer mylevel.map`              আপনার নিজের level খেলা
+
+প্রতিটা level-এর শেষে পতাকা পর্যন্ত দৌড়ান। কয়েন জোগাড় করুন (১০ পয়েন্ট), একটা
+slime-এর মাথায় লাফিয়ে চ্যাপ্টা করুন (৫০ পয়েন্ট), কাঁটা আর গর্ত থেকে দূরে থাকুন।
+আপনার ৩টা জীবন; ২টা level আছে।
+
+  Left / Right (বা A D)        দৌড়
+  Up, W বা Space               লাফ - বেশি উঁচুতে লাফাতে বেশিক্ষণ চেপে রাখুন
+  P   থামা        Esc   মেনুতে ফেরা
+
+== নিজের level বানানো (Make your own level) ==
+একটা level হলো একটা সাধারণ লেখার ফাইল - প্রতি 32x32 tile-এ একটা অক্ষর:
+  `cp /usr/share/games/platformer-1.map /home/my.map`
+  `edit /home/my.map`        "map" লাইনের নিচের অক্ষর বদলান
+  `platformer /home/my.map`
+অক্ষর:    G ঘাস  D মাটি  S পাথর  B ইট  X বাক্স  (শক্ত)
+          ^ কাঁটা  * ঝোপ  F পতাকা  | পতাকার খুঁটি  (শক্ত নয়)
+          P শুরু   C কয়েন  E slime
+পর্দা 20 x 15 tile দেখায়; একটা level যত খুশি চওড়া হতে পারে।
+format-এর ব্যাখ্যা [[rozgame]]-এ (Tile maps)।
+
+ক্যামেরা খেলোয়াড়কে অনুসরণ করে, দূরের পাহাড় ধীরে সরে (parallax)। সেরা score:
+/home/.rozgame/platformer.score।
+সোর্স: /usr/src/games/platformer.c - [[games]] দেখুন।
+#en-sha 95d6578ff30aaf2c6f2d7d87e21758261d837138abc65a68705ffdbfc6d34f81

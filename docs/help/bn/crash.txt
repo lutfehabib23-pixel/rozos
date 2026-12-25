@@ -1,0 +1,3 @@
+# crash - একটা demo প্রোগ্রাম (a demo program)
+[[demos]] দেখুন।
+#en-sha 12bf70f0153e04950c208ee98e2ce5f46fa59c85105264e6960ae4fc861735fb
