@@ -152,6 +152,8 @@ static int vop_rename(struct vnode *od, const char *on, struct vnode *nd, const 
 { int t = vop_enter(od); int r = od->ops->rename(od, on, nd, nn); VOP_END(t); return r; }
 static int vop_setflags(struct vnode *vn, uint32_t flags)
 { int t = vop_enter(vn); int r = vn->ops->setflags(vn, flags); VOP_END(t); return r; }
+static int vop_setmode(struct vnode *vn, uint32_t mode)          /* ধাপ ৪০ঝ */
+{ int t = vop_enter(vn); int r = vn->ops->setmode(vn, mode); VOP_END(t); return r; }
 
 void vnode_unref(struct vnode *vn)
 {
@@ -698,11 +700,19 @@ int vfs_dup2(int oldfd, int newfd)
     return newfd;
 }
 
-static int do_vfs_open(const char *path, int flags)
+/* ধাপ ৪০ঝ: অনুমতির বিট বদলানো; ফাইলসিস্টেমে মোড না থাকলে (setmode NULL) আগের মতো চুপচাপ সফল */
+static int chmod_vn(struct vnode *vn, uint32_t mode)
+{
+    if (vn->flags & VN_IMMUTABLE) return -EPERM;
+    if (!vn->ops || !vn->ops->setmode) return 0;
+    return vop_setmode(vn, mode & 07777);
+}
+
+static int do_vfs_open(const char *path, int flags, int mode)
 {
     struct vnode *vn = NULL;
     struct mount *mnt = NULL;
-    int err, fd, acc = flags & O_ACCMODE;
+    int err, fd, acc = flags & O_ACCMODE, created = 0;
 
     err = resolve(path, &vn, &mnt);
     if (err == -ENOENT && (flags & O_CREAT)) {
@@ -727,6 +737,7 @@ static int do_vfs_open(const char *path, int flags)
         if (err < 0) {
             return err;
         }
+        created = 1;
     } else if (err < 0) {
         return err;
     } else if ((flags & O_CREAT) && (flags & O_EXCL)) {
@@ -759,6 +770,8 @@ static int do_vfs_open(const char *path, int flags)
         }
     }
 
+    /* ধাপ ৪০ঝ: নতুন ফাইলে open-এর mode (umask 022, libc-র umask() যা বলে); mode 0 (ভুলে না দেওয়া) = আগের 0644 */
+    if (created && mode > 0) chmod_vn(vn, (uint32_t)mode & 0777 & ~022u);
     fd = install_file(flags, vn, mnt);
     if (fd < 0) {
         vnode_unref(vn);
@@ -1361,7 +1374,37 @@ int vfs_mount(const char *path, const char *fs_name, const void *arg)
 { int r; LOCK(); r = do_vfs_mount(path, fs_name, arg); UNLOCK(); return r; }
 
 int vfs_open(const char *path, int flags)
-{ int r; LOCK(); r = do_vfs_open(path, flags); UNLOCK(); return r; }
+{ int r; LOCK(); r = do_vfs_open(path, flags, -1); UNLOCK(); return r; }
+
+/* ধাপ ৪০ঝ */
+int vfs_open_mode(const char *path, int flags, uint32_t mode)
+{ int r; LOCK(); r = do_vfs_open(path, flags, (int)(mode & 07777)); UNLOCK(); return r; }
+
+int vfs_chmod(const char *path, uint32_t mode)
+{
+    struct vnode *vn = NULL;
+    struct mount *mnt = NULL;
+    int r;
+    LOCK();
+    r = resolve(path, &vn, &mnt);
+    if (r == 0) {
+        r = chmod_vn(vn, mode);
+        vnode_unref(vn);
+    }
+    UNLOCK();
+    return r;
+}
+
+int vfs_fchmod(int fd, uint32_t mode)
+{
+    struct file *f;
+    int r;
+    LOCK();
+    f = get_file(fd);
+    r = f && f->vn ? chmod_vn(f->vn, mode) : -EBADF;
+    UNLOCK();
+    return r;
+}
 
 int vfs_close(int fd)
 { int r; LOCK(); r = do_vfs_close(fd); UNLOCK(); return r; }

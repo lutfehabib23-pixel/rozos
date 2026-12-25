@@ -243,7 +243,7 @@ static void epoll_release(struct vnode *vn)
 }
 
 static const struct vnode_ops epoll_ops = {
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, epoll_release, epoll_poll, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, epoll_release, epoll_poll, NULL, NULL, NULL /* setmode (ধাপ ৪০ঝ) */
 };
 
 /* f-এর শেষ fd বন্ধ হলো: সব epoll থেকে সরানো (ঘর আবার ব্যবহার হওয়ার আগে) */

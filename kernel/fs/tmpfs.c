@@ -312,6 +312,13 @@ static int tmpfs_setflags(struct vnode *vn, uint32_t flags)
     return 0;
 }
 
+/* ধাপ ৪০ঝ: chmod — শুধু মেমোরিতে */
+static int tmpfs_setmode(struct vnode *vn, uint32_t mode)
+{
+    vn->mode = mode & 07777;
+    return 0;
+}
+
 static const struct vnode_ops tmpfs_ops = {
     tmpfs_read,
     tmpfs_write,
@@ -323,7 +330,8 @@ static const struct vnode_ops tmpfs_ops = {
     tmpfs_release,
     NULL,
     tmpfs_rename,                         /* ধাপ ১৫ক */
-    tmpfs_setflags                        /* ধাপ ১৯ছ */
+    tmpfs_setflags,                       /* ধাপ ১৯ছ */
+    tmpfs_setmode                         /* ধাপ ৪০ঝ */
 };
 
 /* ---------- mount ---------- */

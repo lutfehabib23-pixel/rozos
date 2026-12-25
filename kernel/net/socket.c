@@ -993,7 +993,7 @@ static const struct vnode_ops sock_ops = {
     sock_vn_write,
     NULL, NULL, NULL, NULL, NULL,
     sock_vn_release,
-    sock_vn_poll, NULL /* rename (ধাপ ১৫ক) */, NULL /* setflags (ধাপ ১৯ছ) */
+    sock_vn_poll, NULL /* rename (ধাপ ১৫ক) */, NULL /* setflags (ধাপ ১৯ছ) */, NULL /* setmode (ধাপ ৪০ঝ) */
 };
 
 /* ধাপ ৩৬ঢ: fcntl(F_SETFL, O_NONBLOCK) — শুধু এই (inet) socket-এর vnode হলে; unix socket-এর vnode আলাদা */

@@ -14,13 +14,16 @@ static int copy_file(const char *src, const char *dst)
     int in, out, r = 0;
     struct stat st;
 
+    st.st_mode = 0;                              /* ধাপ ৪০ঝ: stat ব্যর্থ হলে 0644 */
+
     if (stat(src, &st) == 0 && S_ISDIR(st.st_mode)) {
         fprintf(stderr, "cp: %s: is a directory\n", src);
         return 1;
     }
     in = open(src, O_RDONLY);
     if (in < 0) { fprintf(stderr, "cp: %s: %s\n", src, strerror(errno)); return 1; }
-    out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    /* ধাপ ৪০ঝ: নতুন ফাইল উৎসের অনুমতি পায় (প্রোগ্রাম কপি করলে প্রোগ্রামই থাকে) */
+    out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, S_ISREG(st.st_mode) ? (int)(st.st_mode & 0777) : 0644);
     if (out < 0) { fprintf(stderr, "cp: %s: %s\n", dst, strerror(errno)); close(in); return 1; }
     while ((n = read(in, buf, sizeof(buf))) > 0) {
         if (write(out, buf, (size_t)n) != n) {

@@ -759,7 +759,7 @@ ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size)
     return readlink(at_p_, buf, size);
 }
 
-int fchmod(int fd, mode_t mode) { (void)mode; return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
+int fchmod(int fd, mode_t mode) { return (int)__syscall_ret(__syscall6(91, fd, mode, 0, 0, 0, 0)); }   /* ধাপ ৪০ঝ */
 int mkfifo(const char *path, mode_t mode) { (void)path; (void)mode; errno = ENOSYS; return -1; }
 int mknod(const char *path, mode_t mode, dev_t dev) { (void)path; (void)mode; (void)dev; errno = EPERM; return -1; }
 int futimens(int fd, const struct timespec t[2]) { (void)fd; (void)t; errno = ENOSYS; return -1; }

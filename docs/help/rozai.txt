@@ -54,7 +54,8 @@ Any other GGUF model works too:
 Models live in /var/lib/rozai/models. Some Hugging Face models need a
 login: accept the license on huggingface.co, make a token (Settings >
 Access Tokens) and put  hf_token=hf_...  in ~/.config/rozai.conf.
-Gemma is under Google's Gemma Terms of Use (ai.google.dev/gemma/terms).
+Gemma 3 and EmbeddingGemma are under Google's Gemma Terms of Use
+(ai.google.dev/gemma/terms); Gemma 4 is under the Apache 2.0 license.
 
 == The engine (rozaid) ==
 One engine holds the model in memory for every program. The first

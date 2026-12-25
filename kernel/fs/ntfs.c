@@ -587,7 +587,7 @@ static void ntfs_release(struct vnode *vn) { (void)vn; }   /* cache-এ থা�
 
 static const struct vnode_ops ntfs_ops = {
     ntfs_read, ntfs_write, ntfs_truncate, ntfs_lookup, ntfs_create,
-    ntfs_unlink, ntfs_readdir, ntfs_release, NULL, ntfs_rename, NULL
+    ntfs_unlink, ntfs_readdir, ntfs_release, NULL, ntfs_rename, NULL, NULL /* setmode (ধাপ ৪০ঝ) */
 };
 
 /* ---------- mount ---------- */

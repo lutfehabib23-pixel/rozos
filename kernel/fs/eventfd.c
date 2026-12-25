@@ -111,7 +111,7 @@ static void ev_release(struct vnode *vn)
 }
 
 static const struct vnode_ops eventfd_ops = {
-    ev_read, ev_write, NULL, NULL, NULL, NULL, NULL, ev_release, ev_poll, NULL, NULL
+    ev_read, ev_write, NULL, NULL, NULL, NULL, NULL, ev_release, ev_poll, NULL, NULL, NULL /* setmode (ধাপ ৪০ঝ) */
 };
 
 int eventfd_is_vnode(const struct vnode *vn) { return vn && vn->ops == &eventfd_ops; }

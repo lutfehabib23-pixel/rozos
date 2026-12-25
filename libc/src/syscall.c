@@ -261,7 +261,7 @@ uid_t geteuid(void) { return 0; }
 gid_t getgid(void)  { return 0; }
 gid_t getegid(void) { return 0; }
 mode_t umask(mode_t m) { (void)m; return 022; }
-int chmod(const char *p, mode_t m) { struct stat st; (void)m; return stat(p, &st); }
+int chmod(const char *p, mode_t m) { return (int)SC3(90, (long)p, (long)m, 0); }   /* ধাপ ৪০ঝ: আগে কিছু করত না */
 
 /* ধাপ ১৯জ: O_DIRECTORY দিয়ে খোলা ফোল্ডারের পুরো পথ মনে রাখা — openat/fstatat/unlinkat ...
  * আসল dirfd + আপেক্ষিক পথ পেলে "পথ/নাম" বানিয়ে চলে (কার্নেলে *at syscall নেই)।

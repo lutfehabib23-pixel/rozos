@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.40.9-phase40h**).
+> Status: hobby / educational OS, under active development (current: **0.40.10-phase40i**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -184,7 +184,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - **Multimedia:** Xbox (XInput) and Bluetooth gamepads, rumble (USB HID gamepads work in SDL since phase 40b); a faster OpenGL (Mesa llvmpipe needs LLVM - OpenGL 2+/3.3 with shaders already works through Mesa softpipe, phase 40a).
 - **Drivers:** more Wi-Fi chips (5 GHz, PCIe cards; USB dongles with the RTL8188EU chip work), testing the 2.5G RTL8125 driver (phase 39c) on real cards and Intel 2.5G (I225/I226), NTFS compressed files (USB hubs work since phase 34a).
 - **Desktop:** your own icon packs (`/usr/share/icons`, see `help icons`) - since phase 40f every built-in name has a picture in both themes; Bengali in the terminal and `edit` is done (phase 40e).
-- **libc:** done for now - shared libraries (`/lib/ld-rozos.so`, phase 38s), `posix_spawn` and a working `FD_CLOEXEC` (phase 40c), per-thread signal masks (phase 40d), `socketpair` and descriptor passing (`SCM_RIGHTS`, phase 40g), memfd, file `MAP_SHARED`, epoll and eventfd (phase 40h) - the base for the Ladybird browser's processes; file mappings are still read in whole at mmap time (no demand paging); ideas welcome.
+- **libc:** done for now - shared libraries (`/lib/ld-rozos.so`, phase 38s), `posix_spawn` and a working `FD_CLOEXEC` (phase 40c), per-thread signal masks (phase 40d), `socketpair` and descriptor passing (`SCM_RIGHTS`, phase 40g), memfd, file `MAP_SHARED`, epoll and eventfd (phase 40h) - the base for the Ladybird browser's processes; a real `chmod` on ext2 and tmpfs (phase 40i); file mappings are still read in whole at mmap time (no demand paging); ideas welcome.
 - **Hardware testing:** boot the ISO on your PC and report what happens (`rozlog` collects the logs onto a USB stick).
 
 **How to contribute**
@@ -209,7 +209,6 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - Sound plays and records through the HD Audio driver (also in rozplay, ffplay and SDL programs). Several programs can record at once and, since phase 39d, play at once (mixed in the kernel); there is no HDMI sound yet.
 - `kmon` (kernel monitor) works only on the text console or serial line.
 - On an ISO pen drive `kinstall` cannot add kernels (the ISO is read-only); use the disk image, or install rozOS on a disk with `rozinstall`.
-- Bengali is not yet shown in the terminal or in `edit`.
 - Fixed (packages ncnn 20250503-2, rozocr 1.0-2, rozsprite 1.1.1): programs that run neural networks with ncnn (OCR in `rozocr`, background removal in `rozsprite`) gave wrong results with several threads in big pictures. The cause was not in rozOS but in ncnn's own small OpenMP (simpleomp): after an inner one-thread region a thread forgot its number, so threads shared one work buffer. Now they use all CPU cores (`ROZOCR_THREADS=1` = one thread). Programs built with the older ncnn package need to be built again.
 
 ---

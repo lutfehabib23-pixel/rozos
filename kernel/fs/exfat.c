@@ -844,7 +844,7 @@ static void exfat_release(struct vnode *vn)
 
 static const struct vnode_ops exfat_ops = {
     exfat_read, exfat_write, exfat_truncate, exfat_lookup, exfat_create,
-    exfat_unlink, exfat_readdir, exfat_release, NULL, exfat_rename, NULL
+    exfat_unlink, exfat_readdir, exfat_release, NULL, exfat_rename, NULL, NULL /* setmode (ধাপ ৪০ঝ) */
 };
 
 /* ---------- mount ---------- */

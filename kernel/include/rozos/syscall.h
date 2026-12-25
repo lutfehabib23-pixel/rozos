@@ -66,6 +66,8 @@
 #define SYS_rmdir           84
 #define SYS_unlink          87
 #define SYS_rename          82   /* ধাপ ১৫ক */
+#define SYS_chmod           90   /* ধাপ ৪০ঝ */
+#define SYS_fchmod          91   /* ধাপ ৪০ঝ */
 #define SYS_getppid         110
 #define SYS_rt_sigaction    13      /* ধাপ ১৪: শুধু SIG_IGN / SIG_DFL মানে রাখে */
 #define SYS_setpgid         109     /* ধাপ ১৪ */

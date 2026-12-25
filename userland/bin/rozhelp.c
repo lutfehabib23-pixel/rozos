@@ -297,6 +297,21 @@ static int fit_bytes(const char *t, int len, int w)
     return i;
 }
 
+/* ধাপ ৪০ঝ: লাইনের প্রথম n বাইট পর্দায় কত কলাম (লিংকে মাউস-ক্লিক — বাংলার পরের লিংকও ঠিক জায়গায়) */
+static int cols_of(const char *t, int n)
+{
+    int i = 0, col = 0;
+    while (i < n && t[i]) {
+        wchar_t wc;
+        int k = mbtowc(&wc, t + i, (size_t)(n - i)), cw;
+        if (k <= 0) { k = 1; cw = 1; }
+        else { cw = wc < 0x80 ? 1 : wcwidth(wc); if (cw < 0) cw = 1; }
+        col += cw;
+        i += k;
+    }
+    return col;
+}
+
 static void draw(void)
 {
     char buf[512];
@@ -488,7 +503,9 @@ int main(int argc, char **argv)
             } else if ((mouse_b & 3) == 0 && !mouse_release && !(mouse_b & 32)) {
                 int line = top + mouse_y - 1, i, hit = -1;
                 for (i = 0; i < nlinks; i++) {
-                    if (links[i].line == line && mouse_x >= links[i].col && mouse_x < links[i].col + links[i].len) hit = i;
+                    if (links[i].line == line &&                 /* ধাপ ৪০ঝ: বাইট নয়, পর্দার কলাম */
+                        mouse_x >= cols_of(text[line], links[i].col) &&
+                        mouse_x < cols_of(text[line], links[i].col + links[i].len)) hit = i;
                 }
                 if (hit >= 0) {
                     sel = hit;

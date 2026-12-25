@@ -90,7 +90,7 @@ cross() {
     [ -f Makefile ] || "$BINUTILS_SRC/configure" --target=$TARGET --prefix="$PREFIX" \
         --with-sysroot="$SYSROOT" --disable-nls --disable-werror --disable-gdb --disable-gdbserver \
         --disable-sim --disable-gprofng --disable-gold --enable-ld=default
-    make -j"$JOBS" && make install
+    make -j"$JOBS"; make install      # ধাপ ৪০ঝ: `&&`-এ set -e কাজ করত না (ভুলেও "তৈরি")
 
     log "ক্রস GCC ($TARGET, C/C++)"
     mkdir -p "$SRC_DIR/bld-gcc-cross"; cd "$SRC_DIR/bld-gcc-cross"
@@ -102,9 +102,9 @@ cross() {
         --disable-libvtv --disable-libatomic --disable-libitm --enable-clocale=generic \
         --disable-bootstrap --disable-lto --disable-libstdcxx-pch --disable-werror \
         --without-isl --disable-libcc1 --disable-fixincludes
-    make -j"$JOBS" all-gcc && make install-gcc
-    make -j"$JOBS" all-target-libgcc && make install-target-libgcc
-    make -j"$JOBS" all-target-libstdc++-v3 && make install-target-libstdc++-v3
+    make -j"$JOBS" all-gcc; make install-gcc      # ধাপ ৪০ঝ: `&&`-এ set -e কাজ করত না (ভুলেও "তৈরি")
+    make -j"$JOBS" all-target-libgcc; make install-target-libgcc      # ধাপ ৪০ঝ: `&&`-এ set -e কাজ করত না (ভুলেও "তৈরি")
+    make -j"$JOBS" all-target-libstdc++-v3; make install-target-libstdc++-v3      # ধাপ ৪০ঝ: `&&`-এ set -e কাজ করত না (ভুলেও "তৈরি")
     log "তৈরি: $PREFIX/bin/$TARGET-gcc, $TARGET-g++"
 }
 
@@ -166,7 +166,7 @@ hostlibs() {
             mpfr) env "${env[@]}" "$mpfr/configure" "${cf[@]}" --with-gmp="$H" ;;
             mpc)  env "${env[@]}" "$mpc/configure" "${cf[@]}" --with-gmp="$H" --with-mpfr="$H" ;;
         esac
-        make -j"$JOBS" && make install
+        make -j"$JOBS"; make install      # ধাপ ৪০ঝ: `&&`-এ set -e কাজ করত না (ভুলেও "তৈরি")
     done
     HOSTLIBS=$H
 }

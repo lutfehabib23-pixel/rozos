@@ -454,12 +454,32 @@ static int64_t sys_open(struct interrupt_frame *f, uint64_t upath, uint64_t flag
 {
     char path[VFS_PATH_MAX];
     int err = user_path(upath, path);
-    (void)f; (void)mode; (void)a4; (void)a5; (void)a6;
+    (void)f; (void)a4; (void)a5; (void)a6;
     if (err < 0) {
         return err;
     }
-    /* O_NOCTTY, O_LARGEFILE ইত্যাদি উপেক্ষা; ধাপ ৪০গ: O_CLOEXEC মানা হয় (আগে উপেক্ষা) */
-    return vfs_open(path, (int)(flags & (O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_CLOEXEC)));
+    /* O_NOCTTY, O_LARGEFILE ইত্যাদি উপেক্ষা; ধাপ ৪০গ: O_CLOEXEC মানা হয় (আগে উপেক্ষা);
+     * ধাপ ৪০ঝ: নতুন ফাইলে mode (আগে উপেক্ষা — সব 0644) */
+    return vfs_open_mode(path, (int)(flags & (O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_CLOEXEC)),
+                         (uint32_t)mode);
+}
+
+/* ধাপ ৪০ঝ: chmod, fchmod (fchmodat libc-তে পথ জুড়ে chmod) */
+static int64_t sys_chmod(struct interrupt_frame *f, uint64_t upath, uint64_t mode, uint64_t a3,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char path[VFS_PATH_MAX];
+    int err = user_path(upath, path);
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (err < 0) return err;
+    return vfs_chmod(path, (uint32_t)mode);
+}
+
+static int64_t sys_fchmod(struct interrupt_frame *f, uint64_t fd, uint64_t mode, uint64_t a3,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    return vfs_fchmod((int)fd, (uint32_t)mode);
 }
 
 static int64_t sys_close(struct interrupt_frame *f, uint64_t fd, uint64_t a2, uint64_t a3,
@@ -1550,6 +1570,8 @@ void sys_fs_register(void)
     syscall_register(SYS_write, sys_write, "write");
     syscall_register(SYS_writev, sys_writev, "writev");
     syscall_register(SYS_open, sys_open, "open");
+    syscall_register(SYS_chmod, sys_chmod, "chmod");                  /* ধাপ ৪০ঝ */
+    syscall_register(SYS_fchmod, sys_fchmod, "fchmod");
     syscall_register(SYS_close, sys_close, "close");
     syscall_register(SYS_lseek, sys_lseek, "lseek");
     syscall_register(SYS_dup, sys_dup, "dup");

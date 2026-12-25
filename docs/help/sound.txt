@@ -59,8 +59,8 @@ plays at the same time. To keep playing on the PC's speakers although a
 USB headset is plugged in: `kmon`, then `uaudio route hda` (`uaudio
 route usb` = back). `kmon` > `usbstat` shows the counters (packets,
 missed, errors, underruns), `kmon` > `uaudio tone` a 440 Hz test tone.
-Not yet: Bluetooth headphones, USB 3 hubs' fast side (their USB 2 side
-works).
+Bluetooth headphones and speakers work too (A2DP, since phase 35c - see
+[[bluetooth]]). Not yet: USB 3 hubs' fast side (their USB 2 side works).
 
 == Which outputs ==
 The driver turns on every analog output of the codec: the green line out

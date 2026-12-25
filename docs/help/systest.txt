@@ -53,5 +53,7 @@
   40h) memfd (seals, two processes), MAP_SHARED of ordinary files on
       tmpfs and ext2 ([[shm]]), eventfd, epoll ([[pipes]]),
       getservbyname, one sigaltstack per thread.
+  40i) chmod, fchmod and open's mode on tmpfs and ext2; cp keeps the
+      mode ([[sbase]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

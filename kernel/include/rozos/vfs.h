@@ -79,6 +79,9 @@ struct vnode_ops {
     /* ধাপ ১৯ছ (ঐচ্ছিক): inode-এর flag বদলানো (এখন শুধু VN_IMMUTABLE) — ডিস্কে রাখে আর
      * vn->flags হালনাগাদ করে। NULL হলে ioctl FS_IOC_SETFLAGS -EOPNOTSUPP দেয় */
     int     (*setflags)(struct vnode *vn, uint32_t flags);
+    /* ধাপ ৪০ঝ (ঐচ্ছিক): chmod — অনুমতির বিট (07777) ডিস্কে রাখে আর vn->mode হালনাগাদ করে। NULL হলে
+     * (FAT, exFAT, NTFS ...) chmod আগের মতো কিছু না করে সফল */
+    int     (*setmode)(struct vnode *vn, uint32_t mode);
 };
 
 /* ধাপ ১৯ছ: vnode->flags (Linux-এর FS_*_FL-এর একই মান) */
@@ -199,7 +202,11 @@ void vfs_fdtable_destroy(struct vfs_fdtable *t);      /* সব fd বন্ধ 
 int  vfs_fdtable_used(const struct vfs_fdtable *t);   /* NULL = কার্নেল টেবিল */
 int  vfs_dup(int oldfd);
 int  vfs_dup2(int oldfd, int newfd);
-int  vfs_dup_from(int oldfd, int min, int cloexec);   /* ধাপ ৪০ছ: F_DUPFD — min বা তার পরের প্রথম খালি fd */
+int  vfs_dup_from(int oldfd, int min, int cloexec);
+/* ধাপ ৪০ঝ: chmod/fchmod; open(O_CREAT)-এর mode (umask 022) — নতুন ফাইলে */
+int  vfs_chmod(const char *path, uint32_t mode);
+int  vfs_fchmod(int fd, uint32_t mode);
+int  vfs_open_mode(const char *path, int flags, uint32_t mode);   /* ধাপ ৪০ছ: F_DUPFD — min বা তার পরের প্রথম খালি fd */
 uint64_t vfs_lock_contended(void);
 /* ধাপ ৯: ফাইলসিস্টেমের বাইরের vnode (যেমন socket) চলমান টেবিলে fd হিসেবে বসানো —
  * vnode-এর একটা ref fd নিয়ে নেয়; ফেরত fd বা -ERRNO */

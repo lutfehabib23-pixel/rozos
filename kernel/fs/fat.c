@@ -1123,7 +1123,7 @@ static void fat_release(struct vnode *vn)
 static const struct vnode_ops fat_ops = {
     fat_read, fat_write, fat_truncate, fat_lookup, fat_create,
     fat_unlink, fat_readdir, fat_release, NULL,
-    fat_rename                                           /* ধাপ ১৫ক */, NULL /* setflags (ধাপ ১৯ছ) */
+    fat_rename                                           /* ধাপ ১৫ক */, NULL /* setflags (ধাপ ১৯ছ) */, NULL /* setmode (ধাপ ৪০ঝ) */
 };
 
 /* ---------- mount / statfs / info ---------- */

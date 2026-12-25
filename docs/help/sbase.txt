@@ -12,6 +12,9 @@ built for rozOS. They work in pipes like on Linux:
 == Files ==
   find  xargs  du  dd  cmp  split  sponge  mktemp  basename  dirname
   unlink  chmod  tar  pathchk  sync  which
+  (chmod works for real since phase 40i on ext2 and tmpfs - e.g.
+  `chmod +x hello` - and Files then shows the file as a program. FAT,
+  exFAT and NTFS keep no Unix modes: chmod there changes nothing.)
 == Checksums ==
   md5sum  sha1sum  sha224sum  sha256sum  sha384sum  sha512sum ...
   cksum  uuencode  uudecode

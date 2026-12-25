@@ -1163,6 +1163,16 @@ static int ext2_setflags(struct vnode *vn, uint32_t flags)
     return write_inode(ev);
 }
 
+/* ধাপ ৪০ঝ: chmod — inode-এর অনুমতির বিট (ধরনের বিট একই থাকে) */
+static int ext2_setmode(struct vnode *vn, uint32_t mode)
+{
+    struct ext2_vnode *ev = (struct ext2_vnode *)vn;
+    if (ev->fs->read_only) return -EROFS;
+    ev->inode.mode = (uint16_t)((ev->inode.mode & 0xF000) | (mode & 07777));
+    vn->mode = ev->inode.mode & 0xFFF;
+    return write_inode(ev);
+}
+
 /* ধাপ ৩৭প: ক্র্যাশ-লগ — ফাইলের ব্লক ডিস্কের কোন sector-এ (partition-এর শুরু যোগ করে আসল ডিস্কের)।
  * ext2_ops-এর পরে সংজ্ঞা লাগে বলে আগে ঘোষণা আছে; vfs_bmap (vfs_lock ধরে) থেকে ডাকা */
 int ext2_bmap(struct vnode *vn, uint64_t lblock, struct block_device **disk, uint64_t *lba, uint32_t *nsec)
@@ -1189,7 +1199,8 @@ static const struct vnode_ops ext2_ops = {
     ext2_read, ext2_write, ext2_truncate, ext2_lookup, ext2_create,
     ext2_unlink, ext2_readdir, ext2_release, NULL,
     ext2_rename,                                        /* ধাপ ১৫ক */
-    ext2_setflags                                       /* ধাপ ১৯ছ */
+    ext2_setflags,                                      /* ধাপ ১৯ছ */
+    ext2_setmode                                        /* ধাপ ৪০ঝ */
 };
 
 /* ---------- ধাপ ৩৭প: বুটে যাচাই (fsck) আর "clean" চিহ্ন ----------

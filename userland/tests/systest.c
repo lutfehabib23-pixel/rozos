@@ -3690,6 +3690,55 @@ static void test_phase40h_misc(void)
     check(ok, "sigaltstack: every thread has its own");
 }
 
+/* ধাপ ৪০ঝ: chmod, fchmod, open(O_CREAT)-এর mode, cp অনুমতি রাখে — tmpfs আর ext2-এ */
+static int mode_of(const char *p)
+{
+    struct stat sb;
+    return stat(p, &sb) == 0 ? (int)(sb.st_mode & 07777) : -1;
+}
+
+static void chmod_on(const char *dir, const char *fs)
+{
+    char a[96], b[96], msg[128];
+    int fd, ok, st = -1;
+    pid_t pid;
+    snprintf(a, sizeof(a), "%s/systest-mode-a", dir);
+    snprintf(b, sizeof(b), "%s/systest-mode-b", dir);
+    unlink(a); unlink(b);
+    fd = open(a, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    ok = fd >= 0 && write(fd, "x", 1) == 1 && mode_of(a) == 0644;
+    ok = ok && chmod(a, 0755) == 0 && mode_of(a) == 0755;
+    ok = ok && fchmod(fd, 0600) == 0 && mode_of(a) == 0600;
+    if (fd >= 0) close(fd);
+    errno = 0;
+    ok = ok && chmod("/no/such/file", 0644) < 0 && errno == ENOENT;
+    unlink(a);
+    fd = open(a, O_WRONLY | O_CREAT, 0777);                      /* umask 022 */
+    ok = ok && fd >= 0 && mode_of(a) == 0755;
+    if (fd >= 0) close(fd);
+    unlink(a);
+    fd = open(a, O_WRONLY | O_CREAT, 0);                         /* mode ভুলে বাদ — আগের মতো 0644 */
+    ok = ok && fd >= 0 && mode_of(a) == 0644;
+    if (fd >= 0) close(fd);
+    chmod(a, 0750);
+    pid = fork();
+    if (pid == 0) {
+        execl("/bin/cp", "cp", a, b, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, &st, 0);
+    ok = ok && WIFEXITED(st) && WEXITSTATUS(st) == 0 && mode_of(b) == 0750;
+    unlink(a); unlink(b);
+    snprintf(msg, sizeof(msg), "chmod (%s): chmod, fchmod, open's mode, cp keeps the mode", fs);
+    check(ok, msg);
+}
+
+static void test_phase40i_chmod(void)
+{
+    chmod_on("/tmp", "tmpfs");
+    chmod_on("/home", "ext2");
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -3967,6 +4016,7 @@ static void test_phase40h_filemap(void);
 static void test_phase40h_eventfd(void);
 static void test_phase40h_epoll(void);
 static void test_phase40h_misc(void);
+static void test_phase40i_chmod(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -4507,6 +4557,7 @@ static void test_phase38s(void)
     test_phase40h_eventfd();
     test_phase40h_epoll();
     test_phase40h_misc();
+    test_phase40i_chmod();                       /* ধাপ ৪০ঝ: chmod */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */
