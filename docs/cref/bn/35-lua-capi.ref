@@ -1,0 +1,120 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 35-lua-capi.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry lua_State
+@summary একটা C প্রোগ্রামের ভেতরে Lua script চালানো।
+@desc
+একটা lua_State হলো একটা Lua জগৎ। luaL_newstate এটা বানায়, luaL_openlibs এতে
+স্বাভাবিক লাইব্রেরিগুলো দেয় (string, table, math, io, os ...), lua_close শেষ করে।
+dostring/dofile কোড লোড করে সাথে সাথে চালায়; loadstring/loadfile শুধু compile করে একটা
+ফাংশন হিসেবে stack-এ রাখে (lua_pcall দিয়ে চালান)। ভুল হলে বার্তা থাকে stack-এর ওপরে
+(lua_tostring(L, -1))। যে প্রোগ্রাম ব্যবহারকারীকে Lua-তে সেটিং, plugin বা খেলার নিয়ম
+লিখতে দেয় তারা এভাবে চলে।
+@returns
+dostring/dofile/load*: 0 (LUA_OK) বা ভুলের কোড।
+
+@entry lua_pushnumber
+@summary Lua stack: C আর Lua কীভাবে একে অপরকে মান দেয়।
+@desc
+প্রতিটা মান একটা stack দিয়ে যায়। push* একটা C মান ওপরে রাখে; to* একটা index-এর মান
+পড়ে: নিচ থেকে 1, 2, 3 ..., -1 হলো ওপরেরটা, -2 তার নিচে। getglobal একটা global চলক
+stack-এ রাখে; setglobal ওপরেরটা তুলে একটা global-এ রাখে। gettop হলো মানের সংখ্যা;
+pop(n) n-টা সরায়। lua_type দেয় LUA_TNUMBER, LUA_TSTRING, LUA_TTABLE, LUA_TNIL ...
+@returns
+তালিকার মতো।
+@example
+#include <stdio.h>
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
+
+int main(void)
+{
+    lua_State *L = luaL_newstate();
+    luaL_openlibs(L);
+    lua_pushinteger(L, 21);
+    lua_setglobal(L, "half");                      /* C -> Lua */
+    (void)luaL_dostring(L, "answer = half * 2  name = 'rozOS'");
+    lua_getglobal(L, "answer");                    /* Lua -> C */
+    lua_getglobal(L, "name");
+    printf("answer = %lld, name = %s, stack has %d values\n",
+           (long long)lua_tointeger(L, -2), lua_tostring(L, -1), lua_gettop(L));
+    lua_pop(L, 2);
+    lua_close(L);
+    return 0;
+}
+@end
+
+@entry lua_pcall
+@summary C থেকে Lua ফাংশন ডাকা, আর Lua-কে C-তে লেখা নতুন ফাংশন দেওয়া।
+@desc
+Lua ডাকা: ফাংশনটা রাখুন (lua_getglobal), আর্গুমেন্টগুলো রাখুন, তারপর
+lua_pcall(L, nargs, nresults, 0) - "সুরক্ষিত": ভুল প্রোগ্রাম শেষ না করে stack-এ বার্তাসহ
+একটা ফেরত কোড হিসেবে ফেরে।
+Lua-র জন্য C ফাংশনের টাইপ int f(lua_State *L): luaL_check* দিয়ে আর্গুমেন্ট পড়ুন (ভুল
+টাইপে এরা পরিষ্কার Lua ভুল তোলে), ফলগুলো রাখুন, কয়টা তা ফেরত দিন। lua_register একটাকে
+global বানায়; luaL_newlib { NULL, NULL }-এ শেষ হওয়া { name, function } অ্যারে থেকে
+একটা module সারণি বানায় - luagame-এর `game` সারণি এভাবেই বানানো।
+@returns
+pcall: LUA_OK (0) বা ভুলের কোড।
+@example
+#include <stdio.h>
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
+
+static int c_add(lua_State *L)                     /* Lua: add(a, b) */
+{
+    lua_pushnumber(L, luaL_checknumber(L, 1) + luaL_checknumber(L, 2));
+    return 1;
+}
+
+int main(void)
+{
+    lua_State *L = luaL_newstate();
+    luaL_openlibs(L);
+    lua_register(L, "add", c_add);
+    (void)luaL_dostring(L, "function twice(n) return add(n, n) end");
+    lua_getglobal(L, "twice");
+    lua_pushnumber(L, 21);
+    if (lua_pcall(L, 1, 1, 0) == LUA_OK) printf("twice(21) = %g\n", lua_tonumber(L, -1));
+    lua_pop(L, 1);
+    (void)luaL_dostring(L, "add('x', 1)");               /* ভুল টাইপ: পরিষ্কার ভুল */
+    printf("error: %s\n", lua_tostring(L, -1));
+    lua_close(L);
+    return 0;
+}
+@end
+
+@entry lua_getfield
+@summary C থেকে Lua সারণি বানানো আর পড়া।
+@desc
+newtable একটা ফাঁকা সারণি রাখে। setfield(L, idx, "key") ওপরের মান তুলে idx-এর সারণির
+t.key-তে রাখে; getfield t.key রাখে। geti/seti অ্যারের index দিয়ে একই কাজ করে (Lua
+অ্যারে 1 থেকে শুরু)। lua_next সব জোড়ার ওপর দিয়ে চলে: nil রাখুন, তারপর
+while (lua_next(L, t)) { key -2-তে, value -1-এ; lua_pop(L, 1); }। মনে রাখুন, কিছু
+রাখলে ঋণাত্মক index সরে যায়।
+@returns
+getfield/geti: রাখা মানের টাইপ।
+@example
+#include <stdio.h>
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
+
+int main(void)
+{
+    lua_State *L = luaL_newstate();
+    luaL_openlibs(L);
+    lua_newtable(L);                                  /* settings = {} */
+    lua_pushinteger(L, 640); lua_setfield(L, -2, "width");
+    lua_pushstring(L, "dark"); lua_setfield(L, -2, "theme");
+    lua_setglobal(L, "settings");
+    (void)luaL_dostring(L, "list = { 'a', 'b', 'c' }  print(settings.width, settings.theme)");
+    lua_getglobal(L, "list");
+    lua_geti(L, -1, 2);
+    printf("list has %lld items, list[2] = %s\n", (long long)luaL_len(L, -2), lua_tostring(L, -1));
+    lua_close(L);
+    return 0;
+}
+@end

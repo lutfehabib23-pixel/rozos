@@ -283,6 +283,36 @@ int main(void)
 }
 @end
 
+@entry rozos_tty_raw
+@also tty-raw key-by-key
+@header rozos.h
+@syntax int rozos_tty_raw(int fd, int on);
+@summary Switch a terminal to key-by-key input without echo, and back.
+@desc
+Since phase 38u the terminal collects a line and shows what is typed
+(ICANON and ECHO). Programs that read single keys - a menu, a game, an
+editor - call rozos_tty_raw(0, 1) to turn both off and rozos_tty_raw(0, 0)
+to put the old settings back. Calls may be nested: only the last 0
+restores. It is a short form of tcgetattr / tcsetattr. Always switch
+back before the program ends.
+@returns
+0, or -1 when fd is not a terminal (then nothing changes).
+@see tcgetattr getchar
+@example
+#include <stdio.h>
+#include <rozos.h>
+
+int main(void)
+{
+    if (rozos_tty_raw(0, 1) < 0) { printf("not a terminal\n"); return 0; }
+    printf("press a key: ");
+    fflush(stdout);
+    printf("you pressed %d\n", getchar());
+    rozos_tty_raw(0, 0);                                  /* always restore */
+    return 0;
+}
+@end
+
 @entry rozos_now_ms
 @header rozos.h
 @syntax long rozos_now_ms(void);
@@ -308,10 +338,11 @@ int main(void)
 @end
 
 @entry rozos_netinfo
-@also rozos_netconfig rozos_netinfo-struct ifconfig
+@also rozos_netconfig rozos_netinfo-struct ifconfig rozos_netinfo6 ROZOS_NET6_ADDRS ipv6-info
 @header rozos.h
 @syntax int rozos_netinfo(int index, struct rozos_netinfo *out);
 @syntax int rozos_netconfig(unsigned ip, unsigned mask, unsigned gw, unsigned dns);
+@syntax int rozos_netinfo6(int index, struct rozos_netinfo6 *out);
 @summary Read the network interface's state; set its address (what ifconfig does).
 @desc
 struct rozos_netinfo: name ("eth0"), driver, mac[6], link_up, configured,
@@ -319,6 +350,11 @@ dhcp, ip, netmask, gateway, dns (network byte order - print with
 inet_ntoa), and packet/byte counters. index 0 is the first interface.
 netconfig sets a fixed address (all in network byte order); ip 0 goes
 back to DHCP.
+rozos_netinfo6 (phase 37s) gives the IPv6 side: naddr addresses in
+addr[] (a[16], state ROZOS_IP6_PREFERRED / TENTATIVE / DEPRECATED /
+DUPLICATED, origin ROZOS_IP6_FROM_DHCP6 or 0, valid_s seconds left),
+router[16] if has_router, dns[16] if has_dns, and dhcp6 (the DHCPv6
+step, 0 = off). Print an address with inet_ntop(AF_INET6, ...).
 @returns
 0, or -1 (errno ENODEV: no such interface).
 @see inet_ntop getaddrinfo

@@ -1,0 +1,298 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 33-rozos-libs.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry rozhttp_get
+@summary http:// বা https:// দিয়ে একটা ওয়েব পাতা বা ফাইল নামানো।
+@desc
+body লেখা হয় out_fd-এ (একটা ফাইল, বা পর্দার জন্য 1; -1 = শুধু on_data-তে)। HTTPS
+TLS 1.2 (BearSSL) ব্যবহার করে আর server-এর certificate /etc/ssl/certs.pem-এর সাথে মিলিয়ে
+দেখে। redirect মানা হয় (৫টা পর্যন্ত), chunked উত্তর সামলানো হয়। opts NULL হতে পারে;
+তার ঘরগুলো:
+  header_fd      উত্তরের header এখানে লেখা (-1 কোথাও না)
+  no_body        1 = শুধু header;  no_follow  1 = redirect না মানা
+  max_redirects  0 = 5;  progress 1 = stderr-এ KiB দেখানো;  verbose 1
+  on_data(ctx, data, len), on_data_ctx   body-র প্রতিটা টুকরোয় ডাকা হয়
+ফল r পায় status (200 ...), bytes, content_length (-1 অজানা), redirects, tls,
+final_url, আর error (ব্যর্থ হলে কারণ)। http-get আর rozpkg এর ওপর বানানো।
+@returns
+2xx উত্তরে 0, নইলে -1 (r->error কারণ বলে; থাকলে r->status-এ HTTP অবস্থা)।
+
+@entry rozhttp_tls_available
+@summary https আছে কিনা, কোন TLS লাইব্রেরি, আর কয়টা বিশ্বস্ত certificate authority লোড হয়েছে?
+@desc
+https-এর জন্য লাইব্রেরিটা একটা TLS লাইব্রেরি দিয়ে বানানো থাকতে হয় - 0.30.2 থেকে Mbed TLS
+3.6 (TLS 1.3 আর 1.2), বা `make TLS=bearssl` দিয়ে BearSSL (TLS 1.2) - আর certificate-এর
+তালিকা /etc/ssl/certs.pem। count প্রথমবার জিজ্ঞেস করলে তালিকা লোড করে। tls_library
+লাইব্রেরির নাম দেয়: "Mbed TLS 3.6.8 (TLS 1.3, 1.2)", "BearSSL 0.6 (TLS 1.2)" বা
+"none"।
+@returns
+tls_available: 1 বা 0। trust_anchor_count: কয়টা CA (না থাকলে 0)।
+
+@entry rozhttp_request
+@summary যেকোনো HTTP অনুরোধ: POST/PUT/DELETE/HEAD, একটা body, বাড়তি header, cookie, gzip।
+@desc
+rozhttp_get-এর মতো (0.30.2), একটা struct rozhttp_req দিয়ে (আগে শূন্য করুন; req NULL =
+সাধারণ GET):
+  method        "POST", "PUT", "DELETE", "HEAD" ... (NULL = GET, বা body
+                থাকলে POST)
+  body/body_len মেমোরি থেকে body, বা body_file = একটা ফাইল থেকে
+  content_type  স্বাভাবিক application/x-www-form-urlencoded
+  headers       বাড়তি header লাইন, প্রতিটা "Name: value\r\n"
+  jar           পাঠানো আর রাখা cookie (rozhttp_jar_init দেখুন)
+  compressed    1 = Accept-Encoding gzip, deflate, আর উত্তর খোলা
+301/302/303-এর পরে POST body ছাড়া GET হিসেবে চলে; 307/308 অনুরোধ আবার করে।
+r->tls_version বলে "TLSv1.3" বা "TLSv1.2"; body খোলা হলে r->decoded = 1 (r->bytes =
+খোলা মাপ)।
+@returns
+2xx উত্তরে 0, নইলে -1 আর r->error কারণ বলে।
+
+@entry rozhttp_jar_init
+@summary cookie-র বয়াম: server-এর পাঠানো cookie রাখা আর ফেরত পাঠানো (0.30.2)।
+@desc
+struct rozhttp_req.jar-এ একটা jar রাখুন: উত্তরের প্রতিটা Set-Cookie রাখা হয় (domain, path,
+expires/max-age, secure), আর মেলা cookie পরের অনুরোধের সাথে যায়। অন্য domain-এর cookie
+ফিরিয়ে দেওয়া হয়, মেয়াদ ফুরোনো আর Max-Age=0 মুছে দেয়। load/save curl/wget-এর
+"cookies.txt" ধাঁচ ব্যবহার করে (tab দিয়ে আলাদা, প্রতি লাইনে একটা cookie)। jar->n হলো
+cookie-র সংখ্যা, jar->c[i] প্রতিটা (name, value, domain, path, expires, secure,
+host_only)। set হাতে একটা Set-Cookie মান যোগ করে, যেন url সেটা পাঠিয়েছে।
+@returns
+load: কয়টা cookie পড়া হলো (ফাইল না থাকলে 0), ভুলে -1; save: 0 বা -1; set: 0 বা -1
+(ফিরিয়ে দেওয়া)।
+@example
+#include <stdio.h>
+#include <rozhttp.h>
+
+int main(void)
+{
+    struct rozhttp_jar jar;
+    int i;
+    rozhttp_jar_init(&jar);
+    rozhttp_jar_set(&jar, "https://rozos.org/login", "sid=abc123; Path=/; Max-Age=3600");
+    rozhttp_jar_set(&jar, "https://rozos.org/", "theme=dark; Path=/");
+    rozhttp_jar_set(&jar, "https://rozos.org/", "evil=1; Domain=example.com");   /* ফিরিয়ে দেওয়া */
+    for (i = 0; i < jar.n; i++)
+        printf("%s=%s for %s%s\n", jar.c[i].name, jar.c[i].value, jar.c[i].domain, jar.c[i].path);
+    rozhttp_jar_save(&jar, "/tmp/cookies.txt");
+    rozhttp_jar_free(&jar);
+    return 0;
+}
+@end
+
+@entry rozhttp_sock_open
+@summary ঐচ্ছিক TLS-সহ একটা TCP সংযোগ, যেকোনো লাইন-ভিত্তিক protocol-এর জন্য: IMAP, SMTP, POP3 ... (0.32.0)।
+@desc
+https-এর একই TLS (TLS 1.3 বা 1.2, certificate /etc/ssl/certs.pem-এর কোনো CA-র স্বাক্ষর
+করা আর host-এর জন্য হতে হবে)। tls = 1 সাথে সাথে TLS শুরু করে (port 993, 465, 995);
+tls = 0 সাধারণ TCP - "STARTTLS"-এর জন্য protocol-এর কমান্ড পাঠান, তার OK পড়ুন, তারপর
+rozhttp_sock_starttls ডাকুন (ব্যর্থ হলে সংযোগ শেষ: শুধু rozhttp_sock_close বাকি থাকে)।
+write সব পাঠায়, printf আগে সাজায়। read যা এসেছে তা দেয় (আগে readline-এর বাফার থেকে),
+readline '\n' সহ পর্যন্ত এক লাইন। পড়া সর্বোচ্চ ৩০ সেকেন্ড অপেক্ষা করে। rozhttp_sock_fd
+poll()-এর জন্য; আগে rozhttp_sock_pending দেখুন - ডেটা হয়তো আগেই বাফারে বসে আছে।
+ROZHTTP_VERBOSE পরিবেশ-চলক বসানো থাকলে সংযোগের ধাপগুলো stderr-এ যায়। rozmail (rozpkg)
+এর ওপর বানানো।
+@returns
+open: সংযোগটা, বা NULL (err কারণ বলে); starttls, write, printf: 0 বা -1; read: বাইট,
+0 = server বন্ধ করেছে, -1 = ভুল; readline: লাইনের দৈর্ঘ্য, -1 = ভুল বা বন্ধ;
+tls_version: "TLSv1.3", "TLSv1.2" বা ""।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <rozhttp.h>
+
+/* একটা SMTP server প্রথমে যে লাইন বলে (Gmail: smtp.gmail.com, 465-এ TLS) */
+int main(void)
+{
+    char err[256], line[512];
+    rozhttp_sock *s = rozhttp_sock_open("smtp.gmail.com", 465, 1, err, sizeof(err));
+    if (!s) { printf("no: %s\n", err); return 1; }
+    printf("%s: ", rozhttp_sock_tls_version(s));
+    if (rozhttp_sock_readline(s, line, sizeof(line), err, sizeof(err)) > 0) printf("%s", line);
+    rozhttp_sock_printf(s, "QUIT\r\n");
+    if (rozhttp_sock_readline(s, line, sizeof(line), err, sizeof(err)) > 0) printf("%s", line);
+    rozhttp_sock_close(s);
+    return 0;
+}
+@end
+
+@entry rozhttp_sha256_init
+@summary ডেটার SHA-256 checksum (rozpkg নামানো ফাইল যাচাই করতে যা ব্যবহার করে)।
+@desc
+init, তারপর যত টুকরোয় খুশি ডেটা দিয়ে update (যেমন rozhttp-এর on_data থেকে), তারপর hex
+৬৪টা hex অঙ্ক আর একটা '\0' লেখে।
+@returns
+কিছু না।
+
+@entry rozos.h
+@summary rozOS-এর নিজের system call (POSIX নয়), আর কাঁচা system call।
+@desc
+<rozos.h> শুধু rozOS-এ আছে এমন জিনিসে পৌঁছাতে দেয়: কার্নেল মনিটর, নেটওয়ার্ক interface-এর
+তথ্য, কার্নেল module, USB আর mount-এর তালিকা। __syscall6 নম্বর ধরে যেকোনো system call
+করে (Linux-এর নম্বর, আর ৫০০ থেকে rozOS-এর নিজের); ব্যর্থ হলে errno না বসিয়ে -ERRNO
+দেয় - __syscall_ret সেটাকে -1 + errno-তে বদলায়।
+@returns
+(একটা header)
+@example
+#include <stdio.h>
+#include <rozos.h>
+
+int main(void)
+{
+    long pid = __syscall6(39, 0, 0, 0, 0, 0, 0);          /* 39 = getpid */
+    printf("getpid by number: %s\n", pid > 0 ? "ok" : "failed");
+    return 0;
+}
+@end
+
+@entry rozos_tty_raw
+@summary টার্মিনালকে echo ছাড়া এক-এক কী-র ইনপুটে বদলানো, আর ফেরানো।
+@desc
+ধাপ 38u থেকে টার্মিনাল একটা লাইন জমায় আর যা টাইপ হয় তা দেখায় (ICANON আর ECHO)। যে
+প্রোগ্রাম একটা একটা কী পড়ে - একটা মেনু, খেলা, editor - দুটো বন্ধ করতে
+rozos_tty_raw(0, 1) আর আগের সেটিং ফেরাতে rozos_tty_raw(0, 0) ডাকে। ডাকের ভেতরে ডাক
+চলে: শুধু শেষ 0 ফেরায়। এটা tcgetattr / tcsetattr-এর ছোট রূপ। প্রোগ্রাম শেষের আগে
+সবসময় ফিরিয়ে দিন।
+@returns
+0, বা fd টার্মিনাল না হলে -1 (তখন কিছু বদলায় না)।
+@example
+#include <stdio.h>
+#include <rozos.h>
+
+int main(void)
+{
+    if (rozos_tty_raw(0, 1) < 0) { printf("not a terminal\n"); return 0; }
+    printf("press a key: ");
+    fflush(stdout);
+    printf("you pressed %d\n", getchar());
+    rozos_tty_raw(0, 0);                                  /* সবসময় ফিরিয়ে দেওয়া */
+    return 0;
+}
+@end
+
+@entry rozos_now_ms
+@summary monotonic ঘড়ির মিলিসেকেন্ড (কখনো লাফ দেয় না)।
+@desc
+প্রোগ্রামের ভেতরে সময় মাপার সহজ উপায়; clock_gettime(CLOCK_MONOTONIC)-এর একই ঘড়ি।
+@returns
+মিলিসেকেন্ড।
+
+@entry rozos_netinfo
+@summary নেটওয়ার্ক interface-এর অবস্থা পড়া; তার ঠিকানা বসানো (ifconfig যা করে)।
+@desc
+struct rozos_netinfo: name ("eth0"), driver, mac[6], link_up, configured, dhcp, ip,
+netmask, gateway, dns (network byte order - inet_ntoa দিয়ে ছাপুন), আর packet/byte
+গণক। index 0 হলো প্রথম interface। netconfig একটা নির্দিষ্ট ঠিকানা বসায় (সব network
+byte order-এ); ip 0 আবার DHCP-তে ফেরে।
+rozos_netinfo6 (ধাপ 37s) IPv6-এর দিক দেয়: addr[]-এ naddr-টা ঠিকানা (a[16], state
+ROZOS_IP6_PREFERRED / TENTATIVE / DEPRECATED / DUPLICATED, origin
+ROZOS_IP6_FROM_DHCP6 বা 0, valid_s কত সেকেন্ড বাকি), has_router হলে router[16],
+has_dns হলে dns[16], আর dhcp6 (DHCPv6-এর ধাপ, 0 = বন্ধ)। ঠিকানা ছাপুন
+inet_ntop(AF_INET6, ...) দিয়ে।
+@returns
+0, বা -1 (errno ENODEV: এমন interface নেই)।
+
+@entry rozos_init_module
+@summary কার্নেল module (.ko ফাইল) লোড করা, সরানো আর তালিকা দেখা।
+@desc
+init_module মেমোরিতে পড়া পুরো .ko ফাইল নেয়; কার্নেল সেটা জোড়ে আর চালু করে। module_list
+প্রতি module-এ এক লাইন লেখে (বা kernel_symbols 1 হলে কার্নেলের প্রকাশ করা symbol)।
+insmod, rmmod আর lsmod এগুলো ব্যবহার করে। /lib/modules/hello.ko আর `help modules`
+দেখুন।
+@returns
+0 / কয় বাইট লেখা হলো; ব্যর্থ হলে -1 আর errno।
+
+@entry rozos_mounts
+@summary mount করা ফাইল সিস্টেম আর USB ডিভাইসের তালিকা (mount, lsusb)।
+@desc
+rozos_mounts প্রতি mount-এ এক লাইন লেখে: "device path filesystem kind label" (ধাপ 24d
+যোগ করেছে kind = nvme, sata, usb, rozos-usb বা ram, আর volume label, না থাকলে "-";
+label-এ স্পেস থাকতে পারে)। rozos_usb_list USB ডিভাইসগুলো lsusb যেভাবে দেখায় সেভাবে লেখে।
+@returns
+কয় বাইট লেখা হলো, বা -1।
+
+@entry rozos_diskwrite
+@summary পুরো একটা ডিস্কে লেখার অনুমতি দেওয়া (on = 1) বা নিষেধ করা (on = 0) (ধাপ 24c)।
+@desc
+dev হলো একটা ডিস্ক বা তার একটা partition ("sdb", "/dev/nvmea3")। পুরো ডিস্ক বদলায়; তার
+mount করা partition-গুলো unmount হয়ে আবার mount হয়, যাতে ফাইল সিস্টেমগুলো বদলটা দেখে।
+আসল কম্পিউটারে অন্য OS-এর ডিস্ক শুধু-পড়া হিসেবে শুরু হয়; Settings > Disks-এ একই সুইচ
+আছে। NTFS সবসময় শুধু-পড়া। যে ডিস্কে / আছে সেটা বদলানো যায় না।
+@returns
+0, বা -1 আর errno: EBUSY (তাতে ফাইল খোলা, বা তাতে / আছে), ENODEV (এমন ডিস্ক নেই)।
+
+@entry rozos_proc_list
+@summary চলমান প্রসেসের তালিকা (Settings > Processes যা দেখায়)।
+@desc
+প্রতি প্রসেসে এক লাইন লেখে: "pid ppid state cpu_ms threads mem_kib name"। state হলো
+running, ready, sleeping, blocked, zombie ...; cpu_ms ব্যবহৃত CPU সময়; mem_kib
+প্রোগ্রামে বসানো মেমোরি। লাইনগুলো sscanf দিয়ে পড়ুন। একটা প্রসেস শেষ করতে
+kill(pid, SIGTERM) ব্যবহার করুন। (ধাপ 19f)
+@returns
+কয় বাইট লেখা হলো (লেখা '\0' দিয়ে শেষ), বা -1।
+
+@entry rozos_diskctl
+@summary installer-এর জন্য ডিস্ক (0.31): সব ডিস্ক আর partition-এর তালিকা, partition table আবার পড়া, ext2 বানানো।
+@desc
+op ROZOS_DISK_LIST: buf প্রতিটা ডিস্ক আর partition-এর জন্য একটা struct rozos_diskinfo
+পায় (dev NULL, len = buf-এর মাপ): name ("sdb", "sdb2"), parent (একটা partition-এর
+ডিস্ক), model, sector_size, sector_count, start_lba, part_number (0 = পুরো ডিস্ক),
+part_label ("rozOS root"), part_type, table ("gpt"/"mbr"), removable (USB),
+read_only, offline, is_boot (rozOS এই ডিস্ক থেকে চালু হয়েছে), disk_guid/part_guid
+(GPT, ১৬ বাইট)।
+op ROZOS_DISK_RESCAN: ডিস্ক dev-এর partition table আবার পড়া (/dev/sdX-এ নতুন GPT লেখার
+পরে); তাতে কিছু mount করা থাকলে EBUSY।
+op ROZOS_DISK_MKEXT2: partition dev-এ নতুন খালি ext2, buf = label।
+rozinstall তিনটাই ব্যবহার করে - help rozinstall দেখুন। /dev/sdX-এ লিখলে ডেটা মুছে যায়: শেষ
+দুটোতে খুব সাবধান থাকুন।
+@returns
+LIST: কয়টা ঘর; বাকিগুলো 0। ভুলে -1 আর errno।
+
+@entry rozos_sysstat
+@summary এক ডাকে পুরো সিস্টেমের সংখ্যা: কোর, মেমোরি, হার (Settings > Performance)।
+@desc
+st ভরে (ধাপ 20c): ncpu আর online কোর, smp_mode (0 এক কোর, 1 সব কোর, 2 smpidle,
+3 nosmp), uptime_ms, বাইটে মেমোরি (mem_total, mem_free, mem_heap = কার্নেলের নিজের,
+mem_cache = ডিস্কের cache, mem_dirty = এখনো লেখা বাকি), nproc, nthread, nuser_thread,
+আর চালুর পর থেকে গণক: switches, syscalls, interrupts, বাইটে disk_read/disk_write আর
+net_rx/net_tx, wakeups (20d), ap_syscalls (20f)। প্রতি কোরে: cpu_busy_ms[i],
+cpu_idle_ms[i], cpu_wait_ms[i] (অপেক্ষা আবার যাচাই করতে কাটানো ব্যস্ত সময়)।
+সব গণক শুধু বাড়ে: "প্রতি সেকেন্ড" পেতে দুবার পড়ে বিয়োগ করুন, আর "% ব্যস্ত" = busy /
+(busy + idle)।
+@returns
+কয় বাইট ভরা হলো, বা -1 (0.29.2-এর আগের কার্নেলে errno ENOSYS)।
+
+@entry rozos_kcmd
+@summary শুধু-পড়ার একটা kmon কমান্ড চালিয়ে তার লেখা পাওয়া (dmesg আর rozlog যা ব্যবহার করে)।
+@desc
+cmd হলো এমন kmon কমান্ড যা শুধু পড়ে, যেমন "bootlog", "usbstat", "nic", "cpus", "ps",
+"mem"। তার আউটপুট (kmon যেভাবে ছাপত) buf-এ রাখা হয়, '\0' দিয়ে শেষ। কিছু বদলায় এমন
+কমান্ড ফিরিয়ে দেওয়া হয়। (ধাপ 27a-2)
+@returns
+কয় বাইট লেখা হলো, বা -1 (অনুমতি নেই এমন কমান্ডে errno EINVAL)।
+
+@entry rozos_kmon
+@summary একটা প্রোগ্রাম থেকে কার্নেল মনিটর (kmon) খোলা।
+@desc
+কার্নেল মনিটর কার্নেলের সারণি ছাপে (মেমোরি, প্রসেস, ডিস্ক ...); "exit" টাইপ করলে
+প্রোগ্রামে ফেরে। শুধু লেখার কনসোলে। kmon কমান্ড এটা ডাকে।
+@returns
+exit-এর পরে 0, ব্যর্থ হলে -1।
+
+@entry cref_load
+@summary নিজের প্রোগ্রাম থেকে এই C reference পড়া (cref, crefview আর editor-গুলো এটা ব্যবহার করে)।
+@desc
+পাতাগুলো /usr/share/cref-এর .ref লেখার ফাইল (সোর্স: docs/cref), entry, also, header,
+syntax, summary, desc, returns, see, check, input আর example ... end ঘর দিয়ে বানানো,
+প্রতিটা শুরুতে একটা at-চিহ্ন দিয়ে লেখা (সেখানকার যেকোনো ফাইল দেখুন)। cref_load সবগুলো
+পড়ে; cref_find একটা নাম খোঁজে (@also নামগুলোও); cref_search একটা শব্দ থাকা পাতা খোঁজে;
+cref_format পড়ার মতো পাতার লেখা বানায় (free করুন); cref_headers header-গুলোর তালিকা
+দেয়। cref_is_cpp বলে একটা পাতা C++ কিনা (header "c++" বা iostream-এর মতো একটা C++
+লাইব্রেরি; তার উদাহরণে g++ আর .cpp নাম লাগে)। একটা cref_entry-তে আছে name, also,
+header, syntax, summary, desc, returns, see, example, check, input, file। নিজের পাতা
+যোগ করা যায়: /usr/share/cref-এ একটা নতুন .ref ফাইল।
+বাংলা (ধাপ 40j): /usr/share/cref/bn-এ অনেক পাতার বাংলা লেখা আছে; cref_load সেগুলো
+ইংরেজির সাথে জোড়ে। cref_set_lang(1) summary, desc, returns আর example বাংলায় বদলায়, যে
+পাতায় সেগুলো আছে (cref_has_bn); cref_set_lang(0) ফেরায়; cref_bn_count বলে কয়টা পাতার
+বাংলা আছে। শুরুর মান আসে CREF_LANG=bn/en বা ~/.config/cref.conf থেকে, যা cref_save_lang
+লেখে।
+@returns
+load: কয়টা পাতা, বা -1। find: পাতাটা বা NULL। search/headers: গোনা।

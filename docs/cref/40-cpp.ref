@@ -623,7 +623,7 @@ std::thread starts a function (often a lambda) in a new thread; join()
 waits for it. Threads that change the same data must take turns: a
 std::mutex, held by a std::lock_guard for the length of a block, makes
 sure only one thread is inside. Build with:  g++ prog.cpp -o prog -pthread
-(Code adds -pthread by itself). rozOS runs threads on one CPU for now.
+(Code adds -pthread by itself). rozOS spreads the threads over all CPU cores.
 @see lambda pthread_create pthread_mutex_lock
 @example
 #include <iostream>

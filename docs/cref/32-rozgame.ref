@@ -1023,6 +1023,7 @@ game_sprite_find gives an action's number, or -1.
 @returns
 The character, or NULL (the reason goes to stderr).
 @see game_sprite_draw game_sheet_load
+@check compile
 @example
 #include <stdio.h>
 #include <rozgame.h>
@@ -1067,6 +1068,7 @@ Code: File > New fighter game.
 @returns
 play: 0, or -1 if the action does not exist. boxes: how many.
 @see game_sprite_load game_rect_overlap
+@check compile
 @example
 #include <stdio.h>
 #include <rozgame.h>

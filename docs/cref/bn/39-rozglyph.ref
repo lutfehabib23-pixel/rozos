@@ -1,0 +1,213 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 39-rozglyph.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry rozglyph
+@summary আধুনিক চেহারার rozOS প্রোগ্রাম কীভাবে বানাবেন (গোল কোণ, কাচ, ছায়া, মসৃণ আইকন)।
+@desc
+সাধারণ librozgfx আকৃতির (gfx_line, gfx_circle, gfx_fill_rect) কিনারা শক্ত, খাঁজকাটা।
+আধুনিক প্রোগ্রামের জন্য (Mail, Settings, Files, rozVoice-এর মতো):
+1. রঙ শুধু theme থেকে: t = ui_theme_get() - t->window_bg, t->text,
+   t->text_dim, t->face, t->face_hover, t->accent, t->select, t->field।
+   t->radius > 0 মানে আধুনিক theme (গোল কোণ); t->flat = 3D নেই।
+   কখনো নির্দিষ্ট সাদা লেখা নয়: একটা light theme-ও আছে।
+2. মসৃণ আকৃতি: ug_fill_rrect (card, বোতাম, chip), ug_stroke_rrect
+   (কিনারা), ug_fill_circle (avatar, বিন্দু, toggle-এর গুটি) - কিনারার প্রতিটা
+   পিক্সেল শুধু আকৃতির ঢাকা অংশটুকু পায়, তাই যেকোনো মাপে বাঁক মসৃণ।
+   gfx_fill_round_rect / gfx_round_rect-ও গোল করে, কিন্তু মসৃণ না করে।
+3. গভীরতা: card, popup আর dialog-এর নিচে ug_shadow (নরম ঝাপসা ছায়া)।
+4. কাচ (Acrylic, "Mica"): ug_acrylic প্যানেলের পেছনের ছবি ঝাপসা করে রঙ মেশায় -
+   Windows 11-এর মেনুর ঘষা-কাচের চেহারা। এটা আঁকুন, তারপর একটা সরু
+   কিনারা (ug_stroke_rrect) আর ওপরে আপনার জিনিস।
+   আধা-স্বচ্ছ রঙ: gfx_fill_rect_alpha বা gfx_blend_pixel-এর সাথে
+   GFX_RGBA(r,g,b,a); ug_mix(a, b, pct) theme-এর দুটো রঙ মেশায় (hover-এর ছোঁয়া)।
+5. আইকন: ug_glyph যেকোনো মাপ আর রঙে সরু রেখার আইকন আঁকে (Fluent ধাঁচ) -
+   UG_SAVE, UG_COPY, UG_SEARCH, UG_SETTINGS ... ; ui_draw_icon প্রোগ্রাম আর
+   ফাইলের ধরনের ছবির আইকন আঁকে।
+6. লেখা: gfx_font_system(0, px) যেকোনো মাপে সিস্টেম ফন্ট দেয় (Settings-এ বাছাই
+   করাটা), মসৃণ (FreeType); প্রতি মাপে একটা ফন্ট রাখুন, একবারই বানানো।
+   gfx_font_ui() সাধারণ UI ফন্ট, gfx_text(s, NULL, ...) এটা ব্যবহার করে।
+7. মেনু: ui_popup_menu আগে থেকেই Windows 11-এর মতো দেখায় (কাচ, লেখা থেকে আইকন,
+   shortcut, উপ-মেনু); নিজে আঁকলে ug_menu_*।
+8. শুধু যা বদলায় তা আবার আঁকুন: কিছু ঘটলে ui_run আবার আঁকে; চলচ্ছবির জন্য
+   u->tick_ms।
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+/* একটা আধুনিক card: নরম ছায়া, গোল মসৃণ কোণ, রেখার আইকন, accent বোতাম */
+int main(void)
+{
+    ui_ctx ui;
+    gfx_font *big;
+    if (gfx_init_window("Modern card", 420, 260) < 0) return 1;
+    ui_init(&ui);
+    big = gfx_font_system(0, 20);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        int hover;
+        gfx_clear(ui.s, t->window_bg);
+        ug_shadow(ui.s, 30, 30, 360, 180, 12, 16, 60);                 /* গভীরতা */
+        ug_fill_rrect(ui.s, 30, 30, 360, 180, 12, t->field);            /* card-টা */
+        ug_stroke_rrect(ui.s, 30, 30, 360, 180, 12, ug_mix(t->field, t->text, 12));
+        ug_glyph(ui.s, UG_DOWNLOAD, 50, 50, 32, t->accent);             /* রেখার আইকন */
+        gfx_text(ui.s, big ? big : NULL, 96, 54, "Updates ready", t->field_text);
+        gfx_text(ui.s, NULL, 96, 84, "3 packages can be updated.", t->text_dim);
+        hover = ui_hover(&ui, 250, 150, 120, 36);
+        ug_fill_rrect(ui.s, 250, 150, 120, 36, 6, hover ? ug_mix(t->accent, 0xFFFFFFFF, 15) : t->accent);
+        ui_label_center(ui.s, 250, 150, 120, 36, "Update", 0xFFFFFFFF);
+        if (ui_clicked(&ui, 250, 150, 120, 36)) ui_msgbox("Card", "Updating...", UI_MB_OK);
+    }
+    if (big) gfx_font_free(big);
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_fill_rrect
+@summary মসৃণ (anti-aliased) গোল কোণের আয়তক্ষেত্র আর বৃত্ত; দুটো রঙ মেশানো।
+@desc
+ug_fill_rrect r ব্যাসার্ধের কোণসহ একটা আয়তক্ষেত্র ভরে (r 0 = চৌকো); ug_stroke_rrect তার
+১-পিক্সেলের কিনারা আঁকে; ug_fill_circle একটা চাকতি (কেন্দ্র আর ব্যাসার্ধ ভগ্নাংশ হতে
+পারে - ছোট বিন্দু আর toggle-এর গুটির জন্য)। কিনারার প্রতিটা পিক্সেল আকৃতি তার কতটা ঢাকে
+সেই অনুযায়ী মেশানো হয় (signed distance), তাই খাঁজকাটা ধাপ থাকে না। alpha 0 রঙ পুরো
+গাঢ় ধরা হয়; GFX_RGBA(r,g,b,128) আধা স্বচ্ছ।
+ug_mix(a, b, pct) a থেকে b-এর দিকে pct% গিয়ে যে রঙ পাওয়া যায় তা দেয় - theme-এর রঙের
+hover আর চাপা ছায়ার জন্য (ug_mix(t->face, t->text, 10))।
+@returns
+ug_mix: মেশানো রঙ।
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+int main(void)
+{
+    ui_ctx ui;
+    int on = 1;
+    if (gfx_init_window("Toggle", 240, 120) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        gfx_clear(ui.s, t->window_bg);
+        /* Windows 11-এর একটা toggle সুইচ */
+        ug_fill_rrect(ui.s, 40, 44, 44, 22, 11, on ? t->accent : ug_mix(t->window_bg, t->text, 25));
+        ug_fill_circle(ui.s, on ? 73.0f : 51.0f, 55.0f, 7.0f, 0xFFFFFFFF);
+        gfx_text(ui.s, NULL, 96, 47, on ? "On" : "Off", t->text);
+        if (ui_clicked(&ui, 40, 44, 44, 22)) on = !on;
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_shadow
+@summary গোল কোণের বাক্সের চারপাশে নরম ছায়া - card, popup আর dialog-কে ভাসিয়ে তোলে।
+@desc
+r কোণের ব্যাসার্ধসহ বাক্স (x, y, w, h)-এর জন্য একটা ঝাপসা গাঢ় ছায়া আঁকে: blur = কতদূর
+মিলিয়ে যায় (পিক্সেল, 8..20 ভালো দেখায়), alpha = কতটা গাঢ় (0..255, নরম চেহারার জন্য
+40..80)। আগে ছায়া আঁকুন, তারপর ওপরে বাক্স (ug_fill_rrect)। ছায়া বাক্সের বাইরে blur
+পিক্সেল পর্যন্ত যায় - তার জায়গা রাখুন (আর ওই এলাকাও আবার আঁকুন)।
+@returns
+কিছু না।
+
+@entry ug_acrylic
+@summary কাচের (Acrylic) effect: প্যানেলের পেছনে যা আছে তার খুব ঝাপসা, রঙ মেশানো কপি।
+@desc
+src-এর অংশ (x, y, w, h) নেয় - আপনার প্যানেলের পেছনে যা আছে, সাধারণত প্যানেল আঁকার আগে
+নিজের জানালার surface u->s - খুব ঝাপসা করে আর tint-এর সাথে মেশায় (tint_pct %, পড়া
+যায় এমন প্যানেলের জন্য 60..80; theme-এর রঙ t->window_bg বা t->face ব্যবহার করুন)।
+w x h-এর একটা নতুন surface দেয়: প্যানেল যেখানে যাবে সেখানে blit (gfx_blit) করুন,
+তারপর একটা সরু কিনারা আর ওপরে আপনার জিনিস আঁকুন; gfx_surface_free দিয়ে মুক্ত করুন (বা
+পেছন না বদলানো পর্যন্ত রেখে দিন - ঝাপসা করতে সময় লাগে, বড় এলাকায় প্রতি ফ্রেমে একটা
+বানাবেন না)। মেমোরি না থাকলে NULL।
+rozwm তার মেনু আর start মেনু এভাবেই আঁকে।
+@returns
+একটা নতুন surface, বা NULL।
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+/* রঙিন পেছনের ওপর একটা কাচের প্যানেল */
+int main(void)
+{
+    ui_ctx ui;
+    if (gfx_init_window("Glass", 360, 240) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        gfx_surface *glass;
+        int i;
+        for (i = 0; i < 12; i++)                       /* ঝাপসা করার মতো কিছু পেছনের ছবি */
+            gfx_fill_rect(ui.s, i * 30, 0, 30, ui.h, GFX_RGB(40 + i * 17, 90, 200 - i * 12));
+        ug_shadow(ui.s, 60, 50, 240, 140, 8, 14, 70);
+        glass = ug_acrylic(ui.s, 60, 50, 240, 140, t->window_bg, 70);
+        if (glass) {
+            gfx_blit(ui.s, 60, 50, glass, 0, 0, glass->w, glass->h);
+            gfx_surface_free(glass);
+        }
+        ug_stroke_rrect(ui.s, 60, 50, 240, 140, 8, ug_mix(t->window_bg, t->text, 18));
+        ui_label_center(ui.s, 60, 50, 240, 140, "Acrylic glass", t->text);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_glyph
+@summary যেকোনো মাপ আর রঙে সরু, মসৃণ রেখার আইকন (Windows 11 / Fluent ধাঁচ)।
+@desc
+ug_glyph আইকন id (UG_SAVE, UG_COPY, UG_SEARCH, UG_SETTINGS, UG_FOLDER, UG_DELETE,
+UG_UNDO, UG_PLAY, UG_DOWNLOAD, UG_MIC ... - ওপরের তালিকা দেখুন) আঁকে, ওপর-বাঁ
+(x, y)-তে, size x size পিক্সেল (16, 20, 24, 32 ... সবই ঝকঝকে: আইকনগুলো পিক্সেল ধরে মাপা
+রেখা, বাঁক আর বৃত্ত), c রঙে - t->text, বা চালুটার জন্য t->accent ব্যবহার করুন।
+ug_wifi Wi-Fi-র পাখা আঁকে, level 0..4 দাগ c_on-এ, বাকিগুলো c_off-এ। ug_speaker একটা
+স্পিকার আঁকে: level -1 = শব্দ বন্ধ (c_mute-এ একটা ক্রস), 0 = ঢেউ নেই, 1..3 ঢেউ।
+ug_glyph_for_label মেনুর লেখার জন্য একটা আইকন বাছে ("New", "Copy", "Paste",
+"Settings...", "Delete" ...), কোনোটা না চিনলে UG_NONE।
+@returns
+ug_glyph_for_label: একটা আইকন id বা UG_NONE।
+@example
+#include <rozui.h>
+#include <rozglyph.h>
+
+int main(void)
+{
+    static const int ids[] = { UG_SAVE, UG_COPY, UG_PASTE, UG_SEARCH, UG_SETTINGS, UG_DELETE, UG_UNDO, UG_PLAY };
+    ui_ctx ui;
+    if (gfx_init_window("Line icons", 420, 140) < 0) return 1;
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        const struct ui_theme *t = ui_theme_get();
+        int i;
+        gfx_clear(ui.s, t->window_bg);
+        for (i = 0; i < 8; i++) {
+            ug_glyph(ui.s, ids[i], 20 + i * 48, 20, 24, t->text);       /* ২৪ px */
+            ug_glyph(ui.s, ids[i], 24 + i * 48, 70, 16, t->accent);     /* ১৬ px */
+        }
+        ug_wifi(ui.s, 20, 100, 20, 3, t->text, t->text_dim);
+        ug_speaker(ui.s, 60, 100, 20, 2, t->text, t->accent);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ug_menu_frame
+@summary নিজের Windows 11-ধাঁচের মেনু বা flyout আঁকা (কাচ, ছায়া, আইকনসহ সারি)।
+@desc
+বেশিরভাগ প্রোগ্রাম শুধু ui_popup_menu ডাকে, যা এগুলো ব্যবহার করে। নিজে মেনু বা flyout
+আঁকতে:
+1. মাপ: UG_MENU_ROW (32) পিক্সেলের সারি, ভাগের রেখা UG_MENU_SEP (9),
+   চারপাশে UG_MENU_PAD (5), কোণ UG_MENU_R (8); চওড়া = সবচেয়ে বড়
+   ug_menu_width(label, shortcut, submenu) + 2 * UG_MENU_PAD।
+2. acr = ug_menu_acrylic(screen, x, y, w, h) - পেছনে যা আছে তার কাচ
+   (NULL = সাধারণ পেছন); মেনু বন্ধ হলে gfx_surface_free দিয়ে মুক্ত করুন।
+3. ug_menu_frame(s, x, y, w, h, acr): ছায়া (বাইরে UG_MENU_SHADOW পিক্সেল
+   - ওই এলাকাও আবার আঁকুন), কাচ, গোল কিনারা।
+4. প্রতিটা সারিতে ug_menu_row(s, x + UG_MENU_PAD, row_y, w - 2*UG_MENU_PAD,
+   label, shortcut, hover, disabled, submenu, glyph) - glyph -2 = লেখা থেকে
+   আইকন বাছা (ug_glyph_for_label), UG_NONE = নেই; submenu ">" আঁকে।
+   ug_menu_sep একটা ভাগের রেখা আঁকে।
+ug_menu_colors এখনকার theme থেকে struct ug_menu_colors { bg, border, hover, text, dim,
+hover_text, tint_pct } ভরে।
+@returns
+ug_menu_acrylic: একটা নতুন surface বা NULL; ug_menu_width: পিক্সেল।

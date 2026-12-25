@@ -35,7 +35,10 @@ Many pages also come in Bangla, for students who read Bangla more easily:
 the C language, <stdio.h>, <stdlib.h>, <string.h>, <ctype.h>, <math.h>
 and <time.h> (215 pages); since phase 40k also every POSIX page
 (unistd, files, processes and signals, threads, network, terminal and
-text, wide characters, users/log/dlopen/search: 356 pages in all).
+text, wide characters, users/log/dlopen/search: 356 pages in all);
+since phase 40l every page: the rozOS libraries (rozgfx, rozui,
+rozgame, rozhttp, rozos.h, rozlock, rozglyph), Lua, zlib, SQLite and
+the C++ pages too - 505 of 505.
 The explanation, "returns" and the comments in the example are Bangla; function names, types and the code stay English,
 so the example still compiles. Pages without a Bangla text stay English.
   crefview / Code panel   the "EN"/"বা" icon shows the language of the

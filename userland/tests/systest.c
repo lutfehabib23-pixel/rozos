@@ -3878,6 +3878,22 @@ static void test_phase40k_cref_bn(void)
     check(ok, "cref bn: POSIX pages (files, processes, threads, network, text, wide, misc) in Bangla");
 }
 
+/* ধাপ ৪০ঠ: সব পাতার বাংলা (rozgfx … C++), নতুন পাতা ui_caption / rozos_tty_raw */
+static void test_phase40l_cref_bn(void)
+{
+    static const char *const names[] = { "gfx_init", "ui_caption", "ui_assoc_get", "ui_disk_name",
+                                         "game_run", "rozos_tty_raw", "lua_pcall", "sqlite3_open",
+                                         "ug_acrylic", "cpp-hello", "std::vector", NULL };
+    int i, ok;
+    if (cref_load(NULL) <= 0) { check(0, "cref bn all: cref_load"); return; }
+    ok = cref_bn_count() == cref_count();
+    for (i = 0; names[i]; i++) ok = ok && cref_has_bn(cref_find(names[i]));
+    ok = ok && cref_find("gfx_custom_title") == cref_find("gfx_init") &&
+         cref_find("ui_recent_add") == cref_find("ui_filedlg") &&
+         cref_find("rozos_netinfo6") == cref_find("rozos_netinfo");
+    check(ok, "cref bn: every page has Bangla; new pages for the missing rozgfx/rozui/rozos.h functions");
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -4160,6 +4176,7 @@ static void test_phase40j_cref_bn(void);
 static void test_phase40j_fionbio(void);
 static void test_phase40j_fopen_threads(void);
 static void test_phase40k_cref_bn(void);
+static void test_phase40l_cref_bn(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -4705,6 +4722,7 @@ static void test_phase38s(void)
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();
     test_phase40k_cref_bn();                     /* ধাপ ৪০ট */
+    test_phase40l_cref_bn();                     /* ধাপ ৪০ঠ */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

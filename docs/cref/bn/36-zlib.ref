@@ -1,0 +1,40 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 36-zlib.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry compress
+@summary এক ডাকে পুরো একটা বাফার চাপা (compress) বা খোলা।
+@desc
+compressBound বলে dest সর্বোচ্চ কত বড় হতে হবে। ডাকার আগে *destLen-এ dest-এর মাপ দিন;
+পরে তাতে আসল মাপ থাকে। level 0-9 (Z_BEST_COMPRESSION = 9; compress 6 ব্যবহার করে)।
+uncompress-কে যথেষ্ট বড় আউটপুটের মাপ জানতে হয় - মূল মাপটা ডেটার পাশে রেখে দিন।
+@returns
+Z_OK (0), Z_MEM_ERROR, Z_BUF_ERROR (dest খুব ছোট) বা Z_DATA_ERROR।
+
+@entry gzopen
+@summary .gz ফাইল প্রায় stdio ফাইলের মতো পড়া আর লেখা।
+@desc
+"wb" দিয়ে gzopen একটা gzip ফাইল লেখে (স্তরের জন্য একটা অঙ্ক যোগ করুন, "wb9"); "rb"
+একটা পড়ে (সাধারণ, না-চাপা ফাইলও)। বাকিটা fwrite, fread, fprintf, fgets, fputs-এর মতো
+চলে। gzclose শেষ করে বন্ধ করে - ডাকতেই হবে, নইলে ফাইল অসম্পূর্ণ থাকে। ফলটা gunzip দিয়ে
+খোলে।
+@returns
+gzopen: একটা handle বা NULL। gzread/gzwrite: বাইট (শেষে 0, ভুলে -1)।
+
+@entry deflate
+@summary ডেটা টুকরো টুকরো করে চাপা বা খোলা (stream)।
+@desc
+এক বাফারে ধরে না এমন বা সময় নিয়ে আসা ডেটার জন্য। একটা z_stream শূন্য করুন, init করুন,
+তারপর বারবার next_in/avail_in (ইনপুট) আর next_out/avail_out (আউটপুটের জায়গা)
+বসিয়ে deflate (flush Z_NO_FLUSH, আর শেষ টুকরোয় Z_FINISH) বা inflate ডাকুন। আউটপুটের
+জায়গা ফুরোলে avail_out বাইট নিয়ে আবার ডাকুন। Z_STREAM_END দিলে শেষ; তারপর End stream
+মুক্ত করে।
+@returns
+Z_OK, Z_STREAM_END (শেষ), Z_BUF_ERROR (এগোনো সম্ভব নয়), বা একটা ভুল।
+
+@entry crc32
+@summary checksum: নষ্ট বা বদলানো ডেটা ধরা।
+@desc
+crc32(0, NULL, 0) (বা adler32(0L, NULL, 0) = 1) দিয়ে শুরু করুন আর যত টুকরোয় খুশি ডেটা
+দিন, আগের মান আবার দিয়ে। CRC-32 হলো gzip, ZIP আর PNG-এর ব্যবহার করা checksum।
+@returns
+নতুন checksum।

@@ -1,0 +1,388 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 30-rozgfx.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry rozgfx
+@summary rozOS-এর গ্রাফিক্স লাইব্রেরি: আকৃতি, ছবি আর লেখা আঁকা, কী আর মাউস পড়া।
+@desc
+প্রতিটা গ্রাফিক্স প্রোগ্রামের ধাঁচ:
+  gfx_init()        পর্দা খোলা (ডেস্কটপ চললে একটা জানালা, নইলে
+                    পুরো পর্দা - একই কোড দুটোতেই চলে)
+  gfx_screen()      আঁকার জায়গা (একটা back buffer)
+  আঁকা ...          gfx_clear, gfx_fill_rect, gfx_text, gfx_blit ...
+  gfx_present()     যা আঁকলেন তা দেখানো
+  ঘটনা             লুপে gfx_wait_event / gfx_poll_event
+  gfx_quit()        পর্দা ফিরিয়ে দেওয়া
+রঙ হলো 0xAARRGGBB সংখ্যা - GFX_RGB(r, g, b) দিয়ে লিখুন। surface-এর (বা তার clip
+আয়তক্ষেত্রের) বাইরে আঁকা শুধু কেটে বাদ যায়। খেলার জন্য librozgame (<rozgame.h>) এর
+ওপরে game loop, যুক্তিসঙ্গত মাপ (logical resolution), sprite আর আরও যোগ করে। বোতাম
+আর মেনুওয়ালা জানালার জন্য rozui ব্যবহার করুন।
+@returns
+(একটা লাইব্রেরি)
+
+@entry gfx_init
+@summary আঁকার জন্য পর্দা বা একটা জানালা খোলা (আর বন্ধ করা)।
+@desc
+ডেস্কটপ চললে gfx_init একটা জানালা খোলে (gfx_init_window দিয়ে শিরোনাম আর মাপ দেওয়া যায়;
+0 দিলে মাপ নিজে বাছে)। ডেস্কটপ না থাকলে প্রোগ্রাম gfx_quit পর্যন্ত পুরো পর্দা
+(/dev/fb0) নেয় - পরে লেখার কনসোল ফিরে আসে, প্রোগ্রাম ভেঙে পড়লেও। gfx_init_fullscreen
+সবসময় পুরো পর্দা নেয় (rozwm নিজে এটা ব্যবহার করে)। কোন অবস্থায় আছেন তা gfx_windowed
+বলে। gfx_set_title জানালার শিরোনাম বদলায়।
+gfx_set_size ডেস্কটপের কাছে জানালার নতুন মাপ চায় (rozOS 0.32.3 থেকে, যেমন এমন
+ভিডিও প্লেয়ার যে ভিডিওর মাপ পরে জানে); ডেস্কটপ সেটা পর্দায় আঁটিয়ে আসল মাপসহ
+GFX_EV_RESIZE পাঠায়।
+নিজের শিরোনাম-ফিতা (ধাপ 38j, Files আর Notepad-এর মতো, যেখানে ট্যাব ফিতার ভেতরে):
+gfx_custom_title(1) ডেস্কটপকে শিরোনাম-ফিতা আঁকতে মানা করে - জানালা ফিতার সমান উঁচু
+বাড়ে (GFX_EV_RESIZE আসে) আর প্রোগ্রাম নিজেরটা আঁকে, সাধারণত ui_caption দিয়ে।
+gfx_window_action ডেস্কটপকে জানালায় কিছু করতে বলে: GFX_WA_MOVE (মাউসের বোতাম চাপা
+অবস্থায় জানালা সরানো শুরু), GFX_WA_MIN, GFX_WA_MAX (বড় করা, বা আগের মাপে ফেরা) বা
+GFX_WA_CLOSE ([X]-এর মতো: GFX_EV_CLOSE আসে)। gfx_window_maximized বলে জানালা এখন
+বড় করা কিনা (ঠিক বোতামটা আঁকার জন্য)।
+@returns
+init: 0, বা -1 (frame buffer নেই; errno বসানো)। gfx_windowed: 1 বা 0।
+gfx_set_size: 0 (চাওয়া হলো), -1 (জানালায় নেই)। gfx_custom_title আর
+gfx_window_action: 0, বা জানালায় না থাকলে -1। gfx_window_maximized: 1 বা 0।
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_event ev;
+    if (gfx_init_window("Size", 320, 120) < 0) { perror("gfx_init"); return 1; }
+    printf("%s, %d x %d\n", gfx_windowed() ? "in a window" : "full screen", gfx_width(), gfx_height());
+    gfx_clear(gfx_screen(), GFX_GRAY);
+    gfx_present();
+    gfx_wait_event(&ev, 3000);                  /* সর্বোচ্চ ৩ সেকেন্ড */
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry gfx_screen
+@summary পর্দা/জানালার আঁকার জায়গা, আর সেটা দেখানো।
+@desc
+সরাসরি দেখা যায় এমন পর্দায় কখনো আঁকেন না: gfx_screen একটা back buffer দেয়, আর
+gfx_present সেটা এক ধাক্কায় পর্দায় কপি করে, তাই কিছু কাঁপে (flicker) না।
+gfx_present_rect শুধু একটা আয়তক্ষেত্র কপি করে - অল্প অংশ বদলালে দ্রুত।
+gfx_width/gfx_height এখনকার মাপ দেয় (GFX_EV_RESIZE-এর পরে বদলায়)।
+gfx_present_serial (0.36.13+) গোনে gfx_present / gfx_present_rect কতবার ডাকা হলো -
+দুটো মান তুলনা করে জানা যায় মাঝে কিছু দেখানো হয়েছে কিনা (librozui এটা দিয়ে জানালার
+শুধু বদলানো অংশ দেখায়)।
+@returns
+surface-টা; মাপ, পিক্সেলে।
+
+@entry gfx_surface
+@summary মেমোরিতে একটা ছবি, যার ওপর আঁকা যায়।
+@desc
+পিক্সেল (x, y) হলো s->px[y * s->stride + x], একটা 0xAARRGGBB সংখ্যা। surface_new
+একটা কালো, পুরো স্বচ্ছ (alpha 0) surface বানায়; surface_wrap আপনার আগে থেকে থাকা
+মেমোরি ব্যবহার করে (surface_free সেটা মুক্ত করে না)। পর্দার বাইরে surface-এ আঁকুন,
+তারপর gfx_blit দিয়ে পর্দায় কপি করুন। লোড করা ছবিও (gfx_load_image) surface। এর
+কোনোটার জন্যই পর্দা লাগে না।
+@returns
+একটা surface, বা NULL (মেমোরি শেষ)।
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_surface *s = gfx_surface_new(64, 32);
+    if (!s) return 1;
+    gfx_clear(s, GFX_RGB(10, 20, 30));
+    s->px[5 * s->stride + 7] = GFX_RED;                 /* সরাসরি পিক্সেলে হাত */
+    printf("%d x %d, pixel (7,5) = %08x\n", s->w, s->h, (unsigned)gfx_get_pixel(s, 7, 5));
+    gfx_surface_free(s);
+    return 0;
+}
+@end
+
+@entry GFX_RGB
+@summary লাল, সবুজ, নীল (0-255) থেকে রঙ বানানো, আর আবার আলাদা করা।
+@desc
+রঙ হলো 0xAARRGGBB। alpha (A) কাজে লাগে শুধু *_alpha ফাংশন, gfx_blend_pixel আর
+TrueType লেখায়: 255 পুরো গাঢ়, 0 অদৃশ্য। তৈরি রঙ: GFX_BLACK, GFX_WHITE, GFX_RED,
+GFX_GREEN, GFX_BLUE, GFX_YELLOW, GFX_GRAY।
+@returns
+(macro)
+
+@entry gfx_set_clip
+@summary একটা surface-এ আঁকা একটা আয়তক্ষেত্রে সীমিত রাখা।
+@desc
+set_clip-এর পরে প্রতিটা আঁকার ফাংশন আয়তক্ষেত্রের বাইরের পিক্সেল ছোঁয় না - স্ক্রল করা
+প্যানেল বা status bar-এ কাজে লাগে। reset_clip আবার পুরো surface-এ আঁকতে দেয়।
+@returns
+কিছু না।
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_surface *s = gfx_surface_new(100, 100);
+    gfx_set_clip(s, 10, 10, 20, 20);
+    gfx_fill_rect(s, 0, 0, 100, 100, GFX_WHITE);        /* শুধু ২০ x ২০ রঙ পায় */
+    gfx_reset_clip(s);
+    printf("(15,15) %s, (50,50) %s\n", gfx_get_pixel(s, 15, 15) ? "white" : "black",
+           gfx_get_pixel(s, 50, 50) ? "white" : "black");
+    gfx_surface_free(s);
+    return 0;
+}
+@end
+
+@entry gfx_pixel
+@summary পুরো surface ভরা; একটা পিক্সেল বসানো, পড়া বা মেশানো।
+@desc
+blend_pixel color-কে তার alpha অনুযায়ী পিক্সেলের ওপর মেশায় (GFX_RGBA(..., 128) =
+আধা স্বচ্ছ)। surface-এর বাইরে get_pixel 0 দেয়। অনেক পিক্সেলের জন্য সরাসরি s->px-এ
+লেখা দ্রুত।
+@returns
+get_pixel: রঙটা।
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_surface *s = gfx_surface_new(4, 4);
+    gfx_clear(s, GFX_RGB(0, 0, 200));
+    gfx_blend_pixel(s, 1, 1, GFX_RGBA(255, 0, 0, 128));      /* নীলের ওপর আধা লাল */
+    printf("blended: %08x\n", (unsigned)gfx_get_pixel(s, 1, 1));
+    gfx_surface_free(s);
+    return 0;
+}
+@end
+
+@entry gfx_line
+@summary রেখা আঁকা।
+@desc
+hline/vline হলো w/h পিক্সেলের দ্রুত আড়াআড়ি/খাড়া রেখা।
+@returns
+কিছু না।
+
+@entry gfx_rect
+@summary আয়তক্ষেত্র: শুধু কিনারা, ভরা, স্বচ্ছ, গোল কোণ, রঙের ঢাল (gradient)।
+@desc
+(x, y) হলো ওপর-বাঁ কোণ। fill_rect_alpha রঙের alpha অনুযায়ী মেশায় (ছবির ওপর একটা
+গাঢ় স্বচ্ছ প্যানেল)। r হলো কোণের ব্যাসার্ধ। gradient_v ওপরের রঙ থেকে নিচের রঙে যায়।
+@returns
+কিছু না।
+
+@entry gfx_circle
+@summary বৃত্ত, উপবৃত্ত, ত্রিভুজ, আর রঙের বালতি দিয়ে ভরা।
+@desc
+(cx, cy) হলো কেন্দ্র। flood_fill (x, y)-এর চারপাশে একই রঙের পিক্সেলের এলাকা রঙ করে,
+Paint-এর বালতির মতো।
+@returns
+কিছু না।
+@example
+#include <stdio.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_surface *s = gfx_surface_new(120, 120);
+    gfx_clear(s, GFX_WHITE);
+    gfx_circle(s, 60, 60, 40, GFX_BLACK);
+    gfx_flood_fill(s, 60, 60, GFX_YELLOW);            /* আংটির ভেতরে */
+    gfx_fill_triangle(s, 10, 110, 30, 80, 50, 110, GFX_BLUE);
+    printf("centre is yellow: %s\n", gfx_get_pixel(s, 60, 60) == GFX_YELLOW ? "yes" : "no");
+    gfx_surface_free(s);
+    return 0;
+}
+@end
+
+@entry gfx_blit
+@summary একটা ছবির (অংশ) আরেকটা surface বা পর্দায় কপি করা।
+@desc
+blit src-এর আয়তক্ষেত্র (sx, sy, w, h) dst-এর (dx, dy)-তে কপি করে; w বা h 0-র কম
+মানে পুরো src। blit_alpha প্রতিটা পিক্সেলের alpha অনুযায়ী মেশায় (স্বচ্ছ অংশওয়ালা
+PNG ছবি)। blit_scaled পুরো src-কে dw x dh-এ টেনে বড়-ছোট করে (কাছের পিক্সেল - দ্রুত)।
+@returns
+কিছু না।
+
+@entry gfx_save_jpg
+@summary একটা surface JPEG ফাইল হিসেবে সংরক্ষণ, বা মেমোরিতে encode করা (0.32.1)।
+@desc
+baseline JPEG, যা সব প্রোগ্রাম খুলতে পারে। quality 1-100: ৯০-এর নিচে রঙ অর্ধেক মাপে
+রাখা হয় (4:2:0, ছোট ফাইল - ছবি); ৯০ আর বেশিতে পুরো রঙ থাকে (4:4:4), তাই সরু রঙিন
+রেখা আর লেখা ঝকঝকে থাকে। encode_jpg ফাইলের বাইটগুলো *out-এ (malloc করা - free
+করুন) আর মাপ *len-এ রাখে, যেমন একটা ছবি PDF-এ রাখতে বা নেটওয়ার্কে পাঠাতে। alpha
+(স্বচ্ছতা) রাখা হয় না। আঁকা ছবিতে PNG প্রায়ই ছোট আর সবসময় হুবহু (gfx_save_png)।
+@returns
+0, বা -1 (মেমোরি শেষ, লেখা যায় না, বা ফাঁকা surface)।
+
+@entry gfx_pdf_open
+@summary প্রতি পাতায় একটা ছবি দিয়ে PDF লেখা - কমিক, স্ক্যান, স্ক্রিনশট, চার্ট (0.32.1)।
+@desc
+open ফাইল শুরু করে (title PDF reader-এ দেখায়; NULL = নেই, বাংলা চলে)। প্রতিটা
+add_page surface s-কে w_pt x h_pt point-এর একটা নতুন পাতায় রাখে (৭২ point = ১
+ইঞ্চি; A4 হলো 595 x 842; দুটোই 0 = ছবির পিক্সেল x 0.75, মানে প্রতি ইঞ্চিতে ৯৬
+পিক্সেল)। quality 1-100 ছবিটা JPEG হিসেবে রাখে (ছোট); 0 হুবহু রাখে (Flate, PNG-এর
+মতো)। পাতাগুলোর মাপ আলাদা হতে পারে। close পাতার তালিকা লেখে আর সবসময় ডাকতে হবে -
+এটা p-ও মুক্ত করে। rozComic আর `rozcomic -e` এটা ব্যবহার করে; rozpdf ফলটা খোলে।
+@returns
+open: PDF বা NULL (ফাইল বানানো যায় না); add_page আর close: 0, বা -1 (কোনো পাতা
+ব্যর্থ হলে বা কোনো পাতা না থাকলে close -1 দেয়)।
+
+@entry gfx_load_image
+@summary একটা ছবির ফাইল (JPEG, PNG, BMP, GIF, TGA, PPM) লোড করা, বা BMP বা PNG হিসেবে সংরক্ষণ।
+@desc
+ফল একটা নতুন surface - gfx_surface_free দিয়ে মুক্ত করুন। ছবি খোলা না গেলে
+gfx_image_error কারণ বলে (ফাইলটাই খোলা না গেলে NULL হতে পারে - তখন errno বলে)।
+load_image_stb মেমোরিতে আগে থেকে থাকা ছবি খোলে। save_bmp ২৪-বিট BMP লেখে;
+save_png (ধাপ 19d) চাপা (compressed) PNG লেখে - আঁকা ছবি আর স্ক্রিনশটে অনেক ছোট।
+দুটোই শুধু রঙ রাখে, alpha (স্বচ্ছতা) নয়। rozOS-এর ছবি: /usr/share/images,
+/usr/share/icons, /usr/share/games।
+@returns
+একটা surface বা NULL; save_bmp / save_png 0 বা -1।
+
+@entry gfx_save_screenshot
+@summary একটা ছবি স্ক্রিনশট ফাইল হিসেবে রাখা (আর USB stick-এ কপি), Print Screen যেমন করে।
+@desc
+save_screenshot s-কে লেখে /home/Pictures/Screenshots/screenshot-
+YYYY-MM-DD-HHMMSS.png হিসেবে (স্থানীয় সময়, /etc/rozos.conf-এর utc_offset থেকে)।
+দ্বিতীয় একটা USB stick (FAT বা exFAT, rozOS যেটা থেকে চালু হয়েছে সেটা নয়) mount করা
+থাকলে ফাইলটা তার rozOS-screenshots ফোল্ডারেও কপি করে sync চালায়। saved আর usb পথগুলো
+পায় (সেই কপি না হলে "")। usb_stick_dir এমন stick-এর mount পথ out-এ রাখে। (ধাপ 27a)
+@returns
+save_screenshot 0 বা -1; usb_stick_dir stick থাকলে 0, নইলে -1।
+
+@entry gfx_load_gif_anim
+@summary একটা চলমান GIF-এর সব ফ্রেম লোড করা, আর প্রতিটা কতক্ষণ দেখায়।
+@desc
+gfx_load_image GIF-এর শুধু প্রথম ফ্রেম দেয়; gfx_load_gif_anim সবগুলো দেয় (0.30.1)।
+প্রতিটা ফ্রেম GIF-এর মাপের পুরো ছবি, পর্দায় যেমন দেখায় (আগের ফ্রেম নিচে আঁকা), আর GIF
+যেখানে স্বচ্ছ সেখানে alpha 0। delays_ms[i] = ফ্রেম i কতক্ষণ দেখায়, মিলিসেকেন্ডে (বিরতি
+ছাড়া GIF পায় 100)। সব gfx_free_gif_anim দিয়ে মুক্ত করুন। ছবি দেখার প্রোগ্রাম এভাবেই
+GIF চালায়; rozPaint এগুলো ফ্রেম হিসেবে আনে।
+@returns
+কয়টা ফ্রেম (স্থির GIF-এ 1), বা ফাইল পড়া না গেলে 0 (gfx_image_error কারণ বলে)।
+
+@entry gfx_text
+@summary লেখা: মসৃণ সিস্টেম UI ফন্ট, বা একটা bitmap (PSF) ফন্ট।
+@desc
+font NULL মানে সিস্টেমের UI ফন্ট (ধাপ 23a: Inter 14 px, মসৃণ TrueType; Settings >
+Fonts-এ বসানো), ১৬ পিক্সেলের লাইনে বসানো, তাই 8 x 16-এর জন্য বানানো পুরোনো সাজও আঁটে।
+FreeType না থাকলে NULL bitmap rozos-mono-16-এ ফেরে। gfx_font_default() সবসময় সেই
+8 x 16 PSF ফন্ট (rozos-mono-20/24/32.psf-ও আছে)। (x, y) হলো লেখার ওপর-বাঁ; '\n' নতুন
+লাইন শুরু করে। text_bg পেছনের রঙও আঁকে। glyph একটা ঘরে নম্বর ধরে (0-255) একটা অক্ষর
+আঁকে। font_baseline: gfx_text-এর baseline y-এর কত পিক্সেল নিচে (লেখা একটা baseline-এ
+বসাতে, ওয়েব ব্রাউজার যেমন করে)। TrueType ফন্ট:
+gfx_font_ui, gfx_font_mono, gfx_font_load_ttf।
+@returns
+gfx_text: শেষ অক্ষরের পরের x। text_width: চওড়া, পিক্সেলে।
+
+@entry gfx_font_ui
+@summary মসৃণ TrueType ফন্ট (FreeType), যা gfx_text-এর সাথে চলে।
+@desc
+ধাপ 23a। সিস্টেমের ফন্ট আসে /etc/rozos.conf থেকে (Settings > Fonts): ui_font /
+ui_font_size (Inter 14) আর mono_font / mono_font_size (JetBrains Mono 15)।
+font_ui হলো আনুপাতিক ফন্ট যা gfx_text(NULL) ব্যবহার করে; font_mono-র ঘর সমান চওড়া
+(টার্মিনাল, Code) আর না পেলে PSF ফন্টে ফেরে। load_ttf যেকোনো .ttf/.otf px পিক্সেলে
+(em মাপ) খোলে; mono 1 প্রতিটা অক্ষর এক ঘরে রাখে। font_system বাছাই করা সিস্টেম ফন্ট
+অন্য মাপে লোড করে (px 0 = বাছাই করা মাপ)। ফলটা gfx_text, gfx_text_width, gfx_glyph আর
+gfx_font_width/height (লাইনের উচ্চতা) দিয়ে ব্যবহার করুন, আর নিজের ফন্ট gfx_font_free
+দিয়ে মুক্ত করুন। বাংলা অক্ষর জোড়া (shaping) পরে আসবে।
+@returns
+FreeType বা ফাইল না থাকলে NULL (font_mono তখন PSF ফন্ট দেয়)। have_freetype আর
+is_ttf: 1 বা 0।
+
+@entry gfx_ttf_text
+@summary যেকোনো মাপে মসৃণ TrueType লেখা।
+@desc
+ফন্ট: /usr/share/fonts/DejaVuSans.ttf আর DejaVuSansMono.ttf। size হলো লাইনের উচ্চতা,
+পিক্সেলে; (x, y) হলো ওপর-বাঁ; লেখা UTF-8, রঙের alpha দিয়ে মেশানো। যে লিপিতে অক্ষর
+জোড়া (shaping) লাগে (যুক্ত বাংলা অক্ষর) সেগুলো এখনো সাজানো হয় না।
+@returns
+ttf_text: লেখার পরের x। ttf_width: চওড়া, পিক্সেলে। load: ভুলে NULL।
+
+@entry gfx_poll_event
+@summary পরের কী, মাউস বা জানালার ঘটনা পাওয়া।
+@desc
+timeout_ms: 0 শুধু দেখে, -1 চিরকাল অপেক্ষা করে, n সর্বোচ্চ n ms অপেক্ষা করে। তারপর
+ev.type দেখুন:
+  GFX_EV_KEY         ev.key: একটা অক্ষর, বা GFX_KEY_UP/DOWN/LEFT/RIGHT,
+                     HOME, END, PAGE_UP, F1..F12, GFX_KEY_ESC/ENTER/
+                     BACKSPACE/TAB; ev.mods: GFX_MOD_SHIFT/ALT/CTRL
+  GFX_EV_MOUSE_MOVE  ev.x, ev.y, ev.dx, ev.dy, ev.buttons
+  GFX_EV_MOUSE_DOWN / _UP   ev.button (GFX_BUTTON_LEFT/RIGHT/MIDDLE)
+  GFX_EV_MOUSE_WHEEL ev.wheel (-1 ওপরে, +1 নিচে)
+  GFX_EV_CLOSE       জানালার [X]: প্রোগ্রাম শেষ করুন
+  GFX_EV_RESIZE      নতুন মাপ ev.x, ev.y-তে
+  GFX_EV_FOCUS       ev.key 1 = সামনে, 0 = পেছনে
+  GFX_EV_KEY_DOWN / _UP  কী চাপা / ছাড়া (gfx_raw_keys(1)-এর পরে)
+gfx_wait_event একই ফাংশন। মাউসের অবস্থান আপনার জানালার ভেতরের।
+@returns
+একটা ঘটনা রাখা হলে 1, সময়ের মধ্যে কিছু না এলে 0।
+
+@entry gfx_raw_keys
+@summary কী চাপা আর ছাড়ার ঘটনাও পাওয়া (খেলার জন্য)।
+@desc
+সাধারণ GFX_EV_KEY ঘটনা শুধু বলে "একটা কী টাইপ হয়েছে"। gfx_raw_keys(1)-এর পরে কী
+নামলে GFX_EV_KEY_DOWN আর উঠলে GFX_EV_KEY_UP-ও পান (ev.key = কী-টা, auto-repeat-এ
+ev.repeat = 1), তাই জানা যায় কী কতক্ষণ চাপা আছে। Shift, Ctrl, Alt আর lock কীগুলো
+নিজস্ব কী হিসেবে আসে (GFX_KEY_LSHIFT ...)। সব কোড GFX_KEY_COUNT-এর নিচে, "কী নামানো"
+সারণির জন্য সুবিধা। librozgame এটা আপনার হয়ে করে।
+@returns
+কাঁচা ঘটনা পাওয়া গেলে 1 (কীবোর্ড বা ডেস্কটপ), না গেলে 0 (serial)।
+
+@entry gfx_mouse_pos
+@summary মাউস কোথায়; নিজের মাউসের তীর আঁকা (পুরো-পর্দার প্রোগ্রাম)।
+@desc
+জানালায় তীর আঁকে ডেস্কটপ। পুরো-পর্দার প্রোগ্রাম (ডেস্কটপ ছাড়া) নিজে আঁকে: cursor_draw
+তীর আঁকে আর নিচের পিক্সেলগুলো মনে রাখে, cursor_restore পরের ফ্রেম আঁকার আগে সেগুলো
+ফিরিয়ে দেয়।
+@returns
+কিছু না।
+
+@entry gfx_ticks_ms
+@summary চালুর পর থেকে মিলিসেকেন্ড; কয়েক মিলিসেকেন্ড অপেক্ষা।
+@desc
+চলচ্ছবির সময় মাপতে ticks ব্যবহার করুন ("প্রতি সেকেন্ডে ১০০ পিক্সেল সরাও"), যাতে
+দ্রুত আর ধীর মেশিনে একই গতিতে চলে।
+@returns
+ticks: মিলিসেকেন্ড।
+
+@entry gfx_keep_open
+@summary কম ব্যবহৃত জানালা আর ইনপুটের নিয়ন্ত্রণ।
+@desc
+gfx_keep_open: GFX_EV_CLOSE-এর পরে যে প্রোগ্রাম ৩ সেকেন্ডে বেরোয় না, ডেস্কটপ তাকে বন্ধ
+করে দেয়; "Save changes?" জিজ্ঞেস করতে চাইলে আগে এটা ডাকুন। gfx_event_fds ঘটনার পেছনের
+descriptor-গুলো দেয়, যাতে নিজেরগুলোর সাথে একসাথে poll() করা যায় (টার্মিনাল এভাবেই
+নিজের PTY দেখে) - একটা পড়ার মতো হলে gfx_poll_event(&ev, 0) ডাকুন।
+gfx_init-এর আগে gfx_input_keyboard_only(1) শুধু PC কীবোর্ড থেকে কী নেয়, serial
+লাইন থেকে নয় (init rozwm-কে এভাবে চালু করে)।
+@returns
+event_fds: কয়টা descriptor রাখা হলো।
+@example
+#include <stdio.h>
+#include <poll.h>
+#include <rozgfx.h>
+
+int main(void)
+{
+    int fds[8], n, i;
+    struct pollfd p[9];
+    gfx_event ev;
+    if (gfx_init_window("poll", 300, 80) < 0) return 1;
+    n = gfx_event_fds(fds, 8);
+    for (i = 0; i < n; i++) { p[i].fd = fds[i]; p[i].events = POLLIN; }
+    p[n].fd = 0; p[n].events = POLLIN;                   /* standard input-ও */
+    poll(p, (nfds_t)(n + 1), 3000);
+    while (gfx_poll_event(&ev, 0)) printf("event %d\n", ev.type);
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry gfx_drag_start
+@summary কিছু টেনে আরেকটা জানালায় নেওয়া শুরু করা (ধাপ 33j, rozwm)।
+@desc
+পথগুলো GFX_DND_FILE-এ লিখুন (প্রতি লাইনে একটা), তারপর আপনার জানালায় বাঁ বোতাম চাপা
+থাকতেই একটা ছোট নাম দিয়ে gfx_drag_start ডাকুন। rozwm নামটা cursor-এর পাশে দেখায়;
+বোতাম ছাড়ার সময় cursor-এর নিচের জানালা একটা GFX_EV_DROP ঘটনা (x, y, mods) পায় আর
+একই ফাইল থেকে পথগুলো পড়ে। ডেস্কটপে rozwm নিজেই ফাইল সরায়/কপি করে। শেষে আপনার জানালা
+একটা GFX_EV_MOUSE_UP পায়। librozui-তে বদলে ui_drag_files / ui_drop_files ব্যবহার করুন।
+@returns
+0 = টানা শুরু হলো, -1 = ডেস্কটপের জানালা নয়।

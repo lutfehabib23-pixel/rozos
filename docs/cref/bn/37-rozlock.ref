@@ -1,0 +1,35 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 37-rozlock.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry rozlock_lock
+@summary একটা ফোল্ডার একটা গোপন (encrypted) ফাইলে তালা দেওয়া, আর গোপন কথা দিয়ে ফেরত পাওয়া।
+@desc
+rozlock_lock পুরো ফোল্ডার (নামসহ সব) পাশের DIR.rozlock-এ বাঁধে, গোপন কথা থেকে বানানো
+চাবি দিয়ে ChaCha20-Poly1305-এ গোপন করে (PBKDF2-SHA256, ১০০০০০ পাক)। ফাইলটা যাচাই
+হয়, immutable করা হয় (মোছা যায় না), আর তারপরেই মূল ফাইলগুলো শূন্য দিয়ে লিখে মোছা হয়।
+rozlock_unlock গোপন কথা যাচাই করে, ফোল্ডার আবার বানায় (NAME নেওয়া হলে "NAME 2" হিসেবে),
+তারপর তালার ফাইল মোছে। rozlock_check শুধু গোপন কথা যাচাই করে। কাজ চলার সাথে সাথে cb
+(NULL হতে পারে) ডাকা হয়। out নতুন পথ পায়। গোপন কথা ছাড়া ফেরার কোনো উপায় নেই।
+@returns
+0; ROZLOCK_EWRONG (ভুল গোপন কথা), ROZLOCK_EFORMAT (তালার ফাইল নয় বা নষ্ট),
+ROZLOCK_ESYSTEM (/, /bin, /home, একটা mount করা ডিস্ক ...), ROZLOCK_EPARTIAL (তালা
+হয়েছে, কিছু মূল ফাইল রয়ে গেছে) বা -errno। rozlock_strerror যেকোনোটাকে লেখায় বদলায়।
+
+@entry rozlock_is_lockfile
+@summary সাহায্যকারী: এটা তালার ফাইল কিনা, তার ফোল্ডারের নাম, মোছা-অযোগ্য flag, ভুলের লেখা।
+@desc
+rozlock_is_lockfile প্রথম ৮ বাইট পড়ে ("ROZLOCK1")। rozlock_display_name
+"a/Photos.rozlock"-কে "Photos"-এ বদলায়। rozlock_protect FS_IMMUTABLE_FL বসায় বা তোলে
+(ext2 আর tmpfs; FAT বলে EOPNOTSUPP)।
+@returns
+is_lockfile / is_protected: 1 বা 0। protect: 0 বা -errno।
+
+@entry rozhide_set
+@summary নাম না বদলে একটা ফাইল বা ফোল্ডার লুকানো (ফোল্ডারের .hidden তালিকা)।
+@desc
+প্রতিটা ফোল্ডারে একটা ".hidden" লেখার ফাইল থাকতে পারে, প্রতি লাইনে একটা নাম (GNOME আর
+macOS-এর একই নিয়ম)। Files, ডেস্কটপ আর ls সেই নামগুলো বাদ দেয়; ls -a আর View > Hidden
+files দেখায়। rozhide_load একবার তালিকা পড়ে, যাতে প্রোগ্রাম rozhide_has দিয়ে অনেক নাম
+যাচাই করতে পারে। লুকানো মানে সুরক্ষা নয় - তার জন্য rozlock_lock ব্যবহার করুন।
+@returns
+rozhide_set: 0 বা -errno। is_hidden / has: 1 বা 0।

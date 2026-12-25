@@ -1,0 +1,493 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 32-rozgame.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry rozgame
+@summary rozOS-এর খেলার লাইব্রেরি, rozgfx-এর ওপরে: লুপ, ইনপুট, ছবি, লেখা, ধাক্কা, মানচিত্র।
+@desc
+একটা খেলা আঁকে নির্দিষ্ট মাপের একটা "যুক্তিসঙ্গত" (logical) পর্দায় (অন্য না বাছলে
+640 x 480); লাইব্রেরি সেটা জানালা বা পুরো পর্দার মাপে বড়-ছোট করে (আকৃতি ঠিক রেখে, পাশে
+কালো ফিতা)। লুপ লেখার দুটো উপায়:
+  1. update/draw ফাংশনসহ game_run - update নির্দিষ্ট হারে চলে
+     (সেকেন্ডে ৬০), তাই যেকোনো মেশিনে খেলার গতি একই।
+  2. নিজের লুপ: game_open; while (game_begin()) { ... game_end(); }
+     game_close();
+ভেতরে কী আছে: কীবোর্ড/মাউসের অবস্থা (game_key_down ...), স্বচ্ছতাসহ দ্রুত ছবি, sprite
+sheet আর চলচ্ছবি, সহজ আঁকা, PSF আর TrueType লেখা, মেনু, আয়তক্ষেত্র/বৃত্তের ধাক্কা,
+ক্যামেরা, tile map, কণা (particle), এলোমেলো সংখ্যা, সর্বোচ্চ স্কোর।
+@returns
+(একটা লাইব্রেরি)
+
+@entry game_run
+@summary নির্দিষ্ট হারের update আর draw ফাংশন দিয়ে একটা খেলা চালানো।
+@desc
+game_default_config থেকে শুরু করে যা দরকার বদলান:
+  width, height   যুক্তিসঙ্গত মাপ (0 = 640 x 480)
+  scale           GAME_SCALE_FIT (আকৃতি ঠিক, স্বাভাবিক), GAME_SCALE_INTEGER
+                  (শুধু 1x/2x/3x - ঝকঝকে pixel art), GAME_SCALE_STRETCH,
+                  GAME_SCALE_NATIVE (যুক্তিসঙ্গত = আসল জানালার মাপ; বড়
+                  ছবি পুরো resolution-এ)
+  smooth          1 = মসৃণ বড়-ছোট (ধীর)
+  update_hz       সেকেন্ডে কয়টা update (0 = 60); max_fps (0 = 60, -1 সীমা নেই)
+  window_w/_h     প্রথম জানালার মাপ; border_color; show_fps = 1 fps দেখায়
+game_app আপনার ফাংশনগুলো রাখে (যেকোনোটা NULL হতে পারে) আর ud, এমন একটা পয়েন্টার যা
+তাদের কাছে ফেরত দেওয়া হয়। update একটা নির্দিষ্ট dt পায় (1/update_hz সেকেন্ড); draw
+যুক্তিসঙ্গত পর্দা আঁকে। game_quit() লুপ শেষ করে; তারপর quit(ud) চলে।
+@returns
+শেষে 0 (বা পর্দা বা init ব্যর্থ হলে শূন্য নয়)।
+
+@entry game_open
+@summary খেলার লুপ নিজে লেখা।
+@desc
+game_begin নতুন ফ্রেমের ইনপুট পড়ে, আর খেলা থামাতে হলে (জানালা বন্ধ বা game_quit ডাকা)
+0 দেয়। আঁকুন, তারপর game_end ফ্রেমটা দেখায় আর ফ্রেমের হার (max_fps) রাখতে অপেক্ষা করে।
+সময়ের ধাপের জন্য game_dt() ব্যবহার করুন। game_running বলে লুপ এখনো চলছে কিনা।
+@returns
+open: 0, বা -1 (গ্রাফিক্স নেই)। begin: 1 চলুক, 0 থামো।
+
+@entry game_dt
+@summary ফ্রেমের সময়, ঘড়ি, যুক্তিসঙ্গত পর্দা আর জানালার খবর।
+@desc
+game_dt: শেষ ফ্রেমের পর থেকে সেকেন্ড (সর্বোচ্চ 0.1) - গতিকে এটা দিয়ে গুণ করুন।
+game_time: শুরু থেকে সেকেন্ড। game_screen হলো যুক্তিসঙ্গত পর্দা (একটা gfx_surface - সব
+rozgfx আঁকা এতে চলে); width/height তার মাপ। game_focused: জানালা সামনে (না থাকলে
+থামিয়ে রাখুন)। game_screenshot যুক্তিসঙ্গত পর্দা BMP ফাইল হিসেবে রাখে।
+@returns
+তালিকার মতো; screenshot 0 বা -1।
+
+@entry game_key_down
+@summary খেলার জন্য কীবোর্ডের অবস্থা।
+@desc
+key: ছোট-হাতের অক্ষর ('a'), অঙ্ক ('1'), ' ', GFX_KEY_ENTER, GFX_KEY_ESC,
+GFX_KEY_UP/DOWN/LEFT/RIGHT, GFX_KEY_F1..., GFX_KEY_LSHIFT, GFX_KEY_LCTRL,
+GFX_KEY_LALT ... চলার জন্য key_down, লাফ আর গুলির জন্য key_pressed (প্রতি চাপে একবার)
+ব্যবহার করুন। text_input এই ফ্রেমে টাইপ করা অক্ষরগুলো দেয় (ASCII), নাম লেখার জন্য।
+game_raw_keys বলে আসল চাপা/ছাড়ার ঘটনা পাওয়া যায় কিনা (কীবোর্ড বা ডেস্কটপ; serial
+লাইনে নয়, যেখানে চাপা কী বারবার আসা দেখে আন্দাজ করা হয়)।
+@returns
+1/0; any_key_pressed কী-টা বা 0; text_input কয়টা অক্ষর।
+
+@entry game_mouse_x
+@summary খেলার জন্য মাউসের অবস্থা, যুক্তিসঙ্গত পর্দার পিক্সেলে।
+@desc
+জানালার মাপ যা-ই হোক, অবস্থান আগেই যুক্তিসঙ্গত পর্দায় বদলানো। button হলো
+GFX_BUTTON_LEFT, _RIGHT বা _MIDDLE। wheel: -1 ওপরে, +1 নিচে, এই ফ্রেমে 0।
+mouse_inside: যুক্তিসঙ্গত পর্দার ওপরে (কালো ফিতায় নয়)।
+@returns
+বর্ণনার মতো।
+@example
+#include <rozgame.h>
+
+int main(void)
+{
+    game_config c = game_default_config("Paint dots");
+    int r = 6;
+    if (game_open(&c) < 0) return 1;
+    game_clear(GFX_BLACK);
+    while (game_begin()) {
+        r += game_mouse_wheel();
+        if (r < 2) r = 2;
+        if (game_mouse_down(GFX_BUTTON_LEFT) && game_mouse_inside())
+            game_fill_circle(game_mouse_x(), game_mouse_y(), r, GFX_YELLOW);
+        if (game_mouse_pressed(GFX_BUTTON_RIGHT)) game_clear(GFX_BLACK);
+        if (game_key_pressed(GFX_KEY_ESC)) game_quit();
+        game_end();                         /* মোছা নেই: বিন্দুগুলো থেকে যায় */
+    }
+    game_close();
+    return 0;
+}
+@end
+
+@entry game_image_load
+@summary খেলার ছবি (PNG, JPG, BMP, GIF, TGA, PPM), দ্রুত আঁকা।
+@desc
+একটা game_image-এ আছে w, h আর surf (একটা gfx_surface)। লোড হলে প্রতিটা সারি পুরো
+স্বচ্ছ, পুরো গাঢ় বা মিশ্র হিসেবে চিহ্নিত হয়, তাই গাঢ় সারি সরাসরি কপি হয় আর স্বচ্ছ সারি
+বাদ যায় - বড় ছবিও দ্রুত আঁকা হয়। নিজে পিক্সেল বদলানোর পরে (img->surf->px)
+game_image_update ডাকুন। colorkey একটা রঙকে (যেমন magenta 0xFF00FF) স্বচ্ছ করে,
+পুরোনো sprite আঁকার জন্য। from_surface একটা surface নিয়ে নেয় (নিজে free করবেন না)।
+game_data_path ফাইলটা খেলার পাশে বা /usr/share/games-এ খোঁজে।
+@returns
+একটা ছবি, বা NULL।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    game_image *img = game_image_new(16, 16);
+    gfx_fill_rect(img->surf, 4, 4, 8, 8, GFX_RED);       /* এতে আঁকা */
+    game_image_update(img);
+    printf("%d x %d, fully solid: %s\n", img->w, img->h, img->opaque ? "yes" : "no");
+    game_image_free(img);
+    return 0;
+}
+@end
+
+@entry game_draw_image
+@summary যুক্তিসঙ্গত পর্দায় খেলার ছবি আঁকা: পুরো, অংশ, উল্টানো, বড়-ছোট, ঝাপসা, ঘোরানো।
+@desc
+_ex অংশ (sx, sy, sw, sh) আঁকে; flags GAME_FLIP_X / GAME_FLIP_Y আয়নার মতো উল্টায়
+(বাঁয়ে ফেরা চরিত্র)। _scaled মাপও বদলায়। _alpha ঝাপসা করে (0 অদৃশ্য - 255 স্বাভাবিক)।
+_rotated কেন্দ্র (cx, cy)-কে ঘিরে angle রেডিয়ান ঘোরায় আর বড়-ছোট করে।
+draw_background পুরো পর্দা ভরে (মাপ না মিললে বড়-ছোট করে)।
+@returns
+কিছু না।
+
+@entry game_image_resize
+@summary একটা ছবির বড়-ছোট করা কপি, বা এক অংশের কপি বানানো।
+@desc
+বড় ছবি লোডের সময় একবার মাপ বদলান (ভালো মানের জন্য smooth = 1), তারপর প্রতি ফ্রেমে
+কপিটা আঁকুন - প্রতি ফ্রেমে বড়-ছোট করার চেয়ে অনেক দ্রুত। দুটোই নতুন ছবি দেয়; মূলটার
+সাথে এটাও free করুন।
+@returns
+একটা নতুন ছবি, বা NULL।
+
+@entry game_sheet_load
+@summary একটা ছবিতে অনেকগুলো সমান মাপের ফ্রেম (sprite sheet)।
+@desc
+ফ্রেমগুলোর নম্বর বাঁ থেকে ডানে, ওপর থেকে নিচে, 0 থেকে শুরু (sh->count-টা ফ্রেম, প্রতি
+সারিতে sh->cols-টা)। game_sheet_new img নিয়ে নেয়। flags game_draw_image_ex-এর মতো।
+@returns
+একটা sheet, বা NULL।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    game_image *img = game_image_new(128, 64);       /* ৩২ x ৩২-এর ৪ x ২টা ফ্রেম */
+    game_sheet *sh = game_sheet_new(img, 32, 32);
+    printf("%d frames, %d per row\n", sh->count, sh->cols);
+    game_sheet_free(sh);
+    return 0;
+}
+@end
+
+@entry game_anim_set
+@summary নির্দিষ্ট গতিতে sheet-এর ফ্রেমগুলো পার করা।
+@desc
+anim_set first .. first+count-1 ফ্রেম বাছে, সেকেন্ডে fps-টা ফ্রেম; loop 0 একবার চালিয়ে
+শেষ ফ্রেমে থামে (a->done হয় 1)। একই মান দিয়ে আবার anim_set ডাকলে আবার শুরু হয় না, তাই
+প্রতি ফ্রেমে ডাকা যায় ("হাঁটা" / "দাঁড়ানো")। anim_frame game_draw_frame-এ দেওয়ার ফ্রেম
+নম্বর দেয়।
+@returns
+anim_frame: ফ্রেম নম্বর।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    game_anim walk;
+    int i;
+    game_anim_set(&walk, 4, 3, 10.0f, 1);       /* ১০ fps-এ ফ্রেম ৪, ৫, ৬ */
+    for (i = 0; i < 6; i++) {
+        printf("%d ", game_anim_frame(&walk));
+        game_anim_update(&walk, 0.1f);
+    }
+    printf("\n");
+    return 0;
+}
+@end
+
+@entry game_clear
+@summary যুক্তিসঙ্গত পর্দায় সহজ আঁকা।
+@desc
+game_screen()-এর জন্য rozgfx ফাংশনের ছোট রূপ। রঙের alpha ২৫৫-এর কম হলে (GFX_RGBA)
+game_fill_rect মেশায়। আর কিছুর জন্য game_screen()-এ সরাসরি rozgfx ব্যবহার করুন।
+@returns
+কিছু না।
+
+@entry game_text
+@summary যুক্তিসঙ্গত পর্দায় লেখা: bitmap ফন্ট, printf, আর মসৃণ TrueType।
+@desc
+game_text 8x16 PSF ফন্ট ব্যবহার করে; printf printf-এর মতো সাজায়; _center আড়াআড়ি মাঝে
+রাখে; _shadow একটা গাঢ় ছায়া যোগ করে (ছবির ওপর পড়া যায়)। game_ttf যেকোনো মাপে DejaVuSans
+আঁকে (font NULL = স্বাভাবিক) - শিরোনাম আর স্কোরের জন্য ব্যবহার করুন; game_font_load অন্য
+একটা .ttf লোড করে।
+@returns
+game_text/game_printf/game_ttf: আঁকা চওড়া।
+
+@entry game_menu_do
+@summary শিরোনাম-পর্দার ছোট একটা মেনু (Up/Down বা W/S, Enter/Space বা ক্লিক)।
+@desc
+items আর count ভরুন (size 0 = ২৮ পিক্সেলের TrueType; রঙ 0 = স্বাভাবিক)। নিজের লুপে
+game_menu_do উচ্চতা y থেকে মাঝে আঁকে আর বাছাই করা index দেয়। game_run-এ update-এ
+game_menu_update আর draw-এ game_menu_draw ব্যবহার করুন।
+@returns
+বাছাই করা জিনিসের index, বা কিছু বাছাই না হওয়া পর্যন্ত -1।
+
+@entry game_rect
+@summary আয়তক্ষেত্র আর বৃত্তের মধ্যে ধাক্কার যাচাই।
+@desc
+overlap / contains / circle যাচাই বলে "এরা কি ছুঁয়েছে"। intersect ভাগ করা অংশ দেয়
+(না থাকলে w = h = 0)। rect_hit_side বলে a-এর কোন দিক b-তে লেগেছে (GAME_SIDE_LEFT মানে
+a-এর বাঁ দিক: x গতি উল্টে দিন) - বল আর ইটের জন্য বানানো। push_out a-কে সবচেয়ে ছোট পথে
+b-এর বাইরে সরায় আর দিকটা দেয়।
+@returns
+1/0, একটা rect, বা GAME_SIDE_*।
+
+@entry game_camera
+@summary পর্দার চেয়ে বড় জগতের জন্য ক্যামেরা: পিছু নেওয়া, সীমা, কাঁপানো।
+@desc
+জিনিসগুলো জগতের স্থানাঙ্কে রাখুন আর প্রতিটা আঁকুন (x - view_x, y - view_y)-তে।
+follow দৃশ্যকে এমনভাবে সরায় যাতে (tx, ty) মাঝে থাকে (গতি প্রায় 8; 0 = সাথে সাথে লাফ);
+bounds দৃশ্যকে জগতের ভেতরে রাখে; shake(amp, seconds) কাঁপায় (বিস্ফোরণ); প্রতি ফ্রেমে
+একবার camera_update ডাকুন। view_x/view_y-তে কাঁপুনি ধরা আছে।
+@returns
+view_x/view_y: পুরো পিক্সেল।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    game_camera cam;
+    game_camera_init(&cam);
+    cam.w = 640; cam.h = 480;
+    game_camera_bounds(&cam, 0, 0, 2000, 480);
+    game_camera_follow(&cam, 1000, 240, 0, 0.016f);      /* খেলোয়াড়ের কাছে লাফ */
+    game_camera_update(&cam, 0.016f);
+    printf("view starts at x = %d\n", game_camera_view_x(&cam));
+    game_camera_follow(&cam, 1990, 240, 0, 0.016f);      /* জগতের শেষের কাছে */
+    game_camera_update(&cam, 0.016f);
+    printf("stays inside: x = %d\n", game_camera_view_x(&cam));
+    return 0;
+}
+@end
+
+@entry game_tilemap_load
+@summary tile দিয়ে বানানো স্তর (level), লেখা হিসেবে লেখা (.map ফাইল)।
+@desc
+একটা .map ফাইল:
+  tileset platformer-tiles.png 32 32    ছবি আর tile-এর মাপ
+  tile # 0 solid                        অক্ষর -> ফ্রেম, শক্ত কিনা
+  tile ^ 5
+  color = 806040 solid                  রঙ দিয়ে আঁকা একটা tile
+  map                                   তারপর প্রতি সারিতে এক লাইন:
+  ....P....C....
+  ##############
+অন্য অক্ষর (P, C, E ...) আঁকা হয় না: tilemap_find দিয়ে খুঁজুন (খেলোয়াড়, মুদ্রা, শত্রুর
+শুরুর জায়গা) আর set দিয়ে বদলে দিন। get একটা ঘরের অক্ষর দেয় ('.' বা ' ' = ফাঁকা,
+বাইরে 0)। m->edges (GAME_EDGE_*) বলে মানচিত্রের বাইরের কোন দিকগুলো শক্ত ধরা হয়
+(স্বাভাবিক বাঁ, ডান, ওপর)। draw শুধু দেখা যাওয়া অংশ আঁকে। দেখুন
+/usr/share/games/platformer-1.map।
+@returns
+load/new: একটা মানচিত্র বা NULL (কারণ stderr-এ)। find: ঘরের index বা -1।
+
+@entry game_tilemap_move
+@summary একটা আয়তক্ষেত্র tile map-এর ভেতর দিয়ে সরানো, শক্ত tile-এ থামিয়ে।
+@desc
+move r-কে আগে dx, তারপর dy সরায়, আর দেয়াল/মেঝেতে থামায়। ফল বলে কিসে লেগেছে:
+GAME_HIT_BOTTOM মানে মাটিতে নেমেছে (লাফ দিতে দিন, পড়ার গতি শূন্য করুন), GAME_HIT_TOP
+ছাদ, LEFT/RIGHT দেয়াল। solid_at জগতের একটা পিক্সেল যাচাই করে, rect_solid পুরো একটা
+আয়তক্ষেত্র।
+@returns
+move: GAME_HIT_* বিট (0 = বাধা ছাড়া সরেছে)। যাচাইগুলো: 1/0।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    game_tilemap *m = game_tilemap_new(10, 6, 16, 16);
+    game_rect p = game_make_rect(40, 10, 12, 14);
+    int c, hit;
+    game_tilemap_tile(m, '#', -1, 1);
+    for (c = 0; c < 10; c++) game_tilemap_set(m, c, 5, '#');   /* y = 80-তে মেঝে */
+    hit = game_tilemap_move(m, &p, 0, 200);                       /* অনেকটা পড়া */
+    printf("landed: %s, bottom at y = %.0f\n", hit & GAME_HIT_BOTTOM ? "yes" : "no", p.y + p.h);
+    game_tilemap_free(m);
+    return 0;
+}
+@end
+
+@entry game_particles_new
+@summary ফুলকি, ধোঁয়া, বিস্ফোরণ: অনেক ছোট বিন্দু যা উড়ে মিলিয়ে যায়।
+@desc
+একটা pool সর্বোচ্চ max-টা কণা রাখে। burst emitter যেভাবে বলে সেভাবে (x, y) থেকে n-টা
+ছোড়ে: speed_min/max, angle আর spread (রেডিয়ান; 6.28 = সব দিক), life_min/max
+(সেকেন্ড), size_start/end, color_start/end (alpha-ও, তাই মিলিয়ে যেতে পারে), gravity,
+drag। emitter_default(color) হলো সব দিকে মিলিয়ে যাওয়া একটা বিস্ফোরণ। প্রতি ফ্রেমে update
+আর draw করুন (draw ক্যামেরার দৃশ্য নেয়)।
+@returns
+new: একটা pool বা NULL। alive: কয়টা উড়ছে।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    game_particles *ps = game_particles_new(200);
+    game_emitter e = game_emitter_default(GFX_YELLOW);
+    int i;
+    e.life_min = 0.2f; e.life_max = 0.5f;
+    game_particles_burst(ps, 100, 100, 50, &e);
+    printf("flying: %d\n", game_particles_alive(ps));
+    for (i = 0; i < 60; i++) game_particles_update(ps, 1.0f / 60);    /* এক সেকেন্ড */
+    printf("after 1 s: %d\n", game_particles_alive(ps));
+    game_particles_free(ps);
+    return 0;
+}
+@end
+
+@entry game_parallel_for
+@summary একটা কাজ সব CPU কোরে ভাগ করা: count-টা জিনিস অংশে ভাগ হয়, প্রতি কোরে একটা অংশ (0.31)।
+@desc
+প্রতিটা অংশের জন্য fn একবার ডাকা হয়, count-টা জিনিসের একটা পরিসর [first, last) দিয়ে;
+অংশগুলো একই সময়ে আলাদা কোরে চলে, আর সব শেষ হলে game_parallel_for ফেরে। worker হলো
+অংশের নম্বর (0 থেকে game_threads()-1) - থ্রেডপ্রতি যোগফলের জন্য সুবিধা। থ্রেডগুলো প্রথমবার
+বানানো হয় আর তারপর অপেক্ষা করে (প্রতি ফ্রেমে নতুন থ্রেড নয়)।
+সহজ আর নিরাপদ রাখার নিয়ম:
+  - একটা অংশ শুধু নিজের জিনিসে লেখে (কণা i, পর্দার সারি y): তাহলে
+    কোনো তালা লাগে না। কেউ বদলায় না এমন ভাগ করা ডেটা পড়া ঠিক আছে।
+  - যোগফল: প্রতি worker-এ একটা ঘর (sum[worker] += ...), পরে যোগ করুন।
+  - fn থেকে game_fill_*, game_text ... ডাকবেন না - update/draw-এ আঁকুন
+    (এক থ্রেড)। game_screen()->px-এ নিজের সারির পিক্সেল লেখা ঠিক আছে
+    (template দেখুন)।
+game_cores হলো কোরের সংখ্যা; game_set_threads(1) ভাগ করা বন্ধ করে (গতি তুলনা করতে),
+0 = সব কোর। ভালো কাজ: কণা, শত্রুর AI, পদার্থবিদ্যা, পেছনের ছবি বা আলোর মানচিত্রের
+প্রতিটা পিক্সেল। ছোট কাজে (কয়েকশো জিনিস) লাভ নেই।
+দুই ধরনেরই template: `edit --new game-smp`, Code: File > New multi-core game
+(/usr/share/templates/game-smp.c)। help smp দেখুন।
+@returns
+game_cores: অন্তত 1। game_threads: একটা কাজ এখন কয়টা অংশ পায়।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+#define N 1000000
+static float v[N];
+static double part_sum[64];
+
+static void work(int first, int last, int worker, void *data)
+{
+    int i;
+    double s = 0;
+    (void)data;
+    for (i = first; i < last; i++) {
+        v[i] = (float)i * 0.5f;          /* প্রতিটা অংশ: শুধু নিজের জিনিস */
+        s += v[i];
+    }
+    part_sum[worker] = s;                /* প্রতি worker-এ একটা ঘর - তালা নেই */
+}
+
+int main(void)
+{
+    double total = 0;
+    int i;
+    printf("cores: %d\n", game_cores());
+    game_parallel_for(N, work, NULL);
+    for (i = 0; i < game_threads(); i++) total += part_sum[i];
+    printf("threads: %d, total: %.0f\n", game_threads(), total);
+    return 0;
+}
+@end
+
+@entry game_rand
+@summary খেলার জন্য এলোমেলো সংখ্যা।
+@desc
+game_rand_seed ছাড়া সারি শুরু হয় /dev/urandom থেকে (প্রতিবার আলাদা)। প্রতিবার একই
+"এলোমেলো" স্তর পেতে একটা নির্দিষ্ট seed দিন। rand_int lo আর hi দুটোই ধরে।
+@returns
+সংখ্যাটা।
+
+@entry game_lerp
+@summary ছোট সাহায্যকারী: সীমা, মেশানো, ধীরে কাছে যাওয়া, টাইমার, রঙ।
+@desc
+lerp: a + (b - a) * t। approach: v-কে target-এর দিকে সর্বোচ্চ step সরায় (মসৃণভাবে
+গতি বাড়ানো / কমানো)। every: প্রতিবার interval সেকেন্ড পার হলে 1 দেয় (acc একটা চলকে
+রাখুন) - প্রতি ২ সেকেন্ডে একটা শত্রু আনুন। color_lerp দুটো রঙ মেশায়; hsv(h 0-360, s,
+v 0-1) রংধনুর রঙ বানায়।
+@returns
+বর্ণনার মতো।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    float acc = 0, speed = 0;
+    int i, spawned = 0;
+    for (i = 0; i < 120; i++) {                       /* ৬০ fps-এ দুই সেকেন্ড */
+        if (game_every(&acc, 0.5f, 1.0f / 60)) spawned++;
+        speed = game_approach(speed, 300, 10);
+    }
+    printf("spawned %d, speed %.0f, clamp %.0f, lerp %.1f\n", spawned, speed,
+           game_clamp(150, 0, 100), game_lerp(0, 10, 0.25f));
+    printf("red from hsv: %06x\n", (unsigned)(game_hsv(0, 1, 1) & 0xffffff));
+    return 0;
+}
+@end
+
+@entry game_score_load
+@summary একটা খেলার সবচেয়ে ভালো স্কোর মনে রাখা।
+@desc
+রাখা হয় $HOME/.rozgame/<name>.score-এ (HOME বসানো না থাকলে /home)। নতুন স্কোর বেশি
+হলে তবেই score_save লেখে।
+@returns
+load: সবচেয়ে ভালো স্কোর (না থাকলে 0)। save: 1 = নতুন রেকর্ড, 0 = বেশি নয়।
+
+@entry game_data_path
+@summary খেলার একটা ফাইল খোঁজা: আগে এখানে, তারপর /usr/share/games।
+@desc
+কাজ করার সময় সোর্স ফোল্ডার থেকে আর বসানোর পরেও একই খেলা চালাতে দেয়। ফল থাকে একটা
+স্থির বাফারে (রাখতে চাইলে কপি করুন)।
+@returns
+ব্যবহারের পথ (কোথাও না পেলে শুধু নামটা)।
+
+@entry game_inject_event
+@summary একটা নকল ইনপুট ঘটনা দেওয়া (পরীক্ষার জন্য)।
+@desc
+কীবোর্ড ছাড়াই ইনপুটের কোড যাচাই করতে systest এগুলো ব্যবহার করে। game_input_frame নতুন
+ইনপুট ফ্রেম শুরু করে (game_begin-এর মতো "এই ফ্রেমে চাপা" অবস্থা মোছে); তারপর প্রতিটা
+দেওয়া gfx_event আসলটার মতোই কী/মাউসের অবস্থা বদলায়।
+@returns
+কিছু না।
+@example
+#include <stdio.h>
+#include <rozgame.h>
+
+int main(void)
+{
+    gfx_event ev = {0};
+    ev.type = GFX_EV_KEY;
+    ev.key = 'a';
+    game_input_frame();                     /* আগে নতুন ফ্রেম */
+    game_inject_event(&ev);
+    printf("'a' pressed this frame: %d\n", game_key_pressed('a'));
+    return 0;
+}
+@end
+
+@entry game_sprite_load
+@summary rozsprite-এ বানানো একটা চরিত্র লোড করা (একটা .sprite ফাইল আর তার PNG sheet)।
+@desc
+.sprite ফাইল হলো লেখা:
+  rozsprite 1
+  cell 128 128              এক ফ্রেমের মাপ
+  anchor 64 124             ফ্রেমের ভেতরে পা কোথায়
+  action walk walk.png 8 12 loop    নাম, sheet, ফ্রেম, fps, loop|once
+  box punch 3 hit 84 40 28 16       action (* = সব), ফ্রেম (* = সব),
+                                    hit|hurt, ফ্রেমের ভেতরে x y w h
+  event punch 3 hit                 একটা action-এর নাম দেওয়া মুহূর্ত
+(scale আর palette লাইন rozsprite-এর জন্য রাখা হয়।) sheet-এর পথ .sprite ফাইল থেকে ধরে।
+প্রতিটা action-এর scale আর anchor একই, তাই action বদলালে চরিত্র কখনো লাফায় না।
+game_sprite_find একটা action-এর নম্বর দেয়, বা -1।
+@returns
+চরিত্রটা, বা NULL (কারণ stderr-এ যায়)।
+
+@entry game_sprite_draw
+@summary পর্দায় একটা চরিত্র চালানো, আঁকা আর আঘাত যাচাই করা।
+@desc
+একটা game_sprite হলো একটা game_sprite_def ব্যবহার করা একটা চরিত্র (অনেকে একটা ভাগ করতে
+পারে)। init "idle" (বা প্রথম action) দিয়ে শুরু করে। play action বদলায় - একই নাম দিয়ে
+প্রতি ফ্রেমে ডাকলে আবার শুরু হয় না; restart করে। "once" action শেষ ফ্রেমে থামে আর done
+হয় 1। s->flip = GAME_FLIP_X আয়নার মতো উল্টায় (তার box-গুলোও)।
+draw: x, y হলো পা যেখানে (anchor), ওপর-বাঁ কোণ নয়।
+যে update ওই event-এর ফ্রেমে ঢুকেছে তাতে event 1 (NULL = যেকোনো event)। boxes out-এ
+এখনকার ফ্রেমের GAME_BOX_HIT বা GAME_BOX_HURT box-গুলো পর্দার স্থানাঙ্কে ভরে;
+game_rect_overlap দিয়ে যাচাই করুন। নমুনা: Fighter খেলা (/usr/src/games/fighter.c),
+Code: File > New fighter game।
+@returns
+play: 0, বা action না থাকলে -1। boxes: কয়টা।

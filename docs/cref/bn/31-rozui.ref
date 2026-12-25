@@ -1,0 +1,416 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 31-rozui.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry rozui
+@summary rozOS-এর widget লাইব্রেরি: বোতাম, check box, লেখার ঘর, তালিকা, মেনু, dialog।
+@desc
+rozui হলো "immediate mode": বানানোর মতো কোনো বোতাম-বস্তু নেই। জানালা যতবার আঁকা হয়
+ততবার widget ফাংশনগুলো আবার ডাকেন, আর যে ফ্রেমে বোতামে ক্লিক হয়েছে সেই ফ্রেমে বোতামের
+ফাংশন শুধু 1 ফেরত দেয়:
+  ui_init(&ui);
+  while (ui_run(&ui)) {         ইনপুটের অপেক্ষা, তারপর নতুন ফ্রেম আঁকা
+      gfx_clear(ui.s, ...);
+      if (ui_do_button(&ui, ...)) ...বোতামে ক্লিক হয়েছে...
+  }
+অবস্থা থাকে আপনার নিজের চলকে (লেখার ঘরের লেখা আপনার char অ্যারে, check box আপনার
+int)। ui_ctx (ui.s, ui.w, ui.h, ui.mx, ui.my, ui.key ...) এখনকার ফ্রেমের খবর দেয়।
+সব রঙ আসে theme থেকে (ui_theme_get)। rozOS-এর Files আর Code এভাবেই বানানো।
+@returns
+(একটা লাইব্রেরি)
+
+@entry ui_run
+@summary rozui-র মূল লুপ: ব্যবহারকারীর প্রতিটা কাজে একটা ফ্রেম।
+@desc
+ui_run এইমাত্র আঁকা ফ্রেমটা দেখায়, ইনপুটের অপেক্ষা করে (মাউস, কী, মাপ বদল) আর 1 ফেরত
+দেয় যাতে পরের ফ্রেম আঁকেন - বা প্রোগ্রাম শেষ হওয়ার সময় 0 (ui_quit ডাকা হয়েছে, বা
+জানালার [X])। কিছু না ঘটলে কিছুই আবার আঁকা হয় না, তাই অলস জানালা CPU খরচ করে না।
+চলচ্ছবির জন্য u->tick_ms বসান (এত ms পরপর নতুন ফ্রেম) বা ui_redraw ডাকুন।
+ui_ask_before_close(u, 1): [X] লুপ শেষ করে না, বদলে u->closing = 1 বসায়, যাতে "Save
+changes?" জিজ্ঞেস করে নিজে ui_quit ডাকতে পারেন।
+@returns
+ui_run: 1 = একটা ফ্রেম আঁকুন, 0 = শেষ।
+@example
+#include <stdio.h>
+#include <rozui.h>
+
+int main(void)
+{
+    ui_ctx ui;
+    int changed = 1;
+    char clock[32];
+    if (gfx_init_window("Ticker", 260, 120) < 0) return 1;
+    ui_init(&ui);
+    ui_ask_before_close(&ui, 1);
+    ui.tick_ms = 500;                           /* সেকেন্ডে দুবার আবার আঁকা */
+    while (ui_run(&ui)) {
+        if (ui.closing) {
+            if (!changed || ui_msgbox("Quit", "Really quit?", UI_MB_YESNO | UI_MB_QUESTION) == UI_YES)
+                ui_quit(&ui);
+            ui.closing = 0;
+        }
+        gfx_clear(ui.s, ui_theme_get()->window_bg);
+        snprintf(clock, sizeof clock, "%ld ms", ui.now);
+        ui_label(ui.s, 20, 40, clock, ui_theme_get()->text);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ui_do_button
+@summary চাপার বোতাম (ক্লিক হলে 1 দেয়), toolbar-এর বোতাম, মাউসের যাচাই।
+@desc
+ui_do_tool একটা আইকন (ছবি /usr/share/icons/<image>.png, বা আঁকা চিহ্ন kind - ui_icon
+দেখুন) আর ঐচ্ছিক লেখা দেখায়। ui_hover: মাউস আয়তক্ষেত্রের ওপরে; ui_clicked: এই ফ্রেমে
+সেখানে বাঁ-ক্লিক হয়েছে - নিজের ক্লিক করার জায়গার জন্য এগুলো ব্যবহার করুন।
+@returns
+ক্লিক হলে 1 (hover: ওপরে থাকা পর্যন্ত 1), নইলে 0।
+
+@entry ui_do_check
+@summary check box (চালু/বন্ধ) আর radio বোতাম (কয়েকটার একটা)।
+@desc
+check box *value-কে 0 আর 1-এর মধ্যে উল্টায়। একটা int ভাগ করা radio বোতামগুলোর প্রতিটার
+নিজের নম্বর (mine); একটায় ক্লিক করলে *value = mine হয়, আর যার নম্বর *value-এর সমান
+সেটা বাছাই করা দেখায়।
+@returns
+এই ফ্রেমে মান বদলালে 1।
+
+@entry ui_do_textbox
+@summary এক লাইনের লেখার ঘর, যা আপনার char বাফার বদলায়।
+@desc
+লিখতে ক্লিক করুন (বা Tab); তীর, Home/End, Backspace/Delete, Ctrl+C/V (clipboard)
+চলে। উচ্চতা UI_TEXTBOX_H। ui_focus_next লেখার focus পরের লেখার ঘর বা তালিকায় নেয়।
+Tab / Shift+Tab focus পরের / আগের widget-এ নেয় - লেখার ঘর, তালিকা, বোতাম, tool বোতাম,
+check box আর radio বোতাম (focus পাওয়া বোতামে একটা বলয় থাকে; Enter বা Space চাপে)। এটা
+কোনো কোড ছাড়াই সব librozui প্রোগ্রামে চলে। যে প্রোগ্রাম Tab নিজে চায় (একটা editor)
+ui_tab_navigation(&u, 0) দিয়ে এটা বন্ধ করে।
+@returns
+0 কিছু না, 1 লেখা বদলেছে, 2 Enter চাপা হয়েছে।
+
+@entry ui_do_textarea
+@summary কয়েক লাইনের লেখার ঘর (0.31.2) - বার্তা, নোট বা বসানো কোডের জন্য।
+@desc
+ui_do_textbox-এর মতো, কিন্তু h পিক্সেল উঁচু (প্রতি লাইনে প্রায় ১৮ px)। Enter নতুন লাইন
+বানায়, Ctrl+Enter 2 দেয় ("পাঠাও" হিসেবে ব্যবহার করুন); Tab ৪টা স্পেস বসায়; Up/Down,
+PgUp/PgDn, Home/End সরায়; Ctrl+V লাইন ভাঙা আর ভেতরে সরানো (indentation) সহ বসায় (tab
+হয় ৪টা স্পেস); Ctrl+C সব কপি করে, Ctrl+U মোছে; Ctrl+Space বাংলা লেখে। cursor দেখা যায়
+এমনভাবে স্ক্রল করে। buf-এ লেখা থাকে, লাইনের মাঝে '\n'।
+@returns
+0 কিছু না, 1 লেখা বদলেছে, 2 Ctrl+Enter।
+
+@entry ui_do_list
+@summary স্ক্রল করা তালিকা, scroll bar, slider।
+@desc
+তালিকা দেখায় items[0..n-1]; *sel বাছাই করা index (-1 কিছু না), *top প্রথম দেখা যাওয়া
+সারি - দুটোই নিজের চলকে রাখুন। তীর, PgUp/PgDn, চাকা আর তার নিজের scroll bar চলে।
+vscroll: *pos 0 থেকে total - page। slider: *value min থেকে max।
+@returns
+list: বাছাই বদলালে 1, double-click বা Enter-এ 2। vscroll/slider: বদলালে 1।
+
+@entry ui_list_font
+@summary পরের ui_do_list ডাকগুলোর ফন্ট বেছে নেওয়া।
+@desc
+ধাপ 23a: তালিকা মসৃণ আনুপাতিক UI ফন্ট ব্যবহার করে, তাই স্পেস দিয়ে সারিবদ্ধ সারি
+("%-16s") আর কলাম হয় না। এমন তালিকার আগে gfx_font_default() (8 x 16, সমান চওড়া)
+দিয়ে ui_list_font ডাকুন, আর পরে ui_list_font(NULL) দিয়ে UI ফন্টে ফিরুন। Settings >
+Processes এটাই করে।
+@returns
+কিছু না।
+
+@entry ui_menubar
+@summary কীবোর্ড shortcut-সহ একটা মেনু বার (File, Edit, Help ...)।
+@desc
+মেনুগুলো static অ্যারেতে বর্ণনা করুন; লেখা "-" হলো একটা ভাগের রেখা, shortcut
+("Ctrl+S", "F5", বা NULL) দেখায় আর কী হিসেবেও চলে। প্রতি ফ্রেমে প্রথমে ui_menubar ডাকুন
+(অন্য widget-এর আগে); এটা বাছাই করা জিনিসের id দেয়, বা 0। F10 প্রথম মেনু খোলে। বার
+UI_MENUBAR_H পিক্সেল উঁচু। ui_shortcut_key "Ctrl+S"-কে কী-কোডে (19) বদলায়।
+@returns
+বাছাই করা জিনিসের id, বা 0।
+
+@entry ui_msgbox
+@summary বোতামসহ বার্তার বাক্স; এক লাইন লেখা চাওয়ার বাক্স।
+@desc
+type = বোতাম + চিহ্ন: UI_MB_OK, UI_MB_OKCANCEL, UI_MB_YESNO বা
+UI_MB_YESNOCANCEL, সাথে UI_MB_INFO, UI_MB_WARN, UI_MB_ERROR বা UI_MB_QUESTION।
+দুটোই ব্যবহারকারী উত্তর না দেওয়া পর্যন্ত অপেক্ষা করে (text-এ '\n' নতুন লাইন বানায়)।
+inputbox buf-এ যা আছে তা দিয়ে শুরু করে আর উত্তরটা সেখানে রাখে। msgbox_ex (ধাপ 33c)
+হলো নিজের বোতামের নামসহ msgbox: labels[0..2] (NULL = চেনা OK/Yes/No/Cancel), যেমন
+UI_MB_YESNOCANCEL-এর সাথে { "Replace", "Skip", "Stop" }; তবুও UI_YES / UI_NO /
+UI_CANCEL দেয়।
+@returns
+msgbox: UI_OK, UI_YES, UI_NO বা UI_CANCEL। inputbox: 1 = OK, 0 = Cancel।
+
+@entry ui_msgbox_window
+@summary এমন বার্তার বাক্স যা নিজেই একটা ছোট জানালা (ধাপ 24b)।
+@desc
+এমন প্রোগ্রামের জন্য যার নিজের জানালা নেই আর শুধু একটা প্রশ্ন করে (যেমন deldlg,
+ডেস্কটপের Delete...): লেখা আর বোতামের জন্য যতটুকু দরকার ততটুকু জানালা খোলে, উত্তরের
+অপেক্ষা করে আর আবার বন্ধ করে - নিজে gfx_init_window বা gfx_quit ডাকবেন না। type
+ui_msgbox-এর মতো। যে প্রোগ্রামের আগে থেকেই জানালা আছে তাতে ui_msgbox ব্যবহার করুন।
+@returns
+UI_OK, UI_YES, UI_NO বা UI_CANCEL ([X] বা Esc = No/Cancel)।
+
+@entry ui_passwordbox
+@summary একটা গোপন কথা চাওয়া (* হিসেবে দেখায়); confirm = 1 দুবার চায়।
+@desc
+ui_passwordbox ui_inputbox-এর মতো একটা dialog, কিন্তু অক্ষরগুলো * হিসেবে দেখায় আর
+Ctrl+C কপি করে না। confirm = 1 দিলে দুটো বাক্স থাকে যাদের মিলতে হবে (নইলে "The two
+are not the same.")। buf খালি দিয়ে শুরু হয় আর Cancel-এ মুছে যায়। ui_do_password হলো
+নিজের জানালার জন্য widget হিসেবে একই বাক্স (ui_do_textbox-এর মতো ফেরত দেয়)। কাজ শেষে
+memset দিয়ে বাফার মুছে দিন।
+@returns
+passwordbox: 1 = OK (গোপন কথা buf-এ), 0 = Cancel।
+
+@entry ui_popup_menu
+@summary (x, y)-তে ডান-ক্লিকের মেনু; বাছাই করা id দেয়।
+@desc
+u.rpressed বসানো থাকলে u.mx, u.my-তে এটা ব্যবহার করুন। মেনু একটা বাছাইয়ের অপেক্ষা করে:
+একটা জিনিসে ক্লিক তার id দেয়, বাইরে ক্লিক বা Esc 0 দেয়। তীর কী আর Enter-ও চলে।
+জিনিসগুলো ui_menubar-এর মতো struct ui_menuitem: লেখা "-" একটা রেখা আঁকে, ০-র নিচের id
+জিনিসটা ধূসর দেখায় (বাছাই করা যায় না), shortcut লেখা ডানে দেখায়।
+@returns
+বাছাই করা জিনিসের id, বা 0।
+
+@entry ui_caption
+@summary নিজের শিরোনাম-ফিতা আঁকা: ছোট করা, বড় করা আর বন্ধের বোতাম আর টানার জায়গা।
+@desc
+একবার gfx_custom_title(1) ডাকুন, তারপর প্রতি ফ্রেমে জানালার ওপরে ui_caption। এটা ডানে
+তিনটা বোতাম আঁকে (UI_CAPTION_W পিক্সেল চওড়া, y থেকে h পিক্সেল উঁচু) আর সামলায়;
+drag_x থেকে drag_w পিক্সেল চওড়া ফাঁকা অংশ টানলে জানালা সরে, আর double click-এ বড় হয়
+বা আগের মাপে ফেরে। ফেরত পাওয়া x-এর বাঁয়ে ট্যাব বা শিরোনাম রাখুন। বন্ধ করা আসে
+GFX_EV_CLOSE হিসেবে, সাধারণ শিরোনাম-ফিতার মতোই (ui_run: closing)।
+@returns
+বোতামগুলো যেখানে শুরু সেই x (ট্যাব তার আগে শেষ করুন)।
+@example
+#include <rozui.h>
+
+int main(void)
+{
+    ui_ctx ui;
+    if (gfx_init_window("Caption", 420, 200) < 0) return 1;
+    gfx_custom_title(1);                                  /* ডেস্কটপের শিরোনাম-ফিতা নয় */
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        gfx_clear(ui.s, ui_theme_get()->window_bg);
+        gfx_fill_rect(ui.s, 0, 0, ui.s->w, 32, ui_theme_get()->face);
+        ui_label(ui.s, 8, 10, "My title bar", ui_theme_get()->text);
+        ui_caption(&ui, 120, ui.s->w - 120 - UI_CAPTION_W, 0, 32);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ui_assoc_get
+@summary কোন ধরনের ফাইল কোন প্রোগ্রাম খোলে (Open with ..., default app)।
+@desc
+নিয়মগুলো ".ext PROGRAM" লাইন: আগে $HOME/.rozopen (ব্যবহারকারীর নিজের পছন্দ,
+Settings > Default apps), তারপর /etc/rozopen.conf (rozOS-এর স্বাভাবিক)। বসানো নেই এমন
+প্রোগ্রাম বাদ যায়। ui_assoc_get ফাইলের extension খুঁজে প্রোগ্রামের নাম prog-এ রাখে।
+ui_assoc_set ext-এর (".png") জন্য ব্যবহারকারীর পছন্দ রাখে; prog NULL বা "" সেটা মোছে,
+তাই আবার স্বাভাবিকটা খাটে। ui_assoc_ext একটা পথের ছোট-হাতের ".ext" দেয় (না থাকলে "")।
+@returns
+ui_assoc_get: প্রোগ্রাম পাওয়া গেলে 1, নইলে 0। ui_assoc_set: 0 বা -1।
+@example
+#include <stdio.h>
+#include <rozui.h>
+
+int main(void)
+{
+    char ext[16], prog[64];
+    ui_assoc_ext("/home/Photo.JPG", ext, sizeof ext);
+    printf("extension: %s\n", ext);                       /* .jpg */
+    if (ui_assoc_get("/home/Photo.JPG", prog, sizeof prog))
+        printf("opens with: %s\n", prog);
+    else
+        printf("no program for %s\n", ext);
+    return 0;
+}
+@end
+
+@entry ui_disk_name
+@summary একটা ডিস্কের দেখানোর নাম, Files আর ডেস্কটপ যেভাবে দেখায়।
+@desc
+rozos_mounts-এর এক লাইনের অংশগুলো দিন: ডিভাইস, mount পথ, ফাইল সিস্টেম, ধরন ("usb",
+"nvme", "sata" ...) আর label। label থাকলে পাবেন "PENDRIVE (USB)"; label ছাড়া USB
+stick তার মডেল দেখায়, যেমন "JetFlash Transcend 4GB (USB)"; নইলে "NVMe nvmea3
+(ntfs)"। FAT-এর label "NO NAME" মানে label নেই।
+@returns
+কিছু না; নামটা out-এ (সর্বোচ্চ n বাইট, সবসময় '\0' দিয়ে শেষ)।
+@example
+#include <stdio.h>
+#include <rozui.h>
+
+int main(void)
+{
+    char name[96];
+    ui_disk_name("sdb1", "/mnt/usb", "fat", "usb", "PENDRIVE", name, sizeof name);
+    printf("%s\n", name);                                 /* PENDRIVE (USB) */
+    ui_disk_name("nvmea3", "/mnt/nvmea3", "ntfs", "nvme", "", name, sizeof name);
+    printf("%s\n", name);                                 /* NVMe nvmea3 (ntfs) */
+    return 0;
+}
+@end
+
+@entry ui_filedlg
+@summary ফাইল খোলা / সংরক্ষণের dialog।
+@desc
+path-এ থাকে শুরুর ফোল্ডার বা ফাইল, আর সেটাই বাছাই করা ফাইল পায়। save = 1 দিলে
+ব্যবহারকারী নতুন নাম লিখতে পারে, আর ফাইল থাকলে "Replace?" জিজ্ঞেস করে। বাছাই করা ফাইল
+নিজে থেকেই সাম্প্রতিক তালিকায় যায়; অন্যভাবে খোলা ফাইলের জন্য (কমান্ড লাইন থেকে, টেনে
+ফেলে) ui_recent_add(path) ডাকুন, যাতে Files > Home > Recent-এ দেখায় (তালিকাটা
+$HOME/.rozrecent)।
+@returns
+ফাইল বাছাই হলে 1, Cancel-এ 0।
+
+@entry ui_label
+@summary rozOS-এর 3D ধাঁচে শুধু আঁকার অংশ (ইনপুট সামলায় না)।
+@desc
+লেখা, উঁচু/ডোবানো ফ্রেম (bevel, panel, sunken), একটা বোতামের ছবি (অবস্থা UI_NORMAL,
+UI_HOVER, UI_DOWN, UI_DISABLED), মেনুর সারি, ভাগের রেখা, progress bar (0-100),
+শিরোনামসহ group box, status bar। এরা শুধু একটা surface-এ আঁকে; widget (ui_do_*)
+ভেতরে এগুলো ব্যবহার করে।
+@returns
+কিছু না।
+
+@entry ui_theme_get
+@summary rozOS-এর চেহারার রঙগুলো।
+@desc
+ঘরগুলো: window_bg, text, text_dim, face, face_hover, face_down, light, dark (3D
+কিনারা), select, field, field_text, menubar, accent, desktop, panel, taskbar,
+শিরোনামের রঙ... নির্দিষ্ট রঙের বদলে এগুলো ব্যবহার করুন, যাতে আপনার জানালা rozOS-এর বাকি
+অংশের সাথে মেলে (Ebony শিরোনাম-ফিতা, Obsidian ঘর, Onyx বোতাম, সাদা লেখা)।
+rozOS 0.32.5 থেকে কয়েকটা theme আছে: "classic" (ওপরেরটা), "modern" (Windows 11-এর
+মতো, গাঢ়: সমতল, সরু রেখা, নীল বাছাই) আর 0.32.7 থেকে "light" (Windows 11 light: সাদা
+জানালা, গাঢ় লেখা) - তাই লেখা t->text / t->field_text দিয়ে আঁকুন, নির্দিষ্ট সাদা দিয়ে
+নয়। radius (গোল কোণ, 0 = classic), flat (1 = 3D কিনারা নেই) আর name বলে কোনটা চালু।
+theme আসে /etc/rozos.conf-এর theme= থেকে (Settings > Appearance) বা ROZ_THEME
+পরিবেশ-চলক থেকে, প্রোগ্রাম শুরুর সময় একবার পড়া হয়। ui_theme_by_name নাম দিয়ে একটা theme
+দেয় (অজানা হলে NULL); ui_theme_use এই প্রোগ্রামকে সাথে সাথে সেটায় বদলায়।
+@returns
+theme-এর একটা পয়েন্টার (বদলাবেন না)।
+
+@entry ui_file_icon
+@summary একটা ফাইলের আইকনের নাম: "pdf-file", "text-file", "image-file" ... বা সাধারণ "file"/"folder"।
+@desc
+ফাইলের নাম (extension), এটা ফোল্ডার কিনা (isdir) বা প্রোগ্রাম কিনা (exec) দেখে, আর
+ui_draw_icon-এর সাথে ব্যবহারের আইকন ছবির নাম দেয় - /usr/share/icons-এ থাকলে বিশেষটা,
+নইলে সাধারণ "file" বা "folder"। kind পায় ছবি না থাকলে আঁকার চিহ্ন। Files আর ডেস্কটপ
+এটা ব্যবহার করে। (ধাপ 28f-3; help icons)
+@returns
+একটা আইকনের নাম (একটা স্থির স্ট্রিং)।
+
+@entry ui_icon
+@summary ছোট আঁকা চিহ্ন আর ছবির আইকন।
+@desc
+ui_icon একটা 16x16 চিহ্ন আঁকে: 't' টার্মিনাল, 'g' গ্রাফিক্স, 'f' ফোল্ডার, 'p' প্রোগ্রাম,
+'d' নথি, 'c' C সোর্স, 'i' ছবি, 'e' editor, 's' সিস্টেম, 'n' নেটওয়ার্ক, 'h' বাড়ি,
+'u' ওপরে, 'b' পেছনে, 'k' নতুন ফোল্ডার, 'm' মোছা, 'v' সংরক্ষণ, 'y' চালাও, 'w' compile,
+'x' বন্ধ, '_' ছোট করা, 'o' বড় করা, 'r' আগের মাপ।
+ui_draw_icon ব্যবহার করে /usr/share/icons/<image>.png (.bmp .jpg .gif .tga) বা থাকলে
+একটা পূর্ণ পথ - size-এ বড়-ছোট করা, স্বচ্ছতাসহ - নইলে চিহ্ন kind। ui_icon_image সেই ছবিটা
+দেয় (cache-এ; free করবেন না)।
+_fit রূপগুলো (ধাপ 38n) আগে ছবির স্বচ্ছ কিনারা কেটে বাদ দেয়, তারপর আসল আঁকাটা আকৃতি ঠিক
+রেখে size x size-এ বসায় - তাই চওড়া আর সরু কিনারার আইকনও পাশাপাশি একই মাপের দেখায়,
+taskbar-এর মতো। ছবি না থাকলে ui_draw_icon_fit ui_draw_icon-এর মতো আঁকে।
+@returns
+ui_icon_image / ui_icon_image_fit: ছবিটা বা NULL।
+
+@entry ui_launch
+@summary অপেক্ষা না করে আরেকটা প্রোগ্রাম চালু করা; ভাগ করা clipboard।
+@desc
+ui_launch argv[0] চালায় (PATH-এ খুঁজে) dir ফোল্ডারে (NULL = এখানে), আর সাথে সাথে ফেরে -
+Code এভাবেই rozterm চালু করে। clipboard হলো /tmp/.clipboard, যা rozterm, Code, Files আর
+edit-এর Copy example ভাগ করে। ui_clip_get malloc করা লেখা দেয় (free করুন), বা খালি
+থাকলে NULL।
+@returns
+launch: চালু হলে 0, fork ব্যর্থ হলে -1। clip_set: 0 বা -1।
+
+@entry rozbn_convert
+@summary অভ্র phonetic দিয়ে বাংলা লেখা: "ami" হয়ে যায় "আমি"।
+@desc
+ধাপ 23c। rozbn_convert রোমান অক্ষরকে বাংলায় (UTF-8) বদলায়, হুবহু অভ্র Classic
+Phonetic-এর নিয়মে (বড়-ছোট হাত আলাদা: t ত, T ট, sh শ, Sh ষ, rr রেফ, rri ঋ-কার)। লেখার
+mode সব প্রোগ্রাম ভাগ করে (/tmp/.rozbn-mode): rozbn_mode সেটা পড়ে, toggle উল্টায়,
+is_toggle_key বলে একটা কী Ctrl+Space কিনা। লেখার জন্য প্রতিটা লেখার ঘরে একটা rozbn_comp
+রাখুন: rozbn_key প্রতিটা কী নেয়; 1 দিলে cursor-এর আগের *del বাইট মুছে ins বসান; 0 মানে
+শব্দ শেষ, তাই কী-টা সাধারণভাবে বসান। rozui-র লেখার ঘর আর Code এটাই করে।
+@returns
+convert: কয় বাইট লেখা হলো। key: সামলালে 1, না হলে 0। mode/toggle: 1 বাংলা।
+
+@entry ui_drag_files
+@summary জানালা আর ডেস্কটপের মধ্যে ফাইল টেনে ফেলা (ধাপ 33j)।
+@desc
+বাঁ বোতাম চাপা অবস্থায় মাউস চাপার জায়গা থেকে একটু (প্রায় ৬ পিক্সেল) সরলে টানা শুরু
+করুন: ui_drag_files পথগুলো /tmp/.rozdnd-এ লেখে আর rozwm-কে মাউস নিতে বলে; নাম (বা
+"3 items") লেখা একটা ছোট ফলক cursor-এর পেছনে চলে। যেখানে বোতাম ছাড়া হয়, সেই জানালা
+এক ফ্রেমের জন্য u->drop = 1 পায়, সাথে u->mx, u->my (কোথায়) আর u->mods
+(GFX_MOD_CTRL সাধারণত মানে কপি, GFX_MOD_SHIFT সরানো)। তখন ui_drop_files পথগুলো দেয়।
+ডেস্কটপে rozwm নিজেই ফাইল সরায় বা কপি করে (একটা ফোল্ডার আইকনে, বা ডেস্কটপে)। যে
+জানালা টানা শুরু করেছিল সে শেষে একটা mouse-up পায়। Files, Notepad (ফাইল খোলে) আর
+Images (ছবি দেখায়) ফেলা জিনিস নেয়।
+@returns
+drag_files: শুরু হলে 0, ডেস্কটপে না থাকলে -1। drop_files: কয়টা পথ (0 = নেই);
+ui_drop_free দিয়ে মুক্ত করুন।
+@example
+#include <stdio.h>
+#include <rozui.h>
+
+int main(void)
+{
+    /* ডেস্কটপের বাইরে টেনে নেওয়ার জায়গা নেই; ফেলার তালিকা একইভাবে পড়া হয় */
+    const char *paths[] = { "/home/notes.txt" };
+    char **got = NULL;
+    int n;
+    printf("drag started: %s\n", ui_drag_files(NULL, paths, 1) == 0 ? "yes" : "no (no desktop)");
+    n = ui_drop_files(&got);
+    printf("paths in the drop list: %d\n", n);
+    if (n > 0) printf("first: %s\n", got[0]);
+    ui_drop_free(got, n);
+    return 0;
+}
+@end
+
+@entry ui_do_nav
+@summary জানালার বাঁ দিকে পাতার তালিকা, Settings-এর মতো।
+@desc
+n-টা সারি আঁকে (সারি i থাকে y + i*step-এ, h পিক্সেল উঁচু, w চওড়া); *sel সারিটা চিহ্নিত
+(modern theme-এ: accent ফিতাসহ গোল কোণের আলো)। ক্লিক বা Tab focus দেয়; তারপর Up /
+Down / Home / End পাতা বদলায়, Right বা Enter পাতার প্রথম widget-এ লাফায়, Tab /
+Shift+Tab পরের / আগের widget-এ যায়। বাছাই করা পাতা এর ডানে আঁকুন। (rozOS 0.36.13)
+@returns
+*sel বদলালে (নতুন পাতা বাছাই হলে) 1, নইলে 0।
+
+@entry ui_trash_put
+@summary Trash (Recycle Bin): ফাইল না মুছে সেখানে সরানো।
+@desc
+Trash হলো $HOME/.local/share/Trash: files/-এ জিনিসগুলো থাকে, info/NAME.trashinfo-তে
+প্রতিটা কোথা থেকে এসেছে (Path=, DeletionDate=, freedesktop.org-এর মতো)। Files আর
+ডেস্কটপ একই Trash ব্যবহার করে।
+ui_trash_put path-কে Trash-এ সরায় (আগে থেকে থাকা নাম পায় " (2)" ...)। অন্য ড্রাইভে
+errno EXDEV দিয়ে ব্যর্থ হয় (USB stick-এ Trash নেই) - তখন ব্যবহারকারীকে জিজ্ঞেস করে
+সরাসরি মুছুন।
+ui_trash_restore Trash-এর NAME জিনিসটা যেখানে ছিল সেখানে ফেরত রাখে (জায়গাটা নেওয়া হলে
+নতুন নাম; না থাকা ফোল্ডার বানানো হয়) আর নতুন পথ dest-এ লেখে। জিনিসটা চিরতরে মোছার
+পরে ui_trash_forget NAME-এর info সরায়; ui_trash_count বলে Trash-এ কয়টা জিনিস;
+ui_trash_dirs দুটো ফোল্ডার দেয় (আর বানায়)। (rozOS 0.36.17)
+@returns
+ui_trash_put / ui_trash_restore / ui_trash_dirs: 0 = হয়েছে, -1 = ভুল (errno)।
+ui_trash_count: জিনিসের সংখ্যা।
+
+@entry rozthumb_peek
+@summary ছবির দ্রুত ছোট রূপ (thumbnail, 128x100), Files যেগুলো দেখায়।
+@desc
+librozui-র অংশ (-lrozui -lrozgfx)। তিনটা স্তর, সবচেয়ে দ্রুত আগে: RAM (একই প্রোগ্রাম আবার
+চায়), ডিস্কের cache $HOME/.cache/thumbnails (২৫৬ MB পর্যন্ত, key = পুরো পথ + মাপ +
+বদলের সময়), আর নতুন বানানো (JPEG-এর ভেতরের EXIF thumbnail, নইলে ১/৮ মাপে JPEG খোলা,
+নইলে পুরো ছবি), EXIF-এর দিক অনুযায়ী ঘোরানো। লুকানো ফাইল কখনো ডিস্কে cache হয় না।
+প্রতি ফ্রেমে: RAM-এ থাকলে rozthumb_peek thumbnail দেয় (অবস্থা ROZTHUMB_OK), নইলে NULL
+আর অবস্থা NONE / PENDING / BAD। rozthumb_request পেছনের থ্রেডকে বানাতে বলে (সাথে সাথে
+ফেরে; শেষ চাওয়াটা আগে আসে) - rozthumb_pending() > 0 থাকা পর্যন্ত একটু পরে আবার আঁকুন
+(u->tick_ms)। rozthumb_make এখনই একটা বানায় (আটকে থাকে)। rozthumb_peek_fit maxw x
+maxh-এ আঁটে এমন মসৃণভাবে বড়-ছোট করা কপি দেয়। নতুন thumbnail তৈরি হলে rozthumb_generation
+বাড়ে (শুধু তখনই আবার আঁকুন); ব্যবহারকারী স্ক্রল করার সময় rozthumb_busy থ্রেডকে ২০০ ms
+থামায়। surface-গুলো লাইব্রেরির: free করবেন না, ফ্রেমের পরে রেখেও দেবেন না।
+@returns
+একটা surface বা NULL; অবস্থা (ROZTHUMB_*); গোনা।

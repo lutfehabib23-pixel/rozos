@@ -530,14 +530,124 @@ int main(void)
 }
 @end
 
+@entry ui_caption
+@also UI_CAPTION_W title-bar caption own-title-bar
+@header rozui.h
+@syntax #define UI_CAPTION_W 138
+@syntax int ui_caption(ui_ctx *u, int drag_x, int drag_w, int y, int h);
+@summary Draw your own title bar: the minimize, maximize and close buttons and a drag area.
+@desc
+Call gfx_custom_title(1) once, then ui_caption in every frame at the top
+of the window. It draws the three buttons at the right (UI_CAPTION_W
+pixels wide, from y, h pixels high) and handles them; the empty part
+from drag_x, drag_w pixels wide, moves the window when dragged and
+maximizes or restores it on a double click. Put tabs or a title to the
+left of the returned x. Closing comes as GFX_EV_CLOSE, as with the
+normal title bar (ui_run: closing).
+@returns
+The x where the buttons start (end your tabs before it).
+@see gfx_init ui_run
+@check compile
+@example
+#include <rozui.h>
+
+int main(void)
+{
+    ui_ctx ui;
+    if (gfx_init_window("Caption", 420, 200) < 0) return 1;
+    gfx_custom_title(1);                                  /* no title bar from the desktop */
+    ui_init(&ui);
+    while (ui_run(&ui)) {
+        gfx_clear(ui.s, ui_theme_get()->window_bg);
+        gfx_fill_rect(ui.s, 0, 0, ui.s->w, 32, ui_theme_get()->face);
+        ui_label(ui.s, 8, 10, "My title bar", ui_theme_get()->text);
+        ui_caption(&ui, 120, ui.s->w - 120 - UI_CAPTION_W, 0, 32);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
+@entry ui_assoc_get
+@also ui_assoc_set ui_assoc_ext rozopen open-with default-app file-association
+@header rozui.h
+@syntax int  ui_assoc_get(const char *path, char *prog, int n);
+@syntax int  ui_assoc_set(const char *ext, const char *prog);
+@syntax void ui_assoc_ext(const char *path, char *ext, int n);
+@summary Which program opens which kind of file (Open with ..., default apps).
+@desc
+The rules are lines ".ext PROGRAM": first $HOME/.rozopen (the user's own
+choices, Settings > Default apps), then /etc/rozopen.conf (rozOS's
+defaults). A program that is not installed is skipped. ui_assoc_get
+looks up the file's extension and puts the program's name in prog.
+ui_assoc_set stores the user's choice for ext (".png"); prog NULL or ""
+removes it, so the default counts again. ui_assoc_ext gives the
+lower-case ".ext" of a path ("" if it has none).
+@returns
+ui_assoc_get: 1 if a program was found, else 0. ui_assoc_set: 0 or -1.
+@see ui_launch ui_file_icon
+@check compile
+@example
+#include <stdio.h>
+#include <rozui.h>
+
+int main(void)
+{
+    char ext[16], prog[64];
+    ui_assoc_ext("/home/Photo.JPG", ext, sizeof ext);
+    printf("extension: %s\n", ext);                       /* .jpg */
+    if (ui_assoc_get("/home/Photo.JPG", prog, sizeof prog))
+        printf("opens with: %s\n", prog);
+    else
+        printf("no program for %s\n", ext);
+    return 0;
+}
+@end
+
+@entry ui_disk_name
+@also disk-name drive-name
+@header rozui.h
+@syntax void ui_disk_name(const char *dev, const char *mp, const char *fs, const char *kind,
+@syntax                   const char *label, char *out, size_t n);
+@summary The name to show for a disk, as Files and the desktop show it.
+@desc
+Give it the parts of one line of rozos_mounts: device, mount point, file
+system, kind ("usb", "nvme", "sata" ...) and label. With a label you get
+"PENDRIVE (USB)"; a USB stick without one shows its model, like
+"JetFlash Transcend 4GB (USB)"; otherwise "NVMe nvmea3 (ntfs)". A FAT
+label "NO NAME" counts as no label.
+@returns
+Nothing; the name is in out (at most n bytes, always ended with '\0').
+@see rozos_mounts statvfs
+@check compile
+@example
+#include <stdio.h>
+#include <rozui.h>
+
+int main(void)
+{
+    char name[96];
+    ui_disk_name("sdb1", "/mnt/usb", "fat", "usb", "PENDRIVE", name, sizeof name);
+    printf("%s\n", name);                                 /* PENDRIVE (USB) */
+    ui_disk_name("nvmea3", "/mnt/nvmea3", "ntfs", "nvme", "", name, sizeof name);
+    printf("%s\n", name);                                 /* NVMe nvmea3 (ntfs) */
+    return 0;
+}
+@end
+
 @entry ui_filedlg
+@also ui_recent_add recent-files
 @header rozui.h
 @syntax int ui_filedlg(const char *title, char *path, int size, int save);
+@syntax void ui_recent_add(const char *path);
 @summary The Open / Save file dialog.
 @desc
 path holds the starting folder or file and receives the chosen file.
 save = 1 lets the user type a new name and asks "Replace?" if the file
-exists.
+exists. A chosen file goes into the recent list by itself; call
+ui_recent_add(path) for files your program opens another way (from the
+command line, by drag and drop) so they show in Files > Home > Recent
+(the list is $HOME/.rozrecent).
 @returns
 1 if a file was chosen, 0 for Cancel.
 @see ui_msgbox
@@ -671,11 +781,13 @@ int main(void)
 @end
 
 @entry ui_icon
-@also ui_draw_icon ui_icon_image icons
+@also ui_draw_icon ui_icon_image ui_icon_image_fit ui_draw_icon_fit icons
 @header rozui.h
 @syntax void ui_icon(gfx_surface *s, int x, int y, char kind, uint32_t color);
 @syntax void ui_draw_icon(gfx_surface *s, int x, int y, int size, const char *image, char kind);
 @syntax gfx_surface *ui_icon_image(const char *image, int size);
+@syntax gfx_surface *ui_icon_image_fit(const char *image, int size);
+@syntax void ui_draw_icon_fit(gfx_surface *s, int x, int y, int size, const char *image, char kind);
 @summary Small drawn signs and picture icons.
 @desc
 ui_icon draws a 16x16 sign: 't' terminal, 'g' graphics, 'f' folder, 'p'
@@ -685,8 +797,13 @@ save, 'y' run, 'w' compile, 'x' close, '_' minimize, 'o' maximize, 'r' restore.
 ui_draw_icon uses /usr/share/icons/<image>.png (.bmp .jpg .gif .tga) or a
 full path if it exists - scaled to size, with transparency - otherwise
 the sign kind. ui_icon_image gives that picture (cached; do not free).
+The _fit forms (phase 38n) first cut off the transparent border of the
+picture and fit the real drawing into size x size, keeping its shape -
+so icons with wide and narrow borders look the same size side by side,
+as on the taskbar. Without a picture ui_draw_icon_fit draws like
+ui_draw_icon.
 @returns
-ui_icon_image: the picture or NULL.
+ui_icon_image / ui_icon_image_fit: the picture or NULL.
 @see ui_do_tool
 @example
 #include <stdio.h>

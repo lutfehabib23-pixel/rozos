@@ -1,0 +1,60 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 38-sqlite.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry sqlite3_open
+@summary একটা database ফাইল খোলা (বা বানানো), আর বন্ধ করা।
+@desc
+পুরো database একটা সাধারণ ফাইল। ":memory:" এমন database বানায় যা শুধু মেমোরিতে থাকে।
+open ব্যর্থ হলেও *db বসানো হয়: sqlite3_errmsg দিয়ে কারণ পড়ুন, তারপর sqlite3_close
+করুন। rozOS-এর build একবারে এক থ্রেডের জন্য, সাধারণ rollback journal ব্যবহার করে (WAL
+নয়) আর extension লোড করতে পারে না।
+@returns
+SQLITE_OK (0) বা ভুলের কোড।
+
+@entry sqlite3_exec
+@summary এক বা একাধিক SQL statement চালানো; সারি থাকলে একটা callback-এ যায়।
+@desc
+CREATE, নির্দিষ্ট লেখাসহ INSERT আর দ্রুত query-র জন্য ভালো। callback প্রতিটা সারি স্ট্রিং
+হিসেবে পায় (SQL NULL-এ NULL) আর চালিয়ে যেতে 0 দেয়। errmsg NULL না হলে একটা বার্তা পেতে
+পারে, যা sqlite3_free দিয়ে মুক্ত করবেন। ব্যবহারকারীর ইনপুট কখনো SQL লেখায় বসাবেন না -
+sqlite3_prepare_v2 আর bind ব্যবহার করুন।
+@returns
+SQLITE_OK বা ভুলের কোড (callback শূন্য নয় দিলে SQLITE_ABORT)।
+
+@entry sqlite3_prepare_v2
+@summary একটা SQL statement compile করা, ধাপে ধাপে চালানো, তারপর মুক্ত করা।
+@desc
+nbytes -1 মানে "0 বাইট পর্যন্ত"। ফলের সারি থাকা পর্যন্ত প্রতিটা sqlite3_step দেয়
+SQLITE_ROW (sqlite3_column_* দিয়ে পড়ুন) আর শেষে SQLITE_DONE। sqlite3_reset একই
+statement আবার চালাতে দেয় (bind করা মান থাকে); sqlite3_finalize মুক্ত করে। মানের জন্য
+SQL-এ ? ব্যবহার করুন আর sqlite3_bind_* দিয়ে ভরুন।
+@returns
+prepare: SQLITE_OK বা ভুল। step: SQLITE_ROW, SQLITE_DONE বা ভুল।
+
+@entry sqlite3_bind_int
+@summary prepare করা statement-এর ? জায়গাগুলোতে মান বসানো (1 থেকে গোনা)।
+@desc
+bind করলে ডেটা SQL থেকে আলাদা থাকে, তাই নামের ভেতরের উদ্ধৃতিচিহ্ন query ভাঙতে পারে না।
+লেখায় n = -1 মানে "0 বাইট পর্যন্ত"। SQLITE_STATIC: statement শেষ না হওয়া পর্যন্ত স্ট্রিং
+ঠিক থাকে; SQLITE_TRANSIENT: SQLite কপি করে নেয়। prepare বা reset-এর পরে, step-এর আগে
+bind করুন।
+@returns
+SQLITE_OK বা SQLITE_RANGE (এমন ? নেই)।
+
+@entry sqlite3_column_int
+@summary এখনকার সারির একটা কলাম পড়া (কলাম 0 থেকে গোনা)।
+@desc
+sqlite3_step SQLITE_ROW দেওয়ার পরে ডাকুন। চাইলে SQLite টাইপ বদলে দেয় (লেখা "12" int
+হিসেবে পড়লে 12)। লেখা আর blob-এর পয়েন্টার শুধু পরের step, reset বা finalize পর্যন্ত ঠিক
+থাকে - যা রাখবেন তা কপি করুন। column_type বলে আসলে কী রাখা আছে: SQLITE_INTEGER,
+SQLITE_FLOAT, SQLITE_TEXT, SQLITE_BLOB বা SQLITE_NULL।
+@returns
+মানটা (SQL NULL-এ 0 / 0.0 / NULL)।
+
+@entry sqlite3_errmsg
+@summary শেষ ডাক কেন ব্যর্থ হলো; কয়টা সারি বদলেছে; নতুন সারির id।
+@desc
+errmsg আর errcode এই সংযোগের শেষ ব্যর্থ ডাকের বর্ণনা দেয়। changes শেষ INSERT, UPDATE বা
+DELETE-এ ছোঁয়া সারি গোনে; last_insert_rowid শেষ যোগ করা সারির INTEGER PRIMARY KEY।
+@returns
+বার্তার লেখা, কোড, গোনা বা সারির id।

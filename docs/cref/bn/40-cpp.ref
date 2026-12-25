@@ -1,0 +1,250 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 40-cpp.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry cpp-hello
+@summary প্রথম C++ প্রোগ্রাম: rozOS-এর ভেতরে g++ দিয়ে বানানো।
+@desc
+C++ হলো class, template আর একটা বড় স্বাভাবিক লাইব্রেরিসহ C (string, vector, map,
+stream ...)। rozOS GCC-র C++ compiler g++ চালায়, এর পরে:
+    rozpkg install binutils gcc
+প্রোগ্রামটা hello.cpp নামে রাখুন, তারপর:
+    g++ hello.cpp -o hello
+    ./hello
+Code-এ: File > New C++ file, তারপর F5 (.cpp ফাইলে Code g++ ব্যবহার করে)।
+edit-এ: Ctrl+R। কাজের flag: -O2 (দ্রুত প্রোগ্রাম), -std=c++20, -pthread
+(std::thread-এর জন্য), -Wall (আরও সতর্কবার্তা)।
+স্বাভাবিক লাইব্রেরির সবকিছু namespace std-এ থাকে, তাই std::cout হলো লাইব্রেরির "cout"।
+
+@entry std::cout
+@summary stream দিয়ে পর্দায় ছাপা আর কীবোর্ড পড়া।
+@desc
+std::cout standard output-এ লেখে, std::cerr standard error-এ, std::cin standard
+input পড়ে। << আর >> প্রতিটা built-in টাইপ আর std::string-এ চলে, তাই printf-এর মতো
+format স্ট্রিং লাগে না। '\n' একটা লাইন শেষ করে; std::endl একই কাজ করে আর আউটপুটও
+পাঠিয়ে দেয় (লুপে ধীর)।
+std::cin >> word একটা শব্দ পড়ে; std::getline(std::cin, line) পুরো একটা লাইন পড়ে।
+শর্তের ভেতরে পড়া চলতে থাকা পর্যন্ত stream সত্য, তাই
+    while (std::cin >> x) ...
+ইনপুটের শেষ পর্যন্ত পড়ে।
+@returns
+stream নিজেই, তাই ডাকগুলো শিকলের মতো জোড়া যায়।
+
+@entry std::string
+@summary এমন লেখার স্ট্রিং যা নিজেই বাড়ে (বাফারের মাপ লাগে না)।
+@desc
+std::string নিজের মেমোরির মালিক: + বা += দিয়ে লেখা যোগ করলে লম্বা হয়, আর নিজে থেকেই
+মুক্ত হয়। কাজের সদস্য: size(), empty(), substr(pos, len), find(text) (না পেলে
+std::string::npos দেয়), replace, insert, erase, c_str() (printf-এর মতো C ফাংশনের জন্য
+একটা const char *)। ==, < দিয়ে তুলনা করুন। std::to_string(42) একটা সংখ্যাকে স্ট্রিং
+বানায়, std::stoi("42") আর std::stod("3.5") স্ট্রিংকে সংখ্যা বানায়।
+UTF-8 (বাংলা) লেখা চলে, কিন্তু size() অক্ষর নয়, বাইট গোনে।
+
+@entry std::vector
+@summary বাড়তে থাকা অ্যারে: জিনিস যোগ করলে নিজেই জায়গা বানায়।
+@desc
+std::vector<int> int রাখে, std::vector<std::string> স্ট্রিং, এভাবে। push_back শেষে
+যোগ করে, pop_back শেষেরটা সরায়, v[i] জিনিস i পড়ে বা লেখে (সীমা যাচাই নেই; v.at(i)
+যাচাই করে আর throw করে), size() সংখ্যা, clear() খালি করে, insert/erase মাঝখান বদলায়।
+একটা তালিকা দিয়ে vector শুরু করা যায়: std::vector<int> v{3, 1, 2}। range-for দিয়ে
+এর ওপর লুপ চালান। মেমোরি নিজে থেকেই মুক্ত হয়।
+
+@entry std::map
+@summary key -> মানের সারণি (অভিধান), সাজানো বা hash করা।
+@desc
+std::map তার key-গুলো সাজিয়ে রাখে; std::unordered_map (header <unordered_map>) একটা hash
+table ব্যবহার করে আর সাধারণত দ্রুত, কিন্তু সাজানো নয়। m[key] মানটা দেয়, key নতুন হলে
+বানিয়ে নেয় (0, "" ...)। key থাকলে m.count(key) 1, m.find(key) একটা iterator দেয় (না
+পেলে m.end()), m.erase(key) সরায়। লুপ চালালে জোড়া পাওয়া যায়: p.first হলো key,
+p.second মান। std::set (header <set>) শুধু key-এর একটা সাজানো সেট।
+
+@entry std::sort
+@summary container-এ (vector, array, string) সাজানো, খোঁজা আর গোনা।
+@desc
+<algorithm> দুটো iterator দিয়ে দেওয়া পরিসরে কাজ করে: begin() আর end()। std::sort
+ছোট থেকে বড় সাজায়, বা আপনার নিজের তুলনার ফাংশন দিয়ে (একটা lambda যা a b-এর আগে আসলে
+true দেয়)। std::find প্রথম মিলের iterator দেয় (না থাকলে end()), std::count মিল গোনে,
+std::reverse ক্রম উল্টায়, std::max_element / std::min_element সবচেয়ে বড় বা ছোটটা খোঁজে।
+qsort-এর চেয়ে অনেক সহজ।
+
+@entry class
+@summary class: ডেটা আর তার ওপর কাজ করা ফাংশন, একটা টাইপে।
+@desc
+একটা class সদস্য চলক আর সদস্য ফাংশন একসাথে বাঁধে। public সদস্য বাইরে থেকে ব্যবহার করা
+যায়, private শুধু class-এর ভেতরে (struct একই, কিন্তু স্বাভাবিকভাবে public)। বস্তু
+বানানোর সময় constructor (class-এর একই নাম) চলে; চলে যাওয়ার সময় destructor (~Name)
+চলে - তার খণ্ডের শেষে, বা delete-এ। সদস্য ফাংশনের ভেতরে this বস্তুটার দিকে নির্দেশ
+করে। const চিহ্ন দেওয়া সদস্য ফাংশন বস্তু না বদলানোর প্রতিশ্রুতি দেয়। constructor-এর
+": x(a)" তালিকা সদস্যদের শুরুর মান দেয়।
+@example
+#include <iostream>
+#include <string>
+
+class Counter {
+public:
+    Counter(std::string name) : name_(name), n_(0) {}
+    ~Counter() { std::cout << name_ << " done at " << n_ << '\n'; }
+    void add(int k) { n_ += k; }
+    int value() const { return n_; }
+private:
+    std::string name_;
+    int n_;
+};
+
+int main()
+{
+    Counter c("clicks");
+    c.add(2);
+    c.add(3);
+    std::cout << "value " << c.value() << '\n';
+    return 0;                       /* destructor এখানে ছাপে */
+}
+@end
+
+@entry virtual
+@summary উত্তরাধিকার (inheritance): আরেকটার ওপর বানানো class, virtual ফাংশনসহ।
+@desc
+class Dog : public Animal Dog-কে বাড়তি অংশসহ একটা Animal বানায়। virtual ফাংশন উত্তরসূরি
+class-এ বদলানো যায় (override); Base পয়েন্টার বা reference দিয়ে ডাকলে উত্তরসূরির রূপ
+চলে - এটাই polymorphism। virtual ফাংশনওয়ালা base class-এর একটা virtual destructor থাকা
+উচিত। "= 0" একটা ফাংশনকে pure virtual বানায়: class তখন abstract, আর শুধু উত্তরসূরি
+class-এর বস্তু বানানো যায়।
+
+@entry operator-overloading
+@summary নিজের টাইপের জন্য operator-কে (+, ==, <<) একটা অর্থ দেওয়া।
+@desc
+operator+ নামে (বা operator==, operator<, operator[] ...) একটা ফাংশন লিখুন, তাহলে
+operator-টা আপনার class-এর সাথে চলে। std::ostream-সহ operator<< std::cout-কে আপনার টাইপ
+ছাপতে দেয়। অর্থটা স্বাভাবিক রাখুন: + যোগ করবে।
+
+@entry template
+@summary template: অনেক টাইপের জন্য একটা ফাংশন বা class।
+@desc
+template হলো একটা ছাঁচ; যে টাইপ দিয়ে ব্যবহার হয় প্রতিটার জন্য compiler একটা আসল ফাংশন
+বানায়। std::vector<int> আর std::map<std::string, int> লাইব্রেরির class template।
+টাইপ সাধারণত আর্গুমেন্ট থেকে বোঝা যায় (biggest(3, 4) int ব্যবহার করে), বা <>-এ দেওয়া হয়
+(biggest<double>(3, 4.5))। template পুরোটাই header-এ থাকে।
+
+@entry namespace
+@summary namespace নামগুলো আলাদা রাখে (std::, আপনার নিজের)।
+@desc
+স্বাভাবিক লাইব্রেরি namespace std-এ। আপনার নিজের কোডও একটা namespace ব্যবহার করতে পারে,
+যাতে দুটো লাইব্রেরিরই একটা "draw" ফাংশন থাকতে পারে। "using std::cout;" দিলে শুধু
+cout লেখা যায়; "using namespace std;" std-এর সবকিছুর জন্য তা করে - ছোট প্রোগ্রামে ঠিক
+আছে, header-এ এড়িয়ে চলাই ভালো।
+
+@entry references
+@summary reference: একটা চলকের আরেকটা নাম (পয়েন্টারের লেখা ছাড়া)।
+@desc
+int &r = x r-কে x-এর আরেকটা নাম বানায়: r বদলালে x বদলায়। int & নেওয়া ফাংশন ডাকা জায়গার
+চলক বদলাতে পারে (পয়েন্টারের মতো, কিন্তু * আর & ছাড়া)। const std::string & একটা বড়
+বস্তু কপি না করে আর বদলাতে না দিয়ে পাঠায় - স্ট্রিং আর vector পাঠানোর চেনা উপায়।
+
+@entry lambda
+@summary যেখানে ব্যবহার হয় ঠিক সেখানেই লেখা ছোট নামহীন ফাংশন।
+@desc
+lambda হলো একটা expression-এর মাঝখানে বানানো ফাংশন - std::sort, std::for_each বা
+std::thread-এর জন্য সুবিধা। [] অংশ বলে বাইরের কোন চলক এটা ব্যবহার করতে পারে: [x] x
+কপি করে, [&x] x-টাই ব্যবহার করে, [=] সব কপি করে, [&] সব reference দিয়ে ব্যবহার করে।
+এটা auto-তে বা std::function-এ রাখা যায়।
+
+@entry range-for
+@summary একটা container-এর প্রতিটা জিনিসের ওপর লুপ; auto টাইপ বেছে নেয়।
+@desc
+"for (x : v)" একটা vector, map, স্ট্রিং বা অ্যারের প্রতিটা জিনিসে যায়। auto compiler-কে
+টাইপ লিখতে দেয় (C++-এ auto মানে "টাইপ নিজে বের করো", C-এর পুরোনো storage class নয়)।
+কপি না করে পড়তে const auto &, জিনিসগুলো জায়গায় বদলাতে auto & ব্যবহার করুন।
+@example
+#include <iostream>
+#include <vector>
+
+int main()
+{
+    std::vector<int> v{1, 2, 3};
+    for (auto &x : v) x *= 10;          /* জায়গায় বদলানো */
+    for (const auto &x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    auto pi = 3.14;                     /* দ্বিগুণ */
+    std::cout << pi << '\n';
+    return 0;
+}
+@end
+
+@entry try
+@summary exception: throw করে একটা ভুল জানানো, catch দিয়ে সামলানো।
+@desc
+throw ফাংশন থামিয়ে সবচেয়ে কাছের মেলা catch-এ লাফ দেয়, পথে local বস্তুগুলো গুছিয়ে
+(তাদের destructor চলে)। লাইব্রেরির ভুলগুলো std::exception থেকে আসে (header
+<stdexcept>-এ আছে runtime_error, out_of_range, invalid_argument ...); e.what() হলো
+বার্তা। কেউ catch না করা exception প্রোগ্রাম শেষ করে দেয়। ভুল ইনপুটে vector::at আর
+std::stoi throw করে।
+
+@entry new
+@summary heap-এ বস্তু বানানো (std::unique_ptr বা std::vector ভালো)।
+@desc
+new heap-এ একটা বস্তু বানায় আর তার constructor চালায়; delete destructor চালিয়ে মুক্ত
+করে। অ্যারেতে new[] আর delete[]। delete ভুলে গেলে মেমোরি হারায়, দুবার delete করলে
+ভেঙে পড়ে - তাই আধুনিক C++ কাঁচা new-এর বদলে std::make_unique (নিজে মুক্ত হয়) বা
+std::vector ব্যবহার করে।
+
+@entry std::unique_ptr
+@summary smart পয়েন্টার: heap-এর বস্তু যা নিজেই মুক্ত হয় (RAII)।
+@desc
+std::unique_ptr একটা বস্তুর মালিক আর পয়েন্টার scope-এর বাইরে গেলে সেটা delete করে -
+delete লাগে না। এটা সরানো যায় (std::move) কিন্তু কপি করা যায় না। std::shared_ptr কপি
+করা যায়; শেষ কপি চলে গেলে বস্তু delete হয় (use_count() বলে কয়টা)। এই ভাবনা - একটা
+সম্পদকে একটা বস্তুর আয়ুর সাথে বাঁধা - RAII নামে পরিচিত, আর C++ এভাবেই মেমোরি হারানো
+এড়ায়।
+@example
+#include <iostream>
+#include <memory>
+#include <string>
+
+struct File {
+    std::string name;
+    File(std::string n) : name(n) { std::cout << "open " << name << '\n'; }
+    ~File() { std::cout << "close " << name << '\n'; }
+};
+
+int main()
+{
+    {
+        auto f = std::make_unique<File>("a.txt");
+        std::cout << "using " << f->name << '\n';
+    }                                   /* এখানে নিজে থেকেই বন্ধ */
+    auto s = std::make_shared<File>("b.txt");
+    auto t = s;
+    std::cout << "owners: " << s.use_count() << '\n';
+    return 0;
+}
+@end
+
+@entry std::ifstream
+@summary stream দিয়ে ফাইল পড়া আর লেখা।
+@desc
+std::ofstream একটা ফাইল লেখে (বানানো হয় বা খালি করা হয়), std::ifstream একটা পড়ে; দুটোই
+std::cout আর std::cin-এর মতো চলে। বস্তু চলে গেলে ফাইল বন্ধ হয়। "if (!in)" দেখে খোলা
+হয়েছে কিনা। শেষে যোগ করতে std::ios::app দিয়ে খুলুন। বাইনারি ডেটার জন্য .read/.write
+ব্যবহার করুন।
+
+@entry std::stringstream
+@summary << দিয়ে স্ট্রিং বানানো বা >> দিয়ে টুকরো করা।
+@desc
+std::ostringstream std::cout-এর মতো আউটপুট জমায়, তারপর .str() লেখাটা দেয় - সংখ্যাকে
+স্ট্রিংয়ে সাজানোর সহজ উপায়। std::istringstream std::cin-এর মতো একটা স্ট্রিং থেকে পড়ে,
+যেমন একটা লাইনকে শব্দ বা সংখ্যায় ভাগ করতে।
+
+@entry std::thread
+@summary একসাথে ফাংশন চালানো (-pthread দিয়ে বানান)।
+@desc
+std::thread একটা নতুন থ্রেডে একটা ফাংশন (প্রায়ই একটা lambda) চালু করে; join() তার
+অপেক্ষা করে। একই ডেটা বদলানো থ্রেডদের পালা করে চলতে হয়: একটা খণ্ডের পুরো সময় একটা
+std::lock_guard-এর ধরে রাখা std::mutex নিশ্চিত করে ভেতরে একটাই থ্রেড আছে। বানান:
+g++ prog.cpp -o prog -pthread (Code নিজেই -pthread যোগ করে)। rozOS থ্রেডগুলো সব CPU
+কোরে ছড়িয়ে দেয়।
+
+@entry std::chrono
+@summary একক (ms, s) সহ সময় মাপা আর অপেক্ষা, compiler যাচাই করে।
+@desc
+steady_clock::now() একটা সময়-বিন্দু দেয়; দুটো বিয়োগ করলে একটা সময়কাল, আর duration_cast
+সেটাকে মিলিসেকেন্ড, সেকেন্ড ...-এ বদলায়। sleep_for (header <thread>) থ্রেড থামিয়ে রাখে।
+std::chrono::milliseconds-এর মতো একক ভুল করে মেশানো যায় না।

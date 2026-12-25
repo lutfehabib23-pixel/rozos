@@ -47,7 +47,7 @@ int main(void)
 @end
 
 @entry gfx_init
-@also gfx_init_window gfx_init_fullscreen gfx_windowed gfx_quit gfx_set_title gfx_set_size
+@also gfx_init_window gfx_init_fullscreen gfx_windowed gfx_quit gfx_set_title gfx_set_size gfx_custom_title gfx_window_action gfx_window_maximized GFX_WA_MOVE GFX_WA_MIN GFX_WA_MAX GFX_WA_CLOSE
 @header rozgfx.h
 @syntax int  gfx_init(void);
 @syntax int  gfx_init_window(const char *title, int w, int h);
@@ -55,6 +55,9 @@ int main(void)
 @syntax int  gfx_windowed(void);
 @syntax void gfx_set_title(const char *title);
 @syntax int  gfx_set_size(int w, int h);
+@syntax int  gfx_custom_title(int on);
+@syntax int  gfx_window_action(int act);
+@syntax int  gfx_window_maximized(void);
 @syntax void gfx_quit(void);
 @summary Open (and close) the screen or a window for drawing.
 @desc
@@ -67,9 +70,18 @@ which case you are in. gfx_set_title changes the window title.
 gfx_set_size asks the desktop for a new window size (since rozOS 0.32.3,
 for example a video player that learns the video size later); the desktop
 fits it on the screen and sends GFX_EV_RESIZE with the real size.
+Own title bar (phase 38j, like Files and Notepad with tabs in it):
+gfx_custom_title(1) tells the desktop not to draw the title bar - the
+window grows by its height (GFX_EV_RESIZE comes) and the program draws
+its own, usually with ui_caption. gfx_window_action asks the desktop to
+act on the window: GFX_WA_MOVE (start moving it while the mouse button
+is held), GFX_WA_MIN, GFX_WA_MAX (maximize, or back to the old size) or
+GFX_WA_CLOSE (like the [X]: GFX_EV_CLOSE comes). gfx_window_maximized
+says whether the window is maximized now (to draw the right button).
 @returns
 init: 0, or -1 (no frame buffer; errno set). gfx_windowed: 1 or 0.
-gfx_set_size: 0 (asked), -1 (not in a window).
+gfx_set_size: 0 (asked), -1 (not in a window). gfx_custom_title and
+gfx_window_action: 0, or -1 when not in a window. gfx_window_maximized: 1 or 0.
 @see gfx_screen gfx_present gfx_poll_event
 @check compile
 @example

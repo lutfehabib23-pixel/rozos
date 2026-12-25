@@ -1,0 +1,69 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 34-lua-game.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry game.run
+@summary একটা Lua খেলা চালু করা: rozgame-এর game_run-এর একই লুপ, Lua-তে লেখা।
+@desc
+luagame এমন একটা Lua 5.4 script চালায় যাতে `game` সারণি আগে থেকেই আছে। game.run একটা
+সারণি নেয়: update(dt) সেকেন্ডে নির্দিষ্ট ৬০ বার চলে, draw() যুক্তিসঙ্গত পর্দা আঁকে
+(width/height অন্য কিছু না বললে 640 x 480)। scale হলো "fit", "integer", "stretch" বা
+"native"। compile লাগে না - script বদলে আবার চালান; ভুল হলে লাইনটা দেখায়। নিচে সবকিছু
+C লাইব্রেরি (rozgame), তাই আঁকা সমান দ্রুত। luagame-এর সোর্স:
+/usr/src/games/luagame.c; একটা পুরো খেলা: /usr/share/games/stars.lua।
+@returns
+খেলা স্বাভাবিকভাবে শেষ হলে true।
+
+@entry game.key_down
+@summary Lua খেলায় কীবোর্ড আর মাউস।
+@desc
+কী-র নাম: "left" "right" "up" "down" "space" "enter" "escape" "tab" "backspace",
+অক্ষর "a".."z", অঙ্ক "0".."9", "f1".."f12", "lshift" "rshift" "lctrl" "lalt" ...
+key_down = এখন চাপা, key_pressed = এই ফ্রেমে নেমেছে, key_released, key_typed
+(auto-repeat-সহ, মেনুর জন্য)। text_input এই ফ্রেমে টাইপ করা অক্ষর দেয়। মাউসের বোতাম:
+"left", "right", "middle"; অবস্থান যুক্তিসঙ্গত পর্দায়; wheel -1 / +1।
+@returns
+true/false; text_input একটা স্ট্রিং; mouse() দুটো সংখ্যা।
+
+@entry game.clear
+@summary Lua খেলায় রঙ, আকৃতি আর লেখা।
+@desc
+রঙ হলো game.rgb (alpha 0-255, স্বাভাবিক 255) বা game.hsv (h 0-360) দিয়ে বানানো সংখ্যা।
+২৫৫-এর কম alpha দিয়ে fill_rect মেশায়। text 8x16 ফন্ট ব্যবহার করে, ttf যেকোনো মাপের মসৃণ
+DejaVuSans; রঙ না দিলে সাদা।
+@returns
+rgb/hsv/color_lerp একটা রঙ; text/ttf আঁকা চওড়া।
+
+@entry game.image
+@summary Lua খেলায় ছবি আর sprite sheet।
+@desc
+ফাইল খোঁজা হয় এখনকার ফোল্ডারে, তারপর /usr/share/games-এ (PNG, JPG, BMP, GIF, TGA)।
+sheet-এর ফ্রেমের নম্বর 0 থেকে, বাঁ থেকে ডানে, ওপর থেকে নিচে। ছবি মুক্ত করে Lua-র
+garbage collector।
+@returns
+image/sheet: একটা বস্তু, বা ফাইল না থাকলে nil।
+
+@entry game.tilemap
+@summary Lua খেলায় tile map-এর স্তর (.map ফাইল)।
+@desc
+C-এর game_tilemap_load-এর একই .map লেখার ধাঁচ। find বিশেষ অক্ষরের ঘর দেয় (খেলোয়াড়ের
+শুরু, মুদ্রা ...); move একটা বাক্স সরায় আর শক্ত tile-এ থামায় - hit বলে কোথায় ধাক্কা
+খেয়েছে (game.HIT_BOTTOM = মাটিতে দাঁড়ানো)।
+@returns
+tilemap: একটা মানচিত্র বা nil।
+
+@entry game.camera
+@summary Lua খেলায় বড় জগতের জন্য ক্যামেরা, আর কণার effect।
+@desc
+জগতের জিনিস আঁকুন (x - vx, y - vy)-তে। follow লক্ষ্যকে মাঝে রাখে (গতি প্রায় 7); bounds
+দৃশ্যকে জগতের ভেতরে রাখে; আঘাত আর বিস্ফোরণে shake। কণা: burst n-টা বিন্দু ছোড়ে; সারণির
+যেকোনো ঘর বাদ দেওয়া যায়।
+@returns
+view: দুটো সংখ্যা; alive: একটা সংখ্যা।
+
+@entry game.overlap
+@summary Lua-তে ধাক্কা, এলোমেলো সংখ্যা, সাহায্যকারী, সর্বোচ্চ স্কোর আর খেলার অবস্থা।
+@desc
+C-এর একই সাহায্যকারী (game_rect_overlap, game_rand_int, game_lerp, game_score_save
+...)। নতুন রেকর্ডে score_save true দেয়।
+@returns
+C-এর মতো।
