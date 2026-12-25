@@ -1,0 +1,22 @@
+# দ্রুত শুরু (Quick start)
+চালু হওয়ার পরে আপনি থাকেন [[rozsh]]-এ, মানে শেলে। prompt দেখতে এমন
+  root@rozos:~$
+"~" হলো আপনার home ফোল্ডার, /home। এগুলো চেষ্টা করুন, প্রতি লাইনে একটা:
+
+  `ls /`                  সবচেয়ে ওপরের ফোল্ডারের তালিকা ([[files]] দেখুন)
+  `ls -l /bin`            সব প্রোগ্রাম, মাপসহ ([[programs]])
+  `cat /etc/motd`         একটা ফাইল ছাপা ([[cat]])
+  `edit notes.txt`        কিছু লিখুন, Ctrl+S রাখে, Ctrl+Q বেরোয় ([[edit]])
+  `cat notes.txt`         যা রেখেছেন তা দেখা - reboot-এর পরেও থাকে
+  `tcc /src/hello.c -o hello`  rozOS-এর ভেতরে C compile ([[tcc]])
+  `./hello`               চালানো
+  `echo hi > /tmp/a.txt`  আউটপুট একটা ফাইলে পাঠানো ([[redirect]])
+  `history`               যে কমান্ডগুলো টাইপ করেছেন ([[history]])
+  `systest`               ৮৭টা নিজে-পরীক্ষা চালানো ([[systest]])
+  `menu`                  তালিকায় সব প্রোগ্রাম ([[menu]])
+  `ping google.com`       নেটওয়ার্ক পরীক্ষা ([[network]])
+  `kmon`                  কার্নেল মনিটর; `exit` ফেরায় ([[kmon]])
+
+/tmp-এর ফাইল RAM-এ থাকে আর reboot-এ মুছে যায়; বাকি সব থাকে ext2 ডিস্কে
+([[disks]])। কী-গুলোর জন্য [[keys]] দেখুন; QEMU থেকে বেরোতে [[qemu]] দেখুন।
+#en-sha 1fe3a080bb1eb288bba14ceafd07f5f297be56f36a7cde90c2c4a74e7182f702

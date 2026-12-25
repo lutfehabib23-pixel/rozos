@@ -1,0 +1,5 @@
+# sh - script-এর শেল
+/bin/sh হলো [[rozsh]]-এর একটা কপি, তাই Makefile ([[make]]) আর `sh -c "..."` চলে।
+`sh -c 'set -e; tcc a.c -o a; ./a'` প্রথম ভুলে থামে।
+[[rozsh]], [[builtins]], [[redirect]] দেখুন।
+#en-sha d62a8fc33901968f3e93e9582ed47b52c826fa0ce6d76f06af7cf8daec7951ae

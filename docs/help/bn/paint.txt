@@ -1,0 +1,103 @@
+# paint - মাউস দিয়ে আঁকা
+  `paint`            নতুন ছবি (প্রথমবার রাখার সময় নাম জিজ্ঞেস করে)
+  `paint pic.png`    একটা ছবি খুলে তার ওপর আঁকা (.png .bmp .jpg ...)
+ধাপ 19d: Windows Paint-এর মতো একটা ছোট প্রোগ্রাম।
+
+== জানালা (The window) ==
+  মেনু        File: New, Open, Save, Save as, Quit
+              Edit: Undo, Redo, Clear picture
+              Image: Flip horizontal / vertical, Rotate 90 right, Canvas size
+              Help: কী
+  বাঁয়ের ফিতা  Pencil, Brush, Eraser, Fill (বালতি), Pick colour, Line,
+              Rectangle, Ellipse, Text; তাদের নিচে মাপ (1, 3, 5, 8),
+              Text-এ অক্ষরের মাপ (12-48), আকৃতিতে কিনারা/ভরা
+  নিচে        ২০টা রঙ: বাঁ ক্লিক = রঙ 1, ডান ক্লিক = রঙ 2
+  status bar  মাউসের অবস্থান, ছবির মাপ, ফাইলের নাম (* = রাখা হয়নি)
+
+বাঁ বোতাম আঁকে রঙ 1 দিয়ে, ডান বোতাম রঙ 2 দিয়ে (স্বাভাবিকভাবে সাদা, তাই ডান বোতাম মোছে,
+আগের মতো)। eraser রঙ 2 লাগায়। Pick colour: একটা রঙ নিতে ছবিতে ক্লিক করুন। Text: যেখানে
+যাবে সেখানে ক্লিক করে টাইপ করুন, Enter বসায় (Esc বাতিল)।
+
+== কী (Keys) ==
+  p pencil  b brush  e eraser  f fill  i রঙ নেওয়া  l line
+  r rectangle  g ellipse  t text     1-9 রঙ 1
+  [ ] বা চাকা: মাপ                 তীর: জানালার চেয়ে বড় ছবি সরানো
+  c মোছা  s রাখা  S অন্য নামে রাখা  o খোলা  q / Esc বেরোনো
+  Ctrl+Z undo (১৬ ধাপ)  Ctrl+Y redo  Ctrl+N নতুন  Ctrl+O খোলা  Ctrl+S রাখা
+
+== রাখা (Saving) ==
+প্রথমবার রাখার সময় ফোল্ডার আর নাম জিজ্ঞেস করে (একটা ফাইলের dialog)। .png-এ শেষ হওয়া নাম
+PNG রাখে (আঁকা ছবিতে ছোট), .bmp BMP রাখে; স্বাভাবিক নাম drawing.png। বেরোনো, খোলা বা
+New-এর আগে না রাখা বদল রাখার সুযোগ দেয়। জানালা বড় করলে কাগজও বড় হয়।
+
+== ধাপ 28e: Windows Paint-এর আরও কাছাকাছি (more like Windows Paint) ==
+  মেনু        Edit: Cut, Copy, Paste, Paste from..., Delete selection, Select all
+              Image: Rotate left / 180, Resize and Skew (Ctrl+W), Crop to
+                selection, Invert colours;  File: Image properties (Ctrl+E)
+              View: Zoom in/out, 100%, Gridlines (Ctrl+G)
+              Colours: Edit colours..., Transparent selection
+  নতুন টুল    Select (k), Airbrush (a), Magnifier (z); আকৃতি: গোল কোণের
+              আয়তক্ষেত্র, ত্রিভুজ, সমকোণী ত্রিভুজ, রম্বস, পঞ্চভুজ,
+              ষড়ভুজ, তীর, তারা
+Select: একটা বাক্স টানুন; সরাতে তার ভেতরে টানুন, কপি করতে Ctrl+টানা; Ctrl+X/C/V, Del,
+Ctrl+A; Enter বা Esc (বা অন্য টুল) বসায়।
+Select টুলের নিচের "Clear" (বা Colours > Transparent selection) বাছাই বসানোর সময় রঙ 2
+বাদ দেয়। বাছাই থাকলে Flip, Rotate, Resize/Skew আর Invert শুধু বাছাইটা বদলায়। দুটো Paint
+জানালার মধ্যে কপি/বসানো চলে (/tmp/.rozpaint-clip)।
+আকৃতি: কিনারা, ভরা, বা ভেতরে রঙ 2-সহ কিনারা (মাপের নিচের তিনটা বাক্স)। বর্গ, বৃত্ত বা
+৪৫ ডিগ্রির রেখার জন্য Shift চেপে রাখুন।
+Zoom 25% - 800%: Ctrl+চাকা (মাউসের নিচের বিন্দু ঠিক রাখে), Ctrl+PgUp / Ctrl+PgDn,
+Ctrl+0; Magnifier বড় করে (বাঁ) বা ছোট করে (ডান); 400% থেকে grid-এর রেখা। Edit colours:
+লাল/সবুজ/নীল বা hex, আর palette-এর পাশে দেখানো ১০টা নিজের রঙ ($HOME/.rozpaint.conf-এ
+রাখা)।
+কিছু বাছাই বা টাইপ করা না থাকলে Esc এখনো বেরিয়ে যায়।
+
+== ধাপ 37x (0.37.22): নতুন Paint, Windows 11 Paint-এর মতো (the new Paint, like Windows 11 Paint) ==
+পুরোনো সব কী আর মেনু এখনো চলে। জানালায় এখন আছে:
+  ওপরের ফিতা  File, Edit, View, Save, Share, Undo, Redo; ডানে What's new, Account
+              (আপনি কে, জিনিস কোথায় রাখা) আর Settings (theme System/Light/Dark,
+              gridline, ruler, status bar, স্বচ্ছ বাছাই)
+  Ribbon      Selection (Rectangle, Free-form, Select all, Invert selection,
+              Delete, Transparent selection), Image (crop, resize আর skew,
+              rotate, flip, canvas size, পেছন সরানো), Tools (pencil, fill,
+              text, eraser, রঙ নেওয়া, magnifier), Brushes (brush, calligraphy
+              x2, airbrush, oil, crayon, marker, natural pencil, watercolour),
+              Shapes (২৩টা: রেখা, বাঁকা রেখা, ডিম্ব, আয়তক্ষেত্র, গোল কোণের
+              আয়তক্ষেত্র, বহুভুজ, ত্রিভুজ, রম্বস, পঞ্চভুজ, ষড়ভুজ, ৪টা তীর, ৩টা
+              তারা, ৩টা বার্তা-বাক্স, হৃদয়, বজ্র; Outline আর Fill মেনু), Colours
+              (রঙ 1 / রঙ 2, ৩০টা রঙ, Edit colours চাকা), Layers। ^ বোতাম
+              ribbon ভাঁজ করে সরায় (ওপরের ফিতার v বোতাম ফেরায়)।
+  বাঁয়ে        দুটো slider: মাপ (1-100) আর অস্বচ্ছতা (1-100%)। slider-এর ওপর চাকা
+              সেটা সরায়; [ ] এখনো মাপ বদলায়।
+  ক্যানভাস     ৮টা হাতল: ছবির মাপ বদলাতে টানুন।
+              আঁকার পরেও আকৃতি বদলানো যায়: হাতল বা ভেতরটা টানুন, তারপর বসাতে
+              বাইরে ক্লিক করুন (বা Enter)। বাঁকা রেখা: রেখা টানুন, তারপর দুবার
+              টানুন। বহুভুজ: কোণগুলোতে ক্লিক করুন, বন্ধ করতে double-click (বা
+              প্রথম বিন্দুতে ক্লিক)।
+  Layers      ১৬টা পর্যন্ত: যোগ (+), কপি, নিচের সাথে মেশানো, ওপরে/নিচে সরানো,
+              মোছা, চোখ = দেখানো/লুকানো; মেনুর জন্য layer-এ ডান ক্লিক।
+              একটা layer-এ মুছলে সেটা স্বচ্ছ হয়। রাখার সময় layer-গুলো জুড়ে
+              একটা ছবি হয়।
+  Text        ক্লিক, টাইপ (Enter = নতুন লাইন), লেখার ওপরের একটা ছোট ফিতা ফন্ট,
+              মাপ, Bold, Italic, Underline, Strikethrough আর পেছনের রঙ বসায়;
+              বসাতে বাইরে ক্লিক।
+  status bar  pointer-এর অবস্থান, বাছাইয়ের মাপ, ছবির মাপ, জানালায় আঁটানো,
+              zoom-এর তালিকা (12%-800%), - slider +।
+  View        zoom, ruler (Ctrl+R), gridline (Ctrl+G), status bar,
+              পুরো পর্দা (F11, Esc বেরোয়)।
+  File        New, Open, শেষ খোলা ফাইলগুলো, Save, Save as (.png .jpg .bmp .pdf),
+              Export as PNG / JPEG / BMP / PDF, Set as desktop background,
+              Image properties, Settings, Quit।
+আগের থেকে বদলেছে: ছবির ওপর মাউসের চাকা এখন স্ক্রল করে (Shift = পাশে, Ctrl = zoom); মাপ
+বদলায় বাঁয়ের slider বা [ ] দিয়ে। Text টুলে Enter নতুন লাইন বানায়; বসাতে বাইরে ক্লিক।
+চেহারা সিস্টেমের theme (Light, Dark, Modern, Classic) বা Settings-এর পছন্দ মানে। সেটিং
+$HOME/.rozpaint.conf-এ রাখা হয়।
+
+ফলটা [[imgview]] দিয়ে দেখুন। সোর্স: /usr/src/gfx/paint.c।
+[[graphics]], [[rozgfx]] (gfx_save_png) দেখুন।
+
+== ধাপ 38j (Phase 38j) ==
+আকৃতি আঁকার সময় Shift এখন প্রতিটা আকৃতিতে চলে: সোজা রেখা পাশে, ওপর/নিচে বা ৪৫ ডিগ্রিতে
+যায়, আয়তক্ষেত্র বর্গ হয়, উপবৃত্ত বৃত্ত হয়। জানালা বড় করলে আর পাতা বড় হয় না - পাতা
+আপনার বাছাই করা মাপেই থাকে (বদলাতে Image > Resize)।
+#en-sha b645242da9e6e8e12692457cf2b2de32362951eac4a148d0730f692d425e3675

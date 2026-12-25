@@ -1,0 +1,72 @@
+# Notepad - ট্যাবসহ লেখার editor, খুব বড় ফাইলের জন্যও (ধাপ 28d, 28d-2)
+  `notepad`             একটা নতুন ফাঁকা ট্যাব
+  `notepad a.txt b.log` প্রতিটা ফাইল নিজের ট্যাবে
+এছাড়া: Start > Tools > Notepad। [[filemanager|Files]]-এ বা [[desktop]]-এ একটা .txt .md
+.log .conf .ini বা .csv ফাইলে double-click করুন; ডান-ক্লিক মেনুর "Open with Notepad"
+যেকোনো ফাইল খোলে। ডেস্কটপের "New text file" Notepad খোলে।
+
+== ট্যাব (Tabs) ==
+Files বা ডেস্কটপ থেকে ফাইল জানালায় টেনে আনুন: প্রতিটা একটা নতুন ট্যাবে খোলে (0.33.10)।
+  Ctrl+N বা Ctrl+T বা [+]   নতুন ট্যাব        Ctrl+W বা [x]   ট্যাব বন্ধ
+  Ctrl+Tab / Ctrl+Shift+Tab পরের / আগের ট্যাব
+নামের আগে * = এখনো রাখা হয়নি। বন্ধ করার সময় জিজ্ঞেস করে "Save changes?"।
+
+== কী (Keys) ==
+  Ctrl+O খোলা     Ctrl+S রাখা     F12 অন্য নামে রাখা   Ctrl+Q বেরোনো
+  Ctrl+Z undo     Ctrl+Y redo     (undo শব্দ ধরে ধরে পেছনে যায়)
+  Ctrl+X/C/V কাটা/কপি/বসানো       Del মোছা        Ctrl+A সব বাছা
+  F5 সময় আর তারিখ                 তীর, Home/End, PgUp/PgDn,
+  Ctrl+তীর = শব্দ, Ctrl+Home/End = শুরু/শেষ, Shift = বাছা
+মাউস: ক্লিক, বাছতে টানা, double-click = শব্দ, চাকা = স্ক্রল,
+ডান-ক্লিক = Undo, Cut, Copy, Paste, Delete, Select all।
+
+== বড় ফাইল (Big files, ২ GB আর বেশি পর্যন্ত) ==
+বড় ফাইল সাথে সাথে খোলে: শুধু পর্দার অংশটুকু ডিস্ক থেকে পড়া হয় (৮ MB cache)। লাইন গোনা
+হয় পেছনে - status bar বলে "Counting lines 43%" আর শেষ না হওয়া পর্যন্ত "Ln ?" দেখায়।
+২ GB ফাইল বদলানোও সাথে সাথে হয় (বদলগুলো টুকরোর একটা তালিকা হিসেবে রাখা হয়)।
+রাখার সময় আগে NAME.rozsave~ লেখা হয় আর শেষে নাম বদলানো হয়, তাই কিছু ভুল হলে (যেমন
+"no space left") পুরোনো ফাইল নিরাপদ থাকে।
+১৬ MB-র ছোট ফাইল মেমোরিতে পড়া হয়; বড় ফাইল রাখার পরে তার undo-র ইতিহাস আবার শুরু হয়।
+৬৪ KB-র বেশি লম্বা লাইন ৬৪ KB-র টুকরোয় দেখায়।
+
+== status bar (Status bar) ==
+Ln, Col | লাইন | মাপ | Windows (CRLF) বা Unix (LF) | UTF-8 (বা UTF-8 BOM) | শুধু-পড়া।
+View > Line ends ঠিক করে Enter কী লেখে। যে ফাইলে লেখার অনুমতি নেই সেটা শুধু-পড়া হিসেবে
+খোলে: Save as ব্যবহার করুন।
+
+== খোঁজা, বদলানো, যাওয়া (Find, Replace, Go to, ধাপ 28d-2) ==
+  Ctrl+F খোঁজা (নিচে একটা ফিতা)       F3 / Shift+F3 পরের / আগের
+  Ctrl+R বদলানো: Replace (একটা) আর Replace all     Ctrl+G লাইনে যাওয়া
+  Match case: ফিতায় টিক দিন।   Esc ফিতা বন্ধ করে।
+বড় ফাইলে খোঁজা পেছনে চলে ("Searching... 37%"); Esc থামায়। Replace all একটা undo-র ধাপ।
+(Ctrl+H হলো Ctrl+Backspace - একটা শব্দ মোছা - তাই Replace হলো Ctrl+R।)
+
+== চেহারা (Look) ==
+  Format > Word wrap      লম্বা লাইন পরের সারিতে চলে যায়
+  Format > Font...        /usr/share/fonts-এর যেকোনো ফন্ট আর তার মাপ
+  Ctrl+= / Ctrl+- / Ctrl+0, বা Ctrl+চাকা: zoom 30% - 500%
+  View > Status bar
+আপনার পছন্দ $HOME/.notepad.conf-এ রাখা হয়।
+
+== বাংলা (Bangla) ==
+Ctrl+Space (বা Format > Bangla typing) বাংলা লেখায় বদলায় (অভ্র phonetic, rozOS-এর সব
+জায়গার মতো): "amar sonar bangla" হয়ে যায় আমার সোনার বাংলা। যুক্তাক্ষর ঠিকভাবে আঁকা হয় আর
+cursor সেগুলোর পিছু নেয়। [[bangla]] দেখুন।
+
+== encoding আর লাইনের শেষ (Encodings and line ends) ==
+UTF-16 ফাইল (BOM-সহ) খোলে আর UTF-16 হিসেবেই আবার রাখা হয় (৬৪ MB পর্যন্ত)। View >
+"Save as UTF-8 / UTF-8 with BOM / UTF-16 LE / UTF-16 BE" বাছে পরের রাখায় ফাইল কীভাবে
+লেখা হবে। View > Line ends জিজ্ঞেস করে আগের সব লাইনের শেষও বদলাবে কিনা (৩২ MB-র বড়
+ফাইল রাখার সময় বদলানো হয়)।
+
+== ট্যাব ফিরে আসে; সাম্প্রতিক ফাইল (Tabs come back; Recent files) ==
+Notepad বন্ধ করলে প্রতিটা ট্যাব থেকে যায় - না রাখা লেখাও - আর পরেরবার আবার খোলে,
+Windows 11-এর মতো ($HOME/.cache/notepad/-এ রাখা)। View > Remember open tabs দিয়ে বন্ধ
+করুন; তখন বন্ধের সময় আগের মতো "Save changes?" জিজ্ঞেস করে। File মেনু: শেষ ৮টা ফাইল;
+"Clear recent list" খালি করে।
+সোর্স: /usr/src/gfx/notepad.c
+
+== ধাপ 38j (Phase 38j) ==
+ট্যাবগুলো শিরোনাম-ফিতায়। জানালা সরাতে ফিতার ফাঁকা অংশ টানুন, বড় করতে double-click।
+প্রতিটা জানালা নিজের মাপ আর জায়গা মনে রাখে ([[rozwm]])।
+#en-sha ba72e276a173f62dfb0845a3b9f5985773e1d7dfdb454322f72096b90d2fe8be

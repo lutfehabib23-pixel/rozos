@@ -1,0 +1,22 @@
+# চলক, উদ্ধৃতিচিহ্ন আর পরিবেশ (Variables, quotes and the environment)
+== চলক (Variables) ==
+  `$NAME` বা `${NAME}`  একটা পরিবেশ-চলকের মান
+  `$?`                  শেষ কমান্ডের exit code (0 = সফল)
+  `$$`                  শেলের process id
+  `~`                   একটা শব্দের শুরুতে $HOME (/home)
+বসান `export NAME=value` দিয়ে, সরান `unset NAME` দিয়ে।
+
+চালুর সময়ের চলক: PATH=/bin, HOME=/home, TERM=rozos, USER=root, SHELL=/bin/rozsh,
+EDITOR=edit (~/.rozshrc থেকে)। প্রোগ্রামগুলো শুরুর সময় পরিবেশের একটা কপি পায়; C-তে
+`getenv("HOME")` সেটা পড়ে।
+
+== উদ্ধৃতিচিহ্ন (Quotes) ==
+  `'single'`   সবকিছু হুবহু, $ বদলানো হয় না
+  `"double"`   স্পেস থাকে, $NAME বদলানো হয়, \" আর \$ চিহ্নকে সাধারণ করে
+  `\x`         x অক্ষরটা হুবহু (যেমন `\ ` একটা স্পেস)
+উদাহরণ: `echo "a  b" 'c $HOME' \$HOME` ছাপে:  a  b c $HOME $HOME
+
+== exit code (Exit codes) ==
+0 মানে সফল। 127 = কমান্ড পাওয়া যায়নি, 126 = চালানো যায়নি, 128+N = signal N মেরে ফেলেছে
+(139 = segmentation fault)। [[processes]] দেখুন।
+#en-sha a68d78b2262a27d4cc1dac981227c5ce2b25bfcdc638e71dad1d131aa5a8842d

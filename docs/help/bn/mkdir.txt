@@ -1,0 +1,5 @@
+# mkdir - ফোল্ডার বানানো
+  `mkdir [-p] dir ...`
+  `-p`  না থাকা ওপরের ফোল্ডারগুলোও বানানো, আগে থেকে থাকলে ভুল নয়
+উদাহরণ: `mkdir -p ~/projects/hello`   [[programs]]-এ ফেরা।
+#en-sha 6282ab6e1ec1c7772109d3cbc8637f5aa55923cbd7beba6fc2392e00f8086da5

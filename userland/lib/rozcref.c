@@ -8,6 +8,7 @@
 #include <sys/stat.h>                                 /* ধাপ ৪০ঞ: mkdir */
 #include <wchar.h>
 #include "rozcref.h"
+#include "rozlang.h"                     /* ধাপ ৪০ড */
 
 static cref_entry *ents;
 static int nents, capents, sorted;
@@ -182,23 +183,13 @@ static void load_bn(const char *dir)
     nents = base;
 }
 
-static void conf_path(char *p, size_t n)
-{
-    const char *h = getenv("HOME");
-    snprintf(p, n, "%s/.config/cref.conf", h && *h ? h : "/root");
-}
-
+/* ধাপ ৪০ড: ভাষার পছন্দ help-এর সাথে একটাই (rozlang.h: ROZ_LANG, ~/.config/rozlang.conf, পুরোনো
+ * cref.conf)। CREF_LANG আগের মতোই সবার আগে। */
 static void read_lang(void)
 {
     const char *env = getenv("CREF_LANG");
-    char p[300], line[64];
-    FILE *f;
     if (env && *env) { lang_bn = !strcmp(env, "bn"); return; }
-    conf_path(p, sizeof(p));
-    f = fopen(p, "r");
-    if (!f) return;
-    while (fgets(line, sizeof(line), f)) if (!strncmp(line, "lang=bn", 7)) lang_bn = 1;
-    fclose(f);
+    lang_bn = rozlang_get();
 }
 
 int cref_set_lang(int bn)
@@ -222,16 +213,7 @@ int cref_has_bn(const cref_entry *e)
 
 void cref_save_lang(void)
 {
-    char p[300], d[300];
-    FILE *f;
-    const char *h = getenv("HOME");
-    snprintf(d, sizeof(d), "%s/.config", h && *h ? h : "/root");
-    mkdir(d, 0755);
-    conf_path(p, sizeof(p));
-    f = fopen(p, "w");
-    if (!f) return;
-    fprintf(f, "lang=%s\n", lang_bn ? "bn" : "en");
-    fclose(f);
+    rozlang_save(lang_bn);                        /* ধাপ ৪০ড: ~/.config/rozlang.conf (help-এর সাথে এক) */
 }
 
 int cref_load(const char *dir)

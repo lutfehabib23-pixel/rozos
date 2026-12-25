@@ -1,0 +1,4 @@
+# clear - পর্দা পরিষ্কার
+ANSI কোড ESC[2J ESC[H পাঠায়। শেলে Ctrl+L একই কাজ করে।
+[[programs]]-এ ফেরা।
+#en-sha 7042ff73fa6eebc4d39e266d2710a09f341becc9644e0101d68e8efaddbee0af

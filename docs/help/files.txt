@@ -10,7 +10,7 @@
   /usr/lib        libc.a, crt1.o, tcc/ ([[tcc]]), librozhttp.a,
                   libbearssl.a ([[rozhttp]]), package libraries
   /var            rozpkg's cache and list of installed packages
-  /usr/share/help these help pages
+  /usr/share/help these help pages (the Bangla ones in bn/)
   /usr/share/apps entries of the [[menu]]
   /usr/local/bin  your installed programs ([[install]]); also ~/bin
   /usr/src/tcc    TCC source ([[self-hosting]])

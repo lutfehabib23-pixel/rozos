@@ -1,0 +1,5 @@
+# echo - লেখা ছাপা
+  `echo [-n] text ...`   -n: শেষে নতুন লাইন নয়
+শেলের নিজের একটা echo আছে ([[builtins]]); /bin/echo script আর অন্য প্রোগ্রামের জন্য একই।
+[[programs]]-এ ফেরা।
+#en-sha ab1a340f598c8a2a063c84051b3ab8cfeca2fd89549c4c22afea3b34465e3903

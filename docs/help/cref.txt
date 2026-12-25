@@ -46,8 +46,12 @@ so the example still compiles. Pages without a Bangla text stay English.
   edit (Ctrl+F1 page)     B switches the language
   terminal                `cref -b printf` one page in Bangla,
                           `cref -b` alone keeps Bangla, `cref -e` English
-The choice is kept in ~/.config/cref.conf (lang=bn); CREF_LANG=bn or
-CREF_LANG=en overrides it. The Bangla pages are /usr/share/cref/bn/*.ref
+Since phase 40m the choice is kept in ~/.config/rozlang.conf (lang=bn) and
+is the same one as for the help pages ([[help]]), also in Settings >
+Appearance; an older ~/.config/cref.conf is still read. ROZ_LANG=bn sets
+both for one program, CREF_LANG=bn or CREF_LANG=en only the reference.
+On the plain text console `cref` shows English (Bangla needs the Terminal
+window). The Bangla pages are /usr/share/cref/bn/*.ref
 and `make cref-check` checks them against the English ones.
 
 == C++ (phase 17c) ==

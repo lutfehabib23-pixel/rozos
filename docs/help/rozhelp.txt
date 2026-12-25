@@ -1,3 +1,4 @@
 # rozhelp - the help viewer
 `rozhelp [page]` is what the shell's `help` command starts.
-See [[help]] for the keys and the page format.
+See [[help]] for the keys and the page format; `rozhelp -b [page]` shows
+the Bangla page (phase 40m).

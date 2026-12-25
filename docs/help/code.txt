@@ -27,8 +27,8 @@ first letter (again: column 1), Ctrl+Home/End = file start/end.
 Enter keeps the indentation (one step more after `{`), Tab = 4
 spaces (a real tab in a Makefile), `}` on an empty line steps back.
 The clipboard is shared with the terminal windows (/tmp/.clipboard).
-Bengali and other UTF-8 letters are kept exactly, but shown as a dot
-(the screen font has no Bengali yet).
+Bengali and other UTF-8 letters are kept exactly and shown with joined
+letters; Ctrl+Space types Bangla ([[bangla]]).
 
 == Compile and run ==
 Compile saves, then runs `tcc -o NAME NAME.c -lrozui -lrozgame -lrozgfx -lm` in the

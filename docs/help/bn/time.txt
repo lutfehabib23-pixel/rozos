@@ -1,0 +1,26 @@
+# time - ঘড়ি, ঢাকার সময়, ইন্টারনেটের সময় (ধাপ 28a)
+ডেস্কটপের ঘড়ি স্থানীয় সময় দেখায়: UTC আর /etc/rozos.conf-এর utc_offset (ঢাকা = +06:00)।
+ক্যালেন্ডারের জন্য এতে ক্লিক করুন।
+
+== ঘড়ি কেন ৬ ঘণ্টা এগিয়ে ছিল (Why the clock was 6 hours ahead) ==
+যে PC-তে Windows-ও চলে, সেটা নিজের ঘড়ি (RTC) স্থানীয় সময়ে রাখে। rozOS সেটা UTC হিসেবে পড়ে
+আবার +06:00 যোগ করত (23:42 হয়ে যেত 05:42)।
+এখন:
+  - প্রতিবার চালুর সময় নেটওয়ার্ক চালু হলে `rozntp` একটা সময়ের server-কে জিজ্ঞেস করে
+    (time.google.com, pool.ntp.org ...) আর ঠিক সময় বসায়
+  - PC-র ঘড়ি ঠিক utc_offset পরিমাণ ভুল থাকলে rozntp /etc/rozos.conf-এ rtc=local
+    রাখে, তাই নেটওয়ার্ক ছাড়াও পরের চালু ঠিক হয় (init utc_offset বিয়োগ করে)
+PC-র ঘড়ি নিজে কখনো বদলানো হয় না, তাই Windows ঠিক থাকে।
+
+== Settings > Date & Time ==
+  Time zone      - / + (আধা ঘণ্টা), বা Dhaka বোতাম
+  PC-র নিজের ঘড়ি   স্থানীয় সময় রাখে (Windows) / UTC রাখে
+  Internet time  প্রতিবার চালুর সময় চালু/বন্ধ, "Update now"
+  হাতে বসানো    2026-11-29 23:45 তারপর Set (পরের চালু পর্যন্ত)
+
+== কমান্ড (Commands) ==
+  `rozntp`          ইন্টারনেট থেকে সময় বসানো, কতটা ভুল ছিল তা বলা
+  `rozntp -n`       শুধু দেখানো      `rozntp SERVER`   নিজের server
+  `date`            [[date]] দেখুন
+/etc/rozos.conf-এ: utc_offset=+06:00, rtc=local|utc, ntp=on|off।
+#en-sha d529e28f517f0e92e8945db9735669007207441b4e410affa2b905db910aedfc

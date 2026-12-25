@@ -23,4 +23,7 @@ cat... (command names stay English). On the text console without the
 desktop each Bengali letter shows as `?` (the PSF font has no Bengali;
 the file is not changed). In C: rozbn_convert
 (`cref rozbn_convert`). The rules come from libavrophonetic (MIT).
+Phase 40m: the help pages and the C reference can be read in Bangla:
+`help -b` (or B in the help viewer), `cref -b`, the "বা" icon in crefview
+and Code, or Settings > Appearance - see [[help]] and [[cref]].
 See [[fonts]], [[code]].

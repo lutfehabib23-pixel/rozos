@@ -10,8 +10,17 @@ Start it with `help` (index) or `help <page>`, for example `help tcc`.
   `PgUp` `PgDn`    scroll one screen (`Space` = next screen)
   `Home` `End`     top / bottom of the page
   `i`              jump to the [[index]]
-  `/`              type a page name and press Enter
+  `/`              type a page name (or words of a title) and press Enter
+  `B`              Bangla / English (also a click on [EN] or [বা] at the top)
   `q`              quit back to the shell
+
+== Bangla (phase 40m) ==
+Many pages are also in Bangla. `help -b tcc` opens one in Bangla,
+`help -e tcc` in English; `help -b` or `help -e` alone remembers the
+choice - the same one as the C reference ([[cref]]), also in Settings >
+Appearance. Bangla shows in the Terminal window; on the plain text
+console the pages stay English. A page without Bangla yet shows the
+English one with a note at the top.
 
 == Colours ==
   Cyan text is a link. The selected link has a cyan background.
@@ -23,7 +32,9 @@ If the output is not the console the page is printed as plain text:
   `help tcc > /tmp/tcc.txt`
 
 == Adding pages ==
-Pages live in /usr/share/help/<name>.txt (docs/help/ in the source tree).
+Pages live in /usr/share/help/<name>.txt (docs/help/ in the source tree),
+Bangla ones in /usr/share/help/bn/ (docs/help/bn/; `make help-check`
+compares them with the English pages).
 First line: "# Title". A link is [ [name] ] or [ [name|shown text] ]
 (written without the spaces), code is put between backquotes, and a
 heading line starts with "== ". See [[files]].

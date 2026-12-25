@@ -1,0 +1,5 @@
+# rmdir - খালি ফোল্ডার মোছা
+  `rmdir dir ...`
+ভেতরে কিছু থাকলে "directory not empty" দিয়ে ব্যর্থ হয়; তার জন্য [[rm|rm -r]] ব্যবহার করুন।
+[[programs]]-এ ফেরা।
+#en-sha f1b22c6261e9ea35a1fb231b2fa5fd9c886e052ca4bc7d04413a33ffc71f611c

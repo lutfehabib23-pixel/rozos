@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <rozcref.h>
+#include <rozlang.h>                /* ধাপ ৪০ড: rozlang_term_ok */
 
 static int term_width(void)
 {
@@ -65,11 +66,15 @@ int main(int argc, char **argv)
             cref_save_lang();
             printf(cref_lang() ? "C reference: Bangla (%d pages in Bangla)\n" : "C reference: English\n",
                    cref_bn_count());
+            if (cref_lang() && isatty(1) && !rozlang_term_ok())
+                printf("Bangla shows in the Terminal window (and help, crefview, Code); here pages stay English.\n");
             return 0;
         }
         argv++;
         argc--;
     }
+    /* ধাপ ৪০ড: কার্নেলের লেখার কনসোল/serial বাংলা দেখাতে পারে না ('?') — সেখানে ইংরেজি পাতা */
+    if (cref_lang() && isatty(1) && !rozlang_term_ok()) cref_set_lang(0);
     if (argc < 2) {
         const char *h[128];             /* ধাপ ১৯খ: ৫৫টা হেডার, ১৯গ-এ আরো */
         int n = cref_headers(h, 128);

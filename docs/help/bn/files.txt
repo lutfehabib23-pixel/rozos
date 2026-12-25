@@ -1,0 +1,22 @@
+# ফাইল আর ফোল্ডার (Files and directories)
+  /bin            প্রোগ্রাম ([[programs]])
+  /boot           boot partition (FAT): কার্নেল, boot মেনু ([[kinstall]])
+  /etc            সেটিং: motd (চালুর বার্তা), hostname, hosts,
+                  resolv.conf (DNS server, চালুর সময় লেখা হয়),
+                  rozpkg.conf ([[rozpkg]]), ssl/certs.pem ([[tls]])
+  /home           আপনার home ফোল্ডার (~), .rozshrc, .rozsh_history
+  /src            নমুনা সোর্স (hello.c)
+  /usr/include    C header ([[rozlibc]])
+  /usr/lib        libc.a, crt1.o, tcc/ ([[tcc]]), librozhttp.a,
+                  libbearssl.a ([[rozhttp]]), প্যাকেজের লাইব্রেরি
+  /var            rozpkg-এর cache আর বসানো প্যাকেজের তালিকা
+  /usr/share/help এই সাহায্যের পাতাগুলো (বাংলাগুলো bn/-এ)
+  /usr/share/apps [[menu]]-এর ঘরগুলো
+  /usr/local/bin  আপনার বসানো প্রোগ্রাম ([[install]]); ~/bin-ও
+  /usr/src/tcc    TCC-এর সোর্স ([[self-hosting]])
+  /tmp            RAM-এ অস্থায়ী ফাইল - প্রতিবার চালুর পরে ফাঁকা
+  /dev            ডিভাইস ([[disks]])
+
+/ দিয়ে শুরু হওয়া পথ পূর্ণ (absolute); বাকিগুলো এখনকার ফোল্ডার (`pwd`) থেকে শুরু হয়।
+".." হলো ওপরের ফোল্ডার, "." এখনকার ফোল্ডার, আর শেলে "~" হলো /home।
+#en-sha 7eaed1b650f78436dd14583df877c979fe782dd413a0a11f12db037149f3d33f

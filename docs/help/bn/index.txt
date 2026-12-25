@@ -1,0 +1,126 @@
+# সূচিপত্র - এখান থেকে শুরু করুন
+rozOS-এর সাহায্যে স্বাগতম। উজ্জ্বল শব্দগুলো লিংক:
+Tab চাপলে পরের লিংকে যায়, Enter খোলে, Backspace আগের পাতায় ফেরে।
+নতুন হলে [[help|এই দর্শক কীভাবে চালাবেন]] দেখুন। B চাপলে ইংরেজি/বাংলা বদলায়।
+
+== শুরু করা (Getting started) ==
+  [[quickstart]]      rozOS-এ আপনার প্রথম পাঁচ মিনিট
+  [[keys]]            সব বিশেষ কী, এক জায়গায়
+  [[qemu]]            আপনার PC-তে rozOS চালানো (make run, KVM, RAM, ডিস্কের মাপ)
+  [[real-hardware]]   আসল কম্পিউটারে: পেন ড্রাইভ, Secure Boot, debug entry
+  [[persistence]]     ISO পেন ড্রাইভ আপনার ফাইল, ছবি আর সেটিং রেখে দেয়
+
+== শেল (The shell, rozsh) ==
+  [[rozsh]]           শেল কী করে আর একটা কমান্ড কীভাবে চলে
+  [[builtins]]        cd, pwd, echo, export, history, time, source ...
+  [[redirect]]        < > >> 2> 2>&1 আর কমান্ডের মাঝে ;
+  [[variables]]       $NAME, $?, উদ্ধৃতিচিহ্ন, ~ আর পরিবেশ (environment)
+  [[history]]         ওপর/নিচের তীর আর ~/.rozsh_history
+
+== /bin-এর প্রোগ্রাম (Programs in /bin) ==
+  [[programs]]        পুরো তালিকা, প্রতিটা এক লাইনে
+  [[version]]         সংস্করণ: rozOS, প্রতিটা প্যাকেজ, `NAME --version` (37a)
+  [[rozai]]           নিজের PC-তে AI: Gemma আর অন্য মডেল, librozai (37b)
+  [[rozsearch]]       অর্থ দিয়ে নিজের ফাইল খোঁজা - Files, taskbar-এর খোঁজা (37d)
+  [[rozocr]]          ছবি আর স্ক্যান করা PDF-এর লেখা পড়া (OCR, 37e)
+  [[faceswap]]        Face Swap: ছবি বা sprite ফ্রেমে একটা মুখ বসানো (37f)
+  [[sbase]]           grep, sed, sort, head, tail, find, xargs ... (sbase)
+  [[modules]]         কার্নেল module: insmod, lsmod, rmmod, নিজেরটা লেখা
+  [[mount]]           ডিস্ক: mount, umount, NVMe, /mnt
+  [[usb]]             USB পেন ড্রাইভ, কীবোর্ড আর মাউস (lsusb)
+  [[joystick]]        USB গেমপ্যাড আর জয়স্টিক: jstest, /dev/js0..3 (0.40.3)
+  [[bluetooth]]       Bluetooth: স্পিকার, ফোনের ফাইল, কীবোর্ড, মাউস - bt, Settings (35a-35e)
+  [[print]]           ছোট Bluetooth থার্মাল প্রিন্টারে লেখা আর ছবি ছাপা (38v)
+  [[rozprint]]        Print অ্যাপ: ছবি বাছা, লেখা যোগ, আগে দেখা, ছাপা (38w)
+  [[wifi]]            WiFi: USB dongle (RTL8188EU), wifi scan (ধাপ 36a)
+  [[screenshot]]      Print Screen: পর্দা PNG হিসেবে, USB stick-এও
+  [[logs]]            dmesg, /var/log/kernel.log, rozlog (পাঠানোর জন্য একটা ফাইল)
+  [[posix]]           C লাইব্রেরি কী দেয় (ধাপ 16a): প্রোগ্রাম আনা (port)
+  [[threads]]         pthread: এক প্রোগ্রামে কয়েকটা থ্রেড
+  [[menu]]            তালিকা থেকে প্রোগ্রাম চালানো; নিজেরটা [[install]]
+  [[mouse]]           টার্মিনাল আর QEMU জানালায় মাউস
+  [[edit]]            লেখার editor
+  [[tcc]]             C compiler - rozOS-এর ভেতরেই প্রোগ্রাম বানানো
+  [[lua]]             Lua 5.4 script; [[zlib]]: gzip, gunzip, libz
+  [[make]]            Makefile থেকে বানানো (pdpmake)
+  [[kmon]]            কার্নেল মনিটর (debugging)
+  [[systest]]         নিজে-পরীক্ষা (245টা যাচাই)
+  [[rozbench]]        সিস্টেম কত দ্রুত (ধাপ 37u)
+
+== সফটওয়্যার লেখা (Writing software) ==
+  [[c-programming]]   একটা C প্রোগ্রাম লেখা, compile আর চালানো, ধাপে ধাপে
+  [[cref]]            C reference: প্রতিটা ফাংশন, syntax আর উদাহরণ
+                      (Code আর edit-এ Ctrl+F1, crefview, cref printf)
+  [[rozlibc]]         C লাইব্রেরি: header আর তাতে কী আছে
+  [[scanf]]           ইনপুট পড়া: scanf, fscanf, sscanf
+  [[self-hosting]]    TCC দিয়ে TCC আবার বানানো, আর সামনের পথ
+  [[kernel-build]]    rozOS-এর ভেতরে rozOS কার্নেল বানানো
+  [[kinstall]]        সেটা বসানো, পুরোনো কার্নেল রাখা, boot মেনু
+  [[rozinstall]]      পুরো একটা ডিস্কে rozOS (USB HDD, SSD) - install, upgrade
+  [[rozupdate]]       নিজে থেকে হালনাগাদ: নতুন rozOS খুঁজে, নামিয়ে বসানো হয়
+
+== ডেস্কটপ (Desktop, ধাপ 14) ==
+  [[desktop]]         ডেস্কটপ: জানালা, Start মেনু, লেখার mode আর ফেরা
+  [[settings]]        wallpaper, ডেস্কটপ আইকন, performance (CPU কোর, মেমোরি), প্রসেস, ডিস্ক, নেটওয়ার্ক
+  [[time]]            ঘড়ি: ঢাকার সময়, ইন্টারনেটের সময় (rozntp), ক্যালেন্ডার
+  [[rozterm]]         টার্মিনাল জানালা    [[rozwm]] জানালার server
+  [[signals]]         Ctrl+C, প্রসেস দল    [[pty]] PTY আর Unix socket
+  [[rozui]]           নিজের প্রোগ্রামের widget: বোতাম, মেনু, dialog
+  [[code]]            Code - গ্রাফিকাল C editor   [[filemanager]] Files
+  [[notepad]]         Notepad - ট্যাবসহ লেখার editor, ২ GB ফাইল একবারে খোলে
+  [[icons]]           আইকনে নিজের ছবি বসানো
+  [[rozlock]]         গোপন কথা দিয়ে ফোল্ডারে তালা (encrypted); লুকানো আর দেখানো
+  [[properties]]      ফাইল আর ফোল্ডারের Properties (মাপ, ধরন, ভেতরে কী)
+
+== গ্রাফিক্স (Graphics, ধাপ 13) ==
+  [[graphics]]        গ্রাফিক্স প্রোগ্রামগুলো, আর নিজেরটা কীভাবে লিখবেন
+  [[rozgfx]]          গ্রাফিক্স লাইব্রেরি (আকৃতি, ছবি, ফন্ট, মাউস)
+  [[games]]           Snake, Breakout, Tetris, Platformer - আর [[rozgame]]:
+                      C-তে নিজের খেলা বানান, বা Lua-তে [[luagame]] দিয়ে
+  [[fonts]]           মসৃণ ডেস্কটপ ফন্ট, কনসোলের ফন্ট, পর্দার resolution
+  [[bangla]]          বাংলা লেখা: Ctrl+Space, অভ্র phonetic
+  [[framebuffer]]     /dev/fb0      [[shm]] shared memory   [[pipes]] pipe(), poll()
+
+== নেটওয়ার্ক (Network) ==
+  [[network]]         rozOS কীভাবে TCP/IP-তে কথা বলে (lwIP, DHCP, DNS)
+  [[firewall]]        ভেতরে আসা সংযোগ স্বাভাবিকভাবে বন্ধ; একটা port খোলা (0.40.1)
+  [[ifconfig]] [[ping]] [[nslookup]] [[http-get]]   নেটওয়ার্কের প্রোগ্রাম
+  [[tls]]             https: গোপন করা (encryption) আর certificate (BearSSL)
+  [[sockets]]         C-তে নেটওয়ার্ক প্রোগ্রামিং
+  [[rozhttp]]         নিজের C প্রোগ্রামে http/https
+  [[toolchain]]       PC-তে rozOS-এর জন্য GCC/G++ (x86_64-rozos), C++
+
+== প্যাকেজ (Packages) ==
+  [[rozpkg]]          ইন্টারনেট থেকে লাইব্রেরি বসানো
+  [[cjson]]           প্রথম প্যাকেজ: C-এর জন্য JSON
+  [[sqlite]]          এক ফাইলে একটা SQL database (sqlite3, -lsqlite3)
+  [[binutils]]        rozOS-এর ভেতরে GNU as, ld, ar, objdump ...
+  [[gcc]]             rozOS-এর ভেতরে GCC আর G++ (C/C++)
+  [[sdk]]             Windows বা Linux-এ rozOS প্রোগ্রাম বানানো (compiler kit)
+  [[rozword]]         Word-এর মতো লেখার প্রোগ্রাম (rozpkg install rozword)
+  [[rozpdf]]          PDF পড়ার প্রোগ্রাম, বাংলাও (rozpkg install rozpdf)
+  [[rozplay]]         ভিডিও প্লেয়ার: MP4, MKV, WebM ... (rozpkg install rozplay)
+  [[ffmpeg]]          FFmpeg: ভিডিও আর শব্দ বদলানো/দেখা, libav* (rozpkg install ffmpeg)
+  [[netsurf]]         NetSurf ওয়েব ব্রাউজার: HTML, CSS, HTTPS, JavaScript, বাংলা (rozpkg install netsurf)
+  [[rozmusic]]        গান শোনার প্রোগ্রাম: MP3, FLAC, OGG, M4A, playlist, album art (rozpkg install rozmusic)
+  [[roztube]]         rozTube: YouTube ভিডিও খোঁজা আর দেখা (rozpkg install roztube rozplay)
+  [[rozclaude]]       rozClaude: Claude আপনার log দেখে report লেখে (rozpkg install rozclaude)
+  [[sdl]]             খেলা আর media অ্যাপের জন্য SDL3 + SDL2 (rozpkg install sdl3)
+  [[opengl]]          SDL প্রোগ্রামের জন্য OpenGL 1.x (TinyGL) (rozpkg install tinygl)
+  [[win32]]           rozOS-এ windows.h - Windows-ধাঁচের প্রোগ্রাম (rozpkg install rozwin32)
+  [[packages]]        নিজের প্যাকেজ বানানো আর প্রকাশ করা
+
+== rozOS কীভাবে চলে (How rozOS works) ==
+  [[files]]           ফোল্ডারের সাজ (/bin, /usr, /tmp, /dev ...)
+  [[disks]]           ডিস্কে ext2, RAM-এ tmpfs, devfs, initrd
+  [[rescue]]          ডিস্কের root ভেঙে গেলে: rescue mode, ফাইল বাঁচানো
+  [[partitions]]      GPT, boot partition ([[fat]]) আর root
+  [[boot-menu]]       চালুর সময় কার্নেল বাছা; [[reboot]]
+  [[processes]]       fork, exec, wait, kill, signal, ring 3
+  [[syscalls]]        প্রোগ্রাম কীভাবে কার্নেলের সাথে কথা বলে
+  [[random]]          /dev/urandom আর getrandom()
+  [[kernel]]          বড় ছবি: boot, মেমোরি, scheduler, driver
+  [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
+  [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
+  [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
+#en-sha 008ab70bc035b2a5ff47b44f41daa07e473b2d91486178f8835b56979e832e11

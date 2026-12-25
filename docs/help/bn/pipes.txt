@@ -1,0 +1,29 @@
+# pipe আর poll (Pipes and poll, ধাপ 13)
+শেলে: `ls /bin | wc -l` - [[redirect]] দেখুন। C-তে:
+
+  `int fd[2]; pipe(fd);`      fd[0] = পড়ার মুখ, fd[1] = লেখার মুখ
+  `write(fd[1], "hi", 2);  read(fd[0], buf, 64);`
+fork()-এর পরে দুই প্রসেসেরই দুটো মুখ থাকে: প্রত্যেকে যে মুখ ব্যবহার করে না সেটা বন্ধ করে।
+read() ডেটার অপেক্ষা করে; লেখার সব মুখ বন্ধ হলে 0 (শেষ) দেয়। আর কেউ পড়তে না পারলে write()
+EPIPE দিয়ে ব্যর্থ হয়।
+কার্নেল প্রতি pipe-এ ৬৪ KiB রাখে; ৪০৯৬ বাইট পর্যন্ত লেখা অন্য লেখকের সাথে কখনো মেশে না
+(PIPE_BUF)।
+
+== poll(): কয়েকটা জিনিসের অপেক্ষা (wait for several things) ==
+  `#include <poll.h>`
+  `struct pollfd p[2] = { { 0, POLLIN, 0 }, { mfd, POLLIN, 0 } };`
+  `int n = poll(p, 2, 500);`    সর্বোচ্চ ৫০০ ms; -1 = চিরকাল, 0 = শুধু দেখা
+  `if (p[0].revents & POLLIN) ...`   কীবোর্ডে কিছু আছে
+/dev/console, /dev/kbd, /dev/keyev, /dev/mouse, /dev/serial0, pipe আর socket-এ চলে
+(POLLIN, POLLOUT, POLLHUP, POLLERR)। সাধারণ ফাইল সবসময় তৈরি। গ্রাফিক্স লাইব্রেরি তার ঘটনার
+জন্য এটা ব্যবহার করে ([[rozgfx]])।
+== epoll আর eventfd (epoll and eventfd, ধাপ 40h) ==
+epoll হলো লম্বা তালিকার poll(): তালিকা কার্নেল রাখে, epoll_wait() শুধু তৈরিগুলো দেয়।
+EPOLLET আর EPOLLONESHOT চলে, আর একটা epoll আরেকটাকে নজরে রাখতে পারে। eventfd হলো
+descriptor হিসেবে একটা গণক; এতে লিখলে poll() বা epoll_wait()-এ অপেক্ষারত থ্রেড জাগে।
+উদাহরণ: `cref epoll_create1`, `cref eventfd`। কার্নেল: kernel/fs/epoll.c আর
+kernel/fs/eventfd.c।
+
+কার্নেল: kernel/fs/pipe.c, kernel/syscall/sys_fs.c-এর sys_poll।
+প্রসেসের মধ্যে ভাগ করা মেমোরির জন্য [[shm]]-ও দেখুন।
+#en-sha 9c84eb7114994f1b9b11372e3d5d6da545f6c265b74bb0beff1a2b034193e251

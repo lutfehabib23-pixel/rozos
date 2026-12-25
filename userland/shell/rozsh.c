@@ -615,12 +615,13 @@ static int help(int argc, char **argv)
 {
     struct stat st;
     if (stat("/bin/rozhelp", &st) == 0) {             /* কনসোল না হলে rozhelp সাধারণ লেখা ছাপে */
-        char *args[3];
+        char *args[4];
         int status;
         pid_t pid;
         args[0] = "rozhelp";
         args[1] = argc > 1 ? argv[1] : NULL;
-        args[2] = NULL;
+        args[2] = argc > 2 ? argv[2] : NULL;          /* ধাপ ৪০ড: help -b usb */
+        args[3] = NULL;
         fflush(stdout);
         pid = fork();
         if (pid == 0) {

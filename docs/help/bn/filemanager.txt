@@ -1,0 +1,199 @@
+# Files - ফাইল দেখার প্রোগ্রাম (ধাপ 14b)
+  `files`           নিজের home ফোল্ডারে শুরু
+  `files /usr/src`  অন্য কোথাও শুরু
+এছাড়া: ডেস্কটপের Files আইকন, বা Start > System।
+
+== ধাপ 38l (Phase 38l) ==
+- USB ড্রাইভ লাগালে বা খুললে: This PC আর বাঁ প্যানেল নিজে থেকে হালনাগাদ হয়
+  (১-২ সেকেন্ডের মধ্যে), আর ওপর-ডানে একটা বার্তা আসে।
+- যে ড্রাইভ দেখছেন সেটা খুলে ফেললে Files This PC-তে ফেরে
+  ("/mnt/usb was removed")।
+- ধাপ 38m: নামওয়ালা USB ড্রাইভ নাম দেখায় ("PENTEST (USB)"); নাম ছাড়া ড্রাইভ তার
+  মডেল দেখায় ("JetFlash Transcend 4GB (USB)") - This PC, বাঁ প্যানেল আর "USB drive
+  connected" বার্তায়।
+
+== ধাপ 38k (Phase 38k) ==
+- This PC (বাঁ প্যানেল) প্রতিটা ডিস্কসহ একটা পাতা খোলে - rozOS (/) আর /mnt-এর নিচের
+  ডিস্ক (NVMe, SATA, USB) - একটা দাগ আর "X free of Y"-সহ, Windows-এর মতো।
+  double-click একটা ডিস্ক খোলে; ডান-ক্লিক > Properties ব্যবহৃত জায়গা, খালি জায়গা
+  আর মোট ধারণক্ষমতা দেখায়। এই পাতা থেকে ডিস্ক মোছা, সরানো বা কপি করা যায় না।
+  Root / আর ডিস্কগুলো এখনো বাঁয়ে This PC-এর নিচে আছে।
+- তালিকায় ফোল্ডারের মাপ আর গোনা হয় না (ফোল্ডারের Size কলাম ফাঁকা, Windows-এর মতো)।
+  পুরো ডিস্ক গোনা (Windows C:, Root /) পুরো ডেস্কটপ আটকে দিতে পারত। একটা ফোল্ডারের
+  মাপ দেখতে: ডান-ক্লিক > Properties - এটা ছোট ছোট ধাপে গোনে, সব কাজ করতে থাকে, আর
+  অন্য ডিস্কে ঢোকে না।
+- ছোট করলে আইকন আরও মসৃণ আঁকা হয়।
+
+== ধাপ 38j (Phase 38j) ==
+- ট্যাব থাকে শিরোনাম-ফিতায় (Windows 11-এর মতো)। জানালা সরাতে ফিতার ফাঁকা অংশ
+  টানুন, বড় করতে double-click; - [] x ডানে।
+- Open with...: একটা ফাইলে ডান-ক্লিক (বা ... মেনু, বা ডেস্কটপ) > Open with...
+  তালিকা থেকে একটা প্রোগ্রাম বাছুন বা নাম লিখুন; স্বাভাবিক করতে "Always use this
+  app to open .ext files"-এ টিক দিন। অজানা ধরনের ফাইল প্রথমবার জিজ্ঞেস করে।
+  আপনার পছন্দ থাকে ~/.rozopen-এ ("ext program" লাইন); rozOS-এর স্বাভাবিকগুলো
+  /etc/rozopen.conf-এ। Settings > Default apps-এ দেখুন।
+- Details দৃশ্য: একটা কলাম চওড়া বা সরু করতে দুটো কলামের নামের মাঝের রেখা টানুন;
+  আঁটাতে double-click। চওড়া মনে থাকে।
+- Home: কয়েকটা Recent ফাইল বা Favorite বাছুন (Ctrl/Shift ক্লিক, বা Ctrl+A) আর
+  Del বা ডান-ক্লিক > Remove চাপুন - শুধু তালিকার ঘরটা যায়, ফাইল থাকে। "Clear
+  Recent..." Recent খালি করে। Quick access-এর টালি: কয়েকটায় Ctrl+click, ডান-ক্লিক >
+  Unpin।
+- কপি / সরানো / মোছা Windows 11-এর মতো একটা জানালা দেখায়: "N% complete", গতির
+  গ্রাফ, Name, Time remaining, Items remaining, থামানো (||) আর বাতিল (x), ছোট করতে
+  "Fewer details"।
+- Desktop, Documents, Downloads, Music, Pictures (আর Gallery), Videos আর This PC-এর
+  নিজস্ব আইকন আছে।
+
+== ধাপ 38h: Windows 11-এর মতো দেখায় (looks like Windows 11) ==
+ওপরের সারি: <- -> (Back, Forward: Alt+Left / Alt+Right), ওপরের তীর (Up: Alt+Up বা
+Backspace), Refresh (F5); পথটা অংশে ভাগ করা ("Home > Pictures"): কোনো অংশে ক্লিক করলে
+সেখানে যায়, ফাঁকা জায়গায় ক্লিক করলে পথ টাইপ করা যায় (Enter যায়, Esc বাতিল); ডানে:
+"Search FOLDER" - টাইপ করলে শুধু সেই অক্ষরওয়ালা নাম দেখায়, Enter ফাইলের ভেতরেও অর্থ
+দিয়ে খোঁজে (ধাপ 37d)।
+Command bar: New (ফোল্ডার, লেখার ফাইল), Cut, Copy, Paste, Rename, Delete (মাউস রাখলে
+নাম দেখায়), Sort (নাম, তারিখ, মাপ, ধরন, ছোট থেকে বড় বা বড় থেকে ছোট), View (Large,
+Medium, Small আইকন, Details, লুকানো ফাইল), ... (পুরোনো মেনু বারের সবকিছু: Open with,
+Pin, Send to Desktop, Select all, Lock, Hide, Properties, Terminal here, Trash, About,
+Close - F10 এটা খোলে), আর ডানে Terminal। Trash-এ: Restore আর Empty Trash। পুরোনো সব
+shortcut এখনো চলে (Ctrl+C/X/V, F2, Del, Ctrl+N, Ctrl+T, Ctrl+L, Ctrl+A, Ctrl+1
+Details, Ctrl+2/3/4 Large/Medium/Small)।
+বাঁয়ে: Home, তারপর Quick access - Desktop, Downloads, Documents, Pictures, Music,
+Videos (না থাকলে বানানো হয়) আর নিজে বসানো ফোল্ডার (একটা ফোল্ডারে ডান-ক্লিক > Pin to
+Quick access; বসানোটায় ডান-ক্লিক > Unpin), Trash, This PC (খুলতে/বন্ধ করতে তীরে
+ক্লিক: Root /, Programs, Sources, Images, Help pages, Icons, Temp, Disks /mnt আর প্রতিটা
+USB ডিস্ক), Network (পরে)।
+বসানোগুলো থাকে ~/.rozfiles-pins-এ।
+নিচে-ডানে: Details আর Large icons। আইকনের মাপ (ধাপ 40f, Windows 11-এর মতো): Large
+৯৬ পিক্সেল, Medium ৬৪, Small ১৬।
+ডেস্কটপ shortcut: একটা ফাইল বা ফোল্ডারে ডান-ক্লিক > Send to Desktop (shortcut) -
+ডেস্কটপ সেটা একটা ছোট তীরসহ দেখায়, double-click আসল ফাইল বা ফোল্ডার খোলে
+("target:"-সহ /home/Desktop/NAME.app); Remove from desktop শুধু shortcut মোছে।
+
+== ধাপ 38i: ট্যাব, Home, Gallery, Details (tabs, Home, Gallery, Details) ==
+ট্যাব: একটা Files জানালায় কয়েকটা জায়গা থাকে। + (ট্যাবের ডানে) = নতুন ট্যাব (Home খোলে);
+ট্যাবের x বা Ctrl+W সেটা বন্ধ করে (শেষ ট্যাব বন্ধ করলে জানালা বন্ধ হয়); Ctrl+Tab = পরের
+ট্যাব, Ctrl+Shift+Tab = আগেরটা; একটা ফোল্ডারে ডান-ক্লিক > Open in new tab। প্রতিটা
+ট্যাব নিজের জায়গা, Back/Forward-এর ইতিহাস, স্ক্রল আর বাছাই রাখে। (Ctrl+T এখনো
+Terminal here।)
+Home (বাঁ প্যানেল, আর `files` যেখানে শুরু হয়): Quick access - আপনার বসানো ফোল্ডার বড়
+টালি হিসেবে (ডান-ক্লিক: Open, Open in new tab, Unpin) - আর নিচে Recent | Favorites:
+  Recent     সম্প্রতি খোলা ফাইল, নতুনটা আগে: Files থেকে আর প্রতিটা Open/Save জানালা
+             (Notepad, Code, Paint ...) থেকে খোলা - ~/.rozrecent-এ রাখা (৬০টা)।
+             কলাম: Name, Date accessed, Size, Location। ডান-ক্লিক > Remove from
+             Recent, Open file location।
+  Favorites  যে ফাইল আর ফোল্ডারে তারা দিয়েছেন: ডান-ক্লিক > Add to Favorites (আবার:
+             Remove from Favorites) - ~/.rozfiles-favs-এ রাখা।
+Gallery (বাঁ প্যানেল; `files --gallery`): Pictures (আর তার ফোল্ডার), Desktop আর
+Downloads-এর প্রতিটা ছবি, নতুনটা আগে, ছবি হিসেবে। Open, কপি, মোছা, Open file location
+আগের মতোই চলে।
+Details (command bar-এর ডানের বোতাম, Alt+Shift+P): ডানে একটা অংশ, বাছাই করা ছবির বড়
+রূপ (বা তার আইকন), নাম, ধরন, মাপ, Created, Modified, Accessed আর ফোল্ডারসহ; কয়েকটা
+ফাইলে কয়টা আর তাদের মাপ।
+Home আর Gallery-তে New, Paste, Rename, Lock আর Hide-এর জন্য আসল ফোল্ডার লাগে - আগে
+ডান-ক্লিক > Open file location।
+
+== জানালা (Window, ধাপ 38h-এর আগে) ==
+Toolbar: Back, Up, Home | New folder, Rename, Delete | Copy, Paste, Terminal (এই
+ফোল্ডারে একটা টার্মিনাল জানালা)। Location: একটা পথ টাইপ করুন, Enter সেখানে যায়।
+বাঁয়ে: জায়গাগুলো (Home, /, Programs, Sources, Images, Help pages, Icons, Temp)। ডানে:
+ফোল্ডারটা - নাম, মাপ, ধরন।
+ধাপ 37d: Location-এর ডানে, "Search by meaning" - একটা ফাইল কী নিয়ে তা টাইপ করে
+Enter চাপুন; ফল ক্লিকে খোলে, ফলের ফোল্ডার আইকন সেটা তার ফোল্ডারে দেখায়
+([[rozsearch]]; llama প্যাকেজ লাগে)।
+ধাপ 37e: একটা ছবি বা PDF-এ ডান-ক্লিক > Copy text from picture - লেখাটা clipboard-এ
+যায় ([[rozocr]])।
+
+== মাউস আর কী (Mouse and keys) ==
+  ক্লিক             বাছা                double-click / Enter   খোলা
+  ডান ক্লিক         মেনু (নিচে)          Backspace              এক ফোল্ডার ওপরে
+  F2                নাম বদল             Del                    মোছা (জিজ্ঞেস করে)
+  Ctrl+C / Ctrl+X   কপি / কাটা          Ctrl+V                 এখানে বসানো
+  Ctrl+N            নতুন ফোল্ডার         Ctrl+T                 এখানে টার্মিনাল
+  F5                আবার পড়া            একটা অক্ষর             একটা নামে লাফ
+  Ctrl+click        একটা যোগ / বাদ      Shift+click            একটা পরিসর বাছা
+  Ctrl+A            সব বাছা             Shift+তীর              বাছাই বাড়ানো
+  Esc               শুধু cursor-এর নিচের সারি রাখা (বা একটা কপি বাতিল)
+
+== দৃশ্য, কলাম, সাজানো (Views, columns, sorting, ধাপ 28b) ==
+View > List (Ctrl+1): Name, Date modified, Size, Type। সাজাতে একটা কলামের শিরোনামে
+ক্লিক করুন; উল্টো ক্রমের জন্য আবার ক্লিক (^ = A-Z / পুরোনো আগে, v = Z-A / নতুন বা বড়
+আগে)। ফোল্ডার সবসময় ওপরে থাকে।
+View > Thumbnails (Ctrl+2): ছবির ছোট রূপ, বাকিদের বড় আইকন; তীর ঘরে ঘরে সরায়, সব মাউস
+আর কী List-এর মতোই চলে।
+জায়গার প্যানেল চওড়া বা সরু করতে তার ডানের রেখা টানুন।
+দৃশ্য, সাজানো আর প্যানেলের চওড়া ~/.rozfiles.conf-এ রাখা হয়।
+তারিখ স্থানীয় সময়ে (/etc/rozos.conf-এর utc_offset, [[time]] দেখুন)।
+
+== সবার নাম বদল (Rename all, ধাপ 28f-1) ==
+File > Rename all... (বা ডান-ক্লিক; কয়েকটা বাছাই করা থাকলে F2) বাছাই করা ফাইলগুলোর -
+বা একটা বা কোনোটা বাছাই না থাকলে ফোল্ডারের সব ফাইলের - নাম বদলে একটা নম্বরের সারি
+বানায়, এখন যে ক্রমে সাজানো সেই ক্রমে:
+  Habib#000 -> Habib#001.jpg, Habib#002.txt ...  (যতগুলো শূন্য ততগুলো অঙ্ক)
+  Trip_05   -> Trip_05, Trip_06 ...    Holiday -> Holiday001, Holiday002 ...
+প্রতিটা ফাইল নিজের extension রাখে; ফোল্ডার আর তালা দেওয়া ফোল্ডারের নাম বদলায় না। নতুন
+কোনো নাম অন্য ফাইল আগেই নিয়ে থাকলে কিছুই বদলায় না।
+ছোট ছবিগুলো (thumbnail) আসে ভাগ করা দ্রুত cache থেকে - [[imgview]] দেখুন।
+
+== একসাথে অনেক ফাইল (Many files at once, ধাপ 27a-3) ==
+কয়েকটা নাম বাছুন (Ctrl+click, Shift+click, Ctrl+A), তারপর Copy / Cut / Delete / Paste
+সবগুলোর ওপর চলে। status bar দেখায় "N selected" আর তাদের মাপ। Rename শুধু একটা নামে
+চলে।
+কপি, সরানো বা মোছা চলার সময় একটা প্যানেল দেখায় (Windows-এর মতো): কত শতাংশ হলো,
+এখন কোন ফাইল কপি হচ্ছে, গতি (MB/s), বাকি সময় আর বাকি জিনিস। Cancel (বা Esc) থামায়;
+অর্ধেক কপি হওয়া ফাইল মুছে দেওয়া হয়। কোনো নাম আগে থেকে থাকলে জিজ্ঞেস করে: Yes =
+বদলে দেওয়া, No = এটা বাদ, Cancel = থামা।
+ধাপ 28g: Paste এখন পেছনে চলে - নিজের ছোট জানালায় ("Copying 3 items", শতাংশ তার
+শিরোনামে আর taskbar-এও), তাই কপির সময় Files ব্যবহার করতে, অন্য ফোল্ডার খুলতে বা
+আরেকটা paste শুরু করতে পারেন। ফাইল আসার সাথে সাথে খোলা ফোল্ডার ভরে ওঠে, আর কপি শেষ
+হলে জানালা নিজেই বন্ধ হয় (status bar-এ "Paste finished")। ডেস্কটপে বসালেও একই জানালা
+খোলে। Delete এখনো Files-এর ভেতরে নিজের প্যানেল দেখায়।
+টেনে ফেলা (0.33.10): একটা ফাইলে (বা বাছাই করা কয়েকটার একটায়) চেপে মাউস সরান - একটা
+ছোট লেখা cursor-এর পিছু নেয়। তালিকার একটা ফোল্ডারে ছাড়লে সেখানে রাখে, অন্য Files
+জানালার ফাঁকা অংশে ছাড়লে সেই ফোল্ডারে, ডেস্কটপে বা সেখানকার ফোল্ডার আইকনে। একই
+ডিস্ক = সরানো, অন্য ডিস্ক (/mnt/...) = কপি; কপি করতে Ctrl, সরাতে Shift চেপে রাখুন।
+এটা একই "Copying" জানালায় চলে (Replace / Skip / Stop)।
+Notepad-এ ফেললে ফাইল খোলে; Images-এ ছবি দেখায়।
+USB stick-এ (/mnt/...) শেষ ডেটা শেষে stick-এ লেখা হয় ("writing the last data to the
+drive..."); "Copied N items" পর্যন্ত অপেক্ষা করুন।
+stick বারবার ব্যর্থ হলে (I/O error) কপি থেমে যায় আর তা বলে -
+[[usb]] আর `dmesg | grep usb` দেখুন।
+খোলা: ফোল্ডারে ভেতরে ঢোকে; .c .h .txt .md .conf আর অন্য লেখা যায় [[code]]-এ; ছবি
+[[imgview]]-এ; প্রোগ্রাম চলে টার্মিনাল জানালায়।
+File > Open with Code যেকোনো কিছু লেখা হিসেবে খোলে।
+ফোল্ডার কপি, সরানো আর মোছা হয় ভেতরের সবসহ (মোছার আগে জিজ্ঞেস করে)। একই ফাইল
+সিস্টেমে নাম বদল আর সরানো সাথে সাথে হয় (ধাপ 15a rename); দুই ডিস্কের মধ্যে কপি করে,
+তারপর মোছে ([[mv]])।
+বাঁয়ের "Disks /mnt" দেখায় [[mount|mount করা ডিস্ক]]।
+View > Hidden files বিন্দু দিয়ে শুরু হওয়া নাম আর ফোল্ডারের .hidden তালিকার নাম দেখায়।
+একটা নামে ডান-ক্লিক: Open, Copy, Cut, Paste, Rename, Delete, Lock... / Unlock...,
+Hide / Unhide, Properties। ফাঁকা জায়গায় ডান-ক্লিক: New folder, New file, Paste,
+Refresh, Hidden files, Terminal here। Ctrl+L বাছাই করা ফোল্ডারে তালা দেয় বা খোলে।
+তালা দেওয়া ফোল্ডারে একটা তালার ছবি থাকে: [[rozlock]]।
+আইকন ছবি হতে পারে: [[icons]]। সোর্স: /usr/src/gfx/files.c
+== Trash (ধাপ 36k) ==
+Delete (Del, toolbar, মেনু) এখন জিনিসগুলো Trash-এ সরায় - কিছুই হারায় না। Shift+Del
+চিরতরে মোছে (জিজ্ঞেস করে)। Trash খোলা: বাঁয়ের "Trash", ডেস্কটপের Trash আইকন, File >
+Open Trash, বা `files --trash`।
+Trash-এ: Restore (যেখানে ছিল সেখানে ফেরত - না থাকা ফোল্ডার আবার বানানো হয়, আগে থেকে
+থাকা নাম পায় " (2)"), Delete (চিরতরে) আর Empty Trash। খালি না করা পর্যন্ত জিনিস Trash-এ
+থাকে। অন্য ড্রাইভের (USB) জিনিস Trash-এ যেতে পারে না - Files জিজ্ঞেস করে তারপর
+চিরতরে মোছে।
+রাখা হয় ~/.local/share/Trash-এ (files/ আর পুরোনো জায়গা আর তারিখসহ
+info/NAME.trashinfo - Linux ডেস্কটপের একই সাজ)।
+ডেস্কটপের ডান-ক্লিক "Delete..." আর Images-ও Trash ব্যবহার করে।
+
+== হিসাবের ফাইল (Spreadsheets, ধাপ 36w) ==
+.rsh (rozSheets) আর .xlsx (Excel) ফাইলে double-click (বা Open) rozSheets খোলে, যদি সেটা
+বসানো থাকে (`rozpkg install rozsheets`); নইলে একটা বার্তা কীভাবে বসাতে হয় তা বলে।
+.csv ফাইল rozSheets বসানো থাকলে সেখানে খোলে, নইলে Notepad-এ; ডান-ক্লিক > Open with
+Notepad সবসময় চলে। ডেস্কটপের আইকন এখনো এটা মানে না (Code খোলে)।
+মাউসের নিচে জায়গা না থাকলে ডান-ক্লিক মেনু ওপরের দিকে খোলে, আর জানালার চেয়ে লম্বা
+মেনু চাকায় স্ক্রল হয় (তীর আরও দেখায়)।
+
+== ধাপ 38d (Phase 38d) ==
+- তালিকায় ফোল্ডার তাদের মাপ দেখায় (ভেতরের সবকিছু)। এটা পেছনে গোনা হয়, তৈরি না
+  হওয়া পর্যন্ত "..."; অন্য ডিস্ক (/mnt/...) দেখায় "-"।
+- মাউস দিয়ে একটা বাক্স টেনে বাছা: একটা ফাঁকা জায়গায় চাপুন - বা তালিকার Date/Size/Type
+  কলামে - আর টানুন। Ctrl আগে বাছাই করাগুলো রাখে।
+- Properties নিজের জানালা খোলে ([[properties]]); কয়েকটা বাছাই থাকলে মোট দেখায়।
+#en-sha 2cd7fd148da37363336637289ebfb5b01b6f4fc772e2a065a57447c18e6dbab3

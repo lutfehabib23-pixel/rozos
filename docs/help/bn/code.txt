@@ -1,0 +1,103 @@
+# Code - গ্রাফিকাল C editor (ধাপ 14b)
+  `code`            নতুন ফাইল (untitled.c; Ctrl+S নাম জিজ্ঞেস করে)
+  `code hello.c`    hello.c খোলা (বা শুরু করা)
+এছাড়া: ডেস্কটপের Code আইকন, Start > Development, বা [[filemanager|Files]]-এ একটা .c
+ফাইলে double-click।
+
+== মেনু (Menus, প্রতিটা ঘর তার কী দেখায়) ==
+  File    New Ctrl+N, New game ([[rozgame]]-এর শুরুর ফাইল), Open... Ctrl+O, Save Ctrl+S, Save As... F12, Quit Ctrl+Q
+  Edit    Undo Ctrl+Z, Redo Ctrl+Y, Cut Ctrl+X, Copy Ctrl+C, Paste Ctrl+V,
+          Select All Ctrl+A
+  Search  Find... Ctrl+F, Find Next F3, Replace... Ctrl+E, Go to Line Ctrl+G
+  Build   Compile Ctrl+B (F7), Compile and Run Ctrl+R (F5)
+  Debug   (ধাপ 38r) Start debugging F5, Step over F10, Step into F11,
+          Step out Shift+F11, Stop Shift+F5, Toggle breakpoint F9
+  View    লাইন নম্বর, Output panel F8, লেখার মাপ 16 / 20 / 24,
+          C reference panel F6 (ধাপ 38r-এর আগে F9)
+  Help    Keyboard shortcuts F1, C reference: cursor-এর শব্দ Ctrl+F1,
+          C reference: সূচি Shift+F1 ([[cref]] - উদাহরণসহ প্রতিটা C ফাংশন)
+F10 কীবোর্ড থেকে মেনু খোলে (তীর, Enter, Esc)।
+
+== লেখা বদলানো (Editing) ==
+C-এর রঙ (keyword, টাইপ, স্ট্রিং, সংখ্যা, মন্তব্য, #include), লাইন নম্বর, এখনকার লাইনে আলো।
+মাউস: ক্লিক = cursor, টানা = বাছা, double-click = শব্দ, চাকা স্ক্রল করে, ডানে scroll bar।
+Shift+তীর বাছে, Ctrl+Left/Right শব্দে লাফায়, Home প্রথম অক্ষরে যায় (আবার: কলাম 1),
+Ctrl+Home/End = ফাইলের শুরু/শেষ।
+Enter ভেতরে সরানো (indentation) রাখে (`{`-এর পরে এক ধাপ বেশি), Tab = ৪টা স্পেস (Makefile-এ
+আসল tab), ফাঁকা লাইনে `}` এক ধাপ পেছনে আসে।
+clipboard টার্মিনাল জানালাগুলোর সাথে ভাগ করা (/tmp/.clipboard)।
+বাংলা আর অন্য UTF-8 অক্ষর হুবহু রাখা হয় আর যুক্তাক্ষরসহ দেখায়; Ctrl+Space বাংলা লেখে
+([[bangla]])।
+
+== compile আর চালানো (Compile and run) ==
+Compile আগে রাখে, তারপর ফাইলের ফোল্ডারে চালায় `tcc -o NAME NAME.c -lrozui -lrozgame -lrozgfx -lm`
+(ধাপ 19c: ফাইলে <rozhttp.h>, <lua.h>, <zlib.h> বা <rozcref.h> থাকলে সাথে -lrozhttp
+-lbearssl, -llua, -lz বা -lrozcref);
+বার্তাগুলো Output panel-এ আসে - একটা ভুলের লাইনে ক্লিক করলে সেখানে লাফায়। Run (Ctrl+R / F5)
+compile করে, তারপর একটা নতুন টার্মিনাল জানালায় ./NAME চালু করে ([[rozterm]] -w: শেষে একটা
+কী-র অপেক্ষা করে)। গ্রাফিক্স প্রোগ্রাম ([[rozgfx]], [[rozui]]) নিজের জানালা খোলে।
+
+== C++ আর GCC (C++ and GCC, ধাপ 17c) ==
+.cpp (.cc, .cxx) নামের ফাইল g++ দিয়ে compile হয় - File > New C++ file একটা শুরু করে। আগে
+বসান: `rozpkg install binutils gcc` ([[gcc]]); না থাকলে Output panel তা বলে। std::thread
+ব্যবহার করা প্রোগ্রাম নিজে থেকেই -pthread পায়। C++-এর শব্দ (class, template, nullptr ...)
+রঙিন। .c ফাইলে Build > "C files: TCC (fast)" বা "C files: GCC" compiler বাছে (/home/.rozcc-এ
+রাখা, edit-ও এটা ব্যবহার করে)। GCC কয়েক সেকেন্ড নেয়; TCC প্রায় সাথে সাথে।
+
+== জানালা (Window) ==
+বড় করুন বা মাপ বদলান, সবকিছু (লেখা, panel, scroll bar) নতুন মাপে আঁটে। না রাখা বদলসহ [X]
+জিজ্ঞেস করে Save / Don't save / Cancel।
+সোর্স: /usr/src/gfx/code.c - [[rozui]] দিয়ে লেখা, তাই এটা মেনু আর dialog-এরও একটা উদাহরণ।
+
+== ধাপ 38d: C reference panel (Phase 38d: C reference panel) ==
+F9 বা View > C reference panel ডানে C reference খোলে।
+cursor-এর নিচের শব্দের পাতা এটা নিজেই দেখায় (printf টাইপ করুন, সেটা সেখানে); "Index" প্রতিটা
+নামের তালিকা দেয় - একটায় ক্লিক করুন। F9 বা x বন্ধ করে।
+Ctrl+F1 এখনো আলাদা crefview জানালা খোলে।
+ধাপ 40j: panel-এর "EN"/"বা" আইকন পাতার ভাষা দেখায়; পাতাটা বাংলায় পড়তে (বা আবার ইংরেজিতে)
+সেটায় ক্লিক করুন।
+
+== ধাপ 38e: কোডের পাশে বসানো C reference (the C reference pinned beside the code) ==
+F9 পুরো C reference জানালা (খোঁজার বাক্স, তালিকা, পাতা, আইকন) কোডের ডানে বসায়: ৫০% কোড,
+৫০% reference। যেকোনো দিক বড় করতে মাঝের দাগ বাঁয়ে বা ডানে টানুন - মাপ মনে থাকে।
+বোতামগুলো এখন আইকন (নামের জন্য মাউস রাখুন): Back, Index, Copy example, Try it (উদাহরণ
+Code-এ খোলে - F5 চালায়), Copy syntax।
+খোঁজার বাক্সে ক্লিক করে টাইপ করুন - কী-গুলো যায় reference-এ, কোডে নয়; Enter প্রথম মিলটা
+খোলে, Esc কোডে ফেরে।
+আবার কোডে টাইপ করতে কোডে ক্লিক করুন। x (ওপর-ডান) বা F9 বন্ধ করে।
+
+== ধাপ 38g: Code তার View মনে রাখে (Code remembers its View) ==
+Output panel (F8), C reference panel (F9), লাইন নম্বর, লেখার মাপ আর কোড ও reference-এর
+মাঝের দাগ কোথায়, তা /home/.rozcode-split-এ রাখা হয় - পরেরবার Code খুললে একই রকম দেখায়।
+
+== ধাপ 38r: debugging (Visual Studio-র মতো) (debugging, like Visual Studio) ==
+C reference panel F9 থেকে F6-এ সরেছে - F9 এখন breakpoint-এর কী।
+  F9 / একটা লাইন নম্বরে ক্লিক   সেই লাইনে breakpoint (লাল বিন্দু); আবার = বন্ধ
+  F5          debugging শুরু (-g দিয়ে compile করে, প্রথম breakpoint পর্যন্ত চলে)।
+              কোনো breakpoint ছাড়া F5 আগের মতো প্রোগ্রামটা টার্মিনাল
+              জানালায় চালায়; Ctrl+F5 সবসময় তাই করে
+  F11         শুরু করে main-এর প্রথম লাইনে থামা
+  থামা অবস্থায় (হলুদ লাইন আর তীর):
+  F5 চালিয়ে যাওয়া   F10 পরের লাইন (ডাকের ওপর দিয়ে)   F11 ফাংশনের ভেতরে
+  Shift+F11 ফাংশন থেকে বাইরে   Shift+F5 থামা
+toolbar একই জিনিস আইকন হিসেবে দেখায় (continue, next, into, out, stop) আর Debug মেনু সবকিছুর
+তালিকা দেয়। debugging না চললে তবেই F10 মেনু খোলে।
+কোডের নিচে: Output (প্রোগ্রামের লেখা - এটা একটা ছোট টার্মিনালে চলে, তাই printf সাথে সাথে
+দেখায়; scanf/fgets-এর ইনপুট Input বাক্সে টাইপ করুন, End = Ctrl+D), Locals (চলকগুলো, তাদের
+মান আর টাইপসহ), Call stack (সেখানে যেতে আর সেই ফাংশনের চলক দেখতে একটা লাইনে ক্লিক করুন),
+Watch (যেকোনো expression যোগ করুন: x, p.x, ptr->next, arr[2])।
+crash হলে (যেমন একটা NULL পয়েন্টার) তার লাইনে লালে থামে, কারণ status লাইনে; Locals আর
+Call stack কেন তা দেখায়।
+ওপরে লাইন যোগ বা মুছলে breakpoint লাইনের সাথে সরে।
+ধাপ 38u - নিজের লাইব্রেরি: একটা টার্মিনালে লাইব্রেরি বানান
+(tcc -g -shared -o libsq.so sq.c) আর প্রোগ্রামের ফাইলে একটা লাইন দিন:
+  // link: -dynamic -L. -lsq
+compile করার সময় Code এই flag-গুলো যোগ করে (আর -Wl,-rpath=$ORIGIN, যাতে প্রোগ্রাম নিজের
+পাশে libsq.so খুঁজে পায়)। তখন একটা ডাকে F11 লাইব্রেরির ফাংশনের ভেতরে যায়,
+আর Code লাইব্রেরির সোর্স ফাইল শুধু-পড়া হিসেবে দেখায়, হলুদ লাইনসহ (status লাইন বলে
+"read-only")। সেখানে F10/F11/Shift+F11 চলে; Esc, Shift+F11 নিজের কোডে ফেরে, বা নিজের
+ফাইলে থামলে আপনার ফাইল ফিরে আসে (না বদলে, তার breakpoint-সহ)। লাইব্রেরির ফাংশন Call
+stack-এও থাকে - তার সোর্স দেখতে একটায় ক্লিক করুন। breakpoint বসানো হয় নিজের ফাইলে;
+লাইব্রেরির ভেতরে থামতে rozdbg ব্যবহার করুন: `break sq.c:5` ([[rozdbg]])।
+নিচে এটা [[rozdbg]] ব্যবহার করে। GCC দিয়ে বানানো কোড পায় -g -O0।
+#en-sha a32d1ac162591e57f7cdde6503d2b9deb5e3a98e22e0877c2a654356b83e0f89

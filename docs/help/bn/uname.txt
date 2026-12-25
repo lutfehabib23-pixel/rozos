@@ -1,0 +1,7 @@
+# uname - সিস্টেমের নাম
+  `uname`      rozOS ছাপে
+  `uname -a`   নাম, host-এর নাম (/etc/hostname), সংস্করণ, মেশিন
+[[programs]]-এ ফেরা।
+
+একটা প্রোগ্রাম বা প্যাকেজের সংস্করণের জন্য: [[version]] (`version NAME`, `NAME --version`)।
+#en-sha 10bae6d1a29b68ab11d5e55a50410773b6916e25517bfbca9cbc1e3914b95923

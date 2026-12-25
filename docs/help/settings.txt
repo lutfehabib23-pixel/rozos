@@ -97,6 +97,9 @@ Bluetooth, WiFi, microphone) are drawn smooth at every size, and every
 right-click menu looks like Windows 11: round corners, a soft shadow, a
 blurred see-through background and an icon on each row (New, Copy,
 Paste, Delete, Settings ...).
+Phase 40m: "Help and C reference language" - English or বাংলা (Bangla).
+It is the same choice as `help -b` / `help -e` and `cref -b`, kept in
+~/.config/rozlang.conf; see [[help]].
 See [[desktop]], [[mount]], [[kmon]].
 == Startup apps (phase 36k) ==
 The programs that start with the desktop - and the items they put in the

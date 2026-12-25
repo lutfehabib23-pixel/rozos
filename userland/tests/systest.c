@@ -55,6 +55,7 @@
 #include "rozui.h"
 #include "rozgame.h"
 #include "rozcref.h"
+#include "rozlang.h"                         /* ধাপ ৪০ড */
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/select.h>
@@ -3894,6 +3895,83 @@ static void test_phase40l_cref_bn(void)
     check(ok, "cref bn: every page has Bangla; new pages for the missing rozgfx/rozui/rozos.h functions");
 }
 
+/* ধাপ ৪০ড: help আর C reference-এর একটাই ভাষার পছন্দ, বাংলা help পাতা */
+static int run_capture_env(char *const argv[], char *const envp[], char *buf, size_t n)
+{
+    int p[2], st = -1;
+    size_t got = 0;
+    pid_t pid;
+    buf[0] = '\0';
+    if (pipe(p) < 0) return -1;
+    pid = fork();
+    if (pid == 0) {
+        dup2(p[1], 1);
+        dup2(p[1], 2);
+        close(p[0]); close(p[1]);
+        execve(argv[0], argv, envp);
+        _exit(127);
+    }
+    close(p[1]);
+    for (;;) {
+        ssize_t r = read(p[0], buf + got, n - 1 - got);
+        if (r <= 0) break;
+        got += (size_t)r;
+        if (got >= n - 1) break;
+    }
+    buf[got] = '\0';
+    close(p[0]);
+    if (pid > 0) waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static void test_phase40m_lang(void)
+{
+    static char buf[16384];
+    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    char *old_rl = getenv("ROZ_LANG") ? strdup(getenv("ROZ_LANG")) : NULL;
+    int ok, fd;
+    char *a_save[] = { "/bin/rozhelp", "-b", NULL };
+    char *a_keys[] = { "/bin/rozhelp", "-b", "keys", NULL };
+    char *a_smp[] = { "/bin/rozhelp", "-b", "smp", NULL };
+    char *a_en[] = { "/bin/rozhelp", "-e", "keys", NULL };
+    char *e_term[] = { "PATH=/bin", "HOME=/tmp/langtest", "TERM=rozos", NULL };
+    char *e_cons[] = { "PATH=/bin", "HOME=/tmp/langtest", "TERM=linux", NULL };
+
+    mkdir("/tmp/langtest", 0755);
+    unlink("/tmp/langtest/.config/rozlang.conf");
+    unlink("/tmp/langtest/.config/cref.conf");
+    setenv("HOME", "/tmp/langtest", 1);
+    unsetenv("ROZ_LANG");
+    ok = rozlang_get() == 0 && rozlang_save(1) == 0 && rozlang_get() == 1;
+    ok = ok && rozlang_save(0) == 0 && rozlang_get() == 0;
+    unlink("/tmp/langtest/.config/rozlang.conf");
+    fd = open("/tmp/langtest/.config/cref.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);   /* ধাপ ৪০ঞ-এর পুরোনো ফাইল */
+    ok = ok && fd >= 0 && write(fd, "lang=bn\n", 8) == 8;
+    if (fd >= 0) close(fd);
+    ok = ok && rozlang_get() == 1;
+    setenv("ROZ_LANG", "en", 1);
+    ok = ok && rozlang_get() == 0;
+    unsetenv("ROZ_LANG");
+    unlink("/tmp/langtest/.config/cref.conf");
+    check(ok, "rozlang: one choice in ~/.config/rozlang.conf, the old cref.conf still read, ROZ_LANG wins");
+
+    ok = run_capture_env(a_save, e_term, buf, sizeof(buf)) == 0 && strstr(buf, "Bangla") &&
+         rozlang_get() == 1;
+    check(ok, "help -b alone remembers Bangla (shared with the C reference)");
+    ok = run_capture_env(a_keys, e_term, buf, sizeof(buf)) == 0 && strstr(buf, "কী (Keys)") &&
+         strstr(buf, "Ctrl+Shift+Esc") && !strstr(buf, "#en-sha");
+    ok = ok && run_capture_env(a_keys, e_cons, buf, sizeof(buf)) == 0 && strstr(buf, "Keys\n") &&
+         !strstr(buf, "কী (Keys)");
+    ok = ok && run_capture_env(a_en, e_term, buf, sizeof(buf)) == 0 && !strstr(buf, "কী (Keys)");
+    ok = ok && run_capture_env(a_smp, e_term, buf, sizeof(buf)) == 0 && strstr(buf, "এই পাতার বাংলা এখনো নেই");
+    check(ok, "help -b: Bangla page in the Terminal, English on the console, a note where Bangla is missing");
+    unlink("/tmp/langtest/.config/rozlang.conf");
+    rmdir("/tmp/langtest/.config");
+    rmdir("/tmp/langtest");
+    if (old_home) { setenv("HOME", old_home, 1); free(old_home); } else unsetenv("HOME");
+    if (old_rl) { setenv("ROZ_LANG", old_rl, 1); free(old_rl); }
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -4177,6 +4255,7 @@ static void test_phase40j_fionbio(void);
 static void test_phase40j_fopen_threads(void);
 static void test_phase40k_cref_bn(void);
 static void test_phase40l_cref_bn(void);
+static void test_phase40m_lang(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -4723,6 +4802,7 @@ static void test_phase38s(void)
     test_phase40j_fopen_threads();
     test_phase40k_cref_bn();                     /* ধাপ ৪০ট */
     test_phase40l_cref_bn();                     /* ধাপ ৪০ঠ */
+    test_phase40m_lang();                        /* ধাপ ৪০ড */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

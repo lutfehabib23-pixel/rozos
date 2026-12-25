@@ -1,0 +1,94 @@
+# cref, crefview - C (আর C++) reference (ধাপ 19a, 19b, 19c, 17c)
+C লাইব্রেরির প্রতিটা ফাংশন, তার syntax, কী করে, কী ফেরত দেয়, আর সেটা ব্যবহার করা একটা ছোট
+প্রোগ্রামসহ - Turbo C-র help-এর মতো।
+C ভাষাটাও: টাইপ, if/for/while, পয়েন্টার, struct, printf আর scanf-এর চিহ্ন, operator,
+preprocessor ...
+
+== Code-এ (In Code, editor) ==
+  Ctrl+F1     cursor-এর নিচের শব্দের সাহায্য (printf, strcpy, for ...)
+  Shift+F1    সূচিসহ reference
+  Help মেনু   একই দুটো
+== edit-এ (In edit, টার্মিনালের editor) ==
+  Ctrl+F1     cursor-এর নিচের শব্দের পাতা
+  Shift+F1    একটা নাম টাইপ করা
+  পাতায়: Up/Down/PgUp/PgDn স্ক্রল, C উদাহরণ কপি করে (তারপর Esc আর Ctrl+V আপনার
+  ফাইলে বসায়), Esc ফেরে
+== জানালা: crefview (The window: crefview) ==
+  `crefview`          সূচি (Start > Development > C reference)
+  `crefview strtol`   একটা পাতা
+  Find: নামের অংশ বা একটা শব্দ টাইপ করুন (Enter প্রথম মিলটা খোলে)।
+  "See also"-এর নিচের একটা নামে ক্লিক করলে সেখানে যায়; Back ফেরে।
+  Copy example   প্রোগ্রামটা clipboard-এ রাখে (Code/edit-এ Ctrl+V)
+  Try it         উদাহরণ Code-এ খোলে - compile আর চালাতে F5 চাপুন
+  ধাপ 38e: এগুলো এখন আইকন (মাউস রাখলে নাম দেখায়): Back, Index, Copy example,
+  Try it, Copy syntax। Alt+Left = Back। Code-এ F6 (ধাপ 38r-এর আগে F9) একই জানালা
+  কোডের পাশে বসায় (help code)।
+== টার্মিনালে: cref (In a terminal: cref) ==
+  `cref printf`        পাতাটা
+  `cref -k string`     "string" উল্লেখ করা সবকিছু
+  `cref -l`            header-গুলো;  `cref -l math.h`  একটা header-এর সব
+  `cref -x qsort > q.c; tcc q.c -o q; ./q`    একটা উদাহরণ নিয়ে চালানো
+  `cref -s fopen`      শুধু syntax
+
+== বাংলায় পড়া / Reading in Bangla (ধাপ 40j) ==
+অনেক পাতা বাংলাতেও আছে, যে শিক্ষার্থীরা বাংলা বেশি সহজে পড়ে তাদের জন্য: C ভাষা, <stdio.h>,
+<stdlib.h>, <string.h>, <ctype.h>, <math.h> আর <time.h> (২১৫ পাতা); ধাপ 40k থেকে প্রতিটা
+POSIX পাতাও (unistd, ফাইল, প্রসেস আর signal, থ্রেড, নেটওয়ার্ক, টার্মিনাল আর লেখা, wide
+character, users/log/dlopen/search: মোট ৩৫৬ পাতা);
+ধাপ 40l থেকে প্রতিটা পাতা: rozOS-এর লাইব্রেরি (rozgfx, rozui, rozgame, rozhttp, rozos.h,
+rozlock, rozglyph), Lua, zlib, SQLite আর C++-এর পাতাও - ৫০৫-এর ৫০৫।
+ব্যাখ্যা, "ফেরত দেয়" আর উদাহরণের মন্তব্য বাংলায়; ফাংশনের নাম, টাইপ আর কোড ইংরেজিই থাকে,
+তাই উদাহরণ এখনো compile হয়। বাংলা লেখা ছাড়া পাতা ইংরেজি থাকে।
+  crefview / Code panel   "EN"/"বা" আইকন পাতার ভাষা দেখায়; বদলাতে
+                          ক্লিক করুন
+  edit (Ctrl+F1 পাতা)      B ভাষা বদলায়
+  টার্মিনাল               `cref -b printf` একটা পাতা বাংলায়,
+                          শুধু `cref -b` বাংলা রাখে, `cref -e` ইংরেজি
+ধাপ 40m থেকে পছন্দটা রাখা হয় ~/.config/rozlang.conf-এ (lang=bn), আর এটা help পাতার
+([[help]]) একই পছন্দ, Settings > Appearance-এও আছে; পুরোনো ~/.config/cref.conf এখনো পড়া
+হয়। ROZ_LANG=bn একটা প্রোগ্রামের জন্য দুটোই বসায়, CREF_LANG=bn বা CREF_LANG=en শুধু
+reference-এর জন্য। সাধারণ লেখার কনসোলে `cref` ইংরেজি দেখায় (বাংলার জন্য Terminal জানালা
+লাগে)। বাংলা পাতাগুলো /usr/share/cref/bn/*.ref
+আর `make cref-check` সেগুলো ইংরেজির সাথে মিলিয়ে দেখে।
+
+== C++ (ধাপ 17c) ==
+[ C++ language ] আর C++ header-গুলোর নিচে ২১টা পাতা: cpp-hello, class, virtual, template,
+namespace, references, lambda, range-for, try, new, operator-overloading, std::cout,
+std::string, std::vector, std::map, std::sort, std::unique_ptr, std::ifstream,
+std::stringstream, std::thread, std::chrono। `cref vector`-ও চলে। Try it উদাহরণ একটা
+.cpp ফাইল হিসেবে খোলে - Code সেটা g++ দিয়ে বানায় ([[gcc]])।
+
+== কী কী আছে (What is covered) ==
+ধাপ 19a: C ভাষা, <stdio.h>, <stdlib.h>, <string.h>, <strings.h>, <ctype.h>, <math.h>,
+<time.h> - প্রতিটা ফাংশন।
+ধাপ 19b: POSIX - এগুলোর প্রতিটা ফাংশন
+  ফাইল        <unistd.h> <fcntl.h> <sys/stat.h> <dirent.h> <sys/mman.h>
+              <sys/uio.h> <sys/ioctl.h> <sys/file.h> <utime.h>
+  প্রসেস       fork/exec/wait, <signal.h> <setjmp.h> <sys/time.h> <poll.h>
+              <sys/select.h> <sys/resource.h> <sys/times.h> <sys/utsname.h>
+              <sys/random.h> <sys/mount.h> <sys/reboot.h>
+  থ্রেড        <pthread.h> <semaphore.h> <sched.h>
+  নেটওয়ার্ক    <sys/socket.h> <netinet/in.h> <arpa/inet.h> <netdb.h>
+  লেখা         <termios.h> <pty.h> <getopt.h> <regex.h> <fnmatch.h>
+              <glob.h> <libgen.h> <wchar.h> <wctype.h> <locale.h>
+              <langinfo.h> <iconv.h>
+  অন্য         <pwd.h> <grp.h> <syslog.h> <err.h> <dlfcn.h> <search.h>
+              <fenv.h> <inttypes.h>
+পাতাগুলো rozOS কোথায় আলাদা তাও বলে (একজন ব্যবহারকারী, symbolic link নেই, shared library
+নেই ...)। পুরো তালিকার জন্য `cref -l` চেষ্টা করুন।
+ধাপ 19c: rozOS-এর লাইব্রেরি - এগুলোর প্রতিটা ফাংশন
+  <rozgfx.h>   গ্রাফিক্স: আকৃতি, ছবি, লেখা, কী আর মাউস
+  <rozui.h>    জানালা: বোতাম, লেখার ঘর, তালিকা, মেনু, dialog
+  <rozgame.h>  খেলা: লুপ, ইনপুট, ছবি, sprite, মানচিত্র, ক্যামেরা, কণা
+  <rozhttp.h>  http/https নামানো; <rozos.h> rozOS-এর system call;
+  <rozcref.h>  এই reference নিজেই
+আর ছোট নির্দেশিকা: Lua-র `game` module (luagame - Try it script চালায়), Lua C API
+(<lua.h>) আর zlib (<zlib.h>)।
+লাইব্রেরি: Code (F5) আর edit (Ctrl+R) সবসময় -lrozui -lrozgame -lrozgfx -lm যুক্ত করে, আর
+প্রোগ্রামে সেই header থাকলে -lrozhttp -lbearssl, -llua, -lz বা -lrozcref যোগ করে - তাই
+প্রতিটা উদাহরণ Try it দিয়ে চলে।
+
+পাতাগুলো /usr/share/cref-এর লেখার ফাইল (সোর্স: rozOS-এর docs/cref)। rozOS বানানোর সময়
+প্রতিটা উদাহরণ compile করে চালানো হয় (`make cref-check`), তাই সবগুলো চলে। [[c-programming]],
+[[tcc]], [[code]], [[edit]] দেখুন।
+#en-sha 3b3a361348ba9d3ddc014606aba3d9c7f26e1c81de0831d005b17ed8cf9de5ca

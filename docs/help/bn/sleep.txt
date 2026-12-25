@@ -1,0 +1,5 @@
+# sleep - অপেক্ষা
+  `sleep 2`  `sleep 0.5`
+প্রসেস কার্নেলে ঘুমায় (nanosleep), অন্য প্রোগ্রাম চলতে থাকে ([[processes]])।
+[[programs]]-এ ফেরা।
+#en-sha 843d94cebd934e128245fbf33b73be228f97b0c96d15a6ffe14352e0ad3fe85a

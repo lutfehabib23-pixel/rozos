@@ -41,6 +41,7 @@
 #include <rozos.h>
 #include <rozui.h>
 #include <rozglyph.h>                                  /* ধাপ ৩৯ছ: আগের সংস্করণে ফেরার আইকন */
+#include <rozlang.h>                                    /* ধাপ ৪০ড: help আর C reference-এর ভাষা */
 #include <poll.h>
 #include "../net/btproto.h"
 #include "../net/wifiproto.h"                          /* ধাপ ৩৬ঘ */
@@ -1862,6 +1863,26 @@ static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
             } else {
                 snprintf(status, sizeof(status), "Could not write " CONF ": %s", strerror(errno));
                 tbs = shown;
+            }
+        }
+    }
+    {                                            /* ধাপ ৪০ড: সাহায্যের ভাষা — help আর C reference একসাথে */
+        static int lang = -1, lshown = -1;
+        int ly = y + chh + 254;
+        if (lang < 0) lang = lshown = rozlang_get();
+        ui_label(u->s, x, ly, "Help and C reference language (সাহায্যের ভাষা)", T->text);
+        ui_do_radio(u, x, ly + 24, "English", &lang, 0);
+        ui_do_radio(u, x + cw + 16, ly + 24, "বাংলা (Bangla)", &lang, 1);
+        ui_label(u->s, x, ly + 52, "help, crefview and Code's C reference panel; pages not yet in Bangla stay English.",
+                 T->text_dim);
+        if (lang != lshown) {
+            if (rozlang_save(lang) == 0) {
+                snprintf(status, sizeof(status), "Help and C reference: %s (help -b / -e in a terminal does the same)",
+                         lang ? "Bangla" : "English");
+                lshown = lang;
+            } else {
+                snprintf(status, sizeof(status), "Could not write ~/.config/rozlang.conf: %s", strerror(errno));
+                lang = lshown;
             }
         }
     }

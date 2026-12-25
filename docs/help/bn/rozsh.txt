@@ -1,0 +1,55 @@
+# rozsh - rozOS-এর শেল
+শেল একটা লাইন পড়ে, সেটাকে শব্দে ভাগ করে, আর চালায়। /bin/init চালুর সময় এটা শুরু করে, আর
+এটা বেরিয়ে গেলে একটা নতুন শুরু করে।
+
+== একটা কমান্ড কীভাবে চলে (How a command runs) ==
+1. লাইনটা `;`-এ কমান্ডে কাটা হয় ([[redirect]] দেখুন)।
+2. প্রতিটা কমান্ড শব্দে কাটা হয়; উদ্ধৃতিচিহ্ন আর $NAME সামলানো হয়
+   ([[variables]])।
+3. প্রথম শব্দ built-in হলে (cd, echo, ...) শেল নিজেই সেটা করে ([[builtins]])।
+4. নইলে $PATH-এর ফোল্ডারগুলোতে খোঁজে (সাধারণত /bin), তারপর নিজের একটা কপি fork()
+   করে, কপিটা প্রোগ্রাম exec() করে, আর শেল তার জন্য wait() করে ([[processes]])।
+5. exit code রাখা হয় $?-এ, আর prompt-এ লাল $ মানে শেষ কমান্ড ব্যর্থ হয়েছে।
+
+== উদাহরণ (Examples) ==
+  `ls -l /bin ; echo done`
+  `cat < /etc/motd > /tmp/copy.txt`
+  `echo "home is $HOME, last status $?"`
+  `time tcc /src/hello.c -o /tmp/h`
+
+== লাইন বদলানো (Editing the line) ==
+Left/Right, Home/End, Backspace, Delete, Up/Down (ইতিহাস) আর Ctrl+A/E/U/W/L ([[keys]])।
+ধাপ 40e: বাংলা আর অন্য UTF-8 অক্ষরের ওপর দিয়ে সরা আর মোছা হয় একবারে পুরো একটা অক্ষর
+(codepoint); [[bangla]] দেখুন।
+
+== script (Scripts) ==
+`rozsh file.sh` বা `source file.sh` একটা ফাইল থেকে কমান্ড চালায়, প্রতি লাইনে একটা; # একটা
+মন্তব্য শুরু করে। login-এ ~/.rozshrc চলে (এটা EDITOR বসায়)।
+`rozsh -c "cmd; cmd"` একটা লাইন চালিয়ে বেরিয়ে যায় - /bin/sh হলো rozsh-এর একটা কপি, তাই
+system() আর [[make]] এটা ব্যবহার করে।
+
+== লাইন সম্পাদনা (Line editing) ==
+[[keys]] আর [[history]] দেখুন।
+
+== পেছনের কাজ: & jobs fg wait (Background jobs) ==
+& দিয়ে শেষ হওয়া একটা কমান্ড (বা pipe) পেছনে চলে; prompt সাথে সাথে ফিরে আসে:
+  $ sleep 30 &
+  [1] 42                      কাজের নম্বর, process id
+  $ ls /bin | wc -l &
+  [2] 44
+  $ jobs                      কী চলছে
+  [1]  42     Running            sleep 30
+  [2]  43     Done               ls /bin | wc -l
+  $ fg                        সবচেয়ে নতুন কাজ সামনে আনা (fg %1 = কাজ 1)
+  $ wait                      সব কাজ শেষ হওয়া পর্যন্ত অপেক্ষা (wait %2 = একটা)
+  $ echo $!                   শেষ & কমান্ডের process id
+একটা কাজ শেষ হলে পরের prompt দেখায় "[1]+ Done  sleep 30" (বা "Exit 3", "Killed (signal
+9)")। পেছনের কাজ কীবোর্ড পড়ে না (তার ইনপুট /dev/null), যদি না একটা দেন: cmd < file &।
+Ctrl+C শুধু সামনের কাজ থামায়; `kill PID` পেছনের একটা থামায়।
+& শেষ কমান্ড বা pipe-এর অংশ: `a && b &` a চালায়, তারপর b পেছনে (sh পুরো লাইন পেছনে
+রাখত)।
+
+== এখনো নেই (Not yet) ==
+Tab দিয়ে পূর্ণ করা, globbing (*), ( subshell )। Pipe (|), && আর || ধাপ 13 থেকে চলে
+([[redirect]]); & jobs fg wait 0.30.1 থেকে।
+#en-sha b8216ccf77e13cf8b8517815e19e6d450c11298c20c8f166c787a728324745c6

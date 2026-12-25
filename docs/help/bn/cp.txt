@@ -1,0 +1,6 @@
+# cp - ফাইল কপি
+  `cp src dst`            একটা ফাইল কপি (dst বদলে যায়)
+  `cp src1 src2 ... dir`  ফাইলগুলো একটা ফোল্ডারে কপি
+ফোল্ডার নিজে এখনো কপি হয় না।
+উদাহরণ: `cp /src/hello.c ~/hello.c`   [[programs]]-এ ফেরা।
+#en-sha 1967a6896098d15cb3623689f9038dfd035ccdc721588ddbd2fb148ec82bc32f

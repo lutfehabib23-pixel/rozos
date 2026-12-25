@@ -12,6 +12,11 @@
  * কী: Tab / Shift+Tab = পরের/আগের লিংক বাছা, Enter = লিংকে যাওয়া,
  *     Backspace বা ← = আগের পাতা, ↑ ↓ PgUp PgDn Home End = স্ক্রল,
  *     i = সূচিপত্র, / = পাতার নাম খোঁজা, q = বের হওয়া।
+ * ধাপ ৪০ড: বাংলা পাতা /usr/share/help/bn/<topic>.txt (সোর্সে docs/help/bn/) — B বা ওপরের
+ *     [EN]/[বা]-তে ক্লিক = ভাষা বদল (help আর C reference-এর একটাই পছন্দ, rozlang.h);
+ *     `rozhelp -b topic` / `-e`; শুধু `-b` / `-e` = পছন্দ রাখা। বাংলা পাতা না থাকলে ইংরেজি।
+ *     rozterm (TERM=rozos) ছাড়া — কার্নেলের কনসোল, serial — সবসময় ইংরেজি। '/' বাংলা
+ *     শিরোনামেও খোঁজে। বাংলা পাতার "#en-sha ..." লাইন (help-check-এর জন্য) দেখানো হয় না।
  * কনসোল না হলে (যেমন `help ls > file`) পাতাটা সাধারণ লেখা হিসেবে ছাপে। */
 
 #include <stdio.h>
@@ -21,12 +26,15 @@
 #include <ctype.h>
 #include <errno.h>
 #include <dirent.h>
+#include <sys/stat.h>              /* ধাপ ৪০ড: stat */
 #include <sys/ioctl.h>
 #include <poll.h>
 #include <wchar.h>                  /* ধাপ ৪০ঙ */
 #include <rozos.h>                  /* ধাপ ৩৮প: rozos_tty_raw */
+#include <rozlang.h>                /* ধাপ ৪০ড: ভাষার পছন্দ */
 
 #define HELP_DIR   "/usr/share/help"
+#define HELP_BN_DIR HELP_DIR "/bn"       /* ধাপ ৪০ড */
 #define MAX_LINES  2000
 #define MAX_LINKS  400
 #define HIST_MAX   32
@@ -53,6 +61,11 @@ static char title[128];
 static char topic[NAME_MAX_];
 static int rows = 24, cols = 80, top, sel = -1;
 static char status_msg[160];
+/* ধাপ ৪০ড: want_bn = ব্যবহারকারীর পছন্দ, term_bn = এই টার্মিনাল বাংলা দেখায়, page_bn = এই পাতা বাংলায় */
+static int want_bn, term_bn, page_bn;
+static int lang_x0 = -1, lang_x1 = -1;   /* ওপরের ফিতায় [EN]/[বা]-এর কলাম (মাউস) */
+
+static int show_bn(void) { return want_bn && term_bn; }
 
 struct place { char topic[NAME_MAX_]; int top, sel; };
 static struct place hist[HIST_MAX];
@@ -138,24 +151,41 @@ static int load_topic(const char *name)
     char path[256], line[512];
     FILE *f;
     size_t i;
+    int first = 1;
 
     for (i = 0; name[i]; i++) {
         if (!(isalnum((unsigned char)name[i]) || name[i] == '-' || name[i] == '_' || name[i] == '.')) {
             return -1;
         }
     }
-    snprintf(path, sizeof(path), "%s/%s.txt", HELP_DIR, name);
-    f = fopen(path, "r");
+    f = NULL;
+    page_bn = 0;
+    if (show_bn()) {                             /* ধাপ ৪০ড: আগে বাংলা পাতা */
+        snprintf(path, sizeof(path), "%s/%s.txt", HELP_BN_DIR, name);
+        f = fopen(path, "r");
+        if (f) page_bn = 1;
+    }
+    if (!f) {
+        snprintf(path, sizeof(path), "%s/%s.txt", HELP_DIR, name);
+        f = fopen(path, "r");
+    }
     if (!f) return -1;
     clear_page();
     strncpy(topic, name, sizeof(topic) - 1);
     topic[sizeof(topic) - 1] = '\0';
+    if (show_bn() && !page_bn) {                 /* বাংলা চাওয়া, কিন্তু এই পাতার বাংলা এখনো নেই */
+        add_line("(এই পাতার বাংলা এখনো নেই, তাই ইংরেজি পাতা দেখাচ্ছে। B = ভাষা বদল।)");
+        add_line("");
+    }
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = '\0';
-        if (nlines == 0 && !title[0] && line[0] == '#' && line[1] == ' ') {
+        if (first && line[0] == '#' && line[1] == ' ') {   /* প্রথম লাইন = শিরোনাম (আগের মতো) */
+            first = 0;
             strncpy(title, line + 2, sizeof(title) - 1);
             continue;
         }
+        first = 0;
+        if (!strncmp(line, "#en-sha ", 8)) continue;   /* help-check-এর চিহ্ন, দেখানোর নয় */
         add_line(line);
     }
     fclose(f);
@@ -319,18 +349,27 @@ static void draw(void)
 
     if (need_clear) { outs("\x1b[0m\x1b[2J"); need_clear = 0; }   /* ধাপ ১৪খ: নতুন মাপ */
     outs("\x1b[?25l\x1b[H");
-    snprintf(buf, sizeof(buf), " rozOS help: %s", title);
+    /* ধাপ ৪০ড: বাংলা শিরোনামও পর্দার কলাম ধরে (বাইট নয়) মাপা; ডানে [EN]/[বা] — ক্লিকে ভাষা বদল */
+    snprintf(buf, sizeof(buf), page_bn ? " rozOS সাহায্য: %s" : " rozOS help: %s", title);
     {
-        char right[80];
+        char right[96], lang[16];
+        int lc, rc, bc;
         size_t bl;
-        snprintf(right, sizeof(right), "[%s]  %d/%d ", topic,
+        snprintf(lang, sizeof(lang), "%s", !term_bn ? "" : page_bn ? "[বা] " : "[EN] ");
+        snprintf(right, sizeof(right), "%s[%s]  %d/%d ", lang, topic,
                  nlines ? (top + text_rows() > nlines ? nlines : top + text_rows()) : 0, nlines);
-        bl = strlen(buf);
-        while ((int)bl < w - (int)strlen(right) && bl + 1 < sizeof(buf)) buf[bl++] = ' ';
+        rc = cols_of(right, (int)strlen(right));
+        bl = (size_t)fit_bytes(buf, (int)strlen(buf), w - rc > 0 ? w - rc : 0);
         buf[bl] = '\0';
+        bc = cols_of(buf, (int)bl);
+        while (bc < w - rc && bl + 1 < sizeof(buf)) { buf[bl++] = ' '; bc++; }
+        buf[bl] = '\0';
+        lc = cols_of(lang, (int)strlen(lang));
+        lang_x0 = lc ? bc : -1;
+        lang_x1 = lc ? bc + lc - 1 : -1;
         strncat(buf, right, sizeof(buf) - strlen(buf) - 1);
     }
-    buf[w] = '\0';
+    buf[fit_bytes(buf, (int)strlen(buf), w)] = '\0';
     outs("\x1b[7m");
     outs(buf);
     outs("\x1b[K\x1b[0m");
@@ -362,11 +401,16 @@ static void draw(void)
     snprintf(buf, sizeof(buf), "\x1b[%d;1H\x1b[7m", rows);
     outs(buf);
     if (status_msg[0]) {
-        snprintf(buf, sizeof(buf), " %.*s", w - 1, status_msg);
+        snprintf(buf, sizeof(buf), " %s", status_msg);
+    } else if (page_bn) {                        /* ধাপ ৪০ড */
+        snprintf(buf, sizeof(buf), " %s",
+                 "Tab: লিংক বাছা  Enter/ক্লিক: খোলা  Backspace: ফেরা  i: সূচি  /: খোঁজা  B: English  q: বন্ধ");
     } else {
-        snprintf(buf, sizeof(buf), " %.*s", w - 1,
+        snprintf(buf, sizeof(buf), " %s", term_bn ?
+                 "Tab/Shift+Tab: pick link  Enter or click: open  Backspace: back  i: index  /: find  B: বাংলা  q: quit" :
                  "Tab/Shift+Tab: pick link  Enter or click: open  Backspace: back  i: index  /: find  q: quit");
     }
+    buf[fit_bytes(buf, (int)strlen(buf), w)] = '\0';   /* ধাপ ৪০ড: বাংলা অক্ষর না কেটে */
     outs(buf);
     outs("\x1b[K\x1b[0m");
     flush_out();
@@ -427,24 +471,113 @@ static void back(void)
     sel = hist[nhist].sel;
 }
 
-/* নিচের লাইনে পাতার নাম লিখে যাওয়া */
+/* ধাপ ৪০ড: শিরোনামে খোঁজা (বড়-ছোট হাত না মেনে) — dir-এর প্রতিটা পাতার প্রথম "# " লাইন */
+static int title_has(const char *t, const char *q)
+{
+    size_t n = strlen(q), i, j;
+    for (i = 0; t[i]; i++) {
+        for (j = 0; j < n && t[i + j]; j++)
+            if (tolower((unsigned char)t[i + j]) != tolower((unsigned char)q[j])) break;
+        if (j == n) return 1;
+    }
+    return 0;
+}
+
+static int find_in_titles(const char *dir, const char *q, char *found, size_t fsz, int *count)
+{
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    int got = 0;
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        char path[320], line[256], name[NAME_MAX_];
+        size_t len = strlen(de->d_name);
+        FILE *f;
+        if (len < 5 || len - 4 >= sizeof(name) || strcmp(de->d_name + len - 4, ".txt")) continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        f = fopen(path, "r");
+        if (!f) continue;
+        if (fgets(line, sizeof(line), f) && line[0] == '#' && line[1] == ' ' && title_has(line + 2, q)) {
+            memcpy(name, de->d_name, len - 4);
+            name[len - 4] = '\0';
+            (*count)++;
+            if (!got || strcmp(name, found) < 0) { snprintf(found, fsz, "%s", name); got = 1; }
+        }
+        fclose(f);
+    }
+    closedir(d);
+    return got;
+}
+
+/* নিচের লাইনে পাতার নাম লিখে যাওয়া — ধাপ ৪০ড: না মিললে শিরোনামে খোঁজে (বাংলা লেখাও চলে) */
 static void find_topic(void)
 {
-    char q[NAME_MAX_];
+    char q[128], path[256], found[NAME_MAX_];
     size_t n = 0;
+    int count = 0;
+    struct stat st;
     q[0] = '\0';
     for (;;) {
         int k;
-        snprintf(status_msg, sizeof(status_msg), "Go to page (Enter, Esc = cancel): %s", q);
+        snprintf(status_msg, sizeof(status_msg), page_bn ? "পাতা বা শিরোনাম খুঁজুন (Enter, Esc = বাতিল): %s" :
+                 "Go to page (Enter, Esc = cancel): %s", q);
         draw();
         k = read_key();
         if (k == '\r' || k == '\n') break;
         if (k == K_ESC || k == 3) { status_msg[0] = '\0'; return; }
-        if ((k == '\b' || k == 127) && n) q[--n] = '\0';
+        if ((k == '\b' || k == 127) && n) {
+            do n--; while (n && ((unsigned char)q[n] & 0xC0) == 0x80);   /* পুরো UTF-8 অক্ষর মোছা */
+            q[n] = '\0';
+        }
+        else if (k >= 0x80 && k <= 0xFF && n + 1 < sizeof(q)) { q[n++] = (char)k; q[n] = '\0'; }
         else if (k > 32 && k < 127 && n + 1 < sizeof(q)) { q[n++] = (char)tolower(k); q[n] = '\0'; }
     }
     status_msg[0] = '\0';
-    if (n) go(q);
+    if (!n) return;
+    snprintf(path, sizeof(path), "%s/%s.txt", HELP_DIR, q);
+    if (stat(path, &st) == 0) { go(q); return; }
+    found[0] = '\0';
+    if (show_bn()) find_in_titles(HELP_BN_DIR, q, found, sizeof(found), &count);
+    if (!count) find_in_titles(HELP_DIR, q, found, sizeof(found), &count);
+    if (!count) {
+        snprintf(status_msg, sizeof(status_msg), page_bn ? "'%s' নামে বা শিরোনামে কোনো পাতা নেই" :
+                 "No page named or titled '%s'", q);
+        return;
+    }
+    go(found);
+    if (count > 1)
+        snprintf(status_msg, sizeof(status_msg), page_bn ? "%d টা পাতা মেলে - প্রথমটা দেখাচ্ছে" :
+                 "%d pages match - showing the first", count);
+}
+
+/* ধাপ ৪০ড: ভাষা বদল (B বা ওপরের [EN]/[বা]) — পছন্দ ~/.config/rozlang.conf-এ, একই পাতায় থাকা */
+static void toggle_lang(void)
+{
+    int old_lines = nlines, old_top = top;
+    char t[NAME_MAX_];
+    if (!term_bn) {
+        snprintf(status_msg, sizeof(status_msg), "Bangla shows in the Terminal window (Start > Terminal), not here");
+        return;
+    }
+    want_bn = !want_bn;
+    rozlang_save(want_bn);
+    snprintf(t, sizeof(t), "%s", topic);
+    if (load_topic(t) == 0 && old_lines > 0) top = (int)((long)old_top * nlines / old_lines);
+    snprintf(status_msg, sizeof(status_msg), "%s", want_bn ? (page_bn ? "বাংলা" : "বাংলা (এই পাতার বাংলা এখনো নেই)") : "English");
+}
+
+static int count_bn_pages(void)
+{
+    DIR *d = opendir(HELP_BN_DIR);
+    struct dirent *de;
+    int n = 0;
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        size_t len = strlen(de->d_name);
+        if (len > 4 && !strcmp(de->d_name + len - 4, ".txt")) n++;
+    }
+    closedir(d);
+    return n;
 }
 
 static void print_plain(void)
@@ -462,7 +595,23 @@ static void help_tty_restore(void)
 int main(int argc, char **argv)
 {
     struct winsize ws;
-    const char *start = argc > 1 ? argv[1] : "index";
+    const char *start;
+
+    want_bn = rozlang_get();                     /* ধাপ ৪০ড */
+    term_bn = rozlang_term_ok();
+    while (argc > 1 && (!strcmp(argv[1], "-b") || !strcmp(argv[1], "-e"))) {
+        want_bn = argv[1][1] == 'b';
+        if (argc == 2) {                         /* শুধু help -b / -e: পছন্দ মনে রাখা */
+            if (rozlang_save(want_bn) < 0) { perror("rozhelp: ~/.config/rozlang.conf"); return 1; }
+            if (want_bn) printf("Help and C reference: Bangla (%d help pages in Bangla)\n", count_bn_pages());
+            else printf("Help and C reference: English\n");
+            if (want_bn && !term_bn) printf("Bangla shows in the Terminal window; here pages stay English.\n");
+            return 0;
+        }
+        argv++;
+        argc--;
+    }
+    start = argc > 1 ? argv[1] : "index";
 
     if (load_topic(start) < 0) {
         fprintf(stderr, "rozhelp: no help page '%s' in %s\n", start, HELP_DIR);
@@ -481,6 +630,8 @@ int main(int argc, char **argv)
         cols = ws.ws_col;
     }
     ws_remember();
+    if (want_bn && !term_bn)                     /* ধাপ ৪০ড: কনসোলে বাংলা '?' হয় — ইংরেজি */
+        snprintf(status_msg, sizeof(status_msg), "Bangla shows in the Terminal window; here pages are English");
     /* ধাপ ১২: আলাদা পর্দা (বন্ধ করলে আগেরটা ফেরে) আর মাউস (ক্লিক, চাকা) */
     outs("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[0m\x1b[2J");
     for (;;) {
@@ -507,7 +658,9 @@ int main(int argc, char **argv)
                         mouse_x >= cols_of(text[line], links[i].col) &&
                         mouse_x < cols_of(text[line], links[i].col + links[i].len)) hit = i;
                 }
-                if (hit >= 0) {
+                if (mouse_y == 0 && lang_x0 >= 0 && mouse_x >= lang_x0 && mouse_x <= lang_x1) {
+                    toggle_lang();                   /* ধাপ ৪০ড: [EN]/[বা]-তে ক্লিক */
+                } else if (hit >= 0) {
                     sel = hit;
                     go(links[hit].target);
                 } else if (mouse_y == rows - 1) {
@@ -550,6 +703,9 @@ int main(int argc, char **argv)
             break;
         case '/':
             find_topic();
+            break;
+        case 'B':                                /* ধাপ ৪০ড: ভাষা বদল ('b' = আগের পাতা, আগের মতো) */
+            toggle_lang();
             break;
         default:
             break;

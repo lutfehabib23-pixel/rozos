@@ -200,7 +200,7 @@ CA_PEM       := $(BUILD)/ssl/certs.pem
 # (debug তথ্য ছাড়া কপি — libbearssl.a 4.5 MB থেকে অনেক ছোট হয়)
 DEV_LIBS     := $(BUILD)/devlib/librozhttp.a $(BUILD)/devlib/librozgfx.a $(BUILD)/devlib/librozui.a $(BUILD)/devlib/librozgame.a $(BUILD)/devlib/librozcref.a $(BUILD)/devlib/librozlock.a $(BUILD)/devlib/librozai.a $(if $(HAVE_BEARSSL),$(BUILD)/devlib/libbearssl.a) \
                 $(if $(wildcard ports/lua/src/lua.h),$(BUILD)/devlib/liblua.a) $(if $(wildcard ports/zlib/src/zlib.h),$(BUILD)/devlib/libz.a)
-DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h userland/lib/rozai.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
+DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h userland/lib/rozai.h userland/lib/rozlang.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
 
 # ধাপ ১১: kernel-এর সোর্স rozOS-এর /usr/src/rozos-এ — ভেতরে `make` (pdpmake + tcc) দিয়ে বিল্ড।
 # সেখানকার Makefile হোস্টে toolchain/gen-kernel-mk.sh বানায় (ফাইলের তালিকা এখানের সাথে মেলে)।
@@ -214,6 +214,8 @@ SELF_ISO     := rozos-self.iso
 
 # সাহায্যের পাতা (ধাপ ৮): docs/help/*.txt → /usr/share/help (rozhelp / shell-এর help)
 HELP_FILES   := $(wildcard docs/help/*.txt)
+# ধাপ ৪০ড: বাংলা help পাতা → /usr/share/help/bn (make help-check দুই ভাষা মেলায়)
+HELP_BN_FILES := $(wildcard docs/help/bn/*.txt)
 
 # ---------- TCC (ধাপ ৮) ----------
 # সোর্স: ./toolchain/get-tcc.sh → ports/tcc/src (নির্দিষ্ট mob commit + rozos.patch)।
@@ -901,6 +903,7 @@ define stage_root
 	@mkdir -p $(1)/lib && cp $(LD_STRIPPED) $(1)/lib/ && cp $(SO_STRIPPED) $(1)/usr/lib/
 	$(if $(DYNTEST_FILES),@mkdir -p $(1)/usr/lib/rozos-tests && cp $(DYNTEST_FILES) $(1)/usr/lib/rozos-tests/)
 	@mkdir -p $(1)/usr/share/help && cp $(HELP_FILES) $(1)/usr/share/help/
+	@mkdir -p $(1)/usr/share/help/bn && $(if $(HELP_BN_FILES),cp $(HELP_BN_FILES) $(1)/usr/share/help/bn/,true)
 	@mkdir -p $(1)/usr/share/doc/rozos/cref $(1)/usr/src/examples && cp $(AI_DOC) README.md $(1)/usr/share/doc/rozos/ && \
 	  cp $(CREF_FILES) $(1)/usr/share/doc/rozos/cref/ && cp $(EXAMPLE_SRC_FILES) $(1)/usr/src/examples/
 	@mkdir -p $(1)/usr/share/rozinstall && cp $(KERNEL) $(1)/usr/share/rozinstall/rozos-factory.elf && \
@@ -987,7 +990,7 @@ $(AI_SYS_DOC): docs/ai-system-intro.txt $(AI_SYS_HDR) $(AI_SYS_REF)
 	   for h in $(AI_SYS_HDR); do echo; echo "==== $$(basename $$h) ===="; cat $$h; done; \
 	   echo; echo "== The reference =="; cat $(AI_SYS_REF); } > $@
 
-$(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
+$(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
 	@echo "  TAR     $@"
 	$(call stage_root,$(ROOT_STAGE))
@@ -1102,7 +1105,7 @@ disk-check: $(DISK)
 # ভেতরে লেখা বাকি সব ফাইল থাকে। QEMU চলার সময় চালাবেন না।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -1199,6 +1202,8 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   echo "mkdir /usr/share"; echo "mkdir /usr/share/help"; \
 	   for f in $(HELP_FILES); do echo "rm /usr/share/help/$$(basename $$f)"; \
 	   echo "write $$f /usr/share/help/$$(basename $$f)"; done; \
+	   echo "mkdir /usr/share/help/bn"; \
+	   for f in $(HELP_BN_FILES); do echo "rm /usr/share/help/bn/$$(basename $$f)"; echo "write $$f /usr/share/help/bn/$$(basename $$f)"; done; \
 	   $(if $(HAVE_TCC),echo "mkdir /usr/lib/tcc"; echo "mkdir /usr/lib/tcc/include"; \
 	   echo "rm /usr/lib/tcc/libtcc1.a"; echo "write $(TCC_LIB1) /usr/lib/tcc/libtcc1.a"; \
 	   echo "rm /usr/lib/tcc/runmain.o"; echo "write $(TCC_RUNMAIN) /usr/lib/tcc/runmain.o"; \
@@ -1402,3 +1407,8 @@ cref-check: $(LIBC_A) $(LIBC_CRT0) $(DEV_LIBS)
 	  $(if $(wildcard $(SQLITE_PKG)/usr/include/sqlite3.h),,--skip-header sqlite3.h) \
 	  $(if $(CREF_TCC),--tcc "$(CREF_TCC)") $(if $(CREF_ONLY),--only "$(CREF_ONLY)")
 .PHONY: cref-check
+
+# ধাপ ৪০ড: বাংলা help পাতা ইংরেজির সাথে মেলে কিনা (লিংক, `code`, অংশ, #en-sha — ইংরেজি পরে বদলালে জানায়)
+help-check:
+	@python3 toolchain/help-check.py --dir docs/help
+.PHONY: help-check

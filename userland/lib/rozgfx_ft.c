@@ -190,7 +190,7 @@ static struct ft_glyph *get_glyph(struct rozft *f, int cp)
         struct rozft *fb = fallback_of(f);
         FT_UInt fi = fb ? FT_Get_Char_Index(fb->face, (FT_ULong)cp) : 0;
         if (fi) { src = fb; idx = fi; }
-        else if (cp >= 0x0980 && cp <= 0x09FF && bengali_of(f)) {   /* ধাপ ২৩খ */
+        else if (((cp >= 0x0980 && cp <= 0x09FF) || cp == 0x0964 || cp == 0x0965) && bengali_of(f)) {   /* ধাপ ২৩খ; ৪০ড: দাঁড়ি । ॥ (দেবনাগরী ব্লকে, বাংলাও ব্যবহার করে) */
             fi = FT_Get_Char_Index(f->bengali->face, (FT_ULong)cp);
             if (fi) { src = f->bengali; idx = fi; }
         }

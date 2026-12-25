@@ -1,0 +1,67 @@
+# কী (Keys)
+== শেলে (In the shell, [[rozsh]]) ==
+  `Left` `Right`       লাইনে সরা               `Home` `End`  শুরু / শেষ
+  `Up` `Down`          [[history]] থেকে আগের / পরের কমান্ড
+  `Backspace` `Delete` একটা অক্ষর মোছা
+  `Ctrl+U`           cursor-এর বাঁয়ের সব মোছা
+  `Ctrl+W`           আগের শব্দ মোছা
+  `Ctrl+L`           পর্দা পরিষ্কার
+  `Ctrl+C`           এখনকার লাইন বাতিল
+  `Ctrl+D`           ফাঁকা লাইনে: শেল থেকে বেরোনো (init একটা নতুন শেল চালু করে)
+
+== editor-এ (In the editor, [[edit]]) ==
+  `Ctrl+S` রাখা  `Ctrl+Q` বেরোনো  `Ctrl+F` খোঁজা  `Ctrl+G` লাইনে যাওয়া
+  `Shift`+তীর বাছা  `Ctrl+A` সব  `Ctrl+C` কপি  `Ctrl+X` কাটা  `Ctrl+V` বসানো
+  `Ctrl+Z` undo  `Ctrl+Y` redo  `Ctrl+N` লাইন নম্বর
+  `Ctrl+K` লাইন কাটা  `Ctrl+U` লাইন বসানো  `Ctrl+L` আবার আঁকা
+  `Ctrl+W` অন্য নামে রাখা  `Ctrl+R` একটা .c ফাইল compile আর চালানো
+
+== সাহায্য-দর্শকে (In the help viewer, [[help]]) ==
+  `Tab` পরের লিংক, `Enter` খোলা, `Backspace` ফেরা, `q` বেরোনো; লিংকে ক্লিকও চলে
+
+== মেনুতে (In the menu, [[menu]]) ==
+  তীর দিয়ে বাছা, `Enter` চালু, টাইপ করলে খোঁজে, `q` বেরোনো; [[mouse]]-ও চলে
+
+== যেকোনো জায়গায় (Anywhere) ==
+  `Ctrl+Shift+Esc` বা `Ctrl+Alt+Del`   Task Manager (Settings > Processes):
+                     End process, আটকে থাকা প্রোগ্রামের জন্য Force end,
+                     CPU / মেমোরি / নাম ধরে সাজানো ([[settings]])
+  `Print Screen`       পর্দা PNG হিসেবে রাখা; `Alt+Print Screen` শুধু
+                     সামনের জানালা ([[screenshot]])
+  double-click         খোলা (Files, ফাইলের dialog, ডেস্কটপ আইকন), একটা শব্দ
+                     বাছা (Code, rozword), শিরোনাম-ফিতা = বড় করা / আগের মাপ
+  `Windows` কী         একা চেপে ছাড়লে = Start মেনু খোলা / বন্ধ
+  `Windows+E`          Files খোলা
+  `Tab` `Shift+Tab`    জানালায়: পরের / আগের বোতাম, ঘর বা তালিকা
+                     (একটা বলয় focus-ওয়ালাটা দেখায়); `Enter` বা `Space`
+                     focus-ওয়ালা বোতাম চাপে। Code আর Notepad Tab লেখার
+                     জন্য রাখে।
+
+== মাউস ছাড়া Start মেনু আর ডেস্কটপ (Start menu and desktop without a mouse, ধাপ 34f) ==
+  Start (modern): খুঁজতে টাইপ করুন; `Tab` / `Shift+Tab` বা তীর আলোটা প্রোগ্রাম আর
+  Terminal / About / Text mode / Restart / Shut down বোতামের ওপর দিয়ে সরায়;
+  `Enter` আলো-দেওয়াটা খোলে (কিছুতে আলো না থাকলে: প্রথম ফল); `Esc` বন্ধ করে।
+  Start (classic): `Up` `Down` `Tab` একটা সারি বাছে (category তার তালিকা খোলে),
+  `Right` বা `Enter` তালিকায় ঢোকে, `Left` ফেরে, `Enter` চালু করে।
+  ডেস্কটপ (সামনে কোনো জানালা না থাকলে, বা ডেস্কটপে ক্লিকের পরে): `Tab` /
+  `Shift+Tab` পরের / আগের আইকন, তীর সরায়, `Enter` খোলে।
+
+== host-এ QEMU-তে (In QEMU on the host, [[qemu]]) ==
+  `Ctrl+A` তারপর `X`    QEMU বন্ধ (serial টার্মিনাল)
+  `Ctrl+A` `Ctrl+A`    rozOS-কে একটা Ctrl+A পাঠানো
+
+== একটা প্রোগ্রাম থামানো (Stopping a program) ==
+`Ctrl+C` শেলে চলা প্রোগ্রাম থামায় (ধাপ 14): টার্মিনাল তার প্রসেস দলকে SIGINT
+পাঠায়, [[signals]] দেখুন। শেল নিজে শুধু লাইনটা বাতিল করে। editor Ctrl+C কপির
+জন্য রাখে।
+
+== ডেস্কটপে (On the desktop, [[desktop]]) ==
+  শিরোনামে ক্লিক করলে জানালা সামনে আসে, শিরোনাম টানলে সরে, ডান-নিচের কোণ টানলে
+  মাপ বদলায়, শিরোনামে double-click = পুরো মাপ; শিরোনাম-ফিতায় [_] [□] [X];
+  Esc Start মেনু বন্ধ করে
+  টার্মিনালে: মাউসের চাকা বা Shift+PgUp/PgDn পেছনে স্ক্রল, টানা = কপি, ডান
+  ক্লিক = বসানো ([[rozterm]])
+
+== এখনো নেই (Not yet) ==
+[[kmon]]-এর shortcut হিসেবে Ctrl+K পরিকল্পনায় আছে।
+#en-sha 9c2f9e6710732daf211cd57d595cae638182ea7ddeacb82508b698cd8742dddb
