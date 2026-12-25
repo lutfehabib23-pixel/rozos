@@ -1,0 +1,97 @@
+# rozhttp - আপনার C প্রোগ্রামে http/https (http/https in your C programs)
+একটা ছোট library (/usr/lib/librozhttp.a, header `rozhttp.h`) যার ওপর [[http-get]]
+আর [[rozpkg]] বানানো। এটা [[tls]] দিয়ে https করে (TLS 1.3 আর 1.2, library-র
+ভেতরে Mbed TLS), redirect মেনে চলে আর chunked উত্তর বোঝে। 0.30.2 থেকে
+POST/PUT/DELETE/HEAD, cookie আর gzip উত্তরও (rozhttp_request, নিচে)।
+
+== উদাহরণ (Example) ==
+  #include <stdio.h>
+  #include <rozhttp.h>
+  int main(int argc, char **argv) {
+      struct rozhttp_result r;
+      if (rozhttp_get(argv[1], 1, NULL, &r) < 0) {
+          printf("error: %s\n", r.error);
+          return 1;
+      }
+      printf("\nHTTP %d, %ld bytes\n", r.status, r.bytes);
+      return 0;
+  }
+build: `tcc get.c -lrozhttp -lbearssl -o get`, চালান:
+`./get https://example.com/`
+
+== function (Functions) ==
+  `rozhttp_get(url, fd, opts, &r)`  body যায় fd-তে (-1 = কোথাও না); 2xx হলে 0
+  `rozhttp_tls_available()`         TLS-সহ build হলে 1
+  `rozhttp_tls_library()`           "Mbed TLS 3.6.8 (TLS 1.3, 1.2)" ...
+  `rozhttp_request(url, &req, fd, opts, &r)`   যেকোনো request (নিচে)
+  `rozhttp_jar_init/load/save/set/free`        cookie (নিচে)
+  `rozhttp_sock_open(host, port, tls, err, n)`  যেকোনো TCP/TLS সংযোগ (নিচে)
+  `rozhttp_trust_anchor_count()`    certs.pem কয়টা CA দিল
+  `rozhttp_sha256_init/update/hex`  ৬৪টা hex অক্ষর হিসেবে SHA-256
+
+== option (Options, struct rozhttp_opts, NULL = স্বাভাবিক) ==
+  header_fd      উত্তরের header কোথায় যায় (-1 = কোথাও না)
+  no_body        1 = header-এর পরে থামা
+  max_redirects  0 মানে 5;  no_follow = 1 30x নিজেই ফেরত দেয়
+  progress       stderr-এ KiB গণক;  verbose = সংযোগের ধাপ
+  on_data, on_data_ctx   body-র প্রতিটা টুকরো দিয়ে ডাকা হয়
+ফলে আছে status, bytes, content_length, redirects, tls, final_url আর error
+(ব্যর্থ হলে পড়ার মতো একটা কারণ); 0.30.2 থেকে tls_version ("TLSv1.3"),
+content_encoding আর decoded-ও।
+
+== POST, header, cookie, gzip (POST, headers, cookies, gzip, 0.30.2) ==
+struct rozhttp_req (শূন্য করুন, যা লাগে বসান; NULL = rozhttp_get-এর মতো):
+  method        "POST" "PUT" "DELETE" "HEAD" ... (NULL = GET, বা body থাকলে
+                POST)
+  body, body_len   memory থেকে body;  body_file = একটা ফাইল থেকে
+  content_type  যেমন "application/json" (স্বাভাবিক: form ডেটা)
+  headers       বাড়তি লাইন "Name: value\r\nOther: x\r\n"
+  jar           একটা struct rozhttp_jar: cookie পাঠানো হয়, আর প্রতিটা
+                Set-Cookie উত্তর রাখা হয় (redirect পেরিয়েও)
+  compressed    1 = gzip/deflate চাওয়া আর খোলা (bytes = খোলা মাপ)।
+                স্বাভাবিকভাবে বন্ধ: rozpkg-এর .tar.gz ফাইল হুবহু যেমন আছে
+                তেমন পৌঁছাতে হবে।
+301/302/303-এর পরে একটা POST body ছাড়া GET হয়ে যায় (ব্রাউজারের মতো);
+307/308 একই request আবার করে।
+  #include <stdio.h>
+  #include <string.h>
+  #include <rozhttp.h>
+  int main(void) {
+      struct rozhttp_req q;
+      struct rozhttp_result r;
+      struct rozhttp_jar jar;
+      memset(&q, 0, sizeof q);
+      rozhttp_jar_init(&jar);
+      rozhttp_jar_load(&jar, "/home/cookies.txt");   /* 0 if not there yet */
+      q.body = "{\"name\":\"roz\"}";
+      q.body_len = strlen(q.body);
+      q.content_type = "application/json";
+      q.jar = &jar;
+      q.compressed = 1;
+      if (rozhttp_request("https://httpbin.org/post", &q, 1, NULL, &r) < 0)
+          printf("error: %s\n", r.error);
+      else
+          printf("\nHTTP %d over %s\n", r.status, r.tls_version);
+      rozhttp_jar_save(&jar, "/home/cookies.txt");
+      rozhttp_jar_free(&jar);
+      return 0;
+  }
+cookie ফাইল curl/wget-এর "cookies.txt" format ব্যবহার করে (প্রতি cookie-তে এক
+লাইন, tab দিয়ে আলাদা), তাই প্রোগ্রামের মধ্যে সরানো যায়।
+অন্য domain-এর cookie, মেয়াদ শেষ হওয়াগুলো আর Max-Age=0 বাদ দেওয়া হয়।
+
+== অন্য protocol-এর জন্য TLS (TLS for other protocols, 0.32.0) ==
+rozhttp_sock_* হলো লাইন protocol-এর জন্য https-এর একই TLS - মেইল (IMAP 993, SMTP
+465/587), POP3, আপনার নিজের server:
+  `rozhttp_sock_open(host, port, 1, err, n)`  সাথে সাথে TLS (0 = সাধারণ TCP)
+  `rozhttp_sock_starttls(s, host, err, n)`    protocol-এর STARTTLS-এর পরে
+  `rozhttp_sock_printf(s, "EHLO me\r\n")`    `rozhttp_sock_write(s, buf, n)`
+  `rozhttp_sock_readline(s, line, size, err, n)`   একটা লাইন ('\n'-সহ)
+  `rozhttp_sock_read(s, buf, n, err, n)`     বাইট (0 = বন্ধ)
+  `rozhttp_sock_tls_version(s)`  `rozhttp_sock_fd(s)`  `rozhttp_sock_close(s)`
+certificate আর host-এর নাম https-এর মতো যাচাই হয়; read সর্বোচ্চ ৩০ সেকেন্ড অপেক্ষা
+করে; ROZHTTP_VERBOSE=1 (export) ধাপগুলো দেখায়।
+উদাহরণ: `cref rozhttp_sock_open`; একটা পুরো মেইল প্রোগ্রাম: /usr/src/rozmail
+(rozpkg install rozmail)।
+সাধারণ TCP-র জন্য [[sockets]]-ও দেখুন।
+#en-sha def8e70d41a77450c9243d3710738bb1a1c5ad1e4d6b16b1af5828c0b9dfcf86

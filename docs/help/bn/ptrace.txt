@@ -1,0 +1,57 @@
+# ptrace - একটা প্রোগ্রামকে অন্যটা থামাতে আর ভেতরে দেখতে দেওয়া (let one program stop and look inside another, ধাপ 38p)
+debugger-এর কার্নেলের অংশ। পরের ধাপগুলো এর ওপর `rozdbg` (টার্মিনালের debugger,
+ধাপ 38q) আর Code-এ debugging (ধাপ 38r) বানায়।
+আপনার নিজের প্রোগ্রামের জন্য: #include <sys/ptrace.h> আর <sys/user.h>।
+
+== কে কাকে trace করতে পারে (Who may trace whom) ==
+  শুধু একটা parent তার নিজের child-কে:
+    child ডাকে  ptrace(PTRACE_TRACEME, 0, 0, 0)  আর তারপর সাধারণত debug করার
+    প্রোগ্রামটা execve() করে, বা
+    parent তার নিজের child-এ ptrace(PTRACE_ATTACH, pid, 0, 0) ডাকে।
+  অন্যদের process, init আর ডেস্কটপ trace করা যায় না (EPERM)।
+
+== trace হওয়া প্রোগ্রাম থামলে (When a traced program stops) ==
+  যে signal-ই পাওয়ার কথা, প্রথমে সেটা তাকে থামায় (SIGKILL কখনো নয়)। parent
+  waitpid() দিয়ে দেখে: WIFSTOPPED(st), WSTOPSIG(st) = signal।
+    int3 (একটা breakpoint)  SIGTRAP, si_code TRAP_BRKPT; rip হলো int3-এর পরের
+                         বাইট (পুরোনো বাইট ফেরত বসান, rip - 1, চলতে দিন)
+    এক ধাপ হলো           SIGTRAP, si_code TRAP_TRACE
+    execve-র পরে         SIGTRAP, প্রোগ্রামের প্রথম নির্দেশের আগে
+    PTRACE_ATTACH        SIGSTOP
+  debugger ছাড়া একটা int3 এখন প্রোগ্রামকে SIGTRAP দিয়ে শেষ করে (ধাপ 38p-র আগে
+  ছিল SIGSEGV)।
+
+== request (Requests, Linux নম্বর) ==
+  PTRACE_PEEKTEXT/PEEKDATA  ৮ বাইট পড়া (মানটাই ফেরত মান: আগে errno = 0 বসান,
+                            -1 আসল ডেটা হতে পারে)
+  PTRACE_POKETEXT/POKEDATA  ৮ বাইট লেখা - কোডেও (breakpoint)। fork-এর পরে অন্য
+                            process-এর সাথে ভাগ করা পাতা আগে কপি হয়, তাই শুধু
+                            trace হওয়াটা বদলায়
+  PTRACE_PEEKUSER           struct user_regs_struct-এ offset দিয়ে একটা register
+  PTRACE_GETREGS/SETREGS    সব register (struct user_regs_struct); cs, ss আর
+                            fs_base বদলানো যায় না
+  PTRACE_GETSIGINFO         কেন থামল: si_signo, si_code, si_addr
+  PTRACE_CONT, data = sig   চলতে দেওয়া; sig = যে signal সত্যিই পায় (0 = কিছু না)
+  PTRACE_SINGLESTEP         একটা নির্দেশ চালিয়ে আবার থামা
+  PTRACE_KILL               শেষ করা
+  PTRACE_DETACH, data = sig trace থামানো; নিজে নিজে চলতে থাকে
+  PTRACE_SETOPTIONS         PTRACE_O_EXITKILL: debugger শেষ হলে প্রোগ্রামও শেষ
+                            হয় (নইলে ছেড়ে দেওয়া হয়)
+
+== ছোট উদাহরণ (Small example) ==
+  pid_t pid = fork();
+  if (pid == 0) { ptrace(PTRACE_TRACEME, 0, 0, 0); execl("./prog", "prog", NULL); _exit(1); }
+  waitpid(pid, &st, 0);                     /* stopped after execve */
+  struct user_regs_struct r;
+  ptrace(PTRACE_GETREGS, pid, 0, &r);       /* r.rip = the entry point */
+  ptrace(PTRACE_CONT, pid, 0, 0);
+  waitpid(pid, &st, 0);                     /* exited, or stopped again */
+
+== এখনো নয় (Not yet) ==
+  শুধু signal পাওয়া থ্রেডটা থামে (অন্য থ্রেড চলতে থাকে); PTRACE_SYSCALL,
+  SEIZE/INTERRUPT, fork/exec ঘটনা আর hardware watchpoint (debug register) এখনো
+  নেই। একটা `syscall` নির্দেশের ওপর দিয়ে step করার পরে পরের থামা এক নির্দেশ পরে
+  হতে পারে।
+
+আরও দেখুন: help signals, help processes
+#en-sha 53a2bd4c64a2ea32a4f6ee006b0f5c56b516aa7d2b7ecf5301def1d030315694

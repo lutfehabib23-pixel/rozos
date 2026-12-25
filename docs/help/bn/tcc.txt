@@ -1,0 +1,33 @@
+# tcc - Tiny C Compiler
+TCC (TinyCC, mob branch) rozOS-এর ভেতরে চলে আর rozOS প্রোগ্রাম বানায়।
+
+  `tcc file.c -o prog`        একটা প্রোগ্রাম compile আর link করা
+  `tcc a.c b.c -o prog`       কয়েকটা সোর্স ফাইল
+  `tcc -c file.c`             শুধু compile, file.o দেয়
+  `tcc file.o -o prog`        object ফাইল link করা
+  `tcc -I dir -L dir -lname`  বাড়তি include / library ফোল্ডার
+  `tcc -lm ...`               math (এটা এমনিতেই libc-তে, libm.a একটা খালি stub)
+  `tcc ... -lrozhttp -lbearssl`  http/https ([[rozhttp]])
+  `tcc ... -lcjson`           `rozpkg install cjson`-এর পরে ([[cjson]])
+  `tcc -run file.c args`      memory-তে compile করে সাথে সাথে চালানো
+  `tcc -E file.c`             শুধু preprocessor চালানো
+  `tcc -Wall -g -O`           সতর্কবার্তা, debug তথ্য (আসল optimizer নেই)
+                              (ধাপ 38q: -g [[rozdbg]]-এর জন্য DWARF 5 লেখে;
+                              -gstabs পুরোনো stabs format দেয়)
+  `tcc -v`                    সংস্করণ
+  `tcc -shared lib.c -o libx.so`   একটা shared library (ধাপ 38s, [[ld-rozos]])
+  `tcc -dynamic m.c -L. -lx -o m`  shared library ব্যবহার করা একটা প্রোগ্রাম
+
+== কোথায় কী (Where things are) ==
+  /bin/tcc                 compiler
+  /usr/include             [[rozlibc]]-এর header (stdio.h ...)
+  /usr/lib/libc.a          C library, crt1.o = প্রোগ্রামের শুরু
+  /usr/lib/tcc/            libtcc1.a (সাহায্যকারী) আর tcc-র নিজের header
+  /usr/src/tcc             TCC-র সোর্স কোড ([[self-hosting]])
+-dynamic না দিলে প্রোগ্রাম static link হয় (ধাপ 38s: দিলে /lib/ld-rozos.so দিয়ে
+/usr/lib/libc.so আর অন্য .so ফাইল ব্যবহার করে - help ld-rozos), আর ঠিকানা
+0x400000-এ শুরু হয়।
+
+== উদাহরণ (Example) ==
+ধাপে ধাপে দেখতে [[c-programming]] দেখুন।
+#en-sha 9fb2852c00a54423bc4db1afada1113a4e727d81cd3b23d9ae525bbbe890eb4f

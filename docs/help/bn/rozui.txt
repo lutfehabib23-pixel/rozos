@@ -1,0 +1,58 @@
+# rozui - আপনার নিজের প্রোগ্রামের জন্য widget (widgets for your own programs, ধাপ 14, 14b)
+  `#include <rozui.h>`    link: `tcc app.c -lrozui -lrozgfx -o app`
+আপনার নিজের জানালায় ডেস্কটপের চেহারা: বোতাম, লেখার বাক্স, তালিকা, shortcut-সহ মেনু,
+বার্তার বাক্স, ফাইলের dialog।
+
+== একটা পুরো প্রোগ্রাম (A whole program) ==
+  #include <rozui.h>
+  int main(void) {
+      ui_ctx ui; char name[64] = ""; int big = 0;
+      if (gfx_init_window("Hello", 360, 200) < 0) return 1;
+      ui_init(&ui);
+      while (ui_run(&ui)) {                  /* wait, then draw again */
+          gfx_clear(ui.s, ui_theme_get()->window_bg);
+          ui_label(ui.s, 16, 20, "Your name:", ui_theme_get()->text);
+          ui_do_textbox(&ui, 110, 16, 220, name, sizeof(name));
+          ui_do_check(&ui, 16, 56, "Big letters", &big);
+          if (ui_do_button(&ui, 16, 100, 100, 28, "Hello"))
+              ui_msgbox("Hi", name, UI_MB_OK | UI_MB_INFO);
+          if (ui_do_button(&ui, 130, 100, 100, 28, "Quit")) ui_quit(&ui);
+      }
+      gfx_quit(); return 0;
+  }
+"Immediate mode": প্রতিটা frame-এ আপনি widget-গুলো আবার ডাকেন; একটা widget ক্লিক
+হলে বা বদলালে 1 ফেরত দেয় - কোনো callback নিবন্ধন করতে হয় না।
+
+== widget (Widgets, প্রথমে ui_ctx *u) ==
+  ui_do_button(u, x,y,w,h, "OK")          1 = ক্লিক হয়েছে
+  ui_do_tool(u, x,y,w,h, "icon", 'f', "Open")   toolbar-এর বোতাম
+  ui_do_check(u, x,y, "label", &v)        ui_do_radio(u, x,y, "A", &v, 1)
+  ui_do_textbox(u, x,y,w, buf, size)      1 বদলেছে, 2 Enter
+  ui_do_list(u, x,y,w,h, items, n, &sel, &top)   1 বাছা, 2 double-click
+  ui_do_vscroll(u, x,y,w,h, &pos, total, page)   ui_do_slider(...)
+  ui_menubar(u, 0, 0, w, menus, n)        বাছা ঘরের id (বা 0)
+     struct ui_menuitem items[] = { {"Save", "Ctrl+S", 1}, {"-",0,0}, ... };
+     struct ui_menu menus[] = { {"File", items, 2} };
+     frame-এ প্রথমে এটা ডাকুন; Ctrl+S চাপলেও 1 ফেরে; F10 এটা খোলে
+  ui_hover / ui_clicked(u, x,y,w,h)       আপনার নিজের ক্লিক করার জায়গা
+  u->key, u->mods, u->mx, u->my, u->dclick, u->wheel   এই frame-এর ইনপুট
+  ui_ask_before_close(u, 1): [X] u->closing বসায় - জিজ্ঞেস করে, তারপর ui_quit(u)
+
+== dialog (Dialogs, উত্তরের অপেক্ষা করে) ==
+  ui_msgbox("Title", "text\nmore", UI_MB_YESNOCANCEL | UI_MB_QUESTION)
+      → UI_YES / UI_NO / UI_CANCEL / UI_OK   (আরও UI_MB_OK, UI_MB_OKCANCEL,
+      UI_MB_YESNO; আইকন UI_MB_INFO, UI_MB_WARN, UI_MB_ERROR)
+  ui_inputbox("Rename", "New name:", buf, size)          1 = OK
+  ui_filedlg("Open", path, size, 0)   1 = path-এ বাছা ফাইল আছে
+                                      (শেষ argument 1 = Save, Replace? জিজ্ঞেস করে)
+
+== শুধু আঁকা (Drawing only) ==
+  ui_panel, ui_sunken, ui_bevel, ui_button(s,..., UI_HOVER), ui_label,
+  ui_groupbox, ui_progress, ui_statusbar, ui_separator, ui_menu_item,
+  ui_icon(s, x, y, 'f', color), ui_draw_icon(s, x, y, 32, "name", 'f')
+  ([[icons]]); রং: ui_theme_get() - Ebony, Obsidian, Black, Dark
+  Charcoal, Onyx, Jet Black, White, Grey।
+  ui_launch(argv, dir) একটা প্রোগ্রাম চালু করে, ui_clip_set/ui_clip_get = ভাগ
+  করা clipboard। বড় উদাহরণ: /usr/src/gfx/code.c আর files.c।
+[[rozgfx]] দেখুন।
+#en-sha cd1e4174a2910d5cd7c43c34ef8fcfa799e56c303d898ed7a26c52bb204d5776

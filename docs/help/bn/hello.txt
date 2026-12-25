@@ -1,0 +1,3 @@
+# hello - একটা demo প্রোগ্রাম (a demo program)
+[[demos]] দেখুন।
+#en-sha 3136e836c1b49324e0c3e03a14a89824e9fd94254a6d4fd269f4ea933654fc47

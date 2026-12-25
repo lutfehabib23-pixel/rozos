@@ -1,0 +1,46 @@
+# threads - pthread (ধাপ 16b-2)
+একটা প্রোগ্রাম এখন কয়েকটা থ্রেড চালাতে পারে: তারা memory আর খোলা ফাইল ভাগ করে,
+প্রত্যেকের নিজের stack, register, FPU আর errno আছে।
+  `#include <pthread.h>`
+  `void *work(void *arg) { ... return result; }`
+  `pthread_t t; pthread_create(&t, NULL, work, arg); pthread_join(t, &result);`
+build: `tcc -o app app.c -lpthread`  (-lpthread ঐচ্ছিক - সব libc-তে আছে)
+
+== কী আছে (What is there) ==
+  থ্রেড       pthread_create/join/detach/exit/self, pthread_once,
+              attribute (stack-এর মাপ, detached), pthread_kill,
+              pthread_cancel (pthread_testcancel-এ কার্যকর হয়)
+  তালা        pthread_mutex (normal, recursive, errorcheck, trylock,
+              timedlock), pthread_cond (wait, timedwait, signal,
+              broadcast), pthread_rwlock, pthread_spinlock,
+              pthread_barrier, semaphore (`semaphore.h`: sem_init,
+              sem_wait, sem_post ...)
+  প্রতি থ্রেডে errno, pthread_key_create + setspecific (destructor-সহ)
+  sched.h     sched_yield, sched_getaffinity (এক CPU)
+malloc, printf আর অন্য stdio function কয়েকটা থ্রেড থেকে নিরাপদে ব্যবহার করা যায়
+(প্রত্যেকের একটা তালা)।
+
+== কীভাবে চলে (How it works) ==
+কার্নেলের clone() একই process-এ একটা থ্রেড বানায়; futex() একটা থ্রেডকে ঘুমাতে
+দেয় যতক্ষণ না আরেকটা জাগায় - তালাগুলো এর ওপর বানানো।
+exit() সব থ্রেড শেষ করে; pthread_exit() শুধু ডাকা থ্রেডটা (শেষ থ্রেডের সাথে
+process শেষ হয়)। execve() আর fork() শুধু ডাকা থ্রেডটা রাখে।
+
+== জেনে রাখা ভালো (Good to know) ==
+ধাপ 20b-র আগে rozOS এক CPU core-এ চলত: থ্রেডগুলো পালা করে চলত (preemptive),
+একই মুহূর্তে নয়। থ্রেড দিয়ে প্রোগ্রাম সহজ হয় (ধীর কাজের জন্য একটা worker
+থ্রেড, প্রতি সংযোগে একটা থ্রেড, একটা খেলার loop আর একটা loader) - আর এখন, সব
+core ব্যবহারে থাকায়, একই প্রোগ্রাম কোনো বদল ছাড়াই দ্রুত চলে।
+ধাপ 20b থেকে থ্রেড সত্যিই একসাথে কয়েকটা core-এ চলে ([[smp]], `smptest`,
+`kmon cpus` দেখুন): sysconf(_SC_NPROCESSORS_ONLN) core-এর সংখ্যা দেয়,
+sched_getcpu() একটা থ্রেড কোন core-এ আছে। ভাগ করা ডেটায় এখন pthread_mutex লাগে -
+দুটো থ্রেড একই মুহূর্তে সেটা বদলাতে পারে। boot option `smpidle` = সব থ্রেড আবার
+CPU 0-তে।
+0.40.5 থেকে প্রতিটা থ্রেডের নিজের signal mask আছে (pthread_sigmask = sigprocmask,
+ডাকা থ্রেডের জন্য; নতুন থ্রেড তার স্রষ্টার mask নিয়ে শুরু হয়)। process-এ kill()
+সামলায় এমন একটা থ্রেড যে সেটা আটকায় না; pthread_kill() শুধু সেই থ্রেডে পৌঁছায়;
+একটা crash যায় যে থ্রেড crash করেছে তাতে। সব থ্রেডে একটা signal আটকান আর তাদের
+একটায় sigwait() করুন - চেনা "signal থ্রেড"। (0.40.5-এর আগে mask পুরো process-এ
+ভাগ করা ছিল।)
+kmon `ps` থ্রেডের সংখ্যা দেখায় (THR)। [[signals]], [[posix]] দেখুন।
+#en-sha fdf9d6007562a319d668210314be64f58f654727ebabec0772bbc383664f0287

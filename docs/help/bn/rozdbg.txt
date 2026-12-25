@@ -1,0 +1,93 @@
+# rozdbg - আপনার C প্রোগ্রামের ভুল খোঁজা: থামানো, ভেতরে দেখা, ধাপে ধাপে চলা (find mistakes in your C program)
+ধাপ 38q। ধাপ 38r থেকে Code-ও এটা দিয়ে debug করে (F9 breakpoint, F5, F10, F11 -
+help code); `rozdbg --io IN,OUT` প্রোগ্রামকে তার নিজের ইনপুট/আউটপুট দেয়।
+
+== ১. debug তথ্যসহ, optimize ছাড়া build (1. Build with debug information, without optimizing) ==
+  tcc -g prog.c -o prog          (ধাপ 38q থেকে tcc -g DWARF 5 লেখে)
+  gcc -g -O0 prog.c -o prog      (প্যাকেজের gcc)
+  -g ছাড়া rozdbg শুধু function-এর নাম জানে।
+
+== ২. শুরু (2. Start) ==
+  rozdbg ./prog [arguments]
+  (rozdbg) break main            main-এর শুরুতে থামা
+  (rozdbg) run                   প্রোগ্রাম চালু করা
+
+== কমান্ড (Commands, বন্ধনীতে ছোট রূপ) ==
+  run [args]        (r)    (আবার) শুরু, দিলে নতুন argument-সহ
+  break WHERE       (b)    WHERE = main   add   prog.c:42   42   *0x401234
+                           কোড ছাড়া লাইন: কোড আছে এমন পরের লাইন
+  tbreak WHERE             সেখানে শুধু একবার থামা
+  delete [N]        (d)    breakpoint N সরানো (N না দিলে: সব)
+  info breakpoints  (i b)  তালিকা, প্রতিটায় কতবার থেমেছে সহ
+  continue          (c)    পরের breakpoint (বা শেষ) পর্যন্ত চলা
+  next              (n)    পরের লাইন; ডাকা function পুরোটা চলে যায়
+  step              (s)    পরের লাইন; ডাকা function-এর ভেতরে যায়
+  finish            (fin)  এই function ফেরত না আসা পর্যন্ত চলা (rax দেখায়)
+  bt                       call stack: কোন function কাকে ডেকেছে
+  up / down / frame N      একজন ডাকনেওয়ালার variable দেখা
+  print EXPR        (p)    x   p.x   ptr->next->v   arr[3]   *ptr   name
+                           char * আর char[] লেখা হিসেবেও দেখায়
+  locals / args            সব local variable / argument
+  info registers    (i r)  CPU-র register
+  info sharedlibrary (i shared)  .so library, কোথায় আছে, debug তথ্য আছে কিনা
+  list [N]          (l)    এখনকারটার (বা N-এর) চারপাশে সোর্সের ১০ লাইন
+  kill                     প্রোগ্রাম শেষ করা
+  quit                     (q) rozdbg থেকে বেরোনো (খালি লাইনে Ctrl+D-ও)
+  Up / Down তীর            আগের কমান্ড (rozdbg 1.1, ধাপ 38s)
+
+== প্রোগ্রাম crash করলে (When the program crashes) ==
+  rozdbg যেখানে ঘটেছে সেখানে থামায়: "Program received SIGSEGV (bad memory
+  access) at crash () at prog.c:9"। তারপর bt, print, locals কারণ দেখায়।
+  continue signal-টা পাঠিয়ে দেয় (প্রোগ্রাম শেষ হয়), kill শেষ করে।
+  Ctrl+C প্রোগ্রাম থামায় (rozdbg নয়) - continue চালিয়ে যায়।
+
+== কীভাবে চলে (How it works) ==
+  rozdbg ptrace-এর অধীনে প্রোগ্রাম চালু করে (help ptrace), প্রতিটা breakpoint-এ
+  একটা int3 বসায় (শুধু প্রোগ্রাম চলার সময়; থামলে কোড পরিষ্কার থাকে), DWARF
+  থেকে লাইনের টেবিল আর variable পড়ে (.debug_line, .debug_info) আর rbp দিয়ে
+  call stack ধরে হাঁটে (tcc আর gcc -O0 এটা রাখে)। সোর্স: /usr/src/... লাগে
+  না; লাইন দেখাতে debug তথ্যে নাম থাকা ফাইলটা খোলা হয়।
+
+== অন্য প্রোগ্রামের জন্য: rozdbg --mi (For other programs: rozdbg --mi) ==
+  প্রতি ঘটনায় এক লাইন, ঘরগুলো tab দিয়ে আলাদা:
+  @ready  @breakpoint  @running  @stopped (reason=breakpoint|step|signal,
+  file, line, func)  @var (kind, name, type, value)  @value  @frame
+  @returned  @exited (code বা signal)  @ok  @error (msg)।
+  ধাপ 38u: @breakpoint ... pending=1 (একটা library-র অপেক্ষা করে), @bpresolved
+  (id, addr, file, line: এখন বসানো), @library (path, addr, lines)।
+
+== টাইপ করা (Typing, ধাপ 38s) ==
+  rozdbg 1.1-এর নিজের ছোট লাইন editor আছে: যা টাইপ করেন তা দেখায়,
+  Backspace আর Ctrl+U মোছে, Up/Down আগের কমান্ড ফেরায়। ধাপ 38u থেকে
+  টার্মিনাল নিজেই দেখায় একটা প্রোগ্রাম কী পড়ে (help stty); rozdbg শুধু আপনি
+  একটা কমান্ড টাইপ করার সময় raw mode-এ বদলায়, তাই debug হওয়া প্রোগ্রাম
+  সাধারণ লাইন ইনপুট পায় (scanf আপনি যা টাইপ করেন তা দেখায়)।
+
+== shared library (Shared libraries, ধাপ 38s, তাদের ভেতরে 38u থেকে) ==
+  library-ও -g দিয়ে build করুন:
+    tcc -g -shared -o libsq.so sq.c
+    tcc -g -dynamic main.c -L. -lsq -o main
+    LD_LIBRARY_PATH=. rozdbg ./main
+  break square / break sq.c:5   `run`-এর আগে library এখনো load হয়নি:
+                    breakpoint "pending" থাকে আর library load হলে নিজেই
+                    বসে ("Breakpoint 1 is now set at ...")
+  step              library function ডাকা একটা লাইনে তার ভেতরে যায়
+                    (PLT দিয়ে); finish মানসহ ফিরে আসে
+  bt                library function file:line-সহ call stack-এ থাকে
+  info sharedlibrary  কোন .so load হয়েছে, কোথায়, debug তথ্যসহ কিনা
+  debug তথ্য ছাড়া library (সিস্টেমের libc.so, librozui.so ... তথ্য ছাড়াই
+  বসানো) step-এ পার হয়ে যায়, আর শুধু function-এর নাম দেখায়। কীভাবে:
+  প্রতিটা load-এর পরে rozdbg ld-rozos.so-র r_debug তালিকা পড়ে
+  (_dl_debug_state-এ একটা ভেতরের breakpoint) আর প্রতিটা নতুন library-র DWARF
+  তার load ঠিকানায় পড়ে। একটা breakpoint শুধু debug হওয়া প্রোগ্রামের নিজের পাতার
+  কপি বদলায় (help ld-rozos: Shared RAM)।
+  help ld-rozos
+
+== এখনো নয় (Not yet) ==
+  Watchpoint (একটা variable বদলালে থামা), breakpoint-এ শর্ত, variable বদলানো,
+  কয়েকটা থ্রেডওয়ালা প্রোগ্রাম (শুধু থামা থ্রেডটা থামে), optimize করা কোড
+  (-O2: variable "optimized out" বা ভুল হতে পারে), PIE প্রোগ্রাম (-fPIE -pie;
+  .so library-সহ non-PIE প্রোগ্রাম চলে)।
+
+আরও দেখুন: help ptrace, help tcc, help code
+#en-sha 426360d2b7dfa2ebe6d7c5f56d18a8a233c42e39ac49c99fa74453999ccbc097

@@ -1,0 +1,16 @@
+# zlib - gzip, gunzip আর libz (ধাপ 16b-1)
+  `gzip file`        file.gz বানায় (মূলটা সরানো হয়)
+  `gunzip file.gz`   আবার file      `gzip -d` = gunzip
+  `gzip -9 file`     সবচেয়ে ভালো সংকোচন  `gzip -1` সবচেয়ে দ্রুত
+ফাইলগুলো সাধারণ .gz ফাইল - Linux আর Windows (7-Zip) খুলতে পারে।
+এখানকার gzip হলো zlib-এর ছোট "minigzip" প্রোগ্রাম।
+== আপনার C প্রোগ্রামে zlib (zlib in your C program) ==
+zlib 1.3.1 (zlib licence) বসানো আছে: zlib.h, zconf.h, /usr/lib/libz.a
+  `tcc -o app app.c -lz`
+  `compress(dst, &dlen, src, slen)`, `uncompress(...)`,
+  `gzopen("f.gz", "wb")` + `gzprintf` / `gzread` ...
+সোর্স আর পরীক্ষা: /usr/src/zlib (example.c zlib-এর নিজের যাচাই চালায়:
+  `cd /usr/src/zlib; tcc -I. -o /tmp/ex *.c; /tmp/ex`  - *.c থেকে
+  minigzip.c বাদ দিন, এর নিজের main আছে)।
+[[programs]] দেখুন।
+#en-sha fc7da09d9b716d51e0f22a0a1d3875303d59bec4fa48208dcd85e3a300d7ba0e

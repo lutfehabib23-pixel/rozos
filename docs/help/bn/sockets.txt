@@ -1,0 +1,33 @@
+# C-তে নেটওয়ার্ক প্রোগ্রামিং (Network programming in C)
+rozlibc-তে চেনা BSD socket API আছে ([[rozlibc]]):
+  `sys/socket.h`  socket connect bind listen accept send recv sendto
+                  recvfrom shutdown setsockopt getsockname ...
+                  socketpair sendmsg recvmsg
+  `netinet/in.h`  struct sockaddr_in, htons, htonl, INADDR_ANY
+  `arpa/inet.h`   inet_addr, inet_aton, inet_ntoa, inet_ntop
+  `netdb.h`       getaddrinfo, freeaddrinfo, gethostbyname
+
+== একটা ছোট client (A small client) ==
+     struct addrinfo h = {0}, *ai;
+     h.ai_family = AF_INET; h.ai_socktype = SOCK_STREAM;
+     getaddrinfo("example.com", "80", &h, &ai);
+     int fd = socket(AF_INET, SOCK_STREAM, 0);
+     connect(fd, ai->ai_addr, ai->ai_addrlen);
+     send(fd, "GET / HTTP/1.0\r\n\r\n", 18, 0);
+     char buf[512]; int n = recv(fd, buf, sizeof buf, 0);
+
+== অন্য প্রোগ্রামকে খোলা ফাইল দেওয়া (Passing open files to another program) ==
+socketpair(AF_UNIX, SOCK_STREAM, 0, sv) নাম ছাড়া দুটো যুক্ত socket দেয় (একটা
+রাখুন, অন্যটা fork() করা child-কে দিন)।
+SCM_RIGHTS control message-সহ sendmsg() একটা AF_UNIX socket দিয়ে খোলা descriptor
+পাঠায়; recvmsg() প্রাপককে তার নিজের কপি দেয়।
+প্রতি বার্তায় সর্বোচ্চ ২৫৩টা, আর সাথে অন্তত এক বাইট ডেটা।
+উদাহরণ: `cref sendmsg`।
+
+== যা চলে (Supported) ==
+TCP (client আর server), UDP, raw ICMP; শুধু IPv4। socket হলো file descriptor,
+তাই read(), write() আর close()-ও চলে।
+SO_RCVTIMEO / SO_SNDTIMEO সময়ের সীমা বসায়, MSG_DONTWAIT আর MSG_PEEK চলে।
+এখনো নয়: select/poll, IPv6, TLS। পুরো সোর্স: /bin build হয় userland/net/ থেকে
+(ping.c, http-get.c ...)। [[network]]-এ ফিরুন।
+#en-sha 383862c0a2aaa63bdac56b6fb60f522513144a76e6f6020e7fa9167db363c37f

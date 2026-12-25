@@ -1,0 +1,29 @@
+# নিজেকে নিজে build করা (Self-hosting)
+লক্ষ্য: rozOS-এর ভেতর থেকেই rozOS-কে উন্নত করা।
+
+== ধাপ ১ (হয়ে গেছে): TCC নিজেকে আবার build করে (Step 1 (done): TCC rebuilds TCC) ==
+     `rozsh /usr/src/tcc/build-in-rozos.sh`
+/bin/tcc দিয়ে /usr/src/tcc/tcc.c-কে /tmp/tcc-new-এ compile করে। পরীক্ষা করুন:
+     `/tmp/tcc-new /src/hello.c -o /tmp/h ; /tmp/h`
+আর চাইলে `cp /tmp/tcc-new /bin/tcc` দিয়ে বসান।
+
+== ধাপ ২: userland প্রোগ্রাম আবার build করা (Step 2: rebuild userland programs) ==
+তাদের সোর্স এখনো ডিস্কে নেই; সেগুলো /usr/src-এ রাখা হবে।
+
+== ধাপ ৩ (হয়ে গেছে, ধাপ 11): কার্নেল আবার build করা (Step 3 (done, phase 11): rebuild the kernel) ==
+  `cd /usr/src/rozos && make`
+[[make]] আর [[tcc]] দিয়ে পুরো কার্নেল build করে; তারপর PC-তে `make run-self`
+এটা চালু করে। সব ব্যাখ্যা [[kernel-build]]-এ।
+
+== ধাপ ৪ (হয়ে গেছে, ধাপ 11b): বসানো আর চালু করা (Step 4 (done, phase 11b): install and boot it) ==
+`kinstall` তারপর `reboot`: নতুন কার্নেল FAT boot partition-এ আর boot মেনুতে,
+পুরোনোগুলো বিকল্প হিসেবে থাকে ([[kinstall]])।
+
+== ধাপ ৫ (ধাপ 17a): GNU টুল (Step 5 (phase 17a): GNU tools) ==
+`rozpkg install binutils` rozOS-এর ভেতরে GNU as, ld, ar, objdump ... দেয়
+([[binutils]])। PC-তে GCC আর G++ এখন সরাসরি rozOS-কে target করে
+([[toolchain]])।
+
+== ধাপ ৬ (ধাপ 17b): rozOS-এর ভেতরে GCC (Step 6 (phase 17b): GCC inside rozOS) ==
+`rozpkg install binutils gcc`, তারপর `gcc` আর `g++` rozOS-এ চলে ([[gcc]])।
+#en-sha 7e887516baff835f689a7c2b14b726a8032bacbbe8ad803e66f2be2e952c1830

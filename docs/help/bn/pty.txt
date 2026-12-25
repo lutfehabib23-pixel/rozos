@@ -1,0 +1,25 @@
+# PTY আর Unix domain socket (PTYs and Unix domain sockets, ধাপ 14)
+== PTY (pseudo-terminal) ==
+  `#include <pty.h>`   `int m, s; openpty(&m, &s, NULL, NULL, NULL);`
+slave প্রান্ত (s) দেখতে console-এর মতো: একটা child-কে fd 0/1/2 হিসেবে দিন
+(setsid()-এর পরে) আর একটা shell চালান। প্রোগ্রাম যা ছাপে তা পেতে master (m)
+পড়ুন, তাদের হয়ে টাইপ করতে master-এ লিখুন। জানালার মাপ:
+ioctl(m, TIOCSWINSZ, &ws)। master-এ লেখা Ctrl+C সামনের প্রোগ্রাম থামায়
+([[signals]])। [[rozterm]] এভাবে বানানো।
+slave দিক বন্ধ হলে read(m) 0 ফেরত দেয়।
+ধাপ 38u: slave লাইন mode-এ শুরু হয় (ICANON + ECHO): master-এ যা লেখা হয় তা slave
+প্রোগ্রাম পড়ার সাথে master-এ আবার দেখানো হয়, Backspace/Ctrl+U/Ctrl+W সম্পাদনা
+করে, আর Enter-এর পরে read(s) পুরো একটা লাইন পায়; poll(s) শুধু তখনই "readable"
+বলে। যে প্রোগ্রাম প্রতিটা কী চায় সে ICANON/ECHO মুছে দেয় (tcsetattr) বা
+rozos_tty_raw(fd, 1) ডাকে। [[stty]]
+
+== Unix domain socket (Unix domain sockets) ==
+  `#include <sys/un.h>`
+  `int fd = socket(AF_UNIX, SOCK_STREAM, 0);`
+  server: bind(fd, (struct sockaddr *)&addr, sizeof addr), listen, accept
+  client: connect(fd, ...) - তারপর read/write, send/recv, poll
+addr.sun_family = AF_UNIX, addr.sun_path = "/tmp/name"। নাম কার্নেলে থাকে
+(ডিস্কে কোনো ফাইল নেই) আর server বন্ধ হলে মুছে যায়।
+send(..., MSG_DONTWAIT) কখনো অপেক্ষা করে না (EAGAIN)। ডেস্কটপ ([[rozwm]]) প্রতিটা
+প্রোগ্রামের সাথে এভাবে কথা বলে। [[sockets]], [[pipes]], [[shm]] দেখুন।
+#en-sha 27a0ace34fcec1f6ff39d660a1e42b609fb017bdcec54ec90fe62a02196e36a2

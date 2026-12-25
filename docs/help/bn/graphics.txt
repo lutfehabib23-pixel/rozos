@@ -1,0 +1,19 @@
+# rozOS-এ গ্রাফিক্স (Graphics in rozOS, ধাপ 13)
+`make run` ব্যবহার করুন (QEMU জানালা) - `make run-serial`-এ ছবি নেই।
+ধাপ 14 থেকে rozOS [[desktop]]-এ চালু হয়: প্রতিটা প্রোগ্রাম নিজের জানালায়
+খোলে।
+প্রোগ্রাম ([[menu]]-তেও, Graphics শ্রেণিতে):
+  [[gfxdemo]]   সবকিছু একসাথে: আকার, ছবি, font, একটা বল
+  [[paint]]     মাউস দিয়ে আঁকা, BMP হিসেবে রাখা
+  [[imgview]]   ছবি দেখা (একটা ফোল্ডারের thumbnail)
+  [[gcalc]]     বোতামওয়ালা একটা ক্যালকুলেটর
+প্রতিটা থেকে q (বা Esc) বেরোয়; লেখার console ফিরে আসে।
+
+== নিজেরটা বানান (Make your own) ==
+  `cp /usr/src/gfx/gfxdemo.c ~/my.c`  তারপর `edit my.c`
+  `tcc my.c -lrozgfx -o my` আর `./my`  (বা editor-এ Ctrl+R, যা নিজেই
+  -lrozgfx link করে)
+library: [[rozgfx]]। তার নিচে: [[framebuffer]] (/dev/fb0), [[shm]] আর
+[[pipes]] (ধাপ 14-এর window server-এর জন্য)।
+font আর পর্দার মাপ: [[fonts]]।
+#en-sha 5b6255a85fea441a7f6cbbaf0388d3af3b53b4b358f5f41fc6c892906665d308

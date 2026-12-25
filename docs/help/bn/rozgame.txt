@@ -1,0 +1,150 @@
+# librozgame - C-তে খেলা বানানো (make games in C, ধাপ 18a, 18b)
+  `#include <rozgame.h>`    compile: `tcc game.c -lrozgame -lrozgfx -lm -o game`
+[[rozgfx]]-এর ওপর বানানো। পুরো উদাহরণ: /usr/src/games ([[snake]], [[breakout]],
+[[tetris]], [[platformer]]); Lua-তে খেলা: [[luagame]]।
+
+== সবচেয়ে ছোট খেলা (The smallest game) ==
+  static void update(void *ud, float dt) {        /* 60 times a second */
+      if (game_key_down(GFX_KEY_RIGHT)) x += 200 * dt;
+  }
+  static void draw(void *ud, gfx_surface *s) {
+      game_clear(GFX_BLACK);  game_fill_circle((int)x, 240, 20, GFX_RED);
+  }
+  int main(void) {
+      game_config c = game_default_config("My game");
+      game_app a = { NULL, update, draw, NULL, NULL };   /* init update draw quit ud */
+      return game_run(&c, &a);
+  }
+update() সবসময় একই dt পায় (1/60 s), তাই ধীর আর দ্রুত মেশিনে খেলা একই গতিতে চলে।
+বা নিজের loop লিখুন:
+  `game_open(&c); while (game_begin()) { ...draw...; game_end(); } game_close();`
+
+== পর্দা (The screen) ==
+খেলা একটা "logical" পর্দায় আঁকে, স্বাভাবিক 640x480 (c.width, c.height)। জানালা যত
+বড় অনুমতি দেয় তত বড় দেখানো হয়, আকৃতি রেখে (পাশে কালো দাগ)। জানালা ঠিক সেই মাপের
+হলে কিছুই কপি হয় না - সবচেয়ে দ্রুত।
+  c.scale = GAME_SCALE_FIT (স্বাভাবিক), GAME_SCALE_INTEGER (2x, 3x - ধারালো
+            pixel art), GAME_SCALE_STRETCH, GAME_SCALE_NATIVE (logical =
+            আসল জানালার মাপ: বড় ছবির জন্য পুরো resolution)
+  c.smooth = 1   মসৃণ (bilinear) বড় করা - ছবি সুন্দর, একটু ধীর
+  c.max_fps (60, -1 = সীমা নেই)   c.show_fps = 1   c.window_w/_h
+  game_screen() game_width() game_height() game_dt() game_time() game_fps()
+  game_quit()  game_focused()  game_screenshot("x.bmp")
+
+== কী আর মাউস (Keys and mouse) ==
+  game_key_down(k)      এখন চেপে রাখা (/dev/keyev থেকে আসল চাপা/ছাড়া)
+  game_key_pressed(k)   এই frame-এ চাপা (একবার - auto-repeat নয়)
+  game_key_released(k)  game_key_typed(k) (repeat-সহ, মেনুর জন্য)
+  game_any_key_pressed()   game_text_input(buf, size)
+  কী: 'a' (ছোট হাতের), '1', ' ', GFX_KEY_ENTER, GFX_KEY_ESC,
+  GFX_KEY_UP/DOWN/LEFT/RIGHT, GFX_KEY_F1.., GFX_KEY_LSHIFT, _LCTRL, _LALT
+  game_mouse_x() game_mouse_y() (logical), game_mouse_down/pressed/
+  released(GFX_BUTTON_LEFT), game_mouse_wheel(), game_mouse_inside()
+জানালা focus হারালে প্রতিটা কী ছাড়া হিসেবে গণ্য হয়।
+
+== ছবি (Pictures, PNG, JPG, BMP, GIF, TGA, PPM) ==
+  game_image *img = game_image_load(game_data_path("hero.png"));
+  game_draw_image(img, x, y)        game_draw_image_alpha(img, x, y, 128)
+  game_draw_image_ex(img, sx, sy, sw, sh, x, y, GAME_FLIP_X)   একটা অংশ, উল্টানো
+  game_draw_image_scaled(img, sx, sy, sw, sh, x, y, w, h, flags)
+  game_draw_image_rotated(img, cx, cy, angle_radians, scale)
+  game_draw_background(img)         পর্দা ভরে দেয়
+  game_image_resize(img, w, h, 1)   একটা নতুন, উঁচু মানের কপি (একবার, শুরুতে)
+  game_image_new / _sub / _colorkey / _update / _free
+দ্রুত, কারণ প্রতিটা সারি একবার দেখা হয়: স্বচ্ছ সারি বাদ যায়, ভরা সারি memcpy দিয়ে
+কপি হয়, শুধু মেশানো সারি blend হয়।
+পরামর্শ: একটা বড় ছবিকে যে মাপে আঁকবেন সেই মাপে একবার
+game_image_resize(..., 1) দিয়ে ছোট করুন, তারপর প্রতিটা frame-এ কপিটা আঁকুন।
+game_data_path("x.png") এখনকার ফোল্ডারে খোঁজে, তারপর /usr/share/games-এ।
+
+== sprite sheet আর animation (Sprite sheets and animation) ==
+  game_sheet *sh = game_sheet_load("walk.png", 32, 48);   frame 32x48
+  game_draw_frame(sh, frame, x, y, flags)   game_draw_frame_scaled(...)
+  game_anim a;  game_anim_set(&a, first, count, fps, loop);
+  game_anim_update(&a, dt);  game_draw_frame(sh, game_anim_frame(&a), x, y, 0);
+
+== আঁকা আর লেখা (Drawing and text) ==
+  game_clear  game_fill_rect (alpha মেশায়)  game_draw_rect  game_fill_circle
+  game_line  game_gradient  - বা game_screen()-এ যেকোনো gfx_*
+  game_text(x, y, "hi", c)  game_text_center(y, s, c)  game_text_shadow
+  game_printf(x, y, c, "Score %d", n)
+  game_ttf(NULL, 32, x, y, "Big", c)   game_ttf_center(NULL, size, y, s, c)
+  (NULL = DejaVuSans; অন্যটার জন্য game_font_load("x.ttf"))
+  মেনু: game_menu m = { items, count };  update-এ: game_menu_update(&m)
+        (বাছা index বা -1 ফেরত দেয়), draw-এ: game_menu_draw(&m, y)
+
+== ধাক্কা (Collisions) ==
+  game_rect r = game_make_rect(x, y, w, h);
+  game_rect_overlap(a, b)  game_rect_contains(r, x, y)  game_rect_intersect
+  game_circle_overlap(...)  game_circle_rect(cx, cy, r, rect)
+  game_rect_hit_side(a, b)   a-র কোন দিক b-তে লাগল (GAME_SIDE_LEFT...)
+  game_rect_push_out(&a, b)  a-কে b থেকে বের করা
+
+== সাহায্যকারী (Helpers) ==
+  game_rand_int(lo, hi)  game_rand_float(lo, hi)  game_rand_seed(n)
+  game_clamp  game_lerp  game_approach  game_dist  game_every(&acc, 0.5, dt)
+  game_color_lerp(a, b, t)  game_hsv(h, s, v)
+  game_score_load("name") / game_score_save("name", score)  সেরা score থাকে
+  $HOME/.rozgame/name.score-এ (নতুন রেকর্ডে save 1 ফেরত দেয়)
+
+== পরীক্ষা (Testing) ==
+  export ROZGAME_FRAMES=300   ৩০০ frame পরে থেমে fps ছাপা
+  export ROZGAME_STATS=1      খেলা শেষ হলে fps ছাপা
+  export ROZGAME_SHOT=/home/s.bmp  (আর ROZGAME_SHOT_AT=200) screenshot
+
+== ক্যামেরা - পর্দার চেয়ে বড় জগৎ (Camera (phase 18b) - worlds bigger than the screen) ==
+  game_camera cam;  game_camera_init(&cam);
+  game_camera_bounds(&cam, 0, 0, world_w, world_h);   কখনো বাইরে দেখায় না
+  game_camera_follow(&cam, px, py, 7, dt);  খেলোয়াড়কে মাঝে রাখে
+                                            (7 = কত দ্রুত; 0 = সাথে সাথে)
+  game_camera_shake(&cam, 8, 0.4f);   game_camera_update(&cam, dt);
+  int vx = game_camera_view_x(&cam), vy = game_camera_view_y(&cam);
+  তারপর সবকিছু (x - vx, y - vy)-তে আঁকুন
+
+== tile মানচিত্র (Tile maps, ধাপ 18b) ==
+একটা level হলো একটা লেখার ফাইল - প্রতি tile-এ একটা অক্ষর:
+  tileset platformer-tiles.png 32 32    ছবি আর tile-এর মাপ
+  tile G 0 solid                        অক্ষর, ছবিতে frame, শক্ত?
+  tile ^ 4                              (শক্ত নয় - যেমন কাঁটা)
+  color = 806040 solid                  এক রঙে আঁকা tile (ছবি নেই)
+  map
+  ....P.....C....E....
+  GGGGGGGGGGGGGGGGGGGG
+"tile" লাইন নেই এমন অক্ষর আঁকা হয় না: খেলা নিজে যা বসায় তার জন্য ব্যবহার করুন
+(P খেলোয়াড়, C কয়েন, E শত্রু)।
+  game_tilemap *m = game_tilemap_load(game_data_path("level1.map"));
+  game_tilemap_draw(m, vx, vy)         শুধু দেখা যাওয়া tile
+  game_tilemap_get / _set (m, col, row)   game_tilemap_solid_at(m, x, y)
+  i = game_tilemap_find(m, 'C', i + 1, &col, &row)   পরের 'C' (-1 = নেই)
+  hit = game_tilemap_move(m, &rect, dx, dy)   সরায় আর দেয়ালে থামে;
+       hit & GAME_HIT_BOTTOM = মাটিতে দাঁড়িয়ে, _TOP, _LEFT, _RIGHT
+  m->edges = GAME_EDGE_LEFT | GAME_EDGE_RIGHT   মানচিত্রের কোন কিনারা দেয়াল
+                                                (BOTTOM নেই: পড়ে যেতে পারেন)
+
+== কণা (Particles, ধাপ 18b) ==
+  game_particles *ps = game_particles_new(500);
+  game_emitter e = game_emitter_default(GFX_RGB(255, 200, 50));
+  e.speed_max = 300; e.gravity = 0; e.spread = 1.0f; e.angle = -1.57f;
+  game_particles_burst(ps, x, y, 30, &e);     স্ফুলিঙ্গ, ধুলো, বিস্ফোরণ
+  game_particles_update(ps, dt);  game_particles_draw(ps, vx, vy);
+  emitter: speed_min/max, angle, spread (radian), life_min/max,
+  size_start/end, color_start/end (alpha-ও - মিলিয়ে যায়), gravity, drag
+
+== ভিডিও থেকে চরিত্র (Characters from videos, ধাপ 36h) ==
+  game_sprite_def *d = game_sprite_load("hero.sprite");   [[rozsprite]]-এ বানানো
+  game_sprite s; game_sprite_init(&s, d);
+  game_sprite_play(&s, "walk");  game_sprite_update(&s, dt);
+  game_sprite_draw(&s, x, y);    x, y = পা;  s.flip = GAME_FLIP_X
+  game_sprite_done(&s)           একটা "once" কাজ (ঘুষি) শেষ হয়েছে
+  game_sprite_event(&s, "hit")   আঘাতের frame এইমাত্র শুরু হলো
+  game_sprite_boxes(&s, GAME_BOX_HIT, x, y, r, 4)   আঘাত/আহত বাক্স
+  সব কাজ একটা মাপ আর একটা নোঙর ভাগ করে। উদাহরণ: [[fighter]],
+  Code: File > New fighter game। `cref game_sprite_load`
+
+== নতুন খেলা শুরু (Start a new game) ==
+  `edit --new game`, বা Code: File > New game - বদলানোর জন্য একটা ছোট চলা খেলা
+  (/usr/share/templates/game.c)। Ctrl+R / F5 এটা চালায়।
+  File > New fighter game: ঘুষি/লাথি আর আঘাতের বাক্সসহ একটা চরিত্র।
+  Lua-তে: [[luagame]]। উদাহরণ: [[snake]] [[breakout]] [[tetris]]
+  [[platformer]] [[fighter]]। শব্দ আসে sound driver-এর সাথে। [[games]] দেখুন।
+#en-sha bcf10e78a44efda9157256293fc247d26b877dc43cc9497e6e2de52ada6f979f

@@ -1,0 +1,54 @@
+# process (Processes)
+প্রতিটা প্রোগ্রাম ring 3-এ (user mode) একটা process হিসেবে চলে, নিজের address
+space, খোলা ফাইল আর এখনকার ফোল্ডারসহ। কার্নেল প্রতি ১০ ms-এ প্রস্তুত process-দের
+মধ্যে বদলায় (round robin), তাই একটা ব্যস্ত loop সিস্টেম আটকাতে পারে না।
+
+== অগ্রাধিকার (Priority, ধাপ 37u) ==
+প্রতিটা process-এর Linux-এর মতো একটা "nice" মান আছে (-20 .. 19)। কার্নেল তিনটা
+শ্রেণি ব্যবহার করে: উঁচু (0-র নিচে), সাধারণ (0), নিচু (0-র ওপরে); উঁচু শ্রেণির
+প্রস্তুত process আগে চলে, একই শ্রেণি পালা করে, আর যে ১০০ ms অপেক্ষা করেছে সে যাই
+হোক পরে চলে (কেউ না খেয়ে থাকে না)।
+নিজে নিজে: ডেস্কটপ (rozwm) আর Bluetooth শব্দ (rozbtd) উঁচু (-5); compiler আর make
+(tcc, gcc, cc1, as, ld, make ...) নিচু (10) - তাই কিছু build হওয়ার সময়ও টাইপ আর
+গান মসৃণ থাকে।
+  `nice -n 10 prog`   prog-কে নিচু অগ্রাধিকারে চালু (`nice -n -5` = উঁচু)
+  `renice -n 5 -p PID`  চলমান একটা process বদলানো
+C-তে getpriority()/setpriority()/nice() চলে। আপনার নিজে বসানো মান থাকে; process
+অন্য প্রোগ্রাম চালালে স্বয়ংক্রিয়টা আবার বসে।
+
+== একটা process-এর জীবন (Life of a process) ==
+  fork()     চলমান process কপি করে (child পায় 0, parent পায় pid)
+  execve()   একটা process-এর প্রোগ্রামকে নতুন একটা দিয়ে বদলায়
+  exit(n)    এটা শেষ করে; n হলো exit code
+  wait()     parent child-এর exit code সংগ্রহ করে
+shell প্রতিটা কমান্ডের জন্য ঠিক এটাই করে ([[rozsh]])।
+posix_spawn() (0.40.4, <spawn.h>) এক ডাকে fork + execve করে, "file action"
+(child-এ open/close/dup2/chdir) আর attribute (signal mask, স্বাভাবিক signal,
+process group, setsid)-সহ। প্রোগ্রাম না থাকলে সাথে সাথে জানায় (ENOENT), কোনো
+child পেছনে পড়ে থাকে না:
+  char *argv[] = { "ls", "-l", NULL };
+  posix_spawn_file_actions_t fa;  pid_t pid;  int st;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addopen(&fa, 1, "/tmp/out.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (posix_spawnp(&pid, "ls", &fa, NULL, argv, environ) == 0) waitpid(pid, &st, 0);
+  posix_spawn_file_actions_destroy(&fa);
+O_CLOEXEC দিয়ে খোলা ফাইল (বা fcntl(fd, F_SETFD, FD_CLOEXEC), pipe2(..,
+O_CLOEXEC), SOCK_CLOEXEC, F_DUPFD_CLOEXEC দিয়ে চিহ্নিত) execve বন্ধ করে - 0.40.4
+থেকে; আগে flag উপেক্ষিত হতো।
+
+== একটা প্রোগ্রাম crash করলে (When a program crashes) ==
+খারাপ memory-তে হাত দেওয়া, অবৈধ নির্দেশ বা শূন্য দিয়ে ভাগ শুধু সেই process শেষ
+করে, একটা signal নম্বরসহ:
+  4 SIGILL   8 SIGFPE   9 SIGKILL (kill)   11 SIGSEGV (খারাপ memory)
+shell তখন দেখায় যেমন "segmentation fault (signal 11)" আর $? হয় 128+signal।
+`crash` চেষ্টা করুন ([[demos]])।
+
+== process দেখা (Looking at processes) ==
+`kmon` তারপর `ps` তালিকা দেয়; `kill <pid>` একটা শেষ করে ([[kmon]])।
+memory: কোড load হয় 0x400000-এ, heap তার পরে বাড়ে (brk), mmap-এর এলাকা শুরু হয়
+0x700000000000-এ, stack সবার ওপরে আর নিজেই 8 MiB পর্যন্ত বাড়ে। [[syscalls]]
+দেখুন।
+
+একই সময়ে ২৫৬টা process পর্যন্ত (ধাপ 36x; আগে ছিল ৬৪)। Settings > Processes
+সবগুলোর তালিকা দেয়।
+#en-sha a1349adb4ee6e20749459a111c72110550095118de8a0a313330059ba44e2aea

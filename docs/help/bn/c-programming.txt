@@ -1,0 +1,30 @@
+# rozOS-এর ভেতরে একটা C প্রোগ্রাম লেখা (Writing a C program inside rozOS)
+1. একটা ফোল্ডার বানিয়ে editor খুলুন:
+     `mkdir -p ~/hello ; cd ~/hello`
+     `edit main.c`
+2. প্রোগ্রামটা টাইপ করুন, তারপর রাখতে Ctrl+S আর বেরোতে Ctrl+Q:
+     #include <stdio.h>
+     #include <stdlib.h>
+     int main(int argc, char **argv)
+     {
+         printf("Hello, %s!\n", argc > 1 ? argv[1] : "rozOS");
+         return 0;
+     }
+3. compile করে চালান:
+     `tcc main.c -o hello`
+     `./hello world`
+4. ভুল ফাইল আর লাইন দেখায়, যেমন
+     main.c:5: error: ';' expected
+   [[edit]] দিয়ে ফাইলটা আবার খুলুন, Ctrl+G চেপে লাইন নম্বর টাইপ করুন।
+
+== ছোট পরীক্ষায় আরও দ্রুত (Quicker for small tests) ==
+     `tcc -run main.c world`
+
+== কী ব্যবহার করা যায়? (What can I use?) ==
+[[rozlibc]]-এর সবকিছু: stdio, stdlib, string, math, time, ফাইল, ফোল্ডার,
+fork/exec, থ্রেড ([[threads]]), socket ([[sockets]]), signal handler
+([[signals]])। উদাহরণসহ প্রতিটা function: [[cref]] (Code বা edit-এ একটা
+শব্দে Ctrl+F1)।
+আপনার প্রোগ্রাম read(0, ...) দিয়ে সরাসরি console-ও পড়তে পারে - console raw,
+[[keys]] দেখুন।
+#en-sha 2235402461ee19024e78d0be780a6e5c530d6be00ce811bd6dfaa871a2d2557a

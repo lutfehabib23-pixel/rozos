@@ -1,0 +1,41 @@
+# signals - Ctrl+C, handler, alarm (Ctrl+C, handlers, alarms, ধাপ 14, 16b-1)
+== Ctrl+C আর process group (Ctrl+C and process groups, ধাপ 14) ==
+shell যে প্রতিটা কমান্ড চালু করে (বা একটা পুরো pipe `a | b`) সেটা নিজের process
+group পায় আর টার্মিনালের সামনের group হয়। Ctrl+C টার্মিনালকে (console, serial
+লাইন বা [[pty]]) সেই group-এ SIGINT পাঠাতে বলে - প্রোগ্রাম থামে, shell ^C ছেপে
+চলতে থাকে।
+shell নিজে SIGINT উপেক্ষা করে (SIG_IGN), তাই prompt-এ Ctrl+C শুধু লাইনটা বাতিল
+করে। যে প্রোগ্রাম Ctrl+C-কে একটা কী হিসেবে চায় (editor: কপি) সে এটা বন্ধ করে:
+  `struct termios t; tcgetattr(0, &t); t.c_lflag &= ~ISIG; tcsetattr(0, TCSANOW, &t);`
+C-তে: setpgid(), getpgrp(), setsid(), tcsetpgrp(), kill(-pgrp, sig), killpg()।
+কমান্ড চলার সময় system() Ctrl+C উপেক্ষা করে (POSIX)।
+একটা টার্মিনাল জানালা বন্ধ করলে তার প্রোগ্রামে SIGHUP যায়।
+
+== আপনার নিজের handler (Your own handler, ধাপ 16b-1) ==
+  `void on_int(int sig) { got = 1; }`
+  `signal(SIGINT, on_int);`          এখন Ctrl+C on_int ডাকে
+কার্নেল প্রোগ্রামের register আর FPU তার stack-এ রাখে, handler চালায়, আর
+rt_sigreturn সব ফিরিয়ে দেয়। sigaction() আরও নিয়ন্ত্রণ দেয়:
+  SA_SIGINFO    handler(int, siginfo_t *, void *): কে পাঠাল
+                (si_pid), child-এর exit code (si_status), খারাপ ঠিকানা
+                (si_addr)
+  SA_RESTART    handler-এর পরে read/write/wait ইত্যাদি আবার শুরু হয়
+                (signal() এটা বসায়); এটা ছাড়া EINTR দিয়ে ব্যর্থ হয়
+  SA_NODEFER, SA_RESETHAND, SA_ONSTACK (+ sigaltstack)
+sigprocmask() signal আটকায় (তারা অপেক্ষা করে, sigpending() দেখুন); sigsuspend()
+একটার অপেক্ষা করে; sigwait() handler ছাড়া একটা নেয়।
+
+== timer আর অন্য signal (Timers and other signals) ==
+  alarm(2)           ২ সেকেন্ড পরে SIGALRM
+  setitimer()        ITIMER_REAL, বারবারও (খেলার loop-এর জন্য)
+  SIGCHLD            একটা child process শেষ হলো (স্বাভাবিকভাবে উপেক্ষিত)
+  SIGWINCH           টার্মিনালের মাপ বদলাল (স্বাভাবিকভাবে উপেক্ষিত)
+  SIGSEGV SIGFPE SIGILL   খারাপ memory, শূন্য দিয়ে ভাগ, খারাপ নির্দেশ:
+                     একটা handler siglongjmp() দিয়ে বেরোতে পারে; না থাকলে
+                     প্রোগ্রাম আগের মতো শেষ হয়
+থামার signal (SIGTSTP, SIGSTOP) আপাতত উপেক্ষিত - এখনো Ctrl+Z নেই।
+থ্রেডসহ ([[threads]]) প্রতিটা থ্রেডের নিজের mask আছে (0.40.5, Linux-এর মতো):
+kill() যায় এমন একটা থ্রেডে যে signal আটকায় না, pthread_kill()/tgkill() শুধু সেই
+থ্রেডে, আর একটা crash (SIGSEGV ...) যে থ্রেড crash করেছে তাতে, তার নিজের ঠিকানাসহ।
+[[processes]], [[posix]] দেখুন।
+#en-sha d92c2dac521ee4310c827b950ec1a5df81bd9b1861f6bb53e1e1289e6760f57b

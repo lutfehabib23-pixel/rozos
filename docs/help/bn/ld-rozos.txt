@@ -1,0 +1,105 @@
+# ld-rozos - shared library (.so) আর dynamic linker (shared libraries (.so) and the dynamic linker)
+ধাপ 38s। একটা প্রোগ্রাম এখন shared library ব্যবহার করতে পারে: একটা library-র কোড
+ডিস্কে একবার একটা .so ফাইলে থাকে, আর অনেক প্রোগ্রাম তা ব্যবহার করে। .so হালনাগাদ
+করলে সেটা ব্যবহার করা প্রতিটা প্রোগ্রাম হালনাগাদ হয়। dynamic linking না চাইলে
+প্রোগ্রাম এখনো static। ধাপ 38u: যত প্রোগ্রামই ব্যবহার করুক, একটা library-র কোড RAM-এ
+একবারই থাকে (নিচে "ভাগ করা RAM" দেখুন), আর ডেস্কটপের অ্যাপগুলো dynamic: Files,
+Notepad, Paint, Images, Settings, Code, Hardware Information, C reference,
+ক্যালকুলেটর, ক্যালেন্ডার, About, font viewer, screenshot, recorder, rozaichat,
+Properties/Delete/Lock জানালা আর খেলাগুলো (1.2-1.4 MB-এর বদলে প্রতিটা 14-140 KB;
+`ldd /bin/files`)।
+এগুলো ইচ্ছা করে static রাখা, যাতে একটা library ভাঙা থাকলেও rozOS চালু হয় আর
+মেরামত করা যায়: init, shell, coreutils আর sbase টুল, পুরো উদ্ধারের mode,
+kinstall/rozinstall, tcc, make, rozpkg, rozdbg, systest, আর ডেস্কটপে rozwm,
+desktop, Terminal (rozterm), textmode, updater (rozupdate) আর installer
+(rozinstall-gui)। কোনো অ্যাপ "ld-rozos.so: ... not found" বললে /usr/lib-এর library
+নেই বা ভাঙা: Terminal খুলে rozupdate চালান, বা আবার বসান।
+
+== একটা library আর তা ব্যবহার করা প্রোগ্রাম বানানো (Make a library and a program that uses it, tcc) ==
+  tcc -shared lib.c -o libfoo.so            library (tcc-তে -fPIC লাগে না)
+  tcc -dynamic main.c -L. -lfoo -o main     প্রোগ্রাম, libfoo.so-র সাথে link করা
+  LD_LIBRARY_PATH=. ./main                  চালানো (বা libfoo.so /usr/lib-এ রাখুন)
+-dynamic ছাড়া tcc আগের মতো static link করে (libc.a, প্রোগ্রামের ভেতরে সব থাকে)।
+
+== gcc দিয়ে (With gcc) ==
+  gcc -specs=/usr/lib/rozos-dynamic.specs -shared -fPIC lib.c -o libfoo.so
+  gcc -specs=/usr/lib/rozos-dynamic.specs main.c -L. -lfoo -o main
+rozOS 0.38.17 থেকে build করা gcc প্যাকেজ নিজেই -dynamic আর -shared জানে। gcc-র
+library -fPIC দিয়ে build করতে হবে। (help gcc, help sdk)
+
+== library কোথায় খোঁজা হয় (Where libraries are looked for) ==
+  1. প্রোগ্রামের নিজের RPATH/RUNPATH (gcc: -Wl,-rpath,'$ORIGIN' = প্রোগ্রামের
+     নিজের ফোল্ডার - প্রোগ্রামের পাশে libfoo.so)
+  2. LD_LIBRARY_PATH (ফোল্ডারগুলো ':' দিয়ে আলাদা)
+  3. /lib আর /usr/lib
+rozOS-এর সাথে আসা library (/usr/lib-এ, .a ফাইলগুলোও আছে):
+  libc.so         rozlibc (math, pthread, ... এর ভেতরে)
+  librozgfx.so    গ্রাফিক্স (FreeType-সহ)        librozui.so  জানালা, বোতাম
+  librozhttp.so   http/https (Mbed TLS)          libz.so      zlib
+  liblua.so       Lua
+
+== ldd - একটা প্রোগ্রামের কোন library লাগে? (ldd - which libraries does a program need?) ==
+  ldd ./main
+        libfoo.so => ./libfoo.so
+        libc.so => /usr/lib/libc.so
+        /lib/ld-rozos.so (dynamic linker)
+  "not found" মানে প্রোগ্রাম চালু হবে না। ldd শুধু ফাইলটা পড়ে।
+
+== কিছু না থাকলে (When something is missing) ==
+  ld-rozos.so: ./main: library libfoo.so: not found (looked in
+  LD_LIBRARY_PATH, /lib and /usr/lib) - needed by ./main
+প্রোগ্রাম চালু হয় না (exit code 127)। প্রোগ্রামের দরকারি কোনো function কোনো
+library-তে না থাকলেও একই ("symbol 'foo' not found")।
+
+== চলার সময় একটা library load করা: dlopen (Loading a library while running: dlopen) ==
+  #include <dlfcn.h>
+  void *h = dlopen("libplugin.so", RTLD_NOW);       /* NULL: dlerror() says why */
+  int (*f)(int) = (int (*)(int))dlsym(h, "plugin_main");
+  dlclose(h);
+dynamic link করা প্রোগ্রামে চলে (tcc -dynamic)। dlsym(RTLD_DEFAULT, name) সব জায়গায়
+খোঁজে, RTLD_NEXT ডাকা library-র পরে। dladdr আর dl_iterate_phdr-ও চলে। dlclose
+library memory-তে রাখে (musl-এর মতো), তাই তার ভেতরের pointer কখনো ভাঙে না। static
+প্রোগ্রামে dlopen ব্যর্থ হয় আর dlerror তা বলে।
+
+== পরিবেশ (Environment) ==
+  LD_LIBRARY_PATH=dir1:dir2   সেখানেও খোঁজা (/lib আর /usr/lib-এর আগে)
+  LD_PRELOAD=libx.so          আগে এই library load করা (এর function জেতে)
+  LD_DEBUG=1                  প্রতিটা library দেখানো: কোথায় চেষ্টা আর load হলো
+
+== কীভাবে চলে (How it works) ==
+  কার্নেল প্রোগ্রামে PT_INTERP (/lib/ld-rozos.so) দেখে আর সেটাও load করে; সেটা
+  আগে চলে, auxv থেকে প্রোগ্রামের জায়গা পায় (AT_PHDR, AT_ENTRY, AT_BASE),
+  DT_NEEDED পড়ে আর প্রতিটা library load করে (চওড়া-আগে, প্রত্যেকটা একবার), সব
+  symbol সাথে সাথে বাঁধে (lazy binding নেই), কোড আবার শুধু-পড়া করে, আর প্রোগ্রামে
+  লাফ দেয়। ld-rozos.so-র libc লাগে না - libc.so তার load করা library-গুলোর একটা।
+  প্রোগ্রাম আর তার library-র থ্রেড-স্থানীয় variable (__thread) প্রতিটা থ্রেডের
+  control block-এর নিচে বসে; প্রতিটা নতুন থ্রেডের জন্য libc কপি বানায়।
+  constructor নির্ভরতার ক্রমে চলে (আগে libc, শেষে প্রোগ্রাম), destructor exit-এ
+  উল্টো ক্রমে।
+  PIE প্রোগ্রাম (gcc -fPIE -pie) 0x555555554000-এ load হয়।
+  debugger r_debug/link_map (DT_DEBUG) দিয়ে library-র তালিকা খুঁজে পায়।
+
+== ভাগ করা RAM (Shared RAM, ধাপ 38u) ==
+  ld-rozos.so প্রতিটা library-র শুধু-পড়া অংশ (কোড, ধ্রুবক) সরাসরি ফাইল থেকে
+  mmap দিয়ে map করে, আর কার্নেল প্রতিটা process-কে একই ফাইলের (একই ডিস্ক, inode,
+  মাপ আর সময়) একই পাতা দেয় - দশটা প্রোগ্রামের জন্য libc.so-র কোড RAM-এ একবার।
+  কার্নেল প্রোগ্রাম আর ld-rozos.so চালু করার সময় তাদের শুধু-পড়া অংশেও একই করে।
+  পাতাগুলো শুধু-পড়া হিসেবে ভাগ করা (copy-on-write): যে প্রোগ্রাম এগুলো লেখার
+  যোগ্য করে লেখে (text relocation), বা একটা debugger-এর breakpoint, শুধু সেই
+  পাতার নিজের কপি পায়। ফাইলে লেখা (library-র নতুন build) পরের প্রোগ্রামকে নতুন
+  বিষয়বস্তু দেয়; আগে থেকে চলা প্রোগ্রাম পুরোনোটা রাখে। আর কেউ ব্যবহার না করা পাতা
+  খালি হয়।
+    kmon mem       "shared file pages": ফাইল, RAM-এ KiB, map করা পাতা
+    sysinfo()      .sharedram = ভাগ করা ফাইল-পাতার বাইট
+  boot option `nocow`-এ কিছুই ভাগ হয় না (আগের মতো প্রতিটা প্রোগ্রাম নিজের কপি
+  পড়ে)।
+
+== এখনো নয় (Not yet) ==
+  - __thread variable থাকা library-র dlopen (প্রোগ্রাম যে library-র সাথে link
+    করা তাতে থাকতে পারে)।
+  - gcc-তে build করা .so-র ভেতরে ছোড়া C++ exception পরীক্ষিত নয়।
+  - rozdbg PIE প্রোগ্রাম debug করতে পারে না (.so library-সহ non-PIE প্রোগ্রাম
+    চলে, library-র ভেতরেও - help rozdbg)।
+
+আরও দেখুন: help tcc, help gcc, help rozdbg, help sdk
+#en-sha 3d3747c40ee66732434bfc63eee46d9e721210754c548ee0f0f666e12ce4a5f7

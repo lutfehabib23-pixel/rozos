@@ -1,0 +1,51 @@
+# rozlibc - rozOS-এর C library (the rozOS C library)
+rozOS-এর জন্য লেখা একটা ছোট C99 library (সোর্স গাছে libc/)।
+header আছে /usr/include-এ, library /usr/lib/libc.a-তে।
+
+== header (Headers) ==
+  `stdio.h`    printf পরিবার (%d %s %x %f %e %g ...), FILE, fopen,
+               fgets, getline, fread/fwrite, fseek, sscanf (%d %x %s
+               %f %lg %*d ...), scanf, fscanf, %[...] ([[scanf]]), perror
+  `stdlib.h`   malloc/free/realloc/calloc, exit/atexit, getenv/setenv,
+               strtol/strtod, atoi, qsort, bsearch, rand, realpath
+  `string.h`   mem*, str*, strdup, strtok, strerror
+  `math.h`     sqrt pow exp log sin cos tan atan2 floor ceil fmod ...
+  `ctype.h` `limits.h` `stdint.h` `inttypes.h` `errno.h` `assert.h`
+  `unistd.h`   read write close lseek fork execve execvp getcwd chdir
+               sleep usleep sbrk getopt isatty ...
+  `fcntl.h` `dirent.h` `time.h` `signal.h` `setjmp.h`
+  `sys/stat.h` `sys/wait.h` `sys/mman.h` `sys/ioctl.h` `sys/utsname.h`
+  `sys/random.h` getrandom(), getentropy() ([[random]])
+  `poll.h`     poll(): একসাথে কয়েকটা fd-র অপেক্ষা ([[pipes]])
+  `unistd.h`   (ধাপ 13) pipe(), pipe2(), ftruncate()
+  `sys/epoll.h` `sys/eventfd.h` (ধাপ 40h) লম্বা poll তালিকা, descriptor
+               হিসেবে একটা গণক ([[pipes]]); memfd_create(), msync() ([[shm]])
+  `spawn.h`    (0.40.4) posix_spawn(), posix_spawnp() ([[processes]])
+  `sys/mman.h` (ধাপ 13) shm_open(), shm_unlink(), MAP_SHARED ([[shm]])
+  `sys/fb.h`   /dev/fb0: FBIO_ROZ_GETINFO, KDSETMODE ([[framebuffer]])
+  `rozgfx.h`   গ্রাফিক্স library, -lrozgfx দিয়ে link করুন ([[rozgfx]])
+  ধাপ 14:      `termios.h` (tcgetattr, ISIG), `pty.h` openpty(),
+               `sys/un.h` AF_UNIX socket, setpgid/getpgrp/setsid,
+               tcsetpgrp, killpg, execl/execlp, `rozui.h` (-lrozui)
+               - [[pty]], [[signals]], [[rozui]] দেখুন
+  `sys/socket.h` `netinet/in.h` `arpa/inet.h` `netdb.h` ([[sockets]])
+  `libgen.h` `glob.h` `fnmatch.h` `ar.h`  (ধাপ 11, [[make]]-এর জন্য)
+  `system()` আর `popen()`: /bin/sh -c চালায়; popen এখনো একটা /tmp ফাইল
+               ব্যবহার করে (ধাপ 13 থেকে rozOS-এ pipe আছে); `sigaction()`
+               signal()-এর মতো handler মনে রাখে
+  `rozos.h`    rozOS-এর বাড়তি: rozos_now_ms(), rozos_kmon(), কাঁচা syscall
+  ধাপ 16a:     POSIX আর C99-এর অনেক বেশি - তালিকা [[posix]]-এ
+               (হুবহু printf, wchar/UTF-8, locale, iconv, regex,
+               getopt_long, সময়ের অঞ্চল, পুরো libm, select, readv ...)
+
+== ভেতরে (Inside) ==
+malloc brk দিয়ে heap বাড়ায় আর >= 256 KiB block-এর জন্য mmap ব্যবহার করে।
+stdout console-এ লাইন ধরে বাফার হয়, ফাইলে পুরো বাফার।
+math x87 FPU-র নির্দেশ ব্যবহার করে। ভুল Linux-এর মতো errno বসায়।
+write()-এর মতো একটা ডাক কীভাবে কার্নেলে পৌঁছায় তা [[syscalls]]-এ দেখুন।
+
+== পরে (Later) ==
+একদিন musl rozlibc-র জায়গা নিতে পারে: rozOS ইচ্ছা করে Linux-এর system call নম্বর
+ব্যবহার করে, তাই musl-এর syscall স্তর প্রায় যেমন আছে তেমনই চলবে।
+ধাপ 16b-1 আসল signal handler যোগ করেছে ([[signals]]), 16b-2 থ্রেড ([[threads]])।
+#en-sha 9685e036ba22e37007383af32ec1c6e5038130580b4234f514dfb27e7c55595a

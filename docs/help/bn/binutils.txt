@@ -1,0 +1,42 @@
+# binutils - GNU assembler, linker আর object-এর টুল (GNU assembler, linker and object tools)
+rozOS-এর জন্য build করা GNU binutils 2.46 (ধাপ 17a)। ISO-তে নেই: এটা একটা
+[[rozpkg]] প্যাকেজ (প্রায় 18 MB)।
+  `rozpkg install binutils`
+প্রোগ্রামগুলো যায় /usr/bin-এ (PATH-এ /bin-এর পরে)।
+
+== প্রোগ্রাম (Programs) ==
+  `as`        GNU assembler: AT&T syntax-এর .s ফাইল -> .o
+  `ld`        GNU linker: .o আর .a -> প্রোগ্রাম
+  `ar`        .a library বানানো বা তালিকা (`ar rcs libx.a a.o b.o`, `ar t`)
+  `nm`        একটা .o / .a / প্রোগ্রামের symbol
+  `objdump`   `-d` disassemble, `-h` section, `-x` সব header
+  `readelf`   ELF-এর খুঁটিনাটি: `-h` header, `-l` segment, `-S` section, `-s` symbol
+  `objcopy`   কপি/বদল (`-O binary`, `--only-section`)
+  `strip`     symbol সরানো (ছোট ফাইল)
+  `size`      text/data/bss-এর মাপ
+  `strings`   ফাইলের ছাপা যায় এমন লেখা (GNU-রটা /usr/bin/strings;
+              /bin/strings হলো ছোট ভেতরেরটা)
+  `addr2line` ঠিকানা -> সোর্সের লাইন (-g লাগে)
+  `c++filt`   _ZNSt6vectorIiE-এর মতো C++ নামকে আবার পড়ার মতো করে
+  `ranlib`, `elfedit`
+
+== হাতে assemble আর link করা (Assemble and link by hand) ==
+  .globl main
+  main:  mov $42, %eax
+         ret
+  `as t.s -o t.o`
+  `ld /usr/lib/crt0.o /usr/lib/crti.o t.o -lc /usr/lib/crtn.o -o t`
+  `./t ; echo $?`        42 ছাপে
+ld নিজেই /usr/lib-এ libc.a খুঁজে পায়। হাতে লেখা .s "executable stack" নিয়ে
+একটা সতর্কবার্তা পায়; চুপ করাতে ফাইলে এই লাইন যোগ করুন
+  .section .note.GNU-stack,"",@progbits
+
+== একটা প্রোগ্রামের ভেতরে দেখা (Look inside a program) ==
+  `readelf -l /bin/hello`     কোথায় load হয় (0x400000)
+  `objdump -d /bin/true | head -30`
+  `nm -n /usr/lib/libc.a | grep printf`
+
+[[tcc]] আগের মতোই চলে (এর নিজের assembler আর linker আছে)।
+rozOS-এর ভেতরে GCC আর G++: [[gcc]] (`rozpkg install gcc`)। PC-তে একই টুল আসে
+rozOS cross toolchain-এর সাথে: [[toolchain]]। [[rozpkg]] দেখুন।
+#en-sha 47553b7ae50c95d5987113157009ff495b257192b3890739e3758b108c5fe936

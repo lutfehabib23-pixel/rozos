@@ -1,0 +1,81 @@
+# posix - C library কী দেয় (what the C library offers, ধাপ 16a)
+ধাপ 16a POSIX 2008 আর C99-এর বেশিরভাগ পূরণ করে, যাতে সাধারণ C প্রোগ্রাম আর
+library (zlib, Lua, ছোট Unix টুল) rozOS-এর ভেতরে `tcc` দিয়ে সামান্য বা কোনো
+বদল ছাড়াই build হয়। সব /usr/lib/libc.a-তে; `-lm` মেনে নেওয়া হয় (libm.a খালি -
+math libc-তে)। [[rozlibc]] দেখুন।
+
+== নতুন header (New headers) ==
+  `wchar.h` `wctype.h`    চওড়া অক্ষর: wchar_t হলো একটা Unicode code point,
+                          multibyte লেখা সবসময় UTF-8 (mbrtowc, wcslen,
+                          wcwidth: বাংলা চিহ্ন 0 কলাম, CJK 2, fgetwc,
+                          wprintf ...)
+  `locale.h` `langinfo.h` setlocale "C", "POSIX", "" আর যেকোনো "*.UTF-8"
+                          নাম নেয়; সংখ্যায় সবসময় '.'
+  `iconv.h`               UTF-8, ASCII, LATIN1, CP1252, UTF-16/32 (LE/BE,
+                          BOM), WCHAR_T; //IGNORE বা //TRANSLIT যোগ করুন
+  `regex.h`               regcomp/regexec: BRE আর ERE, [[:class:]],
+                          {m,n}, \1, REG_ICASE, REG_NEWLINE, \< \> \b \w
+  `getopt.h`              getopt_long, getopt_long_only (--name=value,
+                          সংক্ষেপ, ফাইলের নামের পরে option)
+  `pwd.h` `grp.h`         /etc/passwd থেকে getpwnam/getpwuid (root)
+  `syslog.h`              syslog() /var/log/messages-এ যোগ করে
+  `sys/select.h`          select(), pselect(), fd_set (নতুন syscall)
+  `sys/uio.h`             readv, writev, preadv, pwritev
+  `fenv.h`                rounding mode আর FP exception-এর flag
+  `err.h`                 err, errx, warn, warnx
+  `search.h`              tsearch/tfind/tdelete/twalk (AVL), hsearch,
+                          lsearch
+  `dlfcn.h`               dlopen সবসময় একটা পরিষ্কার dlerror() দিয়ে ব্যর্থ:
+                          rozOS-এ এখনো shared library নেই
+  `sys/resource.h` `sys/times.h` `sys/file.h` `sys/param.h` `utime.h`
+  `endian.h` `byteswap.h` `features.h` `sys/cdefs.h` `paths.h`
+  `alloca.h` `libintl.h` (gettext লেখা না বদলে ফেরত দেয়)
+
+== বড় বদল (Bigger changes) ==
+  printf    %f %e %g যেকোনো precision-এ হুবহু (long double-ও),
+            %a %A, অবস্থানের %2$s, %lc %ls, %m, asprintf, vasprintf
+  scanf     %Lf (long double), %ms (জায়গা নেয়), %ls %lc, hex float
+  stdio     fmemopen, open_memstream, fopencookie, tmpfile, getdelim,
+            fseeko/ftello, *_unlocked
+  time      সময়ের অঞ্চল: TZ=Asia/Dhaka, TZ="<+06>-6", TZ=EST5EDT,M3.2.0,
+            M11.1.0 (DST); TZ ছাড়া /etc/TZ-এর প্রথম লাইন, নইলে UTC।
+            জানা নাম: UTC, Asia/Dhaka, Asia/Kolkata, Europe/London,
+            America/New_York ... (ছোট একটা তালিকা - rozOS-এ tzdata নেই)।
+            strftime-এ প্রতিটা C99/POSIX রূপান্তর আছে, সাথে strptime,
+            timegm, localtime_r, asctime, clock_getres
+  math      সবকিছুর float (sinf) আর long double (sinl) রূপ,
+            expm1 log1p cbrt fma remainder remquo nextafter rint lrint
+            ilogb scalbn asinh erf erfc tgamma lgamma, fpclassify,
+            isnormal, isgreater ...; inf, 0, -1, NaN-এ pow C99 মেনে চলে
+  stdlib    qsort হলো introsort (সবসময় n log n), qsort_r,
+            posix_memalign/aligned_alloc, mkstemp/mkdtemp, random,
+            drand48 পরিবার, div/ldiv, mblen/mbtowc/wcstombs
+  string    strlcpy strlcat strsep memmem memrchr strcasestr strsignal
+            strverscmp strchrnul stpncpy mempcpy explicit_bzero
+  unistd    pread pwrite fsync sysconf pathconf getpagesize execle
+            execvpe getlogin ttyname getpass ...
+  fcntl     fcntl(): F_DUPFD, F_GETFL, record lock (সবসময় মঞ্জুর);
+            0.40.4 থেকে FD_CLOEXEC সত্যিই চলে (F_GETFD/F_SETFD,
+            O_CLOEXEC, F_DUPFD_CLOEXEC, pipe2, SOCK_CLOEXEC)
+  spawn     posix_spawn, posix_spawnp, file action আর attribute
+            (0.40.4; [[processes]] দেখুন)
+  setjmp    _setjmp, sigsetjmp, siglongjmp
+
+== আপনার ঘড়ি স্থানীয় করা (Make your clock local) ==
+  `echo Asia/Dhaka > /etc/TZ`     date তখন বাংলাদেশের সময় দেখায়
+  `export TZ=Asia/Kolkata`        শুধু এই shell আর তার প্রোগ্রামের জন্য
+  `date -u`                       UTC, অঞ্চল যাই হোক
+
+== এখনো নয় (Not yet) ==
+  (signal handler এসেছে 16b-1-এ, থ্রেড 16b-2-এ - [[signals]],
+  [[threads]] দেখুন)
+  shared library (.so, dlopen)            - পরে
+  symbolic link, chown, কয়েকজন ব্যবহারকারী  - rozOS-এ একজন ব্যবহারকারী (root)
+  POSIX regex বাইটে চলে: '.' একটা UTF-8 অক্ষরের একটা বাইট মেলায়।
+
+== আনার পরামর্শ (Porting tips) ==
+  Lua আর zlib এখন rozOS-এর সাথে আসে ([[lua]], [[zlib]]); তাদের সোর্স
+  /usr/src/lua আর /usr/src/zlib-এ, আবার build বা পড়ার জন্য।
+  fork+pipe, socket বা poll লাগা প্রোগ্রামও চলে ([[pipes]],
+  [[sockets]])।
+#en-sha 488d931766879c44f1626cde517340be26e9a03b11b1c789d6ae515159cdb79f

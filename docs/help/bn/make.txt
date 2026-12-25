@@ -1,0 +1,25 @@
+# make - একটা Makefile থেকে প্রোগ্রাম build করা (build programs from a Makefile)
+/bin/make হলো pdpmake 2.0.4 (Ron Yorston, public domain), চলতি extension-সহ
+একটা POSIX make। এটা এখনকার ফোল্ডারের `Makefile` পড়ে।
+  `make`              প্রথম target build করা
+  `make clean`        "clean" target চালানো
+  `make -n`           শুধু কমান্ড দেখানো, কিছু চালায় না
+  `make -f file`      অন্য একটা makefile ব্যবহার
+  `make CC=tcc X=y`   কমান্ড লাইনে macro বসানো
+
+== একটা ছোট Makefile (A small Makefile) ==
+  CC = tcc
+  hello: hello.o
+  	$(CC) -o hello hello.o
+  hello.o: hello.c
+  	$(CC) -c hello.c
+কমান্ডের লাইন Tab দিয়ে শুরু হয়। কোনো target-এর একটা prerequisite-এর বদলের সময়
+নতুনতর হলে make সেটা আবার build করে।
+
+== কমান্ড কীভাবে চলে (How commands run) ==
+প্রতিটা কমান্ড লাইন চলে `/bin/sh -c "..."` দিয়ে (sh হলো [[rozsh]])।
+rozsh-এ এখনো pipe (|) নেই, if/for-ও নেই; recipe সহজ রাখুন।
+`make -t` (touch) এখনো চলে না: rozOS ফাইলের সময় বসাতে পারে না।
+
+বড় উদাহরণ হলো কার্নেল নিজেই: [[kernel-build]]।
+#en-sha 327645cec8e3d9fc56615a2e04e7dd6fd03107ef49261401cdc449f2b4c5b79b

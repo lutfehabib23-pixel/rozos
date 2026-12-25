@@ -90,7 +90,7 @@ rozhttp_sock_* is the same TLS as https for line protocols - mail
   `rozhttp_sock_read(s, buf, n, err, n)`     bytes (0 = closed)
   `rozhttp_sock_tls_version(s)`  `rozhttp_sock_fd(s)`  `rozhttp_sock_close(s)`
 The certificate and the host name are checked like https; reads wait at
-most 30 s; ROZHTTP_VERBOSE=1 (export) shows the steps. Example: `cref
-rozhttp_sock_open`; a whole mail program: /usr/src/rozmail (rozpkg
-install rozmail).
+most 30 s; ROZHTTP_VERBOSE=1 (export) shows the steps.
+Example: `cref rozhttp_sock_open`; a whole mail program: /usr/src/rozmail
+(rozpkg install rozmail).
 See also [[sockets]] for plain TCP.

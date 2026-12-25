@@ -1,0 +1,46 @@
+# sdk - Windows বা Linux-এ rozOS প্রোগ্রাম build করা (build rozOS programs on Windows or Linux, ধাপ 37i)
+rozOS SDK আপনার অন্য কম্পিউটারের জন্য একটা compiler kit: rozOS প্রোগ্রাম বানানো
+GCC (C, C++), ভেতরে rozOS-এর header আর library-সহ - rozlibc, librozgfx,
+librozui,
+librozhttp, librozai, zlib, Lua, SDL3/SDL2 আর TinyGL (OpenGL 1.x)। Windows বা
+Linux-এ লিখে build করুন, ফলটা এখানে চালান।
+
+== পাওয়া (Get it) ==
+rozOS packages release থেকে (rozpkg যেখান থেকে নামায় সেখানেই):
+  rozos-sdk-VERSION-windows-x86_64.zip     Windows 10/11 (64-বিট)
+  rozos-sdk-VERSION-linux-x86_64.tar.xz    Linux আর WSL (x86_64)
+যেকোনো জায়গায় খুলুন - installer নেই। এর README.txt সব ব্যাখ্যা করে।
+Windows: rozos-env.bat-এ double-click। Linux/WSL: source rozos-env.sh।
+
+== PC-তে build (Build on the PC) ==
+  x86_64-rozos-gcc hello.c -o hello
+  x86_64-rozos-g++ hello.cpp -o hello_cpp
+  x86_64-rozos-gcc win.c -lrozgfx -lm -o win                (একটা জানালা)
+  x86_64-rozos-gcc game.c -lSDL3 -lGL -lrozgfx -lm -o game  (SDL + OpenGL)
+rozOS-এর নিজের gcc-র একই কমান্ড (help gcc), শুধু x86_64-rozos- আগে লাগানো।
+CMake: kit-এ cmake/rozos-toolchain.cmake।
+
+== Windows .exe আর VS Code (Windows .exe and VS Code, ধাপ 37j) ==
+Windows kit একই কোড থেকে একটা Windows .exe-ও বানায়, আগে Windows-এ পরীক্ষার
+জন্য:  rozos-build game.c --run   (game.exe + rozOS-এর জন্য game)।
+VS Code-এ কোড লিখুন: `rozos-new mygame` VS Code সেটিংসহ একটা project ফোল্ডার
+বানায়; Ctrl+Shift+B দুটোই build করে .exe চালু করে। SDL3, OpenGL 1.x আর
+windows.h ব্যবহার করুন (rozOS-এ: rozwin32, help win32)।
+
+== এখানে আনা (Bring it here, USB stick) ==
+  1. PC-তে প্রোগ্রামটা একটা USB stick-এ কপি করুন (FAT32 বা exFAT)।
+  2. এখানে লাগান - এটা /mnt/usb হিসেবে দেখা দেয় (Files: Disks /mnt)।
+  3. cp /mnt/usb/hello ~/hello && chmod +x ~/hello && ~/hello
+     (বা সরাসরি stick থেকে চালান: /mnt/usb/hello)
+  4. umount /mnt/usb, তারপর stick খুলে নিন।
+
+== জেনে রাখা ভালো (Good to know) ==
+  - প্রোগ্রাম static: একটা ফাইল, আর কিছু কপি করতে হয় না (আপনার প্রোগ্রাম নিজে
+    যে ডেটা ফাইল খোলে সেগুলো ছাড়া)।
+  - আপনার rozOS সংস্করণের সাথে মেলা kit ব্যবহার করুন। পুরোনো kit-এ build করা
+    প্রোগ্রাম নতুনতর rozOS-এ চলতে থাকে।
+  - Windows header (windows.h) আর X11 rozOS-এর জন্য নেই - জানালা আর গ্রাফিক্সের
+    জন্য librozgfx বা SDL ব্যবহার করুন।
+
+আরও দেখুন: help win32, help gcc, help sdl, help opengl, help usb
+#en-sha 06aa91fbbb65400acfed68f95680365c12599aa04937caa7ac40730bce3d0807

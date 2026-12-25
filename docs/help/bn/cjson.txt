@@ -1,0 +1,19 @@
+# cjson - C-তে JSON (JSON in C, প্রথম rozpkg প্যাকেজ)
+Dave Gamble-এর cJSON 1.7.18 (MIT license), একটা static library হিসেবে।
+  `rozpkg install cjson`
+  `tcc /usr/share/doc/cjson/example.c -lcjson -o /tmp/j`
+  `/tmp/j`
+
+== ব্যবহার (Use) ==
+  #include <cjson/cJSON.h>     (বা <cJSON.h>)
+  cJSON *root = cJSON_Parse("{\"a\":1}");
+  int a = cJSON_GetObjectItem(root, "a")->valueint;
+  char *text = cJSON_Print(root);     /* free() it later */
+  cJSON_Delete(root);
+`-lcjson` দিয়ে build করুন। cJSON_Utils (JSON pointer/patch) একই library-তে:
+#include <cjson/cJSON_Utils.h>।
+
+বসানো ফাইল: `rozpkg info cjson`। নথি: /usr/share/doc/cjson/README.md।
+সরানো: `rozpkg remove cjson`।
+[[rozpkg]], [[c-programming]] দেখুন।
+#en-sha 0bc9bb7d4c9aeab0227fc39502c4b1e1ec857780e99e137d37feef73d0fe2963

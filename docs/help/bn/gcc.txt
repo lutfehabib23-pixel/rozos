@@ -1,0 +1,47 @@
+# gcc - rozOS-এর ভেতরে GCC আর G++ (GCC and G++ inside rozOS)
+rozOS-এর নিজের ভেতরে চলা GCC 15.3 (C আর C++) (ধাপ 17b)। এটা একটা [[rozpkg]]
+প্যাকেজ (40 MB নামানো, 111 MB বসানো) আর assemble আর link করতে [[binutils]]
+লাগে:
+  `rozpkg install binutils gcc`
+
+== ব্যবহার (Use) ==
+  `gcc hello.c -o hello`            C
+  `g++ -O2 prog.cpp -o prog`        C++ (iostream, vector, map, string ...)
+  `g++ -std=c++20 -pthread t.cpp`   std::thread, std::mutex ([[threads]])
+  `gcc -Wall -g -c a.c`             শুধু a.o পর্যন্ত compile
+  `gcc a.o b.o -o prog -lm`         কয়েকটা ফাইল link করা
+  `gcc -S prog.c`                   assembly, prog.s-এ
+  `gcc -E prog.c | less`            preprocessor-এর পরে
+সবকিছু static link হয় ([[tcc]]-এর মতো); প্রোগ্রাম 0x400000-এ শুরু হয়।
+ধাপ 38s, shared library ([[ld-rozos]]):
+  `gcc -specs=/usr/lib/rozos-dynamic.specs -shared -fPIC lib.c -o libx.so`
+  `gcc -specs=/usr/lib/rozos-dynamic.specs m.c -L. -lx -o m`
+(0.38.17 থেকে build করা gcc প্যাকেজ নিজেই -dynamic আর -shared জানে)।
+আপনার নিজের প্রোগ্রামের জন্য stack protector (0.40.0+ libc):
+  `gcc -fstack-protector-strong -mstack-protector-guard=global prog.c -o prog`
+(rozOS-এ -mstack-protector-guard=global লাগে: guard হলো libc-র
+__stack_chk_guard, %fs:0x28 নয়)। একটা local array-র বাইরে লিখলে তখন প্রোগ্রাম
+"*** stack smashing detected ***" দিয়ে থামে। tcc-তে canary নেই।
+প্রোগ্রাম অন্য যেকোনো rozOS প্রোগ্রামের মতো চলে। __rozos__ define করা থাকে, তাই
+  #ifdef __rozos__
+portable কোডে চলে।
+
+== গতি (Speed) ==
+GCC [[tcc]]-এর চেয়ে অনেক বড় আর ধীর, কিন্তু দ্রুততর প্রোগ্রাম বানায় আর আধুনিক
+C আর C++ জানে। আসল PC-তে একটা ছোট C প্রোগ্রামে প্রায় এক সেকেন্ড লাগে, iostream-সহ
+একটা C++ প্রোগ্রামে কয়েক সেকেন্ড (KVM ছাড়া QEMU-তে অনেক বেশি)। Code আর edit
+[[tcc]]-কেই compiler হিসেবে ব্যবহার করে।
+
+== সমস্যা (Problems) ==
+  "cannot execute 'as'" / "ld: not found"   `rozpkg install binutils`
+  "virtual memory exhausted"                 বড় C++-এ RAM লাগে: 1 GB+
+  libc function-এর undefined reference        rozlibc-তে নেই ([[posix]])
+
+== Code আর edit-এ (In Code and edit, ধাপ 17c) ==
+Code .cpp ফাইল g++ দিয়ে build করে (F5 compile করে চালায়; File > New C++
+file), আর Build > "C files: GCC" .c ফাইলেও gcc ব্যবহার করে। edit-এর Ctrl+R
+একই করে। reference-এ C++ পাতা: `cref cpp-hello`, [[cref]]।
+
+প্যাকেজের ফাইল: `rozpkg info gcc`। এটা build করা: [[toolchain]]।
+[[c-programming]], [[self-hosting]] দেখুন।
+#en-sha eb8f0c592aaf138bd296eabb823c87324609078c5de3e64ed7f3ce1b5c0b5110

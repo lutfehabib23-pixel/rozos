@@ -1,0 +1,41 @@
+# ভাগ করা memory (Shared memory, ধাপ 13)
+দুটো process একই memory দেখে - একটা যা লেখে, অন্যটা সাথে সাথে পড়ে। ধাপ 14-এর
+window server প্রতিটা জানালাকে এমন একটা বাফার দেয়।
+
+  `int fd = shm_open("/picture", O_CREAT | O_RDWR, 0600);`
+  `ftruncate(fd, 640 * 480 * 4);`              মাপ বসানো
+  `uint32_t *p = mmap(NULL, 640*480*4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);`
+অন্য প্রোগ্রাম করে `shm_open("/picture", O_RDWR, 0)` আর একই mmap।
+  `shm_unlink("/picture");`   নামটা সরানো; শেষ mapping আর fd চলে গেলে
+                              memory খালি হয়
+প্রোগ্রাম শেষ হলেও shm_unlink পর্যন্ত নামটা থাকে।
+
+== নাম ছাড়া (Without a name) ==
+  `p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);`
+fork()-এর পরে parent আর child এই পাতাগুলো ভাগ করে (সাধারণ memory fork-এ কপি হয়)।
+[[systest]] দুই পথই পরীক্ষা করে।
+
+== descriptor হিসেবে: memfd_create (As a descriptor: memfd_create, ধাপ 40h) ==
+  `int fd = memfd_create("picture", MFD_CLOEXEC);`
+memory-তে নাম ছাড়া একটা ফাইল: ওপরের মতো ftruncate, read, write আর mmap।
+fd একটা socket দিয়ে অন্য প্রোগ্রামকে পাঠান ([[sockets]]), বা fork। শেষ descriptor
+আর mapping চলে গেলে মুছে যায়। 256 MiB পর্যন্ত। MFD_ALLOW_SEALING-সহ
+fcntl(fd, F_ADD_SEALS, ...) পরের বদল নিষেধ করতে পারে।
+উদাহরণ: `cref memfd_create`।
+
+== একটা সাধারণ ফাইল (An ordinary file, ধাপ 40h) ==
+  `int fd = open("data.bin", O_RDWR);`
+  `p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);`
+ফাইলটা map করা সব প্রোগ্রাম, আর read() আর write(), সাথে সাথে একই বাইট দেখে।
+ডিস্কে পৌঁছায় msync(p, len, MS_SYNC), fsync(), sync-এ, আর শেষ প্রোগ্রাম mapping
+ছেড়ে দিলে (munmap, exit, বা মেরে ফেলা হলে) - তার আগে নয়, তাই বিদ্যুৎ গেলে হারানো
+চলবে না এমন হলে msync ডাকুন।
+- mmap map করা পুরো অংশ একবারে পড়ে (সর্বোচ্চ প্রথম 1 GiB)।
+- ফাইলের শেষের পরের বাইট 0 পড়ে আর রাখা হয় না; আগে ftruncate দিয়ে ফাইল বড় করুন।
+- mapping ছাড়ার সময় ডিস্ক ভরা থাকলে যে বদল জায়গা পায় না তা হারায়; msync তা
+  বলে (-1), munmap আর exit বলে না।
+
+kmon-এর `shm` বস্তুগুলোর তালিকা দেয়। Header: sys/mman.h, fcntl.h, unistd.h।
+কার্নেল: kernel/mm/shm.c ("shared" চিহ্নিত পাতা munmap বা exit খালি করে না, আর
+fork একই frame map করে)। [[pipes]], [[rozlibc]] দেখুন।
+#en-sha 5bbfcde0ae9f734ce19beb28d139ab37c06580d61b5f2b451fd64c21ec011e0b

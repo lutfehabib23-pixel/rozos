@@ -1,0 +1,43 @@
+# toolchain - rozOS-এর জন্য GCC আর binutils (GCC and binutils for rozOS, x86_64-rozos)
+ধাপ 17a: GCC 15.3 আর binutils 2.46 rozOS-কে একটা অপারেটিং সিস্টেম হিসেবে চেনে,
+target নাম "x86_64-rozos"। compiler rozOS-এর শুরুর ফাইল (crt0.o crti.o crtn.o),
+C library (-lc, [[rozlibc]]), 0x400000-এ static link জানে আর __rozos__ define
+করে। তাই PC-তে:
+  `x86_64-rozos-gcc prog.c -o prog`
+  `x86_64-rozos-g++ -std=c++20 prog.cpp -o prog -pthread`
+সরাসরি rozOS-এ চলা প্রোগ্রাম বানায় - কোনো বাড়তি flag লাগে না।
+
+== build করা (Build it, PC-তে, একবার, ১-২ ঘণ্টা) ==
+rozOS ফোল্ডারে:
+  `make CROSS= libc`
+  `./toolchain/build-rozos-toolchain.sh cross`
+এটা binutils আর GCC নামায় (gnu.org, বা gnu.org বন্ধ থাকলে Ubuntu-র archive /
+GitHub), rozOS target যোগ করে (toolchain/rozos-target-patch.py) আর
+~/opt/rozos-cross-এ বসায়। ~/opt/rozos-cross/bin PATH-এ রাখুন।
+পরে rozlibc বদলালে: `./toolchain/build-rozos-toolchain.sh sysroot`।
+
+== C++ ==
+C++ library (libstdc++) পুরো: iostream, string, vector, map, algorithm, memory,
+exception (throw/catch), fstream, sstream, std::thread আর std::mutex
+([[threads]]-এর ওপর), static constructor আর destructor। thread_local "emulated
+TLS" দিয়ে চলে।
+প্রোগ্রামটা rozOS-এ কপি করুন (USB stick, [[disks]], বা ডিস্ক image) আর সেখানে
+চালান।
+
+== rozOS-এর ভেতরে (Inside rozOS) ==
+  `./toolchain/build-rozos-toolchain.sh native`
+rozOS-এর ভেতরে চলা binutils build করে আর [[binutils]] প্যাকেজ বানায়
+(dist/packages)।
+  `./toolchain/build-rozos-toolchain.sh native-gcc`
+rozOS-এর জন্য GMP, MPFR আর MPC build করে, তারপর GCC নিজেই (প্রায় এক ঘণ্টা) আর
+[[gcc]] প্যাকেজ বানায় (gcc-15.3.0.tar.gz)।
+
+== নোট (Notes) ==
+- ধাপ 17a থেকে rozlibc-র header C++-এর জন্য তৈরি (extern "C"), তাই C++ কোড
+  যেকোনো libc function ডাকতে পারে।
+- Code আর edit-এর স্বাভাবিক C compiler [[tcc]]-ই থাকে।
+- কার্নেল build হয় সাধারণ gcc দিয়ে, চাইলে x86_64-elf cross compiler দিয়ে
+  (toolchain/build-cross.sh: make CROSS=x86_64-elf- kernel) বা TCC দিয়ে;
+  [[kernel-build]] দেখুন।
+[[c-programming]], [[packages]] দেখুন।
+#en-sha c30ad939147c07f3909168d81b21408deb21f741ed37a7afba866bd17161c474

@@ -1,0 +1,17 @@
+# এলোমেলো সংখ্যা - /dev/urandom আর getrandom() (Random numbers)
+কার্নেলে একটা cryptographic এলোমেলো generator আছে (ChaCha20)। চালুর সময় এটাকে
+খাওয়ানো হয় (CPU-তে থাকলে RDRAND/RDSEED), প্রতিটা timer tick-এ CPU-র time stamp
+দিয়ে, আর নেটওয়ার্ক packet-এর সময় দিয়ে।
+
+== ব্যবহার (Use) ==
+  `/dev/urandom` আর `/dev/random`  যত খুশি এলোমেলো বাইট পড়া
+  `getrandom(buf, n, 0)`   system call 318 (#include <sys/random.h>)
+  `getentropy(buf, n)`     একই, সর্বোচ্চ ২৫৬ বাইট
+[[tls]] এখান থেকে তার চাবি নেয়। /dev/urandom-এ লিখলে আপনার বাইট মিশে যায়।
+stdlib.h-এর rand() নিরাপদ নয় - এটা খেলা আর পরীক্ষার জন্য একটা সহজ, আবার
+একই ফল দেওয়া generator।
+
+প্রতিটা চাওয়ার পরে generator নিজের চাবি বদলায়, তাই পরের একটা memory dump থেকে
+আগের আউটপুট বের করা যায় না।
+[[kernel]] দেখুন।
+#en-sha 2ef9b2712810c9e0ee987cd82c7d77e5f3e2bd011ff3922e03d671bcb994fbec

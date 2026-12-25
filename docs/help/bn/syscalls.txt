@@ -1,0 +1,31 @@
+# system call (System calls)
+একটা প্রোগ্রাম কার্নেলের কাছে কিছু চায় `syscall` নির্দেশ দিয়ে: নম্বর rax-এ,
+argument rdi rsi rdx r10 r8 r9-এ, ফল rax-এ (ঋণাত্মক সংখ্যা হলো -errno)।
+বিকল্প হিসেবে `int 0x80`-ও একইভাবে চলে।
+rozOS Linux x86-64-এর নম্বর ব্যবহার করে, যেমন:
+  0 read    1 write    2 open     3 close    4 stat    5 fstat
+  8 lseek   9 mmap    11 munmap  12 brk     16 ioctl  20 writev
+ 32 dup    33 dup2    35 nanosleep 39 getpid 57 fork  59 execve
+ 60 exit   61 wait4   62 kill    63 uname   79 getcwd 80 chdir
+ 83 mkdir  84 rmdir   87 unlink 217 getdents64  228 clock_gettime
+ 41 socket 42 connect 43 accept 44 sendto 45 recvfrom 48 shutdown
+ 46 sendmsg 47 recvmsg 53 socketpair
+ 49 bind   50 listen  54 setsockopt 55 getsockopt   ([[sockets]])
+500 rozos_kmon (শুধু rozOS: [[kmon]] চালু করে)
+169 reboot ([[reboot]])   318 getrandom ([[random]])
+501 rozos_netinfo, 502 rozos_netconfig ([[ifconfig]])
+ধাপ 13:    7 poll   22 pipe   293 pipe2   77 ftruncate ([[pipes]])
+503 rozos_shm_open, 504 rozos_shm_unlink ([[shm]])
+ধাপ 14:   13 rt_sigaction (শুধু SIG_IGN)  109 setpgid  111 getpgrp
+112 setsid  121 getpgid  124 getsid  505 rozos_openpty ([[pty]]);
+socket(AF_UNIX) সাধারণ socket ডাক দিয়ে ([[pty]])
+ধাপ 15a:  82 rename ([[mv]])  165 mount  166 umount2 ([[mount]])
+175 init_module  176 delete_module  506 rozos_modlist ([[modules]])
+507 rozos_mounts ([[mount]])
+ধাপ 15b:  508 rozos_usblist ([[usb]])
+ধাপ 40h:  319 memfd_create  26 msync ([[shm]])
+213 epoll_create  291 epoll_create1  233 epoll_ctl  232 epoll_wait
+281 epoll_pwait  284 eventfd  290 eventfd2 ([[pipes]])
+[[rozlibc]] এগুলোকে সাধারণ C function-এ মোড়ে (write(), fork() ...)।
+একটা প্রোগ্রাম যে প্রতিটা pointer দেয়, ব্যবহারের আগে কার্নেল তা যাচাই করে।
+#en-sha ef07f8396f8e3a228a17e79aa93b7ccec4b0cf72bbfa60c4df9302e401a4a04e

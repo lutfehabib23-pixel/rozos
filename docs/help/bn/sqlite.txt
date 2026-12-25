@@ -1,0 +1,25 @@
+# sqlite - এক ফাইলে একটা SQL database (an SQL database in one file, প্যাকেজ, ধাপ 19g)
+SQLite 3.54 (public domain, sqlite.org) একটা [[rozpkg]] প্যাকেজ হিসেবে:
+  `rozpkg install sqlite`
+  `sqlite3 /home/shop.db`        SQL shell (.help, .tables, .quit)
+  `tcc prog.c -lsqlite3 -o prog`  C থেকে ব্যবহার: #include <sqlite3.h>
+উদাহরণ: `tcc /usr/share/doc/sqlite/example.c -lsqlite3 -o /tmp/s && /tmp/s`
+
+== shell-এ (In the shell) ==
+  CREATE TABLE item(id INTEGER PRIMARY KEY, name TEXT, price REAL);
+  INSERT INTO item(name, price) VALUES('tea', 2.5), ('rice', 4);
+  SELECT name, price FROM item WHERE price > 3;
+  .tables   .schema   .mode column   .headers on   .quit
+প্রতিটা statement ; দিয়ে শেষ হয় - database সাথে সাথে ফাইলে রাখা হয়।
+
+== C-তে (In C) ==
+`cref sqlite3_open` আর তার পরের পাতাগুলো: sqlite3_exec, sqlite3_prepare_v2,
+sqlite3_bind_int, sqlite3_column_int, sqlite3_errmsg।
+ফাইলে <sqlite3.h> থাকলে Code আর edit নিজেই -lsqlite3 যোগ করে।
+
+== rozOS-এর নোট (rozOS notes) ==
+একবারে এক থ্রেডের জন্য build করা (THREADSAFE=0), সাধারণ rollback journal-সহ
+(WAL নেই) আর extension load ছাড়া। Full-text search (FTS5) আর math function আছে।
+প্যাকেজ বানানো: PC-তে ./ports/packages/build-sqlite.sh (tclsh লাগে: sudo apt
+install tcl), তারপর [[packages]]-এর মতো upload করুন।
+#en-sha 8e4fc72435a593efafad73b28dc790995032728df6795aef0399a4e045998c39

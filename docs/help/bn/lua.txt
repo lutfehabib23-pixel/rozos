@@ -1,0 +1,17 @@
+# lua - Lua 5.4 ভাষা (the Lua 5.4 language, ধাপ 16b-1)
+  `lua`                 আলাপের mode: Lua টাইপ করুন, বেরোতে Ctrl+D (বা os.exit())
+  `lua script.lua`      একটা script চালানো        `lua -e "print(2^10)"`
+Lua 5.4.7 (www.lua.org, MIT licence - লেখাটা lua.h-এর শেষে), rozlibc দিয়ে
+build করা: io, os (date, time, execute, getenv), string, math, utf8,
+coroutine আর table চলে। উদাহরণ:
+  `for i = 1, 3 do print(i, os.date("%H:%M:%S")) end`
+== আপনার C প্রোগ্রামের ভেতরে Lua (Lua inside your C program) ==
+library আর header বসানো আছে: lua.h, lualib.h, lauxlib.h, /usr/lib/liblua.a।
+  `tcc -o app app.c -llua -lm`
+  `lua_State *L = luaL_newstate(); luaL_openlibs(L);`
+  `luaL_dostring(L, "print('hello from Lua')");`
+পুরো সোর্স /usr/src/lua-তে - rozOS-এর ভেতরেই আবার build করুন:
+  `cd /usr/src/lua; tcc -DLUA_USE_POSIX -o /tmp/lua onelua.c -lm`
+Lua-তে খেলা: [[luagame]] (`game` module - ছবি, কী, মানচিত্র)।
+[[programs]], [[c-programming]] দেখুন।
+#en-sha 3ed2b1ec577a18b505a96f40fe9ab4ac0be07be7659f57e9768ef9567300dc5d

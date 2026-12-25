@@ -1,0 +1,18 @@
+# /dev/fb0 - pixel হিসেবে পর্দা (the screen as pixels, ধাপ 13)
+  `int fd = open("/dev/fb0", O_RDWR);`
+  `struct rozos_fb_info fi;  ioctl(fd, FBIO_ROZ_GETINFO, &fi);`
+  `uint32_t *px = mmap(NULL, fi.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);`
+  `px[y * (fi.pitch / 4) + x] = 0xFF0000;`    একটা লাল pixel (QEMU: 0xRRGGBB)
+fi-তে আছে width, height, pitch (প্রতি লাইনে বাইট), bpp (32) আর লাল, সবুজ,
+নীল কোথায় বসে (red_shift ...)। Header: <sys/fb.h>।
+
+একটা প্রোগ্রাম /dev/fb0 map করলে লেখার console আঁকা থামায় (shell-এর লেখা রাখা
+হয়)। প্রোগ্রাম শেষ হলে - বা crash করলে - console নিজেই ফিরে আসে। হাতে:
+`ioctl(fd, KDSETMODE, KD_TEXT)` বা KD_GRAPHICS। /dev/fb0-এ read/write/lseek
+কাঁচা বাইটেও চলে।
+
+সহজ পথ হলো [[rozgfx]] (double buffer, আকার, font, ঘটনা)।
+kernel panic সবসময় লেখায় ফেরে। serial আউটপুটে প্রভাব পড়ে না -
+`make run-serial`-এ আপনি লেখা দেখেন, ছবি নয়: গ্রাফিক্সের জন্য `make run` ব্যবহার করুন।
+কার্নেল: kernel/drivers/console/fbdev.c।
+#en-sha a28a539ca14568ff985c6a231dcfab83c57f61e7c7e2ecf06b05d10475cb5042
