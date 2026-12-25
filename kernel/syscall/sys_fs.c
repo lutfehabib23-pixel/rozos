@@ -396,12 +396,13 @@ static int64_t sys_fcntl(struct interrupt_frame *f, uint64_t fd, uint64_t cmd, u
             vfs_close(nfd);
             return -EMFILE;
         }
+        if (nfd >= 0 && (int)cmd == K_F_DUPFD_CLOEXEC) vfs_fd_set_cloexec(nfd, 1);   /* ধাপ ৪০গ */
         return nfd;
     }
     case K_F_GETFD:
-        return 0;
+        return vfs_fd_get_cloexec((int)fd);         /* ধাপ ৪০গ: FD_CLOEXEC = 1 (আগে সবসময় 0) */
     case K_F_SETFD:
-        return 0;                                   /* FD_CLOEXEC এখনো উপেক্ষা */
+        return vfs_fd_set_cloexec((int)fd, (int)(arg & 1));   /* ধাপ ৪০গ: আগে উপেক্ষা */
     case K_F_GETFL:
         return fl;
     case K_F_SETFL:
@@ -448,8 +449,8 @@ static int64_t sys_open(struct interrupt_frame *f, uint64_t upath, uint64_t flag
     if (err < 0) {
         return err;
     }
-    /* O_CLOEXEC (0x80000), O_NOCTTY, O_LARGEFILE ইত্যাদি এখন উপেক্ষা */
-    return vfs_open(path, (int)(flags & (O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY)));
+    /* O_NOCTTY, O_LARGEFILE ইত্যাদি উপেক্ষা; ধাপ ৪০গ: O_CLOEXEC মানা হয় (আগে উপেক্ষা) */
+    return vfs_open(path, (int)(flags & (O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_CLOEXEC)));
 }
 
 static int64_t sys_close(struct interrupt_frame *f, uint64_t fd, uint64_t a2, uint64_t a3,
@@ -486,9 +487,13 @@ static int64_t sys_pipe2(struct interrupt_frame *f, uint64_t ufds, uint64_t flag
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     int fds[2], r;
-    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;   /* O_CLOEXEC এখনো নয় */
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
     r = vfs_pipe(fds);
     if (r < 0) return r;
+    if (flags & O_CLOEXEC) {                        /* ধাপ ৪০গ: pipe2(O_CLOEXEC) */
+        vfs_fd_set_cloexec(fds[0], 1);
+        vfs_fd_set_cloexec(fds[1], 1);
+    }
     if (flags & O_NONBLOCK) {                       /* ধাপ ৩৬ঢ: pipe2(O_NONBLOCK) */
         vfs_fd_setfl(fds[0], O_NONBLOCK);
         vfs_fd_setfl(fds[1], O_NONBLOCK);

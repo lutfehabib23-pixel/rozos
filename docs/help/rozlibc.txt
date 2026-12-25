@@ -18,6 +18,7 @@ Headers are in /usr/include, the library in /usr/lib/libc.a.
   `sys/random.h` getrandom(), getentropy() ([[random]])
   `poll.h`     poll(): wait for several fds at once ([[pipes]])
   `unistd.h`   (phase 13) pipe(), pipe2(), ftruncate()
+  `spawn.h`    (0.40.4) posix_spawn(), posix_spawnp() ([[processes]])
   `sys/mman.h` (phase 13) shm_open(), shm_unlink(), MAP_SHARED ([[shm]])
   `sys/fb.h`   /dev/fb0: FBIO_ROZ_GETINFO, KDSETMODE ([[framebuffer]])
   `rozgfx.h`   the graphics library, link with -lrozgfx ([[rozgfx]])

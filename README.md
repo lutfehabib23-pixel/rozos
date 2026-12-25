@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It includes C and C++ compilers, editors, `make`, a TCP/IP stack with HTTPS, and a package manager, so you can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> Status: hobby / educational OS, under active development (current: **0.40.3-phase40b**).
+> Status: hobby / educational OS, under active development (current: **0.40.4-phase40c**).
 > It runs in QEMU and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk (a 500 GB USB hard disk) with the built-in installer.
 
 ---
@@ -26,7 +26,7 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 | **Web** | **NetSurf** package: a web browser in a window - HTML, CSS, JPEG/PNG/GIF/SVG pictures, forms, cookies, HTTPS with TLS 1.3 (through rozOS's own HTTP library), opens `.html` files from Files; no JavaScript |
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS (Gmail with an App Password, or any server), folders, reading HTML and Bengali mail, reply/forward, attachments (big ones load part by part), multi-select delete, search, unread count in the top panel at start-up |
 | **Multimedia** | **FFmpeg 7.1** package (`ffmpeg`, `ffprobe`, `ffplay` and the libav* C libraries, SSE2-AVX2 assembly) and **rozplay**, a video player (MP4, MKV, WebM, AVI, MOV; H.264, HEVC, VP9, AV1 ...) opened from Files; **SDL 3** with the **SDL2 API** (sdl2-compat, static) so SDL games and apps build unchanged, with **OpenGL 1.x** (TinyGL, on the CPU) for 3D and, since phase 40a, **OpenGL 2+/3.3 core with GLSL shaders** (package `mesa`: Mesa 25.1.7, softpipe, on the CPU, `-lOSMesa`) and gamepads (phase 40b, `sdlgamepad`); sound in rozplay, ffplay and SDL programs; `.srt` subtitles in rozplay |
-| **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthread — exact printf, wchar/UTF-8, locale, iconv, regex, getopt_long, time zones (e.g. Asia/Dhaka; `date` follows the desktop clock's time zone from Settings), full libm, select/readv, `clock_settime`; C++-ready headers; Lua and zlib build unchanged with the in-OS tcc |
+| **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthread — exact printf, wchar/UTF-8, locale, iconv, regex, getopt_long, time zones (e.g. Asia/Dhaka; `date` follows the desktop clock's time zone from Settings), full libm, select/readv, `clock_settime`, `posix_spawn` with a working `FD_CLOEXEC` (phase 40c); C++-ready headers; Lua and zlib build unchanged with the in-OS tcc |
 | **Kernel modules** | `insmod`/`lsmod`/`rmmod`: ELF relocatable `.ko` files (gcc or the in-OS tcc), exported-symbol table, example `/lib/modules/hello.ko` |
 | **Toolchain in the OS** | TinyCC (`tcc`), `make` (pdpmake), **GCC 15.3 / G++ and binutils 2.46** as packages (`rozpkg install binutils gcc`), Lua 5.4 (`lua`, `liblua.a`), zlib (`gzip`/`gunzip`, `libz.a`); a host cross toolchain `x86_64-rozos` can be built with `toolchain/build-rozos-toolchain.sh` |
 | **SDK for Windows and Linux** | a portable compiler kit (phase 37i): GCC 15.3 / G++ + binutils as `x86_64-rozos-gcc` that run on Windows 10/11 (.zip, no installer) or Linux/WSL (.tar.xz), with a sysroot of rozlibc, librozgfx, librozui, librozhttp, librozai, zlib, Lua, BearSSL, SDL3/SDL2, TinyGL and rozwin32; examples, a CMake toolchain file and pkg-config; build on the PC, copy the program to rozOS on a USB stick (`help sdk`, built by `toolchain/build-rozos-sdk.sh`). Since phase 37j the Windows kit also has a compiler for Windows (w64devkit) and SDL3 for Windows: **`rozos-build game.c`** makes `game.exe` to test on Windows right away and `game` for rozOS from the same source (SDL3 + OpenGL 1.x + win32); **`rozos-new NAME`** starts a project (SDL window, `--console` or `--cpp`) that opens in **VS Code** with build tasks (Ctrl+Shift+B) and IntelliSense for rozOS and Windows |
@@ -184,7 +184,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - **Multimedia:** Xbox (XInput) and Bluetooth gamepads, rumble (USB HID gamepads work in SDL since phase 40b); a faster OpenGL (Mesa llvmpipe needs LLVM - OpenGL 2+/3.3 with shaders already works through Mesa softpipe, phase 40a).
 - **Drivers:** more Wi-Fi chips (5 GHz, PCIe cards; USB dongles with the RTL8188EU chip work), testing the 2.5G RTL8125 driver (phase 39c) on real cards and Intel 2.5G (I225/I226), NTFS compressed files (USB hubs work since phase 34a).
 - **Desktop:** Bengali in the terminal and `edit`, more icons (`/usr/share/icons`, see `help icons`).
-- **libc:** `posix_spawn`, per-thread signal masks (shared libraries are done: `/lib/ld-rozos.so`, phase 38s).
+- **libc:** per-thread signal masks (shared libraries are done: `/lib/ld-rozos.so`, phase 38s; `posix_spawn` and a working `FD_CLOEXEC`, phase 40c).
 - **Hardware testing:** boot the ISO on your PC and report what happens (`rozlog` collects the logs onto a USB stick).
 
 **How to contribute**

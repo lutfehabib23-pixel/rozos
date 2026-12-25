@@ -54,7 +54,11 @@ inside rozOS with few or no changes. Everything is in /usr/lib/libc.a;
             strverscmp strchrnul stpncpy mempcpy explicit_bzero
   unistd    pread pwrite fsync sysconf pathconf getpagesize execle
             execvpe getlogin ttyname getpass ...
-  fcntl     fcntl(): F_DUPFD, F_GETFL, record locks (always granted)
+  fcntl     fcntl(): F_DUPFD, F_GETFL, record locks (always granted);
+            FD_CLOEXEC really works since 0.40.4 (F_GETFD/F_SETFD,
+            O_CLOEXEC, F_DUPFD_CLOEXEC, pipe2, SOCK_CLOEXEC)
+  spawn     posix_spawn, posix_spawnp, file actions and attributes
+            (0.40.4; see [[processes]])
   setjmp    _setjmp, sigsetjmp, siglongjmp
 
 == Make your clock local ==

@@ -353,13 +353,17 @@ static int get_unix_path(uint64_t uaddr, uint64_t ulen, char *path)
 static int64_t sys_socket_x(struct interrupt_frame *f, uint64_t domain, uint64_t type, uint64_t proto,
                             uint64_t a4, uint64_t a5, uint64_t a6)
 {
+    int64_t r;
     if (domain == AF_UNIX_K) {
         struct vnode *vn;
-        int r = unix_create((int)type, &vn);
+        int e = unix_create((int)type, &vn);
         (void)proto;
-        return r < 0 ? r : install(vn);
+        r = e < 0 ? e : install(vn);
+    } else {
+        r = sys_socket(f, domain, type, proto, a4, a5, a6);
     }
-    return sys_socket(f, domain, type, proto, a4, a5, a6);
+    if (r >= 0 && (type & 0x80000)) vfs_fd_set_cloexec((int)r, 1);   /* ধাপ ৪০গ: SOCK_CLOEXEC */
+    return r;
 }
 
 static int64_t sys_connect_x(struct interrupt_frame *f, uint64_t fd, uint64_t uaddr, uint64_t len,
@@ -417,9 +421,17 @@ static int64_t sys_accept_x(struct interrupt_frame *f, uint64_t fd, uint64_t uad
             copy_to_user((void *)(uintptr_t)uaddr, &fam, sizeof(fam));
             copy_to_user((void *)(uintptr_t)ulen, &z, sizeof(z));
         }
-        return install(cvn);
+        {
+            int64_t r = install(cvn);
+            if (r >= 0 && (flags & 0x80000)) vfs_fd_set_cloexec((int)r, 1);   /* ধাপ ৪০গ: accept4(SOCK_CLOEXEC) */
+            return r;
+        }
     }
-    return sys_accept(f, fd, uaddr, ulen, flags, a5, a6);
+    {
+        int64_t r = sys_accept(f, fd, uaddr, ulen, flags, a5, a6);
+        if (r >= 0 && (flags & 0x80000)) vfs_fd_set_cloexec((int)r, 1);       /* ধাপ ৪০গ */
+        return r;
+    }
 }
 
 static int64_t sys_sendto_x(struct interrupt_frame *f, uint64_t fd, uint64_t ubuf, uint64_t len,

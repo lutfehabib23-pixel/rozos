@@ -919,6 +919,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     p->space = sp;
     vmm_switch(sp);
     vmm_destroy_space(old, 1);
+    vfs_close_on_exec();                         /* ধাপ ৪০গ: FD_CLOEXEC চিহ্নিত fd বন্ধ (পুরোনো প্রোগ্রাম আর নেই) */
     fcache_sweep();                              /* ধাপ ৩৮প */
     p->brk_start = p->brk_end = img.brk_start;
     p->mmap_next = img.mmap_base;                /* ধাপ ৩৯ঝ: ASLR (আগে USER_MMAP_BASE) */

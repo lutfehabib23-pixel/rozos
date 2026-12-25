@@ -49,6 +49,7 @@ static struct file files[VFS_MAX_FILES];
 
 struct vfs_fdtable {
     struct file *fd[VFS_MAX_FDS];
+    uint64_t cloexec;                        /* ধাপ ৪০গ: FD_CLOEXEC — বিট N = fd N (exec-এ বন্ধ); VFS_MAX_FDS ≤ 64 */
 };
 
 static struct vfs_fdtable kernel_fdt;
@@ -504,6 +505,7 @@ static struct file *fd_set(struct vfs_fdtable *t, int fd, struct file *f)
     uint64_t fl = spin_lock_irqsave(&fd_lock);
     struct file *old = t->fd[fd];
     t->fd[fd] = f;
+    t->cloexec &= ~(1ull << fd);             /* ধাপ ৪০গ: নতুন/বন্ধ ঘর — FD_CLOEXEC নেই (dup2-ও তাই, POSIX) */
     if (f) f->refs++;
     spin_unlock_irqrestore(&fd_lock, fl);
     return old;
@@ -530,6 +532,11 @@ static int install_file(int flags, struct vnode *vn, struct mount *mnt)
             files[i].vn = vn;
             files[i].mnt = mnt;
             t->fd[fd] = &files[i];
+            t->cloexec &= ~(1ull << fd);     /* ধাপ ৪০গ */
+            if (flags & O_CLOEXEC) {         /* ধাপ ৪০গ: open(O_CLOEXEC) ইত্যাদি — description-এ নয়, fd-এ */
+                t->cloexec |= 1ull << fd;
+                files[i].flags = flags & ~O_CLOEXEC;
+            }
             spin_unlock_irqrestore(&fd_lock, fl);
             return fd;
         }
@@ -581,6 +588,7 @@ struct vfs_fdtable *vfs_fdtable_clone(void)
                 t->fd[i]->refs++;
             }
         }
+        t->cloexec = src->cloexec;           /* ধাপ ৪০গ: fork-এ FD_CLOEXEC থাকে */
         spin_unlock_irqrestore(&fd_lock, fl);
     }
     UNLOCK();
@@ -1329,6 +1337,48 @@ int vfs_ftruncate(int fd, uint64_t size)
     else r = vop_truncate(f->vn, size);
     UNLOCK();
     return r;
+}
+
+/* ধাপ ৪০গ: FD_CLOEXEC (fcntl F_GETFD/F_SETFD, O_CLOEXEC, pipe2, SOCK_CLOEXEC, F_DUPFD_CLOEXEC) */
+int vfs_fd_get_cloexec(int fd)
+{
+    struct vfs_fdtable *t;
+    int r;
+    if (fd < 0 || fd >= VFS_MAX_FDS) return -EBADF;
+    LOCK();
+    t = cur_fdt();
+    r = t->fd[fd] ? (int)((t->cloexec >> fd) & 1) : -EBADF;
+    UNLOCK();
+    return r;
+}
+
+int vfs_fd_set_cloexec(int fd, int on)
+{
+    struct vfs_fdtable *t;
+    int r = 0;
+    if (fd < 0 || fd >= VFS_MAX_FDS) return -EBADF;
+    LOCK();
+    t = cur_fdt();
+    if (!t->fd[fd]) r = -EBADF;
+    else if (on) t->cloexec |= 1ull << fd;
+    else t->cloexec &= ~(1ull << fd);
+    UNLOCK();
+    return r;
+}
+
+/* exec-এর ফেরার-পথ-নেই অংশে: FD_CLOEXEC চিহ্নিত সব fd বন্ধ */
+void vfs_close_on_exec(void)
+{
+    struct vfs_fdtable *t;
+    int i;
+    LOCK();
+    t = cur_fdt();
+    for (i = 0; i < VFS_MAX_FDS && t->cloexec; i++)
+        if ((t->cloexec >> i) & 1) {
+            if (t->fd[i]) file_put(fd_set(t, i, NULL));   /* fd_set বিটও মোছে */
+            else t->cloexec &= ~(1ull << i);
+        }
+    UNLOCK();
 }
 
 int vfs_fd_flags(int fd)

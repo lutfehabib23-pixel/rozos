@@ -15,6 +15,7 @@
  * semaphore, barrier, detached, FPU, exit/pthread_exit/execve-এর সাথে থ্রেড। */
 
 #include <sys/joystick.h>                /* ধাপ ৪০খ */
+#include <spawn.h>                       /* ধাপ ৪০গ */
 #include <sys/sysinfo.h>
 #include <sys/statvfs.h>
 #include <stdio.h>
@@ -2771,6 +2772,86 @@ static void test_phase39k_ssp(void)
           "stack protector: libc.a and libc.so have __stack_chk_guard / __stack_chk_fail (tcc and gcc programs link)");
 }
 
+/* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
+static void test_phase40c_spawn(void)
+{
+    int fd, fd2, fd3, p[2], e, st = -1, ok;
+    pid_t pid = -1;
+    char buf[128], a1[8], a2[8], a3[8];
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t at;
+    sigset_t ss;
+    char *probe[] = { "/bin/systest", "--fd-probe", a1, a2, a3, NULL };
+    char *echo_argv[] = { "echo", "spawned-ok", NULL };
+    char *bad_argv[] = { "nope", NULL };
+
+    fd = open("/bin/systest", O_RDONLY | O_CLOEXEC);
+    fd2 = open("/bin/systest", O_RDONLY);
+    check(fd >= 0 && fd2 >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC && fcntl(fd2, F_GETFD) == 0,
+          "cloexec: open(O_CLOEXEC) sets FD_CLOEXEC, a plain open does not");
+    fd3 = dup(fd);
+    ok = fd3 >= 0 && fcntl(fd3, F_GETFD) == 0;
+    if (fd3 >= 0) close(fd3);
+    fd3 = fcntl(fd2, F_DUPFD_CLOEXEC, 20);
+    ok = ok && fd3 >= 20 && fcntl(fd3, F_GETFD) == FD_CLOEXEC && fcntl(fd3, F_SETFD, 0) == 0 && fcntl(fd3, F_GETFD) == 0;
+    check(ok, "cloexec: dup clears it, F_DUPFD_CLOEXEC sets it, F_SETFD changes it");
+    ok = pipe2(p, O_CLOEXEC) == 0 && fcntl(p[0], F_GETFD) == FD_CLOEXEC && fcntl(p[1], F_GETFD) == FD_CLOEXEC;
+    if (ok) { close(p[0]); close(p[1]); }
+    check(ok, "cloexec: pipe2(O_CLOEXEC) marks both ends");
+
+    /* exec: FD_CLOEXEC-এরটা বন্ধ, বাকিগুলো খোলা — posix_spawn দিয়ে /bin/systest --fd-probe */
+    snprintf(a1, sizeof(a1), "%d", fd);
+    snprintf(a2, sizeof(a2), "%d", fd2);
+    snprintf(a3, sizeof(a3), "%d", fd3);
+    fcntl(fd3, F_SETFD, FD_CLOEXEC);
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 1, "/tmp/spawn-out.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    e = posix_spawn(&pid, "/bin/systest", &fa, NULL, probe, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    ok = e == 0 && pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    memset(buf, 0, sizeof(buf));
+    {
+        int r = open("/tmp/spawn-out.txt", O_RDONLY);
+        if (r >= 0) { if (read(r, buf, sizeof(buf) - 1) < 0) buf[0] = 0; close(r); }
+    }
+    snprintf(a1, sizeof(a1), "%d:0", fd);
+    snprintf(a2, sizeof(a2), "%d:1", fd2);
+    snprintf(a3, sizeof(a3), "%d:0", fd3);
+    check(ok && strstr(buf, a1) && strstr(buf, a2) && strstr(buf, a3),
+          "cloexec: exec closes FD_CLOEXEC files and keeps the others (posix_spawn + addopen to stdout)");
+    close(fd); close(fd2); close(fd3);
+
+    /* posix_spawnp: PATH-এ খোঁজা, dup2 দিয়ে pipe-এ লেখা */
+    ok = 0;
+    if (pipe(p) == 0) {
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, p[1], 1);
+        posix_spawn_file_actions_addclose(&fa, p[0]);
+        posix_spawnattr_init(&at);
+        sigemptyset(&ss);
+        posix_spawnattr_setsigmask(&at, &ss);
+        posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP);
+        e = posix_spawnp(&pid, "echo", &fa, &at, echo_argv, environ);
+        posix_spawn_file_actions_destroy(&fa);
+        posix_spawnattr_destroy(&at);
+        close(p[1]);
+        memset(buf, 0, sizeof(buf));
+        if (e == 0) {
+            int got = 0, r;
+            while ((r = (int)read(p[0], buf + got, sizeof(buf) - 1 - (size_t)got)) > 0) got += r;
+            ok = waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && strstr(buf, "spawned-ok") != NULL;
+        }
+        close(p[0]);
+    }
+    check(ok, "posix_spawnp: finds echo in PATH, its output through adddup2 into a pipe");
+    pid = -1;
+    e = posix_spawn(&pid, "/no/such/program", NULL, NULL, bad_argv, environ);
+    ok = e == ENOENT && pid == -1;
+    e = posix_spawnp(&pid, "no-such-program-40c", NULL, NULL, bad_argv, environ);
+    check(ok && e == ENOENT && pid == -1 && waitpid(-1, &st, WNOHANG) <= 0,
+          "posix_spawn: a missing program returns ENOENT, no pid, no zombie left");
+}
+
 /* ধাপ ৪০খ: গেমপ্যাড — /dev/js0..3 আছে, ঠিক গঠন; jstest আর help আছে (যন্ত্র লাগানো না থাকলে connected 0) */
 static void test_phase40b_joy(void)
 {
@@ -2959,6 +3040,7 @@ static void test_phase39k_ssp(void);
 static void test_phase39l_fw(void);
 static void test_phase40a_mesa(void);
 static void test_phase40b_joy(void);
+static void test_phase40c_spawn(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -3221,6 +3303,15 @@ int main(int argc, char **argv)
         smash_probe(64);
         return 0;                                     /* এখানে আসার কথা নয় */
     }
+    if (argc > 1 && !strcmp(argv[1], "--fd-probe")) {   /* ধাপ ৪০গ: কোন fd খোলা — "N:1" খোলা, "N:0" বন্ধ */
+        int i;
+        for (i = 2; i < argc; i++) {
+            int fd = atoi(argv[i]);
+            printf("%d:%d ", fd, fcntl(fd, F_GETFD) >= 0);
+        }
+        printf("\n");
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "--aslr-probe")) {   /* ধাপ ৩৯ঝ: test_phase39i_aslr নিজেকে চালায় */
         int local = 0;
         void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -3480,6 +3571,7 @@ static void test_phase38s(void)
     test_phase39l_fw();                          /* ধাপ ৩৯ঠ: ফায়ারওয়াল */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
+    test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

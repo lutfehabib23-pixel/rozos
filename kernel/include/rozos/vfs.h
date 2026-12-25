@@ -31,6 +31,7 @@
 #define O_TRUNC     0x0200
 #define O_APPEND    0x0400
 #define O_NONBLOCK  0x0800      /* ধাপ ৩৬ঢ: pipe/socket/ডিভাইস-এ অপেক্ষা নয় (libc-র একই মান) */
+#define O_CLOEXEC   0x80000     /* ধাপ ৪০গ: exec-এ বন্ধ (fd-এর চিহ্ন, description-এর নয়; libc-র একই মান) */
 #define O_DIRECTORY 0x10000
 
 #define SEEK_SET 0
@@ -214,6 +215,10 @@ int ext2_bmap(struct vnode *vn, uint64_t lblock, struct block_device **disk, uin
 void ext2_mark_clean_all(void);             /* ধাপ ৩৭প: restart/poweroff-এর আগে (fs/ext2.c) */
 /* ধাপ ১৩: fd-এর খোলার ফ্ল্যাগ (O_ACCMODE ইত্যাদি) — না থাকলে -EBADF */
 int  vfs_fd_flags(int fd);
+/* ধাপ ৪০গ: FD_CLOEXEC */
+int  vfs_fd_get_cloexec(int fd);
+int  vfs_fd_set_cloexec(int fd, int on);
+void vfs_close_on_exec(void);
 /* ধাপ ৩৬ঢ: F_SETFL — O_NONBLOCK আর O_APPEND বদলায় (খোলার মোড একই থাকে); socket-কেও জানায় */
 int  vfs_fd_setfl(int fd, int flags);
 /* ধাপ ১৩: pipe — fds[0] পড়ার মুখ, fds[1] লেখার মুখ (kernel/fs/pipe.c) */
