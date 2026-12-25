@@ -30,6 +30,7 @@
 #define PTE_SHARED   (1ULL << 9)     /* ধাপ ১৩: সফটওয়্যার বিট — VMM_SHARED */
 #define PTE_COW      (1ULL << 10)    /* ধাপ ৩৪ঙ-৬: fork-এ ভাগ হওয়া নিজস্ব ফ্রেম (গণনা cow_cnt-এ) */
 #define PTE_COWW     (1ULL << 11)    /* ধাপ ৩৪ঙ-৬: আসলে লেখা যায় — লিখলে কপি */
+#define PTE_NOWR     (1ULL << 52)    /* ধাপ ৪০জ: VMM_NOWR */
 
 /* ---------- ধাপ ৩৪ঙ-৬: COW-এর গণনা ----------
  * ফ্রেম-প্রতি এক বাইট: কয়টা PTE (সব প্রসেস মিলে) এই ফ্রেমে PTE_COW দিয়ে আছে। 0 = হিসাবের বাইরে (একজনেরই)।
@@ -164,6 +165,7 @@ static uint64_t pte_flags(uint32_t flags, int huge)
         f |= PTE_PWT | (huge ? PTE_PAT_HUGE : PTE_PAT_4K);   /* PAT index 5 = WC (Limine-এর PAT) */
     }
     if (flags & VMM_SHARED) f |= PTE_SHARED;
+    if (flags & VMM_NOWR)   f |= PTE_NOWR;       /* ধাপ ৪০জ */
     if (flags & VMM_COW) {                        /* ধাপ ৩৪ঙ-৬: সবসময় শুধু-পড়া; লেখার অনুমতি COWW-এ */
         f |= PTE_COW;
         if (flags & (VMM_WRITE | VMM_COWW)) f |= PTE_COWW;
@@ -611,6 +613,7 @@ int vmm_query(struct vmm_space *sp, uint64_t virt, uint64_t *phys, uint32_t *fla
     if (e & PTE_USER)     f |= VMM_USER;
     if (!(e & PTE_NX))    f |= VMM_EXEC;
     if (e & PTE_SHARED)   f |= VMM_SHARED;              /* ধাপ ১৩ */
+    if (e & PTE_NOWR)     f |= VMM_NOWR;                /* ধাপ ৪০জ */
     if (e & PTE_COW)      f |= VMM_COW;                 /* ধাপ ৩৪ঙ-৬ (VMM_WRITE নয় — PTE শুধু-পড়া) */
     if (e & PTE_COWW)     f |= VMM_COWW;
     if ((e & PTE_PCD) && (e & PTE_PWT)) f |= VMM_NOCACHE;
@@ -649,6 +652,7 @@ int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src)
                         /* ধাপ ১৩: ভাগ করা পেজ — একই ফ্রেম, একই ফ্ল্যাগ (WC সহ) */
                         uint32_t sf = VMM_USER | VMM_SHARED;
                         if (e & PTE_WRITABLE) sf |= VMM_WRITE;
+                        if (e & PTE_NOWR)     sf |= VMM_NOWR;   /* ধাপ ৪০জ */
                         if (!(e & PTE_NX))    sf |= VMM_EXEC;
                         if ((e & PTE_PCD) && (e & PTE_PWT)) sf |= VMM_NOCACHE;
                         else if ((e & PTE_PWT) && (e & PTE_PAT_4K)) sf |= VMM_WC;
@@ -717,6 +721,7 @@ static uint32_t flags_of_pte(uint64_t e)
     if ((e & PTE_PCD) && (e & PTE_PWT)) f |= VMM_NOCACHE;
     else if ((e & PTE_PWT) && (e & PTE_PAT_4K)) f |= VMM_WC;
     if (e & PTE_COWW)     f |= VMM_COWW;
+    if (e & PTE_NOWR)     f |= VMM_NOWR;                /* ধাপ ৪০জ */
     return f;
 }
 

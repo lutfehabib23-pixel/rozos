@@ -84,6 +84,9 @@ struct thread {
     uint64_t sigpending;                 /* শুধু এই থ্রেডের অপেক্ষমাণ (বিট n-1) */
     int tsig_code[64];                   /* তার siginfo.si_code (NSIG_ROZ = 64) */
     int tsig_sender[64];                 /* তার siginfo.si_pid */
+    /* ধাপ ৪০জ: sigaltstack থ্রেডের (আগে প্রসেসের — দুই থ্রেড একই স্ট্যাকে handler চালাতে পারত); size 0 = নেই।
+     * নতুন থ্রেড শুরু হয় ছাড়া, fork-এর সন্তান ডাকা থ্রেডেরটা পায় */
+    uint64_t altstack_sp, altstack_size;
     uint64_t fault_addr;                 /* এই থ্রেডের ফল্টের ঠিকানা (SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGTRAP) */
 };
 

@@ -516,6 +516,62 @@ struct hostent *gethostbyname(const char *name)
     return &he;
 }
 
+/* ---------- ধাপ ৪০জ: getservbyname / getservbyport ---------- */
+
+static const struct { const char *name, *alias; unsigned short port; char tcp, udp; } services[] = {
+    { "echo", NULL, 7, 1, 1 },          { "discard", "sink", 9, 1, 1 },     { "daytime", NULL, 13, 1, 1 },
+    { "chargen", "ttytst", 19, 1, 1 },  { "ftp-data", NULL, 20, 1, 0 },     { "ftp", NULL, 21, 1, 0 },
+    { "ssh", NULL, 22, 1, 0 },          { "telnet", NULL, 23, 1, 0 },       { "smtp", "mail", 25, 1, 0 },
+    { "time", "timserver", 37, 1, 1 },  { "domain", NULL, 53, 1, 1 },       { "bootps", NULL, 67, 0, 1 },
+    { "bootpc", NULL, 68, 0, 1 },       { "tftp", NULL, 69, 0, 1 },         { "gopher", NULL, 70, 1, 0 },
+    { "finger", NULL, 79, 1, 0 },       { "http", "www", 80, 1, 0 },        { "kerberos", "kerberos5", 88, 1, 1 },
+    { "pop3", "pop-3", 110, 1, 0 },     { "sunrpc", "portmapper", 111, 1, 1 }, { "nntp", "readnews", 119, 1, 0 },
+    { "ntp", NULL, 123, 0, 1 },         { "netbios-ns", NULL, 137, 0, 1 },  { "netbios-dgm", NULL, 138, 0, 1 },
+    { "netbios-ssn", NULL, 139, 1, 0 }, { "imap2", "imap", 143, 1, 0 },     { "snmp", NULL, 161, 1, 1 },
+    { "snmp-trap", "snmptrap", 162, 1, 1 }, { "irc", NULL, 194, 1, 1 },     { "ldap", NULL, 389, 1, 1 },
+    { "https", NULL, 443, 1, 1 },       { "microsoft-ds", NULL, 445, 1, 1 }, { "submissions", "smtps", 465, 1, 0 },
+    { "syslog", NULL, 514, 0, 1 },      { "printer", "spooler", 515, 1, 0 }, { "dhcpv6-client", NULL, 546, 0, 1 },
+    { "dhcpv6-server", NULL, 547, 0, 1 }, { "submission", NULL, 587, 1, 0 }, { "ipp", NULL, 631, 1, 0 },
+    { "ldaps", NULL, 636, 1, 1 },       { "rsync", NULL, 873, 1, 0 },       { "ftps", NULL, 990, 1, 0 },
+    { "imaps", NULL, 993, 1, 0 },       { "pop3s", NULL, 995, 1, 0 },       { "socks", NULL, 1080, 1, 0 },
+    { "nfs", NULL, 2049, 1, 1 },        { "mysql", NULL, 3306, 1, 0 },      { "postgresql", "postgres", 5432, 1, 0 },
+    { "mdns", NULL, 5353, 0, 1 },       { "x11", "x11-0", 6000, 1, 0 },     { "http-alt", "webcache", 8080, 1, 0 },
+};
+
+/* name NULL হলে port দিয়ে (হোস্টের বাইট-ক্রমে) */
+static struct servent *find_service(const char *name, int port, const char *proto)
+{
+    static struct servent se;
+    static char *aliases[2];
+    size_t i;
+    int tcp = !proto || !strcmp(proto, "tcp"), udp = !proto || !strcmp(proto, "udp");
+    for (i = 0; i < sizeof(services) / sizeof(services[0]); i++) {
+        if (!((tcp && services[i].tcp) || (udp && services[i].udp))) continue;
+        if (name ? strcmp(name, services[i].name) && (!services[i].alias || strcmp(name, services[i].alias))
+                 : port != services[i].port) continue;
+        aliases[0] = (char *)(uintptr_t)services[i].alias;
+        se.s_name = (char *)(uintptr_t)services[i].name;
+        se.s_aliases = aliases;
+        se.s_port = htons(services[i].port);
+        se.s_proto = tcp && services[i].tcp ? "tcp" : "udp";
+        return &se;
+    }
+    return NULL;
+}
+
+struct servent *getservbyname(const char *name, const char *proto) { return find_service(name, 0, proto); }
+struct servent *getservbyport(int port, const char *proto) { return find_service(NULL, ntohs((uint16_t)port), proto); }
+
+/* নাম → পোর্ট; -1 = জানা নেই (getaddrinfo — থ্রেডে নিরাপদ, স্থির জায়গা ছোঁয় না) */
+static int service_port(const char *name)
+{
+    size_t i;
+    for (i = 0; i < sizeof(services) / sizeof(services[0]); i++) {
+        if (!strcmp(name, services[i].name) || (services[i].alias && !strcmp(name, services[i].alias))) return services[i].port;
+    }
+    return -1;
+}
+
 /* ধাপ ৩৭থ: AF_INET6 ও AF_UNSPEC-এ IPv6। AF_UNSPEC-এ আগের মতোই আগে IPv4 — নামের IPv4 না থাকলে (NONAME) তবেই
  * AAAA (এতে পুরোনো প্রোগ্রামের আচরণ আর গতি বদলায় না)। সংখ্যার IPv6 ("::1", "fe80::1%eth0") সরাসরি।
  * আগে: hints-এ AF_INET ছাড়া কিছু হলে EAI_FAMILY। */
@@ -536,10 +592,8 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
         char *end;
         port = strtol(service, &end, 10);
         if (*end) {
-            if (!strcmp(service, "http")) port = 80;
-            else if (!strcmp(service, "https")) port = 443;
-            else if (!strcmp(service, "domain")) port = 53;
-            else return EAI_SERVICE;
+            port = service_port(service);        /* ধাপ ৪০জ: আগে শুধু http, https, domain */
+            if (port < 0) return EAI_SERVICE;
         }
     }
     if (node) {

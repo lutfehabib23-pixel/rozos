@@ -23,5 +23,8 @@ phase 15a: 82 rename ([[mv]])  165 mount  166 umount2 ([[mount]])
 175 init_module  176 delete_module  506 rozos_modlist ([[modules]])
 507 rozos_mounts ([[mount]])
 phase 15b: 508 rozos_usblist ([[usb]])
+phase 40h: 319 memfd_create  26 msync ([[shm]])
+213 epoll_create  291 epoll_create1  233 epoll_ctl  232 epoll_wait
+281 epoll_pwait  284 eventfd  290 eventfd2 ([[pipes]])
 [[rozlibc]] wraps these in normal C functions (write(), fork() ...).
 The kernel checks every pointer a program passes before using it.

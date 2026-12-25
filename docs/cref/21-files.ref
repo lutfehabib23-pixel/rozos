@@ -398,12 +398,13 @@ int main(void)
 @end
 
 @entry mmap
-@also munmap mprotect MAP_ANONYMOUS MAP_PRIVATE MAP_SHARED PROT_READ PROT_WRITE MAP_FAILED
+@also munmap mprotect msync MAP_ANONYMOUS MAP_PRIVATE MAP_SHARED PROT_READ PROT_WRITE MAP_FAILED MS_SYNC MS_ASYNC
 @header sys/mman.h
 @syntax void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset);
 @syntax int munmap(void *addr, size_t len);
 @syntax int mprotect(void *addr, size_t len, int prot);
-@summary Map memory pages: plain memory, a copy of a file, or shared memory.
+@syntax int msync(void *addr, size_t len, int flags);
+@summary Map memory pages: plain memory, a file, or shared memory.
 @desc
 prot: PROT_READ | PROT_WRITE (| PROT_EXEC), or PROT_NONE.
 flags in rozOS:
@@ -412,11 +413,20 @@ flags in rozOS:
   MAP_PRIVATE with a file       a private copy of the file (changes are
                                 not written back)
   MAP_SHARED with shm_open/fb0  shared memory, the frame buffer
-MAP_SHARED of an ordinary file is not supported (ENODEV). Lengths are
-rounded up to whole 4 KiB pages. mprotect changes the protection later.
+  MAP_SHARED with a file        the file itself: everyone who maps it, and
+                                read and write, see the same bytes
+Lengths are rounded up to whole 4 KiB pages. mprotect changes the
+protection later.
+Changes in a MAP_SHARED file reach the disk at msync(MS_SYNC), fsync,
+sync, and when the last program lets the mapping go (munmap or exit), not
+before: call msync when the data must survive a power cut. The whole
+mapped part is read into memory at once, so only the first 1 GiB of a
+file can be mapped this way. Bytes after the end of the file read as 0
+and are not saved; use ftruncate first to make the file bigger.
+PROT_WRITE needs a descriptor opened with O_RDWR (else EACCES).
 @returns
-The address, or MAP_FAILED (not NULL!). munmap/mprotect: 0 or -1.
-@see malloc shm_open fork
+The address, or MAP_FAILED (not NULL!). munmap/mprotect/msync: 0 or -1.
+@see malloc shm_open memfd_create fork fsync
 @example
 #include <stdio.h>
 #include <unistd.h>
@@ -439,6 +449,54 @@ int main(void)
 }
 @end
 
+@entry memfd_create
+@also MFD_CLOEXEC MFD_ALLOW_SEALING F_ADD_SEALS F_GET_SEALS F_SEAL_SEAL F_SEAL_SHRINK F_SEAL_GROW F_SEAL_WRITE F_SEAL_FUTURE_WRITE
+@header sys/mman.h fcntl.h
+@syntax int memfd_create(const char *name, unsigned int flags);
+@summary A file that lives only in memory and has no name on disk.
+@desc
+Works like a file: read, write, lseek, ftruncate, fstat, and mmap with
+MAP_SHARED. It disappears when the last descriptor and mapping are gone.
+Give it to another process with fork or with sendmsg (SCM_RIGHTS); both
+then see the same bytes. name is only for people reading; it need not be
+different each time. flags: MFD_CLOEXEC, and MFD_ALLOW_SEALING to allow
+  fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE)
+which forbids those changes for good, so the receiver can trust the size
+and the contents. F_SEAL_WRITE gives EBUSY while a writable MAP_SHARED
+mapping exists. The largest size is 256 MiB.
+@returns
+A descriptor, or -1.
+@see mmap shm_open sendmsg ftruncate
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    char *p;
+    int fd = memfd_create("picture", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) { perror("memfd_create"); return 1; }
+    ftruncate(fd, 4096);
+    if (fork() == 0) {                    /* the child fills it */
+        p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED) _exit(1);
+        strcpy(p, "drawn by the child");
+        _exit(0);
+    }
+    wait(NULL);
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) < 0) perror("seal");
+    p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) { perror("mmap"); return 1; }
+    printf("%s\n", p);
+    if (write(fd, "x", 1) < 0) perror("write after sealing");
+    return 0;
+}
+@end
+
 @entry shm_open
 @also shm_unlink
 @header sys/mman.h
@@ -452,7 +510,7 @@ opens the same name sees the same bytes - rozwm and its windows share
 their pictures this way. shm_unlink removes the name.
 @returns
 A descriptor, or -1. shm_unlink: 0 or -1.
-@see mmap ftruncate
+@see mmap memfd_create ftruncate
 @check compile
 @example
 #include <stdio.h>

@@ -103,6 +103,10 @@ struct vnode {
     uint32_t flags;              /* ধাপ ১৯ছ: VN_IMMUTABLE ইত্যাদি (ফাইলসিস্টেম ভরে) */
     uint64_t atime;              /* ধাপ ৩৮ছ: শেষ পড়া (UNIX সময়); 0 = অজানা (তখন mtime দেখানো হয়) */
     uint64_t btime;              /* ধাপ ৩৮ছ: তৈরির সময় (birth); 0 = অজানা (পুরনো ext2 ডিস্ক) */
+    void *fmap;                  /* ধাপ ৪০জ: MAP_SHARED ম্যাপ থাকলে তার বস্তু (mm/shm.c); vfs_lock ধরে */
+    /* ধাপ ৪০জ: epoll-এর EPOLLET — বাড়ে যখন নতুন ডেটা আসে (rseq) / নতুন জায়গা হয় (wseq), বা ব্যবহারকারী
+     * EAGAIN/ছোট পড়া-লেখা পায়। শুধু "বদলেছে কিনা" দেখা হয় */
+    volatile uint32_t rseq, wseq;
 };
 
 struct vfs_dirent {
@@ -208,6 +212,20 @@ struct file;
 struct file *vfs_file_get(int fd);
 int  vfs_file_install(struct file *f, int cloexec);
 void vfs_file_drop(struct file *f);
+/* ধাপ ৪০জ: epoll (fs/epoll.c) — এগুলো vfs_lock নেয় না (বড় ফাইল লেখার সময়ও epoll_wait আটকায় না) */
+struct file *vfs_file_grab(int fd);              /* vfs_file_get-এর মতো, vfs_lock ছাড়া */
+int  vfs_file_tryref(struct file *f);            /* ref বাড়ানো; বন্ধ হচ্ছে এমন হলে 0 */
+int  vfs_file_poll(struct file *f, int events);  /* VFS_POLL* (ref ধরে ডাকা) */
+struct vnode *vfs_file_vnode(struct file *f);
+void vfs_file_watch(struct file *f, int delta);  /* কয়টা epoll-এ আছে — শেষ বন্ধে epoll_file_gone(f) */
+void epoll_file_gone(struct file *f);
+int  epoll_create_fd(int flags);                 /* fd বা -ERRNO; flags: O_CLOEXEC */
+struct epoll_ev { uint32_t events, data[2]; };   /* Linux x86-64-এর packed epoll_event (১২ বাইট) */
+int  epoll_ctl_fd(int epfd, int op, int fd, const struct epoll_ev *ev);
+int  epoll_wait_fd(int epfd, struct epoll_ev *out, int max, int64_t tmo_ms);
+int  eventfd_create_fd(uint32_t init, int flags);   /* fs/eventfd.c; flags: O_CLOEXEC, O_NONBLOCK, 1 = EFD_SEMAPHORE */
+int  eventfd_is_vnode(const struct vnode *vn);
+void eventfd_set_nonblock(struct vnode *vn, int on);
 /* ধাপ ৩৮প: vfs_lock নিজে ধরা/ছাড়া (fcache.c: ক্রম vfs_lock → fcache) */
 void vfs_lock_hold(void);
 void vfs_lock_drop(void);

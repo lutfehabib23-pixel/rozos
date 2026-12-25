@@ -75,6 +75,7 @@ static int quiet_syscall(uint64_t nr)
     case 79: case 96: case 99: case 102: case 110:    /* getcwd gettimeofday sysinfo getuid getppid */
     case 186: case 201: case 204: case 228: case 230: /* gettid time sched_getaffinity clock_gettime clock_nanosleep */
     case 270: case 271: case 309: case 318:           /* pselect6 ppoll getcpu getrandom */
+    case 232: case 281:                               /* ধাপ ৪০জ: epoll_wait epoll_pwait */
     case 509: case 511: case 512:                     /* proclist kcmd sysstat */
         return 1;
     }
@@ -242,11 +243,13 @@ void syscall_init(void)
         /* ৩৪ঙ-৫: socket — socket 41, connect 42, accept 43, sendto 44, recvfrom 45, shutdown 48, bind 49,
          * listen 50, getsockname 51, getpeername 52, setsockopt 54, getsockopt 55, accept4 288;
          * ৪০ছ: sendmsg 46, recvmsg 47, socketpair 53
-         * (lwIP: net_lock; Unix socket: unix_lock) */
+         * (lwIP: net_lock; Unix socket: unix_lock)
+         * ৪০জ: epoll_create 213/291, epoll_wait 232, epoll_ctl 233, epoll_pwait 281, eventfd 284/290 (নিজের lock) */
         static const unsigned free_nr[] = { 0, 1, 24, 35, 39, 110, 186, 202, 228, 309, 318, 9, 10, 11, 12, 7, 23,
                                             2, 3, 4, 5, 8, 17, 18, 19, 20, 32, 33, 72, 74, 75, 76, 79, 80, 82,
                                             83, 84, 87, 217,
-                                            41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 54, 55, 288, 46, 47, 53 };
+                                            41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 54, 55, 288, 46, 47, 53,
+                                            213, 232, 233, 281, 284, 290, 291 };
         unsigned i;
         for (i = 0; i < sizeof(free_nr) / sizeof(free_nr[0]); i++) syscall_set_nobkl(free_nr[i]);
     }

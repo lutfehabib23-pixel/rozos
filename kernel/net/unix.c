@@ -306,6 +306,7 @@ int unix_connect(struct vnode *vn, const char *path)
     s->state = a->state = US_CONNECTED;
     strcpy(a->path, l->path);
     l->pending[l->npending++] = a;
+    atomic_inc32(&l->vn.rseq);                   /* ধাপ ৪০জ: EPOLLET */
     spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
 }
@@ -376,6 +377,7 @@ int64_t unix_recv_scm(struct vnode *vn, void *buf, size_t len, int dontwait, int
                 p->head = head;
                 p->count -= n;
                 p->rpos += n;
+                if (s->peer) atomic_inc32(&s->peer->vn.wseq);   /* ধাপ ৪০জ: EPOLLET — অপর পক্ষে জায়গা হলো */
                 if (m) {
                     scm_pop(p);
                     if (scm) {
@@ -448,6 +450,7 @@ int64_t unix_send_scm(struct vnode *vn, const void *buf, size_t len, int dontwai
             p->count += chunk;
             done += chunk;
         }
+        if (s->peer) atomic_inc32(&s->peer->vn.rseq);   /* ধাপ ৪০জ: EPOLLET */
         if (done == len) {
             spin_unlock_irqrestore(&unix_lock, fl);
             return (int64_t)done;

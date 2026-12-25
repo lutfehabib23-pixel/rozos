@@ -23,6 +23,21 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off);
 int   munmap(void *addr, size_t len);
 int   mprotect(void *addr, size_t len, int prot);
 
+/* ধাপ ৪০জ: সাধারণ ফাইলের MAP_SHARED — ম্যাপে লেখা ফাইলে যায়, অন্য প্রসেসও দেখে, read()/write()-এর সাথে মেলে।
+ * ফাইলে লেখা হয় msync, fsync, sync-এ, আর শেষ munmap/exit-এ। */
+#define MS_ASYNC      1
+#define MS_INVALIDATE 2
+#define MS_SYNC       4
+int   msync(void *addr, size_t len, int flags);
+
+/* ধাপ ৪০জ: নামহীন মেমোরি-ফাইল; fd SCM_RIGHTS দিয়ে অন্য প্রসেসে পাঠিয়ে দুজনে MAP_SHARED করা যায়।
+ * সিল: <fcntl.h>-এর F_ADD_SEALS (MFD_ALLOW_SEALING দিলে) */
+#define MFD_CLOEXEC       0x0001U
+#define MFD_ALLOW_SEALING 0x0002U
+#define MFD_NOEXEC_SEAL   0x0008U
+#define MFD_EXEC          0x0010U
+int   memfd_create(const char *name, unsigned int flags);
+
 /* ধাপ ১৩: shared memory — দুই প্রসেস একই মেমোরি দেখে
  *   int fd = shm_open("/mybuf", O_CREAT | O_RDWR, 0600);
  *   ftruncate(fd, 4096);

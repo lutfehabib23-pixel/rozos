@@ -50,5 +50,8 @@
   40g) 256 descriptors per process (poll, select, close-on-exec above
       64), 600 open files at once; socketpair, sendmsg/recvmsg and
       passing descriptors with SCM_RIGHTS ([[sockets]]).
+  40h) memfd (seals, two processes), MAP_SHARED of ordinary files on
+      tmpfs and ext2 ([[shm]]), eventfd, epoll ([[pipes]]),
+      getservbyname, one sigaltstack per thread.
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

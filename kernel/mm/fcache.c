@@ -137,6 +137,10 @@ int fcache_map(int fd, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t
         vnode_unref(vn);
         return -EINVAL;
     }
+    if (vn->fmap) {                              /* ধাপ ৪০জ: MAP_SHARED ম্যাপে লেখা ফাইলে না গিয়ে থাকতে পারে — ক্যাশ নয়, পড়া */
+        vnode_unref(vn);
+        return -EINVAL;
+    }
     vfs_lock_hold();                             /* ক্রম: vfs_lock → fc_lock (লেখা vfs_lock ধরে মোছে) */
     kmutex_lock(&fc_lock);
     sweep_locked();

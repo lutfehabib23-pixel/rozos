@@ -26,6 +26,7 @@
 #include <rozos/fbdev.h>
 #include <rozos/random.h>
 #include <arch/x86_64/cpu.h>
+#include <rozos/shm.h>
 #include <rozos/fcache.h>    /* ধাপ ৩৮প */
 #include <rozos/hda.h>       /* ধাপ ৩৯ঘ */
 #include <arch/x86_64/gdt.h>
@@ -703,7 +704,7 @@ int64_t proc_fork(struct interrupt_frame *frame)
     child->nice_auto = parent->nice_auto;
     child->sid = parent->sid;
     child->sigignore = parent->sigignore;
-    proc_signal_fork(child, parent);         /* ধাপ ১৬খ-১: handler, mask, বিকল্প স্ট্যাক */
+    proc_signal_fork(child, parent);         /* ধাপ ১৬খ-১: handler, mask */
     child->space = vmm_create_space();
     child->fdt = vfs_fdtable_clone();
     kmutex_lock(&parent->mm_lock);           /* ধাপ ৩৪ঙ-৩খ: অন্য থ্রেড BKL ছাড়া munmap করতে পারে */
@@ -733,6 +734,8 @@ int64_t proc_fork(struct interrupt_frame *frame)
     t->fs_base = sched_current()->fs_base;
     t->utid = child->pid;                        /* ধাপ ১৬খ-২: সন্তানে শুধু ডাকা থ্রেডটা */
     t->sigmask = sched_current()->sigmask;       /* ধাপ ৪০ঘ: POSIX — সন্তান ডাকা থ্রেডের mask পায় (অপেক্ষমাণ নয়) */
+    t->altstack_sp = sched_current()->altstack_sp;   /* ধাপ ৪০জ: বিকল্প স্ট্যাক ডাকা থ্রেডের */
+    t->altstack_size = sched_current()->altstack_size;
     child->nthreads = 1;
     child->thread = t;
     sched_start_thread(t);
@@ -923,6 +926,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     vmm_destroy_space(old, 1);
     vfs_close_on_exec();                         /* ধাপ ৪০গ: FD_CLOEXEC চিহ্নিত fd বন্ধ (পুরোনো প্রোগ্রাম আর নেই) */
     fcache_sweep();                              /* ধাপ ৩৮প */
+    shm_file_sweep();                            /* ধাপ ৪০জ: ফাইলের MAP_SHARED ম্যাপে লেখা ফাইলে */
     p->brk_start = p->brk_end = img.brk_start;
     p->mmap_next = img.mmap_base;                /* ধাপ ৩৯ঝ: ASLR (আগে USER_MMAP_BASE) */
     p->stack_top = img.stack_top;
@@ -999,6 +1003,7 @@ void proc_exit(int code, int sig)
     vmm_destroy_space(p->space, 1);
     p->space = NULL;
     fcache_sweep();                              /* ধাপ ৩৮প: কেউ আর না দেখা ফাইলের পাতা মুক্ত */
+    shm_file_sweep();                            /* ধাপ ৪০জ: মা wait4 থেকে ফেরার আগেই ফাইলে */
     fbdev_proc_exit(p->pid);             /* ধাপ ১৩: গ্রাফিক্স প্রোগ্রাম শেষ → টেক্সট কনসোল */
     hda_proc_exit(p->pid);               /* ধাপ ৩৯ঘ: তার শব্দ-stream (জমা শব্দ বাজা শেষে খালি) */
 

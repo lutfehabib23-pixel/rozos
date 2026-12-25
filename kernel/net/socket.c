@@ -23,6 +23,7 @@
 #include <rozos/heap.h>
 #include <rozos/errno.h>
 #include <rozos/string.h>
+#include <rozos/spinlock.h>
 #include <arch/x86_64/cpu.h>
 
 #include "lwip/tcp.h"
@@ -136,6 +137,10 @@ static int lwip_err(err_t e)
 
 static void wake(struct sock *s)
 {
+    if (s) {                                     /* ধাপ ৪০জ: EPOLLET — নতুন ডেটা/সংযোগ, বা পাঠানো পৌঁছে জায়গা */
+        atomic_inc32(&s->vn.rseq);
+        atomic_inc32(&s->vn.wseq);
+    }
     if (s && s->waiter) {
         sched_wake(s->waiter);
     }

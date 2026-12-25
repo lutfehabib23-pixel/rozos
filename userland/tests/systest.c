@@ -22,6 +22,8 @@
 #include <rozgfx.h>
 #include <rozbn.h>
 #include <poll.h>
+#include <sys/epoll.h>                       /* ধাপ ৪০জ */
+#include <sys/eventfd.h>
 #include <pty.h>
 #include <sys/un.h>
 #include <sys/ioctl.h>
@@ -3230,6 +3232,464 @@ static void test_phase40g_scm(void)
     check(ok, "SCM_RIGHTS: 200 sockets nested in each other are freed, ten times over");
 }
 
+/* ---------- ধাপ ৪০জ: memfd, ফাইলের MAP_SHARED, eventfd, epoll, getservbyname, থ্রেডের sigaltstack ---------- */
+
+static void test_phase40h_memfd(void)
+{
+    int fd, s[2], in[4], got, mf, ok, st = -1;
+    char buf[64], *p, *q;
+    struct stat sb;
+    pid_t pid;
+
+    fd = memfd_create("systest", MFD_CLOEXEC);
+    ok = fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC && fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size == 0;
+    ok = ok && write(fd, "hello", 5) == 5 && pwrite(fd, "end", 3, 5000) == 3 && fstat(fd, &sb) == 0 && sb.st_size == 5003;
+    memset(buf, 1, sizeof(buf));
+    ok = ok && pread(fd, buf, 8, 0) == 8 && !memcmp(buf, "hello\0\0\0", 8) && pread(fd, buf, 64, 5000) == 3 && !memcmp(buf, "end", 3);
+    ok = ok && ftruncate(fd, 3) == 0 && ftruncate(fd, 8) == 0 && pread(fd, buf, 64, 0) == 8 && !memcmp(buf, "hel\0\0\0\0\0", 8);
+    if (fd >= 0) close(fd);
+    errno = 0;
+    ok = ok && memfd_create("x", 0x4000) < 0 && errno == EINVAL;
+    check(ok, "memfd: read, write, growth, ftruncate (cut bytes come back as zero), close-on-exec");
+
+    /* সন্তান বানায়, ম্যাপ করে, fd পাঠিয়ে শেষ; মা ম্যাপ করে একই পাতা দেখে */
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0;
+    pid = ok ? fork() : -1;
+    if (pid == 0) {
+        close(s[0]);
+        fd = memfd_create("pic", 0);
+        if (fd < 0 || ftruncate(fd, 300000) < 0) _exit(1);
+        p = (char *)mmap(NULL, 300000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED) _exit(2);
+        strcpy(p + 280000, "from child");
+        if (fds_send(s[1], "m", 1, &fd, 1, 0) != 1) _exit(3);
+        if (read(s[1], buf, 1) != 1) _exit(4);             /* মা লেখার পরে */
+        _exit(strcmp(p + 4096, "from parent") ? 5 : 0);
+    }
+    close(s[1]);
+    ok = ok && fds_recv(s[0], buf, 8, in, 4, &got, &mf, 0) == 1 && got == 1;
+    p = ok ? (char *)mmap(NULL, 300000, PROT_READ | PROT_WRITE, MAP_SHARED, in[0], 0) : (char *)MAP_FAILED;
+    ok = ok && p != MAP_FAILED && !strcmp(p + 280000, "from child");
+    if (ok) strcpy(p + 4096, "from parent");
+    write(s[0], "k", 1);
+    if (pid > 0) waitpid(pid, &st, 0);
+    close(s[0]);
+    if (ok) close(in[0]);
+    ok = ok && WIFEXITED(st) && WEXITSTATUS(st) == 0 && !strcmp(p + 280000, "from child");   /* fd আর সন্তান গেলেও ম্যাপ থাকে */
+    if (p != MAP_FAILED) munmap(p, 300000);
+    check(ok, "memfd: passed over a socket and mapped by two processes, both see each other's writes");
+
+    fd = memfd_create("seal", MFD_ALLOW_SEALING);
+    ok = fd >= 0 && fcntl(fd, F_GET_SEALS) == 0 && ftruncate(fd, 4096) == 0;
+    p = (char *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    ok = ok && p != MAP_FAILED && fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) < 0 && errno == EBUSY;
+    if (p != MAP_FAILED) { strcpy(p, "sealed"); munmap(p, 4096); }
+    ok = ok && fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK) == 0;
+    errno = 0; ok = ok && write(fd, "x", 1) < 0 && errno == EPERM;
+    errno = 0; ok = ok && ftruncate(fd, 0) < 0 && errno == EPERM;
+    errno = 0; ok = ok && ftruncate(fd, 9999) < 0 && errno == EPERM;
+    errno = 0; ok = ok && mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EPERM;
+    q = (char *)mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    errno = 0;
+    ok = ok && q != MAP_FAILED && !strcmp(q, "sealed") && mprotect(q, 4096, PROT_READ | PROT_WRITE) < 0 && errno == EACCES;
+    if (q != MAP_FAILED) munmap(q, 4096);
+    ok = ok && fcntl(fd, F_ADD_SEALS, F_SEAL_SEAL) == 0 && fcntl(fd, F_GET_SEALS) == 0xF;
+    errno = 0; ok = ok && fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) < 0 && errno == EPERM;
+    if (fd >= 0) close(fd);
+    fd = memfd_create("noseal", 0);
+    errno = 0; ok = ok && fcntl(fd, F_ADD_SEALS, F_SEAL_GROW) < 0 && errno == EPERM;
+    if (fd >= 0) close(fd);
+    errno = 0; ok = ok && fcntl(0, F_GET_SEALS) < 0 && errno == EINVAL;
+    check(ok, "memfd: seals stop write, growing, shrinking, writable maps and mprotect");
+}
+
+#define FM_SIZE 10000
+static int fm_byte(const char *path, long off)            /* নতুন fd দিয়ে read() */
+{
+    unsigned char c = 0;
+    int fd = open(path, O_RDONLY), r;
+    if (fd < 0) return -1;
+    r = pread(fd, &c, 1, off) == 1 ? c : -2;
+    close(fd);
+    return r;
+}
+
+static void test_filemap_on(const char *path, const char *fs)
+{
+    char msg[128], buf[64], *p = MAP_FAILED, *q = MAP_FAILED;
+    int fd, fd2, ok, i, st = -1, pi[2];
+    struct stat sb;
+    pid_t pid;
+
+    unlink(path);
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    ok = fd >= 0 && ftruncate(fd, FM_SIZE) == 0;
+    if (ok) p = (char *)mmap(NULL, FM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    ok = ok && p != MAP_FAILED && p[0] == 0 && p[FM_SIZE - 1] == 0;
+    if (ok) {
+        p[0] = 'A'; p[5000] = 'B'; p[FM_SIZE - 1] = 'C';
+        ok = fm_byte(path, 0) == 'A' && fm_byte(path, 5000) == 'B' && fm_byte(path, FM_SIZE - 1) == 'C';
+        ok = ok && pwrite(fd, "xyz", 3, 4095) == 3 && !memcmp(p + 4095, "xyz", 3);          /* পাতার সীমা পেরিয়ে */
+        ok = ok && lseek(fd, 0, SEEK_CUR) == 0;
+    }
+    snprintf(msg, sizeof(msg), "MAP_SHARED file (%s): stores are seen by read(), write() is seen in the map", fs);
+    check(ok, msg);
+
+    /* আরেক প্রসেস আলাদা করে খুলে ম্যাপ করে; kill হলেও লেখা থাকে */
+    ok = ok && pipe(pi) == 0;
+    pid = ok ? fork() : -1;
+    if (pid == 0) {
+        fd2 = open(path, O_RDWR);
+        q = fd2 < 0 ? (char *)MAP_FAILED : (char *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 4096);
+        if (q == MAP_FAILED || q[5000 - 4096] != 'B') _exit(1);
+        q[100] = 'K';
+        write(pi[1], "k", 1);
+        for (;;) pause();
+    }
+    if (ok) {
+        close(pi[1]);
+        ok = read(pi[0], buf, 1) == 1 && p[4196] == 'K';
+        close(pi[0]);
+        kill(pid, SIGKILL);
+        waitpid(pid, &st, 0);
+        ok = ok && WIFSIGNALED(st) && p[4196] == 'K';
+    }
+    if (p != MAP_FAILED) munmap(p, FM_SIZE);
+    if (fd >= 0) close(fd);
+    ok = ok && fm_byte(path, 0) == 'A' && fm_byte(path, 4095) == 'x' && fm_byte(path, 4196) == 'K' && fm_byte(path, FM_SIZE - 1) == 'C';
+    ok = ok && stat(path, &sb) == 0 && sb.st_size == FM_SIZE;
+    snprintf(msg, sizeof(msg), "MAP_SHARED file (%s): two processes share it, a killed one loses nothing, size unchanged", fs);
+    check(ok, msg);
+
+    /* সন্তানের exit-এর ঠিক পরেই (ম্যাপ আর নেই) ফাইলে আছে; msync; না বদলালে mtime একই */
+    pid = fork();
+    if (pid == 0) {
+        fd2 = open(path, O_RDWR);
+        q = (char *)mmap(NULL, FM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 0);
+        if (q == MAP_FAILED) _exit(1);
+        q[7] = 'm';
+        if (msync(q, FM_SIZE, MS_SYNC) < 0) _exit(2);
+        errno = 0;
+        if (msync(q + 1, 1, MS_SYNC) == 0 || errno != EINVAL) _exit(3);
+        q[8] = 'e';
+        _exit(0);
+    }
+    waitpid(pid, &st, 0);
+    ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && fm_byte(path, 7) == 'm' && fm_byte(path, 8) == 'e';
+    snprintf(msg, sizeof(msg), "MAP_SHARED file (%s): msync, and exit without munmap, write it back", fs);
+    check(ok, msg);
+
+    /* ছোট করা, আবার বড় করা; শুধু-পড়া fd; ফাইলের শেষের পরে */
+    fd = open(path, O_RDWR);
+    fd2 = open(path, O_RDONLY);
+    p = (char *)mmap(NULL, 12288, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    ok = p != MAP_FAILED && p[11000] == 0;
+    if (ok) {
+        p[11000] = 'z';                                       /* ফাইলের শেষের পরে: ফাইলে যায় না */
+        ok = ftruncate(fd, 5000) == 0 && p[5000] == 0 && p[4999] == 0 && p[4096] == 'y' && p[FM_SIZE - 1] == 0;
+        ok = ok && ftruncate(fd, FM_SIZE) == 0 && fm_byte(path, 5000) == 0 && fm_byte(path, FM_SIZE - 1) == 0;
+        p[6000] = 'n';
+    }
+    errno = 0;
+    ok = ok && mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 0) == MAP_FAILED && errno == EACCES;
+    q = (char *)mmap(NULL, 8192, PROT_READ, MAP_SHARED, fd2, 0);
+    errno = 0;
+    ok = ok && q != MAP_FAILED && q[6000] == 'n' && mprotect(q, 4096, PROT_READ | PROT_WRITE) < 0 && errno == EACCES;
+    if (q != MAP_FAILED) munmap(q, 8192);
+    /* MAP_PRIVATE-ও ম্যাপে লেখাটা দেখে, আর ফাইলের অবস্থান সরায় না */
+    lseek(fd2, 3, SEEK_SET);
+    q = (char *)mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd2, 0);
+    ok = ok && q != MAP_FAILED && q[6000] == 'n' && lseek(fd2, 0, SEEK_CUR) == 3;
+    if (q != MAP_FAILED) { q[6000] = 'P'; ok = ok && p[6000] == 'n'; munmap(q, 8192); }
+    if (p != MAP_FAILED) munmap(p, 12288);
+    close(fd); close(fd2);
+    ok = ok && stat(path, &sb) == 0 && sb.st_size == FM_SIZE && fm_byte(path, 6000) == 'n';
+    snprintf(msg, sizeof(msg), "MAP_SHARED file (%s): truncate, read-only descriptor, past the end, next to MAP_PRIVATE", fs);
+    check(ok, msg);
+
+    /* মোছা ফাইল ম্যাপ থাকা পর্যন্ত চলে; fork ভাগ করে; অনেক পাতা ঠিক জায়গায় ফেরে */
+    fd = open(path, O_RDWR);
+    ok = fd >= 0 && ftruncate(fd, 2 << 20) == 0;
+    p = (char *)mmap(NULL, 2 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    ok = ok && p != MAP_FAILED;
+    if (ok) {
+        pid = fork();
+        if (pid == 0) {
+            for (i = 0; i < 512; i += 2) *(int *)(p + i * 4096 + 64) = i * 7 + 1;
+            _exit(0);
+        }
+        for (i = 1; i < 512; i += 2) *(int *)(p + i * 4096 + 64) = i * 7 + 1;
+        waitpid(pid, &st, 0);
+        munmap(p, 2 << 20);
+        for (i = 0; ok && i < 512; i++) {
+            int v = 0;
+            ok = pread(fd, &v, 4, (off_t)i * 4096 + 64) == 4 && v == i * 7 + 1;
+        }
+        p = (char *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 8192);
+        ok = ok && p != MAP_FAILED && unlink(path) == 0 && *(int *)(p + 64) == 15;
+        if (p != MAP_FAILED) { p[0] = 'u'; ok = ok && pread(fd, buf, 1, 8192) == 1 && buf[0] == 'u'; munmap(p, 4096); }
+    }
+    if (fd >= 0) close(fd);
+    ok = ok && access(path, F_OK) < 0;
+    snprintf(msg, sizeof(msg), "MAP_SHARED file (%s): 512 pages from parent and child, then a deleted file", fs);
+    check(ok, msg);
+    unlink(path);
+}
+
+static void test_phase40h_filemap(void)
+{
+    test_filemap_on("/tmp/systest-map.bin", "tmpfs");
+    test_filemap_on("/home/systest-map.bin", "ext2");
+}
+
+static void *ev_thread(void *arg)
+{
+    usleep(30000);
+    eventfd_write((int)(intptr_t)arg, 5);
+    return NULL;
+}
+
+static void test_phase40h_eventfd(void)
+{
+    int e, ok;
+    eventfd_t v = 0;
+    struct pollfd pf;
+    pthread_t th;
+    char small[4];
+
+    e = eventfd(3, EFD_NONBLOCK | EFD_CLOEXEC);
+    ok = e >= 0 && fcntl(e, F_GETFD) == FD_CLOEXEC && eventfd_write(e, 4) == 0 && eventfd_read(e, &v) == 0 && v == 7;
+    errno = 0; ok = ok && eventfd_read(e, &v) < 0 && errno == EAGAIN;
+    errno = 0; ok = ok && read(e, small, 4) < 0 && errno == EINVAL;
+    errno = 0; ok = ok && eventfd_write(e, ~0ULL) < 0 && errno == EINVAL;
+    ok = ok && eventfd_write(e, ~0ULL - 1) == 0;                /* ভরা */
+    pf.fd = e; pf.events = POLLIN | POLLOUT;
+    ok = ok && poll(&pf, 1, 0) == 1 && pf.revents == POLLIN;
+    errno = 0; ok = ok && eventfd_write(e, 1) < 0 && errno == EAGAIN;
+    if (e >= 0) close(e);
+    e = eventfd(2, EFD_SEMAPHORE);
+    ok = ok && eventfd_read(e, &v) == 0 && v == 1 && eventfd_read(e, &v) == 0 && v == 1 && poll(&pf, 0, 0) == 0;
+    pf.fd = e; pf.events = POLLIN;
+    ok = ok && poll(&pf, 1, 0) == 0 && fcntl(e, F_SETFL, O_NONBLOCK) == 0 && eventfd_read(e, &v) < 0 && errno == EAGAIN;
+    if (e >= 0) close(e);
+    check(ok, "eventfd: sum, semaphore mode, full, O_NONBLOCK, poll");
+
+    e = eventfd(0, 0);
+    ok = e >= 0 && pthread_create(&th, NULL, ev_thread, (void *)(intptr_t)e) == 0;
+    ok = ok && eventfd_read(e, &v) == 0 && v == 5;             /* ঘুমিয়ে থেকে জাগে */
+    if (ok) pthread_join(th, NULL);
+    if (e >= 0) close(e);
+    check(ok, "eventfd: a blocked read wakes when another thread writes");
+}
+
+static int ep_add(int ep, int fd, uint32_t events, int op)
+{
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.events = events;
+    ev.data.u64 = 0x1234567800000000ULL | (uint32_t)fd;
+    return epoll_ctl(ep, op, fd, &ev);
+}
+/* একটা ঘটনা (বা 0): events ফেরত, fd *fd-তে; -1 = ভুল/একাধিক */
+static int ep_one(int ep, int ms, int *fd)
+{
+    struct epoll_event ev[4];
+    int n = epoll_wait(ep, ev, 4, ms);
+    *fd = -1;
+    if (n != 1) return n == 0 ? 0 : -1;
+    if ((ev[0].data.u64 >> 32) != 0x12345678) return -1;
+    *fd = (int)(uint32_t)ev[0].data.u64;
+    return (int)ev[0].events;
+}
+
+static void test_phase40h_epoll(void)
+{
+    int ep, ep2, p[2], q[2], s[2], e, d, fd, ok, i, n, st = -1, got = 0;
+    char buf[64];
+    struct epoll_event ev[8];
+    struct timespec t0, t1;
+    pthread_t th;
+    sigset_t m, old;
+    struct sigaction sa, osa;
+    struct pollfd pf;
+    pid_t pid;
+
+    ep = epoll_create1(EPOLL_CLOEXEC);
+    ok = ep >= 0 && fcntl(ep, F_GETFD) == FD_CLOEXEC && sizeof(struct epoll_event) == 12 && pipe(p) == 0 && pipe(q) == 0;
+    ok = ok && ep_add(ep, p[0], EPOLLIN, EPOLL_CTL_ADD) == 0 && ep_add(ep, q[0], EPOLLIN, EPOLL_CTL_ADD) == 0;
+    ok = ok && epoll_wait(ep, ev, 8, 0) == 0 && write(q[1], "ab", 2) == 2;
+    ok = ok && ep_one(ep, 1000, &fd) == EPOLLIN && fd == q[0] && ep_one(ep, 0, &fd) == EPOLLIN;   /* পড়া পর্যন্ত আবার */
+    ok = ok && write(p[1], "c", 1) == 1 && epoll_wait(ep, ev, 8, 0) == 2;
+    ok = ok && epoll_wait(ep, ev, 1, 0) == 1 && (n = ev[0].data.fd, epoll_wait(ep, ev, 1, 0) == 1) && ev[0].data.fd != n;   /* পালা করে */
+    read(q[0], buf, 8); read(p[0], buf, 8);
+    ok = ok && epoll_wait(ep, ev, 8, 0) == 0;
+    ok = ok && ep_add(ep, q[0], 0, EPOLL_CTL_MOD) == 0 && write(q[1], "x", 1) == 1 && epoll_wait(ep, ev, 8, 0) == 0;
+    close(q[1]);                                                /* HUP না চাইলেও আসে */
+    ok = ok && ep_one(ep, 1000, &fd) == EPOLLHUP && fd == q[0];
+    ok = ok && epoll_ctl(ep, EPOLL_CTL_DEL, q[0], NULL) == 0 && epoll_wait(ep, ev, 8, 0) == 0;
+    check(ok, "epoll: level-triggered events, MOD, DEL, hang-up, and turns when maxevents is small");
+
+    errno = 0; ok = ep_add(ep, p[0], EPOLLIN, EPOLL_CTL_ADD) < 0 && errno == EEXIST;
+    errno = 0; ok = ok && ep_add(ep, q[0], EPOLLIN, EPOLL_CTL_MOD) < 0 && errno == ENOENT;
+    errno = 0; ok = ok && ep_add(ep, 199, EPOLLIN, EPOLL_CTL_ADD) < 0 && errno == EBADF;
+    errno = 0; ok = ok && ep_add(ep, ep, EPOLLIN, EPOLL_CTL_ADD) < 0 && errno == EINVAL;
+    fd = open("/bin/systest", O_RDONLY);
+    errno = 0; ok = ok && ep_add(ep, fd, EPOLLIN, EPOLL_CTL_ADD) < 0 && errno == EPERM;
+    close(fd);
+    errno = 0; ok = ok && epoll_wait(p[0], ev, 8, 0) < 0 && errno == EINVAL;
+    errno = 0; ok = ok && epoll_wait(ep, ev, 0, 0) < 0 && errno == EINVAL;
+    errno = 0; ok = ok && read(ep, buf, 1) < 0 && errno == EINVAL;
+    /* বন্ধ করলে নিজেই সরে — কিন্তু শুধু শেষ কপিতে */
+    d = dup(p[0]);
+    close(p[0]);
+    ok = ok && write(p[1], "y", 1) == 1 && epoll_wait(ep, ev, 8, 0) == 1;
+    close(d);
+    ok = ok && epoll_wait(ep, ev, 8, 0) == 0;
+    close(p[1]); close(q[0]);
+    ok = ok && pipe(p) == 0 && ep_add(ep, p[0], EPOLLIN, EPOLL_CTL_ADD) == 0;    /* একই নম্বর আবার */
+    epoll_ctl(ep, EPOLL_CTL_DEL, p[0], NULL);
+    close(p[0]); close(p[1]);
+    check(ok, "epoll: error numbers; a descriptor leaves the list when its last copy is closed");
+
+    /* EPOLLET, EPOLLONESHOT */
+    ok = socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, s) == 0 && ep_add(ep, s[0], EPOLLIN | EPOLLOUT | EPOLLET, EPOLL_CTL_ADD) == 0;
+    ok = ok && ep_one(ep, 0, &fd) == EPOLLOUT && ep_one(ep, 0, &fd) == 0;        /* একবারই */
+    ok = ok && write(s[1], "one", 3) == 3 && (ep_one(ep, 1000, &fd) & EPOLLIN) && ep_one(ep, 0, &fd) == 0;
+    ok = ok && write(s[1], "two", 3) == 3 && (ep_one(ep, 1000, &fd) & EPOLLIN);   /* না পড়লেও নতুন ডেটা = নতুন ঘটনা */
+    ok = ok && read(s[0], buf, 64) == 6 && read(s[0], buf, 64) < 0 && errno == EAGAIN && (ep_one(ep, 0, &fd) & EPOLLIN) == 0;
+    ok = ok && write(s[1], "3", 1) == 1 && (ep_one(ep, 1000, &fd) & EPOLLIN);
+    ok = ok && ep_add(ep, s[0], EPOLLIN | EPOLLONESHOT, EPOLL_CTL_MOD) == 0 && ep_one(ep, 0, &fd) == EPOLLIN && ep_one(ep, 0, &fd) == 0;
+    ok = ok && write(s[1], "4", 1) == 1 && ep_one(ep, 0, &fd) == 0;
+    ok = ok && ep_add(ep, s[0], EPOLLIN | EPOLLONESHOT, EPOLL_CTL_MOD) == 0 && ep_one(ep, 0, &fd) == EPOLLIN;
+    close(s[0]); close(s[1]);
+    e = eventfd(0, EFD_NONBLOCK);
+    ok = ok && ep_add(ep, e, EPOLLIN | EPOLLET, EPOLL_CTL_ADD) == 0;
+    for (i = 0; ok && i < 3; i++) ok = eventfd_write(e, 1) == 0 && ep_one(ep, 1000, &fd) == EPOLLIN && ep_one(ep, 0, &fd) == 0;
+    close(e);
+    check(ok, "epoll: EPOLLET gives each new event once, EPOLLONESHOT waits for MOD");
+
+    /* পাশাপাশি: এক থ্রেড ঘুমিয়ে, আরেকটা eventfd-তে লেখে; সময়সীমা */
+    e = eventfd(0, 0);
+    ok = ep_add(ep, e, EPOLLIN, EPOLL_CTL_ADD) == 0 && pthread_create(&th, NULL, ev_thread, (void *)(intptr_t)e) == 0;
+    ok = ok && ep_one(ep, -1, &fd) == EPOLLIN && fd == e;
+    pthread_join(th, NULL);
+    close(e);
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    ok = ok && epoll_wait(ep, ev, 8, 60) == 0;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    n = (int)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+    check(ok && n >= 55 && n < 1000, "epoll: epoll_wait wakes for another thread, and keeps its time limit");
+
+    /* epoll-এর ভেতর epoll, চক্র, fork-এর পরে, signal mask */
+    ep2 = epoll_create(1);
+    ok = ep2 >= 0 && pipe(p) == 0 && ep_add(ep2, p[0], EPOLLIN, EPOLL_CTL_ADD) == 0 && ep_add(ep, ep2, EPOLLIN, EPOLL_CTL_ADD) == 0;
+    errno = 0; ok = ok && ep_add(ep2, ep, EPOLLIN, EPOLL_CTL_ADD) < 0 && errno == ELOOP;
+    pf.fd = ep; pf.events = POLLIN;
+    ok = ok && poll(&pf, 1, 0) == 0;
+    pid = fork();
+    if (pid == 0) {
+        usleep(20000);
+        _exit(write(p[1], "z", 1) == 1 ? 0 : 1);
+    }
+    ok = ok && ep_one(ep, 2000, &fd) == EPOLLIN && fd == ep2 && poll(&pf, 1, 0) == 1 && ep_one(ep2, 0, &fd) == EPOLLIN && fd == p[0];
+    waitpid(pid, &st, 0);
+    read(p[0], buf, 8);
+    ok = ok && epoll_wait(ep, ev, 8, 0) == 0;
+    close(ep2); close(p[0]); close(p[1]);
+    check(ok, "epoll: an epoll inside an epoll and in poll(); a loop is refused (ELOOP)");
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = h_count;
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGUSR1, &sa, &osa);
+    sigemptyset(&m);
+    sigaddset(&m, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &m, &old);
+    g_cnt = 0;
+    raise(SIGUSR1);
+    ok = g_cnt == 0 && epoll_wait(ep, ev, 8, 20) == 0 && g_cnt == 0;
+    errno = 0;
+    ok = ok && epoll_pwait(ep, ev, 8, 2000, &old) < 0 && errno == EINTR && g_cnt == 1;
+    raise(SIGUSR1);
+    ok = ok && g_cnt == 1;                                       /* আগের mask ফিরেছে */
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    ok = ok && g_cnt == 2;
+    sigaction(SIGUSR1, &osa, NULL);
+    check(ok, "epoll_pwait: the signal mask holds only while waiting (EINTR, then the old mask)");
+
+    /* অনেক fd */
+    {
+        int fds[100];
+        for (n = 0; n < 100 && (fds[n] = eventfd(0, 0)) >= 0; n++) if (ep_add(ep, fds[n], EPOLLIN, EPOLL_CTL_ADD) < 0) break;
+        ok = n == 100;
+        for (i = 0; i < n; i += 3) eventfd_write(fds[i], 1);
+        for (i = 0; ok && i < 5; i++) got += epoll_wait(ep, ev, 8, 0);
+        ok = ok && got == 40;
+        for (i = 0; i < n; i++) { eventfd_t v; if (i % 3 == 0) eventfd_read(fds[i], &v); }
+        ok = ok && epoll_wait(ep, ev, 8, 0) == 0;
+        for (i = 0; i < n; i++) close(fds[i]);
+        ok = ok && epoll_wait(ep, ev, 8, 0) == 0;
+    }
+    close(ep);
+    check(ok, "epoll: 100 descriptors at once");
+}
+
+static volatile uintptr_t as_seen[2];
+static __thread int as_who;
+static void h_as(int s)
+{
+    int here;
+    (void)s;
+    as_seen[as_who] = (uintptr_t)&here;
+}
+static void *as_thread(void *arg)
+{
+    static char alt[32768];
+    stack_t ss, o;
+    as_who = 1;
+    if (sigaltstack(NULL, &o) < 0 || !(o.ss_flags & SS_DISABLE)) return NULL;   /* নতুন থ্রেড মা-র স্ট্যাক পায় না */
+    ss.ss_sp = alt; ss.ss_size = sizeof(alt); ss.ss_flags = 0;
+    if (sigaltstack(&ss, NULL) < 0) return NULL;
+    pthread_kill(pthread_self(), SIGUSR1);
+    *(int *)arg = as_seen[1] >= (uintptr_t)alt && as_seen[1] < (uintptr_t)alt + sizeof(alt);
+    return NULL;
+}
+
+static void test_phase40h_misc(void)
+{
+    static char alt[32768];
+    struct servent *se;
+    struct addrinfo h, *ai = NULL;
+    struct sigaction sa, osa;
+    stack_t ss, o;
+    pthread_t th;
+    int ok, tok = 0;
+
+    ok = (se = getservbyname("https", "tcp")) != NULL && ntohs((uint16_t)se->s_port) == 443 && !strcmp(se->s_proto, "tcp");
+    ok = ok && (se = getservbyname("www", NULL)) != NULL && !strcmp(se->s_name, "http") && !strcmp(se->s_aliases[0], "www");
+    ok = ok && (se = getservbyport(htons(22), "tcp")) != NULL && !strcmp(se->s_name, "ssh");
+    ok = ok && getservbyname("ssh", "udp") == NULL && getservbyname("no-such", NULL) == NULL && getservbyport(htons(1), NULL) == NULL;
+    memset(&h, 0, sizeof(h));
+    h.ai_family = AF_INET;
+    ok = ok && getaddrinfo("127.0.0.1", "smtp", &h, &ai) == 0 && ((struct sockaddr_in *)ai->ai_addr)->sin_port == htons(25);
+    if (ai) freeaddrinfo(ai);
+    check(ok, "getservbyname, getservbyport, and service names in getaddrinfo");
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = h_as;
+    sa.sa_flags = SA_ONSTACK;
+    sigaction(SIGUSR1, &sa, &osa);
+    ss.ss_sp = alt; ss.ss_size = sizeof(alt); ss.ss_flags = 0;
+    ok = sigaltstack(&ss, NULL) == 0 && pthread_create(&th, NULL, as_thread, &tok) == 0 && pthread_join(th, NULL) == 0;
+    raise(SIGUSR1);
+    ok = ok && tok && as_seen[0] >= (uintptr_t)alt && as_seen[0] < (uintptr_t)alt + sizeof(alt);
+    ok = ok && sigaltstack(NULL, &o) == 0 && o.ss_sp == (void *)alt;
+    ss.ss_flags = SS_DISABLE;
+    sigaltstack(&ss, NULL);
+    sigaction(SIGUSR1, &osa, NULL);
+    check(ok, "sigaltstack: every thread has its own");
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -3502,6 +3962,11 @@ static void test_phase40c_spawn(void);
 static void test_phase40d_sigmask(void);
 static void test_phase40g_fds(void);
 static void test_phase40g_scm(void);
+static void test_phase40h_memfd(void);
+static void test_phase40h_filemap(void);
+static void test_phase40h_eventfd(void);
+static void test_phase40h_epoll(void);
+static void test_phase40h_misc(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -4037,6 +4502,11 @@ static void test_phase38s(void)
     test_phase40e_bangla();                      /* ধাপ ৪০ঙ: টার্মিনালে বাংলা */
     test_phase40g_fds();                         /* ধাপ ৪০ছ: প্রতি প্রসেসে ২৫৬ fd */
     test_phase40g_scm();                         /* ধাপ ৪০ছ: socketpair, SCM_RIGHTS */
+    test_phase40h_memfd();                       /* ধাপ ৪০জ */
+    test_phase40h_filemap();
+    test_phase40h_eventfd();
+    test_phase40h_epoll();
+    test_phase40h_misc();
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

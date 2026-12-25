@@ -107,6 +107,16 @@
 #define SYS_readv           19
 #define SYS_select          23
 #define SYS_fcntl           72
+/* ধাপ ৪০জ */
+#define SYS_msync           26
+#define SYS_epoll_create    213
+#define SYS_epoll_wait      232
+#define SYS_epoll_ctl       233
+#define SYS_epoll_pwait     281
+#define SYS_eventfd         284
+#define SYS_eventfd2        290
+#define SYS_epoll_create1   291
+#define SYS_memfd_create    319
 #define SYS_fsync           74
 #define SYS_fdatasync       75
 #define SYS_sync            162     /* ধাপ ২৫খ: Linux-এর নম্বর */

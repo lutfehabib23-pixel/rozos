@@ -27,6 +27,7 @@
 #include <rozos/spinlock.h>
 #include <rozos/unix.h>   /* ধাপ ৩৪ঙ-৩খ: unix_is_vnode */
 #include <rozos/net.h>    /* ধাপ ৩৬ঢ: sock_vn_set_nonblock */
+#include <rozos/shm.h>    /* ধাপ ৪০জ: ফাইলের MAP_SHARED */
 #include <rozos/fcache.h> /* ধাপ ৩৮প: লেখায় ভাগ করা পাতার ক্যাশ মোছা */
 
 #define VFS_MAX_FILESYSTEMS 8
@@ -38,6 +39,7 @@ struct file {
     uint64_t offset;             /* ফাইলে অবস্থান; ডিরেক্টরিতে পরের এন্ট্রির index */
     struct vnode *vn;
     struct mount *mnt;
+    volatile uint32_t nwatch;    /* ধাপ ৪০জ: কয়টা epoll-এর তালিকায় আছে */
 };
 
 static const struct filesystem *filesystems[VFS_MAX_FILESYSTEMS];
@@ -120,14 +122,20 @@ static int vop_enter(struct vnode *vn)
 #define VOP_END(t) do { if (t) sched_bkl_exit(); } while (0)
 
 static int64_t vop_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
-{ int t = vop_enter(vn); int64_t r = vn->ops->read(vn, off, buf, len); VOP_END(t); return r; }
+{ int t = vop_enter(vn); int64_t r = vn->ops->read(vn, off, buf, len); VOP_END(t);
+  if (r > 0 && vn->fmap) shm_file_read(vn, off, buf, (size_t)r);   /* ধাপ ৪০জ: ম্যাপে লেখা, ফাইলে এখনো যায়নি */
+  return r; }
 /* ধাপ ৩৮প: সাধারণ ফাইলে লেখা/মাপ বদল — ভাগ করা পাতার ক্যাশ (fcache) থেকে সেই ফাইলের পুরোনো পাতা সরানো */
 static int64_t vop_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
 { int t; int64_t r; if (vn->type == VNODE_FILE) fcache_invalidate(vn);
-  t = vop_enter(vn); r = vn->ops->write(vn, off, buf, len); VOP_END(t); return r; }
+  t = vop_enter(vn); r = vn->ops->write(vn, off, buf, len); VOP_END(t);
+  if (r > 0 && vn->fmap) shm_file_written(vn, off, buf, (size_t)r);   /* ধাপ ৪০জ */
+  return r; }
 static int vop_truncate(struct vnode *vn, uint64_t size)
 { int t, r; if (vn->type == VNODE_FILE) fcache_invalidate(vn);
-  t = vop_enter(vn); r = vn->ops->truncate(vn, size); VOP_END(t); return r; }
+  t = vop_enter(vn); r = vn->ops->truncate(vn, size); VOP_END(t);
+  if (r >= 0 && vn->fmap) shm_file_truncated(vn, size);           /* ধাপ ৪০জ */
+  return r; }
 static int vop_lookup(struct vnode *dir, const char *name, struct vnode **out)
 { int t = vop_enter(dir); int r = dir->ops->lookup(dir, name, out); VOP_END(t); return r; }
 static int vop_create(struct vnode *dir, const char *name, enum vnode_type type, struct vnode **out)
@@ -498,6 +506,7 @@ static void file_put(struct file *f)
     last = --f->refs <= 0;
     spin_unlock_irqrestore(&fd_lock, fl);
     if (last) {
+        if (f->nwatch) epoll_file_gone(f);   /* ধাপ ৪০জ: বন্ধ হওয়া fd epoll থেকে নিজেই সরে (Linux-এর মতো) */
         vnode_unref(f->vn);
         memset(f, 0, sizeof(*f));
     }
@@ -542,6 +551,7 @@ static int install_file(int flags, struct vnode *vn, struct mount *mnt)
             files[i].offset = 0;
             files[i].vn = vn;
             files[i].mnt = mnt;
+            files[i].nwatch = 0;             /* ধাপ ৪০জ */
             t->fd[fd] = &files[i];
             CLOEXEC_OFF(t, fd);              /* ধাপ ৪০গ */
             if (flags & O_CLOEXEC) {         /* ধাপ ৪০গ: open(O_CLOEXEC) ইত্যাদি — description-এ নয়, fd-এ */
@@ -831,6 +841,55 @@ void vfs_file_drop(struct file *f)
     file_put_nolock(f);
 }
 
+/* ---------- ধাপ ৪০জ: epoll-এর জন্য ---------- */
+
+int vfs_file_tryref(struct file *f)
+{
+    uint64_t fl = spin_lock_irqsave(&fd_lock);
+    int ok = f->refs > 0;
+    if (ok) f->refs++;
+    spin_unlock_irqrestore(&fd_lock, fl);
+    return ok;
+}
+
+struct file *vfs_file_grab(int fd)
+{
+    struct vfs_fdtable *t = cur_fdt();
+    struct file *f;
+    uint64_t fl;
+    if (fd < 0 || fd >= VFS_MAX_FDS) return NULL;
+    fl = spin_lock_irqsave(&fd_lock);
+    f = t->fd[fd];
+    if (f && f->refs > 0) f->refs++;
+    else f = NULL;
+    spin_unlock_irqrestore(&fd_lock, fl);
+    return f;
+}
+
+struct vnode *vfs_file_vnode(struct file *f) { return f->vn; }
+
+void vfs_file_watch(struct file *f, int delta)
+{
+    atomic_fetch_add32(&f->nwatch, (uint32_t)delta);
+}
+
+/* খোলার মোডের বাইরের ঘটনা বাদ (শুধু-পড়ার fd-এ POLLOUT নয়) */
+int vfs_file_poll(struct file *f, int events)
+{
+    struct vnode *vn = f->vn;
+    int acc = f->flags & O_ACCMODE;
+    int r = (vn->ops && vn->ops->poll) ? vop_poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
+    if (acc == O_WRONLY) r &= ~VFS_POLLIN;
+    if (acc == O_RDONLY) r &= ~VFS_POLLOUT;
+    return r;
+}
+
+/* EPOLLET: পড়া/লেখা পুরোটা হয়নি (EAGAIN বা কম) = যা ছিল শেষ — এর পরে আবার তৈরি হলে সেটা নতুন ঘটনা */
+static void note_short(struct vnode *vn, int reading, int64_t n, size_t len)
+{
+    if (n == -EAGAIN || (n >= 0 && (size_t)n < len)) atomic_inc32(reading ? &vn->rseq : &vn->wseq);
+}
+
 /* ধাপ ৩৪ঙ-৩: fd থেকে stream description (ডিভাইস/pipe/socket) ধরে রাখা — refs বাড়ানো lock-এ।
  * fifo_only = BKL ছাড়া (শুধু নিজের lock-ওয়ালা: pipe, ৩৪ঙ-৩খ থেকে unix socket)। না মিললে NULL। */
 static struct file *file_grab_stream(int fd, int fifo_only)
@@ -859,6 +918,7 @@ static int would_block(struct file *f, int reading)
     if (!(f->flags & O_NONBLOCK)) return 0;
     if (vn->type != VNODE_FIFO && vn->type != VNODE_SOCKET && vn->type != VNODE_CHARDEV) return 0;
     if (!vn->ops || !vn->ops->poll) return 0;
+    if (eventfd_is_vnode(vn)) return 0;                              /* ধাপ ৪০জ: নিজে -EAGAIN দেয় (আগে মাপ দেখে -EINVAL) */
     if (vn->type == VNODE_SOCKET && sock_vn_is_inet(vn)) return 0;   /* socket.c নিজে -EAGAIN দেয় (s->nonblock);
                                                                      * এখানে poll করলে net_lock ব্যস্ত হলে ভুল EAGAIN */
     r = vop_poll(vn, want);
@@ -883,8 +943,9 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
             goto slow;                           /* ভুলের ফেরত মান আগের পথেই */
         }
         off = f->offset;
-        if (would_block(f, rbuf != NULL)) { file_put_nolock(f); return -EAGAIN; }   /* ধাপ ৩৬ঢ */
+        if (would_block(f, rbuf != NULL)) { note_short(vn, rbuf != NULL, -EAGAIN, len); file_put_nolock(f); return -EAGAIN; }   /* ধাপ ৩৬ঢ */
         n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
+        note_short(vn, rbuf != NULL, n, len);    /* ধাপ ৪০জ */
         if (n > 0 && vn->type == VNODE_CHARDEV) f->offset = off + (uint64_t)n;
         file_put_nolock(f);
         return n;
@@ -920,6 +981,7 @@ slow:
         depth = kmutex_release_all(&vfs_lock);
         if (would_block(f, rbuf != NULL)) n = -EAGAIN;                               /* ধাপ ৩৬ঢ */
         else n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
+        note_short(vn, rbuf != NULL, n, len);    /* ধাপ ৪০জ */
         kmutex_relock(&vfs_lock, depth);
         if (n > 0 && vn->type == VNODE_CHARDEV) {
             f->offset = off + (uint64_t)n;     /* ধাপ ১৩: /dev/fb0-এর মতো অবস্থান-নির্ভর ডিভাইস */
@@ -1453,6 +1515,7 @@ int vfs_fd_setfl(int fd, int flags)
     if (!f) { UNLOCK(); return -EBADF; }
     f->flags = (f->flags & ~(O_NONBLOCK | O_APPEND)) | (flags & (O_NONBLOCK | O_APPEND));
     if (f->vn && f->vn->type == VNODE_SOCKET) vn = f->vn;
+    if (eventfd_is_vnode(f->vn)) eventfd_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০জ */
     UNLOCK();
     if (vn && unix_is_vnode(vn)) unix_set_nonblock(vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০ছ: আগে Unix socket-এ recv/send আটকাত */
     else if (vn) sock_vn_set_nonblock(vn, (flags & O_NONBLOCK) != 0);

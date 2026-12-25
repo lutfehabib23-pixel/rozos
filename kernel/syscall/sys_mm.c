@@ -4,8 +4,8 @@
  * mmap: বেনামি (MAP_ANONYMOUS) বা ফাইলের private কপি (ফাইল থেকে পড়ে নেওয়া —
  * পরে লেখা ফাইলে ফেরত যায় না)।
  * ধাপ ১৩: MAP_SHARED — shm_open-এর fd (kernel/mm/shm.c), MAP_SHARED|MAP_ANONYMOUS
- * (fork-এর পর মা-সন্তান ভাগ করে), আর /dev/fb0 (ফ্রেমবাফার, fbdev.c)। সাধারণ ফাইলের
- * shared ম্যাপিং এখনো নয় (-ENODEV)। ভাগ করা পেজ VMM_SHARED — আনম্যাপে মুক্ত হয় না। */
+ * (fork-এর পর মা-সন্তান ভাগ করে), আর /dev/fb0 (ফ্রেমবাফার, fbdev.c)।
+ * ধাপ ৪০জ: সাধারণ ফাইলের MAP_SHARED-ও (shm.c-র মাথায় নিয়ম), msync, memfd। ভাগ করা পেজ VMM_SHARED — আনম্যাপে মুক্ত হয় না। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -20,6 +20,7 @@
 #include <rozos/uaccess.h>
 #include <rozos/fbdev.h>
 #include <rozos/fcache.h>
+#include <rozos/block.h>
 
 
 #define PROT_WRITE    0x2
@@ -111,17 +112,27 @@ static int64_t sys_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, 
         /* ধাপ ১৩: shm বা /dev/fb0 — নিচে জায়গা ঠিক করে ম্যাপ */
         struct vnode *vn = vfs_fd_vnode((int)fd);
         struct shm_obj *o;
-        int is_fb;
+        int is_fb, acc = vfs_fd_flags((int)fd) & O_ACCMODE, is_file;
         if (!vn) return -EBADF;
         o = shm_from_vnode(vn);
         is_fb = !o && fbdev_is_vnode(vn);
-        if (!o && !is_fb) {
+        is_file = !o && !is_fb && vn->type == VNODE_FILE && vn->ops->read;   /* ধাপ ৪০জ */
+        if (!o && !is_fb && !is_file) {
             vnode_unref(vn);
-            return -ENODEV;                      /* সাধারণ ফাইলের shared ম্যাপিং এখনো নেই */
+            return -ENODEV;
         }
-        if ((prot & PROT_WRITE) && (vfs_fd_flags((int)fd) & O_ACCMODE) == O_RDONLY) {
+        if (((prot & PROT_WRITE) && (acc == O_RDONLY || (is_file && !vn->ops->write))) || (!is_fb && acc == O_WRONLY)) {
             vnode_unref(vn);
             return -EACCES;
+        }
+        /* ধাপ ৪০জ: লেখার অধিকার নেই এমন ম্যাপ — পরে mprotect দিয়েও লেখা-যোগ্য নয় */
+        if (acc == O_RDONLY || (is_file && !vn->ops->write)) vf |= VMM_NOWR;
+        if (o && shm_seals(o) > 0 && (shm_seals(o) & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))) {
+            if (prot & PROT_WRITE) {
+                vnode_unref(vn);
+                return -EPERM;
+            }
+            vf |= VMM_NOWR;
         }
         if (flags & MAP_FIXED) {
             if ((addr & (VMM_PAGE_SIZE - 1)) || addr < USER_MIN_ADDR ||
@@ -139,7 +150,8 @@ static int64_t sys_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, 
             start = p->mmap_next;
             p->mmap_next += size + VMM_PAGE_SIZE;
         }
-        err = o ? shm_map(o, p->space, start, off, size, vf)
+        err = is_file ? shm_file_map(vn, p->space, start, off, size, vf)
+                : o ? shm_map(o, p->space, start, off, size, vf)
                 : fbdev_map(p->space, start, off, size, vf);
         vnode_unref(vn);
         return err < 0 ? err : (int64_t)start;
@@ -184,14 +196,19 @@ static int64_t sys_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, 
     if (!(flags & MAP_ANONYMOUS)) {
         /* ফাইলের অংশ পড়ে নেওয়া — HHDM দিয়ে, যাতে PROT_READ-only হলেও লেখা যায় */
         uint64_t done = 0;
-        if (vfs_seek((int)fd, (int64_t)off, SEEK_SET) < 0) {
-            unmap_range(p, start, start + size);
-            return -EBADF;
-        }
+        int plain = 1;                           /* ধাপ ৪০জ: pread — আগে সবসময় seek+read ছিল, mmap ফাইলের অবস্থান সরিয়ে দিত */
         while (done < len) {
             uint64_t phys = vmm_virt_to_phys(p->space, start + done);
             size_t chunk = (size_t)(len - done < VMM_PAGE_SIZE ? len - done : VMM_PAGE_SIZE);
-            int64_t n = vfs_read((int)fd, pmm_phys_to_virt(phys), chunk);
+            int64_t n = plain ? vfs_pread_file((int)fd, pmm_phys_to_virt(phys), chunk, off + done) : 0;
+            if (n == VFS_PIO_NOTFILE) {          /* ডিভাইস: আগের পথ */
+                plain = 0;
+                if (vfs_seek((int)fd, (int64_t)off, SEEK_SET) < 0) {
+                    unmap_range(p, start, start + size);
+                    return -EBADF;
+                }
+            }
+            if (!plain) n = vfs_read((int)fd, pmm_phys_to_virt(phys), chunk);
             if (n < 0) {
                 unmap_range(p, start, start + size);
                 return n;
@@ -237,11 +254,36 @@ static int64_t sys_mprotect(struct interrupt_frame *f, uint64_t addr, uint64_t l
         if (!vmm_query(p->space, va, &phys, &old)) {
             return -ENOMEM;
         }
+        if ((prot & PROT_WRITE) && (old & VMM_NOWR)) return -EACCES;   /* ধাপ ৪০জ */
         /* ধাপ ১৩: ভাগ করা/ক্যাশের ধরন রাখা (shm, ফ্রেমবাফারের WC) */
         /* ধাপ ৩৪ঙ-৬: COW পেজ COW-ই থাকে (লেখার অনুমতি → VMM_COWW, PTE শুধু-পড়া) */
-        vmm_map_page(p->space, va, phys, vf | (old & (VMM_SHARED | VMM_WC | VMM_NOCACHE | VMM_COW)));
+        vmm_map_page(p->space, va, phys, vf | (old & (VMM_SHARED | VMM_WC | VMM_NOCACHE | VMM_COW | VMM_NOWR)));
     }
     return 0;
+}
+
+/* ধাপ ৪০জ: msync — ফাইলের MAP_SHARED ম্যাপে লেখা ফাইলে পাঠানো। MS_SYNC: ডিস্কে পৌঁছানো পর্যন্ত; MS_ASYNC-ও
+ * ফাইলে (block cache-এ) এখনই লেখে, শুধু ডিস্কের জন্য অপেক্ষা করে না। MS_INVALIDATE-এ করার কিছু নেই (সব এক পাতা)। */
+#define MS_ASYNC      1
+#define MS_INVALIDATE 2
+#define MS_SYNC       4
+
+static int64_t sys_msync(struct interrupt_frame *f, uint64_t addr, uint64_t len, uint64_t flags,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct process *p = proc_current();
+    uint64_t end = PAGE_UP(addr + len);
+    int r;
+    (void)f; (void)a4; (void)a5; (void)a6;
+    if ((addr & (VMM_PAGE_SIZE - 1)) || (flags & ~(uint64_t)(MS_ASYNC | MS_INVALIDATE | MS_SYNC)) ||
+        (flags & (MS_ASYNC | MS_SYNC)) == (MS_ASYNC | MS_SYNC)) return -EINVAL;
+    if (end < addr || end > VMM_USER_TOP) return -ENOMEM;
+    if (end == addr) return 0;
+    kmutex_lock(&p->mm_lock);
+    r = shm_msync(p->space, addr, end);
+    kmutex_unlock(&p->mm_lock);
+    if (flags & MS_SYNC) block_sync(NULL);
+    return r;
 }
 
 /* ---------- ধাপ ১৩: shm_open / shm_unlink / ftruncate ---------- */
@@ -331,6 +373,7 @@ static int mm_needs_bkl(int kind, struct process *p, uint64_t a1, uint64_t a2, u
         r = fn(f, a1, a2, a3, a4, a5, a6);                                                   \
         kmutex_unlock(&p->mm_lock);                                                          \
         if (took) sched_bkl_exit();                                                          \
+        shm_file_sweep();   /* ধাপ ৪০জ: শেষ ম্যাপ সরলে ফাইলে লেখা — mm_lock-এর বাইরে */      \
         return r;                                                                            \
     }
 MM_LOCKED(locked_brk, sys_brk, MM_BRK)
@@ -343,6 +386,7 @@ void sys_mm_register(void)
     syscall_register(SYS_rozos_shm_open, sys_shm_open, "shm_open");     /* ধাপ ১৩ */
     syscall_register(SYS_rozos_shm_unlink, sys_shm_unlink, "shm_unlink");
     syscall_register(SYS_ftruncate, sys_ftruncate, "ftruncate");
+    syscall_register(SYS_msync, sys_msync, "msync");                    /* ধাপ ৪০জ */
     syscall_register(SYS_brk, locked_brk, "brk");
     syscall_register(SYS_mmap, locked_mmap, "mmap");
     syscall_register(SYS_munmap, locked_munmap, "munmap");

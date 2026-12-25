@@ -28,6 +28,7 @@
 #include <rozos/ext2.h>
 #include <rozos/bootinfo.h>
 #include <rozos/hda.h>
+#include <rozos/shm.h>
 #include <arch/x86_64/cpu.h>
 
 #define IO_CHUNK (64 * 1024)
@@ -371,6 +372,8 @@ static int64_t sys_pwrite64(struct interrupt_frame *f, uint64_t fd, uint64_t ubu
 #define K_F_SETLK   6
 #define K_F_SETLKW  7
 #define K_F_DUPFD_CLOEXEC 1030
+#define K_F_ADD_SEALS 1033          /* ধাপ ৪০জ: memfd */
+#define K_F_GET_SEALS 1034
 
 static int64_t sys_fcntl(struct interrupt_frame *f, uint64_t fd, uint64_t cmd, uint64_t arg,
                          uint64_t a4, uint64_t a5, uint64_t a6)
@@ -400,6 +403,20 @@ static int64_t sys_fcntl(struct interrupt_frame *f, uint64_t fd, uint64_t cmd, u
     case K_F_SETLK:
     case K_F_SETLKW:
         return 0;
+    case K_F_ADD_SEALS:
+    case K_F_GET_SEALS: {                           /* ধাপ ৪০জ */
+        struct vnode *vn = vfs_fd_vnode((int)fd);
+        struct shm_obj *o = shm_from_vnode(vn);
+        int r = -EINVAL;
+        if (o) {
+            sched_bkl_enter();                      /* shm.c BKL-এর ভরসায়, fcntl BKL ছাড়া আসে */
+            if ((int)cmd == K_F_GET_SEALS) r = shm_seals(o);
+            else r = (fl & O_ACCMODE) == O_RDONLY ? -EPERM : shm_add_seals(o, (int)arg);
+            sched_bkl_exit();
+        }
+        vnode_unref(vn);
+        return r;
+    }
     default:
         return -EINVAL;
     }
@@ -413,8 +430,13 @@ static int64_t sys_fsync(struct interrupt_frame *f, uint64_t fd, uint64_t a2, ui
     int fl = vfs_fd_flags((int)fd);
     (void)f; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     if (fl < 0) return fl;
-    block_sync(NULL);
-    return 0;
+    {                                            /* ধাপ ৪০জ: MAP_SHARED ম্যাপে লেখা আগে ফাইলে */
+        struct vnode *vn = vfs_fd_vnode((int)fd);
+        int r = vn && vn->type == VNODE_FILE ? shm_file_sync(vn) : 0;
+        vnode_unref(vn);
+        block_sync(NULL);
+        return r;
+    }
 }
 
 /* ধাপ ২৫খ: sync() — সব জমা লেখা ডিস্কে */
@@ -422,6 +444,7 @@ static int64_t sys_sync(struct interrupt_frame *f, uint64_t a1, uint64_t a2, uin
                         uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)f; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    shm_file_sync(NULL);                         /* ধাপ ৪০জ */
     block_sync(NULL);
     return 0;
 }
@@ -938,6 +961,96 @@ static int64_t sys_poll(struct interrupt_frame *f, uint64_t ufds, uint64_t nfds,
     }
     kfree(k);
     return ready;
+}
+
+/* ---------- ধাপ ৪০জ: eventfd, epoll, memfd_create ---------- */
+
+static int64_t sys_eventfd2(struct interrupt_frame *f, uint64_t init, uint64_t flags, uint64_t a3,
+                            uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if ((uint32_t)flags & ~(uint32_t)(1 | O_NONBLOCK | O_CLOEXEC)) return -EINVAL;
+    return eventfd_create_fd((uint32_t)init, (int)flags);
+}
+
+static int64_t sys_eventfd(struct interrupt_frame *f, uint64_t init, uint64_t a2, uint64_t a3,
+                           uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a2;
+    return sys_eventfd2(f, init, 0, a3, a4, a5, a6);
+}
+
+static int64_t sys_epoll_create1(struct interrupt_frame *f, uint64_t flags, uint64_t a2, uint64_t a3,
+                                 uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)f; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    if ((uint32_t)flags & ~(uint32_t)O_CLOEXEC) return -EINVAL;
+    return epoll_create_fd((int)flags);
+}
+
+static int64_t sys_epoll_create(struct interrupt_frame *f, uint64_t size, uint64_t a2, uint64_t a3,
+                                uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    if ((int32_t)size <= 0) return -EINVAL;
+    return sys_epoll_create1(f, 0, a2, a3, a4, a5, a6);
+}
+
+static int64_t sys_epoll_ctl(struct interrupt_frame *f, uint64_t epfd, uint64_t op, uint64_t fd, uint64_t uev,
+                             uint64_t a5, uint64_t a6)
+{
+    struct epoll_ev ev = { 0, { 0, 0 } };
+    (void)f; (void)a5; (void)a6;
+    if ((int)op != 2 /* DEL */ && copy_from_user(&ev, (const void *)(uintptr_t)uev, sizeof(ev)) < 0) return -EFAULT;
+    return epoll_ctl_fd((int)epfd, (int)op, (int)fd, &ev);
+}
+
+#define EPOLL_BATCH 256              /* এক ডাকে সর্বোচ্চ (বাকিরা পরের ডাকে) */
+
+static int64_t sys_epoll_wait(struct interrupt_frame *f, uint64_t epfd, uint64_t uev, uint64_t max, uint64_t tmo,
+                              uint64_t a5, uint64_t a6)
+{
+    struct epoll_ev *k;
+    int n = (int)max, r;
+    (void)f; (void)a5; (void)a6;
+    if (n <= 0) return -EINVAL;
+    if (n > EPOLL_BATCH) n = EPOLL_BATCH;
+    if (!user_range_ok(uev, (size_t)n * sizeof(*k), 1)) return -EFAULT;
+    k = (struct epoll_ev *)kmalloc((size_t)n * sizeof(*k));
+    if (!k) return -ENOMEM;
+    r = epoll_wait_fd((int)epfd, k, n, (int64_t)(int32_t)tmo);
+    if (r > 0 && copy_to_user((void *)(uintptr_t)uev, k, (size_t)r * sizeof(*k)) < 0) r = -EFAULT;
+    kfree(k);
+    return r;
+}
+
+/* অপেক্ষার সময়টুকু অন্য signal mask (sigsuspend-এর নিয়মে: EINTR হলে ফেরার মুখে handler চলে, তারপর আগের mask) */
+static int64_t sys_epoll_pwait(struct interrupt_frame *f, uint64_t epfd, uint64_t uev, uint64_t max, uint64_t tmo,
+                               uint64_t umask, uint64_t size)
+{
+    struct thread *t = sched_current();
+    uint64_t set;
+    int64_t r;
+    if (!umask) return sys_epoll_wait(f, epfd, uev, max, tmo, 0, 0);
+    if (size != 8) return -EINVAL;
+    if (copy_from_user(&set, (const void *)(uintptr_t)umask, sizeof(set)) < 0) return -EFAULT;
+    t->saved_sigmask = t->sigmask;
+    t->sigmask = set & ~((1ULL << 8) | (1ULL << 18));   /* SIGKILL, SIGSTOP নয় */
+    r = sys_epoll_wait(f, epfd, uev, max, tmo, 0, 0);
+    if (r == -EINTR) t->have_saved_mask = 1;
+    else t->sigmask = t->saved_sigmask;
+    return r;
+}
+
+static int64_t sys_memfd_create(struct interrupt_frame *f, uint64_t uname, uint64_t flags, uint64_t a3,
+                                uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char name[250];                              /* নাম শুধু যাচাই — কোথাও দেখানো হয় না */
+    int64_t r;
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if ((uint32_t)flags & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC)) return -EINVAL;
+    r = copy_string_from_user(name, (const char *)(uintptr_t)uname, sizeof(name));
+    if (r < 0) return r == -ENAMETOOLONG ? -EINVAL : -EFAULT;
+    return shm_memfd_create((unsigned)flags);
 }
 
 /* ধাপ ১৬ক: select(nfds, read, write, except, timeval) — fd_set (1024 বিট) থেকে
@@ -1474,5 +1587,13 @@ void sys_fs_register(void)
     syscall_register(SYS_fcntl, sys_fcntl, "fcntl");
     syscall_register(SYS_fsync, sys_fsync, "fsync");
     syscall_register(SYS_fdatasync, sys_fsync, "fdatasync");
+    syscall_register(SYS_eventfd, sys_eventfd, "eventfd");            /* ধাপ ৪০জ */
+    syscall_register(SYS_eventfd2, sys_eventfd2, "eventfd2");
+    syscall_register(SYS_epoll_create, sys_epoll_create, "epoll_create");
+    syscall_register(SYS_epoll_create1, sys_epoll_create1, "epoll_create1");
+    syscall_register(SYS_epoll_ctl, sys_epoll_ctl, "epoll_ctl");
+    syscall_register(SYS_epoll_wait, sys_epoll_wait, "epoll_wait");
+    syscall_register(SYS_epoll_pwait, sys_epoll_pwait, "epoll_pwait");
+    syscall_register(SYS_memfd_create, sys_memfd_create, "memfd_create");
     syscall_register(SYS_sync, sys_sync, "sync");          /* ধাপ ২৫খ */
 }

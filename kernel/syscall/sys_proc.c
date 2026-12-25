@@ -22,6 +22,7 @@
 #include <rozos/pmm.h>
 #include <rozos/vfs.h>
 #include <rozos/errno.h>
+#include <rozos/shm.h>
 #include <rozos/string.h>
 #include <rozos/kmon.h>
 #include <rozos/random.h>
@@ -257,7 +258,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.40.8-phase40g", "phase40g", "x86_64", "(none)"
+        "rozOS", "rozos", "0.40.9-phase40h", "phase40h", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -579,6 +580,7 @@ static int64_t sys_reboot(struct interrupt_frame *f, uint64_t m1, uint64_t m2, u
     else kprintf("\n[rozOS] halting\n");
     net_release_leases();                        /* ধাপ ৩৮ভ: DHCPv6 ঠিকানা সার্ভারকে ফেরত */
     klog_flush();
+    shm_file_sync(NULL);                         /* ধাপ ৪০জ: এখনো চলা প্রোগ্রামের MAP_SHARED ফাইল */
     block_sync(NULL);
     ext2_mark_clean_all();                       /* ধাপ ৩৭প: ঠিকমতো বন্ধ — পরের বুটে fsck লাগবে না */
     block_sync(NULL);

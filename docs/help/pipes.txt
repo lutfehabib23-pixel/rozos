@@ -17,5 +17,13 @@ with other writers (PIPE_BUF).
 Works on /dev/console, /dev/kbd, /dev/keyev, /dev/mouse, /dev/serial0, pipes and
 sockets (POLLIN, POLLOUT, POLLHUP, POLLERR). Ordinary files are always
 ready. The graphics library uses it for its events ([[rozgfx]]).
+== epoll and eventfd (phase 40h) ==
+epoll is poll() for long lists: the kernel keeps the list, epoll_wait()
+returns only what is ready. EPOLLET and EPOLLONESHOT work, and one epoll
+may watch another. eventfd is a counter as a descriptor; writing to it
+wakes a thread that waits in poll() or epoll_wait(). Examples:
+`cref epoll_create1`, `cref eventfd`. Kernel: kernel/fs/epoll.c and
+kernel/fs/eventfd.c.
+
 Kernel: kernel/fs/pipe.c, sys_poll in kernel/syscall/sys_fs.c.
 See also [[shm]] for memory shared between processes.

@@ -114,8 +114,6 @@ struct process {
     int      sig_code[NSIG_ROZ];    /* siginfo.si_code */
     int      sig_status[NSIG_ROZ];  /* SIGCHLD: সন্তানের exit code/signal */
     uint64_t fault_addr;            /* ধাপ ৪০ঘ থেকে ব্যবহার নেই — ফল্ট থ্রেডের (thread->fault_addr) */
-    uint64_t altstack_sp, altstack_size;
-    int      altstack_flags;        /* SS_DISABLE ইত্যাদি */
     uint64_t alarm_at;              /* ITIMER_REAL: কখন (ms, uptime); 0 = বন্ধ */
     uint64_t alarm_interval;        /* পুনরাবৃত্তি (ms); 0 = একবার */
     /* ---- ধাপ ১৬খ-২: থ্রেড ---- */

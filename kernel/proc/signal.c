@@ -232,9 +232,6 @@ void proc_signal_fork(struct process *child, const struct process *parent)
     memcpy(child->sigact, parent->sigact, sizeof(child->sigact));
     child->sigmask = parent->sigmask;
     child->sigpending = 0;                        /* POSIX: সন্তান অপেক্ষমাণগুলো পায় না */
-    child->altstack_sp = parent->altstack_sp;
-    child->altstack_size = parent->altstack_size;
-    child->altstack_flags = parent->altstack_flags;
     child->alarm_at = 0;                          /* alarm-ও না */
     child->alarm_interval = 0;
 }
@@ -248,8 +245,7 @@ void proc_signal_exec(struct process *p)
             memset(&p->sigact[i], 0, sizeof(p->sigact[i]));
         }
     }
-    p->altstack_sp = p->altstack_size = 0;
-    p->altstack_flags = SS_DISABLE;
+    sched_current()->altstack_sp = sched_current()->altstack_size = 0;   /* ধাপ ৪০জ */
 }
 
 /* ---------- পৌঁছানো ---------- */
@@ -264,12 +260,13 @@ static int restartable(uint64_t nr)
     case 128:  /* rt_sigtimedwait */
     case 130:  /* rt_sigsuspend */
     case 230:  /* clock_nanosleep */
+    case 232: case 281:   /* ধাপ ৪০জ: epoll_wait, epoll_pwait */
         return 0;
     }
     return 1;
 }
 
-static int on_altstack(const struct process *p, uint64_t sp)
+static int on_altstack(const struct thread *p, uint64_t sp)   /* ধাপ ৪০জ: থ্রেডের (আগে প্রসেসের) */
 {
     return p->altstack_size && sp > p->altstack_sp && sp <= p->altstack_sp + p->altstack_size;
 }
@@ -290,9 +287,8 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
     struct thread *t = sched_current();
     uint64_t sp = f->rsp, fpaddr, frame_addr;
 
-    if ((a->flags & SA_ONSTACK) && p->altstack_size && !(p->altstack_flags & SS_DISABLE) &&
-        !on_altstack(p, sp)) {
-        sp = p->altstack_sp + p->altstack_size;
+    if ((a->flags & SA_ONSTACK) && t->altstack_size && !on_altstack(t, sp)) {
+        sp = t->altstack_sp + t->altstack_size;
     } else {
         sp -= 128;                               /* x86-64 ABI-র red zone */
     }
@@ -301,9 +297,9 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
 
     memset(&fr, 0, sizeof(fr));
     fr.pretcode = a->restorer;
-    fr.uc.uc_stack.ss_sp = p->altstack_sp;
-    fr.uc.uc_stack.ss_size = p->altstack_size;
-    fr.uc.uc_stack.ss_flags = p->altstack_size ? (on_altstack(p, f->rsp) ? SS_ONSTACK : 0) : SS_DISABLE;
+    fr.uc.uc_stack.ss_sp = t->altstack_sp;
+    fr.uc.uc_stack.ss_size = t->altstack_size;
+    fr.uc.uc_stack.ss_flags = t->altstack_size ? (on_altstack(t, f->rsp) ? SS_ONSTACK : 0) : SS_DISABLE;
     fr.uc.uc_mcontext.r8 = f->r8;   fr.uc.uc_mcontext.r9 = f->r9;
     fr.uc.uc_mcontext.r10 = f->r10; fr.uc.uc_mcontext.r11 = f->r11;
     fr.uc.uc_mcontext.r12 = f->r12; fr.uc.uc_mcontext.r13 = f->r13;
@@ -639,12 +635,12 @@ static int64_t sys_rt_sigreturn(struct interrupt_frame *f, uint64_t a1, uint64_t
 static int64_t sys_sigaltstack(struct interrupt_frame *f, uint64_t uss, uint64_t uold, uint64_t a3,
                                uint64_t a4, uint64_t a5, uint64_t a6)
 {
-    struct process *p = proc_current();
+    struct thread *p = sched_current();          /* ধাপ ৪০জ: থ্রেডের নিজের */
     struct k_stack old;
     (void)a3; (void)a4; (void)a5; (void)a6;
     old.ss_sp = p->altstack_sp;
     old.ss_size = p->altstack_size;
-    old.ss_flags = !p->altstack_size || (p->altstack_flags & SS_DISABLE) ? SS_DISABLE :
+    old.ss_flags = !p->altstack_size ? SS_DISABLE :
                    (on_altstack(p, f->rsp) ? SS_ONSTACK : 0);
     old.pad = 0;
     if (uss) {
@@ -653,13 +649,11 @@ static int64_t sys_sigaltstack(struct interrupt_frame *f, uint64_t uss, uint64_t
         if (on_altstack(p, f->rsp)) return -EPERM;
         if (ss.ss_flags & SS_DISABLE) {
             p->altstack_sp = p->altstack_size = 0;
-            p->altstack_flags = SS_DISABLE;
         } else {
             if (ss.ss_flags & ~SS_ONSTACK) return -EINVAL;
             if (ss.ss_size < MINSIGSTKSZ) return -ENOMEM;
             p->altstack_sp = ss.ss_sp;
             p->altstack_size = ss.ss_size;
-            p->altstack_flags = 0;
         }
     }
     if (uold && copy_to_user((void *)(uintptr_t)uold, &old, sizeof(old)) < 0) return -EFAULT;

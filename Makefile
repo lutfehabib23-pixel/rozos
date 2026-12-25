@@ -1368,7 +1368,7 @@ clean:
 # ধাপ ১৯খ: POSIX হেডারগুলোও (unistd, fcntl, sys/*, signal, pthread, socket, termios, regex, wchar ...)
 CREF_COVER ?= stdio.h stdlib.h string.h strings.h ctype.h math.h time.h \
   unistd.h fcntl.h sys/stat.h sys/wait.h sys/mman.h sys/ioctl.h sys/time.h sys/select.h sys/uio.h \
-  sys/socket.h sys/utsname.h sys/resource.h sys/times.h sys/file.h sys/random.h sys/mount.h sys/reboot.h \
+  sys/socket.h sys/utsname.h sys/resource.h sys/times.h sys/file.h sys/random.h sys/mount.h sys/reboot.h sys/epoll.h sys/eventfd.h \
   netinet/in.h arpa/inet.h netdb.h dirent.h signal.h setjmp.h pthread.h semaphore.h sched.h poll.h \
   termios.h pty.h regex.h wchar.h wctype.h locale.h langinfo.h iconv.h getopt.h fnmatch.h glob.h libgen.h \
   pwd.h grp.h syslog.h search.h utime.h dlfcn.h err.h fenv.h inttypes.h \

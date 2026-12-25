@@ -1092,7 +1092,9 @@ static void run_command(int argc, char **argv)
     } else if (!strcmp(cmd, "df")) {
         cmd_df();
     } else if (!strcmp(cmd, "sync")) {
-        int r = block_sync(NULL);
+        int r;
+        shm_file_sync(NULL);                     /* ধাপ ৪০জ */
+        r = block_sync(NULL);
         kprintf("sync: %s\n", r < 0 ? kstrerror(r) : "done");
     } else if (!strcmp(cmd, "date")) {
         cmd_date();

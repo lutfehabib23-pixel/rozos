@@ -9,7 +9,22 @@
  *   - পেজ মুক্ত হয় শুধু যখন: নাম মোছা হয়েছে, কোনো fd খোলা নেই, কোথাও ম্যাপ নেই
  *   - ম্যাপের হিসাব পেজ-ধরে: vmm-এর shared hook প্রতিটা ম্যাপ/আনম্যাপে ±1 দেয়
  * MAP_SHARED|MAP_ANONYMOUS: নামহীন বস্তু (fork-এর পর মা-সন্তান ভাগ করে)।
- * fd দিয়ে read/write/lseek/fstat/ftruncate-ও চলে (সাধারণ ফাইলের মতো)। */
+ * fd দিয়ে read/write/lseek/fstat/ftruncate-ও চলে (সাধারণ ফাইলের মতো)।
+ *
+ * ধাপ ৪০জ — memfd_create: নামহীন বস্তু যার শুধু fd আছে (SCM_RIGHTS দিয়ে পাঠানো যায়)। write মাপ বাড়ায়;
+ * সিল (fcntl F_ADD_SEALS) মানা হয়।
+ *
+ * ধাপ ৪০জ — সাধারণ ফাইলের MAP_SHARED: একটা ফাইলের (vnode) একটাই বস্তু, vn->fmap-এ; তার পাতা ফাইল থেকে পড়ে
+ * আনা (mmap-এর সময়েই — demand paging নেই), সব প্রসেস সেই একই ফ্রেম দেখে।
+ *   - ম্যাপ থাকা পর্যন্ত এই পাতাগুলোই আসল: read() পড়ার পরে এদের বাইট বসায়, write() ডিস্কের সাথে এদেরও বদলায়
+ *     (vfs.c vop_*) — তাই read/write আর ম্যাপ সবসময় মেলে
+ *   - ফাইলে ফেরত যায়: msync, fsync, sync, বন্ধ/রিস্টার্ট, আর শেষ ম্যাপ সরলে (munmap/exec/exit — kill হলেও)।
+ *     মাঝখানে নিজে থেকে নয়: তার আগে বিদ্যুৎ গেলে ম্যাপে লেখা হারায়
+ *   - কোন পাতা বদলেছে: ফাইলে যা আছে তার সাথে মিলিয়ে দেখা — না বদলালে কিছু লেখা হয় না, mtime-ও একই
+ *   - ফাইলের শেষের পরের অংশ শূন্য দেখায় (Linux-এর মতো SIGBUS নয়), আর ফাইলে যায় না — ftruncate/write দিয়ে
+ *     ফাইল বড় হলে তবে
+ * lock: বস্তু বানানো/মোছা, পাতা আনা আর ফাইলে লেখা vfs_lock ধরে; তালিকা আর maps আগের মতো BKL-এ। hook ঘুমাতে
+ * পারে না, তাই শেষ ম্যাপ গেলে শুধু file_pending তোলে — কাজটা shm_file_sweep() করে। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -21,6 +36,8 @@
 #include <rozos/errno.h>
 #include <rozos/string.h>
 #include <rozos/printf.h>
+#include <rozos/sched.h>
+#include <rozos/fcache.h>
 #include <arch/x86_64/cpu.h>
 
 struct shm_obj {
@@ -33,10 +50,17 @@ struct shm_obj {
     uint64_t maps;                   /* মোট কয়টা পেজ-ম্যাপিং আছে (সব প্রসেস মিলিয়ে) */
     uint64_t min_phys, max_phys;     /* দ্রুত খোঁজার জন্য */
     struct shm_obj *next;
+    size_t hint;                     /* ধাপ ৪০জ: শেষ পাওয়া পাতার পরেরটা — পরপর আনম্যাপে পুরো তালিকা খোঁজা নয় */
+    int memfd;                       /* ধাপ ৪০জ: memfd_create — write মাপ বাড়ায়, সিল চলে */
+    int seals;
+    int wr;                          /* ধাপ ৪০জ: লেখা-যোগ্য (বা mprotect-এ হতে পারে এমন) ম্যাপ আছে/ছিল */
+    struct vnode *file;              /* ধাপ ৪০জ: সাধারণ ফাইলের বস্তু (ref ধরা); pages[i] = 0 = এখনো আনা হয়নি */
 };
 
 static struct shm_obj *objects;
 static uint64_t next_ino = 1;
+static volatile int file_objs;       /* ধাপ ৪০জ: কয়টা ফাইল-বস্তু আছে */
+static volatile int file_pending;    /* কোনোটার শেষ ম্যাপ গেছে — sweep দরকার */
 static const struct vnode_ops shm_ops;
 
 static void update_range(struct shm_obj *o)
@@ -45,6 +69,7 @@ static void update_range(struct shm_obj *o)
     o->min_phys = ~0ULL;
     o->max_phys = 0;
     for (i = 0; i < o->npages; i++) {
+        if (!o->pages[i]) continue;                    /* ধাপ ৪০জ: ফাইলের না-আনা পাতা */
         if (o->pages[i] < o->min_phys) o->min_phys = o->pages[i];
         if (o->pages[i] > o->max_phys) o->max_phys = o->pages[i];
     }
@@ -60,23 +85,33 @@ static void obj_free(struct shm_obj *o)
             break;
         }
     }
-    for (i = 0; i < o->npages; i++) pmm_free_page(o->pages[i]);
+    for (i = 0; i < o->npages; i++) if (o->pages[i]) pmm_free_page(o->pages[i]);
     kfree(o->pages);
     kfree(o);
 }
 
 static void maybe_free(struct shm_obj *o)
 {
+    if (o->file) {                   /* ধাপ ৪০জ: আগে ফাইলে লেখা দরকার, এখানে ঘুমানো যায় না */
+        if (o->maps == 0) file_pending = 1;
+        return;
+    }
     if (!o->named && !o->vn_open && o->maps == 0) obj_free(o);
 }
 
-/* মাপ বদলানো: বাড়ালে নতুন শূন্য পেজ, কমালে শেষের পেজ মুক্ত (ম্যাপ থাকলে কমানো যায় না) */
+/* মাপ বদলানো: বাড়ালে নতুন শূন্য পেজ, কমালে শেষের পেজ মুক্ত। ধাপ ৪০জ: ম্যাপ থাকলেও কমানো যায় (আগে -EBUSY) —
+ * পেজ তখন থাকে, শুধু শূন্য হয়; আর কমানোর পরে শেষ পেজের বাকিটাও শূন্য (আবার বাড়ালে পুরোনো বাইট নয়) */
 static int obj_resize(struct shm_obj *o, uint64_t size)
 {
     size_t want = (size_t)((size + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE);
     if (size > SHM_MAX_SIZE) return -EFBIG;
-    if (want < o->npages) {
-        if (o->maps) return -EBUSY;
+    if (size < o->vn.size) {
+        size_t i = (size_t)(size / VMM_PAGE_SIZE), po = (size_t)(size % VMM_PAGE_SIZE);
+        for (; i < o->npages; i++, po = 0) {
+            memset((uint8_t *)pmm_phys_to_virt(o->pages[i]) + po, 0, VMM_PAGE_SIZE - po);
+        }
+    }
+    if (want < o->npages && !o->maps) {
         while (o->npages > want) pmm_free_page(o->pages[--o->npages]);
     }
     if (want > o->cap) {
@@ -160,16 +195,34 @@ static int64_t shm_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
     return shm_rw(vn, off, buf, NULL, len);
 }
 
-/* লেখা মাপ বাড়ায় না (Linux-এর মতো ftruncate দিয়ে মাপ ঠিক করতে হয়) */
+/* shm_open-এর বস্তুতে লেখা মাপ বাড়ায় না (ftruncate দিয়ে মাপ ঠিক করতে হয়); ধাপ ৪০জ: memfd-তে বাড়ায় */
 static int64_t shm_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
 {
+    struct shm_obj *o = (struct shm_obj *)vn->fs_data;
+    if (o->memfd && len) {
+        if (o->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) return -EPERM;
+        if (off + len < off || off + len > SHM_MAX_SIZE) return -EFBIG;
+        if (off + len > vn->size) {
+            uint64_t fl;
+            int r;
+            if (o->seals & F_SEAL_GROW) return -EPERM;
+            fl = cpu_irq_save();
+            r = obj_resize(o, off + len);
+            cpu_irq_restore(fl);
+            if (r < 0) return r == -ENOMEM ? -ENOSPC : r;
+        }
+    }
     return shm_rw(vn, off, NULL, buf, len);
 }
 
 static int shm_truncate(struct vnode *vn, uint64_t size)
 {
-    uint64_t fl = cpu_irq_save();
-    int r = obj_resize((struct shm_obj *)vn->fs_data, size);
+    struct shm_obj *o = (struct shm_obj *)vn->fs_data;
+    uint64_t fl;
+    int r;
+    if ((size < vn->size && (o->seals & F_SEAL_SHRINK)) || (size > vn->size && (o->seals & F_SEAL_GROW))) return -EPERM;   /* ধাপ ৪০জ */
+    fl = cpu_irq_save();
+    r = obj_resize(o, size);
     cpu_irq_restore(fl);
     return r;
 }
@@ -189,24 +242,41 @@ static const struct vnode_ops shm_ops = {
 
 /* ---------- vmm hook: ম্যাপ/আনম্যাপের হিসাব ---------- */
 
+/* phys কোন বস্তুর কত নম্বর পাতা (IF = 0); না থাকলে NULL (যেমন /dev/fb0-এর ফ্রেমবাফার)।
+ * ধাপ ৪০জ: আগের পাওয়ার পর থেকে খোঁজা শুরু — বড় বস্তু পরপর আনম্যাপে প্রতি পাতায় একবার দেখা (আগে O(পাতা²)) */
+static struct shm_obj *find_page(uint64_t phys, size_t *idx)
+{
+    struct shm_obj *o;
+    size_t i, k;
+    for (o = objects; o; o = o->next) {
+        if (phys < o->min_phys || phys > o->max_phys) continue;
+        i = o->hint < o->npages ? o->hint : 0;
+        for (k = 0; k < o->npages; k++) {
+            if (o->pages[i] == phys) {
+                o->hint = i + 1;
+                *idx = i;
+                return o;
+            }
+            if (++i == o->npages) i = 0;
+        }
+    }
+    return NULL;
+}
+
 static void shm_hook(uint64_t phys, int delta)
 {
     struct shm_obj *o;
     size_t i;
     uint64_t fl = cpu_irq_save();          /* এক CPU: তালিকা বদলানোর মাঝে preemption নয় */
-    for (o = objects; o; o = o->next) {
-        if (phys < o->min_phys || phys > o->max_phys) continue;
-        for (i = 0; i < o->npages; i++) {
-            if (o->pages[i] == phys) {
-                if (delta > 0) o->maps++;
-                else if (o->maps) o->maps--;
-                if (!o->maps) maybe_free(o);
-                cpu_irq_restore(fl);
-                return;
-            }
+    o = find_page(phys, &i);
+    if (o) {
+        if (delta > 0) o->maps++;
+        else if (o->maps) o->maps--;
+        if (!o->maps) {
+            if (!o->file) o->wr = 0;       /* ধাপ ৪০জ: F_SEAL_WRITE আবার দেওয়া যায় */
+            maybe_free(o);
         }
     }
-    /* কোনো বস্তুর নয় (যেমন /dev/fb0-এর ফ্রেমবাফার) — কিছু করার নেই */
     cpu_irq_restore(fl);
 }
 
@@ -332,8 +402,277 @@ int shm_map(struct shm_obj *o, struct vmm_space *sp, uint64_t va, uint64_t off,
         o->maps++;
     }
     o->maps--;
+    if (n && !(flags & VMM_NOWR)) o->wr = 1;   /* ধাপ ৪০জ */
     cpu_irq_restore(fl);
     return 0;
+}
+
+/* ---------- ধাপ ৪০জ: memfd ---------- */
+
+int shm_memfd_create(unsigned flags)
+{
+    uint64_t fl = cpu_irq_save();
+    struct shm_obj *o = obj_new(NULL);
+    int fd;
+    cpu_irq_restore(fl);
+    if (!o) return -ENOMEM;
+    o->memfd = 1;
+    o->seals = (flags & (MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL)) ? 0 : F_SEAL_SEAL;
+    fd = vfs_install_vnode(&o->vn, O_RDWR | ((flags & MFD_CLOEXEC) ? O_CLOEXEC : 0));
+    if (fd < 0) vnode_unref(&o->vn);
+    return fd;
+}
+
+int shm_seals(struct shm_obj *o)
+{
+    return o->memfd ? o->seals : -EINVAL;
+}
+
+int shm_add_seals(struct shm_obj *o, int seals)
+{
+    uint64_t fl;
+    int r = 0;
+    if (!o->memfd || (seals & ~(F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))) return -EINVAL;
+    fl = cpu_irq_save();
+    if (o->seals & F_SEAL_SEAL) r = -EPERM;
+    else if ((seals & F_SEAL_WRITE) && o->wr && o->maps) r = -EBUSY;   /* কেউ এখনো লিখতে পারে */
+    else o->seals |= seals;
+    cpu_irq_restore(fl);
+    return r;
+}
+
+/* ---------- ধাপ ৪০জ: সাধারণ ফাইলের MAP_SHARED ---------- */
+
+#define FMAP_MAX_PAGES (1024ULL * 1024 * 1024 / VMM_PAGE_SIZE)   /* ফাইলের প্রথম 1 GiB পর্যন্ত */
+
+/* ফাইলে সরাসরি (vop_* নয় — ওরা আবার ম্যাপের পাতার সাথে মেলায়)। vfs_lock আর BKL ধরা। ফেরত কত বাইট বা -ERRNO */
+static int64_t raw_io(struct vnode *vn, uint64_t pos, void *rbuf, const void *wbuf, size_t len)
+{
+    size_t done = 0;
+    while (done < len) {
+        int64_t n = rbuf ? vn->ops->read(vn, pos + done, (uint8_t *)rbuf + done, len - done)
+                         : vn->ops->write(vn, pos + done, (const uint8_t *)wbuf + done, len - done);
+        if (n < 0) return n;
+        if (n == 0) break;
+        done += (size_t)n;
+    }
+    return (int64_t)done;
+}
+
+/* [first, last) পাতার যেগুলো ফাইলের থেকে আলাদা সেগুলো ফাইলে লেখা। BKL + vfs_lock ধরে; ঘুমাতে পারে */
+static int file_writeback(struct shm_obj *o, size_t first, size_t last)
+{
+    struct vnode *vn = o->file;
+    uint8_t *snap, *disk;
+    size_t i;
+    int err = 0;
+    if (!o->wr || !vn->ops->write) return 0;
+    snap = (uint8_t *)kmalloc(2 * VMM_PAGE_SIZE);
+    if (!snap) return -ENOMEM;
+    disk = snap + VMM_PAGE_SIZE;
+    if (last > o->npages) last = o->npages;
+    for (i = first; i < last; i++) {
+        uint64_t pos = (uint64_t)i * VMM_PAGE_SIZE;
+        size_t n;
+        int64_t r;
+        if (pos >= vn->size) break;                  /* ফাইলের শেষের পরে — ফাইলে যায় না */
+        if (!o->pages[i]) continue;
+        n = vn->size - pos < VMM_PAGE_SIZE ? (size_t)(vn->size - pos) : (size_t)VMM_PAGE_SIZE;
+        memcpy(snap, pmm_phys_to_virt(o->pages[i]), n);   /* কপি: লেখার মাঝে প্রোগ্রাম আবার বদলাতে পারে */
+        r = raw_io(vn, pos, disk, NULL, n);
+        if (r == (int64_t)n && !memcmp(snap, disk, n)) continue;
+        fcache_invalidate(vn);
+        r = raw_io(vn, pos, NULL, snap, n);
+        if (r != (int64_t)n) {
+            if (!err) err = r < 0 ? (int)r : -ENOSPC;     /* প্রথম ভুলটা মনে রেখে বাকিগুলোও চেষ্টা */
+        }
+    }
+    kfree(snap);
+    return err;
+}
+
+/* npages বাড়ানো (নতুনগুলো 0 = আনা হয়নি) */
+static int file_grow(struct shm_obj *o, size_t want)
+{
+    uint64_t *np, *old, fl;
+    if (want <= o->npages) return 0;
+    np = (uint64_t *)kzalloc(want * sizeof(uint64_t));
+    if (!np) return -ENOMEM;
+    fl = cpu_irq_save();
+    if (o->npages) memcpy(np, o->pages, o->npages * sizeof(uint64_t));
+    old = o->pages;
+    o->pages = np;
+    o->npages = o->cap = want;
+    cpu_irq_restore(fl);
+    kfree(old);
+    return 0;
+}
+
+int shm_file_map(struct vnode *vn, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t len, uint32_t flags)
+{
+    struct shm_obj *o;
+    uint64_t first = off / VMM_PAGE_SIZE, n = (len + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE, i, fl;
+    int err;
+    if (n > FMAP_MAX_PAGES || first > FMAP_MAX_PAGES - n) return -ENOMEM;
+    vfs_lock_hold();
+    o = (struct shm_obj *)vn->fmap;
+    if (!o) {
+        fl = cpu_irq_save();
+        o = obj_new(NULL);
+        if (o) {
+            o->vn_open = 0;                          /* এর নিজের vnode ব্যবহার হয় না */
+            o->file = vn;
+            file_objs++;
+        }
+        cpu_irq_restore(fl);
+        if (!o) {
+            vfs_lock_drop();
+            return -ENOMEM;
+        }
+        vnode_ref(vn);
+        vn->fmap = o;
+    }
+    err = file_grow(o, (size_t)(first + n));
+    for (i = first; !err && i < first + n; i++) {
+        uint64_t ph, pos = i * VMM_PAGE_SIZE;
+        if (o->pages[i]) continue;
+        ph = pmm_alloc_zeroed_page();
+        if (!ph) {
+            err = -ENOMEM;
+            break;
+        }
+        if (pos < vn->size) {
+            size_t want = vn->size - pos < VMM_PAGE_SIZE ? (size_t)(vn->size - pos) : (size_t)VMM_PAGE_SIZE;
+            int64_t r = raw_io(vn, pos, pmm_phys_to_virt(ph), NULL, want);
+            if (r != (int64_t)want) {
+                pmm_free_page(ph);
+                err = r < 0 ? (int)r : -EIO;
+                break;
+            }
+        }
+        fl = cpu_irq_save();
+        o->pages[i] = ph;
+        if (ph < o->min_phys) o->min_phys = ph;
+        if (ph > o->max_phys) o->max_phys = ph;
+        cpu_irq_restore(fl);
+    }
+    if (!err) err = shm_map(o, sp, va, off, len, flags);
+    if (o->maps == 0) file_pending = 1;              /* ব্যর্থ: sweep মুছবে */
+    vfs_lock_drop();
+    return err;
+}
+
+void shm_file_sweep(void)
+{
+    struct shm_obj *o;
+    if (!file_pending) return;
+    sched_bkl_enter();
+    vfs_lock_hold();
+    file_pending = 0;
+    for (;;) {
+        struct vnode *vn;
+        uint64_t fl = cpu_irq_save();
+        int err;
+        for (o = objects; o && !(o->file && o->maps == 0); o = o->next) { }
+        cpu_irq_restore(fl);
+        if (!o) break;
+        vn = o->file;
+        err = file_writeback(o, 0, o->npages);       /* vfs_lock ধরা — এর মধ্যে কেউ নতুন করে ম্যাপ করতে পারে না */
+        if (err < 0) kprintf("[mmap] writing a shared file mapping back failed: %s\n", kstrerror(err));
+        fl = cpu_irq_save();
+        vn->fmap = NULL;
+        file_objs--;
+        obj_free(o);
+        cpu_irq_restore(fl);
+        vnode_unref(vn);
+    }
+    vfs_lock_drop();
+    sched_bkl_exit();
+}
+
+int shm_file_sync(struct vnode *vn)
+{
+    struct shm_obj *o;
+    int err = 0;
+    if (!file_objs) return 0;
+    sched_bkl_enter();
+    vfs_lock_hold();
+    /* মাঝে ঘুমালে অন্যরা তালিকা বদলাতে পারে, কিন্তু ফাইল-বস্তু শুধু vfs_lock ধরে সরে — o আর তার next ঠিক থাকে */
+    for (o = objects; o; o = o->next) {
+        if (o->file && (!vn || o->file == vn)) {
+            int r = file_writeback(o, 0, o->npages);
+            if (r < 0 && !err) err = r;
+        }
+    }
+    vfs_lock_drop();
+    sched_bkl_exit();
+    return err;
+}
+
+/* [start, end)-এর ভাগ করা ফাইলের পাতা ফাইলে লেখা; ম্যাপ নেই এমন পাতা থাকলে -ENOMEM (বাকিগুলো তবু লেখা হয়) */
+int shm_msync(struct vmm_space *sp, uint64_t start, uint64_t end)
+{
+    uint64_t va;
+    int err = 0;
+    vfs_lock_hold();
+    for (va = start; va < end; va += VMM_PAGE_SIZE) {
+        struct shm_obj *o;
+        uint64_t phys, fl;
+        uint32_t f;
+        size_t i = 0;
+        int r;
+        if (!vmm_query(sp, va, &phys, &f)) {
+            if (!err) err = -ENOMEM;
+            continue;
+        }
+        if (!(f & VMM_SHARED)) continue;
+        fl = cpu_irq_save();
+        o = find_page(phys, &i);
+        cpu_irq_restore(fl);
+        if (!o || !o->file) continue;
+        r = file_writeback(o, i, i + 1);
+        if (r < 0 && (!err || err == -ENOMEM)) err = r;
+    }
+    vfs_lock_drop();
+    return err;
+}
+
+/* [off, off + len)-এর যতটুকু ম্যাপের পাতায় আছে: to_page = buf → পাতা, নইলে পাতা → buf */
+static void file_copy(struct shm_obj *o, uint64_t off, uint8_t *buf, size_t len, int to_page)
+{
+    size_t done = 0;
+    while (done < len) {
+        uint64_t pos = off + done;
+        size_t pi = (size_t)(pos / VMM_PAGE_SIZE), po = (size_t)(pos % VMM_PAGE_SIZE), n = VMM_PAGE_SIZE - po;
+        if (pi >= o->npages) break;
+        if (n > len - done) n = len - done;
+        if (o->pages[pi]) {
+            uint8_t *page = (uint8_t *)pmm_phys_to_virt(o->pages[pi]) + po;
+            if (to_page) memcpy(page, buf + done, n);
+            else memcpy(buf + done, page, n);
+        }
+        done += n;
+    }
+}
+
+void shm_file_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
+{
+    file_copy((struct shm_obj *)vn->fmap, off, (uint8_t *)buf, len, 0);
+}
+
+void shm_file_written(struct vnode *vn, uint64_t off, const void *buf, size_t len)
+{
+    file_copy((struct shm_obj *)vn->fmap, off, (uint8_t *)(uintptr_t)buf, len, 1);
+}
+
+/* ছোট করার পরে: শেষের পরের বাইট শূন্য (আবার বড় করলে পুরোনো লেখা ফিরে আসবে না) */
+void shm_file_truncated(struct vnode *vn, uint64_t size)
+{
+    struct shm_obj *o = (struct shm_obj *)vn->fmap;
+    size_t i = (size_t)(size / VMM_PAGE_SIZE), po = (size_t)(size % VMM_PAGE_SIZE);
+    for (; i < o->npages; i++, po = 0) {
+        if (o->pages[i]) memset((uint8_t *)pmm_phys_to_virt(o->pages[i]) + po, 0, VMM_PAGE_SIZE - po);
+    }
 }
 
 void shm_dump(void)
@@ -342,7 +681,8 @@ void shm_dump(void)
     int n = 0;
     for (o = objects; o; o = o->next) {
         kprintf("  %-24s %8llu bytes  %4llu pages mapped  %s%s\n",
-                o->named ? o->name : "(anonymous)", (unsigned long long)o->vn.size,
+                o->named ? o->name : o->file ? "(file)" : o->memfd ? "(memfd)" : "(anonymous)",
+                (unsigned long long)(o->file ? o->file->size : o->vn.size),
                 (unsigned long long)o->maps, o->vn_open ? "open" : "closed",
                 o->named ? "" : ", unlinked");
         n++;

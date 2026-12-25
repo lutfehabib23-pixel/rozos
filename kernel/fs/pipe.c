@@ -93,6 +93,7 @@ static int64_t pipe_read(struct vnode *vn, uint64_t off, void *dst, size_t len)
                 n += chunk;
             }
             spin_unlock_irqrestore(&p->lock, fl);
+            atomic_inc32(&p->wr.wseq);               /* ধাপ ৪০জ: EPOLLET */
             pipe_wake(p);                            /* ধাপ ৩৮খ: জায়গা হলো — অপেক্ষমাণ লেখক */
             return (int64_t)n;
         }
@@ -135,6 +136,7 @@ static int64_t pipe_write(struct vnode *vn, uint64_t off, const void *src, size_
                 p->count += chunk;
                 n += chunk;
             }
+            atomic_inc32(&p->rd.rseq);               /* ধাপ ৪০জ: EPOLLET */
             if (n == len) {
                 spin_unlock_irqrestore(&p->lock, fl);
                 pipe_wake(p);                        /* ধাপ ৩৮খ: ডেটা এলো — অপেক্ষমাণ পাঠক */

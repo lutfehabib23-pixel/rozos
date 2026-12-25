@@ -49,6 +49,17 @@ int  getaddrinfo(const char *node, const char *service, const struct addrinfo *h
 void freeaddrinfo(struct addrinfo *res);
 const char *gai_strerror(int err);
 
+/* ধাপ ৪০জ: সেবার নাম ↔ পোর্ট (libc-র ভেতরের তালিকা, /etc/services নয়)। s_port নেটওয়ার্কের বাইট-ক্রমে।
+ * ফেরত স্থির জায়গা — পরের ডাকে বদলায় (থ্রেড-প্রতি নয়) */
+struct servent {
+    char  *s_name;
+    char **s_aliases;
+    int    s_port;
+    char  *s_proto;
+};
+struct servent *getservbyname(const char *name, const char *proto);
+struct servent *getservbyport(int port, const char *proto);
+
 /* ধাপ ৩২ক: getnameinfo (শুধু সংখ্যায় — reverse DNS নেই) */
 #define NI_NUMERICHOST 0x01
 #define NI_NUMERICSERV 0x02

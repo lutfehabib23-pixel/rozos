@@ -299,6 +299,7 @@ Needed to catch a stack overflow (SIGSEGV when the normal stack is full):
 the handler must run somewhere else. Fill stack_t { ss_sp, ss_size,
 ss_flags = 0 } with memory of at least MINSIGSTKSZ bytes, then install the
 handler with SA_ONSTACK in sa_flags.
+Every thread has its own; a new thread starts without one.
 @returns
 0, or -1.
 @see sigaction
@@ -684,7 +685,7 @@ timeout_ms: -1 waits forever, 0 just checks. This is how a program serves
 a keyboard, a socket and a pipe at the same time without threads.
 @returns
 Number of ready descriptors, 0 on timeout, -1 on error.
-@see select read
+@see select epoll_create1 eventfd read
 @example
 #include <stdio.h>
 #include <unistd.h>
@@ -701,6 +702,108 @@ int main(void)
     write(fds[1], "x", 1);
     n = poll(&p, 1, 100);
     printf("after write ready: %d (revents %s)\n", n, p.revents & POLLIN ? "POLLIN" : "-");
+    return 0;
+}
+@end
+
+@entry epoll_create1
+@also epoll_create epoll_ctl epoll_wait epoll_pwait epoll_event epoll EPOLLIN EPOLLOUT EPOLLHUP EPOLLET EPOLLONESHOT EPOLL_CTL_ADD EPOLL_CTL_MOD EPOLL_CTL_DEL EPOLL_CLOEXEC
+@header sys/epoll.h
+@syntax int epoll_create1(int flags);
+@syntax int epoll_create(int size);
+@syntax int epoll_ctl(int ep, int op, int fd, struct epoll_event *ev);
+@syntax int epoll_wait(int ep, struct epoll_event *got, int max, int timeout_ms);
+@syntax int epoll_pwait(int ep, struct epoll_event *got, int max, int timeout_ms, const sigset_t *mask);
+@summary Watch many descriptors; the kernel keeps the list.
+@desc
+Like poll, but the list is given once and epoll_wait returns only the
+ready ones. epoll_ctl adds (EPOLL_CTL_ADD), changes (EPOLL_CTL_MOD) or
+removes (EPOLL_CTL_DEL) a descriptor. ev.events is EPOLLIN and/or
+EPOLLOUT; EPOLLHUP and EPOLLERR always come. ev.data (fd, ptr, u32 or
+u64) is yours and comes back unchanged with each event.
+  normal          reported again and again until you read everything
+  EPOLLET         reported once for each new arrival; read until EAGAIN
+  EPOLLONESHOT    reported once, then silent until EPOLL_CTL_MOD
+Works with pipes, sockets, eventfd, terminals and other epolls; ordinary
+files give EPERM. A descriptor leaves the list by itself when its last
+copy is closed. At most 1024 descriptors in a list and 256 events per
+call. epoll_pwait uses mask as the signal mask while it waits.
+@returns
+epoll_create1: a descriptor. epoll_wait: number of events, 0 on timeout.
+-1 on error (EINTR when a signal came).
+@see poll select eventfd
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/epoll.h>
+
+int main(void)
+{
+    int a[2], b[2], i, n, ep = epoll_create1(EPOLL_CLOEXEC);
+    struct epoll_event ev, got[8];
+    if (ep < 0) { perror("epoll_create1"); return 1; }
+    pipe(a);
+    pipe(b);
+    ev.events = EPOLLIN;
+    ev.data.fd = a[0];
+    epoll_ctl(ep, EPOLL_CTL_ADD, a[0], &ev);
+    ev.data.fd = b[0];
+    epoll_ctl(ep, EPOLL_CTL_ADD, b[0], &ev);
+    printf("nothing yet: %d\n", epoll_wait(ep, got, 8, 50));
+    write(b[1], "hello", 5);
+    n = epoll_wait(ep, got, 8, 1000);
+    for (i = 0; i < n; i++)
+        printf("pipe %s is ready to read\n", got[i].data.fd == b[0] ? "b" : "a");
+    return 0;
+}
+@end
+
+@entry eventfd
+@also eventfd_read eventfd_write eventfd_t EFD_NONBLOCK EFD_CLOEXEC EFD_SEMAPHORE
+@header sys/eventfd.h
+@syntax int eventfd(unsigned int start, int flags);
+@syntax int eventfd_read(int fd, eventfd_t *value);
+@syntax int eventfd_write(int fd, eventfd_t value);
+@summary A counter as a descriptor, to wake a thread in poll or epoll_wait.
+@desc
+eventfd_write adds to the counter; eventfd_read gives the total and sets
+it to 0 (with EFD_SEMAPHORE it gives 1 and takes 1 away). Reading waits
+while the counter is 0, or gives EAGAIN with EFD_NONBLOCK. poll and epoll
+report POLLIN while it is not 0. It does the work of a pipe with one
+descriptor. read and write with exactly 8 bytes do the same.
+@returns
+eventfd: a descriptor. The others: 0. All: -1 on error.
+@see epoll_create1 poll pipe sem_init
+@example
+#include <stdio.h>
+#include <poll.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sys/eventfd.h>
+
+static int efd;
+
+static void *worker(void *arg)
+{
+    usleep(50000);
+    eventfd_write(efd, 1);                /* wake main */
+    return arg;
+}
+
+int main(void)
+{
+    pthread_t t;
+    struct pollfd p;
+    eventfd_t v;
+    efd = eventfd(0, EFD_CLOEXEC);
+    if (efd < 0) { perror("eventfd"); return 1; }
+    pthread_create(&t, NULL, worker, NULL);
+    p.fd = efd;
+    p.events = POLLIN;
+    printf("ready: %d\n", poll(&p, 1, 2000));
+    eventfd_read(efd, &v);
+    printf("counter was %d\n", (int)v);
+    pthread_join(t, NULL);
     return 0;
 }
 @end

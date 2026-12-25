@@ -37,6 +37,9 @@
  * থাকলে সেটাই লেখা-যোগ্য করে)। ম্যাপে VMM_COW দিলে VMM_WRITE → VMM_COWW হয় (mprotect এভাবে রাখে)। */
 #define VMM_COW      0x40
 #define VMM_COWW     0x80
+/* ধাপ ৪০জ: ভাগ করা পেজ, যেটা mprotect দিয়েও লেখা-যোগ্য করা যাবে না (শুধু-পড়া fd থেকে ম্যাপ, বা F_SEAL_WRITE
+ * দেওয়া memfd)। PTE-র সফটওয়্যার বিট 52; fork-এ সন্তানও পায়। */
+#define VMM_NOWR     0x100
 
 struct vmm_space {
     uint64_t pml4_phys;

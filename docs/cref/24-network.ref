@@ -549,7 +549,7 @@ int main(void)
 @summary Look up a host name (DNS) and get addresses ready for connect.
 @desc
 host may be a name ("example.com") or a number ("10.0.2.2"); service is a
-port number as text ("80"). Fill hints with ai_family = AF_INET and
+port number as text ("80") or a known name ("https", see getservbyname). Fill hints with ai_family = AF_INET and
 ai_socktype = SOCK_STREAM (or SOCK_DGRAM); AI_PASSIVE with host NULL gives
 an address for a server to bind. Each result has ai_family, ai_socktype,
 ai_addr and ai_addrlen to pass straight to socket and connect. rozOS
@@ -642,6 +642,36 @@ int main(void)
     if (!h) { printf("not found\n"); return 1; }
     memcpy(&a, h->h_addr_list[0], sizeof a);
     printf("%s -> %s\n", h->h_name, inet_ntoa(a));
+    return 0;
+}
+@end
+
+@entry getservbyname
+@also getservbyport servent s_port s_name s_proto s_aliases
+@header netdb.h arpa/inet.h
+@syntax struct servent *getservbyname(const char *name, const char *proto);
+@syntax struct servent *getservbyport(int port, const char *proto);
+@summary Find the port number of a service name, or the other way round.
+@desc
+proto is "tcp", "udp" or NULL for either. s_port and the port argument are
+in network byte order: use ntohs and htons. The names come from a small
+table inside libc (http, https, ssh, ftp, smtp, domain ...), not from
+/etc/services. The result is overwritten by the next call in the same
+thread.
+@returns
+A pointer to struct servent, or NULL when the name or port is not known.
+@see getaddrinfo htons
+@example
+#include <stdio.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+
+int main(void)
+{
+    struct servent *s = getservbyname("https", "tcp");
+    if (s) printf("https is port %d\n", ntohs(s->s_port));
+    s = getservbyport(htons(22), "tcp");
+    if (s) printf("port 22 is %s\n", s->s_name);
     return 0;
 }
 @end

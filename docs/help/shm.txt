@@ -15,6 +15,27 @@ The name lives until shm_unlink, even when the programs end.
 After fork(), parent and child share these pages (normal memory is
 copied at fork). [[systest]] tests both ways.
 
+== As a descriptor: memfd_create (phase 40h) ==
+  `int fd = memfd_create("picture", MFD_CLOEXEC);`
+A file in memory without a name: ftruncate, read, write and mmap as above.
+Send fd to another program through a socket ([[sockets]]), or fork. Gone
+when the last descriptor and mapping are gone. Up to 256 MiB. With
+MFD_ALLOW_SEALING, fcntl(fd, F_ADD_SEALS, ...) can forbid later changes.
+Example: `cref memfd_create`.
+
+== An ordinary file (phase 40h) ==
+  `int fd = open("data.bin", O_RDWR);`
+  `p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);`
+All programs that map the file, and read() and write(), see the same
+bytes at once. They reach the disk at msync(p, len, MS_SYNC), fsync(),
+sync, and when the last program lets the mapping go (munmap, exit, or
+killed) - not before, so call msync if a power cut must not lose them.
+- mmap reads the whole mapped part at once (the first 1 GiB at most).
+- Bytes after the end of the file read as 0 and are not saved; make the
+  file bigger with ftruncate first.
+- If the disk is full when a mapping is let go, the changes that do not
+  fit are lost; msync tells you (-1), munmap and exit do not.
+
 kmon's `shm` lists the objects. Headers: sys/mman.h, fcntl.h, unistd.h.
 Kernel: kernel/mm/shm.c (pages marked "shared" are not freed by munmap
 or exit, and fork maps the same frame). See [[pipes]], [[rozlibc]].
