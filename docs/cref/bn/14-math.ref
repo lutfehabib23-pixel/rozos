@@ -1,0 +1,285 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 14-math.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry math-constants
+@summary কাজের ধ্রুবক: পাই, e, ২-এর বর্গমূল, অসীম, NaN।
+@desc
+  M_PI     3.14159265358979   M_PI_2  pi/2      M_PI_4  pi/4
+  M_E      2.71828182845905   M_LN2   ln 2      M_LN10  ln 10
+  M_SQRT2  1.41421356237310   M_SQRT1_2         M_1_PI  M_2_PI
+  HUGE_VAL, INFINITY   ধনাত্মক অসীম (1.0/0.0 যা দেয়)
+  NAN                  "সংখ্যা নয়" (0.0/0.0 যা দেয়)
+
+@entry sin
+@summary রেডিয়ানে (radian) দেওয়া কোণের sine।
+@desc
+ডিগ্রি থেকে রেডিয়ান: deg * M_PI / 180। ফল -1 থেকে 1-এর মধ্যে।
+
+@entry cos
+@summary রেডিয়ানে দেওয়া কোণের cosine।
+@example
+#include <stdio.h>
+#include <math.h>
+
+int main(void)
+{
+    double a;
+    for (a = 0; a <= 2 * M_PI + 0.001; a += M_PI / 2)        /* বৃত্তের ওপর বিন্দু */
+        printf("angle %.2f: x = %6.3f, y = %6.3f\n", a, cos(a), sin(a));
+    return 0;
+}
+@end
+
+@entry tan
+@summary রেডিয়ানে দেওয়া কোণের tangent।
+
+@entry sincos
+@summary একই কোণের sin আর cos এক ডাকে।
+
+@entry asin
+@summary Arc sine: যে কোণের (রেডিয়ান, -pi/2..pi/2) sine হলো x।
+@returns
+কোণটা; x -1..1-এর বাইরে হলে NaN।
+
+@entry acos
+@summary Arc cosine: যে কোণের (0..pi) cosine হলো x।
+@returns
+কোণটা; x -1..1-এর বাইরে হলে NaN।
+@example
+#include <stdio.h>
+#include <math.h>
+
+int main(void)
+{
+    double ax = 1, ay = 0, bx = 1, by = 1;          /* দুটো ভেক্টরের মাঝের কোণ */
+    double dot = ax * bx + ay * by, la = hypot(ax, ay), lb = hypot(bx, by);
+    printf("angle = %.1f degrees\n", acos(dot / (la * lb)) * 180 / M_PI);
+    return 0;
+}
+@end
+
+@entry atan
+@summary Arc tangent: যে কোণের (-pi/2..pi/2) tangent হলো x। দিকের জন্য atan2 দেখুন।
+
+@entry atan2
+@summary (x, y) বিন্দুর দিকের কোণ, -pi থেকে pi।
+@desc
+atan(y/x)-এর উল্টো এটা বৃত্তের কোন চতুর্থাংশ তা জানে, আর x 0 হলেও চলে।
+গেমে কোনো জিনিসকে লক্ষ্যের দিকে ঘোরাতে ব্যবহার হয়।
+
+@entry sinh
+@summary Hyperbolic sine, cosine আর tangent (f / l সহও)।
+@desc
+tanh যেকোনো সংখ্যাকে -1..1-এর মধ্যে চেপে আনে (নিউরাল নেটওয়ার্কে ব্যবহার হয়)।
+
+@entry asinh
+@summary উল্টো hyperbolic ফাংশন (f / l সহও)।
+
+@entry exp
+@summary e-এর x ঘাত।
+@returns
+e^x; খুব বড় হলে HUGE_VAL (আর errno = ERANGE)।
+@example
+#include <stdio.h>
+#include <math.h>
+
+int main(void)
+{
+    double money = 1000, rate = 0.05;      /* ১০ বছরের অবিরাম সুদ */
+    printf("exp(1) = %.6f\n", exp(1));
+    printf("after 10 years: %.2f\n", money * exp(rate * 10));
+    return 0;
+}
+@end
+
+@entry exp2
+@summary 2-এর x ঘাত।
+
+@entry exp10
+@summary 10-এর x ঘাত (pow10 পুরোনো নাম)।
+
+@entry expm1
+@summary exp(x) - 1, x খুব ছোট হলেও নির্ভুল।
+
+@entry log
+@summary স্বাভাবিক লগারিদম (ভিত্তি e)।
+@returns
+ln x; 0-এ -HUGE_VAL; ঋণাত্মক x-এ NaN।
+@example
+#include <stdio.h>
+#include <math.h>
+
+int main(void)
+{
+    double grow = 2.0, rate = 0.07;          /* ৭% হারে দ্বিগুণ হতে কত বছর */
+    printf("ln(e) = %g\n", log(M_E));
+    printf("doubling time: %.1f years\n", log(grow) / log(1 + rate));
+    return 0;
+}
+@end
+
+@entry log10
+@summary ভিত্তি 10-এর লগারিদম (কয় অঙ্কের সংখ্যা: floor(log10(n)) + 1)।
+
+@entry log2
+@summary ভিত্তি 2-এর লগারিদম (কয়টা বিট, কতবার অর্ধেক করা যায়)।
+
+@entry log1p
+@summary log(1 + x), x খুব ছোট হলেও নির্ভুল।
+
+@entry logb
+@summary x-এর বাইনারি ঘাত (আর 1..2-এর মধ্যে তার mantissa)।
+@example
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <math.h>
+
+int main(void)
+{
+    double x = 48.0;                       /* 48 = 1.5 * 2^5 */
+    printf("logb %g, ilogb %d, significand %g\n", logb(x), ilogb(x), significand(x));
+    return 0;
+}
+@end
+
+@entry pow
+@summary x-এর y ঘাত।
+@desc
+ছোট পূর্ণসংখ্যার ঘাতে x * x বেশি দ্রুত। ঋণাত্মক x-এর ভগ্নাংশ y ঘাত
+NaN দেয়।
+
+@entry sqrt
+@summary বর্গমূল।
+@returns
+মূলটা; ঋণাত্মক x-এ NaN।
+@example
+#include <stdio.h>
+#include <math.h>
+
+int main(void)
+{
+    double a = 1, b = -3, c = 2, d = b * b - 4 * a * c;   /* x^2 - 3x + 2 = 0 */
+    if (d >= 0)
+        printf("roots: %g and %g\n", (-b + sqrt(d)) / (2 * a), (-b - sqrt(d)) / (2 * a));
+    return 0;
+}
+@end
+
+@entry cbrt
+@summary ঘনমূল (ঋণাত্মক সংখ্যাতেও চলে)।
+
+@entry hypot
+@summary sqrt(x*x + y*y) - দূরত্ব, ভেক্টরের দৈর্ঘ্য - উপচে পড়া (overflow) ছাড়া।
+
+@entry fabs
+@summary দশমিক সংখ্যার পরম মান (absolute value)।
+
+@entry ceil
+@summary ওপরের দিকে পূর্ণসংখ্যায় (3.2 -> 4, -3.2 -> -3)।
+
+@entry floor
+@summary নিচের দিকে পূর্ণসংখ্যায় (3.8 -> 3, -3.2 -> -4)।
+
+@entry trunc
+@summary ভগ্নাংশ কেটে ফেলা, 0-এর দিকে (3.8 -> 3, -3.8 -> -3)।
+
+@entry round
+@summary কাছের পূর্ণসংখ্যায়; ঠিক অর্ধেক হলে 0 থেকে দূরে (2.5 -> 3)।
+@desc
+lround আর llround সরাসরি পূর্ণসংখ্যার টাইপ ফেরত দেয়।
+
+@entry rint
+@summary এখনকার rounding mode মেনে (সাধারণত: অর্ধেক জোড় সংখ্যায়, 2.5 -> 2)।
+
+@entry fenv
+@summary <fenv.h>: rounding mode আর দশমিক হিসাবের ভুলের (exception) চিহ্ন।
+@desc
+  fesetround(FE_UPWARD)  FE_DOWNWARD  FE_TOWARDZERO  FE_TONEAREST (ডিফল্ট)
+  fegetround()            এখনকার mode
+  feclearexcept / fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW ...)
+rint, lrint আর nearbyint এই mode মানে।
+
+@entry fmod
+@summary দশমিক সংখ্যায় x / y-এর ভাগশেষ (চিহ্ন x-এর)।
+
+@entry remainder
+@summary IEEE ভাগশেষ: x - n*y, যেখানে n সবচেয়ে কাছের পূর্ণসংখ্যা (ঋণাত্মক হতে পারে)।
+@desc
+remquo n-এর নিচের বিটগুলোও *quo-তে দেয়। drem হলো remainder-এর
+পুরোনো নাম।
+@example
+#include <stdio.h>
+#include <math.h>
+
+int main(void)
+{
+    int q;
+    double r;
+    printf("fmod(7, 4) = %g, remainder(7, 4) = %g\n", fmod(7, 4), remainder(7, 4));
+    r = remquo(10, 3, &q);          /* আগে ডাকুন: q এই ডাকেই বসে */
+    printf("remquo(10, 3) = %g, quotient %d\n", r, q);
+    return 0;
+}
+@end
+
+@entry modf
+@summary একটা সংখ্যাকে পূর্ণ অংশ আর ভগ্নাংশে ভাগ করা।
+@returns
+ভগ্নাংশটা; পূর্ণ অংশ যায় *intpart-এ।
+
+@entry frexp
+@summary x-কে mantissa * 2^exp-এ ভাগ করা, আর আবার জোড়া (ldexp, scalbn)।
+@desc
+frexp [0.5, 1)-এর মধ্যে mantissa দেয়। ldexp(m, e) = m * 2^e; scalbn-ও
+একই।
+
+@entry fmin
+@summary দুটো সংখ্যার ছোটটা / বড়টা (NaN আর্গুমেন্ট বাদ দেয়)।
+
+@entry fdim
+@summary x - y ধনাত্মক হলে সেটা, নইলে 0।
+
+@entry fma
+@summary x * y + z একবার rounding করে (আরও নির্ভুল)।
+
+@entry copysign
+@summary x-এর মান, y-এর চিহ্ন নিয়ে।
+
+@entry nextafter
+@summary x-এর পরে y-এর দিকে পরের যে সংখ্যা রাখা যায়।
+
+@entry nan
+@summary একটা NaN ("সংখ্যা নয়") মান বানানো।
+
+@entry isnan
+@summary float/double কী ধরনের মান তা দেখা: NaN, অসীম, সাধারণ ...
+@desc
+NaN কখনো কোনো কিছুর সমান নয়, নিজেরও না, তাই x == NAN সবসময় মিথ্যা -
+isnan(x) ব্যবহার করুন। fpclassify ফেরত দেয় FP_NAN, FP_INFINITE, FP_ZERO,
+FP_SUBNORMAL বা FP_NORMAL। এগুলো macro, float, double আর long double-এ চলে
+(finite একটা পুরোনো ফাংশন)।
+
+@entry isgreater
+@summary তুলনা, NaN থাকলে যা কোনো ভুল ছাড়াই শুধু মিথ্যা হয়।
+
+@entry erf
+@summary Error ফাংশন (পরিসংখ্যান: normal distribution); erfc = 1 - erf।
+@example
+#include <stdio.h>
+#include <math.h>
+
+int main(void)
+{
+    /* একটা normal মান 1, 2, 3 standard deviation-এর মধ্যে থাকার সম্ভাবনা */
+    int k;
+    for (k = 1; k <= 3; k++)
+        printf("within %d sigma: %.2f%%\n", k, 100 * erf(k / sqrt(2.0)));
+    return 0;
+}
+@end
+
+@entry tgamma
+@summary Gamma ফাংশন (tgamma(n) = (n-1)!) আর তার লগারিদম।
+@desc
+lgamma খুব বড় x-এর জন্য ln|gamma(x)| দেয় (বড় সংখ্যার factorial); lgamma_r
+চিহ্নও ফেরত দেয়। gamma হলো lgamma-এর পুরোনো নাম।

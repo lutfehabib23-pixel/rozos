@@ -123,6 +123,49 @@ static void cp_add_line(int kind, const char *s, size_t n)
     cp_nlines++;
 }
 
+/* ধাপ ৪০ঞ: বাংলা (ASCII-র বাইরে) লাইন — বাইট নয়, আঁকা চওড়া মেপে শব্দে ভাঙা (অক্ষরের মাঝে কখনো নয়) */
+static int cp_has_utf8(const char *s, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) if ((unsigned char)s[i] >= 0x80) return 1;
+    return 0;
+}
+
+static void cp_wrap_utf8(int kind, const char *p, size_t len, int indent, int cols)
+{
+    char buf[600];
+    const char *w = p, *end = p + len;
+    int px = cols * gfx_font_width(cp_mono);
+    while (w < end) {
+        const char *brk = NULL, *q = w;
+        size_t n;
+        while (q < end) {                            /* পরের শব্দের শেষ পর্যন্ত মাপা */
+            const char *e = q;
+            while (e < end && *e == ' ') e++;
+            while (e < end && *e != ' ') e++;
+            n = (size_t)(e - w);
+            if (n > sizeof(buf) - 20) break;
+            memcpy(buf, w, n);
+            buf[n] = 0;
+            if (brk && gfx_text_width(cp_mono, buf) > px) break;
+            brk = e;
+            q = e;
+        }
+        if (!brk) brk = end;
+        n = (size_t)(brk - w);
+        if (n > sizeof(buf) - 20) {                  /* খুব লম্বা শব্দ: UTF-8 সীমায় কাটা */
+            n = sizeof(buf) - 20;
+            while (n > 0 && ((unsigned char)w[n] & 0xC0) == 0x80) n--;
+            brk = w + n;
+        }
+        memset(buf, ' ', (size_t)indent);
+        memcpy(buf + indent, w, n);
+        cp_add_line(kind, buf, n + (size_t)indent);
+        w = brk;
+        while (w < end && *w == ' ') w++;
+    }
+}
+
 /* লেখা ভেঙে লাইনে (স্পেস দিয়ে শুরু লাইন — কোড/তালিকা — ভাঙা হয় না) */
 static void cp_add_wrapped(int kind, const char *text, int indent)
 {
@@ -137,6 +180,7 @@ static void cp_add_wrapped(int kind, const char *text, int indent)
         size_t len = eol ? (size_t)(eol - p) : strlen(p);
         char buf[600];
         if (len == 0) cp_add_line(kind == CP_L_CODE ? CP_L_CODE : CP_L_GAP, "", 0);   /* কোডের ফাঁকা লাইনেও পটভূমি */
+        else if (p[0] != ' ' && cp_has_utf8(p, len)) cp_wrap_utf8(kind, p, len, indent, cols);   /* ধাপ ৪০ঞ */
         else if (p[0] == ' ' || (int)len <= cols) {
             size_t n = len < sizeof(buf) - 20 ? len : sizeof(buf) - 20;
             memcpy(buf, pad, (size_t)indent);
@@ -176,32 +220,38 @@ static void cp_build_page(void)
         cp_add_line(CP_L_TEXT, b, strlen(b));
         if (*e->summary) cp_add_wrapped(CP_L_TEXT, e->summary, 0);
         if (*e->also) {
-            snprintf(b, sizeof(b), "Also: %s", e->also);
+            snprintf(b, sizeof(b), cref_lang() ? "একই পাতা: %s" : "Also: %s", e->also);
             cp_add_wrapped(CP_L_TEXT, b, 0);
         }
         if (*e->syntax) {
             cp_add_line(CP_L_GAP, "", 0);
-            cp_add_line(CP_L_HEAD, "Syntax", 6);
+            if (cref_lang()) cp_add_line(CP_L_HEAD, "গঠন (Syntax)", strlen("গঠন (Syntax)"));   /* ধাপ ৪০ঞ */
+            else cp_add_line(CP_L_HEAD, "Syntax", 6);
             cp_add_wrapped(CP_L_SYNTAX, e->syntax, 2);
         }
         if (*e->desc) {
             cp_add_line(CP_L_GAP, "", 0);
-            cp_add_line(CP_L_HEAD, "Description", 11);
+            if (cref_lang() && e->bn_text[1]) cp_add_line(CP_L_HEAD, "বিবরণ", strlen("বিবরণ"));
+            else cp_add_line(CP_L_HEAD, "Description", 11);
             cp_add_wrapped(CP_L_TEXT, e->desc, 0);
         }
         if (*e->returns) {
             cp_add_line(CP_L_GAP, "", 0);
-            cp_add_line(CP_L_HEAD, "Returns", 7);
+            if (cref_lang() && e->bn_text[2]) cp_add_line(CP_L_HEAD, "ফেরত দেয়", strlen("ফেরত দেয়"));
+            else cp_add_line(CP_L_HEAD, "Returns", 7);
             cp_add_wrapped(CP_L_TEXT, e->returns, 0);
         }
         if (*e->see) {
             cp_add_line(CP_L_GAP, "", 0);
-            cp_add_line(CP_L_HEAD, "See also", 8);
+            if (cref_lang()) cp_add_line(CP_L_HEAD, "আরও দেখুন", strlen("আরও দেখুন"));
+            else cp_add_line(CP_L_HEAD, "See also", 8);
             cp_add_line(CP_L_LINKS, e->see, strlen(e->see));
         }
         if (*e->example) {
             cp_add_line(CP_L_GAP, "", 0);
-            cp_add_line(CP_L_HEAD, "Example  (Copy, or Try it - then F5 in Code)", 44);
+            if (cref_lang()) cp_add_line(CP_L_HEAD, "উদাহরণ  (Copy, বা Try it - তারপর Code-এ F5)",
+                                         strlen("উদাহরণ  (Copy, বা Try it - তারপর Code-এ F5)"));
+            else cp_add_line(CP_L_HEAD, "Example  (Copy, or Try it - then F5 in Code)", 44);
             cp_add_wrapped(CP_L_CODE, e->example, 1);
         }
     } else if (cp_cur_hdr) {
@@ -392,6 +442,17 @@ static int cp_icon(int x, int y, int sz, int glyph, const char *tip, int enabled
     return enabled && ui_clicked(cpU, x, y, sz, sz);
 }
 
+/* ধাপ ৪০ঞ: লেখার আইকন (বাংলা/ইংরেজি বদল — "বা" বা "EN") */
+static int cp_text_icon(int x, int y, int sz, const char *label, const char *tip)
+{
+    const struct ui_theme *T = ui_theme_get();
+    int hov = ui_hover(cpU, x, y, sz, sz), tw = gfx_text_width(NULL, label);
+    if (hov) ug_fill_rrect(cpU->s, x, y, sz, sz, 6, ug_mix(T->face, T->text, 14));
+    gfx_text(cpU->s, NULL, x + (sz - tw) / 2, y + (sz - gfx_font_height(NULL)) / 2, label, T->text);
+    if (hov && tip) { cp_tip = tip; cp_tip_x = x + sz / 2; cp_tip_y = y + sz + 4; }
+    return ui_clicked(cpU, x, y, sz, sz);
+}
+
 static void cp_draw_tip(void)
 {
     const struct ui_theme *T = ui_theme_get();
@@ -494,6 +555,17 @@ static void cp_frame(int X, int Y, int W, int H)
     if (cp_icon(x, Y + 4, 28, UG_CODE, "Copy syntax", cp_cur && *cp_cur->syntax)) {
         ui_clip_set(cp_cur->syntax, (int)strlen(cp_cur->syntax));
         snprintf(cp_status, sizeof(cp_status), "Syntax copied");
+    }
+    x += 32;                                     /* ধাপ ৪০ঞ: বাংলা/ইংরেজি — এখন যেটা, সেটাই দেখায় */
+    if (cp_text_icon(x, Y + 4, 28, cref_lang() ? "বা" : "EN",
+                     cref_lang() ? "বাংলা - click for English" : "English - click for Bangla (বাংলা)")) {
+        cref_set_lang(!cref_lang());
+        cref_save_lang();
+        cp_build_page();
+        cp_build_items();
+        if (cref_lang()) snprintf(cp_status, sizeof(cp_status), "বাংলা: %d টা পাতা বাংলায়, বাকিগুলো ইংরেজিতে",
+                                  cref_bn_count());
+        else snprintf(cp_status, sizeof(cp_status), "English");
     }
 
     /* বাঁয়ে তালিকা, ডানে পাতা */

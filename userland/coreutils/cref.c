@@ -28,6 +28,7 @@ static void usage(void)
             "       cref -l [HEADER]   list headers, or everything in one (e.g. cref -l stdio.h)\n"
             "       cref -x NAME       print only the example program\n"
             "       cref -s NAME       print only the syntax\n"
+            "       cref -b ...        in Bangla (বাংলা), -e in English; cref -b alone keeps Bangla\n"
             "The same pages: crefview (window), Ctrl+F1 in Code and edit. See: help cref\n");
 }
 
@@ -57,6 +58,17 @@ int main(int argc, char **argv)
     if (cref_load(NULL) < 0) {
         fprintf(stderr, "cref: no reference files in %s\n", CREF_DIR);
         return 1;
+    }
+    while (argc >= 2 && (!strcmp(argv[1], "-b") || !strcmp(argv[1], "-e"))) {   /* ধাপ ৪০ঞ */
+        cref_set_lang(argv[1][1] == 'b');
+        if (argc == 2) {                         /* শুধু cref -b / -e: পছন্দ মনে রাখা */
+            cref_save_lang();
+            printf(cref_lang() ? "C reference: Bangla (%d pages in Bangla)\n" : "C reference: English\n",
+                   cref_bn_count());
+            return 0;
+        }
+        argv++;
+        argc--;
     }
     if (argc < 2) {
         const char *h[128];             /* ধাপ ১৯খ: ৫৫টা হেডার, ১৯গ-এ আরো */

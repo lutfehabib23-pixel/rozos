@@ -1,0 +1,231 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 12-string.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry strlen
+@summary একটা স্ট্রিংয়ের দৈর্ঘ্য ('\0'-এর আগে কয়টা অক্ষর)।
+@desc
+বাইট গোনে, তাই UTF-8-এ একটা বাংলা অক্ষর ৩ গোনা হয়। strnlen সর্বোচ্চ max বাইটের
+পরে থামে (যে বাফারে '\0' না-ও থাকতে পারে, সেখানে নিরাপদ)।
+@returns
+কয়টা বাইট।
+
+@entry strcpy
+@summary একটা স্ট্রিং কপি করা ('\0' সহ) - dst যথেষ্ট বড় হতে হবে।
+@desc
+মাপ যাচাই করে না: dst-এর চেয়ে লম্বা স্ট্রিং কপি করলে অন্য মেমোরির ওপর লেখা
+হয়ে যায়। মাপ নিশ্চিত না হলে snprintf(dst, sizeof dst, "%s", src) বা strlcpy
+ব্যবহার করুন।
+@returns
+dst।
+
+@entry strncpy
+@summary সর্বোচ্চ n বাইট কপি - সাবধান: dst-এ '\0' না-ও থাকতে পারে।
+@desc
+src যদি n-এর চেয়ে ছোট হয়, dst-এর বাকিটা '\0' দিয়ে ভরে। src যদি n বা তার বেশি
+হয়, কোনো '\0' লেখা হয় না - নিজে বসান: dst[n - 1] = '\0'।
+strlcpy আরও সহজ।
+@returns
+dst।
+
+@entry strlcpy
+@summary নিরাপদ কপি আর জোড়া: কখনো উপচে পড়ে না, সবসময় '\0' দিয়ে শেষ।
+@desc
+size হলো dst-এর পুরো মাপ (sizeof dst)। ফল হলো পুরো স্ট্রিংটা যত লম্বা হতো;
+সেটা >= size হলে লেখা কেটে গেছে।
+@returns
+strlcpy-তে strlen(src); strlcat-এ যত লম্বা বানাতে চেয়েছিল।
+
+@entry stpcpy
+@summary strcpy-এর মতো, কিন্তু dst-এর শেষটা ফেরত দেয় (পরপর জোড়া সহজ)।
+@returns
+dst-এর শেষে লেখা '\0'-এর পয়েন্টার।
+
+@entry strcat
+@summary src-কে dst-এর শেষে জোড়া (dst-এ জায়গা থাকতে হবে)।
+@returns
+dst।
+
+@entry strncat
+@summary src-এর সর্বোচ্চ n বাইট জোড়া, তারপর '\0'।
+@desc
+n সীমা দেয় src থেকে কতটা নেওয়া হবে, dst-এর মাপ নয়: জায়গা লাগে
+strlen(dst) + n + 1।
+@returns
+dst।
+
+@entry strcmp
+@summary দুটো স্ট্রিং তুলনা (বাইটের মান ধরে অভিধানের ক্রম)।
+@desc
+স্ট্রিংয়ে == ঠিকানা তুলনা করে, লেখা নয় - সবসময় strcmp ব্যবহার করুন। বড় হাতের
+অক্ষর ছোট হাতের আগে আসে ("Zoo" < "apple"); বড়-ছোট না মানতে strcasecmp
+ব্যবহার করুন।
+@returns
+সমান হলে 0, a আগে এলে ঋণাত্মক, b আগে এলে ধনাত্মক।
+
+@entry strncmp
+@summary শুধু প্রথম n অক্ষর পর্যন্ত তুলনা।
+@desc
+"এটা দিয়ে শুরু কিনা" দেখতে কাজে লাগে: strncmp(s, "http://", 7) == 0।
+@returns
+strcmp-এর মতো।
+
+@entry strcasecmp
+@summary বড়-ছোট হাতের পার্থক্য না মেনে স্ট্রিং তুলনা (ASCII অক্ষর)।
+@returns
+strcmp-এর মতো।
+
+@entry strcoll
+@summary এখনকার ভাষার (locale) সাজানোর ক্রম মেনে তুলনা।
+@desc
+rozOS-এ আছে "C" আর "C.UTF-8" locale, যেখানে strcoll আর strcmp একই, আর strxfrm
+শুধু কপি করে।
+@returns
+strcmp-এর মতো; strxfrm বদলানো স্ট্রিংয়ের দৈর্ঘ্য ফেরত দেয়।
+
+@entry strchr
+@summary একটা অক্ষর প্রথম কোথায় আছে খোঁজা।
+@returns
+তার পয়েন্টার, নয়তো NULL (strchrnul তার বদলে শেষের '\0' দেয়)।
+
+@entry strrchr
+@summary একটা অক্ষর শেষ কোথায় আছে খোঁজা।
+@returns
+তার পয়েন্টার, নয়তো NULL।
+
+@entry strstr
+@summary এক লেখার ভেতরে আরেক টুকরো লেখা খোঁজা।
+@returns
+needle যেখানে শুরু তার পয়েন্টার, নয়তো NULL। strcasestr বড়-ছোট মানে না।
+
+@entry strspn
+@summary শুরুর যে অংশ শুধু কিছু অক্ষর দিয়ে (বা সেগুলো ছাড়া) তৈরি, তার দৈর্ঘ্য।
+@desc
+strspn গোনে শুরুর কয়টা অক্ষর accept-এ আছে। strcspn গোনে শুরুর কয়টা অক্ষর
+reject-এ নেই - fgets-এর নতুন লাইন সরানোর পরিচিত কৌশল:
+line[strcspn(line, "\n")] = '\0'।
+@returns
+একটা সংখ্যা।
+
+@entry strpbrk
+@summary accept-এর যেকোনো একটার সাথে মেলে এমন প্রথম অক্ষর খোঁজা।
+@returns
+তার পয়েন্টার, নয়তো NULL।
+
+@entry strtok
+@summary স্ট্রিংকে শব্দে ভাগ করা (বিভাজকের মাঝের টুকরো)।
+@desc
+প্রথমবার স্ট্রিং দিয়ে ডাকুন, তারপর পরের টুকরোর জন্য NULL দিয়ে। এটা স্ট্রিংটাকে
+বদলে দেয় (বিভাজকের জায়গায় '\0' বসায়) - কপি ব্যবহার করুন, স্ট্রিং ধ্রুবক নয়।
+strtok নিজের জায়গা একটা লুকানো চলকে মনে রাখে, তাই একসাথে দুটো স্ট্রিং ভাগ
+করতে পারে না; strtok_r সেটা রাখে *save-এ।
+@returns
+পরের টুকরো, বা আর না থাকলে NULL।
+
+@entry strsep
+@summary strtok-এর মতো ভাগ, কিন্তু ফাঁকা ঘরও রাখে (CSV-তে ভালো)।
+@desc
+পরের বিভাজকের আগের টুকরোটা ফেরত দেয় আর *stringp-কে তার পরে সরায়।
+পরপর দুটো বিভাজক থাকলে ফাঁকা স্ট্রিং দেয় (strtok সেটা বাদ দিত)।
+@returns
+পরের টুকরো, বা শেষে NULL।
+
+@entry strdup
+@summary স্ট্রিংকে নতুন মেমোরিতে কপি করা (পরে free করবেন)।
+@returns
+কপিটা, বা মেমোরি না থাকলে NULL।
+
+@entry strerror
+@summary একটা ভুলের নম্বরের লেখা ("no such file or directory")।
+@returns
+বার্তাটা।
+
+@entry strsignal
+@summary একটা signal-এর নাম ("Segmentation fault" ...)।
+
+@entry strverscmp
+@summary সংস্করণ নম্বরের মতো তুলনা: "file2" < "file10"।
+@returns
+strcmp-এর মতো, কিন্তু সংখ্যার অংশ মান ধরে তুলনা হয়।
+
+@entry memcpy
+@summary n বাইট কপি (দুই জায়গা একে অন্যের ওপর পড়লে চলবে না - তখন memmove)।
+@returns
+dst।
+
+@entry memmove
+@summary দুই জায়গা একে অন্যের ওপর পড়লেও n বাইট কপি।
+@returns
+dst।
+@example
+#include <stdio.h>
+#include <string.h>
+
+int main(void)
+{
+    char s[] = "abcdef";
+    memmove(s + 2, s, 4);          /* একই অ্যারের ভেতরে ডানে সরানো */
+    printf("%s\n", s);             /* ababcd */
+    return 0;
+}
+@end
+
+@entry memset
+@summary n বাইট c বাইট দিয়ে ভরা (সাধারণত 0)।
+@desc
+memset(&x, 0, sizeof x) একটা struct বা অ্যারে খালি করে। এটা বাইট বসায়: int-এর
+অ্যারে 1 দিয়ে ভরলে প্রতিটা হয় 0x01010101, 1 নয়।
+@returns
+s।
+
+@entry memcmp
+@summary মেমোরির n বাইট তুলনা।
+@returns
+সমান হলে 0, নইলে ঋণাত্মক বা ধনাত্মক (strcmp-এর মতো)।
+
+@entry memchr
+@summary প্রথম n বাইটে একটা বাইট খোঁজা (memrchr: শেষেরটা)।
+@returns
+তার পয়েন্টার, নয়তো NULL।
+
+@entry memmem
+@summary মেমোরির ভেতরে বাইটের সারি খোঁজা (বাইনারি ডেটার strstr)।
+@returns
+মিলের শুরুর পয়েন্টার, নয়তো NULL।
+
+@entry memccpy
+@summary c বাইটটা কপি হওয়া পর্যন্ত (বা n বাইট) কপি।
+@returns
+dst-এ c-এর ঠিক পরের পয়েন্টার, বা n বাইটে c না পেলে NULL।
+
+@entry mempcpy
+@summary memcpy, যা কপি করা অংশের শেষটা ফেরত দেয়।
+@returns
+dst + n।
+
+@entry explicit_bzero
+@summary মেমোরি শূন্য করা এমনভাবে যে কম্পাইলার সেটা বাদ দিতে পারে না (পাসওয়ার্ড)।
+@example
+#include <stdio.h>
+#include <string.h>
+
+int main(void)
+{
+    char password[32] = "secret123";
+    /* ... পাসওয়ার্ডটা ব্যবহার করা ... */
+    explicit_bzero(password, sizeof password);
+    printf("first byte now %d\n", password[0]);
+    return 0;
+}
+@end
+
+@entry bzero
+@summary memset(s,0,n), memmove আর memcmp-এর পুরোনো BSD নাম।
+@desc
+bcopy-তে আর্গুমেন্টের ক্রম লক্ষ করুন: উৎস আগে। নতুন কোডে mem... ফাংশনগুলো
+ব্যবহার করুন।
+
+@entry ffs
+@summary সবচেয়ে নিচের 1 বিটের অবস্থান (1 থেকে গুনে), না থাকলে 0।
+
+@entry index
+@summary strchr আর strrchr-এর পুরোনো নাম।

@@ -59,6 +59,8 @@ F9 or View > C reference panel opens the C reference on the right side.
 It shows the page of the word under the cursor by itself (type printf and
 it is there); "Index" lists every name - click one. F9 or x closes it.
 Ctrl+F1 still opens the separate crefview window.
+Phase 40j: the "EN"/"বা" icon in the panel shows the language of the page;
+click it to read the page in Bangla (or back in English).
 
 == Phase 38e: the C reference pinned beside the code ==
 F9 pins the whole C reference window (search box, list, page, icons) to

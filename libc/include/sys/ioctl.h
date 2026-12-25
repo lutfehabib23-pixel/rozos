@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #define TCGETS     0x5401
+#define FIONBIO    0x5421      /* ধাপ ৪০ঞ: int *on — O_NONBLOCK চালু/বন্ধ (যেকোনো fd; libcurl ইত্যাদি) */
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414
 #define TIOCSCTTY  0x540E      /* ধাপ ১৪ */

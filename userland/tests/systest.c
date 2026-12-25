@@ -3739,6 +3739,125 @@ static void test_phase40i_chmod(void)
     chmod_on("/home", "ext2");
 }
 
+/* ধাপ ৪০ঞ: বাংলা C reference, ioctl(FIONBIO), থ্রেডে একসাথে fopen */
+static void test_phase40j_cref_bn(void)
+{
+    const cref_entry *e;
+    char en_sum[160], *t;
+    int ok, old, st = -1, p[2];
+    pid_t pid;
+    char buf[4096];
+    size_t got = 0;
+    char *cargv[] = { "cref", "-b", "printf", NULL };
+    char *cenv[] = { "PATH=/bin", "HOME=/tmp", NULL };
+
+    if (cref_load(NULL) <= 0) { check(0, "cref bn: cref_load"); return; }
+    old = cref_set_lang(0);
+    e = cref_find("printf");
+    ok = e && cref_has_bn(e) && cref_bn_count() >= 215 && cref_has_bn(cref_find("for")) &&
+         cref_has_bn(cref_find("strtol")) && cref_has_bn(cref_find("sqrt"));
+    check(ok, "cref bn: Bangla pages load and join the English ones (>= 215)");
+    snprintf(en_sum, sizeof(en_sum), "%s", e ? e->summary : "");
+    cref_set_lang(1);
+    e = cref_find("printf");
+    t = e ? cref_format(e, 70) : NULL;
+    ok = e && (unsigned char)e->summary[0] >= 0x80 && strcmp(e->summary, en_sum) &&
+         strstr(e->example, "printf") && t && strstr(t, "বিবরণ") && strstr(t, "printf(");
+    free(t);
+    cref_set_lang(0);
+    e = cref_find("printf");
+    ok = ok && e && !strcmp(e->summary, en_sum);
+    check(ok, "cref bn: switching language changes the text, code and names stay English");
+    cref_set_lang(old);
+
+    ok = 0;
+    if (pipe(p) == 0) {
+        pid = fork();
+        if (pid == 0) {
+            dup2(p[1], 1);
+            close(p[0]); close(p[1]);
+            execve("/bin/cref", cargv, cenv);
+            _exit(127);
+        }
+        close(p[1]);
+        for (;;) {
+            ssize_t r = read(p[0], buf + got, sizeof(buf) - 1 - got);
+            if (r <= 0) break;
+            got += (size_t)r;
+            if (got >= sizeof(buf) - 1) break;
+        }
+        buf[got] = 0;
+        close(p[0]);
+        if (pid > 0) waitpid(pid, &st, 0);
+        ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && strstr(buf, "বিবরণ") && strstr(buf, "printf");
+    }
+    check(ok, "cref -b printf shows the Bangla page");
+}
+
+static void test_phase40j_fionbio(void)
+{
+    int sv[2], on = 1, off = 0, ok;
+    char c;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { check(0, "FIONBIO: socketpair"); return; }
+    ok = ioctl(sv[0], FIONBIO, &on) == 0 && (fcntl(sv[0], F_GETFL) & O_NONBLOCK);
+    errno = 0;
+    ok = ok && read(sv[0], &c, 1) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+    ok = ok && write(sv[1], "z", 1) == 1 && read(sv[0], &c, 1) == 1 && c == 'z';
+    ok = ok && ioctl(sv[0], FIONBIO, &off) == 0 && !(fcntl(sv[0], F_GETFL) & O_NONBLOCK);
+    errno = 0;
+    ok = ok && ioctl(sv[0], FIONBIO, NULL) < 0 && errno == EFAULT;
+    close(sv[0]); close(sv[1]);
+    check(ok, "ioctl(FIONBIO) turns O_NONBLOCK on and off (socketpair)");
+}
+
+#define FOPEN_THREADS 4
+#define FOPEN_ROUNDS 60
+static int fopen_bad[FOPEN_THREADS];
+
+static void *fopen_worker(void *arg)
+{
+    int id = (int)(long)arg, i, k;
+    char path[64], line[64];
+    for (i = 0; i < FOPEN_ROUNDS; i++) {
+        FILE *f[3];
+        for (k = 0; k < 3; k++) {
+            snprintf(path, sizeof(path), "/tmp/fo-%d-%d", id, k);
+            f[k] = fopen(path, "w");
+            if (!f[k]) fopen_bad[id]++;
+        }
+        for (k = 0; k < 3; k++) if (f[k]) fprintf(f[k], "t%d f%d r%d\n", id, k, i);
+        for (k = 0; k < 3; k++) if (f[k]) fclose(f[k]);
+        for (k = 0; k < 3; k++) {
+            FILE *r;
+            char want[64];
+            snprintf(path, sizeof(path), "/tmp/fo-%d-%d", id, k);
+            snprintf(want, sizeof(want), "t%d f%d r%d\n", id, k, i);
+            r = fopen(path, "r");
+            if (!r || !fgets(line, sizeof(line), r) || strcmp(line, want)) fopen_bad[id]++;
+            if (r) fclose(r);
+        }
+    }
+    for (k = 0; k < 3; k++) {
+        snprintf(path, sizeof(path), "/tmp/fo-%d-%d", id, k);
+        unlink(path);
+    }
+    return NULL;
+}
+
+static void test_phase40j_fopen_threads(void)
+{
+    pthread_t th[FOPEN_THREADS];
+    int i, n = 0, bad = 0;
+    for (i = 0; i < FOPEN_THREADS; i++) {
+        fopen_bad[i] = 0;
+        if (pthread_create(&th[i], NULL, fopen_worker, (void *)(long)i) == 0) n++;
+        else fopen_bad[i] = 1000;
+    }
+    for (i = 0; i < FOPEN_THREADS; i++) if (fopen_bad[i] != 1000) pthread_join(th[i], NULL);
+    for (i = 0; i < FOPEN_THREADS; i++) bad += fopen_bad[i];
+    check(n == FOPEN_THREADS && bad == 0, "fopen/fclose from 4 threads at once: every file gets its own slot");
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -4017,6 +4136,9 @@ static void test_phase40h_eventfd(void);
 static void test_phase40h_epoll(void);
 static void test_phase40h_misc(void);
 static void test_phase40i_chmod(void);
+static void test_phase40j_cref_bn(void);
+static void test_phase40j_fionbio(void);
+static void test_phase40j_fopen_threads(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -4558,6 +4680,9 @@ static void test_phase38s(void)
     test_phase40h_epoll();
     test_phase40h_misc();
     test_phase40i_chmod();                       /* ধাপ ৪০ঝ: chmod */
+    test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
+    test_phase40j_fionbio();
+    test_phase40j_fopen_threads();
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

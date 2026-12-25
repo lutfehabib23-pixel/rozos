@@ -1,0 +1,566 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 00-language.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry hello
+@summary প্রথম C প্রোগ্রাম: একটা প্রোগ্রাম কীভাবে বানানো হয় আর কোথা থেকে শুরু হয়।
+@desc
+প্রতিটা C প্রোগ্রাম শুরু হয় main() ফাংশন থেকে। #include লাইনগুলো লাইব্রেরির ফাংশনের
+ঘোষণা (declaration) নিয়ে আসে (এখানে <stdio.h> থেকে printf)। main সিস্টেমকে একটা int
+ফেরত দেয়: 0 মানে "সব ঠিকঠাক হয়েছে"।
+
+rozOS-এ বানিয়ে চালাতে:
+    tcc hello.c -o hello
+    ./hello
+Code-এ F5 চাপুন; edit-এ Ctrl+R।
+
+@entry comments
+@summary সোর্সে লেখা নোট, যা কম্পাইলার উপেক্ষা করে।
+@desc
+/* ... */ অনেক লাইন জুড়ে থাকতে পারে; // লাইনের শেষ পর্যন্ত চলে (C99)।
+মন্তব্যের ভেতরে মন্তব্য হয় না: /* a /* b */ প্রথম */-তেই শেষ হয়।
+@example
+#include <stdio.h>
+
+/* এই প্রোগ্রাম দুই ধরনের মন্তব্যই দেখায়। যত লম্বা খুশি লেখা যায়। */
+int main(void)
+{
+    int apples = 3;   // লাইনের শেষ পর্যন্ত মন্তব্য
+    printf("%d apples\n", apples);
+    return 0;
+}
+@end
+
+@entry types
+@summary মূল ডেটা টাইপ আর rozOS-এ (x86_64) তাদের মাপ।
+@desc
+  টাইপ                মাপ    সীমা (rozOS x86_64-এ)
+  char                1      -128 .. 127
+  unsigned char       1      0 .. 255
+  short               2      -32768 .. 32767
+  unsigned short      2      0 .. 65535
+  int                 4      -2147483648 .. 2147483647
+  unsigned int        4      0 .. 4294967295
+  long, long long     8      প্রায় -9.2e18 .. 9.2e18
+  unsigned long       8      0 .. 18446744073709551615
+  float               4      প্রায় ৭ অঙ্ক, 3.4e38 পর্যন্ত
+  double              8      প্রায় ১৫ অঙ্ক, 1.8e308 পর্যন্ত
+  long double         16     প্রায় ১৮ অঙ্ক (x87 80-bit)
+  pointer (যেকোনো)    8
+  _Bool / bool        1      0 বা 1 (bool-এর জন্য <stdbool.h> লাগে)
+
+unsigned না লিখলে পূর্ণসংখ্যা চিহ্নযুক্ত (signed)। নির্দিষ্ট মাপ: <stdint.h>
+(int32_t, uint8_t ...)। সীমাগুলো ধ্রুবক হিসেবে: <limits.h>, <float.h>।
+
+@entry variables
+@summary চলক (variable) ঘোষণা, তাতে মান দেওয়া, আর কোথায় ব্যবহার করা যায়।
+@desc
+  type name;            ঘোষণা
+  type name = value;    ঘোষণা আর শুরুর মান
+  int a = 1, b = 2;     একসাথে কয়েকটা
+{ }-এর ভেতরে ঘোষণা করা চলক শুধু সেই খণ্ডেই থাকে (local scope)।
+সব ফাংশনের বাইরে ঘোষণা করলে সেটা global: যেকোনো ফাংশন ব্যবহার করতে পারে,
+আর শুরু হয় 0 দিয়ে। local চলক 0 হয় না - পড়ার আগে তাতে মান দিন।
+@example
+#include <stdio.h>
+
+int counter;                 /* global: শুরু 0 দিয়ে */
+
+static void add(int n)
+{
+    counter += n;            /* global-টা ব্যবহার করে */
+}
+
+int main(void)
+{
+    int x = 10;              /* main-এর local */
+    {
+        int x = 20;          /* আলাদা একটা x, শুধু এই বন্ধনীর ভেতরে */
+        printf("inner x = %d\n", x);
+    }
+    add(x);
+    add(5);
+    printf("outer x = %d, counter = %d\n", x, counter);
+    return 0;
+}
+@end
+
+@entry constants
+@summary প্রোগ্রামে লেখা সংখ্যা, অক্ষর আর স্ট্রিং, আর const।
+@desc
+  42   -7        দশমিক int            42L  42LL  42U  42UL   long/unsigned
+  0x2A           ষোলোভিত্তিক (hex)      052                    octal (শুরুতে 0!)
+  3.14  1e-3     double               3.14f                  float
+  'A'  '\n'      একটা অক্ষর (অক্ষরের কোডওয়ালা একটা int)
+  "text"         একটা স্ট্রিং: '\0' দিয়ে শেষ হওয়া char-এর অ্যারে
+const int N = 10;    এমন চলক যা বদলানো যায় না
+#define N 10         এমন নাম যার জায়গায় preprocessor 10 বসায়
+
+@entry operators
+@summary C-এর সব operator, সবচেয়ে বেশি থেকে সবচেয়ে কম অগ্রাধিকার।
+@desc
+  ()  []  ->  .  x++  x--                     বাঁ থেকে ডানে
+  ++x --x  +x -x  !  ~  *p  &x  (type)  sizeof   ডান থেকে বাঁয়ে
+  *  /  %                                      বাঁ থেকে ডানে
+  +  -
+  <<  >>                                       বিট সরানো
+  <  <=  >  >=
+  ==  !=
+  &                                            বিট ধরে AND
+  ^                                            বিট ধরে XOR
+  |                                            বিট ধরে OR
+  &&                                           যৌক্তিক AND (আগেই থামে)
+  ||                                           যৌক্তিক OR (আগেই থামে)
+  ?:                                           cond ? a : b   ডান থেকে বাঁয়ে
+  =  +=  -=  *=  /=  %=  <<=  >>=  &=  ^=  |=  ডান থেকে বাঁয়ে
+  ,                                            বাঁ থেকে ডানে
+
+পূর্ণসংখ্যার ভাগে ভগ্নাংশ বাদ যায়: 7 / 2 হলো 3; 7 % 2 হলো 1।
+তুলনা দেয় 1 (সত্য) বা 0 (মিথ্যা)। নিশ্চিত না হলে বন্ধনী ব্যবহার করুন।
+@example
+#include <stdio.h>
+
+int main(void)
+{
+    int a = 7, b = 2;
+    printf("7/2 = %d, 7%%2 = %d, 7.0/2 = %.1f\n", a / b, a % b, 7.0 / 2);
+    printf("a > b is %d, a == b is %d\n", a > b, a == b);
+    printf("bits: 6 & 3 = %d, 6 | 3 = %d, 6 ^ 3 = %d, 1 << 4 = %d\n", 6 & 3, 6 | 3, 6 ^ 3, 1 << 4);
+    printf("bigger is %d\n", a > b ? a : b);
+    a += 3;
+    printf("a after += 3 is %d\n", a);
+    b = a++;                      /* b পায় পুরোনো মান, তারপর a বাড়ে */
+    printf("b = a++ gives b = %d, a = %d\n", b, a);
+    return 0;
+}
+@end
+
+@entry if
+@summary শর্ত সত্য হলে তবেই কিছু করা।
+@desc
+  if (condition) statement
+  if (condition) { ... } else if (other) { ... } else { ... }
+শর্ত 0 না হলেই সত্য। একটা পরিচিত ভুল হলো == এর জায়গায় =:
+if (x = 5)  x-এ মান বসায় আর সবসময় সত্য হয়।
+
+@entry switch
+@summary একটা পূর্ণসংখ্যার মান দেখে অনেকগুলো শাখার একটা বেছে নেওয়া।
+@desc
+  switch (expression) {
+  case 1:  ...; break;
+  case 2:
+  case 3:  ...; break;     দুটো case একই কোড ভাগ করে
+  default: ...;            কোনো case না মিললে
+  }
+break না থাকলে প্রোগ্রাম পরের case-এ "গড়িয়ে পড়ে" (fall through)।
+case-এর মান ধ্রুবক পূর্ণসংখ্যা হতে হবে (বা 'a'-এর মতো অক্ষর)।
+
+@entry for
+@summary গোনার লুপ: শুরু; শর্ত; ধাপ।
+@desc
+  for (start; condition; step) statement
+  for (int i = 0; i < 10; i++) { ... }     (C99: i শুধু লুপের ভেতরে থাকে)
+যেকোনো অংশ ফাঁকা থাকতে পারে: for (;;) চিরকাল চলে (break দিয়ে থামান)।
+@example
+#include <stdio.h>
+
+int main(void)
+{
+    int i, j, sum = 0;
+    for (i = 1; i <= 10; i++)
+        sum += i;
+    printf("1 + 2 + ... + 10 = %d\n", sum);
+    for (i = 1; i <= 3; i++) {          /* ছোট একটা গুণের নামতা */
+        for (j = 1; j <= 5; j++)
+            printf("%4d", i * j);
+        printf("\n");
+    }
+    return 0;
+}
+@end
+
+@entry while
+@summary শর্ত সত্য থাকা পর্যন্ত বারবার করা।
+@desc
+  while (condition) statement        আগে দেখে - একবারও না চলতে পারে
+  do statement while (condition);    অন্তত একবার চলে
+
+@entry break
+@summary লুপ আগেই ছেড়ে দেওয়া, পরের পালায় যাওয়া, বা লাফ দেওয়া।
+@desc
+break সবচেয়ে কাছের লুপ বা switch থেকে বেরিয়ে যায়। continue লুপের বাকি অংশ বাদ
+দিয়ে পরের পালা শুরু করে। goto label; একই ফাংশনের "label:"-এ লাফ দেয় - কম ব্যবহার
+করুন, যেমন একসাথে কয়েকটা লুপ ছাড়তে বা ভুলের পরে গুছিয়ে নিতে।
+@example
+#include <stdio.h>
+
+int main(void)
+{
+    int i, j;
+    for (i = 1; i <= 10; i++) {
+        if (i % 2 == 0) continue;      /* জোড় সংখ্যা বাদ */
+        if (i > 7) break;              /* ৭-এর পরে থামা */
+        printf("%d ", i);
+    }
+    printf("\n");
+    for (i = 0; i < 10; i++)
+        for (j = 0; j < 10; j++)
+            if (i * j == 42) goto found;
+    printf("not found\n");
+    return 0;
+found:
+    printf("found %d * %d = 42\n", i, j);
+    return 0;
+}
+@end
+
+@entry functions
+@summary নিজের ফাংশন লেখা: প্যারামিটার, ফেরত মান, prototype।
+@desc
+  return_type name(type param1, type param2) { ...; return value; }
+  void name(void)          কিছু নেয় না, কিছু ফেরত দেয় না
+ফাংশন ব্যবহারের আগে ঘোষণা থাকতে হবে: হয় ওপরে সংজ্ঞা লিখুন, নয়তো আগে একটা
+prototype ("int square(int x);") লিখুন। আর্গুমেন্ট কপি হয়ে যায় (pass by value);
+যে ডাকছে তার চলক বদলাতে চাইলে পয়েন্টার দিন। একটা ফাংশন নিজেকেও ডাকতে পারে
+(recursion)।
+@example
+#include <stdio.h>
+
+int square(int x);                 /* prototype */
+static void swap(int *a, int *b);
+
+static long factorial(int n)       /* recursion (নিজেকে ডাকা) */
+{
+    return n <= 1 ? 1 : n * factorial(n - 1);
+}
+
+int main(void)
+{
+    int a = 3, b = 9;
+    printf("square(5) = %d\n", square(5));
+    printf("10! = %ld\n", factorial(10));
+    swap(&a, &b);
+    printf("after swap: a = %d, b = %d\n", a, b);
+    return 0;
+}
+
+int square(int x)
+{
+    return x * x;
+}
+
+static void swap(int *a, int *b)
+{
+    int t = *a;
+    *a = *b;
+    *b = t;
+}
+@end
+
+@entry arrays
+@summary একই টাইপের মানের একটা সারি, 0 থেকে নম্বর দেওয়া।
+@desc
+  int a[5];                     পাঁচটা int: a[0] .. a[4]
+  int b[] = { 1, 2, 3 };        মাপ তালিকা থেকে নেওয়া
+  int m[3][4];                  ৪টা করে ৩ সারি
+উপাদানের সংখ্যা: sizeof a / sizeof a[0]। C index যাচাই করে না: ওপরে a[5]
+শেষের পরে লেখে আর মেমোরি নষ্ট করে। ফাংশনে দেওয়া অ্যারে তার প্রথম উপাদানের
+পয়েন্টার হয়ে যায়, তাই দৈর্ঘ্যও সাথে দিন।
+
+@entry strings
+@summary C-তে লেখা: '\0' বাইট দিয়ে শেষ হওয়া char-এর অ্যারে।
+@desc
+  char s[] = "hi";          ৩ বাইট: 'h' 'i' '\0'
+  char buf[64];             ৬৩টা অক্ষর + '\0'-এর জায়গা
+  const char *p = "text";   এমন লেখার দিকে নির্দেশ করে যা বদলানো যাবে না
+স্ট্রিং = দিয়ে কপি বা == দিয়ে তুলনা করা যায় না; <string.h>-এর strcpy (বা আরও
+নিরাপদ snprintf / strlcpy) আর strcmp ব্যবহার করুন। শেষের '\0'-এর জন্য সবসময়
+জায়গা রাখুন।
+
+@entry pointers
+@summary যে চলক অন্য ডেটার ঠিকানা রাখে।
+@desc
+  int x = 5;
+  int *p = &x;     p-তে x-এর ঠিকানা
+  *p = 7;          p দিয়ে x বদলানো
+  p = NULL;        কোথাও নির্দেশ করে না (তখন *p পড়লে প্রোগ্রাম ভেঙে পড়ে)
+p + 1 পরের উপাদানের দিকে নির্দেশ করে (পরের বাইট নয়)। পয়েন্টার দিয়ে একটা ফাংশন
+ডাকা জায়গার চলক বদলাতে পারে, অ্যারের ভেতর দিয়ে চলতে পারে, আর malloc-এর মেমোরি
+ব্যবহার করতে পারে। rozOS-এ ভুল ঠিকানায় পড়লে বা লিখলে প্রোগ্রাম থেমে যায়, লেখা আসে
+"Page fault ... killed (signal 11)"।
+@example
+#include <stdio.h>
+
+int main(void)
+{
+    int x = 5, *p = &x;
+    int a[] = { 10, 20, 30 }, *q;
+    *p = 7;
+    printf("x = %d, *p = %d\n", x, *p);
+    for (q = a; q < a + 3; q++)          /* অ্যারের ভেতর দিয়ে চলা */
+        printf("%d at offset %d\n", *q, (int)(q - a));
+    p = NULL;
+    if (p == NULL) printf("p points nowhere now\n");
+    return 0;
+}
+@end
+
+@entry struct
+@summary আলাদা টাইপের কয়েকটা মান একটা রেকর্ডে একসাথে রাখা।
+@desc
+  struct point { int x, y; };
+  struct point p = { 3, 4 };        p.x হলো 3
+  struct point *pp = &p;            pp->x আর (*pp).x একই
+struct = দিয়ে কপি করা যায়, আর ফাংশনে দেওয়া ও ফাংশন থেকে ফেরত নেওয়া যায়।
+প্রতিবার "struct" না লিখতে typedef ব্যবহার করুন।
+
+@entry union
+@summary কয়েকটা সদস্য, যারা একই মেমোরি ভাগ করে।
+@desc
+union তার সবচেয়ে বড় সদস্যের সমান বড়; এক সদস্যে লিখে আরেকটা পড়লে একই বাইটকে
+অন্যভাবে পড়া হয়। প্রায়ই একটা "tag"-এর সাথে ব্যবহার হয়, যা বলে কোন সদস্যটা
+ঠিক আছে।
+@example
+#include <stdio.h>
+
+struct value {
+    int kind;                  /* 0 = int, 1 = double */
+    union {
+        int i;
+        double d;
+    } u;
+};
+
+static void show(struct value v)
+{
+    if (v.kind == 0) printf("int %d\n", v.u.i);
+    else printf("double %g\n", v.u.d);
+}
+
+int main(void)
+{
+    struct value a, b;
+    a.kind = 0; a.u.i = 42;
+    b.kind = 1; b.u.d = 2.5;
+    show(a);
+    show(b);
+    printf("size of the union: %zu\n", sizeof a.u);
+    return 0;
+}
+@end
+
+@entry enum
+@summary নাম দেওয়া পূর্ণসংখ্যার ধ্রুবক।
+@desc
+  enum color { RED, GREEN, BLUE };          RED = 0, GREEN = 1, BLUE = 2
+  enum { KB = 1024, MB = KB * 1024 };       মান দেওয়া যায়
+switch-এর সাথে আর flag-এর জন্য ভালো।
+
+@entry typedef
+@summary একটা টাইপকে নতুন (ছোট) নাম দেওয়া।
+@desc
+  typedef unsigned char byte;
+  typedef struct { int x, y; } point;      এখন লিখুন "point p;"
+  typedef int (*compare_fn)(int, int);     ফাংশন পয়েন্টারের একটা নাম
+
+@entry sizeof
+@summary একটা টাইপ বা চলকের মাপ, বাইটে (কম্পাইলের সময়েই ঠিক হয়)।
+@desc
+  sizeof(type)    sizeof variable    - ফল একটা size_t (%zu দিয়ে ছাপুন)
+sizeof array / sizeof array[0] দেয় উপাদানের সংখ্যা - কিন্তু শুধু আসল অ্যারের
+জন্য, ফাংশনের পাওয়া পয়েন্টারের জন্য নয়।
+
+@entry casts
+@summary একটা মানকে অন্য টাইপে বদলানো: (type)value।
+@desc
+মিশ্র হিসাবে C নিজেই বদলায় (int + double -> double)। cast জোর করে বদলায়:
+(double)a / b দুটোকেই double ধরে ভাগ করে। double থেকে int-এ বদলালে ভগ্নাংশ
+কেটে যায় (3.9 হয় 3)। malloc-এর void * যেকোনো পয়েন্টার টাইপে বদলে যায়।
+
+@entry preprocessor
+@summary কম্পাইলের আগে চলা নির্দেশ: ফাইল আনা, macro, শর্ত।
+@desc
+  #include <stdio.h>      সিস্টেমের একটা header (/usr/include)
+  #include "my.h"         আপনার ফোল্ডারের একটা header
+  #define SIZE 100        SIZE-এর জায়গায় 100 বসানো
+  #define SQ(x) ((x) * (x))   আর্গুমেন্টওয়ালা macro (বন্ধনী দিন!)
+  #ifdef DEBUG ... #endif     DEBUG থাকলে তবেই অংশটা কম্পাইল
+  #if X > 2 ... #elif ... #else ... #endif
+  __FILE__ __LINE__ __func__   আপনি কোথায় আছেন
+কমান্ড লাইনে define: tcc -DDEBUG prog.c
+
+@entry storage
+@summary static, extern, register, volatile - চলক কোথায় থাকে।
+@desc
+  static int n;     ফাংশনের ভেতরে: দুই ডাকের মাঝেও মান মনে রাখে
+                    বাইরে: শুধু এই .c ফাইলে দেখা যায়
+  extern int n;     "n অন্য ফাইলে সংজ্ঞায়িত"
+  register int i;   একটা ইঙ্গিত (এখনকার কম্পাইলার উপেক্ষা করে)
+  volatile int f;   কম্পাইলারের অজান্তে বদলাতে পারে (হার্ডওয়্যার,
+                    signal handler) - সবসময় মেমোরি থেকে পড়ে
+@example
+#include <stdio.h>
+
+static int next_id(void)
+{
+    static int id = 100;      /* একবার বসানো, মনে থাকে */
+    return id++;
+}
+
+int main(void)
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        printf("id %d\n", next_id());
+    return 0;
+}
+@end
+
+@entry printf-format
+@summary printf, sprintf, fprintf ...-এর % চিহ্নগুলো এক তালিকায়।
+@desc
+  %d %i    int                       %u       unsigned int
+  %ld %lld long, long long           %zu      size_t     %p  পয়েন্টার
+  %x %X    ষোলোভিত্তিক (hex)          %o       octal
+  %f       double, ৬ দশমিক ঘর       %e %E    1.5e+03 ধাঁচ
+  %g       %f আর %e-এর ছোটটা        %a       ষোলোভিত্তিক float
+  %c       একটা অক্ষর               %s       একটা স্ট্রিং
+  %%       একটা % চিহ্ন              %n       এ পর্যন্ত কয়টা, তা রাখা
+% আর অক্ষরের মাঝে:
+  width    %5d (৫ ঘরে ডানে)   %-5d (বাঁয়ে)   %05d (শূন্য দিয়ে)
+  .prec    %.2f (২ দশমিক ঘর)  %.3s (সর্বোচ্চ ৩ অক্ষর)  %*d (চওড়া আর্গুমেন্ট থেকে)
+  flags    + (সবসময় চিহ্ন)  space  # (0x শুরুতে, দশমিক বিন্দু রাখা)
+  sizes    hh h l ll z j t L         (long double-এ L: %Lf)
+
+@entry scanf-format
+@summary scanf, sscanf, fscanf-এর % চিহ্নগুলো।
+@desc
+  %d int*  %u unsigned*  %ld long*  %lld long long*  %x hex  %o octal  %i যেকোনো ভিত্তি
+  %f float*   %lf double*   %Lf long double*        (খেয়াল: double-এ %lf!)
+  %s একটা শব্দ (স্পেসে থামে) - চওড়া দিন: char buf[32]-এ %31s
+  %c একটা অক্ষর (স্পেস বাদ দেয় না; " %c" দেয়)
+  %[a-z] শুধু এই অক্ষরগুলো   %[^\n] নতুন লাইন পর্যন্ত সব
+  %*d পড়ে ফেলে দেওয়া        %n এ পর্যন্ত কয়টা অক্ষর
+চলকের ঠিকানা দিন: scanf("%d", &n)। scanf বলে কয়টা মান রাখল - সেটা দেখুন।
+
+@entry escapes
+@summary অক্ষর আর স্ট্রিং ধ্রুবকে বিশেষ অক্ষর।
+@desc
+  \n  নতুন লাইন       \t  ট্যাব            \\  backslash
+  \"  দুই-উদ্ধৃতি      \'  এক-উদ্ধৃতি       \0  0 বাইট (স্ট্রিংয়ের শেষ)
+  \r  carriage return \a  ঘণ্টা            \b  backspace
+  \x41  hex কোড (A)  \101  octal কোড (A)
+  \033[1;31m  টার্মিনালের রঙের কোড (rozOS-এর টার্মিনাল বোঝে)
+
+@entry main-args
+@summary প্রোগ্রামের নামের পরে টাইপ করা শব্দগুলো পড়া।
+@desc
+  int main(int argc, char *argv[])
+argc হলো কয়টা শব্দ, argv[0] প্রোগ্রামের নাম, argv[1] .. argv[argc-1] হলো
+আর্গুমেন্টগুলো (সব স্ট্রিং - সংখ্যা বানাতে atoi বা strtol)।
+উদাহরণ: ./sum 3 4  দেয় argc 3, argv[1] "3", argv[2] "4"।
+
+@entry memory
+@summary প্রোগ্রাম চলার সময় মেমোরি নেওয়া: malloc, realloc, free।
+@desc
+অ্যারের মাপ নির্দিষ্ট। মাপ শুধু চলার সময়েই জানা গেলে malloc দিয়ে মেমোরি চান
+(শূন্য করা মেমোরির জন্য calloc), realloc দিয়ে বাড়ান, আর কাজ শেষে free দিয়ে ফেরত
+দিন। সবসময় NULL কিনা দেখুন। free-এর পরে মেমোরি কখনো ব্যবহার করবেন না, আর
+দুবার free করবেন না।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void)
+{
+    int n = 5, i, *v = malloc(n * sizeof *v);
+    if (!v) return 1;
+    for (i = 0; i < n; i++) v[i] = i * i;
+    v = realloc(v, 2 * n * sizeof *v);          /* ১০-এ বাড়ানো */
+    if (!v) return 1;
+    for (i = n; i < 2 * n; i++) v[i] = i * i;
+    for (i = 0; i < 2 * n; i++) printf("%d ", v[i]);
+    printf("\n");
+    free(v);
+    return 0;
+}
+@end
+
+@entry files
+@summary FILE * দিয়ে ফাইল পড়া আর লেখা (সংক্ষেপে পুরোটা)।
+@desc
+  FILE *f = fopen("name.txt", "w");   "r" পড়া, "w" লেখা (নতুন/খালি),
+                                      "a" শেষে যোগ, দুটোই করতে "+", বাইনারি "b"
+  fprintf(f, ...); fputs(s, f); fwrite(...);   লেখা
+  fgets(buf, size, f); fscanf(f, ...); fread(...); fgetc(f)   পড়া
+  fclose(f);                           সবসময় বন্ধ করুন (এতে সংরক্ষণও হয়)
+fopen ব্যর্থ হলে NULL দেয় - দেখে নিন, আর perror দিয়ে কারণ ছাপুন।
+stdin, stdout আর stderr আগে থেকেই খোলা।
+
+@entry errors
+@summary লাইব্রেরির ফাংশন কীভাবে ব্যর্থতা জানায়: ফেরত মান আর errno।
+@desc
+বেশিরভাগ ফাংশন ব্যর্থ হলে একটা বিশেষ মান দেয় (NULL, -1, EOF) আর global চলক
+errno-তে (<errno.h> থেকে) ENOENT ("no such file")-এর মতো একটা কোড বসায়।
+কারণ ছাপুন perror("what") বা strerror(errno) দিয়ে। errno-র মানে থাকে শুধু কোনো
+ডাক ব্যর্থ হওয়ার ঠিক পরে। প্রতিটা থ্রেডের নিজের errno আছে।
+@example
+#include <stdio.h>
+#include <errno.h>
+#include <string.h>
+
+int main(void)
+{
+    FILE *f = fopen("/no/such/file", "r");
+    if (!f) {
+        printf("errno %d: %s\n", errno, strerror(errno));
+        perror("fopen");          /* একই, stderr-এ */
+    }
+    return 0;
+}
+@end
+
+@entry keywords
+@summary C-এর সব keyword (এগুলো নাম হিসেবে ব্যবহার করা যায় না)।
+@desc
+  auto break case char const continue default do double else enum extern
+  float for goto if inline int long register restrict return short signed
+  sizeof static struct switch typedef union unsigned void volatile while
+  _Bool _Complex _Imaginary            (C99)
+  _Alignas _Alignof _Noreturn _Static_assert _Generic _Thread_local (C11 -
+  tcc আংশিক চেনে)
+
+@entry limits
+@summary প্রতিটা টাইপের সবচেয়ে বড় আর ছোট মান: <limits.h>, <float.h>।
+@desc
+  INT_MIN INT_MAX UINT_MAX  LONG_MIN LONG_MAX ULONG_MAX  LLONG_MAX
+  SHRT_MAX CHAR_MIN CHAR_MAX SCHAR_MAX UCHAR_MAX CHAR_BIT (8)
+  FLT_MAX DBL_MAX FLT_MIN DBL_MIN FLT_EPSILON DBL_EPSILON (<float.h>)
+চিহ্নযুক্ত হিসাবে INT_MAX পেরোলে ফল অনির্ধারিত (undefined) - বড় টাইপ (long long)
+বা unsigned ব্যবহার করুন।
+
+@entry stdint
+@summary নির্দিষ্ট মাপের পূর্ণসংখ্যা, আর সেগুলো কীভাবে ছাপতে হয়।
+@desc
+  int8_t int16_t int32_t int64_t      চিহ্নযুক্ত, ঠিক 8/16/32/64 বিট
+  uint8_t ... uint64_t                চিহ্নহীন
+  intptr_t uintptr_t                  পয়েন্টার ধরার মতো বড়
+  INT32_MAX UINT8_MAX ...             তাদের সীমা
+<inttypes.h> printf-এর চিহ্ন যোগ করে: printf("%" PRId64 "\n", x);
+PRIu32, PRIx64 ... আর scanf-এর জন্য SCNd32।
+@example
+#include <stdio.h>
+#include <stdint.h>
+#include <inttypes.h>
+
+int main(void)
+{
+    uint8_t b = 250;
+    int64_t big = INT64_MAX;
+    uint32_t mask = 0xDEADBEEF;
+    b += 10;                      /* ঘুরে আসে: 260 - 256 = 4 */
+    printf("b = %u\n", (unsigned)b);
+    printf("big = %" PRId64 "\n", big);
+    printf("mask = 0x%" PRIx32 "\n", mask);
+    return 0;
+}
+@end

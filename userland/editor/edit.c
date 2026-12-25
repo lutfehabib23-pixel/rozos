@@ -1496,8 +1496,8 @@ static void word_at_cursor(char *out, size_t size)
 static void show_cref(const char *name)
 {
     const cref_entry *e;
-    char *text, **row = NULL, b[512];
-    int nrow = 0, cap = 0, top = 0, i;
+    char *text, **row = NULL, b[2048], pc[1600];
+    int nrow = 0, cap = 0, top = 0, i, relang = 0;
     if (cref_load(NULL) < 0) {
         set_message("%s", "No C reference installed (/usr/share/cref)");
         return;
@@ -1534,15 +1534,17 @@ static void show_cref(const char *name)
         int k, kb, body = screen_rows - 2;
         forget_frame();
         snprintf(b, sizeof(b), "\x1b[1;1H\x1b[0;30;47m%-*.*s\x1b[0m", screen_cols, screen_cols,
-                 " C reference   Up/Down/PgUp/PgDn scroll   C copy the example (then ^V)   Esc back");
+                 cref_lang() ? " C reference   Up/Down/PgUp/PgDn scroll   C copy the example   B English   Esc back"
+                             : " C reference   Up/Down/PgUp/PgDn scroll   C copy the example (then ^V)   B Bangla   Esc back");
         ostr(b);
         for (i = 0; i < body; i++) {
             const char *t = top + i < nrow ? row[top + i] : "";
             int code = 0, title = top + i == 0;
             if (top + i < nrow && t[0] == ' ' && t[1] == ' ' && t[2] == ' ' && t[3] == ' ') code = 1;
-            snprintf(b, sizeof(b), "\x1b[%d;1H\x1b[0;%sm%-*.*s\x1b[0m", i + 2,
+            pad_cols(pc, sizeof(pc), t, screen_cols);    /* ধাপ ৪০ঞ: বাংলা — বাইট নয়, কলাম গুনে */
+            snprintf(b, sizeof(b), "\x1b[%d;1H\x1b[0;%sm%s\x1b[0m", i + 2,
                      title ? "1;93" : code ? "92" : (t[0] && t[0] != ' ' && t[strlen(t) - 1] == ':') ? "1;96" : "97",
-                     screen_cols, screen_cols, t);
+                     pc);
             ostr(b);
         }
         snprintf(b, sizeof(b), "\x1b[%d;1H\x1b[0;30;47m%-*.*s\x1b[0m", screen_rows, screen_cols, screen_cols,
@@ -1566,6 +1568,11 @@ static void show_cref(const char *name)
             char *t = strdup(e->example);
             if (t) set_clip(t, (int)strlen(t), 0);
             set_message("%s", " Example copied - Esc, then ^V pastes it");
+        } else if (k == 'b' || k == 'B') {         /* ধাপ ৪০ঞ: বাংলা/ইংরেজি */
+            cref_set_lang(!cref_lang());
+            cref_save_lang();
+            relang = 1;
+            break;
         }
         if (top > nrow - body) top = nrow - body;
         if (top < 0) top = 0;
@@ -1573,6 +1580,7 @@ static void show_cref(const char *name)
     free(row);
     free(text);
     forget_frame();
+    if (relang) show_cref(e->name);              /* ধাপ ৪০ঞ: অন্য ভাষায় আবার */
 }
 
 static void cref_word(void)

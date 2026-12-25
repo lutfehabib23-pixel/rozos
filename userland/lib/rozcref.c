@@ -5,10 +5,13 @@
 #include <strings.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <sys/stat.h>                                 /* ধাপ ৪০ঞ: mkdir */
+#include <wchar.h>
 #include "rozcref.h"
 
 static cref_entry *ents;
 static int nents, capents, sorted;
+static int lang_bn, nbn;                              /* ধাপ ৪০ঞ */
 
 static char *dupn(const char *s, size_t n)
 {
@@ -51,6 +54,10 @@ static void fill_defaults(cref_entry *e)
     if (!e->example) e->example = dupz("");
     if (!e->check) e->check = dupz("run");
     if (!e->input) e->input = dupz("");
+    e->en_text[0] = e->summary;                       /* ধাপ ৪০ঞ */
+    e->en_text[1] = e->desc;
+    e->en_text[2] = e->returns;
+    e->en_text[3] = e->example;
 }
 
 static cref_entry *new_entry(void)
@@ -126,6 +133,107 @@ static int cmp_str(const void *a, const void *b)
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+/* ---------- ধাপ ৪০ঞ: বাংলা ---------- */
+
+static void apply_lang(void)
+{
+    int i, k;
+    for (i = 0; i < nents; i++) {
+        cref_entry *e = &ents[i];
+        char *t[4];
+        for (k = 0; k < 4; k++) t[k] = lang_bn && e->bn_text[k] ? e->bn_text[k] : e->en_text[k];
+        e->summary = t[0];
+        e->desc = t[1];
+        e->returns = t[2];
+        e->example = t[3];
+    }
+}
+
+/* dir/bn-এর .ref পড়ে নাম মিলিয়ে ইংরেজি পাতায় জোড়া; বাংলার নিজের এন্ট্রিগুলো তালিকা থেকে বাদ */
+static void load_bn(const char *dir)
+{
+    char path[512];
+    DIR *d;
+    struct dirent *de;
+    int base = nents, i, j, k;
+    snprintf(path, sizeof(path), "%s/bn", dir);
+    d = opendir(path);
+    if (!d) return;
+    while ((de = readdir(d)) != NULL) {
+        size_t len = strlen(de->d_name);
+        if (len < 5 || strcmp(de->d_name + len - 4, ".ref")) continue;
+        snprintf(path, sizeof(path), "%s/bn/%s", dir, de->d_name);
+        cref_load_file(path);
+    }
+    closedir(d);
+    for (j = base; j < nents; j++) {
+        cref_entry *b = &ents[j];
+        for (i = 0; i < base; i++) {
+            if (strcmp(ents[i].name, b->name)) continue;
+            ents[i].bn_text[0] = *b->summary ? b->summary : NULL;
+            ents[i].bn_text[1] = *b->desc ? b->desc : NULL;
+            ents[i].bn_text[2] = *b->returns ? b->returns : NULL;
+            ents[i].bn_text[3] = *b->example ? b->example : NULL;
+            for (k = 0; k < 4 && !ents[i].bn_text[k]; k++) { }
+            if (k < 4) nbn++;
+            break;
+        }
+    }
+    nents = base;
+}
+
+static void conf_path(char *p, size_t n)
+{
+    const char *h = getenv("HOME");
+    snprintf(p, n, "%s/.config/cref.conf", h && *h ? h : "/root");
+}
+
+static void read_lang(void)
+{
+    const char *env = getenv("CREF_LANG");
+    char p[300], line[64];
+    FILE *f;
+    if (env && *env) { lang_bn = !strcmp(env, "bn"); return; }
+    conf_path(p, sizeof(p));
+    f = fopen(p, "r");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) if (!strncmp(line, "lang=bn", 7)) lang_bn = 1;
+    fclose(f);
+}
+
+int cref_set_lang(int bn)
+{
+    int old = lang_bn;
+    lang_bn = bn != 0;
+    apply_lang();
+    return old;
+}
+
+int cref_lang(void) { return lang_bn; }
+int cref_bn_count(void) { return nbn; }
+
+int cref_has_bn(const cref_entry *e)
+{
+    int k;
+    if (!e) return 0;
+    for (k = 0; k < 4; k++) if (e->bn_text[k]) return 1;
+    return 0;
+}
+
+void cref_save_lang(void)
+{
+    char p[300], d[300];
+    FILE *f;
+    const char *h = getenv("HOME");
+    snprintf(d, sizeof(d), "%s/.config", h && *h ? h : "/root");
+    mkdir(d, 0755);
+    conf_path(p, sizeof(p));
+    f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "lang=%s\n", lang_bn ? "bn" : "en");
+    fclose(f);
+}
+
 int cref_load(const char *dir)
 {
     DIR *d;
@@ -148,6 +256,11 @@ int cref_load(const char *dir)
         snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
         if (cref_load_file(path) > 0) total++;
         free(names[i]);
+    }
+    if (total > 0) {                                      /* ধাপ ৪০ঞ */
+        load_bn(dir);
+        read_lang();
+        apply_lang();
     }
     return total > 0 ? nents : -1;
 }
@@ -270,6 +383,22 @@ static void sb_add(sbuf *b, const char *s, size_t n)
 
 static void sb_str(sbuf *b, const char *s) { sb_add(b, s, strlen(s)); }
 
+/* ধাপ ৪০ঞ: পর্দায় কত কলাম (বাংলা UTF-8 — বাইট নয়) */
+static int ucols(const char *s, size_t n)
+{
+    size_t i = 0;
+    int col = 0;
+    while (i < n) {
+        wchar_t wc;
+        int k = mbtowc(&wc, s + i, n - i), cw;
+        if (k <= 0) { k = 1; cw = 1; }
+        else { cw = wc < 0x80 ? 1 : wcwidth(wc); if (cw < 0) cw = 1; }
+        col += cw;
+        i += (size_t)k;
+    }
+    return col;
+}
+
 /* indent স্পেস দিয়ে, width-এ শব্দ ভেঙে; ফাঁকা লাইন অনুচ্ছেদ আলাদা রাখে, স্পেস দিয়ে শুরু লাইন যেমন আছে */
 static void sb_wrap(sbuf *b, const char *text, int indent, int width)
 {
@@ -281,7 +410,7 @@ static void sb_wrap(sbuf *b, const char *text, int indent, int width)
         if (len >= sizeof(line)) len = sizeof(line) - 1;
         memcpy(line, p, len);
         line[len] = 0;
-        if (line[0] == ' ' || line[0] == '\t' || (int)len + indent <= width) {
+        if (line[0] == ' ' || line[0] == '\t' || ucols(line, len) + indent <= width) {   /* ৪০ঞ: কলাম */
             int k;
             for (k = 0; k < indent; k++) sb_str(b, " ");
             sb_str(b, line);
@@ -293,7 +422,7 @@ static void sb_wrap(sbuf *b, const char *text, int indent, int width)
                 char *e = w;
                 int wl;
                 while (*e && *e != ' ') e++;
-                wl = (int)(e - w);
+                wl = ucols(w, (size_t)(e - w));          /* ৪০ঞ: কলাম */
                 if (col > 0 && indent + col + 1 + wl > width) {
                     sb_str(b, "\n");
                     col = 0;
@@ -305,7 +434,7 @@ static void sb_wrap(sbuf *b, const char *text, int indent, int width)
                     sb_str(b, " ");
                     col++;
                 }
-                sb_add(b, w, (size_t)wl);
+                sb_add(b, w, (size_t)(e - w));
                 col += wl;
                 w = e;
                 while (*w == ' ') w++;
@@ -332,29 +461,29 @@ char *cref_format(const cref_entry *e, int width)
     sb_str(&b, head);
     if (*e->summary) sb_wrap(&b, e->summary, 2, width);
     if (*e->also) {
-        sb_str(&b, "Also:     ");
+        sb_str(&b, lang_bn ? "একই পাতা: " : "Also:     ");
         sb_str(&b, e->also);
         sb_str(&b, "\n");
     }
     if (*e->syntax) {
-        sb_str(&b, "\nSyntax:\n");
+        sb_str(&b, lang_bn ? "\nগঠন (Syntax):\n" : "\nSyntax:\n");   /* ধাপ ৪০ঞ */
         sb_wrap(&b, e->syntax, 4, 1000);
     }
     if (*e->desc) {
-        sb_str(&b, "\nDescription:\n");
+        sb_str(&b, lang_bn && e->bn_text[1] ? "\nবিবরণ:\n" : "\nDescription:\n");
         sb_wrap(&b, e->desc, 2, width);
     }
     if (*e->returns) {
-        sb_str(&b, "\nReturns:\n");
+        sb_str(&b, lang_bn && e->bn_text[2] ? "\nফেরত দেয়:\n" : "\nReturns:\n");
         sb_wrap(&b, e->returns, 2, width);
     }
     if (*e->see) {
-        sb_str(&b, "\nSee also: ");
+        sb_str(&b, lang_bn ? "\nআরও দেখুন: " : "\nSee also: ");
         sb_str(&b, e->see);
         sb_str(&b, "\n");
     }
     if (*e->example) {
-        sb_str(&b, "\nExample:\n");
+        sb_str(&b, lang_bn ? "\nউদাহরণ:\n" : "\nExample:\n");
         sb_wrap(&b, e->example, 4, 1000);
     }
     return b.s;

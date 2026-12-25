@@ -361,6 +361,13 @@ int ioctl(int fd, unsigned long req, ...)
     va_start(ap, req);
     arg = va_arg(ap, void *);
     va_end(ap);
+    if (req == FIONBIO) {                        /* ধাপ ৪০ঞ: Linux-এর মতো = fcntl(F_SETFL, O_NONBLOCK) */
+        int fl = fcntl(fd, F_GETFL);
+        if (fl < 0) return -1;
+        if (!arg) { errno = EFAULT; return -1; }
+        fl = *(const int *)arg ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);
+        return fcntl(fd, F_SETFL, fl) < 0 ? -1 : 0;
+    }
     return (int)SC3(SYS_ioctl, fd, req, arg);
 }
 

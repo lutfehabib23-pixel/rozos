@@ -1,0 +1,69 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 13-ctype.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry isalpha
+@summary c কি একটা অক্ষর (A-Z, a-z)?
+@desc
+শুধু ASCII অক্ষর - বাংলা বা উচ্চারণ-চিহ্নওয়ালা অক্ষর নয় (ওগুলো
+UTF-8-এ কয়েক বাইট; দেখুন <wctype.h>-এর iswalpha)। সাধারণ char হলে
+আগে unsigned char-এ বদলে নিন (cast)।
+@returns
+শূন্য নয় (সত্য), নয়তো 0।
+
+@entry isdigit
+@summary c কি 0-9-এর একটা অঙ্ক?
+@returns
+শূন্য নয়, নয়তো 0।
+
+@entry isalnum
+@summary c কি অক্ষর বা অঙ্ক?
+@returns
+শূন্য নয়, নয়তো 0।
+
+@entry isspace
+@summary c কি ফাঁকা জায়গা (white space): ' ', '\t', '\n', '\r', '\v', '\f'?
+@returns
+শূন্য নয়, নয়তো 0।
+
+@entry isblank
+@summary c কি স্পেস বা ট্যাব (নতুন লাইন নয়)?
+@returns
+শূন্য নয়, নয়তো 0।
+
+@entry isascii
+@summary c কি ৭-বিটের ASCII মান (0-127)? / শুধু নিচের ৭টা বিট রাখা।
+@desc
+পুরোনো (XSI) সহায়ক ফাংশন, কিছু Unix প্রোগ্রাম এখনো ব্যবহার করে, যেমন sbase-এর sed।
+লেখা UTF-8 হতে পারলে বাইটটা (c & 0x80) দিয়ে পরীক্ষা করুন।
+@returns
+isascii: শূন্য নয়, নয়তো 0। toascii: c & 0x7f।
+
+@entry isupper
+@summary c কি বড় হাতের (A-Z) / ছোট হাতের (a-z) অক্ষর?
+@returns
+শূন্য নয়, নয়তো 0।
+
+@entry toupper
+@summary অক্ষরকে বড় / ছোট হাতের করা (অন্য চিহ্ন যেমন আছে থাকে)।
+@returns
+বদলানো অক্ষর।
+
+@entry ispunct
+@summary c কি যতিচিহ্ন (ছাপা যায়, কিন্তু অক্ষর, অঙ্ক বা স্পেস নয়)?
+@returns
+শূন্য নয়, নয়তো 0।
+
+@entry isprint
+@summary c কি ছাপা যায়? (isgraph: আর স্পেসও নয়)
+@returns
+শূন্য নয়, নয়তো 0।
+
+@entry iscntrl
+@summary c কি নিয়ন্ত্রণ-অক্ষর (0-31 বা 127: ট্যাব, নতুন লাইন, escape ...)?
+@returns
+শূন্য নয়, নয়তো 0।
+
+@entry isxdigit
+@summary c কি ষোলোভিত্তিক (hexadecimal) অঙ্ক (0-9, a-f, A-F)?
+@returns
+শূন্য নয়, নয়তো 0।

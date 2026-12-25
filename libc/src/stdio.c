@@ -151,18 +151,22 @@ static int parse_mode(const char *mode, int *oflags)
     return 0;
 }
 
-static FILE *alloc_file(int fd, int oflags)
+/* ধাপ ৪০ঞ: খালি FILE খোঁজা আর দখল এখন __roz_stdio_lock-এর ভেতরে, used = 1 malloc-এর আগেই। আগে দুই থ্রেড
+ * একসাথে fopen করলে একই FILE পেতে পারত (getaddrinfo-র /etc/hosts — মাঝে মাঝে "নাম পাওয়া যায়নি")। */
+extern struct __roz_rlock __roz_stdio_lock;
+
+static FILE *alloc_file_nolock(int fd, int oflags)
 {
     int i;
     for (i = 3; i < FOPEN_MAX; i++) {
         if (!files[i].used) {
             FILE *f = &files[i];
             memset(f, 0, sizeof(*f));
+            f->used = 1;                         /* ধাপ ৪০ঞ: আগে দখল, তারপর malloc */
             f->buf = (char *)malloc(BUFSIZ);
-            if (!f->buf) { errno = ENOMEM; return NULL; }
+            if (!f->buf) { f->used = 0; errno = ENOMEM; return NULL; }
             f->size = BUFSIZ;
             f->fd = fd;
-            f->used = 1;
             f->unget = -1;
             f->mode = _IOFBF;
             f->flags = F_OWNBUF;
@@ -173,6 +177,15 @@ static FILE *alloc_file(int fd, int oflags)
     }
     errno = EMFILE;
     return NULL;
+}
+
+static FILE *alloc_file(int fd, int oflags)
+{
+    FILE *f;
+    __roz_rlock_lock(&__roz_stdio_lock);
+    f = alloc_file_nolock(fd, oflags);
+    __roz_rlock_unlock(&__roz_stdio_lock);
+    return f;
 }
 
 FILE *fopen(const char *path, const char *mode)

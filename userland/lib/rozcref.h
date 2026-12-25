@@ -39,6 +39,9 @@ typedef struct cref_entry {
     char *input;
     const char *file;    /* কোন .ref ফাইল থেকে */
     int seq;             /* পড়ার ক্রম (ভাষার বিষয় এই ক্রমেই দেখানো হয়) */
+    /* ধাপ ৪০ঞ: বাংলা (CREF_DIR/bn-এর .ref) — cref_set_lang summary/desc/returns/example এই দুইয়ের মধ্যে বদলায়।
+     * [0] summary, [1] desc, [2] returns, [3] example; bn_text[k] NULL = বাংলা নেই (ইংরেজিই দেখায়) */
+    char *en_text[4], *bn_text[4];
 } cref_entry;
 
 int  cref_load(const char *dir);                  /* NULL = CREF_DIR; এন্ট্রির সংখ্যা, ব্যর্থ হলে −1 */
@@ -55,6 +58,15 @@ int  cref_headers(const char **out, int max);
 /* ধাপ ১৭গ: C++-এর পাতা কিনা — @header "c++" (ভাষা) বা C++-এর লাইব্রেরি হেডার (iostream,
  * vector …, ".h" ছাড়া)। উদাহরণ .cpp, g++ দিয়ে বানাতে হয় */
 int  cref_is_cpp(const cref_entry *e);
+
+/* ধাপ ৪০ঞ: বাংলা সহায়িকা। cref_load CREF_DIR/bn-এর ফাইলও পড়ে (একই @entry নাম; শুধু @summary, @desc,
+ * @returns আর মন্তব্য বাংলা করা @example)। ভাষা মনে থাকে ~/.config/cref.conf-এ ("lang=bn"); CREF_LANG=bn|en
+ * পরিবেশ-চলক আগে মানা হয়। বাংলা না থাকা পাতা বাংলা মোডেও ইংরেজিতে। */
+int  cref_set_lang(int bn);                       /* 1 = বাংলা, 0 = ইংরেজি; আগেরটা ফেরত */
+int  cref_lang(void);                             /* 1 = বাংলা */
+int  cref_has_bn(const cref_entry *e);
+int  cref_bn_count(void);                         /* কয়টা পাতার বাংলা আছে */
+void cref_save_lang(void);                        /* এখনকার ভাষা ~/.config/cref.conf-এ */
 
 #ifdef __cplusplus
 }

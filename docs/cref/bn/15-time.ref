@@ -1,0 +1,142 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 15-time.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry time
+@summary এখনকার সময়, ১৯৭০ থেকে কত সেকেন্ড (UTC)।
+@desc
+পড়ার মতো তারিখ বানাতে localtime বা strftime, দুটো সময়ের পার্থক্য পেতে
+difftime ব্যবহার করুন। এলোমেলো সংখ্যার বীজ (seed) হিসেবেও ভালো: srand(time(NULL))।
+@returns
+সময়টা (t NULL না হলে *t-তেও রাখে), নয়তো -1।
+
+@entry localtime
+@summary একটা time_t-কে নিজের সময়-অঞ্চলের বছর, মাস, দিন, ঘণ্টা ...-তে ভাগ করা।
+@desc
+struct tm-এর ঘরগুলো:
+  tm_year  ১৯০০-এর পর কত বছর       tm_mon   মাস 0-11 (0 = জানুয়ারি!)
+  tm_mday  দিন 1-31                tm_hour 0-23   tm_min 0-59   tm_sec 0-60
+  tm_wday  0-6 (0 = রবিবার)        tm_yday  0-365
+  tm_isdst দিবালোক সংরক্ষণ সময়     tm_gmtoff UTC থেকে পূর্বে কত সেকেন্ড, tm_zone নাম
+localtime একটা স্থির (static) struct-এর পয়েন্টার দেয় (পরের ডাকে লেখাটা বদলে
+যায়); localtime_r আপনার নিজের struct ভরে দেয় (থ্রেডে নিরাপদ)।
+@returns
+struct tm-এর পয়েন্টার, নয়তো NULL।
+
+@entry gmtime
+@summary localtime-এর মতো, কিন্তু UTC-তে।
+@returns
+struct tm-এর পয়েন্টার, নয়তো NULL।
+
+@entry mktime
+@summary একটা তারিখকে (struct tm, নিজের সময়) আবার time_t-তে ফেরানো।
+@desc
+সীমার বাইরের ঘর ঠিক করে নেয়: ৩২ তারিখ পরের মাস হয়ে যায়, তাই
+"১০০ দিন যোগ" মানে tm_mday += 100; mktime(&tm)। tm_wday আর tm_yday-ও
+ভরে দেয়। timegm struct-টাকে UTC ধরে।
+@returns
+সময়টা, নয়তো -1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+int main(void)
+{
+    struct tm t;
+    char buf[64];
+    memset(&t, 0, sizeof t);
+    t.tm_year = 2026 - 1900;
+    t.tm_mon = 11;             /* ডিসেম্বর */
+    t.tm_mday = 16;
+    t.tm_hour = 12;
+    t.tm_isdst = -1;
+    mktime(&t);
+    strftime(buf, sizeof buf, "%A", &t);
+    printf("16 December 2026 is a %s\n", buf);
+    t.tm_mday += 100;
+    mktime(&t);
+    strftime(buf, sizeof buf, "%d %B %Y", &t);
+    printf("100 days later: %s\n", buf);
+    return 0;
+}
+@end
+
+@entry difftime
+@summary দুটো সময়ের মধ্যে কত সেকেন্ড।
+
+@entry strftime
+@summary % চিহ্ন দিয়ে তারিখ আর সময়কে লেখায় সাজানো।
+@desc
+  %Y 2026   %y 26   %m 11   %B November   %b Nov   %d 23   %e 23 (সামনে স্পেস)
+  %A Monday %a Mon  %H 14 (২৪ ঘণ্টা)  %I 02 (১২ ঘণ্টা)  %M 05  %S 09  %p PM
+  %j বছরের কততম দিন  %U %W সপ্তাহ নম্বর  %Z সময়-অঞ্চল  %z +0600
+  %F = %Y-%m-%d   %T = %H:%M:%S   %D = %m/%d/%y   %c পুরো তারিখ আর সময়
+  %s ১৯৭০ থেকে সেকেন্ড   %%  একটা %
+@returns
+কয়টা অক্ষর লেখা হলো ('\0' বাদে), বা buf ছোট হলে 0।
+
+@entry strptime
+@summary লেখা থেকে তারিখ পড়া (strftime-এর উল্টো)।
+@returns
+যতটুকু পড়া হলো ঠিক তার পরের পয়েন্টার, বা না মিললে NULL।
+
+@entry asctime
+@summary একটা নির্দিষ্ট তারিখের রূপ: "Mon Nov 23 14:05:09 2026\n"।
+@desc
+পুরোনো ধাঁচ; strftime দিয়ে যেমন খুশি রূপ পাওয়া যায়। asctime_r-এ অন্তত
+২৬ বাইটের বাফার লাগে।
+
+@entry ctime
+@summary এক ডাকে asctime(localtime(t))।
+
+@entry clock
+@summary প্রোগ্রাম কতটা প্রসেসর-সময় নিয়েছে (কোড কত সময় নেয় মাপতে)।
+@desc
+সেকেন্ড পেতে CLOCKS_PER_SEC দিয়ে ভাগ করুন। ঘড়ির সময় ন্যানোসেকেন্ডসহ চাইলে
+clock_gettime(CLOCK_MONOTONIC, ...) ব্যবহার করুন।
+@returns
+নেওয়া সময়, নয়তো (clock_t)-1।
+
+@entry clock_gettime
+@summary সূক্ষ্ম সময়: সেকেন্ড + ন্যানোসেকেন্ড।
+@desc
+CLOCK_REALTIME হলো তারিখ (time()-এর মতো); CLOCK_MONOTONIC চালু হওয়া থেকে গোনে
+আর কখনো লাফ দেয় না - সময়ের ব্যবধান মাপতে আর গেমের লুপে এটাই ব্যবহার করুন।
+struct timespec-এ আছে tv_sec আর tv_nsec। timespec_get(&ts, TIME_UTC) হলো
+C11-এর রূপ। rozOS-এ এখনো clock_settime করা যায় না (EPERM)।
+@returns
+0, বা ভুল হলে -1। timespec_get ফেরত দেয় base, নয়তো 0।
+
+@entry nanosleep
+@summary সূক্ষ্ম সময় ঘুমানো (সেকেন্ড আর ন্যানোসেকেন্ড)।
+@desc
+মাঝে কোনো signal এলে -1 ফেরত দেয়, errno হয় EINTR, আর বাকি সময়টা থাকে
+*rem-এ। <unistd.h>-এর sleep() (সেকেন্ড) আর usleep() (মাইক্রোসেকেন্ড)
+আরও সহজ।
+@returns
+0, নয়তো -1।
+@example
+#include <stdio.h>
+#include <time.h>
+
+int main(void)
+{
+    struct timespec quarter = { 0, 250000000 };     /* ০.২৫ সেকেন্ড */
+    int i;
+    for (i = 3; i > 0; i--) {
+        printf("%d...\n", i);
+        fflush(stdout);
+        nanosleep(&quarter, NULL);
+    }
+    printf("go!\n");
+    return 0;
+}
+@end
+
+@entry tzset
+@summary TZ চলক (variable) আবার পড়া (setenv দিয়ে বদলানোর পরে)।
+@desc
+TZ হতে পারে ভেতরের তালিকার একটা নাম ("Asia/Dhaka", "Europe/London",
+"UTC" ...) বা POSIX নিয়ম ("BDT-6": UTC-র ৬ ঘণ্টা পূর্বে; দিবালোক সংরক্ষণের
+নিয়মও চলে)। tzset-এর পরে tzname[0] হলো অঞ্চলের নাম আর timezone হলো UTC-র
+কত সেকেন্ড পশ্চিমে।

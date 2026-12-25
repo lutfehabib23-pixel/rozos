@@ -94,6 +94,72 @@ def own_decls(header, incdir):
     return {n for n in own if not n.startswith("_")}
 
 
+def comment_spans(t):
+    """C কোডে মন্তব্যের জায়গা (স্ট্রিং আর char লিটারালের ভেতরেরগুলো বাদ): [(শুরু, শেষ, ভেতরের লেখা)]"""
+    out, i, n = [], 0, len(t)
+    while i < n:
+        c = t[i]
+        if c in "\"'":
+            q = c; i += 1
+            while i < n and t[i] != q:
+                if t[i] == "\\": i += 1
+                elif t[i] == "\n": break
+                i += 1
+            i += 1
+        elif t.startswith("/*", i):
+            j = t.find("*/", i + 2); j = n if j < 0 else j + 2
+            out.append((i, j, t[i + 2:j - 2])); i = j
+        elif t.startswith("//", i):
+            j = t.find("\n", i); j = n if j < 0 else j
+            out.append((i, j, t[i + 2:j])); i = j
+        else:
+            i += 1
+    return out
+
+
+def strip_comments(code):
+    """উদাহরণের কোড, মন্তব্য আর ফাঁকা জায়গা বাদে — বাংলা কপিতে শুধু মন্তব্য বদলানোর কথা"""
+    t = "\n".join(code)
+    for a, b, _ in reversed(comment_spans(t)):
+        t = t[:a] + " " + t[b:]
+    return " ".join(t.split())
+
+
+def check_bn(d, ents):
+    """ধাপ ৪০ঞ: docs/cref/bn — প্রতিটা @entry ইংরেজিতে আছে, শুধু summary/desc/returns/example, আর উদাহরণের
+    কোড (মন্তব্য বাদে) ইংরেজির হুবহু এক (ইংরেজি বদলালে বাংলা পুরোনো হয়ে গেছে কিনা ধরা পড়ে)"""
+    bd = os.path.join(d, "bn")
+    if not os.path.isdir(bd):
+        return 0
+    byname = {e["name"]: e for e in ents}
+    errors = n = 0
+    for f in sorted(os.listdir(bd)):
+        if not f.endswith(".ref"):
+            continue
+        for b in parse(os.path.join(bd, f)):
+            n += 1
+            e = byname.get(b["name"])
+            if e is None:
+                print(f"bn/{f}: {b['name']}: no English page with this name")
+                errors += 1
+                continue
+            for field in ("also", "header", "see", "syntax", "input"):
+                if b[field]:
+                    print(f"bn/{f}: {b['name']}: @{field} belongs only in the English file")
+                    errors += 1
+            if not b["summary"]:
+                print(f"bn/{f}: {b['name']}: no @summary")
+                errors += 1
+            if b["example"] and strip_comments(b["example"]) != strip_comments(e["example"]):
+                print(f"bn/{f}: {b['name']}: the example code differs from English (only comments may change)")
+                errors += 1
+            if bool(b["desc"]) != bool(e["desc"]) or bool(b["returns"]) != bool(e["returns"]):
+                print(f"bn/{f}: {b['name']}: @desc/@returns missing on one side")
+                errors += 1
+    print(f"cref-check: {n} Bangla pages checked")
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="docs/cref")
@@ -128,6 +194,7 @@ def main():
                 print(f"{e['file']}: '{n}' is in two entries ({names[n]['name']} and {e['name']})")
                 errors += 1
             names[n] = e
+    errors += check_bn(a.dir, ents)               # ধাপ ৪০ঞ
     for e in ents:
         for s in e["see"].split():
             if s not in names:

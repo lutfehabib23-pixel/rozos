@@ -339,6 +339,8 @@ GAME_SRC_FILES := $(wildcard userland/games/*.c) userland/lua/luagame.c
 GAME_DATA_FILES := $(wildcard sysroot/usr/share/games/*)
 # ধাপ ১৯ক: C সহায়িকা (docs/cref/*.ref → /usr/share/cref)
 CREF_FILES   := $(wildcard docs/cref/*.ref)
+# ধাপ ৪০ঞ: বাংলা সহায়িকা (docs/cref/bn/*.ref → /usr/share/cref/bn; একই @entry, বাংলা লেখা)
+CREF_BN_FILES := $(wildcard docs/cref/bn/*.ref)
 # ধাপ ৩০খ: AI-কে দেওয়ার মতো এক ফাইলে পুরো রেফারেন্স → /usr/share/doc/rozos/
 # ধাপ ৩৪চ: দুটো ফাইল — গেমের জন্য আর সিস্টেম/অ্যাপের জন্য; প্রতিটায় AI-এর প্রম্পট + আসল header (rozui.h ...)
 AI_GAMES_DOC := $(BUILD)/rozos-for-games-ai.txt
@@ -911,6 +913,7 @@ define stage_root
 	$(if $(HAVE_FREETYPE),@cp $(FT_SRC)/docs/FTL.TXT $(1)/usr/share/fonts/LICENSE-FreeType.txt)
 	@mkdir -p $(1)/usr/src/games $(1)/usr/share/games && cp $(GAME_SRC_FILES) $(1)/usr/src/games/
 	@mkdir -p $(1)/usr/share/cref && $(if $(CREF_FILES),cp $(CREF_FILES) $(1)/usr/share/cref/,true)
+	@mkdir -p $(1)/usr/share/cref/bn && $(if $(CREF_BN_FILES),cp $(CREF_BN_FILES) $(1)/usr/share/cref/bn/,true)
 	@mkdir -p $(1)/lib/modules $(1)/usr/src/modules && cp $(MOD_KOS) $(1)/lib/modules/ && cp $(MOD_SRCS) $(1)/usr/src/modules/
 	@mkdir -p $(1)/usr/src/rozos && cp -r kernel $(1)/usr/src/rozos/ && cp $(KSRC_MK) $(1)/usr/src/rozos/Makefile && cp $(KSRC_OBJS) $(1)/usr/src/rozos/objs.list && (cat $(BUILD_NUMBER_FILE) 2>/dev/null || echo 0) > $(1)/usr/src/rozos/.build-base
 	$(if $(HAVE_TCC),@mkdir -p $(1)/usr/lib/tcc/include && cp $(TCC_SRC)/include/*.h $(1)/usr/lib/tcc/include/ && cp $(TCC_LIB1) $(TCC_RUNMAIN) $(1)/usr/lib/tcc/)
@@ -984,7 +987,7 @@ $(AI_SYS_DOC): docs/ai-system-intro.txt $(AI_SYS_HDR) $(AI_SYS_REF)
 	   for h in $(AI_SYS_HDR); do echo; echo "==== $$(basename $$h) ===="; cat $$h; done; \
 	   echo; echo "== The reference =="; cat $(AI_SYS_REF); } > $@
 
-$(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
+$(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
 	@echo "  TAR     $@"
 	$(call stage_root,$(ROOT_STAGE))
@@ -1099,7 +1102,7 @@ disk-check: $(DISK)
 # ভেতরে লেখা বাকি সব ফাইল থাকে। QEMU চলার সময় চালাবেন না।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -1173,6 +1176,8 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   for f in $(GAME_DATA_FILES); do echo "rm /usr/share/games/$$(basename $$f)"; echo "write $$f /usr/share/games/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/cref"; \
 	   for f in $(CREF_FILES); do echo "rm /usr/share/cref/$$(basename $$f)"; echo "write $$f /usr/share/cref/$$(basename $$f)"; done; \
+	   echo "mkdir /usr/share/cref/bn"; \
+	   for f in $(CREF_BN_FILES); do echo "rm /usr/share/cref/bn/$$(basename $$f)"; echo "write $$f /usr/share/cref/bn/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/doc"; echo "mkdir /usr/share/doc/rozos"; echo "mkdir /usr/share/doc/rozos/cref"; \
 	   echo "rm /usr/share/doc/rozos/rozos-for-ai.txt"; \
 	   for f in $(AI_DOC); do echo "rm /usr/share/doc/rozos/$$(basename $$f)"; echo "write $$f /usr/share/doc/rozos/$$(basename $$f)"; done; \

@@ -30,6 +30,21 @@ printf and scanf codes, operators, the preprocessor ...
   `cref -x qsort > q.c; tcc q.c -o q; ./q`    take an example and run it
   `cref -s fopen`      only the syntax
 
+== বাংলায় পড়া / Reading in Bangla (phase 40j) ==
+Many pages also come in Bangla, for students who read Bangla more easily:
+the C language, <stdio.h>, <stdlib.h>, <string.h>, <ctype.h>, <math.h>
+and <time.h> (215 pages). The explanation, "returns" and the comments in
+the example are Bangla; function names, types and the code stay English,
+so the example still compiles. Pages without a Bangla text stay English.
+  crefview / Code panel   the "EN"/"বা" icon shows the language of the
+                          page; click it to switch
+  edit (Ctrl+F1 page)     B switches the language
+  terminal                `cref -b printf` one page in Bangla,
+                          `cref -b` alone keeps Bangla, `cref -e` English
+The choice is kept in ~/.config/cref.conf (lang=bn); CREF_LANG=bn or
+CREF_LANG=en overrides it. The Bangla pages are /usr/share/cref/bn/*.ref
+and `make cref-check` checks them against the English ones.
+
 == C++ (phase 17c) ==
 21 pages under [ C++ language ] and the C++ headers: cpp-hello, class,
 virtual, template, namespace, references, lambda, range-for, try, new,

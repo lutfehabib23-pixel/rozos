@@ -1,0 +1,487 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 10-stdio.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry printf
+@summary সাজানো লেখা পর্দায় (stdout) ছাপা।
+@desc
+format স্ট্রিংটা stdout-এ লেখে, প্রতিটা % চিহ্নের জায়গায় পরের আর্গুমেন্ট বসিয়ে
+(সব চিহ্ন দেখুন printf-format-এ)। vprintf আর্গুমেন্ট নেয় va_list হিসেবে - "..."
+প্যারামিটারওয়ালা নিজের ফাংশনের ভেতরে এটা ব্যবহার করুন।
+টার্মিনালে stdout লাইন ধরে জমায়: প্রতিটা '\n'-এ লেখা দেখা যায় (বা
+fflush(stdout) ডাকুন)।
+@returns
+কয়টা অক্ষর ছাপা হলো, বা ভুল হলে ঋণাত্মক মান।
+@example
+#include <stdio.h>
+#include <stdarg.h>
+
+static void say(const char *fmt, ...)        /* নিজের printf-এর মতো ফাংশন */
+{
+    va_list ap;
+    printf("[log] ");
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+}
+
+int main(void)
+{
+    int n = printf("%s has %d letters and costs %.2f\n", "rozOS", 5, 0.0);
+    say("printf wrote %d characters\n", n);
+    return 0;
+}
+@end
+
+@entry fprintf
+@summary ফাইলে বা অন্য stream-এ (stderr, নিজের খোলা ফাইল) printf।
+@desc
+printf-এর মতোই, কিন্তু stream-এ লেখে। ভুলের বার্তা ছাপার সাধারণ উপায়
+fprintf(stderr, ...) (stderr জমিয়ে রাখে না)। dprintf FILE *-এর বদলে
+file descriptor-এ (open() থেকে পাওয়া int) লেখে।
+@returns
+কয়টা অক্ষর লেখা হলো, বা ভুল হলে ঋণাত্মক মান।
+
+@entry sprintf
+@summary char অ্যারেতে printf (মাপ যাচাই নেই - snprintf ভালো)।
+@desc
+সাজানো লেখা আর শেষে একটা '\0' str-এ লেখে। লেখা অ্যারের চেয়ে লম্বা হলে তার পরের
+মেমোরির ওপর লেখা হয়ে যায় - একটা পুরোনো, পরিচিত বাগ। মাপ নেয় এমন snprintf
+ব্যবহার করুন।
+@returns
+কয়টা অক্ষর লেখা হলো ('\0' বাদে)।
+
+@entry snprintf
+@summary নিরাপদ sprintf: কখনো size বাইটের বেশি লেখে না।
+@desc
+সর্বোচ্চ size-1টা অক্ষর লেখে আর সবসময় '\0' দিয়ে শেষ করে (size > 0 হলে)।
+ফেরত মান জানায় পুরো লেখাটা কত লম্বা হতো, তাই ফল >= size মানে লেখা কেটে গেছে।
+snprintf(NULL, 0, ...) শুধু মাপে।
+@returns
+পুরো লেখার জন্য কত লম্বা লাগে ('\0' বাদে), বা ভুল হলে ঋণাত্মক।
+
+@entry asprintf
+@summary ঠিক মাপের নতুন মেমোরিতে printf।
+@desc
+malloc দিয়ে একটা বাফার নেয়, তাতে ছাপে আর তার ঠিকানা *strp-এ রাখে। পরে
+free() করতেই হবে। লেখা কত লম্বা হবে জানা না থাকলে কাজে লাগে।
+@returns
+কয়টা অক্ষর, বা মেমোরি ফুরোলে -1 (তখন *strp ব্যবহার করা যাবে না)।
+
+@entry scanf
+@summary কীবোর্ড (stdin) থেকে সাজানো ইনপুট পড়া।
+@desc
+লেখা পড়ে % চিহ্ন অনুযায়ী বদলায় (দেখুন scanf-format), আর যে চলকগুলোর ঠিকানা
+(&n) দেন সেখানে রাখে। সংখ্যার মাঝের স্পেস আর নতুন লাইন বাদ যায়। ইনপুট না মিললে
+scanf থেমে যায়; ভুল লেখাটা stdin-এ থেকে যায়। fgets দিয়ে পুরো লাইন পড়ে তারপর
+sscanf করা প্রায়ই সহজ আর নিরাপদ।
+@returns
+কয়টা মান রাখা হলো (চাওয়ার চেয়ে কম হতে পারে), বা ইনপুট শেষ হলে EOF।
+
+@entry fscanf
+@summary ফাইল থেকে scanf।
+@desc
+scanf-এর মতো, কিন্তু stream থেকে পড়ে। "while (fscanf(f, ...) == N)" লুপ
+রেকর্ডের ফাইল পড়ে যতক্ষণ না শেষ হয় বা কোনো লাইন না মেলে।
+@returns
+কয়টা মান রাখা হলো, বা ফাইল শেষে EOF।
+
+@entry sscanf
+@summary স্ট্রিং থেকে scanf: লেখা থেকে সংখ্যা আর শব্দ বের করা।
+@desc
+কীবোর্ডের বদলে str স্ট্রিং থেকে পড়ে। fgets-এর সাথে এটাই ইনপুট পড়ার নিরাপদ
+উপায়: পুরো লাইন পড়ুন, তারপর টুকরো করুন।
+@returns
+কয়টা মান রাখা হলো, বা প্রথমটার আগেই str শেষ হলে EOF।
+
+@entry fopen
+@summary পড়া বা লেখার জন্য একটা ফাইল খোলা।
+@desc
+  "r"   পড়া (ফাইল থাকতে হবে)              "r+"  পড়া আর লেখা
+  "w"   লেখা: নতুন বানায়, বা খালি করে       "w+"  লেখা আর পড়া
+  "a"   শেষে লেখা (append)                 "a+"  শেষে লেখা আর পড়া
+  বাইনারির জন্য "b" যোগ করুন ("rb") - rozOS-এ লেখা আর বাইনারি একই।
+  ফাইল আগে থেকে থাকলে ব্যর্থ হতে "x" যোগ করুন ("wx")।
+পথ হয় "notes.txt"-এর মতো (এখনকার ফোল্ডার) বা "/home/notes.txt"।
+@returns
+বাকি ফাংশনে ব্যবহারের জন্য একটা FILE *, নয়তো NULL (কেন, তা errno বলে)।
+
+@entry fclose
+@summary ফাইল বন্ধ করা (বাফারে যা আছে লিখে দেয়)।
+@desc
+জমা থাকা ডেটা লিখে FILE মুক্ত করে। এর পরে FILE * আর ব্যবহার করবেন না।
+প্রোগ্রাম শেষ হলে খোলা ফাইল নিজে থেকে বন্ধ হয়, কিন্তু নিজে বন্ধ করাই ভালো
+অভ্যাস (আর অনেক ফাইল খুললে দরকারও)।
+@returns
+0, বা শেষ ডেটা লিখতে ব্যর্থ হলে EOF।
+
+@entry freopen
+@summary চালু stream-কে নতুন ফাইলে আবার খোলা (যেমন stdout-কে ফাইলে পাঠানো)।
+@desc
+stream বন্ধ করে, তারপর একই FILE বস্তুতে path-কে mode দিয়ে খোলে।
+প্রোগ্রামের ভেতর থেকেই stdin/stdout/stderr অন্যদিকে পাঠাতে ব্যবহার হয়।
+@returns
+stream, বা ভুল হলে NULL।
+
+@entry fdopen
+@summary file descriptor-কে FILE *-এ বদলানো, আর উল্টোদিকে।
+@desc
+নিচু স্তরের ডাক (open, pipe, socket) একটা int file descriptor দেয়; fdopen সেটাকে
+মুড়ে দেয় যাতে fprintf/fgets ব্যবহার করা যায়। fileno একটা FILE-এর descriptor
+দেয় (stdin 0, stdout 1, stderr 2)।
+@returns
+fdopen: একটা FILE * বা NULL। fileno: descriptor, নয়তো -1।
+@example
+#include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+int main(void)
+{
+    int fd = open("raw.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    FILE *f;
+    if (fd < 0) return 1;
+    f = fdopen(fd, "w");
+    if (!f) return 1;
+    fprintf(f, "written through fd %d\n", fileno(f));
+    fclose(f);                         /* fd-ও বন্ধ করে */
+    printf("stdin %d, stdout %d, stderr %d\n", fileno(stdin), fileno(stdout), fileno(stderr));
+    unlink("raw.txt");
+    return 0;
+}
+@end
+
+@entry fread
+@summary বাইনারি ডেটা পড়া (count-টা জিনিস, প্রতিটা size বাইট)।
+@desc
+ফাইল থেকে কাঁচা বাইট মেমোরিতে কপি করে - অ্যারে, struct, ছবির জন্য।
+সংখ্যা কম এলে মানে ফাইল শেষ বা ভুল (feof / ferror দেখুন)।
+@returns
+কয়টা পুরো জিনিস পড়া হলো (বাইট নয়)।
+
+@entry fwrite
+@summary বাইনারি ডেটা লেখা (count-টা জিনিস, প্রতিটা size বাইট)।
+@desc
+কাঁচা মেমোরি ফাইলে লেখে। এভাবে লেখা ফাইল একই ধরনের মেশিনে fread দিয়ে আবার
+পড়া হয়।
+@returns
+কয়টা পুরো জিনিস লেখা হলো; count-এর চেয়ে কম মানে ভুল।
+
+@entry fgetc
+@summary ফাইল থেকে একটা অক্ষর পড়া।
+@desc
+পরের বাইটটা unsigned char-এর মান (0..255) হিসেবে দেয়, বা শেষে EOF (-1)।
+ফলটা char-এ নয়, int-এ রাখুন, নইলে EOF আর ২৫৫ বাইট আলাদা করা যায় না।
+getc-ও একই।
+@returns
+অক্ষরটা, বা ফাইল শেষে বা ভুলে EOF।
+
+@entry getchar
+@summary কীবোর্ড (stdin) থেকে একটা অক্ষর পড়া।
+@desc
+getc(stdin)-এর মতোই। টার্মিনাল Enter-এর পরেই লাইন পাঠায়, তাই getchar Enter-এর
+অপেক্ষা করে, তারপর অক্ষরগুলো একটা একটা করে দেয় ('\n' সহ)।
+@returns
+অক্ষরটা, বা ইনপুট শেষে EOF।
+
+@entry fgets
+@summary একটা লাইন পড়া (নিরাপদে - সর্বোচ্চ size-1টা অক্ষর)।
+@desc
+নতুন লাইন (buf-এ রাখা হয়), ফাইল শেষ, বা size-1টা অক্ষর পর্যন্ত পড়ে, তারপর '\0'
+বসায়। ইনপুটের লাইন পড়ার সবচেয়ে ভালো উপায়:
+fgets(line, sizeof line, stdin)। '\n' সরাতে
+line[strcspn(line, "\n")] = 0।
+@returns
+buf, বা কিছুই না পড়ে ফাইল শেষ হলে (বা ভুলে) NULL।
+@example
+#include <stdio.h>
+#include <string.h>
+
+int main(void)
+{
+    char line[80];
+    printf("Your full name: ");
+    if (!fgets(line, sizeof line, stdin)) return 1;
+    line[strcspn(line, "\n")] = '\0';           /* নতুন লাইন কেটে ফেলা */
+    printf("\nHello, %s! (%zu characters)\n", line, strlen(line));
+    return 0;
+}
+@end
+
+@entry gets
+@summary rozOS-এ gets() নেই - এটা নিরাপদে ব্যবহার করা যায় না। fgets ব্যবহার করুন।
+@desc
+gets(buf) কোনো সীমা ছাড়া লাইন পড়ত, তাই যেকোনো লম্বা লাইন বাফার উপচে দিত।
+২০১১ সালে C থেকে এটা সরানো হয়েছে, rozlibc-তে নেই। বদলে লিখুন
+fgets(buf, sizeof buf, stdin) (আর '\n' সরান)।
+
+@entry getline
+@summary যেকোনো লম্বা পুরো লাইন পড়া (বাফার নিজেই বড় হয়)।
+@desc
+শুরু করুন char *line = NULL; size_t size = 0; দিয়ে - getline দরকারমতো বাফার নেয়
+আর বাড়ায়। '\n' থেকে যায়। শেষে free(line)। getdelim '\n'-এর বদলে delim-এ থামে।
+@returns
+কয়টা অক্ষর পড়া হলো, বা ফাইল শেষে -1।
+
+@entry ungetc
+@summary একটা অক্ষর ফেরত ঠেলে দেওয়া, যাতে পরের পড়ায় আবার আসে।
+@desc
+"একটা বেশি" অক্ষর পড়ে ফেললে কাজে লাগে (যেমন অঙ্ক ধরে ধরে সংখ্যা পড়ার সময়)।
+অন্তত একটা অক্ষর ফেরত ঠেলা যায়।
+@returns
+c, বা ভুলে EOF।
+@example
+#include <stdio.h>
+#include <ctype.h>
+
+static int read_number(FILE *f)
+{
+    int c, n = 0;
+    while ((c = fgetc(f)) != EOF && isdigit(c))
+        n = n * 10 + (c - '0');
+    if (c != EOF) ungetc(c, f);          /* অঙ্ক নয়: ফেরত দেওয়া */
+    return n;
+}
+
+int main(void)
+{
+    FILE *f = fopen("expr.txt", "w+");
+    if (!f) return 1;
+    fputs("123+45", f);
+    rewind(f);
+    printf("%d", read_number(f));
+    printf(" then '%c'", fgetc(f));
+    printf(" then %d\n", read_number(f));
+    fclose(f);
+    remove("expr.txt");
+    return 0;
+}
+@end
+
+@entry fputc
+@summary ফাইলে একটা অক্ষর লেখা।
+@returns
+লেখা অক্ষরটা, বা ভুলে EOF।
+
+@entry putchar
+@summary পর্দায় (stdout) একটা অক্ষর লেখা।
+@returns
+অক্ষরটা, বা ভুলে EOF।
+
+@entry fputs
+@summary ফাইলে একটা স্ট্রিং লেখা (নতুন লাইন যোগ হয় না)।
+@returns
+একটা অঋণাত্মক সংখ্যা, বা ভুলে EOF।
+
+@entry puts
+@summary পর্দায় একটা স্ট্রিং আর একটা নতুন লাইন লেখা।
+@desc
+একটা নির্দিষ্ট লাইন ছাপার সবচেয়ে দ্রুত উপায়। printf-এর মতো % চিহ্ন খোঁজে না,
+তাই "100%" যেমন আছে তেমন ছাপে।
+@returns
+একটা অঋণাত্মক সংখ্যা, বা ভুলে EOF।
+
+@entry fseek
+@summary ফাইলে পড়া/লেখার জায়গা সরানো।
+@desc
+whence: SEEK_SET (শুরু থেকে), SEEK_CUR (এখান থেকে), SEEK_END (শেষ থেকে)।
+fseek(f, 0, SEEK_END) তারপর ftell(f) দিলে ফাইলের মাপ পাওয়া যায়।
+@returns
+0, বা ভুলে -1।
+
+@entry ftell
+@summary ফাইলের কোথায় আছেন (শুরু থেকে কত বাইট)।
+@returns
+অবস্থানটা, বা ভুলে -1।
+
+@entry rewind
+@summary ফাইলের শুরুতে ফেরা (আর ভুল/EOF চিহ্ন মুছে দেওয়া)।
+
+@entry fgetpos
+@summary ফাইলের একটা জায়গা মনে রাখা আর পরে সেখানে ফেরা।
+@returns
+0, বা ভুলে -1।
+
+@entry feof
+@summary কোনো পড়া কি ইতিমধ্যে ফাইলের শেষে ঠেকেছে?
+@desc
+feof সত্য হয় শুধু শেষে কোনো পড়া ব্যর্থ হওয়ার পরে - তাই লুপ চালান পড়ার ফল ধরে
+(while (fgets(...))), আর পরে feof দিয়ে "ফাইল শেষ" আর "ভুল" আলাদা করুন।
+@returns
+ফাইল শেষে শূন্য নয়, নইলে 0।
+
+@entry ferror
+@summary এই stream-এ কি কোনো ভুল হয়েছে?
+@returns
+ভুলের চিহ্ন বসানো থাকলে শূন্য নয়।
+@example
+#include <stdio.h>
+
+int main(void)
+{
+    FILE *f = fopen("ro.txt", "w");
+    if (!f) return 1;
+    fclose(f);
+    f = fopen("ro.txt", "r");                 /* শুধু পড়ার জন্য খোলা */
+    if (!f) return 1;
+    fputc('x', f);                            /* লেখা ব্যর্থ হয় */
+    printf("ferror: %s\n", ferror(f) ? "yes" : "no");
+    clearerr(f);
+    printf("after clearerr: %s\n", ferror(f) ? "yes" : "no");
+    fclose(f);
+    remove("ro.txt");
+    return 0;
+}
+@end
+
+@entry clearerr
+@summary একটা stream-এর ফাইল-শেষ আর ভুলের চিহ্ন মুছে দেওয়া।
+@example
+#include <stdio.h>
+
+int main(void)
+{
+    FILE *f = fopen("c.txt", "w+");
+    if (!f) return 1;
+    rewind(f);
+    fgetc(f);                         /* খালি ফাইল: EOF-এ ঠেকে */
+    printf("eof %d\n", feof(f) != 0);
+    clearerr(f);
+    printf("eof after clearerr %d\n", feof(f) != 0);
+    fclose(f);
+    remove("c.txt");
+    return 0;
+}
+@end
+
+@entry fflush
+@summary জমা থাকা আউটপুট এখনই পাঠানো (fflush(NULL) = সব stream)।
+@desc
+আউটপুট একটা বাফারে জমা হয় আর টুকরো টুকরো লেখা হয়। টার্মিনালে stdout প্রতিটা
+নতুন লাইনে পাঠানো হয়; ফাইল বা pipe-এ শুধু বাফার ভরলে। '\n' ছাড়া কোনো প্রশ্ন
+(prompt) লেখার পরে, বা fork/system-এর আগে fflush(stdout) ডাকুন, যাতে লেখা দুবার
+বা উল্টো ক্রমে না ছাপে।
+@returns
+0, বা ভুলে EOF।
+@example
+#include <stdio.h>
+#include <unistd.h>
+
+int main(void)
+{
+    int i;
+    printf("working");
+    for (i = 0; i < 3; i++) {
+        printf(".");
+        fflush(stdout);               /* বিন্দুটা এখনই দেখানো */
+        usleep(100000);
+    }
+    printf(" done\n");
+    return 0;
+}
+@end
+
+@entry setvbuf
+@summary একটা stream কীভাবে জমাবে তা ঠিক করা।
+@desc
+mode: _IONBF (বাফার নেই - প্রতিটা লেখা সাথে সাথে যায়), _IOLBF (প্রতিটা নতুন
+লাইনে), _IOFBF (বাফার ভরলে)। buf NULL হতে পারে (লাইব্রেরি নিজে নেয়)। খোলার
+ঠিক পরে, কোনো পড়া বা লেখার আগে ডাকুন। setbuf(f, NULL) জমানো বন্ধ করে;
+setlinebuf(f) = লাইন ধরে জমানো।
+@returns
+setvbuf: 0, বা ভুলে শূন্য নয়।
+@example
+#include <stdio.h>
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);     /* প্রতিটা printf সাথে সাথে দেখা যায় */
+    printf("unbuffered ");
+    printf("output\n");
+    return 0;
+}
+@end
+
+@entry perror
+@summary আপনার বার্তা আর শেষ ভুলের কারণ (errno) ছাপা।
+@desc
+stderr-এ ছাপে "msg: কারণ", যেমন "data.txt: no such file or directory"।
+ব্যর্থ ফাংশনের ঠিক পরেই ডাকুন।
+
+@entry remove
+@summary একটা ফাইল (বা খালি ফোল্ডার) মোছা।
+@returns
+0, বা ভুলে -1 (errno বসানো)।
+
+@entry rename
+@summary একটা ফাইল বা ফোল্ডারের নাম বদলানো বা সরানো।
+@desc
+new আগে থেকে থাকলে বদলে যায়। অন্য ডিস্কে (অন্য mount) সরাতে গেলে EXDEV দিয়ে
+ব্যর্থ হয় - তখন কপি করে মুছুন (mv এটাই করে)।
+@returns
+0, বা ভুলে -1।
+
+@entry tmpfile
+@summary একটা নতুন অস্থায়ী ফাইল খোলা, যা নিজে থেকে মুছে যায়।
+@desc
+পড়া আর লেখার জন্য খোলা ("w+")। বন্ধ করলে বা প্রোগ্রাম শেষ হলে ফাইলটা
+মুছে যায়।
+@returns
+একটা FILE *, বা ভুলে NULL।
+
+@entry tmpnam
+@summary এমন একটা ফাইলের নাম বানানো যা এখনো নেই (/tmp-এ)।
+@desc
+tmpnam লেখে s-এ (অন্তত L_tmpnam অক্ষর), বা s NULL হলে একটা স্থির বাফারে।
+tempnam malloc করা মেমোরি দেয় (free করুন)। আপনার আগেই অন্য কোনো প্রোগ্রাম একই
+নাম বানিয়ে ফেলতে পারে - নিরাপদ উপায় mkstemp।
+@returns
+নামটা, নয়তো NULL।
+
+@entry popen
+@summary একটা শেল কমান্ড চালিয়ে তার আউটপুট পড়া (বা তার ইনপুট লেখা)।
+@desc
+mode "r": কমান্ড যা ছাপে তা পড়া। mode "w": আপনি যা লেখেন তা কমান্ডের ইনপুট হয়।
+pclose তার শেষের অপেক্ষা করে আর exit status ফেরত দেয়।
+rozOS-এ popen কমান্ড চালায় /tmp-এর একটা অস্থায়ী ফাইল দিয়ে: "r"-এ কমান্ড আগে শেষ
+হয়, তারপর আপনি পড়েন; "w"-এ এটা শুরু হয় pclose-এ। যে প্রোগ্রামগুলোকে একই সময়ে
+কথা বলতে হবে, তাদের জন্য pipe() আর fork() ব্যবহার করুন।
+@returns
+popen: একটা FILE *, নয়তো NULL। pclose: কমান্ডের অবস্থা (system-এর মতো)।
+
+@entry fmemopen
+@summary মেমোরির একটা বাফারকে ফাইলের মতো ব্যবহার করা।
+@desc
+পড়া আর লেখা যায় buf-এ (size বাইট)। সাধারণ stream ফাংশন দিয়েই স্ট্রিংয়ে
+fscanf/fgets, বা অ্যারেতে fprintf করা যায়।
+@returns
+একটা FILE *, নয়তো NULL।
+
+@entry open_memstream
+@summary এমন একটা stream যা দরকারমতো বাড়তে থাকা মেমোরিতে লেখে।
+@desc
+fflush বা fclose-এর পরে *bufp দেখায় এ পর্যন্ত লেখা লেখাটা ('\0' দিয়ে শেষ),
+আর *sizep তার দৈর্ঘ্য। কাজ শেষে free(*bufp)।
+@returns
+একটা FILE *, নয়তো NULL।
+
+@entry fopencookie
+@summary এমন একটা FILE * বানানো যার পড়া আর লেখা আপনার নিজের ফাংশন ডাকে।
+@desc
+io-তে থাকে চারটা ফাংশন পয়েন্টার: read, write, seek, close (যেকোনোটা NULL হতে
+পারে)। stream-এ প্রতিটা fprintf/fputs শেষে আপনার write ফাংশনে যায় - যেমন গুনতে,
+গোপন করতে (encrypt), বা লেখা কোনো বিশেষ জায়গায় পাঠাতে।
+@returns
+একটা FILE *, নয়তো NULL।
+
+@entry flockfile
+@summary থ্রেডগুলো একটা stream ভাগ করলে কয়েকটা stdio ডাক একসাথে রাখা।
+@desc
+rozOS-এ প্রতিটা stdio ডাক আগে থেকেই একটা lock নেয়, তাই এক ডাকের ভেতরে আলাদা
+থ্রেডের লাইন কখনো মেশে না। flockfile/funlockfile আছে অন্য সিস্টেমের জন্য লেখা
+প্রোগ্রামের জন্য; rozOS-এ এরা কিছু করে না, আর ftrylockfile সবসময় সফল হয়
+(0 ফেরত দেয়)।
+
+@entry ctermid
+@summary নিয়ন্ত্রক টার্মিনালের নাম ("/dev/tty")।
+@returns
+s (ভরা), বা s NULL হলে একটা স্থির বাফার।

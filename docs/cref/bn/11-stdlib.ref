@@ -1,0 +1,406 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 11-stdlib.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry malloc
+@summary প্রোগ্রাম চলার সময় size বাইট মেমোরি নেওয়া।
+@desc
+মেমোরিটা খালি করা থাকে না (পুরোনো আবর্জনা থাকে) - শূন্য চাইলে calloc ব্যবহার করুন।
+ফলটাকে নিজের পয়েন্টার টাইপে নিন আর NULL কিনা দেখুন। দরকার ফুরোলে free দিয়ে
+ফেরত দিন। rozOS-এ বড় চাওয়া (২৫৬ KiB বা বেশি) সরাসরি mmap থেকে আসে আর free-তে
+সিস্টেমে ফেরত যায়।
+@returns
+মেমোরির পয়েন্টার, বা যথেষ্ট না থাকলে NULL।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void)
+{
+    char *copy;
+    const char *src = "copy me";
+    copy = malloc(strlen(src) + 1);        /* '\0'-এর জন্য +1 */
+    if (copy == NULL) {
+        printf("out of memory\n");
+        return 1;
+    }
+    strcpy(copy, src);
+    printf("%s\n", copy);
+    free(copy);
+    return 0;
+}
+@end
+
+@entry calloc
+@summary count-টা জিনিসের মেমোরি, প্রতিটা size বাইট, সব 0।
+@desc
+malloc(count * size)-এর মতো, কিন্তু মেমোরি শূন্য করা থাকে আর গুণফল উপচে পড়ছে
+কিনা (overflow) যাচাই করে।
+@returns
+পয়েন্টার, নয়তো NULL।
+
+@entry realloc
+@summary মেমোরির একটা খণ্ড বড় বা ছোট করা (ভেতরের জিনিস থাকে)।
+@desc
+খণ্ডটা সরে যেতে পারে: ফেরত পাওয়া পয়েন্টার ব্যবহার করুন, পুরোনোটা নয়। লিখুন
+p2 = realloc(p, n); if (!p2) { ... p তখনও ঠিক আছে ... } p = p2;
+realloc(NULL, n) মানে malloc(n)। reallocarray count * size উপচে পড়ছে কিনা
+যাচাই করে।
+@returns
+(হয়তো নতুন) ঠিকানা, বা NULL - তখন পুরোনো খণ্ড যেমন ছিল তেমন।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void)
+{
+    int *v = NULL, n = 0, cap = 0, i;
+    for (i = 1; i <= 20; i++) {           /* বাড়তে থাকা তালিকা */
+        if (n == cap) {
+            int *bigger;
+            cap = cap ? cap * 2 : 4;
+            bigger = realloc(v, cap * sizeof *v);
+            if (!bigger) { free(v); return 1; }
+            v = bigger;
+            printf("grew to %d\n", cap);
+        }
+        v[n++] = i * i;
+    }
+    printf("v[19] = %d\n", v[19]);
+    free(v);
+    return 0;
+}
+@end
+
+@entry free
+@summary malloc, calloc, realloc ... থেকে নেওয়া মেমোরি ফেরত দেওয়া।
+@desc
+free-এর পরে পয়েন্টারটা আর ব্যবহার করা যাবে না। free(NULL) কিছুই করে না, তাই
+free করার পরে পয়েন্টারকে NULL করে রাখা নিরাপদ। একই খণ্ড দুবার free করলে, বা যে
+পয়েন্টার malloc থেকে আসেনি তা free করলে মেমোরি নষ্ট হয়।
+@example
+#include <stdlib.h>
+#include <stdio.h>
+
+int main(void)
+{
+    double *d = malloc(100 * sizeof *d);
+    if (!d) return 1;
+    d[0] = 1.0;
+    free(d);
+    d = NULL;          /* এখন দ্বিতীয়বার free(d) করলেও ক্ষতি নেই */
+    free(d);
+    printf("freed\n");
+    return 0;
+}
+@end
+
+@entry aligned_alloc
+@summary যে মেমোরির ঠিকানা alignment-এর (16, 64, 4096 ...) গুণিতক।
+@desc
+SIMD ডেটা বা পাতার মাপের বাফারের মতো জিনিসে লাগে। alignment হতে হবে ২-এর
+ঘাত। valloc পাতার মাপে (4096) সাজায়। free() দিয়ে ফেরত দিন।
+@returns
+পয়েন্টার, নয়তো NULL। posix_memalign ফেরত দেয় 0 বা ভুলের নম্বর।
+
+@entry malloc_usable_size
+@summary malloc করা খণ্ডে আসলে কত বাইট আছে (চাওয়ার চেয়ে বেশি হতে পারে)।
+
+@entry exit
+@summary যেকোনো জায়গা থেকে প্রোগ্রাম শেষ করা, একটা অবস্থা-সংখ্যা (status) দিয়ে।
+@desc
+atexit-এর ফাংশনগুলো চালায়, সব stream-এর জমা লেখা পাঠিয়ে বন্ধ করে, তারপর শেষ।
+status 0 (EXIT_SUCCESS) মানে সফল; অন্য কিছু (EXIT_FAILURE = 1) মানে ব্যর্থ -
+শেল এটা $?-এ দেখায়। main থেকে return করলেও তাই হয়। _Exit কিছু না গুছিয়ে
+সাথে সাথে শেষ করে।
+
+@entry abort
+@summary খুব খারাপ কিছু হয়েছে বলে প্রোগ্রাম সাথে সাথে থামানো।
+@desc
+SIGABRT তোলে। বাফারের লেখা পাঠানো হয় না, atexit-এর ফাংশনও চলে না।
+assert()-এর শর্ত মিথ্যা হলে সে abort ডাকে।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void)
+{
+    int *p = malloc(sizeof *p);
+    if (!p) {
+        fprintf(stderr, "impossible: no memory\n");
+        abort();
+    }
+    *p = 1;
+    printf("fine: %d\n", *p);
+    free(p);
+    abort();                 /* শেল দেখায়: killed (signal 6) */
+}
+@end
+
+@entry assert
+@summary assert(শর্ত): "অসম্ভব" কিছু ঘটলে একটা বার্তা দিয়ে থামা।
+@desc
+#include <assert.h>। শর্ত মিথ্যা হলে ফাইল, লাইন আর শর্তটা ছাপে, তারপর abort
+ডাকে। সব assert সরাতে -DNDEBUG দিয়ে কম্পাইল করুন। প্রোগ্রামারের ভুলের জন্য
+ব্যবহার করুন, ব্যবহারকারীর ভুল ইনপুটের জন্য নয়।
+@example
+#include <stdio.h>
+#include <assert.h>
+
+static int average(const int *v, int n)
+{
+    int s = 0, i;
+    assert(v != NULL && n > 0);     /* যে ডাকছে সে যেন এটা না করে */
+    for (i = 0; i < n; i++) s += v[i];
+    return s / n;
+}
+
+int main(void)
+{
+    int v[] = { 2, 4, 9 };
+    printf("average %d\n", average(v, 3));
+    return 0;
+}
+@end
+
+@entry atexit
+@summary প্রোগ্রাম শেষ হলে (exit বা main থেকে return) একটা ফাংশন চালানো।
+@desc
+ফাংশনগুলো নিবন্ধনের উল্টো ক্রমে চলে। সর্বোচ্চ ৩২টা নিবন্ধন করা যায়।
+@returns
+0, বা তালিকা ভরা থাকলে শূন্য নয়।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+
+static void goodbye(void) { printf("goodbye\n"); }
+static void save(void) { printf("saving settings\n"); }
+
+int main(void)
+{
+    atexit(goodbye);
+    atexit(save);          /* আগে চলে */
+    printf("working\n");
+    return 0;
+}
+@end
+
+@entry quick_exit
+@summary তাড়াতাড়ি শেষ, শুধু at_quick_exit-এর ফাংশনগুলো চালিয়ে।
+@desc
+exit-এর মতো নয়, stream-এর জমা লেখা পাঠানো হয় না - দরকার হলে নিজে fflush ডাকুন।
+
+@entry system
+@summary একটা শেল কমান্ড চালানো আর শেষ হওয়া পর্যন্ত অপেক্ষা।
+@desc
+command চালায় /bin/sh -c (rozsh) দিয়ে, আর অপেক্ষা করে। আউটপুট সরাসরি পর্দায়
+যায়। ক্রম ঠিক রাখতে আগে নিজের আউটপুট পাঠিয়ে দিন (fflush(stdout))।
+system(NULL) দেখে শেল আছে কিনা।
+@returns
+wait-এর মতো কমান্ডের অবস্থা: WEXITSTATUS(r) হলো তার exit code
+(<sys/wait.h>), বা চালু না করা গেলে -1।
+
+@entry getenv
+@summary একটা পরিবেশ-চলক (environment variable) পড়া (HOME, PATH, TZ ...)।
+@desc
+rozsh-এ বসাতে: export NAME=value। ফেরত পাওয়া স্ট্রিং বদলাবেন না।
+rozOS-এ secure_getenv-ও একই।
+@returns
+মানটা, বা চলকটা বসানো না থাকলে NULL।
+
+@entry setenv
+@summary এই প্রোগ্রামের (আর যে প্রোগ্রাম এটা চালায় তাদের) পরিবেশ বদলানো।
+@desc
+setenv নাম আর মান কপি করে নেয়; overwrite = 0 হলে আগের মান থাকে।
+putenv("NAME=value") আপনার স্ট্রিংটাই ব্যবহার করে (বদলাবেন না, free করবেন না)।
+clearenv সব মুছে দেয়।
+@returns
+0, বা ভুল হলে -1।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void)
+{
+    setenv("GREETING", "salam", 1);
+    setenv("GREETING", "hello", 0);         /* আগে থেকেই আছে: রেখে দেওয়া হলো */
+    printf("GREETING = %s\n", getenv("GREETING"));
+    unsetenv("GREETING");
+    printf("after unsetenv: %s\n", getenv("GREETING") ? "still there" : "gone");
+    return 0;
+}
+@end
+
+@entry atoi
+@summary লেখাকে পূর্ণসংখ্যায় বদলানো (সহজ, ভুল যাচাই নেই)।
+@desc
+শুরুর স্পেস বাদ দেয়, ঐচ্ছিক চিহ্ন আর অঙ্ক পড়ে, প্রথম অঙ্ক-নয় এমন অক্ষরে থামে।
+"42abc" দেয় 42; "abc" দেয় 0 - "0" থেকে আলাদা করা যায় না। ইনপুট যাচাই
+করতে হলে strtol ব্যবহার করুন।
+@returns
+সংখ্যাটা।
+
+@entry atof
+@summary লেখাকে double-এ বদলানো (ভুল যাচাই নেই - strtod দেখুন)।
+@returns
+সংখ্যাটা, বা না থাকলে 0.0।
+
+@entry strtol
+@summary লেখাকে সংখ্যায় বদলানো - ভুল যাচাইসহ, যেকোনো ভিত্তিতে।
+@desc
+base 10 দশমিকের জন্য, 16 hex, 2 বাইনারি, 0 = লেখা দেখে ঠিক করা
+("0x1F" hex, "017" octal)। *end-এ থাকে প্রথম যে অক্ষর ব্যবহার হয়নি:
+end == s হলে কিছুই পড়া হয়নি; *end != '\0' হলে বাড়তি লেখা ছিল। মান খুব বড়
+হলে LONG_MAX/LONG_MIN আর errno = ERANGE।
+@returns
+সংখ্যাটা (না থাকলে 0)।
+
+@entry strtoul
+@summary চিহ্নহীন (unsigned) সংখ্যার strtol।
+@returns
+সংখ্যাটা; খুব বড় হলে ULONG_MAX আর errno = ERANGE।
+
+@entry strtod
+@summary লেখাকে দশমিক সংখ্যায় বদলানো, ভুল যাচাইসহ।
+@desc
+বোঝে "3.14", "-1e-5", "0x1.8p3" (hex), "inf", "nan"। *end দেখায় সংখ্যা
+কোথায় শেষ হলো (strtol-এর একই নিয়ম)।
+@returns
+সংখ্যাটা, বা না থাকলে 0।
+
+@entry abs
+@summary পূর্ণসংখ্যার পরম মান (double-এর জন্য fabs)।
+
+@entry div
+@summary ভাগফল আর ভাগশেষ এক ডাকে।
+@desc
+ফলের struct-এ থাকে .quot আর .rem।
+
+@entry rand
+@summary 0 থেকে RAND_MAX পর্যন্ত ছদ্ম-এলোমেলো (pseudo-random) সংখ্যা।
+@desc
+srand ছাড়া প্রতিবার চালালে একই সারি আসে। শুরুতে একবার srand(time(NULL)) দিলে
+প্রতিবার আলাদা সংখ্যা আসে। 1 থেকে 6-এর একটা সংখ্যা: rand() % 6 + 1।
+পাসওয়ার্ড বা চাবির জন্য নয় - getrandom (<sys/random.h>) ব্যবহার করুন।
+rand_r তার অবস্থা রাখে আপনার চলকে (থ্রেডের জন্য)।
+@returns
+0 থেকে RAND_MAX (2147483647)-এর মধ্যে একটা সংখ্যা।
+
+@entry random
+@summary BSD-র এলোমেলো সংখ্যা জেনারেটর (পুরোনো সিস্টেমে rand-এর চেয়ে ভালো)।
+@desc
+ফেরত দেয় 0 .. 2^31-1। initstate/setstate দিয়ে কয়েকটা আলাদা জেনারেটর রাখা যায়।
+@returns
+random: সংখ্যাটা। initstate/setstate: আগের অবস্থা।
+
+@entry drand48
+@summary ৪৮-বিটের এলোমেলো সংখ্যা: [0, 1)-এর double আর long।
+@desc
+drand48: 0.0 <= x < 1.0। lrand48: 0 .. 2^31-1। mrand48: -2^31 .. 2^31-1।
+e/n/j রূপগুলো সাধারণ অবস্থার বদলে আপনার নিজের ৩-সংখ্যার অবস্থা ব্যবহার করে।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void)
+{
+    int i, inside = 0, n = 100000;
+    srand48(7);
+    for (i = 0; i < n; i++) {               /* পাই-এর আনুমানিক মান */
+        double x = drand48(), y = drand48();
+        if (x * x + y * y < 1.0) inside++;
+    }
+    printf("pi is about %.3f\n", 4.0 * inside / n);
+    return 0;
+}
+@end
+
+@entry qsort
+@summary যেকোনো কিছুর অ্যারে সাজানো, আপনার তুলনার ফাংশন দিয়ে।
+@desc
+cmp দুটো উপাদানের পয়েন্টার পায় আর ফেরত দেয় ঋণাত্মক (a আগে), 0 (সমান)
+বা ধনাত্মক (b আগে)। x - y-এর বদলে (x > y) - (x < y) ফেরত দিন, কারণ x - y
+উপচে পড়তে পারে। qsort_r arg-টাকে cmp-এ তৃতীয় আর্গুমেন্ট হিসেবে দেয়।
+
+@entry bsearch
+@summary সাজানো অ্যারেতে একটা উপাদান দ্রুত খোঁজা (binary search)।
+@returns
+মেলা উপাদানের পয়েন্টার, নয়তো NULL।
+
+@entry mkstemp
+@summary নিরাপদে একটা নতুন অস্থায়ী ফাইল বানানো; নামের শেষে XXXXXX।
+@desc
+template একটা char অ্যারে, যেমন "/tmp/dataXXXXXX"; X-গুলো বদলে যায়, আর ফাইলটা
+এক ধাপেই বানানো ও খোলা হয় (অন্য কোনো প্রোগ্রাম নামটা নিতে পারে না)। mkstemps-এ
+X-এর পরে শেষাংশ চলে ("fileXXXXXX.txt", 4)। mktemp শুধু নাম বানায় (নিরাপদ নয় -
+এড়িয়ে চলুন)।
+@returns
+খোলা file descriptor, নয়তো -1। mktemp ফেরত দেয় template।
+
+@entry mkdtemp
+@summary নতুন অস্থায়ী ফোল্ডার বানানো (নামের শেষে XXXXXX)।
+@returns
+template (আসল নামসহ), নয়তো NULL।
+
+@entry realpath
+@summary একটা ফাইলের পুরো, পরিষ্কার পথ ("../x/./y" -> "/home/y")।
+@desc
+resolved-এ PATH_MAX বাইট ধরতে হবে, বা NULL হতে পারে (তখন ফল malloc করা -
+পরে free করুন)। ফাইলটা থাকতে হবে।
+@returns
+পথটা, নয়তো NULL।
+
+@entry mblen
+@summary UTF-8 বাইট আর wide character (wchar_t)-এর মধ্যে বদল।
+@desc
+rozOS-এর লেখা UTF-8: একটা অক্ষর ১ থেকে ৪ বাইট হতে পারে (বাংলা অক্ষর ৩)।
+এই ফাংশনগুলো অক্ষর গোনে আর বদলায়। আরও আছে <wchar.h>-এ।
+@returns
+mblen/mbtowc: অক্ষরে কয়টা বাইট ('\0'-এ 0, ভুল হলে -1)।
+mbstowcs/wcstombs: কয়টা অক্ষর/বাইট বদলানো হলো, নয়তো (size_t)-1।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+int main(void)
+{
+    const char *s = "A\xC3\xA9\xE0\xA6\x95";    /* "A", e-acute, বাংলা ক */
+    int i = 0, n, chars = 0;
+    wchar_t w[8];
+    while (s[i]) {
+        n = mblen(s + i, 4);
+        if (n <= 0) break;
+        printf("character %d: %d byte(s)\n", ++chars, n);
+        i += n;
+    }
+    n = (int)mbstowcs(w, s, 8);
+    printf("%d characters, last code U+%04X\n", n, (unsigned)w[n - 1]);
+    return 0;
+}
+@end
+
+@entry ecvt
+@summary double-কে অঙ্কে বদলানোর পুরোনো ফাংশন (বদলে snprintf ব্যবহার করুন)।
+@desc
+ecvt দেয় ndigits-টা অর্থপূর্ণ অঙ্ক, fcvt দশমিক বিন্দুর পরে ndigits-টা; দশমিক বিন্দুর
+অবস্থান যায় *decpt-এ আর চিহ্ন *sign-এ। gcvt হলো
+snprintf(buf, ..., "%.*g", ndigits, v)-এর মতো।
+
+@entry a64l
+@summary ৩২-বিটের সংখ্যাকে ছোট base-64 লেখায় আর উল্টোদিকে বদলানো।
+
+@entry getloadavg
+@summary সিস্টেমের গড় চাপ (load average; ১, ৫, ১৫ মিনিট)।
+@desc
+rozOS এখনো চাপ মাপে না: মানগুলো সবসময় 0.0।
+@returns
+কয়টা মান ভরা হলো (সর্বোচ্চ ৩)।
+
+@entry getsubopt
+@summary "size=10,fast,name=x"-এর মতো option-কে টুকরোয় ভাগ করা।
+@desc
+প্রতিটা ডাক *optionp থেকে কমা দিয়ে আলাদা পরের অংশটা নেয়, NULL-এ শেষ হওয়া
+tokens তালিকায় খোঁজে, আর *valuep-কে '='-এর পরের অংশে বসায়।
+@returns
+tokens-এ তার index, বা তালিকায় না থাকলে -1।
