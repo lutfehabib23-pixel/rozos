@@ -1,0 +1,52 @@
+# TLS আর https - গোপন করা, যাচাই করা সংযোগ (TLS and https)
+https:// ঠিকানা TLS ব্যবহার করে: সংযোগ গোপন করা (encrypted), আর server একটা certificate
+দিয়ে প্রমাণ
+করে যে সে সত্যিই আপনার চাওয়া নামটা।
+0.30.2 থেকে rozOS [[rozhttp]]-এর ভেতরে Mbed TLS 3.6 (TLS 1.3 আর 1.2) ব্যবহার করে, তাই
+[[http-get]],
+[[rozpkg]] আর আপনার নিজের প্রোগ্রাম সবাই https বলে - শুধু TLS 1.3 নেয় এমন server-এর সাথেও।
+আগে ছিল
+BearSSL 0.6 (TLS 1.0 - 1.2); PC এখনো সেটা বানাতে পারে
+`make TLS=bearssl` দিয়ে। ভেতরে কোনটা আছে তা `http-get -V` দেখায়।
+TLS 1.3 দ্রুত handshake পায় (এক আসা-যাওয়া) আর শুধু আধুনিক, forward-secret cipher
+(AES-GCM,
+ChaCha20-Poly1305, x25519/P-256)।
+
+== চেষ্টা করুন (Try) ==
+  `http-get -h https://example.com/`   TLS দিয়ে header
+  `http-get -v https://github.com/`    সংযোগ, TLS আর redirect দেখানো
+                                       (যেমন "TLSv1.3, TLS1-3-AES-256-GCM-SHA384")
+
+== একটা server কীভাবে যাচাই হয় (How a server is checked) ==
+1. server তার certificate-এর শিকল পাঠায়।
+2. TLS লাইব্রেরি শিকল ধরে এমন একটা CA পর্যন্ত যায় যাকে সে বিশ্বাস করে। বিশ্বস্ত CA-গুলো আছে
+   `/etc/ssl/certs.pem`-এ (Mozilla-র তালিকা, `make`-এর সময় build PC থেকে কপি করা); প্রথম https
+   সংযোগে পড়া হয়।
+3. certificate-এর নাম host-এর নামের সাথে মিলতে হবে (SNI)।
+4. তারিখ আজ ঠিক থাকতে হবে - এটা rozOS-এর ঘড়ি ব্যবহার করে, তাই ভুল `date` হলে প্রতিটা
+   certificate মেয়াদ ফুরোনো মনে হয়।
+TLS-এর দরকারি এলোমেলো সংখ্যা আসে [[random|/dev/urandom]] থেকে (Mbed TLS: getrandom(), একই
+কার্নেলের জেনারেটর)।
+
+== ভুলের বার্তা (Error messages) ==
+  "certificate expired or not yet valid"  `date` দেখুন (UTC)
+  "not signed by a trusted CA"   CA-টা certs.pem-এ নেই
+  "for a different host name"    যেমন https://1.2.3.4/ - নামটা ব্যবহার করুন
+  "server does not speak TLS 1.0-1.2"   (শুধু BearSSL build) শুধু TLS 1.3-র
+                                 server - সাধারণ build TLS 1.3 বলে
+  "connection closed during the handshake"   server ছেড়ে দিয়েছে
+  Mbed TLS-এর ভুল লাইব্রেরির লেখা আর একটা কোডও (-0x....) দেখায়।
+
+== নিজের CA (Your own CA) ==
+PC-তে: `make CA_EXTRA=myca.pem disk-update` certs.pem-এ একটা PEM ফাইল যোগ করে
+(নিজে-স্বাক্ষর করা CA-র
+একটা পরীক্ষার server-এর জন্য)। `CA_BUNDLE=file` Mozilla-র তালিকা বদলে দেয়। PC-র
+ca-certificates
+প্যাকেজ ছাড়া build সতর্ক করে আর https যাচাই ব্যর্থ হয়।
+
+== প্রোগ্রামিং (Programming) ==
+  `tcc prog.c -lrozhttp -lbearssl`   [[rozhttp]] দেখুন (Mbed TLS librozhttp.a-এর
+  ভেতরে; -lbearssl এখনো ঠিক আছে আর [[rozlock]]-এর লাগে)
+BearSSL-এর নিজের API (bearssl.h, /usr/include-এ) আছে।
+[[network]], [[rozpkg]]-ও দেখুন।
+#en-sha 09ac269329f03b9b8ea544dee542ac39c13deac279094060a77119d52030385a

@@ -1,0 +1,147 @@
+# শব্দ - Intel HD Audio (Sound, ধাপ 33b)
+rozOS শব্দ বাজায় HD Audio (HDA) দিয়ে, ২০০৪ থেকে প্রায় প্রতিটা PC-র শব্দের চিপ: Intel, AMD
+(পরীক্ষার PC: Realtek
+ALC887 codec-সহ AMD 1022:1487) আর QEMU-র intel-hda। কার্নেল চালুর সময় কার্ডটা খুঁজে পায়
+(চালুর log-এ
+"Sound: HD Audio ...") আর দুটো ডিভাইস বানায়:
+  /dev/dsp     এখানে শব্দ লেখা (OSS ধাঁচ, পুরোনো Linux-এর মতো)
+  /dev/mixer   শব্দের মাত্রা
+
+== চেষ্টা করুন (Try it) ==
+  play --tone            একটা 440 Hz সুর: বাঁ, ডান, তারপর দুটো স্পিকার
+  play --tone 1000 3     ৩ সেকেন্ড ধরে 1000 Hz
+  play music.wav         একটা WAV ফাইল (PCM 8/16/24/32-বিট, যেকোনো হার, ১-৮ channel)
+  play --info            শব্দের কার্ড আছে কিনা, আর মাত্রা
+  volume                 মাত্রা দেখানো;  volume 60  /  volume 80 50 (বাঁ ডান)
+  volume mute / unmute
+taskbar tray-এর স্পিকার: ক্লিক = শব্দ বন্ধ / চালু, তার ওপর মাউসের চাকা = জোরে / আস্তে, tooltip
+মাত্রা
+দেখায়। কার্ড বা driver নেই = লাল x।
+
+== রেকর্ড করা (Recording, ধাপ 33g) ==
+  Start > Multimedia > Sound recorder (rozrec): বড় লাল বোতাম রেকর্ড করে,
+  বর্গটা থামিয়ে /home/Recordings/Recording DATE TIME.wav রাখে; দাগগুলো জোর
+  দেখায়; শুনতে একটা রেকর্ডিংয়ে double-click (rozmusic, বা play); Rename,
+  Delete, Open folder; "Microphone level" = 0-200 %।
+  rec voice.wav          Ctrl+C পর্যন্ত রেকর্ড;  rec voice.wav 10  = ১০ সেকেন্ড
+  rec -c 1 -r 44100 x.wav   mono, 44.1 kHz
+driver আগে মাইক্রোফোনের jack থেকে রেকর্ড করে, তারপর ভেতরের মাইক্রোফোন, তারপর line in (চালুর log আর
+`dmesg | grep hda` কোনটা তা বলে: "record: microphone jack")। একটা প্রোগ্রাম এটা পড়ে
+open("/dev/dsp", O_RDONLY) আর read() দিয়ে - বাজানোর একই হার আর channel;
+SNDCTL_DSP_GETISPACE বলে কতটা
+অপেক্ষায় আছে; /dev/mixer MIC (বা RECLEV) হলো মাইক্রোফোনের জোর (50 = যেমন আসে, 100 = চার গুণ
+জোরে;
+0.36.18+: কার্ডের নিজের মাইক্রোফোন boost সবচেয়ে উঁচু ধাপে বসানো আর তার রেকর্ডের gain 0 dB-র একটু ওপরে
+-
+আস্তে মাইক্রোফোন জোরে হয়)।
+0.36.19+: কয়েকটা প্রোগ্রাম একই সময়ে রেকর্ড করতে পারে (পেছনে Rozy আর Sound recorder) - প্রত্যেকে
+নিজের হারে
+পুরো শব্দ পায়; আগে তারা ভাগ করত আর একটা রেকর্ডিং খুব দ্রুত বাজত।
+USB মাইক্রোফোন (0.36.20+): "Mic" slider মাইক্রোফোনের নিজের মাত্রা বসায়, Windows-এর
+"Microphone level"-এর
+মতো - 50 (স্বাভাবিক) = তার পরিসরের ৩/৪, 67 আর বেশি = সবচেয়ে উঁচু; 67-এর ওপরে কিছু বাড়তি software
+gain
+যোগ হয়।
+আগে একটা USB মাইক্রোফোন সবসময় 0 dB পেত আর অনেকগুলো খুব আস্তে ছিল।
+`dmesg | grep -i usb` দেখায় "microphone volume: ..dB, set .. dB"।
+
+== USB মাইক্রোফোন, স্পিকার আর হেডসেট (USB microphone, speaker and headset, ধাপ 33m, 34a) ==
+USB মাইক্রোফোন, স্পিকার বা হেডসেট (USB Audio Class 1 আর 2 - প্রায় সবগুলো) লাগানো মাত্রই ব্যবহার হয়
+- সরাসরি PC-তে বা একটা USB hub-এ (সামনের port, মনিটর, কীবোর্ড)। কিছু বসাতে হয় না।
+`dmesg | grep usb` যেমন বলে:
+  [usb] port 3.2: USB microphone "..." (12 Mb/s, Audio Class 1): 48000 Hz,
+  1 channel(s), 16-bit - recording (/dev/dsp) uses it
+  [usb] port 3.2: USB speaker "..." (...): 48000 Hz, 2 channel(s), 16-bit
+  - playback (/dev/dsp) uses it
+রেকর্ড: rozrec, rec আর /dev/dsp পড়া প্রতিটা প্রোগ্রাম jack-এর বদলে USB মাইক্রোফোন পায়, তাদের চাওয়া
+হার আর
+channel-এ (rozOS বদলে দেয়)। মাইক্রোফোনের জোর একইভাবে চলে।
+বাজানো: play, rozplay, rozmusic, ffplay আর খেলা লাগানো থাকা অবস্থায় USB স্পিকার/হেডসেট দিয়ে বাজায়
+(একই মাত্রায়);
+খুলে ফেললে শব্দ PC-র নিজের আউটপুটে ফেরে। হেডসেট একই সময়ে রেকর্ড করে আর বাজায়। USB হেডসেট লাগানো থাকলেও
+PC-র স্পিকারে বাজাতে: `kmon`, তারপর `uaudio route hda` (`uaudio route usb` = ফেরানো)।
+`kmon` > `usbstat`
+গণক দেখায় (packet, ফসকানো, ভুল, underrun), `kmon` > `uaudio tone` একটা 440 Hz পরীক্ষার
+সুর।
+Bluetooth হেডফোন আর স্পিকারও চলে (A2DP, ধাপ 35c থেকে - [[bluetooth]] দেখুন)। এখনো নয়: USB
+3 hub-এর দ্রুত দিক
+(তাদের USB 2 দিক চলে)।
+
+== কোন আউটপুট (Which outputs) ==
+driver codec-এর প্রতিটা analog আউটপুট চালু করে: পেছনের সবুজ line out, সামনের হেডফোন jack আর
+ভেতরের স্পিকার।
+HDMI আর digital আউটপুট (SPDIF) এখনো ব্যবহার হয় না। গ্রাফিক্স কার্ডওয়ালা PC-তে শুধু HDMI-র জন্য
+দ্বিতীয় একটা HD
+Audio controller থাকে; rozOS সেটা বাদ দিয়ে analog আউটপুটওয়ালাটা নেয়। `dmesg | grep hda` কী
+পাওয়া গেল তা দেখায়:
+  hda: 1022:1487 gcap ... codecs 0x1
+  hda: codec 0 id 10ec0887
+  hda: codec 0 pin 0x14 (line out, jack) -> DAC 0x2 via 2 node(s)
+
+== হেডফোন (Headphones, 0.39.4+) ==
+rozOS সেকেন্ডে দুবার jack দেখে। হেডফোন jack-এ হেডফোন লাগালে ভেতরের স্পিকার বন্ধ হয় (ল্যাপটপ); খুলে ফেললে
+স্পিকার ফিরে আসে। ডেস্কটপের পেছনের line out বাজতে থাকে। taskbar-এর স্পিকারের tooltip তখন বলে
+"(headphones)"। রেকর্ডও jack মেনে চলে: মাইক্রোফোন jack-এ লাগানো মাইক্রোফোন ব্যবহার হয়; সেখানে কিছু না
+থাকলে
+ভেতরের মাইক্রোফোন (বা লাগানো line in)। যে আউটপুটের jack কিছু লাগানো কিনা বলতে পারে না
+(`dmesg | grep hda`-এ
+"detects plugs" নেই) সেগুলো আগের মতো সবসময় বাজায়। `kmon` > `sound` প্রতিটা pin-এর তালিকা দেয়:
+লাগানো / ফাঁকা,
+চালু / বন্ধ, আর কোন ইনপুট রেকর্ড করে; dmesg বলে "hda: headphone jack (pin 0x21):
+plugged in" আর "speaker
+... off"।
+
+== একটা প্রোগ্রাম লেখা (Writing a program) ==
+  #include <sys/soundcard.h>
+  int fd = open("/dev/dsp", O_WRONLY);
+  int fmt = AFMT_S16_LE, ch = 2, hz = 48000;
+  ioctl(fd, SNDCTL_DSP_SETFMT, &fmt);     /* always 16-bit little endian */
+  ioctl(fd, SNDCTL_DSP_CHANNELS, &ch);    /* 1 or 2 */
+  ioctl(fd, SNDCTL_DSP_SPEED, &hz);       /* 4000-192000 Hz, comes back as asked (0.39.3+) */
+  write(fd, samples, bytes);              /* waits while the buffer is full */
+  ioctl(fd, SNDCTL_DSP_SYNC, 0);          /* wait until everything is heard */
+আরও আছে SNDCTL_DSP_GETOSPACE (খালি বাইট, যে প্রোগ্রাম অপেক্ষা করতে পারে না তাদের জন্য),
+SNDCTL_DSP_GETODELAY (এখনো না শোনা বাইট - ভিডিও তালে রাখার জন্য), SNDCTL_DSP_RESET,
+SNDCTL_DSP_NONBLOCK,
+POLLOUT-এর জন্য poll()। `play`-এর সোর্স একটা পুরো উদাহরণ: /usr/src (গাছে
+userland/coreutils/play.c)।
+(কোডের মন্তব্য: সবসময় ১৬-বিট little endian; 1 বা 2; চাওয়ামতো ফেরে; বাফার ভরা থাকলে অপেক্ষা করে; সব
+শোনা না
+যাওয়া পর্যন্ত অপেক্ষা।)
+
+== কীভাবে চলে (How it works) ==
+কার্নেল controller reset করে, CORB/RIRB "verb" দিয়ে codec-এর সাথে কথা বলে, প্রতিটা আউটপুট
+pin থেকে একটা DAC
+পর্যন্ত codec-এর widget-এর জাল ধরে যায়, amplifier খোলে আর EAPD (বাইরের amplifier) চালু
+করে। একটা আউটপুট
+stream DMA দিয়ে একটা ৬৪ KiB ring বাফার বাজায় (১৬ অংশ)। শব্দের কোনো interrupt নেই: একজন লেখক
+কতটা জায়গা আছে
+জানতে কার্ডের অবস্থান (LPIB) দেখে, আর সিস্টেমের timer ইতিমধ্যে বাজানো অংশ মোছে, তাই একটা প্রোগ্রাম লেখা থামালে
+নীরবতা আসে। শেষ শব্দের দুই সেকেন্ড পরে stream নিজেই থামে।
+মেশানো (0.39.3+): বাজানো প্রতিটা প্রোগ্রামের নিজের stream আছে - নিজের ৬৪ KiB বাফার, হার, channel আর
+বাফারের সীমা
+(SETFRAGMENT)। কার্ড সবসময় 48 kHz stereo-তে চলে; কার্নেল প্রতিটা stream বদলায় (linear,
+একটা 48 kHz stream হুবহু
+কপি হয়), সেগুলো যোগ করে, মাত্রা লাগায় আর কেটে দেয় (clip)। timer কার্ডের প্রায় ৪০ ms আগে মেশানো শব্দ রাখে
+(timer
+দেরিতে এলে ১৫০ ms পর্যন্ত)। USB বা Bluetooth স্পিকারে কার্নেল থ্রেড "sndmix" মেশানো শব্দ ১০ ms-এর
+টুকরোয় পাঠায়।
+একটা প্রোগ্রাম লেখা থামালে শুধু তার অংশ চুপ হয়; একটা প্রোগ্রাম শেষ হলে যা আগেই লিখেছিল তা শেষ পর্যন্ত বাজে।
+  kmon > sound      শব্দ কোথায় বাজে, আর বাজানো প্রতিটা প্রোগ্রাম: হার,
+                    কী সারিতে আছে, তার সীমা আর underrun
+  dmesg | grep hda  "hda: rozmusic (pid 31) played 5120 KiB, underruns 0"
+
+== সীমা (Limits) ==
+- একই সময়ে ৮টা প্রোগ্রাম পর্যন্ত বাজাতে পারে (0.39.3+: মেশানো - rozmusic-এ গান আর একসাথে একটা খেলা বা
+  ভিডিও)। আগে শুধু একটা পারত। SNDCTL_DSP_RESET, SYNC, GETOSPACE, GETODELAY আর
+  SETFRAGMENT শুধু প্রোগ্রামের নিজের stream-এ চলে।
+- HDMI শব্দ নেই; রেকর্ড একবারে একটা ইনপুট নেয় (মেশানো নেই)।
+  কয়েকটা প্রোগ্রাম একই সময়ে রেকর্ড করতে পারে (ধাপ 36t: প্রতিটা পাঠকের stream-এ নিজের জায়গা আছে - যেমন Sound
+  recorder রেকর্ড করার সময় Rozy শুনছে)।
+- USB মাইক্রোফোন (ধাপ 36u): মাইক্রোফোনের মাত্রা Settings > Sound মেনে চলে (slider 50 = মাইক্রোফোনের
+  পরিসরের ৭৫ %, 67 আর বেশি = পুরো)।
+- মাত্রা software-এ হয় (0-100 %); স্পিকারও জোরে করুন।
+- rozplay (1.2), ffplay (ffmpeg 7.1.6-3) আর SDL প্রোগ্রাম (sdl3 3.4.8-1) ধাপ 33d থেকে
+  শব্দ বাজায় - `rozpkg upgrade`। SDL একটা ছোট বাফার চায় (SNDCTL_DSP_SETFRAGMENT, অন্তত
+  ৮৫ ms) যাতে শব্দ দ্রুত খেলার পিছু নেয়; SNDCTL_DSP_RESET পুরো বাফার ফেরত দেয়।
+#en-sha e0476b925ec92e7cdcbaf64e8c1d42a2d03d729819949e4187d459a102d2b160

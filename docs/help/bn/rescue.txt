@@ -1,0 +1,36 @@
+# উদ্ধার mode - যখন ডিস্কের root ব্যবহার করা যায় না (Rescue mode, ধাপ 19h)
+ডিস্ক থেকে চালু হলে কার্নেল ext2 root (sda2) mount করে। সেটা ব্যর্থ হলে (ডিস্ক নষ্ট, বা partition
+বদলানো হয়েছে), বদলে boot partition-এর ছোট উদ্ধারের initrd ব্যবহার করে: মেমোরিতে একটা লেখার শেল,
+নিচের টুলগুলোসহ। চালুর সময় একটা "RESCUE MODE" বাক্স তা বলে।
+এখানে করা বদল বিদ্যুৎ বন্ধ হলে হারায় - একটা ডিস্ক বা পেন ড্রাইভে রাখুন।
+
+== টুল (Tools) ==
+  শেল আর ফাইল        rozsh, ls, cat, cp, mv, rm, mkdir, rmdir, touch, wc, echo
+  খোঁজা আর দেখা      tar, find, grep, head, tail, edit, help
+  ডিস্ক আর চালু       mount, umount, lsusb, kinstall, reboot, poweroff, kmon
+  flag               chattr, lsattr (তালা দেওয়া ফোল্ডারের মোছা-অযোগ্য flag)
+এখানে ডেস্কটপ, tcc, খেলা বা প্যাকেজ নেই - পুরো সিস্টেমের জন্য ISO থেকে চালু করুন।
+
+== ধাপে ধাপে (Step by step) ==
+1. `ls /dev` আর `mount` - কোন ডিস্ক আছে (sda1 boot, sda2 root; USB পেন ড্রাইভ হলো sdb1
+   আর নিজে থেকেই /mnt/usb-এ mount হয়)।
+2. `mount /dev/sda2 /mnt/disk` - কাজ করলে `ls /mnt/disk/home`।
+3. আপনার ফাইল পেন ড্রাইভে রাখুন - পুরো একটা ফোল্ডার একটা ফাইলে:
+     `cd /mnt/disk`
+     `tar -cf /mnt/usb/home.tar home`     (আপেক্ষিক নাম: home, /home নয়)
+     `tar -tf /mnt/usb/home.tar`          (ভেতরে কী আছে তার তালিকা)
+   পরে, যে ফোল্ডারে যাবে সেখানে: `tar -xf home.tar`। "utimensat: function not implemented"-এর
+   মতো নোট ক্ষতিকর নয় (rozOS এখনো ফাইলের সময় বসাতে পারে না)। তালা দেওয়া ফোল্ডার (.rozlock)
+   যেমন আছে তেমন কপি হয় - তালা দেওয়াই থাকে আর পরে গোপন কথা লাগে।
+4. হয়তো শুধু কার্নেল খারাপ: `kinstall -l`, `kinstall -d factory`, `reboot` - বা boot
+   মেনুতে অন্য একটা ঘর বাছুন ([[boot-menu]])।
+5. PC-তে (WSL), ডিস্কের image নিয়ে: `make disk-check` (e2fsck) ext2 যাচাই করে মেরামত করে;
+   `make CROSS= disk-update` সব সিস্টেম ফাইল আবার লেখে (আপনার /home থাকে); `make disk-reset`
+   একটা নতুন ডিস্ক বানায় (শেষ উপায় - না রেখে থাকলে /home হারায়)।
+
+== ডিস্কে কেন শুধু ছোট initrd (Why only a small initrd on the disk) ==
+ISO পুরো সিস্টেম তার initrd-তে বহন করে (সেখানে এটাই root)।
+ডিস্কে সবকিছু থাকে ext2-তে, তাই boot partition শুধু এই উদ্ধারের সেট রাখে (৪১-এর বদলে প্রায় ৫
+MB): দ্রুত চালু, কম মেমোরি ধরে রাখা, আরও কার্নেলের জায়গা। [[disks]], [[partitions]],
+[[kinstall]] দেখুন।
+#en-sha 18f4211e90a82cebf37c738cfb09d11dadec8e78cf11067c5b21c93667adaffa

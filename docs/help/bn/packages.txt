@@ -1,0 +1,42 @@
+# rozpkg-এর জন্য প্যাকেজ বানানো (Making packages for rozpkg)
+প্যাকেজ হলো একটা USTAR .tar যার পথগুলো / থেকে আপেক্ষিক, যেমন usr/lib/libcjson.a আর
+usr/include/cjson/cJSON.h। repo-র index.txt-এ প্রতি প্যাকেজে একটা লাইন:
+  name version sha256 size filename description...
+
+== build PC-তে (On the build PC) ==
+  `./ports/packages/build-cjson.sh`   cjson প্যাকেজ build করা
+  `ports/packages/mkpkg.sh NAME VERSION DIR "description"`
+       যেকোনো ফোল্ডার DIR -> dist/packages/NAME-VERSION.tar + index.txt
+  `MKPKG_GZ=1 ports/packages/mkpkg.sh ...`   একই, .tar.gz হিসেবে
+       (ছোট নামানো; ধাপ 17b-র rozpkg লাগে)
+library build হয় rozOS প্রোগ্রামের একই cross compiler আর flag দিয়ে, rozlibc-র বিপরীতে
+(উদাহরণ হিসেবে
+build-cjson.sh দেখুন)।
+
+== GitHub-এ প্রকাশ (Publishing on GitHub, একবার) ==
+  `gh repo create rozos-packages --public`
+  `gh release create packages -R YOU/rozos-packages dist/packages/*`
+পরে, প্যাকেজ যোগ বা হালনাগাদের পরে:
+  `gh release upload packages -R YOU/rozos-packages --clobber dist/packages/*`
+rozOS-এ: `rozpkg repo YOU/rozos-packages` তারপর `rozpkg update`।
+GitHub ওয়েব পাতাতেও একই করা যায়: Releases -> new release, তারপর index.txt আর .tar
+ফাইলগুলো তাতে টেনে আনুন।
+
+== GitHub ছাড়া পরীক্ষা (Testing without GitHub) ==
+PC-তে, dist/packages-এ: `python3 -m http.server 8000`, তারপর rozOS-এ
+`rozpkg repo http://10.0.2.2:8000` আর
+`rozpkg update`।
+[[rozpkg]] দেখুন।
+
+== একটা প্রোগ্রামের সংস্করণ (Version of a program, ধাপ 37a) ==
+ports/packages/appver.sh দিয়ে build করা প্রতিটা প্রোগ্রাম `NAME --version`-এর উত্তর দেয়
+("rozword 1.3.2")।
+আমাদের নিজের অ্যাপের build script (rozword, rozsheets, rozmail, rozpdf, rozdroplet,
+roztube, rozclaude, gemini,
+weather, rozsaver, rozsprite, rozcomic, rozpaint, knowthyself,
+whisper/rozvoice/rozy, rozplay, rozmusic) এটা link করে,
+তাই প্রতিটা প্যাকেজ পরের rebuild-এ এটা পায়। নতুন build script-এ যোগ করুন:
+  APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")
+  $CC ... build/libc/crt0.o "$APPVER_O" your.o ... -o prog
+`version NAME` ইতিমধ্যে প্রতিটা বসানো প্যাকেজে চলে (rozpkg-এর রেকর্ড)।
+#en-sha 5f3a8a44f08681f5f6be4cea64a5297ceaf27e388d38261e6f0322c70cbe01f8

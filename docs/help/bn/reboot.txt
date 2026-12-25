@@ -1,0 +1,15 @@
+# reboot, poweroff
+  `reboot`        কম্পিউটার আবার চালু
+  `poweroff`      বন্ধ (ACPI); QEMU-তে এটা QEMU-ও বন্ধ করে
+  `poweroff -h`   শুধু থামা (halt)
+  `reboot -f`, `poweroff -f`   সাথে সাথে, প্রোগ্রাম না থামিয়ে
+ধাপ 34f: আগে প্রতিটা চলমান প্রোগ্রাম SIGTERM পায় (রেখে বেরোতে পারে), ৩ সেকেন্ড পর্যন্ত অপেক্ষা,
+sync, তারপর যা বাকি থাকে তার জন্য SIGKILL।
+কার্নেল আগে সবকিছু ডিস্কে লেখে। ধাপ 24a: আবার চালু ক্রমে চেষ্টা করে ACPI reset register (FADT
+সারণি থেকে), chipset-এর reset port 0xCF9, কীবোর্ড controller (0xFE) আর শেষে একটা CPU
+triple
+fault - তাই যে নতুন PC পুরোনো কীবোর্ড-controller reset উপেক্ষা করে (যেমন AMD B550 বোর্ড) সেগুলোও
+আবার চালু হয়। `reboot`-এর পরে boot মেনু আসে ([[boot-menu]]) - [[kinstall]]-এর নতুন
+কার্নেল
+এভাবেই চালু হয়। C-তে: #include <sys/reboot.h>, reboot(RB_AUTOBOOT)।
+#en-sha 7434301856a6477ca370f01c5c129350159683ae2e14b560cc6a02e0ce20ad2a

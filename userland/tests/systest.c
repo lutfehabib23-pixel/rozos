@@ -4252,6 +4252,36 @@ static void test_phase40h_misc(void);
 static void test_phase40i_chmod(void);
 static void test_phase40j_cref_bn(void);
 static void test_phase40j_fionbio(void);
+/* ধাপ ৪০ঢ: install/hardware/network-এর বাংলা সাহায্য পাতা */
+static void test_phase40n_help_bn(void)
+{
+    static const char *pages[] = {
+        "boot", "boot-menu", "partitions", "fat", "mount", "disks", "rescue", "kinstall",
+        "reboot", "poweroff", "usb", "joystick", "network", "firewall", "ifconfig", "ping",
+        "nslookup", "http-get", "tls", "wifi", "bluetooth", "sound", "print", "rozprint",
+        "rozpkg", "rozupdate", "packages", "persistence", "real-hardware", "qemu",
+        "rozinstall", "screenshot", "logs", "version", NULL };
+    static char buf[16384];
+    char path[96];
+    int i, n = 0, ok;
+    char *a_wifi[] = { "/bin/rozhelp", "-b", "wifi", NULL };
+    char *e_term[] = { "PATH=/bin", "HOME=/tmp/langtest2", "TERM=rozos", NULL };
+
+    for (i = 0; pages[i]; i++) {
+        struct stat st;
+        snprintf(path, sizeof(path), "/usr/share/help/bn/%s.txt", pages[i]);
+        if (stat(path, &st) == 0 && st.st_size > 0) n++;
+        else printf("  missing %s\n", path);
+    }
+    check(n == i, "help -b: the install, hardware and network pages are in Bangla");
+    mkdir("/tmp/langtest2", 0755);
+    ok = run_capture_env(a_wifi, e_term, buf, sizeof(buf)) == 0 &&
+         strstr(buf, "যুক্ত হওয়া (Connecting)") && strstr(buf, "wifi connect NAME PASSWORD") &&
+         !strstr(buf, "#en-sha") && !strstr(buf, "এই পাতার বাংলা এখনো নেই");
+    check(ok, "help -b wifi: the Bangla page with the same commands");
+    rmdir("/tmp/langtest2");
+}
+
 static void test_phase40j_fopen_threads(void);
 static void test_phase40k_cref_bn(void);
 static void test_phase40l_cref_bn(void);
@@ -4803,6 +4833,7 @@ static void test_phase38s(void)
     test_phase40k_cref_bn();                     /* ধাপ ৪০ট */
     test_phase40l_cref_bn();                     /* ধাপ ৪০ঠ */
     test_phase40m_lang();                        /* ধাপ ৪০ড */
+    test_phase40n_help_bn();                     /* ধাপ ৪০ঢ */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

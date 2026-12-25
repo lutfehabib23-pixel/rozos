@@ -1,0 +1,94 @@
+# ডিস্ক আর ফাইল সিস্টেম (Disks and file systems)
+rozOS কয়েকটা ফাইল সিস্টেম জুড়ে একটা গাছ বানায় (VFS):
+
+  /       ডিস্কের root partition-এ ext2 (/dev/sda2) - থেকে যায়
+  /boot   FAT32 boot partition (/dev/sda1): কার্নেল ([[partitions]])
+  /tmp    tmpfs - RAM-এ, দ্রুত, reboot-এ হারায়
+  /dev    devfs - ফাইল হিসেবে ডিভাইস
+
+ধাপ 24c: চালুর সময় বাকি প্রতিটা ডিস্ক নিজে থেকে mount হয় -
+  /mnt/<name>   SATA আর NVMe ডিস্কের প্রতিটা চেনা partition
+                (যেমন /mnt/nvmea3 = Windows C:), আর
+  /mnt/usb      পেন ড্রাইভ বা USB ডিস্কের প্রথম ফাইল সিস্টেম
+ফাইল সিস্টেম: ext2, FAT12/16/32, exFAT (পড়া আর লেখা) আর NTFS (শুধু পড়া - Windows ডিস্ক আর
+WD My Passport-এর মতো ড্রাইভ; চাপা আর গোপন করা NTFS ফাইল এখনো পড়া যায় না)। আসল কম্পিউটারে
+অন্য OS-এর ডিস্ক শুধু-পড়া; Settings > Disks-এ প্রতিটা ডিস্কের একটা "Allow writing" / "Make
+read-only" সুইচ আছে (C: rozos_diskwrite)। Files mount করা ডিস্কগুলো বাঁয়ে "Disks"-এর নিচে
+তাদের volume label আর ধরন দিয়ে দেখায় (ধাপ 24d: "My Passport (USB)", "NVMe", "SATA");
+Settings > Disks আর `mount` একই দেখায়, আর স্থায়ী জায়গার জন্য "rozOS pen drive - your
+files"। `kmon` তারপর `usbstat` দেখায় একটা USB ডিস্ক কত দ্রুত (কমান্ড, গড় আর সবচেয়ে লম্বা
+সময়,
+timeout) - `usbstat reset` মোছে। Boot option
+`noautomount` চালুর সময়ের mount বন্ধ করে। ISO পেন ড্রাইভ আপনার ফাইল রাখে: [[persistence]]।
+
+ডিস্ক ছাড়া / হলো initrd (bootloader-এর লোড করা একটা tar ফাইল) থেকে ভরা একটা tmpfs, তাই
+rozOS তবুও চালু হয়, কিন্তু কিছুই থাকে না। ISO-র initrd পুরো সিস্টেম; ডিস্কের boot partition
+শুধু একটা ছোট উদ্ধারের initrd রাখে (ধাপ 19h, প্রায় ৫ MB), যখন ext2 ব্যবহার করা যায় না তখনের
+জন্য: [[rescue]]।
+
+== /dev-এর ডিভাইস (Devices in /dev) ==
+  console  পর্দা + কীবোর্ড (+ serial)        null   লেখা ফেলে দেয়
+  zero     অশেষ শূন্য বাইট                    kbd    কাঁচা কী-কোড
+  serial0  serial port                       sda    পুরো ডিস্ক
+  sda1 sda2 sda3  partition-গুলো ([[partitions]])
+  nvmea nvmea1 ... NVMe SSD (ধাপ 15a) - [[mount]] দিয়ে mount করুন
+  sdb sdb1 ...     USB পেন ড্রাইভ (ধাপ 15b) - /mnt/usb-এ mount হয় ([[usb]])
+
+== আসল কম্পিউটারে সুরক্ষা (Protection on a real computer, ধাপ 15b) ==
+আসল PC-তে (QEMU নয়), কম্পিউটারের ভেতরের যে ডিস্কে rozOS partition নেই - যেমন আপনার Windows
+SSD - সেগুলো শুধু-পড়া: rozOS দেখতে পারে কিন্তু কখনো লেখে না। চালুর বার্তা তা বলে। পেন ড্রাইভ
+আর rozOS-এর নিজের ডিস্কে লেখা যায়। তবুও লেখার অনুমতি দিতে boot মেনুতে কার্নেলের কমান্ড লাইনে
+`diskwrite` শব্দটা যোগ করুন ([[boot-menu]]: e চাপুন)।
+
+== driver-এর স্তর (Driver stack) ==
+PCI খোঁজা -> AHCI (SATA), NVMe আর USB (xHCI) driver -> cache-সহ block স্তর (৪
+KiB-র টুকরো;
+মাপ RAM থেকে, নিচে দেখুন) -> partition (GPT/MBR) -> ext2 আর [[fat]] -> VFS।
+লেখা (ধাপ 25b): ছোট লেখা (ফোল্ডার, ফাইলের খুঁটিনাটি, ছোট ফাইল) প্রায় ২ সেকেন্ড cache-এ অপেক্ষা
+করে, তারপর একসাথে ডিস্কে যায়, সাজিয়ে আর বড় কমান্ডে জুড়ে - অনেক গুণ কম কমান্ড, পেন ড্রাইভে
+অনেক দ্রুত। বড় ফাইল সরাসরি ডিস্কে যায়। `sync` (বা [[kmon]]-এর `sync`) এখনই সব লেখে;
+umount, reboot আর poweroff নিজেই তা করে।
+PC-তে `make disk-check` e2fsck আর fsck.fat চালায়। kmon-এর `disks` প্রতিটা ফাইল সিস্টেম
+বিস্তারিত দেখায়।
+
+পড়া (ধাপ 36o):
+- আগাম পড়া (read-ahead): একটা ফাইল শুরু থেকে শেষ পর্যন্ত পড়লে পরের অংশগুলো একটা বড় কমান্ডে
+  পড়া হয় (৬৪ KiB, বেড়ে ২৫৬ KiB) - আগে প্রতিটা ৪ KiB নিজস্ব কমান্ড ছিল (USB হার্ড ডিস্ক দিত
+  ~১০ MB/s; QEMU-তে ২৪ গুণ কম USB কমান্ড)। এলোমেলো পড়া (ফোল্ডার, ফাইলের খুঁটিনাটি) ৪ KiB-ই
+  থাকে।
+- cache-এর মাপ: RAM-এর ১/৮, অন্তত ১৬ MiB, সর্বোচ্চ ১ GiB (৪ GB RAM -> ৫১২ MiB, ১৬
+  GB -> ১ GiB)। দ্বিতীয়বার পড়া ফাইল RAM থেকে আসে। RAM-এর ১/৮-এর বেশি খালি থাকা পর্যন্তই cache
+  RAM নেয়, আর ১/১৬-এর কম খালি থাকলে প্রোগ্রামকে RAM ফেরত দেয়।
+- চালুর log বলে "[block] disk cache: up to N MiB"; kmon-এর `usbstat` দেখায় "read
+  cache: X of N MiB used; read-ahead ..."।
+- ধাপ 36p: ext2 একটা ফাইলের পাশাপাশি block একবারে চায় (২৫৬ KiB পর্যন্ত), read/write তাদের
+  কার্নেল বাফার আবার ব্যবহার করে, খালি RAM-এর block খুঁজতে memory map-এর ভরা অংশ একবারে ৬৪
+  পাতা করে বাদ দেওয়া হয়, আর কার্নেলের তালার অপেক্ষায় থাকা থ্রেড সাথে সাথে ঘুমানোর বদলে আগে
+  একটু অপেক্ষা করে। ডেস্কটপ চালু অবস্থায় QEMU-তে cache করা ১০০ MB ফাইল পড়া ~৬ সেকেন্ড থেকে
+  ~১.৫ সেকেন্ডে নেমেছে।
+
+interrupt (Interrupts, ধাপ 20e-3): SATA (AHCI) আর NVMe ডিস্ক একটা কমান্ড শেষ হলে
+interrupt
+(MSI/MSI-X) দিয়ে কার্নেলকে জানায়; থ্রেড ঘুমিয়ে অপেক্ষা করে, তাই এর মধ্যে অন্য প্রোগ্রাম চলে
+(আগে ডিস্ক উত্তর না দেওয়া পর্যন্ত CPU 0 ঘুরত)।
+চালুর সময় দেখায় "[ahci] interrupts on (MSI vector 0x50)" আর "[nvme] interrupts on
+(MSI-X
+vector 0x51)"। interrupt ছাড়া (৫০টা কমান্ডে একটাও আসেনি) একটা driver নিজেই আবার poll-এ ফেরে।
+Boot option `diskpoll` = সবসময় poll, আগের মতো। USB ডিস্ক: [[usb]] দেখুন।
+
+== নষ্ট ডিস্ক (Damaged disks, ধাপ 36z) ==
+mount করার আগে ext2, FAT, exFAT আর NTFS boot sector / superblock-এর সংখ্যাগুলো যাচাই
+করে, আর
+কাজের সময় প্রতিটা block বা cluster নম্বর, ফোল্ডারের ঘর আর শিকল ডিস্কের সাথে মিলিয়ে দেখে। নষ্ট
+ডিস্ক আর কার্নেল থামায় না বা চিরকাল চালায় না; `dmesg`-এ কারণসহ ফিরিয়ে দেওয়া হয়, যেমন:
+  [ext2] sdb: damaged superblock (blocks per group) - not mounted
+  [ext2] sda2: group 3 has bad bitmap/inode-table blocks (...) - mounted read-only
+  [fat] sdc: FAT too small for 81000 clusters - not mounted
+  [exfat] sdc: damaged boot sector (FAT) - not mounted
+  [ntfs] sdb1: damaged boot sector - not mounted
+  [ext2] read: bad block number 4294967295 (filesystem has 8192) - ignored
+যে ext2 ডিস্কের group table ডিস্কের বাইরে দেখায় সেটা শুধু-পড়া হিসেবে mount হয়, তাই তার ফাইল
+এখনো কপি করে বের করা যায়। build PC-তে
+`./tools/fsfuzz/run.sh 2000` চারটা driver-কে হাজার হাজার এলোমেলোভাবে নষ্ট করা ডিস্কের image-এর
+ওপর চালায় (AddressSanitizer) - script দেখুন।
+#en-sha d65fef992369596497f62625929f692a6976635181aee6f5e5b03fffa18d132c

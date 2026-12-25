@@ -1,0 +1,115 @@
+# QEMU-তে rozOS চালানো (Running rozOS in QEMU, build PC-তে)
+এগুলো সব চলে WSL টার্মিনালে, rozOS-এর সোর্স ফোল্ডারে:
+
+  `make run-serial`   শুধু এই টার্মিনালে চালু (জানালা নেই) - ধাপ 14:
+                      ডেস্কটপ না দেখে চলে, আপনি serial লাইনে একটা shell
+                      পান ([[desktop]])
+  `make run`          একটা QEMU জানালা আর এই টার্মিনালসহ চালু
+  `make run-uefi`     একই, BIOS-এর বদলে UEFI firmware দিয়ে
+  `make run-iso`      ডিস্কের বদলে CD image থেকে চালু (উদ্ধার)
+  `make disk-update`  শুধু নতুন প্রোগ্রাম, libc, TCC, সাহায্যের পাতা,
+                      /etc/ssl/certs.pem আর factory কার্নেল ডিস্কে কপি
+  `make disk-grow`    ডিস্ক বড় করা, ফাইল রাখা হয় (নিচে দেখুন)
+  `make disk-migrate` পুরোনো ডিস্ক (ধাপ 11b-র আগের) -> partition, ফাইল রাখা হয়
+  `make disk-check`   ডিস্ক image যাচাই (ext2 আর FAT, QEMU থামানো)
+  `make disk-reset`   sysroot/ থেকে ডিস্ক image আবার বানানো (এটা মোছে!)
+
+বারবার build করার দরকার নেই: run target-গুলো শুধু কোনো সোর্স ফাইল বদলালে ডিস্ক build আর হালনাগাদ
+করে, তাই সাধারণত
+শুধু `make run-serial` লাগে। নতুন একটা ধাপ খোলার পরেই শুধু `make clean` + `make`।
+`disk-reset` শুধু PC-র একটা কমান্ড - কখনো [[menu]]-তে নয়।
+
+== স্বয়ংক্রিয় পরীক্ষা (Automatic test, ধাপ 37u) ==
+  `python3 tools/qemu-test.py`          QEMU-তে ডিস্ক image চালু (একটা
+                                         ফেলে দেওয়ার কপি), systest চালানো
+  `python3 tools/qemu-test.py --bench`  `rozbench -q`-ও চালানো
+option: --kvm, --smp N, --mem 2G, --cmd "a command" (একাধিকবার), --timeout S। কোনো
+systest যাচাই ব্যর্থ হলে exit
+code 1; log tools/qemu-test.log-এ। [[rozbench]] দেখুন।
+
+== গতি: KVM (Speed: KVM) ==
+KVM ছাড়া QEMU software-এ প্রতিটা CPU নির্দেশ নকল করে - rozOS-এর ভেতরে কার্নেল build
+([[kernel-build]]) তখন ধীর।
+KVM-এ আসল CPU rozOS চালায় আর এটা অনেক গুণ দ্রুত।
+/dev/kvm ব্যবহার করা গেলে KVM স্বাভাবিকভাবে চালু (KVM=auto)। ধাপ 13 থেকে এটা বন্ধ ছিল: KVM-এর অধীনে
+rozOS-এর ভেতরে
+কার্নেল build করতে গিয়ে interrupt return-এ একটা #GP লাগত (error 0x18)। কারণ ছিল AMD-র
+sysret, যা SS-এর RPL বসায় না;
+ধাপ 19k এটা ঠিক করেছে (STAR MSR)। Ryzen-এ (৪ core) KVM-এর অধীনে পরপর পাঁচটা OS-এর ভেতরের
+কার্নেল build পাস করেছে,
+তাই এটা আবার চালু।
+কখনো "[kernel] iretq to user failed" এলে কার্নেল তবুও চলতে থাকে (শুধু সেই প্রোগ্রাম শেষ হয়) -
+ওই লাইনগুলো জানান।
+kmon-এর `gdtcheck` GDT মেরামত কাজ করছে দেখায়।
+  `make run-serial`            /dev/kvm ব্যবহার করা গেলে KVM, নইলে TCG
+  `make run-serial KVM=1`      সবসময় KVM
+  `make run-serial KVM=0`      KVM নেই (TCG; `make debug` কখনো KVM ব্যবহার করে না)
+প্রথম লাইনগুলো বলে "KVM (fast)" বা "TCG emulation"।
+
+== USB (ধাপ 15b) ==
+  `make run USB=1`    USB যোগ করে: একটা pen drive (usb-disk.img), কীবোর্ড, মাউস
+  `make run USB=1 USB_DEV=/dev/sdd`   আপনার আসল pen drive ([[usb]])
+
+== বাড়তি NVMe ডিস্ক (Extra NVMe disk, ধাপ 15a) ==
+  `make run NVME=1`   একটা 64 MiB NVMe SSD যোগ করে (nvme-disk.img, FAT32,
+                      প্রথমবার বানানো); rozOS-এ: `mount /dev/nvmea /mnt/nvme`
+WSL2-তে, একবার:  `sudo usermod -aG kvm $USER`  তারপর Windows PowerShell-এ
+`wsl --shutdown` আর আবার WSL খুলুন।
+যাচাই: `ls -l /dev/kvm`।
+rozOS আপাতত একটা CPU core ব্যবহার করে (আরও core পরে আসবে)।
+
+== memory (Memory, RAM) ==
+স্বাভাবিক 1 GiB। এক চালানোর জন্য বেশি: `make run-serial QEMU_MEM=2G`।
+CPU core (ধাপ 20): `make run SMP=4` (20b থেকে স্বাভাবিক 4; SMP=1 = এক core) - [[smp]]
+দেখুন।
+চালুর log "Usable RAM" দেখায়। সবসময়ের জন্য: config.mk-এ QEMU_MEM বসান।
+
+== ডিস্কের মাপ (Disk size) ==
+ডিস্ক image (rozos-disk.img) 512 MiB: 64 MiB FAT32 boot partition + বাকিটা ext2
+root। পুরোনো ধাপের ছোট ডিস্ক পরের
+disk-update-এ নিজেই বড় হয়; আপনার ফাইল রাখা হয়। আরও বড়:
+  `make disk-grow DISK_MIB=1024`
+(শুধু বড় করা; রাখতে Makefile-এ DISK_MIB বসান)। rozOS-এ `kmon` তারপর `disks` মাপগুলো দেখায়।
+[[disks]],
+[[partitions]] দেখুন।
+
+== QEMU থেকে বেরোনো (Leaving QEMU) ==
+`Ctrl+A` চাপুন, ছাড়ুন, তারপর `X`। Ctrl+C বদলে rozOS-এ যায় (shell এটা দিয়ে একটা লাইন বাতিল
+করে)। rozOS-এ `reboot`
+QEMU-র ভেতরে আবার চালু করে (boot মেনু আবার আসে) আর `poweroff` QEMU বন্ধ করে।
+`make debug` আবার চালুর বদলে থামে, crash খোঁজার জন্য।
+
+== পর্দার মাপ (Screen size) ==
+framebuffer স্বাভাবিকভাবে 1280x800 pixel = 142x50 অক্ষর (অন্য font আর
+`kinstall --resolution`-এর জন্য [[fonts]]
+দেখুন), কিন্তু আপনার টার্মিনাল ছোট হতে পারে।
+[[edit]], [[help]] আর [[menu]] নিজেরাই মাপ খুঁজে পায়; ছবি ভুল হলে `stty detect` চালান (বা
+বসান: `stty 30 120`)।
+[[stty]] দেখুন।
+
+== নেটওয়ার্ক (Network) ==
+QEMU rozOS-কে একটা ব্যক্তিগত নেটওয়ার্ক দেয়: rozOS হলো 10.0.2.15, আপনার PC 10.0.2.2, আর
+ইন্টারনেটের সংযোগ PC দিয়ে
+বাইরে যায়। PC-তে `python3 -m http.server 8000` আর rozOS-এ
+`http-get http://10.0.2.2:8000/` চেষ্টা করুন।
+[[network]] দেখুন।
+ইন্টারনেটে ping-এর জন্য WSL/Linux-এ একটা সেটিং লাগে (TCP-তে লাগে না):
+  `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`
+আর রাখতে, একই লাইন /etc/sysctl.d/99-ping.conf-এ - [[ping]] দেখুন।
+https build-এর সময় কপি করা PC-র CA তালিকা ব্যবহার করে ([[tls]] দেখুন)।
+
+== boot মেনু (Boot menu) ==
+Limine ৩ সেকেন্ড বসানো কার্নেলগুলো দেখায়, তারপর factory কার্নেল আর "factory (no init: kernel
+monitor)", যা shell
+বাদ দিয়ে [[kmon]] চালু করে। [[boot-menu]], [[kinstall]] দেখুন।
+
+== KVM আর ধাপ 36y (KVM and phase 36y) ==
+ধাপ 36y প্রতিটা core-কে নিজের GDT আর TSS পাতা দিয়েছে আর প্রথম "iretq to user failed"-কে "on
+CPU N" আর সব core-এর
+টেবিল ছাপাতে বানিয়েছে (অন্ধ পুনরায় চেষ্টা নেই: frame আর GDT ঠিক দেখালে একটা প্রোগ্রাম শেষ হয়, কার্নেল চলতে
+থাকে)।
+`make run KVM=1`-এ (৪ core, -cpu host) টেবিল "ok" থাকে (kmon `gdtdump`)। এখনো নিশ্চিত
+করা বাকি: KVM-এর অধীনে কয়েকটা
+কার্নেল build (`cd /usr/src/rozos && make clean && make`)। বার্তাটা এলে তার নিচের সবকিছু
+পাঠান।
+#en-sha 340e48e5cc54b9551822e7595706d48de130e74df0e99c3ad6c3d1f55c5b5df8

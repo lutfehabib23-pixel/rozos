@@ -1,0 +1,99 @@
+# rozupdate - স্বয়ংক্রিয় rozOS হালনাগাদ (automatic rozOS updates, ধাপ 38e)
+rozOS নিজেই নতুন সংস্করণ খোঁজে। একটা পেলে সেটা পেছনে নামানো হয়, যাচাই হয়, তারপর আপনাকে জিজ্ঞেস করা হয়:
+
+  "New update found for rozOS, install?"   Yes / No
+
+Yes updater খোলে (Install rozOS > Update this rozOS from an ISO file-এর মতোই):
+নতুন সিস্টেম চলমানটার পাশে কপি হয়,
+তারপর "Restart your PC"। এখনই আবার চালু করুন আর নতুন সংস্করণ চালু হয়। পরে আবার চালু করলে,
+পরেরবার rozOS চালু
+হওয়ার সময় নতুন সংস্করণ জায়গায় বসানো হয়।
+/home, আপনার সেটিং আর বসানো প্যাকেজ থাকে। কিছুই মোছা হয় না।
+No = পরের চালুর পরে আবার জিজ্ঞেস করা হয়।
+
+== আগের সংস্করণে ফেরা (Going back to the previous version, 0.39.6+) ==
+একটা হালনাগাদ চলমান সংস্করণটা রেখে দেয়: তার কার্নেল (boot মেনু পায় "rozOS previous version (X) -
+undo the
+update") আর তার সিস্টেম ফাইল (বদলানো আর সরানোগুলো যায় /.rozprevious-এ - শুধু শেষ সংস্করণ রাখা হয়;
+এর জন্য প্রায়
+এক সিস্টেমের মাপ খালি জায়গা লাগে, নইলে হালনাগাদ বলে এটা ফেরানো যাবে না)।
+নিজে নিজে: হালনাগাদের পরে rozOS তার চালুগুলো গোনে। rozOS এক মিনিট চলতে থাকলে হালনাগাদ ভালো। দুবার সেই পর্যন্ত
+না পৌঁছালে (crash, আটকে যাওয়া, power বোতাম), তৃতীয় চালু আগের সংস্করণ ফিরিয়ে আনে - ফাইল আর কার্নেল - আর
+আবার
+চালু করে। ডেস্কটপে তখন একটা জানালা তা বলে, আর সেই হালনাগাদ আর দেওয়া হয় না (নতুনতর একটা দেওয়া হবে)।
+হাতে:
+  rozupdate --rollback   (বা Settings > System > "Go back to the previous
+                         version") - জিজ্ঞেস করে, তারপর পরেরবার চালুর সময়
+                         rozOS ফিরে যায়
+  boot মেনু: "rozOS previous version" - যখন কার্নেলও চালু হয় না
+হালনাগাদের পরে কার্নেল KERNEL PANIC দিয়ে থামলে, পর্দা বলে আবার চালু করে "rozOS previous version"
+বাছতে। /home,
+আপনার সেটিং আর প্যাকেজ কখনো ছোঁয়া হয় না। হালনাগাদ বসানোর সময়, বা rozOS ফেরার সময় বিদ্যুৎ চলে গেলে, পরের
+চালু
+সেটা শেষ করে আর আগের সংস্করণ পুরো থাকে (0.39.9; আগে মাঝপথে থামা হালনাগাদ যে ফাইলগুলো ইতিমধ্যে বদলেছিল তাদের
+পুরোনো কপি হারাত)।
+0.39.6-এর পরের প্রথম হালনাগাদ পুরোনো সংস্করণ বসায়, তাই "আগের সংস্করণ রাখা" অংশটা শুরু হয় তার পরের
+হালনাগাদ থেকে।
+
+== কখন খোঁজে (When it looks) ==
+ডেস্কটপ চালুর ১ মিনিট পরে, তারপর প্রতি ৬ ঘণ্টায় (নেটওয়ার্ক বা নামানো ব্যর্থ হলে প্রতি ১৫ মিনিটে)। হালনাগাদ
+থাকলেই
+শুধু কিছু বলে। Start > System > Check for rozOS updates এখনই খোঁজে আর সবসময় উত্তর দেখায়
+("rozOS is up to
+date", বা ভুলটা)।
+
+== একটা টার্মিনালে (In a terminal) ==
+  `rozupdate --check`   এই সংস্করণ, সবচেয়ে নতুন সংস্করণ, চালু/বন্ধ, server
+  `rozupdate --now`     এখনই খোঁজা (জানালা)
+  `rozupdate --off`     স্বয়ংক্রিয় খোঁজা বন্ধ (`--on` আবার চালু করে)
+Settings > Startup apps-ও "rozOS updates" বন্ধ করতে পারে।
+
+== কীভাবে ঠিক করে (How it decides) ==
+প্রতিটা কার্নেলের একটা build নম্বর আছে (uname -v: "#25 gcc ...")। server-এর latest.txt
+সবচেয়ে নতুন ISO-র build
+নম্বর বলে; শুধু একটা বড় নম্বরই হালনাগাদ - পুরোনো বা একই ISO কখনো নিজে বসানো হয় না।
+ISO নামানো হয় /home/.cache/rozupdate-এ (থেমে যাওয়া নামানো যেখানে থেমেছিল সেখান থেকে চলে) আর তার
+sha256
+latest.txt-এর সাথে মিলতে হবে, তাই ভাঙা নামানো কখনো বসানো হয় না। rozOS ডিস্কে প্রায় ISO-র মাপের ২ গুণ
+খালি লাগে
+(নামানো + কপি)।
+
+== কোথায় চলে (Where it works) ==
+শুধু ডিস্কে বসানো rozOS-এ (Install rozOS: USB HDD, SSD, rozinstall দিয়ে বসানো pen drive)।
+ISO থেকে সরাসরি লেখা
+pen drive-এ (live) এটা শুধু একবার বলে যে নতুন ISO আছে - সেই ISO নিজে pen drive-এ লিখুন।
+
+== server (Server) ==
+/etc/rozupdate.conf:
+  url=https://github.com/lutfehabib23-pixel/rozos-packages/releases/download/os-update/latest.txt
+  auto=1
+ISO সবার জন্য খোলা (একটা GitHub release)। sha256 ভাঙা নামানো থেকে রক্ষা করে। ধাপ 39b:
+latest.txt-ও rozOS
+ডেভেলপারের গোপন চাবি দিয়ে স্বাক্ষরিত (latest.txt.sig, Ed25519), আর rozupdate-এ public চাবি
+বসানো - তাই কেউ সেই
+GitHub release বদলাতে পারলেও rozOS-কে তার ISO বসাতে পারে না (latest.txt-এ ISO-র sha256
+আছে)। rozOS-এর নিজের
+server-এ স্বাক্ষর ছাড়া বা ভুল স্বাক্ষরের হালনাগাদ দেখানো হয় না: "the update is not signed" /
+"does not match
+rozOS's key" (এইমাত্র প্রকাশিত হলে এক মিনিট পরে আবার দেখুন)। /etc/rozupdate.conf-এ অন্য
+url= এখনো চলে, একটা
+সতর্কবার্তাসহ - শুধু বিশ্বস্ত server ব্যবহার করুন। চাবি নিয়ে আরও: [[rozpkg]] (স্বাক্ষর)।
+
+== হালনাগাদ প্রকাশ (Publishing an update, rozOS ডেভেলপার, WSL-এ) ==
+একবার: `sudo apt install gh` আর `gh auth login`। তারপর, একটা build-এর পরে:
+  make CROSS= iso
+  make CROSS= publish-update NOTES="what is new"
+(বা `sh tools/publish-update.sh "what is new"`)। এটা latest.txt লেখে (সংস্করণ,
+build/rozos.elf থেকে build নম্বর,
+sha256, মাপ) আর rozos.iso আর latest.txt "os-update" release-এ upload করে।
+ধাপ 39b: এটা latest.txt-ও স্বাক্ষর করে (latest.txt.sig) ~/.rozos-keys/rozos-sign.key
+দিয়ে - একবার চাবি বানান
+`make CROSS= keygen` দিয়ে, তারপর rozOS আবার build করুন (public চাবি ISO-তে যায়)।
+আরও দেখুন: [[rozinstall]] (Update this rozOS from an ISO file), [[settings]]।
+
+== লেখার mode (Text mode, ধাপ 38m) ==
+পেছনের খোঁজা শুধু ডেস্কটপ চালু থাকলে চলে। লেখার mode-এ এটা চুপচাপ থামে (ডেস্কটপের সাথে আবার শুরু হয়) আর সেখানে
+কখনো প্রশ্ন দেখায় না - আগে এর জানালা মাউস ছাড়া পুরো পর্দা নিত আর বন্ধ করা যেত না। লেখার mode-এ থাকার সময়
+নামানো
+শেষ হলে, পরেরবার ডেস্কটপে আপনাকে জিজ্ঞেস করা হয়।
+#en-sha a0ad24ac6567e972c8f61c540d21196013123ee6474e0cfaa0b303d7c63a135c

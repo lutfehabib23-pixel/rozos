@@ -1,0 +1,167 @@
+# Bluetooth (ধাপ 35a - 35e)
+rozOS একটা USB Bluetooth adapter (dongle)-এর সাথে কথা বলে। ডিভাইস খোঁজা, জোড়া (pair) লাগানো,
+যুক্ত করা,
+Bluetooth স্পিকার বা হেডফোনে শব্দ বাজানো, ফোনে ফাইল পাঠানো আর ফোন থেকে আনা, আর Bluetooth কীবোর্ড আর
+মাউস
+ব্যবহার করা যায়।
+
+== কীবোর্ড আর মাউস (Keyboards and mice, ধাপ 35e) ==
+কীবোর্ড বা মাউসকে pairing mode-এ রাখুন (প্রায়ই: আলো জ্বলা-নেভা না করা পর্যন্ত তার Bluetooth বা
+Connect
+বোতাম চেপে রাখুন), তারপর `bt scan` আর `bt pair NAME`
+(বা Settings > Bluetooth-এ Search / Pair)।
+  কীবোর্ড: rozOS একটা সংখ্যা দেখায় - সেটা BLUETOOTH কীবোর্ডে টাইপ করে সেখানেই
+            Enter চাপুন। (পুরোনো কীবোর্ড: একটা ৪-অঙ্কের PIN, একইভাবে।)
+  মাউস:    কিছু টাইপ করতে হয় না।
+সাথে সাথে চলে, USB/PS2 কীবোর্ড আর মাউসের সাথে একসাথে। আবার চালুর পরে একটা কী চাপুন বা মাউস নাড়ান -
+নিজেই যুক্ত হয় (rozbtd চলতে হবে; এটা ডেস্কটপের সাথে চালু হয়)। Classic Bluetooth ডিভাইস এখন চলে;
+"শুধু
+BLE" কীবোর্ড/মাউস (Bluetooth Low Energy) পরে আসবে।
+ডিভাইস সহজ "boot" mode-এ চলে: সব সাধারণ কী, Shift/Ctrl/Alt/Win, F-কী, মাউসের তিনটা বোতাম আর
+চাকা;
+বাড়তি media কী এখনো ব্যবহার হয় না।
+ধাপ 37u: rozOS কীবোর্ডের নিজের বর্ণনা পড়ে (HID report map, SDP দিয়ে) আর media কী থাকলে সেটাকে
+"report"
+mode-এ বদলায়: Play/Pause, Stop, Next, Previous যায় rozmusic/rozplay-এ (স্পিকারের
+বোতামের মতো, নিচে),
+Volume up/down/Mute শব্দের মাত্রা বদলায়। Bluetooth কীবোর্ডের Caps Lock / Num Lock /
+Scroll Lock আলো এখন
+আসল অবস্থা মেনে চলে (আগে অন্ধকার থাকত)। media কী ছাড়া কীবোর্ড আগের মতো boot mode-এ থাকে।
+
+== ফোনে ফাইল পাঠানো আর আনা (Files to and from a phone, ধাপ 35d) ==
+ফোনটা একবার জোড়া লাগান: ফোনে Settings > Bluetooth খুলুন, এখানে `bt visible on` চালান (বা
+Settings >
+Bluetooth-এ "Visible to phones") আর ফোনে "rozOS" বাছুন - বা `bt scan` তারপর
+`bt pair PHONE`। ফোনে ৬-অঙ্কের
+কোড মেনে নিন।
+  ফোনে:        `bt send PHONE FILE`   (বা Settings-এ "Send file")
+                ফোন জিজ্ঞেস করে "accept?" - সেখানে হ্যাঁ বলুন।
+  ফোন থেকে:    Share > Bluetooth > rozOS। ফাইলটা নামে
+                /home/Downloads/Bluetooth-এ (একই নাম; আগে থেকে থাকলে
+                "name (2)") আর প্যানেল কয়েক মিনিট "BT: name" দেখায় -
+                ফোল্ডার খুলতে ক্লিক করুন।
+শুধু জোড়া লাগানো ফোন rozOS-এ ফাইল পাঠাতে পারে। পাঠানো RFCOMM দিয়ে OBEX Object Push ব্যবহার করে - প্রায়
+৫০-১৫০ KB/s, ছবি আর নথির জন্য যথেষ্ট।
+
+== Bluetooth স্পিকারে শব্দ (Sound on a Bluetooth speaker, ধাপ 35c) ==
+স্পিকারটা একবার জোড়া লাগান (`bt pair jbl`)। তারপর যুক্ত করলে (`bt connect jbl`, বা স্পিকার নিজে
+চালু হলে)
+সব শব্দ সেখানে যায় - play, rozplay, rozmusic, খেলা, ব্রাউজার: /dev/dsp ব্যবহার করা সবকিছু।
+মাত্রা হলো
+সাধারণ মাত্রা (tray-এর স্পিকার, `volume`)।
+  `bt audio NAME`       এখনই এই স্পিকারে শব্দ পাঠানো
+  `bt audio off`        শব্দ এই কম্পিউটারে ফেরানো (যুক্ত থাকে)
+  Settings > Bluetooth  "Play sound" / "Stop sound"
+codec হলো SBC (44.1 kHz stereo, উঁচু মান); স্পিকার ছবির প্রায় ০.২ সেকেন্ড পরে বাজায় - rozplay
+এটা জানে
+আর ঠোঁট সময়মতো রাখে। স্পিকার দূরে বা দেয়ালের পেছনে থাকলে শব্দ ভাঙে: dongle-এর কাছে রাখুন (একটা USB
+এক্সটেনশন তার সাহায্য করে)।
+rozbtd থেমে গেলে ৩ সেকেন্ড পরে শব্দ এই কম্পিউটারে ফেরে।
+
+স্পিকার বা হেডফোনের বোতাম (AVRCP, ধাপ 37p): volume up / down আর mute সাধারণ মাত্রা বদলায়;
+play, pause,
+stop, next আর previous যায় rozmusic আর rozplay-এ (সবচেয়ে নতুন কমান্ড
+/tmp/.rozmedia-তে "NUMBER
+COMMAND" হিসেবে)। শব্দ শুরু হলে স্পিকার নিজেই বোতামগুলো যুক্ত করে; log বলে "AVRCP: buttons of
+..."।
+
+স্পিকারে মাত্রা (AVRCP absolute volume, ধাপ 38y): নতুন স্পিকার আর হেডফোন (JBL, Sony, ...)
+নিজেরাই জোর
+বসায়। বোতাম যুক্ত হলে rozOS জিজ্ঞেস করে; স্পিকার পারলে তখন
+  - শব্দ পুরো জোরে তার কাছে যায় আর স্পিকার নিজে কমায়
+    (আগে rozOS-এ কমানোর চেয়ে ভালো মান)
+  - স্পিকার rozOS-এর মাত্রায় শুরু করে; `volume 40`, Settings বা taskbar
+    স্পিকারের নিজের মাত্রা বদলায়
+  - স্পিকারের + / - বোতাম rozOS-এর মাত্রাও সরায়
+`bt status` বলে "Volume: the speaker follows rozOS"; log বলে "AVRCP: absolute
+volume on"। পুরোনো স্পিকার
+আগের মতো চলে (rozOS নিজে শব্দ কমায়)।
+
+== ফোনের ইন্টারনেট (The phone's internet, PAN, ধাপ 37s) ==
+ফোনে "Bluetooth tethering" চালু করুন (Android: Settings > Hotspot & tethering),
+একবার জোড়া লাগান, তারপর:
+  `bt pan PHONE`        ফোনের ইন্টারনেট ব্যবহার (rozOS = PANU, ফোন = NAP);
+                        কার্নেলের bnep0 নিজেই DHCP দিয়ে ঠিকানা পায়
+                        (`ifconfig bnep0`, `ping`)
+  `bt pan`              অবস্থা (frame আসা/যাওয়া)
+  `bt pan off`          থামানো
+ঠিকানাসহ তারের LAN বা WiFi স্বাভাবিক বাইরে যাওয়ার পথ থাকে; bnep0 ব্যবহার হয় যখন এটাই একমাত্র। frame
+হলো
+L2CAP PSM 15 দিয়ে BNEP (কার্নেলের দিক /dev/bnep0, wlan0-এর মতো)। গতি: কয়েকশো KB/s।
+
+== adapter (The adapter) ==
+dongle লাগান। `lsusb` এটা "bluetooth" হিসেবে দেখায়, প্যানেল ঘড়ির পাশে একটা Bluetooth চিহ্ন দেখায়,
+আর
+কার্নেল /dev/hci0 বানায়।
+একবারে একটা adapter ব্যবহার হয়। firmware লাগে না এমন adapter এখন চলে (CSR 0a12:0001 -
+সস্তা CSR নকলও -,
+Broadcom, বেশিরভাগ অন্যগুলো); Realtek আর Intel adapter-এ firmware ফাইল লাগে - পরে।
+
+== Settings > Bluetooth ==
+প্যানেলের Bluetooth চিহ্নে ক্লিক করুন (বা Settings > Bluetooth):
+  Search for devices     ১০ সেকেন্ড; অন্য ডিভাইসকে pairing mode-এ রাখুন
+  Pair / Connect / Disconnect / Forget / Services   বাছাই করা ডিভাইসের জন্য
+  Visible to phones      ৩ মিনিট অন্য ডিভাইস এই কম্পিউটারকে "rozOS" হিসেবে
+                         খুঁজে পায় আর জোড়া লাগাতে পারে
+
+== bt কমান্ড (The bt command) ==
+  `bt`  বা  `bt info`   adapter: ঠিকানা, Bluetooth সংস্করণ, চিপের নির্মাতা,
+                        Classic আর BLE (Low Energy) সমর্থন
+  `bt scan [SECONDS]`   কাছের ডিভাইস খোঁজা (না দিলে ১০ সেকেন্ড): ঠিকানা,
+                        Classic বা BLE, signal (RSSI, বেশি = কাছে), ধরন
+                        (ফোন, স্পিকার, হেডফোন, কীবোর্ড, মাউস ...) আর নাম
+  `bt devices`          জোড়া লাগানো আর পাওয়া ডিভাইস
+  `bt pair NAME [PIN]`  জোড়া লাগানো। NAME হলো ঠিকানা বা নামের একটা অংশ
+                        (`bt pair jbl`)। বেশিরভাগ ডিভাইসে PIN লাগে না; ডিভাইস
+                        ৬-অঙ্কের কোড দেখালে সেখানে মেনে নিন। PIN চাওয়া পুরোনো
+                        ডিভাইস 0000 পায়, যদি না আপনি একটা দেন।
+  `bt connect NAME`     জোড়া লাগানো ডিভাইস যুক্ত করা
+  `bt disconnect NAME`  সংযোগ শেষ করা
+  `bt remove NAME`      জোড়া লাগানো ডিভাইস ভুলে যাওয়া
+  `bt services NAME`    ডিভাইস কী করতে পারে (শব্দ, hands-free, ফাইল
+                        পাঠানো ...)
+  `bt audio NAME|off`   Bluetooth স্পিকারে শব্দ / ফেরানো (ওপরে দেখুন)
+  `bt send NAME FILE`   একটা ফাইল পাঠানো (ওপরে দেখুন)
+  `bt raw NAME RATE FILE`  একটা ফাইলের বাইট ডিভাইসের serial port-এ পাঠানো
+                        (SPP), সেকেন্ডে RATE বাইট - [[print]] ব্যবহার করে
+  `bt pair KEYBOARD`    কীবোর্ড/মাউস জোড়া লাগানো (ওপরে দেখুন)
+  `bt visible on|off`   ফোনকে এই কম্পিউটার খুঁজতে দেওয়া (৩ মিনিট)
+  `bt status`           adapter আর সংযোগগুলো
+  `bt log`, `bt stop`   log কোথায়; service থামানো
+আগে অন্য ডিভাইসকে pairing mode-এ রাখুন (দেখা যায় এমন) - ফোন শুধু তাদের Bluetooth সেটিংয়ের পাতা খোলা
+থাকলেই দেখায়।
+
+জোড়া লাগানো ডিভাইস রাখা হয় /etc/bluetooth/devices.conf-এ (তাদের চাবিসহ - কাউকে দেবেন না)। নিজে চালু
+হওয়া
+জোড়া লাগানো ডিভাইস (একটা স্পিকার) নিজেই rozOS-এ যুক্ত হতে পারে।
+
+== service (The service) ==
+`rozbtd` adapter-এর মালিক; `bt` আর Settings এর সাথে কথা বলে। এটা ডেস্কটপের সাথে চালু হয়, বা
+প্রথমবার
+`bt` চালালে নিজেই। এটা dongle-এর অপেক্ষা করে, তাই পরে লাগাতে পারেন।
+
+== log (The logs) ==
+প্রতিটা packet যায় /var/log/bt.btsnoop-এ (শেষে যোগ হয়; ৪ MiB-এ পুরোনোটা হয় bt.btsnoop.1)।
+Windows-এ কপি
+করে Wireshark দিয়ে খুলুন; কিছু কাজ না করলে পাঠান। service যা করেছে তা লেখে
+/var/log/rozbtd.log-এ।
+`kmon usbstat` adapter-এর গণক দেখায়।
+
+== প্রোগ্রামারদের জন্য (For programmers) ==
+/dev/hci0 HCI packet বহন করে, শুরুতে H4 ধরনের বাইট:
+  write 0x01 + কমান্ড (opcode, দৈর্ঘ্য, parameter)
+  write 0x02 + ACL ডেটা (handle, দৈর্ঘ্য, ডেটা)
+  read  প্রতি read()-এ একটা packet: 0x04 + ঘটনা, বা 0x02 + ACL ডেটা
+অপেক্ষার জন্য poll() ব্যবহার করুন; read()-এর ৪ KiB বাফার লাগে।
+/dev/btaudio (ধাপ 35c): /dev/dsp-এর শব্দ নিতে rozbtd লেখে "on RATE DELAYMS" আর ফেরাতে
+"off"; read() RATE-এ
+১৬-বিট stereo frame দেয় (0 বাইট = কিছু অপেক্ষায় নেই)।
+/dev/bnep0 (ধাপ 37s): /dev/wlan0-এর মতো - write 'U'+MAC = link up, 'F'+ethernet
+frame = পাওয়া, 'D' = link
+down; read = পাঠানোর একটা frame।
+/dev/btinput (ধাপ 35e): rozbtd লেখে 'K' + ৮-বাইটের boot কীবোর্ড report, 'M' + বোতাম, dx,
+dy (int16 LE),
+চাকা; 'T' = key repeat-এর tick, 'R' = সব ছাড়া। rozbtd চললে বদলে তার সাথে কথা বলুন (Unix
+socket
+/tmp/.rozbtd, প্রতি লাইনে একটা কমান্ড; userland/net/btproto.h দেখুন)। [[usb]] দেখুন।
+#en-sha 397cfb308bdbb9809c31aa4d9fae28ba647b68db59b93de3edc3264f07f5fa3d

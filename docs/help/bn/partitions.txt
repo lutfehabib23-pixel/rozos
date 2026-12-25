@@ -1,0 +1,24 @@
+# partition (Partitions)
+ডিস্ক (rozos-disk.img, ৫১২ MiB - বেশির জন্য [[qemu|make disk-grow]]) একটা GPT
+partition table
+ব্যবহার করে:
+  /dev/sda1  64 MiB   FAT32  "rozOS boot"  -> /boot  (কার্নেল, মেনু)
+  /dev/sda2  190 MiB  ext2   "rozOS root"  -> /      (বাকি সবকিছু)
+  /dev/sda3  1 MiB    -      "BIOS boot"   Limine-এর BIOS কোড
+rozOS GPT আর পুরোনো MBR table পড়ে; প্রতিটা partition /dev/sda2-এর মতো একটা ডিভাইস। এরা
+ডিস্কের cache ভাগ করে, তাই /dev/sda আর /dev/sda2 সবসময় মেলে।
+
+== খুঁটিনাটি দেখা (See the details) ==
+  `kmon` তারপর `disks`    প্রতিটা ডিস্ক, partition আর ফাইল সিস্টেম: ধরন, label,
+                         UUID, মাপ, খালি জায়গা, block/cluster-এর মাপ, inode,
+                         mount-এর গোনা, সময় ...
+  `kmon` তারপর `df`       প্রতিটা mount করা ফাইল সিস্টেমের জায়গা
+
+== PC-তে (On the PC) ==
+  `make disk`          একটা নতুন ডিস্ক (শুধু rozos-disk.img না থাকলে)
+  `make disk-migrate`  একটা পুরোনো ডিস্ককে (partition ছাড়া ext2, ধাপ 11a পর্যন্ত) এই সাজে
+                       বদলানো; সব ফাইল থাকে; পুরোনো image রাখা হয়
+                       rozos-disk.img.old-ext2 হিসেবে (দরকার হলে disk-update নিজেই এটা করে)
+  `make disk-check`    দুটো ফাইল সিস্টেমই যাচাই (QEMU থামানো অবস্থায়)
+লাগে: sudo apt install gdisk dosfstools mtools।  [[fat]], [[disks]] দেখুন।
+#en-sha 61b36889821971675db329103a3b036c95f25447ef64487da383d9962bd240ba

@@ -1,0 +1,30 @@
+# http-get - একটা ওয়েব পাতা নামানো
+  `http-get http://example.com/`          পাতাটা ছাপা
+  `http-get https://example.com/`         একই, [[tls]] দিয়ে
+  `http-get -h http://example.com/`       শুধু উত্তরের header
+  `http-get -o page.html http://host/x`   পাতা একটা ফাইলে রাখা
+  `http-get http://10.0.2.2:8000/file`    অন্য একটা port
+  `http-get -q URL`    চুপচাপ: শুধু body (header নয়, সারাংশ নয়)
+  `http-get -q -v URL` চুপচাপ, কিন্তু সংযোগ আর redirect তবুও দেখানো
+  `http-get -n URL`    redirect না মানা (301/302 দেখানো)
+0.30.2 থেকে (TLS 1.3):
+  `http-get -d 'a=1&b=2' URL`             form-এর ডেটা POST
+  `http-get -d @file.json -t application/json URL`   একটা ফাইল POST
+  `http-get -X PUT -d @f URL`  `-X DELETE URL`  `-X HEAD URL`
+  `http-get -H 'Authorization: Bearer XYZ' URL`   বাড়তি header (আরও চাইলে আবার -H)
+  `http-get -c /home/cookies.txt URL`     cookie: আগে পড়া, পরে রাখা
+  `http-get -z -o page.html URL`          gzip চাওয়া আর খোলা
+  `http-get -V`                           কোন TLS লাইব্রেরি (Mbed TLS 3.6)
+সারাংশ TLS-এর সংস্করণ দেখায়: "... bytes in 840 ms, TLSv1.3"।
+
+এটা [[rozhttp]] দিয়ে একটা HTTP/1.1 GET পাঠায়: "connecting to ...", redirect আর
+header পর্দায় যায়
+(stderr), body আউটপুটে। redirect (Location:) ৫ বার পর্যন্ত মানা হয়, chunked উত্তর খোলা
+হয়। -o-তে
+নামানোর সময় একটা KiB-এর গণক চলে। শেষে মাপ আর লাগা সময় ছাপে; -h দিলে বদলে অবস্থা ছাপে। 2xx নয়
+এমন উত্তর (যেমন 404) body ছাপে আর একটা ভুল দিয়ে শেষ হয়।
+
+পরামর্শ: PC-তে একটা ফোল্ডারে `python3 -m http.server 8000` চালালে rozOS থেকে
+http://10.0.2.2:8000/ হিসেবে পৌঁছানো যায়।
+[[network]]-এ ফেরা।
+#en-sha d7c9a84f193507f6b860b89aa817ff909ab5380b56c237ea3bd52520769b98c6

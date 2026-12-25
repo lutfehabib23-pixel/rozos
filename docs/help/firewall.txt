@@ -1,4 +1,4 @@
-firewall - incoming connections blocked by default (0.40.1)
+# firewall - incoming connections blocked by default (0.40.1)
 
 rozOS blocks NEW connections that come from outside. What you start
 yourself (web pages, rozpkg, updates, DNS, the time server) and the

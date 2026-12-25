@@ -1,0 +1,19 @@
+# mount, umount - ডিস্ক (ধাপ 15a)
+  `mount`                          কোথায় কী mount করা
+  `mount /dev/nvmea /mnt/nvme`     একটা ডিস্ক বা partition জোড়া (ext2, FAT, exFAT বা
+                                   NTFS নিজেই চেনে; ফোল্ডার বানানো হয়)
+  `mount -t fat /dev/X /mnt/x`     ধরন বলে দেওয়া (ext2, fat, exfat, ntfs, tmpfs)
+  `umount /mnt/nvme`               খোলা - আগে সবকিছু লেখা হয়
+সেখানে কোনো ফাইল খোলা থাকলে, কোনো প্রোগ্রামের জানালা সেটা দেখালে, বা ভেতরে আরেকটা ডিস্ক mount
+করা থাকলে umount বলে "busy"; সেটা বন্ধ করে আবার চেষ্টা করুন।
+ডিস্ক: `ls /dev` - sda (SATA), nvmea (NVMe SSD) আর তাদের partition sda1, nvmea1
+...
+([[disks]])। [[filemanager|Files]] জানালার বাঁয়ে "Disks /mnt" আছে।
+QEMU-তে চেষ্টা করুন: `make run NVME=1` একটা README-সহ ছোট NVMe SSD যোগ করে।
+USB পেন ড্রাইভ (ধাপ 15b) নিজে থেকেই /mnt/usb-এ mount হয় ([[usb]])।
+সুরক্ষিত ডিস্ক (আসল কম্পিউটারের অন্য ডিস্ক, [[disks]]) শুধু-পড়া হিসেবে mount হয়।
+C-তে: #include <sys/mount.h>  mount(src, dir, "auto", 0, NULL); umount(dir)
+
+ধাপ 37y: যে ফোল্ডারে আগে থেকেই একটা ড্রাইভ mount করা, তার ওপরে দ্বিতীয়টা বসানো যায় না (mount
+বলে "device or resource busy"); আগে সেটা umount করুন।
+#en-sha 27657afb573ea29a73244adb9e456b4291b05dcd9884809b17aac6180b3f286d

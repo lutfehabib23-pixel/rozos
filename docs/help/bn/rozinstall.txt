@@ -1,0 +1,135 @@
+# rozinstall - পুরো একটা ডিস্কে rozOS বসানো (put rozOS on a whole disk)
+rozOS-কে তার নিজের একটা ডিস্কে বসায় - একটা বাইরের USB hard disk, বা দ্বিতীয় একটা SSD - যাতে সেখান
+থেকে সাধারণ
+কম্পিউটারের মতো চালু হয় আর সব রাখে। Start > System > Install rozOS (একটা জানালা, 0.31.1), বা
+একটা টার্মিনালে:
+`rozinstall` (প্রশ্ন করে; যা টাইপ করেন তা দেখায়)।
+সবচেয়ে ভালো: ISO pen drive থেকে rozOS চালু করুন, তারপর installer চালান।
+
+== জানালা (The window, Install rozOS) ==
+1 ডিস্ক বাছা (তালিকা বলে কোনো ডিস্ক কেন ব্যবহার করা যায় না)  2 Upgrade বা নতুন করে বসানো, আর rozOS
+root-এর মাপ
+(slider)  3 সতর্কবার্তা: ডিস্কের নাম টাইপ করুন (বা upgrade)  4 অগ্রগতি  5 Restart now। নিচে
+এটা টার্মিনালের installer
+চালায়, তাই দুটো হুবহু একই করে।
+ধাপ 36g: ধাপ 4 পুরো কাজের জন্য একটাই দাগ দেখায় (0-100 %, নতুন ধাপ শুরু হলে কখনো পিছিয়ে যায় না), %
+সংখ্যা, এখন কী
+হচ্ছে ("312 of 1480 MiB, 2210 files", "45 MiB left to write"), এখন পর্যন্ত সময়, আর
+একটা ধাপের নিজের % না থাকলে
+(format করা) একটা ছোট নড়াচড়া করা ফিতা।
+শেষ ধাপেরও (সবকিছু ডিস্কে লেখা) নিজের % আছে।
+
+== কী জিজ্ঞেস করে (What it asks, টার্মিনাল) ==
+1. কোন ডিস্ক (USB ডিস্ক চিহ্নিত; rozOS যে ডিস্ক থেকে চলছে সেটা প্রত্যাখ্যাত)।
+2. ডিস্কে আগে থেকে rozOS থাকলে: Upgrade, বা মুছে নতুন করে বসানো।
+3. নতুন করে বসানো: ডিস্কের নাম টাইপ করুন (যেমন sdb) - এর সবকিছু মোছা হয়।
+   Upgrade: upgrade টাইপ করুন।
+তারপর এটা partition করে, format করে, কপি করে (কয়েক মিনিট) আর Done বলে।
+আবার চালু করুন, boot মেনুর কী চাপুন (Gigabyte আর বেশিরভাগ board-এ F12) আর ডিস্কটা বাছুন (UEFI
+entry)।
+ধাপ 36g: BIOS (legacy/CSM) কম্পিউটারও এটা চালু করতে পারে: Limine-এর boot কোড ডিস্কের MBR আর
+একটা ছোট "BIOS boot"
+partition-এ যায়, আর limine-bios.sys boot partition-এ (/bin/limine, Limine-এর
+নিজের installer, এটা করে)। ডিস্কের প্রথম
+MiB খালি থাকলে একটা Upgrade "BIOS boot" partition যোগ করে (প্রতিটা rozinstall ডিস্কে থাকে); না
+থাকলে, বা ব্যর্থ হলে,
+ডিস্ক তবুও UEFI দিয়ে চালু হয় - installer তা বলে।
+
+== কী কোথায় যায় (What goes where, নতুন করে বসানো) ==
+  sdX1 "rozOS boot"  FAT32  256 MiB   Limine (EFI/BOOT/BOOTX64.EFI), factory
+                     কার্নেল, উদ্ধারের সিস্টেম, মেনু -> /boot
+  sdX2 "rozOS root"  ext2   100 GiB   rozOS নিজে -> /
+  sdX3 "rozOS data"  exFAT  বাকিটা   আপনার ফাইল; Windows-ও এটা পড়ে আর
+                     লেখে (rozOS-এ /mnt-এর নিচে, [[disks]] দেখুন)
+  sdX4 "BIOS boot"   -      1007 KiB  Limine-এর BIOS কোড, sector 34-2047
+                     (data অংশ না থাকলে sdX3; file system নেই)
+ছোট ডিস্ক (~101 GiB-এর কম) data অংশ পায় না: root বাকিটা নেয়।
+`rozinstall --root-mib 20000` root ছোট করে (যেমন 20 GB)।
+প্রতিটা বসানো নিজের ডিস্ক id পায় (GPT disk GUID)। rozOS যে ডিস্ক থেকে চালু হয়েছে সেই ডিস্কেরই root চালু
+করে, তাই
+একসাথে লাগানো দুটো rozOS ডিস্ক মিশে যায় না।
+
+== Upgrade ==
+নতুন rozOS ISO চালু করুন, rozinstall চালান, ডিস্ক বাছুন, 1) Upgrade।
+নতুন সিস্টেম ফাইল লেখা হয়; /home আর আপনার সেটিং (/etc/rozos.conf, rozpkg.conf, hosts,
+resolv.conf, passwd, group,
+console-font) থাকে, আর [[rozpkg]]-এর প্যাকেজ সরানো হয় না। boot মেনু নতুন factory কার্নেলে ফেরে;
+আপনার নিজের কার্নেল
+/boot/kernels-এ থাকে - `kinstall -m` সেগুলো মেনুতে ফেরায়। Upgrade-এ ISO-কে তার সাধারণ entry
+(persistence) দিয়ে চালু
+করতে হয়, "live" নয়: নইলে rozOS ডিস্ক থেকেই চালু হতে পারে, আর installer চলমান ডিস্ক বদলাতে
+অস্বীকার করে।
+
+== পুরোনো সিস্টেম ফাইল সরানো হয় (Old system files are removed, ধাপ 36n) ==
+প্রতিটা rozOS তার নিজের ফাইলের একটা তালিকা রাখে: /usr/share/rozinstall/files.list।
+একটা Upgrade, ISO ফাইল থেকে হালনাগাদ, বা persistence-সহ চালু হওয়া নতুন ISO-র পরে, প্রথম চালু
+পুরোনো তালিকা নতুনটার সাথে
+মেলায় আর যে সিস্টেম ফাইল নতুন সংস্করণে আর নেই সেগুলো মোছে (আর
+/usr/share/rozinstall/obsolete.list-এর গুলো)। পর্দা বলে
+"init: removed N old system files..."। কখনো মোছা হয় না: /home, আপনার সেটিং (ওপরের তালিকা),
+/var-এর যেকোনো কিছু,
+[[rozpkg]] প্যাকেজের ফাইল, ফোল্ডার।
+
+== সিস্টেম কোথা থেকে আসে (Where the system comes from) ==
+ISO থেকে: ISO-র সিস্টেমের হুবহু কপি। ডিস্ক থেকে চলা একটা rozOS থেকে: এই চলমান rozOS-এর কপি (/dev
+/tmp /mnt /boot
+ছাড়া) - /home আর বসানো প্যাকেজসহ।
+
+== বসানোর পরে (After installing) ==
+  [[kinstall]] চলে (rozOS-এর ভেতরে কার্নেল build, ৩টা রাখা, factory
+  সবসময় থাকে); যা রাখেন সব থাকে; Windows ডিস্ক ছোঁয়া হয় না (আপনি
+  লেখার অনুমতি না দিলে rozOS-এ শুধু-পড়া থাকে)।
+  মেনু দিয়ে বন্ধ করুন: লেখা ~২ সেকেন্ড পরে ডিস্কে পৌঁছায়।
+  `rozinstall -l` ডিস্কগুলোর তালিকা দেয়।
+প্রশ্ন ছাড়া (script):
+  rozinstall --disk sdb --fresh --confirm sdb [--root-mib N] [--machine]
+  rozinstall --disk sdb --upgrade --confirm upgrade
+--confirm হতে হবে ডিস্কের নাম (নতুন) বা upgrade, নইলে কিছুই বদলায় না।
+
+== ডিস্ক আবার খালি করা (Making the disk empty again, Windows) ==
+Rufus USB hard disk লুকায়: "List USB Hard Drives"-এ টিক দিন ("Show advanced drive
+properties"-এ, বা Rufus-এ Alt+F
+চাপুন)। বা Windows Disk Management: partition মুছুন, একটা নতুন বানান (exFAT/NTFS;
+Windows নিজে 32 GB-এর বড় FAT32 বানাতে
+পারে না - Rufus পারে: Non bootable, FAT32)। আবার rozOS বসাতে এর কোনোটাই লাগে না: installer
+নিজেই ডিস্ক মোছে (নতুন করে
+বসানো)।
+
+== একটা ISO ফাইল থেকে হালনাগাদ - pen drive ছাড়া (Update from an ISO file - no pen drive, ধাপ 36m) ==
+নতুন rozos.iso rozOS data partition-এ রাখুন (Windows-এ এটা "rozOS data" ড্রাইভ, যেমন
+G:), বা /home-এর নিচে যেকোনো
+জায়গায়। তারপর rozOS-এ: Install rozOS > "Update this rozOS from an ISO file..." -
+তালিকা সেখানকার .iso ফাইল দেখায় (সবচেয়ে
+নতুন আগে; অন্যগুলোর জন্য Browse...), ISO যাচাই হয় (এতে boot/initrd.tar আর
+boot/rozos.elf থাকতে হবে) আর তার সংস্করণ
+দেখানো হয়।
+  ধাপ 1 (এখন): নতুন সিস্টেম চলমানটার পাশে /.rozupgrade-এ কপি হয়, আর
+    boot partition নতুন factory কার্নেল, উদ্ধারের সিস্টেম আর Limine পায়।
+    rozOS root-এ সিস্টেমের মাপ + 256 MiB খালি লাগে।
+  ধাপ 2 (Restart now): অন্য কিছু চলার আগে init নতুন ফাইল জায়গায় বসায়
+    (Upgrade-এর একই নিয়ম: /home আর আপনার সেটিং থাকে, প্যাকেজ থাকে),
+    তারপর নতুন সংস্করণ চালু হয়। ধাপ 2-এ বিদ্যুৎ গেলে বাকিটা পরের চালুতে
+    হয়; অর্ধেক কপি হওয়া ধাপ 1 কখনো ব্যবহার হয় না।
+একটা টার্মিনালে:  rozinstall --iso FILE --self --confirm upgrade
+একটা ISO যাচাই:   rozinstall --iso-info FILE
+ISO ফাইল থেকে সিস্টেমসহ অন্য একটা ডিস্ক: ধাপ 2-এ জানালার "Use an ISO file...", বা  rozinstall
+--iso FILE --disk sdb
+--fresh|--upgrade ...
+খেয়াল করুন: এর জন্য ডিস্কে rozOS 0.36.12 বা নতুনতর লাগে (তার init ধাপ 2 করে) - প্রথমবার একবার
+পুরোনো পথে upgrade করুন।
+ধাপ 39g (0.39.6): চলমান সংস্করণ ফেরার জন্য রাখা হয় - boot partition পায়
+rozos-previous.elf + initrd-previous.tar আর
+একটা "rozOS previous version" মেনু entry, আর ধাপ 2 বদলানো ফাইল মোছার বদলে
+/.rozprevious-এ সরায়। এর জন্য প্রায় সিস্টেমের
+মাপের দ্বিগুণ + 256 MiB খালি লাগে; কম থাকলে হালনাগাদ তবুও চলে কিন্তু ফেরানো যায় না (তা বলে)।
+[[rozupdate]] দেখুন।
+
+ধাপ 38e: rozupdate এটা নিজেই করে - নতুন ISO নামায় আর জিজ্ঞেস করে "New update found for
+rozOS, install?" (help
+rozupdate)।
+
+== জানালায় অগ্রগতি (Progress in the window, ধাপ 36m) ==
+আসল PC-তে দাগ নড়ত না: জানালা installer-এর পরের লাইনের অপেক্ষা করত আর আঁকতে পারত না। ঠিক হয়েছে -
+এখন কপি চলার সময়
+আঁকে।
+#en-sha 6c7fa07075ea86d47ed71b8254a1328a1befade146d8feeca03f83436e8c80e6

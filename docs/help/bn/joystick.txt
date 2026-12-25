@@ -1,0 +1,39 @@
+# joystick - গেমপ্যাড আর জয়স্টিক (0.40.3)
+
+সাধারণ HID বলা USB গেমপ্যাড চলে: USB তারে PlayStation DualShock 4 আর DualSense,
+Logitech
+F310/F710 আর "D" mode-এ 8BitDo প্যাড, আর বেশিরভাগ সস্তা "USB gamepad" / arcade stick।
+লাগিয়ে
+খেলুন: কার্নেল নিজেই stick, বোতাম আর D-pad খুঁজে নেয়।
+এখনো নয়: Xbox 360/One/Series controller (এরা Microsoft-এর নিজের "XInput" protocol
+ব্যবহার করে),
+Bluetooth গেমপ্যাড, কাঁপুনি (rumble) আর আলো।
+
+== চেষ্টা করুন (Try it) ==
+  `jstest`            লাগানো প্যাডগুলো, তারপর প্রথমটার সরাসরি অক্ষ আর বোতাম
+                      (Ctrl+C থামায়); `jstest 1` = /dev/js1
+  `sdlgamepad`        একই, SDL দিয়ে (sdl3 প্যাকেজ 3.4.8-4+): ছাপে
+                      "button a down", "axis leftx ..."
+  kmon `joy`          কার্নেল কী দেখে (অক্ষ, বোতাম, hat)
+  kmon `joytest on`   /dev/js0-কে একটা পরীক্ষার প্যাড বানায় - তার stick নিজেই
+                      নড়ে আর বোতাম 1 জ্বলে-নেভে - প্যাড ছাড়া খেলা চেষ্টা
+                      করতে; `joytest off` সরায়
+dmesg বলে যেমন "[usb] port 3: USB gamepad "Wireless Controller" (full speed) ->
+/dev/js0"।
+
+== প্রোগ্রামে (In programs) ==
+SDL3/SDL2 খেলায় বিশেষ কিছু লাগে না: SDL_OpenGamepad (SDL2: SDL_GameControllerOpen),
+SDL_EVENT_GAMEPAD_BUTTON_DOWN ... SDL-এর তালিকা যে প্যাড চেনে না সেগুলো চেনা "DirectInput"
+বোতামের ক্রম পায়:
+1 = X (বাঁ), 2 = A (নিচ), 3 = B (ডান), 4 = Y (ওপর), 5/6 = LB/RB, 7/8 = LT/RT, 9 =
+Back,
+10 = Start, 11/12 = stick চাপা, 13 = Guide; বাঁ stick X/Y, ডান stick Z/Rz (বা
+Rx/Ry), D-pad =
+hat।
+SDL ছাড়া: <sys/joystick.h>-এর struct rozos_js_state-এ offset 0 থেকে (pread)
+/dev/jsN পড়ুন -
+অক্ষ -32768..32767, বোতামের একটা বিট mask, hat-গুলো আর একটা "pressed" mask যা দুই পড়ার মাঝের
+খুব
+দ্রুত চাপাও রাখে।
+একসাথে ৪টা প্যাড পর্যন্ত (/dev/js0..3)। [[sdl]], [[usb]], [[kmon]]-ও দেখুন।
+#en-sha f9aa11fe12fab4eafeed67f8da04aa05812e5730956fb9664c72e154016b5d55

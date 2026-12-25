@@ -1,4 +1,4 @@
-joystick - gamepads and joysticks (0.40.3)
+# joystick - gamepads and joysticks (0.40.3)
 
 USB gamepads that speak plain HID work: PlayStation DualShock 4 and
 DualSense by USB cable, Logitech F310/F710 and 8BitDo pads in "D" mode,

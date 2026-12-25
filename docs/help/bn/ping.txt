@@ -1,0 +1,27 @@
+# ping - একটা কম্পিউটার কি উত্তর দিচ্ছে?
+  `ping host`          ৪ বার চেষ্টা, সেকেন্ডে একবার
+  `ping -c 10 host`    ১০ বার চেষ্টা
+  `ping -6 host`, `ping6 host`   IPv6 দিয়ে (ধাপ 37q); `ping -4` শুধু IPv4
+host হতে পারে একটা ঠিকানা (`ping 10.0.2.2`) বা একটা নাম (`ping google.com`)।
+
+প্রতিটা উত্তর তার মাপ, পাঠানোকারী, "time to live" আর আসা-যাওয়ার সময় দেখায়; শেষে packet হারানোসহ
+একটা সারাংশ।
+"Request timeout" মানে ১ সেকেন্ডে উত্তর আসেনি; "unknown host" মানে নামটা খুঁজে পাওয়া যায়নি
+([[nslookup]] দেখুন)।
+
+ping একটা কাঁচা ICMP socket ব্যবহার করে: একটা ICMP echo request পাঠিয়ে একই id আর ক্রম
+নম্বরের echo
+reply-র অপেক্ষা করে।
+IPv6 (ধাপ 37q): ':'-সহ ঠিকানা (`ping ::1`, `ping fe80::1%eth0`) বা শুধু IPv6 ঠিকানাওয়ালা
+নাম নিজেই
+ICMPv6 ব্যবহার করে। IPv6 উত্তরে "ttl" দেখায় না।
+খেয়াল: QEMU-তে ইন্টারনেটে ping চলে শুধু আপনার PC অনুমতি দিলে।
+WSL/Linux-এ PC-কে সাধারণ ব্যবহারকারীকে ICMP socket খুলতে দিতে হয়, নইলে প্রতিটা ping বলে
+"Request
+timeout"। PC-তে চালান (rozOS-এ নয়):
+  `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`
+আবার চালুর পরেও রাখতে PC-র একটা ফাইলে এই লাইন দিন:
+  /etc/sysctl.d/99-ping.conf:  net.ipv4.ping_group_range = 0 2147483647
+TCP (http-get, https) এটা ছাড়াই চলে।
+[[network]]-এ ফেরা।
+#en-sha 6f571fdd7a8ae258e520451986d51fb8df3c20fa7d346bad8fdca70b40259a3d

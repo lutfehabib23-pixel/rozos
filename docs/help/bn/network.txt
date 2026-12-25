@@ -1,0 +1,136 @@
+# নেটওয়ার্ক (Networking)
+rozOS TCP/IP বলে একটা Intel e1000/e1000e নেটওয়ার্ক কার্ড (QEMU) দিয়ে বা একটা Realtek
+RTL8111/8168 gigabit কার্ড দিয়ে (বেশিরভাগ আসল PC বোর্ড, ধাপ 22)।
+
+== স্তরগুলো (The layers) ==
+  কার্ডের driver kernel/drivers/net/e1000.c, rtl8168.c - frame পাঠানো আর
+                নেওয়া
+  lwIP          কার্নেলের ভেতরে একটা ছোট TCP/IP stack: ARP, IPv4, ICMP (ping),
+                UDP, TCP, DHCP, DNS; ধাপ 37q থেকে IPv6
+                (ধাপ 25a থেকে: window scaling-সহ ২৫৬ KiB TCP window - GitHub-এর
+                মতো দূরের server থেকে দ্রুত নামানো; 36w থেকে ৯১ KiB পাঠানোর
+                বাফার - দ্রুত ওঠানো, rozDroplet, mail)
+  socket        kernel/net/socket.c - lwIP-কে file descriptor-এ বদলায়
+  rozlibc       socket(), connect(), send() ... ([[sockets]])
+  TLS           userland-এ BearSSL ([[tls]], [[rozhttp]])
+  প্রোগ্রাম      [[ifconfig]], [[ping]], [[nslookup]], [[http-get]], [[rozpkg]]
+একটা কার্নেল থ্রেড "netd" frame নেয় আর lwIP-এর timer চালায় (`kmon` তারপর `ps` দিয়ে দেখুন)।
+ধাপ 20d পর্যন্ত এটা প্রতি মিলিসেকেন্ডে কার্ড দেখত, কিছু করার না থাকলেও। ধাপ 20e থেকে একটা frame
+এলে কার্ড একটা interrupt পাঠায় (MSI, বা 20e-2 থেকে MSI-X) আর মাঝে netd ঘুমায় - সর্বোচ্চ
+lwIP-এর
+পরের timer পর্যন্ত, কখনো ৫০ ms-এর বেশি নয়। `kmon` তারপর
+`netlog` দেখায় "eth0: interrupts on (MSI vector 0x40)"।
+- MSI ছাড়া কার্ড (QEMU-র পুরোনো "e1000") এখনো প্রতি ১ ms-এ দেখা হয়।
+- frame আসে কিন্তু interrupt আসে না (৩ সেকেন্ড, ২০টা frame) হলে কার্ড নিজেই poll-এ ফেরে:
+  `dmesg`-এ "eth0 sends no interrupts - polling it every 1 ms"।
+- Boot option `netpoll`: কখনো interrupt ব্যবহার না করা (ধাপ 20d-র আচরণ)।
+Settings > Performance কার্ডের interrupt গোনে "interrupts/s"-এ।
+
+== ঠিকানা (Addresses) ==
+চালুর সময় DHCP একটা ঠিকানা চায়। QEMU-র user-mode নেটওয়ার্কে:
+  10.0.2.15   rozOS               10.0.2.2   আপনার PC (আর gateway)
+  10.0.2.3    DNS server          127.0.0.1  rozOS নিজে (loopback)
+DNS server লেখা হয় /etc/resolv.conf-এ; নির্দিষ্ট নাম /etc/hosts-এ ("host" =
+10.0.2.2)। host-এর
+দিকের জন্য [[qemu]] দেখুন।
+
+== চেষ্টা করুন (Try) ==
+  `ifconfig`                 ঠিকানা আর গণক
+  `ping -c 3 10.0.2.2`       PC কি উত্তর দিচ্ছে?
+  `ping google.com`          নাম খোঁজা + ইন্টারনেট
+  `http-get http://example.com/`   একটা ওয়েব পাতা আনা
+  `http-get -h https://example.com/`   একই, TLS দিয়ে
+  `rozpkg update`            প্যাকেজের তালিকা ([[rozpkg]])
+0.40.1 থেকে একটা firewall বাইরে থেকে আসা নতুন সংযোগ আটকায় (আপনার নিজের সংযোগ আর তাদের উত্তর
+আগের মতোই চলে) - [[firewall]] দেখুন।
+
+== IPv6 (ধাপ 37q) ==
+প্রতিটা কার্ড নিজেই একটা IPv6 ঠিকানা পায়, IPv4-এর পাশে:
+  fe80::...    "link-local" - MAC থেকে বানানো, শুধু এই নেটওয়ার্কে চলে
+               (রাউটার, ঘরের অন্য PC)
+  2001:...     একটা আসল ইন্টারনেট ঠিকানা, রাউটার পাঠালে
+               (SLAAC: রাউটার prefix বলে, rozOS বাকিটা MAC থেকে যোগ
+               করে)। রাউটারের DNS-ও (RDNSS)।
+`ifconfig` এগুলো "inet6" হিসেবে দেখায়; Settings > Network-এ একটা IPv6 লাইন আছে।
+  `ping6 ::1`                      IPv6 দিয়ে rozOS নিজে
+  `ping6 fe80::1%eth0`             link-local-এ % এর পরে কার্ড লাগে
+  `ping -6 google.com`             ইন্টারনেটে IPv6
+  `nslookup google.com`            IPv4 আর IPv6 ঠিকানা
+  `http-get http://[2001:db8::1]:8080/`   URL-এ IPv6 ঠিকানা
+প্রোগ্রাম আগের মতো আগে IPv4 চায় (AF_UNSPEC দিয়ে getaddrinfo); শুধু IPv6 ঠিকানাওয়ালা নাম IPv6 দিয়ে
+যায়। যে প্রোগ্রাম AF_INET6 socket খোলে সে দুটোই পায় (একটা IPv4 client দেখায় ::ffff:a.b.c.d
+হিসেবে; IPV6_V6ONLY এটা বন্ধ করে)। হাতে নির্দিষ্ট IPv6 ঠিকানা এখনো নেই। QEMU-তে -netdev user
+option-এ `ipv6=on` যোগ করুন: রাউটার
+fe80::2, rozOS পায় fec0::..., DNS fec0::3।
+
+== DHCPv6 (ধাপ 38x) ==
+কিছু রাউটার (অফিস, বিশ্ববিদ্যালয়, কিছু ISP) SLAAC-এর বদলে (বা পাশে) DHCPv6 দিয়ে IPv6 ঠিকানা
+বা DNS দেয়। রাউটার তার বিজ্ঞাপনে তা বলে, আর rozOS নিজেই মানে:
+  "M" (managed)   rozOS একটা DHCPv6 server-এর কাছে ঠিকানা (দেখায় "dhcpv6", prefixlen
+                  128) আর তার DNS চায়; সময়মতো নবায়ন করে, PC বন্ধ বা আবার চালু হলে
+                  ফেরত দেয়
+  "O" (other)     rozOS শুধু DNS server চায়
+`ifconfig` একটা "dhcpv6" লাইন দেখায় (server খুঁজছে, server-এর ঠিকানা, নবায়ন করছে ...);
+Settings > Network বলে "(from the DHCPv6 server)"। ঠিকানাটা অন্য কম্পিউটার ব্যবহার করলে
+rozOS
+ফেরত দিয়ে নতুন একটা চায়। তার খুললে বা অন্য Wi-Fi-তে গেলে পুরোনো ঠিকানা ভুলে যায়; রাউটারের পরের
+বিজ্ঞাপন আবার শুরু করে।
+ধাপগুলো আছে `kmon` > `netlog`-এ (নেটওয়ার্কের ঘটনা)।
+
+== আসল PC (Real PC, Realtek) ==
+আসল PC-তে চালুর আগে তার লাগান; রাউটার DHCP দিয়ে ঠিকানা দেয় আর taskbar-এর নেটওয়ার্ক আইকন তার
+লাল দাগ হারায়।
+2.5G কার্ড (RTL8125) ধাপ 39c থেকে চলে - নিচে "RTL8125" দেখুন। Wi-Fi: Realtek RTL8188EU
+চিপের
+USB dongle চলে (help wifi); অন্য Wi-Fi চিপ এখনো নয়।
+নেটওয়ার্ক না থাকলে `kmon` তারপর `nic` চালান: এটা চিপ (XID), তার register, link (PHYstatus,
+BMCR/BMSR) আর driver-এর init log দেখায়। কোনো driver চালু না থাকলে বদলে PCI নেটওয়ার্ক ডিভাইসের
+তালিকা দেয়।
+সেই পর্দার একটা ছবি তুলুন - কার্ড কোথায় থেমেছে তা দেখায়।
+রাউটার থেকে ঠিকানা আসেনি? `ifconfig` বলে DHCP কোথায় (server খুঁজছে, চাইছে, আবার চেষ্টার
+অপেক্ষায়)। `kmon` তারপর `netlog dhcp` (ধাপ 22e) চালুর পর থেকে কী ঘটেছে দেখায় (DHCP শুরু, link
+up/down, হাতে বসানো ঠিকানা, পাওয়া ঠিকানা) আর শেষ ১৬টা DHCP frame, আলাদা করে রাখা যাতে ব্যস্ত
+নেটওয়ার্ক সেগুলো সরিয়ে দিতে না পারে। হাতে ঠিকানা বসালে ইচ্ছা করেই DHCP বন্ধ হয় (`ifconfig eth0 dhcp`
+আবার চালু করে); তা ছাড়া DHCP বন্ধ পাওয়া গেলে সেটা নিজেই আবার শুরু হয়। `kmon` তারপর
+`netlog` (ধাপ 22d)
+শেষ ৩২টা frame-এর তালিকা দেয় - ARP, IP, port আর DHCP বার্তার ধরন (DISCOVER, OFFER,
+REQUEST,
+ACK) - আর ফেলে দেওয়া DHCP উত্তর গোনে (অন্য MAC, পুরোনো transaction id, ভুল option)। তার একটা
+ছবি দেখায় রাউটারের OFFER আসে কিনা।
+
+== ধাপ 36w (Phase 36w) ==
+- TCP পাঠানোর বাফার ২৩ KiB -> ৯১ KiB (lwIP TCP_SND_BUF 64 x MSS)।
+- RTL8168: ২৫৬টা পাঠানোর ঘর (ছিল ৬৪)। সব ব্যস্ত থাকলে driver ~৩ ms পর্যন্ত অপেক্ষা করে (আগে
+  নেটওয়ার্ক তালা দিয়ে ৫০ ms ঘুরত) তারপর frame ফেলে দেয়; TCP আবার পাঠায়। kmon `nic` দেখায়
+  "tx ring full: waited N, dropped M"।
+- নেটওয়ার্ক socket-এ poll() আর শুধু সেই মুহূর্তে নেটওয়ার্ক ব্যস্ত ছিল বলে "কিছু নেই" বলে না।
+
+== RTL8125: 2.5 Gb/s কার্ড (2.5 Gb/s cards, ধাপ 39c) ==
+Realtek RTL8125 (PCI 10ec:8125: RTL8125A, 8125B, 8125BP, 8125D) আর Killer
+E3000 (10ec:3000,
+ভেতরে একটা RTL8125) RTL8168-এর একই driver ব্যবহার করে, নিজস্ব চালুর ধাপসহ (Linux-এর
+r8169-এর
+মতো)। link হতে পারে 10, 100, 1000 বা 2500 Mb/s: dmesg বলে "link up: 2500
+full-duplex"।
+Hardware Information driver দেখায় "rtl8168 (8125B, 2.5G)" হিসেবে।
+এখনো আসল RTL8125-এ চেষ্টা করা হয়নি। কার্ডে link বা ঠিকানা না থাকলে: `kmon` তারপর `nic` - এটা
+দেখায় "(8125 path, 2.5G)", আমরা আর অন্য প্রান্ত 2.5G দিই কিনা, আর init log; তার একটা ছবি
+তুলুন।
+এখনো করা হয়নি (Linux করে, সাধারণত লাগে না): PCIe PHY-এর সূক্ষ্ম মিলানো, PHY-এর
+firmware/parameter
+আর বিদ্যুৎ সাশ্রয় (EEE)। rozOS একই lwIP পথে পাঠায় আর নেয়, তাই গতি 2.5 Gb/s-এর চেয়ে কম হবে।
+
+== RTL8168: গতি আর নেওয়া (speed and receive, ধাপ 38o) ==
+- link 1000 Mb/s-এর নিচে এলে dmesg কারণ বলে, অন্য প্রান্ত (রাউটার বা switch) যা ঘোষণা করে তা
+  থেকে:
+    "not 1000 Mb/s: the other end ... offers at most 100 Mb/s" - রাউটারের port একটা 100 Mb/s
+       port; rozOS-এর কিছুই এটা দ্রুত করতে পারে না।
+    "not 1000 Mb/s: the other end offers 1000 Mb/s too, so the cable or a socket has a bad pair"
+       - 1000 Mb/s-এর জন্য তারের ৪টা জোড়াই লাগে; অন্য একটা Cat5e/Cat6 তার চেষ্টা করুন।
+  kmon `nic` একই দেখায়, ANAR/GBCR (আমাদের) আর ANLPAR/GBSR (তাদের)-সহ।
+- চালুর সময়ের link শুরুর পরে প্রথম নতুন শুরু ১২ সেকেন্ড অপেক্ষা করে (ছিল ৮ সেকেন্ড): চিপের 1000 থেকে
+  100 Mb/s-এ নামতে কয়েক সেকেন্ড লাগে।
+- চিপ এমন frame গুনলে যা কখনো ring-এ পৌঁছায় না, driver আগে খোঁজে চিপ আসলে কোন ঘরে লিখছে আর সেটার
+  পিছু নেয় ("RX: chip was writing slot N ... following the chip") - কিছুই হারায় না। এমন ঘর না
+  থাকলে তবেই আগের মতো ring আবার শুরু করে।
+#en-sha a955d4d7abc6db92aa0269cbcbd646c85dcddb9d731a65182a5f51113bd6e0bd

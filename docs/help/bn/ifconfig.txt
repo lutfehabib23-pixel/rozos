@@ -1,0 +1,21 @@
+# ifconfig - নেটওয়ার্ক কার্ডের সেটিং
+  `ifconfig`                      প্রতিটা কার্ড দেখানো
+  `ifconfig eth0`                 একটা কার্ড দেখানো
+  `ifconfig eth0 10.0.2.20 gw 10.0.2.2 dns 10.0.2.3`
+                                  হাতে একটা ঠিকানা বসানো (netmask না দিলে
+                                  255.255.255.0)
+  `ifconfig eth0 10.0.2.20 netmask 255.255.0.0`
+  `ifconfig eth0 dhcp`            আবার DHCP-কে জিজ্ঞেস করা
+
+আউটপুট দেখায় driver, link-এর অবস্থা, MAC ঠিকানা (ether), IPv4 ঠিকানা, netmask, gateway আর
+DNS
+server, আর packet-এর গণক (RX = পাওয়া, TX = পাঠানো)। `kmon`-এর `net` কমান্ডে একই আছে।
+ধাপ 37q: "inet6" লাইন - IPv6 ঠিকানা (scope link = fe80::, শুধু এই নেটওয়ার্ক; scope
+global =
+রাউটার থেকে), তারপর "gateway6" (রাউটার) আর "dns6"। IPv6 ঠিকানা নিজেই আসে; এখনো হাতে বসানো যায়
+না। [[network]] দেখুন।
+ধাপ 38x: DHCPv6 server-এর ঠিকানা দেখায় "prefixlen 128 ... dhcpv6", আর একটা "dhcpv6"
+লাইন বলে
+DHCPv6 কী করছে (শুধু রাউটার চাইলে)। [[network]]-এর DHCPv6 অংশ দেখুন।
+[[network]]-এ ফেরা।
+#en-sha e31c082f1e641c5bfb26901075fb1c429846d4e0066e3d9d168ae44bcf87ff9e

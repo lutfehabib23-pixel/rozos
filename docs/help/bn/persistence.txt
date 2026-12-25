@@ -1,0 +1,47 @@
+# স্থায়িত্ব: ISO pen drive আপনার ফাইল রাখে (Persistence, ধাপ 24b)
+rozos.iso একটা পুরো image হিসেবে pen drive-এ লেখা হলে (Rufus "DD Image", `dd`,
+balenaEtcher) আর কম্পিউটার সেখান
+থেকে চালু হলে, আপনি যা করেন rozOS সব সেই pen drive-এ রাখে: ডেস্কটপের ফাইল, wallpaper আর অন্য
+সেটিং, বসানো প্যাকেজ
+(rozpkg), /home-এ আপনার প্রোগ্রাম।
+
+কীভাবে চলে:
+  - ISO ড্রাইভের প্রথম অংশ নেয় (প্রায় 80 MB)। 1 GiB থেকে শেষ পর্যন্ত rozOS
+    "rozOS-persist" নামের একটা ext2 file system রাখে।
+    কোনো partition যোগ হয় না, তাই Windows ড্রাইভটা আগের মতোই দেখে।
+  - ড্রাইভ থেকে প্রথম চালু: পর্দা বলে "creating persistent
+    storage ... please wait" আর দুটো অগ্রগতির দাগ দেখায় (ধাপ 24c):
+    "Creating persistent storage [####------] 40%" (64 GB ড্রাইভে প্রায় 65 MB
+    লেখা হয়) আর "Copying the system files"। তারপর ডেস্কটপ স্বাভাবিকভাবে
+    চালু হয়।
+  - শুধু সেই pen drive (খোলা যায় এমন USB ড্রাইভ) ব্যবহার হয় যাতে এই ISO
+    আছে আর 1 GiB-এর পরে কিছু নেই - কখনো কম্পিউটারের ভেতরের ডিস্ক নয়
+    (HDD, SSD, NVMe) আর কখনো সেখানে অন্য partition থাকা ড্রাইভ নয়।
+  - পরের প্রতিটা চালু: / হলো এই ext2 (`mount` দেখায় / -তে sdX9)।
+  - একই ড্রাইভের ওপর লেখা নতুন rozos.iso (আবার DD) এটা রাখে:
+    পরের চালুতে সিস্টেম ফাইল নতুন ISO থেকে হালনাগাদ হয়;
+    /home আর /etc/rozos.conf, rozpkg.conf, hosts, resolv.conf, passwd,
+    group, console-font যেমন রেখেছিলেন তেমন থাকে।
+
+ধাপ 24d ধীর pen drive-এ এটা দ্রুত করেছে: file system-এর সব হিসাবরক্ষণ শুরুতে এক জায়গায় (প্রতি
+128 MB-এ ছড়ানো নয়)।
+ধাপ 24b/24c-র বানানো storage চলতে থাকে; `persistreset` এটা নতুন বিন্যাসে বানায়। (24d ছোট লেখা
+জমাত আর আগাম পড়ত -
+আসল PC-তে তাতে ডেস্কটপ আটকে যেত, তাই ধাপ 24f প্রতিটা বদল সাথে সাথে লেখার পরীক্ষিত পথে ফিরে গেছে।)
+ধাপ 24e খুব ধীর প্রথম চালুর (১০-৩০ মিনিট) আর 24d-র আটকে যাওয়া মাউস আর কীবোর্ডের আসল কারণ ঠিক
+করেছে: USB driver তার
+ring বাফার ঘুরে যাওয়া বড় transfer চিহ্নিত করত না, তাই আসল USB controller সেগুলো কেটে দিত আর
+rozOS প্রতিবার একটা
+timeout-এর অপেক্ষা করত।
+অন্তত 1.5 GiB-এর ড্রাইভ লাগে। boot মেনুর "rozOS (live: do not use or save the
+persistent storage)" (boot option
+`nopersist`) একবার শুধু memory থেকে চলে।
+rozOS কার্নেল bootloader থেকে MBR signature দিয়ে ড্রাইভটা খুঁজে পায়, নইলে খোলা যায় এমন ড্রাইভে
+ISO-র নাম "ROZOS"
+দিয়ে।
+শূন্য থেকে শুরু করতে: একবার `persistreset` option দিয়ে চালু করুন (E দিয়ে Limine entry সম্পাদনা
+করুন, cmdline লাইনে
+যোগ করুন, তারপর F10): জায়গাটা নতুন আর খালি বানানো হয় আর সিস্টেম ফাইল আবার কপি হয়।
+এটা কখনো নিজে মোছা হয় না।
+আরও: [[real-hardware]], [[mount]], [[boot]]।
+#en-sha 33728c2ffec96e0705c11cba0d6b6b514a2f7178c17b02799fa5d47bb606963e

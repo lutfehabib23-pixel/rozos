@@ -1,0 +1,36 @@
+# Print - ছাপার অ্যাপ (ধাপ 38w)
+Start মেনু > Graphics > Print, বা একটা টার্মিনালে:  rozprint [PICTURE]
+
+== ব্যবহার (Using it) ==
+  Choose       একটা ছবি বাছা (.png .jpg .bmp .gif ...), বা Files থেকে একটা
+               টেনে এনে জানালায় ছাড়া
+  Rotate       ছবি ৯০ ডিগ্রি ঘোরানো (চওড়া ছবি কাগজ বরাবর ছাপে)
+  Remove       ছবি ছাড়া ছাপা
+  Text above / Text below    যেকোনো লেখা, বাংলাও (কয়েক লাইন)
+  Text size    সেই লেখার মাপ
+  Brightness   হালকা বা গাঢ় ছবি (preview বদলায়)
+  Darkness     প্রিন্টার কত গরমে ছাপে; "the printer's" = তার নিজের
+               সেটিং (শুধু কাগজে, preview-তে নয়)
+  Printer      প্রিন্টার বাছা; একই মেনু একটা জোড়া লাগানো Bluetooth প্রিন্টার
+               যোগ করে, একটাকে default বানায়, বা একটা সরায়
+  Copies       কতবার ছাপবে
+  Print        (বা Ctrl+P) ছাপে; নিচের লাইন দেখায় "Connecting...",
+               পাঠানোর শতাংশ, তারপর "Printed"
+  Esc          জানালা বন্ধ করে
+
+বাঁয়ের বড় preview হুবহু কাগজে যাওয়া বিন্দুগুলো দেখায় (সাদা-কালো)। মাউসের চাকা লম্বাটা scroll করে।
+
+== প্রথমবার (First time) ==
+প্রিন্টার একবার জোড়া লাগান: চালু করুন, তারপর Printer > "Add a Bluetooth printer..." জোড়া
+লাগানোগুলোর তালিকা দেয়।
+সেখানে নেই? একটা টার্মিনালে জোড়া লাগান:
+  bt scan
+  bt pair YHK-182A        (চাইলে PIN 0000)
+বা Settings > Bluetooth-এ।
+
+== কীভাবে চলে (How it works) ==
+অ্যাপটা preview-র জন্য (print -o) আর ছাপার জন্য `print` কমান্ড চালায়, তাই দুটো সবসময় মেলে।
+print প্রিন্টারের
+driver ব্যবহার করে, তাই নতুন ধরনের প্রিন্টারে শুধু নতুন driver লাগে। [[print]] আর
+[[bluetooth]] দেখুন।
+#en-sha 53ed73c6d3970e307e1e2ba725f96b3d8ca3c40ff2ef0a9a7f3507a87c3df6df

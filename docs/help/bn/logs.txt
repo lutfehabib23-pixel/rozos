@@ -1,0 +1,52 @@
+# logs - কার্নেল কী বলেছে, আর কিছু ভাঙলে পাঠানোর একটা ফাইল (what the kernel said, and one file to send)
+(ধাপ 27a-2)
+
+== dmesg ==
+  `dmesg`          এই চালু থেকে কার্নেল যা ছেপেছে সব
+  `dmesg -p 1`     এর আগের চালু (2, 3, 4: আরও পুরোনো চালু)
+  `dmesg | grep usb`   শুধু USB-র লাইন
+
+== /var/log/kernel.log ==
+একই বার্তা, প্রতি ২ সেকেন্ডে ডিস্কে লেখা আর Restart / Shut down-এর ঠিক আগে আরেকবার - তাই বন্ধ হওয়ার
+আগের শেষ লাইনগুলো
+রাখা হয়। শেষ ৫টা চালু রাখা হয়:
+  kernel.log (এই চালু), kernel.log.1 (আগেরটা) ... kernel.log.4
+ISO pen drive-এ এই ফোল্ডার রাখা হয় ([[persistence]])।
+
+== rozlog - সব জোগাড় করা (collect everything) ==
+  `rozlog`         /var/log/rozlog-2026-11-29-021208.txt লেখে, যাতে:
+                   সংস্করণ, memory, mount, process, USB ডিভাইস,
+                   usbstat, ডিস্ক, df, নেটওয়ার্ক (net, nic, netlog), lspci,
+                   memory (pmm, heap), interrupt, ps, bootlog, dmesg
+  `rozlog -n`      একই, USB stick-এ কপি ছাড়া
+  `rozlog -o f.txt`  আপনার নিজের ফাইলের নাম
+দ্বিতীয় একটা USB stick (FAT32 বা exFAT) লাগানো থাকলে rozlog ফাইলটা আর সব kernel.log ফাইল তার
+rozOS-logs/-এ কপি করে।
+stick-টা Windows-এ নিয়ে ফাইলগুলো পাঠান। পর্দার ছবির জন্য [[screenshot]] দেখুন।
+
+== crash log (Crash log, ধাপ 37u) ==
+কার্নেল KERNEL PANIC দিয়ে থামলে তার শেষ বার্তাগুলো কখনো kernel.log-এ পৌঁছাত না (এটা প্রতি ২ সেকেন্ডে লেখা
+হয়)। এখন
+panic-এর মুহূর্তে কার্নেল সেগুলো সরাসরি ডিস্কে লেখে (panic লেখার নিচে "Saving the crash log to disk
+... done")। আবার
+চালুর পরে boot বলে "the previous boot ended in a KERNEL PANIC" আর বার্তাগুলো থাকে
+/var/log/crash.log-এ (সবচেয়ে নতুন
+শেষে)। এর জায়গা হলো /var/log/crash.dump (64 KiB, chattr +i দিয়ে তালাবদ্ধ - মোছার চেষ্টা করবেন
+না)। /var/log SATA বা
+NVMe-র ext2 ডিস্কে থাকলে চলে (USB stick-এ নয়)। পরীক্ষা করুন: `kmon`, তারপর `panic yes`,
+তারপর আবার চালু।
+
+== খারাপভাবে বন্ধের পরে ডিস্ক যাচাই (Disk check after a bad shutdown, ধাপ 37u) ==
+rozOS চলার সময় তার ext2 ডিস্ককে "ব্যবহারে" আর Restart / Shut down-এ "পরিষ্কার" চিহ্নিত করে।
+বিদ্যুৎ যাওয়া, reset বোতাম বা
+panic-এর পরে পরের চালু আগে ডিস্ক যাচাই করে ("not cleanly shut down - checking"): খালি জায়গার
+গণনা ঠিক করা হয়, আর যে
+block ফাইল ব্যবহার করে কিন্তু খালি-জায়গার মানচিত্র খালি বলেছিল সেগুলো ব্যবহৃত চিহ্নিত হয় (যাতে অন্য ফাইলকে
+দেওয়া না
+হয়)। এটা কখনো কিছু খালি করে না। সাধারণত এক সেকেন্ডেরও অনেক কম। ফলের লাইন `dmesg`-এ। boot option
+`nofsck` এটা বাদ দেয়।
+
+কার্নেল monitor-এর নিজের আউটপুট (kmon কমান্ড) log-এ লেখা হয় না; rozlog usbstat, nic ...
+সরাসরি কার্নেলের কাছে চায়।
+[[kmon]], [[usb]] দেখুন।
+#en-sha a6410853604573ae400a3a5ba15cc78abf9c05a5be381ca1478d461e523b3d29

@@ -1,0 +1,13 @@
+# FAT - boot partition-এর ফাইল সিস্টেম
+rozOS FAT32 আর FAT16 পড়ে আর লেখে (kernel/fs/fat.c), /boot-এ mount করা। bootloader
+আর
+প্রতিটা OS FAT বোঝে, তাই কার্নেলগুলো সেখানে থাকে: Limine ext2 পড়তে পারে না।
+
+যা চলে: ফাইল আর ফোল্ডার, লম্বা নাম (২৫৫ অক্ষর পর্যন্ত, UTF-16 "LFN" ঘর হিসেবে রাখা, পাশে
+ROZOS-~1.ELF-এর মতো একটা ছোট 8.3 নাম), বানানো, লেখা, ছাঁটা আর মোছা।
+যা নেই: অনুমতি (সবকিছু rwx দেখায়), নাম বদল, FAT12।
+নাম বড়-ছোট হাত মানে না: /boot/LIMINE.CONF আর /boot/limine.conf একই।
+
+খুঁটিনাটি (label, serial, cluster-এর মাপ, খালি cluster, সাজ): `kmon` তারপর `disks`।
+[[partitions]], [[kinstall]] দেখুন।
+#en-sha 8b89202a11cb4a23bd4fca87ecbe2668d15cb9cfcbfe4a57d2fc589a3d3134e2

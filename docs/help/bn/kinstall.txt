@@ -1,0 +1,39 @@
+# kinstall - নতুন কার্নেল বসানো আর পুরোনোগুলো রাখা
+/usr/src/rozos-এ `make`-এর পরে ([[kernel-build]]):
+  `kinstall`            build/rozos.elf বসানো, সেটাকে স্বাভাবিক করা
+  `reboot`              সেটা চালু করা (Limine-এর মেনু সব কার্নেল দেখায়)
+  `kinstall -l`         বসানো কার্নেলের তালিকা (* = স্বাভাবিক)
+  `kinstall -d 42.3`    আরেকটা build স্বাভাবিক করা (বা: factory)
+  `kinstall -r 42.1`    একটা সরানো (কখনো স্বাভাবিকটা বা factory নয়)
+  `kinstall -m`         boot মেনু আবার লেখা
+  `kinstall file.elf`   আরেকটা কার্নেল ফাইল বসানো
+  `kinstall --resolution 1920x1080`   পরের চালু থেকে পর্দার মাপ
+  `kinstall --resolution auto`        আবার Limine-কে বাছতে দেওয়া ([[fonts]])
+
+== build নম্বর (Build numbers) ==
+প্রতিটা কার্নেলের একটা আছে, চালুর প্রথম লাইনে আর `uname -a`-তে দেখায়:
+  42      PC-তে gcc দিয়ে বানানো (সেখানকার ৪২তম build)
+  42.3    rozOS-এর ভেতরে ৩য় build, PC build 42 থেকে শুরু করে
+kinstall নম্বরটা ফাইল থেকেই পড়ে। `kinstall -l`-এ factory কার্নেলও তার PC build দেখায়, যেমন
+`factory#42`।
+
+== নতুন PC build-এর পরে (After a new PC build) ==
+`make disk-update` (আর `make run-serial`) নতুন factory কার্নেল কপি করে আর, সত্যিই নতুন
+build হলে,
+আবার factory-কে স্বাভাবিক করে - নইলে rozOS-এর ভেতরে বানানো একটা পুরোনো কার্নেল চালু হতেই থাকত।
+`kinstall -d` দিয়ে বাছা স্বাভাবিকটা থাকে, যতক্ষণ PC-র কার্নেল না বদলায়।
+
+== কার্নেল কোথায় থাকে (Where kernels live) ==
+boot partition (FAT32, /dev/sda1) /boot-এ mount করা:
+  /boot/kernels/rozos-<build>.elf   শেষ ৩টা বসানো কার্নেল
+  /boot/rozos-factory.elf           PC-র gcc কার্নেল - কখনো সরানো হয় না
+  /boot/limine.conf                 মেনু, kinstall-এর লেখা
+  /boot/initrd.tar                  উদ্ধারের ফাইল (সব কার্নেল ভাগ করে)
+শেষ ৩টার চেয়ে পুরোনো কার্নেল নিজে থেকে সরানো হয়।
+
+== নতুন কার্নেল চালু না হলে (If a new kernel does not boot) ==
+1. আবার চালু করুন (QEMU-তে: Ctrl+A তারপর X, তারপর আবার `make run-serial`)।
+2. মেনুতে (৩ সেকেন্ড) তীর কী ব্যবহার করুন: একটা পুরোনো build বা "rozOS factory" বেছে Enter চাপুন।
+3. rozOS-এ: `kinstall -d <that build>` যাতে সেটা স্বাভাবিক থাকে।
+[[boot-menu]], [[partitions]] দেখুন।
+#en-sha 292b5f5980e27a24344537b424a44af2fc9e4a35db8cfbd69f01b87e9c80aeed

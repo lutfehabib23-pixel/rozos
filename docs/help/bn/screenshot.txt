@@ -1,0 +1,35 @@
+# screenshot - পর্দাকে ছবি হিসেবে রাখা (save the screen as a picture)
+(ধাপ 27a) পর্দার ছবি হলো PNG ফাইল যা পাঠাতে বা রাখতে পারেন।
+
+== কী (Keys) ==
+  Print Screen        পুরো পর্দা
+  Alt+Print Screen    শুধু সামনের জানালা (তার title bar-সহ)
+ডেস্কটপে ওপরে ডানে একটা ছোট বার্তা বলে "Screenshot taken - saving...", তারপর ফাইলের নাম। ছবি
+পেছনে রাখা হয় (ধাপ
+27a-3), তাই লেখার সময় ডেস্কটপ কখনো থামে না। দ্রুত অনেকবার কী চাপলে একটা ছবি হয় (প্রায় ২ সেকেন্ড অপেক্ষা
+করুন)।
+পুরো পর্দার ছবি এখন প্রায় 50-300 KB (সংকুচিত PNG), 5 MB নয়।
+লেখার console-এ (ডেস্কটপ ছাড়া) Print Screen-ও চলে - কার্নেল ছবি রাখে আর কোথায় গেল তা ছাপে।
+
+== ছবি কোথায় যায় (Where the pictures go) ==
+  /home/Pictures/Screenshots/screenshot-2026-11-29-013005.png
+সময় হলো আপনার স্থানীয় সময় (/etc/rozos.conf-এ utc_offset, ডেস্কটপের ঘড়ির মতো)। ISO pen
+drive-এ এই ফোল্ডার রাখা হয়
+([[persistence]] দেখুন)।
+
+== Windows-এ নেওয়া: দ্বিতীয় একটা USB stick (Take them to Windows: a second USB stick) ==
+rozOS চলার সময় একটা FAT32 বা exFAT pen drive লাগান - এটা /mnt/usb-এ খোলে (বা /mnt/usb2
+...)। প্রতিটা নতুন screenshot
+তখন কপিও হয়
+  সেই stick-এর rozOS-screenshots/-এ
+আর সাথে সাথে লেখা হয় (sync), তাই বার্তার পরে খুলে নিতে পারেন। boot pen drive কখনো এতে ব্যবহার হয় না।
+খোলার আগে
+`umount /mnt/usb` তবুও সবচেয়ে নিরাপদ।
+
+== কমান্ড (Commands) ==
+  `screenshot`          এখন
+  `screenshot -d 5`     ৫ সেকেন্ড পরে (একটা মেনু খোলার সময়)
+  `screenshot -o a.png` আপনার নিজের ফাইলের নাম (stick-এ কপি হয় না)
+  kmon: `screenshot`    কার্নেল monitor থেকে একই
+[[usb]], [[kmon]], [[imgview]] দেখুন।
+#en-sha 7b0fced978feb4c5172d3c4d42a414a19c4dec95eb2b951f9fd97145a130205b

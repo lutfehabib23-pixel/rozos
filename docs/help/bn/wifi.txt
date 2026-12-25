@@ -1,0 +1,153 @@
+# WiFi (ধাপ 36a-36d)
+rozOS Realtek RTL8188EU চিপের একটা USB WiFi dongle ব্যবহার করতে পারে (USB ID 0bda:8179
+আর আত্মীয়রা -
+অনেক ছোট "nano" 150 Mb/s dongle, যেমন TP-Link TL-WN725N v2/v3)। অন্য চিপ এখনো সমর্থিত
+নয়।
+
+== dongle আর চারপাশের নেটওয়ার্ক (The dongle and the networks around) ==
+dongle লাগান। `lsusb` এটা "wifi" হিসেবে দেখায় আর কার্নেল /dev/rtw0 বানায়। তারপর:
+  `wifi` বা `wifi info`   dongle: MAC ঠিকানা, firmware, channel, সংযোগ আর
+                          frame-এর গণক
+  `wifi scan`             কাছের WiFi নেটওয়ার্ক (প্রায় ৩ সেকেন্ড):
+                          নাম (SSID), signal (#### = জোরালো; dBm, বেশি =
+                          কাছে), channel, নিরাপত্তা
+                          (OPEN, WEP, WPA, WPA2, WPA2/3, WPA3, WPA2-ENT)
+                          আর access point-এর ঠিকানা (BSSID)
+  `wifi status`           adapter আর সংযোগ
+  `wifi log`, `wifi stop` log; service থামানো
+প্রথম `wifi` service rozwifid চালু করে; চিপ চালু হতে কয়েক সেকেন্ড লাগে। শুধু 2.4 GHz নেটওয়ার্ক
+দেখায় - এই চিপের 5 GHz radio নেই।
+
+== যুক্ত হওয়া (Connecting) ==
+  `wifi connect NAME`             একটা খোলা নেটওয়ার্ক (পাসওয়ার্ড নেই)
+  `wifi connect NAME PASSWORD`    একটা WPA2-Personal নেটওয়ার্ক
+  `wifi connect "My Home" "my password"`   স্পেসওয়ালা নাম: উদ্ধৃতিচিহ্ন
+  `wifi disconnect`       বেরোনো; নিজে-যুক্ত হওয়া পরের connect পর্যন্ত অপেক্ষা করে
+  `wifi saved`            রাখা নেটওয়ার্কগুলো
+  `wifi forget NAME`      একটা নেটওয়ার্ক আর তার পাসওয়ার্ড ভুলে যাওয়া
+যুক্ত হওয়ার পরে কার্নেলের wlan0 নিজেই DHCP দিয়ে একটা ঠিকানা পায় (`ifconfig` দেখায়) আর `ping` চলে।
+একবার যুক্ত হওয়া নেটওয়ার্ক রাখা হয়; আবার কাছে এলে (আবার চালুর পরে, signal হারানোর পরে, বা dongle আবার
+লাগালে) rozwifid নিজেই যুক্ত হয়। কয়েকটা রাখা নেটওয়ার্ক: সবচেয়ে জোরালোটা জেতে।
+
+চলে: OPEN আর WPA2-Personal (WPA2/3 "transition" রাউটারও) AES (CCMP)-সহ,
+WPA3-Personal (ধাপ 37t -
+নিচে দেখুন) আর WPA2-Enterprise (ধাপ 39a - নিচে দেখুন)। এখনো নয়: WEP, পুরোনো WPA/TKIP,
+WPA3-Enterprise।
+গতি: 802.11g-র হার 54 Mb/s পর্যন্ত, signal-এর জোর দেখে বাছা।
+802.11n (ধাপ 37s): রাউটার 802.11n (HT) আর WMM দিলে rozOS একটা 802.11n station হিসেবে
+যুক্ত হয় আর
+MCS হারে পাঠায় (এক antenna-য় 6.5 থেকে 65 Mb/s, 20 MHz), signal দেখে বাছা; `wifi status`
+হার দেখায়।
+A-MPDU (ধাপ 37u): রাউটার একবারে অনেক frame পাঠাতে পারে (block ack)। rozOS সেটা নেয় (৬৪টা
+frame পর্যন্ত
+window), উল্টোপাল্টা ক্রমে আসা frame আবার ক্রমে সাজায় (হারানো frame-এর জন্য সর্বোচ্চ ১০০ ms অপেক্ষা
+করে), আর A-MSDU frame-ও পড়ে (একটায় কয়েকটা packet)।
+আসল 802.11n নামানোর গতির বেশিরভাগ এখান থেকেই আসে।
+`wifi info` A-MPDU-র গণক দেখায়। কোনো রাউটার এতে গোলমাল করলে /etc/wifi/no-ampdu ফাইল বানান
+(`touch /etc/wifi/no-ampdu`) আর আবার যুক্ত হন - rozOS তখন আগের মতো "না" বলে।
+
+== WPA2-Enterprise - অফিস আর বিশ্ববিদ্যালয়ের WiFi (office and university WiFi, ধাপ 39a) ==
+"WPA2-ENT" হিসেবে দেখানো নেটওয়ার্কে একটা username আর পাসওয়ার্ড লাগে (802.1X)।
+Settings > WiFi: নেটওয়ার্কটা বাছুন, username আর পাসওয়ার্ড টাইপ করুন, Connect। বা একটা
+টার্মিনালে:
+  wifi connect "Office" --user alice MyPassword
+আরও option (IT-র লোকেরা বলে দেয় কোনটা):
+  --anon NAME        গোপন সুড়ঙ্গের আগে পাঠানো বাইরের পরিচয়
+                     (যেমন anonymous) - বাতাস থেকে আপনার username লুকায়
+  --ca system        login server-এর certificate বিশ্বস্ত তালিকা দিয়ে
+                     যাচাই (/etc/ssl/certs.pem); অফিসের নিজের certificate-এর
+                     জন্য --ca FILE.pem; --ca none (স্বাভাবিক) যাচাই করে না
+  --domain NAME      login server-এর certificate-এর নাম, যেমন
+                     radius.office.com (শুধু --ca-সহ)
+  --method peap|ttls একটা পদ্ধতি জোর করে (স্বাভাবিক: server যা চায়)
+পদ্ধতি: MS-CHAPv2-সহ PEAP (চেনাটা, Windows/Android-এর স্বাভাবিক) আর PAP-সহ TTLS।
+DOMAIN\user
+username চলে। login-এর তথ্য WiFi পাসওয়ার্ডের মতো গোপন করে রাখা হয়; `wifi forget NAME` সেগুলো
+সরায়।
+--ca ছাড়া আপনার কাছের যে কেউ একই নামের একটা নকল access point বসিয়ে login ধরার চেষ্টা করতে পারে -
+IT
+বিভাগ দিলে --ca আর --domain ব্যবহার করুন। `wifi status` বলে "WPA2-Enterprise (802.1X,
+CCMP)";
+সমস্যা log-এ দেখায় (wifi log): "wrong username or password", "the server's
+certificate is not
+trusted" ...
+একটা আসল login server-এর (hostapd) সাথে যাচাই করা: PEAP/MS-CHAPv2 আর TTLS/PAP, চাবিগুলো
+server-এর
+সাথে মেলে।
+
+== WPA3 (ধাপ 37t) ==
+যে রাউটার শুধু WPA3 দেয় (`wifi scan`-এ "WPA3") তাতে যুক্ত হওয়া হয় SAE দিয়ে (WPA3-এর পাসওয়ার্ড
+handshake, group 19 / P-256, আমাদের কোড IEEE 802.11-এর পরীক্ষার মানের সাথে যাচাই করা), তারপর
+AES-CMAC-সহ
+4-way handshake, আর সুরক্ষিত management frame (802.11w): অন্য কারও পাঠানো নকল "আপনার
+সংযোগ কাটা
+হয়েছে" frame উপেক্ষা হয় - rozOS বদলে রাউটারকে জিজ্ঞেস করে (SA Query)। WPA2/WPA3
+"transition" রাউটার
+এখনো WPA2 ব্যবহার করে (সব জায়গায় চলে)। `wifi status` বলে "WPA3 (SAE, protected
+management)"। এখনো
+নয়: WPA3-Enterprise।
+ধাপ 38z: SAE hash-to-element (H2E)-ও - নতুন রাউটার (আর "WPA3 only, H2E" বসানোগুলো) এটা
+ব্যবহার করে।
+রাউটার তার beacon-এ বললে, বা রাউটার উত্তর দিলে যে তার এটা লাগে (তখন rozOS সাথে সাথে আবার চেষ্টা করে),
+rozOS এটা নেয়। IEEE 802.11 H2E-র পরীক্ষার মানের সাথে যাচাই করা।
+`wifi status` তখন বলে "WPA3 (SAE H2E, protected management)"।
+
+== লুকানো নেটওয়ার্ক (Hidden networks, ধাপ 37p) ==
+যে রাউটার তার নাম লুকায় সেটা `wifi scan`-এ "(hidden)" হিসেবে দেখায়।
+নামটা নিজে টাইপ করুন: `wifi connect NAME PASSWORD` (বা Settings > WiFi > "Hidden
+network...")। নাম
+শোনা না গেলে rozwifid প্রতিটা channel-এ সেটা চায় ("probe request") আর রাউটার উত্তর দেয়; এতে
+কয়েক সেকেন্ড
+লাগে। নেটওয়ার্কটা অন্য সবগুলোর মতোই রাখা হয় আর পরেরবার নিজেই যুক্ত হয়।
+
+== Settings > WiFi আর প্যানেল (Settings > WiFi and the panel) ==
+Settings > WiFi নেটওয়ার্কের তালিকা দেয় (signal, channel, নিরাপত্তা, কোনগুলো রাখা)। একটা বাছুন,
+পাসওয়ার্ড
+টাইপ করে Connect চাপুন; "Forget network" রাখা একটা সরায়। dongle লাগানো থাকলে প্যানেল একটা WiFi
+আইকন দেখায়: ভরা দাগ = signal-এর জোর, হলুদ = যুক্ত হচ্ছে বা ঠিকানার অপেক্ষায়, ফাঁকা = যুক্ত নয়।
+নেটওয়ার্ক আর ঠিকানার জন্য এর ওপর মাউস রাখুন; Settings > WiFi-র জন্য ক্লিক করুন।
+
+== LAN আর WiFi একসাথে (LAN and WiFi together) ==
+তার আর WiFi দুটোরই ঠিকানা থাকলে ইন্টারনেটের দিকে যাওয়া traffic তার দিয়ে যায় (তারের কার্ড হলো
+"default route"); তার খুললে WiFi দিয়ে যায়, আবার লাগালে ফেরে। প্রতিটা নেটওয়ার্কের নিজের subnet-এর
+মেশিনে সেই নেটওয়ার্ক দিয়েই পৌঁছানো হয়। বদলালে `kmon netlog` দেখায় "default route now ..."।
+
+== পাসওয়ার্ড (Passwords) ==
+রাখা পাসওয়ার্ড থাকে /etc/wifi/networks.conf-এ, গোপন করা (AES-CCM) /etc/wifi/.key চাবি দিয়ে,
+যা শুধু এই
+মেশিনের আছে। পাসওয়ার্ড সরাতে নেটওয়ার্কটা ভুলে যান (forget)।
+
+== log (The log) ==
+/var/log/rozwifid.log বলে service কী করেছে: dongle, eFuse (MAC ঠিকানা), firmware,
+প্রতিটা scan, প্রতিটা
+connect (channel, signal, WPA2 handshake-এর ধাপ) আর একটা সংযোগ কেন শেষ হলো। কিছু কাজ না
+করলে এটা
+পাঠান। `kmon usbstat` dongle-এর গণক দেখায় (register-এর ডাক, frame)।
+
+== যুক্ত না হলে (When it does not connect) ==
+"not found": রাউটার শুধু 5 GHz বা খুব দূরে - `wifi scan`।
+"wrong password?": WPA2 handshake মেলেনি - পাসওয়ার্ড দেখুন (৮ থেকে ৬৩ অক্ষর, বড়/ছোট হাত
+গুরুত্বপূর্ণ)।
+"uses TKIP": রাউটারকে AES (CCMP)-সহ WPA2-তে বসান।
+"did not answer": খুব দূরে, বা রাউটার নতুন ডিভাইস আটকায় (MAC filter)।
+
+== firmware (Firmware) ==
+/lib/firmware/rtlwifi/rtl8188eufw.bin (Realtek; binary রূপে বিনামূল্যে দেওয়া যায় - পাশের
+LICENSE.txt
+দেখুন)।
+
+== প্রোগ্রামারদের জন্য (For programmers) ==
+কার্নেল শুধু বাইট সরায় (/dev/rtw0): offset REG-এ (< 0x10000) pread/pwrite = USB দিয়ে
+চিপের register;
+0x10000-এ pread = একটা bulk-in টুকরো (RX descriptor + frame); 0x10000+E-তে pwrite
+= bulk-out endpoint
+E; 0x20000-এ pread = vid, pid, bulk-out endpoint-এর সংখ্যা, গতি।
+চিপের driver userland-এ (userland/net/rtw88e.h, ISC-লাইসেন্সের FreeBSD rtwn
+driver-এর ওপর); WPA2 (PBKDF2,
+802.11 PRF, AES, key unwrap, CCMP) হলো userland/net/wpa.h। IP যায় /dev/wlan0 দিয়ে
+(একটা TAP ডিভাইসের
+মতো): read = lwIP যে ethernet frame পাঠাতে চায়; write 'F'+frame = একটা পাওয়া frame,
+'U'+MAC = link up,
+'D' = link down।
+একই নকশার জন্য [[bluetooth]] দেখুন।
+#en-sha 3a62984ff8d69f6057d3b0f44ab27740091f627f8402806a149887429e7c86ad

@@ -1,0 +1,24 @@
+# version - rozOS, প্রোগ্রাম আর প্যাকেজের সংস্করণ (versions of rozOS, programs and packages, ধাপ 37a)
+  `version`            rozOS আর প্রতিটা বসানো প্যাকেজ তার সংস্করণসহ
+  `version NAME`       একটা প্রোগ্রাম বা প্যাকেজ:
+                         version rozword    -> rozword 1.3.2 (package)
+                         version rozvoice   -> rozvoice: package whisper 1.9.6-11
+                         version files      -> files 0.37.0-phase37a (rozOS)
+  `NAME --version`     প্রোগ্রাম নিজেই বলে:
+                         files --version    -> files 0.37.0-phase37a (rozOS)
+                         rozword --version  -> rozword 1.3.2
+
+প্রতিটা rozOS প্রোগ্রাম `--version`-এর উত্তর দেয় rozOS-এর সংস্করণ দিয়ে। প্যাকেজ নতুন build
+script দিয়ে আবার build হলে
+নিজের সংস্করণ দিয়ে উত্তর দেয় (ধাপ 37a); ততদিন `version NAME` পড়ে rozpkg বসানোর সময় যে সংস্করণ
+লিখেছিল
+(/var/lib/rozpkg/installed/NAME.ver)।
+নিজের `--version`-ওয়ালা আনা প্রোগ্রাম (gcc, ffmpeg, sqlite3, tcc ...) নিজের মতো উত্তর দিতে
+থাকে।
+কীভাবে চলে: প্রোগ্রামের একটা rozos_app_version string থাকলে আর `NAME --version` হিসেবে চালু হলে
+libc (__libc_start)
+"NAME VERSION" ছাপে আর শেষ করে। rozOS প্রোগ্রাম string পায় Makefile থেকে (appver.o,
+kernel/main.c-র ROZOS_VERSION
+থেকে), প্যাকেজ ports/packages/appver.sh থেকে ([[packages]])।
+আরও দেখুন [[uname]] আর [[rozpkg]]।
+#en-sha 11aec9320454368962c0b7fa64a7cc76e73ef3d68bd7c8af3a474430c32b213c

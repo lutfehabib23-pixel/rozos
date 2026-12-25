@@ -1,0 +1,60 @@
+# boot মেনু (The boot menu, Limine)
+চালুর পরে ৩ সেকেন্ড ধরে Limine কার্নেলের একটা তালিকা দেখায়:
+  rozOS build 42.3 (tcc, ...) - default   সবচেয়ে নতুন বসানো কার্নেল
+  rozOS build 42.2 (tcc, ...)
+  rozOS factory (build 42, gcc)            PC থেকে, সবসময় থাকে
+  rozOS factory (no init: kernel monitor)  সরাসরি [[kmon]] চালু করে
+তীর কী বাছে, Enter চালু করে; কোনো কী না চাপলে স্বাভাবিকটা চালু হয়।
+
+নতুন কার্নেল সাথে সাথে ভেঙে পড়লে QEMU বারবার আবার চালু হয়। Ctrl+A তারপর X দিয়ে বেরোন,
+আবার `make run-serial` চালান আর পুরোনো কার্নেল বাছতে ৩ সেকেন্ডের মধ্যে মেনুতে একটা তীর কী
+চাপুন (`make run` QEMU জানালায় মেনু দেখায়, যা সহজ)।
+মেনুটা হলো /boot/limine.conf, লেখে [[kinstall]]।
+"rozOS previous version (X) - undo the update" (0.39.6+, শুধু একটা হালনাগাদের পরে):
+হালনাগাদের আগের কার্নেল, `rollback` শব্দসহ - পুরোনো init আগের সিস্টেম ফাইল ফেরত রাখে,
+তারপর rozOS চালু হয়। [[rozupdate]] দেখুন ("Going back to the previous version")।
+"rozOS factory (text mode, no desktop)" ডেস্কটপ ছাড়া চালু করে (কার্নেলের কমান্ড লাইনের শব্দ
+`text`), [[desktop]] দেখুন।
+কার্নেলের কমান্ড লাইনের অন্য শব্দ (মেনুতে একটা ঘরে e চাপুন, `cmdline:` লাইনে যোগ করুন, চালু
+করতে F10): `diskwrite` আসল কম্পিউটারে rozOS-কে প্রতিটা ডিস্কে লিখতে দেয় ([[disks]], ধাপ 15b)।
+CPU-র সুরক্ষা (0.39.7+): CPU-তে থাকলে SMEP (কার্নেল কখনো প্রোগ্রামের মেমোরি থেকে কোড চালায়
+না) আর SMAP (কার্নেল প্রোগ্রামের মেমোরি পড়ে আর লেখে শুধু তার কপির রুটিন দিয়ে) চালু থাকে।
+কার্নেল অন্য কোথাও প্রোগ্রামের মেমোরি ছুঁলে dmesg একবার বলে "SMAP: kernel touched user memory
+at RIP ..." আর চলতে থাকে (`kmon` > `smap` তালিকা দেয়)।
+শব্দ: `nosmep`, `nosmap` এগুলো বন্ধ করে; `smapstrict` চালিয়ে না গিয়ে থামে (panic)।
+ঠিকানা এলোমেলো করা (ASLR, 0.39.8+): প্রতিবার একটা প্রোগ্রাম চালু হলে তার stack, heap (brk),
+mmap এলাকা, /lib/ld-rozos.so আর (PIE প্রোগ্রামে) প্রোগ্রাম নিজেই আলাদা এলোমেলো জায়গায় বসে -
+আক্রমণকারী জিনিসগুলো কোথায় তা আন্দাজ করতে পারে না। `noaslr` পুরোনো নির্দিষ্ট জায়গা রাখে
+(debugger-এ ঠিকানা তুলনা করতে সুবিধা)। static বানানো প্রোগ্রাম (-no-pie) তাদের কোড 0x400000-এ
+রাখে।
+কার্নেলের stack protector (0.39.8+, gcc-বানানো কার্নেল): কোনো কার্নেল ফাংশন local অ্যারের
+শেষের পরে লিখলে কার্নেল ভাঙা stack নিয়ে চলার বদলে "stack smashing detected" দিয়ে থামে।
+প্রোগ্রামেও (0.40.0+): rozOS-এর নিজের প্রোগ্রাম, libc আর তার লাইব্রেরি stack protector দিয়ে
+বানানো; local অ্যারের পরে লেখা প্রোগ্রাম "*** stack smashing detected ***: NAME terminated"
+(SIGABRT) দিয়ে থামে।
+পাহারাদার মানটা প্রতিটা প্রোগ্রাম চালুতে নতুন (কার্নেলের AT_RANDOM)।
+প্যাকেজ আবার বানালে এটা পায়; নিজের প্রোগ্রাম: [[gcc]]।
+Firewall (0.40.1+): `nofirewall` firewall বন্ধ করে চালু করে - ভুল নিয়ম কিছু আটকে দিলে এটা
+ব্যবহার করুন, তারপর `firewall` দিয়ে ঠিক করুন ([[firewall]])।
+পর্দার resolution (ধাপ 13): `kinstall --resolution 1024x768` প্রতিটা ঘরে একটা
+"resolution:"
+লাইন যোগ করে (`auto` সরায়) - [[fonts]] দেখুন।
+
+== মেনুর পেছনে একটা ছবি (A picture behind the menu, ঐচ্ছিক) ==
+মেনু সাদামাটা কালো; চালুর বার্তার পরে, ডেস্কটপের ঠিক আগে rozOS-এর লোগো ফুটে ওঠে
+(/etc/rozos.conf-এ splash=, [[desktop]] দেখুন)।
+মেনুর পেছনেও ছবি রাখতে একটা ছবি (BMP, PNG বা JPEG - গাঢ় রাখুন আর মাঝখান ফাঁকা, মেনুর
+লাইন সেখানে আঁকা হয়) /boot/boot-wallpaper.jpg-এ কপি করে `kinstall -m` চালান; ফাইলটা থাকা
+পর্যন্ত kinstall মেনুতে এই লাইনগুলো যোগ করে (ফেরাতে ফাইলটা সরান)।
+rozOS-এর সোর্সে একটা তৈরি আছে: boot-wallpaper.jpg। লাইনগুলো:
+  wallpaper: boot():/boot-wallpaper.jpg
+  wallpaper_style: centered       (নিজের মাপে দেখায়, টেনে বড় করা নয়)
+  backdrop: 000000                (চারপাশের রঙ)
+  term_background: ff000000       (মেনুর লেখার পেছনে কোনো গাঢ় বাক্স নয়)
+
+== ডিস্ক না CD (Disk or CD) ==
+`make run-serial` / `make run` / `make run-uefi` ডিস্ক থেকে চালু করে (তাতে Limine বসানো)।
+CD image হলো একটা উদ্ধারের কপি:
+  `make run-iso`   বদলে rozos.iso থেকে চালু (একই factory কার্নেল)
+Limine ext2 পড়তে পারে না, এজন্যই কার্নেলগুলো FAT boot partition-এ - [[partitions]] দেখুন।
+#en-sha 3b57a159d6404de41051bc4a2c1174e901d2b2805582b3282009f2d0fcff0796

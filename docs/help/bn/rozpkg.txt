@@ -1,0 +1,105 @@
+# rozpkg - প্যাকেজ ম্যানেজার (the package manager)
+rozpkg [[tls|https]] দিয়ে তৈরি library আর প্রোগ্রাম নামায়, SHA-256 দিয়ে যাচাই করে, আর / -তে
+খোলে।
+
+== প্রথমবার (First time) ==
+  `rozpkg repo OWNER/rozos-packages`   প্যাকেজ কোথা থেকে আসে
+  `rozpkg update`                      প্যাকেজের তালিকা নামানো
+  `rozpkg install cjson`               একটা প্যাকেজ বসানো
+তারপর ব্যবহার করুন: `tcc prog.c -lcjson` ([[cjson]] দেখুন)।
+
+== কমান্ড (Commands) ==
+  `rozpkg update`             repo থেকে index.txt আনা (আর তার signature
+                              যাচাই - নিচে স্বাক্ষর দেখুন)
+  `rozpkg list`               সব প্যাকেজ ([i] বসানো, [u] নতুনতর)
+  `rozpkg search WORD`        নাম আর বর্ণনায় খোঁজা
+  `rozpkg info NAME`          সংস্করণ, sha256, বসানো ফাইলগুলো
+  `rozpkg install NAME...`    নামানো + যাচাই + খোলা
+  `rozpkg reinstall NAME...`  একই, আগে বসানো থাকলেও
+  `rozpkg remove NAME...`     যে ফাইলগুলো বসিয়েছিল ঠিক সেগুলো মোছা
+  `rozpkg upgrade`            বসানো প্যাকেজের নতুন সংস্করণ
+  `rozpkg installed`          কী বসানো আছে
+  `rozpkg repo [SOURCE]`      repo দেখানো বা বসানো
+  `rozpkg -r DIR install X`   / -র বদলে DIR-এ খোলা (পরীক্ষার জন্য;
+                              বসানোর তালিকা /var/lib/rozpkg-এই থাকে)
+
+== repo (The repo) ==
+repo হলো index.txt আর .tar ফাইলসহ যেকোনো https (বা http) ফোল্ডার। SOURCE হতে পারে:
+  `OWNER/REPO`        GitHub, সবচেয়ে নতুন release: .../releases/latest/download
+  `OWNER/REPO@TAG`    GitHub, একটা release tag
+ধাপ 38h: সবচেয়ে নতুন ("Latest") release-এ index.txt না থাকলে - যেমন rozOS-এর নিজের
+update release (os-update) -
+rozpkg নিজেই "packages" release চেষ্টা করে (.../releases/download/packages)।
+  `https://host/dir`  যেকোনো ওয়েব ফোল্ডার (যেমন PC-তে একটা পরীক্ষার server)
+ইন্টারনেট ছাড়া একটা ফোল্ডারও চলে (ধাপ 19g):
+`rozpkg repo /mnt/usb/packages` - index.txt আর .tar ফাইলগুলো সেখানে কপি করুন।
+এটা রাখা হয় /etc/rozpkg.conf-এ। নিজের repo বানানো: [[packages]]।
+
+== নিরাপত্তা (Safety) ==
+প্যাকেজ হলো .tar বা (ধাপ 17b থেকে) .tar.gz ফাইল; খোলার সময় rozpkg দেখায় কত MiB হলো।
+নামানোর সময় দেখায় KiB, শতাংশ, গতি (KiB/s) আর বাকি সময়। যথেষ্ট খালি RAM থাকলে (প্যাকেজের ৩ গুণ + 64
+MiB) নামানো
+আগে /tmp-তে (RAM) যায়, যাতে ধীর pen drive নেটওয়ার্ককে ধীর না করে; বসানোর পরে cache-এ একটা কপি রাখা
+হয়।
+192 MiB-এর বড় প্যাকেজ (যেমন whisper-model-turbo) সবসময় সরাসরি ডিস্কের cache-এ যায়:
+/tmp-এ একটা ফাইল সর্বোচ্চ
+256 MiB হতে পারে (ধাপ 36q)। নামানোটা পুরো রাখা না গেলে (ডিস্ক বা RAM ভরা), rozpkg তা বলে ("could
+not save the
+download") আর থামে।
+প্রতিটা নামানো index-এর sha256-এর সাথে যাচাই হয়; না মিললে প্রত্যাখ্যাত আর মোছা হয়। index নিজেই https
+দিয়ে আসে,
+তাই তার certificate যাচাই হয়। প্যাকেজে ".." বা শুরুতে / থাকা পথ প্রত্যাখ্যাত।
+
+== স্বাক্ষর (Signatures, ধাপ 39b) ==
+https শুধু প্রমাণ করে আপনি GitHub-এর সাথে কথা বলছেন - সেখানকার ফাইল আসল কিনা তা নয়। তাই প্যাকেজের
+তালিকার একটা
+স্বাক্ষর আছে: index.txt-এর পাশে index.txt.sig (Ed25519)। শুধু rozOS ডেভেলপারের গোপন চাবি এটা
+বানাতে পারে, আর
+rozpkg-এ মিলে যাওয়া public চাবি ভেতরে বসানো। তালিকায় প্রতিটা প্যাকেজের sha256 আছে, তাই তালিকার ভালো স্বাক্ষর
+প্রতিটা প্যাকেজকেও রক্ষা করে।
+  rozOS-এর নিজের repo (github.com/lutfehabib23-pixel/rozos-packages):
+    স্বাক্ষর নেই, বা ভুল স্বাক্ষর = নতুন তালিকা প্রত্যাখ্যাত, পুরোনোটা থাকে
+    ("not signed" / "does not match rozOS's key")।
+  অন্য যেকোনো repo, বা একটা ফোল্ডার (/mnt/usb/...): তবুও চলে, একটা
+    সতর্কবার্তা "not signed"-সহ - শুধু বিশ্বস্ত repo ব্যবহার করুন।
+তালিকায় একটা "#serial" সংখ্যাও আছে। আপনার কাছে থাকা তালিকার চেয়ে পুরোনো স্বাক্ষরিত তালিকা প্রত্যাখ্যাত, তাই কেউ
+পুরোনো, ভাঙা প্যাকেজসহ পুরোনো তালিকা পাঠাতে পারে না। সব ঠিক থাকলে `rozpkg update` বলে "(signed by
+rozOS)"।
+rozOS-এ দুটো public চাবি বসানো: এখন ব্যবহৃতটা, আর একটা বাড়তি, যদি ডেভেলপার প্রথমটা হারায় বা বদলাতে
+চায়।
+
+== স্বাক্ষর করা (Signing, rozOS ডেভেলপার, WSL-এ) ==
+একবার: `make CROSS= keygen` - চাবি বানায়: গোপনগুলো ~/.rozos-keys-এ (কখনো repo-তে নয়, কখনো
+কাউকে পাঠাবেন না;
+একটা pen drive-এ কপি রাখুন), public-গুলো keys/*.pub-এ (commit করুন), তারপর rozOS আবার
+build করুন।
+ports/packages/mkpkg.sh তখন নিজেই index.txt স্বাক্ষর করে (index.txt.sig, নতুন
+#serial) - সবসময় দুটোই upload করুন:
+  gh release upload packages -R OWNER/rozos-packages --clobber \
+      dist/packages/index.txt dist/packages/index.txt.sig ...
+হাতে একটা index স্বাক্ষর করা: `sh tools/rozos-sign.sh --index index.txt`।
+মূল চাবি হারিয়েছেন? বাড়তিটা দিয়ে স্বাক্ষর করুন:
+  ROZOS_SIGN_KEY=~/.rozos-keys/rozos-sign-next.key sh tools/rozos-sign.sh --index index.txt
+তারপর বাড়তিটাকে মূল চাবি বানান: `sh tools/rozos-keygen.sh promote`, `make CROSS= keygen`
+(নতুন বাড়তি), rozOS
+build আর publish করুন।
+
+== ফাইল (Files) ==
+  /etc/rozpkg.conf                    repo URL
+  /var/cache/rozpkg/                  index.txt + নামানো .tar ফাইল
+  /var/lib/rozpkg/index-serial        শেষ স্বাক্ষরিত তালিকার #serial
+  /var/lib/rozpkg/installed/NAME.list একটা প্যাকেজের বসানো ফাইল
+  /var/lib/rozpkg/installed/NAME.ver  তার সংস্করণ
+ঠিক sha256-সহ cache-এ থাকা .tar আবার ব্যবহার হয় (নামানো নেই)।
+
+== সমস্যা (Problems) ==
+  "no repo configured yet"   আগে `rozpkg repo ...` চালান
+  "HTTP 404"                 ভুল OWNER/REPO, বা এখনো release নেই
+  TLS-এর ভুল                 [[tls]] দেখুন (প্রায়ই ঘড়ি: `date`)
+  "unknown host"             [[network]] আর [[nslookup]] দেখুন
+  "not signed" / "does not match rozOS's key"
+                             তালিকা প্রত্যাখ্যাত, পুরোনোটা থাকে; repo এইমাত্র
+                             হালনাগাদ হলে এক মিনিট পরে আবার চেষ্টা করুন -
+                             নইলে বিশ্বাস করবেন না
+  "older than the one you already have"   কেউ একটা পুরোনো তালিকা পাঠিয়েছে
+#en-sha 9260e1f857f3a3af131ad15c74b16dc5f79443d3f1983d1546478e424ca3ce15

@@ -1,0 +1,45 @@
+# firewall - ভেতরে আসা সংযোগ স্বাভাবিকভাবে বন্ধ (0.40.1)
+
+rozOS বাইরে থেকে আসা নতুন সংযোগ আটকায়। আপনি নিজে যা শুরু করেন (ওয়েব পাতা, rozpkg, হালনাগাদ, DNS,
+সময়ের server) আর তার উত্তর আগের মতোই চলে। বাইরে যাওয়া কিছুই আটকানো হয় না।
+
+== স্বাভাবিক নিয়ম কী করে (What the default rules do) ==
+  TCP  একটা port-এ শোনা প্রোগ্রামে বাইরে থেকে পৌঁছানো যায় না
+       (কোনো উত্তরই নেই - port বন্ধও মনে হয় না)
+  UDP  শুধু rozOS-এর পাঠানো জিনিসের উত্তর ঢোকে (৬০ সেকেন্ড); DHCP আর
+       DHCPv6 সবসময় চলে
+  ping rozOS শুধু স্থানীয় নেটওয়ার্ক থেকে আসা ping-এর উত্তর দেয় (`ping lan`)
+  rozDroplet  port 47474 (tcp আর udp) খোলা, কিন্তু শুধু স্থানীয় নেটওয়ার্ক
+       থেকে - এটা ঘরের অন্য PC খুঁজে তাদের সাথে কথা বলে
+  Loopback (127.0.0.1, ::1) আর আপনার নিজের ঠিকানা কখনো আটকানো হয় না।
+"স্থানীয় নেটওয়ার্ক" (lan): 10.x, 172.16-31.x, 192.168.x, 169.254.x, যেকোনো নেটওয়ার্ক কার্ডের
+subnet, আর IPv6 fe80:: আর fc00::/fd00::।
+
+== firewall কমান্ড (The firewall command) ==
+  `firewall`                         অবস্থা, নিয়ম, গোনা, শেষ আটকানো
+  `firewall allow tcp 8080`          যে কাউকে tcp port 8080-এ পৌঁছাতে দেওয়া
+  `firewall allow tcp 8080 lan`      ... শুধু স্থানীয় নেটওয়ার্ক থেকে
+  `firewall allow udp 5000-5010`     port-এর একটা পরিসর
+  `firewall deny tcp 8080`           নিয়মটা আবার সরানো
+  `firewall ping all`                যেকোনো জায়গার ping-এর উত্তর (বা lan, off)
+  `firewall off` / `firewall on`     বন্ধ / চালু
+  `firewall reset`                   স্বাভাবিক নিয়মে ফেরা
+  `firewall check tcp 80 8.8.8.8`    এটা কি ঢুকতে দেওয়া হবে? (আরও: check ping ADDR)
+প্রতিটা বদল /etc/firewall.conf-এ রাখা হয় আর আবার চালুর পরে ফিরে আসে (init চালুর সময় লোড করে)।
+ফাইলটা না থাকলে স্বাভাবিক নিয়ম ব্যবহার হয়। Settings > Firewall আইকন দিয়ে একই কাজ করে
+([[settings]])।
+
+== কিছু আটকানো হলে (When something is blocked) ==
+dmesg সেকেন্ডে সর্বোচ্চ এক লাইন দেখায়, যেমন
+  [fw] blocked tcp 192.168.1.20:51514 -> :8080 (+3 more)
+`firewall` আর kmon `fw` শেষ ১৬টার তালিকা দেয়। ভুল নিয়ম কিছু আটকে দিলে `nofirewall` শব্দ দিয়ে
+চালু
+করুন ([[boot-menu]] দেখুন): `firewall on` না চালানো পর্যন্ত firewall বন্ধ থাকে।
+
+== developer-দের জন্য (For developers) ==
+কার্নেলের অংশ হলো kernel/net/firewall.c; /dev/firewall প্রতি লাইনে একটা কমান্ড নেয় (on, off,
+reset, clear, allow, deny, ping, check) আর পড়লে অবস্থার লেখা দেয়। lwIP-এর hook:
+IPv4/IPv6
+input (শুধু ping), TCP listen hook, আর lwIP-এর udp.c-তে চিহ্ন দেওয়া দুটো জায়গা।
+[[network]], [[sockets]], [[kmon]]-ও দেখুন।
+#en-sha 581f0eaa0a0aec41395cf52566e920a059514a06942212a5b14750aea3f0572f

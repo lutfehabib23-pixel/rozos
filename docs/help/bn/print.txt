@@ -1,0 +1,85 @@
+# print - ছোট Bluetooth thermal প্রিন্টার (ধাপ 38v, প্রিন্টার আর driver 38w)
+Print অ্যাপ (Start মেনু > Graphics > Print) মাউস দিয়ে এসব করে: ছবি বাছা, লেখা যোগ, preview
+দেখা। [[rozprint]]
+দেখুন।
+Bluetooth দিয়ে একটা ছোট 58 mm thermal প্রিন্টারে লেখা (বাংলাও) আর ছবি ছাপে, WalkPrint অ্যাপের সাথে
+ব্যবহৃত "cat"
+প্রিন্টারের মতো (Bluetooth নাম YHK-...)। Bluetooth serial port দিয়ে ESC/POS raster ছবি
+নেওয়া অন্য 58 mm
+প্রিন্টারও চলা উচিত।
+
+== একবার: প্রিন্টার জোড়া লাগানো (Once: pair the printer) ==
+প্রিন্টার চালু করুন, তারপর একটা টার্মিনালে:
+  bt scan              প্রিন্টার দেখা দেয় (যেমন YHK-182A)
+  bt pair YHK          জোড়া লাগানো (PIN চাইলে: bt pair YHK 0000)
+বা Settings > Bluetooth ব্যবহার করুন। প্রিন্টারের বোতাম দুবার চাপলে তার নাম (BT_Name) আর
+Bluetooth ঠিকানা
+ছাপে।
+
+== ছাপা (Printing) ==
+  print "Hello - হ্যালো"         কিছু লেখা
+  print notes.txt               একটা লেখার ফাইল (লম্বা লাইন ভাঙা হয়)
+  print photo.jpg               একটা ছবি (.png .jpg .bmp .gif .ppm .tga),
+                                কাগজের চওড়ায় মাপা, ধূসর বিন্দু হিসেবে দেখায়
+  print list.txt logo.png "Thanks!"   কয়েকটা জিনিস একটার পর একটা
+  ls -l | print                 অন্য প্রোগ্রাম থেকে লেখা
+কাগজ ৩৮৪ বিন্দু চওড়া (48 mm, প্রতি mm-এ ৮ বিন্দু)।
+
+== option (Options) ==
+  -p NAME      কোন প্রিন্টার: `print --list`-এর একটা নাম, বা একটা Bluetooth
+               নাম, তার অংশ, বা তার ঠিকানা (স্বাভাবিক: default প্রিন্টার,
+               নইলে /etc/print.conf-এ printer=, নইলে "YHK")
+  print --set-printer NAME     প্রিন্টার মনে রাখা (--default-এর মতো)
+  -s PX        লেখার মাপ বিন্দুতে (স্বাভাবিক 24, প্রায় 3 mm; 32 = বড়)
+  -m           সমান-চওড়া font (কলাম সারিতে রাখে)
+  -d N         গাঢ়তা; মান প্রিন্টারের firmware-এর ওপর নির্ভর করে
+               (যেমন 10, 15, 18 বা 25, 30)। স্বাভাবিক: প্রিন্টারের নিজের
+  -r BPS       পাঠানোর গতি, সেকেন্ডে বাইট (স্বাভাবিক 10000 - প্রিন্টার ছবির
+               অংশ বাদ দিলে ধীর গতি সাহায্য করে)
+  -o FILE.png  ছাপবে না - যা ছাপা হতো হুবহু তা একটা ছবি হিসেবে রাখবে,
+               আগে দেখার জন্য
+  --job FILE   ছাপবে না - প্রিন্টারের বাইটগুলো রাখবে; পরে পাঠান
+               bt raw NAME 10000 FILE দিয়ে
+  -b N         ছবির উজ্জ্বলতা, -100 (গাঢ়) ... 100 (হালকা)
+  --rotate     ছবি ৯০ ডিগ্রি ঘোরানো (চওড়া ছবি কাগজ বরাবর ছাপে)
+  -c N         কপি (1 থেকে 50)
+
+== প্রিন্টার আর driver (Printers and drivers, 38w) ==
+প্রিন্টারের তালিকা /etc/printers.conf-এ:
+  default Pocket
+  printer Pocket driver=escpos-bt device=24:00:18:00:18:2A
+  print --list                       প্রিন্টারগুলো (* = default)
+  print --add NAME DRIVER DEVICE     যেমন print --add Pocket escpos-bt YHK-182A
+  print --default NAME               এটাকে default বানানো
+  print --remove NAME                তালিকা থেকে সরানো
+তালিকায় না থাকা নাম আগের মতোই চলে: সেটা ওই নামের একটা Bluetooth প্রিন্টার (driver escpos-bt)।
+
+driver হলো একটা ছোট প্রোগ্রাম, /usr/lib/print/NAME (একটা প্যাকেজ থেকে) বা /bin/printdrv-NAME
+(ভেতরে তৈরি)। এটা
+দুটো কমান্ড জানে:
+  DRIVER info      key=value লাইন ছাপে; dots=N হলো বিন্দুতে কাগজের চওড়া
+  DRIVER print DEVICE FILE.pbm [density=N] [rate=N] [copies=N]
+                   একটা ১-বিট PBM (P4) ছবি ছাপে; আউটপুটে অগ্রগতির লাইন;
+                   exit code 0 = ছাপা হয়েছে
+print সবকিছু driver-এর চওড়ায় আঁকে আর ছবিটা তাকে দেয়, তাই নতুন ধরনের প্রিন্টারে শুধু নতুন driver লাগে
+- print আর Print অ্যাপ একই থাকে। এখন ভেতরে তৈরি: escpos-bt (58 mm Bluetooth thermal
+  প্রিন্টার, ৩৮৪
+বিন্দু)।
+
+== না ছাপলে (If it does not print) ==
+  - "no device": আগে প্রিন্টার জোড়া লাগান (ওপরে), বা -p ADDRESS দিন
+  - "has no serial port (SPP)": এই প্রিন্টার শুধু BLE বলে - এখনো নয়
+  - "cannot connect": প্রিন্টার বন্ধ, ঘুমন্ত বা খুব দূরে; তার বোতাম চেপে
+    আবার চেষ্টা করুন
+  - একই সময়ে প্রিন্টার ফোনের সাথে যুক্ত থাকা চলবে না
+  - হালকা ছাপা: -d-এ বড় সংখ্যা চেষ্টা করুন; গাঢ় ছবি অনেক ব্যাটারি আর
+    কাগজের তাপ খরচ করে
+
+== কীভাবে চলে (How it works) ==
+print সিস্টেমের font দিয়ে লেখা আঁকে (বাংলা ঠিকভাবে গঠিত) আর ছবিকে কালো বিন্দুতে বদলায় (Floyd-Steinberg
+dithering)। তারপর ESC/POS কমান্ড লেখে - ESC @, ৪৮ বাইটের GS v 0 raster লাইন, চারটা line
+feed (escpos-bt
+driver এই অংশ করে) - আর সেগুলো দেয় `bt raw`-কে। rozbtd প্রিন্টারের serial port খুঁজে পায় (SDP,
+Serial Port
+0x1101), RFCOMM খোলে আর দেওয়া গতিতে বাইট পাঠায়। [[bluetooth]] দেখুন।
+#en-sha 1f85c1f79d8068d271577fd0f020641ba066323f27ef11088e4415b46203c5dd

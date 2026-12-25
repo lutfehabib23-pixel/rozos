@@ -1,0 +1,11 @@
+# nslookup - একটা নামের ঠিকানা খোঁজা
+  `nslookup google.com`
+আগে /etc/hosts-এ দেখে, তারপর /etc/resolv.conf-এর DNS server-কে জিজ্ঞেস করে (UDP port
+53, ২
+সেকেন্ড, ৩ বার চেষ্টা)।
+ধাপ 37q থেকে IPv6 ঠিকানাও দেখায় ("has IPv6 address", AAAA record); `nslookup -4 name`
+/
+`nslookup -6 name` শুধু একটা জিজ্ঞেস করে।
+DNS server IPv4 বা IPv6 হতে পারে (সব "nameserver" লাইন, ক্রমে)।
+ভুল: "name not found" (নামটা নেই) বা "DNS server did not answer"। [[network]]-এ ফেরা।
+#en-sha 8ab86e058ed3608e67ee2fc0f061b734dbd87a21dfc288a2f42a3648fe50f2da

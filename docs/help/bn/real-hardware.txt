@@ -1,0 +1,58 @@
+# আসল কম্পিউটারে rozOS (rozOS on a real computer, ধাপ 19i)
+rozOS UEFI দিয়ে একটা USB pen drive থেকে চলে। কম্পিউটারের নিজের ডিস্কে কিছুই লেখা হয় না (সেগুলো শুধু-পড়া
+হিসেবে
+mount হয় - [[disks]])।
+
+== একবার: PC প্রস্তুত করা (Once: prepare the PC) ==
+1. UEFI setup-এ (Gigabyte-এ Del, অনেক অন্যটায় F2), Boot tab:
+   CSM Support = Disabled, Secure Boot = Disabled (rozOS-এর boot loader,
+   Limine, Microsoft-এর স্বাক্ষরিত নয়)। Windows তবুও স্বাভাবিক চালু হয়;
+   BitLocker চালু থাকলে আগে তার recovery key রাখুন।
+2. পরীক্ষার সময় অন্য USB ডিস্ক খুলে রাখুন - USB ডিস্ক /mnt/usb-এ mount
+   হয় আর লেখা যায়।
+
+== pen drive বানানো - সহজ পথ (Make the pen drive - the easy way, Rufus ছাড়া) ==
+PC-তে (WSL):
+  `make CROSS= usb`
+  `cp -r build/usb/* /mnt/d/`        (D: = pen drive, FAT32-এ format করা)
+বা build/usb ফোল্ডারটা হাতে কপি করুন (Explorer:
+\\wsl$\Ubuntu\home\USER\rozOS\build\usb)।
+pen drive-এ তখন থাকে EFI/BOOT/BOOTX64.EFI আর boot/ (rozos.elf, initrd.tar,
+limine/limine.conf)। কোনো বদলের পরে
+শুধু boot/rozos.elf আর boot/initrd.tar আবার কপি করুন - পুরো ড্রাইভ আবার লেখা নেই।
+অন্য পথ: `make CROSS= iso`, তারপর GPT, UEFI (non CSM) আর "DD Image mode"-সহ
+Rufus।
+
+== চালু (Boot) ==
+চালুর সময় F12 (Gigabyte; অন্যগুলোয় F11/F8/Esc) আর "UEFI: <pen drive>" বাছুন। pen
+drive BIOS boot ক্রমে প্রথমে না
+থাকলে প্রতিবার আবার চালুর পরে F12 আবার লাগে: Gigabyte - চালুর সময় DEL চাপুন, Boot tab, "Boot
+Option #1" = "UEFI:
+<pen drive>", রাখতে F10 (এটা করার সময় ড্রাইভ লাগানো থাকতে হবে)। Limine মেনুতে "rozOS (debug:
+show every boot
+step)" প্রতিটা ধাপ ছাপে (লেখার mode) - থেমে গেলে পর্দার একটা ছবি তুলুন: শেষ লাইনগুলো কোথায় তা দেখায়।
+
+== কী আশা করবেন (What to expect) ==
+চলে: পর্দা (UEFI framebuffer), কীবোর্ড আর মাউস (USB বা PS/2), SATA আর NVMe ডিস্ক
+(শুধু-পড়া), USB pen drive,
+Realtek RTL8111/8168 বা Intel e1000 কার্ডে তারের নেটওয়ার্ক (ধাপ 22; কাজ না করলে `kmon` তারপর
+`nic` - [[network]]
+দেখুন)। তারপর থেকে আরও: CPU-র প্রতিটা core ([[smp]]), শব্দ - HD Audio jack, USB আর
+Bluetooth স্পিকার আর হেডফোন,
+একসাথে কয়েকটা প্রোগ্রাম, হেডফোন jack চেনা ([[sound]]), RTL8188EU চিপের USB dongle দিয়ে Wi-Fi
+([[wifi]]),
+Bluetooth ([[bluetooth]]) আর 2.5G RTL8125 নেটওয়ার্ক কার্ড (0.39.2, এখনো আসল কার্ডে
+পরীক্ষিত নয়)। এখনো নয়: HDMI
+শব্দ, PCIe কার্ডে Wi-Fi বা 5 GHz। DD (Rufus "DD Image") pen drive-এ ধাপ 24b থেকে সব রাখা
+হয় - [[persistence]]
+দেখুন; FAT32 কপিতে (`make usb`) সব memory থেকে চলে আর বন্ধ করলে বদল হারায় - pen drive-এ
+রাখুন (/mnt/usb)।
+AMD Ryzen-এ (ডেস্কটপ বা একটা বড় build) "[kernel] iretq to user failed ... SS=0018"
+ধাপ 19k-তে ঠিক হয়েছে: AMD-তে
+sysret SS-এর RPL বসায় না, তাই STAR MSR এখন সেটা রাখে। বার্তাটা আবার এলে তার সব লাইনের ছবি তুলুন
+(frame, GDTR,
+CR0.., CPU)।
+ধাপ 19i আসল PC-র প্রথম থামা ঠিক করেছে: বড় UEFI memory map (২৫৬-র বেশি entry) 4 GB-র
+ওপরের RAM আর framebuffer
+হারাত, তাই "PMM"-এর ঠিক পরে পর্দা আটকে যেত। [[boot]], [[boot-menu]], [[usb]] দেখুন।
+#en-sha d6a4f5708f8cc29dfb5c848c621a57049f771e1ea0a936f944c7abde415ad669

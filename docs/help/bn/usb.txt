@@ -1,0 +1,135 @@
+# USB - পেন ড্রাইভ, কীবোর্ড, মাউস (ধাপ 15b)
+rozOS xHCI USB controller চালায় (USB 3, 2 আর 1.1 port):
+  পেন ড্রাইভ, কার্ড রিডার    -> ডিস্ক sdb, sdc ... আর তাদের partition
+  কীবোর্ড আর মাউস             -> PS/2-এর মতোই চলে (কনসোল, ডেস্কটপ)
+  মাইক্রোফোন, স্পিকার, হেডসেট -> /dev/dsp (ধাপ 33m, 34a; help sound)
+  USB hub                     -> তাদের পেছনের ডিভাইস চলে (ধাপ 34a)
+  গেমপ্যাড, জয়স্টিক           -> /dev/js0..3, SDL খেলা (0.40.3; help joystick)
+`lsusb` কী লাগানো আছে তার তালিকা দেয় (port, ID, গতি, ধরন, ডিস্ক, নাম)।
+
+== USB hub (USB hubs, ধাপ 34a) ==
+কেসের সামনের port, মনিটর বা কীবোর্ডের port আর USB hub বাক্স চলে: rozOS hub-এর port চালু করে আর
+কী
+লাগানো তা খোঁজে (পরে লাগানো আর খোলাও, আর hub-এর পেছনে hub, ৫টা পর্যন্ত)।
+lsusb hub-এর পেছনের ডিভাইস নামের আগে তার পথসহ দেখায়: "[10.3]" = port 10-এর hub-এর port
+3।
+USB 2 hub-এর ধীর ডিভাইস (কীবোর্ড, মাউস, মাইক্রোফোন) hub-এর translator দিয়ে যায়। USB 3 hub-এর
+দ্রুত দিক এখনো সমর্থিত নয় - তার USB 2 দিক চলে (বেশিরভাগ ডিভাইস)।
+কোনো ডিভাইস খুব বেশি বিদ্যুৎ টানলে hub সেটা কেটে দেয় আর চালুর log বলে "over-current"।
+
+== পেন ড্রাইভ (Pen drives) ==
+লাগান: rozOS প্রথম FAT বা ext2 partition খুঁজে /mnt/usb-এ mount করে (দ্বিতীয় ড্রাইভ যায়
+/mnt/usb2-এ)। Files-এ (Disks /mnt) দেখুন
+(ধাপ 37y: এর আগে দ্বিতীয় ড্রাইভ /mnt/usb-এ প্রথমটার ওপরে বসানো হত, তাই দুটো একটা ড্রাইভের মতো
+দেখাত; এখন সত্যিই /mnt/usb2, /mnt/usb3 ... /mnt/usb9 পর্যন্ত পায়। কোন ড্রাইভ কোথায় তা
+`mount`
+দেখায়।)
+বা `ls /mnt/usb`। খোলার আগে:  `umount /mnt/usb`
+(ধাপ 25b: ছোট লেখা প্রায় ২ সেকেন্ড cache-এ অপেক্ষা করে যাতে একসাথে ড্রাইভে যেতে পারে - umount,
+বা `sync`, সেগুলো সাথে সাথে লেখে আর নিশ্চিত করে কোনো ফাইল খোলা নেই)। umount ছাড়া খুলে ফেললে:
+পারলে rozOS সেটা unmount করে; শেষ ২ সেকেন্ডে যা লেখা হয়েছিল তা হারাতে পারে।
+NTFS আর exFAT ড্রাইভ এখনো পড়া যায় না - FAT32 হিসেবে format করুন।
+
+== QEMU-তে চেষ্টা (Try it in QEMU) ==
+  `make run USB=1`    একটা USB controller, একটা ৬৪ MiB পেন ড্রাইভ (usb-disk.img: MBR + FAT32,
+                      README.TXT-সহ), একটা USB কীবোর্ড আর একটা USB মাউস যোগ করে
+QEMU monitor (জানালায় Ctrl+Alt+2): `device_del usbdisk` ধাঁচের কমান্ড ডিভাইস খুলে ফেলে -
+rozOS
+এক সেকেন্ডের মধ্যে টের পায়।
+
+== আপনার আসল পেন ড্রাইভ (Your real pen drive, Windows + WSL) ==
+1. administrator হিসেবে Windows PowerShell, একবার: `winget install usbipd`
+2. `usbipd list`  - পেন ড্রাইভের BUSID লিখে রাখুন (যেমন 2-3)
+3. `usbipd bind --busid 2-3` তারপর `usbipd attach --wsl --busid 2-3`
+   (খুলে না নেওয়া পর্যন্ত Windows ড্রাইভটা ব্যবহার করতে পারে না)
+4. WSL-এ: `lsblk` এটা দেখায়, যেমন /dev/sdd; `sudo chmod a+rw /dev/sdd`
+5. `make run USB=1 USB_DEV=/dev/sdd`  - rozOS আপনার আসল ড্রাইভ দেখে
+   (সাবধান: rozOS-এ যা বদলান তা ড্রাইভ বদলায়)
+6. পরে PowerShell-এ: `usbipd detach --busid 2-3`
+
+== সীমা (Limits) ==
+কীবোর্ড সহজ "boot" protocol ব্যবহার করে - বাড়তি কী (volume, media) উপেক্ষা হয়। মাউস (ধাপ
+25c)
+তাদের নিজের report-এর সাজ ব্যবহার করে, তাই স্ক্রলের চাকা চলে (চালুর log বলে "wheel"); যে মাউস
+rozOS এভাবে পড়তে পারে না সেটা "boot protocol"-এ ফেরে (চাকা নেই)।
+সবকিছু প্রতি ৮-২০ ms-এ দেখা হয় (poll)। পেন ড্রাইভ ব্যস্ত থাকার সময় (একটা কমান্ডে ২-৩ সেকেন্ড লাগতে
+পারে) মাউস আর কীবোর্ড চলতে থাকে: `usbstat` দেখায় "longest pause" আর ব্যস্ত controller কতবার
+বাদ দেওয়া হয়েছে।
+
+== UAS - USB Attached SCSI (ধাপ 36f) ==
+দ্রুত USB 3 ডিস্ক আর SSD-র বাক্স প্রায়ই পুরোনো Bulk-Only উপায়ের সাথে UAS-ও বলে। ডিস্ক দিলে rozOS
+এখন UAS ব্যবহার করে: USB 3-তে stream-সহ (এমন controller লাগে যা সেটা সমর্থন করে - প্রায় সবই
+করে), USB 2-তে stream ছাড়া। চালুর log বলে "[usb] port N: UAS (USB Attached SCSI,
+streams)" আর
+`usbstat` প্রতিটা ডিস্কের পরে দেখায় "UAS with streams", "UAS" বা "Bulk-Only"। USB 3 ডিস্ক
+এখন
+burst transfer-ও ব্যবহার করে (দুই দিকেই), যা Bulk-Only ডিস্কেও সাহায্য করে। কোনো UAS ডিস্ক
+গোলমাল করলে কার্নেলের কমান্ড লাইনে `nouas` দিয়ে চালু করুন: rozOS তখন Bulk-Only উপায় ব্যবহার করে
+(প্রতিটা UAS ডিস্ক সেটাও দেয়)।
+
+== stick যখন না বলে (When a stick says no, ধাপ 27a-3) ==
+একটা stick পড়া বা লেখা ফিরিয়ে দিলে rozOS তাকে কারণ জিজ্ঞেস করে (REQUEST SENSE), একটু অপেক্ষা করে
+আবার চেষ্টা করে (৪ বার পর্যন্ত)। stick উত্তর দেওয়া বন্ধ করলে rozOS সেটা reset করে (Bulk-Only
+reset)
+আবার চেষ্টা করে।
+`dmesg | grep usb` এমন লাইন দেখায়
+  [usb] /dev/sdb: write at sector 123 failed, sense 3/0c/00 - trying again
+`usbstat` দেখায় "drive said no N times (last sense k/aa/qq), tried again N,
+resets N"। যে লেখা
+তবুও ব্যর্থ হয় সেটা cache-এ থাকে আর পরে আবার চেষ্টা হয়; ৩ বার ব্যর্থ হলে ছেড়ে দেওয়া হয় আর হারানো
+মাপ ছাপা হয়।
+Sense key 7 = stick-এ লেখা নিষেধ (write-protected), 3 = medium error (ক্ষয়ে যাওয়া
+flash), 2 =
+তৈরি নয়, 6 = unit attention (এইমাত্র reset বা বদলানো)।
+(ধাপ 27a-4) stick দুবার উত্তর না দিলে rozOS সেই লেখা ছেড়ে দেয় ("the drive is not
+answering") আর
+৩ সেকেন্ড ধরে পরের লেখাগুলোকে সাথে সাথে I/O error দিয়ে উত্তর দেয়, যাতে ডেস্কটপ মিনিটের পর মিনিট
+থেমে না থাকে।
+cache-এর ব্যর্থ লেখা আবার চেষ্টা হয় ২ সেকেন্ড পরে, সাথে সাথে নয়।
+
+== hangwatch: যখন সব থেমে যায় (when everything stops, ধাপ 27a-4) ==
+কার্নেল ৩ সেকেন্ড থ্রেড বদলানো বন্ধ রাখলে, বা একটা USB কমান্ড ৫ সেকেন্ডের বেশি অপেক্ষা করলে, পর্দার
+একেবারে ওপরে লাল লাইন আসে (ডেস্কটপের ওপরেও): কোন থ্রেড, কোডের ঠিকানা (rip), কোন USB sector,
+আর ফাইল সিস্টেমের তালা কে ধরে আছে। এগুলোর ছবি তুলুন। সিস্টেম আবার চললে একই লাইন থাকে
+`dmesg | grep -A3 hangwatch`-এ।
+Boot option `nohangwatch` এটা বন্ধ করে।
+
+== poll-এর বদলে interrupt (Interrupts instead of polling, ধাপ 20e-2) ==
+ধাপ 20e-1 পর্যন্ত প্রতিটা USB কমান্ডের পরে (পেন ড্রাইভে কপির প্রতিটা টুকরো) CPU 0 controller-কে
+বারবার
+জিজ্ঞেস করত কাজ শেষ হয়েছে কিনা - কপির পুরো সময় CPU 0 ব্যস্ত থাকত আর ডেস্কটপকে অপেক্ষা করতে হত।
+এখন একটা কমান্ড শেষ হলে controller একটা interrupt পাঠায় (MSI বা MSI-X); কপির থ্রেড ততক্ষণ
+ঘুমায়,
+আর শুধু USB-র নিজের অপেক্ষারতদের জাগানো হয় (প্রতিটা প্রোগ্রাম নয়)। কীবোর্ড/মাউসের থ্রেড (usbd)-ও
+একটা কী, মাউসের নড়াচড়া বা লাগানো ডিভাইস পর্যন্ত ঘুমায় - কী চাপা থাকলে ৮ ms (key repeat)।
+- ধীর পেন ড্রাইভসহ QEMU-তে মাপা: একই গতি, কপির সময় CPU 0 ১০০%-এর বদলে প্রায় ৩৬%।
+- `kmon` তারপর `usbstat`: "controller 0: interrupts (MSI vector 0x48): N,
+  events M" - বা controller-এ MSI না থাকলে "polled"।
+- ঘটনা আসে কিন্তু interrupt আসে না (২ সেকেন্ড, ৫০টা ঘটনা) হলে controller নিজেই poll-এ ফেরে:
+  `dmesg`-এ "controller 0 sends no interrupts"।
+- Boot option `usbpoll`: কখনো interrupt ব্যবহার না করা (আগের মতো)।
+[[disks]], [[mount]], [[filemanager]] দেখুন।
+Bluetooth dongle "bluetooth" হিসেবে দেখায় - [[bluetooth]] দেখুন (ধাপ 35a)।
+
+== লাগানো আর খোলা (Plugging and pulling, ধাপ 38l) ==
+- খুলে ফেলা ড্রাইভ সাথে সাথে টের পাওয়া যায়: তার কমান্ড প্রতিটা ৫-২০ সেকেন্ড অপেক্ষার বদলে "no
+  device" দিয়ে থামে (আগে একই USB controller-এর সবকিছু - কীবোর্ড, মাউস, rozOS-এর ডিস্ক -
+  অপেক্ষা করত, আর কম্পিউটার জমে গেছে মনে হত)।
+- নতুন ডিভাইস তৈরি করা হয় তার প্লাগ ১/৪ সেকেন্ড স্থির থাকলে তবেই। দ্রুত খুলে আবার লাগালে নতুন
+  ডিভাইস হিসেবে দেখা হয়।
+- যে port-এর ডিভাইস ১০ সেকেন্ডে ৬ বারের বেশি সংযোগ হারায় সেটা ১০ সেকেন্ড একা রাখা হয় ("the
+  device keeps disconnecting - loose plug or cable?")।
+- একটা ডিভাইস তৈরির সময় (বা একটা ড্রাইভ অপেক্ষার সময়) একই controller-এর কীবোর্ড আর মাউস চলতে
+  থাকে।
+- একটা বার্তা (ওপর-ডান) বলে কখন একটা USB ড্রাইভ লাগানো বা খোলা হলো; Files > This PC আর বাঁ
+  প্যানেল নিজে থেকে হালনাগাদ হয়।
+- hangwatch আরও দেখায় "USB controller N busy ... s: what" আর "USB keyboard/mouse
+  not served for ... s"; শেষ হলে লাইনটা dmesg-এ থাকে ("[hangwatch] USB was slow or
+  busy")। কম্পিউটার ফিরে না এলে বন্ধ করার আগে ওপরের লাল লাইনগুলোর ছবি তুলুন।
+- প্রতিটা নতুন ড্রাইভ আবার চালু না হওয়া পর্যন্ত পরের নাম পায় (sdb, sdc, ...)।
+  ধাপ 38o: আর না - খুলে ফেলা ড্রাইভ unmount হলে (বা কখনো mount না হয়ে থাকলে) তার নাম আর জায়গা আবার
+  খালি হয়: sdb খুলে আবার লাগান, সেটা আবার sdb (dmesg: "/dev/sdb: name and slot free again")।
+  তাতে তখনো ফাইল খোলা থাকলে আগের মতোই আবার চালু না হওয়া পর্যন্ত নাম রাখে।
+- ধাপ 38o: যে নাম একটা ডিভাইস শেষে আবর্জনাসহ জানায় সেটা আবর্জনা হারায়
+  ("USB Hub 2.0????" -> "USB Hub 2.0")।
+#en-sha 583a945fde1d0b7ece34ebedaa926053194e3414b259e4c40b19378ac2a19b7d

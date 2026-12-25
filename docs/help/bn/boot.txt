@@ -1,0 +1,31 @@
+# চালু হওয়া থেকে prompt পর্যন্ত (From power-on to the prompt)
+1. firmware (BIOS বা UEFI) ডিস্ক থেকে Limine চালু করে (বা `make run-iso` দিয়ে CD image
+   থেকে)।
+2. Limine মেনু দেখায় ([[boot-menu]]: বসানো কার্নেল, factory, init ছাড়া), কার্নেল আর initrd
+   লোড করে, 64-বিট mode আর framebuffer তৈরি করে।
+3. ধাপ 24a (চুপচাপ চালু): পর্দায় এক লাইন দেখায়,
+   "Starting rozOS <version> ........ ok" - প্রতিটা চালু হওয়া অংশের জন্য একটা বিন্দু।
+   সতর্কবার্তা এখনো পুরোটা আসে। সবকিছু এখনো serial port-এ লেখা হয়, আর kmon `bootlog`
+   আবার সব দেখায়।
+   আগের মতো পর্দায় নিচে পুরো আউটপুট দেখতে কার্নেলের কমান্ড লাইনে ([[boot-menu]])
+   `bootdebug` যোগ করুন।
+   প্রতিটা অংশ চালু করার সময় কার্নেল [ OK ] লাইন ছাপে: serial, পর্দা, GDT/IDT, timer,
+   কীবোর্ড, মেমোরি, ACPI/APIC, scheduler, syscall, PCI, AHCI, partition, /-এ ext2,
+   /boot-এ FAT, /tmp-এ tmpfs, /dev-এ devfs। প্রথম লাইনে build নম্বর থাকে।
+4. ধাপ 20a: এটা অন্য CPU কোরগুলো জাগায় ("SMP: 16 of 16 CPUs online" - [[smp]] দেখুন;
+   boot option `nosmp` শুধু CPU 0 রাখে), তারপর
+   (ধাপ 20e: boot option `netpoll` = নেটওয়ার্ক কার্ড interrupt-এর বদলে প্রতি ১ ms-এ
+   দেখা হয় - [[network]] দেখুন; `usbpoll` = USB-র জন্য একই - [[usb]] দেখুন; `diskpoll` =
+   SATA/NVMe, [[disks]] দেখুন; `noapsys` = প্রতিটা syscall CPU 0-তে, [[smp]] দেখুন; ধাপ
+   32b: `noxsave` = শুধু x87/SSE register রাখা (প্রোগ্রামের জন্য AVX নয়), কোনো CPU গোলমাল
+   করলে)
+   (ধাপ 32b) `dmesg`-এ "[fpu] XSAVE on: x87+SSE+AVX, 832 bytes per thread" - প্রোগ্রাম
+   (FFmpeg, খেলা) AVX/AVX2 ব্যবহার করতে পারে; প্রতিটা থ্রেডের register, signal handler-সহ,
+   থ্রেড বদলের সময়ও ঠিক থাকে
+   (ধাপ 20b) "Scheduler: programs run on all cores" (`smpidle` = কোর জাগা কিন্তু প্রোগ্রাম
+   শুধু CPU 0-তে), তারপর
+   bootloader-এর মেমোরি ফেরত দেয় আর /etc/motd ছাপে।
+5. এটা /bin/init-কে pid 1 হিসেবে চালু করে ([[init]]), যা [[rozsh]] চালু করে।
+কিছু ব্যর্থ হলে register-সহ একটা লাল KERNEL PANIC দেখেন; PC-র serial টার্মিনাল একটা কপি
+রাখে। [[kernel]] আর [[qemu]] দেখুন।
+#en-sha 1e175eca01fabf567f4d915efd31470f504152277fc7914969fded3ad904685d
