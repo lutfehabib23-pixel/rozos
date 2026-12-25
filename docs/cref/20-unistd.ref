@@ -804,10 +804,13 @@ int main(void)
 @syntax int nice(int inc);
 @summary Ask for a lower (or higher) scheduling priority.
 @desc
-Accepted but has no effect in rozOS: every process gets the same share of
-the CPU.
+Adds inc to the process's nice value (-20 .. 19; bigger = lower priority).
+Since phase 37u the rozOS scheduler uses it: a ready process with a
+negative value runs before normal ones, a positive one after them, and
+one that has waited 100 ms runs anyway. The shell commands nice and
+renice do the same (help processes).
 @returns
-0.
+The new nice value, or -1 with errno set.
 @see sched_yield setpriority
 @example
 #include <stdio.h>

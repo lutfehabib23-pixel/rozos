@@ -1,0 +1,311 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 21-files.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry open
+@summary একটা ফাইল খুলে পড়া/লেখার জন্য file descriptor পাওয়া।
+@desc
+flags: O_RDONLY, O_WRONLY, O_RDWR-এর ঠিক একটা, সাথে এগুলোর যেকোনোটা
+  O_CREAT     ফাইল না থাকলে বানানো (তখন mode দিন, যেমন 0644)
+  O_TRUNC     আগে ফাইলটা খালি করা
+  O_APPEND    প্রতিটা লেখা শেষে যায়
+  O_EXCL      O_CREAT-এর সাথে: ফাইল আগে থেকে থাকলে ব্যর্থ
+  O_NONBLOCK  পড়া/লেখা কখনো অপেক্ষা করে না (বদলে EAGAIN)
+  O_CLOEXEC   exec-এ নিজে থেকে বন্ধ
+  O_DIRECTORY path ফোল্ডার না হলে ব্যর্থ
+creat(path, mode) মানে open(path, O_WRONLY | O_CREAT | O_TRUNC, mode)।
+descriptor-এ stdio চাইলে fdopen সেটাকে FILE *-এ বদলায়।
+@returns
+একটা descriptor (সবচেয়ে ছোট খালি সংখ্যা), বা -1 আর errno।
+
+@entry openat
+@summary একটা ফোল্ডারের descriptor থেকে ধরে open / mkdir / stat / unlink ...।
+@desc
+dirfd হতে পারে AT_FDCWD (এখনকার ফোল্ডার), বা O_DIRECTORY দিয়ে খোলা একটা ফোল্ডার
+(open, openat বা opendir) - rozlibc তার পথ মনে রাখে আর নামটা তার সাথে জোড়ে
+(ধাপ 19h থেকে); অন্য descriptor দিলে EBADF। পূর্ণ পথ (absolute path) dirfd উপেক্ষা
+করে। সাধারণ open, mkdir, stat, unlink, access, chmod, chown আর readlink একই
+কাজ করে।
+AT_REMOVEDIR দিয়ে unlinkat একটা ফোল্ডার মোছে; linkat আর symlinkat link আর
+symlink-এর মতোই ব্যর্থ হয় (rozOS-এ link নেই)।
+@returns
+open, mkdir আর stat-এর মতো।
+
+@entry fcntl
+@summary একটা খোলা descriptor-এর সেটিং পড়া বা বদলানো।
+@desc
+  F_GETFL / F_SETFL         অবস্থার flag, বেশিরভাগ সময় O_NONBLOCK চালু/বন্ধ করতে
+  F_GETFD / F_SETFD         FD_CLOEXEC (exec-এ বন্ধ)
+  F_DUPFD, F_DUPFD_CLOEXEC  dup-এর মতো, কিন্তু নতুন সংখ্যা >= arg
+  F_GETLK / F_SETLK(W)      রেকর্ডের তালা: গ্রহণ করে, rozOS কিছু রাখে না
+@returns
+cmd-এর ওপর নির্ভর করে (flag, একটা descriptor, বা 0); ভুলে -1।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <fcntl.h>
+
+int main(void)
+{
+    int fds[2], flags;
+    char c;
+    pipe(fds);
+    flags = fcntl(fds[0], F_GETFL);
+    fcntl(fds[0], F_SETFL, flags | O_NONBLOCK);       /* read যেন অপেক্ষা না করে */
+    if (read(fds[0], &c, 1) < 0)
+        printf("empty pipe: read did not wait\n");
+    printf("copy of fd %d is %d\n", fds[0], fcntl(fds[0], F_DUPFD, 10));
+    return 0;
+}
+@end
+
+@entry posix_fadvise
+@summary ফাইল কীভাবে পড়বেন তা সিস্টেমকে জানানো (শুধু ইঙ্গিত)।
+@desc
+rozOS গ্রহণ করে আর উপেক্ষা করে (ঠিক descriptor-এ 0 দেয়), তাই ইঙ্গিত দেওয়া
+প্রোগ্রাম না বদলেই চলে।
+@returns
+0, বা ভুলের নম্বর (-1 নয়)।
+
+@entry stat
+@summary একটা ফাইলের তথ্য পাওয়া: মাপ, ধরন, সময়।
+@desc
+struct stat-এর কাজের ঘরগুলো:
+  st_size   মাপ, বাইটে
+  st_mode   ধরন আর অনুমতি - যাচাই করুন S_ISDIR(m), S_ISREG(m),
+            S_ISCHR(m) (ডিভাইস), S_ISFIFO(m) দিয়ে
+  st_mtime  শেষ বদল (time_t; st_mtim-এ ন্যানোসেকেন্ডও আছে)
+  st_ino, st_nlink, st_blocks
+rozOS-এ lstat আর stat একই (symbolic link নেই)।
+@returns
+0, বা -1 (ফাইল না থাকলে ENOENT)।
+
+@entry statx
+@summary stat-এর মতো, সাথে ফাইল কবে বানানো হয়েছিল তাও (ধাপ 38g)।
+@desc
+struct statx ভরে: stx_size, stx_mode, stx_mtime, stx_atime (শেষ পড়া) আর
+stx_btime (বানানো)। প্রতিটা সময় একটা struct statx_timestamp: .tv_sec হলো
+time_t সেকেন্ড।
+stx_mask বলে আসলে কী জানা আছে: এতে STATX_BTIME না থাকলে ডিস্ক বানানোর তারিখ রাখে
+না (১২৮-বাইট inode-ওয়ালা পুরোনো rozOS ext2 ডিস্ক)।
+সাধারণ পথে dirfd = AT_FDCWD; path "" আর flags AT_EMPTY_PATH মানে খোলা ফাইল dirfd
+নিজেই। mask ঘরগুলো চায় (STATX_BASIC_STATS | STATX_BTIME); rozOS সবসময় যা জানে
+সব ভরে দেয়।
+@returns
+0, বা -1 (ফাইল না থাকলে ENOENT)।
+
+@entry mkdir
+@summary একটা ফোল্ডার বানানো।
+@desc
+mode হলো অনুমতি (সাধারণত 0755)। ওপরের ফোল্ডার থাকতে হবে; a/b/c-এর মতো পথে প্রতিটা
+স্তর পালা করে বানান ("mkdir -p" যেমন করে)।
+@returns
+0, বা -1 (আগে থেকেই থাকলে EEXIST)।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <sys/stat.h>
+
+/* mkdir -p */
+static int make_path(const char *path)
+{
+    char tmp[256], *p;
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (p = tmp + 1; *p; p++)
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) < 0 && errno != EEXIST) return -1;
+            *p = '/';
+        }
+    return mkdir(tmp, 0755) < 0 && errno != EEXIST ? -1 : 0;
+}
+
+int main(void)
+{
+    struct stat st;
+    make_path("a/b/c");
+    printf("a/b/c is %s\n", stat("a/b/c", &st) == 0 && S_ISDIR(st.st_mode) ? "a directory" : "missing");
+    return 0;
+}
+@end
+
+@entry chmod
+@summary ফাইলের অনুমতি বদলানো (কে পড়তে, লিখতে, চালাতে পারে)।
+@desc
+mode হলো চেনা অষ্টভিত্তিক (octal) সংখ্যা: 0755 (সবাই পড়তে ও চালাতে পারে, শুধু
+মালিক লেখে), 0644 (সাধারণ ফাইল), 0600 (ব্যক্তিগত)। ধাপ 40i থেকে rozOS ext2 আর
+tmpfs ডিস্কে বিটগুলো রাখে, তাই "chmod +x script" দিলে Files-এ সেটা প্রোগ্রাম
+হিসেবে দেখায়, আর cp mode রেখে দেয়। rozOS-এ একজনই ব্যবহারকারী, তাই বিটগুলো দিয়ে
+কাউকে আটকানো হয় না। শুধু-পড়া ডিস্কে EROFS, immutable ফাইলে EPERM; FAT, exFAT
+আর NTFS ডাক গ্রহণ করে কিন্তু কিছু রাখে না। umask সবসময় 022 জানায় (নতুন ফাইল পায়
+mode & ~022)।
+@returns
+0 বা -1; umask পুরোনো mask।
+
+@entry mkfifo
+@summary নামওয়ালা pipe বা ডিভাইস ফাইল বানানো (rozOS-এ নেই)।
+@desc
+mkfifo ENOSYS দেয় আর mknod EPERM। সম্পর্কিত প্রসেসের মধ্যে pipe() ব্যবহার করুন, আর
+সম্পর্কহীনদের মধ্যে AF_UNIX socket।
+@returns
+rozOS-এ -1।
+
+@entry utimensat
+@summary একটা ফাইলের পড়া আর বদলের সময় বসানো।
+@desc
+t[0] পড়ার সময়, t[1] বদলের সময়; NULL মানে "এখন" (touch কমান্ড যা করে)। rozOS
+কার্নেল এখনো ফাইলের সময় বসাতে পারে না, তাই চারটাই errno ENOSYS দিয়ে -1 দেয়। যে
+প্রোগ্রাম শুধু ফাইল touch করে সে ভুলটা উপেক্ষা করতে পারে (O_CREAT দিয়ে খুললে
+দরকার হলে ফাইল বানানো হয়)।
+@returns
+0, বা -1 (rozOS-এ ENOSYS)।
+
+@entry opendir
+@summary একটা ফোল্ডারের ফাইলগুলোর তালিকা।
+@desc
+readdir একবারে একটা করে দেয়, শেষে NULL। প্রতিটা struct dirent-এ আছে d_name (নাম)
+আর d_type (DT_DIR, DT_REG, DT_CHR, DT_UNKNOWN...)। "." আর ".." আসতে পারে -
+বাদ দিন। পরের readdir ঘরটা মুছে লেখে, তাই নাম রাখতে চাইলে কপি করুন। rewinddir
+আবার শুরু থেকে পড়ে।
+scandir পুরো ফোল্ডার একবারে পড়ে কপিগুলোর একটা malloc করা অ্যারেতে রাখে (filter
+NULL = সব রাখা; compar alphasort = নাম অনুযায়ী সাজানো); প্রতিটা ঘর free করুন,
+তারপর অ্যারেটা।
+@returns
+opendir: একটা DIR * বা NULL। readdir: একটা ঘর বা NULL। closedir: 0।
+scandir: কয়টা ঘর, বা -1।
+
+@entry mmap
+@summary মেমোরির পাতা বসানো (map): সাধারণ মেমোরি, একটা ফাইল, বা shared memory।
+@desc
+prot: PROT_READ | PROT_WRITE (| PROT_EXEC), বা PROT_NONE।
+rozOS-এ flags:
+  MAP_PRIVATE | MAP_ANONYMOUS   নতুন শূন্য করা মেমোরি (fd = -1)
+  MAP_SHARED | MAP_ANONYMOUS    fork-এর পরে সন্তানদের সাথে ভাগ করা মেমোরি
+  MAP_PRIVATE ফাইলের সাথে       ফাইলের নিজস্ব কপি (বদল ফাইলে
+                                লেখা হয় না)
+  MAP_SHARED shm_open/fb0-এর সাথে  shared memory, frame buffer
+  MAP_SHARED ফাইলের সাথে        ফাইলটাই: যারা map করে, আর
+                                read ও write, সবাই একই বাইট দেখে
+দৈর্ঘ্য পুরো ৪ KiB পাতায় বাড়িয়ে নেওয়া হয়। পরে mprotect সুরক্ষা বদলায়।
+MAP_SHARED ফাইলের বদল ডিস্কে পৌঁছায় msync(MS_SYNC), fsync, sync-এ, আর শেষ
+প্রোগ্রাম mapping ছেড়ে দিলে (munmap বা exit), তার আগে নয়: বিদ্যুৎ গেলেও ডেটা টিকতে
+হলে msync ডাকুন। map করা পুরো অংশ একবারেই মেমোরিতে পড়া হয়, তাই এভাবে ফাইলের
+শুধু প্রথম ১ GiB map করা যায়। ফাইলের শেষের পরের বাইট 0 হিসেবে পড়া হয় আর সংরক্ষণ
+হয় না; ফাইল বড় করতে আগে ftruncate ব্যবহার করুন।
+PROT_WRITE-এর জন্য O_RDWR দিয়ে খোলা descriptor লাগে (নইলে EACCES)।
+@returns
+ঠিকানাটা, বা MAP_FAILED (NULL নয়!)। munmap/mprotect/msync: 0 বা -1।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    int *counter = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (counter == MAP_FAILED) { perror("mmap"); return 1; }
+    *counter = 1;
+    if (fork() == 0) {
+        *counter = 42;                    /* অভিভাবক এটা দেখে */
+        _exit(0);
+    }
+    wait(NULL);
+    printf("child wrote %d into shared memory\n", *counter);
+    munmap(counter, 4096);
+    return 0;
+}
+@end
+
+@entry memfd_create
+@summary এমন একটা ফাইল যা শুধু মেমোরিতে থাকে, ডিস্কে কোনো নাম নেই।
+@desc
+ফাইলের মতোই চলে: read, write, lseek, ftruncate, fstat, আর MAP_SHARED দিয়ে mmap।
+শেষ descriptor আর mapping চলে গেলে মুছে যায়। fork বা sendmsg (SCM_RIGHTS) দিয়ে
+আরেকটা প্রসেসকে দিন; তখন দুজনেই একই বাইট দেখে। name শুধু মানুষের পড়ার জন্য;
+প্রতিবার আলাদা হতে হবে না। flags: MFD_CLOEXEC, আর MFD_ALLOW_SEALING যা অনুমতি দেয়
+  fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE)
+যেটা ওই বদলগুলো চিরতরে নিষেধ করে, যাতে গ্রহীতা মাপ আর ভেতরের জিনিসে ভরসা করতে
+পারে। লেখা যায় এমন MAP_SHARED mapping থাকা অবস্থায় F_SEAL_WRITE EBUSY দেয়।
+সবচেয়ে বড় মাপ ২৫৬ MiB।
+@returns
+একটা descriptor, বা -1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    char *p;
+    int fd = memfd_create("picture", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) { perror("memfd_create"); return 1; }
+    ftruncate(fd, 4096);
+    if (fork() == 0) {                    /* সন্তান এটা ভরে */
+        p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED) _exit(1);
+        strcpy(p, "drawn by the child");
+        _exit(0);
+    }
+    wait(NULL);
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) < 0) perror("seal");
+    p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) { perror("mmap"); return 1; }
+    printf("%s\n", p);
+    if (write(fd, "x", 1) < 0) perror("write after sealing");
+    return 0;
+}
+@end
+
+@entry shm_open
+@summary নামওয়ালা shared memory, যা সম্পর্কহীন প্রসেসও map করতে পারে।
+@desc
+name দেখতে "/mybuffer"-এর মতো। O_RDWR | O_CREAT দিয়ে খুলুন, ftruncate দিয়ে মাপ
+দিন, তারপর mmap(..., MAP_SHARED, fd, 0)। একই নাম খোলা আরেকটা প্রোগ্রাম একই বাইট
+দেখে - rozwm আর তার উইন্ডোগুলো এভাবেই ছবি ভাগ করে। shm_unlink নামটা মোছে।
+@returns
+একটা descriptor, বা -1। shm_unlink: 0 বা -1।
+
+@entry readv
+@summary এক ডাকে কয়েকটা বাফার পড়া বা লেখা।
+@desc
+struct iovec { void *iov_base; size_t iov_len; } একটা বাফার বোঝায়। writev একটা
+header আর body আগে জোড়া না লাগিয়েই পাঠায়। preadv/pwritev pread-এর মতো একটা
+offset-ও নেয়।
+@returns
+মোট কয় বাইট সরানো হলো, বা -1।
+
+@entry ioctl
+@summary ডিভাইস-নির্দিষ্ট অনুরোধ (টার্মিনালের মাপ আর আরও)।
+@desc
+অনুরোধের নম্বর ঠিক করে তৃতীয় আর্গুমেন্ট কী। সবচেয়ে বেশি ব্যবহৃত:
+TIOCGWINSZ একটা struct winsize { ws_row, ws_col, ... }-তে টার্মিনালের মাপ ভরে।
+rozOS-এ আরও আছে TIOCSWINSZ, TIOCGPGRP/TIOCSPGRP, আর কনসোলের জন্য নিজের
+TIOCROZ... অনুরোধ।
+@returns
+সাধারণত 0, বা -1 (ENOTTY: টার্মিনাল নয়)।
+
+@entry statvfs
+@summary একটা ডিস্ক (ফাইল সিস্টেম) কত বড় আর কতটা খালি।
+@desc
+path হলো ওই ফাইল সিস্টেমের যেকোনো ফাইল বা ফোল্ডার ("/", "/boot", "/mnt/usb")।
+struct statvfs-এ: f_blocks (সব block), f_bfree (খালি), f_bavail (সাধারণ
+ব্যবহারকারীর জন্য খালি), প্রতিটা f_frsize বাইট; f_files / f_ffree (inode);
+শুধু-পড়া mount-এ f_flag-এ ST_RDONLY। বাইটে মাপ = f_blocks * f_frsize। statfs
+হলো Linux-এর রূপ (f_type ধরন বলে: 0xEF53 ext2, 0x4d44 FAT, 0x01021994 tmpfs)।
+Settings > Disks একই জিনিস দেখায় (ধাপ 19f)।
+@returns
+0, বা -1 আর errno।
+
+@entry FS_IOC_SETFLAGS
+@summary ফাইলের flag পড়া বা বসানো - FS_IMMUTABLE_FL ফাইলকে মোছা-অযোগ্য করে।
+@desc
+immutable ফাইল মোছা, নাম বদলানো, লেখা বা ছাঁটা যায় না (EPERM), যতক্ষণ না flag
+আবার তোলা হয়। rozOS-এ শুধু এই flag আছে। এটা ext2-তে (ডিস্কে রাখা) আর tmpfs-এ চলে;
+FAT EOPNOTSUPP দেয়। তালা দেওয়া ফোল্ডার (NAME.rozlock, rozlock_lock দেখুন) এভাবেই
+immutable রাখা হয়। শেল থেকে: chattr +i FILE, chattr -i FILE, lsattr FILE।
+@returns
+0, বা -1 আর errno (ডিভাইসে ENOTTY, FAT-এ EOPNOTSUPP)।

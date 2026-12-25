@@ -139,14 +139,20 @@ int main(void)
 @syntax char *dlerror(void);
 @syntax int dlclose(void *handle);
 @syntax int dladdr(const void *addr, Dl_info *info);
-@summary Load a shared library while running (not supported yet in rozOS).
+@summary Load a shared library (.so) while the program runs, and find its functions.
 @desc
-rozOS programs are linked statically, so there is nothing to load:
-dlopen(file) returns NULL and dlerror explains why; dlopen(NULL) gives a
-handle for the program itself, but dlsym still finds nothing. Programs
-that use plugins only if dlopen works run fine without them.
+Since phase 38s rozOS has shared libraries and its own dynamic linker
+(/lib/ld-rozos.so, help ld-rozos). In a dynamically linked program
+(tcc -dynamic) dlopen loads the library, dlsym gives the address of a
+function or variable by name - cast it to the right pointer type - and
+dlclose says you are done (rozOS keeps the library in memory, so
+pointers into it stay valid). dlsym(RTLD_DEFAULT, name) searches
+everywhere, RTLD_NEXT after the calling library; dladdr tells which
+library an address is in. In a static program (plain tcc) dlopen
+returns NULL and dlerror says why - the example shows that case.
 @returns
-dlopen/dlsym: NULL in rozOS. dlerror: a message or NULL. dlclose: 0.
+dlopen/dlsym: a handle / an address, or NULL (then call dlerror).
+dlerror: a message or NULL. dlclose: 0.
 @see main
 @example
 #include <stdio.h>

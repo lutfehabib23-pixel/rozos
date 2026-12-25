@@ -1,0 +1,383 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 22-process.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry waitpid
+@summary একটা সন্তান প্রসেস শেষ হওয়ার অপেক্ষা করা আর তার exit অবস্থা পাওয়া।
+@desc
+pid > 0 সেই সন্তানের অপেক্ষা করে, -1 যেকোনো সন্তানের (wait(&s) মানে
+waitpid(-1, &s, 0))। options WNOHANG দিলে অপেক্ষা করে না: 0 মানে "এখনো চলছে"।
+status পড়ুন এই macro দিয়ে:
+  WIFEXITED(s)   স্বাভাবিকভাবে শেষ - WEXITSTATUS(s) তার exit code
+  WIFSIGNALED(s) একটা signal মেরে ফেলেছে - WTERMSIG(s) সেই signal
+অপেক্ষা করলে সন্তানের ঘরটাও মুক্ত হয় (কোনো zombie পড়ে থাকে না)।
+@returns
+শেষ হওয়া সন্তানের pid, WNOHANG-এ 0, বা -1 (ECHILD: কোনো সন্তান নেই)।
+@example
+#include <stdio.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    int s, i;
+    pid_t kids[2];
+    kids[0] = fork();
+    if (kids[0] == 0) _exit(3);
+    kids[1] = fork();
+    if (kids[1] == 0) { pause(); _exit(0); }       /* মেরে ফেলার অপেক্ষায় থাকে */
+    kill(kids[1], SIGTERM);
+    for (i = 0; i < 2; i++) {
+        waitpid(kids[i], &s, 0);
+        if (WIFEXITED(s)) printf("child %d exited with %d\n", i, WEXITSTATUS(s));
+        else if (WIFSIGNALED(s)) printf("child %d killed by signal %d\n", i, WTERMSIG(s));
+    }
+    return 0;
+}
+@end
+
+@entry signal
+@summary একটা signal এলে কী হবে তা ঠিক করা।
+@desc
+signal হলো কার্নেল বা অন্য প্রসেসের পাঠানো ছোট বার্তা: SIGINT (Ctrl+C), SIGTERM
+(দয়া করে থামো), SIGKILL (ধরা যায় না), SIGSEGV (ভুল মেমোরিতে হাত), SIGPIPE (এমন
+pipe-এ লেখা যা কেউ পড়ে না), SIGCHLD (একটা সন্তান শেষ), SIGALRM, SIGUSR1/SIGUSR2
+(নিজের কাজে)।
+handler হলো একটা ফাংশন, SIG_IGN (উপেক্ষা) বা SIG_DFL (স্বাভাবিক কাজ)।
+handler খুব কম কাজ করবে - একটা volatile sig_atomic_t flag বসিয়ে ফিরে যাবে।
+rozOS-এ signal() handler রেখে দেয় আর বাধা পাওয়া ডাক আবার শুরু করে (BSD ধাঁচ);
+sysv_signal একবার ব্যবহারের পরে ফিরিয়ে দেয়। পুরো নিয়ন্ত্রণ দেয় sigaction।
+@returns
+আগের handler, বা SIG_ERR।
+@example
+#include <stdio.h>
+#include <signal.h>
+
+static volatile sig_atomic_t got;
+
+static void on_usr1(int sig) { got = sig; }
+
+int main(void)
+{
+    signal(SIGUSR1, on_usr1);
+    raise(SIGUSR1);
+    printf("handler saw signal %d\n", (int)got);
+    signal(SIGPIPE, SIG_IGN);            /* মরে যাওয়ার বদলে write() EPIPE দেয় */
+    return 0;
+}
+@end
+
+@entry raise
+@summary নিজেকে (ডাকা থ্রেডকে) একটা signal পাঠানো।
+@desc
+raise ফেরার আগেই handler চলে। abort যা করে তা হলো raise(SIGABRT)।
+@returns
+0, বা ব্যর্থ হলে শূন্য নয়।
+
+@entry kill
+@summary আরেকটা প্রসেসকে (বা দলকে, বা থ্রেডকে) signal পাঠানো।
+@desc
+pid > 0: সেই প্রসেস। pid 0: আমার প্রসেস দল। pid < -1: -pid দল (killpg একই করে)।
+sig 0 কিছু পাঠায় না, শুধু দেখে প্রসেসটা আছে কিনা। tgkill একটা থ্রেডকে লক্ষ্য করে।
+শেলের kill কমান্ড kill() ব্যবহার করে।
+@returns
+0, বা -1 (ESRCH: এমন প্রসেস নেই)।
+
+@entry sigaction
+@summary পুরো নিয়ন্ত্রণসহ signal handler বসানো।
+@desc
+একটা struct sigaction ভরুন:
+  sa_handler   void f(int) - বা sa_sigaction void f(int, siginfo_t *, void *)
+               SA_SIGINFO-এর সাথে, কে পাঠাল আর কেন জানতে
+  sa_mask      handler চলার সময় যে signal আটকে থাকে
+  sa_flags     SA_RESTART (বাধা পাওয়া read/write... আবার শুরু),
+               SA_RESETHAND (একবার), SA_NODEFER, SA_SIGINFO
+old (NULL না হলে) আগের সেটিং পায়; act NULL হলে শুধু পড়ে।
+@returns
+0, বা -1।
+
+@entry sigemptyset
+@summary signal-এর একটা সেট বানানো (sigprocmask, sigaction, sigwait-এর জন্য)।
+@desc
+সবসময় sigemptyset বা sigfillset দিয়ে শুরু করুন। sigandset/sigorset দুটো সেট
+মেলায়।
+@returns
+0 (sigismember / sigisemptyset: 1 বা 0); ভুল signal নম্বরে -1।
+
+@entry sigprocmask
+@summary কিছুক্ষণ signal আটকে রাখা; কোনগুলো অপেক্ষায় আছে দেখা।
+@desc
+আটকানো signal হারায় না: ছাড়া পাওয়া পর্যন্ত অপেক্ষা করে ("pending")। how হলো
+SIG_BLOCK (set যোগ), SIG_UNBLOCK (set বাদ) বা SIG_SETMASK (বদলে দেওয়া)। কোডের
+জরুরি অংশ রক্ষা করতে ব্যবহার করুন। pthread_sigmask ডাকা থ্রেডের জন্য একই (-1 নয়,
+ভুলের নম্বর ফেরত দেয়)। sigsuspend এক নিরাপদ ধাপে mask বদলে signal-এর অপেক্ষা করে।
+@returns
+0, বা -1 (pthread_sigmask: 0 বা ভুলের নম্বর)।
+@example
+#include <stdio.h>
+#include <signal.h>
+
+static void on_int(int sig) { (void)sig; printf("SIGINT delivered now\n"); }
+
+int main(void)
+{
+    sigset_t block, waiting;
+    signal(SIGINT, on_int);
+    sigemptyset(&block);
+    sigaddset(&block, SIGINT);
+    sigprocmask(SIG_BLOCK, &block, NULL);
+    raise(SIGINT);                               /* আটকে রাখা */
+    sigpending(&waiting);
+    printf("pending while blocked: %d\n", sigismember(&waiting, SIGINT));
+    sigprocmask(SIG_UNBLOCK, &block, NULL);      /* handler এখানে চলে */
+    printf("done\n");
+    return 0;
+}
+@end
+
+@entry sigwait
+@summary handler-এর বদলে আটকানো signal-এর অপেক্ষা করা।
+@desc
+আগে signal-গুলো আটকান (sigprocmask), তারপর একটা লুপ sigwait ডাকে আর সাধারণ কোডেই
+প্রতিটার কাজ করে - handler-এর নিয়ম নিয়ে ভাবতে হয় না। sigtimedwait timeout-এর পরে
+ছেড়ে দেয় (EAGAIN)। sigqueue একটা signal পাঠায়; rozOS-এ বাড়তি মানটা পৌঁছায় না
+(kill-এর মতো চলে)।
+@returns
+sigwait: 0 বা ভুলের নম্বর। বাকিগুলো: signal নম্বর, বা -1।
+
+@entry sigaltstack
+@summary signal handler-দের নিজস্ব stack দেওয়া।
+@desc
+stack উপচে পড়া (সাধারণ stack ভরে গেলে SIGSEGV) ধরতে লাগে: handler-কে অন্য কোথাও
+চলতে হবে। stack_t { ss_sp, ss_size, ss_flags = 0 } ভরুন অন্তত MINSIGSTKSZ
+বাইটের মেমোরি দিয়ে, তারপর sa_flags-এ SA_ONSTACK দিয়ে handler বসান।
+প্রতিটা থ্রেডের নিজেরটা থাকে; নতুন থ্রেড এটা ছাড়াই শুরু হয়।
+@returns
+0, বা -1।
+
+@entry psignal
+@summary standard error-এ একটা signal-এর নাম ছাপা (perror-এর মতো)।
+@desc
+ছাপে "msg: Interrupt" ইত্যাদি। strsignal(sig) একই লেখা স্ট্রিং হিসেবে দেয়।
+@returns
+কিছু না।
+
+@entry sighold
+@summary একটা signal-এর জন্য পুরোনো সংক্ষিপ্ত ডাক।
+@desc
+sighold/sigrelse একটা signal আটকায়/ছাড়ে, sigignore SIG_IGN বসায়, sigpause sig
+ছেড়ে অপেক্ষা করে। siginterrupt(sig, 1) signal-কে ধীর ডাক আবার শুরু না করে
+বাধা দিতে বলে (EINTR)। নতুন কোড sigprocmask আর sigaction ব্যবহার করে।
+@returns
+0, বা -1।
+
+@entry setjmp
+@summary ভেতরের ফাংশন ডাক থেকে বেরিয়ে আগের একটা জায়গায় ফিরে লাফ দেওয়া।
+@desc
+setjmp "আমরা কোথায়" তা রাখে আর 0 ফেরত দেয়। পরে যেকোনো গভীর ফাংশন থেকে
+longjmp(env, v) সেই setjmp-এ ফেরে, যা এবার v ফেরত দেয় (v 0 হলে 1)। গভীর ভুল
+থেকে বেরোনোর C-র উপায়, exception-এর মতো। setjmp ডাকা ফাংশন তখনো ফিরে যায়নি এমন
+হতে হবে। setjmp-এর পরে বদলানো local চলক volatile হওয়া উচিত। sigsetjmp(env, 1)
+আটকানো signal-এর সেটও রাখে, তাই signal handler থেকে siglongjmp নিরাপদ।
+@returns
+setjmp: প্রথমবার 0, লাফের পরে longjmp-এর মান।
+
+@entry gettimeofday
+@summary এখনকার সময়, সেকেন্ড আর মাইক্রোসেকেন্ডে।
+@desc
+struct timeval { time_t tv_sec; suseconds_t tv_usec; }। tz-এর জায়গায় NULL দিন।
+কোনো কাজে কত সময় লাগে মাপার জন্য ভালো (CLOCK_MONOTONIC দিয়ে clock_gettime আরও
+ভালো: এটা কখনো লাফ দেয় না)। settimeofday ফিরিয়ে দেওয়া হয় (EPERM): ঘড়ি আসে
+হার্ডওয়্যারের ঘড়ি থেকে।
+@returns
+0, বা -1।
+
+@entry setitimer
+@summary বারবার SIGALRM পাঠানো একটা টাইমার।
+@desc
+which হলো ITIMER_REAL। struct itimerval-এ আছে it_value (প্রথম সময় শেষ) আর
+it_interval (তার পরের বিরতি; শূন্য = একবার)। প্রতিবার সময় শেষ হলে SIGALRM যায়।
+থামাতে দুটোই শূন্য করুন।
+@returns
+0, বা -1।
+@example
+#include <stdio.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/time.h>
+
+static volatile sig_atomic_t ticks;
+
+static void tick(int sig) { (void)sig; ticks++; }
+
+int main(void)
+{
+    struct itimerval t = {{0, 100000}, {0, 100000}};   /* প্রতি ০.১ সেকেন্ডে */
+    signal(SIGALRM, tick);
+    setitimer(ITIMER_REAL, &t, NULL);
+    while (ticks < 5) pause();
+    t.it_value.tv_usec = t.it_interval.tv_usec = 0;
+    setitimer(ITIMER_REAL, &t, NULL);                   /* থামানো */
+    printf("%d ticks\n", (int)ticks);
+    return 0;
+}
+@end
+
+@entry getrlimit
+@summary সম্পদের সীমা আর ব্যবহার।
+@desc
+rozOS নির্দিষ্ট সীমা জানায়: RLIMIT_NOFILE ২৫৬টা descriptor, RLIMIT_STACK
+৮ MiB, বাকি সব সীমাহীন (RLIM_INFINITY)। setrlimit গ্রহণ করে কিন্তু কিছু বদলায় না।
+getrusage ru_utime-এ ব্যবহৃত CPU সময় ভরে (অন্য ঘর 0)। getpriority/setpriority একটা
+প্রসেসের nice মান (-20 .. 19) পড়ে আর বসায় (PRIO_PROCESS, who 0 = আমি); nice দেখুন।
+@returns
+0, বা -1।
+
+@entry times
+@summary প্রসেস (আর তার সন্তানদের) ব্যবহৃত CPU সময়।
+@desc
+tms_utime, tms_stime, tms_cutime, tms_cstime ভরে clock tick-এ (প্রতি সেকেন্ডে
+sysconf(_SC_CLK_TCK)টা)।
+@returns
+অতীতের কোনো এক সময় থেকে tick, বা (clock_t)-1।
+
+@entry uname
+@summary সিস্টেমের নাম, কম্পিউটারের নাম, সংস্করণ আর মেশিন।
+@desc
+ঘরগুলো: sysname ("rozOS"), nodename (/etc/hostname থেকে), release, version,
+machine ("x86_64")। uname কমান্ড এগুলো ছাপে।
+@returns
+0, বা -1।
+
+@entry getrandom
+@summary কার্নেল থেকে এলোমেলো বাইট দিয়ে একটা বাফার ভরা।
+@desc
+চাবি, seed আর অনন্য নামের জন্য ভালো (rand-এর মতো নয়, যা একই সারি বারবার দেয়)।
+getentropy ২৫৬ বাইট পর্যন্ত সহজ রূপ। /dev/urandom ফাইল হিসেবেও পাওয়া যায়।
+@returns
+getrandom: কয় বাইট লেখা হলো বা -1। getentropy: 0 বা -1।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/random.h>
+
+int main(void)
+{
+    unsigned char key[8];
+    unsigned seed;
+    int i;
+    if (getentropy(key, sizeof key) < 0) return 1;
+    printf("key: ");
+    for (i = 0; i < 8; i++) printf("%02x", key[i]);
+    printf("\n");
+    getrandom(&seed, sizeof seed, 0);
+    srand(seed);                            /* প্রতিবার চালালে আলাদা সারি */
+    return 0;
+}
+@end
+
+@entry mount
+@summary একটা ফাইল সিস্টেম (ডিস্কের partition) একটা ফোল্ডারে জোড়া।
+@desc
+উদাহরণ: mount("/dev/sdb1", "/mnt/usb", "fat", 0, NULL)। mount আর umount কমান্ড
+এগুলো ব্যবহার করে। rozOS-এর ধরনের মধ্যে আছে "ext2" আর "fat"।
+@returns
+0, বা -1।
+
+@entry reboot
+@summary কম্পিউটার আবার চালু বা বন্ধ করা।
+@desc
+cmd হলো RB_AUTOBOOT (আবার চালু) বা RB_POWER_OFF। reboot আর poweroff কমান্ড ডিস্ক
+গুছিয়ে (sync) তারপর এটা ডাকে।
+@returns
+সফল হলে ফেরে না; ব্যর্থ হলে -1।
+
+@entry poll
+@summary কয়েকটা descriptor-এর কোনো একটা তৈরি হওয়া পর্যন্ত অপেক্ষা।
+@desc
+প্রতিটা struct pollfd-এ আছে fd, events (কী চান: পড়তে POLLIN, লিখতে POLLOUT)
+আর revents (কী ঘটল, ভরে দেওয়া হয়; POLLHUP, POLLERR-ও)। timeout_ms: -1 চিরকাল
+অপেক্ষা করে, 0 শুধু দেখে। এভাবেই একটা প্রোগ্রাম থ্রেড ছাড়াই একসাথে কীবোর্ড, socket
+আর pipe সামলায়।
+@returns
+কয়টা descriptor তৈরি, timeout-এ 0, ভুলে -1।
+
+@entry epoll_create1
+@summary অনেক descriptor নজরে রাখা; তালিকা কার্নেল রাখে।
+@desc
+poll-এর মতো, কিন্তু তালিকা একবারই দেওয়া হয় আর epoll_wait শুধু তৈরিগুলো ফেরত দেয়।
+epoll_ctl একটা descriptor যোগ করে (EPOLL_CTL_ADD), বদলায় (EPOLL_CTL_MOD) বা বাদ
+দেয় (EPOLL_CTL_DEL)। ev.events হলো EPOLLIN আর/বা EPOLLOUT; EPOLLHUP আর
+EPOLLERR সবসময় আসে। ev.data (fd, ptr, u32 বা u64) আপনার, প্রতিটা ঘটনার সাথে
+না বদলে ফেরত আসে।
+  সাধারণ          সব না পড়া পর্যন্ত বারবার জানানো হয়
+  EPOLLET         প্রতিটা নতুন আগমনে একবার জানানো; EAGAIN পর্যন্ত পড়ুন
+  EPOLLONESHOT    একবার জানানো, তারপর EPOLL_CTL_MOD পর্যন্ত চুপ
+pipe, socket, eventfd, টার্মিনাল আর অন্য epoll-এ চলে; সাধারণ ফাইল EPERM দেয়।
+শেষ কপি বন্ধ হলে descriptor নিজেই তালিকা থেকে চলে যায়। একটা তালিকায় সর্বোচ্চ
+১০২৪টা descriptor আর প্রতি ডাকে ২৫৬টা ঘটনা। epoll_pwait অপেক্ষার সময় mask-কে
+signal mask হিসেবে ব্যবহার করে।
+@returns
+epoll_create1: একটা descriptor। epoll_wait: কয়টা ঘটনা, timeout-এ 0।
+ভুলে -1 (signal এলে EINTR)।
+
+@entry eventfd
+@summary descriptor হিসেবে একটা গণক (counter), poll বা epoll_wait-এ থাকা থ্রেডকে জাগাতে।
+@desc
+eventfd_write গণকে যোগ করে; eventfd_read মোট দেয় আর 0 করে দেয় (EFD_SEMAPHORE
+দিলে 1 দেয় আর 1 কমায়)। গণক 0 থাকলে পড়া অপেক্ষা করে, বা EFD_NONBLOCK দিলে EAGAIN
+দেয়। 0 না হলে poll আর epoll POLLIN জানায়। একটা descriptor দিয়েই pipe-এর কাজ
+করে। ঠিক ৮ বাইট দিয়ে read আর write একই কাজ করে।
+@returns
+eventfd: একটা descriptor। বাকিগুলো: 0। সব: ভুলে -1।
+@example
+#include <stdio.h>
+#include <poll.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sys/eventfd.h>
+
+static int efd;
+
+static void *worker(void *arg)
+{
+    usleep(50000);
+    eventfd_write(efd, 1);                /* main-কে জাগানো */
+    return arg;
+}
+
+int main(void)
+{
+    pthread_t t;
+    struct pollfd p;
+    eventfd_t v;
+    efd = eventfd(0, EFD_CLOEXEC);
+    if (efd < 0) { perror("eventfd"); return 1; }
+    pthread_create(&t, NULL, worker, NULL);
+    p.fd = efd;
+    p.events = POLLIN;
+    printf("ready: %d\n", poll(&p, 1, 2000));
+    eventfd_read(efd, &v);
+    printf("counter was %d\n", (int)v);
+    pthread_join(t, NULL);
+    return 0;
+}
+@end
+
+@entry select
+@summary কয়েকটা descriptor-এর অপেক্ষা করার পুরোনো উপায়।
+@desc
+FD_ZERO আর FD_SET দিয়ে সেট বানান; nfds হলো সবচেয়ে বড় descriptor + 1। ফেরার পরে
+সেটে শুধু তৈরিগুলো থাকে - FD_ISSET দিয়ে দেখুন, আর পরের ডাকের আগে আবার বানান।
+timeout NULL হলে চিরকাল অপেক্ষা। নতুন কোডে poll সহজ।
+@returns
+কয়টা descriptor তৈরি, timeout-এ 0, ভুলে -1।
+
+@entry sysinfo
+@summary মেমোরির (RAM) মাপ আর খালি, চালুর পর থেকে সময়, প্রসেসের সংখ্যা।
+@desc
+ঘরগুলো: uptime (সেকেন্ড), totalram আর freeram (বাইট পেতে mem_unit দিয়ে গুণ করুন -
+rozOS-এ 1), procs। rozOS-এ sharedram, bufferram, swap আর loads 0।
+Settings > System এগুলো দেখায় (ধাপ 19f)।
+@returns
+0, বা -1।

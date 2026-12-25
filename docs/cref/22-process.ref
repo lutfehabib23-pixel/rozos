@@ -513,7 +513,8 @@ int main(void)
 rozOS reports fixed limits: RLIMIT_NOFILE 256 descriptors, RLIMIT_STACK
 8 MiB, everything else unlimited (RLIM_INFINITY). setrlimit is accepted
 but changes nothing. getrusage fills ru_utime with the CPU time used
-(other fields 0). get/setpriority: always priority 0.
+(other fields 0). getpriority/setpriority read and set the nice value
+(-20 .. 19) of a process (PRIO_PROCESS, who 0 = me); see nice.
 @returns
 0, or -1.
 @see sysconf clock times

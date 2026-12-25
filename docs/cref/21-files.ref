@@ -273,11 +273,15 @@ int main(void)
 @syntax int chmod(const char *path, mode_t mode);
 @syntax int fchmod(int fd, mode_t mode);
 @syntax mode_t umask(mode_t mask);
-@summary Change file permissions (kept simple in rozOS).
+@summary Change file permissions (who may read, write, run it).
 @desc
-rozOS has one user and does not store permission bits per file, so chmod
-and fchmod only check that the file exists. umask always reports 022.
-Programs that set permissions (e.g. make a script executable) still work.
+mode is the usual octal number: 0755 (everyone may read and run, only the
+owner writes), 0644 (a normal file), 0600 (private). Since phase 40i
+rozOS keeps the bits on ext2 and tmpfs disks, so "chmod +x script" makes
+it show as a program in Files, and cp keeps the mode. rozOS has one user,
+so the bits are not used to refuse access. A read-only disk gives EROFS,
+an immutable file EPERM; FAT, exFAT and NTFS accept the call and keep
+nothing. umask always reports 022 (new files get mode & ~022).
 @returns
 0 or -1; umask the old mask.
 @see stat chown

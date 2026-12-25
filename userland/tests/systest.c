@@ -3858,6 +3858,26 @@ static void test_phase40j_fopen_threads(void)
     check(n == FOPEN_THREADS && bad == 0, "fopen/fclose from 4 threads at once: every file gets its own slot");
 }
 
+/* ধাপ ৪০ট: POSIX-এর বাংলা পাতা */
+static void test_phase40k_cref_bn(void)
+{
+    static const char *const names[] = { "read", "open", "fork", "pthread_create", "socket",
+                                         "tcgetattr", "wcwidth", "dlopen", NULL };
+    const cref_entry *e;
+    int i, ok, old;
+    char *t;
+    if (cref_load(NULL) <= 0) { check(0, "cref bn POSIX: cref_load"); return; }
+    ok = cref_bn_count() >= 356;
+    for (i = 0; names[i]; i++) ok = ok && cref_has_bn(cref_find(names[i]));
+    old = cref_set_lang(1);
+    e = cref_find("pthread_mutex_lock");
+    t = e ? cref_format(e, 70) : NULL;
+    ok = ok && t && strstr(t, "বিবরণ") && strstr(t, "pthread_mutex_lock(");
+    free(t);
+    cref_set_lang(old);
+    check(ok, "cref bn: POSIX pages (files, processes, threads, network, text, wide, misc) in Bangla");
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -4139,6 +4159,7 @@ static void test_phase40i_chmod(void);
 static void test_phase40j_cref_bn(void);
 static void test_phase40j_fionbio(void);
 static void test_phase40j_fopen_threads(void);
+static void test_phase40k_cref_bn(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -4683,6 +4704,7 @@ static void test_phase38s(void)
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();
+    test_phase40k_cref_bn();                     /* ধাপ ৪০ট */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

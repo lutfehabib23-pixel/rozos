@@ -1,0 +1,175 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 26-wide.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry wchar_t
+@summary wide character: প্রতিটা Unicode অক্ষরের জন্য অ্যারের একটা ঘর।
+@desc
+char স্ট্রিং UTF-8 বাইট রাখে: রাখা আর ছাপা সহজ, কিন্তু একটা অক্ষর ১ থেকে ৪ বাইট নিতে
+পারে, তাই s[i] মানে "i-তম অক্ষর" নয়। wchar_t স্ট্রিং (L"...") প্রতি ঘরে একটা code
+point রাখে, তাই অক্ষর ধরে গোনা, উল্টানো বা কাটা সহজ। এদের মধ্যে বদলান mbstowcs /
+wcstombs (stdlib.h) বা mbrtowc / wcrtomb দিয়ে, ছাপুন printf-এ %ls দিয়ে বা wprintf
+দিয়ে। WEOF হলো wide EOF; wint_t যেকোনো wchar_t বা WEOF ধরতে পারে।
+@returns
+(একটা টাইপ)
+
+@entry wcslen
+@summary wide স্ট্রিংয়ের জন্য string.h-এর ফাংশনগুলো।
+@desc
+প্রতিটা তার char যমজের মতো চলে (strlen, strcpy, strcat, strcmp, strcasecmp,
+strchr, strstr, strtok, strdup ...) কিন্তু wchar_t-এ, আর বাইট নয়, অক্ষর গোনে।
+খেয়াল করুন wcstok-এ তৃতীয় একটা "save" আর্গুমেন্ট লাগে (এটা থ্রেড-নিরাপদ রূপ,
+strtok_r-এর মতো)। rozOS-এ wcscoll wcscmp-এর মতো তুলনা করে (সাজানোর একটাই ক্রম:
+code point)।
+@returns
+char রূপগুলোর মতো।
+
+@entry wmemcpy
+@summary wide character ধরে গোনা memcpy / memmove / memset / memcmp / memchr।
+@desc
+n গোনে wchar_t ঘর (প্রতিটা ৪ বাইট), বাইট নয়। এরা 0 অক্ষরে থামে না।
+@returns
+mem রূপগুলোর মতো।
+
+@entry mbrtowc
+@summary UTF-8 বাইট আর wide character-এর মধ্যে বদল, একবারে একটা।
+@desc
+mbrtowc সর্বোচ্চ n বাইট থেকে একটা অক্ষর পড়ে; দুই বাফারের মাঝে কেটে যাওয়া অক্ষরও চালিয়ে
+নিতে পারে (mbstate_t রেখে দিন, শুরুতে শূন্য করা)। wcrtomb একটা অক্ষর UTF-8 হিসেবে
+লেখে (MB_CUR_MAX = ৪ বাইট পর্যন্ত)। ...srtowcs / ...srtombs রূপ পুরো স্ট্রিং করে।
+btowc/wctob শুধু এক-বাইটের (ASCII) অক্ষর বদলায়। ভুল UTF-8 দেয় (size_t)-1 আর
+errno EILSEQ।
+@returns
+mbrtowc: কয় বাইট ব্যবহার হলো, '\0'-এ 0, "অসম্পূর্ণ, আরও বাইট লাগবে"-তে
+(size_t)-2, ভুল বাইটে (size_t)-1। wcrtomb: কয় বাইট লেখা হলো বা (size_t)-1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+
+/* একটা UTF-8 স্ট্রিংয়ের ভেতর দিয়ে অক্ষর ধরে ধরে চলা */
+int main(void)
+{
+    const char *s = "aé অ";
+    mbstate_t st;
+    size_t len = strlen(s), n;
+    wchar_t wc;
+    memset(&st, 0, sizeof st);
+    while (len > 0 && (n = mbrtowc(&wc, s, len, &st)) > 0 && n < (size_t)-2) {
+        printf("U+%04X uses %lu byte(s)\n", (unsigned)wc, (unsigned long)n);
+        s += n;
+        len -= n;
+    }
+    return 0;
+}
+@end
+
+@entry wprintf
+@summary wide format স্ট্রিং দিয়ে printf আর scanf।
+@desc
+format হলো L"...", আর %s মানে char স্ট্রিং, %ls wide স্ট্রিং, %lc একটা wide অক্ষর -
+printf-এর মতোই। আউটপুট UTF-8 হিসেবে যায়। প্রায়ই %ls দিয়ে সাধারণ printf-ই যথেষ্ট।
+swprintf সবসময় বাফারের মাপ নেয়, আর লেখা না ধরলে -1 দেয়।
+@returns
+কয়টা অক্ষর লেখা / কয়টা জিনিস পড়া হলো, বা ঋণাত্মক সংখ্যা।
+
+@entry fputws
+@summary ফাইলে একবারে একটা wide character পড়া আর লেখা।
+@desc
+ফাইল নিজে UTF-8 রাখে; এই ফাংশনগুলো সেটা খুলে আর বেঁধে দেয়, তাই fgetwc পুরো অক্ষর
+দেয়। rozOS-এ একটা FILE-এ wide আর বাইটের ডাক মেশানো যায়; fwide শুধু চাওয়া দিকটা
+(orientation) জানায়।
+@returns
+অক্ষরটা (শেষে বা ভুলে WEOF), বা buf / NULL, বা >= 0 / -1।
+
+@entry wcstol
+@summary strtol / strtod-এর wide-স্ট্রিং রূপ।
+@desc
+strtol আর strtod-এর একই নিয়ম: স্পেস বাদ, সংখ্যা পড়া, *end-কে প্রথম ব্যবহার না হওয়া
+অক্ষরে বসানো। শুধু ASCII অঙ্ক গোনা হয়।
+@returns
+সংখ্যাটা (না থাকলে 0; উপচে পড়লে errno ERANGE)।
+
+@entry wcwidth
+@summary একটা অক্ষর পর্দায় কয়টা কলাম নেয়।
+@desc
+বেশিরভাগ অক্ষর নেয় 1, চীনা/জাপানি/কোরিয়ান আর emoji 2, আর যুক্ত হওয়া চিহ্ন
+(combining mark) 0 - বাংলা কার আর হসন্তও, যারা আগের অক্ষরের ওপর বসে। টার্মিনাল আর
+text editor লেখা সারিবদ্ধ করতে এটা ব্যবহার করে। wcswidth একটা স্ট্রিংয়ের যোগফল দেয়।
+@returns
+কলাম, বা ছাপা যায় না এমন অক্ষরে -1।
+
+@entry wcsftime
+@summary wide স্ট্রিংয়ে লেখা strftime।
+@desc
+strftime-এর একই % চিহ্ন।
+@returns
+কয়টা অক্ষর লেখা হলো ('\0' বাদে), বা buf খুব ছোট হলে 0।
+
+@entry iswalpha
+@summary wide (Unicode) অক্ষরের জন্য ctype.h-এর যাচাই।
+@desc
+iswalpha সব লিপির অক্ষরে সত্য (বাংলা অক্ষরেও), iswdigit শুধু 0-9-এ। wctype("alpha")
+ইত্যাদি এমন একটা যাচাই দেয় যা iswctype-এ দেওয়া যায় (শ্রেণির নাম [[:alpha:]]-এর মতো
+pattern থেকে এলে কাজে লাগে)।
+@returns
+সত্য হলে শূন্য নয়, না হলে 0।
+
+@entry towupper
+@summary একটা wide অক্ষরের বড়-ছোট হাত বদলানো।
+@desc
+বড়-ছোট হাতওয়ালা Latin, Greek আর Cyrillic অক্ষরে চলে; যে লিপিতে বড়-ছোট হাত নেই
+(বাংলা, চীনা ...) সেগুলো না বদলে ফেরে। towctrans-এর সাথে wctrans("toupper") /
+("tolower") হলো সারণি-নির্ভর রূপ।
+@returns
+বদলানো অক্ষর।
+
+@entry setlocale
+@summary প্রোগ্রামের locale (ভাষা/অঞ্চলের নিয়ম) বেছে নেওয়া।
+@desc
+rozOS-এ একটাই নিয়মের সেট: UTF-8 লেখাসহ "C" locale। setlocale নেয় "C", "POSIX" আর
+UTF-8-এ শেষ হওয়া যেকোনো নাম (যেমন "bn_BD.UTF-8"); setlocale(LC_ALL, "") নাম নেয়
+LANG / LC_ALL থেকে, না পেলে "C"। সংখ্যায় দশমিক বিন্দু সবসময় '.'
+(localeconv()->decimal_point)। newlocale / uselocale আছে যে প্রোগ্রাম ব্যবহার করে
+তাদের জন্য, সবগুলো একই নিয়ম দেয়।
+@returns
+setlocale: locale-এর নাম, বা গ্রহণ না করলে NULL।
+
+@entry nl_langinfo
+@summary locale-এর কাছে নাম আর ধাঁচ জিজ্ঞেস করা (যেমন লেখার encoding)।
+@desc
+rozOS-এ nl_langinfo(CODESET) দেয় "UTF-8"; অন্যগুলো দেয় মাস আর দিনের নাম, D_FMT
+(তারিখের ধাঁচ) আর RADIXCHAR (দশমিক বিন্দু)।
+@returns
+একটা স্ট্রিং (কখনো NULL নয়)।
+
+@entry iconv
+@summary লেখাকে এক encoding থেকে আরেকটায় বদলানো।
+@desc
+rozOS চেনে UTF-8, ASCII, ISO-8859-1 (LATIN1), CP1252 (WINDOWS-1252),
+UTF-16 / UTF-16LE / UTF-16BE, UTF-32 (LE/BE) আর WCHAR_T। লক্ষ্যের সাথে "//IGNORE"
+যোগ করলে যে অক্ষর ধরতে পারে না তা বাদ যায়, "//TRANSLIT" দিলে কাছাকাছি কিছু দিয়ে
+বদলায়। কাজের সাথে সাথে iconv *in আর *out এগিয়ে নেয় আর গোনা কমায়। কাজ শেষে
+iconv_close ডাকুন।
+@returns
+iconv_open: একটা handle বা (iconv_t)-1 (EINVAL: অজানা encoding)। iconv: কয়টা
+বদল ফেরানো যায় না এমন, বা (size_t)-1 আর errno (EILSEQ ভুল ইনপুট, E2BIG আউটপুট
+ভরা, EINVAL ইনপুট অক্ষরের মাঝে শেষ)।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <iconv.h>
+
+int main(void)
+{
+    char in[] = "caf\xe9";                  /* LATIN1-এ "café" */
+    char out[16], *ip = in, *op = out;
+    size_t il = strlen(in), ol = sizeof out - 1;
+    iconv_t cd = iconv_open("UTF-8", "LATIN1");
+    if (cd == (iconv_t)-1) { perror("iconv_open"); return 1; }
+    if (iconv(cd, &ip, &il, &op, &ol) == (size_t)-1) { perror("iconv"); return 1; }
+    *op = '\0';
+    printf("%s (%lu bytes in UTF-8)\n", out, (unsigned long)strlen(out));
+    iconv_close(cd);
+    return 0;
+}
+@end

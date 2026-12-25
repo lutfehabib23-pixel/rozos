@@ -1,0 +1,151 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 27-misc.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry getpwnam
+@summary /etc/passwd-এ একজন ব্যবহারকারী খোঁজা।
+@desc
+struct passwd-এ আছে pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos, pw_dir (home
+ফোল্ডার) আর pw_shell। rozOS-এ একটাই লাইন: root, uid 0, home /home, shell
+/bin/sh। getpwent সব ব্যবহারকারীর ওপর দিয়ে চলে (setpwent আবার শুরু করে, endpwent
+বন্ধ করে)। সাধারণ রূপগুলো একটা স্থির struct দেয়; _r রূপগুলো আপনার বাফার ব্যবহার
+করে (থ্রেড-নিরাপদ)।
+@returns
+একটা পয়েন্টার, বা না পেলে NULL (_r: 0 আর *result NULL)।
+
+@entry getgrnam
+@summary /etc/group-এ একটা দল খোঁজা।
+@desc
+struct group-এ আছে gr_name, gr_passwd, gr_gid আর gr_mem (সদস্যদের নাম, NULL-এ
+শেষ)। rozOS-এ দল root (0)। initgroups / setgroups শুধু দল 0-এর জন্য সফল হয়
+(একজন ব্যবহারকারী)।
+@returns
+একটা পয়েন্টার, বা NULL।
+
+@entry syslog
+@summary সিস্টেমের log-এ বার্তা লেখা।
+@desc
+প্রতিটা বার্তা একটা লাইন "Nov 23 10:15:00 rozos myprog[42]: text", যা
+/var/log/messages-এ যোগ হয় (সেটা লেখা না গেলে /tmp/messages-এ; LOG_CONS দিলে শেষ
+উপায় হিসেবে কনসোলে)। priority হলো LOG_ERR, LOG_WARNING, LOG_INFO, LOG_DEBUG ...;
+openlog দেখানো নাম আর option বসায় (LOG_PID pid যোগ করে)।
+setlogmask(LOG_UPTO(LOG_INFO)) ওই স্তরের নিচের বার্তা বাদ দেয়। log পড়ুন
+"cat /var/log/messages" দিয়ে।
+@returns
+কিছু না (setlogmask: পুরোনো mask)।
+
+@entry err
+@summary standard error-এ "program: message" ভুলের বার্তা ছাপা (আর হয়তো বেরিয়ে যাওয়া)।
+@desc
+কমান্ড-লাইন টুলের চেনা ভুলের বার্তার সংক্ষিপ্ত রূপ:
+"prog: cannot open x.txt: No such file or directory"। ...x রূপগুলো errno-র লেখা
+যোগ করে না। err আর errx কখনো ফেরে না।
+@returns
+warn/warnx ফেরে; err/errx বেরিয়ে যায়।
+
+@entry dlopen
+@summary প্রোগ্রাম চলার সময় একটা shared library (.so) লোড করা আর তার ফাংশন খোঁজা।
+@desc
+ধাপ 38s থেকে rozOS-এ shared library আর নিজের dynamic linker আছে (/lib/ld-rozos.so,
+help ld-rozos)। dynamically linked প্রোগ্রামে (tcc -dynamic) dlopen library লোড
+করে, dlsym নাম দিয়ে একটা ফাংশন বা চলকের ঠিকানা দেয় - ঠিক পয়েন্টার টাইপে cast করুন -
+আর dlclose জানায় কাজ শেষ (rozOS library মেমোরিতে রেখে দেয়, তাই তার ভেতরের পয়েন্টার
+ঠিক থাকে)। dlsym(RTLD_DEFAULT, name) সব জায়গায় খোঁজে, RTLD_NEXT ডাকা library-র
+পরে; dladdr বলে একটা ঠিকানা কোন library-তে। static প্রোগ্রামে (সাধারণ tcc) dlopen
+NULL দেয় আর dlerror কারণ বলে - উদাহরণে সেটাই দেখানো হয়েছে।
+@returns
+dlopen/dlsym: একটা handle / একটা ঠিকানা, বা NULL (তখন dlerror ডাকুন)।
+dlerror: একটা বার্তা বা NULL। dlclose: 0।
+
+@entry hsearch
+@summary string key-এর একটা সহজ hash table।
+@desc
+hcreate(n) সারণি বানায় (প্রায় n-টা জিনিসের জায়গা)। ENTER দিয়ে hsearch যোগ করে
+item.key -> item.data (আগে থেকে থাকলে খুঁজে দেয়), FIND দিয়ে শুধু খোঁজে। প্রতি
+প্রোগ্রামে একটাই সারণি; hdestroy সেটা মোছে। key আর data কপি হয় না - এগুলো বাঁচিয়ে
+রাখুন।
+@returns
+hcreate: সফল হলে শূন্য নয়। hsearch: ঘরটা, বা NULL।
+
+@entry tsearch
+@summary নিজের জিনিসগুলোর একটা সাজানো (balanced) binary tree।
+@desc
+শুরু করুন void *root = NULL দিয়ে। tsearch key না থাকলে যোগ করে; tfind শুধু খোঁজে;
+tdelete সরায়। এরা node-এর পয়েন্টার দেয়, যার প্রথম ঘর আপনার key: *(T **)node
+ব্যবহার করুন। twalk প্রতিটা node ঘোরে - সাজানো ক্রম পেতে postorder বা leaf-এ ছাপুন।
+tdestroy গাছটা মুক্ত করে (আর free_key দিয়ে প্রতিটা key)।
+@returns
+একটা node পয়েন্টার, বা NULL।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <search.h>
+
+static int cmp(const void *a, const void *b) { return strcmp(a, b); }
+
+static void show(const void *node, VISIT v, int depth)
+{
+    (void)depth;
+    if (v == postorder || v == leaf) printf("%s\n", *(char *const *)node);
+}
+
+int main(void)
+{
+    void *root = NULL;
+    char *words[] = { "pear", "apple", "fig", "apple", "kiwi" };
+    int i;
+    for (i = 0; i < 5; i++) tsearch(words[i], &root, cmp);   /* একই জিনিস একবারই রাখা */
+    printf("fig in tree? %s\n", tfind("fig", &root, cmp) ? "yes" : "no");
+    twalk(root, show);
+    return 0;
+}
+@end
+
+@entry lsearch
+@summary অ্যারেতে এক এক করে খোঁজা; দুই দিকে যুক্ত তালিকার সাহায্যকারী।
+@desc
+lfind না সাজানো অ্যারেতে একটা একটা করে খোঁজে (মিল হলে cmp 0 দেয়)। lsearch key না
+থাকলে শেষে যোগও করে (অ্যারেতে জায়গা থাকতে হবে) আর *n বাড়ায়। insque / remque এমন
+তালিকায় একটা উপাদান জোড়ে / খোলে যার উপাদান দুটো পয়েন্টার (next, previous) দিয়ে
+শুরু হয়।
+@returns
+পাওয়া (বা যোগ করা) উপাদানের পয়েন্টার, বা NULL।
+@example
+#include <stdio.h>
+#include <search.h>
+
+static int cmp_int(const void *a, const void *b) { return *(const int *)a != *(const int *)b; }
+
+int main(void)
+{
+    int list[10] = { 4, 8, 15 };
+    size_t n = 3, i;
+    int k = 16;
+    lsearch(&k, list, &n, sizeof list[0], cmp_int);     /* নেই: যোগ করা হলো */
+    k = 8;
+    lsearch(&k, list, &n, sizeof list[0], cmp_int);     /* আগে থেকেই আছে */
+    for (i = 0; i < n; i++) printf("%d ", list[i]);
+    printf("(%lu items)\n", (unsigned long)n);
+    return 0;
+}
+@end
+
+@entry feclearexcept
+@summary দশমিক হিসাবের exception flag: কোনো হিসাবে কি শূন্য দিয়ে ভাগ, উপচে পড়া ... হয়েছে?
+@desc
+CPU প্রোগ্রাম না থামিয়ে একটা flag বসায়: FE_DIVBYZERO, FE_INVALID (sqrt(-1)-এর
+মতো), FE_OVERFLOW, FE_UNDERFLOW, FE_INEXACT। এগুলো মুছুন, হিসাব করুন, তারপর
+fetestexcept। fegetenv/fesetenv পুরো অবস্থা (flag আর rounding mode) রাখে আর ফিরিয়ে
+দেয়; feholdexcept রাখে আর flag মোছে; feupdateenv ফিরিয়ে দেয় আর এর মধ্যে যা বসেছিল
+তা আবার তোলে। rounding mode fenv পাতায় আছে।
+@returns
+সফল হলে 0 (fetestexcept: যে flag-গুলো বসানো)।
+
+@entry imaxabs
+@summary সবচেয়ে বড় পূর্ণসংখ্যার টাইপ, আর নির্দিষ্ট মাপের পূর্ণসংখ্যার printf ধাঁচ।
+@desc
+intmax_t হলো সবচেয়ে চওড়া চিহ্নযুক্ত পূর্ণসংখ্যা (rozOS-এ ৬৪ বিট)। imaxabs/imaxdiv
+এর জন্য abs/div, strtoimax/strtoumax এর জন্য strtoll/strtoull। inttypes.h
+<stdint.h>-এর টাইপগুলোর printf/scanf অংশও দেয়: int64_t-এ printf("%" PRId64, x),
+PRIu32, PRIx64, SCNd64 ... - সব সিস্টেমে ঠিক ধাঁচ।
+@returns
+abs / div / strtoll-এর মতো।

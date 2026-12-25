@@ -1,0 +1,159 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 25-text.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry tcgetattr
+@summary টার্মিনালের সেটিং পড়া বা বদলানো (echo, লাইন সম্পাদনা, কাঁচা কী)।
+@desc
+সাধারণত টার্মিনাল পুরো একটা লাইন জমায় (ICANON) আর যা টাইপ করেন তা দেখায় (ECHO)।
+খেলা বা পুরো-পর্দার editor-এর জন্য c_lflag-এ দুটোই বন্ধ করুন, যাতে প্রতিটা কী সাথে
+সাথে আর না দেখিয়ে আসে; Ctrl+C-কে কী হিসেবে পেতে ISIG-ও বন্ধ করুন।
+c_cc[VMIN] = 1, c_cc[VTIME] = 0 দিলে read একটা কী-র অপেক্ষা করে। cfmakeraw কাঁচা
+(raw) mode-এর সব বসায়। when হলো TCSANOW (সাথে সাথে) বা TCSAFLUSH। সবসময় পুরোনো
+সেটিং রেখে দিন আর বেরোনোর আগে ফিরিয়ে দিন।
+@returns
+0, বা -1 (fd টার্মিনাল না হলে ENOTTY)।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <termios.h>
+
+int main(void)
+{
+    struct termios old, raw;
+    char c;
+    if (tcgetattr(0, &old) < 0) {
+        printf("standard input is not a terminal\n");
+        return 0;
+    }
+    raw = old;
+    raw.c_lflag &= ~(ICANON | ECHO);           /* একটা একটা কী, echo ছাড়া */
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
+    tcsetattr(0, TCSANOW, &raw);
+    printf("press a key (it will not be shown)...\n");
+    if (read(0, &c, 1) == 1) printf("you pressed code %d\n", c);
+    tcsetattr(0, TCSANOW, &old);               /* সবসময় ফিরিয়ে দেওয়া */
+    return 0;
+}
+@end
+
+@entry tcsetpgrp
+@summary কোন প্রসেস দল টার্মিনালের মালিক (কীবোর্ড আর Ctrl+C পায়)।
+@desc
+শেল সামনে (foreground) চালানো কাজকে টার্মিনাল দেয়, আর পরে ফিরিয়ে নেয়। <unistd.h>
+আর <termios.h> দুটোতেই ঘোষণা করা।
+@returns
+tcgetpgrp: দলটা, বা -1। tcsetpgrp: 0 বা -1।
+
+@entry openpty
+@summary একজোড়া ছদ্ম-টার্মিনাল (pseudo-terminal) বানানো (টার্মিনাল উইন্ডো এভাবেই শেল চালায়)।
+@desc
+master-এ যা লেখা হয় তা slave-এ কীবোর্ডের ইনপুট হিসেবে আসে, আর প্রোগ্রাম slave-এ যা
+লেখে তা master থেকে পড়া যায়। একটা terminal emulator (যেমন rozterm) slave-কে
+stdin/stdout/stderr করে শেল চালু করে, আর master থেকে যা পড়ে তা আঁকে। name, t আর
+ws NULL হতে পারে।
+@returns
+0, বা -1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <pty.h>
+
+int main(void)
+{
+    int m, s;
+    char buf[64];
+    ssize_t n;
+    if (openpty(&m, &s, NULL, NULL, NULL) < 0) { perror("openpty"); return 1; }
+    write(s, "output of a program\n", 20);     /* প্রোগ্রামের দিক */
+    n = read(m, buf, sizeof buf - 1);           /* টার্মিনালের দিক */
+    buf[n > 0 ? n : 0] = '\0';
+    printf("terminal read: %s", buf);
+    close(s);
+    close(m);
+    return 0;
+}
+@end
+
+@entry getopt
+@summary -v, -o file, --help-এর মতো কমান্ড-লাইন option পড়া।
+@desc
+-1 না দেওয়া পর্যন্ত লুপে ডাকুন। optstring অক্ষরগুলোর তালিকা দেয়; অক্ষরের পরে ':'
+মানে এটা একটা মান নেয় (তখন optarg-এ)। অজানা option '?' দেয় (opterr = 0 না হলে
+একটা বার্তাসহ)। লুপের পরে argv[optind] .. argv[argc-1] হলো বাকি আর্গুমেন্ট (ফাইলের
+নাম...)। getopt_long struct option { name, has_arg (no_argument /
+required_argument / optional_argument), flag, val }-এর শূন্য ঘরে শেষ হওয়া অ্যারে
+থেকে --name option-ও নেয়। getopt_long_only -name-ও নেয়।
+@returns
+option-এর অক্ষর (বা val), অজানা option-এ '?', শেষে -1।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+#include <getopt.h>
+
+int main(void)
+{
+    /* যেন চালানো হয়েছে: prog -v -o out.txt --size 3 a.c b.c */
+    char *argv[] = { "prog", "-v", "-o", "out.txt", "--size", "3", "a.c", "b.c", NULL };
+    int argc = 8, c, verbose = 0, size = 1;
+    const char *out = "a.out";
+    static const struct option longs[] = {
+        { "size", required_argument, NULL, 's' },
+        { "help", no_argument, NULL, 'h' },
+        { NULL, 0, NULL, 0 }
+    };
+    while ((c = getopt_long(argc, argv, "vo:s:h", longs, NULL)) != -1) {
+        switch (c) {
+        case 'v': verbose = 1; break;
+        case 'o': out = optarg; break;
+        case 's': size = atoi(optarg); break;
+        case 'h': printf("usage: prog [-v] [-o file] [--size N] files\n"); return 0;
+        default:  return 1;
+        }
+    }
+    printf("verbose=%d out=%s size=%d\n", verbose, out, size);
+    for (; optind < argc; optind++) printf("file: %s\n", argv[optind]);
+    return 0;
+}
+@end
+
+@entry regcomp
+@summary regular expression দিয়ে লেখায় খোঁজা (POSIX regex, grep যা ব্যবহার করে)।
+@desc
+pattern একবার regcomp দিয়ে compile করুন, regexec দিয়ে অনেক স্ট্রিং যাচাই করুন,
+তারপর regfree। flags: REG_EXTENDED (আধুনিক রীতি: backslash ছাড়া + ? | ( ) -
+এটাই ব্যবহার করুন), REG_ICASE (বড়-ছোট হাতের অক্ষর উপেক্ষা), REG_NOSUB (শুধু
+হ্যাঁ/না), REG_NEWLINE (. আর [^...] নতুন লাইন মেলায় না; ^ $ লাইনে লাইনে মেলে)।
+match[0] পুরো মিলটা পায় rm_so..rm_eo offset হিসেবে; match[1..] ( )-এর ভেতরের অংশ।
+ব্যবহার না হওয়া অংশে rm_so == -1।
+@returns
+regcomp: 0 বা ভুলের কোড (regerror থেকে লেখা)। regexec: মিললে 0, না মিললে
+REG_NOMATCH।
+
+@entry fnmatch
+@summary একটা নাম কি "*.c" বা "file?.[ch]"-এর মতো শেলের wildcard-এর সাথে মেলে?
+@desc
+* যেকোনো লেখা, ? একটা অক্ষর, [abc] / [a-z] / [!x] একটা সেট। flags: FNM_PATHNAME
+(wildcard '/' মেলায় না), FNM_PERIOD (শুরুর '.' হুবহু মিলতে হবে, শেলের লুকানো
+ফাইলের মতো), FNM_NOESCAPE।
+@returns
+মিললে 0, না মিললে FNM_NOMATCH।
+
+@entry glob
+@summary wildcard pattern-এর সাথে মেলা নামের ফাইল খোঁজা ("src/*.c")।
+@desc
+ফল থাকে g->gl_pathv[0 .. g->gl_pathc-1]-এ, সাজানো। flags: GLOB_MARK (ফোল্ডারে
+'/' যোগ), GLOB_NOCHECK (কিছু না মিললে pattern-টাই দেওয়া), GLOB_NOSORT। errfunc
+NULL হতে পারে। globfree দিয়ে মুক্ত করুন।
+@returns
+0, GLOB_NOMATCH, GLOB_NOSPACE বা GLOB_ABORTED।
+
+@entry basename
+@summary একটা পথকে তার ফোল্ডার অংশ আর শেষ অংশে ভাগ করা।
+@desc
+basename("/usr/src/main.c") হলো "main.c", তার dirname হলো "/usr/src"। দুটোই আপনার
+দেওয়া স্ট্রিং বদলাতে পারে, তাই লেখা যায় এমন একটা কপি দিন (string literal নয়), আর
+আবার ডাকার আগে ফল কপি করে নিন।
+@returns
+অংশটার পয়েন্টার (path-এর ভেতরে বা একটা স্থির বাফারে)।

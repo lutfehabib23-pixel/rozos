@@ -1,0 +1,398 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 20-unistd.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry read
+@summary খোলা file descriptor থেকে সর্বোচ্চ count বাইট পড়া।
+@desc
+fread-এর নিচু স্তরের জোড়া। fd হলো open, pipe, socket বা dup থেকে পাওয়া একটা ছোট
+সংখ্যা; 0 মানে standard input (STDIN_FILENO), 1 standard output, 2 standard error।
+read চাওয়ার চেয়ে কম বাইট দিতে পারে (টার্মিনাল এক লাইন দেয়, pipe যা আছে তা
+দেয়) - ঠিক count বাইট দরকার হলে লুপ চালান। 0 ফেরত মানে ফাইল শেষ।
+@returns
+কয় বাইট পড়া হলো (ফাইল শেষে 0), বা -1 আর errno বসানো।
+
+@entry write
+@summary খোলা file descriptor-এ count বাইট লেখা।
+@desc
+জমানো (buffering) নেই: বাইটগুলো সরাসরি কার্নেলে যায়, তাই আগে fflush(stdout) না
+করে write(1, ...) আর printf মেশালে ক্রম উল্টোপাল্টা হতে পারে। pipe বা socket-এ
+count-এর চেয়ে কম লেখা হতে পারে; বাকিটা লুপ দিয়ে লিখুন।
+@returns
+কয় বাইট লেখা হলো, বা -1 আর errno বসানো (pipe কেউ না পড়লে EPIPE)।
+
+@entry close
+@summary একটা file descriptor বন্ধ করা, যাতে সংখ্যাটা আবার ব্যবহার করা যায়।
+@desc
+প্রতিটা open, pipe, socket, accept আর dup একটা descriptor দেয়, কাজ শেষে যা বন্ধ
+করা উচিত। একটা প্রসেস একসাথে ২৫৬টা descriptor রাখতে পারে। pipe-এর লেখার মুখ
+বন্ধ করলেই পাঠক ফাইল শেষ দেখতে পায়।
+@returns
+0, বা -1 আর errno বসানো (খোলা নয় এমন সংখ্যায় EBADF)।
+
+@entry lseek
+@summary একটা file descriptor-এর পড়া/লেখার জায়গা সরানো।
+@desc
+whence হলো SEEK_SET (শুরু থেকে), SEEK_CUR (এখান থেকে) বা SEEK_END (শেষ থেকে)।
+lseek(fd, 0, SEEK_END) ফাইলের মাপ দেয়। pipe, socket আর টার্মিনালে সরানো যায় না
+(ESPIPE)।
+@returns
+ফাইলের শুরু থেকে নতুন অবস্থান, বা -1।
+
+@entry pread
+@summary ফাইলের অবস্থান না সরিয়ে নির্দিষ্ট জায়গায় পড়া বা লেখা।
+@desc
+lseek + read-এর মতো, কিন্তু এক ডাকে, আর এখনকার অবস্থান যেখানে ছিল সেখানেই থাকে।
+নির্দিষ্ট মাপের রেকর্ডের সারণির মতো ফাইলে কাজে লাগে, আর কয়েকটা থ্রেড একটা
+descriptor ভাগ করলেও নিরাপদ।
+@returns
+কয় বাইট পড়া বা লেখা হলো, বা -1।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <fcntl.h>
+
+int main(void)
+{
+    char rec[4] = {0};
+    int fd = open("table.dat", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    pwrite(fd, "AAA", 3, 0);
+    pwrite(fd, "BBB", 3, 3);
+    pwrite(fd, "CCC", 3, 6);
+    pread(fd, rec, 3, 3);                 /* রেকর্ড নম্বর ১ */
+    printf("record 1 = %s, position still %ld\n", rec, (long)lseek(fd, 0, SEEK_CUR));
+    close(fd);
+    return 0;
+}
+@end
+
+@entry dup
+@summary একটা file descriptor কপি করা (dup2: পছন্দের সংখ্যায়)।
+@desc
+তখন দুটো সংখ্যাই একই খোলা ফাইল বোঝায় আর তার অবস্থান ভাগ করে। dup2(fd, 1)
+standard output-কে fd-তে পাঠায় - শেল "cmd > file"-এ এই কৌশলই ব্যবহার করে।
+newfd খোলা থাকলে আগে বন্ধ হয়।
+@returns
+নতুন descriptor, বা -1।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <fcntl.h>
+
+int main(void)
+{
+    int saved = dup(STDOUT_FILENO);
+    int fd = open("out.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    char buf[64];
+    ssize_t n;
+
+    fflush(stdout);
+    dup2(fd, STDOUT_FILENO);              /* stdout -> out.txt */
+    printf("this line goes into the file\n");
+    fflush(stdout);
+    dup2(saved, STDOUT_FILENO);           /* আবার পর্দায় */
+    close(saved);
+    close(fd);
+
+    fd = open("out.txt", O_RDONLY);
+    n = read(fd, buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = '\0';
+    printf("file holds: %s", buf);
+    close(fd);
+    return 0;
+}
+@end
+
+@entry pipe
+@summary একমুখী পথ বানানো: fds[1]-এ লিখুন, fds[0] থেকে পড়ুন।
+@desc
+সাধারণত এর পরে fork আসে, যাতে একটা প্রসেস লেখে আর অন্যটা পড়ে। লেখার মুখের সব কপি
+বন্ধ হলে তবেই পাঠক ফাইল শেষ দেখে - তাই যে মুখ ব্যবহার করছেন না সেটা বন্ধ করুন।
+pipe2 O_NONBLOCK আর O_CLOEXEC-ও নেয়। একটা pipe কয়েক KiB ধরে; ভরে গেলে লেখক
+অপেক্ষা করে।
+@returns
+0, বা -1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    int fds[2];
+    char buf[64];
+    ssize_t n;
+    if (pipe(fds) < 0) { perror("pipe"); return 1; }
+    if (fork() == 0) {                    /* সন্তান: লেখক */
+        const char *msg = "hello through the pipe";
+        close(fds[0]);
+        write(fds[1], msg, strlen(msg));
+        close(fds[1]);
+        _exit(0);
+    }
+    close(fds[1]);                        /* অভিভাবক: পাঠক */
+    n = read(fds[0], buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = '\0';
+    printf("parent got: %s\n", buf);
+    close(fds[0]);
+    wait(NULL);
+    return 0;
+}
+@end
+
+@entry fork
+@summary চলমান প্রসেসের একটা কপি বানানো।
+@desc
+fork-এর পরে দুটো প্রসেস একই কোড চালায়। সন্তানে (child) fork ফেরত দেয় 0;
+অভিভাবকে (parent) দেয় সন্তানের process id। মেমোরি কপি হয় (copy on write), খোলা
+descriptor ভাগ হয়। সন্তান সাধারণত অন্য প্রোগ্রাম চালাতে execvp ডাকে, বা নিজের কাজ
+করে _exit দিয়ে বেরিয়ে যায় (যা অভিভাবকের stdio বাফার আর atexit ফাংশন বাদ দেয়)।
+অভিভাবকের উচিত waitpid দিয়ে সন্তানকে সংগ্রহ করা, নইলে সেটা "zombie" হয়ে থাকে।
+@returns
+সন্তানে 0, অভিভাবকে সন্তানের pid, ব্যর্থ হলে -1।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    int status;
+    pid_t pid = fork();
+    if (pid < 0) { perror("fork"); return 1; }
+    if (pid == 0) {
+        printf("child: my pid is %d\n", (int)getpid());
+        fflush(stdout);                   /* _exit stdio-র জমা লেখা পাঠায় না */
+        _exit(7);
+    }
+    waitpid(pid, &status, 0);
+    printf("parent: child %d ended with %d\n", (int)pid, WEXITSTATUS(status));
+    return 0;
+}
+@end
+
+@entry vfork
+@summary একটা সন্তান প্রসেস চালু করা (rozOS-এ হুবহু fork-এর মতো)।
+@desc
+পুরোনো Unix কোড (আর GCC-র driver) exec-এর আগে vfork ব্যবহার করে, কারণ কিছু
+সিস্টেমে এটা fork-এর চেয়ে সস্তা। rozOS-এর fork আগে থেকেই দরকার হলে তবে মেমোরি
+কপি করে (copy on write), তাই vfork শুধু fork ডাকে; সন্তান নিজের মেমোরি পায়।
+সব সিস্টেমে চলার মতো কোডে vfork-এর সন্তানে শুধু একটা exec ফাংশন বা _exit ডাকুন।
+@returns
+সন্তানে 0, অভিভাবকে সন্তানের pid, ব্যর্থ হলে -1।
+
+@entry execvp
+@summary চলমান প্রোগ্রামকে আরেকটা প্রোগ্রাম দিয়ে বদলানো।
+@desc
+সফল হলে exec পরিবারের ফাংশন কখনো ফেরে না: নতুন প্রোগ্রাম প্রসেসটা নিয়ে নেয়
+(একই pid, একই খোলা descriptor)। নামের অক্ষরগুলো:
+  v  আর্গুমেন্ট NULL-এ শেষ হওয়া অ্যারে হিসেবে
+  l  আর্গুমেন্ট NULL-এ শেষ হওয়া তালিকা হিসেবে
+  p  file-কে PATH-এ খোঁজা (শেলের মতো)
+  e  পরিবেশ নিজে দেওয়া (নইলে environ ব্যবহার হয়)
+প্রথা অনুযায়ী argv[0] হলো প্রোগ্রামের নাম। সাধারণত fork-এর পরে ব্যবহার হয়।
+@returns
+শুধু ব্যর্থ হলে: -1 আর errno (ENOENT: এমন প্রোগ্রাম নেই)।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    int status;
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *args[] = { "echo", "hello", "from", "echo", NULL };
+        execvp("echo", args);
+        perror("execvp");                 /* শুধু ব্যর্থ হলেই এখানে আসে */
+        _exit(127);
+    }
+    waitpid(pid, &status, 0);
+    printf("echo finished with %d\n", WEXITSTATUS(status));
+    return 0;
+}
+@end
+
+@entry getpid
+@summary এই প্রসেসের, তার অভিভাবকের, আর এই থ্রেডের id।
+@desc
+সিস্টেম প্রসেসকে যে সংখ্যায় চেনে (ps দেখুন)। getppid অভিভাবকের id দেয় (rozsh থেকে
+চালানো প্রোগ্রামে শেলটা)। gettid ডাকা থ্রেডের id দেয়; মূল থ্রেডে এটা getpid-এর
+সমান।
+@returns
+id-টা; এই ডাকগুলো ব্যর্থ হয় না।
+
+@entry getuid
+@summary প্রসেসের user আর group id।
+@desc
+rozOS-এ একজনই ব্যবহারকারী, root (id 0, /etc/passwd দেখুন), তাই get ডাকগুলো 0
+দেয় আর getgroups একটা group দেয়, 0। setuid(0) আর এর মতো ডাক সফল হয়; অন্য যেকোনো
+id EPERM দিয়ে ব্যর্থ হয়। getlogin দেয় $USER (বা $LOGNAME, বা user 0-এর নাম)।
+এই ডাকগুলো আছে যাতে অন্য সিস্টেমের জন্য লেখা প্রোগ্রাম না বদলে বানানো ও চালানো
+যায়।
+@returns
+id-টা; set ডাক 0 বা -1; getlogin একটা নাম বা NULL।
+
+@entry access
+@summary একটা ফাইল আছে কিনা (আর ব্যবহার করা যায় কিনা) দেখা।
+@desc
+mode হলো F_OK (আছে কিনা) বা R_OK, W_OK, X_OK-এর মিশ্রণ। rozOS-এ সবকিছু root
+হিসেবে চলে, তাই প্রতিটা mode-এ যাচাই হলো "আছে কিনা"।
+@returns
+অনুমতি থাকলে 0, না থাকলে -1 (errno ENOENT)।
+
+@entry getcwd
+@summary এখনকার ফোল্ডার জানা বা বদলানো।
+@desc
+আপেক্ষিক পথ ("notes.txt", "../src") এখনকার ফোল্ডার থেকে শুরু হয়। প্রতিটা প্রসেসের
+নিজেরটা আছে; fork দিয়ে চালু সন্তান সেটা পায়, এজন্যই "cd" শেলের ভেতরেই বানানো
+থাকতে হয়। rozOS-এ fchdir নেই (ENOSYS); পথটা রেখে chdir ব্যবহার করুন।
+@returns
+getcwd: buf, বা size খুব ছোট হলে NULL (ERANGE)। chdir: 0 বা -1।
+
+@entry unlink
+@summary একটা ফাইল (unlink) বা খালি ফোল্ডার (rmdir) মোছা।
+@desc
+stdio.h-এর remove() দুটোই করে। ফোল্ডারে ফাইল থাকা পর্যন্ত rmdir ENOTEMPTY দিয়ে
+ব্যর্থ হয়।
+@returns
+0, বা -1।
+
+@entry link
+@summary hard আর symbolic link (rozOS-এর ফাইল সিস্টেম এগুলো সমর্থন করে না)।
+@desc
+rozOS-এর ফাইল সিস্টেমে link নেই: link আর symlink EPERM দিয়ে ব্যর্থ হয়, আর থাকা
+ফাইলে readlink বলে EINVAL ("link নয়")। যে প্রোগ্রাম link চেষ্টা করে না পেলে কপি
+করে, সেগুলো ঠিকঠাক চলে।
+@returns
+rozOS-এ -1 আর errno।
+
+@entry chown
+@summary একটা ফাইলের মালিক বদলানো (rozOS-এ কিছু করার নেই)।
+@desc
+একজনই ব্যবহারকারী বলে প্রতিটা ফাইল root-এর। এই ডাকগুলো শুধু দেখে ফাইল (বা
+descriptor) আছে কিনা, তারপর সফল হয়।
+@returns
+0, বা ফাইল না থাকলে -1।
+
+@entry truncate
+@summary একটা ফাইলকে length বাইটে ছাঁটা (বা শূন্য বাইট দিয়ে বাড়ানো)।
+@desc
+shared memory বস্তুর মাপ ঠিক করতেও ftruncate ব্যবহার হয় (shm_open দেখুন)।
+@returns
+0, বা -1।
+
+@entry fsync
+@summary একটা ফাইলের লেখা ডেটা ডিস্কে নামিয়ে দেওয়া।
+@desc
+write শুধু ডেটা কার্নেলের হাতে দেয়; fsync অপেক্ষা করে যতক্ষণ না ফাইলের ডেটা
+ডিস্কে জমা হয়, যাতে বিদ্যুৎ চলে গেলেও টিকে থাকে। rozOS-এ fdatasync একই।
+rozOS-এ sync() কিছু করে না (প্রতিটা fsync আগেই সম্পূর্ণ)। stdio ফাইলে আগে fflush,
+তারপর fsync(fileno(f)) ডাকুন।
+@returns
+0, বা -1।
+
+@entry isatty
+@summary এই descriptor কি একটা টার্মিনাল?
+@desc
+প্রোগ্রামগুলো এটা দিয়ে রঙ শুধু পর্দায় ছাপে, ফাইল বা pipe-এ নয়। rozOS-এ টার্মিনালের
+ttyname হলো "/dev/tty"।
+@returns
+isatty: 1 বা 0। ttyname: একটা নাম বা NULL। ttyname_r: 0 বা ভুলের নম্বর।
+
+@entry sleep
+@summary কয়েক সেকেন্ড (sleep) বা মাইক্রোসেকেন্ড (usleep) অপেক্ষা।
+@desc
+অপেক্ষার সময় প্রসেস কোনো CPU নেয় না। একটা signal আগেই জাগিয়ে দিতে পারে।
+ন্যানোসেকেন্ডের জন্য time.h-এর nanosleep ব্যবহার করুন।
+@returns
+sleep: কত সেকেন্ড বাকি (সাধারণত 0)। usleep: 0 বা -1।
+@example
+#include <stdio.h>
+#include <unistd.h>
+
+int main(void)
+{
+    int i;
+    for (i = 3; i > 0; i--) {
+        printf("%d...\n", i);
+        fflush(stdout);
+        usleep(200000);                    /* ০.২ সেকেন্ড */
+    }
+    printf("go!\n");
+    return 0;
+}
+@end
+
+@entry alarm
+@summary কয়েক সেকেন্ড পরে SIGALRM পাওয়া; যেকোনো signal-এর অপেক্ষা।
+@desc
+alarm(n) কার্নেলকে n সেকেন্ড পরে SIGALRM পাঠাতে বলে (alarm(0) বাতিল করে)।
+handler না থাকলে SIGALRM প্রোগ্রাম শেষ করে দেয় - সময়-সীমার সহজ উপায়। pause ঘুমিয়ে
+থাকে যতক্ষণ না একটা signal আসে আর তার handler ফেরে।
+@returns
+alarm: আগের alarm-এর কত সেকেন্ড বাকি ছিল। pause: সবসময় -1 (EINTR)।
+
+@entry sysconf
+@summary সিস্টেমের সীমা আর মাপ জিজ্ঞেস করা।
+@desc
+প্রচলিত নাম: _SC_PAGESIZE (4096), _SC_OPEN_MAX (২৫৬টা descriptor),
+_SC_CLK_TCK, _SC_NPROCESSORS_ONLN। pathconf-এর নাম: _PC_NAME_MAX,
+_PC_PATH_MAX। getpagesize আর getdtablesize পুরোনো ছোট রূপ।
+@returns
+মানটা, বা নামটা অজানা হলে -1।
+
+@entry gethostname
+@summary কম্পিউটারের নাম।
+@desc
+rozOS নামটা পড়ে /etc/hostname থেকে (কম্পিউটারের নাম বদলাতে ওই ফাইল বদলান);
+sethostname EPERM দিয়ে ফিরিয়ে দেওয়া হয়। uname একই নাম আর সিস্টেমের সংস্করণ দেয়।
+@returns
+0 বা -1; gethostid একটা সংখ্যা।
+
+@entry setpgid
+@summary প্রসেস গ্রুপ আর session।
+@desc
+প্রসেস গ্রুপ হলো কয়েকটা প্রসেসের দল (একটা pipeline), যারা কীবোর্ডের signal একসাথে
+পায়; kill(-pgid, sig) বা killpg পুরো দলকে signal পাঠায়। session হলো একটা
+টার্মিনালের সাথে যুক্ত কয়েকটা দল। setsid নতুন session শুরু করে (daemon আর
+টার্মিনাল প্রোগ্রাম ব্যবহার করে)। pid 0 মানে "আমি"।
+@returns
+id-টা, বা set ডাকে 0 / -1।
+
+@entry nice
+@summary কম (বা বেশি) scheduling অগ্রাধিকার চাওয়া।
+@desc
+প্রসেসের nice মানের সাথে inc যোগ করে (-20 .. 19; যত বড়, অগ্রাধিকার তত কম)।
+ধাপ 37u থেকে rozOS-এর scheduler এটা ব্যবহার করে: ঋণাত্মক মানের তৈরি প্রসেস সাধারণগুলোর
+আগে চলে, ধনাত্মক মানেরটা তাদের পরে, আর ১০০ ms অপেক্ষা করা প্রসেস যেভাবেই হোক চলে।
+শেলের nice আর renice কমান্ডও একই কাজ করে (help processes)।
+@returns
+নতুন nice মান, বা -1 আর errno বসানো।
+
+@entry sbrk
+@summary প্রোগ্রামের ডেটা এলাকা সরাসরি বাড়ানো বা কমানো।
+@desc
+মেমোরি পাওয়ার সবচেয়ে পুরোনো উপায়; malloc আপনার হয়ে এটা করে, আর প্রায় সবসময় সেটাই
+ভালো। sbrk(0) জানায় ডেটা এলাকা এখন কোথায় শেষ। নিজের brk ব্যবহার malloc-এর সাথে
+মেশাবেন না।
+@returns
+sbrk: পুরোনো শেষ, বা (void *)-1। brk: 0 বা -1।
+
+@entry getpass
+@summary টার্মিনাল থেকে না দেখিয়ে পাসওয়ার্ড পড়া।
+@desc
+prompt ছাপে standard error-এ, লাইন টাইপ করার সময় echo বন্ধ রাখে, তারপর আবার চালু
+করে। লেখাটা (১২৭ অক্ষর পর্যন্ত, নতুন লাইন বাদে) থাকে একটা স্থির বাফারে, যা পরের
+ডাক মুছে লেখে।
+@returns
+লেখাটা, বা NULL।
+
+@entry flock
+@summary অন্য প্রসেসের বিরুদ্ধে ফাইল তালা দেওয়া (গ্রহণ করে, rozOS-এ প্রভাব নেই)।
+@desc
+rozOS এখনো ফাইলের তালা রাখে না: দুটো ডাকই দেখে fd খোলা কিনা আর সফল হয়। ফাইল
+রক্ষায় তালা ব্যবহার করা প্রোগ্রাম ঠিকঠাক চলে, যতক্ষণ একসাথে একটা কপিই চলে।
+@returns
+0, বা ভুল descriptor-এ -1।

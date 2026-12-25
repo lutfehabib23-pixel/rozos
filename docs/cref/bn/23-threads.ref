@@ -1,0 +1,342 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 23-threads.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry pthread_create
+@summary start(arg) চালানো একটা নতুন থ্রেড শুরু করা।
+@desc
+নতুন থ্রেড ডাকা থ্রেডের পাশাপাশি চলে। attr NULL দিলে স্বাভাবিক সেটিং (৫১২ KiB stack,
+join করা যায়)। ডেটা দিন arg দিয়ে - প্রায়ই একটা struct-এর পয়েন্টার - আর থ্রেড যতক্ষণ
+ব্যবহার করে ততক্ষণ সেটা ঠিক থাকছে কিনা নিশ্চিত করুন। start ফিরলে থ্রেড শেষ হয় (তার
+ফেরত মান pthread_join দিয়ে সংগ্রহ করা যায়), বা pthread_exit ডাকলে। ভাগ করা ডেটায়
+mutex লাগে।
+@returns
+0, বা ভুলের নম্বর (EAGAIN: সম্পদ নেই)। pthread ডাকগুলো errno বসানোর বদলে ভুলের
+নম্বর ফেরত দেয়।
+
+@entry pthread_join
+@summary একটা থ্রেড শেষ হওয়ার অপেক্ষা (বা নিজে নিজে গুছিয়ে নিতে দেওয়া)।
+@desc
+join অপেক্ষা করে আর থ্রেডের ফেরত মান *result-এ রাখে (NULL না হলে)। join করা যায় এমন
+প্রতিটা থ্রেডকে join বা detach করতেই হবে, নইলে তার মেমোরি কখনো মুক্ত হয় না।
+detach করা থ্রেড শেষ হলে নিজেই মুক্ত হয়, তাকে join করা যায় না। tryjoin_np অপেক্ষা
+করে না (চলতে থাকলে EBUSY); timedjoin_np CLOCK_REALTIME-এর নির্দিষ্ট সময় abstime
+পর্যন্ত অপেক্ষা করে (ETIMEDOUT)। "_np" মানে "not portable" (Linux-এর বাড়তি)।
+@returns
+0, বা ভুলের নম্বর।
+
+@entry pthread_exit
+@summary ডাকা থ্রেড শেষ করা।
+@desc
+থ্রেড ফাংশন থেকে result ফেরত দেওয়ার মতোই। থ্রেড-নির্দিষ্ট ডেটার destructor চলে।
+মূল থ্রেড pthread_exit ডাকলে শেষ থ্রেড শেষ না হওয়া পর্যন্ত প্রসেস চলে (যেকোনো থ্রেড
+থেকে exit() সবগুলো শেষ করে)।
+@returns
+ফেরে না।
+
+@entry pthread_self
+@summary আমি কোন থ্রেড?
+@desc
+pthread_t মান pthread_equal দিয়ে তুলনা করুন, == দিয়ে নয়। pthread_gettid_np
+কার্নেলের থ্রেড id দেয় (gettid-এর মতো)। setname_np গ্রহণ করে কিন্তু rozOS-এ নাম রাখা
+হয় না; getname_np সবসময় "rozthread" দেয়।
+@returns
+self: id-টা। equal: একই হলে শূন্য নয়। বাকিগুলো: 0 বা ভুলের নম্বর।
+
+@entry pthread_mutex_lock
+@summary একটা তালা: lock আর unlock-এর মাঝের কোড একবারে একটাই থ্রেড চালায়।
+@desc
+mutex ছাড়া দুটো থ্রেড "count++" করলে কিছু বদল হারিয়ে যেতে পারে। ভাগ করা ডেটা ছোঁয়ার
+আগে lock, ঠিক পরে unlock; তালাবন্ধ অংশ ছোট রাখুন। trylock অপেক্ষার বদলে EBUSY দেয়;
+timedlock নির্দিষ্ট সময় abstime-এ ETIMEDOUT দেয়। static mutex INITIALIZER ব্যবহার
+করতে পারে; malloc করা মেমোরির ভেতরের mutex-এ pthread_mutex_init লাগে। একই থ্রেডে
+সাধারণ mutex দুবার lock করলে চিরকাল আটকে যায় (deadlock) - বারবার lock করার জন্য
+pthread_mutexattr_settype দেখুন। অপেক্ষারত থ্রেড ঘুমায় (futex), ঘুরে ঘুরে দেখে না।
+@returns
+0, বা ভুলের নম্বর।
+
+@entry pthread_mutexattr_init
+@summary নতুন mutex-এর সেটিং।
+@desc
+type: PTHREAD_MUTEX_NORMAL (স্বাভাবিক), PTHREAD_MUTEX_RECURSIVE (একই থ্রেড আবার
+lock করতে পারে; ততবার unlock করুন), PTHREAD_MUTEX_ERRORCHECK (দুবার lock করলে
+EDEADLK, অন্যেরটা unlock করলে EPERM)। pshared, robust আর protocol রাখা হয়, কিন্তু
+rozOS-এ কোনো প্রভাব নেই।
+@returns
+0, বা ভুলের নম্বর।
+@example
+#include <stdio.h>
+#include <pthread.h>
+
+int main(void)
+{
+    pthread_mutexattr_t a;
+    pthread_mutex_t m;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&m, &a);
+    pthread_mutexattr_destroy(&a);
+    pthread_mutex_lock(&m);
+    pthread_mutex_lock(&m);                 /* ঠিক আছে: recursive */
+    printf("locked twice by the same thread\n");
+    pthread_mutex_unlock(&m);
+    pthread_mutex_unlock(&m);
+    pthread_mutex_destroy(&m);
+    return 0;
+}
+@end
+
+@entry pthread_cond_wait
+@summary অন্য থ্রেড "কিছু বদলেছে" না বলা পর্যন্ত ঘুমানো।
+@desc
+condition variable সবসময় একটা mutex আর যাচাই করা যায় এমন একটা শর্তের সাথে থাকে।
+ধাঁচ:
+  lock; while (!condition) pthread_cond_wait(&c, &m); use data; unlock
+ঘুমানোর সময় cond_wait m-এর তালা খুলে দেয় আর ফেরার আগে আবার লাগায়। সবসময় while
+লুপে যাচাই করুন - আসল বদল ছাড়াও থ্রেড জেগে উঠতে পারে। অন্য পক্ষ তালার ভেতরে ডেটা
+বদলায়, তারপর signal (একজন অপেক্ষারতকে জাগায়) বা broadcast (সবাইকে জাগায়) ডাকে।
+timedwait নির্দিষ্ট সময় abstime-এ ETIMEDOUT দেয় (condattr_setclock দিয়ে না বদলালে
+CLOCK_REALTIME)।
+@returns
+0, বা ভুলের নম্বর।
+
+@entry pthread_condattr_init
+@summary নতুন condition variable-এর সেটিং।
+@desc
+কাজেরটা হলো setclock(&a, CLOCK_MONOTONIC): তখন timedwait-এর সময় মাপা হয় এমন
+ঘড়িতে যা কখনো লাফ দেয় না। pshared শুধু রাখা হয়।
+@returns
+0, বা ভুলের নম্বর।
+@example
+#include <stdio.h>
+#include <time.h>
+#include <errno.h>
+#include <pthread.h>
+
+int main(void)
+{
+    pthread_condattr_t a;
+    pthread_cond_t c;
+    pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    struct timespec until;
+    int r;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&c, &a);
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_nsec += 100000000;                     /* এখন থেকে ০.১ সেকেন্ড পরে */
+    if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+    pthread_mutex_lock(&m);
+    r = pthread_cond_timedwait(&c, &m, &until);
+    pthread_mutex_unlock(&m);
+    printf("timedwait: %s\n", r == ETIMEDOUT ? "timed out, as expected" : "woke up");
+    return 0;
+}
+@end
+
+@entry pthread_rwlock_rdlock
+@summary এমন তালা যা একসাথে অনেক পাঠককে ঢুকতে দেয়, কিন্তু লেখককে একা।
+@desc
+যে ডেটা প্রায়ই পড়া হয় আর কম বদলায় (সেটিংয়ের সারণি) তার জন্য ভালো। পাঠক নেয়
+rdlock, লেখক wrlock; দুজনেই unlock দিয়ে ছাড়ে।
+@returns
+0, বা ভুলের নম্বর (try রূপগুলো থেকে EBUSY)।
+
+@entry pthread_spin_lock
+@summary এমন তালা যা ঘুমানোর বদলে ঘুরে ঘুরে অপেক্ষা করে।
+@desc
+শুধু খুব ছোট তালাবন্ধ অংশের জন্য লাভজনক। rozOS থ্রেডগুলো সব CPU কোরে চালায় (ধাপ
+20b থেকে), কিন্তু তালা ধরে রাখা থ্রেড নিজের পালার অপেক্ষায় থাকলে ঘুরতে থাকা থ্রেড
+শুধু নিজের সময় নষ্ট করে - সাধারণত mutex-ই ভালো।
+@returns
+0, বা trylock থেকে EBUSY।
+
+@entry pthread_barrier_wait
+@summary count-টা থ্রেডকে একটা মিলনস্থলে একে অপরের অপেক্ষায় রাখা।
+@desc
+প্রতিটা থ্রেড barrier_wait ডাকে; count-তম জন না আসা পর্যন্ত সবাই আটকে থাকে, তারপর
+সবাই এগোয়। ঠিক একজন পায় PTHREAD_BARRIER_SERIAL_THREAD (সে প্রতি পালায় একবারের
+কাজটা করতে পারে)। থ্রেডে ভাগ করা একটা হিসাবের ধাপগুলোর মাঝে ব্যবহার হয়।
+@returns
+PTHREAD_BARRIER_SERIAL_THREAD বা 0; ব্যর্থ হলে ভুলের নম্বর।
+
+@entry pthread_once
+@summary যত থ্রেডই চাক, একটা init ফাংশন ঠিক একবার চালানো।
+@desc
+init চলার সময় যে থ্রেডগুলো আসে তারা এর শেষ হওয়ার অপেক্ষা করে।
+@returns
+0।
+
+@entry pthread_key_create
+@summary এমন চলক যার মান প্রতিটা থ্রেডে আলাদা।
+@desc
+key একবার বানান; তারপর প্রতিটা থ্রেড setspecific দিয়ে নিজের পয়েন্টার রাখে। থ্রেড শেষ
+হলে তার NULL নয় এমন মানগুলোর জন্য destructor(value) চলে। (gcc __thread /
+_Thread_local চলকও দেয়; tcc দেয় না, তাই rozOS-এ সব জায়গায় চলার উপায় হলো key
+ফাংশনগুলো।)
+@returns
+create/set/delete: 0 বা ভুলের নম্বর। get: মানটা বা NULL।
+
+@entry pthread_cancel
+@summary আরেকটা থ্রেডকে থামতে বলা।
+@desc
+rozOS-এ বাতিল (cancellation) পিছিয়ে রাখা হয় আর ঘটে শুধু pthread_testcancel-এ:
+লক্ষ্য থ্রেড নিজের লুপের নিরাপদ জায়গায় এটা ডাকে, আর থামতে বলা হলে সেখানেই শেষ হয়,
+যেন pthread_exit(PTHREAD_CANCELED)। PTHREAD_CANCEL_DISABLE দিয়ে setcancelstate
+এটা পিছিয়ে দেয়। একটা সাধারণ ভাগ করা "থামো" flag প্রায়ই সহজ।
+@returns
+0, বা ভুলের নম্বর।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <pthread.h>
+
+static void *busy(void *arg)
+{
+    long n = 0;
+    (void)arg;
+    for (;;) {
+        n++;
+        pthread_testcancel();             /* বাতিল হলে এখানে থামে */
+        usleep(1000);
+    }
+    return NULL;
+}
+
+int main(void)
+{
+    pthread_t t;
+    void *r;
+    pthread_create(&t, NULL, busy, NULL);
+    usleep(20000);
+    pthread_cancel(t);
+    pthread_join(t, &r);
+    printf("thread %s\n", r == PTHREAD_CANCELED ? "was cancelled" : "ended");
+    return 0;
+}
+@end
+
+@entry pthread_kill
+@summary এই প্রসেসের একটা থ্রেডকে signal পাঠানো।
+@desc
+handler সেই থ্রেডে চলে। sig 0 শুধু দেখে থ্রেডটা আছে কিনা।
+@returns
+0, বা ভুলের নম্বর।
+
+@entry pthread_atfork
+@summary থ্রেডওয়ালা প্রোগ্রামে fork()-এর আগে-পরে চালানোর ফাংশন।
+@desc
+prepare চলে fork-এর আগে (সাধারণত: নিজের mutex-গুলোর তালা লাগানো), parent আর child
+চলে তার পরে প্রতিটা প্রসেসে (তালা খোলা)। এতে সন্তানে তালাগুলো ঠিক থাকে, যেখানে শুধু
+fork ডাকা থ্রেডটাই থাকে। তিনটার যেকোনোটা NULL হতে পারে।
+@returns
+0, বা ভুলের নম্বর।
+
+@entry pthread_attr_init
+@summary pthread_create-এর সেটিং।
+@desc
+কাজেরগুলো:
+  setdetachstate  PTHREAD_CREATE_DETACHED: শুরুতেই detach করা
+  setstacksize    stack-এর মাপ (স্বাভাবিক ৫১২ KiB, অন্তত PTHREAD_STACK_MIN);
+                  গভীর recursion বা বড় local অ্যারের জন্য বেশি
+  setstack        নিজের মেমোরি stack হিসেবে ব্যবহার
+  setguardsize    stack উপচে পড়া ধরার খালি পাতা
+scope হতে হবে PTHREAD_SCOPE_SYSTEM; scheduling-এর ঘরগুলো রাখা হয়, কিন্তু rozOS
+প্রতিটা থ্রেড একইভাবে চালায়। getattr_np চলমান থ্রেডের সেটিং পড়ে।
+@returns
+0, বা ভুলের নম্বর (খুব ছোট stack-এ EINVAL)।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <pthread.h>
+
+static void *deep(void *arg)
+{
+    char big[768 * 1024];                    /* বড় stack লাগে */
+    big[0] = 1;
+    big[sizeof big - 1] = 2;
+    (void)arg;
+    return (void *)(long)(big[0] + big[sizeof big - 1]);
+}
+
+int main(void)
+{
+    pthread_attr_t a;
+    pthread_t t;
+    size_t size;
+    void *r;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 1024 * 1024);
+    pthread_attr_getstacksize(&a, &size);
+    pthread_create(&t, &a, deep, NULL);
+    pthread_attr_destroy(&a);
+    pthread_join(t, &r);
+    printf("stack %lu KiB, thread returned %ld\n", (unsigned long)(size / 1024), (long)r);
+    return 0;
+}
+@end
+
+@entry pthread_getschedparam
+@summary একটা থ্রেডের scheduling-এর খুঁটিনাটি।
+@desc
+rozOS-এ একটাই scheduling নীতি (SCHED_OTHER); set ডাক গ্রহণ করে কিন্তু প্রভাব নেই।
+pthread_yield মানে sched_yield। getcpuclockid clock_gettime-এর জন্য
+CLOCK_THREAD_CPUTIME_ID দেয়।
+@returns
+0, বা ভুলের নম্বর।
+
+@entry sem_init
+@summary এমন গণক যার জন্য থ্রেডরা অপেক্ষা করতে পারে (semaphore)।
+@desc
+sem_wait এক একক নেয়, গণক 0 থাকলে অপেক্ষা করে; sem_post একটা ফেরত দেয় আর একজন
+অপেক্ষারতকে জাগায়। N দিয়ে শুরু করলে N-টা থ্রেড একসাথে কিছু ব্যবহার করতে পারে, 0 দিয়ে
+শুরু করলে একটা থ্রেড আরেকটার সংকেতের অপেক্ষা করে। pthread ডাকের মতো নয়, এরা -1
+দেয় আর errno বসায় (trywait থেকে EAGAIN, timedwait থেকে ETIMEDOUT)।
+@returns
+0, বা -1 আর errno।
+@example
+#include <stdio.h>
+#include <pthread.h>
+#include <semaphore.h>
+
+static sem_t done;
+
+static void *worker(void *arg)
+{
+    printf("worker %ld finished\n", (long)arg);
+    sem_post(&done);
+    return NULL;
+}
+
+int main(void)
+{
+    pthread_t t[3];
+    long i;
+    sem_init(&done, 0, 0);
+    for (i = 0; i < 3; i++) pthread_create(&t[i], NULL, worker, (void *)i);
+    for (i = 0; i < 3; i++) sem_wait(&done);        /* তিনটারই অপেক্ষা */
+    printf("all workers reported\n");
+    for (i = 0; i < 3; i++) pthread_join(t[i], NULL);
+    sem_destroy(&done);
+    return 0;
+}
+@end
+
+@entry sem_open
+@summary প্রসেসের মধ্যে নামওয়ালা semaphore (rozOS-এ নেই)।
+@desc
+তিনটাই ENOSYS দিয়ে ব্যর্থ হয়। প্রসেসের মধ্যে mmap(MAP_SHARED | MAP_ANONYMOUS)
+বা shm_open-এর shared memory-তে একটা sem_t (pshared = 1 দিয়ে) রাখুন, আর তাতে
+sem_init ব্যবহার করুন।
+@returns
+rozOS-এ SEM_FAILED / -1।
+
+@entry sched_yield
+@summary scheduler: CPU ছেড়ে দেওয়া, নীতি, CPU।
+@desc
+sched_yield অন্য থ্রেড আর প্রসেসকে এখনই চলতে দেয় - অপেক্ষার লুপে কাজে লাগে।
+rozOS প্রতিটা CPU কোরে ১০ ms পালার একটা round-robin নীতি ব্যবহার করে (আর nice-এর
+শ্রেণি, nice দেখুন): getscheduler দেয় SCHED_OTHER, sched_getcpu দেয় থ্রেড এখন
+কোন কোরে চলছে, getaffinity দেয় চালু কোরগুলো। setscheduler শুধু SCHED_OTHER নেয়
+(নইলে EPERM); setparam আর setaffinity গ্রহণ করে কিন্তু প্রভাব নেই।
+@returns
+0 (বা চাওয়া মান), ভুলে -1।

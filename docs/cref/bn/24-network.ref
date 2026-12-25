@@ -1,0 +1,465 @@
+# rozOS C reference - বাংলা (ধাপ ৪০ঞ): 24-network.ref-এর বাংলা। শুধু @summary, @desc, @returns
+# আর মন্তব্য বাংলা করা @example; বাকিটা (@syntax, @header, @see ...) ইংরেজি ফাইল থেকে আসে।
+
+@entry socket
+@summary একটা নেটওয়ার্ক প্রান্ত (socket) বানানো আর তার descriptor পাওয়া।
+@desc
+domain:  AF_INET (IPv4 নেটওয়ার্ক) বা AF_UNIX (এই কম্পিউটারের প্রোগ্রামগুলো,
+         <sys/un.h>-এর struct sockaddr_un-এ একটা পথ দিয়ে ঠিকানা)
+type:    SOCK_STREAM (TCP: ভরসাযোগ্য সংযোগ) বা SOCK_DGRAM (UDP: আলাদা
+         আলাদা বার্তা); SOCK_NONBLOCK, SOCK_CLOEXEC যোগ করা যায়
+protocol: 0
+এরপর client ডাকে connect; server ডাকে bind, listen আর accept। সংযুক্ত socket-এ
+read আর write ফাইলের মতোই চলে; কাজ শেষে close করুন।
+@returns
+একটা descriptor, বা -1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+
+/* দুটো প্রসেস একটা AF_UNIX stream socket দিয়ে কথা বলে */
+int main(void)
+{
+    struct sockaddr_un a;
+    char buf[64];
+    ssize_t n;
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0), c;
+
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    strcpy(a.sun_path, "demo.sock");
+    unlink(a.sun_path);
+    if (bind(srv, (struct sockaddr *)&a, sizeof a) < 0 || listen(srv, 1) < 0) { perror("server"); return 1; }
+
+    if (fork() == 0) {                       /* client */
+        int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (connect(s, (struct sockaddr *)&a, sizeof a) < 0) _exit(1);
+        write(s, "hello server", 12);
+        close(s);
+        _exit(0);
+    }
+    c = accept(srv, NULL, NULL);
+    n = read(c, buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = '\0';
+    printf("server got: %s\n", buf);
+    close(c);
+    close(srv);
+    wait(NULL);
+    unlink(a.sun_path);
+    return 0;
+}
+@end
+
+@entry socketpair
+@summary দুটো socket বানানো যারা আগে থেকেই একে অপরের সাথে যুক্ত।
+@desc
+pipe-এর মতো, কিন্তু দুই প্রান্তই পড়তে আর লিখতে পারে। domain হলো AF_UNIX, type
+SOCK_STREAM (SOCK_NONBLOCK, SOCK_CLOEXEC যোগ করা যায়)। সাধারণত এক প্রান্ত থাকে
+অভিভাবকের কাছে আর অন্যটা যায় fork দিয়ে বানানো সন্তানের কাছে।
+@returns
+0, বা -1 (EPROTONOSUPPORT: অন্য type; EMFILE: খালি descriptor নেই)।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+int main(void)
+{
+    int sv[2];
+    char buf[32];
+    ssize_t n;
+
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { perror("socketpair"); return 1; }
+    if (fork() == 0) {                       /* সন্তান: নিজের প্রান্তে উত্তর দেয় */
+        close(sv[0]);
+        n = read(sv[1], buf, sizeof buf);
+        write(sv[1], buf, (size_t)(n > 0 ? n : 0));
+        _exit(0);
+    }
+    close(sv[1]);
+    write(sv[0], "hello", 5);
+    n = read(sv[0], buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = '\0';
+    printf("child sent back: %s\n", buf);
+    close(sv[0]);
+    wait(NULL);
+    return 0;
+}
+@end
+
+@entry sendmsg
+@summary কয়েকটা বাফার থেকে পাঠানো বা গ্রহণ, আর খোলা descriptor পাঠানো।
+@desc
+msg_iov / msg_iovlen বাফারগুলোর তালিকা দেয় (writev আর readv-এর মতো)। AF_UNIX
+socket-এ msg_control-এ থাকতে পারে cmsg_level = SOL_SOCKET আর cmsg_type =
+SCM_RIGHTS-ওয়ালা একটা নিয়ন্ত্রণ বার্তা: খোলা descriptor-এর একটা অ্যারে। গ্রহীতা একই
+খোলা ফাইলের নতুন descriptor পায় (একই অবস্থান)।
+সাথে অন্তত এক বাইট ডেটা যেতে হবে, এক বার্তায় সর্বোচ্চ ২৫৩টা descriptor। একটা
+recvmsg একটা sendmsg-এর descriptor ফেরত দেয়।
+গ্রহীতার msg_control খুব ছোট হলে বাকিগুলো বন্ধ হয় আর msg_flags-এ MSG_CTRUNC বসে।
+MSG_CMSG_CLOEXEC নতুন descriptor-গুলোকে close-on-exec করে। এক ডাকে সর্বোচ্চ
+৬৪ KB সরে।
+@returns
+কয় বাইট, বা -1 (EBADF: পাঠানোর descriptor খোলা নয়)।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+/* সন্তান একটা ফাইল খুলে অভিভাবককে দেয় */
+int main(void)
+{
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } c;
+    struct msghdr m;
+    struct iovec io;
+    char byte = 'f', buf[64];
+    int sv[2], fd;
+    ssize_t n;
+
+    memset(&m, 0, sizeof m);
+    memset(&c, 0, sizeof c);
+    io.iov_base = &byte;
+    io.iov_len = 1;
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    m.msg_control = c.b;
+    m.msg_controllen = sizeof c.b;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { perror("socketpair"); return 1; }
+
+    if (fork() == 0) {
+        fd = open("/etc/passwd", O_RDONLY);
+        c.h.cmsg_len = CMSG_LEN(sizeof(int));
+        c.h.cmsg_level = SOL_SOCKET;
+        c.h.cmsg_type = SCM_RIGHTS;
+        memcpy(CMSG_DATA(&c.h), &fd, sizeof fd);
+        _exit(sendmsg(sv[1], &m, 0) == 1 ? 0 : 1);
+    }
+    close(sv[1]);
+    if (recvmsg(sv[0], &m, 0) == 1 && CMSG_FIRSTHDR(&m)) {
+        memcpy(&fd, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof fd);
+        n = read(fd, buf, sizeof buf - 1);
+        buf[n > 0 ? n : 0] = '\0';
+        printf("read through the passed descriptor: %s\n", buf);
+        close(fd);
+    }
+    wait(NULL);
+    return 0;
+}
+@end
+
+@entry connect
+@summary একটা socket-কে server-এ যুক্ত করা (client দিক)।
+@desc
+TCP-র জন্য একটা struct sockaddr_in ভরুন: sin_family = AF_INET, sin_port =
+htons(port), inet_pton বা getaddrinfo থেকে sin_addr; (struct sockaddr *)-এ cast করে
+দিন। connect সংযোগ হওয়া (বা ব্যর্থ হওয়া: ECONNREFUSED - কেউ শুনছে না; ETIMEDOUT)
+পর্যন্ত অপেক্ষা করে। UDP socket-এ এটা শুধু send-এর স্বাভাবিক ঠিকানা বসায়।
+@returns
+0, বা -1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <netdb.h>
+#include <sys/socket.h>
+
+/* সাধারণ HTTP দিয়ে একটা ওয়েব পাতার প্রথম লাইন আনা */
+int main(void)
+{
+    struct addrinfo hints, *res;
+    char buf[256];
+    ssize_t n;
+    int fd;
+    const char *req = "HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n";
+
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo("example.com", "80", &hints, &res) != 0) { printf("name not found\n"); return 1; }
+    fd = socket(res->ai_family, res->ai_socktype, 0);
+    if (connect(fd, res->ai_addr, res->ai_addrlen) < 0) { perror("connect"); return 1; }
+    freeaddrinfo(res);
+    write(fd, req, strlen(req));
+    n = read(fd, buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = '\0';
+    printf("%.*s\n", (int)strcspn(buf, "\r\n"), buf);
+    close(fd);
+    return 0;
+}
+@end
+
+@entry bind
+@summary socket-কে নিজের ঠিকানা দেওয়া (যে port-এ server শোনে)।
+@desc
+server bind করে INADDR_ANY (সব নেটওয়ার্ক) বা INADDR_LOOPBACK (শুধু 127.0.0.1)
+আর একটা port-এ - দুটোই network byte order-এ, তাই htonl আর htons ব্যবহার করুন।
+আগে SO_REUSEADDR বসান, যাতে আবার চালু হওয়া server সাথে সাথে একই port-এ bind করতে
+পারে। AF_UNIX socket একটা পথে bind করে (আগে সেটা unlink করুন)।
+@returns
+0, বা -1 (EADDRINUSE: port নেওয়া হয়ে গেছে)।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+int main(void)
+{
+    struct sockaddr_in a;
+    socklen_t len = sizeof a;
+    int one = 1, fd = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(0);                 /* 0: সিস্টেমকে একটা খালি port বেছে নিতে দেওয়া */
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) { perror("bind"); return 1; }
+    getsockname(fd, (struct sockaddr *)&a, &len);
+    printf("bound to a port: %s\n", ntohs(a.sin_port) ? "yes" : "no");
+    close(fd);
+    return 0;
+}
+@end
+
+@entry listen
+@summary server দিক: client-দের অপেক্ষা করা আর তাদের সংযোগ নেওয়া।
+@desc
+listen একটা bind করা stream socket-কে server হিসেবে চিহ্নিত করে; backlog হলো কয়জন
+client সারিতে অপেক্ষা করতে পারে। accept পরের client-এর অপেক্ষা করে আর সেই সংযোগের
+জন্য একটা নতুন descriptor দেয় (শোনারটা পরের client-এর জন্য খোলা থাকে)। peer
+client-এর ঠিকানা পায় (বা NULL, NULL দিন)।
+সহজ server লুপ চালায়: accept, কথা বলা, close; poll বা fork দিয়ে একসাথে কয়েকজন
+client সামলানো যায়।
+@returns
+listen: 0 বা -1। accept: একটা descriptor বা -1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+/* 127.0.0.1-এ একটা TCP echo server আর একটা client */
+int main(void)
+{
+    struct sockaddr_in a;
+    socklen_t len = sizeof a;
+    char buf[64];
+    ssize_t n;
+    int one = 1, srv = socket(AF_INET, SOCK_STREAM, 0), c;
+
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(srv, (struct sockaddr *)&a, sizeof a) < 0 || listen(srv, 4) < 0) { perror("server"); return 1; }
+    getsockname(srv, (struct sockaddr *)&a, &len);       /* কোন port পেলাম? */
+
+    if (fork() == 0) {                                   /* client */
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        close(srv);
+        if (connect(s, (struct sockaddr *)&a, sizeof a) < 0) _exit(1);
+        send(s, "ping", 4, 0);
+        n = recv(s, buf, sizeof buf - 1, 0);
+        buf[n > 0 ? n : 0] = '\0';
+        printf("client got back: %s\n", buf);
+        fflush(stdout);                                  /* _exit জমা লেখা পাঠায় না */
+        close(s);
+        _exit(0);
+    }
+    c = accept(srv, NULL, NULL);
+    n = recv(c, buf, sizeof buf, 0);
+    if (n > 0) send(c, buf, (size_t)n, 0);              /* echo */
+    close(c);
+    close(srv);
+    wait(NULL);
+    return 0;
+}
+@end
+
+@entry send
+@summary socket-এ ডেটা পাঠানো আর গ্রহণ।
+@desc
+send/recv হলো flag-সহ write/read: MSG_PEEK (না সরিয়ে দেখা), MSG_DONTWAIT
+(অপেক্ষা না করা), MSG_NOSIGNAL (অন্য পক্ষ চলে গেলে SIGPIPE নয়)। UDP-তে
+sendto/recvfrom ব্যবহার করুন, যারা অন্য পক্ষের ঠিকানা বহন করে।
+TCP একটা স্রোত (stream): একটা send কয়েকটা recv হয়ে আসতে পারে, আর উল্টোটাও, তাই যা
+দরকার তা না পাওয়া পর্যন্ত লুপ চালান। অন্য পক্ষ সংযোগ বন্ধ করলে recv 0 দেয়।
+@returns
+কয় বাইট পাঠানো/পাওয়া হলো (0 = সংযোগ বন্ধ), বা -1।
+@example
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+
+/* UDP: 127.0.0.1-এ নিজেকেই একটা বার্তা পাঠানো */
+int main(void)
+{
+    struct sockaddr_in a, from;
+    socklen_t len = sizeof a, flen = sizeof from;
+    char buf[64];
+    ssize_t n;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bind(fd, (struct sockaddr *)&a, sizeof a);
+    getsockname(fd, (struct sockaddr *)&a, &len);
+    sendto(fd, "datagram", 8, 0, (struct sockaddr *)&a, sizeof a);
+    n = recvfrom(fd, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &flen);
+    buf[n > 0 ? n : 0] = '\0';
+    printf("received '%s' from %s\n", buf, inet_ntoa(from.sin_addr));
+    close(fd);
+    return 0;
+}
+@end
+
+@entry shutdown
+@summary সংযোগের একটা দিক বন্ধ করা।
+@desc
+shutdown(fd, SHUT_WR) অন্য পক্ষকে বলে "আমার কাছ থেকে আর ডেটা নেই" (সে ফাইল শেষ
+দেখে), কিন্তু আপনি তখনো তার উত্তর পড়তে পারেন। SHUT_RD আর SHUT_RDWR-ও আছে। পরে
+close() তবুও লাগে।
+@returns
+0, বা -1।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <string.h>
+
+int main(void)
+{
+    struct sockaddr_un a;
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0), cl, c;
+    char buf[16];
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    strcpy(a.sun_path, "sh.sock");
+    unlink(a.sun_path);
+    bind(srv, (struct sockaddr *)&a, sizeof a);
+    listen(srv, 1);
+    cl = socket(AF_UNIX, SOCK_STREAM, 0);
+    connect(cl, (struct sockaddr *)&a, sizeof a);
+    c = accept(srv, NULL, NULL);
+    shutdown(cl, SHUT_WR);                 /* client: পাঠানো শেষ */
+    printf("server read after shutdown: %ld (end of file)\n", (long)read(c, buf, sizeof buf));
+    close(c); close(cl); close(srv);
+    unlink(a.sun_path);
+    return 0;
+}
+@end
+
+@entry setsockopt
+@summary socket-এর option বদলানো বা পড়া।
+@desc
+level SOL_SOCKET-এর সাথে: SO_REUSEADDR (int 1: সাথে সাথে port আবার ব্যবহার),
+SO_RCVTIMEO / SO_SNDTIMEO (struct timeval: এতক্ষণ পরে অপেক্ষা ছেড়ে দেওয়া),
+SO_KEEPALIVE, SO_BROADCAST, SO_ERROR (non-blocking connect-এর ফল পড়া), SO_TYPE।
+level IPPROTO_TCP-এর সাথে TCP_NODELAY (<netinet/tcp.h> থেকে) ছোট লেখা সাথে সাথে
+পাঠায়।
+@returns
+0, বা -1।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+
+int main(void)
+{
+    struct timeval tv = {2, 0};
+    int type, fd = socket(AF_INET, SOCK_STREAM, 0);
+    socklen_t len = sizeof type;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);   /* recv সর্বোচ্চ ২ সেকেন্ড অপেক্ষা করে */
+    getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len);
+    printf("socket type: %s\n", type == SOCK_STREAM ? "SOCK_STREAM" : "other");
+    close(fd);
+    return 0;
+}
+@end
+
+@entry getsockname
+@summary একটা socket-এর নিজের ঠিকানা, বা অন্য পক্ষের ঠিকানা।
+@desc
+ডাকার আগে *len-এ নিজের বাফারের মাপ দিন। port 0-তে bind বা connect-এর পরে সিস্টেম
+কোন port বেছেছে তা getsockname বলে। getpeername বলে কে যুক্ত (কেউ না থাকলে
+ENOTCONN)।
+@returns
+0, বা -1।
+
+@entry htons
+@summary এই কম্পিউটারের byte order আর নেটওয়ার্কের order-এর মধ্যে সংখ্যা বদলানো।
+@desc
+নেটওয়ার্ক সংখ্যা পাঠায় বড় দিক আগে (big-end); x86 রাখে ছোট দিক আগে (little-end)।
+h = host, n = network, s = short (১৬-বিট, port), l = long (৩২-বিট, IPv4 ঠিকানা)।
+sockaddr_in-এ যে port আর ঠিকানা রাখেন বা বের করেন, প্রতিটার জন্য এগুলো ব্যবহার
+করুন।
+@returns
+বদলানো সংখ্যা।
+
+@entry inet_pton
+@summary "192.168.1.10" লেখা আর IPv4 ঠিকানার সংখ্যার মধ্যে বদল।
+@desc
+pton (লেখা -> ঠিকানা) আর ntop (ঠিকানা -> লেখা) হলো আধুনিক জোড়া; AF_INET আর
+INET_ADDRSTRLEN বাইটের বাফার ব্যবহার করুন। inet_aton / inet_addr / inet_ntoa
+পুরোনো রূপ (inet_ntoa একটা স্থির বাফার ব্যবহার করে; inet_addr ভুলে INADDR_NONE দেয়,
+যা 255.255.255.255-ও)।
+@returns
+inet_pton: ঠিক থাকলে 1, ঠিকানা ঠিক না হলে 0। inet_ntop: buf বা NULL।
+inet_aton: ঠিক থাকলে শূন্য নয়।
+
+@entry getaddrinfo
+@summary একটা host-এর নাম খোঁজা (DNS) আর connect-এর জন্য তৈরি ঠিকানা পাওয়া।
+@desc
+host হতে পারে একটা নাম ("example.com") বা সংখ্যা ("10.0.2.2"); service হলো লেখা
+হিসেবে port নম্বর ("80") বা চেনা নাম ("https", getservbyname দেখুন)। hints ভরুন
+ai_family = AF_INET আর ai_socktype = SOCK_STREAM (বা SOCK_DGRAM) দিয়ে; host
+NULL-এর সাথে AI_PASSIVE দিলে server-এর bind করার ঠিকানা পাওয়া যায়। প্রতিটা ফলে
+আছে ai_family, ai_socktype, ai_addr আর ai_addrlen, যা সরাসরি socket আর connect-এ
+দেওয়া যায়। rozOS নাম খোঁজে এই ক্রমে: সংখ্যা, /etc/hosts, তারপর DNS
+(/etc/resolv.conf-এর server)। তালিকাটা freeaddrinfo দিয়ে মুক্ত করুন।
+@returns
+0, বা একটা EAI_... কোড - gai_strerror দিয়ে ছাপুন (perror নয়)।
+
+@entry getnameinfo
+@summary একটা ঠিকানাকে আবার লেখায় বদলানো (host আর port)।
+@desc
+getaddrinfo-র উল্টো: sa-র ঠিকানা host-এ (যেমন "10.0.2.2") আর port serv-এ ("80")
+লেখে; যে অংশ দরকার নেই তার জন্য NULL/0 দিন। rozOS-এ উল্টো DNS নেই, তাই host
+সবসময় সংখ্যা (NI_NUMERICHOST আর কিছু না দেওয়া একই); NI_NAMEREQD দিলে EAI_NONAME
+দিয়ে ব্যর্থ হয়। শুধু IPv4 (AF_INET)। rozOS 0.32.3 থেকে।
+@returns
+0, বা একটা EAI_... কোড (gai_strerror)।
+
+@entry gethostbyname
+@summary host-এর নাম খোঁজার পুরোনো উপায় (শুধু IPv4)।
+@desc
+একটা স্থির struct hostent দেয়, যাতে আছে h_name, h_addrtype (AF_INET), h_length
+(4) আর h_addr_list (ঠিকানাগুলো; h_addr_list[0] প্রথমটা)। ব্যর্থ হলে h_errno কারণ বলে
+(HOST_NOT_FOUND, TRY_AGAIN)। নতুন কোডে getaddrinfo ব্যবহার করুন।
+@returns
+স্থির ডেটার একটা পয়েন্টার, বা NULL।
+
+@entry getservbyname
+@summary একটা service-এর নাম থেকে port নম্বর খোঁজা, বা উল্টোটা।
+@desc
+proto হলো "tcp", "udp" বা যেকোনোটার জন্য NULL। s_port আর port আর্গুমেন্ট network
+byte order-এ: ntohs আর htons ব্যবহার করুন। নামগুলো আসে libc-র ভেতরের একটা ছোট
+সারণি থেকে (http, https, ssh, ftp, smtp, domain ...), /etc/services থেকে নয়। একই
+থ্রেডে পরের ডাক ফলটা মুছে লেখে।
+@returns
+struct servent-এর একটা পয়েন্টার, বা নাম বা port অজানা হলে NULL।

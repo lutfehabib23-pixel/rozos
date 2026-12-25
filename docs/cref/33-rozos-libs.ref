@@ -590,7 +590,7 @@ int main(void)
 @end
 
 @entry cref_load
-@also rozcref rozcref.h librozcref cref_entry cref_load_file cref_count cref_at cref_find cref_search cref_format cref_headers cref_is_cpp CREF_DIR .ref
+@also rozcref rozcref.h librozcref cref_entry cref_load_file cref_count cref_at cref_find cref_search cref_format cref_headers cref_is_cpp CREF_DIR .ref cref_set_lang cref_lang cref_has_bn cref_bn_count cref_save_lang
 @header rozcref.h
 @syntax int  cref_load(const char *dir);             /* NULL = /usr/share/cref */
 @syntax int  cref_load_file(const char *path);
@@ -601,6 +601,11 @@ int main(void)
 @syntax char *cref_format(const cref_entry *e, int width);
 @syntax int  cref_headers(const char **out, int max);
 @syntax int  cref_is_cpp(const cref_entry *e);
+@syntax int  cref_set_lang(int bn);                  /* 1 = Bangla, 0 = English; old value */
+@syntax int  cref_lang(void);
+@syntax int  cref_has_bn(const cref_entry *e);
+@syntax int  cref_bn_count(void);
+@syntax void cref_save_lang(void);                   /* to ~/.config/cref.conf */
 @syntax build: tcc prog.c -lrozcref -o prog
 @summary Read this C reference from your own program (cref, crefview and the editors use it).
 @desc
@@ -615,6 +620,12 @@ cref_headers lists the headers. cref_is_cpp tells whether a page is C++
 .cpp name). A cref_entry has name, also, header,
 syntax, summary, desc, returns, see, example, check, input, file. You can
 add your own pages: a new .ref file in /usr/share/cref.
+Bangla (phase 40j): /usr/share/cref/bn holds Bangla texts for many pages;
+cref_load joins them to the English ones. cref_set_lang(1) switches
+summary, desc, returns and example to Bangla where a page has them
+(cref_has_bn), cref_set_lang(0) back; cref_bn_count says how many pages
+have Bangla. The start value comes from CREF_LANG=bn/en or
+~/.config/cref.conf, which cref_save_lang writes.
 @returns
 load: number of pages, or -1. find: the page or NULL. search/headers: count.
 @see main

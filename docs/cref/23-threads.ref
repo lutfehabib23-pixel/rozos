@@ -425,9 +425,10 @@ int main(void)
 @syntax int pthread_spin_destroy(pthread_spinlock_t *s);
 @summary A lock that busy-waits instead of sleeping.
 @desc
-Only worth it for very short locked parts. rozOS runs threads on one CPU,
-so a spinning thread just wastes its time slice - a mutex is usually the
-better choice.
+Only worth it for very short locked parts. rozOS runs threads on all CPU
+cores (since phase 20b), but if the thread holding the lock is waiting for
+its turn, a spinning thread just wastes its time slice - a mutex is
+usually the better choice.
 @returns
 0, or EBUSY from trylock.
 @see pthread_mutex_lock
@@ -861,10 +862,11 @@ int main(void)
 @summary The scheduler: give up the CPU, policies, CPUs.
 @desc
 sched_yield lets other threads and processes run now - useful in a wait
-loop. rozOS uses one round-robin policy with a 10 ms time slice on one
-CPU: getscheduler gives SCHED_OTHER, getcpu 0, getaffinity a set with CPU
-0. setscheduler accepts only SCHED_OTHER (EPERM otherwise); setparam and
-setaffinity are accepted without effect.
+loop. rozOS uses one round-robin policy with a 10 ms time slice on every
+CPU core (and the nice classes, see nice): getscheduler gives SCHED_OTHER,
+sched_getcpu the core the thread runs on now, getaffinity the cores that
+are running. setscheduler accepts only SCHED_OTHER (EPERM otherwise);
+setparam and setaffinity are accepted without effect.
 @returns
 0 (or the asked value), -1 on error.
 @see pthread_yield nice
