@@ -19,7 +19,11 @@
  * থামানো signal (STOP/TSTP/TTIN/TTOU)-এর ডিফল্ট এখন উপেক্ষা — job control পরে।
  * ধাপ ১৬খ-২: থ্রেড এলেও mask আর pending প্রসেসের (সব থ্রেডের একটাই) — যে থ্রেড আগে
  * ইউজারে ফেরে সে-ই handler চালায়; জাগানো হয় প্রসেসের signal-থ্রেড আর sigsuspend/pause/
- * sigwait-এ থাকা থ্রেডগুলো। tgkill-ও প্রসেসকেই পাঠায়। */
+ * sigwait-এ থাকা থ্রেডগুলো। tgkill-ও প্রসেসকেই পাঠায়।
+ * ধাপ ৪০ঘ (Linux-এর মতো): mask প্রতি থ্রেডের (pthread_sigmask = sigprocmask = নিজের থ্রেড)। প্রসেসকে পাঠানো
+ * (kill, alarm, SIGCHLD) proc->sigpending-এ — যে থ্রেড বন্ধ রাখেনি সে পায় (তাকেই জাগানো, মূল থ্রেড আগে);
+ * থ্রেডকে পাঠানো (tkill/tgkill/pthread_kill) আর নিজের ফল্ট (SIGSEGV …, তার ঠিকানা) thread->sigpending-এ —
+ * শুধু সেই থ্রেড পায়, আগে। নতুন থ্রেড/সন্তান মা-থ্রেডের mask পায়; exec-এ mask থাকে। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -122,10 +126,38 @@ static int default_ignored(int sig)
            sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU;
 }
 
+/* sched_for_each_proc_thread থেকে — sched_lock ধরা, তাই sched_wake নয় (সেটা আবার lock নেয় → আটকে যেত;
+ * ধাপ ৪০ঘ-এ sigwait-এর পরীক্ষায় ধরা পড়া পুরোনো বাগ), process.c-র mark_exit/wake_wait4-এর মতো সরাসরি */
 static void wake_sigwaiter(struct thread *t, void *arg)
 {
     (void)arg;
-    if (t->sig_waiting) sched_wake(t);
+    if (t->sig_waiting && (t->state == THREAD_BLOCKED || t->state == THREAD_SLEEPING)) t->state = THREAD_READY;
+}
+
+/* ধাপ ৪০ঘ: প্রসেসকে পাঠানো sig — যে থ্রেড বন্ধ রাখেনি তাকে জাগানো (মূল/signal-থ্রেড আগে) */
+struct pick_arg { uint64_t bit; struct thread *found; };
+
+static void pick_unblocked(struct thread *t, void *arg)
+{
+    struct pick_arg *a = (struct pick_arg *)arg;
+    if (!a->found && !(t->sigmask & a->bit)) a->found = t;
+}
+
+static void wake_for_proc_signal(struct process *p, int sig)
+{
+    struct pick_arg a;
+    a.bit = BIT(sig);
+    a.found = NULL;
+    if (p->thread && !(p->thread->sigmask & a.bit)) a.found = p->thread;
+    else if (p->nthreads > 1) sched_for_each_proc_thread(p, pick_unblocked, &a);
+    if (a.found) sched_wake(a.found);
+    if (p->nthreads > 1) sched_for_each_proc_thread(p, wake_sigwaiter, NULL);   /* sigwait/sigsuspend-এ থাকারা */
+    sched_event();
+}
+
+static void clear_thread_pending(struct thread *t, void *arg)
+{
+    t->sigpending &= ~*(const uint64_t *)arg;
 }
 
 void proc_wake_for_signal(struct process *p)
@@ -135,9 +167,20 @@ void proc_wake_for_signal(struct process *p)
     sched_event();                               /* ধাপ ২০ঘ: অন্য থ্রেড pipe/poll-এ ঘুমিয়ে থাকলে (EINTR) */
 }
 
+/* ধাপ ৪০ঘ: এই থ্রেড পাবে এমন (বন্ধ নয়) signal — প্রসেসের বা তার নিজের */
+int proc_thread_signal_pending(const struct thread *t)
+{
+    const struct process *p = t ? t->proc : NULL;
+    return p && (p->killed || ((p->sigpending | t->sigpending) & ~t->sigmask));
+}
+
 int proc_signal_pending(const struct process *p)
 {
-    return p && (p->killed || (p->sigpending & ~p->sigmask));
+    struct thread *t = sched_current();
+    if (!p) return 0;
+    if (!t || t->proc != p) t = p->thread;       /* অন্য প্রসেস — তার signal-থ্রেডের চোখে */
+    if (!t) return p->killed || p->sigpending != 0;
+    return proc_thread_signal_pending(t);
 }
 
 int proc_send_signal(struct process *p, int sig, int sender, int code, int status)
@@ -159,9 +202,28 @@ int proc_send_signal(struct process *p, int sig, int sender, int code, int statu
     p->sig_sender[sig - 1] = sender;
     p->sig_code[sig - 1] = code;
     p->sig_status[sig - 1] = status;
-    if (!(p->sigmask & BIT(sig))) {
-        proc_wake_for_signal(p);                 /* ঘুম/অপেক্ষা থেকে তোলা (EINTR) */
-    }
+    wake_for_proc_signal(p, sig);                /* ধাপ ৪০ঘ: বন্ধ রাখেনি এমন থ্রেড (EINTR); সবাই বন্ধ রাখলে শুধু sigwait-এরা */
+    return 0;
+}
+
+/* ধাপ ৪০ঘ: শুধু এই থ্রেডকে (tkill/tgkill/pthread_kill)। SIGKILL তবু পুরো প্রসেস (POSIX) */
+int proc_send_signal_thread(struct thread *t, int sig, int sender, int code)
+{
+    struct process *p = t ? t->proc : NULL;
+    const struct k_sigaction *a;
+    if (!p) return -ESRCH;
+    if (p->state == PROC_ZOMBIE) return 0;
+    if (sig == 0) return 0;
+    if (sig < 1 || sig > NSIG_ROZ) return -EINVAL;
+    if (sig == SIGKILL) return proc_send_signal(p, sig, sender, code, 0);
+    a = &p->sigact[sig - 1];
+    if (a->handler == SIG_IGN_H) return 0;
+    if (a->handler == SIG_DFL_H && default_ignored(sig)) return 0;
+    t->sigpending |= BIT(sig);
+    t->tsig_code[sig - 1] = code;
+    t->tsig_sender[sig - 1] = sender;
+    if (!(t->sigmask & BIT(sig)) || t->sig_waiting) sched_wake(t);
+    sched_event();
     return 0;
 }
 
@@ -221,7 +283,8 @@ ROZ_NORETURN static void die(struct process *p, int sig)
 }
 
 static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
-                        const struct k_sigaction *a, uint64_t oldmask)
+                        const struct k_sigaction *a, uint64_t oldmask,
+                        int code, int sender, int status, uint64_t addr)   /* ধাপ ৪০ঘ: siginfo বাইরে থেকে */
 {
     struct k_rt_sigframe fr;
     struct thread *t = sched_current();
@@ -255,17 +318,17 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
     fr.uc.uc_mcontext.err = f->vector < 32 ? f->error_code : 0;
     fr.uc.uc_mcontext.trapno = f->vector < 32 ? f->vector : 0;
     fr.uc.uc_mcontext.oldmask = oldmask;
-    fr.uc.uc_mcontext.cr2 = p->fault_addr;
+    fr.uc.uc_mcontext.cr2 = addr;
     fr.uc.uc_mcontext.fpstate = fpaddr;
     fr.uc.uc_sigmask = oldmask;
     fr.info.si_signo = sig;
-    fr.info.si_code = p->sig_code[sig - 1];
+    fr.info.si_code = code;
     if (sig == SIGSEGV || sig == SIGBUS || sig == SIGFPE || sig == SIGILL) {
-        fr.info.u.addr = p->fault_addr;
+        fr.info.u.addr = addr;
     } else {
-        fr.info.u.kill.pid = p->sig_sender[sig - 1];
+        fr.info.u.kill.pid = sender;
         fr.info.u.kill.uid = 0;
-        fr.info.u.kill.status = p->sig_status[sig - 1];
+        fr.info.u.kill.status = status;
     }
 
     sched_fpu_save_current();
@@ -296,30 +359,45 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
 void proc_signal_deliver(struct interrupt_frame *f)
 {
     struct process *p = proc_current();
-    uint64_t ready, oldmask;
+    struct thread *t = sched_current();
+    uint64_t ready_t, ready_p, oldmask, addr = 0;
     struct k_sigaction a;
-    int sig;
+    int sig, code, sender, status = 0, from_thread;
 
-    if (!p) return;
+    if (!p || !t) return;
     if (p->killed) die(p, p->killed);
-    ready = p->sigpending & ~p->sigmask;
-    if (!ready) {
-        if (p->have_saved_mask) {                /* sigsuspend থেকে signal ছাড়া ফেরা (হয় না, তবু) */
-            p->sigmask = p->saved_sigmask;
-            p->have_saved_mask = 0;
+    /* ধাপ ৪০ঘ: mask এই থ্রেডের; আগে থ্রেডেরটা (নিজের ফল্ট, tgkill), তারপর প্রসেসেরটা */
+    ready_t = t->sigpending & ~t->sigmask;
+    ready_p = p->sigpending & ~t->sigmask;
+    if (!ready_t && !ready_p) {
+        if (t->have_saved_mask) {                /* sigsuspend থেকে signal ছাড়া ফেরা (হয় না, তবু) */
+            t->sigmask = t->saved_sigmask;
+            t->have_saved_mask = 0;
         }
         return;
     }
-    sig = lowest_bit(ready) + 1;
-    p->sigpending &= ~BIT(sig);
+    from_thread = ready_t != 0;
+    if (from_thread) {
+        sig = lowest_bit(ready_t) + 1;
+        t->sigpending &= ~BIT(sig);
+        code = t->tsig_code[sig - 1];
+        sender = t->tsig_sender[sig - 1];
+        addr = t->fault_addr;
+    } else {
+        sig = lowest_bit(ready_p) + 1;
+        p->sigpending &= ~BIT(sig);
+        code = p->sig_code[sig - 1];
+        sender = p->sig_sender[sig - 1];
+        status = p->sig_status[sig - 1];
+    }
     /* ধাপ ৩৮ত: debugger-এর অধীনে — পৌঁছানোর আগে থামা; debugger ঠিক করে কোন signal (বা কিছু না) যাবে */
     if (p->traced && sig != SIGKILL) {
-        sig = ptrace_signal_stop(p, f, sig);
+        sig = ptrace_signal_stop(p, f, sig, code, addr);
         if (p->killed) die(p, p->killed);
         if (!sig) {
-            if (p->have_saved_mask) {
-                p->sigmask = p->saved_sigmask;
-                p->have_saved_mask = 0;
+            if (t->have_saved_mask) {
+                t->sigmask = t->saved_sigmask;
+                t->have_saved_mask = 0;
             }
             return;
         }
@@ -327,9 +405,9 @@ void proc_signal_deliver(struct interrupt_frame *f)
     a = p->sigact[sig - 1];
 
     if (a.handler == SIG_IGN_H || (a.handler == SIG_DFL_H && default_ignored(sig))) {
-        if (p->have_saved_mask) {
-            p->sigmask = p->saved_sigmask;
-            p->have_saved_mask = 0;
+        if (t->have_saved_mask) {
+            t->sigmask = t->saved_sigmask;
+            t->have_saved_mask = 0;
         }
         return;
     }
@@ -337,35 +415,36 @@ void proc_signal_deliver(struct interrupt_frame *f)
 
     /* EINTR পাওয়া syscall: SA_RESTART হলে আবার চালানো */
     if (f->vector == SYSCALL_VECTOR && (int64_t)f->rax == -EINTR) {
-        struct thread *t = sched_current();
-        if ((a.flags & SA_RESTART) && t && restartable(t->sys_nr)) {
+        if ((a.flags & SA_RESTART) && restartable(t->sys_nr)) {
             f->rax = t->sys_nr;
             f->rip -= 2;
         }
     }
 
-    oldmask = p->have_saved_mask ? p->saved_sigmask : p->sigmask;
-    p->have_saved_mask = 0;
-    setup_frame(p, f, sig, &a, oldmask);
+    oldmask = t->have_saved_mask ? t->saved_sigmask : t->sigmask;
+    t->have_saved_mask = 0;
+    setup_frame(p, f, sig, &a, oldmask, code, sender, status, addr);
 
-    p->sigmask = oldmask | a.mask;
-    if (!(a.flags & SA_NODEFER)) p->sigmask |= BIT(sig);
-    p->sigmask &= ~UNBLOCKABLE;
+    t->sigmask = oldmask | a.mask;
+    if (!(a.flags & SA_NODEFER)) t->sigmask |= BIT(sig);
+    t->sigmask &= ~UNBLOCKABLE;
     if (a.flags & SA_RESETHAND) {
         memset(&p->sigact[sig - 1], 0, sizeof(p->sigact[sig - 1]));
     }
-    p->fault_addr = 0;
+    if (from_thread) t->fault_addr = 0;
 }
 
 int proc_signal_fault(struct process *p, int sig, uint64_t addr)
 {
     const struct k_sigaction *a = &p->sigact[sig - 1];
-    /* handler আছে আর বন্ধ নয় — তবেই ধরা যায়; নইলে (Linux-এর মতো) জোর করে শেষ */
-    if (a->handler <= SIG_IGN_H || (p->sigmask & BIT(sig))) return 0;
-    p->sigpending |= BIT(sig);
-    p->sig_code[sig - 1] = sig == SIGSEGV ? 1 /* SEGV_MAPERR */ : sig == SIGFPE ? 1 /* FPE_INTDIV */ : 1;
-    p->sig_sender[sig - 1] = 0;
-    p->fault_addr = addr;
+    struct thread *t = sched_current();
+    /* handler আছে আর বন্ধ নয় — তবেই ধরা যায়; নইলে (Linux-এর মতো) জোর করে শেষ।
+     * ধাপ ৪০ঘ: ফল্ট যে থ্রেডের, signal আর ঠিকানা শুধু তার (আগে প্রসেসের — অন্য থ্রেড পেয়ে যেত) */
+    if (a->handler <= SIG_IGN_H || !t || (t->sigmask & BIT(sig))) return 0;
+    t->sigpending |= BIT(sig);
+    t->tsig_code[sig - 1] = sig == SIGSEGV ? 1 /* SEGV_MAPERR */ : sig == SIGFPE ? 1 /* FPE_INTDIV */ : 1;
+    t->tsig_sender[sig - 1] = 0;
+    t->fault_addr = addr;
     return 1;
 }
 
@@ -389,9 +468,11 @@ static int64_t sys_rt_sigaction(struct interrupt_frame *f, uint64_t sig, uint64_
         /* ধাপ ১৪-এর sigignore আগের মতোই মেলানো থাকে (fork ইত্যাদি এটা দেখে) */
         if (act.handler == SIG_IGN_H) p->sigignore |= BIT(sig);
         else p->sigignore &= ~BIT(sig);
-        /* POSIX: উপেক্ষায় বসালে অপেক্ষমাণটাও যায় */
+        /* POSIX: উপেক্ষায় বসালে অপেক্ষমাণটাও যায় (ধাপ ৪০ঘ: সব থ্রেডেরটাও) */
         if (act.handler == SIG_IGN_H || (act.handler == SIG_DFL_H && default_ignored(sig))) {
-            p->sigpending &= ~BIT(sig);
+            uint64_t b = BIT(sig);
+            p->sigpending &= ~b;
+            sched_for_each_proc_thread(p, clear_thread_pending, &b);
         }
     }
     if (uold && copy_to_user((void *)(uintptr_t)uold, &old, sizeof(old)) < 0) return -EFAULT;
@@ -401,20 +482,20 @@ static int64_t sys_rt_sigaction(struct interrupt_frame *f, uint64_t sig, uint64_
 static int64_t sys_rt_sigprocmask(struct interrupt_frame *f, uint64_t how, uint64_t uset, uint64_t uold,
                                   uint64_t size, uint64_t a5, uint64_t a6)
 {
-    struct process *p = proc_current();
-    uint64_t old = p->sigmask;
+    struct thread *t = sched_current();          /* ধাপ ৪০ঘ: নিজের থ্রেডের mask (pthread_sigmask-ও এটাই) */
+    uint64_t old = t->sigmask;
     (void)f; (void)a5; (void)a6;
     if (size != 8) return -EINVAL;
     if (uset) {
         uint64_t set;
         if (copy_from_user(&set, (const void *)(uintptr_t)uset, sizeof(set)) < 0) return -EFAULT;
         switch (how) {
-        case 0: p->sigmask |= set; break;          /* SIG_BLOCK */
-        case 1: p->sigmask &= ~set; break;         /* SIG_UNBLOCK */
-        case 2: p->sigmask = set; break;           /* SIG_SETMASK */
+        case 0: t->sigmask |= set; break;          /* SIG_BLOCK */
+        case 1: t->sigmask &= ~set; break;         /* SIG_UNBLOCK */
+        case 2: t->sigmask = set; break;           /* SIG_SETMASK */
         default: return -EINVAL;
         }
-        p->sigmask &= ~UNBLOCKABLE;
+        t->sigmask &= ~UNBLOCKABLE;
     }
     if (uold && copy_to_user((void *)(uintptr_t)uold, &old, sizeof(old)) < 0) return -EFAULT;
     return 0;
@@ -424,7 +505,8 @@ static int64_t sys_rt_sigpending(struct interrupt_frame *f, uint64_t uset, uint6
                                  uint64_t a4, uint64_t a5, uint64_t a6)
 {
     struct process *p = proc_current();
-    uint64_t set = p->sigpending & p->sigmask;
+    struct thread *t = sched_current();
+    uint64_t set = (p->sigpending | t->sigpending) & t->sigmask;   /* ধাপ ৪০ঘ */
     (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
     if (size != 8) return -EINVAL;
     return copy_to_user((void *)(uintptr_t)uset, &set, sizeof(set)) < 0 ? -EFAULT : 0;
@@ -450,9 +532,12 @@ static int64_t sys_rt_sigsuspend(struct interrupt_frame *f, uint64_t uset, uint6
     (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
     if (size != 8) return -EINVAL;
     if (copy_from_user(&set, (const void *)(uintptr_t)uset, sizeof(set)) < 0) return -EFAULT;
-    p->saved_sigmask = p->sigmask;
-    p->have_saved_mask = 1;
-    p->sigmask = set & ~UNBLOCKABLE;
+    {
+        struct thread *t = sched_current();      /* ধাপ ৪০ঘ */
+        t->saved_sigmask = t->sigmask;
+        t->have_saved_mask = 1;
+        t->sigmask = set & ~UNBLOCKABLE;
+    }
     wait_for_signal(p);
     return -EINTR;                               /* handler-এর পরে sigreturn আগের mask ফেরায় */
 }
@@ -483,22 +568,27 @@ static int64_t sys_rt_sigtimedwait(struct interrupt_frame *f, uint64_t uset, uin
         deadline = timer_uptime_ms() + (uint64_t)ts.tv_sec * 1000 + (uint64_t)(ts.tv_nsec + 999999) / 1000000;
     }
     for (;;) {
-        uint64_t got = p->sigpending & set;
+        struct thread *t = sched_current();      /* ধাপ ৪০ঘ: আগে থ্রেডেরটা, তারপর প্রসেসেরটা */
+        uint64_t got_t = t->sigpending & set, got = got_t | (p->sigpending & set);
         if (got) {
-            int sig = lowest_bit(got) + 1;
-            p->sigpending &= ~BIT(sig);
-            if (uinfo) {
-                struct k_siginfo info;
-                memset(&info, 0, sizeof(info));
-                info.si_signo = sig;
+            int sig = lowest_bit(got_t ? got_t : got) + 1;
+            struct k_siginfo info;
+            memset(&info, 0, sizeof(info));
+            info.si_signo = sig;
+            if (got_t) {
+                t->sigpending &= ~BIT(sig);
+                info.si_code = t->tsig_code[sig - 1];
+                info.u.kill.pid = t->tsig_sender[sig - 1];
+            } else {
+                p->sigpending &= ~BIT(sig);
                 info.si_code = p->sig_code[sig - 1];
                 info.u.kill.pid = p->sig_sender[sig - 1];
                 info.u.kill.status = p->sig_status[sig - 1];
-                if (copy_to_user((void *)(uintptr_t)uinfo, &info, sizeof(info)) < 0) return -EFAULT;
             }
+            if (uinfo && copy_to_user((void *)(uintptr_t)uinfo, &info, sizeof(info)) < 0) return -EFAULT;
             return sig;
         }
-        if (p->killed || sched_current()->exit_req || (p->sigpending & ~p->sigmask & ~set)) return -EINTR;
+        if (p->killed || t->exit_req || ((p->sigpending | t->sigpending) & ~t->sigmask & ~set)) return -EINTR;
         if (uts && timer_uptime_ms() >= deadline) return -EAGAIN;
         sched_current()->sig_waiting = 1;
         if (uts) {
@@ -541,7 +631,7 @@ static int64_t sys_rt_sigreturn(struct interrupt_frame *f, uint64_t a1, uint64_t
     f->rflags = (f->rflags & ~FIX_EFLAGS) | (fr.uc.uc_mcontext.eflags & FIX_EFLAGS) | RFLAGS_IF;
     f->cs = GDT_USER_CODE_SEL;
     f->ss = GDT_USER_DATA_SEL;
-    p->sigmask = fr.uc.uc_sigmask & ~UNBLOCKABLE;
+    sched_current()->sigmask = fr.uc.uc_sigmask & ~UNBLOCKABLE;   /* ধাপ ৪০ঘ: থ্রেডের mask */
     sched_force_iret();                          /* rcx/r11 হুবহু ফেরাতে sysret নয় */
     return (int64_t)f->rax;                      /* dispatch এটাই rax-এ বসায় */
 }
@@ -698,7 +788,7 @@ static int64_t sys_setitimer(struct interrupt_frame *f, uint64_t which, uint64_t
     return 0;
 }
 
-/* ---------- tkill / tgkill / gettid (ধাপ ১৬খ-২: tid = থ্রেডের utid; signal প্রসেসে যায়) ---------- */
+/* ---------- tkill / tgkill / gettid (ধাপ ১৬খ-২: tid = থ্রেডের utid; ধাপ ৪০ঘ: signal শুধু সেই থ্রেডে) ---------- */
 
 static int64_t sys_tkill(struct interrupt_frame *f, uint64_t tid, uint64_t sig, uint64_t a3,
                          uint64_t a4, uint64_t a5, uint64_t a6)
@@ -709,7 +799,7 @@ static int64_t sys_tkill(struct interrupt_frame *f, uint64_t tid, uint64_t sig, 
     if ((int64_t)tid <= 0) return -EINVAL;
     t = sched_find_utid((int)tid);
     if (!t || !t->proc) return -ESRCH;
-    return proc_send_signal(t->proc, (int)sig, me ? me->pid : 0, -6 /* SI_TKILL */, 0);
+    return proc_send_signal_thread(t, (int)sig, me ? me->pid : 0, -6 /* SI_TKILL */);   /* ধাপ ৪০ঘ */
 }
 
 static int64_t sys_tgkill(struct interrupt_frame *f, uint64_t tgid, uint64_t tid, uint64_t sig,

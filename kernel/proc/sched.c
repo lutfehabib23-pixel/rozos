@@ -1322,7 +1322,7 @@ void sched_wq_wake(volatile uint64_t *gen)
 /* ধাপ ১৬খ-১: শুধু kill নয় — বন্ধ না করা যেকোনো অপেক্ষমাণ signal-এও অপেক্ষা ভাঙে (EINTR) */
 int sched_should_abort(void)
 {
-    return CUR && CUR->proc && (CUR->exit_req || proc_signal_pending(CUR->proc));
+    return CUR && CUR->proc && (CUR->exit_req || proc_thread_signal_pending(CUR));   /* ধাপ ৪০ঘ: থ্রেডের mask */
 }
 
 /* ধাপ ১৬খ-২ */
@@ -1383,14 +1383,14 @@ void sched_migrate_cpu0(void)
 /* কার্নেলের কাজ লাগবে কিনা (AP-তে ইউজারে ফেরার আগে) */
 static int needs_kernel(struct thread *t)
 {
-    return t->proc && (t->exit_req || proc_signal_pending(t->proc));
+    return t->proc && (t->exit_req || proc_thread_signal_pending(t));   /* ধাপ ৪০ঘ */
 }
 
 /* ধাপ ৩৪ঙ-২: signal-এর কাজ আছে কিনা (proc_signal_deliver যা দেখে) — BKL না নিয়ে সস্তায় দেখা */
 static int signal_work(struct thread *t)
 {
     struct process *p = t->proc;
-    return p && (p->killed || (p->sigpending & ~p->sigmask) || p->have_saved_mask);
+    return p && (p->killed || ((p->sigpending | t->sigpending) & ~t->sigmask) || t->have_saved_mask);   /* ধাপ ৪০ঘ */
 }
 
 void sched_return_to_user(struct interrupt_frame *frame)

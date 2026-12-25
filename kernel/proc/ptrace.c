@@ -80,15 +80,15 @@ static void wake_parent(struct process *p)
 
 /* proc_signal_deliver থেকে (BKL ধরা, IF বন্ধ): signal sig পৌঁছানোর মুখে থামা; মা ছাড়লে ফেরে।
  * ফেরত: যে signal আসলে পৌঁছাবে (0 = কিছু না)। kill হলে ফেরার পরে ডাকা জায়গা শেষ করে। */
-int ptrace_signal_stop(struct process *p, struct interrupt_frame *f, int sig)
+int ptrace_signal_stop(struct process *p, struct interrupt_frame *f, int sig, int code, uint64_t addr)
 {
     struct thread *me = sched_current();
     uint64_t fl;
     p->pt_frame = f;
     p->pt_thread = me;
     p->pt_stopsig = sig;
-    p->pt_sigcode = p->sig_code[sig - 1];
-    p->pt_addr = p->fault_addr;
+    p->pt_sigcode = code;                        /* ধাপ ৪০ঘ: থ্রেড বা প্রসেসের — deliver বলে দেয় */
+    p->pt_addr = addr;
     p->pt_resume_sig = 0;
     p->pt_reported = 0;
     p->pt_stopped = 1;
@@ -133,18 +133,21 @@ void ptrace_trap(struct process *p, struct interrupt_frame *f)
         p->pt_step = 0;
     }
     if (p->sigact[SIGTRAP_N - 1].handler == 1 /* SIG_IGN */) p->sigact[SIGTRAP_N - 1].handler = 0;
-    p->sigmask &= ~BIT(SIGTRAP_N);
-    p->sigpending |= BIT(SIGTRAP_N);
-    p->sig_code[SIGTRAP_N - 1] = code;
-    p->sig_sender[SIGTRAP_N - 1] = 0;
-    p->fault_addr = f->rip;
+    {   /* ধাপ ৪০ঘ: যে থ্রেড থামল, SIGTRAP তার */
+        struct thread *t = sched_current();
+        t->sigmask &= ~BIT(SIGTRAP_N);
+        t->sigpending |= BIT(SIGTRAP_N);
+        t->tsig_code[SIGTRAP_N - 1] = code;
+        t->tsig_sender[SIGTRAP_N - 1] = 0;
+        t->fault_addr = f->rip;
+    }
 }
 
 /* execve সফল হলে (process.c): traced হলে নতুন প্রোগ্রামের শুরুতে SIGTRAP-এ থামা */
 void ptrace_exec(struct process *p)
 {
     if (!p->traced) return;
-    p->sigmask &= ~BIT(SIGTRAP_N);
+    sched_current()->sigmask &= ~BIT(SIGTRAP_N);   /* ধাপ ৪০ঘ: exec করা থ্রেডের mask */
     p->sigpending |= BIT(SIGTRAP_N);
     p->sig_code[SIGTRAP_N - 1] = 0;              /* SI_USER (Linux-ও exec-এর SIGTRAP এভাবেই) */
     p->sig_sender[SIGTRAP_N - 1] = 0;

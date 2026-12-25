@@ -36,5 +36,8 @@ waits for one; sigwait() takes one without a handler.
                      a handler can siglongjmp() out; without one the
                      program ends as before
 Stop signals (SIGTSTP, SIGSTOP) are ignored for now - no Ctrl+Z yet.
-With threads ([[threads]]) the mask is shared by the whole process.
+With threads ([[threads]]) each thread has its own mask (0.40.5, as on
+Linux): kill() goes to a thread that does not block the signal,
+pthread_kill()/tgkill() only to that thread, and a crash (SIGSEGV ...)
+to the thread that crashed, with its own address.
 See [[processes]], [[posix]].

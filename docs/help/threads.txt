@@ -38,6 +38,11 @@ From phase 20b threads really run on several cores at once (see
 the number of cores, sched_getcpu() the core a thread is on. Shared
 data needs a pthread_mutex now - two threads may change it at the same
 moment. Boot option `smpidle` = all threads on CPU 0 again.
-The signal mask is shared by all threads of a process (pthread_sigmask
-= sigprocmask); a signal is handled by whichever thread returns first.
+Since 0.40.5 every thread has its own signal mask (pthread_sigmask =
+sigprocmask, for the calling thread; a new thread starts with its
+creator's mask). kill() to the process is handled by a thread that does
+not block it; pthread_kill() reaches only that thread; a crash goes to
+the thread that crashed. Block a signal in all threads and sigwait() for
+it in one of them - the usual "signal thread". (Before 0.40.5 the mask
+was shared by the whole process.)
 kmon `ps` shows the number of threads (THR). See [[signals]], [[posix]].

@@ -3,7 +3,9 @@
  * থ্রেড: clone(CLONE_VM|CLONE_THREAD|…) দিয়ে, প্রতিটার নিজের mmap করা স্ট্যাক (ডিফল্ট ৫১২ KiB)
  * আর TLS (FS base)। mutex/cond/rwlock/barrier/once/semaphore — সব futex-এর ওপর।
  * rozOS-এ এখন একটা CPU চলে: থ্রেডরা পালা করে চলে (preemptive), একসাথে নয়।
- * signal mask প্রসেসের সব থ্রেডের একটাই (pthread_sigmask = sigprocmask)। */
+ * ধাপ ৪০ঘ: signal mask প্রতি থ্রেডের (pthread_sigmask = sigprocmask = নিজের থ্রেড; নতুন থ্রেড তৈরি-করার mask পায়);
+ * pthread_kill শুধু সেই থ্রেডকে; kill() প্রসেসকে — যে থ্রেড বন্ধ রাখেনি সে পায়; ফল্টের signal ফল্ট করা থ্রেডেই।
+ * (আগে: mask প্রসেসের সব থ্রেডের একটাই।) */
 #ifndef _PTHREAD_H
 #define _PTHREAD_H
 #ifdef __cplusplus

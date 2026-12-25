@@ -732,6 +732,7 @@ int64_t proc_fork(struct interrupt_frame *frame)
     }
     t->fs_base = sched_current()->fs_base;
     t->utid = child->pid;                        /* ধাপ ১৬খ-২: সন্তানে শুধু ডাকা থ্রেডটা */
+    t->sigmask = sched_current()->sigmask;       /* ধাপ ৪০ঘ: POSIX — সন্তান ডাকা থ্রেডের mask পায় (অপেক্ষমাণ নয়) */
     child->nthreads = 1;
     child->thread = t;
     sched_start_thread(t);
@@ -821,6 +822,7 @@ int64_t proc_clone(struct interrupt_frame *frame, uint64_t flags, uint64_t newsp
     t->utid = tid;
     t->fs_base = (flags & CLONE_SETTLS) ? tls : sched_current()->fs_base;
     t->clear_child_tid = (flags & CLONE_CHILD_CLEARTID) ? uctid : 0;
+    t->sigmask = sched_current()->sigmask;       /* ধাপ ৪০ঘ: নতুন থ্রেড তৈরি-করা থ্রেডের mask পায় */
     {
         uint64_t fl = cpu_irq_save();
         p->nthreads++;
@@ -1258,12 +1260,13 @@ int proc_user_fault(struct interrupt_frame *f)
     /* ধাপ ৩৮দ: debugger-এর অধীনে — সাথে সাথে শেষ নয়: signal অপেক্ষমাণ (জোর করে), পৌঁছানোর মুখে থামে, debugger
      * crash-এর লাইন দেখায়; তারপর CONT-এ এই signal দিলে ডিফল্টে শেষ (Linux-এর মতো) */
     if (p->traced) {
+        struct thread *ft = sched_current();     /* ধাপ ৪০ঘ: ফল্ট এই থ্রেডের */
         if (p->sigact[sig - 1].handler == 1 /* SIG_IGN */) p->sigact[sig - 1].handler = 0;
-        p->sigmask &= ~(1ULL << (sig - 1));
-        p->sigpending |= 1ULL << (sig - 1);
-        p->sig_code[sig - 1] = 1;
-        p->sig_sender[sig - 1] = 0;
-        p->fault_addr = f->vector == EXC_PAGE_FAULT ? cpu_read_cr2() : f->rip;
+        ft->sigmask &= ~(1ULL << (sig - 1));
+        ft->sigpending |= 1ULL << (sig - 1);
+        ft->tsig_code[sig - 1] = 1;
+        ft->tsig_sender[sig - 1] = 0;
+        ft->fault_addr = f->vector == EXC_PAGE_FAULT ? cpu_read_cr2() : f->rip;
         return 1;
     }
     tty_set_color(TTY_COLOR_LIGHT_RED, TTY_COLOR_BLACK);

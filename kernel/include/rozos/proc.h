@@ -106,14 +106,14 @@ struct process {
     struct thread *thread;
     /* ---- ধাপ ১৬খ-১: signal ---- */
     struct k_sigaction sigact[NSIG_ROZ];
-    uint64_t sigpending;            /* অপেক্ষমাণ (বিট n-1) */
-    uint64_t sigmask;               /* বন্ধ করা (blocked) */
-    uint64_t saved_sigmask;         /* sigsuspend-এর আগের mask (handler-এর পরে ফেরে) */
-    int      have_saved_mask;
+    uint64_t sigpending;            /* অপেক্ষমাণ (বিট n-1) — প্রসেসকে পাঠানো (ধাপ ৪০ঘ: থ্রেডেরটা thread->sigpending) */
+    uint64_t sigmask;               /* ধাপ ৪০ঘ থেকে ব্যবহার নেই — mask এখন প্রতি থ্রেডের (thread->sigmask) */
+    uint64_t saved_sigmask;         /* ধাপ ৪০ঘ থেকে ব্যবহার নেই (thread->saved_sigmask) */
+    int      have_saved_mask;       /* ধাপ ৪০ঘ থেকে ব্যবহার নেই (thread->have_saved_mask) */
     int      sig_sender[NSIG_ROZ];  /* siginfo.si_pid: কে পাঠাল (0 = কার্নেল) */
     int      sig_code[NSIG_ROZ];    /* siginfo.si_code */
     int      sig_status[NSIG_ROZ];  /* SIGCHLD: সন্তানের exit code/signal */
-    uint64_t fault_addr;            /* SIGSEGV/SIGBUS/SIGFPE/SIGILL: si_addr */
+    uint64_t fault_addr;            /* ধাপ ৪০ঘ থেকে ব্যবহার নেই — ফল্ট থ্রেডের (thread->fault_addr) */
     uint64_t altstack_sp, altstack_size;
     int      altstack_flags;        /* SS_DISABLE ইত্যাদি */
     uint64_t alarm_at;              /* ITIMER_REAL: কখন (ms, uptime); 0 = বন্ধ */
@@ -145,7 +145,7 @@ struct process {
 int proc_prio_class(const struct process *p);   /* ধাপ ৩৭প: 0 উঁচু, 1 সাধারণ, 2 নিচু */
 /* ধাপ ৩৮ত: ptrace (ptrace.c) */
 void ptrace_init(void);
-int  ptrace_signal_stop(struct process *p, struct interrupt_frame *f, int sig);
+int  ptrace_signal_stop(struct process *p, struct interrupt_frame *f, int sig, int code, uint64_t addr);   /* ৪০ঘ: code/addr */
 void ptrace_trap(struct process *p, struct interrupt_frame *f);
 void ptrace_exec(struct process *p);
 void ptrace_parent_gone(struct process *c);
@@ -184,7 +184,10 @@ int64_t proc_wait4(int pid, int *ustatus, int options);
 
 /* ধাপ ১৬খ-১: signal পাঠানোর বিস্তারিত সহ (siginfo-র জন্য) — kernel/proc/signal.c */
 int  proc_send_signal(struct process *p, int sig, int sender, int code, int status);
-int  proc_signal_pending(const struct process *p);     /* ঘুম ভাঙার মতো কিছু আছে */
+int  proc_signal_pending(const struct process *p);     /* ঘুম ভাঙার মতো কিছু আছে (চলমান থ্রেডের চোখে; ৪০ঘ) */
+struct thread;
+int  proc_thread_signal_pending(const struct thread *t);   /* ধাপ ৪০ঘ: এই থ্রেড পাবে এমন signal আছে */
+int  proc_send_signal_thread(struct thread *t, int sig, int sender, int code);   /* ধাপ ৪০ঘ: শুধু এই থ্রেডকে */
 void proc_signal_fork(struct process *child, const struct process *parent);
 void proc_signal_exec(struct process *p);
 /* ইউজার-মোডে ফেরার ঠিক আগে (sched.c): handler-এর ফ্রেম বসানো বা ডিফল্ট কাজ */

@@ -2772,6 +2772,103 @@ static void test_phase39k_ssp(void)
           "stack protector: libc.a and libc.so have __stack_chk_guard / __stack_chk_fail (tcc and gcc programs link)");
 }
 
+/* ধাপ ৪০ঘ: প্রতি থ্রেডের signal mask, pthread_kill শুধু সেই থ্রেডে, kill() বন্ধ-না-রাখা থ্রেডে, ফল্ট নিজের থ্রেডে */
+static volatile pid_t tm_handler_tid, tm_thread_tid;
+static volatile int tm_hits, tm_go, tm_done, tm_inherited, tm_waited;
+static volatile uintptr_t tm_fault_addr;
+static sigjmp_buf tm_jb;
+
+static void tm_handler(int sig) { (void)sig; tm_handler_tid = gettid(); tm_hits++; }
+static void tm_segv(int sig, siginfo_t *si, void *uc)
+{
+    (void)sig; (void)uc;
+    tm_fault_addr = (uintptr_t)si->si_addr;
+    tm_handler_tid = gettid();
+    siglongjmp(tm_jb, 1);
+}
+
+static void *tm_thread(void *arg)
+{
+    sigset_t cur, s;
+    int mode = (int)(intptr_t)arg, sig = 0;
+    tm_thread_tid = gettid();
+    pthread_sigmask(SIG_SETMASK, NULL, &cur);
+    tm_inherited = sigismember(&cur, SIGUSR1) == 1;          /* মা-থ্রেডের mask পেয়েছে */
+    if (mode == 0) {                                          /* নিজে খুলে অপেক্ষা: pthread_kill / kill() এখানে আসবে */
+        sigemptyset(&s);
+        sigaddset(&s, SIGUSR1);
+        sigaddset(&s, SIGUSR2);
+        pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+        tm_go = 1;
+        while (!tm_done) usleep(2000);
+    } else if (mode == 1) {                                   /* নিজের ফল্ট নিজে ধরা */
+        static volatile uintptr_t bad = 0x10;               /* কম্পাইলার যেন ধরে না ফেলে */
+        if (sigsetjmp(tm_jb, 1) == 0) *(volatile int *)bad = 1;
+        tm_go = 1;
+    } else {                                                  /* সবাই বন্ধ রাখে — sigwait এই থ্রেডে */
+        sigemptyset(&s);
+        sigaddset(&s, SIGUSR2);
+        tm_go = 1;
+        if (sigwait(&s, &sig) == 0 && sig == SIGUSR2) tm_waited = 1;
+    }
+    return NULL;
+}
+
+static void test_phase40d_sigmask(void)
+{
+    struct sigaction sa, o1, o2, o3;
+    sigset_t s, old, cur;
+    pthread_t th;
+    int i, ok;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = tm_handler;
+    sigaction(SIGUSR1, &sa, &o1);
+    sigaction(SIGUSR2, &sa, &o2);
+    sigemptyset(&s);
+    sigaddset(&s, SIGUSR1);
+    sigaddset(&s, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &s, &old);                     /* মূল থ্রেড দুটোই বন্ধ রাখে */
+
+    tm_go = tm_done = tm_hits = 0; tm_handler_tid = 0;
+    ok = pthread_create(&th, NULL, tm_thread, (void *)0) == 0;
+    for (i = 0; ok && !tm_go && i < 500; i++) usleep(2000);
+    pthread_sigmask(SIG_SETMASK, NULL, &cur);
+    check(ok && tm_go && tm_inherited && sigismember(&cur, SIGUSR1) == 1,
+          "sigmask: a new thread gets its creator's mask, and unblocking in it leaves the main thread's mask alone");
+    tm_hits = 0;
+    pthread_kill(th, SIGUSR1);
+    for (i = 0; tm_hits < 1 && i < 500; i++) usleep(2000);
+    check(tm_hits == 1 && tm_handler_tid == tm_thread_tid, "sigmask: pthread_kill reaches that thread only (its handler ran there)");
+    tm_hits = 0; tm_handler_tid = 0;
+    kill(getpid(), SIGUSR2);                                  /* প্রসেসকে — মূল থ্রেড বন্ধ রাখে, থ্রেড রাখে না */
+    for (i = 0; tm_hits < 1 && i < 500; i++) usleep(2000);
+    check(tm_hits == 1 && tm_handler_tid == tm_thread_tid, "sigmask: kill() to the process goes to the thread that does not block it");
+    tm_done = 1;
+    pthread_join(th, NULL);
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = tm_segv;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, &o3);
+    tm_go = 0; tm_fault_addr = 0; tm_handler_tid = 0;
+    ok = pthread_create(&th, NULL, tm_thread, (void *)1) == 0 && pthread_join(th, NULL) == 0;
+    check(ok && tm_go && tm_fault_addr == 0x10 && tm_handler_tid == tm_thread_tid,
+          "sigmask: a fault in a thread is handled in that thread, with its own fault address");
+    sigaction(SIGSEGV, &o3, NULL);
+
+    tm_go = 0; tm_waited = 0;
+    ok = pthread_create(&th, NULL, tm_thread, (void *)2) == 0;
+    for (i = 0; ok && !tm_go && i < 500; i++) usleep(2000);
+    usleep(20000);
+    kill(getpid(), SIGUSR2);                                  /* দুটো থ্রেডই বন্ধ রাখে — sigwait নেবে */
+    if (ok) pthread_join(th, NULL);
+    check(ok && tm_waited, "sigmask: with the signal blocked everywhere, sigwait in a thread takes it");
+
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    sigaction(SIGUSR1, &o1, NULL);
+    sigaction(SIGUSR2, &o2, NULL);
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -3041,6 +3138,7 @@ static void test_phase39l_fw(void);
 static void test_phase40a_mesa(void);
 static void test_phase40b_joy(void);
 static void test_phase40c_spawn(void);
+static void test_phase40d_sigmask(void);
 void smash_probe(int n);
 static void test_phase36b(void);
 
@@ -3572,6 +3670,7 @@ static void test_phase38s(void)
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */
+    test_phase40d_sigmask();                     /* ধাপ ৪০ঘ: প্রতি থ্রেডের signal mask */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

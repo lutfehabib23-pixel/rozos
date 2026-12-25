@@ -76,6 +76,15 @@ struct thread {
     volatile int on_cpu;                 /* ১ = এখন কোনো কোরে চলছে (অবস্থা READY হলেও) — অন্য কোর তুলবে না */
     struct thread *dead_next;            /* শেষ হওয়া থ্রেডের তালিকা (reap_dead) */
     int in_wait4;                        /* ধাপ ৩৪ঙ-২: wait4-এ ঘুমিয়ে (একই প্রসেসের কয়েকটা থ্রেড একসাথে) */
+    /* ধাপ ৪০ঘ: প্রতি থ্রেডের signal (Linux-এর মতো) — mask থ্রেডের; থ্রেডকে পাঠানো (tkill/tgkill/pthread_kill,
+     * নিজের ফল্ট) এখানে অপেক্ষমাণ, প্রসেসকে পাঠানো (kill, alarm, SIGCHLD) আগের মতো proc->sigpending-এ */
+    uint64_t sigmask;                    /* বন্ধ করা (blocked) */
+    uint64_t saved_sigmask;              /* sigsuspend-এর আগের mask */
+    int have_saved_mask;
+    uint64_t sigpending;                 /* শুধু এই থ্রেডের অপেক্ষমাণ (বিট n-1) */
+    int tsig_code[64];                   /* তার siginfo.si_code (NSIG_ROZ = 64) */
+    int tsig_sender[64];                 /* তার siginfo.si_pid */
+    uint64_t fault_addr;                 /* এই থ্রেডের ফল্টের ঠিকানা (SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGTRAP) */
 };
 
 typedef int (*kthread_fn_t)(void *arg);
