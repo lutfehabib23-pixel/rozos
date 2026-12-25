@@ -4,3 +4,4 @@ category: System
 run: kinstall -l
 about: kernels in the boot menu (help kinstall)
 wait: yes
+icon: kernel

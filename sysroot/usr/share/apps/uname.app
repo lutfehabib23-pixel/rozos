@@ -4,3 +4,4 @@ category: System
 run: uname -a
 about: version and build number
 wait: yes
+icon: system-info

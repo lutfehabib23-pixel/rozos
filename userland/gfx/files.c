@@ -88,7 +88,7 @@ static int details_on;                          /* ধাপ ৩৮ঝ: ডা�
 #define GRID (page == 1 ? 0 : page >= 2 ? 1 : view_thumbs)
 static long tz_off;                             /* /etc/rozos.conf-এর utc_offset (সেকেন্ড) */
 /* ধাপ ৩৮জ: Large / Medium / Small icons — ঘরের মাপ চলতি (আগে স্থির 116x118, ছবি 100x76) */
-static int cell_w = 116, cell_h = 118, thumb_w = 100, thumb_h = 76, icon_px = 48, view_size;  /* 0 বড়, 1 মাঝারি, 2 ছোট */
+static int cell_w = 124, cell_h = 140, thumb_w = 112, thumb_h = 96, icon_px = 96, view_size;  /* 0 বড়, 1 মাঝারি, 2 ছোট */
 #define CELL_W  (page == 3 ? 300 : cell_w)     /* ধাপ ৩৮ট: This PC-তে চওড়া ডিস্কের ঘর */
 #define CELL_H  (page == 3 ? 80 : cell_h)
 #define THUMB_W thumb_w
@@ -96,8 +96,9 @@ static int cell_w = 116, cell_h = 118, thumb_w = 100, thumb_h = 76, icon_px = 48
 static void set_view_size(int v)
 {
     view_size = v < 0 || v > 2 ? 0 : v;
-    if (view_size == 0) { cell_w = 116; cell_h = 118; thumb_w = 100; thumb_h = 76; icon_px = 48; }
-    else if (view_size == 1) { cell_w = 92; cell_h = 92; thumb_w = 76; thumb_h = 54; icon_px = 40; }
+    /* ধাপ ৪০চ: Windows 11-এর মতো বড় — Large ৯৬ px (আগে ৪৮, ঘর ১১৬×১১৮), Medium ৬৪ px (আগে ৪০, ঘর ৯২×৯২) */
+    if (view_size == 0) { cell_w = 124; cell_h = 140; thumb_w = 112; thumb_h = 96; icon_px = 96; }
+    else if (view_size == 1) { cell_w = 100; cell_h = 100; thumb_w = 84; thumb_h = 64; icon_px = 64; }
     else { cell_w = 210; cell_h = 26; thumb_w = 16; thumb_h = 16; icon_px = 16; }
 }
 

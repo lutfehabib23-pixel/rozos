@@ -4,3 +4,4 @@ category: Tools
 run: date
 about: current time (UTC)
 wait: yes
+icon: clock

@@ -4,3 +4,4 @@ category: System
 run: systest
 about: 74 checks of the kernel and libc
 wait: yes
+icon: selftest

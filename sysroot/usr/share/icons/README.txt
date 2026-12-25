@@ -2,7 +2,9 @@ rozOS icons (phase 14b)
 
 Put a picture here and the desktop uses it instead of the drawn symbol.
 Formats: .png (with transparency), .bmp, .jpg, .gif, .tga, .ppm - any size,
-it is scaled (32x32 on the desktop, 16x16 in menus, lists and toolbars).
+it is scaled (32x32 on the desktop, 16x16 in menus, lists and toolbars;
+phase 40f: 96x96 / 64x64 in Files' Large / Medium icons - 256x256 is best).
+Pictures not in your pack are drawn by toolchain/mk-icons.py (help icons).
 After adding a file, restart the program (or the desktop) to see it.
 
 Desktop:      terminal  files  code  calculator  paint  images  help

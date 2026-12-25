@@ -1,8 +1,9 @@
 # Icons with pictures (phase 14b, full list phase 28f-3)
 Every icon is drawn by rozOS, but a picture in /usr/share/icons takes
 its place: NAME.png (with transparency), .bmp, .jpg, .gif, .tga or
-.ppm, any size - 64x64 PNG is best (scaled to 32x32 on the desktop,
-16x16 in menus, lists and toolbars). Names: small letters, digits, - _ .
+.ppm, any size - 256x256 PNG is best (phase 40f: Files shows 96x96 in
+Large icons and 64x64 in Medium; 32x32 on the desktop, 16x16 in menus,
+lists and toolbars). Names: small letters, digits, - _ .
 only (no spaces, no "(1)"). A name without a picture keeps the drawn
 symbol, so a pack does not need every name.
 
@@ -30,6 +31,17 @@ symbol, so a pack does not need every name.
   (or a full path: icon: /home/me/x.png). Names used now:
   settings  about  edit  notepad  doc  snake  tetris  platformer
   stars  breakout  fighter  files  code  help
+  phase 40f (every built-in menu entry has one now): clock  font-file
+  calculator  demo  run  download  net-tool  images  package  kernel
+  monitor  c-file  game-new  paint  power  reboot  terminal  spinner
+  selftest  system-info  (and this-pc  rozinstall  rozai  rozprint  rozrec)
+
+== Drawn by rozOS itself (phase 40f) ==
+`toolchain/mk-icons.py` draws the missing pictures - Classic (colour
+gradient, shadow) in /usr/share/icons and flat ones in .../modern - and
+`toolchain/mk-modern-icons.py` the first Modern set; all 256x256. They
+never overwrite a picture that is already there, so your own pack is
+safe. The tray (network, sound, Bangla/English ...) stays drawn lines.
 
 == Install a whole pack (from Windows, in WSL) ==
   cp /mnt/c/Users/USER/Downloads/icon/*.png ~/rozOS/sysroot/usr/share/icons/

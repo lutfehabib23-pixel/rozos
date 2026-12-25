@@ -67,7 +67,8 @@ a folder > Pin to Quick access; right-click a pin > Unpin), Trash, This PC
 (click the arrow to open/close: Root /, Programs, Sources, Images, Help
 pages, Icons, Temp, Disks /mnt and every USB disk), Network (later).
 The pins are kept in ~/.rozfiles-pins.
-Bottom right: Details and Large icons.
+Bottom right: Details and Large icons. Icon sizes (phase 40f, like
+Windows 11): Large 96 pixels, Medium 64, Small 16.
 Desktop shortcut: right-click a file or folder > Send to Desktop
 (shortcut) - the desktop shows it with a small arrow, a double-click opens
 the real file or folder (/home/Desktop/NAME.app with "target:"); Remove

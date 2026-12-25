@@ -4,3 +4,4 @@ category: Network
 run: ping -c 4 google.com
 about: is the internet reachable?
 wait: yes
+icon: net-tool

@@ -4,3 +4,4 @@ category: System
 run: kmon
 about: disks, memory, processes, devices (exit to leave)
 wait: yes
+icon: monitor

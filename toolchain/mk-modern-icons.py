@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # rozOS — Modern থিমের আইকন বানানো (ধাপ ৩২চ)
 #
-#   python3 toolchain/mk-modern-icons.py      → sysroot/usr/share/icons/modern/*.png (৬৪×৬৪, স্বচ্ছ)
+#   python3 toolchain/mk-modern-icons.py      → sysroot/usr/share/icons/modern/*.png (২৫৬×২৫৬, স্বচ্ছ; ধাপ ৪০চ-এর আগে ৬৪)
 #
 # Windows 11-এর Fluent ধাঁচে সমতল রঙিন আকার (নিজে আঁকা — কারও ছবি/লোগো নয়)। ২৫৬ px-এ এঁকে
 # LANCZOS দিয়ে ৬৪-তে নামানো (মসৃণ ধার)। Modern/Light থিমে librozui আগে এই ফোল্ডার দেখে
@@ -18,8 +18,8 @@ def new():
     return im, ImageDraw.Draw(im)
 
 
-def save(im, name):
-    im.resize((64, 64), Image.LANCZOS).save(os.path.join(OUT, name + '.png'))
+def save(im, name):                  # ধাপ ৪০চ: ২৫৬ px-ই রাখা (Files-এর ৯৬ px আইকনে ঝাপসা নয়); আগে ৬৪-তে নামানো
+    im.save(os.path.join(OUT, name + '.png'))
 
 
 def page(d, color=(250, 250, 252), fold=(214, 220, 230)):

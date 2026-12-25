@@ -4,3 +4,4 @@ category: System
 run: poweroff
 about: switch the computer off
 confirm: yes
+icon: power

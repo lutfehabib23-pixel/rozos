@@ -4,3 +4,4 @@ category: Graphics
 run: imgview
 about: pictures in /usr/share/images; arrows = next, q quits
 window: yes
+icon: images

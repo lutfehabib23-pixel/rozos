@@ -4,3 +4,4 @@ category: System
 run: reboot
 about: restart the computer
 confirm: yes
+icon: reboot

@@ -4,3 +4,4 @@ category: Network
 run: ifconfig
 about: address, gateway, counters
 wait: yes
+icon: net-tool
