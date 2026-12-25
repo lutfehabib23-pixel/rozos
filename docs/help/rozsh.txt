@@ -20,6 +20,12 @@ starts it at boot and starts a new one if it exits.
   `echo "home is $HOME, last status $?"`
   `time tcc /src/hello.c -o /tmp/h`
 
+== Editing the line ==
+Left/Right, Home/End, Backspace, Delete, Up/Down (history) and
+Ctrl+A/E/U/W/L ([[keys]]).
+Phase 40e: Bengali and other UTF-8 letters are moved over and deleted
+one whole letter (codepoint) at a time; see [[bangla]].
+
 == Scripts ==
 `rozsh file.sh` or `source file.sh` runs commands from a file, one per
 line; # starts a comment. At login ~/.rozshrc is run (it sets EDITOR).

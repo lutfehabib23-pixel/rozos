@@ -26,6 +26,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <ctype.h>
+#include <wchar.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -101,17 +102,50 @@ static void out(const char *s)
     write(1, s, strlen(s));
 }
 
-static void redraw(const char *prompt, const char *buf, size_t len, size_t pos)
+/* ধাপ ৪০ঙ: UTF-8 — কার্সর আর মোছা এক বাইট নয়, এক অক্ষর (codepoint) ধরে; কলাম wcwidth দিয়ে
+ * (বাংলা অক্ষর ১, ্ ু ঁ-এর মতো চিহ্ন ০, CJK ২) — টার্মিনাল যেমন দেখায় */
+static size_t u8_prev(const char *b, size_t pos)
+{
+    do pos--; while (pos > 0 && ((unsigned char)b[pos] & 0xC0) == 0x80);
+    return pos;
+}
+
+static size_t u8_next(const char *b, size_t pos, size_t len)
+{
+    do pos++; while (pos < len && ((unsigned char)b[pos] & 0xC0) == 0x80);
+    return pos;
+}
+
+static int u8_cols(const char *b, size_t n)
+{
+    int w = 0;
+    size_t i = 0;
+    while (i < n) {
+        wchar_t wc;
+        int k = mbtowc(&wc, b + i, n - i), cw;
+        if (k <= 0) { w++; i++; continue; }      /* ভাঙা বাইট — টার্মিনালে এক ঘরের � */
+        cw = wcwidth(wc);
+        if (cw > 0) w += cw;
+        i += (size_t)k;
+    }
+    return w;
+}
+
+static void cursor_left(int n)
 {
     char tmp[32];
+    if (n <= 0) return;
+    snprintf(tmp, sizeof(tmp), "\x1b[%dD", n);
+    out(tmp);
+}
+
+static void redraw(const char *prompt, const char *buf, size_t len, size_t pos)
+{
     out("\r");
     out(prompt);
     write(1, buf, len);
     out("\x1b[K");
-    if (len > pos) {
-        snprintf(tmp, sizeof(tmp), "\x1b[%luD", (unsigned long)(len - pos));
-        out(tmp);
-    }
+    if (len > pos) cursor_left(u8_cols(buf + pos, len - pos));
 }
 
 static int read_byte(void)
@@ -209,24 +243,39 @@ static int read_line_edit(const char *prompt, char *buf, size_t size)
         case '\b':
         case 127:
             if (pos > 0) {
-                memmove(buf + pos - 1, buf + pos, len - pos);
-                pos--;
-                len--;
+                size_t p = u8_prev(buf, pos);
+                memmove(buf + p, buf + pos, len - pos);
+                len -= pos - p;
+                pos = p;
                 redraw(prompt, buf, len, pos);
             }
             break;
         case K_DEL:
             if (pos < len) {
-                memmove(buf + pos, buf + pos + 1, len - pos - 1);
-                len--;
+                size_t p = u8_next(buf, pos, len);
+                memmove(buf + pos, buf + p, len - p);
+                len -= p - pos;
                 redraw(prompt, buf, len, pos);
             }
             break;
         case K_LEFT:
-            if (pos > 0) { pos--; out("\x1b[D"); }
+            if (pos > 0) {
+                size_t p = u8_prev(buf, pos);
+                cursor_left(u8_cols(buf + p, pos - p));
+                pos = p;
+            }
             break;
         case K_RIGHT:
-            if (pos < len) { pos++; out("\x1b[C"); }
+            if (pos < len) {
+                size_t p = u8_next(buf, pos, len);
+                int n = u8_cols(buf + pos, p - pos);
+                if (n > 0) {
+                    char tmp[32];
+                    snprintf(tmp, sizeof(tmp), "\x1b[%dC", n);
+                    out(tmp);
+                }
+                pos = p;
+            }
             break;
         case K_HOME:
         case 1:                                         /* Ctrl+A */
@@ -257,7 +306,7 @@ static int read_line_edit(const char *prompt, char *buf, size_t size)
             redraw(prompt, buf, len, pos);
             break;
         default:
-            if (c >= 32 && c < 127 && len + 1 < size) {
+            if (((c >= 32 && c < 127) || (c >= 0x80 && c <= 0xFF)) && len + 1 < size) {   /* ৪০ঙ: UTF-8 বাইটও */
                 memmove(buf + pos + 1, buf + pos, len - pos);
                 buf[pos++] = (char)c;
                 len++;

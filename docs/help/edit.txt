@@ -54,6 +54,13 @@ Click to put the cursor there, drag to select, the wheel scrolls,
 a click on the scroll bar jumps there. Works in the WSL terminal and
 in the QEMU window.
 
+== Bengali (phase 40e) ==
+UTF-8 files are shown as they are (in [[rozterm]]: joined letters).
+Left/Right and Delete move over a whole joined letter with its signs;
+Backspace removes the last typed part (in কি first ি, then ক), as in
+Avro on Windows. Up/Down keep the screen column. Col in the bottom
+line counts letters. Type Bengali with Ctrl+Space ([[bangla]]).
+
 == Good to know ==
 Saving rewrites the whole file. Only changed screen lines are sent, so
 it is quick even over the serial line. Ctrl+X used to quit; now it

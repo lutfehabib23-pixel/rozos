@@ -69,7 +69,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.40.5-phase40d"
+#define ROZOS_VERSION "0.40.6-phase40e"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,

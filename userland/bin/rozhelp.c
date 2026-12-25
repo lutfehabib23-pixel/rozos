@@ -23,6 +23,7 @@
 #include <dirent.h>
 #include <sys/ioctl.h>
 #include <poll.h>
+#include <wchar.h>                  /* ধাপ ৪০ঙ */
 #include <rozos.h>                  /* ধাপ ৩৮প: rozos_tty_raw */
 
 #define HELP_DIR   "/usr/share/help"
@@ -280,6 +281,22 @@ static void flush_out(void)
 
 static int text_rows(void) { return rows - 2; }
 
+/* ধাপ ৪০ঙ: পর্দার w কলামে লাইনের কত বাইট ধরে — বাংলা (UTF-8) অক্ষর ভেঙে না কেটে, wcwidth দিয়ে */
+static int fit_bytes(const char *t, int len, int w)
+{
+    int i = 0, col = 0;
+    while (i < len) {
+        wchar_t wc;
+        int k = mbtowc(&wc, t + i, (size_t)(len - i)), cw;
+        if (k <= 0) { k = 1; cw = 1; }
+        else { cw = wc < 0x80 ? 1 : wcwidth(wc); if (cw < 0) cw = 1; }
+        if (col + cw > w) break;
+        col += cw;
+        i += k;
+    }
+    return i;
+}
+
 static void draw(void)
 {
     char buf[512];
@@ -309,8 +326,7 @@ static void draw(void)
         outs(buf);
         if (i < nlines) {
             const char *t = text[i], *k = kind[i];
-            int len = (int)strlen(t);
-            if (len > w) len = w;
+            int len = fit_bytes(t, (int)strlen(t), w);
             for (c = 0; c < len; c++) {
                 int want;
                 /* এই অক্ষর বাছাই করা লিংকের ভেতরে? */

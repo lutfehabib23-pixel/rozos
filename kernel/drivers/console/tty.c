@@ -426,12 +426,56 @@ static void csi_command(char c)
     }
 }
 
+/* ধাপ ৪০ঙ: পর্দার PSF ফন্টে শুধু ASCII/CP437 — UTF-8 অক্ষর (বাংলা ইত্যাদি) এলে তার জায়গায় '?'
+ * (২-ঘরের অক্ষরে "??", ্ ু ঁ-এর মতো ০-চওড়া চিহ্নে কিছু না), যাতে কলাম libc-র wcwidth-এর সাথে
+ * মেলে (edit, rozsh সেভাবেই গোনে)। তালিকাটা libc-র ছোট রূপ। serial আর bootlog-এ বাইট যেমন ছিল। */
+static int u8_need;
+static uint32_t u8_cp;
+
+static int u8_zero_width(uint32_t c)
+{
+    return (c >= 0x0300 && c <= 0x036F) || c == 0x0981 || c == 0x09BC || (c >= 0x09C1 && c <= 0x09C4) ||
+           c == 0x09CD || (c >= 0x09E2 && c <= 0x09E3) || c == 0x09FE || (c >= 0x0900 && c <= 0x0902) ||
+           c == 0x093C || (c >= 0x0941 && c <= 0x0948) || c == 0x094D || (c >= 0x200B && c <= 0x200F) ||
+           (c >= 0x20D0 && c <= 0x20F0) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF;
+}
+
+static int u8_wide(uint32_t c)
+{
+    return (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) ||
+           (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) ||
+           (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1F64F) || (c >= 0x1F900 && c <= 0x1F9FF) ||
+           (c >= 0x20000 && c <= 0x3FFFD);
+}
+
+static void u8_show(uint32_t c)
+{
+    if (u8_zero_width(c)) return;
+    screen_putc('?');
+    if (u8_wide(c)) screen_putc('?');
+}
+
 static void ansi_feed(char c)
 {
+    unsigned char b = (unsigned char)c;
+    if (u8_need) {                                /* ধাপ ৪০ঙ */
+        if ((b & 0xC0) == 0x80) {
+            u8_cp = (u8_cp << 6) | (b & 0x3F);
+            if (--u8_need == 0) u8_show(u8_cp);
+            return;
+        }
+        u8_need = 0;
+        screen_putc('?');                         /* অসম্পূর্ণ — তারপর এই বাইট সাধারণভাবে */
+    }
     switch (ansi_state) {
     case ANSI_NORMAL:
         if (c == 0x1B) {
             ansi_state = ANSI_ESC;
+        } else if (b >= 0xC2 && b <= 0xF4) {      /* ধাপ ৪০ঙ: UTF-8-এর প্রথম বাইট */
+            u8_need = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : 1;
+            u8_cp = b & (b >= 0xF0 ? 0x07 : b >= 0xE0 ? 0x0F : 0x1F);
+        } else if (b >= 0x80 && b <= 0xBF) {
+            screen_putc('?');                     /* একা ধারাবাহিক বাইট */
         } else {
             screen_putc(c);
         }

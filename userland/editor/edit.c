@@ -25,7 +25,12 @@
  * ধাপ ১২: alternate screen (ESC[?1049h) — বন্ধ করলে আগের পর্দা ফেরে; মাউস-রিপোর্টিং
  * (ESC[?1000h ?1002h ?1006h); টার্মিনালের মাপ নিজে থেকে ধরা (TIOCROZDETECT)।
  * প্রতিবার শুধু বদলে যাওয়া লাইনগুলো পাঠানো হয় — serial-এ ধীর লিংকেও দ্রুত।
- * ফাইল লাইনের তালিকা হিসেবে মেমোরিতে থাকে; সংরক্ষণে পুরো ফাইল নতুন করে লেখা হয়। */
+ * ফাইল লাইনের তালিকা হিসেবে মেমোরিতে থাকে; সংরক্ষণে পুরো ফাইল নতুন করে লেখা হয়।
+ *
+ * ধাপ ৪০ঙ: বাংলা (UTF-8)। ফাইল আগের মতোই বাইটে থাকে; পর্দার কলাম wcwidth দিয়ে গোনা (বাংলা
+ * অক্ষর ১ ঘর, ্ ু ঁ-এর মতো চিহ্ন ০, CJK ২)। কার্সর Windows-এ অভ্রের মতো: ← → আর Delete পুরো
+ * যুক্তাক্ষর (কার-চিহ্ন সহ) একসাথে; Backspace শেষ লেখা অংশটুকু (codepoint) — "কি"-তে আগে ি,
+ * তারপর ক। ↑ ↓ PgUp PgDn একই পর্দা-কলামে থাকে। নিচের লাইনে Col = অক্ষরের হিসাবে। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +44,7 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <poll.h>
+#include <wchar.h>
 #include <rozcref.h>
 #include <rozos.h>                  /* ধাপ ৩৮প: rozos_tty_raw */
 
@@ -458,26 +464,116 @@ static int read_key(void)
 
 /* ---------- কার্সর ও স্ক্রল ---------- */
 
+/* ধাপ ৪০ঙ: i বাইটে যে অক্ষর — ফেরত codepoint (ভাঙা বাইট = -1), *n = কত বাইট */
+static int cp_at(const struct line *l, int i, int *n)
+{
+    wchar_t wc;
+    int k;
+    unsigned char c = (unsigned char)l->s[i];
+    if (c < 0x80) { *n = 1; return c; }
+    k = mbtowc(&wc, l->s + i, (size_t)(l->len - i));
+    if (k <= 0) { *n = 1; return -1; }
+    *n = k;
+    return (int)wc;
+}
+
+/* পর্দায় কত ঘর: tab পরের স্টপ পর্যন্ত, নিয়ন্ত্রণ-অক্ষর/ভাঙা বাইট '?' (১), বাকি wcwidth */
+static int cp_cols(int cp, int rx)
+{
+    int w;
+    if (cp == '\t') return TAB_STOP - (rx % TAB_STOP);
+    if (cp < 32 || cp == 127) return 1;
+    if (cp < 0x80) return 1;
+    w = wcwidth((wchar_t)cp);
+    return w < 0 ? 1 : w;
+}
+
 static int render_x(const struct line *l, int x)
 {
-    int rx = 0, i;
-    for (i = 0; i < x && i < l->len; i++) {
-        if (l->s[i] == '\t') rx += TAB_STOP - (rx % TAB_STOP);
-        else rx++;
+    int rx = 0, i = 0, n;
+    while (i < x && i < l->len) {
+        rx += cp_cols(cp_at(l, i, &n), rx);
+        i += n;
     }
     return rx;
 }
 
-/* render-কলাম → বাইট (মাউস ক্লিকের জন্য) */
+static int bn_consonant(int c) { return (c >= 0x0995 && c <= 0x09B9) || (c >= 0x09DC && c <= 0x09DF) || c == 0x09CE; }
+static int bn_sign(int c)                   /* ঘর-নেওয়া কার-চিহ্ন আর ং ঃ — আগের অক্ষরের অংশ */
+{
+    return c == 0x0982 || c == 0x0983 || c == 0x09BE || c == 0x09BF || c == 0x09C0 ||
+           c == 0x09C7 || c == 0x09C8 || c == 0x09CB || c == 0x09CC || c == 0x09D7;
+}
+
+/* ধাপ ৪০ঙ: i থেকে শুরু হওয়া যুক্তাক্ষরের (grapheme) শেষ: মূল অক্ষর + ০-চওড়া চিহ্ন + হসন্ত/ZWJ-এর
+ * পরের ব্যঞ্জন + কার-চিহ্ন */
+static int cluster_end(const struct line *l, int i)
+{
+    int n, c = cp_at(l, i, &n), prev = c, bn = c >= 0x0980 && c <= 0x09FF;
+    i += n;
+    while (i < l->len) {
+        int c2 = cp_at(l, i, &n);
+        if (c2 < 0x80) break;
+        if (c2 >= 0 && wcwidth((wchar_t)c2) == 0) { /* চিহ্ন, হসন্ত, ZWJ/ZWNJ */ }
+        else if (bn && (prev == 0x09CD || prev == 0x200D) && bn_consonant(c2)) { }
+        else if (bn && bn_sign(c2)) { }
+        else break;
+        prev = c2;
+        i += n;
+    }
+    return i;
+}
+
+/* x-এর আগের যুক্তাক্ষরের শুরু */
+static int cluster_start(const struct line *l, int x)
+{
+    int i = 0, last = 0;
+    while (i < x && i < l->len) {
+        last = i;
+        i = cluster_end(l, i);
+    }
+    return last;
+}
+
+/* render-কলাম → বাইট (মাউস ক্লিক, ↑ ↓); সবসময় যুক্তাক্ষরের সীমায় */
 static int byte_at_render(const struct line *l, int want)
 {
-    int rx = 0, i;
-    for (i = 0; i < l->len; i++) {
-        int w = l->s[i] == '\t' ? TAB_STOP - (rx % TAB_STOP) : 1;
-        if (rx + w > want) return (want - rx) * 2 >= w ? i + 1 : i;
+    int rx = 0, i = 0;
+    while (i < l->len) {
+        int e = cluster_end(l, i), w = 0, j = i, n;
+        while (j < e) { w += cp_cols(cp_at(l, j, &n), rx + w); j += n; }
+        if (rx + w > want) return (want - rx) * 2 >= w ? e : i;
         rx += w;
+        i = e;
     }
     return l->len;
+}
+
+/* কার্সরের আগে কত অক্ষর (নিচের লাইনের Col) */
+static int char_col(const struct line *l, int x)
+{
+    int i, n = 0;
+    for (i = 0; i < x && i < l->len; i++) if (((unsigned char)l->s[i] & 0xC0) != 0x80) n++;
+    return n;
+}
+
+/* src-কে ঠিক w পর্দা-কলামে (কাটা বা স্পেস দিয়ে ভরা) — বাংলা নাম/বার্তার জন্য */
+static void pad_cols(char *dst, size_t size, const char *src, int w)
+{
+    size_t p = 0, i = 0, len = strlen(src);
+    int col = 0;
+    while (i < len) {
+        wchar_t wc;
+        int k = mbtowc(&wc, src + i, len - i), cw;
+        if (k <= 0) { k = 1; cw = 1; } else { cw = wc < 0x80 ? 1 : wcwidth(wc); if (cw < 0) cw = 1; }
+        if (col + cw > w || p + (size_t)k + 1 >= size) break;
+        memcpy(dst + p, src + i, (size_t)k);
+        p += (size_t)k;
+        i += (size_t)k;
+        col += cw;
+    }
+    while (col < w && p + 1 < size) { dst[p++] = ' '; col++; }
+    dst[p] = '\0';
 }
 
 static void clamp_cursor(void)
@@ -592,7 +688,7 @@ static void delete_selection(void)
 static void render_row(int y, char *out, size_t size)
 {
     const struct line *l = &lines[y];
-    int rx = 0, n = 0, i, inv = 0;
+    int rx = 0, n = 0, i, inv = 0, shown = 0;
     size_t p = 0;
 #define PUT(str) do { const char *q_ = (str); while (*q_ && p + 1 < size) out[p++] = *q_++; } while (0)
     if (gutter) {
@@ -601,19 +697,37 @@ static void render_row(int y, char *out, size_t size)
         PUT(g);
     }
     if (coloff > 0) PUT("\x1b[33m<\x1b[0m");
-    for (i = 0; i < l->len && n < text_cols - (coloff > 0); i++) {
-        unsigned char c = (unsigned char)l->s[i];
-        int k = 1, j, sel = in_selection(y, i);
-        char ch = (char)c;
-        if (c == '\t') { k = TAB_STOP - (rx % TAB_STOP); ch = ' '; }
-        else if (c < 32 || c >= 127) ch = '?';
+    /* ধাপ ৪০ঙ: এক এক অক্ষর (codepoint) — UTF-8 যেমন আছে পাঠানো, ঘর wcwidth অনুযায়ী; ০-চওড়া
+     * চিহ্ন শুধু তার মূল অক্ষর দেখা গেলে; ২-ঘরের অক্ষর অর্ধেক দেখা গেলে স্পেস */
+    for (i = 0; i < l->len && n < text_cols - (coloff > 0); ) {
+        int nb, cp = cp_at(l, i, &nb), k = cp_cols(cp, rx), j, sel = in_selection(y, i);
+        int lim = text_cols - (coloff > 0) - 1;
+        if (k == 0) {
+            if (shown && p + (size_t)nb < size) { memcpy(out + p, l->s + i, (size_t)nb); p += (size_t)nb; }
+            i += nb;
+            continue;
+        }
+        if (cp >= 0x80 && k <= 2 && rx >= coloff + (coloff > 0) && n + k <= lim) {
+            if (sel != inv) { PUT(sel ? "\x1b[7m" : "\x1b[27m"); inv = sel; }
+            if (p + (size_t)nb < size) { memcpy(out + p, l->s + i, (size_t)nb); p += (size_t)nb; }
+            n += k;
+            rx += k;
+            shown = 1;
+            i += nb;
+            continue;
+        }
+        shown = 0;
         for (j = 0; j < k; j++, rx++) {
-            if (rx >= coloff + (coloff > 0) && n < text_cols - (coloff > 0) - 1) {
+            if (rx >= coloff + (coloff > 0) && n < lim) {
+                shown = cp >= 32 && cp < 127;
+                char ch = (cp == '\t' || cp >= 0x80) ? ' ' : (cp < 32 || cp >= 127) ? '?' : (char)cp;
+                if (cp >= 0x80 && k == 1) ch = '?';               /* ভাঙা বাইট ইত্যাদি */
                 if (sel != inv) { PUT(sel ? "\x1b[7m" : "\x1b[27m"); inv = sel; }
                 if (p + 1 < size) out[p++] = ch;
                 n++;
             }
         }
+        i += nb;
     }
     /* লাইন শেষে সিলেক্ট থাকলে (পরের লাইনেও যায়) একটা উল্টো স্পেস */
     if (in_selection(y, l->len) && y < nlines - 1 && n < text_cols - 1) {
@@ -657,7 +771,7 @@ static void thumb(int *top, int *len)
 
 static void draw(void)
 {
-    size_t bsz = (size_t)screen_cols * 12 + 128;
+    size_t bsz = (size_t)screen_cols * 16 + 128;    /* ধাপ ৪০ঙ: বাংলায় এক ঘরে কয়েক বাইট */
     char *buf = (char *)malloc(bsz);
     char *txt = (char *)malloc((size_t)screen_cols + 1);
     int r, w = screen_cols - 1;                  /* শেষ কলামে লিখলে কিছু টার্মিনাল লাইন বদলায় */
@@ -675,7 +789,11 @@ static void draw(void)
     snprintf(txt, (size_t)screen_cols, " File  Edit  Search  Build  View  Help  |  %s%s%s",
              filename[0] ? filename : "[no name]",
              untitled ? "  [new - not saved yet]" : "", modified ? "  [modified]" : "");
-    snprintf(buf, bsz, "\x1b[7m%-*.*s\x1b[0m", w, w, txt);
+    {
+        char tp[1024];                            /* ধাপ ৪০ঙ: বাংলা নাম — বাইট নয়, কলাম গুনে */
+        pad_cols(tp, sizeof(tp), txt, w);
+        snprintf(buf, bsz, "\x1b[7m%s\x1b[0m", tp);
+    }
     put_row(0, buf);
 
     for (r = 0; r < text_rows; r++) {
@@ -694,14 +812,19 @@ static void draw(void)
     if (!message[0] && sel_range(&y1, &x1, &y2, &x2)) {
         int len = 0;
         char *t = selection_text(&len);
+        if (t) {                                  /* ধাপ ৪০ঙ: বাইট নয়, অক্ষর */
+            int i, c = 0;
+            for (i = 0; i < len; i++) if (((unsigned char)t[i] & 0xC0) != 0x80) c++;
+            len = c;
+        }
         free(t);
         snprintf(message, sizeof(message), "%d characters selected (^C copy, ^X cut)", len);
     }
     snprintf(txt, (size_t)screen_cols, "%s", message);
-    snprintf(buf, bsz, "%-*.*s", w - 18 > 0 ? w - 18 : 0, w - 18 > 0 ? w - 18 : 0, txt);
+    pad_cols(buf, bsz, txt, w - 18 > 0 ? w - 18 : 0);   /* ধাপ ৪০ঙ */
     {
         char where[40];
-        snprintf(where, sizeof(where), "%6d:%-4d %3d%%", cy + 1, cx + 1,
+        snprintf(where, sizeof(where), "%6d:%-4d %3d%%", cy + 1, char_col(&lines[cy], cx) + 1,
                  nlines > 1 ? cy * 100 / (nlines - 1) : 100);
         strncat(buf, where, bsz - strlen(buf) - 1);
     }
@@ -752,8 +875,11 @@ static int prompt_edit(const char *question, char *out, size_t size)
             message[0] = '\0';
             return -1;
         }
-        if ((k == '\b' || k == 127) && n > 0) out[--n] = '\0';
-        else if (k >= 32 && k < 127 && n + 1 < size) { out[n++] = (char)k; out[n] = '\0'; }
+        if ((k == '\b' || k == 127) && n > 0) {
+            do n--; while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80);   /* ধাপ ৪০ঙ: পুরো অক্ষর */
+            out[n] = '\0';
+        }
+        else if (((k >= 32 && k < 127) || (k >= 0x80 && k <= 0xFF)) && n + 1 < size) { out[n++] = (char)k; out[n] = '\0'; }
     }
 }
 
@@ -813,11 +939,13 @@ static void insert_text(const char *t, int len)
 
 static void backspace(void)
 {
-    if (cx > 0) {
+    if (cx > 0) {                                   /* ধাপ ৪০ঙ: শেষ অক্ষর (codepoint) — অভ্রের মতো */
         struct line *l = &lines[cy];
-        memmove(l->s + cx - 1, l->s + cx, (size_t)(l->len - cx + 1));
-        l->len--;
-        cx--;
+        int p = cx;
+        do p--; while (p > 0 && ((unsigned char)l->s[p] & 0xC0) == 0x80);
+        memmove(l->s + p, l->s + cx, (size_t)(l->len - cx + 1));
+        l->len -= cx - p;
+        cx = p;
         modified = 1;
     } else if (cy > 0) {
         struct line *prev = &lines[cy - 1], *cur = &lines[cy];
@@ -834,9 +962,12 @@ static void backspace(void)
 
 static void delete_char(void)
 {
-    if (cx < lines[cy].len) {
-        cx++;
-        backspace();
+    if (cx < lines[cy].len) {                       /* ধাপ ৪০ঙ: সামনের পুরো যুক্তাক্ষর */
+        struct line *l = &lines[cy];
+        int e = cluster_end(l, cx);
+        memmove(l->s + cx, l->s + e, (size_t)(l->len - e + 1));
+        l->len -= e - cx;
+        modified = 1;
     } else if (cy + 1 < nlines) {
         cy++;
         cx = 0;
@@ -1757,14 +1888,15 @@ int main(int argc, char **argv)
             break;
         default:
             if (kb >= K_UP && kb <= K_PGDN) {
+                int move_rx = render_x(&lines[cy], cx);   /* ধাপ ৪০ঙ */
                 before_move(k);
                 switch (kb) {
-                case K_LEFT:
-                    if (cx > 0) cx--;
+                case K_LEFT:                    /* ধাপ ৪০ঙ: পুরো যুক্তাক্ষর */
+                    if (cx > 0) cx = cluster_start(&lines[cy], cx);
                     else if (cy > 0) { cy--; cx = lines[cy].len; }
                     break;
                 case K_RIGHT:
-                    if (cx < lines[cy].len) cx++;
+                    if (cx < lines[cy].len) cx = cluster_end(&lines[cy], cx);
                     else if (cy + 1 < nlines) { cy++; cx = 0; }
                     break;
                 case K_UP:
@@ -1792,6 +1924,9 @@ int main(int argc, char **argv)
                     break;
                 }
                 clamp_cursor();
+                /* ধাপ ৪০ঙ: ওপরে/নিচে গেলে একই পর্দা-কলামে, যুক্তাক্ষরের সীমায় */
+                if (kb == K_UP || kb == K_DOWN || kb == K_PGUP || kb == K_PGDN)
+                    cx = byte_at_render(&lines[cy], move_rx);
                 if (rowoff > nlines - 1) rowoff = nlines - 1;
             } else if (k == '\t' || (k >= 32 && k < 127)) {
                 undo_point(1);
@@ -1799,10 +1934,26 @@ int main(int argc, char **argv)
                 sel_active = 0;
                 insert_char(k);
                 edit_key = 1;
+            } else if (k >= 0xC0 && k <= 0xF4) {   /* ধাপ ৪০ঙ: UTF-8 — পুরো অক্ষর একসাথে বসানো */
+                char u[4];
+                int need = k >= 0xF0 ? 3 : k >= 0xE0 ? 2 : 1, j, ok = 1;
+                u[0] = (char)k;
+                for (j = 1; j <= need; j++) {
+                    int b = read_byte();
+                    if (b < 0 || (b & 0xC0) != 0x80) { ok = 0; break; }
+                    u[j] = (char)b;
+                }
+                if (ok) {
+                    undo_point(1);
+                    if (has_selection()) delete_selection();
+                    sel_active = 0;
+                    for (j = 0; j <= need; j++) insert_char((unsigned char)u[j]);
+                    edit_key = 1;
+                }
             }
             break;
         }
-        if (!edit_key || !((k >= 32 && k < 127) || k == '\t' || k == '\b' || k == 127)) {
+        if (!edit_key || !((k >= 32 && k < 127) || (k >= 0xC0 && k <= 0xF4) || k == '\t' || k == '\b' || k == 127)) {
             typing_run = 0;                         /* টাইপের ধারা ভাঙলে পরের বদল নতুন undo ধাপ */
         }
         if (k != CTRL('s') && k != CTRL('f') && k != CTRL('g') && k != CTRL('k') &&

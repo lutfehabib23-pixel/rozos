@@ -2814,6 +2814,103 @@ static void *tm_thread(void *arg)
     return NULL;
 }
 
+/* ধাপ ৪০ঙ: প্রোগ্রামটা pty-তে চালিয়ে ধাপে ধাপে কী পাঠানো (প্রথমবার কিছু লেখা পর্যন্ত অপেক্ষা);
+ * ফেরত exit status, সময়ে শেষ না হলে -1 */
+static void pty_drain(int m, int ms)
+{
+    struct pollfd p;
+    char b[512];
+    int left = ms;
+    while (left > 0) {
+        p.fd = m; p.events = POLLIN; p.revents = 0;
+        if (poll(&p, 1, 50) > 0) { if (read(m, b, sizeof(b)) <= 0) return; }
+        left -= 50;
+    }
+}
+
+static int pty_drive(char *const argv[], const char *const *steps, int nsteps)
+{
+    int m = -1, sl = -1, st = 0, i, tries;
+    struct winsize ws;
+    pid_t pid;
+    ws.ws_row = 24; ws.ws_col = 80; ws.ws_xpixel = ws.ws_ypixel = 0;
+    if (openpty(&m, &sl, NULL, NULL, &ws) < 0) return -1;
+    pid = fork();
+    if (pid == 0) {
+        setsid();
+        ioctl(sl, TIOCSCTTY, 0);
+        dup2(sl, 0); dup2(sl, 1); dup2(sl, 2);
+        close(m);
+        if (sl > 2) close(sl);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    close(sl);
+    for (tries = 0; tries < 60; tries++) {             /* প্রথম লেখা (prompt/পর্দা) — ৩ সেকেন্ড পর্যন্ত */
+        struct pollfd p;
+        p.fd = m; p.events = POLLIN; p.revents = 0;
+        if (poll(&p, 1, 50) > 0) break;
+    }
+    pty_drain(m, 300);
+    for (i = 0; i < nsteps; i++) {
+        write(m, steps[i], strlen(steps[i]));
+        pty_drain(m, 400);
+    }
+    for (tries = 0; tries < 100; tries++) {            /* শেষ হওয়া — ৫ সেকেন্ড পর্যন্ত */
+        if (waitpid(pid, &st, WNOHANG) == pid) { close(m); return WIFEXITED(st) ? WEXITSTATUS(st) : -1; }
+        pty_drain(m, 50);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, &st, 0);
+    close(m);
+    return -1;
+}
+
+static int file_is(const char *path, const char *want)
+{
+    char b[256];
+    int fd = open(path, O_RDONLY), n;
+    if (fd < 0) return 0;
+    n = (int)read(fd, b, sizeof(b) - 1);
+    close(fd);
+    if (n < 0) return 0;
+    b[n] = '\0';
+    return !strcmp(b, want);
+}
+
+/* ধাপ ৪০ঙ: টার্মিনালে বাংলা — rozsh আর edit এক অক্ষর/যুক্তাক্ষর ধরে কার্সর ও মোছা */
+static void test_phase40e_bangla(void)
+{
+    char *sh[] = { "/bin/rozsh", NULL };
+    char *ed[] = { "/bin/edit", "/tmp/.st-bn-edit.txt", NULL };
+    const char *s1[] = { "echo \xe0\xa6\x95\xe0\xa6\x96\b > /tmp/.st-bn1\n", "exit\n" };          /* কখ ⌫ */
+    const char *s2[] = { "echo \xe0\xa6\x86\xe0\xa6\xae\xe0\xa6\xbf\x1b[D\x1b[3~ > /tmp/.st-bn2\n", "exit\n" };  /* আমি ← Del */
+    /* কিছু আম: → (কি একসাথে), Del (ছু একসাথে), End, ⌫ (শুধু ম), ক টাইপ, ^S, ^Q */
+    const char *s3[] = { "\x1b[C", "\x1b[3~", "\x1b[F", "\b", "\xe0\xa6\x95", "\x13", "\x11" };
+    int fd, r;
+
+    unlink("/tmp/.st-bn1");
+    r = pty_drive(sh, s1, 2);
+    check(r == 0 && file_is("/tmp/.st-bn1", "\xe0\xa6\x95\n"), "rozsh: Backspace deletes a whole Bengali letter (UTF-8)");
+    unlink("/tmp/.st-bn2");
+    r = pty_drive(sh, s2, 2);
+    check(r == 0 && file_is("/tmp/.st-bn2", "\xe0\xa6\x86\xe0\xa6\xae\n"), "rozsh: Left/Delete move by Bengali letters");
+
+    fd = open("/tmp/.st-bn-edit.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        const char *t = "\xe0\xa6\x95\xe0\xa6\xbf\xe0\xa6\x9b\xe0\xa7\x81 \xe0\xa6\x86\xe0\xa6\xae\n";   /* কিছু আম */
+        write(fd, t, strlen(t));
+        close(fd);
+    }
+    r = pty_drive(ed, s3, 7);
+    check(r == 0 && file_is("/tmp/.st-bn-edit.txt",
+                            "\xe0\xa6\x95\xe0\xa6\xbf \xe0\xa6\x86\xe0\xa6\x95\n"),   /* কি আক */
+          "edit: Right/Delete by conjunct, Backspace by letter, UTF-8 typing, saved bytes");
+    unlink("/tmp/.st-bn1");
+    unlink("/tmp/.st-bn2");
+    unlink("/tmp/.st-bn-edit.txt");
+}
+
 static void test_phase40d_sigmask(void)
 {
     struct sigaction sa, o1, o2, o3;
@@ -3671,6 +3768,7 @@ static void test_phase38s(void)
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */
     test_phase40d_sigmask();                     /* ধাপ ৪০ঘ: প্রতি থ্রেডের signal mask */
+    test_phase40e_bangla();                      /* ধাপ ৪০ঙ: টার্মিনালে বাংলা */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

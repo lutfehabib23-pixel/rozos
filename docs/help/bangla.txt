@@ -17,6 +17,10 @@ Upper and lower case differ, exactly as in Avro:
   ng ং  ^ ঁ  : ঃ  . ।  ` hasanta stop  rr before a consonant = reph র্
   kkh/kSh ক্ষ   gg জ্ঞ   digits 0-9 -> ০-৯
 Bengali is shown with joined letters in window text and Code ([[fonts]]).
-Not yet: the terminal (rozterm) and edit. In C: rozbn_convert
+Phase 40e: also in the terminal ([[rozterm]]), the shell and [[edit]] -
+Ctrl+Space works there too, and Bengali file names work with ls, cd,
+cat... (command names stay English). On the text console without the
+desktop each Bengali letter shows as `?` (the PSF font has no Bengali;
+the file is not changed). In C: rozbn_convert
 (`cref rozbn_convert`). The rules come from libavrophonetic (MIT).
 See [[fonts]], [[code]].
