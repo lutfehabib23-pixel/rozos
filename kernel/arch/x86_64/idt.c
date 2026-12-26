@@ -247,12 +247,13 @@ static int ap_local_vector(uint64_t v)
 
 /* ধাপ ২০চ: ap_copy.S — AP-র syscall ইউজার-মেমোরিতে লিখতে গিয়ে ফল্ট করলে -1 ফেরত (exception fixup) */
 extern char ap_copy_user[], ap_copy_user_fault[];
+int proc_lazy_user_fault(struct interrupt_frame *frame);    /* ধাপ ৪০ন: process.c */
 int proc_kernel_cow_fault(struct interrupt_frame *frame);   /* ধাপ ৩৪ঙ-৬: process.c */
 
 void interrupt_dispatch(struct interrupt_frame *frame)
 {
     uint64_t v = frame->vector;
-    int from_user = (frame->cs & 3) != 0;
+    int from_user = (frame->cs & 3) != 0, done = 0;
 
     /* ধাপ ৩৯জ: SMAP — kernel copy-রুটিনের বাইরে ইউজারের মেমরি ছুঁয়েছে (dmesg-এ একবার, AC দিয়ে আবার) */
     if (v == EXC_PAGE_FAULT && !from_user && cpusec_smap_fault(frame)) {
@@ -288,7 +289,8 @@ void interrupt_dispatch(struct interrupt_frame *frame)
 
     /* ধাপ ৩৪ঙ-২: ইউজার-মোডের এক্সেপশন (page fault, ভুল নির্দেশ …) প্রসেসের অবস্থা বদলায় — BKL নিয়ে;
      * ইউজারে ফেরার আগে user-return hook (sched_return_to_user) ছাড়ে। ডিভাইসের ইন্টারাপ্ট নেয় না। */
-    if (from_user && v < IDT_EXCEPTION_COUNT) {
+    if (from_user && v == EXC_PAGE_FAULT) done = proc_lazy_user_fault(frame);   /* ধাপ ৪০ন: আনা গেলে BKL লাগে না */
+    if (from_user && v < IDT_EXCEPTION_COUNT && !done) {
         uint64_t cr2 = cpu_read_cr2();           /* BKL-এর অপেক্ষায় ঘুমালে অন্য থ্রেড/কোর CR2 বদলায় */
         sched_bkl_enter();
         if (v == EXC_PAGE_FAULT) {
@@ -300,7 +302,9 @@ void interrupt_dispatch(struct interrupt_frame *frame)
         struct smp_cpu *c = smp_cpu(sched_this_cpu());
         if (c) c->dev_irqs++;
     }
-    if (v >= PIC_VECTOR_BASE && v < PIC_VECTOR_BASE + PIC_IRQ_COUNT) {
+    if (done) {
+        /* ধাপ ৪০ন: পেজ এসেছে */
+    } else if (v >= PIC_VECTOR_BASE && v < PIC_VECTOR_BASE + PIC_IRQ_COUNT) {
         pic_dispatch(frame);
     } else if (v < IDT_EXCEPTION_COUNT && from_user && user_fault_hook && user_fault_hook(frame)) {
         /* ইউজার প্রোগ্রামের এক্সেপশন — প্রসেস সামলেছে (স্ট্যাক বাড়ানো বা প্রসেস শেষ) */

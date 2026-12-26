@@ -19,6 +19,7 @@
 #include <rozos/printf.h>
 #include <rozos/sched.h>   /* ধাপ ৩৪ঙ-২: কোন কোরে কোন ঠিকানা-স্থান */
 #include <rozos/spinlock.h>  /* ধাপ ৩৪ঙ-৬: cow_lock */
+#include <rozos/fcache.h>    /* ধাপ ৪০ন: ফাইলের না-আসা পাতা */
 
 #define MSR_EFER  0xC0000080
 #define EFER_NXE  (1ULL << 11)
@@ -31,6 +32,27 @@
 #define PTE_COW      (1ULL << 10)    /* ধাপ ৩৪ঙ-৬: fork-এ ভাগ হওয়া নিজস্ব ফ্রেম (গণনা cow_cnt-এ) */
 #define PTE_COWW     (1ULL << 11)    /* ধাপ ৩৪ঙ-৬: আসলে লেখা যায় — লিখলে কপি */
 #define PTE_NOWR     (1ULL << 52)    /* ধাপ ৪০জ: VMM_NOWR */
+
+/* ---------- ধাপ ৪০ন: demand paging-এর চিহ্ন (vmm.h) ----------
+ * present নয় এমন PTE, CPU এর কোনো বিট দেখে না: বিট ২ = চিহ্ন, ১ = লেখা যায়, ৬৩ = NX (আসল PTE-র জায়গাতেই),
+ * ৩ = ফাইলের; তখন ১২–৩১ = পাতার নম্বর, ৩২–৪৭ = fcache-এর id। */
+#define LAZY_MARK    PTE_USER
+#define LAZY_FILE    (1ULL << 3)
+#define LAZY_IDX(e)  (((e) >> 12) & 0xFFFFF)
+#define LAZY_ID(e)   ((unsigned)(((e) >> 32) & 0xFFFF))
+#define LAZY_AROUND_ZERO 8                    /* এক ফল্টে সর্বোচ্চ এত শূন্য পেজ (32 KiB) */
+#define LAZY_AROUND_FILE 16                   /* RAM-এ থাকা ফাইলের পাতা: ছোঁয়া পাতার 64 KiB ঘরের সব */
+
+static int lazy_on;
+static volatile uint64_t lz_pending, lz_zero_faults, lz_zero_pages, lz_file_faults;
+
+static inline int is_lazy(uint64_t e) { return (e & (PTE_PRESENT | LAZY_MARK)) == LAZY_MARK; }
+
+static void lazy_ref(uint64_t e, int64_t n)
+{
+    if (e & LAZY_FILE) fcache_lazy_add(LAZY_ID(e), n);
+    else (void)atomic_fetch_add64(&lz_pending, (uint64_t)n);
+}
 
 /* ---------- ধাপ ৩৪ঙ-৬: COW-এর গণনা ----------
  * ফ্রেম-প্রতি এক বাইট: কয়টা PTE (সব প্রসেস মিলে) এই ফ্রেমে PTE_COW দিয়ে আছে। 0 = হিসাবের বাইরে (একজনেরই)।
@@ -263,6 +285,7 @@ static int map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t
             cow_put(old & PTE_ADDR_MASK)) {
             pmm_free_page(old & PTE_ADDR_MASK);
         }
+        if (is_lazy(old)) lazy_ref(old, -1);          /* ধাপ ৪০ন */
     }
     return 1;
 }
@@ -334,6 +357,10 @@ uint64_t vmm_unmap_page(struct vmm_space *sp, uint64_t virt)
     if (!(pt   = next_table(pd,   idx(virt, 21), 0, 0))) return 0;
     e = pt[idx(virt, 12)];
     if (!(e & PTE_PRESENT)) {
+        if (is_lazy(e)) {                             /* ধাপ ৪০ন: ফ্রেম আসেইনি; TLB-তেও নেই */
+            pt[idx(virt, 12)] = 0;
+            lazy_ref(e, -1);
+        }
         return 0;
     }
     pt[idx(virt, 12)] = 0;
@@ -372,6 +399,9 @@ void vmm_unmap_range(struct vmm_space *sp, uint64_t start, uint64_t end)
                 pt[idx(va, 12)] = 0;
                 if (n == 0) first = va;
                 gone[n++] = e;
+            } else if (is_lazy(e)) {                      /* ধাপ ৪০ন */
+                pt[idx(va, 12)] = 0;
+                lazy_ref(e, -1);
             }
             va += VMM_PAGE_SIZE;
         } else {
@@ -622,6 +652,7 @@ static void free_level(uint64_t phys, int level, int free_frames)
     for (i = 0; i < PT_ENTRIES; i++) {
         uint64_t e = t[i];
         if (!(e & PTE_PRESENT)) {
+            if (level == 1 && is_lazy(e)) lazy_ref(e, -1);         /* ধাপ ৪০ন */
             continue;
         }
         if (level > 1 && !(e & PTE_HUGE)) {
@@ -690,6 +721,133 @@ int vmm_query(struct vmm_space *sp, uint64_t virt, uint64_t *phys, uint32_t *fla
     return 1;
 }
 
+/* ---------- ধাপ ৪০ন: demand paging ---------- */
+
+void vmm_lazy_init(int enable) { lazy_on = enable; }
+int  vmm_lazy_enabled(void)    { return lazy_on; }
+uint64_t vmm_lazy_zero_pending(void) { return lz_pending; }
+
+void vmm_lazy_stats(uint64_t out[4])
+{
+    out[0] = lz_pending;
+    out[1] = lz_zero_faults;
+    out[2] = lz_zero_pages;
+    out[3] = lz_file_faults;
+}
+
+/* va-র 4 KiB টেবিল; create = 0 হলে না থাকলে NULL */
+static uint64_t *user_pt(struct vmm_space *sp, uint64_t va, int create)
+{
+    uint64_t *t = table_virt(sp->pml4_phys);
+    if (!(t = next_table(t, idx(va, 39), create, create))) return NULL;
+    if (!(t = next_table(t, idx(va, 30), create, create))) return NULL;
+    return next_table(t, idx(va, 21), create, create);
+}
+
+static uint64_t lazy_perm(uint32_t flags)
+{
+    return ((flags & VMM_WRITE) ? PTE_WRITABLE : 0) | ((flags & VMM_EXEC) || !nx_ok ? 0 : PTE_NX);
+}
+
+int vmm_lazy_set(struct vmm_space *sp, uint64_t va, uint64_t n, uint32_t flags, unsigned id, uint64_t idx0)
+{
+    uint64_t e = LAZY_MARK | lazy_perm(flags), i, *pt = NULL;
+    if (va + n * VMM_PAGE_SIZE < va || va + n * VMM_PAGE_SIZE > VMM_USER_TOP) return 0;
+    if (id) e |= LAZY_FILE | ((uint64_t)id << 32);
+    lazy_ref(e, (int64_t)n);                          /* সবগুলো একবারে; না বসলে নিচে ফেরত */
+    for (i = 0; i < n; i++, va += VMM_PAGE_SIZE) {
+        if (!pt || idx(va, 12) == 0) pt = user_pt(sp, va, 1);
+        if (!pt || pt[idx(va, 12)]) {                 /* মেমোরি নেই, বা জায়গা খালি নয় (হওয়ার কথা নয়) */
+            lazy_ref(e, -(int64_t)(n - i));
+            return 0;
+        }
+        pt[idx(va, 12)] = id ? e | ((idx0 + i) << 12) : e;
+    }
+    return 1;
+}
+
+int vmm_lazy_query(struct vmm_space *sp, uint64_t va, uint32_t *flags)
+{
+    uint64_t *pt = user_pt(sp, va, 0), e;
+    if (!pt || !is_lazy(e = pt[idx(va, 12)])) return 0;
+    if (flags) *flags = VMM_USER | ((e & PTE_WRITABLE) ? VMM_WRITE : 0) | ((e & PTE_NX) ? 0 : VMM_EXEC);
+    return 1;
+}
+
+int vmm_lazy_protect(struct vmm_space *sp, uint64_t va, uint32_t flags)
+{
+    uint64_t *pt = user_pt(sp, va, 0), e;
+    if (!pt || !is_lazy(e = pt[idx(va, 12)])) return 0;
+    pt[idx(va, 12)] = (e & ~(PTE_WRITABLE | PTE_NX)) | lazy_perm(flags);
+    return 1;
+}
+
+/* fork: চিহ্নটাই সন্তানে যায় (দুজন আলাদা আলাদা করে আনবে) */
+static int lazy_copy(struct vmm_space *dst, uint64_t virt, uint64_t e)
+{
+    uint64_t *pt = user_pt(dst, virt, 1);
+    if (!pt) return 0;
+    lazy_ref(e, 1);
+    pt[idx(virt, 12)] = e;
+    return 1;
+}
+
+int vmm_lazy_fault(struct vmm_space *sp, uint64_t va, int write, int exec, unsigned *id, uint64_t *pidx)
+{
+    uint64_t *pt, e;
+    unsigned i, k;
+    uint32_t fl = VMM_USER;
+
+    if (!sp || va >= VMM_USER_TOP || !(pt = user_pt(sp, va, 0))) return 0;
+    i = idx(va, 12);
+    e = pt[i];
+    if (e & PTE_PRESENT) return 1;                    /* আরেক থ্রেড এর মধ্যেই এনেছে */
+    if (!is_lazy(e) || (write && !(e & PTE_WRITABLE)) || (exec && (e & PTE_NX))) return 0;
+    if (e & PTE_WRITABLE) fl |= VMM_WRITE;
+    if (!(e & PTE_NX))    fl |= VMM_EXEC;
+
+    if (!(e & LAZY_FILE)) {
+        /* শূন্য: এটা আর এর পরের কয়েকটা (একই অনুমতির) — পরপর লেখায় প্রতি পাতায় ফল্ট নয় */
+        for (k = 0; k < LAZY_AROUND_ZERO && i + k < PT_ENTRIES && pt[i + k] == e; k++) {
+            uint64_t phys = pmm_alloc_zeroed_page();
+            if (!phys) break;
+            pt[i + k] = phys | pte_flags(fl, 0);
+        }
+        if (!k) return -1;
+        lazy_ref(e, -(int64_t)k);
+        atomic_inc64(&lz_zero_faults);
+        (void)atomic_fetch_add64(&lz_zero_pages, k);
+        return 1;
+    }
+
+    if (!fcache_page(LAZY_ID(e), LAZY_IDX(e))) {
+        lazy_ref(e, 1);                               /* পড়ার সময়টুকু এন্ট্রি ধরে রাখা (fcache_fill ছাড়ে) */
+        *id = LAZY_ID(e);
+        *pidx = LAZY_IDX(e);
+        return 2;
+    }
+    atomic_inc64(&lz_file_faults);
+    for (k = i & ~(LAZY_AROUND_FILE - 1u); k < (i & ~(LAZY_AROUND_FILE - 1u)) + LAZY_AROUND_FILE; k++) {
+        uint64_t o = pt[k], phys;
+        uint32_t f = VMM_USER | VMM_COW;
+        if (!is_lazy(o) || !(o & LAZY_FILE) || LAZY_ID(o) != LAZY_ID(e) || !(phys = fcache_page(LAZY_ID(o), LAZY_IDX(o)))) continue;
+        if (o & PTE_WRITABLE) f |= VMM_WRITE;         /* COW-এর সাথে: PTE শুধু-পড়া, লিখলে কপি */
+        if (!(o & PTE_NX))    f |= VMM_EXEC;
+        if (cow_get(phys)) {
+            pt[k] = phys | pte_flags(f, 0);
+        } else {                                      /* গণনা ভরা — শুধু ছোঁয়া পাতাটার নিজস্ব কপি */
+            uint64_t np;
+            if (k != i) continue;
+            np = pmm_alloc_page();
+            if (!np) return -1;
+            memcpy(table_virt(np), table_virt(phys), VMM_PAGE_SIZE);
+            pt[k] = np | pte_flags(f & ~VMM_COW, 0);
+        }
+        lazy_ref(o, -1);
+    }
+    return 1;
+}
+
 /* fork: src-এর ইউজার-অর্ধেকের প্রতিটি পেজ নতুন ফ্রেমে কপি করে dst-এ একই ঠিকানায়,
  * একই permission-এ ম্যাপ করে। ব্যর্থ হলে 0 (যা কপি হয়েছে তা dst-এই থাকে —
  * ডাকা ফাংশন vmm_destroy_space(dst, 1) দিয়ে ফেরত দেয়)। */
@@ -713,8 +871,9 @@ int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src)
                 for (d = 0; d < PT_ENTRIES; d++) {
                     uint64_t e = pt[d], virt, np;
                     uint32_t f = VMM_USER;
-                    if (!(e & PTE_PRESENT) || !(e & PTE_USER)) continue;
                     virt = ((uint64_t)a << 39) | ((uint64_t)b << 30) | ((uint64_t)c << 21) | ((uint64_t)d << 12);
+                    if (is_lazy(e) && !lazy_copy(dst, virt, e)) return 0;       /* ধাপ ৪০ন */
+                    if (!(e & PTE_PRESENT) || !(e & PTE_USER)) continue;
                     if (e & PTE_SHARED) {
                         /* ধাপ ১৩: ভাগ করা পেজ — একই ফ্রেম, একই ফ্ল্যাগ (WC সহ) */
                         uint32_t sf = VMM_USER | VMM_SHARED;
@@ -822,8 +981,9 @@ int vmm_clone_user_cow(struct vmm_space *dst, struct vmm_space *src)
                 pt = table_virt(pd[c] & PTE_ADDR_MASK);
                 for (d = 0; d < PT_ENTRIES; d++) {
                     uint64_t e = pt[d], virt, phys, ne;
-                    if (!(e & PTE_PRESENT) || !(e & PTE_USER)) continue;
                     virt = ((uint64_t)a << 39) | ((uint64_t)b << 30) | ((uint64_t)c << 21) | ((uint64_t)d << 12);
+                    if (is_lazy(e) && !lazy_copy(dst, virt, e)) { ok = 0; break; }       /* ধাপ ৪০ন */
+                    if (!(e & PTE_PRESENT) || !(e & PTE_USER)) continue;
                     phys = e & PTE_ADDR_MASK;
                     if (e & PTE_SHARED) {
                         /* ধাপ ১৩: ভাগ করা পেজ — একই ফ্রেম, একই ফ্ল্যাগ (WC সহ) — আগের মতো */

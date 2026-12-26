@@ -622,7 +622,7 @@ int shm_msync(struct vmm_space *sp, uint64_t start, uint64_t end)
         size_t i = 0;
         int r;
         if (!vmm_query(sp, va, &phys, &f)) {
-            if (!err) err = -ENOMEM;
+            if (!err && !vmm_lazy_query(sp, va, NULL)) err = -ENOMEM;   /* ধাপ ৪০ন: না-আসা পেজও ম্যাপ করা */
             continue;
         }
         if (!(f & VMM_SHARED)) continue;

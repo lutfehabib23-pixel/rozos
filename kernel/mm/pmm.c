@@ -38,6 +38,8 @@ void *pmm_phys_to_virt(uint64_t phys)
     return (void *)(uintptr_t)(phys + hhdm);
 }
 
+uint64_t pmm_free_count(void) { return *(volatile uint64_t *)&free_pages; }
+
 static void free_range(uint64_t base, uint64_t length, uint64_t *counter)
 {
     uint64_t page = base / PMM_PAGE_SIZE;

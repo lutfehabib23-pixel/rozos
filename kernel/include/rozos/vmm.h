@@ -45,6 +45,23 @@ struct vmm_space {
     uint64_t pml4_phys;
 };
 
+/* ধাপ ৪০ন (demand paging): যে পেজ চাওয়া হয়েছে কিন্তু এখনো ছোঁয়া হয়নি, তার PTE-তে present নেই, আছে একটা চিহ্ন:
+ * হয় "শূন্য পেজ", নয় "fcache-এর id নম্বর ফাইলের idx নম্বর পাতা", সাথে অনুমতি। ফ্রেম আসে প্রথম ছোঁয়ায়
+ * (vmm_lazy_fault)। vmm_query এদের "ম্যাপ নেই" বলে; আলাদা করে জানতে vmm_lazy_query। আনম্যাপ, fork, mprotect
+ * আর প্রসেস শেষ — সবাই চিহ্ন চেনে। সব বদল প্রসেসের mm_lock ধরে। */
+void vmm_lazy_init(int enable);               /* cmdline `nolazy` → 0: আগের মতো সব সাথে সাথে */
+int  vmm_lazy_enabled(void);
+/* n পেজে চিহ্ন (জায়গাটা খালি থাকতে হবে); id 0 = শূন্য পেজ, নইলে fcache-এর। 1 = হলো, 0 = টেবিলের মেমোরি নেই
+ * (যেটুকু বসেছে ডাকা জায়গা vmm_unmap_range দিয়ে সরায়) */
+int  vmm_lazy_set(struct vmm_space *sp, uint64_t va, uint64_t n, uint32_t flags, unsigned id, uint64_t idx);
+int  vmm_lazy_query(struct vmm_space *sp, uint64_t va, uint32_t *flags);      /* 1 = চিহ্ন আছে */
+int  vmm_lazy_protect(struct vmm_space *sp, uint64_t va, uint32_t flags);     /* চিহ্নের অনুমতি বদল; 0 = চিহ্ন নেই */
+/* প্রথম ছোঁয়া: 1 = পেজ এখন আছে, 0 = চিহ্ন নেই বা অনুমতি নেই, -1 = মেমোরি নেই, 2 = আগে ফাইল থেকে পড়তে হবে
+ * (*id, *idx; এন্ট্রি ধরে রাখা — mm_lock ছেড়ে fcache_fill, সে-ই ছাড়ে, তারপর আবার ডাকা) */
+int  vmm_lazy_fault(struct vmm_space *sp, uint64_t va, int write, int exec, unsigned *id, uint64_t *idx);
+uint64_t vmm_lazy_zero_pending(void);         /* চাওয়া হয়েছে কিন্তু এখনো আসেনি, এমন শূন্য পেজ (সব প্রসেস) */
+void vmm_lazy_stats(uint64_t out[4]);         /* অপেক্ষমাণ শূন্য, শূন্যের ফল্ট, আনা শূন্য পেজ, ফাইলের ফল্ট */
+
 /* কার্নেলের নিজস্ব পেজ টেবিল বানিয়ে CR3-এ বসায়। শর্ত: pmm_init() হয়ে গেছে।
  * early_map দিয়ে আগে ম্যাপ করা MMIO নতুন টেবিলেও ম্যাপ করা হয়। */
 int vmm_init(void);

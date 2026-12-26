@@ -185,6 +185,7 @@ int64_t vfs_seek(int fd, int64_t offset, int whence);
  * সাধারণ ফাইল না হলে VFS_PIO_NOTFILE (ডাকা জায়গা আগের seek-পথে যায়) */
 #define VFS_PIO_NOTFILE (-100000)
 int64_t vfs_pread_file(int fd, void *buf, size_t len, uint64_t off);
+int64_t vfs_vnode_read(struct vnode *vn, uint64_t off, void *buf, size_t len);   /* ধাপ ৪০ন: fcache — vfs_lock ধরা অবস্থায় */
 int64_t vfs_pwrite_file(int fd, const void *buf, size_t len, uint64_t off);
 int     vfs_fstat(int fd, struct vfs_stat *st);
 /* ডিরেক্টরি fd থেকে পরের এন্ট্রি: 1 = পাওয়া গেছে, 0 = শেষ, <0 = ত্রুটি

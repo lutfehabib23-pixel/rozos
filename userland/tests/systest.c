@@ -4199,6 +4199,160 @@ static void test_phase40q_fcache(void)
     check(ok, "a private map of a 70 MiB file: shared pages, and new bytes after the file changes");
 }
 
+/* ধাপ ৪০ন: demand paging - পেজ আসে প্রথম ছোঁয়ায় */
+static unsigned char *lz_mem;
+static volatile int lz_bad;
+
+static void *lz_toucher(void *arg)
+{
+    size_t i, me = (size_t)arg;
+    for (i = 0; i < 16u << 20; i += 4096) {      /* চারজন একই পাতায়, আলাদা বাইটে */
+        if (lz_mem[i + me] != 0) lz_bad = 1;
+        lz_mem[i + me] = (unsigned char)(me + 1);
+    }
+    return NULL;
+}
+
+static void test_phase40t_lazy(void)
+{
+    const size_t big = 64u << 20;
+    struct sysinfo s0, s1, s2;
+    unsigned char *a, *b;
+    pthread_t th[4];
+    size_t i;
+    int ok, p[2], st = 0, pid, lazy;
+
+    sysinfo(&s0);
+    a = mmap(NULL, big, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    sysinfo(&s1);
+    ok = lazy = a != MAP_FAILED && s0.freeram < s1.freeram + (big / 8);
+    if (a == MAP_FAILED) { check(0, "demand paging: mmap 64 MiB"); return; }
+    for (i = 0; i < big / 4; i += 4096) { if (a[i] || a[i + 4095]) ok = 0; a[i] = (unsigned char)(i >> 12); }
+    sysinfo(&s2);
+    ok = ok && s1.freeram >= s2.freeram + big / 5;
+    for (i = 0; i < big / 4; i += 4096) if (a[i] != (unsigned char)(i >> 12)) ok = 0;
+    check(ok, "demand paging: 64 MiB takes no memory until it is used, new pages are zero");
+    if (!lazy) printf("systest:   (memory was taken at once - booted with `nolazy`?)\n");
+
+    /* কার্নেল নিজে না-আসা পেজে লেখে/পড়ে */
+    b = a + big / 2 + 100;
+    ok = pipe(p) == 0 && write(p[1], b + 8192, 5000) == 5000 && read(p[0], b, 5000) == 5000;
+    for (i = 0; i < 5000; i++) if (b[i]) ok = 0;
+    if (ok) { ok = write(p[1], "lazy", 4) == 4 && read(p[0], b + (1 << 20), 4) == 4 && !memcmp(b + (1 << 20), "lazy", 4); }
+    close(p[0]); close(p[1]);
+    check(ok, "demand paging: read() and write() with memory that was never touched");
+
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        unsigned char *q = a + big * 3 / 4;
+        int good = q[0] == 0 && a[4096] == 1;
+        q[0] = 7; q[8192] = 8;
+        _exit(good && q[0] == 7 && q[8192] == 8 ? 0 : 1);
+    }
+    ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && a[big * 3 / 4] == 0 && a[big * 3 / 4 + 8192] == 0;
+    check(ok, "demand paging: after fork both sides get their own zero pages");
+
+    ok = mprotect(a + big / 2 + (8 << 20), 1 << 20, PROT_READ) == 0 && a[big / 2 + (8 << 20) + 5] == 0;
+    pid = fork();
+    if (pid == 0) { a[big / 2 + (8 << 20) + 65536] = 1; _exit(0); }
+    ok = ok && pid > 0 && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV;
+    ok = ok && mprotect(a + big / 2 + (8 << 20), 1 << 20, PROT_READ | PROT_WRITE) == 0;
+    a[big / 2 + (8 << 20) + 65536] = 9;
+    ok = ok && munmap(a + (20 << 20), 1 << 20) == 0 && a[big / 2 + (8 << 20) + 65536] == 9 && a[(21 << 20)] == 0;
+    pid = fork();
+    if (pid == 0) { _exit(a[(20 << 20) + 4096]); }
+    ok = ok && pid > 0 && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV;
+    check(ok, "demand paging: mprotect and munmap work on pages that have not arrived");
+    munmap(a, big);
+
+    lz_mem = mmap(NULL, 16u << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    lz_bad = lz_mem == MAP_FAILED;
+    if (!lz_bad) {
+        for (i = 0; i < 4; i++) pthread_create(&th[i], NULL, lz_toucher, (void *)i);
+        for (i = 0; i < 4; i++) pthread_join(th[i], NULL);
+        for (i = 0; i < 16u << 20; i += 4096)
+            if (lz_mem[i] != 1 || lz_mem[i + 1] != 2 || lz_mem[i + 2] != 3 || lz_mem[i + 3] != 4) lz_bad = 1;
+        munmap(lz_mem, 16u << 20);
+    }
+    check(!lz_bad, "demand paging: four threads touching the same new pages lose nothing");
+
+    if (!lazy) return;                           /* নিচেরটা সব RAM নিয়ে তবে ব্যর্থ হতো */
+    sysinfo(&s1);
+    a = mmap(NULL, (size_t)s1.totalram * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(a == MAP_FAILED && errno == ENOMEM, "demand paging: asking for more than the RAM still fails with ENOMEM");
+    sysinfo(&s2);
+    check(s2.freeram + (2u << 20) >= s0.freeram, "demand paging: everything is given back after munmap");
+}
+
+static unsigned lz_word(size_t page, unsigned salt) { return (unsigned)page * 2654435761u + salt; }
+
+static int lz_same(const unsigned char *m, size_t pages, unsigned salt)
+{
+    size_t i;
+    for (i = 0; i < pages; i++) {
+        unsigned v;
+        memcpy(&v, m + i * 4096 + 40, 4);
+        if (v != lz_word(i, salt)) return 0;
+    }
+    return 1;
+}
+
+static void lazy_file_on(const char *path, const char *fs)
+{
+    enum { PAGES = 1500 };
+    static unsigned char buf[4096];
+    unsigned char *a, *b, *c, *d;
+    char msg[160];
+    size_t i;
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600), ok = fd >= 0, st = 0, pid;
+    for (i = 0; ok && i < PAGES; i++) {
+        unsigned v = lz_word(i, 1);
+        memcpy(buf + 40, &v, 4);
+        ok = write(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf);
+    }
+    a = ok ? mmap(NULL, PAGES * 4096, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    b = ok ? mmap(NULL, PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    c = ok ? mmap(NULL, (PAGES - 500) * 4096, PROT_READ, MAP_PRIVATE, fd, 500 * 4096) : MAP_FAILED;
+    ok = ok && a != MAP_FAILED && b != MAP_FAILED && c != MAP_FAILED;
+    if (ok) {
+        unsigned v;
+        b[700 * 4096] = 'W';                     /* লেখা প্রথম ছোঁয়াতেই */
+        memcpy(&v, c + 40, 4);
+        ok = v == lz_word(500, 1) && b[700 * 4096] == 'W' && a[700 * 4096] == 0 && lz_same(b, PAGES, 1);
+        ok = ok && pread(fd, buf, 1, 700 * 4096) == 1 && buf[0] == 0;
+    }
+    snprintf(msg, sizeof(msg), "demand paging (%s): a private file map loads on use; a write stays private", fs);
+    check(ok, msg);
+    /* a-র বেশির ভাগ পাতা এখনো কেউ ছোঁয়নি; ফাইল বদলে, তারপর মুছে ফেলার পরেও পুরোনো লেখা */
+    d = ok ? mmap(NULL, PAGES * 4096, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    for (i = 0; ok && i < PAGES; i++) {
+        unsigned v = lz_word(i, 2);
+        ok = pwrite(fd, &v, 4, (off_t)i * 4096 + 40) == 4;
+    }
+    ok = ok && d != MAP_FAILED && lz_same(d, PAGES, 1) && lz_same(a, PAGES, 1);
+    if (d != MAP_FAILED) munmap(d, PAGES * 4096);
+    d = ok ? mmap(NULL, PAGES * 4096, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    close(fd);
+    ok = ok && d != MAP_FAILED && unlink(path) == 0 && lz_same(d, 10, 2);
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) _exit(lz_same(d, PAGES, 2) ? 0 : 1);
+    ok = ok && pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && lz_same(d, PAGES, 2);
+    snprintf(msg, sizeof(msg), "demand paging (%s): a map keeps its contents when the file is changed or deleted", fs);
+    check(ok, msg);
+    if (a != MAP_FAILED) munmap(a, PAGES * 4096);
+    if (b != MAP_FAILED) munmap(b, PAGES * 4096);
+    if (c != MAP_FAILED) munmap(c, (PAGES - 500) * 4096);
+    if (d != MAP_FAILED) munmap(d, PAGES * 4096);
+}
+
+static void test_phase40t_lazy_file(void)
+{
+    lazy_file_on("/tmp/systest-lazy", "tmpfs");
+    lazy_file_on("/home/systest-lazy", "ext2");
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -5295,6 +5449,8 @@ static void test_phase38s(void)
     test_phase40r_memory();                      /* ধাপ ৪০দ */
     test_phase40s_atexit();                      /* ধাপ ৪০ধ */
     test_phase40s_rozsh();
+    test_phase40t_lazy();                        /* ধাপ ৪০ন */
+    test_phase40t_lazy_file();
     test_phase40n_help_bn();                     /* ধাপ ৪০ঢ */
     test_phase40o_help_bn();                     /* ধাপ ৪০ণ */
     test_phase40p_help_bn();                     /* ধাপ ৪০ত */

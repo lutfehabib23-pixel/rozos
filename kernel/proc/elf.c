@@ -110,14 +110,22 @@ static int ensure_page(struct vmm_space *sp, uint64_t va, uint32_t flags, uint64
 
 /* ধাপ ৩৮প: শুধু-পড়ার সেগমেন্টের va পেজটা ফাইলের ভাগ করা পাতা (fcache) হতে পারে কিনা —
  * পুরো পেজ ফাইলের লেখা (শেষে .bss নয়), আর অন্য কোনো সেগমেন্ট এই পেজ ছোঁয় না (তাহলে লেখা-যোগ্য হতে পারে) */
+static int page_alone(const struct elf64_phdr *ph, const struct elf64_phdr *all, int nall, uint64_t bias, uint64_t va);
+
 static int page_shareable(const struct elf64_phdr *ph, const struct elf64_phdr *all, int nall,
                           uint64_t bias, uint64_t va)
 {
     uint64_t vaddr = ph->p_vaddr + bias, file_end = vaddr + ph->p_filesz;
-    int j;
-    if ((ph->p_flags & PF_W) || ((ph->p_offset ^ vaddr) & (VMM_PAGE_SIZE - 1)) || ph->p_offset < vaddr - va)
+    if (((ph->p_offset ^ vaddr) & (VMM_PAGE_SIZE - 1)) || (va < vaddr && ph->p_offset < vaddr - va))
         return 0;
     if (va + VMM_PAGE_SIZE > file_end && !(ph->p_memsz == ph->p_filesz && va < file_end)) return 0;
+    return page_alone(ph, all, nall, bias, va);
+}
+
+/* অন্য কোনো সেগমেন্ট va পেজটা ছোঁয় না */
+static int page_alone(const struct elf64_phdr *ph, const struct elf64_phdr *all, int nall, uint64_t bias, uint64_t va)
+{
+    int j;
     for (j = 0; j < nall; j++) {
         uint64_t s, e;
         if (&all[j] == ph || all[j].p_type != PT_LOAD || !all[j].p_memsz) continue;
@@ -153,12 +161,24 @@ static int load_segment(int fd, struct vmm_space *sp, const struct elf64_phdr *p
 
     for (va = start; va < end; va += VMM_PAGE_SIZE) {
         uint64_t phys, lo, hi;
-        if (page_shareable(ph, all, nall, bias, va) && !vmm_query(sp, va, NULL, NULL)) {
+        /* ধাপ ৪০ন: ফাইলে নেই এমন বড় অংশ (.bss) — পেজ আসবে প্রথম ছোঁয়ায় */
+        if (vmm_lazy_enabled() && va >= file_end && page_alone(ph, all, nall, bias, va)) {
+            uint64_t n = 1;
+            while (va + n * VMM_PAGE_SIZE < end && page_alone(ph, all, nall, bias, va + n * VMM_PAGE_SIZE)) n++;
+            if (n > 16) {
+                if (!vmm_lazy_set(sp, va, n, flags, 0, 0)) return -ENOMEM;
+                va += (n - 1) * VMM_PAGE_SIZE;
+                continue;
+            }
+        }
+        /* ধাপ ৪০ন: লেখার সেগমেন্টও (.data), বড় হলে: লিখলে সেই পাতার নিজের কপি */
+        if ((!(ph->p_flags & PF_W) || (vmm_lazy_enabled() && file_end > va && file_end - va > 65 * VMM_PAGE_SIZE)) &&
+            page_shareable(ph, all, nall, bias, va) && !vmm_query(sp, va, NULL, NULL)) {
             /* ধাপ ৩৮প: পরপর যত পেজ পারা যায় একসাথে — সব প্রসেস একই পাতা */
             uint64_t n = VMM_PAGE_SIZE;
             while (va + n < end && page_shareable(ph, all, nall, bias, va + n) && !vmm_query(sp, va + n, NULL, NULL))
                 n += VMM_PAGE_SIZE;
-            if (fcache_map(fd, sp, va, ph->p_offset - (vaddr - va), n, flags) == 0) {
+            if (fcache_map(fd, sp, va, ph->p_offset + va - vaddr, n, flags) == 0) {
                 va += n - VMM_PAGE_SIZE;
                 continue;
             }

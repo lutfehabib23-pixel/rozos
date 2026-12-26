@@ -69,7 +69,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.40.21-phase40t"
+#define ROZOS_VERSION "0.40.22-phase40u"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -311,6 +311,8 @@ static void init_memory(void)
     print_ok("Kernel heap: kmalloc/kfree (size classes 16-2048 + page allocations)");
     vmm_cow_init(!cmdline_has("nocow"));         /* ধাপ ৩৪ঙ-৬: copy-on-write fork */
     if (vmm_cow_enabled()) print_ok("fork: copy-on-write (pages copied only when written)");
+    vmm_lazy_init(!cmdline_has("nolazy"));       /* ধাপ ৪০ন: demand paging */
+    if (vmm_lazy_enabled()) print_ok("demand paging: program pages and memory arrive when first used");
 
 #ifdef ROZOS_KCXX
     kcxx_set_allocator(kmalloc, kfree);

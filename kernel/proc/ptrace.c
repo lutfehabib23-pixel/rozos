@@ -250,6 +250,7 @@ static int64_t sys_ptrace(struct interrupt_frame *f, uint64_t req, uint64_t pid,
     switch (req) {
     case PTRACE_PEEKTEXT:
     case PTRACE_PEEKDATA:
+        proc_fault_in(c, addr, sizeof(word));        /* ধাপ ৪০ন: এখনো না-আসা কোডেও breakpoint */
         kmutex_lock(&c->mm_lock);
         r = vmm_ptrace_rw(c->space, addr, &word, sizeof(word), 0);
         kmutex_unlock(&c->mm_lock);
@@ -257,6 +258,7 @@ static int64_t sys_ptrace(struct interrupt_frame *f, uint64_t req, uint64_t pid,
         return copy_to_user((void *)(uintptr_t)data, &word, sizeof(word)) < 0 ? -EFAULT : 0;
     case PTRACE_POKETEXT:
     case PTRACE_POKEDATA:
+        proc_fault_in(c, addr, sizeof(word));
         word = data;
         kmutex_lock(&c->mm_lock);
         r = vmm_ptrace_rw(c->space, addr, &word, sizeof(word), 1);

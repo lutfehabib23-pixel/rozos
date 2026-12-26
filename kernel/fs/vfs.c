@@ -1465,7 +1465,7 @@ static int do_vfs_umount(const char *path)
 }
 
 int vfs_umount(const char *path)
-{ int r; LOCK(); r = do_vfs_umount(path); UNLOCK(); return r; }
+{ int r; LOCK(); fcache_sweep(); r = do_vfs_umount(path); UNLOCK(); return r; }   /* ৪০ন: শেষ হওয়া প্রোগ্রামের ক্যাশ ফাইল ধরে না রাখুক */
 
 /* ---------- ধাপ ৯: socket-এর মতো "ফাইলসিস্টেমহীন" vnode ---------- */
 
@@ -1609,6 +1609,7 @@ int vfs_poll_fd(int fd, int events)
 }
 
 /* ধাপ ৩৮প: fcache — ক্রম সবসময় vfs_lock → fcache-র lock (লেখার পথ vfs_lock ধরে ক্যাশ মোছে) */
+int64_t vfs_vnode_read(struct vnode *vn, uint64_t off, void *buf, size_t len) { return vop_read(vn, off, buf, len); }   /* ধাপ ৪০ন: vfs_lock ধরা */
 void vfs_lock_hold(void) { LOCK(); }
 void vfs_lock_drop(void) { UNLOCK(); }
 

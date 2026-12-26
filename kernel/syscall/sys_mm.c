@@ -1,6 +1,6 @@
 /* rozOS — মেমোরি syscall: brk, mmap, munmap, mprotect (Linux x86-64 ABI)
  *
- * সব পেজ সাথে সাথে বরাদ্দ ও শূন্য করা হয় (demand paging শুধু স্ট্যাকে)।
+ * ছোট চাওয়া (≤ 64 KiB) সাথে সাথে বরাদ্দ ও শূন্য; বড়গুলোর পেজ আসে প্রথম ছোঁয়ায় (ধাপ ৪০ন: demand paging, vmm.h)।
  * mmap: বেনামি (MAP_ANONYMOUS) বা ফাইলের private কপি (ফাইল থেকে পড়ে নেওয়া —
  * পরে লেখা ফাইলে ফেরত যায় না)।
  * ধাপ ১৩: MAP_SHARED — shm_open-এর fd (kernel/mm/shm.c), MAP_SHARED|MAP_ANONYMOUS
@@ -46,8 +46,8 @@ static void unmap_range(struct process *p, uint64_t start, uint64_t end)
     vmm_unmap_range(p->space, start, end);       /* ধাপ ৪০দ: TLB মোছা দফায় দফায় */
 }
 
-/* [start, end) নতুন শূন্য পেজে ম্যাপ; ব্যর্থ হলে যা ম্যাপ হয়েছিল ফেরত */
-static int map_zero_range(struct process *p, uint64_t start, uint64_t end, uint32_t flags)
+/* [start, end) নতুন শূন্য পেজে ম্যাপ, এখনই; ব্যর্থ হলে যা ম্যাপ হয়েছিল ফেরত */
+static int map_zero_now(struct process *p, uint64_t start, uint64_t end, uint32_t flags)
 {
     uint64_t va;
     for (va = start; va < end; va += VMM_PAGE_SIZE) {
@@ -59,6 +59,23 @@ static int map_zero_range(struct process *p, uint64_t start, uint64_t end, uint3
             unmap_range(p, start, va);
             return -ENOMEM;
         }
+    }
+    return 0;
+}
+
+/* ধাপ ৪০ন: একই, কিন্তু বড় হলে শুধু চিহ্ন। আগে malloc মেমোরি না থাকলে NULL পেত; সেটা রাখতে খালি মেমোরির চেয়ে
+ * বড় চাওয়া এখানেই ফেরত, আর সব মিলিয়ে না-আসা পেজ মোট RAM-এর দেড় গুণের বেশি নয় (fork-এর চিহ্নও গোনা হয়,
+ * তাই ঠিক সমান সীমা দিলে অনেক fork-এর পরে শুধু শুধু ENOMEM আসত)। */
+#define LAZY_MIN_PAGES 16
+
+static int map_zero_range(struct process *p, uint64_t start, uint64_t end, uint32_t flags)
+{
+    uint64_t n = (end - start) / VMM_PAGE_SIZE, all = pmm_total_pages();
+    if (!vmm_lazy_enabled() || n <= LAZY_MIN_PAGES) return map_zero_now(p, start, end, flags);
+    if (n > pmm_free_count() || vmm_lazy_zero_pending() + n > all + all / 2) return -ENOMEM;
+    if (!vmm_lazy_set(p->space, start, n, flags, 0, 0)) {
+        unmap_range(p, start, end);
+        return -ENOMEM;
     }
     return 0;
 }
@@ -176,13 +193,15 @@ static int64_t sys_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, 
     }
 
     /* ধাপ ৩৮প: ফাইলের শুধু-পড়া private ম্যাপ (লাইব্রেরির কোড) — সব প্রসেস একই পাতা (kernel/mm/fcache.c);
-     * না চললে (COW বন্ধ, ফাইলের বাইরে, বিশেষ ফাইল …) আগের মতো পড়ে নেওয়া */
-    if (!(flags & MAP_ANONYMOUS) && !(prot & PROT_WRITE) &&
+     * না চললে (COW বন্ধ, ফাইলের বাইরে, বিশেষ ফাইল …) আগের মতো পড়ে নেওয়া।
+     * ধাপ ৪০ন: লেখা-যোগ্য বড় ম্যাপও (লিখলে সেই পাতার নিজের কপি); ছোটগুলো আগের মতো পড়ে নেওয়া */
+    if (!(flags & MAP_ANONYMOUS) && (!(prot & PROT_WRITE) || (vmm_lazy_enabled() && size > 64 * VMM_PAGE_SIZE)) &&
         fcache_map((int)fd, p->space, start, off, len, vf) == 0) {
         return (int64_t)start;
     }
 
-    err = map_zero_range(p, start, start + size, vf);
+    err = (flags & MAP_ANONYMOUS) ? map_zero_range(p, start, start + size, vf)
+                                  : map_zero_now(p, start, start + size, vf);   /* নিচে ফ্রেমে সরাসরি পড়া হয় */
     if (err < 0) {
         return err;
     }
@@ -247,6 +266,7 @@ static int64_t sys_mprotect(struct interrupt_frame *f, uint64_t addr, uint64_t l
         uint64_t phys;
         uint32_t old;
         if (!vmm_query(p->space, va, &phys, &old)) {
+            if (vmm_lazy_protect(p->space, va, vf)) continue;    /* ধাপ ৪০ন: এখনো আসেনি — চিহ্নের অনুমতি */
             err = -ENOMEM;
             break;
         }

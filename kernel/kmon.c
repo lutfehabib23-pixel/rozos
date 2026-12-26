@@ -228,6 +228,13 @@ static void cmd_pmm(void)
                 "                 %llu pages read from disk\n", (unsigned long long)c[0],
                 (unsigned long long)(c[1] * 4), (unsigned long long)c[2], (unsigned long long)c[3]);
     }
+    {                                            /* ধাপ ৪০ন */
+        uint64_t c[4];
+        vmm_lazy_stats(c);
+        kprintf("  demand paging: %s; zero pages waiting %llu, zero faults %llu (%llu pages), file faults %llu\n",
+                vmm_lazy_enabled() ? "on" : "off (nolazy)", (unsigned long long)c[0], (unsigned long long)c[1],
+                (unsigned long long)c[2], (unsigned long long)c[3]);
+    }
 }
 
 static void cmd_heap(void)

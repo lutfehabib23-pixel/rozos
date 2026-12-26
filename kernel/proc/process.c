@@ -252,6 +252,62 @@ static int fault_in_stack(struct process *p, uint64_t addr)
     return 1;
 }
 
+/* ---------- ধাপ ৪০ন: demand paging ----------
+ * প্রথম ছোঁয়ায় পেজ আনা। 1 = এখন আছে, 0 = না-আসা পেজ নয় (বা অনুমতি নেই), -ENOMEM, -EIO (ফাইল পড়া গেল না)।
+ * ডিস্ক পড়ার সময় mm_lock ধরা থাকে না: অন্য থ্রেড ততক্ষণ চলে, আর vfs_lock-এর সাথে উল্টো ক্রম হয় না।
+ * মেমোরি প্রায় শেষ হলে (4 MiB) সাধারণ প্রোগ্রাম থামে, যাতে ডেস্কটপ (nice < 0) চলার জায়গা পায়। */
+#define LAZY_RESERVE_PAGES 1024
+
+static int lazy_fault_in(struct process *p, uint64_t addr, int write, int exec)
+{
+    unsigned id = 0;
+    uint64_t idx = 0;
+    int r;
+    if (!p || !p->space || addr >= VMM_USER_TOP || !vmm_lazy_enabled()) return 0;
+    for (;;) {
+        kmutex_lock(&p->mm_lock);
+        if (p->nice >= 0 && pmm_free_count() < LAZY_RESERVE_PAGES && vmm_lazy_query(p->space, addr, NULL)) r = -1;
+        else r = vmm_lazy_fault(p->space, addr, write, exec, &id, &idx);
+        kmutex_unlock(&p->mm_lock);
+        if (r == -1) return -ENOMEM;
+        if (r != 2) return r;
+        r = fcache_fill(id, idx);
+        if (r < 0) return r;
+    }
+}
+
+/* অন্য (থামানো) প্রসেসের [addr, addr + len) আনা — ptrace পড়া/লেখার আগে */
+void proc_fault_in(struct process *p, uint64_t addr, size_t len)
+{
+    uint64_t va = addr & ~(VMM_PAGE_SIZE - 1);
+    if (addr + len < addr) return;
+    for (; va < addr + len; va += VMM_PAGE_SIZE) (void)lazy_fault_in(p, va, 0, 0);
+}
+
+/* idt.c: ইউজার-মোডে না-থাকা পেজের ফল্ট, BKL নেওয়ার আগে (থ্রেডরা সমান্তরালে মেমোরি ছুঁতে পারে)। 1 = সামলানো গেল */
+int proc_lazy_user_fault(struct interrupt_frame *f)
+{
+    struct process *p = proc_current();
+    uint64_t addr = cpu_read_cr2();
+    int r, sig;
+    if (!p || (f->error_code & 1)) return 0;
+    cpu_sti();                                   /* ডিস্কের অপেক্ষা হতে পারে (syscall-এর মতো) */
+    r = lazy_fault_in(p, addr, (f->error_code & 2) != 0, (f->error_code & 0x10) != 0);
+    if (r < 0) {
+        sched_bkl_enter();                       /* ছাড়ে user-return hook, বা proc_exit */
+        sig = r == -ENOMEM ? SIGKILL : SIGBUS;
+        if (sig == SIGKILL || !proc_signal_fault(p, sig, addr)) {
+            kprintf("[proc] pid %d (%s): %s for address 0x%llx - killed (signal %d)\n", p->pid, p->name,
+                    r == -ENOMEM ? "out of memory" : "the program file could not be read", (unsigned long long)addr, sig);
+            proc_exit(0, sig);
+        }
+        r = 1;
+    }
+    cpu_cli();
+    if (!r) __asm__ __volatile__("mov %0, %%cr2" : : "r"(addr) : "memory");   /* পরের পথ (স্ট্যাক, SIGSEGV) এটাই দেখে */
+    return r;
+}
+
 int user_range_ok(uint64_t addr, size_t len, int write)
 {
     struct process *p = proc_current();
@@ -271,6 +327,14 @@ int user_range_ok(uint64_t addr, size_t len, int write)
         uint32_t f;
         if (!vmm_query(p->space, va, NULL, &f)) {
             int ok, took = 0;
+            ok = lazy_fault_in(p, va, write, 0);     /* ধাপ ৪০ন */
+            if (ok < 0) {
+                return 0;
+            }
+            if (ok) {                                /* এখন আছে — একই পেজ আবার যাচাই (লেখার অনুমতি, COW) */
+                va -= VMM_PAGE_SIZE;
+                continue;
+            }
             /* ধাপ ৩৪ঙ-৩: পেজ-টেবিল বদলানো শুধু BKL-এর ভেতরে — BKL ছাড়া চলা syscall (pipe, futex ...)
              * স্ট্যাক বাড়াতে হলে এইটুকুর জন্য নেয় */
             if (!sched_bkl_held()) {
@@ -1203,9 +1267,16 @@ int proc_kernel_cow_fault(struct interrupt_frame *f)
     struct process *p = proc_current();
     uint64_t addr = cpu_read_cr2();
     int r;
-    if (!p || !p->space || (f->error_code & 3) != 3 || addr >= VMM_USER_TOP || !(f->rflags & 0x200)) {
+    if (!p || !p->space || addr >= VMM_USER_TOP || !(f->rflags & 0x200)) {
         return 0;
     }
+    if (!(f->error_code & 1)) {                  /* ধাপ ৪০ন: এখনো না-আসা পেজ */
+        cpu_sti();
+        r = lazy_fault_in(p, addr, (f->error_code & 2) != 0, 0);
+        cpu_cli();
+        return r == 1;
+    }
+    if ((f->error_code & 3) != 3) return 0;
     if (!vmm_cow_enabled()) return 0;
     kmutex_lock(&p->mm_lock);
     r = vmm_cow_break(p->space, addr);
