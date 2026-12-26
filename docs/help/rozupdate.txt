@@ -39,10 +39,19 @@ the older version, so the "keep the previous version" part starts with the
 update after that.
 
 == When it looks ==
-1 minute after the desktop starts, then every 6 hours (every 15 minutes
+As soon as the network is up after the desktop starts (phase 41a), then every 6 hours (every 15 minutes
 while the network or the download fails). It only says something when
 there is an update. Start > System > Check for rozOS updates looks now
 and always shows the answer ("rozOS is up to date", or the error).
+
+== On the top bar (phase 41a) ==
+Next to "rozOS" on the top bar you can see what it is doing:
+  - checking for rozOS update...     (when the network comes up)
+  - update not available             (then it fades into the bar)
+  - update found  ->  - downloading...  ->  - downloaded 79% ...
+  - checking the download...  ->  - update ready  (then the question)
+  - update check failed              (no network or server; tries again later)
+The dots count 1, 2, 3 and start again. Nothing to click.
 
 == In a terminal ==
   `rozupdate --check`   this version, the newest version, on/off, server

@@ -2496,6 +2496,110 @@ static void autostart_scan(void)
     autostart_dir(dir);
 }
 
+/* ---------- ধাপ ৪১ক: উপরের বারে আপডেটের অবস্থা ("rozOS"-এর ১০ px ডানে) ----------
+ * rozupdate /tmp/.rozupdate-status লেখে: "অবস্থা pid মোট-বাইট .part-পথ"। চলমান অবস্থা (checking, progress,
+ * verifying, downloading) ঘোরা ডটসহ (০.৪ s-এ একটা করে, তিনটার পরে আবার একটা); বাকিগুলো ২ s দেখিয়ে ১ s-এ বারের
+ * রঙে মিলিয়ে যায়। rozupdate না থাকলে (মরে গেলে) চলমান লেখা সরে যায়। */
+static char upd_state[16];
+static long upd_since, upd_total;
+static int upd_pid;
+static char upd_path[160];
+static char upd_shown[64];                   /* শেষ আঁকা লেখা + রঙের মাত্রা — বদলালে তবেই আঁকা */
+static int upd_alpha;                        /* ০–২৫৬ */
+
+static int upd_running_state(void)
+{
+    return !strcmp(upd_state, "checking") || !strcmp(upd_state, "progress") || !strcmp(upd_state, "verifying");
+}
+
+/* এখন কী লেখা আর কতটা দৃশ্যমান (০ = কিছু নয়); accent = রঙ */
+static int upd_text(long t, char *out, size_t n, int *accent)
+{
+    long age = t - upd_since;
+    static const char *dots[] = { ".", "..", "..." };
+    const char *d = dots[(t / 400) % 3];
+    int a = 256;
+    *accent = 0;
+    out[0] = 0;
+    if (!upd_state[0] || !strcmp(upd_state, "hide")) return 0;
+    if (upd_running_state() || !strcmp(upd_state, "downloading")) {
+        if (upd_pid > 0 && kill(upd_pid, 0) != 0) return 0;   /* rozupdate নেই */
+    }
+    if (!strcmp(upd_state, "checking")) snprintf(out, n, "- checking for rozOS update%s", d);
+    else if (!strcmp(upd_state, "verifying")) snprintf(out, n, "- checking the download%s", d);
+    else if (!strcmp(upd_state, "progress")) {
+        struct stat st;
+        long long have = stat(upd_path, &st) == 0 ? (long long)st.st_size : 0;
+        int pct = upd_total > 0 ? (int)(have * 100 / upd_total) : 0;
+        if (pct > 100) pct = 100;
+        snprintf(out, n, "- downloaded %d%% %s", pct, d);
+        *accent = 1;
+    } else {
+        if (!strcmp(upd_state, "none")) snprintf(out, n, "- update not available");
+        else if (!strcmp(upd_state, "failed")) snprintf(out, n, "- update check failed");
+        else if (!strcmp(upd_state, "found")) { snprintf(out, n, "- update found"); *accent = 1; }
+        else if (!strcmp(upd_state, "downloading")) snprintf(out, n, "- downloading%s", d);
+        else if (!strcmp(upd_state, "ready")) { snprintf(out, n, "- update ready"); *accent = 1; }
+        else if (!strcmp(upd_state, "available")) { snprintf(out, n, "- update available"); *accent = 1; }
+        else if (!strcmp(upd_state, "nospace")) snprintf(out, n, "- not enough free space for the update");
+        else return 0;
+        if (age >= 3000) { out[0] = 0; return 0; }
+        if (age > 2000) a = (int)(256 - (age - 2000) * 256 / 1000);
+    }
+    return a;
+}
+
+static uint32_t upd_mix(uint32_t c, uint32_t bg, int a)
+{
+    uint32_t r = 0;
+    int sh;
+    for (sh = 0; sh < 24; sh += 8) {
+        int x = (int)((c >> sh) & 255), y = (int)((bg >> sh) & 255);
+        r |= (uint32_t)((x * a + y * (256 - a)) >> 8) << sh;
+    }
+    return r | (c & 0xFF000000u);
+}
+
+/* প্রায় প্রতি ১০০ ms (main loop): ফাইল পড়া, আর লেখা/রঙ বদলালে বারের ওই অংশ আবার আঁকা */
+static void upd_tick(long t)
+{
+    char line[256], st[16] = "", path[160] = "", txt[64];
+    int pid = 0, acc;
+    long long total = 0;
+    FILE *f = fopen("/tmp/.rozupdate-status", "r");
+    if (f) {
+        if (fgets(line, sizeof(line), f) && sscanf(line, "%15s %d %lld %159s", st, &pid, &total, path) >= 3) {
+            if (strcmp(st, upd_state) || pid != upd_pid) {
+                snprintf(upd_state, sizeof(upd_state), "%s", st);
+                upd_pid = pid;
+                upd_since = t;
+            }
+            upd_total = (long)total;
+            snprintf(upd_path, sizeof(upd_path), "%s", path);
+        }
+        fclose(f);
+    }
+    upd_alpha = upd_text(t, txt, sizeof(txt), &acc);
+    {
+        char key[80];
+        snprintf(key, sizeof(key), "%s|%d", txt, upd_alpha / 16);
+        if (strcmp(key, upd_shown)) {
+            snprintf(upd_shown, sizeof(upd_shown), "%s", key);
+            damage(0, 0, W / 2, PANEL_H);
+        }
+    }
+}
+
+static void draw_upd_status(int title_x)
+{
+    char txt[64];
+    int acc, a, x = 10 + gfx_text_width(NULL, "rozOS") + 10;
+    a = upd_text(now_ms(), txt, sizeof(txt), &acc);
+    if (a <= 0 || !txt[0]) return;
+    if (title_x > 0 && x + gfx_text_width(NULL, txt) > title_x - 8) return;   /* জানালার নামের ওপর নয় */
+    gfx_text(S, NULL, x, 5, txt, upd_mix(acc ? T->accent : T->text_dim, T->panel, a));
+}
+
 static void draw_panel(void)
 {
     char clock[48];
@@ -2508,6 +2612,9 @@ static void draw_panel(void)
     if (focus >= 0 && wins[focus].used) {
         int tw = gfx_text_width(NULL, wins[focus].title);
         gfx_text(S, NULL, (W - tw) / 2, 5, wins[focus].title, T->text);
+        draw_upd_status((W - tw) / 2);           /* ধাপ ৪১ক */
+    } else {
+        draw_upd_status(0);
     }
     strftime(clock, sizeof(clock), "%a %d %b  %H:%M", tm);
     clock_x = W - 10 - gfx_text_width(NULL, clock);
@@ -4986,7 +5093,7 @@ int main(int argc, char **argv)
         {
             int anim = anim_tick();              /* ধাপ ৩২চ: জানালার animation */
             poll(p, (unsigned long)np, ndmg || dmg_full ? 0 : anim || (srch_open && fq_n) ? 15 :
-                 srch_open && (sem_due || sem_fd >= 0) ? 50 : 250);   /* ৩৬চ; ৩৭ঘ */
+                 srch_open && (sem_due || sem_fd >= 0) ? 50 : upd_alpha > 0 ? 100 : 250);   /* ৩৬চ; ৩৭ঘ; ৪১ক: বারের লেখা চললে */
         }
         if (srch_open && sem_poll()) {                    /* ধাপ ৩৭ঘ: অর্থে মেলার ফল */
             int keep = sr_sel;
@@ -5135,6 +5242,10 @@ int main(int argc, char **argv)
             }
         }
         while (waitpid(-1, NULL, WNOHANG) > 0) {
+        }
+        {                                        /* ধাপ ৪১ক: উপরের বারে আপডেটের অবস্থা (প্রতি ~১০০ ms) */
+            static long last_upd;
+            if (t - last_upd >= 100) { last_upd = t; upd_tick(t); }
         }
         {                                        /* ধাপ ৩৬ষ: Rozy (প্রতি ~২৫০ ms) */
             static long last_rozy;

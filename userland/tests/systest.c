@@ -2729,6 +2729,25 @@ static void test_phase39i_aslr(void)
           "kernel stack protector and ASLR are in the kernel (stackprot.c, process.c)");
 }
 
+/* ধাপ ৪১ক: উপরের বারে আপডেটের অবস্থা — rozupdate /tmp/.rozupdate-status লেখে, rozwm "rozOS"-এর পাশে আঁকে */
+static void test_phase41a_updbar(void)
+{
+    char line[256], st[16] = "";
+    FILE *f;
+    check(bin_has("/usr/src/gfx/rozwm.c", "upd_tick") && bin_has("/usr/src/gfx/rozwm.c", "checking for rozOS update") &&
+          bin_has("/usr/src/gfx/rozupdate.c", "status_set(\"progress\""),
+          "update bar: rozwm draws the update state next to rozOS, rozupdate writes it (checking, downloaded N%...)");
+    f = fopen("/tmp/.rozupdate-status", "r");
+    if (!f) { printf("systest:   (no update state yet - automatic check off, or no network)\n"); return; }
+    if (!fgets(line, sizeof(line), f)) line[0] = 0;
+    fclose(f);
+    sscanf(line, "%15s", st);
+    check(!strcmp(st, "checking") || !strcmp(st, "none") || !strcmp(st, "failed") || !strcmp(st, "found") ||
+          !strcmp(st, "downloading") || !strcmp(st, "progress") || !strcmp(st, "verifying") || !strcmp(st, "ready") ||
+          !strcmp(st, "available") || !strcmp(st, "nospace") || !strcmp(st, "hide"),
+          "update bar: the update check after the network came up wrote a known state");
+}
+
 /* ধাপ ৪০য: বড় ফাইল লেখার সময় (আপডেট নামানো) মাউস পড়া আটকায় না — /dev/mouse vfs_lock ছাড়া */
 static void test_phase40z_input(void)
 {
@@ -5709,6 +5728,7 @@ static void test_phase38s(void)
     test_phase40v_fwask();                       /* ধাপ ৪০ব: "অনুমতি দেবেন?" */
     test_phase40x_pie();                         /* ধাপ ৪০ভ: static-pie */
     test_phase40z_input();                       /* ধাপ ৪০য: লেখার সময় মাউস */
+    test_phase41a_updbar();                      /* ধাপ ৪১ক: উপরের বারে আপডেট */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

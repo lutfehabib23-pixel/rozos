@@ -17,7 +17,10 @@
  * বা না মিললে আপডেট দেখায় না (ISO-র sha256 latest.txt-এ, তাই ISO-ও নিশ্চিত); অন্য url=-এ শুধু সতর্কবার্তা।
  * ধাপ ৩৯ছ: `rozupdate --rollback` — আগের সংস্করণে ফেরা (init পরের চালুতে করে; /.rozprevious থাকলে)। init নিজে
  * ফিরলে ব্যর্থ build /var/lib/rozupdate/failed-build-এ — সেটা আর দেখানো হয় না (নতুনতর হলে হয়); আর ডেস্কটপ
- * চালু হলে একবার জানানো (rolled-back)। */
+ * চালু হলে একবার জানানো (rolled-back)।
+ * ধাপ ৪১ক: ডেস্কটপের উপরের বারে অবস্থা — STATUS_FILE-এ "অবস্থা pid মোট-বাইট পথ" লেখে (checking, none, failed, found,
+ * downloading, progress, verifying, ready, available, nospace, hide); rozwm "rozOS"-এর পাশে লেখা, ঘোরা ডট আর মিলিয়ে
+ * যাওয়া আঁকে, progress-এ .part ফাইলের মাপ দেখে শতাংশ। ডেমন এখন নেট চালু হওয়ার সাথে সাথে খোঁজে (আগে ৬০ s পরে)। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,12 +39,14 @@
 #include <rozui.h>
 #include <rozhttp.h>
 #include <rozsign.h>                        /* ধাপ ৩৯খ: latest.txt-এর Ed25519 স্বাক্ষর */
+#include <rozos.h>                          /* ধাপ ৪১ক: rozos_netinfo (নেট চালু হয়েছে কিনা) */
 
 #define CONF       "/etc/rozupdate.conf"
 #define DEF_URL    "https://github.com/lutfehabib23-pixel/rozos-packages/releases/download/os-update/latest.txt"
 #define CACHE_DIR  "/home/.cache/rozupdate"
 #define ISO_FILE   CACHE_DIR "/rozos-update.iso"
 #define PART_FILE  CACHE_DIR "/rozos-update.iso.part"
+#define STATUS_FILE "/tmp/.rozupdate-status"    /* ধাপ ৪১ক: rozwm-এর উপরের বার পড়ে */
 #define LOCK_FILE  "/tmp/rozupdate.lock"           /* পেছনের একটাই --daemon */
 #define WORK_LOCK  "/tmp/rozupdate-work.lock"      /* খোঁজা/নামানো চলছে (--daemon বা --now) */
 #define ASKED_FILE "/tmp/rozupdate-asked"          /* এই চালুতে Later বলা বিল্ড (রিস্টার্টে মোছে) */
@@ -196,6 +201,28 @@ static int file_sha(const char *path, char out[65])
     return n < 0 ? -1 : 0;
 }
 
+/* ধাপ ৪১ক: উপরের বারের জন্য অবস্থা (পুরোটা একবারে — নতুন ফাইল লিখে rename, যাতে rozwm অর্ধেক লেখা না দেখে) */
+static void status_set(const char *state, long long total)
+{
+    char b[200];
+    int fd = open(STATUS_FILE ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    snprintf(b, sizeof(b), "%s %d %lld %s\n", state, (int)getpid(), total, PART_FILE);
+    if (write(fd, b, strlen(b)) < 0) { /* দেখানো না গেলেও আপডেট চলে */ }
+    close(fd);
+    rename(STATUS_FILE ".new", STATUS_FILE);
+}
+
+/* ধাপ ৪১ক: কোনো কার্ডে (তার বা WiFi) IP আছে */
+static int net_up(void)
+{
+    struct rozos_netinfo ni;
+    int i;
+    for (i = 0; rozos_netinfo(i, &ni) == 0; i++)
+        if (ni.configured && ni.ip) return 1;   /* tray-এর LAN আইকনের মতো (৩) */
+    return 0;
+}
+
 static long long fsize(const char *p)
 {
     struct stat st;
@@ -211,8 +238,10 @@ static int download(const struct latest *L, char *err, size_t en)
     mkdir("/home/.cache", 0755);
     mkdir(CACHE_DIR, 0755);
     setpriority(PRIO_PROCESS, 0, 10);            /* ধাপ ৪০য: পেছনের কাজ — ডেস্কটপ আর চলা প্রোগ্রাম আগে CPU পায় */
+    if (fsize(ISO_FILE) == L->size) status_set("verifying", 0);   /* ধাপ ৪১ক */
     if (fsize(ISO_FILE) == L->size && file_sha(ISO_FILE, sha) == 0 && !strcmp(sha, L->sha)) return 0;   /* আগেই আছে */
     unlink(ISO_FILE);
+    status_set("progress", L->size);             /* ধাপ ৪১ক: rozwm .part-এর মাপ দেখে শতাংশ আঁকে */
     for (tries = 0; tries < 5; tries++) {
         struct rozhttp_req rq;
         struct rozhttp_result r;
@@ -248,6 +277,7 @@ static int download(const struct latest *L, char *err, size_t en)
         }
     }
     if (fsize(PART_FILE) != L->size) { if (!err[0]) snprintf(err, en, "the download is not complete"); return -1; }
+    status_set("verifying", 0);                  /* ধাপ ৪১ক */
     if (file_sha(PART_FILE, sha) != 0 || strcmp(sha, L->sha)) {
         unlink(PART_FILE);
         snprintf(err, en, "the downloaded file is damaged (sha256 does not match) - it will be downloaded again");
@@ -293,11 +323,14 @@ static int check_once(int interactive)
     char err[300] = "", mver[64], msg[700];
     long mine = local_build(mver, sizeof(mver));
     if (!interactive && !desktop_up()) return 1;  /* ধাপ ৩৮ড: Text mode — পরে */
+    status_set("checking", 0);                   /* ধাপ ৪১ক: উপরের বারে "- checking for rozOS update..." */
     if (fetch_latest(&L, err, sizeof(err)) != 0) {
+        status_set("failed", 0);
         if (interactive) ui_msgbox_window("rozOS update", err, UI_MB_OK | UI_MB_WARN);
         return 1;
     }
     if (L.build <= mine) {
+        status_set("none", 0);                   /* ধাপ ৪১ক */
         unlink(ISO_FILE);                            /* আগের নামানো (বসানো হয়ে গেছে) */
         unlink(PART_FILE);
         if (interactive) {
@@ -307,6 +340,7 @@ static int check_once(int interactive)
         return 0;
     }
     if (L.build == read_num(FAILED_FILE)) {          /* ধাপ ৩৯ছ: এটাই চালু হয়নি — আর দেওয়া নয় */
+        status_set("none", 0);                   /* ধাপ ৪১ক: দেওয়ার মতো নতুন কিছু নেই */
         if (interactive) {
             snprintf(msg, sizeof(msg), "rozOS %s did not start properly on this PC, so rozOS went back to %s.\n\n"
                      "It is not offered again; the next newer version will be.", L.version, mver);
@@ -315,6 +349,7 @@ static int check_once(int interactive)
         return 0;
     }
     if (!installed()) {                              /* live পেন ড্রাইভ — নিজেকে বদলাতে পারে না */
+        status_set("available", 0);              /* ধাপ ৪১ক */
         if (interactive || read_num(TOLD_FILE) != L.build) {
             mkdir("/home/.cache", 0755);
             mkdir(CACHE_DIR, 0755);
@@ -326,7 +361,7 @@ static int check_once(int interactive)
         }
         return 0;
     }
-    if (!interactive && read_num(ASKED_FILE) == L.build) return 0;   /* এই চালুতে Later বলেছে */
+    if (!interactive && read_num(ASKED_FILE) == L.build) { status_set("hide", 0); return 0; }   /* এই চালুতে Later বলেছে */
     {
         struct statvfs sv;
         if (statvfs("/", &sv) == 0 &&
@@ -334,17 +369,27 @@ static int check_once(int interactive)
             snprintf(msg, sizeof(msg), "rozOS %s is available, but there is not enough free space on the rozOS disk\n"
                      "(about %lld MB is needed). Free some space and use Check for rozOS updates.",
                      L.version, (L.size * 2) / (1024 * 1024) + 300);
+            status_set("nospace", 0);            /* ধাপ ৪১ক */
             if (interactive || read_num(ASKED_FILE) != L.build) ui_msgbox_window("rozOS update", msg, UI_MB_OK | UI_MB_WARN);
             write_num(ASKED_FILE, L.build);
             return 0;
         }
     }
+    status_set("found", 0);                      /* ধাপ ৪১ক: "- update found" (২ s, তারপর মিলিয়ে যায়) */
     if (interactive && fsize(ISO_FILE) != L.size)
         ui_msgbox_window("rozOS update", "A new rozOS was found. It is downloaded in the background -\nyou will be asked when it is ready.", UI_MB_OK | UI_MB_INFO);
+    else sleep(3);
+    if (fsize(ISO_FILE) != L.size) {             /* ধাপ ৪১ক: "- downloading..." তারপর শতাংশ */
+        status_set("downloading", 0);
+        sleep(3);
+    }
     if (download(&L, err, sizeof(err)) != 0) {
+        status_set("failed", 0);                 /* ধাপ ৪১ক */
         if (interactive) ui_msgbox_window("rozOS update", err, UI_MB_OK | UI_MB_WARN);
         return 1;
     }
+    status_set("ready", 0);                      /* ধাপ ৪১ক: "- update ready", মিলিয়ে গেলে জিজ্ঞাসা */
+    sleep(3);
     if (!interactive && !desktop_up()) return 1;  /* ধাপ ৩৮ড: নামানোর মধ্যে Text mode-এ গেছে — জিজ্ঞাসা পরে */
     snprintf(msg, sizeof(msg), "New update found for rozOS, install?\n\nThis rozOS: %s\nNew: %s%s%s\n\n"
              "Your files, settings and packages stay.", mver, L.version, L.notes[0] ? "\n" : "", L.notes);
@@ -479,7 +524,11 @@ int main(int argc, char **argv)
         if (take_lock(LOCK_FILE) != 0) return 0;     /* আরেকটা চলছে */
         sleep(5);
         if (desktop_up()) tell_rolled_back();        /* ধাপ ৩৯ছ: আপডেট নিজে থেকে ফেরানো হয়েছিল */
-        sleep(55);                                   /* নেট চালু হতে দেওয়া (মোট ৬০ s, আগের মতো) */
+        {                                            /* ধাপ ৪১ক: নেট চালু হলেই খোঁজা (আগে মোট ৬০ s অপেক্ষা) */
+            int k;
+            for (k = 0; !net_up() && desktop_up(); k++) sleep(k < 30 ? 2 : 10);
+            sleep(2);                                /* DNS-এর ঠিকানা আসতে দেওয়া */
+        }
         for (;;) {
             int again = 0;
             /* ধাপ ৩৮ড: ডেস্কটপ বন্ধ (Text mode) — চুপচাপ শেষ; ডেস্কটপ আবার চালু হলে autostart আবার চালায় */
