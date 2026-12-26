@@ -52,7 +52,9 @@ if [ ! -f "$SRC/.rozos-ok" ]; then
     mkdir -p ports/packages/src
     if [ ! -f "$TARBALL" ] || [ "$(sha256sum "$TARBALL" | cut -d' ' -f1)" != "$SHA256" ]; then
         rm -f "$TARBALL"
+        # ধাপ ৪০ধ: Ubuntu-তে mesa-compat থাকে universe-এ (main-এ 404) — দুটোই চেষ্টা, sha256 যাচাই আগের মতো
         for url in "https://archive.mesa3d.org/mesa-$VERSION.tar.xz" \
+                   "http://archive.ubuntu.com/ubuntu/pool/universe/m/mesa-compat/mesa-compat_$VERSION.orig.tar.xz" \
                    "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa-compat/mesa-compat_$VERSION.orig.tar.xz"; do
             echo "  FETCH   $url"
             curl -fL --retry 3 -o "$TARBALL.part" "$url" && mv "$TARBALL.part" "$TARBALL" && break

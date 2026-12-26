@@ -5,6 +5,8 @@
   `$$`                  process id of the shell
   `~`                   $HOME at the start of a word (/home)
 Set one with `export NAME=value`, remove it with `unset NAME`.
+For one command only (phase 40s): `NAME=value command`, for example
+`BROWSER_SANDBOX=off browser example.com` - afterwards NAME is as before.
 
 Variables at boot: PATH=/bin, HOME=/home, TERM=rozos, USER=root,
 SHELL=/bin/rozsh, EDITOR=edit (from ~/.rozshrc). Programs get a copy of

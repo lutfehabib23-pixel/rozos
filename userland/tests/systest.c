@@ -4606,34 +4606,136 @@ static void test_phase40o_help_bn(void)
     rmdir("/tmp/langtest3");
 }
 
-/* ধাপ ৪০ত: kernel আর বাকি পাতা - এখন প্রতিটা English পাতার বাংলা আছে */
-static void test_phase40p_help_bn(void)
+/* ধাপ ৪০ধ: এই help পাতা কি কোনো rozpkg প্যাকেজের? (dbdir-এর *.list-এ "usr/share/help/NAME" লাইন)
+ * প্যাকেজ (browser, webrender ...) নিজের পাতা আনে, বাংলা ছাড়াও — সেগুলো OS-এর পাতা নয় */
+static int help_page_from_pkg(const char *dbdir, const char *name)
 {
-    static char buf[16384];
+    char want[300], line[400], path[600];
+    DIR *d = opendir(dbdir);
+    struct dirent *e;
+    int found = 0;
+    if (!d) return 0;
+    snprintf(want, sizeof(want), "usr/share/help/%s", name);
+    while (!found && (e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        FILE *f;
+        if (n < 6 || strcmp(e->d_name + n - 5, ".list") != 0) continue;
+        snprintf(path, sizeof(path), "%s/%s", dbdir, e->d_name);
+        if (!(f = fopen(path, "r"))) continue;
+        while (!found && fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            if (!strcmp(line, want)) found = 1;
+        }
+        fclose(f);
+    }
+    closedir(d);
+    return found;
+}
+
+/* OS-এর help পাতা গোনা: total, তার কয়টার বাংলা আছে (bn), আর কয়টা প্যাকেজের বলে বাদ (pkg) */
+static void help_bn_count(const char *dbdir, int *total, int *bn, int *pkg, int verbose)
+{
     char path[300];
-    int total = 0, bn = 0, ok;
     DIR *d = opendir("/usr/share/help");
     struct dirent *e;
-    char *a_smp[] = { "/bin/rozhelp", "-b", "smp", NULL };
-    char *e_term[] = { "PATH=/bin", "HOME=/tmp/langtest4", "TERM=rozos", NULL };
-
+    *total = *bn = *pkg = 0;
     while (d && (e = readdir(d)) != NULL) {
         size_t n = strlen(e->d_name);
         struct stat st;
         if (n < 5 || strcmp(e->d_name + n - 4, ".txt") != 0) continue;
-        total++;
+        if (help_page_from_pkg(dbdir, e->d_name)) { (*pkg)++; continue; }   /* ধাপ ৪০ধ */
+        (*total)++;
         snprintf(path, sizeof(path), "/usr/share/help/bn/%s", e->d_name);
-        if (stat(path, &st) == 0 && st.st_size > 0) bn++;
-        else printf("  no Bangla page for %s\n", e->d_name);
+        if (stat(path, &st) == 0 && st.st_size > 0) (*bn)++;
+        else if (verbose) printf("  no Bangla page for %s\n", e->d_name);
     }
     if (d) closedir(d);
+}
+
+/* ধাপ ৪০ত: kernel আর বাকি পাতা - এখন প্রতিটা English পাতার বাংলা আছে */
+static void test_phase40p_help_bn(void)
+{
+    static char buf[16384];
+    int total = 0, bn = 0, pkg = 0, ok, t2, b2, p2, fd;
+    char *a_smp[] = { "/bin/rozhelp", "-b", "smp", NULL };
+    char *e_term[] = { "PATH=/bin", "HOME=/tmp/langtest4", "TERM=rozos", NULL };
+
+    help_bn_count("/var/lib/rozpkg/installed", &total, &bn, &pkg, 1);
+    if (pkg) printf("  (%d help page(s) of installed packages not counted)\n", pkg);
     check(total >= 147 && bn == total, "help -b: every help page has a Bangla page");
+
+    /* ধাপ ৪০ধ: প্যাকেজের পাতা সত্যিই বাদ যায় — নকল তালিকা /tmp-এ (আসল rozpkg তালিকায় হাত দেওয়া হয় না) */
+    mkdir("/tmp/pkgdb-test", 0755);
+    fd = open("/tmp/pkgdb-test/zz-systest.list", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { (void)!write(fd, "usr/share/help/\nusr/share/help/zz-pkgpage.txt\n", 46); close(fd); }
+    ok = fd >= 0;
+    fd = open("/usr/share/help/zz-pkgpage.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { (void)!write(fd, "# zz-pkgpage\nOnly English here.\n", 32); close(fd); }
+    ok = ok && fd >= 0;
+    help_bn_count("/tmp/pkgdb-test", &t2, &b2, &p2, 0);
+    ok = ok && p2 == 1 && t2 == b2;                      /* প্যাকেজের পাতা বাদ, বাকি সব বাংলা */
+    help_bn_count("/tmp/pkgdb-none", &t2, &b2, &p2, 0);
+    ok = ok && p2 == 0 && t2 == b2 + 1;                  /* তালিকা ছাড়া সেটা OS-এর পাতা — বাংলা নেই */
+    unlink("/usr/share/help/zz-pkgpage.txt");
+    unlink("/tmp/pkgdb-test/zz-systest.list");
+    rmdir("/tmp/pkgdb-test");
+    check(ok, "help -b: help pages of rozpkg packages are not counted");
     mkdir("/tmp/langtest4", 0755);
     ok = run_capture_env(a_smp, e_term, buf, sizeof(buf)) == 0 &&
          strstr(buf, "smptest [threads] [work]") && strstr(buf, "এখন যা চলে (What works now") &&
          !strstr(buf, "এই পাতার বাংলা এখনো নেই");
     check(ok, "help -b smp: the longest page in Bangla");
     rmdir("/tmp/langtest4");
+}
+
+/* ধাপ ৪০ধ: ১০২৪-এর বেশি atexit/__cxa_atexit — আর ব্যর্থ হয় না, আর সব ঠিক উল্টো ক্রমে চলে */
+int __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
+#define AX_N 3000
+static int ax_next = AX_N - 1, ax_bad, ax_fd = -1;
+static void ax_handler(void *arg)
+{
+    long i = (long)arg;
+    if (i != ax_next) ax_bad = 1;
+    ax_next--;
+    if (i == 0) (void)!write(ax_fd, ax_bad || ax_next != -1 ? "bad" : "ok!", 3);   /* প্রথম বসানোটা চলে সবার শেষে */
+}
+static void test_phase40s_atexit(void)
+{
+    int p[2], st = -1, ok = 0;
+    char r[4] = "";
+    pid_t c;
+    if (pipe(p) < 0) { check(0, "atexit: more than 1024 handlers"); return; }
+    fflush(stdout);
+    c = fork();
+    if (c == 0) {
+        long i;
+        close(p[0]);
+        ax_fd = p[1];
+        for (i = 0; i < AX_N; i++)
+            if (__cxa_atexit(ax_handler, (void *)i, NULL) != 0) _exit(2);
+        exit(0);
+    }
+    close(p[1]);
+    if (c > 0) {
+        ok = read(p[0], r, 3) == 3 && !memcmp(r, "ok!", 3);
+        ok = waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0 && ok;
+    }
+    close(p[0]);
+    check(ok, "atexit: more than 1024 handlers (3000), all run in reverse order");
+}
+
+/* ধাপ ৪০ধ: rozsh-এ `NAME=মান কমান্ড` — শুধু ওই কমান্ডে, pipe-এও; পরে আগের মান (না থাকলে নেই) */
+static void test_phase40s_rozsh(void)
+{
+    char out[512];
+    int st = -1;
+    char *a[] = { "/bin/rozsh", "-c",
+        "unset ZZ40S; ZZ40S=one /bin/printenv ZZ40S; echo \"[$ZZ40S]\"; ZZ40S=two /bin/printenv ZZ40S | /bin/cat; "
+        "export ZZ40S=keep; ZZ40S=tmp A40S=b /bin/printenv ZZ40S A40S; echo \"[$ZZ40S][$A40S]\"", NULL };
+    int ok = run_capture(a, out, sizeof(out), &st) == 0 && WIFEXITED(st) &&
+             !strcmp(out, "one\n[]\ntwo\ntmp\nb\n[keep][]\n");
+    if (!ok) printf("  got: %s\n", out);
+    check(ok, "rozsh: NAME=value command sets NAME for that command only (also in a pipe)");
 }
 
 static void test_phase40j_fopen_threads(void);
@@ -5191,6 +5293,8 @@ static void test_phase38s(void)
     test_phase40q_unix();
     test_phase40q_fcache();
     test_phase40r_memory();                      /* ধাপ ৪০দ */
+    test_phase40s_atexit();                      /* ধাপ ৪০ধ */
+    test_phase40s_rozsh();
     test_phase40n_help_bn();                     /* ধাপ ৪০ঢ */
     test_phase40o_help_bn();                     /* ধাপ ৪০ণ */
     test_phase40p_help_bn();                     /* ধাপ ৪০ত */

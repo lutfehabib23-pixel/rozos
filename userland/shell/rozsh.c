@@ -888,6 +888,68 @@ static int builtin_wait(int argc, char **argv)
 
 /* ---------- চালানো ---------- */
 
+/* ধাপ ৪০ধ: `NAME=মান কমান্ড` — শুধু ওই কমান্ডের পরিবেশে (sh-এর মতো)। argv-এর শুরুর NAME=মান শব্দগুলো
+ * সরিয়ে আলাদা রাখে; পরে কোনো কমান্ড না থাকলে (একা `X=1`) কিছুই ছোঁয় না — আগের মতো। */
+#define ASSIGN_MAX 16
+struct envsave {
+    int n;
+    char *word[ASSIGN_MAX];           /* "NAME=মান" (argv থেকে সরানো; free করতে হয়) */
+    char *old[ASSIGN_MAX];            /* আগের মান (strdup), বা NULL = ছিল না */
+};
+
+static int is_assignment(const char *w)
+{
+    const char *q = w;
+    if (!((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || *q == '_')) return 0;
+    for (q++; *q && *q != '='; q++)
+        if (!((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') || *q == '_')) return 0;
+    return *q == '=';
+}
+
+static void take_assignments(struct command *cmd, struct envsave *es)
+{
+    int k = 0, i;
+    es->n = 0;
+    while (k < cmd->argc && k < ASSIGN_MAX && is_assignment(cmd->argv[k])) k++;
+    if (k == 0 || k == cmd->argc) return;     /* কোনোটা নয়, বা পরে কমান্ড নেই */
+    for (i = 0; i < k; i++) { es->word[i] = cmd->argv[i]; es->old[i] = NULL; }
+    for (i = 0; i + k <= cmd->argc; i++) cmd->argv[i] = cmd->argv[i + k];   /* শেষের NULL-সহ */
+    cmd->argc -= k;
+    es->n = k;
+}
+
+/* বসানো; save = 1 হলে আগের মান রাখা (সামনের কমান্ড — পরে env_pop) */
+static void env_push(struct envsave *es, int save)
+{
+    int i;
+    for (i = 0; i < es->n; i++) {
+        char *eq = strchr(es->word[i], '=');
+        *eq = '\0';
+        if (save) {
+            const char *v = getenv(es->word[i]);
+            es->old[i] = v ? strdup(v) : NULL;
+        }
+        setenv(es->word[i], eq + 1, 1);
+        *eq = '=';
+    }
+}
+
+static void env_pop(struct envsave *es)
+{
+    int i;
+    for (i = es->n - 1; i >= 0; i--) {         /* উল্টো ক্রমে: একই নাম দুবার থাকলেও আসলটা ফেরে */
+        char *eq = strchr(es->word[i], '=');
+        *eq = '\0';
+        if (es->old[i]) setenv(es->word[i], es->old[i], 1);
+        else unsetenv(es->word[i]);
+        *eq = '=';
+        free(es->old[i]);
+        free(es->word[i]);
+    }
+    es->n = 0;
+}
+
+
 static int run_external(struct command *cmd)
 {
     int status;
@@ -964,6 +1026,11 @@ static int run_pipeline(struct command *cmds, int n, int bg)
             if (fds[1] >= 0) { dup2(fds[1], 1); close(fds[1]); close(fds[0]); }
             if (apply_redirects(&cmds[i], NULL) < 0) _exit(1);
             if (cmds[i].argc == 0) _exit(0);
+            {                                    /* ধাপ ৪০ধ: `NAME=মান কমান্ড` — এই সন্তানেই */
+                struct envsave es;
+                take_assignments(&cmds[i], &es);
+                env_push(&es, 0);
+            }
             r = run_builtin(cmds[i].argc, cmds[i].argv);
             if (r >= 0) {
                 fflush(stdout);
@@ -1013,6 +1080,7 @@ static void run_line(const char *line)
     int skip = 0;                 /* ধাপ ১৩: && / || — পরের অংশ বাদ */
     while (*p) {
         struct command cmd;
+        struct envsave es;                       /* ধাপ ৪০ধ */
         if (parse_command(&p, &cmd) < 0) {
             last_status = 2;
             return;
@@ -1063,6 +1131,8 @@ static void run_line(const char *line)
             free_command(&cmd);
             continue;
         }
+        take_assignments(&cmd, &es);             /* ধাপ ৪০ধ: `NAME=মান কমান্ড` — কমান্ড শেষে আগের মান ফেরে */
+        env_push(&es, 1);
         if (cmd.argc > 1 && !strcmp(cmd.argv[0], "time")) {
             /* time cmd args...: কমান্ড চালিয়ে সময় দেখানো */
             long t0 = rozos_now_ms(), dt;
@@ -1084,6 +1154,7 @@ static void run_line(const char *line)
             }
             dt = rozos_now_ms() - t0;
             fprintf(stderr, "real %ld.%03lds\n", dt / 1000, dt % 1000);
+            env_pop(&es);
             free_command(&cmd);
             continue;
         }
@@ -1106,6 +1177,7 @@ static void run_line(const char *line)
             last_status = apply_redirects(&cmd, save) < 0;
             restore_fds(save);
         }
+        env_pop(&es);
         free_command(&cmd);
         skip = (cmd.sep == SEP_AND && last_status != 0) || (cmd.sep == SEP_OR && last_status == 0);
         /* set -e: && / ||-এর বাঁ দিকের ব্যর্থতায় থামে না (sh-এর মতো) */

@@ -5,6 +5,8 @@
   `$$`                  শেলের process id
   `~`                   একটা শব্দের শুরুতে $HOME (/home)
 বসান `export NAME=value` দিয়ে, সরান `unset NAME` দিয়ে।
+শুধু একটা কমান্ডের জন্য (ধাপ 40s): `NAME=value command`, যেমন
+`BROWSER_SANDBOX=off browser example.com` - পরে NAME আগের মতোই থাকে।
 
 চালুর সময়ের চলক: PATH=/bin, HOME=/home, TERM=rozos, USER=root, SHELL=/bin/rozsh,
 EDITOR=edit (~/.rozshrc থেকে)। প্রোগ্রামগুলো শুরুর সময় পরিবেশের একটা কপি পায়; C-তে
@@ -19,4 +21,4 @@ EDITOR=edit (~/.rozshrc থেকে)। প্রোগ্রামগুলো
 == exit code (Exit codes) ==
 0 মানে সফল। 127 = কমান্ড পাওয়া যায়নি, 126 = চালানো যায়নি, 128+N = signal N মেরে ফেলেছে
 (139 = segmentation fault)। [[processes]] দেখুন।
-#en-sha a68d78b2262a27d4cc1dac981227c5ce2b25bfcdc638e71dad1d131aa5a8842d
+#en-sha 484916da44869b43b5d32c11e6a09d4bd3350c783e6d170bb103b1f6d2776aa7
