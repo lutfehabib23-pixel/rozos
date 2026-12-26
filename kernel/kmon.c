@@ -1136,7 +1136,7 @@ static void run_command(int argc, char **argv)
         kprintf("%s\n", on ? "js0 is now a test gamepad (axes move, button 1 blinks, hat up/centre) - `joytest off` removes it"
                            : "test gamepad removed");
     } else if (!strcmp(cmd, "fw")) {            /* ধাপ ৩৯ঠ */
-        static char fwb[4096];
+        static char fwb[8192];                    /* ধাপ ৪০প: প্রোগ্রামের নিয়মও */
         fw_format(fwb, sizeof(fwb));
         kprintf("%s", fwb);
     } else if (!strcmp(cmd, "usbstat")) {

@@ -4533,6 +4533,152 @@ static void test_phase39l_fw(void)
           "firewall: the firewall command and `help firewall` are installed");
 }
 
+/* ধাপ ৪০প: ফায়ারওয়ালের প্রোগ্রাম-নিয়ম (app PATH out/in) — কার্নেলে লিখে, conf ছোঁয়া হয় না */
+static void test_phase40u_fwapp(void)
+{
+    static char b[8192];
+    char out[512];
+    int st = -1, was_on;
+    char *const hg[] = { "/bin/http-get", "-q", "http://8.8.8.8:9/", NULL };
+    char *const hg_lo[] = { "/bin/http-get", "-q", "http://127.0.0.1:9/", NULL };
+    char *const pg[] = { "/bin/ping", "-c", "1", "8.8.8.8", NULL };
+    char *const fwapp[] = { "/bin/firewall", "app", NULL };
+    char *const fwchk[] = { "/bin/firewall", "check", "out", "http-get", "tcp", "80", "8.8.8.8", NULL };
+    if (fw_read(b, sizeof(b)) < 0) { check(0, "firewall (programs): /dev/firewall is there"); return; }
+    was_on = strstr(b, "firewall: on") != NULL;
+    if (strstr(b, "app /bin/http-get ") || strstr(b, "app /bin/ping ")) {   /* নিজের নিয়ম আছে — ছোঁয়া নয় */
+        printf("systest:   (skipped: you have your own firewall rule for http-get or ping)\n");
+        return;
+    }
+    fw_write("on\n");
+    check(fw_write("app /bin/http-get out deny\napp /bin/ping out deny\napp /tmp/zz-fwapp in allow\napp /tmp/zz-fwlan in lan\n"
+                   "app /tmp/zz-fwdeny in deny\nallow tcp 40997\n") > 0 &&
+          fw_read(b, sizeof(b)) > 0 && strstr(b, "app /bin/http-get out deny in default blocked 0 0") &&
+          strstr(b, "app /tmp/zz-fwlan out default in lan"), "firewall (programs): app rules are added and listed");
+    check(fw_check("out /bin/http-get tcp 80 8.8.8.8", "blocked") && fw_check("out /bin/http-get udp 443 2001:db8::1", "blocked") &&
+          fw_check("out /bin/rozpkg tcp 80 8.8.8.8", "allowed"),
+          "firewall (programs): a blocked program cannot go out, other programs can");
+    check(fw_check("out /bin/http-get tcp 80 127.0.0.1", "allowed") && fw_check("out /bin/http-get udp 53 8.8.8.8", "allowed"),
+          "firewall (programs): loopback and DNS always work, even for a blocked program");
+    check(fw_check("in /tmp/zz-fwapp tcp 40996 8.8.8.8", "allowed") && fw_check("in /tmp/zz-fwlan udp 40996 192.168.1.9", "allowed") &&
+          fw_check("in /tmp/zz-fwlan udp 40996 8.8.8.8", "blocked") && fw_check("in /tmp/zz-fwdeny tcp 40997 8.8.8.8", "blocked") &&
+          fw_check("in /tmp/zz-other tcp 40997 8.8.8.8", "allowed"),
+          "firewall (programs): in allow / lan / deny come before the port rules");
+    run_capture(hg, out, sizeof(out), &st);
+    check(WIFEXITED(st) && WEXITSTATUS(st) != 0 && strstr(out, "ermission denied"),
+          "firewall (programs): a blocked program's connect() fails at once with EACCES");
+    run_capture(hg_lo, out, sizeof(out), &st);
+    check(!strstr(out, "ermission denied"), "firewall (programs): the blocked program still reaches 127.0.0.1");
+    run_capture(pg, out, sizeof(out), &st);
+    fw_read(b, sizeof(b));
+    check(strstr(b, "app /bin/http-get out deny in default blocked 1 0") && strstr(b, "app /bin/ping out deny in default blocked 1 0") &&
+          strstr(b, "http-get going out: tcp 8.8.8.8:9") && strstr(b, "ping going out: ping 8.8.8.8"),
+          "firewall (programs): blocked sends (TCP and ping) are counted and listed under recent");
+    check(fw_write("app http-get out deny\n") < 0 && fw_write("app /bin/x out maybe\n") < 0 && fw_write("app /bin/x\n") < 0,
+          "firewall (programs): wrong app lines are refused (EINVAL)");
+    run_capture(fwapp, out, sizeof(out), &st);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && strstr(out, "/bin/http-get") && strstr(out, "blocked: 1 out"),
+          "firewall (programs): `firewall app` lists the program rules");
+    run_capture(fwchk, out, sizeof(out), &st);
+    check(strstr(out, "out tcp 80 8.8.8.8 blocked") != NULL, "firewall (programs): `firewall check out NAME ...` finds the program in PATH");
+    fw_write("app /bin/http-get remove\napp /bin/ping out default\napp /tmp/zz-fwapp remove\napp /tmp/zz-fwlan in default\n"
+             "app /tmp/zz-fwdeny remove\ndeny tcp 40997\n");
+    fw_write(was_on ? "on\n" : "off\n");
+    fw_read(b, sizeof(b));
+    check(!strstr(b, "zz-fw") && !strstr(b, "app /bin/http-get ") && !strstr(b, "app /bin/ping ") && !strstr(b, "40997"),
+          "firewall (programs): remove / default take the rules away again");
+}
+
+/* ধাপ ৪০ব: "অনুমতি দেবেন?" — একটা সন্তান fwask-এর ভান করে /dev/firewall-ask পড়ে উত্তর দেয় */
+static int ask_read(char *b, size_t n)
+{
+    int fd = open("/dev/firewall-ask", O_RDONLY), r, k = 0;
+    if (fd < 0) return -1;
+    while ((r = (int)read(fd, b + k, n - 1 - (size_t)k)) > 0) k += r;
+    close(fd);
+    b[k] = 0;
+    return k;
+}
+
+static void ask_answer(const char *b, const char *what, const char *ans)
+{
+    const char *p = strstr(b, what), *l;
+    char line[64];
+    int fd;
+    if (!p) return;
+    for (l = p; l > b && l[-1] != '\n'; l--) { }
+    snprintf(line, sizeof(line), "answer %u %s\n", (unsigned)strtoul(l, NULL, 10), ans);
+    fd = open("/dev/firewall-ask", O_WRONLY);
+    if (fd >= 0) { if (write(fd, line, strlen(line)) < 0) { } close(fd); }
+}
+
+static void test_phase40v_fwask(void)
+{
+    static char b[8192];
+    char out[512];
+    int st = -1, was_on, i, ok, ask_in_was;
+    pid_t asker;
+    uint64_t t0;
+    char *const hg[] = { "/bin/http-get", "-q", "http://8.8.8.8:9/", NULL };
+    char *const pg[] = { "/bin/ping", "-c", "1", "8.8.8.8", NULL };
+    if (fw_read(b, sizeof(b)) < 0 || ask_read(out, sizeof(out)) < 0) { check(0, "firewall questions: /dev/firewall-ask is there"); return; }
+    check(strstr(b, "ask: in ") != NULL, "firewall questions: the status shows ask in/out");
+    was_on = strstr(b, "firewall: on") != NULL;
+    ask_in_was = strstr(b, "ask: in off") == NULL;
+    if (strstr(b, "app /bin/http-get ") || strstr(b, "app /bin/ping ") || strstr(b, "ask: in on out on")) {
+        printf("systest:   (skipped: you have your own rules for http-get/ping, or ask out is on)\n");
+        return;
+    }
+    fw_write("on\nask out on\nask in on\n");
+    /* ভেতরে আসা: আটকানো হলে জিজ্ঞাসা সারিতে ওঠে (fwask আছে ধরে নিতে আগে একবার পড়া) */
+    ask_read(out, sizeof(out));
+    fw_check("ask-in /tmp/zz-fwin tcp 40995 8.8.8.8", "posted");
+    ask_read(b, sizeof(b));
+    check(strstr(b, " in /tmp/zz-fwin tcp 8.8.8.8 40995") != NULL, "firewall questions: a blocked visitor to a program without a rule is asked about");
+    ask_answer(b, " in /tmp/zz-fwin ", "deny");
+    ask_read(b, sizeof(b));
+    check(!strstr(b, "/tmp/zz-fwin"), "firewall questions: an answer takes the question away");
+    fflush(stdout);
+    asker = fork();
+    if (asker == 0) {                            /* ভান করা fwask: http-get = না, ping = হ্যাঁ */
+        static char a[8192];
+        uint64_t s0 = rozos_now_ms();
+        while (rozos_now_ms() - s0 < 20000) {
+            if (ask_read(a, sizeof(a)) > 0) {
+                ask_answer(a, " out /bin/http-get ", "deny");
+                ask_answer(a, " out /bin/ping ", "allow");
+            }
+            usleep(100000);
+        }
+        _exit(0);
+    }
+    usleep(300000);
+    t0 = rozos_now_ms();
+    run_capture(hg, out, sizeof(out), &st);
+    check(strstr(out, "ermission denied") != NULL && rozos_now_ms() - t0 < 10000,
+          "firewall questions: \"no\" (or closing the window) blocks a program's first connection");
+    t0 = rozos_now_ms();
+    run_capture(hg, out, sizeof(out), &st);
+    check(strstr(out, "ermission denied") != NULL && rozos_now_ms() - t0 < 2000,
+          "firewall questions: after \"no\" the program is not asked about again for a minute");
+    run_capture(pg, out, sizeof(out), &st);
+    check(!strstr(out, "ermission denied"), "firewall questions: \"yes\" lets the program go out");
+    kill(asker, SIGKILL);
+    waitpid(asker, &st, 0);
+    fw_write("app /bin/ping out allow temp\n");
+    fw_read(b, sizeof(b));
+    ok = strstr(b, "app /bin/ping out allow in default blocked 0 0 temp") != NULL;
+    check(ok, "firewall questions: a rule \"until the PC restarts\" is marked temp");
+    fw_write("app /bin/ping remove\nask out off\n");
+    fw_write(ask_in_was ? "ask in on\n" : "ask in off\n");
+    fw_write(was_on ? "on\n" : "off\n");
+    for (i = 0; i < 3; i++) { ask_read(b, sizeof(b)); if (!b[0]) break; usleep(200000); }
+    fw_read(b, sizeof(b));
+    check(!strstr(b, "app /bin/ping ") && strstr(b, ask_in_was ? "ask: in on out off" : "ask: in off out off") != NULL &&
+          access("/bin/fwask", X_OK) == 0 && access("/usr/share/autostart/fwask.app", R_OK) == 0,
+          "firewall questions: fwask and its autostart file are installed; settings restored");
+}
+
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
@@ -5424,6 +5570,8 @@ static void test_phase38s(void)
     test_phase39i_aslr();                        /* ধাপ ৩৯ঝ: ASLR + stack protector */
     test_phase39k_ssp();                         /* ধাপ ৩৯ট: প্রোগ্রামের stack protector */
     test_phase39l_fw();                          /* ধাপ ৩৯ঠ: ফায়ারওয়াল */
+    test_phase40u_fwapp();                       /* ধাপ ৪০প: প্রোগ্রামের নিয়ম */
+    test_phase40v_fwask();                       /* ধাপ ৪০ব: "অনুমতি দেবেন?" */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

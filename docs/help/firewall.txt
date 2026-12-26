@@ -2,7 +2,8 @@
 
 rozOS blocks NEW connections that come from outside. What you start
 yourself (web pages, rozpkg, updates, DNS, the time server) and the
-answers to it work as before. Nothing going out is blocked.
+answers to it work as before. Nothing going out is blocked, unless
+you block a program (see Programs below).
 
 == What the default rules do ==
   TCP  a program listening on a port cannot be reached from outside
@@ -30,6 +31,46 @@ Every change is saved in /etc/firewall.conf and comes back after a
 restart (init loads it at boot). Without that file the default rules
 are used. Settings > Firewall does the same with icons ([[settings]]).
 
+== Programs (0.40.23) ==
+Rules can also name a program (by its full path; a bare name is looked
+up in PATH). Going out is allowed for every program unless you block it.
+  `firewall block browser`           this program may not go out
+  `firewall unblock browser`         ... it may again
+  `firewall app /usr/bin/rozdroplet in allow`   anyone may reach the ports
+                                     it listens on (no port rule needed)
+  `firewall app NAME in lan`         ... only from the local network
+  `firewall app NAME in deny`        nothing from outside, even on an
+                                     allowed port (its own answers come in)
+  `firewall app NAME remove`         forget the rules for this program
+  `firewall app`                     the program rules, with counts
+  `firewall check out NAME tcp 443 8.8.8.8`   would this program get out?
+A blocked program gets "permission denied" (EACCES) at once when it
+connects or sends; dmesg shows e.g.
+  [fw] blocked /usr/bin/NAME going out: tcp 8.8.8.8:443
+Loopback, its own addresses and DNS (port 53) always work. The rule
+belongs to the program file: a program it starts is checked by its own
+path. Everything runs as root, so a program could change the rules
+itself - this keeps honest programs in check, it is not a sandbox.
+Settings > Firewall > Programs: the lock icon blocks or lets a program
+out, the bin icon removes its rules, + adds one.
+
+== "Allow this program?" (0.40.24) ==
+fwask starts with the desktop and shows a window when the firewall has a
+question (Settings > Startup apps: "Firewall questions" turns it off).
+  Coming in (on by default): someone from outside tries to reach a port
+       a program without a rule listens on. It is blocked, and you are
+       asked: Allow from anywhere / from the local network only / Block.
+       The other side tries again and then gets in (or not).
+  Going out (off by default, `firewall ask out on`): a program without a
+       rule connects or sends for the first time. It waits (30 seconds
+       at most) for: Allow - always / Allow until the PC restarts /
+       Block - always. No answer or closing the window blocks it this
+       time, and it is not asked about again for a minute.
+  `firewall ask in on|off`  /  `firewall ask out on|off`
+"Until the PC restarts" rules are marked (until restart) in
+`firewall app` and are not saved. Without the desktop (text mode, or
+fwask turned off) nobody is asked and nothing extra is blocked.
+
 == When something is blocked ==
 dmesg shows at most one line a second, e.g.
   [fw] blocked tcp 192.168.1.20:51514 -> :8080 (+3 more)
@@ -39,7 +80,12 @@ firewall stays off until you run `firewall on`.
 
 == For developers ==
 The kernel part is kernel/net/firewall.c; /dev/firewall takes one
-command per line (on, off, reset, clear, allow, deny, ping, check) and
+command per line (on, off, reset, clear, allow, deny, ping, check, app, ask) and
 reading it gives the status text. lwIP hooks: IPv4/IPv6 input (ping
 only), the TCP listen hook, and two marked places in lwIP's udp.c.
+Program rules: kernel/net/socket.c keeps the program's path
+(process->exe) in each socket and asks rozos_fw_out() before a TCP
+connect and every UDP/ping send. Questions: /dev/firewall-ask lists
+the open ones ("ID out|in PATH PROTO ADDR PORT") and takes "answer ID
+allow|deny"; userland/gfx/fwask.c reads it.
 See also [[network]], [[sockets]], [[kmon]].

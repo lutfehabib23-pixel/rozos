@@ -886,7 +886,7 @@ static void page_disks(ui_ctx *u, int x, int y, int w, int h)
 /* ================= Network ================= */
 
 /* ধাপ ৩৯ঠ: ফায়ারওয়াল — /dev/firewall থেকে পড়া (সেকেন্ডে একবার); বদল `firewall` প্রোগ্রাম দিয়ে (conf-এ লেখে) */
-static char fw_text[4096];
+static char fw_text[8192];                  /* ধাপ ৪০প: ৪০৯৬ → ৮১৯২ (প্রোগ্রামের নিয়ম) */
 static time_t fw_read_at;
 
 static void fw_refresh(int now)
@@ -929,13 +929,15 @@ static int fw_section(ui_ctx *u, int x, int y, int w)
     }
     yy += 34;
     {
-        unsigned long long bt = 0, bu = 0, bp = 0;
+        unsigned long long bt = 0, bu = 0, bp = 0, bo = 0;
         char pg[8] = "?";
         p = strstr(fw_text, "ping: ");
         if (p) sscanf(p, "ping: %7s", pg);
         p = strstr(fw_text, "blocked: ");
         if (p) sscanf(p, "blocked: tcp %llu udp %llu ping %llu", &bt, &bu, &bp);
-        snprintf(t, sizeof(t), "answer ping: %s   -   blocked so far: tcp %llu, udp %llu, ping %llu", pg, bt, bu, bp);
+        p = strstr(fw_text, "blocked-out: ");    /* ধাপ ৪০প */
+        if (p) sscanf(p, "blocked-out: %llu", &bo);
+        snprintf(t, sizeof(t), "answer ping: %s   -   blocked so far: tcp %llu, udp %llu, ping %llu, going out %llu", pg, bt, bu, bp, bo);
         ui_label(u->s, x + 16, yy, t, T->text_dim);
         yy += 24;
     }
@@ -1026,6 +1028,90 @@ static void page_network(ui_ctx *u, int x, int y, int w, int h)
     if (!any) ui_label(u->s, x, yy, "No network card found.", T->text);
 }
 
+/* ধাপ ৪০প: প্রোগ্রামের নিয়ম — প্রতি সারিতে তালা আইকন (ক্লিকে বাইরে যাওয়া আটকানো/ছাড়া), মোছার আইকন; + দিয়ে নতুন */
+static int fw_apps_section(ui_ctx *u, int x, int y, int w)
+{
+    const struct ui_theme *T = ui_theme_get();
+    char t[260], l[260];
+    const char *p;
+    int yy = y, iw = w - 20 < 560 ? w - 20 : 560;
+    ui_label(u->s, x, yy, "Programs:", T->text);
+    yy += 24;
+    for (p = fw_text; (p = strstr(p, "\napp ")) != NULL; ) {
+        char pth[160] = "", o[16] = "", in[16] = "";
+        const char *nm;
+        unsigned long long bo = 0, bi = 0;
+        size_t n = strcspn(p + 1, "\n");
+        int blocked;
+        snprintf(l, sizeof(l), "%.*s", (int)(n < sizeof(l) - 1 ? n : sizeof(l) - 1), p + 1);
+        p += 1 + n;
+        if (sscanf(l, "app %159s out %15s in %15s blocked %llu %llu", pth, o, in, &bo, &bi) < 3) continue;
+        nm = strrchr(pth, '/');
+        nm = nm && nm[1] ? nm + 1 : pth;
+        blocked = !strcmp(o, "deny");
+        if (ui_hover(u, x + 16, yy, 28, 26)) gfx_fill_round_rect(u->s, x + 16, yy, 28, 26, 5, T->face_hover);
+        ug_glyph(u->s, blocked ? UG_LOCK : UG_UNLOCK, x + 21, yy + 4, 18, blocked ? T->accent : T->text_dim);
+        if (ui_hover(u, x + 48, yy, 28, 26)) gfx_fill_round_rect(u->s, x + 48, yy, 28, 26, 5, T->face_hover);
+        ug_glyph(u->s, UG_DELETE, x + 53, yy + 4, 18, T->text_dim);
+        snprintf(t, sizeof(t), "%s - going out: %s, coming in: %s", nm, blocked ? "blocked" : o,
+                 !strcmp(in, "lan") ? "local network" : in);
+        ui_label(u->s, x + 84, yy + 5, t, T->text);
+        snprintf(t, sizeof(t), "%s   (blocked %llu out, %llu in)", pth, bo, bi);
+        ui_label(u->s, x + 84, yy + 25, t, T->text_dim);
+        if (ui_clicked(u, x + 16, yy, 28, 26)) {
+            char q[220];
+            snprintf(q, sizeof(q), blocked ? "Let %s go out to the network again?" : "Block %s from going out to the network?", nm);
+            if (ui_msgbox("Firewall", q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) fw_run(blocked ? "unblock" : "block", pth, NULL, NULL);
+            fw_text[0] = 0;
+            break;
+        }
+        if (ui_clicked(u, x + 48, yy, 28, 26)) {
+            char q[220];
+            snprintf(q, sizeof(q), "Remove the rules for %s?", nm);
+            if (ui_msgbox("Firewall", q, UI_MB_YESNO | UI_MB_QUESTION) == UI_YES) fw_run("app", pth, "remove", NULL);
+            fw_text[0] = 0;
+            break;
+        }
+        yy += 46;
+    }
+    if (ui_hover(u, x + 16, yy, 260, 26)) gfx_fill_round_rect(u->s, x + 16, yy, 260, 26, 5, T->face_hover);
+    ug_glyph(u->s, UG_ADD, x + 21, yy + 4, 18, T->accent);
+    ui_label(u->s, x + 52, yy + 5, "Block a program from going out...", T->text);
+    if (ui_clicked(u, x + 16, yy, 260, 26)) {
+        char in[160] = "/usr/bin/";
+        if (ui_inputbox("Firewall", "The program (its full path, or just its name):", in, sizeof(in)) && in[0])
+            fw_run("block", in, NULL, NULL);
+        fw_text[0] = 0;
+    }
+    (void)iw;
+    yy += 34;
+    {   /* ধাপ ৪০ব: "অনুমতি দেবেন?" জানালা — প্রশ্ন-আইকন (চালু হলে accent রঙে); ক্লিকে বদল */
+        char ai[8] = "on", ao[8] = "off";
+        int k;
+        p = strstr(fw_text, "ask: ");
+        if (p) sscanf(p, "ask: in %7s out %7s", ai, ao);
+        for (k = 0; k < 2 && p; k++) {
+            int on2 = !strcmp(k ? ao : ai, "on");
+            snprintf(t, sizeof(t), k ? "Ask when a program without a rule goes out for the first time: %s"
+                                     : "Ask when someone from outside wants to reach a program: %s", on2 ? "on" : "off");
+            if (ui_hover(u, x + 16, yy, iw, 26)) gfx_fill_round_rect(u->s, x + 16, yy, iw, 26, 5, T->face_hover);
+            ug_glyph(u->s, UG_HELP, x + 21, yy + 4, 18, on2 ? T->accent : T->text_dim);
+            ui_label(u->s, x + 52, yy + 5, t, T->text);
+            if (ui_clicked(u, x + 16, yy, iw, 26)) {
+                fw_run("ask", k ? "out" : "in", on2 ? "off" : "on", NULL);
+                fw_text[0] = 0;
+                break;
+            }
+            yy += 28;
+        }
+        if (p && strstr(p, "nobody asks") && strstr(p, "nobody asks") < strchr(p, '\n')) {
+            ui_label(u->s, x + 52, yy, "(the question window is not running - Settings > Startup apps: Firewall questions)", T->text_dim);
+            yy += 22;
+        }
+    }
+    return yy + 6;
+}
+
 /* ধাপ ৩৯ঠ: Settings → Firewall */
 static void page_firewall(ui_ctx *u, int x, int y, int w, int h)
 {
@@ -1036,7 +1122,8 @@ static void page_firewall(ui_ctx *u, int x, int y, int w, int h)
     (void)h;
     yy = fw_section(u, x, y + 4, w);
     if (!fw_text[0]) { ui_label(u->s, x, y + 4, "No firewall in this kernel (/dev/firewall is missing).", T->text); return; }
-    ui_label(u->s, x, yy, "Your own connections (web, updates, DNS) and their answers always work.", T->text_dim);
+    if (strstr(fw_text, "\napp ") || strstr(fw_text, "firewall: on")) yy = fw_apps_section(u, x, yy, w);   /* ধাপ ৪০প */
+    ui_label(u->s, x, yy, "Your own connections and their answers work, unless you block that program.", T->text_dim);
     yy += 22;
     ui_label(u->s, x, yy, "Last blocked:", T->text);
     yy += 22;

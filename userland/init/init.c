@@ -109,7 +109,7 @@ static void setup_clock(void)
  * ডিফল্টই থাকে। "boot" লাইন: cmdline-এ nofirewall থাকলে conf-এর "on" কার্নেল মানবে না। */
 static void setup_firewall(void)
 {
-    char b[2200];
+    static char b[9000];                     /* ধাপ ৪০প: ২২০০ → ৯০০০ (প্রোগ্রামের নিয়ম) */
     int fd, n, k;
     FILE *f = fopen("/etc/firewall.conf", "r");
     if (!f) return;

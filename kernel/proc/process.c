@@ -685,6 +685,7 @@ int proc_spawn(const char *path, const char *const *argv, int autoreap)
     }
     if (err == 0) {
         p->autoreap = autoreap;
+        strncpy(p->exe, path, PROC_EXE_MAX - 1);   /* ধাপ ৪০প */
         p->fdt = vfs_fdtable_create();
         err = p->fdt ? build_image(path, &ap, &p->space, &img, &rsp) : -ENOMEM;
     }
@@ -766,6 +767,7 @@ int64_t proc_fork(struct interrupt_frame *frame)
         spin_unlock_irqrestore(&parent->cwd_lock, fl);
     }
     child->pgid = parent->pgid;              /* ধাপ ১৪ */
+    memcpy(child->exe, parent->exe, sizeof(child->exe));   /* ধাপ ৪০প: একই প্রোগ্রাম */
     child->nice = parent->nice;              /* ধাপ ৩৭প: অগ্রাধিকার সন্তানও পায় */
     child->nice_auto = parent->nice_auto;
     child->sid = parent->sid;
@@ -1000,6 +1002,8 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     p->brk_limit = img.brk_limit;
     memset(p->name, 0, sizeof(p->name));
     strncpy(p->name, base_name(path), PROC_NAME_MAX - 1);
+    memset(p->exe, 0, sizeof(p->exe));          /* ধাপ ৪০প: ফায়ারওয়াল (লম্বা পথ কাটা পড়ে) */
+    strncpy(p->exe, path, PROC_EXE_MAX - 1);
     proc_auto_nice(p);                       /* ধাপ ৩৭প */
     memset(sched_current()->name, 0, SCHED_NAME_MAX);
     strncpy(sched_current()->name, p->name, SCHED_NAME_MAX - 1);

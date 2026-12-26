@@ -18,6 +18,7 @@
 
 #define PROC_MAX            256     /* ধাপ ৩৬ভ: ৬৪ → ২৫৬ (procs[] শুধু পয়েন্টার — ২ KiB) */
 #define PROC_NAME_MAX       32
+#define PROC_EXE_MAX        128   /* ধাপ ৪০প: প্রোগ্রামের পুরো পথ (ফায়ারওয়ালের প্রোগ্রাম-নিয়ম) */
 
 #define USER_STACK_TOP      0x00007FFFFFFFF000ULL
 #define USER_STACK_INITIAL  (64ULL * 1024)
@@ -143,6 +144,8 @@ struct process {
     /* ---- ধাপ ৪০থ: seccomp (kernel/proc/seccomp.c) ---- */
     struct seccomp_filter *seccomp; /* NULL = সব syscall চলে; একবার বসলে আর যায় না (fork, execve-তেও থাকে) */
     int no_new_privs;
+    /* ---- ধাপ ৪০প: ফায়ারওয়াল — চলা প্রোগ্রামের পুরো পথ (execve-র পথ; fork-এ সন্তান পায়; কার্নেলের প্রসেসে "") ---- */
+    char exe[PROC_EXE_MAX];
 };
 int proc_prio_class(const struct process *p);   /* ধাপ ৩৭প: 0 উঁচু, 1 সাধারণ, 2 নিচু */
 /* ধাপ ৩৮ত: ptrace (ptrace.c) */

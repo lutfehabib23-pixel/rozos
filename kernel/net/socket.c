@@ -24,6 +24,7 @@
 #include <rozos/errno.h>
 #include <rozos/string.h>
 #include <rozos/spinlock.h>
+#include <rozos/proc.h>                  /* ধাপ ৪০প: socket কোন প্রোগ্রামের (ফায়ারওয়াল) */
 #include <arch/x86_64/cpu.h>
 
 #include "lwip/tcp.h"
@@ -81,7 +82,18 @@ struct sock {
     uint64_t rcvtimeo, sndtimeo;      /* মিলিসেকেন্ড, 0 = চিরকাল */
     int nonblock;
     int poll_out;                     /* ধাপ ৩৬ব: শেষ বার lock ধরে দেখা POLLOUT (lock না পেলে এটা) */
+    char fw_exe[PROC_EXE_MAX];        /* ধাপ ৪০প: যে প্রোগ্রাম socket বানিয়েছে (কার্নেলের হলে "") */
 };
+
+/* ধাপ ৪০প: ফায়ারওয়াল (firewall.c) — বাইরে যাওয়া: 0 = চলবে, -EACCES = এই প্রোগ্রামের নিষেধ */
+int rozos_fw_out(const char *exe, const ip_addr_t *dst, uint16_t dport, int proto);
+
+/* firewall.c: খোলা TCP/UDP pcb-এর arg (struct sock) থেকে প্রোগ্রামের পথ; NULL = জানা নেই */
+const char *sock_fw_exe(const void *arg)
+{
+    const struct sock *s = (const struct sock *)arg;
+    return s ? s->fw_exe : NULL;
+}
 
 static const struct vnode_ops sock_ops;
 
@@ -297,6 +309,7 @@ static err_t tcp_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
         return ERR_ABRT;
     }
     s->family = ls->family;                      /* ধাপ ৩৭থ */
+    memcpy(s->fw_exe, ls->fw_exe, sizeof(s->fw_exe));   /* ধাপ ৪০প */
     s->v6only = ls->v6only;
     s->state = SS_CONNECTED;
     s->bound = 1;
@@ -387,6 +400,10 @@ static int sock_create_l(int domain, int type, int protocol, struct vnode **out)
     }
     s->nonblock = nonblock;
     s->family = domain;
+    {                                            /* ধাপ ৪০প */
+        struct process *cp = proc_current();
+        if (cp) memcpy(s->fw_exe, cp->exe, sizeof(s->fw_exe));
+    }
     /* ধাপ ৩৭থ: AF_INET6-এর TCP/UDP pcb "ANY" ধরনের — IPv4 আর IPv6 দুটোই (Linux-এর ডিফল্ট dual-stack)।
      * AF_INET আগের মতোই tcp_new()/udp_new()/raw_new() (শুধু IPv4)। */
     if (type == SOCK_STREAM) {
@@ -571,6 +588,8 @@ static int sock_connect_l(struct sock *s, const struct sock_addr *sa)   /* ধ�
     if (s->state == SS_CONNECTED) return -EISCONN;
     if (s->state == SS_CONNECTING) return -EALREADY;
     if (s->state != SS_NEW || !s->pcb.tcp) return -EINVAL;
+    r = rozos_fw_out(s->fw_exe, &a, port, 1);   /* ধাপ ৪০প: এই প্রোগ্রামের বাইরে যাওয়া নিষেধ? */
+    if (r < 0) return r;
     s->err = 0;
     s->state = SS_CONNECTING;
     r = lwip_err(tcp_connect(s->pcb.tcp, &a, port, tcp_connected_cb));
@@ -709,6 +728,12 @@ static int64_t sock_send_l(struct sock *s, const void *buf, size_t len, int flag
             int r = addr_in(s, to, &a);
             if (r < 0) return r;
             if (s->family == AF_INET6 && ip_addr_isany(&a)) return -EINVAL;   /* :: -এ পাঠানো যায় না */
+        }
+        {                                        /* ধাপ ৪০প: ফায়ারওয়াল — প্রতি পাঠানোয় (নিয়ম না থাকলে সাথে সাথে ফেরে) */
+            const ip_addr_t *d = has_addr ? &a : s->type == SOCK_DGRAM ? &s->pcb.udp->remote_ip : &s->pcb.raw->remote_ip;
+            int r = rozos_fw_out(s->fw_exe, d, s->type == SOCK_DGRAM ? (has_addr ? port : s->pcb.udp->remote_port) : 0,
+                                 s->type == SOCK_DGRAM ? 2 : 3);
+            if (r < 0) return r;
         }
         pb = pbuf_alloc(s->type == SOCK_RAW ? PBUF_IP : PBUF_TRANSPORT, (u16_t)len, PBUF_RAM);
         if (!pb) return -ENOBUFS;
