@@ -75,10 +75,13 @@ static void update_range(struct shm_obj *o)
     }
 }
 
+static struct shm_obj *found_last;   /* ধাপ ৪১গ: find_page শেষবার যেটায় পেয়েছে */
+
 static void obj_free(struct shm_obj *o)
 {
     struct shm_obj **pp;
     size_t i;
+    if (found_last == o) found_last = NULL;
     for (pp = &objects; *pp; pp = &(*pp)->next) {
         if (*pp == o) {
             *pp = o->next;
@@ -246,8 +249,13 @@ static const struct vnode_ops shm_ops = {
  * ধাপ ৪০জ: আগের পাওয়ার পর থেকে খোঁজা শুরু — বড় বস্তু পরপর আনম্যাপে প্রতি পাতায় একবার দেখা (আগে O(পাতা²)) */
 static struct shm_obj *find_page(uint64_t phys, size_t *idx)
 {
-    struct shm_obj *o;
+    struct shm_obj *o = found_last;
     size_t i, k;
+    /* ধাপ ৪১গ: পরপর পাতায় একই বস্তুর পরেরটাই — আগে প্রতি পাতায় সেই বস্তুর আগের সব বস্তু পুরো খোঁজা হতো (বেশি ট্যাবে ধীর) */
+    if (o && o->hint < o->npages && o->pages[o->hint] == phys) {
+        *idx = o->hint++;
+        return o;
+    }
     for (o = objects; o; o = o->next) {
         if (phys < o->min_phys || phys > o->max_phys) continue;
         i = o->hint < o->npages ? o->hint : 0;
@@ -255,6 +263,7 @@ static struct shm_obj *find_page(uint64_t phys, size_t *idx)
             if (o->pages[i] == phys) {
                 o->hint = i + 1;
                 *idx = i;
+                found_last = o;
                 return o;
             }
             if (++i == o->npages) i = 0;

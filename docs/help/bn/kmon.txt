@@ -4,6 +4,10 @@ shell থেকে `kmon` দিয়ে চালু করুন; `exit` shel
 নিয়ে নেয়।)
 kmon একটা কার্নেল থ্রেড হিসেবে চলে; এর মধ্যে প্রোগ্রাম চলতে থাকে।
 
+টার্মিনাল-উইন্ডো থেকে (ধাপ 41c) কমান্ডটা সরাসরি দিন: `kmon locks`,
+`kmon locks > /tmp/l.txt`। যেসব কমান্ড শুধু দেখায় সেগুলোতে চলে: locks, ps,
+sound, usbstat, cpus, bootlog ...
+
 == কাজের কমান্ড (Useful commands) ==
   `help`            সবকিছুর তালিকা
   `ps`              process আর কার্নেল থ্রেড, CPU সময়, অবস্থা
@@ -56,4 +60,4 @@ gdtdump (ধাপ 36y) প্রতিটা core-এর GDT আর TSS-এর 
 (rsp0) আর "ok", বা boot থেকে আলাদা হওয়া ঘরগুলো ([[smp]])।
 ধাপ 14: kmon সরাসরি লেখার console-এর সাথে কথা বলে - [[desktop]]-এ আগে serial লাইন বা
 Start > Text mode ব্যবহার করুন।
-#en-sha 921d65da44020d66570f309387b081601ab252bfe1c5360809c784890a40515f
+#en-sha b7b0e083b840e91c0219e4e6eac625edb2e820b1be2c7a0872be3ea09f596b41

@@ -4,6 +4,10 @@ machine from the inside. Start it from the shell with `kmon`; `exit`
 returns to the shell. (It also takes over the console if [[init]] dies.)
 kmon runs as a kernel thread; programs keep running meanwhile.
 
+From a terminal window (phase 41c) give the command directly:
+`kmon locks`, `kmon locks > /tmp/l.txt`. This works for the commands
+that only show something: locks, ps, sound, usbstat, cpus, bootlog ...
+
 == Useful commands ==
   `help`            list everything
   `ps`              processes and kernel threads, CPU time, states

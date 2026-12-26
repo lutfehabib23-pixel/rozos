@@ -5197,6 +5197,66 @@ static void test_phase41b_wake(void)
     prctl(PR_ROZ_THREAD_NICE, pr);
 }
 
+/* ধাপ ৪১গ: fork আর প্রসেস শেষ পাতার কাজ BKL ছাড়া করে — নিজস্ব আর ভাগ করা পাতা মিশিয়ে, কয়েকজন একসাথে */
+#define C41_PRIV (32u << 20)
+#define C41_SH   (2u << 20)
+static void *c41_sleeper(void *a) { while (!*(volatile int *)a) usleep(2000); return NULL; }
+static int c41_round(unsigned char *priv, unsigned *sh, int kids)
+{
+    int i, st, ok = 1;
+    unsigned k;
+    pid_t pid[4];
+    for (i = 0; i < kids; i++) {
+        pid[i] = fork();
+        if (pid[i] == 0) {
+            for (k = 0; k < C41_PRIV; k += 4096) if (priv[k] != (unsigned char)(k >> 12)) _exit(1);
+            for (k = 0; k < C41_PRIV; k += 16384) priv[k] = 0xEE;      /* মা এটা দেখবে না */
+            for (k = (unsigned)i; k < C41_SH / 4; k += 1024) __sync_fetch_and_add(&sh[k - (unsigned)i], 1);   /* মা দেখবে */
+            _exit(0);
+        }
+        if (pid[i] < 0) ok = 0;
+    }
+    for (i = 0; i < kids; i++) if (pid[i] > 0 && (waitpid(pid[i], &st, 0) != pid[i] || st != 0)) ok = 0;
+    for (k = 0; k < C41_PRIV; k += 4096) if (priv[k] != (unsigned char)(k >> 12)) ok = 0;
+    return ok;
+}
+static void test_phase41c_fork(void)
+{
+    unsigned char *priv = mmap(NULL, C41_PRIV, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    unsigned *sh = mmap(NULL, C41_SH, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    struct sysinfo a, b;
+    pthread_t th;
+    static volatile int stop;
+    unsigned k, want;
+    int i, ok = 1;
+    FILE *f;
+    char line[128] = "";
+    if (priv == MAP_FAILED || sh == MAP_FAILED) { check(0, "fork: memory for the test"); return; }
+    for (k = 0; k < C41_PRIV; k += 4096) priv[k] = (unsigned char)(k >> 12);
+    (void)c41_round(priv, sh, 1);
+    sysinfo(&a);
+    for (i = 0; i < 5; i++) ok &= c41_round(priv, sh, 4);
+    check(ok, "fork: 4 children at once of a 32 MiB process - private pages stay private");
+    if (pthread_create(&th, NULL, c41_sleeper, (void *)&stop) == 0) {
+        ok = c41_round(priv, sh, 2);
+        stop = 1;
+        pthread_join(th, NULL);
+        check(ok, "fork: the same from a process with two threads");
+    }
+    want = 1 + 5 * 4 + 2;
+    for (k = 0, ok = 1; k < C41_SH / 4; k += 1024) if (sh[k] != want) ok = 0;
+    check(ok, "fork: shared pages are the same memory in every child");
+    usleep(300000);
+    sysinfo(&b);
+    check((long long)a.freeram - (long long)b.freeram < (8 << 20), "fork: the memory of ended children is given back");
+    munmap(priv, C41_PRIV);
+    munmap(sh, C41_SH);
+    f = popen("kmon locks", "r");
+    ok = 0;
+    if (f) { while (fgets(line, sizeof(line), f)) if (strstr(line, "Big Kernel Lock held")) ok = 1; pclose(f); }
+    check(ok, "kmon locks: works from a terminal window or a pipe");
+}
+
 /* ধাপ ৪০ত: kernel আর বাকি পাতা - এখন প্রতিটা English পাতার বাংলা আছে */
 static void test_phase40p_help_bn(void)
 {
@@ -5901,6 +5961,7 @@ static void test_phase38s(void)
     test_phase40o_help_bn();                     /* ধাপ ৪০ণ */
     test_phase40p_help_bn();                     /* ধাপ ৪০ত */
     test_phase41b_wake();                        /* ধাপ ৪১খ */
+    test_phase41c_fork();                        /* ধাপ ৪১গ */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

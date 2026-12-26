@@ -143,6 +143,8 @@ struct thread *sched_cpu_current(unsigned index);
  *   মুখে)। ইউজারে ফেরার আগে পুরো ছাড়া। বুট অপশন `nosmpk` = আগের নিয়ম (AP থেকে CPU 0-তে সরা)। */
 void sched_bkl_enter(void);              /* এই থ্রেড BKL নেয় (একই থ্রেড বারবার নিতে পারে) */
 void sched_bkl_exit(void);               /* একবার ছাড়া (গভীরতা ০ হলে সত্যিই ছাড়ে) */
+int  sched_bkl_release(void);            /* ধাপ ৪১গ: লম্বা কাজের আগে পুরো ছাড়া (গভীরতা যা-ই হোক); ফেরত আগের গভীরতা */
+void sched_bkl_restore(int depth);       /* ধাপ ৪১গ: ওপরেরটার পরে আগের গভীরতায় ফিরিয়ে নেওয়া (mm_lock ধরা অবস্থায় নয়) */
 int  sched_bkl_held(void);               /* চলমান থ্রেড BKL ধরে আছে কিনা */
 struct thread *sched_bkl_owner(void);    /* hangwatch/kmon */
 int  sched_smp_kernel(void);             /* ১ = কার্নেলের কাজ সব কোরে (৩৪ঙ-২), ০ = শুধু CPU 0 */

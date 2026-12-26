@@ -88,13 +88,16 @@ volatile void *vmm_map_mmio(uint64_t phys, uint64_t size);
 struct vmm_space *vmm_create_space(void);
 /* ইউজার-অর্ধেকের পেজ টেবিল ফেরত দেয়; free_frames = 1 হলে ম্যাপ করা পেজগুলোও */
 void vmm_destroy_space(struct vmm_space *sp, int free_frames);
+void vmm_destroy_space_long(struct vmm_space *sp);   /* ধাপ ৪১গ: একই কাজ (ফ্রেমসহ), বেশিরভাগটা BKL ছেড়ে; sp আর কেউ
+                                                      * দেখে না, আর ডাকা থ্রেড অন্য কোনো lock ধরে নেই */
 void vmm_switch(struct vmm_space *sp);
 
 /* ধাপ ৬: 4 KiB পেজ ম্যাপ থাকলে 1; *phys ও *flags (VMM_WRITE/VMM_USER/VMM_EXEC) ভরে
  * (দুটোই NULL হতে পারে) */
 int vmm_query(struct vmm_space *sp, uint64_t virt, uint64_t *phys, uint32_t *flags);
 /* ধাপ ৬ (fork): src-এর সব ইউজার পেজ নতুন ফ্রেমে কপি করে dst-এ; ব্যর্থ হলে 0 */
-int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src);
+int vmm_clone_shared(struct vmm_space *dst, struct vmm_space *src);   /* ধাপ ৪১গ: আগে এটা (BKL ধরে): শুধু ভাগ করা পাতা */
+int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src);     /* তারপর এটা বা _cow (BKL লাগে না, mm_lock লাগে): বাকি সব */
 /* ধাপ ৩৪ঙ-৬: COW fork — নিজস্ব পেজ কপি নয়, দুজনেই একই ফ্রেম শুধু-পড়া (গণনা বাড়ে); ভাগ করা পেজ
  * আগের মতো। শুধু এক-থ্রেডের প্রসেসে ডাকা (process.c)। গণনার টেবিল না থাকলে আগের কপি। */
 int vmm_clone_user_cow(struct vmm_space *dst, struct vmm_space *src);

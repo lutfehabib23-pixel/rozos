@@ -753,6 +753,7 @@ int64_t proc_fork(struct interrupt_frame *frame)
     struct process *parent = proc_current(), *child;
     struct thread *t;
     struct interrupt_frame f;
+    int ok, depth;
 
     if (!parent) {
         return -EPERM;
@@ -784,14 +785,18 @@ int64_t proc_fork(struct interrupt_frame *frame)
     child->brk_limit = parent->brk_limit;
     /* ধাপ ৩৪ঙ-৬: এক থ্রেডের প্রসেসে copy-on-write (পেজ কপি নয়, লিখলে তখন); কয়েক থ্রেডে আগের মতো পুরো
      * কপি — অন্য থ্রেড তখন অন্য কোরে লিখতে পারে, তাই মা-র পেজ হঠাৎ শুধু-পড়া করা হয় না */
-    if (!child->space || !child->fdt ||
-        !(parent->nthreads <= 1 ? vmm_clone_user_cow(child->space, parent->space)
-                                : vmm_clone_user(child->space, parent->space))) {
-        kmutex_unlock(&parent->mm_lock);
+    ok = child->space && child->fdt && vmm_clone_shared(child->space, parent->space);
+    /* ধাপ ৪১গ: পাতার আসল কাজটা BKL ছাড়া, শুধু মা-র mm_lock-এ (বড় প্রসেসে শত ms; আগে ততক্ষণ সারা OS আটকে থাকত)।
+     * সন্তানের এখনো থ্রেড নেই, তাই কেউ তাকে চালায় না। mm_lock ছেড়ে তবেই আবার BKL (ক্রম BKL → mm_lock) */
+    depth = sched_bkl_release();
+    if (ok) ok = parent->nthreads <= 1 ? vmm_clone_user_cow(child->space, parent->space)
+                                       : vmm_clone_user(child->space, parent->space);
+    kmutex_unlock(&parent->mm_lock);
+    sched_bkl_restore(depth);
+    if (!ok) {
         proc_free(child);
         return -ENOMEM;
     }
-    kmutex_unlock(&parent->mm_lock);
     memcpy(&f, frame, sizeof(f));
     f.rax = 0;                                   /* সন্তানে fork() = 0 */
     sched_fpu_save_current();
@@ -994,7 +999,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     old = p->space;
     p->space = sp;
     vmm_switch(sp);
-    vmm_destroy_space(old, 1);
+    vmm_destroy_space_long(old);                 /* ধাপ ৪১গ */
     vfs_close_on_exec();                         /* ধাপ ৪০গ: FD_CLOEXEC চিহ্নিত fd বন্ধ (পুরোনো প্রোগ্রাম আর নেই) */
     fcache_sweep();                              /* ধাপ ৩৮প */
     shm_file_sweep();                            /* ধাপ ৪০জ: ফাইলের MAP_SHARED ম্যাপে লেখা ফাইলে */
@@ -1073,8 +1078,12 @@ void proc_exit(int code, int sig)
     vfs_fdtable_destroy(p->fdt);
     p->fdt = NULL;
     vmm_switch(vmm_kernel_space());
-    vmm_destroy_space(p->space, 1);
-    p->space = NULL;
+    {
+        /* ধাপ ৪১গ: ব্রাউজারের একটা ট্যাব শেষ হলে লাখখানেক পাতা ফেরে — BKL ছাড়া (আগে ততক্ষণ সবার শব্দ আর ছবি থামত) */
+        struct vmm_space *sp = p->space;
+        p->space = NULL;                         /* আগে: BKL ছাড়ার পরে আর কেউ এটা না দেখে */
+        vmm_destroy_space_long(sp);
+    }
     fcache_sweep();                              /* ধাপ ৩৮প: কেউ আর না দেখা ফাইলের পাতা মুক্ত */
     shm_file_sweep();                            /* ধাপ ৪০জ: মা wait4 থেকে ফেরার আগেই ফাইলে */
     fbdev_proc_exit(p->pid);             /* ধাপ ১৩: গ্রাফিক্স প্রোগ্রাম শেষ → টেক্সট কনসোল */

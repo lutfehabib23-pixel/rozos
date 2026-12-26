@@ -1783,12 +1783,11 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
 }
 
 /* ---------- বুট ---------- */
-/* ধাপ ৪১খ: এই ioctl-গুলো শুধু নিজের stream-এর হিসাব পড়ে (lk-এ) — BKL বা dsp_mu লাগে না। শব্দ USB/Bluetooth-এ
- * গেলে আগের পথে (তাদের হিসাব BKL-এ) */
+/* ধাপ ৪১খ: এই ioctl-গুলো শুধু নিজের stream-এর হিসাব পড়ে (lk-এ) — BKL বা dsp_mu লাগে না।
+ * ধাপ ৪১গ: USB/Bluetooth-এও — তাদের হিসাবের সংখ্যাগুলো একবার করে পড়া হয় (uaudio_out_delay), কিছু বদলায় না */
 int hda_ioctl_quick(uint64_t req)
 {
-    return (req == SNDCTL_DSP_GETOSPACE || req == SNDCTL_DSP_GETODELAY || req == SNDCTL_DSP_GETOPTR) &&
-           !uaudio_out_active();
+    return (req == SNDCTL_DSP_GETOSPACE || req == SNDCTL_DSP_GETODELAY || req == SNDCTL_DSP_GETOPTR);
 }
 
 /* ধাপ ৩৪ঙ-৫: ioctl (BKL ধরে আসে; ৪১খ: hda_ioctl_quick ছাড়া) — /dev/dsp-এর লেখা/পড়ার সাথে একসাথে নয় */

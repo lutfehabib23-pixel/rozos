@@ -1779,7 +1779,7 @@ static uint64_t bta_space(int rate, int channels)
 static uint64_t bta_delay(int rate, int channels)
 {
     unsigned fb = channels == 1 ? 2u : 4u;
-    uint64_t fr = bta_wr - bta_rd + (uint64_t)bta_rate * (uint64_t)bta_delay_ms / 1000;
+    uint64_t rd = bta_rd, fr = bta_wr - rd + (uint64_t)bta_rate * (uint64_t)bta_delay_ms / 1000;   /* ধাপ ৪১গ: আগে rd */
     if (rate <= 0) return 0;
     return fr * (uint64_t)rate / (uint64_t)bta_rate * fb;
 }
@@ -2545,7 +2545,8 @@ int uaudio_route(int usb)                        /* kmon: 1 = USB, 0 = HDA, −1
 static int ao_dev_rate(void)
 {
     struct usb_dev *d = au_spk;
-    return d && d->aus[1].rate > 0 ? d->aus[1].rate : 48000;
+    int r = d ? *(volatile int *)&d->aus[1].rate : 0;   /* ধাপ ৪১গ: একবার পড়া (BKL ছাড়াও ডাকা হয়) */
+    return r > 0 ? r : 48000;
 }
 
 uint64_t uaudio_out_space(int rate, int channels)
@@ -2562,9 +2563,11 @@ uint64_t uaudio_out_delay(int rate, int channels)  /* GETODELAY: জমা + য
 {
     struct usb_dev *d = au_spk;
     unsigned fb = channels == 1 ? 2u : 4u;
+    uint64_t rd;
     if (bta_on) return bta_delay(rate, channels);   /* ধাপ ৩৫গ */
     if (!d || rate <= 0) return 0;
-    return (ao_wr - ao_rd + d->aus[1].qframes) * (uint64_t)rate / (uint64_t)ao_dev_rate() * fb;
+    rd = ao_rd;                                  /* ধাপ ৪১গ: আগে rd — উল্টো হলে BKL ছাড়া বিয়োগফল ঋণাত্মক হতে পারত */
+    return (ao_wr - rd + d->aus[1].qframes) * (uint64_t)rate / (uint64_t)ao_dev_rate() * fb;
 }
 
 uint64_t uaudio_out_played(int rate, int channels)  /* GETOPTR */

@@ -21,8 +21,30 @@ static int on_console(void)
     return 0;
 }
 
-int main(void)
+/* ধাপ ৪১গ: kmon locks — একটা পড়ার-কমান্ডের উত্তর এখানেই (টার্মিনাল-উইন্ডো, পাইপ বা ফাইলে) */
+static int one_command(int argc, char **argv)
 {
+    static char out[256 * 1024];
+    char cmd[128] = "";
+    int i;
+    long n;
+    for (i = 1; i < argc; i++) {
+        if (strlen(cmd) + strlen(argv[i]) + 2 > sizeof(cmd)) break;
+        if (i > 1) strcat(cmd, " ");
+        strcat(cmd, argv[i]);
+    }
+    n = i < argc ? -1 : rozos_kcmd(cmd, out, sizeof(out));
+    if (n < 0) {
+        fprintf(stderr, "kmon: \"%s\" can only be used inside kmon (see: help kmon)\n", cmd);
+        return 1;
+    }
+    fwrite(out, 1, (size_t)n, stdout);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) return one_command(argc, argv);
     if (!on_console()) {
         fprintf(stderr, "kmon: the kernel monitor talks to the text console directly, not to a\n"
                         "terminal window. Use the serial terminal (make run-serial), or go to the\n"

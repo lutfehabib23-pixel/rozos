@@ -484,6 +484,26 @@ static void bkl_reacquire(void)
     if (bkl_ready && me && me->bkl_depth > 0 && bkl_owner != me) bkl_phys_lock(me);
 }
 
+/* ধাপ ৪১গ: অনেক পাতার কাজ (fork-এর কপি, প্রসেসের মেমরি ফেরত) BKL ছাড়া — নইলে ততক্ষণ সারা OS-এর শব্দ, মাউস আর
+ * অন্য প্রোগ্রামের syscall দাঁড়িয়ে থাকে */
+int sched_bkl_release(void)
+{
+    struct thread *me = CUR;
+    int depth;
+    if (!bkl_ready || !me || me->bkl_depth == 0) return 0;
+    depth = me->bkl_depth;
+    bkl_drop_all();
+    return depth;
+}
+
+void sched_bkl_restore(int depth)
+{
+    struct thread *me = CUR;
+    if (depth <= 0 || !me) return;
+    sched_bkl_enter();
+    me->bkl_depth = depth;
+}
+
 int sched_bkl_held(void) { return bkl_ready && CUR && CUR->bkl_depth > 0 && bkl_owner == CUR; }
 struct thread *sched_bkl_owner(void) { return bkl_owner; }
 int sched_smp_kernel(void) { return smpk; }

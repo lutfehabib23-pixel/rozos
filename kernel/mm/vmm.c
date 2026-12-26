@@ -157,7 +157,7 @@ static struct vmm_space kernel_space;
 static struct vmm_space *current_space;
 static uint64_t hhdm;
 static int nx_ok;
-static uint64_t table_pages;
+static volatile uint64_t table_pages;
 
 static inline uint64_t *table_virt(uint64_t phys)
 {
@@ -200,7 +200,7 @@ static uint64_t alloc_table(void)
 {
     uint64_t phys = pmm_alloc_zeroed_page();
     if (phys) {
-        table_pages++;
+        atomic_inc64(&table_pages);          /* ধাপ ৪১গ: BKL ছাড়াও */
     }
     return phys;
 }
@@ -626,6 +626,58 @@ void vmm_switch(struct vmm_space *sp)
 
 /* ---------- ইউজার স্পেস (ধাপ ৬-এ ব্যবহৃত হবে) ---------- */
 
+static uint32_t flags_of_pte(uint64_t e)
+{
+    uint32_t f = VMM_USER;
+    if (e & PTE_WRITABLE) f |= VMM_WRITE;
+    if (!(e & PTE_NX))    f |= VMM_EXEC;
+    if ((e & PTE_PCD) && (e & PTE_PWT)) f |= VMM_NOCACHE;
+    else if ((e & PTE_PWT) && (e & PTE_PAT_4K)) f |= VMM_WC;
+    if (e & PTE_COWW)     f |= VMM_COWW;
+    if (e & PTE_NOWR)     f |= VMM_NOWR;                /* ধাপ ৪০জ */
+    return f;
+}
+
+/* ধাপ ৪১গ: ইউজার-অর্ধেকের প্রতিটা ভাগ করা (PTE_SHARED) পাতা। এগুলোর হিসাব (shared_hook, mm/shm.c) BKL-এ, তাই fork আর
+ * প্রসেস শেষে আগে আলাদা করে, BKL ধরে; বাকি পাতা (বেশিরভাগ) BKL ছাড়া। dst থাকলে সেখানে ম্যাপ, না থাকলে sp থেকে সরানো। */
+static int walk_shared(struct vmm_space *sp, struct vmm_space *dst)
+{
+    uint64_t *pml4 = table_virt(sp->pml4_phys);
+    unsigned a, b, c, d;
+    for (a = 0; a < 256; a++) {
+        uint64_t *pdpt;
+        if (!(pml4[a] & PTE_PRESENT)) continue;
+        pdpt = table_virt(pml4[a] & PTE_ADDR_MASK);
+        for (b = 0; b < PT_ENTRIES; b++) {
+            uint64_t *pd;
+            if (!(pdpt[b] & PTE_PRESENT) || (pdpt[b] & PTE_HUGE)) continue;
+            pd = table_virt(pdpt[b] & PTE_ADDR_MASK);
+            for (c = 0; c < PT_ENTRIES; c++) {
+                uint64_t *pt;
+                if (!(pd[c] & PTE_PRESENT) || (pd[c] & PTE_HUGE)) continue;
+                pt = table_virt(pd[c] & PTE_ADDR_MASK);
+                for (d = 0; d < PT_ENTRIES; d++) {
+                    uint64_t e = pt[d], virt;
+                    if (!(e & PTE_PRESENT) || !(e & PTE_SHARED)) continue;
+                    if (!dst) {
+                        pt[d] = 0;
+                        if (shared_hook) shared_hook(e & PTE_ADDR_MASK, -1);
+                        continue;
+                    }
+                    if (!(e & PTE_USER)) continue;
+                    /* ধাপ ১৩: একই ফ্রেম, একই ফ্ল্যাগ (WC সহ) */
+                    virt = ((uint64_t)a << 39) | ((uint64_t)b << 30) | ((uint64_t)c << 21) | ((uint64_t)d << 12);
+                    if (!vmm_map_page(dst, virt, e & PTE_ADDR_MASK, flags_of_pte(e) | VMM_SHARED)) return 0;
+                    if (shared_hook) shared_hook(e & PTE_ADDR_MASK, +1);
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+int vmm_clone_shared(struct vmm_space *dst, struct vmm_space *src) { return walk_shared(src, dst); }
+
 struct vmm_space *vmm_create_space(void)
 {
     struct vmm_space *sp = (struct vmm_space *)kmalloc(sizeof(*sp));
@@ -666,30 +718,50 @@ static void free_level(uint64_t phys, int level, int free_frames)
         }
     }
     pmm_free_page(phys);
-    table_pages--;
+    (void)atomic_fetch_add64(&table_pages, (uint64_t)-1);
 }
 
-void vmm_destroy_space(struct vmm_space *sp, int free_frames)
+/* আর কোনো কোরে লোড নেই — টেবিল আর ফ্রেম ফেরত */
+static void free_space(struct vmm_space *sp, int free_frames)
 {
-    uint64_t *pml4;
+    uint64_t *pml4 = table_virt(sp->pml4_phys);
     unsigned i;
-
-    if (!sp || sp == &kernel_space) {
-        return;
-    }
-    if (loaded_here() == sp) {                        /* ধাপ ৩৪ঙ-২: এই কোরে (যেকোনো কোর) */
-        vmm_switch(&kernel_space);
-    }
-    sched_release_space(sp);                          /* ধাপ ২০খ/৩৪ঙ-২: অন্য কোরে লোড থাকলে ছাড়ানো, অপেক্ষা */
-    pml4 = table_virt(sp->pml4_phys);
     for (i = 0; i < 256; i++) {                     /* শুধু ইউজার-অর্ধেক */
         if (pml4[i] & PTE_PRESENT) {
             free_level(pml4[i] & PTE_ADDR_MASK, 3, free_frames);
         }
     }
     pmm_free_page(sp->pml4_phys);
-    table_pages--;
+    (void)atomic_fetch_add64(&table_pages, (uint64_t)-1);
     kfree(sp);
+}
+
+/* সব কোর থেকে ছাড়ানো; 0 = মোছার কিছু নেই */
+static int unload_space(struct vmm_space *sp)
+{
+    if (!sp || sp == &kernel_space) {
+        return 0;
+    }
+    if (loaded_here() == sp) {                        /* ধাপ ৩৪ঙ-২: এই কোরে (যেকোনো কোর) */
+        vmm_switch(&kernel_space);
+    }
+    sched_release_space(sp);                          /* ধাপ ২০খ/৩৪ঙ-২: অন্য কোরে লোড থাকলে ছাড়ানো, অপেক্ষা */
+    return 1;
+}
+
+void vmm_destroy_space(struct vmm_space *sp, int free_frames)
+{
+    if (unload_space(sp)) free_space(sp, free_frames);
+}
+
+void vmm_destroy_space_long(struct vmm_space *sp)
+{
+    int depth;
+    if (!unload_space(sp)) return;
+    (void)walk_shared(sp, NULL);
+    depth = sched_bkl_release();
+    free_space(sp, 1);
+    sched_bkl_restore(depth);
 }
 
 /* ---------- ধাপ ৬: প্রসেসের জন্য সহায়ক ---------- */
@@ -874,20 +946,7 @@ int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src)
                     virt = ((uint64_t)a << 39) | ((uint64_t)b << 30) | ((uint64_t)c << 21) | ((uint64_t)d << 12);
                     if (is_lazy(e) && !lazy_copy(dst, virt, e)) return 0;       /* ধাপ ৪০ন */
                     if (!(e & PTE_PRESENT) || !(e & PTE_USER)) continue;
-                    if (e & PTE_SHARED) {
-                        /* ধাপ ১৩: ভাগ করা পেজ — একই ফ্রেম, একই ফ্ল্যাগ (WC সহ) */
-                        uint32_t sf = VMM_USER | VMM_SHARED;
-                        if (e & PTE_WRITABLE) sf |= VMM_WRITE;
-                        if (e & PTE_NOWR)     sf |= VMM_NOWR;   /* ধাপ ৪০জ */
-                        if (!(e & PTE_NX))    sf |= VMM_EXEC;
-                        if ((e & PTE_PCD) && (e & PTE_PWT)) sf |= VMM_NOCACHE;
-                        else if ((e & PTE_PWT) && (e & PTE_PAT_4K)) sf |= VMM_WC;
-                        if (!vmm_map_page(dst, virt, e & PTE_ADDR_MASK, sf)) {
-                            return 0;
-                        }
-                        if (shared_hook) shared_hook(e & PTE_ADDR_MASK, +1);
-                        continue;
-                    }
+                    if (e & PTE_SHARED) continue;            /* ধাপ ৪১গ: vmm_clone_shared-এ হয়ে গেছে */
                     np = pmm_alloc_page();
                     if (!np) {
                         return 0;
@@ -939,18 +998,6 @@ void vmm_cow_stats(uint64_t out[5])
     out[4] = cow_st_full;
 }
 
-static uint32_t flags_of_pte(uint64_t e)
-{
-    uint32_t f = VMM_USER;
-    if (e & PTE_WRITABLE) f |= VMM_WRITE;
-    if (!(e & PTE_NX))    f |= VMM_EXEC;
-    if ((e & PTE_PCD) && (e & PTE_PWT)) f |= VMM_NOCACHE;
-    else if ((e & PTE_PWT) && (e & PTE_PAT_4K)) f |= VMM_WC;
-    if (e & PTE_COWW)     f |= VMM_COWW;
-    if (e & PTE_NOWR)     f |= VMM_NOWR;                /* ধাপ ৪০জ */
-    return f;
-}
-
 /* মা-র পেজ-টেবিল বদলের পরে পুরোনো (লেখা-যোগ্য) TLB মোছা: এই কোরে পুরো, অন্য কোরে লোড থাকলে shootdown */
 static void flush_space(struct vmm_space *sp)
 {
@@ -985,12 +1032,7 @@ int vmm_clone_user_cow(struct vmm_space *dst, struct vmm_space *src)
                     if (is_lazy(e) && !lazy_copy(dst, virt, e)) { ok = 0; break; }       /* ধাপ ৪০ন */
                     if (!(e & PTE_PRESENT) || !(e & PTE_USER)) continue;
                     phys = e & PTE_ADDR_MASK;
-                    if (e & PTE_SHARED) {
-                        /* ধাপ ১৩: ভাগ করা পেজ — একই ফ্রেম, একই ফ্ল্যাগ (WC সহ) — আগের মতো */
-                        if (!vmm_map_page(dst, virt, phys, flags_of_pte(e) | VMM_SHARED)) { ok = 0; break; }
-                        if (shared_hook) shared_hook(phys, +1);
-                        continue;
-                    }
+                    if (e & PTE_SHARED) continue;            /* ধাপ ৪১গ: vmm_clone_shared-এ হয়ে গেছে */
                     if (!cow_get(phys)) {
                         /* গণনা ভরা — এই পেজটা আগের মতো কপি */
                         uint64_t np = pmm_alloc_page();
@@ -999,7 +1041,7 @@ int vmm_clone_user_cow(struct vmm_space *dst, struct vmm_space *src)
                         memcpy(table_virt(np), table_virt(phys), VMM_PAGE_SIZE);
                         if (e & PTE_COWW) f |= VMM_WRITE;
                         if (!vmm_map_page(dst, virt, np, f)) { pmm_free_page(np); ok = 0; break; }
-                        cow_st_full++;
+                        atomic_inc64(&cow_st_full);
                         continue;
                     }
                     /* মা: শুধু-পড়া + COW (লেখা যেত হলে COWW) — TLB পরে একবারে */
@@ -1018,7 +1060,7 @@ int vmm_clone_user_cow(struct vmm_space *dst, struct vmm_space *src)
         }
     }
     if (changed) flush_space(src);
-    if (ok) cow_st_forks++;
+    if (ok) atomic_inc64(&cow_st_forks);
     return ok;
 }
 
