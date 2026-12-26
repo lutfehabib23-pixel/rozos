@@ -10,11 +10,11 @@ rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desk
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and ext2 has no journal (see [Roadmap](#roadmap)).
 
-| Files | Code | Firewall |
+| Files | Code | Browser |
 |---|---|---|
-| ![Files in the Modern dark theme](docs/screenshots/files.png) | ![Code, the C/C++ editor](docs/screenshots/code.png) | ![Settings > Firewall](docs/screenshots/firewall.png) |
+| ![Files in the Modern dark theme](docs/screenshots/files.png) | ![Code, the C/C++ editor](docs/screenshots/code.png) | ![The browser (Ladybird engine)](docs/screenshots/browser.png) |
 
-*Modern dark theme, in QEMU.*
+*Modern dark theme, in QEMU. The browser shows this README as a local page.*
 
 ---
 
@@ -45,7 +45,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **Network** | lwIP TCP/IP, DHCP, DNS, **IPv6** (SLAAC, DHCPv6), BSD sockets, TLS 1.3/1.2 (Mbed TLS), HTTP library with cookies and gzip, SNTP clock sync |
 | **Web** | **browser** package: the **Ladybird** engine (LibWeb, LibJS, Skia on the CPU) - modern sites with JavaScript, **tabs** each in its own locked process (seccomp sandbox; a crash leaves the others running), every site in its own process, **video and sound** (H.264, VP8/VP9, AV1; YouTube plays), WebGL 1 and 2, Web Workers, service workers and Cache API, HTTP/3, bookmarks, history and encrypted saved passwords; needs SSE4.2 and 1 GB RAM (`help browser`). The older **NetSurf** package is still there |
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS, HTML and Bengali mail, attachments |
-| **Multimedia** | **FFmpeg** and **rozplay** video player, **rozmusic**, **rozTube**, **SDL 3** with the SDL2 API, OpenGL 1.x (TinyGL) and OpenGL 3.3 with GLSL (Mesa softpipe); gamepads in SDL need the sdl3 3.4.8-4 package (see [Known issues](#known-issues)) |
+| **Multimedia** | **FFmpeg** and **rozplay** video player, **rozmusic**, **rozTube**, **SDL 3** with the SDL2 API, OpenGL 1.x (TinyGL) and OpenGL 3.3 with GLSL (Mesa softpipe), gamepads |
 | **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthreads, wchar/UTF-8, locale, iconv, regex, time zones, full libm, `posix_spawn`, `epoll`, `memfd`, file `MAP_SHARED`, 1024 descriptors per process, shared libraries with `/lib/ld-rozos.so` and `dlopen` |
 | **Toolchain in the OS** | TinyCC, `make`, **GCC 15.3 / G++ and binutils 2.46** (packages), Lua 5.4, zlib; **rozdbg** debugger and debugging in Code (breakpoints, step, locals, call stack) |
 | **SDK for Windows and Linux** | `x86_64-rozos-gcc` that runs on Windows 10/11 or Linux, with a sysroot of the rozOS libraries; `rozos-build game.c` makes a Windows `.exe` and a rozOS program from the same source; VS Code projects (`help sdk`) |
@@ -210,7 +210,6 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 - **Filesystem:** ext2 has no journal, and the boot-time check is not a full e2fsck.
 - **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and ordinary file I/O shares one VFS lock (`help smp`, `kmon locks`).
 - **SMAP** only warns by default (boot word `smapstrict` for the strict mode).
-- **Gamepads in SDL:** they need the sdl3 package 3.4.8-4, which is not published in the package repository yet; until then build it with `ports/packages/build-sdl3.sh`. The kernel side (`/dev/js0..3`) works without it.
 - `open()` ignores `O_NONBLOCK` on devices; `fcntl(fd, F_SETFL, O_NONBLOCK)` works.
 - The changes of 0.41.1 and 0.41.2 (smoother tabs, sound during `fork`/`exit`) are measured in QEMU; real PCs and Bluetooth sound are still to be tested.
 - There is no HDMI sound yet (analog jacks, USB and Bluetooth work).
