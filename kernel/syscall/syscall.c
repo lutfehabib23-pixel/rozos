@@ -78,6 +78,9 @@ static int quiet_syscall(uint64_t nr)
     case 270: case 271: case 309: case 318:           /* pselect6 ppoll getcpu getrandom */
     case 232: case 281:                               /* ধাপ ৪০জ: epoll_wait epoll_pwait */
     case 509: case 511: case 512:                     /* proclist kcmd sysstat */
+    /* ধাপ ৪১খ: mmap mprotect munmap brk madvise futex — মেমোরি আর futex-এর অপেক্ষা কখনো এই ঘটনায় নয় (futex-এর
+     * নিজের তালিকা)। আগে প্রতিটা futex আর mmap সব প্রোগ্রামের poll জাগাত */
+    case 9: case 10: case 11: case 12: case 28: case 202:
         return 1;
     }
     return 0;
@@ -91,6 +94,7 @@ void syscall_dispatch(struct interrupt_frame *f)
     {
         struct thread *t = sched_current();
         if (t) t->sys_nr = nr;                   /* ধাপ ১৬খ-১: SA_RESTART-এ আবার চালাতে */
+        if (t) t->ev_told = 0;                   /* ধাপ ৪১খ */
         if (t) t->bkl_sys = (uint16_t)(nr < SYSCALL_MAX ? nr + 1 : 0);   /* ধাপ ৩৭ফ: BKL-এর মাপ */
     }
     if (nr < SYSCALL_MAX && table[nr]) {
@@ -100,7 +104,10 @@ void syscall_dispatch(struct interrupt_frame *f)
     }
     /* ধাপ ২০ঘ: write/read/close/send/kill ... অন্য কারও অপেক্ষার শর্ত বদলে থাকতে পারে
      * (pipe, pty, unix socket, প্রসেস শেষ) — ঘুমন্তরা জেগে আবার দেখে */
-    if (!quiet_syscall(nr)) sched_event();
+    if (!quiet_syscall(nr)) {
+        struct thread *t = sched_current();
+        if (!t || !t->ev_told) sched_event();    /* ধাপ ৪১খ: pipe/socket/ফাইলের পড়া-লেখা নিজেই ঠিক চাবিতে জানিয়েছে */
+    }
 }
 
 /* ধাপ ২০চ: কিছু syscall যে কোরে ডাকা হয়েছে সেখানেই (CPU 0-তে যাওয়া-আসা নয়)।
@@ -259,7 +266,8 @@ void syscall_init(void)
                                             2, 3, 4, 5, 8, 17, 18, 19, 20, 32, 33, 72, 74, 75, 76, 79, 80, 82,
                                             83, 84, 87, 217,
                                             41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 54, 55, 288, 46, 47, 53,
-                                            213, 232, 233, 281, 284, 290, 291 };
+                                            213, 232, 233, 281, 284, 290, 291,
+                                            16 /* ৪১খ: ioctl — নিজে BKL নেয় */ };
         unsigned i;
         for (i = 0; i < sizeof(free_nr) / sizeof(free_nr[0]); i++) syscall_set_nobkl(free_nr[i]);
     }

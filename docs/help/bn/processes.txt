@@ -15,6 +15,9 @@ space, খোলা ফাইল আর এখনকার ফোল্ডার
   `renice -n 5 -p PID`  চলমান একটা process বদলানো
 C-তে getpriority()/setpriority()/nice() চলে। আপনার নিজে বসানো মান থাকে; process
 অন্য প্রোগ্রাম চালালে স্বয়ংক্রিয়টা আবার বসে।
+একটা thread-এর নিজের মান থাকতে পারে (ধাপ 41b, <sys/prctl.h>), যেমন যে thread
+স্পিকারে শব্দ পাঠায়: prctl(PR_ROZ_THREAD_NICE, -5, 0, 0, 0)। সে পরে যে thread
+চালু করে তারাও পায়; process-এর বাকিটা আগের মানেই থাকে।
 
 == একটা process-এর জীবন (Life of a process) ==
   fork()     চলমান process কপি করে (child পায় 0, parent পায় pid)
@@ -51,4 +54,4 @@ memory: কোড load হয় 0x400000-এ, heap তার পরে বা�
 
 একই সময়ে ২৫৬টা process পর্যন্ত (ধাপ 36x; আগে ছিল ৬৪)। Settings > Processes
 সবগুলোর তালিকা দেয়।
-#en-sha a1349adb4ee6e20749459a111c72110550095118de8a0a313330059ba44e2aea
+#en-sha b48bc52f14ba32d9dba7423c9e48761d12d076fe74699c4fe1551be6733aba28

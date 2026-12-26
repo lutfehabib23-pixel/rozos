@@ -66,6 +66,22 @@ static struct usock *names[UNIX_NAMES];
 static spinlock_t unix_lock = SPINLOCK_INIT;
 static const struct vnode_ops unix_ops;
 
+/* ধাপ ৪১খ: poll আর নিচের অপেক্ষাগুলোর চাবি — socket-প্রতি। unix_lock ধরে নেওয়া, lock ছেড়ে জানানো */
+static uint32_t ukey(const struct usock *s) { return s ? sched_event_key_of(s) : 0; }
+#define UNIX_WAIT_MS 100                          /* সংকেত হারানোর কথা নয়; তবু এর বেশি ঘুম নয় */
+static uint64_t unix_seen(const struct usock *s)
+{
+    struct ev_set w = EV_SET_INIT;
+    ev_set_add(&w, ukey(s));
+    return sched_event_seen(&w);
+}
+static void unix_wait(const struct usock *s, uint64_t seen)
+{
+    struct ev_set w = EV_SET_INIT;
+    ev_set_add(&w, ukey(s));
+    sched_wait_event_key(&w, seen, UNIX_WAIT_MS);
+}
+
 static struct usock *usock_new(void)
 {
     struct usock *s = (struct usock *)kzalloc(sizeof(*s));
@@ -315,6 +331,7 @@ int unix_connect(struct vnode *vn, const char *path)
     s->peer_pid = a->pid = l->pid;               /* যে listen করেছে */
     l->pending[l->npending++] = a;
     atomic_inc32(&l->vn.rseq);                   /* ধাপ ৪০জ: EPOLLET */
+    sched_event_key(ukey(l));                    /* ধাপ ৪১খ (ক্রম unix_lock → sched_lock) */
     spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
 }
@@ -323,6 +340,7 @@ int unix_accept(struct vnode *vn, struct vnode **out, int nonblock)
 {
     struct usock *s = (struct usock *)vn->fs_data;
     for (;;) {
+        uint64_t seen = unix_seen(s);
         uint64_t fl = spin_lock_irqsave(&unix_lock);
         if (s->state != US_LISTEN) {
             spin_unlock_irqrestore(&unix_lock, fl);
@@ -346,7 +364,7 @@ int unix_accept(struct vnode *vn, struct vnode **out, int nonblock)
         }
         spin_unlock_irqrestore(&unix_lock, fl);
         cpu_cli();
-        sched_relax();                           /* IF = 0-তে ডাকা, IF = 1 করে ফেরে */
+        unix_wait(s, seen);   /* ধাপ ৪১খ: শুধু এই socket-এর ঘটনায় (আগে sched_relax); IF = 1 করে ফেরে */
     }
 }
 
@@ -363,6 +381,8 @@ int64_t unix_recv_scm(struct vnode *vn, void *buf, size_t len, int dontwait, int
     if (s->state != US_CONNECTED && s->state != US_CLOSED) return -ENOTCONN;
     for (;;) {
         struct upipe *p;
+        uint64_t seen = unix_seen(s);
+        uint32_t pk;   /* ধাপ ৪১খ */
         uint64_t fl = spin_lock_irqsave(&unix_lock);
         p = s->rx;
         if (p && p->count > 0) {
@@ -396,7 +416,9 @@ int64_t unix_recv_scm(struct vnode *vn, void *buf, size_t len, int dontwait, int
                     }
                 }
             }
+            pk = peek ? 0 : ukey(s->peer);
             spin_unlock_irqrestore(&unix_lock, fl);
+            if (pk) sched_event_key(pk);         /* ধাপ ৪১খ: অপর পক্ষে জায়গা হলো */
             if (m && !peek && !scm) scm_drain();
             return (int64_t)n;
         }
@@ -414,7 +436,7 @@ int64_t unix_recv_scm(struct vnode *vn, void *buf, size_t len, int dontwait, int
         }
         spin_unlock_irqrestore(&unix_lock, fl);
         cpu_cli();
-        sched_relax();                           /* IF = 0-তে ডাকা, IF = 1 করে ফেরে */
+        unix_wait(s, seen);   /* ধাপ ৪১খ: শুধু এই socket-এর ঘটনায় (আগে sched_relax); IF = 1 করে ফেরে */
     }
 }
 
@@ -432,6 +454,8 @@ int64_t unix_send_scm(struct vnode *vn, const void *buf, size_t len, int dontwai
     if (s->state != US_CONNECTED && s->state != US_CLOSED) return -ENOTCONN;
     for (;;) {
         struct upipe *p;
+        uint64_t seen = unix_seen(s);
+        uint32_t pk;   /* ধাপ ৪১খ */
         uint64_t fl = spin_lock_irqsave(&unix_lock);
         p = s->tx;
         if (s->peer_closed || !p || p->closed) {
@@ -459,17 +483,20 @@ int64_t unix_send_scm(struct vnode *vn, const void *buf, size_t len, int dontwai
             done += chunk;
         }
         if (s->peer) atomic_inc32(&s->peer->vn.rseq);   /* ধাপ ৪০জ: EPOLLET */
+        pk = ukey(s->peer);
         if (done == len) {
             spin_unlock_irqrestore(&unix_lock, fl);
+            if (pk) sched_event_key(pk);         /* ধাপ ৪১খ: অপর পক্ষে ডেটা এল */
             return (int64_t)done;
         }
         if (dontwait || s->nonblock) {
             spin_unlock_irqrestore(&unix_lock, fl);
+            if (pk && done) sched_event_key(pk);
             return done ? (int64_t)done : -EAGAIN;
         }
         if (done) {                              /* ধাপ ৩৪ঙ-৩খ: আংশিক লেখা — অন্য কোরের পাঠককে জাগানো */
             spin_unlock_irqrestore(&unix_lock, fl);
-            sched_event();
+            if (pk) sched_event_key(pk);         /* ৪১খ: আগে sched_event() */
             fl = spin_lock_irqsave(&unix_lock);
         }
         if (sched_should_abort()) {
@@ -478,7 +505,7 @@ int64_t unix_send_scm(struct vnode *vn, const void *buf, size_t len, int dontwai
         }
         spin_unlock_irqrestore(&unix_lock, fl);
         cpu_cli();
-        sched_relax();                           /* IF = 0-তে ডাকা, IF = 1 করে ফেরে */
+        unix_wait(s, seen);   /* ধাপ ৪১খ: শুধু এই socket-এর ঘটনায় (আগে sched_relax); IF = 1 করে ফেরে */
     }
 }
 
@@ -519,7 +546,7 @@ static void unix_vn_release(struct vnode *vn)
     /* accept না হওয়া সংযোগগুলো বন্ধ */
     for (i = 0; i < s->npending; i++) {
         struct usock *a = s->pending[i];
-        if (a->peer) { a->peer->peer_closed = 1; a->peer->peer = NULL; }
+        if (a->peer) { a->peer->peer_closed = 1; sched_event_key(ukey(a->peer)); a->peer->peer = NULL; }
         scm_purge(a->rx);
         upipe_put(a->rx);
         upipe_put(a->tx);
@@ -528,6 +555,7 @@ static void unix_vn_release(struct vnode *vn)
     s->npending = 0;
     if (s->peer) {
         s->peer->peer_closed = 1;
+        sched_event_key(ukey(s->peer));          /* ধাপ ৪১খ */
         s->peer->peer = NULL;
     }
     scm_purge(s->rx);                            /* ধাপ ৪০ছ: আমার না-পড়া fd আর কেউ পড়বে না */
@@ -562,6 +590,8 @@ int unix_shutdown(struct vnode *vn, int how)
         atomic_inc32(&s->peer->vn.rseq);
         atomic_inc32(&s->peer->vn.wseq);
     }
+    sched_event_key(ukey(s));                    /* ধাপ ৪১খ */
+    if (s->peer) sched_event_key(ukey(s->peer));
     spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
 }

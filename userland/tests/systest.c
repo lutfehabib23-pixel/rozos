@@ -5056,6 +5056,147 @@ static void help_bn_count(const char *dbdir, int *total, int *bn, int *pkg, int 
     if (d) closedir(d);
 }
 
+/* ---------- ধাপ ৪১খ: একসাথে অনেক থ্রেড আর অনেক poll (কয়েক ট্যাবের ব্রাউজার) ---------- */
+#define Z_THREADS 400
+static volatile int z_go;                        /* futex */
+static volatile int z_asleep, z_bad;
+
+static void *z_sleeper(void *a)
+{
+    (void)a;
+    __sync_fetch_and_add(&z_asleep, 1);
+    while (!z_go) {
+        long r = __syscall6(202, (long)&z_go, 0 /* FUTEX_WAIT */, 0, 0, 0, 0);
+        if (r != 0 && r != -EAGAIN) {            /* আগে ২৫৬ জনের পরে ENOMEM (আর pthread_cond_wait ঘুরত) */
+            __sync_fetch_and_add(&z_bad, 1);
+            break;
+        }
+    }
+    return NULL;
+}
+
+struct z_wake { int fd, mode; long long at; };    /* mode: ০ write, ১ close, ২ read (জায়গা করা) */
+
+static long long z_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+static void *z_waker(void *a)
+{
+    struct z_wake *w = a;
+    static char buf[70000];
+    uint64_t one = 1;
+    usleep(15000);                               /* ততক্ষণে মূল থ্রেড poll-এ ঘুমিয়ে */
+    w->at = z_us();
+    if (w->mode == 0) write(w->fd, &one, 8);     /* eventfd-ও ৮ বাইট চায় */
+    else if (w->mode == 1) close(w->fd);
+    else while (read(w->fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf)) { }
+    return NULL;
+}
+
+/* অন্য থ্রেড fd-তে কিছু করলে poll/epoll কত তাড়াতাড়ি জাগে; সবচেয়ে ভালো ৩ বারের। সংকেত হারালে ১০০ ms লাগত */
+static int z_latency(int pollfd, int events, int epoll, int actfd, int mode)
+{
+    long long best = 1 << 30;
+    int i;
+    for (i = 0; i < 3; i++) {
+        struct z_wake w = { actfd, mode, 0 };
+        struct pollfd pf = { pollfd, (short)events, 0 };
+        struct epoll_event ev;
+        pthread_t th;
+        long long d;
+        uint64_t v;
+        int n;
+        if (pthread_create(&th, NULL, z_waker, &w)) return 0;
+        n = epoll ? epoll_wait(pollfd, &ev, 1, 3000) : poll(&pf, 1, 3000);
+        d = z_us();
+        pthread_join(th, NULL);
+        if (n != 1) return 0;
+        d -= w.at;
+        if (d < best) best = d;
+        if (mode) return best < 60000;           /* একবারই করা যায় */
+        if (!epoll) read(pollfd, &v, 8);
+        else return best < 60000;
+    }
+    return best < 60000;
+}
+
+static void test_phase41b_wake(void)
+{
+    static pthread_t th[Z_THREADS];
+    pthread_attr_t at;
+    int i, n = 0, sv[2], pp[2], ep, ep2, e, ls, c, s, pr;
+    struct epoll_event ev;
+    struct sockaddr_in sa;
+    socklen_t sl = sizeof(sa);
+    char big[4096];
+
+    /* futex: আগে সারা OS-এ ২৫৬ জনের বেশি ঘুমাতে পারত না */
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 32768);
+    for (i = 0; i < Z_THREADS; i++) if (pthread_create(&th[n], &at, z_sleeper, NULL) == 0) n++;
+    while (z_asleep < n) usleep(1000);
+    usleep(50000);
+    z_go = 1;
+    i = (int)__syscall6(202, (long)&z_go, 1 /* FUTEX_WAKE */, Z_THREADS, 0, 0, 0);
+    check(n == Z_THREADS && z_bad == 0 && i > 256, "futex: 400 threads sleep at the same time and one wake wakes them all");
+    for (i = 0; i < n; i++) pthread_join(th[i], NULL);
+
+    /* poll/epoll শুধু নিজের fd-র ঘটনায় জাগে — আর সেটা হারায় না */
+    pipe(pp);
+    check(z_latency(pp[0], POLLIN, 0, pp[1], 0), "poll: a write to a pipe wakes the reader at once");
+    fcntl(pp[1], F_SETFL, O_NONBLOCK);
+    fcntl(pp[0], F_SETFL, O_NONBLOCK);
+    memset(big, 1, sizeof(big));
+    while (write(pp[1], big, sizeof(big)) > 0) { }
+    check(z_latency(pp[1], POLLOUT, 0, pp[0], 2), "poll: reading a full pipe wakes the writer at once");
+    while (read(pp[0], big, sizeof(big)) > 0) { }
+    check(z_latency(pp[0], POLLIN, 0, pp[1], 1), "poll: closing a pipe wakes the reader at once");
+    close(pp[0]);
+
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    check(z_latency(sv[0], POLLIN, 0, sv[1], 0), "poll: a message on a socketpair wakes the other side at once");
+    e = eventfd(0, 0);
+    check(z_latency(e, POLLIN, 0, e, 0), "poll: an eventfd wakes its reader at once");
+
+    ep = epoll_create1(0);                       /* epoll-এর ভেতরে epoll: ভেতরের fd-র ঘটনাও জাগায় */
+    ep2 = epoll_create1(0);
+    ev.events = EPOLLIN; ev.data.fd = sv[0];
+    epoll_ctl(ep2, EPOLL_CTL_ADD, sv[0], &ev);
+    ev.data.fd = ep2;
+    epoll_ctl(ep, EPOLL_CTL_ADD, ep2, &ev);
+    check(z_latency(ep, 0, 1, sv[1], 0), "epoll: an event inside a nested epoll wakes the outer one at once");
+    read(sv[0], big, 8);
+    check(z_latency(ep, 0, 1, sv[1], 1), "epoll: the other side closing wakes epoll_wait at once");
+    close(ep); close(ep2); close(sv[0]); close(e);
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ls = socket(AF_INET, SOCK_STREAM, 0);
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    if (bind(ls, (struct sockaddr *)&sa, sizeof(sa)) == 0 && listen(ls, 2) == 0 &&
+        getsockname(ls, (struct sockaddr *)&sa, &sl) == 0 && connect(c, (struct sockaddr *)&sa, sizeof(sa)) == 0 &&
+        (s = accept(ls, NULL, NULL)) >= 0) {
+        check(z_latency(s, POLLIN, 0, c, 0), "poll: data on a TCP connection wakes the reader at once");
+        check(z_latency(s, POLLIN, 0, c, 1), "poll: the other side closing a TCP connection wakes the reader at once");
+        close(s);
+    } else {
+        check(0, "poll: data on a TCP connection wakes the reader at once (no loopback connection)");
+        close(c);
+    }
+    close(ls);
+
+    /* থ্রেডের নিজের nice: প্রসেসেরটা বদলায় না */
+    pr = getpriority(PRIO_PROCESS, 0);
+    check(prctl(PR_ROZ_THREAD_NICE, -5) == 0 && getpriority(PRIO_PROCESS, 0) == pr,
+          "prctl: PR_ROZ_THREAD_NICE changes only the calling thread");
+    prctl(PR_ROZ_THREAD_NICE, pr);
+}
+
 /* ধাপ ৪০ত: kernel আর বাকি পাতা - এখন প্রতিটা English পাতার বাংলা আছে */
 static void test_phase40p_help_bn(void)
 {
@@ -5759,6 +5900,7 @@ static void test_phase38s(void)
     test_phase40n_help_bn();                     /* ধাপ ৪০ঢ */
     test_phase40o_help_bn();                     /* ধাপ ৪০ণ */
     test_phase40p_help_bn();                     /* ধাপ ৪০ত */
+    test_phase41b_wake();                        /* ধাপ ৪১খ */
 }
 
 /* ধাপ ৩৮ফ: print — ছাপার ছবি (৩৮৪ ডট), প্রিন্টারের বাইট (ESC/POS raster), ভুলে ঠিক বার্তা */

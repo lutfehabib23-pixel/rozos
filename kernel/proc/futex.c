@@ -3,7 +3,11 @@
  * FUTEX_WAIT(addr, val): *addr এখনো val হলে ঘুম, যতক্ষণ না কেউ FUTEX_WAKE(addr) দেয়
  * (বা সময়সীমা, বা signal)। একই প্রসেসের থ্রেডরা একই ঠিকানা-স্থানে, তাই চাবি
  * (প্রসেস, ইউজার-ঠিকানা)। একটা CPU: IF = 0 রেখে মান পড়া আর তালিকায় ঢোকা, তাই WAKE
- * কখনো হারায় না। অপেক্ষার তালিকা একটা স্থির টেবিল (FUTEX_MAX ঘর)।
+ * কখনো হারায় না।
+ *
+ * ধাপ ৪১খ: অপেক্ষার ঘর এখন ঘুমন্ত থ্রেডের নিজের কার্নেল-স্ট্যাকে, ঠিকানার hash-এ ভাগ করা তালিকায়। আগে সারা OS-এ
+ * ২৫৬টার একটা টেবিল ছিল: ১৬ কোরের পিসিতে ব্রাউজারের কয়েকটা ট্যাবেই তা ভরত, তারপর FUTEX_WAIT ENOMEM দিত আর
+ * pthread_cond_wait-এর লুপ CPU পুরো খেয়ে ঘুরত। প্রতি WAKE-ও পুরো টেবিল খুঁজত।
  *
  * op: WAIT 0, WAKE 1, WAIT_BITSET 9 (সময়সীমা পরম, CLOCK_MONOTONIC), WAKE_BITSET 10;
  * FUTEX_PRIVATE_FLAG (128) আর CLOCK_REALTIME (256) গ্রহণ করা হয় (আলাদা অর্থ নেই)।
@@ -27,7 +31,7 @@
 
 int ap_copy_user(void *udst, const void *src, size_t len);   /* ap_copy.S — ফল্ট হলে -1 */
 
-#define FUTEX_MAX       256
+#define FUTEX_BUCKETS   256
 #define FUTEX_WAIT      0
 #define FUTEX_WAKE      1
 #define FUTEX_REQUEUE   3
@@ -36,25 +40,58 @@ int ap_copy_user(void *udst, const void *src, size_t len);   /* ap_copy.S — �
 #define FUTEX_WAKE_BITSET 10
 #define FUTEX_CMD_MASK  ~(128 | 256)
 
-struct waiter {
-    struct process *p;           /* NULL = খালি ঘর */
+struct waiter {                  /* অপেক্ষমাণ থ্রেডের কার্নেল-স্ট্যাকে; তালিকায় থাকা অবস্থায় futex_wait ফেরে না */
+    struct waiter *next, *prev;
+    struct process *p;
     uint64_t uaddr;
     struct thread *t;
-    int woken;
+    int woken;                   /* ১ = জাগানো, আর তালিকা থেকে খোলা */
 };
 
-static struct waiter table[FUTEX_MAX];
+struct bucket { struct waiter *head, *tail; };
+static struct bucket table[FUTEX_BUCKETS];      /* আগে এলে আগে জাগে (শেষে যোগ, শুরু থেকে খোঁজা) */
 static spinlock_t futex_lock = SPINLOCK_INIT;   /* ধাপ ৩৪ঙ-৩ (ক্রম: futex_lock → sched_lock) */
+
+static struct bucket *bucket_of(const struct process *p, uint64_t uaddr)
+{
+    uint64_t h = ((uaddr >> 2) ^ ((uint64_t)(uintptr_t)p >> 4)) * 0x9E3779B97F4A7C15ull;
+    return &table[(h >> 40) % FUTEX_BUCKETS];
+}
+
+static void enqueue(struct waiter *w)
+{
+    struct bucket *b = bucket_of(w->p, w->uaddr);
+    w->next = NULL;
+    w->prev = b->tail;
+    if (b->tail) b->tail->next = w; else b->head = w;
+    b->tail = w;
+}
+
+static void dequeue(struct waiter *w)
+{
+    struct bucket *b = bucket_of(w->p, w->uaddr);
+    if (w->prev) w->prev->next = w->next; else b->head = w->next;
+    if (w->next) w->next->prev = w->prev; else b->tail = w->prev;
+}
+
+/* futex_lock ধরে। woken বসার পরে w আর ছোঁয়া নয় — lock ছাড়লেই তার থ্রেড ফিরে যেতে পারে */
+static void wake_one(struct waiter *w)
+{
+    struct thread *t = w->t;
+    dequeue(w);
+    w->woken = 1;
+    sched_wake(t);
+}
 
 int futex_wake_addr(struct process *p, uint64_t uaddr, int n)
 {
     uint64_t fl = spin_lock_irqsave(&futex_lock);
-    int i, done = 0;
-    for (i = 0; i < FUTEX_MAX && done < n; i++) {
-        struct waiter *w = &table[i];
-        if (w->p == p && w->uaddr == uaddr && !w->woken) {
-            w->woken = 1;
-            sched_wake(w->t);
+    struct waiter *w, *next;
+    int done = 0;
+    for (w = bucket_of(p, uaddr)->head; w && done < n; w = next) {
+        next = w->next;
+        if (w->p == p && w->uaddr == uaddr) {
+            wake_one(w);
             done++;
         }
     }
@@ -66,16 +103,19 @@ int futex_wake_addr(struct process *p, uint64_t uaddr, int n)
 static int futex_requeue(struct process *p, uint64_t uaddr, int n, uint64_t uaddr2, int n2)
 {
     uint64_t fl = spin_lock_irqsave(&futex_lock);
-    int i, done = 0, moved = 0;
-    for (i = 0; i < FUTEX_MAX; i++) {
-        struct waiter *w = &table[i];
-        if (w->p != p || w->uaddr != uaddr || w->woken) continue;
+    struct waiter *w, *next, *last = bucket_of(p, uaddr)->tail;   /* একই ঘরে সরানো জন আবার না আসে */
+    int done = 0, moved = 0, end = 0;
+    for (w = bucket_of(p, uaddr)->head; w && !end; w = next) {
+        next = w->next;
+        end = w == last;
+        if (w->p != p || w->uaddr != uaddr) continue;
         if (done < n) {
-            w->woken = 1;
-            sched_wake(w->t);
+            wake_one(w);
             done++;
         } else if (moved < n2) {
+            dequeue(w);
             w->uaddr = uaddr2;
+            enqueue(w);
             moved++;
         }
     }
@@ -87,10 +127,9 @@ struct k_timespec { int64_t tv_sec, tv_nsec; };
 
 static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint64_t uts, int absolute)
 {
-    struct waiter *w = NULL;
+    struct waiter self, *w = &self;
     uint64_t fl, deadline = 0;
     uint32_t cur;
-    int i;
     int64_t r = 0;
 
     if (uts) {
@@ -111,20 +150,11 @@ static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint6
         spin_unlock_irqrestore(&futex_lock, fl);
         return -EAGAIN;
     }
-    for (i = 0; i < FUTEX_MAX; i++) {
-        if (!table[i].p) {
-            w = &table[i];
-            break;
-        }
-    }
-    if (!w) {
-        spin_unlock_irqrestore(&futex_lock, fl);
-        return -ENOMEM;
-    }
     w->p = p;
     w->uaddr = uaddr;
     w->t = sched_current();
     w->woken = 0;
+    enqueue(w);
     for (;;) {
         struct thread *me = sched_current();
         if (w->woken) break;
@@ -146,7 +176,7 @@ static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint6
         fl = spin_lock_irqsave(&futex_lock);
     }
     if (w->woken) r = 0;
-    w->p = NULL;
+    else dequeue(w);
     spin_unlock_irqrestore(&futex_lock, fl);
     return r;
 }

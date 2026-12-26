@@ -87,6 +87,9 @@ static struct cpu_local cpu0;
 static int gs_ready;                         /* sched_init-এর পরে GS_BASE = cpu_local */
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static struct cpu_local *cls[SMP_MAX_CPUS];  /* ধাপ ২০খ: সব কোরের cpu_local */
+static int class_of(const struct thread *t);
+static void kick_for(int cls_new);
+static volatile uint8_t class_seen[SMP_MAX_CPUS];   /* ধাপ ৪১খ: কোরে এখন কোন শ্রেণির থ্রেড (switch_to লেখে; kick_for পড়ে) */
 static unsigned ncls = 1;
 static volatile int ap_sched;                /* AP-গুলো থ্রেড চালাতে পারে */
 static volatile int smpk;                    /* ধাপ ৩৪ঙ-২: AP-তেই কার্নেলের কাজ (BKL); ০ = nosmpk */
@@ -688,10 +691,16 @@ static void reap_dead(void)
  * round-robin); না হলে উঁচু শ্রেণির কেউ (netd) চলার পরে সবসময় তালিকায় তার পরের জনই পেত। */
 #define STARVE_MS 100
 #define STARVE_TIE 10                    /* এর কম তফাতে (ms) আগের মতো CUR-এর পরের জন — pipe-এর জুটি দ্রুত পায় */
+static int class_of(const struct thread *t)      /* ধাপ ৪১খ: থ্রেডের নিজেরটা থাকলে সেটা, না হলে প্রসেসের */
+{
+    if (t->own_nice) return t->nice < 0 ? 0 : t->nice == 0 ? 1 : 2;
+    return proc_prio_class(t->proc);
+}
+
 static int prio_of(const struct thread *t)
 {
     if (t->starve >= STARVE_MS) return -1;
-    return proc_prio_class(t->proc);
+    return class_of(t);
 }
 
 static void starve_mark(struct thread *best, int (*ok)(struct thread *, int), int arg)
@@ -746,8 +755,10 @@ static int ok_ap(struct thread *t, int unused)
 
 /* AP-র পছন্দ: শুধু resume_any (ইউজারে ফেরার মুখে থামা) READY থ্রেড
  * ধাপ ৩৭প: সবচেয়ে উঁচু শ্রেণির (একই শ্রেণিতে আগের মতো ঘুরে ঘুরে); আগে প্রথম যেটা মিলত */
+static int ap_more;                          /* ধাপ ৪১খ: শেষ pick_ap-এর পরে আরও কেউ অপেক্ষায় (sched_lock ধরে) */
 static struct thread *pick_ap(struct thread *after)
 {
+    int found = 0;
     static unsigned rr;                      /* round-robin শুরুর জায়গা (পুরোনো পয়েন্টার রাখা নিরাপদ নয়) */
     struct thread *t = all_threads, *best = NULL;
     size_t n, skip = thread_count ? (rr++) % thread_count : 0;
@@ -762,10 +773,12 @@ static struct thread *pick_ap(struct thread *after)
          * CPU 0-তেই। on_cpu = আগের কোর এখনো এর স্ট্যাকে (অবস্থা বদলেছে, switch বাকি) */
         if (ok_ap(t, 0)) {
             int p = prio_of(t);
+            found++;
             if (p < bp || (p == bp && t->starve / STARVE_TIE > best->starve / STARVE_TIE)) { best = t; bp = p; }
         }
         t = t->next;
     }
+    ap_more = found > 1;
     if (best) starve_mark(best, ok_ap, 0);
     return best;
 }
@@ -791,6 +804,7 @@ static void switch_to(struct thread *prev, struct thread *next)
     next->resume_any = 0;
     next->cpu = (int)cl->index;
     next->on_cpu = 1;                        /* ধাপ ৩৪ঙ-২ */
+    class_seen[cl->index] = next == cl->idle ? 0 : (uint8_t)class_of(next);   /* ধাপ ৪১খ */
     cl->switch_prev = prev;
     switches++;
 
@@ -838,7 +852,7 @@ static void kick_idle_ap(void)
 {
     /* ধাপ ২০গ: পালা করে — আগে সবসময় প্রথম ফাঁকা কোর (CPU 1) জাগত, তাতে কাজ এক কোরে জমত */
     static unsigned kick_rr;
-    unsigned k, n;
+    unsigned k, n, me = this_cl()->index;    /* ধাপ ৪১খ: নিজেকে নয় — ফাঁকা কোর নিজেই এখনই তালিকা দেখছে/দেখবে */
     uint64_t now;
     if (!ap_sched || ncls < 2) return;
     n = ncls - 1;
@@ -848,13 +862,13 @@ static void kick_idle_ap(void)
     now = timer_ticks();
     for (k = 1; k <= n; k++) {
         uint64_t kk;
-        if (!cls[k]) continue;
+        if (!cls[k] || k == me) continue;
         kk = cls[k]->kicked;
         if (kk && kk + 2 >= now + 1 && cls[k]->current == cls[k]->idle) return;
     }
     for (k = 0; k < n; k++) {
         unsigned i = 1 + (kick_rr + k) % n;
-        if (cls[i] && cls[i]->current == cls[i]->idle) {
+        if (i != me && cls[i] && cls[i]->current == cls[i]->idle) {
             cls[i]->kicked = now + 1;            /* ৩৮ক: IPI-র আগে — কোর এসে মুছবে */
             if (smp_send_resched(i) == 0) {
                 kick_rr = i % n;                 /* পরের বার এর পরের কোর থেকে খোঁজা */
@@ -862,6 +876,34 @@ static void kick_idle_ap(void)
             }
             cls[i]->kicked = 0;
         }
+    }
+}
+
+/* ধাপ ৪১খ: এইমাত্র জাগা থ্রেডের (শ্রেণি cls_new) জন্য কোর। ফাঁকা কোর থাকলে আগের মতো সেটা। না থাকলে — সব কোর
+ * ব্যস্ত — যে কোরে এর চেয়ে নিচু শ্রেণির থ্রেড চলছে তাকে থামতে বলা; আগে জাগা শব্দের থ্রেডও কারও ১০ ms-এর ভাগ
+ * শেষ হওয়া পর্যন্ত বসে থাকত। একই শ্রেণির কাউকে থামানো হয় না। */
+static void kick_for(int cls_new)
+{
+    static unsigned rr;
+    unsigned k, i, best = 0;
+    int bc = cls_new, any_idle = 0;
+    if (!ap_sched || ncls < 2) return;
+    for (k = 1; k < ncls; k++) if (cls[k] && cls[k]->current == cls[k]->idle) any_idle = 1;
+    if (any_idle) {
+        kick_idle_ap();
+        return;
+    }
+    if (cls_new >= 2) return;
+    rr++;
+    for (k = 0; k + 1 < ncls; k++) {
+        i = 1 + (rr + k) % (ncls - 1);
+        if (!cls[i] || cls[i]->need_resched) continue;
+        if (class_seen[i] > bc) { bc = class_seen[i]; best = i; }   /* lock ছাড়া: পুরোনো হলে শুধু একটা বাড়তি পালা-বদল */
+    }
+    if (best) smp_send_resched(best);
+    else if (class_seen[0] > cls_new) {
+        if (sched_this_cpu() == 0) cpu0.need_resched = 1;
+        else smp_send_resched(0);
     }
 }
 
@@ -934,6 +976,7 @@ void schedule(void)
 static void sched_tick(uint64_t ticks)
 {
     struct thread *t;
+    int woke = 99, nwoke = 0;              /* ধাপ ৪১খ: জাগাদের সবচেয়ে উঁচু শ্রেণি, কয়জন */
 
     if (!active) {
         return;
@@ -950,7 +993,12 @@ static void sched_tick(uint64_t ticks)
     for (t = all_threads; t; t = t->next) {
         if (t->state == THREAD_SLEEPING && t->wake_tick <= ticks) {
             t->state = THREAD_READY;
-            if (t->proc) READY_BUMP();
+            if (t->proc) {
+                int c = class_of(t);
+                if (c < woke) woke = c;
+                nwoke++;
+                READY_BUMP();
+            }
         } else if (t->state == THREAD_READY && t->starve < 0xFFFF) {
             t->starve++;                     /* ধাপ ৩৭প: অপেক্ষার সময় (ms) */
         } else if (t->state != THREAD_READY) {
@@ -958,6 +1006,9 @@ static void sched_tick(uint64_t ticks)
         }
     }
     spin_unlock(&sched_lock);
+    /* ধাপ ৪১খ: ঘুমের সময় শেষ হওয়া প্রোগ্রামকে ফাঁকা কোরে পাঠানো। আগে শুধু CPU 0 তুলত (ফাঁকা থাকলে), না হলে অন্য
+     * কোরের পরের টিক (১০ ms) পর্যন্ত বসে থাকত */
+    if (smpk && nwoke > (CUR == idle_thread)) kick_for(woke);
     if (CUR == idle_thread) {
         this_cl()->need_resched = 1;
     } else if (slice_left > 0 && --slice_left == 0) {
@@ -1141,11 +1192,11 @@ void sched_wake(struct thread *t)
     int kick = 0;
     if (t && (t->state == THREAD_BLOCKED || t->state == THREAD_SLEEPING)) {
         t->state = THREAD_READY;
-        kick = smpk && t->proc;
+        kick = smpk && t->proc ? 1 + class_of(t) : 0;
         READY_BUMP();
     }
     spin_unlock_irqrestore(&sched_lock, flags);
-    if (kick) kick_idle_ap();                /* ধাপ ৩৪ঙ-২: ফাঁকা AP এসে তুলে নিতে পারে */
+    if (kick) kick_for(kick - 1);            /* ধাপ ৩৪ঙ-২: ফাঁকা AP এসে তুলে নিতে পারে (৪১খ: না থাকলে নিচু শ্রেণির কোর) */
 }
 
 void sched_thread_exit(void)
@@ -1176,13 +1227,151 @@ static volatile uint32_t ev_sleepers;
  * পতাকা বেশি সময় উঠে থাকলেও শুধু একটা বাড়তি খোঁজা (আগের মতো) — ভুল নয়। */
 static volatile uint32_t ev_scan_needed;
 
+/* ধাপ ৪১খ: চাবি-ওয়ালা ঘটনা (sched.h)। প্রতি চাবির ঘর = চাবি % EV_CELLS: কতবার ঘটেছে (gen) আর কয়জন অপেক্ষায়
+ * (waiters)। কেউ অপেক্ষায় না থাকলে জানানো মানে শুধু একটা যোগ আর একটা পড়া, sched_lock নয়। EV_SET_MAX-এর বেশি চাবি যার
+ * (বড় epoll) সে মোটা দাগে, চাবি % 64-এর ঘরে।
+ * অপেক্ষমাণের "দেখা" নম্বর = তার ঘরগুলোর গণনার যোগফল: কোনোটা কমে না, তাই একই থাকা মানে একটাও বদলায়নি। ঘুমের আগে
+ * আগে waiters বাড়ানো, পরে গণনা দেখা; জানানোর দিকে উল্টো — তাই অন্তত এক পক্ষ অন্যকে দেখে (Dekker)। */
+#define EV_CELLS 1024
+static struct { volatile uint64_t gen; volatile uint32_t waiters, pad; } ev_cell[EV_CELLS];
+static struct { volatile uint64_t gen; volatile uint32_t waiters, pad; } ev_wide[64];
+
+uint32_t sched_event_key_of(const void *obj)
+{
+    uint64_t h = ((uint64_t)(uintptr_t)obj >> 4) * 0x9E3779B97F4A7C15ull;
+    uint32_t k = (uint32_t)(h >> 32);
+    return k >= EVK_ANY ? 1 : k;
+}
+
+void ev_set_add(struct ev_set *w, uint32_t key)
+{
+    uint32_t i;
+    if (key == EVK_ANY) { w->any = 1; return; }
+    w->mask |= 1ull << (key % 64);
+    if (w->n > EV_SET_MAX) return;
+    for (i = 0; i < w->n; i++) if (w->key[i] == key) return;
+    if (w->n < EV_SET_MAX) w->key[w->n] = key;
+    w->n++;
+}
+
+static int ev_set_has(const struct ev_set *w, uint32_t key)
+{
+    uint32_t i;
+    if (w->n > EV_SET_MAX) return (w->mask >> (key % 64)) & 1;
+    for (i = 0; i < w->n; i++) if (w->key[i] == key) return 1;
+    return 0;
+}
+
+static void ev_set_count(const struct ev_set *w, uint32_t d)
+{
+    uint32_t i;
+    if (w->n > EV_SET_MAX) {
+        for (i = 0; i < 64; i++) if ((w->mask >> i) & 1) atomic_fetch_add32(&ev_wide[i].waiters, d);
+    } else {
+        for (i = 0; i < w->n; i++) atomic_fetch_add32(&ev_cell[w->key[i] % EV_CELLS].waiters, d);
+    }
+}
+
+uint64_t sched_event_seen(const struct ev_set *w)
+{
+    uint64_t s = w->any ? ev_gen : 0;
+    uint32_t i;
+    if (w->n > EV_SET_MAX) {
+        for (i = 0; i < 64; i++) if ((w->mask >> i) & 1) s += ev_wide[i].gen;
+    } else {
+        for (i = 0; i < w->n; i++) s += ev_cell[w->key[i] % EV_CELLS].gen;
+    }
+    compiler_barrier();                          /* x86: পড়া ক্রমে হয় — এরপরে শর্ত দেখা */
+    return s;
+}
+
+void sched_event_told(void)
+{
+    if (CUR) CUR->ev_told = 1;
+}
+
+void sched_event_key(uint32_t key)
+{
+    struct thread *t;
+    uint64_t flags;
+    int woke = 99;
+    atomic_fetch_add64(&ev_cell[key % EV_CELLS].gen, 1);
+    atomic_fetch_add64(&ev_wide[key % 64].gen, 1);
+    if (!active || (!ev_cell[key % EV_CELLS].waiters && !ev_wide[key % 64].waiters)) return;
+    flags = sl_lock_irqsave(&sched_lock);
+    for (t = all_threads; t; t = t->next) {
+        if (t->ev_wait && t->ev_set && t->state == THREAD_SLEEPING && ev_set_has(t->ev_set, key)) {
+            t->state = THREAD_READY;
+            if (class_of(t) < woke) woke = class_of(t);
+            READY_BUMP();
+        }
+    }
+    spin_unlock_irqrestore(&sched_lock, flags);
+    if (woke < 99) {
+        ev_count++;
+        cpu0.need_resched = 1;
+        if (smpk) kick_for(woke);
+    }
+}
+
+/* seen: sched_event_seen (শর্ত দেখার আগে)। মাঝে কিছু ঘটে থাকলে সাথে সাথে ফেরে। IF = 1 করে ফেরে */
+void sched_wait_event_key(const struct ev_set *w, uint64_t seen, uint64_t max_ms)
+{
+    struct thread *me;
+    uint64_t hz = timer_frequency(), ticks;
+    if (!sched_can_sleep()) {
+        cpu_sti_hlt();
+        return;
+    }
+    me = CUR;
+    me->in_relax = 1;
+    ev_set_count(w, 1);                          /* আগে জানানো যে অপেক্ষায়, তারপর গণনা দেখা (Dekker) */
+    cpu_cli();
+    sl_lock(&sched_lock);
+    if (w->any) atomic_store32(&ev_scan_needed, 1);
+    cpu_mfence();
+    /* সংকেত (signal) শর্ত দেখার পরে এলেও: সে আগে pending বসায়, তারপর sched_lock নিয়ে জাগায় — হয় এখানে দেখা যাবে,
+     * নয় ঘুমের পরে জাগাবে */
+    if (sched_event_seen(w) != seen || sched_should_abort()) {
+        spin_unlock(&sched_lock);
+        ev_set_count(w, (uint32_t)-1);
+        cpu_sti();
+        return;
+    }
+    if (max_ms == 0) max_ms = 1;
+    ticks = hz ? (max_ms * hz + 999) / 1000 : max_ms;
+    me->wake_tick = timer_ticks() + (ticks ? ticks : 1);
+    me->ev_set = w;
+    me->ev_wait = 1;
+    me->state = THREAD_SLEEPING;
+    atomic_fetch_add32(&ev_sleepers, 1);
+    spin_unlock(&sched_lock);
+    schedule();
+    me->ev_wait = 0;
+    me->ev_set = NULL;
+    atomic_fetch_add32(&ev_sleepers, (uint32_t)-1);
+    ev_set_count(w, (uint32_t)-1);
+    cpu_sti();
+}
+
+/* ধাপ ৪১খ: চলমান থ্রেডের নিজের অগ্রাধিকার (prctl PR_ROZ_THREAD_NICE) */
+int sched_set_thread_nice(int nice)
+{
+    struct thread *me = CUR;
+    if (!me) return -1;
+    me->nice = nice < -20 ? -20 : nice > 19 ? 19 : nice;
+    me->own_nice = 1;
+    class_seen[this_cl()->index] = (uint8_t)class_of(me);
+    return 0;
+}
+
 uint64_t sched_event_count(void) { return ev_count; }
 
 void sched_event(void)
 {
     struct thread *t;
     uint64_t flags;
-    int woke = 0;
+    int woke = 0, wc = 99;
     atomic_fetch_add64(&ev_gen, 1);
     if (!active) return;
     /* ধাপ ৩৭য: আগে `ev_sleepers == 0` দেখে ফিরত — কিন্তু ঘুমন্ত সেটা বাড়ায় ev_gen দেখার পরে, তাই মাঝের ঘটনা
@@ -1193,8 +1382,10 @@ void sched_event(void)
     atomic_store32(&ev_scan_needed, 0);          /* ধাপ ৩৭য: নিচে সব ঘুমন্তকে জাগানো হচ্ছে (lock ধরে) */
     for (t = all_threads; t; t = t->next) {
         if (t->ev_wait && t->state == THREAD_SLEEPING) {
+            if (t->ev_set && !t->ev_set->any) continue;    /* ধাপ ৪১খ: শুধু নিজের চাবিতে জাগবে */
             t->state = THREAD_READY;
             woke = 1;
+            if (class_of(t) < wc) wc = class_of(t);
             READY_BUMP();
         }
     }
@@ -1202,7 +1393,7 @@ void sched_event(void)
     if (woke) {
         ev_count++;
         cpu0.need_resched = 1;               /* CPU 0-তে প্রোগ্রাম চললে ইউজারে ফেরার মুখে জাগা থ্রেডকে সুযোগ */
-        if (smpk) kick_idle_ap();            /* ধাপ ৩৪ঙ-২ */
+        if (smpk) kick_for(wc);              /* ধাপ ৩৪ঙ-২ */
     }
 }
 
@@ -1282,17 +1473,18 @@ void sched_wq_wait(volatile uint64_t *gen, uint64_t seen, uint64_t max_ms)
 static void wake_bkl_sleepers_locked(void)
 {
     struct thread *t;
-    int woke = 0;
+    int woke = 0, wc = 99;
     for (t = all_threads; t; t = t->next) {
         if (t->wq == &bkl_gen && t->state == THREAD_SLEEPING) {
             t->state = THREAD_READY;
             woke = 1;
+            if (class_of(t) < wc) wc = class_of(t);
             READY_BUMP();
         }
     }
     if (woke) {
         cpu0.need_resched = 1;
-        if (smpk) kick_idle_ap();
+        if (smpk) kick_for(wc);
     }
 }
 
@@ -1300,7 +1492,7 @@ void sched_wq_wake(volatile uint64_t *gen)
 {
     struct thread *t;
     uint64_t flags;
-    int woke = 0;
+    int woke = 0, wc = 99;
     atomic_fetch_add64(gen, 1);
     if (!active || wq_sleepers == 0) return;
     flags = sl_lock_irqsave(&sched_lock);
@@ -1308,6 +1500,7 @@ void sched_wq_wake(volatile uint64_t *gen)
         if (t->wq == gen && t->state == THREAD_SLEEPING) {
             t->state = THREAD_READY;
             woke = 1;
+            if (class_of(t) < wc) wc = class_of(t);
             READY_BUMP();
         }
     }
@@ -1315,7 +1508,7 @@ void sched_wq_wake(volatile uint64_t *gen)
     if (woke) {
         ev_count++;
         cpu0.need_resched = 1;
-        if (smpk) kick_idle_ap();            /* ধাপ ৩৪ঙ-২ */
+        if (smpk) kick_for(wc);              /* ধাপ ৩৪ঙ-২ */
     }
 }
 
@@ -1469,6 +1662,9 @@ void sched_ap_idle_loop(volatile uint64_t *wakeups)
             if (!t) cl->seen_gen = g;
             if (t) {
                 cl->last = t;
+                /* ধাপ ৪১খ: আরও কেউ অপেক্ষায় — আরেকটা ফাঁকা কোর ডাকা। আগে একসাথে কয়েকটা থ্রেড জাগলে একটাই কোর
+                 * আসত, বাকিরা কোনো কোরের পরের টিক (১০ ms) পর্যন্ত বসে থাকত */
+                if (ap_more) kick_idle_ap();
                 switch_to(cl->idle, t);
                 /* কোনো থ্রেড এই কোরে idle-এ ফিরল (lock ধরা) */
             }

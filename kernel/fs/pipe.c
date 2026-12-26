@@ -49,6 +49,7 @@ struct pipe {
 static void pipe_wake(struct pipe *p)
 {
     if (atomic_load32(&p->sleepers)) sched_wq_wake(&p->gen);
+    sched_event_key(sched_event_key_of(p));  /* ধাপ ৪১খ: এই pipe-এ poll/epoll-এ অপেক্ষমাণ (আগে syscall-এর শেষে সবাই জাগত) */
 }
 
 /* ধাপ ৩৮খ: p->lock ধরা অবস্থায় ডাকা — ছাড়ে, ঘুমায় (বা সময়সীমা), IF = 1 করে ফেরে */
@@ -146,7 +147,6 @@ static int64_t pipe_write(struct vnode *vn, uint64_t off, const void *src, size_
         if (n) {                                     /* ধাপ ৩৪ঙ-৩: আংশিক লেখা — পাঠক অন্য কোরে ঘুমিয়ে থাকতে পারে */
             spin_unlock_irqrestore(&p->lock, fl);
             pipe_wake(p);                            /* ৩৮খ: নিজের সারির পাঠক */
-            sched_event();                           /* poll/select-এ অপেক্ষমাণ (আগের মতো) */
             fl = spin_lock_irqsave(&p->lock);
             if (!p->rd_open || PIPE_BUF_SIZE - p->count > 0) {   /* ৩৮খ: এর মধ্যেই বদলেছে — আবার চেষ্টা */
                 spin_unlock_irqrestore(&p->lock, fl);
@@ -189,6 +189,7 @@ static void pipe_rd_release(struct vnode *vn)
      * ক্রম p->lock → sched_lock, উল্টোটা কোথাও নেই)। "শেষজন কিনা"-ও lock ধরে ঠিক করা — আগে দুই মুখ একসাথে বন্ধ
      * হলে দুজনেই pipe_maybe_free-এ দুটো বন্ধ দেখে দুবার মুক্ত করতে পারত */
     if (p->wr_open && p->sleepers) sched_wq_wake(&p->gen);
+    if (p->wr_open) sched_event_key(sched_event_key_of(p));   /* ধাপ ৪১খ */
     last = !p->wr_open;
     spin_unlock_irqrestore(&p->lock, flags);
     if (last) pipe_maybe_free(p);
@@ -201,6 +202,7 @@ static void pipe_wr_release(struct vnode *vn)
     int last;
     p->wr_open = 0;
     if (p->rd_open && p->sleepers) sched_wq_wake(&p->gen);   /* ধাপ ৩৮খ: অপেক্ষমাণ পাঠক EOF দেখুক (উপরের মতো lock ধরে) */
+    if (p->rd_open) sched_event_key(sched_event_key_of(p));   /* ধাপ ৪১খ */
     last = !p->rd_open;
     spin_unlock_irqrestore(&p->lock, flags);
     if (last) pipe_maybe_free(p);

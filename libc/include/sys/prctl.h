@@ -11,6 +11,9 @@ extern "C" {
 #define PR_SET_SECCOMP      22       /* prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &fprog): <linux/seccomp.h> */
 #define PR_SET_NO_NEW_PRIVS 38
 #define PR_GET_NO_NEW_PRIVS 39
+/* ধাপ ৪১খ, rozOS-এর নিজের: prctl(PR_ROZ_THREAD_NICE, nice) — শুধু এই থ্রেডের nice (−20 থেকে 19), প্রসেসেরটা একই থাকে।
+ * ঋণাত্মক = আগে পালা (শব্দের থ্রেড), ধনাত্মক = পরে। setpriority() পুরো প্রসেসের। */
+#define PR_ROZ_THREAD_NICE  0x524F5A01
 
 int prctl(int op, ...);
 

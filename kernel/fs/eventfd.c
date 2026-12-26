@@ -44,6 +44,7 @@ static void ev_sleep(struct eventfd *e, uint64_t fl)
 static void ev_wake(struct eventfd *e)
 {
     if (atomic_load32(&e->sleepers)) sched_wq_wake(&e->gen);
+    sched_event_key(sched_event_key_of(e));  /* ধাপ ৪১খ: poll/epoll-এ অপেক্ষমাণ */
 }
 
 static int64_t ev_read(struct vnode *vn, uint64_t off, void *buf, size_t len)

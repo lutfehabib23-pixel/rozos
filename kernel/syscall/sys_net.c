@@ -12,6 +12,7 @@
 #include <rozos/uaccess.h>
 #include <rozos/heap.h>
 #include <rozos/errno.h>
+#include <rozos/sched.h>
 #include <rozos/string.h>
 
 #define IO_MAX (64 * 1024)
@@ -460,6 +461,7 @@ static int64_t sys_sendto_x(struct interrupt_frame *f, uint64_t fd, uint64_t ubu
         else r = unix_send(vn, kbuf, len, (flags & MSG_DONTWAIT) != 0);
         kfree(kbuf);
         vnode_unref(vn);
+        sched_event_told();                      /* ধাপ ৪১খ: unix.c অপর পক্ষকে জানিয়েছে */
         return r;
     }
     return sys_sendto(f, fd, ubuf, len, flags, uaddr, alen);
@@ -480,6 +482,7 @@ static int64_t sys_recvfrom_x(struct interrupt_frame *f, uint64_t fd, uint64_t u
         if (r > 0 && copy_to_user((void *)(uintptr_t)ubuf, kbuf, (size_t)r) < 0) r = -EFAULT;
         kfree(kbuf);
         vnode_unref(vn);
+        sched_event_told();                      /* ধাপ ৪১খ */
         return r;
     }
     return sys_recvfrom(f, fd, ubuf, len, flags, uaddr, ulenp);
@@ -738,6 +741,7 @@ static int64_t sys_recvmsg(struct interrupt_frame *f, uint64_t fd, uint64_t umsg
     kfree(kbuf);
     kfree(iov);
     vnode_unref(vn);
+    sched_event_told();                          /* ধাপ ৪১খ */
     return r;
 }
 

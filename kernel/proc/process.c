@@ -894,6 +894,8 @@ int64_t proc_clone(struct interrupt_frame *frame, uint64_t flags, uint64_t newsp
     t->utid = tid;
     t->fs_base = (flags & CLONE_SETTLS) ? tls : sched_current()->fs_base;
     t->clear_child_tid = (flags & CLONE_CHILD_CLEARTID) ? uctid : 0;
+    t->own_nice = sched_current()->own_nice;     /* ধাপ ৪১খ: নিজের nice নতুন থ্রেডও পায় (Linux-এর মতো) */
+    t->nice = sched_current()->nice;
     t->sigmask = sched_current()->sigmask;       /* ধাপ ৪০ঘ: নতুন থ্রেড তৈরি-করা থ্রেডের mask পায় */
     {
         uint64_t fl = cpu_irq_save();

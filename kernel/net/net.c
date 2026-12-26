@@ -67,7 +67,7 @@ unsigned net_unlock_all(void)
 {
     int w = net_lock.waiting > 0;
     unsigned d = kmutex_release_all(&net_lock);
-    if (d && w) sched_event();                   /* kmutex_unlock-এর মতো: অপেক্ষমাণকে জাগানো */
+    if (d && w) sched_event_key(EVK_NET);        /* অপেক্ষমাণকে kmutex_release_all নিজেই জাগায়; netd-কেও (৪১খ: আগে সবাইকে) */
     return d;
 }
 
@@ -400,7 +400,7 @@ static void net_isr(struct interrupt_frame *f)
         if (d->irq_ack) d->irq_ack(d);
     }
     lapic_eoi();
-    sched_event();
+    sched_event_key(EVK_NET);                    /* ধাপ ৪১খ: শুধু netd — socket-এর অপেক্ষমাণকে সে জাগায় */
 }
 
 uint64_t net_irq_total(void)
@@ -534,6 +534,11 @@ static int netd(void *arg)
     for (;;) {
         int all_irq;
         u32_t sleep_ms = 1;
+        struct ev_set keys = EV_SET_INIT;
+        uint64_t seen;   /* ধাপ ৪১খ: কার্ড দেখার আগে */
+        ev_set_add(&keys, EVK_NET);
+        ev_set_add(&keys, EVK_ANY);
+        seen = sched_event_seen(&keys);
         net_lock_enter();                        /* ধাপ ৩৪ঙ-৫: lwIP ছোঁয়ার পুরো অংশ */
         for (i = 0; i < nic_count; i++) {
             struct nic *n = &nics[i];
@@ -614,7 +619,7 @@ static int netd(void *arg)
             if (sleep_ms < 1) sleep_ms = 1;
         }
         if (all_irq) {
-            sched_wait_event(sleep_ms);
+            sched_wait_event_key(&keys, seen, sleep_ms);
         } else {
             sched_sleep_ms(1);
         }

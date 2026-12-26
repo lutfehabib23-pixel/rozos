@@ -201,6 +201,28 @@ static int collect(struct epoll *ep, struct epoll_ev *out, int max)
     return got;
 }
 
+/* ধাপ ৪১খ: তালিকার সব জিনিসের চাবি (ভেতরের epoll-সহ), আর নিজেরটা — তালিকা বদলালে epoll_ctl সেটায় জানায়, তখন
+ * অপেক্ষমাণ জেগে চাবি নতুন করে নেয়। EVK_ANY-সহ: কোনো একটা শুধু সাধারণ ঘটনায় জানায় (ডিভাইস, pty) */
+static void ep_keys(struct epoll *ep, int level, struct ev_set *w)      /* ep_lock ধরে */
+{
+    struct ep_item *it;
+    ev_set_add(w, sched_event_key_of(ep));
+    for (it = ep->items; it && level <= EP_MAX_NEST; it = it->next) {
+        struct epoll *c = ep_of(it->f);
+        if (c) ep_keys(c, level + 1, w);
+        else vfs_vnode_key(vfs_file_vnode(it->f), w);
+    }
+}
+
+int epoll_is_vnode(const struct vnode *vn) { return vn && vn->ops == &epoll_ops; }
+
+void epoll_key(struct vnode *vn, struct ev_set *w)      /* poll() করা epoll fd */
+{
+    uint64_t fl = spin_lock_irqsave(&ep_lock);
+    ep_keys((struct epoll *)vn->fs_data, 1, w);
+    spin_unlock_irqrestore(&ep_lock, fl);
+}
+
 /* ---------- vnode ---------- */
 
 static int epoll_poll(struct vnode *vn, int events)
@@ -403,6 +425,8 @@ int epoll_ctl_fd(int epfd, int op, int fd, const struct epoll_ev *ev)
         r = -EINVAL;
     }
     spin_unlock_irqrestore(&ep_lock, fl);
+    sched_event_key(sched_event_key_of(ep));     /* ধাপ ৪১খ: epoll_wait-এ থাকা থ্রেড নতুন তালিকা দেখুক */
+    sched_event_told();
     kfree(add);
     kfree(dead);
 out:
@@ -425,6 +449,11 @@ int epoll_wait_fd(int epfd, struct epoll_ev *out, int max, int64_t tmo)
     }
     if (tmo > 0) end = timer_uptime_ms() + (uint64_t)tmo;
     for (;;) {
+        struct ev_set keys = EV_SET_INIT;        /* ধাপ ৪১খ */
+        uint64_t fl = spin_lock_irqsave(&ep_lock), seen;
+        ep_keys(ep, 1, &keys);
+        spin_unlock_irqrestore(&ep_lock, fl);
+        seen = sched_event_seen(&keys);
         n = collect(ep, out, max);
         if (n || tmo == 0 || (tmo > 0 && timer_uptime_ms() >= end)) break;
         cpu_cli();
@@ -434,9 +463,9 @@ int epoll_wait_fd(int epfd, struct epoll_ev *out, int max, int64_t tmo)
             break;
         }
         {
-            uint64_t wait = SCHED_RELAX_MS, now = timer_uptime_ms();
+            uint64_t wait = keys.any ? SCHED_RELAX_MS : VFS_KEYED_WAIT_MS, now = timer_uptime_ms();
             if (tmo > 0 && end > now && end - now < wait) wait = end - now;
-            sched_wait_event(wait);              /* IF = 1 করে ফেরে; শর্ত দেখার পরের ঘটনা হারায় না */
+            sched_wait_event_key(&keys, seen, wait);   /* IF = 1 করে ফেরে; শর্ত দেখার পরের ঘটনা হারায় না (৪১খ: শুধু নিজের fd-র) */
         }
     }
     if (n < max) atomic_inc32(&ep->vn.rseq);     /* সব নেওয়া হলো: বাইরের epoll-এ EPOLLET আবার চালু */

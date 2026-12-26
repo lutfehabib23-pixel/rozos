@@ -394,6 +394,9 @@ Settings > System এগুলো দেখায় (ধাপ 19f)।
   PR_GET_SECCOMP           0 = filter নেই, 2 = আছে
   PR_SET_NO_NEW_PRIVS, 1   Linux filter-এর আগে এটা চায়; rozOS শুধু মনে রাখে
                            (PR_GET_NO_NEW_PRIVS দিয়ে পড়া যায়)
+  PR_ROZ_THREAD_NICE, n    শুধু rozOS-এ (ধাপ 41b): শুধু এই thread-এর nice (-20
+                           থেকে 19); সে পরে যে thread চালু করে তারাও পায়,
+                           setpriority এটা বদলায় না
 যে আর্গুমেন্ট লাগে না সেখানে 0 দিন।
 @returns
 0 (বা চাওয়া মানটা), ভুল হলে -1 (errno EINVAL: অচেনা op)।

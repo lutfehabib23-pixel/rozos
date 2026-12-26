@@ -152,6 +152,9 @@ static void wake(struct sock *s)
     if (s) {                                     /* ধাপ ৪০জ: EPOLLET — নতুন ডেটা/সংযোগ, বা পাঠানো পৌঁছে জায়গা */
         atomic_inc32(&s->vn.rseq);
         atomic_inc32(&s->vn.wseq);
+        /* ধাপ ৪১খ: net_lock ব্যস্ত থাকলে sock_vn_poll এই মান দেখে; জাগার আগে টাটকা না করলে পাঠানোর জায়গার খবর হারাত */
+        if (s->type == SOCK_STREAM && s->state == SS_CONNECTED) s->poll_out = s->pcb.tcp && tcp_sndbuf(s->pcb.tcp) > 0;
+        sched_event_key(sched_event_key_of(s));  /* ধাপ ৪১খ: এই socket-এ poll/select/epoll (আগে প্রতিটা callback-এর শুরুতে sched_event) */
     }
     if (s && s->waiter) {
         sched_wake(s->waiter);
@@ -226,7 +229,6 @@ static void tcp_setup(struct sock *s, struct tcp_pcb *pcb);
 
 static err_t tcp_recv_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
 {
-    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     (void)pcb;
     (void)err;
@@ -253,7 +255,6 @@ static err_t tcp_recv_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t e
 
 static err_t tcp_sent_cb(void *arg, struct tcp_pcb *pcb, u16_t len)
 {
-    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     (void)pcb;
     (void)len;
     wake((struct sock *)arg);
@@ -262,7 +263,6 @@ static err_t tcp_sent_cb(void *arg, struct tcp_pcb *pcb, u16_t len)
 
 static void tcp_err_cb(void *arg, err_t err)
 {
-    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     if (!s) {
         return;
@@ -281,7 +281,6 @@ static void tcp_err_cb(void *arg, err_t err)
 
 static err_t tcp_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err)
 {
-    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     (void)pcb;
     if (s) {
@@ -294,7 +293,6 @@ static err_t tcp_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err)
 
 static err_t tcp_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
 {
-    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *ls = (struct sock *)arg, *s;
     if (err != ERR_OK || !newpcb) {
         return ERR_VAL;
@@ -347,7 +345,6 @@ static int dq_push(struct sock *s, struct pbuf *p, const ip_addr_t *ip, uint16_t
 
 static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
 {
-    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     (void)pcb;
     if (!s || !dq_push(s, p, addr, port)) {    /* ধাপ ৩৭থ: আগে ip_2_ip4(addr)->addr */
@@ -358,7 +355,6 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip
 /* ICMP: lwIP-কেও প্যাকেটটা দেখতে দেওয়া (0 ফেরত), আমরা নিজের কপি রাখি */
 static u8_t raw_recv_cb(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
 {
-    sched_event();                               /* ধাপ ২০ঘ: poll/select-এর অপেক্ষা জাগে */
     struct sock *s = (struct sock *)arg;
     struct pbuf *q;
     (void)pcb;
@@ -800,7 +796,11 @@ static int sock_shutdown_l(struct sock *s, int how)
 {
     if (s->type != SOCK_STREAM) return 0;
     if (!s->pcb.tcp || s->state != SS_CONNECTED) return -ENOTCONN;
-    return lwip_err(tcp_shutdown(s->pcb.tcp, how == 0 || how == 2, how == 1 || how == 2));
+    {
+        int r = lwip_err(tcp_shutdown(s->pcb.tcp, how == 0 || how == 2, how == 1 || how == 2));
+        wake(s);                                 /* ধাপ ৪১খ: এই socket-এ poll করা অন্য থ্রেড দেখুক */
+        return r;
+    }
 }
 
 /* ধাপ ৩৭থ: আগে (…, uint32_t *ip, uint16_t *port) আর ip_2_ip4(...)->addr */
@@ -1004,10 +1004,22 @@ NET_WRAP(int, sock_bind, (struct sock *s, const struct sock_addr *a), (s, a))
 NET_WRAP(int, sock_connect, (struct sock *s, const struct sock_addr *a), (s, a))
 NET_WRAP(int, sock_listen, (struct sock *s, int backlog), (s, backlog))
 NET_WRAP(int, sock_accept, (struct sock *s, struct vnode **out, struct sock_addr *a), (s, out, a))
-NET_WRAP(int64_t, sock_send, (struct sock *s, const void *buf, size_t len, int flags, const struct sock_addr *to),
-         (s, buf, len, flags, to))
-NET_WRAP(int64_t, sock_recv, (struct sock *s, void *buf, size_t len, int flags, struct sock_addr *from),
-         (s, buf, len, flags, from))
+/* ধাপ ৪১খ: পাঠানো/পড়ার পরে শুধু netd-কে জাগানো (lwIP-এর টাইমার, loopback) — আগে syscall-এর শেষে সবাই জাগত */
+#define NET_WRAP_IO(name, params, args)             \
+    int64_t name params                             \
+    {                                               \
+        int64_t r_;                                 \
+        net_lock_enter();                           \
+        r_ = name##_l args;                         \
+        net_lock_exit();                            \
+        sched_event_key(EVK_NET);                   \
+        sched_event_told();                         \
+        return r_;                                  \
+    }
+NET_WRAP_IO(sock_send, (struct sock *s, const void *buf, size_t len, int flags, const struct sock_addr *to),
+            (s, buf, len, flags, to))
+NET_WRAP_IO(sock_recv, (struct sock *s, void *buf, size_t len, int flags, struct sock_addr *from),
+            (s, buf, len, flags, from))
 NET_WRAP(int, sock_shutdown, (struct sock *s, int how), (s, how))
 NET_WRAP(int, sock_name, (struct sock *s, int peer, struct sock_addr *a), (s, peer, a))
 NET_WRAP(int, sock_setopt, (struct sock *s, int level, int name, const void *val, size_t len), (s, level, name, val, len))

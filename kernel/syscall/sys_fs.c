@@ -928,6 +928,11 @@ static int poll_wait(struct k_pollfd *k, size_t nfds, int64_t tmo)
     size_t i;
     if (tmo > 0) end = timer_uptime_ms() + (uint64_t)tmo;
     for (;;) {
+        /* ধাপ ৪১খ: শুধু এই fd-গুলোর ঘটনায় জাগা (sched.h)। চাবি আর গণনা fd দেখার আগে নেওয়া — মাঝের ঘটনা হারায় না */
+        struct ev_set keys = EV_SET_INIT;
+        uint64_t seen;
+        if (tmo != 0) for (i = 0; i < nfds; i++) if (k[i].fd >= 0) vfs_poll_key(k[i].fd, &keys);
+        seen = sched_event_seen(&keys);
         ready = 0;
         for (i = 0; i < nfds; i++) {
             int ev, want;
@@ -946,9 +951,9 @@ static int poll_wait(struct k_pollfd *k, size_t nfds, int64_t tmo)
         }
         /* ধাপ ২০ঘ: ঘটনা পর্যন্ত ঘুম; সময়সীমা কাছে থাকলে ঠিক তখন জাগা */
         {
-            uint64_t wait = SCHED_RELAX_MS, now = timer_uptime_ms();
+            uint64_t wait = keys.any ? SCHED_RELAX_MS : VFS_KEYED_WAIT_MS, now = timer_uptime_ms();
             if (tmo > 0 && end > now && end - now < wait) wait = end - now;
-            sched_wait_event(wait);                     /* IF = 1 করে ফেরে */
+            sched_wait_event_key(&keys, seen, wait);     /* IF = 1 করে ফেরে */
         }
     }
     return ready;
@@ -1432,7 +1437,7 @@ static int64_t sys_truncate(struct interrupt_frame *f, uint64_t upath, uint64_t 
 }
 
 /* টার্মিনাল-সংক্রান্ত সামান্য সাপোর্ট: libc-র isatty() আর জানালার মাপ */
-static int64_t sys_ioctl(struct interrupt_frame *f, uint64_t fd, uint64_t req, uint64_t arg,
+static int64_t sys_ioctl_l(struct interrupt_frame *f, uint64_t fd, uint64_t req, uint64_t arg,
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     struct vfs_stat st;
@@ -1562,6 +1567,28 @@ static int64_t sys_ioctl(struct interrupt_frame *f, uint64_t fd, uint64_t req, u
         return copy_to_user((void *)(uintptr_t)arg, termios, sizeof(termios));
     }
     return -ENOTTY;
+}
+
+/* ধাপ ৪১খ: ioctl এখন নিজে BKL নেয় (আগে syscall-এর মুখে)। শব্দের "কতটুকু জায়গা/জমা আছে" প্রশ্ন ছাড়া — ভিডিও আর
+ * ব্রাউজারের শব্দের থ্রেড এটা প্রতি কয়েক ms-এ করে, আর নতুন ট্যাবের fork/exit BKL ধরে রাখলে শব্দের জমা ফুরোত */
+static int64_t sys_ioctl(struct interrupt_frame *f, uint64_t fd, uint64_t req, uint64_t arg,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    int64_t r;
+    if (hda_ioctl_quick(req)) {
+        struct vnode *vn = vfs_fd_vnode((int)fd);
+        const char *nm = vn && vn->type == VNODE_CHARDEV ? devfs_vnode_name(vn) : NULL;
+        int dsp = nm && !strcmp(nm, "dsp");
+        if (vn) vnode_unref(vn);
+        if (dsp) {
+            sched_event_told();                  /* শুধু পড়া: কারও অপেক্ষা এতে শেষ হয় না */
+            return hda_ioctl(0, req, arg, copy_from_user, copy_to_user);
+        }
+    }
+    sched_bkl_enter();
+    r = sys_ioctl_l(f, fd, req, arg, a4, a5, a6);
+    sched_bkl_exit();
+    return r;
 }
 
 void sys_fs_register(void)

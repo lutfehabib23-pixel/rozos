@@ -1783,12 +1783,21 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
 }
 
 /* ---------- বুট ---------- */
-/* ধাপ ৩৪ঙ-৫: ioctl (BKL ধরে আসে) — /dev/dsp-এর লেখা/পড়ার সাথে একসাথে নয় */
+/* ধাপ ৪১খ: এই ioctl-গুলো শুধু নিজের stream-এর হিসাব পড়ে (lk-এ) — BKL বা dsp_mu লাগে না। শব্দ USB/Bluetooth-এ
+ * গেলে আগের পথে (তাদের হিসাব BKL-এ) */
+int hda_ioctl_quick(uint64_t req)
+{
+    return (req == SNDCTL_DSP_GETOSPACE || req == SNDCTL_DSP_GETODELAY || req == SNDCTL_DSP_GETOPTR) &&
+           !uaudio_out_active();
+}
+
+/* ধাপ ৩৪ঙ-৫: ioctl (BKL ধরে আসে; ৪১খ: hda_ioctl_quick ছাড়া) — /dev/dsp-এর লেখা/পড়ার সাথে একসাথে নয় */
 int hda_ioctl(int mixer, uint64_t req, uint64_t arg,
               int (*cfu)(void *dst, const void *src, size_t n),
               int (*ctu)(void *dst, const void *src, size_t n))
 {
     int r;
+    if (!mixer && hda_ioctl_quick(req)) return hda_ioctl_l(mixer, req, arg, cfu, ctu);
     kmutex_lock(&dsp_mu);
     r = hda_ioctl_l(mixer, req, arg, cfu, ctu);
     kmutex_unlock(&dsp_mu);

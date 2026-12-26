@@ -121,14 +121,28 @@ static int vop_enter(struct vnode *vn)
 }
 #define VOP_END(t) do { if (t) sched_bkl_exit(); } while (0)
 
+/* ধাপ ৪১খ: poll-এর অপেক্ষার চাবি (sched.h)। EVK_ANY = এই জিনিস শুধু সাধারণ sched_event()-এ জানায় (ডিভাইস, pty) */
+void vfs_vnode_key(struct vnode *vn, struct ev_set *w)
+{
+    if (vn && vn->type == VNODE_FIFO && epoll_is_vnode(vn)) epoll_key(vn, w);
+    else ev_set_add(w, vn && (vn->type == VNODE_SOCKET || vn->type == VNODE_FIFO) ?    /* unix.c, socket.c, pipe.c, eventfd.c */
+                       sched_event_key_of(vn->fs_data) : EVK_ANY);
+}
+
+/* পড়া/লেখা শেষ: এগুলো নিজেরা ঠিক চাবিতে জানায় (pipe, socket, eventfd) বা কেউ অপেক্ষাই করে না (সাধারণ ফাইল) */
+static void rw_told(const struct vnode *vn)
+{
+    if (vn->type == VNODE_FIFO || vn->type == VNODE_SOCKET || vn->type == VNODE_FILE || vn->type == VNODE_DIR) sched_event_told();
+}
+
 static int64_t vop_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
-{ int t = vop_enter(vn); int64_t r = vn->ops->read(vn, off, buf, len); VOP_END(t);
+{ int t = vop_enter(vn); int64_t r = vn->ops->read(vn, off, buf, len); VOP_END(t); rw_told(vn);
   if (r > 0 && vn->fmap) shm_file_read(vn, off, buf, (size_t)r);   /* ধাপ ৪০জ: ম্যাপে লেখা, ফাইলে এখনো যায়নি */
   return r; }
 /* ধাপ ৩৮প: সাধারণ ফাইলে লেখা/মাপ বদল — ভাগ করা পাতার ক্যাশ (fcache) থেকে সেই ফাইলের পুরোনো পাতা সরানো */
 static int64_t vop_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
 { int t; int64_t r; if (vn->type == VNODE_FILE) fcache_invalidate(vn);
-  t = vop_enter(vn); r = vn->ops->write(vn, off, buf, len); VOP_END(t);
+  t = vop_enter(vn); r = vn->ops->write(vn, off, buf, len); VOP_END(t); rw_told(vn);
   if (r > 0 && vn->fmap) shm_file_written(vn, off, buf, (size_t)r);   /* ধাপ ৪০জ */
   return r; }
 static int vop_truncate(struct vnode *vn, uint64_t size)
@@ -956,7 +970,7 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
             goto slow;                           /* ভুলের ফেরত মান আগের পথেই */
         }
         off = f->offset;
-        if (would_block(f, rbuf != NULL)) { note_short(vn, rbuf != NULL, -EAGAIN, len); file_put_nolock(f); return -EAGAIN; }   /* ধাপ ৩৬ঢ */
+        if (would_block(f, rbuf != NULL)) { note_short(vn, rbuf != NULL, -EAGAIN, len); rw_told(vn); file_put_nolock(f); return -EAGAIN; }   /* ধাপ ৩৬ঢ */
         n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
         note_short(vn, rbuf != NULL, n, len);    /* ধাপ ৪০জ */
         if (n > 0 && vn->type == VNODE_CHARDEV) f->offset = off + (uint64_t)n;
@@ -1567,6 +1581,14 @@ int vfs_fd_setfl(int fd, int flags)
 
 /* ধাপ ১৩: poll() — fd-এর vnode-কে জিজ্ঞেস করা (ops->poll না থাকলে সাধারণ ফাইল:
  * সবসময় তৈরি); খোলার মোডের বাইরের ঘটনা বাদ (যেমন শুধু-পড়ার fd-এ POLLOUT নয়) */
+/* ধাপ ৪১খ: fd-র চাবি */
+void vfs_poll_key(int fd, struct ev_set *w)
+{
+    struct file *f = file_grab_stream(fd, 0);
+    vfs_vnode_key(f ? f->vn : NULL, w);
+    if (f) file_put_nolock(f);
+}
+
 int vfs_poll_fd(int fd, int events)
 {
     struct file *f;

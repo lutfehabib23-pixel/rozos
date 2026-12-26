@@ -36,6 +36,7 @@ const char *syscall_name(unsigned nr);            /* syscall/syscall.c */
 #define PR_SET_SECCOMP       22
 #define PR_SET_NO_NEW_PRIVS  38
 #define PR_GET_NO_NEW_PRIVS  39
+#define PR_ROZ_THREAD_NICE   0x524F5A01     /* ধাপ ৪১খ: এই থ্রেডের নিজের nice */
 
 #define SECCOMP_MODE_FILTER       2
 #define SECCOMP_SET_MODE_FILTER   1
@@ -340,6 +341,8 @@ static int64_t sys_prctl(struct interrupt_frame *f, uint64_t op, uint64_t a2, ui
         memcpy(p->name, name, i + 1);
         return 0;
     }
+    case PR_ROZ_THREAD_NICE:                     /* ধাপ ৪১খ: শুধু যে থ্রেড ডাকল তার অগ্রাধিকার (শব্দ, ভিডিও) */
+        return sched_set_thread_nice((int)(int64_t)a2) < 0 ? -EINVAL : 0;
     case PR_GET_NAME:
         memset(name, 0, sizeof(name));
         strncpy(name, p->name, sizeof(name) - 1);

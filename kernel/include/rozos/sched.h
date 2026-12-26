@@ -34,6 +34,7 @@ struct interrupt_frame;
 
 #define SCHED_FPU_AREA_MAX 1024    /* ধাপ ৩২খ: xsave এলাকার সর্বোচ্চ মাপ (x87+SSE+AVX = ৮৩২) */
 
+struct ev_set;
 struct thread {
     /* ধাপ ৩২খ: FPU/SSE/AVX অবস্থা। CPU-তে XSAVE+AVX থাকলে xsave এলাকা (x87+SSE+AVX = ৮৩২
      * বাইট, ৬৪-বাইটে সারিবদ্ধ হতে হয়), না থাকলে আগের মতো fxsave-এর ৫১২ বাইট। kmalloc ১৬-বাইটে
@@ -64,6 +65,9 @@ struct thread {
     int want_iret;                       /* sched_force_iret — কোর বদলালেও যেন হারায় না */
     int in_relax;                        /* ধাপ ২০গ: sched_relax-এ ঘুরে অপেক্ষা (Performance-এ "waiting") */
     int ev_wait;                         /* ধাপ ২০ঘ: sched_wait_event-এ ঘুমিয়ে (ঘটনা এলে জাগবে) */
+    const struct ev_set *ev_set;         /* ধাপ ৪১খ: ev_wait-এ কোন কোন চাবিতে জাগবে (ঘুমন্ত থ্রেডের স্ট্যাকে); NULL = যেকোনো ঘটনায় */
+    int ev_told;                         /* ধাপ ৪১খ: এই syscall নিজেই ঠিক চাবিতে জানিয়েছে — শেষে সবাইকে জাগানো নয় */
+    int own_nice, nice;                  /* ধাপ ৪১খ: own_nice = ১ হলে এই থ্রেডের নিজের অগ্রাধিকার (শব্দের থ্রেড) */
     uint64_t ev_seen;                    /* ধাপ ২০ঘ: শেষবার দেখা ঘটনা-নম্বর (ev_gen) */
     volatile uint64_t *wq;               /* ধাপ ২০ঙ-২: sched_wq_wait-এ এই গণনার জন্য ঘুমিয়ে */
     struct process *proc;
@@ -161,6 +165,30 @@ void sched_thread_counts(unsigned *all, unsigned *user);
 void sched_event(void);
 void sched_wait_event(uint64_t max_ms);
 uint64_t sched_event_count(void);
+/* ধাপ ৪১খ: চাবি-ওয়ালা ঘটনা। sched_event() সবাইকে জাগায় — কয়েকটা ট্যাব খোলা থাকলে শ-খানেক থ্রেড poll-এ, প্রতিটা
+ * pipe/socket-এর লেখায় সবাই জেগে নিজের সব fd আবার দেখত। এখন যে জিনিস বদলেছে তার চাবি (ঠিকানার hash) দেওয়া হয়; যারা
+ * সেটার অপেক্ষায় শুধু তারা জাগে। hash মিলে গেলে শুধু বাড়তি জাগা।
+ *   struct ev_set w = EV_SET_INIT;  ev_set_add(&w, চাবি)...;  seen = sched_event_seen(&w);  শর্ত দেখা;
+ *   না হলে sched_wait_event_key(&w, seen, ms)
+ * EVK_ANY যোগ করলে সাধারণ sched_event()-ও জাগায়: যে জিনিস (ডিভাইস, pty) নিজের চাবি জানায় না তাদের জন্য, আগের
+ * মতো। সব fd-র চাবি থাকলে (pipe, socket, eventfd, এদের epoll) EVK_ANY লাগে না, আর অন্য প্রোগ্রামের কাজে সে জাগে না। */
+#define EVK_ANY 0xFFFFFFFEu
+#define EVK_NET 0xFFFFFFFFu              /* কার্ডে ফ্রেম এল বা socket-এ কাজ হলো — netd */
+#define EV_SET_MAX 8
+struct ev_set {
+    uint32_t n;                          /* > EV_SET_MAX: অনেক চাবি, শুধু mask দেখা হয় (মোটা দাগে) */
+    uint32_t any;                        /* EVK_ANY যোগ করা হয়েছে */
+    uint32_t key[EV_SET_MAX];
+    uint64_t mask;                       /* প্রতি চাবির একটা বিট */
+};
+#define EV_SET_INIT { 0, 0, { 0 }, 0 }
+void ev_set_add(struct ev_set *w, uint32_t key);
+uint32_t sched_event_key_of(const void *obj);
+uint64_t sched_event_seen(const struct ev_set *w);
+void sched_event_key(uint32_t key);
+void sched_wait_event_key(const struct ev_set *w, uint64_t seen, uint64_t max_ms);
+void sched_event_told(void);             /* চলমান syscall-এর শেষে সাধারণ sched_event() লাগবে না */
+int  sched_set_thread_nice(int nice);    /* চলমান থ্রেডের নিজের অগ্রাধিকার */
 /* ধাপ ২০ঙ-২: নির্দিষ্ট অপেক্ষার সারি — sched_event সবাইকে জাগায়, এটা শুধু এই গণনার অপেক্ষমাণদের।
  *   uint64_t seen = gen;  (আগে)  →  শর্ত দেখা  →  না হলে sched_wq_wait(&gen, seen, ms)
  *   উৎপাদক (ইন্টারাপ্টেও): অবস্থা বদলে sched_wq_wake(&gen)

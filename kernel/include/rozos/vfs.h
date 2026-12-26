@@ -233,6 +233,13 @@ int  epoll_ctl_fd(int epfd, int op, int fd, const struct epoll_ev *ev);
 int  epoll_wait_fd(int epfd, struct epoll_ev *out, int max, int64_t tmo_ms);
 int  eventfd_create_fd(uint32_t init, int flags);   /* fs/eventfd.c; flags: O_CLOEXEC, O_NONBLOCK, 1 = EFD_SEMAPHORE */
 int  eventfd_is_vnode(const struct vnode *vn);
+/* ধাপ ৪১খ: poll/select/epoll-এর অপেক্ষার চাবি (sched.h-এর sched_event_key_of) */
+struct ev_set;
+void vfs_vnode_key(struct vnode *vn, struct ev_set *w);   /* ডিভাইস আর pty: EVK_ANY (শুধু সাধারণ sched_event() জানায়) */
+void vfs_poll_key(int fd, struct ev_set *w);
+int  epoll_is_vnode(const struct vnode *vn);
+void epoll_key(struct vnode *vn, struct ev_set *w);
+#define VFS_KEYED_WAIT_MS 250                   /* সব fd-র চাবি জানা থাকলে এর বেশি ঘুম নয় (নিরাপত্তা); না হলে SCHED_RELAX_MS */
 void eventfd_set_nonblock(struct vnode *vn, int on);
 /* ধাপ ৩৮প: vfs_lock নিজে ধরা/ছাড়া (fcache.c: ক্রম vfs_lock → fcache) */
 void vfs_lock_hold(void);

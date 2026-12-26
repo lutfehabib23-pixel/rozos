@@ -873,7 +873,7 @@ int main(void)
 @end
 
 @entry prctl
-@also PR_SET_NAME PR_GET_NAME PR_SET_SECCOMP PR_GET_SECCOMP PR_SET_NO_NEW_PRIVS PR_GET_NO_NEW_PRIVS
+@also PR_SET_NAME PR_GET_NAME PR_SET_SECCOMP PR_GET_SECCOMP PR_SET_NO_NEW_PRIVS PR_GET_NO_NEW_PRIVS PR_ROZ_THREAD_NICE
 @header sys/prctl.h
 @syntax int prctl(int op, ...);
 @summary Change or ask something about the calling process.
@@ -887,6 +887,9 @@ Phase 40q. What op can be:
   PR_GET_SECCOMP           0 = no filter, 2 = there is one
   PR_SET_NO_NEW_PRIVS, 1   Linux wants this before a filter; rozOS only
                            remembers it (PR_GET_NO_NEW_PRIVS reads it)
+  PR_ROZ_THREAD_NICE, n    rozOS only (phase 41b): the nice value (-20 to
+                           19) of this thread alone; threads it starts later
+                           get it too, setpriority does not change it
 Pass 0 for the arguments that are not used.
 @returns
 0 (or the value asked for), -1 on error (errno EINVAL: unknown op).

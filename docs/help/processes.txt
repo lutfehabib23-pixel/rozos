@@ -16,6 +16,9 @@ high (-5); compilers and make (tcc, gcc, cc1, as, ld, make ...) are low
   `renice -n 5 -p PID`  change a running process
 getpriority()/setpriority()/nice() work in C. A value you set yourself
 stays; the automatic one is reset when the process runs another program.
+One thread can have its own (phase 41b, <sys/prctl.h>), for example the one
+that feeds the speakers: prctl(PR_ROZ_THREAD_NICE, -5, 0, 0, 0). Threads it
+starts later get it too; the rest of the process keeps its value.
 
 == Life of a process ==
   fork()     copies the running process (child gets 0, parent the pid)
