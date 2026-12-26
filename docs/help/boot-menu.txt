@@ -33,6 +33,12 @@ program itself are put at a different random place - an attack cannot
 guess where things are. `noaslr` keeps the old fixed places (handy when
 comparing addresses in a debugger). Programs built static (-no-pie) keep
 their code at 0x400000.
+Static-pie (0.40.25+): rozOS's own static programs in /bin (the shell,
+init, coreutils, systest ...) are built `-static-pie`, so their code moves
+too; libc's start code fixes up their pointers before main. `ldd` calls
+them "static-pie". Programs you build with tcc stay at 0x400000; the
+graphical apps (dynamic, see [[gcc]]) as before. Build host:
+`make PIE=0` builds them the old way.
 Kernel stack protector (0.39.8+, gcc-built kernel): when a kernel function
 writes past the end of a local array, the kernel stops with "stack smashing
 detected" instead of running on with a broken stack.

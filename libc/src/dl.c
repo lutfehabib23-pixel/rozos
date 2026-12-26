@@ -38,6 +38,22 @@ static size_t align_up(size_t v, size_t a)
     return a > 1 ? (v + a - 1) & ~(a - 1) : v;
 }
 
+/* ধাপ ৪০ভ: static প্রোগ্রামের load bias। PT_PHDR থাকলে তা থেকে; static-pie-তে PT_PHDR থাকে না —
+ * তখন _DYNAMIC-এর আসল ঠিকানা − PT_DYNAMIC-এর p_vaddr (musl-এর মতো)। non-PIE-তে কোনোটাই নেই = 0। */
+extern const char _DYNAMIC[] __attribute__((weak, visibility("hidden")));
+
+static unsigned long static_bias(const Elf64_Phdr *ph, unsigned long n)
+{
+    unsigned long i, dyn = 0;
+    int have_dyn = 0;
+    for (i = 0; i < n; i++) {
+        if (ph[i].p_type == PT_PHDR) return (unsigned long)ph - ph[i].p_vaddr;
+        if (ph[i].p_type == PT_DYNAMIC) { dyn = ph[i].p_vaddr; have_dyn = 1; }
+    }
+    if (have_dyn && _DYNAMIC) return (unsigned long)_DYNAMIC - dyn;
+    return 0;
+}
+
 /* static প্রোগ্রাম: নিজের PT_TLS (একটাই মডিউল, নম্বর 1)। dynamic-এ ld-rozos.so আগেই ভরেছে। */
 void __roz_tls_layout(void)
 {
@@ -47,9 +63,7 @@ void __roz_tls_layout(void)
     ph = (const Elf64_Phdr *)getauxval(AT_PHDR);
     n = getauxval(AT_PHNUM);
     if (!ph || !n) return;
-    for (i = 0; i < n; i++) {
-        if (ph[i].p_type == PT_PHDR) bias = (unsigned long)ph - ph[i].p_vaddr;   /* PIE */
-    }
+    bias = static_bias(ph, n);                   /* PIE (৪০ভ: static-pie-ও) */
     for (i = 0; i < n; i++) {
         if (ph[i].p_type == PT_TLS && ph[i].p_memsz) {
             struct __roz_tls_mod *m = &__roz_dl.tls[0];
@@ -146,8 +160,8 @@ int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void
     n = getauxval(AT_PHNUM);
     if (!ph) return 0;
     memset(&in, 0, sizeof(in));
+    in.dlpi_addr = static_bias(ph, n);           /* ধাপ ৪০ভ: static-pie-ও */
     for (i = 0; i < n; i++) {
-        if (ph[i].p_type == PT_PHDR) in.dlpi_addr = (unsigned long)ph - ph[i].p_vaddr;
         if (ph[i].p_type == PT_TLS) in.dlpi_tls_modid = 1;
     }
     in.dlpi_name = "";

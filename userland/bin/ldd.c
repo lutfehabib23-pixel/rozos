@@ -91,6 +91,19 @@ static const char *interp_of(const struct file *f)
     return NULL;
 }
 
+/* ধাপ ৪০ভ: static-pie — PT_DYNAMIC আছে (নিজের relocation-এর জন্য) কিন্তু PT_INTERP নেই, DT_NEEDED নেই, আর
+ * DT_FLAGS_1-এ DF_1_PIE (.so-তে এটা থাকে না) */
+static int static_pie(const struct file *f, const Elf64_Dyn *d)
+{
+    int pie = 0, needed = 0;
+    if (interp_of(f) || f->eh->e_type != ET_DYN) return 0;
+    for (; d->d_tag != DT_NULL; d++) {
+        if (d->d_tag == DT_NEEDED) needed = 1;
+        if (d->d_tag == 0x6ffffffb && (d->d_un.d_val & 0x08000000)) pie = 1;   /* DT_FLAGS_1, DF_1_PIE */
+    }
+    return pie && !needed;
+}
+
 /* dir-তালিকার প্রতিটায় name খোঁজা; $ORIGIN = origin ফাইলের ফোল্ডার */
 static int try_list(const char *list, const char *name, const char *origin, char *out, size_t outsz)
 {
@@ -206,6 +219,11 @@ int main(int argc, char **argv)
         snprintf(interp, sizeof(interp), "%s", interp_of(&f) ? interp_of(&f) : "");
         if (!dyn_of(&f)) {
             printf("\tnot a dynamic executable (statically linked - needs no libraries)\n");
+            free(f.data);
+            continue;
+        }
+        if (static_pie(&f, dyn_of(&f))) {           /* ধাপ ৪০ভ */
+            printf("\tnot a dynamic executable (static-pie: statically linked, loaded at a random address - needs no libraries)\n");
             free(f.data);
             continue;
         }

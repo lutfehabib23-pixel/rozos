@@ -113,6 +113,11 @@ USER_CFLAGS  := -std=c99 $(OPT) -g -pipe -Wall -Wextra -m64 -march=x86-64 \
 LIBC_CFLAGS  := $(USER_CFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns
 USER_LDFLAGS := -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 \
                 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000
+# ধাপ ৪০ভ: PIE_LINK=1 — নিচের PIC sub-make static প্রোগ্রামকে static-pie করে (ঠিকানা প্রতি চালুতে এলোমেলো;
+# crt0.S নিজের relocation বসায়)। সাধারণ বিল্ডে ফাঁকা — libc.a, TCC আর dynamic প্রোগ্রাম আগের মতো।
+ifeq ($(PIE_LINK),1)
+USER_LDFLAGS := -nostdlib -static-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-z,text
+endif
 vpath %.c $(addprefix userland/,$(USER_DIRS))
 
 # ---------- BearSSL (ধাপ ১০: TLS) ----------
@@ -713,9 +718,33 @@ $(BEARSSL_A): $(BEARSSL_OBJS)
 	@rm -f $@
 	@$(USER_AR) rcs $@ $(BEARSSL_OBJS)
 
-$(USER_BUILD)/stripped/%: $(USER_BUILD)/bin/%
+$(USER_BUILD)/stripped/%: $(USER_BUILD)/bin/% $(USER_BUILD)/obj/pie.flag
 	@mkdir -p $(dir $@)
 	@$(USER_STRIP) -o $@ $<
+
+# ---------- ধাপ ৪০ভ: static-pie ----------
+# static প্রোগ্রামগুলো (DYN_PROGS ছাড়া সব সাধারণ প্রোগ্রাম) PIC sub-make-এ (-fPIC, BUILD=$(PIC_BUILD)) আবার কম্পাইল
+# আর -static-pie দিয়ে লিংক — লাইব্রেরির PIC অবজেক্ট .so-র জন্য আগে থেকেই বানানো থাকে। তারপর সেই কপিই
+# $(USER_BUILD)/stripped/-এ (ডিস্ক, ISO, rescue সব একই জায়গা থেকে নেয়)। kernel ET_DYN-কে এলোমেলো ঠিকানায়
+# বসায় (ধাপ ৩৯ঝ, `noaslr`-এ স্থির)। `make PIE=0` = আগের মতো সব 0x400000-এ। PIE_EXCLUDE-এ নাম দিলে সেটা non-PIE।
+PIE          ?= 1
+PIE_EXCLUDE  ?=
+# PIE (বা PIE_EXCLUDE) বদলালে এই ফাইল বদলায় — তখন stripped কপিগুলো আবার (PIE=0-তে আগের non-PIE ফেরে)
+$(shell mkdir -p $(USER_BUILD)/obj && (echo '$(PIE) $(PIE_EXCLUDE)' | cmp -s - $(USER_BUILD)/obj/pie.flag || echo '$(PIE) $(PIE_EXCLUDE)' > $(USER_BUILD)/obj/pie.flag))
+ifeq ($(PIE),1)
+ifneq ($(PIE_LINK),1)
+PIE_PROGS    := $(filter-out $(DYN_PROGS) $(PIE_EXCLUDE),$(USER_PROGS))
+PIE_SRC      := $(addprefix $(PIC_BUILD)/userland/stripped/,$(PIE_PROGS))
+# প্রতিবার sub-make (নিজেই শুধু বদলানোগুলো বানায়); stripped কপি বদলায় শুধু আসলেই আলাদা হলে
+.PHONY: pie-progs
+pie-progs: $(PIC_STAMP)
+	@echo "  PIE     static-pie copies of $(words $(PIE_PROGS)) programs"
+	@$(MAKE) --no-print-directory BUILD=$(PIC_BUILD) EXTRA_USER_CFLAGS=-fPIC PIE_LINK=1 $(PIE_SRC)
+$(addprefix $(USER_BUILD)/stripped/,$(PIE_PROGS)): $(USER_BUILD)/stripped/%: pie-progs
+	@mkdir -p $(dir $@)
+	@cmp -s $(PIC_BUILD)/userland/stripped/$* $@ || cp $(PIC_BUILD)/userland/stripped/$* $@
+endif
+endif
 
 # ---------- pdpmake ও sh ----------
 $(PDPMAKE_BUILD)/%.o: $(PDPMAKE_SRC)/%.c $(PDPMAKE_SRC)/make.h config.mk

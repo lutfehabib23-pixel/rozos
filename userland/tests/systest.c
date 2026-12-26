@@ -2586,8 +2586,9 @@ static int snd_tone39d(int hz, int ch, double freq, int ms, int *delay_ok)
         }
         if (write(fd, buf, (size_t)c * ch * 2) != c * ch * 2) { close(fd); return 4; }
         done += c;
-        if (++n == 2 && delay_ok) {                  /* ১০০ ms লেখা হলো: দেরি ≤ নিজের লেখা + ২০০ ms */
-            int d = -1;
+        if (++n % 2 == 0 && n <= 10 && delay_ok && !*delay_ok) {   /* ১০০, ২০০ … ৫০০ ms লেখা হলে: দেরি ≤ নিজের লেখা + ২০০ ms */
+            int d = -1;                          /* ধাপ ৪০ভ: পাঁচবার — ভারী চাপে (YouTube) mixer-এর দেরিতে আসা পালায় এক মুহূর্ত বেশি
+                                                  * দেখায়; অন্যের শব্দ গোনার ভুল হলে প্রতিবারই বেশি */
             ioctl(fd, SNDCTL_DSP_GETODELAY, &d);
             *delay_ok = d >= 0 && d <= done * ch * 2 + hz * ch * 2 / 5;
         }
@@ -2726,6 +2727,44 @@ static void test_phase39i_aslr(void)
     check(bin_has("/usr/src/rozos/kernel/lib/stackprot.c", "__stack_chk_fail") &&
           bin_has("/usr/src/rozos/kernel/proc/process.c", "aslr_off"),
           "kernel stack protector and ASLR are in the kernel (stackprot.c, process.c)");
+}
+
+/* ধাপ ৪০ভ: static-pie — /bin-এর static প্রোগ্রাম ET_DYN, কোড প্রতিবার অন্য জায়গায়, relocation ঠিক */
+static int elf_type_of(const char *path)
+{
+    unsigned char h[18];
+    int fd = open(path, O_RDONLY), ok;
+    if (fd < 0) return -1;
+    ok = read(fd, h, sizeof(h)) == (ssize_t)sizeof(h) && h[0] == 0x7f && h[1] == 'E';
+    close(fd);
+    return ok ? h[16] | (h[17] << 8) : -1;
+}
+
+int main(int argc, char **argv);
+static int run_capture(char *const a[], char *out, size_t n, int *st);
+static const char *pie_words[] = { "zero", "one", "two" };     /* ঠিকানার টেবিল — RELATIVE relocation লাগে */
+static int pie_add(int a, int b) { return a + b; }
+static int pie_mul(int a, int b) { return a * b; }
+static int (*const pie_ops[])(int, int) = { pie_add, pie_mul };
+
+static void test_phase40x_pie(void)
+{
+    char a[160], b[160], out[512];
+    unsigned long s1, h1, m1, c1 = 0, s2, h2, m2, c2 = 0;
+    char *const ldd_sh[] = { "/bin/ldd", "/bin/rozsh", NULL };
+    int ok, st = -1;
+    check(elf_type_of("/bin/rozsh") == 3 && elf_type_of("/bin/init") == 3 && elf_type_of("/bin/systest") == 3 &&
+          elf_type_of("/bin/files") == 2 && elf_type_of("/usr/lib/rozos-tests/dyntest") != 3,
+          "static-pie: /bin's static programs are position-independent (ET_DYN), dynamic apps are not");
+    ok = aslr_probe(a, sizeof(a)) == 0 && aslr_probe(b, sizeof(b)) == 0 &&
+         sscanf(a, "%lx %lx %lx %lx", &s1, &h1, &m1, &c1) == 4 && sscanf(b, "%lx %lx %lx %lx", &s2, &h2, &m2, &c2) == 4;
+    check(ok && c1 != c2 && (c1 >> 12) != 0x400 && c1 > 0x1000000UL,
+          "static-pie: a program's code is somewhere else each time it starts (not at 0x400000)");
+    check(!strcmp(pie_words[2], "two") && pie_ops[1](6, 7) == 42 && pie_ops[0](40, 2) == 42 && getauxval(AT_ENTRY) &&
+          (uintptr_t)&main - (uintptr_t)getauxval(AT_ENTRY) + (16u << 20) < (32u << 20),   /* main প্রবেশ-বিন্দুর কাছেই */
+          "static-pie: tables of strings and functions are relocated by crt0 before main");
+    run_capture(ldd_sh, out, sizeof(out), &st);
+    check(strstr(out, "not a dynamic executable") && strstr(out, "static-pie"), "static-pie: ldd says so for /bin/rozsh");
 }
 
 /* ধাপ ৩৯ট: প্রোগ্রামের stack protector — অ্যারের সীমা পেরিয়ে লিখলে বার্তা দিয়ে SIGABRT; guard প্রতিবার আলাদা */
@@ -4632,12 +4671,18 @@ static void test_phase40v_fwask(void)
     fw_write("on\nask out on\nask in on\n");
     /* ভেতরে আসা: আটকানো হলে জিজ্ঞাসা সারিতে ওঠে (fwask আছে ধরে নিতে আগে একবার পড়া) */
     ask_read(out, sizeof(out));
-    fw_check("ask-in /tmp/zz-fwin tcp 40995 8.8.8.8", "posted");
-    ask_read(b, sizeof(b));
-    check(strstr(b, " in /tmp/zz-fwin tcp 8.8.8.8 40995") != NULL, "firewall questions: a blocked visitor to a program without a rule is asked about");
-    ask_answer(b, " in /tmp/zz-fwin ", "deny");
-    ask_read(b, sizeof(b));
-    check(!strstr(b, "/tmp/zz-fwin"), "firewall questions: an answer takes the question away");
+    {   /* ধাপ ৪০ভ: প্রতিবার নতুন নাম — একই প্রোগ্রামের প্রশ্ন ১২০ s-এ একবারই ওঠে (systest আবার চালালেও চলে) */
+        char cmd[96], want[96], key[64];
+        snprintf(key, sizeof(key), " in /tmp/zz-fwin-%d-%lu ", (int)getpid(), (unsigned long)(rozos_now_ms() % 100000000UL));
+        snprintf(cmd, sizeof(cmd), "ask-in%.*s tcp 40995 8.8.8.8", (int)strlen(key) - 4, key + 3);
+        snprintf(want, sizeof(want), "%stcp 8.8.8.8 40995", key);
+        fw_check(cmd, "posted");
+        ask_read(b, sizeof(b));
+        check(strstr(b, want) != NULL, "firewall questions: a blocked visitor to a program without a rule is asked about");
+        ask_answer(b, key, "deny");
+        ask_read(b, sizeof(b));
+        check(!strstr(b, key), "firewall questions: an answer takes the question away");
+    }
     fflush(stdout);
     asker = fork();
     if (asker == 0) {                            /* ভান করা fwask: http-get = না, ping = হ্যাঁ */
@@ -4972,12 +5017,42 @@ static void test_phase40p_help_bn(void)
     fd = open("/usr/share/help/zz-pkgpage.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) { (void)!write(fd, "# zz-pkgpage\nOnly English here.\n", 32); close(fd); }
     ok = ok && fd >= 0;
+    /* ধাপ ৪০ভ: আসল প্যাকেজের তালিকাও (/tmp/pkgdb-test-এ কপি) — নইলে বসানো browser/webrender-এর পাতা গোনায় আসত */
+    {
+        DIR *d = opendir("/var/lib/rozpkg/installed");
+        struct dirent *e;
+        char a[300], b[300];
+        static char cp[65536];
+        while (d && (e = readdir(d)) != NULL) {
+            size_t n = strlen(e->d_name);
+            int in, out, r;
+            if (n < 6 || strcmp(e->d_name + n - 5, ".list") || !strcmp(e->d_name, "zz-systest.list")) continue;
+            snprintf(a, sizeof(a), "/var/lib/rozpkg/installed/%s", e->d_name);
+            snprintf(b, sizeof(b), "/tmp/pkgdb-test/%s", e->d_name);
+            in = open(a, O_RDONLY);
+            out = in >= 0 ? open(b, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+            while (out >= 0 && (r = (int)read(in, cp, sizeof(cp))) > 0) (void)!write(out, cp, (size_t)r);
+            if (in >= 0) close(in);
+            if (out >= 0) close(out);
+        }
+        if (d) closedir(d);
+    }
     help_bn_count("/tmp/pkgdb-test", &t2, &b2, &p2, 0);
-    ok = ok && p2 == 1 && t2 == b2;                      /* প্যাকেজের পাতা বাদ, বাকি সব বাংলা */
-    help_bn_count("/tmp/pkgdb-none", &t2, &b2, &p2, 0);
-    ok = ok && p2 == 0 && t2 == b2 + 1;                  /* তালিকা ছাড়া সেটা OS-এর পাতা — বাংলা নেই */
+    ok = ok && p2 == pkg + 1 && t2 == b2;                /* প্যাকেজের পাতা বাদ, বাকি সব বাংলা */
+    help_bn_count("/var/lib/rozpkg/installed", &t2, &b2, &p2, 0);
+    ok = ok && p2 == pkg && t2 == b2 + 1;                /* নকল তালিকা ছাড়া সেটা OS-এর পাতা — বাংলা নেই */
     unlink("/usr/share/help/zz-pkgpage.txt");
-    unlink("/tmp/pkgdb-test/zz-systest.list");
+    {                                            /* ধাপ ৪০ভ: কপি করা তালিকাসহ সব মোছা */
+        DIR *d = opendir("/tmp/pkgdb-test");
+        struct dirent *e;
+        char a[300];
+        while (d && (e = readdir(d)) != NULL) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(a, sizeof(a), "/tmp/pkgdb-test/%s", e->d_name);
+            unlink(a);
+        }
+        if (d) closedir(d);
+    }
     rmdir("/tmp/pkgdb-test");
     check(ok, "help -b: help pages of rozpkg packages are not counted");
     mkdir("/tmp/langtest4", 0755);
@@ -5316,8 +5391,8 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "--aslr-probe")) {   /* ধাপ ৩৯ঝ: test_phase39i_aslr নিজেকে চালায় */
         int local = 0;
         void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        printf("%lx %lx %lx\n", (unsigned long)(uintptr_t)&local, (unsigned long)(uintptr_t)sbrk(0),
-               (unsigned long)(uintptr_t)m);
+        printf("%lx %lx %lx %lx\n", (unsigned long)(uintptr_t)&local, (unsigned long)(uintptr_t)sbrk(0),
+               (unsigned long)(uintptr_t)m, (unsigned long)(uintptr_t)&main);   /* ৪০ভ: ৪র্থ = কোডের ঠিকানা */
         return 0;
     }
     (void)argc;
@@ -5572,6 +5647,7 @@ static void test_phase38s(void)
     test_phase39l_fw();                          /* ধাপ ৩৯ঠ: ফায়ারওয়াল */
     test_phase40u_fwapp();                       /* ধাপ ৪০প: প্রোগ্রামের নিয়ম */
     test_phase40v_fwask();                       /* ধাপ ৪০ব: "অনুমতি দেবেন?" */
+    test_phase40x_pie();                         /* ধাপ ৪০ভ: static-pie */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

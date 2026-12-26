@@ -27,6 +27,10 @@ mmap এলাকা, /lib/ld-rozos.so আর (PIE প্রোগ্রাম�
 আক্রমণকারী জিনিসগুলো কোথায় তা আন্দাজ করতে পারে না। `noaslr` পুরোনো নির্দিষ্ট জায়গা রাখে
 (debugger-এ ঠিকানা তুলনা করতে সুবিধা)। static বানানো প্রোগ্রাম (-no-pie) তাদের কোড 0x400000-এ
 রাখে।
+Static-pie (0.40.25+): /bin-এ rozOS-এর নিজের static প্রোগ্রাম (শেল, init, coreutils, systest ...)
+`-static-pie` দিয়ে বানানো, তাই তাদের কোডও সরে; libc-র শুরুর কোড main-এর আগে তাদের pointer ঠিক
+করে দেয়। `ldd` এদের "static-pie" বলে। tcc দিয়ে বানানো আপনার প্রোগ্রাম 0x400000-এই থাকে; গ্রাফিক্যাল
+অ্যাপ (dynamic, [[gcc]] দেখুন) আগের মতো। বিল্ড-কম্পিউটারে: `make PIE=0` আগের মতো বানায়।
 কার্নেলের stack protector (0.39.8+, gcc-বানানো কার্নেল): কোনো কার্নেল ফাংশন local অ্যারের
 শেষের পরে লিখলে কার্নেল ভাঙা stack নিয়ে চলার বদলে "stack smashing detected" দিয়ে থামে।
 প্রোগ্রামেও (0.40.0+): rozOS-এর নিজের প্রোগ্রাম, libc আর তার লাইব্রেরি stack protector দিয়ে
@@ -61,4 +65,4 @@ rozOS-এর সোর্সে একটা তৈরি আছে: boot-wallpa
 CD image হলো একটা উদ্ধারের কপি:
   `make run-iso`   বদলে rozos.iso থেকে চালু (একই factory কার্নেল)
 Limine ext2 পড়তে পারে না, এজন্যই কার্নেলগুলো FAT boot partition-এ - [[partitions]] দেখুন।
-#en-sha 3fb509af4baab97cd1d58ec35ea247a6e9d286094aa91009beee0c4dc5a7fc01
+#en-sha 33c6930afb00a68004218e43984b0e881035f05323009c335f21e6aa0ed3c88d
