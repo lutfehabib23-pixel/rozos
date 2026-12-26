@@ -236,7 +236,7 @@ static void flush_if_current(struct vmm_space *sp, uint64_t virt)
     }
 }
 
-int vmm_map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t flags)
+static int map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t flags, int flush)
 {
     uint64_t *pml4 = table_virt(sp->pml4_phys), *pdpt, *pd, *pt;
     int user = (flags & VMM_USER) != 0;
@@ -254,8 +254,10 @@ int vmm_map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t fl
     {
         uint64_t old = pt[idx(virt, 12)];
         pt[idx(virt, 12)] = (phys & PTE_ADDR_MASK) | pte_flags(flags, 0);
-        flush_if_current(sp, virt);
-        if (old & PTE_PRESENT) shootdown_if_on_ap(sp, virt);   /* ধাপ ২০খ: বদল (mprotect ইত্যাদি) */
+        if (flush) {
+            flush_if_current(sp, virt);
+            if (old & PTE_PRESENT) shootdown_if_on_ap(sp, virt);   /* ধাপ ২০খ: বদল (mprotect ইত্যাদি) */
+        }
         /* ধাপ ৩৪ঙ-৬: COW ফ্রেমের জায়গায় অন্য ফ্রেম বসলে আগেরটার গণনা কমানো (শেষ হলে মুক্ত) */
         if ((old & PTE_PRESENT) && (old & PTE_COW) && (old & PTE_ADDR_MASK) != (phys & PTE_ADDR_MASK) &&
             cow_put(old & PTE_ADDR_MASK)) {
@@ -263,6 +265,28 @@ int vmm_map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t fl
         }
     }
     return 1;
+}
+
+int vmm_map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t flags)
+{
+    return map_page(sp, virt, phys, flags, 1);
+}
+
+int vmm_remap_page_noflush(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t flags)
+{
+    return map_page(sp, virt, phys, flags, 0);
+}
+
+void vmm_flush_range(struct vmm_space *sp, uint64_t start, uint64_t end)
+{
+    uint64_t va;
+    if (start >= end) return;
+    if (end - start > 256 * VMM_PAGE_SIZE && end <= VMM_USER_TOP) {   /* বেশি পাতা (বা মাঝে ফাঁকা): পুরো TLB */
+        if (sp == loaded_here()) __asm__ __volatile__("mov %0, %%cr3" : : "r"(cpu_read_cr3()) : "memory");
+    } else {
+        for (va = start; va < end; va += VMM_PAGE_SIZE) flush_if_current(sp, va);
+    }
+    shootdown_if_on_ap(sp, start);                    /* অন্য কোর পুরো TLB মোছে, তাই একবারই যথেষ্ট */
 }
 
 static int map_huge(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t flags)
@@ -323,6 +347,49 @@ uint64_t vmm_unmap_page(struct vmm_space *sp, uint64_t virt)
         return 0;
     }
     return e & PTE_ADDR_MASK;
+}
+
+/* ধাপ ৪০দ: আগে munmap প্রতি পাতায় সব কোরে IPI পাঠিয়ে উত্তরের অপেক্ষা করত (BKL ধরে): একটা 720p ছবির ৩.৫ MB
+ * ফেরাতে ~৯০০ বার। এখন এক দফা পাতার এন্ট্রি মুছে একবার IPI, আর ফ্রেম ছাড়া হয় সবাই নিশ্চিত করার পরেই। */
+#define UNMAP_BATCH 128
+
+void vmm_unmap_range(struct vmm_space *sp, uint64_t start, uint64_t end)
+{
+    uint64_t *pml4 = table_virt(sp->pml4_phys), gone[UNMAP_BATCH], va = start, first = start;
+    int n = 0, i;
+    while (va < end) {
+        uint64_t *pdpt, *pd, *pt = NULL, step = 1ULL << 39;    /* টেবিলই না থাকলে তার পুরো এলাকা বাদ */
+        if ((pdpt = next_table(pml4, idx(va, 39), 0, 0))) {
+            step = 1ULL << 30;
+            if ((pd = next_table(pdpt, idx(va, 30), 0, 0))) {
+                step = 1ULL << 21;
+                pt = next_table(pd, idx(va, 21), 0, 0);
+            }
+        }
+        if (pt) {
+            uint64_t e = pt[idx(va, 12)];
+            if (e & PTE_PRESENT) {
+                pt[idx(va, 12)] = 0;
+                if (n == 0) first = va;
+                gone[n++] = e;
+            }
+            va += VMM_PAGE_SIZE;
+        } else {
+            va = (va & ~(step - 1)) + step;
+        }
+        if (n == UNMAP_BATCH || (n && va >= end)) {
+            vmm_flush_range(sp, first, va < end ? va : end);
+            for (i = 0; i < n; i++) {
+                uint64_t e = gone[i], phys = e & PTE_ADDR_MASK;
+                if (e & PTE_SHARED) {                     /* vmm_unmap_page-এর মতোই */
+                    if (shared_hook) shared_hook(phys, -1);
+                } else if (!(e & PTE_COW) || cow_put(phys)) {
+                    pmm_free_page(phys);
+                }
+            }
+            n = 0;
+        }
+    }
 }
 
 uint64_t vmm_virt_to_phys(struct vmm_space *sp, uint64_t virt)

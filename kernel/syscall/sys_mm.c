@@ -43,13 +43,7 @@ static uint32_t prot_flags(uint64_t prot)
 
 static void unmap_range(struct process *p, uint64_t start, uint64_t end)
 {
-    uint64_t va;
-    for (va = start; va < end; va += VMM_PAGE_SIZE) {
-        uint64_t phys = vmm_unmap_page(p->space, va);
-        if (phys) {
-            pmm_free_page(phys);
-        }
-    }
+    vmm_unmap_range(p->space, start, end);       /* ধাপ ৪০দ: TLB মোছা দফায় দফায় */
 }
 
 /* [start, end) নতুন শূন্য পেজে ম্যাপ; ব্যর্থ হলে যা ম্যাপ হয়েছিল ফেরত */
@@ -243,6 +237,7 @@ static int64_t sys_mprotect(struct interrupt_frame *f, uint64_t addr, uint64_t l
     struct process *p = proc_current();
     uint64_t va, end = PAGE_UP(addr + len);
     uint32_t vf = prot_flags(prot);
+    int err = 0;
     (void)f; (void)a4; (void)a5; (void)a6;
 
     if ((addr & (VMM_PAGE_SIZE - 1)) || end < addr || end > VMM_USER_TOP) {
@@ -252,14 +247,16 @@ static int64_t sys_mprotect(struct interrupt_frame *f, uint64_t addr, uint64_t l
         uint64_t phys;
         uint32_t old;
         if (!vmm_query(p->space, va, &phys, &old)) {
-            return -ENOMEM;
+            err = -ENOMEM;
+            break;
         }
-        if ((prot & PROT_WRITE) && (old & VMM_NOWR)) return -EACCES;   /* ধাপ ৪০জ */
+        if ((prot & PROT_WRITE) && (old & VMM_NOWR)) { err = -EACCES; break; }   /* ধাপ ৪০জ */
         /* ধাপ ১৩: ভাগ করা/ক্যাশের ধরন রাখা (shm, ফ্রেমবাফারের WC) */
         /* ধাপ ৩৪ঙ-৬: COW পেজ COW-ই থাকে (লেখার অনুমতি → VMM_COWW, PTE শুধু-পড়া) */
-        vmm_map_page(p->space, va, phys, vf | (old & (VMM_SHARED | VMM_WC | VMM_NOCACHE | VMM_COW | VMM_NOWR)));
+        vmm_remap_page_noflush(p->space, va, phys, vf | (old & (VMM_SHARED | VMM_WC | VMM_NOCACHE | VMM_COW | VMM_NOWR)));
     }
-    return 0;
+    vmm_flush_range(p->space, addr, va < end ? va : end);   /* ধাপ ৪০দ: পুরো অংশের জন্য একবার */
+    return err;
 }
 
 /* ধাপ ৪০জ: msync — ফাইলের MAP_SHARED ম্যাপে লেখা ফাইলে পাঠানো। MS_SYNC: ডিস্কে পৌঁছানো পর্যন্ত; MS_ASYNC-ও

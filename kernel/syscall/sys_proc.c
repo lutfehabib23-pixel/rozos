@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <rozos/syscall.h>
 #include <rozos/proc.h>
+#include <rozos/seccomp.h>
 #include <rozos/sched.h>
 #include <rozos/smp.h>
 #include <rozos/block.h>
@@ -258,7 +259,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.40.17-phase40p", "phase40p", "x86_64", "(none)"
+        "rozOS", "rozos", "0.40.19-phase40r", "phase40r", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -686,6 +687,7 @@ void sys_proc_register(void)
     syscall_register(309, sys_getcpu, "getcpu");
     syscall_register(512, sys_rozos_sysstat, "rozos_sysstat");      /* ধাপ ২০গ */
     proc_signal_init();                          /* ধাপ ১৬খ-১: rt_sigaction … sigaltstack, alarm */
+    seccomp_register();                          /* ধাপ ৪০থ: prctl, seccomp */
     ptrace_init();                               /* ধাপ ৩৮ত: debugger (rozdbg) */
     futex_init();                                /* ধাপ ১৬খ-২ */
 }

@@ -23,6 +23,10 @@
 #include <rozbn.h>
 #include <poll.h>
 #include <sys/epoll.h>                       /* ধাপ ৪০জ */
+#include <sys/prctl.h>                       /* ধাপ ৪০থ */
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/eventfd.h>
 #include <pty.h>
 #include <sys/un.h>
@@ -74,6 +78,7 @@
 #include <sys/auxv.h>                        /* ধাপ ৩৮ধ */
 #include <grp.h>
 #include <inttypes.h>
+#include <limits.h>                          /* ধাপ ৪০থ: OPEN_MAX */
 #include <search.h>
 #include <syslog.h>
 #include <dlfcn.h>
@@ -3034,7 +3039,8 @@ static int pipe_at_eof(int rd)
 
 static void test_phase40g_fds(void)
 {
-    int fd[256], n = 0, i, ok, st = -1, p[2], q[2], hi;
+    static int fd[OPEN_MAX];                           /* ধাপ ৪০থ: 1024 (আগে 256) */
+    int n = 0, i, ok, st = -1, p[2], q[2], hi;
     char a1[8], a2[8], a3[8], buf[128];
     char *probe[] = { "/bin/systest", "--fd-probe", a1, a2, a3, NULL };
     posix_spawn_file_actions_t fa;
@@ -3044,17 +3050,17 @@ static void test_phase40g_fds(void)
     pid_t pid = -1, kid[3];
 
     /* অনেক fd */
-    while (n < 256 && (fd[n] = open("/bin/systest", O_RDONLY)) >= 0) n++;
-    check(n >= 200 && errno == EMFILE && fd[n - 1] == 255, "fds: one process opens files up to descriptor 255, then EMFILE");
+    while (n < OPEN_MAX && (fd[n] = open("/bin/systest", O_RDONLY)) >= 0) n++;
+    check(n >= 200 && errno == EMFILE && fd[n - 1] == OPEN_MAX - 1, "fds: one process opens files up to descriptor 1023, then EMFILE");
     ok = n >= 200 && lseek(fd[n - 1], 1, SEEK_SET) == 1 && read(fd[n - 1], buf, 3) == 3 && !memcmp(buf, "ELF", 3) &&
          lseek(fd[n - 2], 0, SEEK_CUR) == 0;
     check(ok, "fds: a descriptor above 64 reads its own file at its own offset");
     for (i = 0; i < n; i++) close(fd[i]);
     errno = 0;
-    ok = dup2(0, 256) < 0 && errno == EBADF;
+    ok = dup2(0, OPEN_MAX) < 0 && errno == EBADF;
     errno = 0;
-    ok = ok && fcntl(0, F_DUPFD, 256) < 0 && errno == EINVAL;
-    check(ok && sysconf(_SC_OPEN_MAX) == 256, "fds: 256 itself is refused (dup2 EBADF, F_DUPFD EINVAL), sysconf agrees");
+    ok = ok && fcntl(0, F_DUPFD, OPEN_MAX) < 0 && errno == EINVAL;
+    check(ok && sysconf(_SC_OPEN_MAX) == 1024, "fds: 1024 itself is refused (dup2 EBADF, F_DUPFD EINVAL), sysconf agrees");
 
     ok = pipe(p) == 0;
     hi = ok ? fcntl(p[0], F_DUPFD, 200) : -1;
@@ -3975,6 +3981,224 @@ static void test_phase40m_lang(void)
     if (old_rl) { setenv("ROZ_LANG", old_rl, 1); free(old_rl); }
 }
 
+/* ---------- ধাপ ৪০থ: seccomp, prctl, SO_PEERCRED, Unix socket-এর shutdown, তীরের চেহারা ---------- */
+
+static volatile int sys_nr, sys_code, sys_err;
+static void on_sigsys(int sig, siginfo_t *si, void *uc)
+{
+    (void)sig; (void)uc;
+    sys_nr = si->si_syscall;
+    sys_code = si->si_code;
+    sys_err = si->si_errno;
+}
+
+/* nr নম্বর syscall-এ act, বাকি সব চলে */
+static int filter_one(int nr, unsigned act)
+{
+    struct sock_filter r[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, act),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog p = { sizeof(r) / sizeof(r[0]), r };
+    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p, 0, 0);
+}
+
+static int child_status(int (*fn)(void))
+{
+    int st = -1;
+    pid_t c;
+    fflush(stdout);
+    c = fork();
+    if (c == 0) _exit(fn() ? 0 : 1);
+    if (c < 0 || waitpid(c, &st, 0) != c) return -1;
+    return st;
+}
+
+static void *getppid_thread(void *a) { *(long *)a = getppid() < 0 ? errno : 0; return NULL; }
+
+static int sc_errno(void)
+{
+    long r = -1;
+    pthread_t t;
+    int st = -1;
+    pid_t c;
+    if (prctl(PR_GET_SECCOMP, 0, 0, 0, 0) != 0) return 0;
+    if (filter_one(110 /* getppid */, SECCOMP_RET_ERRNO | 77)) return 0;
+    if (prctl(PR_GET_SECCOMP, 0, 0, 0, 0) != 2) return 0;
+    errno = 0;
+    if (getppid() != -1 || errno != 77 || getpid() <= 0) return 0;
+    if (pthread_create(&t, NULL, getppid_thread, &r) || pthread_join(t, NULL) || r != 77) return 0;
+    /* একই syscall-এ ঢিলে filter যোগ করলেও কড়াটা থাকে; আরও কড়া হলে সেটা */
+    if (filter_one(110, SECCOMP_RET_ALLOW) || getppid() != -1) return 0;
+    c = fork();
+    if (c == 0) _exit(getppid() == -1 && errno == 77 ? 0 : 1);
+    return c > 0 && waitpid(c, &st, 0) == c && st == 0;
+}
+
+static int sc_args(void)                            /* আর্গুমেন্ট দেখে: write শুধু fd 1-এ */
+{
+    struct sock_filter r[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1 /* write */, 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog p = { sizeof(r) / sizeof(r[0]), r };
+    int fd[2];
+    if (pipe(fd) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1) return 0;
+    if (seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &p)) return 0;
+    errno = 0;
+    return write(fd[1], "x", 1) == -1 && errno == EACCES && write(1, "", 0) == 0;
+}
+
+static int sc_trap(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = on_sigsys;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSYS, &sa, NULL);
+    if (filter_one(110, SECCOMP_RET_TRAP | 5)) return 0;
+    getppid();
+    return sys_nr == 110 && sys_code == SYS_SECCOMP && sys_err == 5;
+}
+
+static int sc_kill(void)   { filter_one(110, SECCOMP_RET_KILL_PROCESS); getppid(); return 1; }
+static int sc_trap0(void)  { filter_one(110, SECCOMP_RET_TRAP); getppid(); return 1; }   /* handler নেই */
+static int sc_exec(void)                            /* execve-র পরেও: নতুন প্রোগ্রাম /bin/echo লিখতে পারে না */
+{
+    char *a[] = { "/bin/echo", "seccomp-must-not-print", NULL }, *e[] = { NULL };
+    if (filter_one(1 /* write */, SECCOMP_RET_KILL_PROCESS)) return 1;
+    execve(a[0], a, e);
+    return 1;
+}
+
+static int bad_prog(struct sock_filter *r, int n)
+{
+    struct sock_fprog p = { (unsigned short)n, r };
+    errno = 0;
+    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p, 0, 0) == -1 && errno == EINVAL;
+}
+static int sc_bad(void)
+{
+    struct sock_filter noret[] = { BPF_STMT(BPF_LD | BPF_IMM, 0) };
+    struct sock_filter far[] = { BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 9, 0), BPF_STMT(BPF_RET | BPF_K, 0) };
+    struct sock_filter ja[] = { BPF_STMT(BPF_JMP | BPF_JA, 0xFFFFFFFFu), BPF_STMT(BPF_RET | BPF_K, 0) };
+    struct sock_filter off[] = { BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 64), BPF_STMT(BPF_RET | BPF_K, 0) };
+    struct sock_filter odd[] = { BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 2), BPF_STMT(BPF_RET | BPF_K, 0) };
+    struct sock_filter mem[] = { BPF_STMT(BPF_ST, 16), BPF_STMT(BPF_RET | BPF_K, 0) };
+    struct sock_filter div0[] = { BPF_STMT(BPF_ALU | BPF_DIV | BPF_K, 0), BPF_STMT(BPF_RET | BPF_K, 0) };
+    struct sock_fprog nul = { 1, NULL };
+    int ok = bad_prog(noret, 1) && bad_prog(far, 2) && bad_prog(ja, 2) && bad_prog(off, 2) && bad_prog(odd, 2) &&
+             bad_prog(mem, 2) && bad_prog(div0, 2) && bad_prog(noret, 0);
+    ok = ok && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &nul, 0, 0) == -1 && errno == EFAULT;
+    return ok && prctl(PR_GET_SECCOMP, 0, 0, 0, 0) == 0;      /* কোনোটাই বসেনি */
+}
+
+static void test_phase40q_seccomp(void)
+{
+    char name[16] = "";
+    unsigned a1 = SECCOMP_RET_ERRNO, a2 = SECCOMP_RET_USER_NOTIF;
+    int st, ok;
+    ok = prctl(PR_GET_NAME, name, 0, 0, 0) == 0 && !strcmp(name, "systest");
+    ok = ok && prctl(PR_SET_NAME, "sys test", 0, 0, 0) == 0 && prctl(PR_GET_NAME, name, 0, 0, 0) == 0 && !strcmp(name, "sys_test");
+    prctl(PR_SET_NAME, "systest", 0, 0, 0);
+    errno = 0;
+    ok = ok && prctl(9999, 0, 0, 0, 0) == -1 && errno == EINVAL;
+    check(ok, "prctl: the process name, an unknown request is refused");
+    check(child_status(sc_errno) == 0, "seccomp: a refused system call gives the errno (other threads and fork too), a later filter cannot loosen it");
+    check(child_status(sc_args) == 0, "seccomp(): the filter sees arch and arguments (write only to one descriptor)");
+    check(child_status(sc_trap) == 0, "seccomp: SIGSYS handler gets the system call number and the filter's value");
+    st = child_status(sc_kill);
+    ok = WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS;
+    st = child_status(sc_trap0);
+    ok = ok && WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS;
+    check(ok, "seccomp: the process ends with SIGSYS (kill, and trap without a handler)");
+    st = child_status(sc_exec);
+    check(WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS, "seccomp: the filter stays after execve");
+    ok = child_status(sc_bad) == 0 && seccomp(SECCOMP_GET_ACTION_AVAIL, 0, &a1) == 0;
+    check(ok && seccomp(SECCOMP_GET_ACTION_AVAIL, 0, &a2) == -1, "seccomp: bad filter programs are refused");
+}
+
+static void test_phase40q_unix(void)
+{
+    int sv[2], ok, type = 0, err = 9, lfd, cfd = -1, afd = -1;
+    socklen_t n = sizeof(struct ucred);
+    struct ucred u = { 0, 9, 9 };
+    struct sockaddr_un sa;
+    struct pollfd p;
+    char buf[8];
+    pid_t c;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { check(0, "SO_PEERCRED: socketpair"); return; }
+    ok = getsockopt(sv[0], SOL_SOCKET, SO_PEERCRED, &u, &n) == 0 && n == sizeof(u) && u.pid == getpid() && !u.uid && !u.gid;
+    n = sizeof(type);
+    ok = ok && getsockopt(sv[0], SOL_SOCKET, SO_TYPE, &type, &n) == 0 && type == SOCK_STREAM;
+    ok = ok && getsockopt(sv[0], SOL_SOCKET, SO_ERROR, &err, &n) == 0 && err == 0;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    strcpy(sa.sun_path, "/tmp/systest-cred");
+    unlink(sa.sun_path);
+    lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    ok = ok && lfd >= 0 && bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) == 0 && listen(lfd, 1) == 0;
+    c = fork();
+    if (c == 0) {
+        cfd = socket(AF_UNIX, SOCK_STREAM, 0);
+        n = sizeof(u);
+        if (connect(cfd, (struct sockaddr *)&sa, sizeof(sa)) || getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &u, &n) || u.pid != getppid()) _exit(1);
+        _exit(read(cfd, buf, 1) == 1 ? 0 : 1);
+    }
+    afd = accept(lfd, NULL, NULL);
+    n = sizeof(u);
+    ok = ok && afd >= 0 && getsockopt(afd, SOL_SOCKET, SO_PEERCRED, &u, &n) == 0 && u.pid == (int)c;
+    if (afd >= 0) { ok = write(afd, "k", 1) == 1 && ok; close(afd); }
+    ok = waitpid(c, &err, 0) == c && err == 0 && ok;
+    close(lfd);
+    unlink(sa.sun_path);
+    check(ok, "getsockopt on AF_UNIX: SO_PEERCRED (socketpair, connect, accept), SO_TYPE, SO_ERROR");
+
+    signal(SIGPIPE, SIG_IGN);
+    ok = write(sv[0], "ab", 2) == 2 && shutdown(sv[0], SHUT_WR) == 0;
+    errno = 0;
+    ok = ok && write(sv[0], "c", 1) == -1 && errno == EPIPE;
+    ok = ok && read(sv[1], buf, sizeof(buf)) == 2 && buf[1] == 'b';
+    p.fd = sv[1]; p.events = POLLIN; p.revents = 0;
+    ok = ok && poll(&p, 1, 1000) == 1 && (p.revents & POLLIN) && read(sv[1], buf, sizeof(buf)) == 0;
+    ok = ok && write(sv[1], "d", 1) == 1 && read(sv[0], buf, 1) == 1 && buf[0] == 'd';      /* অন্য দিক খোলা */
+    signal(SIGPIPE, SIG_DFL);
+    close(sv[0]);
+    close(sv[1]);
+    check(ok, "shutdown(SHUT_WR) on AF_UNIX: the other side reads the rest, then end of file; the other direction still works");
+}
+
+/* ধাপ ৪০থ: 64 MiB-এর বড় ফাইলও ভাগ হয় (FC_MAX_PAGES) — দুবার ম্যাপ, একই লেখা, ফাইল বদলালে নতুন লেখা */
+static void test_phase40q_fcache(void)
+{
+    const size_t big = 70u * 1024 * 1024;
+    const char *path = "/tmp/systest-big";
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600), ok;
+    char *a, *b;
+    ok = fd >= 0 && ftruncate(fd, (off_t)big) == 0 && pwrite(fd, "head", 4, 0) == 4 && pwrite(fd, "tail", 4, (off_t)big - 4) == 4;
+    a = ok ? mmap(NULL, big, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    b = ok ? mmap(NULL, big, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    ok = ok && a != MAP_FAILED && b != MAP_FAILED && !memcmp(a, "head", 4) && !memcmp(b + big - 4, "tail", 4) && a[big / 2] == 0;
+    if (b != MAP_FAILED) munmap(b, big);
+    ok = ok && pwrite(fd, "HEAD", 4, 0) == 4;
+    b = ok ? mmap(NULL, big, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    ok = ok && b != MAP_FAILED && !memcmp(b, "HEAD", 4) && !memcmp(b + big - 4, "tail", 4);
+    if (a != MAP_FAILED) munmap(a, big);
+    if (b != MAP_FAILED) munmap(b, big);
+    if (fd >= 0) close(fd);
+    unlink(path);
+    check(ok, "a private map of a 70 MiB file: shared pages, and new bytes after the file changes");
+}
+
 /* ধাপ ৪০গ: FD_CLOEXEC (কার্নেল) আর posix_spawn (libc) */
 static void test_phase40c_spawn(void)
 {
@@ -4210,6 +4434,73 @@ static int file_has(const char *path, const char *a, const char *b)
     }
     fclose(f);
     return ha && hb;
+}
+
+/* ---------- ধাপ ৪০দ: munmap/mprotect-এ TLB মোছা দফায় দফায়, দ্রুত memcpy/memset/memcmp ---------- */
+
+static volatile unsigned long tlb_count;
+static volatile int tlb_faulted;
+static void tlb_segv(int sig) { (void)sig; tlb_faulted = 1; for (;;) sleep(1); }
+static void *tlb_writer(void *p)
+{
+    for (;;) { tlb_count++; *(volatile unsigned long *)p = tlb_count; }
+    return NULL;
+}
+
+/* অন্য কোরের থ্রেড লিখতে থাকা অবস্থায় শুধু-পড়া করা: ফেরার পরে আর একটা লেখাও ঢোকা চলবে না */
+static int tlb_protect(void)
+{
+    size_t n = 700 * 4096;
+    char *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    volatile unsigned long *w = (volatile unsigned long *)(p + 300 * 4096);
+    unsigned long seen;
+    pthread_t t;
+    int i;
+    if (p == MAP_FAILED) return 0;
+    signal(SIGSEGV, tlb_segv);
+    if (pthread_create(&t, NULL, tlb_writer, (void *)w)) return 0;
+    for (i = 0; i < 2000 && tlb_count < 1000; i++) usleep(1000);
+    if (mprotect(p, n, PROT_READ)) return 0;
+    seen = *w;
+    for (i = 0; i < 2000 && !tlb_faulted; i++) usleep(1000);
+    return tlb_faulted && *w == seen;
+}
+
+static void test_phase40r_memory(void)
+{
+    static unsigned char a[400], b[400];
+    size_t n = 900 * 4096;
+    int i, j, off, len, ok = 1;
+    for (len = 0; len < 150 && ok; len++) {
+        for (off = 0; off < 17 && ok; off++) {
+            int to = (len * 7 + off * 3) % 40, r;
+            for (i = 0; i < 400; i++) a[i] = b[i] = (unsigned char)(i * 37 + len);
+            for (i = 0; i < len; i++) b[200 + to + i] = a[off + i];
+            memcpy(a + 200 + to, a + off, (size_t)len);
+            for (i = 0; i < 400; i++) ok &= a[i] == b[i];
+            if (to > off) for (i = len; i-- > 0; ) b[to + i] = b[off + i];      /* একে অন্যের ওপরে */
+            else for (i = 0; i < len; i++) b[to + i] = b[off + i];
+            memmove(a + to, a + off, (size_t)len);
+            for (i = 0; i < 400; i++) ok &= a[i] == b[i];
+            for (i = 0; i < len; i++) b[100 + off + i] = (unsigned char)(200 + len);
+            memset(a + 100 + off, 200 + len, (size_t)len);
+            for (i = 0; i < 400; i++) ok &= a[i] == b[i];
+            memcpy(b, a, 400);
+            if (len) { b[off + len - 1] ^= 0x81; r = memcmp(a + off, b + off, (size_t)len); ok &= r == a[off + len - 1] - b[off + len - 1]; }
+            ok &= memcmp(a + off, b + off, len ? (size_t)len - 1 : 0) == 0;
+        }
+    }
+    check(ok, "memcpy, memmove, memset, memcmp: every length and offset");
+
+    for (i = 0, ok = 1; i < 1000 && ok; i++) {                 /* মোট ৩.৪ GB: ফেরত না গেলে মেমোরি ফুরাত */
+        unsigned char *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) { ok = 0; break; }
+        for (j = 0; j < 900; j += 100) { ok &= p[j * 4096] == 0; p[j * 4096] = 0xaa; }
+        if (i & 1) ok &= munmap(p + 5 * 4096, 300 * 4096) == 0;    /* মাঝে ফাঁকা থাকলেও */
+        ok &= munmap(p, n) == 0;
+    }
+    check(ok, "munmap: large ranges, with holes, give their memory back");
+    check(child_status(tlb_protect) == 0, "mprotect: a large range is read-only at once for a thread on another core");
 }
 
 #include "../net/btproto.h"
@@ -4896,6 +5187,10 @@ static void test_phase38s(void)
     test_phase40k_cref_bn();                     /* ধাপ ৪০ট */
     test_phase40l_cref_bn();                     /* ধাপ ৪০ঠ */
     test_phase40m_lang();                        /* ধাপ ৪০ড */
+    test_phase40q_seccomp();                     /* ধাপ ৪০থ */
+    test_phase40q_unix();
+    test_phase40q_fcache();
+    test_phase40r_memory();                      /* ধাপ ৪০দ */
     test_phase40n_help_bn();                     /* ধাপ ৪০ঢ */
     test_phase40o_help_bn();                     /* ধাপ ৪০ণ */
     test_phase40p_help_bn();                     /* ধাপ ৪০ত */

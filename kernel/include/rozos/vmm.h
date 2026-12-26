@@ -55,6 +55,11 @@ struct vmm_space *vmm_current_space(void);
 int      vmm_map_page(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t flags);
 /* ম্যাপিং সরিয়ে আগের ফিজিক্যাল ঠিকানা দেয় (0 = ম্যাপ ছিল না) */
 uint64_t vmm_unmap_page(struct vmm_space *sp, uint64_t virt);
+/* ধাপ ৪০দ: [start, end) সরানো আর ফ্রেম মুক্তি — অন্য কোরের TLB প্রতি পাতায় নয়, প্রতি ১২৮ পাতায় একবার মোছা */
+void     vmm_unmap_range(struct vmm_space *sp, uint64_t start, uint64_t end);
+/* একই ফ্রেমের শুধু অনুমতি বদল (mprotect)। TLB মোছা হয় না: শেষে (মাঝপথে ফিরলেও) vmm_flush_range */
+int      vmm_remap_page_noflush(struct vmm_space *sp, uint64_t virt, uint64_t phys, uint32_t flags);
+void     vmm_flush_range(struct vmm_space *sp, uint64_t start, uint64_t end);
 int      vmm_map_range(struct vmm_space *sp, uint64_t virt, uint64_t phys,
                        uint64_t size, uint32_t flags);
 uint64_t vmm_virt_to_phys(struct vmm_space *sp, uint64_t virt);   /* 0 = ম্যাপ নেই */

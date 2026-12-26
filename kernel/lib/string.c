@@ -7,6 +7,14 @@ void *memcpy(void *dst, const void *src, size_t n)
 {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
+#ifndef __TINYC__
+    /* ধাপ ৪০দ: ৮ বাইট করে (rep movsq); বাইট ধরে লুপে একটা পাতা কপিতেই ~৪০০০ চক্র যেত */
+    if (n >= 32) {
+        size_t q = n >> 3;
+        n &= 7;
+        __asm__ __volatile__("rep movsq" : "+D"(d), "+S"(s), "+c"(q) : : "memory");
+    }
+#endif
     while (n--) {
         *d++ = *s++;
     }
@@ -22,6 +30,7 @@ void *memmove(void *dst, const void *src, size_t n)
         return dst;
     }
     if (d < s) {
+        if ((size_t)(s - d) >= 8) return memcpy(dst, src, n);   /* সামনের দিকে, ৮ বাইটের টুকরো মেশে না */
         while (n--) {
             *d++ = *s++;
         }
@@ -38,6 +47,13 @@ void *memmove(void *dst, const void *src, size_t n)
 void *memset(void *dst, int c, size_t n)
 {
     uint8_t *d = (uint8_t *)dst;
+#ifndef __TINYC__
+    if (n >= 32) {                               /* ধাপ ৪০দ */
+        size_t q = n >> 3;
+        n &= 7;
+        __asm__ __volatile__("rep stosq" : "+D"(d), "+c"(q) : "a"((uint8_t)c * 0x0101010101010101ULL) : "memory");
+    }
+#endif
     while (n--) {
         *d++ = (uint8_t)c;
     }
