@@ -5513,6 +5513,26 @@ static void test_phase38q(void)
         check(strstr(buf, "Program received SIGSEGV") && strstr(buf, "main () at dbgc2.c:3") && strstr(buf, "p = (int *) 0x0") &&
               strstr(buf, "[Program ended by SIGSEGV"), "rozdbg: a crash stops at its line, then continue ends the program");
     }
+    /* ধাপ ৪০ভ-২: PIE প্রোগ্রাম (static-pie, gcc -g) — প্রতি চালুতে অন্য ঠিকানা; দুবার run */
+    if (access("/usr/lib/rozos-tests/piedbg", R_OK) == 0) {
+        f = fopen("/tmp/dbgc", "w");
+        if (f) { fputs("break add\nrun\nargs\nprint counter\nbt\nfinish\nrun\nbt\ncontinue\nquit\n", f); fclose(f); }
+        system("/bin/rozdbg /usr/lib/rozos-tests/piedbg < /tmp/dbgc > /tmp/dbgo 2>&1");
+        f = fopen("/tmp/dbgo", "r");
+        n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+        if (f) fclose(f);
+        buf[n] = '\0';
+        check(strstr(buf, "Breakpoint 1, add () at piedbg.c:10") && strstr(buf, "a = 40") && strstr(buf, "counter = (int) 5") &&
+              strstr(buf, "#1  main () at piedbg.c:17") && strstr(buf, "value returned in rax: 42"),
+              "rozdbg: a PIE program (code at a random address) - breakpoint, arguments, global, bt, finish");
+        {
+            const char *p1 = strstr(buf, "Breakpoint 1, add ()");
+            check(p1 && strstr(p1 + 1, "Breakpoint 1, add ()") && strstr(buf, "[Program exited with code 2]"),
+                  "rozdbg: run again - the PIE program is somewhere else and the breakpoint still hits");
+        }
+    } else {
+        check(0, "rozdbg: /usr/lib/rozos-tests/piedbg is installed");
+    }
 }
 
 /* ধাপ ৩৮ধ: shared library — ld-rozos.so, libc.so আর বাকি .so, tcc -shared / -dynamic, dlopen, ldd,

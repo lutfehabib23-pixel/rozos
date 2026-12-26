@@ -6,6 +6,9 @@ help code); `rozdbg --io IN,OUT` gives the program its own input/output.
   tcc -g prog.c -o prog          (since phase 38q tcc -g writes DWARF 5)
   gcc -g -O0 prog.c -o prog      (gcc from the package)
   Without -g rozdbg only knows function names.
+  PIE programs (gcc's default, -static-pie) start at a new random address
+  each time; rozdbg reads where the program landed when it starts and moves
+  its breakpoints there (0.40.26+).
 
 == 2. Start ==
   rozdbg ./prog [arguments]

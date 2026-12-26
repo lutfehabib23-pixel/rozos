@@ -540,6 +540,7 @@ $(SO_BUILD)/strip/%.so: $(SO_BUILD)/%.so
 # (RUNPATH=$$ORIGIN: libdyntest.so পাশেই থাকে)। zlib আর Lua লাগে।
 DYNTEST_DIR  := $(BUILD)/dyntest
 DYNTEST_FILES := $(if $(and $(HAVE_ZLIB),$(HAVE_LUA)),$(SO_BUILD)/strip/dyntest $(SO_BUILD)/strip/libdyntest.so)
+DYNTEST_FILES += $(DYNTEST_DIR)/piedbg       # ধাপ ৪০ভ-২ (debug-তথ্য রাখা — rozdbg-এর পরীক্ষা)
 
 $(DYNTEST_DIR)/libdyntest.so: userland/dyntest/libdyntest.c $(LIBC_SO) config.mk
 	@mkdir -p $(dir $@)
@@ -562,6 +563,16 @@ $(SO_BUILD)/strip/dyntest: $(DYNTEST_DIR)/dyntest
 $(SO_BUILD)/strip/libdyntest.so: $(DYNTEST_DIR)/libdyntest.so
 	@mkdir -p $(dir $@)
 	@$(USER_STRIP) --strip-unneeded -o $@ $<
+
+# ধাপ ৪০ভ-২: debug-তথ্যসহ static-pie পরীক্ষা-প্রোগ্রাম (rozdbg PIE-তে ঠিকানা মেলায় কিনা) — libc-র PIC অবজেক্ট থেকে
+$(DYNTEST_DIR)/piedbg: userland/dyntest/piedbg.c $(PIC_STAMP) $(LIBC_CRT0) config.mk
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@ (static-pie test)"
+	@$(CC) $(USER_CFLAGS) -fPIC -O0 -g -c $< -o $(DYNTEST_DIR)/piedbg.o
+	@rm -f $(DYNTEST_DIR)/libc-pic.a && $(USER_AR) rcs $(DYNTEST_DIR)/libc-pic.a $(call pic,$(LIBC_OBJS))
+	@$(USER_STRIP) --strip-debug $(DYNTEST_DIR)/libc-pic.a
+	@$(CC) -nostdlib -static-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-z,text \
+	  $(LIBC_CRT0) $(DYNTEST_DIR)/piedbg.o $(DYNTEST_DIR)/libc-pic.a -lgcc -o $@
 
 userland: $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES)
 

@@ -6,6 +6,8 @@ help code); `rozdbg --io IN,OUT` প্রোগ্রামকে তার ন
   tcc -g prog.c -o prog          (ধাপ 38q থেকে tcc -g DWARF 5 লেখে)
   gcc -g -O0 prog.c -o prog      (প্যাকেজের gcc)
   -g ছাড়া rozdbg শুধু function-এর নাম জানে।
+  PIE প্রোগ্রাম (gcc-র স্বাভাবিক, -static-pie) প্রতিবার নতুন এলোমেলো ঠিকানায় চালু হয়; rozdbg চালুর সময়
+  দেখে নেয় প্রোগ্রাম কোথায় বসেছে আর breakpoint সেখানে সরিয়ে নেয় (0.40.26+)।
 
 == ২. শুরু (2. Start) ==
   rozdbg ./prog [arguments]
@@ -90,4 +92,4 @@ help code); `rozdbg --io IN,OUT` প্রোগ্রামকে তার ন
   .so library-সহ non-PIE প্রোগ্রাম চলে)।
 
 আরও দেখুন: help ptrace, help tcc, help code
-#en-sha 426360d2b7dfa2ebe6d7c5f56d18a8a233c42e39ac49c99fa74453999ccbc097
+#en-sha 4dc69ba15cb4d0c5a77b3c775a741c3925253e1883e47b8d165d0d7ffba8e298

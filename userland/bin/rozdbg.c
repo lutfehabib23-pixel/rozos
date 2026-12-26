@@ -1319,6 +1319,70 @@ static void report(int ev)
 }
 
 /* প্রোগ্রাম শুরু: fork → TRACEME → execv; execve-র পরে থামা পর্যন্ত */
+/* ধাপ ৪০ভ-২: PIE প্রোগ্রাম (ET_DYN — gcc -pie, static-pie) প্রতি চালুতে অন্য ঠিকানায় বসে। module ০ পড়া হয় bias 0 ধরে
+ * (চালানোর আগে `break main`, `list` চলে); চালু হয়ে প্রথম থামায় auxv-র AT_ENTRY − ELF-এর e_entry = আসল bias।
+ * তফাতটা প্রোগ্রামের সব ঠিকানায় যোগ: segment, symbol, function, DIE, CU (DW_OP_addr-এর bias), line টেবিল আর
+ * এখনো না-বসানো breakpoint। পরের run-এ নতুন ঠিকানা হলে আবার। tcc-র প্রোগ্রাম (ET_EXEC) — কিছুই বদলায় না। */
+static int m0_pie, m0_nsegs, m0_nsyms, m0_nfuncs, m0_ndies, m0_ncus;
+static uint64_t m0_entry;
+
+static void note_prog_module(void)           /* main-এ load_module(prog_path, 0)-এর ঠিক পরে */
+{
+    unsigned char h[32];
+    FILE *f = fopen(prog_path, "rb");
+    m0_pie = 0;
+    if (f) {
+        if (fread(h, 1, sizeof(h), f) == sizeof(h) && !memcmp(h, "\177ELF", 4) && g16(h + 16) == 3) {
+            m0_pie = 1;
+            m0_entry = g64(h + 24);
+        }
+        fclose(f);
+    }
+    m0_nsegs = nsegs; m0_nsyms = nsyms; m0_nfuncs = nfuncs; m0_ndies = ndies; m0_ncus = ncus;
+}
+
+/* থামা প্রোগ্রামের auxv-তে type-এর মান (execve-র পরে, স্ট্যাকে) — 0 = নেই */
+static uint64_t child_auxv(uint64_t type)
+{
+    uint64_t sp, argc = 0, v[2], p;
+    int k;
+    get_regs();
+    sp = regs.rsp;
+    if (mem_read(sp, &argc, 8) < 0 || argc > 100000) return 0;
+    p = sp + 8 + (argc + 1) * 8;
+    for (k = 0; k < 100000; k++, p += 8) if (mem_read(p, &v[0], 8) < 0 || !v[0]) break;   /* envp */
+    p += 8;
+    for (k = 0; k < 64; k++, p += 16) {
+        if (mem_read(p, v, 16) < 0 || v[0] == 0) break;
+        if (v[0] == type) return v[1];
+    }
+    return 0;
+}
+
+static void rebias_prog(void)
+{
+    uint64_t entry, delta, lo = ~0ULL, hi = 0;
+    int i;
+    if (!m0_pie || !nmods) return;
+    entry = child_auxv(9);                       /* AT_ENTRY (প্রোগ্রামের, interpreter-এর নয়) */
+    if (!entry) return;
+    delta = entry - m0_entry - mods[0].bias;
+    if (!delta) return;
+    for (i = 0; i < m0_nsegs; i++) {             /* পুরোনো কোড-সীমা (line টেবিল সাজানো — ঠিকানা দিয়ে চেনা) */
+        if (segs[i].vaddr < lo) lo = segs[i].vaddr;
+        if (segs[i].vaddr + segs[i].filesz > hi) hi = segs[i].vaddr + segs[i].filesz;
+        segs[i].vaddr += delta;
+    }
+    for (i = 0; i < nrows; i++) if (rows[i].addr >= lo && rows[i].addr < hi) rows[i].addr += delta;
+    if (nrows) qsort(rows, (size_t)nrows, sizeof(*rows), cmp_row);
+    for (i = 0; i < m0_nsyms; i++) syms[i].addr += delta;
+    for (i = 0; i < m0_nfuncs; i++) { funcs[i].low += delta; funcs[i].high += delta; }
+    for (i = 0; i < m0_ndies; i++) if (dies[i].has_low) { dies[i].low += delta; if (dies[i].high) dies[i].high += delta; }
+    for (i = 0; i < m0_ncus; i++) { cus[i].bias += delta; cus[i].low_pc += delta; }
+    for (i = 0; i < nbps; i++) if (!bps[i].inserted && bps[i].addr >= lo && bps[i].addr < hi) bps[i].addr += delta;
+    mods[0].bias += delta;
+}
+
 static int start_prog(void)
 {
     int ev;
@@ -1341,6 +1405,7 @@ static int start_prog(void)
         return -1;
     }
     ptrace(PTRACE_SETOPTIONS, child, 0, (void *)(long)PTRACE_O_EXITKILL);
+    rebias_prog();                                       /* ধাপ ৪০ভ-২: PIE প্রোগ্রামের আসল ঠিকানা */
     setup_dyn();                                         /* ধাপ ৩৮প */
     return 0;
 }
@@ -2258,6 +2323,7 @@ int main(int argc, char **argv)
     prog_args = (char **)calloc((size_t)prog_nargs + 1, sizeof(char *));
     for (r = 0; r < prog_nargs; r++) prog_args[r] = argv[i + r];
     r = load_module(prog_path, 0);                   /* ৩৮প: module ০ = প্রোগ্রাম নিজে */
+    note_prog_module();                              /* ৪০ভ-২: PIE হলে run-এ আসল bias */
     if (r == -1) { fprintf(stderr, "rozdbg: cannot read %s\n", prog_path); return 1; }
     if (r == -2) { fprintf(stderr, "rozdbg: %s is not an x86-64 program\n", prog_path); return 1; }
     signal(SIGINT, SIG_IGN);                         /* Ctrl+C প্রোগ্রামকে থামায়, rozdbg-কে নয় */
