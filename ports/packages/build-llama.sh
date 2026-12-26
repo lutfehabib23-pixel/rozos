@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — llama.cpp (https://github.com/ggml-org/llama.cpp, MIT) থেকে rozpkg প্যাকেজ "llama" (ধাপ ৩৭খ):
 # librozai-র ইঞ্জিন rozaid — নিজের পিসিতে AI, ইন্টারনেট ছাড়া, শুধু CPU।
 #
@@ -117,7 +118,7 @@ done
 
 echo "  CC      rozaid-launch.c"
 CFLAGS="-std=gnu99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
+ -Ilibc/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
 $CC $CFLAGS -c ports/llama/rozaid-launch.c -o "$WORK/rozaid-launch.o"
 APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION-$PKGREL")   # ধাপ ৩৭ক: `rozaid --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \

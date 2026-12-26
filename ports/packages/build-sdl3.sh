@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — SDL3 (https://libsdl.org, zlib লাইসেন্স) + sdl2-compat থেকে rozpkg প্যাকেজ "sdl3" (ধাপ ৩২ক)
 #
 #   CROSS= ./ports/packages/build-sdl3.sh      (rozOS রিপোর মূল ডিরেক্টরি থেকে; আগে make CROSS=)
@@ -83,7 +84,7 @@ grep -q ROZOS_bootstrap "$W/src/video/SDL_video.c" || { echo "SDL_video.c-তে
 
 # rozOS-এর ইউজার-প্রোগ্রামের মতো ফ্ল্যাগ; হোস্ট gcc-র __linux__ মুছে দেওয়া (rozOS Linux নয়)
 BASEFLAGS="-O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
+ -Ilibc/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
  -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D__rozos__ -D_REENTRANT"
 SDLFLAGS="-std=gnu11 $BASEFLAGS -I$W/include -I$W/include/build_config -I$W/src -Iuserland/lib \
  -DUSING_GENERATED_CONFIG_H -w"

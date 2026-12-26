@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — ncnn (https://github.com/Tencent/ncnn, BSD-3) থেকে rozpkg প্যাকেজ "ncnn" (ধাপ ৩৬জ),
 # আর rozsprite-এর ব্যাকগ্রাউন্ড মোছার মডেল (RobustVideoMatting, GPL-3.0) ncnn-এ রূপান্তর।
 #
@@ -60,7 +61,7 @@ set(CMAKE_SYSTEM_PROCESSOR x86_64)
 set(CMAKE_C_COMPILER $CC)
 set(CMAKE_CXX_COMPILER $CXX)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
-set(ROZ_COMMON "-m64 -nostdinc -isystem $GCCINC -I$TOP/libc/include -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables -D__rozos__=1 -Dalloca=__builtin_alloca")
+set(ROZ_COMMON "-m64 -nostdinc -isystem $GCCINC -I$TOP/libc/include -U__linux__ -U__linux -Ulinux -U__gnu_linux__ $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables -D__rozos__=1 -Dalloca=__builtin_alloca")
 set(CMAKE_C_FLAGS "\${ROZ_COMMON}" CACHE STRING "")
 set(CMAKE_CXX_FLAGS "\${ROZ_COMMON} -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics" CACHE STRING "")
 CM
@@ -77,7 +78,7 @@ INST="$WORK/roz/install"
 cp ports/ncnn/ncnn-rozos.h "$INST/include/ncnn/"
 echo "  CXX     ncnn-rozos-glue.cpp"
 $CXX -O2 -m64 -nostdinc -isystem "$GCCINC" -Ilibc/include -I"$INST/include/ncnn" -U__linux__ -D__rozos__=1 \
-    -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector -fno-pie -fno-pic \
+    -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics $ROZ_SSP -fno-pie -fno-pic \
     -fno-asynchronous-unwind-tables -c ports/ncnn/ncnn-rozos-glue.cpp -o "$WORK/ncnn-rozos-glue.o"
 $AR rcs "$INST/lib/libncnn.a" "$WORK/ncnn-rozos-glue.o"
 
@@ -98,7 +99,7 @@ int main(void)
     return 0;
 }
 C
-$CC -m64 -ffreestanding -nostdinc -isystem "$GCCINC" -Ilibc/include -I"$INST/include" -fno-stack-protector -fno-pie \
+$CC -m64 -ffreestanding -nostdinc -isystem "$GCCINC" -Ilibc/include -I"$INST/include" $ROZ_SSP -fno-pie \
     -c "$WORK/linktest.c" -o "$WORK/linktest.o"
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
     build/libc/crt0.o "$WORK/linktest.o" "$INST/lib/libncnn.a" build/libc/libm.a build/libc/libc.a -lgcc \

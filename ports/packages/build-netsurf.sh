@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — NetSurf ওয়েব ব্রাউজার (https://www.netsurf-browser.org, GPL-2.0) থেকে rozpkg প্যাকেজ
 # "netsurf" (ধাপ ৩৩ক)
 #
@@ -100,7 +101,7 @@ python3 "$PORT/patch-netsurf.py" "$W/netsurf" "$W/libnsfb" "$PORT"
 # ক্রস-কম্পাইলার মোড়ক: -c/-E/-M হলে rozOS ফ্ল্যাগ, নইলে rozOS-এর মতো static link
 GCCINC=$($CC -print-file-name=include)
 CFL="-m64 -march=x86-64 -ffreestanding -nostdinc -isystem $GCCINC -I$TOP/libc/include -I$TOP/userland/lib -I$TOP/build/zlib/include \
- -I$TOP/ports/zlib/src -I$ROOT/usr/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
+ -I$TOP/ports/zlib/src -I$ROOT/usr/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
  -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D__rozos__ -D_REENTRANT"
 cat > "$W/rozcc" <<EOF
 #!/bin/sh

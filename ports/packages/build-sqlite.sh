@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — SQLite (https://sqlite.org, public domain) থেকে rozpkg প্যাকেজ "sqlite" (ধাপ ১৯ছ)
 #
 #   ./ports/packages/build-sqlite.sh        (rozOS রিপোর মূল ডিরেক্টরি থেকে; আগে `make`)
@@ -50,7 +51,7 @@ fi
 
 # rozOS-এর ইউজার-প্রোগ্রামের মতোই ফ্ল্যাগ (Makefile-এর USER_CFLAGS)
 CFLAGS="-std=c99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables -w"
+ -Ilibc/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables -w"
 SQLFLAGS="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_DEFAULT_MMAP_SIZE=0 \
  -DSQLITE_MAX_MMAP_SIZE=0 -DSQLITE_OMIT_RANDOMNESS=0 -DHAVE_USLEEP=1 -DSQLITE_DQS=0 \
  -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_DEFAULT_FOREIGN_KEYS=1"

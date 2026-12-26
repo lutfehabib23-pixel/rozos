@@ -39,4 +39,13 @@ whisper/rozvoice/rozy, rozplay, rozmusic) এটা link করে,
   APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")
   $CC ... build/libc/crt0.o "$APPVER_O" your.o ... -o prog
 `version NAME` ইতিমধ্যে প্রতিটা বসানো প্যাকেজে চলে (rozpkg-এর রেকর্ড)।
-#en-sha 5f3a8a44f08681f5f6be4cea64a5297ceaf27e388d38261e6f0322c70cbe01f8
+
+== প্যাকেজে stack protector (Stack protector in packages, ধাপ 40t) ==
+প্রতিটা build script ports/packages/ssp-flags.sh পড়ে, যা config.mk থেকে USER_SSP_FLAGS নেয়
+(/bin আর rozlibc-র একই flag), তাই যে প্রোগ্রাম নিজের stack-এর ওপর লিখে ফেলে সেটা ভুল কোড না
+চালিয়ে "stack smashing detected" লিখে থেমে যায়। একটা প্যাকেজ এটা পায় তার পরের rebuild-এ।
+  `tools/ssp-check.sh dist/packages/weather-1.2.3.tar.gz`
+       কতগুলো function (বা library object) সুরক্ষিত
+  `ROZ_SSP=-fno-stack-protector ./ports/packages/build-cjson.sh`
+       এটা ছাড়া build (শুধু তুলনা বা সমস্যা খোঁজার জন্য)
+#en-sha bc934e3e249933382fd483f609368afda6bcc83a227075c3eacfc515ab54b5e2

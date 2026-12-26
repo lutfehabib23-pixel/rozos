@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — rozword (word processor) থেকে rozpkg প্যাকেজ "rozword" (ধাপ ২৬ক)
 #
 #   ./ports/packages/build-rozword.sh        (rozOS রিপোর মূল ডিরেক্টরি থেকে; আগে `make CROSS=`)
@@ -25,7 +26,7 @@ command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হ
 
 # rozOS-এর ইউজার-প্রোগ্রামের মতোই ফ্ল্যাগ (Makefile-এর USER_CFLAGS)
 CFLAGS="-std=c99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -Iuserland/lib -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
+ -Ilibc/include -Iuserland/lib $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
 
 rm -rf "$WORK" && mkdir -p "$WORK/obj"
 ROOT="$WORK/root"

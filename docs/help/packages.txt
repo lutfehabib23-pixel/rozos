@@ -37,3 +37,13 @@ new build script with:
   APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION")
   $CC ... build/libc/crt0.o "$APPVER_O" your.o ... -o prog
 `version NAME` works for every installed package already (rozpkg's record).
+
+== Stack protector in packages (phase 40t) ==
+Every build script sources ports/packages/ssp-flags.sh, which takes
+USER_SSP_FLAGS from config.mk (the same flags as /bin and rozlibc), so a
+program that overwrites its own stack stops with "stack smashing detected"
+instead of running bad code. A package gets it at its next rebuild.
+  `tools/ssp-check.sh dist/packages/weather-1.2.3.tar.gz`
+       how many functions (or library objects) are guarded
+  `ROZ_SSP=-fno-stack-protector ./ports/packages/build-cjson.sh`
+       build without it (only to compare or to find a problem)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — rozwin32: Win32-এর ছোট অংশ (windows.h) rozOS-এর জন্য → rozpkg প্যাকেজ "rozwin32" (ধাপ ৩৭ঞ)
 #
 #   CROSS= ./ports/packages/build-rozwin32.sh      (rozOS রিপোর মূল ডিরেক্টরি থেকে; আগে make CROSS=)
@@ -29,7 +30,7 @@ done
 command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হোস্টের gcc" >&2; exit 1; }
 
 BASEFLAGS="-O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
+ -Ilibc/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
  -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D__rozos__ -D_REENTRANT"
 CFLAGS="-std=gnu11 $BASEFLAGS -I$SRC -Iuserland/lib -Wall"
 

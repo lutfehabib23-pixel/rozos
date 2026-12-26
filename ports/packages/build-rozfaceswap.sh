@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — Face Swap থেকে rozpkg প্যাকেজ "rozfaceswap" (ধাপ ৩৭চ)
 #
 #   CROSS= ./ports/packages/build-rozfaceswap.sh      (রিপোর মূল থেকে; আগে make CROSS=)
@@ -25,7 +26,7 @@ done
 command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হোস্টের gcc" >&2; exit 1; }
 
 CFLAGS="-std=gnu99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -Iuserland/lib -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall"
+ -Ilibc/include -Iuserland/lib $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall"
 
 rm -rf "$WORK" && mkdir -p "$WORK/obj"
 ROOT="$WORK/root"

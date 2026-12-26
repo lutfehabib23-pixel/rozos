@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — rozpkg প্যাকেজ "rozsprite": ভিডিও বা ছবির ফোল্ডার থেকে গেমের sprite sheet (ধাপ ৩৬জ, ৩৭ট)
 #
 #   CROSS= ./ports/packages/build-rozsprite.sh    (রিপোর মূল থেকে; আগে make CROSS=,
@@ -29,7 +30,7 @@ command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হ
 
 CFLAGS="-std=gnu99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
  -Ilibc/include -Iuserland/lib -I$FF/usr/include -I$NC/include -Ibuild/root-stage/usr/include \
- -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall"
+ $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall"
 
 rm -rf "$WORK" && mkdir -p "$WORK/obj"
 ROOT="$WORK/root"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — FFmpeg (https://ffmpeg.org, LGPL 2.1+) থেকে rozpkg প্যাকেজ "ffmpeg" (ধাপ ৩২ক)
 #
 #   CROSS= ./ports/packages/build-ffmpeg.sh    (রিপোর মূল থেকে; আগে make CROSS= আর build-sdl3.sh)
@@ -49,7 +50,7 @@ TOP=$(pwd)
 ROOT="$TOP/$WORK/root"
 GCCINC=$($CC -print-file-name=include)
 CFL="-m64 -march=x86-64 -ffreestanding -nostdinc -isystem $GCCINC -I$TOP/libc/include \
- -I$TOP/build/root-stage/usr/include -I$TOP/$SDLROOT/usr/include/SDL2 -fno-stack-protector -fno-pie -fno-pic \
+ -I$TOP/build/root-stage/usr/include -I$TOP/$SDLROOT/usr/include/SDL2 $ROZ_SSP -fno-pie -fno-pic \
  -fno-asynchronous-unwind-tables -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D__rozos__ -D_REENTRANT"
 LDF="-nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
  $TOP/build/libc/crt0.o -L$TOP/build/zlib -L$TOP/$SDLROOT/usr/lib -L$TOP/build/userland/lib -L$TOP/build/libc"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — rozmail (ইমেইল — Network) থেকে rozpkg প্যাকেজ "rozmail" (ধাপ ৩১ক)
 #
 #   ./ports/packages/build-rozmail.sh        (rozOS রিপোর মূল ডিরেক্টরি থেকে; আগে `make CROSS=`)
@@ -23,7 +24,7 @@ grep -q rozhttp_sock_open userland/lib/rozhttp.h || { echo "librozhttp-এ rozht
 command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হোস্টের gcc (যেমন: CROSS= $0)" >&2; exit 1; }
 
 CFLAGS="-std=c99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -Iuserland/lib -Iports/bearssl/src/inc -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
+ -Ilibc/include -Iuserland/lib -Iports/bearssl/src/inc $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
 
 rm -rf "$WORK" && mkdir -p "$WORK/obj"
 ROOT="$WORK/root"

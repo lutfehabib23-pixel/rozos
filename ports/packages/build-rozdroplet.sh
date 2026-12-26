@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — rozDroplet (LAN-এ এনক্রিপ্টেড বার্তা আর ফাইল, Noise XX) থেকে rozpkg প্যাকেজ "rozdroplet"
 # (ভাগ ১: LAN, টার্মিনাল; ভাগ ২: জানালা, ফাইল পাঠানো — resume + SHA-256, প্যানেলের আইকন)
 #
@@ -23,7 +24,7 @@ done
 command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হোস্টের gcc" >&2; exit 1; }
 
 CFLAGS="-std=gnu99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -Iuserland/lib -Iports/bearssl/src/inc -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall"
+ -Ilibc/include -Iuserland/lib -Iports/bearssl/src/inc $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall"
 LDF="-nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000"
 
 rm -rf "$WORK" && mkdir -p "$WORK/obj"

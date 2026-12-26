@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — rozocr (ছবি থেকে লেখা, OCR) থেকে rozpkg প্যাকেজ "rozocr" (ধাপ ৩৭ঙ)
 #
 #   CROSS= ./ports/packages/build-rozocr.sh      (রিপোর মূল থেকে; আগে make CROSS= আর build-ncnn.sh)
@@ -41,7 +42,7 @@ fi
 A="$M_SRC/app/src/main/assets"
 
 CFLAGS="-std=gnu99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -Iuserland/lib -I$NC/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall"
+ -Ilibc/include -Iuserland/lib -I$NC/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall"
 
 rm -rf "$WORK" && mkdir -p "$WORK/obj"
 ROOT="$WORK/root"

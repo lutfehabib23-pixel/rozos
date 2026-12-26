@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — rozTube (YouTube — Multimedia) থেকে rozpkg প্যাকেজ "roztube" (ধাপ ৩৩জ)
 #
 #   ./ports/packages/build-roztube.sh        (rozOS রিপোর মূল ডিরেক্টরি থেকে; আগে `make CROSS=`)
@@ -22,7 +23,7 @@ done
 command -v "$CC" >/dev/null || { echo "$CC নেই — CROSS= দিলে হোস্টের gcc (যেমন: CROSS= $0)" >&2; exit 1; }
 
 CFLAGS="-std=gnu99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -Iuserland/lib -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall -Wno-unused-result"
+ -Ilibc/include -Iuserland/lib $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables -Wall -Wno-unused-result"
 
 rm -rf "${WORK:?}" && mkdir -p "$WORK/obj"
 ROOT="$WORK/root"

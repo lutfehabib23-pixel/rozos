@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — cJSON (https://github.com/DaveGamble/cJSON) থেকে rozpkg প্যাকেজ "cjson"
 #
 #   ./ports/packages/build-cjson.sh            (rozOS রিপোর মূল ডিরেক্টরি থেকে; আগে `make`)
@@ -32,7 +33,7 @@ fi
 
 # rozOS-এর ইউজার-প্রোগ্রামের মতোই ফ্ল্যাগ (Makefile-এর USER_CFLAGS); -g ছাড়া, ছোট রাখতে
 CFLAGS="-std=c99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
+ -Ilibc/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
  -Werror=implicit-function-declaration -Werror=int-conversion -Werror=incompatible-pointer-types -w"
 
 rm -rf "$WORK" && mkdir -p "$WORK/obj"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — প্যাকেজের প্রোগ্রামে `NAME --version` (ধাপ ৩৭ক)
 #
 #   APPVER_O=$(CC="$CC" ports/packages/appver.sh DIR VERSION)    → DIR/appver.o-র পথ লেখে
@@ -11,5 +12,5 @@ VER=$2
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 mkdir -p "$DIR"
 printf 'const char rozos_app_version[] = "%s";\n' "$VER" > "$DIR/appver.c"
-$CC -O2 -m64 -ffreestanding -fno-stack-protector -fno-pie -fno-pic -c "$DIR/appver.c" -o "$DIR/appver.o"
+$CC -O2 -m64 -ffreestanding $ROZ_SSP -fno-pie -fno-pic -c "$DIR/appver.c" -o "$DIR/appver.o"
 echo "$DIR/appver.o"

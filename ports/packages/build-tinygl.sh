@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — TinyGL (C-Chads/tinygl, Fabrice Bellard-এর TinyGL থেকে; zlib-ধরনের লাইসেন্স) থেকে
 # rozpkg প্যাকেজ "tinygl" (ধাপ ৩৭জ): SDL প্রোগ্রামের জন্য OpenGL 1.x, পুরোটা CPU-তে আঁকা।
 #
@@ -61,7 +62,7 @@ cp ports/tinygl/rozgl.c "$W/src/rozgl_glue.inc"
 printf '/* rozOS: init.c + জানালার জোড়া একই অবজেক্টে */\n#include "init.c"\n#include "rozgl_glue.inc"\n' > "$W/src/rozgl_init.c"
 
 BASEFLAGS="-O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
+ -Ilibc/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables \
  -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D__rozos__ -D_REENTRANT"
 GLFLAGS="-std=gnu99 $BASEFLAGS -I$W/include -I$W/src -DNDEBUG -w"
 

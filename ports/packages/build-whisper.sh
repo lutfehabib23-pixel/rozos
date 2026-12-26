@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/ssp-flags.sh"   # ধাপ ৪০ন: ROZ_SSP (stack protector)
 # rozOS — whisper.cpp (https://github.com/ggml-org/whisper.cpp, MIT) থেকে rozpkg প্যাকেজ "whisper"
 # (whisper ধাপ ক): কথা থেকে লেখা, ইন্টারনেট ছাড়া, শুধু CPU।
 #
@@ -111,7 +112,7 @@ done
 
 echo "  CC      whisper.c"
 CFLAGS="-std=gnu99 -O2 -m64 -march=x86-64 -ffreestanding -nostdinc -isystem $($CC -print-file-name=include) \
- -Ilibc/include -fno-stack-protector -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
+ -Ilibc/include $ROZ_SSP -fno-pie -fno-pic -fno-asynchronous-unwind-tables"
 $CC $CFLAGS -c ports/whisper/whisper.c -o "$WORK/whisper.o"
 APPVER_O=$(CC="$CC" ports/packages/appver.sh "$WORK/appver" "$VERSION-$PKGREL")   # ধাপ ৩৭ক: `NAME --version`
 $CC -nostdlib -static -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext-segment=0x400000 \
