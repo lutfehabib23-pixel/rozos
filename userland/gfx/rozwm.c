@@ -80,6 +80,7 @@ struct window {
     long anim_t0;                   /* ধাপ ৩২চ: Modern-এ খোলা/ফেরার animation শুরুর সময় (0 = নেই) */
     char geokey[64];                /* ধাপ ৩৮ঞ: মাপ/জায়গা মনে রাখার চাবি ("" = রাখা হয় না) */
     int fullscreen;                 /* ধাপ ৩৬ঝ: WMF_FULLSCREEN — পুরো পর্দা, ফ্রেম ছাড়া, সবার ওপরে */
+    int cursor;                     /* ধাপ ৪০থ: GFX_CURSOR_* (WM_CURSOR) */
     int ctitle;                     /* ধাপ ৩৮ঞ: শিরোনাম-ফিতা অ্যাপের (WM_CTITLE) — rozwm ফিতা আঁকে না */
 };
 #define TH(w) ((w)->ctitle ? 0 : TITLE_H)   /* ধাপ ৩৮ঞ: এই জানালার শিরোনাম-ফিতার উচ্চতা */
@@ -540,6 +541,10 @@ static void handle_msg(struct client *c, const struct wm_msg *m)
             damage_window(w);
             send_msg(c, WM_RESIZE, (uint32_t)w->id, w->w, w->h, w->maximized, 0, 0, NULL);
         }
+        break;
+    case WM_CURSOR:                                  /* ধাপ ৪০থ: জানালার ভেতরে তীরের চেহারা (আঁকা: cursor_update) */
+        i = find_win(c, m->win);
+        if (i >= 0 && m->a >= 0 && m->a < GFX_CURSOR_COUNT) wins[i].cursor = m->a;
         break;
     case WM_WINACT:                                  /* ধাপ ৩৮ঞ: অ্যাপের আঁকা ফিতা থেকে — সরানো, ছোট, বড়, বন্ধ */
         i = find_win(c, m->win);
@@ -3168,15 +3173,259 @@ static void usb_mount_watch(void)
     primed = 1;
 }
 
+enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE, DRAG_CONTENT, DRAG_TBUTTON, DRAG_DND };
+static int drag, drag_win = -1, drag_dx, drag_dy, drag_btn;
+
+/* ধাপ ৪০থ: অ্যাপের চাওয়া চেহারা (gfx_set_cursor)। '#' কালো, '.' সাদা, ফাঁকা = স্বচ্ছ; hx, hy = ঠিক কোন
+ * পিক্সেলটা "মাউসের জায়গা" */
+static const char *const cur_size_we[] = {
+    "    ###       ###    ",
+    "   ##.#       #.##   ",
+    "  ##..#       #..##  ",
+    " ##...#       #...## ",
+    "##....#########....##",
+    "#...................#",
+    "##....#########....##",
+    " ##...#       #...## ",
+    "  ##..#       #..##  ",
+    "   ##.#       #.##   ",
+    "    ###       ###    ",
+};
+static const char *const cur_size_ns[] = {
+    "    ###    ",
+    "   ##.##   ",
+    "  ##...##  ",
+    " ##.....## ",
+    "##.......##",
+    "#.........#",
+    "#####.#####",
+    "    #.#    ",
+    "    #.#    ",
+    "    #.#    ",
+    "    #.#    ",
+    "    #.#    ",
+    "    #.#    ",
+    "    #.#    ",
+    "#####.#####",
+    "#.........#",
+    "##.......##",
+    " ##.....## ",
+    "  ##...##  ",
+    "   ##.##   ",
+    "    ###    ",
+};
+static const char *const cur_size_nwse[] = {
+    "#########        ",
+    "#.......#        ",
+    "#......##        ",
+    "#.....##         ",
+    "#....##          ",
+    "#...#.##         ",
+    "#..###.##        ",
+    "#.## ##.##       ",
+    "###   ##.##   ###",
+    "       ##.## ##.#",
+    "        ##.###..#",
+    "         ##.#...#",
+    "          ##....#",
+    "         ##.....#",
+    "        ##......#",
+    "        #.......#",
+    "        #########",
+};
+static const char *const cur_size_nesw[] = {
+    "        #########",
+    "        #.......#",
+    "        ##......#",
+    "         ##.....#",
+    "          ##....#",
+    "         ##.#...#",
+    "        ##.###..#",
+    "       ##.## ##.#",
+    "###   ##.##   ###",
+    "#.## ##.##       ",
+    "#..###.##        ",
+    "#...#.##         ",
+    "#....##          ",
+    "#.....##         ",
+    "#......##        ",
+    "#.......#        ",
+    "#########        ",
+};
+static const char *const cur_move[] = {
+    "         ###         ",
+    "        ##.##        ",
+    "       ##...##       ",
+    "      ##.....##      ",
+    "      #.......#      ",
+    "      ####.####      ",
+    "   ###   #.#   ###   ",
+    "  ##.#   #.#   #.##  ",
+    " ##..#   #.#   #..## ",
+    "##...#####.#####...##",
+    "#...................#",
+    "##...#####.#####...##",
+    " ##..#   #.#   #..## ",
+    "  ##.#   #.#   #.##  ",
+    "   ###   #.#   ###   ",
+    "      ####.####      ",
+    "      #.......#      ",
+    "      ##.....##      ",
+    "       ##...##       ",
+    "        ##.##        ",
+    "         ###         ",
+};
+static const char *const cur_cross[] = {
+    "        ###        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "###################",
+    "#.......#.#.......#",
+    "###################",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        #.#        ",
+    "        ###        ",
+};
+static const char *const cur_no[] = {
+    "       #####       ",
+    "    ####...####    ",
+    "   ##.........##   ",
+    "  ##...........##  ",
+    " ##....#####....## ",
+    " #.....##  ##....# ",
+    " #......##  ##...# ",
+    "##..##...##  ##..##",
+    "#...###...##  #...#",
+    "#...# ##...## #...#",
+    "#...#  ##...###...#",
+    "##..##  ##...##..##",
+    " #...##  ##......# ",
+    " #....##  ##.....# ",
+    " ##....#####....## ",
+    "  ##...........##  ",
+    "   ##.........##   ",
+    "    ####...####    ",
+    "       #####       ",
+};
+static const char *const cur_text[] = {
+    " ####### ",
+    " #..#..# ",
+    " ###.### ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    "   #.#   ",
+    " ###.### ",
+    " #..#..# ",
+    " ####### ",
+};
+static const char *const cur_hand[] = {
+    "     ##         ",
+    "    #..#        ",
+    "    #..#        ",
+    "    #..#        ",
+    "    #..###      ",
+    "    #..#..###   ",
+    "    #..#..#..## ",
+    " ## #..#..#..#.#",
+    "#..##........#.#",
+    "#...#........#.#",
+    " #..#..........#",
+    "  #............#",
+    "  #...........# ",
+    "   #..........# ",
+    "    #........#  ",
+    "    #........#  ",
+    "    ##########  ",
+};
+static const char *const cur_wait[] = {
+    "#############",
+    "#...........#",
+    "#############",
+    " #.........# ",
+    " #.#######.# ",
+    " #..#####..# ",
+    "  #..###..#  ",
+    "   #..#..#   ",
+    "    #...#    ",
+    "   #..#..#   ",
+    "  #...#...#  ",
+    " #...###...# ",
+    " #..#####..# ",
+    " #.#######.# ",
+    "#############",
+    "#...........#",
+    "#############",
+};
+static const struct { const char *const *px; int w, h, hx, hy; } cursors[GFX_CURSOR_COUNT] = {
+    [GFX_CURSOR_ARROW]     = { arrow, 12, 19, 0, 0 },
+    [GFX_CURSOR_SIZE_WE] = { cur_size_we, 21, 11, 10, 5 },
+    [GFX_CURSOR_SIZE_NS] = { cur_size_ns, 11, 21, 5, 10 },
+    [GFX_CURSOR_SIZE_NWSE] = { cur_size_nwse, 17, 17, 8, 8 },
+    [GFX_CURSOR_SIZE_NESW] = { cur_size_nesw, 17, 17, 8, 8 },
+    [GFX_CURSOR_MOVE] = { cur_move, 21, 21, 10, 10 },
+    [GFX_CURSOR_CROSS] = { cur_cross, 19, 19, 9, 9 },
+    [GFX_CURSOR_NO] = { cur_no, 19, 19, 9, 9 },
+    [GFX_CURSOR_TEXT] = { cur_text, 9, 17, 4, 8 },
+    [GFX_CURSOR_HAND] = { cur_hand, 16, 17, 5, 0 },
+    [GFX_CURSOR_WAIT] = { cur_wait, 13, 17, 6, 8 },
+    [GFX_CURSOR_HIDDEN]    = { arrow, 0, 0, 0, 0 },
+};
+static int cur_shape, cur_x, cur_y;                  /* এখন পর্দায় যা আঁকা */
+
+static int window_at(int x, int y);
+
+/* মাউসের নিচের জানালা যা চেয়েছে; ফিতা, কিনারা, প্যানেল, মেনু আর টানার সময় সাধারণ তীর */
+static int cursor_wanted(void)
+{
+    int i = drag == DRAG_CONTENT ? drag_win : drag == DRAG_NONE ? window_at(mx, my) : -1;
+    const struct window *w;
+    if (i < 0 || !wins[i].used || wins[i].cursor == GFX_CURSOR_ARROW) return GFX_CURSOR_ARROW;
+    w = &wins[i];
+    if (drag == DRAG_CONTENT) return w->cursor;      /* লেখা বাছতে বাছতে জানালার বাইরে গেলেও একই */
+    if (menu_open || srch_open || ctx_open || exit_prompt) return GFX_CURSOR_ARROW;
+    if (mx < w->x || my < w->y || mx >= w->x + w->w || my >= w->y + w->h) return GFX_CURSOR_ARROW;
+    return w->cursor;
+}
+
+/* আঁকার আগে: জায়গা বা চেহারা বদলালে আগেরটা আর নতুনটা — দুই জায়গাই আবার আঁকা */
+static void cursor_update(void)
+{
+    int s = cursor_wanted();
+    if (s == cur_shape && mx == cur_x && my == cur_y) return;
+    damage(cur_x - cursors[cur_shape].hx, cur_y - cursors[cur_shape].hy, cursors[cur_shape].w, cursors[cur_shape].h);
+    cur_shape = s;
+    cur_x = mx;
+    cur_y = my;
+    damage(mx - cursors[s].hx, my - cursors[s].hy, cursors[s].w, cursors[s].h);
+}
+
 static void draw_cursor(void)
 {
-    int i, j;
+    int i, j, x0 = cur_x - cursors[cur_shape].hx, y0 = cur_y - cursors[cur_shape].hy;
     if (shot_nocursor) return;
-    for (j = 0; j < 19; j++)
-        for (i = 0; i < 12; i++) {
-            char c = arrow[j][i];
-            if (c == '#') gfx_pixel(S, mx + i, my + j, GFX_BLACK);
-            else if (c == '.') gfx_pixel(S, mx + i, my + j, GFX_WHITE);
+    for (j = 0; j < cursors[cur_shape].h; j++)
+        for (i = 0; i < cursors[cur_shape].w; i++) {
+            char c = cursors[cur_shape].px[j][i];
+            if (c == '#') gfx_pixel(S, x0 + i, y0 + j, GFX_BLACK);
+            else if (c == '.') gfx_pixel(S, x0 + i, y0 + j, GFX_WHITE);
         }
 }
 
@@ -3185,8 +3434,6 @@ static void draw_cursor(void)
  * পথের তালিকা ROZWM_DND_FILE-এ। টানার সময় কার্সরের পাশে নামের চিপ; ছাড়লে নিচের জানালায়
  * WM_DROP, ডেস্কটপে (বা ডেস্কটপের ফোল্ডার-আইকনে) ছাড়লে files --paste-list দিয়ে সরানো/কপি
  * (Ctrl = কপি, Shift = সরানো; না চাপলে একই ডিস্কে সরানো, অন্য ডিস্কে — /mnt/... — কপি)। */
-enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE, DRAG_CONTENT, DRAG_TBUTTON, DRAG_DND };
-static int drag, drag_win = -1, drag_dx, drag_dy, drag_btn;
 static int dnd_src = -1, dnd_icon = -1, dnd_pend_icon = -1, dnd_px, dnd_py, dnd_jobs;
 static char dnd_label[64];
 #define DND_W 240
@@ -3339,6 +3586,7 @@ static void take_screenshot(int window_only)
 static void render(void)
 {
     int i;
+    cursor_update();                             /* ধাপ ৪০থ */
     if (dmg_full) {
         render_rect(0, 0, W, H);
     } else {
@@ -4218,12 +4466,10 @@ static void mouse_event(const gfx_event *ev)
     if ((ev->buttons & 1) && !(mbuttons & 1)) press_seq++;   /* ধাপ ৩৮ঞ: বাম চাপ গোনা */
     mbuttons = ev->buttons;
     if ((idx = fs_window()) >= 0) {             /* ধাপ ৩৬ঝ: পুরো-পর্দার জানালা সব মাউস পায় */
-        send_mouse(idx, ev->type, ev->type == GFX_EV_MOUSE_WHEEL ? ev->wheel : ev->button);
+        send_mouse(idx, ev->type, ev->type == GFX_EV_MOUSE_WHEEL || ev->type == GFX_EV_MOUSE_HWHEEL ? ev->wheel : ev->button);
         return;
     }
     if (mx != oldx || my != oldy) {
-        damage(oldx, oldy, 12, 19);
-        damage(mx, my, 12, 19);
         /* শিরোনামের বোতাম আর taskbar-এ হোভার রং */
         if (oldy >= H - TASK_H || my >= H - TASK_H) damage(0, H - TASK_H, W, TASK_H);   /* ধাপ ২১: পিন/উইন্ডোর হোভার */
         taskbar_hover();
@@ -4470,13 +4716,14 @@ static void mouse_event(const gfx_event *ev)
         }
         return;
     }
-    if (ev->type == GFX_EV_MOUSE_MOVE || ev->type == GFX_EV_MOUSE_WHEEL) {
+    if (ev->type == GFX_EV_MOUSE_MOVE || ev->type == GFX_EV_MOUSE_WHEEL || ev->type == GFX_EV_MOUSE_HWHEEL) {
+        int wh = ev->type != GFX_EV_MOUSE_MOVE;          /* চাকা — ৪০থ: পাশের চাকাও */
         idx = window_at(mx, my);
         /* ধাপ ২৫গ: চাকা কার্সরের নিচের উইন্ডোতে (সামনের না হলেও — Windows-এর মতো) */
-        if (idx >= 0 && (idx == focus || ev->type == GFX_EV_MOUSE_WHEEL)) {
+        if (idx >= 0 && (idx == focus || wh)) {
             struct window *w = &wins[idx];
             if (mx >= w->x && mx < w->x + w->w && my >= w->y && my < w->y + w->h)
-                send_mouse(idx, ev->type, ev->type == GFX_EV_MOUSE_WHEEL ? ev->wheel : 0);
+                send_mouse(idx, ev->type, wh ? ev->wheel : 0);
         }
     }
 }

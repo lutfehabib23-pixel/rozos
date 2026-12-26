@@ -370,7 +370,8 @@ level SOL_SOCKET-এর সাথে: SO_REUSEADDR (int 1: সাথে সা�
 SO_RCVTIMEO / SO_SNDTIMEO (struct timeval: এতক্ষণ পরে অপেক্ষা ছেড়ে দেওয়া),
 SO_KEEPALIVE, SO_BROADCAST, SO_ERROR (non-blocking connect-এর ফল পড়া), SO_TYPE।
 level IPPROTO_TCP-এর সাথে TCP_NODELAY (<netinet/tcp.h> থেকে) ছোট লেখা সাথে সাথে
-পাঠায়।
+পাঠায়। AF_UNIX socket-এ (ধাপ 40q) getsockopt SO_PEERCRED struct ucred ভরে দেয়: pid হলো
+অপর পাশে যে connect, listen বা socketpair করেছে।
 @returns
 0, বা -1।
 @example

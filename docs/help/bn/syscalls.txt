@@ -26,6 +26,7 @@ socket(AF_UNIX) সাধারণ socket ডাক দিয়ে ([[pty]])
 ধাপ 40h:  319 memfd_create  26 msync ([[shm]])
 213 epoll_create  291 epoll_create1  233 epoll_ctl  232 epoll_wait
 281 epoll_pwait  284 eventfd  290 eventfd2 ([[pipes]])
+ধাপ 40q:  157 prctl  317 seccomp ([[seccomp]])
 [[rozlibc]] এগুলোকে সাধারণ C function-এ মোড়ে (write(), fork() ...)।
 একটা প্রোগ্রাম যে প্রতিটা pointer দেয়, ব্যবহারের আগে কার্নেল তা যাচাই করে।
-#en-sha ef07f8396f8e3a228a17e79aa93b7ccec4b0cf72bbfa60c4df9302e401a4a04e
+#en-sha fdd6f19d2acf961090794142ef3b0dd0a504a3817044e5e6da243b15eda27587

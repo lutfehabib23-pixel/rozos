@@ -49,6 +49,7 @@
 #define SYS_setsockopt      54
 #define SYS_getsockopt      55
 #define SYS_accept4         288
+#define SYS_seccomp         317     /* ধাপ ৪০থ */
 #define SYS_getrandom       318     /* ধাপ ১০ */
 #define SYS_reboot          169     /* ধাপ ১১খ */
 #define SYS_nanosleep       35
@@ -75,6 +76,7 @@
 #define SYS_setsid          112
 #define SYS_getpgid         121
 #define SYS_getsid          124
+#define SYS_prctl           157     /* ধাপ ৪০থ */
 #define SYS_arch_prctl      158
 #define SYS_getdents64      217
 #define SYS_clock_gettime   228

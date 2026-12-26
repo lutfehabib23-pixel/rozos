@@ -689,6 +689,10 @@ static void focus_ring(ui_ctx *u, int x, int y, int w, int h)
     gfx_rect(u->s, x - 2, y - 2, w + 4, h + 4, dark3d.accent);
 }
 
+static int frame_hwheel;                         /* ধাপ ৪০থ: ui_ctx-এ ঘর যোগ না করে — আগে বানানো প্রোগ্রাম librozui.so-র সাথে চলতে থাকে */
+
+int ui_hwheel(void) { return frame_hwheel; }
+
 static void apply_event(ui_ctx *u, const gfx_event *ev)
 {
     switch (ev->type) {
@@ -739,6 +743,11 @@ static void apply_event(ui_ctx *u, const gfx_event *ev)
         u->mods = ev->mods;                      /* ধাপ ২৭ক-৩: Ctrl+চাকা = zoom (rozpdf, rozword) */
         u->had_input = 1;
         break;
+    case GFX_EV_MOUSE_HWHEEL:                    /* ধাপ ৪০থ: ui_hwheel() */
+        frame_hwheel = ev->wheel;
+        u->mods = ev->mods;
+        u->had_input = 1;
+        break;
     case GFX_EV_CLOSE:
         if (u->ask_close) {
             gfx_keep_open();
@@ -770,6 +779,7 @@ static void begin_frame(ui_ctx *u, const gfx_event *ev)
     u->h = gfx_height();
     u->now = gfx_ticks_ms();
     u->pressed = u->released = u->rpressed = u->dclick = u->wheel = 0;
+    frame_hwheel = 0;
     u->drop = 0;                                 /* ধাপ ৩৩ঞ */
     u->key = 0;
     if (!u->buttons) u->mods = 0;                /* ধাপ ৩৮ঞ: বোতাম চেপে টানার সময় Shift/Ctrl থাকে (ঘটনা ছাড়া ফ্রেমেও) */

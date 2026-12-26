@@ -282,7 +282,7 @@ static int64_t sys_setsockopt(struct interrupt_frame *f, uint64_t fd, uint64_t l
 static int64_t sys_getsockopt(struct interrupt_frame *f, uint64_t fd, uint64_t level, uint64_t name,
                               uint64_t uval, uint64_t ulenp, uint64_t a6)
 {
-    struct vnode *vn;
+    struct vnode *vn, *uvn;
     struct sock *s;
     uint8_t val[32];
     uint32_t ulen;
@@ -291,6 +291,18 @@ static int64_t sys_getsockopt(struct interrupt_frame *f, uint64_t fd, uint64_t l
     (void)f; (void)a6;
     if (copy_from_user(&ulen, (const void *)(uintptr_t)ulenp, sizeof(ulen)) < 0) return -EFAULT;
     len = ulen > sizeof(val) ? sizeof(val) : ulen;
+    if ((uvn = vfs_fd_vnode((int)fd)) != NULL) {  /* ধাপ ৪০থ: Unix socket */
+        int32_t uv[3];
+        int is_unix = unix_is_vnode(uvn);
+        r = !is_unix ? 0 : level == 1 /* SOL_SOCKET */ ? unix_getopt(uvn, (int)name, uv) : -ENOPROTOOPT;
+        vnode_unref(uvn);
+        if (is_unix) {
+            if (r < 0) return r;
+            if (ulen > (uint32_t)r) ulen = (uint32_t)r;
+            if (copy_to_user((void *)(uintptr_t)uval, uv, ulen) < 0) return -EFAULT;
+            return copy_to_user((void *)(uintptr_t)ulenp, &ulen, sizeof(ulen));
+        }
+    }
     if (!(s = get_sock((int)fd, &vn, &r))) return r;
     r = sock_getopt(s, (int)level, (int)name, val, &len);
     vnode_unref(vn);

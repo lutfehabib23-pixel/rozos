@@ -159,7 +159,7 @@ struct usb_dev {
     int mlayout;                         /* 1 = নিচের ঘরগুলো ঠিক আছে */
     int mrid;                            /* report ID (0 = নেই) */
     int mbtn_off, mbtn_n;                /* বোতাম ১.. — বিট অবস্থান (report ID-এর পরে), কয়টা */
-    int mx_off, mx_sz, my_off, my_sz, mw_off, mw_sz;   /* X, Y, চাকা (মাপ 0 = নেই) */
+    int mx_off, mx_sz, my_off, my_sz, mw_off, mw_sz, mh_off, mh_sz;   /* X, Y, চাকা, পাশের চাকা (৪০থ) (মাপ 0 = নেই) */
     int rep_len;                         /* interrupt transfer-এর মাপ */
     int joy_slot;                        /* ধাপ ৪০খ: গেমপ্যাড — /dev/jsN-এর N */
     uint16_t bcd_dev;                    /* ধাপ ৪০খ: device descriptor-এর bcdDevice (গেমপ্যাডের version) */
@@ -1196,7 +1196,7 @@ static void mouse_setup_layout(struct usb_dev *d)
     uint8_t *r;
     int n = d->hid_rlen, i = 0, nus = 0, k;
     uint32_t page = 0, rsize = 0, rcount = 0, rid = 0, umin = 0, umax = 0, usages[16];
-    int have_min = 0, have_max = 0, chosen = -1, bx = -1, bn = 0, x = -1, xs = 0, y = -1, ys = 0, w = -1, ws = 0;
+    int have_min = 0, have_max = 0, chosen = -1, bx = -1, bn = 0, x = -1, xs = 0, y = -1, ys = 0, w = -1, ws = 0, h = -1, hs = 0;
     static int16_t off[256];
     if (n <= 0 || n > 1024) return;
     r = (uint8_t *)kmalloc((size_t)n);
@@ -1237,6 +1237,7 @@ static void mouse_setup_layout(struct usb_dev *d)
                         if (u == 0x10030 && x < 0) { x = o; xs = (int)rsize; chosen = (int)rid; }
                         else if (u == 0x10031 && y < 0) { y = o; ys = (int)rsize; }
                         else if (u == 0x10038 && w < 0) { w = o; ws = (int)rsize; }
+                        else if (u == 0xC0238 && h < 0) { h = o; hs = (int)rsize; }   /* ধাপ ৪০থ: AC Pan */
                         else if ((u >> 16) == 9 && (u & 0xFFFF) >= 1 && (u & 0xFFFF) <= 3) {
                             if (bx < 0) bx = o - (int)((u & 0xFFFF) - 1) * (int)rsize;
                             if ((int)(u & 0xFFFF) > bn) bn = (int)(u & 0xFFFF);
@@ -1255,6 +1256,7 @@ static void mouse_setup_layout(struct usb_dev *d)
     d->mx_off = x; d->mx_sz = xs;
     d->my_off = y; d->my_sz = ys;
     d->mw_off = w; d->mw_sz = w >= 0 ? ws : 0;
+    d->mh_off = h; d->mh_sz = h >= 0 ? hs : 0;
     d->mbtn_off = bx < 0 ? 0 : bx;
     d->mbtn_n = bx < 0 ? 0 : bn;
     d->mlayout = 1;
@@ -1291,10 +1293,11 @@ static void hid_service(struct usb_dev *d)
             for (b = 0; b < d->mbtn_n && b < 3; b++)
                 if (hid_bits(r, len, d->mbtn_off + b, 1, 0)) btn |= 1 << b;
             mouse_inject(hid_bits(r, len, d->mx_off, d->mx_sz, 1), hid_bits(r, len, d->my_off, d->my_sz, 1), (uint8_t)btn,
-                         d->mw_sz ? -hid_bits(r, len, d->mw_off, d->mw_sz, 1) : 0);
+                         d->mw_sz ? -hid_bits(r, len, d->mw_off, d->mw_sz, 1) : 0,
+                         d->mh_sz ? hid_bits(r, len, d->mh_off, d->mh_sz, 1) : 0);
         } else {
             int8_t dx = (int8_t)rep[1], dy = (int8_t)rep[2], wh = ep->mps > 3 ? (int8_t)rep[3] : 0;
-            mouse_inject(dx, dy, rep[0] & 7, -wh);
+            mouse_inject(dx, dy, rep[0] & 7, -wh, 0);
         }
     } else if (ep->cc == CC_STALL) {
         clear_halt(d, d->iin, (uint8_t)(0x80 | (d->iin / 2)));
@@ -1865,7 +1868,7 @@ static void bta_stat_dump(void)
 
 /* ধাপ ৩৫ঙ: /dev/btinput — rozbtd Bluetooth কিবোর্ড/মাউসের boot report এখানে লেখে, USB HID-এর একই পথে যায়:
  *   'K' + ৮ বাইট কিবোর্ড report (modifier, reserved, ৬টা কী)  → kbd_report (PS/2 scancode)
- *   'M' + বোতাম, dx (int16 LE), dy (int16 LE), চাকা (int8)     → mouse_inject
+ *   'M' + বোতাম, dx (int16 LE), dy (int16 LE), চাকা (int8) [, পাশের চাকা (int8), ৪০থ] → mouse_inject
  *   'T' = সময় দেখে ধরে রাখা কীর পুনরাবৃত্তি (rozbtd ~৩০ ms পরপর লেখে)   'R' = সব কী ছাড়া (সংযোগ গেলে) */
 static struct usb_dev bti_kbd;
 
@@ -1878,7 +1881,7 @@ static int64_t bti_write(void *ctx, uint64_t off, const void *buf, size_t len)
     if (p[0] == 'K' && len >= 9) { kbd_report(&bti_kbd, p + 1); bti_keys++; }
     else if (p[0] == 'M' && len >= 7) {
         int dx = (int16_t)(p[2] | (p[3] << 8)), dy = (int16_t)(p[4] | (p[5] << 8));
-        mouse_inject(dx, dy, (uint8_t)(p[1] & 7), (int8_t)p[6]);
+        mouse_inject(dx, dy, (uint8_t)(p[1] & 7), (int8_t)p[6], len >= 8 ? (int8_t)p[7] : 0);
         bti_moves++;
     } else if (p[0] == 'T') {
         if (bti_kbd.held && now >= bti_kbd.repeat_at && bti_kbd.held < 0x65) {

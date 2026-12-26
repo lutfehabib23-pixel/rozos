@@ -47,6 +47,7 @@ struct sockaddr_storage {
 #define SO_SNDBUF     7              /* ধাপ ৩২ক: মান Linux-এর; কার্নেল উপেক্ষা করতে পারে */
 #define SO_RCVBUF     8
 #define SO_KEEPALIVE  9
+#define SO_PEERCRED   17             /* ধাপ ৪০থ: AF_UNIX — অপর পক্ষ কে (struct ucred) */
 #define SO_RCVTIMEO   20
 #define SO_SNDTIMEO   21
 
@@ -81,6 +82,11 @@ struct cmsghdr {
 };
 
 #define SCM_RIGHTS 1
+
+struct ucred {                       /* ধাপ ৪০থ: SO_PEERCRED; uid আর gid সবসময় 0 */
+    int pid;
+    unsigned uid, gid;
+};
 
 #define CMSG_ALIGN(n)    (((n) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
 #define CMSG_SPACE(n)    (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(n))

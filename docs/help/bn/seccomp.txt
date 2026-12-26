@@ -1,0 +1,35 @@
+# sandbox: system call ছেড়ে দেওয়া (Sandbox: giving up system calls, ধাপ 40q)
+rozOS-এ প্রতিটা প্রোগ্রাম root হিসেবে চলে। কোনো খারাপ ওয়েব পাতা বা ফাইল একটা
+প্রোগ্রামের দখল নিলে সে সব করতে পারে। sandbox সেটা কমায়: প্রোগ্রাম আগে যা লাগে
+খোলে, তারপর বাকি অধিকার ছেড়ে দেয়, তারপর অচেনা ডেটা পড়ে।
+
+  `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);`
+  `seccomp(SECCOMP_SET_MODE_FILTER, 0, &prog);`   এখন থেকে
+
+== কীভাবে চলে (How it works) ==
+prog একটা ছোট প্রোগ্রাম (classic BPF, Linux-এর মতোই)। process-এর প্রতিটা system
+call-এর আগে কার্নেল সেটা চালায়। সে নম্বর আর argument দেখে উত্তর দেয়: করতে দাও,
+errno-সহ ব্যর্থ করো, SIGSYS পাঠাও, log-এ লেখো, বা process শেষ করো।
+- filter খোলা যায় না। আরও যোগ করা যায়; সবচেয়ে কড়াটা খাটে।
+- fork(), থ্রেড আর execve()-এর পরেও থাকে।
+- পুরো process-এর জন্য খাটে (Linux-এ প্রতি থ্রেডে আলাদা)।
+- ফাইলের নাম বা অন্য memory দেখতে পারে না। তাই open() একদমই দেবেন না; খোলা
+  descriptor একটা সাহায্যকারী process থেকে নিন ([[sockets]])।
+উদাহরণ: `cref seccomp`। নম্বরগুলো [[syscalls]]-এ।
+
+== নিরাপদ নকশা (A safe design) ==
+  1. socketpair(), তারপর fork(): parent-এর হাতে অধিকার থাকে।
+  2. child যা লাগবে না বন্ধ করে আর filter বসায়।
+  3. child অচেনা ডেটা পড়ে। ফাইল লাগলে parent-কে বলে, parent ঠিক করে দেবে কি না,
+     আর দিলে descriptor পাঠায় (SCM_RIGHTS)।
+`browser` প্যাকেজ এভাবে চলে।
+
+== যা করে না (What it does not do) ==
+- memory বা CPU-র সময়ের সীমা নয় (setrlimit আলাদা)।
+- আগে থেকে খোলা descriptor খোলাই থাকে: আগে সেগুলো বন্ধ করুন।
+- SECCOMP_RET_TRACE আর USER_NOTIF এখানে ENOSYS দেয়।
+
+কার্নেলের log-এ ([[logs]]) `[seccomp] pid ... is not allowed - killed` লাইনটা বলে
+কোন system call তালিকায় ছিল না।
+কার্নেল: kernel/proc/seccomp.c। [[processes]], [[signals]] দেখুন।
+#en-sha 5686dba98db8f68be226d8979c9fa64e3d2a21bc2ec8654a164a79bbb87e8e88

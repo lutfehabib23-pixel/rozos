@@ -101,6 +101,42 @@ int main(void)
 }
 @end
 
+@entry gfx_set_cursor
+@also mouse-pointer cursor-shape GFX_CURSOR_ARROW GFX_CURSOR_HAND GFX_CURSOR_TEXT GFX_CURSOR_WAIT GFX_CURSOR_CROSS GFX_CURSOR_MOVE GFX_CURSOR_SIZE_WE GFX_CURSOR_SIZE_NS GFX_CURSOR_SIZE_NWSE GFX_CURSOR_SIZE_NESW GFX_CURSOR_NO GFX_CURSOR_HIDDEN
+@header rozgfx.h
+@syntax int gfx_set_cursor(int shape);
+@summary The shape of the mouse pointer over this window.
+@desc
+Phase 40q. shape is GFX_CURSOR_ARROW (normal), _HAND (a link or button),
+_TEXT (over text), _WAIT, _CROSS, _MOVE, _SIZE_WE, _SIZE_NS, _SIZE_NWSE,
+_SIZE_NESW (resizing), _NO (not allowed) or _HIDDEN (none, for a video or
+game). The desktop draws it while the pointer is inside the window; the
+title bar and everything outside keep the arrow. Call it when the mouse
+moves: asking for the same shape again sends nothing.
+@returns
+0, or -1 (not in a window, or an unknown shape).
+@see gfx_poll_event gfx_init_window
+@check compile
+@example
+#include <rozgfx.h>
+
+int main(void)
+{
+    gfx_event ev;
+    if (gfx_init_window("Pointer", 300, 120) < 0) return 1;
+    gfx_clear(gfx_screen(), GFX_WHITE);
+    gfx_fill_rect(gfx_screen(), 20, 30, 100, 40, GFX_RGB(60, 120, 220));
+    gfx_present();
+    while (gfx_wait_event(&ev, 3000)) {
+        int over = ev.x >= 20 && ev.x < 120 && ev.y >= 30 && ev.y < 70;
+        if (ev.type == GFX_EV_CLOSE) break;
+        if (ev.type == GFX_EV_MOUSE_MOVE) gfx_set_cursor(over ? GFX_CURSOR_HAND : GFX_CURSOR_ARROW);
+    }
+    gfx_quit();
+    return 0;
+}
+@end
+
 @entry gfx_screen
 @also gfx_width gfx_height gfx_present gfx_present_rect gfx_present_serial back-buffer double-buffering
 @header rozgfx.h
@@ -719,7 +755,7 @@ int main(void)
 @end
 
 @entry gfx_poll_event
-@also gfx_wait_event gfx_event GFX_EV_KEY GFX_EV_MOUSE_DOWN GFX_EV_MOUSE_UP GFX_EV_MOUSE_MOVE GFX_EV_MOUSE_WHEEL GFX_EV_CLOSE GFX_EV_RESIZE GFX_EV_FOCUS GFX_KEY_UP GFX_KEY_ESC GFX_KEY_ENTER GFX_BUTTON_LEFT GFX_MOD_CTRL events
+@also gfx_wait_event gfx_event GFX_EV_KEY GFX_EV_MOUSE_DOWN GFX_EV_MOUSE_UP GFX_EV_MOUSE_MOVE GFX_EV_MOUSE_WHEEL GFX_EV_MOUSE_HWHEEL GFX_EV_CLOSE GFX_EV_RESIZE GFX_EV_FOCUS GFX_KEY_UP GFX_KEY_ESC GFX_KEY_ENTER GFX_BUTTON_LEFT GFX_MOD_CTRL events
 @header rozgfx.h
 @syntax int gfx_poll_event(gfx_event *ev, int timeout_ms);
 @syntax int gfx_wait_event(gfx_event *ev, int timeout_ms);
@@ -733,6 +769,7 @@ at ev.type:
   GFX_EV_MOUSE_MOVE  ev.x, ev.y, ev.dx, ev.dy, ev.buttons
   GFX_EV_MOUSE_DOWN / _UP   ev.button (GFX_BUTTON_LEFT/RIGHT/MIDDLE)
   GFX_EV_MOUSE_WHEEL ev.wheel (-1 up, +1 down)
+  GFX_EV_MOUSE_HWHEEL the side wheel: ev.wheel (-1 left, +1 right; 40q)
   GFX_EV_CLOSE       the window's [X]: end the program
   GFX_EV_RESIZE      new size in ev.x, ev.y
   GFX_EV_FOCUS       ev.key 1 = in front, 0 = behind

@@ -24,6 +24,7 @@
 #include <rozos/vfs.h>
 #include <rozos/heap.h>
 #include <rozos/sched.h>
+#include <rozos/proc.h>
 #include <rozos/errno.h>
 #include <rozos/string.h>
 #include <arch/x86_64/cpu.h>
@@ -40,6 +41,7 @@ struct upipe {                        /* এক দিকের বাফার 
     uint8_t *buf;
     size_t head, count;
     int refs;                         /* কয়টা socket এটা দেখে (২ → ১ → ০ মুক্ত) */
+    int closed;                       /* ধাপ ৪০থ: shutdown() — আর লেখা যায় না; পাঠক জমা বাইট শেষ করে 0 পায় */
     uint64_t rpos;                    /* ধাপ ৪০ছ: এ পর্যন্ত কত বাইট পড়া হয়েছে (লেখা = rpos + count) */
     struct unix_scm *scm, *scm_last;  /* ধাপ ৪০ছ: না-পড়া fd-বার্তা, pos-এর ক্রমে */
     int nscm;
@@ -55,6 +57,7 @@ struct usock {
     struct usock *pending[UNIX_BACKLOG];
     int npending, backlog;
     int peer_closed;
+    int pid, peer_pid;                /* ধাপ ৪০থ: কে বানিয়েছে / connect, listen বা socketpair-এর সময় অপর পক্ষ (SO_PEERCRED) */
 };
 
 static struct usock *names[UNIX_NAMES];
@@ -73,6 +76,7 @@ static struct usock *usock_new(void)
     s->vn.nlink = 0;
     s->vn.ops = &unix_ops;
     s->vn.fs_data = s;
+    if (proc_current()) s->pid = proc_current()->pid;
     return s;
 }
 
@@ -202,6 +206,7 @@ int unix_socketpair(int type, struct vnode *out[2])
     b->rx = p2; b->tx = p1;
     a->peer = b; b->peer = a;
     a->state = b->state = US_CONNECTED;
+    a->peer_pid = b->peer_pid = a->pid;
     out[0] = va;
     out[1] = vb;
     return 0;
@@ -256,6 +261,7 @@ int unix_listen(struct vnode *vn, int backlog)
         return -EINVAL;
     }
     s->state = US_LISTEN;
+    if (proc_current()) s->pid = proc_current()->pid;
     s->backlog = backlog < 1 ? 1 : backlog > UNIX_BACKLOG ? UNIX_BACKLOG : backlog;
     spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
@@ -305,6 +311,8 @@ int unix_connect(struct vnode *vn, const char *path)
     s->peer = a; a->peer = s;
     s->state = a->state = US_CONNECTED;
     strcpy(a->path, l->path);
+    a->peer_pid = a->pid;                        /* a এই থ্রেডই বানিয়েছে, অর্থাৎ যে connect করছে */
+    s->peer_pid = a->pid = l->pid;               /* যে listen করেছে */
     l->pending[l->npending++] = a;
     atomic_inc32(&l->vn.rseq);                   /* ধাপ ৪০জ: EPOLLET */
     spin_unlock_irqrestore(&unix_lock, fl);
@@ -392,7 +400,7 @@ int64_t unix_recv_scm(struct vnode *vn, void *buf, size_t len, int dontwait, int
             if (m && !peek && !scm) scm_drain();
             return (int64_t)n;
         }
-        if (s->peer_closed || !p) {
+        if (s->peer_closed || !p || p->closed) {
             spin_unlock_irqrestore(&unix_lock, fl);
             return 0;
         }
@@ -426,7 +434,7 @@ int64_t unix_send_scm(struct vnode *vn, const void *buf, size_t len, int dontwai
         struct upipe *p;
         uint64_t fl = spin_lock_irqsave(&unix_lock);
         p = s->tx;
-        if (s->peer_closed || !p) {
+        if (s->peer_closed || !p || p->closed) {
             spin_unlock_irqrestore(&unix_lock, fl);
             return done ? (int64_t)done : -EPIPE;
         }
@@ -493,8 +501,9 @@ static int unix_vn_poll(struct vnode *vn, int events)
     (void)events;
     if (s->state == US_LISTEN) return s->npending > 0 ? VFS_POLLIN : 0;
     if (s->state != US_CONNECTED && s->state != US_CLOSED) return 0;
-    if ((s->rx && s->rx->count > 0) || s->peer_closed) r |= VFS_POLLIN;
-    if (s->peer_closed) r |= VFS_POLLHUP;
+    if ((s->rx && (s->rx->count > 0 || s->rx->closed)) || s->peer_closed) r |= VFS_POLLIN;
+    if (s->peer_closed || (s->rx && s->rx->closed && s->tx && s->tx->closed)) r |= VFS_POLLHUP;
+    else if (s->tx && s->tx->closed) r |= VFS_POLLOUT;          /* ধাপ ৪০থ: লেখা আটকাবে না (EPIPE) */
     else if (s->tx && s->tx->count < UNIX_BUF && s->tx->nscm < UNIX_SCM_MAX) r |= VFS_POLLOUT;
     return r;
 }
@@ -533,10 +542,43 @@ static const struct vnode_ops unix_ops = {
     unix_vn_read, unix_vn_write, NULL, NULL, NULL, NULL, NULL, unix_vn_release, unix_vn_poll, NULL /* rename (ধাপ ১৫ক) */, NULL /* setflags (ধাপ ১৯ছ) */, NULL /* setmode (ধাপ ৪০ঝ) */
 };
 
+/* ধাপ ৪০থ: আগে কিছুই করত না। SHUT_WR: অপর পক্ষ জমা বাইট পড়ে তারপর 0 (EOF) পায়, আমার লেখা EPIPE।
+ * SHUT_RD: অপর পক্ষের লেখা EPIPE; আমি জমা বাইট পড়তে পারি, তারপর 0। */
 int unix_shutdown(struct vnode *vn, int how)
 {
     struct usock *s = (struct usock *)vn->fs_data;
-    (void)how;
-    if (s->state != US_CONNECTED) return -ENOTCONN;
+    uint64_t fl;
+    if (how < 0 || how > 2) return -EINVAL;
+    fl = spin_lock_irqsave(&unix_lock);
+    if (s->state != US_CONNECTED) {
+        spin_unlock_irqrestore(&unix_lock, fl);
+        return -ENOTCONN;
+    }
+    if (how != 0 && s->tx) s->tx->closed = 1;    /* SHUT_WR, SHUT_RDWR */
+    if (how != 1 && s->rx) s->rx->closed = 1;    /* SHUT_RD, SHUT_RDWR */
+    atomic_inc32(&s->vn.rseq);                   /* EPOLLET: দুই পক্ষেই নতুন খবর */
+    atomic_inc32(&s->vn.wseq);
+    if (s->peer) {
+        atomic_inc32(&s->peer->vn.rseq);
+        atomic_inc32(&s->peer->vn.wseq);
+    }
+    spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
+}
+
+/* ধাপ ৪০থ: getsockopt(SOL_SOCKET, ...) — আগে Unix socket-এ ENOTSOCK। ফেরত লেখা বাইট বা -ERRNO */
+int unix_getopt(struct vnode *vn, int name, int32_t out[3])
+{
+    struct usock *s = (struct usock *)vn->fs_data;
+    switch (name) {
+    case 3:  out[0] = 1; return 4;                              /* SO_TYPE: SOCK_STREAM */
+    case 4:  out[0] = 0; return 4;                              /* SO_ERROR */
+    case 7: case 8: out[0] = UNIX_BUF; return 4;                /* SO_SNDBUF, SO_RCVBUF */
+    case 17:                                                    /* SO_PEERCRED: struct ucred { pid, uid, gid } */
+        if (s->state != US_CONNECTED && s->state != US_CLOSED) return -ENOTCONN;
+        out[0] = s->peer_pid;
+        out[1] = out[2] = 0;                                    /* একজনই ব্যবহারকারী: root */
+        return 12;
+    }
+    return -ENOPROTOOPT;
 }

@@ -38,6 +38,7 @@ static spinlock_t mouse_lock = SPINLOCK_INIT;
 static int packet_index;
 static int packet_size = 3;
 static int has_wheel;
+static int inject_hwheel;                          /* ধাপ ৪০থ: PS/2 প্যাকেটে পাশের চাকা নেই — mouse_inject এখানে রাখে */
 /* ঘটনা-তালিকা: [0] কনসোল, [1] /dev/mouse */
 static struct mouse_event evq[2][MOUSE_EVQ];
 static volatile uint32_t evq_head[2], evq_tail[2];
@@ -79,7 +80,7 @@ static void handle_packet(void)
         e.buttons = buttons;
         e.wheel = 0;
         e.mods = (uint8_t)(keyboard_modifiers() & 7);   /* ধাপ ২৭ক-৩ */
-        e.pad = 0;
+        e.hwheel = (int8_t)inject_hwheel;
         if (packet_size == 4) {
             int8_t z = (int8_t)(packet[3] << 4) >> 4;   /* নিচের ৪ বিট, signed */
             e.wheel = z;
@@ -96,8 +97,8 @@ static void handle_packet(void)
     }
 }
 
-/* ধাপ ১৫খ: USB মাউস — dx ডানে, dy নিচে (+), buttons বিট ০ বাঁ ১ ডান ২ মাঝ, wheel ওপরে − */
-void mouse_inject(int dx, int dy, uint8_t btn, int wheel)
+/* ধাপ ১৫খ: USB মাউস — dx ডানে, dy নিচে (+), buttons বিট ০ বাঁ ১ ডান ২ মাঝ, wheel ওপরে −, hwheel বাঁয়ে − */
+void mouse_inject(int dx, int dy, uint8_t btn, int wheel, int hwheel)
 {
     uint64_t f = spin_lock_irqsave(&mouse_lock);
     packet[0] = (uint8_t)(0x08 | (btn & 7) | (dx < 0 ? 0x10 : 0) | (-dy < 0 ? 0x20 : 0));
@@ -111,7 +112,9 @@ void mouse_inject(int dx, int dy, uint8_t btn, int wheel)
     {
         int saved = packet_size;
         packet_size = 4;                         /* চাকার মান সবসময় নেওয়া */
+        inject_hwheel = hwheel < -127 ? -127 : hwheel > 127 ? 127 : hwheel;   /* ধাপ ৪০থ */
         handle_packet();
+        inject_hwheel = 0;
         packet_size = saved;
     }
     packet_index = 0;

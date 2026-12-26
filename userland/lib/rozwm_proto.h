@@ -9,7 +9,7 @@
  *                নিজে বাছো), flags, text=শিরোনাম  WM_KEY      a = কী (ASCII বা GFX_KEY_*)
  *   WM_DAMAGE    win, a b c d = x y w h      WM_MOUSE    flags = GFX_EV_MOUSE_*, a,b = x,y
  *   WM_TITLE     win, text                       (উইন্ডোর ভেতরের স্থানাঙ্ক), c = buttons,
- *   WM_DESTROY   win                              d = button বা wheel
+ *   WM_DESTROY   win                              d = button বা wheel (HWHEEL-এ পাশের)
  *   WM_QUIT      a = 't'/'r'/'p' — ডেস্কটপ বন্ধ (textmode কমান্ড)
  *   WM_KEEP_OPEN win — ধাপ ১৪খ: [X]-এর পর অ্যাপ প্রশ্ন করছে ("Save?"),
  *                ৩ সেকেন্ডের kill বাতিল
@@ -18,6 +18,7 @@
  *   WM_DRAG_START win, text = দেখানোর নাম — ধাপ ৩৩ঞ: বাঁ বোতাম চেপে টানা শুরু (জিনিসের তালিকা
  *                আগেই ROZWM_DND_FILE-এ, প্রতি লাইনে একটা পথ); rozwm মাউস নেয়, ছাড়লে
  *                নিচের জানালায় WM_DROP (বা ডেস্কটপে নিজে সরায়/কপি করে)
+ *   WM_CURSOR    win, a = GFX_CURSOR_* — ধাপ ৪০থ: জানালার ভেতরে তীরের চেহারা
  *                                         WM_DROP     ধাপ ৩৩ঞ: a,b = x,y (জানালার ভেতরে), c = mods
  *                                                     (GFX_MOD_*), text = নাম; তালিকা ROZWM_DND_FILE-এ
  *                                         WM_CLOSE    [X] চাপা হয়েছে (৩ সেকেন্ডে না গেলে kill)
@@ -46,6 +47,7 @@ enum {
     WM_CTITLE,                     /* ধাপ ৩৮ঞ: a=1 — শিরোনাম-ফিতা অ্যাপ নিজে আঁকে (ট্যাব, — □ ✕); জানালা ওপরে
                                     * TITLE_H বাড়ে (উত্তর WM_RESIZE) */
     WM_WINACT,                     /* ধাপ ৩৮ঞ: a = WMA_MOVE (টেনে সরানো শুরু), WMA_MIN, WMA_MAX (বড়/আগের মাপ), WMA_CLOSE */
+    WM_CURSOR,                     /* ধাপ ৪০থ: a = GFX_CURSOR_* — এই জানালার ভেতরে মাউসের তীরের চেহারা */
     WM_CREATED = 100, WM_KEY, WM_MOUSE, WM_CLOSE, WM_RESIZE, WM_FOCUS,
     WM_RAWKEY,                     /* ধাপ ১৮ক */
     WM_DROP                        /* ধাপ ৩৩ঞ: a,b = x,y, c = mods, text = নাম */

@@ -86,6 +86,24 @@ int  gfx_set_size(int w, int h);
 int  gfx_custom_title(int on);
 int  gfx_window_action(int act);
 int  gfx_window_maximized(void);
+/* ধাপ ৪০থ: জানালার ওপর থাকা অবস্থায় মাউসের তীরের চেহারা (শুধু এই জানালার ভেতরে; ফিতা আর বাইরে সাধারণ
+ * তীর)। বদলালেই ডাকো — একই চেহারা আবার দিলে কিছু পাঠায় না। ফেরত 0, −1 = জানালা নয় বা ভুল নম্বর */
+enum {
+    GFX_CURSOR_ARROW = 0,
+    GFX_CURSOR_HAND,               /* লিংক, বোতাম */
+    GFX_CURSOR_TEXT,               /* লেখার জায়গা (I) */
+    GFX_CURSOR_WAIT,               /* অপেক্ষা (বালিঘড়ি) */
+    GFX_CURSOR_CROSS,              /* নিখুঁত বাছাই (+) */
+    GFX_CURSOR_MOVE,               /* চার দিকে সরানো */
+    GFX_CURSOR_SIZE_WE,            /* ↔ */
+    GFX_CURSOR_SIZE_NS,            /* ↕ */
+    GFX_CURSOR_SIZE_NWSE,          /* ⤡ */
+    GFX_CURSOR_SIZE_NESW,          /* ⤢ */
+    GFX_CURSOR_NO,                 /* নিষেধ */
+    GFX_CURSOR_HIDDEN,             /* দেখা যায় না (ভিডিও, গেম) */
+    GFX_CURSOR_COUNT
+};
+int  gfx_set_cursor(int shape);
 /* ধাপ ১৪খ: GFX_EV_CLOSE পেয়ে যদি আগে প্রশ্ন করো ("Save changes?"), এটা ডাকো — নইলে
  * rozwm ৩ সেকেন্ড পরে প্রোগ্রাম বন্ধ করে দেয়। পরে নিজে gfx_quit()/exit করো। */
 void gfx_keep_open(void);
@@ -219,7 +237,8 @@ enum {
     GFX_EV_KEY_DOWN,       /* ধাপ ১৮ক: কাঁচা কী চাপা (gfx_raw_keys(1) দিলে) — key = মূল কোড,
                               repeat = 1 মানে চেপে রাখায় আবার এল */
     GFX_EV_KEY_UP,         /* ধাপ ১৮ক: কাঁচা কী ছাড়া — key = মূল কোড */
-    GFX_EV_DROP            /* ধাপ ৩৩ঞ: টেনে আনা জিনিস ছাড়া হলো — x, y, mods; তালিকা GFX_DND_FILE-এ */
+    GFX_EV_DROP,           /* ধাপ ৩৩ঞ: টেনে আনা জিনিস ছাড়া হলো — x, y, mods; তালিকা GFX_DND_FILE-এ */
+    GFX_EV_MOUSE_HWHEEL    /* ধাপ ৪০থ: পাশের চাকা (বা চাকা কাত করা) — wheel: −1 বাঁয়ে, +1 ডানে */
 };
 enum {
     GFX_KEY_UP = 0x100, GFX_KEY_DOWN, GFX_KEY_LEFT, GFX_KEY_RIGHT,

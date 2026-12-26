@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/syscall.h>
+#include <rozos/seccomp.h>
 #include <rozos/sched.h>
 #include <rozos/smp.h>                          /* ধাপ ৩৭য: SMP_MAX_CPUS */
 #include <rozos/errno.h>
@@ -167,6 +168,12 @@ void syscall_fast_entry(struct interrupt_frame *f)
     unsigned cpu = sched_this_cpu();
     struct thread *t = sched_current();
     if (t) t->entry_cpu = (int)cpu;
+    /* ধাপ ৪০থ: নিচের কোনো পথেই (AP-র দ্রুত পথ, BKL ছাড়া, BKL-এ) ঢোকার আগে */
+    if (t && t->proc && t->proc->seccomp && !seccomp_check(t->proc, f)) {
+        cpu_cli();
+        sched_return_to_user(f);
+        return;
+    }
     if (cpu != 0) {                              /* ধাপ ২০খ: কার্নেলের কাজ CPU 0-তে */
         if (ap_sys_mode < 0) ap_sys_mode = !kernel_cmdline_has("noapsys");
         if (ap_sys_mode && ap_syscall(f, cpu)) { /* ধাপ ২০চ: এই কোরেই হয়ে গেল */
@@ -199,9 +206,12 @@ void syscall_fast_entry(struct interrupt_frame *f)
  * ফেরার আগে শিডিউলিং idt.c-র user-return hook করে। */
 static void int80_handler(struct interrupt_frame *f)
 {
+    struct thread *t = sched_current();
     cpu_sti();
-    sched_bkl_enter();                           /* ধাপ ৩৪ঙ-২ (ছাড়ে user-return hook) */
-    syscall_dispatch(f);
+    if (!t || !t->proc || !t->proc->seccomp || seccomp_check(t->proc, f)) {   /* ধাপ ৪০থ */
+        sched_bkl_enter();                       /* ধাপ ৩৪ঙ-২ (ছাড়ে user-return hook) */
+        syscall_dispatch(f);
+    }
     cpu_cli();
 }
 

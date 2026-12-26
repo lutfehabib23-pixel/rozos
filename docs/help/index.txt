@@ -87,6 +87,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[ifconfig]] [[ping]] [[nslookup]] [[http-get]]   the network programs
   [[tls]]             https: encryption and certificates (BearSSL)
   [[sockets]]         network programming in C
+  [[seccomp]]         a sandbox for programs that read untrusted data
   [[rozhttp]]         http/https in your own C programs
   [[toolchain]]       GCC/G++ for rozOS on the PC (x86_64-rozos), C++
 

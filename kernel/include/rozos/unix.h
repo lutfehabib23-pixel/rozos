@@ -35,6 +35,7 @@ int64_t unix_send_scm(struct vnode *vn, const void *buf, size_t len, int dontwai
 /* fd-সহ বাইট পড়া হলে *scm (ডাকা জায়গা unix_scm_free করে); scm = NULL হলে সেই fd-গুলো বন্ধ হয়। peek = সরায় না, fd দেয় না */
 int64_t unix_recv_scm(struct vnode *vn, void *buf, size_t len, int dontwait, int peek, struct unix_scm **scm);
 void    unix_scm_free(struct unix_scm *scm);
+int     unix_getopt(struct vnode *vn, int name, int32_t out[3]);   /* ধাপ ৪০থ: getsockopt(SOL_SOCKET) */
 int     unix_shutdown(struct vnode *vn, int how);
 int     unix_set_nonblock(struct vnode *vn, int on);
 

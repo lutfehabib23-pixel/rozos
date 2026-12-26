@@ -87,6 +87,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[ifconfig]] [[ping]] [[nslookup]] [[http-get]]   নেটওয়ার্কের প্রোগ্রাম
   [[tls]]             https: গোপন করা (encryption) আর certificate (BearSSL)
   [[sockets]]         C-তে নেটওয়ার্ক প্রোগ্রামিং
+  [[seccomp]]         অচেনা ডেটা পড়ে এমন প্রোগ্রামের sandbox
   [[rozhttp]]         নিজের C প্রোগ্রামে http/https
   [[toolchain]]       PC-তে rozOS-এর জন্য GCC/G++ (x86_64-rozos), C++
 
@@ -123,4 +124,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 008ab70bc035b2a5ff47b44f41daa07e473b2d91486178f8835b56979e832e11
+#en-sha 5b769935625046990e5f9cba96f22a65ed783ed6384e4d7aa3f8b737195833d9

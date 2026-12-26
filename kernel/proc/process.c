@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/proc.h>
+#include <rozos/seccomp.h>
 #include <rozos/sched.h>
 #include <rozos/elf.h>
 #include <rozos/vmm.h>
@@ -147,6 +148,7 @@ void proc_free(struct process *p)
             procs[i] = NULL;
         }
     }
+    seccomp_free(p);                         /* ধাপ ৪০থ */
     if (p->fdt) {
         vfs_fdtable_destroy(p->fdt);
     }
@@ -705,6 +707,7 @@ int64_t proc_fork(struct interrupt_frame *frame)
     child->sid = parent->sid;
     child->sigignore = parent->sigignore;
     proc_signal_fork(child, parent);         /* ধাপ ১৬খ-১: handler, mask */
+    seccomp_fork(child, parent);             /* ধাপ ৪০থ: সন্তান মা-র চেয়ে বেশি পারে না */
     child->space = vmm_create_space();
     child->fdt = vfs_fdtable_clone();
     kmutex_lock(&parent->mm_lock);           /* ধাপ ৩৪ঙ-৩খ: অন্য থ্রেড BKL ছাড়া munmap করতে পারে */

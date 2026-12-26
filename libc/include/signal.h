@@ -81,6 +81,7 @@ typedef struct {
     union {
         struct { pid_t pid; uid_t uid; int status; } __kill;   /* kill, SIGCHLD */
         void *addr;                                          /* SIGSEGV/BUS/FPE/ILL */
+        struct { void *call_addr; int syscall; unsigned arch; } __sys;   /* SIGSYS (seccomp, ধাপ ৪০থ) */
         char __raw[112];
     } __u;
 } siginfo_t;
@@ -88,6 +89,9 @@ typedef struct {
 #define si_uid    __u.__kill.uid
 #define si_status __u.__kill.status
 #define si_addr   __u.addr
+#define si_call_addr __u.__sys.call_addr
+#define si_syscall __u.__sys.syscall
+#define si_arch    __u.__sys.arch
 #define si_value  __u.__kill.status
 
 /* si_code */
@@ -98,6 +102,7 @@ typedef struct {
 #define SI_TKILL    (-6)
 #define SEGV_MAPERR 1
 #define SEGV_ACCERR 2
+#define SYS_SECCOMP 1          /* ধাপ ৪০থ: SIGSYS — seccomp filter আটকেছে */
 #define FPE_INTDIV  1
 #define ILL_ILLOPC  1
 #define BUS_ADRERR  2

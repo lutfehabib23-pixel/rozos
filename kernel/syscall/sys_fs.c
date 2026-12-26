@@ -915,7 +915,7 @@ struct k_pollfd {
     int16_t events, revents;
 };
 
-#define POLL_MAX_FDS 256
+#define POLL_MAX_FDS 1024     /* ধাপ ৪০থ: আগে 256 */
 
 /* poll(fds, nfds, timeout_ms): timeout < 0 = চিরকাল, 0 = শুধু দেখা।
  * অপেক্ষা sched_relax() দিয়ে (devfs/pipe-এর মতো), প্রতিবার সব fd আবার দেখা। */

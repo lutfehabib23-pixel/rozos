@@ -161,6 +161,18 @@ int gfx_window_action(int act)
 
 int gfx_window_maximized(void) { return wm_maxed; }
 
+/* ধাপ ৪০থ: মাউসের তীরের চেহারা (WM_CURSOR) */
+int gfx_set_cursor(int shape)
+{
+    static int last_fd = -1, last;
+    if (wm_fd < 0 || shape < 0 || shape >= GFX_CURSOR_COUNT) return -1;
+    if (last_fd != wm_fd) { last_fd = wm_fd; last = GFX_CURSOR_ARROW; }
+    if (shape == last) return 0;
+    if (wm_send(WM_CURSOR, shape, 0, 0, 0, 0, NULL) < 0) return -1;
+    last = shape;
+    return 0;
+}
+
 /* ধাপ ৩২ক: জানালার মাপ বদলানোর অনুরোধ — rozwm পর্দায় আঁটিয়ে GFX_EV_RESIZE পাঠায় (আসল মাপ)।
  * পুরো-পর্দায় (rozwm নেই) কিছু করে না; ফেরত 0 = অনুরোধ গেছে, −1 = জানালা নয় */
 int gfx_set_size(int w, int h)
@@ -1501,7 +1513,7 @@ static void parse_keys(int final)
 
 static void read_mouse(void)
 {
-    struct { int32_t x, y, dx, dy; uint8_t buttons; int8_t wheel; uint8_t mods, pad; } m[16];
+    struct { int32_t x, y, dx, dy; uint8_t buttons; int8_t wheel; uint8_t mods; int8_t hwheel; } m[16];
     ssize_t n = read(mouse_fd, m, sizeof(m));
     int i, cnt = n > 0 ? (int)(n / (ssize_t)sizeof(m[0])) : 0;
     for (i = 0; i < cnt; i++) {
@@ -1532,6 +1544,12 @@ static void read_mouse(void)
             e.buttons = mouse_buttons;
             push(&e);
         }
+        if (m[i].hwheel) {                           /* ধাপ ৪০থ */
+            e.type = GFX_EV_MOUSE_HWHEEL;
+            e.wheel = m[i].hwheel < 0 ? -1 : 1;
+            e.buttons = mouse_buttons;
+            push(&e);
+        }
     }
 }
 
@@ -1551,7 +1569,7 @@ static void wm_to_event(const struct wm_msg *m)
         e.x = m->a; e.y = m->b;
         e.dx = e.x - mouse_x; e.dy = e.y - mouse_y;
         e.buttons = m->c;
-        if (e.type == GFX_EV_MOUSE_WHEEL) e.wheel = m->d;
+        if (e.type == GFX_EV_MOUSE_WHEEL || e.type == GFX_EV_MOUSE_HWHEEL) e.wheel = m->d;
         else e.button = m->d;
         if (e.type == GFX_EV_MOUSE_DOWN) e.clicks = (int)(m->reserved & 0xFF);   /* ধাপ ২৭ক: rozwm-এর ডাবল-ক্লিক */
         e.mods = (int)((m->reserved >> 8) & 0xFF);       /* ধাপ ২৭ক-৩: Ctrl/Shift+ক্লিক, Ctrl+চাকা */

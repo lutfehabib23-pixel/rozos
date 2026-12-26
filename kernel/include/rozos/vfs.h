@@ -17,8 +17,8 @@
 
 #define VFS_NAME_MAX   255
 #define VFS_PATH_MAX   1024
-#define VFS_MAX_FDS    256      /* প্রতি fd টেবিলে (ধাপ ৪০ছ: আগে 64; libc-র OPEN_MAX-এর সমান রাখতে হবে) */
-#define VFS_MAX_FILES  1024     /* সব মিলিয়ে খোলা file description (ধাপ ৬; ৪০ছ: আগে 256) */
+#define VFS_MAX_FDS    1024     /* প্রতি fd টেবিলে (ধাপ ৪০থ: আগে 256, ৪০ছ-র আগে 64; libc-র OPEN_MAX-এর সমান রাখতে হবে) */
+#define VFS_MAX_FILES  4096     /* সব মিলিয়ে খোলা file description (ধাপ ৬; ৪০ছ: 1024, ৪০থ: 4096) */
 #define VFS_MAX_MOUNTS 16
 
 /* open() ফ্ল্যাগ — Linux-এর একই মান */

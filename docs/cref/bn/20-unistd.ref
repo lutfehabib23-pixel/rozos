@@ -24,7 +24,7 @@ count-এর চেয়ে কম লেখা হতে পারে; বা�
 @summary একটা file descriptor বন্ধ করা, যাতে সংখ্যাটা আবার ব্যবহার করা যায়।
 @desc
 প্রতিটা open, pipe, socket, accept আর dup একটা descriptor দেয়, কাজ শেষে যা বন্ধ
-করা উচিত। একটা প্রসেস একসাথে ২৫৬টা descriptor রাখতে পারে। pipe-এর লেখার মুখ
+করা উচিত। একটা প্রসেস একসাথে ১০২৪টা descriptor রাখতে পারে। pipe-এর লেখার মুখ
 বন্ধ করলেই পাঠক ফাইল শেষ দেখতে পায়।
 @returns
 0, বা -1 আর errno বসানো (খোলা নয় এমন সংখ্যায় EBADF)।
@@ -337,7 +337,7 @@ alarm: আগের alarm-এর কত সেকেন্ড বাকি ছ�
 @entry sysconf
 @summary সিস্টেমের সীমা আর মাপ জিজ্ঞেস করা।
 @desc
-প্রচলিত নাম: _SC_PAGESIZE (4096), _SC_OPEN_MAX (২৫৬টা descriptor),
+প্রচলিত নাম: _SC_PAGESIZE (4096), _SC_OPEN_MAX (১০২৪টা descriptor),
 _SC_CLK_TCK, _SC_NPROCESSORS_ONLN। pathconf-এর নাম: _PC_NAME_MAX,
 _PC_PATH_MAX। getpagesize আর getdtablesize পুরোনো ছোট রূপ।
 @returns

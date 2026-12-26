@@ -58,6 +58,17 @@ int main(void)
 }
 @end
 
+@entry gfx_set_cursor
+@summary এই জানালার ওপর মাউসের তীরের চেহারা।
+@desc
+ধাপ 40q। shape হতে পারে GFX_CURSOR_ARROW (সাধারণ), _HAND (লিংক বা বোতাম), _TEXT
+(লেখার ওপর), _WAIT, _CROSS, _MOVE, _SIZE_WE, _SIZE_NS, _SIZE_NWSE, _SIZE_NESW (মাপ
+বদলানো), _NO (নিষেধ) বা _HIDDEN (কিছুই না, ভিডিও বা গেমের জন্য)। মাউস জানালার ভেতরে
+থাকলে ডেস্কটপ সেটা আঁকে; শিরোনাম-ফিতা আর বাইরে সব জায়গায় তীরই থাকে। মাউস নড়লে ডাকুন:
+একই চেহারা আবার চাইলে কিছু পাঠানো হয় না।
+@returns
+0, বা -1 (জানালায় নেই, বা অচেনা shape)।
+
 @entry gfx_screen
 @summary পর্দা/জানালার আঁকার জায়গা, আর সেটা দেখানো।
 @desc
@@ -308,6 +319,7 @@ ev.type দেখুন:
   GFX_EV_MOUSE_MOVE  ev.x, ev.y, ev.dx, ev.dy, ev.buttons
   GFX_EV_MOUSE_DOWN / _UP   ev.button (GFX_BUTTON_LEFT/RIGHT/MIDDLE)
   GFX_EV_MOUSE_WHEEL ev.wheel (-1 ওপরে, +1 নিচে)
+  GFX_EV_MOUSE_HWHEEL পাশের চাকা: ev.wheel (-1 বাঁয়ে, +1 ডানে; 40q)
   GFX_EV_CLOSE       জানালার [X]: প্রোগ্রাম শেষ করুন
   GFX_EV_RESIZE      নতুন মাপ ev.x, ev.y-তে
   GFX_EV_FOCUS       ev.key 1 = সামনে, 0 = পেছনে

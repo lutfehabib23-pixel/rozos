@@ -848,7 +848,7 @@ int utime(const char *path, const struct utimbuf *t)
 int getrlimit(int res, struct rlimit *r)
 {
     if (res < 0 || res >= RLIM_NLIMITS) { errno = EINVAL; return -1; }
-    r->rlim_cur = r->rlim_max = res == RLIMIT_NOFILE ? 256 : res == RLIMIT_STACK ? 8UL << 20 : RLIM_INFINITY;
+    r->rlim_cur = r->rlim_max = res == RLIMIT_NOFILE ? OPEN_MAX : res == RLIMIT_STACK ? 8UL << 20 : RLIM_INFINITY;
     return 0;
 }
 

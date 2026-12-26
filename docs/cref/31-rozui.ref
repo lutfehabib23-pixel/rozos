@@ -99,18 +99,20 @@ int main(void)
 @end
 
 @entry ui_do_button
-@also ui_do_tool ui_hover ui_clicked
+@also ui_do_tool ui_hover ui_clicked ui_hwheel
 @header rozui.h
 @syntax int ui_do_button(ui_ctx *u, int x, int y, int w, int h, const char *label);
 @syntax int ui_do_tool(ui_ctx *u, int x, int y, int w, int h, const char *image, char kind, const char *label);
 @syntax int ui_hover(ui_ctx *u, int x, int y, int w, int h);
 @syntax int ui_clicked(ui_ctx *u, int x, int y, int w, int h);
+@syntax int ui_hwheel(void);
 @summary A push button (returns 1 when clicked), a toolbar button, mouse tests.
 @desc
 ui_do_tool shows an icon (picture /usr/share/icons/<image>.png, or the
 drawn sign kind - see ui_icon) and optional label. ui_hover: the mouse is
 over the rectangle; ui_clicked: it was left-clicked there in this frame -
-use them for your own clickable areas.
+use them for your own clickable areas. ui_hwheel (phase 40q): the side
+wheel in this frame, -1 left, +1 right (up and down is u->wheel).
 @returns
 1 when clicked (hover: 1 while over), else 0.
 @see ui_run ui_icon

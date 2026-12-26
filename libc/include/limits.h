@@ -37,7 +37,7 @@ extern "C" {
 #define TTY_NAME_MAX 32
 #define LINE_MAX   2048
 #define ARG_MAX    131072
-#define OPEN_MAX   256
+#define OPEN_MAX   1024
 #define NGROUPS_MAX 32
 #define CHILD_MAX  1024
 #define LINK_MAX   127

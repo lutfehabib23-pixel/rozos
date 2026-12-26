@@ -47,7 +47,7 @@
   17c) C++ reference পাতা, Code-এর C++ template ([[cref]])।
   25b) লেখার cache: ছোট, বড় আর জায়গায় লেখা সাথে সাথে একই পড়ে;
       fsync() আর sync(); ২০টা ছোট ফাইল ([[disks]])।
-  40g) প্রতি process-এ ২৫৬টা descriptor (poll, select, 64-র ওপরে
+  40g) প্রতি process-এ ১০২৪টা descriptor (poll, select, 64-র ওপরে
       close-on-exec), একসাথে ৬০০টা খোলা ফাইল; socketpair, sendmsg/recvmsg আর
       SCM_RIGHTS দিয়ে descriptor দেওয়া ([[sockets]])।
   40h) memfd (seal, দুটো process), tmpfs আর ext2-তে সাধারণ ফাইলের MAP_SHARED
@@ -55,6 +55,9 @@
       একটা sigaltstack।
   40i) tmpfs আর ext2-তে chmod, fchmod আর open-এর mode; cp mode রাখে
       ([[sbase]])।
+  40q) seccomp filter (errno, SIGSYS, kill, fork আর execve-এর পরেও থাকে, খারাপ
+      প্রোগ্রাম প্রত্যাখ্যাত), prctl, AF_UNIX-এ SO_PEERCRED আর shutdown
+      ([[seccomp]]), pointer-এর আকারের বার্তা।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha 53ea4b855e021df7492c29296c2fcc83dbd4a8dda6f2c8b06d78184e1a0be590
+#en-sha 6c6b4d21a639e6bb31259bf17713b44cbb862c9fb5604466dff4494864ff62a5

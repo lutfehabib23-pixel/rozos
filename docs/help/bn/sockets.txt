@@ -23,6 +23,8 @@ SCM_RIGHTS control message-সহ sendmsg() একটা AF_UNIX socket দি�
 পাঠায়; recvmsg() প্রাপককে তার নিজের কপি দেয়।
 প্রতি বার্তায় সর্বোচ্চ ২৫৩টা, আর সাথে অন্তত এক বাইট ডেটা।
 উদাহরণ: `cref sendmsg`।
+ধাপ 40q: getsockopt(fd, SOL_SOCKET, SO_PEERCRED, ...) বলে ওপাশে কোন process,
+আর shutdown() এই socket-গুলোতেও চলে।
 
 == যা চলে (Supported) ==
 TCP (client আর server), UDP, raw ICMP; শুধু IPv4। socket হলো file descriptor,
@@ -30,4 +32,4 @@ TCP (client আর server), UDP, raw ICMP; শুধু IPv4। socket হলো
 SO_RCVTIMEO / SO_SNDTIMEO সময়ের সীমা বসায়, MSG_DONTWAIT আর MSG_PEEK চলে।
 এখনো নয়: select/poll, IPv6, TLS। পুরো সোর্স: /bin build হয় userland/net/ থেকে
 (ping.c, http-get.c ...)। [[network]]-এ ফিরুন।
-#en-sha 383862c0a2aaa63bdac56b6fb60f522513144a76e6f6020e7fa9167db363c37f
+#en-sha 92d11b03128518efeed643a65a06d6f7b0ec58bbc9fbe17ae79dd1894c117b83

@@ -170,6 +170,7 @@ void ui_redraw(ui_ctx *u);               /* ঘটনা ছাড়াই আ�
  * তারপর নিজে ui_quit() ডাকো */
 void ui_ask_before_close(ui_ctx *u, int on);
 
+int  ui_hwheel(void);        /* ধাপ ৪০থ: পাশের চাকা এই ফ্রেমে — −1 বাঁয়ে, +1 ডানে, 0 */
 int ui_hover(ui_ctx *u, int x, int y, int w, int h);      /* মাউস এর ওপরে (মেনু খোলা থাকলে 0) */
 int ui_clicked(ui_ctx *u, int x, int y, int w, int h);    /* এই ফ্রেমে এখানে বাঁ-ক্লিক */
 int ui_do_button(ui_ctx *u, int x, int y, int w, int h, const char *label);

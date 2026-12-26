@@ -510,7 +510,7 @@ int main(void)
 @syntax int setpriority(int which, id_t who, int prio);
 @summary Resource limits and usage.
 @desc
-rozOS reports fixed limits: RLIMIT_NOFILE 256 descriptors, RLIMIT_STACK
+rozOS reports fixed limits: RLIMIT_NOFILE 1024 descriptors, RLIMIT_STACK
 8 MiB, everything else unlimited (RLIM_INFINITY). setrlimit is accepted
 but changes nothing. getrusage fills ru_utime with the CPU time used
 (other fields 0). getpriority/setpriority read and set the nice value
@@ -868,6 +868,93 @@ int main(void)
            (unsigned long)((unsigned long long)si.freeram * si.mem_unit >> 20),
            si.procs > 0 ? "processes running" : "?");
     printf("up for %ld minutes\n", si.uptime / 60);
+    return 0;
+}
+@end
+
+@entry prctl
+@also PR_SET_NAME PR_GET_NAME PR_SET_SECCOMP PR_GET_SECCOMP PR_SET_NO_NEW_PRIVS PR_GET_NO_NEW_PRIVS
+@header sys/prctl.h
+@syntax int prctl(int op, ...);
+@summary Change or ask something about the calling process.
+@desc
+Phase 40q. What op can be:
+  PR_SET_NAME, name        the name ps and Task Manager show (up to 15
+                           characters; on Linux it is per thread)
+  PR_GET_NAME, buf         read it (16 bytes)
+  PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog
+                           install a system call filter (see seccomp)
+  PR_GET_SECCOMP           0 = no filter, 2 = there is one
+  PR_SET_NO_NEW_PRIVS, 1   Linux wants this before a filter; rozOS only
+                           remembers it (PR_GET_NO_NEW_PRIVS reads it)
+Pass 0 for the arguments that are not used.
+@returns
+0 (or the value asked for), -1 on error (errno EINVAL: unknown op).
+@see seccomp getpid
+@example
+#include <stdio.h>
+#include <sys/prctl.h>
+
+int main(void)
+{
+    char name[16];
+    prctl(PR_SET_NAME, "my-worker", 0, 0, 0);
+    prctl(PR_GET_NAME, name, 0, 0, 0);
+    printf("ps and Task Manager now show: %s\n", name);
+    printf("seccomp filter: %s\n", prctl(PR_GET_SECCOMP, 0, 0, 0, 0) ? "yes" : "no");
+    return 0;
+}
+@end
+
+@entry seccomp
+@also sandbox SECCOMP_SET_MODE_FILTER SECCOMP_GET_ACTION_AVAIL SECCOMP_RET_ALLOW SECCOMP_RET_ERRNO SECCOMP_RET_TRAP SECCOMP_RET_LOG SECCOMP_RET_KILL_PROCESS seccomp_data sock_filter sock_fprog BPF_STMT BPF_JUMP SIGSYS
+@header linux/seccomp.h linux/filter.h linux/audit.h
+@syntax int seccomp(unsigned int op, unsigned int flags, void *args);
+@summary Give up system calls for good, before touching untrusted data.
+@desc
+Every program in rozOS runs as root. A program that reads data from
+strangers can lock itself in: after seccomp(SECCOMP_SET_MODE_FILTER, 0,
+&prog) every system call of the process first goes through the filter.
+A filter cannot be removed, only more can be added; fork and execve keep
+it. It holds for all threads of the process.
+The filter is a small classic BPF program. It reads struct seccomp_data
+(nr = the system call number, arch, args[6]) and returns one of:
+  SECCOMP_RET_ALLOW             do it
+  SECCOMP_RET_ERRNO | number    do not do it, the call fails with errno
+  SECCOMP_RET_TRAP              signal SIGSYS (si_syscall = the number)
+  SECCOMP_RET_LOG               do it and write a line in the kernel log
+  SECCOMP_RET_KILL_PROCESS      end the process
+With several filters the strictest answer wins. A filter sees pointers,
+not what they point to, so it cannot check file names. Safest is a list
+of what is allowed, and everything else refused. `rozhelp syscalls` has
+the numbers, `rozhelp seccomp` more.
+@returns
+0, or -1: EINVAL (a bad program), EFAULT, ENOMEM (too many filters).
+@see prctl socketpair fork
+@example
+#include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+
+int main(void)
+{
+    struct sock_filter rules[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 2, 0, 1),               /* open? */
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),       /* yes: fail */
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog prog = { sizeof rules / sizeof rules[0], rules };
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    if (seccomp(SECCOMP_SET_MODE_FILTER, 0, &prog) < 0) { perror("seccomp"); return 1; }
+    if (open("/etc/passwd", O_RDONLY) < 0) printf("open: %s\n", strerror(errno));
+    printf("everything else still works\n");
     return 0;
 }
 @end

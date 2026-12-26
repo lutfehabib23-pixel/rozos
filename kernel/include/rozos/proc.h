@@ -80,6 +80,7 @@ enum proc_state {
 struct thread;
 struct vmm_space;
 struct interrupt_frame;
+struct seccomp_filter;
 
 struct process {
     int pid;
@@ -139,6 +140,9 @@ struct process {
     uint64_t pt_addr;               /* siginfo-র addr (breakpoint-এর পরের rip, ফল্টের ঠিকানা) */
     struct interrupt_frame *pt_frame;   /* থামা থ্রেডের ইউজার ফ্রেম (তার কার্নেল-স্ট্যাকে) */
     struct thread *pt_thread;       /* থামা থ্রেড */
+    /* ---- ধাপ ৪০থ: seccomp (kernel/proc/seccomp.c) ---- */
+    struct seccomp_filter *seccomp; /* NULL = সব syscall চলে; একবার বসলে আর যায় না (fork, execve-তেও থাকে) */
+    int no_new_privs;
 };
 int proc_prio_class(const struct process *p);   /* ধাপ ৩৭প: 0 উঁচু, 1 সাধারণ, 2 নিচু */
 /* ধাপ ৩৮ত: ptrace (ptrace.c) */
@@ -192,6 +196,8 @@ void proc_signal_exec(struct process *p);
 void proc_signal_deliver(struct interrupt_frame *frame);
 /* CPU এক্সেপশন থেকে signal: handler থাকলে 1 (ফ্রেম পরে বসবে), নইলে 0 */
 int  proc_signal_fault(struct process *p, int sig, uint64_t addr);
+/* ধাপ ৪০থ: seccomp-এর TRAP — SIGSYS এই থ্রেডে; handler থাকলে 1, নইলে 0 (তখন প্রসেস শেষ) */
+int  proc_signal_sigsys(struct process *p, uint64_t rip, int nr, int data);
 void proc_signal_init(void);
 /* সংকেত এলে জাগানো: signal-পাওয়া থ্রেড আর sigsuspend/pause-এ থাকা থ্রেডগুলো */
 void proc_wake_for_signal(struct process *p);

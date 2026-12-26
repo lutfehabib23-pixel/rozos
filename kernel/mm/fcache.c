@@ -9,6 +9,8 @@
  *     করে লিখলে (TEXTREL) বা debugger breakpoint বসালে সেই প্রসেস নিজের কপি পায় — অন্যরা বা ফাইল বদলায় না
  *   - মুক্তি: কোনো প্রসেস আর না দেখলে (গণনা ১) পরের sweep-এ (munmap, exit, exec, নতুন ম্যাপে)
  *   - ফাইল বদলালে (মাপ/সময় আলাদা) নতুন এন্ট্রি; পুরোনোটা যারা চালাচ্ছে তাদের কাছে থাকে
+ *   - ধাপ ৪০থ: সীমা ৬৪ থেকে ৫১২ MiB (browser ১৩০ MB); 256 KiB টুকরোয় পড়া হয়, আর প্রতি 4 MiB-এ দুটো lock-ই
+ *     ছাড়া হয় — বড় প্রোগ্রাম খোলার সময় অন্যদের ফাইল পড়া আটকে থাকে না
  * COW বন্ধ থাকলে (`nocow`) কিছুই ভাগ হয় না — আগের মতো পড়ে নেওয়া। */
 
 #include <stdint.h>
@@ -22,13 +24,17 @@
 #include <rozos/string.h>
 #include <rozos/sched.h>
 
-#define FC_MAX_PAGES (64ULL * 1024 * 1024 / VMM_PAGE_SIZE)   /* একটা ফাইল সর্বোচ্চ 64 MiB */
+#define FC_MAX_PAGES (512ULL * 1024 * 1024 / VMM_PAGE_SIZE)  /* একটা ফাইল সর্বোচ্চ 512 MiB (ধাপ ৪০থ: আগে 64) */
+#define FC_CHUNK     64ULL                                    /* একবারে পড়া: 64 পাতা = 256 KiB */
+#define FC_BATCH     1024ULL                                  /* একটানা lock ধরে রাখা: 1024 পাতা = 4 MiB */
 
 struct fc_entry {
     struct mount *mnt;
     uint64_t ino, size, mtime, btime;
     uint64_t npages;                 /* ফাইলের পাতা */
     uint64_t *pages;                 /* ফিজিক্যাল ঠিকানা, 0 = এখনো পড়া হয়নি */
+    int busy;                        /* ধাপ ৪০থ: এতজন lock ছেড়ে ছেড়ে পাতা পড়ছে — এখন মোছা যাবে না */
+    int dead;                        /* পড়ার মাঝে ফাইল বদলেছে (তালিকায় নেই) — শেষ পাঠক মুছবে */
     struct fc_entry *next;
 };
 
@@ -39,6 +45,7 @@ static volatile uint64_t st_maps, st_loaded, held_pages;
 static int entry_unused(const struct fc_entry *e)
 {
     uint64_t i;
+    if (e->busy) return 0;
     for (i = 0; i < e->npages; i++) {
         if (e->pages[i] && vmm_share_count(e->pages[i]) > 1) return 0;
     }
@@ -100,23 +107,43 @@ static struct fc_entry *find_or_add(const struct vnode *vn)
     return e;
 }
 
-/* ফাইলের pi নম্বর পাতা (নেই তো পড়ে আনা); 0 = পড়া গেল না */
-static uint64_t page_of(struct fc_entry *e, int fd, uint64_t pi)
+/* first থেকে n পাতার যেগুলো নেই পড়ে আনা (দুটো lock-ই ধরা)। buf = FC_CHUNK পাতার জায়গা, NULL হলে এক পাতা করে */
+static int load_pages(struct fc_entry *e, int fd, uint64_t first, uint64_t n, uint8_t *buf)
 {
-    uint64_t phys, pos = pi * VMM_PAGE_SIZE, done = 0, want;
-    if (e->pages[pi]) return e->pages[pi];
-    phys = pmm_alloc_zeroed_page();
-    if (!phys) return 0;
-    want = e->size - pos < VMM_PAGE_SIZE ? e->size - pos : VMM_PAGE_SIZE;
-    while (done < want) {
-        int64_t n = vfs_pread_file(fd, (uint8_t *)pmm_phys_to_virt(phys) + done, (size_t)(want - done), pos + done);
-        if (n <= 0) { pmm_free_page(phys); return 0; }
-        done += (uint64_t)n;
+    uint64_t i = first, end = first + n;
+    while (i < end) {
+        uint64_t run = 1, pos = i * VMM_PAGE_SIZE, want, done = 0, k, phys = 0;
+        uint8_t *dst = buf;
+        if (e->pages[i]) { i++; continue; }
+        while (buf && run < FC_CHUNK && i + run < end && !e->pages[i + run]) run++;
+        if (!buf) {
+            phys = pmm_alloc_page();
+            if (!phys) return -ENOMEM;
+            dst = (uint8_t *)pmm_phys_to_virt(phys);
+        }
+        want = e->size - pos < run * VMM_PAGE_SIZE ? e->size - pos : run * VMM_PAGE_SIZE;
+        while (done < want) {
+            int64_t r = vfs_pread_file(fd, dst + done, (size_t)(want - done), pos + done);
+            if (r <= 0) {
+                if (phys) pmm_free_page(phys);
+                return -EIO;
+            }
+            done += (uint64_t)r;
+        }
+        memset(dst + want, 0, (size_t)(run * VMM_PAGE_SIZE - want));   /* শেষ পাতার বাকিটা শূন্য */
+        for (k = 0; k < run; k++) {
+            if (buf) {
+                phys = pmm_alloc_page();
+                if (!phys) return -ENOMEM;
+                memcpy(pmm_phys_to_virt(phys), buf + k * VMM_PAGE_SIZE, VMM_PAGE_SIZE);
+            }
+            e->pages[i + k] = phys;
+            held_pages++;
+            st_loaded++;
+        }
+        i += run;
     }
-    e->pages[pi] = phys;
-    held_pages++;
-    st_loaded++;
-    return phys;
+    return 0;
 }
 
 int fcache_map(int fd, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t len, uint32_t flags)
@@ -146,8 +173,23 @@ int fcache_map(int fd, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t
     sweep_locked();
     e = find_or_add(vn);
     if (!e) err = -ENOMEM;
-    for (i = 0; !err && i < n; i++) {
-        if (!page_of(e, fd, first + i)) err = -EIO;
+    if (!err) {
+        uint8_t *buf = n > 1 ? (uint8_t *)kmalloc(FC_CHUNK * VMM_PAGE_SIZE) : NULL;
+        e->busy++;
+        for (i = 0; !err && i < n; i += FC_BATCH) {
+            if (i) {                                 /* ধাপ ৪০থ: দুই ভাগের মাঝে অন্যদের সুযোগ */
+                kmutex_unlock(&fc_lock);
+                vfs_lock_drop();
+                sched_yield();
+                vfs_lock_hold();
+                kmutex_lock(&fc_lock);
+                if (e->dead) { err = -EIO; break; }  /* মাঝে ফাইল বদলেছে — ডাকা জায়গা সাধারণ পথে পড়বে */
+            }
+            err = load_pages(e, fd, first + i, n - i < FC_BATCH ? n - i : FC_BATCH, buf);
+        }
+        e->busy--;
+        if (e->dead && !e->busy) { entry_free(e); e = NULL; }
+        kfree(buf);
     }
     for (i = 0; !err && i < n; i++) {
         uint64_t phys = e->pages[first + i], vaddr = va + i * VMM_PAGE_SIZE;
@@ -192,7 +234,8 @@ void fcache_invalidate(const struct vnode *vn)
         struct fc_entry *e = *pp;
         if (e->mnt == vn->mount && e->ino == vn->inode) {
             *pp = e->next;
-            entry_free(e);
+            if (e->busy) e->dead = 1;                /* ধাপ ৪০থ: কেউ পড়ছে — সে-ই মুছবে */
+            else entry_free(e);
         } else {
             pp = &e->next;
         }

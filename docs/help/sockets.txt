@@ -23,6 +23,8 @@ sendmsg() with an SCM_RIGHTS control message sends open descriptors
 through an AF_UNIX socket; recvmsg() gives the receiver its own copies.
 At most 253 per message, and at least one byte of data with them.
 Example: `cref sendmsg`.
+Phase 40q: getsockopt(fd, SOL_SOCKET, SO_PEERCRED, ...) tells which
+process is on the other side, and shutdown() works on these sockets too.
 
 == Supported ==
 TCP (client and server), UDP, raw ICMP; IPv4 only. Sockets are file

@@ -226,7 +226,7 @@ int main(void)
 @entry getrlimit
 @summary সম্পদের সীমা আর ব্যবহার।
 @desc
-rozOS নির্দিষ্ট সীমা জানায়: RLIMIT_NOFILE ২৫৬টা descriptor, RLIMIT_STACK
+rozOS নির্দিষ্ট সীমা জানায়: RLIMIT_NOFILE ১০২৪টা descriptor, RLIMIT_STACK
 ৮ MiB, বাকি সব সীমাহীন (RLIM_INFINITY)। setrlimit গ্রহণ করে কিন্তু কিছু বদলায় না।
 getrusage ru_utime-এ ব্যবহৃত CPU সময় ভরে (অন্য ঘর 0)। getpriority/setpriority একটা
 প্রসেসের nice মান (-20 .. 19) পড়ে আর বসায় (PRIO_PROCESS, who 0 = আমি); nice দেখুন।
@@ -381,3 +381,66 @@ rozOS-এ 1), procs। rozOS-এ sharedram, bufferram, swap আর loads 0।
 Settings > System এগুলো দেখায় (ধাপ 19f)।
 @returns
 0, বা -1।
+
+@entry prctl
+@summary নিজের প্রসেসের কিছু বদলানো বা জানা।
+@desc
+ধাপ 40q। op যা হতে পারে:
+  PR_SET_NAME, name        ps আর Task Manager যে নাম দেখায় (সর্বোচ্চ ১৫ অক্ষর;
+                           Linux-এ এটা থ্রেডের)
+  PR_GET_NAME, buf         নামটা পড়া (১৬ বাইট)
+  PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog
+                           system call-এর filter বসানো (seccomp দেখুন)
+  PR_GET_SECCOMP           0 = filter নেই, 2 = আছে
+  PR_SET_NO_NEW_PRIVS, 1   Linux filter-এর আগে এটা চায়; rozOS শুধু মনে রাখে
+                           (PR_GET_NO_NEW_PRIVS দিয়ে পড়া যায়)
+যে আর্গুমেন্ট লাগে না সেখানে 0 দিন।
+@returns
+0 (বা চাওয়া মানটা), ভুল হলে -1 (errno EINVAL: অচেনা op)।
+
+@entry seccomp
+@summary অচেনা ডেটা ছোঁয়ার আগে system call চিরতরে ছেড়ে দেওয়া।
+@desc
+rozOS-এ সব প্রোগ্রাম root। যে প্রোগ্রাম অচেনা লোকের ডেটা পড়ে সে নিজেকে আটকে
+ফেলতে পারে: seccomp(SECCOMP_SET_MODE_FILTER, 0, &prog)-এর পর প্রসেসের প্রতিটা
+system call আগে filter-এ যায়। filter তুলে নেওয়া যায় না, শুধু আরও যোগ করা যায়; fork
+আর execve-র পরেও থাকে। প্রসেসের সব থ্রেডে খাটে।
+filter একটা ছোট classic BPF প্রোগ্রাম। সে struct seccomp_data (nr = system
+call-এর নম্বর, arch, args[6]) পড়ে আর এর একটা ফেরায়:
+  SECCOMP_RET_ALLOW             চলুক
+  SECCOMP_RET_ERRNO | number    চলবে না, call-টা ওই errno দিয়ে ব্যর্থ হয়
+  SECCOMP_RET_TRAP              SIGSYS সংকেত (si_syscall = নম্বরটা)
+  SECCOMP_RET_LOG               চলুক, সাথে কার্নেলের লগে এক লাইন
+  SECCOMP_RET_KILL_PROCESS      প্রসেস শেষ
+কয়েকটা filter থাকলে সবচেয়ে কড়া উত্তরটা খাটে। filter পয়েন্টার দেখে, পয়েন্টার যেখানে
+দেখায় সেটা নয়, তাই ফাইলের নাম যাচাই করতে পারে না। সবচেয়ে নিরাপদ হলো যা লাগবে শুধু
+তার তালিকা, বাকি সব মানা। নম্বরগুলো `rozhelp syscalls`-এ, আরও কথা `rozhelp seccomp`-এ।
+@returns
+0, বা -1: EINVAL (প্রোগ্রামে ভুল), EFAULT, ENOMEM (filter বেশি)।
+@example
+#include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+
+int main(void)
+{
+    struct sock_filter rules[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 2, 0, 1),               /* open? */
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),       /* হ্যাঁ: ব্যর্থ */
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog prog = { sizeof rules / sizeof rules[0], rules };
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    if (seccomp(SECCOMP_SET_MODE_FILTER, 0, &prog) < 0) { perror("seccomp"); return 1; }
+    if (open("/etc/passwd", O_RDONLY) < 0) printf("open: %s\n", strerror(errno));
+    printf("everything else still works\n");
+    return 0;
+}
+@end

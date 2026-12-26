@@ -87,6 +87,7 @@ struct thread {
     /* ধাপ ৪০জ: sigaltstack থ্রেডের (আগে প্রসেসের — দুই থ্রেড একই স্ট্যাকে handler চালাতে পারত); size 0 = নেই।
      * নতুন থ্রেড শুরু হয় ছাড়া, fork-এর সন্তান ডাকা থ্রেডেরটা পায় */
     uint64_t altstack_sp, altstack_size;
+    int sigsys_data;                     /* ধাপ ৪০থ: seccomp TRAP-এর data (siginfo.si_errno) */
     uint64_t fault_addr;                 /* এই থ্রেডের ফল্টের ঠিকানা (SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGTRAP) */
 };
 

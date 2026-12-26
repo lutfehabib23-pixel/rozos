@@ -81,7 +81,7 @@ int main(void)
 @summary Close a file descriptor so its number can be used again.
 @desc
 Every open, pipe, socket, accept and dup gives a descriptor that should be
-closed when you are done. A process can hold 256 descriptors at once.
+closed when you are done. A process can hold 1024 descriptors at once.
 Closing the write end of a pipe is how the reader sees end of file.
 @returns
 0, or -1 with errno set (EBADF for a number that is not open).
@@ -722,7 +722,7 @@ int main(void)
 @syntax int getdtablesize(void);
 @summary Ask the system about limits and sizes.
 @desc
-Common names: _SC_PAGESIZE (4096), _SC_OPEN_MAX (256 descriptors),
+Common names: _SC_PAGESIZE (4096), _SC_OPEN_MAX (1024 descriptors),
 _SC_CLK_TCK, _SC_NPROCESSORS_ONLN. pathconf names: _PC_NAME_MAX,
 _PC_PATH_MAX. getpagesize and getdtablesize are old short forms.
 @returns

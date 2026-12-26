@@ -406,7 +406,7 @@ int main(void)
 @end
 
 @entry setsockopt
-@also getsockopt SOL_SOCKET SO_REUSEADDR SO_RCVTIMEO SO_SNDTIMEO SO_KEEPALIVE SO_ERROR SO_BROADCAST TCP_NODELAY
+@also getsockopt SOL_SOCKET SO_REUSEADDR SO_RCVTIMEO SO_SNDTIMEO SO_KEEPALIVE SO_ERROR SO_BROADCAST SO_PEERCRED TCP_NODELAY
 @header sys/socket.h
 @syntax int setsockopt(int fd, int level, int name, const void *value, socklen_t len);
 @syntax int getsockopt(int fd, int level, int name, void *value, socklen_t *len);
@@ -416,7 +416,9 @@ level SOL_SOCKET with: SO_REUSEADDR (int 1: reuse a port at once),
 SO_RCVTIMEO / SO_SNDTIMEO (struct timeval: give up waiting after that
 long), SO_KEEPALIVE, SO_BROADCAST, SO_ERROR (read the result of a
 non-blocking connect), SO_TYPE. Level IPPROTO_TCP with TCP_NODELAY (from
-<netinet/tcp.h>) sends small writes at once.
+<netinet/tcp.h>) sends small writes at once. On an AF_UNIX socket (phase 40q)
+getsockopt SO_PEERCRED fills struct ucred: pid is the process that
+connected, listened or called socketpair on the other side.
 @returns
 0, or -1.
 @see socket bind

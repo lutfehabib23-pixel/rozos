@@ -97,6 +97,7 @@ struct k_siginfo {                  /* ১২৮ বাইট */
     union {
         struct { int32_t pid; uint32_t uid; int32_t status; } kill;
         uint64_t addr;
+        struct { uint64_t call_addr; int32_t syscall; uint32_t arch; } sys;   /* ধাপ ৪০থ: SIGSYS */
         uint8_t raw[112];
     } u;
 };
@@ -321,6 +322,11 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
     fr.info.si_code = code;
     if (sig == SIGSEGV || sig == SIGBUS || sig == SIGFPE || sig == SIGILL) {
         fr.info.u.addr = addr;
+    } else if (sig == SIGSYS && code == 1) {     /* ধাপ ৪০থ: SYS_SECCOMP — sender = syscall-এর নম্বর, status = filter-এর data */
+        fr.info.si_errno = status;
+        fr.info.u.sys.call_addr = addr;
+        fr.info.u.sys.syscall = sender;
+        fr.info.u.sys.arch = 0xC000003Eu;
     } else {
         fr.info.u.kill.pid = sender;
         fr.info.u.kill.uid = 0;
@@ -352,6 +358,19 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
     sched_fpu_load(sched_fpu_initial_state());
 }
 
+int proc_signal_sigsys(struct process *p, uint64_t rip, int nr, int data)
+{
+    const struct k_sigaction *a = &p->sigact[SIGSYS - 1];
+    struct thread *t = sched_current();
+    if (a->handler <= SIG_IGN_H || !t || (t->sigmask & BIT(SIGSYS))) return 0;
+    t->sigpending |= BIT(SIGSYS);
+    t->tsig_code[SIGSYS - 1] = 1;                /* SYS_SECCOMP */
+    t->tsig_sender[SIGSYS - 1] = nr;
+    t->sigsys_data = data;
+    t->fault_addr = rip;
+    return 1;
+}
+
 void proc_signal_deliver(struct interrupt_frame *f)
 {
     struct process *p = proc_current();
@@ -379,6 +398,7 @@ void proc_signal_deliver(struct interrupt_frame *f)
         code = t->tsig_code[sig - 1];
         sender = t->tsig_sender[sig - 1];
         addr = t->fault_addr;
+        if (sig == SIGSYS) status = t->sigsys_data;   /* ধাপ ৪০থ */
     } else {
         sig = lowest_bit(ready_p) + 1;
         p->sigpending &= ~BIT(sig);

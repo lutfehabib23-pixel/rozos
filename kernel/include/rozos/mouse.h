@@ -29,11 +29,11 @@ struct mouse_event {
     uint8_t buttons;        /* MOUSE_BUTTON_* */
     int8_t  wheel;          /* চাকা: ঋণাত্মক = ওপরে, ধনাত্মক = নিচে */
     uint8_t mods;           /* ধাপ ২৭ক-৩: ঘটনার মুহূর্তে চাপা Shift 1 / Ctrl 2 / Alt 4 (Ctrl+ক্লিক ইত্যাদি) */
-    uint8_t pad;
+    int8_t  hwheel;         /* ধাপ ৪০থ: পাশের চাকা — ঋণাত্মক = বাঁয়ে, ধনাত্মক = ডানে (আগে এখানে pad = 0) */
 };
 int mouse_poll_event(int queue, struct mouse_event *out);   /* থাকলে 1 */
 int mouse_has_wheel(void);
 int mouse_event_pending(int queue);                          /* ধাপ ১৩: poll */
-void mouse_inject(int dx, int dy, uint8_t buttons, int wheel); /* ধাপ ১৫খ: USB মাউস */
+void mouse_inject(int dx, int dy, uint8_t buttons, int wheel, int hwheel); /* ধাপ ১৫খ: USB মাউস */
 
 #endif

@@ -1,0 +1,35 @@
+# Sandbox: giving up system calls (phase 40q)
+Every program in rozOS runs as root. If a bad web page or file takes over
+a program, it can do anything. A sandbox limits that: the program first
+opens what it needs, then gives up the rest, then reads untrusted data.
+
+  `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);`
+  `seccomp(SECCOMP_SET_MODE_FILTER, 0, &prog);`   from now on
+
+== How it works ==
+prog is a small program (classic BPF, the same as on Linux). The kernel
+runs it before every system call of the process. It sees the number and
+the arguments, and answers: allow, fail with an errno, send SIGSYS, log,
+or end the process.
+- A filter cannot be taken away. More can be added; the strictest wins.
+- fork(), threads and execve() keep it.
+- It holds for the whole process (on Linux: per thread).
+- It cannot look at file names or other memory. Do not allow open() at
+  all; get open descriptors from a helper process instead ([[sockets]]).
+Example: `cref seccomp`. The numbers are in [[syscalls]].
+
+== A safe design ==
+  1. socketpair(), then fork(): the parent keeps the rights.
+  2. The child closes what it does not need and installs the filter.
+  3. The child reads the untrusted data. When it needs a file it asks
+     the parent, who decides and sends a descriptor (SCM_RIGHTS).
+The `browser` package works like this.
+
+== What it does not do ==
+- No limit on memory or CPU time (setrlimit is separate).
+- Descriptors that are already open stay usable: close them first.
+- SECCOMP_RET_TRACE and USER_NOTIF answer ENOSYS here.
+
+A line `[seccomp] pid ... is not allowed - killed` in the kernel log
+([[logs]]) names the system call that was missing from the list.
+Kernel: kernel/proc/seccomp.c. See [[processes]], [[signals]].
