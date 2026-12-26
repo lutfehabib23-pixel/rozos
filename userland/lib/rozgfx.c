@@ -689,6 +689,85 @@ void gfx_blit_scaled(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx
     }
 }
 
+/* ধাপ ৪০য: এক সারি/কলাম মাপ বদল — n পিক্সেল (step দূরে দূরে) থেকে m পিক্সেল। m < n: প্রতিটা নতুন পিক্সেল
+ * যে উৎস-অংশ ঢাকে তার গড় (ভগ্নাংশ ওজনসহ); m > n: পিক্সেল-কেন্দ্র মিলিয়ে দুই প্রতিবেশীর bilinear */
+static void resample_line(const uint32_t *s, int n, long sstep, uint32_t *d, int m, long dstep)
+{
+    int i;
+    if (m == n) {
+        for (i = 0; i < m; i++) d[i * dstep] = s[i * sstep];
+        return;
+    }
+    if (m < n) {
+        for (i = 0; i < m; i++) {
+            uint64_t a = ((uint64_t)i * (uint64_t)n << 16) / (uint64_t)m;
+            uint64_t b = ((uint64_t)(i + 1) * (uint64_t)n << 16) / (uint64_t)m;
+            uint64_t acc[4] = { 0, 0, 0, 0 }, tot = 0;
+            int k;
+            for (k = (int)(a >> 16); (uint64_t)k << 16 < b && k < n; k++) {
+                uint64_t lo = (uint64_t)k << 16, hi = lo + 65536, w;
+                uint32_t c = s[k * sstep];
+                if (lo < a) lo = a;
+                if (hi > b) hi = b;
+                w = hi - lo;
+                acc[0] += (c & 0xFF) * w; acc[1] += ((c >> 8) & 0xFF) * w;
+                acc[2] += ((c >> 16) & 0xFF) * w; acc[3] += (c >> 24) * w;
+                tot += w;
+            }
+            if (!tot) tot = 1;
+            d[i * dstep] = (uint32_t)((acc[0] + tot / 2) / tot) | (uint32_t)((acc[1] + tot / 2) / tot) << 8 |
+                           (uint32_t)((acc[2] + tot / 2) / tot) << 16 | (uint32_t)((acc[3] + tot / 2) / tot) << 24;
+        }
+        return;
+    }
+    for (i = 0; i < m; i++) {
+        int64_t fx = ((int64_t)(2 * i + 1) * n << 16) / (2 * (int64_t)m) - 32768;
+        int s0, s1;
+        uint32_t f, g, c0, c1, r = 0;
+        int ch;
+        if (fx < 0) fx = 0;
+        s0 = (int)(fx >> 16);
+        if (s0 >= n - 1) { s0 = n - 1; fx = (int64_t)s0 << 16; }
+        s1 = s0 + 1 < n ? s0 + 1 : s0;
+        f = (uint32_t)(fx & 0xFFFF);
+        g = 65536 - f;
+        c0 = s[s0 * sstep];
+        c1 = s[s1 * sstep];
+        for (ch = 0; ch < 32; ch += 8)
+            r |= (uint32_t)(((((c0 >> ch) & 0xFF) * g + ((c1 >> ch) & 0xFF) * f) + 32768) >> 16) << ch;
+        d[i * dstep] = r;
+    }
+}
+
+void gfx_blit_scaled_smooth(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx_surface *src)
+{
+    uint32_t *tmp, *col;
+    int x, y;
+    if (dw <= 0 || dh <= 0 || src->w <= 0 || src->h <= 0) return;
+    tmp = (uint32_t *)malloc((size_t)dw * (size_t)src->h * sizeof(uint32_t));   /* প্রথমে আড়াআড়ি: dw × src->h */
+    col = (uint32_t *)malloc((size_t)dh * sizeof(uint32_t));
+    if (!tmp || !col) {
+        free(tmp);
+        free(col);
+        gfx_blit_scaled(dst, dx, dy, dw, dh, src);
+        return;
+    }
+    for (y = 0; y < src->h; y++)
+        resample_line(src->px + (size_t)y * src->stride, src->w, 1, tmp + (size_t)y * dw, dw, 1);
+    for (x = 0; x < dw; x++) {                   /* তারপর খাড়া, কলাম ধরে — ক্লিপের ভেতরেরটুকু বসানো */
+        int xx = dx + x;
+        if (xx < dst->clip_x || xx >= dst->clip_x + dst->clip_w) continue;
+        resample_line(tmp + x, src->h, dw, col, dh, 1);
+        for (y = 0; y < dh; y++) {
+            int yy = dy + y;
+            if (yy < dst->clip_y || yy >= dst->clip_y + dst->clip_h) continue;
+            dst->px[(size_t)yy * dst->stride + xx] = col[y];
+        }
+    }
+    free(tmp);
+    free(col);
+}
+
 /* ================= ছবি ================= */
 
 static uint32_t rd16(const uint8_t *p) { return p[0] | (p[1] << 8); }

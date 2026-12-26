@@ -402,17 +402,21 @@ int main(void)
 @end
 
 @entry gfx_blit
-@also gfx_blit_alpha gfx_blit_scaled sprite
+@also gfx_blit_alpha gfx_blit_scaled gfx_blit_scaled_smooth sprite
 @header rozgfx.h
 @syntax void gfx_blit(gfx_surface *dst, int dx, int dy, const gfx_surface *src, int sx, int sy, int w, int h);
 @syntax void gfx_blit_alpha(gfx_surface *dst, int dx, int dy, const gfx_surface *src, int sx, int sy, int w, int h);
 @syntax void gfx_blit_scaled(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx_surface *src);
+@syntax void gfx_blit_scaled_smooth(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx_surface *src);
 @summary Copy (part of) a picture onto another surface or the screen.
 @desc
 blit copies the rectangle (sx, sy, w, h) of src to (dx, dy) of dst; w or h
 below 0 means the whole src. blit_alpha mixes by each pixel's alpha
 (PNG pictures with see-through parts). blit_scaled stretches all of src to
-dw x dh (nearest pixel - fast).
+dw x dh (nearest pixel - fast). blit_scaled_smooth does the same without
+jagged edges: it averages the pixels when making smaller and blends
+neighbours when making bigger (slower - for a picture drawn once, like the
+desktop's wallpaper; 0.40.27).
 @returns
 Nothing.
 @see gfx_load_image game_draw_image

@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/resource.h>                    /* ধাপ ৪০য: setpriority */
 #include <fcntl.h>
 #include <errno.h>
 #include <signal.h>
@@ -209,6 +210,7 @@ static int download(const struct latest *L, char *err, size_t en)
     int tries;
     mkdir("/home/.cache", 0755);
     mkdir(CACHE_DIR, 0755);
+    setpriority(PRIO_PROCESS, 0, 10);            /* ধাপ ৪০য: পেছনের কাজ — ডেস্কটপ আর চলা প্রোগ্রাম আগে CPU পায় */
     if (fsize(ISO_FILE) == L->size && file_sha(ISO_FILE, sha) == 0 && !strcmp(sha, L->sha)) return 0;   /* আগেই আছে */
     unlink(ISO_FILE);
     for (tries = 0; tries < 5; tries++) {

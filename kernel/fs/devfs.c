@@ -818,6 +818,12 @@ int devfs_init(void)
     devfs_set_poll("mouse", mouse_dev_poll);
     devfs_set_poll("keyev", keyev_poll);
     devfs_set_poll("serial0", serial_dev_poll);
+    /* ধাপ ৪০য: মাউস আর কী-বোর্ড পড়া vfs_lock/BKL ছাড়া (দ্রুত পথ) — queue-গুলো নিজেই spinlock-এ (mouse_lock,
+     * kbd_lock; PS/2 আর USB দুটোই)। আগে বড় ফাইল লেখার সময় (আপডেট নামানো) প্রতিটা ডিস্ক-লেখায় vfs_lock ধরা থাকত,
+     * rozwm-এর read(/dev/mouse) তার পেছনে দাঁড়াত — কার্সর আটকে আটকে চলত */
+    devfs_set_nobkl("mouse");
+    devfs_set_nobkl("kbd");
+    devfs_set_nobkl("keyev");
     /* ধাপ ১৪: Ctrl+C */
     ttyctl_init_raw(&console_tc);                 /* ধাপ ৩৮প: কনসোল/serial আগের মতো raw (শুধু ISIG) */
     ttyctl_init_raw(&serial_tc);

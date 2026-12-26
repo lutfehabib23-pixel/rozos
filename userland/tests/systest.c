@@ -2729,6 +2729,46 @@ static void test_phase39i_aslr(void)
           "kernel stack protector and ASLR are in the kernel (stackprot.c, process.c)");
 }
 
+/* ধাপ ৪০য: বড় ফাইল লেখার সময় (আপডেট নামানো) মাউস পড়া আটকায় না — /dev/mouse vfs_lock ছাড়া */
+static void test_phase40z_input(void)
+{
+    static char blk[1 << 20];
+    uint64_t worst = 0, t0, t1;
+    int i, fd, st = 0, reads = 0;
+    pid_t pid;
+    struct mouse_event { int32_t x, y, dx, dy; uint8_t b[8]; } ev[4];
+    fd = open("/dev/mouse", O_RDONLY);
+    if (fd < 0) { check(0, "input: /dev/mouse opens"); return; }
+    fcntl(fd, F_SETFL, O_NONBLOCK);              /* open()-এর O_NONBLOCK ডিভাইসে এখনো থাকে না — fcntl দিয়ে */
+    while (read(fd, ev, sizeof(ev)) > 0) { }       /* পুরোনো ঘটনা ফেলে দেওয়া */
+    memset(blk, 0x5a, sizeof(blk));
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {                              /* লেখক: 24 MiB, প্রতি 4 MiB-এ fsync (rozupdate-এর মতো) */
+        int w = open("/home/zz-input-big", O_WRONLY | O_CREAT | O_TRUNC, 0644), k;
+        for (k = 0; w >= 0 && k < 24; k++) {
+            if (write(w, blk, sizeof(blk)) != (ssize_t)sizeof(blk)) break;
+            if (k % 4 == 3) fsync(w);
+        }
+        if (w >= 0) close(w);
+        _exit(0);
+    }
+    usleep(200000);
+    for (i = 0; i < 400 && waitpid(pid, &st, WNOHANG) == 0; i++) {
+        t0 = rozos_now_ms();
+        (void)read(fd, ev, sizeof(ev));
+        t1 = rozos_now_ms();
+        if (t1 - t0 > worst) worst = t1 - t0;
+        reads++;
+        usleep(5000);
+    }
+    waitpid(pid, &st, 0);
+    close(fd);
+    unlink("/home/zz-input-big");
+    printf("systest:   (mouse reads while writing a big file: %d, longest %llu ms)\n", reads, (unsigned long long)worst);
+    check(reads > 5 && worst < 10, "input: reading the mouse does not wait for a big file being written (update download)");
+}
+
 /* ধাপ ৪০ভ: static-pie — /bin-এর static প্রোগ্রাম ET_DYN, কোড প্রতিবার অন্য জায়গায়, relocation ঠিক */
 static int elf_type_of(const char *path)
 {
@@ -5668,6 +5708,7 @@ static void test_phase38s(void)
     test_phase40u_fwapp();                       /* ধাপ ৪০প: প্রোগ্রামের নিয়ম */
     test_phase40v_fwask();                       /* ধাপ ৪০ব: "অনুমতি দেবেন?" */
     test_phase40x_pie();                         /* ধাপ ৪০ভ: static-pie */
+    test_phase40z_input();                       /* ধাপ ৪০য: লেখার সময় মাউস */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

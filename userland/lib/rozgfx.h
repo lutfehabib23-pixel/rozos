@@ -154,6 +154,9 @@ void gfx_flood_fill(gfx_surface *s, int x, int y, uint32_t color);
 void gfx_blit(gfx_surface *dst, int dx, int dy, const gfx_surface *src, int sx, int sy, int w, int h);
 void gfx_blit_alpha(gfx_surface *dst, int dx, int dy, const gfx_surface *src, int sx, int sy, int w, int h);
 void gfx_blit_scaled(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx_surface *src);
+/* ধাপ ৪০য: একই, কিন্তু মসৃণ — ছোট করলে এলাকার গড়, বড় করলে bilinear (ওয়ালপেপার; ধীর, একবার আঁকার জন্য)।
+ * মেমোরি না পেলে আগের gfx_blit_scaled-এর মতো আঁকে */
+void gfx_blit_scaled_smooth(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx_surface *src);
 
 /* ---------- ছবি ---------- */
 gfx_surface *gfx_load_image(const char *path);   /* .bmp .ppm .jpg .png .gif .tga; ব্যর্থ হলে NULL */

@@ -4819,9 +4819,9 @@ static void set_wallpaper(const char *path, int fill)
         if (fill && img->w > 0 && img->h > 0) {
             int dw = W, dh = (int)((long)img->h * W / img->w);
             if (dh < H) { dh = H; dw = (int)((long)img->w * H / img->h); }
-            gfx_blit_scaled(wallpaper, (W - dw) / 2, (H - dh) / 2, dw, dh, img);
+            gfx_blit_scaled_smooth(wallpaper, (W - dw) / 2, (H - dh) / 2, dw, dh, img);   /* ধাপ ৪০য: মসৃণ */
         } else {
-            gfx_blit_scaled(wallpaper, 0, 0, W, H, img);
+            gfx_blit_scaled_smooth(wallpaper, 0, 0, W, H, img);
         }
     }
     gfx_surface_free(img);
