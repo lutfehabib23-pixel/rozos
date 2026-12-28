@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.41.3-phase41d** (December 2026), under active development.
+> **Current version: 0.41.4-phase41e** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and ext2 has no journal (see [Roadmap](#roadmap)).
 
@@ -210,7 +210,6 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 - **Filesystem:** ext2 has no journal, and the boot-time check is not a full e2fsck.
 - **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and ordinary file I/O shares one VFS lock (`help smp`, `kmon locks`).
 - **SMAP** only warns by default (boot word `smapstrict` for the strict mode).
-- `open()` ignores `O_NONBLOCK` on devices; `fcntl(fd, F_SETFL, O_NONBLOCK)` works.
 - The changes of 0.41.1 and 0.41.2 (smoother tabs, sound during `fork`/`exit`) are measured in QEMU; real PCs and Bluetooth sound are still to be tested.
 - There is no HDMI sound yet (analog jacks, USB and Bluetooth work).
 - Process priority has three classes (high/normal/low, from `nice`, and per thread since 0.41.1); it is not a full weighted scheduler.

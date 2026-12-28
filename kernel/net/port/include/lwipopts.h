@@ -14,15 +14,16 @@
 
 /* মেমোরি: lwIP-এর নিজস্ব heap (স্ট্যাটিক) ও pool */
 #define MEM_ALIGNMENT               8
-#define MEM_SIZE                    (1024 * 1024)   /* ধাপ ৩৬ব: ৫১২ KiB → ১ MiB (বড় TCP_SND_BUF-এর কপি এখানে) */
+#define MEM_SIZE                    (4 * 1024 * 1024)   /* ধাপ ৪১ঙ: ১ → ৪ MiB (অনেক সংযোগ একসাথে পাঠায়); ধাপ ৩৬ব: ৫১২ KiB → ১ MiB */
 #define MEMP_NUM_PBUF               64
 #define MEMP_NUM_RAW_PCB            8
-#define MEMP_NUM_UDP_PCB            16
-#define MEMP_NUM_TCP_PCB            32
-#define MEMP_NUM_TCP_PCB_LISTEN     8
-#define MEMP_NUM_TCP_SEG            1024        /* ধাপ ৩৬ব: ২৫৬ → ১০২৪ (TCP_SND_QUEUELEN ২৫৬, কয়েকটা সংযোগ) */
+/* ধাপ ৪১ঙ: আগে UDP ১৬, TCP ৩২, LISTEN ৮ — ৩৩ নম্বর TCP socket-এ "no buffer space"; ব্রাউজারের কয়েক ট্যাবেই ফুরাত */
+#define MEMP_NUM_UDP_PCB            128
+#define MEMP_NUM_TCP_PCB            512
+#define MEMP_NUM_TCP_PCB_LISTEN     32
+#define MEMP_NUM_TCP_SEG            4096        /* ধাপ ৪১ঙ: ১০২৪ → ৪০৯৬ (অনেক সংযোগ); ধাপ ৩৬ব: ২৫৬ → ১০২৪ */
 #define MEMP_NUM_SYS_TIMEOUT        16
-#define PBUF_POOL_SIZE              512         /* ধাপ ২৫ক: ২৫৬ → ৫১২, বড় window-এর জন্য (~৮০০ KiB) */
+#define PBUF_POOL_SIZE              1024        /* ধাপ ৪১ঙ: ৫১২ → ১০২৪ (~১.৬ MiB); ধাপ ২৫ক: ২৫৬ → ৫১২, বড় window-এর জন্য */
 #define PBUF_POOL_BUFSIZE           1600
 
 /* প্রোটোকল */

@@ -62,6 +62,7 @@ struct sock {
     int v6only;                       /* ধাপ ৩৭থ: IPV6_V6ONLY */
     enum sock_state state;
     int err;                          /* জমে থাকা ত্রুটি (-ERRNO), SO_ERROR */
+    int shut_w;                       /* TCP: আমরা লেখা শেষ করেছি (shutdown SHUT_WR) */
     int peer_closed;                  /* TCP: অপর পক্ষ লেখা শেষ করেছে */
     int bound;
     union {
@@ -165,38 +166,35 @@ static void wake(struct sock *s)
  * ধাপ ৩৪ঙ-৫: ডাকা হয় net_lock ধরে। ঘুমানোর আগে অবস্থা (BLOCKED/SLEEPING) বসানো হয় lock-এর ভেতরে,
  * তারপর net_lock পুরো ছেড়ে schedule() — netd-র callback (wake) মাঝখানে এলে অবস্থা READY হয়ে যায়,
  * তাই সংকেত হারায় না (futex-এর মতো)। জেগে আবার net_lock। */
+/* ধাপ ৪১ঙ: আগে একটাই s->waiter — একই socket-এ দুই থ্রেড অপেক্ষা করলে দ্বিতীয়জন প্রথমজনের জায়গা নিত, প্রথমজন আর জাগত না।
+ * এখন socket-এর চাবিতে (ধাপ ৪১খ: wake() সেখানে জানায়) — যতজনই হোক সবাই জাগে। গণনা শর্ত দেখার আগে নেওয়া, তাই মাঝের
+ * ঘটনা হারায় না; তবু সর্বোচ্চ ১ সেকেন্ড ঘুমিয়ে আবার দেখা (নিরাপত্তা) */
 static int wait_for(struct sock *s, int (*ready)(struct sock *), uint64_t timeout_ms, int nonblock)
 {
     uint64_t deadline = timeout_ms ? timer_uptime_ms() + timeout_ms : 0;
 
-    while (!ready(s)) {
-        uint64_t flags;
+    for (;;) {
+        struct ev_set w = EV_SET_INIT;
+        uint64_t seen, ms = 1000;
         unsigned depth;
-        struct thread *me = sched_current();
+        ev_set_add(&w, sched_event_key_of(s));
+        seen = sched_event_seen(&w);
+        if (ready(s)) break;
         if (sched_should_abort()) {
             return -EINTR;
         }
         if (nonblock || s->nonblock) {
             return -EAGAIN;
         }
-        if (deadline && timer_uptime_ms() >= deadline) {
-            return -ETIMEDOUT;
-        }
-        flags = cpu_irq_save();
-        s->waiter = me;
         if (deadline) {
-            uint64_t left = deadline - timer_uptime_ms(), hz = timer_frequency(), ms;
-            ms = left > 1000 ? 1000 : (left ? left : 1);
-            me->wake_tick = timer_ticks() + (hz ? (ms * hz + 999) / 1000 : ms);
-            me->state = THREAD_SLEEPING;
-        } else {
-            me->state = THREAD_BLOCKED;
+            uint64_t now = timer_uptime_ms();
+            if (now >= deadline) return -ETIMEDOUT;
+            if (deadline - now < ms) ms = deadline - now;
         }
         depth = net_unlock_all();
-        schedule();
-        cpu_irq_restore(flags);
+        cpu_cli();
+        sched_wait_event_key(&w, seen, ms);      /* IF = 1 করে ফেরে */
         net_relock(depth);
-        if (s->waiter == me) s->waiter = NULL;
     }
     return 0;
 }
@@ -220,12 +218,14 @@ static struct sock *sock_alloc(int type, int proto)
 
 struct sock *sock_from_vnode(struct vnode *vn)
 {
-    return (vn && vn->type == VNODE_SOCKET) ? (struct sock *)vn->fs_data : NULL;
+    /* ধাপ ৪১ঙ: শুধু এই ফাইলের socket — আগে Unix socket-কেও struct sock ভেবে পড়া হতো (ভুল ঠিকানা, ভুল তথ্য) */
+    return (vn && vn->type == VNODE_SOCKET && vn->ops == &sock_ops) ? (struct sock *)vn->fs_data : NULL;
 }
 
 /* ---------- TCP callback ---------- */
 
 static void tcp_setup(struct sock *s, struct tcp_pcb *pcb);
+static void tcp_detach(struct tcp_pcb *pcb);
 
 static err_t tcp_recv_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
 {
@@ -238,6 +238,8 @@ static err_t tcp_recv_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t e
     }
     if (!p) {
         s->peer_closed = 1;
+        /* দুই দিকই শেষ: TIME_WAIT-এর পরে lwIP pcb নিজে মুক্ত করে, কোনো callback ছাড়া — এখনই ছেড়ে দেওয়া */
+        if (s->shut_w) { tcp_detach(pcb); s->pcb.tcp = NULL; }
     } else if (!s->rx) {
         s->rx = p;
     } else if (s->rx_more_n == 0 && rx_fits(s->rx, p)) {
@@ -685,6 +687,7 @@ static int64_t sock_send_l(struct sock *s, const void *buf, size_t len, int flag
     if (s->type == SOCK_STREAM) {
         size_t done = 0;
         if (s->state != SS_CONNECTED) return s->err ? s->err : -ENOTCONN;
+        if (s->shut_w) return -EPIPE;                /* ধাপ ৪১ঙ: shutdown(SHUT_WR)-এর পরে (Linux-এর মতো) */
         while (done < len) {
             size_t room, n;
             err_t e;
@@ -797,7 +800,22 @@ static int sock_shutdown_l(struct sock *s, int how)
     if (s->type != SOCK_STREAM) return 0;
     if (!s->pcb.tcp || s->state != SS_CONNECTED) return -ENOTCONN;
     {
-        int r = lwip_err(tcp_shutdown(s->pcb.tcp, how == 0 || how == 2, how == 1 || how == 2));
+        int r = 0;
+        if (how == 2 || (how == 1 && s->peer_closed)) {
+            /* tcp_close/tcp_shutdown pcb মুক্ত করতে পারে — তাই আগে আমাদের pointer মোছা */
+            struct tcp_pcb *pcb = s->pcb.tcp;
+            s->pcb.tcp = NULL;
+            s->peer_closed = 1;
+            s->shut_w = 1;
+            tcp_detach(pcb);
+            if (tcp_close(pcb) != ERR_OK) tcp_abort(pcb);
+        } else if (how == 1) {
+            if (s->shut_w) return 0;
+            r = lwip_err(tcp_shutdown(s->pcb.tcp, 0, 1));
+            if (!r) s->shut_w = 1;
+        } else {
+            s->peer_closed = 1;                      /* SHUT_RD: এরপর read 0 (আগের মতো পড়ার দিক বন্ধ) */
+        }
         wake(s);                                 /* ধাপ ৪১খ: এই socket-এ poll করা অন্য থ্রেড দেখুক */
         return r;
     }

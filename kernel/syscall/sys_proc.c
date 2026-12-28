@@ -259,7 +259,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.41.3-phase41d", "phase41d", "x86_64", "(none)"
+        "rozOS", "rozos", "0.41.4-phase41e", "phase41e", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -316,6 +316,10 @@ static int64_t sys_clock_gettime(struct interrupt_frame *f, uint64_t clk, uint64
     uint64_t ns = timer_uptime_ns();
     (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
 
+    /* ধাপ ৪১ঙ: Linux-এর বাকি ঘড়ি — REALTIME_COARSE (5), REALTIME_ALARM (8) = REALTIME; MONOTONIC_RAW (4),
+     * MONOTONIC_COARSE (6), BOOTTIME (7), BOOTTIME_ALARM (9) = MONOTONIC (rozOS-এ ঘুম নেই, তাই BOOTTIME একই) */
+    if (clk == 5 || clk == 8) clk = CLOCK_REALTIME;
+    else if (clk == 4 || clk == 6 || clk == 7 || clk == 9) clk = CLOCK_MONOTONIC;
     if (clk == CLOCK_REALTIME) {
         int64_t ms = clock_unix_time_ms();       /* ধাপ ২৮ক: সংশোধিত সময়, মিলিসেকেন্ড পর্যন্ত */
         ts.tv_sec = ms / 1000;

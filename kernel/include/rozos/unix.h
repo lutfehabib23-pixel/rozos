@@ -22,6 +22,7 @@ struct unix_scm {
 
 int     unix_create(int type, struct vnode **out);
 int     unix_is_vnode(struct vnode *vn);
+int     unix_name(struct vnode *vn, int peer, char *out, size_t n);   /* ধাপ ৪১ঙ */
 int     unix_bind(struct vnode *vn, const char *path);
 int     unix_listen(struct vnode *vn, int backlog);
 int     unix_connect(struct vnode *vn, const char *path);

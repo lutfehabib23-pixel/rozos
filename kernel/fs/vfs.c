@@ -469,6 +469,10 @@ static int do_vfs_mount(const char *path, const char *fs_name, const void *arg)
         m = &mounts[i];                   /* ধাপ ১৫ক: umount করা ঘর আবার */
         memset(m, 0, sizeof(*m));
         m->active = 1;
+        {
+            static uint32_t next_dev = 1;
+            m->dev = next_dev++;          /* ধাপ ৪১ঙ: আবার mount করলেও নতুন নম্বর (পুরোনো inode-এর সাথে না মেলে) */
+        }
     }
     strncpy(m->path, path, sizeof(m->path) - 1);
     if (arg && (!strcmp(fs->name, "ext2") || !strcmp(fs->name, "fat") ||
@@ -1126,6 +1130,7 @@ static void fill_stat(struct vnode *vn, struct mount *mnt, struct vfs_stat *st)
     st->fs_name = (mnt && mnt->fs) ? mnt->fs->name : "?";
     st->atime = vn->atime;                       /* ধাপ ৩৮ছ */
     st->btime = vn->btime;
+    st->dev = mnt ? mnt->dev : 0;                /* ধাপ ৪১ঙ */
 }
 
 static int do_vfs_fstat(int fd, struct vfs_stat *st)
@@ -1303,6 +1308,18 @@ static int do_vfs_rename(const char *oldpath, const char *newpath)
             err = -EBUSY;
         } else if (child->flags & VN_IMMUTABLE) {
             err = -EPERM;                        /* ধাপ ১৯ছ */
+        } else if (child->type == VNODE_DIR) {
+            /* ধাপ ৪১ঙ: ফোল্ডারকে নিজের ভেতরে নয় — গন্তব্য থেকে ".." ধরে mount-এর গোড়া পর্যন্ত উঠে দেখা। আগে শুধু পথের লেখা
+             * মেলানো হতো, তাই rename("/home/a1", "/home/./a1/b") সফল হতো আর ভেতরের সব হারিয়ে যেত */
+            struct vnode *cur = nd;
+            int k;
+            for (k = 0; cur && k < 4096; k++, cur = cur->parent) {
+                if (cur == child || (cur->mount == child->mount && cur->inode && cur->inode == child->inode)) {
+                    err = -EINVAL;
+                    break;
+                }
+                if (cur->mount && cur == cur->mount->root) break;
+            }
         }
         vnode_unref(child);
         if (!err && nd->ops->lookup) {           /* ধাপ ১৯ছ: immutable-এর ওপর বসানোও নয় */
@@ -1573,6 +1590,7 @@ int vfs_fd_setfl(int fd, int flags)
     f->flags = (f->flags & ~(O_NONBLOCK | O_APPEND)) | (flags & (O_NONBLOCK | O_APPEND));
     if (f->vn && f->vn->type == VNODE_SOCKET) vn = f->vn;
     if (eventfd_is_vnode(f->vn)) eventfd_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০জ */
+    pipe_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);    /* ধাপ ৪১ঙ */
     UNLOCK();
     if (vn && unix_is_vnode(vn)) unix_set_nonblock(vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০ছ: আগে Unix socket-এ recv/send আটকাত */
     else if (vn) sock_vn_set_nonblock(vn, (flags & O_NONBLOCK) != 0);
@@ -1634,6 +1652,15 @@ int vfs_poll_fd(int fd, int events)
 int64_t vfs_vnode_read(struct vnode *vn, uint64_t off, void *buf, size_t len) { return vop_read(vn, off, buf, len); }   /* ধাপ ৪০ন: vfs_lock ধরা */
 void vfs_lock_hold(void) { LOCK(); }
 void vfs_lock_drop(void) { UNLOCK(); }
+
+/* ধাপ ৪১ঙ: সাধারণ ফাইল বা ফোল্ডার নয় (pipe, socket, ডিভাইস) — read একবার কিছু পেলে আর অপেক্ষা করা চলে না */
+int vfs_fd_is_stream(int fd)
+{
+    struct vnode *vn = vfs_fd_vnode(fd);
+    int r = vn && vn->type != VNODE_FILE && vn->type != VNODE_DIR;
+    if (vn) vnode_unref(vn);
+    return r;
+}
 
 struct vnode *vfs_fd_vnode(int fd)
 {

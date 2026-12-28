@@ -243,6 +243,25 @@ static int64_t do_name(uint64_t fd, uint64_t uaddr, uint64_t ulenp, int peer)
     struct sock *s;
     struct sock_addr sa;                         /* ধাপ ৩৭থ */
     int r;
+    vn = vfs_fd_vnode((int)fd);
+    if (vn && unix_is_vnode(vn)) {
+        /* ধাপ ৪১ঙ: Unix socket — AF_UNIX আর পথ (আগে TCP socket ভেবে AF_INET আর ফাঁকা পথ) */
+        uint8_t su[2 + UNIX_PATH_MAX];
+        uint32_t ulen, want;
+        uint16_t fam = AF_UNIX_K;
+        char path[UNIX_PATH_MAX];
+        r = unix_name(vn, peer, path, sizeof(path));
+        vnode_unref(vn);
+        if (r < 0) return r;
+        memset(su, 0, sizeof(su));
+        memcpy(su, &fam, 2);
+        memcpy(su + 2, path, strlen(path) + 1);
+        want = (uint32_t)(2 + strlen(path) + 1);
+        if (copy_from_user(&ulen, (const void *)(uintptr_t)ulenp, sizeof(ulen)) < 0) return -EFAULT;
+        if (copy_to_user((void *)(uintptr_t)uaddr, su, ulen < want ? ulen : want) < 0) return -EFAULT;
+        return copy_to_user((void *)(uintptr_t)ulenp, &want, sizeof(want)) < 0 ? -EFAULT : 0;
+    }
+    if (vn) vnode_unref(vn);
     if (!(s = get_sock((int)fd, &vn, &r))) return r;
     r = sock_name(s, peer, &sa);
     if (r == 0) r = put_addr(uaddr, ulenp, &sa);
@@ -443,6 +462,7 @@ static int64_t sys_accept_x(struct interrupt_frame *f, uint64_t fd, uint64_t uad
     {
         int64_t r = sys_accept(f, fd, uaddr, ulen, flags, a5, a6);
         if (r >= 0 && (flags & 0x80000)) vfs_fd_set_cloexec((int)r, 1);       /* ধাপ ৪০গ */
+        if (r >= 0 && (flags & 04000)) vfs_fd_setfl((int)r, O_NONBLOCK);      /* ধাপ ৪১ঙ: TCP-তেও accept4(SOCK_NONBLOCK) */
         return r;
     }
 }

@@ -431,6 +431,16 @@ static uint32_t ensure_slot(struct ext2_vnode *ev, uint32_t *slot, int create, i
 
 /* create: 0 = শুধু খোঁজা, 1 = না থাকলে নতুন (শূন্য-করা), 2 = ধাপ ২৫খ: নতুন ডেটা-ব্লক
  * শূন্য না করে (লেখক পুরো ব্লক এখনই লিখবে; indirect ব্লক সবসময় শূন্য) */
+/* ধাপ ৪১ঙ: block[]-এ ব্লক নম্বর নেই — ছোট symlink (লেখা block[]-এর ভেতরেই) আর ডিভাইস/FIFO/socket inode (সেখানে ডিভাইস
+ * নম্বর)। Linux-এর ডিস্কে এদের ব্লক ভেবে পড়া/লেখা/মুক্ত করলে অন্য ফাইলের ডেটা নষ্ট হতো */
+static int no_block_map(const struct ext2_vnode *ev)
+{
+    uint16_t ft = ev->inode.mode & S_IFMT;
+    if (ft == S_IFREG || ft == S_IFDIR) return 0;
+    if (ft == S_IFLNK && ev->inode.blocks > (ev->inode.file_acl ? ev->fs->block_size / 512 : 0)) return 0;   /* বড় symlink */
+    return 1;
+}
+
 static uint32_t get_block(struct ext2_vnode *ev, uint32_t lblock, int create)
 {
     struct ext2_fs *fs = ev->fs;
@@ -438,6 +448,7 @@ static uint32_t get_block(struct ext2_vnode *ev, uint32_t lblock, int create)
     uint32_t *buf;
     int dirty = 0;
 
+    if (no_block_map(ev)) return 0;              /* ধাপ ৪১ঙ */
     if (lblock < EXT2_NDIR_BLOCKS) {
         blk = ensure_slot(ev, &ev->inode.block[lblock], create, &dirty, create != 2);
         if (dirty) write_inode(ev);
@@ -515,6 +526,11 @@ static void free_blocks_from(struct ext2_vnode *ev, uint64_t first)
     uint64_t P = fs->ptrs_per_block;
     uint64_t base[3];
     uint32_t i;
+    uint16_t ft = ev->inode.mode & S_IFMT;
+
+    /* ছোট symlink ও device ফাইলে block[]-এ ব্লক নম্বর নয়, লেখা/নম্বর থাকে — মুক্ত করা যাবে না */
+    if (ft != S_IFREG && ft != S_IFDIR && !(ft == S_IFLNK &&
+        ev->inode.blocks > (ev->inode.file_acl ? fs->block_size / 512 : 0))) return;
 
     for (i = (uint32_t)(first < EXT2_NDIR_BLOCKS ? first : EXT2_NDIR_BLOCKS); i < EXT2_NDIR_BLOCKS; i++) {
         if (ev->inode.block[i]) {
@@ -611,6 +627,12 @@ static int64_t ext2_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
 
     if (off >= vn->size) return 0;
     if (len > vn->size - off) len = (size_t)(vn->size - off);
+    if (no_block_map(ev)) {                      /* ধাপ ৪১ঙ: ছোট symlink-এর লেখা block[]-এ (৬০ বাইট পর্যন্ত) */
+        if ((ev->inode.mode & S_IFMT) != S_IFLNK || off >= sizeof(ev->inode.block)) return 0;
+        if (len > sizeof(ev->inode.block) - off) len = (size_t)(sizeof(ev->inode.block) - off);
+        memcpy(out, (const uint8_t *)ev->inode.block + off, len);
+        return (int64_t)len;
+    }
 
     while (done < len) {
         uint32_t lblock = (uint32_t)((off + done) / fs->block_size);
@@ -658,6 +680,7 @@ static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, size_
 
     if (fs->read_only) return -EROFS;
     if (len == 0) return 0;
+    if (no_block_map(ev)) return -EPERM;         /* ধাপ ৪১ঙ: symlink/ডিভাইস inode-এ লেখা নয় */
     if (off >= ext2_max_file(fs)) return -EFBIG;                     /* ধাপ ৩৭ড: সীমা ext2_max_file() */
     if (off + len > ext2_max_file(fs)) len = (size_t)(ext2_max_file(fs) - off);   /* যতটা ধরে (আধা লেখা) */
 

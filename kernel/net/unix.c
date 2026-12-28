@@ -176,6 +176,19 @@ int unix_is_vnode(struct vnode *vn)
     return vn && vn->ops == &unix_ops;
 }
 
+/* ধাপ ৪১ঙ: getsockname/getpeername — নিজের বা অপর পক্ষের bind করা পথ (না থাকলে ফাঁকা) */
+int unix_name(struct vnode *vn, int peer, char *out, size_t n)
+{
+    struct usock *s = (struct usock *)vn->fs_data;
+    uint64_t fl = spin_lock_irqsave(&unix_lock);
+    const struct usock *w = peer ? s->peer : s;
+    int r = 0;
+    if (!w) r = -ENOTCONN;
+    else { strncpy(out, w->path, n - 1); out[n - 1] = 0; }
+    spin_unlock_irqrestore(&unix_lock, fl);
+    return r;
+}
+
 int unix_create(int type, struct vnode **out)
 {
     struct usock *s;

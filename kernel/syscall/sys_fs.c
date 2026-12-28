@@ -156,6 +156,9 @@ static int64_t do_read(int fd, uint64_t ubuf, uint64_t len)
         if ((size_t)r < n) {
             break;                               /* ছোট পড়া (ডিভাইস বা ফাইলের শেষ) */
         }
+        if (len > 0 && vfs_fd_is_stream(fd)) {
+            break;                               /* ধাপ ৪১ঙ: pipe/socket-এ পুরো এক টুকরো পেলে আর অপেক্ষা নয় (আগে ৬৪ KB-র বেশি চাইলে আটকাত) */
+        }
     }
     io_buf_put(kbuf, len0);
     return total;
@@ -460,8 +463,13 @@ static int64_t sys_open(struct interrupt_frame *f, uint64_t upath, uint64_t flag
     }
     /* O_NOCTTY, O_LARGEFILE ইত্যাদি উপেক্ষা; ধাপ ৪০গ: O_CLOEXEC মানা হয় (আগে উপেক্ষা);
      * ধাপ ৪০ঝ: নতুন ফাইলে mode (আগে উপেক্ষা — সব 0644) */
-    return vfs_open_mode(path, (int)(flags & (O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_CLOEXEC)),
-                         (uint32_t)mode);
+    {
+        int fd = vfs_open_mode(path, (int)(flags & (O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_CLOEXEC)),
+                               (uint32_t)mode);
+        /* ধাপ ৪১ঙ: O_NONBLOCK আগে ফেলে দেওয়া হতো (F_GETFL-এ ০) — এখন fcntl(F_SETFL)-এর মতোই বসে */
+        if (fd >= 0 && (flags & O_NONBLOCK)) vfs_fd_setfl(fd, O_NONBLOCK | (int)(flags & O_APPEND));
+        return fd;
+    }
 }
 
 /* ধাপ ৪০ঝ: chmod, fchmod (fchmodat libc-তে পথ জুড়ে chmod) */
@@ -1163,7 +1171,7 @@ static int fill_linux_stat(const struct vfs_stat *st, uint64_t ust)
 {
     struct linux_stat ls;
     memset(&ls, 0, sizeof(ls));
-    ls.st_dev = 1;
+    ls.st_dev = st->dev;                         /* ধাপ ৪১ঙ: আগে সব ডিস্কে ১ */
     ls.st_ino = st->inode;
     ls.st_nlink = st->nlink;
     ls.st_mode = (st->mode & 07777) |
@@ -1229,7 +1237,7 @@ static int64_t sys_statx(struct interrupt_frame *f, uint64_t dirfd, uint64_t upa
     sx.stx_mtime.tv_sec = sx.stx_ctime.tv_sec = (int64_t)st.mtime;
     sx.stx_atime.tv_sec = (int64_t)(st.atime ? st.atime : st.mtime);
     sx.stx_btime.tv_sec = (int64_t)st.btime;
-    sx.stx_dev_minor = 1;
+    sx.stx_dev_minor = st.dev;                   /* ধাপ ৪১ঙ */
     return copy_to_user((void *)(uintptr_t)ubuf, &sx, sizeof(sx));
 }
 

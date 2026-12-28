@@ -128,6 +128,7 @@ struct vfs_stat {
     uint32_t nlink;
     const char *fs_name;         /* কোন ফাইলসিস্টেমে */
     uint64_t atime, btime;       /* ধাপ ৩৮ছ: শেষ পড়া, তৈরি (0 = অজানা) */
+    uint32_t dev;                /* ধাপ ৪১ঙ: কোন mount (st_dev); pipe/socket = 0 */
 };
 
 /* df-এর জন্য ফাইলসিস্টেমের জায়গার হিসাব */
@@ -165,6 +166,7 @@ struct mount {
     char source[24];             /* ডিভাইস (sda2, nvmea1 ...) বা ফাইলসিস্টেমের নাম */
     int active;                  /* umount হলে 0 (ঘর আবার ব্যবহার হয়) */
     uint32_t base_ref;           /* mount-এর পর root-এর refcount — বেশি হলে কেউ ব্যবহার করছে */
+    uint32_t dev;                /* ধাপ ৪১ঙ: stat-এর st_dev — প্রতি mount-এ নতুন নম্বর (আগে সবার ১) */
 };
 
 /* ---------- সেটআপ ---------- */
@@ -214,6 +216,8 @@ uint64_t vfs_lock_contended(void);
 int  vfs_install_vnode(struct vnode *vn, int flags);
 /* fd-এর vnode (ref বাড়িয়ে; শেষে vnode_unref) — না থাকলে NULL */
 struct vnode *vfs_fd_vnode(int fd);
+int  vfs_fd_is_stream(int fd);                 /* ধাপ ৪১ঙ */
+int  pipe_set_nonblock(struct vnode *vn, int on);   /* ধাপ ৪১ঙ: fs/pipe.c; ১ = pipe-এর মুখ */
 /* ধাপ ৪০ছ: SCM_RIGHTS — fd-এর description নিজেই (offset, flag সহ) এক প্রসেস থেকে আরেকটায়।
  * get ref বাড়ায় (না থাকলে NULL), install চলমান টেবিলে নতুন fd দেয় (নিজের ref নেয়), drop ref ছাড়ে */
 struct file;

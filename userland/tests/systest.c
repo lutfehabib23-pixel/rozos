@@ -2729,6 +2729,194 @@ static void test_phase39i_aslr(void)
           "kernel stack protector and ASLR are in the kernel (stackprot.c, process.c)");
 }
 
+/* ---------- ধাপ ৪১ঙ: কার্নেলের বাগ (প্যানিক, ডেটা হারানো, চিরকাল আটকে থাকা) — প্রতিটা আগে ঘটত ---------- */
+static void e41_alarm(int sig) { (void)sig; }
+static int e41_sock;
+static void *e41_reader(void *x) { char b[1]; (void)x; return (void *)(long)recv(e41_sock, b, 1, 0); }
+static int run_capture(char *const a[], char *out, size_t n, int *st);
+static int e41_tcppair(int port, int *c)
+{
+    struct sockaddr_in a;
+    int l = socket(AF_INET, SOCK_STREAM, 0), one = 1, s;
+    *c = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(0x7f000001);
+    if (l < 0 || *c < 0 || bind(l, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(l, 4) < 0 ||
+        connect(*c, (struct sockaddr *)&a, sizeof(a)) < 0) { if (l >= 0) close(l); return -1; }
+    s = accept(l, NULL, NULL);
+    close(l);
+    return s;
+}
+static void test_phase41e_bugs(void)
+{
+    static char big[131072];
+    struct sigaction sa, old;
+    struct stat s1, s2;
+    struct timespec ts;
+    int p[2], i, ok, c, s, fd;
+    ssize_t n;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = e41_alarm;                   /* আটকালে ৫ সেকেন্ডে EINTR — systest নিজে আটকায় না */
+    sigaction(SIGALRM, &sa, &old);
+
+    /* pipe: nonblocking লেখা আর ৬৪ KB-র বেশি পড়া */
+    pipe(p);
+    write(p[1], big, 1000);
+    fcntl(p[1], F_SETFL, O_NONBLOCK);
+    alarm(5);
+    n = write(p[1], big, 100000);
+    ok = n > 0 && n < 100000;
+    n = write(p[1], big, 1000);
+    alarm(0);
+    check(ok && n < 0 && errno == EAGAIN, "pipe: a nonblocking write writes what fits, then EAGAIN (it used to hang)");
+    close(p[0]); close(p[1]);
+    pipe(p);
+    write(p[1], big, 65536);
+    alarm(5);
+    n = read(p[0], big, sizeof(big));
+    alarm(0);
+    check(n == 65536, "pipe: reading 128 KiB with 64 KiB inside returns 64 KiB (it used to hang)");
+    close(p[0]); close(p[1]);
+
+    /* rename: ফোল্ডার নিজের ভেতরে নয় */
+    mkdir("/tmp/e41", 0755);
+    close(open("/tmp/e41/data", O_CREAT | O_WRONLY, 0644));
+    errno = 0;
+    i = rename("/tmp/e41", "/tmp/./e41/b");
+    check(i < 0 && errno == EINVAL && stat("/tmp/e41/data", &s1) == 0,
+          "rename: a folder cannot be moved into itself through ./ (its files used to vanish)");
+    unlink("/tmp/e41/data");
+    rmdir("/tmp/e41");
+
+    /* st_dev আর cp a a */
+    check(stat("/tmp", &s1) == 0 && stat("/", &s2) == 0 && s1.st_dev != s2.st_dev && s1.st_dev && s2.st_dev,
+          "stat: every disk has its own st_dev (it was 1 everywhere)");
+    fd = open("/tmp/e41cp", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    write(fd, "hello", 5);
+    close(fd);
+    {
+        char *a[] = { "/bin/cp", "/tmp/e41cp", "/tmp/./e41cp", NULL }, out[256];
+        int st;
+        run_capture(a, out, sizeof(out), &st);
+        check(stat("/tmp/e41cp", &s1) == 0 && s1.st_size == 5, "cp: copying a file onto itself leaves it intact (it used to empty it)");
+    }
+    unlink("/tmp/e41cp");
+
+    /* open(O_NONBLOCK), ঘড়ি */
+    fd = open("/dev/null", O_RDWR | O_NONBLOCK);
+    check(fd >= 0 && (fcntl(fd, F_GETFL) & O_NONBLOCK), "open: O_NONBLOCK is kept (F_GETFL used to show 0)");
+    if (fd >= 0) close(fd);
+    check(clock_gettime(7 /* CLOCK_BOOTTIME */, &ts) == 0 && clock_gettime(4 /* CLOCK_MONOTONIC_RAW */, &ts) == 0 &&
+          clock_gettime(5 /* CLOCK_REALTIME_COARSE */, &ts) == 0, "clock_gettime: BOOTTIME, MONOTONIC_RAW and REALTIME_COARSE work");
+
+    /* SIGCHLD উপেক্ষা = zombie নয় */
+    {
+        struct sigaction ign, prev;
+        pid_t q;
+        memset(&ign, 0, sizeof(ign));
+        ign.sa_handler = SIG_IGN;
+        sigaction(SIGCHLD, &ign, &prev);
+        for (i = 0; i < 20; i++) if ((q = fork()) == 0) _exit(0);
+        usleep(300000);
+        errno = 0;
+        q = waitpid(-1, NULL, WNOHANG);
+        check(q < 0 && errno == ECHILD, "SIGCHLD ignored: ended children leave no zombies (fork stopped working after 240)");
+        sigaction(SIGCHLD, &prev, NULL);
+    }
+
+    /* Unix socket-এর নাম */
+    {
+        struct sockaddr_un u, v;
+        socklen_t l = sizeof(v);
+        int us = socket(AF_UNIX, SOCK_STREAM, 0);
+        unlink("/tmp/e41.sock");
+        memset(&u, 0, sizeof(u));
+        u.sun_family = AF_UNIX;
+        strcpy(u.sun_path, "/tmp/e41.sock");
+        memset(&v, 0, sizeof(v));
+        ok = bind(us, (struct sockaddr *)&u, sizeof(u)) == 0 && getsockname(us, (struct sockaddr *)&v, &l) == 0;
+        check(ok && v.sun_family == AF_UNIX && !strcmp(v.sun_path, "/tmp/e41.sock") && getpeername(us, (struct sockaddr *)&v, &l) < 0,
+              "getsockname: a Unix socket gives AF_UNIX and its path (it gave AF_INET)");
+        close(us);
+        unlink("/tmp/e41.sock");
+    }
+
+    /* অনেক TCP socket, shutdown-এর পরে প্যানিক নয়, এক socket-এ দুই থ্রেড, accept4(SOCK_NONBLOCK) */
+    {
+        int t[100], k;
+        for (k = 0; k < 100; k++) if ((t[k] = socket(AF_INET, SOCK_STREAM, 0)) < 0) break;
+        check(k == 100, "sockets: 100 TCP sockets at once (it stopped at 32)");
+        while (k-- > 0) close(t[k]);
+    }
+    ok = 1;
+    for (i = 0; i < 40 && ok; i++) {
+        int c2, s2;
+        char b[4];
+        s = e41_tcppair(7300 + i, &c);
+        if (s < 0) { ok = 0; break; }
+        send(c, "0123456789", 10, 0);
+        usleep(2000);
+        shutdown(s, SHUT_RDWR);
+        s2 = e41_tcppair(7400 + i, &c2);
+        close(s);
+        close(c);
+        if (s2 < 0) { ok = 0; break; }
+        send(c2, "abc", 3, 0);
+        alarm(5);
+        if (recv(s2, b, 3, 0) != 3) ok = 0;
+        alarm(0);
+        close(c2);
+        close(s2);
+    }
+    check(ok, "TCP: shutdown with unread data, then close - other connections keep working (the kernel used to panic)");
+    s = e41_tcppair(7450, &c);
+    if (s >= 0) {
+        pthread_t a, b;
+        void *ra = NULL, *rb = NULL;
+        e41_sock = s;
+        pthread_create(&a, NULL, e41_reader, NULL);
+        pthread_create(&b, NULL, e41_reader, NULL);
+        usleep(300000);
+        send(c, "x", 1, 0);
+        usleep(300000);
+        send(c, "y", 1, 0);
+        alarm(5);
+        pthread_join(a, &ra);
+        pthread_join(b, &rb);
+        alarm(0);
+        check((long)ra == 1 && (long)rb == 1, "TCP: two threads reading one socket both wake (one used to sleep forever)");
+        close(s);
+        close(c);
+    }
+    {
+        struct sockaddr_in a;
+        int l = socket(AF_INET, SOCK_STREAM, 0), one = 1, cc = socket(AF_INET, SOCK_STREAM, 0), ns;
+        char b[4];
+        setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        memset(&a, 0, sizeof(a));
+        a.sin_family = AF_INET;
+        a.sin_port = htons(7460);
+        a.sin_addr.s_addr = htonl(0x7f000001);
+        bind(l, (struct sockaddr *)&a, sizeof(a));
+        listen(l, 2);
+        connect(cc, (struct sockaddr *)&a, sizeof(a));
+        ns = (int)__syscall6(288 /* accept4 */, l, 0, 0, SOCK_NONBLOCK, 0, 0);
+        alarm(5);
+        errno = 0;
+        n = ns >= 0 ? read(ns, b, sizeof(b)) : 0;
+        alarm(0);
+        check(ns >= 0 && n < 0 && errno == EAGAIN, "accept4(SOCK_NONBLOCK): the new TCP socket does not block (read used to hang)");
+        if (ns >= 0) close(ns);
+        close(cc);
+        close(l);
+    }
+    sigaction(SIGALRM, &old, NULL);
+}
+
 /* ধাপ ৪১ঘ: Modern-এর Start-এ rozOS-এর লোগো (চার খোপ নয়) আর ডিফল্ট ওয়ালপেপার */
 static void test_phase41d_look(void)
 {
@@ -5941,6 +6129,7 @@ static void test_phase38s(void)
     test_phase40z_input();                       /* ধাপ ৪০য: লেখার সময় মাউস */
     test_phase41a_updbar();                      /* ধাপ ৪১ক: উপরের বারে আপডেট */
     test_phase41d_look();                        /* ধাপ ৪১ঘ: Start-এর লোগো, ওয়ালপেপার */
+    test_phase41e_bugs();                        /* ধাপ ৪১ঙ: প্যানিক, ডেটা হারানো, আটকে থাকা */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

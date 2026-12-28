@@ -34,6 +34,7 @@ struct pipe {
     uint8_t *buf;
     size_t head, count;              /* head = পড়ার জায়গা */
     int rd_open, wr_open;
+    int wr_nb;                       /* ধাপ ৪১ঙ: লেখার মুখ O_NONBLOCK (fcntl/pipe2 বসায়) — ঘুম নয়, যতটা যায় বা -EAGAIN */
     uint64_t id;
     spinlock_t lock;                 /* ধাপ ৩৪ঙ-৩: read/write এখন BKL ছাড়া, যেকোনো কোরে — আগে "ইন্টারাপ্ট বন্ধ = একা" */
     /* ধাপ ৩৮খ: নিজের অপেক্ষার সারি। আগে পাঠক/লেখক বৈশ্বিক ঘটনায় ঘুমাত (sched_relax) — প্রতিটা বার্তায় scheduler-এর
@@ -144,6 +145,11 @@ static int64_t pipe_write(struct vnode *vn, uint64_t off, const void *src, size_
                 return (int64_t)n;
             }
         }
+        if (p->wr_nb) {                              /* ধাপ ৪১ঙ: আগে এখানে ঘুমাত, poll "লেখা যাবে" বলার পরেও আটকে যেত */
+            spin_unlock_irqrestore(&p->lock, fl);
+            if (n) pipe_wake(p);
+            return n ? (int64_t)n : -EAGAIN;
+        }
         if (n) {                                     /* ধাপ ৩৪ঙ-৩: আংশিক লেখা — পাঠক অন্য কোরে ঘুমিয়ে থাকতে পারে */
             spin_unlock_irqrestore(&p->lock, fl);
             pipe_wake(p);                            /* ৩৮খ: নিজের সারির পাঠক */
@@ -159,6 +165,16 @@ static int64_t pipe_write(struct vnode *vn, uint64_t off, const void *src, size_
         }
         pipe_sleep(p, fl);                           /* ধাপ ৩৮খ: নিজের সারিতে (আগে sched_relax) */
     }
+}
+
+/* ধাপ ৪১ঙ: vfs_fd_setfl থেকে — এটা pipe-এর মুখ হলে O_NONBLOCK মনে রাখা; ০ = pipe নয় */
+int pipe_set_nonblock(struct vnode *vn, int on)
+{
+    struct pipe *p;
+    if (!vn || (vn->ops != &pipe_wr_ops && vn->ops != &pipe_rd_ops)) return 0;
+    p = (struct pipe *)vn->fs_data;
+    if (vn->ops == &pipe_wr_ops) p->wr_nb = on;   /* পড়ার দিকে vfs-এর would_block-ই যথেষ্ট (খালি হলে -EAGAIN) */
+    return 1;
 }
 
 static int pipe_rd_poll(struct vnode *vn, int events)

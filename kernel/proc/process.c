@@ -1105,6 +1105,12 @@ void proc_exit(int code, int sig)
         proc_send_signal(parent, SIGCHLD, p->pid, sig ? 2 /* CLD_KILLED */ : 1 /* CLD_EXITED */,
                          sig ? sig : (code & 0xFF));
     }
+    if (parent && (parent->sigact[SIGCHLD - 1].handler == 1 /* SIG_IGN */ ||
+                   (parent->sigact[SIGCHLD - 1].flags & 2 /* SA_NOCLDWAIT */))) {
+        /* ধাপ ৪১ঙ: মা সন্তানের ফল চায় না — zombie না রেখে সাথে সাথে মোছা (আগে জমত, ২৪০টার পরে fork আর চলত না) */
+        p->autoreap = 1;
+        p->ppid = 0;
+    }
     if (p->kwaiter) {
         sched_wake(p->kwaiter);
     }

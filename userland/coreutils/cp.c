@@ -20,6 +20,14 @@ static int copy_file(const char *src, const char *dst)
         fprintf(stderr, "cp: %s: is a directory\n", src);
         return 1;
     }
+    {
+        /* ধাপ ৪১ঙ: একই ফাইল (cp a a, cp a ./a) — আগে O_TRUNC খোলার সময়েই ফাইলটা খালি করে দিত */
+        struct stat ds;
+        if (st.st_mode && st.st_ino && stat(dst, &ds) == 0 && ds.st_dev == st.st_dev && ds.st_ino == st.st_ino) {
+            fprintf(stderr, "cp: %s and %s are the same file\n", src, dst);
+            return 1;
+        }
+    }
     in = open(src, O_RDONLY);
     if (in < 0) { fprintf(stderr, "cp: %s: %s\n", src, strerror(errno)); return 1; }
     /* ধাপ ৪০ঝ: নতুন ফাইল উৎসের অনুমতি পায় (প্রোগ্রাম কপি করলে প্রোগ্রামই থাকে) */
