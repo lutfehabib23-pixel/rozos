@@ -23,6 +23,7 @@
 #include <rozos/block.h>
 
 
+#define PROT_READ     0x1                       /* ধাপ ৪১ছ: PROT_NONE চেনার জন্য */
 #define PROT_WRITE    0x2
 #define PROT_EXEC     0x4
 #define MAP_SHARED    0x01
@@ -38,6 +39,7 @@ static uint32_t prot_flags(uint64_t prot)
     uint32_t f = VMM_USER;
     if (prot & PROT_WRITE) f |= VMM_WRITE;
     if (prot & PROT_EXEC)  f |= VMM_EXEC;
+    if (!(prot & (PROT_READ | PROT_WRITE | PROT_EXEC))) f |= VMM_NONE;   /* ধাপ ৪১ছ: PROT_NONE */
     return f;
 }
 

@@ -217,6 +217,15 @@ int  vfs_install_vnode(struct vnode *vn, int flags);
 /* fd-এর vnode (ref বাড়িয়ে; শেষে vnode_unref) — না থাকলে NULL */
 struct vnode *vfs_fd_vnode(int fd);
 int  vfs_fd_is_stream(int fd);                 /* ধাপ ৪১ঙ */
+/* ধাপ ৪১ছ: ফাইল lock */
+struct vfs_flock_req { int type, whence; int64_t start, len; int pid; };   /* type: 0 RD, 1 WR, 2 UNLCK */
+int  vfs_posix_lock(int fd, int cmd, struct vfs_flock_req *r);             /* cmd: 5 GETLK, 6 SETLK, 7 SETLKW */
+int  vfs_flock(int fd, int op);
+int  vfs_fd_dirpath(int fd, char *out, size_t n);                           /* fchdir */
+#define VFS_TIME_OMIT (-1LL)
+typedef int (*vfs_settimes_t)(struct vnode *vn, int64_t atime, int64_t mtime);   /* সেকেন্ড; VFS_TIME_OMIT = নয় */
+void vfs_settimes_ops(const struct vnode_ops *ops, vfs_settimes_t fn);
+int  vfs_utimes(const char *path, int fd, int64_t atime, int64_t mtime);   /* path NULL হলে fd */
 int  pipe_set_nonblock(struct vnode *vn, int on);   /* ধাপ ৪১ঙ: fs/pipe.c; ১ = pipe-এর মুখ */
 /* ধাপ ৪০ছ: SCM_RIGHTS — fd-এর description নিজেই (offset, flag সহ) এক প্রসেস থেকে আরেকটায়।
  * get ref বাড়ায় (না থাকলে NULL), install চলমান টেবিলে নতুন fd দেয় (নিজের ref নেয়), drop ref ছাড়ে */
@@ -272,6 +281,11 @@ int  vfs_poll_fd(int fd, int events);
 /* ধাপ ৩৪ঙ-৪: এই op টেবিলের vnode BKL ছাড়া চলতে পারে (নিজের অবস্থা vfs_lock/নিজের lock-এ) —
  * ফাইলসিস্টেম mount-এ, pipe/unix তৈরির সময় জানায়; বাকিদের op-এ vfs নিজে BKL নেয় */
 void vfs_nobkl_ops(const struct vnode_ops *ops);
+/* ধাপ ৪১ছ: readdir-এর অবস্থান মোছায় না-বদলানো একটা সংখ্যা (*pos; ০ = শুরু; fn নিজে পরেরটায় সরায়)। আগে শুধু "কত নম্বর"
+ * (ops->readdir) — পড়তে পড়তে মুছলে প্রতি দুটোয় একটা বাদ পড়ত (৫০০টায় ২৫৬টা মুছত)। ফাইলসিস্টেম mount-এ নিবন্ধন করে;
+ * না করলে আগের readdir */
+typedef int (*vfs_readdir_pos_t)(struct vnode *dir, uint64_t *pos, struct vfs_dirent *out);
+void vfs_readdir_pos_ops(const struct vnode_ops *ops, vfs_readdir_pos_t fn);
 /* ধাপ ১৩: খোলা fd-এর মাপ বদলানো (ftruncate) */
 int  vfs_ftruncate(int fd, uint64_t size);
 

@@ -117,7 +117,9 @@ void __assert_fail(const char *expr, const char *file, int line, const char *fun
 
 /* ---------- পরিবেশ ---------- */
 
-static int env_owned;            /* environ আমাদের malloc-করা কিনা */
+/* ধাপ ৪১চ: আগে env_owned চিহ্ন — clearenv() environ বদলালেও চিহ্ন ১ থাকত, তারপর setenv() malloc না-করা তালিকা free করত
+ * (ক্র্যাশ)। এখন নিজের বানানো তালিকার ঠিকানা মনে রাখা; শুধু environ == env_mem হলে free */
+static char **env_mem;
 
 char *getenv(const char *name)
 {
@@ -152,9 +154,9 @@ static int env_put(char *entry, size_t name_len)
     if (n) memcpy(ne, environ, sizeof(char *) * (size_t)n);
     ne[n] = entry;
     ne[n + 1] = NULL;
-    if (env_owned) free(environ);
+    if (environ && environ == env_mem) free(environ);
     environ = ne;
-    env_owned = 1;
+    env_mem = ne;
     return 0;
 }
 
@@ -234,7 +236,14 @@ long long strtoll(const char *s, char **end, int base)
     int neg;
     while (isspace((unsigned char)*p)) p++;
     neg = (*p == '-');
-    v = strtoull(s, end, base);
+    {
+        /* ধাপ ৪১চ: strtoull-এর overflow (ERANGE) আগে দেখা — আগে "-99999999999999999999" দিত -1 (ULLONG_MAX-এর ঋণাত্মক) */
+        int saved = errno;
+        errno = 0;
+        v = strtoull(s, end, base);
+        if (errno == ERANGE) return neg ? LLONG_MIN : LLONG_MAX;
+        errno = saved;
+    }
     if (neg) {
         v = -v;                                   /* মান ফেরত পজিটিভ করা */
         if (v > (unsigned long long)LLONG_MAX + 1) { errno = ERANGE; return LLONG_MIN; }

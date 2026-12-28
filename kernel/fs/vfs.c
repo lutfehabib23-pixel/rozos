@@ -29,6 +29,7 @@
 #include <rozos/net.h>    /* ধাপ ৩৬ঢ: sock_vn_set_nonblock */
 #include <rozos/shm.h>    /* ধাপ ৪০জ: ফাইলের MAP_SHARED */
 #include <rozos/fcache.h> /* ধাপ ৩৮প: লেখায় ভাগ করা পাতার ক্যাশ মোছা */
+#include <rozos/proc.h>   /* ধাপ ৪১ছ: lock-এর মালিক (pid) */
 
 #define VFS_MAX_FILESYSTEMS 8
 
@@ -40,6 +41,7 @@ struct file {
     struct vnode *vn;
     struct mount *mnt;
     volatile uint32_t nwatch;    /* ধাপ ৪০জ: কয়টা epoll-এর তালিকায় আছে */
+    char *dirpath;               /* ধাপ ৪১ছ: খোলা ফোল্ডারের পথ (fchdir-এর জন্য; kmalloc, শেষ file_put-এ মুক্ত) */
 };
 
 static const struct filesystem *filesystems[VFS_MAX_FILESYSTEMS];
@@ -91,6 +93,32 @@ void vnode_ref(struct vnode *vn)
 static const struct vnode_ops *nobkl_ops[NOBKL_OPS_MAX];
 static volatile int n_nobkl_ops;
 static spinlock_t nobkl_ops_lock = SPINLOCK_INIT;
+
+/* ধাপ ৪১ছ: ops → readdir_pos (ext2, tmpfs) */
+#define RDPOS_MAX 8
+static struct { const struct vnode_ops *ops; vfs_readdir_pos_t fn; } rdpos[RDPOS_MAX];
+static volatile int n_rdpos;
+
+void vfs_readdir_pos_ops(const struct vnode_ops *ops, vfs_readdir_pos_t fn)
+{
+    uint64_t fl = spin_lock_irqsave(&nobkl_ops_lock);
+    int i;
+    for (i = 0; i < n_rdpos; i++) if (rdpos[i].ops == ops) break;
+    if (i == n_rdpos && n_rdpos < RDPOS_MAX) {
+        rdpos[i].ops = ops;
+        rdpos[i].fn = fn;
+        compiler_barrier();
+        n_rdpos++;
+    }
+    spin_unlock_irqrestore(&nobkl_ops_lock, fl);
+}
+
+static vfs_readdir_pos_t readdir_pos_of(const struct vnode_ops *ops)
+{
+    int i;
+    for (i = 0; i < n_rdpos; i++) if (rdpos[i].ops == ops) return rdpos[i].fn;
+    return NULL;
+}
 
 void vfs_nobkl_ops(const struct vnode_ops *ops)
 {
@@ -517,6 +545,134 @@ static void file_ref(struct file *f)
     spin_unlock_irqrestore(&fd_lock, fl);
 }
 
+/* ---------- ধাপ ৪১ছ: ফাইল lock ----------
+ * আগে fcntl(F_SETLK), flock(), lockf() কিছু না করেই "সফল" — দুই প্রসেস একসাথে একচেটিয়া lock পেত (ডেটাবেস নষ্ট হতে পারত)।
+ * এখন একটা তালিকা: POSIX (fcntl/lockf) — মালিক প্রসেস, byte-range; ওই ফাইলের যেকোনো fd বন্ধে বা প্রসেস শেষে ছাড়ে। flock —
+ * মালিক file description; শেষ fd বন্ধে ছাড়ে। দুই ধরন একে অন্যকে আটকায় না (Linux-এর মতো)। অপেক্ষা flk_gen-এর সারিতে। */
+#define FLK_POSIX 0
+#define FLK_FLOCK 1
+#define FLK_RD    1
+#define FLK_WR    2
+struct flk {
+    struct flk *next;
+    const struct vnode *vn;
+    const struct file *desc;                 /* flock */
+    int pid, kind, type;
+    uint64_t start, end;                     /* [start, end); end = UINT64_MAX = ফাইলের শেষ পর্যন্ত */
+};
+static struct flk *flk_list;
+static spinlock_t flk_lock = SPINLOCK_INIT;
+static volatile uint64_t flk_gen;
+
+static void flk_free_list(struct flk *l)
+{
+    while (l) { struct flk *n = l->next; kfree(l); l = n; }
+}
+
+/* কোন lock ছাড়া হবে: desc থাকলে সেই description-এর flock; না থাকলে pid-এর POSIX (vn = NULL: সব ফাইলের) */
+static void flk_release(const struct file *desc, int pid, const struct vnode *vn)
+{
+    struct flk **pp, *gone = NULL, *l;
+    uint64_t fl;
+    if (!flk_list) return;
+    fl = spin_lock_irqsave(&flk_lock);
+    for (pp = &flk_list; (l = *pp) != NULL; ) {
+        int hit = desc ? (l->kind == FLK_FLOCK && l->desc == desc)
+                       : (l->kind == FLK_POSIX && l->pid == pid && (!vn || l->vn == vn));
+        if (hit) { *pp = l->next; l->next = gone; gone = l; }
+        else pp = &l->next;
+    }
+    spin_unlock_irqrestore(&flk_lock, fl);
+    if (gone) { flk_free_list(gone); sched_wq_wake(&flk_gen); }
+}
+
+static struct flk *flk_conflict(const struct vnode *vn, int kind, int pid, const struct file *desc,
+                                int type, uint64_t s, uint64_t e)
+{
+    struct flk *l;
+    for (l = flk_list; l; l = l->next) {
+        if (l->vn != vn || l->kind != kind) continue;
+        if (kind == FLK_POSIX) {
+            if (l->pid == pid || l->end <= s || l->start >= e) continue;
+        } else if (l->desc == desc) {
+            continue;
+        }
+        if (type == FLK_WR || l->type == FLK_WR) return l;
+    }
+    return NULL;
+}
+
+/* flk_lock ধরে: নিজের POSIX lock-গুলো [s, e)-র জন্য কাটা (ভেতরেরগুলো মোছা, দুই পাশে ছোট, মাঝখানে হলে দুই ভাগ) */
+static void flk_cut_own(const struct vnode *vn, int pid, uint64_t s, uint64_t e, struct flk **spare, struct flk **gone)
+{
+    struct flk **pp, *l;
+    for (pp = &flk_list; (l = *pp) != NULL; ) {
+        if (l->kind != FLK_POSIX || l->vn != vn || l->pid != pid || l->end <= s || l->start >= e) { pp = &l->next; continue; }
+        if (l->start >= s && l->end <= e) {
+            *pp = l->next; l->next = *gone; *gone = l;
+            continue;
+        }
+        if (l->start < s && l->end > e && *spare) {
+            struct flk *r = *spare;
+            *spare = NULL;
+            *r = *l;
+            r->start = e;
+            r->next = l->next;
+            l->next = r;
+            l->end = s;
+            pp = &r->next;
+            continue;
+        }
+        if (l->start < s) l->end = s;
+        else l->start = e;
+        pp = &l->next;
+    }
+}
+
+/* kind POSIX: type ০ = ছাড়া; flock: একই description-এর আগেরটা বদলায়। wait = ০ হলে পাওয়া না গেলে -EAGAIN */
+static int flk_set(const struct vnode *vn, int kind, int pid, const struct file *desc, int type,
+                   uint64_t s, uint64_t e, int wait)
+{
+    for (;;) {
+        struct flk *nw = type ? (struct flk *)kzalloc(sizeof(*nw)) : NULL;
+        struct flk *spare = kind == FLK_POSIX ? (struct flk *)kzalloc(sizeof(*spare)) : NULL, *gone = NULL;
+        uint64_t seen = flk_gen, fl;
+        int changed = 0;
+        if ((type && !nw) || (kind == FLK_POSIX && !spare)) { kfree(nw); kfree(spare); return -ENOMEM; }
+        fl = spin_lock_irqsave(&flk_lock);
+        if (!type || !flk_conflict(vn, kind, pid, desc, type, s, e)) {
+            if (kind == FLK_POSIX) {
+                flk_cut_own(vn, pid, s, e, &spare, &gone);
+            } else {
+                struct flk **pp, *l;
+                for (pp = &flk_list; (l = *pp) != NULL; pp = &l->next) {
+                    if (l->kind == FLK_FLOCK && l->desc == desc && l->vn == vn) { *pp = l->next; l->next = gone; gone = l; break; }
+                }
+            }
+            if (nw) {
+                nw->vn = vn; nw->desc = desc; nw->pid = pid; nw->kind = kind; nw->type = type;
+                nw->start = s; nw->end = e;
+                nw->next = flk_list;
+                flk_list = nw;
+                nw = NULL;
+            }
+            changed = 1;
+        }
+        spin_unlock_irqrestore(&flk_lock, fl);
+        kfree(nw);
+        kfree(spare);
+        if (changed) {
+            if (gone) flk_free_list(gone);
+            sched_wq_wake(&flk_gen);                 /* ছাড়া বা ছোট হলো — অপেক্ষমাণরা আবার দেখুক */
+            return 0;
+        }
+        if (!wait) return -EAGAIN;
+        if (sched_should_abort()) return -EINTR;
+        sched_wq_wait(&flk_gen, seen, 200);
+        cpu_sti();
+    }
+}
+
 static void file_put(struct file *f)
 {
     uint64_t fl;
@@ -527,6 +683,8 @@ static void file_put(struct file *f)
     spin_unlock_irqrestore(&fd_lock, fl);
     if (last) {
         if (f->nwatch) epoll_file_gone(f);   /* ধাপ ৪০জ: বন্ধ হওয়া fd epoll থেকে নিজেই সরে (Linux-এর মতো) */
+        flk_release(f, 0, NULL);             /* ধাপ ৪১ছ: এই description-এর flock */
+        kfree(f->dirpath);                   /* ধাপ ৪১ছ */
         vnode_unref(f->vn);
         memset(f, 0, sizeof(*f));
     }
@@ -643,6 +801,7 @@ void vfs_fdtable_destroy(struct vfs_fdtable *t)
         return;
     }
     LOCK();
+    if (proc_current()) flk_release(NULL, proc_current()->pid, NULL);    /* ধাপ ৪১ছ: প্রসেস শেষ — তার সব POSIX lock */
     for (i = 0; i < VFS_MAX_FDS; i++) {
         if (t->fd[i]) {
             file_put(fd_set(t, i, NULL));        /* ধাপ ৩৪ঙ-৩: আগে ঘর খালি, তারপর ছাড়া */
@@ -793,6 +952,13 @@ static int do_vfs_open(const char *path, int flags, int mode)
     fd = install_file(flags, vn, mnt);
     if (fd < 0) {
         vnode_unref(vn);
+    } else if (vn->type == VNODE_DIR) {          /* ধাপ ৪১ছ: fchdir পরে এই পথে যায় */
+        struct file *nf = get_file(fd);
+        size_t n = strnlen(path, VFS_PATH_MAX - 1);
+        if (nf && (nf->dirpath = (char *)kmalloc(n + 1)) != NULL) {
+            memcpy(nf->dirpath, path, n);
+            nf->dirpath[n] = 0;
+        }
     }
     return fd;
 }
@@ -803,6 +969,7 @@ static int do_vfs_close(int fd)
     if (!f) {
         return -EBADF;
     }
+    if (proc_current()) flk_release(NULL, proc_current()->pid, f->vn);   /* ধাপ ৪১ছ: POSIX — যেকোনো fd বন্ধে (POSIX নিয়ম) */
     file_put(fd_set(cur_fdt(), fd, NULL));   /* ধাপ ৩৪ঙ-৩ */
     return 0;
 }
@@ -1156,6 +1323,10 @@ static int do_vfs_readdir(int fd, struct vfs_dirent *out)
     }
     if (!f->vn->ops->readdir) {
         return -ENOSYS;
+    }
+    {
+        vfs_readdir_pos_t rp = readdir_pos_of(f->vn->ops);   /* ধাপ ৪১ছ: অবস্থান = ফাইলসিস্টেমের নিজের সংখ্যা (lseek(fd, 0) = শুরু) */
+        if (rp) return rp(f->vn, &f->offset, out);
     }
     r = vop_readdir(f->vn, f->offset, out);
     if (r > 0) {
@@ -1652,6 +1823,124 @@ int vfs_poll_fd(int fd, int events)
 int64_t vfs_vnode_read(struct vnode *vn, uint64_t off, void *buf, size_t len) { return vop_read(vn, off, buf, len); }   /* ধাপ ৪০ন: vfs_lock ধরা */
 void vfs_lock_hold(void) { LOCK(); }
 void vfs_lock_drop(void) { UNLOCK(); }
+
+/* ধাপ ৪১ছ: fcntl F_GETLK (5) / F_SETLK (6) / F_SETLKW (7) — r->type: 0 RD, 1 WR, 2 UNLCK (Linux) */
+int vfs_posix_lock(int fd, int cmd, struct vfs_flock_req *r)
+{
+    struct file *f;
+    const struct vnode *vn;
+    int64_t base;
+    uint64_t s, e;
+    int pid = proc_current() ? proc_current()->pid : 0, type;
+    LOCK();
+    f = get_file(fd);
+    if (!f) { UNLOCK(); return -EBADF; }
+    vn = f->vn;
+    base = r->whence == 1 ? (int64_t)f->offset : r->whence == 2 ? (int64_t)vn->size : 0;
+    if (r->type == 0 && (f->flags & O_ACCMODE) == O_WRONLY) { UNLOCK(); return -EBADF; }
+    if (r->type == 1 && (f->flags & O_ACCMODE) == O_RDONLY) { UNLOCK(); return -EBADF; }
+    UNLOCK();
+    if (r->type < 0 || r->type > 2 || r->whence < 0 || r->whence > 2) return -EINVAL;
+    if (r->len < 0) { s = (uint64_t)(base + r->start + r->len); e = (uint64_t)(base + r->start); }
+    else { s = (uint64_t)(base + r->start); e = r->len ? s + (uint64_t)r->len : UINT64_MAX; }
+    if ((int64_t)s < 0) return -EINVAL;
+    type = r->type == 0 ? FLK_RD : r->type == 1 ? FLK_WR : 0;
+    if (cmd == 5) {                              /* F_GETLK: আটকাবে এমন একটা, নইলে F_UNLCK */
+        uint64_t fl = spin_lock_irqsave(&flk_lock);
+        struct flk *c = type ? flk_conflict(vn, FLK_POSIX, pid, NULL, type, s, e) : NULL;
+        if (c) {
+            r->type = c->type == FLK_WR ? 1 : 0;
+            r->whence = 0;
+            r->start = (int64_t)c->start;
+            r->len = c->end == UINT64_MAX ? 0 : (int64_t)(c->end - c->start);
+            r->pid = c->pid;
+        } else {
+            r->type = 2;
+        }
+        spin_unlock_irqrestore(&flk_lock, fl);
+        return 0;
+    }
+    return flk_set(vn, FLK_POSIX, pid, NULL, type, s, e, cmd == 7);
+}
+
+/* ধাপ ৪১ছ: fchdir — খোলা ফোল্ডারের পথ (open-এর সময় রাখা) */
+int vfs_fd_dirpath(int fd, char *out, size_t n)
+{
+    struct file *f;
+    int r = 0;
+    LOCK();
+    f = get_file(fd);
+    if (!f) r = -EBADF;
+    else if (f->vn->type != VNODE_DIR) r = -ENOTDIR;
+    else if (!f->dirpath) r = -ENOENT;
+    else { strncpy(out, f->dirpath, n - 1); out[n - 1] = 0; }
+    UNLOCK();
+    return r;
+}
+
+/* ধাপ ৪১ছ: utimensat/futimens — ফাইলসিস্টেম নিবন্ধন করলে ডিস্কে (ext2), নইলে শুধু মেমোরিতে।
+ * at/mt: সেকেন্ড; VFS_TIME_OMIT = বদলানো নয় */
+#define RDT_MAX 8
+static struct { const struct vnode_ops *ops; vfs_settimes_t fn; } settimes_tab[RDT_MAX];
+static volatile int n_settimes;
+
+void vfs_settimes_ops(const struct vnode_ops *ops, vfs_settimes_t fn)
+{
+    uint64_t fl = spin_lock_irqsave(&nobkl_ops_lock);
+    int i;
+    for (i = 0; i < n_settimes; i++) if (settimes_tab[i].ops == ops) break;
+    if (i == n_settimes && n_settimes < RDT_MAX) {
+        settimes_tab[i].ops = ops;
+        settimes_tab[i].fn = fn;
+        compiler_barrier();
+        n_settimes++;
+    }
+    spin_unlock_irqrestore(&nobkl_ops_lock, fl);
+}
+
+int vfs_utimes(const char *path, int fd, int64_t at, int64_t mt)
+{
+    struct vnode *vn = NULL;
+    struct mount *mnt = NULL;
+    int r = 0, i;
+    LOCK();
+    if (path) {
+        r = resolve(path, &vn, &mnt);
+    } else {
+        struct file *f = get_file(fd);
+        if (!f) r = -EBADF;
+        else { vn = f->vn; vnode_ref(vn); }
+    }
+    if (r == 0) {
+        vfs_settimes_t fn = NULL;
+        for (i = 0; i < n_settimes; i++) if (settimes_tab[i].ops == vn->ops) fn = settimes_tab[i].fn;
+        if (vn->flags & VN_IMMUTABLE) r = -EPERM;
+        else if (fn) r = fn(vn, at, mt);
+        else {
+            if (at != VFS_TIME_OMIT) vn->atime = (uint64_t)at;
+            if (mt != VFS_TIME_OMIT) vn->mtime = (uint64_t)mt;
+        }
+        vnode_unref(vn);
+    }
+    UNLOCK();
+    return r;
+}
+
+/* ধাপ ৪১ছ: flock — LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8 */
+int vfs_flock(int fd, int op)
+{
+    struct file *f;
+    const struct vnode *vn;
+    int how = op & ~4;
+    LOCK();
+    f = get_file(fd);
+    if (!f) { UNLOCK(); return -EBADF; }
+    vn = f->vn;
+    UNLOCK();
+    if (how != 1 && how != 2 && how != 8) return -EINVAL;
+    if (how == 8) { flk_release(f, 0, NULL); return 0; }
+    return flk_set(vn, FLK_FLOCK, 0, f, how == 2 ? FLK_WR : FLK_RD, 0, UINT64_MAX, !(op & 4));
+}
 
 /* ধাপ ৪১ঙ: সাধারণ ফাইল বা ফোল্ডার নয় (pipe, socket, ডিভাইস) — read একবার কিছু পেলে আর অপেক্ষা করা চলে না */
 int vfs_fd_is_stream(int fd)

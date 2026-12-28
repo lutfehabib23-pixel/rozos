@@ -234,9 +234,12 @@ static int fault_in_stack(struct process *p, uint64_t addr)
         return 0;
     }
     kmutex_lock(&p->mm_lock);                    /* ধাপ ৩৪ঙ-৩খ: BKL ছাড়া mmap/munmap-এর সাথে */
-    if (vmm_query(p->space, va, NULL, NULL)) {
-        kmutex_unlock(&p->mm_lock);
-        return 1;                                /* ধাপ ১৬খ-২: আরেক থ্রেড এর মধ্যেই এনেছে */
+    {
+        uint32_t qf = 0;
+        if (vmm_query(p->space, va, NULL, &qf)) {
+            kmutex_unlock(&p->mm_lock);
+            return (qf & VMM_NONE) ? 0 : 1;      /* ধাপ ১৬খ-২: আরেক থ্রেড এর মধ্যেই এনেছে (৪১ছ: PROT_NONE হলে SIGSEGV) */
+        }
     }
     phys = pmm_alloc_zeroed_page();
     if (!phys) {
@@ -439,12 +442,22 @@ static int space_write(struct vmm_space *sp, uint64_t va, const void *src, size_
 
 /* argv/envp এক জায়গায় জড়ো করা (কার্নেলের বাফারে) — পুরোনো ঠিকানা-স্থান মোছার আগে */
 struct arg_pack {
-    char *buf;                  /* PROC_ARGS_BYTES */
+    char *buf;                  /* PROC_ARGS_BYTES, তার পরে দুই তালিকা (pack_alloc) */
     size_t used;
     int argc, envc;
-    char *argv[PROC_ARG_MAX];
-    char *envp[PROC_ARG_MAX];
+    char **argv;                /* ধাপ ৪১ছ: আগে স্থির [PROC_ARG_MAX] — এখন buf-এর পরে, একই kmalloc-এ (kfree(buf)-এ সব যায়) */
+    char **envp;
 };
+
+/* ধাপ ৪১ছ: buf আর দুই তালিকা একবারে; NULL = মেমোরি নেই */
+static char *pack_alloc(struct arg_pack *ap)
+{
+    ap->buf = (char *)kmalloc(PROC_ARGS_BYTES + 2 * PROC_ARG_MAX * sizeof(char *));
+    if (!ap->buf) return NULL;
+    ap->argv = (char **)(void *)(ap->buf + PROC_ARGS_BYTES);
+    ap->envp = ap->argv + PROC_ARG_MAX;
+    return ap->buf;
+}
 
 static int pack_add(struct arg_pack *ap, const char *s, int env)
 {
@@ -511,17 +524,23 @@ static int pack_from_user(struct arg_pack *ap, char *const *uv, int env)
 
 /* ইউজার স্ট্যাক ম্যাপ করে SysV ABI অনুযায়ী সাজানো:
  *   [উঁচু] স্ট্রিংগুলো … auxv, NULL, envp…, NULL, argv…, argc ← rsp (16-byte aligned) */
-static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
-                       const struct elf_image *img, const char *path, uint64_t *rsp_out)
+static int setup_stack_l(struct vmm_space *sp, const struct arg_pack *ap,
+                         const struct elf_image *img, const char *path, uint64_t *rsp_out,
+                         uint64_t *argv_va, uint64_t *envp_va)
 {
     uint64_t va, str_top = img->stack_top, sp_va, random_va, execfn_va;   /* ধাপ ৩৯ঝ: ASLR-এর মাথা */
     uint8_t rnd[16];
-    uint64_t argv_va[PROC_ARG_MAX], envp_va[PROC_ARG_MAX];
-    uint64_t *words;
+    uint64_t *words, init = USER_STACK_INITIAL;
     size_t nwords, k;
     int i, err = 0;
 
-    for (va = img->stack_top - USER_STACK_INITIAL; va < img->stack_top; va += VMM_PAGE_SIZE) {
+    {
+        /* ধাপ ৪১ছ: বড় argument-এ শুরুর স্ট্যাক বড় (লেখা + তালিকা + ৩২ KiB প্রোগ্রামের জন্য); আগে সবসময় ৬৪ KiB */
+        uint64_t need = ap->used + strlen(path) + 64 + ((uint64_t)ap->argc + (uint64_t)ap->envc + 32) * 8 + 32 * 1024;
+        need = (need + VMM_PAGE_SIZE - 1) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+        if (need > init) init = need;
+    }
+    for (va = img->stack_top - init; va < img->stack_top; va += VMM_PAGE_SIZE) {
         uint64_t phys = pmm_alloc_zeroed_page();
         if (!phys) {
             return -ENOMEM;
@@ -591,6 +610,18 @@ static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
     }
     *rsp_out = sp_va;
     return 0;
+}
+
+/* ধাপ ৪১ছ: argv/envp-র ঠিকানার তালিকা kmalloc-এ (আগে স্ট্যাকে [PROC_ARG_MAX]) — যেকোনো ফেরার পথে মুক্ত */
+static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
+                       const struct elf_image *img, const char *path, uint64_t *rsp_out)
+{
+    uint64_t *va = (uint64_t *)kmalloc(((size_t)ap->argc + (size_t)ap->envc + 1) * sizeof(uint64_t));
+    int r;
+    if (!va) return -ENOMEM;
+    r = setup_stack_l(sp, ap, img, path, rsp_out, va, va + ap->argc);
+    kfree(va);
+    return r;
 }
 
 static void user_frame(struct interrupt_frame *f, uint64_t rip, uint64_t rsp)
@@ -663,8 +694,7 @@ int proc_spawn(const char *path, const char *const *argv, int autoreap)
     int err, i;
 
     memset(&ap, 0, sizeof(ap));
-    ap.buf = (char *)kmalloc(PROC_ARGS_BYTES);
-    if (!ap.buf) {
+    if (!pack_alloc(&ap)) {
         return -ENOMEM;
     }
     err = 0;
@@ -971,8 +1001,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
         return -EPERM;
     }
     memset(&ap, 0, sizeof(ap));
-    ap.buf = (char *)kmalloc(PROC_ARGS_BYTES);
-    if (!ap.buf) {
+    if (!pack_alloc(&ap)) {
         return -ENOMEM;
     }
     if (p->nthreads > 1) {

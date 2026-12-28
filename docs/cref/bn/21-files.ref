@@ -153,12 +153,12 @@ rozOS-এ -1।
 @entry utimensat
 @summary একটা ফাইলের পড়া আর বদলের সময় বসানো।
 @desc
-t[0] পড়ার সময়, t[1] বদলের সময়; NULL মানে "এখন" (touch কমান্ড যা করে)। rozOS
-কার্নেল এখনো ফাইলের সময় বসাতে পারে না, তাই চারটাই errno ENOSYS দিয়ে -1 দেয়। যে
-প্রোগ্রাম শুধু ফাইল touch করে সে ভুলটা উপেক্ষা করতে পারে (O_CREAT দিয়ে খুললে
-দরকার হলে ফাইল বানানো হয়)।
+t[0] পড়ার সময়, t[1] বদলের সময়; NULL মানে "এখন" (touch কমান্ড যা করে)। প্রতিটা
+t[i].tv_nsec UTIME_NOW বা UTIME_OMIT হতে পারে। আপেক্ষিক পথে dirfd = AT_FDCWD লাগে।
+ধাপ 41f: ext2 সময় ডিস্কে রাখে; FAT আর exFAT শুধু ডিস্ক খোলা থাকা পর্যন্ত (41f-এর
+আগে চারটাই ENOSYS দিত)।
 @returns
-0, বা -1 (rozOS-এ ENOSYS)।
+0, বা -1 (errno EBADF, ENOENT, EROFS, EINVAL)।
 
 @entry opendir
 @summary একটা ফোল্ডারের ফাইলগুলোর তালিকা।

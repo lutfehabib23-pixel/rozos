@@ -187,26 +187,35 @@ int system(const char *command)
 }
 
 /* ---------- popen / pclose ---------- *
- * "r": কমান্ড পুরোটা চালিয়ে আউটপুট /tmp-এর ফাইলে, তারপর সেটা পড়তে দেওয়া।
- * "w": লেখা ফাইলে জমে, pclose-এ কমান্ড সেটা stdin হিসেবে পায়। */
+ * ধাপ ৪১চ: আসল pipe — আগে "r"-এ কমান্ড পুরো শেষ হওয়া পর্যন্ত popen নিজেই আটকে থাকত, ফল /tmp-এর ফাইলে জমত (প্রথম
+ * লাইন আসত শেষে; কমান্ড শেষ না হলে কখনো ফিরত না), আর "w"-এর লেখা pclose-এ গিয়ে কমান্ড পেত। এখন fork + /bin/sh -c,
+ * মা-র দিকে pipe-এর এক মুখ (FD_CLOEXEC), pclose-এ waitpid। সন্তানে আগের popen-এর fd বন্ধ (POSIX)। */
 
 struct popen_ent {
     FILE *f;
-    char path[40];
-    char *cmd;              /* "w"-এর জন্য, pclose-এ চলে */
-    int status;
+    pid_t pid;
 };
-static struct popen_ent popen_tab[8];
+static struct popen_ent popen_tab[64];           /* ধাপ ৪১চ: আগে ৮টা */
 
-static int run_sh(const char *command, int in_fd, int out_fd)
+FILE *popen(const char *command, const char *mode)
 {
-    pid_t pid = fork();
-    int status;
-    if (pid < 0) return -1;
+    struct popen_ent *e = NULL;
+    int i, p[2], rd;
+    pid_t pid;
+    if (!command || !mode || (mode[0] != 'r' && mode[0] != 'w')) { errno = EINVAL; return NULL; }
+    for (i = 0; i < 64; i++) if (!popen_tab[i].f) { e = &popen_tab[i]; break; }
+    if (!e) { errno = EMFILE; return NULL; }
+    rd = mode[0] == 'r';
+    if (pipe(p) < 0) return NULL;
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0) { close(p[0]); close(p[1]); return NULL; }
     if (pid == 0) {
         char *argv[4];
-        if (in_fd >= 0) { dup2(in_fd, 0); close(in_fd); }
-        if (out_fd >= 0) { dup2(out_fd, 1); close(out_fd); }
+        int k;
+        for (k = 0; k < 64; k++) if (popen_tab[k].f) close(fileno(popen_tab[k].f));
+        if (rd) { close(p[0]); if (p[1] != 1) { dup2(p[1], 1); close(p[1]); } }
+        else    { close(p[1]); if (p[0] != 0) { dup2(p[0], 0); close(p[0]); } }
         argv[0] = (char *)"sh";
         argv[1] = (char *)"-c";
         argv[2] = (char *)command;
@@ -214,54 +223,32 @@ static int run_sh(const char *command, int in_fd, int out_fd)
         execv("/bin/sh", argv);
         _exit(127);
     }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) return -1;
+    if (rd) { close(p[1]); e->f = fdopen(p[0], "r"); i = p[0]; }
+    else    { close(p[0]); e->f = fdopen(p[1], "w"); i = p[1]; }
+    if (!e->f) {
+        int st;
+        close(i);
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
+        return NULL;
     }
-    return status;
-}
-
-FILE *popen(const char *command, const char *mode)
-{
-    static unsigned seq;
-    struct popen_ent *e = NULL;
-    int i, fd;
-    for (i = 0; i < 8; i++) if (!popen_tab[i].f) { e = &popen_tab[i]; break; }
-    if (!e || !mode || (mode[0] != 'r' && mode[0] != 'w')) { errno = e ? EINVAL : EMFILE; return NULL; }
-    snprintf(e->path, sizeof(e->path), "/tmp/.popen-%d-%u", (int)getpid(), seq++);
-    if (mode[0] == 'r') {
-        fd = open(e->path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd < 0) return NULL;
-        fflush(stdout);
-        e->status = run_sh(command, -1, fd);
-        close(fd);
-        e->cmd = NULL;
-        e->f = fopen(e->path, "r");
-    } else {
-        e->cmd = strdup(command);
-        e->status = 0;
-        e->f = fopen(e->path, "w");
-    }
-    if (!e->f) { unlink(e->path); free(e->cmd); e->cmd = NULL; }
+    fcntl(i, F_SETFD, FD_CLOEXEC);
+    e->pid = pid;
     return e->f;
 }
 
 int pclose(FILE *f)
 {
     int i, st;
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < 64; i++) {
         struct popen_ent *e = &popen_tab[i];
-        if (e->f != f) continue;
-        fclose(f);
+        pid_t pid;
+        if (!f || e->f != f) continue;
+        pid = e->pid;
         e->f = NULL;
-        st = e->status;
-        if (e->cmd) {
-            int fd = open(e->path, O_RDONLY);
-            st = run_sh(e->cmd, fd, -1);
-            if (fd >= 0) close(fd);
-            free(e->cmd);
-            e->cmd = NULL;
+        fclose(f);                               /* "w": কমান্ড EOF পায়; "r": আর পড়া নয় */
+        while (waitpid(pid, &st, 0) < 0) {
+            if (errno != EINTR) return -1;
         }
-        unlink(e->path);
         return st;
     }
     errno = EINVAL;
@@ -272,9 +259,8 @@ int pclose(FILE *f)
 
 int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags)
 {
-    (void)dirfd; (void)path; (void)times; (void)flags;
-    errno = ENOSYS;
-    return -1;
+    /* ধাপ ৪১চ: কার্নেলের utimensat (২৮০) — আগে সবসময় ENOSYS (touch/tar তারিখ বসাতে পারত না) */
+    return (int)__syscall_ret(__syscall6(280, dirfd, (long)path, (long)times, flags, 0, 0));
 }
 
 /* ---------- reboot (ধাপ ১১খ) ---------- */

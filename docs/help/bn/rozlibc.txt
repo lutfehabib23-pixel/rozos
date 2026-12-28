@@ -30,8 +30,8 @@ header আছে /usr/include-এ, library /usr/lib/libc.a-তে।
                - [[pty]], [[signals]], [[rozui]] দেখুন
   `sys/socket.h` `netinet/in.h` `arpa/inet.h` `netdb.h` ([[sockets]])
   `libgen.h` `glob.h` `fnmatch.h` `ar.h`  (ধাপ 11, [[make]]-এর জন্য)
-  `system()` আর `popen()`: /bin/sh -c চালায়; popen এখনো একটা /tmp ফাইল
-               ব্যবহার করে (ধাপ 13 থেকে rozOS-এ pipe আছে); `sigaction()`
+  `system()` আর `popen()`: /bin/sh -c চালায়; popen আসল pipe দিয়ে
+               (ধাপ 41f; আগে একটা /tmp ফাইল); `sigaction()`
                signal()-এর মতো handler মনে রাখে
   `rozos.h`    rozOS-এর বাড়তি: rozos_now_ms(), rozos_kmon(), কাঁচা syscall
   ধাপ 16a:     POSIX আর C99-এর অনেক বেশি - তালিকা [[posix]]-এ
@@ -48,4 +48,4 @@ write()-এর মতো একটা ডাক কীভাবে কার্�
 একদিন musl rozlibc-র জায়গা নিতে পারে: rozOS ইচ্ছা করে Linux-এর system call নম্বর
 ব্যবহার করে, তাই musl-এর syscall স্তর প্রায় যেমন আছে তেমনই চলবে।
 ধাপ 16b-1 আসল signal handler যোগ করেছে ([[signals]]), 16b-2 থ্রেড ([[threads]])।
-#en-sha 9685e036ba22e37007383af32ec1c6e5038130580b4234f514dfb27e7c55595a
+#en-sha 12f5f6923d6d0c5590004b13df469a6341a359612dc10bec5c0cb98391521da6

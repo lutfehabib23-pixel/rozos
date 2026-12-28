@@ -427,7 +427,8 @@ int main(void)
 @summary Check whether a file exists (and may be used).
 @desc
 mode is F_OK (exists) or a mix of R_OK, W_OK, X_OK. In rozOS everything
-runs as root, so the check is "does it exist" for every mode.
+runs as root, so R_OK and W_OK only check that it exists; X_OK also needs
+an x bit (or a folder) - phase 41f (before that every file was "executable").
 @returns
 0 if allowed, -1 (errno ENOENT) if not.
 @see stat open
@@ -455,8 +456,8 @@ int main(void)
 @desc
 Relative paths ("notes.txt", "../src") start from the current directory.
 Each process has its own; a child started with fork inherits it, which is
-why "cd" must be built into the shell. fchdir is not supported in rozOS
-(ENOSYS); keep the path and use chdir instead.
+why "cd" must be built into the shell. fchdir goes to a folder opened with
+open() (phase 41f; it gave ENOSYS before).
 @returns
 getcwd: buf, or NULL if size is too small (ERANGE). chdir: 0 or -1.
 @see mkdir opendir
@@ -885,9 +886,12 @@ int main(void)
 @syntax int lockf(int fd, int cmd, off_t len); /* <unistd.h> */
 @summary Lock a file against other processes (accepted, no effect in rozOS).
 @desc
-rozOS does not keep file locks yet: both calls check that fd is open and
-succeed. Programs that use locks to protect a file still run correctly as
-long as only one copy runs at a time.
+Phase 41f: real locks. flock locks the whole file and belongs to the open
+file (it ends when the last copy of that fd is closed); lockf uses fcntl's
+locks (F_SETLK), which belong to the process and end when it closes any fd
+of that file. A second process waits, or with LOCK_NB / F_TLOCK gets -1
+(EWOULDBLOCK / EAGAIN). The two kinds do not block each other (as on
+Linux). Before 41f both calls did nothing and succeeded.
 @returns
 0, or -1 for a bad descriptor.
 @see fcntl open

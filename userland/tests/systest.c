@@ -17,6 +17,7 @@
 #include <sys/joystick.h>                /* ধাপ ৪০খ */
 #include <spawn.h>                       /* ধাপ ৪০গ */
 #include <sys/sysinfo.h>
+#include <sys/file.h>                        /* ধাপ ৪১ছ: flock */
 #include <sys/statvfs.h>
 #include <stdio.h>
 #include <rozgfx.h>
@@ -2915,6 +2916,226 @@ static void test_phase41e_bugs(void)
         close(l);
     }
     sigaction(SIGALRM, &old, NULL);
+}
+
+/* ---------- ধাপ ৪১চ/৪১ছ: libc আর কার্নেলের বাকি বাগ (প্রতিটা আগে ঘটত) ---------- */
+static int f41_pipe[2];
+static volatile int f41_stop;
+static void *f41_fgets(void *x) { char b[8]; FILE *f = fdopen(f41_pipe[0], "r"); (void)x; if (f) fgets(b, sizeof(b), f); return NULL; }
+static void *f41_malloc(void *x) { (void)x; while (!f41_stop) free(malloc(100)); return NULL; }
+static double f41_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static void f41_onalarm(int s) { (void)s; }
+
+/* সন্তানে fn চালানো; ৫ সেকেন্ডে না ফিরলে মেরে ফেলা। ফেরত: exit code, সিগন্যালে মরলে 128 + সিগন্যাল, আটকালে -1 */
+static int f41_child(void (*fn)(void))
+{
+    pid_t c = fork();
+    int st, k;
+    if (c == 0) { alarm(5); fn(); _exit(0); }
+    if (c < 0) return -2;
+    for (k = 0; k < 600; k++) {
+        if (waitpid(c, &st, WNOHANG) == c) return WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
+        usleep(10000);
+    }
+    kill(c, SIGKILL);
+    waitpid(c, &st, 0);
+    return -1;
+}
+static void f41_stdio(void) { pthread_t t; pipe(f41_pipe); pthread_create(&t, NULL, f41_fgets, NULL); usleep(200000); printf("%s", ""); fflush(stdout); fprintf(stderr, "%s", ""); _exit(0); }
+static void f41_forkm(void)
+{
+    pthread_t t[3];
+    int i, bad = 0;
+    for (i = 0; i < 3; i++) pthread_create(&t[i], NULL, f41_malloc, NULL);
+    for (i = 0; i < 40; i++) {
+        pid_t c = fork();
+        int st, k;
+        if (c == 0) { free(malloc(50)); _exit(0); }
+        for (k = 0; k < 200 && waitpid(c, &st, WNOHANG) != c; k++) usleep(5000);
+        if (k == 200) { bad++; kill(c, SIGKILL); waitpid(c, &st, 0); }
+    }
+    f41_stop = 1;
+    _exit(bad ? 1 : 0);
+}
+static void f41_setvbuf(void) { setvbuf(stderr, NULL, _IOLBF, 0); fprintf(stderr, "%s", ""); }
+static void f41_env(void) { setenv("E41", "1", 1); clearenv(); setenv("E41B", "2", 1); _exit(getenv("E41B") && !strcmp(getenv("E41B"), "2") ? 0 : 1); }
+static void f41_none(void) { volatile char *q = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); q[0] = 7; mprotect((void *)q, 4096, PROT_NONE); _exit(q[0] == 7 ? 3 : 4); }
+static void f41_none2(void) { volatile char *q = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); _exit(q[0] == 0 ? 3 : 4); }
+
+static int f41_dir_drain(const char *dir, int n)   /* n টা ফাইল, পড়তে পড়তে মোছা; ফেরত: কয়টা রয়ে গেল */
+{
+    char path[128];
+    DIR *d;
+    struct dirent *e;
+    int i, left = 0;
+    mkdir(dir, 0755);
+    for (i = 0; i < n; i++) { snprintf(path, sizeof(path), "%s/f%04d", dir, i); close(open(path, O_CREAT | O_WRONLY, 0644)); }
+    if (!(d = opendir(dir))) return n;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        unlink(path);
+    }
+    closedir(d);
+    if ((d = opendir(dir)) != NULL) {
+        while ((e = readdir(d)) != NULL) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            unlink(path);
+            left++;
+        }
+        closedir(d);
+    }
+    rmdir(dir);
+    return left;
+}
+
+static void test_phase41f_more(void)
+{
+    struct sigaction sa, old;
+    char *argv[102], **v;
+    int i, r, fd;
+    double t;
+    long lv;
+
+    /* libc */
+    check(f41_child(f41_stdio) == 0, "stdio: printf works while another thread waits in fgets (it used to hang)");
+    check(f41_child(f41_forkm) == 0, "fork: children of a program with threads calling malloc do not hang");
+    check(f41_child(f41_setvbuf) == 0, "setvbuf(stderr, _IOLBF) then fprintf(stderr) does not crash");
+    check(f41_child(f41_env) == 0, "clearenv() then setenv() works (it crashed)");
+    errno = 0;
+    lv = strtol("-99999999999999999999", NULL, 10);
+    check(lv == LONG_MIN && errno == ERANGE, "strtol: a huge negative number gives LONG_MIN and ERANGE (it gave -1)");
+    v = malloc(40000 * sizeof(*v));
+    if (v) {
+        for (i = 0; i < 40000; i++) v[i] = malloc(48);
+        t = f41_now();
+        for (i = 0; i < 40000; i += 2) free(v[i]);
+        t = f41_now() - t;
+        for (i = 1; i < 40000; i += 2) free(v[i]);
+        free(v);
+        check(t < 0.3, "malloc: freeing every second one of 40000 blocks is fast (it took over a second)");
+    }
+    {
+        FILE *fs[100];
+        int k;
+        for (k = 0; k < 100; k++) if (!(fs[k] = fopen("/etc/hosts", "r"))) break;
+        check(k == 100, "stdio: 100 FILEs open at once (it stopped at 29)");
+        while (k-- > 0) fclose(fs[k]);
+    }
+    {
+        char b[16] = "";
+        FILE *f;
+        t = f41_now();
+        f = popen("echo one; sleep 2; echo two", "r");
+        r = f && fgets(b, sizeof(b), f) && !strcmp(b, "one\n") && f41_now() - t < 1.5;
+        if (f) pclose(f);
+        check(r, "popen: the first line arrives before the command ends (it waited for the end)");
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = f41_onalarm;
+    sigaction(SIGALRM, &sa, &old);
+    alarm(1);
+    r = (int)sleep(3);
+    sigaction(SIGALRM, &old, NULL);
+    check(r == 2, "sleep: woken by a signal it returns the seconds left (it returned 0)");
+    check(access("/etc/hosts", X_OK) < 0 && access("/bin/ls", X_OK) == 0, "access(X_OK): a file without x bits is not executable");
+    {
+        struct sysinfo si;
+        sysinfo(&si);
+        lv = (long)((unsigned long long)si.totalram * (si.mem_unit ? si.mem_unit : 1) / 4096);
+        check(sysconf(_SC_PHYS_PAGES) == lv, "sysconf(_SC_PHYS_PAGES) is the real memory (it was always 512 MB)");
+    }
+
+    /* কার্নেল */
+    {
+        clock_t c0 = clock();
+        usleep(500000);
+        check((clock() - c0) * 1000 / CLOCKS_PER_SEC < 200, "clock(): sleeping does not count as CPU time");
+    }
+    for (i = 0; i < 100; i++) argv[i] = "x";
+    argv[0] = "/bin/echo";
+    argv[100] = NULL;
+    {
+        char out[512];
+        int st;
+        r = run_capture(argv, out, sizeof(out), &st);
+        check(r >= 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0, "exec: 100 arguments (it allowed 63)");
+    }
+    {
+        struct sysinfo a, b;
+        sysinfo(&a);
+        for (i = 0; i < 3000; i++) {
+            char *q = mmap(NULL, 2 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (q == MAP_FAILED) break;
+            q[0] = 1;
+            munmap(q, 2 << 20);
+        }
+        sysinfo(&b);
+        check((long long)a.freeram - (long long)b.freeram < (4LL << 20), "munmap: page tables are given back (3000 x 2 MiB used to lose 12 MiB)");
+    }
+    r = f41_child(f41_none);
+    check(r == 128 + SIGSEGV, "mprotect(PROT_NONE): reading the page gives SIGSEGV (it could be read)");
+    r = f41_child(f41_none2);
+    check(r == 128 + SIGSEGV, "mmap(PROT_NONE): reading a fresh page gives SIGSEGV");
+    check(f41_dir_drain("/tmp/e41dir", 300) == 0 && f41_dir_drain("/home/.st-e41dir", 300) == 0,
+          "readdir: deleting files while reading a folder misses none (tmpfs and ext2; half used to stay)");
+    fd = open("/tmp/e41lk", O_CREAT | O_RDWR, 0644);
+    if (fd >= 0) {
+        pid_t c;
+        int st;
+        struct flock fl;
+        flock(fd, LOCK_EX);
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fcntl(fd, F_SETLK, &fl);
+        c = fork();
+        if (c == 0) {
+            int g = open("/tmp/e41lk", O_RDWR), bad = 0;
+            struct flock f2;
+            memset(&f2, 0, sizeof(f2));
+            f2.l_type = F_WRLCK;
+            if (flock(g, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK) bad |= 1;
+            if (fcntl(g, F_SETLK, &f2) == 0 || errno != EAGAIN) bad |= 2;
+            if (fcntl(g, F_GETLK, &f2) < 0 || f2.l_type != F_WRLCK || f2.l_pid != getppid()) bad |= 4;
+            _exit(bad);
+        }
+        waitpid(c, &st, 0);
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "locks: flock and fcntl locks stop another process (both used to get them)");
+        close(fd);
+        fd = open("/tmp/e41lk", O_RDWR);
+        c = fork();
+        if (c == 0) {
+            struct flock f2;
+            memset(&f2, 0, sizeof(f2));
+            f2.l_type = F_WRLCK;
+            _exit(fcntl(fd, F_SETLK, &f2) == 0 ? 0 : 1);
+        }
+        waitpid(c, &st, 0);
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "locks: closing the file gives the lock back");
+        close(fd);
+        unlink("/tmp/e41lk");
+    }
+    {
+        struct timespec ts[2] = { { 1000, 0 }, { 1000, 0 } };
+        struct stat s1, s2;
+        close(open("/tmp/e41t", O_CREAT | O_WRONLY, 0644));
+        close(open("/home/.st-e41t", O_CREAT | O_WRONLY, 0644));
+        r = utimensat(AT_FDCWD, "/tmp/e41t", ts, 0) == 0 && utimensat(AT_FDCWD, "/home/.st-e41t", ts, 0) == 0 &&
+            stat("/tmp/e41t", &s1) == 0 && stat("/home/.st-e41t", &s2) == 0 && s1.st_mtime == 1000 && s2.st_mtime == 1000;
+        check(r, "utimensat: a file's date can be set (tmpfs and ext2; it failed with ENOSYS)");
+        unlink("/tmp/e41t");
+        unlink("/home/.st-e41t");
+    }
+    {
+        char cwd[256] = "", keep[256] = "";
+        int d = open("/tmp", O_RDONLY);
+        getcwd(keep, sizeof(keep));
+        r = d >= 0 && fchdir(d) == 0 && getcwd(cwd, sizeof(cwd)) && !strcmp(cwd, "/tmp");
+        if (keep[0]) chdir(keep);
+        if (d >= 0) close(d);
+        check(r, "fchdir: changes to an open folder (it failed with ENOSYS)");
+    }
 }
 
 /* ধাপ ৪১ঘ: Modern-এর Start-এ rozOS-এর লোগো (চার খোপ নয়) আর ডিফল্ট ওয়ালপেপার */
@@ -6130,6 +6351,7 @@ static void test_phase38s(void)
     test_phase41a_updbar();                      /* ধাপ ৪১ক: উপরের বারে আপডেট */
     test_phase41d_look();                        /* ধাপ ৪১ঘ: Start-এর লোগো, ওয়ালপেপার */
     test_phase41e_bugs();                        /* ধাপ ৪১ঙ: প্যানিক, ডেটা হারানো, আটকে থাকা */
+    test_phase41f_more();                        /* ধাপ ৪১চ/৪১ছ: libc আর কার্নেলের বাকি বাগ */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

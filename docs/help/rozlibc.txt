@@ -30,8 +30,8 @@ Headers are in /usr/include, the library in /usr/lib/libc.a.
                - see [[pty]], [[signals]], [[rozui]]
   `sys/socket.h` `netinet/in.h` `arpa/inet.h` `netdb.h` ([[sockets]])
   `libgen.h` `glob.h` `fnmatch.h` `ar.h`  (phase 11, for [[make]])
-  `system()` and `popen()`: run /bin/sh -c; popen still uses a /tmp
-               file (rozOS has pipes since phase 13); `sigaction()` records
+  `system()` and `popen()`: run /bin/sh -c; popen through a real pipe
+               (phase 41f; before that a /tmp file); `sigaction()` records
                the handler like signal()
   `rozos.h`    rozOS extras: rozos_now_ms(), rozos_kmon(), raw syscalls
   phase 16a:   much more of POSIX and C99 - see [[posix]] for the list

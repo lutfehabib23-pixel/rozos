@@ -33,6 +33,11 @@ struct _rozlibc_file {
     void *cookie;
     cookie_io_functions_t io;
     int iscookie;
+    /* ধাপ ৪১চ: প্রতিটা FILE-এর নিজের lock (আগে সব FILE-এর একটা — এক থ্রেড fgets()-এ বসে থাকলে বাকি সবার printf থামত);
+     * আর ৩২টার পরের FILE malloc দিয়ে, heap_files তালিকায় (আগে ২৯টা fopen-এর পরে EMFILE) */
+    struct __roz_rlock lock;
+    struct _rozlibc_file *next;
+    int heap;
 };
 
 /* fd বা cookie — নিচের তলার চারটে কাজ */
@@ -63,9 +68,9 @@ static char stdin_buf[BUFSIZ], stdout_buf[BUFSIZ];
 /* stdin/stdout/stderr শুরু থেকেই তৈরি (স্ট্যাটিক) — যাতে `tcc -run`-এর মতো
  * __libc_start ছাড়া চালানো প্রোগ্রামেও কাজ করে। ক্রম: fd flags mode buf size ... */
 static struct _rozlibc_file files[FOPEN_MAX] = {
-    { 0, F_READ,  _IOLBF, stdin_buf,  BUFSIZ, 0, 0, 0, -1, 1, NULL, { NULL, NULL, NULL, NULL }, 0 },
-    { 1, F_WRITE, _IOLBF, stdout_buf, BUFSIZ, 0, 0, 0, -1, 1, NULL, { NULL, NULL, NULL, NULL }, 0 },
-    { 2, F_WRITE, _IONBF, NULL,       0,      0, 0, 0, -1, 1, NULL, { NULL, NULL, NULL, NULL }, 0 },
+    { 0, F_READ,  _IOLBF, stdin_buf,  BUFSIZ, 0, 0, 0, -1, 1, NULL, { NULL, NULL, NULL, NULL }, 0, { 0, 0, 0 }, NULL, 0 },
+    { 1, F_WRITE, _IOLBF, stdout_buf, BUFSIZ, 0, 0, 0, -1, 1, NULL, { NULL, NULL, NULL, NULL }, 0, { 0, 0, 0 }, NULL, 0 },
+    { 2, F_WRITE, _IONBF, NULL,       0,      0, 0, 0, -1, 1, NULL, { NULL, NULL, NULL, NULL }, 0, { 0, 0, 0 }, NULL, 0 },
 };
 
 FILE *stdin  = &files[0];
@@ -114,15 +119,33 @@ static int flush_write(FILE *f)
     return 0;
 }
 
+static struct _rozlibc_file *heap_files;      /* ধাপ ৪১চ: FOPEN_MAX-এর পরের FILE */
+extern struct __roz_rlock __roz_stdio_lock;      /* ধাপ ৪১চ: এখন শুধু FILE-এর তালিকা (খোঁজা, দখল, ছাড়া, সব ফ্লাশ) */
+
+/* fflush(NULL): শুধু যেটায় লেখা জমা আছে সেটার lock নেওয়া — অন্য থ্রেড stdin-এর fgets()-এ বসে থাকলেও আটকায় না */
+static int flush_one_locked(FILE *f)
+{
+    int r = 0;
+    if (!f->used || !f->wlen) return 0;
+    __roz_rlock_lock(&f->lock);
+    if (f->used && f->wlen && flush_write(f) < 0) r = EOF;
+    __roz_rlock_unlock(&f->lock);
+    return r;
+}
+
+static int fflush_all(void)
+{
+    struct _rozlibc_file *h;
+    int i, r = 0;
+    __roz_rlock_lock(&__roz_stdio_lock);
+    for (i = 0; i < FOPEN_MAX; i++) if (flush_one_locked(&files[i]) < 0) r = EOF;
+    for (h = heap_files; h; h = h->next) if (flush_one_locked(h) < 0) r = EOF;
+    __roz_rlock_unlock(&__roz_stdio_lock);
+    return r;
+}
+
 static int fflush_nolock(FILE *f)
 {
-    int i, r = 0;
-    if (!f) {
-        for (i = 0; i < FOPEN_MAX; i++) {
-            if (files[i].used && files[i].wlen && flush_write(&files[i]) < 0) r = EOF;
-        }
-        return r;
-    }
     if (f->wlen) return flush_write(f);
     if (f->rlen > f->rpos) {
         /* পড়া বাফারের বাকিটা ফেলে দিয়ে অবস্থান মেলানো */
@@ -153,15 +176,23 @@ static int parse_mode(const char *mode, int *oflags)
 
 /* ধাপ ৪০ঞ: খালি FILE খোঁজা আর দখল এখন __roz_stdio_lock-এর ভেতরে, used = 1 malloc-এর আগেই। আগে দুই থ্রেড
  * একসাথে fopen করলে একই FILE পেতে পারত (getaddrinfo-র /etc/hosts — মাঝে মাঝে "নাম পাওয়া যায়নি")। */
-extern struct __roz_rlock __roz_stdio_lock;
-
 static FILE *alloc_file_nolock(int fd, int oflags)
 {
     int i;
-    for (i = 3; i < FOPEN_MAX; i++) {
-        if (!files[i].used) {
-            FILE *f = &files[i];
+    for (i = 3; i <= FOPEN_MAX; i++) {
+        FILE *f = NULL;
+        if (i < FOPEN_MAX) {
+            if (files[i].used) continue;
+            f = &files[i];
             memset(f, 0, sizeof(*f));
+        } else {                                 /* ধাপ ৪১চ: স্থির ঘর ভরা — malloc দিয়ে নতুন, তালিকার শুরুতে */
+            f = (FILE *)calloc(1, sizeof(*f));
+            if (!f) { errno = ENOMEM; return NULL; }
+            f->heap = 1;
+            f->next = heap_files;
+            heap_files = f;
+        }
+        {
             f->used = 1;                         /* ধাপ ৪০ঞ: আগে দখল, তারপর malloc */
             f->buf = (char *)malloc(BUFSIZ);
             if (!f->buf) { f->used = 0; errno = ENOMEM; return NULL; }
@@ -237,6 +268,18 @@ static int fclose_nolock(FILE *f)
     return r;
 }
 
+/* ধাপ ৪১চ: malloc করা FILE তালিকা থেকে খুলে মুক্ত (fclose-এর শেষে, তার lock ছাড়ার পরে) */
+static void free_heap_file(FILE *f)
+{
+    struct _rozlibc_file **pp;
+    __roz_rlock_lock(&__roz_stdio_lock);
+    for (pp = &heap_files; *pp; pp = &(*pp)->next) {
+        if (*pp == f) { *pp = f->next; break; }
+    }
+    __roz_rlock_unlock(&__roz_stdio_lock);
+    free(f);
+}
+
 int fileno(FILE *f) { return f->fd; }
 int feof(FILE *f) { return (f->flags & F_EOF) != 0; }
 int ferror(FILE *f) { return (f->flags & F_ERR) != 0; }
@@ -250,6 +293,15 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size)
         f->flags &= ~F_OWNBUF;
         f->buf = buf;
         f->size = size;
+    } else if (mode != _IONBF && !f->buf) {
+        /* ধাপ ৪১চ: stderr-এর মতো buffer-হীন FILE-এ _IOLBF/_IOFBF — আগে buffer ছাড়াই লেখা হতো NULL ঠিকানায় (ক্র্যাশ);
+         * এখন নিজের buffer, না পেলে আগের মতো buffer ছাড়া */
+        size_t n = size ? size : BUFSIZ;
+        char *nb = (char *)malloc(n);
+        if (!nb) return 0;
+        f->buf = nb;
+        f->size = n;
+        f->flags |= F_OWNBUF;
     }
     f->mode = mode;
     return 0;
@@ -717,11 +769,11 @@ int fseeko(FILE *f, off_t off, int whence) { return fseek(f, (long)off, whence);
 off_t ftello(FILE *f) { return (off_t)ftell(f); }
 void setlinebuf(FILE *f) { setvbuf(f, NULL, _IOLBF, 0); }
 
-/* ---------- লক (থ্রেড ধাপ ১৬খ-তে; এখন কিছু করার নেই) ---------- */
+/* ---------- লক — ধাপ ৪১চ: প্রতিটা FILE-এর নিজের (আগে কিছুই করত না) ---------- */
 
-void flockfile(FILE *f) { (void)f; }
-void funlockfile(FILE *f) { (void)f; }
-int ftrylockfile(FILE *f) { (void)f; return 0; }
+void flockfile(FILE *f) { __roz_rlock_lock(&f->lock); }
+void funlockfile(FILE *f) { __roz_rlock_unlock(&f->lock); }
+int ftrylockfile(FILE *f) { __roz_rlock_lock(&f->lock); return 0; }   /* rozlibc-র lock-এ চেষ্টা-মাত্র নেই: অপেক্ষা করে নেয় */
 int getc_unlocked(FILE *f) { return fgetc(f); }
 int getchar_unlocked(void) { return fgetc(stdin); }
 int putc_unlocked(int c, FILE *f) { return fputc(c, f); }
@@ -739,95 +791,110 @@ int fileno_unlocked(FILE *f) { return fileno(f); }
 
 /* ---------- ধাপ ১৬খ-২: থ্রেড থাকলে stdio-তে একসাথে একজন (একটা পুনঃপ্রবেশযোগ্য lock) ---------- */
 
-struct __roz_rlock __roz_stdio_lock;
+struct __roz_rlock __roz_stdio_lock;              /* ধাপ ৪১চ: এখন শুধু FILE-এর তালিকা; নিচের সবাই নিজের FILE-এর lock নেয় */
 
 size_t fwrite(const void *data, size_t size, size_t n, FILE *f)
 {
     size_t r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = fwrite_nolock(data, size, n, f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
 int fgetc(FILE *f)
 {
     int r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = fgetc_nolock(f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
 int ungetc(int c, FILE *f)
 {
     int r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = ungetc_nolock(c, f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
 size_t fread(void *data, size_t size, size_t n, FILE *f)
 {
     size_t r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = fread_nolock(data, size, n, f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
 int fflush(FILE *f)
 {
     int r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    if (!f) return fflush_all();                 /* ধাপ ৪১চ */
+    __roz_rlock_lock(&f->lock);
     r = fflush_nolock(f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
 int fseek(FILE *f, long off, int whence)
 {
     int r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = fseek_nolock(f, off, whence);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
 long ftell(FILE *f)
 {
     long r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = ftell_nolock(f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
 int fclose(FILE *f)
 {
     int r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = fclose_nolock(f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
+    if (f->heap) free_heap_file(f);              /* ধাপ ৪১চ */
     return r;
 }
 
 char * fgets(char *buf, int size, FILE *f)
 {
     char * r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = fgets_nolock(buf, size, f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
 ssize_t getdelim(char **line, size_t *cap, int delim, FILE *f)
 {
     ssize_t r;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    __roz_rlock_lock(&f->lock);
     r = getdelim_nolock(line, cap, delim, f);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    __roz_rlock_unlock(&f->lock);
     return r;
 }
 
+
+/* ধাপ ৪১চ: fork — আগে FILE-তালিকা (তারপর malloc.c-র heap, ক্রম stdio → heap: fopen তালিকা ধরে malloc ডাকে)। সন্তানে সব
+ * lock শূন্য: অন্য থ্রেড fork-এর মুহূর্তে কোনো FILE ধরে থাকলে সন্তানে আর কেউ ছাড়ত না (printf চিরকাল আটকাত) */
+void __roz_stdio_fork(int phase)
+{
+    struct _rozlibc_file *h;
+    int i;
+    if (phase == 0) { __roz_rlock_lock(&__roz_stdio_lock); return; }
+    if (phase == 1) { __roz_rlock_unlock(&__roz_stdio_lock); return; }
+    memset(&__roz_stdio_lock, 0, sizeof(__roz_stdio_lock));
+    for (i = 0; i < FOPEN_MAX; i++) memset(&files[i].lock, 0, sizeof(files[i].lock));
+    for (h = heap_files; h; h = h->next) memset(&h->lock, 0, sizeof(h->lock));
+}

@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <rozos/syscall.h>
 #include <rozos/proc.h>
+#include <rozos/clock.h>                     /* ধাপ ৪১ছ: utimensat-এর "এখন" */
 #include <rozos/vfs.h>
 #include <rozos/module.h>
 #include <rozos/usb.h>
@@ -399,13 +400,22 @@ static int64_t sys_fcntl(struct interrupt_frame *f, uint64_t fd, uint64_t cmd, u
         return fl;
     case K_F_SETFL:
         return vfs_fd_setfl((int)fd, (int)arg);     /* ধাপ ৩৬ঢ: আগে O_NONBLOCK/O_APPEND বদল উপেক্ষা হতো */
-    case K_F_GETLK: {
-        int16_t unlck = 2;                          /* F_UNLCK: কেউ লক ধরে নেই */
-        return arg ? copy_to_user((void *)(uintptr_t)arg, &unlck, sizeof(unlck)) : -EFAULT;
-    }
+    case K_F_GETLK:
     case K_F_SETLK:
-    case K_F_SETLKW:
-        return 0;
+    case K_F_SETLKW: {
+        /* ধাপ ৪১ছ: সত্যিকারের lock (আগে F_SETLK সবসময় ০, F_GETLK সবসময় "কেউ নেই") — Linux-এর struct flock (৩২ বাইট) */
+        struct { int16_t type, whence; int32_t pad; int64_t start, len; int32_t pid, pad2; } kl;
+        struct vfs_flock_req rq;
+        int r;
+        if (!arg || copy_from_user(&kl, (const void *)(uintptr_t)arg, sizeof(kl)) < 0) return -EFAULT;
+        rq.type = kl.type; rq.whence = kl.whence; rq.start = kl.start; rq.len = kl.len; rq.pid = 0;
+        r = vfs_posix_lock((int)fd, (int)cmd, &rq);
+        if (r == 0 && cmd == K_F_GETLK) {
+            kl.type = (int16_t)rq.type; kl.whence = (int16_t)rq.whence; kl.start = rq.start; kl.len = rq.len; kl.pid = rq.pid;
+            if (copy_to_user((void *)(uintptr_t)arg, &kl, sizeof(kl)) < 0) return -EFAULT;
+        }
+        return r;
+    }
     case K_F_ADD_SEALS:
     case K_F_GET_SEALS: {                           /* ধাপ ৪০জ */
         struct vnode *vn = vfs_fd_vnode((int)fd);
@@ -1265,6 +1275,14 @@ static int64_t sys_fstat(struct interrupt_frame *f, uint64_t fd, uint64_t ust, u
 }
 
 /* struct linux_dirent64 { u64 ino; s64 off; u16 reclen; u8 type; char name[]; } */
+/* ধাপ ৪১ছ: flock(fd, LOCK_SH/EX/UN [| LOCK_NB]) — আগে libc কিছু না করে ০ দিত */
+static int64_t sys_flock(struct interrupt_frame *f, uint64_t fd, uint64_t op, uint64_t a3,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    return vfs_flock((int)fd, (int)op);
+}
+
 static int64_t sys_getdents64(struct interrupt_frame *f, uint64_t fd, uint64_t ubuf, uint64_t len,
                               uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -1346,17 +1364,12 @@ static void normalize_path(const char *in, char *out, size_t size)
     }
 }
 
-static int64_t sys_chdir(struct interrupt_frame *f, uint64_t upath, uint64_t a2, uint64_t a3,
-                         uint64_t a4, uint64_t a5, uint64_t a6)
+/* ধাপ ৪১ছ: chdir-এর ভেতরটা আলাদা — fchdir-ও এটা ব্যবহার করে */
+static int64_t chdir_path(const char *path)
 {
-    char path[VFS_PATH_MAX];
     struct vfs_stat st;
     struct process *p = proc_current();
-    int err = user_path(upath, path);
-    (void)f; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    if (err < 0) {
-        return err;
-    }
+    int err;
     err = vfs_stat(path, &st);
     if (err < 0) {
         return err;
@@ -1374,6 +1387,53 @@ static int64_t sys_chdir(struct interrupt_frame *f, uint64_t upath, uint64_t a2,
         spin_unlock_irqrestore(&p->cwd_lock, fl);
     }
     return 0;
+}
+
+static int64_t sys_chdir(struct interrupt_frame *f, uint64_t upath, uint64_t a2, uint64_t a3,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char path[VFS_PATH_MAX];
+    int err = user_path(upath, path);
+    (void)f; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (err < 0) {
+        return err;
+    }
+    return chdir_path(path);
+}
+
+/* ধাপ ৪১ছ: fchdir — খোলা ফোল্ডারের fd (আগে libc-তে ENOSYS) */
+static int64_t sys_fchdir(struct interrupt_frame *f, uint64_t fd, uint64_t a2, uint64_t a3,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char path[VFS_PATH_MAX];
+    int err = vfs_fd_dirpath((int)fd, path, sizeof(path));
+    (void)f; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    return err < 0 ? err : chdir_path(path);
+}
+
+/* ধাপ ৪১ছ: utimensat(dirfd, path, times[2], flags) — path NULL হলে dirfd-এর ফাইল (futimens)। আগে ছিলই না (libc ENOSYS):
+ * touch আর tar তারিখ বসাতে পারত না */
+#define UTIME_NOW_X  ((1L << 30) - 1)
+#define UTIME_OMIT_X ((1L << 30) - 2)
+static int64_t sys_utimensat(struct interrupt_frame *f, uint64_t dirfd, uint64_t upath, uint64_t utimes,
+                             uint64_t flags, uint64_t a5, uint64_t a6)
+{
+    char path[VFS_PATH_MAX], first = 0;
+    int64_t t[2][2], now = (int64_t)clock_unix_time(), at = now, mt = now;
+    int err;
+    (void)f; (void)flags; (void)a5; (void)a6;
+    if (utimes) {
+        if (copy_from_user(t, (const void *)(uintptr_t)utimes, sizeof(t)) < 0) return -EFAULT;
+        at = t[0][1] == UTIME_OMIT_X ? VFS_TIME_OMIT : t[0][1] == UTIME_NOW_X ? now : t[0][0];
+        mt = t[1][1] == UTIME_OMIT_X ? VFS_TIME_OMIT : t[1][1] == UTIME_NOW_X ? now : t[1][0];
+        if ((at < 0 && at != VFS_TIME_OMIT) || (mt < 0 && mt != VFS_TIME_OMIT)) return -EINVAL;
+    }
+    if (!upath) return vfs_utimes(NULL, (int)dirfd, at, mt);
+    if (copy_from_user(&first, (const void *)(uintptr_t)upath, 1) < 0) return -EFAULT;
+    if (first != '/' && (int)dirfd != AT_FDCWD_X) return -EINVAL;   /* dirfd-এর সাপেক্ষে পথ এখনো নেই (statx-এর মতো) */
+    err = user_path(upath, path);
+    if (err < 0) return err;
+    return vfs_utimes(path, -1, at, mt);
 }
 
 static int64_t sys_getcwd(struct interrupt_frame *f, uint64_t ubuf, uint64_t size, uint64_t a3,
@@ -1642,6 +1702,9 @@ void sys_fs_register(void)
     syscall_register(SYS_pwrite64, sys_pwrite64, "pwrite64");
     syscall_register(SYS_select, sys_select, "select");
     syscall_register(SYS_fcntl, sys_fcntl, "fcntl");
+    syscall_register(73, sys_flock, "flock");                    /* ধাপ ৪১ছ */
+    syscall_register(81, sys_fchdir, "fchdir");                  /* ধাপ ৪১ছ */
+    syscall_register(280, sys_utimensat, "utimensat");           /* ধাপ ৪১ছ */
     syscall_register(SYS_fsync, sys_fsync, "fsync");
     syscall_register(SYS_fdatasync, sys_fsync, "fdatasync");
     syscall_register(SYS_eventfd, sys_eventfd, "eventfd");            /* ধাপ ৪০জ */

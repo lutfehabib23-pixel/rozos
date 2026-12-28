@@ -35,8 +35,8 @@
 #define ASLR_BRK_PAGES      8192ULL
 
 /* execve: আর্গুমেন্টের সীমা */
-#define PROC_ARG_MAX        64
-#define PROC_ARGS_BYTES     (32 * 1024)
+#define PROC_ARG_MAX        8192    /* ধাপ ৪১ছ: আগে ৬৪ (১০০টা argument-এ E2BIG — বড় make/ld/ar আটকাত); আসল সীমা মোট মাপ */
+#define PROC_ARGS_BYTES     (256 * 1024)   /* ধাপ ৪১ছ: আগে ৩২ KiB — argv আর envp মিলিয়ে */
 
 /* signal নম্বর (Linux-এর একই) — এখন শুধু প্রসেস শেষ করার কারণ হিসেবে */
 #define SIGILL   4

@@ -332,11 +332,12 @@ int main(void)
 @summary Set a file's access and change times.
 @desc
 t[0] is the access time, t[1] the change time; NULL means "now" (what
-the touch command does). The rozOS kernel cannot set file times yet, so
-all four give -1 with errno ENOSYS. A program that only touches a file can
-ignore that error (opening with O_CREAT makes the file if needed).
+the touch command does). Each t[i].tv_nsec can be UTIME_NOW or UTIME_OMIT.
+A relative path needs dirfd = AT_FDCWD. Phase 41f: ext2 keeps the times on
+the disk; FAT and exFAT only until the disk is unmounted (before 41f all four
+gave ENOSYS).
 @returns
-0, or -1 (ENOSYS in rozOS).
+0, or -1 (errno EBADF, ENOENT, EROFS, EINVAL).
 @see stat time
 @example
 #include <stdio.h>

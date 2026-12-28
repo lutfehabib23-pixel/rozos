@@ -40,6 +40,9 @@
 /* ধাপ ৪০জ: ভাগ করা পেজ, যেটা mprotect দিয়েও লেখা-যোগ্য করা যাবে না (শুধু-পড়া fd থেকে ম্যাপ, বা F_SEAL_WRITE
  * দেওয়া memfd)। PTE-র সফটওয়্যার বিট 52; fork-এ সন্তানও পায়। */
 #define VMM_NOWR     0x100
+/* ধাপ ৪১ছ: PROT_NONE — পেজ থাকে (ফ্রেম, fork, munmap আগের মতো), কিন্তু PTE-তে USER বিট নেই আর সফটওয়্যার বিট ৫৩;
+ * ইউজারের যেকোনো ছোঁয়ায় fault → SIGSEGV। আগে PROT_NONE-এর পরেও পড়া যেত */
+#define VMM_NONE     0x200
 
 struct vmm_space {
     uint64_t pml4_phys;

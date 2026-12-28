@@ -259,7 +259,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.41.4-phase41e", "phase41e", "x86_64", "(none)"
+        "rozOS", "rozos", "0.41.5-phase41f", "phase41f", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -309,6 +309,10 @@ static int64_t sys_arch_prctl(struct interrupt_frame *f, uint64_t code, uint64_t
     return -EINVAL;
 }
 
+/* ধাপ ৪১ছ: CLOCK_PROCESS_CPUTIME_ID (2) আর CLOCK_THREAD_CPUTIME_ID (3) — আসল CPU সময় (thread->cpu_ticks)। আগে ছিল না,
+ * তাই libc-র clock() ঘুমের সময়ও গুনত (১ সেকেন্ড ঘুমালে ১০০০ ms) */
+static void add_cpu_ticks(struct thread *t, void *arg) { *(uint64_t *)arg += t->cpu_ticks; }
+
 static int64_t sys_clock_gettime(struct interrupt_frame *f, uint64_t clk, uint64_t uts, uint64_t a3,
                                  uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -318,6 +322,17 @@ static int64_t sys_clock_gettime(struct interrupt_frame *f, uint64_t clk, uint64
 
     /* ধাপ ৪১ঙ: Linux-এর বাকি ঘড়ি — REALTIME_COARSE (5), REALTIME_ALARM (8) = REALTIME; MONOTONIC_RAW (4),
      * MONOTONIC_COARSE (6), BOOTTIME (7), BOOTTIME_ALARM (9) = MONOTONIC (rozOS-এ ঘুম নেই, তাই BOOTTIME একই) */
+    if (clk == 2 || clk == 3) {
+        uint64_t ticks = 0, hz = timer_frequency();
+        struct process *p = proc_current();
+        if (clk == 3 || !p) ticks = sched_current() ? sched_current()->cpu_ticks : 0;
+        else sched_for_each_proc_thread(p, add_cpu_ticks, &ticks);
+        if (!hz) hz = 1000;
+        ns = ticks * (1000000000ULL / hz);
+        ts.tv_sec = (int64_t)(ns / 1000000000ULL);
+        ts.tv_nsec = (int64_t)(ns % 1000000000ULL);
+        return copy_to_user((void *)(uintptr_t)uts, &ts, sizeof(ts));
+    }
     if (clk == 5 || clk == 8) clk = CLOCK_REALTIME;
     else if (clk == 4 || clk == 6 || clk == 7 || clk == 9) clk = CLOCK_MONOTONIC;
     if (clk == CLOCK_REALTIME) {

@@ -859,6 +859,55 @@ static int ext2_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
     return res;                                         /* 1 = পাওয়া গেছে, 0 = শেষ, <0 = ত্রুটি */
 }
 
+/* ধাপ ৪১ছ: অবস্থান = ফোল্ডারের ভেতরের বাইট। মোছা এন্ট্রি আগেরটার rec_len-এ ঢুকে যায় (তার বাইট থেকে যায়), তাই প্রতিবার
+ * ব্লকের শুরু থেকে আসল সীমানা ধরে হাঁটা, আর *pos বা তার পরের প্রথম জীবিত এন্ট্রি নেওয়া */
+static int ext2_readdir_pos(struct vnode *dir, uint64_t *pos, struct vfs_dirent *out)
+{
+    struct ext2_vnode *ev = EV(dir);
+    struct ext2_fs *fs = ev->fs;
+    uint32_t bs = fs->block_size, nblocks = (uint32_t)((dir->size + bs - 1) / bs), b;
+    uint8_t *buf = (uint8_t *)kmalloc(bs);
+    int r = 0;
+
+    if (!buf) return -ENOMEM;
+    for (b = (uint32_t)(*pos / bs); b < nblocks && r == 0; b++) {
+        uint32_t pblk = get_block(ev, b, 0), q = 0, from = (b == *pos / bs) ? (uint32_t)(*pos % bs) : 0;
+        if (!pblk || read_block(fs, pblk, buf) < 0) continue;
+        while (q + 8 <= bs) {
+            struct ext2_dirent *e = (struct ext2_dirent *)(buf + q);
+            if (e->rec_len < 8 || q + e->rec_len > bs) break;                  /* নষ্ট এন্ট্রি */
+            if (e->inode && 8u + e->name_len > e->rec_len) break;
+            if (q >= from && e->inode) {
+                struct readdir_ctx rc;
+                rc.want = 0;
+                rc.seen = 0;
+                rc.out = out;
+                rc.fs = fs;
+                if (readdir_visit(e, &rc) == 1) {                             /* "." আর ".." বাদ দেয় */
+                    *pos = (uint64_t)b * bs + q + e->rec_len;
+                    r = 1;
+                    break;
+                }
+            }
+            q += e->rec_len;
+        }
+    }
+    kfree(buf);
+    if (r == 0) *pos = (uint64_t)nblocks * bs;
+    return r;
+}
+
+/* ধাপ ৪১ছ: utimensat — inode-এর atime/mtime ডিস্কে (ctime = এখন) */
+static int ext2_settimes(struct vnode *vn, int64_t at, int64_t mt)
+{
+    struct ext2_vnode *ev = EV(vn);
+    if (ev->fs->read_only) return -EROFS;
+    if (at != VFS_TIME_OMIT) { ev->inode.atime = (uint32_t)at; vn->atime = (uint64_t)(uint32_t)at; }
+    if (mt != VFS_TIME_OMIT) { ev->inode.mtime = (uint32_t)mt; vn->mtime = (uint64_t)(uint32_t)mt; }
+    ev->inode.ctime = now32();
+    return write_inode(ev) < 0 ? -EIO : 0;
+}
+
 static uint16_t rec_len_for(size_t name_len)
 {
     return (uint16_t)((8 + name_len + 3) & ~3u);
@@ -1389,6 +1438,8 @@ void ext2_mark_clean_all(void)
 static int ext2_mount(const void *arg, struct vnode **root)
 {
     vfs_nobkl_ops(&ext2_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_readdir_pos_ops(&ext2_ops, ext2_readdir_pos);   /* ধাপ ৪১ছ */
+    vfs_settimes_ops(&ext2_ops, ext2_settimes);         /* ধাপ ৪১ছ */
     struct block_device *dev = block_find((const char *)arg);
     struct ext2_fs *fs;
     struct ext2_vnode *r;

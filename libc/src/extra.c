@@ -33,6 +33,7 @@
 #include <sys/times.h>
 #include <sys/file.h>
 #include <sys/utsname.h>
+#include <sys/sysinfo.h>                         /* ধাপ ৪১চ */
 #include <rozos.h>
 
 #define SYS_pread64   17
@@ -519,7 +520,11 @@ long sysconf(int name)
         n = CPU_COUNT(&s);
         return n > 0 ? n : 1;
     }
-    case _SC_PHYS_PAGES: return 131072;
+    case _SC_PHYS_PAGES: {                       /* ধাপ ৪১চ: আসল RAM (আগে সবসময় ৫১২ MB) */
+        struct sysinfo si;
+        if (sysinfo(&si) != 0 || !si.totalram) return 131072;
+        return (long)((unsigned long long)si.totalram * (si.mem_unit ? si.mem_unit : 1) / 4096);
+    }
     case _SC_LINE_MAX: return LINE_MAX;
     case _SC_HOST_NAME_MAX: return HOST_NAME_MAX;
     case _SC_LOGIN_NAME_MAX: return LOGIN_NAME_MAX;
@@ -575,7 +580,7 @@ int getgroups(int n, gid_t list[])
     return 1;
 }
 
-int fchdir(int fd) { (void)fd; errno = ENOSYS; return -1; }
+int fchdir(int fd) { return (int)__syscall_ret(__syscall6(81, fd, 0, 0, 0, 0, 0)); }   /* ধাপ ৪১চ: আগে ENOSYS */
 
 char *ttyname(int fd)
 {
@@ -647,7 +652,28 @@ char *getpass(const char *prompt)
 }
 
 int sethostname(const char *name, size_t len) { (void)name; (void)len; errno = EPERM; return -1; }
-int lockf(int fd, int cmd, off_t len) { (void)cmd; (void)len; return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
+/* ধাপ ৪১ছ: lockf — fcntl-এর POSIX lock দিয়ে, বর্তমান অবস্থান থেকে len বাইট (আগে কিছু না করে ০) */
+int lockf(int fd, int cmd, off_t len)
+{
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_whence = SEEK_CUR;
+    fl.l_start = 0;
+    fl.l_len = len;
+    switch (cmd) {
+    case F_ULOCK: fl.l_type = F_UNLCK; return fcntl(fd, F_SETLK, &fl);
+    case F_LOCK:  fl.l_type = F_WRLCK; return fcntl(fd, F_SETLKW, &fl);
+    case F_TLOCK: fl.l_type = F_WRLCK; return fcntl(fd, F_SETLK, &fl);
+    case F_TEST:
+        fl.l_type = F_WRLCK;
+        if (fcntl(fd, F_GETLK, &fl) < 0) return -1;
+        if (fl.l_type == F_UNLCK || fl.l_pid == getpid()) return 0;
+        errno = EACCES;
+        return -1;
+    }
+    errno = EINVAL;
+    return -1;
+}
 
 /* ================= fcntl.h ================= */
 
@@ -762,7 +788,7 @@ ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size)
 int fchmod(int fd, mode_t mode) { return (int)__syscall_ret(__syscall6(91, fd, mode, 0, 0, 0, 0)); }   /* ধাপ ৪০ঝ */
 int mkfifo(const char *path, mode_t mode) { (void)path; (void)mode; errno = ENOSYS; return -1; }
 int mknod(const char *path, mode_t mode, dev_t dev) { (void)path; (void)mode; (void)dev; errno = EPERM; return -1; }
-int futimens(int fd, const struct timespec t[2]) { (void)fd; (void)t; errno = ENOSYS; return -1; }
+int futimens(int fd, const struct timespec t[2]) { return (int)__syscall_ret(__syscall6(280, fd, 0, (long)t, 0, 0, 0)); }   /* ধাপ ৪১চ */
 
 /* ================= sys/uio.h, sys/select.h ================= */
 
@@ -889,7 +915,7 @@ clock_t times(struct tms *t)
     return (clock_t)(rozos_now_ms() / 10);
 }
 
-int flock(int fd, int op) { (void)op; return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
+int flock(int fd, int op) { return (int)__syscall_ret(__syscall6(73, fd, op, 0, 0, 0, 0)); }   /* ধাপ ৪১ছ: আসল lock (আগে কিছু না করে ০) */
 
 /* ================= syslog ================= */
 

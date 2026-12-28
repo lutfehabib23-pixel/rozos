@@ -1093,10 +1093,9 @@ int main(void)
 @desc
 mode "r": read what the command prints. mode "w": what you write becomes
 the command's input. pclose waits for it and returns its exit status.
-In rozOS popen runs the command through a temporary file in /tmp: with
-"r" the command finishes first, then you read; with "w" it starts at
-pclose. Use pipe() and fork() for programs that must talk at the same
-time.
+The command runs at the same time as your program, through a pipe
+(phase 41f; before that through a file in /tmp, so "r" waited for the
+command to finish). Up to 64 at once.
 @returns
 popen: a FILE *, or NULL. pclose: the command's status (like system).
 @see system fdopen

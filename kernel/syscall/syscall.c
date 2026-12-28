@@ -267,7 +267,8 @@ void syscall_init(void)
                                             83, 84, 87, 217,
                                             41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 54, 55, 288, 46, 47, 53,
                                             213, 232, 233, 281, 284, 290, 291,
-                                            16 /* ৪১খ: ioctl — নিজে BKL নেয় */ };
+                                            16 /* ৪১খ: ioctl — নিজে BKL নেয় */,
+                                            73 /* ৪১ছ: flock — অপেক্ষা করতে পারে, নিজের lock-এ চলে */ };
         unsigned i;
         for (i = 0; i < sizeof(free_nr) / sizeof(free_nr[0]); i++) syscall_set_nobkl(free_nr[i]);
     }

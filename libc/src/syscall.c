@@ -143,15 +143,24 @@ int     fstat(int fd, struct stat *st)           { return (int)SC3(SYS_fstat, fd
 /* ধাপ ১৬খ-২: pthread_atfork-এর handler আর সন্তানের নতুন tid */
 void __roz_atfork(int phase);
 void __roz_after_fork_child(void);
+void __roz_stdio_fork(int phase);                /* ধাপ ৪১চ: stdio.c */
+void __roz_malloc_fork(int phase);               /* ধাপ ৪১চ: malloc.c */
 pid_t fork(void)
 {
     pid_t r;
     __roz_atfork(0);
+    /* ধাপ ৪১চ: FILE-তালিকা আর heap নিয়ে fork (ক্রম stdio → heap) — সন্তানে দুটোই খালি দিয়ে শুরু */
+    __roz_stdio_fork(0);
+    __roz_malloc_fork(0);
     r = (pid_t)SC3(SYS_fork, 0, 0, 0);
     if (r == 0) {
         __roz_after_fork_child();
+        __roz_malloc_fork(2);
+        __roz_stdio_fork(2);
         __roz_atfork(2);
     } else {
+        __roz_malloc_fork(1);
+        __roz_stdio_fork(1);
         __roz_atfork(1);
     }
     return r;
@@ -380,8 +389,10 @@ int isatty(int fd)
 int access(const char *path, int mode)
 {
     struct stat st;
-    (void)mode;
-    return stat(path, &st);
+    if (stat(path, &st) < 0) return -1;
+    /* ধাপ ৪১চ: X_OK — আগে সব ফাইলকে চালানোর যোগ্য বলত; এখন কোনো x বিট না থাকলে EACCES (ফোল্ডার আগের মতো পার) */
+    if ((mode & X_OK) && !S_ISDIR(st.st_mode) && !(st.st_mode & 0111)) { errno = EACCES; return -1; }
+    return 0;
 }
 
 /* ---------- brk/sbrk ---------- */
@@ -419,11 +430,18 @@ void *sbrk(long inc)
 
 unsigned sleep(unsigned seconds)
 {
-    struct timespec ts;
+    struct timespec ts, a, b;
     ts.tv_sec = seconds;
     ts.tv_nsec = 0;
-    nanosleep(&ts, NULL);
-    return 0;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    if (nanosleep(&ts, NULL) == 0) return 0;
+    /* ধাপ ৪১চ: signal-এ আগে জাগলে বাকি সেকেন্ড (ঊর্ধ্বমুখী) — আগে সবসময় 0 */
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    {
+        long long used_ms = (long long)(b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+        long long left_ms = (long long)seconds * 1000 - used_ms;
+        return left_ms > 0 ? (unsigned)((left_ms + 999) / 1000) : 0;
+    }
 }
 
 int usleep(unsigned long usec)
@@ -458,8 +476,13 @@ static long start_ms = -1;
 
 clock_t clock(void)
 {
-    /* প্রসেসের CPU সময়ের হিসাব নেই — শুরুর পর থেকে কেটে যাওয়া সময় */
-    long now = rozos_now_ms();
+    /* ধাপ ৪১চ: কার্নেলের CLOCK_PROCESS_CPUTIME_ID — আসল CPU সময় (আগে শুরু থেকে কেটে যাওয়া সময়, ঘুমও গুনত);
+     * পুরোনো কার্নেলে না থাকলে আগের মতো */
+    struct timespec cts;
+    long now;
+    if (clock_gettime(2 /* CLOCK_PROCESS_CPUTIME_ID */, &cts) == 0)
+        return (clock_t)((long long)cts.tv_sec * 1000000LL + cts.tv_nsec / 1000);
+    now = rozos_now_ms();
     if (start_ms < 0) {
         start_ms = now;
     }

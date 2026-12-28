@@ -42,7 +42,7 @@ FILE  *fopen(const char *path, const char *mode);
 FILE  *fdopen(int fd, const char *mode);
 FILE  *freopen(const char *path, const char *mode, FILE *f);
 int    fclose(FILE *f);
-FILE  *popen(const char *command, const char *mode);  /* ধাপ ১১: pipe নেই, /tmp-এর ফাইল দিয়ে */
+FILE  *popen(const char *command, const char *mode);  /* ধাপ ৪১চ: আসল pipe (ধাপ ১১-এ /tmp-এর ফাইল দিয়ে ছিল) */
 int    pclose(FILE *f);
 int    fflush(FILE *f);
 int    fileno(FILE *f);

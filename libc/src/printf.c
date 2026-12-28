@@ -832,9 +832,9 @@ int vfprintf(FILE *f, const char *fmt, va_list ap)
     memset(&s, 0, sizeof(s));
     s.put = put_file;
     s.file = f;
-    __roz_rlock_lock(&__roz_stdio_lock);
+    flockfile(f);                                /* ধাপ ৪১চ: শুধু এই FILE (আগে সব FILE-এর একটা lock) */
     r = format(&s, fmt, ap);
-    __roz_rlock_unlock(&__roz_stdio_lock);
+    funlockfile(f);
     return r;
 }
 

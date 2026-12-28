@@ -7,7 +7,13 @@
  *
  * ধাপ ১৬ক: posix_memalign/aligned_alloc/memalign — বড় টুকরোর ভেতরে aligned জায়গায়
  * একটা নকল হেডার (FLAG_ALIGNED), যার next_free-এ আসল ঠিকানা; free/realloc সেটা চেনে।
- * malloc_usable_size, reallocarray। */
+ * malloc_usable_size, reallocarray।
+ *
+ * ধাপ ৪১চ: একটা ঠিকানা-ক্রমের তালিকার বদলে আকার অনুযায়ী ৮০টা তালিকা (১০২৪-এর নিচে প্রতি ১৬ বাইটে একটা, ওপরে
+ * দ্বিগুণে দ্বিগুণে), দুই দিকের (prev লিংক payload-এর ১৬ নম্বর বাইটে)। মুক্ত টুকরোর শেষ ৮ বাইটে তার আকার (footer)
+ * আর পরের টুকরোর হেডারে FLAG_PREVFREE — তাই পাশের মুক্ত টুকরো খোঁজা ছাড়াই জোড়া। আগে প্রতি free তালিকার শুরু থেকে
+ * হাঁটত: একটা বাদে একটা ৪০ হাজার টুকরো মুছতে ১.২৭ s (১০ হাজারে ০.০৭)। heap-এর প্রতিটা অংশের শেষে একটা "ব্যবহৃত"
+ * দেয়াল (HDR মাপের) — জোড়া লাগানো কখনো heap পেরোয় না। */
 
 #include <stdlib.h>
 #include <string.h>
@@ -24,13 +30,15 @@
 #define FLAG_USED    1UL
 #define FLAG_MMAP    2UL
 #define FLAG_ALIGNED 4UL            /* ধাপ ১৬ক */
+#define FLAG_PREVFREE 8UL           /* ধাপ ৪১চ: ঠিক আগের টুকরো মুক্ত (তার footer-এ আকার) */
+#define NBINS        80
 
 struct chunk {
     size_t size;                 /* হেডার সহ মোট আকার | ফ্ল্যাগ (নিচের ২ বিট) */
     struct chunk *next_free;     /* শুধু মুক্ত অবস্থায় অর্থবহ */
 };
 
-static struct chunk *free_list;  /* ঠিকানার ক্রমে */
+static struct chunk *bins[NBINS]; /* ধাপ ৪১চ: আগে free_list (ঠিকানার ক্রমে, একটা) */
 static char *heap_start, *heap_end;
 
 #define CSIZE(c) ((c)->size & ~(size_t)(ALIGN - 1))
@@ -40,30 +48,64 @@ static size_t round_up(size_t n)
     return (n + ALIGN - 1) & ~(size_t)(ALIGN - 1);
 }
 
-/* ঠিকানার ক্রমে বসিয়ে দুই পাশের সাথে জোড়া লাগানো */
+#define NEXTC(c)   ((struct chunk *)((char *)(c) + CSIZE(c)))
+#define PREVF(c)   (*(struct chunk **)((char *)(c) + 16))          /* মুক্ত অবস্থায় তালিকার আগের জন */
+#define FOOT(c)    (*(size_t *)((char *)(c) + CSIZE(c) - 8))      /* মুক্ত অবস্থায় নিজের আকার */
+
+static int bin_of(size_t sz)
+{
+    int b = 64;
+    size_t lim = 2048;
+    if (sz < 1024) return (int)(sz >> 4);
+    while (sz >= lim && b < NBINS - 1) { lim <<= 1; b++; }
+    return b;
+}
+
+static void bin_unlink(struct chunk *c)
+{
+    int b = bin_of(CSIZE(c));
+    if (PREVF(c)) PREVF(c)->next_free = c->next_free;
+    else bins[b] = c->next_free;
+    if (c->next_free) PREVF(c->next_free) = PREVF(c);
+}
+
+static void bin_link(struct chunk *c)
+{
+    int b = bin_of(CSIZE(c));
+    c->next_free = bins[b];
+    PREVF(c) = NULL;
+    if (bins[b]) PREVF(bins[b]) = c;
+    bins[b] = c;
+}
+
+/* c: USED মোছা, আকার বসানো (FLAG_PREVFREE থাকতে পারে), কোনো তালিকায় নয় — দুই পাশের মুক্ত টুকরোর সাথে জুড়ে তালিকায় */
 static void insert_free(struct chunk *c)
 {
-    struct chunk **pp = &free_list, *prev = NULL;
-    while (*pp && *pp < c) {
-        prev = *pp;
-        pp = &(*pp)->next_free;
+    size_t sz = CSIZE(c), pf = c->size & FLAG_PREVFREE;
+    struct chunk *n = NEXTC(c);
+    if (!(n->size & FLAG_USED)) {                /* পরেরটা মুক্ত (শেষে সবসময় "ব্যবহৃত" দেয়াল আছে) */
+        bin_unlink(n);
+        sz += CSIZE(n);
     }
-    c->next_free = *pp;
-    *pp = c;
-    if (c->next_free && (char *)c + CSIZE(c) == (char *)c->next_free) {
-        c->size = CSIZE(c) + CSIZE(c->next_free);
-        c->next_free = c->next_free->next_free;
+    if (pf) {                                    /* আগেরটা মুক্ত — তার footer থেকে আকার */
+        size_t ps = *(size_t *)((char *)c - 8);
+        struct chunk *pc = (struct chunk *)((char *)c - ps);
+        bin_unlink(pc);
+        sz += ps;
+        c = pc;
+        pf = c->size & FLAG_PREVFREE;
     }
-    if (prev && (char *)prev + CSIZE(prev) == (char *)c) {
-        prev->size = CSIZE(prev) + CSIZE(c);
-        prev->next_free = c->next_free;
-    }
+    c->size = sz | pf;
+    FOOT(c) = sz;
+    NEXTC(c)->size |= FLAG_PREVFREE;
+    bin_link(c);
 }
 
 static int grow(size_t need)
 {
-    size_t n = need < GROW_MIN ? GROW_MIN : need;
+    size_t n = need + HDR < GROW_MIN ? GROW_MIN : need + HDR;   /* + শেষের দেয়াল */
     char *p;
+    struct chunk *c, *fence;
     if (!heap_start) {
         char *b = (char *)sbrk(0);
         size_t pad = (size_t)(-(unsigned long)b & (ALIGN - 1));
@@ -73,18 +115,23 @@ static int grow(size_t need)
     n = round_up(n);
     p = (char *)sbrk((long)n);
     if (p == (char *)-1) return 0;
-    heap_end = p + n;
-    {
-        struct chunk *c = (struct chunk *)p;
-        c->size = n;
-        insert_free(c);
+    if (heap_end && p == heap_end && p != heap_start) {
+        c = (struct chunk *)(p - HDR);           /* লাগোয়া: পুরোনো দেয়াল থেকেই নতুন মুক্ত টুকরো */
+        c->size = n | (c->size & FLAG_PREVFREE);
+    } else {
+        c = (struct chunk *)p;                   /* প্রথমবার বা আলাদা জায়গা */
+        c->size = n - HDR;
     }
+    heap_end = p + n;
+    fence = (struct chunk *)(heap_end - HDR);
+    fence->size = HDR | FLAG_USED;
+    insert_free(c);
     return 1;
 }
 
 static void *malloc_nolock(size_t n)
 {
-    struct chunk **pp, *c;
+    struct chunk *c;
     size_t need;
 
     if (n == 0) n = 1;
@@ -101,20 +148,24 @@ static void *malloc_nolock(size_t n)
     }
 
     for (;;) {
-        for (pp = &free_list; *pp; pp = &(*pp)->next_free) {
-            c = *pp;
-            if (CSIZE(c) >= need) {
-                if (CSIZE(c) - need >= HDR + ALIGN) {          /* ভাগ করা */
-                    struct chunk *rest = (struct chunk *)((char *)c + need);
-                    rest->size = CSIZE(c) - need;
-                    rest->next_free = c->next_free;
-                    *pp = rest;
-                    c->size = need;
-                } else {
-                    *pp = c->next_free;
+        int b;
+        for (b = bin_of(need); b < NBINS; b++) {
+            for (c = bins[b]; c; c = c->next_free) {
+                if (CSIZE(c) >= need) {
+                    size_t pf = c->size & FLAG_PREVFREE;
+                    bin_unlink(c);
+                    if (CSIZE(c) - need >= HDR + ALIGN) {          /* ভাগ করা — বাকিটা মুক্ত তালিকায় */
+                        struct chunk *rest = (struct chunk *)((char *)c + need);
+                        rest->size = CSIZE(c) - need;          /* আগেরটা (c) এখন ব্যবহৃত: PREVFREE নয় */
+                        FOOT(rest) = CSIZE(rest);
+                        bin_link(rest);                        /* তার পরেরটার PREVFREE আগেই বসানো */
+                        c->size = need | pf | FLAG_USED;
+                    } else {
+                        c->size |= FLAG_USED;
+                        NEXTC(c)->size &= ~FLAG_PREVFREE;
+                    }
+                    return (char *)c + HDR;
                 }
-                c->size |= FLAG_USED;
-                return (char *)c + HDR;
             }
         }
         if (!grow(need)) { errno = ENOMEM; return NULL; }
@@ -139,9 +190,10 @@ static void free_nolock(void *p)
         munmap(c, CSIZE(c));
         return;
     }
-    c->size = CSIZE(c);
+    c->size &= ~FLAG_USED;                       /* ধাপ ৪১চ: FLAG_PREVFREE থাকে (আগে c->size = CSIZE(c)) */
     insert_free(c);
 }
+
 
 /* ধাপ ১৬খ-২: থ্রেড থাকলে একসাথে একজন (পুনঃপ্রবেশযোগ্য lock — free থেকে free ডাকা চলে) */
 static struct __roz_rlock heap_lock;
@@ -233,4 +285,13 @@ size_t malloc_usable_size(void *p)
     if (!p) return 0;
     c = (struct chunk *)((char *)p - HDR);
     return (c->size & FLAG_ALIGNED) ? CSIZE(c) : CSIZE(c) - HDR;
+}
+
+/* ধাপ ৪১চ: fork — অন্য থ্রেড fork-এর মুহূর্তে heap ধরে থাকলে সন্তানে আর কেউ ছাড়ত না (malloc চিরকাল আটকাত)।
+ * ০ = নেওয়া (fork-এর আগে), ১ = ছাড়া (মা), ২ = নতুন করে শূন্য (সন্তান) */
+void __roz_malloc_fork(int phase)
+{
+    if (phase == 0) __roz_rlock_lock(&heap_lock);
+    else if (phase == 1) __roz_rlock_unlock(&heap_lock);
+    else memset(&heap_lock, 0, sizeof(heap_lock));
 }

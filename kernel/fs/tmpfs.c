@@ -21,7 +21,10 @@ struct tmpfs_dirent {
     char *name;
     struct vnode *vn;
     struct tmpfs_dirent *next;
+    uint64_t seq;                        /* ধাপ ৪১ছ: তৈরি/নাম বদলের ক্রম — readdir-এর অবস্থান (মোছায় বদলায় না) */
 };
+
+static uint64_t dirent_seq;              /* ধাপ ৪১ছ (vfs_lock-এর ভেতরে বাড়ে) */
 
 struct tmpfs_node {
     struct vnode vn;                     /* প্রথম সদস্য — vnode* থেকে সরাসরি cast */
@@ -172,6 +175,7 @@ static int tmpfs_create(struct vnode *dir, const char *name, enum vnode_type typ
     }
     vn = new_node(type, dir);
     e = (struct tmpfs_dirent *)kmalloc(sizeof(*e));
+    if (e) e->seq = ++dirent_seq;               /* ধাপ ৪১ছ */
     if (!vn || !e) {
         kfree(vn);
         kfree(e);
@@ -240,6 +244,23 @@ static int tmpfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *o
     return 1;
 }
 
+/* ধাপ ৪১ছ: *pos-এর চেয়ে বড় সবচেয়ে ছোট seq-এর এন্ট্রি — মোছা বা নতুন এন্ট্রিতে বাকিদের অবস্থান বদলায় না */
+static int tmpfs_readdir_pos(struct vnode *dir, uint64_t *pos, struct vfs_dirent *out)
+{
+    struct tmpfs_dirent *e, *best = NULL;
+    for (e = TN(dir)->entries; e; e = e->next) {
+        if (e->seq > *pos && (!best || e->seq < best->seq)) best = e;
+    }
+    if (!best) return 0;
+    strncpy(out->name, best->name, VFS_NAME_MAX);
+    out->name[VFS_NAME_MAX] = '\0';
+    out->type = best->vn->type;
+    out->inode = best->vn->inode;
+    out->size = best->vn->size;
+    *pos = best->seq;
+    return 1;
+}
+
 /* ধাপ ১৫ক: শুধু এন্ট্রি এক তালিকা থেকে অন্য তালিকায় (নাম বদলে) */
 static int tmpfs_rename(struct vnode *od, const char *oname, struct vnode *nd, const char *nname)
 {
@@ -286,6 +307,7 @@ static int tmpfs_rename(struct vnode *od, const char *oname, struct vnode *nd, c
     kfree(e->name);
     e->name = nm;
     e->next = NULL;
+    e->seq = ++dirent_seq;                       /* ধাপ ৪১ছ: নতুন ফোল্ডারে শেষে */
     for (tail = &n->entries; *tail; tail = &(*tail)->next) {
     }
     *tail = e;
@@ -339,6 +361,7 @@ static const struct vnode_ops tmpfs_ops = {
 static int tmpfs_mount(const void *arg, struct vnode **root)
 {
     vfs_nobkl_ops(&tmpfs_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_readdir_pos_ops(&tmpfs_ops, tmpfs_readdir_pos);   /* ধাপ ৪১ছ */
     struct vnode *vn;
     (void)arg;
     vn = new_node(VNODE_DIR, NULL);

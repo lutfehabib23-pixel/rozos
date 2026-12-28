@@ -102,18 +102,28 @@ static uint32_t now_ts(void)
 }
 
 /* ---------- UTF ---------- */
-static size_t put_utf8(char *out, size_t pos, size_t size, uint16_t c)
+/* UTF-16 → UTF-8; ধাপ ৪১ছ: surrogate জোড়া (emoji ইত্যাদি) — উঁচু টুকরো *hi-তে রেখে পরেরটার সাথে জোড়া (আগে '?') */
+static size_t put_utf8(char *out, size_t pos, size_t size, uint16_t c, uint16_t *hi)
 {
-    if (c < 0x80) {
-        if (pos + 1 < size) out[pos++] = (char)c;
-    } else if (c < 0x800) {
-        if (pos + 2 < size) { out[pos++] = (char)(0xC0 | (c >> 6)); out[pos++] = (char)(0x80 | (c & 0x3F)); }
-    } else if (c >= 0xD800 && c < 0xE000) {
-        if (pos + 1 < size) out[pos++] = '?';
-    } else if (pos + 3 < size) {
-        out[pos++] = (char)(0xE0 | (c >> 12));
-        out[pos++] = (char)(0x80 | ((c >> 6) & 0x3F));
-        out[pos++] = (char)(0x80 | (c & 0x3F));
+    uint32_t cp = c;
+    if (c >= 0xD800 && c < 0xDC00) { *hi = c; return pos; }
+    if (c >= 0xDC00 && c < 0xE000) cp = *hi ? 0x10000u + (((uint32_t)*hi - 0xD800u) << 10) + (c - 0xDC00u) : '?';
+    *hi = 0;
+    if (cp < 0x80) {
+        if (pos + 1 < size) out[pos++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (pos + 2 < size) { out[pos++] = (char)(0xC0 | (cp >> 6)); out[pos++] = (char)(0x80 | (cp & 0x3F)); }
+    } else if (cp < 0x10000) {
+        if (pos + 3 < size) {
+            out[pos++] = (char)(0xE0 | (cp >> 12));
+            out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[pos++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (pos + 4 < size) {
+        out[pos++] = (char)(0xF0 | (cp >> 18));
+        out[pos++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[pos++] = (char)(0x80 | (cp & 0x3F));
     }
     return pos;
 }
@@ -129,6 +139,15 @@ static int utf8_to_utf16(const char *s, uint16_t *out, int max)
         else if ((p[0] & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) { c = ((p[0] & 0x1Fu) << 6) | (p[1] & 0x3F); p += 2; }
         else if ((p[0] & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
             c = ((p[0] & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3F); p += 3;
+        } else if ((p[0] & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+            /* ধাপ ৪১ছ: ৪ বাইট (emoji) → surrogate জোড়া — আগে -1 ("file name too long") */
+            c = ((p[0] & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3F);
+            p += 4;
+            if (c < 0x10000 || c > 0x10FFFF || n + 2 > max) return -1;
+            c -= 0x10000;
+            out[n++] = (uint16_t)(0xD800 + (c >> 10));
+            out[n++] = (uint16_t)(0xDC00 + (c & 0x3FF));
+            continue;
         } else return -1;
         out[n++] = (uint16_t)c;
     }
@@ -324,6 +343,7 @@ static int walk_dir(struct exfat_vnode *d, xvisit fn, void *ctx)
             struct xent x;
             uint32_t k, nsec = e[1];
             size_t pos = 0;
+            uint16_t hi = 0;                     /* ধাপ ৪১ছ: surrogate-এর উঁচু টুকরো (দুই এন্ট্রির সীমানা পেরোতে পারে) */
             int nl = 0, got = 0, ok = 1;
             memset(&x, 0, sizeof(x));
             x.slot = idx;
@@ -342,7 +362,7 @@ static int walk_dir(struct exfat_vnode *d, xvisit fn, void *ctx)
                     got = 1;
                 } else if (s[0] == 0xC1) {
                     int i;
-                    for (i = 0; i < 15 && nl > 0; i++, nl--) pos = put_utf8(x.name, pos, sizeof(x.name), rd16(s + 2 + 2 * i));
+                    for (i = 0; i < 15 && nl > 0; i++, nl--) pos = put_utf8(x.name, pos, sizeof(x.name), rd16(s + 2 + 2 * i), &hi);
                 } else if (!(s[0] & 0x80)) ok = 0;
             }
             x.name[pos] = '\0';
@@ -812,11 +832,16 @@ static int exfat_rename(struct vnode *odvn, const char *oname, struct vnode *ndv
     err = find(od, oname, &x);
     if (err < 0) return err;
     if (find(nd, nname, &y) == 0) {
-        if (y.slot == x.slot && od == nd) return 0;
-        if (y.attr & ATTR_DIR) return -EEXIST;
-        err = exfat_unlink(ndvn, nname);
-        if (err < 0) return err;
-        if (od == nd) { err = find(od, oname, &x); if (err < 0) return err; }
+        if (y.slot == x.slot && od == nd) {
+            /* ধাপ ৪১ছ: একই এন্ট্রি (খোঁজা ছোট-বড় মানে না) — লেখা হুবহু এক হলে কিছু করার নেই; শুধু ছোট-বড় অক্ষর আলাদা হলে
+             * নিচে নতুন নামে লিখে পুরোনোটা মোছা (hash আর checksum write_set-এ)। আগে "সফল" বলত, নাম আগেরটাই থাকত */
+            if (!strcmp(oname, nname)) return 0;
+        } else {
+            if (y.attr & ATTR_DIR) return -EEXIST;
+            err = exfat_unlink(ndvn, nname);
+            if (err < 0) return err;
+            if (od == nd) { err = find(od, oname, &x); if (err < 0) return err; }
+        }
     }
     err = write_set(nd, u, nl, x.attr, x.first, x.nofat, x.size, x.mtime, x.crtime, &slot, &nsec);
     if (err < 0) return err;
@@ -944,7 +969,8 @@ static int exfat_mount(const void *arg, struct vnode **root)
         } else if (e[0] == 0x83) {
             int n = e[1] > 11 ? 11 : e[1], k;
             size_t pos = 0;
-            for (k = 0; k < n; k++) pos = put_utf8(fs->label, pos, sizeof(fs->label), rd16(e + 2 + 2 * k));
+            uint16_t hi = 0;
+            for (k = 0; k < n; k++) pos = put_utf8(fs->label, pos, sizeof(fs->label), rd16(e + 2 + 2 * k), &hi);
             fs->label[pos] = '\0';
         }
     }

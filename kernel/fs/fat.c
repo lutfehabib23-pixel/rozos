@@ -278,21 +278,28 @@ static uint8_t lfn_checksum(const uint8_t *short_name)
     return sum;
 }
 
-/* UTF-16 → UTF-8 (BMP; surrogate হলে '?') */
-static size_t put_utf8(char *out, size_t pos, size_t size, uint16_t c)
+/* UTF-16 → UTF-8; ধাপ ৪১ছ: surrogate জোড়া (emoji ইত্যাদি) — উঁচু টুকরো *hi-তে রেখে পরেরটার সাথে জোড়া (আগে '?') */
+static size_t put_utf8(char *out, size_t pos, size_t size, uint16_t c, uint16_t *hi)
 {
-    if (c < 0x80) {
-        if (pos + 1 < size) out[pos++] = (char)c;
-    } else if (c < 0x800) {
-        if (pos + 2 < size) { out[pos++] = (char)(0xC0 | (c >> 6)); out[pos++] = (char)(0x80 | (c & 0x3F)); }
-    } else if (c >= 0xD800 && c < 0xE000) {
-        if (pos + 1 < size) out[pos++] = '?';
-    } else {
+    uint32_t cp = c;
+    if (c >= 0xD800 && c < 0xDC00) { *hi = c; return pos; }
+    if (c >= 0xDC00 && c < 0xE000) cp = *hi ? 0x10000u + (((uint32_t)*hi - 0xD800u) << 10) + (c - 0xDC00u) : '?';
+    *hi = 0;
+    if (cp < 0x80) {
+        if (pos + 1 < size) out[pos++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (pos + 2 < size) { out[pos++] = (char)(0xC0 | (cp >> 6)); out[pos++] = (char)(0x80 | (cp & 0x3F)); }
+    } else if (cp < 0x10000) {
         if (pos + 3 < size) {
-            out[pos++] = (char)(0xE0 | (c >> 12));
-            out[pos++] = (char)(0x80 | ((c >> 6) & 0x3F));
-            out[pos++] = (char)(0x80 | (c & 0x3F));
+            out[pos++] = (char)(0xE0 | (cp >> 12));
+            out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[pos++] = (char)(0x80 | (cp & 0x3F));
         }
+    } else if (pos + 4 < size) {
+        out[pos++] = (char)(0xF0 | (cp >> 18));
+        out[pos++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[pos++] = (char)(0x80 | (cp & 0x3F));
     }
     return pos;
 }
@@ -309,6 +316,15 @@ static int utf8_to_utf16(const char *s, uint16_t *out, int max)
         else if ((p[0] & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) { c = ((p[0] & 0x1Fu) << 6) | (p[1] & 0x3F); p += 2; }
         else if ((p[0] & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
             c = ((p[0] & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3F); p += 3;
+        } else if ((p[0] & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+            /* ধাপ ৪১ছ: ৪ বাইট (emoji) → surrogate জোড়া — আগে -1 ("file name too long") */
+            c = ((p[0] & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3F);
+            p += 4;
+            if (c < 0x10000 || c > 0x10FFFF || n + 2 > max) return -1;
+            c -= 0x10000;
+            out[n++] = (uint16_t)(0xD800 + (c >> 10));
+            out[n++] = (uint16_t)(0xDC00 + (c & 0x3FF));
+            continue;
         } else return -1;
         out[n++] = (uint16_t)c;
     }
@@ -391,9 +407,10 @@ static int walk_dir(struct fat_fs *fs, uint32_t first, dir_visit_fn visit, void 
                            lfn_start + (uint32_t)lfn_count == idx;
             if (have_lfn) {
                 size_t p = 0;
+                uint16_t hi = 0;                 /* ধাপ ৪১ছ */
                 int k;
                 for (k = 0; k < lfn_count * 13 && lfn[k] != 0x0000 && lfn[k] != 0xFFFF; k++) {
-                    p = put_utf8(name, p, sizeof(name), lfn[k]);
+                    p = put_utf8(name, p, sizeof(name), lfn[k], &hi);
                 }
                 name[p] = '\0';
             } else {
