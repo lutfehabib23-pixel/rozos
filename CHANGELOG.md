@@ -2,8 +2,9 @@
 
 The [README](README.md) gives a short, current summary. This file keeps the long history: first the most recent versions, then everything each part of rozOS gained phase by phase, as the README described it up to 0.41.2 (December 2026).
 
-## 0.41 (December 27, 2026)
+## 0.41 (December 2026)
 
+- **0.41.3-phase41d** (December 28) - the Start button of the Modern themes shows the rozOS logo (two slanted bars from the wallpaper's logo in a rounded square, in the accent colour, smooth edges) instead of four squares like Windows 11; the rozOS wallpaper (`/usr/share/images/rozos-wallpaper.jpg`, fill) is the default for a new disk, ISO or installation - existing settings are kept.
 - **0.41.2-phase41c** - `fork` and the end of a process copy or give back their pages without the big kernel lock (the longest hold went from about 260 ms to about 10 ms in QEMU), so opening and closing browser tabs no longer stops USB and Bluetooth sound or video; the quick "how much sound is left" question works for USB and Bluetooth sound too; faster removal of shared memory; `kmon locks` (and the other read-only kmon commands) from a terminal window or a pipe. 554 systest checks.
 - **0.41.1-phase41b** - several browser tabs with video and sound stay smooth: `poll`/`select`/`epoll` wake only for their own pipe, socket, eventfd or epoll instead of every waiting thread after almost every system call; no limit on threads sleeping in `futex` (it was 256 for the whole system); the sound "how much is left" question no longer waits for the big kernel lock; `prctl(PR_ROZ_THREAD_NICE, n)` gives one thread its own priority; free cores pick up several woken threads at once. With browser 2026.12.27-2 a 32 fps video kept about 31 fps with five heavy tabs open (about 2 before) in QEMU. 549 systest checks.
 - **0.41.0-phase41a** - the update state on the top bar next to "rozOS" ("- checking for rozOS update...", "- update not available" fading into the bar, "- update found", "- downloaded 79% ...", "- update ready"); the update check starts as soon as the network is up instead of one minute after the desktop. 538 systest checks.

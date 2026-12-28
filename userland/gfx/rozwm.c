@@ -3004,6 +3004,56 @@ static void tb_cell(int x, int y, int w, int h, int active, int hover)
     }
 }
 
+/* ধাপ ৪১ঘ: Start-এর লোগো (Modern) — accent রঙের গোল-কোণা বাক্স (কোণ মাপের ০.২), ভেতরে rozOS ওয়ালপেপারের লোগোর দুটো
+ * হেলানো দাগ কাটা (সেখানে পেছনের রং দেখা যায়)। মাপ ওয়ালপেপারের লোগো থেকে মাপা, উৎস-পিক্সেলে: দাগের নিচ-বাম আর ওপর-বাম
+ * কোণ আর আনুভূমিক চওড়া; পুরো জোড়া বাক্সের ০.৬৬ চওড়া, মাঝখানে। প্রতি পিক্সেলে ৪×৪ নমুনা — ২৪ px-এও মসৃণ কিনারা */
+static const float slogo_bar[2][5] = { { 40, 270, 240, 48, 135 }, { 165, 325, 335, 128, 135 } };
+#define SLOGO_X0 40.0f
+#define SLOGO_X1 470.0f
+#define SLOGO_Y0 48.0f
+#define SLOGO_Y1 325.0f
+
+static int slogo_inside(float u, float v)        /* u, v: বাক্সের ভেতরে ০..১ */
+{
+    const float r = 0.2f, k = 0.66f / (SLOGO_X1 - SLOGO_X0);
+    float ox = 0.5f - 0.33f, oy = 0.5f - (SLOGO_Y1 - SLOGO_Y0) * k / 2;
+    float dx = u < r ? r - u : u > 1 - r ? u - (1 - r) : 0, dy = v < r ? r - v : v > 1 - r ? v - (1 - r) : 0;
+    float px, py;
+    int i;
+    if (u < 0 || u > 1 || v < 0 || v > 1 || dx * dx + dy * dy > r * r) return 0;
+    px = SLOGO_X0 + (u - ox) / k;                /* উৎস-পিক্সেলে */
+    py = SLOGO_Y0 + (v - oy) / k;
+    for (i = 0; i < 2; i++) {
+        const float *b = slogo_bar[i];
+        float xl;
+        if (py < b[3] || py > b[1]) continue;
+        xl = b[0] + (b[2] - b[0]) * (b[1] - py) / (b[1] - b[3]);
+        if (px >= xl && px <= xl + b[4]) return 0;   /* দাগ: কাটা */
+    }
+    return 1;
+}
+
+static void draw_start_logo(int x0, int y0, int n, uint32_t color)
+{
+    int x, y, i, j;
+    if (n < 4) return;
+    for (y = 0; y < n; y++) {
+        int sy2 = y0 + y;
+        if (sy2 < S->clip_y || sy2 >= S->clip_y + S->clip_h || sy2 < 0 || sy2 >= S->h) continue;
+        for (x = 0; x < n; x++) {
+            int sx2 = x0 + x, cov = 0;
+            uint32_t *p;
+            if (sx2 < S->clip_x || sx2 >= S->clip_x + S->clip_w || sx2 < 0 || sx2 >= S->w) continue;
+            for (j = 0; j < 4; j++)
+                for (i = 0; i < 4; i++)
+                    cov += slogo_inside((x + (i + 0.5f) / 4) / n, (y + (j + 0.5f) / 4) / n);
+            if (!cov) continue;
+            p = &S->px[sy2 * S->stride + sx2];
+            *p = cov == 16 ? color : upd_mix(color, *p, cov * 16);
+        }
+    }
+}
+
 static void draw_taskbar_modern(void)
 {
     int i, k = 0, n = task_count(), p, sx, sy, sw, sh;
@@ -3012,13 +3062,11 @@ static void draw_taskbar_modern(void)
     gfx_hline(S, 0, H - TASK_H, W, T->line);
     start_rect(&sx, &sy, &sw, &sh);
     tb_cell(sx, sy, sw, sh, menu_open, in_start(mx, my));
-    {                                            /* Start: চার খোপের লোগো (accent রঙে); ৩৬ঙ: মাপ আইকনের সাথে */
+    {                                            /* Start: rozOS-এর লোগো (accent রঙে); ৩৬ঙ: মাপ আইকনের সাথে */
+        /* ধাপ ৪১ঘ: আগে চার খোপ (Windows 11-এর লোগোর মতো) — এখন নিজের: গোল-কোণা বাক্সে ওয়ালপেপারের দুটো হেলানো দাগ */
         int cx = sx + sw / 2, cy = sy + sh / 2, g = tb_icon <= 18 ? 1 : 2, q = (TB_FIT - g) / 2;   /* ৩৮ন: আইকনের সমান উঁচু */
-        int lo = q + g / 2 + (g & 1), hi = (g + 1) / 2;    /* small: আগের মতো −৮ আর +১ */
-        gfx_fill_rect(S, cx - lo, cy - lo, q, q, T->accent);
-        gfx_fill_rect(S, cx + hi, cy - lo, q, q, T->accent);
-        gfx_fill_rect(S, cx - lo, cy + hi, q, q, T->accent);
-        gfx_fill_rect(S, cx + hi, cy + hi, q, q, T->accent);
+        int lo = q + g / 2 + (g & 1);              /* small: আগের মতো −৮ */
+        draw_start_logo(cx - lo, cy - lo, 2 * q + g, T->accent);
     }
     {                                            /* ধাপ ৩৪চ: খোঁজার বাক্স — চাপলে Start খোলে, সেখানে লিখলেই খোঁজা */
         /* ৩৬ঙ: বড় taskbar-এ বাক্স বড় কিন্তু বোতামের চেয়ে নিচু (Win11-এর মতো), মসৃণ কোণ আর খোঁজার চিহ্ন */

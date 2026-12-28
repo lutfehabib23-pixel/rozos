@@ -15,6 +15,8 @@ rozOS starts in the desktop (use `make run` to see the QEMU window):
                 no cable / no link, grey with x = no network card
   Start menu    the programs of /usr/share/apps by category, then
                 Terminal, About rozOS, Text mode, Restart, Shut down.
+                In the modern style the Start button shows the rozOS logo
+                (phase 41d): two slanted bars in a rounded square.
                 Phase 34f: the Windows key opens it, Windows+E opens
                 Files, Tab / arrows / Enter work in it ([[keys]]). In the
                 modern style a Search box sits next to Start (click it and
@@ -114,7 +116,8 @@ it once; for always: `mode=text` in /etc/rozos.conf ([[boot-menu]]).
 == /etc/rozos.conf ==
   mode=desktop        or text
   utc_offset=+06:00   the clock's time zone (Dhaka); +00:00 = UTC
-  wallpaper=          a picture: /usr/share/images/x.jpg (.jpg .png .bmp)
+  wallpaper=          a picture: /usr/share/images/x.jpg (.jpg .png .bmp);
+                      a new rozOS starts with rozos-wallpaper.jpg (phase 41d)
   wallpaper_style=    stretch (fill the screen, default) or fill (keep the
                       shape, the edges may be cut) - phase 19f; the desktop
                       notices changes to this file within a second

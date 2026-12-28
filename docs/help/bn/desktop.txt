@@ -14,6 +14,8 @@ rozOS ডেস্কটপে চালু হয় (QEMU জানালা �
                 নেটওয়ার্ক কার্ড নেই
   Start মেনু    /usr/share/apps-এর প্রোগ্রাম, ধরন অনুযায়ী, তারপর
                 Terminal, About rozOS, Text mode, Restart, Shut down।
+                modern ধাঁচে Start বোতামে rozOS-এর লোগো (ধাপ 41d): গোল-কোণা
+                বাক্সে দুটো হেলানো দাগ।
                 ধাপ 34f: Windows কী এটা খোলে, Windows+E Files খোলে, এতে Tab /
                 তীর / Enter চলে ([[keys]])। modern ধাঁচে Start-এর পাশে একটা Search
                 বাক্স থাকে (ক্লিক করে টাইপ করুন)। ধাপ 36f: Search-এ ক্লিক করলে
@@ -107,7 +109,8 @@ Boot মেনুর "rozOS factory (text mode, no desktop)" একবার ড
 == /etc/rozos.conf ==
   mode=desktop        বা text
   utc_offset=+06:00   ঘড়ির সময় অঞ্চল (ঢাকা); +00:00 = UTC
-  wallpaper=          একটা ছবি: /usr/share/images/x.jpg (.jpg .png .bmp)
+  wallpaper=          একটা ছবি: /usr/share/images/x.jpg (.jpg .png .bmp);
+                      নতুন rozOS rozos-wallpaper.jpg দিয়ে শুরু হয় (ধাপ 41d)
   wallpaper_style=    stretch (পর্দা ভরা, স্বাভাবিক) বা fill (আকৃতি ঠিক রেখে, কিনারা
                       কাটা যেতে পারে) - ধাপ 19f; এই ফাইলের বদল ডেস্কটপ এক
                       সেকেন্ডের মধ্যে টের পায়
@@ -138,4 +141,4 @@ Trash আইকন Files-এ Trash খোলে। ডেস্কটপের �
 তারপর ডান-ক্লিক মেনুর Open, Cut, Copy, Delete (সবার জন্য একটা প্রশ্ন) আর Properties
 সবগুলোর ওপর চলে; Delete, Ctrl+C আর Ctrl+X-ও; একটা টানলে সবগুলো যায়। ডান-ক্লিক >
 Properties দেখায় [[properties]]।
-#en-sha 96cfe023d8d62280557e4924d424f0153a97207e6293e5e62aae4a48a04c2111
+#en-sha e485cc53d6867b608f31a0a0dc44a10f5adbafa3468405014b5ab8c54eddea9f

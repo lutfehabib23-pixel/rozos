@@ -2729,6 +2729,16 @@ static void test_phase39i_aslr(void)
           "kernel stack protector and ASLR are in the kernel (stackprot.c, process.c)");
 }
 
+/* ধাপ ৪১ঘ: Modern-এর Start-এ rozOS-এর লোগো (চার খোপ নয়) আর ডিফল্ট ওয়ালপেপার */
+static void test_phase41d_look(void)
+{
+    struct stat st;
+    check(bin_has("/usr/src/gfx/rozwm.c", "draw_start_logo") && bin_has("/usr/src/gfx/rozwm.c", "slogo_inside"),
+          "Start: the modern taskbar draws the rozOS logo");
+    check(stat("/usr/share/images/rozos-wallpaper.jpg", &st) == 0 && st.st_size > 50000,
+          "wallpaper: the rozOS wallpaper is installed");
+}
+
 /* ধাপ ৪১ক: উপরের বারে আপডেটের অবস্থা — rozupdate /tmp/.rozupdate-status লেখে, rozwm "rozOS"-এর পাশে আঁকে */
 static void test_phase41a_updbar(void)
 {
@@ -5930,6 +5940,7 @@ static void test_phase38s(void)
     test_phase40x_pie();                         /* ধাপ ৪০ভ: static-pie */
     test_phase40z_input();                       /* ধাপ ৪০য: লেখার সময় মাউস */
     test_phase41a_updbar();                      /* ধাপ ৪১ক: উপরের বারে আপডেট */
+    test_phase41d_look();                        /* ধাপ ৪১ঘ: Start-এর লোগো, ওয়ালপেপার */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

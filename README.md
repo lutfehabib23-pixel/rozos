@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.41.2-phase41c** (December 2026), under active development.
+> **Current version: 0.41.3-phase41d** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and ext2 has no journal (see [Roadmap](#roadmap)).
 
@@ -51,7 +51,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **SDK for Windows and Linux** | `x86_64-rozos-gcc` that runs on Windows 10/11 or Linux, with a sysroot of the rozOS libraries; `rozos-build game.c` makes a Windows `.exe` and a rozOS program from the same source; VS Code projects (`help sdk`) |
 | **Packages** | `rozpkg` (`install`, `remove`, `upgrade` ...) over HTTPS from a GitHub release, with **signed** lists: browser, GCC, SQLite, rozword, rozpdf, rozsheets, rozpaint, rozmail, ffmpeg, rozplay, rozmusic, roztube, netsurf, sdl3, mesa, whisper, llama, rozocr, gemini, rozclaude and more |
 | **Local AI** | **llama** package: language models on your own PC (Gemma 3/4), the **rozAI** window, *librozai* for C programs, **search by meaning** in Files, **OCR** (rozocr), **Face Swap**, speech to text and the **Rozy** voice assistant (whisper) |
-| **Desktop** | **rozwm** compositing window manager, themes **Classic**, **Modern dark** and **Modern light** (like Windows 11: round corners, Mica, centred taskbar, big Start), drag and drop, Print Screen, **rozterm** terminal, keyboard use everywhere, safe shut down, the update state on the top bar |
+| **Desktop** | **rozwm** compositing window manager, themes **Classic**, **Modern dark** and **Modern light** (round corners, Mica, centred taskbar, big Start with the rozOS logo), the rozOS wallpaper by default, drag and drop, Print Screen, **rozterm** terminal, keyboard use everywhere, safe shut down, the update state on the top bar |
 | **Desktop apps** | **Code** (C/C++ editor with compile, run and debug), **Files** (like Windows 11: tabs, Home, Gallery, This PC, Details pane), **Notepad**, **Paint**, **Images**, **Settings**, **Hardware Information**, **Print**, calculator, calendar; Office packages: rozword (`.docx`), rozpdf, rozsheets (`.xlsx`) |
 | **Graphics & UI** | *librozgfx* (FreeType text, Bengali shaping, PNG/JPEG/GIF, pointer shapes), *librozui* widgets, *rozglyph* (Windows 11-style drawing), *librozgame* with multi-core `game_parallel_for` and six games |
 | **Bengali (বাংলা)** | Avro phonetic typing everywhere (Ctrl+Space), joined letters in windows, the terminal and `edit`; help pages and the C reference in Bangla |
