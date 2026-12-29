@@ -40,8 +40,8 @@ src = once(src, "int block_sync(struct block_device *d) { (void)d; return 0; }",
            "int block_sync(struct block_device *d) { (void)d; lg(~0ull, 0, \"\"); return 0; }")
 src = once(src, "    r = fs->mount(\"fz\", &root);\n", "    if (getenv(\"FZ_LOG\") && !getenv(\"FZ_WORK\")) wl = fopen(getenv(\"FZ_LOG\"), \"wb\");\n"
            "    r = fs->mount(\"fz\", &root); if (wl) { fclose(wl); wl = NULL; }\n"
-           "    { static struct vnode *volatile keep; keep = root; }\n"
-           "    if (argc > 4) { f = fopen(argv[4], \"wb\"); fwrite(img, 1, img_size, f); fclose(f); }\n")
+           "    if (r < 0 || getenv(\"FZ_LOG\") == NULL || !getenv(\"FZ_WORK\")) { static struct vnode *volatile keep; keep = root; if (r == 0) printf(\"ok ops umount %d\\n\", fs->umount(root)); else printf(\"mount %d\\n\", r);\n"
+           "        if (argc > 4) { f = fopen(argv[4], \"wb\"); fwrite(img, 1, img_size, f); fclose(f); } return 0; }\n")   # ৪১থ: ফল = mount আর umount-এর পরের ডিস্ক
 src = once(src, "    walk(root, 0, write);\n", r'''
     if (getenv("FZ_WORK")) {
         static uint8_t big[60000]; int n, nd = 1; struct vnode *dd[6] = { root };
@@ -203,7 +203,11 @@ def build(k):
     r = sh("mke2fs -q -t ext3 -b %d -J size=%d %s/i %dM" % (bs, bs // 1024, W, 12))
     assert r[0] == 0, r[1]
     base = bytearray(open(W + "/i", "rb").read())
-    r = sh("ASAN_OPTIONS=detect_leaks=0 FZ_LOG=%s/log FZ_WORK=%d %s/h ext2 %s/i w" % (W, SEED * 1000 + k, W, W))
+    # ৪১থ: কাজটা journal ছাড়া চালানো (has_journal বন্ধ), যাতে বদলগুলো থেকে নিজেরা transaction বানানো যায়
+    nj = bytearray(base)
+    nj[1024 + 92] &= ~4
+    open(W + "/nj", "wb").write(nj)
+    r = sh("ASAN_OPTIONS=detect_leaks=0 FZ_LOG=%s/log FZ_WORK=%d %s/h ext2 %s/nj w" % (W, SEED * 1000 + k, W, W))
     assert "work ok" in r[1], r[1][-2000:]
     txns, cur, im = [], {}, bytearray(base)
     for o, d in readlog(W + "/log"):
@@ -221,6 +225,7 @@ def build(k):
             b = bytearray(t[sbn])
             b[1024 % bs + 58] = 1
             b[1024 % bs + 96] |= 4
+            b[1024 % bs + 92] |= 4
             t[sbn] = bytes(b)
     keep = rnd.randrange(1, min(len(txns), 40))
     txns, extra = txns[:keep], txns[keep]
@@ -325,7 +330,7 @@ for k in range(N):
             im[o] = rnd.choice([0, 255, rnd.randrange(256)])
         text, out = mount(im)
         if "mount -" in text:
-            if out != bytes(im):
+            if out != bytes(im) and "journal replayed" not in text:   # replay-র পরে superblock অচল হতে পারে (checksum ছাড়া)
                 fail("refused but changed", k, im, text)
             stat["refused"] += 1
         elif "whole disk is checked" in text:

@@ -11,4 +11,23 @@ struct block_device;
  * <0 = হলো না (journal-এর কাঠামো বা কোনো ঠিকানা ভুল হলে ডিস্কে কিছুই লেখা হয়নি) */
 int journal_recover(struct block_device *dev, uint8_t *sb_raw);
 
+/* ---------- ধাপ ৪১থ: journal-এ লেখা ----------
+ * journal_* সব vfs_lock-এর ভেতরে; fs_sync বাইরে থেকে। j = NULL (journal ছাড়া ডিস্ক) হলে read/write সরাসরি block layer-এ */
+struct journal;
+/* sb_raw: ext2-র হাতের superblock (চলতি থাকে); max_op: একটা কাজে সবচেয়ে বেশি যত metadata block বদলাতে পারে;
+ * ro: journal লেখায় ভুল হলে 1 হয় (ফাইলসিস্টেম শুধু-পড়া)। NULL = চালু করা গেল না (কারণ লেখা হয়) */
+struct journal *journal_start(struct block_device *dev, uint8_t *sb_raw, uint32_t max_op, int *ro);
+int  journal_stop(struct journal *j);                 /* শেষ commit, log খালি, সব মুক্ত; <0 = পরিষ্কারভাবে হয়নি */
+int  journal_read(struct journal *j, struct block_device *dev, uint64_t off, void *buf, size_t len);
+int  journal_write(struct journal *j, struct block_device *dev, uint64_t off, const void *buf, size_t len);
+void journal_forget(struct journal *j, uint32_t blk);  /* metadata block মুক্ত হলো */
+void journal_older(struct journal *j, uint32_t blk, uint8_t *bits);   /* bits |= commit না-হওয়া বদলের আগের bitmap */
+void journal_room(struct journal *j);                 /* একটা কাজের শুরুতে: চলতি transaction বড় হলে আগে commit */
+int  journal_commit_now(struct journal *j);           /* 1 = commit হলো (আটকে থাকা মুক্ত block পাওয়া যাবে) */
+uint32_t journal_gen(const struct journal *j);        /* প্রতি commit-এ বাড়ে */
+void journal_info(const struct journal *j);           /* kmon disks */
+
+/* sync/fsync: dev-এর (NULL = সব) journal commit, তারপর block_sync */
+int fs_sync(struct block_device *dev);
+
 #endif

@@ -12,6 +12,7 @@
 #include <rozos/vfs.h>
 #include <rozos/module.h>
 #include <rozos/usb.h>
+#include <rozos/journal.h>                              /* ধাপ ৪১থ: fs_sync */
 #include <rozos/block.h>
 #include <rozos/fat.h>
 #include <rozos/printf.h>
@@ -472,7 +473,7 @@ static int64_t sys_fsync(struct interrupt_frame *f, uint64_t fd, uint64_t a2, ui
         int r = vn && vn->type == VNODE_FILE ? shm_file_sync(vn) : 0;
         vnode_unref(vn);
         /* ধাপ ৪১ঠ: শুধু এই ফাইলের ডিস্ক — ধীর পেনড্রাইভে কপি চললে NVMe-র fsync তার জন্য দাঁড়াবে না */
-        if (block_sync(vfs_fd_bdev((int)fd)) < 0 && !r) r = -EIO;
+        if (fs_sync(vfs_fd_bdev((int)fd)) < 0 && !r) r = -EIO;
         {                                        /* ধাপ ৪১জ: হারানো লেখা — একবার -EIO */
             int w = vfs_fd_check_wberr((int)fd);
             if (!r) r = w;
@@ -487,7 +488,7 @@ static int64_t sys_sync(struct interrupt_frame *f, uint64_t a1, uint64_t a2, uin
 {
     (void)f; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     shm_file_sync(NULL);                         /* ধাপ ৪০জ */
-    block_sync(NULL);
+    fs_sync(NULL);
     return 0;
 }
 

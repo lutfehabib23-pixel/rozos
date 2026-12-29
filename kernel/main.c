@@ -42,6 +42,7 @@
 #include <rozos/initrd.h>
 #include <rozos/errno.h>
 #include <rozos/pci.h>
+#include <rozos/journal.h>                              /* ধাপ ৪১থ: fs_sync */
 #include <rozos/block.h>
 #include <rozos/ahci.h>
 #include <rozos/nvme.h>
@@ -69,7 +70,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.41.14-phase41p"
+#define ROZOS_VERSION "0.41.15-phase41q"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -757,7 +758,7 @@ static void persist_fill(void)
         vfs_write(fd, want, strlen(want));
         vfs_close(fd);
     }
-    block_sync(NULL);
+    fs_sync(NULL);
 }
 
 static void register_boot_initrd(void);         /* ধাপ ৩০ক (নিচে) */

@@ -17,6 +17,7 @@
 #include <rozos/string.h>
 #include <rozos/printf.h>
 #include <rozos/clock.h>
+#include <rozos/journal.h>                              /* ধাপ ৪১থ: fs_sync */
 #include <rozos/block.h>
 #include <rozos/sched.h>
 #include <rozos/timer.h>
@@ -342,7 +343,7 @@ int kshot_save(char *saved, size_t saved_size, char *usb, size_t usb_size)
         if (write_file(up, png, len) == 0 && usb_size) ksnprintf(usb, usb_size, "%s", up);
     }
     kfree(png);
-    block_sync(NULL);                                      /* পেনড্রাইভ টেনে খুললেও থাকে */
+    fs_sync(NULL);                                      /* পেনড্রাইভ টেনে খুললেও থাকে */
     return r;
 }
 

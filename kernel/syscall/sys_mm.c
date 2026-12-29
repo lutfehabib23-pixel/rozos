@@ -20,6 +20,7 @@
 #include <rozos/uaccess.h>
 #include <rozos/fbdev.h>
 #include <rozos/fcache.h>
+#include <rozos/journal.h>                              /* ধাপ ৪১থ: fs_sync */
 #include <rozos/block.h>
 
 
@@ -304,7 +305,7 @@ static int64_t sys_msync(struct interrupt_frame *f, uint64_t addr, uint64_t len,
     kmutex_lock(&p->mm_lock);
     r = shm_msync(p->space, addr, end);
     kmutex_unlock(&p->mm_lock);
-    if (flags & MS_SYNC) block_sync(NULL);
+    if (flags & MS_SYNC) fs_sync(NULL);
     return r;
 }
 

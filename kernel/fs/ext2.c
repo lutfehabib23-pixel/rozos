@@ -7,7 +7,9 @@
  *
  * সাপোর্ট:
  *   incompat: FILETYPE (ডিরেক্টরি এন্ট্রিতে ফাইলের ধরন) — অন্য কিছু থাকলে mount হবে না
- *             RECOVER (ধাপ ৪১ণ): ext3-এর অসমাপ্ত journal — আগে replay (fs/journal.c), তারপর mount; journal-এ লেখা হয় না
+ *             RECOVER (ধাপ ৪১ণ): ext3-এর অসমাপ্ত journal — আগে replay (fs/journal.c), তারপর mount
+ *   journal (ধাপ ৪১থ): ডিস্কে ext3-এর journal থাকলে metadata-র সব বদল journal_write হয়ে যায় (journal_*, fs->j); একটা VFS
+ *             কাজ = পুরোটা এক transaction-এ। journal না থাকলে fs->j = NULL, সব আগের মতো সরাসরি block layer-এ।
  *   ro_compat: SPARSE_SUPER, LARGE_FILE — অজানা কিছু থাকলে শুধু-পড়া mount
  *   compat ফিচার (dir_index, resize_inode, ext_attr) উপেক্ষা করা নিরাপদ; dir_index-ওয়ালা
  *   ডিরেক্টরিতে লিখলে তার INDEX ফ্ল্যাগ মুছে দেওয়া হয় (e2fsck এটা মেনে নেয়)।
@@ -124,6 +126,10 @@ struct ext2_fs {
     int      werr;                         /* ধাপ ৪১জ: শেষ ব্যর্থ বরাদ্দের কারণ (-ENOSPC/-EIO/-ENOMEM; ০ = বরাদ্দ ব্যর্থ হয়নি) */
     struct ext2_vnode **vhash;             /* ধাপ ৪১ঝ: inode নম্বর → vnode (NULL = তালিকা ধরে খোঁজা) */
     uint32_t vcount;                       /* ধাপ ৪১ঝ: তালিকায় কয়টা */
+    struct journal *j;                     /* ধাপ ৪১থ: NULL = journal ছাড়া */
+    int      jdepth;                       /* একটা কাজের ভেতরে আরেকটা (release) হলে মাঝে commit নয় */
+    uint32_t jgen;                         /* hint_bit কোন commit-এর পরের */
+    uint8_t *busy;                         /* bm-এর সাথে: ডিস্কে commit হওয়া চেহারায় ব্যবহৃত block */
 };
 
 struct ext2_vnode {
@@ -133,6 +139,7 @@ struct ext2_vnode {
     struct ext2_inode inode;
     struct ext2_vnode *next;
     struct ext2_vnode *hnext;              /* ধাপ ৪১ঝ: vhash-এর একই ঘরের পরেরটা */
+    int orphan;                            /* ধাপ ৪১থ: superblock-এর orphan তালিকায় আছে */
 };
 
 static const struct vnode_ops ext2_ops;
@@ -155,19 +162,19 @@ static int blk_bad(struct ext2_fs *fs, uint32_t blk, const char *what)
 static int read_block(struct ext2_fs *fs, uint32_t blk, void *buf)
 {
     if (blk_bad(fs, blk, "read")) return -EIO;          /* ধাপ ৩৬য */
-    return block_read_bytes(fs->dev, (uint64_t)blk * fs->block_size, buf, fs->block_size);
+    return journal_read(fs->j, fs->dev, (uint64_t)blk * fs->block_size, buf, fs->block_size);   /* ৪১থ */
 }
 
 static int write_block(struct ext2_fs *fs, uint32_t blk, const void *buf)
 {
     if (blk_bad(fs, blk, "write")) return -EIO;         /* ধাপ ৩৬য */
-    return block_write_bytes(fs->dev, (uint64_t)blk * fs->block_size, buf, fs->block_size);
+    return journal_write(fs->j, fs->dev, (uint64_t)blk * fs->block_size, buf, fs->block_size);
 }
 
 static int write_super(struct ext2_fs *fs)
 {
     fs->sb->wtime = now32();
-    return block_write_bytes(fs->dev, 1024, fs->sb_raw, 1024);
+    return journal_write(fs->j, fs->dev, 1024, fs->sb_raw, 1024);
 }
 
 /* ধাপ ৩৭ড: একটা ফাইলের সর্বোচ্চ মাপ — আগে সবসময় ৪ GiB (মাপের ওপরের ৩২ বিট লেখা হতো না)। এখন ব্লক-পয়েন্টার
@@ -197,8 +204,8 @@ static void ext2_set_size(struct ext2_vnode *ev, uint64_t size)
 
 static int write_gd(struct ext2_fs *fs, uint32_t g)
 {
-    return block_write_bytes(fs->dev, (uint64_t)fs->gdt_block * fs->block_size + g * sizeof(struct ext2_gd),
-                             &fs->gdt[g], sizeof(struct ext2_gd));
+    return journal_write(fs->j, fs->dev, (uint64_t)fs->gdt_block * fs->block_size + g * sizeof(struct ext2_gd),
+                         &fs->gdt[g], sizeof(struct ext2_gd));
 }
 
 static uint64_t inode_offset(struct ext2_fs *fs, uint32_t ino)
@@ -213,13 +220,13 @@ static int read_inode(struct ext2_fs *fs, uint32_t ino, struct ext2_inode *out)
     if (ino == 0 || ino > fs->sb->inodes_count) {
         return -EINVAL;
     }
-    return block_read_bytes(fs->dev, inode_offset(fs, ino), out, sizeof(*out));
+    return journal_read(fs->j, fs->dev, inode_offset(fs, ino), out, sizeof(*out));
 }
 
 /* শুধু প্রথম 128 বাইট লেখা হয় — বড় inode-এর বাকি অংশ (ext. fields) অক্ষত থাকে */
 static int write_inode(struct ext2_vnode *ev)
 {
-    return block_write_bytes(ev->fs->dev, inode_offset(ev->fs, ev->ino), &ev->inode, sizeof(ev->inode));
+    return journal_write(ev->fs->j, ev->fs->dev, inode_offset(ev->fs, ev->ino), &ev->inode, sizeof(ev->inode));
 }
 
 /* ধাপ ৩৮ছ: তৈরির সময় — ext4-এর মতো বড় inode-এর বাড়তি অংশে: 128-এ i_extra_isize (২ বাইট),
@@ -231,7 +238,7 @@ static uint32_t read_crtime(struct ext2_fs *fs, uint32_t ino)
     uint8_t x[20];
     uint32_t extra;
     if (fs->inode_size < 128 + EXT2_XTRA_ISIZE) return 0;
-    if (block_read_bytes(fs->dev, inode_offset(fs, ino) + 128, x, sizeof(x)) < 0) return 0;
+    if (journal_read(fs->j, fs->dev, inode_offset(fs, ino) + 128, x, sizeof(x)) < 0) return 0;
     extra = (uint32_t)x[0] | ((uint32_t)x[1] << 8);
     if (extra < EXT2_CRTIME_OFF + 4 || 128 + extra > fs->inode_size) return 0;
     return (uint32_t)x[16] | ((uint32_t)x[17] << 8) | ((uint32_t)x[18] << 16) | ((uint32_t)x[19] << 24);
@@ -268,7 +275,8 @@ static void sync_vnode_fields(struct ext2_vnode *ev)
 
 /* ---------- bitmap বরাদ্দ ---------- */
 
-static int find_and_set_bit(uint8_t *bm, uint32_t count, uint32_t from)   /* ধাপ ৪১ঠ: from-এর আগে সব ভরা */
+/* ধাপ ৪১ঠ: from-এর আগে সব ভরা। ৪১থ: busy (NULL হতে পারে)-তে ভরা bit-ও নেওয়া যায় না */
+static int find_and_set_bit(uint8_t *bm, const uint8_t *busy, uint32_t count, uint32_t from)
 {
     uint32_t i;
     for (i = from; i < count; i++) {
@@ -276,7 +284,7 @@ static int find_and_set_bit(uint8_t *bm, uint32_t count, uint32_t from)   /* ধ
             i += 7;
             continue;
         }
-        if (!(bm[i >> 3] & (1u << (i & 7)))) {
+        if (!((bm[i >> 3] | (busy ? busy[i >> 3] : 0)) & (1u << (i & 7)))) {
             bm[i >> 3] |= (uint8_t)(1u << (i & 7));
             return (int)i;
         }
@@ -326,6 +334,17 @@ static int bm_load(struct ext2_fs *fs, uint32_t g)
     fs->bm_valid = 0;
     if (!fs->bm && !(fs->bm = (uint8_t *)kmalloc(fs->block_size))) return -ENOMEM;
     if (read_block(fs, fs->gdt[g].block_bitmap, fs->bm) < 0) return -EIO;
+    if (fs->j) {
+        /* ধাপ ৪১থ: এখনো commit না হওয়া মোছার block আবার দেওয়া যাবে না — বিদ্যুৎ গেলে পুরোনো ফাইলটা ফিরে আসে, তার
+         * block-এ তখন অন্যের ডেটা থাকত। তাই ডিস্কে commit হওয়া চেহারায় যা ব্যবহৃত তা-ও "ভরা" */
+        if (!fs->busy && !(fs->busy = (uint8_t *)kmalloc(fs->block_size))) return -ENOMEM;
+        memcpy(fs->busy, fs->bm, fs->block_size);
+        journal_older(fs->j, fs->gdt[g].block_bitmap, fs->busy);
+        if (fs->jgen != journal_gen(fs->j)) {           /* commit হয়েছে: আটকে থাকা block এখন পাওয়া যাবে */
+            fs->jgen = journal_gen(fs->j);
+            fs->hint_bit = 0;
+        }
+    }
     fs->bm_group = g;
     fs->bm_valid = 1;
     return 0;
@@ -365,7 +384,7 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal_group, int zero)
             io = 1;
             continue;
         }
-        bit = find_and_set_bit(fs->bm, blocks_in_group(fs, g), fs->hint_group == g ? fs->hint_bit : 0);
+        bit = find_and_set_bit(fs->bm, fs->j ? fs->busy : NULL, blocks_in_group(fs, g), fs->hint_group == g ? fs->hint_bit : 0);
         if (bit < 0) {
             continue;
         }
@@ -380,14 +399,16 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal_group, int zero)
         io = 1;
         result = 0;
     }
-    if (result && zero) write_block(fs, result, z);
+    /* ৪১থ: শূন্য সরাসরি (journal-এ নয়): commit হওয়া চেহারায় block-টা খালি, আর commit-এর আগেই এটা ডিস্কে যায় */
+    if (result && zero) block_write_bytes(fs->dev, (uint64_t)result * fs->block_size, z, fs->block_size);
     kfree(z);
     if (result) fs->werr = 0;
     else if (io) fs->werr = -EIO;                       /* ধাপ ৪১জ: আগে ডিস্কের ভুলও "জায়গা নেই" */
     return result;
 }
 
-static void free_block(struct ext2_fs *fs, uint32_t blk)
+/* meta (ধাপ ৪১থ): indirect বা ফোল্ডারের block — journal-এ এর কপি থাকতে পারে */
+static void free_block(struct ext2_fs *fs, uint32_t blk, int meta)
 {
     uint32_t g, bit;
 
@@ -403,6 +424,7 @@ static void free_block(struct ext2_fs *fs, uint32_t blk)
         fs->gdt[g].free_blocks++;
         fs->sb->free_blocks_count++;
         if (fs->hint_group == g && bit < fs->hint_bit) fs->hint_bit = bit;
+        if (meta) journal_forget(fs->j, blk);
     }
     bm_end(fs);
 }
@@ -432,7 +454,7 @@ static uint32_t alloc_inode(struct ext2_fs *fs, int is_dir, uint32_t goal_group)
             io = 1;
             continue;
         }
-        bit = find_and_set_bit(bm, fs->sb->inodes_per_group, 0);
+        bit = find_and_set_bit(bm, NULL, fs->sb->inodes_per_group, 0);
         if (bit < 0 || g * fs->sb->inodes_per_group + (uint32_t)bit + 1 < fs->sb->first_ino) {
             continue;                                   /* সংরক্ষিত inode কখনো নয় */
         }
@@ -605,7 +627,7 @@ static int free_tree(struct ext2_vnode *ev, uint32_t blk, uint32_t level, uint64
             free_tree(ev, buf[i], level - 1, cbase, first);
         }
         if (cbase >= first) {
-            free_block(fs, buf[i]);
+            free_block(fs, buf[i], level > 1 || (ev->inode.mode & S_IFMT) == S_IFDIR);
             ev->inode.blocks -= fs->block_size / 512;
             buf[i] = 0;
             changed = 1;
@@ -631,7 +653,7 @@ static void free_blocks_from(struct ext2_vnode *ev, uint64_t first)
     bm_begin(fs);                                       /* ধাপ ৪১ঠ: সব ছাড়া একসাথে */
     for (i = (uint32_t)(first < EXT2_NDIR_BLOCKS ? first : EXT2_NDIR_BLOCKS); i < EXT2_NDIR_BLOCKS; i++) {
         if (ev->inode.block[i]) {
-            free_block(fs, ev->inode.block[i]);
+            free_block(fs, ev->inode.block[i], ft == S_IFDIR);
             ev->inode.blocks -= fs->block_size / 512;
             ev->inode.block[i] = 0;
         }
@@ -644,7 +666,7 @@ static void free_blocks_from(struct ext2_vnode *ev, uint64_t first)
         if (!*slot) continue;
         free_tree(ev, *slot, i + 1, base[i], first);
         if (base[i] >= first) {
-            free_block(fs, *slot);
+            free_block(fs, *slot, 1);
             ev->inode.blocks -= fs->block_size / 512;
             *slot = 0;
         }
@@ -744,10 +766,59 @@ static void drop_from_cache(struct ext2_vnode *ev)
     }
 }
 
+/* ধাপ ৪১থ: নাম নেই অথচ খোলা (links = 0) — বিদ্যুৎ গেলে জায়গাটা যেন ফেরে: s_last_orphan → inode → তার dtime-এ পরেরটা।
+ * তালিকার সবার vnode মেমোরিতেই থাকে (খোলা)। mount-এ ext2_orphans মুক্ত করে */
+#define EXT2_SB_ORPHAN 232
+
+static uint32_t get_le32(const uint8_t *p)
+{
+    return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void orphan_add(struct ext2_vnode *ev)
+{
+    struct ext2_fs *fs = ev->fs;
+    if (!fs->j || ev->orphan) return;
+    ev->orphan = 1;
+    ev->inode.dtime = get_le32(fs->sb_raw + EXT2_SB_ORPHAN);
+    write_inode(ev);
+    put_le32(fs->sb_raw + EXT2_SB_ORPHAN, ev->ino);
+    write_super(fs);
+}
+
+static void orphan_del(struct ext2_vnode *ev)
+{
+    struct ext2_fs *fs = ev->fs;
+    struct ext2_vnode *p;
+    if (!ev->orphan) return;
+    ev->orphan = 0;
+    if (get_le32(fs->sb_raw + EXT2_SB_ORPHAN) == ev->ino) {
+        put_le32(fs->sb_raw + EXT2_SB_ORPHAN, ev->inode.dtime);
+        write_super(fs);
+        return;
+    }
+    for (p = fs->vnodes; p; p = p->next) {
+        if (p->orphan && p->inode.dtime == ev->ino) {
+            p->inode.dtime = ev->inode.dtime;
+            write_inode(p);
+            return;
+        }
+    }
+}
+
 /* লিংক শূন্য: ব্লক ও inode মুক্ত */
 static void destroy_inode(struct ext2_vnode *ev)
 {
     int is_dir = (ev->inode.mode & S_IFMT) == S_IFDIR;
+    orphan_del(ev);                                     /* ধাপ ৪১থ */
     free_blocks_from(ev, 0);
     ev->inode.size = 0;
     ev->inode.size_high = 0;
@@ -1245,7 +1316,7 @@ static int ext2_create(struct vnode *dirvn, const char *name, enum vnode_type ty
         }
         memcpy(raw, &ino, sizeof(ino));
         put_crtime(raw, fs->inode_size, t);      /* ধাপ ৩৮ছ: তৈরির সময় (বড় inode হলে) */
-        werr = block_write_bytes(fs->dev, inode_offset(fs, inum), raw, fs->inode_size);
+        werr = journal_write(fs->j, fs->dev, inode_offset(fs, inum), raw, fs->inode_size);
         kfree(raw);
         if (werr < 0) {
             free_inode(fs, inum, is_dir);
@@ -1387,6 +1458,7 @@ static int ext2_unlink(struct vnode *dirvn, const char *name)
     child->inode.ctime = now32();
     write_inode(child);
     child->vn.nlink = child->inode.links;
+    if (!child->inode.links && cvn->refcount > 1) orphan_add(child);   /* ধাপ ৪১থ */
     /* কেউ খুলে না রাখলে এখনই মুক্ত হবে (release), নইলে শেষ close-এ */
     vnode_unref(cvn);
     return 0;
@@ -1458,6 +1530,7 @@ static int ext2_rename(struct vnode *odvn, const char *oname, struct vnode *ndvn
         child->inode.ctime = now32();
         write_inode(child);
         child->vn.nlink = child->inode.links;
+        if (!child->inode.links && cvn->refcount > 1) orphan_add(child);   /* ধাপ ৪১থ */
         vnode_unref(cvn);
         return err < 0 ? err : 0;
     }
@@ -1540,12 +1613,54 @@ int ext2_bmap(struct vnode *vn, uint64_t lblock, struct block_device **disk, uin
     return 0;
 }
 
+/* ---------- ধাপ ৪১থ: একটা VFS কাজ = একটা transaction-এর ভেতরে ----------
+ * শুরুতে জায়গা দেখা (চলতিটা বড় হলে আগে commit); কাজের মাঝে কখনো commit নয়। জায়গা না থাকলে (-ENOSPC) commit করে একবার
+ * আবার: সদ্য মোছা ফাইলের block commit-এর পরেই পাওয়া যায়। journal ছাড়া ডিস্কে শুধু আসল ফাংশনটা চলে। */
+static struct ext2_fs *op_begin(struct vnode *vn)
+{
+    struct ext2_fs *fs = EV(vn)->fs;
+    if (fs->j && fs->jdepth++ == 0) journal_room(fs->j);
+    return fs;
+}
+
+static int op_again(struct ext2_fs *fs, int64_t r)
+{
+    return r == -ENOSPC && fs->j && fs->jdepth == 1 && journal_commit_now(fs->j);
+}
+
+#define J_OP(type, vn, call) do { \
+    struct ext2_fs *fs = op_begin(vn); \
+    type r = call; \
+    if (op_again(fs, r)) r = call; \
+    if (fs->j) fs->jdepth--; \
+    return r; \
+} while (0)
+
+static int64_t jop_read(struct vnode *vn, uint64_t off, void *buf, size_t len) { J_OP(int64_t, vn, ext2_read(vn, off, buf, len)); }
+static int64_t jop_write(struct vnode *vn, uint64_t off, const void *buf, size_t len) { J_OP(int64_t, vn, ext2_write(vn, off, buf, len)); }
+static int jop_truncate(struct vnode *vn, uint64_t size) { J_OP(int, vn, ext2_truncate(vn, size)); }
+static int jop_create(struct vnode *d, const char *name, enum vnode_type t, struct vnode **out) { J_OP(int, d, ext2_create(d, name, t, out)); }
+static int jop_unlink(struct vnode *d, const char *name) { J_OP(int, d, ext2_unlink(d, name)); }
+static int jop_rename(struct vnode *od, const char *on, struct vnode *nd, const char *nn) { J_OP(int, od, ext2_rename(od, on, nd, nn)); }
+static int jop_setflags(struct vnode *vn, uint32_t flags) { J_OP(int, vn, ext2_setflags(vn, flags)); }
+static int jop_setmode(struct vnode *vn, uint32_t mode) { J_OP(int, vn, ext2_setmode(vn, mode)); }
+static int jop_settimes(struct vnode *vn, int64_t at, int64_t mt) { J_OP(int, vn, ext2_settimes(vn, at, mt)); }
+static int jop_symlink(struct vnode *d, const char *name, const char *target) { J_OP(int, d, ext2_symlink(d, name, target)); }
+static int jop_link(struct vnode *d, const char *name, struct vnode *t) { J_OP(int, d, ext2_link(d, name, t)); }
+
+static void jop_release(struct vnode *vn)                /* vn এখানে মুক্ত হয়ে যেতে পারে */
+{
+    struct ext2_fs *fs = op_begin(vn);
+    ext2_release(vn);
+    if (fs->j) fs->jdepth--;
+}
+
 static const struct vnode_ops ext2_ops = {
-    ext2_read, ext2_write, ext2_truncate, ext2_lookup, ext2_create,
-    ext2_unlink, ext2_readdir, ext2_release, NULL,
-    ext2_rename,                                        /* ধাপ ১৫ক */
-    ext2_setflags,                                      /* ধাপ ১৯ছ */
-    ext2_setmode                                        /* ধাপ ৪০ঝ */
+    jop_read, jop_write, jop_truncate, ext2_lookup, jop_create,
+    jop_unlink, ext2_readdir, jop_release, NULL,
+    jop_rename,                                         /* ধাপ ১৫ক */
+    jop_setflags,                                       /* ধাপ ১৯ছ */
+    jop_setmode                                         /* ধাপ ৪০ঝ */
 };
 
 /* ---------- ধাপ ৩৭প: বুটে যাচাই (fsck) আর "clean" চিহ্ন ----------
@@ -2728,6 +2843,7 @@ static void ext2_check(struct ext2_fs *fs)
         fixed_counts++;
     }
     fs->sb->lastcheck = now32();
+    if (!c.unsafe && !c.problems) fs->sb->state &= (uint16_t)~2u;   /* ধাপ ৪১থ: "ভুল পাওয়া গেছে" চিহ্ন — সারানো হয়েছে */
     write_super(fs);
     block_sync(fs->dev);
     if (c.f_ptr || c.f_dup || c.f_size || c.f_blocks || c.f_other)
@@ -2769,44 +2885,64 @@ out:
     kfree(itb);
 }
 
+/* ধাপ ৪১থ: শেষ লেখা — "clean" চিহ্ন (block_sync ডাকা জায়গায়)। journal থাকলে আগে সেটা খালি করা; এরপর আর লেখা নয় */
+static void ext2_close(struct ext2_fs *fs)
+{
+    if (fs->j) {
+        struct journal *j = fs->j;
+        int r;
+        if (!fs->read_only) {                           /* আর কোনো open-অথচ-মোছা ফাইল পরের mount-এ মুক্ত হবে (তালিকায় আছে) */
+            fs->sb->state |= 1;
+            write_super(fs);
+        }
+        r = journal_stop(j);
+        fs->j = NULL;
+        if (fs->read_only) return;                      /* journal বাতিল হয়েছিল — চিহ্ন যেমন আছে */
+        fs->read_only = 1;
+        if (r < 0) fs->sb->state = (uint16_t)((fs->sb->state & ~1u) | 2);
+    } else fs->sb->state |= 1;
+    write_super(fs);
+}
+
 /* restart/poweroff: sync-এর পরে প্রতিটা লেখা-যায় ext2-তে "clean" */
 void ext2_mark_clean_all(void)
 {
     struct ext2_fs *fs;
+    vfs_lock_hold();
     for (fs = ext2_mounted; fs; fs = fs->next_mounted) {
         if (fs->read_only || fs->dev->offline) continue;
-        fs->sb->state |= 1;
-        write_super(fs);
+        ext2_close(fs);
     }
+    vfs_lock_drop();
 }
 
 /* ---------- ধাপ ৪১ণ: orphan তালিকা (ext3) ----------
  * খোলা অবস্থায় মোছা ফাইল (links = 0) আর মাঝপথে থামা truncate — superblock-এর s_last_orphan থেকে শুরু, প্রতিটার dtime-এ
  * পরেরটার নম্বর। replay-র পরে এদের কাজ শেষ করা (Linux-ও mount-এ তাই করে)। ভুল নম্বর পেলে -EIO — তখন পুরো যাচাই। */
-#define EXT2_SB_ORPHAN 232
-
-static void put_le32(uint8_t *p, uint32_t v)
+/* fix = 0: শুধু তালিকা ঠিক আছে কিনা; 1: মুক্ত করা (ধাপ ৪১থ: প্রতিটা একটা transaction, তালিকার মাথা সাথে সাথে সরে) */
+static int ext2_orphans(struct ext2_fs *fs, int fix)
 {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
-}
-
-static int ext2_orphans(struct ext2_fs *fs)
-{
-    const uint8_t *p = fs->sb_raw + EXT2_SB_ORPHAN;
-    uint32_t ino = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24), n = 0, freed = 0, cut = 0;
-    if (!ino || !(fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL)) return 0;
+    uint32_t ino, n = 0, freed = 0, cut = 0;
+    if (!(fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL)) {
+        put_le32(fs->sb_raw + EXT2_SB_ORPHAN, 0);
+        return 0;
+    }
+    if (!(ino = get_le32(fs->sb_raw + EXT2_SB_ORPHAN))) return 0;
     while (ino) {
         struct ext2_vnode *ev;
-        uint32_t next, g = (ino - 1) / fs->sb->inodes_per_group, i = (ino - 1) % fs->sb->inodes_per_group;
+        struct ext2_inode in;
+        uint32_t g = (ino - 1) / fs->sb->inodes_per_group, i = (ino - 1) % fs->sb->inodes_per_group;
         uint8_t bits;
         if (ino < fs->sb->first_ino || ino > fs->sb->inodes_count || n++ > fs->sb->inodes_count) return -EIO;
-        if (block_read_bytes(fs->dev, (uint64_t)fs->gdt[g].inode_bitmap * fs->block_size + (i >> 3), &bits, 1) < 0 ||
-            !(bits & (1u << (i & 7)))) return -EIO;     /* আগেই মুক্ত */
-        if (!(ev = get_vnode(fs, ino, NULL))) return -EIO;
-        next = ev->inode.dtime;
+        if (journal_read(fs->j, fs->dev, (uint64_t)fs->gdt[g].inode_bitmap * fs->block_size + (i >> 3), &bits, 1) < 0 ||
+            !(bits & (1u << (i & 7))) || read_inode(fs, ino, &in) < 0) return -EIO;   /* আগেই মুক্ত */
+        ino = in.dtime;
+        if (!fix) continue;
+        journal_room(fs->j);
+        if (!(ev = get_vnode(fs, (g * fs->sb->inodes_per_group) + i + 1, NULL))) return -EIO;
+        put_le32(fs->sb_raw + EXT2_SB_ORPHAN, ino);
+        write_super(fs);
+        fs->jdepth++;                                   /* release-এর ভেতরে commit নয় */
         if (ev->inode.links) {
             ev->inode.dtime = 0;
             if ((ev->inode.mode & S_IFMT) == S_IFREG) free_blocks_from(ev, (ev->vn.size + fs->block_size - 1) / fs->block_size);
@@ -2814,9 +2950,9 @@ static int ext2_orphans(struct ext2_fs *fs)
             cut++;
         } else freed++;
         vnode_unref(&ev->vn);                           /* links = 0 হলে এখানেই মুক্ত (ext2_release) */
-        ino = next;
+        fs->jdepth--;
     }
-    kprintf("[ext2] %s: %u deleted file(s) released, %u truncate(s) finished\n", fs->dev->name, freed, cut);
+    if (fix) kprintf("[ext2] %s: %u deleted file(s) released, %u truncate(s) finished\n", fs->dev->name, freed, cut);
     return 0;
 }
 
@@ -2826,9 +2962,9 @@ static int ext2_mount(const void *arg, struct vnode **root)
 {
     vfs_nobkl_ops(&ext2_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
     vfs_readdir_pos_ops(&ext2_ops, ext2_readdir_pos);   /* ধাপ ৪১ছ */
-    vfs_settimes_ops(&ext2_ops, ext2_settimes);         /* ধাপ ৪১ছ */
+    vfs_settimes_ops(&ext2_ops, jop_settimes);         /* ধাপ ৪১ছ */
     vfs_map_ops(&ext2_ops, ext2_map);                   /* ধাপ ৪১ঠ */
-    vfs_link_ops(&ext2_ops, ext2_symlink, ext2_link);   /* ধাপ ৪১ঞ */
+    vfs_link_ops(&ext2_ops, jop_symlink, jop_link);   /* ধাপ ৪১ঞ */
     struct block_device *dev = block_find((const char *)arg);
     struct ext2_fs *fs;
     struct ext2_vnode *r;
@@ -2948,18 +3084,38 @@ static int ext2_mount(const void *arg, struct vnode **root)
     }
     if (!fs->read_only) {
         /* ধাপ ৩৭প: আগের বার ঠিকমতো বন্ধ না হলে আগে যাচাই; তারপর "চলছে" (clean নয়) চিহ্ন */
-        if ((fs->sb->state & 1) && ext2_orphans(fs) < 0) fs->sb->state &= (uint16_t)~1u;   /* ধাপ ৪১ণ */
-        put_le32(fs->sb_raw + EXT2_SB_ORPHAN, 0);       /* clean না হলে যাচাই নিজেই এদের মুক্ত করে */
+        int clean;
+        if ((fs->sb->state & 1) && ext2_orphans(fs, 0) < 0) {   /* ধাপ ৪১ণ; ৪১থ: আগে শুধু দেখা */
+            fs->sb->state &= (uint16_t)~1u;
+            write_super(fs);
+            block_sync(fs->dev);
+        }
+        if (!(fs->sb->state & 1)) put_le32(fs->sb_raw + EXT2_SB_ORPHAN, 0);   /* যাচাই নিজেই এদের মুক্ত করে */
         if (!(fs->sb->state & 1) && !kernel_cmdline_has("nofsck")) {
             ext2_check(fs);
             /* ধাপ ৪১ড: root-এর vnode যাচাইয়ের আগে পড়া — যাচাই inode বদলে থাকলে নতুনটা */
             if (read_inode(fs, EXT2_ROOT_INO, &r->inode) == 0) sync_vnode_fields(r);
         }
-        fs->sb->state &= (uint16_t)~1u;
+        /* ধাপ ৪১থ: journal চললে "clean" চিহ্নটা থাকে (Linux-এর মতো) — বিদ্যুৎ গেলে replay-ই যথেষ্ট, পুরো যাচাই লাগে না।
+         * যাচাই বাদ দেওয়া হয়ে থাকলে (nofsck) চিহ্ন বসে না */
+        clean = (fs->sb->state & 1) || !kernel_cmdline_has("nofsck");
+        if (fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL) {
+            uint32_t bs = fs->block_size, op = fs->groups + fs->groups / (bs / 32) + fs->sb->blocks_count / (bs / 4) / (bs / 4);
+            fs->j = journal_start(dev, fs->sb_raw, op + op / 32 + 32, &fs->read_only);
+        }
+        if (!fs->j && get_le32(fs->sb_raw + EXT2_SB_ORPHAN)) {   /* journal ছাড়া: মাঝে বিদ্যুৎ গেলে পুরো যাচাই */
+            fs->sb->state &= (uint16_t)~1u;
+            write_super(fs);
+            block_sync(fs->dev);
+        }
+        ext2_orphans(fs, 1);
+        if (fs->j && clean) fs->sb->state |= 1;
+        else fs->sb->state &= (uint16_t)~1u;
         fs->sb->mnt_count++;
         fs->sb->mtime = now32();
         write_super(fs);
-        block_sync(fs->dev);
+        if (fs->j) journal_commit_now(fs->j);
+        else block_sync(fs->dev);
         fs->next_mounted = ext2_mounted;
         ext2_mounted = fs;
     }
@@ -3030,6 +3186,7 @@ static void ext2_info(struct vnode *root)
             (sb->feature_ro_compat & EXT2_RO_SPARSE_SUPER) ? " (sparse_super)" : "",
             (sb->feature_ro_compat & EXT2_RO_LARGE_FILE) ? " (large_file)" : "",
             (sb->feature_ro_compat & EXT2_RO_BTREE_DIR) ? " (btree_dir)" : "");
+    journal_info(fs->j);                         /* ধাপ ৪১থ */
     kprintf("      mounts          %u (check after %d)\n", (unsigned)sb->mnt_count, (int)(int16_t)sb->max_mnt_count);
     print_time("last mounted", sb->mtime);
     print_time("last written", sb->wtime);
@@ -3064,12 +3221,13 @@ static int ext2_umount(struct vnode *root)
     for (pp = &ext2_mounted; *pp; pp = &(*pp)->next_mounted) {
         if (*pp == fs) { *pp = fs->next_mounted; break; }
     }
-    if (!fs->read_only && !fs->dev->offline) {
+    if (fs->j || (!fs->read_only && !fs->dev->offline)) {   /* ৪১থ: j থাকলে সবসময় (মেমোরি আর তালিকা ছাড়া) */
         block_sync(fs->dev);
-        fs->sb->state |= 1;
-        write_super(fs);
+        ext2_close(fs);
         block_sync(fs->dev);
     }
+    kfree(fs->busy);
+    fs->busy = NULL;
     return 0;
 }
 

@@ -24,6 +24,11 @@ int block_read_bytes(struct block_device *d, uint64_t off, void *buf, size_t len
 int block_write_bytes(struct block_device *d, uint64_t off, const void *buf, size_t len)
 { (void)d; if (off > img_size || len > img_size - off) return -22; memcpy(img + off, buf, len); return 0; }
 int block_write_direct(struct block_device *d, uint64_t off, const void *buf, size_t len) { return block_write_bytes(d, off, buf, len); }
+static int dev_flush(struct block_device *d) { (void)d; return 0; }   /* ৪১থ: ডিস্কের নিজের cache-এর FLUSH */
+static int dev_rd(struct block_device *d, uint64_t lba, uint32_t n, void *b) { return block_read_bytes(d, lba * 512, b, (size_t)n * 512); }
+static int dev_wr(struct block_device *d, uint64_t lba, uint32_t n, const void *b) { return block_write_direct(d, lba * 512, b, (size_t)n * 512); }
+static const struct { int (*read)(struct block_device *, uint64_t, uint32_t, void *); int (*write)(struct block_device *, uint64_t, uint32_t, const void *);
+                      int (*flush)(struct block_device *); void *panic; } dev_ops = { dev_rd, dev_wr, dev_flush, NULL };
 void block_batch_begin(void) {} void block_batch_end(void) {}
 int block_sync(struct block_device *d) { (void)d; return 0; }
 void *kmalloc(size_t n) { return n > (256u << 20) ? NULL : malloc(n ? n : 1); }
@@ -100,7 +105,7 @@ int main(int argc, char **argv)
     f = fopen(argv[2], "rb"); if (!f) return 2;
     fseek(f, 0, SEEK_END); img_size = ftell(f); fseek(f, 0, SEEK_SET);
     img = malloc(img_size); if (fread(img, 1, img_size, f) != img_size) return 2; fclose(f);
-    strcpy(dev.name, "fz"); dev.sector_size = 512; dev.sector_count = img_size / 512;
+    strcpy(dev.name, "fz"); dev.ops = &dev_ops; dev.sector_size = 512; dev.sector_count = img_size / 512;
     signal(SIGALRM, on_alarm); alarm(atoi(getenv("FZ_TIMEOUT") ? getenv("FZ_TIMEOUT") : "10"));
     r = fs->mount("fz", &root);
     if (r < 0 || !root) { printf("mount %d\n", r); return 0; }
@@ -128,3 +133,14 @@ void vfs_map_ops(const void *o, void *f) { (void)o; (void)f; }
 
 /* ধাপ ৪১ঢ: fsck-এর "#নম্বর" নাম */
 int ksnprintf(char *b, size_t n, const char *f, ...) { va_list a; int r; va_start(a, f); r = vsnprintf(b, n, f, a); va_end(a); return r; }
+
+/* ধাপ ৪১থ: journal.c — থ্রেড নেই, commit ডাকা জায়গাতেই হয় */
+static int lock_depth;
+void vfs_lock_hold(void) { lock_depth++; }
+void vfs_lock_drop(void) { lock_depth--; }
+uint32_t block_dev_err_seq(struct block_device *d) { (void)d; return 0; }
+int sched_can_sleep(void) { return 0; }
+void sched_sleep_ms(uint64_t ms) { (void)ms; }
+void *sched_create_kthread(const char *n, void *f, void *a) { (void)n; (void)f; (void)a; return NULL; }
+void sched_wq_wait(volatile uint64_t *g, uint64_t s, uint64_t ms) { (void)g; (void)s; (void)ms; fprintf(stderr, "HANG (wait)\n"); _exit(3); }
+void sched_wq_wake(volatile uint64_t *g) { (*g)++; }

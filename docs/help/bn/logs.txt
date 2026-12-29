@@ -51,11 +51,15 @@ panic-এর পরে পরের চালু আগে ডিস্ক য�
 
 Linux-এর ext3 ডিস্ক ঠিকমতো বন্ধ না হলে তার journal-এ অসমাপ্ত কাজ থাকে। rozOS mount-এর সময় সেই কাজ শেষ করে
 (`dmesg`-এ "journal replayed"), `nofsck` দিলেও; আগে এমন ডিস্ক mount হতো না। journal নিজেই নষ্ট হলে ডিস্কে কিছু
-বদলায় না, mount-ও হয় না ("cannot use the journal"): পিসিতে e2fsck চালান। rozOS এখনো journal শুধু পড়ে, লেখে না;
-তাই ext3 ডিস্কে rozOS-এর নিজের বদলগুলো ওপরের ডিস্ক যাচাই-ই রক্ষা করে। অসমাপ্ত কাজ আছে এমন লেখা-বন্ধ (write-protected)
-ext3 ডিস্ক mount হয় না।
+বদলায় না, mount-ও হয় না ("cannot use the journal"): পিসিতে e2fsck চালান। অসমাপ্ত কাজ আছে এমন লেখা-বন্ধ
+(write-protected) ext3 ডিস্ক mount হয় না।
+
+rozOS ext3 ডিস্কের journal-এ লেখেও (`dmesg`-এ "journal on"; মাপ আর কয়টা commit হলো kmon `disks`-এ)। ফাইলের নাম, ফোল্ডার
+আর খালি জায়গার বদল হয় পুরোটা থাকে, নয় একেবারেই থাকে না, তাই বিদ্যুৎ যাওয়ার পরে ছোট replay-ই যথেষ্ট, ডিস্ক যাচাই লাগে না।
+বদল জমা হয় ৫ সেকেন্ড পরপর, আর fsync, `sync`, umount ও Shut down-এ সাথে সাথে; তার চেয়ে নতুন কিছু হারাতে পারে। journal লেখা
+না গেলে ডিস্ক শুধু-পড়া হয়ে যায় আর পরের বার চালুতে যাচাই হয়। rozOS-এর বানানো ডিস্ক ext2: তাতে journal নেই, আগের মতোই চলে।
 
 কার্নেল monitor-এর নিজের আউটপুট (kmon কমান্ড) log-এ লেখা হয় না; rozlog usbstat, nic ...
 সরাসরি কার্নেলের কাছে চায়।
 [[kmon]], [[usb]] দেখুন।
-#en-sha c07881e6bf146c5b5bbd828dbdcdf78158da795137ac9979668fb028a6dbaa19
+#en-sha d6e2b0007e3e29ecf3864894363b55b988a41a9473ec2dd087af5e4d2f959be0

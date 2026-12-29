@@ -38,6 +38,7 @@
 #include <rozos/syscall.h>
 #include <rozos/net.h>
 #include <rozos/pci.h>
+#include <rozos/journal.h>                              /* ধাপ ৪১থ: fs_sync */
 #include <rozos/block.h>
 #include <rozos/usb.h>
 #include <rozos/fat.h>
@@ -1101,7 +1102,7 @@ static void run_command(int argc, char **argv)
     } else if (!strcmp(cmd, "sync")) {
         int r;
         shm_file_sync(NULL);                     /* ধাপ ৪০জ */
-        r = block_sync(NULL);
+        r = fs_sync(NULL);
         kprintf("sync: %s\n", r < 0 ? kstrerror(r) : "done");
     } else if (!strcmp(cmd, "date")) {
         cmd_date();
@@ -1209,7 +1210,7 @@ static void run_command(int argc, char **argv)
         kprintf("rebooting...\n");
         klog_write("[kmon] reboot\n", 14);       /* ধাপ ২৭ক-২ */
         klog_flush();
-        block_sync(NULL);                        /* ধাপ ২৫খ: cache-এর জমা লেখা আগে */
+        fs_sync(NULL);                        /* ধাপ ২৫খ: cache-এর জমা লেখা আগে */
         cpu_cli();
         machine_restart();                       /* ধাপ ২৪ক */
         kprintf("reset failed - halting\n");
@@ -1217,7 +1218,7 @@ static void run_command(int argc, char **argv)
     } else if (!strcmp(cmd, "halt")) {
         klog_write("[kmon] halt\n", 12);         /* ধাপ ২৭ক-২: kmon-এর লেখা লগে যায় না, তাই আলাদা */
         klog_flush();
-        block_sync(NULL);                        /* ধাপ ২৫খ */
+        fs_sync(NULL);                        /* ধাপ ২৫খ */
         kprintf("halted.\n");
         cpu_halt_forever();
     } else {

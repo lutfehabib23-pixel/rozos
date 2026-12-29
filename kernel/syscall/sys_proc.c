@@ -7,6 +7,7 @@
 #include <rozos/seccomp.h>
 #include <rozos/sched.h>
 #include <rozos/smp.h>
+#include <rozos/journal.h>                              /* ধাপ ৪১থ: fs_sync */
 #include <rozos/block.h>
 #include <rozos/pmm.h>
 #include <rozos/net.h>
@@ -259,7 +260,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.41.14-phase41p", "phase41p", "x86_64", "(none)"
+        "rozOS", "rozos", "0.41.15-phase41q", "phase41q", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -622,7 +623,7 @@ static int64_t sys_reboot(struct interrupt_frame *f, uint64_t m1, uint64_t m2, u
     net_release_leases();                        /* ধাপ ৩৮ভ: DHCPv6 ঠিকানা সার্ভারকে ফেরত */
     klog_flush();
     shm_file_sync(NULL);                         /* ধাপ ৪০জ: এখনো চলা প্রোগ্রামের MAP_SHARED ফাইল */
-    block_sync(NULL);
+    fs_sync(NULL);
     ext2_mark_clean_all();                       /* ধাপ ৩৭প: ঠিকমতো বন্ধ — পরের বুটে fsck লাগবে না */
     block_sync(NULL);
     if ((uint32_t)cmd == REBOOT_RESTART) {

@@ -56,10 +56,17 @@ A Linux ext3 disk that was not shut down cleanly has unfinished work in
 its journal. rozOS finishes that work when the disk is mounted ("journal
 replayed" in `dmesg`), also with `nofsck`; before, such a disk was
 refused. If the journal itself is damaged the disk is not changed and not
-mounted ("cannot use the journal"): run e2fsck on a PC. rozOS only reads
-a journal, it does not write one yet, so its own changes to an ext3 disk
-are protected by the disk check above. A write-protected ext3 disk with
-unfinished work cannot be mounted.
+mounted ("cannot use the journal"): run e2fsck on a PC. A write-protected
+ext3 disk with unfinished work cannot be mounted.
+
+rozOS also writes the journal of an ext3 disk ("journal on" in `dmesg`,
+size and number of commits in kmon `disks`). Names, folders and free
+space change completely or not at all, so after a power cut the short
+replay is enough and the disk check is not needed. Changes are saved
+every 5 seconds, and at once by fsync, `sync`, umount and Shut down; what
+is newer can be lost. If the journal cannot be written, the disk becomes
+read-only and is checked at the next start. Disks made by rozOS are ext2:
+they have no journal and work as before.
 
 The kernel monitor's own output (kmon commands) is not written to the
 log; rozlog asks the kernel for usbstat, nic ... directly.

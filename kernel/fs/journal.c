@@ -10,7 +10,19 @@
  * ১-এ ভুল পেলে ডিস্কে কিছু লেখা হয় না। ৩-এর মাঝে বিদ্যুৎ গেলে চিহ্ন থেকে যায়, পরের বার আবার — একই ফল।
  * checksum (csum_v2/v3) থাকলে দেখা হয়; মাঝের transaction-এ না মিললে সেখানেই থামা আর পুরো fsck (ফেরত 1)।
  * checksum ছাড়া journal-এ (ext3-এর সাধারণ রূপ) ভেতরের ডেটা বদলে গেলে ধরার উপায় নেই; পুরোনো csum v1 (compat) দেখা হয় না।
- * নেই: আলাদা ডিস্কের journal, fast commit, async commit — এগুলোয় -EINVAL। */
+ * নেই: আলাদা ডিস্কের journal, fast commit, async commit — এগুলোয় -EINVAL।
+ *
+ * ---------- ধাপ ৪১থ: লেখা ----------
+ * metadata-র (bitmap, inode, ফোল্ডার, indirect, group, superblock) বদল block cache-এ না গিয়ে এখানে "চলতি" transaction-এ
+ * জমে; ext2 metadata পড়ার সময় আগে এখানে দেখে। তাই commit না হওয়া কিছু bflush আসল জায়গায় লিখে ফেলতে পারে না।
+ *   commit: (ক) vfs_lock-এ: চলতি → "যাচ্ছে", নতুন চলতি খালি (কোনো কপি নয়); (খ) lock ছাড়া: ডিস্কের জমা সব লেখা + FLUSH
+ *     (ফাইলের ডেটা, আর আগের transaction-গুলোর metadata আসল জায়গায়), log-এ descriptor, block, revoke + FLUSH, commit
+ *     block + FLUSH (log-এর লেখা সরাসরি, cache-এ নয়); (গ) vfs_lock-এ: block-গুলো block cache-এ — bflush আসল জায়গায় নেবে।
+ *   (খ)-এর প্রথম FLUSH-এর পরে আগের transaction-গুলো আর লাগে না, তাই log-এর শুরু প্রতিবার নতুনটায় সরে; একটা transaction
+ *   log-এর অর্ধেকের কম, তাই আগেরটার ওপর লেখা হয় না।
+ *   (খ) চলার সময় vfs_lock ধরা কেউ অপেক্ষা করতে পারে (umount, বড় transaction): (খ) vfs_lock নেয় না, আর (গ) যে
+ *   vfs_lock-এ আছে সে-ই করে। (খ)-এর শেষে io_done বসানোর পরে j আর ছোঁয়া হয় না (umount মুক্ত করে থাকতে পারে)।
+ * একটা VFS কাজ পুরোটা vfs_lock-এর ভেতরে, তাই পুরোটা একই transaction-এ পড়ে। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -21,6 +33,10 @@
 #include <rozos/string.h>
 #include <rozos/printf.h>
 #include <rozos/timer.h>
+#include <rozos/sched.h>
+#include <rozos/spinlock.h>
+#include <rozos/vfs.h>
+#include <rozos/clock.h>
 
 #define JMAGIC          0xC03B3998u
 #define JB_DESC         1
@@ -41,6 +57,26 @@
 #define JMIN_BLOCKS     1024u                           /* Linux-এর সবচেয়ে ছোট journal */
 #define JMAX_BLOCKS     (1u << 22)
 
+#define JC_AGE_MS       5000                            /* ধাপ ৪১থ: এর চেয়ে পুরোনো বদল commit হয় */
+#define JH_SIZE         1024
+
+/* একটা block-এর নতুন চেহারা (data), নয়তো revoke = 1: এই transaction-এ মুক্ত হয়েছে */
+struct jent {
+    struct jent *next;                                  /* hash */
+    struct jent *all;
+    uint32_t blk;
+    uint8_t *data;
+    int revoke;
+};
+
+struct txn {
+    struct jent *hash[JH_SIZE], *all;
+    uint32_t n, nrevoke;                                /* data-সহ কয়টা; শুধু revoke কয়টা */
+    uint32_t seq;
+    int      freed;                                     /* block মুক্ত হয়েছে — commit-এর আগে আবার দেওয়া যায় না */
+    uint64_t t0;                                        /* প্রথম বদলের সময় */
+};
+
 struct journal {
     struct block_device *dev;
     uint32_t bs, fs_blocks, first_block;                /* first_block = ফাইলসিস্টেমের প্রথম block (১K-এ 1) */
@@ -56,6 +92,18 @@ struct journal {
     uint32_t rslots;
     uint64_t nrevoke;
     uint64_t written, skipped;
+    /* ধাপ ৪১থ: লেখা */
+    struct journal *next;
+    struct txn *run, *com;                              /* চলতি; যাচ্ছে (NULL = কেউ নয়) */
+    volatile int io_done, io_err;                       /* com-এর (খ) শেষ; ভুল */
+    uint32_t seq, done_seq;                             /* run-এর নম্বর; শেষ ডিস্কে পৌঁছানো */
+    uint32_t head, prev_len, limit;                     /* log-এর পরের ঘর; আগেরটা কত ঘর; এর বেশি জমলে commit */
+    uint8_t *sb, *out;                                  /* out: log-এর লেখা জোড়া লাগানো */
+    int      direct;
+    int     *ro;
+    int      aborted, lost;
+    uint32_t err_seq, gen;
+    uint64_t commits, blocks;
 };
 
 enum { J_SCAN, J_REVOKE, J_REPLAY };
@@ -102,9 +150,26 @@ static uint32_t csum_block(const struct journal *j, const uint8_t *b, uint32_t a
     return crc32c(c, b + at + 4, j->bs - at - 4);
 }
 
+/* ধাপ ৪১থ: cache এড়িয়ে সরাসরি ডিস্কে/থেকে (block_lock ছাড়া, bflush-এর মতোই; ড্রাইভারের নিজের lock আছে) */
+static int raw_io(struct block_device *d, int write, uint64_t off, void *buf, size_t len)
+{
+    for (; d->parent; d = d->parent) off += d->start_lba * d->sector_size;
+    if (d->offline) return -ENODEV;
+    if (off % d->sector_size || len % d->sector_size) return -EINVAL;
+    if (write) d->writes++;
+    else d->reads++;
+    return write ? d->ops->write(d, off / d->sector_size, (uint32_t)(len / d->sector_size), buf) :
+                   d->ops->read(d, off / d->sector_size, (uint32_t)(len / d->sector_size), buf);
+}
+
+/* এই বুটে journal-এ লেখা হয়েছে: লেখা cache এড়িয়ে যায়, তাই cache-এ log-এর পুরোনো কপি থাকতে পারে — পড়াও সরাসরি */
+static int raw_reads;
+
 static int jread(struct journal *j, uint32_t jb, uint8_t *buf)
 {
     if (jb >= j->nmap) return -EIO;
+    if (raw_reads && j->bs % j->dev->sector_size == 0)
+        return raw_io(j->dev, 0, (uint64_t)j->map[jb] * j->bs, buf, j->bs) < 0 ? -EIO : 0;
     return block_read_bytes(j->dev, (uint64_t)j->map[jb] * j->bs, buf, j->bs) < 0 ? -EIO : 0;
 }
 
@@ -296,6 +361,7 @@ static int load(struct journal *j, const uint8_t *sb)
         j->own[r >> 3] |= (uint8_t)(1u << (r & 7));
     }
 
+    if (raw_reads && block_sync(j->dev) < 0) return -EIO;   /* ৪১থ: cache-এ জমা journal superblock আগে ডিস্কে */
     if (jread(j, 0, j->jsb) < 0) return -EIO;
     i = be32(j->jsb + 4);
     if (be32(j->jsb) != JMAGIC || (i != JB_SUPER1 && i != JB_SUPER2) || be32(j->jsb + 12) != j->bs) return -EINVAL;
@@ -318,6 +384,24 @@ static int load(struct journal *j, const uint8_t *sb)
         j->seed = crc32c(0xFFFFFFFFu, j->jsb + 48, 16);
     }
     return 0;
+}
+
+static void put_be16(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void journal_free(struct journal *j)
+{
+    kfree(j->map);
+    kfree(j->own);
+    kfree(j->jsb);
+    kfree(j->buf);
+    kfree(j->data);
+    kfree(j->rblk);
+    kfree(j->rseq);
+    kfree(j->out);
 }
 
 int journal_recover(struct block_device *dev, uint8_t *sb)
@@ -389,12 +473,545 @@ out:
     if (err < 0)
         kprintf("[ext2] %s: cannot use the journal (error %d)%s - not mounted; run e2fsck on a PC\n", dev->name, err,
                 j.written ? "" : ", nothing was changed");
-    kfree(j.map);
-    kfree(j.own);
-    kfree(j.jsb);
-    kfree(j.buf);
-    kfree(j.data);
-    kfree(j.rblk);
-    kfree(j.rseq);
+    journal_free(&j);
     return err;
+}
+
+/* ================= ধাপ ৪১থ: journal-এ লেখা ================= */
+
+static struct journal *journals;                        /* mount থাকা সব (vfs_lock) */
+static volatile uint64_t jdone_wq, jkick_wq;            /* একটা (খ) শেষ; কমিট-থ্রেডকে জাগানো */
+static struct thread *jthread;
+
+static struct jent *txn_find(const struct txn *t, uint32_t blk)
+{
+    struct jent *e = t ? t->hash[blk % JH_SIZE] : NULL;
+    while (e && e->blk != blk) e = e->next;
+    return e;
+}
+
+static struct jent *txn_add(struct txn *t, uint32_t blk)
+{
+    struct jent *e = (struct jent *)kzalloc(sizeof(*e));
+    if (!e) return NULL;
+    e->blk = blk;
+    e->next = t->hash[blk % JH_SIZE];
+    t->hash[blk % JH_SIZE] = e;
+    e->all = t->all;
+    t->all = e;
+    if (!t->t0) t->t0 = timer_uptime_ms();
+    return e;
+}
+
+static void txn_free(struct txn *t)
+{
+    struct jent *e, *n;
+    if (!t) return;
+    for (e = t->all; e; e = n) {
+        n = e->all;
+        kfree(e->data);
+        kfree(e);
+    }
+    kfree(t);
+}
+
+static int txn_empty(const struct txn *t) { return !t->n && !t->nrevoke; }
+
+/* journal আর ভরসার নয়: ফাইলসিস্টেম শুধু-পড়া, পরের mount-এ (replay-র পরে) পুরো যাচাই। এ পর্যন্ত ডিস্কে যা আছে তা ঠিক */
+static void journal_abort(struct journal *j, const char *why)
+{
+    uint8_t *b = j->data;
+    if (j->aborted) return;
+    j->aborted = 1;
+    *j->ro = 1;
+    kprintf("[ext2] %s: %s - the disk is now read-only; it is checked at the next start\n", j->dev->name, why);
+    if (j->dev->offline) return;
+    put_be32(j->jsb + 32, 5);                           /* s_errno: EIO */
+    block_write_bytes(j->dev, (uint64_t)j->map[0] * j->bs, j->jsb, j->bs);
+    if (block_read_bytes(j->dev, 1024, b, 1024) == 0) {
+        b[58] = (uint8_t)((b[58] | 2) & ~1u);
+        block_write_bytes(j->dev, 1024, b, 1024);
+    }
+}
+
+int journal_read(struct journal *j, struct block_device *dev, uint64_t off, void *buf, size_t len)
+{
+    if (j) {
+        uint32_t blk = (uint32_t)(off / j->bs);
+        struct jent *e = txn_find(j->run, blk);
+        if (!e) e = txn_find(j->com, blk);
+        if (e && e->data) {
+            memcpy(buf, e->data + off % j->bs, len);
+            return 0;
+        }
+    }
+    return block_read_bytes(dev, off, buf, len);
+}
+
+int journal_write(struct journal *j, struct block_device *dev, uint64_t off, const void *buf, size_t len)
+{
+    uint32_t blk;
+    struct jent *e, *c;
+    if (!j) return block_write_bytes(dev, off, buf, len);
+    blk = (uint32_t)(off / j->bs);
+    if (off % j->bs + len > j->bs) return -EINVAL;      /* metadata-র লেখা এক block-এর ভেতরেই */
+    if (j->aborted && !txn_find(j->run, blk)) return -EROFS;
+    e = txn_find(j->run, blk);
+    if (!e && !(e = txn_add(j->run, blk))) goto nomem;
+    if (!e->data) {
+        uint8_t *d = (uint8_t *)kmalloc(j->bs);
+        if (!d) goto nomem;
+        if (len < j->bs) {
+            c = txn_find(j->com, blk);
+            if (c && c->data) memcpy(d, c->data, j->bs);
+            else if (block_read_bytes(dev, (uint64_t)blk * j->bs, d, j->bs) < 0) {
+                kfree(d);
+                journal_abort(j, "cannot read a block to change it");
+                return -EIO;
+            }
+        }
+        e->data = d;
+        j->run->n++;
+        if (e->revoke) {                                /* একই transaction-এ মুক্ত হয়ে আবার metadata: revoke বাতিল */
+            e->revoke = 0;
+            j->run->nrevoke--;
+        }
+    }
+    memcpy(e->data + off % j->bs, buf, len);
+    return 0;
+nomem:
+    journal_abort(j, "not enough memory for the journal");
+    return -ENOMEM;
+}
+
+/* block মুক্ত: এর নতুন চেহারা আর লাগে না; log-এ আগের কপি থাকলে replay যেন না বসায় (block-টা পরে ফাইলের ডেটা হতে পারে) */
+void journal_forget(struct journal *j, uint32_t blk)
+{
+    struct jent *e;
+    if (!j || j->aborted) return;
+    e = txn_find(j->run, blk);
+    if (!e && !(e = txn_add(j->run, blk))) {
+        journal_abort(j, "not enough memory for the journal");
+        return;
+    }
+    if (e->data) {
+        kfree(e->data);
+        e->data = NULL;
+        j->run->n--;
+    }
+    if (!e->revoke) {
+        e->revoke = 1;
+        j->run->nrevoke++;
+    }
+}
+
+void journal_older(struct journal *j, uint32_t blk, uint8_t *bits)
+{
+    struct jent *e = txn_find(j->com, blk);
+    uint32_t i;
+    if (e && e->data) for (i = 0; i < j->bs; i++) bits[i] |= e->data[i];
+    if (block_read_bytes(j->dev, (uint64_t)blk * j->bs, j->data, j->bs) < 0) memset(bits, 0xFF, j->bs);   /* না জানলে "ব্যবহৃত" */
+    else for (i = 0; i < j->bs; i++) bits[i] |= j->data[i];
+}
+
+/* ---------- commit ---------- */
+
+/* (ক) vfs_lock-এ। 0 = শুরু হলো না (কিছু জমেনি, বা মেমোরি নেই) */
+static int commit_start(struct journal *j)
+{
+    struct txn *t;
+    if (j->aborted || j->com || txn_empty(j->run)) return 0;
+    if (!(t = (struct txn *)kzalloc(sizeof(*t)))) return 0;
+    j->io_done = j->io_err = 0;
+    j->com = j->run;
+    j->com->seq = j->seq++;
+    j->run = t;
+    return 1;
+}
+
+/* log-এর লেখা cache এড়িয়ে সরাসরি, আর তার পরে শুধু ডিস্কের FLUSH: block_sync হলে বড় কপি চলার সময় কপির নতুন জমা ডেটাও
+ * প্রতিবার লিখতে হতো (ধীর ডিস্কে fsync আড়াই গুণ দেরি), আর block_write_direct bflush-এর ফাঁক খুঁজে কয়েক সেকেন্ড দাঁড়াত। পাশাপাশি block এক কমান্ডে, 64 KiB পর্যন্ত (block_lock বেশিক্ষণ নয়) */
+#define LOG_RUN (64u * 1024)
+
+struct logw {
+    struct journal *j;
+    uint32_t pos, first, n;                             /* log-এর পরের ঘর; জমা block: ডিস্কে কোথা থেকে, কয়টা */
+    int err;
+};
+
+static void log_out(struct logw *w)
+{
+    struct journal *j = w->j;
+    size_t len = (size_t)w->n * j->bs;
+    uint64_t off = (uint64_t)w->first * j->bs;
+    w->n = 0;
+    if (!len || w->err) return;
+    w->err = j->direct ? raw_io(j->dev, 1, off, j->out, len) : block_write_bytes(j->dev, off, j->out, len);
+}
+
+static void log_put(struct logw *w, const uint8_t *b)
+{
+    struct journal *j = w->j;
+    uint32_t blk = j->map[w->pos];
+    if (w->n && (blk != w->first + w->n || (w->n + 1) * j->bs > LOG_RUN)) log_out(w);
+    if (!w->n) w->first = blk;
+    memcpy(j->out + (size_t)w->n++ * j->bs, b, j->bs);
+    if (++w->pos >= j->maxlen) w->pos = j->first;
+}
+
+static int log_flush(struct logw *w)
+{
+    struct block_device *d = w->j->dev;
+    log_out(w);
+    if (w->err) return -EIO;
+    if (!w->j->direct) return block_sync(d) < 0 ? -EIO : 0;
+    while (d->parent) d = d->parent;
+    return d->offline || (d->ops->flush && d->ops->flush(d) < 0) ? -EIO : 0;
+}
+
+static void log_head(struct journal *j, uint8_t *b, uint32_t type, uint32_t seq)
+{
+    memset(b, 0, j->bs);
+    put_be32(b, JMAGIC);
+    put_be32(b + 4, type);
+    put_be32(b + 8, seq);
+}
+
+static uint32_t log_need(const struct journal *j, const struct txn *t)
+{
+    uint32_t per = (j->bs - 28) / 8, rper = (j->bs - 16) / 4;
+    return t->n + (t->n + per - 1) / per + (t->nrevoke + rper - 1) / rper + 1;
+}
+
+static int log_write(struct journal *j, const struct txn *t)
+{
+    struct logw w = { j, j->head, 0, 0, 0 };
+    uint32_t start = j->head, need = log_need(j, t), cap = j->maxlen - j->first, at;
+    const struct jent *e, *f;
+    uint8_t *b = j->buf;
+    int64_t now;
+    if (need > cap) return -ENOSPC;
+    put_be32(j->jsb + 24, t->seq);
+    put_be32(j->jsb + 28, start);
+    w.pos = 0;
+    log_put(&w, j->jsb);
+    log_out(&w);                                        /* (log_put pos এগিয়েছে — নিচে ঠিক জায়গায়) */
+    w.pos = start;
+    /* আগের transaction-এর ঘরে লেখা পড়লে আগে ডিস্ককে জানানো যে সেটা আর লাগে না */
+    if (need + j->prev_len > cap && log_flush(&w) < 0) return -EIO;
+
+    for (e = t->all, at = 0; e; e = e->all) {           /* revoke */
+        if (!e->revoke) continue;
+        if (!at) {
+            log_head(j, b, JB_REVOKE, t->seq);
+            at = 16;
+        }
+        put_be32(b + at, e->blk);
+        at += 4;
+        if (at + 4 > j->bs) {
+            put_be32(b + 12, at);
+            log_put(&w, b);
+            at = 0;
+        }
+    }
+    if (at) {
+        put_be32(b + 12, at);
+        log_put(&w, b);
+    }
+    for (e = t->all; e; ) {                             /* descriptor + block */
+        uint32_t last = 0;
+        while (e && !e->data) e = e->all;
+        if (!e) break;
+        log_head(j, b, JB_DESC, t->seq);
+        for (f = e, at = 12; f && at + 8 + (at == 12 ? 16u : 0u) <= j->bs; f = f->all) {
+            if (!f->data) continue;
+            last = at;
+            put_be32(b + at, f->blk);
+            put_be16(b + at + 6, (at == 12 ? 0 : JT_SAME_UUID) | (be32(f->data) == JMAGIC ? JT_ESCAPE : 0));
+            at += 8;
+            if (at == 20) {
+                memcpy(b + at, j->jsb + 48, 16);
+                at += 16;
+            }
+        }
+        b[last + 7] |= JT_LAST;
+        log_put(&w, b);
+        for (; e != f; e = e->all) {
+            const uint8_t *d = e->data;
+            if (!d) continue;
+            if (be32(d) == JMAGIC) {
+                memcpy(b, d, j->bs);
+                put_be32(b, 0);
+                d = b;
+            }
+            log_put(&w, d);
+        }
+    }
+    if (log_flush(&w) < 0) return -EIO;                 /* সব ডিস্কে — তবেই commit */
+    log_head(j, b, JB_COMMIT, t->seq);
+    now = clock_unix_time();
+    put_be32(b + 48, (uint32_t)((uint64_t)now >> 32));
+    put_be32(b + 52, (uint32_t)now);
+    log_put(&w, b);
+    if (log_flush(&w) < 0) return -EIO;
+    j->head = w.pos;
+    j->prev_len = need;
+    return 0;
+}
+
+/* (খ) lock ছাড়া চলে; যে commit_start করেছে সে-ই একবার ডাকে। শেষ লাইনের পরে j ছোঁয়া নিষেধ */
+static void commit_io(struct journal *j)
+{
+    int err = 0;
+    if (block_sync(j->dev) < 0 || block_dev_err_seq(j->dev) != j->err_seq) {
+        /* জমা কোনো লেখা হারিয়েছে — ফাইলের ডেটা না metadata জানা যায় না: চলা থামে না, পরের mount-এ পুরো যাচাই */
+        j->err_seq = block_dev_err_seq(j->dev);
+        j->lost = 1;
+        if (j->dev->offline) err = -ENODEV;
+    }
+    if (!err) err = log_write(j, j->com);
+    j->io_err = err;
+    cpu_mfence();
+    j->io_done = 1;
+    sched_wq_wake(&jdone_wq);
+}
+
+/* (গ) vfs_lock-এ, io_done-এর পরে */
+static void commit_finish(struct journal *j)
+{
+    struct txn *t = j->com;
+    struct jent *e;
+    if (!t || !j->io_done || j->aborted) return;
+    if (j->io_err) {                                    /* com থাকে: চলা অবস্থায় পড়ায় নতুন চেহারাই দেখা যাক */
+        journal_abort(j, "writing the journal failed");
+        return;
+    }
+    for (e = t->all; e; e = e->all) {
+        if (e->data && block_write_bytes(j->dev, (uint64_t)e->blk * j->bs, e->data, j->bs) < 0) j->io_err = 1;
+    }
+    j->commits++;
+    j->blocks += t->n;
+    j->done_seq = t->seq;
+    j->gen++;
+    j->com = NULL;
+    txn_free(t);
+    if (j->io_err) journal_abort(j, "writing to the disk failed");
+    if (j->lost && !(j->sb[58] & 2)) {
+        kprintf("[ext2] %s: some data could not be written to the disk - it is checked at the next start\n", j->dev->name);
+        j->sb[58] |= 2;
+        journal_write(j, j->dev, 1024, j->sb, 1024);
+    }
+}
+
+/* vfs_lock ধরা অবস্থায় চলতি পর্যন্ত সব commit */
+int journal_commit_now(struct journal *j)
+{
+    uint32_t gen;
+    if (!j || j->aborted) return 0;
+    gen = j->gen;
+    while (j->com && !j->aborted) {
+        uint64_t seen = jdone_wq;
+        cpu_mfence();
+        if (j->io_done) commit_finish(j);
+        else sched_wq_wait(&jdone_wq, seen, 100);       /* (খ) vfs_lock চায় না, তাই শেষ হবেই */
+    }
+    if (commit_start(j)) {
+        commit_io(j);
+        commit_finish(j);
+    }
+    return j->gen != gen && !j->aborted;
+}
+
+static int jcommit_main(void *arg);
+
+void journal_room(struct journal *j)
+{
+    uint32_t n;
+    if (!j || j->aborted) return;
+    if (!jthread && sched_can_sleep()) jthread = sched_create_kthread("jcommit", jcommit_main, NULL);
+    n = log_need(j, j->run);
+    if (n > j->limit) journal_commit_now(j);
+    else if (n > j->limit / 2) sched_wq_wake(&jkick_wq);
+}
+
+uint32_t journal_gen(const struct journal *j) { return j ? j->gen : 0; }
+
+/* dev-এর journal-এর এখন পর্যন্ত সব বদল ডিস্কে; ফেরত 0 বা <0। vfs_lock নিজে নেয়, অপেক্ষার সময় ছাড়া থাকে */
+static int sync_one(struct block_device *dev)
+{
+    uint32_t target = 0;
+    int set = 0;
+    for (;;) {
+        struct journal *j;
+        uint64_t seen = jdone_wq;
+        cpu_mfence();
+        vfs_lock_hold();
+        for (j = journals; j && j->dev != dev; j = j->next) {}
+        if (j && j->com && j->io_done) commit_finish(j);
+        if (!j || j->aborted) {
+            vfs_lock_drop();
+            return j ? -EIO : 0;
+        }
+        if (!set) {
+            target = txn_empty(j->run) ? j->seq - 1 : j->seq;
+            set = 1;
+        }
+        if ((int32_t)(j->done_seq - target) >= 0) {
+            vfs_lock_drop();
+            return 0;
+        }
+        if (j->com) {
+            vfs_lock_drop();
+            sched_wq_wait(&jdone_wq, seen, 100);
+            continue;
+        }
+        if (!commit_start(j)) {
+            vfs_lock_drop();
+            return -ENOMEM;
+        }
+        vfs_lock_drop();
+        commit_io(j);                                   /* এর পরে আবার খুঁজে নেওয়া — মাঝে umount হতে পারে */
+    }
+}
+
+int fs_sync(struct block_device *dev)
+{
+    struct block_device *list[BLOCK_MAX_DEVICES];
+    struct journal *j;
+    size_t n = 0, i;
+    int err = 0, r;
+    if (journals) {
+        vfs_lock_hold();
+        for (j = journals; j && n < BLOCK_MAX_DEVICES; j = j->next) if (!dev || j->dev == dev) list[n++] = j->dev;
+        vfs_lock_drop();
+        for (i = 0; i < n; i++) if ((r = sync_one(list[i])) < 0) err = r;
+    }
+    r = block_sync(dev);
+    return r < 0 ? r : err;
+}
+
+/* jcommit: JC_AGE_MS-এর পুরোনো বা বড় হয়ে যাওয়া transaction commit */
+static int jcommit_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct journal *j;
+        uint64_t seen = jkick_wq, now;
+        cpu_mfence();
+        vfs_lock_hold();
+        now = timer_uptime_ms();
+        for (j = journals; j; j = j->next) {
+            if (j->com && j->io_done) commit_finish(j);
+            if (!j->com && !txn_empty(j->run) &&
+                (now - j->run->t0 >= JC_AGE_MS || log_need(j, j->run) > j->limit / 2) && commit_start(j)) break;
+        }
+        vfs_lock_drop();
+        if (j) commit_io(j);
+        else sched_wq_wait(&jkick_wq, seen, 1000);
+    }
+    return 0;
+}
+
+/* ---------- চালু ও বন্ধ ---------- */
+
+struct journal *journal_start(struct block_device *dev, uint8_t *sb, uint32_t max_op, int *ro)
+{
+    struct journal *j = (struct journal *)kzalloc(sizeof(*j));
+    const char *why = NULL;
+    uint32_t cap;
+    int err;
+    if (!j) return NULL;
+    j->dev = dev;
+    j->bs = 1024u << le32(sb + 24);
+    j->fs_blocks = le32(sb + 4);
+    j->first_block = le32(sb + 20);
+    j->sb = sb;
+    j->ro = ro;
+    j->jsb = (uint8_t *)kmalloc(j->bs);
+    j->buf = (uint8_t *)kmalloc(j->bs);
+    j->data = (uint8_t *)kmalloc(j->bs);
+    j->out = (uint8_t *)kmalloc(LOG_RUN);
+    j->direct = j->bs % dev->sector_size == 0;
+    j->run = (struct txn *)kzalloc(sizeof(*j->run));
+    err = j->out && j->jsb && j->buf && j->data && j->run ? load(j, sb) : -ENOMEM;
+    if (err) why = err == -ENOMEM ? "not enough memory" : "the journal is damaged";
+    else if (be32(j->jsb + 28)) why = "the journal is not empty";
+    cap = (j->maxlen - j->first) / 2;
+    /* সবচেয়ে বড় কাজ (বিশাল ফাইল মোছা) + তার আগে জমা যতটা থাকতে পারে, দুটো মিলে log-এর অর্ধেকের ভেতরে */
+    if (!why && max_op + 64 > cap / 2) why = "the journal is too small for this disk";
+    if (why) goto fail;
+    j->limit = cap - max_op - 32;
+    if (j->limit > 8192) j->limit = 8192;               /* জমা metadata-র মেমোরি: 32 MiB */
+    j->seq = be32(j->jsb + 24);
+    j->done_seq = j->seq - 1;
+    j->head = j->first;
+    j->err_seq = block_dev_err_seq(dev);
+    /* log খালি, তাই বিন্যাস বেছে নেওয়া যায়: শুধু revoke (checksum, 64bit নয়; Linux লাগলে নিজে আবার বসায়) */
+    put_be32(j->jsb + 4, JB_SUPER2);
+    put_be32(j->jsb + 36, 0);
+    put_be32(j->jsb + 40, JI_REVOKE);
+    put_be32(j->jsb + 44, 0);
+    if (!be32(j->jsb + 64)) put_be32(j->jsb + 64, 1);   /* s_nr_users */
+    j->jsb[80] = 0;
+    put_be32(j->jsb + 252, 0);
+    put_be32(j->jsb + 32, 0);
+    sb[96] |= 4;                                        /* needs_recovery: বিদ্যুৎ গেলে replay */
+    if (block_write_bytes(dev, (uint64_t)j->map[0] * j->bs, j->jsb, j->bs) < 0 || block_sync(dev) < 0 ||
+        block_write_bytes(dev, 1024, sb, 1024) < 0 || block_sync(dev) < 0) {
+        why = "the disk cannot be written";
+        sb[96] &= (uint8_t)~4u;
+        goto fail;
+    }
+    kfree(j->own);                                      /* লেখায় লাগে না */
+    j->own = NULL;
+    raw_reads = 1;
+    j->next = journals;
+    journals = j;
+    kprintf("[ext2] %s: journal on (%llu MiB)\n", dev->name, (unsigned long long)j->maxlen * j->bs >> 20);
+    return j;
+fail:
+    kprintf("[ext2] %s: journal not used: %s\n", dev->name, why);
+    journal_free(j);
+    kfree(j->run);
+    kfree(j);
+    return NULL;
+}
+
+int journal_stop(struct journal *j)
+{
+    struct journal **pp;
+    int err, tries = 0;
+    while (!j->aborted && (j->com || !txn_empty(j->run))) {
+        if (journal_commit_now(j) || j->aborted) continue;
+        if (++tries > 50) journal_abort(j, "not enough memory for the journal");
+        else if (sched_can_sleep()) sched_sleep_ms(20);
+    }
+    while (j->com && !j->io_done) {                     /* বাতিল হয়েছে, কিন্তু (খ) এখনো চলতে পারে */
+        uint64_t seen = jdone_wq;
+        cpu_mfence();
+        if (!j->io_done) sched_wq_wait(&jdone_wq, seen, 100);
+    }
+    err = block_sync(j->dev) < 0 || block_dev_err_seq(j->dev) != j->err_seq ? -EIO : 0;   /* সব আসল জায়গায় */
+    if (!err && !j->aborted) {
+        put_be32(j->jsb + 24, j->seq);
+        put_be32(j->jsb + 28, 0);
+        if (block_write_bytes(j->dev, (uint64_t)j->map[0] * j->bs, j->jsb, j->bs) < 0 || block_sync(j->dev) < 0) err = -EIO;
+        else j->sb[96] &= (uint8_t)~4u;
+    }
+    if (j->aborted || j->lost) err = -EIO;
+    for (pp = &journals; *pp; pp = &(*pp)->next) {
+        if (*pp == j) { *pp = j->next; break; }
+    }
+    txn_free(j->com);
+    txn_free(j->run);
+    journal_free(j);
+    kfree(j);
+    return err;
+}
+
+void journal_info(const struct journal *j)
+{
+    if (!j) return;
+    kprintf("      journal         %llu MiB, %llu commits, %llu blocks%s\n", (unsigned long long)j->maxlen * j->bs >> 20,
+            (unsigned long long)j->commits, (unsigned long long)j->blocks, j->aborted ? ", STOPPED after an error" : "");
 }

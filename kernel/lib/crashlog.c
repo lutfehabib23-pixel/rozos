@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/vfs.h>
+#include <rozos/journal.h>                              /* ধাপ ৪১থ: fs_sync */
 #include <rozos/block.h>
 #include <rozos/printf.h>
 #include <rozos/string.h>
@@ -107,7 +108,7 @@ void crashlog_boot(void)
         return;
     }
     vfs_close(fd);
-    block_sync(NULL);                                     /* cache-এ পুরোনো কিছু না থাকে (পরে আমাদের লেখা ঢাকবে না) */
+    fs_sync(NULL);                                     /* cache-এ পুরোনো কিছু না থাকে (পরে আমাদের লেখা ঢাকবে না) */
 
     fd = vfs_open(CRASH_DUMP, O_RDONLY);
     if (fd < 0) return;
