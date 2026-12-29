@@ -1,0 +1,33 @@
+# growfs - make an ext2 disk as large as its partition
+  `growfs /dev/sda2`       (the disk with / too)
+  `growfs /dev/sda2 -y`    no questions
+Files stay where they are, nothing is unmounted and no restart is needed.
+
+== When you need it ==
+Before phase 41 rozOS never made an ext2 disk larger than about 62 GiB.
+If its partition is larger (the root of [[rozinstall]] is 100 GiB), the
+rest was wasted; growfs adds it. `df` in `kmon` shows the size. New disks
+use the whole partition by themselves. growfs does not change the
+partition itself.
+
+== What happens ==
+The disk gets a [[journal]] first if it has none, and keeps it. The new
+space is prepared, then the size changes in one step: after a power cut
+the disk has the old size or the new one, and all files. If it has the
+old size, run growfs again. Copy important files to another disk first
+all the same.
+The spare copies of the disk's main tables move to one place at the end
+of the disk (Linux calls this sparse_super2; e2fsck knows it).
+
+== Older rozOS kernels ==
+A kernel from before growfs can use the larger disk, but it does not
+repair it after a bad shutdown when the journal is not enough. growfs
+lists such kernels in /boot (see [[kinstall]]). After an upgrade
+([[rozinstall]]) the factory kernel is new.
+
+== If it refuses ==
+"only disks formatted by rozOS": use `resize2fs` on Linux; for the image
+of `make disk`, `make disk-grow` on the PC.
+"the disk is full": the journal needs up to 256 MiB of free space.
+"the disk has errors or was not checked": restart, so the disk is
+checked, and try again.

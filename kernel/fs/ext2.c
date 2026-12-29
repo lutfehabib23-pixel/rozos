@@ -1688,7 +1688,8 @@ static uint8_t fsck_ft(uint16_t mode);
 
 #define FSCK_CHUNK     (256u * 1024)                    /* inode table একবারে কতটা পড়া */
 #define EXT2_EA_MAGIC  0xEA020000u                      /* extended attribute ব্লকের শুরু */
-#define EXT2_COMPAT_SPARSE_SUPER2 0x0200
+#define EXT2_COMPAT_SPARSE_SUPER2 0x0200                 /* superblock-এর কপি শুধু s_backup_bgs-এর দুটো group-এ */
+#define SB_BACKUP_BGS  0x24C
 
 struct fsck_ctx {
     struct ext2_fs *fs;
@@ -1775,7 +1776,9 @@ static void fsck_meta(struct fsck_ctx *c, uint8_t *map, int verify)
         for (i = 0; i < 3; i++) {
             uint32_t b = i == 0 ? start : i == 1 ? d->block_bitmap : d->inode_table;
             uint32_t n = i == 0 ? 1 + desc + resv : i == 1 ? 1 : itb;
-            if (i == 0 && (fs->sb->feature_ro_compat & EXT2_RO_SPARSE_SUPER) && !mkfs_has_super(g)) continue;
+            if (i == 0 && (fs->sb->feature_compat & EXT2_COMPAT_SPARSE_SUPER2)) {   /* ধাপ ৪১ফ */
+                if (g && g != get_le32(fs->sb_raw + SB_BACKUP_BGS) && g != get_le32(fs->sb_raw + SB_BACKUP_BGS + 4)) continue;
+            } else if (i == 0 && (fs->sb->feature_ro_compat & EXT2_RO_SPARSE_SUPER) && !mkfs_has_super(g)) continue;
             for (; n; n--, b++) {
                 if (!fsck_ok(fs, b) && !(i == 0 && g == 0 && b == 0)) { c->unsafe = 1; break; }
                 if (verify && fsck_test(fs, map, b)) c->unsafe = 1;   /* দুটো metadata একই জায়গায় — group table নষ্ট */
@@ -1963,7 +1966,8 @@ static int fsck_inode(struct fsck_ctx *c, uint32_t ino, struct ext2_inode *in, i
         return 1;
     }
     if (in->links == 0 && !marked) {
-        if (reserved || !in->mode || in->dtime) return 0;
+        /* ধাপ ৪১ফ: inode-সংখ্যার চেয়ে ছোট dtime সময় নয়, orphan তালিকার পরেরটার নম্বর (তালিকাটা এই যাচাইয়ে বাতিল) — e2fsck-এর নিয়ম */
+        if (reserved || !in->mode || in->dtime >= c->fs->sb->inodes_count) return 0;
         in->dtime = now32();                            /* ধাপ ৪১ঢ: মোছা, অথচ মোছার সময় নেই (e2fsck চায়) */
         c->problems++;
         if (c->fix) c->f_other++;
@@ -2677,7 +2681,7 @@ static void fsck_links(struct fsck_ctx *c)
         if (is_free) {
             uint32_t g = (ino - 1) / ipg, i = (ino - 1) % ipg;
             in.links = 0;
-            if (!in.dtime) in.dtime = now32();
+            if (in.dtime < fs->sb->inodes_count) in.dtime = now32();
             fsck_put_inode(c, ino, &in);
             c->ibm[(size_t)g * fs->block_size + (i >> 3)] &= (uint8_t)~(1u << (i & 7));
             c->gdirty[g] |= 2;
@@ -2765,7 +2769,7 @@ static void ext2_check(struct ext2_fs *fs)
             c.unsafe = 1;
         }
     }
-    if ((bs == 1024 && fs->sb->first_data_block == 0) || (fs->sb->feature_compat & EXT2_COMPAT_SPARSE_SUPER2))
+    if (bs == 1024 && fs->sb->first_data_block == 0)
         c.unsafe = 1;                                   /* backup superblock কোথায় নিশ্চিত নয় */
     c.used = (uint8_t *)kmalloc(mapsz);
     if (!c.used) {                                      /* RAM কম: আগের মতো শুধু চিহ্ন, সোজা বিটম্যাপে */
@@ -3489,11 +3493,15 @@ out:
 #define SB_JNL_BLOCKS      268                          /* inode 8-এর block[15], size_high, size (e2fsck-এর উদ্ধারের জন্য) */
 
 /* একটা কাজে সবচেয়ে বেশি যত metadata block বদলাতে পারে (বিশাল ফাইল মোছা) */
+static uint32_t ext2_ops_for(uint32_t groups, uint32_t blocks, uint32_t bs)
+{
+    uint32_t op = groups + groups / (bs / 32) + blocks / (bs / 4) / (bs / 4);
+    return op + op / 32 + 32;
+}
+
 static uint32_t ext2_max_op(const struct ext2_fs *fs)
 {
-    uint32_t bs = fs->block_size;
-    uint32_t op = fs->groups + fs->groups / (bs / 32) + fs->sb->blocks_count / (bs / 4) / (bs / 4);
-    return op + op / 32 + 32;
+    return ext2_ops_for(fs->groups, fs->sb->blocks_count, fs->block_size);
 }
 
 static struct ext2_fs *ext2_find(const struct block_device *dev)
@@ -3619,7 +3627,12 @@ int ext2_journal_add(struct block_device *dev)
     bytes = (uint64_t)fs->sb->blocks_count * bs;
     n = (bytes < 128ull << 20 ? 4u : bytes < 1ull << 30 ? 16u : bytes < 2ull << 30 ? 32u : bytes < 32ull << 30 ? 64u :
          bytes < 256ull << 30 ? 128u : 256u) * ((1u << 20) / bs);
-    i = 4 * (ext2_max_op(fs) + 64) + 8;                 /* journal_start-এর শর্ত */
+    {   /* journal_start-এর শর্ত; ধাপ ৪১ফ: পরে growfs পুরো partition নিলেও যেন ধরে */
+        uint64_t db = dev->sector_count * dev->sector_size / bs;
+        uint32_t full = db > 0xFFFFFFF0ull ? 0xFFFFFFF0u : (uint32_t)db;
+        if (full < fs->sb->blocks_count) full = fs->sb->blocks_count;
+        i = 4 * (ext2_ops_for(full / fs->sb->blocks_per_group + 1, full, bs) + 64) + 8;
+    }
     if (n < i) n = i;
     if (n < 1024) n = 1024;
     nind = n <= 12 + P ? 1 : 2 + (n - 12 - P + P - 1) / P;
@@ -3775,6 +3788,218 @@ int ext2_mkfs_journal(struct block_device *dev, const char *label)
     }
     vfs_lock_drop();
     return err < 0 ? err : e2;
+}
+
+/* ---------- ধাপ ৪১ফ: ফাইলসিস্টেম বড় করা (চলতি অবস্থায়, "/"-তেও) ----------
+ * ধাপ ৪১ন-এর আগের mkfs ~৬২ GiB-এর বেশি বানাত না; partition-এর বাকিটা এখানে যোগ হয়। বাধা দুটো: লম্বা group table-এর জায়গায়
+ * group 0-তে bitmap আছে, আর superblock-এর কপিওয়ালা group-গুলোতে কপির ঠিক পরে ফাইলের ডেটা থাকতে পারে। তাই bitmap-গুলো নতুন
+ * জায়গায় সরে, আর পুরোনো কপিগুলো বাদ দিয়ে শেষ group-এ একটা কপি (sparse_super2) — ফাইলের কোনো block নড়ে না।
+ *   (১) lock ছাড়া: নতুন group-এর bitmap, শূন্য inode table — সব পুরোনো ফাইলসিস্টেমের বাইরে
+ *   (২) transaction ক: মাপ একই, bitmap-গুলো পুরোনো অংশেরই খালি জায়গায়; group table-এর নতুন জায়গা এখন খালি
+ *   (৩) সরাসরি: লম্বা group table-এর নতুন অংশ (পুরোনো মাপে এটা কেউ দেখে না), তারপর block_sync
+ *   (৪) transaction খ: superblock (নতুন মাপ), group table, বদলানো bitmap
+ * ক্রমটা জরুরি: journal replay-র আগেই mount আর e2fsck superblock ও পুরো group table যাচাই করে, তাই superblock-এর নতুন মাপ
+ * আসল জায়গায় পৌঁছানোর আগে টেবিলের নতুন অংশ সেখানে থাকতে হবে। (২)-(৪) একটানা vfs_lock-এ।
+ * journal ছাড়া হয় না। ফেরত 0, -EALREADY (বাড়ানোর জায়গা নেই), -ENOLINK (আগে journal চাই), -E2BIG (নতুন মাপের জন্য journal ছোট) */
+static uint32_t bm_bit(const uint8_t *b, uint32_t i) { return b[i >> 3] & (1u << (i & 7)); }
+
+int ext2_grow(struct block_device *dev)
+{
+    struct ext2_fs *fs;
+    struct ext2_gd *ngd = NULL;
+    uint8_t *bm = NULL, *zero = NULL, *sbc = NULL;
+    uint32_t bs, bpg, ipg, itb, og, ng, ogb, ngb, ob, nb, g, i, k, nmove = 0, *old_at = NULL, *new_at, last, backup = 0;
+    uint64_t dev_blocks, add_free = 0;
+    int err = 0, lock = 1, busy = 0;
+
+    vfs_lock_hold();
+    fs = ext2_find(dev);
+    if (!fs) err = block_is_read_only(dev) ? -EROFS : -ENXIO;
+    else if (fs->read_only || dev->offline) err = -EROFS;
+    else if (fs->jbusy) err = -EBUSY;
+    else if (fs->unsure || (fs->sb->state & 2) || block_dev_err_seq(dev) != fs->err_seq) err = -EUCLEAN;
+    /* শুধু rozOS-এর mkfs-এর বিন্যাস: 4 KiB block, resize_inode নেই */
+    else if (fs->block_size != 4096 || fs->sb->rev_level < 1 || (fs->sb->feature_compat & 0x0010) ||
+             !(fs->sb->feature_ro_compat & EXT2_RO_SPARSE_SUPER) || !(fs->sb->feature_incompat & EXT2_INCOMPAT_FLEX_BG)) err = -EOPNOTSUPP;
+    if (err) goto out;
+
+    bs = fs->block_size;
+    bpg = fs->sb->blocks_per_group;
+    ipg = fs->sb->inodes_per_group;
+    itb = (ipg * fs->inode_size + bs - 1) / bs;
+    og = fs->groups;
+    ob = fs->sb->blocks_count;
+    ogb = (og * 32 + bs - 1) / bs;
+    dev_blocks = dev->sector_count * dev->sector_size / bs;
+    nb = dev_blocks > 0xFFFFFFF0ull ? 0xFFFFFFF0u : (uint32_t)dev_blocks;
+    /* লম্বা group table inode table পর্যন্ত পৌঁছালে সেখানেই থামা (bitmap সরানো যায়, inode table নয়) */
+    for (k = bpg, g = 0; g < og; g++) if (fs->gdt[g].inode_table < k) k = fs->gdt[g].inode_table;
+    if (k > 1 && (uint64_t)(k - 1) * (bs / 32) * bpg < nb) nb = (k - 1) * (bs / 32) * bpg;
+    if ((uint64_t)(nb / bpg + 1) * ipg > 0xFFFFFFF0ull) nb = (uint32_t)(0xFFFFFFF0ull / ipg - 1) * bpg;
+    ng = (uint32_t)(((uint64_t)nb + bpg - 1) / bpg);
+    ngb = (ng * 32 + bs - 1) / bs;
+    if (ng > og && nb - (ng - 1) * bpg < 1 + ngb + 2 + itb + 64) {   /* শেষেরটা খুব ছোট */
+        ng--;
+        nb = ng * bpg;
+        ngb = (ng * 32 + bs - 1) / bs;
+    }
+    if (nb <= ob) { err = -EALREADY; goto out; }
+    if (!fs->j) { err = -ENOLINK; goto out; }
+    {
+        uint32_t op = ext2_ops_for(ng, nb, bs);
+        if (!journal_fits(fs->j, op) || ngb * 2 + 64 > op + 4096) { err = -E2BIG; goto out; }
+    }
+    last = ng - 1;
+
+    ngd = (struct ext2_gd *)kzalloc((size_t)ngb * bs);
+    bm = (uint8_t *)kmalloc(bs);
+    sbc = (uint8_t *)kmalloc(bs);
+    zero = (uint8_t *)kzalloc(256 * 1024);
+    old_at = (uint32_t *)kzalloc((size_t)(ngb - ogb + 1) * 8);
+    if (!ngd || !bm || !sbc || !zero || !old_at) { err = -ENOMEM; goto out; }
+
+    /* নতুন group table-এর জায়গার প্রতিটা block কোনো group-এর bitmap হতে হবে */
+    for (g = 0; g < og; g++)
+        for (i = 0; i < 2; i++) {
+            uint32_t b = i ? fs->gdt[g].inode_bitmap : fs->gdt[g].block_bitmap;
+            if (b > ogb && b <= ngb) old_at[nmove++] = b;
+            if (nmove > ngb - ogb) { err = -EOPNOTSUPP; goto out; }
+        }
+    new_at = old_at + nmove + 1;
+    if (nmove != ngb - ogb) { err = -EOPNOTSUPP; goto out; }
+    fs->jbusy = busy = 1;
+    vfs_lock_drop();
+    lock = 0;
+
+    /* (১) নতুন group: ১৬টার দল, metadata দলের প্রথমটায় */
+    for (g = og; g < ng; g++) {
+        uint32_t x = (g - og) % 16, first = g - x, n = ng - first < 16 ? ng - first : 16;
+        uint32_t meta = first * bpg + (first == last ? 1 + ngb : 0);
+        ngd[g].block_bitmap = meta + x;
+        ngd[g].inode_bitmap = meta + n + x;
+        ngd[g].inode_table = meta + 2 * n + x * itb;
+    }
+    for (g = og; g < ng && !err; g++) {
+        uint32_t start = g * bpg, nblk = g == last ? nb - start : bpg, used = 0;
+        memset(bm, 0, bs);
+        if (g == last) for (; used < 1 + ngb; used++) bm[used >> 3] |= (uint8_t)(1u << (used & 7));
+        if ((g - og) % 16 == 0) {
+            uint32_t n = ng - g < 16 ? ng - g : 16, lo = ngd[g].block_bitmap - start, hi = lo + n * (2 + itb);
+            if (hi + 32 > nblk) { err = -ENOSPC; break; }
+            for (i = lo; i < hi; i++) bm[i >> 3] |= (uint8_t)(1u << (i & 7));
+            used += hi - lo;
+            err = mkfs_zero(dev, (uint64_t)ngd[g].inode_table * bs, (uint64_t)n * itb * bs, zero, 256 * 1024);
+            if (err) break;
+        }
+        for (i = nblk; i < bs * 8; i++) bm[i >> 3] |= (uint8_t)(1u << (i & 7));
+        ngd[g].free_blocks = (uint16_t)(nblk - used);
+        ngd[g].free_inodes = (uint16_t)ipg;
+        add_free += nblk - used;
+        err = block_write_bytes(dev, (uint64_t)ngd[g].block_bitmap * bs, bm, bs);
+        memset(bm, 0, bs);
+        for (i = ipg; i < bs * 8; i++) bm[i >> 3] |= (uint8_t)(1u << (i & 7));
+        if (!err) err = block_write_bytes(dev, (uint64_t)ngd[g].inode_bitmap * bs, bm, bs);
+    }
+    if (!err && block_sync(dev) < 0) err = -EIO;
+
+    /* (২) */
+    vfs_lock_hold();
+    lock = 1;
+    fs->jbusy = busy = 0;
+    if (!err && (fs->read_only || dev->offline || block_dev_err_seq(dev) != fs->err_seq)) err = -EIO;
+    if (err) goto out;
+    journal_commit_now(fs->j);                          /* আগে মুক্ত হওয়া block যেন পাওয়া যায় */
+    for (k = 0; k < nmove; k++)
+        if (!(new_at[k] = alloc_block(fs, 0, 0))) {
+            err = fs->werr;
+            while (k) free_block(fs, new_at[--k], 0);
+            goto out;
+        }
+    for (k = 0; k < nmove && !err; k++) {
+        /* নতুন জায়গায় আগে সরাসরি একটা কপি: journal_older এটাকেই "আগের চেহারা" ধরে */
+        if (read_block(fs, old_at[k], bm) < 0 || block_write_bytes(dev, (uint64_t)new_at[k] * bs, bm, bs) < 0 ||
+            write_block(fs, new_at[k], bm) < 0) { err = -EIO; break; }
+        for (g = 0; g < og; g++) {
+            if (fs->gdt[g].block_bitmap == old_at[k]) fs->gdt[g].block_bitmap = new_at[k];
+            else if (fs->gdt[g].inode_bitmap == old_at[k]) fs->gdt[g].inode_bitmap = new_at[k];
+            else continue;
+            if (write_gd(fs, g) < 0) err = -EIO;
+        }
+    }
+    for (k = 0; k < nmove && !err; k++) free_block(fs, old_at[k], 1);
+    if (err && !fs->read_only) journal_give_up(fs->j);
+    if (!err) journal_commit_now(fs->j);
+    if (fs->read_only) err = -EIO;
+    if (err) goto out;
+
+    /* (৩) পুরোনো অংশের descriptor হুবহু একই থাকে, নতুনগুলো পুরোনো মাপের পরে */
+    memcpy(ngd, fs->gdt, (size_t)og * sizeof(*ngd));
+    for (i = ogb - 1; i < ngb && !err; i++)
+        if (block_write_bytes(dev, (uint64_t)(fs->gdt_block + i) * bs, (uint8_t *)ngd + (size_t)i * bs, bs) < 0) err = -EIO;
+    if (!err && block_sync(dev) < 0) err = -EIO;
+    if (err || fs->read_only) { if (!err) err = -EIO; goto out; }
+
+    /* (৪) এখান থেকে সব journal-এ; মাঝে ভুল হলে journal নিজে বাতিল হয় (শুধু-পড়া), ডিস্কে পুরোনো মাপ থাকে */
+    {
+        struct ext2_gd *t = fs->gdt;
+        uint32_t oldlast = blocks_in_group(fs, og - 1), n;
+        uint8_t was[sizeof(uint32_t) * 2];
+        int two = (fs->sb->feature_compat & EXT2_COMPAT_SPARSE_SUPER2) != 0;
+        fs->gdt = ngd;
+        ngd = t;                                        /* পুরোনোটা শেষে মুক্ত */
+        memcpy(was, fs->sb_raw + SB_BACKUP_BGS, sizeof(was));
+        fs->sb->blocks_count = nb;
+        fs->sb->inodes_count = ng * ipg;
+        fs->sb->free_blocks_count += (uint32_t)add_free;
+        fs->sb->free_inodes_count += (ng - og) * ipg;
+        fs->groups = ng;
+        journal_resized(fs->j, ext2_max_op(fs));
+        for (g = 0; g < og; g++) {
+            int copy = g && ng > og && (two ? g == get_le32(was) || g == get_le32(was + 4) : mkfs_has_super(g));
+            n = 0;
+            if (g && !copy && !(g == og - 1 && blocks_in_group(fs, g) > oldlast)) continue;
+            if (read_block(fs, fs->gdt[g].block_bitmap, bm) < 0) { err = -EIO; continue; }   /* কিছু মুক্ত হয় না */
+            if (!g) for (i = 1 + ogb; i < 1 + ngb; i++) { bm[i >> 3] |= (uint8_t)(1u << (i & 7)); n--; }   /* সবগুলো (২)-এ খালি হয়েছে */
+            for (i = 0; copy && i < 1 + ogb; i++) if (bm_bit(bm, i)) { bm[i >> 3] &= (uint8_t)~(1u << (i & 7)); n++; }
+            if (g == og - 1) for (i = oldlast; i < blocks_in_group(fs, g); i++) if (bm_bit(bm, i)) { bm[i >> 3] &= (uint8_t)~(1u << (i & 7)); n++; }
+            fs->gdt[g].free_blocks = (uint16_t)(fs->gdt[g].free_blocks + n);
+            fs->sb->free_blocks_count += n;
+            if (write_block(fs, fs->gdt[g].block_bitmap, bm) < 0) err = -EIO;
+        }
+        if (ng > og) {
+            fs->sb->feature_compat |= EXT2_COMPAT_SPARSE_SUPER2;
+            put_le32(fs->sb_raw + SB_BACKUP_BGS, last);
+            put_le32(fs->sb_raw + SB_BACKUP_BGS + 4, 0);
+            backup = last;
+        } else if (two) backup = get_le32(was);
+        for (i = 0; i < ogb; i++) if (write_block(fs, fs->gdt_block + i, (uint8_t *)fs->gdt + (size_t)i * bs) < 0) err = -EIO;
+        if (write_super(fs) < 0) err = -EIO;
+        fs->bm_valid = 0;
+        fs->hint_bit = 0;
+        /* কপিটা journal-এ নয়: জায়গাটা আগে থেকেই ধরা, আর e2fsck মূলটা নষ্ট হলে তবেই এটা দেখে */
+        if (backup) {
+            memset(sbc, 0, bs);
+            memcpy(sbc, fs->sb_raw, 1024);
+            sbc[96] &= (uint8_t)~4u;                    /* needs_recovery */
+            sbc[90] = (uint8_t)backup;                  /* s_block_group_nr */
+            sbc[91] = (uint8_t)(backup >> 8);
+            block_write_bytes(dev, (uint64_t)backup * bpg * bs, sbc, bs);
+            for (i = 0; i < ngb; i++) block_write_bytes(dev, ((uint64_t)backup * bpg + 1 + i) * bs, (uint8_t *)fs->gdt + (size_t)i * bs, bs);
+        }
+        if (err && !fs->read_only) journal_give_up(fs->j);   /* আধা-বদল commit হতে দেওয়া যাবে না */
+        if (!err) journal_commit_now(fs->j);
+        if (fs->read_only) err = -EIO;
+    }
+    if (!err) kprintf("[ext2] %s: grown from %u MiB to %u MiB\n", dev->name, (unsigned)(ob >> 8), (unsigned)(nb >> 8));
+out:
+    if (busy) fs->jbusy = 0;
+    if (lock) vfs_lock_drop();
+    kfree(ngd);
+    kfree(bm);
+    kfree(sbc);
+    kfree(zero);
+    kfree(old_at);
+    return err;
 }
 
 /* ধাপ ২৪খ: ডিভাইসে ext2 আছে আর তার নাম (volume name) label কিনা */

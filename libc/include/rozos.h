@@ -112,6 +112,7 @@ long rozos_sysstat(struct rozos_sysstat *st);
 #define ROZOS_DISK_JOURNAL        4
 #define ROZOS_DISK_JOURNAL_ADD    5
 #define ROZOS_DISK_JOURNAL_REMOVE 6
+#define ROZOS_DISK_GROW           7          /* ধাপ ৪১ফ: dev (mount করা ext2) partition-এর শেষ পর্যন্ত বড় */
 #define ROZOS_MKEXT2_JOURNAL      1UL
 #define ROZOS_JOURNAL_ON_DISK     1          /* আছে */
 #define ROZOS_JOURNAL_ACTIVE      2          /* লেখা হচ্ছে */

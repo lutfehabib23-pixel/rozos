@@ -60,6 +60,7 @@
 #define ECONNREFUSED  111
 #define EHOSTUNREACH  113
 #define EALREADY      114
+#define ENOLINK       67
 #define EINPROGRESS   115
 #define EUCLEAN       117      /* ধাপ ৪১ধ: ফাইলসিস্টেম যাচাই দরকার */
 

@@ -1,0 +1,25 @@
+# growfs - ext2 ডিস্ককে তার partition-এর সমান বড় করা
+  `growfs /dev/sda2`       (/ যে ডিস্কে, সেটাতেও)
+  `growfs /dev/sda2 -y`    প্রশ্ন ছাড়া
+ফাইল যেখানে আছে সেখানেই থাকে, umount বা restart লাগে না।
+
+== কখন লাগে (When you need it) ==
+ধাপ ৪১-এর আগে rozOS প্রায় ৬২ GiB-এর বড় ext2 বানাত না। partition তার চেয়ে বড় হলে ([[rozinstall]]-এর root ১০০ GiB)
+বাকিটা নষ্ট হতো; growfs সেটা যোগ করে। `df`, `kmon`-এ, মাপ দেখায়। নতুন ডিস্ক নিজেই পুরো partition নেয়।
+growfs partition-টা নিজে বড় করে না।
+
+== কী হয় (What happens) ==
+ডিস্কে [[journal]] না থাকলে আগে যোগ হয়, আর থেকে যায়। নতুন জায়গা তৈরি হয়, তারপর মাপ এক ধাপে বদলায়: মাঝে বিদ্যুৎ গেলে
+ডিস্ক হয় পুরোনো মাপে নয় নতুন মাপে থাকে, সব ফাইলসহ। পুরোনো মাপে থাকলে আবার growfs চালান। তবু দরকারি ফাইল আগে অন্য
+ডিস্কে কপি করে রাখুন।
+ডিস্কের মূল টেবিলগুলোর বাড়তি কপি শেষের এক জায়গায় যায় (Linux-এ এর নাম sparse_super2; e2fsck চেনে)।
+
+== পুরোনো rozOS কার্নেল (Older rozOS kernels) ==
+growfs-এর আগের কার্নেল বড় করা ডিস্ক ব্যবহার করতে পারে, কিন্তু হঠাৎ বন্ধের পরে journal যথেষ্ট না হলে মেরামত করে না। growfs
+/boot-এর এমন কার্নেলগুলো দেখায় ([[kinstall]] দেখুন)। Upgrade করলে ([[rozinstall]]) factory কার্নেল নতুন হয়।
+
+== রাজি না হলে (If it refuses) ==
+"only disks formatted by rozOS": Linux-এ `resize2fs` চালান; `make disk`-এর image হলে PC-তে `make disk-grow`।
+"the disk is full": journal-এর জন্য ২৫৬ MiB পর্যন্ত খালি জায়গা লাগে।
+"the disk has errors or was not checked": restart করুন, যাতে ডিস্ক যাচাই হয়, তারপর আবার চেষ্টা করুন।
+#en-sha f2b0554e9085a46e953b96ebd869287c5719f55cf24e808a74ffeaeaaa65ff69

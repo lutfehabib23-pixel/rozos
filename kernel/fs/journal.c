@@ -914,11 +914,24 @@ static int jcommit_main(void *arg)
 
 /* ---------- চালু ও বন্ধ ---------- */
 
+int journal_fits(const struct journal *j, uint32_t max_op)
+{
+    return max_op + 64 <= (j->maxlen - j->first) / 2 / 2;
+}
+
+void journal_resized(struct journal *j, uint32_t max_op)
+{
+    j->fs_blocks = le32(j->sb + 4);
+    j->limit = (j->maxlen - j->first) / 2 - max_op - 32;
+    if (j->limit > 8192) j->limit = 8192;               /* জমা metadata-র মেমোরি: 32 MiB */
+}
+
+void journal_give_up(struct journal *j) { journal_abort(j, "a change could not be finished"); }
+
 struct journal *journal_start(struct block_device *dev, uint8_t *sb, uint32_t max_op, int *ro)
 {
     struct journal *j = (struct journal *)kzalloc(sizeof(*j));
     const char *why = NULL;
-    uint32_t cap;
     int err;
     if (!j) return NULL;
     j->dev = dev;
@@ -936,12 +949,10 @@ struct journal *journal_start(struct block_device *dev, uint8_t *sb, uint32_t ma
     err = j->out && j->jsb && j->buf && j->data && j->run ? load(j, sb) : -ENOMEM;
     if (err) why = err == -ENOMEM ? "not enough memory" : "the journal is damaged";
     else if (be32(j->jsb + 28)) why = "the journal is not empty";
-    cap = (j->maxlen - j->first) / 2;
     /* সবচেয়ে বড় কাজ (বিশাল ফাইল মোছা) + তার আগে জমা যতটা থাকতে পারে, দুটো মিলে log-এর অর্ধেকের ভেতরে */
-    if (!why && max_op + 64 > cap / 2) why = "the journal is too small for this disk";
+    if (!why && !journal_fits(j, max_op)) why = "the journal is too small for this disk";
     if (why) goto fail;
-    j->limit = cap - max_op - 32;
-    if (j->limit > 8192) j->limit = 8192;               /* জমা metadata-র মেমোরি: 32 MiB */
+    journal_resized(j, max_op);
     j->seq = be32(j->jsb + 24);
     j->done_seq = j->seq - 1;
     j->head = j->first;

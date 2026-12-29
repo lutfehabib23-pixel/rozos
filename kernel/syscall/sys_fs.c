@@ -768,6 +768,7 @@ static int64_t sys_mounts(struct interrupt_frame *f, uint64_t ubuf, uint64_t len
  *                 buf = লেবেল (≤১৬ অক্ষর)। dev বা তার ডিস্কের কিছু mount থাকলে না-ও হতে পারে
  *                 ধাপ ৪১ধ: len = 1 হলে সাথে ext3-এর journal
  *   op 4/5/6    : dev (mount করা ext2)-এর journal-এর অবস্থা / যোগ / সরানো (ধাপ ৪১ধ, fs/ext2.c)
+ *   op 7        : dev (mount করা ext2)-কে partition-এর শেষ পর্যন্ত বড় করা (ধাপ ৪১ফ)
  * libc-র struct rozos_diskinfo হুবহু এই বিন্যাস। */
 struct diskctl_info {
     uint64_t sector_count, start_lba;
@@ -876,6 +877,7 @@ static int64_t sys_diskctl(struct interrupt_frame *f, uint64_t op, uint64_t udev
     if (op == 4) return ext2_journal_status(bd);        /* ধাপ ৪১ধ */
     if (op == 5) return ext2_journal_add(bd);
     if (op == 6) return ext2_journal_remove(bd);
+    if (op == 7) return ext2_grow(bd);                  /* ধাপ ৪১ফ */
     return -EINVAL;
 }
 

@@ -45,9 +45,9 @@ A small disk (under ~101 GiB) gets no data part: root takes the rest.
 The graphical installer has a Journal tick; it is on by itself for a root of 256 GiB or more.
 Root uses its whole partition. Before phase 41 a new root was never larger
 than about 62 GiB, whatever the partition size, and an upgrade keeps that
-(`df` in `kmon` shows the size). To enlarge it and keep the files: copy
-what matters to another disk, start a Linux live USB, and run
-`e2fsck -f /dev/sdX2`, then `resize2fs /dev/sdX2` (not mounted).
+(`df` in `kmon` shows the size). `growfs /dev/sdX2` enlarges it and keeps
+the files, while rozOS runs: [[growfs]]. On a Linux live USB
+`e2fsck -f /dev/sdX2`, then `resize2fs /dev/sdX2` (not mounted) do it too.
 Every install gets its own disk id (the GPT disk GUID). rozOS starts the
 root of the same disk it booted from, so two rozOS disks plugged in at
 once do not mix.

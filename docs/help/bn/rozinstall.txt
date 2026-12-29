@@ -48,8 +48,9 @@ MiB খালি থাকলে একটা Upgrade "BIOS boot" partition য�
 `rozinstall --journal` দিলে root-এ [[journal]]-ও থাকে।
 গ্রাফিক্যাল installer-এ Journal-এর টিক আছে; root 256 GiB বা বড় হলে সেটা নিজে থেকেই দেওয়া থাকে।
 root তার partition-এর পুরোটা ব্যবহার করে। ধাপ ৪১-এর আগে partition যত বড়ই হোক, নতুন root প্রায় ৬২ GiB-এর বেশি
-হতো না, আর Upgrade সেটা বদলায় না (`df`, `kmon`-এ, মাপ দেখায়)। ফাইল রেখে বড় করতে: দরকারি ফাইল অন্য ডিস্কে কপি করুন,
-Linux-এর live USB চালু করে `e2fsck -f /dev/sdX2`, তারপর `resize2fs /dev/sdX2` চালান (mount না করে)।
+হতো না, আর Upgrade সেটা বদলায় না (`df`, `kmon`-এ, মাপ দেখায়)। ফাইল রেখে, rozOS চলতে চলতেই,
+`growfs /dev/sdX2` সেটা বড় করে: [[growfs]]। Linux-এর live USB-তে `e2fsck -f /dev/sdX2`, তারপর `resize2fs /dev/sdX2`
+(mount না করে) দিয়েও হয়।
 প্রতিটা বসানো নিজের ডিস্ক id পায় (GPT disk GUID)। rozOS যে ডিস্ক থেকে চালু হয়েছে সেই ডিস্কেরই root চালু
 করে, তাই
 একসাথে লাগানো দুটো rozOS ডিস্ক মিশে যায় না।
@@ -137,4 +138,4 @@ rozupdate)।
 আসল PC-তে দাগ নড়ত না: জানালা installer-এর পরের লাইনের অপেক্ষা করত আর আঁকতে পারত না। ঠিক হয়েছে -
 এখন কপি চলার সময়
 আঁকে।
-#en-sha 7f57bd320ac4cc99af9205d721915c4c3fc2f4394d017c7440503c3bfcd6b237
+#en-sha 1e5e96ae3568a85cc5ea242a3100198a887c617c8d66d72b8f11c7b3b8a10cbb

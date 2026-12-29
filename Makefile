@@ -1045,11 +1045,11 @@ $(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES
 # ফাইল/ডিস্কের টুল, tar/find/grep/head/tail, edit, kinstall, kmon, দরকারি help পাতা।
 # /etc/rozos.conf (mode=text) আর /etc/motd ("RESCUE MODE") আসে rescue/etc থেকে।
 RESCUE_PROGS := init rozsh sh ls cat cp mv rm mkdir rmdir touch wc echo clear sleep stty uname date \
-                mount umount journal lsusb kinstall reboot poweroff kmon edit rozhelp chattr lsattr \
+                mount umount journal growfs lsusb kinstall reboot poweroff kmon edit rozhelp chattr lsattr \
                 tar find grep head tail sync dmesg rozlog
 RESCUE_BINS  := $(addprefix $(USER_BUILD)/stripped/,$(filter $(RESCUE_PROGS),$(USER_PROGS)))
 RESCUE_HELP  := $(wildcard $(addprefix docs/help/,$(addsuffix .txt,rescue index help keys rozsh builtins redirect \
-                mount journal usb disks partitions fat kinstall boot-menu reboot edit sbase rozlock files)))
+                mount journal growfs usb disks partitions fat kinstall boot-menu reboot edit sbase rozlock files)))
 RESCUE_STAGE := $(BUILD)/rescue-stage
 rescue-initrd: $(RESCUE_INITRD)
 

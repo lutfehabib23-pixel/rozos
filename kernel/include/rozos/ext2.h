@@ -16,6 +16,8 @@ int ext2_journal_add(struct block_device *dev);
 int ext2_journal_remove(struct block_device *dev);
 int ext2_journal_status(struct block_device *dev);  /* বিট 1 আছে, 2 চালু, 4 ভুলের পরে বন্ধ; মাপ (MiB) << 8 */
 int ext2_mkfs_journal(struct block_device *dev, const char *label);   /* ext2_mkfs + journal */
+/* ধাপ ৪১ফ: mount করা ext2-কে তার partition-এর শেষ পর্যন্ত বড় করা (journal লাগে) */
+int ext2_grow(struct block_device *dev);
 int ext2_has_label(struct block_device *dev, const char *label);
 
 #endif

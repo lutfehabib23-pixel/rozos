@@ -32,6 +32,11 @@ int journal_blank(struct block_device *dev, uint64_t off, uint32_t bs, uint32_t 
 /* ডিস্কের journal-টা পড়ে যাচাই (কিছু বদলায় না): কয়টা block, বা <0 = নষ্ট */
 int journal_size(struct block_device *dev, const uint8_t *sb_raw);
 
+/* ধাপ ৪১ফ: ফাইলসিস্টেম বড় হলে — max_op-এর কাজ এই journal-এ ধরে কিনা; নতুন মাপ জানানো; অসম্পূর্ণ বদলের পরে থামানো (শুধু-পড়া) */
+int  journal_fits(const struct journal *j, uint32_t max_op);
+void journal_resized(struct journal *j, uint32_t max_op);
+void journal_give_up(struct journal *j);
+
 /* sync/fsync: dev-এর (NULL = সব) journal commit, তারপর block_sync */
 int fs_sync(struct block_device *dev);
 
