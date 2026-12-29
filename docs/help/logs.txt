@@ -65,8 +65,8 @@ space change completely or not at all, so after a power cut the short
 replay is enough and the disk check is not needed. Changes are saved
 every 5 seconds, and at once by fsync, `sync`, umount and Shut down; what
 is newer can be lost. If the journal cannot be written, the disk becomes
-read-only and is checked at the next start. Disks made by rozOS are ext2:
-they have no journal and work as before.
+read-only and is checked at the next start. Disks made by rozOS are ext2
+without a journal; [[journal|journal add]] gives them one.
 
 The kernel monitor's own output (kmon commands) is not written to the
 log; rozlog asks the kernel for usbstat, nic ... directly.

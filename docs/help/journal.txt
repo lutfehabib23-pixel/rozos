@@ -1,0 +1,39 @@
+# journal - protect an ext2 disk from power cuts
+  `journal`                    every mounted ext2 disk: journal or not
+  `journal add /dev/sda2`      add one (the disk with / too)
+  `journal remove /dev/sda2`   plain ext2 again
+Files stay, nothing is unmounted and no restart is needed. `-y` asks no
+questions. The disk is then an ordinary Linux ext3 disk.
+
+== What it does ==
+Changes to names, folders and free space are first written to the
+journal, then to their place. After a power cut each change is there
+completely or not at all, and the next start only finishes the journal
+(some milliseconds) instead of checking the whole disk. The contents of
+files are not in the journal: what was written in the last 5 seconds
+without fsync or `sync` can still be lost. Creating many small files is
+slower than on ext2. See [[logs]].
+
+== Size ==
+16 MiB below 1 GiB, 32 MiB below 2 GiB, 64 MiB below 32 GiB, then 128 or
+256 MiB; 4 MiB on disks below 128 MiB. The space is taken from the free
+space of the disk.
+
+== Before you add it to / ==
+A rozOS kernel older than 0.41.13 cannot use a disk with a journal after
+a power cut. `journal add` looks at the kernels in /boot (the factory
+kernel too, see [[kinstall]]) and asks first when one is that old. A
+rozOS upgrade ([[rozinstall]]) replaces the factory kernel.
+If the power fails while a journal is being added, the disk is still
+ext2: the check at the next start gives the space back.
+
+== New disks ==
+  `rozinstall --journal`       new installation with a journal on /
+  `make disk JOURNAL=1`        on the PC: a new rozos-disk.img with one
+Without these a new disk is ext2, as before.
+
+== If something goes wrong ==
+Boot option `nojournal` (edit the [[boot-menu]] entry): unfinished work
+is still done, but nothing new is written to the journal; the disk works
+like ext2. "the disk has errors or was not checked": restart, so the disk
+is checked, and try again.

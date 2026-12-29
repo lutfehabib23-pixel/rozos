@@ -27,6 +27,11 @@ int  journal_commit_now(struct journal *j);           /* 1 = commit হলো (�
 uint32_t journal_gen(const struct journal *j);        /* প্রতি commit-এ বাড়ে */
 void journal_info(const struct journal *j);           /* kmon disks */
 
+/* ধাপ ৪১ধ: বানানোর জন্য — off-এ blocks-টা block-এর খালি journal-এর superblock (uuid = ফাইলসিস্টেমের) */
+int journal_blank(struct block_device *dev, uint64_t off, uint32_t bs, uint32_t blocks, const uint8_t *uuid);
+/* ডিস্কের journal-টা পড়ে যাচাই (কিছু বদলায় না): কয়টা block, বা <0 = নষ্ট */
+int journal_size(struct block_device *dev, const uint8_t *sb_raw);
+
 /* sync/fsync: dev-এর (NULL = সব) journal commit, তারপর block_sync */
 int fs_sync(struct block_device *dev);
 

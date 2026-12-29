@@ -11,6 +11,11 @@ extern const struct filesystem ext2_filesystem;
 struct block_device;
 /* progress (ঐচ্ছিক): প্রতি group শেষে (done, total) — ধাপ ২৪গ */
 int ext2_mkfs(struct block_device *dev, const char *label, void (*progress)(unsigned done, unsigned total));
+/* ধাপ ৪১ধ: ext3-এর journal। dev = mount করা ext2-র ডিভাইস ("/"-ও); যোগ করলে সাথে সাথে চালু */
+int ext2_journal_add(struct block_device *dev);
+int ext2_journal_remove(struct block_device *dev);
+int ext2_journal_status(struct block_device *dev);  /* বিট 1 আছে, 2 চালু, 4 ভুলের পরে বন্ধ; মাপ (MiB) << 8 */
+int ext2_mkfs_journal(struct block_device *dev, const char *label);   /* ext2_mkfs + journal */
 int ext2_has_label(struct block_device *dev, const char *label);
 
 #endif

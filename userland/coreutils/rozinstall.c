@@ -3,6 +3,7 @@
  *   rozinstall               প্রশ্ন করে করে (ডিস্ক বাছাই → নতুন ইনস্টল বা Upgrade → নিশ্চিত)
  *   rozinstall -l            ডিস্কের তালিকা
  *   rozinstall --root-mib N  root ভাগের মাপ MiB-এ (ডিফল্ট ১০০ GiB; ছোট ডিস্কে পরীক্ষার জন্য)
+ *   rozinstall --journal     নতুন ইনস্টলে root ভাগে ext3-এর journal-ও (ধাপ ৪১ধ; পরে: `journal add`)
  *   ধাপ ৩০খ — প্রশ্ন ছাড়া (জানালার installer `rozinstall-gui` এভাবে চালায়):
  *   rozinstall --disk sdb --fresh --confirm sdb [--root-mib N] [--machine]
  *   rozinstall --disk sdb --upgrade --confirm upgrade [--machine]
@@ -81,6 +82,7 @@ static struct rozos_diskinfo dk[MAXD];
 static int ndk;
 static unsigned long long root_bytes = ROOT_DEFAULT;
 static unsigned char *iobuf;                       /* BUFSZ, ফাঁকা লেখা আর কপির জন্য */
+static unsigned long want_journal;                 /* ধাপ ৪১ধ: --journal → ROZOS_MKEXT2_JOURNAL */
 static int machine;                                /* ধাপ ৩০খ: --machine */
 
 /* ---------- ছোট সাহায্য ---------- */
@@ -1096,8 +1098,8 @@ static int mkext2_with_progress(const char *part, unsigned long long gib)
 {
     pid_t pid = fork();
     int stt, ticks = 0;
-    if (pid < 0) return rozos_diskctl(ROZOS_DISK_MKEXT2, part, "rozos", 0);   /* আগের মতো সরাসরি */
-    if (pid == 0) _exit(rozos_diskctl(ROZOS_DISK_MKEXT2, part, "rozos", 0) < 0 ? (errno ? errno : EIO) : 0);
+    if (pid < 0) return rozos_diskctl(ROZOS_DISK_MKEXT2, part, "rozos", want_journal);   /* আগের মতো সরাসরি */
+    if (pid == 0) _exit(rozos_diskctl(ROZOS_DISK_MKEXT2, part, "rozos", want_journal) < 0 ? (errno ? errno : EIO) : 0);
     for (;;) {
         pid_t w = waitpid(pid, &stt, WNOHANG);
         if (w == pid) break;
@@ -1459,6 +1461,8 @@ int main(int argc, char **argv)
             if (!strncmp(opt_disk, "/dev/", 5)) opt_disk += 5;
         } else if (!strcmp(argv[i], "--confirm") && i + 1 < argc) {
             opt_confirm = argv[++i];
+        } else if (!strcmp(argv[i], "--journal")) {        /* ধাপ ৪১ধ */
+            want_journal = ROZOS_MKEXT2_JOURNAL;
         } else if (!strcmp(argv[i], "--fresh")) {
             opt_mode = 1;
         } else if (!strcmp(argv[i], "--upgrade")) {
@@ -1473,8 +1477,8 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--self")) {
             opt_self = 1;
         } else {
-            fprintf(stderr, "usage: rozinstall [-l] [--root-mib N]\n"
-                            "       rozinstall --disk NAME --fresh --confirm NAME [--root-mib N] [--machine]\n"
+            fprintf(stderr, "usage: rozinstall [-l] [--root-mib N] [--journal]\n"
+                            "       rozinstall --disk NAME --fresh --confirm NAME [--root-mib N] [--journal] [--machine]\n"
                             "       rozinstall --disk NAME --upgrade --confirm upgrade [--machine]\n"
                             "       rozinstall --iso FILE --self --confirm upgrade [--machine]   (update this rozOS)\n"
                             "       rozinstall --iso FILE --disk NAME ...   (the system from an ISO file)\n"
@@ -1612,7 +1616,7 @@ int main(int argc, char **argv)
         phase(2, 1);
         stage(sz);
         mkfs_fat32(bootp, pp[0].start, pp[0].count, "ROZOSBOOT");
-        { char m[80]; snprintf(m, sizeof(m), "Formatting %s (ext2, this can take a minute)...", rootp); phase(3, 9); stage(m); }
+        { char m[80]; snprintf(m, sizeof(m), "Formatting %s (ext2%s, this can take a minute)...", rootp, want_journal ? " with a journal" : ""); phase(3, 9); stage(m); }
         if (mkext2_with_progress(rootp, (pp[1].count * 512ULL) >> 30) < 0) die("ext2: %s", strerror(errno));   /* ধাপ ৩৭ঠ */
         if (data_s) {
             char datap[16];

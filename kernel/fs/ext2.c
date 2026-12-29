@@ -130,6 +130,10 @@ struct ext2_fs {
     int      jdepth;                       /* একটা কাজের ভেতরে আরেকটা (release) হলে মাঝে commit নয় */
     uint32_t jgen;                         /* hint_bit কোন commit-এর পরের */
     uint8_t *busy;                         /* bm-এর সাথে: ডিস্কে commit হওয়া চেহারায় ব্যবহৃত block */
+    /* ধাপ ৪১ধ: journal যোগ করা */
+    int      jbusy;                        /* যোগ চলছে: umount নয়, "clean" চিহ্ন নয় */
+    int      unsure;                       /* যাচাই হয়নি (nofsck) বা কিছু সারানো যায়নি */
+    uint32_t err_seq;                      /* mount-এর সময়ের block_dev_err_seq */
 };
 
 struct ext2_vnode {
@@ -1951,6 +1955,13 @@ static int fsck_inode(struct fsck_ctx *c, uint32_t ino, struct ext2_inode *in, i
     uint64_t base, size;
 
     *live = 0;
+    /* ধাপ ৪১ধ: journal যোগ বা সরানোর মাঝে বিদ্যুৎ গিয়েছিল — has_journal নেই, অথচ inode 8-এ তার block (e2fsck-ও মোছে) */
+    if (ino == 8 && reserved && type == S_IFREG && !(fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL)) {
+        memset(in, 0, sizeof(*in));
+        c->problems++;
+        if (c->fix) c->f_other++;
+        return 1;
+    }
     if (in->links == 0 && !marked) {
         if (reserved || !in->mode || in->dtime) return 0;
         in->dtime = now32();                            /* ধাপ ৪১ঢ: মোছা, অথচ মোছার সময় নেই (e2fsck চায়) */
@@ -2843,6 +2854,7 @@ static void ext2_check(struct ext2_fs *fs)
         fixed_counts++;
     }
     fs->sb->lastcheck = now32();
+    fs->unsure = c.unsafe || c.problems;                /* ধাপ ৪১ধ */
     if (!c.unsafe && !c.problems) fs->sb->state &= (uint16_t)~2u;   /* ধাপ ৪১থ: "ভুল পাওয়া গেছে" চিহ্ন — সারানো হয়েছে */
     write_super(fs);
     block_sync(fs->dev);
@@ -2911,6 +2923,7 @@ void ext2_mark_clean_all(void)
     vfs_lock_hold();
     for (fs = ext2_mounted; fs; fs = fs->next_mounted) {
         if (fs->read_only || fs->dev->offline) continue;
+        if (fs->jbusy) continue;                        /* ধাপ ৪১ধ: নেওয়া block এখনো কারও নয় — পরের বুটের যাচাই ফেরত নেবে */
         ext2_close(fs);
     }
     vfs_lock_drop();
@@ -2957,6 +2970,8 @@ static int ext2_orphans(struct ext2_fs *fs, int fix)
 }
 
 /* ---------- mount / statfs ---------- */
+
+static uint32_t ext2_max_op(const struct ext2_fs *fs);
 
 static int ext2_mount(const void *arg, struct vnode **root)
 {
@@ -3099,9 +3114,12 @@ static int ext2_mount(const void *arg, struct vnode **root)
         /* ধাপ ৪১থ: journal চললে "clean" চিহ্নটা থাকে (Linux-এর মতো) — বিদ্যুৎ গেলে replay-ই যথেষ্ট, পুরো যাচাই লাগে না।
          * যাচাই বাদ দেওয়া হয়ে থাকলে (nofsck) চিহ্ন বসে না */
         clean = (fs->sb->state & 1) || !kernel_cmdline_has("nofsck");
+        if (!clean) fs->unsure = 1;                     /* ধাপ ৪১ধ */
+        fs->err_seq = block_dev_err_seq(dev);
         if (fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL) {
-            uint32_t bs = fs->block_size, op = fs->groups + fs->groups / (bs / 32) + fs->sb->blocks_count / (bs / 4) / (bs / 4);
-            fs->j = journal_start(dev, fs->sb_raw, op + op / 32 + 32, &fs->read_only);
+            if (kernel_cmdline_has("nojournal"))        /* ধাপ ৪১ধ: replay হয়, লেখা হয় না — ext2-র মতো চলে */
+                kprintf("[ext2] %s: journal not used: boot option nojournal\n", dev->name);
+            else fs->j = journal_start(dev, fs->sb_raw, ext2_max_op(fs), &fs->read_only);
         }
         if (!fs->j && get_le32(fs->sb_raw + EXT2_SB_ORPHAN)) {   /* journal ছাড়া: মাঝে বিদ্যুৎ গেলে পুরো যাচাই */
             fs->sb->state &= (uint16_t)~1u;
@@ -3199,6 +3217,7 @@ static int ext2_umount(struct vnode *root)
 {
     struct ext2_vnode *ev;
     struct ext2_fs *fs = EV(root)->fs, **pp;
+    if (fs->jbusy) return -EBUSY;                /* ধাপ ৪১ধ */
     for (ev = EV(root)->fs->vnodes; ev; ev = ev->next) {
         if (&ev->vn != root && ev->vn.refcount > 0) return -EBUSY;
     }
@@ -3453,6 +3472,305 @@ out:
     kfree(buf);
     kfree(zero);
     return err < 0 ? err : 0;
+}
+
+/* ---------- ধাপ ৪১ধ: journal বানানো আর সরানো (চলতি ফাইলসিস্টেমে, "/"-তেও) ----------
+ * যোগ: (১) lock-এ block-গুলো বিটম্যাপে নেওয়া; (২) lock ছাড়া শূন্য করা, indirect block আর খালি journal superblock লেখা — এগুলো
+ * এখনো কারও নয়; (৩) lock-এ inode 8, তারপর superblock-এ has_journal, তারপর journal_start। has_journal-ই সবার শেষে: এর আগে
+ * বিদ্যুৎ গেলে ডিস্ক ext2-ই থাকে (চলতি ext2 "clean" নয়, তাই বুটের যাচাই block আর inode 8 ফেরত নেয়)।
+ * সরানো উল্টো ক্রমে: journal খালি, has_journal মোছা, তারপর block মুক্ত। */
+#define EXT2_JOURNAL_INO   8u
+#define SB_JNL_INUM        224                          /* s_journal_inum */
+#define SB_JNL_BACKUP_TYPE 253                          /* 1 = নিচেরটা আছে */
+#define SB_JNL_BLOCKS      268                          /* inode 8-এর block[15], size_high, size (e2fsck-এর উদ্ধারের জন্য) */
+
+/* একটা কাজে সবচেয়ে বেশি যত metadata block বদলাতে পারে (বিশাল ফাইল মোছা) */
+static uint32_t ext2_max_op(const struct ext2_fs *fs)
+{
+    uint32_t bs = fs->block_size;
+    uint32_t op = fs->groups + fs->groups / (bs / 32) + fs->sb->blocks_count / (bs / 4) / (bs / 4);
+    return op + op / 32 + 32;
+}
+
+static struct ext2_fs *ext2_find(const struct block_device *dev)
+{
+    struct ext2_fs *fs;
+    for (fs = ext2_mounted; fs && fs->dev != dev; fs = fs->next_mounted) {}
+    return fs;
+}
+
+/* journal চালু করে অবস্থার চিহ্ন (mount আর যোগ দুই জায়গার একই কাজ নয়: এখানে ডিস্ক আগেই যাচাই করা) */
+static void journal_live(struct ext2_fs *fs)
+{
+    struct ext2_vnode *ev;
+    fs->j = journal_start(fs->dev, fs->sb_raw, ext2_max_op(fs), &fs->read_only);
+    if (!fs->j) return;
+    fs->hint_bit = 0;
+    for (ev = fs->vnodes; ev; ev = ev->next)            /* এখন খোলা অথচ মোছা ফাইল: বিদ্যুৎ গেলে জায়গা যেন ফেরে */
+        if (!ev->inode.links && ev->vn.refcount > 0) orphan_add(ev);
+    fs->sb->state |= 1;
+    write_super(fs);
+    journal_commit_now(fs->j);
+}
+
+static void jtree_free(struct ext2_fs *fs, uint32_t blk, int level)
+{
+    uint32_t *b, i;
+    if (!blk) return;
+    if (level) {
+        b = (uint32_t *)kmalloc(fs->block_size);
+        if (b && read_block(fs, blk, b) == 0)
+            for (i = 0; i < fs->ptrs_per_block; i++) jtree_free(fs, b[i], level - 1);
+        else fs->sb->state |= 2;                        /* ভেতরেরগুলো থেকে গেল — পরের বুটের যাচাই ফেরত নেবে */
+        kfree(b);
+    }
+    free_block(fs, blk, 0);
+}
+
+/* fs->j বন্ধ থাকা অবস্থায়: has_journal মোছা, তারপর journal-এর inode আর block মুক্ত */
+static int journal_drop(struct ext2_fs *fs)
+{
+    struct ext2_inode in, none;
+    uint32_t ino = get_le32(fs->sb_raw + SB_JNL_INUM), k;
+    int err;
+    if ((err = read_inode(fs, ino, &in)) < 0) return err;
+    fs->sb->state &= (uint16_t)~1u;                     /* চলতি ext2: বিদ্যুৎ গেলে পুরো যাচাই */
+    fs->sb->feature_compat &= ~(uint32_t)EXT2_COMPAT_HAS_JOURNAL;
+    fs->sb->feature_incompat &= ~(uint32_t)EXT2_INCOMPAT_RECOVER;
+    put_le32(fs->sb_raw + SB_JNL_INUM, 0);
+    put_le32(fs->sb_raw + EXT2_SB_ORPHAN, 0);
+    fs->sb_raw[SB_JNL_BACKUP_TYPE] = 0;
+    memset(fs->sb_raw + SB_JNL_BLOCKS, 0, 17 * 4);
+    if (write_super(fs) < 0 || block_sync(fs->dev) < 0) return -EIO;
+    memset(&none, 0, sizeof(none));
+    if (block_write_bytes(fs->dev, inode_offset(fs, ino), &none, sizeof(none)) < 0) return -EIO;
+    bm_begin(fs);
+    for (k = 0; k < 15; k++) jtree_free(fs, in.block[k], k < 12 ? 0 : (int)k - 11);
+    if (bm_end(fs) < 0) return -EIO;
+    return block_sync(fs->dev) < 0 ? -EIO : 0;
+}
+
+/* list[0 .. nind) = indirect block, তারপর n-টা journal-এর block। ডিস্কে লেখা (lock ছাড়া); in->block ভরা */
+static int journal_format(struct ext2_fs *fs, const uint32_t *list, uint32_t nind, uint32_t n, struct ext2_inode *in)
+{
+    struct block_device *disk = fs->dev;
+    uint32_t bs = fs->block_size, P = fs->ptrs_per_block, i, k, run, at = 0, *b = NULL, *top = NULL;
+    const uint32_t *d = list + nind;
+    const uint32_t zmax = 256 * 1024 / bs;
+    uint8_t *z = (uint8_t *)kzalloc(256 * 1024);
+    int err = 0, direct;
+    while (disk->parent) disk = disk->parent;
+    direct = bs % (disk->sector_size ? disk->sector_size : 512) == 0;
+    b = (uint32_t *)kmalloc(bs);
+    top = (uint32_t *)kzalloc(bs);
+    if (!z || !b || !top) { err = -ENOMEM; goto out; }
+    for (i = 0; !err && i < n; i += run) {              /* পুরোনো journal-এর লেখা থেকে গেলে replay তাকে আসল ভাবতে পারত */
+        for (run = 1; run < zmax && i + run < n && d[i + run] == d[i] + run; run++) {}
+        err = direct ? block_write_direct(fs->dev, (uint64_t)d[i] * bs, z, (size_t)run * bs)
+                     : block_write_bytes(fs->dev, (uint64_t)d[i] * bs, z, (size_t)run * bs);
+    }
+    for (i = 0; i < 12 && i < n; i++) in->block[i] = d[i];
+    for (k = 0; !err && i < n; k++) {                   /* k = 0: single indirect; তারপর double-এর ভেতরেরগুলো */
+        uint32_t c = n - i < P ? n - i : P, me = list[at++];
+        memset(b, 0, bs);
+        memcpy(b, d + i, (size_t)c * 4);
+        i += c;
+        if (k == 0) in->block[12] = me;
+        else top[k - 1] = me;
+        if (block_write_bytes(fs->dev, (uint64_t)me * bs, b, bs) < 0) err = -EIO;
+    }
+    if (!err && k > 1) {
+        in->block[13] = list[at++];
+        if (block_write_bytes(fs->dev, (uint64_t)in->block[13] * bs, top, bs) < 0) err = -EIO;
+    }
+    if (!err) err = journal_blank(fs->dev, (uint64_t)d[0] * bs, bs, n, fs->sb->uuid);
+    if (!err && block_sync(fs->dev) < 0) err = -EIO;
+out:
+    kfree(z);
+    kfree(b);
+    kfree(top);
+    return err < 0 ? err : 0;
+}
+
+int ext2_journal_add(struct block_device *dev)
+{
+    struct ext2_fs *fs;
+    struct ext2_inode in;
+    uint32_t n, nind, total, i, g, goal = 0, P, bs, *list = NULL;
+    uint64_t bytes;
+    int err = 0, wrote = 0;
+
+    vfs_lock_hold();
+    fs = ext2_find(dev);
+    if (!fs) err = block_is_read_only(dev) ? -EROFS : -ENXIO;   /* mount নেই (বা শুধু-পড়া) */
+    else if (fs->read_only || dev->offline) err = -EROFS;
+    else if (fs->jbusy) err = -EBUSY;
+    else if (fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL) err = -EEXIST;
+    else if (fs->sb->rev_level < 1 || fs->sb->first_ino <= EXT2_JOURNAL_INO) err = -EOPNOTSUPP;
+    else if (fs->unsure || (fs->sb->state & 2) || block_dev_err_seq(dev) != fs->err_seq) err = -EUCLEAN;   /* আগে সারানো দরকার */
+    if (err) goto unlock;
+
+    bs = fs->block_size;
+    P = fs->ptrs_per_block;
+    bytes = (uint64_t)fs->sb->blocks_count * bs;
+    n = (bytes < 128ull << 20 ? 4u : bytes < 1ull << 30 ? 16u : bytes < 2ull << 30 ? 32u : bytes < 32ull << 30 ? 64u :
+         bytes < 256ull << 30 ? 128u : 256u) * ((1u << 20) / bs);
+    i = 4 * (ext2_max_op(fs) + 64) + 8;                 /* journal_start-এর শর্ত */
+    if (n < i) n = i;
+    if (n < 1024) n = 1024;
+    nind = n <= 12 + P ? 1 : 2 + (n - 12 - P + P - 1) / P;
+    if (n > 12 + P + P * P) { err = -EFBIG; goto unlock; }   /* ছোট block-এর বিশাল ডিস্ক */
+    total = n + nind;
+    if (fs->sb->free_blocks_count < total + total / 4 + 64) { err = -ENOSPC; goto unlock; }
+    if (!(list = (uint32_t *)kzalloc((size_t)total * 4))) { err = -ENOMEM; goto unlock; }
+    for (g = 1; g < fs->groups; g++) if (fs->gdt[g].free_blocks > fs->gdt[goal].free_blocks) goal = g;
+    bm_begin(fs);
+    for (i = 0; i < total && !err; i++)
+        if (!(list[i] = alloc_block(fs, goal, 0))) err = fs->werr ? fs->werr : -ENOSPC;
+    if (bm_end(fs) < 0 && !err) err = -EIO;
+    if (err) goto undo;
+    fs->jbusy = 1;                                      /* umount নয়, "clean" চিহ্ন নয় */
+    vfs_lock_drop();
+
+    memset(&in, 0, sizeof(in));
+    err = journal_format(fs, list, nind, n, &in);
+
+    vfs_lock_hold();
+    fs->jbusy = 0;
+    if (!err && (fs->read_only || dev->offline || block_dev_err_seq(dev) != fs->err_seq)) err = -EIO;
+    if (err) goto undo;
+    {
+        uint8_t *raw = (uint8_t *)kzalloc(fs->inode_size);
+        if (!raw) { err = -ENOMEM; goto undo; }
+        in.mode = (uint16_t)(S_IFREG | 0600);
+        in.links = 1;
+        in.size = n * bs;                               /* সর্বোচ্চ ৫১২ MiB-র কাছাকাছি, ৩২ বিটে ধরে */
+        in.blocks = total * (bs / 512);
+        in.atime = in.ctime = in.mtime = now32();
+        memcpy(raw, &in, sizeof(in));
+        put_crtime(raw, fs->inode_size, in.ctime);
+        wrote = 1;
+        if (block_write_bytes(dev, inode_offset(fs, EXT2_JOURNAL_INO), raw, fs->inode_size) < 0 || block_sync(dev) < 0) err = -EIO;
+        kfree(raw);
+        if (err) goto undo;
+    }
+    fs->sb->feature_compat |= EXT2_COMPAT_HAS_JOURNAL;
+    put_le32(fs->sb_raw + SB_JNL_INUM, EXT2_JOURNAL_INO);
+    put_le32(fs->sb_raw + EXT2_SB_ORPHAN, 0);
+    fs->sb_raw[SB_JNL_BACKUP_TYPE] = 1;
+    memcpy(fs->sb_raw + SB_JNL_BLOCKS, in.block, 15 * 4);
+    put_le32(fs->sb_raw + SB_JNL_BLOCKS + 15 * 4, 0);
+    put_le32(fs->sb_raw + SB_JNL_BLOCKS + 16 * 4, in.size);
+    if (write_super(fs) < 0 || block_sync(dev) < 0) err = -EIO;
+    if (!err && !kernel_cmdline_has("nojournal")) {
+        journal_live(fs);
+        if (!fs->j) err = -EIO;
+    }
+    if (err) {
+        journal_drop(fs);
+        goto unlock;
+    }
+    kprintf("[ext2] %s: journal added (%u MiB)\n", dev->name, (unsigned)((uint64_t)n * bs >> 20));
+    goto unlock;
+undo:
+    if (wrote) {
+        memset(&in, 0, sizeof(in));
+        block_write_bytes(dev, inode_offset(fs, EXT2_JOURNAL_INO), &in, sizeof(in));
+    }
+    bm_begin(fs);
+    for (i = 0; i < total; i++) if (list[i]) free_block(fs, list[i], 0);
+    bm_end(fs);
+unlock:
+    vfs_lock_drop();
+    kfree(list);
+    return err;
+}
+
+int ext2_journal_remove(struct block_device *dev)
+{
+    struct ext2_fs *fs;
+    struct ext2_vnode *ev;
+    uint32_t ino;
+    int err = 0;
+    vfs_lock_hold();
+    fs = ext2_find(dev);
+    if (!fs) err = block_is_read_only(dev) ? -EROFS : -ENXIO;
+    else if (fs->read_only || dev->offline) err = -EROFS;
+    else if (fs->jbusy) err = -EBUSY;
+    else if (!(fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL)) err = -ENOENT;
+    else {
+        ino = get_le32(fs->sb_raw + SB_JNL_INUM);
+        if (ino <= EXT2_ROOT_INO || ino >= fs->sb->first_ino || (fs->sb->state & 2)) err = -EUCLEAN;
+        else if ((err = journal_size(dev, fs->sb_raw)) >= 0) err = 0;
+        else if (err == -EINVAL) err = -EUCLEAN;        /* নষ্ট journal-এর block মুক্ত করা নিরাপদ নয় */
+    }
+    if (err) goto out;
+    if (fs->j) {
+        for (ev = fs->vnodes; ev; ev = ev->next) if (ev->orphan) {   /* ext2-তে এই তালিকা নেই */
+            ev->orphan = 0;
+            ev->inode.dtime = 0;
+            write_inode(ev);
+        }
+        put_le32(fs->sb_raw + EXT2_SB_ORPHAN, 0);
+        fs->sb->state &= (uint16_t)~1u;                 /* তালিকা ছাড়া: এর পরে বিদ্যুৎ গেলে পুরো যাচাই */
+        write_super(fs);
+        err = journal_stop(fs->j);
+        fs->j = NULL;
+        fs->hint_bit = 0;
+        if (err < 0 || fs->read_only) {
+            fs->read_only = 1;
+            err = -EIO;
+            goto out;
+        }
+    }
+    err = journal_drop(fs);
+    if (!err) kprintf("[ext2] %s: journal removed\n", dev->name);
+out:
+    vfs_lock_drop();
+    return err;
+}
+
+/* ফেরত: 1 = আছে, 2 = চালু, 4 = ভুলের পরে বন্ধ; মাপ (MiB) << 8; <0 = ext2 হিসেবে mount নেই */
+int ext2_journal_status(struct block_device *dev)
+{
+    struct ext2_fs *fs;
+    int r;
+    vfs_lock_hold();
+    fs = ext2_find(dev);
+    if (!fs) r = -ENXIO;
+    else if (!(fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL)) r = 0;
+    else {
+        struct ext2_inode in;
+        r = 1 | (fs->j ? (fs->read_only ? 4 : 2) : 0);
+        if (read_inode(fs, get_le32(fs->sb_raw + SB_JNL_INUM), &in) == 0) r |= (int)(in.size >> 20) << 8;
+    }
+    vfs_lock_drop();
+    return r;
+}
+
+/* নতুন ext2, সাথে journal: mkfs-এর পরে নিজে mount করে ওপরের একই পথে যোগ (dev কোথাও mount নেই — কলকারী দেখেছে) */
+int ext2_mkfs_journal(struct block_device *dev, const char *label)
+{
+    struct vnode *root = NULL;
+    int err = ext2_mkfs(dev, label, NULL), e2;
+    if (err < 0) return err;
+    vfs_lock_hold();
+    err = ext2_mount(dev->name, &root);
+    vfs_lock_drop();
+    if (err < 0) return err;
+    err = ext2_journal_add(dev);
+    vfs_lock_hold();
+    {
+        struct ext2_fs *fs = EV(root)->fs;
+        e2 = ext2_umount(root);
+        if (e2 == 0) {
+            kfree(fs->gdt);
+            kfree(EV(root));
+            kfree(fs);
+        }
+    }
+    vfs_lock_drop();
+    return err < 0 ? err : e2;
 }
 
 /* ধাপ ২৪খ: ডিভাইসে ext2 আছে আর তার নাম (volume name) label কিনা */

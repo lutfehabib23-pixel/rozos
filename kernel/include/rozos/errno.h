@@ -61,6 +61,7 @@
 #define EHOSTUNREACH  113
 #define EALREADY      114
 #define EINPROGRESS   115
+#define EUCLEAN       117      /* ধাপ ৪১ধ: ফাইলসিস্টেম যাচাই দরকার */
 
 const char *kstrerror(int err);   /* err ধনাত্মক বা ঋণাত্মক দুটোই চলে */
 

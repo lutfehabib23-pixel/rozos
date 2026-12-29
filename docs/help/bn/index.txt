@@ -27,6 +27,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sbase]]           grep, sed, sort, head, tail, find, xargs ... (sbase)
   [[modules]]         কার্নেল module: insmod, lsmod, rmmod, নিজেরটা লেখা
   [[mount]]           ডিস্ক: mount, umount, NVMe, /mnt
+  [[journal]]         বিদ্যুৎ গেলেও ext2 ডিস্ক ঠিক রাখা
   [[usb]]             USB পেন ড্রাইভ, কীবোর্ড আর মাউস (lsusb)
   [[joystick]]        USB গেমপ্যাড আর জয়স্টিক: jstest, /dev/js0..3 (0.40.3)
   [[bluetooth]]       Bluetooth: স্পিকার, ফোনের ফাইল, কীবোর্ড, মাউস - bt, Settings (35a-35e)
@@ -124,4 +125,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 5b769935625046990e5f9cba96f22a65ed783ed6384e4d7aa3f8b737195833d9
+#en-sha 718ad1b84257f7802dbc82bc4480f464451bce0a1c669d44301a662148218470

@@ -5655,6 +5655,7 @@ static void test_phase40r_memory(void)
 #include "../net/btproto.h"
 /* ধাপ ৩৬ক: WiFi — প্রোগ্রাম আর RTL8188EU firmware আছে (ডোঙ্গল ছাড়া এর বেশি দেখা যায় না) */
 static void test_phase36a(void);
+static void test_journal(void);                         /* ধাপ ৪১ধ */
 static void test_phase37a(void);
 static void test_phase37b(void);
 static void test_phase37d(void);
@@ -6444,6 +6445,7 @@ int main(int argc, char **argv)
     test_phase34f();                             /* ধাপ ৩৪চ */
     test_phase35a();                             /* ধাপ ৩৫ক */
     test_phase36a();                             /* ধাপ ৩৬ক */
+    test_journal();                              /* ধাপ ৪১ধ */
     test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
     test_phase37a();                             /* ধাপ ৩৭ক */
     test_phase37b();                             /* ধাপ ৩৭খ */
@@ -7120,6 +7122,28 @@ static void test_phase37d(void)
     }
     check(access("/usr/share/help/faceswap.txt", R_OK) == 0, "faceswap: help page is installed");   /* ধাপ ৩৭চ */
     check(access("/usr/share/help/sdk.txt", R_OK) == 0, "sdk: help page is installed");   /* ধাপ ৩৭ঝ */
+}
+
+/* ধাপ ৪১ধ: journal-এর ডাক — ডিস্কে কিছু বদলায় না এমন পথগুলো */
+static void test_journal(void)
+{
+    static char m[8192];
+    char dev[64] = "", path[256], fs[32], *p;
+    long r = -1, e2 = 0;
+    check(access("/bin/journal", X_OK) == 0 && access("/usr/share/help/journal.txt", R_OK) == 0, "journal: command and help page are installed");
+    errno = 0;
+    check(rozos_diskctl(ROZOS_DISK_JOURNAL_ADD, "nosuchdisk", NULL, 0) == -1 && errno == ENODEV, "journal: adding to a missing disk gives ENODEV");
+    if (rozos_mounts(m, sizeof(m)) < 0) return;
+    for (p = m; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+        if (sscanf(p, "%63s %255s %31s", dev, path, fs) == 3 && !strcmp(path, "/") && !strcmp(fs, "ext2")) break;
+    if (!p || !*p) return;                              /* root ext2 নয় (live ISO) */
+    r = rozos_diskctl(ROZOS_DISK_JOURNAL, dev, NULL, 0);
+    errno = 0;
+    if (r > 0) e2 = rozos_diskctl(ROZOS_DISK_JOURNAL_ADD, dev, NULL, 0) == -1 && errno == EEXIST;
+    else if (r == 0) e2 = rozos_diskctl(ROZOS_DISK_JOURNAL_REMOVE, dev, NULL, 0) == -1 && errno == ENOENT;
+    check(r >= 0 && e2, "journal: state of / is known, a second add (or a remove without one) is refused");
+    errno = 0;
+    check(rozos_diskctl(ROZOS_DISK_MKEXT2, dev, "x", ROZOS_MKEXT2_JOURNAL) == -1, "journal: formatting the running / is refused");
 }
 
 static void test_phase36a(void)

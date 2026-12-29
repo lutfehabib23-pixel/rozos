@@ -60,6 +60,7 @@ char *strerror(int err)
     case ENOPROTOOPT:   return "protocol option not available";
     case EPROTONOSUPPORT: return "protocol not supported";
     case EOPNOTSUPP:    return "operation not supported";
+    case EUCLEAN:       return "file system needs checking";
     case EAFNOSUPPORT:  return "address family not supported";
     case EADDRINUSE:    return "address already in use";
     case EADDRNOTAVAIL: return "address not available";

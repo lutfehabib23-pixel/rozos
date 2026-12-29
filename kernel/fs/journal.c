@@ -977,6 +977,42 @@ fail:
     return NULL;
 }
 
+/* ---------- ধাপ ৪১ধ: নতুন journal ---------- */
+
+int journal_blank(struct block_device *dev, uint64_t off, uint32_t bs, uint32_t blocks, const uint8_t *uuid)
+{
+    uint8_t *b = (uint8_t *)kzalloc(bs);
+    int r;
+    if (!b) return -ENOMEM;
+    put_be32(b, JMAGIC);
+    put_be32(b + 4, JB_SUPER2);
+    put_be32(b + 12, bs);
+    put_be32(b + 16, blocks);
+    put_be32(b + 20, 1);                                /* log-এর প্রথম block */
+    put_be32(b + 24, 1);                                /* প্রথম transaction-এর নম্বর; b + 28 = 0: খালি */
+    memcpy(b + 48, uuid, 16);
+    put_be32(b + 64, 1);                                /* s_nr_users */
+    r = block_write_bytes(dev, off, b, bs);
+    kfree(b);
+    return r < 0 ? -EIO : 0;
+}
+
+int journal_size(struct block_device *dev, const uint8_t *sb)
+{
+    struct journal j;
+    int err;
+    memset(&j, 0, sizeof(j));
+    j.dev = dev;
+    j.bs = 1024u << le32(sb + 24);
+    j.fs_blocks = le32(sb + 4);
+    j.first_block = le32(sb + 20);
+    j.jsb = (uint8_t *)kmalloc(j.bs);
+    err = j.jsb ? load(&j, sb) : -ENOMEM;
+    if (!err) err = (int)j.nmap;
+    journal_free(&j);
+    return err;
+}
+
 int journal_stop(struct journal *j)
 {
     struct journal **pp;

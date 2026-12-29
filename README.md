@@ -6,9 +6,9 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.41.16-phase41r** (December 2026), under active development.
+> **Current version: 0.41.17-phase41s** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
-> It is not ready for everyday use yet: there are no user accounts, and ext2 has no journal (see [Roadmap](#roadmap)).
+> It is not ready for everyday use yet: there are no user accounts, and the ext2 journal is new and off by default (see [Roadmap](#roadmap)).
 
 | Files | Code | Browser |
 |---|---|---|
@@ -109,6 +109,7 @@ Other targets:
 | `make run USB=1` | also attach USB: a 64 MiB pen drive (mounted on `/mnt/usb`), keyboard, mouse; `USB_DEV=/dev/sdX` = a real pen drive via usbipd |
 | `make run NVME=1` | also attach a 64 MiB NVMe SSD (`mount /dev/nvmea /mnt/nvme`) |
 | `make disk-grow DISK_MIB=2048` | make the disk image bigger |
+| `make disk JOURNAL=1` | a new disk image with an ext3 journal on `/` |
 | `make disk-reset` | recreate the disk image from scratch (**erases** files you made inside rozOS) |
 | `make help-check` / `make cref-check` | check the help pages and the C reference (both languages) |
 | `python3 tools/qemu-test.py` | boot in QEMU and run the whole self-test (`--smp 4`, `--bench`) |
@@ -194,7 +195,7 @@ CHANGELOG.md   what changed, phase by phase
 
 What rozOS still needs most, in order of importance:
 
-1. **ext2 journal.** After a bad shutdown the boot-time check repairs the disk (blocks, folders, link counts, free space; lost files go to `/lost+found`), but a power cut in the middle of a write can still lose the newest data. A journal would prevent the damage instead of repairing it. Two steps are in: an unfinished ext3 journal is replayed at mount, and on a disk that has an ext3 journal rozOS writes it. Still missing: rozOS making the journal itself, on new and existing disks.
+1. **ext2 journal.** After a bad shutdown the boot-time check repairs the disk (blocks, folders, link counts, free space; lost files go to `/lost+found`), but a power cut in the middle of a write can still lose the newest data. A journal would prevent the damage instead of repairing it. Two steps are in: an unfinished ext3 journal is replayed at mount, and on a disk that has an ext3 journal rozOS writes it. `journal add` puts one on an existing ext2 disk (also the running `/`), and `rozinstall --journal` or `make disk JOURNAL=1` on a new one. Still to do: making it the default for new disks.
 2. **Users and login.** Everything runs as `root`; there is no login screen, no per-user home folders or permissions between users.
 3. **Continuous integration.** The tests (`systest`, `make help-check`, `make cref-check`, `tools/fsfuzz`) run by hand; every push should build and boot in QEMU on its own.
 4. **SMAP in strict mode.** SMAP is on, but by default it only warns (`dmesg`) when the kernel touches user memory by mistake; the boot word `smapstrict` stops the kernel instead. Strict should become the default once real PCs show no warnings.
@@ -207,7 +208,7 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 ## Known issues
 
 - **Users:** there are no user accounts yet; every program runs as `root` (see Roadmap).
-- **Filesystem:** disks made by rozOS have no journal yet (a disk formatted as ext3 on Linux has one, and rozOS uses it); the boot-time check repairs an ext2 disk after a bad shutdown, but the last seconds of writes can be lost.
+- **Filesystem:** new disks have no journal unless you ask for one (`journal add /dev/sda2`); the boot-time check repairs an ext2 disk after a bad shutdown, but the last seconds of writes can be lost.
 - **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and ordinary file I/O shares one VFS lock (`help smp`, `kmon locks`).
 - **SMAP** only warns by default (boot word `smapstrict` for the strict mode).
 - The changes of 0.41.1 and 0.41.2 (smoother tabs, sound during `fork`/`exit`) are measured in QEMU; real PCs and Bluetooth sound are still to be tested.

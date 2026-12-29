@@ -16,6 +16,7 @@
 #   ./toolchain/get-fonts.sh   ধাপ ২৩ক: Inter, JetBrains Mono, Noto, বাংলা ফন্ট ইত্যাদি
 #   ./toolchain/get-sbase.sh   ধাপ ১৯ছ: sbase সোর্স — grep, sed, sort, head, tail, find, xargs ...
 #   make userland   ইউজার প্রোগ্রাম (ধাপ ৬-৭): build/userland/bin/* (init, rozsh, edit, ls ...)
+#   make disk JOURNAL=1  নতুন ডিস্কের root-এ ext3-এর journal-ও (ধাপ ৪১ধ; চলতি ডিস্কে: rozOS-এ `journal add`)
 #   make disk-update ডিস্কের /bin, /usr/lib, /usr/include-এ শুধু নতুন বিল্ড বসায় (বাকি ডেটা অক্ষত)
 #   make self-iso    ধাপ ১১: rozOS-এর ভেতরে বানানো kernel (ডিস্ক থেকে) দিয়ে rozos-self.iso
 #   make run-self    সেই ISO দিয়ে boot (serial টার্মিনালে)
@@ -1044,11 +1045,11 @@ $(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES
 # ফাইল/ডিস্কের টুল, tar/find/grep/head/tail, edit, kinstall, kmon, দরকারি help পাতা।
 # /etc/rozos.conf (mode=text) আর /etc/motd ("RESCUE MODE") আসে rescue/etc থেকে।
 RESCUE_PROGS := init rozsh sh ls cat cp mv rm mkdir rmdir touch wc echo clear sleep stty uname date \
-                mount umount lsusb kinstall reboot poweroff kmon edit rozhelp chattr lsattr \
+                mount umount journal lsusb kinstall reboot poweroff kmon edit rozhelp chattr lsattr \
                 tar find grep head tail sync dmesg rozlog
 RESCUE_BINS  := $(addprefix $(USER_BUILD)/stripped/,$(filter $(RESCUE_PROGS),$(USER_PROGS)))
 RESCUE_HELP  := $(wildcard $(addprefix docs/help/,$(addsuffix .txt,rescue index help keys rozsh builtins redirect \
-                mount usb disks partitions fat kinstall boot-menu reboot edit sbase rozlock files)))
+                mount journal usb disks partitions fat kinstall boot-menu reboot edit sbase rozlock files)))
 RESCUE_STAGE := $(BUILD)/rescue-stage
 rescue-initrd: $(RESCUE_INITRD)
 
@@ -1078,7 +1079,7 @@ $(DISK): | $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED)
 	@echo "  MKDISK  $@ ($(DISK_MIB) MiB: FAT32 boot $(ESP_MIB) MiB + ext2 root, from $(SYSROOT)/ + build/userland/bin)"
 	$(call stage_root,$(DISK_STAGE))
 	$(call stage_esp,$(ESP_STAGE))
-	@LIMINE=$(LIMINE_DIR)/limine ./toolchain/mkdisk.sh $@ $(DISK_MIB) $(ESP_MIB) $(DISK_STAGE) $(ESP_STAGE)
+	@JOURNAL=$(JOURNAL) LIMINE=$(LIMINE_DIR)/limine ./toolchain/mkdisk.sh $@ $(DISK_MIB) $(ESP_MIB) $(DISK_STAGE) $(ESP_STAGE)
 
 # boot partition-এর ফাইল: factory kernel (gcc), initrd, Limine (BIOS + UEFI), প্রথম মেনু
 # ধাপ ১৯জ: initrd.tar = ছোট rescue initrd (নাম একই, তাই limine.conf/kinstall বদলায় না)
@@ -1144,6 +1145,8 @@ disk-check: $(DISK)
 # (ধাপ ৯: /etc/hosts শুধু না থাকলে লেখা হয় — debugfs আগের ফাইল বদলায় না; ধাপ ১০-এর
 #  /etc/rozpkg.conf-ও তাই। /etc/ssl/certs.pem, /usr/lib-এর lib আর হেডার প্রতিবার নতুন)
 # ভেতরে লেখা বাকি সব ফাইল থাকে। QEMU চলার সময় চালাবেন না।
+# ধাপ ৪১ধ: আগে e2fsck -p — হঠাৎ বন্ধ হওয়া ডিস্কের অসমাপ্ত journal আগে না বসালে পরে সেটা নতুন লেখার ওপর বসত; আর
+# যে ফোল্ডার আগেই আছে তার mkdir বাদ (debugfs তখন একটা inode নামহীন রেখে যেত); শেষে e2fsck -fy — আগের বারের রয়ে যাওয়াগুলো ফেরত।
 disk-update: $(DISK_BIN_STAMP)
 
 $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/usr/share/autostart/fwask.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
@@ -1263,7 +1266,14 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	@set -- $$(./toolchain/disk-offsets.sh $(DISK)); \
 	 { cat $(BUILD)/disk-update.cmd; echo "rm /usr/src/rozos/.build-base"; \
 	   echo "write $(BUILD_NUMBER_FILE) /usr/src/rozos/.build-base"; } > $(BUILD)/disk-update.cmd2; \
-	 debugfs -w -f $(BUILD)/disk-update.cmd2 "$(DISK)?offset=$$2" >/dev/null 2>&1; \
+	 e2fsck -p "$(DISK)?offset=$$2" >/dev/null 2>&1; r=$$?; \
+	 if [ $$r -ge 4 ] && dumpe2fs -h "$(DISK)?offset=$$2" 2>/dev/null | grep -q needs_recovery; then \
+	   echo "  UPDATE  থামল: ডিস্কের অসমাপ্ত journal বসানো গেল না (QEMU চলছে? নইলে e2fsck -f \"$(DISK)?offset=$$2\")"; exit 1; fi; \
+	 sed -n 's/^mkdir /stat /p' $(BUILD)/disk-update.cmd2 > $(BUILD)/disk-update.dirs; \
+	 debugfs -f $(BUILD)/disk-update.dirs "$(DISK)?offset=$$2" 2>&1 | sed -n 's/^\(.*\): File not found by ext2_lookup.*/mkdir \1/p' > $(BUILD)/disk-update.new; \
+	 awk 'FILENAME == ARGV[1] { want[$$0] = 1; next } !/^mkdir / || ($$0 in want)' $(BUILD)/disk-update.new $(BUILD)/disk-update.cmd2 > $(BUILD)/disk-update.cmd3; \
+	 debugfs -w -f $(BUILD)/disk-update.cmd3 "$(DISK)?offset=$$2" >/dev/null 2>&1; \
+	 e2fsck -fy "$(DISK)?offset=$$2" >/dev/null 2>&1; [ $$? -lt 4 ] || echo "  UPDATE  সাবধান: root-এর ফাইলসিস্টেমে ভুল আছে — make disk-check দেখুন"; \
 	 echo "  UPDATE  boot partition: factory kernel (build $$(cat $(BUILD_NUMBER_FILE) 2>/dev/null)), rescue initrd ($$(( $$(stat -c %s $(RESCUE_INITRD)) / 1024 )) KiB), Limine"; \
 	 M="$(DISK)@@$$1"; \
 	 mcopy -o -i "$$M" $(KERNEL) ::/rozos-factory.elf && \

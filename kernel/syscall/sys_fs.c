@@ -766,6 +766,8 @@ static int64_t sys_mounts(struct interrupt_frame *f, uint64_t ubuf, uint64_t len
  *   op 2 RESCAN : dev (পুরো ডিস্ক)-এর partition table আবার পড়া; mount থাকলে -EBUSY
  *   op 3 MKEXT2 : dev (partition)-এ নতুন ext2 (কার্নেলের ext2_mkfs, persistence-এর একই কোড);
  *                 buf = লেবেল (≤১৬ অক্ষর)। dev বা তার ডিস্কের কিছু mount থাকলে না-ও হতে পারে
+ *                 ধাপ ৪১ধ: len = 1 হলে সাথে ext3-এর journal
+ *   op 4/5/6    : dev (mount করা ext2)-এর journal-এর অবস্থা / যোগ / সরানো (ধাপ ৪১ধ, fs/ext2.c)
  * libc-র struct rozos_diskinfo হুবহু এই বিন্যাস। */
 struct diskctl_info {
     uint64_t sector_count, start_lba;
@@ -868,9 +870,12 @@ static int64_t sys_diskctl(struct interrupt_frame *f, uint64_t op, uint64_t udev
         if (top->read_only) return -EROFS;
         if (dc_in_use(bd)) return -EBUSY;
         if (ubuf && copy_string_from_user(label, (const char *)(uintptr_t)ubuf, sizeof(label)) < 0) return -EFAULT;
-        (void)len;
+        if (len == 1) return ext2_mkfs_journal(bd, label);   /* ধাপ ৪১ধ */
         return ext2_mkfs(bd, label, NULL);
     }
+    if (op == 4) return ext2_journal_status(bd);        /* ধাপ ৪১ধ */
+    if (op == 5) return ext2_journal_add(bd);
+    if (op == 6) return ext2_journal_remove(bd);
     return -EINVAL;
 }
 

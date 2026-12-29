@@ -93,6 +93,7 @@ extern int *__errno_location(void);
 #define ETOOMANYREFS    109
 #define EHOSTDOWN       112
 #define ESTALE          116
+#define EUCLEAN         117
 #define EDQUOT          122
 #define ECANCELED       125
 #define EOWNERDEAD      130

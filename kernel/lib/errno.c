@@ -19,6 +19,7 @@ const char *kstrerror(int err)
     case ENOTTY:       return "not a terminal";
     case ERANGE:       return "result out of range";
     case ETIMEDOUT:    return "timed out";
+    case EUCLEAN:      return "file system needs checking";
     case ENOTSOCK:      return "not a socket";
     case EDESTADDRREQ:  return "destination address required";
     case EMSGSIZE:      return "message too long";

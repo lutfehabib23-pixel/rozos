@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """rozOS — journal-এ লেখা (ধাপ ৪১থ): কাজের মাঝে যে কোনো জায়গায় বিদ্যুৎ কাটা
 
-    python3 tools/fsfuzz/jcrash.py [কতগুলো ডিস্ক] [seed]
+    python3 tools/fsfuzz/jcrash.py [কতগুলো ডিস্ক] [seed] [add]
 
 ext3 ডিস্কে মেশানো কাজ (তৈরি, লেখা, মোছা, rename, link, ফোল্ডার, খোলা অবস্থায় মোছা), মাঝে মাঝে fs_sync; commit-এর I/O চলার সময়ও
 কাজ চলে (block_sync-এর ভেতর থেকে, যখন vfs_lock ছাড়া)। ডিস্কের প্রতিটা লেখা আর FLUSH-এর তালিকা থেকে "এই মুহূর্তে বিদ্যুৎ
@@ -9,14 +9,17 @@ ext3 ডিস্কে মেশানো কাজ (তৈরি, লেখা
   ১. e2fsck-এর replay-র পরে (আর orphan মুক্ত করার পরে) কোনো ভুল নেই
   ২. rozOS mount করে, পুরো fsck ছাড়াই, আর তার পরে e2fsck -fn পরিষ্কার
   ৩. fs_sync-এর আগে লেখা ফাইল, পরে না ছুঁলে, হুবহু আছে
+add (ধাপ ৪১ধ): ext2 ডিস্ক থেকে শুরু, কাজ চলতে চলতে journal যোগ, সরানো, আবার যোগ। journal চালু থাকা সময়ের কাটায় ওপরের
+সব নিয়ম; বাকি সময়ে (ext2) rozOS-এর নিজের যাচাইয়ের পরে e2fsck -fn পরিষ্কার।
 দরকার: gcc, e2fsprogs।"""
 import os, random, re, struct, subprocess, sys
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 8
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+ADD = "add" in sys.argv[3:]
 CUTS = int(os.getenv("CUTS", "12"))
 os.chdir(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-W = "build/jcrash/%d" % SEED
+W = "build/jcrash/%d%s" % (SEED, "add" if ADD else "")
 os.makedirs(W, exist_ok=True)
 rnd = random.Random(SEED)
 END = 2 ** 64 - 1
@@ -37,7 +40,7 @@ src = once(src, "static uint8_t *img;", r'''static FILE *wl; static void lg(uint
 if (wl) { fwrite(h, 16, 1, wl); fwrite(b, n, 1, wl); } }
 static int work_live, in_io, syncs, fail_at, failed; static void some_work(int n); static int lock_depth;
 static int (*sl)(struct vnode *, const char *, const char *), (*hl)(struct vnode *, const char *, struct vnode *);
-int fs_sync(struct block_device *);
+int fs_sync(struct block_device *); int ext2_journal_add(struct block_device *); int ext2_journal_remove(struct block_device *);
 static uint8_t *img;''')
 src = once(src, "static FILE *wl;", "struct vnode; struct block_device; static FILE *wl;")
 src = once(src, "memcpy(img + off, buf, len); return 0; }", "if (failed) return -5; memcpy(img + off, buf, len); lg(off, len, buf); return 0; }")
@@ -98,6 +101,13 @@ src = once(src, "    walk(root, 0, write);\n", r'''
         fail_at = getenv("FAIL") ? atoi(getenv("FAIL")) : 0;
         while (opn < n) {
             some_work(1 + rand() % 25);
+            if (getenv("ADD") && rand() % 6 == 0) {
+                static int on; int r; char c = !on;
+                if (on) lg(~0ull - 4, 1, &c);
+                r = on ? ext2_journal_remove(&dev) : ext2_journal_add(&dev);
+                printf("%s %d\n", on ? "remove" : "add", r);
+                if (r == 0) { on = !on; if (on) lg(~0ull - 4, 1, &c); } else if (on && !getenv("OOM")) return 9;
+            }
             if (rand() % 3 == 0) {
                 memcpy(sv, fi, sizeof sv);
                 if (fs_sync(rand() % 2 ? &dev : NULL) == 0 && !failed) { int i; for (i = 0; i < NF * 8; i++) if (memcmp(&sv[i], &fi[i], sizeof fi[0])) sv[i].on = 0;
@@ -149,7 +159,7 @@ def readlog(p):
     return out
 
 
-stat = dict(cuts=0, replays=0, files=0, orphans=0, fails=0)
+stat = dict(adds=0, removes=0, cuts=0, replays=0, files=0, orphans=0, fails=0)
 bad = 0
 
 
@@ -168,12 +178,20 @@ for k in range(N):
     bs = [1024, 4096, 2048][k % 3]
     size = {1024: 10, 2048: 12, 4096: 14}[bs] if k % 2 else 26
     sh("rm -f %s/i" % W)
-    r = sh("mke2fs -q -t ext3 -b %d -J size=%d %s/i %dM" % (bs, bs // 1024, W, size))
+    if ADD:
+        size += 14
+        r = sh("mke2fs -q -t ext2 -b %d %s/i %dM" % (bs, W, size))
+    else:
+        r = sh("mke2fs -q -t ext3 -b %d -J size=%d %s/i %dM" % (bs, bs // 1024, W, size))
     assert r[0] == 0, r[1]
     base = open(W + "/i", "rb").read()
-    fl = "FAIL=%d " % rnd.randrange(3, 90) if k % 5 == 4 else ""
-    r = sh("%sSTOP=1 WORK=%d OPS=%d %sLOG=%s/log %s/h ext2 %s/i w" % (ENV, SEED * 1000 + k, rnd.choice([150, 600]), fl, W, W, W))
-    if "work ok" not in r[1] or "journal on" not in r[1] or "umount 0" not in r[1]:
+    fl = "FAIL=%d " % rnd.randrange(3, 90) if k % 5 == 4 and not ADD else ""
+    fl2 = "ADD=1 " if ADD else ""
+    r = sh("%s%sSTOP=1 WORK=%d OPS=%d %sLOG=%s/log %s/h ext2 %s/i w" % (ENV, fl2, SEED * 1000 + k, rnd.choice([150, 600]), fl, W, W, W))
+    if ADD:
+        stat["adds"] += r[1].count("\nadd 0")
+        stat["removes"] += r[1].count("\nremove 0")
+    if "work ok" not in r[1] or "journal on" not in r[1] and not ADD or "umount 0" not in r[1]:
         fail("work", k, None, r[1])
         continue
     if fl:
@@ -181,7 +199,7 @@ for k in range(N):
         if "after error: create -30" not in r[1] and "after error" in r[1]:
             fail("not read-only after an error", k, None, r[1])
     # মেমোরি কম: শুধু crash/আটকে যাওয়া নেই কিনা (মাঝপথে থামা কাজ ext2-র পুরোনো পথেও হিসাব মেলায় না)
-    r = sh("%sOOM=1 STOP=1 WORK=%d OPS=300 LOG=/dev/null %s/h ext2 %s/i w" % (ENV, SEED * 1000 + k, W, W))
+    r = sh("%s%sOOM=1 STOP=1 WORK=%d OPS=300 LOG=/dev/null %s/h ext2 %s/i w" % (ENV, fl2, SEED * 1000 + k, W, W))
     if "work ok" not in r[1] or "umount 0" not in r[1]:
         fail("no memory", k, None, r[1])
     log = readlog(W + "/log")
@@ -195,7 +213,7 @@ for k in range(N):
         last = max([i for i in range(cut) if log[i][0] == END], default=-1)
         # শুধু ডিস্কের FLUSH (END - 3): তার আগের সরাসরি লেখাগুলো (বিট ৬২) পাকা, cache-এর লেখা নয়
         lastf = max([i for i in range(cut) if log[i][0] == END - 3], default=-1)
-        im, marks, lim = bytearray(base), None, {}
+        im, marks, lim, strict = bytearray(base), None, {}, not ADD
         for i, (o, d) in enumerate(log[:cut]):
             if o == END:
                 continue
@@ -206,6 +224,9 @@ for k in range(N):
                 for x in struct.unpack("<ii", d):
                     if marks:
                         struct.pack_into("<i", marks, x * 20, 0)
+                continue
+            if o == END - 4:                            # journal চালু/বন্ধ; ext2-র সময়ের fs_sync কিছু কথা দেয় না
+                strict, marks = bool(d[0]), None
                 continue
             if o == END - 3:
                 continue
@@ -223,15 +244,17 @@ for k in range(N):
         open(W + "/l", "wb").write(im)
         r = sh("e2fsck -fy %s/l" % W)
         odd = [x for x in r[1].splitlines() if not OK.match(x)]
-        if odd:
+        if odd and strict:
             fail("e2fsck", (k, cut, last), im, "\n".join(odd[:12]))
         stat["orphans"] += r[1].count("rphaned inode")
         open(W + "/c", "wb").write(im)
+        if not strict:
+            marks = None
         if marks:
             open(W + "/marks", "wb").write(marks)
         r = sh("%s %s %s/h ext2 %s/c r %s/o" % (ENV, "CHECK=%s/marks" % W if marks else "", W, W, W))
         lost = re.search(r"files (\d+) lost (\d+)", r[1])
-        if r[0] or "umount 0" not in r[1] or "checking the filesystem" in r[1] and not fl:
+        if r[0] or "umount 0" not in r[1] or "checking the filesystem" in r[1] and not fl and strict:
             fail("mount", (k, cut, last), im, r[1])
             continue
         stat["replays"] += "journal replayed" in r[1]
@@ -247,5 +270,5 @@ for k in range(N):
     if bad > 5:
         break
 print("jcrash: %(cuts)d বার বিদ্যুৎ কাটা, %(replays)d replay, %(orphans)d orphan, %(files)d sync করা ফাইল মেলানো, "
-      "%(fails)d ডিস্কে মাঝপথে লেখা ব্যর্থ" % stat, "; BAD %d" % bad)
+      "%(fails)d ডিস্কে মাঝপথে লেখা ব্যর্থ, journal যোগ %(adds)d সরানো %(removes)d" % stat, "; BAD %d" % bad)
 sys.exit(1 if bad else 0)

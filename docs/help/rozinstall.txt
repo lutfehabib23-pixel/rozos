@@ -41,6 +41,7 @@ or if it fails, the disk still starts with UEFI - the installer says so.
                      (sdX3 when there is no data part; no file system)
 A small disk (under ~101 GiB) gets no data part: root takes the rest.
 `rozinstall --root-mib 20000` makes root smaller (e.g. 20 GB).
+`rozinstall --journal` gives root a [[journal]].
 Every install gets its own disk id (the GPT disk GUID). rozOS starts the
 root of the same disk it booted from, so two rozOS disks plugged in at
 once do not mix.

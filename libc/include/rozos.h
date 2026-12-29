@@ -102,10 +102,20 @@ long rozos_sysstat(struct rozos_sysstat *st);
  *   ROZOS_DISK_RESCAN : dev (পুরো ডিস্ক)-এর partition table আবার পড়া (নতুন GPT লেখার পরে);
  *                       কিছু mount থাকলে EBUSY
  *   ROZOS_DISK_MKEXT2 : dev (partition)-এ নতুন ফাঁকা ext2, buf = লেবেল (char *, ≤১৬)
+ *                       len = ROZOS_MKEXT2_JOURNAL: সাথে journal (ধাপ ৪১ধ)
+ *   ROZOS_DISK_JOURNAL (ধাপ ৪১ধ): dev (mount করা ext2)-এর ext3 journal: ফেরত ROZOS_JOURNAL_* | মাপ (MiB) << 8, 0 = নেই;
+ *   ROZOS_DISK_JOURNAL_ADD / _REMOVE: যোগ (সাথে সাথে চালু) / সরানো, ডিস্ক চলতি অবস্থাতেই
  * ভুলে -1 + errno */
 #define ROZOS_DISK_LIST   1
 #define ROZOS_DISK_RESCAN 2
 #define ROZOS_DISK_MKEXT2 3
+#define ROZOS_DISK_JOURNAL        4
+#define ROZOS_DISK_JOURNAL_ADD    5
+#define ROZOS_DISK_JOURNAL_REMOVE 6
+#define ROZOS_MKEXT2_JOURNAL      1UL
+#define ROZOS_JOURNAL_ON_DISK     1          /* আছে */
+#define ROZOS_JOURNAL_ACTIVE      2          /* লেখা হচ্ছে */
+#define ROZOS_JOURNAL_STOPPED     4          /* ভুলের পরে বন্ধ, ডিস্ক শুধু-পড়া */
 struct rozos_diskinfo {
     unsigned long long sector_count, start_lba;   /* start_lba: partition হলে ডিস্কে কোথায় */
     unsigned int sector_size, part_number;        /* part_number 0 = পুরো ডিস্ক */

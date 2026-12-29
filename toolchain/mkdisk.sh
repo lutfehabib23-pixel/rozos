@@ -14,6 +14,7 @@ set -euo pipefail
 
 OUT=$1 SIZE=$2 ESP=$3 STAGE=$4 ESPDIR=$5 OLD=${6:-}
 LIMINE=${LIMINE:-limine/limine}
+JOURNAL=${JOURNAL:-}   # ধাপ ৪১ধ: 1 = root-এ ext3-এর journal-ও (make disk JOURNAL=1)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -48,6 +49,11 @@ if [ -n "$OLD" ]; then
 else
     mke2fs -q -F -t ext2 -b 4096 -I 256 -L rozos -E root_owner=0:0 -d "$STAGE" \
         "$TMP/root.img" $((P2N / 2))k >/dev/null
+fi
+if [ "$JOURNAL" = 1 ] && ! dumpe2fs -h "$TMP/root.img" 2>/dev/null | grep -q has_journal; then
+    # কার্নেলের মাপ: ১ GiB-এর নিচে ১৬, ২ GiB-এর নিচে ৩২, তারপর ৬৪, ৩২ GiB থেকে ১২৮ MiB (fs/ext2.c)
+    M=$((P2N / 2048)); [ $M -lt 1024 ] && J=16 || { [ $M -lt 2048 ] && J=32 || { [ $M -lt 32768 ] && J=64 || J=128; }; }
+    tune2fs -J size=$J "$TMP/root.img" >/dev/null
 fi
 dd if="$TMP/root.img" of="$OUT.new" bs=512 seek="$P2S" conv=notrunc status=none
 
