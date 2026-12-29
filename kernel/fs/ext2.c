@@ -3269,6 +3269,7 @@ const struct filesystem ext2_filesystem = { "ext2", ext2_mount, ext2_statfs, ext
 #define MKFS_BS      4096u
 #define MKFS_BPG     32768u
 #define MKFS_IPG     1024u
+#define MKFS_FLEX    16u                                 /* ধাপ ৪১ন: superblock-এর s_log_groups_per_flex = 4 */
 #define MKFS_ISZ     256u                                /* ধাপ ৩৮ছ: 128 থেকে — বাড়তি অংশে তৈরির সময় (ext4-এর মতো) */
 #define MKFS_ITB     (MKFS_IPG * MKFS_ISZ / MKFS_BS)     /* inode table: 64 block (আগে 32) */
 
@@ -3296,7 +3297,7 @@ static int mkfs_zero(struct block_device *dev, uint64_t off, uint64_t len, uint8
 int ext2_mkfs(struct block_device *dev, const char *label, void (*progress)(unsigned done, unsigned total))
 {
     uint64_t bytes = dev->sector_count * dev->sector_size;
-    uint32_t blocks, groups, gdt_blocks, g, meta_start, meta_end, root_blk, lf_blk;
+    uint32_t blocks, groups, gdt_blocks, g, flex, root_blk, lf_blk;
     uint32_t free_blocks_total = 0, free_inodes_total = 0;
     struct ext2_gd *gdt;
     uint8_t *buf, *zero;
@@ -3318,12 +3319,9 @@ int ext2_mkfs(struct block_device *dev, const char *label, void (*progress)(unsi
         gdt_blocks = (groups * 32 + MKFS_BS - 1) / MKFS_BS;
     }
     if (groups == 0 || blocks < 1 + gdt_blocks + 2 + MKFS_ITB + 64) return -ENOSPC;
-    /* ধাপ ২৪ঘ: সব metadata group 0-তে ধরতে হবে (~১২০ GB পর্যন্ত); বড় হলে ফাইলসিস্টেম ছোট */
-    while (groups > 1 && 1 + gdt_blocks + groups * (2 + MKFS_ITB) + 2 + 64 > MKFS_BPG) {
-        groups--;
-        blocks = groups * MKFS_BPG;
-        gdt_blocks = (groups * 32 + MKFS_BS - 1) / MKFS_BS;
-    }
+    /* ধাপ ২৪ঘ: সব metadata group 0-তে, যতক্ষণ ধরে (~৬২ GiB পর্যন্ত)। ধাপ ৪১ন: তার চেয়ে বড় হলে আগে ফাইলসিস্টেমই ছোট হতো
+     * (বাকি জায়গা নষ্ট); এখন প্রতি MKFS_FLEX-টা group-এর metadata সেই দলের প্রথমটায় (ext4-এর মতো) */
+    flex = 1 + gdt_blocks + (uint64_t)groups * (2 + MKFS_ITB) + 2 + 64 > MKFS_BPG ? MKFS_FLEX : groups;
 
     gdt = (struct ext2_gd *)kzalloc((size_t)gdt_blocks * MKFS_BS);
     buf = (uint8_t *)kmalloc(MKFS_BS);
@@ -3332,14 +3330,16 @@ int ext2_mkfs(struct block_device *dev, const char *label, void (*progress)(unsi
 
     /* ধাপ ২৪ঘ: flex_bg বিন্যাস — সব group-এর block bitmap, inode bitmap আর inode table
      * group 0-তে পাশাপাশি। আগে প্রতি ১২৮ MiB-তে ছড়িয়ে ছিল: ধীর পেন ড্রাইভে ছড়ানো ছোট
-     * লেখা খুব ধীর (প্রতিটায় erase block), এখন একটানা বড় লেখা। */
-    meta_start = 1 + gdt_blocks;
-    meta_end = meta_start + groups * (2 + MKFS_ITB);
+     * লেখা খুব ধীর (প্রতিটায় erase block), এখন একটানা বড় লেখা। ধাপ ৪১ন: flex-টা করে group-এর দল */
     for (g = 0; g < groups; g++) {
-        gdt[g].block_bitmap = meta_start + g;
-        gdt[g].inode_bitmap = meta_start + groups + g;
-        gdt[g].inode_table = meta_start + 2 * groups + g * MKFS_ITB;
+        uint32_t i = g % flex, first = g - i, n = groups - first < flex ? groups - first : flex;
+        uint32_t meta = first * MKFS_BPG + (mkfs_has_super(first) ? 1 + gdt_blocks : 0);
+        gdt[g].block_bitmap = meta + i;
+        gdt[g].inode_bitmap = meta + n + i;
+        gdt[g].inode_table = meta + 2 * n + i * MKFS_ITB;
     }
+    root_blk = gdt[0].block_bitmap + (groups < flex ? groups : flex) * (2 + MKFS_ITB);
+    lf_blk = root_blk + 1;
     block_batch_begin(dev);
     for (g = 0; g < groups; g++) {
         uint32_t start = g * MKFS_BPG;
@@ -3350,9 +3350,9 @@ int ext2_mkfs(struct block_device *dev, const char *label, void (*progress)(unsi
             for (i = 0; i < 1 + gdt_blocks; i++) buf[i >> 3] |= (uint8_t)(1u << (i & 7));
             used += 1 + gdt_blocks;
         }
-        if (g == 0) {                                         /* metadata এলাকা + root/lost+found */
-            lo = meta_start;
-            hi = meta_end + 2;
+        if (g % flex == 0) {                                  /* দলের metadata এলাকা (+ root/lost+found) */
+            lo = gdt[g].block_bitmap - start;
+            hi = lo + (groups - g < flex ? groups - g : flex) * (2 + MKFS_ITB) + (g == 0 ? 2 : 0);
             for (i = lo; i < hi; i++) buf[i >> 3] |= (uint8_t)(1u << (i & 7));
             used += hi - lo;
         }
@@ -3371,18 +3371,22 @@ int ext2_mkfs(struct block_device *dev, const char *label, void (*progress)(unsi
     }
     if (block_batch_end(dev) < 0 && !err) err = -EIO;
     if (err < 0) goto out;
-    /* সব inode table একটানা শূন্য (টুকরো করে, অগ্রগতি দেখিয়ে) */
+    /* সব inode table শূন্য: দলের ভেতরে একটানা (টুকরো করে, অগ্রগতি দেখিয়ে) */
     {
-        uint64_t off = (uint64_t)gdt[0].inode_table * MKFS_BS, total = (uint64_t)groups * MKFS_ITB * MKFS_BS, done = 0;
-        while (done < total) {
-            uint64_t n = total - done > 4ull * 1024 * 1024 ? 4ull * 1024 * 1024 : total - done;
-            if ((err = mkfs_zero(dev, off + done, n, zero, zlen)) < 0) goto out;
-            done += n;
-            if (progress) progress((unsigned)(groups / 4 + (uint64_t)(groups - groups / 4) * done / total), groups);
+        uint64_t total = (uint64_t)groups * MKFS_ITB * MKFS_BS, done = 0;
+        for (g = 0; g < groups; g += flex) {
+            uint64_t off = (uint64_t)gdt[g].inode_table * MKFS_BS;
+            uint64_t left = (uint64_t)(groups - g < flex ? groups - g : flex) * MKFS_ITB * MKFS_BS;
+            while (left) {
+                uint64_t n = left > 4ull * 1024 * 1024 ? 4ull * 1024 * 1024 : left;
+                if ((err = mkfs_zero(dev, off, n, zero, zlen)) < 0) goto out;
+                off += n;
+                left -= n;
+                done += n;
+                if (progress) progress((unsigned)(groups / 4 + (uint64_t)(groups - groups / 4) * done / total), groups);
+            }
         }
     }
-    root_blk = meta_end;
-    lf_blk = root_blk + 1;
 
     /* root ডিরেক্টরি: . .. lost+found */
     memset(buf, 0, MKFS_BS);

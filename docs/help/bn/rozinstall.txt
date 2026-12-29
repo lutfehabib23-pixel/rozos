@@ -46,6 +46,9 @@ MiB খালি থাকলে একটা Upgrade "BIOS boot" partition য�
 ছোট ডিস্ক (~101 GiB-এর কম) data অংশ পায় না: root বাকিটা নেয়।
 `rozinstall --root-mib 20000` root ছোট করে (যেমন 20 GB)।
 `rozinstall --journal` দিলে root-এ [[journal]]-ও থাকে।
+root তার partition-এর পুরোটা ব্যবহার করে। ধাপ ৪১-এর আগে partition যত বড়ই হোক, নতুন root প্রায় ৬২ GiB-এর বেশি
+হতো না, আর Upgrade সেটা বদলায় না (`df`, `kmon`-এ, মাপ দেখায়)। ফাইল রেখে বড় করতে: দরকারি ফাইল অন্য ডিস্কে কপি করুন,
+Linux-এর live USB চালু করে `e2fsck -f /dev/sdX2`, তারপর `resize2fs /dev/sdX2` চালান (mount না করে)।
 প্রতিটা বসানো নিজের ডিস্ক id পায় (GPT disk GUID)। rozOS যে ডিস্ক থেকে চালু হয়েছে সেই ডিস্কেরই root চালু
 করে, তাই
 একসাথে লাগানো দুটো rozOS ডিস্ক মিশে যায় না।
@@ -133,4 +136,4 @@ rozupdate)।
 আসল PC-তে দাগ নড়ত না: জানালা installer-এর পরের লাইনের অপেক্ষা করত আর আঁকতে পারত না। ঠিক হয়েছে -
 এখন কপি চলার সময়
 আঁকে।
-#en-sha 5edf37b2f9698bcaf6a80d1d52553f2d04dfbb0040252dd048ee46c49c71d5eb
+#en-sha a95118efe836dfff2417c00fba82b5d936dbb74be0948a0c92249b9d40022d06

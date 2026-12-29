@@ -42,6 +42,11 @@ or if it fails, the disk still starts with UEFI - the installer says so.
 A small disk (under ~101 GiB) gets no data part: root takes the rest.
 `rozinstall --root-mib 20000` makes root smaller (e.g. 20 GB).
 `rozinstall --journal` gives root a [[journal]].
+Root uses its whole partition. Before phase 41 a new root was never larger
+than about 62 GiB, whatever the partition size, and an upgrade keeps that
+(`df` in `kmon` shows the size). To enlarge it and keep the files: copy
+what matters to another disk, start a Linux live USB, and run
+`e2fsck -f /dev/sdX2`, then `resize2fs /dev/sdX2` (not mounted).
 Every install gets its own disk id (the GPT disk GUID). rozOS starts the
 root of the same disk it booted from, so two rozOS disks plugged in at
 once do not mix.
