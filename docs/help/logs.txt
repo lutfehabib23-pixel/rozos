@@ -38,11 +38,15 @@ on a USB stick). Test it: `kmon`, then `panic yes`, then restart.
 == Disk check after a bad shutdown (phase 37u) ==
 rozOS marks its ext2 disk "in use" while running and "clean" on Restart
 / Shut down. After a power cut, reset button or panic the next boot
-checks the disk first ("not cleanly shut down - checking"): free space
-counts are fixed, and blocks that files use but the free-space map
-called free are marked used (so they are not given to another file).
-It never frees anything. Usually well under a second. The result line
-is in `dmesg`. Boot option `nofsck` skips it.
+checks the disk first ("not cleanly shut down - checking"). It reads
+every file's block list and builds the free-space map again: space that
+belongs to no file is freed, blocks that files use are marked used.
+Block numbers outside the disk are removed, two files that share a block
+each get their own copy, and wrong file sizes are corrected (a size is
+made larger rather than cutting data; the end of a file that was being
+copied can hold old data). If a part of the disk cannot be read, nothing
+is freed. Folders are not repaired yet. Usually well under a second. The
+result line is in `dmesg`. Boot option `nofsck` skips it.
 
 The kernel monitor's own output (kmon commands) is not written to the
 log; rozlog asks the kernel for usbstat, nic ... directly.

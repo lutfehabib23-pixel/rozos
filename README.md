@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.41.10-phase41l** (December 2026), under active development.
+> **Current version: 0.41.11-phase41m** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and ext2 has no journal (see [Roadmap](#roadmap)).
 
@@ -194,7 +194,7 @@ CHANGELOG.md   what changed, phase by phase
 
 What rozOS still needs most, in order of importance:
 
-1. **ext2 journal and a full `fsck`.** The check after a bad shutdown only fixes free-space counts and marks used blocks; it never repairs or frees anything, and a power cut in the middle of a write can still leave damage.
+1. **ext2 journal and a full `fsck`.** Since 0.41.11 the check after a bad shutdown rebuilds the free-space map (space no file owns is freed) and repairs bad block numbers, blocks shared by two files and wrong file sizes, but it does not check folders yet (`lost+found`, link counts), and without a journal a power cut in the middle of a write can still lose the last data.
 2. **Users and login.** Everything runs as `root`; there is no login screen, no per-user home folders or permissions between users.
 3. **Continuous integration.** The tests (`systest`, `make help-check`, `make cref-check`, `tools/fsfuzz`) run by hand; every push should build and boot in QEMU on its own.
 4. **SMAP in strict mode.** SMAP is on, but by default it only warns (`dmesg`) when the kernel touches user memory by mistake; the boot word `smapstrict` stops the kernel instead. Strict should become the default once real PCs show no warnings.
@@ -207,7 +207,7 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 ## Known issues
 
 - **Users:** there are no user accounts yet; every program runs as `root` (see Roadmap).
-- **Filesystem:** ext2 has no journal, and the boot-time check is not a full e2fsck.
+- **Filesystem:** ext2 has no journal, and the boot-time check does not repair folders yet (it is not a full e2fsck).
 - **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and ordinary file I/O shares one VFS lock (`help smp`, `kmon locks`).
 - **SMAP** only warns by default (boot word `smapstrict` for the strict mode).
 - The changes of 0.41.1 and 0.41.2 (smoother tabs, sound during `fork`/`exit`) are measured in QEMU; real PCs and Bluetooth sound are still to be tested.
