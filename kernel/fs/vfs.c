@@ -30,6 +30,7 @@
 #include <rozos/shm.h>    /* ধাপ ৪০জ: ফাইলের MAP_SHARED */
 #include <rozos/fcache.h> /* ধাপ ৩৮প: লেখায় ভাগ করা পাতার ক্যাশ মোছা */
 #include <rozos/proc.h>   /* ধাপ ৪১ছ: lock-এর মালিক (pid) */
+#include <rozos/pty.h>                     /* ধাপ ৪১ঝ: pty_set_nonblock */
 
 #define VFS_MAX_FILESYSTEMS 8
 
@@ -1764,6 +1765,7 @@ int vfs_fd_setfl(int fd, int flags)
     if (f->vn && f->vn->type == VNODE_SOCKET) vn = f->vn;
     if (eventfd_is_vnode(f->vn)) eventfd_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০জ */
     pipe_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);    /* ধাপ ৪১ঙ */
+    pty_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);     /* ধাপ ৪১ঝ */
     UNLOCK();
     if (vn && unix_is_vnode(vn)) unix_set_nonblock(vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০ছ: আগে Unix socket-এ recv/send আটকাত */
     else if (vn) sock_vn_set_nonblock(vn, (flags & O_NONBLOCK) != 0);

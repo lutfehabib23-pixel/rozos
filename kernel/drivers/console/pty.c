@@ -39,6 +39,7 @@ struct pty {
     int master_open, slave_open;
     struct ttyctl tc;
     int index;
+    int master_nb;                   /* ধাপ ৪১ঝ: master-এ O_NONBLOCK — ভরা থাকলে লেখা অপেক্ষা করে না (rozterm) */
 };
 
 static struct pty *ptys[PTY_MAX];
@@ -123,10 +124,12 @@ static int64_t do_write(struct pty *p, struct ring *r, const int *other_open, co
             return done ? (int64_t)done : -EIO;
         }
         if (is_input) {
-            /* বাইট ধরে ধরে: Ctrl+C signal হয়ে গেলে বাইটটা বাদ */
+            /* বাইট ধরে ধরে: Ctrl+C signal হয়ে গেলে বাইটটা বাদ।
+             * ধাপ ৪১ঝ: ভরা থাকলেও Ctrl+C পৌঁছায় (আগে প্রোগ্রাম না পড়লে ১৬ KB-র পরে Ctrl+C-ও আটকে থাকত) */
             n = 0;
-            for (i = done; i < len && r->count < PTY_BUF; i++) {
+            for (i = done; i < len; i++) {
                 if (in[i] == 3 && ttyctl_input(&p->tc, 3)) { n++; continue; }
+                if (r->count >= PTY_BUF) break;
                 ring_put(r, in + i, 1);
                 n++;
             }
@@ -137,6 +140,10 @@ static int64_t do_write(struct pty *p, struct ring *r, const int *other_open, co
         if (done == len) {
             cpu_sti();
             return (int64_t)done;
+        }
+        if (is_input && p->master_nb) {          /* ধাপ ৪১ঝ: বাকিটা ডাকা প্রোগ্রাম রাখুক */
+            cpu_sti();
+            return done ? (int64_t)done : -EAGAIN;
         }
         if (sched_should_abort()) {
             cpu_sti();
@@ -327,6 +334,14 @@ int pty_open(int fds[2])
     fds[0] = m;
     fds[1] = s;
     return 0;
+}
+
+/* ধাপ ৪১ঝ: vfs_fd_setfl থেকে — master-এ O_NONBLOCK; ০ = master নয় */
+int pty_set_nonblock(struct vnode *vn, int on)
+{
+    if (!vn || vn->ops != &master_ops) return 0;
+    ((struct pty *)vn->fs_data)->master_nb = on;
+    return 1;
 }
 
 int pty_is_vnode(struct vnode *vn)

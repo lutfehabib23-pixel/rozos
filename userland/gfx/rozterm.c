@@ -92,11 +92,70 @@ static char bn_last[256];               /* সেই শব্দের যে �
 static int sel_on, sel_active, sel_x0, sel_y0, sel_x1, sel_y1;
 
 /* ---------- PTY-তে লেখা ---------- */
+/* ধাপ ৪১ঝ: master nonblocking — প্রোগ্রাম না পড়লে (PTY ভরা) বাকিটা এখানে জমা থাকে, POLLOUT হলে পাঠানো হয়।
+ * আগে write আটকে থাকত: বড় লেখা paste করলে জানালা জমে যেত, Ctrl+C-ও যেত না */
+#define PEND_MAX (8u << 20)                     /* ৮ MiB-এর বেশি জমা নয় */
+static char *pend;
+static size_t pend_off, pend_len, pend_cap;
+
+static void pend_add(const char *s, size_t n)
+{
+    if (pend_off && pend_off == pend_len) pend_off = pend_len = 0;
+    if (pend_len + n > pend_cap) {
+        size_t nc;
+        char *nb;
+        if (pend_off) {                         /* পাঠানো অংশ বাদ দিয়ে সামনে আনা */
+            memmove(pend, pend + pend_off, pend_len - pend_off);
+            pend_len -= pend_off;
+            pend_off = 0;
+        }
+        if (pend_len + n > PEND_MAX) n = PEND_MAX > pend_len ? PEND_MAX - pend_len : 0;
+        nc = pend_cap ? pend_cap : 65536;
+        while (nc < pend_len + n) nc *= 2;
+        if (nc > pend_cap) {
+            nb = (char *)realloc(pend, nc);
+            if (!nb) return;
+            pend = nb;
+            pend_cap = nc;
+        }
+    }
+    memcpy(pend + pend_len, s, n);
+    pend_len += n;
+}
+
+/* জমা অংশ যতটা যায় পাঠানো; ১ = এখনো বাকি */
+static int pend_flush(void)
+{
+    while (pend_off < pend_len) {
+        ssize_t w = write(master, pend + pend_off, pend_len - pend_off);
+        if (w <= 0) {
+            if (w < 0 && errno != EAGAIN && errno != EINTR) pend_off = pend_len;   /* PTY বন্ধ — ফেলে দেওয়া */
+            break;
+        }
+        pend_off += (size_t)w;
+    }
+    if (pend_off >= pend_len) pend_off = pend_len = 0;
+    return pend_len > 0;
+}
+
 static void pty_write(const char *s, size_t n)
 {
+    if (n == 1 && s[0] == 3) {
+        /* ধাপ ৪১ঝ: Ctrl+C — জমা paste বাদ, সাথে সাথে পাঠানো (কার্নেল ভরা PTY-তেও Ctrl+C নেয়) */
+        int fl = fcntl(master, F_GETFL);
+        pend_off = pend_len = 0;
+        if (fl >= 0) fcntl(master, F_SETFL, fl & ~O_NONBLOCK);
+        (void)write(master, s, 1);
+        if (fl >= 0) fcntl(master, F_SETFL, fl);
+        return;
+    }
+    if (pend_len > pend_off) { pend_add(s, n); return; }   /* ক্রম ঠিক রাখতে আগেরগুলোর পরে */
     while (n > 0) {
         ssize_t w = write(master, s, n);
-        if (w <= 0) return;
+        if (w <= 0) {
+            if (w < 0 && (errno == EAGAIN || errno == EINTR)) pend_add(s, n);
+            return;
+        }
         s += w;
         n -= (size_t)w;
     }
@@ -786,6 +845,10 @@ static void start_child(const char *cmd)
         _exit(127);
     }
     close(slave);
+    {                                           /* ধাপ ৪১ঝ: লেখা আটকে থাকবে না (pend_add) */
+        int fl = fcntl(master, F_GETFL);
+        if (fl >= 0) fcntl(master, F_SETFL, fl | O_NONBLOCK);
+    }
 }
 
 int main(int argc, char **argv)
@@ -837,7 +900,12 @@ int main(int argc, char **argv)
         int np = 0, evfd[2], nev = gfx_event_fds(evfd, 2), k;
         gfx_event ev;
         for (k = 0; k < nev; k++) { p[np].fd = evfd[k]; p[np].events = POLLIN; p[np].revents = 0; np++; }
-        if (!child_done) { p[np].fd = master; p[np].events = POLLIN; p[np].revents = 0; np++; }
+        if (!child_done) {
+            p[np].fd = master;
+            p[np].events = (short)(POLLIN | (pend_len > pend_off ? POLLOUT : 0));   /* ধাপ ৪১ঝ */
+            p[np].revents = 0;
+            np++;
+        }
         /* ধাপ ১৪খ: সামনে থাকলে ৫০০ ms পরপর জেগে কার্সর ঝলকানো */
         {
             int tmo = -1;
@@ -852,10 +920,13 @@ int main(int argc, char **argv)
             }
         }
 
+        if (!child_done && (p[np - 1].revents & POLLOUT)) pend_flush();   /* ধাপ ৪১ঝ */
         if (!child_done && (p[np - 1].revents & (POLLIN | POLLHUP))) {
             unsigned char buf[4096];
             ssize_t n = read(master, buf, sizeof(buf));
-            if (n > 0) {
+            if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
+                /* ধাপ ৪১ঝ: nonblocking — এখনো কিছু নেই */
+            } else if (n > 0) {
                 ssize_t j;
                 if (view) { view = 0; mark_all(); }
                 for (j = 0; j < n; j++) feed(buf[j]);

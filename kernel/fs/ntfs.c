@@ -54,6 +54,7 @@ struct ntfs_fs {
     int      free_known;
     char     label[64];
     struct ntfs_vnode *vnodes;
+    uint32_t vcount;                        /* ধাপ ৪১ঝ */
 };
 
 struct ntfs_vnode {
@@ -364,6 +365,28 @@ static int64_t runs_read(struct ntfs_fs *fs, const struct ntfs_runs *r, uint64_t
 
 /* ---------- vnode ---------- */
 
+/* ধাপ ৪১ঝ: VCACHE_MAX পেরোলে নতুন VCACHE_KEEP-টার পরের কেউ-ব্যবহার-না-করা ফাইলের vnode বাদ (NTFS শুধু-পড়া) */
+#define VCACHE_MAX  4096
+#define VCACHE_KEEP 1024
+
+static void trim_vcache(struct ntfs_fs *fs)
+{
+    struct ntfs_vnode **pp = &fs->vnodes, *v;
+    uint32_t pos = 0;
+    if (fs->vcount <= VCACHE_MAX) return;
+    while ((v = *pp) != NULL) {
+        if (pos++ >= VCACHE_KEEP && v->vn.refcount == 0 && v->vn.type == VNODE_FILE && v->vn.parent == NULL &&
+            v->mftno != 5) {
+            *pp = v->next;
+            fs->vcount--;
+            runs_free(&v->data);
+            kfree(v);
+            continue;
+        }
+        pp = &v->next;
+    }
+}
+
 static struct ntfs_vnode *get_vnode(struct ntfs_fs *fs, uint64_t mftno, int isdir, uint64_t size, uint64_t mtime,
                                     struct vnode *parent)
 {
@@ -391,6 +414,8 @@ static struct ntfs_vnode *get_vnode(struct ntfs_fs *fs, uint64_t mftno, int isdi
     if (parent) v->vn.mount = parent->mount;
     v->next = fs->vnodes;
     fs->vnodes = v;
+    fs->vcount++;                                /* ধাপ ৪১ঝ */
+    trim_vcache(fs);
     return v;
 }
 
@@ -726,6 +751,7 @@ static int ntfs_umount(struct vnode *root)
     }
     fs->vnodes = NV(root);
     NV(root)->next = NULL;
+    fs->vcount = 1;                              /* ধাপ ৪১ঝ */
     return 0;
 }
 

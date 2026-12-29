@@ -44,6 +44,7 @@ struct exfat_fs {
     uint32_t serial;
     int      read_only;
     struct exfat_vnode *vnodes;
+    uint32_t vcount;                             /* ধাপ ৪১ঝ: তালিকায় কয়টা */
 };
 
 struct exfat_vnode {
@@ -103,10 +104,9 @@ static uint8_t tz_byte(void)
     return (uint8_t)(0x80 | ((clock_tz_offset_min() / 15) & 0x7F));
 }
 
-static uint32_t now_ts(void)
+static uint32_t ts_of(int64_t t)               /* ধাপ ৪১ঝ: যেকোনো সময় (আগে শুধু "এখন") */
 {
     struct clock_tm tm;
-    int64_t t = clock_unix_time();
     if (t <= 0) t = 315532800;
     t += (int64_t)clock_tz_offset_min() * 60;    /* ধাপ ৪১জ: ডিস্কে স্থানীয় সময় */
     if (t < 315532800) t = 315532800;
@@ -115,6 +115,8 @@ static uint32_t now_ts(void)
     return ((uint32_t)(tm.year - 1980) << 25) | ((uint32_t)tm.month << 21) | ((uint32_t)tm.day << 16) |
            ((uint32_t)tm.hour << 11) | ((uint32_t)tm.minute << 5) | (uint32_t)(tm.second / 2);
 }
+
+static uint32_t now_ts(void) { return ts_of(clock_unix_time()); }
 
 /* ---------- UTF ---------- */
 /* UTF-16 → UTF-8; ধাপ ৪১ছ: surrogate জোড়া (emoji ইত্যাদি) — উঁচু টুকরো *hi-তে রেখে পরেরটার সাথে জোড়া (আগে '?') */
@@ -407,6 +409,29 @@ static int name_eq(const char *a, const char *b)
 }
 
 /* ---------- vnode ---------- */
+
+/* ধাপ ৪১ঝ: আগে একবার দেখা প্রতিটা ফাইল চিরকাল তালিকায় থাকত। VCACHE_MAX পেরোলে নতুন VCACHE_KEEP-টার পরের
+ * কেউ-ব্যবহার-না-করা সাধারণ ফাইলের vnode বাদ (এন্ট্রি প্রতিটা লেখায় সাথে সাথে বদলায়; ফোল্ডার থাকে — ফাইলের
+ * pdir তাদের দেখায়)। umount-এ সব মুক্ত */
+#define VCACHE_MAX  4096
+#define VCACHE_KEEP 1024
+
+static void trim_vcache(struct exfat_fs *fs)
+{
+    struct exfat_vnode **pp = &fs->vnodes, *v;
+    uint32_t pos = 0;
+    if (fs->vcount <= VCACHE_MAX) return;
+    while ((v = *pp) != NULL) {
+        if (pos++ >= VCACHE_KEEP && !v->is_root && v->vn.refcount == 0 && v->vn.type == VNODE_FILE && v->vn.nlink) {
+            *pp = v->next;
+            fs->vcount--;
+            kfree(v);
+            continue;
+        }
+        pp = &v->next;
+    }
+}
+
 static struct exfat_vnode *get_vnode(struct exfat_vnode *dir, const struct xent *x)
 {
     struct exfat_fs *fs = dir->fs;
@@ -447,6 +472,8 @@ static struct exfat_vnode *get_vnode(struct exfat_vnode *dir, const struct xent 
     v->vn.mount = dir->vn.mount;
     v->next = fs->vnodes;
     fs->vnodes = v;
+    fs->vcount++;                                /* ধাপ ৪১ঝ */
+    trim_vcache(fs);
     return v;
 }
 
@@ -489,6 +516,31 @@ static int update_entry(struct exfat_vnode *v)
     kfree(set);
     v->vn.mtime = (uint64_t)clock_unix_time();
     return err < 0 ? err : 0;
+}
+
+/* ধাপ ৪১ঝ: utimensat — এন্ট্রির শেষ-বদল (১২) আর শেষ-ব্যবহার (১৬) সময় ডিস্কে (আগে শুধু মেমোরিতে) */
+static int exfat_settimes(struct vnode *vn, int64_t at, int64_t mt)
+{
+    struct exfat_vnode *v = XV(vn);
+    uint8_t *set;
+    uint32_t n = v->nsec + 1, i;
+    int err = 0;
+    if (v->fs->read_only || block_is_read_only(v->fs->dev)) return -EROFS;
+    if (at != VFS_TIME_OMIT) vn->atime = (uint64_t)at;
+    if (mt != VFS_TIME_OMIT) vn->mtime = (uint64_t)mt;
+    if (v->is_root || !v->pdir) return 0;
+    set = (uint8_t *)kmalloc(n * 32);
+    if (!set) return -ENOMEM;
+    for (i = 0; i < n && err >= 0; i++) err = slot_rw(v->pdir, v->slot + i, set + i * 32, 0);
+    if (err >= 0) {
+        if (set[0] != 0x85 || set[32] != 0xC0) { kfree(set); return -EIO; }
+        if (mt != VFS_TIME_OMIT) { wr32(set + 12, ts_of(mt)); set[21] = 0; set[23] = tz_byte(); }
+        if (at != VFS_TIME_OMIT) { wr32(set + 16, ts_of(at)); set[24] = tz_byte(); }
+        wr16(set + 2, set_checksum(set, n));
+        for (i = 0; i < n && err >= 0; i++) err = slot_rw(v->pdir, v->slot + i, set + i * 32, 1);
+    }
+    kfree(set);
+    return err < 0 ? -EIO : 0;
 }
 
 /* ---------- পড়া/লেখা ---------- */
@@ -805,9 +857,29 @@ static int dir_empty(struct exfat_vnode *d)
     return walk_dir(d, rd_fn, &r) == 0;
 }
 
+/* ধাপ ৪১ঝ: খুঁজে পাওয়া এন্ট্রি মোছা (exfat_unlink আর rename দুজনেই — rename-এ নামে খুঁজলে নতুনটা পেতে পারে) */
+static int unlink_xent(struct exfat_vnode *d, const struct xent *xp)
+{
+    struct exfat_fs *fs = d->fs;
+    struct exfat_vnode *v;
+    struct xent x = *xp;
+    int err = mark_deleted(d, x.slot, x.nsec);
+    if (err < 0) return err;
+    for (v = fs->vnodes; v; v = v->next) {
+        if (v->pdir == d && v->slot == x.slot && v->vn.nlink) {
+            v->vn.nlink = 0;                            /* খোলা থাকলে release-এ cluster ফেরত */
+            v->pdir = NULL;
+            if (v->vn.refcount == 0) { free_chain(fs, v->first, v->nofat, ncl_of(fs, x.size)); v->first = 0; }
+            return 0;
+        }
+    }
+    free_chain(fs, x.first, x.nofat, ncl_of(fs, x.size));
+    return 0;
+}
+
 static int exfat_unlink(struct vnode *dirvn, const char *name)
 {
-    struct exfat_vnode *d = XV(dirvn), *v;
+    struct exfat_vnode *d = XV(dirvn);
     struct exfat_fs *fs = d->fs;
     struct xent x;
     int err;
@@ -823,18 +895,7 @@ static int exfat_unlink(struct vnode *dirvn, const char *name)
         tmp.dsize = x.size;
         if (!dir_empty(&tmp)) return -ENOTEMPTY;
     }
-    err = mark_deleted(d, x.slot, x.nsec);
-    if (err < 0) return err;
-    for (v = fs->vnodes; v; v = v->next) {
-        if (v->pdir == d && v->slot == x.slot && v->vn.nlink) {
-            v->vn.nlink = 0;                            /* খোলা থাকলে release-এ cluster ফেরত */
-            v->pdir = NULL;
-            if (v->vn.refcount == 0) { free_chain(fs, v->first, v->nofat, ncl_of(fs, x.size)); v->first = 0; }
-            return 0;
-        }
-    }
-    free_chain(fs, x.first, x.nofat, ncl_of(fs, x.size));
-    return 0;
+    return unlink_xent(d, &x);
 }
 
 static int exfat_rename(struct vnode *odvn, const char *oname, struct vnode *ndvn, const char *nname)
@@ -844,7 +905,7 @@ static int exfat_rename(struct vnode *odvn, const char *oname, struct vnode *ndv
     struct xent x, y;
     uint16_t u[256];
     uint32_t slot, nsec;
-    int nl, err;
+    int nl, err, replace = 0;
     if (fs->read_only || block_is_read_only(fs->dev)) return -EROFS;
     err = name_ok(nname, u, &nl);
     if (err < 0) return err;
@@ -857,9 +918,9 @@ static int exfat_rename(struct vnode *odvn, const char *oname, struct vnode *ndv
             if (!strcmp(oname, nname)) return 0;
         } else {
             if (y.attr & ATTR_DIR) return -EEXIST;
-            err = exfat_unlink(ndvn, nname);
-            if (err < 0) return err;
-            if (od == nd) { err = find(od, oname, &x); if (err < 0) return err; }
+            /* ধাপ ৪১ঝ: আগে পুরোনো ফাইল আগে মোছা হতো, তারপর নতুন নাম — মাঝে বিদ্যুৎ গেলে নামটাই থাকত না।
+             * এখন নতুন এন্ট্রি আগে লেখা, তারপর উৎস মোছা, পুরোনো ফাইল (আর তার cluster) সবার শেষে */
+            replace = 1;
         }
     }
     err = write_set(nd, u, nl, x.attr, x.first, x.nofat, x.size, x.mtime, x.crtime, &slot, &nsec);
@@ -873,6 +934,10 @@ static int exfat_rename(struct vnode *odvn, const char *oname, struct vnode *ndv
             if (v->vn.type == VNODE_DIR) v->vn.parent = &nd->vn;
             break;
         }
+    }
+    if (replace) {                                       /* ধাপ ৪১ঝ */
+        int e2 = unlink_xent(nd, &y);
+        if (!err) err = e2;
     }
     return err;
 }
@@ -895,6 +960,7 @@ static const struct vnode_ops exfat_ops = {
 static int exfat_mount(const void *arg, struct vnode **root)
 {
     vfs_nobkl_ops(&exfat_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_settimes_ops(&exfat_ops, exfat_settimes);   /* ধাপ ৪১ঝ */
     struct block_device *dev = block_find((const char *)arg);
     struct exfat_fs *fs;
     struct exfat_vnode *r;
@@ -1042,10 +1108,18 @@ static void exfat_info(struct vnode *root)
 
 static int exfat_umount(struct vnode *root)
 {
-    struct exfat_vnode *v;
+    struct exfat_vnode *v, *nx;
+    struct exfat_fs *fs = XV(root)->fs;
     for (v = XV(root)->fs->vnodes; v; v = v->next) {
         if (&v->vn != root && v->vn.refcount > 0) return -EBUSY;
     }
+    for (v = fs->vnodes; v; v = nx) {            /* ধাপ ৪১ঝ: root ছাড়া সব vnode ফেরত (আগে থেকে যেত) */
+        nx = v->next;
+        if (&v->vn != root) kfree(v);
+    }
+    fs->vnodes = XV(root);
+    XV(root)->next = NULL;
+    fs->vcount = 1;
     return 0;
 }
 

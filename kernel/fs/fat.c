@@ -51,6 +51,7 @@ struct fat_fs {
     uint32_t serial;
     char     label[12], oem[9];
     struct fat_vnode *vnodes;
+    uint32_t vcount;                     /* ধাপ ৪১ঝ: তালিকায় কয়টা */
     /* dir_slot()-এর ছোট cache: একই chain-এ বারবার হাঁটা এড়াতে */
     uint32_t cache_first, cache_index, cache_cluster;
 };
@@ -453,6 +454,28 @@ static uint32_t entry_cluster(struct fat_fs *fs, const uint8_t *e)
     return c;
 }
 
+/* ধাপ ৪১ঝ: আগে একবার দেখা প্রতিটা ফাইল চিরকাল তালিকায় থাকত। VCACHE_MAX পেরোলে নতুন VCACHE_KEEP-টার পরের
+ * কেউ-ব্যবহার-না-করা সাধারণ ফাইলের vnode বাদ (ডিরেক্টরি এন্ট্রি প্রতিটা লেখায় সাথে সাথে বদলায়, হারানোর কিছু নেই;
+ * ফোল্ডার থাকে)। umount-এ সব মুক্ত */
+#define VCACHE_MAX  4096
+#define VCACHE_KEEP 1024
+
+static void trim_vcache(struct fat_fs *fs)
+{
+    struct fat_vnode **pp = &fs->vnodes, *fv;
+    uint32_t pos = 0;
+    if (fs->vcount <= VCACHE_MAX) return;
+    while ((fv = *pp) != NULL) {
+        if (pos++ >= VCACHE_KEEP && !fv->is_root && fv->vn.refcount == 0 && fv->vn.type == VNODE_FILE && fv->vn.nlink) {
+            *pp = fv->next;
+            fs->vcount--;
+            kfree(fv);
+            continue;
+        }
+        pp = &fv->next;
+    }
+}
+
 static struct fat_vnode *get_vnode(struct fat_fs *fs, const struct dir_entry_info *info,
                                    uint32_t dir_first, struct vnode *parent)
 {
@@ -494,6 +517,8 @@ static struct fat_vnode *get_vnode(struct fat_fs *fs, const struct dir_entry_inf
     if (parent) fv->vn.mount = parent->mount;
     fv->next = fs->vnodes;
     fs->vnodes = fv;
+    fs->vcount++;                                /* ধাপ ৪১ঝ */
+    trim_vcache(fs);
     return fv;
 }
 
@@ -503,6 +528,7 @@ static void drop_vnode(struct fat_vnode *fv)
     for (pp = &fv->fs->vnodes; *pp; pp = &(*pp)->next) {
         if (*pp == fv) {
             *pp = fv->next;
+            fv->fs->vcount--;                    /* ধাপ ৪১ঝ */
             break;
         }
     }
@@ -525,6 +551,30 @@ static int update_entry(struct fat_vnode *fv)
     wr16(e + 22, t);
     wr16(e + 18, d);                                     /* শেষ ব্যবহারের তারিখ */
     e[11] |= (fv->vn.type == VNODE_FILE) ? ATTR_ARCH : 0;
+    return block_write_bytes(fs->dev, fv->key, e, 32) < 0 ? -EIO : 0;
+}
+
+/* ধাপ ৪১ঝ: utimensat — এন্ট্রির শেষ-বদল (২২/২৪) আর শেষ-ব্যবহারের তারিখ (১৮) ডিস্কে (আগে শুধু মেমোরিতে) */
+static int fat_settimes(struct vnode *vn, int64_t at, int64_t mt)
+{
+    struct fat_vnode *fv = FV(vn);
+    struct fat_fs *fs = fv->fs;
+    uint8_t e[32];
+    uint16_t d, t;
+    if (block_is_read_only(fs->dev)) return -EROFS;
+    if (at != VFS_TIME_OMIT) vn->atime = (uint64_t)at;
+    if (mt != VFS_TIME_OMIT) vn->mtime = (uint64_t)mt;
+    if (fv->is_root) return 0;
+    if (block_read_bytes(fs->dev, fv->key, e, 32) < 0) return -EIO;
+    if (mt != VFS_TIME_OMIT) {
+        unix_to_fat(mt, &d, &t);
+        wr16(e + 24, d);
+        wr16(e + 22, t);
+    }
+    if (at != VFS_TIME_OMIT) {
+        unix_to_fat(at, &d, &t);
+        wr16(e + 18, d);
+    }
     return block_write_bytes(fs->dev, fv->key, e, 32) < 0 ? -EIO : 0;
 }
 
@@ -1066,9 +1116,47 @@ static int fat_rename(struct vnode *odvn, const char *oname, struct vnode *ndvn,
             if (!strcmp(oname, nname)) return 0;
             /* শুধু বড়/ছোট হাতের অক্ষর বদল (FAT-এ একই নাম): নিচে নতুন করে লেখা হবে */
         } else {
+            uint8_t te[32];
+            uint32_t tfirst = entry_cluster(fs, g.e);
+            struct fat_vnode *tv = NULL, *sv = NULL;
             if ((g.e[11] & ATTR_DIR) || is_dir) return -EEXIST;
-            err = fat_unlink(ndvn, nname);
-            if (err < 0) return err;
+            /* ধাপ ৪১ঝ: আগের ফাইল বদলে যায় — আগে পুরোনোটা মুছে তারপর নতুন নাম বসত (মাঝে বিদ্যুৎ গেলে নামটাই
+             * হারাত)। এখন: ১) পুরোনো নামের এন্ট্রিতে এক লেখায় উৎসের cluster/আকার/সময়, ২) উৎসের নাম মোছা,
+             * ৩) পুরোনো ফাইলের cluster সবার শেষে মুক্ত (কেউ খুলে রাখলে শেষ close-এ) */
+            memcpy(te, g.e, 32);
+            memcpy(te + 11, f.e + 11, 21);
+            te[12] = g.e[12];                            /* নামের ছোট-হাতের চিহ্ন নামেরই থাকে */
+            if (block_write_bytes(fs->dev, g.found.off, te, 32) < 0) return -EIO;
+            for (i = 0; i < f.found.nslots; i++) {
+                uint64_t off;
+                if (dir_slot(fs, odfirst, f.found.slot - (f.found.nslots - 1) + i, &off) == 0) {
+                    block_write_bytes(fs->dev, off, &del, 1);
+                }
+            }
+            for (fv = fs->vnodes; fv; fv = fv->next) {
+                if (fv->is_root || !fv->vn.nlink) continue;
+                if (fv->key == g.found.off) tv = fv;
+                else if (fv->key == f.found.off) sv = fv;
+            }
+            if (sv) {                                    /* উৎস খোলা/চেনা — এখন নতুন জায়গায় */
+                sv->key = g.found.off;
+                sv->slot = g.found.slot;
+                sv->nslots = g.found.nslots;
+                sv->dir_first = ndfirst;
+                sv->vn.inode = g.found.off;
+            }
+            if (tv) {
+                tv->vn.nlink = 0;
+                if (tv->vn.refcount == 0) {
+                    free_chain(fs, tv->first);
+                    drop_vnode(tv);
+                }
+                /* খোলা থাকলে: শেষ ref চলে গেলে fat_release cluster ফেরত দেয় */
+            } else if (tfirst >= 2 && tfirst != oldfirst) {
+                free_chain(fs, tfirst);
+            }
+            odvn->mtime = ndvn->mtime = (uint64_t)clock_unix_time();
+            return 0;
         }
     }
     /* পুরোনো এন্ট্রি আগে মোছা (একই নাম কেস-বদলের জন্য জায়গা খালি হয়) */
@@ -1160,6 +1248,7 @@ static void copy_trim(char *dst, const uint8_t *src, size_t n)
 static int fat_mount(const void *arg, struct vnode **root)
 {
     vfs_nobkl_ops(&fat_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_settimes_ops(&fat_ops, fat_settimes); /* ধাপ ৪১ঝ */
     struct block_device *dev = block_find((const char *)arg);
     struct fat_fs *fs;
     struct fat_vnode *r;
@@ -1306,10 +1395,18 @@ static void fat_info(struct vnode *root)
 /* ধাপ ১৫ক: umount-এর আগে — খোলা ফাইল থাকলে ব্যস্ত */
 static int fat_umount(struct vnode *root)
 {
-    struct fat_vnode *fv;
+    struct fat_vnode *fv, *nx;
+    struct fat_fs *fs = FV(root)->fs;
     for (fv = FV(root)->fs->vnodes; fv; fv = fv->next) {
         if (&fv->vn != root && fv->vn.refcount > 0) return -EBUSY;
     }
+    for (fv = fs->vnodes; fv; fv = nx) {         /* ধাপ ৪১ঝ: root ছাড়া সব vnode ফেরত (আগে থেকে যেত) */
+        nx = fv->next;
+        if (&fv->vn != root) kfree(fv);
+    }
+    fs->vnodes = FV(root);
+    FV(root)->next = NULL;
+    fs->vcount = 1;
     return 0;
 }
 

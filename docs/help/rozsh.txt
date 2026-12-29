@@ -55,6 +55,11 @@ Ctrl+C stops only the job in front; `kill PID` stops one in the background.
 & belongs to the last command or pipe: `a && b &` runs a, then b in the
 background (sh would put the whole line in the background).
 
+== Wildcards (since 0.41.7) ==
+  `ls *.txt`   names in the folder that match, sorted; `?` = one character,
+  `[abc]` = one of them. Hidden names (.x) only with a pattern that starts
+  with a dot. Nothing matches, or the word is in quotes: it stays as it is.
+
 == Not yet ==
-Tab completion, globbing (*), ( subshells ). Pipes (|), && and || work
+Tab completion, ( subshells ), $(...), for loops. Pipes (|), && and || work
 since phase 13 ([[redirect]]); & jobs fg wait since 0.30.1.

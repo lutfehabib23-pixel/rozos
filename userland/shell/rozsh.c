@@ -31,6 +31,7 @@
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <signal.h>
+#include <glob.h>                                   /* ধাপ ৪১ঝ: *.txt */
 #include <rozos.h>
 
 #define LINE_MAX_LEN 1024
@@ -416,6 +417,8 @@ static int parse_command(const char **pp, struct command *cmd)
     for (;;) {
         size_t wl = 0;
         int quoted = 0, redir_fd = -1, redir_flags = 0;
+        int globby = 0;                            /* ধাপ ৪১ঝ: উদ্ধৃতির বাইরে * ? [ আছে */
+        unsigned char gm[WORD_MAX];                /* ধাপ ৪১ঝ: gm[i] = 1 — word[i] উদ্ধৃতির বাইরের glob চিহ্ন */
 
         while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == ';' || *p == '#') {
@@ -490,6 +493,11 @@ static int parse_command(const char **pp, struct command *cmd)
                 while (*h && wl + 1 < WORD_MAX) word[wl++] = *h++;
                 p++;
             } else {
+                if (*p == '*' || *p == '?' || *p == '[') {      /* ধাপ ৪১ঝ */
+                    if (!globby) memset(gm, 0, sizeof(gm));
+                    globby = 1;
+                    gm[wl] = 1;
+                }
                 word[wl++] = *p++;
             }
         }
@@ -506,6 +514,32 @@ static int parse_command(const char **pp, struct command *cmd)
                 r->fd = redir_fd;
                 r->flags = redir_flags;
                 r->path = dup_word(word, wl);
+            }
+        } else if (globby && cmd->argc < MAX_ARGS) {
+            /* ধাপ ৪১ঝ: *.txt — মিলে যাওয়া নামগুলো (সাজানো); কিছু না মিললে শব্দটা যেমন ছিল (sh-এর মতো)।
+             * উদ্ধৃতির ভেতরের বা $VAR থেকে আসা * ? [ ] \ পাল্টানো হয় না (\ দিয়ে আটকানো) */
+            char pat[WORD_MAX * 2];
+            size_t i, pl = 0;
+            glob_t g;
+            for (i = 0; i < wl && pl + 2 < sizeof(pat); i++) {
+                char c = word[i];
+                if (!gm[i] && (c == '*' || c == '?' || c == '[' || c == ']' || c == '\\')) pat[pl++] = '\\';
+                pat[pl++] = c;
+            }
+            pat[pl] = '\0';
+            if (glob(pat, 0, NULL, &g) == 0 && g.gl_pathc > 0) {
+                size_t k;
+                for (k = 0; k < g.gl_pathc; k++) {
+                    if (cmd->argc >= MAX_ARGS) {
+                        globfree(&g);
+                        fprintf(stderr, "rozsh: too many arguments\n");
+                        return -1;
+                    }
+                    cmd->argv[cmd->argc++] = strdup(g.gl_pathv[k]);
+                }
+                globfree(&g);
+            } else {
+                cmd->argv[cmd->argc++] = dup_word(word, wl);
             }
         } else if (cmd->argc < MAX_ARGS) {
             cmd->argv[cmd->argc++] = dup_word(word, wl);
@@ -1130,6 +1164,23 @@ static void run_line(const char *line)
             last_status = run_pipeline(&cmd, 1, 1);
             free_command(&cmd);
             continue;
+        }
+        if (cmd.argc > 0 && cmd.nredir == 0) {
+            /* ধাপ ৪১ঝ: শুধু `X=1` (বা `A=1 B=2`) — চলক বসানো (আগে "X=1: not found")। rozsh-এ চলক = environment */
+            int i, all = 1;
+            for (i = 0; i < cmd.argc && all; i++) all = is_assignment(cmd.argv[i]);
+            if (all) {
+                for (i = 0; i < cmd.argc; i++) {
+                    char *eq = strchr(cmd.argv[i], '=');
+                    *eq = '\0';
+                    setenv(cmd.argv[i], eq + 1, 1);
+                    *eq = '=';
+                }
+                last_status = 0;
+                free_command(&cmd);
+                skip = (cmd.sep == SEP_OR);
+                continue;
+            }
         }
         take_assignments(&cmd, &es);             /* ধাপ ৪০ধ: `NAME=মান কমান্ড` — কমান্ড শেষে আগের মান ফেরে */
         env_push(&es, 1);

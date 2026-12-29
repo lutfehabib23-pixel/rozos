@@ -112,6 +112,8 @@ struct ext2_fs {
     struct ext2_vnode *vnodes;
     struct ext2_fs *next_mounted;          /* ধাপ ৩৭প: বন্ধের সময় "clean" লেখার তালিকা */
     int      werr;                         /* ধাপ ৪১জ: শেষ ব্যর্থ বরাদ্দের কারণ (-ENOSPC/-EIO/-ENOMEM; ০ = বরাদ্দ ব্যর্থ হয়নি) */
+    struct ext2_vnode **vhash;             /* ধাপ ৪১ঝ: inode নম্বর → vnode (NULL = তালিকা ধরে খোঁজা) */
+    uint32_t vcount;                       /* ধাপ ৪১ঝ: তালিকায় কয়টা */
 };
 
 struct ext2_vnode {
@@ -120,6 +122,7 @@ struct ext2_vnode {
     uint32_t ino;
     struct ext2_inode inode;
     struct ext2_vnode *next;
+    struct ext2_vnode *hnext;              /* ধাপ ৪১ঝ: vhash-এর একই ঘরের পরেরটা */
 };
 
 static const struct vnode_ops ext2_ops;
@@ -578,10 +581,46 @@ static void free_blocks_from(struct ext2_vnode *ev, uint64_t first)
 
 /* ---------- vnode cache ---------- */
 
+/* ধাপ ৪১ঝ: আগে একবার দেখা প্রতিটা ফাইল চিরকাল তালিকায় থাকত আর খোঁজা হতো এক এক করে (লাখ ফাইলে RAM আর সময়
+ * দুটোই বাড়ত)। এখন inode নম্বরের hash, আর VCACHE_MAX পেরোলে নতুন VCACHE_KEEP-টার পরের কেউ-ব্যবহার-না-করা
+ * সাধারণ ফাইলের vnode বাদ (ext2 inode সাথে সাথে ডিস্কে লেখে, তাই হারানোর কিছু নেই; ফোল্ডার থাকে — তাদের
+ * vn.parent-এ অন্যরা দেখে)। umount-এ সব মুক্ত */
+#define VCACHE_MAX  4096
+#define VCACHE_KEEP 1024
+#define VHASH_SIZE  4096
+
+static void vhash_remove(struct ext2_fs *fs, struct ext2_vnode *ev)
+{
+    struct ext2_vnode **pp;
+    if (!fs->vhash) return;
+    for (pp = &fs->vhash[ev->ino & (VHASH_SIZE - 1)]; *pp; pp = &(*pp)->hnext) {
+        if (*pp == ev) { *pp = ev->hnext; ev->hnext = NULL; return; }
+    }
+}
+
+static void trim_vcache(struct ext2_fs *fs)
+{
+    struct ext2_vnode **pp = &fs->vnodes, *ev;
+    uint32_t pos = 0;
+    if (fs->vcount <= VCACHE_MAX) return;
+    while ((ev = *pp) != NULL) {
+        if (pos++ >= VCACHE_KEEP && ev->vn.refcount == 0 && ev->vn.type == VNODE_FILE && ev->inode.links > 0 &&
+            ev->ino != EXT2_ROOT_INO) {
+            *pp = ev->next;
+            vhash_remove(fs, ev);
+            fs->vcount--;
+            kfree(ev);
+            continue;
+        }
+        pp = &ev->next;
+    }
+}
+
 static struct ext2_vnode *get_vnode(struct ext2_fs *fs, uint32_t ino, struct vnode *parent)
 {
     struct ext2_vnode *ev;
-    for (ev = fs->vnodes; ev; ev = ev->next) {
+    if (!fs->vhash) fs->vhash = (struct ext2_vnode **)kzalloc(VHASH_SIZE * sizeof(*fs->vhash));   /* ধাপ ৪১ঝ */
+    for (ev = fs->vhash ? fs->vhash[ino & (VHASH_SIZE - 1)] : fs->vnodes; ev; ev = fs->vhash ? ev->hnext : ev->next) {
         if (ev->ino == ino) {
             vnode_ref(&ev->vn);
             return ev;
@@ -609,6 +648,12 @@ static struct ext2_vnode *get_vnode(struct ext2_fs *fs, uint32_t ino, struct vno
     }
     ev->next = fs->vnodes;
     fs->vnodes = ev;
+    if (fs->vhash) {                             /* ধাপ ৪১ঝ */
+        ev->hnext = fs->vhash[ino & (VHASH_SIZE - 1)];
+        fs->vhash[ino & (VHASH_SIZE - 1)] = ev;
+    }
+    fs->vcount++;
+    trim_vcache(fs);
     return ev;
 }
 
@@ -618,6 +663,8 @@ static void drop_from_cache(struct ext2_vnode *ev)
     for (pp = &ev->fs->vnodes; *pp; pp = &(*pp)->next) {
         if (*pp == ev) {
             *pp = ev->next;
+            vhash_remove(ev->fs, ev);            /* ধাপ ৪১ঝ */
+            ev->fs->vcount--;
             return;
         }
     }
@@ -1042,6 +1089,42 @@ static int remove_entry(struct ext2_vnode *dir, const char *name)
     return write_inode(dir);
 }
 
+/* ধাপ ৪১ঝ: rename-এ পুরোনো ফাইলের ওপর — এন্ট্রির inode নম্বর এক লেখায় নতুন ফাইলেরটা (আগে আগে মোছা হতো, তারপর
+ * নতুন নাম বসত — মাঝখানে বিদ্যুৎ গেলে নামটাই থাকত না) */
+static int retarget_entry(struct ext2_vnode *dir, const char *name, uint32_t ino, uint8_t ftype)
+{
+    struct ext2_fs *fs = dir->fs;
+    size_t len = strlen(name);
+    uint32_t nblocks = (uint32_t)(dir->vn.size / fs->block_size), b;
+    uint8_t *buf = (uint8_t *)kmalloc(fs->block_size);
+    int found = 0, err = 0;
+
+    if (!buf) return -ENOMEM;
+    for (b = 0; b < nblocks && !found; b++) {
+        uint32_t pblk = get_block(dir, b, 0), pos = 0;
+        if (!pblk || read_block(fs, pblk, buf) < 0) continue;
+        while (pos + 8 <= fs->block_size) {
+            struct ext2_dirent *e = (struct ext2_dirent *)(buf + pos);
+            if (e->rec_len < 8) break;
+            if (pos + e->rec_len > fs->block_size || 8u + e->name_len > e->rec_len) break;
+            if (e->inode && e->name_len == len && !memcmp(e->name, name, len)) {
+                e->inode = ino;
+                e->file_type = ftype;
+                err = write_block(fs, pblk, buf);
+                found = 1;
+                break;
+            }
+            pos += e->rec_len;
+        }
+    }
+    kfree(buf);
+    if (!found) return -ENOENT;
+    if (err < 0) return -EIO;
+    dir->inode.mtime = dir->inode.ctime = now32();
+    dir->vn.mtime = dir->inode.mtime;
+    return write_inode(dir);
+}
+
 static int ext2_create(struct vnode *dirvn, const char *name, enum vnode_type type, struct vnode **out)
 {
     struct ext2_vnode *dir = EV(dirvn), *child;
@@ -1213,11 +1296,28 @@ static int ext2_rename(struct vnode *odvn, const char *oname, struct vnode *ndvn
     g.name = nname; g.len = nl; g.ino = 0;
     if (walk_dir(nd, find_visit, &g) > 0 && g.ino) {
         struct ext2_inode t;
+        struct vnode *cvn;
+        struct ext2_vnode *child;
         if (g.ino == f.ino) return 0;
         if (read_inode(fs, g.ino, &t) < 0) return -EIO;
         if ((t.mode & S_IFMT) == S_IFDIR || is_dir) return -EEXIST;
-        err = ext2_unlink(ndvn, nname);          /* আগের ফাইল বদলে যায় */
+        /* ধাপ ৪১ঝ: আগের ফাইল বদলে যায় — নামটা এক লেখায় নতুন inode-এ, তারপর পুরোনো নাম মোছা, শেষে আগের
+         * ফাইলের একটা link কমানো (কেউ খুলে না রাখলে তখনই মুক্ত)। মাঝখানে বিদ্যুৎ গেলেও নতুন নামটা থাকে */
+        err = ext2_lookup(ndvn, nname, &cvn);
         if (err < 0) return err;
+        child = EV(cvn);
+        err = retarget_entry(nd, nname, f.ino, f.type);
+        if (err < 0) {
+            vnode_unref(cvn);
+            return err;
+        }
+        err = remove_entry(od, oname);
+        if (child->inode.links) child->inode.links--;
+        child->inode.ctime = now32();
+        write_inode(child);
+        child->vn.nlink = child->inode.links;
+        vnode_unref(cvn);
+        return err < 0 ? err : 0;
     }
     err = add_entry(nd, nname, f.ino, f.type);
     if (err < 0) return err;
@@ -1664,6 +1764,19 @@ static int ext2_umount(struct vnode *root)
     struct ext2_fs *fs = EV(root)->fs, **pp;
     for (ev = EV(root)->fs->vnodes; ev; ev = ev->next) {
         if (&ev->vn != root && ev->vn.refcount > 0) return -EBUSY;
+    }
+    {                                            /* ধাপ ৪১ঝ: root ছাড়া সব vnode ফেরত (আগে থেকে যেত) */
+        struct ext2_vnode *nx;
+        for (ev = fs->vnodes; ev; ev = nx) {
+            nx = ev->next;
+            if (&ev->vn != root) kfree(ev);
+        }
+        fs->vnodes = EV(root);
+        EV(root)->next = NULL;
+        EV(root)->hnext = NULL;
+        kfree(fs->vhash);
+        fs->vhash = NULL;
+        fs->vcount = 1;
     }
     /* ধাপ ৩৭প: ঠিকমতো খুলে নেওয়া = "clean" (পরের mount-এ যাচাই লাগে না); বন্ধের তালিকা থেকে বাদ */
     for (pp = &ext2_mounted; *pp; pp = &(*pp)->next_mounted) {

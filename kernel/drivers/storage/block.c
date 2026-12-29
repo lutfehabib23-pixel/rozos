@@ -57,6 +57,7 @@ struct cache_entry {
     uint32_t hnext;                  /* hash-এর পরের এন্ট্রি (index + 1; 0 = শেষ) */
     uint32_t lprev, lnext;           /* ধাপ ৩৬ণ: LRU তালিকা (valid) বা খালি-তালিকা (lnext); index + 1 */
     uint64_t phys;                   /* ধাপ ৩৬ণ: data-র physical ঠিকানা (পেজ ফেরত দিতে) */
+    uint32_t dprev, dnext;           /* ধাপ ৪১ঝ: শুধু dirty এন্ট্রির তালিকা (index + 1) */
 };
 
 static struct block_device *devices[BLOCK_MAX_DEVICES];
@@ -77,6 +78,9 @@ static uint64_t keep_free_pages, low_free_pages;
 static uint8_t *ra_buf;                     /* ধাপ ৩৬ণ: read-ahead-এর এক কমান্ডের জায়গা */
 static struct block_ra_stats ra;            /* ধাপ ৩৬ণ */
 static size_t dirty_count;
+/* ধাপ ৪১ঝ: dirty এন্ট্রিগুলোর আলাদা তালিকা — flush আগে প্রতিটা টুকরোর জন্য পুরো cache (বেশি RAM-এ
+ * ২,৬২,১৪৪টা পর্যন্ত) ঘুরত; এখন শুধু dirty-গুলো (DIRTY_MAX-এর আশেপাশে) */
+static uint32_t dirty_head, dirty_tail;
 static struct thread *flusher;
 static uint8_t *flush_buf;             /* পাশাপাশি chunk জোড়া লাগানোর জায়গা (BIG_WRITE) */
 static struct block_wb_stats wb;       /* kmon usbstat/disks */
@@ -329,16 +333,33 @@ static void lru_append(struct cache_entry *e)
     lru_tail = idx_of(e);
 }
 
+/* ধাপ ৪১ঝ: dirty তালিকা — e->dirty বদলানোর প্রতিটা জায়গা থেকে (set_dirty_flag) */
+static void set_dirty_flag(struct cache_entry *e, int on)
+{
+    if (!!e->dirty == !!on) return;
+    if (on) {
+        e->dnext = 0;
+        e->dprev = dirty_tail;
+        if (dirty_tail) cache[dirty_tail - 1].dnext = idx_of(e); else dirty_head = idx_of(e);
+        dirty_tail = idx_of(e);
+        e->dirty = 1;
+        dirty_count++;
+    } else {
+        if (e->dprev) cache[e->dprev - 1].dnext = e->dnext; else dirty_head = e->dnext;
+        if (e->dnext) cache[e->dnext - 1].dprev = e->dprev; else dirty_tail = e->dprev;
+        e->dprev = e->dnext = 0;
+        e->dirty = 0;
+        dirty_count--;
+    }
+}
+
 /* এন্ট্রি বাতিল (dirty হলে তার হিসাবও কমে — যে ডাকে সে নিশ্চিত যে ডেটা আর লাগবে না)
  * ধাপ ৩৬ণ: LRU থেকে সরে পেজসহ খালি-তালিকায় যায় */
 static void cache_drop(struct cache_entry *e)
 {
     if (!e->valid) return;
     e->fails = 0;
-    if (e->dirty) {
-        e->dirty = 0;
-        dirty_count--;
-    }
+    set_dirty_flag(e, 0);                        /* ধাপ ৪১ঝ: dirty হলে হিসাব আর তালিকা থেকেও */
     hash_remove(e);
     lru_unlink(e);
     e->valid = 0;
@@ -352,7 +373,7 @@ static void cache_set(struct cache_entry *e, struct block_device *dev, uint64_t 
     e->dev = dev;
     e->chunk = chunk;
     e->last_use = ++use_clock;
-    e->dirty = 0;
+    set_dirty_flag(e, 0);                        /* ধাপ ৪১ঝ (নতুন এন্ট্রি আগে থেকেই পরিষ্কার) */
     e->valid = 1;
     hash_insert(e);
     lru_append(e);                                 /* ধাপ ৩৬ণ */
@@ -364,18 +385,14 @@ static void mark_dirty(struct cache_entry *e)
         wb.absorbed++;                          /* ডিস্কে না গিয়েই আরেকটা লেখা জমল */
         return;
     }
-    e->dirty = 1;
+    set_dirty_flag(e, 1);                        /* ধাপ ৪১ঝ */
     e->dirty_ms = timer_uptime_ms();
-    dirty_count++;
 }
 
 static void mark_clean(struct cache_entry *e)
 {
     e->fails = 0;
-    if (e->dirty) {
-        e->dirty = 0;
-        dirty_count--;
-    }
+    set_dirty_flag(e, 0);                        /* ধাপ ৪১ঝ */
 }
 
 static struct cache_entry *cache_find(struct block_device *dev, uint64_t chunk)
@@ -830,10 +847,12 @@ static int do_block_write_bytes(struct block_device *dev, uint64_t offset, const
 /* খুলে নেওয়া ডিস্কের dirty অংশ আর লেখার উপায় নেই — বাতিল (একবার জানানো) */
 static void drop_offline(struct block_device *dev)
 {
-    size_t i, n = 0;
-    for (i = 0; i < cache_n; i++) {
-        if (cache[i].valid && cache[i].dirty && cache[i].dev == dev) {
-            cache_drop(&cache[i]);
+    size_t n = 0;
+    uint32_t i, nx;
+    for (i = dirty_head; i; i = nx) {            /* ধাপ ৪১ঝ: শুধু dirty তালিকা */
+        nx = cache[i - 1].dnext;                 /* cache_drop তালিকা থেকে সরায় */
+        if (cache[i - 1].valid && cache[i - 1].dev == dev) {
+            cache_drop(&cache[i - 1]);
             n++;
         }
     }
@@ -858,8 +877,8 @@ static int flush_one_run(struct block_device *only)
     int err;
     uint64_t now_ms = timer_uptime_ms();
 
-    for (i = 0; i < cache_n; i++) {
-        struct cache_entry *e = &cache[i];
+    for (i = dirty_head; i; i = cache[i - 1].dnext) {   /* ধাপ ৪১ঝ: শুধু dirty তালিকা */
+        struct cache_entry *e = &cache[i - 1];
         if (!e->valid || !e->dirty || (only && e->dev != only)) {
             continue;
         }
@@ -980,9 +999,9 @@ static int flusher_main(void *arg)
         kmutex_lock(&block_lock);
         now = timer_uptime_ms();
         oldest = now;
-        for (i = 0; i < cache_n; i++) {
-            if (cache[i].valid && cache[i].dirty && cache[i].dirty_ms < oldest) {
-                oldest = cache[i].dirty_ms;
+        for (i = dirty_head; i; i = cache[i - 1].dnext) {   /* ধাপ ৪১ঝ: শুধু dirty তালিকা */
+            if (cache[i - 1].valid && cache[i - 1].dirty_ms < oldest) {
+                oldest = cache[i - 1].dirty_ms;
             }
         }
         due = dirty_count >= DIRTY_MAX / 2 || now - oldest >= FLUSH_AGE_MS;

@@ -4,7 +4,8 @@
   `$?`                  exit code of the last command (0 = success)
   `$$`                  process id of the shell
   `~`                   $HOME at the start of a word (/home)
-Set one with `export NAME=value`, remove it with `unset NAME`.
+Set one with `export NAME=value` or just `NAME=value` (since 0.41.7),
+remove it with `unset NAME`.
 For one command only (phase 40s): `NAME=value command`, for example
 `BROWSER_SANDBOX=off browser example.com` - afterwards NAME is as before.
 

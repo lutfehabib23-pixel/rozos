@@ -11,6 +11,7 @@
 
 int  pty_open(int fds[2]);               /* fds[0] master, fds[1] slave; 0 বা -ERRNO */
 int  pty_is_vnode(struct vnode *vn);
+int  pty_set_nonblock(struct vnode *vn, int on);   /* ধাপ ৪১ঝ: master-এ O_NONBLOCK */
 int  pty_ioctl(struct vnode *vn, uint64_t req, uint64_t arg,
                int (*copy_in)(void *, const void *, size_t),
                int (*copy_out)(void *, const void *, size_t));

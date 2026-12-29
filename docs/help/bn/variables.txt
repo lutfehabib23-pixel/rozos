@@ -4,7 +4,7 @@
   `$?`                  শেষ কমান্ডের exit code (0 = সফল)
   `$$`                  শেলের process id
   `~`                   একটা শব্দের শুরুতে $HOME (/home)
-বসান `export NAME=value` দিয়ে, সরান `unset NAME` দিয়ে।
+বসান `export NAME=value` বা শুধু `NAME=value` দিয়ে (0.41.7 থেকে), সরান `unset NAME` দিয়ে।
 শুধু একটা কমান্ডের জন্য (ধাপ 40s): `NAME=value command`, যেমন
 `BROWSER_SANDBOX=off browser example.com` - পরে NAME আগের মতোই থাকে।
 
@@ -21,4 +21,4 @@ EDITOR=edit (~/.rozshrc থেকে)। প্রোগ্রামগুলো
 == exit code (Exit codes) ==
 0 মানে সফল। 127 = কমান্ড পাওয়া যায়নি, 126 = চালানো যায়নি, 128+N = signal N মেরে ফেলেছে
 (139 = segmentation fault)। [[processes]] দেখুন।
-#en-sha 484916da44869b43b5d32c11e6a09d4bd3350c783e6d170bb103b1f6d2776aa7
+#en-sha 36d33c89f37c6e38954d891330c93dc4c2f16e30360db31a2ba9e611bc8d22a1

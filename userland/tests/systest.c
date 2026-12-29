@@ -3217,6 +3217,83 @@ static void test_phase41g_more(void)
     }
 }
 
+/* ---------- ধাপ ৪১ঝ: rozsh * আর X=1, PTY-তে লেখা আটকায় না, rename-এ পুরোনো ফাইল, vnode cache ---------- */
+static void i41_pty(void)
+{
+    int m, sl, fl, k;
+    static char big[65536];
+    ssize_t w, tot = 0;
+    if (openpty(&m, &sl, NULL, NULL, NULL) < 0) _exit(2);
+    fl = fcntl(m, F_GETFL);
+    fcntl(m, F_SETFL, fl | O_NONBLOCK);
+    memset(big, 'x', sizeof(big));
+    for (k = 0; k < 8; k++) {                    /* কেউ পড়ছে না — ভরে গেলে EAGAIN, আটকে থাকা নয় */
+        w = write(m, big, sizeof(big));
+        if (w < 0) break;
+        tot += w;
+    }
+    _exit(w < 0 && errno == EAGAIN && tot > 0 && tot < (ssize_t)sizeof(big) * 8 ? 0 : 1);
+}
+
+static void test_phase41i_more(void)
+{
+    char out[256];
+    int st = -1, r, k;
+    {
+        char *a[] = { "/bin/sh", "-c", "X=41i; Y=ok; echo $X$Y", NULL };
+        r = run_capture(a, out, sizeof(out), &st) >= 0 && !strncmp(out, "41iok", 5);
+        check(r, "rozsh: X=1 alone sets a variable (it was 'X=1: not found')");
+    }
+    mkdir("/tmp/g41i", 0755);
+    close(open("/tmp/g41i/a.txt", O_WRONLY | O_CREAT, 0644));
+    close(open("/tmp/g41i/b.txt", O_WRONLY | O_CREAT, 0644));
+    close(open("/tmp/g41i/c.log", O_WRONLY | O_CREAT, 0644));
+    {
+        char *a[] = { "/bin/sh", "-c", "cd /tmp/g41i && echo *.txt && echo \"*.txt\" && echo *.zzz && echo ?.log", NULL };
+        r = run_capture(a, out, sizeof(out), &st) >= 0 && !strcmp(out, "a.txt b.txt\n*.txt\n*.zzz\nc.log\n");
+        check(r, "rozsh: *.txt and ?.log expand (sorted); quoted or unmatched stays as it is");
+    }
+    unlink("/tmp/g41i/a.txt"); unlink("/tmp/g41i/b.txt"); unlink("/tmp/g41i/c.log"); rmdir("/tmp/g41i");
+    check(f41_child(i41_pty) == 0, "pty: a nonblocking master write to a full terminal gives EAGAIN instead of hanging");
+    {
+        char buf[16];
+        int fd, n = 0;
+        FILE *f;
+        mkdir("/home/.st41i", 0755);
+        f = fopen("/home/.st41i/new", "w"); if (f) { fputs("NEW", f); fclose(f); }
+        f = fopen("/home/.st41i/old", "w"); if (f) { fputs("OLD", f); fclose(f); }
+        fd = open("/home/.st41i/old", O_RDONLY);
+        r = rename("/home/.st41i/new", "/home/.st41i/old") == 0 && access("/home/.st41i/new", F_OK) != 0 &&
+            read_all("/home/.st41i/old", buf, sizeof(buf)) == 3 && !memcmp(buf, "NEW", 3);
+        if (fd >= 0) { n = (int)read(fd, buf, sizeof(buf)); close(fd); }
+        r = r && n == 3 && !memcmp(buf, "OLD", 3);
+        unlink("/home/.st41i/old");
+        rmdir("/home/.st41i");
+        check(r, "rename: over an existing ext2 file (name switched in one write; an open old file still reads)");
+    }
+    {
+        char p[64];
+        struct stat sb;
+        int bad = 0;
+        mkdir("/home/.st41v", 0755);
+        for (k = 0; k < 4600; k++) {             /* VCACHE_MAX (4096) পেরিয়ে */
+            snprintf(p, sizeof(p), "/home/.st41v/f%d", k);
+            close(open(p, O_WRONLY | O_CREAT, 0644));
+        }
+        for (k = 0; k < 4600; k++) {
+            snprintf(p, sizeof(p), "/home/.st41v/f%d", k);
+            if (stat(p, &sb) != 0 || sb.st_size != 0) bad++;
+        }
+        for (k = 0; k < 4600; k++) {
+            snprintf(p, sizeof(p), "/home/.st41v/f%d", k);
+            if (unlink(p) != 0) bad++;
+        }
+        r = bad == 0 && rmdir("/home/.st41v") == 0;
+        check(r, "ext2: 4600 files - unused vnodes leave the cache and come back correctly");
+    }
+}
+
+
 
 /* ধাপ ৪১ঘ: Modern-এর Start-এ rozOS-এর লোগো (চার খোপ নয়) আর ডিফল্ট ওয়ালপেপার */
 static void test_phase41d_look(void)
@@ -6433,6 +6510,7 @@ static void test_phase38s(void)
     test_phase41e_bugs();                        /* ধাপ ৪১ঙ: প্যানিক, ডেটা হারানো, আটকে থাকা */
     test_phase41f_more();                        /* ধাপ ৪১চ/৪১ছ: libc আর কার্নেলের বাকি বাগ */
     test_phase41g_more();                        /* ধাপ ৪১জ: কোড পড়ে পাওয়া বাগ */
+    test_phase41i_more();                        /* ধাপ ৪১ঝ */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */
