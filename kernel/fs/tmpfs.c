@@ -217,8 +217,8 @@ static int tmpfs_unlink(struct vnode *dir, const char *name)
             d->entry_count--;
             dir->size = d->entry_count;
             dir->mtime = (uint64_t)clock_unix_time();
-            vn->nlink = 0;
-            if (vn->refcount == 0 && vn->ops->release) {
+            if (vn->nlink) vn->nlink--;          /* ধাপ ৪১ট: hard link থাকলে বাকি নাম থেকে যায় (আগে ০) */
+            if (vn->nlink == 0 && vn->refcount == 0 && vn->ops->release) {
                 vn->ops->release(vn);    /* কেউ খুলে রাখেনি — এখনই মুক্ত */
             }
             return 0;
@@ -320,6 +320,59 @@ static int tmpfs_rename(struct vnode *od, const char *oname, struct vnode *nd, c
     return 0;
 }
 
+/* ধাপ ৪১ট: symlink — লক্ষ্যের লেখাই ফাইলের ডেটা, ধরন VNODE_SYMLINK (VFS পথ খোঁজার সময় অনুসরণ করে) */
+static int tmpfs_symlink(struct vnode *dir, const char *name, const char *target)
+{
+    struct vnode *vn;
+    size_t tl = strlen(target);
+    int64_t w;
+    int err = tmpfs_create(dir, name, VNODE_FILE, &vn);
+    if (err < 0) return err;
+    w = tmpfs_write(vn, 0, target, tl);
+    vn->type = VNODE_SYMLINK;
+    vn->mode = 0777;
+    vnode_unref(vn);
+    if (w != (int64_t)tl) {
+        tmpfs_unlink(dir, name);
+        return w < 0 ? (int)w : -ENOSPC;
+    }
+    return 0;
+}
+
+/* ধাপ ৪১ট: hard link — একই node-এর আরেকটা এন্ট্রি; nlink বাড়ে, শেষ নাম মুছলে তবেই মুক্ত */
+static int tmpfs_link(struct vnode *dir, const char *name, struct vnode *target)
+{
+    struct tmpfs_node *d = TN(dir);
+    struct tmpfs_dirent *e, **tail;
+    size_t len = strlen(name);
+    if (len == 0 || len > VFS_NAME_MAX || strchr(name, '/')) return -EINVAL;
+    if (target->type == VNODE_DIR) return -EPERM;
+    if (target->ops != &tmpfs_ops) return -EXDEV;
+    if (target->nlink == 0) return -ENOENT;
+    for (e = d->entries; e; e = e->next) {
+        if (!strcmp(e->name, name)) return -EEXIST;
+    }
+    e = (struct tmpfs_dirent *)kmalloc(sizeof(*e));
+    if (!e) return -ENOSPC;
+    e->name = (char *)kmalloc(len + 1);
+    if (!e->name) {
+        kfree(e);
+        return -ENOSPC;
+    }
+    memcpy(e->name, name, len + 1);
+    e->vn = target;
+    e->next = NULL;
+    e->seq = ++dirent_seq;
+    for (tail = &d->entries; *tail; tail = &(*tail)->next) {
+    }
+    *tail = e;
+    d->entry_count++;
+    dir->size = d->entry_count;
+    dir->mtime = (uint64_t)clock_unix_time();
+    target->nlink++;
+    return 0;
+}
+
 static void tmpfs_release(struct vnode *vn)
 {
     struct tmpfs_node *n = TN(vn);
@@ -362,6 +415,7 @@ static int tmpfs_mount(const void *arg, struct vnode **root)
 {
     vfs_nobkl_ops(&tmpfs_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
     vfs_readdir_pos_ops(&tmpfs_ops, tmpfs_readdir_pos);   /* ধাপ ৪১ছ */
+    vfs_link_ops(&tmpfs_ops, tmpfs_symlink, tmpfs_link);  /* ধাপ ৪১ট */
     struct vnode *vn;
     (void)arg;
     vn = new_node(VNODE_DIR, NULL);

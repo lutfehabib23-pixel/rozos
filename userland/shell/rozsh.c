@@ -38,12 +38,14 @@
 #define MAX_ARGS     256          /* ধাপ ১১: ৬৪ থেকে বাড়ানো (make-এর লম্বা কমান্ড) */
 #define HIST_MAX     100
 #define WORD_MAX     1024
+#define BLOCK_MAX    16384        /* ধাপ ৪১ট: কয়েক লাইনের for … done */
 
 static char *history[HIST_MAX];
 static int hist_count;
 static int last_status;
 static int last_bg_pid;       /* `$!` — সবশেষ পেছনের (&) কমান্ডের pid */
 static int interactive;
+static int job_control;           /* interactive shell টার্মিনালের মালিক (ধাপ ৪১ট: ওপরে আনা — cmdsub) */
 static int errexit;          /* ধাপ ১১: `set -e` — কোনো কমান্ড ব্যর্থ হলে লাইনের বাকিটা/স্ক্রিপ্ট থামে */
 static char hostname[65] = "rozos";
 static char prev_dir[LINE_MAX_LEN] = "";
@@ -407,6 +409,93 @@ static void expand_var(const char **pp, char *word, size_t *wl)
     *pp = p;
 }
 
+static void run_line(const char *line);
+
+/* ধাপ ৪১ট: $(কমান্ড) আর `কমান্ড` — কমান্ডটা নিজের সন্তান-shell-এ চালিয়ে তার আউটপুট শব্দে (শেষের newline বাদ)।
+ * split = ১ (উদ্ধৃতির বাইরে) হলে ফাঁকা জায়গা/newline sm[]-এ চিহ্নিত — পরে আলাদা শব্দ (sh-এর মতো)।
+ * *pp '$' বা '`'-এ; শেষে বন্ধ হওয়ার পরে। মেলানো বন্ধনী না পেলে লেখাটা যেমন আছে */
+static void cmdsub(const char **pp, char *word, size_t *wl, unsigned char *sm, int *smused, int split)
+{
+    const char *p = *pp, *start, *end = NULL;
+    char *inner, buf[4096];
+    int fds[2], st = 0;
+    pid_t pid;
+    size_t n, i, got = 0;
+    char *out;
+
+    if (*p == '`') {
+        start = p + 1;
+        for (end = start; *end && *end != '`'; end++) {
+            if (*end == '\\' && end[1]) end++;
+        }
+        if (*end != '`') end = NULL;
+    } else {
+        int depth = 1;
+        char q = 0;
+        start = p + 2;
+        for (end = start; *end; end++) {
+            if (q) { if (*end == q) q = 0; else if (*end == '\\' && q == '"' && end[1]) end++; continue; }
+            if (*end == '\'' || *end == '"') { q = *end; continue; }
+            if (*end == '\\' && end[1]) { end++; continue; }
+            if (*end == '(') depth++;
+            else if (*end == ')' && --depth == 0) break;
+        }
+        if (*end != ')') end = NULL;
+    }
+    if (!end) {                                  /* বন্ধ হয়নি — আক্ষরিক */
+        if (*wl + 1 < WORD_MAX) word[(*wl)++] = *p;
+        *pp = p + 1;
+        return;
+    }
+    *pp = end + 1;
+    n = (size_t)(end - start);
+    inner = (char *)malloc(n + 1);
+    out = (char *)malloc(WORD_MAX);
+    if (!inner || !out || pipe(fds) < 0) { free(inner); free(out); return; }
+    memcpy(inner, start, n);
+    inner[n] = '\0';
+    fflush(stdout);
+    fflush(stderr);
+    pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], 1);
+        close(fds[1]);
+        interactive = 0;
+        job_control = 0;
+        run_line(inner);
+        fflush(stdout);
+        _exit(last_status & 255);
+    }
+    close(fds[1]);
+    if (pid > 0) {
+        ssize_t r;
+        while ((r = read(fds[0], buf, sizeof(buf))) > 0) {   /* সবটা পড়া (না হলে সন্তান আটকে থাকে) */
+            size_t k = (size_t)r;
+            if (got + k > WORD_MAX - 1) k = WORD_MAX - 1 - got;
+            memcpy(out + got, buf, k);
+            got += k;
+        }
+        waitpid(pid, &st, 0);
+        last_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    }
+    close(fds[0]);
+    free(inner);
+    while (got > 0 && out[got - 1] == '\n') got--;
+    for (i = 0; i < got && *wl + 1 < WORD_MAX; i++) {
+        char c = out[i];
+        if (split && (c == ' ' || c == '\t' || c == '\n')) {
+            if (!*smused) { memset(sm, 0, WORD_MAX); *smused = 1; }
+            sm[*wl] = 1;
+            word[(*wl)++] = ' ';
+        } else {
+            if (*smused) sm[*wl] = 0;
+            word[(*wl)++] = c;
+        }
+    }
+    free(out);
+}
+
 /* এক কমান্ড (পরের ';' পর্যন্ত) পার্স করে; *pp পরের কমান্ডের শুরুতে। ত্রুটি হলে -1 */
 static int parse_command(const char **pp, struct command *cmd)
 {
@@ -419,11 +508,13 @@ static int parse_command(const char **pp, struct command *cmd)
         int quoted = 0, redir_fd = -1, redir_flags = 0;
         int globby = 0;                            /* ধাপ ৪১ঝ: উদ্ধৃতির বাইরে * ? [ আছে */
         unsigned char gm[WORD_MAX];                /* ধাপ ৪১ঝ: gm[i] = 1 — word[i] উদ্ধৃতির বাইরের glob চিহ্ন */
+        int splitw = 0;                            /* ধাপ ৪১ট: উদ্ধৃতির বাইরের $(...) — ফাঁকায় ভাঙতে হবে */
+        unsigned char sm[WORD_MAX];                /* ধাপ ৪১ট: sm[i] = 1 — শব্দ-ভাঙার জায়গা */
 
         while (*p == ' ' || *p == '\t') p++;
-        if (!*p || *p == ';' || *p == '#') {
-            if (*p == ';') p++;
-            else if (*p == '#') p += strlen(p);
+        if (!*p || *p == ';' || *p == '\n' || *p == '#') {
+            if (*p == ';' || *p == '\n') p++;      /* ধাপ ৪১ট: newline = ';' (কয়েক লাইনের for) */
+            else if (*p == '#') p += strcspn(p, "\n");   /* মন্তব্য লাইনের শেষ পর্যন্ত */
             break;
         }
         /* ধাপ ১৩: | && || ; `&` একা = পেছনে চালানো */
@@ -458,7 +549,7 @@ static int parse_command(const char **pp, struct command *cmd)
             while (*p == ' ' || *p == '\t') p++;
         }
 
-        while (*p && *p != ' ' && *p != '\t' && *p != ';' && *p != '|' &&
+        while (*p && *p != ' ' && *p != '\t' && *p != ';' && *p != '|' && *p != '\n' &&
                *p != '&' &&
                !(*p == '>' || *p == '<') && wl + 1 < WORD_MAX) {
             if (*p == '\'') {
@@ -471,9 +562,11 @@ static int parse_command(const char **pp, struct command *cmd)
                 quoted = 1;
                 p++;
                 while (*p && *p != '"' && wl + 1 < WORD_MAX) {
-                    if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$')) {
+                    if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$' || p[1] == '`')) {
                         word[wl++] = p[1];
                         p += 2;
+                    } else if ((*p == '$' && p[1] == '(') || *p == '`') {
+                        cmdsub(&p, word, &wl, sm, &splitw, 0);   /* ধাপ ৪১ট: "…$(cmd)…" — একটাই শব্দ */
                     } else if (*p == '$') {
                         expand_var(&p, word, &wl);
                     } else {
@@ -485,6 +578,8 @@ static int parse_command(const char **pp, struct command *cmd)
             } else if (*p == '\\' && p[1]) {
                 word[wl++] = p[1];
                 p += 2;
+            } else if ((*p == '$' && p[1] == '(') || *p == '`') {
+                cmdsub(&p, word, &wl, sm, &splitw, 1);   /* ধাপ ৪১ট: $(cmd) — ফাঁকায় আলাদা শব্দ */
             } else if (*p == '$') {
                 expand_var(&p, word, &wl);
             } else if (*p == '~' && wl == 0 && (p[1] == '/' || p[1] == ' ' || !p[1])) {
@@ -514,6 +609,21 @@ static int parse_command(const char **pp, struct command *cmd)
                 r->fd = redir_fd;
                 r->flags = redir_flags;
                 r->path = dup_word(word, wl);
+            }
+        } else if (splitw && cmd->argc < MAX_ARGS) {
+            /* ধাপ ৪১ট: উদ্ধৃতির বাইরের $(...)-এর আউটপুট ফাঁকা জায়গায় আলাদা শব্দ; ফাঁকা হলে কোনো শব্দ নয় */
+            size_t i = 0, s0;
+            while (i < wl) {
+                while (i < wl && sm[i]) i++;
+                s0 = i;
+                while (i < wl && !sm[i]) i++;
+                if (i > s0) {
+                    if (cmd->argc >= MAX_ARGS) {
+                        fprintf(stderr, "rozsh: too many arguments\n");
+                        return -1;
+                    }
+                    cmd->argv[cmd->argc++] = dup_word(word + s0, i - s0);
+                }
             }
         } else if (globby && cmd->argc < MAX_ARGS) {
             /* ধাপ ৪১ঝ: *.txt — মিলে যাওয়া নামগুলো (সাজানো); কিছু না মিললে শব্দটা যেমন ছিল (sh-এর মতো)।
@@ -758,7 +868,6 @@ static int run_builtin(int argc, char **argv)
 
 /* ---------- ধাপ ১৪: foreground কাজ ---------- */
 
-static int job_control;           /* interactive shell টার্মিনালের মালিক */
 
 /* সন্তানে: নিজের গ্রুপ, Ctrl+C আবার ডিফল্ট (shell-এর SIG_IGN উত্তরাধিকার নয়) */
 static void child_job_setup(pid_t pgid)
@@ -1108,6 +1217,114 @@ static int run_pipeline(struct command *cmds, int n, int bg)
     return result;
 }
 
+/* ---------- ধাপ ৪১ট: for NAME in শব্দ...; do কমান্ড...; done ---------- */
+
+/* কমান্ডের শুরুতে থাকা for (+১) আর done (−১) গোনা (উদ্ধৃতি আর মন্তব্য বাদ)। stop = ১ হলে গণনা শূন্যে নামার
+ * done-এর ঠিকানা ফেরত (না পেলে NULL) */
+static const char *kw_scan(const char *s, int *depth, int stop)
+{
+    int start = 1;
+    char q = 0;
+    while (*s) {
+        char c = *s;
+        if (q) {
+            if (c == q) q = 0;
+            else if (c == '\\' && q == '"' && s[1]) s++;
+            s++;
+            continue;
+        }
+        if (c == '\'' || c == '"') { q = c; start = 0; s++; continue; }
+        if (c == '\\' && s[1]) { s += 2; start = 0; continue; }
+        if (c == ';' || c == '|' || c == '&' || c == '\n') { start = 1; s++; continue; }
+        if (c == ' ' || c == '\t') { s++; continue; }
+        if (c == '#' && start) { s += strcspn(s, "\n"); continue; }
+        {
+            const char *w = s;
+            size_t n = strcspn(s, " \t;|&\n'\"");
+            if (start) {
+                if (n == 3 && !strncmp(w, "for", 3)) (*depth)++;
+                else if (n == 4 && !strncmp(w, "done", 4)) {
+                    (*depth)--;
+                    if (stop && *depth == 0) return w;
+                }
+            }
+            start = n == 2 && !strncmp(w, "do", 2);   /* do-র পরে নতুন কমান্ড */
+            s += n ? n : 1;
+        }
+    }
+    return NULL;
+}
+
+/* লাইনে খোলা for (done এখনো আসেনি) — পরের লাইন জোড়া লাগবে */
+static int block_open(const char *s)
+{
+    int d = 0;
+    (void)kw_scan(s, &d, 0);
+    return d > 0;
+}
+
+/* q = "for ..."-এর শুরু; *end = done-এর পরে। dry = ১ হলে শুধু শেষ খোঁজা (&&/||-এ বাদ পড়া)। ভুল লেখা হলে -1 */
+static int run_for(const char *q, const char **end, int dry)
+{
+    char name[128], *list = NULL, *body = NULL;
+    const char *p = q + 3, *ls, *le, *bs, *done;
+    size_t n = 0;
+    int depth = 1;
+    struct command c;
+
+    while (*p == ' ' || *p == '\t') p++;
+    while ((isalnum((unsigned char)*p) || *p == '_') && n + 1 < sizeof(name)) name[n++] = *p++;
+    name[n] = '\0';
+    if (!n || isdigit((unsigned char)name[0])) {
+        fprintf(stderr, "rozsh: for: a variable name is needed (for NAME in ...; do ...; done)\n");
+        return -1;
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "in", 2) || (p[2] && !strchr(" \t;\n", p[2]))) {
+        fprintf(stderr, "rozsh: for: 'in' is missing (for %s in ...; do ...; done)\n", name);
+        return -1;
+    }
+    ls = p + 2;
+    for (le = ls; *le && *le != ';' && *le != '\n'; le++) {
+        if (*le == '\'' || *le == '"') { char qq = *le++; while (*le && *le != qq) le++; if (!*le) break; }
+    }
+    p = le;
+    while (*p == ' ' || *p == '\t' || *p == ';' || *p == '\n') p++;
+    if (strncmp(p, "do", 2) || (p[2] && !strchr(" \t;\n", p[2]))) {
+        fprintf(stderr, "rozsh: for: 'do' is missing\n");
+        return -1;
+    }
+    bs = p + 2;
+    done = kw_scan(bs, &depth, 1);
+    if (!done) {
+        fprintf(stderr, "rozsh: for: 'done' is missing\n");
+        return -1;
+    }
+    *end = done + 4;
+    if (dry) return 0;
+    list = (char *)malloc((size_t)(le - ls) + 1);
+    body = (char *)malloc((size_t)(done - bs) + 1);
+    if (!list || !body) { free(list); free(body); return -1; }
+    memcpy(list, ls, (size_t)(le - ls));
+    list[le - ls] = '\0';
+    memcpy(body, bs, (size_t)(done - bs));
+    body[done - bs] = '\0';
+    {
+        const char *lp = list;
+        if (parse_command(&lp, &c) < 0) { free(list); free(body); return -1; }   /* $VAR, *, $(...) খোলা */
+    }
+    last_status = 0;
+    for (n = 0; n < (size_t)c.argc; n++) {
+        setenv(name, c.argv[n], 1);
+        run_line(body);
+        if (errexit && last_status != 0) break;
+    }
+    free_command(&c);
+    free(list);
+    free(body);
+    return 0;
+}
+
 static void run_line(const char *line)
 {
     const char *p = line;
@@ -1115,6 +1332,26 @@ static void run_line(const char *line)
     while (*p) {
         struct command cmd;
         struct envsave es;                       /* ধাপ ৪০ধ */
+        {                                        /* ধাপ ৪১ট: for লুপ */
+            const char *q = p, *end;
+            while (*q == ' ' || *q == '\t' || *q == '\n' || *q == ';') q++;
+            if (!strncmp(q, "for", 3) && (q[3] == ' ' || q[3] == '\t')) {
+                if (run_for(q, &end, skip) < 0) {
+                    last_status = 2;
+                    return;
+                }
+                p = end;
+                while (*p == ' ' || *p == '\t') p++;
+                if (p[0] == '&' && p[1] == '&') { skip = last_status != 0 || skip; p += 2; }
+                else if (p[0] == '|' && p[1] == '|') { skip = last_status == 0 && !skip; p += 2; }
+                else {
+                    if (*p == ';' || *p == '\n') p++;
+                    skip = 0;
+                }
+                if (errexit && last_status != 0 && !skip) return;
+                continue;
+            }
+        }
         if (parse_command(&p, &cmd) < 0) {
             last_status = 2;
             return;
@@ -1246,7 +1483,24 @@ static int run_script(const char *path)
     }
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\n")] = '\0';
-        run_line(line);
+        if (block_open(line)) {                  /* ধাপ ৪১ট: done পর্যন্ত লাইনগুলো একসাথে */
+            char *blk = (char *)malloc(BLOCK_MAX);
+            size_t bl;
+            if (!blk) break;
+            snprintf(blk, BLOCK_MAX, "%s", line);
+            bl = strlen(blk);
+            while (block_open(blk) && fgets(line, sizeof(line), f)) {
+                line[strcspn(line, "\n")] = '\0';
+                if (bl + strlen(line) + 2 >= BLOCK_MAX) break;
+                blk[bl++] = '\n';
+                strcpy(blk + bl, line);
+                bl += strlen(line);
+            }
+            run_line(blk);
+            free(blk);
+        } else {
+            run_line(line);
+        }
         if (errexit && last_status != 0) break;
     }
     fclose(f);
@@ -1318,6 +1572,25 @@ int main(int argc, char **argv)
         if (n < 0) break;
         if (n == 0) continue;
         if (interactive) history_add(line, 1);
+        if (block_open(line)) {                  /* ধাপ ৪১ট: for … — done না আসা পর্যন্ত "> " দিয়ে আরও লাইন */
+            char *blk = (char *)malloc(BLOCK_MAX);
+            size_t bl;
+            int ok = 1;
+            if (!blk) continue;
+            snprintf(blk, BLOCK_MAX, "%s", line);
+            bl = strlen(blk);
+            while (block_open(blk)) {
+                n = read_line("> ", line, sizeof(line));
+                if (n < 0) { ok = 0; break; }   /* Ctrl+D / Ctrl+C — বাতিল */
+                if (bl + (size_t)n + 2 >= BLOCK_MAX) { ok = 0; break; }
+                blk[bl++] = '\n';
+                memcpy(blk + bl, line, (size_t)n + 1);
+                bl += (size_t)n;
+            }
+            if (ok) run_line(blk);
+            free(blk);
+            continue;
+        }
         run_line(line);
     }
     return last_status;

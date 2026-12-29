@@ -3038,7 +3038,8 @@ static void test_phase41f_more(void)
     alarm(1);
     r = (int)sleep(3);
     sigaction(SIGALRM, &old, NULL);
-    check(r == 2, "sleep: woken by a signal it returns the seconds left (it returned 0)");
+    /* ধাপ ৪১ট: alarm সেকেন্ডের হিসাবে — ব্যস্ত কম্পিউটারে একটু আগে/পরে বাজে, তাই ২ বা ৩ (বা দেরিতে ১); ভুলটা ছিল ০ */
+    check(r >= 1 && r <= 3, "sleep: woken by a signal it returns the seconds left (it returned 0)");
     check(access("/etc/hosts", X_OK) < 0 && access("/bin/ls", X_OK) == 0, "access(X_OK): a file without x bits is not executable");
     {
         struct sysinfo si;
@@ -3362,12 +3363,65 @@ static void test_phase41j_links(void)
     errno = 0;
     r = link("/home/.st41j/dir", "/home/.st41j/dirlink") < 0 && errno == EPERM;
     errno = 0;
-    r = r && symlink("x", "/tmp/.st41j-link") < 0 && errno == EPERM;
-    check(r, "link: no hard link to a folder; no links on /tmp (EPERM)");
+    r = r && symlink("x", "/dev/.st41j-link") < 0 && errno == EPERM;   /* ধাপ ৪১ট: /tmp-এ এখন আছে, /dev-এ নেই */
+    check(r, "link: no hard link to a folder; no links where the file system has none (EPERM)");
     unlink("/home/.st41j/hard"); unlink("/home/.st41j/l1"); unlink("/home/.st41j/long");
     unlink("/home/.st41j/la"); unlink("/home/.st41j/lb"); unlink("/home/.st41j/dang"); unlink("/home/.st41j/viacmd");
     rmdir("/home/.st41j/dir");
     check(rmdir(D) == 0, "links: everything removed again (no leftovers)");
+}
+
+/* ---------- ধাপ ৪১ট: ptleak-এর বাকিটা, /tmp-এ link, rozsh-এ $(...) আর for ---------- */
+static void k41_ptleak(void)
+{
+    struct sysinfo a, b;
+    int i;
+    sysinfo(&a);
+    for (i = 0; i < 50000; i++) {                /* প্রতিবার নতুন ঠিকানা — ~১০০ GB পেরোয় */
+        char *q = mmap(NULL, 2 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (q == MAP_FAILED) _exit(2);
+        q[0] = 1;
+        munmap(q, 2 << 20);
+    }
+    sysinfo(&b);
+    _exit((long)(a.freeram - b.freeram) * (long)(a.mem_unit ? a.mem_unit : 1) < 128 * 1024 ? 0 : 1);
+}
+
+static void test_phase41k_more(void)
+{
+    char out[256], buf[64];
+    int st = -1, r;
+    struct stat sb;
+    ssize_t n;
+    check(f41_child(k41_ptleak) == 0, "munmap: 50000 maps of 2 MiB keep no page directories (it was ~400 KB)");
+    {
+        FILE *f = fopen("/tmp/.k41t", "w");
+        if (f) { fputs("TMP", f); fclose(f); }
+        r = symlink(".k41t", "/tmp/.k41l") == 0 && read_all("/tmp/.k41l", buf, sizeof(buf)) == 3 &&
+            (n = readlink("/tmp/.k41l", buf, sizeof(buf))) == 5 && lstat("/tmp/.k41l", &sb) == 0 && S_ISLNK(sb.st_mode);
+        r = r && link("/tmp/.k41t", "/tmp/.k41h") == 0 && stat("/tmp/.k41t", &sb) == 0 && sb.st_nlink == 2 &&
+            unlink("/tmp/.k41t") == 0 && read_all("/tmp/.k41h", buf, sizeof(buf)) == 3;
+        errno = 0;
+        r = r && stat("/tmp/.k41l", &sb) < 0 && errno == ENOENT;   /* লক্ষ্য গেছে — ঝুলন্ত */
+        unlink("/tmp/.k41l");
+        unlink("/tmp/.k41h");
+        check(r, "/tmp: symlink and hard link work (it gave EPERM)");
+    }
+    {
+        char *a[] = { "/bin/sh", "-c", "echo a$(echo b c)d; X=\"$(echo 'p   q')\"; echo \"$X\"; echo `echo bq`", NULL };
+        r = run_capture(a, out, sizeof(out), &st) >= 0 && !strcmp(out, "ab cd\np   q\nbq\n");
+        check(r, "rozsh: $(...) and `...` put a command's output into the line");
+    }
+    {
+        char *a[] = { "/bin/sh", "-c", "for i in 1 2; do for j in x y; do echo $i$j; done; done; echo end", NULL };
+        r = run_capture(a, out, sizeof(out), &st) >= 0 && !strcmp(out, "1x\n1y\n2x\n2y\nend\n");
+        check(r, "rozsh: for loops (one inside another)");
+    }
+    {
+        char *a[] = { "/bin/sh", "-c", "for w in $(echo u v)\ndo\n  echo =$w=\ndone\nfalse && for z in 1; do echo no; done; echo ok", NULL };
+        r = run_capture(a, out, sizeof(out), &st) >= 0 && !strcmp(out, "=u=\n=v=\nok\n");
+        check(r, "rozsh: a for over several lines, over $(...); skipped after a failed &&");
+    }
 }
 
 
@@ -6590,6 +6644,7 @@ static void test_phase38s(void)
     test_phase41g_more();                        /* ধাপ ৪১জ: কোড পড়ে পাওয়া বাগ */
     test_phase41i_more();                        /* ধাপ ৪১ঝ */
     test_phase41j_links();                       /* ধাপ ৪১ঞ */
+    test_phase41k_more();                        /* ধাপ ৪১ট */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

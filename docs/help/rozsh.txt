@@ -60,6 +60,16 @@ background (sh would put the whole line in the background).
   `[abc]` = one of them. Hidden names (.x) only with a pattern that starts
   with a dot. Nothing matches, or the word is in quotes: it stays as it is.
 
+== Command output and loops (since 0.41.9) ==
+  `echo "today is $(date)"`     $(command) - or `command` - is replaced by
+                                what the command prints (last newline off);
+                                outside quotes it splits at spaces
+  `for f in *.txt; do wc -l $f; done`
+  `for i in 1 2 3`              on several lines: the shell asks for more
+  `do`                          with "> " until `done` (Ctrl+D cancels).
+  `  echo $i`                   Loops can be inside each other. Not yet:
+  `done`                        while, if, break, continue.
+
 == Not yet ==
-Tab completion, ( subshells ), $(...), for loops. Pipes (|), && and || work
+Tab completion, ( subshells ), while/if. Pipes (|), && and || work
 since phase 13 ([[redirect]]); & jobs fg wait since 0.30.1.

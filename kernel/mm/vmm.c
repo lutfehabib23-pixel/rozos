@@ -442,6 +442,42 @@ void vmm_unmap_range(struct vmm_space *sp, uint64_t start, uint64_t end)
         }
         va += 1ULL << 21;
     }
+    /* ধাপ ৪১ট: খালি হওয়া PD (১ GB-র টেবিল) আর PDPT (৫১২ GB-র) — শুধু প্রসেসের ইউজার-অর্ধেকে (কার্নেলের অর্ধেক সব
+     * প্রসেসে ভাগ করা)। mmap নতুন ঠিকানা নেয়, তাই অনেক নেওয়া-ছাড়ায় প্রতি ১ GB-তে একটা PD জমত (৫০ হাজার বার ২ MB-তে
+     * ~৪০০ KB), প্রোগ্রাম বন্ধ না হওয়া পর্যন্ত। ক্রম আগের মতো: ঘর মোছা → TLB মোছা → মুক্ত */
+    if (sp != &kernel_space && start < VMM_USER_TOP) {
+        uint64_t uend = end < VMM_USER_TOP ? end : VMM_USER_TOP;
+        for (va = start & ~((1ULL << 30) - 1); va < uend; va += 1ULL << 30) {
+            uint64_t *pdpt, *pd, e;
+            unsigned k;
+            if (!(pdpt = next_table(pml4, idx(va, 39), 0, 0))) continue;
+            e = pdpt[idx(va, 30)];
+            if (!(e & PTE_PRESENT) || (e & PTE_HUGE)) continue;
+            pd = table_virt(e & PTE_ADDR_MASK);
+            for (k = 0; k < PT_ENTRIES && !pd[k]; k++) { }
+            if (k == PT_ENTRIES) {
+                uint64_t fe = va + (1ULL << 30) < VMM_USER_TOP ? va + (1ULL << 30) : VMM_USER_TOP;
+                pdpt[idx(va, 30)] = 0;
+                vmm_flush_range(sp, va, fe);
+                pmm_free_page(e & PTE_ADDR_MASK);
+                (void)atomic_fetch_add64(&table_pages, (uint64_t)-1);
+            }
+        }
+        for (va = start & ~((1ULL << 39) - 1); va < uend; va += 1ULL << 39) {
+            uint64_t *pdpt, e = pml4[idx(va, 39)];
+            unsigned k;
+            if (!(e & PTE_PRESENT)) continue;
+            pdpt = table_virt(e & PTE_ADDR_MASK);
+            for (k = 0; k < PT_ENTRIES && !pdpt[k]; k++) { }
+            if (k == PT_ENTRIES) {
+                uint64_t fe = va + (1ULL << 39) < VMM_USER_TOP ? va + (1ULL << 39) : VMM_USER_TOP;
+                pml4[idx(va, 39)] = 0;
+                vmm_flush_range(sp, va, fe);
+                pmm_free_page(e & PTE_ADDR_MASK);
+                (void)atomic_fetch_add64(&table_pages, (uint64_t)-1);
+            }
+        }
+    }
 }
 
 uint64_t vmm_virt_to_phys(struct vmm_space *sp, uint64_t virt)

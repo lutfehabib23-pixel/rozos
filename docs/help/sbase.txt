@@ -17,7 +17,8 @@ built for rozOS. They work in pipes like on Linux:
   exFAT and NTFS keep no Unix modes: chmod there changes nothing.)
   ln  link  readlink  (since 0.41.8, on ext2 disks: `ln -s TARGET NAME`
   makes a symbolic link, `ln FILE NAME` a second name for the same file;
-  `ls -l` shows "NAME -> TARGET". FAT, exFAT, NTFS and /tmp have no links.)
+  `ls -l` shows "NAME -> TARGET". /tmp too since 0.41.9; FAT, exFAT and
+  NTFS have no links.)
 == Checksums ==
   md5sum  sha1sum  sha224sum  sha256sum  sha384sum  sha512sum ...
   cksum  uuencode  uudecode

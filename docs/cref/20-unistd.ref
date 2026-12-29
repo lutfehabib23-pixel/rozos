@@ -517,9 +517,9 @@ data goes away only when the last name is removed. symlink makes a small
 file that holds a path (target, kept as written - a relative target counts
 from the link's own folder); opening or stat-ing the link uses the target.
 readlink reads that path into buf without a closing '\0' and returns its
-length (EINVAL if path is not a link). Only ext2 disks (the rozOS disk) have
-links: FAT, exFAT, NTFS and /tmp give EPERM, so programs should fall back
-to copying. A link to a folder (hard link) is EPERM; more than 8 links
+length (EINVAL if path is not a link). ext2 disks (the rozOS disk) and /tmp
+(since 0.41.9) have links: FAT, exFAT and NTFS give EPERM, so programs should
+fall back to copying. A link to a folder (hard link) is EPERM; more than 8 links
 inside each other give ELOOP. The shell commands are ln, ln -s and readlink.
 @returns
 0 (readlink: the length), or -1 with errno.
