@@ -65,7 +65,7 @@ joins the name to it (since phase 19h); another descriptor gives EBADF.
 An absolute path ignores dirfd. Plain open, mkdir, stat, unlink, access,
 chmod, chown and readlink do the same job.
 unlinkat with AT_REMOVEDIR removes a directory; linkat and
-symlinkat fail like link and symlink (no links in rozOS).
+symlinkat work like link and symlink (since 0.41.8; ext2 only).
 @returns
 As open, mkdir and stat.
 @see open mkdir stat
@@ -158,7 +158,8 @@ Useful fields of struct stat:
             S_ISCHR(m) (device), S_ISFIFO(m)
   st_mtime  last change (time_t; st_mtim has nanoseconds too)
   st_ino, st_nlink, st_blocks
-lstat is the same as stat in rozOS (there are no symbolic links).
+lstat does not follow a symbolic link at the end of the path: it describes
+the link itself (S_ISLNK(st_mode), st_size = length of the target).
 @returns
 0, or -1 (ENOENT if the file does not exist).
 @see access opendir open

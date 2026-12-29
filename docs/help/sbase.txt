@@ -15,6 +15,9 @@ built for rozOS. They work in pipes like on Linux:
   (chmod works for real since phase 40i on ext2 and tmpfs - e.g.
   `chmod +x hello` - and Files then shows the file as a program. FAT,
   exFAT and NTFS keep no Unix modes: chmod there changes nothing.)
+  ln  link  readlink  (since 0.41.8, on ext2 disks: `ln -s TARGET NAME`
+  makes a symbolic link, `ln FILE NAME` a second name for the same file;
+  `ls -l` shows "NAME -> TARGET". FAT, exFAT, NTFS and /tmp have no links.)
 == Checksums ==
   md5sum  sha1sum  sha224sum  sha256sum  sha384sum  sha512sum ...
   cksum  uuencode  uudecode
@@ -23,7 +26,7 @@ built for rozOS. They work in pipes like on Linux:
   tty  whoami  nohup  tsort
 rozOS's own ls, cat, cp, mv, rm, mkdir, rmdir, touch, echo, date, sleep,
 uname and wc stay as they are. Left out because rozOS has no use for them
-yet: chown, chgrp, chroot, ln, link, readlink, mknod, mkfifo, nice,
+yet: chown, chgrp, chroot, mknod, mkfifo, nice,
 renice, setsid, flock, cron, logger, tftp, hostname, logname, getconf.
 Most tools take --help-style errors only; see the sbase manual pages on
 the web (man.suckless.org) for every option.

@@ -74,7 +74,7 @@ std::stringstream, std::thread, std::chrono। `cref vector`-ও চলে। Tr
               <langinfo.h> <iconv.h>
   অন্য         <pwd.h> <grp.h> <syslog.h> <err.h> <dlfcn.h> <search.h>
               <fenv.h> <inttypes.h>
-পাতাগুলো rozOS কোথায় আলাদা তাও বলে (একজন ব্যবহারকারী, symbolic link নেই, shared library
+পাতাগুলো rozOS কোথায় আলাদা তাও বলে (একজন ব্যবহারকারী, symbolic link শুধু ext2-তে, shared library
 নেই ...)। পুরো তালিকার জন্য `cref -l` চেষ্টা করুন।
 ধাপ 19c: rozOS-এর লাইব্রেরি - এগুলোর প্রতিটা ফাংশন
   <rozgfx.h>   গ্রাফিক্স: আকৃতি, ছবি, লেখা, কী আর মাউস
@@ -91,4 +91,4 @@ std::stringstream, std::thread, std::chrono। `cref vector`-ও চলে। Tr
 পাতাগুলো /usr/share/cref-এর লেখার ফাইল (সোর্স: rozOS-এর docs/cref)। rozOS বানানোর সময়
 প্রতিটা উদাহরণ compile করে চালানো হয় (`make cref-check`), তাই সবগুলো চলে। [[c-programming]],
 [[tcc]], [[code]], [[edit]] দেখুন।
-#en-sha 3b3a361348ba9d3ddc014606aba3d9c7f26e1c81de0831d005b17ed8cf9de5ca
+#en-sha 3f78199964d045232f8b86a752c7e0b827a091389ea668d3870f8b5fccde5a29

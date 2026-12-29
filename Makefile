@@ -292,13 +292,14 @@ ifeq ($(HAVE_ZLIB),1)
 endif
 # ---------- sbase (ধাপ ১৯ছ): suckless-এর Unix টুল — grep, sed, sort, head, tail, find ... ----------
 # সোর্স: ./toolchain/get-sbase.sh → ports/sbase/src। না থাকলে এগুলো বাদ (সতর্কবার্তা সহ)।
-# rozOS-এর নিজের যেগুলো আছে আর যেগুলোর rozOS-এ মানে নেই (chown, chroot, ln ...) — SBASE_SKIP।
+# rozOS-এর নিজের যেগুলো আছে আর যেগুলোর rozOS-এ মানে নেই (chown, chroot ...) — SBASE_SKIP।
+# ধাপ ৪১ঞ: ln, link, readlink এখন আছে (ext2-তে symlink আর hard link)।
 SBASE_SRC    := ports/sbase/src
 SBASE_BUILD  := $(BUILD)/sbase
 HAVE_SBASE   := $(if $(wildcard $(SBASE_SRC)/util.h),1,)
 SBASE_SKIP   := cat cp date echo ls mkdir mv rm rmdir sleep touch uname wc \
                 chgrp chown chroot cron getconf logger tftp mknod mkfifo setsid flock \
-                ln link readlink xinstall hostname logname
+                xinstall hostname logname
 SBASE_TOOLS  := $(filter-out $(SBASE_SKIP),$(notdir $(basename $(wildcard $(SBASE_SRC)/*.c))))
 SBASE_LIB_SRCS := $(wildcard $(SBASE_SRC)/libutil/*.c $(SBASE_SRC)/libutf/*.c)
 SBASE_LIB_OBJS := $(patsubst $(SBASE_SRC)/%.c,$(SBASE_BUILD)/%.o,$(SBASE_LIB_SRCS))

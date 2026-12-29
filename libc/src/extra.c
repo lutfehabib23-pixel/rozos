@@ -551,16 +551,19 @@ static long pconf(int name)
 long pathconf(const char *path, int name) { (void)path; return pconf(name); }
 long fpathconf(int fd, int name) { (void)fd; return pconf(name); }
 
-/* rozOS-এ symlink/hard link নেই */
-int link(const char *o, const char *n) { (void)o; (void)n; errno = EPERM; return -1; }
-int symlink(const char *t, const char *l) { (void)t; (void)l; errno = EPERM; return -1; }
+/* ধাপ ৪১ঞ: symlink আর hard link (ext2-তে; অন্য ফাইলসিস্টেমে EPERM) — আগে সবসময় EPERM */
+int link(const char *o, const char *n) { return (int)__syscall_ret(__syscall6(86, (long)o, (long)n, 0, 0, 0, 0)); }
+int symlink(const char *t, const char *l) { return (int)__syscall_ret(__syscall6(88, (long)t, (long)l, 0, 0, 0, 0)); }
 ssize_t readlink(const char *path, char *buf, size_t size)
 {
-    struct stat st;
-    (void)buf; (void)size;
-    if (stat(path, &st) < 0) return -1;
-    errno = EINVAL;                            /* আছে, কিন্তু symlink নয় */
-    return -1;
+    long r = __syscall6(89, (long)path, (long)buf, (long)size, 0, 0, 0);
+    if (r == -ENOSYS) {                        /* পুরোনো কার্নেল: symlink ছিল না */
+        struct stat st;
+        if (stat(path, &st) < 0) return -1;
+        errno = EINVAL;
+        return -1;
+    }
+    return (ssize_t)__syscall_ret(r);
 }
 
 /* একজনই ব্যবহারকারী (root): মালিক বদলের কিছু নেই */
@@ -775,10 +778,20 @@ int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)
 }
 int linkat(int od, const char *o, int nd, const char *n, int flags)
 {
-    (void)od; (void)nd; (void)flags;
-    return link(o, n);
+    char ob[1024];
+    const char *op = at_path(od, o, ob, sizeof(ob));   /* ধাপ ৪১ঞ: dirfd-এর সাপেক্ষে (আগে উপেক্ষা) */
+    (void)flags;
+    if (!op) return -1;
+    {
+        AT_RESOLVE(nd, n);
+        return link(op, at_p_);
+    }
 }
-int symlinkat(const char *t, int nd, const char *l) { (void)nd; return symlink(t, l); }
+int symlinkat(const char *t, int nd, const char *l)
+{
+    AT_RESOLVE(nd, l);                           /* ধাপ ৪১ঞ: লক্ষ্যের লেখা যেমন আছে, নামটা dirfd-এর সাপেক্ষে */
+    return symlink(t, at_p_);
+}
 ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size)
 {
     AT_RESOLVE(dirfd, path);

@@ -267,29 +267,23 @@ const struct mount *vfs_mount_at(size_t index)
 
 /* ---------- পাথ সমাধান ---------- */
 
-/* path → vnode (refcount বাড়ানো)। *mnt_out = যে mount-এর ভেতরে */
-static int resolve(const char *path, struct vnode **out, struct mount **mnt_out)
-{
-    struct vnode *cur, *next;
-    struct mount *m;
-    char comp[VFS_NAME_MAX + 1];
+/* ধাপ ৪১ঞ: symlink — পথের মাঝের প্রতিটা symlink অনুসরণ; শেষটা follow = 1 হলে (stat, open …), ০ হলে নয় (lstat,
+ * readlink)। লেখা '/' দিয়ে শুরু হলে root থেকে, নইলে symlink যে ফোল্ডারে সেখান থেকে। একটার ভেতরে আরেকটা SYMLOOP_MAX-এর
+ * বেশি হলে -ELOOP (চক্রে আটকে না থাকা) */
+#define SYMLOOP_MAX 8
 
-    if (!path || path[0] != '/') {
-        return -EINVAL;
-    }
-    if (!root_mount) {
-        return -ENOENT;
-    }
-    if (strnlen(path, VFS_PATH_MAX) >= VFS_PATH_MAX) {
-        return -ENAMETOOLONG;
-    }
-    m = root_mount;
-    cur = m->root;
-    vnode_ref(cur);
+/* start-এর ref নিজে নেয় (শেষে ছাড়ে বা *out-এ দেয়); path '/' ছাড়াও শুরু হতে পারে (start থেকে) */
+static int walk(struct vnode *start, struct mount *m, const char *path, struct vnode **out, struct mount **mnt_out,
+                int follow, int depth)
+{
+    struct vnode *cur = start, *next;
+    char comp[VFS_NAME_MAX + 1];
 
     while (*path) {
         size_t len = 0;
         int err;
+        struct vnode *dir;
+        struct mount *dirm;
 
         while (*path == '/') {
             path++;
@@ -338,10 +332,12 @@ static int resolve(const char *path, struct vnode **out, struct mount **mnt_out)
             return -ENOSYS;
         }
         err = vop_lookup(cur, comp, &next);
-        vnode_unref(cur);
         if (err < 0) {
+            vnode_unref(cur);
             return err;
         }
+        dir = cur;                        /* ধাপ ৪১ঞ: symlink-এর আপেক্ষিক লেখার জন্য রাখা */
+        dirm = m;
         cur = next;
         if (!cur->mount) {
             cur->mount = m;               /* কোন mount-এর — ".." ও stat-এর জন্য */
@@ -355,6 +351,48 @@ static int resolve(const char *path, struct vnode **out, struct mount **mnt_out)
             vnode_unref(cur);
             cur = next;
         }
+
+        if (cur->type == VNODE_SYMLINK && (*path || follow)) {   /* ধাপ ৪১ঞ */
+            char *np;
+            int64_t n;
+            int r;
+            size_t rest = strlen(path);
+            if (depth >= SYMLOOP_MAX) {
+                vnode_unref(cur);
+                vnode_unref(dir);
+                return -ELOOP;
+            }
+            np = (char *)kmalloc(VFS_PATH_MAX);
+            if (!np) {
+                vnode_unref(cur);
+                vnode_unref(dir);
+                return -ENOMEM;
+            }
+            n = cur->ops->read ? vop_read(cur, 0, np, VFS_PATH_MAX - 1) : -EINVAL;
+            vnode_unref(cur);
+            if (n <= 0 || (size_t)n + rest + 1 >= VFS_PATH_MAX) {
+                kfree(np);
+                vnode_unref(dir);
+                return n < 0 ? (int)n : n == 0 ? -ENOENT : -ENAMETOOLONG;
+            }
+            np[n] = '\0';
+            if (strlen(np) != (size_t)n) {           /* লেখার ভেতরে শূন্য বাইট — ভাঙা symlink */
+                kfree(np);
+                vnode_unref(dir);
+                return -EIO;
+            }
+            memcpy(np + n, path, rest + 1);          /* বাকি পথ (শুরুতে '/') */
+            if (np[0] == '/') {
+                vnode_unref(dir);
+                dir = root_mount->root;
+                dirm = root_mount;
+                vnode_ref(dir);
+            }
+            r = walk(dir, dirm, np, out, mnt_out, follow, depth + 1);
+            kfree(np);
+            return r;
+        }
+        vnode_unref(dir);
     }
 
     *out = cur;
@@ -362,6 +400,28 @@ static int resolve(const char *path, struct vnode **out, struct mount **mnt_out)
         *mnt_out = m;
     }
     return 0;
+}
+
+/* path → vnode (refcount বাড়ানো)। *mnt_out = যে mount-এর ভেতরে।
+ * ধাপ ৪১ঞ: follow = ০ হলে শেষ অংশ symlink হলে সেটাই (lstat/readlink) */
+static int resolve_ex(const char *path, struct vnode **out, struct mount **mnt_out, int follow)
+{
+    if (!path || path[0] != '/') {
+        return -EINVAL;
+    }
+    if (!root_mount) {
+        return -ENOENT;
+    }
+    if (strnlen(path, VFS_PATH_MAX) >= VFS_PATH_MAX) {
+        return -ENAMETOOLONG;
+    }
+    vnode_ref(root_mount->root);
+    return walk(root_mount->root, root_mount, path, out, mnt_out, follow, 0);
+}
+
+static int resolve(const char *path, struct vnode **out, struct mount **mnt_out)
+{
+    return resolve_ex(path, out, mnt_out, 1);
 }
 
 static int do_vfs_lookup(const char *path, struct vnode **out)
@@ -1340,11 +1400,11 @@ static int do_vfs_readdir(int fd, struct vfs_dirent *out)
 
 /* ---------- পাথ অপারেশন ---------- */
 
-static int do_vfs_stat(const char *path, struct vfs_stat *st)
+static int do_vfs_stat_ex(const char *path, struct vfs_stat *st, int follow)
 {
     struct vnode *vn;
     struct mount *mnt;
-    int err = resolve(path, &vn, &mnt);
+    int err = resolve_ex(path, &vn, &mnt, follow);   /* ধাপ ৪১ঞ: lstat = follow ০ */
     if (err < 0) {
         return err;
     }
@@ -1623,8 +1683,13 @@ int vfs_fstat(int fd, struct vfs_stat *st)
 int vfs_readdir(int fd, struct vfs_dirent *out)
 { int r; LOCK(); r = do_vfs_readdir(fd, out); UNLOCK(); return r; }
 
+static int do_vfs_stat(const char *path, struct vfs_stat *st) { return do_vfs_stat_ex(path, st, 1); }
+
 int vfs_stat(const char *path, struct vfs_stat *st)
 { int r; LOCK(); r = do_vfs_stat(path, st); UNLOCK(); return r; }
+
+int vfs_lstat(const char *path, struct vfs_stat *st)    /* ধাপ ৪১ঞ */
+{ int r; LOCK(); r = do_vfs_stat_ex(path, st, 0); UNLOCK(); return r; }
 
 int vfs_mkdir(const char *path)
 { int r; LOCK(); r = do_vfs_mkdir(path); UNLOCK(); return r; }
@@ -2021,6 +2086,116 @@ int vfs_setflags(int fd, uint32_t flags)
     else if (f->vn->type != VNODE_FILE && f->vn->type != VNODE_DIR) r = -ENOTTY;
     else if (!f->vn->ops->setflags) r = -EOPNOTSUPP;
     else r = vop_setflags(f->vn, flags);
+    UNLOCK();
+    return r;
+}
+
+/* ---------- ধাপ ৪১ঞ: symlink আর hard link ---------- */
+
+static struct { const struct vnode_ops *ops; vfs_symlink_t sym; vfs_link_t link; } link_tab[RDT_MAX];
+static volatile int n_link;
+
+void vfs_link_ops(const struct vnode_ops *ops, vfs_symlink_t symlink_fn, vfs_link_t link_fn)
+{
+    uint64_t fl = spin_lock_irqsave(&nobkl_ops_lock);
+    int i;
+    for (i = 0; i < n_link; i++) if (link_tab[i].ops == ops) break;
+    if (i == n_link && n_link < RDT_MAX) {
+        link_tab[i].ops = ops;
+        link_tab[i].sym = symlink_fn;
+        link_tab[i].link = link_fn;
+        compiler_barrier();
+        n_link++;
+    }
+    spin_unlock_irqrestore(&nobkl_ops_lock, fl);
+}
+
+static int link_slot(const struct vnode_ops *ops)
+{
+    int i, n = n_link;
+    for (i = 0; i < n; i++) if (link_tab[i].ops == ops) return i;
+    return -1;
+}
+
+/* নতুন নামের ফোল্ডার (dir, ref সহ) আর নাম; নামটা আগে থাকলে -EEXIST */
+static int new_name(const char *path, struct vnode **dir, char *name)
+{
+    struct vnode *child;
+    int err = resolve_parent(path, dir, name);
+    if (err < 0) return err;
+    if ((*dir)->ops->lookup && vop_lookup(*dir, name, &child) == 0) {
+        vnode_unref(child);
+        vnode_unref(*dir);
+        return -EEXIST;
+    }
+    return 0;
+}
+
+int vfs_symlink(const char *target, const char *path)
+{
+    struct vnode *dir;
+    char name[VFS_NAME_MAX + 1];
+    int err, k, t;
+    if (!target || !*target) return -ENOENT;
+    if (strnlen(target, VFS_PATH_MAX) >= VFS_PATH_MAX) return -ENAMETOOLONG;
+    LOCK();
+    err = new_name(path, &dir, name);
+    if (err == 0) {
+        k = link_slot(dir->ops);
+        if (k < 0 || !link_tab[k].sym) {
+            err = -EPERM;                        /* এই ফাইলসিস্টেমে symlink নেই (FAT, exFAT …) */
+        } else {
+            t = vop_enter(dir);
+            err = link_tab[k].sym(dir, name, target);
+            VOP_END(t);
+        }
+        vnode_unref(dir);
+    }
+    UNLOCK();
+    return err;
+}
+
+int vfs_link(const char *oldpath, const char *newpath)
+{
+    struct vnode *vn, *dir;
+    char name[VFS_NAME_MAX + 1];
+    int err, k, t;
+    LOCK();
+    err = resolve_ex(oldpath, &vn, NULL, 0);     /* Linux-এর মতো: symlink-এর নিজের link, লক্ষ্যের নয় */
+    if (err == 0) {
+        if (vn->type == VNODE_DIR) {
+            err = -EPERM;
+        } else {
+            err = new_name(newpath, &dir, name);
+            if (err == 0) {
+                k = link_slot(dir->ops);
+                if (dir->ops != vn->ops || dir->mount != vn->mount) err = -EXDEV;
+                else if (k < 0 || !link_tab[k].link) err = -EPERM;
+                else {
+                    t = vop_enter(dir);
+                    err = link_tab[k].link(dir, name, vn);
+                    VOP_END(t);
+                }
+                vnode_unref(dir);
+            }
+        }
+        vnode_unref(vn);
+    }
+    UNLOCK();
+    return err;
+}
+
+int64_t vfs_readlink(const char *path, char *buf, size_t size)
+{
+    struct vnode *vn;
+    int64_t r;
+    LOCK();
+    r = resolve_ex(path, &vn, NULL, 0);
+    if (r == 0) {
+        if (vn->type != VNODE_SYMLINK || !vn->ops->read) r = -EINVAL;
+        else r = vop_read(vn, 0, buf, size);
+        vnode_unref(vn);
+    }
     UNLOCK();
     return r;
 }

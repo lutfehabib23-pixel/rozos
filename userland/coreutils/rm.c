@@ -12,7 +12,7 @@ static int recursive, force;
 static int remove_path(const char *path)
 {
     struct stat st;
-    if (stat(path, &st) < 0) {
+    if (lstat(path, &st) < 0) {                  /* ধাপ ৪১ঞ: symlink নিজেই মোছে — তার লক্ষ্যের ভেতরে ঢোকে না */
         if (force && errno == ENOENT) return 0;
         fprintf(stderr, "rm: %s: %s\n", path, strerror(errno));
         return 1;

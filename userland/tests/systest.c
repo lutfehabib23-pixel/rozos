@@ -3293,6 +3293,84 @@ static void test_phase41i_more(void)
     }
 }
 
+/* ---------- ধাপ ৪১ঞ: symlink আর hard link (ext2) ---------- */
+static void test_phase41j_links(void)
+{
+    char buf[256], rp[512];
+    struct stat st, ls;
+    int r;
+    ssize_t n;
+    FILE *f;
+    const char *D = "/home/.st41j";
+    mkdir(D, 0755);
+    mkdir("/home/.st41j/dir", 0755);
+    f = fopen("/home/.st41j/dir/t.txt", "w"); if (f) { fputs("TARGET", f); fclose(f); }
+    r = symlink("dir/t.txt", "/home/.st41j/l1") == 0;
+    n = readlink("/home/.st41j/l1", buf, sizeof(buf));
+    r = r && n == 9 && !memcmp(buf, "dir/t.txt", 9);
+    r = r && lstat("/home/.st41j/l1", &ls) == 0 && S_ISLNK(ls.st_mode) && ls.st_size == 9 &&
+        stat("/home/.st41j/l1", &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 6;
+    r = r && read_all("/home/.st41j/l1", buf, sizeof(buf)) == 6 && !memcmp(buf, "TARGET", 6);
+    check(r, "symlink: a relative link reads its target; readlink and lstat see the link itself");
+    r = symlink("/home/.st41j/dir", "/home/.st41j/dl") == 0 && read_all("/home/.st41j/dl/t.txt", buf, sizeof(buf)) == 6 &&
+        realpath("/home/.st41j/dl/t.txt", rp) && !strcmp(rp, "/home/.st41j/dir/t.txt");
+    check(r, "symlink: a link to a folder works in the middle of a path; realpath follows it");
+    {
+        char lng[200];
+        memset(lng, 'x', sizeof(lng));
+        memcpy(lng, "/home/.st41j/dir/", 17);
+        lng[150] = '\0';                         /* ৬০ বাইটের বেশি — ডেটা-ব্লকে */
+        r = symlink(lng, "/home/.st41j/long") == 0 && readlink("/home/.st41j/long", buf, sizeof(buf)) == 150 &&
+            !memcmp(buf, lng, 150);
+        check(r, "symlink: a long target (150 bytes, kept in a data block) reads back");
+    }
+    errno = 0;
+    r = symlink("lb", "/home/.st41j/la") == 0 && symlink("la", "/home/.st41j/lb") == 0 &&
+        open("/home/.st41j/la", O_RDONLY) < 0 && errno == ELOOP;
+    check(r, "symlink: links pointing at each other give ELOOP instead of hanging");
+    errno = 0;
+    r = symlink("nowhere", "/home/.st41j/dang") == 0 && stat("/home/.st41j/dang", &st) < 0 && errno == ENOENT &&
+        lstat("/home/.st41j/dang", &ls) == 0 && S_ISLNK(ls.st_mode);
+    check(r, "symlink: a dangling link - stat ENOENT, lstat sees it");
+    {
+        char *a[] = { "/bin/rm", "-r", "/home/.st41j/dl", NULL };
+        int st2 = -1;
+        r = run_capture(a, buf, sizeof(buf), &st2) >= 0 && lstat("/home/.st41j/dl", &ls) < 0 &&
+            access("/home/.st41j/dir/t.txt", F_OK) == 0;
+        check(r, "rm -r on a link to a folder removes only the link, not the files inside");
+    }
+    {
+        char *a[] = { "/bin/ls", "-l", "/home/.st41j", NULL };
+        int st2 = -1;
+        r = run_capture(a, rp, sizeof(rp), &st2) >= 0 && strstr(rp, "l1 -> dir/t.txt") != NULL;
+        check(r, "ls -l shows 'name -> target'");
+    }
+    {
+        char *a[] = { "/bin/ln", "-s", "dir", "/home/.st41j/viacmd", NULL };
+        int st2 = -1;
+        r = run_capture(a, buf, sizeof(buf), &st2) >= 0 && readlink("/home/.st41j/viacmd", buf, sizeof(buf)) == 3;
+        check(r, "ln -s from the shell");
+    }
+    /* hard link */
+    r = link("/home/.st41j/dir/t.txt", "/home/.st41j/hard") == 0 && stat("/home/.st41j/hard", &st) == 0 &&
+        st.st_nlink == 2 && stat("/home/.st41j/dir/t.txt", &ls) == 0 && ls.st_ino == st.st_ino;
+    f = fopen("/home/.st41j/hard", "a"); if (f) { fputs("+", f); fclose(f); }
+    r = r && read_all("/home/.st41j/dir/t.txt", buf, sizeof(buf)) == 7;
+    r = r && unlink("/home/.st41j/dir/t.txt") == 0 && read_all("/home/.st41j/hard", buf, sizeof(buf)) == 7 &&
+        stat("/home/.st41j/hard", &st) == 0 && st.st_nlink == 1;
+    check(r, "link: a second name for the same file; the data stays until the last name goes");
+    errno = 0;
+    r = link("/home/.st41j/dir", "/home/.st41j/dirlink") < 0 && errno == EPERM;
+    errno = 0;
+    r = r && symlink("x", "/tmp/.st41j-link") < 0 && errno == EPERM;
+    check(r, "link: no hard link to a folder; no links on /tmp (EPERM)");
+    unlink("/home/.st41j/hard"); unlink("/home/.st41j/l1"); unlink("/home/.st41j/long");
+    unlink("/home/.st41j/la"); unlink("/home/.st41j/lb"); unlink("/home/.st41j/dang"); unlink("/home/.st41j/viacmd");
+    rmdir("/home/.st41j/dir");
+    check(rmdir(D) == 0, "links: everything removed again (no leftovers)");
+}
+
+
 
 
 /* ধাপ ৪১ঘ: Modern-এর Start-এ rozOS-এর লোগো (চার খোপ নয়) আর ডিফল্ট ওয়ালপেপার */
@@ -6511,6 +6589,7 @@ static void test_phase38s(void)
     test_phase41f_more();                        /* ধাপ ৪১চ/৪১ছ: libc আর কার্নেলের বাকি বাগ */
     test_phase41g_more();                        /* ধাপ ৪১জ: কোড পড়ে পাওয়া বাগ */
     test_phase41i_more();                        /* ধাপ ৪১ঝ */
+    test_phase41j_links();                       /* ধাপ ৪১ঞ */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

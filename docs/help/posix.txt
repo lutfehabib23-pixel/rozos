@@ -70,7 +70,8 @@ inside rozOS with few or no changes. Everything is in /usr/lib/libc.a;
   (signal handlers arrived in 16b-1, threads in 16b-2 - see [[signals]],
   [[threads]])
   shared libraries (.so, dlopen)          - later
-  symbolic links, chown, several users    - rozOS has one user (root)
+  chown, several users                    - rozOS has one user (root)
+  (symbolic and hard links work on ext2 disks since 0.41.8)
   POSIX regex works on bytes: '.' matches one byte of a UTF-8 letter.
 
 == Porting tips ==

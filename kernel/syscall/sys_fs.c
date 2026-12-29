@@ -88,8 +88,10 @@ typedef char linux_stat_size_check[(sizeof(struct linux_stat) == 144) ? 1 : -1];
 #define S_IFIFO 0010000
 #define S_IFDIR 0040000
 #define S_IFREG 0100000
+#define S_IFLNK 0120000                         /* ধাপ ৪১ঞ */
 
 #define DT_CHR 2
+#define DT_LNK 10                               /* ধাপ ৪১ঞ */
 #define DT_DIR 4
 #define DT_REG 8
 
@@ -1190,7 +1192,8 @@ static int fill_linux_stat(const struct vfs_stat *st, uint64_t ust)
     ls.st_nlink = st->nlink;
     ls.st_mode = (st->mode & 07777) |
                  (st->type == VNODE_DIR ? S_IFDIR : st->type == VNODE_CHARDEV ? S_IFCHR :
-                  st->type == VNODE_SOCKET ? S_IFSOCK : st->type == VNODE_FIFO ? S_IFIFO : S_IFREG);
+                  st->type == VNODE_SOCKET ? S_IFSOCK : st->type == VNODE_FIFO ? S_IFIFO :
+                  st->type == VNODE_SYMLINK ? S_IFLNK : S_IFREG);   /* ধাপ ৪১ঞ */
     ls.st_size = (int64_t)st->size;
     ls.st_blksize = 4096;
     ls.st_blocks = (int64_t)((st->size + 511) / 512);
@@ -1235,7 +1238,7 @@ static int64_t sys_statx(struct interrupt_frame *f, uint64_t dirfd, uint64_t upa
         if (first != '/' && (int)dirfd != AT_FDCWD_X) return -EINVAL;   /* dirfd-এর সাপেক্ষে পথ এখনো নেই */
         err = user_path(upath, path);
         if (err < 0) return err;
-        err = vfs_stat(path, &st);
+        err = (flags & 0x100) ? vfs_lstat(path, &st) : vfs_stat(path, &st);   /* ধাপ ৪১ঞ: AT_SYMLINK_NOFOLLOW */
     }
     if (err < 0) return err;
     memset(&sx, 0, sizeof(sx));
@@ -1244,7 +1247,8 @@ static int64_t sys_statx(struct interrupt_frame *f, uint64_t dirfd, uint64_t upa
     sx.stx_nlink = st.nlink;
     sx.stx_mode = (uint16_t)((st.mode & 07777) |
                   (st.type == VNODE_DIR ? S_IFDIR : st.type == VNODE_CHARDEV ? S_IFCHR :
-                   st.type == VNODE_SOCKET ? S_IFSOCK : st.type == VNODE_FIFO ? S_IFIFO : S_IFREG));
+                   st.type == VNODE_SOCKET ? S_IFSOCK : st.type == VNODE_FIFO ? S_IFIFO :
+                   st.type == VNODE_SYMLINK ? S_IFLNK : S_IFREG));   /* ধাপ ৪১ঞ */
     sx.stx_ino = st.inode;
     sx.stx_size = st.size;
     sx.stx_blocks = (st.size + 511) / 512;
@@ -1267,6 +1271,58 @@ static int64_t sys_stat(struct interrupt_frame *f, uint64_t upath, uint64_t ust,
     }
     err = vfs_stat(path, &st);
     return err < 0 ? err : fill_linux_stat(&st, ust);
+}
+
+/* ধাপ ৪১ঞ: lstat (6) — আগে libc stat-ই ডাকত; শেষ অংশ symlink হলে সেটার নিজের তথ্য */
+static int64_t sys_lstat(struct interrupt_frame *f, uint64_t upath, uint64_t ust, uint64_t a3,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char path[VFS_PATH_MAX];
+    struct vfs_stat st;
+    int err = user_path(upath, path);
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (err < 0) return err;
+    err = vfs_lstat(path, &st);
+    return err < 0 ? err : fill_linux_stat(&st, ust);
+}
+
+/* ধাপ ৪১ঞ: link (86), symlink (88), readlink (89) */
+static int64_t sys_link(struct interrupt_frame *f, uint64_t uold, uint64_t unew, uint64_t a3,
+                        uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char a[VFS_PATH_MAX], b[VFS_PATH_MAX];
+    int err = user_path(uold, a);
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (err < 0) return err;
+    err = user_path(unew, b);
+    return err < 0 ? err : vfs_link(a, b);
+}
+
+static int64_t sys_symlink(struct interrupt_frame *f, uint64_t utarget, uint64_t upath, uint64_t a3,
+                           uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char t[VFS_PATH_MAX], p[VFS_PATH_MAX];
+    int64_t n = copy_string_from_user(t, (const char *)(uintptr_t)utarget, sizeof(t));   /* লেখা যেমন আছে (আপেক্ষিকও) */
+    int err;
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (n < 0) return n;
+    err = user_path(upath, p);
+    return err < 0 ? err : vfs_symlink(t, p);
+}
+
+static int64_t sys_readlink(struct interrupt_frame *f, uint64_t upath, uint64_t ubuf, uint64_t size,
+                            uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    char p[VFS_PATH_MAX], t[VFS_PATH_MAX];
+    int64_t n;
+    int err = user_path(upath, p);
+    (void)f; (void)a4; (void)a5; (void)a6;
+    if (err < 0) return err;
+    if ((int64_t)size <= 0) return -EINVAL;
+    n = vfs_readlink(p, t, sizeof(t));
+    if (n < 0) return n;
+    if ((uint64_t)n > size) n = (int64_t)size;   /* POSIX: কেটে, শেষে '\0' নেই */
+    return copy_to_user((void *)(uintptr_t)ubuf, t, (size_t)n) < 0 ? -EFAULT : n;
 }
 
 static int64_t sys_fstat(struct interrupt_frame *f, uint64_t fd, uint64_t ust, uint64_t a3,
@@ -1322,7 +1378,8 @@ static int64_t sys_getdents64(struct interrupt_frame *f, uint64_t fd, uint64_t u
         v64 = de.inode;                 memcpy(rec, &v64, 8);
         v64 = (uint64_t)pos + 1;        memcpy(rec + 8, &v64, 8);
         v16 = (uint16_t)reclen;         memcpy(rec + 16, &v16, 2);
-        rec[18] = de.type == VNODE_DIR ? DT_DIR : de.type == VNODE_CHARDEV ? DT_CHR : DT_REG;
+        rec[18] = de.type == VNODE_DIR ? DT_DIR : de.type == VNODE_CHARDEV ? DT_CHR :
+                  de.type == VNODE_SYMLINK ? DT_LNK : DT_REG;   /* ধাপ ৪১ঞ */
         memcpy(rec + 19, de.name, nlen + 1);
         if (copy_to_user((void *)(uintptr_t)(ubuf + used), rec, reclen) < 0) {
             vfs_seek((int)fd, pos, SEEK_SET);
@@ -1677,6 +1734,10 @@ void sys_fs_register(void)
     syscall_register(SYS_dup2, sys_dup2, "dup2");
     syscall_register(SYS_stat, sys_stat, "stat");
     syscall_register(SYS_fstat, sys_fstat, "fstat");
+    syscall_register(6, sys_lstat, "lstat");                     /* ধাপ ৪১ঞ */
+    syscall_register(86, sys_link, "link");
+    syscall_register(88, sys_symlink, "symlink");
+    syscall_register(89, sys_readlink, "readlink");
     syscall_register(SYS_statx, sys_statx, "statx");      /* ধাপ ৩৮ছ */
     syscall_register(SYS_getdents64, sys_getdents64, "getdents64");
     syscall_register(SYS_chdir, sys_chdir, "chdir");

@@ -70,7 +70,8 @@ math libc-তে)। [[rozlibc]] দেখুন।
   (signal handler এসেছে 16b-1-এ, থ্রেড 16b-2-এ - [[signals]],
   [[threads]] দেখুন)
   shared library (.so, dlopen)            - পরে
-  symbolic link, chown, কয়েকজন ব্যবহারকারী  - rozOS-এ একজন ব্যবহারকারী (root)
+  chown, কয়েকজন ব্যবহারকারী                - rozOS-এ একজন ব্যবহারকারী (root)
+  (symbolic আর hard link ext2 ডিস্কে 0.41.8 থেকে চলে)
   POSIX regex বাইটে চলে: '.' একটা UTF-8 অক্ষরের একটা বাইট মেলায়।
 
 == আনার পরামর্শ (Porting tips) ==
@@ -78,4 +79,4 @@ math libc-তে)। [[rozlibc]] দেখুন।
   /usr/src/lua আর /usr/src/zlib-এ, আবার build বা পড়ার জন্য।
   fork+pipe, socket বা poll লাগা প্রোগ্রামও চলে ([[pipes]],
   [[sockets]])।
-#en-sha 488d931766879c44f1626cde517340be26e9a03b11b1c789d6ae515159cdb79f
+#en-sha 158b0bafc32b7caccb9d3ae580ff5b4750f3f054e2e233229410f6c2721715eb

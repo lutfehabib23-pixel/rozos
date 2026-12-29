@@ -15,6 +15,9 @@ build করা। Linux-এর মতো pipe-এ চলে:
   (ধাপ 40i থেকে chmod ext2 আর tmpfs-এ সত্যিই চলে - যেমন
   `chmod +x hello` - আর Files তখন ফাইলটাকে প্রোগ্রাম হিসেবে দেখায়। FAT,
   exFAT আর NTFS Unix mode রাখে না: সেখানে chmod কিছু বদলায় না।)
+  ln  link  readlink  (0.41.8 থেকে, ext2 ডিস্কে: `ln -s TARGET NAME` একটা
+  symbolic link বানায়, `ln FILE NAME` একই ফাইলের দ্বিতীয় নাম; `ls -l` দেখায়
+  "NAME -> TARGET"। FAT, exFAT, NTFS আর /tmp-এ link নেই।)
 == checksum (Checksums) ==
   md5sum  sha1sum  sha224sum  sha256sum  sha384sum  sha512sum ...
   cksum  uuencode  uudecode
@@ -23,11 +26,11 @@ build করা। Linux-এর মতো pipe-এ চলে:
   tty  whoami  nohup  tsort
 rozOS-এর নিজের ls, cat, cp, mv, rm, mkdir, rmdir, touch, echo, date, sleep,
 uname আর
-wc যেমন আছে থাকে। rozOS-এ এখনো কাজে লাগে না বলে বাদ: chown, chgrp, chroot, ln, link,
-readlink, mknod, mkfifo, nice, renice, setsid, flock, cron, logger, tftp,
+wc যেমন আছে থাকে। rozOS-এ এখনো কাজে লাগে না বলে বাদ: chown, chgrp, chroot,
+mknod, mkfifo, nice, renice, setsid, flock, cron, logger, tftp,
 hostname,
 logname, getconf।
 বেশিরভাগ টুল শুধু --help-ধাঁচের ভুল দেয়; প্রতিটা option-এর জন্য ওয়েবে sbase-এর
 manual পাতা দেখুন (man.suckless.org)।
 ports/sbase/src থেকে build করা (./toolchain/get-sbase.sh)। [[programs]] দেখুন।
-#en-sha 70c62b7e297ea209ae4b7a77fc2bd86032cc1b1b80c7233bc5a540648cc928e6
+#en-sha f9afa3c873c1440452d038583488bf9786e3937b8bacac80cc106c5e39a929fc

@@ -54,6 +54,7 @@ int kernel_cmdline_has(const char *word);
 
 #define FT_REG   1
 #define FT_DIR   2
+#define FT_SYMLINK 7                                       /* ধাপ ৪১ঞ */
 
 #define EXT2_MAX_FILE 0xFFFFFFFFULL           /* ধাপ ৩৭ড: শুধু large_file ছাড়া ডিস্কে (rev 0) — নইলে ext2_max_file() */
 
@@ -243,7 +244,8 @@ static void sync_vnode_fields(struct ext2_vnode *ev)
 {
     struct vnode *vn = &ev->vn;
     uint16_t fmt = ev->inode.mode & S_IFMT;
-    vn->type = (fmt == S_IFDIR) ? VNODE_DIR : (fmt == S_IFCHR) ? VNODE_CHARDEV : VNODE_FILE;
+    vn->type = (fmt == S_IFDIR) ? VNODE_DIR : (fmt == S_IFCHR) ? VNODE_CHARDEV :
+               (fmt == S_IFLNK) ? VNODE_SYMLINK : VNODE_FILE;   /* ধাপ ৪১ঞ: symlink (আগে সাধারণ ফাইল) */
     vn->mode = ev->inode.mode & 0xFFF;
     vn->size = ev->inode.size;
     if (fmt == S_IFREG && (ev->fs->sb->feature_ro_compat & EXT2_RO_LARGE_FILE)) {
@@ -910,10 +912,11 @@ static int readdir_visit(struct ext2_dirent *e, void *ctx)
         r->out->name[e->name_len] = '\0';
         r->out->inode = e->inode;
         r->out->size = 0;
-        r->out->type = (e->file_type == FT_DIR) ? VNODE_DIR : VNODE_FILE;
+        r->out->type = (e->file_type == FT_DIR) ? VNODE_DIR : (e->file_type == FT_SYMLINK) ? VNODE_SYMLINK : VNODE_FILE;
         if (read_inode(r->fs, e->inode, &ino) == 0) {
             r->out->size = ino.size;
-            r->out->type = ((ino.mode & S_IFMT) == S_IFDIR) ? VNODE_DIR : VNODE_FILE;
+            r->out->type = ((ino.mode & S_IFMT) == S_IFDIR) ? VNODE_DIR :
+                           ((ino.mode & S_IFMT) == S_IFLNK) ? VNODE_SYMLINK : VNODE_FILE;   /* ধাপ ৪১ঞ */
         }
         return 1;
     }
@@ -1215,6 +1218,62 @@ static int ext2_create(struct vnode *dirvn, const char *name, enum vnode_type ty
     }
     *out = &child->vn;
     return 0;
+}
+
+static int ext2_unlink(struct vnode *dirvn, const char *name);
+#ifndef EMLINK
+#define EMLINK 31
+#endif
+
+/* ধাপ ৪১ঞ: symlink — নতুন inode (S_IFLNK, 0777)। ৬০ বাইটের কম লেখা inode-এর block[]-এ ("fast", ব্লক নেই — Linux-এর
+ * মতো), বড় হলে সাধারণ ডেটা-ব্লকে। ডিরেক্টরি-এন্ট্রির ধরন ৭ */
+static int ext2_symlink(struct vnode *dirvn, const char *name, const char *target)
+{
+    struct ext2_vnode *dir = EV(dirvn), *child;
+    struct vnode *vn;
+    size_t tl = strlen(target);
+    int err;
+    if (dir->fs->read_only) return -EROFS;
+    if (tl == 0 || tl >= dir->fs->block_size) return -ENAMETOOLONG;
+    err = ext2_create(dirvn, name, VNODE_FILE, &vn);
+    if (err < 0) return err;
+    child = EV(vn);
+    if (tl < sizeof(child->inode.block)) {
+        memset(child->inode.block, 0, sizeof(child->inode.block));
+        memcpy(child->inode.block, target, tl);
+        child->inode.size = (uint32_t)tl;
+    } else {
+        int64_t w = ext2_write(vn, 0, target, tl);   /* এখনো S_IFREG — সাধারণ লেখা */
+        if (w != (int64_t)tl) err = w < 0 ? (int)w : -EIO;
+    }
+    child->inode.mode = (uint16_t)(S_IFLNK | 0777);
+    if (!err) err = write_inode(child) < 0 ? -EIO : 0;
+    sync_vnode_fields(child);
+    if (!err) err = retarget_entry(dir, name, child->ino, FT_SYMLINK);
+    vnode_unref(vn);
+    if (err < 0) ext2_unlink(dirvn, name);       /* অর্ধেক তৈরি — বাদ */
+    return err;
+}
+
+/* ধাপ ৪১ঞ: hard link — একই inode-এর আরেকটা নাম (links বাড়ে); ফোল্ডার নয় (vfs_link দেখে) */
+static int ext2_link(struct vnode *dirvn, const char *name, struct vnode *target)
+{
+    struct ext2_vnode *dir = EV(dirvn), *t = EV(target);
+    uint16_t fmt = t->inode.mode & S_IFMT;
+    size_t len = strlen(name);
+    int err;
+    if (dir->fs->read_only) return -EROFS;
+    if (t->fs != dir->fs) return -EXDEV;
+    if (fmt == S_IFDIR) return -EPERM;
+    if (t->inode.links == 0) return -ENOENT;
+    if (t->inode.links >= 65000) return -EMLINK;
+    if (len == 0 || len > 255 || strchr(name, '/')) return -EINVAL;
+    err = add_entry(dir, name, t->ino, (uint8_t)(fmt == S_IFLNK ? FT_SYMLINK : FT_REG));
+    if (err < 0) return err;
+    t->inode.links++;
+    t->inode.ctime = now32();
+    target->nlink = t->inode.links;
+    return write_inode(t) < 0 ? -EIO : 0;
 }
 
 static int ext2_unlink(struct vnode *dirvn, const char *name)
@@ -1571,6 +1630,7 @@ static int ext2_mount(const void *arg, struct vnode **root)
     vfs_nobkl_ops(&ext2_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
     vfs_readdir_pos_ops(&ext2_ops, ext2_readdir_pos);   /* ধাপ ৪১ছ */
     vfs_settimes_ops(&ext2_ops, ext2_settimes);         /* ধাপ ৪১ছ */
+    vfs_link_ops(&ext2_ops, ext2_symlink, ext2_link);   /* ধাপ ৪১ঞ */
     struct block_device *dev = block_find((const char *)arg);
     struct ext2_fs *fs;
     struct ext2_vnode *r;

@@ -26,10 +26,17 @@ static void print_entry(const char *dir, const char *name)
     char path[1024];
     struct stat st;
     const char *pre = "", *post = "";
+    char link[1024];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
-    if (stat(path, &st) < 0) memset(&st, 0, sizeof(st));
+    link[0] = '\0';
+    if (lstat(path, &st) < 0) memset(&st, 0, sizeof(st));
+    if (S_ISLNK(st.st_mode)) {                   /* ধাপ ৪১ঞ: symlink — "নাম -> লক্ষ্য" */
+        ssize_t n = readlink(path, link, sizeof(link) - 1);
+        link[n > 0 ? n : 0] = '\0';
+    }
     if (color) {
-        if (S_ISDIR(st.st_mode)) { pre = "\x1b[94m"; post = "\x1b[0m"; }
+        if (S_ISLNK(st.st_mode)) { pre = "\x1b[96m"; post = "\x1b[0m"; }
+        else if (S_ISDIR(st.st_mode)) { pre = "\x1b[94m"; post = "\x1b[0m"; }
         else if (S_ISCHR(st.st_mode)) { pre = "\x1b[93m"; post = "\x1b[0m"; }
         else if (st.st_mode & 0111) { pre = "\x1b[92m"; post = "\x1b[0m"; }
     }
@@ -37,13 +44,13 @@ static void print_entry(const char *dir, const char *name)
         char when[32];
         time_t t = st.st_mtime;
         strftime(when, sizeof(when), "%Y-%m-%d %H:%M", gmtime(&t));
-        printf("%c%c%c%c%c%c%c%c%c%c %3lu %9ld %s %s%s%s%s\n",
-               S_ISDIR(st.st_mode) ? 'd' : S_ISCHR(st.st_mode) ? 'c' : '-',
+        printf("%c%c%c%c%c%c%c%c%c%c %3lu %9ld %s %s%s%s%s%s%s\n",
+               S_ISDIR(st.st_mode) ? 'd' : S_ISCHR(st.st_mode) ? 'c' : S_ISLNK(st.st_mode) ? 'l' : '-',
                st.st_mode & 0400 ? 'r' : '-', st.st_mode & 0200 ? 'w' : '-', st.st_mode & 0100 ? 'x' : '-',
                st.st_mode & 040 ? 'r' : '-', st.st_mode & 020 ? 'w' : '-', st.st_mode & 010 ? 'x' : '-',
                st.st_mode & 04 ? 'r' : '-', st.st_mode & 02 ? 'w' : '-', st.st_mode & 01 ? 'x' : '-',
                (unsigned long)st.st_nlink, (long)st.st_size, when, pre, name, post,
-               S_ISDIR(st.st_mode) ? "/" : "");
+               S_ISDIR(st.st_mode) ? "/" : "", link[0] ? " -> " : "", link);
     } else if (opt_one) {
         if (color) printf("%s%s%s%s\n", pre, name, post, S_ISDIR(st.st_mode) ? "/" : "");
         else printf("%s\n", name);

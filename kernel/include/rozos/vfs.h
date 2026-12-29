@@ -43,7 +43,8 @@ enum vnode_type {
     VNODE_DIR  = 2,
     VNODE_CHARDEV = 3,
     VNODE_SOCKET = 4,            /* ধাপ ৯: নেটওয়ার্ক socket (kernel/net/socket.c) */
-    VNODE_FIFO = 5               /* ধাপ ১৩: pipe-এর এক মুখ (kernel/fs/pipe.c) */
+    VNODE_FIFO = 5,              /* ধাপ ১৩: pipe-এর এক মুখ (kernel/fs/pipe.c) */
+    VNODE_SYMLINK = 6            /* ধাপ ৪১ঞ: symlink (read = লক্ষ্যের লেখা); পথ খোঁজার সময় অনুসরণ */
 };
 
 /* ধাপ ১৩: poll()-এর ঘটনা — Linux-এর একই মান */
@@ -227,6 +228,14 @@ int  vfs_fd_check_wberr(int fd);                                            /* �
 typedef int (*vfs_settimes_t)(struct vnode *vn, int64_t atime, int64_t mtime);   /* সেকেন্ড; VFS_TIME_OMIT = নয় */
 void vfs_settimes_ops(const struct vnode_ops *ops, vfs_settimes_t fn);
 int  vfs_utimes(const char *path, int fd, int64_t atime, int64_t mtime);   /* path NULL হলে fd */
+/* ধাপ ৪১ঞ: symlink আর hard link — ফাইলসিস্টেম নিবন্ধন করে (struct vnode_ops বদলায় না); নেই = -EPERM */
+typedef int (*vfs_symlink_t)(struct vnode *dir, const char *name, const char *target);
+typedef int (*vfs_link_t)(struct vnode *dir, const char *name, struct vnode *target);
+void vfs_link_ops(const struct vnode_ops *ops, vfs_symlink_t symlink_fn, vfs_link_t link_fn);
+int  vfs_symlink(const char *target, const char *path);
+int  vfs_link(const char *oldpath, const char *newpath);
+int64_t vfs_readlink(const char *path, char *buf, size_t size);
+int  vfs_lstat(const char *path, struct vfs_stat *st);          /* শেষ অংশ symlink হলে সেটাই */
 int  pipe_set_nonblock(struct vnode *vn, int on);   /* ধাপ ৪১ঙ: fs/pipe.c; ১ = pipe-এর মুখ */
 /* ধাপ ৪০ছ: SCM_RIGHTS — fd-এর description নিজেই (offset, flag সহ) এক প্রসেস থেকে আরেকটায়।
  * get ref বাড়ায় (না থাকলে NULL), install চলমান টেবিলে নতুন fd দেয় (নিজের ref নেয়), drop ref ছাড়ে */

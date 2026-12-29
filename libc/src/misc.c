@@ -222,14 +222,16 @@ int dirfd(DIR *d) { return d->fd; }
 
 /* ---------- সময়ের ফাংশন ধাপ ১৬ক থেকে libc/src/time.c-তে (TZ সহ) ---------- */
 
-/* ---------- realpath: পরম পাথ, "." ".." বাদ দিয়ে (symlink নেই) ---------- */
+/* ---------- realpath: পরম পাথ, "." ".." বাদ দিয়ে।
+ * ধাপ ৪১ঞ: symlink-ও খুলে (লক্ষ্য দিয়ে বদলে; আপেক্ষিক লক্ষ্য তার ফোল্ডার থেকে) — ৪০টার বেশি হলে ELOOP ---------- */
 
 char *realpath(const char *path, char *resolved)
 {
-    char tmp[PATH_MAX], *out = resolved;
+    char tmp[PATH_MAX], work[PATH_MAX], *out = resolved;
     size_t o = 0;
     const char *p;
     struct stat st;
+    int loops = 0;
 
     if (!path) { errno = EINVAL; return NULL; }
     if (stat(path, &st) < 0) return NULL;
@@ -246,7 +248,8 @@ char *realpath(const char *path, char *resolved)
         if (!out) return NULL;
     }
     out[0] = '\0';
-    for (p = tmp; *p; ) {
+    strcpy(work, tmp);
+    for (p = work; *p; ) {
         const char *s;
         size_t n;
         while (*p == '/') p++;
@@ -260,13 +263,38 @@ char *realpath(const char *path, char *resolved)
             out[o] = '\0';
             continue;
         }
+        if (o + n + 2 > PATH_MAX) { errno = ENAMETOOLONG; goto fail; }
         out[o++] = '/';
         memcpy(out + o, s, n);
         o += n;
         out[o] = '\0';
+        if (lstat(out, &st) == 0 && S_ISLNK(st.st_mode)) {
+            char lt[PATH_MAX], nw[PATH_MAX];
+            ssize_t ln;
+            if (++loops > 40) { errno = ELOOP; goto fail; }
+            ln = readlink(out, lt, sizeof(lt) - 1);
+            if (ln <= 0) goto fail;
+            lt[ln] = '\0';
+            if (strlen(lt) + strlen(p) + 2 > sizeof(nw)) { errno = ENAMETOOLONG; goto fail; }
+            strcpy(nw, lt);
+            strcat(nw, "/");
+            strcat(nw, p);
+            if (lt[0] == '/') {
+                o = 0;
+            } else {                             /* শেষ অংশ (symlink-এর নাম) বাদ — তার ফোল্ডার থেকে */
+                while (o > 0 && out[o - 1] != '/') o--;
+                if (o > 0) o--;
+            }
+            out[o] = '\0';
+            strcpy(work, nw);
+            p = work;
+        }
     }
     if (o == 0) strcpy(out, "/");
     return out;
+fail:
+    if (out != resolved) free(out);
+    return NULL;
 }
 
 /* ---------- inttypes ---------- */

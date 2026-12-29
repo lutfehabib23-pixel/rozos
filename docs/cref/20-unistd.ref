@@ -510,27 +510,44 @@ int main(void)
 @syntax int link(const char *old, const char *new);
 @syntax int symlink(const char *target, const char *linkpath);
 @syntax ssize_t readlink(const char *path, char *buf, size_t size);
-@summary Hard and symbolic links (not supported by rozOS file systems).
+@summary Hard and symbolic links (on ext2 disks, since 0.41.8).
 @desc
-rozOS file systems have no links: link and symlink fail with EPERM, and
-readlink says EINVAL ("not a link") for a file that exists. Programs that
-try a link and fall back to copying work fine.
+link gives a file a second name: both names are the same file, and the
+data goes away only when the last name is removed. symlink makes a small
+file that holds a path (target, kept as written - a relative target counts
+from the link's own folder); opening or stat-ing the link uses the target.
+readlink reads that path into buf without a closing '\0' and returns its
+length (EINVAL if path is not a link). Only ext2 disks (the rozOS disk) have
+links: FAT, exFAT, NTFS and /tmp give EPERM, so programs should fall back
+to copying. A link to a folder (hard link) is EPERM; more than 8 links
+inside each other give ELOOP. The shell commands are ln, ln -s and readlink.
 @returns
--1 with errno, in rozOS.
-@see rename unlink
+0 (readlink: the length), or -1 with errno.
+@see rename unlink lstat
 @example
 #include <stdio.h>
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 int main(void)
 {
     char buf[64];
-    if (symlink("/etc/motd", "motd-link") < 0)
+    ssize_t n;
+    struct stat st;
+    if (symlink("target.txt", "link.txt") < 0) {
         printf("symlink: %s\n", strerror(errno));
-    if (readlink("/", buf, sizeof buf) < 0)
-        printf("readlink /: %s\n", strerror(errno));
+        return 0;
+    }
+    n = readlink("link.txt", buf, sizeof buf - 1);
+    if (n >= 0) {
+        buf[n] = '\0';
+        printf("link.txt -> %s\n", buf);
+    }
+    if (lstat("link.txt", &st) == 0)
+        printf("lstat says link: %d\n", S_ISLNK(st.st_mode) ? 1 : 0);
+    unlink("link.txt");
     return 0;
 }
 @end

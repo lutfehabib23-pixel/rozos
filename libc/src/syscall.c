@@ -138,7 +138,12 @@ int     shm_open(const char *name, int oflag, mode_t mode) { return (int)SC3(SYS
 int     shm_unlink(const char *name)             { return (int)SC3(SYS_rozos_shm_unlink, name, 0, 0); }
 int     mkdir(const char *p, mode_t m)           { return (int)SC3(SYS_mkdir, p, m, 0); }
 int     stat(const char *p, struct stat *st)     { return (int)SC3(SYS_stat, p, st, 0); }
-int     lstat(const char *p, struct stat *st)    { return stat(p, st); }
+int     lstat(const char *p, struct stat *st)            /* ধাপ ৪১ঞ: symlink-এর নিজের তথ্য (আগে stat) */
+{
+    long r = SC3(6, p, st, 0);
+    if (r < 0 && errno == ENOSYS) return stat(p, st);   /* পুরোনো কার্নেল */
+    return (int)r;
+}
 int     fstat(int fd, struct stat *st)           { return (int)SC3(SYS_fstat, fd, st, 0); }
 /* ধাপ ১৬খ-২: pthread_atfork-এর handler আর সন্তানের নতুন tid */
 void __roz_atfork(int phase);

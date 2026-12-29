@@ -26,7 +26,7 @@ dirfd হতে পারে AT_FDCWD (এখনকার ফোল্ডার)
 করে। সাধারণ open, mkdir, stat, unlink, access, chmod, chown আর readlink একই
 কাজ করে।
 AT_REMOVEDIR দিয়ে unlinkat একটা ফোল্ডার মোছে; linkat আর symlinkat link আর
-symlink-এর মতোই ব্যর্থ হয় (rozOS-এ link নেই)।
+symlink-এর মতোই কাজ করে (0.41.8 থেকে; শুধু ext2)।
 @returns
 open, mkdir আর stat-এর মতো।
 
@@ -75,7 +75,8 @@ struct stat-এর কাজের ঘরগুলো:
             S_ISCHR(m) (ডিভাইস), S_ISFIFO(m) দিয়ে
   st_mtime  শেষ বদল (time_t; st_mtim-এ ন্যানোসেকেন্ডও আছে)
   st_ino, st_nlink, st_blocks
-rozOS-এ lstat আর stat একই (symbolic link নেই)।
+পথের শেষে symbolic link থাকলে lstat সেটা অনুসরণ করে না: link-টারই তথ্য দেয়
+(S_ISLNK(st_mode), st_size = লক্ষ্যের দৈর্ঘ্য)।
 @returns
 0, বা -1 (ফাইল না থাকলে ENOENT)।
 
