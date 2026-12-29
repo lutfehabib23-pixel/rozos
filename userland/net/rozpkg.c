@@ -1085,6 +1085,61 @@ static int install_one(const char *name, int force)
     return 0;
 }
 
+/* ধাপ ৪১ঠ: kernel 40ঝ-এর আগে open()-এর mode উপেক্ষা হতো — তখন বসানো সব প্যাকেজের প্রোগ্রাম 0644 (x বিট নেই)।
+ * 0.41.5 থেকে access(X_OK) সত্যিই x বিট দেখে, তাই Files/`which` সেগুলোকে "নেই" ভাবত। বসানো প্যাকেজের তালিকায় থাকা
+ * bin-ফোল্ডারের যে ফাইল সত্যিই প্রোগ্রাম (ELF বা "#!") অথচ x বিট নেই, তাতে x বিট বসানো। আর কিছু ছোঁয় না। */
+static int prog_dir_path(const char *s)
+{
+    return !strncmp(s, "usr/bin/", 8) || !strncmp(s, "bin/", 4) || !strncmp(s, "usr/local/bin/", 14) ||
+           !strncmp(s, "usr/sbin/", 9) || !strncmp(s, "sbin/", 5) || !strncmp(s, "usr/libexec/", 12);
+}
+
+static int looks_runnable(const char *path)
+{
+    unsigned char m[4];
+    int fd = open(path, O_RDONLY), ok = 0;
+    if (fd < 0) return 0;
+    if (read(fd, m, 4) == 4)
+        ok = (m[0] == 0x7F && m[1] == 'E' && m[2] == 'L' && m[3] == 'F') || (m[0] == '#' && m[1] == '!');
+    close(fd);
+    return ok;
+}
+
+static int fix_modes(int verbose)
+{
+    char line[1100], p[1200], list[1200];
+    DIR *d = opendir(DB_DIR);
+    struct dirent *de;
+    int n = 0;
+    while (d && (de = readdir(d)) != NULL) {
+        size_t l = strlen(de->d_name);
+        FILE *f;
+        if (l < 6 || strcmp(de->d_name + l - 5, ".list")) continue;
+        snprintf(list, sizeof(list), DB_DIR "/%s", de->d_name);
+        if (!(f = fopen(list, "r"))) continue;
+        while (fgets(line, sizeof(line), f)) {
+            char *s = trim(line);
+            struct stat st;
+            while (*s == '/') s++;
+            l = strlen(s);
+            if (!l || s[l - 1] == '/' || !prog_dir_path(s)) continue;
+            join_root(p, sizeof(p), s);
+            if (stat(p, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0111) || !looks_runnable(p)) continue;
+            if (chmod(p, (st.st_mode & 07777) | 0111) == 0) {
+                n++;
+                if (verbose) printf("  +x /%s\n", s);
+            } else if (verbose) {
+                fprintf(stderr, "rozpkg: /%s: %s\n", s, strerror(errno));
+            }
+        }
+        fclose(f);
+    }
+    if (d) closedir(d);
+    if (n) printf("rozpkg: %d installed program(s) can be run again (they had been installed without the x bit)\n", n);
+    else if (verbose) printf("rozpkg: all installed programs already have the x bit\n");
+    return n;
+}
+
 static int cmd_install(int argc, char **argv, int force)
 {
     int i, bad = 0;
@@ -1094,6 +1149,7 @@ static int cmd_install(int argc, char **argv, int force)
     }
     if (load_index(0) < 0) return 1;
     for (i = 0; i < argc; i++) bad |= install_one(argv[i], force) < 0;
+    fix_modes(0);                                /* ধাপ ৪১ঠ: আগে বসানোগুলোর x বিটও */
     return bad;
 }
 
@@ -1109,6 +1165,7 @@ static int cmd_upgrade(void)
         }
     }
     if (!n) printf("everything is up to date\n");
+    fix_modes(0);                                /* ধাপ ৪১ঠ */
     return bad;
 }
 
@@ -1126,6 +1183,8 @@ static void usage(void)
             "  upgrade             install newer versions of installed packages\n"
             "  installed           list installed packages\n"
             "  repo [URL|OWNER/REPO[@TAG]|/FOLDER]   show or set the package source\n"
+            "  fix-modes           give installed programs back their x bit (programs\n"
+            "                      installed by older rozOS versions had none)\n"
             "see: help rozpkg\n");
 }
 
@@ -1156,6 +1215,7 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "reinstall")) return cmd_install(argc, argv, 1);
     if (!strcmp(cmd, "upgrade")) return cmd_upgrade();
     if (!strcmp(cmd, "repo")) return cmd_repo(argc, argv);
+    if (!strcmp(cmd, "fix-modes")) { fix_modes(1); return 0; }   /* ধাপ ৪১ঠ */
     if (!strcmp(cmd, "remove") && argc >= 1) {
         for (i = 0; i < argc; i++) bad |= remove_pkg(argv[i], 1) < 0;
         return bad;

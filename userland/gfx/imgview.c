@@ -1273,6 +1273,9 @@ int main(int argc, char **argv)
             } else if (ui.closing) {
                 ui_quit(&ui);
             }
+            /* ধাপ ৪১ঠ: Next/Previous ছবি আঁকার পরে cur বদলায় — আগে পরের ঘটনা (মাউস নাড়ানো) না আসা পর্যন্ত পর্দা
+             * পুরোনো ছবিতেই থাকত (ছবি খোলা থাকলে জানালা অপেক্ষা করে); এখন সাথে সাথে আরেকটা ফ্রেম */
+            if (cur != prev_cur || loaded != cur) ui_redraw(&ui);
             if (!viewing) { sel = cur; want_sel_visible = 1; anim_drop(); ed_drop(); gfx_set_title("Images"); img_title[0] = 0; }
             continue;
         }

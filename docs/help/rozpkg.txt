@@ -20,6 +20,7 @@ Then use it: `tcc prog.c -lcjson` (see [[cjson]]).
   `rozpkg upgrade`            newer versions of installed packages
   `rozpkg installed`          what is installed
   `rozpkg repo [SOURCE]`      show or set the repo
+  `rozpkg fix-modes`          give installed programs back their x bit
   `rozpkg -r DIR install X`   unpack into DIR instead of / (for tests;
                               the installed list stays in /var/lib/rozpkg)
 
@@ -28,6 +29,13 @@ next to the old ones (NAME.rozpkg-new) and replace the old version only
 when all of them are on the disk. A package may not overwrite a file of
 the system or of another package (`rozpkg reinstall` does it anyway), and
 a .tar that is cut short is refused.
+
+Programs installed by older rozOS versions have no x bit (the kernel used
+to ignore the file mode), so Files and `which` think they are missing
+(since 0.41.5 `access` really checks the bit). Since 0.41.10
+`rozpkg install`, `reinstall` and `upgrade` fix this by themselves, and
+`rozpkg fix-modes` does it at once. Only real programs (ELF or "#!") in
+the bin folders of installed packages are touched.
 
 == The repo ==
 A repo is any https (or http) folder with an index.txt and the .tar

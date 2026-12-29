@@ -3424,6 +3424,40 @@ static void test_phase41k_more(void)
     }
 }
 
+/* ধাপ ৪১ঠ: পুরোনো rozOS-এ x বিট ছাড়া বসানো প্রোগ্রাম — rozpkg fix-modes শুধু আসল প্রোগ্রামে x বসায় */
+static void test_phase41l_modes(void)
+{
+    char out[512];
+    int st = -1, r, fd;
+    struct stat a, b;
+    FILE *f;
+    mkdir("/home/.st41l", 0755);
+    mkdir("/home/.st41l/usr", 0755);
+    mkdir("/home/.st41l/usr/bin", 0755);
+    fd = open("/home/.st41l/usr/bin/prog", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { (void)!write(fd, "\177ELF\2\1\1", 7); close(fd); }
+    fd = open("/home/.st41l/usr/bin/notes", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { (void)!write(fd, "just text\n", 10); close(fd); }
+    chmod("/home/.st41l/usr/bin/prog", 0644);
+    chmod("/home/.st41l/usr/bin/notes", 0644);
+    f = fopen("/var/lib/rozpkg/installed/zz-st41l.list", "w");
+    if (f) { fputs("usr/\nusr/bin/\nusr/bin/prog\nusr/bin/notes\n", f); fclose(f); }
+    {
+        char *av[] = { "/bin/rozpkg", "-r", "/home/.st41l", "fix-modes", NULL };
+        r = run_capture(av, out, sizeof(out), &st) >= 0 && st == 0;
+    }
+    r = r && stat("/home/.st41l/usr/bin/prog", &a) == 0 && (a.st_mode & 0777) == 0755 &&
+        stat("/home/.st41l/usr/bin/notes", &b) == 0 && (b.st_mode & 0777) == 0644 &&
+        access("/home/.st41l/usr/bin/prog", X_OK) == 0 && strstr(out, "+x /usr/bin/prog") != NULL;
+    unlink("/var/lib/rozpkg/installed/zz-st41l.list");
+    unlink("/home/.st41l/usr/bin/prog");
+    unlink("/home/.st41l/usr/bin/notes");
+    rmdir("/home/.st41l/usr/bin");
+    rmdir("/home/.st41l/usr");
+    rmdir("/home/.st41l");
+    check(r, "rozpkg fix-modes: an installed program without the x bit gets it back (text files do not)");
+}
+
 
 
 
@@ -6648,6 +6682,7 @@ static void test_phase38s(void)
     test_phase41i_more();                        /* ধাপ ৪১ঝ */
     test_phase41j_links();                       /* ধাপ ৪১ঞ */
     test_phase41k_more();                        /* ধাপ ৪১ট */
+    test_phase41l_modes();                       /* ধাপ ৪১ঠ */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */
