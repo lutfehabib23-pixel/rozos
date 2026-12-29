@@ -7,6 +7,7 @@
  *
  * সাপোর্ট:
  *   incompat: FILETYPE (ডিরেক্টরি এন্ট্রিতে ফাইলের ধরন) — অন্য কিছু থাকলে mount হবে না
+ *             RECOVER (ধাপ ৪১ণ): ext3-এর অসমাপ্ত journal — আগে replay (fs/journal.c), তারপর mount; journal-এ লেখা হয় না
  *   ro_compat: SPARSE_SUPER, LARGE_FILE — অজানা কিছু থাকলে শুধু-পড়া mount
  *   compat ফিচার (dir_index, resize_inode, ext_attr) উপেক্ষা করা নিরাপদ; dir_index-ওয়ালা
  *   ডিরেক্টরিতে লিখলে তার INDEX ফ্ল্যাগ মুছে দেওয়া হয় (e2fsck এটা মেনে নেয়)।
@@ -30,6 +31,7 @@
 #include <rozos/compiler.h>
 #include <rozos/printf.h>
 #include <rozos/random.h>
+#include <rozos/journal.h>                              /* ধাপ ৪১ণ */
 #include <rozos/timer.h>                                /* ধাপ ৩৭প: fsck-এর সময় */
 int kernel_cmdline_has(const char *word);
 
@@ -39,6 +41,8 @@ int kernel_cmdline_has(const char *word);
 #define EXT2_RUN_BYTES          (256 * 1024)   /* ধাপ ২৫খ: এক লেখায় সর্বোচ্চ পাশাপাশি ব্লক */
 
 #define EXT2_INCOMPAT_FILETYPE  0x0002
+#define EXT2_INCOMPAT_RECOVER   0x0004   /* ধাপ ৪১ণ: journal-এ অসমাপ্ত কাজ আছে (ext3) */
+#define EXT2_COMPAT_HAS_JOURNAL 0x0004
 #define EXT2_INCOMPAT_FLEX_BG   0x0200   /* ধাপ ২৪ঘ: bitmap/inode table যেকোনো group-এ (আমরা শুধু ঠিকানা পড়ি) */
 #define EXT2_RO_SPARSE_SUPER    0x0001
 #define EXT2_RO_LARGE_FILE      0x0002
@@ -1664,6 +1668,32 @@ static void fsck_meta(struct fsck_ctx *c, uint8_t *map, int verify)
     }
 }
 
+/* ধাপ ৪১ণ: journal-এর block-ও metadata — অন্য ফাইল ভাগ বসালে সে কপি পায়, journal নড়ে না */
+static void fsck_meta_tree(struct fsck_ctx *c, uint8_t *map, uint32_t blk, int level, int verify)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t *buf, i;
+    if (!blk) return;
+    if (!fsck_ok(fs, blk) || (verify && fsck_test(fs, map, blk))) { c->unsafe = 1; return; }
+    fsck_set(fs, map, blk);
+    if (level == 0) return;
+    if (!(buf = (uint32_t *)kmalloc(fs->block_size))) { c->unsafe = 1; return; }
+    if (read_block(fs, blk, buf) < 0) c->unsafe = 1;
+    else for (i = 0; i < fs->ptrs_per_block && !c->unsafe; i++) fsck_meta_tree(c, map, buf[i], level - 1, verify);
+    kfree(buf);
+}
+
+static void fsck_journal(struct fsck_ctx *c, uint8_t *map, int verify)
+{
+    struct ext2_fs *fs = c->fs;
+    struct ext2_inode in;
+    uint32_t ino = fs->sb_raw[224], k;                  /* s_journal_inum: সংরক্ষিত inode, সাধারণত 8 */
+    if (!(fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL) || ino <= EXT2_ROOT_INO || ino >= fs->sb->first_ino) return;
+    if (read_inode(fs, ino, &in) < 0) { c->unsafe = 1; return; }
+    if (!in.links || (in.mode & S_IFMT) != S_IFREG) return;
+    for (k = 0; k < 15; k++) fsck_meta_tree(c, map, in.block[k], k < 12 ? 0 : (int)k - 11, verify);
+}
+
 /* কারও নয় এমন একটা block; 0 = নেই। পুরো ডিস্ক একবার ঘোরে, পরেরবার সেখান থেকেই। */
 static uint32_t fsck_new_block(struct fsck_ctx *c)
 {
@@ -1942,10 +1972,12 @@ static void fsck_scan(struct fsck_ctx *c, int fix, uint8_t *itb)
         if (c->ea) memset(c->ea, 0, mapsz);
         if (c->kind) memset(c->kind, 0, (size_t)fs->sb->inodes_count + 1);
         fsck_meta(c, c->used, c->used != c->bm);
+        fsck_journal(c, c->used, c->used != c->bm);
     } else {
         memset(c->taken, 0, mapsz);
         if (c->ea) memcpy(c->taken, c->ea, mapsz);
         fsck_meta(c, c->taken, 0);
+        fsck_journal(c, c->taken, 0);
     }
     for (g = 0; g < fs->groups; g++) {
         uint8_t *ibm = c->ibm + (size_t)g * fs->block_size;
@@ -2748,6 +2780,46 @@ void ext2_mark_clean_all(void)
     }
 }
 
+/* ---------- ধাপ ৪১ণ: orphan তালিকা (ext3) ----------
+ * খোলা অবস্থায় মোছা ফাইল (links = 0) আর মাঝপথে থামা truncate — superblock-এর s_last_orphan থেকে শুরু, প্রতিটার dtime-এ
+ * পরেরটার নম্বর। replay-র পরে এদের কাজ শেষ করা (Linux-ও mount-এ তাই করে)। ভুল নম্বর পেলে -EIO — তখন পুরো যাচাই। */
+#define EXT2_SB_ORPHAN 232
+
+static void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static int ext2_orphans(struct ext2_fs *fs)
+{
+    const uint8_t *p = fs->sb_raw + EXT2_SB_ORPHAN;
+    uint32_t ino = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24), n = 0, freed = 0, cut = 0;
+    if (!ino || !(fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL)) return 0;
+    while (ino) {
+        struct ext2_vnode *ev;
+        uint32_t next, g = (ino - 1) / fs->sb->inodes_per_group, i = (ino - 1) % fs->sb->inodes_per_group;
+        uint8_t bits;
+        if (ino < fs->sb->first_ino || ino > fs->sb->inodes_count || n++ > fs->sb->inodes_count) return -EIO;
+        if (block_read_bytes(fs->dev, (uint64_t)fs->gdt[g].inode_bitmap * fs->block_size + (i >> 3), &bits, 1) < 0 ||
+            !(bits & (1u << (i & 7)))) return -EIO;     /* আগেই মুক্ত */
+        if (!(ev = get_vnode(fs, ino, NULL))) return -EIO;
+        next = ev->inode.dtime;
+        if (ev->inode.links) {
+            ev->inode.dtime = 0;
+            if ((ev->inode.mode & S_IFMT) == S_IFREG) free_blocks_from(ev, (ev->vn.size + fs->block_size - 1) / fs->block_size);
+            write_inode(ev);
+            cut++;
+        } else freed++;
+        vnode_unref(&ev->vn);                           /* links = 0 হলে এখানেই মুক্ত (ext2_release) */
+        ino = next;
+    }
+    kprintf("[ext2] %s: %u deleted file(s) released, %u truncate(s) finished\n", fs->dev->name, freed, cut);
+    return 0;
+}
+
 /* ---------- mount / statfs ---------- */
 
 static int ext2_mount(const void *arg, struct vnode **root)
@@ -2771,9 +2843,25 @@ static int ext2_mount(const void *arg, struct vnode **root)
         kfree(fs);
         return -EINVAL;
     }
-    if (fs->sb->feature_incompat & ~(EXT2_INCOMPAT_FILETYPE | EXT2_INCOMPAT_FLEX_BG)) {
+    if (fs->sb->feature_incompat & ~(EXT2_INCOMPAT_FILETYPE | EXT2_INCOMPAT_FLEX_BG | EXT2_INCOMPAT_RECOVER)) {
         kfree(fs);
-        return -EINVAL;                                 /* ext3 journal recovery, ext4 extents ইত্যাদি */
+        return -EINVAL;                                 /* ext4 extents, আলাদা ডিস্কের journal ইত্যাদি */
+    }
+    if (fs->sb->feature_incompat & EXT2_INCOMPAT_RECOVER) {
+        /* ধাপ ৪১ণ: journal-এর বদলগুলো না বসিয়ে ডিস্কটা ব্যবহার করা যায় না। লেখা না গেলে (সুরক্ষিত ডিস্ক) বা অচেনা ro_compat
+         * (metadata_csum …) থাকলে আগের মতোই mount নয় */
+        int err = -EINVAL;
+        if (!block_is_read_only(dev) &&
+            !(fs->sb->feature_ro_compat & ~(EXT2_RO_SPARSE_SUPER | EXT2_RO_LARGE_FILE | EXT2_RO_BTREE_DIR)))
+            err = journal_recover(dev, fs->sb_raw);
+        if (err < 0) {
+            kfree(fs);
+            return err;
+        }
+        if (fs->sb->feature_incompat & ~(EXT2_INCOMPAT_FILETYPE | EXT2_INCOMPAT_FLEX_BG)) {
+            kfree(fs);
+            return -EINVAL;
+        }
     }
     if (fs->sb->feature_ro_compat & ~(EXT2_RO_SPARSE_SUPER | EXT2_RO_LARGE_FILE | EXT2_RO_BTREE_DIR)) {
         fs->read_only = 1;
@@ -2860,6 +2948,8 @@ static int ext2_mount(const void *arg, struct vnode **root)
     }
     if (!fs->read_only) {
         /* ধাপ ৩৭প: আগের বার ঠিকমতো বন্ধ না হলে আগে যাচাই; তারপর "চলছে" (clean নয়) চিহ্ন */
+        if ((fs->sb->state & 1) && ext2_orphans(fs) < 0) fs->sb->state &= (uint16_t)~1u;   /* ধাপ ৪১ণ */
+        put_le32(fs->sb_raw + EXT2_SB_ORPHAN, 0);       /* clean না হলে যাচাই নিজেই এদের মুক্ত করে */
         if (!(fs->sb->state & 1) && !kernel_cmdline_has("nofsck")) {
             ext2_check(fs);
             /* ধাপ ৪১ড: root-এর vnode যাচাইয়ের আগে পড়া — যাচাই inode বদলে থাকলে নতুনটা */

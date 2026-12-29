@@ -284,8 +284,10 @@ def build():
     inc = subprocess.check_output(["gcc", "-print-file-name=include"], text=True).strip()
     sh("gcc -O1 -g -w -fsanitize=address,undefined -fno-sanitize=alignment -fno-omit-frame-pointer -ffreestanding "
        "-fno-builtin -nostdinc -isystem %s -Ikernel/include -Ikernel -c kernel/fs/ext2.c -o %s/ext2.o" % (inc, W))
+    sh("gcc -O1 -g -w -fsanitize=address,undefined -fno-sanitize=alignment -ffreestanding -fno-builtin -nostdinc "
+       "-isystem %s -Ikernel/include -Ikernel -c kernel/fs/journal.c -o %s/journal.o" % (inc, W))   # ধাপ ৪১ণ
     open(W + "/stub.c", "w").write("const struct { int x; } fat_filesystem, exfat_filesystem, ntfs_filesystem;\n")
-    sh("gcc -O1 -g -w -fsanitize=address,undefined tools/fsfuzz/shim.c %s/stub.c %s/ext2.o -o %s/h" % (W, W, W))
+    sh("gcc -O1 -g -w -fsanitize=address,undefined tools/fsfuzz/shim.c %s/stub.c %s/ext2.o %s/journal.o -o %s/h" % (W, W, W, W))
 
 
 def seeds():

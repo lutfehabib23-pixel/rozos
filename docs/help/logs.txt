@@ -52,6 +52,15 @@ moved to /lost+found as #NUMBER; look there after a power cut. Usually
 well under a second. The result line is in `dmesg`. Boot option `nofsck`
 skips it.
 
+A Linux ext3 disk that was not shut down cleanly has unfinished work in
+its journal. rozOS finishes that work when the disk is mounted ("journal
+replayed" in `dmesg`), also with `nofsck`; before, such a disk was
+refused. If the journal itself is damaged the disk is not changed and not
+mounted ("cannot use the journal"): run e2fsck on a PC. rozOS only reads
+a journal, it does not write one yet, so its own changes to an ext3 disk
+are protected by the disk check above. A write-protected ext3 disk with
+unfinished work cannot be mounted.
+
 The kernel monitor's own output (kmon commands) is not written to the
 log; rozlog asks the kernel for usbstat, nic ... directly.
 See [[kmon]], [[usb]].

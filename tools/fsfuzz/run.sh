@@ -15,9 +15,9 @@ W=build/fsfuzz
 mkdir -p "$W"
 KF="-O1 -g -w -fsanitize=address,undefined -fno-sanitize=alignment -fno-omit-frame-pointer -ffreestanding -fno-builtin \
  -nostdinc -isystem $(gcc -print-file-name=include) -Ikernel/include -Ikernel"
-for f in ext2 fat exfat ntfs; do gcc $KF -c kernel/fs/$f.c -o "$W/$f.o"; done
+for f in ext2 journal fat exfat ntfs; do gcc $KF -c kernel/fs/$f.c -o "$W/$f.o"; done
 gcc -O1 -g -w -fsanitize=address,undefined -c tools/fsfuzz/shim.c -o "$W/shim.o"
-gcc -fsanitize=address,undefined "$W"/shim.o "$W"/ext2.o "$W"/fat.o "$W"/exfat.o "$W"/ntfs.o -o "$W/harness"
+gcc -fsanitize=address,undefined "$W"/shim.o "$W"/ext2.o "$W"/journal.o "$W"/fat.o "$W"/exfat.o "$W"/ntfs.o -o "$W/harness"
 cp tools/fsfuzz/fuzz.py "$W/"
 cd "$W"
 export ASAN_OPTIONS=detect_leaks=0

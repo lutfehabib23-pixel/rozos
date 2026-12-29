@@ -49,7 +49,13 @@ panic-এর পরে পরের চালু আগে ডিস্ক য�
 `dmesg`-এ। boot option
 `nofsck` এটা বাদ দেয়।
 
+Linux-এর ext3 ডিস্ক ঠিকমতো বন্ধ না হলে তার journal-এ অসমাপ্ত কাজ থাকে। rozOS mount-এর সময় সেই কাজ শেষ করে
+(`dmesg`-এ "journal replayed"), `nofsck` দিলেও; আগে এমন ডিস্ক mount হতো না। journal নিজেই নষ্ট হলে ডিস্কে কিছু
+বদলায় না, mount-ও হয় না ("cannot use the journal"): পিসিতে e2fsck চালান। rozOS এখনো journal শুধু পড়ে, লেখে না;
+তাই ext3 ডিস্কে rozOS-এর নিজের বদলগুলো ওপরের ডিস্ক যাচাই-ই রক্ষা করে। অসমাপ্ত কাজ আছে এমন লেখা-বন্ধ (write-protected)
+ext3 ডিস্ক mount হয় না।
+
 কার্নেল monitor-এর নিজের আউটপুট (kmon কমান্ড) log-এ লেখা হয় না; rozlog usbstat, nic ...
 সরাসরি কার্নেলের কাছে চায়।
 [[kmon]], [[usb]] দেখুন।
-#en-sha 24b8f81c0f74da32a437a0feae54593250b1df3d72d9c611ea02c1efe9f92217
+#en-sha c07881e6bf146c5b5bbd828dbdcdf78158da795137ac9979668fb028a6dbaa19
