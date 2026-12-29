@@ -1552,14 +1552,16 @@ static const struct vnode_ops ext2_ops = {
  *   পর্ব ১ (fsck_scan): সব inode পড়ে কোন block কার — শূন্য থেকে মানচিত্র (used)। সীমার বাইরের block নম্বর, একই
  *      block দুই জায়গায়, ভুল মাপ/i_blocks/dtime গোনা হয় (fix = 0, কিছু লেখা হয় না)। কিছু পেলে fix = 1-এ দ্বিতীয়বার:
  *      নম্বর মোছা, ভাগের block-এর আলাদা কপি, মাপ ঠিক; তারপর আবার গোনা (সর্বোচ্চ ৩ দফা)।
+ *   পর্ব ২, ৩, ৪ (fsck_names, ধাপ ৪১ঢ): ফোল্ডারের নাম, lost+found, link সংখ্যা।
  *   পর্ব ৫: used থেকে block বিটম্যাপ, inode বিটম্যাপ, group আর superblock-এর হিসাব — আটকে থাকা জায়গা মুক্ত হয়।
  * নিরাপত্তা:
  *   - কোথাও পড়া না গেলে, RAM কম হলে বা মানচিত্র নিয়ে সন্দেহ থাকলে (c->unsafe) কিছুই মুক্ত হয় না, আগের মতো শুধু চিহ্ন।
  *   - links = 0 অথচ বিটম্যাপে ব্যবহৃত inode, সংরক্ষিত inode আর অচেনা ধরনের inode বদলানো হয় না, তাদের block ধরা থাকে
- *     (weak)। links = 0-গুলো ছাড়া যাবে ফোল্ডার যাচাইয়ের (পর্ব ২) পরে: ফোল্ডারে নাম থেকে গেলে নম্বরটা অন্য ফাইল পেত।
+ *     (weak)। links = 0-গুলো ছাড়া হয় ফোল্ডার যাচাইয়ের (পর্ব ২) পরে: ফোল্ডারে নাম থেকে গেলে নম্বরটা অন্য ফাইল পেত।
  *   - আগে inode আর block ডিস্কে, তারপর বিটম্যাপ; মাঝে বিদ্যুৎ গেলে পরের বুটে আবার চলে। */
 static struct ext2_fs *ext2_mounted;
 static int mkfs_has_super(uint32_t g);
+static uint8_t fsck_ft(uint16_t mode);
 
 #define FSCK_CHUNK     (256u * 1024)                    /* inode table একবারে কতটা পড়া */
 #define EXT2_EA_MAGIC  0xEA020000u                      /* extended attribute ব্লকের শুরু */
@@ -1580,8 +1582,17 @@ struct fsck_ctx {
     int      fix, unsafe;
     uint32_t next;                                      /* নতুন block খোঁজা এখান থেকে */
     uint64_t budget;                                    /* নষ্ট indirect-এর চক্রে অনন্ত ঘোরা ঠেকাতে */
-    uint64_t problems, inodes, orphans;
+    uint64_t problems, inodes, orphans, odd;            /* odd: অচেনা ধরনের inode (শুধু জানানো হয়) */
     uint64_t f_ptr, f_dup, f_size, f_blocks, f_other;   /* কী কী সারানো হলো */
+    /* ধাপ ৪১ঢ: পর্ব ২–৪ */
+    uint8_t  *kind;                                     /* প্রতি inode: FK_* */
+    uint16_t *rem;                                      /* প্রতি inode: links − পাওয়া নাম (শেষে 0 হওয়ার কথা) */
+    uint32_t *dino, *dpar, *ddot;                       /* ফোল্ডারের তালিকা: inode, যেখানে নাম আছে (0 = কোথাও না), ".."-এর মান */
+    uint8_t  *dgood;                                    /* root থেকে পৌঁছানো যায় */
+    uint8_t  *dbuf, *dout;
+    uint32_t ndir, ndir_sorted, lf;                     /* lf = lost+found-এর inode */
+    int      full, again;                               /* full: পুরো inode table পড়া; again: পর্ব ১ থেকে আবার */
+    uint64_t broken, f_dir, f_names, f_found, f_links, f_freed;
 };
 
 struct fsck_ino {
@@ -1768,6 +1779,22 @@ static int fsck_slot(struct fsck_ctx *c, struct fsck_ino *I, uint32_t *slot, int
     return changed;
 }
 
+/* ধাপ ৪১ঢ: symlink-এর লেখা মাপের সাথে মেলে কিনা (e2fsck-এর নিয়ম)। না মিললে লেখাটা ডিস্কে পৌঁছায়নি — ভেতরে উদ্ধারের কিছু নেই */
+static int fsck_symlink_ok(struct fsck_ctx *c, const struct ext2_inode *in, int map)
+{
+    uint32_t bs = c->fs->block_size, k;
+    const uint8_t *text = (const uint8_t *)in->block;
+    if (in->size == 0 || in->size >= (map ? bs : 60u)) return 0;
+    if (map) {
+        for (k = 1; k < 15; k++) if (in->block[k]) return 0;
+        if (!in->block[0]) return 0;
+        if (read_block(c->fs, in->block[0], c->copy) < 0) { c->unsafe = 1; return 1; }
+        text = c->copy;
+    }
+    for (k = 0; k < in->size; k++) if (!text[k]) return 0;
+    return text[k] == 0;
+}
+
 /* একটা inode; marked = বিটম্যাপে ব্যবহৃত। ফেরত 1 = in বদলেছে (fix-এ ডিস্কে লিখতে হবে), *live = 1: ব্যবহৃত inode */
 static int fsck_inode(struct fsck_ctx *c, uint32_t ino, struct ext2_inode *in, int marked, int *live)
 {
@@ -1779,7 +1806,13 @@ static int fsck_inode(struct fsck_ctx *c, uint32_t ino, struct ext2_inode *in, i
     uint64_t base, size;
 
     *live = 0;
-    if (in->links == 0 && !marked) return 0;
+    if (in->links == 0 && !marked) {
+        if (reserved || !in->mode || in->dtime) return 0;
+        in->dtime = now32();                            /* ধাপ ৪১ঢ: মোছা, অথচ মোছার সময় নেই (e2fsck চায়) */
+        c->problems++;
+        if (c->fix) c->f_other++;
+        return 1;
+    }
     if (in->links == 0 && !reserved) c->orphans++;
     memset(&I, 0, sizeof(I));
     I.last = -1;
@@ -1796,6 +1829,11 @@ static int fsck_inode(struct fsck_ctx *c, uint32_t ino, struct ext2_inode *in, i
     }
     I.weak = reserved || in->links == 0 || (!map && !special);
     if (!I.weak || marked) *live = 1;
+    if (I.weak && !reserved && in->links) c->odd++;
+    if (c->kind && !c->fix && !reserved) {              /* ধাপ ৪১ঢ: 0x10 = FK_LIVE, 0x20 = FK_ORPHAN, 0x40 = FK_ODD */
+        c->kind[ino] = in->links == 0 ? 0x20 : I.weak ? 0x40 : (uint8_t)(0x10 | fsck_ft(in->mode));
+        c->rem[ino] = in->links;
+    }
     if (!I.weak) {
         c->inodes++;
         if (type == S_IFDIR) {
@@ -1855,6 +1893,13 @@ static int fsck_inode(struct fsck_ctx *c, uint32_t ino, struct ext2_inode *in, i
         c->problems++;
         if (c->fix) c->f_blocks++;
     }
+    if (type == S_IFLNK && !fsck_symlink_ok(c, in, map)) {   /* মোছা ধরা হয়; নাম আর inode যায় পর্ব ২ আর ৪-এ */
+        in->links = 0;
+        in->dtime = now32();
+        changed = 1;
+        c->problems++;
+        if (c->fix) c->f_other++;
+    }
     if (type == S_IFREG || (type == S_IFDIR && I.last >= 0)) {
         uint64_t end = (uint64_t)(I.last + 1) * bs;
         int bad, big = type == S_IFREG && fs->sb->rev_level >= 1;
@@ -1887,7 +1932,7 @@ static void fsck_scan(struct fsck_ctx *c, int fix, uint8_t *itb)
     uint32_t ipg = fs->sb->inodes_per_group, isz = fs->inode_size, per = FSCK_CHUNK / isz, g;
 
     c->fix = fix;
-    c->problems = c->inodes = c->orphans = 0;
+    c->problems = c->inodes = c->orphans = c->odd = 0;
     c->budget = (uint64_t)fs->sb->blocks_count * 4 + 65536;
     memset(c->dirs, 0, (size_t)fs->groups * sizeof(uint32_t));
     if (!fix) {
@@ -1895,6 +1940,7 @@ static void fsck_scan(struct fsck_ctx *c, int fix, uint8_t *itb)
         if (c->dup) memset(c->dup, 0, mapsz);
         if (c->weak) memset(c->weak, 0, mapsz);
         if (c->ea) memset(c->ea, 0, mapsz);
+        if (c->kind) memset(c->kind, 0, (size_t)fs->sb->inodes_count + 1);
         fsck_meta(c, c->used, c->used != c->bm);
     } else {
         memset(c->taken, 0, mapsz);
@@ -1907,7 +1953,7 @@ static void fsck_scan(struct fsck_ctx *c, int fix, uint8_t *itb)
         for (i = 0; i < ipg; i++) {
             if (ibm[i >> 3] & (1u << (i & 7))) limit = i + 1; else fi++;
         }
-        limit = (c->gdirty[g] & 6) || fi != fs->gdt[g].free_inodes ? ipg : (limit + per - 1) / per * per + per;
+        limit = c->full || (c->gdirty[g] & 6) || fi != fs->gdt[g].free_inodes ? ipg : (limit + per - 1) / per * per + per;
         for (i = 0; i < ipg && i < limit; i += n) {
             uint64_t off = (uint64_t)fs->gdt[g].inode_table * fs->block_size + (uint64_t)i * isz;
             int rd;
@@ -1934,6 +1980,593 @@ static void fsck_scan(struct fsck_ctx *c, int fix, uint8_t *itb)
     }
 }
 
+/* ---------- ধাপ ৪১ঢ: পর্ব ২, ৩, ৪ — ফোল্ডারের নাম, হারানো ফোল্ডার, link সংখ্যা ----------
+ * পর্ব ১ শেষ হলে (কোনো সমস্যা বাকি নেই, unsafe নয়) চলে। প্রথমে fix = 0-তে সব পড়ে শুধু গোনা; কিছু পেলে আর সব পড়া গেলে
+ * তবেই fix = 1-এ লেখা। নতুন block আর inode fsck-এর নিজের মানচিত্র থেকে (ডিস্কের বিটম্যাপ তখনো পুরোনো)।
+ *   পর্ব ২ক: প্রতিটা ফোল্ডারের প্রতিটা নাম — নেই/মোছা inode-এর নাম, ফোল্ডারের দ্বিতীয় নাম বাদ; ধরন, "." ঠিক।
+ *   পর্ব ২খ: শিকল-ভাঙা block আবার সাজানো। ভাঙার পরের লেখা থেকে শুধু সেই নাম ফেরে যার inode-এর একটা নাম কম পড়ছে
+ *            (নইলে আগে মোছা নাম ফিরে আসত)।
+ *   পর্ব ৩: root থেকে পৌঁছানো যায় না এমন ফোল্ডার lost+found-এ; ".." ঠিক।
+ *   পর্ব ৪: link সংখ্যা; নামহীন ফাইল lost+found-এ (একদম খালি হলে মুক্ত); links = 0 inode মুক্ত। */
+#define FK_TYPE    0x07                                 /* ডিরেক্টরি এন্ট্রির ধরন (FT_*) */
+#define FK_LIVE    0x10                                 /* links > 0, চেনা ধরন */
+#define FK_ORPHAN  0x20                                 /* links = 0 অথচ বিটম্যাপে ব্যবহৃত */
+#define FK_ODD     0x40                                 /* অচেনা ধরন — নাম থাকে, কিছু বদলানো হয় না */
+#define FK_NAMED   0x80                                 /* একটা নাম পাওয়া গেছে */
+
+static uint8_t fsck_ft(uint16_t mode)
+{
+    switch (mode & S_IFMT) {
+    case S_IFREG: return FT_REG;
+    case S_IFDIR: return FT_DIR;
+    case S_IFCHR: return 3;
+    case 0x6000:  return 4;                             /* block device */
+    case 0x1000:  return 5;                             /* FIFO */
+    case 0xC000:  return 6;                             /* socket */
+    case S_IFLNK: return FT_SYMLINK;
+    }
+    return 0;
+}
+
+static void fsck_put_inode(struct fsck_ctx *c, uint32_t ino, const struct ext2_inode *in)
+{
+    if (block_write_bytes(c->fs->dev, inode_offset(c->fs, ino), in, sizeof(*in)) < 0) c->unsafe = 1;
+}
+
+/* ফোল্ডারের তালিকায় ino কত নম্বরে (-1 = নেই)। তালিকা ino-র ক্রমে; নতুন বানানো lost+found সবার শেষে */
+static int64_t fsck_didx(struct fsck_ctx *c, uint32_t ino)
+{
+    uint32_t lo = 0, hi = c->ndir_sorted;
+    if (c->ndir > c->ndir_sorted && c->dino[c->ndir - 1] == ino) return c->ndir - 1;
+    while (lo < hi) {
+        uint32_t m = lo + (hi - lo) / 2;
+        if (c->dino[m] == ino) return m;
+        if (c->dino[m] < ino) lo = m + 1; else hi = m;
+    }
+    return -1;
+}
+
+/* ফোল্ডারের lb নম্বর block; alloc = 1 হলে না থাকলে (মাঝের indirect-সহ) নতুন, শূন্য করা। *in বদলালে লেখা কলকারীর কাজ */
+static uint32_t fsck_bmap(struct fsck_ctx *c, struct ext2_inode *in, uint32_t lb, int alloc)
+{
+    struct ext2_fs *fs = c->fs;
+    uint64_t P = fs->ptrs_per_block, r = lb, span = 1;
+    uint32_t *slot, cur = 0, lv = 0;
+    if (lb < EXT2_NDIR_BLOCKS) {
+        slot = &in->block[lb];
+    } else {
+        r -= EXT2_NDIR_BLOCKS;
+        for (lv = 1, span = P; lv < 3 && r >= span; lv++) { r -= span; span *= P; }
+        if (r >= span) return 0;
+        slot = &in->block[11 + lv];
+    }
+    for (;; lv--) {
+        uint32_t next = *slot;
+        if (!next) {
+            if (!alloc || !(next = fsck_new_block(c))) return 0;
+            memset(c->copy, 0, fs->block_size);
+            if (write_block(fs, next, c->copy) < 0) { c->unsafe = 1; return 0; }
+            *slot = next;
+            in->blocks += fs->block_size / 512;
+            if (cur && write_block(fs, cur, c->ind) < 0) { c->unsafe = 1; return 0; }
+        }
+        cur = next;
+        if (lv == 0) return cur;
+        if (read_block(fs, cur, c->ind) < 0) { c->unsafe = 1; return 0; }
+        span /= P;
+        slot = &c->ind[r / span];
+        r %= span;
+    }
+}
+
+static int fsck_dot(const struct ext2_dirent *e)        /* 1 = ".", 2 = ".." */
+{
+    if (e->name_len == 1 && e->name[0] == '.') return 1;
+    return e->name_len == 2 && e->name[0] == '.' && e->name[1] == '.' ? 2 : 0;
+}
+
+/* pos-এর এন্ট্রির মাপ ঠিক আছে কিনা (এর পরে শিকল ধরে যাওয়া যায়); নাম মাপের বাইরে হলেও ভাঙা, inode = 0 ছাড়া */
+static int fsck_link_ok(uint32_t bs, const uint8_t *buf, uint32_t pos)
+{
+    const struct ext2_dirent *e = (const struct ext2_dirent *)(buf + pos);
+    uint32_t end;
+    if (pos + 12 > bs) return 0;
+    end = pos + e->rec_len;
+    if (e->rec_len < 12 || (e->rec_len & 3) || (end != bs && end + 12 > bs)) return 0;
+    return !e->inode || 8u + e->name_len <= e->rec_len;
+}
+
+/* প্রথম block-এর শুরু "." আর ".." কিনা */
+static int fsck_dots_ok(uint32_t bs, const uint8_t *buf)
+{
+    const struct ext2_dirent *a = (const struct ext2_dirent *)buf, *b = (const struct ext2_dirent *)(buf + 12);
+    return a->rec_len == 12 && fsck_dot(a) == 1 && fsck_link_ok(bs, buf, 12) && fsck_dot(b) == 2;
+}
+
+/* ফোল্ডার d-র একটা নাম: ফেরত 1 = বাদ দিতে হবে; *ch = এন্ট্রি বদলেছে */
+static int fsck_name(struct fsck_ctx *c, uint32_t d, struct ext2_dirent *e, int *ch)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t ino = e->inode, i;
+    uint8_t k;
+    if (e->name_len == 0 || fsck_dot(e)) return 1;
+    if (ino > fs->sb->inodes_count || ino < fs->sb->first_ino) return 1;
+    k = c->kind[ino];
+    if (!k) {                                           /* পর্ব ১ একে দেখেনি: সত্যিই খালি, নাকি বিটম্যাপের পরের না-পড়া অংশে? */
+        struct ext2_inode in;
+        if (read_inode(fs, ino, &in) < 0) { c->unsafe = 1; return 0; }
+        if (in.links == 0) return 1;
+        if (c->full) c->unsafe = 1;
+        c->full = c->again = 1;                         /* পুরো inode table পড়ে আবার শুরু */
+        return 0;
+    }
+    if (k & FK_ORPHAN) return 1;
+    if (k & FK_LIVE) {
+        if ((k & FK_TYPE) == FT_DIR) {
+            int64_t x = fsck_didx(c, ino);
+            if (x < 0) { c->unsafe = 1; return 0; }
+            if (c->dpar[x] || ino == c->dino[d]) return 1;   /* ফোল্ডারের একটাই নাম */
+            c->dpar[x] = c->dino[d];
+            if (c->dino[d] == EXT2_ROOT_INO && e->name_len == 10 && !memcmp(e->name, "lost+found", 10)) c->lf = ino;
+        } else {
+            c->rem[ino]--;
+        }
+        if ((fs->sb->feature_incompat & EXT2_INCOMPAT_FILETYPE) && e->file_type != (k & FK_TYPE)) {
+            e->file_type = k & FK_TYPE;
+            *ch = 1;
+        }
+    }
+    c->kind[ino] |= FK_NAMED;
+    for (i = 0; i < e->name_len; i++) if (e->name[i] == '/' || e->name[i] == 0) { e->name[i] = '_'; *ch = 1; }
+    return 0;
+}
+
+/* খালি block, বা (first) "." আর ".." */
+static void fsck_blank(struct fsck_ctx *c, uint8_t *buf, uint32_t self, int first)
+{
+    struct ext2_dirent *e = (struct ext2_dirent *)buf;
+    uint8_t ft = (c->fs->sb->feature_incompat & EXT2_INCOMPAT_FILETYPE) ? FT_DIR : 0;
+    memset(buf, 0, c->fs->block_size);
+    e->rec_len = (uint16_t)c->fs->block_size;
+    if (!first) return;
+    e->inode = self;
+    e->rec_len = 12;
+    e->name_len = 1;
+    e->file_type = ft;
+    e->name[0] = '.';
+    e = (struct ext2_dirent *)(buf + 12);
+    e->rec_len = (uint16_t)(c->fs->block_size - 12);    /* inode পরে (পর্ব ৩) */
+    e->name_len = 2;
+    e->file_type = ft;
+    e->name[0] = e->name[1] = '.';
+}
+
+static uint32_t fsck_dir_blocks(struct fsck_ctx *c, const struct ext2_inode *in)
+{
+    uint32_t n = in->size / c->fs->block_size;
+    return n ? n : 1;                                   /* একটাও block নেই: প্রথমটা বানাতে হবে */
+}
+
+/* একই ফোল্ডারে একই নাম দুবার কিনা: নামের ৬৪-বিট hash-এর টেবিল (মাপ ২-এর ঘাত)। add = 0 দেখা, 1 বসানো; ফেরত 1 = আছে */
+static int fsck_seen(uint64_t *tab, uint32_t slots, const struct ext2_dirent *e, int add)
+{
+    uint64_t h = 1469598103934665603ULL;
+    uint32_t i;
+    for (i = 0; i < e->name_len; i++) h = (h ^ (uint8_t)e->name[i]) * 1099511628211ULL;
+    if (!h) h = 1;
+    for (i = (uint32_t)(h ^ (h >> 32)) & (slots - 1); tab[i]; i = (i + 1) & (slots - 1)) if (tab[i] == h) return 1;
+    if (add) tab[i] = h;
+    return 0;
+}
+
+/* পর্ব ২ক: ফোল্ডার d */
+static void fsck_dir_blks(struct fsck_ctx *c, uint32_t d, struct ext2_inode *inp, uint64_t *seen, uint32_t slots)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t bs = fs->block_size, self = c->dino[d], b, nb, pos;
+    int inch = 0;
+    nb = fsck_dir_blocks(c, inp);
+    for (b = 0; b < nb; b++) {
+        uint32_t blk = fsck_bmap(c, inp, b, 0);
+        int ch = 0, dotbad = 0;
+        if (c->unsafe) return;
+        if (!blk) {                                     /* ফোল্ডারের মাঝে ফাঁকা block */
+            c->problems++;
+            if (!c->fix) continue;
+            blk = fsck_bmap(c, inp, b, 1);
+            inch = 1;
+            if (!blk) continue;
+            fsck_blank(c, c->dbuf, self, b == 0);
+            if (write_block(fs, blk, c->dbuf) < 0) c->unsafe = 1;
+            if (inp->size < (b + 1) * bs) inp->size = (b + 1) * bs;
+            c->f_dir++;
+            continue;
+        }
+        if (read_block(fs, blk, c->dbuf) < 0) { c->unsafe = 1; return; }
+        pos = 0;
+        if (b == 0) {
+            struct ext2_dirent *e1 = (struct ext2_dirent *)c->dbuf, *e2 = (struct ext2_dirent *)(c->dbuf + 12);
+            if (!fsck_dots_ok(bs, c->dbuf)) {
+                dotbad = 1;
+            } else {
+                if (e1->inode != self) { e1->inode = self; ch = 1; }
+                if ((fs->sb->feature_incompat & EXT2_INCOMPAT_FILETYPE) &&
+                    (e1->file_type != FT_DIR || e2->file_type != FT_DIR)) {
+                    e1->file_type = e2->file_type = FT_DIR;
+                    ch = 1;
+                }
+                if (e1->name[1] || e2->name[2]) {   /* "." আর ".."-এর পরে শূন্য বাইট (e2fsck চায়) */
+                    e1->name[1] = e2->name[2] = 0;
+                    ch = 1;
+                }
+                c->ddot[d] = e2->inode;
+                pos = 12 + e2->rec_len;
+            }
+        }
+        while (pos < bs && fsck_link_ok(bs, c->dbuf, pos)) {
+            struct ext2_dirent *e = (struct ext2_dirent *)(c->dbuf + pos);
+            if (!e->inode) {
+                if (8u + e->name_len > e->rec_len) { e->name_len = 0; ch = 1; }
+            } else if (!(dotbad && fsck_dot(e))) {      /* একই নাম দ্বিতীয়বার: নাম বাদ, ফাইলটা পর্ব ৪-এ lost+found-এ */
+                if (fsck_seen(seen, slots, e, 0) || fsck_name(c, d, e, &ch)) {
+                    e->inode = 0;
+                    ch = 1;
+                    if (c->fix) c->f_names++;
+                } else {
+                    fsck_seen(seen, slots, e, 1);
+                }
+            }
+            pos += e->rec_len;
+        }
+        if (pos != bs || dotbad) {                      /* পর্ব ২খ-তে সাজানো হবে */
+            c->problems++;
+            c->broken++;
+        }
+        if (ch) {
+            c->problems++;
+            if (c->fix && write_block(fs, blk, c->dbuf) < 0) c->unsafe = 1;
+        }
+    }
+    if (inch) fsck_put_inode(c, self, inp);
+}
+
+static void fsck_dir(struct fsck_ctx *c, uint32_t d)
+{
+    struct ext2_inode in;
+    uint32_t slots = 512;                               /* এন্ট্রি কমপক্ষে ১২ বাইট, তাই মাপ/৮ ঘর কখনো ভরে না */
+    uint64_t *seen;
+    if (read_inode(c->fs, c->dino[d], &in) < 0) { c->unsafe = 1; return; }
+    while (slots < in.size / 8 || slots < c->fs->block_size / 8) slots *= 2;
+    seen = (uint64_t *)kzalloc((size_t)slots * 8);
+    if (!seen) { c->unsafe = 1; return; }
+    fsck_dir_blks(c, d, &in, seen, slots);
+    kfree(seen);
+}
+
+/* dout-এর শেষে একটা নাম (*at = শেষ এন্ট্রি, *end = কতটা ভরা); 0 = জায়গা নেই */
+static int fsck_pack(struct fsck_ctx *c, const struct ext2_dirent *e, uint32_t *at, uint32_t *end)
+{
+    struct ext2_dirent *n = (struct ext2_dirent *)(c->dout + *end);
+    uint16_t need = rec_len_for(e->name_len);
+    if (*end + need > c->fs->block_size) return 0;
+    if (*end) ((struct ext2_dirent *)(c->dout + *at))->rec_len = (uint16_t)(*end - *at);
+    n->inode = e->inode;
+    n->name_len = e->name_len;
+    n->file_type = e->file_type;
+    memcpy(n->name, e->name, e->name_len);
+    n->rec_len = (uint16_t)(c->fs->block_size - *end);
+    *at = *end;
+    *end += need;
+    return 1;
+}
+
+/* পর্ব ২খ: ফোল্ডার d-র শিকল-ভাঙা block-গুলো আবার সাজানো */
+static void fsck_salvage(struct fsck_ctx *c, uint32_t d)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t bs = fs->block_size, self = c->dino[d], b, nb, pos;
+    struct ext2_inode in;
+    if (read_inode(fs, self, &in) < 0) { c->unsafe = 1; return; }
+    nb = fsck_dir_blocks(c, &in);
+    for (b = 0; b < nb && !c->unsafe; b++) {
+        uint32_t blk = fsck_bmap(c, &in, b, 0), at = 0, end = 0;
+        int dotbad, ch = 0;
+        if (!blk) continue;
+        if (read_block(fs, blk, c->dbuf) < 0) { c->unsafe = 1; return; }
+        dotbad = b == 0 && !fsck_dots_ok(bs, c->dbuf);
+        for (pos = 0; pos < bs && fsck_link_ok(bs, c->dbuf, pos);) pos += ((struct ext2_dirent *)(c->dbuf + pos))->rec_len;
+        if (pos == bs && !dotbad) continue;
+        fsck_blank(c, c->dout, self, b == 0);
+        if (b == 0) {
+            at = 12;
+            end = 24;
+            c->ddot[d] = 0;
+        }
+        for (pos = 0; pos < bs && fsck_link_ok(bs, c->dbuf, pos);) {   /* ভাঙার আগের নাম — ২ক-তে দেখা হয়েছে */
+            struct ext2_dirent *e = (struct ext2_dirent *)(c->dbuf + pos);
+            pos += e->rec_len;
+            if (!e->inode || fsck_dot(e) || fsck_pack(c, e, &at, &end)) continue;
+            if ((c->kind[e->inode] & (FK_LIVE | FK_TYPE)) == (FK_LIVE | FT_DIR)) {   /* আঁটল না: lost+found-এ যাবে */
+                c->dpar[fsck_didx(c, e->inode)] = 0;
+            } else if (c->kind[e->inode] & FK_LIVE) {
+                uint32_t x = e->inode;
+                struct ext2_inode t;
+                c->rem[x]++;
+                if (read_inode(fs, x, &t) < 0) c->unsafe = 1;
+                else if (t.links == c->rem[x]) c->kind[x] &= (uint8_t)~FK_NAMED;
+            }
+            c->f_names++;
+        }
+        while (pos + 12 <= bs) {                        /* পরের অংশে ঠিক দেখতে নাম খোঁজা */
+            struct ext2_dirent *e = (struct ext2_dirent *)(c->dbuf + pos);
+            uint32_t ino = e->inode, i;
+            uint8_t k = ino >= fs->sb->first_ino && ino <= fs->sb->inodes_count ? c->kind[ino] : 0;
+            int ok = (k & FK_LIVE) && e->name_len && pos + 8 + e->name_len <= bs && !fsck_dot(e);
+            if (ok && (fs->sb->feature_incompat & EXT2_INCOMPAT_FILETYPE)) ok = e->file_type == (k & FK_TYPE);
+            for (i = 0; ok && i < e->name_len; i++) ok = e->name[i] != '/' && e->name[i] != 0;
+            if (ok && (k & FK_TYPE) == FT_DIR) ok = c->dpar[fsck_didx(c, ino)] == 0 && ino != self && ino != EXT2_ROOT_INO;
+            else if (ok) ok = c->rem[ino] != 0 && c->rem[ino] <= 65000;   /* একটা নাম কম পড়ছে */
+            if (ok && end + rec_len_for(e->name_len) <= bs && !fsck_name(c, d, e, &ch)) {
+                fsck_pack(c, e, &at, &end);
+                pos += rec_len_for(e->name_len);
+            } else {
+                pos += 4;
+            }
+        }
+        if (write_block(fs, blk, c->dout) < 0) c->unsafe = 1;
+        c->f_dir++;
+        if (in.flags & EXT2_INDEX_FL) {
+            in.flags &= ~EXT2_INDEX_FL;
+            fsck_put_inode(c, self, &in);
+        }
+    }
+}
+
+/* ফোল্ডার dir-এ নাম বসানো (শেষে দরকারে নতুন block); 1 = হলো, 0 = জায়গা নেই/ভুল, -1 = নামটা আছে */
+static int fsck_add(struct fsck_ctx *c, uint32_t dir, const char *name, uint32_t ino)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t bs = fs->block_size, b, nb, pos, blk = 0, hole = 0, hpos = 0;
+    size_t len = strlen(name);
+    uint16_t need = rec_len_for(len), used;
+    struct ext2_inode in;
+    struct ext2_dirent *e;
+    if (read_inode(fs, dir, &in) < 0) { c->unsafe = 1; return 0; }
+    nb = fsck_dir_blocks(c, &in);
+    for (b = 0; b < nb; b++) {
+        if (!(blk = fsck_bmap(c, &in, b, 0))) continue;
+        if (read_block(fs, blk, c->dbuf) < 0) { c->unsafe = 1; return 0; }
+        for (pos = 0; pos < bs && fsck_link_ok(bs, c->dbuf, pos); pos += e->rec_len) {
+            e = (struct ext2_dirent *)(c->dbuf + pos);
+            if (e->inode && e->name_len == len && !memcmp(e->name, name, len)) return -1;
+            used = e->inode ? rec_len_for(e->name_len) : 0;
+            if (!hole && e->rec_len >= used + need) { hole = blk; hpos = pos; }
+        }
+    }
+    if (!hole) {
+        if (!(hole = fsck_bmap(c, &in, nb, 1))) return 0;
+        in.size = (nb + 1) * bs;
+        fsck_blank(c, c->dbuf, 0, 0);
+        hpos = 0;
+    } else if (read_block(fs, hole, c->dbuf) < 0) {
+        c->unsafe = 1;
+        return 0;
+    }
+    e = (struct ext2_dirent *)(c->dbuf + hpos);
+    if (e->inode) {
+        struct ext2_dirent *n;
+        used = rec_len_for(e->name_len);
+        n = (struct ext2_dirent *)(c->dbuf + hpos + used);
+        n->rec_len = (uint16_t)(e->rec_len - used);
+        e->rec_len = used;
+        e = n;
+    }
+    e->inode = ino;
+    e->name_len = (uint8_t)len;
+    e->file_type = (fs->sb->feature_incompat & EXT2_INCOMPAT_FILETYPE) ? c->kind[ino] & FK_TYPE : 0;
+    memcpy(e->name, name, len);
+    if (write_block(fs, hole, c->dbuf) < 0) { c->unsafe = 1; return 0; }
+    in.flags &= ~EXT2_INDEX_FL;
+    fsck_put_inode(c, dir, &in);
+    return 1;
+}
+
+/* /lost+found না থাকলে বানানো; 0 = হলো না */
+static uint32_t fsck_lostfound(struct fsck_ctx *c)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t ipg = fs->sb->inodes_per_group, ino, blk;
+    struct ext2_inode in;
+    uint8_t *raw;
+    if (c->lf) return c->lf;
+    for (ino = fs->sb->first_ino; ino <= fs->sb->inodes_count; ino++) {
+        uint32_t g = (ino - 1) / ipg, i = (ino - 1) % ipg;
+        if (!c->kind[ino] && !(c->ibm[(size_t)g * fs->block_size + (i >> 3)] & (1u << (i & 7)))) {
+            if (read_inode(fs, ino, &in) == 0 && in.links == 0) break;
+        }
+    }
+    if (ino > fs->sb->inodes_count || !(blk = fsck_new_block(c))) return 0;
+    if (!(raw = (uint8_t *)kzalloc(fs->inode_size))) return 0;
+    fsck_blank(c, c->dbuf, ino, 1);
+    memset(&in, 0, sizeof(in));
+    in.mode = S_IFDIR | 0700;
+    in.links = 2;
+    in.size = fs->block_size;
+    in.blocks = fs->block_size / 512;
+    in.block[0] = blk;
+    in.atime = in.ctime = in.mtime = now32();
+    memcpy(raw, &in, sizeof(in));
+    put_crtime(raw, fs->inode_size, in.ctime);
+    if (write_block(fs, blk, c->dbuf) < 0 ||
+        block_write_bytes(fs->dev, inode_offset(fs, ino), raw, fs->inode_size) < 0) c->unsafe = 1;
+    kfree(raw);
+    c->kind[ino] = FK_LIVE | FK_NAMED | FT_DIR;
+    if (c->unsafe || fsck_add(c, EXT2_ROOT_INO, "lost+found", ino) != 1) {
+        c->kind[ino] = 0;
+        in.links = 0;                                   /* নাম বসল না ("lost+found" নামে ফাইল আছে বা জায়গা নেই) */
+        in.dtime = now32();
+        fsck_put_inode(c, ino, &in);
+        return 0;
+    }
+    c->ibm[(size_t)((ino - 1) / ipg) * fs->block_size + ((ino - 1) % ipg >> 3)] |= (uint8_t)(1u << ((ino - 1) % ipg & 7));
+    c->gdirty[(ino - 1) / ipg] |= 2;
+    c->rem[ino] = 2;
+    c->dino[c->ndir] = ino;
+    c->dpar[c->ndir] = EXT2_ROOT_INO;
+    c->ddot[c->ndir] = 0;
+    c->dgood[c->ndir++] = 1;
+    return c->lf = ino;
+}
+
+static int fsck_connect(struct fsck_ctx *c, uint32_t ino)
+{
+    char name[32];
+    int i, r = -1;
+    if (!fsck_lostfound(c)) return 0;
+    for (i = 0; i < 100 && r < 0; i++) {
+        if (i) ksnprintf(name, sizeof(name), "#%u_%d", (unsigned)ino, i);
+        else ksnprintf(name, sizeof(name), "#%u", (unsigned)ino);
+        r = fsck_add(c, c->lf, name, ino);
+    }
+    if (r == 1) c->f_found++;
+    return r == 1;
+}
+
+/* চক্র ভাঙা: ফোল্ডার dir থেকে ino-র নাম মোছা; অথবা (ino = 0) ".." = to */
+static void fsck_edit(struct fsck_ctx *c, uint32_t dir, uint32_t ino, uint32_t to)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t b, nb, pos;
+    struct ext2_inode in;
+    if (read_inode(fs, dir, &in) < 0) { c->unsafe = 1; return; }
+    nb = fsck_dir_blocks(c, &in);
+    for (b = 0; b < nb; b++) {
+        uint32_t blk = fsck_bmap(c, &in, b, 0);
+        if (!blk) continue;
+        if (read_block(fs, blk, c->dbuf) < 0) { c->unsafe = 1; return; }
+        for (pos = 0; pos < fs->block_size && fsck_link_ok(fs->block_size, c->dbuf, pos);) {
+            struct ext2_dirent *e = (struct ext2_dirent *)(c->dbuf + pos);
+            int dot = b == 0 && pos <= 12 ? fsck_dot(e) : 0;
+            if (ino ? !dot && e->inode == ino : dot == 2) {
+                e->inode = ino ? 0 : to;
+                if (write_block(fs, blk, c->dbuf) < 0) c->unsafe = 1;
+                return;
+            }
+            pos += e->rec_len;
+        }
+    }
+}
+
+/* পর্ব ৩ */
+static void fsck_tree(struct fsck_ctx *c)
+{
+    uint32_t i, n = c->ndir;
+    for (i = 0; i < n && !c->unsafe; i++) {
+        while (!c->dgood[i] && !c->unsafe) {
+            uint32_t x = i, steps = 0;
+            while (!c->dgood[x] && c->dpar[x] && steps <= n) {
+                int64_t p = fsck_didx(c, c->dpar[x]);
+                if (p < 0) { c->unsafe = 1; return; }
+                x = (uint32_t)p;
+                steps++;
+            }
+            if (c->dgood[x]) {                          /* পৌঁছানো গেছে: পথের সবাই ঠিক */
+                for (x = i; !c->dgood[x]; x = (uint32_t)fsck_didx(c, c->dpar[x])) c->dgood[x] = 1;
+                break;
+            }
+            c->problems++;
+            if (c->fix) {
+                if (c->dpar[x]) {                       /* চক্র: একে অন্যের ভেতরে */
+                    fsck_edit(c, c->dpar[x], c->dino[x], 0);
+                    c->dpar[x] = 0;
+                }
+                if (fsck_connect(c, c->dino[x])) c->dpar[x] = c->lf;
+            }
+            c->dgood[x] = 1;
+        }
+    }
+    for (i = 0; i < c->ndir && !c->unsafe; i++) {
+        c->rem[c->dino[i]] -= 2;                        /* নিজের নাম আর "." */
+        if (c->dpar[i] && c->dino[i] != EXT2_ROOT_INO) c->rem[c->dpar[i]]--;   /* এর ".." */
+        if (c->dpar[i] && c->ddot[i] != c->dpar[i]) {
+            c->problems++;
+            if (c->fix) {
+                fsck_edit(c, c->dino[i], 0, c->dpar[i]);
+                c->f_dir++;
+            }
+        }
+    }
+}
+
+/* পর্ব ৪ */
+static void fsck_links(struct fsck_ctx *c)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t ino, ipg = fs->sb->inodes_per_group;
+    for (ino = EXT2_ROOT_INO; ino <= fs->sb->inodes_count && !c->unsafe; ino++) {
+        uint8_t k = c->kind[ino];
+        struct ext2_inode in;
+        int is_free = (k & FK_ORPHAN) != 0;
+        if (!is_free && (!(k & FK_LIVE) || (c->rem[ino] == 0 && ((k & FK_NAMED) || (k & FK_TYPE) == FT_DIR)))) continue;
+        c->problems++;
+        if (!c->fix) continue;
+        if (read_inode(fs, ino, &in) < 0) { c->unsafe = 1; return; }
+        if (!is_free && (k & FK_TYPE) != FT_DIR && !(k & FK_NAMED)) {
+            if ((k & FK_TYPE) == FT_REG && !in.size && !in.size_high && !in.blocks) is_free = 1;   /* একদম খালি, নাম নেই */
+            else if (fsck_connect(c, ino)) c->rem[ino]--;
+            else continue;
+        }
+        if (is_free) {
+            uint32_t g = (ino - 1) / ipg, i = (ino - 1) % ipg;
+            in.links = 0;
+            if (!in.dtime) in.dtime = now32();
+            fsck_put_inode(c, ino, &in);
+            c->ibm[(size_t)g * fs->block_size + (i >> 3)] &= (uint8_t)~(1u << (i & 7));
+            c->gdirty[g] |= 2;
+            c->kind[ino] = 0;
+            c->f_freed++;
+        } else if (c->rem[ino]) {
+            in.links = (uint16_t)(in.links - c->rem[ino]);
+            fsck_put_inode(c, ino, &in);
+            c->f_links++;
+        }
+    }
+}
+
+/* পর্ব ২ থেকে ৪; ফেরত কয়টা সমস্যা। fix = 1-এর আগে fsck_scan(0) দিয়ে kind/rem নতুন করে ভরা লাগে */
+static uint64_t fsck_names(struct fsck_ctx *c, int fix)
+{
+    struct ext2_fs *fs = c->fs;
+    uint32_t ino, n = 0, bs = fs->block_size;
+    c->fix = fix;
+    c->problems = 0;
+    c->broken = 0;
+    c->lf = 0;
+    for (ino = EXT2_ROOT_INO; ino <= fs->sb->inodes_count; ino++)
+        if ((c->kind[ino] & (FK_LIVE | FK_TYPE)) == (FK_LIVE | FT_DIR)) n++;
+    kfree(c->dino);
+    c->dino = (uint32_t *)kzalloc(((size_t)n + 1) * 13);    /* তিনটা uint32_t আর একটা বাইট, lost+found-এর জন্য একটা বেশি */
+    if (!c->dino) { c->unsafe = 1; return 0; }
+    c->dpar = c->dino + n + 1;
+    c->ddot = c->dpar + n + 1;
+    c->dgood = (uint8_t *)(c->ddot + n + 1);
+    c->ndir = c->ndir_sorted = n;
+    for (n = 0, ino = EXT2_ROOT_INO; ino <= fs->sb->inodes_count; ino++)
+        if ((c->kind[ino] & (FK_LIVE | FK_TYPE)) == (FK_LIVE | FT_DIR)) c->dino[n++] = ino;
+    if (!n || c->dino[0] != EXT2_ROOT_INO) { c->unsafe = 1; return 0; }
+    c->dpar[0] = EXT2_ROOT_INO;
+    c->dgood[0] = 1;
+    if (!c->dbuf) c->dbuf = (uint8_t *)kmalloc(bs);
+    if (!c->dout) c->dout = (uint8_t *)kmalloc(bs);
+    if (!c->dbuf || !c->dout) { c->unsafe = 1; return 0; }
+    for (n = 0; n < c->ndir && !c->unsafe; n++) fsck_dir(c, n);
+    if (c->again) return 0;
+    if (fix && c->broken) for (n = 0; n < c->ndir && !c->unsafe; n++) fsck_salvage(c, n);
+    if (!c->unsafe) fsck_tree(c);
+    if (!c->unsafe) fsck_links(c);
+    return c->problems;
+}
+
 static uint32_t fsck_popcount(uint8_t v)
 {
     uint32_t n = 0;
@@ -1944,7 +2577,7 @@ static uint32_t fsck_popcount(uint8_t v)
 static void ext2_check(struct ext2_fs *fs)
 {
     struct fsck_ctx c;
-    uint32_t g, i, round, ipg = fs->sb->inodes_per_group, bs = fs->block_size;
+    uint32_t g, i, round, pass, ipg = fs->sb->inodes_per_group, bs = fs->block_size;
     uint64_t t0 = timer_uptime_ms(), fixed_counts = 0, freeb = 0, freei = 0, marked = 0, freed = 0;
     size_t mapsz = (size_t)fs->groups * bs;
     uint8_t *itb = NULL;
@@ -1982,13 +2615,36 @@ static void ext2_check(struct ext2_fs *fs)
         c.unsafe = 1;
         for (g = 0; g < fs->groups; g++) c.gdirty[g] |= 1;
     }
-    /* পর্ব ১ */
-    fsck_scan(&c, 0, itb);
-    for (round = 0; round < 3 && c.problems && !c.unsafe; round++) {
-        if (!c.taken && !(c.taken = (uint8_t *)kmalloc(mapsz))) { c.unsafe = 1; break; }
-        fsck_scan(&c, 1, itb);
-        block_sync(fs->dev);                            /* inode আগে, বিটম্যাপ পরে */
-        if (!c.unsafe) fsck_scan(&c, 0, itb);
+    if (bs <= 32768 && !c.unsafe) {                     /* ধাপ ৪১ঢ: পর্ব ২–৪-এর হিসাব, প্রতি inode-এ ৩ বাইট */
+        c.kind = (uint8_t *)kzalloc((size_t)fs->sb->inodes_count + 1);
+        c.rem = (uint16_t *)kzalloc(((size_t)fs->sb->inodes_count + 1) * 2);
+        if (!c.kind || !c.rem) {
+            kfree(c.kind);
+            c.kind = NULL;
+            c.unsafe = 1;
+        }
+    }
+    for (pass = 0; pass < 4; pass++) {
+        /* পর্ব ১ */
+        c.again = 0;
+        fsck_scan(&c, 0, itb);
+        for (round = 0; round < 3 && c.problems && !c.unsafe; round++) {
+            if (!c.taken && !(c.taken = (uint8_t *)kmalloc(mapsz))) { c.unsafe = 1; break; }
+            fsck_scan(&c, 1, itb);
+            block_sync(fs->dev);                        /* inode আগে, বিটম্যাপ পরে */
+            if (!c.unsafe) fsck_scan(&c, 0, itb);
+        }
+        /* পর্ব ২–৪ (ধাপ ৪১ঢ): আগে শুধু দেখা, সব পড়া গেলে তবেই লেখা; লেখা হলে পর্ব ১ আবার (নতুন block, মুক্ত inode) */
+        if (c.unsafe || c.problems || !c.kind) break;
+        if (!fsck_names(&c, 0) && !c.again) break;
+        if (c.again && pass == 3) c.unsafe = 1;         /* না-দেখা inode আছে — মানচিত্র অসম্পূর্ণ */
+        if (c.unsafe || pass == 3) break;
+        if (c.again) continue;
+        fsck_scan(&c, 0, itb);
+        if (c.unsafe) break;
+        fsck_names(&c, 1);
+        block_sync(fs->dev);
+        if (c.unsafe) break;
     }
     /* পর্ব ৫: বিটম্যাপ */
     for (g = 0; g < fs->groups; g++) {
@@ -2046,6 +2702,14 @@ static void ext2_check(struct ext2_fs *fs)
         kprintf("[ext2] %s: repaired %llu bad pointer(s), %llu shared block(s), %llu file size(s), %llu block count(s), "
                 "%llu other\n", fs->dev->name, (unsigned long long)c.f_ptr, (unsigned long long)c.f_dup,
                 (unsigned long long)c.f_size, (unsigned long long)c.f_blocks, (unsigned long long)c.f_other);
+    if (c.f_dir || c.f_names || c.f_found || c.f_links || c.f_freed)   /* ধাপ ৪১ঢ */
+        kprintf("[ext2] %s: folders: %llu repair(s), %llu name(s) removed, %llu item(s) moved to /lost+found, "
+                "%llu link count(s) fixed, %llu deleted file(s) released\n", fs->dev->name, (unsigned long long)c.f_dir,
+                (unsigned long long)c.f_names, (unsigned long long)c.f_found, (unsigned long long)c.f_links,
+                (unsigned long long)c.f_freed);
+    if (c.odd)
+        kprintf("[ext2] %s: %llu file(s) of an unknown type left as they are - run e2fsck on a PC\n", fs->dev->name,
+                (unsigned long long)c.odd);
     if (c.unsafe || c.problems)
         kprintf("[ext2] %s: %s - run e2fsck on a PC\n", fs->dev->name, c.unsafe ?
                 "part of the disk could not be checked, so nothing was freed" : "some problems could not be repaired");
@@ -2065,6 +2729,11 @@ out:
     kfree(c.taken);
     kfree(c.ind);
     kfree(c.copy);
+    kfree(c.kind);
+    kfree(c.rem);
+    kfree(c.dino);
+    kfree(c.dbuf);
+    kfree(c.dout);
     kfree(itb);
 }
 

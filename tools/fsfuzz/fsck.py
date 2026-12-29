@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""rozOS — ext2-এর বুটের যাচাই (ext2_check, পর্ব ১ + ৫) Linux-এর e2fsck দিয়ে মেলানো (ধাপ ৪১ড)
+"""rozOS — ext2-এর বুটের যাচাই (ext2_check) Linux-এর e2fsck দিয়ে মেলানো (ধাপ ৪১ড; ফোল্ডার, link: ৪১ঢ)
 
   python3 tools/fsfuzz/fsck.py [কতবার, ডিফল্ট 300] [seed]      (রিপোর মূল ডিরেক্টরি থেকে, হোস্টে; e2fsprogs লাগে)
 
-ঠিক ext2 ইমেজে (১K আর ৪K block) সাধারণ ফাইলের inode, indirect block আর বিটম্যাপ নষ্ট করে আমাদের ড্রাইভার দিয়ে mount
+ঠিক ext2 ইমেজে (১K আর ৪K block) ফাইলের inode, indirect block, বিটম্যাপ, ফোল্ডারের এন্ট্রি আর link সংখ্যা নষ্ট করে আমাদের ড্রাইভার দিয়ে mount
 করানো হয় (ASan-এ), তারপর তিনটা জিনিস দেখা হয়:
   ১. `e2fsck -fn` আর কিছু পায় না;
-  ২. যে ফাইল নষ্ট করা হয়নি তার লেখা হুবহু আছে (একই block দুই ফাইলে গেলেও);
+  ২. যে ফাইল নষ্ট করা হয়নি তার লেখা হুবহু আছে (একই block দুই ফাইলে গেলেও), আর যে ফোল্ডার নষ্ট করা হয়নি তার
+     নামগুলোও আছে;
   ৩. আবার যাচাই চালালে আর কিছু বদলায় না।
 না মিললে ইমেজ build/fsck/SEED/bad-*.img-এ থাকে। একটা দেখতে: FZ_LOUD=1 build/fsck/1/h ext2 build/fsck/1/bad-N.img r out.img"""
 import hashlib, os, random, struct, subprocess, sys
@@ -77,6 +78,108 @@ def files(im):
         if links and mode & 0xF000 == 0x8000 and im.r32(o + 4):
             out.append(n)
     return out
+
+
+def dirs(im):
+    """ফোল্ডারের inode → প্রতিটা block-এর এন্ট্রি [(কোথায়, inode, নাম)]"""
+    out = {}
+    for n in [2] + list(range(11, im.inodes + 1)):
+        o = im.ino(n)
+        if struct.unpack_from("<H", im.b, o)[0] & 0xF000 != 0x4000 or not struct.unpack_from("<H", im.b, o + 26)[0]:
+            continue
+        ents = []
+        for so, lv in im.slots(n):
+            if lv:
+                continue
+            at, pos = im.r32(so) * im.bs, 0
+            while pos + 12 <= im.bs:
+                ino, rl, nl = struct.unpack_from("<IHB", im.b, at + pos)
+                if rl < 12:
+                    break
+                if ino:
+                    ents.append((at + pos, ino, bytes(im.b[at + pos + 8:at + pos + 8 + nl])))
+                pos += rl
+        out[n] = ents
+    return out
+
+
+def damage_names(im, rnd, fl, ds):
+    """পর্ব ২–৪-এর ক্ষতি; ফেরত (নষ্ট ফোল্ডার, নাম হারানো স্বাভাবিক এমন inode, মোছা inode, কী কী)"""
+    hurt, moved, gone, what = set(), set(), set(), []
+    dl = [d for d in ds if d != 11]
+    for _ in range(rnd.randint(1, 5)):
+        k = rnd.choice(["reclen", "badino", "type", "dot", "dotdot", "links", "zerolinks", "unname", "dirtwice", "junk",
+                        "zeroblk", "nolf", "cycle", "namelen", "slash", "loselink", "samename"])
+        d = rnd.choice(dl)
+        names = [e for e in ds[d] if e[2] not in (b".", b"..")]
+        sub = [e for e in names if e[1] in ds and e[1] != 11]
+        e = rnd.choice(names) if names else None
+        n = rnd.choice(fl)
+        if k in ("links", "loselink"):
+            im.w16(im.ino(n) + 26, rnd.randint(2, 9) if k == "links" else 1)
+        elif k == "zerolinks":
+            im.w16(im.ino(n) + 26, 0)
+            gone.add(n)
+        elif k == "nolf":
+            for x in ds[2]:
+                if x[2] == b"lost+found":
+                    im.w32(x[0], 0)
+            im.w16(im.ino(11) + 26, 0)
+            moved.add(11)
+        elif k in ("dot", "dotdot"):
+            at = ds[d][0 if k == "dot" else 1][0]
+            if rnd.random() < .5:
+                im.w32(at, rnd.choice([0, 2, n, 0xFFFFFFFF]))
+            else:
+                im.b[at + rnd.randrange(4, 10)] = rnd.randrange(256)
+            hurt.add(d)
+        elif k in ("junk", "zeroblk"):
+            at = ds[d][0][0]
+            im.b[at:at + im.bs] = rnd.randbytes(im.bs) if k == "junk" else bytes(im.bs)
+            hurt.add(d)
+        elif k == "dirtwice":
+            if not sub or not e or e[1] in ds:
+                continue
+            im.w32(e[0], sub[0][1])                     # একটা ফাইলের নামে এখন ফোল্ডার
+            moved.update((e[1], sub[0][1]))
+            hurt.add(d)
+        elif k == "cycle":
+            if not sub or not d != 2:
+                continue
+            x = [y for y in ds[sub[0][1]] if y[2] not in (b".", b"..")]
+            if not x or x[0][1] in ds:
+                continue
+            im.w32(x[0][0], d)                          # ভেতরের ফোল্ডারে বাইরেরটার নাম, আর বাইরেরটার আসল নাম গেল
+            for p in ds:
+                for y in ds[p]:
+                    if y[1] == d and y[2] not in (b".", b".."):
+                        im.w32(y[0], 0)
+                        hurt.add(p)
+            moved.update((d, x[0][1], sub[0][1]))
+            hurt.add(sub[0][1])
+        elif e:
+            hurt.add(d)
+            moved.add(e[1])
+            if k == "reclen":
+                im.w16(e[0] + 4, rnd.choice([0, 7, 8, 0xFFFF, rnd.getrandbits(16)]))
+            elif k == "badino":
+                im.w32(e[0], rnd.choice([0xFFFFFFFF, im.inodes + 1, 1, 7, rnd.randrange(12, im.inodes)]))
+            elif k == "type":
+                im.b[e[0] + 7] = rnd.randrange(256)
+            elif k == "unname":
+                im.w32(e[0], 0)
+            elif k == "namelen":
+                im.b[e[0] + 6] = rnd.randrange(256)
+            elif k == "samename":
+                o = [x for x in names if len(x[2]) == len(e[2]) and x[1] != e[1]]
+                if o:
+                    x = rnd.choice(o)
+                    moved.add(x[1])
+                    im.b[e[0] + 8:e[0] + 8 + len(e[2])] = x[2]
+            elif k == "slash":
+                im.b[e[0] + 8] = rnd.choice(b"/\0")
+        what.append("%s(%d)" % (k, d))
+    return hurt, moved, gone, what
 
 
 def content(im, n):
@@ -193,6 +296,9 @@ def seeds():
         open("%s/d/sub/g%d" % (t, i), "wb").write(rnd.randbytes(n // 2 + 1))
     for i in range(60):
         open("%s/many/n%d" % (t, i), "wb").write(b"x" * i * 97)
+    for i in range(150):                                # একাধিক block-এর ফোল্ডার
+        open("%s/many/a file with a rather long name number %d" % (t, i), "wb").write(b"y" * (i % 7))
+    sh("ln %s/f2 %s/d/hard; mkdir -p %s/d/sub/deep/er; cp %s/f1 %s/d/sub/deep/er/z" % (t, t, t, t, t))
     sh("ln -s f1 %s/short; ln -s %s %s/long" % (t, "l" * 90, t))
     out = []
     for bs, size, opt in ((1024, "24M", ""), (4096, "48M", "-g 4096"), (4096, "40M", "-O ^resize_inode,^sparse_super")):
@@ -215,7 +321,13 @@ def main():
         im = Img(base[it % len(base)])
         fl = files(im)
         before = {n: content(im, n) for n in fl}
-        hurt, what = damage(im, rnd, fl)
+        ds, hurt, what, dhurt, moved, gone = dirs(im), set(), [], set(), set(), set()
+        if it % 4:                                      # ৪-এ ৩ বার ফোল্ডারের ক্ষতি, অর্ধেক সময়ে block-এর সাথে একসাথে
+            dhurt, moved, gone, what = damage_names(im, rnd, fl, ds)
+        if it % 2 == 0:
+            hurt, w2 = damage(im, rnd, fl)
+            what += w2
+        im.w16(1024 + 58, 0)
         src, o1, o2 = W + "/in.img", W + "/o1.img", W + "/o2.img"
         open(src, "wb").write(im.b)
         rc, log = run(src, o1)
@@ -227,13 +339,21 @@ def main():
             if e.returncode:
                 why = "e2fsck %d\n%s" % (e.returncode, e.stdout.decode(errors="replace")[:1200])
             r = Img(open(o1, "rb").read())
-            lost = [n for n in fl if n not in hurt and content(r, n) != before[n]]
+            lost = [n for n in fl if n not in hurt | gone and content(r, n) != before[n]]
             if lost:
                 why += "\nঅক্ষত ফাইলের লেখা বদলেছে: %s" % lost
+            left = dirs(r)
+            for d in ds:
+                if d in dhurt | moved or d == 11:
+                    continue
+                now = {(x[1], x[2]) for x in left.get(d, [])}
+                miss = [x[1:] for x in ds[d] if x[1:] not in now and x[1] not in moved | gone and x[2] != b".."]
+                if miss:
+                    why += "\nঅক্ষত ফোল্ডার %d-র নাম গেছে: %s" % (d, miss[:5])
             r.w16(1024 + 58, 0)
             open(src, "wb").write(r.b)
             rc, log2 = run(src, o2)
-            if "repaired" in log2 or "in 0 place(s), 0 block(s) marked in use, 0 block(s) freed" not in log2:
+            if "repaired" in log2 or "folders:" in log2 or "in 0 place(s), 0 block(s) marked in use, 0 block(s) freed" not in log2:
                 why += "\nদ্বিতীয়বারেও বদল: " + log2[-600:]
         for w in what:
             tally[w.split("(")[0]] = tally.get(w.split("(")[0], 0) + 1
