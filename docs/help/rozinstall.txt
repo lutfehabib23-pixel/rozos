@@ -42,6 +42,7 @@ or if it fails, the disk still starts with UEFI - the installer says so.
 A small disk (under ~101 GiB) gets no data part: root takes the rest.
 `rozinstall --root-mib 20000` makes root smaller (e.g. 20 GB).
 `rozinstall --journal` gives root a [[journal]].
+The graphical installer has a Journal tick; it is on by itself for a root of 256 GiB or more.
 Root uses its whole partition. Before phase 41 a new root was never larger
 than about 62 GiB, whatever the partition size, and an upgrade keeps that
 (`df` in `kmon` shows the size). To enlarge it and keep the files: copy
