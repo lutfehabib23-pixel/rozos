@@ -49,7 +49,7 @@
 #include <rozglyph.h>                            /* ধাপ ৩৭ঙ */
 #include <rozthumb.h>
 
-#define MAX_FILES 512
+#define MAX_FILES 16384                          /* ধাপ ৪১ত: ৫১২ ছিল — বড় ফোল্ডারের শেষের ছবি তালিকায় আসত না */
 #define CELL_W    150
 #define CELL_H    136
 #define THUMB_W   128
@@ -140,6 +140,24 @@ static void add_dir(const char *dir)
             if (stat(files[i], &st) == 0) { fsize[i] = (long)st.st_size; fmtime[i] = (long)st.st_mtime; }
         }
     }
+}
+
+/* ধাপ ৪১ত: খোলা ছবি ফোল্ডারের তালিকায় না থাকলে (তালিকা ভরা ছিল, বা নাম অন্যরকম) নামের ক্রমে ঢোকানো — আগে পুরো
+ * তালিকা ফেলে শুধু সেই ছবি থাকত, তাই Next/Previous কিছু করত না। ফেরত তার জায়গা; জায়গা না থাকলে -1 */
+static int insert_file(const char *p)
+{
+    int at = 0, k;
+    if (nfiles >= MAX_FILES) return -1;
+    while (at < nfiles && strcasecmp(files[at], p) < 0) at++;
+    add_file(p);                                         /* শেষে যোগ, stat-সহ */
+    if (at >= nfiles - 1) return nfiles - 1;
+    {
+        char *f = files[nfiles - 1];
+        long sz = fsize[nfiles - 1], mt = fmtime[nfiles - 1];
+        for (k = nfiles - 1; k > at; k--) { files[k] = files[k - 1]; fsize[k] = fsize[k - 1]; fmtime[k] = fmtime[k - 1]; }
+        files[at] = f; fsize[at] = sz; fmtime[at] = mt;
+    }
+    return at;
 }
 
 static void open_folder(const char *dir)
@@ -800,7 +818,7 @@ int main(int argc, char **argv)
         open_folder(dir);
         for (i = 0; i < nfiles; i++)
             if (!strcmp(base_name(files[i]), base_name(argv[1]))) break;
-        if (i == nfiles) {                                 /* ফোল্ডারে না পেলে (নাম অন্যরকম) */
+        if (i == nfiles && (i = insert_file(argv[1])) < 0) {   /* ফোল্ডারে না পেলে (নাম অন্যরকম); ৪১ত: তালিকায় ঢোকানো */
             clear_files();
             add_file(argv[1]);
             i = 0;
@@ -843,7 +861,7 @@ int main(int argc, char **argv)
                     open_folder(dir);
                     for (i = 0; i < nfiles; i++)
                         if (!strcmp(base_name(files[i]), base_name(dl[0]))) break;
-                    if (i == nfiles) { clear_files(); add_file(dl[0]); i = 0; }
+                    if (i == nfiles && (i = insert_file(dl[0])) < 0) { clear_files(); add_file(dl[0]); i = 0; }   /* ৪১ত */
                     cur = sel = i;
                     viewing = 1;
                 }

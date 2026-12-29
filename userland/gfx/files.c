@@ -2713,6 +2713,147 @@ static int hit_index(int mx, int my)
     return r >= 0 && r < ne ? r : -1;
 }
 
+/* ---------- ধাপ ৪১ত: ফোল্ডারের ভেতরের প্রথম ছবি (Windows 11-এর মতো) ----------
+ * বড়/মাঝারি আইকনের ছকে ফোল্ডারের আইকনে ভেতরের নামের ক্রমে প্রথম ছবি (না থাকলে ভিডিও) উঁকি দেয়। খোঁজা পেছনের থ্রেডে
+ * (প্রথম FP_SCAN-টা নাম), ফল ফোল্ডারের mtime ধরে মনে রাখা — ভেতরে কিছু বদলালে আবার। থাম্বনেইল librozthumb-এর। */
+#define FP_N    256
+#define FP_SCAN 300
+struct fpeek { char *dir; long mtime; char *pick; long psize, pmtime; int state; unsigned used; };   /* state 0 খালি, 1 অপেক্ষায়, 2 খোঁজা চলছে, 3 শেষ */
+static struct fpeek fpk[FP_N];
+static pthread_mutex_t fp_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fp_cv = PTHREAD_COND_INITIALIZER;
+static int fp_up;
+static unsigned fp_clock;
+static volatile unsigned fp_gen;                 /* নতুন ফল এলে বাড়ে — আবার আঁকা */
+
+static void *fp_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        char dir[300], best[300] = "", bestv[300] = "";
+        int k, slot = -1, n = 0;
+        unsigned u = 0;
+        DIR *d;
+        struct dirent *de;
+        pthread_mutex_lock(&fp_mx);
+        for (;;) {
+            for (k = 0; k < FP_N; k++) if (fpk[k].state == 1 && (slot < 0 || fpk[k].used > u)) { slot = k; u = fpk[k].used; }
+            if (slot >= 0) break;
+            pthread_cond_wait(&fp_cv, &fp_mx);
+        }
+        fpk[slot].state = 2;
+        snprintf(dir, sizeof(dir), "%s", fpk[slot].dir);
+        pthread_mutex_unlock(&fp_mx);
+        if ((d = opendir(dir)) != NULL) {
+            while ((de = readdir(d)) != NULL && n++ < FP_SCAN) {
+                const char *nm = de->d_name;
+                if (nm[0] == '.') continue;
+                if (has_ext(nm, ".png") || has_ext(nm, ".jpg") || has_ext(nm, ".jpeg") || has_ext(nm, ".bmp") ||
+                    has_ext(nm, ".gif") || has_ext(nm, ".ppm") || has_ext(nm, ".tga")) {
+                    if (!best[0] || strcasecmp(nm, best) < 0) snprintf(best, sizeof(best), "%s", nm);
+                } else if (is_video_file(nm)) {
+                    if (!bestv[0] || strcasecmp(nm, bestv) < 0) snprintf(bestv, sizeof(bestv), "%s", nm);
+                }
+            }
+            closedir(d);
+        }
+        {
+            char full[620];
+            struct stat st;
+            int ok = 0;
+            if (best[0] || bestv[0]) {
+                snprintf(full, sizeof(full), "%s/%s", dir, best[0] ? best : bestv);
+                ok = stat(full, &st) == 0 && S_ISREG(st.st_mode) && (!best[0] || st.st_size <= 40L * 1024 * 1024);
+            }
+            pthread_mutex_lock(&fp_mx);
+            if (fpk[slot].state == 2) {
+                free(fpk[slot].pick);
+                fpk[slot].pick = ok ? strdup(full) : NULL;
+                fpk[slot].psize = ok ? (long)st.st_size : 0;
+                fpk[slot].pmtime = ok ? (long)st.st_mtime : 0;
+                fpk[slot].state = 3;
+                fp_gen++;
+            }
+            pthread_mutex_unlock(&fp_mx);
+        }
+    }
+    return NULL;
+}
+
+/* dir-এর উঁকি দেওয়া ছবি: 1 = আছে (*pick ... কপি), 0 = নেই, 2 = এখনো খোঁজা হচ্ছে */
+static int fp_get(const char *dir, long mtime, char *pick, size_t n, long *psize, long *pmtime)
+{
+    int k, slot = -1, r;
+    pthread_mutex_lock(&fp_mx);
+    for (k = 0; k < FP_N; k++) if (fpk[k].dir && !strcmp(fpk[k].dir, dir)) { slot = k; break; }
+    if (slot >= 0 && fpk[slot].state == 3 && fpk[slot].mtime != mtime) fpk[slot].state = 1;   /* ভেতরে বদলেছে */
+    if (slot < 0) {
+        unsigned old = ~0u;
+        for (k = 0; k < FP_N; k++) {
+            if (!fpk[k].dir) { slot = k; break; }
+            if (fpk[k].state == 3 && fpk[k].used < old) { old = fpk[k].used; slot = k; }
+        }
+        if (slot < 0) { pthread_mutex_unlock(&fp_mx); return 0; }
+        free(fpk[slot].dir);
+        free(fpk[slot].pick);
+        fpk[slot].pick = NULL;
+        fpk[slot].dir = strdup(dir);
+        fpk[slot].state = fpk[slot].dir ? 1 : 0;
+    }
+    fpk[slot].mtime = mtime;
+    fpk[slot].used = ++fp_clock;
+    if (fpk[slot].state == 1) {
+        if (!fp_up) {
+            pthread_t th;
+            if (pthread_create(&th, NULL, fp_worker, NULL) == 0) { pthread_detach(th); fp_up = 1; }
+        }
+        pthread_cond_signal(&fp_cv);
+    }
+    r = fpk[slot].state == 3 ? (fpk[slot].pick ? 1 : 0) : fpk[slot].state ? 2 : 0;
+    if (r == 1) {
+        snprintf(pick, n, "%s", fpk[slot].pick);
+        *psize = fpk[slot].psize;
+        *pmtime = fpk[slot].pmtime;
+    }
+    pthread_mutex_unlock(&fp_mx);
+    return r;
+}
+
+/* ভিডিওর থাম্বনেইলের মাঝে ছোট ▶ */
+static void draw_play_mark(gfx_surface *s, int bx, int by, int tw, int th)
+{
+    int sz = tw < th ? tw : th, r = sz > 60 ? 13 : 9, cx = bx + tw / 2, cy = by + th / 2, y;
+    gfx_fill_rect(s, cx - r, cy - r, 2 * r, 2 * r, GFX_RGB(20, 20, 24));
+    gfx_rect(s, cx - r, cy - r, 2 * r, 2 * r, GFX_RGB(230, 230, 230));
+    for (y = -r / 2; y <= r / 2; y++) {          /* ডান দিকে মুখ করা ত্রিভুজ */
+        int w = (r / 2 - (y < 0 ? -y : y)) * 2 + 1;
+        gfx_fill_rect(s, cx - r / 3, cy + y, w, 1, GFX_WHITE);
+    }
+}
+
+/* ফোল্ডারের আইকনে ছবি: আইকন, তার ওপরে সাদা-কিনারার ছবি, শেষে আইকনের সামনের অংশ (নিচের দিক) আবার — ছবি ভেতরে ঢোকানো দেখায় */
+static void draw_folder_peek(gfx_surface *s, int ix, int iy, int px, const gfx_surface *th)
+{
+    int front = iy + px * 40 / 100, fh = iy + px - front, maxw = px * 64 / 100, maxh = px * 48 / 100, tw, thh, bx, by, y;   /* আইকনের সামনের অংশ ~৩৯% থেকে */
+    uint32_t *save;
+    ui_draw_icon(s, ix, iy, px, "folder", 'f');
+    if (fh <= 0 || ix < 0 || ix + px > s->w || iy < 0 || iy + px > s->h) return;   /* কিনারায় কাটা — শুধু আইকন */
+    save = (uint32_t *)malloc((size_t)px * fh * 4);
+    if (!save) return;
+    for (y = 0; y < fh; y++) memcpy(save + (size_t)y * px, s->px + (size_t)(front + y) * s->stride + ix, (size_t)px * 4);
+    tw = th->w; thh = th->h;
+    if (tw * maxh > thh * maxw) { thh = thh * maxw / tw; tw = maxw; } else { tw = tw * maxh / thh; thh = maxh; }
+    if (tw < 4 || thh < 4) { free(save); return; }
+    bx = ix + (px - tw) / 2;
+    by = front + px * 10 / 100 - thh;            /* নিচের অংশ সামনের ঢাকনার পেছনে, ওপরটা পেছনের অংশ ছাড়িয়ে */
+    if (by < iy + 2) by = iy + 2;
+    gfx_fill_rect(s, bx - 2, by - 2, tw + 4, thh + 4, GFX_WHITE);
+    gfx_blit_scaled(s, bx, by, tw, thh, th);
+    for (y = 0; y < fh; y++)                     /* সামনের ঢাকনা আবার ওপরে */
+        memcpy(s->px + (size_t)(front + y) * s->stride + ix, save + (size_t)y * px, (size_t)px * 4);
+    free(save);
+}
+
 static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly, int lw, int lh)
 {
     int i, loaded = 0;
@@ -2755,7 +2896,8 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
         {
             const gfx_surface *th = NULL;
             int tst = ROZTHUMB_BAD;
-            if (e->kind == 'i' && e->size <= 40L * 1024 * 1024) {
+            int vid = e->kind == 'd' && is_video_file(e->name);   /* ধাপ ৪১ত: ভিডিওরও (ffmpeg থাকলে) */
+            if ((e->kind == 'i' && e->size <= 40L * 1024 * 1024) || vid) {
                 join(full, sizeof(full), cwd, e->name);
                 th = rozthumb_peek_fit(full, e->size, e->mtime, THUMB_W, THUMB_H, &tst);   /* ২৮চ-৩: মসৃণ ছোট */
                 /* ২৮চ-২: পেছনের থ্রেডে — দেখা ঘর চাইলে তালিকার ওপরে ওঠে */
@@ -2772,6 +2914,21 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
                 if (tw == th->w && thh == th->h) gfx_blit(s, bx, by, th, 0, 0, -1, -1);
                 else gfx_blit_scaled(s, bx, by, tw, thh, th);
                 gfx_rect(s, bx - 1, by - 1, tw + 2, thh + 2, t->dark);
+                if (vid) draw_play_mark(s, bx, by, tw, thh);   /* ধাপ ৪১ত */
+            } else if (e->kind == 'f' && e->isdir && !e->locked && page != 2) {   /* ধাপ ৪১ত: ফোল্ডারে ভেতরের ছবি */
+                char pk[620];
+                long psz = 0, pmt = 0;
+                const gfx_surface *pt = NULL;
+                int fr, pst = ROZTHUMB_BAD;
+                join(full, sizeof(full), cwd, e->name);
+                fr = fp_get(full, e->mtime, pk, sizeof(pk), &psz, &pmt);
+                if (fr == 2) loaded = 1;
+                if (fr == 1) {
+                    pt = rozthumb_peek_fit(pk, psz, pmt, ROZTHUMB_W, ROZTHUMB_H, &pst);
+                    if (pst == ROZTHUMB_NONE || pst == ROZTHUMB_PENDING) { rozthumb_request(pk, psz, pmt); loaded = 1; }
+                }
+                if (pt) draw_folder_peek(s, cx + (CELL_W - icon_px) / 2, cy + 8 + (THUMB_H - icon_px) / 2, icon_px, pt);
+                else ui_draw_icon(s, cx + (CELL_W - icon_px) / 2, cy + 8 + (THUMB_H - icon_px) / 2, icon_px, e->image, e->kind);
             } else {
                 ui_draw_icon(s, cx + (CELL_W - icon_px) / 2, cy + 8 + (THUMB_H - icon_px) / 2, icon_px, e->image, e->kind);
             }
@@ -3194,7 +3351,7 @@ static void frame(void)
     {
         static unsigned last_gen;
         static int lmx = -1, lmy = -1;
-        unsigned gen = rozthumb_generation();
+        unsigned gen = rozthumb_generation() + fp_gen;   /* ৪১ত: ফোল্ডারের ছবির খোঁজ শেষ হলেও আবার আঁকা */
         int input = U.key || U.pressed || U.released || U.rpressed || U.wheel || U.resized || U.mx != lmx || U.my != lmy ||
                     U.mb_open;
         lmx = U.mx;

@@ -16,6 +16,9 @@
 #include "rozjpegdc.h"
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>                             /* ধাপ ৪১ত: ভিডিওর ফ্রেম — ffmpeg */
+#include <sys/wait.h>
+#include <strings.h>
 
 #define RAM_CAP     (96L * 1024 * 1024)     /* RAM-এ থাম্বনেইল (~২৫০০টা) */
 #define DISK_CAP    (256LL * 1024 * 1024)   /* ইউজারের চাওয়া: ২৫৬ MB */
@@ -351,12 +354,81 @@ static void disk_save(const char *path, long size, long mtime, const gfx_surface
 
 /* ---------- তৈরি (lock ছাড়া — worker বা ডাকা থ্রেডে) ---------- */
 /* src: 1 ডিস্ক-ক্যাশ, 2 EXIF, 3 JPEG-DC, 4 পুরো ছবি */
+/* ---------- ধাপ ৪১ত: ভিডিওর থাম্বনেইল ----------
+ * ffmpeg প্যাকেজ থাকলে (/usr/bin/ffmpeg) একটা ফ্রেম ছোট BMP-তে বের করে নেওয়া — ৩ সেকেন্ডের মাথায়, ছোট ভিডিওতে শুরু থেকে।
+ * ffmpeg না থাকলে বা ১৫ সেকেন্ডে শেষ না হলে NULL (আগের মতো আইকন)। ফল ডিস্ক-ক্যাশে থাকে, তাই প্রতিবার চলে না। */
+static int is_video_path(const char *p)
+{
+    static const char *const ext[] = { ".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".flv", ".mpg", ".mpeg",
+                                       ".ts", ".m2ts", ".wmv", ".3gp", ".ogv", NULL };
+    size_t a = strlen(p), b;
+    int i;
+    for (i = 0; ext[i]; i++) {
+        b = strlen(ext[i]);
+        if (a > b && !strcasecmp(p + a - b, ext[i])) return 1;
+    }
+    return 0;
+}
+
+static gfx_surface *video_frame_at(const char *path, const char *ss, const char *tmp)
+{
+    gfx_surface *img = NULL;
+    struct stat st;
+    pid_t pid;
+    long t0;
+    unlink(tmp);
+    pid = fork();
+    if (pid == 0) {
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
+        execl("/usr/bin/ffmpeg", "ffmpeg", "-nostdin", "-loglevel", "error", "-ss", ss, "-i", path,
+              "-frames:v", "1", "-vf", "scale=320:-2", "-y", tmp, (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) return NULL;
+    for (t0 = gfx_ticks_ms();;) {
+        int stt;
+        pid_t r = waitpid(pid, &stt, WNOHANG);
+        if (r == pid || r < 0) break;
+        if (gfx_ticks_ms() - t0 > 15000) {           /* আটকে গেছে — থামানো */
+            kill(pid, SIGKILL);
+            waitpid(pid, &stt, 0);
+            unlink(tmp);
+            return NULL;
+        }
+        usleep(30000);
+    }
+    if (stat(tmp, &st) == 0 && st.st_size > 0) img = gfx_load_image(tmp);
+    unlink(tmp);
+    return img;
+}
+
+static gfx_surface *video_thumb(const char *path)
+{
+    static volatile int seq;
+    char tmp[64];
+    gfx_surface *img, *t = NULL;
+    if (access("/usr/bin/ffmpeg", F_OK) != 0) return NULL;
+    snprintf(tmp, sizeof(tmp), "/tmp/.rozthumb-%d-%d.bmp", (int)getpid(), __sync_fetch_and_add(&seq, 1));
+    img = video_frame_at(path, "3", tmp);
+    if (!img) img = video_frame_at(path, "0", tmp);    /* ৩ সেকেন্ডের ছোট ভিডিও */
+    if (img) {
+        t = fit(img, ROZTHUMB_W, ROZTHUMB_H);
+        gfx_surface_free(img);
+    }
+    return t;
+}
+
 static gfx_surface *build_thumb(const char *path, long size, long mtime, int *src)
 {
     gfx_surface *t = NULL, *img;
     int fd, orient = 1, jpeg = 0;
     *src = 0;
     if (!private_path(path) && (t = disk_load(path, size, mtime)) != NULL) { *src = 1; return t; }
+    if (is_video_path(path)) {                                /* ধাপ ৪১ত */
+        if ((t = video_thumb(path)) != NULL) { *src = 4; disk_save(path, size, mtime, t); }
+        return t;
+    }
     fd = open(path, O_RDONLY);
     if (fd >= 0) {
         long want = size > 0 && size <= DC_MAX ? size : EXIF_READ;
