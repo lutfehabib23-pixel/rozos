@@ -118,3 +118,10 @@ int main(int argc, char **argv)
     if (argc > 4) { f = fopen(argv[4], "wb"); fwrite(img, 1, img_size, f); fclose(f); }
     return 0;
 }
+
+/* ধাপ ৪১ঠ: ড্রাইভারের নতুন নিবন্ধন (৪১ছ-৪১ঠ) — এখানে লাগে না, শুধু link হতে */
+int clock_tz_offset_min(void) { return 360; }
+void vfs_readdir_pos_ops(const void *o, void *f) { (void)o; (void)f; }
+void vfs_settimes_ops(const void *o, void *f) { (void)o; (void)f; }
+void vfs_link_ops(const void *o, void *a, void *b) { (void)o; (void)a; (void)b; }
+void vfs_map_ops(const void *o, void *f) { (void)o; (void)f; }

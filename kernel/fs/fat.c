@@ -66,6 +66,9 @@ struct fat_vnode {
     uint32_t slot;                       /* 8.3 এন্ট্রির index */
     uint32_t nslots;                     /* LFN সহ মোট এন্ট্রি */
     uint64_t key;                        /* 8.3 এন্ট্রির ডিস্ক-অফসেট */
+    /* ধাপ ৪১ঠ: chain-এ শেষ দেখা জায়গা — [0] পড়া/লেখার অবস্থান, [1] ফাইলের শেষ cluster (chain_at) */
+    struct { uint32_t idx, cl; } pos[2];
+    uint32_t pos_first;                  /* pos যে chain-এর (first বদলালে আপনিই বাতিল) */
     struct fat_vnode *next;
 };
 
@@ -240,6 +243,56 @@ static uint32_t chain_nth(struct fat_fs *fs, uint32_t c, uint32_t n)
         c = v;
     }
     return c;
+}
+
+/* ধাপ ৪১ঠ: ফাইলের n-তম cluster — আগে প্রতি পড়া/লেখায় chain-এর শুরু থেকে হাঁটা হতো (ফাইল যত বড় তত ধীর:
+ * ৭০০ MB কপিতে 49 থেকে 3 MB/s)। এখন মনে রাখা কাছের জায়গা থেকে। chain ছোট হলে pos_clear() ডাকতে হবে। */
+static void pos_clear(struct fat_vnode *fv) { fv->pos[0].cl = fv->pos[1].cl = 0; }
+
+static void pos_set(struct fat_vnode *fv, int which, uint32_t idx, uint32_t cl)
+{
+    if (fv->pos_first != fv->first) { pos_clear(fv); fv->pos_first = fv->first; }
+    fv->pos[which].idx = idx;
+    fv->pos[which].cl = cl;
+}
+
+/* want বা তার আগের সবচেয়ে কাছের জানা cluster; *idx = সেটা কততম */
+static uint32_t pos_near(const struct fat_vnode *fv, uint32_t want, uint32_t *idx)
+{
+    uint32_t cl = fv->first, k;
+    *idx = 0;
+    if (fv->pos_first != fv->first) return cl;
+    for (k = 0; k < 2; k++) {
+        if (fv->pos[k].cl && fv->pos[k].idx <= want && fv->pos[k].idx >= *idx) {
+            *idx = fv->pos[k].idx;
+            cl = fv->pos[k].cl;
+        }
+    }
+    return cl;
+}
+
+static uint32_t chain_at(struct fat_vnode *fv, uint32_t n)
+{
+    uint32_t idx, c = pos_near(fv, n, &idx);
+    return chain_nth(fv->fs, c, n - idx);
+}
+
+/* ধাপ ৪১ঠ: *c থেকে ডিস্কে পাশাপাশি cluster-গুলো একসাথে (FAT_RUN_BYTES পর্যন্ত) — এক কমান্ডে পড়া/লেখা। n = এই
+ * cluster-এ কত বাইট, left = মোট বাকি। ফেরত: একবারে কত বাইট; *c = শেষ cluster, *next = তার পরেরটা (0 = শেষ/ভুল) */
+#define FAT_RUN_BYTES (256u * 1024)
+static uint32_t chain_run(struct fat_fs *fs, uint32_t *c, uint32_t *idx, uint32_t n, size_t left, uint32_t *next)
+{
+    uint32_t v;
+    for (;;) {
+        *next = 0;
+        if (n >= left) return (uint32_t)left;
+        if (fat_get(fs, *c, &v) < 0 || !clus_next(fs, v)) return n;   /* ৩৬য */
+        *next = v;
+        if (v != *c + 1 || n + fs->cluster_size > FAT_RUN_BYTES) return n;
+        *c = v;
+        (*idx)++;
+        n += fs->cluster_size;
+    }
 }
 
 /* ---------- ডিরেক্টরির ৩২-বাইট এন্ট্রি ---------- */
@@ -585,34 +638,49 @@ static int64_t fat_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
     struct fat_vnode *fv = FV(vn);
     struct fat_fs *fs = fv->fs;
     uint8_t *out = (uint8_t *)buf;
-    uint32_t c;
+    uint32_t c, idx = (uint32_t)(off / fs->cluster_size);
     size_t done = 0;
 
     if (vn->type != VNODE_FILE) return -EISDIR;
     if (off >= vn->size) return 0;
     if (len > vn->size - off) len = (size_t)(vn->size - off);
-    c = chain_nth(fs, fv->first, (uint32_t)(off / fs->cluster_size));
+    c = chain_at(fv, idx);                               /* ধাপ ৪১ঠ */
     while (done < len && c >= 2) {
-        uint32_t in = (uint32_t)(off % fs->cluster_size), n = fs->cluster_size - in, v;
-        if (n > len - done) n = (uint32_t)(len - done);
-        if (block_read_bytes(fs->dev, cluster_off(fs, c) + in, out + done, n) < 0) return -EIO;
+        uint32_t in = (uint32_t)(off % fs->cluster_size), start = c, next;
+        uint32_t n = chain_run(fs, &c, &idx, fs->cluster_size - in, len - done, &next);
+        if (block_read_bytes(fs->dev, cluster_off(fs, start) + in, out + done, n) < 0) return -EIO;
+        pos_set(fv, 0, idx, c);
         done += n;
         off += n;
-        if (done < len) {
-            if (fat_get(fs, c, &v) < 0 || !clus_next(fs, v)) break;   /* ৩৬য */
-            c = v;
-        }
+        c = next;
+        idx++;
     }
     return (int64_t)done;
+}
+
+/* ধাপ ৪১ঠ: off থেকে ডিস্কে পাশাপাশি কত বাইট (vfs.c-র wait_unlocked) */
+static int64_t fat_map(struct vnode *vn, uint64_t off, size_t len, uint64_t *dev_off)
+{
+    struct fat_vnode *fv = FV(vn);
+    struct fat_fs *fs = fv->fs;
+    uint32_t idx = (uint32_t)(off / fs->cluster_size), in = (uint32_t)(off % fs->cluster_size), c, next;
+    if (vn->type != VNODE_FILE || off >= vn->size) return 0;
+    if (len > vn->size - off) len = (size_t)(vn->size - off);
+    c = chain_at(fv, idx);
+    if (c < 2) return 0;
+    pos_set(fv, 0, idx, c);
+    *dev_off = cluster_off(fs, c) + in;
+    return chain_run(fs, &c, &idx, fs->cluster_size - in, len, &next);
 }
 
 /* ফাইলের chain যেন অন্তত need বাইট ধরে (নতুন cluster যোগ) */
 static int ensure_clusters(struct fat_vnode *fv, uint64_t need)
 {
     struct fat_fs *fs = fv->fs;
-    uint32_t want = (uint32_t)((need + fs->cluster_size - 1) / fs->cluster_size), have = 0, c = fv->first, last = 0, v;
+    uint32_t want = (uint32_t)((need + fs->cluster_size - 1) / fs->cluster_size), have = 0, c, last = 0, v;
     int err;
     if (want == 0) return 0;
+    c = pos_near(fv, want - 1, &have);           /* ধাপ ৪১ঠ: শুরু থেকে নয়, জানা শেষ জায়গা থেকে */
     if (c == 0) {
         err = alloc_cluster(fs, 0, 0, &c);
         if (err < 0) return err;
@@ -632,30 +700,33 @@ static int ensure_clusters(struct fat_vnode *fv, uint64_t need)
         last = c;
         have++;
     }
+    pos_set(fv, 1, have - 1, last);
     return 0;
 }
 
 static int write_bytes(struct fat_vnode *fv, uint64_t off, const uint8_t *src, size_t len)
 {
     struct fat_fs *fs = fv->fs;
-    uint32_t c = chain_nth(fs, fv->first, (uint32_t)(off / fs->cluster_size)), v;
+    uint32_t idx = (uint32_t)(off / fs->cluster_size), c = chain_at(fv, idx), next;   /* ধাপ ৪১ঠ */
     size_t done = 0;
     uint8_t *zero = NULL;
     while (done < len && c >= 2) {
-        uint32_t in = (uint32_t)(off % fs->cluster_size), n = fs->cluster_size - in;
-        if (n > len - done) n = (uint32_t)(len - done);
+        uint32_t in = (uint32_t)(off % fs->cluster_size), n = fs->cluster_size - in, start = c;
         if (!src) {
+            if (n > len - done) n = (uint32_t)(len - done);
+            next = 0;
+            if (n < len - done && (fat_get(fs, c, &next) < 0 || !clus_next(fs, next))) next = 0;   /* ৩৬য */
             if (!zero && !(zero = (uint8_t *)kzalloc(fs->cluster_size))) return -ENOMEM;
             if (block_write_bytes(fs->dev, cluster_off(fs, c) + in, zero, n) < 0) { kfree(zero); return -EIO; }
-        } else if (block_write_bytes(fs->dev, cluster_off(fs, c) + in, src + done, n) < 0) {
-            return -EIO;
+        } else {
+            n = chain_run(fs, &c, &idx, n, len - done, &next);
+            if (block_write_bytes(fs->dev, cluster_off(fs, start) + in, src + done, n) < 0) return -EIO;
         }
+        pos_set(fv, 0, idx, c);
         done += n;
         off += n;
-        if (done < len) {
-            if (fat_get(fs, c, &v) < 0 || !clus_next(fs, v)) break;   /* ৩৬য */
-            c = v;
-        }
+        c = next;
+        idx++;
     }
     kfree(zero);
     return done == len ? 0 : -EIO;
@@ -693,6 +764,7 @@ static int fat_truncate(struct vnode *vn, uint64_t size)
     if (size > FAT_MAX_FILE) return -EFBIG;
     if (size < vn->size) {
         uint32_t keep = (uint32_t)((size + fs->cluster_size - 1) / fs->cluster_size);
+        pos_clear(fv);                                   /* ধাপ ৪১ঠ: chain ছোট হচ্ছে */
         if (keep == 0) {
             free_chain(fs, fv->first);
             fv->first = 0;
@@ -1248,6 +1320,7 @@ static void copy_trim(char *dst, const uint8_t *src, size_t n)
 static int fat_mount(const void *arg, struct vnode **root)
 {
     vfs_nobkl_ops(&fat_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_map_ops(&fat_ops, fat_map);           /* ধাপ ৪১ঠ */
     vfs_settimes_ops(&fat_ops, fat_settimes); /* ধাপ ৪১ঝ */
     struct block_device *dev = block_find((const char *)arg);
     struct fat_fs *fs;

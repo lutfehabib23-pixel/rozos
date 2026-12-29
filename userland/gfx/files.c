@@ -44,6 +44,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <pthread.h>                             /* ধাপ ৪১ঠ: কপির কাজ আলাদা থ্রেডে */
 
 #define MAXENT   2048
 #define ROW_H    22
@@ -1026,6 +1027,7 @@ static void mark_only(int i)
 static void count_tree(const char *p, unsigned long long *bytes, int *items)
 {
     struct stat st;
+    if (job.cancel) return;                      /* ধাপ ৪১ঠ: গোনার সময়েও Cancel */
     if (lstat(p, &st) != 0) return;
     (*items)++;
     if (S_ISDIR(st.st_mode)) {
@@ -1248,8 +1250,39 @@ static void job_event(const gfx_event *ev)
     else if (ev->type == GFX_EV_CLOSE) { job.cancel = 1; job_paused = 0; }
 }
 
+/* ---------- ধাপ ৪১ঠ: কাজ আলাদা থ্রেডে, জানালা নিজের থ্রেডে ----------
+ * আগে একই থ্রেড ফাইল লিখত আর জানালা আঁকত — ডিস্ক এক লেখায় আটকালে জানালা, Pause, Cancel সব জমে থাকত।
+ * এখন গোনা/কপি/সরানো/মোছা/শেষের sync কর্মী থ্রেডে; মূল থ্রেড শুধু আঁকে আর বোতাম শোনে। প্রশ্ন (Replace?) আর ভুলের
+ * বার্তা আগের মতোই মূল থ্রেডে, দুই কাজের মাঝে। একসাথে একটাই কর্মী। চেহারা বা নিয়ম কিছু বদলায়নি। */
+static pthread_mutex_t job_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t job_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t job_worker;
+static volatile int job_worker_on, job_worker_done;
+static char job_wcur[256];                       /* কর্মীর চলতি ফাইল; মূল থ্রেড আঁকার আগে job.cur-এ নেয় */
+static int job_wcur_new;
+static int job_rc, job_err;
+static int job_guard = -1;                       /* এই কাজে লেখা প্রথম ফাইল — শেষে fsync: ডিস্ক কিছু হারালে EIO */
+
+static int in_worker(void) { return job_worker_on && pthread_equal(pthread_self(), job_worker); }
+
+static void job_name(const char *name)
+{
+    if (!in_worker()) { snprintf(job.cur, sizeof(job.cur), "%s", name); return; }
+    pthread_mutex_lock(&job_mx);
+    snprintf(job_wcur, sizeof(job_wcur), "%s", name);
+    job_wcur_new = 1;
+    pthread_mutex_unlock(&job_mx);
+}
+
 static void job_draw(int force)
 {
+    if (in_worker()) {                           /* ধাপ ৪১ঠ: কর্মী আঁকে না, শুধু Pause মানে */
+        while (job_paused && !job.cancel) usleep(20000);
+        return;
+    }
+    pthread_mutex_lock(&job_mx);
+    if (job_wcur_new) { snprintf(job.cur, sizeof(job.cur), "%s", job_wcur); job_wcur_new = 0; }
+    pthread_mutex_unlock(&job_mx);
     const struct ui_theme *t = ui_theme_get();
     gfx_surface *s;
     U.s = gfx_screen(); U.w = gfx_width(); U.h = gfx_height();   /* ৩৮ঞ: Fewer/More details-এ জানালার মাপ বদলায় */
@@ -1320,6 +1353,86 @@ static void job_draw(int force)
         job_speed = 0;
     }
 }
+/* fn(a, b) কর্মী থ্রেডে; শেষ না হওয়া পর্যন্ত জানালা সচল। ফল আর errno আগের মতোই ফেরে।
+ * থ্রেড না পেলে (বা কাজের প্যানেল না থাকলে) আগের মতো এখানেই। */
+struct job_call { int (*fn)(const char *, const char *); const char *a, *b; };
+static void *job_thread(void *p)
+{
+    struct job_call *c = (struct job_call *)p;
+    int rc, e;
+    pthread_mutex_lock(&job_mx);                 /* মূল থ্রেড job_worker বসানো পর্যন্ত */
+    pthread_mutex_unlock(&job_mx);
+    errno = 0;
+    rc = c->fn(c->a, c->b);
+    e = errno;
+    pthread_mutex_lock(&job_mx);
+    job_rc = rc;
+    job_err = e;
+    job_worker_done = 1;
+    pthread_cond_signal(&job_cv);
+    pthread_mutex_unlock(&job_mx);
+    return NULL;
+}
+
+static int job_run(int (*fn)(const char *, const char *), const char *a, const char *b)
+{
+    struct job_call c;
+    pthread_attr_t at;
+    int ok, done = 0;
+    if (!job.active || in_worker()) return fn(a, b);
+    c.fn = fn; c.a = a; c.b = b;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 8u << 20);    /* remove_tree গভীর ফোল্ডারে ধাপে ১৬ KiB নেয় — মূল স্ট্যাকের সমান */
+    pthread_mutex_lock(&job_mx);
+    job_worker_done = 0;
+    ok = pthread_create(&job_worker, &at, job_thread, &c) == 0;
+    job_worker_on = ok;
+    pthread_mutex_unlock(&job_mx);
+    pthread_attr_destroy(&at);
+    if (!ok) return fn(a, b);
+    while (!done) {
+        struct timespec ts;
+        gfx_event ev;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 15000000;
+        if (ts.tv_nsec >= 1000000000) { ts.tv_nsec -= 1000000000; ts.tv_sec++; }
+        pthread_mutex_lock(&job_mx);
+        if (!job_worker_done) pthread_cond_timedwait(&job_cv, &job_mx, &ts);
+        done = job_worker_done;
+        pthread_mutex_unlock(&job_mx);
+        if (done) break;
+        while (gfx_poll_event(&ev, 0)) job_event(&ev);
+        job_draw(0);
+    }
+    pthread_join(job_worker, NULL);
+    job_worker_on = 0;
+    errno = job_err;
+    return job_rc;
+}
+
+/* কপি সত্যিই ডিস্কে গেছে কিনা (পেছনে লেখার ভুল পরে আসে, ধাপ ৪১ঠ) — লক্ষ্য ডিস্ক খালি হওয়া পর্যন্ত দাঁড়ায় */
+static int job_flush(const char *a, const char *b)
+{
+    (void)a; (void)b;
+    if (job_guard < 0) { sync(); return 0; }
+    return fsync(job_guard) < 0 ? -1 : 0;
+}
+
+static void job_guard_close(void)
+{
+    if (job_guard >= 0) close(job_guard);
+    job_guard = -1;
+}
+
+static int job_count(const char *p, const char *unused)
+{
+    (void)unused;
+    count_tree(p, &job.total, &job.items);
+    return 0;
+}
+static int remove_tree(const char *p);
+static int job_remove(const char *p, const char *unused) { (void)unused; return remove_tree(p); }
+
 static void job_begin(const char *verb, char *const *list, int n, const char *to)
 {
     int i;
@@ -1339,7 +1452,7 @@ static void job_begin(const char *verb, char *const *list, int n, const char *to
     job_reset_graph();                           /* ধাপ ৩৮ঞ */
     job.start = gfx_ticks_ms();
     job_draw(1);
-    for (i = 0; i < n; i++) count_tree(list[i], &job.total, &job.items);
+    for (i = 0; i < n; i++) job_run(job_count, list[i], NULL);   /* ধাপ ৪১ঠ */
     job.start = gfx_ticks_ms();
     job_draw(1);
 }
@@ -1347,6 +1460,7 @@ static void job_begin(const char *verb, char *const *list, int n, const char *to
 static void job_end(void)
 {
     job.active = 0;
+    job_guard_close();                           /* ধাপ ৪১ঠ */
     ui_redraw(&U);
 }
 
@@ -1395,7 +1509,7 @@ static void copy_progress(const char *name, unsigned long long done, unsigned lo
     char t[300];
     long now = gfx_ticks_ms();
     if (job.active) {                            /* ধাপ ২৭ক-৩: বড় প্যানেল */
-        snprintf(job.cur, sizeof(job.cur), "%s", name);
+        job_name(name);
         job_draw(0);
         return;
     }
@@ -1423,6 +1537,7 @@ static int copy_file(const char *src, const char *dst)
     if (fstat(in, &st) != 0) { st.st_mode = 0644; st.st_size = 0; }
     out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, (st.st_mode & 0777) | 0200);
     if (out < 0) { close(in); return -1; }
+    if (job_guard < 0) job_guard = dup(out);         /* ধাপ ৪১ঠ: শেষে job_flush() এটা দিয়ে ভুল দেখে */
     copy_progress(base, 0, (unsigned long long)st.st_size);
     while ((n = read(in, buf, bsz)) > 0) {
         if (job.cancel) { errno = ECANCELED; n = -1; break; }   /* ধাপ ২৭ক-৩ */
@@ -1494,7 +1609,15 @@ static int move_path(const char *a, const char *b)
 {
     if (rename(a, b) == 0) return 0;
     if (errno != EXDEV && errno != ENOSYS) return -1;
-    if (copy_tree(a, b) != 0) return -1;
+    {
+        /* ধাপ ৪১ঠ: উৎস মোছার আগে কপি ডিস্কে পৌঁছানো নিশ্চিত (mv-এর মতো) — নইলে মাঝপথে খোলা পেনড্রাইভে দুটোই যেত */
+        int rc = copy_tree(a, b), e;
+        if (rc == 0) rc = job_flush(NULL, NULL);
+        e = errno;
+        if (!job.active) job_guard_close();
+        errno = e;
+        if (rc != 0) return -1;
+    }
     return remove_tree(a);
 }
 
@@ -1775,7 +1898,7 @@ static int permanent_delete(void)
     for (i = 0; i < n; i++) {
         const char *b = strrchr(v[i], '/');
         snprintf(job.cur, sizeof(job.cur), "%s", b ? b + 1 : v[i]);
-        if (remove_tree(v[i]) != 0) {
+        if (job_run(job_remove, v[i], NULL) != 0) {   /* ধাপ ৪১ঠ */
             if (job.cancel) break;
             if (errno == EPERM) snprintf(m, sizeof(m), "Cannot delete everything:\nthere is a locked folder inside.\nUnlock it first.");
             else snprintf(m, sizeof(m), "Cannot delete %s:\n%s", b ? b + 1 : v[i], strerror(errno));
@@ -1913,6 +2036,7 @@ static void do_paste(void)
     t0 = gfx_ticks_ms();
     job_begin(clip_cut ? "Moving" : "Copying", clipv, nclip, cwd);
     for (i = 0; i < nclip && !stop; i++) {
+        if (job.cancel) break;                   /* ধাপ ৪১ঠ: গোনার সময় Cancel */
         b = strrchr(clipv[i], '/');
         snprintf(name, sizeof(name), "%s", b ? b + 1 : clipv[i]);
         join(dst, sizeof(dst), cwd, name);
@@ -1934,11 +2058,11 @@ static void do_paste(void)
             job_draw(1);
             if (r == UI_CANCEL) break;
             if (r != UI_YES) { skipped++; continue; }
-            remove_tree(dst);
+            job_run(job_remove, dst, NULL);
         }
         snprintf(job.cur, sizeof(job.cur), "%s", name);
-        if (clip_cut) rc = move_path(clipv[i], dst);
-        else rc = copy_tree(clipv[i], dst);
+        if (clip_cut) rc = job_run(move_path, clipv[i], dst);   /* ধাপ ৪১ঠ */
+        else rc = job_run(copy_tree, clipv[i], dst);
         if (rc != 0) {
             if (job.cancel) break;
             snprintf(m, sizeof(m), "%s failed: %s\n%s%s", clip_cut ? "Moving" : "Copying", name, strerror(errno),
@@ -1953,7 +2077,12 @@ static void do_paste(void)
     if (!strncmp(cwd, "/mnt/", 5)) {             /* ধাপ ২৭ক-৩: পেনড্রাইভে সত্যিই লেখা শেষ হোক */
         snprintf(job.cur, sizeof(job.cur), "writing the last data to the drive...");
         job_draw(1);
-        sync();
+        /* ধাপ ৪১ঠ: শেষের লেখাতেও জানালা সচল; ড্রাইভ ডেটা হারালে তা বলা (আগে "Copied" বলত) */
+        if (job_run(job_flush, NULL, NULL) != 0 && !job.cancel && !stop) {
+            snprintf(m, sizeof(m), "%s failed: %s\n\nThe drive did not accept the data (see `dmesg`).", clip_cut ? "Moving" : "Copying", strerror(errno));
+            ui_msgbox("Paste", m, UI_MB_OK | UI_MB_ERROR);
+            stop = 1;
+        }
     }
     job_end();
     {

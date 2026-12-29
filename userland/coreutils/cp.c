@@ -9,7 +9,7 @@
 
 static int copy_file(const char *src, const char *dst)
 {
-    char buf[16384];
+    static char buf[256 * 1024];                 /* ধাপ ৪১ঠ: ১৬ KiB ছিল — কম, বড় লেখা (static: স্ট্যাকে নয়) */
     ssize_t n;
     int in, out, r = 0;
     struct stat st;
@@ -42,7 +42,7 @@ static int copy_file(const char *src, const char *dst)
     }
     if (n < 0) { fprintf(stderr, "cp: %s: %s\n", src, strerror(errno)); r = 1; }
     close(in);
-    close(out);
+    if (close(out) < 0 && !r) { fprintf(stderr, "cp: %s: %s\n", dst, strerror(errno)); r = 1; }   /* ধাপ ৪১ঠ */
     return r;
 }
 

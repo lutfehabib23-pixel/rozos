@@ -19,6 +19,15 @@
  * নয় (পুরোনোটাই বদলায়)। খালি RAM ১/১৬-এর নিচে নামলে bflush পুরোনো পরিষ্কার অংশের পেজ
  * ফেরত দেয় (প্রোগ্রামের জন্য)। (৩) LRU এখন তালিকা — আগে প্রতিটা miss-এ পুরো cache ঘোরা হতো। */
 
+/* ধাপ ৪১ঠ: ডিস্কের কমান্ড চলার সময় block_lock ধরা থাকে না, তাই এক ডিস্ক ধীর হলে অন্য ডিস্ক বা cache-এ থাকা ফাইল
+ * থামে না।
+ *   লেখা: বড় লেখাও cache-এ "dirty" হয়; তিনটা bflush থ্রেড (একেকটা একেক ডিস্কে) ঠিকানার ক্রমে 256 KiB করে লেখে।
+ *     যে chunk ডিস্কে যাচ্ছে তার wb = 1: cache থেকে সরানো যায় না, আর সেটা শেষ না হলে আবার পাঠানো যায় না (প্রতি
+ *     ডিস্কে একবারে একটাই লেখা — flushing)। মাঝে আবার লেখা হলে আবার dirty হয়, পরে আবার যায়।
+ *   সীমা: একটা ডিস্কে প্রায় ১ সেকেন্ডের লেখা (4-64 MiB, মাপা গতি থেকে) জমলে লেখক block_throttle-এ থামে।
+ *   পড়া (fill): না-থাকা chunk lock ছেড়ে নিজের বাফারে পড়া, পরে cache-এ বসানো। মাঝে ওই এলাকায় কেউ লিখলে (wseq
+ *     বদলালে) পড়াটা ফেলে দেওয়া হয় — পুরোনো ডেটা কখনো বসে না। */
+
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/block.h>
@@ -31,6 +40,7 @@
 #include <rozos/timer.h>
 #include <rozos/printf.h>
 #include <rozos/vfs.h>
+#include <rozos/spinlock.h>
 
 #define CHUNK_SIZE     4096ULL
 #define CACHE_ENTRIES  4096          /* ধাপ ২৫খ: 16 MiB (আগে 256 = 1 MiB); পেজ লাগলে তবেই নেওয়া
@@ -41,7 +51,13 @@
 #define RECLAIM_BATCH  4096          /* ধাপ ৩৬ণ: bflush একবারে কতটা পেজ ফেরত দেয় (16 MiB) */
 #define BIG_WRITE      (256 * 1024)  /* ধাপ ২৫ক: একটানা লেখার এক কমান্ডে সর্বোচ্চ */
 #define HASH_SIZE      1024          /* ধাপ ২৫খ: (dev, chunk) → এন্ট্রি দ্রুত খোঁজা */
-#define DIRTY_MAX      2048          /* ধাপ ২৫খ: 8 MiB dirty জমলে লেখক নিজেই লিখে ফেলে */
+#define DIRTY_LO       1024          /* ধাপ ৪১ঠ: এক ডিস্কে জমার সীমা কমপক্ষে 4 MiB ... */
+#define DIRTY_HI       16384         /*          ... সর্বোচ্চ 64 MiB (মাঝে: ১ সেকেন্ডের লেখা) */
+#define DIRTY_BG       256           /* ধাপ ৪১ঠ: 1 MiB জমলেই bflush পেছনে লেখা শুরু করে */
+#define SWEEP_MS       2000          /* ধাপ ৪১ঠ: এতক্ষণ পরে আবার শুরুর ঠিকানা থেকে (bitmap ইত্যাদি বারবার নয়) */
+#define NFLUSHERS      3
+#define NFBUFS         8             /* ধাপ ৪১ঠ: lock ছাড়া পড়া/লেখার 256 KiB বাফার (লাগলে তবেই নেওয়া) */
+#define WSEQ_N         1024
 #define FLUSH_AGE_MS   2000          /* ধাপ ২৫খ: এর বেশি পুরোনো dirty থাকলে bflush লেখে */
 #define FLUSH_RUN      (BIG_WRITE / CHUNK_SIZE)
 
@@ -52,6 +68,7 @@ struct cache_entry {
     uint8_t *data;                   /* NULL = এখনো পেজ নেওয়া হয়নি */
     int valid;
     int dirty;                       /* ধাপ ২৫খ: ডিস্কে এখনো লেখা হয়নি */
+    int wb;                          /* ধাপ ৪১ঠ: এই মুহূর্তে ডিস্কে লেখা হচ্ছে — সরানো যাবে না */
     uint64_t dirty_ms;               /* কখন থেকে dirty */
     uint8_t fails;                   /* ধাপ ২৭ক-৩: লেখা কতবার ব্যর্থ (৩ হলে তবেই বাদ) */
     uint32_t hnext;                  /* hash-এর পরের এন্ট্রি (index + 1; 0 = শেষ) */
@@ -88,18 +105,29 @@ static struct block_wb_stats wb;       /* kmon usbstat/disks */
 static volatile uint32_t wb_errseq;
 uint32_t block_err_seq(void) { return wb_errseq; }
 static struct kmutex block_lock = KMUTEX_INIT("block");   /* ধাপ ৬; ২৫খ-এ ওপরে আনা */
+/* ধাপ ৪১ঠ */
+static uint32_t wb_total;                   /* সব ডিস্ক মিলে wb chunk */
+static volatile uint64_t flush_wq, wb_wq;   /* bflush-কে জাগানো; একটা লেখা শেষ হওয়ার খবর */
+static uint8_t *fbuf[NFBUFS];
+static uint8_t fbuf_used[NFBUFS];
+static uint32_t wseq[WSEQ_N], direct_seq;   /* এলাকা (64 chunk) ধরে লেখার গণনা (fill) */
+uint32_t block_dev_err_seq(struct block_device *dev)
+{
+    while (dev && dev->parent) dev = dev->parent;
+    return dev ? dev->lost_seq : wb_errseq;
+}
 struct thread *block_lock_owner(void) { return block_lock.owner; }   /* ধাপ ২৭ক-৪: hangwatch */
 
 /* ধাপ ২০গ: ডিস্কে আসলে কত বাইট পড়া/লেখা হলো (Settings > Performance-এ প্রতি সেকেন্ডের গতি) */
 static volatile uint64_t io_read_bytes, io_write_bytes;
 static int phys_read(struct block_device *dev, uint64_t lba, uint32_t n, void *buf)
 {
-    io_read_bytes += (uint64_t)n * dev->sector_size;
+    atomic_fetch_add64(&io_read_bytes, (uint64_t)n * dev->sector_size);     /* ৪১ঠ: lock ছাড়াও */
     return dev->ops->read(dev, lba, n, buf);
 }
 static int phys_write(struct block_device *dev, uint64_t lba, uint32_t n, const void *buf)
 {
-    io_write_bytes += (uint64_t)n * dev->sector_size;
+    atomic_fetch_add64(&io_write_bytes, (uint64_t)n * dev->sector_size);
     return dev->ops->write(dev, lba, n, buf);
 }
 void block_ra_get_stats(struct block_ra_stats *out)   /* ধাপ ৩৬ণ: kmon/Settings */
@@ -116,7 +144,7 @@ void block_io_stats(uint64_t *read_bytes, uint64_t *write_bytes, uint64_t *cache
     *read_bytes = io_read_bytes;
     *write_bytes = io_write_bytes;
     *cache_bytes = (uint64_t)used * CHUNK_SIZE;
-    *dirty_bytes = (uint64_t)dirty_count * CHUNK_SIZE;
+    *dirty_bytes = (uint64_t)(dirty_count + wb_total) * CHUNK_SIZE;
 }
 
 /* ---------- নিবন্ধন ---------- */
@@ -147,6 +175,7 @@ static int64_t dev_file_write(void *ctx, uint64_t off, const void *buf, size_t l
     if (len > size - off) {
         len = (size_t)(size - off);
     }
+    block_throttle(d, len);                      /* ধাপ ৪১ঠ: dd ইত্যাদিও সীমার মধ্যে */
     err = block_write_bytes(d, off, buf, len);
     return err < 0 ? err : (int64_t)len;
 }
@@ -250,6 +279,12 @@ int block_release(struct block_device *disk)
         if (s == disk) return -EBUSY;
     }
     kmutex_lock(&block_lock);
+    for (k = 0; disk->flushing || disk->fl_busy || disk->io_busy; k++) {   /* ধাপ ৪১ঠ: চলতি কমান্ড শেষ হোক */
+        kmutex_unlock(&block_lock);
+        if (k >= 200 || !sched_can_sleep()) return -EBUSY;
+        sched_sleep_ms(10);
+        kmutex_lock(&block_lock);
+    }
     for (i = 0; i < cache_n; i++) {
         if (cache[i].valid && cache[i].dev == disk) {
             cache_drop(&cache[i]);
@@ -344,12 +379,14 @@ static void set_dirty_flag(struct cache_entry *e, int on)
         dirty_tail = idx_of(e);
         e->dirty = 1;
         dirty_count++;
+        e->dev->dirty_n++;                       /* ধাপ ৪১ঠ */
     } else {
         if (e->dprev) cache[e->dprev - 1].dnext = e->dnext; else dirty_head = e->dnext;
         if (e->dnext) cache[e->dnext - 1].dprev = e->dprev; else dirty_tail = e->dprev;
         e->dprev = e->dnext = 0;
         e->dirty = 0;
         dirty_count--;
+        e->dev->dirty_n--;
     }
 }
 
@@ -421,7 +458,7 @@ static struct cache_entry *cache_lookup(struct block_device *dev, uint64_t chunk
     return e;
 }
 
-static int flush_locked(struct block_device *only);
+static int flush_locked(void);
 
 /* ধাপ ২৫খ: বদলানোর এন্ট্রি — আগে পেজসহ খালি এন্ট্রি, তারপর নতুন পেজ, শেষে সবচেয়ে
  * পুরোনো "পরিষ্কার" এন্ট্রি। dirty এন্ট্রি কখনো সরাসরি নয় — সব dirty হলে আগে লিখে ফেলা।
@@ -472,12 +509,12 @@ static struct cache_entry *cache_victim(void)
             }
         }
         for (i = lru_head; i; i = cache[i - 1].lnext) {   /* সবচেয়ে পুরোনো পরিষ্কার */
-            if (!cache[i - 1].dirty) {
+            if (!cache[i - 1].dirty && !cache[i - 1].wb) {
                 cache_drop(&cache[i - 1]);
                 return pop_free_page();
             }
         }
-        if (flush_locked(NULL) < 0 && pass) {
+        if (flush_locked() < 0 && pass) {
             break;
         }
     }
@@ -541,7 +578,7 @@ static void cache_reclaim(void)
     for (i = lru_head; i && freed < batch; i = next) {
         struct cache_entry *e = &cache[i - 1];
         next = e->lnext;
-        if (e->dirty) continue;
+        if (e->dirty || e->wb) continue;
         cache_drop(e);
         e = pop_free_page();
         pmm_free_page(e->phys);
@@ -700,6 +737,115 @@ static int read_ahead(struct block_device *dev, uint64_t c, uint64_t need, struc
     return 0;
 }
 
+/* ---------- ধাপ ৪১ঠ: lock ছাড়া পড়া ---------- */
+
+/* 256 KiB বাফার (block_lock হাতে); না পেলে NULL — ডাকা জায়গা আগের পথে চলে। লেখার জন্য দুটো সংরক্ষিত */
+static uint8_t *fbuf_get(int for_read)
+{
+    int i, used = 0;
+    for (i = 0; i < NFBUFS; i++) used += fbuf_used[i];
+    if (for_read && used >= NFBUFS - 2) return NULL;
+    for (i = 0; i < NFBUFS; i++) {
+        if (fbuf_used[i]) continue;
+        if (!fbuf[i] && !(fbuf[i] = (uint8_t *)kmalloc(BIG_WRITE))) return NULL;
+        fbuf_used[i] = 1;
+        return fbuf[i];
+    }
+    return NULL;
+}
+
+static void fbuf_put(const uint8_t *b)
+{
+    int i;
+    for (i = 0; b && i < NFBUFS; i++) if (fbuf[i] == b) fbuf_used[i] = 0;
+}
+
+static uint32_t *wseq_of(struct block_device *dev, uint64_t chunk)
+{
+    uint64_t h = ((uint64_t)(uintptr_t)dev >> 4) ^ ((chunk >> 6) * 0x9E3779B97F4A7C15ULL);
+    return &wseq[(h >> 32) % WSEQ_N];
+}
+
+/* chunk c cache-এ নেই: সেটা আর পরের না-থাকা chunk-গুলো block_lock ছেড়ে পড়া। ahead = টানা পড়া চেনা (read_ahead-এর
+ * নিয়ম)। ফেরত 0 = পড়া হয়েছে (cache আবার দেখতে হবে — মাঝে লেখা হলে নাও থাকতে পারে), <0 = এভাবে হলো না */
+static int fill(struct block_device *dev, uint64_t c, uint64_t need, int ahead)
+{
+    uint32_t per = (uint32_t)(CHUNK_SIZE / dev->sector_size), s0, s1, sd;
+    uint64_t want = need, r = 1, lba, l2, i;
+    uint8_t *b;
+    int err;
+    if (!sched_can_sleep() || block_lock.depth != 1 || chunk_sectors(dev, c, &lba) != per) return -EAGAIN;
+    if (!(b = fbuf_get(1))) return -EAGAIN;
+    if (ahead) {
+        if (c == dev->ra_next) dev->ra_win = !dev->ra_win ? RA_START : dev->ra_win * 2 > RA_MAX ? RA_MAX : dev->ra_win * 2;
+        else dev->ra_win = 0;
+        if (want < dev->ra_win) want = dev->ra_win;
+    }
+    if (want > RA_MAX) want = RA_MAX;
+    while (r < want && chunk_sectors(dev, c + r, &l2) == per && !cache_find(dev, c + r)) r++;
+    s0 = *wseq_of(dev, c);
+    s1 = *wseq_of(dev, c + r - 1);
+    sd = direct_seq;
+    dev->io_busy++;
+    dev->cache_misses++;
+    dev->reads++;
+    kmutex_unlock(&block_lock);
+    err = phys_read(dev, lba, (uint32_t)(r * per), b);
+    kmutex_lock(&block_lock);
+    dev->io_busy--;
+    if (err >= 0 && !dev->offline) {
+        if (r > 1) {
+            ra.commands++;
+            ra.chunks += r;
+        }
+        for (i = r; i-- > 0; ) {                 /* উল্টো ক্রমে: প্রথমটা LRU-র শেষে (এখনই লাগবে) */
+            struct cache_entry *e;
+            uint32_t *q = wseq_of(dev, c + i);
+            if (cache_find(dev, c + i) || sd != direct_seq ||
+                *q != (q == wseq_of(dev, c) ? s0 : s1)) continue;   /* মাঝে লেখা হয়েছে — এই পড়া পুরোনো */
+            e = cache_victim();
+            if (!e) break;
+            memcpy(e->data, b + i * CHUNK_SIZE, CHUNK_SIZE);
+            cache_set(e, dev, c + i);
+        }
+    }
+    fbuf_put(b);
+    return err < 0 ? err : 0;
+}
+
+int block_range_cached(struct block_device *dev, uint64_t offset, size_t len)
+{
+    uint64_t c, last;
+    int ok = 1;
+    if (!len) return 1;
+    kmutex_lock(&block_lock);
+    if (to_disk(&dev, &offset, len, 0) == 0) {
+        last = (offset + len - 1) / CHUNK_SIZE;
+        for (c = offset / CHUNK_SIZE; ok && c <= last; c++) ok = cache_find(dev, c) != NULL;
+    }
+    kmutex_unlock(&block_lock);
+    return ok;
+}
+
+void block_prefetch(struct block_device *dev, uint64_t offset, size_t len)
+{
+    uint64_t c, last;
+    if (!len) return;
+    kmutex_lock(&block_lock);
+    if (to_disk(&dev, &offset, len, 0) == 0) {
+        last = (offset + len - 1) / CHUNK_SIZE;
+        for (c = offset / CHUNK_SIZE; c <= last && !dev->offline; c++) {
+            if (!cache_find(dev, c)) {
+                if (fill(dev, c, last - c + 1, 1) < 0) break;
+                dev->ra_next = c + 1;
+            } else if (c == dev->ra_next) {
+                dev->ra_next = c + 1;
+            }
+        }
+    }
+    kmutex_unlock_yield(&block_lock);
+}
+
 static int do_block_read_bytes(struct block_device *dev, uint64_t offset, void *buf, size_t len)
 {
     uint8_t *out = (uint8_t *)buf;
@@ -719,7 +865,11 @@ static int do_block_read_bytes(struct block_device *dev, uint64_t offset, void *
             n = len;
         }
         e = cache_lookup(dev, chunk);              /* ধাপ ৩৬ণ */
-        if (e) {
+        if (!e && fill(dev, chunk, (offset + len - 1) / CHUNK_SIZE - chunk + 1, 1) == 0 &&
+            (e = cache_lookup(dev, chunk)) != NULL) {
+            dev->ra_next = chunk + 1;              /* ধাপ ৪১ঠ: lock ছেড়ে পড়া হয়েছে */
+            err = 0;
+        } else if (e) {
             dev->cache_hits++;
             err = 0;
             if (chunk == dev->ra_next) {
@@ -740,6 +890,45 @@ static int do_block_read_bytes(struct block_device *dev, uint64_t offset, void *
     }
     return 0;
 }
+
+/* ধাপ ৪১ঠ: এক ডিস্কে কতটা জমতে দেওয়া — মাপা গতিতে প্রায় ১ সেকেন্ডের লেখা */
+static uint32_t dirty_limit(const struct block_device *dev)
+{
+    uint32_t n = dev->wb_rate / (uint32_t)(CHUNK_SIZE / 1024);
+    if (n < DIRTY_LO) n = DIRTY_LO;
+    if (n > DIRTY_HI) n = DIRTY_HI;
+    if (n > cache_n / 4) n = (uint32_t)(cache_n / 4);
+    return n;
+}
+
+/* ছোট লেখা (log, settings) বড় কপির পেছনে দাঁড়ায় না — তাদের সীমা দেড় গুণ */
+int block_must_wait(struct block_device *dev, size_t len)
+{
+    uint32_t lim;
+    while (dev && dev->parent) dev = dev->parent;
+    if (!dev || !flusher || dev->offline) return 0;
+    lim = dirty_limit(dev);
+    if (len <= 16384) lim += lim / 2;
+    return dev->dirty_n + dev->wb_n > lim;
+}
+
+void block_throttle(struct block_device *dev, size_t len)
+{
+    uint64_t end = timer_uptime_ms() + 10000;    /* ডিস্ক একেবারে আটকে গেলেও চিরকাল নয় */
+    uint32_t lost;
+    while (dev && dev->parent) dev = dev->parent;
+    if (!dev || !sched_can_sleep()) return;
+    lost = dev->lost_seq;
+    for (;;) {
+        uint64_t seen = wb_wq;                   /* দেখার আগে — সংকেত হারায় না */
+        cpu_mfence();
+        if (!block_must_wait(dev, len) || dev->lost_seq != lost || timer_uptime_ms() > end) return;
+        if (!dev->fl_busy) sched_wq_wake(&flush_wq);
+        sched_wq_wait(&wb_wq, seen, 100);
+    }
+}
+
+static int flush_step(struct block_device *only, uint64_t cutoff, int force);
 
 static int do_block_write_bytes(struct block_device *dev, uint64_t offset, const void *buf, size_t len)
 {
@@ -764,7 +953,8 @@ static int do_block_write_bytes(struct block_device *dev, uint64_t offset, const
         /* ধাপ ২৫ক: chunk-এর শুরু থেকে অন্তত দুটো পুরো chunk — এক কমান্ডে (BIG_WRITE পর্যন্ত)।
          * আগে প্রতি ৪ KiB আলাদা USB কমান্ড ছিল। লেখা এখনো সাথে সাথে ডিস্কে (write-through);
          * cache-এ যে chunk-গুলো আছে সেগুলোও একই ডেটায় হালনাগাদ, যাতে পড়ায় পুরোনো না আসে। */
-        if (in == 0 && len >= 2 * CHUNK_SIZE &&
+        /* ধাপ ৪১ঠ: এখন শুধু bflush চালুর আগে (বুট); পরে বড় লেখাও নিচে cache-এ জমে */
+        if (!flusher && in == 0 && len >= 2 * CHUNK_SIZE &&
             chunk_sectors(dev, chunk, &first_lba) * ss == CHUNK_SIZE) {
             size_t big = len - len % CHUNK_SIZE, i;
             uint64_t last;
@@ -772,6 +962,7 @@ static int do_block_write_bytes(struct block_device *dev, uint64_t offset, const
                 big = BIG_WRITE;
             }
             last = chunk + big / CHUNK_SIZE - 1;
+            for (i = 0; chunk + i <= last; i++) (*wseq_of(dev, chunk + i))++;   /* ধাপ ৪১ঠ */
             /* ধাপ ২৫খ: পুরো cache না ঘুরে hash দিয়ে শুধু এই chunk-গুলো */
             for (i = 0; chunk + i <= last; i++) {
                 struct cache_entry *c = cache_find(dev, chunk + i);
@@ -805,6 +996,8 @@ static int do_block_write_bytes(struct block_device *dev, uint64_t offset, const
             n = len;
         }
         /* chunk cache-এ এনে (আংশিক লেখার জন্য বাকি অংশ লাগে) তাতে বদল */
+        if ((in || n < CHUNK_SIZE) && !cache_find(dev, chunk)) fill(dev, chunk, 1, 0);   /* ধাপ ৪১ঠ: lock ছেড়ে */
+        (*wseq_of(dev, chunk))++;
         err = load_chunk_for_write(dev, chunk, in == 0 && n == CHUNK_SIZE, &e);   /* ধাপ ২৪গ */
         if (err < 0) {
             return err;
@@ -835,9 +1028,12 @@ static int do_block_write_bytes(struct block_device *dev, uint64_t offset, const
         offset += n;
         len -= n;
     }
-    if (dirty_count >= DIRTY_MAX) {
-        wb.forced++;                                 /* ধাপ ২৫খ: অনেক জমেছে — লেখক নিজেই লেখে */
-        flush_locked(NULL);
+    if (flusher && dev->dirty_n >= DIRTY_BG && !dev->fl_busy) sched_wq_wake(&flush_wq);   /* ধাপ ৪১ঠ */
+    /* ধাপ ২৫খ: অনেক জমেছে — লেখক নিজেই লেখে। ৪১ঠ: সাধারণ ফাইলে এখানে আসার আগেই block_throttle থামায়; এটা যারা সেখানে
+     * যায় না (কার্নেলের ভেতরের লেখা) তাদের জন্য, আর শুধু সীমার নিচে নামা পর্যন্ত */
+    while (dev->dirty_n > 2 * dirty_limit(dev) || dirty_count + wb_total > cache_n - cache_n / 4) {
+        wb.forced++;
+        if (flush_step(dev->dirty_n ? dev : NULL, UINT64_MAX, 0) == 0) break;
     }
     return 0;
 }
@@ -852,104 +1048,128 @@ static void drop_offline(struct block_device *dev)
     for (i = dirty_head; i; i = nx) {            /* ধাপ ৪১ঝ: শুধু dirty তালিকা */
         nx = cache[i - 1].dnext;                 /* cache_drop তালিকা থেকে সরায় */
         if (cache[i - 1].valid && cache[i - 1].dev == dev) {
-            cache_drop(&cache[i - 1]);
+            if (cache[i - 1].wb) set_dirty_flag(&cache[i - 1], 0);   /* ধাপ ৪১ঠ: কমান্ড চলছে — শেষে ছাড়া যাবে */
+            else cache_drop(&cache[i - 1]);
             n++;
         }
     }
     if (n) {
         wb.lost_chunks += n;
         wb_errseq++;                                 /* ধাপ ৪১জ */
+        dev->lost_seq++;                             /* ধাপ ৪১ঠ */
         kprintf("[block] /dev/%s was removed: %llu KiB not yet written were lost\n", dev->name,
                 (unsigned long long)(n * CHUNK_SIZE / 1024));
     }
 }
 
-/* ঠিকানার ক্রমে সবচেয়ে আগের dirty chunk থেকে শুরু করে পাশাপাশি যতগুলো dirty আছে
- * (FLUSH_RUN পর্যন্ত) এক কমান্ডে লেখা। ফেরত: 1 = লেখা হলো, 0 = আর কিছু নেই, <0 = ত্রুটি।
- * only = NULL হলে সব ডিস্ক, নইলে শুধু সেই ডিস্ক (partition নয়, আসল ডিস্ক)। */
-static int flush_one_run(struct block_device *only)
+/* ধাপ ৪১ঠ: dev-এর পরের যে dirty chunk লেখা হবে — শেষ লেখার পর থেকে ঠিকানার ক্রমে (elevator); শেষে পৌঁছালে বা SWEEP_MS
+ * পেরোলে আবার সবচেয়ে ছোট ঠিকানা। cutoff-এর পরে dirty হওয়াগুলো বাদ (sync যেন চলতি লেখকের পেছনে না ছোটে)।
+ * force (sync/fsync): আগে ব্যর্থ হওয়াও এখনই আবার — বাদ দিলে ডিস্কে না গিয়েও fsync "সফল" বলত */
+static struct cache_entry *pick_dirty(struct block_device *dev, uint64_t cutoff, int force)
 {
-    struct cache_entry *first = NULL;
-    struct block_device *dev;
-    uint64_t lba;
-    uint32_t ss, n, run = 1;
-    size_t i;
-    int err;
-    uint64_t now_ms = timer_uptime_ms();
-
-    for (i = dirty_head; i; i = cache[i - 1].dnext) {   /* ধাপ ৪১ঝ: শুধু dirty তালিকা */
-        struct cache_entry *e = &cache[i - 1];
-        if (!e->valid || !e->dirty || (only && e->dev != only)) {
-            continue;
-        }
+    struct cache_entry *low = NULL, *next = NULL, *e;
+    uint64_t now = timer_uptime_ms();
+    uint32_t i;
+    int wrap = now - dev->wb_sweep_ms >= SWEEP_MS;
+    if (!dev->dirty_n) return NULL;
+    if (!wrap && (e = cache_find(dev, dev->wb_pos)) != NULL && e->dirty && !e->wb && !e->fails && e->dirty_ms <= cutoff) {
+        return e;                                    /* টানা লেখা — তালিকা ঘোরা লাগে না */
+    }
+    for (i = dirty_head; i; i = e->dnext) {          /* ধাপ ৪১ঝ: শুধু dirty তালিকা */
+        e = &cache[i - 1];
+        if (e->dev != dev || e->wb || e->dirty_ms > cutoff) continue;
         /* ধাপ ২৭ক-৪: আগে ব্যর্থ লেখা ২ সেকেন্ড পরে তবেই আবার — আগে সাথে সাথে পরপর তিনবার
          * চেষ্টা হতো (প্রতিটায় USB-র নিজের অপেক্ষা), তাতে সিস্টেম অনেকক্ষণ আটকে থাকত */
-        if (e->fails && now_ms - e->dirty_ms < 2000) {
-            continue;
-        }
-        if (!first || (uintptr_t)e->dev < (uintptr_t)first->dev ||
-            (e->dev == first->dev && e->chunk < first->chunk)) {
-            first = e;
-        }
+        if (e->fails && !force && now - e->dirty_ms < 2000) continue;
+        if (!low || e->chunk < low->chunk) low = e;
+        if (e->chunk >= dev->wb_pos && (!next || e->chunk < next->chunk)) next = e;
     }
-    if (!first) {
-        return 0;
-    }
-    dev = first->dev;
+    if (next && !wrap) return next;
+    dev->wb_sweep_ms = now;
+    return low;
+}
+
+/* dev-এর এক কমান্ড (পাশাপাশি FLUSH_RUN পর্যন্ত chunk) লেখা। dev->flushing ডাকা জায়গা দেখে। unlocked = 1 হলে ডিস্কের
+ * কাজের সময় block_lock ছাড়া। ফেরত: 1 = লেখা হলো, 0 = আর কিছু নেই, <0 = ত্রুটি */
+static int flush_one_run(struct block_device *dev, uint64_t cutoff, int force, int unlocked)
+{
+    struct cache_entry *first = pick_dirty(dev, cutoff, force), *e;
+    uint64_t lba, l2, chunk, t0;
+    uint32_t ss = dev->sector_size, n, run = 1, lost = 0, i;
+    uint8_t *b = NULL, *own = NULL;
+    int err;
+
+    if (!first) return 0;
     if (dev->offline) {
         drop_offline(dev);
         return 1;
     }
-    ss = dev->sector_size;
-    n = chunk_sectors(dev, first->chunk, &lba);
-    if (n * ss == CHUNK_SIZE && !flush_buf) {
-        flush_buf = (uint8_t *)kmalloc(BIG_WRITE);   /* না পেলে এক chunk করে */
-    }
-    if (n * ss == CHUNK_SIZE && flush_buf && !first->fails) {   /* ২৭ক-৩: আগে ব্যর্থ হলে একা */
-        uint64_t l2;
-        while (run < FLUSH_RUN) {
-            struct cache_entry *e = cache_find(dev, first->chunk + run);
-            if (!e || !e->dirty || e->fails || chunk_sectors(dev, first->chunk + run, &l2) * ss != CHUNK_SIZE) {
-                break;
-            }
+    chunk = first->chunk;
+    n = chunk_sectors(dev, chunk, &lba);
+    if (n * ss == CHUNK_SIZE && !first->fails) {     /* ২৭ক-৩: আগে ব্যর্থ হলে একা */
+        if (unlocked) b = own = fbuf_get(0);
+        else {
+            if (!flush_buf) flush_buf = (uint8_t *)kmalloc(BIG_WRITE);   /* না পেলে এক chunk করে */
+            b = flush_buf;
+        }
+        while (b && run < FLUSH_RUN) {
+            e = cache_find(dev, chunk + run);
+            if (!e || !e->dirty || e->wb || e->fails || chunk_sectors(dev, chunk + run, &l2) * ss != CHUNK_SIZE) break;
             run++;
         }
     }
-    if (run == 1) {
-        err = phys_write(dev, lba, n, first->data);
-    } else {
-        for (i = 0; i < run; i++) {
-            memcpy(flush_buf + i * CHUNK_SIZE, cache_find(dev, first->chunk + i)->data, CHUNK_SIZE);
-        }
-        err = phys_write(dev, lba, (uint32_t)(run * (CHUNK_SIZE / ss)), flush_buf);
+    for (i = 0; i < run; i++) {
+        e = i ? cache_find(dev, chunk + i) : first;
+        if (b) memcpy(b + i * CHUNK_SIZE, e->data, CHUNK_SIZE);
+        set_dirty_flag(e, 0);                        /* ধাপ ৪১ঠ: এর পরের লেখা আবার dirty করবে */
+        e->wb = 1;
+        dev->wb_n++;
+        wb_total++;
     }
+    dev->wb_pos = chunk + run;
+    if (unlocked) kmutex_unlock(&block_lock);
+    t0 = timer_uptime_ns();
+    err = phys_write(dev, lba, run == 1 ? n : (uint32_t)(run * (CHUNK_SIZE / ss)), b ? b : first->data);
+    t0 = timer_uptime_ns() - t0;
+    if (unlocked) kmutex_lock(&block_lock);
+    fbuf_put(own);
     dev->writes++;
     wb.commands++;
     wb.chunks += run;
+    if (err >= 0 && run >= 16 && t0) {               /* গতির চলমান গড় (dirty_limit) */
+        uint64_t rate = (uint64_t)run * (CHUNK_SIZE / 1024) * 1000000000ULL / t0;
+        if (rate > 0x3FFFFFFF) rate = 0x3FFFFFFF;
+        dev->wb_rate = dev->wb_rate ? (uint32_t)(((uint64_t)dev->wb_rate * 7 + rate) / 8) : (uint32_t)rate;
+    }
     /* ধাপ ২৭ক-২-এর পরে (২৭ক-৩): ব্যর্থ লেখা সাথে সাথে ফেলে দেওয়া নয় — পরে আবার (একা),
      * তিনবার ব্যর্থ হলে তবেই বাদ। প্রতিটা চেষ্টার ভেতরে USB নিজেও কারণ জেনে আবার চেষ্টা করে। */
-    if (err < 0) {
-        uint32_t lost = 0;
-        wb.errors++;
-        for (i = 0; i < run; i++) {
-            struct cache_entry *e = cache_find(dev, first->chunk + i);
-            if (!e) {
-                continue;
-            }
-            /* ২৭ক-৪: লেখা-নিষেধ (-EROFS), ভুল অনুরোধ (-EINVAL) বা খুলে নেওয়া — আবার চেষ্টা বৃথা */
-            if (err == -EROFS || err == -EINVAL || err == -ENODEV) {
-                e->fails = 2;
-            }
-            if (++e->fails >= 3) {
-                cache_drop(e);                       /* বারবার চেষ্টা করে আটকে না থাকা */
-                lost++;
-            } else {
-                e->dirty_ms = timer_uptime_ms();     /* একটু পরে আবার */
-            }
+    for (i = 0; i < run; i++) {
+        e = cache_find(dev, chunk + i);              /* wb বলে সরেনি */
+        if (!e) continue;
+        e->wb = 0;
+        dev->wb_n--;
+        wb_total--;
+        if (err >= 0) {
+            e->fails = 0;
+            continue;
         }
+        /* ২৭ক-৪: লেখা-নিষেধ (-EROFS), ভুল অনুরোধ (-EINVAL) বা খুলে নেওয়া — আবার চেষ্টা বৃথা */
+        if (err == -EROFS || err == -EINVAL || err == -ENODEV) e->fails = 2;
+        if (++e->fails >= 3) {
+            cache_drop(e);                           /* বারবার চেষ্টা করে আটকে না থাকা */
+            lost++;
+        } else {
+            set_dirty_flag(e, 1);
+            e->dirty_ms = timer_uptime_ms();         /* একটু পরে আবার */
+        }
+    }
+    sched_wq_wake(&wb_wq);
+    if (err < 0) {
+        wb.errors++;
         wb.lost_chunks += lost;
         if (lost) {
             wb_errseq++;                             /* ধাপ ৪১জ: পরের fsync -EIO */
+            dev->lost_seq++;                         /* ধাপ ৪১ঠ */
             kprintf("[block] /dev/%s: writing cached data failed 3 times (error %d), %u KiB lost\n", dev->name, err,
                     (unsigned)(lost * CHUNK_SIZE / 1024));
         } else {
@@ -957,70 +1177,106 @@ static int flush_one_run(struct block_device *only)
         }
         return err;
     }
-    for (i = 0; i < run; i++) {
-        struct cache_entry *e = cache_find(dev, first->chunk + i);
-        if (e) {
-            mark_clean(e);
-        }
-    }
     return 1;
 }
 
-/* block_lock হাতে রেখে সব (বা একটা ডিস্কের) dirty লেখা */
-static int flush_locked(struct block_device *only)
+/* ধাপ ৪১ঠ: একটা কমান্ড, দরকার হলে ওই ডিস্কে চলতি লেখা শেষ হওয়ার অপেক্ষায়; only = NULL: যেকোনো ডিস্ক। block_lock হাতে
+ * (গভীরতা ১ হলে কাজের সময় ছাড়া)। 0 ফেরত মানে ওই ডিস্কে cutoff-এর আগের কিছু বাকি নেই, চলতি লেখাও নেই */
+static int flush_step(struct block_device *only, uint64_t cutoff, int force)
 {
+    int unlocked = sched_can_sleep() && block_lock.depth == 1, r;
+    if (!only) {
+        if (!dirty_head) return 0;
+        only = cache[dirty_head - 1].dev;
+    }
+    while (only->flushing) {
+        uint64_t seen = wb_wq;
+        if (!unlocked) return 0;
+        cpu_mfence();
+        if (!only->flushing) break;
+        kmutex_unlock(&block_lock);
+        sched_wq_wait(&wb_wq, seen, 100);
+        kmutex_lock(&block_lock);
+    }
+    only->flushing = 1;
+    r = flush_one_run(only, cutoff, force, unlocked);
+    only->flushing = 0;
+    sched_wq_wake(&wb_wq);
+    return r;
+}
+
+/* cache_victim থেকে (block_lock ছাড়া যাবে না): সব ডিস্কের dirty এখনই, lock ধরেই। চলতি লেখার ডিস্ক বাদ */
+static int flush_locked(void)
+{
+    size_t i;
     int r, err = 0;
-    while ((r = flush_one_run(only)) != 0) {
-        if (r < 0) {
-            err = r;
+    for (i = 0; i < dev_count; i++) {
+        struct block_device *d = devices[i];
+        if (d->parent || d->flushing || !d->ops) continue;
+        while ((r = flush_one_run(d, UINT64_MAX, 0, 0)) != 0) {
+            if (r < 0) err = r;
         }
     }
     return err;
 }
 
-/* bflush: আধা সেকেন্ড পরপর দেখে; সবচেয়ে পুরোনো dirty FLUSH_AGE_MS পেরোলে বা অনেক জমলে
- * সব লেখে — প্রতিটা কমান্ডের পরে lock ছেড়ে অন্যদের (পড়া, অন্য প্রোগ্রাম) সুযোগ দিয়ে */
+/* bflush (NFLUSHERS-টা, একেকটা একেক ডিস্কে): কোনো ডিস্কে DIRTY_BG জমলে সাথে সাথে, নইলে সবচেয়ে পুরোনো dirty FLUSH_AGE_MS
+ * পেরোলে লেখে — ডিস্কের কাজের সময় lock ছাড়া, তাই অন্যদের (পড়া, অন্য প্রোগ্রাম) অপেক্ষা নেই */
 static int flusher_main(void *arg)
 {
-    (void)arg;
     for (;;) {
-        uint64_t now, oldest;
-        size_t i;
-        int due;
-        sched_sleep_ms(500);
-        if (low_free_pages) {                         /* ধাপ ৩৬ণ: RAM কম হলে cache ছোট করা */
-            kmutex_lock(&block_lock);
-            cache_reclaim();
-            kmutex_unlock(&block_lock);
-        }
-        if (!dirty_count) {
-            continue;
-        }
+        struct block_device *dev = NULL;
+        uint64_t now, seen = flush_wq, cutoff = UINT64_MAX;
+        uint32_t i;
+        cpu_mfence();
         kmutex_lock(&block_lock);
+        if (!arg && low_free_pages) cache_reclaim();   /* ধাপ ৩৬ণ: RAM কম হলে cache ছোট করা */
         now = timer_uptime_ms();
-        oldest = now;
-        for (i = dirty_head; i; i = cache[i - 1].dnext) {   /* ধাপ ৪১ঝ: শুধু dirty তালিকা */
-            if (cache[i - 1].valid && cache[i - 1].dirty_ms < oldest) {
-                oldest = cache[i - 1].dirty_ms;
-            }
+        for (i = dirty_head; i; i = cache[i - 1].dnext) {
+            struct cache_entry *e = &cache[i - 1];
+            if (e->dev->fl_busy) continue;
+            if (now - e->dirty_ms >= FLUSH_AGE_MS) cutoff = now;   /* পুরোনো: এ পর্যন্ত জমা সব */
+            else if (e->dev->dirty_n < DIRTY_BG) continue;
+            dev = e->dev;
+            break;
         }
-        due = dirty_count >= DIRTY_MAX / 2 || now - oldest >= FLUSH_AGE_MS;
+        if (dev) {
+            dev->fl_busy = 1;
+            wb.flushes++;
+            for (;;) {
+                int r = flush_step(dev, cutoff, 0);
+                if (r == 0 || (cutoff == UINT64_MAX && dev->dirty_n < DIRTY_BG / 2)) break;
+                kmutex_unlock_yield(&block_lock);
+                kmutex_lock(&block_lock);
+            }
+            dev->fl_busy = 0;
+        }
         kmutex_unlock(&block_lock);
-        if (!due) {
-            continue;
-        }
-        wb.flushes++;
-        for (;;) {
-            int r;
-            kmutex_lock(&block_lock);
-            r = flush_one_run(NULL);
-            kmutex_unlock_yield(&block_lock);
-            if (r == 0) {
-                break;
-            }
-        }
+        if (!dev || cutoff == UINT64_MAX) sched_wq_wait(&flush_wq, seen, dev ? 20 : 500);
     }
     return 0;
+}
+
+static void flushers_start(void)                 /* ধাপ ২৫খ: প্রথম লেখায়; ৪১ঠ: তিনটা */
+{
+    static const char *const names[NFLUSHERS] = { "bflush", "bflush2", "bflush3" };
+    int i;
+    for (i = 0; i < NFLUSHERS; i++) {
+        struct thread *t = sched_create_kthread(names[i], flusher_main, (void *)(uintptr_t)i);
+        if (!i) flusher = t;
+        if (!t) break;
+    }
+}
+
+/* ধাপ ৪১ঠ: dev-এর এখন পর্যন্ত জমা সব লেখা ডিস্কে (block_lock হাতে, গভীরতা ১) */
+static int flush_disk(struct block_device *dev)
+{
+    uint64_t cutoff = timer_uptime_ms();
+    int r, err = 0;
+    while ((r = flush_step(dev, cutoff, 1)) != 0) {
+        if (r < 0) err = r;
+    }
+    return err;
 }
 
 int block_read(struct block_device *dev, uint64_t lba, uint32_t count, void *buf)
@@ -1033,17 +1289,27 @@ int block_write(struct block_device *dev, uint64_t lba, uint32_t count, const vo
     return block_write_bytes(dev, lba * dev->sector_size, buf, (size_t)count * dev->sector_size);
 }
 
+/* ধাপ ৪১ঠ: block_lock নিজে নেয়; ডিস্কের নিজের cache খালি করা (কখনো ১০০+ ms) lock ছাড়া */
 static int do_block_sync(struct block_device *dev)
 {
-    size_t i;
+    struct block_device *list[BLOCK_MAX_DEVICES];
+    size_t i, n = 0;
     int err = 0;
     while (dev && dev->parent) {
         dev = dev->parent;                           /* partition → তার ডিস্ক */
     }
-    err = flush_locked(dev);                         /* ধাপ ২৫খ: আগে cache-এর dirty অংশ */
+    kmutex_lock(&block_lock);
     for (i = 0; i < dev_count; i++) {
-        if ((!dev || devices[i] == dev) && devices[i]->ops && devices[i]->ops->flush) {
-            int e = devices[i]->ops->flush(devices[i]);
+        if ((!dev || devices[i] == dev) && devices[i]->ops) list[n++] = devices[i];
+    }
+    for (i = 0; i < n; i++) {                        /* ধাপ ২৫খ: আগে cache-এর dirty অংশ */
+        int e = flush_disk(list[i]);
+        if (e < 0) err = e;
+    }
+    kmutex_unlock(&block_lock);
+    for (i = 0; i < n; i++) {
+        if (list[i]->ops->flush) {
+            int e = list[i]->ops->flush(list[i]);
             if (e < 0) {
                 err = e;
             }
@@ -1069,7 +1335,7 @@ int block_write_bytes(struct block_device *dev, uint64_t offset, const void *buf
     int r;
     kmutex_lock(&block_lock);
     if (!flusher && sched_can_sleep()) {
-        flusher = sched_create_kthread("bflush", flusher_main, NULL);   /* ধাপ ২৫খ: প্রথম লেখায় */
+        flushers_start();
     }
     r = do_block_write_bytes(dev, offset, buf, len);
     kmutex_unlock_yield(&block_lock);            /* ধাপ ২৫ক: বারবার লেখার ফাঁকে অন্যরাও */
@@ -1095,6 +1361,13 @@ int block_write_direct(struct block_device *dev, uint64_t offset, const void *bu
     }
     ss = dev->sector_size;
     if (!err && (offset % ss || len % ss)) err = -EINVAL;
+    while (!err && dev->flushing && sched_can_sleep() && block_lock.depth == 1) {   /* ধাপ ৪১ঠ: চলতি লেখা আগে শেষ */
+        uint64_t seen = wb_wq;
+        kmutex_unlock(&block_lock);
+        sched_wq_wait(&wb_wq, seen, 10);
+        kmutex_lock(&block_lock);
+    }
+    direct_seq++;                                /* চলতি fill-এর পড়া বাতিল */
     if (!err) {
         uint64_t c0 = offset / CHUNK_SIZE, c1 = (offset + len - 1) / CHUNK_SIZE, c;
         for (i = 0, c = c0; c1 - c0 < cache_n ? c <= c1 : i < cache_n; c++, i++) {
@@ -1137,7 +1410,7 @@ int block_batch_end(struct block_device *dev)
     int r;
     while (dev && dev->parent) dev = dev->parent;
     kmutex_lock(&block_lock);
-    r = flush_locked(dev);
+    r = dev ? flush_disk(dev) : 0;
     kmutex_unlock_yield(&block_lock);
     return r;
 }
@@ -1147,7 +1420,7 @@ void block_wb_get_stats(struct block_wb_stats *out)
 {
     kmutex_lock(&block_lock);
     *out = wb;
-    out->dirty_kib = dirty_count * CHUNK_SIZE / 1024;
+    out->dirty_kib = (dirty_count + wb_total) * CHUNK_SIZE / 1024;
     out->enabled = flusher != NULL;
     kmutex_unlock(&block_lock);
 }
@@ -1167,9 +1440,5 @@ int block_is_read_only(struct block_device *dev)
 
 int block_sync(struct block_device *dev)
 {
-    int r;
-    kmutex_lock(&block_lock);
-    r = do_block_sync(dev);
-    kmutex_unlock(&block_lock);
-    return r;
+    return do_block_sync(dev);
 }

@@ -57,6 +57,9 @@ struct exfat_vnode {
     struct exfat_vnode *pdir;
     uint32_t slot, nsec;
     uint16_t attr;
+    /* ধাপ ৪১ঠ: chain-এ শেষ দেখা জায়গা — [0] পড়া/লেখার অবস্থান, [1] ফাইলের শেষ cluster (nth_v) */
+    struct { uint64_t idx; uint32_t cl; } pos[2];
+    uint32_t pos_first;                     /* pos যে chain-এর */
     struct exfat_vnode *next;
 };
 
@@ -216,6 +219,47 @@ static uint32_t nth_cl(struct exfat_fs *fs, uint32_t first, int nofat, uint64_t 
     return c;
 }
 
+/* ধাপ ৪১ঠ: ফাইলের n-তম cluster, মনে রাখা কাছের জায়গা থেকে (আগে প্রতিবার শুরু থেকে — ফাইল যত বড় তত ধীর)।
+ * chain ছোট হলে pos_clear() ডাকতে হবে। */
+static void pos_clear(struct exfat_vnode *v) { v->pos[0].cl = v->pos[1].cl = 0; }
+
+static void pos_set(struct exfat_vnode *v, int which, uint64_t idx, uint32_t cl)
+{
+    if (v->pos_first != v->first) { pos_clear(v); v->pos_first = v->first; }
+    v->pos[which].idx = idx;
+    v->pos[which].cl = cl;
+}
+
+static uint32_t nth_v(struct exfat_vnode *v, uint64_t n)
+{
+    uint64_t from = 0;
+    uint32_t c = v->first, k;
+    if (v->nofat || v->pos_first != v->first || n >= v->fs->clusters) return nth_cl(v->fs, v->first, v->nofat, n);
+    for (k = 0; k < 2; k++) {
+        if (v->pos[k].cl && v->pos[k].idx <= n && v->pos[k].idx >= from) {
+            from = v->pos[k].idx;
+            c = v->pos[k].cl;
+        }
+    }
+    return nth_cl(v->fs, c, 0, n - from);
+}
+
+/* ধাপ ৪১ঠ: *c থেকে ডিস্কে পাশাপাশি cluster-গুলো একসাথে (EXFAT_RUN_BYTES পর্যন্ত)। n = এই cluster-এ কত বাইট,
+ * left = মোট বাকি। ফেরত: একবারে কত বাইট; *c = শেষ cluster, *next = তার পরেরটা (EOC = নেই/লাগবে না) */
+#define EXFAT_RUN_BYTES (256u * 1024)
+static size_t run_v(struct exfat_vnode *v, uint32_t *c, uint64_t *idx, size_t n, size_t left, uint32_t *next)
+{
+    for (;;) {
+        *next = EOC;
+        if (n >= left) return left;
+        *next = next_cl(v->fs, *c, v->nofat);
+        if (*next != *c + 1 || n + v->fs->csize > EXFAT_RUN_BYTES) return n;
+        *c = *next;
+        (*idx)++;
+        n += v->fs->csize;
+    }
+}
+
 static int bm_test(struct exfat_fs *fs, uint32_t c) { c -= 2; return (fs->bm[c >> 3] >> (c & 7)) & 1; }
 
 static int bm_flush_byte(struct exfat_fs *fs, uint32_t byte)
@@ -288,18 +332,24 @@ static int make_chain(struct exfat_fs *fs, uint32_t first, uint64_t ncl)
 }
 
 /* ফাইলের cluster সংখ্যা need পর্যন্ত বাড়ানো (have = এখন কয়টা) */
-static int grow(struct exfat_fs *fs, uint32_t *first, int *nofat, uint64_t have, uint64_t need, int zero)
+static int grow(struct exfat_vnode *v, uint64_t have, uint64_t need, int zero)
 {
+    struct exfat_fs *fs = v->fs;
+    uint32_t *first = &v->first;
+    int *nofat = &v->nofat;
     uint32_t last = EOC, c;
-    int err;
+    int err, k;
     if (have >= need) return 0;
+    for (k = 0; k < 2; k++) {                    /* ধাপ ৪১ঠ: ব্যর্থ লেখার পরে আকারের বাইরের জায়গা ভোলা */
+        if (v->pos[k].idx >= have) v->pos[k].cl = 0;
+    }
     if (have) {
         if (*nofat) {
             err = make_chain(fs, *first, have);
             if (err < 0) return err;
             *nofat = 0;
         }
-        last = nth_cl(fs, *first, 0, have - 1);
+        last = nth_v(v, have - 1);               /* ধাপ ৪১ঠ */
         if (last == EOC) return -EIO;
     }
     while (have < need) {
@@ -312,6 +362,7 @@ static int grow(struct exfat_fs *fs, uint32_t *first, int *nofat, uint64_t have,
         last = c;
         have++;
     }
+    pos_set(v, 1, have - 1, last);               /* ধাপ ৪১ঠ */
     return 0;
 }
 
@@ -556,17 +607,36 @@ static int64_t exfat_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
     if (off >= vn->size) return 0;
     if (len > vn->size - off) len = (size_t)(vn->size - off);
     ci = off / fs->csize;
-    c = nth_cl(fs, v->first, v->nofat, ci);
+    c = nth_v(v, ci);                            /* ধাপ ৪১ঠ */
     while (done < len) {
         uint64_t in = (off + done) % fs->csize;
-        size_t n = (size_t)(fs->csize - in);
+        uint32_t start = c, next;
+        size_t n;
         if (c == EOC) return done ? (int64_t)done : -EIO;
-        if (n > len - done) n = len - done;
-        if (block_read_bytes(fs->dev, cl_off(fs, c) + in, out + done, n) < 0) return -EIO;
+        n = run_v(v, &c, &ci, (size_t)(fs->csize - in), len - done, &next);
+        if (block_read_bytes(fs->dev, cl_off(fs, start) + in, out + done, n) < 0) return -EIO;
+        pos_set(v, 0, ci, c);
         done += n;
-        if (done < len) c = next_cl(fs, c, v->nofat);
+        c = next;
+        ci++;
     }
     return (int64_t)done;
+}
+
+/* ধাপ ৪১ঠ: off থেকে ডিস্কে পাশাপাশি কত বাইট (vfs.c-র wait_unlocked) */
+static int64_t exfat_map(struct vnode *vn, uint64_t off, size_t len, uint64_t *dev_off)
+{
+    struct exfat_vnode *v = XV(vn);
+    struct exfat_fs *fs = v->fs;
+    uint64_t ci = off / fs->csize, in = off % fs->csize;
+    uint32_t c, next;
+    if (vn->type == VNODE_DIR || off >= vn->size) return 0;
+    if (len > vn->size - off) len = (size_t)(vn->size - off);
+    c = nth_v(v, ci);
+    if (c == EOC) return 0;
+    pos_set(v, 0, ci, c);
+    *dev_off = cl_off(fs, c) + in;
+    return (int64_t)run_v(v, &c, &ci, (size_t)(fs->csize - in), len, &next);
 }
 
 static uint64_t ncl_of(struct exfat_fs *fs, uint64_t bytes) { return (bytes + fs->csize - 1) / fs->csize; }
@@ -577,31 +647,35 @@ static int64_t exfat_write(struct vnode *vn, uint64_t off, const void *buf, size
     struct exfat_fs *fs = v->fs;
     const uint8_t *in = (const uint8_t *)buf;
     size_t done = 0;
-    uint64_t end = off + len;
+    uint64_t end = off + len, ci;
     uint32_t c;
     int err;
     if (vn->type == VNODE_DIR) return -EISDIR;
     if (fs->read_only || block_is_read_only(fs->dev)) return -EROFS;
     if (!len) return 0;
     /* ফাঁক থাকলে (off > size) সেই অংশ শূন্য: নতুন cluster শূন্য করে নেওয়া হয় */
-    err = grow(fs, &v->first, &v->nofat, ncl_of(fs, vn->size), ncl_of(fs, end), off > vn->size);
+    err = grow(v, ncl_of(fs, vn->size), ncl_of(fs, end), off > vn->size);
     if (err < 0) return err;
     if (off > vn->size && vn->size % fs->csize) {        /* শেষ পুরোনো cluster-এর বাকিটা শূন্য */
-        uint32_t lc = nth_cl(fs, v->first, v->nofat, vn->size / fs->csize);
+        uint32_t lc = nth_v(v, vn->size / fs->csize);
         size_t zl = (size_t)(fs->csize - vn->size % fs->csize);
         uint8_t *z = (uint8_t *)kzalloc(zl);
         if (z && lc != EOC) block_write_bytes(fs->dev, cl_off(fs, lc) + vn->size % fs->csize, z, zl);
         kfree(z);
     }
-    c = nth_cl(fs, v->first, v->nofat, off / fs->csize);
+    ci = off / fs->csize;
+    c = nth_v(v, ci);                            /* ধাপ ৪১ঠ */
     while (done < len) {
         uint64_t o = (off + done) % fs->csize;
-        size_t n = (size_t)(fs->csize - o);
+        uint32_t start = c, next;
+        size_t n;
         if (c == EOC) return -EIO;
-        if (n > len - done) n = len - done;
-        if (block_write_bytes(fs->dev, cl_off(fs, c) + o, in + done, n) < 0) return -EIO;
+        n = run_v(v, &c, &ci, (size_t)(fs->csize - o), len - done, &next);
+        if (block_write_bytes(fs->dev, cl_off(fs, start) + o, in + done, n) < 0) return -EIO;
+        pos_set(v, 0, ci, c);
         done += n;
-        if (done < len) c = next_cl(fs, c, v->nofat);
+        c = next;
+        ci++;
     }
     if (end > vn->size) vn->size = end;
     err = update_entry(v);
@@ -618,16 +692,26 @@ static int exfat_truncate(struct vnode *vn, uint64_t size)
     if (fs->read_only || block_is_read_only(fs->dev)) return -EROFS;
     have = ncl_of(fs, vn->size);
     want = ncl_of(fs, size);
+    if (size > vn->size && vn->size % fs->csize) {       /* ধাপ ৪১ঠ: শেষ cluster-এর পুরোনো ডেটা দেখা যাবে না — শূন্য */
+        uint32_t lc = nth_v(v, vn->size / fs->csize);
+        size_t zl = (size_t)(fs->csize - vn->size % fs->csize);
+        uint8_t *z = (uint8_t *)kzalloc(zl);
+        if (!z) return -ENOMEM;
+        err = lc == EOC ? -EIO : block_write_bytes(fs->dev, cl_off(fs, lc) + vn->size % fs->csize, z, zl);
+        kfree(z);
+        if (err < 0) return err;
+    }
     if (want > have) {
-        err = grow(fs, &v->first, &v->nofat, have, want, 1);
+        err = grow(v, have, want, 1);
         if (err < 0) return err;
     } else if (want < have) {
+        pos_clear(v);                            /* ধাপ ৪১ঠ: chain ছোট হচ্ছে */
         if (want == 0) {
             free_chain(fs, v->first, v->nofat, have);
             v->first = 0;
             v->nofat = 0;
         } else {
-            uint32_t last = nth_cl(fs, v->first, v->nofat, want - 1);
+            uint32_t last = nth_v(v, want - 1);
             if (last == EOC) return -EIO;
             free_chain(fs, v->nofat ? last + 1 : next_cl(fs, last, 0), v->nofat, have - want);
             if (!v->nofat) fat_set(fs, last, EOC);
@@ -725,7 +809,7 @@ static int free_slots(struct exfat_vnode *d, uint32_t n, uint32_t *start)
     if (!run) *start = total;
     while ((uint64_t)(*start + n) * 32 > d->dsize) {
         uint64_t have = d->dsize / fs->csize;
-        err = grow(fs, &d->first, &d->nofat, have, have + 1, 1);
+        err = grow(d, have, have + 1, 1);
         if (err < 0) return err;
         d->dsize += fs->csize;
         if (!d->is_root) {
@@ -960,6 +1044,7 @@ static const struct vnode_ops exfat_ops = {
 static int exfat_mount(const void *arg, struct vnode **root)
 {
     vfs_nobkl_ops(&exfat_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_map_ops(&exfat_ops, exfat_map);             /* ধাপ ৪১ঠ */
     vfs_settimes_ops(&exfat_ops, exfat_settimes);   /* ধাপ ৪১ঝ */
     struct block_device *dev = block_find((const char *)arg);
     struct exfat_fs *fs;

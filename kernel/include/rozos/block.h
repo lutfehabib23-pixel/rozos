@@ -62,6 +62,13 @@ struct block_device {
     uint32_t ra_win;
     /* ধাপ ৩৮ঢ: ডিস্ক নিজে যা জানায় — 0 অজানা, 1 SSD (ঘোরে না), >1 = ঘূর্ণন (rpm) */
     uint32_t rotation;
+    /* ধাপ ৪১ঠ: পেছনে লেখা — শুধু আসল ডিস্কে (partition-এ নয়), block_lock-এর ভেতরে বদলায় */
+    volatile uint32_t dirty_n, wb_n;                 /* না-লেখা chunk; এই মুহূর্তে ডিস্কে যাচ্ছে এমন chunk */
+    volatile uint32_t lost_seq;                      /* না-লেখা ডেটা হারালে বাড়ে (block_dev_err_seq) */
+    int      flushing, fl_busy;                      /* একটা লেখার কমান্ড চলছে; একটা bflush এই ডিস্কে ব্যস্ত */
+    int      io_busy;                                /* lock ছাড়া কয়টা পড়া চলছে */
+    uint64_t wb_pos, wb_sweep_ms;                    /* পরের লেখার জায়গা (ঠিকানার ক্রমে), এই ঘোরার শুরু */
+    uint32_t wb_rate;                                /* মাপা লেখার গতি (KiB/সে.) */
 };
 
 /* ধাপ ৩৬ণ: read-ahead আর cache-এর হিসাব */
@@ -105,6 +112,13 @@ int block_write_direct(struct block_device *dev, uint64_t offset, const void *bu
 int block_is_read_only(struct block_device *dev);
 
 int block_sync(struct block_device *dev);           /* NULL = সব ডিভাইস; আগে cache-এর dirty অংশ */
+uint32_t block_dev_err_seq(struct block_device *dev);   /* ধাপ ৪১ঠ: শুধু এই ডিস্কের */
+/* ধাপ ৪১ঠ: বড় লেখা এখন cache-এ জমে, bflush পেছনে লেখে। অনেক জমলে লেখক এখানে (কোনো lock না ধরে) অপেক্ষা করে */
+int  block_must_wait(struct block_device *dev, size_t len);
+void block_throttle(struct block_device *dev, size_t len);
+/* ধাপ ৪১ঠ: ডিস্কের এই অংশ cache-এ আনা, পড়ার সময় block_lock ছাড়া। শুধু cache গরম করা — ভুল হলেও ক্ষতি নেই */
+int  block_range_cached(struct block_device *dev, uint64_t offset, size_t len);
+void block_prefetch(struct block_device *dev, uint64_t offset, size_t len);
 uint32_t block_err_seq(void);                       /* ধাপ ৪১জ: না-লেখা ডেটা হারানোর গণনা */
 
 /* ধাপ ২৫খ: write-back cache-এর হিসাব (kmon usbstat) */

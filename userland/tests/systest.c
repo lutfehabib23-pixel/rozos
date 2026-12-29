@@ -3473,7 +3473,10 @@ static void test_phase40z_input(void)
     pid = fork();
     if (pid == 0) {                              /* লেখক: 24 MiB, প্রতি 4 MiB-এ fsync (rozupdate-এর মতো) */
         int w = open("/home/zz-input-big", O_WRONLY | O_CREAT | O_TRUNC, 0644), k;
-        for (k = 0; w >= 0 && k < 24; k++) {
+        uint64_t w0 = rozos_now_ms();
+        /* ধাপ ৪১ঠ: দ্রুত ডিস্কে ২৪ MiB মাপ শুরুর (২০০ ms) আগেই শেষ হতো — কমপক্ষে ১ সেকেন্ড, একই ২৪ MiB-এ আবার */
+        for (k = 0; w >= 0 && (k < 24 || rozos_now_ms() - w0 < 1000); k++) {
+            if (k && k % 24 == 0) lseek(w, 0, SEEK_SET);
             if (write(w, blk, sizeof(blk)) != (ssize_t)sizeof(blk)) break;
             if (k % 4 == 3) fsync(w);
         }

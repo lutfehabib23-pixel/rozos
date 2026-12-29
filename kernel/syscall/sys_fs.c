@@ -41,10 +41,25 @@ static uint8_t *io_pool[IO_POOL];
 static int io_pool_n;
 static spinlock_t io_pool_lock = SPINLOCK_INIT;
 
-static uint8_t *io_buf_get(uint64_t len)
+/* ধাপ ৪১ঠ: ডিস্কের ফাইলে ৬৪ KiB-র বড় read/write এক টুকরোয় ২৫৬ KiB পর্যন্ত (বড় কপিতে syscall-প্রতি কম lock)।
+ * শুধু ফাইলে — tty/socket/dsp আগের ৬৪ KiB-ই পায়। বড় বাফার না পেলে আগের ৬৪ KiB (কখনো ENOMEM নয়)। */
+#define IO_BIG (256 * 1024)
+#define IO_BIG_POOL 4
+static uint8_t *io_big[IO_BIG_POOL];
+static int io_big_n;
+
+static uint8_t *io_buf_get(int fd, uint64_t len, size_t *chunk)
 {
     uint8_t *b = NULL;
     uint64_t fl;
+    *chunk = IO_CHUNK;
+    if (len > IO_CHUNK && vfs_fd_bdev(fd)) {
+        fl = spin_lock_irqsave(&io_pool_lock);
+        if (io_big_n) b = io_big[--io_big_n];
+        spin_unlock_irqrestore(&io_pool_lock, fl);
+        if (!b) b = (uint8_t *)kmalloc(IO_BIG);
+        if (b) { *chunk = IO_BIG; return b; }
+    }
     if (len < 2048) return (uint8_t *)kmalloc(len);    /* ছোট — heap-এর ছোট শ্রেণি, দ্রুত */
     fl = spin_lock_irqsave(&io_pool_lock);
     if (io_pool_n) b = io_pool[--io_pool_n];
@@ -52,10 +67,14 @@ static uint8_t *io_buf_get(uint64_t len)
     return b ? b : (uint8_t *)kmalloc(IO_CHUNK);
 }
 
-static void io_buf_put(uint8_t *b, uint64_t len)
+static void io_buf_put(uint8_t *b, uint64_t len, size_t chunk)
 {
     uint64_t fl;
-    if (len >= 2048) {
+    if (chunk == IO_BIG) {                       /* ধাপ ৪১ঠ */
+        fl = spin_lock_irqsave(&io_pool_lock);
+        if (io_big_n < IO_BIG_POOL) { io_big[io_big_n++] = b; b = NULL; }
+        spin_unlock_irqrestore(&io_pool_lock, fl);
+    } else if (len >= 2048) {
         fl = spin_lock_irqsave(&io_pool_lock);
         if (io_pool_n < IO_POOL) { io_pool[io_pool_n++] = b; b = NULL; }
         spin_unlock_irqrestore(&io_pool_lock, fl);
@@ -127,6 +146,7 @@ static int user_path(uint64_t upath, char *out)
 static int64_t do_read(int fd, uint64_t ubuf, uint64_t len)
 {
     uint8_t *kbuf;
+    size_t chunk;                                /* ধাপ ৪১ঠ */
     int64_t total = 0;
     uint64_t len0 = len;                         /* ধাপ ৩৬প: io_buf_put-এর জন্য */
 
@@ -136,12 +156,12 @@ static int64_t do_read(int fd, uint64_t ubuf, uint64_t len)
     if (!user_range_ok(ubuf, len, 1)) {
         return -EFAULT;
     }
-    kbuf = io_buf_get(len);                     /* ধাপ ৩৬প */
+    kbuf = io_buf_get(fd, len, &chunk);                     /* ধাপ ৩৬প */
     if (!kbuf) {
         return -ENOMEM;
     }
     while (len > 0) {
-        size_t n = len < IO_CHUNK ? (size_t)len : IO_CHUNK;
+        size_t n = len < chunk ? (size_t)len : chunk;
         int64_t r = vfs_read(fd, kbuf, n);
         if (r < 0) {
             if (total == 0) total = r;
@@ -163,7 +183,7 @@ static int64_t do_read(int fd, uint64_t ubuf, uint64_t len)
             break;                               /* ধাপ ৪১ঙ: pipe/socket-এ পুরো এক টুকরো পেলে আর অপেক্ষা নয় (আগে ৬৪ KB-র বেশি চাইলে আটকাত) */
         }
     }
-    io_buf_put(kbuf, len0);
+    io_buf_put(kbuf, len0, chunk);
     return total;
 }
 
@@ -177,6 +197,7 @@ static int64_t sys_read(struct interrupt_frame *f, uint64_t fd, uint64_t ubuf, u
 static int64_t do_write(int fd, uint64_t ubuf, uint64_t len)
 {
     uint8_t *kbuf;
+    size_t chunk;                                /* ধাপ ৪১ঠ */
     int64_t total = 0;
     uint64_t len0 = len;                         /* ধাপ ৩৬প: io_buf_put-এর জন্য */
 
@@ -186,12 +207,12 @@ static int64_t do_write(int fd, uint64_t ubuf, uint64_t len)
     if (!user_range_ok(ubuf, len, 0)) {
         return -EFAULT;
     }
-    kbuf = io_buf_get(len);                     /* ধাপ ৩৬প */
+    kbuf = io_buf_get(fd, len, &chunk);                     /* ধাপ ৩৬প */
     if (!kbuf) {
         return -ENOMEM;
     }
     while (len > 0) {
-        size_t n = len < IO_CHUNK ? (size_t)len : IO_CHUNK;
+        size_t n = len < chunk ? (size_t)len : chunk;
         int64_t r;
         if (copy_from_user(kbuf, (const void *)(uintptr_t)(ubuf + (uint64_t)total), n) < 0) {   /* ধাপ ৩৪ঙ-৩: ফল্ট-নিরাপদ */
             if (total == 0) total = -EFAULT;
@@ -208,7 +229,7 @@ static int64_t do_write(int fd, uint64_t ubuf, uint64_t len)
             break;
         }
     }
-    io_buf_put(kbuf, len0);
+    io_buf_put(kbuf, len0, chunk);
     return total;
 }
 
@@ -288,6 +309,7 @@ static int64_t sys_readv(struct interrupt_frame *f, uint64_t fd, uint64_t uiov, 
 static int64_t do_pio_file(int fd, uint64_t ubuf, uint64_t len, int64_t off, int writing)
 {
     uint8_t *kbuf;
+    size_t chunk;                                /* ধাপ ৪১ঠ */
     int64_t total = 0;
     uint64_t len0 = len;
     if (len == 0) {
@@ -296,12 +318,12 @@ static int64_t do_pio_file(int fd, uint64_t ubuf, uint64_t len, int64_t off, int
     if (!user_range_ok(ubuf, len, !writing)) {
         return -EFAULT;
     }
-    kbuf = io_buf_get(len);
+    kbuf = io_buf_get(fd, len, &chunk);
     if (!kbuf) {
         return -ENOMEM;
     }
     while (len > 0) {
-        size_t n = len < IO_CHUNK ? (size_t)len : IO_CHUNK;
+        size_t n = len < chunk ? (size_t)len : chunk;
         int64_t r;
         if (writing && copy_from_user(kbuf, (const void *)(uintptr_t)(ubuf + (uint64_t)total), n) < 0) {
             if (total == 0) total = -EFAULT;
@@ -326,7 +348,7 @@ static int64_t do_pio_file(int fd, uint64_t ubuf, uint64_t len, int64_t off, int
             break;
         }
     }
-    io_buf_put(kbuf, len0);
+    io_buf_put(kbuf, len0, chunk);
     return total;
 }
 
@@ -449,7 +471,8 @@ static int64_t sys_fsync(struct interrupt_frame *f, uint64_t fd, uint64_t a2, ui
         struct vnode *vn = vfs_fd_vnode((int)fd);
         int r = vn && vn->type == VNODE_FILE ? shm_file_sync(vn) : 0;
         vnode_unref(vn);
-        block_sync(NULL);
+        /* ধাপ ৪১ঠ: শুধু এই ফাইলের ডিস্ক — ধীর পেনড্রাইভে কপি চললে NVMe-র fsync তার জন্য দাঁড়াবে না */
+        if (block_sync(vfs_fd_bdev((int)fd)) < 0 && !r) r = -EIO;
         {                                        /* ধাপ ৪১জ: হারানো লেখা — একবার -EIO */
             int w = vfs_fd_check_wberr((int)fd);
             if (!r) r = w;

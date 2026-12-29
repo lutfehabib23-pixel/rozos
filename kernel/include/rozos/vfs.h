@@ -168,7 +168,14 @@ struct mount {
     int active;                  /* umount হলে 0 (ঘর আবার ব্যবহার হয়) */
     uint32_t base_ref;           /* mount-এর পর root-এর refcount — বেশি হলে কেউ ব্যবহার করছে */
     uint32_t dev;                /* ধাপ ৪১ঙ: stat-এর st_dev — প্রতি mount-এ নতুন নম্বর (আগে সবার ১) */
+    struct block_device *bdev;   /* ধাপ ৪১ঠ: ডিস্কের ফাইলসিস্টেম হলে তার ডিভাইস, নইলে NULL */
 };
+
+/* ধাপ ৪১ঠ (ঐচ্ছিক): ফাইলের off থেকে ডিভাইসে পাশাপাশি কত বাইট (len পর্যন্ত), *dev_off = ডিভাইসে কোথায়; <=0 = জানা নেই।
+ * পড়ার আগে vfs_lock ছেড়ে cache গরম করতে লাগে (vfs.c: wait_unlocked) */
+typedef int64_t (*vfs_map_t)(struct vnode *vn, uint64_t off, size_t len, uint64_t *dev_off);
+void vfs_map_ops(const struct vnode_ops *ops, vfs_map_t fn);
+struct block_device *vfs_fd_bdev(int fd);        /* ধাপ ৪১ঠ: fd-র ফাইল কোন ডিস্কে (নেই = NULL) */
 
 /* ---------- সেটআপ ---------- */
 int  vfs_init(void);

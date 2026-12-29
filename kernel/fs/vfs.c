@@ -122,6 +122,24 @@ static vfs_readdir_pos_t readdir_pos_of(const struct vnode_ops *ops)
     return NULL;
 }
 
+/* ধাপ ৪১ঠ: ops → ফাইলের জায়গা ডিস্কে কোথায় (ext2, FAT, exFAT) */
+static struct { const struct vnode_ops *ops; vfs_map_t fn; } map_ops[RDPOS_MAX];
+static volatile int n_map_ops;
+
+void vfs_map_ops(const struct vnode_ops *ops, vfs_map_t fn)
+{
+    uint64_t fl = spin_lock_irqsave(&nobkl_ops_lock);
+    int i;
+    for (i = 0; i < n_map_ops; i++) if (map_ops[i].ops == ops) break;
+    if (i == n_map_ops && n_map_ops < RDPOS_MAX) {
+        map_ops[i].ops = ops;
+        map_ops[i].fn = fn;
+        compiler_barrier();
+        n_map_ops++;
+    }
+    spin_unlock_irqrestore(&nobkl_ops_lock, fl);
+}
+
 void vfs_nobkl_ops(const struct vnode_ops *ops)
 {
     uint64_t fl = spin_lock_irqsave(&nobkl_ops_lock);
@@ -568,6 +586,7 @@ static int do_vfs_mount(const char *path, const char *fs_name, const void *arg)
     if (arg && (!strcmp(fs->name, "ext2") || !strcmp(fs->name, "fat") ||
                 !strcmp(fs->name, "ntfs") || !strcmp(fs->name, "exfat"))   /* ধাপ ২৪গ */) strncpy(m->source, (const char *)arg, sizeof(m->source) - 1);
     else strncpy(m->source, fs->name, sizeof(m->source) - 1);
+    m->bdev = arg && strcmp(m->source, fs->name) ? block_find(m->source) : NULL;   /* ধাপ ৪১ঠ */
     m->fs = fs;
     m->root = root;
     m->covered = covered;                 /* covered-এর ref mount যতক্ষণ আছে ততক্ষণ থাকে */
@@ -586,6 +605,12 @@ static int do_vfs_mount(const char *path, const char *fs_name, const void *arg)
 }
 
 /* ---------- file descriptor ---------- */
+
+/* ধাপ ৪১ঠ: না-লেখা ডেটা হারানোর গণনা — ডিস্কের ফাইলে শুধু সেই ডিস্কের (পেনড্রাইভের ভুলে NVMe-র fsync ব্যর্থ নয়) */
+static uint32_t err_seq_of(const struct vnode *vn, const struct mount *mnt)
+{
+    return vn && vn->type == VNODE_FILE && mnt && mnt->bdev ? block_dev_err_seq(mnt->bdev) : block_err_seq();
+}
 
 static struct file *get_file(int fd)
 {
@@ -792,7 +817,7 @@ static int install_file(int flags, struct vnode *vn, struct mount *mnt)
             files[i].vn = vn;
             files[i].mnt = mnt;
             files[i].nwatch = 0;             /* ধাপ ৪০জ */
-            files[i].errseq = block_err_seq();   /* ধাপ ৪১জ */
+            files[i].errseq = err_seq_of(vn, mnt);   /* ধাপ ৪১জ (৪১ঠ: নিজের ডিস্কের) */
             t->fd[fd] = &files[i];
             CLOEXEC_OFF(t, fd);              /* ধাপ ৪০গ */
             if (flags & O_CLOEXEC) {         /* ধাপ ৪০গ: open(O_CLOEXEC) ইত্যাদি — description-এ নয়, fd-এ */
@@ -1186,6 +1211,50 @@ static int would_block(struct file *f, int reading)
     return !(r & (want | VFS_POLLHUP | VFS_POLLERR));
 }
 
+/* ---------- ধাপ ৪১ঠ: ডিস্কের অপেক্ষা vfs_lock-এর বাইরে ----------
+ * আগে একটা ফাইলের পড়া/লেখা ডিস্কের পুরো সময়টা vfs_lock ধরে রাখত — ধীর পেনড্রাইভে কপি চললে অন্য ডিস্কের ফাইলও থেমে
+ * থাকত। এখন আসল পড়া/লেখার আগে lock ছেড়ে: পড়ায় — ওই অংশ block cache-এ আনা (তারপর lock ধরে পড়া মানে শুধু RAM থেকে
+ * কপি); লেখায় — ডিস্কে বেশি জমে থাকলে কমার অপেক্ষা। মাঝে ফাইল বদলালে ক্ষতি নেই: আসল কাজ আগের মতোই lock ধরে হয়।
+ * শর্ত: vfs_lock ধরা, গভীরতা ১। ফেরত 1 = lock ছাড়া হয়েছিল — f-এর একটা ref নেওয়া আছে, শেষে file_put (আর off আবার
+ * দেখতে হবে)। */
+static struct block_device *file_bdev(const struct file *f)
+{
+    return f->vn->type == VNODE_FILE && f->mnt ? f->mnt->bdev : NULL;
+}
+
+static int wait_unlocked(struct file *f, int reading, uint64_t off, size_t len)
+{
+    struct block_device *bd = file_bdev(f);
+    uint64_t doff = 0;
+    int64_t n = 0;
+    unsigned depth;
+    int i;
+    if (!bd || !len || vfs_lock.depth != 1 || !sched_can_sleep()) return 0;
+    if (reading) {
+        if (off >= f->vn->size) return 0;
+        for (i = 0; i < n_map_ops; i++) {
+            if (map_ops[i].ops == f->vn->ops) { n = map_ops[i].fn(f->vn, off, len, &doff); break; }
+        }
+        if (n <= 0 || block_range_cached(bd, doff, (size_t)n)) return 0;
+    } else if (!block_must_wait(bd, len)) return 0;
+    file_ref(f);
+    depth = kmutex_release_all(&vfs_lock);
+    if (reading) block_prefetch(bd, doff, (size_t)n);
+    else block_throttle(bd, len);
+    kmutex_relock(&vfs_lock, depth);
+    return 1;
+}
+
+/* ধাপ ৪১ঠ: লেখা এখন পেছনে হয়, তাই ডিস্কের ভুল পরের write()-এ (বা fsync-এ) একবার -EIO হয়ে আসে */
+static int write_lost(struct file *f)
+{
+    struct block_device *bd = file_bdev(f);
+    uint32_t cur;
+    if (!bd || (cur = block_dev_err_seq(bd)) == f->errseq) return 0;
+    f->errseq = cur;
+    return 1;
+}
+
 /* ডিভাইস পড়া/লেখা lock ছাড়া (ফাইল-description ধরে রেখে), বাকি সব lock-এর ভেতরে */
 static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
 {
@@ -1193,6 +1262,7 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
     struct vnode *vn;
     uint64_t off;
     int64_t n;
+    int held;                                /* ধাপ ৪১ঠ */
 
     int nobkl = !sched_bkl_held();           /* ধাপ ৩৪ঙ-৩: BKL ছাড়া এলে শুধু pipe */
     f = file_grab_stream(fd, nobkl);         /* ধাপ ২৫গ: দ্রুত পথ */
@@ -1230,6 +1300,10 @@ slow:
         if ((f->flags & O_ACCMODE) == O_RDONLY) { UNLOCK(); return -EBADF; }
         if (!vn->ops->write)                    { UNLOCK(); return -EROFS; }
         if (vn->flags & VN_IMMUTABLE)           { UNLOCK(); return -EPERM; }   /* ধাপ ১৯ছ */
+        if (write_lost(f))                      { UNLOCK(); return -EIO; }     /* ধাপ ৪১ঠ */
+    }
+    held = wait_unlocked(f, rbuf != NULL, f->offset, len);                     /* ধাপ ৪১ঠ */
+    if (!rbuf) {
         if ((f->flags & O_APPEND) && vn->type == VNODE_FILE) {
             f->offset = vn->size;
         }
@@ -1256,6 +1330,7 @@ slow:
     if (n > 0 && vn->type == VNODE_FILE) {
         f->offset = off + (uint64_t)n;
     }
+    if (held) file_put(f);                       /* ধাপ ৪১ঠ */
     UNLOCK();
     return n;
 }
@@ -1269,6 +1344,7 @@ static int64_t do_pio_file(int fd, void *rbuf, const void *wbuf, size_t len, uin
     struct file *f;
     struct vnode *vn;
     int64_t n;
+    int held;                                /* ধাপ ৪১ঠ */
     LOCK();
     f = get_file(fd);
     if (!f) {
@@ -1287,9 +1363,12 @@ static int64_t do_pio_file(int fd, void *rbuf, const void *wbuf, size_t len, uin
         if ((f->flags & O_ACCMODE) == O_RDONLY) { UNLOCK(); return -EBADF; }
         if (!vn->ops->write)                    { UNLOCK(); return -EROFS; }
         if (vn->flags & VN_IMMUTABLE)           { UNLOCK(); return -EPERM; }
-        if (f->flags & O_APPEND) off = vn->size;
+        if (write_lost(f))                      { UNLOCK(); return -EIO; }     /* ধাপ ৪১ঠ */
     }
+    held = wait_unlocked(f, rbuf != NULL, off, len);                           /* ধাপ ৪১ঠ */
+    if (!rbuf && (f->flags & O_APPEND)) off = vn->size;
     n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
+    if (held) file_put(f);
     UNLOCK();
     return n;
 }
@@ -1937,13 +2016,24 @@ int vfs_fd_check_wberr(int fd)
 {
     struct file *f;
     int r = 0;
-    uint32_t cur = block_err_seq();
+    uint32_t cur;
     LOCK();
     f = get_file(fd);
     if (!f) r = -EBADF;
-    else if (f->errseq != cur) { f->errseq = cur; r = -EIO; }
+    else if (f->errseq != (cur = err_seq_of(f->vn, f->mnt))) { f->errseq = cur; r = -EIO; }
     UNLOCK();
     return r;
+}
+
+struct block_device *vfs_fd_bdev(int fd)         /* ধাপ ৪১ঠ */
+{
+    struct block_device *bd = NULL;
+    struct file *f;
+    LOCK();
+    f = get_file(fd);
+    if (f && f->mnt) bd = f->mnt->bdev;
+    UNLOCK();
+    return bd;
 }
 
 /* ধাপ ৪১ছ: fchdir — খোলা ফোল্ডারের পথ (open-এর সময় রাখা) */

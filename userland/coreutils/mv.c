@@ -11,7 +11,7 @@
 
 static int copy_file(const char *src, const char *dst)
 {
-    char buf[16384];
+    static char buf[256 * 1024];                 /* ধাপ ৪১ঠ: ১৬ KiB ছিল */
     ssize_t n;
     int in = open(src, O_RDONLY), out;
     if (in < 0) { fprintf(stderr, "mv: %s: %s\n", src, strerror(errno)); return 1; }
