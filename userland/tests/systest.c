@@ -3138,6 +3138,86 @@ static void test_phase41f_more(void)
     }
 }
 
+/* ---------- ধাপ ৪১জ: কোড পড়ে পাওয়া বাগ (shared futex, ব্যর্থ execve, fsync, settimeofday, localtime) ---------- */
+static volatile int g41_alive;
+static void *g41_spin(void *x) { (void)x; for (;;) { g41_alive++; usleep(1000); } return NULL; }
+static void g41_exec(void)
+{
+    pthread_t t;
+    int before;
+    char *av[] = { "nope", NULL };
+    pthread_create(&t, NULL, g41_spin, NULL);
+    usleep(50000);
+    execve("/no/such/program-41g", av, NULL);
+    before = g41_alive;
+    usleep(100000);
+    _exit(g41_alive > before ? 0 : 1);           /* বাকি থ্রেড এখনো চলছে */
+}
+
+static void test_phase41g_more(void)
+{
+    int r;
+    /* দুই প্রসেসের ভাগ করা futex */
+    {
+        volatile int *w = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        pid_t c;
+        int st = -1;
+        long woke = 0;
+        r = 0;
+        if (w != MAP_FAILED) {
+            *w = 0;
+            c = fork();
+            if (c == 0) {
+                struct timespec ts = { 4, 0 };
+                long x = __syscall6(202, (long)w, 0 /* FUTEX_WAIT (shared) */, 0, (long)&ts, 0, 0);
+                _exit(x == 0 ? 0 : 1);
+            }
+            if (c > 0) {
+                int k;
+                usleep(300000);
+                *w = 1;
+                for (k = 0; k < 20 && woke == 0; k++) {   /* সন্তান তখনো ঘুমায়নি হলে আবার */
+                    woke = __syscall6(202, (long)w, 1 /* FUTEX_WAKE */, 1, 0, 0, 0);
+                    if (!woke) usleep(50000);
+                }
+                waitpid(c, &st, 0);
+                r = woke == 1 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+            }
+            munmap((void *)w, 4096);
+        }
+        check(r, "futex: a FUTEX_WAKE in one process wakes a waiter in another on shared memory (it never woke)");
+    }
+    check(f41_child(g41_exec) == 0, "execve: a failed execve does not kill the program's other threads");
+    {
+        int fd = open("/tmp/g41.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        r = fd >= 0 && write(fd, "x", 1) == 1 && fsync(fd) == 0;
+        if (fd >= 0) close(fd);
+        unlink("/tmp/g41.txt");
+        check(r, "fsync: a normal write followed by fsync gives 0 (lost writes now give -EIO once)");
+    }
+    {
+        struct timezone bad = { 100000, 0 };
+        errno = 0;
+        r = settimeofday(NULL, &bad) < 0 && errno == EINVAL && settimeofday(NULL, NULL) == 0;
+        check(r, "settimeofday: the kernel takes a time zone (FAT/exFAT times) and refuses a wrong one");
+    }
+    {
+        char *old = getenv("TZ") ? strdup(getenv("TZ")) : NULL;
+        time_t now = time(NULL);
+        struct tm tm;
+        double t;
+        int k;
+        unsetenv("TZ");
+        localtime_r(&now, &tm);
+        t = f41_now();
+        for (k = 0; k < 20000; k++) localtime_r(&now, &tm);
+        t = f41_now() - t;
+        if (old) { setenv("TZ", old, 1); free(old); }
+        check(t < 1.0, "localtime: 20000 calls are fast (it opened two files every time)");
+    }
+}
+
+
 /* ধাপ ৪১ঘ: Modern-এর Start-এ rozOS-এর লোগো (চার খোপ নয়) আর ডিফল্ট ওয়ালপেপার */
 static void test_phase41d_look(void)
 {
@@ -6352,6 +6432,7 @@ static void test_phase38s(void)
     test_phase41d_look();                        /* ধাপ ৪১ঘ: Start-এর লোগো, ওয়ালপেপার */
     test_phase41e_bugs();                        /* ধাপ ৪১ঙ: প্যানিক, ডেটা হারানো, আটকে থাকা */
     test_phase41f_more();                        /* ধাপ ৪১চ/৪১ছ: libc আর কার্নেলের বাকি বাগ */
+    test_phase41g_more();                        /* ধাপ ৪১জ: কোড পড়ে পাওয়া বাগ */
     test_phase40a_mesa();                        /* ধাপ ৪০ক: mesa প্যাকেজ থাকলে */
     test_phase40b_joy();                         /* ধাপ ৪০খ: গেমপ্যাড */
     test_phase40c_spawn();                       /* ধাপ ৪০গ: FD_CLOEXEC, posix_spawn */

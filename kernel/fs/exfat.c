@@ -82,12 +82,25 @@ static int64_t days_from_civil(int y, int m, int d)
     return (int64_t)era * 146097 + doe - 719468;
 }
 
-static uint64_t ts_to_unix(uint32_t ts)
+/* ধাপ ৪১জ: exFAT-এর সময় স্থানীয়; এন্ট্রির UtcOffset বাইট (বিট ৭ = আছে, নিচের ৭ বিট ১৫ মিনিটের signed একক)
+ * থাকলে সেটা, নইলে কার্নেলের সময়-অঞ্চল বাদ দিয়ে UTC (আগে স্থানীয় সময়কেই UTC ধরা হতো — ৬ ঘণ্টা সরে) */
+static uint64_t ts_to_unix(uint32_t ts, uint8_t off)
 {
     int y = 1980 + (int)(ts >> 25), m = (int)((ts >> 21) & 15), d = (int)((ts >> 16) & 31);
+    int64_t t, q = clock_tz_offset_min() / 15;
     if (m < 1 || m > 12 || d < 1) return 0;
-    return (uint64_t)(days_from_civil(y, m, d) * 86400 + ((ts >> 11) & 31) * 3600 + ((ts >> 5) & 63) * 60 +
-                      (ts & 31) * 2);
+    if (off & 0x80) {
+        q = off & 0x7F;
+        if (q & 0x40) q -= 0x80;
+    }
+    t = days_from_civil(y, m, d) * 86400 + ((ts >> 11) & 31) * 3600 + ((ts >> 5) & 63) * 60 + (ts & 31) * 2 - q * 15 * 60;
+    return t > 0 ? (uint64_t)t : 0;
+}
+
+/* ধাপ ৪১জ: লেখার UtcOffset বাইট (এখনকার সময়-অঞ্চল) */
+static uint8_t tz_byte(void)
+{
+    return (uint8_t)(0x80 | ((clock_tz_offset_min() / 15) & 0x7F));
 }
 
 static uint32_t now_ts(void)
@@ -95,6 +108,8 @@ static uint32_t now_ts(void)
     struct clock_tm tm;
     int64_t t = clock_unix_time();
     if (t <= 0) t = 315532800;
+    t += (int64_t)clock_tz_offset_min() * 60;    /* ধাপ ৪১জ: ডিস্কে স্থানীয় সময় */
+    if (t < 315532800) t = 315532800;
     clock_to_tm(t, &tm);
     if (tm.year < 1980) tm.year = 1980;
     return ((uint32_t)(tm.year - 1980) << 25) | ((uint32_t)tm.month << 21) | ((uint32_t)tm.day << 16) |
@@ -324,6 +339,7 @@ struct xent {
     uint16_t attr;
     uint32_t mtime, first;
     uint32_t crtime, atime;                      /* ধাপ ৩৮ছ: তৈরি, শেষ ব্যবহার (exFAT timestamp) */
+    uint8_t  coff, moff, aoff;                   /* ধাপ ৪১জ: UtcOffset বাইট (২২, ২৩, ২৪) */
     int      nofat;
     uint64_t size;
     char     name[VFS_NAME_MAX + 1];
@@ -352,6 +368,7 @@ static int walk_dir(struct exfat_vnode *d, xvisit fn, void *ctx)
             x.mtime = rd32(e + 12);
             x.crtime = rd32(e + 8);              /* ধাপ ৩৮ছ */
             x.atime = rd32(e + 16);
+            x.coff = e[22]; x.moff = e[23]; x.aoff = e[24];   /* ধাপ ৪১জ */
             for (k = 1; k <= nsec && ok; k++) {
                 if (slot_rw(d, idx + k, s, 0) < 0) { ok = 0; break; }
                 if (s[0] == 0xC0) {
@@ -419,9 +436,9 @@ static struct exfat_vnode *get_vnode(struct exfat_vnode *dir, const struct xent 
         v->dsize = EXFAT_DIR_MAX;
     }
     v->vn.inode = ((uint64_t)(uintptr_t)dir << 20) ^ x->slot ^ ((uint64_t)x->first << 32);
-    v->vn.mtime = ts_to_unix(x->mtime);
-    v->vn.btime = x->crtime ? ts_to_unix(x->crtime) : 0;   /* ধাপ ৩৮ছ */
-    v->vn.atime = x->atime ? ts_to_unix(x->atime) : 0;
+    v->vn.mtime = ts_to_unix(x->mtime, x->moff);
+    v->vn.btime = x->crtime ? ts_to_unix(x->crtime, x->coff) : 0;   /* ধাপ ৩৮ছ */
+    v->vn.atime = x->atime ? ts_to_unix(x->atime, x->aoff) : 0;
     v->vn.nlink = 1;
     v->vn.refcount = 1;
     v->vn.ops = &exfat_ops;
@@ -461,6 +478,7 @@ static int update_entry(struct exfat_vnode *v)
         if (set[0] != 0x85 || set[32] != 0xC0) { kfree(set); return -EIO; }
         wr32(set + 12, ts);
         wr32(set + 16, ts);
+        set[23] = set[24] = tz_byte();           /* ধাপ ৪১জ */
         set[1 * 32 + 1] = (uint8_t)((v->first ? SF_ALLOC : 0) | (v->nofat ? SF_NOFAT : 0));
         wr32(set + 32 + 20, v->first);
         wr64(set + 32 + 8, len);
@@ -685,6 +703,7 @@ static int write_set(struct exfat_vnode *d, const uint16_t *u, int nl, uint16_t 
     wr32(set + 8, crtime ? crtime : mtime);       /* ধাপ ৩৮ছ: নাম বদলালেও তৈরির সময় থাকে */
     wr32(set + 12, mtime);
     wr32(set + 16, mtime);
+    set[22] = set[23] = set[24] = tz_byte();      /* ধাপ ৪১জ: UtcOffset */
     set[32] = 0xC0;
     set[33] = (uint8_t)((first ? SF_ALLOC : 0) | (nofat ? SF_NOFAT : 0));
     set[35] = (uint8_t)nl;

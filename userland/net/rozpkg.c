@@ -398,14 +398,17 @@ got:
         }
     }
     mkdirs(CACHE_DIR);
-    fd = open(INDEX_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0 || write(fd, m.p, m.len) != (ssize_t)m.len) {
+    /* ধাপ ৪১জ: আগে index.txt সরাসরি খালি করে লেখা হতো — মাঝপথে বিদ্যুৎ গেলে তালিকা ভাঙা। এখন .new-তে লিখে
+     * fsync, তারপর rename (পুরোনোটা শেষ মুহূর্ত পর্যন্ত অক্ষত) */
+    fd = open(INDEX_FILE ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || write(fd, m.p, m.len) != (ssize_t)m.len || fsync(fd) < 0 || close(fd) < 0 ||
+        rename(INDEX_FILE ".new", INDEX_FILE) < 0) {
         fprintf(stderr, "rozpkg: cannot write %s: %s\n", INDEX_FILE, strerror(errno));
         if (fd >= 0) close(fd);
+        unlink(INDEX_FILE ".new");
         free(m.p);
         return 1;
     }
-    close(fd);
     if (sig > 0) {   /* ধাপ ৩৯খ */
         FILE *sf;
         mkdirs("/var/lib/rozpkg");
@@ -536,11 +539,102 @@ static int safe_path(const char *p)
     return 1;
 }
 
-/* list_fd-এ প্রতিটি বসানো ফাইল/ডিরেক্টরির আপেক্ষিক পথ */
-static int extract_tar(const char *tarfile, int list_fd, int *nfiles)
+/* ---------- ধাপ ৪১জ: কোন ফাইল কার (সিস্টেম বা অন্য প্যাকেজ) ---------- */
+
+#define SYS_FILES   "/usr/share/rozinstall/files.list"
+#define STAGE_SUFFIX ".rozpkg-new"
+
+/* "পথ\0মালিক" স্ট্রিং, পথ অনুযায়ী সাজানো */
+struct pathset { char **v; int n, cap; };
+
+static int ps_add(struct pathset *ps, const char *path, const char *owner)
+{
+    size_t lp = strlen(path), lo = strlen(owner);
+    char *e;
+    if (ps->n == ps->cap) {
+        int nc = ps->cap ? ps->cap * 2 : 1024;
+        char **nv = (char **)realloc(ps->v, (size_t)nc * sizeof(char *));
+        if (!nv) return -1;
+        ps->v = nv;
+        ps->cap = nc;
+    }
+    e = (char *)malloc(lp + lo + 2);
+    if (!e) return -1;
+    memcpy(e, path, lp + 1);
+    memcpy(e + lp + 1, owner, lo + 1);
+    ps->v[ps->n++] = e;
+    return 0;
+}
+
+static int ps_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static void ps_sort(struct pathset *ps) { if (ps->n) qsort(ps->v, (size_t)ps->n, sizeof(char *), ps_cmp); }
+
+/* NULL = নেই, নইলে মালিকের নাম */
+static const char *ps_find(const struct pathset *ps, const char *path)
+{
+    int lo = 0, hi = ps->n - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2, c = strcmp(path, ps->v[mid]);
+        if (!c) return ps->v[mid] + strlen(ps->v[mid]) + 1;
+        if (c < 0) hi = mid - 1; else lo = mid + 1;
+    }
+    return NULL;
+}
+
+static void ps_free(struct pathset *ps)
+{
+    int i;
+    for (i = 0; i < ps->n; i++) free(ps->v[i]);
+    free(ps->v);
+    memset(ps, 0, sizeof(*ps));
+}
+
+/* একটা তালিকা-ফাইল (প্রতি লাইনে পথ; '/' দিয়ে শুরু হলে বাদ দিয়ে; শেষে '/' = ফোল্ডার, বাদ) */
+static void ps_load_list(struct pathset *ps, const char *file, const char *owner)
+{
+    char line[1100];
+    FILE *f = fopen(file, "r");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        char *s = trim(line);
+        size_t l = strlen(s);
+        while (*s == '/') { s++; l--; }
+        if (!l || s[l - 1] == '/') continue;
+        ps_add(ps, s, owner);
+    }
+    fclose(f);
+}
+
+/* সিস্টেমের files.list আর বাকি সব বসানো প্যাকেজের ফাইল (self বাদে) */
+static void load_owners(struct pathset *ps, const char *self)
+{
+    char p[1200], name[256];
+    DIR *d;
+    struct dirent *de;
+    join_root(p, sizeof(p), SYS_FILES + 1);
+    ps_load_list(ps, p, "the rozOS system");
+    d = opendir(DB_DIR);                                 /* বাকি rozpkg-এর মতো (DB_DIR সবসময় আসল) */
+    while (d && (de = readdir(d)) != NULL) {
+        size_t l = strlen(de->d_name);
+        if (l < 6 || strcmp(de->d_name + l - 5, ".list") || l - 5 >= sizeof(name)) continue;
+        memcpy(name, de->d_name, l - 5);
+        name[l - 5] = '\0';
+        if (!strcmp(name, self)) continue;
+        snprintf(p, sizeof(p), DB_DIR "/%s", de->d_name);
+        ps_load_list(ps, p, name);
+    }
+    if (d) closedir(d);
+    ps_sort(ps);
+}
+
+/* list_fd-এ প্রতিটি বসানো ফাইল/ডিরেক্টরির আপেক্ষিক পথ।
+ * ধাপ ৪১জ: ফাইল আসল নামে নয়, "<পথ>.rozpkg-new" নামে লেখা আর fsync — install_one সব ঠিক হলে তবেই rename করে
+ * (আগে পুরোনো প্যাকেজ মুছে সরাসরি লেখা হতো; মাঝপথে থামলে দুটোই যেত)। owners-এ থাকা ফাইল (সিস্টেম বা অন্য
+ * প্যাকেজের) force ছাড়া নয়। শেষের শূন্য ব্লক না পেলে (কাটা .tar) ব্যর্থ */
+static int extract_tar(const char *tarfile, int list_fd, int *nfiles, const struct pathset *owners, int force)
 {
     tarin_t fd = TIN_OPEN(tarfile);
-    int out;
+    int out, ended = 0;
     long done = 0, shown = -1;            /* ধাপ ১৭খ: খোলার অগ্রগতি (MiB) */
     unsigned char hdr[512];
     char name[256], dest[1200], *buf;
@@ -552,7 +646,7 @@ static int extract_tar(const char *tarfile, int list_fd, int *nfiles)
     *nfiles = 0;
     for (;;) {
         if (TIN_READ(fd, hdr, 512) != 512) break;
-        if (!hdr[0]) break;                                   /* শেষের ফাঁকা ব্লক */
+        if (!hdr[0]) { ended = 1; break; }                    /* শেষের ফাঁকা ব্লক */
         if (memcmp(hdr + 257, "ustar", 5)) {
             fprintf(stderr, "rozpkg: %s: not a USTAR archive\n", tarfile);
             goto fail;
@@ -579,10 +673,23 @@ static int extract_tar(const char *tarfile, int list_fd, int *nfiles)
             continue;
         }
         {
+            const char *who = owners ? ps_find(owners, name) : NULL;   /* ধাপ ৪১জ */
+            if (who && !force) {
+                fprintf(stderr, "rozpkg: '/%s' belongs to %s - not overwriting it\n"
+                                "rozpkg: (`rozpkg reinstall` overwrites anyway)\n", name, who);
+                goto fail;
+            }
+        }
+        {
             char dir[1200], *slash;
             snprintf(dir, sizeof(dir), "%s", dest);
             if ((slash = strrchr(dir, '/')) && slash != dir) { *slash = '\0'; mkdirs(dir); }
         }
+        if (strlen(dest) + sizeof(STAGE_SUFFIX) > sizeof(dest)) {
+            fprintf(stderr, "rozpkg: path too long: %s\n", dest);
+            goto fail;
+        }
+        strcat(dest, STAGE_SUFFIX);                           /* ধাপ ৪১জ: আগে অস্থায়ী নামে */
         out = open(dest, O_WRONLY | O_CREAT | O_TRUNC, (int)(octal((char *)hdr + 100, 8) & 0777) | 0600);
         if (out < 0) {
             fprintf(stderr, "rozpkg: %s: %s\n", dest, strerror(errno));
@@ -594,6 +701,7 @@ static int extract_tar(const char *tarfile, int list_fd, int *nfiles)
             long n = TIN_READ(fd, buf, want);
             if (n <= 0 || write(out, buf, (size_t)n) != n) {
                 close(out);
+                unlink(dest);
                 fprintf(stderr, "rozpkg: %s: short read/write\n", dest);
                 goto fail;
             }
@@ -605,10 +713,21 @@ static int extract_tar(const char *tarfile, int list_fd, int *nfiles)
                 fflush(stdout);
             }
         }
-        close(out);
+        if (fsync(out) < 0 || close(out) < 0) {               /* ধাপ ৪১জ: ডিস্কে পৌঁছেছে নিশ্চিত */
+            fprintf(stderr, "rozpkg: %s: %s\n", dest, strerror(errno));
+            unlink(dest);
+            goto fail;
+        }
         if (size % 512) TIN_SKIP(fd, 512 - size % 512);
         dprintf(list_fd, "%s\n", name);
         (*nfiles)++;
+    }
+    if (!ended) {                                             /* ধাপ ৪১জ: আগে কাটা .tar-ও "সফল" */
+        if (shown >= 0) printf("\n");
+        fprintf(stderr, "rozpkg: %s is cut short (no end-of-archive block) - download it again\n", tarfile);
+        free(buf);
+        TIN_CLOSE(fd);
+        return -1;
     }
     if (shown >= 0) printf("\r  unpacked %ld MiB   \n", shown);
     free(buf);
@@ -796,10 +915,113 @@ static int remove_pkg(const char *name, int verbose)
 
 /* ---------- install ---------- */
 
+/* ধাপ ৪১জ: ব্যর্থ হলে — তালিকার সব "<পথ>.rozpkg-new" মোছা আর এবার তৈরি হওয়া খালি ফোল্ডার (পুরোনো প্যাকেজ অক্ষত) */
+static void unstage(const char *newlist)
+{
+    char line[1100], dest[1200];
+    char **dirs = NULL;
+    int ndirs = 0, i;
+    FILE *f = fopen(newlist, "r");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        char *s = trim(line);
+        size_t l = strlen(s);
+        if (!l || !safe_path(s)) continue;
+        if (s[l - 1] == '/') {
+            char **nd = (char **)realloc(dirs, (size_t)(ndirs + 1) * sizeof(char *));
+            if (nd) { dirs = nd; s[l - 1] = '\0'; dirs[ndirs++] = strdup(s); }
+            continue;
+        }
+        join_root(dest, sizeof(dest), s);
+        if (strlen(dest) + sizeof(STAGE_SUFFIX) <= sizeof(dest)) {
+            strcat(dest, STAGE_SUFFIX);
+            unlink(dest);
+        }
+    }
+    fclose(f);
+    for (i = ndirs - 1; i >= 0; i--) {                   /* খালি হলে তবেই (rmdir) */
+        if (dirs[i]) {
+            join_root(dest, sizeof(dest), dirs[i]);
+            rmdir(dest);
+            free(dirs[i]);
+        }
+    }
+    free(dirs);
+}
+
+/* ধাপ ৪১জ: সব নতুন ফাইল লেখা শেষ — এবার একে একে rename (প্রতিটা এক ধাপে পুরোনোটার জায়গায়), তারপর শুধু পুরোনো
+ * সংস্করণে থাকা ফাইল/ফোল্ডার মোছা, শেষে তালিকা। ফেরত: কয়টা rename ব্যর্থ */
+static int commit_pkg(const char *name, const char *newlist)
+{
+    char line[1100], dest[1200], tmp[1200], oldlist[256];
+    struct pathset keep;
+    char **dirs = NULL;
+    int ndirs = 0, bad = 0, i;
+    FILE *f;
+
+    memset(&keep, 0, sizeof(keep));
+    ps_load_list(&keep, newlist, name);
+    if ((f = fopen(newlist, "r"))) {                     /* নতুন ফোল্ডারও রাখার তালিকায় */
+        while (fgets(line, sizeof(line), f)) {
+            char *s = trim(line);
+            size_t l = strlen(s);
+            if (l > 1 && s[l - 1] == '/') { s[l - 1] = '\0'; ps_add(&keep, s, name); }
+        }
+        fclose(f);
+    }
+    ps_sort(&keep);
+    if ((f = fopen(newlist, "r"))) {
+        while (fgets(line, sizeof(line), f)) {
+            char *s = trim(line);
+            size_t l = strlen(s);
+            if (!l || s[l - 1] == '/' || !safe_path(s)) continue;
+            join_root(dest, sizeof(dest), s);
+            snprintf(tmp, sizeof(tmp), "%s" STAGE_SUFFIX, dest);
+            if (rename(tmp, dest) < 0) {
+                fprintf(stderr, "rozpkg: %s: %s\n", dest, strerror(errno));
+                bad++;
+            }
+        }
+        fclose(f);
+    }
+    snprintf(oldlist, sizeof(oldlist), DB_DIR "/%s.list", name);
+    if ((f = fopen(oldlist, "r"))) {
+        while (fgets(line, sizeof(line), f)) {
+            char *s = trim(line);
+            size_t l = strlen(s);
+            if (!l || !safe_path(s)) continue;
+            if (s[l - 1] == '/') {
+                char **nd;
+                s[l - 1] = '\0';
+                if (ps_find(&keep, s)) continue;
+                nd = (char **)realloc(dirs, (size_t)(ndirs + 1) * sizeof(char *));
+                if (nd) { dirs = nd; dirs[ndirs++] = strdup(s); }
+                continue;
+            }
+            if (ps_find(&keep, s)) continue;
+            join_root(dest, sizeof(dest), s);
+            unlink(dest);
+        }
+        fclose(f);
+    }
+    for (i = ndirs - 1; i >= 0; i--) {                   /* গভীরগুলো আগে; খালি না হলে থেকে যায় */
+        if (dirs[i]) {
+            join_root(dest, sizeof(dest), dirs[i]);
+            rmdir(dest);
+            free(dirs[i]);
+        }
+    }
+    free(dirs);
+    ps_free(&keep);
+    if (rename(newlist, oldlist) < 0) bad++;
+    return bad;
+}
+
 static int install_one(const char *name, int force)
 {
-    char ver[64], tar[256], path[256];
+    char ver[64], tar[256], path[256], newlist[256];
     struct pkg *p = find_pkg(name);
+    struct pathset owners;
     int lfd, nfiles, from_tmp;
 
     if (!p) {
@@ -815,21 +1037,31 @@ static int install_one(const char *name, int force)
     }
     printf("installing %s %s\n", p->name, p->version);
     if ((from_tmp = fetch_pkg(p, tar, sizeof(tar))) < 0) return -1;
-    if (installed_version(name, ver, sizeof(ver))) remove_pkg(name, 0);
+    /* ধাপ ৪১জ: পুরোনো সংস্করণ আগে মোছা নয় (আগে remove_pkg এখানে) — নতুনটা পুরো লেখা হলে commit_pkg বদলায় */
     mkdirs(DB_DIR);
-    snprintf(path, sizeof(path), DB_DIR "/%s.list", name);
-    lfd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    memset(&owners, 0, sizeof(owners));
+    load_owners(&owners, name);
+    snprintf(newlist, sizeof(newlist), DB_DIR "/%s.list.new", name);
+    lfd = open(newlist, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (lfd < 0) {
-        fprintf(stderr, "rozpkg: %s: %s\n", path, strerror(errno));
+        fprintf(stderr, "rozpkg: %s: %s\n", newlist, strerror(errno));
+        ps_free(&owners);
         return -1;
     }
-    if (extract_tar(tar, lfd, &nfiles) < 0) {
+    if (extract_tar(tar, lfd, &nfiles, &owners, force) < 0 || fsync(lfd) < 0) {
         close(lfd);
-        fprintf(stderr, "rozpkg: unpacking %s failed\n", p->file);
+        ps_free(&owners);
+        unstage(newlist);
+        unlink(newlist);
+        fprintf(stderr, "rozpkg: unpacking %s failed - nothing was changed\n", p->file);
         if (from_tmp) unlink(tar);
         return -1;
     }
     close(lfd);
+    ps_free(&owners);
+    if (commit_pkg(name, newlist)) {
+        fprintf(stderr, "rozpkg: some files of %s could not be put in place\n", p->name);
+    }
     /* ধাপ ২৫ক: RAM-এ নামানো হলে একটা কপি cache-এ (পরে reinstall-এ আবার নামাতে হয় না) */
     if (from_tmp) {
         char cached[256];
@@ -838,11 +1070,15 @@ static int install_one(const char *name, int force)
         if (copy_file(tar, cached) < 0) fprintf(stderr, "rozpkg: could not keep a copy (%s)\n", strerror(errno));
         unlink(tar);
     }
-    snprintf(path, sizeof(path), DB_DIR "/%s.ver", name);
+    snprintf(path, sizeof(path), DB_DIR "/%s.ver.new", name);   /* ধাপ ৪১জ: .new → rename */
     lfd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (lfd >= 0) {
+        char fin[256];
         dprintf(lfd, "%s\n", p->version);
+        fsync(lfd);
         close(lfd);
+        snprintf(fin, sizeof(fin), DB_DIR "/%s.ver", name);
+        rename(path, fin);
     }
     sync();                                      /* ধাপ ২৫খ: পেন ড্রাইভে সাথে সাথে */
     printf("installed %s %s (%d files) - see `rozpkg info %s`\n", p->name, p->version, nfiles, p->name);

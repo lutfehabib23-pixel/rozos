@@ -8,6 +8,10 @@
 
 /* ধাপ ২৮ক: clock_settime দিয়ে সংশোধন (NTP, বা RTC স্থানীয় সময়ে থাকলে) — মিলিসেকেন্ডে */
 static int64_t clock_delta_ms;
+static volatile int clock_tz_min;                /* ধাপ ৪১জ */
+
+int  clock_tz_offset_min(void)        { return clock_tz_min; }
+void clock_set_tz_offset_min(int min) { clock_tz_min = min; }
 
 int64_t clock_unix_time(void)
 {

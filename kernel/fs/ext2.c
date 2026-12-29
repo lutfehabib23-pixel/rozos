@@ -111,6 +111,7 @@ struct ext2_fs {
     int      read_only;
     struct ext2_vnode *vnodes;
     struct ext2_fs *next_mounted;          /* ধাপ ৩৭প: বন্ধের সময় "clean" লেখার তালিকা */
+    int      werr;                         /* ধাপ ৪১জ: শেষ ব্যর্থ বরাদ্দের কারণ (-ENOSPC/-EIO/-ENOMEM; ০ = বরাদ্দ ব্যর্থ হয়নি) */
 };
 
 struct ext2_vnode {
@@ -282,18 +283,25 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal_group, int zero)
 {
     uint8_t *bm;
     uint32_t i, result = 0;
+    int io = 0;                                         /* ধাপ ৪১জ: ডিস্ক পড়া/লেখা ব্যর্থ হয়েছিল */
 
+    fs->werr = -ENOSPC;
     if (fs->sb->free_blocks_count == 0) {
         return 0;
     }
     bm = (uint8_t *)kmalloc(fs->block_size);
     if (!bm) {
+        fs->werr = -ENOMEM;
         return 0;
     }
     for (i = 0; i < fs->groups && !result; i++) {
         uint32_t g = (goal_group + i) % fs->groups;
         int bit;
-        if (fs->gdt[g].free_blocks == 0 || read_block(fs, fs->gdt[g].block_bitmap, bm) < 0) {
+        if (fs->gdt[g].free_blocks == 0) {
+            continue;
+        }
+        if (read_block(fs, fs->gdt[g].block_bitmap, bm) < 0) {
+            io = 1;
             continue;
         }
         bit = find_and_set_bit(bm, blocks_in_group(fs, g));
@@ -301,6 +309,7 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal_group, int zero)
             continue;
         }
         if (write_block(fs, fs->gdt[g].block_bitmap, bm) < 0) {
+            io = 1;
             break;
         }
         fs->gdt[g].free_blocks--;
@@ -314,6 +323,8 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal_group, int zero)
         write_block(fs, result, bm);
     }
     kfree(bm);
+    if (result) fs->werr = 0;
+    else if (io) fs->werr = -EIO;                       /* ধাপ ৪১জ: আগে ডিস্কের ভুলও "জায়গা নেই" */
     return result;
 }
 
@@ -347,18 +358,25 @@ static uint32_t alloc_inode(struct ext2_fs *fs, int is_dir, uint32_t goal_group)
 {
     uint8_t *bm;
     uint32_t i, result = 0;
+    int io = 0;                                         /* ধাপ ৪১জ */
 
+    fs->werr = -ENOSPC;
     if (fs->sb->free_inodes_count == 0) {
         return 0;
     }
     bm = (uint8_t *)kmalloc(fs->block_size);
     if (!bm) {
+        fs->werr = -ENOMEM;
         return 0;
     }
     for (i = 0; i < fs->groups && !result; i++) {
         uint32_t g = (goal_group + i) % fs->groups;
         int bit;
-        if (fs->gdt[g].free_inodes == 0 || read_block(fs, fs->gdt[g].inode_bitmap, bm) < 0) {
+        if (fs->gdt[g].free_inodes == 0) {
+            continue;
+        }
+        if (read_block(fs, fs->gdt[g].inode_bitmap, bm) < 0) {
+            io = 1;
             continue;
         }
         bit = find_and_set_bit(bm, fs->sb->inodes_per_group);
@@ -366,6 +384,7 @@ static uint32_t alloc_inode(struct ext2_fs *fs, int is_dir, uint32_t goal_group)
             continue;                                   /* সংরক্ষিত inode কখনো নয় */
         }
         if (write_block(fs, fs->gdt[g].inode_bitmap, bm) < 0) {
+            io = 1;
             break;
         }
         fs->gdt[g].free_inodes--;
@@ -378,6 +397,8 @@ static uint32_t alloc_inode(struct ext2_fs *fs, int is_dir, uint32_t goal_group)
         result = g * fs->sb->inodes_per_group + (uint32_t)bit + 1;
     }
     kfree(bm);
+    if (result) fs->werr = 0;
+    else if (io) fs->werr = -EIO;
     return result;
 }
 
@@ -677,6 +698,7 @@ static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, size_
     struct ext2_fs *fs = ev->fs;
     const uint8_t *in_buf = (const uint8_t *)buf;
     size_t done = 0;
+    int err = -ENOSPC;                                  /* ধাপ ৪১জ: ব্যর্থ হলে কারণ */
 
     if (fs->read_only) return -EROFS;
     if (len == 0) return 0;
@@ -694,8 +716,9 @@ static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, size_
              * তাতে block layer এক USB কমান্ডে পাঠায়। আগে প্রতি ব্লক আলাদা লেখা ছিল।
              * নতুন ব্লক শূন্য করা হয় না (create = 2) — এখনই পুরোটা লেখা হচ্ছে। */
             uint32_t run_max = EXT2_RUN_BYTES / fs->block_size, cnt = 1;
+            fs->werr = 0;
             pblk = get_block(ev, lblock, 2);
-            if (!pblk) break;                           /* ডিস্ক ভরা */
+            if (!pblk) { err = fs->werr ? fs->werr : -EIO; break; }   /* ডিস্ক ভরা (৪১জ: বা ডিস্কের ভুল) */
             while (cnt < run_max && len - done >= (size_t)(cnt + 1) * fs->block_size) {
                 uint32_t nb = get_block(ev, lblock + cnt, 2);
                 if (nb != pblk + cnt) break;            /* পাশাপাশি নয় (বা ভরা) — পরের বারে */
@@ -703,15 +726,18 @@ static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, size_
             }
             if (block_write_bytes(fs->dev, (uint64_t)pblk * fs->block_size, in_buf + done,
                                   (size_t)cnt * fs->block_size) < 0) {
+                err = -EIO;                             /* ধাপ ৪১জ */
                 break;
             }
             done += (size_t)cnt * fs->block_size;
             continue;
         }
         if (n > len - done) n = len - done;
+        fs->werr = 0;
         pblk = get_block(ev, lblock, (in == 0 && n == fs->block_size) ? 2 : 1);
-        if (!pblk) break;                               /* ডিস্ক ভরা */
+        if (!pblk) { err = fs->werr ? fs->werr : -EIO; break; }   /* ডিস্ক ভরা (৪১জ: বা ডিস্কের ভুল) */
         if (block_write_bytes(fs->dev, (uint64_t)pblk * fs->block_size + in, in_buf + done, n) < 0) {
+            err = -EIO;                                 /* ধাপ ৪১জ */
             break;
         }
         done += n;
@@ -723,7 +749,7 @@ static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, size_
     ev->inode.mtime = ev->inode.ctime = now32();
     vn->mtime = ev->inode.mtime;
     write_inode(ev);
-    return done ? (int64_t)done : -ENOSPC;
+    return done ? (int64_t)done : err;
 }
 
 static int ext2_truncate(struct vnode *vn, uint64_t size)
@@ -952,11 +978,13 @@ static int add_entry(struct ext2_vnode *dir, const char *name, uint32_t ino, uin
         }
     }
     if (!done) {                                        /* নতুন ব্লক */
-        uint32_t pblk = get_block(dir, nblocks, 1);
+        uint32_t pblk;
         struct ext2_dirent *n = (struct ext2_dirent *)buf;
+        fs->werr = 0;
+        pblk = get_block(dir, nblocks, 1);
         if (!pblk) {
             kfree(buf);
-            return -ENOSPC;
+            return fs->werr ? fs->werr : -EIO;          /* ধাপ ৪১জ: আগে সবসময় -ENOSPC */
         }
         memset(buf, 0, fs->block_size);
         n->inode = ino;
@@ -1031,7 +1059,7 @@ static int ext2_create(struct vnode *dirvn, const char *name, enum vnode_type ty
     if (walk_dir(dir, find_visit, &f) > 0) return -EEXIST;
 
     inum = alloc_inode(fs, is_dir, group_of_inode(fs, dir->ino));
-    if (!inum) return -ENOSPC;
+    if (!inum) return fs->werr ? fs->werr : -ENOSPC;   /* ধাপ ৪১জ: ডিস্কের ভুল হলে -EIO */
 
     memset(&ino, 0, sizeof(ino));
     ino.mode = (uint16_t)(is_dir ? (S_IFDIR | 0755) : (S_IFREG | 0644));
@@ -1065,14 +1093,17 @@ static int ext2_create(struct vnode *dirvn, const char *name, enum vnode_type ty
     if (is_dir) {
         /* "." ও ".." */
         uint8_t *buf = (uint8_t *)kzalloc(fs->block_size);
-        uint32_t pblk = buf ? get_block(child, 0, 1) : 0;
+        uint32_t pblk;
         struct ext2_dirent *d1, *d2;
+        fs->werr = buf ? 0 : -ENOMEM;
+        pblk = buf ? get_block(child, 0, 1) : 0;
         if (!pblk) {
+            int e = fs->werr ? fs->werr : -EIO;         /* ধাপ ৪১জ: আগে সবসময় -ENOSPC */
             kfree(buf);
             child->inode.links = 0;
             vnode_unref(&child->vn);
             destroy_inode(child);
-            return -ENOSPC;
+            return e;
         }
         d1 = (struct ext2_dirent *)buf;
         d1->inode = inum; d1->rec_len = 12; d1->name_len = 1; d1->file_type = FT_DIR; d1->name[0] = '.';

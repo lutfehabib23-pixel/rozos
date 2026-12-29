@@ -297,6 +297,28 @@ void tzset(void)
     tz_parse(tz.spec);
 }
 
+/* ধাপ ৪১জ: localtime/mktime-এর ভেতর থেকে — আগে প্রতিবার tzset (TZ না থাকলে দুটো ফাইল খুলে পড়া; ফাইলের তালিকায়
+ * হাজারটা তারিখ দেখাতে হাজারবার)। এখন TZ বদলালে সাথে সাথে, ফাইল থেকে হলে ৫ সেকেন্ডে একবার দেখা
+ * (Settings-এ সময়-অঞ্চল বদলালে কয়েক সেকেন্ডে মানে)। tzset() নিজে ডাকলে আগের মতো সবসময় পড়ে */
+static void tzset_cached(void)
+{
+    static long last_s = -1000;
+    static int had_env = -1;
+    const char *env = getenv("TZ");
+    struct timespec ts;
+    long now;
+    if (env) {                                   /* পরিবেশ থেকে — ফাইল পড়া নেই, আগের মতো */
+        had_env = 1;
+        tzset();
+        return;
+    }
+    now = clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? (long)ts.tv_sec : last_s + 1000;
+    if (tz.loaded && had_env == 0 && now - last_s < 5 && now >= last_s) return;
+    had_env = 0;
+    last_s = now;
+    tzset();
+}
+
 /* বছরের শুরু থেকে (স্থানীয় সময়ে) নিয়মের মুহূর্ত, সেকেন্ডে */
 static long rule_secs(long year, const struct tzrule *r)
 {
@@ -337,7 +359,7 @@ struct tm *localtime_r(const time_t *t, struct tm *out)
     int dst;
     long off;
     time_t lt;
-    tzset();
+    tzset_cached();                              /* ধাপ ৪১জ */
     dst = is_dst_at(*t);
     off = dst ? tz.dst_off : tz.std_off;
     lt = *t + off;
@@ -358,7 +380,7 @@ struct tm *localtime(const time_t *t)
 time_t mktime(struct tm *tm)
 {
     time_t tg, t;
-    tzset();
+    tzset_cached();                              /* ধাপ ৪১জ */
     tg = tm_to_utc(tm);
     t = tg - tz.std_off;
     if (tz.has_dst) {

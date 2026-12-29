@@ -18,6 +18,8 @@
 #include <unistd.h>
 #include <sys/time.h>
 #include <rozos.h>
+#include <strings.h>                              /* ধাপ ৪১জ: strncasecmp */
+#include <sys/random.h>                          /* ধাপ ৪১জ: DNS ID */
 
 #define SYS_socket      41
 #define SYS_connect     42
@@ -398,8 +400,11 @@ static int dns_query_t(const char *name, int qtype, unsigned char *out)
     unsigned char q[512], r[512];
     struct ns_addr nsl[3];
     struct timeval tv;
-    int fd = -1, qlen, n, tries, nns, ntries, alen = qtype == 28 ? 16 : 4;
-    uint16_t id = (uint16_t)(rozos_now_ms() ^ getpid());
+    int fd = -1, qlen, n, tries, nns, ntries, alen = qtype == 28 ? 16 : 4, fail = EAI_AGAIN;
+    uint16_t id;
+
+    /* ধাপ ৪১জ: ID আন্দাজ করা না যায় — getrandom (আগে সময় ^ pid; বাইরের কেউ ভুল উত্তর ঢোকাতে পারত) */
+    if (getrandom(&id, sizeof(id), 0) != (ssize_t)sizeof(id)) id = (uint16_t)(rozos_now_ms() ^ getpid());
 
     memset(q, 0, 12);
     q[0] = (unsigned char)(id >> 8);
@@ -439,11 +444,33 @@ static int dns_query_t(const char *name, int qtype, unsigned char *out)
             memcpy(&ns4.sin_addr.s_addr, srv->a, 4);
             if (sendto(fd, q, (size_t)qlen, 0, (struct sockaddr *)&ns4, sizeof(ns4)) < 0) continue;
         }
-        n = (int)recv(fd, r, sizeof(r), 0);
-        if (n < 12) continue;                     /* সময় শেষ — আবার */
-        if (r[0] != q[0] || r[1] != q[1]) continue;
+        /* ধাপ ৪১জ: উত্তর যাচাই — যাকে প্রশ্ন পাঠানো হয়েছে সেই ঠিকানা আর port 53 থেকে, ID আর প্রশ্ন হুবহু, QR বিট;
+         * না মিললে ফেলে দিয়ে আবার শোনা (সর্বোচ্চ ৮টা)। আগে যেকোনো ঠিকানার ID-মেলা উত্তর মেনে নেওয়া হতো */
+        {
+            int got = 0, k;
+            for (k = 0; k < 8 && !got; k++) {
+                struct sockaddr_storage from;
+                socklen_t fl = sizeof(from);
+                n = (int)recvfrom(fd, r, sizeof(r), 0, (struct sockaddr *)&from, &fl);
+                if (n < 0) break;                 /* সময় শেষ */
+                if (n < qlen || r[0] != q[0] || r[1] != q[1] || !(r[2] & 0x80)) continue;
+                if (r[4] != 0 || r[5] != 1 || strncasecmp((const char *)r + 12, (const char *)q + 12, (size_t)(qlen - 12)))
+                    continue;                     /* প্রশ্ন মেলে না */
+                if (srv->v6) {
+                    const struct sockaddr_in6 *f6 = (const struct sockaddr_in6 *)&from;
+                    if (from.ss_family != AF_INET6 || f6->sin6_port != htons(53) || memcmp(&f6->sin6_addr, srv->a, 16))
+                        continue;
+                } else {
+                    const struct sockaddr_in *f4 = (const struct sockaddr_in *)&from;
+                    if (from.ss_family != AF_INET || f4->sin_port != htons(53) || memcmp(&f4->sin_addr.s_addr, srv->a, 4))
+                        continue;
+                }
+                got = 1;
+            }
+            if (!got) continue;                   /* সময় শেষ বা শুধু ভুল উত্তর — আবার / পরের সার্ভার */
+        }
         if ((r[3] & 0x0F) == 3) { close(fd); return EAI_NONAME; }   /* NXDOMAIN */
-        if ((r[3] & 0x0F) != 0) { close(fd); return EAI_FAIL; }     /* SERVFAIL ইত্যাদি */
+        if ((r[3] & 0x0F) != 0) { fail = EAI_FAIL; continue; }      /* ধাপ ৪১জ: SERVFAIL ইত্যাদি — পরের সার্ভার */
         an = (r[6] << 8) | r[7];
         pos = skip_name(r, n, 12);
         if (pos < 0) break;
@@ -466,7 +493,7 @@ static int dns_query_t(const char *name, int qtype, unsigned char *out)
         return EAI_NONAME;
     }
     if (fd >= 0) close(fd);
-    return EAI_AGAIN;
+    return fail;
 }
 
 static int dns_query(const char *name, uint32_t *ip)

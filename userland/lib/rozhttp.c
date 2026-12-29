@@ -1103,8 +1103,28 @@ static int one_request(const struct url *u, const struct rozhttp_req *q, const c
             snprintf(next_url, ROZHTTP_URL_MAX, "%s:%s", u->https ? "https" : "http", val);
         } else {
             int v6 = strchr(u->host, ':') != NULL;   /* ধাপ ৩৭থ */
+            char base[ROZHTTP_URL_MAX];
+            size_t bl = 0;
+            /* ধাপ ৪১জ: "page2" বা "?q" — এখনকার পথের সাপেক্ষে (আগে সাইটের গোড়া "/page2" ধরা হতো) */
+            if (val[0] != '/') {
+                const char *pp = u->path[0] ? u->path : "/";
+                size_t ql = strcspn(pp, "?#");
+                if (val[0] == '?') {
+                    bl = ql;                     /* একই পথ, নতুন query */
+                } else {
+                    bl = ql;
+                    while (bl > 0 && pp[bl - 1] != '/') bl--;   /* শেষ '/' পর্যন্ত */
+                }
+                if (bl >= sizeof(base)) bl = sizeof(base) - 1;
+                memcpy(base, pp, bl);
+            }
+            base[bl] = '\0';
+            if (val[0] != '/' && base[0] != '/') {              /* পথ খালি হলে গোড়া */
+                memmove(base + 1, base, bl + 1 < sizeof(base) - 1 ? bl + 1 : sizeof(base) - 2);
+                base[0] = '/';
+            }
             snprintf(next_url, ROZHTTP_URL_MAX, "%s://%s%s%s:%d%s%s", u->https ? "https" : "http", v6 ? "[" : "",
-                     u->host, v6 ? "]" : "", u->port, val[0] == '/' ? "" : "/", val);
+                     u->host, v6 ? "]" : "", u->port, base, val);
         }
         ret = 1;
         goto out;
@@ -1192,9 +1212,37 @@ int rozhttp_jar_set(struct rozhttp_jar *jar, const char *url, const char *set_co
     return jar_set_parts(jar, u.host, u.path, u.https, set_cookie);
 }
 
+/* ধাপ ৪১জ: অন্য সাইটে redirect — ব্যবহারকারীর দেওয়া গোপন হেডার (Authorization, Proxy-Authorization, Cookie) বাদ।
+ * আগে সেগুলোও নতুন সাইটে যেত (টোকেন ফাঁস)। ফেরত malloc করা নতুন তালিকা (বা NULL) */
+static char *strip_secret_headers(const char *h)
+{
+    static const char *secret[] = { "authorization:", "proxy-authorization:", "cookie:" };
+    char *out = (char *)malloc(strlen(h) + 1);
+    size_t o = 0;
+    if (!out) return NULL;
+    while (*h) {
+        size_t len = strcspn(h, "\n"), i, k;
+        int drop = 0;
+        const char *line = h;
+        while (*line == ' ' || *line == '\t') line++;
+        for (k = 0; k < sizeof(secret) / sizeof(secret[0]); k++) {
+            size_t sl = strlen(secret[k]);
+            for (i = 0; i < sl && line[i] && tolower((unsigned char)line[i]) == secret[k][i]; i++) { }
+            if (i == sl) drop = 1;
+        }
+        if (h[len] == '\n') len++;
+        if (!drop) { memcpy(out + o, h, len); o += len; }
+        h += len;
+    }
+    out[o] = '\0';
+    return out;
+}
+
 int rozhttp_request(const char *url, const struct rozhttp_req *req, int out_fd, const struct rozhttp_opts *opts,
                     struct rozhttp_result *r)
 {
+    char prev_host[256] = "";                    /* ধাপ ৪১জ */
+    char *own_headers = NULL;
     struct rozhttp_opts o;
     struct rozhttp_req q;
     const char *method;
@@ -1217,14 +1265,20 @@ int rozhttp_request(const char *url, const struct rozhttp_req *req, int out_fd, 
     for (;;) {
         struct url u;
         int st;
-        if (parse_url(cur, &u, r->error, sizeof(r->error)) < 0) return -1;
+        if (parse_url(cur, &u, r->error, sizeof(r->error)) < 0) { free(own_headers); return -1; }
+        if (prev_host[0] && strcasecmp(prev_host, u.host) && q.headers && !own_headers) {
+            own_headers = strip_secret_headers(q.headers);   /* ধাপ ৪১জ: অন্য সাইট */
+            q.headers = own_headers ? own_headers : NULL;
+        }
+        snprintf(prev_host, sizeof(prev_host), "%s", u.host);
         snprintf(r->final_url, sizeof(r->final_url), "%s", cur);
         r->bytes = 0;
         st = one_request(&u, req ? &q : NULL, method, out_fd, &o, r, next);
-        if (st < 0) return -1;
+        if (st < 0) { free(own_headers); return -1; }
         if (st == 0) break;
         if (++r->redirects > max) {
             snprintf(r->error, sizeof(r->error), "too many redirects");
+            free(own_headers);
             return -1;
         }
         /* 301/302/303-এর পরে (HEAD ছাড়া) GET, শরীর বাদ — ব্রাউজারের নিয়ম; 307/308 একই অনুরোধ */
@@ -1238,6 +1292,7 @@ int rozhttp_request(const char *url, const struct rozhttp_req *req, int out_fd, 
         if (o.verbose) fprintf(stderr, "redirect %d -> %s\n", r->status, next);
         snprintf(cur, sizeof(cur), "%s", next);
     }
+    free(own_headers);
     if (o.progress && r->bytes >= 65536) fprintf(stderr, "\n");
     if ((r->status < 200 || r->status >= 300) && !(o.no_follow && r->status >= 300 && r->status < 400)) {
         snprintf(r->error, sizeof(r->error), "server answered HTTP %d", r->status);

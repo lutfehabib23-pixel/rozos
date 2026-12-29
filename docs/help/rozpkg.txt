@@ -23,6 +23,12 @@ Then use it: `tcc prog.c -lcjson` (see [[cjson]]).
   `rozpkg -r DIR install X`   unpack into DIR instead of / (for tests;
                               the installed list stays in /var/lib/rozpkg)
 
+Installing is safe to interrupt (since 0.41.6): the new files are written
+next to the old ones (NAME.rozpkg-new) and replace the old version only
+when all of them are on the disk. A package may not overwrite a file of
+the system or of another package (`rozpkg reinstall` does it anyway), and
+a .tar that is cut short is refused.
+
 == The repo ==
 A repo is any https (or http) folder with an index.txt and the .tar
 files. SOURCE can be:

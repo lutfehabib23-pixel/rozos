@@ -448,6 +448,10 @@ static int64_t sys_fsync(struct interrupt_frame *f, uint64_t fd, uint64_t a2, ui
         int r = vn && vn->type == VNODE_FILE ? shm_file_sync(vn) : 0;
         vnode_unref(vn);
         block_sync(NULL);
+        {                                        /* ধাপ ৪১জ: হারানো লেখা — একবার -EIO */
+            int w = vfs_fd_check_wberr((int)fd);
+            if (!r) r = w;
+        }
         return r;
     }
 }

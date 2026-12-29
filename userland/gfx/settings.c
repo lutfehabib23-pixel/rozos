@@ -33,6 +33,7 @@
 #include <signal.h>
 #include <dirent.h>
 #include <time.h>
+#include <sys/time.h>                                  /* ধাপ ৪১জ */
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/sysinfo.h>
@@ -1349,12 +1350,19 @@ static void page_time(ui_ctx *u, int x, int y, int w, int h)
         if (ui_do_button(u, x + 128, yy + 22, 34, 26, "+")) ns += 1800;
         if (ns != os && ns >= -12 * 3600 && ns <= 14 * 3600) {
             fmt_off(ns, off, sizeof(off));
-            if (conf_set("utc_offset", off) == 0)
+            if (conf_set("utc_offset", off) == 0) {
+                struct timezone tz = { (int)(-ns / 60), 0 };   /* ধাপ ৪১জ: কার্নেলও (FAT/exFAT-এর সময়) */
+                settimeofday(NULL, &tz);
                 snprintf(status, sizeof(status), "Time zone UTC%s saved - the desktop clock follows within a minute", off);
+            }
         }
     }
     if (ui_do_button(u, x + 176, yy + 22, 160, 26, "Dhaka (UTC+06:00)")) {
-        if (conf_set("utc_offset", "+06:00") == 0) snprintf(status, sizeof(status), "Time zone: Dhaka, UTC+06:00");
+        if (conf_set("utc_offset", "+06:00") == 0) {
+            struct timezone tz = { -360, 0 };       /* ধাপ ৪১জ */
+            settimeofday(NULL, &tz);
+            snprintf(status, sizeof(status), "Time zone: Dhaka, UTC+06:00");
+        }
     }
     yy += 74;
 

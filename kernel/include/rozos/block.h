@@ -105,6 +105,7 @@ int block_write_direct(struct block_device *dev, uint64_t offset, const void *bu
 int block_is_read_only(struct block_device *dev);
 
 int block_sync(struct block_device *dev);           /* NULL = সব ডিভাইস; আগে cache-এর dirty অংশ */
+uint32_t block_err_seq(void);                       /* ধাপ ৪১জ: না-লেখা ডেটা হারানোর গণনা */
 
 /* ধাপ ২৫খ: write-back cache-এর হিসাব (kmon usbstat) */
 struct block_wb_stats {

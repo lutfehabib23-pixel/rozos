@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <string.h>
 #include <time.h>
+#include <sys/time.h>                                  /* ধাপ ৪১জ: settimeofday (সময়-অঞ্চল) */
 #include <stdlib.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -78,6 +79,18 @@ static void setup_clock(void)
 {
     char v[32], ntp[16];
     struct stat st;
+    {                                            /* ধাপ ৪১জ: কার্নেলকে সময়-অঞ্চল জানানো (FAT/exFAT-এ স্থানীয় সময়) */
+        char o[32];
+        int hh = 0, mm = 0, sign = 1;
+        const char *p = o;
+        struct timezone tz;
+        conf_value("utc_offset", o, sizeof(o), "+00:00");
+        if (*p == '-') { sign = -1; p++; } else if (*p == '+') p++;
+        sscanf(p, "%d:%d", &hh, &mm);
+        tz.tz_minuteswest = -sign * (hh * 60 + mm);
+        tz.tz_dsttime = 0;
+        settimeofday(NULL, &tz);
+    }
     conf_value("rtc", v, sizeof(v), "utc");
     if (!strcmp(v, "local")) {
         char o[32];

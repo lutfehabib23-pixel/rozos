@@ -844,7 +844,9 @@ int pselect(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct timespec 
 int settimeofday(const struct timeval *tv, const void *tz)   /* ধাপ ২৮ক */
 {
     struct timespec ts;
-    (void)tz;
+    /* ধাপ ৪১জ: কার্নেলের settimeofday (164) — tz দিলে কার্নেলের সময়-অঞ্চল (FAT/exFAT-এর স্থানীয় সময়) */
+    long r = __syscall6(164, (long)tv, (long)tz, 0, 0, 0, 0);
+    if (r != -ENOSYS) return (int)__syscall_ret(r);
     if (!tv) return 0;
     ts.tv_sec = tv->tv_sec;
     ts.tv_nsec = tv->tv_usec * 1000;

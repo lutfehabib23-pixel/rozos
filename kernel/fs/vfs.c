@@ -42,6 +42,7 @@ struct file {
     struct mount *mnt;
     volatile uint32_t nwatch;    /* ধাপ ৪০জ: কয়টা epoll-এর তালিকায় আছে */
     char *dirpath;               /* ধাপ ৪১ছ: খোলা ফোল্ডারের পথ (fchdir-এর জন্য; kmalloc, শেষ file_put-এ মুক্ত) */
+    uint32_t errseq;             /* ধাপ ৪১জ: শেষ fsync-এর সময়ের block_err_seq() */
 };
 
 static const struct filesystem *filesystems[VFS_MAX_FILESYSTEMS];
@@ -730,6 +731,7 @@ static int install_file(int flags, struct vnode *vn, struct mount *mnt)
             files[i].vn = vn;
             files[i].mnt = mnt;
             files[i].nwatch = 0;             /* ধাপ ৪০জ */
+            files[i].errseq = block_err_seq();   /* ধাপ ৪১জ */
             t->fd[fd] = &files[i];
             CLOEXEC_OFF(t, fd);              /* ধাপ ৪০গ */
             if (flags & O_CLOEXEC) {         /* ধাপ ৪০গ: open(O_CLOEXEC) ইত্যাদি — description-এ নয়, fd-এ */
@@ -1861,6 +1863,20 @@ int vfs_posix_lock(int fd, int cmd, struct vfs_flock_req *r)
         return 0;
     }
     return flk_set(vn, FLK_POSIX, pid, NULL, type, s, e, cmd == 7);
+}
+
+/* ধাপ ৪১জ: fsync — খোলার বা শেষ fsync-এর পরে জমা লেখা হারিয়ে থাকলে একবার -EIO */
+int vfs_fd_check_wberr(int fd)
+{
+    struct file *f;
+    int r = 0;
+    uint32_t cur = block_err_seq();
+    LOCK();
+    f = get_file(fd);
+    if (!f) r = -EBADF;
+    else if (f->errseq != cur) { f->errseq = cur; r = -EIO; }
+    UNLOCK();
+    return r;
 }
 
 /* ধাপ ৪১ছ: fchdir — খোলা ফোল্ডারের পথ (open-এর সময় রাখা) */

@@ -28,6 +28,7 @@
 #include <rozos/string.h>
 #include <arch/x86_64/cpu.h>
 #include <rozos/spinlock.h>
+#include <rozos/vmm.h>
 
 int ap_copy_user(void *udst, const void *src, size_t len);   /* ap_copy.S — ফল্ট হলে -1 */
 
@@ -39,6 +40,25 @@ int ap_copy_user(void *udst, const void *src, size_t len);   /* ap_copy.S — �
 #define FUTEX_WAIT_BITSET 9
 #define FUTEX_WAKE_BITSET 10
 #define FUTEX_CMD_MASK  ~(128 | 256)
+#define FUTEX_PRIVATE   128
+
+/* ধাপ ৪১জ: চাবি — সাধারণত (প্রসেস, ইউজার-ঠিকানা)। FUTEX_PRIVATE_FLAG ছাড়া আর পাতাটা MAP_SHARED
+ * (VMM_SHARED) হলে (NULL, ফ্রেমের physical ঠিকানা + offset): দুই প্রসেসের ভাগ করা mutex একে অন্যকে জাগায়
+ * (আগে মিলত না)। COW পাতা নয় — লিখলে ফ্রেম বদলায়, তাই সেগুলো আগের মতো প্রসেস-ঠিকানায় */
+static void futex_key(struct process *p, uint64_t uaddr, int op, struct process **kp, uint64_t *ka)
+{
+    uint64_t phys = 0;
+    uint32_t vf = 0;
+    *kp = p;
+    *ka = uaddr;
+    if ((op & FUTEX_PRIVATE) || !p->space) return;
+    kmutex_lock(&p->mm_lock);
+    if (vmm_query(p->space, uaddr & ~(VMM_PAGE_SIZE - 1), &phys, &vf) && (vf & VMM_SHARED)) {
+        *kp = NULL;
+        *ka = (phys & ~(VMM_PAGE_SIZE - 1)) + (uaddr & (VMM_PAGE_SIZE - 1));
+    }
+    kmutex_unlock(&p->mm_lock);
+}
 
 struct waiter {                  /* অপেক্ষমাণ থ্রেডের কার্নেল-স্ট্যাকে; তালিকায় থাকা অবস্থায় futex_wait ফেরে না */
     struct waiter *next, *prev;
@@ -100,7 +120,7 @@ int futex_wake_addr(struct process *p, uint64_t uaddr, int n)
 }
 
 /* requeue: n জন জাগাও, বাকিদের (সর্বোচ্চ n2) uaddr2-তে সরাও */
-static int futex_requeue(struct process *p, uint64_t uaddr, int n, uint64_t uaddr2, int n2)
+static int futex_requeue(struct process *p, uint64_t uaddr, int n, struct process *p2, uint64_t uaddr2, int n2)
 {
     uint64_t fl = spin_lock_irqsave(&futex_lock);
     struct waiter *w, *next, *last = bucket_of(p, uaddr)->tail;   /* একই ঘরে সরানো জন আবার না আসে */
@@ -114,6 +134,7 @@ static int futex_requeue(struct process *p, uint64_t uaddr, int n, uint64_t uadd
             done++;
         } else if (moved < n2) {
             dequeue(w);
+            w->p = p2;                           /* ধাপ ৪১জ: ভাগ করা হলে চাবির প্রসেস NULL */
             w->uaddr = uaddr2;
             enqueue(w);
             moved++;
@@ -125,12 +146,14 @@ static int futex_requeue(struct process *p, uint64_t uaddr, int n, uint64_t uadd
 
 struct k_timespec { int64_t tv_sec, tv_nsec; };
 
-static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint64_t uts, int absolute)
+static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint64_t uts, int absolute,
+                          struct process *kp, uint64_t kaddr)
 {
     struct waiter self, *w = &self;
     uint64_t fl, deadline = 0;
     uint32_t cur;
     int64_t r = 0;
+    (void)p;                                     /* ধাপ ৪১জ: চাবি এখন kp/kaddr */
 
     if (uts) {
         struct k_timespec ts;
@@ -150,8 +173,8 @@ static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint6
         spin_unlock_irqrestore(&futex_lock, fl);
         return -EAGAIN;
     }
-    w->p = p;
-    w->uaddr = uaddr;
+    w->p = kp;                                   /* ধাপ ৪১জ: চাবি (futex_key) */
+    w->uaddr = kaddr;
     w->t = sched_current();
     w->woken = 0;
     enqueue(w);
@@ -184,25 +207,29 @@ static int64_t futex_wait(struct process *p, uint64_t uaddr, uint32_t val, uint6
 static int64_t sys_futex(struct interrupt_frame *f, uint64_t uaddr, uint64_t op, uint64_t val,
                          uint64_t uts, uint64_t uaddr2, uint64_t val3)
 {
-    struct process *p = proc_current();
+    struct process *p = proc_current(), *kp, *kp2;
+    uint64_t ka, ka2;
     int cmd = (int)op & FUTEX_CMD_MASK;
     (void)f; (void)val3;
     if (!p || (uaddr & 3)) return -EINVAL;
+    futex_key(p, uaddr, (int)op, &kp, &ka);      /* ধাপ ৪১জ */
     switch (cmd) {
     case FUTEX_WAIT:
-        return futex_wait(p, uaddr, (uint32_t)val, uts, 0);
+        return futex_wait(p, uaddr, (uint32_t)val, uts, 0, kp, ka);
     case FUTEX_WAIT_BITSET:
-        return futex_wait(p, uaddr, (uint32_t)val, uts, 1);
+        return futex_wait(p, uaddr, (uint32_t)val, uts, 1, kp, ka);
     case FUTEX_WAKE:
     case FUTEX_WAKE_BITSET:
-        return futex_wake_addr(p, uaddr, (int)val);
+        return futex_wake_addr(kp, ka, (int)val);
     case FUTEX_REQUEUE:
-        return futex_requeue(p, uaddr, (int)val, uaddr2, (int)uts);
+        futex_key(p, uaddr2, (int)op, &kp2, &ka2);
+        return futex_requeue(kp, ka, (int)val, kp2, ka2, (int)uts);
     case FUTEX_CMP_REQUEUE: {
         uint32_t cur;
         if (copy_from_user(&cur, (const void *)(uintptr_t)uaddr, 4) < 0) return -EFAULT;
         if (cur != (uint32_t)val3) return -EAGAIN;
-        return futex_requeue(p, uaddr, (int)val, uaddr2, (int)uts);
+        futex_key(p, uaddr2, (int)op, &kp2, &ka2);
+        return futex_requeue(kp, ka, (int)val, kp2, ka2, (int)uts);
     }
     }
     return -ENOSYS;

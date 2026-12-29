@@ -96,13 +96,17 @@ static uint64_t fat_to_unix(uint16_t date, uint16_t time)
 {
     int y = 1980 + (date >> 9), m = (date >> 5) & 15, d = date & 31;
     if (m < 1 || m > 12 || d < 1) return 0;
-    return (uint64_t)(days_from_civil(y, m, d) * 86400 + (time >> 11) * 3600 + ((time >> 5) & 63) * 60 + (time & 31) * 2);
+    /* ধাপ ৪১জ: FAT-এ স্থানীয় সময় (Windows) — UTC-তে আনতে utc_offset বাদ (আগে ৬ ঘণ্টা সরে দেখাত) */
+    return (uint64_t)(days_from_civil(y, m, d) * 86400 + (time >> 11) * 3600 + ((time >> 5) & 63) * 60 + (time & 31) * 2 -
+                      (int64_t)clock_tz_offset_min() * 60);
 }
 
 static void unix_to_fat(int64_t t, uint16_t *date, uint16_t *time)
 {
     struct clock_tm tm;
     if (t <= 0) t = 315532800;                     /* 1980-01-01 */
+    t += (int64_t)clock_tz_offset_min() * 60;      /* ধাপ ৪১জ: ডিস্কে স্থানীয় সময় */
+    if (t < 315532800) t = 315532800;
     clock_to_tm(t, &tm);
     if (tm.year < 1980) tm.year = 1980;
     *date = (uint16_t)(((tm.year - 1980) << 9) | (tm.month << 5) | tm.day);

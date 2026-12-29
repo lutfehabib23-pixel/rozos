@@ -1004,8 +1004,22 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     if (!pack_alloc(&ap)) {
         return -ENOMEM;
     }
+    err = pack_from_user(&ap, uargv, 0);
+    if (err == 0) err = pack_from_user(&ap, uenvp, 1);
+    if (err == 0 && ap.argc == 0) err = pack_add(&ap, path, 0);
+    if (err == 0) err = build_image(path, &ap, &sp, &img, &rsp);
+    kfree(ap.buf);
+    if (err < 0) {
+        return err;                              /* পুরোনো প্রোগ্রাম অক্ষত থাকে (৪১জ: বাকি থ্রেডও) */
+    }
     if (p->nthreads > 1) {
-        /* ধাপ ১৬খ-২: POSIX — execve-তে বাকি থ্রেড শেষ, ডাকা থ্রেডই প্রসেসের থ্রেড */
+        /* ধাপ ১৬খ-২: POSIX — execve-তে বাকি থ্রেড শেষ, ডাকা থ্রেডই প্রসেসের থ্রেড।
+         * ধাপ ৪১জ: নতুন প্রোগ্রাম পুরো লোড হওয়ার পরে (আগে ব্যর্থ execve-ও বাকি থ্রেড মেরে ফেলত)।
+         * আরেক থ্রেড আগেই exit/execve শুরু করে থাকলে এই থ্রেড শুধু নিজে শেষ */
+        if (p->exiting && p->exiter && p->exiter != sched_current()) {
+            vmm_destroy_space_long(sp);
+            proc_thread_exit(0);
+        }
         p->exiting = 1;
         p->exiter = sched_current();
         kill_other_threads(p);
@@ -1014,14 +1028,6 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
         p->thread = sched_current();
         sched_current()->utid = p->pid;
         sched_current()->clear_child_tid = 0;
-    }
-    err = pack_from_user(&ap, uargv, 0);
-    if (err == 0) err = pack_from_user(&ap, uenvp, 1);
-    if (err == 0 && ap.argc == 0) err = pack_add(&ap, path, 0);
-    if (err == 0) err = build_image(path, &ap, &sp, &img, &rsp);
-    kfree(ap.buf);
-    if (err < 0) {
-        return err;                              /* পুরোনো প্রোগ্রাম অক্ষত থাকে */
     }
 
     /* ফেরার পথ নেই: পুরোনো ঠিকানা-স্থান মুছে নতুনটা */

@@ -213,8 +213,11 @@ static int64_t sys_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, 
         uint64_t done = 0;
         int plain = 1;                           /* ধাপ ৪০জ: pread — আগে সবসময় seek+read ছিল, mmap ফাইলের অবস্থান সরিয়ে দিত */
         while (done < len) {
-            uint64_t phys = vmm_virt_to_phys(p->space, start + done);
-            size_t chunk = (size_t)(len - done < VMM_PAGE_SIZE ? len - done : VMM_PAGE_SIZE);
+            /* ধাপ ৪১জ: কম বাইট এলে পরের টুকরো page-এর মাঝখান থেকে — page-এর শেষ পর্যন্তই পড়া
+             * (আগে পুরো page ধরা হতো, pipe/socket-এ পরের ফ্রেমে লেখা হতে পারত) */
+            uint64_t in_pg = done & (VMM_PAGE_SIZE - 1);
+            uint64_t phys = vmm_virt_to_phys(p->space, start + done - in_pg) + in_pg;
+            size_t chunk = (size_t)(len - done < VMM_PAGE_SIZE - in_pg ? len - done : VMM_PAGE_SIZE - in_pg);
             int64_t n = plain ? vfs_pread_file((int)fd, pmm_phys_to_virt(phys), chunk, off + done) : 0;
             if (n == VFS_PIO_NOTFILE) {          /* ডিভাইস: আগের পথ */
                 plain = 0;

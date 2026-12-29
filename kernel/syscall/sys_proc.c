@@ -259,7 +259,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.41.5-phase41f", "phase41f", "x86_64", "(none)"
+        "rozOS", "rozos", "0.41.6-phase41g", "phase41g", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -365,6 +365,27 @@ static int64_t sys_clock_settime(struct interrupt_frame *f, uint64_t clk, uint64
     clock_set_unix_ms(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
     return 0;
 }
+/* ধাপ ৪১জ: settimeofday (164) — tv থাকলে clock_settime-এর মতো; tz থাকলে কার্নেলের স্থানীয় সময়-অঞ্চল
+ * (FAT/exFAT-এর সময়; Linux-এর sys_tz-এর মতো)। init বুটে /etc/rozos.conf-এর utc_offset দেয় */
+static int64_t sys_settimeofday(struct interrupt_frame *f, uint64_t utv, uint64_t utz, uint64_t a3,
+                                uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct { int64_t tv_sec, tv_usec; } tv;
+    struct { int32_t minuteswest, dsttime; } tz;
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (utv) {
+        if (copy_from_user(&tv, (const void *)(uintptr_t)utv, sizeof(tv)) < 0) return -EFAULT;
+        if (tv.tv_sec < 0 || tv.tv_usec < 0 || tv.tv_usec >= 1000000) return -EINVAL;
+    }
+    if (utz) {
+        if (copy_from_user(&tz, (const void *)(uintptr_t)utz, sizeof(tz)) < 0) return -EFAULT;
+        if (tz.minuteswest < -16 * 60 || tz.minuteswest > 16 * 60) return -EINVAL;
+        clock_set_tz_offset_min(-tz.minuteswest);
+    }
+    if (utv) clock_set_unix_ms(tv.tv_sec * 1000 + tv.tv_usec / 1000);
+    return 0;
+}
+
 static volatile int kmon_busy, kmon_done;
 
 static int kmon_thread(void *arg)
@@ -702,6 +723,7 @@ void sys_proc_register(void)
     syscall_register(SYS_arch_prctl, sys_arch_prctl, "arch_prctl");
     syscall_register(SYS_clock_gettime, sys_clock_gettime, "clock_gettime");
     syscall_register(227, sys_clock_settime, "clock_settime");      /* ধাপ ২৮ক */
+    syscall_register(164, sys_settimeofday, "settimeofday");        /* ধাপ ৪১জ */
     syscall_register(204, sys_sched_getaffinity, "sched_getaffinity");   /* ধাপ ২০খ */
     syscall_register(309, sys_getcpu, "getcpu");
     syscall_register(512, sys_rozos_sysstat, "rozos_sysstat");      /* ধাপ ২০গ */

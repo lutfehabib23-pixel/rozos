@@ -222,6 +222,7 @@ struct vfs_flock_req { int type, whence; int64_t start, len; int pid; };   /* ty
 int  vfs_posix_lock(int fd, int cmd, struct vfs_flock_req *r);             /* cmd: 5 GETLK, 6 SETLK, 7 SETLKW */
 int  vfs_flock(int fd, int op);
 int  vfs_fd_dirpath(int fd, char *out, size_t n);                           /* fchdir */
+int  vfs_fd_check_wberr(int fd);                                            /* ধাপ ৪১জ: fsync -EIO */
 #define VFS_TIME_OMIT (-1LL)
 typedef int (*vfs_settimes_t)(struct vnode *vn, int64_t atime, int64_t mtime);   /* সেকেন্ড; VFS_TIME_OMIT = নয় */
 void vfs_settimes_ops(const struct vnode_ops *ops, vfs_settimes_t fn);

@@ -23,6 +23,11 @@ rozpkg [[tls|https]] দিয়ে তৈরি library আর প্রোগ
   `rozpkg -r DIR install X`   / -র বদলে DIR-এ খোলা (পরীক্ষার জন্য;
                               বসানোর তালিকা /var/lib/rozpkg-এই থাকে)
 
+বসানোর মাঝপথে থামলেও ক্ষতি নেই (0.41.6 থেকে): নতুন ফাইলগুলো পুরোনোর পাশে
+(NAME.rozpkg-new) লেখা হয়, সবগুলো ডিস্কে পৌঁছালে তবেই পুরোনো সংস্করণের জায়গা
+নেয়। কোনো প্যাকেজ সিস্টেমের বা অন্য প্যাকেজের ফাইলের ওপর লিখতে পারে না
+(`rozpkg reinstall` তবুও লেখে), আর কাটা .tar বাতিল হয়।
+
 == repo (The repo) ==
 repo হলো index.txt আর .tar ফাইলসহ যেকোনো https (বা http) ফোল্ডার। SOURCE হতে পারে:
   `OWNER/REPO`        GitHub, সবচেয়ে নতুন release: .../releases/latest/download
@@ -102,4 +107,4 @@ build আর publish করুন।
                              হালনাগাদ হলে এক মিনিট পরে আবার চেষ্টা করুন -
                              নইলে বিশ্বাস করবেন না
   "older than the one you already have"   কেউ একটা পুরোনো তালিকা পাঠিয়েছে
-#en-sha 9260e1f857f3a3af131ad15c74b16dc5f79443d3f1983d1546478e424ca3ce15
+#en-sha 89f8843202ca3fc1aff4ed2a5eac99664512334e74bb91b0e15da85435a9d0fa

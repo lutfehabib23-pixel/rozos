@@ -61,6 +61,8 @@ struct nvme_ctrl {
     uint64_t *prp_list;
     uint32_t nsid, max_xfer_pages;
     int irq;                             /* ধাপ ২০ঙ-৩: I/O CQ ইন্টারাপ্টে — submit ঘুমায় */
+    uint32_t io_cq_cdw11;                /* ধাপ ৪১জ: reset-এর পরে I/O CQ আবার একই ভাবে */
+    int resetting;                       /* ধাপ ৪১জ: reset চলছে (তার ভেতরের সময়সীমায় আবার reset নয়) */
     struct block_device bdev;
     struct kmutex lock;
 };
@@ -110,6 +112,8 @@ static int wait_ready(struct nvme_ctrl *c, int want)
     return 0;
 }
 
+static int nvme_reset(struct nvme_ctrl *c);
+
 /* একটা কমান্ড পাঠিয়ে উত্তরের অপেক্ষা; ফেরত: 0 বা -EIO (status-সহ dw0 out-এ) */
 static int submit(struct nvme_ctrl *c, struct nvme_queue *q, struct nvme_cmd *cmd, uint32_t *dw0)
 {
@@ -125,8 +129,20 @@ static int submit(struct nvme_ctrl *c, struct nvme_queue *q, struct nvme_cmd *cm
     for (;;) {
         uint64_t seen = nvme_wq;                 /* ধাপ ২০ঙ-৩: দেখার আগে */
         e = &q->cq[q->head];
-        if ((e->status & 1) == q->phase) break;
-        if (timer_uptime_ms() > end) return -ETIMEDOUT;
+        if ((e->status & 1) == q->phase) {
+            if (e->cid == cid) break;
+            /* ধাপ ৪১জ: অন্য (আগের) কমান্ডের দেরিতে আসা উত্তর — আগে এটাকেই এই কমান্ডের উত্তর ধরা হতো */
+            q->head = (uint16_t)((q->head + 1) % QDEPTH);
+            if (q->head == 0) q->phase ^= 1;
+            cq_doorbell(c, q);
+            continue;
+        }
+        if (timer_uptime_ms() > end) {
+            /* ধাপ ৪১জ: কমান্ডটা এখনো controller-এর হাতে (bounce-এ পরে DMA করতে পারে) — controller reset
+             * করে queue নতুন করা, যাতে পরের কমান্ড নিরাপদ */
+            if (!c->resetting) nvme_reset(c);
+            return -ETIMEDOUT;
+        }
         if (c->irq && q == &c->io && sched_can_sleep() && cpu_interrupts_enabled())
             sched_wq_wait(&nvme_wq, seen, 4);
         else
@@ -268,6 +284,55 @@ static int alloc_queue(struct nvme_queue *q, uint16_t qid)
     return 0;
 }
 
+/* ধাপ ৪১জ: সময় পেরোনোর পরে — controller বন্ধ (চলতি সব কমান্ড বাতিল, আর DMA নয়), queue খালি করে আবার
+ * চালু, I/O queue আবার তৈরি। c->lock ধরা অবস্থায় (submit থেকে) */
+static int nvme_reset(struct nvme_ctrl *c)
+{
+    struct nvme_cmd cmd;
+    int err = 0;
+    c->resetting = 1;
+    kprintf("[nvme] /dev/%s: command timed out - resetting the controller\n", c->bdev.name);
+    wr32(c, REG_CC, rd32(c, REG_CC) & ~1u);
+    if (wait_ready(c, 0) < 0) err = -EIO;
+    if (!err) {
+        uint16_t qid;
+        struct nvme_queue *qs[2] = { &c->admin, &c->io };
+        int i;
+        for (i = 0; i < 2; i++) {
+            qid = qs[i]->qid;
+            memset(qs[i]->sq, 0, VMM_PAGE_SIZE);
+            memset((void *)qs[i]->cq, 0, VMM_PAGE_SIZE);
+            qs[i]->tail = qs[i]->head = 0;
+            qs[i]->phase = 1;
+            qs[i]->qid = qid;
+        }
+        wr32(c, REG_AQA, ((QDEPTH - 1) << 16) | (QDEPTH - 1));
+        wr64(c, REG_ASQ, c->admin.sq_phys);
+        wr64(c, REG_ACQ, c->admin.cq_phys);
+        wr32(c, REG_CC, (6u << 16) | (4u << 20) | 1u);
+        if (wait_ready(c, 1) < 0) err = -EIO;
+    }
+    if (!err) {
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.cdw0 = 0x05;
+        cmd.prp1 = c->io.cq_phys;
+        cmd.cdw10 = ((QDEPTH - 1) << 16) | 1;
+        cmd.cdw11 = c->io_cq_cdw11;
+        err = submit(c, &c->admin, &cmd, NULL);
+    }
+    if (!err) {
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.cdw0 = 0x01;
+        cmd.prp1 = c->io.sq_phys;
+        cmd.cdw10 = ((QDEPTH - 1) << 16) | 1;
+        cmd.cdw11 = (1u << 16) | 1;
+        err = submit(c, &c->admin, &cmd, NULL);
+    }
+    if (err) kprintf("[nvme] /dev/%s: reset failed (%d)\n", c->bdev.name, err);
+    c->resetting = 0;
+    return err;
+}
+
 static int setup(struct nvme_ctrl *c, struct pci_device *d)
 {
     uint64_t cap;
@@ -277,6 +342,7 @@ static int setup(struct nvme_ctrl *c, struct pci_device *d)
     uint32_t flbas, lbads;
     uint64_t nsze;
 
+    c->resetting = 1;                            /* ধাপ ৪১জ: চালু হওয়ার আগে সময়সীমায় reset নয় (queue তখনো নেই) */
     pci_enable_device(d);
     c->regs = (volatile uint8_t *)vmm_map_mmio(d->bar[0], 0x2000);
     if (!c->regs) return -EIO;
@@ -359,6 +425,8 @@ static int setup(struct nvme_ctrl *c, struct pci_device *d)
     cmd.cdw10 = ((QDEPTH - 1) << 16) | 1;
     cmd.cdw11 = (1u << 16) | 1;                  /* CQ 1, contiguous */
     if (submit(c, &c->admin, &cmd, NULL) < 0) return -EIO;
+    c->io_cq_cdw11 = c->irq ? 3 : 1;             /* ধাপ ৪১জ: nvme_reset-এর জন্য */
+    c->resetting = 0;
 
     c->lock = (struct kmutex)KMUTEX_INIT("nvme");
     c->bdev.sector_size = 1u << lbads;

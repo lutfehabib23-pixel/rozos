@@ -80,6 +80,9 @@ static size_t dirty_count;
 static struct thread *flusher;
 static uint8_t *flush_buf;             /* পাশাপাশি chunk জোড়া লাগানোর জায়গা (BIG_WRITE) */
 static struct block_wb_stats wb;       /* kmon usbstat/disks */
+/* ধাপ ৪১জ: না-লেখা ডেটা হারালে বাড়ে — fsync এটা মিলিয়ে একবার -EIO দেয় */
+static volatile uint32_t wb_errseq;
+uint32_t block_err_seq(void) { return wb_errseq; }
 static struct kmutex block_lock = KMUTEX_INIT("block");   /* ধাপ ৬; ২৫খ-এ ওপরে আনা */
 struct thread *block_lock_owner(void) { return block_lock.owner; }   /* ধাপ ২৭ক-৪: hangwatch */
 
@@ -836,6 +839,7 @@ static void drop_offline(struct block_device *dev)
     }
     if (n) {
         wb.lost_chunks += n;
+        wb_errseq++;                                 /* ধাপ ৪১জ */
         kprintf("[block] /dev/%s was removed: %llu KiB not yet written were lost\n", dev->name,
                 (unsigned long long)(n * CHUNK_SIZE / 1024));
     }
@@ -926,6 +930,7 @@ static int flush_one_run(struct block_device *only)
         }
         wb.lost_chunks += lost;
         if (lost) {
+            wb_errseq++;                             /* ধাপ ৪১জ: পরের fsync -EIO */
             kprintf("[block] /dev/%s: writing cached data failed 3 times (error %d), %u KiB lost\n", dev->name, err,
                     (unsigned)(lost * CHUNK_SIZE / 1024));
         } else {

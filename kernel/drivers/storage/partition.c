@@ -69,7 +69,7 @@ static const char *mbr_type_name(uint8_t t)
     case 0x82: return "Linux swap";
     case 0x83: return "Linux";
     case 0xEF: return "EFI System";
-    case 0x05: case 0x0F: return "Extended";
+    case 0x05: case 0x0F: case 0x85: return "Extended";
     }
     return "unknown";
 }
@@ -174,6 +174,42 @@ static int scan_gpt(struct block_device *disk)
     return (int)found;
 }
 
+/* ধাপ ৪১জ: extended partition (05/0F/85) — ভেতরের EBR-এর শিকল পড়ে logical partition (Linux-এর মতো
+ * নম্বর ৫ থেকে)। আগে extended বাদ দেওয়া হতো, ভেতরের ড্রাইভগুলো দেখা যেত না। EBR-এর প্রথম ঘর
+ * logical (ঠিকানা এই EBR থেকে), দ্বিতীয় ঘর পরের EBR (ঠিকানা extended-এর শুরু থেকে) */
+static int is_extended(uint8_t t) { return t == 0x05 || t == 0x0F || t == 0x85; }
+
+static int scan_ebr(struct block_device *disk, uint64_t ext_start, uint64_t ext_size, uint32_t *num)
+{
+    uint8_t sec[512];
+    uint64_t cur = ext_start;
+    int found = 0, guard;
+    for (guard = 0; guard < 128; guard++) {             /* ভাঙা (চক্রাকার) শিকলে আটকে না থাকা */
+        const struct mbr_entry *e;
+        struct block_device *old;
+        if (cur >= disk->sector_count ||
+            block_read_bytes(disk, cur * disk->sector_size, sec, sizeof(sec)) < 0 ||
+            sec[510] != 0x55 || sec[511] != 0xAA) {
+            break;
+        }
+        e = (const struct mbr_entry *)(sec + 446);
+        if (e[0].type && !is_extended(e[0].type) && e[0].sectors) {
+            old = old_partition(disk, *num);             /* persistence-এর ৯ নম্বর partition-এ বসানো নয় */
+            if (old && old->part_number == 9 && !strcmp(old->part_label, "rozOS persist")) (*num)++;
+            if (add_partition(disk, *num, cur + e[0].lba_first, e[0].sectors, mbr_type_name(e[0].type), NULL,
+                              NULL) == 0) {
+                found++;
+            }
+            (*num)++;
+        }
+        if (!is_extended(e[1].type) || e[1].lba_first == 0 || e[1].lba_first >= ext_size) {
+            break;
+        }
+        cur = ext_start + e[1].lba_first;
+    }
+    return found;
+}
+
 static int scan_mbr(struct block_device *disk)
 {
     uint8_t sec[512];
@@ -194,12 +230,20 @@ static int scan_mbr(struct block_device *disk)
     }
     copy_str(disk->table, sizeof(disk->table), "mbr");
     for (i = 0; i < 4; i++) {
-        if (m[i].type == 0 || m[i].type == 0xEE || m[i].type == 0x05 || m[i].type == 0x0F) {
+        if (m[i].type == 0 || m[i].type == 0xEE || is_extended(m[i].type)) {
             continue;
         }
         if (add_partition(disk, (uint32_t)i + 1, m[i].lba_first, m[i].sectors, mbr_type_name(m[i].type), NULL,
                           NULL) == 0) {
             found++;
+        }
+    }
+    {
+        uint32_t lnum = 5;                               /* ধাপ ৪১জ: logical partition (scan_ebr-এর নিজের buffer) */
+        for (i = 0; i < 4; i++) {
+            if (is_extended(m[i].type) && m[i].sectors) {
+                found += scan_ebr(disk, m[i].lba_first, m[i].sectors, &lnum);
+            }
         }
     }
     return found;
