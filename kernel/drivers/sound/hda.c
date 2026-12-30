@@ -240,7 +240,8 @@ static uint32_t param(int nid, int p) { return verb12(nid, V_GET_PARAM, p); }
 /* ---------- controller চালু ---------- */
 static uint64_t alloc_dma(unsigned pages)
 {
-    uint64_t lim = (r16(GCAP) & 1) ? 0 : 0xFFFFFFFFull;   /* 64OK না হলে ৪ GiB-এর নিচে */
+    /* 64OK না হলে ৪ GiB-এর নিচে। ধাপ ৪১শ: HD Audio নেই, শুধু USB/Bluetooth — register-ও নেই (আগে এখানে panic) */
+    uint64_t lim = !H.r || (r16(GCAP) & 1) ? 0 : 0xFFFFFFFFull;
     uint64_t p = pmm_alloc_contiguous(pages, lim);
     if (p) memset(pmm_phys_to_virt(p), 0, (size_t)pages * 4096);
     return p;
