@@ -41,6 +41,7 @@ uint64_t net_irq_total(void);             /* ধাপ ২০ঙ: সব কা�
 int  net_register_device(struct net_device *dev);
 int  e1000_init(void);                    /* পাওয়া কার্ডের সংখ্যা */
 int  rtl8168_init(void);                  /* ধাপ ২২: Realtek RTL8111/8168 */
+int  igb_init(void);                      /* ধাপ ৪২ঠ: Intel I210/I350/82576 (igb), I225/I226 (igc) */
 int  wltap_init(void);                    /* ধাপ ৩৬খ: wlan0 (WiFi, rozwifid-এর /dev/wlan0) */
 int  bnep_tap_init(void);                 /* ধাপ ৩৭ধ: bnep0 (Bluetooth PAN, rozbtd-এর /dev/bnep0) */
 void wltap_mark_evented(void);

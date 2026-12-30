@@ -35,11 +35,11 @@ step)" প্রতিটা ধাপ ছাপে (লেখার mode) - থ
 == কী আশা করবেন (What to expect) ==
 চলে: পর্দা (UEFI framebuffer), কীবোর্ড আর মাউস (USB বা PS/2), SATA আর NVMe ডিস্ক
 (শুধু-পড়া), USB pen drive,
-Realtek RTL8111/8168 বা Intel e1000 কার্ডে তারের নেটওয়ার্ক (ধাপ 22; কাজ না করলে `kmon` তারপর
+Realtek RTL8111/8168 বা Intel কার্ডে তারের নেটওয়ার্ক (ধাপ 22, ৪২ঠ; কাজ না করলে `kmon` তারপর
 `nic` - [[network]]
 দেখুন)। তারপর থেকে আরও: CPU-র প্রতিটা core ([[smp]]), শব্দ - HD Audio jack, USB আর
 Bluetooth স্পিকার আর হেডফোন,
-একসাথে কয়েকটা প্রোগ্রাম, হেডফোন jack চেনা ([[sound]]), RTL8188EU চিপের USB dongle দিয়ে Wi-Fi
+একসাথে কয়েকটা প্রোগ্রাম, হেডফোন jack চেনা ([[sound]]), RTL8188EU বা RTL8188FU চিপের USB dongle দিয়ে Wi-Fi
 ([[wifi]]),
 Bluetooth ([[bluetooth]]) আর 2.5G RTL8125 নেটওয়ার্ক কার্ড (0.39.2, এখনো আসল কার্ডে
 পরীক্ষিত নয়)। এখনো নয়: HDMI
@@ -55,4 +55,4 @@ CR0.., CPU)।
 ধাপ 19i আসল PC-র প্রথম থামা ঠিক করেছে: বড় UEFI memory map (২৫৬-র বেশি entry) 4 GB-র
 ওপরের RAM আর framebuffer
 হারাত, তাই "PMM"-এর ঠিক পরে পর্দা আটকে যেত। [[boot]], [[boot-menu]], [[usb]] দেখুন।
-#en-sha d6a4f5708f8cc29dfb5c848c621a57049f771e1ea0a936f944c7abde415ad669
+#en-sha 87056aa81144fd85b951f0920dc0fd444038c54f2d4c50437c62f5dcdc77239e

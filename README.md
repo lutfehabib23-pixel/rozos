@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.10-phase42k** (December 2026), under active development.
+> **Current version: 0.42.11-phase42l** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
@@ -44,7 +44,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **Processes** | Linux-like syscall ABI, `fork`/`exec`/`wait`, signals with handlers and masks, process groups and sessions, priorities (`nice`, per-thread `PR_ROZ_THREAD_NICE`), Task Manager, per-core CPU and memory graphs, `ptrace` |
 | **Filesystems** | VFS with a lock per mount, ext2 (read/write, files over 4 GiB) with an ext3 **journal** (on by default on new disks; `journal add`, `growfs`), ISO 9660 CD/DVD (Rock Ridge, Joliet, read-only), FAT16/32, exFAT (read/write), NTFS (read-only), devfs, tmpfs, initrd; automatic mounting of internal and USB disks; a 16 MB write-back cache; damaged disks refused with a reason (fuzzed with AddressSanitizer) |
 | **IPC** | pipes, `poll`/`select`/`epoll`, `eventfd`, shared memory and `memfd`, PTYs, Unix sockets with `SCM_RIGHTS` and `SO_PEERCRED` |
-| **Drivers** | PCI, ACPI, PS/2, AHCI and NVMe, virtio disk and network (virtual machines), USB xHCI (pen drives, UAS disks, hubs, keyboards, mice, gamepads, internet from a phone with USB tethering), e1000/e1000e, RTL8168 and RTL8125 network, **Intel HD Audio** (several programs at once, microphone, headphone jack), **Bluetooth** (speakers and headphones with A2DP/AVRCP, keyboards and mice, files to phones, internet over PAN), **USB WiFi** RTL8188EU (WPA2, WPA3, WPA2-Enterprise), **Android phones and cameras** (MTP: `phone`), **USB CD/DVD drives** (reading, `eject`), **USB webcams** (UVC, `/dev/video0`: `camera`) |
+| **Drivers** | PCI, ACPI, PS/2, AHCI and NVMe, virtio disk and network (virtual machines), USB xHCI (pen drives, UAS disks, hubs, keyboards, mice, gamepads, internet from a phone with USB tethering), e1000/e1000e, igb/igc (I210, I350, I225, I226) and I219, RTL8168 and RTL8125 network, **Intel HD Audio** (several programs at once, microphone, headphone jack), **Bluetooth** (speakers and headphones with A2DP/AVRCP, keyboards and mice, files to phones, internet over PAN), **USB WiFi** RTL8188EU and RTL8188FU (WPA2, WPA3, WPA2-Enterprise), **Android phones and cameras** (MTP: `phone`), **USB CD/DVD drives** (reading, `eject`), **USB webcams** (UVC, `/dev/video0`: `camera`) |
 | **Network** | lwIP TCP/IP, DHCP, DNS, **IPv6** (SLAAC, DHCPv6), BSD sockets, TLS 1.3/1.2 (Mbed TLS), HTTP library with cookies and gzip, SNTP clock sync |
 | **Web** | **browser** package: the **Ladybird** engine (LibWeb, LibJS, Skia on the CPU) - modern sites with JavaScript, **tabs** each in its own locked process (seccomp sandbox; a crash leaves the others running), every site in its own process, **video and sound** (H.264, VP8/VP9, AV1; YouTube plays), WebGL 1 and 2, Web Workers, service workers and Cache API, HTTP/3, bookmarks, history and encrypted saved passwords; needs SSE4.2 and 1 GB RAM (`help browser`). The older **NetSurf** package is still there |
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS, HTML and Bengali mail, attachments |
@@ -215,7 +215,8 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 - **Filesystem:** disks made before 0.42 have no journal until you add one (`journal add /dev/sda2`); the boot-time check repairs an ext2 disk after a bad shutdown, but the last seconds of writes can be lost. An ext2 disk made before phase 41 is at most about 62 GiB; `growfs /dev/sda2` makes it fill its partition.
 - **CD/DVD:** discs are read-only (no burning yet); multi-session discs and real drives are little tested (QEMU and one USB DVD drive).
 - **FAT32:** before 0.42.7, writing to a file that was deleted or replaced while still open could lose the new file's data and leave clusters owned by no file; this is fixed, but clusters lost earlier on a pen drive stay until `fsck.fat -a` or Windows' "Error checking".
-- **USB tethering** has been tested in QEMU (RNDIS); CDC ECM phones and adapters are untested.
+- **USB tethering** has been tested in QEMU (RNDIS); CDC ECM phones and adapters are untested. NCM phones (Pixel 6 and later) are tested only with a simulated phone.
+- **Untested on real hardware:** the Intel I210, I350, I225, I226 and I217-I219 network drivers (only the 82576 has run, in QEMU) and the RTL8188FU WiFi chip.
 - **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and writing on one disk shares that disk's lock; reading ext2 files runs in parallel (`help smp`, `kmon locks`).
 - **Partly unreadable folders:** since 0.42.9 an unreadable part of a disk gives `I/O error` instead of zeros or a missing file, but `ls` and Files still show the names they could read without saying that some are missing (copying or deleting such a folder in Files may skip files quietly).
 - **SMAP** only warns by default (boot word `smapstrict` for the strict mode).
@@ -240,7 +241,7 @@ Contributions of all sizes are welcome: bug reports, help pages, drivers, ported
 - **Sound:** HDMI sound.
 - **Kernel and network:** IPv6 extras (fixed IPv6 addresses by hand).
 - **Install:** BIOS (non-UEFI) boot for `rozinstall` and UAS for faster USB 3 disks already work - test them on more PCs and report.
-- **Drivers:** more WiFi chips (5 GHz, PCIe cards), Intel 2.5G (I225/I226), NTFS compressed files.
+- **Drivers:** more WiFi chips (5 GHz, PCIe cards), NTFS compressed files.
 - **Multimedia:** Xbox (XInput) and Bluetooth gamepads, rumble; a faster OpenGL for SDL programs.
 - **Tools:** `rozpkg pack`/`publish` to make and upload packages from inside rozOS.
 - **Network apps:** rozTube above 720p and live streams, OAuth for Outlook mail, shared folders on the LAN.
@@ -272,6 +273,8 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 |---|---|---|
 | [Limine](https://github.com/Limine-Bootloader/Limine) | bootloader | BSD-2-Clause |
 | [lwIP](https://savannah.nongnu.org/projects/lwip/) | TCP/IP stack (`kernel/net/lwip`) | BSD-3-Clause |
+| Realtek WiFi code from FreeBSD `rtwn` and OpenBSD `urtwn` | USB WiFi (`userland/net/rtw88e*.h`, `rtw88f.h`) | ISC |
+| Realtek WiFi firmware | `/lib/firmware/rtlwifi` | Realtek (free to redistribute in binary form) |
 | [TinyCC](https://repo.or.cz/tinycc.git) | C compiler (fetched) | LGPL-2.1 |
 | [pdpmake](https://frippery.org/make/) | make (fetched) | public domain |
 | [BearSSL](https://bearssl.org) | TLS (fetched) | MIT |

@@ -1,6 +1,10 @@
 rtl8188eufw.bin - Realtek RTL8188EU firmware (taken from FreeBSD sys/contrib/dev/rtwn/rtwn-rtl8188eufw.fw.uu)
 sha256 1241ddbfc87f0495e0bf09d8b94c94680b60a3d8eeab89462b3c4d8d3e8a1ee0
 
+rtl8188fufw.bin - Realtek RTL8188FU firmware (taken from linux-firmware, rtlwifi/rtl8188fufw.bin; same licence, there
+LICENCE.rtlwifi_firmware.txt)
+sha256 e6189d6d7032b83f0ed4284629c43db66262449a866f33fd329e611239f62e1f
+
 Copyright (c) 2010-2011, Realtek Semiconductor Corporation 
 All rights reserved.
 

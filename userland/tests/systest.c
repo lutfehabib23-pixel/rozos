@@ -7382,6 +7382,7 @@ static void test_phase36a(void)
     struct stat st;
     check(access("/bin/wifi", X_OK) == 0 && access("/bin/rozwifid", X_OK) == 0, "wifi: /bin/wifi and /bin/rozwifid are installed");
     check(stat("/lib/firmware/rtlwifi/rtl8188eufw.bin", &st) == 0 && st.st_size == 13904, "wifi: RTL8188EU firmware is in /lib/firmware/rtlwifi");
+    check(stat("/lib/firmware/rtlwifi/rtl8188fufw.bin", &st) == 0 && st.st_size == 21020, "wifi: RTL8188FU firmware is in /lib/firmware/rtlwifi");   /* ৪২ঠ */
 }
 
 /* ধাপ ৪২ঝ: একই ফাইল দুজন পড়ছে, একজন বারবার পুরো ব্লক লিখছে আর মাঝে মাঝে ছোট করছে — পড়া ব্লকে আধা-পুরোনো আধা-নতুন ডেটা

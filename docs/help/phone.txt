@@ -41,9 +41,10 @@ connected as well, rozOS keeps using the cable. Pull the phone out or turn
 tethering off and usb0 goes down.
 While tethering is on, the phone's files may be out of reach: rozOS uses
 one part of a USB device at a time, and the network comes first.
-Works with phones that offer RNDIS (Samsung and most Android phones) or
-CDC ECM. Not yet: iPhone, and newer phones that offer only NCM (Google
-Pixel 6 and later). If nothing happens, turn USB tethering off and on;
+Works with phones that offer RNDIS (Samsung and most Android phones),
+CDC ECM, or only NCM (Google Pixel 6 and later; phase 42l, not yet tried
+with a real phone). Not yet: iPhone. If nothing happens, turn USB
+tethering off and on;
 `dmesg | grep usb` shows what the kernel saw.
 
 == If it does not answer ==

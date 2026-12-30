@@ -17,7 +17,9 @@
 
 #define RTW_DEV     "/dev/rtw0"
 #define RTW_FW      "/lib/firmware/rtlwifi/rtl8188eufw.bin"
+#define RTW_FW_88F  "/lib/firmware/rtlwifi/rtl8188fufw.bin"
 #define RTW_RXOFF   0x10000
+enum { RTW_88E, RTW_88F };                                   /* ধাপ ৪২ঠ: sc->chip — RTL8188EU, RTL8188FU (rtw88f.h) */
 
 struct rtw {
     int fd, ntx, err, fwver, fwsub, ready;
@@ -28,6 +30,7 @@ struct rtw {
     uint32_t rf_chnlbw, rcr;
     int nhq, nnq, nlq, chan, next_rom;
     int maxpkt, fwcur;                                       /* ধাপ ৩৬খ: USB bulk-এর সর্বোচ্চ প্যাকেট, firmware বাক্স */
+    int chip;                                                /* ধাপ ৪২ঠ: RTW_88E বা RTW_88F, rtw_read_rom-এর আগে ঠিক করতে হয় */
     char name[40];
     void (*log)(const char *fmt, ...);
 };
@@ -109,7 +112,7 @@ static int rtw_efuse_next(struct rtw *sc, uint8_t *val)
 {
     uint32_t reg;
     int n;
-    if (sc->next_rom >= R88E_EFUSE_MAX_LEN) return -1;
+    if (sc->next_rom >= (sc->chip == RTW_88F ? 512 : R88E_EFUSE_MAX_LEN)) return -1;   /* ৪২ঠ: 88F-এর eFuse ৫১২ বাইট */
     reg = rtwn_read_4(sc, R92C_EFUSE_CTRL);
     reg = RW(reg, R92C_EFUSE_CTRL_ADDR, sc->next_rom);
     reg &= ~R92C_EFUSE_CTRL_VALID;
@@ -136,6 +139,7 @@ static int rtw_read_rom(struct rtw *sc)
     r = rtwn_read_2(sc, R92C_SYS_CLKR);
     if ((r & (R92C_SYS_CLKR_LOADER_EN | R92C_SYS_CLKR_ANA8M)) != (R92C_SYS_CLKR_LOADER_EN | R92C_SYS_CLKR_ANA8M))
         rtwn_write_2(sc, R92C_SYS_CLKR, r | R92C_SYS_CLKR_LOADER_EN | R92C_SYS_CLKR_ANA8M);
+    if (sc->chip == RTW_88F) rtwn_setbits_4(sc, R92C_EFUSE_TEST, R92C_EFUSE_TEST_SEL_M, 0);   /* ৪২ঠ: WiFi-র ভাগ */
     sc->next_rom = 0;
     memset(rom, 0xff, R88E_EFUSE_MAP_LEN);
     if (rtw_efuse_next(sc, &reg) < 0) err = -1;
@@ -166,6 +170,10 @@ static int rtw_read_rom(struct rtw *sc)
     sc->regulatory = MS(rom[R88E_ROM_RF_BOARD_OPT], R92C_ROM_RF1_REGULATORY);
     sc->board_type = MS(RTWN_GET_ROM_VAR(rom[R88E_ROM_RF_BOARD_OPT], R92C_BOARD_TYPE_DONGLE), R92C_ROM_RF1_BOARD_TYPE);
     sc->thermal = rom[R88E_ROM_THERMAL];
+    if (sc->chip == RTW_88F) {                               /* ৪২ঠ: ঘরগুলো 88E-র জায়গাতেই, ফাঁকা ঘরে সাধারণ মান */
+        for (i = 0; i < (int)sizeof sc->cck_tx_pwr; i++) if (sc->cck_tx_pwr[i] > R92C_MAX_TX_PWR) sc->cck_tx_pwr[i] = 0x22;
+        for (i = 0; i < (int)sizeof sc->ht40_tx_pwr; i++) if (sc->ht40_tx_pwr[i] > R92C_MAX_TX_PWR) sc->ht40_tx_pwr[i] = 0x27;
+    }
     memcpy(sc->mac, rom + R88E_ROM_MACADDR, 6);
     for (i = 0; i < 32 && rom[R88E_ROM_STRING + i] >= 32 && rom[R88E_ROM_STRING + i] < 127; i++) sc->name[i] = (char)rom[R88E_ROM_STRING + i];
     sc->name[i] = 0;
@@ -199,11 +207,15 @@ static int rtw_power_on(struct rtw *sc)
 }
 
 /* ---------- firmware (if_rtwn_fw.c, r88e_fw.c) ---------- */
+static void rtw88f_fw_reset(struct rtw *sc);
 static void rtw_fw_reset(struct rtw *sc, int shutdown)
 {
+    if (sc->chip == RTW_88F) { rtw88f_fw_reset(sc); return; }   /* ৪২ঠ */
+    {
     uint16_t reg = rtwn_read_2(sc, R92C_SYS_FUNC_EN);
     rtwn_write_2(sc, R92C_SYS_FUNC_EN, reg & ~R92C_SYS_FUNC_EN_CPUEN);
     if (!shutdown) rtwn_write_2(sc, R92C_SYS_FUNC_EN, reg | R92C_SYS_FUNC_EN_CPUEN);
+    }
 }
 
 static void rtw_fw_dl_enable(struct rtw *sc, int on)
@@ -213,7 +225,7 @@ static void rtw_fw_dl_enable(struct rtw *sc, int on)
         rtwn_setbits_1_shift(sc, R92C_MCUFWDL, R92C_MCUFWDL_ROM_DLEN, 0, 2);
     } else {
         rtwn_setbits_1(sc, R92C_MCUFWDL, R92C_MCUFWDL_EN, 0);
-        rtwn_write_1(sc, R92C_MCUFWDL + 1, 0);
+        if (sc->chip != RTW_88F) rtwn_write_1(sc, R92C_MCUFWDL + 1, 0);
     }
 }
 
@@ -234,15 +246,17 @@ static int rtw_fw_page(struct rtw *sc, int page, const uint8_t *buf, int len)
 
 static int rtw_load_fw(struct rtw *sc)
 {
-    static uint8_t fw[R92C_MAX_FW_SIZE + 64];
-    FILE *f = fopen(RTW_FW, "rb");
+    static uint8_t fw[2 * R92C_MAX_FW_SIZE + 64];            /* ৪২ঠ: 88F-এরটা ২১ KB (৮ পাতা পর্যন্ত) */
+    const char *fwname = sc->chip == RTW_88F ? RTW_FW_88F : RTW_FW;
+    int maxlen = sc->chip == RTW_88F ? 2 * R92C_MAX_FW_SIZE : R92C_MAX_FW_SIZE;
+    FILE *f = fopen(fwname, "rb");
     const uint8_t *p = fw;
     int len, tries, n;
-    if (!f) { sc->log("firmware %s is missing", RTW_FW); return -1; }
+    if (!f) { sc->log("firmware %s is missing", fwname); return -1; }
     len = (int)fread(fw, 1, sizeof fw, f);
     fclose(f);
-    if (len < R92C_FW_HDR_SIZE || len > R92C_MAX_FW_SIZE) { sc->log("firmware has a wrong size (%d)", len); return -1; }
-    if (((fw[0] | fw[1] << 8) >> 4) == 0x88e) {               /* header বাদ */
+    if (len < R92C_FW_HDR_SIZE || len > maxlen) { sc->log("firmware has a wrong size (%d)", len); return -1; }
+    if (((fw[0] | fw[1] << 8) >> 4) == (sc->chip == RTW_88F ? 0x88f : 0x88e)) {               /* header বাদ */
         sc->fwver = fw[4] | fw[5] << 8;
         sc->fwsub = fw[6] | fw[7] << 8;
         p += R92C_FW_HDR_SIZE; len -= R92C_FW_HDR_SIZE;
@@ -251,6 +265,7 @@ static int rtw_load_fw(struct rtw *sc)
         rtwn_write_1(sc, R92C_MCUFWDL, 0);
         rtw_fw_reset(sc, 0);
     }
+    if (sc->chip == RTW_88F) rtwn_setbits_2(sc, R92C_SYS_FUNC_EN, 0, R92C_SYS_FUNC_EN_CPUEN);   /* ৪২ঠ */
     rtw_fw_dl_enable(sc, 1);
     for (tries = 0; tries < 3; tries++) {
         const uint8_t *cp = p;
@@ -375,6 +390,7 @@ static void rtw_init_rf(struct rtw *sc)
 }
 
 /* ---------- চ্যানেল (r92c_set_chan, r88e_get_txpower, r92c_write_txpower, r88e_set_bw20) ---------- */
+static void rtw88f_set_bw20(struct rtw *sc, int chan);
 static void rtw_set_chan(struct rtw *sc, int chan)
 {
     uint8_t power[RTWN_RIDX_COUNT];
@@ -386,10 +402,11 @@ static void rtw_set_chan(struct rtw *sc, int chan)
     for (ridx = RTWN_RIDX_CCK1; ridx <= RTWN_RIDX_CCK11; ridx++) {
         cckpow = sc->cck_tx_pwr[group];
         if (cckpow > lim) cckpow = lim;
-        if (ridx == RTWN_RIDX_CCK2) cckpow = cckpow < 9 ? 0 : (uint8_t)(cckpow - 9);
+        if (ridx == RTWN_RIDX_CCK2 && sc->chip != RTW_88F) cckpow = cckpow < 9 ? 0 : (uint8_t)(cckpow - 9);
         power[ridx] = cckpow;
     }
     if (group < 5) htpow = sc->ht40_tx_pwr[group];
+    else if (sc->chip == RTW_88F) htpow = sc->ht40_tx_pwr[4];
     ofdmpow = (uint8_t)(htpow + sc->ofdm_diff);
     if (ofdmpow > lim) ofdmpow = lim;
     for (ridx = RTWN_RIDX_OFDM6; ridx <= RTWN_RIDX_OFDM54; ridx++) power[ridx] = ofdmpow;
@@ -417,6 +434,7 @@ static void rtw_set_chan(struct rtw *sc, int chan)
                   SM(R92C_TXAGC_MCS05, power[RTWN_RIDX_HT_MCS(5)]) | SM(R92C_TXAGC_MCS06, power[RTWN_RIDX_HT_MCS(6)]) |
                   SM(R92C_TXAGC_MCS07, power[RTWN_RIDX_HT_MCS(7)]));
     rtw_rf_write(sc, 0, R92C_RF_CHNLBW, RW(sc->rf_chnlbw, R92C_RF_CHNLBW_CHNL, (uint32_t)chan));
+    if (sc->chip == RTW_88F) { rtw88f_set_bw20(sc, chan); sc->chan = chan; return; }   /* ৪২ঠ */
     /* r88e_set_bw20 */
     rtwn_setbits_1(sc, R92C_BWOPMODE, 0, R92C_BWOPMODE_20MHZ);
     rtwn_bb_setbits(sc, R92C_FPGA0_RFMOD, R92C_RFMOD_40MHZ, 0);
@@ -770,9 +788,25 @@ r88e_iq_calib(struct rtw *sc)
 
 /* ---------- পুরো init (rtwn_init-এর ক্রম, STA মোড) ---------- */
 #define RTW_STEP(s) do { if (sc->err) { sc->log("USB register errors before \"%s\"", s); return -1; } } while (0)
+/* RX filter — ধাপ ৪২ঠ: rtw_init থেকে আলাদা করা, দুই chip-এর এক */
+static void rtw_init_rxfilter(struct rtw *sc)
+{
+    /* rx filter (rtwn_rxfilter_init + update_mgt + set_promisc, STA মোড) */
+    rtwn_write_4(sc, R92C_MAR + 0, 0xffffffff);
+    rtwn_write_4(sc, R92C_MAR + 4, 0xffffffff);
+    rtwn_write_2(sc, R92C_RXFLTMAP1, 0x0000);
+    rtwn_write_2(sc, R92C_RXFLTMAP2, 0x0000);
+    rtwn_write_2(sc, R92C_RXFLTMAP0, 0x7f7f & ~(1 | 4 | 16));   /* assoc/reassoc/probe request বাদ */
+    sc->rcr = R92C_RCR_AM | R92C_RCR_AB | R92C_RCR_APM | R92C_RCR_HTC_LOC_CTRL | R92C_RCR_APP_PHYSTS |
+              R92C_RCR_APP_ICV | R92C_RCR_APP_MIC | R92C_RCR_APPFCS | R92C_RCR_CBSSID_BCN | R92C_RCR_CBSSID_DATA;
+    rtwn_write_4(sc, R92C_RCR, sc->rcr);
+}
+
+static int rtw88f_init(struct rtw *sc);
 static int rtw_init(struct rtw *sc)
 {
     unsigned i;
+    if (sc->chip == RTW_88F) return rtw88f_init(sc);         /* ৪২ঠ */
     sc->err = 0;
     sc->ready = 0;
     if (rtw_power_on(sc) < 0) return -1;
@@ -792,15 +826,7 @@ static int rtw_init(struct rtw *sc)
     for (i = 0; i < 2; i++) rtwn_setbits_1(sc, R92C_MSR, (uint8_t)(R92C_MSR_MASK << i * 2), (uint8_t)(R92C_MSR_NOLINK << i * 2));
     rtwn_write_4(sc, R92C_MACID(0), (uint32_t)sc->mac[0] | sc->mac[1] << 8 | sc->mac[2] << 16 | (uint32_t)sc->mac[3] << 24);
     rtwn_write_2(sc, R92C_MACID(0) + 4, sc->mac[4] | sc->mac[5] << 8);
-    /* rx filter (rtwn_rxfilter_init + update_mgt + set_promisc, STA মোড) */
-    rtwn_write_4(sc, R92C_MAR + 0, 0xffffffff);
-    rtwn_write_4(sc, R92C_MAR + 4, 0xffffffff);
-    rtwn_write_2(sc, R92C_RXFLTMAP1, 0x0000);
-    rtwn_write_2(sc, R92C_RXFLTMAP2, 0x0000);
-    rtwn_write_2(sc, R92C_RXFLTMAP0, 0x7f7f & ~(1 | 4 | 16));   /* assoc/reassoc/probe request বাদ */
-    sc->rcr = R92C_RCR_AM | R92C_RCR_AB | R92C_RCR_APM | R92C_RCR_HTC_LOC_CTRL | R92C_RCR_APP_PHYSTS |
-              R92C_RCR_APP_ICV | R92C_RCR_APP_MIC | R92C_RCR_APPFCS | R92C_RCR_CBSSID_BCN | R92C_RCR_CBSSID_DATA;
-    rtwn_write_4(sc, R92C_RCR, sc->rcr);
+    rtw_init_rxfilter(sc);
     rtwn_write_2(sc, R92C_RL, SM(R92C_RL_SRL, 0x30) | SM(R92C_RL_LRL, 0x30));
     /* r92c_init_edca */
     rtwn_write_2(sc, R92C_SPEC_SIFS, 0x100a);
@@ -865,8 +891,10 @@ static void rtw_scan_mode(struct rtw *sc, int on)
 /* ---------- RX (rtwn_usb_rx: descriptor ২৪ বাইট + drvinfo + frame, ১২৮-এ সাজানো) ---------- */
 struct rtw_rx { const uint8_t *frame; int len, rssi, rate, crcerr; };
 
-static int rtw_rssi(const uint8_t *phy, int rate)
+static int rtw88f_rssi_cck(uint8_t agc);
+static int rtw_rssi(const struct rtw *sc, const uint8_t *phy, int rate)
 {
+    if (sc->chip == RTW_88F && rate <= RTWN_RIDX_CCK11) return rtw88f_rssi_cck(phy[5]);   /* ৪২ঠ */
     if (rate <= RTWN_RIDX_CCK11) {                            /* r88e_get_rssi_cck */
         int lna = (phy[5] & 0xe0) >> 5, vga = phy[5] & 0x1f, r = 6 - 2 * vga;
         switch (lna) {
@@ -885,22 +913,24 @@ static int rtw_rssi(const uint8_t *phy, int rate)
 }
 
 /* একটা RX টুকরো থেকে পরের frame; ফেরত = পরের অবস্থান, -1 = শেষ */
-static int rtw_rx_next(const uint8_t *buf, int len, int off, struct rtw_rx *out)
+static int rtw_rx_next(const struct rtw *sc, const uint8_t *buf, int len, int off, struct rtw_rx *out)
 {
+    int al = sc->chip == RTW_88F ? 7 : 127;                  /* ৪২ঠ: 88F-এ ফ্রেম ৮ বাইটে সাজানো */
     while (off + 24 <= len) {
         const uint8_t *d = buf + off;
         uint32_t w0 = (uint32_t)d[0] | d[1] << 8 | d[2] << 16 | (uint32_t)d[3] << 24;
         uint32_t w3 = (uint32_t)d[12] | d[13] << 8 | d[14] << 16 | (uint32_t)d[15] << 24;
         int pktlen = (int)MS(w0, R92C_RXDW0_PKTLEN), info = (int)MS(w0, R92C_RXDW0_INFOSZ) * 8;
         int shift = (int)MS(w0, R92C_RXDW0_SHIFT), tot = 24 + info + shift + pktlen;
-        int next = off + ((24 + info + pktlen + 127) & ~127);
+        int next = off + ((24 + info + (al == 7 ? shift : 0) + pktlen + al) & ~al);
         if (pktlen == 0 || off + tot > len) return -1;
-        if (MS(w3, R88E_RXDW3_RPT) != R88E_RXDW3_RPT_RX) { off = next; continue; }   /* TX report ইত্যাদি */
+        if (sc->chip == RTW_88F) { if (d[11] & 0x10) { off = next; continue; } }   /* ৪২ঠ: firmware-এর বার্তা (C2H), ফ্রেম নয় */
+        else if (MS(w3, R88E_RXDW3_RPT) != R88E_RXDW3_RPT_RX) { off = next; continue; }   /* TX report ইত্যাদি */
         out->frame = d + 24 + shift + info;                   /* rtwn_rx_common: physt = shift-এ, frame = shift + info */
         out->len = pktlen;
         out->crcerr = (w0 & R92C_RXDW0_CRCERR) != 0;
-        out->rate = (int)MS(w3, R92C_RXDW3_RATE);
-        out->rssi = (w0 & R92C_RXDW0_PHYST) && info >= 8 ? rtw_rssi(d + 24 + shift, out->rate) : -100;
+        out->rate = sc->chip == RTW_88F ? (int)(w3 & 0x7f) : (int)MS(w3, R92C_RXDW3_RATE);
+        out->rssi = (w0 & R92C_RXDW0_PHYST) && info >= 8 ? rtw_rssi(sc, d + 24 + shift, out->rate) : -100;
         return next;
     }
     return -1;
@@ -937,13 +967,18 @@ static int rtw_tx(struct rtw *sc, const uint8_t *frame, int len, int mgmt, int r
     return rtw_tx2(sc, frame, len, mgmt, ridx, macid, -1, 0);
 }
 
+static int rtw88f_txdesc(uint8_t *b, int len, int mcast, int mgmt, int ridx, int macid, int seq, int pad);
 static int rtw_tx2(struct rtw *sc, const uint8_t *frame, int len, int mgmt, int ridx, int macid, int seq, int qos)
 {
     uint8_t buf[2400];
     uint32_t w1, w5;
     uint16_t sum = 0;
     int off = 32, i, ep;
-    if (len <= 0 || len > (int)sizeof buf - 40) return -1;
+    if (len <= 0 || len > (int)sizeof buf - 48) return -1;   /* ৪২ঠ: ৪০ → ৪৮ */
+    if (sc->chip == RTW_88F) {                               /* ৪২ঠ: ৪০ বাইটের descriptor */
+        off = rtw88f_txdesc(buf, len, frame[4] & 1, mgmt, ridx, macid, seq, sc->maxpkt > 0 && (40 + len) % sc->maxpkt == 0);
+        goto send;
+    }
     if (sc->maxpkt > 0 && (32 + len) % sc->maxpkt == 0) off = 40;   /* zero-length packet এড়ানো: ৮ বাইট ফাঁক (Realtek-এর নিয়ম) */
     memset(buf, 0, (size_t)off);
     buf[0] = (uint8_t)len; buf[1] = (uint8_t)(len >> 8);
@@ -962,10 +997,11 @@ static int rtw_tx2(struct rtw *sc, const uint8_t *frame, int len, int mgmt, int 
     w5 = SM(R92C_TXDW5_DATARATE, (uint32_t)ridx) | SM(R92C_TXDW5_DATARATE_FB_LMT, 0x1f) | R92C_TXDW5_RTY_LMT_ENA |
          SM(R92C_TXDW5_RTY_LMT, mgmt ? 8 : 12);
     buf[20] = (uint8_t)w5; buf[21] = (uint8_t)(w5 >> 8); buf[22] = (uint8_t)(w5 >> 16); buf[23] = (uint8_t)(w5 >> 24);
+send:
     for (i = 0; i < 16; i++) sum ^= (uint16_t)(buf[2 * i] | buf[2 * i + 1] << 8);   /* rtwn_usb_calc_tx_checksum */
     buf[28] = (uint8_t)sum; buf[29] = (uint8_t)(sum >> 8);
     memcpy(buf + off, frame, (size_t)len);
-    ep = mgmt ? 0 : sc->ntx >= 3 ? 2 : 0;                    /* rtwn_usb_setup_endpoints-এর wme2qid */
+    ep = mgmt ? 0 : sc->ntx >= 3 ? 2 : sc->chip == RTW_88F && sc->ntx == 2 ? 1 : 0;                    /* rtwn_usb_setup_endpoints-এর wme2qid */
     if (ep >= sc->ntx) ep = 0;
     for (i = 0; i < 2; i++)
         if (pwrite(sc->fd, buf, (size_t)(off + len), RTW_RXOFF + ep) == off + len) return 0;
@@ -1024,7 +1060,7 @@ static void rtw_join(struct rtw *sc, const uint8_t bssid[6], int aid, int bintva
     while (rts >> (ridx + 1)) ridx++;
     rtwn_write_1(sc, R92C_INIRTS_RATE_SEL, ridx);
     rtw_fw_cmd(sc, 0x01, msr, 2);                            /* R88E_CMD_MSR_RPT */
-    rtwn_setbits_4(sc, R88E_MACID_NO_LINK, 1, 0);            /* r88e_macid_enable_link(0) */
+    if (sc->chip != RTW_88F) rtwn_setbits_4(sc, R88E_MACID_NO_LINK, 1, 0);            /* r88e_macid_enable_link(0) */
 }
 
 /* বিচ্ছিন্ন (rtwn_newstate RUN → অন্য) */
@@ -1042,7 +1078,8 @@ static void rtw_leave(struct rtw *sc)
     rtwn_write_4(sc, R92C_EDCA_BE_PARAM, 0x00105320);
     rtwn_write_4(sc, R92C_EDCA_BK_PARAM, 0x0000a444);
     rtw_fw_cmd(sc, 0x01, msr, 2);
-    rtwn_setbits_4(sc, R88E_MACID_NO_LINK, 0, 1);
+    if (sc->chip != RTW_88F) rtwn_setbits_4(sc, R88E_MACID_NO_LINK, 0, 1);
     rtw_set_bssid(sc, zero);
 }
+#include "rtw88f.h"                                          /* ধাপ ৪২ঠ: RTL8188FU */
 #endif

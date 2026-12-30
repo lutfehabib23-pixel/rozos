@@ -1,6 +1,6 @@
 /* rozOS — rozwifid: WiFi service (ধাপ ৩৬ক–৩৬ঘ)
  *
- * /dev/rtw0-এর (USB RTL8188EU) একমাত্র মালিক। ৩৬ক: ডোঙ্গল চালু (eFuse থেকে MAC, firmware, MAC/BB/RF টেবিল,
+ * /dev/rtw0-এর (USB RTL8188EU; ৪২ঠ: RTL8188FU-ও) একমাত্র মালিক। ৩৬ক: ডোঙ্গল চালু (eFuse থেকে MAC, firmware, MAC/BB/RF টেবিল,
  * চ্যানেল) আর আশেপাশের WiFi খোঁজা (passive — প্রতি চ্যানেলে beacon শোনা)।
  * ৩৬খ: যুক্ত হওয়া (open authentication → association), তারপর ethernet ↔ 802.11 রূপান্তর; কার্নেলের wlan0
  *      (/dev/wlan0) দিয়ে lwIP-এর সাথে ফ্রেম আদান-প্রদান — DHCP, ping সব কার্নেল আগের মতোই করে।
@@ -8,7 +8,7 @@
  * ৩৬ঘ: সংরক্ষিত নেটওয়ার্ক (/etc/wifi/networks.conf, পাসওয়ার্ড এই মেশিনের চাবিতে গোপন), নিজে থেকে আবার যুক্ত
  *      হওয়া (সংকেত হারালে, ডোঙ্গল আবার লাগালে, বুটে), প্যানেলের জন্য অবস্থা /tmp/.rozwifi।
  * ক্লায়েন্ট (wifi, Settings) কথা বলে Unix socket /tmp/.rozwifid-এ — wifiproto.h দেখো। লগ /var/log/rozwifid.log।
- * ডোঙ্গল না থাকলে ২ সেকেন্ড পরপর খোঁজে। চিপের কাজের বিবরণ rtw88e.h-এ (FreeBSD rtwn থেকে, ISC)। */
+ * ডোঙ্গল না থাকলে ২ সেকেন্ড পরপর খোঁজে। চিপের কাজের বিবরণ rtw88e.h-এ (FreeBSD rtwn থেকে, ISC), RTL8188FU-র অংশ rtw88f.h-এ (OpenBSD urtwn থেকে, ISC)। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +58,7 @@ static struct rtw S;
 static long retry_at;
 static int fails;
 static uint16_t usb_vid, usb_pid;
+#define CHIP_NAME (S.chip == RTW_88F ? "RTL8188FU" : "RTL8188EU")   /* ধাপ ৪২ঠ */
 static int usb_speed;
 
 static long now_ms(void)
@@ -1460,7 +1461,7 @@ static int rx_chunk(void)                                 /* -1 = ডোঙ্�
     if (n <= 0) return n < 0 && errno == ENODEV ? -1 : 0;
     for (off = 0; off >= 0 && off < n;) {
         struct rtw_rx rx;
-        off = rtw_rx_next(buf, n, off, &rx);
+        off = rtw_rx_next(&S, buf, n, off, &rx);
         if (off < 0) break;
         rx_frames++;
         if (rx.crcerr || rx.len < 24) continue;               /* ৩৭প: ২০ বাইটের BAR-ও (আগে < 28 বাদ) */
@@ -1506,7 +1507,8 @@ static void dev_try(void)
     if (pread(fd, inf, sizeof inf, 0x20000) == (ssize_t)sizeof inf) { usb_vid = inf[0]; usb_pid = inf[1]; S.ntx = inf[2]; usb_speed = inf[3]; }
     if (S.ntx < 1) S.ntx = 1;
     S.maxpkt = usb_speed == 3 ? 512 : 64;
-    logf_("dongle %04x:%04x found, %d bulk out", usb_vid, usb_pid, S.ntx);
+    S.chip = usb_vid == 0x0bda && usb_pid == 0xf179 ? RTW_88F : RTW_88E;   /* ধাপ ৪২ঠ */
+    logf_("dongle %04x:%04x (%s) found, %d bulk out", usb_vid, usb_pid, CHIP_NAME, S.ntx);
     if (rtw_read_rom(&S) < 0) logf_("eFuse read had errors (MAC may be wrong)");
     logf_("eFuse: MAC %02x:%02x:%02x:%02x:%02x:%02x \"%s\", crystal %d, board %d, regulatory %d, thermal %d",
           S.mac[0], S.mac[1], S.mac[2], S.mac[3], S.mac[4], S.mac[5], S.name, S.crystalcap, S.board_type,
@@ -1686,8 +1688,8 @@ static void cli_cmd(int fd, char *line)
         return;
     }
     if (!strcmp(a, "status")) {
-        say(fd, "ADAPTER %02X:%02X:%02X:%02X:%02X:%02X|RTL8188EU %04x:%04x|%d.%d", S.mac[0], S.mac[1], S.mac[2], S.mac[3],
-            S.mac[4], S.mac[5], usb_vid, usb_pid, S.fwver, S.fwsub);
+        say(fd, "ADAPTER %02X:%02X:%02X:%02X:%02X:%02X|%s %04x:%04x|%d.%d", S.mac[0], S.mac[1], S.mac[2], S.mac[3],
+            S.mac[4], S.mac[5], CHIP_NAME, usb_vid, usb_pid, S.fwver, S.fwsub);
         conn_line(fd);
         if (C.st == ST_UP) say(fd, "OK connected to %s", C.ssid);
         else if (C.st != ST_IDLE) say(fd, "OK connecting to %s (%s)", C.ssid, st_name[C.st]);
@@ -1695,11 +1697,11 @@ static void cli_cmd(int fd, char *line)
         return;
     }
     if (!strcmp(a, "info")) {
-        say(fd, "MSG Chip:          Realtek RTL8188EU (USB %04x:%04x, %s)", usb_vid, usb_pid,
+        say(fd, "MSG Chip:          Realtek %s (USB %04x:%04x, %s)", CHIP_NAME, usb_vid, usb_pid,
             usb_speed == 3 ? "480 Mb/s" : usb_speed == 1 ? "12 Mb/s" : "USB");
         say(fd, "MSG MAC address:   %02X:%02X:%02X:%02X:%02X:%02X", S.mac[0], S.mac[1], S.mac[2], S.mac[3], S.mac[4], S.mac[5]);
         say(fd, "MSG Name in ROM:   %s", S.name[0] ? S.name : "-");
-        say(fd, "MSG Firmware:      %d.%d (/lib/firmware/rtlwifi/rtl8188eufw.bin)", S.fwver, S.fwsub);
+        say(fd, "MSG Firmware:      %d.%d (%s)", S.fwver, S.fwsub, S.chip == RTW_88F ? RTW_FW_88F : RTW_FW);
         say(fd, "MSG Band:          2.4 GHz, 802.11b/g/n, 1 antenna (up to 150 Mb/s)");
         say(fd, "MSG Channel now:   %d", S.chan);
         say(fd, "MSG Bulk out:      %d  (queues: high %d, normal %d, low %d pages)", S.ntx, S.nhq, S.nnq, S.nlq);

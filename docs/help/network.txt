@@ -2,6 +2,9 @@
 rozOS talks TCP/IP through an Intel e1000/e1000e network card (QEMU)
 or a Realtek RTL8111/8168 gigabit card (most real PC boards, phase 22),
 or the virtio card of a virtual machine (phase 42k, [[qemu]]).
+More Intel cards since phase 42l: I210, I211, I350, 82576 and 82580
+(gigabit), I225 and I226 (2.5G), and the I217-I219 port of Intel boards.
+Only the 82576 has been tried (in QEMU); `kmon` then `nic` shows the card.
 
 An Android phone can bring the internet over its USB cable too: turn on
 "USB tethering" on the phone and it appears as usb0 (phase 41ss, [[phone]]).
@@ -87,7 +90,7 @@ The steps are in `kmon` > `netlog` (network events).
 On a real PC plug in the cable before booting; the router gives the
 address by DHCP and the taskbar's network icon loses its red slash.
 2.5G cards (RTL8125) work since phase 39c - see "RTL8125" below. Wi-Fi: USB dongles with the
-Realtek RTL8188EU chip work (help wifi); other Wi-Fi chips not yet.
+Realtek RTL8188EU or RTL8188FU chip work (help wifi); other Wi-Fi chips not yet.
 If there is no network, run `kmon` then `nic`: it shows the chip (XID),
 its registers, the link (PHYstatus, BMCR/BMSR) and the driver's init
 log. If no driver is active it lists the PCI network devices instead.

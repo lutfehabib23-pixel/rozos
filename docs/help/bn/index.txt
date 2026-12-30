@@ -37,7 +37,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[bluetooth]]       Bluetooth: স্পিকার, ফোনের ফাইল, কীবোর্ড, মাউস - bt, Settings (35a-35e)
   [[print]]           ছোট Bluetooth থার্মাল প্রিন্টারে লেখা আর ছবি ছাপা (38v)
   [[rozprint]]        Print অ্যাপ: ছবি বাছা, লেখা যোগ, আগে দেখা, ছাপা (38w)
-  [[wifi]]            WiFi: USB dongle (RTL8188EU), wifi scan (ধাপ 36a)
+  [[wifi]]            WiFi: USB dongle (RTL8188EU, RTL8188FU), wifi scan (ধাপ 36a)
   [[screenshot]]      Print Screen: পর্দা PNG হিসেবে, USB stick-এও
   [[logs]]            dmesg, /var/log/kernel.log, rozlog (পাঠানোর জন্য একটা ফাইল)
   [[posix]]           C লাইব্রেরি কী দেয় (ধাপ 16a): প্রোগ্রাম আনা (port)
@@ -129,4 +129,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 504a58000418f2af6201244d133341c72de427c1f27433621254667bb8040bb8
+#en-sha 343f9ed965fe72d9ef8c6c788a804794ba50c052ffe20e1764a632fb108c60e1

@@ -99,6 +99,7 @@ struct e1000 {
     uint64_t tx_waits, tx_full_drop;           /* ধাপ ৩৭প: ring ভরা পাওয়া / ফেলা ফ্রেম (kmon `nic`) */
     unsigned rx_next;                     /* পরের যে descriptor দেখব */
     unsigned tx_next;
+    struct pci_device *pd;                /* ধাপ ৪২ঠ: I219 হলে, নইলে NULL */
 };
 
 static const struct pci_match e1000_ids[] = {
@@ -107,6 +108,26 @@ static const struct pci_match e1000_ids[] = {
     PCI_MATCH_ID(0x8086, 0x10D3),   /* 82574L  (QEMU "e1000e", q35-এর ডিফল্ট) */
     PCI_MATCH_ID(0x8086, 0x153A),   /* I217-LM */
     PCI_MATCH_ID(0x8086, 0x10EA),   /* 82577LM */
+    /* ধাপ ৪২ঠ: I217-V, I218 (I217-LM-এর মতোই) */
+    PCI_MATCH_ID(0x8086, 0x153B), PCI_MATCH_ID(0x8086, 0x155A), PCI_MATCH_ID(0x8086, 0x1559), PCI_MATCH_ID(0x8086, 0x15A0),
+    PCI_MATCH_ID(0x8086, 0x15A1), PCI_MATCH_ID(0x8086, 0x15A2), PCI_MATCH_ID(0x8086, 0x15A3),
+};
+/* ধাপ ৪২ঠ: I219 — Intel চিপসেটের ভেতরের LAN (Skylake/১০০ সিরিজ থেকে)। আলাদা তালিকা: চালুর নিয়মে কিছু বাড়তি (i219_*) */
+static const struct pci_match i219_ids[] = {
+    PCI_MATCH_ID(0x8086, 0x156F), PCI_MATCH_ID(0x8086, 0x1570), PCI_MATCH_ID(0x8086, 0x15B7), PCI_MATCH_ID(0x8086, 0x15B8),
+    PCI_MATCH_ID(0x8086, 0x15B9), PCI_MATCH_ID(0x8086, 0x15D7), PCI_MATCH_ID(0x8086, 0x15D8), PCI_MATCH_ID(0x8086, 0x15E3),
+    PCI_MATCH_ID(0x8086, 0x15D6), PCI_MATCH_ID(0x8086, 0x15BD), PCI_MATCH_ID(0x8086, 0x15BE), PCI_MATCH_ID(0x8086, 0x15BB),
+    PCI_MATCH_ID(0x8086, 0x15BC), PCI_MATCH_ID(0x8086, 0x15DF), PCI_MATCH_ID(0x8086, 0x15E0), PCI_MATCH_ID(0x8086, 0x15E1),
+    PCI_MATCH_ID(0x8086, 0x15E2), PCI_MATCH_ID(0x8086, 0x0D4E), PCI_MATCH_ID(0x8086, 0x0D4F), PCI_MATCH_ID(0x8086, 0x0D4C),
+    PCI_MATCH_ID(0x8086, 0x0D4D), PCI_MATCH_ID(0x8086, 0x0D53), PCI_MATCH_ID(0x8086, 0x0D55), PCI_MATCH_ID(0x8086, 0x15FB),
+    PCI_MATCH_ID(0x8086, 0x15FC), PCI_MATCH_ID(0x8086, 0x15F9), PCI_MATCH_ID(0x8086, 0x15FA), PCI_MATCH_ID(0x8086, 0x15F4),
+    PCI_MATCH_ID(0x8086, 0x15F5), PCI_MATCH_ID(0x8086, 0x0DC5), PCI_MATCH_ID(0x8086, 0x0DC6), PCI_MATCH_ID(0x8086, 0x1A1E),
+    PCI_MATCH_ID(0x8086, 0x1A1F), PCI_MATCH_ID(0x8086, 0x1A1C), PCI_MATCH_ID(0x8086, 0x1A1D), PCI_MATCH_ID(0x8086, 0x0DC7),
+    PCI_MATCH_ID(0x8086, 0x0DC8), PCI_MATCH_ID(0x8086, 0x550A), PCI_MATCH_ID(0x8086, 0x550B), PCI_MATCH_ID(0x8086, 0x550C),
+    PCI_MATCH_ID(0x8086, 0x550D), PCI_MATCH_ID(0x8086, 0x550E), PCI_MATCH_ID(0x8086, 0x550F), PCI_MATCH_ID(0x8086, 0x5510),
+    PCI_MATCH_ID(0x8086, 0x5511), PCI_MATCH_ID(0x8086, 0x57A0), PCI_MATCH_ID(0x8086, 0x57A1), PCI_MATCH_ID(0x8086, 0x57B3),
+    PCI_MATCH_ID(0x8086, 0x57B4), PCI_MATCH_ID(0x8086, 0x57B7), PCI_MATCH_ID(0x8086, 0x57B8), PCI_MATCH_ID(0x8086, 0x57B9),
+    PCI_MATCH_ID(0x8086, 0x57BA),
 };
 
 static inline uint32_t rd(struct e1000 *e, uint32_t reg)
@@ -219,6 +240,96 @@ static int e1000_link(struct net_device *dev)
     return (rd(e, REG_STATUS) & STATUS_LU) != 0;
 }
 
+/* ================= ধাপ ৪২ঠ: I219 =================
+ * MAC চিপসেটে, PHY আলাদা চিপে; দুটোর মাঝের জায়গা Intel ME firmware-ও ব্যবহার করে। e1000-এর নিয়মে চলে, শুধু:
+ *  - reset-এর আগে: FEXTNVM11-এর বিট ১৩ আর আটকে থাকা descriptor বের করা — নইলে reset-এর পরে ডেটার পথ
+ *    পুরো থেমে যায় (চিপের জানা ত্রুটি, Linux e1000_flush_desc_rings; UEFI/PXE বা আগের OS কার্ড চালিয়ে গিয়ে থাকলে হয়)
+ *  - reset-এর সময় ME-র সাথে ভাগের পতাকা (EXTCNF_CTRL.SWFLAG) ধরা
+ *  - PHY গভীর ঘুমে (ULP) থাকলে ME-কে বলে জাগানো
+ *  - Skylake/Kaby Lake: একসাথে ২টার বেশি DMA অনুরোধ নয় (TX আটকানো আর ডেটা নষ্টের ত্রুটি)
+ * PHY reset করা হয় না (iPXE-ও না): NVM-এর মান ঠিকমতো ফেরে না, গতি ১০ Mb/s-এ নেমে যেতে পারে। */
+#define REG_CTRL_EXT  0x0018
+#define REG_EXTCNF    0x0F00
+#define REG_IOSFPC    0x0F28
+#define REG_RXDCTL    0x2828
+#define REG_TXDCTL    0x3828
+#define REG_TARC0     0x3840
+#define REG_H2ME      0x5B50
+#define REG_FWSM      0x5B54
+#define REG_FEXTNVM11 0x5BBC
+
+static void i219_ms(unsigned n)
+{
+    uint64_t t = timer_uptime_ms();
+    while (timer_uptime_ms() - t <= n) __asm__ volatile("pause");
+}
+
+static void i219_before_reset(struct e1000 *e)
+{
+    unsigned k;
+    uint64_t ring = 0, buf = 0;
+    wr(e, REG_FEXTNVM11, rd(e, REG_FEXTNVM11) | (1u << 13));
+    if ((pci_read16(e->pd, 0xE4) & 0x100) && rd(e, REG_TDLEN)) {     /* "descriptor আটকে আছে" */
+        struct tx_desc *t = (struct tx_desc *)dma_page(&ring);
+        uint8_t *b = (uint8_t *)dma_page(&buf);
+        kprintf("[net] I219: flushing the rings an earlier driver left\n");
+        if (t && b) {                        /* আগের ring-এর মেমোরি আর আমাদের নয়: নিজের ring-এ একটা ভুয়া descriptor (৮ KiB, ফেরত
+                                              * দেওয়া হয় না — reset না হওয়া পর্যন্ত কার্ড ধরে রাখতে পারে) */
+            t[0].addr = buf;
+            t[0].length = 512;
+            t[0].cmd = TX_CMD_IFCS;
+            wr(e, REG_TCTL, rd(e, REG_TCTL) & ~TCTL_EN);
+            wr(e, REG_TDBAL, (uint32_t)ring);
+            wr(e, REG_TDBAH, (uint32_t)(ring >> 32));
+            wr(e, REG_TDLEN, 512);
+            wr(e, REG_TDH, 0);
+            wr(e, REG_TDT, 0);
+            wr(e, REG_TCTL, rd(e, REG_TCTL) | TCTL_EN);
+            __asm__ __volatile__("" : : : "memory");
+            wr(e, REG_TDT, 1);
+            i219_ms(1);
+        }
+        if (pci_read16(e->pd, 0xE4) & 0x100) {                       /* RX ring-এ */
+            uint32_t rc = rd(e, REG_RCTL) & ~RCTL_EN;
+            wr(e, REG_RCTL, rc);
+            i219_ms(1);
+            wr(e, REG_RXDCTL, (rd(e, REG_RXDCTL) & 0xFFFFC000u) | 0x1F | (1u << 8) | (1u << 24));
+            wr(e, REG_RCTL, rc | RCTL_EN);
+            i219_ms(1);
+            wr(e, REG_RCTL, rc);
+        }
+    }
+    wr(e, REG_RCTL, 0);
+    wr(e, REG_TCTL, TCTL_PSP);
+    i219_ms(10);
+    if ((rd(e, REG_FWSM) & 0x8000) && (rd(e, REG_FWSM) & 0x400)) {   /* ME আছে, PHY ULP-তে */
+        wr(e, REG_H2ME, (rd(e, REG_H2ME) & ~0x800u) | 0x1000);
+        for (k = 0; k < 250 && (rd(e, REG_FWSM) & 0x400); k++) i219_ms(10);
+        wr(e, REG_H2ME, rd(e, REG_H2ME) & ~0x1000u);
+        if (k == 250) kprintf("[WARN] I219: the PHY did not wake up (ULP)\n");
+    }
+    for (k = 0; k < 100 && (rd(e, REG_EXTCNF) & 0x20); k++) i219_ms(1);
+    wr(e, REG_EXTCNF, rd(e, REG_EXTCNF) | 0x20);                     /* reset-এ নিজে মোছে */
+    for (k = 0; k < 1000 && !(rd(e, REG_EXTCNF) & 0x20); k++) i219_ms(1);
+    if (k == 1000) kprintf("[WARN] I219: firmware did not give the reset flag - resetting anyway\n");
+}
+
+static void i219_after_reset(struct e1000 *e)
+{
+    uint16_t id = e->pd->device_id;
+    uint32_t t;
+    i219_ms(20);
+    wr(e, REG_CTRL, rd(e, REG_CTRL) & ~((1u << 11) | (1u << 12)));   /* গতি জোর করা নয় */
+    wr(e, REG_CTRL_EXT, rd(e, REG_CTRL_EXT) | (1u << 22) | (1u << 20) | (1u << 28));   /* PHY power down চলবে; ড্রাইভার আছে */
+    wr(e, REG_TXDCTL, rd(e, REG_TXDCTL) | (1u << 22));
+    t = rd(e, REG_TARC0) | (1u << 23) | (1u << 24) | (1u << 26) | (1u << 27);
+    if (id == 0x156F || id == 0x1570 || (id >= 0x15B7 && id <= 0x15B9) || id == 0x15D6 || id == 0x15D7 || id == 0x15D8 || id == 0x15E3) {
+        wr(e, REG_IOSFPC, rd(e, REG_IOSFPC) | (1u << 16));
+        t = (t & ~0x30000000u) | 0x20000000u;
+    }
+    wr(e, REG_TARC0, t);
+}
+
 static int setup_card(struct e1000 *e)
 {
     uint64_t rx_phys = 0, tx_phys = 0, buf_phys = 0;
@@ -228,10 +339,12 @@ static int setup_card(struct e1000 *e)
 
     /* রিসেট, তারপর সব ইন্টারাপ্ট বন্ধ */
     wr(e, REG_IMC, 0xFFFFFFFF);
+    if (e->pd) i219_before_reset(e);         /* ধাপ ৪২ঠ */
     wr(e, REG_CTRL, rd(e, REG_CTRL) | CTRL_RST);
     t0 = timer_uptime_ms();
     while ((rd(e, REG_CTRL) & CTRL_RST) && timer_uptime_ms() - t0 < 100) {
     }
+    if (e->pd) i219_after_reset(e);          /* ধাপ ৪২ঠ */
     wr(e, REG_IMC, 0xFFFFFFFF);
     (void)rd(e, REG_ICR);
     wr(e, REG_CTRL, rd(e, REG_CTRL) | CTRL_SLU);
@@ -306,7 +419,7 @@ static void e1000_irq_ack(struct net_device *dev)
 }
 
 /* ধাপ ৪১ব: probe table থেকে, প্রতিটা কার্ডে একবার */
-static int e1000_probe(struct pci_device *pd)
+static int e1000_probe1(struct pci_device *pd, int i219)
 {
     struct e1000 *e;
     int r;
@@ -318,13 +431,14 @@ static int e1000_probe(struct pci_device *pd)
     if (!e) {
         return -ENOMEM;
     }
+    e->pd = i219 ? pd : NULL;             /* ধাপ ৪২ঠ */
     e->regs = (volatile uint8_t *)vmm_map_mmio(pd->bar[0], 0x20000);
     if (!e->regs || !setup_card(e)) {
         kprintf("[WARN] e1000 %04x: setup failed\n", pd->device_id);
         kfree(e);
         return -EIO;
     }
-    e->dev.driver = pd->device_id == 0x10D3 ? "e1000e (82574L)" : "e1000";
+    e->dev.driver = pd->device_id == 0x10D3 ? "e1000e (82574L)" : i219 ? "e1000e (I219)" : "e1000";
     e->dev.transmit = e1000_transmit;
     e->dev.poll = e1000_poll;
     e->dev.link_status = e1000_link;
@@ -338,12 +452,19 @@ static int e1000_probe(struct pci_device *pd)
     return r == 0 ? 0 : -EIO;
 }
 
+static int e1000_probe(struct pci_device *pd) { return e1000_probe1(pd, 0); }
+static int i219_probe(struct pci_device *pd) { return e1000_probe1(pd, 1); }   /* ধাপ ৪২ঠ */
+
 static struct pci_driver e1000_driver = {
     .name = "e1000", .ids = e1000_ids, .nids = sizeof(e1000_ids) / sizeof(e1000_ids[0]), .probe = e1000_probe
 };
 
+static struct pci_driver i219_driver = {     /* ধাপ ৪২ঠ */
+    .name = "e1000e", .ids = i219_ids, .nids = sizeof(i219_ids) / sizeof(i219_ids[0]), .probe = i219_probe
+};
+
 int e1000_init(void)
 {
-    int n = pci_driver_register(&e1000_driver);
-    return n < 0 ? 0 : n;
+    int n = pci_driver_register(&e1000_driver), m = pci_driver_register(&i219_driver);
+    return (n < 0 ? 0 : n) + (m < 0 ? 0 : m);
 }

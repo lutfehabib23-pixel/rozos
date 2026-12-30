@@ -1,8 +1,8 @@
 # WiFi (ধাপ 36a-36d)
 rozOS Realtek RTL8188EU চিপের একটা USB WiFi dongle ব্যবহার করতে পারে (USB ID 0bda:8179
 আর আত্মীয়রা -
-অনেক ছোট "nano" 150 Mb/s dongle, যেমন TP-Link TL-WN725N v2/v3)। অন্য চিপ এখনো সমর্থিত
-নয়।
+অনেক ছোট "nano" 150 Mb/s dongle, যেমন TP-Link TL-WN725N v2/v3), অথবা RTL8188FU চিপের (USB ID 0bda:f179, সস্তা 2.4 GHz dongle; ধাপ ৪২ঠ,
+আসল যন্ত্রে এখনো পরীক্ষা হয়নি)। `lsusb`-এ ID দেখা যায়। অন্য চিপ এখনো সমর্থিত নয়।
 
 == dongle আর চারপাশের নেটওয়ার্ক (The dongle and the networks around) ==
 dongle লাগান। `lsusb` এটা "wifi" হিসেবে দেখায় আর কার্নেল /dev/rtw0 বানায়। তারপর:
@@ -132,7 +132,7 @@ connect (channel, signal, WPA2 handshake-এর ধাপ) আর একটা �
 "did not answer": খুব দূরে, বা রাউটার নতুন ডিভাইস আটকায় (MAC filter)।
 
 == firmware (Firmware) ==
-/lib/firmware/rtlwifi/rtl8188eufw.bin (Realtek; binary রূপে বিনামূল্যে দেওয়া যায় - পাশের
+/lib/firmware/rtlwifi/rtl8188eufw.bin আর rtl8188fufw.bin (Realtek; binary রূপে বিনামূল্যে দেওয়া যায় - পাশের
 LICENSE.txt
 দেখুন)।
 
@@ -143,11 +143,11 @@ LICENSE.txt
 = bulk-out endpoint
 E; 0x20000-এ pread = vid, pid, bulk-out endpoint-এর সংখ্যা, গতি।
 চিপের driver userland-এ (userland/net/rtw88e.h, ISC-লাইসেন্সের FreeBSD rtwn
-driver-এর ওপর); WPA2 (PBKDF2,
+driver-এর ওপর; RTL8188FU-র অংশ rtw88f.h, OpenBSD urtwn থেকে); WPA2 (PBKDF2,
 802.11 PRF, AES, key unwrap, CCMP) হলো userland/net/wpa.h। IP যায় /dev/wlan0 দিয়ে
 (একটা TAP ডিভাইসের
 মতো): read = lwIP যে ethernet frame পাঠাতে চায়; write 'F'+frame = একটা পাওয়া frame,
 'U'+MAC = link up,
 'D' = link down।
 একই নকশার জন্য [[bluetooth]] দেখুন।
-#en-sha 3a62984ff8d69f6057d3b0f44ab27740091f627f8402806a149887429e7c86ad
+#en-sha 390c35e1935d10cbf93f615bba2fdaea487d9f6234fd57e1a6d4707c94b343c5

@@ -204,7 +204,7 @@ struct usb_dev {
     uint8_t bt_eacc[300];                     /* ঘটনা জোড়া লাগানো (mps ১৬ হলে কয়েক টুকরোয় আসে) */
     int bt_en;
     uint8_t bt_aacc[2100];                    /* ACL জোড়া লাগানো */
-    /* ধাপ ৩৬ক: USB WiFi (RTL8188EU) — kind 7 */
+    /* ধাপ ৩৬ক: USB WiFi (RTL8188EU; ৪২ঠ: RTL8188FU) — kind 7 */
     int wl_in, wl_out[3], wl_nout, wl_q;
     uint8_t wl_in_addr, wl_out_addr[3];
     uint8_t *wl_buf;                          /* DMA: ০ RX (১৬ KiB), ১৬ KiB থেকে TX */
@@ -214,6 +214,8 @@ struct usb_dev {
     uint8_t mtp_in_addr, mtp_out_addr;
     /* ধাপ ৪১ষ: USB নেটওয়ার্ক — kind 10 (un_*) */
     struct usbnet_cfg un;
+    struct ncm_tx un_ncm;                     /* ধাপ ৪২ঠ: NCM — পাঠানোর সাজানো আর NTB-র ক্রম */
+    uint32_t un_seq;
     int un_in, un_out, un_int;                /* dci */
     uint8_t un_in_addr, un_out_addr, un_mac[6];
     uint64_t un_mem, un_pages, un_buf_phys;   /* un_mem: ফেরত দেওয়ার ঠিকানা; un_buf: সাজানো শুরু (RX, TX, int) */
@@ -1921,8 +1923,8 @@ static void wl_attach(struct usb_dev *d, const char *pl)
     wl_dev = d;
     devfs_register("rtw0", wl_read, wl_write, NULL);
     devfs_set_poll("rtw0", wl_poll);
-    kprintf("[usb] port %s: WiFi %04x:%04x \"%s\" (Realtek RTL8188EU, %s, %d bulk out) - /dev/rtw0\n", pl, d->vid, d->pid,
-            d->product[0] ? d->product : "?", speed_name(d->speed), d->wl_nout);
+    kprintf("[usb] port %s: WiFi %04x:%04x \"%s\" (Realtek %s, %s, %d bulk out) - /dev/rtw0\n", pl, d->vid, d->pid,
+            d->product[0] ? d->product : "?", d->vid == 0x0BDA && d->pid == 0xF179 ? "RTL8188FU" : "RTL8188EU", speed_name(d->speed), d->wl_nout);
 }
 
 static void wl_detach(struct usb_dev *d)
@@ -2103,7 +2105,7 @@ static void mtp_detach(struct usb_dev *d)
     kprintf("[usb] phone \"%s\" removed\n", d->product[0] ? d->product : "?");
 }
 
-/* ================= ধাপ ৪১ষ: USB নেটওয়ার্ক — ফোনের "USB tethering" (RNDIS), CDC ECM =================
+/* ================= ধাপ ৪১ষ: USB নেটওয়ার্ক — ফোনের "USB tethering" (RNDIS, NCM), CDC ECM =================
  * usb0 (net/wltap.c) ↔ দুটো bulk pipe। চেনা আর বার্তার হিসাব usbnet.h-এ।
  * RX: UN_RXBUF মাপের কয়েকটা transfer একসাথে অপেক্ষায় (প্রতিটা এক TRB); ঘটনা এলে handle_events-ই ফ্রেম
  * lwIP-এর সারিতে দেয় আর বাফারটা আবার সারিতে বসায় — তাই ডিস্কের কাজ চললেও নেট চলে। একটা endpoint-এর
@@ -2115,6 +2117,11 @@ static void mtp_detach(struct usb_dev *d)
 #define UN_TXBUF 2048u
 #define UN_TXN   16
 static struct usb_dev *volatile un_dev;
+
+static const char *un_name(const struct usb_dev *d)
+{
+    return d->un.proto == UN_RNDIS ? "RNDIS" : d->un.proto == UN_NCM ? "CDC NCM" : "CDC ECM";
+}
 
 void usb_net_kick(void) { sched_wq_wake(&usb_wq); }
 
@@ -2128,17 +2135,20 @@ static void un_queue_rx(struct usb_dev *d)
 
 static void un_pump(struct usb_dev *d)
 {
-    uint32_t hdr = d->un.proto == UN_RNDIS ? RNDIS_HDR : 0, mps = (uint32_t)d->ep[d->un_out].mps;
+    int ncm = d->un.proto == UN_NCM;             /* ধাপ ৪২ঠ */
+    uint32_t hdr = d->un.proto == UN_RNDIS ? RNDIS_HDR : ncm ? d->un_ncm.data : 0, mps = (uint32_t)d->ep[d->un_out].mps;
     while (d->un_txq < UN_TXN && !d->un_txerr) {
         uint32_t at = (uint32_t)d->un_rxn * UN_RXBUF + (uint32_t)d->un_txi * UN_TXBUF, n;
         uint8_t *b = d->un_buf + at;
         n = usbtap_tx(b + hdr, UN_FRAME + 4);
         if (!n) break;
-        if (hdr) rndis_put_header(b, n);
+        if (ncm) ncm_put_header(b, &d->un_ncm, n, d->un_seq++);
+        else if (hdr) rndis_put_header(b, n);
         n += hdr;
         if (mps && n % mps == 0) {
             b[n++] = 0;
-            if (hdr) un_put32(b + 4, n);         /* বার্তার মাপেও ধরা: নইলে QEMU ওই বাইটকে পরের বার্তার শুরু ভাবে */
+            if (ncm) un_put16(b + 8, n);
+            else if (hdr) un_put32(b + 4, n);         /* বার্তার মাপেও ধরা: নইলে QEMU ওই বাইটকে পরের বার্তার শুরু ভাবে */
         }
         transfer(d, d->un_out, d->un_buf_phys + at, n, 0);
         d->un_txi = (d->un_txi + 1) % UN_TXN;
@@ -2160,6 +2170,13 @@ static void un_event(struct usb_dev *d, int dci, uint32_t cc, uint32_t residual)
         d->un_rxi = (d->un_rxi + 1) % d->un_rxn;
         if (d->un.proto == UN_ECM) {
             if (len) usbtap_rx(b, len);
+        } else if (d->un.proto == UN_NCM) {      /* ধাপ ৪২ঠ */
+            struct ncm_it it = { 0 };
+            if (len) {
+                int k = 0;                       /* ১৬ KiB-এ এর বেশি ফ্রেম আঁটে না: ভাঙা তালিকায় আটকে না থাকা */
+                while (k++ < 1200 && (n = ncm_next(b, len, &it, &fr)) > 0) usbtap_rx(fr, (uint32_t)n);
+                if (n < 0) d->un_bad++;
+            }
         } else {
             while ((n = rndis_next(b, len, &off, &fr)) > 0) usbtap_rx(fr, (uint32_t)n);
             if (n < 0) d->un_bad++;
@@ -2170,7 +2187,7 @@ static void un_event(struct usb_dev *d, int dci, uint32_t cc, uint32_t residual)
         if (!ok) { d->un_txerr = 1; return; }
         if (d->un_txq) d->un_txq--;
         un_pump(d);
-    } else if (dci == d->un_int) {               /* ECM: NETWORK_CONNECTION — তার লাগানো/খোলা */
+    } else if (dci == d->un_int) {               /* ECM, NCM: NETWORK_CONNECTION — তার লাগানো/খোলা */
         const uint8_t *b = d->un_buf + (size_t)d->un_rxn * UN_RXBUF + UN_TXN * UN_TXBUF;
         if (!ok) return;                         /* আর নয়: শেষ জানা অবস্থাই থাকে */
         if (residual <= 8 && b[1] == 0) d->un_link = b[2] & 1;
@@ -2234,6 +2251,31 @@ static int hexval(int c)
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
+/* ধাপ ৪২ঠ: NCM চালু — সব হয় ডেটা interface-এর alt 0-তে, তারপর un_setup alt বদলায়। ক্রম Linux-এর cdc_ncm-এর মতো */
+static int ncm_setup(struct usb_dev *d)
+{
+    uint8_t *m = d->un_msg;
+    uint32_t in, out;
+    control(d, 0x01, 11, 0, d->un.dif, 0, NULL);
+    hid_sleep(d->hc, 10);                        /* কিছু যন্ত্রের একটু সময় লাগে */
+    memset(m, 0, 28);
+    if (control(d, 0xA1, 0x80, 0, d->un.cif, 28, m) < 0) return -EIO;              /* GET_NTB_PARAMETERS */
+    in = un_get32(m + 4);
+    out = un_get32(m + 16);
+    ncm_tx_layout(m, &d->un_ncm);
+    if (out < d->un_ncm.data + UN_FRAME + 1) return -EINVAL;                       /* পুরো ফ্রেম নেয় না */
+    if ((d->un.ncm_caps & 0x10) && control(d, 0x21, 0x8A, 0, d->un.cif, 0, NULL) < 0)   /* SET_CRC_MODE: ছাড়া */
+        kprintf("[usb] NCM: CRC mode refused\n");
+    if ((m[2] & 2) && control(d, 0x21, 0x84, 0, d->un.cif, 0, NULL) < 0)           /* SET_NTB_FORMAT: ১৬-বিট */
+        kprintf("[usb] NCM: 16-bit format refused\n");
+    if (in > UN_RXBUF) {                         /* তার বাফার আমাদেরটার চেয়ে বড়: এর বেশি একসাথে না পাঠাক */
+        un_put32(m, UN_RXBUF);
+        if (control(d, 0x21, 0x86, 0, d->un.cif, 4, m) < 0) return -EIO;           /* SET_NTB_INPUT_SIZE */
+    }
+    d->un_seq = 0;
+    return 0;
+}
+
 static int un_setup(struct usb_dev *d)
 {
     int r, i;
@@ -2249,6 +2291,7 @@ static int un_setup(struct usb_dev *d)
         if (r < 0) return r;
     } else {
         uint8_t s[64];
+        if (d->un.proto == UN_NCM && (r = ncm_setup(d)) < 0) return r;                       /* ধাপ ৪২ঠ */
         if (d->un.mac_str && get_desc(d, 3, d->un.mac_str, 0x0409, s, 2) == 0 && s[0] >= 26 && s[0] <= 64 &&
             get_desc(d, 3, d->un.mac_str, 0x0409, s, s[0]) == 0) {
             for (i = 0; i < 12; i++) {
@@ -2258,7 +2301,8 @@ static int un_setup(struct usb_dev *d)
             }
         }
         if (d->un.dalt && control(d, 0x01, 11, d->un.dalt, d->un.dif, 0, NULL) < 0) return -EIO;   /* SET_INTERFACE */
-        control(d, 0x21, 0x43, 0x0E, d->un.cif, 0, NULL);   /* packet filter: নিজের, broadcast, multicast (না মানলেও চলে) */
+        if (d->un.proto == UN_ECM || (d->un.ncm_caps & 1))   /* ধাপ ৪২ঠ: NCM শুধু বললে তবেই */
+            control(d, 0x21, 0x43, 0x0E, d->un.cif, 0, NULL);   /* packet filter: নিজের, broadcast, multicast (না মানলেও চলে) */
     }
     if ((d->un_mac[0] & 1) || !(d->un_mac[0] | d->un_mac[1] | d->un_mac[2] | d->un_mac[3] | d->un_mac[4] | d->un_mac[5])) {
         uint64_t t = timer_uptime_ns();          /* ভুল বা নেই: নিজের বানানো (locally administered) */
@@ -2301,10 +2345,10 @@ static void un_attach(struct usb_dev *d, const char *pl)
     d->un_link = 1;
     d->un_on = 1;
     un_queue_rx(d);
-    if (d->un.proto == UN_ECM && d->un_int)
+    if (d->un.proto != UN_RNDIS && d->un_int)
         transfer(d, d->un_int, d->un_buf_phys + (uint64_t)d->un_rxn * UN_RXBUF + UN_TXN * UN_TXBUF, 16, 0);
     kprintf("[usb] port %s: network \"%s\" (%s, %s) - usb0, asking for an address\n", pl,
-            d->product[0] ? d->product : "?", d->un.proto == UN_RNDIS ? "RNDIS" : "CDC ECM", speed_name(d->speed));
+            d->product[0] ? d->product : "?", un_name(d), speed_name(d->speed));
 }
 
 static void un_detach(struct usb_dev *d)
@@ -2328,7 +2372,7 @@ static void un_stat_dump(void)
 {
     struct usb_dev *d = un_dev;
     if (d) kprintf("usb0: \"%s\" (%s), link %s, waiting: in %d of %d, out %d; restarts %u, bad packets %u\n", d->product,
-                   d->un.proto == UN_RNDIS ? "RNDIS" : "CDC ECM", d->un_link ? "up" : "down", d->un_rxq, d->un_rxn,
+                   un_name(d), d->un_link ? "up" : "down", d->un_rxq, d->un_rxn,
                    d->un_txq, d->un_errs, d->un_bad);
 }
 
@@ -4113,6 +4157,7 @@ struct usb_driver {
 };
 
 static const struct usb_match wl_ids[] = {              /* RTL8188EU/EUS/ETV (FreeBSD rtwn_usb, Linux rtl8xxxu) */
+    USB_ID(0x0BDA, 0xF179),                             /* ধাপ ৪২ঠ: RTL8188FU/FTV (OpenBSD urtwn) */
     USB_ID(0x0BDA, 0x8179), USB_ID(0x0BDA, 0x0179), USB_ID(0x0BDA, 0x0169), USB_ID(0x056E, 0x4008),
     USB_ID(0x07B8, 0x8179), USB_ID(0x0DF6, 0x0076), USB_ID(0x2001, 0x3310), USB_ID(0x2001, 0x3311),
     USB_ID(0x2001, 0x330F), USB_ID(0x2001, 0x3315), USB_ID(0x2001, 0x3316), USB_ID(0x2357, 0x010C),
@@ -4563,7 +4608,7 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
                         if (addr & 0x80) { d->mtp_in = dci; d->mtp_in_addr = addr; }
                         else { d->mtp_out = dci; d->mtp_out_addr = addr; }
                     } else if (d->kind == 10 && ((attr & 3) == 2 || ((attr & 3) == 3 && (addr & 0x80)))) {   /* ধাপ ৪১ষ */
-                        if ((attr & 3) == 3 ? d->un_int || d->un.proto != UN_ECM : (addr & 0x80) ? d->un_in : d->un_out) continue;
+                        if ((attr & 3) == 3 ? d->un_int || d->un.proto == UN_RNDIS : (addr & 0x80) ? d->un_in : d->un_out) continue;
                         dci = add_endpoint(d, addr, attr, mps, ivl);
                         if (dci < 0) { kfree(cfg); goto fail; }
                         if ((attr & 3) == 3) d->un_int = dci;

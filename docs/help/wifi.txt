@@ -1,7 +1,9 @@
 # WiFi (phases 36a-36d)
 rozOS can use a USB WiFi dongle with the Realtek RTL8188EU chip
 (USB ID 0bda:8179 and friends - many small "nano" 150 Mb/s dongles,
-e.g. TP-Link TL-WN725N v2/v3). Other chips are not supported yet.
+e.g. TP-Link TL-WN725N v2/v3), or with the RTL8188FU chip (USB ID
+0bda:f179, cheap 2.4 GHz dongles; phase 42l, not yet tried on a real
+one). `lsusb` shows the ID. Other chips are not supported yet.
 
 == The dongle and the networks around ==
 Plug in the dongle. `lsusb` shows it as "wifi" and the kernel makes
@@ -135,8 +137,8 @@ password (8 to 63 characters, upper/lower case matter).
 filter).
 
 == Firmware ==
-/lib/firmware/rtlwifi/rtl8188eufw.bin (Realtek; free to pass on in
-binary form - see LICENSE.txt next to it).
+/lib/firmware/rtlwifi/rtl8188eufw.bin and rtl8188fufw.bin (Realtek; free
+to pass on in binary form - see LICENSE.txt next to them).
 
 == For programmers ==
 The kernel only moves bytes (/dev/rtw0): pread/pwrite at offset REG
@@ -144,7 +146,7 @@ The kernel only moves bytes (/dev/rtw0): pread/pwrite at offset REG
 piece (RX descriptor + frame); pwrite at 0x10000+E = bulk-out endpoint
 E; pread at 0x20000 = vid, pid, number of bulk-out endpoints, speed.
 The chip driver is in userland (userland/net/rtw88e.h, based on the
-ISC-licensed FreeBSD rtwn driver); WPA2 (PBKDF2, the 802.11 PRF, AES,
+ISC-licensed FreeBSD rtwn driver; RTL8188FU: rtw88f.h, from OpenBSD urtwn); WPA2 (PBKDF2, the 802.11 PRF, AES,
 key unwrap, CCMP) is userland/net/wpa.h. IP goes through /dev/wlan0
 (like a TAP device): read = an ethernet frame lwIP wants to send;
 write 'F'+frame = a received frame, 'U'+MAC = link up, 'D' = link down.

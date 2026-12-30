@@ -71,7 +71,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.42.10-phase42k"
+#define ROZOS_VERSION "0.42.11-phase42l"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -488,12 +488,12 @@ static void init_network(void)
     struct rozos_netinfo ni;
 
     if (n <= 0) {
-        print_warn("no supported network card (e1000/e1000e/r8168/virtio): networking off");
+        print_warn("no supported network card (e1000/e1000e/igb/igc/r8168/virtio): networking off");
         return;
     }
     net_get_info(0, &ni);
     if (!strcmp(ni.driver, "wifi")) {            /* ধাপ ৩৬খ: তারের কার্ড নেই, শুধু wlan0 */
-        print_warn("no supported wired network card (e1000/e1000e/r8168/virtio) - WiFi (wlan0) only, through rozwifid");
+        print_warn("no supported wired network card (e1000/e1000e/igb/igc/r8168/virtio) - WiFi (wlan0) only, through rozwifid");
         return;
     }
     ksnprintf(msg, sizeof(msg), "Network: %s (%s) %02x:%02x:%02x:%02x:%02x:%02x, lwIP, DHCP started",

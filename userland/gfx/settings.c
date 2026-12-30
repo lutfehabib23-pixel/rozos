@@ -1788,7 +1788,7 @@ static void page_wifi(ui_ctx *u, int x, int y, int w, int h)
     }
     if (started && wf_fd >= 0 && !wf_busy && !wf_qn && bt_now() - wf_last > 3000) { wf_last = bt_now(); wf_send("status"); }
     wf_poll();
-    if (wf_noad) ui_label(u->s, x, yy, "No WiFi dongle - plug in the USB WiFi (RTL8188EU). Saved networks are kept.", T->text);
+    if (wf_noad) ui_label(u->s, x, yy, "No WiFi dongle - plug in the USB WiFi (RTL8188EU or RTL8188FU). Saved networks are kept.", T->text);
     else if (wf_adapter[0]) { snprintf(t, sizeof(t), "Adapter: %s", wf_adapter); ui_label(u->s, x, yy, t, T->text); }
     else ui_label(u->s, x, yy, "WiFi: starting...", T->text_dim);
     yy += 22;
