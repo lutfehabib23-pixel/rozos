@@ -45,8 +45,11 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <pthread.h>                             /* ধাপ ৪১ঠ: কপির কাজ আলাদা থ্রেডে */
+#include <utime.h>
 
-#define MAXENT   2048
+#include "files_phone.h"                        /* ধাপ ৪১ম: ফোন */
+
+#define MAXENT   8192                            /* ধাপ ৪১ম: ফোনের Camera ফোল্ডারে হাজার হাজার ছবি (আগে 2048) */
 #define ROW_H    22
 #define TOOL_H   40                             /* ধাপ ৩৮জ: ← → ↑ ⟳, breadcrumb, খোঁজা */
 #define ADDR_H   42                             /* ধাপ ৩৮জ: কমান্ড বার (আগে ঠিকানার সারি) */
@@ -71,6 +74,7 @@ struct ent {
     long long dsize;            /* ধাপ ৩৮ঘ: ফোল্ডারের মোট মাপ (ভেতরের সব ফাইল); -1 = এখনো গোনা হয়নি */
     char *loc;                  /* ধাপ ৩৮ঝ: Home/Gallery-তে কোন ফোল্ডারে (name তখন পুরো পথ) */
     long long dtot, dfree;      /* ধাপ ৩৮ট: This PC — ডিস্কের মোট আর খালি (বাইট, statvfs) */
+    unsigned ph;                /* ধাপ ৪১ম: ফোনের তালিকায় নম্বর (struct phe-র id) */
 };
 
 /* ধাপ ২৮খ: ভিউ, সাজানো, বাঁ প্যানেলের চওড়া — $HOME/.rozfiles.conf-এ থাকে */
@@ -80,13 +84,26 @@ static int view_thumbs, sort_col = SORT_NAME, sort_desc, places_w = PLACES_W;
  * 2 = Gallery (ছবিগুলো — সবসময় আইকনের ছক)। GRID = এখন ছক আঁকা হবে কিনা (view_thumbs = ইউজারের পছন্দ) */
 static int page;
 /* ধাপ ৩৮ট: page 3 = This PC (ডিস্কগুলো — Windows-এর মতো বার আর "X free of Y") */
-static const char *page_label(void) { return page == 1 ? "Home" : page == 2 ? "Gallery" : "This PC"; }
-static const char *page_loc(void) { return page == 1 ? "::home" : page == 2 ? "::gallery" : "::pc"; }
+/* ধাপ ৪১ম: page 4 = ফোন; cwd তখন "::phone/1:/DCIM" (files_phone.h) */
+static char cwd[512];
+static const char *ph_label(const char *loc)     /* ফোনের জায়গার নাম: ফোল্ডার, storage বা ফোন নিজে */
+{
+    static char b[200];
+    const char *p = ph_sub(loc), *sl = strrchr(p, '/');
+    pthread_mutex_lock(&ph_mx);
+    if (sl) snprintf(b, sizeof(b), "%s", sl + 1);
+    else if (p[0] > '0' && p[0] - '1' < ph_nst && ph_nst > 1) snprintf(b, sizeof(b), "%s", ph_st[p[0] - '1'].name);
+    else snprintf(b, sizeof(b), "%s", ph_name);
+    pthread_mutex_unlock(&ph_mx);
+    return b;
+}
+static const char *page_label(void) { return page == 1 ? "Home" : page == 2 ? "Gallery" : page == 4 ? ph_label(cwd) : "This PC"; }
+static const char *page_loc(void) { return page == 1 ? "::home" : page == 2 ? "::gallery" : page == 4 ? cwd : "::pc"; }
 /* ধাপ ৩৮ঞ: Details-এর কলামের চওড়া (Name, Date, Size, Type/Location) — টেনে বদল, মনে রাখা;
  * Name -1 = বাকি জায়গা। Home পাতার কলাম আলাদা। */
 static int colw_norm[4] = { -1, 150, 90, 100 }, colw_home[4] = { -1, 150, 90, 260 };
 static int details_on;                          /* ধাপ ৩৮ঝ: ডানে Details প্যানেল */
-#define GRID (page == 1 ? 0 : page >= 2 ? 1 : view_thumbs)
+#define GRID (page == 1 ? 0 : page == 2 || page == 3 ? 1 : view_thumbs)
 static long tz_off;                             /* /etc/rozos.conf-এর utc_offset (সেকেন্ড) */
 /* ধাপ ৩৮জ: Large / Medium / Small icons — ঘরের মাপ চলতি (আগে স্থির 116x118, ছবি 100x76) */
 static int cell_w = 124, cell_h = 140, thumb_w = 112, thumb_h = 96, icon_px = 96, view_size;  /* 0 বড়, 1 মাঝারি, 2 ছোট */
@@ -110,7 +127,7 @@ static int dnd_armed, dnd_px, dnd_py, dnd_collapse = -1;   /* ধাপ ৩৩�
 static int fb_on, fb_x0, fb_y0, fb_x1, fb_y1, fb_keep;
 static unsigned char fb_base[MAXENT];
 static int ne, sel = -1, top;
-static char cwd[512], addr[512];
+static char addr[512];
 static char hist[16][512];
 static int nhist;
 static char fwd[16][512];                       /* ধাপ ৩৮জ: Forward (→) */
@@ -137,7 +154,7 @@ static char child_keep[256];                    /* শেষ হলে কোন
 /* ---------- পথ ---------- */
 static void join(char *out, size_t size, const char *dir, const char *name)
 {
-    if (name[0] == '/') snprintf(out, size, "%s", name);
+    if (name[0] == '/' || is_phone(name)) snprintf(out, size, "%s", name);   /* ৪১ম: ফোনের পথও পুরো পথ */
     else snprintf(out, size, "%s/%s", strcmp(dir, "/") ? dir : "", name);
 }
 
@@ -477,15 +494,131 @@ static void read_pc(void)
     }
 }
 
+/* ---------- ধাপ ৪১ম: ফোন ---------- */
+static unsigned ph_seen;                         /* কোন ph_rev পর্যন্ত তালিকায় বসানো */
+static const char *work_dir(void) { return is_phone(cwd) ? home_dir() : cwd; }   /* প্রোগ্রাম চালানোর ফোল্ডার */
+
+static struct ent *ph_ent(const char *name, const char *disp, int isdir)
+{
+    struct ent *e;
+    if (ne >= MAXENT || (flt[0] && !strcasestr(disp ? disp : name, flt))) return NULL;
+    e = &E[ne];
+    memset(e, 0, sizeof(*e));
+    if (!(e->name = strdup(name))) return NULL;
+    if (disp) e->disp = strdup(disp);
+    e->isdir = isdir;
+    e->dsize = -1;
+    ne++;
+    return e;
+}
+
+static void ph_disk(int i, const char *name)     /* storage: ডিস্কের মতো (আইকন, বার) */
+{
+    char d[340];
+    struct ent *e;
+    snprintf(d, sizeof(d), "%s%s%s", ph_name, ph_nst > 1 ? " - " : "", ph_nst > 1 ? ph_st[i].name : "");
+    if (!(e = ph_ent(name, d, 1))) return;
+    e->kind = 'f';
+    e->image = "drive-usb";
+    e->type = "Phone storage";
+    e->dtot = (long long)ph_st[i].capacity;
+    e->dfree = (long long)ph_st[i].free_bytes;
+}
+
+static void read_pc_phone(void)                  /* This PC-তে; জায়গার হিসাব এলে আবার পড়া হয় (ph_rev) */
+{
+    int i;
+    char nm[32];
+    if (!ph_here()) return;
+    ph_want_storages();
+    pthread_mutex_lock(&ph_mx);
+    for (i = 0; i < ph_nst; i++) { snprintf(nm, sizeof(nm), "::phone/%d:", i + 1); ph_disk(i, nm); }
+    if (!ph_nst) {
+        struct ent *e = ph_ent("::phone", ph_name, 1);
+        if (e) { e->kind = 'f'; e->image = "drive-usb"; e->type = "Phone"; }
+    }
+    pthread_mutex_unlock(&ph_mx);
+}
+
+/* page 4-এর তালিকা: যা এসেছে তা-ই; বাকিটা আসতে থাকলে main() আবার ডাকে। বাছাই (keep ছাড়াও) আর স্ক্রল থাকে */
+static void read_phone(const char *keep)
+{
+    static unsigned mark[MAXENT];
+    unsigned cur = 0;
+    int i, k, nm = 0, one = 0;
+    char ks[256] = "";
+    if (keep) snprintf(ks, sizeof(ks), "%s", keep);
+    else {
+        if (sel >= 0 && sel < ne) cur = E[sel].ph;
+        for (i = 0; i < ne; i++) if (mk[i] && E[i].ph) mark[nm++] = E[i].ph;
+    }
+    free_ents();
+    sel = -1;
+    memset(mk, 0, sizeof(mk));
+    if (!ph_sub(cwd)[0]) {                       /* "::phone": storage-গুলো; একটাই হলে সোজা ভেতরে */
+        ph_want_storages();
+        pthread_mutex_lock(&ph_mx);
+        one = ph_nst == 1;
+        for (i = 0; i < ph_nst && !one; i++) { char nm2[8]; snprintf(nm2, sizeof(nm2), "%d:", i + 1); ph_disk(i, nm2); }
+        pthread_mutex_unlock(&ph_mx);
+        if (one) snprintf(cwd, sizeof(cwd), "::phone/1:");
+    }
+    if (ph_sub(cwd)[0]) {
+        struct phl *l;
+        pthread_mutex_lock(&ph_mx);
+        l = &ph_l[ph__get(cwd)];
+        for (i = 0; i < l->n; i++) {
+            struct ent *e;
+            char safe[256];
+            if (l->v[i].name[0] == '.' && !show_hidden) continue;
+            mtp_safe_name(l->v[i].name, safe, sizeof(safe));
+            if (!(e = ph_ent(l->v[i].name, strcmp(safe, l->v[i].name) ? safe : NULL, l->v[i].isdir))) continue;
+            e->size = (long)l->v[i].size;
+            e->mtime = l->v[i].mtime;
+            e->ph = l->v[i].id;
+            e->mode = 0644;
+            e->hidden = l->v[i].name[0] == '.';
+            classify_base(e);
+            e->image = ui_file_icon(e->name, e->isdir, 0, NULL);
+        }
+        pthread_mutex_unlock(&ph_mx);
+        qsort(E, (size_t)ne, sizeof(E[0]), ent_cmp);
+    }
+    for (i = 0; i < ne; i++) {
+        if (ks[0] ? !strcmp(E[i].name, ks) : cur && E[i].ph == cur) sel = i;
+        for (k = 0; k < nm; k++) if (mark[k] == E[i].ph) { mk[i] = 1; break; }
+    }
+    if (ks[0] && sel >= 0) mk[sel] = 1;
+    anchor = sel;
+    if (top > ne) top = 0;
+    snprintf(addr, sizeof(addr), "%s", cwd);
+}
+
+static const char *ph_status(void)               /* খালি তালিকায় কী লেখা থাকবে */
+{
+    static char b[220];
+    int i;
+    const char *r = "(empty folder)";
+    pthread_mutex_lock(&ph_mx);
+    if (ph_note[0]) r = ph_note;
+    else if (!ph_sub(cwd)[0]) r = ph_st_state == PL_ERROR ? ph_st_err : "Connecting to the phone...";
+    else for (i = 0; i < PH_LISTS; i++)
+        if (ph_l[i].state && !strcmp(ph_l[i].path, cwd)) { if (ph_l[i].state == PL_LOADING) r = "Reading from the phone..."; else if (ph_l[i].state == PL_ERROR) r = ph_l[i].err; else if (ph_seen != ph_rev) r = "Reading from the phone..."; }
+    snprintf(b, sizeof(b), "%s%s", r == ph_st_err || (r[0] != '(' && !strstr(r, "...") && r != ph_note) ? "Phone: " : "", r);
+    pthread_mutex_unlock(&ph_mx);
+    return b;
+}
+
 static void read_dir(const char *keep)
 {
     DIR *d;
     ds_reset();                                  /* ৩৮ঘ: আগের গোনা বাদ (তালিকা নতুন) */
+    if (page == 4) { read_phone(keep); return; }   /* ধাপ ৪১ম */
     if (page) {                                  /* ধাপ ৩৮ঝ */
         int i, sc = sort_col, sd = sort_desc;
         free_ents();
         sel = -1;
-        if (page == 1) read_home(); else if (page == 3) read_pc(); else read_gallery();   /* ৩৮ট: This PC */
+        if (page == 1) read_home(); else if (page == 3) { read_pc(); read_pc_phone(); } else read_gallery();   /* ৩৮ট: This PC */
         if (page == 2) { sort_col = SORT_DATE; sort_desc = 1; }   /* Gallery: নতুন ছবি আগে */
         if (!(page == 1 && home_tab == 0) && page != 3) qsort(E, (size_t)ne, sizeof(E[0]), ent_cmp);   /* Recent: খোলার ক্রমে */
         sort_col = sc; sort_desc = sd;
@@ -585,6 +718,18 @@ static void go(const char *dir, int remember)
     join(nd, sizeof(nd), cwd, dir);
     /* ".." আর শেষের "/" সাফ */
     while (strlen(nd) > 1 && nd[strlen(nd) - 1] == '/') nd[strlen(nd) - 1] = '\0';
+    if (is_phone(nd)) {                          /* ধাপ ৪১ম: ফোন (নেই হলে পাতাতেই লেখা থাকে) */
+        if (remember && (page != 4 || strcmp(nd, cwd))) { hist_push(); nfwd = 0; }
+        page = 4;
+        free_ents();                             /* আগের জায়গার বাছাই যেন না থাকে */
+        sel = -1;
+        snprintf(cwd, sizeof(cwd), "%s", nd);
+        flt[0] = sp_q[0] = '\0';
+        top = 0;
+        read_dir(NULL);
+        status_msg[0] = '\0';
+        return;
+    }
     if (stat(nd, &st) != 0 || !S_ISDIR(st.st_mode)) {
         char m[600];
         snprintf(m, sizeof(m), "No such folder:\n%s", nd);
@@ -622,6 +767,16 @@ static void go_up(void)
 {
     char p[512], name[256];
     const char *s;
+    if (page == 4) {                             /* ধাপ ৪১ম */
+        const char *q = ph_sub(cwd), *c = strrchr(q, '/');
+        if (!q[0] || (!c && ph_nst < 2)) { go("::pc", 1); return; }
+        snprintf(name, sizeof(name), "%s", c ? c + 1 : q);
+        snprintf(p, sizeof(p), "%s", cwd);
+        parent_of(p);
+        go(p, 1);
+        read_dir(name);
+        return;
+    }
     if (page) { go(cwd, 1); return; }            /* ধাপ ৩৮ঝ: Home/Gallery থেকে ওপরে = আসল ফোল্ডারটা */
     if (!strcmp(cwd, "/")) return;
     s = strrchr(cwd, '/');
@@ -728,6 +883,7 @@ static void tab_label(int i, char *out, size_t n)
     if (!strcmp(l, "::home")) { snprintf(out, n, "Home"); return; }
     if (!strcmp(l, "::gallery")) { snprintf(out, n, "Gallery"); return; }
     if (!strcmp(l, "::pc")) { snprintf(out, n, "This PC"); return; }   /* ৩৮ট */
+    if (is_phone(l)) { snprintf(out, n, "%s", ph_label(l)); return; }   /* ৪১ম */
     b = strrchr(l, '/');
     snprintf(out, n, "%s", b && b[1] ? b + 1 : "/");
 }
@@ -885,7 +1041,7 @@ static void launch2(const char *prog, const char *arg)
     argv[0] = prog;
     argv[1] = arg;
     argv[2] = NULL;
-    if (ui_launch(argv, cwd) < 0) snprintf(status_msg, sizeof(status_msg), "Cannot start %s", prog);
+    if (ui_launch(argv, work_dir()) < 0) snprintf(status_msg, sizeof(status_msg), "Cannot start %s", prog);
     else snprintf(status_msg, sizeof(status_msg), "Opening with %s", prog);
 }
 
@@ -893,7 +1049,7 @@ static void run_in_terminal(const char *p)
 {
     const char *argv[5];
     argv[0] = "rozterm"; argv[1] = "-w"; argv[2] = "-e"; argv[3] = p; argv[4] = NULL;
-    ui_launch(argv, cwd);
+    ui_launch(argv, work_dir());
     snprintf(status_msg, sizeof(status_msg), "Running %s", p);
 }
 
@@ -940,63 +1096,154 @@ static int is_notepad_file(const char *n)
            has_ext(n, ".ini") || has_ext(n, ".csv");
 }
 
-static void open_entry(int i, int with_code)
+/* একটা ফাইল তার ধরনের প্রোগ্রামে (ধাপ ৪১ম: open_entry থেকে আলাদা — ফোনের ফাইলের কপিও এভাবে খোলে) */
+static void open_file(const char *p, const char *nm, int kind, int with_code)
 {
-    char p[700];
-    if (i < 0 || i >= ne) return;
-    join(p, sizeof(p), cwd, E[i].name);
-    if (E[i].locked) { run_lockdlg("unlock", p, E[i].disp); return; }      /* ধাপ ১৯ছ */
-    if (!E[i].isdir) ui_recent_add(p);           /* ধাপ ৩৮ঝ: Home > Recent */
-    if (E[i].isdir && !with_code) { go(E[i].name, 1); return; }
     if (!with_code) {                            /* ধাপ ৩৮ঞ: ইউজারের পছন্দ / /etc/rozopen.conf আগে */
         char prog[200];
         if (ui_assoc_get(p, prog, sizeof(prog))) { launch2(prog, p); return; }
     }
     /* ধাপ ২৬ক: .rwd → rozword (প্যাকেজ বসানো থাকলে; না থাকলে আগের মতো Code-এ লেখা হিসেবে) */
-    if (!with_code && has_ext(E[i].name, ".rwd") && access("/usr/bin/rozword", X_OK) == 0) launch2("rozword", p);
+    if (!with_code && has_ext(nm, ".rwd") && access("/usr/bin/rozword", X_OK) == 0) launch2("rozword", p);
     /* ধাপ ২৬খ-৩: .docx → rozword; না থাকলে বলে দেওয়া (ZIP — Code-এ খুলে লাভ নেই) */
-    else if (!with_code && has_ext(E[i].name, ".docx")) {
+    else if (!with_code && has_ext(nm, ".docx")) {
         if (access("/usr/bin/rozword", X_OK) == 0) launch2("rozword", p);
         else ui_msgbox("Files", "To open Word documents, install the word processor:\n\n    rozpkg install rozword",
                        UI_MB_OK | UI_MB_INFO);
     }
     /* ধাপ ৩৬ব: .rsh / .xlsx → rozSheets; না থাকলে বলে দেওয়া (.xlsx = ZIP — Code-এ খুলে লাভ নেই) */
-    else if (!with_code && (has_ext(E[i].name, ".rsh") || has_ext(E[i].name, ".xlsx"))) {
+    else if (!with_code && (has_ext(nm, ".rsh") || has_ext(nm, ".xlsx"))) {
         if (access("/usr/bin/rozsheets", X_OK) == 0) launch2("rozsheets", p);
         else ui_msgbox("Files", "To open spreadsheets, install rozSheets:\n\n    rozpkg install rozsheets",
                        UI_MB_OK | UI_MB_INFO);
     }
     /* ধাপ ৩৬ব: .csv → rozSheets (বসানো থাকলে; নইলে আগের মতো Notepad — ডান-ক্লিকে Notepad-এ খোলাও থাকে) */
-    else if (!with_code && has_ext(E[i].name, ".csv") && access("/usr/bin/rozsheets", X_OK) == 0) launch2("rozsheets", p);
+    else if (!with_code && has_ext(nm, ".csv") && access("/usr/bin/rozsheets", X_OK) == 0) launch2("rozsheets", p);
     /* ধাপ ২৬খ: .pdf → rozpdf; না থাকলে বলে দেওয়া (Code-এ PDF খুলে লাভ নেই) */
-    else if (!with_code && has_ext(E[i].name, ".pdf")) {
+    else if (!with_code && has_ext(nm, ".pdf")) {
         if (access("/usr/bin/rozpdf", X_OK) == 0) launch2("rozpdf", p);
         else ui_msgbox("Files", "To read PDF files, install the PDF reader:\n\n    rozpkg install rozpdf",
                        UI_MB_OK | UI_MB_INFO);
     }
     /* ধাপ ৩৩চ: গান → rozmusic; না থাকলে বলে দেওয়া */
-    else if (!with_code && is_audio_file(E[i].name)) {
+    else if (!with_code && is_audio_file(nm)) {
         if (access("/usr/bin/rozmusic", X_OK) == 0) launch2("rozmusic", p);
         else ui_msgbox("Files", "To play music, install the music player:\n\n    rozpkg install rozmusic",
                        UI_MB_OK | UI_MB_INFO);
     }
     /* ধাপ ৩৩ক: .html → NetSurf (বসানো থাকলে; নইলে নিচের মতো Code-এ) */
-    else if (!with_code && is_web_file(E[i].name) && access("/usr/bin/netsurf", X_OK) == 0) launch2("netsurf", p);
+    else if (!with_code && is_web_file(nm) && access("/usr/bin/netsurf", X_OK) == 0) launch2("netsurf", p);
     /* ধাপ ৩২ক: ভিডিও → rozplay; না থাকলে বলে দেওয়া */
-    else if (!with_code && is_video_file(E[i].name)) {
+    else if (!with_code && is_video_file(nm)) {
         if (access("/usr/bin/rozplay", X_OK) == 0) launch2("rozplay", p);
         else ui_msgbox("Files", "To play videos, install the video player:\n\n    rozpkg install rozplay",
                        UI_MB_OK | UI_MB_INFO);
     }
     /* ধাপ ২৮ঘ: লেখার ফাইল (.txt .md .log .conf .ini .csv) → Notepad (বড় ফাইলও খোলে); with_code 2 = Notepad-এ */
-    else if (with_code == 2 || (!with_code && is_notepad_file(E[i].name))) launch2("notepad", p);
-    else if (with_code || E[i].kind == 'c' || E[i].kind == 'd') launch2("code", p);
-    else if (E[i].kind == 'i') launch2("imgview", p);
-    else if (E[i].kind == 'p') run_in_terminal(p);
+    else if (with_code == 2 || (!with_code && is_notepad_file(nm))) launch2("notepad", p);
+    else if (with_code || kind == 'c' || kind == 'd') launch2("code", p);
+    else if (kind == 'i') launch2("imgview", p);
+    else if (kind == 'p') run_in_terminal(p);
     else {                                       /* ধাপ ৩৮ঞ: অচেনা ধরন — কোন প্রোগ্রামে, ইউজার বাছবে */
         const char *argv[4] = { "files", "--openwith", p, NULL };
-        ui_launch(argv, cwd);
+        ui_launch(argv, work_dir());
     }
+}
+
+/* ---------- ধাপ ৪১ম: ফোনের ফাইল খোলা — আগে $HOME/.cache/rozphone-এ এক কপি (পেছনে), তারপর স্বাভাবিক প্রোগ্রামে ----------
+ * একই ফাইল আবার খুললে আগের কপিই; এক দিনের পুরোনো কপি নতুন কিছু খোলার সময় মোছে। */
+static struct { char name[256]; int kind, with; } po;
+
+static void phone_launch(void)
+{
+    char m[300];
+    if (po.with == 3) { const char *argv[4] = { "files", "--openwith", ph_o.path, NULL }; ui_launch(argv, work_dir()); }
+    else open_file(ph_o.path, po.name, po.kind, po.with);
+    snprintf(m, sizeof(m), "%.120s is a copy - changes do not go to the phone", po.name);
+    snprintf(status_msg, sizeof(status_msg), "%s", m);
+}
+
+static void phone_open(int i, int with_code)
+{
+    char base[400], dir[600], old[900];
+    struct stat st;
+    struct statvfs v;
+    DIR *d;
+    struct dirent *de;
+    if (E[i].isdir) return;
+    if (ph_o.state) { snprintf(status_msg, sizeof(status_msg), "Another file is still coming from the phone (Esc stops it)"); return; }
+    snprintf(base, sizeof(base), "%s/.cache", home_dir());
+    mkdir(base, 0755);
+    snprintf(base, sizeof(base), "%s/.cache/rozphone", home_dir());
+    mkdir(base, 0700);
+    if ((d = opendir(base)) != NULL) {
+        while ((de = readdir(d))) {
+            if (de->d_name[0] == '.') continue;
+            snprintf(dir, sizeof(dir), "%s/%s", base, de->d_name);
+            if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode) && time(NULL) - st.st_mtime > 86400) {
+                DIR *d2 = opendir(dir);
+                struct dirent *f;
+                while (d2 && (f = readdir(d2))) if (strcmp(f->d_name, ".") && strcmp(f->d_name, "..")) { snprintf(old, sizeof(old), "%s/%s", dir, f->d_name); unlink(old); }
+                if (d2) closedir(d2);
+                rmdir(dir);
+            }
+        }
+        closedir(d);
+    }
+    snprintf(dir, sizeof(dir), "%s/%llx-%lx-%lx", base, ph_hash(cwd, E[i].name), (unsigned long)E[i].size, (unsigned long)E[i].mtime);
+    mkdir(dir, 0700);
+    mtp_safe_name(E[i].name, po.name, 250);
+    po.kind = E[i].kind;
+    po.with = with_code;
+    snprintf(ph_o.path, sizeof(ph_o.path), "%s/%s", dir, po.name);
+    snprintf(ph_o.part, sizeof(ph_o.part), "%s/.part", dir);
+    if (stat(ph_o.path, &st) == 0 && (long)st.st_size == E[i].size) { phone_launch(); return; }
+    if (statvfs(base, &v) == 0 && (unsigned long long)v.f_bavail * (v.f_frsize ? v.f_frsize : v.f_bsize) < (unsigned long long)E[i].size + (64u << 20)) {
+        ui_msgbox("Files", "There is not enough space on this PC to open that file.", UI_MB_OK | UI_MB_WARN);
+        return;
+    }
+    pthread_mutex_lock(&ph_mx);
+    ph_o.cancel = 0;
+    join(ph_o.src, sizeof(ph_o.src), cwd, E[i].name);
+    ph_o.size = (uint64_t)E[i].size;
+    ph_o.done = 0;
+    ph_o.err[0] = '\0';
+    ph_o.state = 1;
+    ph__start();
+    pthread_mutex_unlock(&ph_mx);
+    snprintf(status_msg, sizeof(status_msg), "Getting %.120s from the phone ...", po.name);
+}
+
+static void phone_poll(void)                     /* প্রতি ফ্রেমে: খোলার কপিটা কতদূর */
+{
+    int st = ph_o.state;
+    if (!st) return;
+    if (st == 1) {
+        if (U.key == GFX_KEY_ESC) { ph_o.cancel = 1; U.key = 0; }
+        snprintf(status_msg, sizeof(status_msg), "Getting %.120s from the phone: %d%% (Esc stops)", po.name,
+                 ph_o.size ? (int)(ph_o.done * 100 / ph_o.size) : 100);
+        return;
+    }
+    ph_o.state = 0;
+    if (st == 2) phone_launch();
+    else if (ph_o.cancel) snprintf(status_msg, sizeof(status_msg), "Stopped");
+    else {
+        char m[500];
+        snprintf(m, sizeof(m), "Cannot open %s:\n%s", po.name, ph_o.err);
+        ui_msgbox("Phone", m, UI_MB_OK | UI_MB_ERROR);
+    }
+}
+
+static void open_entry(int i, int with_code)
+{
+    char p[700];
+    if (i < 0 || i >= ne) return;
+    join(p, sizeof(p), cwd, E[i].name);
+    if (page == 4 && !(E[i].isdir && !with_code)) { phone_open(i, with_code); return; }   /* ধাপ ৪১ম */
+    if (E[i].locked) { run_lockdlg("unlock", p, E[i].disp); return; }      /* ধাপ ১৯ছ */
+    if (!E[i].isdir) ui_recent_add(p);           /* ধাপ ৩৮ঝ: Home > Recent */
+    if (E[i].isdir && !with_code) { go(E[i].name, 1); return; }
+    open_file(p, E[i].name, E[i].kind, with_code);
 }
 
 /* ---------- ধাপ ২৭ক-৩: কাজের অগ্রগতি — Windows 11-এর মতো ----------
@@ -1431,6 +1678,7 @@ static int job_count(const char *p, const char *unused)
     return 0;
 }
 static int remove_tree(const char *p);
+static int phone_count(const char *src, const char *unused);   /* ধাপ ৪১ম */
 static int job_remove(const char *p, const char *unused) { (void)unused; return remove_tree(p); }
 
 static void job_begin(const char *verb, char *const *list, int n, const char *to)
@@ -1452,7 +1700,7 @@ static void job_begin(const char *verb, char *const *list, int n, const char *to
     job_reset_graph();                           /* ধাপ ৩৮ঞ */
     job.start = gfx_ticks_ms();
     job_draw(1);
-    for (i = 0; i < n; i++) job_run(job_count, list[i], NULL);   /* ধাপ ৪১ঠ */
+    for (i = 0; i < n; i++) job_run(is_phone(list[i]) ? phone_count : job_count, list[i], NULL);   /* ধাপ ৪১ঠ; ৪১ম: ফোন */
     job.start = gfx_ticks_ms();
     job_draw(1);
 }
@@ -1602,6 +1850,190 @@ static int copy_tree(const char *src, const char *dst)
         return rc;
     }
     return copy_file(src, dst);
+}
+
+/* ---------- ধাপ ৪১ম: ফোন থেকে আর ফোনে কপি — কপির জানালা (files --paste) নিজে ফোনটা খোলে ----------
+ * job_run-এর কর্মী থ্রেডে চলে; অগ্রগতি, Pause আর Cancel অন্য কপির মতোই। ফোন থেকে কিছু মোছা হয় না। */
+static struct mtp *pc_m;
+static char pc_err[300];                         /* খালি না হলে strerror(errno)-এর বদলে এটা দেখানো */
+static struct mtp_obj pc_dst;                    /* ফোনের গন্তব্য ফোল্ডার */
+static char pc_dst_path[512], **pc_names;
+static int pc_nnames, pc_bad;
+static unsigned long long pc_was;
+struct pcget { const char *dst; int count; };
+
+static int pc_fail(const char *name, const char *why)
+{
+    snprintf(pc_err, sizeof(pc_err), "%.120s%s%s", name, name[0] ? ": " : "", why);
+    errno = EIO;
+    return -1;
+}
+
+static int pc_open(void)
+{
+    char err[200];
+    int i;
+    if (pc_m && !mtp_ok(pc_m)) { mtp_close(pc_m); pc_m = NULL; }
+    if (!pc_m) pc_dst_path[0] = '\0';           /* নতুন সংযোগে ফোল্ডারের নম্বর বদলায় */
+    for (i = 0; !pc_m && i < 600; i++) {         /* Files হয়তো এখনো তালিকা পড়ছে: একটু অপেক্ষা */
+        if (job.cancel) { errno = ECANCELED; return -1; }
+        pc_m = mtp_open(err, sizeof(err));
+        if (pc_m) break;
+        if (!strstr(err, "another program")) return pc_fail("", err);
+        if (i == 5) job_name("waiting for the phone...");
+        usleep(200000);
+    }
+    return pc_m ? 0 : pc_fail("", "another program is using the phone");
+}
+
+static void pc_close(void)
+{
+    int i;
+    for (i = 0; i < pc_nnames; i++) free(pc_names[i]);
+    free(pc_names);
+    pc_names = NULL;
+    pc_nnames = 0;
+    pc_dst_path[0] = '\0';
+    if (pc_m) mtp_close(pc_m);
+    pc_m = NULL;
+}
+
+static int pc_prog(void *c, uint64_t done, uint64_t total)
+{
+    (void)c; (void)total;
+    if (done > pc_was) { job.done += done - pc_was; pc_was = done; }
+    job_draw(0);                                 /* কর্মী থ্রেডে: Pause মানা; নইলে আঁকা */
+    return job.cancel;
+}
+
+static int pc_get_file(const struct mtp_obj *o, const char *dst)
+{
+    char name[256];
+    int fd, r;
+    mtp_safe_name(o->name, name, sizeof(name));
+    copy_progress(name, 0, o->size);
+    fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return pc_fail(name, strerror(errno));
+    if (job_guard < 0) job_guard = dup(fd);
+    pc_was = 0;
+    mtp_set_progress(pc_m, pc_prog, NULL);
+    r = mtp_get(pc_m, o, fd);
+    mtp_set_progress(pc_m, NULL, NULL);
+    if (r) pc_fail(name, mtp_error(pc_m));
+    if (close(fd) != 0 && !r) r = pc_fail(name, strerror(errno));
+    if (r) { unlink(dst); if (job.cancel) errno = ECANCELED; return -1; }
+    if (o->mtime) { struct utimbuf u; u.actime = u.modtime = o->mtime; utime(dst, &u); }
+    if (job.active) job.items_done++;
+    return 0;
+}
+
+static int pc_get_cb(void *ctx, const struct mtp_obj *o)
+{
+    struct pcget *g = (struct pcget *)ctx, sub;
+    char p[1024], name[256];
+    if (job.cancel) return -1;
+    if (g->count) {
+        job.items++;
+        job.total += o->size;
+        sub = *g;
+        return o->is_dir ? mtp_list(pc_m, pc_dst.storage, o->handle, pc_get_cb, &sub) : 0;
+    }
+    mtp_safe_name(o->name, name, sizeof(name));
+    if (strlen(g->dst) + strlen(name) + 2 > sizeof(p)) { pc_fail(name, "the path is too long"); pc_bad++; return 0; }
+    join(p, sizeof(p), g->dst, name);
+    if (o->is_dir) {
+        if (mkdir(p, 0755) != 0 && errno != EEXIST) return pc_fail(name, strerror(errno));
+        job.items_done++;
+        sub.dst = p;
+        sub.count = 0;
+        return mtp_list(pc_m, pc_dst.storage, o->handle, pc_get_cb, &sub);
+    }
+    if (pc_get_file(o, p) != 0) {                /* একটা ফাইল না এলে বাকিগুলো চলে; সংযোগ বা ডিস্কের সমস্যা হলে নয় */
+        pc_bad++;
+        if (job.cancel || !mtp_ok(pc_m) || strstr(pc_err, "cannot write")) return -1;
+    }
+    return 0;
+}
+
+static int phone_count(const char *src, const char *unused)
+{
+    struct mtp_obj *o = &pc_dst;                 /* storage এখানেই থাকে (নিচের তালিকায় লাগে) */
+    struct pcget g;
+    (void)unused;
+    if (pc_open() < 0) return -1;
+    if (mtp_find(pc_m, ph_sub(src), o) < 0) return pc_fail("", mtp_error(pc_m));
+    g.dst = "";
+    g.count = 1;
+    job.items++;
+    job.total += o->size;
+    return o->is_dir ? mtp_list(pc_m, o->storage, o->handle, pc_get_cb, &g) : 0;
+}
+
+static int phone_get(const char *src, const char *dst)
+{
+    static struct mtp_obj o;
+    struct pcget g;
+    int r;
+    pc_err[0] = '\0';
+    pc_bad = 0;
+    if (pc_open() < 0) return -1;
+    if (mtp_find(pc_m, ph_sub(src), &o) < 0) return pc_fail("", mtp_error(pc_m));
+    pc_dst.storage = o.storage;
+    if (!o.is_dir) return pc_get_file(&o, dst);
+    if (mkdir(dst, 0755) != 0 && errno != EEXIST) return pc_fail("", strerror(errno));
+    job.items_done++;
+    g.dst = dst;
+    g.count = 0;
+    r = mtp_list(pc_m, o.storage, o.handle, pc_get_cb, &g);
+    if (r < 0 && !pc_err[0]) pc_fail("", mtp_error(pc_m));
+    if (job.cancel) { errno = ECANCELED; return -1; }
+    return r || pc_bad ? -1 : 0;
+}
+
+static int pc_name_cb(void *c, const struct mtp_obj *o)
+{
+    char **v;
+    (void)c;
+    if (job.cancel) return -1;
+    if (pc_nnames % 256 == 0) {
+        if (!(v = (char **)realloc(pc_names, (size_t)(pc_nnames + 256) * sizeof(char *)))) return -1;
+        pc_names = v;
+    }
+    if ((pc_names[pc_nnames] = strdup(o->name)) != NULL) pc_nnames++;
+    return 0;
+}
+
+/* ফেরত 0 = গেছে, 1 = ওই নামে ফোনে আগেই আছে (বদলানো নয়), -1 = ভুল। dst = গন্তব্য ফোল্ডার */
+static int phone_put(const char *src, const char *dst)
+{
+    const char *b = strrchr(src, '/');
+    struct stat st;
+    int fd, r, i;
+    b = b ? b + 1 : src;
+    pc_err[0] = '\0';
+    if (stat(src, &st) != 0) return pc_fail(b, strerror(errno));
+    if (S_ISDIR(st.st_mode)) return pc_fail(b, "folders cannot be sent to a phone yet, only files");
+    if (pc_open() < 0) return -1;
+    if (strcmp(pc_dst_path, dst)) {              /* গন্তব্যের নামগুলো একবারই পড়া */
+        for (i = 0; i < pc_nnames; i++) free(pc_names[i]);
+        pc_nnames = 0;
+        if (mtp_find(pc_m, ph_sub(dst), &pc_dst) < 0) return pc_fail("", mtp_error(pc_m));
+        if (mtp_list(pc_m, pc_dst.storage, pc_dst.handle, pc_name_cb, NULL) != 0) return pc_fail("", mtp_error(pc_m));
+        snprintf(pc_dst_path, sizeof(pc_dst_path), "%s", dst);
+        mtp_names_checked(pc_m, 1);
+    }
+    for (i = 0; i < pc_nnames; i++) if (!strcasecmp(pc_names[i], b)) return 1;
+    fd = open(src, O_RDONLY);
+    if (fd < 0) return pc_fail(b, strerror(errno));
+    copy_progress(b, 0, (unsigned long long)st.st_size);
+    pc_was = 0;
+    mtp_set_progress(pc_m, pc_prog, NULL);
+    r = mtp_put(pc_m, pc_dst.storage, pc_dst.handle, b, fd, (uint64_t)st.st_size, st.st_mtime);
+    mtp_set_progress(pc_m, NULL, NULL);
+    close(fd);
+    if (r) { pc_fail(b, mtp_error(pc_m)); if (job.cancel && !strcmp(mtp_error(pc_m), "stopped")) errno = ECANCELED; return -1; }
+    if (job.active) job.items_done++;
+    return 0;
 }
 
 /* ধাপ ১৫ক: আগে rename() (সঙ্গে সঙ্গে, ফোল্ডারও); অন্য ফাইলসিস্টেমে হলে কপি করে পুরোনোটা মোছা */
@@ -2029,23 +2461,35 @@ static void do_paste(void)
 {
     char dst[700], name[256], m[900], first[256] = "";
     const char *b;
-    int rc = 0, i, done = 0, skipped = 0, stop = 0;
+    int rc = 0, i, done = 0, skipped = 0, stop = 0, ph_to;
     long t0;
     clip_load();                                 /* ধাপ ২৮ক: হয়তো ডেস্কটপ বা Images-এ কপি করা */
     if (!nclip) { snprintf(status_msg, sizeof(status_msg), "Nothing to paste"); return; }
+    ph_to = is_phone(cwd);                       /* ধাপ ৪১ম: ফোন জড়িত হলে সবসময় কপি (উৎস মোছে না) */
+    if (ph_to || is_phone(clipv[0])) {
+        clip_cut = 0;
+        if (ph_to && (is_phone(clipv[0]) || !ph_sub(cwd)[0])) {
+            const char *why = is_phone(clipv[0]) ? "Files cannot be copied from the phone to the phone.\nCopy them to this PC first." : "Open a folder on the phone first.";
+            if (helper_mode) helper_msg(why, UI_MB_WARN); else ui_msgbox("Paste", why, UI_MB_OK | UI_MB_WARN);
+            snprintf(status_msg, sizeof(status_msg), "Stopped");
+            return;
+        }
+    }
+    pc_err[0] = '\0';
     t0 = gfx_ticks_ms();
     job_begin(clip_cut ? "Moving" : "Copying", clipv, nclip, cwd);
     for (i = 0; i < nclip && !stop; i++) {
         if (job.cancel) break;                   /* ধাপ ৪১ঠ: গোনার সময় Cancel */
         b = strrchr(clipv[i], '/');
         snprintf(name, sizeof(name), "%s", b ? b + 1 : clipv[i]);
+        if (is_phone(clipv[i])) mtp_safe_name(b ? b + 1 : clipv[i], name, sizeof(name));   /* ৪১ম */
         join(dst, sizeof(dst), cwd, name);
         if (!strcmp(dst, clipv[i])) {
             if (clip_cut) { skipped++; continue; }   /* একই জায়গায় সরানো = কিছু নয় */
             snprintf(name, sizeof(name), "copy of %s", b ? b + 1 : clipv[i]);
             join(dst, sizeof(dst), cwd, name);
         }
-        if (access(dst, F_OK) == 0) {
+        if (!ph_to && access(dst, F_OK) == 0) {
             int r;
             /* ধাপ ৩৩গ: বোতামেই কাজের নাম (Replace / Skip / Stop) — আলাদা ব্যাখ্যার লাইন লাগে না */
             static const char *const rlab[3] = { "Replace", "Skip", "Stop" };
@@ -2062,12 +2506,16 @@ static void do_paste(void)
         }
         snprintf(job.cur, sizeof(job.cur), "%s", name);
         if (clip_cut) rc = job_run(move_path, clipv[i], dst);   /* ধাপ ৪১ঠ */
+        else if (ph_to) rc = job_run(phone_put, clipv[i], cwd);   /* ধাপ ৪১ম */
+        else if (is_phone(clipv[i])) rc = job_run(phone_get, clipv[i], dst);
         else rc = job_run(copy_tree, clipv[i], dst);
+        if (ph_to && rc == 1) { skipped++; continue; }
         if (rc != 0) {
             if (job.cancel) break;
-            snprintf(m, sizeof(m), "%s failed: %s\n%s%s", clip_cut ? "Moving" : "Copying", name, strerror(errno),
-                     errno == EIO ? "\n\nThe drive did not accept the data (see `dmesg`)." : "");
-            ui_msgbox("Paste", m, UI_MB_OK | UI_MB_ERROR);
+            snprintf(m, sizeof(m), "%s failed: %s\n%s%s", clip_cut ? "Moving" : "Copying", name, pc_err[0] ? pc_err : strerror(errno),
+                     errno == EIO && !pc_err[0] ? "\n\nThe drive did not accept the data (see `dmesg`)." : "");
+            if (helper_mode && pc_err[0]) helper_msg(m, UI_MB_ERROR);   /* ৪১ম */
+            else ui_msgbox("Paste", m, UI_MB_OK | UI_MB_ERROR);
             stop = 1;
             break;
         }
@@ -2084,7 +2532,12 @@ static void do_paste(void)
             stop = 1;
         }
     }
+    pc_close();                                  /* ধাপ ৪১ম: ফোন ছাড়া */
     job_end();
+    if (ph_to && skipped && !job.cancel) {
+        snprintf(m, sizeof(m), "%d file%s skipped:\na file with the same name is already on the phone.", skipped, skipped == 1 ? " was" : "s were");
+        if (helper_mode) helper_msg(m, UI_MB_INFO); else ui_msgbox("Paste", m, UI_MB_OK | UI_MB_INFO);
+    }
     {
         char sz[48];
         long secs = (gfx_ticks_ms() - t0 + 500) / 1000;
@@ -2095,6 +2548,10 @@ static void do_paste(void)
     }
     if (clip_cut && !job.cancel && !stop) {
         clip_clear();                            /* ২৮ক: সরানো শেষ — ভাগ করা ফাইলও মোছা */
+    }
+    if (ph_to) {                                 /* ধাপ ৪১ম: কপির আলাদা জানালায় (page 0) তালিকা লাগে না */
+        ph_forget(cwd);
+        if (page != 4) return;
     }
     read_dir(first[0] ? first : NULL);
 }
@@ -2131,7 +2588,7 @@ static void paste_bg(void)
     }
     bg_pid[slot] = pid;
     snprintf(bg_dst[slot], sizeof(bg_dst[slot]), "%s", cwd);
-    snprintf(status_msg, sizeof(status_msg), "%s %d item%s in the background - see its window", clip_cut ? "Moving" : "Copying",
+    snprintf(status_msg, sizeof(status_msg), "%s %d item%s in the background - see its window", clip_cut && !is_phone(cwd) ? "Moving" : "Copying",
              nclip, nclip == 1 ? "" : "s");
     bg_last_read = gfx_ticks_ms();
 }
@@ -2140,6 +2597,7 @@ static void paste_bg(void)
  * ডিস্কে সরানো / অন্য ডিস্কে কপি) — আলাদা "files --paste-list" জানালায় (অগ্রগতি, Replace) */
 static void dnd_volume(const char *p, char *out, size_t n)
 {
+    if (is_phone(p)) { snprintf(out, n, "::phone"); return; }   /* ধাপ ৪১ম */
     if (!strncmp(p, "/mnt/", 5)) {
         const char *e = strchr(p + 5, '/');
         snprintf(out, n, "%.*s", e ? (int)(e - p) : (int)strlen(p), p);
@@ -2159,6 +2617,7 @@ static void drop_into(const char *dir, int mods)
     dnd_volume(l[0], v1, sizeof(v1));
     dnd_volume(dir, v2, sizeof(v2));
     copy = (mods & GFX_MOD_CTRL) ? 1 : (mods & GFX_MOD_SHIFT) ? 0 : strcmp(v1, v2) != 0;
+    if (is_phone(l[0]) || is_phone(dir)) copy = 1;   /* ধাপ ৪১ম */
     fprintf(f, "%s\n", copy ? "copy" : "cut");
     for (i = 0; i < n; i++) {
         size_t len = strlen(l[i]);
@@ -2204,6 +2663,8 @@ static void check_bg(void)
         char keep[256] = "";
         if (sel >= 0 && sel < ne) snprintf(keep, sizeof(keep), "%s", E[sel].name);
         bg_last_read = now;
+        if (page == 4 && ended) ph_forget(cwd);      /* ধাপ ৪১ম: ফোনে নতুন ফাইল */
+        else if (page == 4) return;
         if (ended || here) read_dir(keep[0] ? keep : NULL);
     }
     if (bg_running() && (U.tick_ms == 0 || U.tick_ms > 500)) U.tick_ms = 500;
@@ -2339,7 +2800,7 @@ static int props_window(void)
     }
     if (n == 1) return -1;
     argv[n] = NULL;
-    return ui_launch(argv, cwd);
+    return ui_launch(argv, work_dir());
 }
 
 static void do_props(void)
@@ -2397,7 +2858,7 @@ static void terminal_here(void)
     const char *argv[2];
     argv[0] = "rozterm";
     argv[1] = NULL;
-    ui_launch(argv, cwd);
+    ui_launch(argv, work_dir());
 }
 
 /* ---------- ধাপ ৩৭ঙ: ছবি/PDF-এর লেখা clipboard-এ — পেছনে `rozocr --copy`, শেষে নিচের লাইনে খবর ---------- */
@@ -2528,19 +2989,43 @@ static void transcribe_entry(int i)
     if (i < 0 || i >= ne || E[i].isdir) return;
     join(p, sizeof(p), cwd, E[i].name);
     argv[0] = "/usr/bin/rozvoice"; argv[1] = p; argv[2] = NULL;
-    if (ui_launch(argv, cwd) < 0) snprintf(status_msg, sizeof(status_msg), "Cannot start rozvoice (rozpkg install whisper)");
+    if (ui_launch(argv, work_dir()) < 0) snprintf(status_msg, sizeof(status_msg), "Cannot start rozvoice (rozpkg install whisper)");
 }
 
 static void action(int a)
 {
     /* ধাপ ৩৮ঝ: Home/Gallery-তে এখানে-ফোল্ডার-ধরা কাজ নয় (নতুন, পেস্ট, নাম বদল, লক, লুকানো; Home-এ মোছাও) */
     if (page == 1 && a == A_DELETE) a = home_tab ? A_FAV : A_RMRECENT;   /* ধাপ ৩৮ঞ: Home-এ Del = তালিকা থেকে সরানো */
+    if (page == 3 && a == A_PROPS && sel >= 0 && sel < ne && is_phone(E[sel].name)) a = A_OPEN;   /* ৪১ম */
     if (page == 3 && (a == A_DELETE || a == A_CUT || a == A_COPY || a == A_OPENLOC || a == A_CODE || a == A_NOTEPAD ||
                       a == A_RUN || a == A_OPENWITH || a == A_TRANSCRIBE || a == A_OCR || a == A_RMRECENT || a == A_CLRRECENT)) {
         snprintf(status_msg, sizeof(status_msg), "Open the disk first (double-click it)");   /* ধাপ ৩৮ট: ডিস্ক মোছা/সরানো নয় */
         return;
     }
-    if (page && (a == A_NEWDIR || a == A_NEWFILE || a == A_PASTE || a == A_RENAME || a == A_RENALL ||
+    if (page == 4) {                             /* ধাপ ৪১ম: ফোনের ফাইল এখান থেকে বদলায় না */
+        if (a == A_DELETE || a == A_CUT || a == A_RENAME || a == A_RENALL || a == A_NEWDIR || a == A_NEWFILE || a == A_LOCK || a == A_HIDE) {
+            snprintf(status_msg, sizeof(status_msg), "Files on the phone cannot be deleted, moved or renamed from here - only copied");
+            return;
+        }
+        if (a == A_RUN || a == A_TRANSCRIBE || a == A_OCR || a == A_FAV || a == A_PIN || a == A_SHORTCUT || a == A_RESTORE || a == A_OPENLOC) {
+            snprintf(status_msg, sizeof(status_msg), "Copy it to this PC first");
+            return;
+        }
+        if (a == A_COPY && !ph_sub(cwd)[0]) { snprintf(status_msg, sizeof(status_msg), "Open the storage first (double-click it)"); return; }
+        if (a == A_REFRESH) ph_forget(cwd);
+        if (a == A_OPENWITH) { if (sel >= 0 && sel < ne) phone_open(sel, 3); return; }
+        if (a == A_PROPS) {
+            char m[900], sz[32], dt[32];
+            if (sel < 0 || sel >= ne) return;
+            size_text(sz, sizeof(sz), &E[sel]);
+            date_text(dt, sizeof(dt), E[sel].mtime);
+            snprintf(m, sizeof(m), "Name:   %s\nFolder: %s\nType:   %s\nSize:   %s\nChanged: %s", E[sel].disp ? E[sel].disp : E[sel].name, ph_label(cwd), E[sel].type, sz[0] ? sz : "-", dt);
+            ui_msgbox("Properties", m, UI_MB_OK | UI_MB_INFO);
+            return;
+        }
+    }
+    if (page == 3 && a == A_REFRESH) ph_forget("::pc");   /* ৪১ম: খালি জায়গা আবার জানা */
+    if (page && page != 4 && (a == A_NEWDIR || a == A_NEWFILE || a == A_PASTE || a == A_RENAME || a == A_RENALL ||
                  a == A_LOCK || a == A_HIDE || a == A_RESTORE)) {
         snprintf(status_msg, sizeof(status_msg), "Open the folder first (right-click > Open file location)");
         return;
@@ -2600,7 +3085,7 @@ static void action(int a)
             const char *argv[4];
             join(p, sizeof(p), cwd, E[sel].name);
             argv[0] = "files"; argv[1] = "--openwith"; argv[2] = p; argv[3] = NULL;
-            ui_launch(argv, cwd);
+            ui_launch(argv, work_dir());
         }
         break;
     case A_TRANSCRIBE: transcribe_entry(sel); break;   /* whisper ধাপ খ */
@@ -2881,7 +3366,7 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
                 gfx_rect(s, bx, cy + 34, bw, 12, t->light2);
             }
             size_text(sz, sizeof(sz), e);
-            gfx_text(s, NULL, bx, cy + 52, e->dtot > 0 ? sz : "size unknown", mk[idx] ? GFX_WHITE : t->text_dim);
+            gfx_text(s, NULL, bx, cy + 52, e->dtot > 0 ? sz : is_phone(e->name) ? (ph_note[0] ? "Unlock it and tap Allow" : "Phone") : "size unknown", mk[idx] ? GFX_WHITE : t->text_dim);
             continue;
         }
         if (view_size == 2) {                    /* ধাপ ৩৮জ: Small icons — ছোট আইকন আর পাশে নাম, সারি ধরে */
@@ -2897,7 +3382,15 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
             const gfx_surface *th = NULL;
             int tst = ROZTHUMB_BAD;
             int vid = e->kind == 'd' && is_video_file(e->name);   /* ধাপ ৪১ত: ভিডিওরও (ffmpeg থাকলে) */
-            if ((e->kind == 'i' && e->size <= 40L * 1024 * 1024) || vid) {
+            if (page == 4) {                     /* ধাপ ৪১ম: ফোনের ছবি — ছোটটা আগে /tmp-তে আসে */
+                long ts = 0;
+                int pr = e->kind == 'i' ? ph_thumb(cwd, e->ph, full, sizeof(full), &ts) : 0;
+                if (pr == 2) loaded = 1;
+                if (pr == 1) {
+                    th = rozthumb_peek_fit(full, ts, e->mtime, THUMB_W, THUMB_H, &tst);
+                    if (tst == ROZTHUMB_NONE || tst == ROZTHUMB_PENDING) { rozthumb_request(full, ts, e->mtime); loaded = 1; }
+                }
+            } else if ((e->kind == 'i' && e->size <= 40L * 1024 * 1024) || vid) {
                 join(full, sizeof(full), cwd, e->name);
                 th = rozthumb_peek_fit(full, e->size, e->mtime, THUMB_W, THUMB_H, &tst);   /* ২৮চ-৩: মসৃণ ছোট */
                 /* ২৮চ-২: পেছনের থ্রেডে — দেখা ঘর চাইলে তালিকার ওপরে ওঠে */
@@ -2915,7 +3408,7 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
                 else gfx_blit_scaled(s, bx, by, tw, thh, th);
                 gfx_rect(s, bx - 1, by - 1, tw + 2, thh + 2, t->dark);
                 if (vid) draw_play_mark(s, bx, by, tw, thh);   /* ধাপ ৪১ত */
-            } else if (e->kind == 'f' && e->isdir && !e->locked && page != 2) {   /* ধাপ ৪১ত: ফোল্ডারে ভেতরের ছবি */
+            } else if (e->kind == 'f' && e->isdir && !e->locked && page != 2 && page != 4) {   /* ধাপ ৪১ত: ফোল্ডারে ভেতরের ছবি */
                 char pk[620];
                 long psz = 0, pmt = 0;
                 const gfx_surface *pt = NULL;
@@ -3176,7 +3669,7 @@ static int nav_item(int x, int py, int w, int glyph, const char *image, char kin
     size_t L = strlen(path);
     int cur = !strcmp(path, "::home") ? page == 1 : !strcmp(path, "::gallery") ? page == 2 :   /* ধাপ ৩৮ঝ */
               !strcmp(path, "::pc") ? page == 3 :                                          /* ধাপ ৩৮ট */
-              !page && path[0] && (!strcmp(path, cwd) ||
+              (!page || page == 4) && path[0] && (!strcmp(path, cwd) ||
               ((flags & 2) && !strncmp(cwd, path, L) && (cwd[L] == '\0' || cwd[L] == '/')));
     int vis = py + NAV_ROW > ly && py < ly + lh;
     int hov = vis && U.my >= ly && U.my < ly + lh && ui_hover(&U, 4, py, w - 8, NAV_ROW - 2);
@@ -3298,7 +3791,15 @@ static void draw_details(gfx_surface *s, const struct ui_theme *t)
             snprintf(last, sizeof(last), "%s", p);
             have = statx(AT_FDCWD, p, 0, STATX_BASIC_STATS | STATX_BTIME, &sx) == 0;
         }
-        if (e->kind == 'i' && e->size <= 40L * 1024 * 1024) {
+        if (page == 4) {                         /* ধাপ ৪১ম */
+            char tp[200];
+            long ts = 0;
+            int pr = e->kind == 'i' ? ph_thumb(cwd, e->ph, tp, sizeof(tp), &ts) : 0;
+            if (pr == 1) {
+                th = rozthumb_peek_fit(tp, ts, e->mtime, w - 32, 180, &tst);
+                if (tst == ROZTHUMB_NONE || tst == ROZTHUMB_PENDING) { rozthumb_request(tp, ts, e->mtime); if (!child_pid) U.tick_ms = 100; }
+            }
+        } else if (e->kind == 'i' && e->size <= 40L * 1024 * 1024) {
             th = rozthumb_peek_fit(p, e->size, e->mtime, w - 32, 180, &tst);
             if (tst == ROZTHUMB_NONE || tst == ROZTHUMB_PENDING) { rozthumb_request(p, e->size, e->mtime); if (!child_pid) U.tick_ms = 100; }
         }
@@ -3322,7 +3823,7 @@ static void draw_details(gfx_surface *s, const struct ui_theme *t)
                 else if (k == 1) { if (have && (sx.stx_mask & STATX_BTIME)) date_text(val, sizeof(val), (long)sx.stx_btime.tv_sec); else snprintf(val, sizeof(val), "-"); }
                 else if (k == 2) date_text(val, sizeof(val), have ? (long)sx.stx_mtime.tv_sec : e->mtime);
                 else if (k == 3) date_text(val, sizeof(val), have ? (long)sx.stx_atime.tv_sec : 0);
-                else snprintf(val, sizeof(val), "%s", e->loc ? e->loc : cwd);
+                else snprintf(val, sizeof(val), "%s", e->loc ? e->loc : page == 4 ? ph_label(cwd) : cwd);
                 gfx_text(s, NULL, x + 16, yy, lab[k], t->text_dim);
                 gfx_text(s, NULL, x + 96, yy, val, t->text);
                 yy += 24;
@@ -3340,6 +3841,8 @@ static void draw_details(gfx_surface *s, const struct ui_theme *t)
     gfx_reset_clip(s);
 }
 
+static int ph_present;                           /* ধাপ ৪১ম: /dev/mtp0 আছে (main দেখে) */
+
 static void frame(void)
 {
     const struct ui_theme *t = ui_theme_get();
@@ -3351,7 +3854,7 @@ static void frame(void)
     {
         static unsigned last_gen;
         static int lmx = -1, lmy = -1;
-        unsigned gen = rozthumb_generation() + fp_gen;   /* ৪১ত: ফোল্ডারের ছবির খোঁজ শেষ হলেও আবার আঁকা */
+        unsigned gen = rozthumb_generation() + fp_gen + ph_rev;   /* ৪১ত: ফোল্ডারের ছবির খোঁজ শেষ হলেও আবার আঁকা */
         int input = U.key || U.pressed || U.released || U.rpressed || U.wheel || U.resized || U.mx != lmx || U.my != lmy ||
                     U.mb_open;
         lmx = U.mx;
@@ -3367,6 +3870,7 @@ static void frame(void)
     {                                            /* ধাপ ৩৭ঘ: খোঁজার প্যানেলের ক্লিক তালিকায় যায় না */
         sp_poll();
         ocr_poll();                              /* ধাপ ৩৭ঙ */
+        phone_poll();                            /* ধাপ ৪১ম */
         sp_click = 0;
         if (sp_open && (U.pressed || U.released || U.rpressed || U.wheel)) {
             int in = U.mx >= sp_x && U.mx < sp_x + sp_w && U.my >= sp_y && U.my < sp_y + sp_h;
@@ -3429,6 +3933,7 @@ static void frame(void)
                 if (act ? page == 1 : !strcmp(l, "::home")) gl = UG_HOME;
                 else if (act ? page == 2 : !strcmp(l, "::gallery")) gl = UG_IMAGE;
                 else if (act ? page == 3 : !strcmp(l, "::pc")) gl = UG_PC;   /* ৩৮ট */
+                else if (act ? page == 4 : is_phone(l)) gl = UG_USB;   /* ৪১ম */
                 if (act || hov) gfx_fill_round_rect(s, tx, 4, tw, TAB_H + 6, 7, act ? t->face : t->face_hover);
                 ug_glyph(s, gl, tx + 10, 12, 16, act ? t->accent : t->text_dim);
                 gfx_set_clip(s, tx + 32, 4, tw - 64, TAB_H - 4);
@@ -3477,9 +3982,20 @@ static void frame(void)
                 const char *h = home_dir();
                 size_t hl = strlen(h);
                 U.id++;                          /* লেখার ঘরের id যেন বদলায় না (খোঁজার ঘর একই থাকে) */
-                ug_glyph(s, page == 1 ? UG_HOME : page == 2 ? UG_IMAGE : UG_PC, x + 6, y + 7, 18, t->text_dim);   /* page 3 = UG_PC */
+                ug_glyph(s, page == 1 ? UG_HOME : page == 2 ? UG_IMAGE : page == 4 ? UG_USB : UG_PC, x + 6, y + 7, 18, t->text_dim);   /* page 3 = UG_PC */
                 snprintf(tmp, sizeof(tmp), "%s", cwd);
-                if (page) snprintf(segs[ns++], sizeof(segs[0]), "%s", page_label());   /* ধাপ ৩৮ঝ, ৩৮ট */
+                if (page == 4) {                 /* ধাপ ৪১ম: ফোনের নাম > (storage) > ফোল্ডার... */
+                    char *q = tmp + (ph_sub(cwd) - cwd), *sl;
+                    snprintf(segs[ns++], sizeof(segs[0]), "%s", ph_label("::phone"));
+                    while (*q && ns < 24) {
+                        sl = strchr(q, '/');
+                        if (sl) *sl = '\0';
+                        if (ns == 1) { int d1 = q[0] - '1'; pthread_mutex_lock(&ph_mx); snprintf(segs[ns++], sizeof(segs[0]), "%s", d1 >= 0 && d1 < ph_nst ? ph_st[d1].name : "Storage"); pthread_mutex_unlock(&ph_mx); }
+                        else snprintf(segs[ns++], sizeof(segs[0]), "%s", q);
+                        if (!sl) break;
+                        q = sl + 1;
+                    }
+                } else if (page) snprintf(segs[ns++], sizeof(segs[0]), "%s", page_label());   /* ধাপ ৩৮ঝ, ৩৮ট */
                 else {
                     char *q = tmp, *sl;
                     if (!strncmp(cwd, h, hl) && (cwd[hl] == '\0' || cwd[hl] == '/') && hl > 1) {
@@ -3512,6 +4028,12 @@ static void frame(void)
                         for (j = 1; j <= k; j++) {
                             size_t L = strlen(to);
                             snprintf(to + L, sizeof(to) - L, "%s%s", L > 1 ? "/" : "", segs[j]);
+                        }
+                        if (page == 4) {         /* ধাপ ৪১ম: cwd-র প্রথম k টুকরো (দেখানো নাম আর পথ এক নয়) */
+                            char *e4;
+                            snprintf(to, sizeof(to), "%s", cwd);
+                            for (j = 0, e4 = to; j <= k && e4; j++) e4 = strchr(e4 + 1, '/');
+                            if (e4) *e4 = '\0';
                         }
                         U.pressed = 0;
                         go(to, 1);
@@ -3570,16 +4092,16 @@ static void frame(void)
             x += 84;
             gfx_vline(s, x, y + 4, 24, t->dark);
             x += 8;
-            if (ficon(x, y, 36, 32, UG_CUT, NULL, "Cut (Ctrl+X)", has && !lk)) do_copy(1);
+            if (ficon(x, y, 36, 32, UG_CUT, NULL, "Cut (Ctrl+X)", has && !lk && page != 4)) do_copy(1);
             x += 38;
-            if (ficon(x, y, 36, 32, UG_COPY, NULL, "Copy (Ctrl+C)", has)) do_copy(0);
+            if (ficon(x, y, 36, 32, UG_COPY, NULL, "Copy (Ctrl+C)", has)) action(A_COPY);
             x += 38;
-            if (ficon(x, y, 36, 32, UG_PASTE, NULL, "Paste (Ctrl+V)", nclip > 0 && !in_trash() && !page)) paste_bg();   /* ২৮ছ */
+            if (ficon(x, y, 36, 32, UG_PASTE, NULL, "Paste (Ctrl+V)", nclip > 0 && !in_trash() && (!page || page == 4))) paste_bg();   /* ২৮ছ */
             x += 38;
             if (ficon(x, y, 36, 32, UG_RENAME, NULL, "Rename (F2)", has && !lk && !page)) action(A_RENAME);
             x += 38;
             if (ficon(x, y, 36, 32, UG_DELETE, NULL, page == 1 ? (home_tab ? "Remove from Favorites (Del)" : "Remove from Recent (Del)") :
-                      in_trash() ? "Delete for ever (Del)" : "Move to Trash (Del)", has && !lk)) action(A_DELETE);   /* ৩৮ঞ */
+                      in_trash() ? "Delete for ever (Del)" : "Move to Trash (Del)", has && !lk && page != 4)) action(A_DELETE);   /* ৩৮ঞ */
             x += 42;
             if (in_trash()) {                    /* ধাপ ৩৬ট: Trash-এর ভেতরে */
                 if (ficon(x, y, 100, 32, UG_UNDO, "Restore", "Put back where it was", has)) do_restore();
@@ -3761,6 +4283,10 @@ static void frame(void)
                 if (U.mx < 22) pc_open = !pc_open;   /* তীরে ক্লিক = খোলা/বন্ধ */
                 else { pc_open = 1; go("::pc", 1); }   /* ধাপ ৩৮ট: ডিস্কগুলোর পাতা (আগে Root /) */
             }
+            py += NAV_ROW;
+        }
+        if (ph_present) {                        /* ধাপ ৪১ম: লাগানো ফোন (ওপরে, যাতে না স্ক্রল করেই দেখা যায়) */
+            if (nav_item(20, py, places_w, UG_USB, NULL, 0, ph_label("::phone"), "::phone", 2, ly, lh) == 1) go("::phone", 1);
             py += NAV_ROW;
         }
         if (pc_open) {
@@ -4002,14 +4528,20 @@ static void frame(void)
                     if (dir && !lk) { m[n].label = "Open in new tab"; m[n].shortcut = NULL; m[n++].id = A_OPENTAB; }
                     m[n].label = fav_index(pp) >= 0 || (page == 1 && home_tab == 1) ? (marked_count() > 1 ? "Remove selected from Favorites" : "Remove from Favorites")
                                  : (marked_count() > 1 ? "Add selected to Favorites" : "Add to Favorites"); m[n].shortcut = NULL; m[n++].id = A_FAV;
-                    if (page) { m[n].label = "Open file location"; m[n].shortcut = NULL; m[n++].id = A_OPENLOC; }
+                    if (page && page != 4) { m[n].label = "Open file location"; m[n].shortcut = NULL; m[n++].id = A_OPENLOC; }
                     if (page == 1 && home_tab == 0) {
                         m[n].label = marked_count() > 1 ? "Remove selected from Recent" : "Remove from Recent"; m[n].shortcut = "Del"; m[n++].id = A_RMRECENT;
                         m[n].label = "Clear Recent..."; m[n].shortcut = NULL; m[n++].id = A_CLRRECENT;   /* ধাপ ৩৮ঞ */
                     }
                 }
                 m[n].label = "Properties"; m[n].shortcut = NULL; m[n++].id = A_PROPS;
-                if (page) {                          /* ধাপ ৩৮ঝ: Home/Gallery-তে এখানে-ফোল্ডার-ধরা কাজ ধূসর */
+                if (page == 4) {                     /* ধাপ ৪১ম: ফোনে যা হয় না তা ধূসর */
+                    int q;
+                    for (q = 0; q < n; q++) {
+                        int d4 = m[q].id;
+                        if (d4 != A_OPEN && d4 != A_OPENWITH && d4 != A_CODE && d4 != A_NOTEPAD && d4 != A_COPY && d4 != A_PASTE && d4 != A_OPENTAB && d4 != A_PROPS && d4 != 0) m[q].id = -1;
+                    }
+                } else if (page) {                   /* ধাপ ৩৮ঝ: Home/Gallery-তে এখানে-ফোল্ডার-ধরা কাজ ধূসর */
                     int q;
                     for (q = 0; q < n; q++)
                         if (m[q].id == A_PASTE || m[q].id == A_RENAME || m[q].id == A_RENALL || m[q].id == A_LOCK ||
@@ -4029,7 +4561,10 @@ static void frame(void)
                 static const struct ui_menuitem tbg[] = {   /* ধাপ ৩৬ট */
                     { "Empty Trash", NULL, A_EMPTY }, { "-", NULL, 0 }, { "Refresh", "F5", A_REFRESH }
                 };
-                a = in_trash() ? ui_popup_menu(tbg, 3, U.mx, U.my) : ui_popup_menu(bg, 10, U.mx, U.my);
+                static const struct ui_menuitem pbg[] = {   /* ধাপ ৪১ম: ফোনে */
+                    { "Paste", "Ctrl+V", A_PASTE }, { "-", NULL, 0 }, { "Refresh", "F5", A_REFRESH }, { "Hidden files (show/hide)", NULL, A_HIDDEN }
+                };
+                a = page == 4 ? ui_popup_menu(pbg, 4, U.mx, U.my) : in_trash() ? ui_popup_menu(tbg, 3, U.mx, U.my) : ui_popup_menu(bg, 10, U.mx, U.my);
                 if (a == A_SHORTCUT || a == A_PIN) mark_only(-1);   /* ধাপ ৩৮জ: ফাঁকায় = এই ফোল্ডার */
             }
             if (a > 0) action(a);
@@ -4065,7 +4600,7 @@ static void frame(void)
         } else if (k == 27) { mark_only(sel); anchor = sel; }   /* ধাপ ২৭ক-৩: Esc = বাছাই শুধু এখনকারটা */
         else if (k == '\n') open_entry(sel, 0);
         else if (k == '\b') go_up();
-        else if (k == 14) do_new(1);             /* Ctrl+N */
+        else if (k == 14) action(A_NEWDIR);      /* Ctrl+N (৪১ম: action পাতা দেখে) */
         else if (k == 20) terminal_here();       /* Ctrl+T */
         else if (k == GFX_KEY_F1) action(A_ABOUT);
         else if (k > 32 && k < 127) {            /* অক্ষর চাপলে সেই অক্ষরের প্রথম নাম */
@@ -4114,7 +4649,7 @@ static void frame(void)
     if (ne == 0) gfx_text(s, NULL, lx + 30, ly + 10,
                           page == 1 ? (home_tab ? "No favorites yet - right-click a file or folder > Add to Favorites"
                                                 : "No recent files yet - files you open show up here")
-                          : page == 2 ? "No pictures in Pictures, Desktop or Downloads" : "(empty folder)", t->text_dim);
+                          : page == 2 ? "No pictures in Pictures, Desktop or Downloads" : page == 4 ? ph_status() : "(empty folder)", t->text_dim);
     if (fb_on && (abs(fb_x1 - fb_x0) > 3 || abs(fb_y1 - fb_y0) > 3)) {   /* ধাপ ৩৮ঘ: টেনে বাছাইয়ের বাক্স */
         int bx = fb_x0 < fb_x1 ? fb_x0 : fb_x1, by = fb_y0 < fb_y1 ? fb_y0 : fb_y1;
         gfx_fill_rect_alpha(s, bx, by, abs(fb_x1 - fb_x0), abs(fb_y1 - fb_y0), (t->select & 0x00FFFFFF) | 0x50000000u);
@@ -4412,7 +4947,30 @@ int main(int argc, char **argv)
                 msig = h;
             }
         }
+        {                                        /* ধাপ ৪১ম: ফোন লাগানো-খোলা, আর পেছন থেকে আসা তালিকা */
+            static long plast, rlast;
+            long tnow = gfx_ticks_ms();
+            if (!plast || tnow - plast >= 1000) {
+                int h = ph_here();
+                plast = tnow;
+                if (h != ph_present) {
+                    ph_present = h;
+                    ph_forget(NULL);
+                    if (!h && page == 4) { go("::pc", 0); snprintf(status_msg, sizeof(status_msg), "The phone was unplugged"); }
+                    else if (page == 3 || page == 4) read_dir(NULL);
+                }
+            }
+            if (ph_seen != ph_rev && (page == 3 || page == 4) && tnow - rlast >= 300) {
+                char keep[256] = "";
+                ph_seen = ph_rev;
+                if (page == 3 && sel >= 0 && sel < ne) snprintf(keep, sizeof(keep), "%s", E[sel].name);
+                read_dir(keep[0] ? keep : NULL);
+                rlast = gfx_ticks_ms();
+            }
+        }
+        ph_keep = page == 4;
         frame();
+        if ((page == 3 || page == 4 || ph_o.state) && (ph_busy() || ph_seen != ph_rev) && (U.tick_ms == 0 || U.tick_ms > 150)) U.tick_ms = 150;   /* ৪১ম */
         if (U.tick_ms == 0 || U.tick_ms > 1500) U.tick_ms = 1500;   /* ৩৮ঠ: ডিস্ক বদল দেখতে (frame()-এর পরে) */
         if (ds_more && (U.tick_ms == 0 || U.tick_ms > 40)) U.tick_ms = 40;
         if (bg_running() && (U.tick_ms == 0 || U.tick_ms > 500)) U.tick_ms = 500;
@@ -4423,6 +4981,7 @@ int main(int argc, char **argv)
             if (strcmp(last, title)) { gfx_set_title(title); snprintf(last, sizeof(last), "%s", title); }
         }
     }
+    ph_stop();                                   /* ধাপ ৪১ম */
     free_ents();
     gfx_quit();
     return 0;

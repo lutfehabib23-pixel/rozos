@@ -26,6 +26,7 @@ enum { T_CMD = 1, T_DATA = 2, T_RESP = 3, T_EVENT = 4 };
 #define OP_HANDLES    0x1007
 #define OP_OBJINFO    0x1008
 #define OP_GET        0x1009
+#define OP_THUMB      0x100A
 #define OP_DELETE     0x100B             /* শুধু নিজের আধা-পাঠানো ফাইলে (mtp_put) */
 #define OP_SENDINFO   0x100C
 #define OP_SEND       0x100D
@@ -41,7 +42,7 @@ struct mtp {
     size_t have, pos;
     int last_short;
     uint32_t tx;
-    int session, broken;
+    int session, broken, nocheck;
     uint32_t resp[5];
     uint16_t *ops;
     int nops;
@@ -631,6 +632,37 @@ int mtp_get(struct mtp *m, const struct mtp_obj *o, int fd)
     return 0;
 }
 
+/* ---------- ধাপ ৪১ম: থাম্বনেইল ---------- */
+int mtp_ok(const struct mtp *m) { return !m->broken; }
+void mtp_names_checked(struct mtp *m, int on) { m->nocheck = on; }
+
+int mtp_get_start(struct mtp *m, const struct mtp_obj *o, uint32_t n, int fd)
+{
+    struct sink s;
+    uint32_t par[3];
+    if (o->is_dir) return fail(m, "this is a folder");
+    if (!supports(m, OP_PARTIAL)) return fail_code(m, 0x2005);
+    memset(&s, 0, sizeof(s));
+    s.fd = fd;
+    s.use_fd = 1;
+    par[0] = o->handle; par[1] = 0; par[2] = o->size < n ? (uint32_t)o->size : n;
+    if (run(m, OP_PARTIAL, 3, par, &s) < 0) return -1;
+    if (s.werr) { snprintf(m->err, sizeof(m->err), "cannot write: %s", strerror(s.werr)); return -1; }
+    return 0;
+}
+
+int mtp_get_thumb(struct mtp *m, uint32_t handle, int fd)
+{
+    struct sink s;
+    if (!supports(m, OP_THUMB)) return fail_code(m, 0x2005);
+    memset(&s, 0, sizeof(s));
+    s.fd = fd;
+    s.use_fd = 1;
+    if (run(m, OP_THUMB, 1, &handle, &s) < 0) return -1;
+    if (s.werr) { snprintf(m->err, sizeof(m->err), "cannot write: %s", strerror(s.werr)); return -1; }
+    return s.total ? 0 : fail(m, "no small picture");
+}
+
 static int same(void *ctx, const struct mtp_obj *o) { return !strcasecmp((const char *)ctx, o->name); }
 
 int mtp_put(struct mtp *m, uint32_t storage, uint32_t parent, const char *name, int fd, uint64_t size, time_t mtime)
@@ -651,7 +683,7 @@ int mtp_put(struct mtp *m, uint32_t storage, uint32_t parent, const char *name, 
         if (st[i].read_only) return fail_code(m, 0x200E);
         if (st[i].free_bytes < size) return fail_code(m, 0x200C);
     }
-    rc = mtp_list(m, storage, parent, same, (void *)name);
+    rc = m->nocheck ? 0 : mtp_list(m, storage, parent, same, (void *)name);
     if (rc < 0) return -1;
     if (rc) return fail(m, "a file with this name is already on the phone");
 
@@ -773,6 +805,7 @@ struct mtp *mtp_open(char *err, size_t errlen)
 {
     struct mtp_io io;
     struct dev *d = (struct dev *)malloc(sizeof(*d));
+    int i, r = -1, w;
     if (!d) { snprintf(err, errlen, "out of memory"); return NULL; }
     d->fd = open("/dev/mtp0", O_RDWR);
     if (d->fd < 0) {
@@ -781,7 +814,12 @@ struct mtp *mtp_open(char *err, size_t errlen)
         return NULL;
     }
     d->lock = open("/tmp/.rozmtp.lock", O_RDWR | O_CREAT, 0666);
-    if (d->lock < 0 || flock(d->lock, LOCK_EX | LOCK_NB) < 0) {
+    for (i = 0; d->lock >= 0 && (r = flock(d->lock, LOCK_EX | LOCK_NB)) < 0 && i < 15; i++) {   /* ধাপ ৪১ম */
+        if (!i && (w = open(MTP_WANT, O_WRONLY | O_CREAT, 0666)) >= 0) close(w);
+        usleep(200000);
+    }
+    if (i) unlink(MTP_WANT);
+    if (d->lock < 0 || r < 0) {
         snprintf(err, errlen, "another program is using the phone");
         close(d->fd);
         if (d->lock >= 0) close(d->lock);

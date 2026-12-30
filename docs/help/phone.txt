@@ -13,6 +13,8 @@
    "Allow" was not tapped. `lsusb` shows the phone with type "phone".
 A camera that has a PTP or MTP mode works the same way.
 
+The phone is also in [[filemanager|Files]], under This PC.
+
 == Paths ==
 A path starts at the phone's own storage. A memory card is the second
 storage: `phone ls 2:/DCIM`. Capital and small letters are treated alike
@@ -25,7 +27,8 @@ when no name matches exactly. Put names with spaces in quotes.
 - `put` never replaces a file on the phone. Without a folder the file
   goes to Download. Whole folders cannot be sent yet.
 - Nothing on the phone can be deleted from here.
-- One program at a time can use the phone.
+- One program at a time can use the phone. Files lets go of it when
+  another program asks.
 
 == If it does not answer ==
 Unlock it, pull the cable out and plug it in again. `dmesg | grep phone`

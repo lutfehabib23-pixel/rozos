@@ -3,6 +3,21 @@
   `files /usr/src`  start somewhere else
 Also: the Files icon on the desktop, or Start > System.
 
+== Phone (step 41m) ==
+- An Android phone (or a camera) on a USB cable shows up under This PC on
+  the left and on the This PC page. Unlock it and tap "Allow" first; the
+  files then appear by themselves. Details: [[phone]].
+- Its folders open like any other: list or icons, sorting, tabs, Back.
+  Pictures show their thumbnails.
+- Double-click opens a copy (kept one day in ~/.cache/rozphone). Changes
+  to that copy do not go to the phone; Esc stops a long transfer.
+- Copy and Paste, or dragging, works in both directions. From the phone
+  whole folders too; to the phone only files, and a file whose name is
+  already there is skipped.
+- Nothing on the phone can be deleted, renamed or moved from here.
+- The phone does one thing at a time: during a copy a new folder opens
+  when the copy is finished.
+
 == Phase 38l ==
 - Plugging in or pulling out a USB drive: This PC and the left panel update
   by themselves (within 1-2 s), and a message appears at the top right.

@@ -366,12 +366,12 @@ static void fake_run(struct fake *f)
     case 0x1002: f->opens++; if (f->was_open) rc = 0x201E; f->was_open = 1; break;
     case 0x1003: f->was_open = 0; break;
     case 0x1001: {
-        static const uint16_t ops[] = { 0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1007, 0x1008, 0x1009, 0x100C, 0x100D, 0x101B };
+        static const uint16_t ops[] = { 0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1007, 0x1008, 0x1009, 0x100C, 0x100D, 0x101B, 0x100A };
         n = 8;
         n += fstr(b + n, "android.com");
         n += 2;
-        f32(b + n, 11); n += 4;
-        for (i = 0; i < 11; i++) { b[n++] = (uint8_t)ops[i]; b[n++] = (uint8_t)(ops[i] >> 8); }
+        f32(b + n, 12); n += 4;
+        for (i = 0; i < 12; i++) { b[n++] = (uint8_t)ops[i]; b[n++] = (uint8_t)(ops[i] >> 8); }
         n += 16;
         n += fstr(b + n, "samsung"); n += fstr(b + n, "SM-TEST"); n += fstr(b + n, "1.0"); n += fstr(b + n, "123");
         reply(f, 2, 0x1001, b, n);
@@ -409,6 +409,7 @@ static void fake_run(struct fake *f)
         reply(f, 2, 0x101B, o->data + f->par[1], n);
         f32(r, (uint32_t)n); rn = 4;
         break;
+    case 0x100A: if (!fget(f, f->par[0])) { rc = 0x2009; break; } if (f->par[0] != 3) { rc = 0x2010; break; } reply(f, 2, 0x100A, (const uint8_t *)"small", 5); break;
     case 0x100B: if ((o = fget(f, f->par[0]))) o->live = 0; break;
     case 0x100C: {
         char nm[64];
@@ -534,6 +535,8 @@ static int self_test(void)
         ok(mtp_find(m, "dcim/CAMERA/ছবি 😀.jpg", &o) == 0 && o.size == 3000000 && o.mtime != 0, "find by a Bangla and emoji name, any case");
         ftruncate(fd, 0); lseek(fd, 0, SEEK_SET);
         ok(mtp_get(m, &o, fd) == 0 && same_data(fd, &f.o[2]) && f.reads == 3, "read a file in pieces");
+        ftruncate(fd, 0); lseek(fd, 0, SEEK_SET);   /* ধাপ ৪১ম */
+        ok(mtp_get_start(m, &o, 1000, fd) == 0 && lseek(fd, 0, SEEK_END) == 1000 && mtp_get_thumb(m, 3, fd) == 0 && lseek(fd, 0, SEEK_END) == 1005 && mtp_get_thumb(m, 4, fd) < 0 && mtp_ok(m), "the start of a file and the small picture");
         ftruncate(fd, 0); lseek(fd, 0, SEEK_SET);
         ok(mtp_find(m, "1:/DCIM/Camera/edge.bin", &o) == 0 && mtp_get(m, &o, fd) == 0 && same_data(fd, &f.o[4]), "a file that ends with the buffer");
         ftruncate(fd, 0); lseek(fd, 0, SEEK_SET);

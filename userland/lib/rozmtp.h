@@ -29,7 +29,7 @@ struct mtp_storage {
     char name[128];
 };
 
-struct mtp_obj {
+struct mtp_obj {                         /* handle শুধু এই সংযোগেই খাটে (mtp_close পর্যন্ত) */
     uint32_t handle, storage, parent;
     int is_dir;
     uint64_t size;
@@ -46,6 +46,8 @@ struct mtp_io {
     void (*shut)(void *ctx);
 };
 
+/* অন্য প্রোগ্রাম ফোন ধরে থাকলে ৩ সেকেন্ড পর্যন্ত চায় (MTP_WANT ফাইল): বসে থাকা Files তখন ছেড়ে দেয় (ধাপ ৪১ম) */
+#define MTP_WANT "/tmp/.rozmtp.want"
 struct mtp *mtp_open(char *err, size_t errlen);
 struct mtp *mtp_open_io(const struct mtp_io *io, char *err, size_t errlen);
 void mtp_close(struct mtp *m);
@@ -61,6 +63,13 @@ int mtp_list(struct mtp *m, uint32_t storage, uint32_t parent, int (*fn)(void *c
 int mtp_find(struct mtp *m, const char *path, struct mtp_obj *out);
 int mtp_get(struct mtp *m, const struct mtp_obj *o, int fd);
 int mtp_put(struct mtp *m, uint32_t storage, uint32_t parent, const char *name, int fd, uint64_t size, time_t mtime);
+
+/* ধাপ ৪১ম: ফাইলের প্রথম n বাইট (EXIF পড়তে), আর ফোনের নিজের বানানো ছোট ছবি (JPEG; সব যন্ত্র দেয় না) */
+int mtp_get_start(struct mtp *m, const struct mtp_obj *o, uint32_t n, int fd);
+int mtp_get_thumb(struct mtp *m, uint32_t handle, int fd);
+int mtp_ok(const struct mtp *m);         /* 0 = সংযোগ নষ্ট: বন্ধ করে আবার খুলুন */
+/* অনেক ফাইল পরপর পাঠাতে: "নাম আছে কিনা" কলকারী নিজে দেখেছে, mtp_put আর গোটা তালিকা পড়ে না */
+void mtp_names_checked(struct mtp *m, int on);
 
 /* কপির অগ্রগতি; fn ০ ছাড়া কিছু দিলে কপি থামে (Ctrl+C, বাতিল বোতাম) */
 void mtp_set_progress(struct mtp *m, int (*fn)(void *ctx, uint64_t done, uint64_t total), void *ctx);
