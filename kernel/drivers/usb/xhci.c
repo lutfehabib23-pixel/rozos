@@ -17,6 +17,8 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "usbnet.h"                       /* ধাপ ৪১ষ */
+#include <rozos/net.h>
 #include <rozos/usb.h>
 #include <rozos/pci.h>
 #include <rozos/driver.h>                        /* ধাপ ৪১ব */
@@ -109,6 +111,7 @@ struct au_stream {
     uint32_t stride;                              /* প্রতি TRB-এর বাফার (২-এর ঘাত ≥ mps) */
     uint8_t *buf;
     uint64_t buf_phys;
+    uint64_t buf_pages;                           /* ধাপ ৪১শ: খুললে ফেরত দিতে */
     volatile int running, want;
     int target, inflight, deq, ioc_every;
     uint32_t ioc_ctr, acc;                        /* acc: OUT-এ ফ্রেম গোনার ভগ্নাংশ */
@@ -131,7 +134,7 @@ struct usb_dev {
     uint8_t cls, sub, proto, iface;
     char product[48];
     int kind;                            /* 1 পেন ড্রাইভ, 2 কিবোর্ড, 3 মাউস, 4 অডিও (ধাপ ৩৩ড), 5 hub (ধাপ ৩৪ক),
-                                            6 Bluetooth, 7 WiFi, 8 গেমপ্যাড (ধাপ ৪০খ), 9 ফোন/ক্যামেরা (ধাপ ৪১ভ) */
+                                            6 Bluetooth, 7 WiFi, 8 গেমপ্যাড (ধাপ ৪০খ), 9 ফোন/ক্যামেরা (ধাপ ৪১ভ), 10 নেটওয়ার্ক (ধাপ ৪১ষ) */
     /* mass storage */
     int bin, bout;                       /* dci */
     uint8_t bin_addr, bout_addr;
@@ -140,8 +143,13 @@ struct usb_dev {
     uint64_t buf_phys;
     struct block_device bdev;
     int registered, mount_tried;
-    int need_scan, need_umount;          /* usbd lock-এর বাইরে করে (deadlock এড়াতে) */
+    int need_scan, need_umount;          /* usbd lock-এর বাইরে করে (deadlock এড়াতে); ৪১শ: umount ২ = ফাইল খোলা, পরে আবার */
+    uint64_t umount_ms;
     char mountpoint[24];
+    /* ধাপ ৪১ল: CD/DVD — od_gone: ডিস্ক নেই, mount আর নাম সরানো বাকি (২ = ফাইল খোলা); od_blank: ফাঁকা ডিস্ক */
+    int optical, od_blank;
+    volatile int od_gone;
+    uint64_t od_ms;
     /* ধাপ ২৪ঘ: গতি মাপা (kmon usbstat) */
     uint64_t st_cmds, st_rd, st_wr, st_bytes, st_ns, st_max_ns, st_lock_ns, st_lock_max_ns;
     uint64_t st_timeouts, st_stalls, st_errors, st_last_ms;
@@ -184,6 +192,7 @@ struct usb_dev {
     int hub_nports, hub_tt, hub_pwr_ms;
     struct usb_dev *child[16];                /* child[পোর্ট] */
     uint8_t child_failed[16];
+    int ctl_busy;                             /* ধাপ ৪১শ: EP0-তে কাজ চলছে (hub_ask যেন তার মাঝে না ঢোকে) */
     /* ধাপ ৩৫ক: Bluetooth (HCI over USB, class E0/01/01) — kind 6 */
     int bt_ev, bt_in, bt_out;                 /* dci: ঘটনা (interrupt IN), ACL in/out (bulk) */
     uint8_t bt_ev_addr, bt_in_addr, bt_out_addr;
@@ -201,6 +210,17 @@ struct usb_dev {
     int bt_an;
     int mtp_in, mtp_out;                      /* ধাপ ৪১ভ: ফোন (MTP) — kind 9, bulk-এর dci */
     uint8_t mtp_in_addr, mtp_out_addr;
+    /* ধাপ ৪১ষ: USB নেটওয়ার্ক — kind 10 (un_*) */
+    struct usbnet_cfg un;
+    int un_in, un_out, un_int;                /* dci */
+    uint8_t un_in_addr, un_out_addr, un_mac[6];
+    uint64_t un_mem, un_pages, un_buf_phys;   /* un_mem: ফেরত দেওয়ার ঠিকানা; un_buf: সাজানো শুরু (RX, TX, int) */
+    uint8_t *un_buf, *un_msg;
+    int un_on, un_busy, un_link, un_told;
+    int un_rxn, un_rxi, un_rxq, un_txi, un_txq;   /* বাফার কয়টা; সবচেয়ে পুরোনো; কয়টা অপেক্ষায়; পরের TX ঘর; কয়টা যাচ্ছে */
+    volatile int un_rxerr, un_txerr;
+    uint32_t un_errs, un_bad;
+    uint64_t un_errms;
 };
 
 struct xhci {
@@ -323,6 +343,7 @@ static void ring_doorbell(struct xhci *hc, int slot, int target)
 
 /* ---------- ঘটনা ---------- */
 static void au_event(struct usb_dev *d, struct au_stream *st, uint64_t trb, uint32_t cc, uint32_t residual);   /* ধাপ ৩৩ড */
+static void un_event(struct usb_dev *d, int dci, uint32_t cc, uint32_t residual);   /* ধাপ ৪১ষ */
 static void handle_events(struct xhci *hc)
 {
     int any = 0;
@@ -343,6 +364,8 @@ static void handle_events(struct xhci *hc)
                 /* ধাপ ৩৩ড/৩৪ঘ: isochronous — মাইক বা স্পিকারের stream */
                 au_event(d, (int)dci == d->aus[0].dci ? &d->aus[0] : &d->aus[1],
                          (uint64_t)e->d0 | ((uint64_t)e->d1 << 32), e->d2 >> 24, e->d2 & 0xFFFFFF);
+            } else if (d && d->kind == 10 && dci > 1) {  /* ধাপ ৪১ষ */
+                un_event(d, (int)dci, e->d2 >> 24, e->d2 & 0xFFFFFF);
             } else if (d) {
                 struct usb_ep *ep = dci == 1 ? &d->ep0 : &d->ep[dci];
                 ep->cc = e->d2 >> 24;
@@ -410,7 +433,8 @@ static void hc_idle(struct xhci *hc)
 /* ধাপ ৩৮ঠ: ডিভাইসটা কি খুলে ফেলা হয়েছে? root port-এ আর সংযোগ নেই → সাথে সাথে gone।
  * আগে usbd-র পোর্ট দেখা (lock লাগে) পর্যন্ত অপেক্ষা হতো — কিন্তু lock তখন অপেক্ষাকারীর হাতেই,
  * তাই খোলা পেন ড্রাইভের প্রতিটা কমান্ড পুরো সময় (৫-১০ s, কয়েকবার) বসে থাকত, controller-এর
- * মাউস/কিবোর্ড/ডিস্ক সব থেমে। (hub-এর পেছনের ডিভাইস: hub খুললে ধরা পড়ে, নইলে সময়সীমা।) */
+ * মাউস/কিবোর্ড/ডিস্ক সব থেমে। hub-এর পেছনের ডিভাইস: এখানে শুধু root port আর মাঝের hub-গুলো;
+ * সেই hub-এর নিজের পোর্টে কী হলো তা hub_ask (ধাপ ৪১শ)। */
 static int dev_unplugged(struct usb_dev *d)
 {
     uint32_t v;
@@ -422,8 +446,37 @@ static int dev_unplugged(struct usb_dev *d)
         d->gone = 1;
         return 1;
     }
+    {                                            /* ধাপ ৪১শ: মাঝের কোনো hub খোলা = এটাও */
+        struct usb_dev *h;
+        for (h = d->parent; h; h = h->parent)
+            if (h->gone) { d->gone = 1; return 1; }
+    }
     return 0;
 }
+
+/* ধাপ ৪১শ: d কোনো hub-এর পেছনে — hub-কে জিজ্ঞেস করা (GET_STATUS) পোর্টে d এখনো আছে কিনা। hc->lock ধরা।
+ * আগে hub থেকে পেন ড্রাইভ কাজের মাঝে খুললে প্রতিটা কমান্ড পুরো সময়সীমা বসে থাকত (মোট ~২৭ s), কারণ
+ * hub-এর পোর্ট দেখে usbd, আর তার যে lock লাগে সেটা এই অপেক্ষাকারীর হাতে। বদলের চিহ্ন (C_PORT_CONNECTION)
+ * এখানে মোছা হয় না — hub_scan সেটা দেখে সরায়। hub-এর EP0 ব্যস্ত (বাইরের ডাক তার উত্তরের অপেক্ষায়) হলে
+ * নয়। ফেরত ১ = খোলা (gone), ০ = আছে বা এখন জানা গেল না, <০ = hub উত্তর দেয়নি */
+static int control(struct usb_dev *d, uint8_t rt, uint8_t req, uint16_t val, uint16_t idx, uint16_t len, void *data);
+static int hub_ask(struct usb_dev *d)
+{
+    struct usb_dev *h = d->parent;
+    uint8_t st[4];
+    int r;
+    if (dev_unplugged(d)) return 1;
+    if (!h || !h->used || h->ctl_busy) return 0;
+    r = control(h, 0xA3, 0, 0, (uint16_t)d->hub_port, 4, st);
+    if (dev_unplugged(d)) return 1;              /* hub নিজেই নেই */
+    if (r < 0) return -EIO;
+    if (!(st[0] & 0x01) || (st[2] & 0x01)) {     /* সংযোগ নেই, বা খুলে আবার লাগানো */
+        d->gone = 1;
+        return 1;
+    }
+    return 0;
+}
+#define HUB_ASK_MS 200                           /* এর চেয়ে লম্বা অপেক্ষায়, এতক্ষণ পরপর */
 
 /* ধাপ ৩৮ঠ: অপেক্ষা (ms), ৮ ms পরপর কিবোর্ড/মাউস — hc->lock হাতে থাকা অবস্থায় ডাকতে হয় */
 static void hid_sleep(struct xhci *hc, uint64_t ms)
@@ -441,7 +494,7 @@ static void hid_sleep(struct xhci *hc, uint64_t ms)
 
 static int wait_ep(struct xhci *hc, struct usb_dev *d, struct usb_ep *ep, uint64_t ms)
 {
-    uint64_t end = timer_uptime_ms() + ms;
+    uint64_t end = timer_uptime_ms() + ms, ask = end - ms + HUB_ASK_MS;
     while (!ep->done) {
         uint64_t now, seen = usb_wq;             /* ধাপ ২০ঙ-২ */
         handle_events(hc);
@@ -449,6 +502,12 @@ static int wait_ep(struct xhci *hc, struct usb_dev *d, struct usb_ep *ep, uint64
         if (dev_unplugged(d)) return -ENODEV;    /* ধাপ ৩৮ঠ */
         now = timer_uptime_ms();
         if (now > end) return -ETIMEDOUT;
+        if (d && d->parent && now >= ask) {      /* ধাপ ৪১শ */
+            int a = hub_ask(d);
+            if (ep->done) break;
+            if (a > 0) return -ENODEV;
+            ask = a < 0 ? end + 1 : timer_uptime_ms() + HUB_ASK_MS;   /* hub চুপ: এই অপেক্ষায় আর নয় */
+        }
         if ((msc_busy_hc == hc || enum_busy_hc == hc) && !hid_in_wait && now - hid_wait_ms >= 8) {
             hid_wait_ms = now;
             hid_in_wait = 1;
@@ -477,6 +536,7 @@ static int control(struct usb_dev *d, uint8_t rt, uint8_t req, uint16_t val, uin
     uint32_t trt = len ? (in ? 3u : 2u) : 0u;
     if (len > 2048) return -EINVAL;
     if (len && !in && data) memcpy(d->ctl, data, len);
+    d->ctl_busy++;                               /* ধাপ ৪১শ */
     d->ep0.done = 0;
     ring_push(&d->ep0.ring, (uint32_t)rt | ((uint32_t)req << 8) | ((uint32_t)val << 16),
               (uint32_t)idx | ((uint32_t)len << 16), 8, (TRB_SETUP << 10) | (1u << 6) | (trt << 16));
@@ -485,7 +545,10 @@ static int control(struct usb_dev *d, uint8_t rt, uint8_t req, uint16_t val, uin
     ring_push(&d->ep0.ring, 0, 0, 0, (TRB_STATUS << 10) | (1u << 5) | ((len && in) ? 0 : (1u << 16)));
     ring_doorbell(hc, d->slot, 1);
     cc = wait_ep(hc, d, &d->ep0, 2000);
-    if (cc == CC_STALL) {                        /* ধাপ ৩৩ড: অচেনা অনুরোধে STALL — EP0 আবার চালু (Reset EP + dequeue) */
+    d->ctl_busy--;
+    /* ধাপ ৩৩ড: অচেনা অনুরোধে STALL — EP0 আবার চালু (Reset EP + dequeue)। ধাপ ৪১শ: babble (৩) আর transaction
+     * error-এও (৪) endpoint থামে (xHCI 4.8.3) — আগে তারপর hub-এর প্রতিটা প্রশ্ন ২ s করে বসে থাকত */
+    if (cc == CC_STALL || cc == 3 || cc == 4) {
         command(hc, 0, 0, 0, (TRB_RESET_EP << 10) | ((uint32_t)d->slot << 24) | (1u << 16), NULL);
         command(hc, (uint32_t)((d->ep0.ring.phys + d->ep0.ring.enq * 16) | d->ep0.ring.cycle),
                 (uint32_t)((d->ep0.ring.phys + d->ep0.ring.enq * 16) >> 32), 0,
@@ -902,6 +965,13 @@ static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, ui
                         (unsigned)((cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5]),
                         key < 0 ? 0xF : key, sd[12], sd[13], attempt < 3 ? " - trying again" : "");
             }
+            if (d->optical && ((key == 6 && sd[12] == 0x28) || ((key == 2 || key == 6) && sd[12] == 0x3A))) {   /* ধাপ ৪১ল: ডিস্ক বদলেছে বা নেই */
+                d->bdev.offline = 1;
+                if (!d->od_gone) d->od_gone = 1;
+                usb_watch.start_ms = 0;
+                return -EIO;
+            }
+            if (d->optical && key == 3 && attempt >= 1) break;   /* ধাপ ৪১ল: আঁচড়ের দাগ — ড্রাইভ নিজেই অনেকবার চেষ্টা করেছে */
             if (key == 5) { usb_watch.start_ms = 0; return -EINVAL; }
             if (key == 7) { usb_watch.start_ms = 0; return -EROFS; }
             if (key == 2) hid_sleep(d->hc, 200);            /* ৩৮ঠ: অপেক্ষাতেও মাউস/কিবোর্ড */
@@ -909,6 +979,7 @@ static int msc_cmd(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, ui
             continue;
         }
         /* transport-এর গোলমাল বা সময় পেরোনো */
+        if (hub_ask(d) > 0) { usb_watch.start_ms = 0; return -ENODEV; }   /* ধাপ ৪১শ: খুলে নেওয়া — reset-এর চেষ্টা বৃথা */
         if (reported < 8) {
             reported++;
             kprintf("[usb] /dev/%s: %s (%d) - resetting the drive\n", d->bdev.name,
@@ -938,6 +1009,7 @@ static uint8_t *msc_data(struct usb_dev *d) { return d->buf + VMM_PAGE_SIZE; }
 static void hid_service(struct usb_dev *d);
 static void bt_service(struct usb_dev *d);
 static void wl_service(struct usb_dev *d);            /* ধাপ ৩৬ক */
+static void un_service(struct usb_dev *d);            /* ধাপ ৪১ষ */
 static void wl_stat_dump(void);
 static void bta_init_dev(void);                  /* ধাপ ৩৫গ: /dev/btaudio */
 static void bta_stat_dump(void);           /* ধাপ ৩৫ক */
@@ -960,6 +1032,7 @@ static void hid_service_hc(struct xhci *hc)
         if (!d->used || d->gone || d->hc != hc) continue;
         if (d->kind == 6) { bt_service(d); continue; }            /* ধাপ ৩৫ক */
         if (d->kind == 7) { wl_service(d); continue; }            /* ধাপ ৩৬ক */
+        if (d->kind == 10) { un_service(d); continue; }           /* ধাপ ৪১ষ */
         if ((d->kind < 2 || d->kind > 3) && d->kind != 8) continue;   /* ৪০খ: গেমপ্যাডও */
         hid_service(d);
         any = 1;
@@ -1033,6 +1106,7 @@ static int msc_flush(struct block_device *dev)
     memset(cdb, 0, sizeof(cdb));
     cdb[0] = 0x35;                               /* SYNCHRONIZE CACHE(10) */
     kmutex_lock(&d->hc->lock);
+    if (d->gone) { kmutex_unlock(&d->hc->lock); return -ENODEV; }   /* ধাপ ৪১শ: অপেক্ষার মাঝে খোলা — ring আর নেই */
     bot(d, cdb, 10, 0, 0);                       /* না পারলেও সমস্যা নয় (অনেক পেন ড্রাইভ জানে না) */
     kmutex_unlock(&d->hc->lock);
     return 0;
@@ -1040,10 +1114,173 @@ static int msc_flush(struct block_device *dev)
 
 static const struct block_ops msc_ops = { msc_read, msc_write, msc_flush, NULL };   /* ৩৭প: প্যানিকে USB-তে লেখা নয় */
 
+/* ================= ধাপ ৪১ল: CD/DVD ড্রাইভ =================
+ * ড্রাইভ নিজে (INQUIRY ধরন ৫) সবসময় চেনা থাকে, কিন্তু /dev/cda হয় শুধু ভেতরে ডিস্ক থাকলে। usbd ২ সেকেন্ড পরপর
+ * TEST UNIT READY দেয়:
+ *   তৈরি            → মাপ (READ CAPACITY) আর শেষ session (READ TOC) জেনে /dev/cda, তারপর /mnt/cd-তে mount
+ *   ডিস্ক নেই (3A), বা বদলেছে (UNIT ATTENTION 28) → /dev/cda offline, umount, নাম ছাড়া; তারপর নতুন ডিস্কের পালা
+ *   ঘুরতে শুরু করছে (04) → আধা সেকেন্ড পরে আবার
+ * ফাইল খোলা থাকলে umount হয় না: পড়া -EIO/-ENODEV, আর বন্ধ হওয়া পর্যন্ত প্রতি দেখায় আবার চেষ্টা। সব শুধু পড়া। */
+#define OD_POLL_MS 2000
+
+static int od_write(struct block_device *dev, uint64_t lba, uint32_t count, const void *buf)
+{
+    (void)dev; (void)lba; (void)count; (void)buf;
+    return -EROFS;
+}
+static int od_flush(struct block_device *dev) { (void)dev; return 0; }
+static const struct block_ops od_ops = { msc_read, od_write, od_flush, NULL };
+
+/* hc->lock ধরা। একটা ডেটাহীন কমান্ড; ০ = ঠিক, ১ = না (s = sense key, ASC, ASCQ), <০ = সাড়া নেই */
+static int od_cmd(struct usb_dev *d, const uint8_t *cdb, uint8_t s[3])
+{
+    int r = msc_once(d, cdb, 6, 0, 0, d->buf_phys + VMM_PAGE_SIZE);
+    s[0] = s[1] = s[2] = 0;
+    if (r == 1) {
+        const uint8_t sc[6] = { 0x03, 0, 0, 0, 18, 0 };
+        uint8_t *sd = d->buf + 1024;
+        if (d->uas) sd = d->uas_sense;
+        else {
+            memset(sd, 0, 18);
+            if (bot_once(d, sc, 6, 1, 18, d->buf_phys + 1024) != 0) return -EIO;
+        }
+        s[0] = sd[2] & 0x0F; s[1] = sd[12]; s[2] = sd[13];
+    } else if (r < 0 && r != -ENODEV) {
+        msc_reset_recovery(d);
+    }
+    return r;
+}
+
+/* hc->lock ধরা, ডিস্ক তৈরি: মাপ জেনে /dev/cda */
+static void od_register(struct usb_dev *d)
+{
+    uint8_t cdb[10], *r = msc_data(d);
+    char model[sizeof(d->bdev.model)];
+    uint32_t last, bs, session = 0;
+    memset(cdb, 0, sizeof(cdb));
+    cdb[0] = 0x25;                               /* READ CAPACITY(10) */
+    if (bot(d, cdb, 10, 1, 8) < 0) last = bs = 0;
+    else {
+        last = ((uint32_t)r[0] << 24) | ((uint32_t)r[1] << 16) | ((uint32_t)r[2] << 8) | r[3];
+        bs = ((uint32_t)r[4] << 24) | ((uint32_t)r[5] << 16) | ((uint32_t)r[6] << 8) | r[7];
+    }
+    if (last == 0 || last == 0xFFFFFFFFu || (bs != 0 && (bs < 2048 || bs > 2352))) {
+        d->od_blank = 1;                         /* ডিস্ক না বদলানো পর্যন্ত আর নয় */
+        kprintf("[usb] %s: the disc is empty or cannot be read\n", d->bdev.model);
+        return;
+    }
+    memset(cdb, 0, sizeof(cdb));
+    cdb[0] = 0x43; cdb[2] = 1; cdb[8] = 12;      /* READ TOC, format 1: শেষ session-এর প্রথম track */
+    memset(r, 0, 12);
+    if (bot(d, cdb, 10, 1, 12) == 0 && r[3] > r[2] && (r[5] & 4))
+        session = ((uint32_t)r[8] << 24) | ((uint32_t)r[9] << 16) | ((uint32_t)r[10] << 8) | r[11];
+    if (session >= last) session = 0;
+    memcpy(model, d->bdev.model, sizeof(model));
+    memset(&d->bdev, 0, sizeof(d->bdev));
+    memcpy(d->bdev.model, model, sizeof(model));
+    d->bdev.sector_size = 2048;
+    d->bdev.sector_count = (uint64_t)last + 1;
+    d->bdev.ops = &od_ops;
+    d->bdev.driver_data = d;
+    d->bdev.removable = 1;
+    d->bdev.read_only = 1;
+    d->bdev.optical = 1;
+    d->bdev.session_lba = session;
+    d->mountpoint[0] = '\0';
+    d->mount_tried = 0;
+    if (block_register(&d->bdev, "cd") < 0) { d->od_blank = 1; return; }
+    d->registered = 1;
+    kprintf("[usb] /dev/%s: disc in %s, %llu MiB\n", d->bdev.name, d->bdev.model,
+            (unsigned long long)(d->bdev.sector_count / 512));
+}
+
+/* lock ছাড়া (usbd): বের করা ডিস্কের mount আর নাম সরানো; ফাইল খোলা থাকলে পরের বার */
+static void od_drop(struct usb_dev *d)
+{
+    size_t k;
+    int mounted = 0;
+    devfs_unregister(d->bdev.name);
+    for (k = 0; d->mountpoint[0] && k < vfs_mount_count(); k++) {
+        const struct mount *m = vfs_mount_at(k);
+        if (m && m->active && !strcmp(m->path, d->mountpoint) && !strcmp(m->source, d->bdev.name)) mounted = 1;
+    }
+    if (mounted && vfs_umount(d->mountpoint) < 0) {
+        if (d->od_gone == 1) kprintf("[usb] /dev/%s: the disc was taken out while files on %s were open\n", d->bdev.name, d->mountpoint);
+        d->od_gone = 2;                          /* একবারই বলা */
+        return;
+    }
+    if (block_release(&d->bdev) != 0) return;
+    kprintf("[usb] /dev/%s: disc removed\n", d->bdev.name);
+    d->mountpoint[0] = '\0';
+    d->registered = 0;
+    d->od_gone = 0;
+}
+
+static void od_poll(struct usb_dev *d)
+{
+    static const uint8_t tur[6];
+    struct xhci *hc = d->hc;
+    uint64_t now = timer_uptime_ms();
+    uint8_t s[3];
+    int r, i;
+    if (!d->od_gone && now - d->od_ms < OD_POLL_MS) return;
+    if (d->od_gone) {
+        if (d->od_gone == 2 && now - d->od_ms < OD_POLL_MS) return;
+        d->od_ms = now;
+        od_drop(d);
+        if (d->od_gone) return;
+    }
+    if (!kmutex_trylock(&hc->lock)) return;      /* ডিস্ক পড়া চলছে: তাহলে আছেই */
+    d->od_ms = now;
+    if (d->gone) { kmutex_unlock(&hc->lock); return; }
+    msc_busy_hc = hc;                            /* অপেক্ষাতেও মাউস/কিবোর্ড (scsi_rw-র মতো) */
+    r = od_cmd(d, tur, s);
+    for (i = 0; i < 4 && r == 1 && s[0] == 6; i++) {   /* UNIT ATTENTION: প্রতিটা একবার করে আসে (কয়েকটা জমে থাকতে পারে), তারপর আসল অবস্থা */
+        if (s[1] == 0x28 || s[1] == 0x3A) {
+            d->od_blank = 0;
+            if (d->registered) d->od_gone = 1;
+        }
+        r = od_cmd(d, tur, s);
+    }
+    if (r == 1 && s[0] == 2 && s[1] == 0x3A) {   /* ডিস্ক নেই */
+        d->od_blank = 0;
+        if (d->registered) d->od_gone = 1;
+    } else if (r == 1 && s[0] == 2 && s[1] == 0x04) {
+        d->od_ms = now - OD_POLL_MS + 500;
+    } else if (r == 0 && !d->registered && !d->od_blank) {
+        od_register(d);
+    }
+    if (d->od_gone) d->bdev.offline = 1;
+    msc_busy_hc = NULL;
+    kmutex_unlock_yield(&hc->lock);
+}
+
+/* rozos_diskctl EJECT (আগেই umount করা): দরজা খোলা। বাকিটা usbd পরের দেখায় করে */
+int usb_optical_eject(struct block_device *dev)
+{
+    static const uint8_t allow[6] = { 0x1E, 0, 0, 0, 0, 0 }, eject[6] = { 0x1B, 0, 0, 0, 2, 0 };
+    struct usb_dev *d;
+    uint8_t s[3];
+    int r, i;
+    if (!dev || !dev->optical || !dev->driver_data) return -EINVAL;
+    d = (struct usb_dev *)dev->driver_data;
+    kmutex_lock(&d->hc->lock);
+    if (d->gone) { kmutex_unlock(&d->hc->lock); return -ENODEV; }
+    msc_busy_hc = d->hc;
+    od_cmd(d, allow, s);                         /* না মানলেও চলে */
+    r = od_cmd(d, eject, s);
+    for (i = 0; i < 3 && r == 1 && s[0] == 6; i++) r = od_cmd(d, eject, s);
+    if (r == 0) d->od_ms = 0;
+    else d->mount_tried = 0;                     /* খোলেনি: আবার mount হোক */
+    msc_busy_hc = NULL;
+    kmutex_unlock_yield(&d->hc->lock);
+    return r == 0 ? 0 : r == -ENODEV ? -ENODEV : -EIO;
+}
+
 static int msc_setup(struct usb_dev *d)
 {
     uint8_t cdb[16], *r;
-    int i, ok = 0;
+    int i, ok = 0, type = 0;
     uint32_t last, bs;
     d->buf_phys = dma(d->hc, MSC_PAGES + 1);
     if (!d->buf_phys) return -ENOMEM;
@@ -1054,11 +1291,18 @@ static int msc_setup(struct usb_dev *d)
     if (bot(d, cdb, 6, 1, 36) == 0) {
         char v[9], p[17];
         int k;
+        type = r[0] & 0x1F;                      /* ধাপ ৪১ল */
         memcpy(v, r + 8, 8); v[8] = '\0';
         memcpy(p, r + 16, 16); p[16] = '\0';
         for (k = 7; k >= 0 && v[k] == ' '; k--) v[k] = '\0';
         for (k = 15; k >= 0 && p[k] == ' '; k--) p[k] = '\0';
         ksnprintf(d->bdev.model, sizeof(d->bdev.model), "%s %s", v, p);
+    }
+    if (type == 5) {                             /* ধাপ ৪১ল: CD/DVD — ডিস্ক না থাকলেও ড্রাইভ আছে; বাকিটা od_poll */
+        if (!d->bdev.model[0]) strcpy(d->bdev.model, "CD/DVD drive");
+        d->optical = 1;
+        kprintf("[usb] CD/DVD drive: %s\n", d->bdev.model);
+        return 0;
     }
     for (i = 0; i < 20 && !ok; i++) {            /* TEST UNIT READY — কার্ড/ড্রাইভ জেগে উঠতে সময় নেয় */
         if (d->gone) return -ENODEV;             /* ধাপ ৩৮ঠ: চেনানোর মাঝে খুলে ফেলা */
@@ -1115,14 +1359,18 @@ static void msc_automount(struct usb_dev *d)
             if (busy) continue;
         }
         fs = fs_driver_for(b);                   /* ধাপ ২৪গ: ext2, FAT, exFAT, NTFS (শুধু পড়া) */
+        if (!fs && b->optical && !b->offline) kprintf("[usb] /dev/%s: no files that rozOS can read on this disc (%s)\n", b->name,
+                                                      !strcmp(fs_probe_name(b), "udf") ? "UDF - not supported yet" : "music, or another format");
         if (!fs) continue;
         for (n = 1; n < 10; n++) {
             char mp[24];
-            if (n == 1) strcpy(mp, "/mnt/usb"); else ksnprintf(mp, sizeof(mp), "/mnt/usb%d", n);
+            const char *stem = b->optical ? "/mnt/cd" : "/mnt/usb";      /* ধাপ ৪১ল */
+            if (n == 1) strcpy(mp, stem); else ksnprintf(mp, sizeof(mp), "%s%d", stem, n);
             vfs_mkdir_p(mp);
             if (vfs_mount(mp, fs, b->name) == 0) {
                 strcpy(d->mountpoint, mp);
-                kprintf("[usb] /dev/%s (%s) mounted on %s - run `umount %s` before pulling it out\n",
+                if (b->optical) kprintf("[usb] /dev/%s (%s) mounted on %s\n", b->name, fs, mp);   /* ধাপ ৪১ল */
+                else kprintf("[usb] /dev/%s (%s) mounted on %s - run `umount %s` before pulling it out\n",
                         b->name, fs, mp, mp);
                 return;
             }
@@ -1846,6 +2094,235 @@ static void mtp_detach(struct usb_dev *d)
     kprintf("[usb] phone \"%s\" removed\n", d->product[0] ? d->product : "?");
 }
 
+/* ================= ধাপ ৪১ষ: USB নেটওয়ার্ক — ফোনের "USB tethering" (RNDIS), CDC ECM =================
+ * usb0 (net/wltap.c) ↔ দুটো bulk pipe। চেনা আর বার্তার হিসাব usbnet.h-এ।
+ * RX: UN_RXBUF মাপের কয়েকটা transfer একসাথে অপেক্ষায় (প্রতিটা এক TRB); ঘটনা এলে handle_events-ই ফ্রেম
+ * lwIP-এর সারিতে দেয় আর বাফারটা আবার সারিতে বসায় — তাই ডিস্কের কাজ চললেও নেট চলে। একটা endpoint-এর
+ * transfer ক্রমেই শেষ হয়, তাই সবচেয়ে পুরোনোটাই শেষ হয়েছে ধরা যায়।
+ * TX: usb_net_kick usbd-কে জাগায় → un_service → un_pump: প্রতি ফ্রেম এক transfer, একসাথে UN_TXN-টা পর্যন্ত।
+ * মাপ packet-এর গুণিতক হলে এক বাইট বাড়তি (শূন্য packet-এর বদলে, Linux-এর মতো)।
+ * একবারে একটাই যন্ত্র। হাতে hc->lock (সব un_*); lwIP-এর দিকে শুধু spinlock-এর সারি। */
+#define UN_RXBUF 16384u                          /* কিছু ফোন কয়েকটা packet জুড়ে পাঠায়, এর কমে নেয় না */
+#define UN_TXBUF 2048u
+#define UN_TXN   16
+static struct usb_dev *volatile un_dev;
+
+void usb_net_kick(void) { sched_wq_wake(&usb_wq); }
+
+static void un_queue_rx(struct usb_dev *d)
+{
+    while (d->un_rxq < d->un_rxn && !d->un_rxerr) {
+        transfer(d, d->un_in, d->un_buf_phys + (uint64_t)((d->un_rxi + d->un_rxq) % d->un_rxn) * UN_RXBUF, UN_RXBUF, 0);
+        d->un_rxq++;
+    }
+}
+
+static void un_pump(struct usb_dev *d)
+{
+    uint32_t hdr = d->un.proto == UN_RNDIS ? RNDIS_HDR : 0, mps = (uint32_t)d->ep[d->un_out].mps;
+    while (d->un_txq < UN_TXN && !d->un_txerr) {
+        uint32_t at = (uint32_t)d->un_rxn * UN_RXBUF + (uint32_t)d->un_txi * UN_TXBUF, n;
+        uint8_t *b = d->un_buf + at;
+        n = usbtap_tx(b + hdr, UN_FRAME + 4);
+        if (!n) break;
+        if (hdr) rndis_put_header(b, n);
+        n += hdr;
+        if (mps && n % mps == 0) {
+            b[n++] = 0;
+            if (hdr) un_put32(b + 4, n);         /* বার্তার মাপেও ধরা: নইলে QEMU ওই বাইটকে পরের বার্তার শুরু ভাবে */
+        }
+        transfer(d, d->un_out, d->un_buf_phys + at, n, 0);
+        d->un_txi = (d->un_txi + 1) % UN_TXN;
+        d->un_txq++;
+    }
+}
+
+/* handle_events থেকে: un_in, un_out বা un_int-এর একটা transfer শেষ। এখানে কোনো অপেক্ষা নয় */
+static void un_event(struct usb_dev *d, int dci, uint32_t cc, uint32_t residual)
+{
+    int ok = cc == CC_SUCCESS || cc == CC_SHORT;
+    if (!d->un_on) return;
+    if (dci == d->un_in) {
+        const uint8_t *b = d->un_buf + (size_t)d->un_rxi * UN_RXBUF, *fr;
+        uint32_t len = residual <= UN_RXBUF ? UN_RXBUF - residual : 0, off = 0;
+        int n;
+        if (!ok) { d->un_rxerr = 1; return; }
+        if (d->un_rxq) d->un_rxq--;
+        d->un_rxi = (d->un_rxi + 1) % d->un_rxn;
+        if (d->un.proto == UN_ECM) {
+            if (len) usbtap_rx(b, len);
+        } else {
+            while ((n = rndis_next(b, len, &off, &fr)) > 0) usbtap_rx(fr, (uint32_t)n);
+            if (n < 0) d->un_bad++;
+        }
+        if (len) usbtap_rx_done();
+        un_queue_rx(d);
+    } else if (dci == d->un_out) {
+        if (!ok) { d->un_txerr = 1; return; }
+        if (d->un_txq) d->un_txq--;
+        un_pump(d);
+    } else if (dci == d->un_int) {               /* ECM: NETWORK_CONNECTION — তার লাগানো/খোলা */
+        const uint8_t *b = d->un_buf + (size_t)d->un_rxn * UN_RXBUF + UN_TXN * UN_TXBUF;
+        if (!ok) return;                         /* আর নয়: শেষ জানা অবস্থাই থাকে */
+        if (residual <= 8 && b[1] == 0) d->un_link = b[2] & 1;
+        transfer(d, d->un_int, d->un_buf_phys + (uint64_t)d->un_rxn * UN_RXBUF + UN_TXN * UN_TXBUF, 16, 0);
+    }
+}
+
+/* usbd (আর ডিস্কের অপেক্ষার ফাঁক) থেকে: পাঠানো, link জানানো, আটকে যাওয়া endpoint আবার চালু */
+static void un_service(struct usb_dev *d)
+{
+    uint64_t now = timer_uptime_ms();
+    if (!d->un_on || d->un_busy) return;         /* un_busy: নিচের clear_halt-এর অপেক্ষার ভেতর থেকে আবার নয় */
+    if (d->un_told != d->un_link && usbtap_ready()) {
+        d->un_told = d->un_link;
+        usbtap_link(d->un_link ? d->un_mac : NULL);
+    }
+    if ((d->un_rxerr || d->un_txerr) && now - d->un_errms >= 200 && !dev_unplugged(d)) {
+        d->un_errms = now;
+        d->un_errs++;
+        d->un_busy = 1;
+        if (d->un_rxerr) {
+            clear_halt(d, d->un_in, d->un_in_addr);
+            d->un_rxq = d->un_rxi = d->un_rxerr = 0;
+        }
+        if (d->un_txerr) {
+            clear_halt(d, d->un_out, d->un_out_addr);
+            d->un_txq = d->un_txi = d->un_txerr = 0;
+        }
+        d->un_busy = 0;
+        if (d->gone) return;
+        un_queue_rx(d);
+    }
+    un_pump(d);
+}
+
+/* একটা RNDIS বার্তা (d->un_msg-এ, n বাইট) পাঠিয়ে উত্তর একই জায়গায়; ফেরত ০ বা -ERRNO */
+#define UN_REPLY 1025                            /* নিয়মে উত্তরের জায়গা অন্তত এতটা চাওয়া */
+static int rndis_ask(struct usb_dev *d, int n)
+{
+    uint32_t want = un_get32(d->un_msg) | RNDIS_DONE, id = un_get32(d->un_msg + 8);
+    int i, r = control(d, 0x21, 0, 0, d->un.cif, (uint16_t)n, d->un_msg);
+    if (r < 0) return r;
+    for (i = 0; i < 12; i++) {
+        hid_sleep(d->hc, i ? 40 : 5);
+        if (d->gone) return -ENODEV;
+        memset(d->ctl, 0, UN_REPLY);             /* ছোট উত্তরের পরে আগের লেখা না থাকে */
+        if (control(d, 0xA1, 1, 0, d->un.cif, UN_REPLY, d->un_msg) < 0) continue;   /* এখনো তৈরি নয় (STALL) */
+        if (un_get32(d->un_msg) == want && un_get32(d->un_msg + 8) == id) return un_get32(d->un_msg + 12) ? -EIO : 0;
+        if (un_get32(d->un_msg) == RNDIS_KEEPALIVE) {
+            un_put32(d->un_msg, RNDIS_KEEPALIVE | RNDIS_DONE);
+            un_put32(d->un_msg + 4, 16);
+            un_put32(d->un_msg + 12, 0);
+            control(d, 0x21, 0, 0, d->un.cif, 16, d->un_msg);
+        }
+    }
+    return -ETIMEDOUT;
+}
+
+static int hexval(int c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+static int un_setup(struct usb_dev *d)
+{
+    int r, i;
+    if (d->un.proto == UN_RNDIS) {
+        uint8_t f[4];
+        r = rndis_ask(d, rndis_init_msg(d->un_msg, 1, UN_RXBUF));
+        if (r < 0) return r;
+        if (un_get32(d->un_msg + 36) < UN_FRAME + RNDIS_HDR) return -EINVAL;   /* পুরো ফ্রেম নেয় না */
+        if (rndis_ask(d, rndis_oid_msg(d->un_msg, RNDIS_QUERY, 2, OID_PERM_MAC, NULL, 6)) == 0 &&
+            (i = rndis_query_value(d->un_msg, UN_REPLY, 6)) > 0) memcpy(d->un_mac, d->un_msg + i, 6);
+        un_put32(f, RNDIS_FILTER);
+        r = rndis_ask(d, rndis_oid_msg(d->un_msg, RNDIS_SET, 3, OID_PACKET_FILTER, f, 4));
+        if (r < 0) return r;
+    } else {
+        uint8_t s[64];
+        if (d->un.mac_str && get_desc(d, 3, d->un.mac_str, 0x0409, s, 2) == 0 && s[0] >= 26 && s[0] <= 64 &&
+            get_desc(d, 3, d->un.mac_str, 0x0409, s, s[0]) == 0) {
+            for (i = 0; i < 12; i++) {
+                int v = hexval(s[2 + i * 2]);
+                if (v < 0) { memset(d->un_mac, 0, 6); break; }
+                d->un_mac[i / 2] = (uint8_t)(d->un_mac[i / 2] << 4 | v);
+            }
+        }
+        if (d->un.dalt && control(d, 0x01, 11, d->un.dalt, d->un.dif, 0, NULL) < 0) return -EIO;   /* SET_INTERFACE */
+        control(d, 0x21, 0x43, 0x0E, d->un.cif, 0, NULL);   /* packet filter: নিজের, broadcast, multicast (না মানলেও চলে) */
+    }
+    if ((d->un_mac[0] & 1) || !(d->un_mac[0] | d->un_mac[1] | d->un_mac[2] | d->un_mac[3] | d->un_mac[4] | d->un_mac[5])) {
+        uint64_t t = timer_uptime_ns();          /* ভুল বা নেই: নিজের বানানো (locally administered) */
+        d->un_mac[0] = 0x02; d->un_mac[1] = 0x52;
+        for (i = 2; i < 6; i++) d->un_mac[i] = (uint8_t)(t >> (8 * (i - 2) + 4));
+    }
+    return 0;
+}
+
+static void un_attach(struct usb_dev *d, const char *pl)
+{
+    int r, n;
+    if (un_dev) {
+        kprintf("[usb] port %s: network %04x:%04x - only one is used (usb0 is taken)\n", pl, d->vid, d->pid);
+        return;
+    }
+    if (!d->un_in || !d->un_out) {
+        kprintf("[usb] port %s: network %04x:%04x has missing endpoints\n", pl, d->vid, d->pid);
+        return;
+    }
+    for (n = 16; n >= 2 && !d->un_mem; n /= 2) { /* একটানা মেমোরি কম থাকলে কম বাফার; ১৬ KiB-এ সাজানো (TRB ৬৪ KiB পেরোয় না) */
+        d->un_rxn = n;
+        d->un_pages = ((uint64_t)n * UN_RXBUF + UN_TXN * UN_TXBUF) / VMM_PAGE_SIZE + 1 + 3;
+        d->un_mem = dma(d->hc, d->un_pages);
+    }
+    if (!d->un_mem) {
+        kprintf("[usb] port %s: network: not enough memory\n", pl);
+        return;
+    }
+    d->un_buf_phys = (d->un_mem + UN_RXBUF - 1) & ~(uint64_t)(UN_RXBUF - 1);
+    d->un_buf = (uint8_t *)pmm_phys_to_virt(d->un_buf_phys);
+    d->un_msg = d->un_buf;                       /* চালুর আগে RX বাফার খালি — বার্তার জায়গা */
+    r = un_setup(d);
+    if (r < 0) {
+        kprintf("[usb] port %s: network %04x:%04x \"%s\" did not start (%d) - switch USB tethering off and on\n", pl,
+                d->vid, d->pid, d->product, r);
+        return;
+    }
+    un_dev = d;
+    d->un_link = 1;
+    d->un_on = 1;
+    un_queue_rx(d);
+    if (d->un.proto == UN_ECM && d->un_int)
+        transfer(d, d->un_int, d->un_buf_phys + (uint64_t)d->un_rxn * UN_RXBUF + UN_TXN * UN_TXBUF, 16, 0);
+    kprintf("[usb] port %s: network \"%s\" (%s, %s) - usb0, asking for an address\n", pl,
+            d->product[0] ? d->product : "?", d->un.proto == UN_RNDIS ? "RNDIS" : "CDC ECM", speed_name(d->speed));
+}
+
+static void un_detach(struct usb_dev *d)
+{
+    if (d != un_dev) return;
+    un_dev = NULL;
+    d->un_on = 0;
+    if (usbtap_ready()) usbtap_link(NULL);
+    kprintf("[usb] network \"%s\" removed - usb0 is down\n", d->product[0] ? d->product : "?");
+}
+
+static int un_match(struct usb_dev *d, const uint8_t *cfg, int total)
+{
+    if (!usbnet_parse(cfg, total, &d->un)) return 0;
+    d->cls = d->un.cls; d->sub = d->un.sub; d->proto = d->un.prot;
+    d->iface = d->un.cif;
+    return 1;
+}
+
+static void un_stat_dump(void)
+{
+    struct usb_dev *d = un_dev;
+    if (d) kprintf("usb0: \"%s\" (%s), link %s, waiting: in %d of %d, out %d; restarts %u, bad packets %u\n", d->product,
+                   d->un.proto == UN_RNDIS ? "RNDIS" : "CDC ECM", d->un_link ? "up" : "down", d->un_rxq, d->un_rxn,
+                   d->un_txq, d->un_errs, d->un_bad);
+}
+
 /* ================= ধাপ ৩৫গ: Bluetooth স্পিকার — /dev/btaudio =================
  * rozbtd A2DP stream খুললে "on RATE DELAYMS" লেখে; তখন /dev/dsp-এর write (uaudio_write-এর পথ, hda.c বদলায়নি)
  * এখানকার ring-এ আসে (RATE-এ বদলে, ১৬-বিট stereo) আর rozbtd read করে নিজের ঘড়িতে নেয় (খালি হলে read = 0)।
@@ -2533,6 +3010,7 @@ static int au_setup_stream(struct usb_dev *d, struct au_stream *s)
     while (s->stride < (uint32_t)s->mps) s->stride <<= 1;
     pages = (AU_SLOTS * s->stride + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
     s->buf_phys = dma(d->hc, pages);
+    s->buf_pages = pages;                                  /* ধাপ ৪১শ */
     if (!s->buf_phys) return -ENOMEM;
     s->buf = (uint8_t *)pmm_phys_to_virt(s->buf_phys);
     us = 125u << s->ivl;                                   /* একটা TRB কত µs */
@@ -2919,6 +3397,34 @@ static void port_label(const struct usb_dev *d, char *out, size_t n)
 static int hub_setup(struct usb_dev *d);
 static void detach_dev(struct xhci *hc, struct usb_dev *d);
 
+/* ধাপ ৪১শ: খোলা যন্ত্রের context, ring আর বাফার ফেরত (আগে প্রতিবার খুললে এগুলো হারাত)। hc->lock ধরা, d->gone,
+ * আর Disable Slot সফল হওয়ার পরেই — নইলে controller তখনো এখানে লিখতে পারে, তখন হারানোই নিরাপদ।
+ * পেন ড্রাইভের ডেটার বাফার (buf) এখানে নয়: সেটা ডিস্কের নাম ছাড়ার সময় */
+static void free_dma(uint64_t *phys, uint64_t pages)
+{
+    if (*phys) pmm_free_pages(*phys, pages);
+    *phys = 0;
+}
+
+static void dev_free_dma(struct usb_dev *d)
+{
+    int i;
+    free_dma(&d->ep0.ring.phys, 1);
+    for (i = 0; i < 32; i++) {
+        free_dma(&d->ep[i].ring.phys, 1);
+        free_dma(&d->ep[i].sca_phys, 1);
+    }
+    free_dma(&d->out_phys, 1);
+    free_dma(&d->in_phys, 1);
+    free_dma(&d->ctl_phys, 1);
+    free_dma(&d->bt_buf_phys, 3);
+    free_dma(&d->wl_buf_phys, (WL_RXBUF + 16384) / 4096);
+    for (i = 0; i < 2; i++) free_dma(&d->aus[i].buf_phys, d->aus[i].buf_pages);
+    free_dma(&d->un_mem, d->un_pages);           /* ধাপ ৪১ষ */
+    d->un_buf = d->un_msg = NULL;
+    d->bt_buf = d->wl_buf = d->aus[0].buf = d->aus[1].buf = NULL;
+}
+
 /* ================= ধাপ ৪১ব: USB ড্রাইভারের টেবিল =================
  * কোন যন্ত্র কোন ড্রাইভার পায় — সব এক জায়গায়, আর কে আগে সেটাও। match_pass ০ থেকে ৩ পর্যন্ত, প্রতি দফায়
  * configuration-এর interface-গুলো ক্রমে, প্রতি interface-এ টেবিলের ক্রমে; প্রথম মিলটাই থাকে:
@@ -3130,6 +3636,7 @@ static void joy_detach_dev(struct usb_dev *d)    /* ধাপ ৪০খ */
 static const struct usb_driver usb_drivers[] = {
     /* kind  Type        দফা  তালিকা          বাড়তি শর্ত  পুরো config  লাগালে      খুললে */
     { 4, "audio",     0, NULL, 0,         NULL,       au_match, au_attach,  au_detach },
+    { 10, "network",  0, NULL, 0,         NULL,       un_match, un_attach,  un_detach },     /* ধাপ ৪১ষ: ফোনে MTP-ও থাকলে এটা আগে */
     { 1, "storage",   1, IDS(uas_ids),    uas_accept, NULL,     msc_attach, msc_detach },
     { 7, "wifi",      2, IDS(wl_ids),     NULL,       NULL,     wl_attach,  wl_detach },
     { 1, "storage",   2, IDS(msc_ids),    NULL,       NULL,     msc_attach, msc_detach },
@@ -3286,6 +3793,23 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
     /* কোন ড্রাইভারের */
     {
         usb_find_driver(d, cfg, total);          /* ধাপ ৪১ব: usb_drivers টেবিল */
+        /* ধাপ ৪১ষ: প্রথম configuration-এ কারও ড্রাইভার নেই — পরেরগুলোর কোনোটায় নেটওয়ার্ক (ECM) আছে কিনা
+         * (অনেক USB LAN adapter-এ প্রথমটা কোম্পানির নিজের, দ্বিতীয়টা ECM) */
+        for (i = 1; !d->kind && i < desc[17] && i < 4; i++) {
+            uint8_t *c2;
+            int t2, k;
+            if (get_desc(d, 2, (uint8_t)i, 0, cfg9, 9) < 0) break;
+            t2 = cfg9[2] | (cfg9[3] << 8);
+            if (t2 < 9 || t2 > 2048 || !(c2 = (uint8_t *)kmalloc((size_t)t2))) continue;
+            if (get_desc(d, 2, (uint8_t)i, 0, c2, (uint16_t)t2) == 0 && un_match(d, c2, t2)) {
+                for (k = 0; k < USB_NDRIVERS; k++) if (usb_drivers[k].kind == 10) d->drv = &usb_drivers[k];
+                d->kind = 10;
+                kfree(cfg);
+                cfg = c2;
+                total = (uint16_t)t2;
+                cfgval = cfg[5];
+            } else kfree(c2);
+        }
         if (!d->kind) {
             d->cls = desc[4];
             kfree(cfg);
@@ -3305,7 +3829,9 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
             int in_if = 0;
             for (off = 0; off + 2 <= total && cfg[off] >= 2; off += cfg[off]) {
                 uint8_t *p = cfg + off;
-                if (p[1] == 4) in_if = p[2] == d->iface && p[3] == (d->uas ? d->uas_alt : 0);
+                if (p[1] == 4 && d->kind == 10)  /* ধাপ ৪১ষ: control interface আর ডেটার interface দুটোই */
+                    in_if = (p[2] == d->un.cif && p[3] == 0) || (p[2] == d->un.dif && p[3] == d->un.dalt);
+                else if (p[1] == 4) in_if = p[2] == d->iface && p[3] == (d->uas ? d->uas_alt : 0);
                 else if (p[1] == 0x21 && in_if && p[0] >= 9 && p[6] == 0x22)   /* ধাপ ২৫গ: HID descriptor */
                     d->hid_rlen = p[7] | (p[8] << 8);
                 else if (p[1] == 5 && in_if) {
@@ -3342,6 +3868,13 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
                         if (dci < 0) { kfree(cfg); goto fail; }
                         if (addr & 0x80) { d->mtp_in = dci; d->mtp_in_addr = addr; }
                         else { d->mtp_out = dci; d->mtp_out_addr = addr; }
+                    } else if (d->kind == 10 && ((attr & 3) == 2 || ((attr & 3) == 3 && (addr & 0x80)))) {   /* ধাপ ৪১ষ */
+                        if ((attr & 3) == 3 ? d->un_int || d->un.proto != UN_ECM : (addr & 0x80) ? d->un_in : d->un_out) continue;
+                        dci = add_endpoint(d, addr, attr, mps, ivl);
+                        if (dci < 0) { kfree(cfg); goto fail; }
+                        if ((attr & 3) == 3) d->un_int = dci;
+                        else if (addr & 0x80) { d->un_in = dci; d->un_in_addr = addr; }
+                        else { d->un_out = dci; d->un_out_addr = addr; }
                     } else if (d->kind == 6 && ((attr & 3) == 2 || (attr & 3) == 3)) {   /* ধাপ ৩৫ক */
                         dci = add_endpoint(d, addr, attr, mps, ivl);
                         if (dci < 0) { kfree(cfg); goto fail; }
@@ -3364,9 +3897,10 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
 fail:
     kprintf("[usb] port %s: device did not set up (speed %s)\n", pl, speed_name(d->speed));
     if (d->slot) {
-        command(hc, 0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
+        cc = command(hc, 0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
         hc->slot_dev[d->slot] = NULL;
         hc->dcbaa[d->slot] = 0;
+        if (cc == CC_SUCCESS) dev_free_dma(d);   /* ধাপ ৪১শ */
     }
     d->used = 0;
     return -EIO;
@@ -3477,6 +4011,7 @@ static void hub_scan(struct usb_dev *h)
         if (h->gone || !h->used) return;
         if (hub_port_status(h, p, &ps, &pc) < 0) continue;
         if (pc & 0x01) control(h, 0x23, 1, HUB_C_PORT_CONNECTION, (uint16_t)p, 0, NULL);
+        if (pc & 0x01) h->child_failed[p] = 0;   /* ধাপ ৪১শ: আবার লাগানো — আবার চেষ্টা */
         if (pc & 0x02) control(h, 0x23, 1, 17, (uint16_t)p, 0, NULL);       /* C_PORT_ENABLE */
         if (pc & 0x04) control(h, 0x23, 1, 18, (uint16_t)p, 0, NULL);       /* C_PORT_SUSPEND */
         if (pc & 0x08) {
@@ -3523,15 +4058,23 @@ static void detach(struct xhci *hc, int port)
 /* একটা ডিভাইস সরানো (hub হলে আগে তার পেছনের সব) */
 static void detach_dev(struct xhci *hc, struct usb_dev *d)
 {
+    int cc;
     if (!d) return;
     /* ধাপ ৪১ব: hub-এর detach আগে তার পেছনের সব সরায় */
     d->gone = 1;
     if (d->drv) d->drv->detach(d);
-    command(hc, 0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
+    cc = command(hc, 0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
     hc->slot_dev[d->slot] = NULL;
     hc->dcbaa[d->slot] = 0;
     /* usb_dev আর bdev থেকে যায় (block স্তর এখনো pointer রাখে) — ঘর আবার ব্যবহার হয় না
      * শুধু HID-এর জন্য */
+    if (cc == CC_SUCCESS) dev_free_dma(d);       /* ধাপ ৪১শ */
+    else d->buf_phys = 0;                        /* controller এখনো ধরে থাকতে পারে: বাফার আর কাউকে নয় */
+    if (d->kind == 1 && !d->registered) {        /* ধাপ ৪১ল: ভেতরে ডিস্ক নেই, কেউ ধরে নেই — ঘর আর বাফার ফেরত
+                                                  * (৪১শ: খালি কার্ড রিডার আর সাড়া না দেওয়া ড্রাইভও) */
+        free_dma(&d->buf_phys, MSC_PAGES + 1);
+        d->used = 0;
+    }
     if (d->kind != 1) d->used = 0;
 }
 
@@ -3886,6 +4429,7 @@ void usb_stat_dump(int reset)
     }
     if (!reset) au_stat_dump();                  /* ধাপ ৩৩ড */
     if (!reset) bt_stat_dump();                  /* ধাপ ৩৫ক */
+    if (!reset) un_stat_dump();                  /* ধাপ ৪১ষ */
     if (reset) kprintf("usbstat: counters cleared\n");
     else if (!any) kprintf("no USB storage\n");
 }
@@ -3938,19 +4482,19 @@ static int usbd(void *arg)
                 parts = partition_scan(&d->bdev);
                 if (parts > 0) kprintf("[usb] /dev/%s: %d partition(s)\n", d->bdev.name, parts);
             }
-            if (d->used && d->need_umount) {
+            if (d->used && (d->need_umount == 1 || (d->need_umount == 2 && now - d->umount_ms >= 2000))) {
                 size_t k;
-                int still = 0;
+                int still = 0, first = d->need_umount == 1;
                 d->need_umount = 0;
                 for (k = 0; d->mountpoint[0] && k < vfs_mount_count(); k++) {
                     const struct mount *m = vfs_mount_at(k);
-                    if (m && !strcmp(m->path, d->mountpoint) && !strncmp(m->source, d->bdev.name, strlen(d->bdev.name))) still = 1;
+                    if (m && m->active && !strcmp(m->path, d->mountpoint) && !strncmp(m->source, d->bdev.name, strlen(d->bdev.name))) still = 1;
                 }
-                if (!still) kprintf("[usb] /dev/%s removed\n", d->bdev.name);
+                if (!still) { if (first) kprintf("[usb] /dev/%s removed\n", d->bdev.name); }
                 else if (vfs_umount(d->mountpoint) == 0) {
                     kprintf("[usb] /dev/%s removed - %s unmounted\n", d->bdev.name, d->mountpoint);
                     still = 0;
-                } else
+                } else if (first)
                     kprintf("[usb] /dev/%s removed while files were open on %s! (umount it next time)\n",
                             d->bdev.name, d->mountpoint);
                 /* ধাপ ৩৮ণ: কিছু mount না থাকলে ডিস্কের নাম আর এই ঘর ছেড়ে দেওয়া — আবার লাগালে
@@ -3961,12 +4505,17 @@ static int usbd(void *arg)
                     d->buf_phys = 0;
                     d->registered = 0;
                     d->used = 0;
+                } else if (d->gone) {            /* ধাপ ৪১শ: ফাইল বন্ধ হলে (২ s পরপর দেখা) তখন — আগে ঘর আর বাফার থেকেই যেত */
+                    d->need_umount = 2;
+                    d->umount_ms = now;
                 }
             }
         }
         if (fs_ready) {
             for (i = 0; i < MAX_DEVS; i++) {
                 struct usb_dev *d = &devs[i];
+                if (d->used && !d->gone && d->optical) od_poll(d);   /* ধাপ ৪১ল */
+                if (d->od_gone) continue;
                 if (d->used && !d->gone && d->kind == 1 && d->registered && !d->mount_tried && !d->need_scan) msc_automount(d);
             }
         }
@@ -3978,7 +4527,8 @@ static int usbd(void *arg)
             /* কী চেপে ধরা থাকলে পুনরাবৃত্তি (৩৩ ms) usbd নিজে বানায় — তখন আগের মতো ৮ ms */
             for (i = 0; i < MAX_DEVS; i++)
                 if (devs[i].used && !devs[i].gone && devs[i].kind == 2 && devs[i].held) held = 1;
-            if (all_irq && msc_busy_hc) sched_sleep_ms(8);   /* পেন ড্রাইভ চলছে: HID wait_ep-এর ভেতরে সেবা পায় */
+            if (all_irq && msc_busy_hc && un_dev && un_dev->hc != msc_busy_hc) sched_sleep_ms(1);   /* ৪১ষ: অন্য controller-এর ফোনের নেট বসে না থাকে */
+            else if (all_irq && msc_busy_hc) sched_sleep_ms(8);   /* পেন ড্রাইভ চলছে: HID wait_ep-এর ভেতরে সেবা পায় */
             else if (all_irq) sched_wq_wait(&usb_wq, seen, held ? 8 : 100);
             else timer_sleep_ms(hid ? 8 : 20);
         }

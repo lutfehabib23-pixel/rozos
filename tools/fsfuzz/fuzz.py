@@ -1,11 +1,12 @@
 # rozOS fs fuzz (tools/fsfuzz/run.sh): images damaged at random, run through ./harness
 import os, random, subprocess, sys, shutil
-seed_fs = [('ext2','s_ext2_1024.img'),('ext2','s_ext2_4096.img'),('fat','s_fat16.img'),('fat','s_fat32.img'),('exfat','s_exfat.img'),('ntfs','s_ntfs.img')]
+seed_fs = [('ext2','s_ext2_1024.img'),('ext2','s_ext2_4096.img'),('fat','s_fat16.img'),('fat','s_fat32.img'),('exfat','s_exfat.img'),('ntfs','s_ntfs.img'),
+           ('iso9660','s_iso_rr.img'),('iso9660','s_iso_joliet.img')]
 INTEREST = [0,1,2,0x7f,0x80,0xff,0xffff,0x7fffffff,0xffffffff,0x80000000,0x10000,4096,65536]
-def mutate(b, rnd):
+def mutate(b, rnd, skip=0):
     n = rnd.randint(1, 24); L = len(b)
     for _ in range(n):
-        q = rnd.random(); off = rnd.randrange(0, 8192) if q < 0.5 else (rnd.randrange(0, min(L, 262144)) if q < 0.85 else rnd.randrange(0, L))
+        q = rnd.random(); off = skip + rnd.randrange(0, 8192) if q < 0.5 else (rnd.randrange(skip, min(L, 262144)) if q < 0.85 else rnd.randrange(0, L))
         k = rnd.random()
         if k < 0.35: b[off] ^= 1 << rnd.randrange(8)
         elif k < 0.6: b[off] = rnd.randrange(256)
@@ -26,9 +27,9 @@ def main(idx, iters, harnesses):
     base = open(seed,'rb').read(); stats = {h:{} for h in harnesses}
     os.makedirs('crash', exist_ok=True); os.makedirs('/tmp/fz', exist_ok=True)
     for it in range(iters):
-        b = bytearray(base); mutate(b, rnd)
+        b = bytearray(base); mutate(b, rnd, 32768 if fs == 'iso9660' else 0)   # the first 32 KiB of an ISO are unused
         path = '/tmp/fz/w%d.img' % idx; open(path,'wb').write(b)
-        mode = 'w' if fs != 'ntfs' and it % 2 else 'r'
+        mode = 'w' if fs not in ('ntfs', 'iso9660') and it % 2 else 'r'
         for h in harnesses:
             r, out = run(h, fs, path, mode)
             stats[h][r] = stats[h].get(r, 0) + 1

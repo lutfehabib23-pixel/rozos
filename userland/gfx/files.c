@@ -474,6 +474,8 @@ static void pc_add(const char *path, const char *label, const char *icon, const 
     }
 }
 
+static int is_disc(const struct ent *e) { return e->image && !strcmp(e->image, "drive-cd"); }   /* ধাপ ৪১ল: This PC-র CD/DVD */
+
 static void read_pc(void)
 {
     static char mb[4096];
@@ -490,7 +492,8 @@ static void read_pc(void)
         kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
         (void)kk;
         ui_disk_name(dev, mp, fs, kind, label, nm, sizeof(nm));   /* ধাপ ৩৮ড: "JetFlash Transcend 4GB (USB)" */
-        pc_add(mp, nm, !strcmp(kind, "usb") ? "drive-usb" : "drive", !strcmp(kind, "usb") ? "USB drive" : "Local disk");
+        if (!strcmp(kind, "cd")) pc_add(mp, nm, "drive-cd", "CD/DVD");   /* ধাপ ৪১ল */
+        else pc_add(mp, nm, !strcmp(kind, "usb") ? "drive-usb" : "drive", !strcmp(kind, "usb") ? "USB drive" : "Local disk");
     }
 }
 
@@ -2769,7 +2772,8 @@ static void size_text(char *out, size_t n, const struct ent *e)
         char a[32], b[32];
         fmt_bytes(a, sizeof(a), (unsigned long long)e->dfree);
         fmt_bytes(b, sizeof(b), (unsigned long long)e->dtot);
-        snprintf(out, n, "%s free of %s", a, b);
+        if (is_disc(e)) snprintf(out, n, "%s, read-only", b);   /* ধাপ ৪১ল */
+        else snprintf(out, n, "%s free of %s", a, b);
     } else if (e->isdir && e->dsize >= 0) {      /* ধাপ ৩৮ঘ: ফোল্ডারের মোট মাপ */
         long long v = e->dsize;
         if (v < 1024) snprintf(out, n, "%lld B", v);
@@ -2912,7 +2916,8 @@ enum {
     A_OCR,                                       /* ধাপ ৩৭ঙ: ছবি/PDF-এর লেখা কপি (rozocr) */
     A_FWD, A_PIN, A_SHORTCUT, A_VMED, A_VSMALL, A_ASC, A_DESC, A_MORE,  /* ধাপ ৩৮জ */
     A_NEWTAB, A_CLOSETAB, A_NEXTTAB, A_OPENTAB, A_FAV, A_RMRECENT, A_OPENLOC, A_DETAILS,  /* ধাপ ৩৮ঝ */
-    A_CLRRECENT, A_OPENWITH, A_CHOOSEAPP                                                  /* ধাপ ৩৮ঞ */
+    A_CLRRECENT, A_OPENWITH, A_CHOOSEAPP,                                                 /* ধাপ ৩৮ঞ */
+    A_EJECT                                      /* ধাপ ৪১ল: CD/DVD */
 };
 static const struct ui_menuitem file_items[] = {
     { "Open", NULL, A_OPEN }, { "Open with Code", NULL, A_CODE }, { "Open with Notepad", NULL, A_NOTEPAD },
@@ -2992,8 +2997,35 @@ static void transcribe_entry(int i)
     if (ui_launch(argv, work_dir()) < 0) snprintf(status_msg, sizeof(status_msg), "Cannot start rozvoice (rozpkg install whisper)");
 }
 
+/* ধাপ ৪১ল: CD/DVD umount করে দরজা খোলা; path = "/mnt/cd" ... (দরজা খুলতে এক-দুই সেকেন্ড লাগে) */
+static void eject_disc(const char *path)
+{
+    static char mb[4096];
+    long n;
+    char *line, *save, dev[32] = "";
+    if (!page && !strncmp(cwd, path, strlen(path)) && (cwd[strlen(path)] == '/' || !cwd[strlen(path)])) go("::pc", 1);
+    n = rozos_mounts(mb, sizeof(mb) - 1);
+    mb[n > 0 ? n : 0] = '\0';
+    for (line = strtok_r(mb, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char d[32], mp[96];
+        if (sscanf(line, "%31s %95s", d, mp) == 2 && !strcmp(mp, path)) snprintf(dev, sizeof(dev), "%s", d);
+    }
+    if (dev[0] && rozos_diskctl(ROZOS_DISK_EJECT, dev, NULL, 0) == 0) {
+        if (page == 3) read_dir(NULL);
+        snprintf(status_msg, sizeof(status_msg), "The disc can be taken out");
+    } else snprintf(status_msg, sizeof(status_msg), !dev[0] ? "The disc is not there any more" : errno == EBUSY ?
+                    "A file on the disc is open - close it and try again" : "The drive did not open: %s", strerror(errno));
+}
+
 static void action(int a)
 {
+    if (a == A_EJECT) {                          /* ধাপ ৪১ল */
+        char p[160];
+        if (page != 3 || sel < 0 || sel >= ne || !is_disc(&E[sel])) return;
+        snprintf(p, sizeof(p), "%s", E[sel].name);
+        eject_disc(p);
+        return;
+    }
     /* ধাপ ৩৮ঝ: Home/Gallery-তে এখানে-ফোল্ডার-ধরা কাজ নয় (নতুন, পেস্ট, নাম বদল, লক, লুকানো; Home-এ মোছাও) */
     if (page == 1 && a == A_DELETE) a = home_tab ? A_FAV : A_RMRECENT;   /* ধাপ ৩৮ঞ: Home-এ Del = তালিকা থেকে সরানো */
     if (page == 3 && a == A_PROPS && sel >= 0 && sel < ne && is_phone(E[sel].name)) a = A_OPEN;   /* ৪১ম */
@@ -3359,7 +3391,7 @@ static void draw_thumbs(gfx_surface *s, const struct ui_theme *t, int lx, int ly
             gfx_set_clip(s, bx, cy, bw, CELL_H);
             gfx_text(s, NULL, bx, cy + 12, name, fg);
             gfx_set_clip(s, lx + 2, ly + 2, lw - 4, lh - 4);
-            if (e->dtot > 0) {
+            if (e->dtot > 0 && !is_disc(e)) {    /* ধাপ ৪১ল: ডিস্কে লেখা যায় না, "ভরা" লাল বার নয় */
                 used = (int)((e->dtot - e->dfree) * 1000 / e->dtot);
                 gfx_fill_rect(s, bx, cy + 34, bw, 12, t->dark);
                 gfx_fill_rect(s, bx, cy + 34, bw * used / 1000, 12, used >= 900 ? GFX_RGB(218, 38, 38) : t->accent);
@@ -4214,6 +4246,7 @@ static void frame(void)
         static long last_ms;
         static int nd;
         static char dpath[12][64], dlabel[12][48];
+        static int dcd[12];                      /* ধাপ ৪১ল: CD/DVD */
         long now = gfx_ticks_ms();
         int py = ly + 6 - nav_top, k, content_h;
         /* ধাপ ২৪গ: Disks — mount করা প্রতিটা ডিস্ক (/mnt/...), ২ সেকেন্ড পরপর তালিকা (পেন ড্রাইভ আসা-যাওয়া) */
@@ -4232,6 +4265,7 @@ static void frame(void)
                     /* ধাপ ২৪ঘ: নাম থাকলে নাম ("My Passport"), নইলে ধরন; পাশে USB/NVMe/SATA */
                     kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
                     snprintf(dpath[nd], sizeof(dpath[nd]), "%s", mp);
+                    dcd[nd] = !strcmp(kind, "cd");
                     (void)kk;                    /* ধাপ ৩৮ড: নাম ui_disk_name থেকে (USB-তে মডেল) */
                     ui_disk_name(dev, mp, fs, kind, label, dlabel[nd], sizeof(dlabel[nd]));
                     nd++;
@@ -4297,7 +4331,14 @@ static void frame(void)
                 py += NAV_ROW;
             }
             for (k = 0; k < nd; k++) {
-                if (nav_item(20, py, places_w, UG_USB, NULL, 0, dlabel[k], dpath[k], 2, ly, lh) == 1) go(dpath[k], 1);
+                int r = nav_item(20, py, places_w, dcd[k] ? UG_NONE : UG_USB, dcd[k] ? "drive-cd" : NULL, dcd[k] ? 'f' : 0, dlabel[k], dpath[k], 2, ly, lh);
+                if (r == 1) go(dpath[k], 1);
+                else if (r == 2 && dcd[k]) {     /* ধাপ ৪১ল */
+                    static const struct ui_menuitem cm[] = { { "Open", NULL, 1 }, { "Eject", NULL, 2 } };
+                    int a2 = ui_popup_menu(cm, 2, U.mx, U.my);
+                    if (a2 == 1) go(dpath[k], 1);
+                    else if (a2 == 2) { eject_disc(dpath[k]); last_ms = 0; }
+                }
                 py += NAV_ROW;
             }
         }
@@ -4494,6 +4535,7 @@ static void frame(void)
                 struct ui_menuitem m[32];
                 int n = 0, lk = E[sel].locked, dir = E[sel].isdir;
                 m[n].label = lk ? "Unlock..." : "Open"; m[n].shortcut = "Enter"; m[n++].id = A_OPEN;
+                if (page == 3 && is_disc(&E[sel])) { m[n].label = "Eject"; m[n].shortcut = NULL; m[n++].id = A_EJECT; }   /* ধাপ ৪১ল */
                 if (!dir && !lk) { m[n].label = "Open with..."; m[n].shortcut = NULL; m[n++].id = A_OPENWITH; }   /* ৩৮ঞ */
                 if (!dir && !lk) { m[n].label = "Open with Code"; m[n].shortcut = NULL; m[n++].id = A_CODE; }
                 if (!dir && !lk) { m[n].label = "Open with Notepad"; m[n].shortcut = NULL; m[n++].id = A_NOTEPAD; }

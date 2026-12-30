@@ -6,6 +6,8 @@ rozOS drives the xHCI USB controller (USB 3, 2 and 1.1 ports):
   USB hubs                    -> the devices behind them work (phase 34a)
   gamepads, joysticks         -> /dev/js0..3, SDL games (0.40.3; help joystick)
   Android phones, cameras     -> their files, with [[phone]]
+  phone's USB tethering       -> internet as usb0 (phase 41ss; help phone)
+  CD/DVD drives               -> the disc's files on /mnt/cd ([[eject]])
 `lsusb` lists what is plugged in (port, ID, speed, type, disk, name).
 
 == USB hubs (phase 34a) ==
@@ -18,6 +20,11 @@ mouse, microphone) go through the hub's translator. A USB 3 hub's fast
 side is not supported yet - its USB 2 side works (most devices).
 If a device draws too much power the hub cuts it off and the boot log
 says "over-current".
+Pulled out of a hub while files are being copied: the program gets an
+error at once and the rest of the USB devices keep working (phase 41sh;
+before this everything could wait about half a minute). If a program still
+has a file open on the drive, its name and /mnt/usb are given back within
+2 seconds after the file is closed.
 
 == Pen drives ==
 Plug it in: rozOS finds the first FAT or ext2 partition and mounts it

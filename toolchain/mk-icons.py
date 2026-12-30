@@ -317,6 +317,11 @@ def i_drive_usb(ic):
     ic.shape(lambda d, v: d.rounded_rectangle([40, 96, 176, 160], radius=14, fill=v), BLUE)
     ic.shape(lambda d, v: d.rectangle([176, 104, 228, 152], fill=v), (196, 202, 212))
     ic.shape(lambda d, v: (d.rectangle([190, 116, 202, 126], fill=v), d.rectangle([210, 130, 222, 140], fill=v)), DARK, edge=False, flat=True)
+def i_drive_cd(ic):                                        # ধাপ ৪১ল: CD/DVD
+    circle(ic, 128, 128, 104, (196, 206, 222))
+    ic.shape(lambda d, v: (d.pieslice([32, 32, 224, 224], 200, 235, fill=v), d.pieslice([32, 32, 224, 224], 20, 55, fill=v)), BLUE, edge=False, flat=True)
+    circle(ic, 128, 128, 40, (150, 156, 168))
+    circle(ic, 128, 128, 16, DARK, edge=False)
 def i_delete(ic):
     circle(ic, 128, 128, 100, RED)
     ic.shape(lambda d, v: (d.line([(86, 86), (170, 170)], fill=v, width=26), d.line([(170, 86), (86, 170)], fill=v, width=26)),
@@ -362,7 +367,7 @@ i_debug_stepover, i_debug_stepinto, i_debug_stepout = _step('over'), _step('into
 BOTH = ['file', 'program', 'app-file', 'archive-file', 'audio-file', 'video-file', 'doc-file', 'sheet-file', 'font-file',
         'script-file', 'web-file', 'new', 'open', 'save', 'compile', 'run', 'find', 'up', 'about',
         'clock', 'edit', 'demo', 'package', 'net-tool', 'kernel', 'monitor', 'power', 'reboot', 'selftest',
-        'system-info', 'game-new', 'download', 'spinner']
+        'system-info', 'game-new', 'download', 'spinner', 'drive-cd']
 # শুধু Modern-এ (Classic-এ ছবি আগেই আছে)
 MODERN_ONLY = ['this-pc', 'drive', 'drive-system', 'drive-usb', 'delete', 'new-folder', 'notepad',
                'folder-desktop', 'folder-documents', 'folder-downloads', 'folder-music', 'folder-pictures', 'folder-videos',

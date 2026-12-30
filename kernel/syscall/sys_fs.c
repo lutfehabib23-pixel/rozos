@@ -716,7 +716,8 @@ static int64_t sys_statfs(struct interrupt_frame *f, uint64_t upath, uint64_t ub
     memset(&out, 0, sizeof(out));
     out.f_type = !strcmp(fsname, "ext2") ? 0xEF53 : !strcmp(fsname, "fat") ? 0x4d44 :
                  !strcmp(fsname, "tmpfs") ? 0x01021994 : !strcmp(fsname, "devfs") ? 0x1373 :
-                 !strcmp(fsname, "ntfs") ? 0x5346544e : !strcmp(fsname, "exfat") ? 0x2011BAB0 : 0;   /* ২৪গ */
+                 !strcmp(fsname, "ntfs") ? 0x5346544e : !strcmp(fsname, "exfat") ? 0x2011BAB0 :   /* ২৪গ */
+                 !strcmp(fsname, "iso9660") ? 0x9660 : 0;                                                 /* ৪১ল */
     out.f_bsize = out.f_frsize = (int64_t)sf.block_size;
     out.f_blocks = sf.total_blocks;
     out.f_bfree = out.f_bavail = sf.free_blocks;
@@ -739,14 +740,14 @@ static int64_t sys_mounts(struct interrupt_frame *f, uint64_t ubuf, uint64_t len
     if (!k) return -ENOMEM;
     for (i = 0; i < vfs_mount_count() && o + 1 < len; i++) {
         const struct mount *m = vfs_mount_at(i);
-        /* ধাপ ২৪ঘ: চতুর্থ ঘর = ধরন (nvme, sata, usb, rozos-usb, ram), বাকিটা = ভলিউমের নাম
+        /* ধাপ ২৪ঘ: চতুর্থ ঘর = ধরন (nvme, sata, usb, cd (৪১ল), rozos-usb, ram), বাকিটা = ভলিউমের নাম
          * (আগের প্রোগ্রাম প্রথম তিনটা পড়ে — বদলায়নি) */
         const char *kind = "ram", *label = m->fs->label && m->root ? m->fs->label(m->root) : "";
         struct block_device *bd = m->source[0] ? block_find(m->source) : NULL;
         if (bd) {
             struct block_device *top = bd;
             while (top->parent) top = top->parent;
-            kind = !strcmp(bd->part_label, "rozOS persist") ? "rozos-usb" : top->removable ? "usb" :
+            kind = !strcmp(bd->part_label, "rozOS persist") ? "rozos-usb" : top->optical ? "cd" : top->removable ? "usb" :
                    !strncmp(top->name, "nvme", 4) ? "nvme" : "sata";
         }
         o += (size_t)ksnprintf(k + o, len - o, "%s %s %s %s %s\n", m->source[0] ? m->source : "-", m->path,
@@ -769,6 +770,7 @@ static int64_t sys_mounts(struct interrupt_frame *f, uint64_t ubuf, uint64_t len
  *                 ধাপ ৪১ধ: len = 1 হলে সাথে ext3-এর journal
  *   op 4/5/6    : dev (mount করা ext2)-এর journal-এর অবস্থা / যোগ / সরানো (ধাপ ৪১ধ, fs/ext2.c)
  *   op 7        : dev (mount করা ext2)-কে partition-এর শেষ পর্যন্ত বড় করা (ধাপ ৪১ফ)
+ *   op 8        : dev (CD/DVD) umount করে দরজা খোলা; ফাইল খোলা থাকলে -EBUSY (ধাপ ৪১ল)
  * libc-র struct rozos_diskinfo হুবহু এই বিন্যাস। */
 struct diskctl_info {
     uint64_t sector_count, start_lba;
@@ -878,6 +880,20 @@ static int64_t sys_diskctl(struct interrupt_frame *f, uint64_t op, uint64_t udev
     if (op == 5) return ext2_journal_add(bd);
     if (op == 6) return ext2_journal_remove(bd);
     if (op == 7) return ext2_grow(bd);                  /* ধাপ ৪১ফ */
+    if (op == 8) {                                      /* ধাপ ৪১ল: EJECT — CD/DVD */
+        size_t i;
+        if (!top->optical) return -EINVAL;
+        for (i = 0; i < vfs_mount_count(); i++) {
+            const struct mount *m = vfs_mount_at(i);
+            char path[VFS_PATH_MAX];
+            int err;
+            if (!m || !m->active || strcmp(m->source, top->name)) continue;
+            strncpy(path, m->path, sizeof(path) - 1);
+            path[sizeof(path) - 1] = '\0';
+            if ((err = vfs_umount(path)) < 0) return err;   /* -EBUSY: ফাইল খোলা */
+        }
+        return usb_optical_eject(top);
+    }
     return -EINVAL;
 }
 
@@ -895,6 +911,7 @@ static int64_t sys_diskwrite(struct interrupt_frame *f, uint64_t udev, uint64_t 
     if (!bd) return -ENODEV;
     top = bd;
     while (top->parent) top = top->parent;
+    if (top->optical) return -EROFS;             /* ধাপ ৪১ল: CD/DVD-তে লেখা যায় না */
     list = kzalloc(sizeof(*list) * 16);
     if (!list) return -ENOMEM;
     for (i = 0; i < vfs_mount_count() && n < 16; i++) {

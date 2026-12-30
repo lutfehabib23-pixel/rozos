@@ -29,6 +29,7 @@
   [[mount]]    একটা ডিস্ক লাগানো (umount: খোলা)
   [[usb|lsusb]]    USB ডিভাইসের তালিকা
   [[phone]]    ফোন বা ক্যামেরার ফাইল (USB)
+  [[eject]]    CD আর DVD ডিস্ক (USB ড্রাইভ)
   [[modules|insmod]]   একটা কার্নেল module load করা (lsmod, rmmod)
 
 == নেটওয়ার্ক (Network, [[network]]) ==
@@ -64,4 +65,4 @@
 
 প্রতিটা প্রোগ্রাম সোর্স গাছের userland/ থেকে build করা একটা সাধারণ ELF ফাইল; আপনি
 [[c-programming|tcc]] দিয়ে নিজেরটা লিখতে পারেন।
-#en-sha 91c5fde0688711171b3bbdb50412559bc59295e26327468a9201f2a231135515
+#en-sha f2403d5a19a3f948aa45df53f4d184d245c0037f64e57942518e0b69f35c7508

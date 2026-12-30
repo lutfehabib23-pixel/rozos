@@ -29,6 +29,7 @@
   [[mount]]    attach a disk (umount: detach)
   [[usb|lsusb]]    list USB devices
   [[phone]]    files on a phone or camera (USB)
+  [[eject]]    CD and DVD discs (USB drive)
   [[modules|insmod]]   load a kernel module (lsmod, rmmod)
 
 == Network ([[network]]) ==

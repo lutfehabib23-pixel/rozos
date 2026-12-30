@@ -2594,14 +2594,14 @@ int ui_trash_count(void)
 /* ধাপ ৩৮ড: ডিস্কের দেখানোর নাম (rozui.h দেখুন) */
 void ui_disk_name(const char *dev, const char *mp, const char *fs, const char *kind, const char *label, char *out, size_t n)
 {
-    const char *kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : fs;
+    const char *kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : !strcmp(kind, "cd") ? "CD/DVD" : fs;   /* ৪১ল */
     const char *tail = !strncmp(mp, "/mnt/", 5) ? mp + 5 : mp;
     if (!n) return;
     if (label && label[0] && strcmp(label, "-") && strcasecmp(label, "NO NAME")) {   /* FAT-এর ফাঁকা নাম "NO NAME" = নাম নেই */
         snprintf(out, n, "%s (%s)", label, kk);
         return;
     }
-    if (!strcmp(kind, "usb")) {
+    if (!strcmp(kind, "usb") || !strcmp(kind, "cd")) {
         static struct rozos_diskinfo di[64];
         long k, c = rozos_diskctl(ROZOS_DISK_LIST, NULL, di, sizeof(di));
         for (k = 0; k < c && k < 64; k++) {
@@ -2611,7 +2611,7 @@ void ui_disk_name(const char *dev, const char *mp, const char *fs, const char *k
                 snprintf(m, sizeof(m), "%s", di[k].model);
                 for (e = (int)strlen(m) - 1; e >= 0 && m[e] == ' '; e--) m[e] = '\0';
                 if (m[0]) {
-                    snprintf(out, n, "%s (USB)", m);
+                    snprintf(out, n, "%s (%s)", m, kk);
                     return;
                 }
             }

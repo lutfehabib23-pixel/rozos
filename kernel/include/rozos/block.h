@@ -69,6 +69,9 @@ struct block_device {
     int      io_busy;                                /* lock ছাড়া কয়টা পড়া চলছে */
     uint64_t wb_pos, wb_sweep_ms;                    /* পরের লেখার জায়গা (ঠিকানার ক্রমে), এই ঘোরার শুরু */
     uint32_t wb_rate;                                /* মাপা লেখার গতি (KiB/সে.) */
+    /* ধাপ ৪১ল: CD/DVD — optical = 1; session_lba = শেষ session কোথায় শুরু (২০৪৮-এর sector) */
+    int      optical;
+    uint32_t session_lba;
 };
 
 /* ধাপ ৩৬ণ: read-ahead আর cache-এর হিসাব */

@@ -845,14 +845,15 @@ static void page_disks(ui_ctx *u, int x, int y, int w, int h)
         freeb = (unsigned long long)v.f_bfree * v.f_frsize;
         /* ধাপ ২৪ঘ: Windows-এর মতো পরিচয় — ভলিউমের নাম আর ডিস্কের ধরন */
         kname = !strcmp(kind, "nvme") ? "NVMe SSD" : !strcmp(kind, "sata") ? "SATA disk" :
-                !strcmp(kind, "usb") ? "USB drive" : !strcmp(kind, "rozos-usb") ? "rozOS pen drive - your files" :
+                !strcmp(kind, "usb") ? "USB drive" : !strcmp(kind, "cd") ? "CD/DVD" :   /* ৪১ল */
+                !strcmp(kind, "rozos-usb") ? "rozOS pen drive - your files" :
                 !strcmp(fs, "tmpfs") ? "RAM" : "memory";   /* ধাপ ৩৬ঞ: tmpfs-এর মাপ = পুরো RAM, তাই নাম RAM */
         snprintf(t, sizeof(t), "%s%s%s  -  %s  (%s, %s)%s", strcmp(label, "-") ? "\"" : "",
                  strcmp(label, "-") ? label : "", strcmp(label, "-") ? "\"  " : "", kname, path,
                  strcmp(dev, "-") ? dev : fs, v.f_flag & ST_RDONLY ? "  read-only" : "");
         ui_label(u->s, x, yy, t, T->text);
         /* ধাপ ২৪গ: ডিস্কে লেখা চালু/বন্ধ (NTFS সবসময় শুধু পড়া; "/" বদলানো যায় না) */
-        if (strcmp(dev, "-") && strcmp(path, "/") && strcmp(path, "/boot") && strcmp(fs, "ntfs") && strcmp(fs, "tmpfs") && strcmp(fs, "devfs")) {
+        if (strcmp(dev, "-") && strcmp(path, "/") && strcmp(path, "/boot") && strcmp(fs, "ntfs") && strcmp(kind, "cd") && strcmp(fs, "tmpfs") && strcmp(fs, "devfs")) {
             int ro = (v.f_flag & ST_RDONLY) != 0;
             if (ui_do_button(u, x + w - 170, yy - 4, 150, 24, ro ? "Allow writing" : "Make read-only")) {
                 char q[200];
@@ -868,6 +869,8 @@ static void page_disks(ui_ctx *u, int x, int y, int w, int h)
             }
         } else if (!strcmp(fs, "ntfs")) {
             ui_label(u->s, x + w - 170, yy, "NTFS: read-only", T->text_dim);
+        } else if (!strcmp(kind, "cd")) {        /* ধাপ ৪১ল */
+            ui_label(u->s, x + w - 170, yy, "disc: read-only", T->text_dim);
         }
         human(a, sizeof(a), total - freeb);
         human(b, sizeof(b), freeb);
@@ -978,18 +981,21 @@ static void page_network(ui_ctx *u, int x, int y, int w, int h)
 {
     const struct ui_theme *T = ui_theme_get();
     struct rozos_netinfo ni;
-    int i, yy = y + 4, any = 0;
+    int i, k0, yy = y + 4, any = 0;
     (void)w;
-    for (i = 0; i < 4 && yy + 140 < y + h; i++) {   /* ধাপ ৩৭থ: ১২০ → ১৪০ (IPv6-এর সারি) */
+    /* ধাপ ৪১ষ: আগে যেগুলো লাগানো (link up), পরে বাকিগুলো — নইলে ফোনের usb0 (শেষ কার্ড) ছোট জানালায় পড়ে না */
+    for (k0 = 0; k0 < 12 && yy + 140 < y + h; k0++) {   /* ধাপ ৩৭থ: ১২০ → ১৪০ (IPv6-এর সারি) */
         struct in_addr a;
         char t[160], ip[20], gw[20], dns[20], mask[20];
-        if (rozos_netinfo(i, &ni) < 0) break;
+        i = k0 % 6;
+        if (rozos_netinfo(i, &ni) < 0) continue;
         any = 1;
+        if ((ni.link_up ? 0 : 1) != k0 / 6) continue;
         a.s_addr = ni.ip; snprintf(ip, sizeof(ip), "%s", inet_ntoa(a));
         a.s_addr = ni.netmask; snprintf(mask, sizeof(mask), "%s", inet_ntoa(a));
         a.s_addr = ni.gateway; snprintf(gw, sizeof(gw), "%s", inet_ntoa(a));
         a.s_addr = ni.dns; snprintf(dns, sizeof(dns), "%s", inet_ntoa(a));
-        snprintf(t, sizeof(t), "%s  (%s)   link %s", ni.name, ni.driver, ni.link_up ? "up" : "down");
+        snprintf(t, sizeof(t), "%s  (%s)   link %s", ni.name, !strcmp(ni.driver, "usb-net") ? "phone or USB network" : ni.driver, ni.link_up ? "up" : "down");
         ui_label(u->s, x, yy, t, T->text);
         snprintf(t, sizeof(t), "address %s / %s   %s", ip, mask, ni.dhcp ? "(DHCP)" : "(fixed)");
         ui_label(u->s, x + 16, yy + 22, t, T->text);

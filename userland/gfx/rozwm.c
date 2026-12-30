@@ -2876,9 +2876,13 @@ static void snd_change(int click, int step)
     update_snd();
 }
 
+static int net_usb;                                      /* ধাপ ৪১ষ: net_ip ফোনের (USB) কার্ডের */
+
 static void update_net(void)
 {
     struct rozos_netinfo ni;
+    int us = 0, ip_link = 0;
+    char uip[20] = "";
     int st = 0, i, ws = 0, wr = 0;
     char ip[20] = "", wip[20] = "", wsid[40] = "";
     for (i = 0; rozos_netinfo(i, &ni) == 0; i++) {           /* ধাপ ৩৬খ: LAN আইকন = প্রথম তারের কার্ড (wlan0 নয়) */
@@ -2887,11 +2891,21 @@ static void update_net(void)
                 snprintf(wip, sizeof(wip), "%u.%u.%u.%u", ni.ip & 255, (ni.ip >> 8) & 255, (ni.ip >> 16) & 255, ni.ip >> 24);
             continue;
         }
+        if (!strcmp(ni.driver, "usb-net")) {             /* ধাপ ৪১ষ: তার লাগানো না থাকলে নিচে এটাই দেখানো */
+            if (!ni.link_up) continue;
+            us = ni.configured && ni.ip ? 3 : 2;
+            if (us == 3)
+                snprintf(uip, sizeof(uip), "%u.%u.%u.%u", ni.ip & 255, (ni.ip >> 8) & 255, (ni.ip >> 16) & 255, ni.ip >> 24);
+            continue;
+        }
         if (st) continue;
         st = ni.configured && ni.ip ? 3 : ni.link_up ? 2 : 1;
+        ip_link = ni.link_up;                            /* ধাপ ৪১ষ: তার খুললেও ঠিকানা থেকে যায় */
         if (st == 3)
             snprintf(ip, sizeof(ip), "%u.%u.%u.%u", ni.ip & 255, (ni.ip >> 8) & 255, (ni.ip >> 16) & 255, ni.ip >> 24);
     }
+    if (us > (st == 3 && !ip_link ? 1 : st)) { st = us; snprintf(ip, sizeof(ip), "%s", uip); net_usb = 1; }   /* ধাপ ৪১ষ */
+    else net_usb = 0;
     {                                                    /* ধাপ ৩৬ঘ: WiFi-র অবস্থা (rozwifid লেখে) */
         FILE *f = fopen("/tmp/.rozwifi", "r");
         char w[16] = "", line[100];
@@ -3228,8 +3242,9 @@ static void taskbar_hover(void)
         return;
     }
     if (mx >= W - TRAY_W + TC_LANG && mx < W - TRAY_W + TC_LANG + TC_NET) {
-        if (net_state == 3) snprintf(t, sizeof(t), "Network: connected, %s", net_ip);
-        else snprintf(t, sizeof(t), "%s", net_state == 2 ? "Network: cable connected, no address yet (DHCP)" :
+        if (net_state == 3) snprintf(t, sizeof(t), net_usb ? "Network: connected through the phone (USB), %s" : "Network: connected, %s", net_ip);
+        else snprintf(t, sizeof(t), "%s", net_state == 2 && net_usb ? "Network: phone connected (USB), no address yet (DHCP)" :
+                      net_state == 2 ? "Network: cable connected, no address yet (DHCP)" :
                       net_state == 1 ? "Network: cable unplugged / no link" : "Network: no supported network card");
         set_tip(t, mx);
         return;
@@ -3306,14 +3321,14 @@ static void usb_mount_watch(void)
     msg[0] = '\0';
     for (line = strtok_r(mb, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         char dev[32], mp[96], fs[16], kind[16] = "-", label[48] = "-";
-        if (sscanf(line, "%31s %95s %15s %15s %47[^\n]", dev, mp, fs, kind, label) < 3 || strcmp(kind, "usb")) continue;
+        if (sscanf(line, "%31s %95s %15s %15s %47[^\n]", dev, mp, fs, kind, label) < 3 || (strcmp(kind, "usb") && strcmp(kind, "cd"))) continue;   /* ৪১ল: CD/DVD-ও */
         if (!strncmp(mp, "/mnt/", 5) && cl + strlen(mp) + 2 < sizeof(cur)) {
             cl += (size_t)snprintf(cur + cl, sizeof(cur) - cl, "%s\n", mp);
             if (primed && !strstr(prev, mp))
             {
                 char nm[96];                     /* ধাপ ৩৮ড: "JetFlash Transcend 4GB (USB)" */
                 ui_disk_name(dev, mp, fs, kind, label, nm, sizeof(nm));
-                snprintf(msg, sizeof(msg), "USB drive connected: %s - %s (Files > This PC)", nm, mp);
+                snprintf(msg, sizeof(msg), "%s: %s - %s (Files > This PC)", !strcmp(kind, "cd") ? "Disc inserted" : "USB drive connected", nm, mp);
             }
         }
     }
@@ -3321,7 +3336,7 @@ static void usb_mount_watch(void)
         char tmp[1024], *l2, *s2;
         snprintf(tmp, sizeof(tmp), "%s", prev);
         for (l2 = strtok_r(tmp, "\n", &s2); l2; l2 = strtok_r(NULL, "\n", &s2))
-            if (!strstr(cur, l2)) { snprintf(msg, sizeof(msg), "USB drive removed: %s", l2); break; }
+            if (!strstr(cur, l2)) { snprintf(msg, sizeof(msg), "%s removed: %s", !strncmp(l2, "/mnt/cd", 7) ? "Disc" : "USB drive", l2); break; }
     }
     if (msg[0]) set_osd(msg);
     snprintf(prev, sizeof(prev), "%s", cur);

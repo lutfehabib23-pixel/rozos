@@ -6,15 +6,28 @@
  * যতক্ষণ খোলা আছে ততক্ষণ পড়া/লেখা যায়)।
  *
  * ধাপ ৬:
- *   - lock: একটা recursive kmutex (vfs_lock) সব public ফাংশন ঘিরে রাখে। ext2 ও
- *     tmpfs/devfs শুধু VFS দিয়েই ডাকা হয়, তাই তারাও এর ভেতরে সুরক্ষিত। ডিভাইস
- *     (VNODE_CHARDEV) পড়া/লেখার সময় lock ছাড়া হয় — কিবোর্ডের জন্য অপেক্ষারত
+ *   - lock (ধাপ ৪১স; আগে সবার একটাই vfs_lock ছিল, এখন প্রতিটা mount-এর নিজের) — নিচে "lock-এর নিয়ম"।
+ *     ext2, tmpfs … শুধু VFS দিয়েই ডাকা হয়, তাই তারা নিজের mount-এর lock-এর ভেতরে সুরক্ষিত। ডিভাইস
+ *     (VNODE_CHARDEV) পড়া/লেখার সময় কোনো lock ধরা থাকে না — কিবোর্ডের জন্য অপেক্ষারত
  *     প্রসেস যেন বাকি সবার ফাইল-অ্যাক্সেস আটকে না রাখে।
  *   - file descriptor: "open file description" (struct file: offset, flags, vnode)
  *     একটা গ্লোবাল পুলে, refcount সহ; প্রতিটি প্রসেসের নিজস্ব fd টেবিল (struct
  *     vfs_fdtable) সেগুলোর দিকে পয়েন্টার রাখে — fork/dup-এ একই description ভাগ হয়
  *     (Unix-এর মতো offset-ও)। কোন টেবিল চলবে তা proc.c-র hook বলে দেয়; কার্নেলের
- *     থ্রেডগুলো (kmon) kernel_fdt ব্যবহার করে। */
+ *     থ্রেডগুলো (kmon) kernel_fdt ব্যবহার করে।
+ *
+ * ধাপ ৪১স — lock-এর নিয়ম:
+ *   - একটা vnode-এর (আর তার ফাইলসিস্টেমের) সব কাজ তার mount-এর lock ধরে (vn_lock_of)। mount ছাড়া vnode
+ *     (socket, pipe, shm) আর mount না-থাকা ডিস্কের কাজ vfs_lock-এ।
+ *   - একসাথে একটাই mount-এর lock। পথ খোঁজা (walk) এক mount থেকে আরেকটায় গেলে: আগে নতুনটার root-এর ref, তারপর
+ *     আগেরটার lock ছাড়া, তারপর নতুনটার lock (mnt_switch)। ref থাকলে সেই mount umount হয় না।
+ *     একটা ধরে আরেকটার অপেক্ষা = দুজন উল্টো ক্রমে হলে চিরকাল আটকে থাকা। শুধু umount দুটো ধরে (ওপরেরটা, তারপর
+ *     নিজেরটা) — বাকি কেউ একটা ধরে অন্যটা চায় না, তাই নিরাপদ।
+ *   - vnode-এর শেষ ref তার নিজের mount-এর lock-এ ছাড়া (vnode_unref নিজে নেয়) — অন্য mount-এর lock ধরে নয় (put)।
+ *   - mount-এর তালিকা বদলায় শুধু mnt_mutex ধরে (mount, umount); fd টেবিল আর file description-এর ref fd_lock-এ
+ *     (spinlock; ডিস্কের অপেক্ষা নেই)।
+ *   - ক্রম: BKL → mnt_mutex → mount-এর lock → fcache / journal-এর তালিকা / block_lock / net_lock।
+ *   - boot option `onevfslock`: সব mount vfs_lock-ই ব্যবহার করে (আগের মতো) — তুলনা আর সমস্যা খোঁজার জন্য। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -23,6 +36,7 @@
 #include <rozos/errno.h>
 #include <rozos/string.h>
 #include <rozos/heap.h>
+#include <rozos/printf.h>
 #include <rozos/sched.h>
 #include <rozos/spinlock.h>
 #include <rozos/unix.h>   /* ধাপ ৩৪ঙ-৩খ: unix_is_vnode */
@@ -31,8 +45,11 @@
 #include <rozos/fcache.h> /* ধাপ ৩৮প: লেখায় ভাগ করা পাতার ক্যাশ মোছা */
 #include <rozos/proc.h>   /* ধাপ ৪১ছ: lock-এর মালিক (pid) */
 #include <rozos/pty.h>                     /* ধাপ ৪১ঝ: pty_set_nonblock */
+#include <rozos/journal.h>                 /* ধাপ ৪১স: umount-এর আগে fs_sync */
 
 #define VFS_MAX_FILESYSTEMS 8
+
+int kernel_cmdline_has(const char *word);   /* main.c */
 
 struct file {
     int used;
@@ -65,10 +82,87 @@ struct vfs_fdtable {
 static struct vfs_fdtable kernel_fdt;
 static struct vfs_fdtable *(*fdt_hook)(void);
 static struct kmutex vfs_lock = KMUTEX_INIT("vfs");
-struct thread *vfs_lock_owner(void) { return vfs_lock.owner; }   /* ধাপ ২৭ক-৪: hangwatch */
+/* ---------- ধাপ ৪১স: প্রতি mount-এর lock (নিয়ম ফাইলের শুরুতে) ---------- */
 
-#define LOCK()   kmutex_lock(&vfs_lock)
+static struct kmutex mount_locks[VFS_MAX_MOUNTS] = { [0 ... VFS_MAX_MOUNTS - 1] = KMUTEX_INIT("vfs") };   /* mounts[]-এর ঘর ধরে; কখনো মুক্ত হয় না */
+static struct kmutex mnt_mutex = KMUTEX_INIT("mount");
+static int one_lock;                             /* boot: onevfslock */
+static struct mount *volatile mounting;          /* fs->mount চলছে এমন ঘর (active এখনো 0) */
+
+#define LOCK()   kmutex_lock(&vfs_lock)          /* mount ছাড়া জিনিস */
 #define UNLOCK() kmutex_unlock(&vfs_lock)
+
+static struct kmutex *mlock(const struct mount *m)
+{
+    return m && !one_lock ? &mount_locks[m - mounts] : &vfs_lock;
+}
+
+static struct kmutex *vn_lock_of(const struct vnode *vn) { return mlock(vn->mount); }
+
+/* *h = এই কাজে ধরা lock (NULL = কিছু ধরা নেই)। m-এরটা ধরা — আগেরটা আগে ছেড়ে */
+static void mnt_switch(struct kmutex **h, const struct mount *m)
+{
+    struct kmutex *l = mlock(m);
+    if (*h == l) return;
+    if (*h) kmutex_unlock(*h);
+    *h = l;
+    kmutex_lock(l);
+}
+
+static void mnt_done(struct kmutex **h)
+{
+    if (*h) kmutex_unlock(*h);
+    *h = NULL;
+}
+
+/* ref ছাড়া, vnode-এর নিজের mount-এর lock-এ গিয়ে */
+static void put(struct kmutex **h, struct vnode *vn)
+{
+    mnt_switch(h, vn->mount);
+    vnode_unref(vn);
+}
+
+struct kmutex *vfs_vn_hold(const struct vnode *vn)
+{
+    struct kmutex *l = vn_lock_of(vn);
+    kmutex_lock(l);
+    return l;
+}
+
+static struct kmutex *dev_lock_of(const struct block_device *dev)
+{
+    size_t i;
+    for (i = 0; dev && i < VFS_MAX_MOUNTS; i++)
+        if (mounts[i].bdev == dev && (mounts[i].active || mounting == &mounts[i])) return mlock(&mounts[i]);
+    return &vfs_lock;
+}
+
+/* dev যে mount-এ তার lock (mount নেই = vfs_lock)। অপেক্ষার মাঝে mount/umount হলে আবার দেখা */
+struct kmutex *vfs_dev_hold(const struct block_device *dev)
+{
+    for (;;) {
+        struct kmutex *l = dev_lock_of(dev);
+        kmutex_lock(l);
+        if (dev_lock_of(dev) == l) return l;
+        kmutex_unlock(l);
+    }
+}
+
+void vfs_hold_drop(struct kmutex *l) { kmutex_unlock(l); }
+
+/* ধাপ ২৭ক-৪: hangwatch — যেটার জন্য কেউ অপেক্ষায় সেটার মালিক, না থাকলে যেকোনো ধরা একটার */
+struct thread *vfs_lock_owner(void)
+{
+    struct thread *any = vfs_lock.owner;
+    int i;
+    if (any && vfs_lock.waiting) return any;
+    for (i = 0; i < VFS_MAX_MOUNTS; i++) {
+        struct thread *o = mount_locks[i].owner;
+        if (o && mount_locks[i].waiting) return o;
+        if (!any) any = o;
+    }
+    return any;
+}
 
 static struct vfs_fdtable *cur_fdt(void)
 {
@@ -220,17 +314,28 @@ static int vop_setmode(struct vnode *vn, uint32_t mode)          /* ধাপ �
 void vnode_unref(struct vnode *vn)
 {
     uint32_t old;
+    struct kmutex *l;
     if (!vn) {
         return;
     }
-    /* ধাপ ৩৪ঙ-৫: পারমাণবিক কমানো — শূন্য হলে কিছু না (আগের মতো), শেষ জনই release করে */
-    do {
+    /* ধাপ ৩৪ঙ-৫: পারমাণবিক কমানো — শূন্য হলে কিছু না (আগের মতো), শেষ জনই release করে।
+     * ধাপ ৪১স: ১ থেকে ০ শুধু mount-এর lock ধরে — ০ হওয়া আর nlink দেখার মাঝে ফাইলসিস্টেম vnode-টা সরাতে পারে */
+    for (;;) {
         old = vn->refcount;
         if (old == 0) return;
+        if (old == 1) break;
+        if (atomic_cmpxchg32((volatile uint32_t *)&vn->refcount, old, old - 1) == old) return;
+    }
+    l = vn->mount ? vn_lock_of(vn) : NULL;
+    if (l) kmutex_lock(l);
+    do {
+        old = vn->refcount;
+        if (old == 0) break;
     } while (atomic_cmpxchg32((volatile uint32_t *)&vn->refcount, old, old - 1) != old);
     if (old == 1 && vn->nlink == 0 && vn->ops && vn->ops->release) {
         vop_release(vn);                     /* ধাপ ৩৪ঙ-৪: ডিভাইস/socket হলে BKL-এ */
     }
+    if (l) kmutex_unlock(l);
 }
 
 /* ---------- সেটআপ ---------- */
@@ -242,6 +347,8 @@ int vfs_init(void)
     fs_count = 0;
     mount_count = 0;
     root_mount = NULL;
+    one_lock = kernel_cmdline_has("onevfslock");   /* ধাপ ৪১স */
+    if (one_lock) kprintf("[vfs] one lock for all mounts (boot option onevfslock)\n");
     return 0;
 }
 
@@ -290,9 +397,11 @@ const struct mount *vfs_mount_at(size_t index)
  * বেশি হলে -ELOOP (চক্রে আটকে না থাকা) */
 #define SYMLOOP_MAX 8
 
-/* start-এর ref নিজে নেয় (শেষে ছাড়ে বা *out-এ দেয়); path '/' ছাড়াও শুরু হতে পারে (start থেকে) */
+/* start-এর ref নিজে নেয় (শেষে ছাড়ে বা *out-এ দেয়); path '/' ছাড়াও শুরু হতে পারে (start থেকে)।
+ * ধাপ ৪১স: m-এর lock ধরে ডাকা (*h); ভেতরে সবসময় cur যে mount-এ (m) শুধু সেটার lock ধরা। ফেরার সময় *out-এর
+ * mount-এর lock ধরা থাকে — ভুল হলেও *h-এ যেটা ধরা, ডাকা জায়গা mnt_done করে */
 static int walk(struct vnode *start, struct mount *m, const char *path, struct vnode **out, struct mount **mnt_out,
-                int follow, int depth)
+                int follow, int depth, struct kmutex **h)
 {
     struct vnode *cur = start, *next;
     char comp[VFS_NAME_MAX + 1];
@@ -331,6 +440,7 @@ static int walk(struct vnode *start, struct mount *m, const char *path, struct v
                 vnode_unref(cur);
                 cur = next;
                 m = cur->mount ? cur->mount : root_mount;
+                mnt_switch(h, m);         /* ধাপ ৪১স */
             }
             if (cur->parent) {
                 next = cur->parent;
@@ -365,9 +475,12 @@ static int walk(struct vnode *start, struct mount *m, const char *path, struct v
         while (cur->covered_by) {
             m = cur->covered_by;
             next = m->root;
-            vnode_ref(next);
+            vnode_ref(next);              /* ধাপ ৪১স: umount দুটো lock-ই ধরে, তাই এই lock-এ root ঠিক আছে; ref-এর পরে আর সরে না */
             vnode_unref(cur);
+            vnode_unref(dir);             /* আগের mount-এর — তার lock ছাড়ার আগে (mount-এর root symlink নয়, dir আর লাগে না) */
+            dir = NULL;
             cur = next;
+            mnt_switch(h, m);
         }
 
         if (cur->type == VNODE_SYMLINK && (*path || follow)) {   /* ধাপ ৪১ঞ */
@@ -405,8 +518,9 @@ static int walk(struct vnode *start, struct mount *m, const char *path, struct v
                 dir = root_mount->root;
                 dirm = root_mount;
                 vnode_ref(dir);
+                mnt_switch(h, dirm);                 /* ধাপ ৪১স */
             }
-            r = walk(dir, dirm, np, out, mnt_out, follow, depth + 1);
+            r = walk(dir, dirm, np, out, mnt_out, follow, depth + 1, h);
             kfree(np);
             return r;
         }
@@ -421,8 +535,9 @@ static int walk(struct vnode *start, struct mount *m, const char *path, struct v
 }
 
 /* path → vnode (refcount বাড়ানো)। *mnt_out = যে mount-এর ভেতরে।
- * ধাপ ৪১ঞ: follow = ০ হলে শেষ অংশ symlink হলে সেটাই (lstat/readlink) */
-static int resolve_ex(const char *path, struct vnode **out, struct mount **mnt_out, int follow)
+ * ধাপ ৪১ঞ: follow = ০ হলে শেষ অংশ symlink হলে সেটাই (lstat/readlink)
+ * ধাপ ৪১স: *h = NULL (বা ধরা একটা lock, সেটা ছাড়া হতে পারে) দিয়ে ডাকা; পরে vnode-এর mount-এর lock ধরা থাকে */
+static int resolve_ex(const char *path, struct vnode **out, struct mount **mnt_out, int follow, struct kmutex **h)
 {
     if (!path || path[0] != '/') {
         return -EINVAL;
@@ -433,18 +548,14 @@ static int resolve_ex(const char *path, struct vnode **out, struct mount **mnt_o
     if (strnlen(path, VFS_PATH_MAX) >= VFS_PATH_MAX) {
         return -ENAMETOOLONG;
     }
+    mnt_switch(h, root_mount);
     vnode_ref(root_mount->root);
-    return walk(root_mount->root, root_mount, path, out, mnt_out, follow, 0);
+    return walk(root_mount->root, root_mount, path, out, mnt_out, follow, 0, h);
 }
 
-static int resolve(const char *path, struct vnode **out, struct mount **mnt_out)
+static int resolve(const char *path, struct vnode **out, struct mount **mnt_out, struct kmutex **h)
 {
-    return resolve_ex(path, out, mnt_out, 1);
-}
-
-static int do_vfs_lookup(const char *path, struct vnode **out)
-{
-    return resolve(path, out, NULL);
+    return resolve_ex(path, out, mnt_out, 1, h);
 }
 
 int vfs_split_path(const char *path, char *parent, size_t parent_size, char *name, size_t name_size)
@@ -494,7 +605,7 @@ int vfs_split_path(const char *path, char *parent, size_t parent_size, char *nam
 }
 
 /* parent ডিরেক্টরি ও শেষ নাম একসাথে */
-static int resolve_parent(const char *path, struct vnode **dir, char *name)
+static int resolve_parent(const char *path, struct vnode **dir, char *name, struct mount **mnt_out, struct kmutex **h)
 {
     char parent[VFS_PATH_MAX];
     int err = vfs_split_path(path, parent, sizeof(parent), name, VFS_NAME_MAX + 1);
@@ -504,7 +615,7 @@ static int resolve_parent(const char *path, struct vnode **dir, char *name)
     if (!strcmp(name, ".") || !strcmp(name, "..")) {
         return -EINVAL;
     }
-    err = resolve(parent, dir, NULL);
+    err = resolve(parent, dir, mnt_out, h);
     if (err < 0) {
         return err;
     }
@@ -517,23 +628,24 @@ static int resolve_parent(const char *path, struct vnode **dir, char *name)
 
 /* ---------- mount ---------- */
 
+/* ধাপ ৪১স: mnt_mutex ধরে। fs->mount-এর সময় (বড় ডিস্কে পুরো যাচাই লম্বা হতে পারে) শুধু নতুন mount-এর নিজের lock ধরা —
+ * বাকি ফাইলের কাজ চলে। যেখানে বসবে সেই ফোল্ডারের ref ধরা থাকে, শেষে তার lock-এ বসানো */
 static int do_vfs_mount(const char *path, const char *fs_name, const void *arg)
 {
     const struct filesystem *fs = find_fs(fs_name);
     struct mount *m;
     struct vnode *root = NULL, *covered = NULL;
     struct mount *parent_mount = NULL;
+    struct kmutex *h = NULL;
+    size_t i;
     int err;
 
     if (!fs) {
         return -ENODEV;
     }
-    {
-        size_t i;
-        for (i = 0; i < mount_count && mounts[i].active; i++) { }
-        if (i == mount_count && mount_count >= VFS_MAX_MOUNTS) {
-            return -ENOMEM;
-        }
+    for (i = 0; i < mount_count && mounts[i].active; i++) { }
+    if (i == mount_count && mount_count >= VFS_MAX_MOUNTS) {
+        return -ENOMEM;
     }
     if (strnlen(path, VFS_PATH_MAX) >= VFS_PATH_MAX) {
         return -ENAMETOOLONG;
@@ -542,62 +654,79 @@ static int do_vfs_mount(const char *path, const char *fs_name, const void *arg)
     if (!strcmp(path, "/") && !root_mount) {
         covered = NULL;
     } else {
-        err = resolve(path, &covered, &parent_mount);
+        err = resolve(path, &covered, &parent_mount, &h);
         if (err < 0) {
+            mnt_done(&h);
             return err;
         }
         if (covered->type != VNODE_DIR) {
-            vnode_unref(covered);
-            return -ENOTDIR;
-        }
-        if (covered->covered_by) {
-            vnode_unref(covered);
-            return -EBUSY;
-        }
+            err = -ENOTDIR;
+        } else if (covered->covered_by) {
+            err = -EBUSY;
         /* ধাপ ৩৭ম: resolve() mount point পেরিয়ে ভেতরের ফাইলসিস্টেমের root-এ পৌঁছায়, তাই "/mnt/usb"-এ
          * আগে থেকে কিছু থাকলে ওপরের পরীক্ষা ধরত না — দ্বিতীয় USB ডিস্ক প্রথমটার root-এর ওপর একই পথে
          * বসে যেত (দুটো "এক হয়ে যাওয়া")। এখন অন্য mount-এর root-এর ওপর mount নিষেধ (-EBUSY), ফলে
          * usbd পরের নাম (/mnt/usb2 ...) নেয়। "/"-এর root আগের মতোই (root_mount বাদ)। */
-        if (parent_mount && parent_mount != root_mount && covered == parent_mount->root) {
-            vnode_unref(covered);
-            return -EBUSY;
+        } else if (parent_mount && parent_mount != root_mount && covered == parent_mount->root) {
+            err = -EBUSY;
         }
+        if (err < 0) vnode_unref(covered);
+        mnt_done(&h);
+        if (err < 0) return err;
     }
 
-    err = fs->mount(arg, &root);
-    if (err < 0) {
-        vnode_unref(covered);
-        return err;
-    }
-
+    m = &mounts[i];                       /* ধাপ ১৫ক: umount করা ঘর আবার */
+    kmutex_lock(mlock(m));
+    memset(m, 0, sizeof(*m));
     {
-        size_t i;
-        for (i = 0; i < mount_count && mounts[i].active; i++) { }
-        if (i == mount_count) mount_count++;
-        m = &mounts[i];                   /* ধাপ ১৫ক: umount করা ঘর আবার */
-        memset(m, 0, sizeof(*m));
-        m->active = 1;
-        {
-            static uint32_t next_dev = 1;
-            m->dev = next_dev++;          /* ধাপ ৪১ঙ: আবার mount করলেও নতুন নম্বর (পুরোনো inode-এর সাথে না মেলে) */
-        }
+        static uint32_t next_dev = 1;
+        m->dev = next_dev++;              /* ধাপ ৪১ঙ: আবার mount করলেও নতুন নম্বর (পুরোনো inode-এর সাথে না মেলে) */
     }
     strncpy(m->path, path, sizeof(m->path) - 1);
     if (arg && (!strcmp(fs->name, "ext2") || !strcmp(fs->name, "fat") ||
-                !strcmp(fs->name, "ntfs") || !strcmp(fs->name, "exfat"))   /* ধাপ ২৪গ */) strncpy(m->source, (const char *)arg, sizeof(m->source) - 1);
+                !strcmp(fs->name, "ntfs") || !strcmp(fs->name, "exfat") ||   /* ধাপ ২৪গ */
+                !strcmp(fs->name, "iso9660"))   /* ধাপ ৪১ল */) strncpy(m->source, (const char *)arg, sizeof(m->source) - 1);
     else strncpy(m->source, fs->name, sizeof(m->source) - 1);
     m->bdev = arg && strcmp(m->source, fs->name) ? block_find(m->source) : NULL;   /* ধাপ ৪১ঠ */
     m->fs = fs;
+    mounting = m;                         /* এখন থেকে vfs_dev_hold(m->bdev) এই lock-এ আসে (jcommit) */
+
+    err = fs->mount(arg, &root);
+    if (err < 0) {
+        m->bdev = NULL;
+        mounting = NULL;
+        kmutex_unlock(mlock(m));
+        vnode_unref(covered);
+        return err;
+    }
     m->root = root;
     m->covered = covered;                 /* covered-এর ref mount যতক্ষণ আছে ততক্ষণ থাকে */
     root->mount = m;
     root->parent = covered ? covered->parent : NULL;
     vnode_ref(root);
     m->base_ref = root->refcount;
-    (void)parent_mount;
+    kmutex_unlock(mlock(m));
 
     if (covered) {
+        mnt_switch(&h, parent_mount);
+        if (covered->nlink == 0) {        /* এর মধ্যে ফোল্ডারটা কেউ মুছেছে */
+            mnt_done(&h);
+            kmutex_lock(mlock(m));
+            if (m->fs->umount) (void)m->fs->umount(root);
+            m->bdev = NULL;
+            m->covered = NULL;
+            mounting = NULL;
+            kmutex_unlock(mlock(m));
+            vnode_unref(covered);
+            return -ENOENT;
+        }
+    }
+    if (i == mount_count) mount_count++;
+    m->active = 1;
+    mounting = NULL;
+    if (covered) {
         covered->covered_by = m;
+        mnt_done(&h);
     } else {
         root_mount = m;
     }
@@ -612,24 +741,15 @@ static uint32_t err_seq_of(const struct vnode *vn, const struct mount *mnt)
     return vn && vn->type == VNODE_FILE && mnt && mnt->bdev ? block_dev_err_seq(mnt->bdev) : block_err_seq();
 }
 
-static struct file *get_file(int fd)
-{
-    struct vfs_fdtable *t = cur_fdt();
-    if (fd < 0 || fd >= VFS_MAX_FDS || !t->fd[fd]) {
-        return NULL;
-    }
-    return t->fd[fd];
-}
-
 /* ধাপ ৩৪ঙ-৩: description-এর refs আর fd টেবিলের ঘর — BKL ছাড়া চলা read/write (pipe) এগুলো ছোঁয়,
- * তাই সব বদল এই ছোট lock-এ। শেষ ref গেলে মুক্ত করা (vnode ছাড়া) lock-এর বাইরে, আগের মতো vfs_lock-এ। */
+ * তাই সব বদল এই ছোট lock-এ। ধাপ ৪১স: fd আর files[]-এর ঘর খোঁজা, FD_CLOEXEC আর description-এর flag-ও (আগে vfs_lock-এ)।
+ * শেষ ref গেলে মুক্ত করা lock-এর বাইরে (file_put)। */
 static spinlock_t fd_lock = SPINLOCK_INIT;
 
-static void file_ref(struct file *f)
+/* fd_lock ধরে */
+static struct file *get_file(const struct vfs_fdtable *t, int fd)
 {
-    uint64_t fl = spin_lock_irqsave(&fd_lock);
-    f->refs++;
-    spin_unlock_irqrestore(&fd_lock, fl);
+    return fd < 0 || fd >= VFS_MAX_FDS ? NULL : t->fd[fd];
 }
 
 /* ---------- ধাপ ৪১ছ: ফাইল lock ----------
@@ -760,21 +880,35 @@ static int flk_set(const struct vnode *vn, int kind, int pid, const struct file 
     }
 }
 
+static int file_hint;                        /* ধাপ ৪১স: এর আগের files[] ঘরগুলো ভরা (fd_lock) */
+
+/* একটা ref ছাড়া; শেষটা হলে description মুক্ত। ধাপ ৪১স: কোনো mount-এর lock না ধরে ডাকা (বা এই ফাইলের নিজেরটা ধরে) —
+ * vnode ছাড়া নিজের lock-এ। ডিভাইস, pipe, socket-এর শেষ ref আগের মতোই BKL-এর ভেতরে */
 static void file_put(struct file *f)
 {
     uint64_t fl;
-    int last;
+    struct kmutex *l;
+    int last, bkl;
     if (!f) return;
     fl = spin_lock_irqsave(&fd_lock);
     last = --f->refs <= 0;
     spin_unlock_irqrestore(&fd_lock, fl);
-    if (last) {
-        if (f->nwatch) epoll_file_gone(f);   /* ধাপ ৪০জ: বন্ধ হওয়া fd epoll থেকে নিজেই সরে (Linux-এর মতো) */
-        flk_release(f, 0, NULL);             /* ধাপ ৪১ছ: এই description-এর flock */
-        kfree(f->dirpath);                   /* ধাপ ৪১ছ */
+    if (!last) return;
+    bkl = !sched_bkl_held() && (f->nwatch || (f->vn && f->vn->type != VNODE_FILE && f->vn->type != VNODE_DIR));
+    if (bkl) sched_bkl_enter();
+    if (f->nwatch) epoll_file_gone(f);       /* ধাপ ৪০জ: বন্ধ হওয়া fd epoll থেকে নিজেই সরে (Linux-এর মতো) */
+    flk_release(f, 0, NULL);                 /* ধাপ ৪১ছ: এই description-এর flock */
+    kfree(f->dirpath);                       /* ধাপ ৪১ছ */
+    if (f->vn) {
+        l = vfs_vn_hold(f->vn);
         vnode_unref(f->vn);
-        memset(f, 0, sizeof(*f));
+        kmutex_unlock(l);
     }
+    if (bkl) sched_bkl_exit();
+    fl = spin_lock_irqsave(&fd_lock);        /* ঘরটা সবশেষে খালি — তার আগে কেউ নিতে পারে না */
+    memset(f, 0, sizeof(*f));
+    if (f - files < file_hint) file_hint = (int)(f - files);
+    spin_unlock_irqrestore(&fd_lock, fl);
 }
 
 /* ধাপ ৩৪ঙ-২/৩: fd টেবিলের একটা ঘর বদলানো (আগেরটা ফেরত — ডাকা জায়গা file_put করে) */
@@ -789,7 +923,7 @@ static struct file *fd_set(struct vfs_fdtable *t, int fd, struct file *f)
     return old;
 }
 
-/* from বা তার পরের সবচেয়ে ছোট খালি fd; না থাকলে -EMFILE (vfs_lock ধরে ডাকা) */
+/* from বা তার পরের সবচেয়ে ছোট খালি fd; না থাকলে -EMFILE (fd_lock ধরে ডাকা) */
 static int free_fd(const struct vfs_fdtable *t, int from)
 {
     int fd;
@@ -798,47 +932,64 @@ static int free_fd(const struct vfs_fdtable *t, int from)
     return fd < VFS_MAX_FDS ? fd : -EMFILE;
 }
 
-/* নতুন description বানিয়ে চলমান টেবিলের সবচেয়ে ছোট খালি fd-তে বসানো */
-static int install_file(int flags, struct vnode *vn, struct mount *mnt)
+/* f-কে from বা তার পরের প্রথম খালি fd-তে বসানো (নিজের ref নেয়) — খোঁজা আর বসানো এক lock-এ (ধাপ ৪১স) */
+static int fd_install(struct file *f, int from, int cloexec)
 {
     struct vfs_fdtable *t = cur_fdt();
+    uint64_t fl = spin_lock_irqsave(&fd_lock);
+    int fd = free_fd(t, from);
+    if (fd >= 0) {
+        t->fd[fd] = f;
+        f->refs++;
+        if (cloexec) CLOEXEC_ON(t, fd);
+        else CLOEXEC_OFF(t, fd);
+    }
+    spin_unlock_irqrestore(&fd_lock, fl);
+    return fd;
+}
+
+/* নতুন description বানিয়ে চলমান টেবিলের সবচেয়ে ছোট খালি fd-তে বসানো। সফল হলে vn-এর ref আর dirpath (kmalloc) এর হাতে */
+static int install_file(int flags, struct vnode *vn, struct mount *mnt, char *dirpath)
+{
+    struct vfs_fdtable *t = cur_fdt();
+    uint32_t seq = err_seq_of(vn, mnt);      /* ধাপ ৪১জ (৪১ঠ: নিজের ডিস্কের) */
+    uint64_t fl = spin_lock_irqsave(&fd_lock);   /* ধাপ ৩৪ঙ-৩ */
     int fd = free_fd(t, 0), i;
 
-    if (fd < 0) {
-        return fd;
-    }
-    for (i = 0; i < VFS_MAX_FILES; i++) {
-        if (!files[i].used) {
-            uint64_t fl = spin_lock_irqsave(&fd_lock);   /* ধাপ ৩৪ঙ-৩ */
-            files[i].used = 1;
-            files[i].refs = 1;
-            files[i].flags = flags;
-            files[i].offset = 0;
-            files[i].vn = vn;
-            files[i].mnt = mnt;
-            files[i].nwatch = 0;             /* ধাপ ৪০জ */
-            files[i].errseq = err_seq_of(vn, mnt);   /* ধাপ ৪১জ (৪১ঠ: নিজের ডিস্কের) */
-            t->fd[fd] = &files[i];
+    if (fd >= 0) {
+        for (i = file_hint; i < VFS_MAX_FILES && files[i].used; i++) { }
+        file_hint = i;
+        if (i == VFS_MAX_FILES) {
+            fd = -ENFILE;
+        } else {
+            struct file *f = &files[i];
+            f->used = 1;
+            f->refs = 1;
+            f->flags = flags;
+            f->offset = 0;
+            f->vn = vn;
+            f->mnt = mnt;
+            f->nwatch = 0;                   /* ধাপ ৪০জ */
+            f->errseq = seq;
+            f->dirpath = dirpath;
+            t->fd[fd] = f;
             CLOEXEC_OFF(t, fd);              /* ধাপ ৪০গ */
             if (flags & O_CLOEXEC) {         /* ধাপ ৪০গ: open(O_CLOEXEC) ইত্যাদি — description-এ নয়, fd-এ */
                 CLOEXEC_ON(t, fd);
-                files[i].flags = flags & ~O_CLOEXEC;
+                f->flags = flags & ~O_CLOEXEC;
             }
-            spin_unlock_irqrestore(&fd_lock, fl);
-            return fd;
         }
     }
-    return -ENFILE;
+    spin_unlock_irqrestore(&fd_lock, fl);
+    return fd;
 }
 
 int vfs_open_count(void)
 {
     int i, n = 0;
-    LOCK();
     for (i = 0; i < VFS_MAX_FILES; i++) {
         n += files[i].used;
     }
-    UNLOCK();
     return n;
 }
 
@@ -865,7 +1016,6 @@ struct vfs_fdtable *vfs_fdtable_clone(void)
     if (!t) {
         return NULL;
     }
-    LOCK();
     src = cur_fdt();
     {
         uint64_t fl = spin_lock_irqsave(&fd_lock);   /* ধাপ ৩৪ঙ-৩ */
@@ -878,7 +1028,6 @@ struct vfs_fdtable *vfs_fdtable_clone(void)
         memcpy(t->cloexec, src->cloexec, sizeof(t->cloexec));   /* ধাপ ৪০গ: fork-এ FD_CLOEXEC থাকে */
         spin_unlock_irqrestore(&fd_lock, fl);
     }
-    UNLOCK();
     return t;
 }
 
@@ -888,14 +1037,12 @@ void vfs_fdtable_destroy(struct vfs_fdtable *t)
     if (!t) {
         return;
     }
-    LOCK();
     if (proc_current()) flk_release(NULL, proc_current()->pid, NULL);    /* ধাপ ৪১ছ: প্রসেস শেষ — তার সব POSIX lock */
     for (i = 0; i < VFS_MAX_FDS; i++) {
         if (t->fd[i]) {
             file_put(fd_set(t, i, NULL));        /* ধাপ ৩৪ঙ-৩: আগে ঘর খালি, তারপর ছাড়া */
         }
     }
-    UNLOCK();
     kfree(t);
 }
 
@@ -919,50 +1066,37 @@ int vfs_dup(int oldfd)
 /* ধাপ ৪০ছ: fcntl(F_DUPFD/F_DUPFD_CLOEXEC)-ও এটা দিয়ে (আগে সেখানে dup করে করে খোঁজা হতো, সর্বোচ্চ ৬৪ বার) */
 int vfs_dup_from(int oldfd, int min, int cloexec)
 {
-    struct vfs_fdtable *t;
-    struct file *f;
+    struct file *f = vfs_file_grab(oldfd);
     int fd;
 
-    LOCK();
-    t = cur_fdt();
-    f = get_file(oldfd);
     if (!f) {
-        UNLOCK();
         return -EBADF;
     }
-    if (min < 0 || min >= VFS_MAX_FDS) {
-        UNLOCK();
-        return -EINVAL;
-    }
-    fd = free_fd(t, min);
-    if (fd >= 0) {
-        fd_set(t, fd, f);                    /* ধাপ ৩৪ঙ-৩ (ঘর খালি ছিল) */
-        if (cloexec) CLOEXEC_ON(t, fd);
-    }
-    UNLOCK();
+    fd = min < 0 || min >= VFS_MAX_FDS ? -EINVAL : fd_install(f, min, cloexec);
+    file_put(f);
     return fd;
 }
 
 int vfs_dup2(int oldfd, int newfd)
 {
-    struct vfs_fdtable *t;
-    struct file *f;
+    struct vfs_fdtable *t = cur_fdt();
+    struct file *f, *old = NULL;
+    uint64_t fl;
 
     if (newfd < 0 || newfd >= VFS_MAX_FDS) {
         return -EBADF;
     }
-    LOCK();
-    t = cur_fdt();
-    f = get_file(oldfd);
-    if (!f) {
-        UNLOCK();
-        return -EBADF;
+    fl = spin_lock_irqsave(&fd_lock);
+    f = get_file(t, oldfd);
+    if (f && oldfd != newfd) {                   /* ধাপ ৩৪ঙ-৩: আগে নতুনটা বসিয়ে, তারপর পুরোনোটা ছাড়া */
+        old = t->fd[newfd];
+        t->fd[newfd] = f;
+        f->refs++;
+        CLOEXEC_OFF(t, newfd);                   /* ধাপ ৪০গ: POSIX */
     }
-    if (oldfd != newfd) {
-        file_put(fd_set(t, newfd, f));           /* ধাপ ৩৪ঙ-৩: আগে নতুনটা বসিয়ে, তারপর পুরোনোটা ছাড়া */
-    }
-    UNLOCK();
-    return newfd;
+    spin_unlock_irqrestore(&fd_lock, fl);
+    file_put(old);
+    return f ? newfd : -EBADF;
 }
 
 /* ধাপ ৪০ঝ: অনুমতির বিট বদলানো; ফাইলসিস্টেমে মোড না থাকলে (setmode NULL) আগের মতো চুপচাপ সফল */
@@ -973,17 +1107,19 @@ static int chmod_vn(struct vnode *vn, uint32_t mode)
     return vop_setmode(vn, mode & 07777);
 }
 
-static int do_vfs_open(const char *path, int flags, int mode)
+static int do_vfs_open(const char *path, int flags, int mode, struct kmutex **h)
 {
     struct vnode *vn = NULL;
     struct mount *mnt = NULL;
-    int err, fd, acc = flags & O_ACCMODE, created = 0;
+    char *dirpath = NULL;
+    int err, fd, acc = flags & O_ACCMODE, created = 0, tries;
 
-    err = resolve(path, &vn, &mnt);
-    if (err == -ENOENT && (flags & O_CREAT)) {
+    for (tries = 0; ; tries++) {
         struct vnode *dir;
         char name[VFS_NAME_MAX + 1];
-        err = resolve_parent(path, &dir, name);
+        err = resolve(path, &vn, &mnt, h);
+        if (err != -ENOENT || !(flags & O_CREAT)) break;
+        err = resolve_parent(path, &dir, name, &mnt, h);
         if (err < 0) {
             return err;
         }
@@ -993,19 +1129,18 @@ static int do_vfs_open(const char *path, int flags, int mode)
         }
         err = vop_create(dir, name, VNODE_FILE, &vn);
         vnode_unref(dir);
+        if (err == -EEXIST && !(flags & O_EXCL) && tries < 3) continue;   /* ধাপ ৪১স: দুই খোঁজার মাঝে অন্য কেউ বানিয়েছে */
         if (err < 0) {
             return err;
         }
-        /* create-এর ref ছেড়ে পাথ দিয়ে আবার খোঁজা — এতে mount তথ্যও পাওয়া যায় */
-        vnode_unref(vn);
-        err = resolve(path, &vn, &mnt);
-        if (err < 0) {
-            return err;
-        }
+        if (!vn->mount) vn->mount = mnt;         /* ধাপ ৪১স: আগে পাথ ধরে আবার খোঁজা হতো (শুধু mount-এর জন্য) */
         created = 1;
-    } else if (err < 0) {
+        break;
+    }
+    if (err < 0) {
         return err;
-    } else if ((flags & O_CREAT) && (flags & O_EXCL)) {
+    }
+    if (!created && (flags & O_CREAT) && (flags & O_EXCL)) {
         vnode_unref(vn);
         return -EEXIST;
     }
@@ -1037,94 +1172,64 @@ static int do_vfs_open(const char *path, int flags, int mode)
 
     /* ধাপ ৪০ঝ: নতুন ফাইলে open-এর mode (umask 022, libc-র umask() যা বলে); mode 0 (ভুলে না দেওয়া) = আগের 0644 */
     if (created && mode > 0) chmod_vn(vn, (uint32_t)mode & 0777 & ~022u);
-    fd = install_file(flags, vn, mnt);
-    if (fd < 0) {
-        vnode_unref(vn);
-    } else if (vn->type == VNODE_DIR) {          /* ধাপ ৪১ছ: fchdir পরে এই পথে যায় */
-        struct file *nf = get_file(fd);
+    if (vn->type == VNODE_DIR) {                 /* ধাপ ৪১ছ: fchdir পরে এই পথে যায় */
         size_t n = strnlen(path, VFS_PATH_MAX - 1);
-        if (nf && (nf->dirpath = (char *)kmalloc(n + 1)) != NULL) {
-            memcpy(nf->dirpath, path, n);
-            nf->dirpath[n] = 0;
+        if ((dirpath = (char *)kmalloc(n + 1)) != NULL) {
+            memcpy(dirpath, path, n);
+            dirpath[n] = 0;
         }
+    }
+    fd = install_file(flags, vn, mnt, dirpath);
+    if (fd < 0) {
+        kfree(dirpath);
+        vnode_unref(vn);
     }
     return fd;
 }
 
-static int do_vfs_close(int fd)
+int vfs_close(int fd)
 {
-    struct file *f = get_file(fd);
+    struct file *f = fd < 0 || fd >= VFS_MAX_FDS ? NULL : fd_set(cur_fdt(), fd, NULL);   /* ধাপ ৩৪ঙ-৩ */
     if (!f) {
         return -EBADF;
     }
     if (proc_current()) flk_release(NULL, proc_current()->pid, f->vn);   /* ধাপ ৪১ছ: POSIX — যেকোনো fd বন্ধে (POSIX নিয়ম) */
-    file_put(fd_set(cur_fdt(), fd, NULL));   /* ধাপ ৩৪ঙ-৩ */
+    file_put(f);
     return 0;
 }
 
 /* ধাপ ২৫গ: ডিভাইস, pipe আর socket-এর fd — vfs_lock একেবারে না নিয়ে।
  * কেন: বড় ফাইল কপির সময় লেখক vfs_lock ধরে পেন ড্রাইভে লেখে (একটা কমান্ডই কখনো ২-৩
  * সেকেন্ড); তখন rozwm /dev/mouse পড়তে বা poll() করতে গিয়ে ঐ lock-এর জন্য দাঁড়িয়ে থাকত —
- * কার্সর আর ডেস্কটপ থেমে যেত। কার্নেল এক CPU-তে non-preemptive: fd টেবিল দেখা আর
- * refs বাড়ানোর মাঝে অন্য থ্রেড চলে না, আর close() fd সরিয়ে দেয় ঘুমানোর আগেই। */
+ * কার্সর আর ডেস্কটপ থেমে যেত। fd টেবিল দেখা আর refs বাড়ানো fd_lock-এ একসাথে (৩৪ঙ-৩)। */
 static int stream_vnode(const struct vnode *vn)
 {
     return vn && (vn->type == VNODE_CHARDEV || vn->type == VNODE_SOCKET || vn->type == VNODE_FIFO);
 }
 
-/* description ছেড়ে দেওয়া — শেষটা হলে (vnode ছাড়তে হয়) তবেই lock */
-static void file_put_nolock(struct file *f)
+/* ধাপ ৪১স: fd-এর description (ref ধরে) আর তার mount-এর lock; শেষে file_unlock। NULL = এমন fd নেই */
+static struct file *file_lock(int fd, struct kmutex **l)
 {
-    uint64_t fl = spin_lock_irqsave(&fd_lock);   /* ধাপ ৩৪ঙ-৩ */
-    if (f->refs > 1) {
-        f->refs--;
-        spin_unlock_irqrestore(&fd_lock, fl);
-        return;
-    }
-    spin_unlock_irqrestore(&fd_lock, fl);
-    if (!sched_bkl_held()) {                 /* BKL ছাড়া পথ (pipe): শেষ ref-এ vnode ছাড়া BKL-এর ভেতরে */
-        sched_bkl_enter();
-        LOCK();
-        file_put(f);
-        UNLOCK();
-        sched_bkl_exit();
-        return;
-    }
-    LOCK();
+    struct file *f = vfs_file_grab(fd);
+    if (f) *l = vfs_vn_hold(f->vn);
+    return f;
+}
+
+static void file_unlock(struct file *f, struct kmutex *l)
+{
+    kmutex_unlock(l);
     file_put(f);
-    UNLOCK();
 }
 
 /* ---------- ধাপ ৪০ছ: SCM_RIGHTS (net/unix.c, syscall/sys_net.c) ---------- */
 
-struct file *vfs_file_get(int fd)
-{
-    struct file *f;
-    LOCK();
-    f = get_file(fd);
-    if (f) file_ref(f);
-    UNLOCK();
-    return f;
-}
+struct file *vfs_file_get(int fd) { return vfs_file_grab(fd); }
 
-int vfs_file_install(struct file *f, int cloexec)
-{
-    struct vfs_fdtable *t;
-    int fd;
-    LOCK();
-    t = cur_fdt();
-    fd = free_fd(t, 0);
-    if (fd >= 0) {
-        fd_set(t, fd, f);
-        if (cloexec) CLOEXEC_ON(t, fd);
-    }
-    UNLOCK();
-    return fd;
-}
+int vfs_file_install(struct file *f, int cloexec) { return fd_install(f, 0, cloexec); }
 
 void vfs_file_drop(struct file *f)
 {
-    file_put_nolock(f);
+    file_put(f);
 }
 
 /* ---------- ধাপ ৪০জ: epoll-এর জন্য ---------- */
@@ -1145,7 +1250,7 @@ struct file *vfs_file_grab(int fd)
     uint64_t fl;
     if (fd < 0 || fd >= VFS_MAX_FDS) return NULL;
     fl = spin_lock_irqsave(&fd_lock);
-    f = t->fd[fd];
+    f = get_file(t, fd);
     if (f && f->refs > 0) f->refs++;
     else f = NULL;
     spin_unlock_irqrestore(&fd_lock, fl);
@@ -1211,38 +1316,35 @@ static int would_block(struct file *f, int reading)
     return !(r & (want | VFS_POLLHUP | VFS_POLLERR));
 }
 
-/* ---------- ধাপ ৪১ঠ: ডিস্কের অপেক্ষা vfs_lock-এর বাইরে ----------
+/* ---------- ধাপ ৪১ঠ: ডিস্কের অপেক্ষা lock-এর বাইরে (ধাপ ৪১স: ফাইলের mount-এর lock) ----------
  * আগে একটা ফাইলের পড়া/লেখা ডিস্কের পুরো সময়টা vfs_lock ধরে রাখত — ধীর পেনড্রাইভে কপি চললে অন্য ডিস্কের ফাইলও থেমে
  * থাকত। এখন আসল পড়া/লেখার আগে lock ছেড়ে: পড়ায় — ওই অংশ block cache-এ আনা (তারপর lock ধরে পড়া মানে শুধু RAM থেকে
  * কপি); লেখায় — ডিস্কে বেশি জমে থাকলে কমার অপেক্ষা। মাঝে ফাইল বদলালে ক্ষতি নেই: আসল কাজ আগের মতোই lock ধরে হয়।
- * শর্ত: vfs_lock ধরা, গভীরতা ১। ফেরত 1 = lock ছাড়া হয়েছিল — f-এর একটা ref নেওয়া আছে, শেষে file_put (আর off আবার
- * দেখতে হবে)। */
+ * শর্ত: l (mount-এর lock) ধরা, গভীরতা ১; f-এর ref ডাকা জায়গার (file_lock)। মাঝে lock ছাড়া হতে পারে, তাই off পরে দেখা। */
 static struct block_device *file_bdev(const struct file *f)
 {
     return f->vn->type == VNODE_FILE && f->mnt ? f->mnt->bdev : NULL;
 }
 
-static int wait_unlocked(struct file *f, int reading, uint64_t off, size_t len)
+static void wait_unlocked(struct file *f, struct kmutex *l, int reading, uint64_t off, size_t len)
 {
     struct block_device *bd = file_bdev(f);
     uint64_t doff = 0;
     int64_t n = 0;
     unsigned depth;
     int i;
-    if (!bd || !len || vfs_lock.depth != 1 || !sched_can_sleep()) return 0;
+    if (!bd || !len || l->depth != 1 || !sched_can_sleep()) return;
     if (reading) {
-        if (off >= f->vn->size) return 0;
+        if (off >= f->vn->size) return;
         for (i = 0; i < n_map_ops; i++) {
             if (map_ops[i].ops == f->vn->ops) { n = map_ops[i].fn(f->vn, off, len, &doff); break; }
         }
-        if (n <= 0 || block_range_cached(bd, doff, (size_t)n)) return 0;
-    } else if (!block_must_wait(bd, len)) return 0;
-    file_ref(f);
-    depth = kmutex_release_all(&vfs_lock);
+        if (n <= 0 || block_range_cached(bd, doff, (size_t)n)) return;
+    } else if (!block_must_wait(bd, len)) return;
+    depth = kmutex_release_all(l);
     if (reading) block_prefetch(bd, doff, (size_t)n);
     else block_throttle(bd, len);
-    kmutex_relock(&vfs_lock, depth);
-    return 1;
+    kmutex_relock(l, depth);
 }
 
 /* ধাপ ৪১ঠ: লেখা এখন পেছনে হয়, তাই ডিস্কের ভুল পরের write()-এ (বা fsync-এ) একবার -EIO হয়ে আসে */
@@ -1262,7 +1364,7 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
     struct vnode *vn;
     uint64_t off;
     int64_t n;
-    int held;                                /* ধাপ ৪১ঠ */
+    struct kmutex *l;
 
     int nobkl = !sched_bkl_held();           /* ধাপ ৩৪ঙ-৩: BKL ছাড়া এলে শুধু pipe */
     f = file_grab_stream(fd, nobkl);         /* ধাপ ২৫গ: দ্রুত পথ */
@@ -1270,68 +1372,63 @@ static int64_t do_rw(int fd, void *rbuf, const void *wbuf, size_t len)
         int acc = f->flags & O_ACCMODE;
         vn = f->vn;
         if (rbuf ? (acc == O_WRONLY || !vn->ops->read) : (acc == O_RDONLY || !vn->ops->write || (vn->flags & VN_IMMUTABLE))) {
-            file_put_nolock(f);
+            file_put(f);
             goto slow;                           /* ভুলের ফেরত মান আগের পথেই */
         }
         off = f->offset;
-        if (would_block(f, rbuf != NULL)) { note_short(vn, rbuf != NULL, -EAGAIN, len); rw_told(vn); file_put_nolock(f); return -EAGAIN; }   /* ধাপ ৩৬ঢ */
+        if (would_block(f, rbuf != NULL)) { note_short(vn, rbuf != NULL, -EAGAIN, len); rw_told(vn); file_put(f); return -EAGAIN; }   /* ধাপ ৩৬ঢ */
         n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
         note_short(vn, rbuf != NULL, n, len);    /* ধাপ ৪০জ */
         if (n > 0 && vn->type == VNODE_CHARDEV) f->offset = off + (uint64_t)n;
-        file_put_nolock(f);
+        file_put(f);
         return n;
     }
 slow:
-    /* ধাপ ৩৪ঙ-৪: BKL ছাড়া এলেও এখানে — vfs_lock-এর ভেতরে ফাইলসিস্টেম চলে, ডিভাইস/socket-এর op vop_*-এ
+    /* ধাপ ৩৪ঙ-৪: BKL ছাড়া এলেও এখানে — mount-এর lock-এর ভেতরে ফাইলসিস্টেম চলে, ডিভাইস/socket-এর op vop_*-এ
      * নিজেই BKL নেয় (৩৪ঙ-৩-এ এখানে পুরোটাই BKL নিয়ে আবার ডাকা হতো) */
     (void)nobkl;
-    LOCK();
-    f = get_file(fd);
+    f = file_lock(fd, &l);                       /* অন্য থ্রেড close করলেও description থাকে */
     if (!f) {
-        UNLOCK();
         return -EBADF;
     }
     vn = f->vn;
+    n = 0;
     if (rbuf) {
-        if ((f->flags & O_ACCMODE) == O_WRONLY) { UNLOCK(); return -EBADF; }
-        if (vn->type == VNODE_DIR)              { UNLOCK(); return -EISDIR; }
-        if (!vn->ops->read)                     { UNLOCK(); return -EINVAL; }
+        if ((f->flags & O_ACCMODE) == O_WRONLY) n = -EBADF;
+        else if (vn->type == VNODE_DIR)         n = -EISDIR;
+        else if (!vn->ops->read)                n = -EINVAL;
     } else {
-        if ((f->flags & O_ACCMODE) == O_RDONLY) { UNLOCK(); return -EBADF; }
-        if (!vn->ops->write)                    { UNLOCK(); return -EROFS; }
-        if (vn->flags & VN_IMMUTABLE)           { UNLOCK(); return -EPERM; }   /* ধাপ ১৯ছ */
-        if (write_lost(f))                      { UNLOCK(); return -EIO; }     /* ধাপ ৪১ঠ */
+        if ((f->flags & O_ACCMODE) == O_RDONLY) n = -EBADF;
+        else if (!vn->ops->write)               n = -EROFS;
+        else if (vn->flags & VN_IMMUTABLE)      n = -EPERM;   /* ধাপ ১৯ছ */
+        else if (write_lost(f))                 n = -EIO;     /* ধাপ ৪১ঠ */
     }
-    held = wait_unlocked(f, rbuf != NULL, f->offset, len);                     /* ধাপ ৪১ঠ */
-    if (!rbuf) {
-        if ((f->flags & O_APPEND) && vn->type == VNODE_FILE) {
-            f->offset = vn->size;
-        }
+    if (n < 0) {
+        file_unlock(f, l);
+        return n;
     }
-    off = f->offset;
-
-    if (vn->type == VNODE_CHARDEV || vn->type == VNODE_SOCKET || vn->type == VNODE_FIFO) {
-        unsigned depth;
-        file_ref(f);                         /* অন্য থ্রেড close করলেও description থাকে (৩৪ঙ-৩: lock-এ) */
-        depth = kmutex_release_all(&vfs_lock);
+    if (stream_vnode(vn)) {                      /* ডিভাইস, socket, pipe: কোনো lock ধরে অপেক্ষা নয় */
+        kmutex_unlock(l);
+        off = f->offset;
         if (would_block(f, rbuf != NULL)) n = -EAGAIN;                               /* ধাপ ৩৬ঢ */
         else n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
         note_short(vn, rbuf != NULL, n, len);    /* ধাপ ৪০জ */
-        kmutex_relock(&vfs_lock, depth);
         if (n > 0 && vn->type == VNODE_CHARDEV) {
             f->offset = off + (uint64_t)n;     /* ধাপ ১৩: /dev/fb0-এর মতো অবস্থান-নির্ভর ডিভাইস */
         }
         file_put(f);
-        UNLOCK();
         return n;
     }
-
+    wait_unlocked(f, l, rbuf != NULL, f->offset, len);                         /* ধাপ ৪১ঠ */
+    if (!rbuf && (f->flags & O_APPEND) && vn->type == VNODE_FILE) {
+        f->offset = vn->size;
+    }
+    off = f->offset;
     n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
     if (n > 0 && vn->type == VNODE_FILE) {
         f->offset = off + (uint64_t)n;
     }
-    if (held) file_put(f);                       /* ধাপ ৪১ঠ */
-    UNLOCK();
+    file_unlock(f, l);
     return n;
 }
 
@@ -1341,35 +1438,31 @@ slow:
  * নিয়মের পরীক্ষা do_rw-এর মতো। সাধারণ ফাইল না হলে VFS_PIO_NOTFILE। */
 static int64_t do_pio_file(int fd, void *rbuf, const void *wbuf, size_t len, uint64_t off)
 {
-    struct file *f;
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
     struct vnode *vn;
-    int64_t n;
-    int held;                                /* ধাপ ৪১ঠ */
-    LOCK();
-    f = get_file(fd);
+    int64_t n = 0;
     if (!f) {
-        UNLOCK();
         return -EBADF;
     }
     vn = f->vn;
     if (vn->type != VNODE_FILE) {
-        UNLOCK();
-        return VFS_PIO_NOTFILE;
-    }
-    if (rbuf) {
-        if ((f->flags & O_ACCMODE) == O_WRONLY) { UNLOCK(); return -EBADF; }
-        if (!vn->ops->read)                     { UNLOCK(); return -EINVAL; }
+        n = VFS_PIO_NOTFILE;
+    } else if (rbuf) {
+        if ((f->flags & O_ACCMODE) == O_WRONLY) n = -EBADF;
+        else if (!vn->ops->read)                n = -EINVAL;
     } else {
-        if ((f->flags & O_ACCMODE) == O_RDONLY) { UNLOCK(); return -EBADF; }
-        if (!vn->ops->write)                    { UNLOCK(); return -EROFS; }
-        if (vn->flags & VN_IMMUTABLE)           { UNLOCK(); return -EPERM; }
-        if (write_lost(f))                      { UNLOCK(); return -EIO; }     /* ধাপ ৪১ঠ */
+        if ((f->flags & O_ACCMODE) == O_RDONLY) n = -EBADF;
+        else if (!vn->ops->write)               n = -EROFS;
+        else if (vn->flags & VN_IMMUTABLE)      n = -EPERM;
+        else if (write_lost(f))                 n = -EIO;     /* ধাপ ৪১ঠ */
     }
-    held = wait_unlocked(f, rbuf != NULL, off, len);                           /* ধাপ ৪১ঠ */
-    if (!rbuf && (f->flags & O_APPEND)) off = vn->size;
-    n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
-    if (held) file_put(f);
-    UNLOCK();
+    if (n == 0) {
+        wait_unlocked(f, l, rbuf != NULL, off, len);                           /* ধাপ ৪১ঠ */
+        if (!rbuf && (f->flags & O_APPEND)) off = vn->size;
+        n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);
+    }
+    file_unlock(f, l);
     return n;
 }
 
@@ -1396,14 +1489,10 @@ int64_t vfs_write(int fd, const void *buf, size_t len)
     return do_rw(fd, NULL, buf ? buf : "", len);
 }
 
-static int64_t do_vfs_seek(int fd, int64_t offset, int whence)
+static int64_t do_vfs_seek(struct file *f, int64_t offset, int whence)
 {
-    struct file *f = get_file(fd);
     int64_t base;
 
-    if (!f) {
-        return -EBADF;
-    }
     if (f->vn->type == VNODE_DIR) {
         /* ধাপ ৬: ডিরেক্টরিতে offset = পরের এন্ট্রির index (getdents64-এর জন্য) */
         if (whence == SEEK_CUR) offset += (int64_t)f->offset;
@@ -1442,24 +1531,10 @@ static void fill_stat(struct vnode *vn, struct mount *mnt, struct vfs_stat *st)
     st->dev = mnt ? mnt->dev : 0;                /* ধাপ ৪১ঙ */
 }
 
-static int do_vfs_fstat(int fd, struct vfs_stat *st)
+static int do_vfs_readdir(struct file *f, struct vfs_dirent *out)
 {
-    struct file *f = get_file(fd);
-    if (!f) {
-        return -EBADF;
-    }
-    fill_stat(f->vn, f->mnt, st);
-    return 0;
-}
-
-static int do_vfs_readdir(int fd, struct vfs_dirent *out)
-{
-    struct file *f = get_file(fd);
     int r;
 
-    if (!f) {
-        return -EBADF;
-    }
     if (f->vn->type != VNODE_DIR) {
         return -ENOTDIR;
     }
@@ -1479,11 +1554,11 @@ static int do_vfs_readdir(int fd, struct vfs_dirent *out)
 
 /* ---------- পাথ অপারেশন ---------- */
 
-static int do_vfs_stat_ex(const char *path, struct vfs_stat *st, int follow)
+static int do_vfs_stat_ex(const char *path, struct vfs_stat *st, int follow, struct kmutex **h)
 {
     struct vnode *vn;
     struct mount *mnt;
-    int err = resolve_ex(path, &vn, &mnt, follow);   /* ধাপ ৪১ঞ: lstat = follow ০ */
+    int err = resolve_ex(path, &vn, &mnt, follow, h);   /* ধাপ ৪১ঞ: lstat = follow ০ */
     if (err < 0) {
         return err;
     }
@@ -1492,11 +1567,11 @@ static int do_vfs_stat_ex(const char *path, struct vfs_stat *st, int follow)
     return 0;
 }
 
-static int do_vfs_mkdir(const char *path)
+static int do_vfs_mkdir(const char *path, struct kmutex **h)
 {
     struct vnode *dir, *child;
     char name[VFS_NAME_MAX + 1];
-    int err = resolve_parent(path, &dir, name);
+    int err = resolve_parent(path, &dir, name, NULL, h);
 
     if (err < 0) {
         return err;
@@ -1519,7 +1594,7 @@ static int do_vfs_mkdir(const char *path)
     return 0;
 }
 
-static int do_vfs_mkdir_p(const char *path)
+int vfs_mkdir_p(const char *path)
 {
     char partial[VFS_PATH_MAX];
     size_t i, len = strnlen(path, VFS_PATH_MAX);
@@ -1554,11 +1629,11 @@ static int do_vfs_mkdir_p(const char *path)
     return 0;
 }
 
-static int remove_entry(const char *path, int want_dir)
+static int remove_entry(const char *path, int want_dir, struct kmutex **h)
 {
     struct vnode *dir, *child;
     char name[VFS_NAME_MAX + 1];
-    int err = resolve_parent(path, &dir, name);
+    int err = resolve_parent(path, &dir, name, NULL, h);
 
     if (err < 0) {
         return err;
@@ -1590,12 +1665,12 @@ static int remove_entry(const char *path, int want_dir)
 }
 
 /* ধাপ ১৫ক: নাম বদল / সরানো (একই ফাইলসিস্টেমে) */
-static int do_vfs_rename(const char *oldpath, const char *newpath)
+static int do_vfs_rename(const char *oldpath, const char *newpath, struct kmutex **h)
 {
     struct vnode *od, *nd, *child;
     char on[VFS_NAME_MAX + 1], nn[VFS_NAME_MAX + 1];
     size_t ol = strnlen(oldpath, VFS_PATH_MAX);
-    int err;
+    int err, over = 0;
 
     if (!strcmp(oldpath, newpath)) {
         return 0;
@@ -1603,14 +1678,30 @@ static int do_vfs_rename(const char *oldpath, const char *newpath)
     if (!strncmp(newpath, oldpath, ol) && newpath[ol] == '/') {
         return -EINVAL;                          /* ডিরেক্টরিকে নিজের ভেতরে নয় */
     }
-    err = resolve_parent(oldpath, &od, on);
+    err = resolve_parent(oldpath, &od, on, NULL, h);
     if (err < 0) {
         return err;
     }
-    err = resolve_parent(newpath, &nd, nn);
+    err = resolve_parent(newpath, &nd, nn, NULL, h);
     if (err < 0) {
-        vnode_unref(od);
+        put(h, od);
         return err;
+    }
+    /* ধাপ ৪১স: এখন nd-র mount-এর lock ধরা। একই mount হলে od-রও — শুধু এর মাঝে od মোছা হয়েছে কিনা দেখা। আলাদা হলে
+     * nd-র দিকটা এখনই দেখে ছেড়ে, od-র lock-এ বাকি পরীক্ষা (শেষে -EXDEV) */
+    if (od->mount != nd->mount) {
+        struct vnode *old;
+        if (nd->ops->lookup && vop_lookup(nd, nn, &old) == 0) {   /* ধাপ ১৯ছ */
+            if (old->flags & VN_IMMUTABLE) over = -EPERM;
+            vnode_unref(old);
+        }
+        vnode_unref(nd);
+        nd = NULL;
+        mnt_switch(h, od->mount);
+    } else if (od->nlink == 0 && od->ops->rename) {
+        vnode_unref(nd);
+        vnode_unref(od);
+        return -ENOENT;
     }
     if (!strcmp(on, ".") || !strcmp(on, "..") || !strcmp(nn, ".") || !strcmp(nn, "..") || !on[0] || !nn[0]) {
         err = -EINVAL;
@@ -1635,7 +1726,7 @@ static int do_vfs_rename(const char *oldpath, const char *newpath)
             }
         }
         vnode_unref(child);
-        if (!err && nd->ops->lookup) {           /* ধাপ ১৯ছ: immutable-এর ওপর বসানোও নয় */
+        if (!err && nd && nd->ops->lookup) {     /* ধাপ ১৯ছ: immutable-এর ওপর বসানোও নয় */
             struct vnode *old;
             if (vop_lookup(nd, nn, &old) == 0) {
                 if (old->flags & VN_IMMUTABLE) err = -EPERM;
@@ -1643,8 +1734,8 @@ static int do_vfs_rename(const char *oldpath, const char *newpath)
             }
         }
         if (!err) {
-            if (od->mount != nd->mount) {
-                err = -EXDEV;                    /* অন্য ফাইলসিস্টেম: কপি করতে হবে */
+            if (!nd) {
+                err = over ? over : -EXDEV;                    /* অন্য ফাইলসিস্টেম: কপি করতে হবে */
             } else if (!od->ops->rename) {
                 err = -EXDEV;
             } else {
@@ -1658,31 +1749,19 @@ static int do_vfs_rename(const char *oldpath, const char *newpath)
 }
 
 int vfs_rename(const char *oldpath, const char *newpath)
-{ int r; LOCK(); r = do_vfs_rename(oldpath, newpath); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_rename(oldpath, newpath, &h); mnt_done(&h); return r; }
 
 int vfs_unlink(const char *path)
-{
-    int r;
-    LOCK();
-    r = remove_entry(path, 0);
-    UNLOCK();
-    return r;
-}
+{ int r; struct kmutex *h = NULL; r = remove_entry(path, 0, &h); mnt_done(&h); return r; }
 
 int vfs_rmdir(const char *path)
-{
-    int r;
-    LOCK();
-    r = remove_entry(path, 1);
-    UNLOCK();
-    return r;
-}
+{ int r; struct kmutex *h = NULL; r = remove_entry(path, 1, &h); mnt_done(&h); return r; }
 
-static int do_vfs_statfs(const char *path, struct vfs_statfs *st)
+static int do_vfs_statfs(const char *path, struct vfs_statfs *st, struct kmutex **h)
 {
     struct vnode *vn;
     struct mount *mnt = NULL;
-    int err = resolve(path, &vn, &mnt);
+    int err = resolve(path, &vn, &mnt, h);
     if (err < 0) {
         return err;
     }
@@ -1694,10 +1773,10 @@ static int do_vfs_statfs(const char *path, struct vfs_statfs *st)
     return 0;
 }
 
-static int do_vfs_truncate(const char *path, uint64_t size)
+static int do_vfs_truncate(const char *path, uint64_t size, struct kmutex **h)
 {
     struct vnode *vn;
-    int err = resolve(path, &vn, NULL);
+    int err = resolve(path, &vn, NULL, h);
     if (err < 0) {
         return err;
     }
@@ -1712,89 +1791,108 @@ static int do_vfs_truncate(const char *path, uint64_t size)
     return err;
 }
 
-/* ---------- lock-সহ public ফাংশন (ধাপ ৬) ---------- */
+/* ---------- lock-সহ public ফাংশন (ধাপ ৬; ধাপ ৪১স: h = এই মুহূর্তে ধরা mount-এর lock) ---------- */
 
 int vfs_mount(const char *path, const char *fs_name, const void *arg)
-{ int r; LOCK(); r = do_vfs_mount(path, fs_name, arg); UNLOCK(); return r; }
+{ int r; kmutex_lock(&mnt_mutex); r = do_vfs_mount(path, fs_name, arg); kmutex_unlock(&mnt_mutex); return r; }
 
 int vfs_open(const char *path, int flags)
-{ int r; LOCK(); r = do_vfs_open(path, flags, -1); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_open(path, flags, -1, &h); mnt_done(&h); return r; }
 
 /* ধাপ ৪০ঝ */
 int vfs_open_mode(const char *path, int flags, uint32_t mode)
-{ int r; LOCK(); r = do_vfs_open(path, flags, (int)(mode & 07777)); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_open(path, flags, (int)(mode & 07777), &h); mnt_done(&h); return r; }
 
 int vfs_chmod(const char *path, uint32_t mode)
 {
     struct vnode *vn = NULL;
-    struct mount *mnt = NULL;
-    int r;
-    LOCK();
-    r = resolve(path, &vn, &mnt);
+    struct kmutex *h = NULL;
+    int r = resolve(path, &vn, NULL, &h);
     if (r == 0) {
         r = chmod_vn(vn, mode);
         vnode_unref(vn);
     }
-    UNLOCK();
+    mnt_done(&h);
     return r;
 }
 
 int vfs_fchmod(int fd, uint32_t mode)
 {
-    struct file *f;
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
     int r;
-    LOCK();
-    f = get_file(fd);
-    r = f && f->vn ? chmod_vn(f->vn, mode) : -EBADF;
-    UNLOCK();
+    if (!f) return -EBADF;
+    r = chmod_vn(f->vn, mode);
+    file_unlock(f, l);
     return r;
 }
 
-int vfs_close(int fd)
-{ int r; LOCK(); r = do_vfs_close(fd); UNLOCK(); return r; }
-
 int64_t vfs_seek(int fd, int64_t offset, int whence)
-{ int64_t r; LOCK(); r = do_vfs_seek(fd, offset, whence); UNLOCK(); return r; }
+{
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
+    int64_t r;
+    if (!f) return -EBADF;
+    r = do_vfs_seek(f, offset, whence);
+    file_unlock(f, l);
+    return r;
+}
 
 int vfs_fstat(int fd, struct vfs_stat *st)
-{ int r; LOCK(); r = do_vfs_fstat(fd, st); UNLOCK(); return r; }
+{
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
+    if (!f) return -EBADF;
+    fill_stat(f->vn, f->mnt, st);
+    file_unlock(f, l);
+    return 0;
+}
 
 int vfs_readdir(int fd, struct vfs_dirent *out)
-{ int r; LOCK(); r = do_vfs_readdir(fd, out); UNLOCK(); return r; }
-
-static int do_vfs_stat(const char *path, struct vfs_stat *st) { return do_vfs_stat_ex(path, st, 1); }
+{
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
+    int r;
+    if (!f) return -EBADF;
+    r = do_vfs_readdir(f, out);
+    file_unlock(f, l);
+    return r;
+}
 
 int vfs_stat(const char *path, struct vfs_stat *st)
-{ int r; LOCK(); r = do_vfs_stat(path, st); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_stat_ex(path, st, 1, &h); mnt_done(&h); return r; }
 
 int vfs_lstat(const char *path, struct vfs_stat *st)    /* ধাপ ৪১ঞ */
-{ int r; LOCK(); r = do_vfs_stat_ex(path, st, 0); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_stat_ex(path, st, 0, &h); mnt_done(&h); return r; }
 
 int vfs_mkdir(const char *path)
-{ int r; LOCK(); r = do_vfs_mkdir(path); UNLOCK(); return r; }
-
-int vfs_mkdir_p(const char *path)
-{ int r; LOCK(); r = do_vfs_mkdir_p(path); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_mkdir(path, &h); mnt_done(&h); return r; }
 
 int vfs_truncate(const char *path, uint64_t size)
-{ int r; LOCK(); r = do_vfs_truncate(path, size); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_truncate(path, size, &h); mnt_done(&h); return r; }
 
 int vfs_statfs(const char *path, struct vfs_statfs *st)
-{ int r; LOCK(); r = do_vfs_statfs(path, st); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_statfs(path, st, &h); mnt_done(&h); return r; }
 
 int vfs_lookup(const char *path, struct vnode **out)
-{ int r; LOCK(); r = do_vfs_lookup(path, out); UNLOCK(); return r; }
+{ int r; struct kmutex *h = NULL; r = resolve(path, out, NULL, &h); mnt_done(&h); return r; }
 
 uint64_t vfs_lock_contended(void)
 {
-    return vfs_lock.contended;
+    uint64_t n = vfs_lock.contended;
+    int i;
+    for (i = 0; i < VFS_MAX_MOUNTS; i++) n += mount_locks[i].contended;
+    return n;
 }
 
-/* ধাপ ১৫ক: umount — ভেতরে আরেকটা mount, খোলা ফাইল বা root চলতি থাকলে -EBUSY */
+/* ধাপ ১৫ক: umount — ভেতরে আরেকটা mount, খোলা ফাইল বা root চলতি থাকলে -EBUSY। ধাপ ৪১স: mnt_mutex ধরে */
 static int do_vfs_umount(const char *path)
 {
     size_t i, k;
     struct mount *m = NULL;
+    struct vnode *covered;
+    struct kmutex *up, *own;
+    int r = 0;
     for (i = 0; i < mount_count; i++) {
         if (mounts[i].active && !strcmp(mounts[i].path, path)) m = &mounts[i];
     }
@@ -1804,115 +1902,114 @@ static int do_vfs_umount(const char *path)
         if (mounts[k].active && &mounts[k] != m && mounts[k].covered && mounts[k].covered->mount == m) return -EBUSY;
     }
     if (m->root->refcount > m->base_ref) return -EBUSY;
-    if (m->fs->umount && m->fs->umount(m->root) < 0) return -EBUSY;
-    block_sync(NULL);                            /* ডিস্কে সব লেখা শেষ */
-    m->covered->covered_by = NULL;
-    vnode_unref(m->covered);
-    m->covered = NULL;
-    m->active = 0;
-    return 0;
+    if (m->bdev) (void)fs_sync(m->bdev);         /* জমা লেখা আগেই, কোনো mount-এর lock না ধরে — নিচে ওপরের mount-ও আটকে থাকে */
+    covered = m->covered;
+    up = vfs_vn_hold(covered);                   /* দুটো lock একসাথে শুধু এখানে (ফাইলের শুরুর নিয়ম) */
+    own = mlock(m);
+    kmutex_lock(own);
+    if (m->root->refcount > m->base_ref || (m->fs->umount && m->fs->umount(m->root) < 0)) {
+        r = -EBUSY;
+    } else {
+        covered->covered_by = NULL;
+        m->covered = NULL;
+        m->active = 0;
+        m->bdev = NULL;
+        vnode_unref(covered);
+    }
+    kmutex_unlock(own);
+    kmutex_unlock(up);
+    if (r == 0) block_sync(NULL);                /* ডিস্কে সব লেখা শেষ */
+    return r;
 }
 
 int vfs_umount(const char *path)
-{ int r; LOCK(); fcache_sweep(); r = do_vfs_umount(path); UNLOCK(); return r; }   /* ৪০ন: শেষ হওয়া প্রোগ্রামের ক্যাশ ফাইল ধরে না রাখুক */
+{ int r; fcache_sweep(); kmutex_lock(&mnt_mutex); r = do_vfs_umount(path); kmutex_unlock(&mnt_mutex); return r; }   /* ৪০ন: শেষ হওয়া প্রোগ্রামের ক্যাশ ফাইল ধরে না রাখুক */
 
 /* ---------- ধাপ ৯: socket-এর মতো "ফাইলসিস্টেমহীন" vnode ---------- */
 
 int vfs_install_vnode(struct vnode *vn, int flags)
 {
-    int fd;
-    LOCK();
-    fd = install_file(flags, vn, NULL);
-    UNLOCK();
-    return fd;
+    return install_file(flags, vn, NULL, NULL);
 }
 
 /* ধাপ ১৩ */
 int vfs_ftruncate(int fd, uint64_t size)
 {
-    struct file *f;
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
     int r;
-    LOCK();
-    f = get_file(fd);
-    if (!f) r = -EBADF;
-    else if ((f->flags & O_ACCMODE) == O_RDONLY) r = -EBADF;
+    if (!f) return -EBADF;
+    if ((f->flags & O_ACCMODE) == O_RDONLY) r = -EBADF;
     else if (f->vn->type != VNODE_FILE) r = -EINVAL;
     else if (f->vn->flags & VN_IMMUTABLE) r = -EPERM;   /* ধাপ ১৯ছ */
     else if (!f->vn->ops->truncate) r = -EROFS;
     else r = vop_truncate(f->vn, size);
-    UNLOCK();
+    file_unlock(f, l);
     return r;
 }
 
 /* ধাপ ৪০গ: FD_CLOEXEC (fcntl F_GETFD/F_SETFD, O_CLOEXEC, pipe2, SOCK_CLOEXEC, F_DUPFD_CLOEXEC) */
 int vfs_fd_get_cloexec(int fd)
 {
-    struct vfs_fdtable *t;
-    int r;
-    if (fd < 0 || fd >= VFS_MAX_FDS) return -EBADF;
-    LOCK();
-    t = cur_fdt();
-    r = t->fd[fd] ? CLOEXEC_GET(t, fd) : -EBADF;
-    UNLOCK();
+    struct vfs_fdtable *t = cur_fdt();
+    uint64_t fl = spin_lock_irqsave(&fd_lock);
+    int r = get_file(t, fd) ? CLOEXEC_GET(t, fd) : -EBADF;
+    spin_unlock_irqrestore(&fd_lock, fl);
     return r;
 }
 
 int vfs_fd_set_cloexec(int fd, int on)
 {
-    struct vfs_fdtable *t;
+    struct vfs_fdtable *t = cur_fdt();
+    uint64_t fl = spin_lock_irqsave(&fd_lock);
     int r = 0;
-    if (fd < 0 || fd >= VFS_MAX_FDS) return -EBADF;
-    LOCK();
-    t = cur_fdt();
-    if (!t->fd[fd]) r = -EBADF;
+    if (!get_file(t, fd)) r = -EBADF;
     else if (on) CLOEXEC_ON(t, fd);
     else CLOEXEC_OFF(t, fd);
-    UNLOCK();
+    spin_unlock_irqrestore(&fd_lock, fl);
     return r;
 }
 
 /* exec-এর ফেরার-পথ-নেই অংশে: FD_CLOEXEC চিহ্নিত সব fd বন্ধ */
 void vfs_close_on_exec(void)
 {
-    struct vfs_fdtable *t;
+    struct vfs_fdtable *t = cur_fdt();
     int i;
-    LOCK();
-    t = cur_fdt();
     for (i = 0; i < VFS_MAX_FDS; i++)
-        if (CLOEXEC_GET(t, i)) {
-            if (t->fd[i]) file_put(fd_set(t, i, NULL));   /* fd_set বিটও মোছে */
-            else CLOEXEC_OFF(t, i);
-        }
-    UNLOCK();
+        if (CLOEXEC_GET(t, i)) file_put(fd_set(t, i, NULL));   /* fd_set বিটও মোছে */
 }
 
 int vfs_fd_flags(int fd)
 {
-    struct file *f;
-    int r;
-    LOCK();
-    f = get_file(fd);
-    r = f ? f->flags : -EBADF;
-    UNLOCK();
+    struct vfs_fdtable *t = cur_fdt();
+    uint64_t fl = spin_lock_irqsave(&fd_lock);
+    struct file *f = get_file(t, fd);
+    int r = f ? f->flags : -EBADF;
+    spin_unlock_irqrestore(&fd_lock, fl);
     return r;
 }
 
 /* ধাপ ৩৬ঢ: F_SETFL */
 int vfs_fd_setfl(int fd, int flags)
 {
-    struct file *f;
-    struct vnode *vn = NULL;
-    LOCK();
-    f = get_file(fd);
-    if (!f) { UNLOCK(); return -EBADF; }
+    struct file *f = vfs_file_grab(fd);
+    struct vnode *vn;
+    uint64_t fl;
+    if (!f) return -EBADF;
+    vn = f->vn;
+    fl = spin_lock_irqsave(&fd_lock);
     f->flags = (f->flags & ~(O_NONBLOCK | O_APPEND)) | (flags & (O_NONBLOCK | O_APPEND));
-    if (f->vn && f->vn->type == VNODE_SOCKET) vn = f->vn;
-    if (eventfd_is_vnode(f->vn)) eventfd_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০জ */
-    pipe_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);    /* ধাপ ৪১ঙ */
-    pty_set_nonblock(f->vn, (flags & O_NONBLOCK) != 0);     /* ধাপ ৪১ঝ */
+    spin_unlock_irqrestore(&fd_lock, fl);
+    LOCK();
+    if (eventfd_is_vnode(vn)) eventfd_set_nonblock(vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০জ */
+    pipe_set_nonblock(vn, (flags & O_NONBLOCK) != 0);       /* ধাপ ৪১ঙ */
+    pty_set_nonblock(vn, (flags & O_NONBLOCK) != 0);        /* ধাপ ৪১ঝ */
     UNLOCK();
-    if (vn && unix_is_vnode(vn)) unix_set_nonblock(vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০ছ: আগে Unix socket-এ recv/send আটকাত */
-    else if (vn) sock_vn_set_nonblock(vn, (flags & O_NONBLOCK) != 0);
+    if (vn->type == VNODE_SOCKET) {
+        if (unix_is_vnode(vn)) unix_set_nonblock(vn, (flags & O_NONBLOCK) != 0);   /* ধাপ ৪০ছ: আগে Unix socket-এ recv/send আটকাত */
+        else sock_vn_set_nonblock(vn, (flags & O_NONBLOCK) != 0);
+    }
+    file_put(f);
     return 0;
 }
 
@@ -1923,7 +2020,7 @@ void vfs_poll_key(int fd, struct ev_set *w)
 {
     struct file *f = file_grab_stream(fd, 0);
     vfs_vnode_key(f ? f->vn : NULL, w);
-    if (f) file_put_nolock(f);
+    if (f) file_put(f);
 }
 
 int vfs_poll_fd(int fd, int events)
@@ -1937,7 +2034,7 @@ int vfs_poll_fd(int fd, int events)
         vn = f->vn;
         acc = f->flags & O_ACCMODE;
         r = (vn->ops && vn->ops->poll) ? vop_poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
-        file_put_nolock(f);
+        file_put(f);
         if (acc == O_WRONLY) r &= ~VFS_POLLIN;
         if (acc == O_RDONLY) r &= ~VFS_POLLOUT;
         return r;
@@ -1948,29 +2045,14 @@ int vfs_poll_fd(int fd, int events)
         sched_bkl_exit();
         return r;
     }
-    LOCK();
-    f = get_file(fd);
-    if (!f) {
-        UNLOCK();
-        return VFS_POLLNVAL;
-    }
-    vn = f->vn;
-    acc = f->flags & O_ACCMODE;
-    vnode_ref(vn);
-    UNLOCK();
-    r = (vn->ops && vn->ops->poll) ? vop_poll(vn, events) : (VFS_POLLIN | VFS_POLLOUT);
-    if (acc == O_WRONLY) r &= ~VFS_POLLIN;
-    if (acc == O_RDONLY) r &= ~VFS_POLLOUT;
-    LOCK();
-    vnode_unref(vn);
-    UNLOCK();
+    f = vfs_file_grab(fd);
+    if (!f) return VFS_POLLNVAL;
+    r = vfs_file_poll(f, events);
+    file_put(f);
     return r;
 }
 
-/* ধাপ ৩৮প: fcache — ক্রম সবসময় vfs_lock → fcache-র lock (লেখার পথ vfs_lock ধরে ক্যাশ মোছে) */
-int64_t vfs_vnode_read(struct vnode *vn, uint64_t off, void *buf, size_t len) { return vop_read(vn, off, buf, len); }   /* ধাপ ৪০ন: vfs_lock ধরা */
-void vfs_lock_hold(void) { LOCK(); }
-void vfs_lock_drop(void) { UNLOCK(); }
+int64_t vfs_vnode_read(struct vnode *vn, uint64_t off, void *buf, size_t len) { return vop_read(vn, off, buf, len); }   /* ধাপ ৪০ন: vfs_vn_hold-এর ভেতরে */
 
 /* ধাপ ৪১ছ: fcntl F_GETLK (5) / F_SETLK (6) / F_SETLKW (7) — r->type: 0 RD, 1 WR, 2 UNLCK (Linux) */
 int vfs_posix_lock(int fd, int cmd, struct vfs_flock_req *r)
@@ -1979,15 +2061,14 @@ int vfs_posix_lock(int fd, int cmd, struct vfs_flock_req *r)
     const struct vnode *vn;
     int64_t base;
     uint64_t s, e;
-    int pid = proc_current() ? proc_current()->pid : 0, type;
-    LOCK();
-    f = get_file(fd);
-    if (!f) { UNLOCK(); return -EBADF; }
+    int pid = proc_current() ? proc_current()->pid : 0, type, acc;
+    f = vfs_file_grab(fd);
+    if (!f) return -EBADF;
     vn = f->vn;
     base = r->whence == 1 ? (int64_t)f->offset : r->whence == 2 ? (int64_t)vn->size : 0;
-    if (r->type == 0 && (f->flags & O_ACCMODE) == O_WRONLY) { UNLOCK(); return -EBADF; }
-    if (r->type == 1 && (f->flags & O_ACCMODE) == O_RDONLY) { UNLOCK(); return -EBADF; }
-    UNLOCK();
+    acc = f->flags & O_ACCMODE;
+    file_put(f);                                 /* নিচে vn শুধু চেনার জন্য (ঠিকানা মেলানো), ছোঁয়া হয় না */
+    if ((r->type == 0 && acc == O_WRONLY) || (r->type == 1 && acc == O_RDONLY)) return -EBADF;
     if (r->type < 0 || r->type > 2 || r->whence < 0 || r->whence > 2) return -EINVAL;
     if (r->len < 0) { s = (uint64_t)(base + r->start + r->len); e = (uint64_t)(base + r->start); }
     else { s = (uint64_t)(base + r->start); e = r->len ? s + (uint64_t)r->len : UINT64_MAX; }
@@ -2014,40 +2095,34 @@ int vfs_posix_lock(int fd, int cmd, struct vfs_flock_req *r)
 /* ধাপ ৪১জ: fsync — খোলার বা শেষ fsync-এর পরে জমা লেখা হারিয়ে থাকলে একবার -EIO */
 int vfs_fd_check_wberr(int fd)
 {
-    struct file *f;
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
     int r = 0;
     uint32_t cur;
-    LOCK();
-    f = get_file(fd);
-    if (!f) r = -EBADF;
-    else if (f->errseq != (cur = err_seq_of(f->vn, f->mnt))) { f->errseq = cur; r = -EIO; }
-    UNLOCK();
+    if (!f) return -EBADF;
+    if (f->errseq != (cur = err_seq_of(f->vn, f->mnt))) { f->errseq = cur; r = -EIO; }
+    file_unlock(f, l);
     return r;
 }
 
 struct block_device *vfs_fd_bdev(int fd)         /* ধাপ ৪১ঠ */
 {
-    struct block_device *bd = NULL;
-    struct file *f;
-    LOCK();
-    f = get_file(fd);
-    if (f && f->mnt) bd = f->mnt->bdev;
-    UNLOCK();
+    struct file *f = vfs_file_grab(fd);
+    struct block_device *bd = f && f->mnt ? f->mnt->bdev : NULL;
+    file_put(f);
     return bd;
 }
 
 /* ধাপ ৪১ছ: fchdir — খোলা ফোল্ডারের পথ (open-এর সময় রাখা) */
 int vfs_fd_dirpath(int fd, char *out, size_t n)
 {
-    struct file *f;
+    struct file *f = vfs_file_grab(fd);
     int r = 0;
-    LOCK();
-    f = get_file(fd);
-    if (!f) r = -EBADF;
-    else if (f->vn->type != VNODE_DIR) r = -ENOTDIR;
+    if (!f) return -EBADF;
+    if (f->vn->type != VNODE_DIR) r = -ENOTDIR;
     else if (!f->dirpath) r = -ENOENT;
     else { strncpy(out, f->dirpath, n - 1); out[n - 1] = 0; }
-    UNLOCK();
+    file_put(f);
     return r;
 }
 
@@ -2074,15 +2149,14 @@ void vfs_settimes_ops(const struct vnode_ops *ops, vfs_settimes_t fn)
 int vfs_utimes(const char *path, int fd, int64_t at, int64_t mt)
 {
     struct vnode *vn = NULL;
-    struct mount *mnt = NULL;
+    struct kmutex *h = NULL;
     int r = 0, i;
-    LOCK();
     if (path) {
-        r = resolve(path, &vn, &mnt);
+        r = resolve(path, &vn, NULL, &h);
     } else {
-        struct file *f = get_file(fd);
-        if (!f) r = -EBADF;
-        else { vn = f->vn; vnode_ref(vn); }
+        vn = vfs_fd_vnode(fd);
+        if (!vn) r = -EBADF;
+        else h = vfs_vn_hold(vn);
     }
     if (r == 0) {
         vfs_settimes_t fn = NULL;
@@ -2095,24 +2169,21 @@ int vfs_utimes(const char *path, int fd, int64_t at, int64_t mt)
         }
         vnode_unref(vn);
     }
-    UNLOCK();
+    mnt_done(&h);
     return r;
 }
 
 /* ধাপ ৪১ছ: flock — LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8 */
 int vfs_flock(int fd, int op)
 {
-    struct file *f;
-    const struct vnode *vn;
-    int how = op & ~4;
-    LOCK();
-    f = get_file(fd);
-    if (!f) { UNLOCK(); return -EBADF; }
-    vn = f->vn;
-    UNLOCK();
-    if (how != 1 && how != 2 && how != 8) return -EINVAL;
-    if (how == 8) { flk_release(f, 0, NULL); return 0; }
-    return flk_set(vn, FLK_FLOCK, 0, f, how == 2 ? FLK_WR : FLK_RD, 0, UINT64_MAX, !(op & 4));
+    struct file *f = vfs_file_grab(fd);
+    int how = op & ~4, r = 0;
+    if (!f) return -EBADF;
+    if (how != 1 && how != 2 && how != 8) r = -EINVAL;
+    else if (how == 8) flk_release(f, 0, NULL);
+    else r = flk_set(f->vn, FLK_FLOCK, 0, f, how == 2 ? FLK_WR : FLK_RD, 0, UINT64_MAX, !(op & 4));
+    file_put(f);                                 /* অপেক্ষার মাঝে fd বন্ধ হলেও description ছিল; এখন তার flock-ও ছাড়ে */
+    return r;
 }
 
 /* ধাপ ৪১ঙ: সাধারণ ফাইল বা ফোল্ডার নয় (pipe, socket, ডিভাইস) — read একবার কিছু পেলে আর অপেক্ষা করা চলে না */
@@ -2126,57 +2197,49 @@ int vfs_fd_is_stream(int fd)
 
 struct vnode *vfs_fd_vnode(int fd)
 {
-    struct file *f;
-    struct vnode *vn = NULL;
-    LOCK();
-    f = get_file(fd);
-    if (f) {
-        vn = f->vn;
-        vnode_ref(vn);
-    }
-    UNLOCK();
+    struct vfs_fdtable *t = cur_fdt();
+    uint64_t fl = spin_lock_irqsave(&fd_lock);
+    struct file *f = get_file(t, fd);
+    struct vnode *vn = f ? f->vn : NULL;
+    vnode_ref(vn);
+    spin_unlock_irqrestore(&fd_lock, fl);
     return vn;
 }
 
 /* ধাপ ১৯ছ: ফাইলের flag (ioctl FS_IOC_GETFLAGS/SETFLAGS) — এখন শুধু VN_IMMUTABLE */
 int vfs_getflags(int fd, uint32_t *out)
 {
-    struct file *f;
-    int r = 0;
-    LOCK();
-    f = get_file(fd);
-    if (!f) r = -EBADF;
-    else *out = f->vn->flags & ~VN_NOBKL;        /* ৩৪ঙ-৫: কার্নেলের নিজের বিট দেখানো হয় না */
-    UNLOCK();
-    return r;
+    struct file *f = vfs_file_grab(fd);
+    if (!f) return -EBADF;
+    *out = f->vn->flags & ~VN_NOBKL;             /* ৩৪ঙ-৫: কার্নেলের নিজের বিট দেখানো হয় না */
+    file_put(f);
+    return 0;
 }
 
 /* ধাপ ৩৭প: ফাইলের ব্লক ডিস্কের কোথায় (ক্র্যাশ-লগ) */
 int vfs_bmap(int fd, uint64_t lblock, struct block_device **disk, uint64_t *lba, uint32_t *nsec)
 {
-    struct file *f;
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
     int r;
-    LOCK();
-    f = get_file(fd);
-    if (!f) r = -EBADF;
-    else if (f->vn->type != VNODE_FILE) r = -EOPNOTSUPP;
+    if (!f) return -EBADF;
+    if (f->vn->type != VNODE_FILE) r = -EOPNOTSUPP;
     else r = ext2_bmap(f->vn, lblock, disk, lba, nsec);       /* ext2 নিজে দেখে vnode তার কিনা */
-    UNLOCK();
+    file_unlock(f, l);
     return r;
 }
 
 int vfs_setflags(int fd, uint32_t flags)
 {
-    struct file *f;
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
     int r;
-    LOCK();
-    f = get_file(fd);
-    if (!f) r = -EBADF;
-    else if (flags & ~VN_IMMUTABLE) r = -EOPNOTSUPP;
+    if (!f) return -EBADF;
+    if (flags & ~VN_IMMUTABLE) r = -EOPNOTSUPP;
     else if (f->vn->type != VNODE_FILE && f->vn->type != VNODE_DIR) r = -ENOTTY;
     else if (!f->vn->ops->setflags) r = -EOPNOTSUPP;
     else r = vop_setflags(f->vn, flags);
-    UNLOCK();
+    file_unlock(f, l);
     return r;
 }
 
@@ -2208,10 +2271,10 @@ static int link_slot(const struct vnode_ops *ops)
 }
 
 /* নতুন নামের ফোল্ডার (dir, ref সহ) আর নাম; নামটা আগে থাকলে -EEXIST */
-static int new_name(const char *path, struct vnode **dir, char *name)
+static int new_name(const char *path, struct vnode **dir, char *name, struct kmutex **h)
 {
     struct vnode *child;
-    int err = resolve_parent(path, dir, name);
+    int err = resolve_parent(path, dir, name, NULL, h);
     if (err < 0) return err;
     if ((*dir)->ops->lookup && vop_lookup(*dir, name, &child) == 0) {
         vnode_unref(child);
@@ -2224,12 +2287,12 @@ static int new_name(const char *path, struct vnode **dir, char *name)
 int vfs_symlink(const char *target, const char *path)
 {
     struct vnode *dir;
+    struct kmutex *h = NULL;
     char name[VFS_NAME_MAX + 1];
     int err, k, t;
     if (!target || !*target) return -ENOENT;
     if (strnlen(target, VFS_PATH_MAX) >= VFS_PATH_MAX) return -ENAMETOOLONG;
-    LOCK();
-    err = new_name(path, &dir, name);
+    err = new_name(path, &dir, name, &h);
     if (err == 0) {
         k = link_slot(dir->ops);
         if (k < 0 || !link_tab[k].sym) {
@@ -2241,22 +2304,22 @@ int vfs_symlink(const char *target, const char *path)
         }
         vnode_unref(dir);
     }
-    UNLOCK();
+    mnt_done(&h);
     return err;
 }
 
 int vfs_link(const char *oldpath, const char *newpath)
 {
     struct vnode *vn, *dir;
+    struct kmutex *h = NULL;
     char name[VFS_NAME_MAX + 1];
     int err, k, t;
-    LOCK();
-    err = resolve_ex(oldpath, &vn, NULL, 0);     /* Linux-এর মতো: symlink-এর নিজের link, লক্ষ্যের নয় */
+    err = resolve_ex(oldpath, &vn, NULL, 0, &h);     /* Linux-এর মতো: symlink-এর নিজের link, লক্ষ্যের নয় */
     if (err == 0) {
         if (vn->type == VNODE_DIR) {
             err = -EPERM;
         } else {
-            err = new_name(newpath, &dir, name);
+            err = new_name(newpath, &dir, name, &h);
             if (err == 0) {
                 k = link_slot(dir->ops);
                 if (dir->ops != vn->ops || dir->mount != vn->mount) err = -EXDEV;
@@ -2269,23 +2332,23 @@ int vfs_link(const char *oldpath, const char *newpath)
                 vnode_unref(dir);
             }
         }
-        vnode_unref(vn);
+        put(&h, vn);                             /* ধাপ ৪১স: newpath অন্য mount-এ হলে এখন সেটার lock ধরা */
     }
-    UNLOCK();
+    mnt_done(&h);
     return err;
 }
 
 int64_t vfs_readlink(const char *path, char *buf, size_t size)
 {
     struct vnode *vn;
+    struct kmutex *h = NULL;
     int64_t r;
-    LOCK();
-    r = resolve_ex(path, &vn, NULL, 0);
+    r = resolve_ex(path, &vn, NULL, 0, &h);
     if (r == 0) {
         if (vn->type != VNODE_SYMLINK || !vn->ops->read) r = -EINVAL;
         else r = vop_read(vn, 0, buf, size);
         vnode_unref(vn);
     }
-    UNLOCK();
+    mnt_done(&h);
     return r;
 }

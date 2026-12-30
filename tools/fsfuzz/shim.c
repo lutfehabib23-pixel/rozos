@@ -67,6 +67,7 @@ void vnode_unref(struct vnode *v)
 { if (!v || !v->refcount) return; if (--v->refcount == 0 && v->nlink == 0 && v->ops && v->ops->release) v->ops->release(v); }
 struct filesystem { const char *name; int (*mount)(const void *, struct vnode **); void *statfs, *info; int (*umount)(struct vnode *); void *label; };
 extern const struct filesystem ext2_filesystem, fat_filesystem, exfat_filesystem, ntfs_filesystem;
+extern const struct filesystem iso9660_filesystem __attribute__((weak));   /* ধাপ ৪১ল: শুধু run.sh-এ থাকে */
 
 static long ops; static uint8_t rbuf[65536];
 static void walk(struct vnode *d, int depth, int write)
@@ -100,7 +101,7 @@ int main(int argc, char **argv)
     const struct filesystem *fs; struct vnode *root = NULL; FILE *f; int r, write = argc > 3 && argv[3][0] == 'w';
     if (argc < 3) return 2;
     fs = !strcmp(argv[1], "ext2") ? &ext2_filesystem : !strcmp(argv[1], "fat") ? &fat_filesystem :
-         !strcmp(argv[1], "exfat") ? &exfat_filesystem : &ntfs_filesystem;
+         !strcmp(argv[1], "exfat") ? &exfat_filesystem : !strcmp(argv[1], "iso9660") ? &iso9660_filesystem : &ntfs_filesystem;
     if (getenv("FZ_LOUD")) quiet = 0;
     f = fopen(argv[2], "rb"); if (!f) return 2;
     fseek(f, 0, SEEK_END); img_size = ftell(f); fseek(f, 0, SEEK_SET);
@@ -136,8 +137,10 @@ int ksnprintf(char *b, size_t n, const char *f, ...) { va_list a; int r; va_star
 
 /* ধাপ ৪১থ: journal.c — থ্রেড নেই, commit ডাকা জায়গাতেই হয় */
 static int lock_depth;
-void vfs_lock_hold(void) { lock_depth++; }
-void vfs_lock_drop(void) { lock_depth--; }
+void *vfs_dev_hold(const void *d) { (void)d; lock_depth++; return &lock_depth; }   /* ধাপ ৪১স: mount-এর lock */
+void vfs_hold_drop(void *l) { (void)l; lock_depth--; }
+void kmutex_lock(void *m) { (void)m; }                                             /* ছোট তালিকার lock (journal.c, ext2.c) */
+void kmutex_unlock(void *m) { (void)m; }
 uint32_t block_dev_err_seq(struct block_device *d) { (void)d; return 0; }
 int sched_can_sleep(void) { return 0; }
 void sched_sleep_ms(uint64_t ms) { (void)ms; }

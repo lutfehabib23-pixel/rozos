@@ -1,0 +1,28 @@
+# CD and DVD - reading discs, eject (step 41l)
+Plug a USB CD/DVD drive in and put a disc in. After some seconds the disc
+is on /mnt/cd (a second drive: /mnt/cd2) and in [[filemanager|Files]] under This PC.
+Take the disc out or change it at any time; rozOS notices within some
+seconds. The disc itself is /dev/cda while it is inside.
+  `ls /mnt/cd`         the files on the disc
+  `eject`              lets go of the disc and opens the drive
+  `eject /mnt/cd2`     the same for another drive
+In Files: right-click the disc, then Eject.
+If a file on the disc is open, eject says so; close it and try again.
+
+== What can be read ==
+- Data CDs and DVDs with ISO9660 names, with long names from Windows
+  (Joliet) and Linux (Rock Ridge), in any language.
+- Discs written in several rounds: the last round is shown.
+- Files larger than 4 GB.
+- An .iso file that was written to a pen drive as it is, by hand:
+  `mount -t iso9660 /dev/sdb /mnt/iso`
+
+== What cannot ==
+- Writing or erasing discs. They are always read-only.
+- Music CDs, and discs that only have UDF (many Blu-ray discs, and DVDs
+  that Windows formats "like a USB flash drive"). `dmesg` says so.
+- Copy-protected film DVDs: their files are listed but are scrambled.
+- Internal SATA CD/DVD drives.
+
+A scratched disc can make a read slow; the file then ends with an
+"I/O error" and the rest of the disc still works.

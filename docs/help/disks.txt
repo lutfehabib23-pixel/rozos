@@ -10,6 +10,7 @@ Phase 24c: every other disk is mounted by itself at boot -
   /mnt/<name>   each known partition of the SATA and NVMe disks
                 (for example /mnt/nvmea3 = Windows C:), and
   /mnt/usb      the first file system of a pen drive or USB disk
+  /mnt/cd       the disc in a USB CD/DVD drive ([[eject]])
 File systems: ext2, FAT12/16/32, exFAT (read and write) and NTFS (read
 only - Windows disks and drives like WD My Passport; compressed and
 encrypted NTFS files cannot be read yet). Disks of another OS on a real

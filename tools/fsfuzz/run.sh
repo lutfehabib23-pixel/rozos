@@ -5,7 +5,7 @@
 #
 # kernel/fs-এর ড্রাইভারগুলো হোস্টে AddressSanitizer দিয়ে কম্পাইল হয়; shim.c মেমোরির ডিস্ক-ইমেজের ওপর ছোট "কার্নেল"
 # (block, heap, vfs)। ঠিক ইমেজ বানায় (mkfs.ext2 -d, mkfs.fat + mcopy, mkfs.exfat, mkfs.ntfs + ntfscp — e2fsprogs,
-# dosfstools, mtools, exfatprogs, ntfs-3g লাগে), তারপর fuzz.py এলোমেলো বাইট নষ্ট করে mount, ডিরেক্টরি ঘোরা, পড়া,
+# dosfstools, mtools, exfatprogs, ntfs-3g, xorriso লাগে), তারপর fuzz.py এলোমেলো বাইট নষ্ট করে mount, ডিরেক্টরি ঘোরা, পড়া,
 # লেখা চালায়। বাফারের বাইরে পড়া/লেখা বা undefined আচরণ = crash, ৫ সেকেন্ডে শেষ না হলে = hang; সেগুলো
 # build/fsfuzz/crash/-এ (ইমেজ + লেখা)। একটা আবার চালাতে: build/fsfuzz/harness fat build/fsfuzz/crash/X.img w
 set -euo pipefail
@@ -15,9 +15,9 @@ W=build/fsfuzz
 mkdir -p "$W"
 KF="-O1 -g -w -fsanitize=address,undefined -fno-sanitize=alignment -fno-omit-frame-pointer -ffreestanding -fno-builtin \
  -nostdinc -isystem $(gcc -print-file-name=include) -Ikernel/include -Ikernel"
-for f in ext2 journal fat exfat ntfs; do gcc $KF -c kernel/fs/$f.c -o "$W/$f.o"; done
+for f in ext2 journal fat exfat ntfs iso9660; do gcc $KF -c kernel/fs/$f.c -o "$W/$f.o"; done
 gcc -O1 -g -w -fsanitize=address,undefined -c tools/fsfuzz/shim.c -o "$W/shim.o"
-gcc -fsanitize=address,undefined "$W"/shim.o "$W"/ext2.o "$W"/journal.o "$W"/fat.o "$W"/exfat.o "$W"/ntfs.o -o "$W/harness"
+gcc -fsanitize=address,undefined "$W"/shim.o "$W"/ext2.o "$W"/journal.o "$W"/fat.o "$W"/exfat.o "$W"/ntfs.o "$W"/iso9660.o -o "$W/harness"
 cp tools/fsfuzz/fuzz.py "$W/"
 cd "$W"
 export ASAN_OPTIONS=detect_leaks=0
@@ -33,6 +33,9 @@ rm -f s_exfat.img; dd if=/dev/zero of=s_exfat.img bs=1M count=8 status=none; mkf
 FZ_POP=1 ./harness exfat s_exfat.img n s_exfat.img >/dev/null              # ফাইল বসানো আমাদের ড্রাইভার দিয়েই
 rm -f s_ntfs.img; dd if=/dev/zero of=s_ntfs.img bs=1M count=8 status=none; mkfs.ntfs -q -F -f s_ntfs.img >/dev/null 2>&1
 ntfscp -f s_ntfs.img $T/f2.bin f2.bin >/dev/null 2>&1; ntfscp -f s_ntfs.img $T/sub/deep/big.dat big.dat >/dev/null 2>&1
+rm -f s_iso_*.img                                                           # ধাপ ৪১ল: CD/DVD (xorriso)
+ln -sf sub/a.txt $T/link; mkdir -p $T/1/2/3/4/5/6/7/8/9
+xorriso -as mkisofs -quiet -R -o s_iso_rr.img $T; xorriso -as mkisofs -quiet -J -o s_iso_joliet.img $T 2>/dev/null
 rm -rf crash
-for i in 0 1 2 3 4 5; do python3 fuzz.py $i "$N" ./harness; done
+for i in 0 1 2 3 4 5 6 7; do python3 fuzz.py $i "$N" ./harness; done
 echo "crash/hang: $(ls crash 2>/dev/null | grep -c '\.img$' || true)  (build/fsfuzz/crash)"

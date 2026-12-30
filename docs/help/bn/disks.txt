@@ -10,6 +10,7 @@ rozOS কয়েকটা ফাইল সিস্টেম জুড়ে �
   /mnt/<name>   SATA আর NVMe ডিস্কের প্রতিটা চেনা partition
                 (যেমন /mnt/nvmea3 = Windows C:), আর
   /mnt/usb      পেন ড্রাইভ বা USB ডিস্কের প্রথম ফাইল সিস্টেম
+  /mnt/cd       USB CD/DVD ড্রাইভের ডিস্ক ([[eject]])
 ফাইল সিস্টেম: ext2, FAT12/16/32, exFAT (পড়া আর লেখা) আর NTFS (শুধু পড়া - Windows ডিস্ক আর
 WD My Passport-এর মতো ড্রাইভ; চাপা আর গোপন করা NTFS ফাইল এখনো পড়া যায় না)। আসল কম্পিউটারে
 অন্য OS-এর ডিস্ক শুধু-পড়া; Settings > Disks-এ প্রতিটা ডিস্কের একটা "Allow writing" / "Make
@@ -91,4 +92,4 @@ mount করার আগে ext2, FAT, exFAT আর NTFS boot sector / superblo
 এখনো কপি করে বের করা যায়। build PC-তে
 `./tools/fsfuzz/run.sh 2000` চারটা driver-কে হাজার হাজার এলোমেলোভাবে নষ্ট করা ডিস্কের image-এর
 ওপর চালায় (AddressSanitizer) - script দেখুন।
-#en-sha d65fef992369596497f62625929f692a6976635181aee6f5e5b03fffa18d132c
+#en-sha d578cbd4f511ccedf1d97b730138edbb1acfa4d0549e88661156c19f96fbf066

@@ -1319,7 +1319,7 @@ static void copy_trim(char *dst, const uint8_t *src, size_t n)
 
 static int fat_mount(const void *arg, struct vnode **root)
 {
-    vfs_nobkl_ops(&fat_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_nobkl_ops(&fat_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব mount-এর lock-এ) */
     vfs_map_ops(&fat_ops, fat_map);           /* ধাপ ৪১ঠ */
     vfs_settimes_ops(&fat_ops, fat_settimes); /* ধাপ ৪১ঝ */
     struct block_device *dev = block_find((const char *)arg);
@@ -1498,6 +1498,10 @@ const char *fs_probe_name(struct block_device *dev)
 {
     uint8_t b[512];
     uint16_t magic;
+    if (dev->optical) {                          /* ধাপ ৪১ল: CD/DVD — পেন ড্রাইভ আর ডিস্কে আগের মতোই */
+        const char *p = iso_probe(dev);
+        if (p) return p;
+    }
     if (dev->sector_count * dev->sector_size >= 2048 &&
         block_read_bytes(dev, 1024 + 56, &magic, 2) == 0 && magic == 0xEF53) {
         return "ext2";
@@ -1521,5 +1525,6 @@ const char *fs_driver_for(struct block_device *dev)
     if (!strncmp(p, "fat", 3)) return "fat";
     if (!strcmp(p, "ntfs")) return "ntfs";
     if (!strcmp(p, "exfat")) return "exfat";
+    if (!strcmp(p, "iso9660")) return "iso9660"; /* ধাপ ৪১ল */
     return NULL;
 }
