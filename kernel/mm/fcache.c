@@ -13,6 +13,9 @@
  *     ছাড়া হয় — বড় প্রোগ্রাম খোলার সময় অন্যদের ফাইল পড়া আটকে থাকে না
  *   - ধাপ ৪০ন (demand paging): 256 KiB-এর বড় ম্যাপে ম্যাপের সময় কিছুই পড়া হয় না; PTE-তে চিহ্ন বসে (vmm.h),
  *     প্রথম ছোঁয়ায় সেই 1 MiB ঘর ডিস্ক থেকে আসে। এন্ট্রি তাই ফাইলের vnode ধরে রাখে (umount তখন EBUSY)
+ *   - lock (ধাপ ৪১স): পাতা পড়া আর বসানো ফাইলের mount-এর lock ধরে (vfs_vn_hold); তালিকা, by_id আর মোছা fc_lock-এ — সেটা ধরে
+ *     ডিস্কের অপেক্ষা নেই, তাই ধীর পেনড্রাইভের প্রোগ্রাম খোলা অন্যদের থামায় না। পড়ার সময় e->lazy-তে একটা ref, যাতে sweep না
+ *     মোছে। ক্রম: mount-এর lock → fc_lock। vnode-এর ref fc_lock ধরে ছাড়া হয় না (sweep অন্য mount-এর ফাইলও পেতে পারে)
  * COW বন্ধ থাকলে (`nocow`) কিছুই ভাগ হয় না — আগের মতো পড়ে নেওয়া। */
 
 #include <stdint.h>
@@ -63,7 +66,7 @@ static int entry_unused(const struct fc_entry *e)
     return 1;
 }
 
-/* পাতা ফেরত, এন্ট্রি মুছে; vnode-এর ref ডাকা জায়গা ছাড়ে (vfs_lock লাগে, fc_lock-এর ভেতরে নেওয়া যায় না) */
+/* পাতা ফেরত, এন্ট্রি মুছে; vnode-এর ref ডাকা জায়গা ছাড়ে (তার mount-এর lock লাগে, fc_lock-এর ভেতরে নেওয়া যায় না) */
 static struct vnode *entry_free(struct fc_entry *e)
 {
     struct vnode *vn = e->vn;
@@ -71,7 +74,7 @@ static struct vnode *entry_free(struct fc_entry *e)
     for (i = 0; i < e->npages; i++) {
         if (!e->pages[i]) continue;
         if (vmm_share_put(e->pages[i])) pmm_free_page(e->pages[i]);
-        held_pages--;
+        (void)atomic_fetch_add64(&held_pages, (uint64_t)-1);
     }
     by_id[e->id] = NULL;
     kfree(e->pages);
@@ -96,24 +99,17 @@ static struct vnode *sweep_one(void)
     return NULL;
 }
 
-/* vfs_lock আর fc_lock দুটোই ধরা */
-static void sweep_locked(void)
-{
-    struct vnode *vn;
-    while ((vn = sweep_one()) != NULL) vnode_unref(vn);
-}
-
+/* কোনো mount-এর lock না ধরে ডাকা */
 void fcache_sweep(void)
 {
     while (entries || detached) {
         struct vnode *vn;
-        if (!kmutex_trylock(&fc_lock)) return;
+        if (sched_can_sleep()) kmutex_lock(&fc_lock);
+        else if (!kmutex_trylock(&fc_lock)) return;
         vn = sweep_one();
         kmutex_unlock(&fc_lock);
         if (!vn) return;
-        vfs_lock_hold();                         /* মোছা ফাইলের শেষ ref হলে ব্লক ফেরত যায় */
-        vnode_unref(vn);
-        vfs_lock_drop();
+        vnode_unref(vn);                         /* মোছা ফাইলের শেষ ref হলে ব্লক ফেরত যায় (নিজের mount-এর lock-এ) */
     }
 }
 
@@ -150,7 +146,7 @@ static struct fc_entry *find_or_add(struct vnode *vn)
     return e;
 }
 
-/* first থেকে n পাতার যেগুলো নেই পড়ে আনা (দুটো lock-ই ধরা)। buf = FC_CHUNK পাতার জায়গা, NULL হলে এক পাতা করে */
+/* first থেকে n পাতার যেগুলো নেই পড়ে আনা (mount-এর lock ধরা, আর e->lazy-তে ref)। buf = FC_CHUNK পাতার জায়গা, NULL হলে এক পাতা করে */
 static int load_pages(struct fc_entry *e, uint64_t first, uint64_t n, uint8_t *buf)
 {
     uint64_t i = first, end = first + n;
@@ -183,8 +179,8 @@ static int load_pages(struct fc_entry *e, uint64_t first, uint64_t n, uint8_t *b
             }
             compiler_barrier();                  /* ধাপ ৪০ন: fcache_page lock ছাড়া দেখে — আগে লেখা, পরে ঠিকানা */
             e->pages[i + k] = phys;
-            held_pages++;
-            st_loaded++;
+            atomic_inc64(&held_pages);
+            atomic_inc64(&st_loaded);
         }
         i += run;
     }
@@ -206,11 +202,9 @@ uint64_t fcache_page(unsigned id, uint64_t idx)
 
 int fcache_fill(unsigned id, uint64_t idx)
 {
-    struct fc_entry *e;
+    struct fc_entry *e = by_id[id];              /* ডাকা জায়গার ref (e->lazy) আছে — মোছা যাবে না */
+    struct kmutex *l = vfs_vn_hold(e->vn);
     int err = -EIO;
-    vfs_lock_hold();
-    kmutex_lock(&fc_lock);
-    e = by_id[id];
     if (idx < e->npages) {
         uint64_t first = idx & ~(FC_AHEAD - 1), n = e->npages - first < FC_AHEAD ? e->npages - first : FC_AHEAD;
         uint8_t *buf;
@@ -222,13 +216,15 @@ int fcache_fill(unsigned id, uint64_t idx)
         }
         if (e->pages[idx]) err = 0;              /* আশপাশেরটা না এলেও চলে */
         else if (err) {                          /* আশপাশ বাদ দিয়ে শুধু এটা (মেমোরি কম, বা পাশে নষ্ট সেক্টর) */
-            sweep_locked();                      /* e মোছা যাবে না: ডাকা জায়গার ref আছে */
+            struct vnode *vn = e->vn;
+            vfs_hold_drop(l);
+            fcache_sweep();                      /* ধাপ ৪১স: অন্য mount-এর ফাইলও ছাড়ে, তাই lock ছেড়ে */
+            l = vfs_vn_hold(vn);
             err = load_pages(e, idx, 1, NULL);
         }
     }
-    (void)atomic_fetch_add64(&e->lazy, (uint64_t)-1);
-    kmutex_unlock(&fc_lock);
-    vfs_lock_drop();
+    (void)atomic_fetch_add64(&e->lazy, (uint64_t)-1);   /* এর পরে e ছোঁয়া নয় */
+    vfs_hold_drop(l);
     return err;
 }
 
@@ -236,6 +232,7 @@ int fcache_map(int fd, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t
 {
     struct vnode *vn;
     struct fc_entry *e;
+    struct kmutex *l;
     uint64_t first = off / VMM_PAGE_SIZE, n = (len + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE, i;
     int err = 0;
 
@@ -254,11 +251,14 @@ int fcache_map(int fd, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t
         vnode_unref(vn);
         return -EINVAL;
     }
-    vfs_lock_hold();                             /* ক্রম: vfs_lock → fc_lock (লেখা vfs_lock ধরে মোছে) */
+    fcache_sweep();
+    l = vfs_vn_hold(vn);                         /* ক্রম: mount-এর lock → fc_lock (লেখা mount-এর lock ধরে মোছে) */
     kmutex_lock(&fc_lock);
-    sweep_locked();
     e = find_or_add(vn);
+    if (e) (void)atomic_fetch_add64(&e->lazy, 1);    /* কাজ শেষ হওয়া পর্যন্ত যেন না মোছে */
+    kmutex_unlock(&fc_lock);
     if (!e) err = -ENOMEM;
+    else if (first + n > e->npages) err = -EINVAL;   /* ওপরের পরীক্ষার পরে ফাইল ছোট হয়েছে */
     if (!err && vmm_lazy_enabled() && n > FC_EAGER) {
         /* ধাপ ৪০ন: কিছুই পড়া নয়, শুধু চিহ্ন; পাতা আসে প্রথম ছোঁয়ায় (fcache_fill) */
         if (!vmm_lazy_set(sp, va, n, flags, e->id, first)) {
@@ -267,14 +267,11 @@ int fcache_map(int fd, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t
         }
     } else if (!err) {
         uint8_t *buf = n > 1 ? (uint8_t *)kmalloc(FC_CHUNK * VMM_PAGE_SIZE) : NULL;
-        (void)atomic_fetch_add64(&e->lazy, 1);       /* lock ছাড়ার ফাঁকে যেন না মোছে */
         for (i = 0; !err && i < n; i += FC_BATCH) {
             if (i) {                                 /* ধাপ ৪০থ: দুই ভাগের মাঝে অন্যদের সুযোগ */
-                kmutex_unlock(&fc_lock);
-                vfs_lock_drop();
+                vfs_hold_drop(l);
                 sched_yield();
-                vfs_lock_hold();
-                kmutex_lock(&fc_lock);
+                l = vfs_vn_hold(vn);
             }
             err = load_pages(e, first + i, n - i < FC_BATCH ? n - i : FC_BATCH, buf);
         }
@@ -296,45 +293,51 @@ int fcache_map(int fd, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t
             }
             if (err) vmm_unmap_range(sp, va, vaddr);  /* এ পর্যন্ত যা বসেছিল ফেরত (COW গণনা নিজেই কমে) */
         }
-        (void)atomic_fetch_add64(&e->lazy, (uint64_t)-1);
     }
-    if (!err) st_maps += n;
-    else sweep_locked();
-    kmutex_unlock(&fc_lock);
-    vfs_lock_drop();
+    if (e) (void)atomic_fetch_add64(&e->lazy, (uint64_t)-1);
+    vfs_hold_drop(l);
     vnode_unref(vn);
+    if (!err) (void)atomic_fetch_add64(&st_maps, n);
+    else fcache_sweep();
     return err;
 }
 
-/* ফাইলটা বদলাচ্ছে (লেখা/মাপ বদল, vfs_lock ধরা): তার পাতা ক্যাশ থেকে সরানো — যারা চালাচ্ছে তাদের ম্যাপে
+/* ফাইলটা বদলাচ্ছে (লেখা/মাপ বদল, তার mount-এর lock ধরা): তার পাতা ক্যাশ থেকে সরানো — যারা চালাচ্ছে তাদের ম্যাপে
  * পুরোনো পাতা থাকে (আগে পড়ে নেওয়া কপির মতোই), শেষজন ছাড়লে মুক্ত; নতুন ম্যাপ নতুন লেখা পায়।
  * ধাপ ৪০ন: কারো ম্যাপে না-আসা পাতা থাকলে বদলের আগেই বাকিটা পড়ে নেওয়া — অর্ধেক পুরোনো অর্ধেক নতুন কোড নয়।
  * পড়া না গেলে সেই পাতা ছুঁলে SIGBUS। */
 void fcache_invalidate(const struct vnode *vn)
 {
-    struct fc_entry **pp;
     if (!entries) return;
-    kmutex_lock(&fc_lock);
-    pp = &entries;
-    while (*pp) {
-        struct fc_entry *e = *pp;
-        if (e->mnt == vn->mount && e->ino == vn->inode) {
+    for (;;) {
+        struct fc_entry **pp, *e;
+        struct vnode *old = NULL;
+        uint8_t *buf;
+        kmutex_lock(&fc_lock);
+        for (pp = &entries; (e = *pp) != NULL; pp = &e->next)
+            if (e->mnt == vn->mount && e->ino == vn->inode) break;
+        if (e) {
             *pp = e->next;
             if (e->lazy) {
-                uint8_t *buf = (uint8_t *)kmalloc(FC_CHUNK * VMM_PAGE_SIZE);
-                (void)load_pages(e, 0, e->npages, buf);
-                kfree(buf);
-                e->detached = 1;
+                (void)atomic_fetch_add64(&e->lazy, 1);
                 e->next = detached;
                 detached = e;
             } else {
-                vnode_unref(entry_free(e));          /* শেষ ref নয়: ডাকা জায়গারও আছে */
+                old = entry_free(e);
+                e = NULL;
             }
-        } else {
-            pp = &e->next;
         }
+        kmutex_unlock(&fc_lock);
+        if (old) { vnode_unref(old); continue; }     /* শেষ ref নয়: ডাকা জায়গারও আছে */
+        if (!e) return;
+        /* ধাপ ৪১স: বাকিটা পড়া fc_lock ছাড়া (mount-এর lock ধরা, তাই ফাইল এখনো আগেরটাই) */
+        buf = (uint8_t *)kmalloc(FC_CHUNK * VMM_PAGE_SIZE);
+        (void)load_pages(e, 0, e->npages, buf);
+        kfree(buf);
+        e->detached = 1;
+        compiler_barrier();
+        (void)atomic_fetch_add64(&e->lazy, (uint64_t)-1);
     }
-    kmutex_unlock(&fc_lock);
 }
 
 uint64_t fcache_bytes(void)

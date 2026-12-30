@@ -107,7 +107,7 @@ struct vnode {
     uint32_t flags;              /* ধাপ ১৯ছ: VN_IMMUTABLE ইত্যাদি (ফাইলসিস্টেম ভরে) */
     uint64_t atime;              /* ধাপ ৩৮ছ: শেষ পড়া (UNIX সময়); 0 = অজানা (তখন mtime দেখানো হয়) */
     uint64_t btime;              /* ধাপ ৩৮ছ: তৈরির সময় (birth); 0 = অজানা (পুরনো ext2 ডিস্ক) */
-    void *fmap;                  /* ধাপ ৪০জ: MAP_SHARED ম্যাপ থাকলে তার বস্তু (mm/shm.c); vfs_lock ধরে */
+    void *fmap;                  /* ধাপ ৪০জ: MAP_SHARED ম্যাপ থাকলে তার বস্তু (mm/shm.c); mount-এর lock ধরে */
     /* ধাপ ৪০জ: epoll-এর EPOLLET — বাড়ে যখন নতুন ডেটা আসে (rseq) / নতুন জায়গা হয় (wseq), বা ব্যবহারকারী
      * EAGAIN/ছোট পড়া-লেখা পায়। শুধু "বদলেছে কিনা" দেখা হয় */
     volatile uint32_t rseq, wseq;
@@ -172,7 +172,7 @@ struct mount {
 };
 
 /* ধাপ ৪১ঠ (ঐচ্ছিক): ফাইলের off থেকে ডিভাইসে পাশাপাশি কত বাইট (len পর্যন্ত), *dev_off = ডিভাইসে কোথায়; <=0 = জানা নেই।
- * পড়ার আগে vfs_lock ছেড়ে cache গরম করতে লাগে (vfs.c: wait_unlocked) */
+ * পড়ার আগে lock ছেড়ে cache গরম করতে লাগে (vfs.c: wait_unlocked) */
 typedef int64_t (*vfs_map_t)(struct vnode *vn, uint64_t off, size_t len, uint64_t *dev_off);
 void vfs_map_ops(const struct vnode_ops *ops, vfs_map_t fn);
 struct block_device *vfs_fd_bdev(int fd);        /* ধাপ ৪১ঠ: fd-র ফাইল কোন ডিস্কে (নেই = NULL) */
@@ -191,11 +191,11 @@ int     vfs_close(int fd);
 int64_t vfs_read(int fd, void *buf, size_t len);
 int64_t vfs_write(int fd, const void *buf, size_t len);
 int64_t vfs_seek(int fd, int64_t offset, int whence);
-/* ধাপ ৩৮গ: সাধারণ ফাইলে নির্দিষ্ট অবস্থান থেকে পড়া/লেখা (pread/pwrite) — একবার vfs_lock, f->offset ছোঁয় না।
+/* ধাপ ৩৮গ: সাধারণ ফাইলে নির্দিষ্ট অবস্থান থেকে পড়া/লেখা (pread/pwrite) — একবার lock, f->offset ছোঁয় না।
  * সাধারণ ফাইল না হলে VFS_PIO_NOTFILE (ডাকা জায়গা আগের seek-পথে যায়) */
 #define VFS_PIO_NOTFILE (-100000)
 int64_t vfs_pread_file(int fd, void *buf, size_t len, uint64_t off);
-int64_t vfs_vnode_read(struct vnode *vn, uint64_t off, void *buf, size_t len);   /* ধাপ ৪০ন: fcache — vfs_lock ধরা অবস্থায় */
+int64_t vfs_vnode_read(struct vnode *vn, uint64_t off, void *buf, size_t len);   /* ধাপ ৪০ন: fcache — vfs_vn_hold(vn) ধরা অবস্থায় */
 int64_t vfs_pwrite_file(int fd, const void *buf, size_t len, uint64_t off);
 int     vfs_fstat(int fd, struct vfs_stat *st);
 /* ডিরেক্টরি fd থেকে পরের এন্ট্রি: 1 = পাওয়া গেছে, 0 = শেষ, <0 = ত্রুটি
@@ -250,8 +250,8 @@ struct file;
 struct file *vfs_file_get(int fd);
 int  vfs_file_install(struct file *f, int cloexec);
 void vfs_file_drop(struct file *f);
-/* ধাপ ৪০জ: epoll (fs/epoll.c) — এগুলো vfs_lock নেয় না (বড় ফাইল লেখার সময়ও epoll_wait আটকায় না) */
-struct file *vfs_file_grab(int fd);              /* vfs_file_get-এর মতো, vfs_lock ছাড়া */
+/* ধাপ ৪০জ: epoll (fs/epoll.c) — এগুলো mount-এর lock নেয় না (বড় ফাইল লেখার সময়ও epoll_wait আটকায় না) */
+struct file *vfs_file_grab(int fd);              /* vfs_file_get-এর মতোই (ধাপ ৪১স থেকে দুটোই fd_lock-এ) */
 int  vfs_file_tryref(struct file *f);            /* ref বাড়ানো; বন্ধ হচ্ছে এমন হলে 0 */
 int  vfs_file_poll(struct file *f, int events);  /* VFS_POLL* (ref ধরে ডাকা) */
 struct vnode *vfs_file_vnode(struct file *f);
@@ -271,9 +271,12 @@ int  epoll_is_vnode(const struct vnode *vn);
 void epoll_key(struct vnode *vn, struct ev_set *w);
 #define VFS_KEYED_WAIT_MS 250                   /* সব fd-র চাবি জানা থাকলে এর বেশি ঘুম নয় (নিরাপত্তা); না হলে SCHED_RELAX_MS */
 void eventfd_set_nonblock(struct vnode *vn, int on);
-/* ধাপ ৩৮প: vfs_lock নিজে ধরা/ছাড়া (fcache.c: ক্রম vfs_lock → fcache) */
-void vfs_lock_hold(void);
-void vfs_lock_drop(void);
+/* ধাপ ৪১স (আগে vfs_lock_hold/drop, সবার এক lock): একটা vnode-এর বা একটা ডিস্কের mount-এর lock ধরা; ফেরত যেটা ধরা হলো,
+ * vfs_hold_drop দিয়ে ছাড়া। dev কোথাও mount না থাকলে vfs_lock। একটা ধরে আরেকটা নেওয়া নিষেধ (নিয়ম vfs.c-র শুরুতে) */
+struct kmutex;
+struct kmutex *vfs_vn_hold(const struct vnode *vn);
+struct kmutex *vfs_dev_hold(const struct block_device *dev);
+void vfs_hold_drop(struct kmutex *l);
 /* ধাপ ১৯ছ: VN_IMMUTABLE পড়া/বসানো (ফাইলসিস্টেম সমর্থন না করলে -EOPNOTSUPP) */
 int vfs_getflags(int fd, uint32_t *out);
 int vfs_setflags(int fd, uint32_t flags);
@@ -295,7 +298,7 @@ int  vfs_fd_setfl(int fd, int flags);
 int  vfs_pipe(int fds[2]);
 /* ধাপ ১৩: fd-এ এখন কোন ঘটনা তৈরি (VFS_POLL*); খোলা না থাকলে VFS_POLLNVAL */
 int  vfs_poll_fd(int fd, int events);
-/* ধাপ ৩৪ঙ-৪: এই op টেবিলের vnode BKL ছাড়া চলতে পারে (নিজের অবস্থা vfs_lock/নিজের lock-এ) —
+/* ধাপ ৩৪ঙ-৪: এই op টেবিলের vnode BKL ছাড়া চলতে পারে (নিজের অবস্থা mount-এর lock/নিজের lock-এ) —
  * ফাইলসিস্টেম mount-এ, pipe/unix তৈরির সময় জানায়; বাকিদের op-এ vfs নিজে BKL নেয় */
 void vfs_nobkl_ops(const struct vnode_ops *ops);
 /* ধাপ ৪১ছ: readdir-এর অবস্থান মোছায় না-বদলানো একটা সংখ্যা (*pos; ০ = শুরু; fn নিজে পরেরটায় সরায়)। আগে শুধু "কত নম্বর"

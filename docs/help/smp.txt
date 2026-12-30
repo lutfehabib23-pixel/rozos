@@ -21,6 +21,8 @@ Boot options, all to go back step by step if a PC has trouble:
   bklall    every system call under the big lock (no 34e-3)
   irqcpu0   all device interrupts on CPU 0 (no 34e-5 spreading)
   nocow     fork copies all memory at once (no 34e-6 copy-on-write)
+  onevfslock  one lock for all disks, as in older versions (see "One lock
+            per disk" below)
   noapsys   every syscall on CPU 0 (no 20f)
   netpoll   network card polled every 1 ms (no interrupts)
   usbpoll   USB polled (no interrupts)
@@ -363,6 +365,18 @@ In any C program: pthread_create / pthread_join ([[threads]],
 `cref pthread_create`) and sysconf(_SC_NPROCESSORS_ONLN) for the core count.
 The source of the test program: /usr/src/examples/smptest.c.
 Plan of the next steps: [[threads]] (programs), [[kernel]].
+
+== One lock per disk (phase 41s) ==
+Before, all file work of the whole system waited for one lock (vfs), so a
+slow pen drive that was being written with many small files could stop a
+program that only wanted a file on "/". Now every mounted file system (/,
+/tmp, /boot, each pen drive) has its own lock, and nothing waits for a
+second one while it holds the first. Mounting a disk (also a long check of
+a damaged one) stops only that disk. Work on ONE disk still takes turns,
+so several programs reading the same disk are not faster than before.
+Measured in QEMU (4 cores): the longest wait for a small file on "/" while
+a slow disk gets many small files went from 130 ms to 5 ms (FAT32) and
+from 43 ms to 2 ms (ext2). `kmon locks` adds all these locks up as "vfs".
 
 == Later: the kernel on every core (34e) and own GDT per core (36y) ==
 Since phase 34e-2 a syscall runs on the core where it was made, under one

@@ -34,6 +34,7 @@
 #include <rozos/printf.h>
 #include <rozos/random.h>
 #include <rozos/journal.h>                              /* ধাপ ৪১ণ */
+#include <rozos/sched.h>     /* ধাপ ৪১স: kmutex */
 #include <rozos/timer.h>                                /* ধাপ ৩৭প: fsck-এর সময় */
 int kernel_cmdline_has(const char *word);
 
@@ -306,7 +307,7 @@ static uint32_t blocks_in_group(struct ext2_fs *fs, uint32_t g)
 /* ---------- ধাপ ৪১ঠ: block bitmap একসাথে ----------
  * আগে প্রতিটা ব্লক নিতে/ছাড়তে bitmap পড়া + লেখা, group descriptor আর superblock লেখা হতো (৭০০ MB কপিতে প্রায়
  * ৯ লাখ ছোট লেখা)। এখন bm_begin/bm_end-এর ভেতরে বদলগুলো হাতের bitmap-এ জমে, group বদলালে বা শেষে একবার লেখা।
- * bm_end-এর পরে হাতের কপি আর বৈধ নয় — block cache-ই আসল। সব vfs_lock-এর ভেতরে। */
+ * bm_end-এর পরে হাতের কপি আর বৈধ নয় — block cache-ই আসল। সব mount-এর lock-এর ভেতরে। */
 static int bm_flush(struct ext2_fs *fs)
 {
     int e1, e2, e3;
@@ -1596,7 +1597,7 @@ static int ext2_setmode(struct vnode *vn, uint32_t mode)
 }
 
 /* ধাপ ৩৭প: ক্র্যাশ-লগ — ফাইলের ব্লক ডিস্কের কোন sector-এ (partition-এর শুরু যোগ করে আসল ডিস্কের)।
- * ext2_ops-এর পরে সংজ্ঞা লাগে বলে আগে ঘোষণা আছে; vfs_bmap (vfs_lock ধরে) থেকে ডাকা */
+ * ext2_ops-এর পরে সংজ্ঞা লাগে বলে আগে ঘোষণা আছে; vfs_bmap (mount-এর lock ধরে) থেকে ডাকা */
 int ext2_bmap(struct vnode *vn, uint64_t lblock, struct block_device **disk, uint64_t *lba, uint32_t *nsec)
 {
     struct ext2_vnode *ev = (struct ext2_vnode *)vn;
@@ -1683,6 +1684,8 @@ static const struct vnode_ops ext2_ops = {
  *     (weak)। links = 0-গুলো ছাড়া হয় ফোল্ডার যাচাইয়ের (পর্ব ২) পরে: ফোল্ডারে নাম থেকে গেলে নম্বরটা অন্য ফাইল পেত।
  *   - আগে inode আর block ডিস্কে, তারপর বিটম্যাপ; মাঝে বিদ্যুৎ গেলে পরের বুটে আবার চলে। */
 static struct ext2_fs *ext2_mounted;
+static struct kmutex mounted_lock = KMUTEX_INIT("ext2list");   /* ধাপ ৪১স: শুধু এই তালিকা (একেকটা fs তার mount-এর lock-এ) */
+static struct ext2_fs *ext2_find(const struct block_device *dev);
 static int mkfs_has_super(uint32_t g);
 static uint8_t fsck_ft(uint16_t mode);
 
@@ -2923,14 +2926,19 @@ static void ext2_close(struct ext2_fs *fs)
 /* restart/poweroff: sync-এর পরে প্রতিটা লেখা-যায় ext2-তে "clean" */
 void ext2_mark_clean_all(void)
 {
+    struct block_device *list[BLOCK_MAX_DEVICES];
     struct ext2_fs *fs;
-    vfs_lock_hold();
-    for (fs = ext2_mounted; fs; fs = fs->next_mounted) {
-        if (fs->read_only || fs->dev->offline) continue;
-        if (fs->jbusy) continue;                        /* ধাপ ৪১ধ: নেওয়া block এখনো কারও নয় — পরের বুটের যাচাই ফেরত নেবে */
-        ext2_close(fs);
+    size_t n = 0, i;
+    kmutex_lock(&mounted_lock);
+    for (fs = ext2_mounted; fs && n < BLOCK_MAX_DEVICES; fs = fs->next_mounted) list[n++] = fs->dev;
+    kmutex_unlock(&mounted_lock);
+    for (i = 0; i < n; i++) {                           /* ধাপ ৪১স: একবারে একটা ডিস্কের lock */
+        struct kmutex *l = vfs_dev_hold(list[i]);
+        fs = ext2_find(list[i]);
+        /* jbusy — ধাপ ৪১ধ: নেওয়া block এখনো কারও নয়, পরের বুটের যাচাই ফেরত নেবে */
+        if (fs && !fs->read_only && !fs->dev->offline && !fs->jbusy) ext2_close(fs);
+        vfs_hold_drop(l);
     }
-    vfs_lock_drop();
 }
 
 /* ---------- ধাপ ৪১ণ: orphan তালিকা (ext3) ----------
@@ -2979,7 +2987,7 @@ static uint32_t ext2_max_op(const struct ext2_fs *fs);
 
 static int ext2_mount(const void *arg, struct vnode **root)
 {
-    vfs_nobkl_ops(&ext2_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_nobkl_ops(&ext2_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব mount-এর lock-এ) */
     vfs_readdir_pos_ops(&ext2_ops, ext2_readdir_pos);   /* ধাপ ৪১ছ */
     vfs_settimes_ops(&ext2_ops, jop_settimes);         /* ধাপ ৪১ছ */
     vfs_map_ops(&ext2_ops, ext2_map);                   /* ধাপ ৪১ঠ */
@@ -3138,8 +3146,10 @@ static int ext2_mount(const void *arg, struct vnode **root)
         write_super(fs);
         if (fs->j) journal_commit_now(fs->j);
         else block_sync(fs->dev);
+        kmutex_lock(&mounted_lock);
         fs->next_mounted = ext2_mounted;
         ext2_mounted = fs;
+        kmutex_unlock(&mounted_lock);
     }
     *root = &r->vn;
     return 0;
@@ -3241,9 +3251,11 @@ static int ext2_umount(struct vnode *root)
         fs->vcount = 1;
     }
     /* ধাপ ৩৭প: ঠিকমতো খুলে নেওয়া = "clean" (পরের mount-এ যাচাই লাগে না); বন্ধের তালিকা থেকে বাদ */
+    kmutex_lock(&mounted_lock);
     for (pp = &ext2_mounted; *pp; pp = &(*pp)->next_mounted) {
         if (*pp == fs) { *pp = fs->next_mounted; break; }
     }
+    kmutex_unlock(&mounted_lock);
     if (fs->j || (!fs->read_only && !fs->dev->offline)) {   /* ৪১থ: j থাকলে সবসময় (মেমোরি আর তালিকা ছাড়া) */
         block_sync(fs->dev);
         ext2_close(fs);
@@ -3504,10 +3516,13 @@ static uint32_t ext2_max_op(const struct ext2_fs *fs)
     return ext2_ops_for(fs->groups, fs->sb->blocks_count, fs->block_size);
 }
 
+/* vfs_dev_hold(dev) ধরে ডাকা */
 static struct ext2_fs *ext2_find(const struct block_device *dev)
 {
     struct ext2_fs *fs;
+    kmutex_lock(&mounted_lock);
     for (fs = ext2_mounted; fs && fs->dev != dev; fs = fs->next_mounted) {}
+    kmutex_unlock(&mounted_lock);
     return fs;
 }
 
@@ -3606,13 +3621,14 @@ out:
 
 int ext2_journal_add(struct block_device *dev)
 {
+    struct kmutex *l;
     struct ext2_fs *fs;
     struct ext2_inode in;
     uint32_t n, nind, total, i, g, goal = 0, P, bs, *list = NULL;
     uint64_t bytes;
     int err = 0, wrote = 0;
 
-    vfs_lock_hold();
+    l = vfs_dev_hold(dev);
     fs = ext2_find(dev);
     if (!fs) err = block_is_read_only(dev) ? -EROFS : -ENXIO;   /* mount নেই (বা শুধু-পড়া) */
     else if (fs->read_only || dev->offline) err = -EROFS;
@@ -3647,12 +3663,12 @@ int ext2_journal_add(struct block_device *dev)
     if (bm_end(fs) < 0 && !err) err = -EIO;
     if (err) goto undo;
     fs->jbusy = 1;                                      /* umount নয়, "clean" চিহ্ন নয় */
-    vfs_lock_drop();
+    vfs_hold_drop(l);
 
     memset(&in, 0, sizeof(in));
     err = journal_format(fs, list, nind, n, &in);
 
-    vfs_lock_hold();
+    l = vfs_dev_hold(dev);
     fs->jbusy = 0;
     if (!err && (fs->read_only || dev->offline || block_dev_err_seq(dev) != fs->err_seq)) err = -EIO;
     if (err) goto undo;
@@ -3698,18 +3714,19 @@ undo:
     for (i = 0; i < total; i++) if (list[i]) free_block(fs, list[i], 0);
     bm_end(fs);
 unlock:
-    vfs_lock_drop();
+    vfs_hold_drop(l);
     kfree(list);
     return err;
 }
 
 int ext2_journal_remove(struct block_device *dev)
 {
+    struct kmutex *l;
     struct ext2_fs *fs;
     struct ext2_vnode *ev;
     uint32_t ino;
     int err = 0;
-    vfs_lock_hold();
+    l = vfs_dev_hold(dev);
     fs = ext2_find(dev);
     if (!fs) err = block_is_read_only(dev) ? -EROFS : -ENXIO;
     else if (fs->read_only || dev->offline) err = -EROFS;
@@ -3743,16 +3760,17 @@ int ext2_journal_remove(struct block_device *dev)
     err = journal_drop(fs);
     if (!err) kprintf("[ext2] %s: journal removed\n", dev->name);
 out:
-    vfs_lock_drop();
+    vfs_hold_drop(l);
     return err;
 }
 
 /* ফেরত: 1 = আছে, 2 = চালু, 4 = ভুলের পরে বন্ধ; মাপ (MiB) << 8; <0 = ext2 হিসেবে mount নেই */
 int ext2_journal_status(struct block_device *dev)
 {
+    struct kmutex *l;
     struct ext2_fs *fs;
     int r;
-    vfs_lock_hold();
+    l = vfs_dev_hold(dev);
     fs = ext2_find(dev);
     if (!fs) r = -ENXIO;
     else if (!(fs->sb->feature_compat & EXT2_COMPAT_HAS_JOURNAL)) r = 0;
@@ -3761,22 +3779,23 @@ int ext2_journal_status(struct block_device *dev)
         r = 1 | (fs->j ? (fs->read_only ? 4 : 2) : 0);
         if (read_inode(fs, get_le32(fs->sb_raw + SB_JNL_INUM), &in) == 0) r |= (int)(in.size >> 20) << 8;
     }
-    vfs_lock_drop();
+    vfs_hold_drop(l);
     return r;
 }
 
 /* নতুন ext2, সাথে journal: mkfs-এর পরে নিজে mount করে ওপরের একই পথে যোগ (dev কোথাও mount নেই — কলকারী দেখেছে) */
 int ext2_mkfs_journal(struct block_device *dev, const char *label)
 {
+    struct kmutex *l;
     struct vnode *root = NULL;
     int err = ext2_mkfs(dev, label, NULL), e2;
     if (err < 0) return err;
-    vfs_lock_hold();
+    l = vfs_dev_hold(dev);
     err = ext2_mount(dev->name, &root);
-    vfs_lock_drop();
+    vfs_hold_drop(l);
     if (err < 0) return err;
     err = ext2_journal_add(dev);
-    vfs_lock_hold();
+    l = vfs_dev_hold(dev);
     {
         struct ext2_fs *fs = EV(root)->fs;
         e2 = ext2_umount(root);
@@ -3786,7 +3805,7 @@ int ext2_mkfs_journal(struct block_device *dev, const char *label)
             kfree(fs);
         }
     }
-    vfs_lock_drop();
+    vfs_hold_drop(l);
     return err < 0 ? err : e2;
 }
 
@@ -3799,12 +3818,13 @@ int ext2_mkfs_journal(struct block_device *dev, const char *label)
  *   (৩) সরাসরি: লম্বা group table-এর নতুন অংশ (পুরোনো মাপে এটা কেউ দেখে না), তারপর block_sync
  *   (৪) transaction খ: superblock (নতুন মাপ), group table, বদলানো bitmap
  * ক্রমটা জরুরি: journal replay-র আগেই mount আর e2fsck superblock ও পুরো group table যাচাই করে, তাই superblock-এর নতুন মাপ
- * আসল জায়গায় পৌঁছানোর আগে টেবিলের নতুন অংশ সেখানে থাকতে হবে। (২)-(৪) একটানা vfs_lock-এ।
+ * আসল জায়গায় পৌঁছানোর আগে টেবিলের নতুন অংশ সেখানে থাকতে হবে। (২)-(৪) একটানা mount-এর lock-এ।
  * journal ছাড়া হয় না। ফেরত 0, -EALREADY (বাড়ানোর জায়গা নেই), -ENOLINK (আগে journal চাই), -E2BIG (নতুন মাপের জন্য journal ছোট) */
 static uint32_t bm_bit(const uint8_t *b, uint32_t i) { return b[i >> 3] & (1u << (i & 7)); }
 
 int ext2_grow(struct block_device *dev)
 {
+    struct kmutex *l;
     struct ext2_fs *fs;
     struct ext2_gd *ngd = NULL;
     uint8_t *bm = NULL, *zero = NULL, *sbc = NULL;
@@ -3812,7 +3832,7 @@ int ext2_grow(struct block_device *dev)
     uint64_t dev_blocks, add_free = 0;
     int err = 0, lock = 1, busy = 0;
 
-    vfs_lock_hold();
+    l = vfs_dev_hold(dev);
     fs = ext2_find(dev);
     if (!fs) err = block_is_read_only(dev) ? -EROFS : -ENXIO;
     else if (fs->read_only || dev->offline) err = -EROFS;
@@ -3868,7 +3888,7 @@ int ext2_grow(struct block_device *dev)
     new_at = old_at + nmove + 1;
     if (nmove != ngb - ogb) { err = -EOPNOTSUPP; goto out; }
     fs->jbusy = busy = 1;
-    vfs_lock_drop();
+    vfs_hold_drop(l);
     lock = 0;
 
     /* (১) নতুন group: ১৬টার দল, metadata দলের প্রথমটায় */
@@ -3903,7 +3923,7 @@ int ext2_grow(struct block_device *dev)
     if (!err && block_sync(dev) < 0) err = -EIO;
 
     /* (২) */
-    vfs_lock_hold();
+    l = vfs_dev_hold(dev);
     lock = 1;
     fs->jbusy = busy = 0;
     if (!err && (fs->read_only || dev->offline || block_dev_err_seq(dev) != fs->err_seq)) err = -EIO;
@@ -3993,7 +4013,7 @@ int ext2_grow(struct block_device *dev)
     if (!err) kprintf("[ext2] %s: grown from %u MiB to %u MiB\n", dev->name, (unsigned)(ob >> 8), (unsigned)(nb >> 8));
 out:
     if (busy) fs->jbusy = 0;
-    if (lock) vfs_lock_drop();
+    if (lock) vfs_hold_drop(l);
     kfree(ngd);
     kfree(bm);
     kfree(sbc);

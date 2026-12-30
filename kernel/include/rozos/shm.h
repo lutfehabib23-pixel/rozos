@@ -42,7 +42,7 @@ int  shm_file_map(struct vnode *vn, struct vmm_space *sp, uint64_t va, uint64_t 
 int  shm_file_sync(struct vnode *vn);             /* NULL = সব ফাইল; ফেরত 0 বা -ERRNO */
 int  shm_msync(struct vmm_space *sp, uint64_t start, uint64_t end);
 void shm_file_sweep(void);                        /* আর ম্যাপ নেই এমন ফাইল: লিখে মুক্ত (munmap, exec, exit-এর পরে) */
-/* vfs.c থেকে, vfs_lock ধরে, শুধু vn->fmap থাকলে: ম্যাপের পাতা আর read/write/truncate মেলানো */
+/* vfs.c থেকে, vn-এর mount-এর lock ধরে, শুধু vn->fmap থাকলে: ম্যাপের পাতা আর read/write/truncate মেলানো */
 void shm_file_read(struct vnode *vn, uint64_t off, void *buf, size_t len);
 void shm_file_written(struct vnode *vn, uint64_t off, const void *buf, size_t len);
 void shm_file_truncated(struct vnode *vn, uint64_t size);

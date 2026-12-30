@@ -476,10 +476,8 @@ struct dent {
 
 typedef int (*dent_fn)(const struct dent *d, void *ctx);   /* ১ = থামো */
 
-static struct ntfs_fs *walk_fs;                  /* walk_entries-এর জন্য (real_size) */
-
-/* একসারি index entry (index header-এর পরে) দেখা */
-static int walk_entries(const uint8_t *p, const uint8_t *end, dent_fn fn, void *ctx)
+/* একসারি index entry (index header-এর পরে) দেখা। ধাপ ৪১স: fs আগে static-এ থাকত — দুই NTFS ডিস্ক একসাথে পড়লে মিশত */
+static int walk_entries(struct ntfs_fs *fs, const uint8_t *p, const uint8_t *end, dent_fn fn, void *ctx)
 {
     while (p + 16 <= end) {
         uint16_t elen = rd16(p + 8), klen = rd16(p + 10), fl = rd16(p + 12);
@@ -499,7 +497,7 @@ static int walk_entries(const uint8_t *p, const uint8_t *end, dent_fn fn, void *
                 d.btime = ntfs_time(rd64(k + 8));    /* ধাপ ৩৮ছ */
                 d.atime = ntfs_time(rd64(k + 32));
                 name_to_utf8(k + 66, nl, d.name, sizeof(d.name));
-                if (!d.isdir && d.size == 0 && walk_fs) d.size = real_size(walk_fs, ref);   /* ধাপ ২৪ঘ */
+                if (!d.isdir && d.size == 0) d.size = real_size(fs, ref);   /* ধাপ ২৪ঘ */
                 if (strcmp(d.name, ".") && fn(&d, ctx)) return 1;
             }
         }
@@ -516,13 +514,12 @@ static int walk_dir(struct ntfs_vnode *dir, dent_fn fn, void *ctx)
     uint8_t *blk = NULL;
     int err, stop;
     uint64_t off;
-    walk_fs = fs;
     err = load_attr(fs, dir->mftno, AT_INDEX_ROOT, "$I30", &root);
     if (err < 0) return err;
     if (!root.resident || root.size < 32) { runs_free(&root); return -EIO; }
     ih = root.res_data + 16;
     if ((uint64_t)16 + rd32(ih + 4) > root.size) { runs_free(&root); return -EIO; }   /* ধাপ ৩৬য */
-    stop = walk_entries(ih + rd32(ih), ih + rd32(ih + 4), fn, ctx);
+    stop = walk_entries(fs, ih + rd32(ih), ih + rd32(ih + 4), fn, ctx);
     runs_free(&root);
     if (stop) return 1;
     if (load_attr(fs, dir->mftno, AT_INDEX_ALLOCATION, "$I30", &alloc) < 0) return 0;
@@ -535,7 +532,7 @@ static int walk_dir(struct ntfs_vnode *dir, dent_fn fn, void *ctx)
         if (memcmp(blk, "INDX", 4) || fixup(blk, fs->idx_size, fs->bps) < 0) continue;
         ih = blk + 24;
         if (24 + rd32(ih + 4) > fs->idx_size) continue;
-        stop = walk_entries(ih + rd32(ih), ih + rd32(ih + 4), fn, ctx);
+        stop = walk_entries(fs, ih + rd32(ih), ih + rd32(ih + 4), fn, ctx);
     }
     kfree(blk);
     runs_free(&alloc);
@@ -619,7 +616,7 @@ static const struct vnode_ops ntfs_ops = {
 
 static int ntfs_mount(const void *arg, struct vnode **root)
 {
-    vfs_nobkl_ops(&ntfs_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_nobkl_ops(&ntfs_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব mount-এর lock-এ) */
     struct block_device *dev = block_find((const char *)arg);
     struct ntfs_fs *fs;
     struct ntfs_vnode *r;

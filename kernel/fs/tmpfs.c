@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/vfs.h>
+#include <rozos/spinlock.h>
 #include <rozos/errno.h>
 #include <rozos/heap.h>
 #include <rozos/string.h>
@@ -24,7 +25,7 @@ struct tmpfs_dirent {
     uint64_t seq;                        /* ধাপ ৪১ছ: তৈরি/নাম বদলের ক্রম — readdir-এর অবস্থান (মোছায় বদলায় না) */
 };
 
-static uint64_t dirent_seq;              /* ধাপ ৪১ছ (vfs_lock-এর ভেতরে বাড়ে) */
+static uint64_t dirent_seq;              /* ধাপ ৪১ছ (ধাপ ৪১স: সব tmpfs mount মিলিয়ে, তাই atomic) */
 
 struct tmpfs_node {
     struct vnode vn;                     /* প্রথম সদস্য — vnode* থেকে সরাসরি cast */
@@ -50,7 +51,7 @@ static struct vnode *new_node(enum vnode_type type, struct vnode *parent)
     }
     n->vn.type = type;
     n->vn.mode = (type == VNODE_DIR) ? 0755 : 0644;
-    n->vn.inode = next_inode++;
+    n->vn.inode = atomic_fetch_add64(&next_inode, 1);
     n->vn.mtime = (uint64_t)clock_unix_time();
     n->vn.atime = n->vn.btime = n->vn.mtime;     /* ধাপ ৩৮ছ: তৈরির সময় */
     n->vn.ops = &tmpfs_ops;
@@ -175,7 +176,7 @@ static int tmpfs_create(struct vnode *dir, const char *name, enum vnode_type typ
     }
     vn = new_node(type, dir);
     e = (struct tmpfs_dirent *)kmalloc(sizeof(*e));
-    if (e) e->seq = ++dirent_seq;               /* ধাপ ৪১ছ */
+    if (e) e->seq = atomic_fetch_add64(&dirent_seq, 1) + 1;               /* ধাপ ৪১ছ */
     if (!vn || !e) {
         kfree(vn);
         kfree(e);
@@ -307,7 +308,7 @@ static int tmpfs_rename(struct vnode *od, const char *oname, struct vnode *nd, c
     kfree(e->name);
     e->name = nm;
     e->next = NULL;
-    e->seq = ++dirent_seq;                       /* ধাপ ৪১ছ: নতুন ফোল্ডারে শেষে */
+    e->seq = atomic_fetch_add64(&dirent_seq, 1) + 1;                       /* ধাপ ৪১ছ: নতুন ফোল্ডারে শেষে */
     for (tail = &n->entries; *tail; tail = &(*tail)->next) {
     }
     *tail = e;
@@ -362,7 +363,7 @@ static int tmpfs_link(struct vnode *dir, const char *name, struct vnode *target)
     memcpy(e->name, name, len + 1);
     e->vn = target;
     e->next = NULL;
-    e->seq = ++dirent_seq;
+    e->seq = atomic_fetch_add64(&dirent_seq, 1) + 1;
     for (tail = &d->entries; *tail; tail = &(*tail)->next) {
     }
     *tail = e;
@@ -413,7 +414,7 @@ static const struct vnode_ops tmpfs_ops = {
 
 static int tmpfs_mount(const void *arg, struct vnode **root)
 {
-    vfs_nobkl_ops(&tmpfs_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব vfs_lock-এ) */
+    vfs_nobkl_ops(&tmpfs_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব mount-এর lock-এ) */
     vfs_readdir_pos_ops(&tmpfs_ops, tmpfs_readdir_pos);   /* ধাপ ৪১ছ */
     vfs_link_ops(&tmpfs_ops, tmpfs_symlink, tmpfs_link);  /* ধাপ ৪১ট */
     struct vnode *vn;

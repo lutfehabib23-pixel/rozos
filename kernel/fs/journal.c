@@ -15,14 +15,14 @@
  * ---------- ধাপ ৪১থ: লেখা ----------
  * metadata-র (bitmap, inode, ফোল্ডার, indirect, group, superblock) বদল block cache-এ না গিয়ে এখানে "চলতি" transaction-এ
  * জমে; ext2 metadata পড়ার সময় আগে এখানে দেখে। তাই commit না হওয়া কিছু bflush আসল জায়গায় লিখে ফেলতে পারে না।
- *   commit: (ক) vfs_lock-এ: চলতি → "যাচ্ছে", নতুন চলতি খালি (কোনো কপি নয়); (খ) lock ছাড়া: ডিস্কের জমা সব লেখা + FLUSH
+ *   commit: (ক) mount-এর lock-এ: চলতি → "যাচ্ছে", নতুন চলতি খালি (কোনো কপি নয়); (খ) lock ছাড়া: ডিস্কের জমা সব লেখা + FLUSH
  *     (ফাইলের ডেটা, আর আগের transaction-গুলোর metadata আসল জায়গায়), log-এ descriptor, block, revoke + FLUSH, commit
- *     block + FLUSH (log-এর লেখা সরাসরি, cache-এ নয়); (গ) vfs_lock-এ: block-গুলো block cache-এ — bflush আসল জায়গায় নেবে।
+ *     block + FLUSH (log-এর লেখা সরাসরি, cache-এ নয়); (গ) mount-এর lock-এ: block-গুলো block cache-এ — bflush আসল জায়গায় নেবে।
  *   (খ)-এর প্রথম FLUSH-এর পরে আগের transaction-গুলো আর লাগে না, তাই log-এর শুরু প্রতিবার নতুনটায় সরে; একটা transaction
  *   log-এর অর্ধেকের কম, তাই আগেরটার ওপর লেখা হয় না।
- *   (খ) চলার সময় vfs_lock ধরা কেউ অপেক্ষা করতে পারে (umount, বড় transaction): (খ) vfs_lock নেয় না, আর (গ) যে
- *   vfs_lock-এ আছে সে-ই করে। (খ)-এর শেষে io_done বসানোর পরে j আর ছোঁয়া হয় না (umount মুক্ত করে থাকতে পারে)।
- * একটা VFS কাজ পুরোটা vfs_lock-এর ভেতরে, তাই পুরোটা একই transaction-এ পড়ে। */
+ *   (খ) চলার সময় mount-এর lock ধরা কেউ অপেক্ষা করতে পারে (umount, বড় transaction): (খ) mount-এর lock নেয় না, আর (গ) যে
+ *   mount-এর lock-এ আছে সে-ই করে। (খ)-এর শেষে io_done বসানোর পরে j আর ছোঁয়া হয় না (umount মুক্ত করে থাকতে পারে)।
+ * একটা VFS কাজ পুরোটা mount-এর lock-এর ভেতরে, তাই পুরোটা একই transaction-এ পড়ে। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -128,10 +128,10 @@ static uint32_t le32(const uint8_t *p)
 
 static uint32_t crc32c(uint32_t crc, const uint8_t *p, size_t n)
 {
-    static uint32_t table[256];                         /* vfs_lock-এর ভেতরে (mount), একবার ভরা */
+    static volatile uint32_t table[256];                /* একবার ভরা; ধাপ ৪১স: [1] সবশেষে — দুই ডিস্কের mount একসাথে ভরলেও ঠিক */
     if (!table[1]) {
         uint32_t i, k;
-        for (i = 0; i < 256; i++) {
+        for (i = 256; i-- > 0; ) {
             uint32_t v = i;
             for (k = 0; k < 8; k++) v = (v >> 1) ^ ((v & 1) ? 0x82F63B78u : 0);
             table[i] = v;
@@ -479,8 +479,11 @@ out:
 
 /* ================= ধাপ ৪১থ: journal-এ লেখা ================= */
 
-static struct journal *journals;                        /* mount থাকা সব (vfs_lock) */
+static struct journal *journals;                        /* mount থাকা সব */
+static struct kmutex jlist_lock = KMUTEX_INIT("jlist"); /* ধাপ ৪১স: তালিকাটুকু; একটা journal-এর ভেতরটা তার ডিস্কের mount-এর lock-এ,
+                                                         * আর মুছে শুধু সেই lock ধরে — তাই vfs_dev_hold(dev)-এর পরে খুঁজে পেলে সে থাকবে */
 static volatile uint64_t jdone_wq, jkick_wq;            /* একটা (খ) শেষ; কমিট-থ্রেডকে জাগানো */
+static volatile uint32_t jthread_made;
 static struct thread *jthread;
 
 static struct jent *txn_find(const struct txn *t, uint32_t blk)
@@ -616,7 +619,7 @@ void journal_older(struct journal *j, uint32_t blk, uint8_t *bits)
 
 /* ---------- commit ---------- */
 
-/* (ক) vfs_lock-এ। 0 = শুরু হলো না (কিছু জমেনি, বা মেমোরি নেই) */
+/* (ক) mount-এর lock-এ। 0 = শুরু হলো না (কিছু জমেনি, বা মেমোরি নেই) */
 static int commit_start(struct journal *j)
 {
     struct txn *t;
@@ -776,7 +779,7 @@ static void commit_io(struct journal *j)
     sched_wq_wake(&jdone_wq);
 }
 
-/* (গ) vfs_lock-এ, io_done-এর পরে */
+/* (গ) mount-এর lock-এ, io_done-এর পরে */
 static void commit_finish(struct journal *j)
 {
     struct txn *t = j->com;
@@ -803,7 +806,7 @@ static void commit_finish(struct journal *j)
     }
 }
 
-/* vfs_lock ধরা অবস্থায় চলতি পর্যন্ত সব commit */
+/* mount-এর lock ধরা অবস্থায় চলতি পর্যন্ত সব commit */
 int journal_commit_now(struct journal *j)
 {
     uint32_t gen;
@@ -813,7 +816,7 @@ int journal_commit_now(struct journal *j)
         uint64_t seen = jdone_wq;
         cpu_mfence();
         if (j->io_done) commit_finish(j);
-        else sched_wq_wait(&jdone_wq, seen, 100);       /* (খ) vfs_lock চায় না, তাই শেষ হবেই */
+        else sched_wq_wait(&jdone_wq, seen, 100);       /* (খ) এই lock চায় না, তাই শেষ হবেই */
     }
     if (commit_start(j)) {
         commit_io(j);
@@ -828,7 +831,7 @@ void journal_room(struct journal *j)
 {
     uint32_t n;
     if (!j || j->aborted) return;
-    if (!jthread && sched_can_sleep()) jthread = sched_create_kthread("jcommit", jcommit_main, NULL);
+    if (!jthread && sched_can_sleep() && !atomic_cmpxchg32(&jthread_made, 0, 1)) jthread = sched_create_kthread("jcommit", jcommit_main, NULL);
     n = log_need(j, j->run);
     if (n > j->limit) journal_commit_now(j);
     else if (n > j->limit / 2) sched_wq_wake(&jkick_wq);
@@ -836,40 +839,62 @@ void journal_room(struct journal *j)
 
 uint32_t journal_gen(const struct journal *j) { return j ? j->gen : 0; }
 
-/* dev-এর journal-এর এখন পর্যন্ত সব বদল ডিস্কে; ফেরত 0 বা <0। vfs_lock নিজে নেয়, অপেক্ষার সময় ছাড়া থাকে */
+static struct journal *journal_find(const struct block_device *dev)
+{
+    struct journal *j;
+    kmutex_lock(&jlist_lock);
+    for (j = journals; j && j->dev != dev; j = j->next) {}
+    kmutex_unlock(&jlist_lock);
+    return j;
+}
+
+/* journal আছে এমন ডিস্কগুলো (only = NULL: সব) — পরে একটা একটা করে lock ধরে দেখা */
+static size_t journal_devs(struct block_device *only, struct block_device **list)
+{
+    struct journal *j;
+    size_t n = 0;
+    kmutex_lock(&jlist_lock);
+    for (j = journals; j && n < BLOCK_MAX_DEVICES; j = j->next) if (!only || j->dev == only) list[n++] = j->dev;
+    kmutex_unlock(&jlist_lock);
+    return n;
+}
+
+/* dev-এর journal-এর এখন পর্যন্ত সব বদল ডিস্কে; ফেরত 0 বা <0। mount-এর lock নিজে নেয়, অপেক্ষার সময় ছাড়া থাকে */
 static int sync_one(struct block_device *dev)
 {
     uint32_t target = 0;
     int set = 0;
     for (;;) {
         struct journal *j;
+        struct kmutex *l;
         uint64_t seen = jdone_wq;
         cpu_mfence();
-        vfs_lock_hold();
-        for (j = journals; j && j->dev != dev; j = j->next) {}
+        l = vfs_dev_hold(dev);
+        j = journal_find(dev);
         if (j && j->com && j->io_done) commit_finish(j);
         if (!j || j->aborted) {
-            vfs_lock_drop();
-            return j ? -EIO : 0;
+            int gone = !j;
+            vfs_hold_drop(l);
+            return gone ? 0 : -EIO;
         }
         if (!set) {
             target = txn_empty(j->run) ? j->seq - 1 : j->seq;
             set = 1;
         }
         if ((int32_t)(j->done_seq - target) >= 0) {
-            vfs_lock_drop();
+            vfs_hold_drop(l);
             return 0;
         }
         if (j->com) {
-            vfs_lock_drop();
+            vfs_hold_drop(l);
             sched_wq_wait(&jdone_wq, seen, 100);
             continue;
         }
         if (!commit_start(j)) {
-            vfs_lock_drop();
+            vfs_hold_drop(l);
             return -ENOMEM;
         }
-        vfs_lock_drop();
+        vfs_hold_drop(l);
         commit_io(j);                                   /* এর পরে আবার খুঁজে নেওয়া — মাঝে umount হতে পারে */
     }
 }
@@ -877,13 +902,10 @@ static int sync_one(struct block_device *dev)
 int fs_sync(struct block_device *dev)
 {
     struct block_device *list[BLOCK_MAX_DEVICES];
-    struct journal *j;
-    size_t n = 0, i;
+    size_t n, i;
     int err = 0, r;
     if (journals) {
-        vfs_lock_hold();
-        for (j = journals; j && n < BLOCK_MAX_DEVICES; j = j->next) if (!dev || j->dev == dev) list[n++] = j->dev;
-        vfs_lock_drop();
+        n = journal_devs(dev, list);
         for (i = 0; i < n; i++) if ((r = sync_one(list[i])) < 0) err = r;
     }
     r = block_sync(dev);
@@ -895,19 +917,25 @@ static int jcommit_main(void *arg)
 {
     (void)arg;
     for (;;) {
-        struct journal *j;
-        uint64_t seen = jkick_wq, now;
+        struct block_device *list[BLOCK_MAX_DEVICES];
+        uint64_t seen = jkick_wq;
+        size_t n, i;
+        int did = 0;
         cpu_mfence();
-        vfs_lock_hold();
-        now = timer_uptime_ms();
-        for (j = journals; j; j = j->next) {
-            if (j->com && j->io_done) commit_finish(j);
-            if (!j->com && !txn_empty(j->run) &&
-                (now - j->run->t0 >= JC_AGE_MS || log_need(j, j->run) > j->limit / 2) && commit_start(j)) break;
+        n = journal_devs(NULL, list);
+        for (i = 0; i < n; i++) {                       /* ধাপ ৪১স: একবারে একটা ডিস্কের lock */
+            struct kmutex *l = vfs_dev_hold(list[i]);
+            struct journal *j = journal_find(list[i]);
+            int go = 0;
+            if (j) {
+                if (j->com && j->io_done) commit_finish(j);
+                go = !j->com && !txn_empty(j->run) &&
+                     (timer_uptime_ms() - j->run->t0 >= JC_AGE_MS || log_need(j, j->run) > j->limit / 2) && commit_start(j);
+            }
+            vfs_hold_drop(l);
+            if (go) { commit_io(j); did = 1; }
         }
-        vfs_lock_drop();
-        if (j) commit_io(j);
-        else sched_wq_wait(&jkick_wq, seen, 1000);
+        if (!did) sched_wq_wait(&jkick_wq, seen, 1000);
     }
     return 0;
 }
@@ -976,8 +1004,10 @@ struct journal *journal_start(struct block_device *dev, uint8_t *sb, uint32_t ma
     kfree(j->own);                                      /* লেখায় লাগে না */
     j->own = NULL;
     raw_reads = 1;
+    kmutex_lock(&jlist_lock);
     j->next = journals;
     journals = j;
+    kmutex_unlock(&jlist_lock);
     kprintf("[ext2] %s: journal on (%llu MiB)\n", dev->name, (unsigned long long)j->maxlen * j->bs >> 20);
     return j;
 fail:
@@ -1046,9 +1076,11 @@ int journal_stop(struct journal *j)
         else j->sb[96] &= (uint8_t)~4u;
     }
     if (j->aborted || j->lost) err = -EIO;
+    kmutex_lock(&jlist_lock);
     for (pp = &journals; *pp; pp = &(*pp)->next) {
         if (*pp == j) { *pp = j->next; break; }
     }
+    kmutex_unlock(&jlist_lock);
     txn_free(j->com);
     txn_free(j->run);
     journal_free(j);

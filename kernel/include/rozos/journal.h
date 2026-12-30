@@ -12,7 +12,7 @@ struct block_device;
 int journal_recover(struct block_device *dev, uint8_t *sb_raw);
 
 /* ---------- ধাপ ৪১থ: journal-এ লেখা ----------
- * journal_* সব vfs_lock-এর ভেতরে; fs_sync বাইরে থেকে। j = NULL (journal ছাড়া ডিস্ক) হলে read/write সরাসরি block layer-এ */
+ * journal_* সব সেই ডিস্কের mount-এর lock-এর ভেতরে (vfs_dev_hold, ধাপ ৪১স); fs_sync বাইরে থেকে। j = NULL (journal ছাড়া ডিস্ক) হলে read/write সরাসরি block layer-এ */
 struct journal;
 /* sb_raw: ext2-র হাতের superblock (চলতি থাকে); max_op: একটা কাজে সবচেয়ে বেশি যত metadata block বদলাতে পারে;
  * ro: journal লেখায় ভুল হলে 1 হয় (ফাইলসিস্টেম শুধু-পড়া)। NULL = চালু করা গেল না (কারণ লেখা হয়) */

@@ -11,7 +11,7 @@
 int  fcache_map(int fd, struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t len, uint32_t flags);
 /* কেউ আর ব্যবহার করছে না এমন ফাইলের পাতা মুক্ত (অপেক্ষা করে না — ব্যস্ত থাকলে পরের বার) */
 void fcache_sweep(void);
-/* ফাইলে লেখা/মাপ বদলের আগে (vfs.c, vfs_lock ধরা): সেই ফাইলের ক্যাশ করা পাতা বাদ */
+/* ফাইলে লেখা/মাপ বদলের আগে (vfs.c, vn-এর mount-এর lock ধরা): সেই ফাইলের ক্যাশ করা পাতা বাদ */
 struct vnode;
 void fcache_invalidate(const struct vnode *vn);
 /* ক্যাশে থাকা বাইট (sysinfo-র sharedram) আর kmon-এর জন্য তথ্য */

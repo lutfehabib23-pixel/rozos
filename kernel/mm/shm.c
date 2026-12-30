@@ -23,7 +23,8 @@
  *   - কোন পাতা বদলেছে: ফাইলে যা আছে তার সাথে মিলিয়ে দেখা — না বদলালে কিছু লেখা হয় না, mtime-ও একই
  *   - ফাইলের শেষের পরের অংশ শূন্য দেখায় (Linux-এর মতো SIGBUS নয়), আর ফাইলে যায় না — ftruncate/write দিয়ে
  *     ফাইল বড় হলে তবে
- * lock: বস্তু বানানো/মোছা, পাতা আনা আর ফাইলে লেখা vfs_lock ধরে; তালিকা আর maps আগের মতো BKL-এ। hook ঘুমাতে
+ * lock: ফাইলের বস্তু বানানো/মোছা, পাতা আনা আর ফাইলে লেখা সেই ফাইলের mount-এর lock ধরে (ধাপ ৪১স; আগে vfs_lock, নিজের shm
+ * বস্তু এখনো তাতেই); তালিকা আর maps আগের মতো BKL-এ — lock-এর অপেক্ষায় BKL ছাড়া পড়ে, তাই পরে আবার দেখা। hook-এর কথা: hook ঘুমাতে
  * পারে না, তাই শেষ ম্যাপ গেলে শুধু file_pending তোলে — কাজটা shm_file_sweep() করে। */
 
 #include <stdint.h>
@@ -454,7 +455,7 @@ int shm_add_seals(struct shm_obj *o, int seals)
 
 #define FMAP_MAX_PAGES (1024ULL * 1024 * 1024 / VMM_PAGE_SIZE)   /* ফাইলের প্রথম 1 GiB পর্যন্ত */
 
-/* ফাইলে সরাসরি (vop_* নয় — ওরা আবার ম্যাপের পাতার সাথে মেলায়)। vfs_lock আর BKL ধরা। ফেরত কত বাইট বা -ERRNO */
+/* ফাইলে সরাসরি (vop_* নয় — ওরা আবার ম্যাপের পাতার সাথে মেলায়)। mount-এর lock আর BKL ধরা। ফেরত কত বাইট বা -ERRNO */
 static int64_t raw_io(struct vnode *vn, uint64_t pos, void *rbuf, const void *wbuf, size_t len)
 {
     size_t done = 0;
@@ -468,7 +469,7 @@ static int64_t raw_io(struct vnode *vn, uint64_t pos, void *rbuf, const void *wb
     return (int64_t)done;
 }
 
-/* [first, last) পাতার যেগুলো ফাইলের থেকে আলাদা সেগুলো ফাইলে লেখা। BKL + vfs_lock ধরে; ঘুমাতে পারে */
+/* [first, last) পাতার যেগুলো ফাইলের থেকে আলাদা সেগুলো ফাইলে লেখা। BKL + mount-এর lock ধরে; ঘুমাতে পারে */
 static int file_writeback(struct shm_obj *o, size_t first, size_t last)
 {
     struct vnode *vn = o->file;
@@ -521,9 +522,10 @@ int shm_file_map(struct vnode *vn, struct vmm_space *sp, uint64_t va, uint64_t o
 {
     struct shm_obj *o;
     uint64_t first = off / VMM_PAGE_SIZE, n = (len + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE, i, fl;
+    struct kmutex *l;
     int err;
     if (n > FMAP_MAX_PAGES || first > FMAP_MAX_PAGES - n) return -ENOMEM;
-    vfs_lock_hold();
+    l = vfs_vn_hold(vn);
     o = (struct shm_obj *)vn->fmap;
     if (!o) {
         fl = cpu_irq_save();
@@ -535,7 +537,7 @@ int shm_file_map(struct vnode *vn, struct vmm_space *sp, uint64_t va, uint64_t o
         }
         cpu_irq_restore(fl);
         if (!o) {
-            vfs_lock_drop();
+            vfs_hold_drop(l);
             return -ENOMEM;
         }
         vnode_ref(vn);
@@ -567,8 +569,20 @@ int shm_file_map(struct vnode *vn, struct vmm_space *sp, uint64_t va, uint64_t o
     }
     if (!err) err = shm_map(o, sp, va, off, len, flags);
     if (o->maps == 0) file_pending = 1;              /* ব্যর্থ: sweep মুছবে */
-    vfs_lock_drop();
+    vfs_hold_drop(l);
     return err;
+}
+
+/* ধাপ ৪১স: তালিকায় ino-র চেয়ে ছোট নম্বরের প্রথম ফাইল-বস্তু (নতুনগুলো সামনে বসে, তাই ক্রম বড় থেকে ছোট); তার ফাইলের ref নিয়ে।
+ * মাঝে ঘুমালে তালিকা বদলাতে পারে — নম্বর ধরে এগোনোয় কোনোটা বাদ বা দুবার পড়ে না */
+static struct shm_obj *next_file_obj(uint64_t ino, int unmapped)
+{
+    uint64_t fl = cpu_irq_save();
+    struct shm_obj *o;
+    for (o = objects; o && !(o->file && o->vn.inode < ino && (!unmapped || o->maps == 0)); o = o->next) { }
+    if (o) vnode_ref(o->file);
+    cpu_irq_restore(fl);
+    return o;
 }
 
 void shm_file_sweep(void)
@@ -576,56 +590,65 @@ void shm_file_sweep(void)
     struct shm_obj *o;
     if (!file_pending) return;
     sched_bkl_enter();
-    vfs_lock_hold();
     file_pending = 0;
-    for (;;) {
-        struct vnode *vn;
-        uint64_t fl = cpu_irq_save();
+    while ((o = next_file_obj(~0ULL, 1)) != NULL) {
+        struct vnode *vn = o->file;
+        struct kmutex *l = vfs_vn_hold(vn);
+        uint64_t fl;
         int err;
-        for (o = objects; o && !(o->file && o->maps == 0); o = o->next) { }
-        cpu_irq_restore(fl);
-        if (!o) break;
-        vn = o->file;
-        err = file_writeback(o, 0, o->npages);       /* vfs_lock ধরা — এর মধ্যে কেউ নতুন করে ম্যাপ করতে পারে না */
-        if (err < 0) kprintf("[mmap] writing a shared file mapping back failed: %s\n", kstrerror(err));
-        fl = cpu_irq_save();
-        vn->fmap = NULL;
-        file_objs--;
-        obj_free(o);
-        cpu_irq_restore(fl);
+        if (vn->fmap == o && o->maps == 0) {             /* lock-এর অপেক্ষায় কেউ আবার ম্যাপ করেনি বা মোছেনি */
+            err = file_writeback(o, 0, o->npages);       /* mount-এর lock ধরা — এর মধ্যে কেউ নতুন করে ম্যাপ করতে পারে না */
+            if (err < 0) kprintf("[mmap] writing a shared file mapping back failed: %s\n", kstrerror(err));
+            fl = cpu_irq_save();
+            vn->fmap = NULL;
+            file_objs--;
+            obj_free(o);
+            cpu_irq_restore(fl);
+            vnode_unref(vn);
+        }
         vnode_unref(vn);
+        vfs_hold_drop(l);
     }
-    vfs_lock_drop();
     sched_bkl_exit();
 }
 
 int shm_file_sync(struct vnode *vn)
 {
     struct shm_obj *o;
+    uint64_t ino = ~0ULL;
     int err = 0;
     if (!file_objs) return 0;
     sched_bkl_enter();
-    vfs_lock_hold();
-    /* মাঝে ঘুমালে অন্যরা তালিকা বদলাতে পারে, কিন্তু ফাইল-বস্তু শুধু vfs_lock ধরে সরে — o আর তার next ঠিক থাকে */
-    for (o = objects; o; o = o->next) {
-        if (o->file && (!vn || o->file == vn)) {
-            int r = file_writeback(o, 0, o->npages);
-            if (r < 0 && !err) err = r;
-        }
+    if (vn) {
+        struct kmutex *l = vfs_vn_hold(vn);
+        if ((o = (struct shm_obj *)vn->fmap) != NULL) err = file_writeback(o, 0, o->npages);
+        vfs_hold_drop(l);
+    } else while ((o = next_file_obj(ino, 0)) != NULL) {
+        struct vnode *fv = o->file;
+        struct kmutex *l;
+        int r = 0;
+        ino = o->vn.inode;
+        l = vfs_vn_hold(fv);
+        if (fv->fmap == o) r = file_writeback(o, 0, o->npages);
+        if (r < 0 && !err) err = r;
+        vnode_unref(fv);
+        vfs_hold_drop(l);
     }
-    vfs_lock_drop();
     sched_bkl_exit();
     return err;
 }
 
-/* [start, end)-এর ভাগ করা ফাইলের পাতা ফাইলে লেখা; ম্যাপ নেই এমন পাতা থাকলে -ENOMEM (বাকিগুলো তবু লেখা হয়) */
+/* [start, end)-এর ভাগ করা ফাইলের পাতা ফাইলে লেখা; ম্যাপ নেই এমন পাতা থাকলে -ENOMEM (বাকিগুলো তবু লেখা হয়)।
+ * ধাপ ৪১স: পরপর পাতা একই ফাইলের হলে তার mount-এর lock ধরাই থাকে; অন্য ফাইলে গেলে আগেরটা ছেড়ে */
 int shm_msync(struct vmm_space *sp, uint64_t start, uint64_t end)
 {
+    struct vnode *cur = NULL;
+    struct kmutex *l = NULL;
     uint64_t va;
     int err = 0;
-    vfs_lock_hold();
     for (va = start; va < end; va += VMM_PAGE_SIZE) {
         struct shm_obj *o;
+        struct vnode *vn;
         uint64_t phys, fl;
         uint32_t f;
         size_t i = 0;
@@ -637,12 +660,20 @@ int shm_msync(struct vmm_space *sp, uint64_t start, uint64_t end)
         if (!(f & VMM_SHARED)) continue;
         fl = cpu_irq_save();
         o = find_page(phys, &i);
+        vn = o ? o->file : NULL;
+        if (vn && vn != cur) vnode_ref(vn);
         cpu_irq_restore(fl);
-        if (!o || !o->file) continue;
+        if (!vn) continue;
+        if (vn != cur) {
+            if (cur) { vnode_unref(cur); vfs_hold_drop(l); }
+            cur = vn;
+            l = vfs_vn_hold(vn);
+        }
+        if (vn->fmap != o) continue;                     /* পাতাটা এই ম্যাপেই আছে, তাই হয় না — তবু */
         r = file_writeback(o, i, i + 1);
         if (r < 0 && (!err || err == -ENOMEM)) err = r;
     }
-    vfs_lock_drop();
+    if (cur) { vnode_unref(cur); vfs_hold_drop(l); }
     return err;
 }
 
