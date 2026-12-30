@@ -2964,6 +2964,22 @@ static int f41_child(void (*fn)(void))
     waitpid(c, &st, 0);
     return -1;
 }
+/* ধাপ ৪১z: f41_child-এর মতো, কিন্তু নিজের সময়সীমা (secs) — QEMU-তে প্রায় ৫ সেকেন্ড লাগা পরীক্ষা alarm(5)-এ মাঝে মাঝে
+ * মারা পড়ত, অথচ যা মাপে তা ঠিক ছিল (munmap: 50000 maps) */
+static int f41_child_t(void (*fn)(void), int secs)
+{
+    pid_t c = fork();
+    int st, k;
+    if (c == 0) { alarm((unsigned)secs); fn(); _exit(0); }
+    if (c < 0) return -2;
+    for (k = 0; k < secs * 100 + 100; k++) {
+        if (waitpid(c, &st, WNOHANG) == c) return WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
+        usleep(10000);
+    }
+    kill(c, SIGKILL);
+    waitpid(c, &st, 0);
+    return -1;
+}
 static void f41_stdio(void) { pthread_t t; pipe(f41_pipe); pthread_create(&t, NULL, f41_fgets, NULL); usleep(200000); printf("%s", ""); fflush(stdout); fprintf(stderr, "%s", ""); _exit(0); }
 static void f41_forkm(void)
 {
@@ -3416,7 +3432,7 @@ static void test_phase41k_more(void)
     int st = -1, r;
     struct stat sb;
     ssize_t n;
-    check(f41_child(k41_ptleak) == 0, "munmap: 50000 maps of 2 MiB keep no page directories (it was ~400 KB)");
+    check(f41_child_t(k41_ptleak, 30) == 0, "munmap: 50000 maps of 2 MiB keep no page directories (it was ~400 KB)");   /* ধাপ ৪১z: ৩০ s */
     {
         FILE *f = fopen("/tmp/.k41t", "w");
         if (f) { fputs("TMP", f); fclose(f); }
@@ -5681,6 +5697,33 @@ static void test_phase40r_memory(void)
 static void test_phase36a(void);
 static void test_journal(void);                         /* ধাপ ৪১ধ */
 static void test_growfs(void);                          /* ধাপ ৪১ফ */
+/* ধাপ ৪১ল: CD/DVD — ভুল ডিস্কে Eject নয়; ভেতরে ডিস্ক থাকলে তালিকা, পড়া আর লেখা-নিষেধ */
+static void test_disc(void)
+{
+    static char m[8192];
+    char dev[32], mp[96], fs[16], kind[16], *line, *save;
+    check(access("/bin/eject", X_OK) == 0 && access("/usr/share/help/eject.txt", R_OK) == 0, "disc: eject and its help page are installed");
+    check(rozos_diskctl(ROZOS_DISK_EJECT, "nosuchdisk", NULL, 0) == -1 && errno == ENODEV, "disc: ejecting a missing drive is an error");
+    if (rozos_mounts(m, sizeof(m)) < 0) return;
+    for (line = strtok_r(m, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char p[128];
+        DIR *d;
+        int n = 0, fd;
+        if (sscanf(line, "%31s %95s %15s %15s", dev, mp, fs, kind) < 4) continue;
+        if (!strcmp(mp, "/") && !strcmp(fs, "ext2")) {
+            errno = 0;
+            check(rozos_diskctl(ROZOS_DISK_EJECT, dev, NULL, 0) == -1 && errno == EINVAL, "disc: a hard disk is not ejected");
+        }
+        if (strcmp(kind, "cd")) continue;
+        if ((d = opendir(mp)) != NULL) { while (readdir(d)) n++; closedir(d); }
+        snprintf(p, sizeof(p), "%s/systest.tmp", mp);
+        errno = 0;
+        fd = open(p, O_CREAT | O_WRONLY, 0644);
+        check(n > 0 && fd < 0 && errno == EROFS, "disc: the files are listed and nothing can be written");
+        if (fd >= 0) close(fd);
+    }
+}
+
 static void test_phone(void);                           /* ধাপ ৪১ভ */
 static void test_phase37a(void);
 static void test_phase37b(void);
@@ -6474,6 +6517,7 @@ int main(int argc, char **argv)
     test_journal();                              /* ধাপ ৪১ধ */
     test_growfs();                               /* ধাপ ৪১ফ */
     test_phone();                                /* ধাপ ৪১ভ */
+    test_disc();                                 /* ধাপ ৪১ল */
     test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
     test_phase37a();                             /* ধাপ ৩৭ক */
     test_phase37b();                             /* ধাপ ৩৭খ */
@@ -7228,4 +7272,8 @@ static void test_phase36b(void)
         if (!strcmp(ni.name, "wlan0") && !strcmp(ni.driver, "wifi")) found = 1;
     check(found, "wifi: netinfo lists wlan0 (driver wifi)");
     check(access("/usr/share/autostart/rozwifid.app", F_OK) == 0, "wifi: rozwifid starts with the desktop (autostart)");
+    /* ধাপ ৪১ষ: ফোনের USB tethering-এর usb0 — ফোন ছাড়া link down, আর তখন ডিফল্ট পথ নয় */
+    for (i = 0, found = 0; rozos_netinfo(i, &ni) == 0; i++)
+        if (!strcmp(ni.name, "usb0") && !strcmp(ni.driver, "usb-net")) found = 1;
+    check(found, "usb network: netinfo lists usb0 (driver usb-net)");
 }

@@ -70,7 +70,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.41.23-phase41y"
+#define ROZOS_VERSION "0.42.4-phase42e"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -753,6 +753,17 @@ static void persist_fill(void)
                   (unsigned long long)st.files);
         print_ok(msg);
     }
+    /* ধাপ ৪১র: নতুন বানানো স্থায়ী জায়গায় ext3-এর journal — ফাইল বসানোর পরে, তাই প্রথম কপি ধীর হয় না। আগের বার মাঝপথে
+     * বিদ্যুৎ গিয়ে থাকলে (চিহ্নের ফাইল নেই) এবার। পুরোনো পেন ড্রাইভ বদলায় না। না হলে ext2-ই থাকে */
+    if (!have[0] && err >= 0 && !st.errors) {
+        int jerr;
+        print_ok("persistent storage: adding a journal...");
+        jerr = ext2_journal_add(persist_dev);
+        if (jerr < 0 && jerr != -EEXIST) {
+            ksnprintf(msg, sizeof(msg), "persistent storage: no journal (%s), it works as plain ext2", kstrerror(jerr));
+            print_warn(msg);
+        }
+    }
     fd = vfs_open(PERSIST_MARK, O_WRONLY | O_CREAT | O_TRUNC);
     if (fd >= 0) {
         vfs_write(fd, want, strlen(want));
@@ -1006,6 +1017,7 @@ static void init_vfs(void)
     vfs_register_filesystem(&fat_filesystem);        /* ধাপ ১১খ */
     vfs_register_filesystem(&ntfs_filesystem);       /* ধাপ ২৪গ: শুধু পড়া */
     vfs_register_filesystem(&exfat_filesystem);      /* ধাপ ২৪গ */
+    vfs_register_filesystem(&iso9660_filesystem);    /* ধাপ ৪১ল: CD/DVD, শুধু পড়া */
 
     disk_root = mount_disk_root();
     if (disk_root) {

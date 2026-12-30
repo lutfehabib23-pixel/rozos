@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.41.23-phase41y** (December 2026), under active development.
+> **Current version: 0.42.4-phase42e** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and the ext2 journal is new and off by default (see [Roadmap](#roadmap)).
 
@@ -41,7 +41,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **Processes** | Linux-like syscall ABI, `fork`/`exec`/`wait`, signals with handlers and masks, process groups and sessions, priorities (`nice`, per-thread `PR_ROZ_THREAD_NICE`), Task Manager, per-core CPU and memory graphs, `ptrace` |
 | **Filesystems** | VFS, ext2 (read/write, files over 4 GiB), FAT16/32, exFAT (read/write), NTFS (read-only), devfs, tmpfs, initrd; automatic mounting of internal and USB disks; a 16 MB write-back cache; damaged disks refused with a reason (fuzzed with AddressSanitizer) |
 | **IPC** | pipes, `poll`/`select`/`epoll`, `eventfd`, shared memory and `memfd`, PTYs, Unix sockets with `SCM_RIGHTS` and `SO_PEERCRED` |
-| **Drivers** | PCI, ACPI, PS/2, AHCI and NVMe, USB xHCI (pen drives, UAS disks, hubs, keyboards, mice, gamepads), e1000/e1000e, RTL8168 and RTL8125 network, **Intel HD Audio** (several programs at once, microphone, headphone jack), **Bluetooth** (speakers and headphones with A2DP/AVRCP, keyboards and mice, files to phones, internet over PAN), **USB WiFi** RTL8188EU (WPA2, WPA3, WPA2-Enterprise), **Android phones and cameras** (MTP: `phone`) |
+| **Drivers** | PCI, ACPI, PS/2, AHCI and NVMe, USB xHCI (pen drives, UAS disks, hubs, keyboards, mice, gamepads, internet from a phone with USB tethering), e1000/e1000e, RTL8168 and RTL8125 network, **Intel HD Audio** (several programs at once, microphone, headphone jack), **Bluetooth** (speakers and headphones with A2DP/AVRCP, keyboards and mice, files to phones, internet over PAN), **USB WiFi** RTL8188EU (WPA2, WPA3, WPA2-Enterprise), **Android phones and cameras** (MTP: `phone`), **USB CD/DVD drives** (reading, `eject`) |
 | **Network** | lwIP TCP/IP, DHCP, DNS, **IPv6** (SLAAC, DHCPv6), BSD sockets, TLS 1.3/1.2 (Mbed TLS), HTTP library with cookies and gzip, SNTP clock sync |
 | **Web** | **browser** package: the **Ladybird** engine (LibWeb, LibJS, Skia on the CPU) - modern sites with JavaScript, **tabs** each in its own locked process (seccomp sandbox; a crash leaves the others running), every site in its own process, **video and sound** (H.264, VP8/VP9, AV1; YouTube plays), WebGL 1 and 2, Web Workers, service workers and Cache API, HTTP/3, bookmarks, history and encrypted saved passwords; needs SSE4.2 and 1 GB RAM (`help browser`). The older **NetSurf** package is still there |
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS, HTML and Bengali mail, attachments |
@@ -109,7 +109,7 @@ Other targets:
 | `make run USB=1` | also attach USB: a 64 MiB pen drive (mounted on `/mnt/usb`), keyboard, mouse; `USB_DEV=/dev/sdX` = a real pen drive via usbipd |
 | `make run NVME=1` | also attach a 64 MiB NVMe SSD (`mount /dev/nvmea /mnt/nvme`) |
 | `make disk-grow DISK_MIB=2048` | make the disk image bigger |
-| `make disk JOURNAL=1` | a new disk image with an ext3 journal on `/` |
+| `make disk JOURNAL=0` | a new disk image without the ext3 journal on `/` |
 | `make disk-reset` | recreate the disk image from scratch (**erases** files you made inside rozOS) |
 | `make help-check` / `make cref-check` | check the help pages and the C reference (both languages) |
 | `python3 tools/qemu-test.py` | boot in QEMU and run the whole self-test (`--smp 4`, `--bench`) |
@@ -195,11 +195,11 @@ CHANGELOG.md   what changed, phase by phase
 
 What rozOS still needs most, in order of importance:
 
-1. **ext2 journal.** After a bad shutdown the boot-time check repairs the disk (blocks, folders, link counts, free space; lost files go to `/lost+found`), but a power cut in the middle of a write can still lose the newest data. A journal would prevent the damage instead of repairing it. Two steps are in: an unfinished ext3 journal is replayed at mount, and on a disk that has an ext3 journal rozOS writes it. `journal add` puts one on an existing ext2 disk (also the running `/`), and `rozinstall --journal` or `make disk JOURNAL=1` on a new one. Still to do: making it the default for new disks.
+1. **ext2 journal.** After a bad shutdown the boot-time check repairs the disk (blocks, folders, link counts, free space; lost files go to `/lost+found`), but a power cut in the middle of a write can still lose the newest data. A journal would prevent the damage instead of repairing it. Two steps are in: an unfinished ext3 journal is replayed at mount, and on a disk that has an ext3 journal rozOS writes it. `journal add` puts one on an existing ext2 disk (also the running `/`), and new disks have it by default (`rozinstall --no-journal` or `make disk JOURNAL=0` for plain ext2).
 2. **Users and login.** Everything runs as `root`; there is no login screen, no per-user home folders or permissions between users.
 3. **Continuous integration.** The tests (`systest`, `make help-check`, `make cref-check`, `tools/fsfuzz`) run by hand; every push should build and boot in QEMU on its own.
 4. **SMAP in strict mode.** SMAP is on, but by default it only warns (`dmesg`) when the kernel touches user memory by mistake; the boot word `smapstrict` stops the kernel instead. Strict should become the default once real PCs show no warnings.
-5. **Split the VFS lock.** Pipes, sockets and devices have their own locks, but ordinary file reads and writes still share one `vfs_lock`, so file copies do not get faster with more cores.
+5. **Split the file system lock further.** Every mounted file system has its own lock (a slow pen drive no longer stops work on `/`), but reads and writes on one disk still take turns, so they do not get faster with more cores. Next: a lock per file in ext2, and copying cached data outside the disk cache lock.
 
 Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chips, a weighted scheduler.
 
@@ -208,8 +208,8 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 ## Known issues
 
 - **Users:** there are no user accounts yet; every program runs as `root` (see Roadmap).
-- **Filesystem:** new disks have no journal unless you ask for one (`journal add /dev/sda2`); the boot-time check repairs an ext2 disk after a bad shutdown, but the last seconds of writes can be lost. An ext2 disk made before phase 41 is at most about 62 GiB; `growfs /dev/sda2` makes it fill its partition.
-- **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and ordinary file I/O shares one VFS lock (`help smp`, `kmon locks`).
+- **Filesystem:** disks made before phase 41 have no journal until you add one (`journal add /dev/sda2`); the boot-time check repairs an ext2 disk after a bad shutdown, but the last seconds of writes can be lost. An ext2 disk made before phase 41 is at most about 62 GiB; `growfs /dev/sda2` makes it fill its partition.
+- **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and file I/O on one disk shares that disk's lock (`help smp`, `kmon locks`).
 - **SMAP** only warns by default (boot word `smapstrict` for the strict mode).
 - The changes of 0.41.1 and 0.41.2 (smoother tabs, sound during `fork`/`exit`) are measured in QEMU; real PCs and Bluetooth sound are still to be tested.
 - There is no HDMI sound yet (analog jacks, USB and Bluetooth work).

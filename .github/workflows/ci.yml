@@ -1,0 +1,146 @@
+# rozOS — GitHub Actions (ধাপ ৪১য)
+#
+# প্রতিটা push আর pull request-এ: পুরো build, QEMU-তে বুট করে systest, আর ফাইলসিস্টেমের পরীক্ষা (tools/fsfuzz)।
+# হাতে চালাতে: GitHub-এ Actions > CI > Run workflow। একই কাজ নিজের পিসিতে: নিচের run-এর কমান্ডগুলোই।
+# এখানে সই করার চাবি নেই, কিছু প্রকাশও হয় না (tools/publish-update.sh আগের মতো হাতে)।
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# একই branch-এ নতুন push এলে আগের অসমাপ্ত চালানো থামে
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential xorriso e2fsprogs gdisk dosfstools mtools
+
+      # get-*.sh-এর commit/SHA256 বদলালে নতুন করে আনা; scripts নিজেরাই মিলিয়ে দেখে, থাকলে কিছু করে না
+      - name: Cache third-party sources
+        uses: actions/cache@v6
+        with:
+          path: ports/*/src
+          key: ports-${{ hashFiles('toolchain/get-*.sh') }}
+
+      - name: Get third-party sources
+        run: |
+          for s in toolchain/get-*.sh; do
+            bash "$s" || { sleep 10; bash "$s"; } || { echo "::error::$s failed"; exit 1; }
+          done
+
+      - name: Build the ISO and the disk image
+        shell: bash
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" CROSS= iso disk 2>&1 | tee build.log
+          if grep -n 'warning:' build.log; then echo "::error::the build has compiler warnings"; exit 1; fi
+
+      - name: Help pages in both languages
+        run: make help-check
+
+      - name: C reference pages and their examples
+        run: make CROSS= cref-check
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rozos-iso
+          path: rozos.iso
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rozos-disk
+          path: rozos-disk.img
+          retention-days: 1
+
+  systest:
+    name: systest (QEMU)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 qemu-utils
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rozos-disk
+
+      - name: Allow KVM if the machine has it
+        run: if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; else echo "no /dev/kvm, plain QEMU"; fi
+
+      - name: Boot rozOS and run systest
+        run: bash tools/ci-systest.sh
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: systest-log
+          path: |
+            tools/qemu-test.log
+            build/qemu-test-1.log
+          retention-days: 14
+
+  filesystems:
+    name: file systems (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: damaged disks
+            run: ./tools/fsfuzz/run.sh 500 && ! ls build/fsfuzz/crash/*.img 2>/dev/null
+          - name: fsck
+            run: python3 tools/fsfuzz/fsck.py 200 1
+          - name: journal
+            run: python3 tools/fsfuzz/journal.py 40 1
+          - name: power cuts
+            run: python3 tools/fsfuzz/jcrash.py 8 1 && python3 tools/fsfuzz/jcrash.py 8 1 add
+          - name: mkfs and growfs
+            run: python3 tools/fsfuzz/mkfs.py && python3 tools/fsfuzz/grow.py 5 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential e2fsprogs dosfstools mtools exfatprogs ntfs-3g xorriso
+
+      - name: Test
+        run: ${{ matrix.run }}
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fs-${{ strategy.job-index }}
+          path: |
+            build/fsfuzz/crash
+            build/**/bad-*
+          retention-days: 14
