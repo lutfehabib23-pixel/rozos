@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <rozos/net.h>
+#include <rozos/virtio.h>
 #include <rozos/sched.h>
 #include <rozos/timer.h>
 #include <rozos/vfs.h>
@@ -671,6 +672,7 @@ int net_init(void)
     fw_init();                               /* ধাপ ৩৯ঠ: ফায়ারওয়াল — কার্ড আসার আগেই নিয়ম তৈরি */
     cards = e1000_init();
     cards += rtl8168_init();                 /* ধাপ ২২ */
+    cards += virtio_net_init();              /* ধাপ ৪২ট */
     wltap_init();                            /* ধাপ ৩৬খ: wlan0 সবসময় (ডোঙ্গল পরে লাগালেও) — তারের কার্ডের পরে */
     bnep_tap_init();                         /* ধাপ ৩৭ধ: bnep0 (Bluetooth PAN — ফোনের ইন্টারনেট) */
     usbtap_init(usb_net_kick);               /* ধাপ ৪১ষ: usb0 (USB তারে ফোনের ইন্টারনেট) */

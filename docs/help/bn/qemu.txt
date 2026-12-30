@@ -53,6 +53,22 @@ kmon-এর `gdtcheck` GDT মেরামত কাজ করছে দেখ�
 == বাড়তি NVMe ডিস্ক (Extra NVMe disk, ধাপ 15a) ==
   `make run NVME=1`   একটা 64 MiB NVMe SSD যোগ করে (nvme-disk.img, FAT32,
                       প্রথমবার বানানো); rozOS-এ: `mount /dev/nvmea /mnt/nvme`
+
+== VM-এর ডিস্ক আর নেটওয়ার্ক - virtio (ধাপ ৪২ট) ==
+  `make run VIRTIO=1` ডিস্ক হয় /dev/vda, নেটওয়ার্ক কার্ড "virtio-net"
+VM সাধারণত একটা আসল SATA ডিস্ক আর একটা আসল Intel কার্ড নকল করে, আর driver
+যতবার কোনো register ছোঁয় ততবার guest-কে থামায়। virtio VM-এর জন্যই বানানো:
+দুই পক্ষ memory-তে তালিকা ভাগ করে, তাই থামা অনেক কম। QEMU/KVM আর তার ওপরে
+বানানো অন্য প্রোগ্রামে (Proxmox, virt-manager) চলে: সেখানে "VirtIO" বাছুন
+(ডিস্কে "VirtIO Block")। এমন ডিস্ক থেকে rozOS চালুও হয়। ৮টা পর্যন্ত ডিস্ক,
+প্রতিটায় একসাথে ৮টা কমান্ড।
+এখনো নেই: "VirtIO SCSI" ডিস্ক, virtio-র গ্রাফিক্স, আর খুব পুরোনো VM যা শুধু
+virtio 0.9 জানে।
+হাতে চালানো:
+  qemu-system-x86_64 -M q35 -m 1G -enable-kvm \
+    -drive file=rozos-disk.img,format=raw,if=virtio \
+    -nic user,model=virtio-net-pci
+
 WSL2-তে, একবার:  `sudo usermod -aG kvm $USER`  তারপর Windows PowerShell-এ
 `wsl --shutdown` আর আবার WSL খুলুন।
 যাচাই: `ls -l /dev/kvm`।
@@ -112,4 +128,4 @@ CPU N" আর সব core-এর
 করা বাকি: KVM-এর অধীনে কয়েকটা
 কার্নেল build (`cd /usr/src/rozos && make clean && make`)। বার্তাটা এলে তার নিচের সবকিছু
 পাঠান।
-#en-sha 340e48e5cc54b9551822e7595706d48de130e74df0e99c3ad6c3d1f55c5b5df8
+#en-sha f0532f18d6259adf6e2364f31f409761416ea7b8febbb6eb461d1be82442a8a5

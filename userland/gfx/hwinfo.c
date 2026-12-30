@@ -1644,6 +1644,7 @@ static void scan_storage(struct model *m, const struct raw *r, const struct bus 
         if (u) iface = "USB";
         else if (is_nvme) iface = "NVMe (PCI Express)";
         else if (!strncmp(name, "sd", 2) && !k->removable) iface = "SATA";
+        else if (!strncmp(name, "vd", 2)) iface = "virtio (virtual machine)";   /* ধাপ ৪২ট */
         d = add_dev(m, C_STORAGE, model[0] ? model : is_nvme ? "NVMe drive" : "Drive");
         maker = drive_maker(model);
         if (maker) add_val(d, "Manufacturer", maker, "Named by the drive's model text");

@@ -846,6 +846,7 @@ static void page_disks(ui_ctx *u, int x, int y, int w, int h)
         /* ধাপ ২৪ঘ: Windows-এর মতো পরিচয় — ভলিউমের নাম আর ডিস্কের ধরন */
         kname = !strcmp(kind, "nvme") ? "NVMe SSD" : !strcmp(kind, "sata") ? "SATA disk" :
                 !strcmp(kind, "usb") ? "USB drive" : !strcmp(kind, "cd") ? "CD/DVD" :   /* ৪১ল */
+                !strcmp(kind, "virtio") ? "Virtual disk" :   /* ৪২ট */
                 !strcmp(kind, "rozos-usb") ? "rozOS pen drive - your files" :
                 !strcmp(fs, "tmpfs") ? "RAM" : "memory";   /* ধাপ ৩৬ঞ: tmpfs-এর মাপ = পুরো RAM, তাই নাম RAM */
         snprintf(t, sizeof(t), "%s%s%s  -  %s  (%s, %s)%s", strcmp(label, "-") ? "\"" : "",

@@ -1,6 +1,7 @@
 # Networking
 rozOS talks TCP/IP through an Intel e1000/e1000e network card (QEMU)
-or a Realtek RTL8111/8168 gigabit card (most real PC boards, phase 22).
+or a Realtek RTL8111/8168 gigabit card (most real PC boards, phase 22),
+or the virtio card of a virtual machine (phase 42k, [[qemu]]).
 
 An Android phone can bring the internet over its USB cable too: turn on
 "USB tethering" on the phone and it appears as usb0 (phase 41ss, [[phone]]).

@@ -36,6 +36,7 @@ rescue initrd (phase 19h, about 5 MB) for when ext2 cannot be used:
   serial0  the serial port                  sda    the whole disk
   sda1 sda2 sda3  the partitions ([[partitions]])
   nvmea nvmea1 ... NVMe SSDs (phase 15a) - mount them with [[mount]]
+  vda vda1 ...     virtio disks of a virtual machine (phase 42k; [[qemu]])
   sdb sdb1 ...     USB pen drives (phase 15b) - mounted on /mnt/usb ([[usb]])
 
 == Protection on a real computer (phase 15b) ==

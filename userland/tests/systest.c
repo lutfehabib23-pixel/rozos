@@ -5656,6 +5656,24 @@ static int tlb_protect(void)
     return tlb_faulted && *w == seen;
 }
 
+/* ধাপ ৪২ট: virtio (make run VIRTIO=1) — ডিস্ক পড়া যায়, মাপের পরে শেষ; কার্ড নিবন্ধিত। না থাকলে বাদ */
+static void test_virtio(void)
+{
+    static char b[8192], m[8192];
+    struct rozos_netinfo ni;
+    int fd = open("/dev/vda", O_RDONLY), i, net = 0;
+    if (fd >= 0) {
+        off_t end = lseek(fd, 0, SEEK_END);
+        check(pread(fd, b, 4096, 512 * 3) == 4096 && pread(fd, m, 1, 512 * 3 + 100) == 1 && m[0] == b[100], "virtio: /dev/vda reads the same twice");
+        if (end > 0) check(pread(fd, b, 4096, end) <= 0, "virtio: nothing is read after the end of /dev/vda");
+        close(fd);
+        if (rozos_mounts(m, sizeof(m)) > 0 && !strncmp(m, "vd", 2)) check(strstr(m, " / ext2 virtio ") != NULL, "virtio: / is on a virtio disk");
+    }
+    for (i = 0; rozos_netinfo(i, &ni) == 0; i++) if (!strcmp(ni.driver, "virtio-net")) net = ni.mac[0] || ni.mac[1] || ni.mac[5];
+    if (fd < 0 && !net) check(1, "no virtio device (make run VIRTIO=1) - skipped");
+    else if (net) check(1, "virtio: network card with a MAC address");
+}
+
 /* ধাপ ৪২ছ: USB ক্যামেরা — যন্ত্র ছাড়া /dev/video0 নেই; থাকলে V4L2 ঠিক উত্তর দেয় আর ভুল মানে টলে না */
 static void test_camera(void)
 {
@@ -6536,6 +6554,7 @@ int main(int argc, char **argv)
     test_phase37q();                                 /* ধাপ ৩৭থ: IPv6 */
     test_phase37u();                                 /* ধাপ ৩৭প: অগ্রাধিকার */
     test_camera();                               /* ধাপ ৪২ছ */
+    test_virtio();                               /* ধাপ ৪২ট */
     test_phase17c();
     test_phase25b();
     test_phase27a();

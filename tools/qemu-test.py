@@ -21,6 +21,7 @@ def main():
     ap.add_argument('--smp', type=int, default=2)
     ap.add_argument('--mem', default='2G')
     ap.add_argument('--kvm', action='store_true')
+    ap.add_argument('--virtio', action='store_true', help='virtio disk and network instead of AHCI and e1000e')
     ap.add_argument('--bench', action='store_true', help='also run rozbench -q')
     ap.add_argument('--no-systest', action='store_true')
     ap.add_argument('--cmd', action='append', default=[], help='extra shell command (more than once is fine)')
@@ -35,8 +36,8 @@ def main():
         os.unlink(ov)
     subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', os.path.abspath(a.img), '-F', 'raw', ov], check=True)
     qemu = ['qemu-system-x86_64', '-M', 'q35', '-m', a.mem, '-smp', str(a.smp),
-            '-drive', 'file=%s,format=qcow2,index=0,media=disk' % ov,
-            '-netdev', 'user,id=n0', '-device', 'e1000e,netdev=n0',
+            '-drive', 'file=%s,format=qcow2,%s,media=disk' % (ov, 'if=virtio' if a.virtio else 'index=0'),
+            '-netdev', 'user,id=n0', '-device', '%s,netdev=n0' % ('virtio-net-pci' if a.virtio else 'e1000e'),
             '-boot', 'c', '-display', 'none', '-serial', 'stdio', '-monitor', 'none']
     if a.kvm:
         qemu += ['-enable-kvm', '-cpu', 'host']

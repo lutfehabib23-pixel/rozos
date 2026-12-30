@@ -748,7 +748,7 @@ static int64_t sys_mounts(struct interrupt_frame *f, uint64_t ubuf, uint64_t len
             struct block_device *top = bd;
             while (top->parent) top = top->parent;
             kind = !strcmp(bd->part_label, "rozOS persist") ? "rozos-usb" : top->optical ? "cd" : top->removable ? "usb" :
-                   !strncmp(top->name, "nvme", 4) ? "nvme" : "sata";
+                   !strncmp(top->name, "nvme", 4) ? "nvme" : !strncmp(top->name, "vd", 2) ? "virtio" : "sata";   /* ৪২ট */
         }
         o += (size_t)ksnprintf(k + o, len - o, "%s %s %s %s %s\n", m->source[0] ? m->source : "-", m->path,
                                m->fs->name, kind, label && label[0] ? label : "-");

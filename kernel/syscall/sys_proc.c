@@ -14,6 +14,7 @@
 #include <rozos/usb.h>
 #include <rozos/ahci.h>
 #include <rozos/nvme.h>
+#include <rozos/virtio.h>
 #include <arch/x86_64/pic.h>
 #include <rozos/string.h>
 #include <rozos/uaccess.h>
@@ -260,7 +261,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.42.9-phase42j", "phase42j", "x86_64", "(none)"
+        "rozOS", "rozos", "0.42.10-phase42k", "phase42k", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -517,6 +518,7 @@ static int64_t sys_rozos_sysstat(struct interrupt_frame *f, uint64_t ubuf, uint6
     s->interrupts += net_irq_total();            /* ধাপ ২০ঙ: NIC-এর MSI */
     s->interrupts += usb_irq_total();            /* ধাপ ২০ঙ-২: xHCI-র MSI */
     s->interrupts += ahci_irq_count() + nvme_irq_count();   /* ধাপ ২০ঙ-৩ */
+    s->interrupts += virtio_blk_irq_count();     /* ধাপ ৪২ট */
     for (i = 0; i < 8; i++) {
         struct net_device *d = net_get_device((int)i);
         if (!d) break;

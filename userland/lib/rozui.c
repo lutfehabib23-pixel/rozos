@@ -2594,7 +2594,7 @@ int ui_trash_count(void)
 /* ধাপ ৩৮ড: ডিস্কের দেখানোর নাম (rozui.h দেখুন) */
 void ui_disk_name(const char *dev, const char *mp, const char *fs, const char *kind, const char *label, char *out, size_t n)
 {
-    const char *kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : !strcmp(kind, "cd") ? "CD/DVD" : fs;   /* ৪১ল */
+    const char *kk = !strcmp(kind, "nvme") ? "NVMe" : !strcmp(kind, "sata") ? "SATA" : !strcmp(kind, "usb") ? "USB" : !strcmp(kind, "cd") ? "CD/DVD" : !strcmp(kind, "virtio") ? "virtual disk" : fs;   /* ৪১ল, ৪২ট */
     const char *tail = !strncmp(mp, "/mnt/", 5) ? mp + 5 : mp;
     if (!n) return;
     if (label && label[0] && strcmp(label, "-") && strcasecmp(label, "NO NAME")) {   /* FAT-এর ফাঁকা নাম "NO NAME" = নাম নেই */

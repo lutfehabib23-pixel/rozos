@@ -46,6 +46,7 @@
 #include <rozos/block.h>
 #include <rozos/ahci.h>
 #include <rozos/nvme.h>
+#include <rozos/virtio.h>
 #include <rozos/hda.h>
 #include <rozos/usb.h>
 #include <rozos/fat.h>
@@ -70,7 +71,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.42.9-phase42j"
+#define ROZOS_VERSION "0.42.10-phase42k"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -487,12 +488,12 @@ static void init_network(void)
     struct rozos_netinfo ni;
 
     if (n <= 0) {
-        print_warn("no supported network card (e1000/e1000e): networking off");
+        print_warn("no supported network card (e1000/e1000e/r8168/virtio): networking off");
         return;
     }
     net_get_info(0, &ni);
     if (!strcmp(ni.driver, "wifi")) {            /* ধাপ ৩৬খ: তারের কার্ড নেই, শুধু wlan0 */
-        print_warn("no supported wired network card (e1000/e1000e/r8168) - WiFi (wlan0) only, through rozwifid");
+        print_warn("no supported wired network card (e1000/e1000e/r8168/virtio) - WiFi (wlan0) only, through rozwifid");
         return;
     }
     ksnprintf(msg, sizeof(msg), "Network: %s (%s) %02x:%02x:%02x:%02x:%02x:%02x, lwIP, DHCP started",
@@ -810,6 +811,12 @@ static void init_storage(void)
                       (unsigned)(ni.version >> 16), (unsigned)((ni.version >> 8) & 0xFF), n, ni.controllers, ni.model);
             print_ok(msg);
         }
+    }
+    /* ধাপ ৪২ট: virtio ডিস্ক (VM) — /dev/vda ... */
+    n = virtio_blk_init();
+    if (n > 0) {
+        ksnprintf(msg, sizeof(msg), "virtio: %d virtual disk(s)", n);
+        print_ok(msg);
     }
     /* ধাপ ১৫খ: USB (xHCI) — পেন ড্রাইভ এখানেই চেনা হলে নিচের তালিকায় partition-সহ আসে */
     n = usb_init();

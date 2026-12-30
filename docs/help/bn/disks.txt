@@ -33,6 +33,7 @@ rozOS তবুও চালু হয়, কিন্তু কিছুই �
   serial0  serial port                       sda    পুরো ডিস্ক
   sda1 sda2 sda3  partition-গুলো ([[partitions]])
   nvmea nvmea1 ... NVMe SSD (ধাপ 15a) - [[mount]] দিয়ে mount করুন
+  vda vda1 ...     VM-এর virtio ডিস্ক (ধাপ ৪২ট; [[qemu]])
   sdb sdb1 ...     USB পেন ড্রাইভ (ধাপ 15b) - /mnt/usb-এ mount হয় ([[usb]])
 
 == আসল কম্পিউটারে সুরক্ষা (Protection on a real computer, ধাপ 15b) ==
@@ -92,4 +93,4 @@ mount করার আগে ext2, FAT, exFAT আর NTFS boot sector / superblo
 এখনো কপি করে বের করা যায়। build PC-তে
 `./tools/fsfuzz/run.sh 2000` চারটা driver-কে হাজার হাজার এলোমেলোভাবে নষ্ট করা ডিস্কের image-এর
 ওপর চালায় (AddressSanitizer) - script দেখুন।
-#en-sha d578cbd4f511ccedf1d97b730138edbb1acfa4d0549e88661156c19f96fbf066
+#en-sha bf4842d603b8105ee934054309c57d409ceb52ac929d3bb1f6e429936c25b4e8

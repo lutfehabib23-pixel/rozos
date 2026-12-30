@@ -51,6 +51,22 @@ The first lines say "KVM (fast)" or "TCG emulation".
 == Extra NVMe disk (phase 15a) ==
   `make run NVME=1`   adds a 64 MiB NVMe SSD (nvme-disk.img, FAT32, made
                       the first time); in rozOS: `mount /dev/nvmea /mnt/nvme`
+
+== Virtual machine disk and network - virtio (phase 42k) ==
+  `make run VIRTIO=1` the disk is /dev/vda and the network card "virtio-net"
+A virtual machine normally imitates a real SATA disk and a real Intel card,
+and stops the guest at every register the driver touches. virtio is made for
+virtual machines: both sides share lists in memory, so there are far fewer
+stops. Works in QEMU/KVM and in other programs built on it (Proxmox,
+virt-manager): choose "VirtIO" (disk: "VirtIO Block") there. rozOS also
+starts from such a disk. Up to 8 disks, 8 commands at once on each.
+Not yet: "VirtIO SCSI" disks, virtio graphics, and very old virtual machines
+that only know virtio 0.9.
+By hand:
+  qemu-system-x86_64 -M q35 -m 1G -enable-kvm \
+    -drive file=rozos-disk.img,format=raw,if=virtio \
+    -nic user,model=virtio-net-pci
+
 On WSL2, once:  `sudo usermod -aG kvm $USER`  then in Windows
 PowerShell `wsl --shutdown` and open WSL again. Check: `ls -l /dev/kvm`.
 rozOS uses one CPU core for now (more cores come later).

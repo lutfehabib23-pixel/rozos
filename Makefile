@@ -63,6 +63,12 @@ ESP_STAGE  := $(BUILD)/esp-stage
 DISK_STAGE := $(BUILD)/disk-root
 # q35-এ index=0 মানে AHCI-র প্রথম পোর্ট (CD-ROM থাকে index 2-এ)
 QEMU_DISK  = -drive file=$(DISK),format=raw,index=0,media=disk
+# ধাপ ৪২ট: make run VIRTIO=1 — ডিস্ক (/dev/vda) আর নেটওয়ার্ক virtio-তে (AHCI/e1000e-র বদলে)
+VIRTIO     ?= 0
+ifeq ($(VIRTIO),1)
+QEMU_DISK  = -drive file=$(DISK),format=raw,if=virtio,media=disk
+QEMU_NET   ?= -nic user,model=virtio-net-pci
+endif
 # ধাপ ১৫ক: make run NVME=1 — ৬৪ MiB-এর একটা NVMe SSD (nvme-disk.img, FAT32; প্রথমবার বানানো হয়)
 NVME       ?= 0
 NVME_IMG   ?= nvme-disk.img
