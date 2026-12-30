@@ -717,16 +717,17 @@ static int add_endpoint_ex(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16
 static int bot_once(struct usb_dev *d, const uint8_t *cdb, int cdblen, int in, uint32_t len, uint64_t data_phys)
 {
     uint8_t *cbw = d->buf, *csw = d->buf + 512;
-    int cc, tries;
+    int cc, tries, pad = 0;
     if (d->gone) return -ENODEV;
     memset(cbw, 0, 31);
+    if ((d->sub == 2 || d->sub == 5) && cdblen < 12) pad = 12;   /* ধাপ ৪২চ: ATAPI-র কমান্ড সবসময় ১২ বাইট (Linux-এর pad12-এর মতো) */
     cbw[0] = 'U'; cbw[1] = 'S'; cbw[2] = 'B'; cbw[3] = 'C';
     d->tag++;
     memcpy(cbw + 4, &d->tag, 4);
     memcpy(cbw + 8, &len, 4);
     cbw[12] = in ? 0x80 : 0x00;
     cbw[13] = 0;                                 /* LUN 0 */
-    cbw[14] = (uint8_t)cdblen;
+    cbw[14] = (uint8_t)(pad ? pad : cdblen);
     memcpy(cbw + 15, cdb, (size_t)cdblen);
     cc = transfer(d, d->bout, d->buf_phys, 31, 5000);
     if (cc == -ETIMEDOUT) { d->st_timeouts++; return -ETIMEDOUT; }
@@ -3462,7 +3463,8 @@ static const struct usb_match wl_ids[] = {              /* RTL8188EU/EUS/ETV (Fr
     USB_ID(0x0B05, 0x18F1), USB_ID(0x13B1, 0x0045), USB_ID(0x2C4E, 0x0102),
 };
 static const struct usb_match uas_ids[] = { USB_CLASS(8, 6, 0x62) };
-static const struct usb_match msc_ids[] = { USB_CLASS(8, 6, 0x50) };      /* SCSI, Bulk-Only */
+/* SCSI, Bulk-Only। ধাপ ৪২চ: subclass 2 (MMC/ATAPI) আর 5 (SFF-8070i)-ও — অনেক CD/DVD ড্রাইভ 6-এর বদলে এটা বলে */
+static const struct usb_match msc_ids[] = { USB_CLASS(8, 6, 0x50), USB_CLASS(8, 2, 0x50), USB_CLASS(8, 5, 0x50) };
 static const struct usb_match kbd_ids[] = { USB_CLASS(3, 1, 1) };
 static const struct usb_match mouse_ids[] = { USB_CLASS(3, 1, 2) };
 static const struct usb_match hub_ids[] = { USB_CLASS(9, USB_ANY, USB_ANY) };
@@ -3811,6 +3813,9 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
             } else kfree(c2);
         }
         if (!d->kind) {
+            for (i = 0; i + 9 <= total && cfg[i] >= 2; i += cfg[i])   /* ধাপ ৪২চ: কেন চেনা গেল না বোঝার জন্য */
+                if (cfg[i + 1] == 4 && cfg[i + 3] == 0)
+                    kprintf("[usb] port %s: interface %d is class %02x/%02x/%02x\n", pl, cfg[i + 2], cfg[i + 5], cfg[i + 6], cfg[i + 7]);
             d->cls = desc[4];
             kfree(cfg);
             control(d, 0x00, 9, cfgval, 0, 0, NULL);
