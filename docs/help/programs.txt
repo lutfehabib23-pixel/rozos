@@ -28,6 +28,7 @@
   [[rozsh]]    the shell
   [[mount]]    attach a disk (umount: detach)
   [[usb|lsusb]]    list USB devices
+  [[phone]]    files on a phone or camera (USB)
   [[modules|insmod]]   load a kernel module (lsmod, rmmod)
 
 == Network ([[network]]) ==

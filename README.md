@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.41.21-phase41w** (December 2026), under active development.
+> **Current version: 0.41.22-phase41x** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and the ext2 journal is new and off by default (see [Roadmap](#roadmap)).
 
@@ -41,7 +41,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **Processes** | Linux-like syscall ABI, `fork`/`exec`/`wait`, signals with handlers and masks, process groups and sessions, priorities (`nice`, per-thread `PR_ROZ_THREAD_NICE`), Task Manager, per-core CPU and memory graphs, `ptrace` |
 | **Filesystems** | VFS, ext2 (read/write, files over 4 GiB), FAT16/32, exFAT (read/write), NTFS (read-only), devfs, tmpfs, initrd; automatic mounting of internal and USB disks; a 16 MB write-back cache; damaged disks refused with a reason (fuzzed with AddressSanitizer) |
 | **IPC** | pipes, `poll`/`select`/`epoll`, `eventfd`, shared memory and `memfd`, PTYs, Unix sockets with `SCM_RIGHTS` and `SO_PEERCRED` |
-| **Drivers** | PCI, ACPI, PS/2, AHCI and NVMe, USB xHCI (pen drives, UAS disks, hubs, keyboards, mice, gamepads), e1000/e1000e, RTL8168 and RTL8125 network, **Intel HD Audio** (several programs at once, microphone, headphone jack), **Bluetooth** (speakers and headphones with A2DP/AVRCP, keyboards and mice, files to phones, internet over PAN), **USB WiFi** RTL8188EU (WPA2, WPA3, WPA2-Enterprise) |
+| **Drivers** | PCI, ACPI, PS/2, AHCI and NVMe, USB xHCI (pen drives, UAS disks, hubs, keyboards, mice, gamepads), e1000/e1000e, RTL8168 and RTL8125 network, **Intel HD Audio** (several programs at once, microphone, headphone jack), **Bluetooth** (speakers and headphones with A2DP/AVRCP, keyboards and mice, files to phones, internet over PAN), **USB WiFi** RTL8188EU (WPA2, WPA3, WPA2-Enterprise), **Android phones and cameras** (MTP: `phone`) |
 | **Network** | lwIP TCP/IP, DHCP, DNS, **IPv6** (SLAAC, DHCPv6), BSD sockets, TLS 1.3/1.2 (Mbed TLS), HTTP library with cookies and gzip, SNTP clock sync |
 | **Web** | **browser** package: the **Ladybird** engine (LibWeb, LibJS, Skia on the CPU) - modern sites with JavaScript, **tabs** each in its own locked process (seccomp sandbox; a crash leaves the others running), every site in its own process, **video and sound** (H.264, VP8/VP9, AV1; YouTube plays), WebGL 1 and 2, Web Workers, service workers and Cache API, HTTP/3, bookmarks, history and encrypted saved passwords; needs SSE4.2 and 1 GB RAM (`help browser`). The older **NetSurf** package is still there |
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS, HTML and Bengali mail, attachments |

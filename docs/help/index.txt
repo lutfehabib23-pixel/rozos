@@ -30,6 +30,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[journal]]         protect an ext2 disk from power cuts
   [[growfs]]          make an old ext2 disk as large as its partition
   [[usb]]             USB pen drives, keyboards and mice (lsusb)
+  [[phone]]           copy files to and from an Android phone or camera (USB)
   [[joystick]]        USB gamepads and joysticks: jstest, /dev/js0..3 (0.40.3)
   [[bluetooth]]       Bluetooth: speakers, phone files, keyboards, mice - bt, Settings (35a-35e)
   [[print]]           print text and pictures on a small Bluetooth thermal printer (38v)

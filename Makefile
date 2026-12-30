@@ -191,7 +191,11 @@ ROZLOCK_A    := $(USER_BUILD)/lib/librozlock.a
 ROZAI_SRCS   := userland/lib/rozai.c
 ROZAI_OBJS   := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZAI_SRCS))
 ROZAI_A      := $(USER_BUILD)/lib/librozai.a
-USER_LIBS    := $(ROZHTTP_A) $(ROZUI_A) $(ROZGAME_A) $(ROZCREF_A) $(ROZLOCK_A) $(ROZAI_A) $(ROZGFX_A)
+# ধাপ ৪১ভ: librozmtp — USB-তে লাগানো ফোনের ফাইল (`phone`)
+ROZMTP_SRCS  := userland/lib/rozmtp.c
+ROZMTP_OBJS  := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZMTP_SRCS))
+ROZMTP_A     := $(USER_BUILD)/lib/librozmtp.a
+USER_LIBS    := $(ROZMTP_A) $(ROZHTTP_A) $(ROZUI_A) $(ROZGAME_A) $(ROZCREF_A) $(ROZLOCK_A) $(ROZAI_A) $(ROZGFX_A)
 ifeq ($(HAVE_BEARSSL),1)
   USER_CFLAGS += -DROZOS_HAVE_BEARSSL -I$(BEARSSL_SRC)/inc
   USER_LIBS += $(BEARSSL_A)
@@ -204,9 +208,9 @@ CA_EXTRA     ?=
 CA_PEM       := $(BUILD)/ssl/certs.pem
 # TCC দিয়ে rozOS-এর ভেতরে https প্রোগ্রাম লেখার জন্য: /usr/lib + /usr/include-এ বসে
 # (debug তথ্য ছাড়া কপি — libbearssl.a 4.5 MB থেকে অনেক ছোট হয়)
-DEV_LIBS     := $(BUILD)/devlib/librozhttp.a $(BUILD)/devlib/librozgfx.a $(BUILD)/devlib/librozui.a $(BUILD)/devlib/librozgame.a $(BUILD)/devlib/librozcref.a $(BUILD)/devlib/librozlock.a $(BUILD)/devlib/librozai.a $(if $(HAVE_BEARSSL),$(BUILD)/devlib/libbearssl.a) \
+DEV_LIBS     := $(BUILD)/devlib/librozhttp.a $(BUILD)/devlib/librozgfx.a $(BUILD)/devlib/librozui.a $(BUILD)/devlib/librozgame.a $(BUILD)/devlib/librozcref.a $(BUILD)/devlib/librozlock.a $(BUILD)/devlib/librozai.a $(BUILD)/devlib/librozmtp.a $(if $(HAVE_BEARSSL),$(BUILD)/devlib/libbearssl.a) \
                 $(if $(wildcard ports/lua/src/lua.h),$(BUILD)/devlib/liblua.a) $(if $(wildcard ports/zlib/src/zlib.h),$(BUILD)/devlib/libz.a)
-DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h userland/lib/rozai.h userland/lib/rozlang.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
+DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h userland/lib/rozai.h userland/lib/rozmtp.h userland/lib/rozlang.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
 
 # ধাপ ১১: kernel-এর সোর্স rozOS-এর /usr/src/rozos-এ — ভেতরে `make` (pdpmake + tcc) দিয়ে বিল্ড।
 # সেখানকার Makefile হোস্টে toolchain/gen-kernel-mk.sh বানায় (ফাইলের তালিকা এখানের সাথে মেলে)।
@@ -637,7 +641,7 @@ DYN_BINS     := $(addprefix $(USER_BUILD)/bin/,$(DYN_PROGS))
 # তালিকা বদলালে (নতুন নাম যোগ বা বাদ) ওই প্রোগ্রামগুলো আবার লিংক হয় — শুধু তালিকা বদলালেই এই ফাইল লেখা হয়
 DYN_STAMP    := $(USER_BUILD)/obj/dyn-progs.list
 $(shell mkdir -p $(USER_BUILD)/obj && (echo '$(DYN_PROGS)' | cmp -s - $(DYN_STAMP) || echo '$(DYN_PROGS)' > $(DYN_STAMP)))
-DYN_STATIC_A := $(ROZGAME_A) $(ROZCREF_A) $(ROZLOCK_A) $(ROZAI_A) $(if $(filter 1,$(HAVE_BEARSSL)),$(BEARSSL_A))
+DYN_STATIC_A := $(ROZGAME_A) $(ROZCREF_A) $(ROZLOCK_A) $(ROZAI_A) $(ROZMTP_A) $(if $(filter 1,$(HAVE_BEARSSL)),$(BEARSSL_A))
 DYN_SO_LIBS  := -lrozhttp -lrozui -lrozgfx $(if $(HAVE_ZLIB),-lz) $(if $(HAVE_LUA),-llua) -lc
 $(DYN_BINS): $(USER_BUILD)/bin/%: $(USER_BUILD)/obj/%.o $(SO_LIBS) $(DYN_STATIC_A) $(LIBC_CRT0) $(APPVER_O) $(DYN_STAMP)
 	@mkdir -p $(dir $@)
@@ -693,6 +697,11 @@ $(ROZLOCK_A): $(ROZLOCK_OBJS)
 	@echo "  AR      $@"
 	@rm -f $@
 	@$(USER_AR) rcs $@ $(ROZLOCK_OBJS)
+
+$(ROZMTP_A): $(ROZMTP_OBJS)
+	@echo "  AR      $@"
+	@rm -f $@
+	@$(USER_AR) rcs $@ $(ROZMTP_OBJS)
 
 $(ROZAI_A): $(ROZAI_OBJS)
 	@echo "  AR      $@"
@@ -991,6 +1000,10 @@ $(BUILD)/devlib/librozcref.a: $(ROZCREF_A)
 	@strip --strip-debug -o $@ $<
 
 $(BUILD)/devlib/librozlock.a: $(ROZLOCK_A)
+	@mkdir -p $(dir $@)
+	@strip --strip-debug -o $@ $<
+
+$(BUILD)/devlib/librozmtp.a: $(ROZMTP_A)
 	@mkdir -p $(dir $@)
 	@strip --strip-debug -o $@ $<
 

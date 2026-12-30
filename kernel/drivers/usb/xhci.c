@@ -131,7 +131,7 @@ struct usb_dev {
     uint8_t cls, sub, proto, iface;
     char product[48];
     int kind;                            /* 1 পেন ড্রাইভ, 2 কিবোর্ড, 3 মাউস, 4 অডিও (ধাপ ৩৩ড), 5 hub (ধাপ ৩৪ক),
-                                            6 Bluetooth, 7 WiFi, 8 গেমপ্যাড (ধাপ ৪০খ) */
+                                            6 Bluetooth, 7 WiFi, 8 গেমপ্যাড (ধাপ ৪০খ), 9 ফোন/ক্যামেরা (ধাপ ৪১ভ) */
     /* mass storage */
     int bin, bout;                       /* dci */
     uint8_t bin_addr, bout_addr;
@@ -199,6 +199,8 @@ struct usb_dev {
     uint8_t *wl_buf;                          /* DMA: ০ RX (১৬ KiB), ১৬ KiB থেকে TX */
     uint64_t wl_buf_phys;
     int bt_an;
+    int mtp_in, mtp_out;                      /* ধাপ ৪১ভ: ফোন (MTP) — kind 9, bulk-এর dci */
+    uint8_t mtp_in_addr, mtp_out_addr;
 };
 
 struct xhci {
@@ -1683,6 +1685,167 @@ static void wl_stat_dump(void)
             (unsigned long)wl_st_tx, (unsigned long)(wl_st_txb / 1024), (unsigned long)wl_st_drop, (unsigned long)wl_st_err);
 }
 
+/* ================= ধাপ ৪১ভ: ফোন আর ক্যামেরা (MTP/PTP) — কাঁচা পথ /dev/mtp0 =================
+ * প্রোটোকল userland-এ (userland/lib/rozmtp.c, `phone`); কার্নেল শুধু রাস্তা:
+ *   pread(fd, buf, n, MS)        একটা bulk IN transfer, n ≤ 64 KiB (packet-এর গুণিতক); MS = সর্বোচ্চ অপেক্ষা
+ *                                (০ = ৬০ s, সীমা 0xFFFF)। ছোট বা শূন্য packet-এ আগেই ফেরে
+ *   pread(fd, buf, 16, 0x20000)  uint16 vid, pid, USB গতি, IN packet, OUT packet, ০, ০, ০
+ *   pread(fd, buf, 4, 0x20001)   class request 0x67: যন্ত্রের অবস্থা
+ *   pwrite(fd, buf, n, 0 বা 1)   bulk OUT, n ≤ 64 KiB; 1 = ডেটার শেষ (packet-এর গুণিতক হলে শূন্য packet-ও)
+ *   pwrite(fd, buf, 1, 2)        শুধু শূন্য packet
+ *   pwrite(fd, buf, 6, 0x100)    class request 0x64: চলতি কাজ বাতিল
+ * ফোন উত্তর দিতে কয়েক সেকেন্ড নিতে পারে — অপেক্ষায় controller-এর lock ছাড়া থাকে, তাই একই
+ * controller-এর কিবোর্ড, মাউস আর ডিস্ক চলে। একটাই যন্ত্র। */
+#define MTP_BUF 65536u
+static struct usb_dev *volatile mtp_dev;          /* hc->lock ধরে বদলায় */
+static struct xhci *volatile mtp_hc;
+static volatile uint32_t mtp_gen;                 /* প্রতি লাগানোয় বাড়ে: অপেক্ষার মাঝে খুলে আবার লাগানো ধরতে */
+static struct kmutex mtp_op;                      /* একবারে একটা কাজ (বাফার) */
+static uint64_t mtp_phys;                         /* IN আর OUT, প্রতিটা ৬৪ KiB-এ সাজানো (এক TRB = ঠিক residual) */
+
+/* mtp_op ধরা। ফেরত বাইট বা -ERRNO */
+static int64_t mtp_xfer(int in, const void *out, uint32_t len, uint64_t ms, int zlp)
+{
+    struct xhci *hc = mtp_hc;
+    struct usb_dev *d;
+    struct usb_ep *ep;
+    uint32_t gen;
+    uint64_t end = timer_uptime_ms() + ms;
+    int64_t r;
+    int dci;
+    if (!hc) return -ENODEV;
+    kmutex_lock(&hc->lock);
+    d = mtp_dev;
+    if (!d || mtp_hc != hc || d->gone) { kmutex_unlock(&hc->lock); return -ENODEV; }
+    gen = mtp_gen;
+    dci = in ? d->mtp_in : d->mtp_out;
+    ep = &d->ep[dci];
+    if (out && len) memcpy(pmm_phys_to_virt(mtp_phys + MTP_BUF), out, len);
+again:
+    transfer(d, dci, in ? mtp_phys : mtp_phys + MTP_BUF, len, 0);
+    for (;;) {
+        uint64_t seen = usb_wq;
+        handle_events(hc);
+        if (ep->done) break;
+        if (dev_unplugged(d)) { r = -ENODEV; goto out; }
+        if (timer_uptime_ms() > end || sched_should_abort()) {
+            r = sched_should_abort() ? -EINTR : -ETIMEDOUT;
+            stop_ep(d, dci);
+            goto out;
+        }
+        kmutex_unlock(&hc->lock);
+        sched_wq_wait(&usb_wq, seen, hc->irq_vec ? 20 : 2);
+        kmutex_lock(&hc->lock);
+        if (!mtp_dev || mtp_gen != gen) { r = -ENODEV; goto out; }
+    }
+    if (ep->cc != CC_SUCCESS && ep->cc != CC_SHORT) {
+        clear_halt(d, dci, in ? d->mtp_in_addr : d->mtp_out_addr);
+        r = -EIO;
+        goto out;
+    }
+    if (zlp && len && ep->mps && len % (uint32_t)ep->mps == 0) {
+        r = len;
+        zlp = 0;
+        len = 0;
+        out = NULL;
+        goto again;
+    }
+    r = in ? (int64_t)(ep->residual <= len ? len - ep->residual : 0) : (int64_t)len;
+out:
+    kmutex_unlock(&hc->lock);
+    return r;
+}
+
+static int64_t mtp_ctl(int in, uint8_t req, void *buf, uint16_t len)
+{
+    struct xhci *hc = mtp_hc;
+    int64_t r;
+    if (!hc) return -ENODEV;
+    kmutex_lock(&hc->lock);
+    if (!mtp_dev || mtp_hc != hc || mtp_dev->gone) r = -ENODEV;
+    else r = control(mtp_dev, in ? 0xA1 : 0x21, req, 0, mtp_dev->iface, len, buf);
+    kmutex_unlock(&hc->lock);
+    return r < 0 ? r : len;
+}
+
+static int64_t mtp_read(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    int64_t r;
+    (void)ctx;
+    kmutex_lock(&mtp_op);
+    if (off == 0x20000) {
+        uint16_t inf[8];
+        struct xhci *hc = mtp_hc;
+        memset(inf, 0, sizeof(inf));
+        r = len < sizeof(inf) ? -EINVAL : -ENODEV;
+        if (hc && r == -ENODEV) {
+            kmutex_lock(&hc->lock);
+            if (mtp_dev && mtp_hc == hc) {
+                struct usb_dev *d = mtp_dev;
+                inf[0] = d->vid; inf[1] = d->pid; inf[2] = (uint16_t)d->speed;
+                inf[3] = (uint16_t)d->ep[d->mtp_in].mps; inf[4] = (uint16_t)d->ep[d->mtp_out].mps;
+                memcpy(buf, inf, sizeof(inf));
+                r = (int64_t)sizeof(inf);
+            }
+            kmutex_unlock(&hc->lock);
+        }
+    } else if (off == 0x20001) {
+        r = len < 4 ? -EINVAL : mtp_ctl(1, 0x67, buf, 4);
+    } else if (off > 0xFFFF || !len || len > MTP_BUF || (len & 511)) {
+        r = -EINVAL;
+    } else {
+        r = mtp_xfer(1, NULL, (uint32_t)len, off ? off : 60000, 0);
+        if (r > 0) memcpy(buf, pmm_phys_to_virt(mtp_phys), (size_t)r);
+    }
+    kmutex_unlock(&mtp_op);
+    return r;
+}
+
+static int64_t mtp_write(void *ctx, uint64_t off, const void *buf, size_t len)
+{
+    int64_t r;
+    (void)ctx;
+    kmutex_lock(&mtp_op);
+    if (off == 0x100) r = len != 6 ? -EINVAL : mtp_ctl(0, 0x64, (void *)buf, 6);
+    else if (off == 2) { r = mtp_xfer(0, NULL, 0, 2000, 0); if (r >= 0) r = (int64_t)len; }
+    else if (off > 1 || !len || len > MTP_BUF) r = -EINVAL;
+    else { r = mtp_xfer(0, buf, (uint32_t)len, 60000, off == 1); if (r >= 0) r = (int64_t)len; }
+    kmutex_unlock(&mtp_op);
+    return r;
+}
+
+static void mtp_attach(struct usb_dev *d, const char *pl)
+{
+    if (mtp_dev) {
+        kprintf("[usb] port %s: phone %04x:%04x - only one phone is used (mtp0 is taken)\n", pl, d->vid, d->pid);
+        return;
+    }
+    if (!d->mtp_in || !d->mtp_out) {
+        kprintf("[usb] port %s: phone %04x:%04x has missing endpoints\n", pl, d->vid, d->pid);
+        return;
+    }
+    if (!mtp_phys || (!d->hc->ac64 && mtp_phys >= 0x100000000ULL)) {   /* একবারই; পরের ফোনেও এটাই */
+        uint64_t p = dma(d->hc, 48);
+        if (!p) return;
+        mtp_phys = (p + MTP_BUF - 1) & ~(uint64_t)(MTP_BUF - 1);
+    }
+    mtp_gen++;
+    mtp_hc = d->hc;
+    mtp_dev = d;
+    devfs_register("mtp0", mtp_read, mtp_write, NULL);
+    kprintf("[usb] port %s: phone or camera %04x:%04x \"%s\" (MTP, %s) - /dev/mtp0, try `phone`\n", pl, d->vid, d->pid,
+            d->product[0] ? d->product : "?", speed_name(d->speed));
+}
+
+static void mtp_detach(struct usb_dev *d)
+{
+    if (d != mtp_dev) return;
+    mtp_dev = NULL;
+    devfs_unregister("mtp0");
+    sched_wq_wake(&usb_wq);
+    kprintf("[usb] phone \"%s\" removed\n", d->product[0] ? d->product : "?");
+}
+
 /* ================= ধাপ ৩৫গ: Bluetooth স্পিকার — /dev/btaudio =================
  * rozbtd A2DP stream খুললে "on RATE DELAYMS" লেখে; তখন /dev/dsp-এর write (uaudio_write-এর পথ, hda.c বদলায়নি)
  * এখানকার ring-এ আসে (RATE-এ বদলে, ১৬-বিট stereo) আর rozbtd read করে নিজের ঘড়িতে নেয় (খালি হলে read = 0)।
@@ -2762,7 +2925,7 @@ static void detach_dev(struct xhci *hc, struct usb_dev *d);
  *   ০  পুরো configuration দেখে (অডিও — কয়েকটা interface মিলে একটা যন্ত্র)
  *   ১  যেকোনো alt setting (UAS প্রায়ই alt ১-এ)
  *   ২  alt ০, vendor:product বা class
- *   ৩  আর কিছু না মিললে (গেমপ্যাড — report descriptor দেখে attach-এ ঠিক হয়)
+ *   ৩  আর কিছু না মিললে (ফোন; গেমপ্যাড — report descriptor দেখে attach-এ ঠিক হয়)
  * নতুন ড্রাইভার = একটা তালিকা, attach, detach, আর টেবিলে একটা সারি (আর endpoint, enumerate_dev-এ)। */
 #define USB_ANY_ID 0xFFFF
 #define USB_ANY    0xFF
@@ -2799,6 +2962,19 @@ static const struct usb_match mouse_ids[] = { USB_CLASS(3, 1, 2) };
 static const struct usb_match hub_ids[] = { USB_CLASS(9, USB_ANY, USB_ANY) };
 static const struct usb_match bt_ids[] = { USB_CLASS(0xE0, 1, 1) };
 static const struct usb_match joy_ids[] = { USB_CLASS(3, 0, USB_ANY) };
+static const struct usb_match mtp_ids[] = { USB_CLASS(6, 1, 1), USB_CLASS(USB_ANY, 0xFF, 0) };   /* দ্বিতীয়টা mtp_accept দেখে */
+
+/* ধাপ ৪১ভ: PTP/MTP (class 6/1/1), অথবা vendor class (FF/FF/00) যার interface-এর নাম "MTP" — অনেক Android ফোন */
+static int mtp_accept(struct usb_dev *d, const uint8_t *p)
+{
+    uint8_t s[64];
+    char name[32];
+    if (p[5] == 6) return 1;
+    if (p[5] != 0xFF || p[6] != 0xFF || p[0] < 9 || !p[8]) return 0;
+    if (get_desc(d, 3, p[8], 0x0409, s, 2) < 0 || s[0] < 4 || s[0] > 64 || get_desc(d, 3, p[8], 0x0409, s, s[0]) < 0) return 0;
+    utf16_to_ascii(name, sizeof(name), s, s[0]);
+    return !strcmp(name, "MTP");
+}
 
 /* ধাপ ৩৩ড: USB অডিও (মাইক/হেডসেট) আগে */
 static int au_match(struct usb_dev *d, const uint8_t *cfg, int total)
@@ -2961,6 +3137,7 @@ static const struct usb_driver usb_drivers[] = {
     { 3, "mouse",     2, IDS(mouse_ids),  NULL,       NULL,     hid_attach, hid_detach },
     { 5, "hub",       2, IDS(hub_ids),    hub_accept, NULL,     hub_attach, hub_detach },
     { 6, "bluetooth", 2, IDS(bt_ids),     NULL,       NULL,     bt_attach,  bt_detach },
+    { 9, "phone",     3, IDS(mtp_ids),    mtp_accept, NULL,     mtp_attach, mtp_detach },   /* ধাপ ৪১ভ */
     { 8, "gamepad",   3, IDS(joy_ids),    NULL,       NULL,     joy_attach, joy_detach_dev },
 };
 #undef IDS
@@ -3159,6 +3336,12 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
                         if (dci < 0) { kfree(cfg); goto fail; }
                         if ((addr & 0x80) && !d->wl_in) { d->wl_in = dci; d->wl_in_addr = addr; }
                         else if (!(addr & 0x80) && d->wl_nout < 3) { d->wl_out_addr[d->wl_nout] = addr; d->wl_out[d->wl_nout++] = dci; }
+                    } else if (d->kind == 9 && (attr & 3) == 2) {                       /* ধাপ ৪১ভ: ফোন, bulk দুটো */
+                        if ((addr & 0x80) ? d->mtp_in : d->mtp_out) continue;
+                        dci = add_endpoint(d, addr, attr, mps, 0);
+                        if (dci < 0) { kfree(cfg); goto fail; }
+                        if (addr & 0x80) { d->mtp_in = dci; d->mtp_in_addr = addr; }
+                        else { d->mtp_out = dci; d->mtp_out_addr = addr; }
                     } else if (d->kind == 6 && ((attr & 3) == 2 || (attr & 3) == 3)) {   /* ধাপ ৩৫ক */
                         dci = add_endpoint(d, addr, attr, mps, ivl);
                         if (dci < 0) { kfree(cfg); goto fail; }

@@ -1,0 +1,37 @@
+# phone - copy files to and from an Android phone or camera
+  `phone`                        the phone and its free space
+  `phone ls DCIM/Camera`         list a folder (`-R`: with its folders)
+  `phone get DCIM/Camera/a.jpg`  copy a file to this folder
+  `phone get DCIM/Camera ~/`    copy a whole folder into your home
+  `phone put song.mp3 Music/`    copy a file to the phone
+
+== Connect the phone ==
+1. Plug it in with a USB cable that carries data (some only charge).
+2. Unlock the phone. Tap "Allow" when it asks about access to its data,
+   or choose "File transfer" in its USB message.
+3. Type `phone`. If it shows no storage, the phone is still locked or
+   "Allow" was not tapped. `lsusb` shows the phone with type "phone".
+A camera that has a PTP or MTP mode works the same way.
+
+== Paths ==
+A path starts at the phone's own storage. A memory card is the second
+storage: `phone ls 2:/DCIM`. Capital and small letters are treated alike
+when no name matches exactly. Put names with spaces in quotes.
+
+== Copying ==
+- Ctrl+C stops a copy; the half file is removed.
+- `get` skips a file that is already here, so the same command goes on
+  after a break. `phone get -f` copies it again.
+- `put` never replaces a file on the phone. Without a folder the file
+  goes to Download. Whole folders cannot be sent yet.
+- Nothing on the phone can be deleted from here.
+- One program at a time can use the phone.
+
+== If it does not answer ==
+Unlock it, pull the cable out and plug it in again. `dmesg | grep phone`
+shows what the kernel saw.
+
+== For programs ==
+The library is librozmtp (rozmtp.h, link with -lrozmtp). The kernel only
+carries the bytes, through /dev/mtp0. `phone -T` tests the library with
+a phone made in memory. See [[usb]].

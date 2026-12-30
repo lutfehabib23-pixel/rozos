@@ -5,6 +5,7 @@ rozOS xHCI USB controller চালায় (USB 3, 2 আর 1.1 port):
   মাইক্রোফোন, স্পিকার, হেডসেট -> /dev/dsp (ধাপ 33m, 34a; help sound)
   USB hub                     -> তাদের পেছনের ডিভাইস চলে (ধাপ 34a)
   গেমপ্যাড, জয়স্টিক           -> /dev/js0..3, SDL খেলা (0.40.3; help joystick)
+  Android ফোন, ক্যামেরা         -> তাদের ফাইল, [[phone]] দিয়ে
 `lsusb` কী লাগানো আছে তার তালিকা দেয় (port, ID, গতি, ধরন, ডিস্ক, নাম)।
 
 == USB hub (USB hubs, ধাপ 34a) ==
@@ -132,4 +133,4 @@ Bluetooth dongle "bluetooth" হিসেবে দেখায় - [[bluetooth
   তাতে তখনো ফাইল খোলা থাকলে আগের মতোই আবার চালু না হওয়া পর্যন্ত নাম রাখে।
 - ধাপ 38o: যে নাম একটা ডিভাইস শেষে আবর্জনাসহ জানায় সেটা আবর্জনা হারায়
   ("USB Hub 2.0????" -> "USB Hub 2.0")।
-#en-sha 583a945fde1d0b7ece34ebedaa926053194e3414b259e4c40b19378ac2a19b7d
+#en-sha 853f5d57d03ffa1860ceea0667c841cf82f8d4eb08bd757c3696b2f4fd272505

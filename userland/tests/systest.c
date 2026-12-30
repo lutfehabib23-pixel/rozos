@@ -5681,6 +5681,7 @@ static void test_phase40r_memory(void)
 static void test_phase36a(void);
 static void test_journal(void);                         /* ধাপ ৪১ধ */
 static void test_growfs(void);                          /* ধাপ ৪১ফ */
+static void test_phone(void);                           /* ধাপ ৪১ভ */
 static void test_phase37a(void);
 static void test_phase37b(void);
 static void test_phase37d(void);
@@ -6472,6 +6473,7 @@ int main(int argc, char **argv)
     test_phase36a();                             /* ধাপ ৩৬ক */
     test_journal();                              /* ধাপ ৪১ধ */
     test_growfs();                               /* ধাপ ৪১ফ */
+    test_phone();                                /* ধাপ ৪১ভ */
     test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
     test_phase37a();                             /* ধাপ ৩৭ক */
     test_phase37b();                             /* ধাপ ৩৭খ */
@@ -7170,6 +7172,26 @@ static void test_journal(void)
     check(r >= 0 && e2, "journal: state of / is known, a second add (or a remove without one) is refused");
     errno = 0;
     check(rozos_diskctl(ROZOS_DISK_MKEXT2, dev, "x", ROZOS_MKEXT2_JOURNAL) == -1, "journal: formatting the running / is refused");
+}
+
+/* ধাপ ৪১ভ: ফোন (MTP) — লাইব্রেরি নকল ফোন দিয়ে; আসল ফোন লাগানো থাকলে শুধু /dev/mtp0-র ভুল ব্যবহার ফেরানো */
+static void test_phone(void)
+{
+    static char out[4096];
+    char *t[] = { "/bin/phone", "-T", NULL }, *i[] = { "/bin/phone", "info", NULL };
+    int st = -1, fd;
+    check(access("/bin/phone", X_OK) == 0 && access("/usr/share/help/phone.txt", R_OK) == 0, "phone: command and help page are installed");
+    run_capture(t, out, sizeof(out), &st);
+    check(st == 0 && strstr(out, " 0 failed"), "phone: the MTP library works with a test phone (lists, copies, stops, damaged answers)");
+    fd = open("/dev/mtp0", O_RDWR);
+    if (fd < 0) {
+        st = 0;
+        run_capture(i, out, sizeof(out), &st);
+        check(st != 0, "phone: without a phone it says so and fails");
+    } else {
+        check(pwrite(fd, out, 3, 0x100) == -1 && errno == EINVAL && pread(fd, out, 100, 50) == -1 && errno == EINVAL, "phone: /dev/mtp0 refuses wrong requests");
+        close(fd);
+    }
 }
 
 /* ডিস্কে কিছু বদলায় না: ভুল নাম আর ext2 নয় এমন ডিস্ক */

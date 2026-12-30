@@ -1755,6 +1755,7 @@ static const char *usb_what(const struct usb *u, const char **source)
     if (!strcmp(u->kind, "hub")) return "USB hub";
     if (!strcmp(u->kind, "bluetooth")) return "Bluetooth adapter";
     if (!strcmp(u->kind, "wifi")) return "Wi-Fi adapter";
+    if (!strcmp(u->kind, "phone")) return has(u->name, "camera") || has(u->name, "dji") ? "Camera" : "Phone (files with MTP)";
     snprintf(s, sizeof(s), "%s %s", u->name, u->dname);
     *source = "From the device's name";
     if (!strcmp(u->kind, "audio")) {
