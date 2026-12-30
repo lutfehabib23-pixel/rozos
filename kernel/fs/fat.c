@@ -594,7 +594,9 @@ static int update_entry(struct fat_vnode *fv)
     struct fat_fs *fs = fv->fs;
     uint8_t e[32];
     uint16_t d, t;
-    if (fv->is_root) return 0;
+    /* ধাপ ৪২জ: মোছা বা অন্য ফাইলে বদলে যাওয়া, কিন্তু এখনো খোলা — key-এর এন্ট্রিটা আর এর নয় (নতুন ফাইলের
+     * হতে পারে)। সেখানে লিখলে নতুন ফাইলের cluster আর আকার হারাত। cluster ফেরত শেষ close-এ (fat_release) */
+    if (fv->is_root || !fv->vn.nlink) return 0;
     if (block_read_bytes(fs->dev, fv->key, e, 32) < 0) return -EIO;
     wr16(e + 26, (uint16_t)fv->first);
     if (fs->type == 32) wr16(e + 20, (uint16_t)(fv->first >> 16));
@@ -617,7 +619,7 @@ static int fat_settimes(struct vnode *vn, int64_t at, int64_t mt)
     if (block_is_read_only(fs->dev)) return -EROFS;
     if (at != VFS_TIME_OMIT) vn->atime = (uint64_t)at;
     if (mt != VFS_TIME_OMIT) vn->mtime = (uint64_t)mt;
-    if (fv->is_root) return 0;
+    if (fv->is_root || !fv->vn.nlink) return 0;         /* ধাপ ৪২জ: update_entry-র মতো */
     if (block_read_bytes(fs->dev, fv->key, e, 32) < 0) return -EIO;
     if (mt != VFS_TIME_OMIT) {
         unix_to_fat(mt, &d, &t);
