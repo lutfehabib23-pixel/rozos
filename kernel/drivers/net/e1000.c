@@ -13,6 +13,8 @@
 #include <stddef.h>
 #include <rozos/net.h>
 #include <rozos/pci.h>
+#include <rozos/driver.h>
+#include <rozos/errno.h>
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
 #include <rozos/heap.h>
@@ -99,12 +101,12 @@ struct e1000 {
     unsigned tx_next;
 };
 
-static const uint16_t supported_ids[] = {
-    0x100E,   /* 82540EM (QEMU "e1000") */
-    0x100F,   /* 82545EM */
-    0x10D3,   /* 82574L  (QEMU "e1000e", q35-এর ডিফল্ট) */
-    0x153A,   /* I217-LM */
-    0x10EA,   /* 82577LM */
+static const struct pci_match e1000_ids[] = {
+    PCI_MATCH_ID(0x8086, 0x100E),   /* 82540EM (QEMU "e1000") */
+    PCI_MATCH_ID(0x8086, 0x100F),   /* 82545EM */
+    PCI_MATCH_ID(0x8086, 0x10D3),   /* 82574L  (QEMU "e1000e", q35-এর ডিফল্ট) */
+    PCI_MATCH_ID(0x8086, 0x153A),   /* I217-LM */
+    PCI_MATCH_ID(0x8086, 0x10EA),   /* 82577LM */
 };
 
 static inline uint32_t rd(struct e1000 *e, uint32_t reg)
@@ -303,46 +305,45 @@ static void e1000_irq_ack(struct net_device *dev)
     (void)rd(e, REG_ICR);                 /* পড়লেই মোছে — পরের ঘটনায় নতুন MSI */
 }
 
+/* ধাপ ৪১ব: probe table থেকে, প্রতিটা কার্ডে একবার */
+static int e1000_probe(struct pci_device *pd)
+{
+    struct e1000 *e;
+    int r;
+    if (!pd->bar[0] || pd->bar_is_io[0]) {
+        return -ENODEV;
+    }
+    pci_enable_device(pd);
+    e = (struct e1000 *)kzalloc(sizeof(*e));
+    if (!e) {
+        return -ENOMEM;
+    }
+    e->regs = (volatile uint8_t *)vmm_map_mmio(pd->bar[0], 0x20000);
+    if (!e->regs || !setup_card(e)) {
+        kprintf("[WARN] e1000 %04x: setup failed\n", pd->device_id);
+        kfree(e);
+        return -EIO;
+    }
+    e->dev.driver = pd->device_id == 0x10D3 ? "e1000e (82574L)" : "e1000";
+    e->dev.transmit = e1000_transmit;
+    e->dev.poll = e1000_poll;
+    e->dev.link_status = e1000_link;
+    e->dev.diag = e1000_diag;             /* ধাপ ৩৭প */
+    e->dev.priv = e;
+    e->dev.pci = pd;                      /* ধাপ ২০ঙ */
+    e->dev.irq_enable = e1000_irq_enable;
+    e->dev.irq_ack = e1000_irq_ack;
+    e->dev.link_up = e1000_link(&e->dev);
+    r = net_register_device(&e->dev);
+    return r == 0 ? 0 : -EIO;
+}
+
+static struct pci_driver e1000_driver = {
+    .name = "e1000", .ids = e1000_ids, .nids = sizeof(e1000_ids) / sizeof(e1000_ids[0]), .probe = e1000_probe
+};
+
 int e1000_init(void)
 {
-    size_t i, n;
-    int found = 0;
-
-    for (i = 0; i < sizeof(supported_ids) / sizeof(supported_ids[0]); i++) {
-        for (n = 0; ; n++) {
-            struct pci_device *pd = pci_find_id(0x8086, supported_ids[i], n);
-            struct e1000 *e;
-            if (!pd) {
-                break;
-            }
-            if (!pd->bar[0] || pd->bar_is_io[0]) {
-                continue;
-            }
-            pci_enable_device(pd);
-            e = (struct e1000 *)kzalloc(sizeof(*e));
-            if (!e) {
-                return found;
-            }
-            e->regs = (volatile uint8_t *)vmm_map_mmio(pd->bar[0], 0x20000);
-            if (!e->regs || !setup_card(e)) {
-                kprintf("[WARN] e1000 %04x: setup failed\n", supported_ids[i]);
-                kfree(e);
-                continue;
-            }
-            e->dev.driver = supported_ids[i] == 0x10D3 ? "e1000e (82574L)" : "e1000";
-            e->dev.transmit = e1000_transmit;
-            e->dev.poll = e1000_poll;
-            e->dev.link_status = e1000_link;
-            e->dev.diag = e1000_diag;             /* ধাপ ৩৭প */
-            e->dev.priv = e;
-            e->dev.pci = pd;                      /* ধাপ ২০ঙ */
-            e->dev.irq_enable = e1000_irq_enable;
-            e->dev.irq_ack = e1000_irq_ack;
-            e->dev.link_up = e1000_link(&e->dev);
-            if (net_register_device(&e->dev) == 0) {
-                found++;
-            }
-        }
-    }
-    return found;
+    int n = pci_driver_register(&e1000_driver);
+    return n < 0 ? 0 : n;
 }

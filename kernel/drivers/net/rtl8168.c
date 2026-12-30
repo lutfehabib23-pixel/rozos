@@ -26,6 +26,8 @@
 #include <stdarg.h>
 #include <rozos/net.h>
 #include <rozos/pci.h>
+#include <rozos/driver.h>
+#include <rozos/errno.h>
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
 #include <rozos/heap.h>
@@ -1154,93 +1156,92 @@ static void rtl_irq_ack(struct net_device *dev)
     im_write(t, RTL_IRQS);
 }
 
-int rtl8168_init(void)
+/* ধাপ ৪১ব: probe table থেকে, প্রতিটা কার্ডে একবার */
+static int rtl_probe(struct pci_device *pd)
 {
-    static const uint16_t ids[] = { 0x8168, 0x8125, 0x3000 };   /* ধাপ ৩৯গ: RTL8125, Killer E3000 (=8125) */
-    size_t k, n;
-    int found = 0;
+    struct rtl *t;
+    uint64_t mmio = 0;
+    int b;
 
-    for (k = 0; k < sizeof(ids) / sizeof(ids[0]); k++) {
-        for (n = 0; ; n++) {
-            struct pci_device *pd = pci_find_id(0x10EC, ids[k], n);
-            struct rtl *t;
-            uint64_t mmio = 0;
-            int b;
-
-            if (!pd) {
-                break;
-            }
-            /* প্রথম memory BAR (সাধারণত BAR2, ৬৪-বিট); BAR0 I/O */
-            for (b = 0; b < 6; b++) {
-                if (pd->bar[b] && !pd->bar_is_io[b]) {
-                    mmio = pd->bar[b];
-                    break;
-                }
-            }
-            t = (struct rtl *)kzalloc(sizeof(*t));
-            if (!t) {
-                return found;
-            }
-            t->pci = pd;
-            t->chip = "RTL8168";
-            t->is8125 = ids[k] != 0x8168;     /* ধাপ ৩৯গ */
-            if (t->is8125) t->chip = "RTL8125";
-            tlog(t, "found 10ec:%04x rev %02x at %02x:%02x.%u, MMIO BAR%d %llx", ids[k],
-                 pd->revision, pd->bus, pd->slot, pd->func, b, (unsigned long long)mmio);
-            if (!mmio) {
-                tlog(t, "no memory BAR - skipped");
-                kfree(t);
-                continue;
-            }
-            pci_set_power_d0(pd);
-            pci_disable_aspm(pd);
-            {
-                /* ধাপ ২২গ: PCIe Device Control-এ No Snoop বন্ধ (চিপের DMA লেখা যেন CPU-র
-                 * cache-এর সাথে মেলে); Linux কিছু 8168-এ একই কাজ করে */
-                uint8_t pe = pci_find_cap(pd, 0x10);
-                if (pe) {
-                    uint16_t dc = pci_read16(pd, (uint8_t)(pe + 8));
-                    /* ধাপ ২৪ক: Relaxed Ordering (বিট ৪)-ও বন্ধ — চালু থাকলে descriptor-এর OWN
-                     * মোছা বাফারের ডেটার আগে পৌঁছাতে পারে, তখন আমরা শূন্য-ভরা ফ্রেম পড়ি
-                     * (আসল পিসিতে DHCP OFFER এভাবেই হারাচ্ছিল) */
-                    tlog(t, "PCIe DevCtl %04x%s%s", dc, (dc & 0x0800) ? " -> No Snoop off" : "",
-                         (dc & 0x0010) ? " -> Relaxed Ordering off" : "");
-                    if (dc & 0x0810) {
-                        pci_write16(pd, (uint8_t)(pe + 8), (uint16_t)(dc & ~0x0810u));
-                    }
-                }
-            }
-            pci_enable_device(pd);
-            t->regs = (volatile uint8_t *)vmm_map_mmio(mmio, t->is8125 ? MMIO_8125 : 0x1000);   /* ৩৯গ: 8125 = ৬৪ KiB */
-            if (!t->regs || !setup_rings(t) || !setup_chip(t)) {
-                kprintf("[WARN] rtl8168: setup failed (see messages above)\n");
-                /* DMA মেমোরি ফেরত নয় — চিপ হয়তো এখনো ঠিকানাগুলো জানে */
-                kfree(t);
-                continue;
-            }
-            t->dev.driver = "rtl8168";
-            if (!strcmp(t->chip, "RTL8168H/8111H")) {
-                t->dev.driver = "rtl8168 (8168H)";
-            }
-            if (t->is8125) {                  /* ধাপ ৩৯গ */
-                t->dev.driver = !strcmp(t->chip, "RTL8125A") ? "rtl8168 (8125A, 2.5G)" :
-                                !strcmp(t->chip, "RTL8125B") ? "rtl8168 (8125B, 2.5G)" :
-                                !strcmp(t->chip, "RTL8125BP") ? "rtl8168 (8125BP, 2.5G)" :
-                                !strcmp(t->chip, "RTL8125D") ? "rtl8168 (8125D, 2.5G)" : "rtl8168 (8125, 2.5G)";
-            }
-            t->dev.transmit = rtl_transmit;
-            t->dev.poll = rtl_poll;
-            t->dev.link_status = rtl_link;
-            t->dev.diag = rtl_diag;
-            t->dev.priv = t;
-            t->dev.pci = pd;                      /* ধাপ ২০ঙ: MSI */
-            t->dev.irq_enable = rtl_irq_enable;
-            t->dev.irq_ack = rtl_irq_ack;
-            t->dev.link_up = (phystatus(t) & PHY_LINK) != 0;
-            if (net_register_device(&t->dev) == 0) {
-                found++;
+    /* প্রথম memory BAR (সাধারণত BAR2, ৬৪-বিট); BAR0 I/O */
+    for (b = 0; b < 6; b++) {
+        if (pd->bar[b] && !pd->bar_is_io[b]) {
+            mmio = pd->bar[b];
+            break;
+        }
+    }
+    t = (struct rtl *)kzalloc(sizeof(*t));
+    if (!t) {
+        return -ENOMEM;
+    }
+    t->pci = pd;
+    t->chip = "RTL8168";
+    t->is8125 = pd->device_id != 0x8168;     /* ধাপ ৩৯গ */
+    if (t->is8125) t->chip = "RTL8125";
+    tlog(t, "found 10ec:%04x rev %02x at %02x:%02x.%u, MMIO BAR%d %llx", pd->device_id,
+         pd->revision, pd->bus, pd->slot, pd->func, b, (unsigned long long)mmio);
+    if (!mmio) {
+        tlog(t, "no memory BAR - skipped");
+        kfree(t);
+        return -ENODEV;
+    }
+    pci_set_power_d0(pd);
+    pci_disable_aspm(pd);
+    {
+        /* ধাপ ২২গ: PCIe Device Control-এ No Snoop বন্ধ (চিপের DMA লেখা যেন CPU-র
+         * cache-এর সাথে মেলে); Linux কিছু 8168-এ একই কাজ করে */
+        uint8_t pe = pci_find_cap(pd, 0x10);
+        if (pe) {
+            uint16_t dc = pci_read16(pd, (uint8_t)(pe + 8));
+            /* ধাপ ২৪ক: Relaxed Ordering (বিট ৪)-ও বন্ধ — চালু থাকলে descriptor-এর OWN
+             * মোছা বাফারের ডেটার আগে পৌঁছাতে পারে, তখন আমরা শূন্য-ভরা ফ্রেম পড়ি
+             * (আসল পিসিতে DHCP OFFER এভাবেই হারাচ্ছিল) */
+            tlog(t, "PCIe DevCtl %04x%s%s", dc, (dc & 0x0800) ? " -> No Snoop off" : "",
+                 (dc & 0x0010) ? " -> Relaxed Ordering off" : "");
+            if (dc & 0x0810) {
+                pci_write16(pd, (uint8_t)(pe + 8), (uint16_t)(dc & ~0x0810u));
             }
         }
     }
-    return found;
+    pci_enable_device(pd);
+    t->regs = (volatile uint8_t *)vmm_map_mmio(mmio, t->is8125 ? MMIO_8125 : 0x1000);   /* ৩৯গ: 8125 = ৬৪ KiB */
+    if (!t->regs || !setup_rings(t) || !setup_chip(t)) {
+        kprintf("[WARN] rtl8168: setup failed (see messages above)\n");
+        /* DMA মেমোরি ফেরত নয় — চিপ হয়তো এখনো ঠিকানাগুলো জানে */
+        kfree(t);
+        return -EIO;
+    }
+    t->dev.driver = "rtl8168";
+    if (!strcmp(t->chip, "RTL8168H/8111H")) {
+        t->dev.driver = "rtl8168 (8168H)";
+    }
+    if (t->is8125) {                  /* ধাপ ৩৯গ */
+        t->dev.driver = !strcmp(t->chip, "RTL8125A") ? "rtl8168 (8125A, 2.5G)" :
+                        !strcmp(t->chip, "RTL8125B") ? "rtl8168 (8125B, 2.5G)" :
+                        !strcmp(t->chip, "RTL8125BP") ? "rtl8168 (8125BP, 2.5G)" :
+                        !strcmp(t->chip, "RTL8125D") ? "rtl8168 (8125D, 2.5G)" : "rtl8168 (8125, 2.5G)";
+    }
+    t->dev.transmit = rtl_transmit;
+    t->dev.poll = rtl_poll;
+    t->dev.link_status = rtl_link;
+    t->dev.diag = rtl_diag;
+    t->dev.priv = t;
+    t->dev.pci = pd;                      /* ধাপ ২০ঙ: MSI */
+    t->dev.irq_enable = rtl_irq_enable;
+    t->dev.irq_ack = rtl_irq_ack;
+    t->dev.link_up = (phystatus(t) & PHY_LINK) != 0;
+    return net_register_device(&t->dev) == 0 ? 0 : -EIO;
+}
+
+static const struct pci_match rtl_ids[] = {       /* ধাপ ৩৯গ: RTL8125, Killer E3000 (=8125) */
+    PCI_MATCH_ID(0x10EC, 0x8168), PCI_MATCH_ID(0x10EC, 0x8125), PCI_MATCH_ID(0x10EC, 0x3000),
+};
+static struct pci_driver rtl_driver = {
+    .name = "rtl8168", .ids = rtl_ids, .nids = sizeof(rtl_ids) / sizeof(rtl_ids[0]), .probe = rtl_probe
+};
+
+int rtl8168_init(void)
+{
+    int n = pci_driver_register(&rtl_driver);
+    return n < 0 ? 0 : n;
 }

@@ -929,7 +929,7 @@ tcc-check:
 .SECONDARY: $(FT_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
 
 # sysroot + /bin-এর প্রোগ্রাম + rozlibc (/usr/include, /usr/lib — ধাপ ৮-এর TCC-র জন্য)
-$(BUILD)/modules/%.ko: modules/%.c kernel/include/rozos/module.h
+$(BUILD)/modules/%.ko: modules/%.c kernel/include/rozos/module.h kernel/include/rozos/driver.h kernel/include/rozos/pci.h
 	@mkdir -p $(dir $@)
 	@echo "  MOD     $@"
 	@$(CC) $(filter-out -ffunction-sections -fdata-sections -MMD -MP -g,$(KERNEL_CFLAGS)) -c $< -o $@

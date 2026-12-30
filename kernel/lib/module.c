@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/module.h>
+#include <rozos/driver.h>                        /* ধাপ ৪১ব: pci_driver_forget */
 #include <rozos/heap.h>
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
@@ -305,6 +306,7 @@ int module_load(const void *image, size_t len, const char *name, char *err, size
     if (rc < 0) {
         m->used = 0;
         fail(err, errlen, "rozmod_init() refused", NULL);
+        pci_driver_forget(va, pages * 4096);     /* ধাপ ৪১ব */
         free_area(va, pages);
         goto out;
     }
@@ -328,6 +330,7 @@ int module_unload(const char *name)
     for (i = 0; i < MOD_MAX; i++) {
         if (mods[i].used && !strcmp(mods[i].name, name)) {
             if (mods[i].exit) mods[i].exit();
+            pci_driver_forget(mods[i].va, mods[i].pages * 4096);   /* ধাপ ৪১ব: ভুলে যাওয়া ড্রাইভার */
             free_area(mods[i].va, mods[i].pages);
             mods[i].used = 0;
             kprintf("[module] %s removed\n", name);

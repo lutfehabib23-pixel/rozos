@@ -553,6 +553,7 @@ static void raw_free(struct raw *r)
 struct pci {
     unsigned bus, slot, func, ven, dev, cls, sub, prog;
     unsigned sv, sd;          /* subsystem: who made the card or board (0 = not given) */
+    char drv[32];             /* rozOS driver; "-" = none, "" = the kernel did not say */
     char vname[96], dname[160];
     char svname[96], subname[160];
 };
@@ -576,6 +577,7 @@ struct bus {
 /* "  00:02.0  1b36:0010  010802  NVMe controller" */
 static int parse_pci_line(const char *s, struct pci *p)
 {
+    const char *line = s, *d;
     unsigned c;
     memset(p, 0, sizeof(*p));
     while (*s == ' ' || *s == '\t') s++;
@@ -596,6 +598,11 @@ static int parse_pci_line(const char *s, struct pci *p)
     if (s && hex_n(s + 5, 4, &p->sv) && s[9] == ':' && hex_n(s + 10, 4, &p->sd) && s[14] == ']') {
         if (p->sv == 0 || p->sv == 0xFFFF) p->sv = p->sd = 0;
     } else p->sv = p->sd = 0;
+    /* rozOS 0.41.21 adds the driver: "  [driver ahci]", "  [driver nvme: failed]" or "  [no driver]" */
+    if ((d = strstr(line, "[driver ")) != NULL) {
+        size_t k = strcspn(d + 8, "]");
+        if (d[8 + k] == ']' && k < sizeof(p->drv)) snprintf(p->drv, sizeof(p->drv), "%.*s", (int)k, d + 8);
+    } else if (strstr(line, "[no driver]")) strcpy(p->drv, "-");
     return 1;
 }
 
@@ -688,6 +695,11 @@ static void add_pci_ids(struct device *d, const struct pci *p)
     add_val(d, "Hardware ID", t, SRC_ID);
     snprintf(t, sizeof(t), "Bus %02x, device %02x, function %x", p->bus, p->slot, p->func);
     add_val(d, "PCI position", t, SRC_ID);
+    if (!strcmp(p->drv, "-")) add_val(d, "rozOS driver", p->cls == 0x03 ? "None (the picture comes through the start-up framebuffer)" : "None", "rozOS PCI driver table");
+    else if (strstr(p->drv, ": failed")) {
+        snprintf(t, sizeof(t), "%.*s, but the device did not start", (int)strcspn(p->drv, ":"), p->drv);
+        add_val(d, "rozOS driver", t, "rozOS PCI driver table");
+    } else if (p->drv[0]) add_val(d, "rozOS driver", p->drv, "rozOS PCI driver table");
 }
 
 static void add_pci_names(struct device *d, const struct pci *p)
@@ -2533,6 +2545,10 @@ static int self_test(void)
 
     /* single lines */
     check(parse_pci_line("  00:1f.3  8086:2930  0c0500  SMBus controller", &p) && p.slot == 0x1f && p.func == 3 && p.cls == 0x0c && p.sub == 5, "PCI line");
+    check(!p.drv[0], "PCI line of an older kernel: no driver word");
+    check(parse_pci_line("  00:1f.2  8086:2922  010601  SATA controller  [sub 1af4:1100]  [driver ahci]", &p) && p.sv == 0x1af4 && !strcmp(p.drv, "ahci"), "PCI line with a driver");
+    check(parse_pci_line("  01:00.0  1b36:0010  010802  NVMe controller  [driver nvme: failed]", &p) && !strcmp(p.drv, "nvme: failed"), "PCI line, driver failed");
+    check(parse_pci_line("  00:1f.3  8086:2930  0c0500  SMBus controller  [no driver]", &p) && !strcmp(p.drv, "-"), "PCI line without a driver");
     check(!parse_pci_line("  10 device(s)", &p), "PCI total line");
     check(!parse_pci_line("", &p) && !parse_pci_line("  zz:00.0  8086:2930  0c0500  x", &p) && !parse_pci_line("  00:1f.3  8086:29", &p), "bad PCI lines");
     check(parse_usb_line("0 8 0627:0001 12 Mb/s mouse - [8.1] QEMU USB Mouse", &u) && !strcmp(u.speed, "12 Mb/s") && !strcmp(u.kind, "mouse") &&

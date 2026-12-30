@@ -22,7 +22,10 @@ devfs_register / devfs_unregister, pci_*, block_*, irq_register, timer_* ...)।
 না
 থাকলে "unknown kernel symbol" দেয় - kernel/lib/ksyms.c-তে যোগ করে কার্নেল আবার build
 করুন ([[kernel-build]])।
+PCI কার্ডের driver একটা ID-র তালিকা আর একটা probe function দেয়
+pci_driver_register-কে (rozos/driver.h); মেলা প্রতিটা কার্ডের জন্য কার্নেল সেটা
+ডাকে। উদাহরণ: `/usr/src/modules/pcidemo.c`।
 module কার্নেলের ভেতরে চলে: এতে একটা bug পুরো সিস্টেম থামাতে পারে।
 PC-তে modules/*.c gcc দিয়ে /lib/modules-এ build হয় (make)।
 [[syscalls]] দেখুন (175 init_module, 176 delete_module)।
-#en-sha 76425aa0cbedf55b385a37325f38f0a9885b41abe2ffbd7c7f68f58d071c3039
+#en-sha b5c0b1a88534df84988d9adeffa4c48ed5bd944106c3e0523c2a54260a226fa0

@@ -37,7 +37,9 @@ monitors, makers of Bluetooth devices, which USB socket is which.
                 ports on the case. Serial numbers in it are never shown.
   /dev/edid     the monitor: maker, model, size, native mode, input, year
   lspci         "[sub vvvv:dddd]" at the end of a line = who made the card
-                (graphics card brand) or the computer
+                (graphics card brand) or the computer; "[driver ahci]" = the
+                rozOS driver that runs it, "[no driver]" = rozOS cannot use it
+                yet (shown here as "rozOS driver")
   disks         SATA drives say SSD or hard disk (rpm); NVMe is always SSD;
                 USB boxes do not pass it on
   kmon usbports every USB root port: USB 2 or 3, in use or free, built in

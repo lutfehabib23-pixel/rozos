@@ -5,7 +5,8 @@
  *     আর তার partition; প্রথম ext2/FAT নিজে থেকেই /mnt/usb-তে mount (দ্বিতীয়টা /mnt/usb2 ...)
  *   - HID boot keyboard / mouse → PS/2-এর মতোই কনসোল, ডেস্কটপ, /dev/kbd, /dev/mouse
  * একটা কার্নেল থ্রেড ("usbd") ২০ ms পরপর ঘটনা দেখে: কিবোর্ড/মাউসের রিপোর্ট, আর লাগানো/
- * খোলা (hot-plug)। ইন্টারাপ্ট ছাড়া (polling); hub এখনো নয় (root port-এ সরাসরি লাগাতে হবে)।
+ * খোলা (hot-plug)। USB 2 hub-ও চলে, hub-এর পেছনে hub-ও (ধাপ ৩৪ক); USB 3 hub-এর
+ * SuperSpeed দিকটা এখনো নয়।
  * পেন ড্রাইভ খোলার আগে: umount /mnt/usb। */
 #ifndef ROZOS_USB_H
 #define ROZOS_USB_H

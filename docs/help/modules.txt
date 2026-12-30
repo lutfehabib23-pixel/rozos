@@ -21,6 +21,9 @@ Only exported kernel functions can be used (lsmod -k: kprintf, kmalloc,
 devfs_register / devfs_unregister, pci_*, block_*, irq_register,
 timer_* ...). A missing one gives "unknown kernel symbol" - add it to
 kernel/lib/ksyms.c and rebuild the kernel ([[kernel-build]]).
+A driver for a PCI card gives a list of IDs and a probe function to
+pci_driver_register (rozos/driver.h); the kernel then calls it for each
+card that matches. Example: `/usr/src/modules/pcidemo.c`.
 A module runs inside the kernel: a bug in it can stop the whole system.
 On the PC, modules/*.c are built with gcc into /lib/modules (make).
 See [[syscalls]] (175 init_module, 176 delete_module).

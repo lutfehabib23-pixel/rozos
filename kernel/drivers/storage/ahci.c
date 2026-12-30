@@ -11,6 +11,7 @@
 #include <rozos/ahci.h>
 #include <rozos/block.h>
 #include <rozos/pci.h>
+#include <rozos/driver.h>
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
 #include <rozos/heap.h>
@@ -576,26 +577,30 @@ static int ctrl_init(struct pci_device *d, struct ahci_ctrl *c, int first)
     return disks;
 }
 
+/* ধাপ ৪১ব: probe table থেকে, প্রতিটা controller-এ একবার */
+static int ahci_probe(struct pci_device *d)
+{
+    struct ahci_ctrl *c;
+    int k;
+    if (nctrl >= AHCI_MAX_CTRL || !d->bar[5]) return -ENODEV;
+    c = &ctrls[nctrl];
+    nctrl++;                                      /* ISR দেখার আগেই (c->irq তখনো ০) */
+    k = ctrl_init(d, c, nctrl == 1);
+    info.disks += k;
+    if (nctrl > 1) {
+        kprintf("[ahci] controller %d: %d disk(s)\n", nctrl, k);
+    }
+    return 0;
+}
+
+static const struct pci_match ahci_ids[] = { PCI_MATCH_CLASS(0x01, 0x06, 0x01) };
+static struct pci_driver ahci_driver = { .name = "ahci", .ids = ahci_ids, .nids = 1, .probe = ahci_probe };
+
 int ahci_init(void)
 {
-    struct pci_device *d;
-    size_t n;
-
     memset(&info, 0, sizeof(info));
     /* ধাপ ৪১জ: সব SATA controller (আগে শুধু প্রথমটা — দ্বিতীয়টার ডিস্ক দেখা যেত না) */
-    for (n = 0; nctrl < AHCI_MAX_CTRL && (d = pci_find_class(0x01, 0x06, 0x01, n)) != NULL; n++) {
-        struct ahci_ctrl *c = &ctrls[nctrl];
-        int k;
-        if (!d->bar[5]) {
-            continue;
-        }
-        nctrl++;                                  /* ISR দেখার আগেই (c->irq তখনো ০) */
-        k = ctrl_init(d, c, nctrl == 1);
-        info.disks += k;
-        if (nctrl > 1) {
-            kprintf("[ahci] controller %d: %d disk(s)\n", nctrl, k);
-        }
-    }
+    pci_driver_register(&ahci_driver);
     return info.disks;
 }
 

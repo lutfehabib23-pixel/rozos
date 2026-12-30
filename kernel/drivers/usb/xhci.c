@@ -12,12 +12,14 @@
  * SET_CONFIGURATION → Configure Endpoint (bulk/interrupt) → ধরন অনুযায়ী:
  *   mass storage (class 8, SCSI, Bulk-Only): CBW → data → CSW; INQUIRY, READ CAPACITY,
  *     READ(10)/WRITE(10) → ব্লক ডিভাইস "sd?" (removable), partition, /mnt/usb-তে mount
- *   HID boot keyboard/mouse (class 3): interrupt IN রিপোর্ট → PS/2 scancode / মাউস-ঘটনা */
+ *   HID boot keyboard/mouse (class 3): interrupt IN রিপোর্ট → PS/2 scancode / মাউস-ঘটনা
+ * কোন যন্ত্র কোন ড্রাইভার পায়: usb_drivers টেবিল (ধাপ ৪১ব)। hub-ও চলে (ধাপ ৩৪ক) */
 
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/usb.h>
 #include <rozos/pci.h>
+#include <rozos/driver.h>                        /* ধাপ ৪১ব */
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
 #include <rozos/heap.h>
@@ -116,8 +118,11 @@ struct au_stream {
     uint64_t frames, pkts, nshort, missed, err, starts, last_ev;
 };
 
+struct usb_driver;                       /* ধাপ ৪১ব: নিচে, usb_drivers টেবিল */
+
 struct usb_dev {
     struct xhci *hc;
+    const struct usb_driver *drv;        /* NULL = ড্রাইভার নেই */
     int used, gone, slot, port, speed;
     uint8_t *out_ctx, *in_ctx, *ctl;
     uint64_t out_phys, in_phys, ctl_phys;
@@ -1523,19 +1528,6 @@ static spinlock_t wl_lock = SPINLOCK_INIT;
 static volatile uint64_t wl_wq;
 static uint64_t wl_st_rx, wl_st_rxb, wl_st_tx, wl_st_txb, wl_st_reg, wl_st_drop, wl_st_err;
 
-static int wl_known(uint16_t vid, uint16_t pid)
-{
-    static const uint16_t ids[][2] = {                     /* RTL8188EU/EUS/ETV (FreeBSD rtwn_usb, Linux rtl8xxxu) */
-        { 0x0BDA, 0x8179 }, { 0x0BDA, 0x0179 }, { 0x0BDA, 0x0169 }, { 0x056E, 0x4008 }, { 0x07B8, 0x8179 },
-        { 0x0DF6, 0x0076 }, { 0x2001, 0x3310 }, { 0x2001, 0x3311 }, { 0x2001, 0x330F }, { 0x2001, 0x3315 },
-        { 0x2001, 0x3316 }, { 0x2357, 0x010C }, { 0x2357, 0x0111 }, { 0x7392, 0xA811 }, { 0x7392, 0xB811 },
-        { 0x0B05, 0x18F0 }, { 0x0B05, 0x18F1 }, { 0x13B1, 0x0045 }, { 0x2C4E, 0x0102 },
-    };
-    unsigned i;
-    for (i = 0; i < sizeof ids / sizeof ids[0]; i++) if (ids[i][0] == vid && ids[i][1] == pid) return 1;
-    return 0;
-}
-
 static uint32_t wl_used(void) { return (wl_rh - wl_rt) % WL_RING; }
 
 static void wl_push(const uint8_t *p, uint32_t n)
@@ -2762,6 +2754,257 @@ static void port_label(const struct usb_dev *d, char *out, size_t n)
 }
 
 static int hub_setup(struct usb_dev *d);
+static void detach_dev(struct xhci *hc, struct usb_dev *d);
+
+/* ================= ধাপ ৪১ব: USB ড্রাইভারের টেবিল =================
+ * কোন যন্ত্র কোন ড্রাইভার পায় — সব এক জায়গায়, আর কে আগে সেটাও। match_pass ০ থেকে ৩ পর্যন্ত, প্রতি দফায়
+ * configuration-এর interface-গুলো ক্রমে, প্রতি interface-এ টেবিলের ক্রমে; প্রথম মিলটাই থাকে:
+ *   ০  পুরো configuration দেখে (অডিও — কয়েকটা interface মিলে একটা যন্ত্র)
+ *   ১  যেকোনো alt setting (UAS প্রায়ই alt ১-এ)
+ *   ২  alt ০, vendor:product বা class
+ *   ৩  আর কিছু না মিললে (গেমপ্যাড — report descriptor দেখে attach-এ ঠিক হয়)
+ * নতুন ড্রাইভার = একটা তালিকা, attach, detach, আর টেবিলে একটা সারি (আর endpoint, enumerate_dev-এ)। */
+#define USB_ANY_ID 0xFFFF
+#define USB_ANY    0xFF
+struct usb_match {
+    uint16_t vid, pid;
+    uint8_t cls, sub, proto;
+};
+#define USB_ID(v, p)       { (v), (p), USB_ANY, USB_ANY, USB_ANY }
+#define USB_CLASS(c, s, p) { USB_ANY_ID, USB_ANY_ID, (c), (s), (p) }
+
+struct usb_driver {
+    int kind;                                    /* usb_dev.kind */
+    const char *name;                            /* lsusb-এর Type */
+    int match_pass;
+    const struct usb_match *ids;
+    int nids;
+    int (*accept)(struct usb_dev *d, const uint8_t *intf);              /* বাড়তি শর্ত (NULL = নেই) */
+    int (*parse)(struct usb_dev *d, const uint8_t *cfg, int total);     /* শুধু দফা ০ */
+    void (*attach)(struct usb_dev *d, const char *pl);
+    void (*detach)(struct usb_dev *d);
+};
+
+static const struct usb_match wl_ids[] = {              /* RTL8188EU/EUS/ETV (FreeBSD rtwn_usb, Linux rtl8xxxu) */
+    USB_ID(0x0BDA, 0x8179), USB_ID(0x0BDA, 0x0179), USB_ID(0x0BDA, 0x0169), USB_ID(0x056E, 0x4008),
+    USB_ID(0x07B8, 0x8179), USB_ID(0x0DF6, 0x0076), USB_ID(0x2001, 0x3310), USB_ID(0x2001, 0x3311),
+    USB_ID(0x2001, 0x330F), USB_ID(0x2001, 0x3315), USB_ID(0x2001, 0x3316), USB_ID(0x2357, 0x010C),
+    USB_ID(0x2357, 0x0111), USB_ID(0x7392, 0xA811), USB_ID(0x7392, 0xB811), USB_ID(0x0B05, 0x18F0),
+    USB_ID(0x0B05, 0x18F1), USB_ID(0x13B1, 0x0045), USB_ID(0x2C4E, 0x0102),
+};
+static const struct usb_match uas_ids[] = { USB_CLASS(8, 6, 0x62) };
+static const struct usb_match msc_ids[] = { USB_CLASS(8, 6, 0x50) };      /* SCSI, Bulk-Only */
+static const struct usb_match kbd_ids[] = { USB_CLASS(3, 1, 1) };
+static const struct usb_match mouse_ids[] = { USB_CLASS(3, 1, 2) };
+static const struct usb_match hub_ids[] = { USB_CLASS(9, USB_ANY, USB_ANY) };
+static const struct usb_match bt_ids[] = { USB_CLASS(0xE0, 1, 1) };
+static const struct usb_match joy_ids[] = { USB_CLASS(3, 0, USB_ANY) };
+
+/* ধাপ ৩৩ড: USB অডিও (মাইক/হেডসেট) আগে */
+static int au_match(struct usb_dev *d, const uint8_t *cfg, int total)
+{
+    if (!au_parse(d, cfg, total)) return 0;
+    d->cls = 1; d->sub = 2; d->proto = 0;
+    d->iface = (uint8_t)(d->aus[0].ep_addr ? d->aus[0].as_if : d->aus[1].as_if);
+    return 1;
+}
+
+/* ধাপ ৩৬চ: UAS (class 8/6, protocol 0x62; প্রায়ই alt ১-এ, alt ০ = Bulk-Only) — USB 3-এ controller-এর
+ * stream লাগে; না থাকলে আগের মতো Bulk-Only। cmdline "nouas" = সবসময় Bulk-Only */
+static int uas_accept(struct usb_dev *d, const uint8_t *p)
+{
+    if (kernel_cmdline_has("nouas") || (d->speed >= 4 && d->hc->max_psa == 0)) return 0;
+    d->uas = 1; d->uas_alt = p[3]; d->uas_streams = d->speed >= 4;
+    return 1;
+}
+
+static int hub_accept(struct usb_dev *d, const uint8_t *p)
+{
+    (void)p;
+    return d->depth < 5;                         /* ধাপ ৩৪ক */
+}
+
+static void hub_attach(struct usb_dev *d, const char *pl)       /* পোর্ট চালু, পরে usbd দেখে */
+{
+    if (hub_setup(d) < 0) kprintf("[usb] port %s: hub %04x:%04x could not be set up\n", pl, d->vid, d->pid);
+}
+
+static void au_attach(struct usb_dev *d, const char *pl)
+{
+    int k;
+    if (au_setup(d) < 0) {
+        kprintf("[usb] port %s: audio %04x:%04x could not set up its stream\n", pl, d->vid, d->pid);
+        return;
+    }
+    for (k = 0; k < 2; k++) {
+        struct au_stream *s = &d->aus[k];
+        if (!s->dci) continue;
+        kprintf("[usb] port %s: USB %s \"%s\" (%s, Audio Class %d): %d Hz, %d channel(s), %d-bit%s\n", pl,
+                k ? "speaker" : "microphone", d->product[0] ? d->product : "?", speed_name(d->speed),
+                d->au_uac2 ? 2 : 1, s->rate, s->ch, s->bits,
+                k ? (au_spk == d ? " - playback (/dev/dsp) uses it" : "")
+                  : (au_mic == d ? " - recording (/dev/dsp) uses it" : ""));
+    }
+}
+
+static void msc_attach(struct usb_dev *d, const char *pl)
+{
+    if (d->uas && (!d->ucmd || !d->ustat)) {
+        kprintf("[usb] port %s: UAS pipes missing - storage %04x:%04x not used\n", pl, d->vid, d->pid);
+        return;
+    }
+    if (d->uas) kprintf("[usb] port %s: UAS (USB Attached SCSI%s)\n", pl, d->uas_streams ? ", streams" : "");
+    if (!d->bin || !d->bout || msc_setup(d) < 0) {
+        kprintf("[usb] port %s: storage %04x:%04x did not answer (no medium?)\n", pl, d->vid, d->pid);
+        return;
+    }
+}
+
+static void joy_attach(struct usb_dev *d, const char *pl)       /* ধাপ ৪০খ: report descriptor বুঝলে /dev/jsN */
+{
+    uint8_t *rd = NULL;
+    int n = d->hid_rlen, bytes = 0;
+    d->joy_slot = -1;
+    if (n > 0 && n <= 4096 && d->iin && (rd = (uint8_t *)kmalloc((size_t)n)) != NULL &&
+        control(d, 0x81, 6, 0x2200, d->iface, (uint16_t)n, rd) >= 0)
+        d->joy_slot = joy_hid_attach(rd, n, d->product, d->vid, d->pid, d->bcd_dev, &bytes);
+    if (rd) kfree(rd);
+    if (d->joy_slot < 0) {
+        kprintf("[usb] port %s: %04x:%04x \"%s\" (HID, not a gamepad) - no driver yet\n", pl, d->vid, d->pid,
+                d->product);
+        d->kind = 0;
+        d->drv = NULL;
+        return;
+    }
+    control(d, 0x21, 0x0A, 0, d->iface, 0, NULL);   /* SET_IDLE(0) — না মানলেও চলে */
+    d->rep_len = d->ep[d->iin].mps > 64 ? 64 : d->ep[d->iin].mps;
+    if (bytes > d->rep_len) kprintf("[usb] port %s: gamepad report %d bytes > endpoint %d\n", pl, bytes, d->rep_len);
+    transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)d->rep_len, 0);
+    d->queued = 1;
+    kprintf("[usb] port %s: USB gamepad \"%s\" (%s) -> /dev/js%d\n", pl, d->product[0] ? d->product : "?",
+            speed_name(d->speed), d->joy_slot);
+}
+
+static void hid_attach(struct usb_dev *d, const char *pl)
+{
+    /* ধাপ ২৫গ: মাউস — report descriptor বুঝতে পারলে report protocol (চাকা সহ), নইলে boot */
+    if (d->kind == 3) mouse_setup_layout(d);
+    control(d, 0x21, 0x0B, d->mlayout ? 1 : 0, d->iface, 0, NULL);   /* SET_PROTOCOL(report/boot) */
+    control(d, 0x21, 0x0A, 0, d->iface, 0, NULL);   /* SET_IDLE(0) */
+    d->rep_len = d->ep[d->iin].mps > 8 ? 8 : d->ep[d->iin].mps;
+    if (d->mlayout) d->rep_len = d->ep[d->iin].mps > 64 ? 64 : d->ep[d->iin].mps;
+    if (d->iin) {
+        transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)d->rep_len, 0);
+        d->queued = 1;
+    }
+    kprintf("[usb] port %s: USB %s \"%s\" (%s)%s\n", pl, d->kind == 2 ? "keyboard" : "mouse",
+            d->product[0] ? d->product : "?", speed_name(d->speed),
+            d->kind != 3 ? "" : d->mlayout ? (d->mw_sz ? ", wheel" : ", no wheel") : ", boot protocol");
+}
+
+static void hub_detach(struct usb_dev *d)        /* আগে পেছনের সব */
+{
+    int p;
+    for (p = 1; p < 16; p++) {
+        struct usb_dev *c = d->child[p];
+        d->child[p] = NULL;
+        if (c) detach_dev(d->hc, c);
+    }
+    kprintf("[usb] hub \"%s\" removed\n", d->product[0] ? d->product : "?");
+}
+
+static void msc_detach(struct usb_dev *d)
+{
+    if (d->registered) {
+        size_t k;
+        int still = 0;
+        d->bdev.offline = 1;
+        /* /dev থেকে ডিস্ক আর তার partition সরানো */
+        for (k = 0; k < block_device_count(); k++) {
+            struct block_device *b = block_device_at(k);
+            if (b == &d->bdev || b->parent == &d->bdev) devfs_unregister(b->name);
+        }
+        (void)still;
+        d->need_umount = 1;                      /* usbd: lock-এর বাইরে umount */
+    }
+}
+
+static void au_detach(struct usb_dev *d)
+{
+    d->aus[0].running = d->aus[1].running = 0;
+    d->aus[0].want = d->aus[1].want = 0;
+    if (au_mic == d) au_mic = NULL;
+    if (au_spk == d) au_spk = NULL;
+    au_pick_default();                       /* আরেকটা USB অডিও থাকলে সেটা */
+    kprintf("[usb] audio device \"%s\" removed\n", d->product[0] ? d->product : "?");
+}
+
+static void hid_detach(struct usb_dev *d)
+{
+    kprintf("[usb] %s removed\n", d->kind == 2 ? "keyboard" : "mouse");
+}
+
+static void joy_detach_dev(struct usb_dev *d)    /* ধাপ ৪০খ */
+{
+    joy_detach(d->joy_slot);
+    kprintf("[usb] gamepad \"%s\" removed (/dev/js%d)\n", d->product[0] ? d->product : "?", d->joy_slot);
+}
+
+#define IDS(a) a, (int)(sizeof(a) / sizeof(a[0]))
+static const struct usb_driver usb_drivers[] = {
+    /* kind  Type        দফা  তালিকা          বাড়তি শর্ত  পুরো config  লাগালে      খুললে */
+    { 4, "audio",     0, NULL, 0,         NULL,       au_match, au_attach,  au_detach },
+    { 1, "storage",   1, IDS(uas_ids),    uas_accept, NULL,     msc_attach, msc_detach },
+    { 7, "wifi",      2, IDS(wl_ids),     NULL,       NULL,     wl_attach,  wl_detach },
+    { 1, "storage",   2, IDS(msc_ids),    NULL,       NULL,     msc_attach, msc_detach },
+    { 2, "keyboard",  2, IDS(kbd_ids),    NULL,       NULL,     hid_attach, hid_detach },
+    { 3, "mouse",     2, IDS(mouse_ids),  NULL,       NULL,     hid_attach, hid_detach },
+    { 5, "hub",       2, IDS(hub_ids),    hub_accept, NULL,     hub_attach, hub_detach },
+    { 6, "bluetooth", 2, IDS(bt_ids),     NULL,       NULL,     bt_attach,  bt_detach },
+    { 8, "gamepad",   3, IDS(joy_ids),    NULL,       NULL,     joy_attach, joy_detach_dev },
+};
+#undef IDS
+#define USB_NDRIVERS ((int)(sizeof(usb_drivers) / sizeof(usb_drivers[0])))
+
+static int usb_id_match(const struct usb_driver *u, const struct usb_dev *d, const uint8_t *p)
+{
+    int i;
+    for (i = 0; i < u->nids; i++) {
+        const struct usb_match *m = &u->ids[i];
+        if ((m->vid == USB_ANY_ID || m->vid == d->vid) && (m->pid == USB_ANY_ID || m->pid == d->pid) &&
+            (m->cls == USB_ANY || m->cls == p[5]) && (m->sub == USB_ANY || m->sub == p[6]) &&
+            (m->proto == USB_ANY || m->proto == p[7])) return 1;
+    }
+    return 0;
+}
+
+/* d-এর ড্রাইভার খোঁজা: d->drv, kind, cls/sub/proto, iface বসায় (না মিললে সব আগের মতো) */
+static void usb_find_driver(struct usb_dev *d, const uint8_t *cfg, int total)
+{
+    int pass, off, i;
+    for (i = 0; i < USB_NDRIVERS; i++) {
+        const struct usb_driver *u = &usb_drivers[i];
+        if (u->match_pass == 0 && u->parse(d, cfg, total)) {
+            d->drv = u;
+            d->kind = u->kind;
+            return;
+        }
+    }
+    for (pass = 1; pass <= 3; pass++) {
+        for (off = 0; off + 2 <= total && cfg[off] >= 2; off += cfg[off]) {
+            const uint8_t *p = cfg + off;
+            if (p[1] != 4 || (pass > 1 && p[3] != 0)) continue;   /* interface descriptor; ২, ৩: alt ০ */
+            for (i = 0; i < USB_NDRIVERS; i++) {
+                const struct usb_driver *u = &usb_drivers[i];
+                if (u->match_pass != pass || !usb_id_match(u, d, p) || (u->accept && !u->accept(d, p))) continue;
+                d->drv = u;
+                d->kind = u->kind;
+                d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2];
+                return;
+            }
+        }
+    }
+}
 
 /* একটা ডিভাইস চেনা — root port-এ (parent NULL) বা hub-এর পোর্টে (ধাপ ৩৪ক); port = root port।
  * পোর্ট আগেই reset করা, speed জানা। *out-এ তৈরি ডিভাইস (driver না থাকলেও) */
@@ -2863,45 +3106,9 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
     if (get_desc(d, 2, 0, 0, cfg, total) < 0) { kfree(cfg); goto fail; }
     cfgval = cfg[5];
 
-    /* প্রথম চেনা interface খোঁজা (alt 0) */
+    /* কোন ড্রাইভারের */
     {
-        if (au_parse(d, cfg, total)) {           /* ধাপ ৩৩ড: USB অডিও (মাইক/হেডসেট) আগে */
-            d->kind = 4;
-            d->cls = 1; d->sub = 2; d->proto = 0;
-            d->iface = (uint8_t)(d->aus[0].ep_addr ? d->aus[0].as_if : d->aus[1].as_if);
-        }
-        /* ধাপ ৩৬চ: UAS (class 8/6, protocol 0x62; প্রায়ই alt ১-এ, alt ০ = Bulk-Only) — USB 3-এ controller-এর
-         * stream লাগে; না থাকলে আগের মতো Bulk-Only। cmdline "nouas" = সবসময় Bulk-Only */
-        if (!d->kind && !kernel_cmdline_has("nouas") && (d->speed < 4 || hc->max_psa > 0))
-            for (off = 0; off + 2 <= total && cfg[off] >= 2; off += cfg[off]) {
-                uint8_t *p = cfg + off;
-                if (p[1] == 4 && p[5] == 8 && p[6] == 6 && p[7] == 0x62) {
-                    d->kind = 1; d->uas = 1; d->uas_alt = p[3]; d->uas_streams = d->speed >= 4;
-                    d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2];
-                    break;
-                }
-            }
-        for (off = 0; off + 2 <= total && cfg[off] >= 2 && !d->kind; off += cfg[off]) {
-            uint8_t *p = cfg + off;
-            if (p[1] != 4 || p[3] != 0) continue;  /* interface descriptor, alt 0 */
-            if (wl_known(d->vid, d->pid)) {        /* ধাপ ৩৬ক: WiFi (vendor class) */
-                d->kind = 7; d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2];
-                break;
-            }
-            if (p[5] == 8 && p[6] == 6 && p[7] == 0x50) d->kind = 1;          /* SCSI, Bulk-Only */
-            else if (p[5] == 3 && p[6] == 1 && (p[7] == 1 || p[7] == 2)) d->kind = p[7] == 1 ? 2 : 3;
-            else if (p[5] == 9 && d->depth < 5) d->kind = 5;                  /* ধাপ ৩৪ক: hub */
-            else if (p[5] == 0xE0 && p[6] == 1 && p[7] == 1) d->kind = 6;     /* ধাপ ৩৫ক: Bluetooth */
-            if (d->kind) { d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2]; }
-        }
-        /* ধাপ ৪০খ: আর কিছু না মিললে প্রথম non-boot HID interface (class 3, subclass 0) — গেমপ্যাড হতে পারে;
-         * report descriptor দেখে পরে ঠিক হয় (না হলে kind 0, আগের মতো "no driver"-এর মতো থাকে) */
-        for (off = 0; off + 2 <= total && cfg[off] >= 2 && !d->kind; off += cfg[off]) {
-            uint8_t *p = cfg + off;
-            if (p[1] == 4 && p[3] == 0 && p[5] == 3 && p[6] == 0) {
-                d->kind = 8; d->cls = p[5]; d->sub = p[6]; d->proto = p[7]; d->iface = p[2];
-            }
-        }
+        usb_find_driver(d, cfg, total);          /* ধাপ ৪১ব: usb_drivers টেবিল */
         if (!d->kind) {
             d->cls = desc[4];
             kfree(cfg);
@@ -2969,81 +3176,7 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
     }
     kfree(cfg);
     *out = d;
-    if (d->kind == 5) {                          /* ধাপ ৩৪ক: hub — পোর্ট চালু, পরে usbd দেখে */
-        if (hub_setup(d) < 0) kprintf("[usb] port %s: hub %04x:%04x could not be set up\n", pl, d->vid, d->pid);
-        return 0;
-    }
-    if (d->kind == 6) {                          /* ধাপ ৩৫ক: Bluetooth */
-        bt_attach(d, pl);
-        return 0;
-    }
-    if (d->kind == 7) {                          /* ধাপ ৩৬ক: WiFi */
-        wl_attach(d, pl);
-        return 0;
-    }
-    if (d->kind == 4) {                          /* ধাপ ৩৩ড + ৩৪ঘ */
-        int k;
-        if (au_setup(d) < 0) {
-            kprintf("[usb] port %s: audio %04x:%04x could not set up its stream\n", pl, d->vid, d->pid);
-            return 0;
-        }
-        for (k = 0; k < 2; k++) {
-            struct au_stream *s = &d->aus[k];
-            if (!s->dci) continue;
-            kprintf("[usb] port %s: USB %s \"%s\" (%s, Audio Class %d): %d Hz, %d channel(s), %d-bit%s\n", pl,
-                    k ? "speaker" : "microphone", d->product[0] ? d->product : "?", speed_name(d->speed),
-                    d->au_uac2 ? 2 : 1, s->rate, s->ch, s->bits,
-                    k ? (au_spk == d ? " - playback (/dev/dsp) uses it" : "")
-                      : (au_mic == d ? " - recording (/dev/dsp) uses it" : ""));
-        }
-        return 0;
-    }
-    if (d->kind == 1) {
-        if (d->uas && (!d->ucmd || !d->ustat)) {
-            kprintf("[usb] port %s: UAS pipes missing - storage %04x:%04x not used\n", pl, d->vid, d->pid);
-            return 0;
-        }
-        if (d->uas) kprintf("[usb] port %s: UAS (USB Attached SCSI%s)\n", pl, d->uas_streams ? ", streams" : "");
-        if (!d->bin || !d->bout || msc_setup(d) < 0) {
-            kprintf("[usb] port %s: storage %04x:%04x did not answer (no medium?)\n", pl, d->vid, d->pid);
-            return 0;
-        }
-    } else if (d->kind == 8) {                   /* ধাপ ৪০খ: গেমপ্যাড — report descriptor বুঝলে /dev/jsN */
-        uint8_t *rd = NULL;
-        int n = d->hid_rlen, bytes = 0;
-        d->joy_slot = -1;
-        if (n > 0 && n <= 4096 && d->iin && (rd = (uint8_t *)kmalloc((size_t)n)) != NULL &&
-            control(d, 0x81, 6, 0x2200, d->iface, (uint16_t)n, rd) >= 0)
-            d->joy_slot = joy_hid_attach(rd, n, d->product, d->vid, d->pid, d->bcd_dev, &bytes);
-        if (rd) kfree(rd);
-        if (d->joy_slot < 0) {
-            kprintf("[usb] port %s: %04x:%04x \"%s\" (HID, not a gamepad) - no driver yet\n", pl, d->vid, d->pid,
-                    d->product);
-            d->kind = 0;
-            return 0;
-        }
-        control(d, 0x21, 0x0A, 0, d->iface, 0, NULL);   /* SET_IDLE(0) — না মানলেও চলে */
-        d->rep_len = d->ep[d->iin].mps > 64 ? 64 : d->ep[d->iin].mps;
-        if (bytes > d->rep_len) kprintf("[usb] port %s: gamepad report %d bytes > endpoint %d\n", pl, bytes, d->rep_len);
-        transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)d->rep_len, 0);
-        d->queued = 1;
-        kprintf("[usb] port %s: USB gamepad \"%s\" (%s) -> /dev/js%d\n", pl, d->product[0] ? d->product : "?",
-                speed_name(d->speed), d->joy_slot);
-    } else {
-        /* ধাপ ২৫গ: মাউস — report descriptor বুঝতে পারলে report protocol (চাকা সহ), নইলে boot */
-        if (d->kind == 3) mouse_setup_layout(d);
-        control(d, 0x21, 0x0B, d->mlayout ? 1 : 0, d->iface, 0, NULL);   /* SET_PROTOCOL(report/boot) */
-        control(d, 0x21, 0x0A, 0, d->iface, 0, NULL);   /* SET_IDLE(0) */
-        d->rep_len = d->ep[d->iin].mps > 8 ? 8 : d->ep[d->iin].mps;
-        if (d->mlayout) d->rep_len = d->ep[d->iin].mps > 64 ? 64 : d->ep[d->iin].mps;
-        if (d->iin) {
-            transfer(d, d->iin, d->ctl_phys + 2048, (uint32_t)d->rep_len, 0);
-            d->queued = 1;
-        }
-        kprintf("[usb] port %s: USB %s \"%s\" (%s)%s\n", pl, d->kind == 2 ? "keyboard" : "mouse",
-                d->product[0] ? d->product : "?", speed_name(d->speed),
-                d->kind != 3 ? "" : d->mlayout ? (d->mw_sz ? ", wheel" : ", no wheel") : ", boot protocol");
-    }
+    if (d->drv) d->drv->attach(d, pl);           /* ধাপ ৪১ব */
     return 0;
 fail:
     kprintf("[usb] port %s: device did not set up (speed %s)\n", pl, speed_name(d->speed));
@@ -3151,8 +3284,6 @@ static int hub_port_reset(struct usb_dev *h, int p, int *speed)
     return 0;
 }
 
-static void detach_dev(struct xhci *hc, struct usb_dev *d);
-
 static void hub_scan(struct usb_dev *h)
 {
     int p;
@@ -3210,44 +3341,9 @@ static void detach(struct xhci *hc, int port)
 static void detach_dev(struct xhci *hc, struct usb_dev *d)
 {
     if (!d) return;
-    if (d->kind == 5) {                          /* ধাপ ৩৪ক */
-        int p;
-        for (p = 1; p < 16; p++) {
-            struct usb_dev *c = d->child[p];
-            d->child[p] = NULL;
-            if (c) detach_dev(hc, c);
-        }
-        kprintf("[usb] hub \"%s\" removed\n", d->product[0] ? d->product : "?");
-    }
+    /* ধাপ ৪১ব: hub-এর detach আগে তার পেছনের সব সরায় */
     d->gone = 1;
-    if (d->kind == 1 && d->registered) {
-        size_t k;
-        int still = 0;
-        d->bdev.offline = 1;
-        /* /dev থেকে ডিস্ক আর তার partition সরানো */
-        for (k = 0; k < block_device_count(); k++) {
-            struct block_device *b = block_device_at(k);
-            if (b == &d->bdev || b->parent == &d->bdev) devfs_unregister(b->name);
-        }
-        (void)still;
-        d->need_umount = 1;                      /* usbd: lock-এর বাইরে umount */
-    } else if (d->kind == 4) {                   /* ধাপ ৩৩ড + ৩৪ঘ */
-        d->aus[0].running = d->aus[1].running = 0;
-        d->aus[0].want = d->aus[1].want = 0;
-        if (au_mic == d) au_mic = NULL;
-        if (au_spk == d) au_spk = NULL;
-        au_pick_default();                       /* আরেকটা USB অডিও থাকলে সেটা */
-        kprintf("[usb] audio device \"%s\" removed\n", d->product[0] ? d->product : "?");
-    } else if (d->kind == 2 || d->kind == 3) {
-        kprintf("[usb] %s removed\n", d->kind == 2 ? "keyboard" : "mouse");
-    } else if (d->kind == 8) {                   /* ধাপ ৪০খ */
-        joy_detach(d->joy_slot);
-        kprintf("[usb] gamepad \"%s\" removed (/dev/js%d)\n", d->product[0] ? d->product : "?", d->joy_slot);
-    } else if (d->kind == 6) {                   /* ধাপ ৩৫ক */
-        bt_detach(d);
-    } else if (d->kind == 7) {                   /* ধাপ ৩৬ক */
-        wl_detach(d);
-    }
+    if (d->drv) d->drv->detach(d);
     command(hc, 0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
     hc->slot_dev[d->slot] = NULL;
     hc->dcbaa[d->slot] = 0;
@@ -3712,26 +3808,33 @@ void usb_storage_ready(void)
     fs_ready = 1;
 }
 
+/* ধাপ ৪১ব: probe table থেকে, প্রতিটা xHCI controller-এ একবার (পোর্ট দেখা usb_init-এ, সবগুলোর পরে) */
+static int xhci_probe(struct pci_device *pd)
+{
+    static unsigned seen;
+    unsigned n = seen++;
+    struct xhci *hc;
+    if (n >= MAX_HC || !pd->bar[0] || pd->bar_is_io[0]) return -ENODEV;
+    hc = &hcs[nhc];
+    memset(hc, 0, sizeof(*hc));
+    hc->index = nhc;
+    if (hc_setup(hc, pd) < 0) {
+        kprintf("[usb] xHCI controller %u did not start\n", n);
+        return -EIO;
+    }
+    nhc++;
+    return 0;
+}
+
+static const struct pci_match xhci_ids[] = { PCI_MATCH_CLASS(0x0C, 0x03, 0x30) };
+static struct pci_driver xhci_driver = { .name = "xhci", .ids = xhci_ids, .nids = 1, .probe = xhci_probe };
+
 int usb_init(void)
 {
-    size_t n;
     int i;
     nhc = 0;
     joy_init();                                  /* ধাপ ৪০খ: /dev/js0..3 (কন্ট্রোলার না থাকলেও — kmon joytest) */
-    for (n = 0; n < MAX_HC; n++) {
-        struct pci_device *pd = pci_find_class(0x0C, 0x03, 0x30, n);
-        struct xhci *hc;
-        if (!pd) break;
-        if (!pd->bar[0] || pd->bar_is_io[0]) continue;
-        hc = &hcs[nhc];
-        memset(hc, 0, sizeof(*hc));
-        hc->index = nhc;
-        if (hc_setup(hc, pd) < 0) {
-            kprintf("[usb] xHCI controller %u did not start\n", (unsigned)n);
-            continue;
-        }
-        nhc++;
-    }
+    pci_driver_register(&xhci_driver);           /* ধাপ ৪১ব */
     if (!nhc) return 0;
     timer_sleep_ms(150);                         /* port-এর link তৈরি হতে সময় */
     for (i = 0; i < nhc; i++) {
@@ -3758,8 +3861,7 @@ int64_t usb_list(char *buf, size_t len)
         struct usb_dev *d = &devs[i];
         const char *k;
         if (!d->used || d->gone) continue;
-        k = d->kind == 1 ? "storage" : d->kind == 2 ? "keyboard" : d->kind == 3 ? "mouse" : d->kind == 4 ? "audio" :
-            d->kind == 5 ? "hub" : d->kind == 6 ? "bluetooth" : d->kind == 7 ? "wifi" : d->kind == 8 ? "gamepad" : "other";
+        k = d->drv ? d->drv->name : "other";     /* ধাপ ৪১ব */
         {
             char pl[32] = "";
             if (d->parent) {                     /* ধাপ ৩৪ক: hub-এর পেছনে — নামের আগে "[3.2] " */

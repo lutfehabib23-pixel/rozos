@@ -709,6 +709,29 @@ static void test_phase15a(void)
     check(rozos_delete_module("hello") == 0 && access("/dev/hello", F_OK) != 0 && rozos_delete_module("hello") < 0,
           "rmmod: the module and /dev/hello are gone");
     free(img);
+    {                                            /* ধাপ ৪১ব: PCI ড্রাইভারের টেবিল, মডিউল থেকেও */
+        static char pci[16384];
+        int in = 0, out = 0;
+        img = NULL;
+        f = fopen("/lib/modules/pcidemo.ko", "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            n = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            img = (char *)malloc((size_t)n);
+            if (img && fread(img, 1, (size_t)n, f) != (size_t)n) { free(img); img = NULL; }
+            fclose(f);
+        }
+        check(rozos_kcmd("lspci", pci, sizeof(pci)) > 0 && strstr(pci, "[driver ") != NULL &&
+              !strstr(pci, "[driver pcidemo]"), "lspci names the driver of each PCI device");
+        if (img && rozos_init_module(img, (unsigned long)n, "pcidemo") == 0) {
+            in = rozos_kcmd("lspci", pci, sizeof(pci)) > 0 && strstr(pci, "[driver pcidemo]") != NULL;
+            out = rozos_delete_module("pcidemo") == 0 && rozos_kcmd("lspci", pci, sizeof(pci)) > 0 &&
+                  !strstr(pci, "pcidemo");
+        }
+        check(in && out, "insmod pcidemo.ko: a module registers a PCI driver, rmmod releases the device");
+        free(img);
+    }
     {
         static char syms[65536];
         check(rozos_module_list(syms, sizeof(syms), 1) > 0 && strstr(syms, "kprintf\n") != NULL,
@@ -5531,7 +5554,8 @@ static void test_phase40v_fwask(void)
 static void test_phase39c_rtl8125(void)
 {
     check(bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "setup_chip_8125") &&
-          bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "0x8125, 0x3000"),
+          bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "PCI_MATCH_ID(0x10EC, 0x8125)") &&   /* ধাপ ৪১ব: probe table */
+          bin_has("/usr/src/rozos/kernel/drivers/net/rtl8168.c", "PCI_MATCH_ID(0x10EC, 0x3000)"),
           "network: the RTL8125 (2.5G) and Killer E3000 driver path is in the kernel");
     check(bin_has("/usr/share/help/network.txt", "RTL8125: 2.5 Gb/s cards"), "network: `help network` explains RTL8125");
 }

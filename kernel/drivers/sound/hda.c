@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <rozos/hda.h>
 #include <rozos/pci.h>
+#include <rozos/driver.h>
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
 #include <rozos/timer.h>
@@ -1855,37 +1856,42 @@ static int init_controller(const struct pci_device *d)
     return -1;
 }
 
-int hda_init(void)
+/* ধাপ ৪১ব: probe table থেকে, প্রতিটা controller-এ একবার */
+static int hda_probe(struct pci_device *d)
 {
-    size_t n;
-    struct pci_device *d;
-    spin_init(&lk);
-    for (n = 0; (d = pci_find_class(0x04, 0x03, 0xFF, n)) != NULL; n++) {
-        controllers++;
-        if (info.present) continue;
-        if (init_controller(d) == 0) {
-            ring_phys = alloc_dma(RING_PAGES);
-            bdl_phys = alloc_dma(1);
-            if (!ring_phys || !bdl_phys) continue;
-            ring = (uint8_t *)pmm_phys_to_virt(ring_phys);
-            bdl = (uint32_t *)pmm_phys_to_virt(bdl_phys);
-            if (info.in_present) {                          /* ধাপ ৩৩ছ: রেকর্ডের ring */
-                ring_in_phys = alloc_dma(RING_PAGES);
-                bdl_in_phys = alloc_dma(1);
-                if (ring_in_phys && bdl_in_phys) {
-                    ring_in = (uint8_t *)pmm_phys_to_virt(ring_in_phys);
-                    bdl_in = (uint32_t *)pmm_phys_to_virt(bdl_in_phys);
-                } else {
-                    info.in_present = 0;
-                }
-            }
-            info.present = 1;
-            info.vendor = d->vendor_id;
-            info.device = d->device_id;
-            rate = pick_rate(48000);
-            stream_program();
+    controllers++;
+    if (info.present) return -ENODEV;            /* একটাই সাউন্ড কার্ড ব্যবহার হয় */
+    if (init_controller(d) != 0) return -ENODEV; /* যেমন HDMI-র শব্দ: analog পথ নেই */
+    ring_phys = alloc_dma(RING_PAGES);
+    bdl_phys = alloc_dma(1);
+    if (!ring_phys || !bdl_phys) return -ENOMEM;
+    ring = (uint8_t *)pmm_phys_to_virt(ring_phys);
+    bdl = (uint32_t *)pmm_phys_to_virt(bdl_phys);
+    if (info.in_present) {                          /* ধাপ ৩৩ছ: রেকর্ডের ring */
+        ring_in_phys = alloc_dma(RING_PAGES);
+        bdl_in_phys = alloc_dma(1);
+        if (ring_in_phys && bdl_in_phys) {
+            ring_in = (uint8_t *)pmm_phys_to_virt(ring_in_phys);
+            bdl_in = (uint32_t *)pmm_phys_to_virt(bdl_in_phys);
+        } else {
+            info.in_present = 0;
         }
     }
+    info.present = 1;
+    info.vendor = d->vendor_id;
+    info.device = d->device_id;
+    rate = pick_rate(48000);
+    stream_program();
+    return 0;
+}
+
+static const struct pci_match hda_ids[] = { PCI_MATCH_CLASS(0x04, 0x03, PCI_ANY_CLASS) };
+static struct pci_driver hda_driver = { .name = "hda", .ids = hda_ids, .nids = 1, .probe = hda_probe };
+
+int hda_init(void)
+{
+    spin_init(&lk);
+    pci_driver_register(&hda_driver);
     info.controllers = controllers;
     if (info.present) {
         if (!dsp_registered) {                       /* ধাপ ৩৩ড: USB মাইক আগেই বসিয়ে থাকতে পারে */

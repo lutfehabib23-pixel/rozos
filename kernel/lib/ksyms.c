@@ -14,6 +14,7 @@
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
 #include <rozos/pci.h>
+#include <rozos/driver.h>
 #include <rozos/block.h>
 #include <rozos/sched.h>
 #include "arch/x86_64/pic.h"
@@ -44,6 +45,7 @@ const struct ksym ksym_table[] = {
     KSYM(pci_device_count), KSYM(pci_device_at), KSYM(pci_find_class), KSYM(pci_find_id),
     KSYM(pci_read32), KSYM(pci_read16), KSYM(pci_read8), KSYM(pci_write32), KSYM(pci_write16),
     KSYM(pci_enable_device), KSYM(pci_class_name),
+    KSYM(pci_driver_register), KSYM(pci_driver_unregister),   /* ধাপ ৪১ব */
     /* ইন্টারাপ্ট */
     KSYM(irq_register), KSYM(pic_mask), KSYM(pic_unmask),
     /* ব্লক ডিভাইস (ডিস্ক ড্রাইভার) */

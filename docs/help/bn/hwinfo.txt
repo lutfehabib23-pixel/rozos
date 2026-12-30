@@ -36,7 +36,9 @@ refresh rate (মনিটরের পছন্দের mode দেখান�
                 কেসের port। এতে থাকা serial নম্বর কখনো দেখানো হয় না।
   /dev/edid     মনিটর: নির্মাতা, মডেল, মাপ, native mode, ইনপুট, বছর
   lspci         লাইনের শেষে "[sub vvvv:dddd]" = কে কার্ড বানিয়েছে
-                (গ্রাফিক্স কার্ডের brand) বা কম্পিউটার
+                (গ্রাফিক্স কার্ডের brand) বা কম্পিউটার; "[driver ahci]" = rozOS-এর
+                যে ড্রাইভার এটা চালায়, "[no driver]" = rozOS এখনো এটা চালাতে
+                পারে না (এখানে "rozOS driver" নামে দেখায়)
   disks         SATA ড্রাইভ SSD বা hard disk বলে (rpm); NVMe সবসময় SSD;
                 USB বাক্স এটা জানায় না
   kmon usbports প্রতিটা USB root port: USB 2 বা 3, ব্যবহারে বা খালি, ভেতরের
@@ -58,4 +60,4 @@ refresh rate (মনিটরের পছন্দের mode দেখান�
 কপি আগে ব্যবহার হয়।
 
 আরও দেখুন: help files (This PC), help usb, help properties
-#en-sha 8ba478c60387bf25ae3cdeaeb6f7747c94dabe75a51794e121b1b4f10a566f4c
+#en-sha facde304a0d57c7de1a76a3c081018083833559b83f79f59c89a6fbda5b21383

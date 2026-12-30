@@ -10,6 +10,7 @@
 #include <rozos/nvme.h>
 #include <rozos/block.h>
 #include <rozos/pci.h>
+#include <rozos/driver.h>
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
 #include <rozos/heap.h>
@@ -439,19 +440,25 @@ static int setup(struct nvme_ctrl *c, struct pci_device *d)
     return 0;
 }
 
+/* ধাপ ৪১ব: probe table থেকে, প্রতিটা controller-এ একবার */
+static int nvme_probe(struct pci_device *d)
+{
+    static size_t next;
+    size_t n = next++;
+    if (n >= NVME_MAX_CTRL || !d->bar[0] || d->bar_is_io[0]) return -ENODEV;
+    info.controllers++;
+    return setup(&ctrls[n], d) == 0 ? 0 : -EIO;
+}
+
+static const struct pci_match nvme_ids[] = { PCI_MATCH_CLASS(0x01, 0x08, 0x02) };
+static struct pci_driver nvme_driver = { .name = "nvme", .ids = nvme_ids, .nids = 1, .probe = nvme_probe };
+
 int nvme_init(void)
 {
-    size_t n;
-    int disks = 0;
+    int disks;
     memset(&info, 0, sizeof(info));
-    for (n = 0; n < NVME_MAX_CTRL; n++) {
-        struct pci_device *d = pci_find_class(0x01, 0x08, 0x02, n);
-        if (!d) break;
-        if (!d->bar[0] || d->bar_is_io[0]) continue;
-        info.controllers++;
-        if (setup(&ctrls[n], d) == 0) disks++;
-    }
-    return disks;
+    disks = pci_driver_register(&nvme_driver);
+    return disks < 0 ? 0 : disks;
 }
 
 void nvme_get_info(struct nvme_info *out)

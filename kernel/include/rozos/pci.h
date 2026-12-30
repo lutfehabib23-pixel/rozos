@@ -2,7 +2,7 @@
  *
  * লিগ্যাসি I/O পোর্ট পদ্ধতি (0xCF8 ঠিকানা, 0xCFC ডেটা) — সব x86 মেশিনে আছে।
  * বুটে একবার সব বাস স্ক্যান করে ডিভাইসের তালিকা রাখা হয়; ড্রাইভাররা
- * class/vendor দিয়ে খুঁজে নেয় (AHCI: 01:06:01, পরে নেটওয়ার্ক: 02:00)। */
+ * class/vendor-এর তালিকা দিয়ে নিবন্ধন করে (ধাপ ৪১ব: rozos/driver.h)। */
 #ifndef ROZOS_PCI_H
 #define ROZOS_PCI_H
 
@@ -27,6 +27,11 @@
 #define PCI_CMD_BUS_MASTER 0x0004
 #define PCI_CMD_INTX_DISABLE 0x0400
 
+struct pci_driver;             /* rozos/driver.h (ধাপ ৪১ব) */
+#define PCI_DRV_NONE   0
+#define PCI_DRV_BOUND  1
+#define PCI_DRV_FAILED 2       /* ড্রাইভার আছে, কিন্তু যন্ত্রটা চালু হয়নি */
+
 struct pci_device {
     uint8_t  bus, slot, func;
     uint16_t vendor_id, device_id;
@@ -35,6 +40,10 @@ struct pci_device {
     uint8_t  irq_line, irq_pin;
     uint64_t bar[6];          /* ঠিকানা (টাইপ বিট বাদে); 64-বিট BAR হলে পরেরটা 0 */
     uint8_t  bar_is_io[6];
+    /* ধাপ ৪১ব: কোন ড্রাইভার চালায় (driver.c লেখে, lspci দেখায়) */
+    uint8_t  drv_state;
+    char     drv_name[16];
+    struct pci_driver *drv;
 };
 
 int    pci_init(void);                      /* স্ক্যান; পাওয়া ডিভাইসের সংখ্যা */
