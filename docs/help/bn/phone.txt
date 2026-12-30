@@ -24,10 +24,24 @@
 - এখান থেকে ফোনের কিছু মোছা যায় না।
 - একসাথে একটাই প্রোগ্রাম ফোন ব্যবহার করতে পারে। অন্য প্রোগ্রাম চাইলে Files ছেড়ে দেয়।
 
+== ফোন থেকে ইন্টারনেট (Internet from the phone, USB tethering) ==
+1. ফোন লাগান, লক খুলুন।
+2. ফোনে: Settings > Connections > Mobile Hotspot and Tethering > USB tethering চালু করুন
+   (অন্য ফোনে: "Network & internet > Hotspot")।
+3. rozOS নিজেই ঠিকানা পায়। taskbar-এর নেটওয়ার্ক আইকন বলে "connected through the phone (USB)";
+   `ifconfig usb0`-ও দেখায়।
+ফোন তার মোবাইল ডেটা বা তার Wi-Fi এগিয়ে দেয়। নেটওয়ার্কের তারও লাগানো থাকলে rozOS তারটাই ব্যবহার করে।
+ফোন খুললে বা tethering বন্ধ করলে usb0 নেমে যায়।
+tethering চালু থাকলে ফোনের ফাইল না-ও পাওয়া যেতে পারে: rozOS একটা USB ডিভাইসের একটা অংশই একবারে
+ব্যবহার করে, আর নেটওয়ার্ক আগে।
+যে ফোন RNDIS (Samsung আর বেশিরভাগ Android) বা CDC ECM দেয় সেগুলোতে চলে। এখনো নয়: iPhone, আর যে
+নতুন ফোন শুধু NCM দেয় (Google Pixel 6 আর পরের)। কিছু না হলে USB tethering বন্ধ করে আবার চালু করুন;
+কার্নেল কী দেখেছে তা `dmesg | grep usb` দেখায়।
+
 == উত্তর না দিলে (If it does not answer) ==
 লক খুলুন, cable খুলে আবার লাগান। কার্নেল কী দেখেছে তা `dmesg | grep phone` দেখায়।
 
 == প্রোগ্রামের জন্য (For programs) ==
 লাইব্রেরির নাম librozmtp (rozmtp.h, -lrozmtp দিয়ে link)। কার্নেল শুধু বাইট পৌঁছায়, /dev/mtp0 দিয়ে। `phone -T` স্মৃতিতে
 বানানো একটা ফোন দিয়ে লাইব্রেরি পরীক্ষা করে। [[usb]] দেখুন।
-#en-sha 375b9086f2cde66fa3d0ef0b1e3bcd23e405f4a5b5ed6f088dc9cf527de0acea
+#en-sha 948f6dae32daa90634379bddeaa3536b414ad9a8e8d0948829e23482b704100b

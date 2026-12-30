@@ -44,6 +44,14 @@ int  rtl8168_init(void);                  /* ধাপ ২২: Realtek RTL8111/8
 int  wltap_init(void);                    /* ধাপ ৩৬খ: wlan0 (WiFi, rozwifid-এর /dev/wlan0) */
 int  bnep_tap_init(void);                 /* ধাপ ৩৭ধ: bnep0 (Bluetooth PAN, rozbtd-এর /dev/bnep0) */
 void wltap_mark_evented(void);
+/* ধাপ ৪১ষ: usb0 (ফোনের USB tethering, CDC ECM) — xhci.c চালায়; kick = lwIP ফ্রেম পাঠাতে চায় */
+int  usbtap_init(void (*kick)(void));
+int  usbtap_ready(void);
+void usbtap_link(const uint8_t *mac);     /* NULL = বিচ্ছিন্ন */
+void usbtap_rx(const uint8_t *frame, uint32_t len);
+void usbtap_rx_done(void);
+uint32_t usbtap_tx(uint8_t *buf, uint32_t max);
+void usb_net_kick(void);                  /* xhci.c */
 /* index-তম কার্ড (kmon `nic`); না থাকলে NULL */
 struct net_device *net_get_device(int index);
 void net_log_dump(int only_dhcp);         /* ধাপ ২২ঘ/ঙ: kmon `netlog [dhcp]` */

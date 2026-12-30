@@ -36,7 +36,7 @@
 #include "rozos_dhcp6.h"                 /* ধাপ ৩৮ভ: DHCPv6 client (dhcp6c.c) */
 #include <rozos/firewall.h>              /* ধাপ ৩৯ঠ */
 
-#define NET_MAX_DEVICES 4
+#define NET_MAX_DEVICES 6                  /* ধাপ ৪১ষ: ৪ → ৬ (তারের ১-৩টা + wlan0, bnep0, usb0) */
 
 struct nic {
     struct net_device *dev;
@@ -47,6 +47,8 @@ struct nic {
     /* ধাপ ২০ঙ: ইন্টারাপ্ট সত্যি আসছে কিনা পাহারা (না এলে poll-এ ফেরা) */
     uint64_t chk_ms, chk_frames, chk_irqs, frames;
     uint8_t v6_told[LWIP_IPV6_NUM_ADDRESSES];   /* ধাপ ৩৭থ: কোন IPv6 ঠিকানার বার্তা দেখানো হয়েছে (তখনকার state) */
+    ip_addr_t dns[2];                      /* ধাপ ৪১ষ: এই কার্ডের নিজের DNS (DHCP বা হাতে); dns_set = জানা */
+    int dns_set;
 };
 
 static struct nic nics[NET_MAX_DEVICES];
@@ -469,18 +471,48 @@ static int nic_is_wifi(struct nic *n)
     return n->dev->driver && (!strcmp(n->dev->driver, "wifi") || !strcmp(n->dev->driver, "bt-pan"));
 }
 
+/* ধাপ ৪১ষ: তারের LAN (০) আগে, তারপর USB-তে ফোন (১), তারপর WiFi আর Bluetooth (২) */
+static int nic_rank(struct nic *n)
+{
+    if (nic_is_wifi(n)) return 2;
+    return n->dev->driver && !strcmp(n->dev->driver, "usb-net") ? 1 : 0;
+}
+
+/* ধাপ ৪১ষ: lwIP-এর DNS-এর ঘর সব কার্ডের একটাই — শেষে যে DHCP উত্তর দেয় তারটা থাকে। LAN-এর সাথে ফোন লাগালে
+ * DNS ফোনের হয়ে যেত, আর ফোন খুললে LAN থাকতেও নাম খোঁজা বন্ধ। তাই কোন কার্ডের উত্তরে কী এল মনে রাখা (netd,
+ * ফ্রেম দেওয়ার আগে-পরে মিলিয়ে), আর যে কার্ড দিয়ে বাইরে যাওয়া তার DNS বসানো। শুধু IPv4-এর দুই ঘর। */
+static void nic_note_dns(struct nic *n, const ip_addr_t *b0, const ip_addr_t *b1)
+{
+    const ip_addr_t *a0 = dns_getserver(0), *a1 = dns_getserver(1);
+    if (ip_addr_eq(a0, b0) && ip_addr_eq(a1, b1)) return;
+    n->dns[0] = *a0;
+    if (ip_addr_eq(a1, b1)) ip_addr_set_any(0, &n->dns[1]);   /* এই উত্তরে একটাই ছিল — অন্যেরটা নিজের নয় */
+    else n->dns[1] = *a1;
+    n->dns_set = 1;
+}
+
+static void nic_use_dns(struct nic *n)
+{
+    int k;
+    if (!n->dns_set) return;
+    for (k = 0; k < 2; k++)
+        if (!ip_addr_eq(dns_getserver((u8_t)k), &n->dns[k])) dns_setserver((u8_t)k, &n->dns[k]);
+}
+
 static void pick_default_route(void)
 {
     int i, best = -1;
     for (i = 0; i < nic_count; i++) {
         struct nic *n = &nics[i];
         if (!n->dev->link_up || ip4_addr_isany_val(*netif_ip4_addr(&n->netif))) continue;
-        if (best < 0 || (nic_is_wifi(&nics[best]) && !nic_is_wifi(n))) best = i;
+        if (best < 0 || nic_rank(n) < nic_rank(&nics[best])) best = i;   /* ৪১ষ: আগে শুধু WiFi কি না */
     }
     if (best >= 0 && netif_default != &nics[best].netif) {
         netif_set_default(&nics[best].netif);
-        net_event("default route now %s (%s)", nics[best].dev->name, nic_is_wifi(&nics[best]) ? "WiFi" : "wired LAN first");
+        net_event("default route now %s (%s)", nics[best].dev->name, nic_is_wifi(&nics[best]) ? "WiFi" :
+                  nic_rank(&nics[best]) == 1 ? "USB, the phone" : "wired LAN first");
     }
+    if (best >= 0) nic_use_dns(&nics[best]);     /* ধাপ ৪১ষ */
 }
 
 /* ---------- ধাপ ৩৭থ: IPv6 ----------
@@ -554,7 +586,7 @@ static int netd(void *arg)
             if (link != n->dev->link_up) {
                 n->dev->link_up = link;
                 net_event("%s: link %s", n->dev->name, link ? "up" : "down");   /* ধাপ ২২ঙ */
-                if (!link && nic_is_wifi(n)) n->announced = 0;   /* ৩৬খ: অন্য নেটওয়ার্কে নতুন ঠিকানা জানানো */
+                if (!link && nic_rank(n)) n->announced = 0;   /* ৩৬খ: অন্য নেটওয়ার্কে নতুন ঠিকানা জানানো */
                 if (link) netif_set_link_up(&n->netif);
                 else netif_set_link_down(&n->netif);
                 if (!link) dhcp6c_reset(&n->netif);  /* ধাপ ৩৮ভ: অন্য নেটওয়ার্কে পুরোনো lease চলে না — পরের RA আবার */
@@ -588,12 +620,17 @@ static int netd(void *arg)
                     }
                     pbuf_take(p, rx_frame, (u16_t)len);
                     n->frames++;                 /* ধাপ ২০ঙ */
-                    if (n->netif.input(p, &n->netif) != ERR_OK) {
-                        pbuf_free(p);
+                    {
+                        ip_addr_t b0 = *dns_getserver(0), b1 = *dns_getserver(1);   /* ৪১ষ */
+                        if (n->netif.input(p, &n->netif) != ERR_OK) {
+                            pbuf_free(p);
+                        }
+                        nic_note_dns(n, &b0, &b1);
                     }
                 }
             }
-            if (!n->announced && !ip4_addr_isany_val(*netif_ip4_addr(&n->netif))) {
+            if (!n->announced && !ip4_addr_isany_val(*netif_ip4_addr(&n->netif)) &&
+                (nic_rank(n) != 1 || n->dev->link_up)) {     /* ৪১ষ: খোলা ফোনের পুরোনো ঠিকানা আবার জানানো নয় */
                 n->announced = 1;
                 announce(n);
             }
@@ -636,6 +673,7 @@ int net_init(void)
     cards += rtl8168_init();                 /* ধাপ ২২ */
     wltap_init();                            /* ধাপ ৩৬খ: wlan0 সবসময় (ডোঙ্গল পরে লাগালেও) — তারের কার্ডের পরে */
     bnep_tap_init();                         /* ধাপ ৩৭ধ: bnep0 (Bluetooth PAN — ফোনের ইন্টারনেট) */
+    usbtap_init(usb_net_kick);               /* ধাপ ৪১ষ: usb0 (USB তারে ফোনের ইন্টারনেট) */
     if (nic_count == 0) {
         return 0;
     }
@@ -702,6 +740,7 @@ int net_get_info(int index, struct rozos_netinfo *out)
     out->gateway = ip_2_ip4(&n->netif.gw)->addr;
     out->configured = out->ip != 0;
     d = dns_getserver(0);
+    if (n->dns_set) d = &n->dns[0];                        /* ধাপ ৪১ষ: এই কার্ডের নিজের DNS */
     out->dns = d && IP_IS_V4(d) ? ip_2_ip4(d)->addr : 0;   /* ধাপ ৩৭থ: ঘরটা IPv4 হলেই (আগে সোজা ip_2_ip4) */
     out->rx_packets = n->dev->rx_packets;
     out->tx_packets = n->dev->tx_packets;
@@ -789,6 +828,9 @@ static int net_configure_l(uint32_t ip, uint32_t netmask, uint32_t gateway, uint
         ip_addr_t d;
         ip_addr_set_ip4_u32_val(d, dns);         /* ধাপ ৩৭থ: dual-stack-এ _val রূপ (আগে ip_addr_set_ip4_u32(&d, dns)) */
         dns_setserver(0, &d);
+        n->dns[0] = d;                           /* ধাপ ৪১ষ */
+        ip_addr_set_any(0, &n->dns[1]);
+        n->dns_set = 1;
     }
     n->announced = 0;                            /* netd বার্তা দেখাবে ও resolv.conf লিখবে */
     return 0;

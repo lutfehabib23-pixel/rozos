@@ -1755,6 +1755,7 @@ static const char *usb_what(const struct usb *u, const char **source)
     if (!strcmp(u->kind, "hub")) return "USB hub";
     if (!strcmp(u->kind, "bluetooth")) return "Bluetooth adapter";
     if (!strcmp(u->kind, "wifi")) return "Wi-Fi adapter";
+    if (!strcmp(u->kind, "network")) return "USB network (phone or adapter)";   /* ধাপ ৪১ষ */
     if (!strcmp(u->kind, "phone")) return has(u->name, "camera") || has(u->name, "dji") ? "Camera" : "Phone (files with MTP)";
     snprintf(s, sizeof(s), "%s %s", u->name, u->dname);
     *source = "From the device's name";
@@ -2106,22 +2107,25 @@ static void scan_network(struct model *m, const struct raw *r, const struct bus 
         const struct usb *u = &b->usb[i];
         const struct rozos_netinfo *ni = NULL;
         struct device *d;
-        if (strcmp(u->kind, "wifi")) continue;
-        usb_title(u, "Wi-Fi adapter", t, sizeof(t));
+        int un = !strcmp(u->kind, "network");            /* ধাপ ৪১ষ: ফোনের USB tethering, USB LAN */
+        const char *what = un ? "USB network (phone or adapter)" : "Wi-Fi adapter", *drv = un ? "usb-net" : "wifi";
+        if (strcmp(u->kind, "wifi") && !un) continue;
+        usb_title(u, what, t, sizeof(t));
         d = add_dev(m, C_NET, t);
-        add_val(d, "Type", "Wi-Fi adapter", "rozOS USB device list");
+        add_val(d, "Type", what, "rozOS USB device list");
         add_usb_names(d, u);
         add_usb_ids(d, u);
-        for (j = 0; j < r->nnet && !ni; j++) if (!used[j] && !strcmp(r->net[j].driver, "wifi")) { ni = &r->net[j]; used[j] = 1; }
+        for (j = 0; j < r->nnet && !ni; j++) if (!used[j] && !strcmp(r->net[j].driver, drv)) { ni = &r->net[j]; used[j] = 1; }
         if (ni) add_netinfo(d, ni);
-        snprintf(d->sub, sizeof(d->sub), "Wi-Fi adapter, USB");
+        snprintf(d->sub, sizeof(d->sub), un ? "USB network, %s" : "Wi-Fi adapter, USB", ni && ni->link_up ? "connected" : "not connected");
     }
     /* What is left has a driver but no adapter we could match. rozOS always
-     * lists "wifi" and "bt-pan" connections, also without any such hardware. */
+     * lists "wifi", "bt-pan" and "usb-net" connections, also without any such hardware. */
     for (j = 0; j < r->nnet; j++) {
         struct device *d;
         char drv[20];
         if (used[j] || !strcmp(r->net[j].driver, "wifi") || !strcmp(r->net[j].driver, "bt-pan") ||
+            !strcmp(r->net[j].driver, "usb-net") ||      /* ধাপ ৪১ষ */
             !strcmp(r->net[j].driver, "loopback") || !strcmp(r->net[j].name, "lo")) continue;
         snprintf(drv, sizeof(drv), "%.*s", (int)sizeof(r->net[j].driver), r->net[j].driver);
         snprintf(t, sizeof(t), "Network connection %.*s", (int)sizeof(r->net[j].name), r->net[j].name);

@@ -9,7 +9,9 @@
  * বুটে সবসময় নিবন্ধিত (ডোঙ্গল পরে লাগালেও lwIP-এ জায়গা থাকে), তাই LAN না থাকলেও lwIP চালু হয়।
  * netd যেন ১ ms poll-এ না পড়ে: irq_vector-এ নকল মান, প্রতিটা ফ্রেমে irqs++ আর sched_event()।
  * ধাপ ৩৭ধ: একই ব্যবস্থার দুটো কপি — wlan0 (rozwifid, আগের মতোই) আর bnep0 (rozbtd, Bluetooth PAN: ফোনের
- * ইন্টারনেট)। আগের static ring/lock/link/dev এখন struct wtap-এর ভেতরে; /dev-এর ctx = কোন কপি। */
+ * ইন্টারনেট)। আগের static ring/lock/link/dev এখন struct wtap-এর ভেতরে; /dev-এর ctx = কোন কপি।
+ * ধাপ ৪১ষ: তৃতীয় কপি usb0 (ফোনের USB tethering, CDC ECM) — userland নয়, xhci.c নিজে চালায় (usbtap_*), তাই
+ * /dev-এ কিছু নেই; lwIP ফ্রেম দিলে kick() usbd-কে জাগায়। */
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/net.h>
@@ -36,9 +38,10 @@ struct wtap {
     volatile uint64_t wq;
     volatile int link;
     struct net_device dev;
+    void (*kick)(void);                               /* ধাপ ৪১ষ: usb0 — পাঠানোর ফ্রেম এসেছে (NULL = /dev-এর পাঠক) */
     const char *name, *what;                          /* "wlan0" / "WiFi through rozwifid" */
 };
-static struct wtap TAP[2] = { { .lock = SPINLOCK_INIT }, { .lock = SPINLOCK_INIT } };
+static struct wtap TAP[3] = { { .lock = SPINLOCK_INIT }, { .lock = SPINLOCK_INIT }, { .lock = SPINLOCK_INIT } };
 
 static uint32_t r_used(struct wt_ring *r) { return (r->h - r->t) % WT_RING; }
 
@@ -78,7 +81,8 @@ static int wt_transmit(struct net_device *dev, const void *frame, size_t len)
     if (r < 0) { dev->tx_errors++; return -1; }
     dev->tx_packets++;
     dev->tx_bytes += len;
-    sched_wq_wake(&t->wq);
+    if (t->kick) t->kick();                              /* ৪১ষ */
+    else sched_wq_wake(&t->wq);
     return 0;
 }
 
@@ -162,7 +166,9 @@ static int wt_devpoll(void *ctx, int events)
 static void wt_diag(struct net_device *dev)
 {
     struct wtap *t = (struct wtap *)dev->priv;
-    kprintf("  %s: %s (/dev/%s), link %s, waiting to air %u bytes, from air %u bytes\n", t->name, t->what, t->name,
+    if (t->kick) kprintf("  %s: %s, link %s, waiting to send %u bytes, received and waiting %u bytes\n", t->name, t->what,
+                         t->link ? "up" : "down", r_used(&t->to_air), r_used(&t->from_air));   /* ৪১ষ */
+    else kprintf("  %s: %s (/dev/%s), link %s, waiting to air %u bytes, from air %u bytes\n", t->name, t->what, t->name,
             t->link ? "up" : "down", r_used(&t->to_air), r_used(&t->from_air));
 }
 
@@ -181,6 +187,7 @@ static int tap_init(struct wtap *t, const char *name, const char *driver, const 
     t->dev.priv = t;
     if (net_register_device(&t->dev) < 0) return 0;
     memcpy(t->dev.name, name, strlen(name) + 1);
+    if (t->kick) return 1;                                   /* ৪১ষ: usb0 — /dev নেই */
     devfs_register(name, wt_read, wt_write, t);
     devfs_set_poll(name, wt_devpoll);
     return 1;
@@ -197,9 +204,54 @@ int bnep_tap_init(void)
     return tap_init(&TAP[1], "bnep0", "bt-pan", "Bluetooth PAN through rozbtd");
 }
 
+/* ================= ধাপ ৪১ষ: usb0 — xhci.c (un_*) চালায় ================= */
+int usbtap_init(void (*kick)(void))
+{
+    TAP[2].kick = kick;
+    return tap_init(&TAP[2], "usb0", "usb-net", "phone or USB network");
+}
+
+/* link: mac = যুক্ত (DHCP নিজে শুরু হয়), NULL = বিচ্ছিন্ন */
+int usbtap_ready(void) { return TAP[2].dev.name[0] == 'u'; }   /* net_init হয়েছে (USB আগেও চালু হতে পারে) */
+
+void usbtap_link(const uint8_t *mac)
+{
+    uint8_t m[7];
+    m[0] = mac ? 'U' : 'D';
+    if (mac) memcpy(m + 1, mac, 6);
+    wt_write(&TAP[2], 0, m, mac ? 7 : 1);
+}
+
+/* USB থেকে আসা ফ্রেম (handle_events থেকেও ডাকা হয়: শুধু spinlock) */
+void usbtap_rx(const uint8_t *frame, uint32_t len)
+{
+    struct wtap *t = &TAP[2];
+    uint64_t f;
+    int r;
+    if (!t->link || len < 14 || len > NET_FRAME_MAX) { t->dev.rx_dropped++; return; }
+    f = spin_lock_irqsave(&t->lock);
+    r = r_put(&t->from_air, frame, len);
+    spin_unlock_irqrestore(&t->lock, f);
+    if (r < 0) { t->dev.rx_dropped++; return; }
+    t->dev.irqs++;
+}
+void usbtap_rx_done(void) { sched_event(); }         /* একগুচ্ছ ফ্রেমের পরে একবার */
+
+/* পাঠানোর পরের ফ্রেম buf-এ; ০ = নেই */
+uint32_t usbtap_tx(uint8_t *buf, uint32_t max)
+{
+    struct wtap *t = &TAP[2];
+    uint64_t f = spin_lock_irqsave(&t->lock);
+    uint32_t n = 0;
+    while (r_used(&t->to_air) >= 2 && !n) n = r_get(&t->to_air, buf, max);
+    spin_unlock_irqrestore(&t->lock, f);
+    return n;
+}
+
 /* net.c: MSI-র চেষ্টা শেষে — wlan0 (আর bnep0) ঘটনা দিয়ে জাগায়, তাই ১ ms poll লাগে না */
 void wltap_mark_evented(void)
 {
     TAP[0].dev.irq_vector = 0xFE;
     if (TAP[1].name) TAP[1].dev.irq_vector = 0xFE;           /* ৩৭ধ */
+    if (TAP[2].name) TAP[2].dev.irq_vector = 0xFE;           /* ৪১ষ */
 }
