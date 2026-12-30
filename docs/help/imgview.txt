@@ -4,7 +4,8 @@
   `imgview FOLDER`       thumbnails of that folder
   `imgview pic.jpg`      that picture big; Back shows its folder
   `imgview a.bmp b.ppm`  these files
-Reads .jpg .jpeg .png .bmp .gif .tga .ppm .pgm .pnm.
+Reads .jpg .jpeg .png .bmp .gif .tga .ppm .pgm .pnm .webp (WebP since
+phase 42q: lossy, lossless, transparent and animated).
 Phase 37e: the page icon at the right of the top row copies the text in
 the picture to the clipboard ([[rozocr]]; rozpkg install rozocr).
 Phase 37f: the round arrows icon under it opens Face Swap with this
@@ -23,6 +24,7 @@ to the thumbnails; q quits.
 Animated GIF (0.30.1): plays with its own speed; the status line shows
 "frame 3/6". (A GIF up to 256 MB unpacked; bigger ones show the first
 frame.) Make GIFs with rozPaint: `rozpkg install rozpaint`, [[rozpaint]].
+Animated WebP plays the same way (phase 42q).
 == Copy, cut, paste, rename, delete (phase 28c) ==
 Right-click a thumbnail: Open, Cut, Copy, Paste, Rename..., Delete...
 Right-click empty space: Paste, Refresh. Keys: Ctrl+X, Ctrl+C, Ctrl+V,
@@ -84,7 +86,7 @@ Open a picture big, then:
                        Enter (Apply crop) cuts, Esc (Cancel) leaves it
   Resize               a new width (the height follows), WIDTHxHEIGHT or 50%
   Ctrl+Z (Undo)        one step back (up to 8)
-  Ctrl+S (Save)        into the same file (it asks first); .gif .tga .ppm go
+  Ctrl+S (Save)        into the same file (it asks first); .gif .tga .ppm .webp go
                        to "Save as"
   Save as              a new name - .png, .jpg or .bmp
   Del (Delete)         the picture goes to the Trash (Files > Trash brings it

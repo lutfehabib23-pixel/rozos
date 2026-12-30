@@ -208,7 +208,7 @@ static void classify_base(struct ent *e)
         e->kind = 'c'; e->image = "c-file"; e->type = "C source"; return;
     }
     if (has_ext(n, ".png") || has_ext(n, ".jpg") || has_ext(n, ".jpeg") || has_ext(n, ".bmp") ||
-        has_ext(n, ".gif") || has_ext(n, ".ppm") || has_ext(n, ".tga")) {
+        has_ext(n, ".gif") || has_ext(n, ".ppm") || has_ext(n, ".tga") || has_ext(n, ".webp")) {   /* ধাপ ৪২থ: webp */
         e->kind = 'i'; e->image = "image-file"; e->type = "Image"; return;
     }
     if (has_ext(n, ".rwd")) {                    /* ধাপ ২৬ক: rozword-এর দলিল (rozpkg install rozword) */
@@ -3267,7 +3267,7 @@ static void *fp_worker(void *arg)
                 const char *nm = de->d_name;
                 if (nm[0] == '.') continue;
                 if (has_ext(nm, ".png") || has_ext(nm, ".jpg") || has_ext(nm, ".jpeg") || has_ext(nm, ".bmp") ||
-                    has_ext(nm, ".gif") || has_ext(nm, ".ppm") || has_ext(nm, ".tga")) {
+                    has_ext(nm, ".gif") || has_ext(nm, ".ppm") || has_ext(nm, ".tga") || has_ext(nm, ".webp")) {
                     if (!best[0] || strcasecmp(nm, best) < 0) snprintf(best, sizeof(best), "%s", nm);
                 } else if (is_video_file(nm)) {
                     if (!bestv[0] || strcasecmp(nm, bestv) < 0) snprintf(bestv, sizeof(bestv), "%s", nm);

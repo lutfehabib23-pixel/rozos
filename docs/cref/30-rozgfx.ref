@@ -521,19 +521,24 @@ int main(void)
 @end
 
 @entry gfx_load_image
-@also gfx_image_error gfx_save_bmp gfx_save_png gfx_load_image_stb jpeg png bmp
+@also gfx_image_error gfx_save_bmp gfx_save_png gfx_load_image_stb gfx_load_image_webp gfx_is_webp jpeg png bmp webp
 @header rozgfx.h
 @syntax gfx_surface *gfx_load_image(const char *path);
 @syntax const char *gfx_image_error(void);
 @syntax int gfx_save_bmp(const gfx_surface *s, const char *path);
 @syntax int gfx_save_png(const gfx_surface *s, const char *path);
 @syntax gfx_surface *gfx_load_image_stb(const unsigned char *data, long size);
-@summary Load a picture file (JPEG, PNG, BMP, GIF, TGA, PPM) or save one as BMP or PNG.
+@syntax gfx_surface *gfx_load_image_webp(const unsigned char *data, long size);
+@syntax int gfx_is_webp(const unsigned char *data, long size);
+@summary Load a picture file (JPEG, PNG, BMP, GIF, TGA, PPM, WebP) or save one as BMP or PNG.
 @desc
 The result is a new surface - free it with gfx_surface_free. If a picture
 cannot be decoded, gfx_image_error says why (it may be NULL when the file
 itself could not be opened - then errno tells). load_image_stb decodes a picture that is
-already in memory. save_bmp writes a 24-bit BMP; save_png (phase 19d)
+already in memory. WebP (phase 42q, libwebp): lossy, lossless and
+transparent pictures; an animated one gives its first frame.
+load_image_webp decodes one from memory, is_webp says whether the bytes
+start like a WebP file ("RIFF....WEBP"). save_bmp writes a 24-bit BMP; save_png (phase 19d)
 writes a compressed PNG - much smaller for drawings and screenshots. Both
 save the colours only, not the alpha (transparency). Pictures in rozOS: /usr/share/images, /usr/share/icons,
 /usr/share/games.
@@ -596,11 +601,13 @@ int main(void)
 @end
 
 @entry gfx_load_gif_anim
-@also gfx_free_gif_anim animated gif frames
+@also gfx_free_gif_anim gfx_load_webp_anim gfx_load_webp_anim_mem animated gif frames
 @header rozgfx.h
 @syntax int  gfx_load_gif_anim(const char *path, gfx_surface ***frames, int **delays_ms);
 @syntax void gfx_free_gif_anim(gfx_surface **frames, int *delays_ms, int n);
-@summary Load every frame of an animated GIF, with how long each one is shown.
+@syntax int  gfx_load_webp_anim(const char *path, gfx_surface ***frames, int **delays_ms);
+@syntax int  gfx_load_webp_anim_mem(const unsigned char *data, long size, gfx_surface ***frames, int **delays_ms);
+@summary Load every frame of an animated GIF or WebP, with how long each one is shown.
 @desc
 gfx_load_image gives only the first frame of a GIF; gfx_load_gif_anim gives
 all of them (0.30.1). Each frame is a full picture of the GIF's size, as it
@@ -608,7 +615,9 @@ looks on screen (earlier frames already drawn underneath), with alpha 0
 where the GIF is transparent. delays_ms[i] = how long frame i is shown, in
 milliseconds (a GIF without a delay gets 100). Free everything with
 gfx_free_gif_anim. The image viewer plays GIFs this way; rozPaint imports
-them as frames.
+them as frames. gfx_load_webp_anim (phase 42q) does the same for an
+animated WebP (a still WebP gives 1 frame); _mem reads it from memory.
+Both free with gfx_free_gif_anim.
 @returns
 The number of frames (1 for a still GIF), or 0 if the file cannot be read
 (gfx_image_error says why).

@@ -83,7 +83,7 @@ static char folder[512] = "/usr/share/images";
 
 static int is_image(const char *name)
 {
-    static const char *const ext[] = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tga", ".ppm", ".pgm", ".pnm" };
+    static const char *const ext[] = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tga", ".ppm", ".pgm", ".pnm", ".webp" };   /* ধাপ ৪২থ: webp */
     const char *dot = strrchr(name, '.');
     size_t i;
     if (!dot) return 0;
@@ -548,7 +548,8 @@ static int pf_get(const char *path, gfx_surface **out)
 }
 
 /* নামটা ঘরের চওড়ায় কাটা */
-/* অ্যানিমেটেড GIF: দেখা ছবিটা .gif আর একাধিক ফ্রেম হলে সব ফ্রেম মেমোরিতে রেখে পালা করে দেখানো */
+/* অ্যানিমেটেড GIF: দেখা ছবিটা .gif আর একাধিক ফ্রেম হলে সব ফ্রেম মেমোরিতে রেখে পালা করে দেখানো
+ * (ধাপ ৪২থ: চলমান .webp-ও একইভাবে) */
 static int an_for = -1, an_n, an_i;
 static gfx_surface **an_fr;
 static int *an_dl;
@@ -558,6 +559,12 @@ static int name_is_gif(const char *p)
 {
     size_t n = strlen(p);
     return n > 4 && (strcmp(p + n - 4, ".gif") == 0 || strcmp(p + n - 4, ".GIF") == 0);
+}
+
+static int name_is_webp(const char *p)          /* ধাপ ৪২থ */
+{
+    size_t n = strlen(p);
+    return n > 5 && strcasecmp(p + n - 5, ".webp") == 0;
 }
 
 static void anim_drop(void)
@@ -572,8 +579,9 @@ static gfx_surface *anim_frame(int cur, long now, int *tick)
     if (an_for != cur) {
         anim_drop();
         an_for = cur;
-        if (name_is_gif(files[cur]) && fsize[cur] < 64L * 1024 * 1024) {
-            an_n = gfx_load_gif_anim(files[cur], &an_fr, &an_dl);
+        if ((name_is_gif(files[cur]) || name_is_webp(files[cur])) && fsize[cur] < 64L * 1024 * 1024) {
+            an_n = name_is_webp(files[cur]) ? gfx_load_webp_anim(files[cur], &an_fr, &an_dl)
+                                            : gfx_load_gif_anim(files[cur], &an_fr, &an_dl);
             if (an_n > 0 && (long)an_fr[0]->w * an_fr[0]->h * an_n > 64L * 1024 * 1024) {   /* > ২৫৬ MB নয় */
                 gfx_free_gif_anim(an_fr, an_dl, an_n);
                 an_fr = NULL; an_dl = NULL; an_n = 0;

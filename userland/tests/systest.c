@@ -7135,6 +7135,74 @@ static void test_phase25b(void)
     free(b);
 }
 
+/* ---------- ধাপ ৪২থ: WebP পড়া (স্থির lossy, lossless + alpha, চলমান) ----------
+ * ছোট নমুনা ছবি এখানেই (হোস্টে Pillow/libwebp দিয়ে বানানো): ৮x৬ লাল lossy, ৫x৪ আধা-স্বচ্ছ সবুজ lossless,
+ * ৬x৬ দুই ফ্রেম (লাল ১২০ ms, নীল ৩০০ ms) */
+static const unsigned char st42q_lossy[68] = {
+    0x52, 0x49, 0x46, 0x46, 0x3c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0x30, 0x00, 0x00, 0x00,
+    0xd0, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x08, 0x00, 0x06, 0x00, 0x00, 0xc0, 0x12, 0x25, 0xa0, 0x02, 0x74, 0xba, 0x01, 0xf8,
+    0x00, 0x03, 0xb0, 0x00, 0xfe, 0xf9, 0x36, 0xcf, 0xff, 0x3b, 0x06, 0xc4, 0xbb, 0x5e, 0x39, 0xff, 0xfb, 0x8f, 0x2f, 0xdc,
+    0x79, 0x7e, 0xe3, 0xcb, 0xff, 0x71, 0x40, 0x00
+};
+static const unsigned char st42q_lossless[38] = {
+    0x52, 0x49, 0x46, 0x46, 0x1e, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x11, 0x00, 0x00, 0x00,
+    0x2f, 0x04, 0xc0, 0x00, 0x10, 0x07, 0x50, 0xe4, 0x2a, 0xd4, 0xa3, 0x80, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00
+};
+static const unsigned char st42q_anim[140] = {
+    0x52, 0x49, 0x46, 0x46, 0x84, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58, 0x0a, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x05, 0x00, 0x00, 0x41, 0x4e, 0x49, 0x4d, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x41, 0x4e, 0x4d, 0x46, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00,
+    0x00, 0x05, 0x00, 0x00, 0x78, 0x00, 0x00, 0x02, 0x56, 0x50, 0x38, 0x4c, 0x0f, 0x00, 0x00, 0x00, 0x2f, 0x05, 0x40, 0x01,
+    0x00, 0x07, 0x10, 0xfd, 0x8f, 0xfe, 0x07, 0x22, 0xa2, 0xff, 0x01, 0x00, 0x41, 0x4e, 0x4d, 0x46, 0x28, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x05, 0x00, 0x00, 0x2c, 0x01, 0x00, 0x00, 0x56, 0x50, 0x38, 0x4c,
+    0x0f, 0x00, 0x00, 0x00, 0x2f, 0x05, 0x40, 0x01, 0x00, 0x07, 0x10, 0xd1, 0xff, 0xfe, 0x07, 0x22, 0xa2, 0xff, 0x01, 0x00
+};
+
+static int st42q_write(const char *p, const unsigned char *d, size_t n)
+{
+    FILE *f = fopen(p, "wb");
+    int ok = f && fwrite(d, 1, n, f) == n;
+    if (f && fclose(f) != 0) ok = 0;
+    return ok;
+}
+static int near(int a, int b) { return a - b <= 12 && b - a <= 12; }
+
+static void test_phase42q(void)
+{
+    gfx_surface *s, **fr = NULL;
+    int *dl = NULL, n, ok;
+    uint32_t c;
+    ok = gfx_is_webp(st42q_lossy, sizeof(st42q_lossy)) && !gfx_is_webp((const unsigned char *)"RIFF0000WAVE", 12) &&
+         st42q_write("/tmp/.st42q-a.webp", st42q_lossy, sizeof(st42q_lossy)) &&
+         st42q_write("/tmp/.st42q-b.webp", st42q_lossless, sizeof(st42q_lossless)) &&
+         st42q_write("/tmp/.st42q-c.webp", st42q_anim, sizeof(st42q_anim));
+    s = ok ? gfx_load_image("/tmp/.st42q-a.webp") : NULL;
+    c = s ? s->px[(size_t)3 * s->stride + 4] : 0;
+    ok = ok && s && s->w == 8 && s->h == 6 && near((int)GFX_R(c), 200) && near((int)GFX_G(c), 30) && near((int)GFX_B(c), 40);
+    if (s) gfx_surface_free(s);
+    check(ok, "webp: a lossy picture opens with its size and colour");
+    s = gfx_load_image("/tmp/.st42q-b.webp");
+    c = s ? s->px[(size_t)2 * s->stride + 3] : 0;
+    check(s && s->w == 5 && s->h == 4 && GFX_R(c) == 10 && GFX_G(c) == 200 && GFX_B(c) == 30 && GFX_A(c) == 128,
+          "webp: a lossless picture with transparency opens exactly");
+    if (s) gfx_surface_free(s);
+    n = gfx_load_webp_anim("/tmp/.st42q-c.webp", &fr, &dl);
+    ok = n == 2 && fr[0]->w == 6 && fr[0]->h == 6 && dl[0] == 120 && dl[1] == 300 &&
+         fr[0]->px[0] == GFX_RGBA(255, 0, 0, 255) && fr[1]->px[0] == GFX_RGBA(0, 0, 255, 255);
+    if (n > 0) gfx_free_gif_anim(fr, dl, n);
+    s = gfx_load_image("/tmp/.st42q-c.webp");                 /* চলমান ছবির প্রথম ফ্রেম */
+    ok = ok && s && s->px[0] == GFX_RGBA(255, 0, 0, 255);
+    if (s) gfx_surface_free(s);
+    n = gfx_load_webp_anim("/tmp/.st42q-b.webp", &fr, &dl);   /* স্থির = ১ ফ্রেম */
+    ok = ok && n == 1;
+    if (n > 0) gfx_free_gif_anim(fr, dl, n);
+    check(ok, "webp: an animated picture gives every frame and its delay");
+    ok = st42q_write("/tmp/.st42q-a.webp", st42q_lossy, sizeof(st42q_lossy) / 2) && gfx_load_image("/tmp/.st42q-a.webp") == NULL &&
+         gfx_load_webp_anim("/tmp/.st42q-a.webp", &fr, &dl) == 0 && gfx_image_error() != NULL;
+    check(ok, "webp: a broken file is refused, not crashed on");
+    unlink("/tmp/.st42q-a.webp"); unlink("/tmp/.st42q-b.webp"); unlink("/tmp/.st42q-c.webp");
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -7550,6 +7618,7 @@ static void test_phase38s(void)
     test_phase42n_perm();
     test_phase42o();
     test_phase42p();
+    test_phase42q();                             /* ধাপ ৪২থ: WebP */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

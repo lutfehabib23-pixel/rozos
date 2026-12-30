@@ -66,6 +66,7 @@
       নিজের অ্যাকাউন্ট ছোঁয়া হয় না ([[user]])।
   42p) ইউজার 1000 হয়ে: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard
       ([[settings]])।
+  42q) WebP ছবি: lossy, স্বচ্ছসহ lossless, চলমান, ভাঙা ফাইল ([[imgview]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha 1ef20e32aafa7d1bc5711303cc5b0efe3ef223a18b9d18a7a319c496fef72563
+#en-sha e0d8354b3f3932f2f1ae6599a22ca57c40589a9e41f6b105caa105e9da07fbf5

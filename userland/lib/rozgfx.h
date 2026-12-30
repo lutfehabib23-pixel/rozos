@@ -159,12 +159,18 @@ void gfx_blit_scaled(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx
 void gfx_blit_scaled_smooth(gfx_surface *dst, int dx, int dy, int dw, int dh, const gfx_surface *src);
 
 /* ---------- ছবি ---------- */
-gfx_surface *gfx_load_image(const char *path);   /* .bmp .ppm .jpg .png .gif .tga; ব্যর্থ হলে NULL */
+gfx_surface *gfx_load_image(const char *path);   /* .bmp .ppm .jpg .png .gif .tga .webp (ধাপ ৪২থ); ব্যর্থ হলে NULL */
 /* অ্যানিমেটেড GIF-এর সব ফ্রেম + দেরি (ms); ফেরত ফ্রেম-সংখ্যা, ব্যর্থ 0। gfx_free_gif_anim দিয়ে মুক্তি */
 int  gfx_load_gif_anim(const char *path, gfx_surface ***frames, int **delays_ms);
 void gfx_free_gif_anim(gfx_surface **frames, int *delays_ms, int n);
+/* ধাপ ৪২থ: চলমান WebP — gfx_load_gif_anim-এর মতো (স্থির WebP = ১ ফ্রেম); মুক্তিও gfx_free_gif_anim।
+ * libwebp ছাড়া বানানো rozOS-এ 0। gfx_load_image() নিজেই .webp পড়ে (চলমান হলে প্রথম ফ্রেম) */
+int  gfx_load_webp_anim(const char *path, gfx_surface ***frames, int **delays_ms);
+int  gfx_load_webp_anim_mem(const unsigned char *data, long size, gfx_surface ***frames, int **delays_ms);
+int  gfx_is_webp(const unsigned char *data, long size);   /* "RIFF....WEBP" দিয়ে শুরু */
 const char *gfx_image_error(void);               /* ধাপ ১৪: শেষ ব্যর্থতার কারণ (JPEG/PNG ইত্যাদি) */
 gfx_surface *gfx_load_image_stb(const unsigned char *data, long size);   /* ভেতরের কাজে */
+gfx_surface *gfx_load_image_webp(const unsigned char *data, long size);  /* ধাপ ৪২থ: ভেতরের কাজে (stb-এর পথ এটা ডাকে) */
 int gfx_save_bmp(const gfx_surface *s, const char *path);   /* 0 = ঠিক আছে */
 int gfx_save_png(const gfx_surface *s, const char *path);   /* ধাপ ১৯ঘ: PNG (RGB, alpha নয়); 0 = ঠিক আছে */
 /* ধাপ ৩১খ: JPEG (baseline, 4:2:0, quality 1-100; ৮৫-৯০ ভালো) — 0 = ঠিক আছে */

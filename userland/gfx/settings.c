@@ -111,7 +111,7 @@ static int cur_fill, cur_splash;
 
 static int is_picture(const char *n)
 {
-    static const char *const ext[] = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tga", ".ppm" };
+    static const char *const ext[] = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tga", ".ppm", ".webp" };   /* ধাপ ৪২থ: webp */
     const char *dot = strrchr(n, '.');
     size_t i;
     if (!dot) return 0;

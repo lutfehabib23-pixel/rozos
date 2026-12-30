@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.15-phase42p** (December 2026), under active development.
+> **Current version: 0.42.16-phase42q** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
@@ -56,7 +56,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **Local AI** | **llama** package: language models on your own PC (Gemma 3/4), the **rozAI** window, *librozai* for C programs, **search by meaning** in Files, **OCR** (rozocr), **Face Swap**, speech to text and the **Rozy** voice assistant (whisper) |
 | **Desktop** | **rozwm** compositing window manager, themes **Classic**, **Modern dark** and **Modern light** (round corners, Mica, centred taskbar, big Start with the rozOS logo), the rozOS wallpaper by default, drag and drop, Print Screen, **rozterm** terminal, keyboard use everywhere, safe shut down, the update state on the top bar |
 | **Desktop apps** | **Code** (C/C++ editor with compile, run and debug), **Files** (like Windows 11: tabs, Home, Gallery, This PC, Details pane), **Notepad**, **Paint**, **Images**, **Settings**, **Hardware Information**, **Print**, calculator, calendar; Office packages: rozword (`.docx`), rozpdf, rozsheets (`.xlsx`) |
-| **Graphics & UI** | *librozgfx* (FreeType text, Bengali shaping, PNG/JPEG/GIF, pointer shapes), *librozui* widgets, *rozglyph* (Windows 11-style drawing), *librozgame* with multi-core `game_parallel_for` and six games |
+| **Graphics & UI** | *librozgfx* (FreeType text, Bengali shaping, PNG/JPEG/GIF/WebP incl. animated, pointer shapes), *librozui* widgets, *rozglyph* (Windows 11-style drawing), *librozgame* with multi-core `game_parallel_for` and six games |
 | **Bengali (বাংলা)** | Avro phonetic typing everywhere (Ctrl+Space), joined letters in windows, the terminal and `edit`; help pages and the C reference in Bangla |
 | **Docs** | **152** built-in help pages and a Turbo C-style **C reference** of **508** pages (every example compiled by `make cref-check`), both in English and Bangla (`make help-check` keeps them in step); one file for AI helpers in `/usr/share/doc/rozos` |
 | **Shell & logs** | `rozsh` (pipes, redirection, jobs), about 60 own programs and 70 tools from sbase; `dmesg`, `/var/log/kernel.log`, `rozlog` |
@@ -90,6 +90,7 @@ cd rozOS
 ./toolchain/get-sbase.sh       # sbase    (grep, sed, sort, head, tail ...)
 ./toolchain/get-freetype.sh    # FreeType (smooth fonts)
 ./toolchain/get-kbts.sh        # kb_text_shape (Bengali joined letters)
+./toolchain/get-libwebp.sh     # libwebp  (.webp pictures, also animated)
 ./toolchain/get-fonts.sh       # desktop fonts (OFL)
 make check-tools               # every line should say "ok"
 ```
@@ -299,6 +300,7 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 | [cJSON](https://github.com/DaveGamble/cJSON) | JSON (package) | MIT |
 | [stb_truetype / stb_image](https://github.com/nothings/stb) | fonts, images | MIT / public domain |
 | [FreeType](https://freetype.org) | smooth font rendering (`./toolchain/get-freetype.sh`) | FreeType License (BSD-style) |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) 1.5.0 | WebP pictures, decoder only (`./toolchain/get-libwebp.sh`) | BSD-3-Clause |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 | speech to text: `whisper`, Rozy, rozvoice, `rozai_transcribe` (package `whisper`) | MIT |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) b13458 + [sqlite-vec](https://github.com/asg017/sqlite-vec) 0.1.9 | local AI engine `rozaid`, librozai, rozsearch (package `llama`) | MIT / MIT or Apache-2.0 |
 | [ncnn](https://github.com/Tencent/ncnn) 20250503 (Tencent) | neural network engine for rozocr and rozsprite (package `ncnn`, linked in) | BSD-3-Clause |

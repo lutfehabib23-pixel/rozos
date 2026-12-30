@@ -4,7 +4,8 @@
   `imgview FOLDER`       সেই ফোল্ডারের ছোট রূপ
   `imgview pic.jpg`      সেই ছবি বড় করে; Back তার ফোল্ডার দেখায়
   `imgview a.bmp b.ppm`  এই ফাইলগুলো
-পড়ে .jpg .jpeg .png .bmp .gif .tga .ppm .pgm .pnm।
+পড়ে .jpg .jpeg .png .bmp .gif .tga .ppm .pgm .pnm .webp (WebP ধাপ 42q থেকে: lossy,
+lossless, স্বচ্ছ আর চলমান)।
 ধাপ 37e: ওপরের সারির ডানে পাতার আইকন ছবির লেখা clipboard-এ কপি করে ([[rozocr]];
 rozpkg install rozocr)।
 ধাপ 37f: তার নিচের গোল তীরের আইকন এই ছবি দিয়ে Face Swap খোলে ([[faceswap]];
@@ -20,7 +21,7 @@ rozpkg install rozfaceswap)।
 Back, Esc বা Backspace ছোট রূপে ফেরে; q বেরোয়।
 চলমান GIF (0.30.1): নিজের গতিতে চলে; status লাইন দেখায় "frame 3/6"। (খোলার পরে ২৫৬ MB
 পর্যন্ত GIF; বড়গুলো প্রথম ফ্রেম দেখায়।) rozPaint দিয়ে GIF বানান: `rozpkg install rozpaint`,
-[[rozpaint]]।
+[[rozpaint]]। চলমান WebP-ও একইভাবে চলে (ধাপ 42q)।
 == কপি, কাটা, বসানো, নাম বদল, মোছা (Copy, cut, paste, rename, delete, ধাপ 28c) ==
 একটা ছোট রূপে ডান-ক্লিক: Open, Cut, Copy, Paste, Rename..., Delete...
 ফাঁকা জায়গায় ডান-ক্লিক: Paste, Refresh। কী: Ctrl+X, Ctrl+C, Ctrl+V, F2 (নাম বদল), Del
@@ -73,7 +74,7 @@ Files একই cache ব্যবহার করে ([[filemanager]])।
                        Enter (Apply crop) কাটে, Esc (Cancel) রেখে দেয়
   Resize               নতুন চওড়া (উচ্চতা সাথে বদলায়), WIDTHxHEIGHT বা 50%
   Ctrl+Z (Undo)        এক ধাপ পেছনে (৮টা পর্যন্ত)
-  Ctrl+S (Save)        একই ফাইলে (আগে জিজ্ঞেস করে); .gif .tga .ppm যায়
+  Ctrl+S (Save)        একই ফাইলে (আগে জিজ্ঞেস করে); .gif .tga .ppm .webp যায়
                        "Save as"-এ
   Save as              নতুন নাম - .png, .jpg বা .bmp
   Del (Delete)         ছবি Trash-এ যায় (Files > Trash ফেরত আনে); ছোট রূপে
@@ -81,4 +82,4 @@ Files একই cache ব্যবহার করে ([[filemanager]])।
 status লাইনে নামের আগে একটা তারা = বদল এখনো রাখা হয়নি। অন্য ছবিতে যাওয়া, Back, q বা জানালা
 বন্ধ করা জিজ্ঞেস করে: Save / Don't save / Cancel। রাখার সময় ছবি সোজা রাখা হয় (ক্যামেরা যেমন
 ঘুরিয়েছিল)।
-#en-sha c2dc97582237f41d01ac722003bf6b12014dbe1bb7d5d605cdbe4b33c7969f17
+#en-sha bfc1a3d43b6f9c48845ba9d245e129ba557c0f5b36d2646f8782c86821c8b405

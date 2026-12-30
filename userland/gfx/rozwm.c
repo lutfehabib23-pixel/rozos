@@ -1256,7 +1256,7 @@ static int icon_marked(int i) { return i >= 0 && i < nicons_total() && (i == ico
 
 static int is_picture(const char *n)
 {
-    static const char *const ext[] = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tga", ".ppm" };
+    static const char *const ext[] = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tga", ".ppm", ".webp" };   /* ধাপ ৪২থ: webp */
     const char *dot = strrchr(n, '.');
     size_t i;
     if (!dot) return 0;

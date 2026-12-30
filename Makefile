@@ -13,6 +13,7 @@
 #   ./toolchain/get-lua.sh, get-zlib.sh   ধাপ ১৬খ-১: Lua ও zlib সোর্স — /bin/lua, gzip, liblua.a, libz.a
 #   ./toolchain/get-freetype.sh ধাপ ২৩ক: FreeType সোর্স — মসৃণ TrueType লেখা
 #   ./toolchain/get-kbts.sh    ধাপ ২৩খ: kb_text_shape — বাংলা যুক্তাক্ষর (shaping)
+#   ./toolchain/get-libwebp.sh ধাপ ৪২থ: libwebp — .webp ছবি পড়া (স্থির আর চলমান)
 #   ./toolchain/get-fonts.sh   ধাপ ২৩ক: Inter, JetBrains Mono, Noto, বাংলা ফন্ট ইত্যাদি
 #   ./toolchain/get-sbase.sh   ধাপ ১৯ছ: sbase সোর্স — grep, sed, sort, head, tail, find, xargs ...
 #   make userland   ইউজার প্রোগ্রাম (ধাপ ৬-৭): build/userland/bin/* (init, rozsh, edit, ls ...)
@@ -168,6 +169,22 @@ FONT_EXTRA   := $(wildcard ports/fonts/src/*.ttf ports/fonts/src/LICENSE-*.txt)
 KBTS_SRC     := ports/kbts/src
 HAVE_KBTS    := $(if $(and $(HAVE_FREETYPE),$(wildcard $(KBTS_SRC)/kb_text_shape.h)),1,)
 
+# ---------- libwebp (ধাপ ৪২থ: .webp ছবি) ----------
+# সোর্স: ./toolchain/get-libwebp.sh → ports/libwebp/src। শুধু পড়ার অংশ (dec, demux, dsp, utils; encoder নয়)।
+# FreeType-এর মতো অবজেক্ট librozgfx.a/.so-র ভেতরেই যায়। না থাকলে .webp খোলে না, বাকি সব আগের মতো।
+WEBP_SRC     := ports/libwebp/src
+WEBP_BUILD   := $(BUILD)/libwebp
+HAVE_WEBP    := $(if $(wildcard $(WEBP_SRC)/src/webp/decode.h),1,)
+WEBP_DSP     := alpha_processing alpha_processing_sse2 alpha_processing_sse41 cpu dec dec_clip_tables dec_sse2 dec_sse41 \
+                filters filters_sse2 lossless lossless_sse2 lossless_sse41 rescaler rescaler_sse2 upsampling \
+                upsampling_sse2 upsampling_sse41 yuv yuv_sse2 yuv_sse41
+WEBP_UTILS   := bit_reader_utils color_cache_utils filters_utils huffman_utils palette quant_levels_dec_utils \
+                rescaler_utils random_utils thread_utils utils
+WEBP_MODS    := $(patsubst %,dec/%,alpha_dec buffer_dec frame_dec idec_dec io_dec quant_dec tree_dec vp8_dec vp8l_dec webp_dec) \
+                demux/demux demux/anim_decode $(addprefix dsp/,$(WEBP_DSP)) $(addprefix utils/,$(WEBP_UTILS))
+WEBP_OBJS    := $(if $(HAVE_WEBP),$(patsubst %,$(WEBP_BUILD)/%.o,$(WEBP_MODS)))
+WEBP_CFLAGS  := $(USER_CFLAGS) -w -I$(WEBP_SRC) -I$(WEBP_SRC)/src
+
 # ---------- rozhttp (ধাপ ১০): http/https ক্লায়েন্ট লাইব্রেরি — http-get ও rozpkg ব্যবহার করে ----------
 ROZHTTP_SRCS := userland/lib/rozhttp.c    # শুধু এটা — পুরোনো ধাপ ৬-এর userland/lib/ulib.c (থাকলে) বাদ
 ROZHTTP_OBJS := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZHTTP_SRCS))
@@ -176,6 +193,7 @@ ROZHTTP_A    := $(USER_BUILD)/lib/librozhttp.a
 ROZGFX_SRCS  := userland/lib/rozgfx.c userland/lib/rozgfx_ttf.c userland/lib/rozgfx_img.c userland/lib/rozgfx_out.c \
                 $(if $(HAVE_FREETYPE),userland/lib/rozgfx_ft.c) $(if $(HAVE_KBTS),userland/lib/rozgfx_shape.c)
 ROZGFX_OBJS  := $(patsubst userland/lib/%.c,$(USER_BUILD)/lib/%.o,$(ROZGFX_SRCS))
+GFX_EXT_OBJS := $(FT_OBJS) $(WEBP_OBJS)                 # ধাপ ৪২থ: librozgfx-এর ভেতরের বাইরের লাইব্রেরি
 ROZGFX_A     := $(USER_BUILD)/lib/librozgfx.a
 # ধাপ ১৪: rozui (3D UI) — rozgfx-এর ওপর
 ROZUI_SRCS   := userland/lib/rozui.c userland/lib/rozbn.c userland/lib/rozthumb.c userland/lib/rozjpegdc.c userland/lib/rozglyph.c   # ধাপ ২৩গ: rozbn = অভ্র phonetic; ২৮চ-১/২: rozthumb, rozjpegdc; ৩৬ঙ: rozglyph (মসৃণ আইকন, Win11 মেনু)
@@ -486,7 +504,7 @@ SO_LIBS      := $(LIBC_SO) $(SO_BUILD)/librozgfx.so $(SO_BUILD)/librozui.so $(SO
 SO_STRIPPED  := $(patsubst $(SO_BUILD)/%,$(SO_BUILD)/strip/%,$(SO_LIBS))
 LD_STRIPPED  := $(SO_BUILD)/strip/ld-rozos.so
 PIC_STAMP    := $(PIC_BUILD)/.stamp
-PIC_OBJS_ALL := $(LIBC_OBJS) $(ROZGFX_OBJS) $(FT_OBJS) $(ROZUI_OBJS) $(ROZHTTP_OBJS) $(MBEDTLS_OBJS) \
+PIC_OBJS_ALL := $(LIBC_OBJS) $(ROZGFX_OBJS) $(GFX_EXT_OBJS) $(ROZUI_OBJS) $(ROZHTTP_OBJS) $(MBEDTLS_OBJS) \
                 $(if $(HAVE_ZLIB),$(ZLIB_OBJS)) $(if $(HAVE_LUA),$(LUA_OBJS))
 LD_CFLAGS    := -std=c99 $(OPT) -g -pipe -Wall -Wextra -m64 -march=x86-64 -ffreestanding -nostdinc \
                 -isystem $(CC_INCLUDE) -Ilibc/include -Ilibc/src -fPIC -fvisibility=hidden \
@@ -506,7 +524,7 @@ $(LIBC_SO): $(PIC_STAMP)
 
 $(SO_BUILD)/librozgfx.so: $(PIC_STAMP) $(LIBC_SO)
 	@echo "  SO      $@"
-	@$(CC) $(SO_LDFLAGS) -Wl,-soname,librozgfx.so -o $@ $(call pic,$(ROZGFX_OBJS) $(FT_OBJS)) -lc -lgcc
+	@$(CC) $(SO_LDFLAGS) -Wl,-soname,librozgfx.so -o $@ $(call pic,$(ROZGFX_OBJS) $(GFX_EXT_OBJS)) -lc -lgcc
 
 $(SO_BUILD)/librozui.so: $(PIC_STAMP) $(SO_BUILD)/librozgfx.so $(LIBC_SO)
 	@echo "  SO      $@"
@@ -673,16 +691,26 @@ $(USER_BUILD)/lib/rozgfx.o: LIB_EXTRA_CFLAGS := -DROZOS_HAVE_FREETYPE
 $(USER_BUILD)/lib/rozgfx_ft.o: LIB_EXTRA_CFLAGS := -DROZOS_HAVE_FREETYPE -I$(FT_SRC)/include $(if $(HAVE_KBTS),-DROZOS_HAVE_KBTS)
 endif
 $(USER_BUILD)/lib/rozgfx_shape.o: LIB_EXTRA_CFLAGS := -w -I$(KBTS_SRC)
+# ধাপ ৪২থ: libwebp থাকলে rozgfx_img.c .webp পড়ে
+ifeq ($(HAVE_WEBP),1)
+$(USER_BUILD)/lib/rozgfx_img.o: LIB_EXTRA_CFLAGS := -w -DROZOS_HAVE_WEBP -I$(WEBP_SRC)/src
+$(USER_BUILD)/lib/rozgfx_img.o: $(WEBP_SRC)/src/webp/decode.h
+endif
+
+$(WEBP_BUILD)/%.o: $(WEBP_SRC)/src/%.c
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (libwebp)"
+	@$(CC) $(WEBP_CFLAGS) -c $< -o $@
 
 $(FT_BUILD)/%.o: $(FT_SRC)/src/%.c ports/freetype/rozos/rozft-module.h ports/freetype/rozos/rozft-option.h
 	@mkdir -p $(dir $@)
 	@echo "  CC      $< (freetype)"
 	@$(CC) $(FT_CFLAGS) -c $< -o $@
 
-$(ROZGFX_A): $(ROZGFX_OBJS) $(FT_OBJS)
+$(ROZGFX_A): $(ROZGFX_OBJS) $(GFX_EXT_OBJS)
 	@echo "  AR      $@"
 	@rm -f $@
-	@$(USER_AR) rcs $@ $(ROZGFX_OBJS) $(FT_OBJS)
+	@$(USER_AR) rcs $@ $(ROZGFX_OBJS) $(GFX_EXT_OBJS)
 
 $(ROZUI_A): $(ROZUI_OBJS)
 	@echo "  AR      $@"
@@ -935,13 +963,14 @@ tcc-check:
 	@test -n "$(HAVE_BEARSSL)" || echo "  NOTE    BearSSL সোর্স নেই — https ও rozpkg চলবে না। আনতে: ./toolchain/get-bearssl.sh"
 	@test -n "$(HAVE_FREETYPE)" || echo "  NOTE    FreeType সোর্স নেই — লেখা আগের মতো বিটম্যাপে। আনতে: ./toolchain/get-freetype.sh"
 	@test -n "$(HAVE_KBTS)" || echo "  NOTE    kb_text_shape নেই — বাংলা যুক্তাক্ষর জোড়া লাগবে না। আনতে: ./toolchain/get-kbts.sh"
+	@test -n "$(HAVE_WEBP)" || echo "  NOTE    libwebp নেই — .webp ছবি খুলবে না। আনতে: ./toolchain/get-libwebp.sh"
 	@test -n "$(FONT_EXTRA)" || echo "  NOTE    TrueType ফন্ট নেই (Inter, JetBrains Mono ...)। আনতে: ./toolchain/get-fonts.sh"
 	@test -n "$(HAVE_SBASE)" || echo "  NOTE    sbase সোর্স নেই — grep, sed, sort, head, tail ... বাদ। আনতে: ./toolchain/get-sbase.sh"
 	@test -n "$(HAVE_LUA)" || echo "  NOTE    Lua সোর্স নেই — /bin/lua বাদ। আনতে: ./toolchain/get-lua.sh"
 	@test -n "$(HAVE_ZLIB)" || echo "  NOTE    zlib সোর্স নেই — libz ও gzip বাদ। আনতে: ./toolchain/get-zlib.sh"
 
 # মধ্যবর্তী .o ফাইল make যেন মুছে না ফেলে (নইলে প্রতিবার আবার বিল্ড)
-.SECONDARY: $(FT_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
+.SECONDARY: $(FT_OBJS) $(WEBP_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
 
 # sysroot + /bin-এর প্রোগ্রাম + rozlibc (/usr/include, /usr/lib — ধাপ ৮-এর TCC-র জন্য)
 $(BUILD)/modules/%.ko: modules/%.c kernel/include/rozos/module.h kernel/include/rozos/driver.h kernel/include/rozos/pci.h
@@ -971,6 +1000,7 @@ define stage_root
 	@mkdir -p $(1)/usr/src/gfx && cp $(GFX_SRC_FILES) $(1)/usr/src/gfx/
 	$(if $(FONT_EXTRA),@cp $(FONT_EXTRA) $(1)/usr/share/fonts/)
 	$(if $(HAVE_FREETYPE),@cp $(FT_SRC)/docs/FTL.TXT $(1)/usr/share/fonts/LICENSE-FreeType.txt)
+	$(if $(HAVE_WEBP),@mkdir -p $(1)/usr/share/licenses && cp $(WEBP_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-libwebp.txt && cp $(WEBP_SRC)/PATENTS $(1)/usr/share/licenses/PATENTS-libwebp.txt)
 	@mkdir -p $(1)/usr/src/games $(1)/usr/share/games && cp $(GAME_SRC_FILES) $(1)/usr/src/games/
 	@mkdir -p $(1)/usr/share/cref && $(if $(CREF_FILES),cp $(CREF_FILES) $(1)/usr/share/cref/,true)
 	@mkdir -p $(1)/usr/share/cref/bn && $(if $(CREF_BN_FILES),cp $(CREF_BN_FILES) $(1)/usr/share/cref/bn/,true)
@@ -1227,6 +1257,8 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   echo "mkdir /usr/share/fonts"; echo "mkdir /usr/share/images"; \
 	   for f in $(FONT_FILES); do echo "rm /usr/share/fonts/$$(basename $$f)"; echo "write $$f /usr/share/fonts/$$(basename $$f)"; done; \
 	   $(if $(HAVE_FREETYPE),echo "rm /usr/share/fonts/LICENSE-FreeType.txt"; echo "write $(FT_SRC)/docs/FTL.TXT /usr/share/fonts/LICENSE-FreeType.txt";) \
+	   $(if $(HAVE_WEBP),echo "mkdir /usr/share/licenses"; for f in LICENSE:COPYING PATENTS:PATENTS; do echo "rm /usr/share/licenses/$${f%%:*}-libwebp.txt"; \
+	     echo "write $(WEBP_SRC)/$${f#*:} /usr/share/licenses/$${f%%:*}-libwebp.txt"; done;) \
 	   for f in $(IMAGE_FILES); do echo "rm /usr/share/images/$$(basename $$f)"; echo "write $$f /usr/share/images/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/icons"; \
 	   echo "mkdir /lib"; echo "mkdir /lib/modules"; echo "mkdir /usr/src/modules"; \

@@ -66,5 +66,7 @@
       your own accounts are not touched ([[user]]).
   42p) as user 1000: own folders, own look settings, a private clipboard
       ([[settings]]).
+  42q) WebP pictures: lossy, lossless with transparency, animated, a broken
+      file ([[imgview]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

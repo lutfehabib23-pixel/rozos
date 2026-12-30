@@ -239,11 +239,13 @@ open: PDF বা NULL (ফাইল বানানো যায় না); add
 ব্যর্থ হলে বা কোনো পাতা না থাকলে close -1 দেয়)।
 
 @entry gfx_load_image
-@summary একটা ছবির ফাইল (JPEG, PNG, BMP, GIF, TGA, PPM) লোড করা, বা BMP বা PNG হিসেবে সংরক্ষণ।
+@summary একটা ছবির ফাইল (JPEG, PNG, BMP, GIF, TGA, PPM, WebP) লোড করা, বা BMP বা PNG হিসেবে সংরক্ষণ।
 @desc
 ফল একটা নতুন surface - gfx_surface_free দিয়ে মুক্ত করুন। ছবি খোলা না গেলে
 gfx_image_error কারণ বলে (ফাইলটাই খোলা না গেলে NULL হতে পারে - তখন errno বলে)।
-load_image_stb মেমোরিতে আগে থেকে থাকা ছবি খোলে। save_bmp ২৪-বিট BMP লেখে;
+load_image_stb মেমোরিতে আগে থেকে থাকা ছবি খোলে। WebP (ধাপ 42q, libwebp): lossy, lossless
+আর স্বচ্ছ ছবি; চলমান হলে প্রথম ফ্রেম। load_image_webp মেমোরি থেকে একটা খোলে, is_webp বলে
+বাইটগুলো WebP ফাইলের মতো ("RIFF....WEBP") শুরু হয়েছে কিনা। save_bmp ২৪-বিট BMP লেখে;
 save_png (ধাপ 19d) চাপা (compressed) PNG লেখে - আঁকা ছবি আর স্ক্রিনশটে অনেক ছোট।
 দুটোই শুধু রঙ রাখে, alpha (স্বচ্ছতা) নয়। rozOS-এর ছবি: /usr/share/images,
 /usr/share/icons, /usr/share/games।
@@ -263,13 +265,15 @@ YYYY-MM-DD-HHMMSS.png হিসেবে (স্থানীয় সময়,
 save_screenshot 0 বা -1; usb_stick_dir stick থাকলে 0, নইলে -1।
 
 @entry gfx_load_gif_anim
-@summary একটা চলমান GIF-এর সব ফ্রেম লোড করা, আর প্রতিটা কতক্ষণ দেখায়।
+@summary একটা চলমান GIF বা WebP-এর সব ফ্রেম লোড করা, আর প্রতিটা কতক্ষণ দেখায়।
 @desc
 gfx_load_image GIF-এর শুধু প্রথম ফ্রেম দেয়; gfx_load_gif_anim সবগুলো দেয় (0.30.1)।
 প্রতিটা ফ্রেম GIF-এর মাপের পুরো ছবি, পর্দায় যেমন দেখায় (আগের ফ্রেম নিচে আঁকা), আর GIF
 যেখানে স্বচ্ছ সেখানে alpha 0। delays_ms[i] = ফ্রেম i কতক্ষণ দেখায়, মিলিসেকেন্ডে (বিরতি
 ছাড়া GIF পায় 100)। সব gfx_free_gif_anim দিয়ে মুক্ত করুন। ছবি দেখার প্রোগ্রাম এভাবেই
-GIF চালায়; rozPaint এগুলো ফ্রেম হিসেবে আনে।
+GIF চালায়; rozPaint এগুলো ফ্রেম হিসেবে আনে। gfx_load_webp_anim (ধাপ 42q) চলমান WebP-র
+জন্য একই কাজ করে (স্থির WebP দেয় ১টা ফ্রেম); _mem মেমোরি থেকে পড়ে। দুটোই
+gfx_free_gif_anim দিয়ে মুক্ত।
 @returns
 কয়টা ফ্রেম (স্থির GIF-এ 1), বা ফাইল পড়া না গেলে 0 (gfx_image_error কারণ বলে)।
 
