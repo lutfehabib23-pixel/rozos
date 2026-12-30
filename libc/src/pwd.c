@@ -12,6 +12,7 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include <rozos.h>      /* ধাপ ৪২ড: __syscall6 */
 
 #define LINE_SZ 512
 #define MAX_MEM 32
@@ -236,18 +237,43 @@ struct group *getgrgid(gid_t gid)
     return r;
 }
 
-int initgroups(const char *user, gid_t gid)
+/* ধাপ ৪২ড: /etc/group-এ যেসব গ্রুপে user আছে, সাথে তার নিজের gid। *n = list-এ জায়গা; ফেরার সময় মোট কয়টা */
+int getgrouplist(const char *user, gid_t gid, gid_t *list, int *n)
 {
-    (void)user;
-    (void)gid;
-    return 0;
+    char line[LINE_SZ];
+    char *mem[MAX_MEM + 1];
+    struct group g;
+    int room = *n, k = 0, i;
+    FILE *f = fopen("/etc/group", "r");
+    if (room > 0) list[0] = gid;
+    k = 1;
+    if (f) {
+        while (fgets(line, sizeof(line), f)) {
+            if (parse_gr(line, &g, mem, MAX_MEM) < 0 || g.gr_gid == gid) continue;
+            for (i = 0; mem[i] && strcmp(mem[i], user); i++) { }
+            if (!mem[i]) continue;
+            if (k < room) list[k] = g.gr_gid;
+            k++;
+        }
+        fclose(f);
+    }
+    *n = k;
+    return k <= room ? k : -1;
 }
 
 int setgroups(size_t n, const gid_t *list)
 {
-    (void)list;
-    if (n > 1) { errno = EPERM; return -1; }
-    return 0;
+    long r = __syscall6(116, (long)n, (long)list, 0, 0, 0, 0);
+    if (r == -ENOSYS) r = n > 1 ? -EPERM : 0;    /* পুরোনো কার্নেল */
+    return (int)__syscall_ret(r);
+}
+
+int initgroups(const char *user, gid_t gid)
+{
+    gid_t list[32];
+    int n = 32;
+    if (getgrouplist(user, gid, list, &n) < 0) n = 32;   /* বাড়তিগুলো বাদ (কার্নেলের সীমা ৩২) */
+    return setgroups((size_t)n, list);
 }
 
 /* ---------- লগইন নাম ---------- */

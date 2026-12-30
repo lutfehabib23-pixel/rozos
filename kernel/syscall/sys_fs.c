@@ -530,6 +530,35 @@ static int64_t sys_fchmod(struct interrupt_frame *f, uint64_t fd, uint64_t mode,
     return vfs_fchmod((int)fd, (uint32_t)mode);
 }
 
+/* ধাপ ৪২ড: chown, lchown (symlink-এর নিজের), fchown */
+static int64_t do_chown(uint64_t upath, uint64_t uid, uint64_t gid, int follow)
+{
+    char path[VFS_PATH_MAX];
+    int err = user_path(upath, path);
+    return err < 0 ? err : vfs_chown(path, (uint32_t)uid, (uint32_t)gid, follow);
+}
+
+static int64_t sys_chown(struct interrupt_frame *f, uint64_t upath, uint64_t uid, uint64_t gid,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)f; (void)a4; (void)a5; (void)a6;
+    return do_chown(upath, uid, gid, 1);
+}
+
+static int64_t sys_lchown(struct interrupt_frame *f, uint64_t upath, uint64_t uid, uint64_t gid,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)f; (void)a4; (void)a5; (void)a6;
+    return do_chown(upath, uid, gid, 0);
+}
+
+static int64_t sys_fchown(struct interrupt_frame *f, uint64_t fd, uint64_t uid, uint64_t gid,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)f; (void)a4; (void)a5; (void)a6;
+    return vfs_fchown((int)fd, (uint32_t)uid, (uint32_t)gid);
+}
+
 static int64_t sys_close(struct interrupt_frame *f, uint64_t fd, uint64_t a2, uint64_t a3,
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -1242,6 +1271,8 @@ static int fill_linux_stat(const struct vfs_stat *st, uint64_t ust)
                  (st->type == VNODE_DIR ? S_IFDIR : st->type == VNODE_CHARDEV ? S_IFCHR :
                   st->type == VNODE_SOCKET ? S_IFSOCK : st->type == VNODE_FIFO ? S_IFIFO :
                   st->type == VNODE_SYMLINK ? S_IFLNK : S_IFREG);   /* ধাপ ৪১ঞ */
+    ls.st_uid = st->uid;                         /* ধাপ ৪২ড: আগে সবসময় 0 */
+    ls.st_gid = st->gid;
     ls.st_size = (int64_t)st->size;
     ls.st_blksize = 4096;
     ls.st_blocks = (int64_t)((st->size + 511) / 512);
@@ -1293,6 +1324,8 @@ static int64_t sys_statx(struct interrupt_frame *f, uint64_t dirfd, uint64_t upa
     sx.stx_mask = STATX_BASIC_STATS | (st.btime ? STATX_BTIME : 0);
     sx.stx_blksize = 4096;
     sx.stx_nlink = st.nlink;
+    sx.stx_uid = st.uid;                         /* ধাপ ৪২ড */
+    sx.stx_gid = st.gid;
     sx.stx_mode = (uint16_t)((st.mode & 07777) |
                   (st.type == VNODE_DIR ? S_IFDIR : st.type == VNODE_CHARDEV ? S_IFCHR :
                    st.type == VNODE_SOCKET ? S_IFSOCK : st.type == VNODE_FIFO ? S_IFIFO :
@@ -1570,8 +1603,8 @@ static int64_t sys_mkdir(struct interrupt_frame *f, uint64_t upath, uint64_t mod
 {
     char path[VFS_PATH_MAX];
     int err = user_path(upath, path);
-    (void)f; (void)mode; (void)a3; (void)a4; (void)a5; (void)a6;
-    return err < 0 ? err : vfs_mkdir(path);
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    return err < 0 ? err : vfs_mkdir_mode(path, (uint32_t)mode);   /* ধাপ ৪২ড: আগে mode উপেক্ষা */
 }
 
 static int64_t sys_rmdir(struct interrupt_frame *f, uint64_t upath, uint64_t a2, uint64_t a3,
@@ -1799,6 +1832,9 @@ void sys_fs_register(void)
     syscall_register(SYS_chdir, sys_chdir, "chdir");
     syscall_register(SYS_getcwd, sys_getcwd, "getcwd");
     syscall_register(SYS_mkdir, sys_mkdir, "mkdir");
+    syscall_register(SYS_chown, sys_chown, "chown");        /* ধাপ ৪২ড */
+    syscall_register(SYS_fchown, sys_fchown, "fchown");
+    syscall_register(SYS_lchown, sys_lchown, "lchown");
     syscall_register(SYS_rmdir, sys_rmdir, "rmdir");
     syscall_register(SYS_unlink, sys_unlink, "unlink");
     syscall_register(SYS_rename, sys_rename, "rename");     /* ধাপ ১৫ক */

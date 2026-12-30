@@ -22,6 +22,7 @@ void setgrent(void);
 void endgrent(void);
 int  initgroups(const char *user, gid_t gid);
 int  setgroups(size_t n, const gid_t *list);
+int  getgrouplist(const char *user, gid_t gid, gid_t *list, int *n);   /* ধাপ ৪২ড */
 
 #ifdef __cplusplus
 }

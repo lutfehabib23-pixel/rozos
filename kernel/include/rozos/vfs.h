@@ -112,6 +112,7 @@ struct vnode {
      * EAGAIN/ছোট পড়া-লেখা পায়। শুধু "বদলেছে কিনা" দেখা হয় */
     volatile uint32_t rseq, wseq;
     volatile uint32_t readers;   /* ধাপ ৪২ঝ: কয়জন mount-এর lock ছাড়া এর ডেটা কপি করছে (vfs.c) */
+    uint32_t uid, gid;           /* ধাপ ৪২ড: মালিক আর গ্রুপ; মালিক রাখে না এমন ফাইলসিস্টেমে (FAT, NTFS, ISO) 0 = root */
 };
 
 struct vfs_dirent {
@@ -131,6 +132,7 @@ struct vfs_stat {
     const char *fs_name;         /* কোন ফাইলসিস্টেমে */
     uint64_t atime, btime;       /* ধাপ ৩৮ছ: শেষ পড়া, তৈরি (0 = অজানা) */
     uint32_t dev;                /* ধাপ ৪১ঙ: কোন mount (st_dev); pipe/socket = 0 */
+    uint32_t uid, gid;           /* ধাপ ৪২ড */
 };
 
 /* df-এর জন্য ফাইলসিস্টেমের জায়গার হিসাব */
@@ -221,6 +223,13 @@ int  vfs_dup_from(int oldfd, int min, int cloexec);
 /* ধাপ ৪০ঝ: chmod/fchmod; open(O_CREAT)-এর mode (umask 022) — নতুন ফাইলে */
 int  vfs_chmod(const char *path, uint32_t mode);
 int  vfs_fchmod(int fd, uint32_t mode);
+/* ধাপ ৪২ড: ফাইলের মালিক। uid/gid = VFS_KEEP_ID (Linux-এর -1) মানে সেটা একই থাকে। fd >= 0 হলে path লাগে না */
+#define VFS_KEEP_ID 0xFFFFFFFFu
+int  vfs_chown(const char *path, uint32_t uid, uint32_t gid, int follow);
+int  vfs_fchown(int fd, uint32_t uid, uint32_t gid);
+typedef int (*vfs_setowner_t)(struct vnode *vn, uint32_t uid, uint32_t gid);
+void vfs_setowner_ops(const struct vnode_ops *ops, vfs_setowner_t fn);
+void vfs_new_owner(struct vnode *vn);     /* নতুন ফাইল: যে বানাচ্ছে তার euid/egid (কার্নেল নিজে = root) */
 int  vfs_open_mode(const char *path, int flags, uint32_t mode);   /* ধাপ ৪০ছ: F_DUPFD — min বা তার পরের প্রথম খালি fd */
 uint64_t vfs_lock_contended(void);
 /* ধাপ ৯: ফাইলসিস্টেমের বাইরের vnode (যেমন socket) চলমান টেবিলে fd হিসেবে বসানো —
@@ -316,6 +325,7 @@ int  vfs_ftruncate(int fd, uint64_t size);
 /* ---------- পাথ অপারেশন ---------- */
 int vfs_stat(const char *path, struct vfs_stat *st);
 int vfs_mkdir(const char *path);
+int vfs_mkdir_mode(const char *path, uint32_t mode);   /* ধাপ ৪২ড: mode & ~umask; mode 0 = আগের 0755 */
 int vfs_mkdir_p(const char *path);            /* মাঝের সব ডিরেক্টরিও বানায় */
 int vfs_unlink(const char *path);             /* ফাইল বা ডিভাইস */
 int vfs_rmdir(const char *path);              /* খালি ডিরেক্টরি */

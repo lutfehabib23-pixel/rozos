@@ -10,6 +10,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <time.h>
+#include <pwd.h>           /* ধাপ ৪২ড: -l-এ মালিক আর গ্রুপ */
+#include <grp.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <rozlock.h>       /* ধাপ ১৯ছ: rozhide_* */
@@ -19,6 +21,24 @@ static int opt_long, opt_all, opt_one, color;
 static int cmp_name(const void *a, const void *b)
 {
     return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* ধাপ ৪২ড: নাম না থাকলে নম্বর। শেষেরটা মনে রাখা — নইলে প্রতি ফাইলে /etc/passwd পড়তে হতো */
+static const char *owner_name(unsigned id, int group)
+{
+    static char name[2][32];
+    static unsigned last[2];
+    static int have[2];
+    if (!have[group] || last[group] != id) {
+        const char *s = NULL;
+        if (group) { struct group *g = getgrgid(id); if (g) s = g->gr_name; }
+        else { struct passwd *p = getpwuid(id); if (p) s = p->pw_name; }
+        if (s) snprintf(name[group], sizeof(name[group]), "%s", s);
+        else snprintf(name[group], sizeof(name[group]), "%u", id);
+        last[group] = id;
+        have[group] = 1;
+    }
+    return name[group];
 }
 
 static void print_entry(const char *dir, const char *name)
@@ -44,12 +64,12 @@ static void print_entry(const char *dir, const char *name)
         char when[32];
         time_t t = st.st_mtime;
         strftime(when, sizeof(when), "%Y-%m-%d %H:%M", gmtime(&t));
-        printf("%c%c%c%c%c%c%c%c%c%c %3lu %9ld %s %s%s%s%s%s%s\n",
+        printf("%c%c%c%c%c%c%c%c%c%c %3lu %-8s %-8s %9ld %s %s%s%s%s%s%s\n",
                S_ISDIR(st.st_mode) ? 'd' : S_ISCHR(st.st_mode) ? 'c' : S_ISLNK(st.st_mode) ? 'l' : '-',
                st.st_mode & 0400 ? 'r' : '-', st.st_mode & 0200 ? 'w' : '-', st.st_mode & 0100 ? 'x' : '-',
                st.st_mode & 040 ? 'r' : '-', st.st_mode & 020 ? 'w' : '-', st.st_mode & 010 ? 'x' : '-',
                st.st_mode & 04 ? 'r' : '-', st.st_mode & 02 ? 'w' : '-', st.st_mode & 01 ? 'x' : '-',
-               (unsigned long)st.st_nlink, (long)st.st_size, when, pre, name, post,
+               (unsigned long)st.st_nlink, owner_name(st.st_uid, 0), owner_name(st.st_gid, 1), (long)st.st_size, when, pre, name, post,
                S_ISDIR(st.st_mode) ? "/" : "", link[0] ? " -> " : "", link);
     } else if (opt_one) {
         if (color) printf("%s%s%s%s\n", pre, name, post, S_ISDIR(st.st_mode) ? "/" : "");

@@ -1,6 +1,7 @@
 # ls - list directory contents
   `ls [-l] [-a] [path ...]`
-  `-l`   long form: type+permissions, links, size, date (UTC), name
+  `-l`   long form: type+permissions, links, owner, group ([[id]]), size,
+         date (UTC), name
   `-a`   also show names starting with "." (like .rozshrc)
   `-1`   one name per line - automatic when the output is not the
          console (a pipe or a file): `ls /bin | wc -l`

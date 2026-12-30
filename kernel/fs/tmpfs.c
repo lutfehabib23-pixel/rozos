@@ -56,6 +56,7 @@ static struct vnode *new_node(enum vnode_type type, struct vnode *parent)
     n->vn.atime = n->vn.btime = n->vn.mtime;     /* ধাপ ৩৮ছ: তৈরির সময় */
     n->vn.ops = &tmpfs_ops;
     n->vn.fs_data = n;
+    vfs_new_owner(&n->vn);                       /* ধাপ ৪২ড: যে বানাচ্ছে সে-ই মালিক */
     n->vn.parent = (type == VNODE_DIR) ? parent : NULL;
     n->vn.mount = parent ? parent->mount : NULL;
     return &n->vn;
@@ -395,6 +396,14 @@ static int tmpfs_setmode(struct vnode *vn, uint32_t mode)
     return 0;
 }
 
+/* ধাপ ৪২ড: chown — শুধু মেমোরিতে */
+static int tmpfs_setowner(struct vnode *vn, uint32_t uid, uint32_t gid)
+{
+    vn->uid = uid;
+    vn->gid = gid;
+    return 0;
+}
+
 static const struct vnode_ops tmpfs_ops = {
     tmpfs_read,
     tmpfs_write,
@@ -417,6 +426,7 @@ static int tmpfs_mount(const void *arg, struct vnode **root)
     vfs_nobkl_ops(&tmpfs_ops);                  /* ধাপ ৩৪ঙ-৪: এই ফাইলসিস্টেমের op BKL ছাড়া চলে (সব mount-এর lock-এ) */
     vfs_readdir_pos_ops(&tmpfs_ops, tmpfs_readdir_pos);   /* ধাপ ৪১ছ */
     vfs_link_ops(&tmpfs_ops, tmpfs_symlink, tmpfs_link);  /* ধাপ ৪১ট */
+    vfs_setowner_ops(&tmpfs_ops, tmpfs_setowner);         /* ধাপ ৪২ড */
     struct vnode *vn;
     (void)arg;
     vn = new_node(VNODE_DIR, NULL);

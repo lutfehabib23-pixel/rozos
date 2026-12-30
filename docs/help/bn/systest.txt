@@ -58,6 +58,8 @@
   40q) seccomp filter (errno, SIGSYS, kill, fork আর execve-এর পরেও থাকে, খারাপ
       প্রোগ্রাম প্রত্যাখ্যাত), prctl, AF_UNIX-এ SO_PEERCRED আর shutdown
       ([[seccomp]]), pointer-এর আকারের বার্তা।
+  42m) fork আর exec-এ uid, gid আর গ্রুপ, setuid root ছাড়ে চিরতরে, tmpfs আর
+      ext2-তে chown আর umask ([[id]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha 6c6b4d21a639e6bb31259bf17713b44cbb862c9fb5604466dff4494864ff62a5
+#en-sha 581987b97bd86c08737a6e683dd2400f51521709347c75ff8de3065ef0420839

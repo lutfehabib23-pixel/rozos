@@ -83,6 +83,18 @@ struct vmm_space;
 struct interrupt_frame;
 struct seccomp_filter;
 
+/* ---- ধাপ ৪২ড: ইউজারের পরিচয় (kernel/proc/cred.c), Linux-এর নিয়মে ----
+ * uid/gid = কে চালাচ্ছে; e* = কার অধিকারে (নতুন ফাইলের মালিক এ-ই); s* = ফেরার জন্য রাখা। fork-এ সন্তান সবটা পায়।
+ * প্রসেসের সব থ্রেডের একটাই। বদলায় শুধু BKL ধরে; একটা সংখ্যা পড়তে lock লাগে না।
+ * এখনো কোনো কাজ আটকানো হয় না (অনুমতি যাচাই পরের ধাপে), আর সব প্রোগ্রাম আগের মতো 0 (root)। */
+#define CRED_NGROUPS 32
+struct cred {
+    uint32_t uid, euid, suid;
+    uint32_t gid, egid, sgid;
+    uint32_t ngroups, groups[CRED_NGROUPS];
+    uint32_t umask;                 /* নতুন ফাইল/ফোল্ডারে কোন অনুমতি বাদ (শুরুতে 022) */
+};
+
 struct process {
     int pid;
     int ppid;
@@ -113,6 +125,7 @@ struct process {
     uint64_t saved_sigmask;         /* ধাপ ৪০ঘ থেকে ব্যবহার নেই (thread->saved_sigmask) */
     int      have_saved_mask;       /* ধাপ ৪০ঘ থেকে ব্যবহার নেই (thread->have_saved_mask) */
     int      sig_sender[NSIG_ROZ];  /* siginfo.si_pid: কে পাঠাল (0 = কার্নেল) */
+    uint32_t sig_uid[NSIG_ROZ];     /* ধাপ ৪২ড: siginfo.si_uid */
     int      sig_code[NSIG_ROZ];    /* siginfo.si_code */
     int      sig_status[NSIG_ROZ];  /* SIGCHLD: সন্তানের exit code/signal */
     uint64_t fault_addr;            /* ধাপ ৪০ঘ থেকে ব্যবহার নেই — ফল্ট থ্রেডের (thread->fault_addr) */
@@ -146,7 +159,11 @@ struct process {
     int no_new_privs;
     /* ---- ধাপ ৪০প: ফায়ারওয়াল — চলা প্রোগ্রামের পুরো পথ (execve-র পথ; fork-এ সন্তান পায়; কার্নেলের প্রসেসে "") ---- */
     char exe[PROC_EXE_MAX];
+    struct cred cred;               /* ধাপ ৪২ড */
 };
+void     cred_init(struct cred *c);             /* root, umask 022 */
+uint32_t cred_pid_uid(int pid);                 /* ওই প্রসেসের uid; না থাকলে (বা কার্নেল) 0 */
+void     cred_register(void);                   /* syscall 95, 102-108, 113-120 */
 int proc_prio_class(const struct process *p);   /* ধাপ ৩৭প: 0 উঁচু, 1 সাধারণ, 2 নিচু */
 /* ধাপ ৩৮ত: ptrace (ptrace.c) */
 void ptrace_init(void);

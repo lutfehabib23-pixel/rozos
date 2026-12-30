@@ -201,6 +201,7 @@ int proc_send_signal(struct process *p, int sig, int sender, int code, int statu
     if (a->handler == SIG_DFL_H && default_ignored(sig)) return 0;
     p->sigpending |= BIT(sig);
     p->sig_sender[sig - 1] = sender;
+    p->sig_uid[sig - 1] = cred_pid_uid(sender);  /* ধাপ ৪২ড */
     p->sig_code[sig - 1] = code;
     p->sig_status[sig - 1] = status;
     wake_for_proc_signal(p, sig);                /* ধাপ ৪০ঘ: বন্ধ রাখেনি এমন থ্রেড (EINTR); সবাই বন্ধ রাখলে শুধু sigwait-এরা */
@@ -223,6 +224,7 @@ int proc_send_signal_thread(struct thread *t, int sig, int sender, int code)
     t->sigpending |= BIT(sig);
     t->tsig_code[sig - 1] = code;
     t->tsig_sender[sig - 1] = sender;
+    t->tsig_uid[sig - 1] = cred_pid_uid(sender); /* ধাপ ৪২ড */
     if (!(t->sigmask & BIT(sig)) || t->sig_waiting) sched_wake(t);
     sched_event();
     return 0;
@@ -282,7 +284,7 @@ ROZ_NORETURN static void die(struct process *p, int sig)
 
 static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
                         const struct k_sigaction *a, uint64_t oldmask,
-                        int code, int sender, int status, uint64_t addr)   /* ধাপ ৪০ঘ: siginfo বাইরে থেকে */
+                        int code, int sender, uint32_t uid, int status, uint64_t addr)   /* ধাপ ৪০ঘ: siginfo বাইরে থেকে */
 {
     struct k_rt_sigframe fr;
     struct thread *t = sched_current();
@@ -329,7 +331,7 @@ static void setup_frame(struct process *p, struct interrupt_frame *f, int sig,
         fr.info.u.sys.arch = 0xC000003Eu;
     } else {
         fr.info.u.kill.pid = sender;
-        fr.info.u.kill.uid = 0;
+        fr.info.u.kill.uid = uid;                /* ধাপ ৪২ড: আগে সবসময় 0 */
         fr.info.u.kill.status = status;
     }
 
@@ -378,6 +380,7 @@ void proc_signal_deliver(struct interrupt_frame *f)
     uint64_t ready_t, ready_p, oldmask, addr = 0;
     struct k_sigaction a;
     int sig, code, sender, status = 0, from_thread;
+    uint32_t uid;
 
     if (!p || !t) return;
     if (p->killed) die(p, p->killed);
@@ -397,6 +400,7 @@ void proc_signal_deliver(struct interrupt_frame *f)
         t->sigpending &= ~BIT(sig);
         code = t->tsig_code[sig - 1];
         sender = t->tsig_sender[sig - 1];
+        uid = t->tsig_uid[sig - 1];
         addr = t->fault_addr;
         if (sig == SIGSYS) status = t->sigsys_data;   /* ধাপ ৪০থ */
     } else {
@@ -404,6 +408,7 @@ void proc_signal_deliver(struct interrupt_frame *f)
         p->sigpending &= ~BIT(sig);
         code = p->sig_code[sig - 1];
         sender = p->sig_sender[sig - 1];
+        uid = p->sig_uid[sig - 1];
         status = p->sig_status[sig - 1];
     }
     /* ধাপ ৩৮ত: debugger-এর অধীনে — পৌঁছানোর আগে থামা; debugger ঠিক করে কোন signal (বা কিছু না) যাবে */
@@ -439,7 +444,7 @@ void proc_signal_deliver(struct interrupt_frame *f)
 
     oldmask = t->have_saved_mask ? t->saved_sigmask : t->sigmask;
     t->have_saved_mask = 0;
-    setup_frame(p, f, sig, &a, oldmask, code, sender, status, addr);
+    setup_frame(p, f, sig, &a, oldmask, code, sender, uid, status, addr);
 
     t->sigmask = oldmask | a.mask;
     if (!(a.flags & SA_NODEFER)) t->sigmask |= BIT(sig);
@@ -595,10 +600,12 @@ static int64_t sys_rt_sigtimedwait(struct interrupt_frame *f, uint64_t uset, uin
                 t->sigpending &= ~BIT(sig);
                 info.si_code = t->tsig_code[sig - 1];
                 info.u.kill.pid = t->tsig_sender[sig - 1];
+                info.u.kill.uid = t->tsig_uid[sig - 1];
             } else {
                 p->sigpending &= ~BIT(sig);
                 info.si_code = p->sig_code[sig - 1];
                 info.u.kill.pid = p->sig_sender[sig - 1];
+                info.u.kill.uid = p->sig_uid[sig - 1];
                 info.u.kill.status = p->sig_status[sig - 1];
             }
             if (uinfo && copy_to_user((void *)(uintptr_t)uinfo, &info, sizeof(info)) < 0) return -EFAULT;

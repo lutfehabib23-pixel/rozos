@@ -57,6 +57,7 @@ struct usock {
     struct usock *pending[UNIX_BACKLOG];
     int npending, backlog;
     int peer_closed;
+    uint32_t uid, gid, peer_uid, peer_gid;   /* ধাপ ৪২ড: pid-এর সাথে একই মুহূর্তের euid, egid */
     int pid, peer_pid;                /* ধাপ ৪০থ: কে বানিয়েছে / connect, listen বা socketpair-এর সময় অপর পক্ষ (SO_PEERCRED) */
 };
 
@@ -82,6 +83,16 @@ static void unix_wait(const struct usock *s, uint64_t seen)
     sched_wait_event_key(&w, seen, UNIX_WAIT_MS);
 }
 
+/* কে বানাল বা শুনছে: pid, আর ধাপ ৪২ড থেকে ইউজারও (SO_PEERCRED) */
+static void set_owner(struct usock *s)
+{
+    struct process *p = proc_current();
+    if (!p) return;
+    s->pid = p->pid;
+    s->uid = p->cred.euid;
+    s->gid = p->cred.egid;
+}
+
 static struct usock *usock_new(void)
 {
     struct usock *s = (struct usock *)kzalloc(sizeof(*s));
@@ -92,7 +103,9 @@ static struct usock *usock_new(void)
     s->vn.nlink = 0;
     s->vn.ops = &unix_ops;
     s->vn.fs_data = s;
-    if (proc_current()) s->pid = proc_current()->pid;
+    set_owner(s);
+    s->vn.uid = s->uid;
+    s->vn.gid = s->gid;
     return s;
 }
 
@@ -236,6 +249,8 @@ int unix_socketpair(int type, struct vnode *out[2])
     a->peer = b; b->peer = a;
     a->state = b->state = US_CONNECTED;
     a->peer_pid = b->peer_pid = a->pid;
+    a->peer_uid = b->peer_uid = a->uid;
+    a->peer_gid = b->peer_gid = a->gid;
     out[0] = va;
     out[1] = vb;
     return 0;
@@ -290,7 +305,7 @@ int unix_listen(struct vnode *vn, int backlog)
         return -EINVAL;
     }
     s->state = US_LISTEN;
-    if (proc_current()) s->pid = proc_current()->pid;
+    set_owner(s);
     s->backlog = backlog < 1 ? 1 : backlog > UNIX_BACKLOG ? UNIX_BACKLOG : backlog;
     spin_unlock_irqrestore(&unix_lock, fl);
     return 0;
@@ -341,6 +356,10 @@ int unix_connect(struct vnode *vn, const char *path)
     s->state = a->state = US_CONNECTED;
     strcpy(a->path, l->path);
     a->peer_pid = a->pid;                        /* a এই থ্রেডই বানিয়েছে, অর্থাৎ যে connect করছে */
+    a->peer_uid = a->uid;
+    a->peer_gid = a->gid;
+    s->peer_uid = a->uid = l->uid;
+    s->peer_gid = a->gid = l->gid;
     s->peer_pid = a->pid = l->pid;               /* যে listen করেছে */
     l->pending[l->npending++] = a;
     atomic_inc32(&l->vn.rseq);                   /* ধাপ ৪০জ: EPOLLET */
@@ -620,7 +639,8 @@ int unix_getopt(struct vnode *vn, int name, int32_t out[3])
     case 17:                                                    /* SO_PEERCRED: struct ucred { pid, uid, gid } */
         if (s->state != US_CONNECTED && s->state != US_CLOSED) return -ENOTCONN;
         out[0] = s->peer_pid;
-        out[1] = out[2] = 0;                                    /* একজনই ব্যবহারকারী: root */
+        out[1] = (int32_t)s->peer_uid;                          /* ধাপ ৪২ড: আগে সবসময় root */
+        out[2] = (int32_t)s->peer_gid;
         return 12;
     }
     return -ENOPROTOOPT;

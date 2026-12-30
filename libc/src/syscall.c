@@ -269,12 +269,21 @@ int     mprotect(void *a, size_t len, int prot)  { return (int)SC3(SYS_mprotect,
 int     clock_gettime(clockid_t c, struct timespec *ts) { return (int)SC3(SYS_clock_gettime, c, ts, 0); }
 int     nanosleep(const struct timespec *r, struct timespec *m) { return (int)SC3(SYS_nanosleep, r, m, 0); }
 
-/* rozOS-এ এখনো ইউজার/অনুমতি নেই: সবাই root */
-uid_t getuid(void)  { return 0; }
-uid_t geteuid(void) { return 0; }
-gid_t getgid(void)  { return 0; }
-gid_t getegid(void) { return 0; }
-mode_t umask(mode_t m) { (void)m; return 022; }
+/* ধাপ ৪২ড: আসল উত্তর কার্নেল থেকে। পুরোনো কার্নেলে (-ENOSYS) আগের মতো সবাই root */
+static uid_t ask_id(long nr)
+{
+    long r = __syscall6(nr, 0, 0, 0, 0, 0, 0);
+    return r == -ENOSYS ? 0 : (uid_t)r;
+}
+uid_t getuid(void)  { return ask_id(102); }
+uid_t geteuid(void) { return ask_id(107); }
+gid_t getgid(void)  { return ask_id(104); }
+gid_t getegid(void) { return ask_id(108); }
+mode_t umask(mode_t m)
+{
+    long r = __syscall6(95, (long)m, 0, 0, 0, 0, 0);
+    return r < 0 ? 022 : (mode_t)r;
+}
 int chmod(const char *p, mode_t m) { return (int)SC3(90, (long)p, (long)m, 0); }   /* ধাপ ৪০ঝ: আগে কিছু করত না */
 
 /* ধাপ ১৯জ: O_DIRECTORY দিয়ে খোলা ফোল্ডারের পুরো পথ মনে রাখা — openat/fstatat/unlinkat ...

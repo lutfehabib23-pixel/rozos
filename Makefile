@@ -303,13 +303,13 @@ ifeq ($(HAVE_ZLIB),1)
 endif
 # ---------- sbase (ধাপ ১৯ছ): suckless-এর Unix টুল — grep, sed, sort, head, tail, find ... ----------
 # সোর্স: ./toolchain/get-sbase.sh → ports/sbase/src। না থাকলে এগুলো বাদ (সতর্কবার্তা সহ)।
-# rozOS-এর নিজের যেগুলো আছে আর যেগুলোর rozOS-এ মানে নেই (chown, chroot ...) — SBASE_SKIP।
-# ধাপ ৪১ঞ: ln, link, readlink এখন আছে (ext2-তে symlink আর hard link)।
+# rozOS-এর নিজের যেগুলো আছে আর যেগুলোর rozOS-এ মানে নেই (chroot ...) — SBASE_SKIP।
+# ধাপ ৪১ঞ: ln, link, readlink এখন আছে (ext2-তে symlink আর hard link)। ধাপ ৪২ড: chown, chgrp-ও।
 SBASE_SRC    := ports/sbase/src
 SBASE_BUILD  := $(BUILD)/sbase
 HAVE_SBASE   := $(if $(wildcard $(SBASE_SRC)/util.h),1,)
 SBASE_SKIP   := cat cp date echo ls mkdir mv rm rmdir sleep touch uname wc \
-                chgrp chown chroot cron getconf logger tftp mknod mkfifo setsid flock \
+                chroot cron getconf logger tftp mknod mkfifo setsid flock \
                 xinstall hostname logname
 SBASE_TOOLS  := $(filter-out $(SBASE_SKIP),$(notdir $(basename $(wildcard $(SBASE_SRC)/*.c))))
 SBASE_LIB_SRCS := $(wildcard $(SBASE_SRC)/libutil/*.c $(SBASE_SRC)/libutf/*.c)
@@ -1065,7 +1065,8 @@ $(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES
 # /etc/rozos.conf (mode=text) আর /etc/motd ("RESCUE MODE") আসে rescue/etc থেকে।
 RESCUE_PROGS := init rozsh sh ls cat cp mv rm mkdir rmdir touch wc echo clear sleep stty uname date \
                 mount umount journal growfs lsusb kinstall reboot poweroff kmon edit rozhelp chattr lsattr \
-                tar find grep head tail sync dmesg rozlog
+                tar find grep head tail sync dmesg rozlog \
+                id chown chgrp
 RESCUE_BINS  := $(addprefix $(USER_BUILD)/stripped/,$(filter $(RESCUE_PROGS),$(USER_PROGS)))
 RESCUE_HELP  := $(wildcard $(addprefix docs/help/,$(addsuffix .txt,rescue index help keys rozsh builtins redirect \
                 mount journal growfs usb disks partitions fat kinstall boot-menu reboot edit sbase rozlock files)))

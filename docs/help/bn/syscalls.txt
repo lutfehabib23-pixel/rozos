@@ -27,6 +27,10 @@ socket(AF_UNIX) সাধারণ socket ডাক দিয়ে ([[pty]])
 213 epoll_create  291 epoll_create1  233 epoll_ctl  232 epoll_wait
 281 epoll_pwait  284 eventfd  290 eventfd2 ([[pipes]])
 ধাপ 40q:  157 prctl  317 seccomp ([[seccomp]])
+ধাপ 42m: 92 chown  93 fchown  94 lchown  95 umask  102 getuid
+104 getgid  105 setuid  106 setgid  107 geteuid  108 getegid
+113 setreuid  114 setregid  115 getgroups  116 setgroups
+117 setresuid  118 getresuid  119 setresgid  120 getresgid ([[id]])
 [[rozlibc]] এগুলোকে সাধারণ C function-এ মোড়ে (write(), fork() ...)।
 একটা প্রোগ্রাম যে প্রতিটা pointer দেয়, ব্যবহারের আগে কার্নেল তা যাচাই করে।
-#en-sha fdd6f19d2acf961090794142ef3b0dd0a504a3817044e5e6da243b15eda27587
+#en-sha 7ca894d4c743590f369ea7d13171acf31ccd684fcba6f36f735c471b40763ac7

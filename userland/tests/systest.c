@@ -4623,6 +4623,152 @@ static void chmod_on(const char *dir, const char *fs)
     check(ok, msg);
 }
 
+/* ---------- ধাপ ৪২ড: ইউজারের পরিচয় আর ফাইলের মালিক ---------- */
+static int owner_is(const char *p, unsigned u, unsigned g)
+{
+    struct stat s;
+    struct statx x;
+    return lstat(p, &s) == 0 && s.st_uid == u && s.st_gid == g &&
+           statx(AT_FDCWD, p, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, &x) == 0 && x.stx_uid == u && x.stx_gid == g;
+}
+static int child_ok(pid_t c)
+{
+    int st = -1;
+    return c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+static volatile int st42_uid = -1;
+static void st42_sig(int s, siginfo_t *i, void *u) { (void)s; (void)u; st42_uid = (int)i->si_uid; }
+
+static void test_phase42n_ids(void)
+{
+    gid_t g[32];
+    uid_t r = 9, e = 9, s = 9;
+    int ok, sv[2];
+    struct sigaction sa, old;
+    pid_t c;
+
+    ok = getuid() == 0 && geteuid() == 0 && getgid() == 0 && getegid() == 0 && getresuid(&r, &e, &s) == 0 && !r && !e && !s;
+    check(ok, "ids: this program runs as root (uid, euid, gid, egid 0)");
+
+    c = fork();
+    if (c == 0) {                                /* root ছাড়া: gid, গ্রুপ, শেষে uid; তারপর আর ফেরা নয় */
+        gid_t in[3] = { 1000, 2000, 70000 };
+        if (setgroups(3, in) < 0 || setgid(1000) < 0 || setuid(1000) < 0) _exit(1);
+        if (getuid() != 1000 || geteuid() != 1000 || getgid() != 1000 || getegid() != 1000) _exit(2);
+        if (getgroups(0, NULL) != 3 || getgroups(32, g) != 3 || g[0] != 1000 || g[2] != 70000) _exit(3);
+        errno = 0;
+        if (getgroups(2, g) != -1 || errno != EINVAL) _exit(4);
+        errno = 0;
+        if (setuid(0) != -1 || errno != EPERM || seteuid(0) != -1 || setgid(0) != -1 || setgroups(0, NULL) != -1) _exit(5);
+        c = fork();                              /* fork আর exec-এ থাকে */
+        if (c == 0) {
+            if (getuid() != 1000 || getgroups(0, NULL) != 3) _exit(1);
+            execl("/bin/sh", "sh", "-c", "test \"$(id -u) $(id -G)\" = \"1000 1000 2000 70000\"", (char *)NULL);
+            _exit(127);
+        }
+        _exit(child_ok(c) ? 0 : 6);
+    }
+    check(child_ok(c), "ids: setgroups, setgid, setuid drop root for good; fork and exec keep it");
+
+    c = fork();
+    if (c == 0) {                                /* সাময়িক: euid বদলে আবার root */
+        if (seteuid(1000) < 0 || getuid() != 0 || geteuid() != 1000) _exit(1);
+        if (setreuid(-1, 5) != -1 || seteuid(0) < 0 || geteuid() != 0) _exit(2);
+        if (setresuid(1000, 1001, 1002) < 0 || getresuid(&r, &e, &s) < 0 || r != 1000 || e != 1001 || s != 1002) _exit(3);
+        if (setresuid(-1, 1002, -1) < 0 || geteuid() != 1002 || setreuid(1000, 1000) < 0) _exit(4);
+        if (getresuid(&r, &e, &s) < 0 || r != 1000 || e != 1000 || s != 1000) _exit(5);
+        _exit(0);
+    }
+    check(child_ok(c), "ids: seteuid and back, setreuid, setresuid follow Linux's rules");
+
+    memset(&sa, 0, sizeof(sa));                  /* signal আর Unix socket-এ অপর পক্ষ কে */
+    sa.sa_sigaction = st42_sig;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;       /* নিচের waitpid যেন EINTR না পায় */
+    sigaction(SIGUSR1, &sa, &old);
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0;
+    c = fork();
+    if (c == 0) {
+        struct ucred u = { 0, 0, 0 };
+        socklen_t n = sizeof(u);
+        int p[2];
+        if (setgid(1001) < 0 || setuid(1000) < 0 || kill(getppid(), SIGUSR1) < 0) _exit(1);
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) < 0 || getsockopt(p[0], SOL_SOCKET, SO_PEERCRED, &u, &n) < 0) _exit(2);
+        if (u.uid != 1000 || u.gid != 1001) _exit(3);
+        n = sizeof(u);
+        if (getsockopt(sv[1], SOL_SOCKET, SO_PEERCRED, &u, &n) < 0 || u.uid != 0) _exit(4);
+        _exit(0);
+    }
+    ok = child_ok(c) && ok && st42_uid == 1000;
+    sigaction(SIGUSR1, &old, NULL);
+    if (ok) { close(sv[0]); close(sv[1]); }
+    check(ok, "ids: a signal's si_uid and SO_PEERCRED tell the real user");
+}
+
+static void chown_on(const char *dir, const char *fs)
+{
+    char f[96], l[96], d[96], msg[128];
+    struct stat sb;
+    int ok, fd;
+    pid_t c;
+    snprintf(f, sizeof(f), "%s/.st42n-f", dir);
+    snprintf(l, sizeof(l), "%s/.st42n-l", dir);
+    snprintf(d, sizeof(d), "%s/.st42n-d", dir);
+    unlink(f); unlink(l); rmdir(d);
+    fd = open(f, O_CREAT | O_RDWR, 0644);
+    ok = fd >= 0 && symlink(f, l) == 0 && owner_is(f, 0, 0) && owner_is(l, 0, 0);
+    ok = ok && chown(f, 1000, 1001) == 0 && owner_is(f, 1000, 1001);
+    ok = ok && chown(f, -1, 70000) == 0 && owner_is(f, 1000, 70000);         /* ১৬ বিটের বড় */
+    ok = ok && fchown(fd, 3000000000u, -1) == 0 && owner_is(f, 3000000000u, 70000);
+    ok = ok && chown(l, 5, 6) == 0 && owner_is(f, 5, 6) && owner_is(l, 0, 0);  /* link ধরে লক্ষ্যে */
+    ok = ok && lchown(l, 7, 8) == 0 && owner_is(f, 5, 6) && owner_is(l, 7, 8);
+    ok = ok && fchownat(AT_FDCWD, l, 9, -1, AT_SYMLINK_NOFOLLOW) == 0 && owner_is(l, 9, 8);
+    ok = ok && chmod(f, 06755) == 0 && chown(f, 0, 0) == 0 && stat(f, &sb) == 0 && (sb.st_mode & 07777) == 0755;
+    errno = 0;
+    ok = ok && chown("/no/such/file", 1, 1) == -1 && errno == ENOENT;
+    if (fd >= 0) close(fd);
+    snprintf(msg, sizeof(msg), "chown (%s): chown, fchown, lchown, ids above 65535, symlinks", fs);
+    check(ok, msg);
+    unlink(f); unlink(l);
+
+    c = fork();                                  /* নতুন ফাইলের মালিক = যে বানাল; umask */
+    if (c == 0) {
+        if (setgid(1001) < 0 || setuid(1000) < 0 || umask(077) != 022 || umask(077) != 077) _exit(1);
+        fd = open(f, O_CREAT | O_WRONLY, 0666);
+        if (fd < 0 || mkdir(d, 0777) < 0 || symlink("x", l) < 0) _exit(2);
+        if (!owner_is(f, 1000, 1001) || !owner_is(d, 1000, 1001) || !owner_is(l, 1000, 1001)) _exit(3);
+        if (mode_of(f) != 0600 || mode_of(d) != 0700) _exit(4);
+        rmdir(d);
+        umask(0);
+        if (mkdir(d, 0777) < 0 || mode_of(d) != 0777) _exit(5);
+        _exit(0);
+    }
+    ok = child_ok(c) && umask(022) == 022;       /* সন্তানের umask মা-র নয় */
+    snprintf(msg, sizeof(msg), "chown (%s): new files belong to their maker, umask sets their mode", fs);
+    check(ok, msg);
+    unlink(f); unlink(l); rmdir(d);
+}
+
+static void test_phase42n_tools(void)
+{
+    char out[1024];
+    int st = -1, ok;
+    char *id[] = { "/bin/id", NULL };
+    char *sh[] = { "/bin/sh", "-c", "cd /home; echo x > .st42n; chown 1000:1001 .st42n; ls -l .st42n; chgrp root .st42n; ls -l .st42n; rm .st42n", NULL };
+    ok = run_capture(id, out, sizeof(out), &st) >= 0 && !strncmp(out, "uid=0(root) gid=0(root) groups=0(root)", 38);
+    check(ok, "id: uid=0(root) gid=0(root) groups=0(root)");
+    ok = run_capture(sh, out, sizeof(out), &st) >= 0 && strstr(out, " 1000     1001 ") && strstr(out, " 1000     root ");
+    check(ok, "chown USER:GROUP and chgrp work, ls -l shows owner and group");
+}
+
+static void test_phase42n(void)
+{
+    test_phase42n_ids();
+    chown_on("/tmp", "tmpfs");
+    chown_on("/home", "ext2");
+    test_phase42n_tools();
+}
+
 static void test_phase40i_chmod(void)
 {
     chmod_on("/tmp", "tmpfs");
@@ -6821,6 +6967,7 @@ static void test_phase38s(void)
     test_phase40h_epoll();
     test_phase40h_misc();
     test_phase40i_chmod();                       /* ধাপ ৪০ঝ: chmod */
+    test_phase42n();
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

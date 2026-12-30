@@ -74,6 +74,7 @@ static int quiet_syscall(uint64_t nr)
     case 4: case 5: case 6: case 7: case 8:          /* stat fstat lstat poll lseek */
     case 23: case 24: case 35: case 39: case 63:      /* select sched_yield nanosleep getpid uname */
     case 79: case 96: case 99: case 102: case 110:    /* getcwd gettimeofday sysinfo getuid getppid */
+    case 95: case 104: case 107: case 108: case 115: case 118: case 120:   /* ধাপ ৪২ড: umask getgid geteuid getegid getgroups getres[ug]id */
     case 186: case 201: case 204: case 228: case 230: /* gettid time sched_getaffinity clock_gettime clock_nanosleep */
     case 270: case 271: case 309: case 318:           /* pselect6 ppoll getcpu getrandom */
     case 232: case 281:                               /* ধাপ ৪০জ: epoll_wait epoll_pwait */
@@ -247,6 +248,7 @@ void syscall_init(void)
 
     sys_fs_register();
     sys_proc_register();
+    cred_register();                             /* ধাপ ৪২ড */
     sys_mm_register();
     sys_net_register();
     /* ধাপ ৩৪ঙ-৩: BKL ছাড়া — read/write (শুধু pipe; বাকি fd vfs-এ BKL নেয়), futex, ঘুম/সময়/নিজের তথ্য */
@@ -268,7 +270,8 @@ void syscall_init(void)
                                             41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 54, 55, 288, 46, 47, 53,
                                             213, 232, 233, 281, 284, 290, 291,
                                             16 /* ৪১খ: ioctl — নিজে BKL নেয় */,
-                                            73 /* ৪১ছ: flock — অপেক্ষা করতে পারে, নিজের lock-এ চলে */ };
+                                            73 /* ৪১ছ: flock — অপেক্ষা করতে পারে, নিজের lock-এ চলে */,
+                                            102, 104, 107, 108 /* ৪২ড: একটা সংখ্যা পড়া */ };
         unsigned i;
         for (i = 0; i < sizeof(free_nr) / sizeof(free_nr[0]); i++) syscall_set_nobkl(free_nr[i]);
     }

@@ -136,6 +136,7 @@ static struct process *proc_alloc(const char *name, int ppid)
     p->start_tick = timer_ticks();
     strcpy(p->cwd, "/");
     strncpy(p->name, name, PROC_NAME_MAX - 1);
+    cred_init(&p->cred);                     /* ধাপ ৪২ড: root, umask 022 (fork-এ মা-র মতো) */
     procs[i] = p;
     return p;
 }
@@ -804,6 +805,7 @@ int64_t proc_fork(struct interrupt_frame *frame)
     child->sid = parent->sid;
     child->sigignore = parent->sigignore;
     proc_signal_fork(child, parent);         /* ধাপ ১৬খ-১: handler, mask */
+    child->cred = parent->cred;              /* ধাপ ৪২ড: ইউজারের পরিচয় আর umask */
     seccomp_fork(child, parent);             /* ধাপ ৪০থ: সন্তান মা-র চেয়ে বেশি পারে না */
     child->space = vmm_create_space();
     child->fdt = vfs_fdtable_clone();
@@ -1046,6 +1048,8 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     strncpy(p->name, base_name(path), PROC_NAME_MAX - 1);
     memset(p->exe, 0, sizeof(p->exe));          /* ধাপ ৪০প: ফায়ারওয়াল (লম্বা পথ কাটা পড়ে) */
     strncpy(p->exe, path, PROC_EXE_MAX - 1);
+    p->cred.suid = p->cred.euid;             /* ধাপ ৪২ড: Linux-এর মতো — exec-এর পরে ছেড়ে দেওয়া পরিচয়ে ফেরা যায় না */
+    p->cred.sgid = p->cred.egid;
     proc_auto_nice(p);                       /* ধাপ ৩৭প */
     memset(sched_current()->name, 0, SCHED_NAME_MAX);
     strncpy(sched_current()->name, p->name, SCHED_NAME_MAX - 1);

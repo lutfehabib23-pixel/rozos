@@ -236,6 +236,7 @@ static void init_end(struct pipe *p, struct vnode *vn, const struct vnode_ops *o
 {
     vn->type = VNODE_FIFO;
     vn->mode = 0600;
+    vfs_new_owner(vn);                /* ধাপ ৪২ড */
     vn->inode = ino;
     vn->refcount = 1;
     vn->nlink = 0;                    /* কোনো ডিরেক্টরিতে নেই — refcount 0 হলেই release */

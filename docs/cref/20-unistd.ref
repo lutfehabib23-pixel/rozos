@@ -387,21 +387,27 @@ int main(void)
 @end
 
 @entry getuid
-@also geteuid getgid getegid setuid setgid seteuid setegid getgroups getlogin getlogin_r uid_t gid_t
+@also geteuid getgid getegid setuid setgid seteuid setegid setreuid setregid setresuid setresgid getresuid getresgid getgroups getlogin getlogin_r uid_t gid_t
 @header unistd.h
 @syntax uid_t getuid(void);       uid_t geteuid(void);
 @syntax gid_t getgid(void);       gid_t getegid(void);
 @syntax int setuid(uid_t uid);    int setgid(gid_t gid);
 @syntax int seteuid(uid_t uid);   int setegid(gid_t gid);
+@syntax int setreuid(uid_t r, uid_t e);   int setregid(gid_t r, gid_t e);
+@syntax int setresuid(uid_t r, uid_t e, uid_t s);   int setresgid(gid_t r, gid_t e, gid_t s);
+@syntax int getresuid(uid_t *r, uid_t *e, uid_t *s);   int getresgid(gid_t *r, gid_t *e, gid_t *s);
 @syntax int getgroups(int size, gid_t list[]);
 @syntax char *getlogin(void);     int getlogin_r(char *buf, size_t size);
 @summary User and group ids of the process.
 @desc
-rozOS has one user, root (id 0, see /etc/passwd), so the get calls give 0
-and getgroups gives one group, 0. setuid(0) and friends succeed; any other
-id fails with EPERM. getlogin gives $USER (or $LOGNAME, or the name of
-user 0). The calls exist so programs written for other systems build and
-run unchanged.
+Since phase 42m every process has a real (r), effective (e) and saved (s)
+uid and gid, up to 32 extra groups and a umask, kept through fork and exec,
+with Linux's rules. Programs start as root (0, see /etc/passwd). Root can
+take any id; once a program gives up root with setuid, it cannot get it
+back (EPERM). setreuid / setresuid change the ids separately (-1 = keep);
+getresuid reads all three. getgroups gives only the extra groups (none
+for root). getlogin gives $USER (or $LOGNAME, or the name of user 0).
+rozOS does not check file permissions yet ([[id]]).
 @returns
 The id; set calls 0 or -1; getlogin a name or NULL.
 @see getpwuid getpid
@@ -414,8 +420,9 @@ int main(void)
     gid_t groups[8];
     int n = getgroups(8, groups);
     printf("uid %d, gid %d, %d group(s)\n", (int)getuid(), (int)getgid(), n);
-    printf("setuid(0) = %d\n", setuid(0));
-    printf("setuid(1000) = %d (only root exists)\n", setuid(1000));
+    uid_t r, e, s;
+    if (getresuid(&r, &e, &s) == 0)
+        printf("real %d, effective %d, saved %d\n", (int)r, (int)e, (int)s);
     return 0;
 }
 @end

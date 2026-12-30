@@ -16,8 +16,9 @@ struct passwd-এ আছে pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos, pw_dir
 @summary /etc/group-এ একটা দল খোঁজা।
 @desc
 struct group-এ আছে gr_name, gr_passwd, gr_gid আর gr_mem (সদস্যদের নাম, NULL-এ
-শেষ)। rozOS-এ দল root (0)। initgroups / setgroups শুধু দল 0-এর জন্য সফল হয়
-(একজন ব্যবহারকারী)।
+শেষ)। setgroups (শুধু root, সর্বোচ্চ ৩২) প্রসেসের বাড়তি দল বসায়। getgrouplist
+list-এ রাখে gid আর /etc/group-এর যেসব দলে user আছে; *n ঢোকার সময় জায়গা, ফেরার
+সময় মোট (না আঁটলে -1)। initgroups দুটোই করে (ধাপ 42m থেকে)।
 @returns
 একটা পয়েন্টার, বা NULL।
 

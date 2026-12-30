@@ -226,11 +226,13 @@ id-টা; এই ডাকগুলো ব্যর্থ হয় না।
 @entry getuid
 @summary প্রসেসের user আর group id।
 @desc
-rozOS-এ একজনই ব্যবহারকারী, root (id 0, /etc/passwd দেখুন), তাই get ডাকগুলো 0
-দেয় আর getgroups একটা group দেয়, 0। setuid(0) আর এর মতো ডাক সফল হয়; অন্য যেকোনো
-id EPERM দিয়ে ব্যর্থ হয়। getlogin দেয় $USER (বা $LOGNAME, বা user 0-এর নাম)।
-এই ডাকগুলো আছে যাতে অন্য সিস্টেমের জন্য লেখা প্রোগ্রাম না বদলে বানানো ও চালানো
-যায়।
+ধাপ 42m থেকে প্রতিটা প্রসেসের আসল (r), কার্যকর (e) আর রাখা (s) uid ও gid, ৩২টা
+পর্যন্ত বাড়তি group আর একটা umask আছে; fork আর exec-এ থাকে, নিয়ম Linux-এর।
+প্রোগ্রাম শুরু হয় root (0, /etc/passwd দেখুন) হয়ে। root যেকোনো id নিতে পারে;
+setuid দিয়ে root ছেড়ে দিলে আর ফেরা যায় না (EPERM)। setreuid / setresuid id-গুলো
+আলাদা করে বদলায় (-1 = একই থাকুক); getresuid তিনটেই পড়ে। getgroups শুধু বাড়তি
+group দেয় (root-এর কিছু নেই)। getlogin দেয় $USER (বা $LOGNAME, বা user 0-এর নাম)।
+rozOS এখনো ফাইলের অনুমতি যাচাই করে না ([[id]])।
 @returns
 id-টা; set ডাক 0 বা -1; getlogin একটা নাম বা NULL।
 

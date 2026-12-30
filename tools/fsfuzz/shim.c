@@ -130,6 +130,8 @@ int clock_tz_offset_min(void) { return 360; }
 void vfs_readdir_pos_ops(const void *o, void *f) { (void)o; (void)f; }
 void vfs_settimes_ops(const void *o, void *f) { (void)o; (void)f; }
 void vfs_link_ops(const void *o, void *a, void *b) { (void)o; (void)a; (void)b; }
+void vfs_setowner_ops(const void *o, void *f) { (void)o; (void)f; }                  /* ধাপ ৪২ড */
+void vfs_new_owner(struct vnode *v) { (void)v; }                                     /* ডাকার আগেই 0 = root */
 void vfs_map_ops(const void *o, void *f) { (void)o; (void)f; }
 void vfs_share_ops(const void *o, void *f) { (void)o; (void)f; }                     /* ধাপ ৪২ঝ */
 

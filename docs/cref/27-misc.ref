@@ -35,18 +35,21 @@ int main(void)
 @end
 
 @entry getgrnam
-@also getgrgid getgrnam_r getgrgid_r getgrent setgrent endgrent initgroups setgroups group gr_name
+@also getgrgid getgrnam_r getgrgid_r getgrent setgrent endgrent initgroups setgroups getgrouplist group gr_name
 @header grp.h
 @syntax struct group *getgrnam(const char *name);
 @syntax struct group *getgrgid(gid_t gid);
 @syntax int getgrnam_r / getgrgid_r (..., struct group *g, char *buf, size_t size, struct group **result);
 @syntax struct group *getgrent(void);   void setgrent(void);   void endgrent(void);
 @syntax int initgroups(const char *user, gid_t gid);   int setgroups(size_t n, const gid_t *list);
+@syntax int getgrouplist(const char *user, gid_t gid, gid_t *list, int *n);
 @summary Look up a group in /etc/group.
 @desc
 struct group has gr_name, gr_passwd, gr_gid and gr_mem (member names,
-ending in NULL). rozOS has the group root (0). initgroups / setgroups
-succeed only for group 0 (one user).
+ending in NULL). setgroups (root only, at most 32) sets the extra groups
+of the process. getgrouplist puts gid and every /etc/group group that
+lists user into list; *n is the room on entry and the total on return
+(-1 if it did not fit). initgroups does both (since phase 42m).
 @returns
 A pointer, or NULL.
 @see getpwnam getuid

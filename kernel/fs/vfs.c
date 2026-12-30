@@ -1154,6 +1154,64 @@ static int chmod_vn(struct vnode *vn, uint32_t mode)
     return vop_setmode(vn, mode & 07777);
 }
 
+/* ---------- ধাপ ৪২ড: মালিক ---------- */
+
+#define RDT_MAX 8
+static struct { const struct vnode_ops *ops; vfs_setowner_t fn; } owner_tab[RDT_MAX];
+static volatile int n_owner;
+
+void vfs_setowner_ops(const struct vnode_ops *ops, vfs_setowner_t fn)
+{
+    uint64_t fl = spin_lock_irqsave(&nobkl_ops_lock);
+    int i;
+    for (i = 0; i < n_owner; i++) if (owner_tab[i].ops == ops) break;
+    if (i == n_owner && n_owner < RDT_MAX) {
+        owner_tab[i].ops = ops;
+        owner_tab[i].fn = fn;
+        compiler_barrier();
+        n_owner++;
+    }
+    spin_unlock_irqrestore(&nobkl_ops_lock, fl);
+}
+
+void vfs_new_owner(struct vnode *vn)
+{
+    struct process *p = proc_current();
+    vn->uid = p ? p->cred.euid : 0;
+    vn->gid = p ? p->cred.egid : 0;
+}
+
+static uint32_t cur_umask(void)
+{
+    struct process *p = proc_current();
+    return p ? p->cred.umask : 022;
+}
+
+/* কে বদলাতে পারে সেটা এখনো দেখা হয় না (অনুমতি যাচাই পরের ধাপে) */
+static int chown_vn(struct vnode *vn, uint32_t uid, uint32_t gid)
+{
+    int i, r, t;
+    if (vn->flags & VN_IMMUTABLE) return -EPERM;
+    if (uid == VFS_KEEP_ID) uid = vn->uid;
+    if (gid == VFS_KEEP_ID) gid = vn->gid;
+    for (i = 0; i < n_owner; i++) if (owner_tab[i].ops == vn->ops) break;
+    if (i < n_owner) {
+        t = vop_enter(vn);
+        r = owner_tab[i].fn(vn, uid, gid);
+        VOP_END(t);
+        /* Linux-এর মতো: মালিক বদলালে setuid/setgid বিট থাকে না */
+        if (r == 0 && vn->type == VNODE_FILE && (vn->mode & 06000) && vn->ops->setmode)
+            r = vop_setmode(vn, vn->mode & 01777);
+        return r;
+    }
+    if (vn->type != VNODE_FILE && vn->type != VNODE_DIR && vn->type != VNODE_SYMLINK) {
+        vn->uid = uid;                           /* ডিভাইস, pipe, socket: শুধু মেমোরিতে */
+        vn->gid = gid;
+        return 0;
+    }
+    return uid == vn->uid && gid == vn->gid ? 0 : -EPERM;   /* FAT, exFAT, NTFS, ISO: মালিক রাখার জায়গা নেই */
+}
+
 static int do_vfs_open(const char *path, int flags, int mode, struct kmutex **h)
 {
     struct vnode *vn = NULL;
@@ -1217,8 +1275,8 @@ static int do_vfs_open(const char *path, int flags, int mode, struct kmutex **h)
         }
     }
 
-    /* ধাপ ৪০ঝ: নতুন ফাইলে open-এর mode (umask 022, libc-র umask() যা বলে); mode 0 (ভুলে না দেওয়া) = আগের 0644 */
-    if (created && mode > 0) chmod_vn(vn, (uint32_t)mode & 0777 & ~022u);
+    /* ধাপ ৪০ঝ: নতুন ফাইলে open-এর mode (ধাপ ৪২ড: প্রসেসের umask; আগে সবসময় 022); mode 0 (ভুলে না দেওয়া) = আগের 0644 */
+    if (created && mode > 0) chmod_vn(vn, (uint32_t)mode & 0777 & ~cur_umask());
     if (vn->type == VNODE_DIR) {                 /* ধাপ ৪১ছ: fchdir পরে এই পথে যায় */
         size_t n = strnlen(path, VFS_PATH_MAX - 1);
         if ((dirpath = (char *)kmalloc(n + 1)) != NULL) {
@@ -1636,6 +1694,8 @@ static void fill_stat(struct vnode *vn, struct mount *mnt, struct vfs_stat *st)
     st->atime = vn->atime;                       /* ধাপ ৩৮ছ */
     st->btime = vn->btime;
     st->dev = mnt ? mnt->dev : 0;                /* ধাপ ৪১ঙ */
+    st->uid = vn->uid;                           /* ধাপ ৪২ড */
+    st->gid = vn->gid;
 }
 
 static int do_vfs_readdir(struct file *f, struct vfs_dirent *out)
@@ -1674,7 +1734,7 @@ static int do_vfs_stat_ex(const char *path, struct vfs_stat *st, int follow, str
     return 0;
 }
 
-static int do_vfs_mkdir(const char *path, struct kmutex **h)
+static int do_vfs_mkdir(const char *path, uint32_t mode, struct kmutex **h)
 {
     struct vnode *dir, *child;
     char name[VFS_NAME_MAX + 1];
@@ -1696,6 +1756,10 @@ static int do_vfs_mkdir(const char *path, struct kmutex **h)
     vnode_unref(dir);
     if (err < 0) {
         return err;
+    }
+    if (mode) {                                  /* ধাপ ৪২ড: আগে mode উপেক্ষা হতো (সব 0755) */
+        mode &= 01777 & ~cur_umask();
+        if (mode != (child->mode & 07777)) chmod_vn(child, mode);
     }
     vnode_unref(child);
     return 0;
@@ -1933,6 +1997,31 @@ int vfs_fchmod(int fd, uint32_t mode)
     return r;
 }
 
+/* ধাপ ৪২ড */
+int vfs_chown(const char *path, uint32_t uid, uint32_t gid, int follow)
+{
+    struct vnode *vn = NULL;
+    struct kmutex *h = NULL;
+    int r = resolve_ex(path, &vn, NULL, follow, &h);
+    if (r == 0) {
+        r = chown_vn(vn, uid, gid);
+        vnode_unref(vn);
+    }
+    mnt_done(&h);
+    return r;
+}
+
+int vfs_fchown(int fd, uint32_t uid, uint32_t gid)
+{
+    struct kmutex *l;
+    struct file *f = file_lock(fd, &l);
+    int r;
+    if (!f) return -EBADF;
+    r = chown_vn(f->vn, uid, gid);
+    file_unlock(f, l);
+    return r;
+}
+
 int64_t vfs_seek(int fd, int64_t offset, int whence)
 {
     struct kmutex *l;
@@ -1972,7 +2061,11 @@ int vfs_lstat(const char *path, struct vfs_stat *st)    /* ধাপ ৪১ঞ *
 { int r; struct kmutex *h = NULL; r = do_vfs_stat_ex(path, st, 0, &h); mnt_done(&h); return r; }
 
 int vfs_mkdir(const char *path)
-{ int r; struct kmutex *h = NULL; r = do_vfs_mkdir(path, &h); mnt_done(&h); return r; }
+{ int r; struct kmutex *h = NULL; r = do_vfs_mkdir(path, 0, &h); mnt_done(&h); return r; }
+
+/* ধাপ ৪২ড */
+int vfs_mkdir_mode(const char *path, uint32_t mode)
+{ int r; struct kmutex *h = NULL; r = do_vfs_mkdir(path, mode, &h); mnt_done(&h); return r; }
 
 int vfs_truncate(const char *path, uint64_t size)
 { int r; struct kmutex *h = NULL; r = do_vfs_truncate(path, size, &h); mnt_done(&h); return r; }
@@ -2234,7 +2327,6 @@ int vfs_fd_dirpath(int fd, char *out, size_t n)
 
 /* ধাপ ৪১ছ: utimensat/futimens — ফাইলসিস্টেম নিবন্ধন করলে ডিস্কে (ext2), নইলে শুধু মেমোরিতে।
  * at/mt: সেকেন্ড; VFS_TIME_OMIT = বদলানো নয় */
-#define RDT_MAX 8
 static struct { const struct vnode_ops *ops; vfs_settimes_t fn; } settimes_tab[RDT_MAX];
 static volatile int n_settimes;
 

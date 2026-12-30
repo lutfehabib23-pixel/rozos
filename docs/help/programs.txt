@@ -4,6 +4,7 @@
   [[cp]]       copy files                [[mv]]      move/rename a file
   [[rm]]       delete files or trees     [[mkdir]]   make directories
   [[rmdir]]    delete an empty directory [[touch]]   create an empty file
+  [[id]]       who am I? chown, chgrp: change a file's owner
   [[wc]]       count lines, words, bytes  ([[redirect|ls | wc -l]])
   [[rozlock]]  lock/unlock, hide/unhide  chattr, lsattr  the undeletable flag
   about        About rozOS: version, build number, CPU, memory ([[desktop]])

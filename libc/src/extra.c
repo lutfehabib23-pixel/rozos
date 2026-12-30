@@ -566,21 +566,50 @@ ssize_t readlink(const char *path, char *buf, size_t size)
     return (ssize_t)__syscall_ret(r);
 }
 
-/* একজনই ব্যবহারকারী (root): মালিক বদলের কিছু নেই */
-int chown(const char *p, uid_t u, gid_t g) { (void)u; (void)g; return access(p, F_OK); }
-int fchown(int fd, uid_t u, gid_t g) { (void)u; (void)g; return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
-int lchown(const char *p, uid_t u, gid_t g) { return chown(p, u, g); }
-int setuid(uid_t u) { if (u) { errno = EPERM; return -1; } return 0; }
-int setgid(gid_t g) { if (g) { errno = EPERM; return -1; } return 0; }
-int seteuid(uid_t u) { return setuid(u); }
-int setegid(gid_t g) { return setgid(g); }
+/* ধাপ ৪২ড: মালিক আর পরিচয় — আগে সব ফাঁকা ফাংশন ছিল। পুরোনো কার্নেলে (-ENOSYS) আগের আচরণ:
+ * chown সফল দেখায়, root-এর বাইরে যাওয়া EPERM */
+static int own_ret(long r)
+{
+    return r == -ENOSYS ? 0 : (int)__syscall_ret(r);
+}
+static int id_ret(long r, int root)
+{
+    if (r == -ENOSYS) r = root ? 0 : -EPERM;
+    return (int)__syscall_ret(r);
+}
+#define ROOTISH(x) ((x) == 0 || (x) == (uid_t)-1)
+int chown(const char *p, uid_t u, gid_t g)  { return own_ret(__syscall6(92, (long)p, (long)u, (long)g, 0, 0, 0)); }
+int fchown(int fd, uid_t u, gid_t g)        { return own_ret(__syscall6(93, fd, (long)u, (long)g, 0, 0, 0)); }
+int lchown(const char *p, uid_t u, gid_t g) { return own_ret(__syscall6(94, (long)p, (long)u, (long)g, 0, 0, 0)); }
+int setuid(uid_t u) { return id_ret(__syscall6(105, (long)u, 0, 0, 0, 0, 0), u == 0); }
+int setgid(gid_t g) { return id_ret(__syscall6(106, (long)g, 0, 0, 0, 0, 0), g == 0); }
+int setreuid(uid_t r, uid_t e) { return id_ret(__syscall6(113, (long)r, (long)e, 0, 0, 0, 0), ROOTISH(r) && ROOTISH(e)); }
+int setregid(gid_t r, gid_t e) { return id_ret(__syscall6(114, (long)r, (long)e, 0, 0, 0, 0), ROOTISH(r) && ROOTISH(e)); }
+int setresuid(uid_t r, uid_t e, uid_t s)
+{
+    return id_ret(__syscall6(117, (long)r, (long)e, (long)s, 0, 0, 0), ROOTISH(r) && ROOTISH(e) && ROOTISH(s));
+}
+int setresgid(gid_t r, gid_t e, gid_t s)
+{
+    return id_ret(__syscall6(119, (long)r, (long)e, (long)s, 0, 0, 0), ROOTISH(r) && ROOTISH(e) && ROOTISH(s));
+}
+int seteuid(uid_t u) { return setresuid((uid_t)-1, u, (uid_t)-1); }
+int setegid(gid_t g) { return setresgid((gid_t)-1, g, (gid_t)-1); }
 
+static int get_three(long nr, unsigned *r, unsigned *e, unsigned *s)
+{
+    long k = __syscall6(nr, (long)r, (long)e, (long)s, 0, 0, 0);
+    if (k == -ENOSYS) *r = *e = *s = 0;
+    return id_ret(k, 1);
+}
+int getresuid(uid_t *r, uid_t *e, uid_t *s) { return get_three(118, r, e, s); }
+int getresgid(gid_t *r, gid_t *e, gid_t *s) { return get_three(120, r, e, s); }
+
+/* কার্নেল শুধু বাড়তি গ্রুপ রাখে; root-এর তালিকা খালি থাকে */
 int getgroups(int n, gid_t list[])
 {
-    if (n == 0) return 1;
-    if (n < 1) { errno = EINVAL; return -1; }
-    list[0] = 0;
-    return 1;
+    long r = __syscall6(115, n, (long)list, 0, 0, 0, 0);
+    return id_ret(r, 1);
 }
 
 int fchdir(int fd) { return (int)__syscall_ret(__syscall6(81, fd, 0, 0, 0, 0, 0)); }   /* ধাপ ৪১চ: আগে ENOSYS */
@@ -772,9 +801,11 @@ int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
 }
 int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)
 {
-    AT_RESOLVE(dirfd, path);
-    (void)flags;
-    return chown(at_p_, uid, gid);
+    if (!*path && (flags & AT_EMPTY_PATH)) return fchown(dirfd, uid, gid);
+    {
+        AT_RESOLVE(dirfd, path);
+        return flags & AT_SYMLINK_NOFOLLOW ? lchown(at_p_, uid, gid) : chown(at_p_, uid, gid);   /* ধাপ ৪২ড: symlink-এর নিজের */
+    }
 }
 int linkat(int od, const char *o, int nd, const char *n, int flags)
 {

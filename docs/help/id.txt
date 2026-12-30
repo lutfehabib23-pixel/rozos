@@ -1,0 +1,24 @@
+# id, chown, chgrp - users and file owners (phase 42m)
+Every program runs as a user (a number, the uid) and a group (the gid).
+Number 0 is root. Names come from /etc/passwd and /etc/group.
+  `id`                     who am I, and in which groups
+  `id -u` `id -g` `id -G`  only the uid, the gid, all groups
+  `id -un`                 the name instead of the number
+  `id NAME`                another user from /etc/passwd
+
+== File owners ==
+A new file belongs to the user who makes it. `ls -l` shows the owner and
+the group; a number means that no user has that name yet.
+  `chown USER FILE`        change the owner
+  `chown USER:GROUP FILE`  owner and group
+  `chgrp GROUP FILE`       only the group
+  `chown -R USER FOLDER`   the folder and everything in it
+  `chown -h USER LINK`     a symbolic link itself, not its target
+USER and GROUP can be names or numbers. The owner is stored on ext2 disks
+in the same place as on Linux, so Linux shows the same owner. /tmp keeps
+it in memory. FAT, exFAT, NTFS and CDs have no owners: every file there
+shows root and chown gives an error.
+
+== Today ==
+All programs still run as root, and rozOS does not check permissions yet:
+the owner is only information. See [[ls]], [[sbase]], [[posix]].

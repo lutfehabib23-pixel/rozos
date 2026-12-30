@@ -69,6 +69,24 @@
 #define SYS_rename          82   /* ধাপ ১৫ক */
 #define SYS_chmod           90   /* ধাপ ৪০ঝ */
 #define SYS_fchmod          91   /* ধাপ ৪০ঝ */
+#define SYS_chown           92      /* ধাপ ৪২ড: ইউজারের পরিচয় আর ফাইলের মালিক */
+#define SYS_fchown          93
+#define SYS_lchown          94
+#define SYS_umask           95
+#define SYS_getuid          102
+#define SYS_getgid          104
+#define SYS_setuid          105
+#define SYS_setgid          106
+#define SYS_geteuid         107
+#define SYS_getegid         108
+#define SYS_setreuid        113
+#define SYS_setregid        114
+#define SYS_getgroups       115
+#define SYS_setgroups       116
+#define SYS_setresuid       117
+#define SYS_getresuid       118
+#define SYS_setresgid       119
+#define SYS_getresgid       120
 #define SYS_getppid         110
 #define SYS_rt_sigaction    13      /* ধাপ ১৪: শুধু SIG_IGN / SIG_DFL মানে রাখে */
 #define SYS_setpgid         109     /* ধাপ ১৪ */

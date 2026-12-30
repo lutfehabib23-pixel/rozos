@@ -262,6 +262,20 @@ static void put_crtime(uint8_t *raw, uint32_t isz, uint32_t t)
     raw[128 + EXT2_CRTIME_OFF + 3] = (uint8_t)(t >> 24);
 }
 
+/* ধাপ ৪২ড: মালিক Linux-এর জায়গায় — নিচের ১৬ বিট uid/gid ঘরে, ওপরের ১৬ বিট osd2-র ৪ আর ৬ নম্বর বাইটে
+ * (l_i_uid_high, l_i_gid_high)। আগের সব ফাইলে সবগুলো 0 = root */
+static uint32_t inode_uid(const struct ext2_inode *i) { return i->uid | (uint32_t)i->osd2[4] << 16 | (uint32_t)i->osd2[5] << 24; }
+static uint32_t inode_gid(const struct ext2_inode *i) { return i->gid | (uint32_t)i->osd2[6] << 16 | (uint32_t)i->osd2[7] << 24; }
+static void inode_set_owner(struct ext2_inode *i, uint32_t uid, uint32_t gid)
+{
+    i->uid = (uint16_t)uid;
+    i->gid = (uint16_t)gid;
+    i->osd2[4] = (uint8_t)(uid >> 16);
+    i->osd2[5] = (uint8_t)(uid >> 24);
+    i->osd2[6] = (uint8_t)(gid >> 16);
+    i->osd2[7] = (uint8_t)(gid >> 24);
+}
+
 static void sync_vnode_fields(struct ext2_vnode *ev)
 {
     struct vnode *vn = &ev->vn;
@@ -277,6 +291,8 @@ static void sync_vnode_fields(struct ext2_vnode *ev)
     vn->atime = ev->inode.atime;                 /* ধাপ ৩৮ছ */
     vn->nlink = ev->inode.links;
     vn->flags = ev->inode.flags & EXT2_IMMUTABLE_FL;   /* ধাপ ১৯ছ */
+    vn->uid = inode_uid(&ev->inode);             /* ধাপ ৪২ড */
+    vn->gid = inode_gid(&ev->inode);
 }
 
 /* ---------- bitmap বরাদ্দ ---------- */
@@ -1341,6 +1357,12 @@ static int ext2_create(struct vnode *dirvn, const char *name, enum vnode_type ty
     ino.links = (uint16_t)(is_dir ? 2 : 1);
     ino.atime = ino.ctime = ino.mtime = t;
     {
+        struct vnode who;                        /* ধাপ ৪২ড: যে বানাচ্ছে সে-ই মালিক */
+        memset(&who, 0, sizeof(who));
+        vfs_new_owner(&who);
+        inode_set_owner(&ino, who.uid, who.gid);
+    }
+    {
         /* পুরো inode (128 বাইটের বড় হলেও) শূন্য করে লেখা — আগের মুছে ফেলা inode-এর
          * পুরনো বাড়তি ফিল্ড যেন না থেকে যায় */
         uint8_t *raw = (uint8_t *)kzalloc(fs->inode_size);
@@ -1630,6 +1652,18 @@ static int ext2_setmode(struct vnode *vn, uint32_t mode)
     return write_inode(ev);
 }
 
+/* ধাপ ৪২ড: chown */
+static int ext2_setowner(struct vnode *vn, uint32_t uid, uint32_t gid)
+{
+    struct ext2_vnode *ev = (struct ext2_vnode *)vn;
+    if (ev->fs->read_only) return -EROFS;
+    inode_set_owner(&ev->inode, uid, gid);
+    ev->inode.ctime = now32();
+    vn->uid = uid;
+    vn->gid = gid;
+    return write_inode(ev);
+}
+
 /* ধাপ ৩৭প: ক্র্যাশ-লগ — ফাইলের ব্লক ডিস্কের কোন sector-এ (partition-এর শুরু যোগ করে আসল ডিস্কের)।
  * ext2_ops-এর পরে সংজ্ঞা লাগে বলে আগে ঘোষণা আছে; vfs_bmap (mount-এর lock ধরে) থেকে ডাকা */
 int ext2_bmap(struct vnode *vn, uint64_t lblock, struct block_device **disk, uint64_t *lba, uint32_t *nsec)
@@ -1683,6 +1717,7 @@ static int jop_unlink(struct vnode *d, const char *name) { J_OP(int, d, ext2_unl
 static int jop_rename(struct vnode *od, const char *on, struct vnode *nd, const char *nn) { J_OP(int, od, ext2_rename(od, on, nd, nn)); }
 static int jop_setflags(struct vnode *vn, uint32_t flags) { J_OP(int, vn, ext2_setflags(vn, flags)); }
 static int jop_setmode(struct vnode *vn, uint32_t mode) { J_OP(int, vn, ext2_setmode(vn, mode)); }
+static int jop_setowner(struct vnode *vn, uint32_t uid, uint32_t gid) { J_OP(int, vn, ext2_setowner(vn, uid, gid)); }   /* ধাপ ৪২ড */
 static int jop_settimes(struct vnode *vn, int64_t at, int64_t mt) { J_OP(int, vn, ext2_settimes(vn, at, mt)); }
 static int jop_symlink(struct vnode *d, const char *name, const char *target) { J_OP(int, d, ext2_symlink(d, name, target)); }
 static int jop_link(struct vnode *d, const char *name, struct vnode *t) { J_OP(int, d, ext2_link(d, name, t)); }
@@ -3027,6 +3062,7 @@ static int ext2_mount(const void *arg, struct vnode **root)
     vfs_map_ops(&ext2_ops, ext2_map);                   /* ধাপ ৪১ঠ */
     vfs_share_ops(&ext2_ops, ext2_share_map);           /* ধাপ ৪২ঝ */
     vfs_link_ops(&ext2_ops, jop_symlink, jop_link);   /* ধাপ ৪১ঞ */
+    vfs_setowner_ops(&ext2_ops, jop_setowner);        /* ধাপ ৪২ড */
     struct block_device *dev = block_find((const char *)arg);
     struct ext2_fs *fs;
     struct ext2_vnode *r;
