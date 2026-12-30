@@ -279,8 +279,9 @@ int main(void)
 mode is the usual octal number: 0755 (everyone may read and run, only the
 owner writes), 0644 (a normal file), 0600 (private). Since phase 40i
 rozOS keeps the bits on ext2 and tmpfs disks, so "chmod +x script" makes
-it show as a program in Files, and cp keeps the mode. rozOS does not use
-the bits to refuse access yet. A read-only disk gives EROFS,
+it show as a program in Files, and cp keeps the mode. Since phase 42n the
+bits are checked for every user but root, and only the owner (or root)
+may chmod. A read-only disk gives EROFS,
 an immutable file EPERM; FAT, exFAT and NTFS accept the call and keep
 nothing. umask sets the process's mask (022 at start, kept through fork
 and exec): new files and folders get mode & ~umask (since phase 42m).

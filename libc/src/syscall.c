@@ -403,6 +403,9 @@ int isatty(int fd)
 int access(const char *path, int mode)
 {
     struct stat st;
+    long r = __syscall6(21, (long)path, mode, 0, 0, 0, 0);   /* ধাপ ৪২ঢ: কার্নেল আসল অনুমতি দেখে */
+    if (r != -ENOSYS) return (int)__syscall_ret(r);
+    /* পুরোনো কার্নেল: আগের মতো শুধু আছে কিনা */
     if (stat(path, &st) < 0) return -1;
     /* ধাপ ৪১চ: X_OK — আগে সব ফাইলকে চালানোর যোগ্য বলত; এখন কোনো x বিট না থাকলে EACCES (ফোল্ডার আগের মতো পার) */
     if ((mode & X_OK) && !S_ISDIR(st.st_mode) && !(st.st_mode & 0111)) { errno = EACCES; return -1; }

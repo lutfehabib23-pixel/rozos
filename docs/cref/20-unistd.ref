@@ -407,7 +407,8 @@ take any id; once a program gives up root with setuid, it cannot get it
 back (EPERM). setreuid / setresuid change the ids separately (-1 = keep);
 getresuid reads all three. getgroups gives only the extra groups (none
 for root). getlogin gives $USER (or $LOGNAME, or the name of user 0).
-rozOS does not check file permissions yet ([[id]]).
+Since phase 42n the kernel checks file permissions for every user but
+root ([[id]]).
 @returns
 The id; set calls 0 or -1; getlogin a name or NULL.
 @see getpwuid getpid
@@ -433,11 +434,12 @@ int main(void)
 @syntax int access(const char *path, int mode);
 @summary Check whether a file exists (and may be used).
 @desc
-mode is F_OK (exists) or a mix of R_OK, W_OK, X_OK. In rozOS everything
-runs as root, so R_OK and W_OK only check that it exists; X_OK also needs
-an x bit (or a folder) - phase 41f (before that every file was "executable").
+mode is F_OK (exists) or a mix of R_OK, W_OK, X_OK. Since phase 42n the
+kernel answers with the file's owner, group and rwx bits, using the real
+uid (faccessat with AT_EACCESS: the effective one). Root may do anything,
+but X_OK still needs an x bit (or a folder) - phase 41f.
 @returns
-0 if allowed, -1 (errno ENOENT) if not.
+0 if allowed, -1 if not (errno ENOENT or EACCES).
 @see stat open
 @example
 #include <stdio.h>

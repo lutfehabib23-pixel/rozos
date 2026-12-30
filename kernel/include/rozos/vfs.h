@@ -171,6 +171,7 @@ struct mount {
     int active;                  /* umount হলে 0 (ঘর আবার ব্যবহার হয়) */
     uint32_t base_ref;           /* mount-এর পর root-এর refcount — বেশি হলে কেউ ব্যবহার করছে */
     uint32_t dev;                /* ধাপ ৪১ঙ: stat-এর st_dev — প্রতি mount-এ নতুন নম্বর (আগে সবার ১) */
+    int everyone;                /* ধাপ ৪২ঢ: FAT/exFAT পেনড্রাইভ — মালিক রাখার জায়গা নেই, সবাই সব পারে (/boot আর EFI ভাগ নয়) */
     struct block_device *bdev;   /* ধাপ ৪১ঠ: ডিস্কের ফাইলসিস্টেম হলে তার ডিভাইস, নইলে NULL */
 };
 
@@ -223,6 +224,10 @@ int  vfs_dup_from(int oldfd, int min, int cloexec);
 /* ধাপ ৪০ঝ: chmod/fchmod; open(O_CREAT)-এর mode (umask 022) — নতুন ফাইলে */
 int  vfs_chmod(const char *path, uint32_t mode);
 int  vfs_fchmod(int fd, uint32_t mode);
+/* ধাপ ৪২ঢ: অনুমতি। পথ ধরে যাওয়া, খোলা, বানানো, মোছার সময় vfs.c নিজেই দেখে — শুধু যখন পথটা ইউজারের
+ * দেওয়া (sys_fs.c-র user_path থ্রেডের fs_user বসায়)। কার্নেলের নিজের vfs_open (লগ, crash, /etc/hostname) আটকায় না।
+ * mode: 4 পড়া, 2 লেখা, 1 চালানো/ঢোকা, 0 = আছে কিনা। real = 1: euid নয়, আসল uid (access()) */
+int  vfs_access(const char *path, int mode, int real);
 /* ধাপ ৪২ড: ফাইলের মালিক। uid/gid = VFS_KEEP_ID (Linux-এর -1) মানে সেটা একই থাকে। fd >= 0 হলে path লাগে না */
 #define VFS_KEEP_ID 0xFFFFFFFFu
 int  vfs_chown(const char *path, uint32_t uid, uint32_t gid, int follow);
@@ -247,7 +252,7 @@ int  vfs_fd_check_wberr(int fd);                                            /* �
 #define VFS_TIME_OMIT (-1LL)
 typedef int (*vfs_settimes_t)(struct vnode *vn, int64_t atime, int64_t mtime);   /* সেকেন্ড; VFS_TIME_OMIT = নয় */
 void vfs_settimes_ops(const struct vnode_ops *ops, vfs_settimes_t fn);
-int  vfs_utimes(const char *path, int fd, int64_t atime, int64_t mtime);   /* path NULL হলে fd */
+int  vfs_utimes(const char *path, int fd, int64_t atime, int64_t mtime, int touch);   /* path NULL হলে fd */
 /* ধাপ ৪১ঞ: symlink আর hard link — ফাইলসিস্টেম নিবন্ধন করে (struct vnode_ops বদলায় না); নেই = -EPERM */
 typedef int (*vfs_symlink_t)(struct vnode *dir, const char *name, const char *target);
 typedef int (*vfs_link_t)(struct vnode *dir, const char *name, struct vnode *target);

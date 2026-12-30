@@ -790,7 +790,10 @@ int unlinkat(int dirfd, const char *path, int flags)
 int faccessat(int dirfd, const char *path, int mode, int flags)
 {
     AT_RESOLVE(dirfd, path);
-    (void)flags;                                 /* এক ব্যবহারকারী: আসল আর কার্যকর id একই */
+    if (flags & AT_EACCESS) {                    /* ধাপ ৪২ঢ: আসল নয়, কার্যকর id */
+        long r = __syscall6(439, AT_FDCWD, (long)at_p_, mode, flags, 0, 0);
+        if (r != -ENOSYS) return (int)__syscall_ret(r);
+    }
     return access(at_p_, mode);
 }
 int fchmodat(int dirfd, const char *path, mode_t mode, int flags)

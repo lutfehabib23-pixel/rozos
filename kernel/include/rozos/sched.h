@@ -51,6 +51,7 @@ struct thread {
     uint64_t wake_tick;
     uint64_t cpu_ticks;                  /* কত টিক CPU পেয়েছে */
     uint64_t fs_base;                    /* ইউজার TLS (arch_prctl) */
+    int fs_user;                         /* ধাপ ৪২ঢ: ইউজারের দেওয়া পথে কাজ চলছে — অনুমতি দেখা হবে (1 = euid, 2 = access(): আসল uid) */
     uint64_t sys_nr;                     /* ধাপ ১৬খ-১: শেষ syscall-এর নম্বর (SA_RESTART-এর জন্য) */
     /* ধাপ ১৬খ-২: একই প্রসেসে কয়েকটা থ্রেড */
     int utid;                            /* ইউজারের দেখা thread id (gettid; মূল থ্রেডে = pid) */

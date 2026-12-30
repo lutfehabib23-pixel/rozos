@@ -29,6 +29,31 @@ uint32_t cred_pid_uid(int pid)
     return p ? p->cred.uid : 0;
 }
 
+/* ---------- ধাপ ৪২ঢ: কে কী পারে ---------- */
+
+int cred_is_root(void)
+{
+    struct process *p = proc_current();
+    return !p || p->cred.euid == 0;
+}
+
+int cred_may_touch(const struct process *c)
+{
+    const struct process *p = proc_current();
+    if (!p || p == c || p->cred.euid == 0) return 1;
+    return p->cred.euid == c->cred.uid || p->cred.euid == c->cred.suid ||
+           p->cred.uid == c->cred.uid || p->cred.uid == c->cred.suid;
+}
+
+int cred_in_group(uint32_t gid)
+{
+    const struct process *p = proc_current();
+    uint32_t i;
+    if (!p || p->cred.egid == gid) return 1;
+    for (i = 0; i < p->cred.ngroups && i < CRED_NGROUPS; i++) if (p->cred.groups[i] == gid) return 1;
+    return 0;
+}
+
 static struct cred *me(void) { return &proc_current()->cred; }
 
 static int64_t sys_getuid(ARGS)  { UNUSED6; return me()->uid; }

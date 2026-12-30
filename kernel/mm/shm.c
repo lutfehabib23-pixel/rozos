@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/shm.h>
+#include <rozos/proc.h>                          /* ধাপ ৪২ঢ */
 #include <rozos/vfs.h>
 #include <rozos/vmm.h>
 #include <rozos/pmm.h>
@@ -150,6 +151,7 @@ static struct shm_obj *obj_new(const char *name)
     }
     o->vn.type = VNODE_FILE;
     o->vn.mode = 0600;
+    vfs_new_owner(&o->vn);                       /* ধাপ ৪২ঢ: নামওয়ালা বস্তু শুধু মালিক আর root খোলে/মোছে */
     o->vn.inode = 0x60000000ULL + next_ino++;
     o->vn.refcount = 1;
     o->vn.nlink = 0;
@@ -160,6 +162,11 @@ static struct shm_obj *obj_new(const char *name)
     o->next = objects;
     objects = o;
     return o;
+}
+
+static int shm_mine(const struct shm_obj *o)
+{
+    return cred_is_root() || proc_current()->cred.euid == o->vn.uid;
 }
 
 static struct shm_obj *find_name(const char *name)
@@ -328,6 +335,8 @@ static int do_shm_open(const char *name, int flags)
         if (!(flags & O_CREAT)) return -ENOENT;
         o = obj_new(name);
         if (!o) return -ENOMEM;
+    } else if (!shm_mine(o)) {             /* ধাপ ৪২ঢ */
+        return -EACCES;
     } else {
         if (!o->vn_open) {                 /* আগের সব fd বন্ধ ছিল — নতুন ref */
             o->vn.refcount = 0;
@@ -358,6 +367,10 @@ int shm_unlink_name(const char *name)
     if (!o) {
         cpu_irq_restore(fl);
         return -ENOENT;
+    }
+    if (!shm_mine(o)) {                    /* ধাপ ৪২ঢ */
+        cpu_irq_restore(fl);
+        return -EACCES;
     }
     o->named = 0;
     maybe_free(o);

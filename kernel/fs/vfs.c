@@ -447,6 +447,64 @@ const struct mount *vfs_mount_at(size_t index)
 /* start-এর ref নিজে নেয় (শেষে ছাড়ে বা *out-এ দেয়); path '/' ছাড়াও শুরু হতে পারে (start থেকে)।
  * ধাপ ৪১স: m-এর lock ধরে ডাকা (*h); ভেতরে সবসময় cur যে mount-এ (m) শুধু সেটার lock ধরা। ফেরার সময় *out-এর
  * mount-এর lock ধরা থাকে — ভুল হলেও *h-এ যেটা ধরা, ডাকা জায়গা mnt_done করে */
+/* ---------- ধাপ ৪২ঢ: অনুমতি ----------
+ * মালিক হলে মালিকের বিট, নইলে গ্রুপের, নইলে বাকিদের (Linux-এর নিয়ম: প্রথম যেটা মেলে শুধু সেটা)। root সব পারে।
+ * দেখা হয় শুধু ইউজারের দেওয়া পথে (thread->fs_user); খোলা fd-তে পড়া-লেখায় আর নয়। */
+#define MAY_X 1
+#define MAY_W 2
+#define MAY_R 4
+
+static struct process *asker(uint32_t *id)       /* কার হয়ে দেখা; NULL = দেখার দরকার নেই */
+{
+    struct thread *t = sched_current();
+    struct process *p = t && t->fs_user ? t->proc : NULL;
+    if (p) *id = t->fs_user == 2 ? p->cred.uid : p->cred.euid;
+    return p;
+}
+
+static int in_group(const struct process *p, uint32_t gid, int real)
+{
+    uint32_t i;
+    if (gid == (real ? p->cred.gid : p->cred.egid)) return 1;
+    for (i = 0; i < p->cred.ngroups && i < CRED_NGROUPS; i++) if (p->cred.groups[i] == gid) return 1;
+    return 0;
+}
+
+static int may(const struct vnode *vn, uint32_t want)
+{
+    uint32_t id, m = vn->mode;
+    const struct process *p = asker(&id);
+    if (!p || id == 0 || (vn->mount && vn->mount->everyone)) return 0;
+    if (id == vn->uid) m >>= 6;
+    else if (in_group(p, vn->gid, sched_current()->fs_user == 2)) m >>= 3;
+    return (m & want) == want ? 0 : -EACCES;
+}
+
+/* ফোল্ডার থেকে নাম সরানো (মোছা, নাম বদল): লেখার অনুমতি; /tmp-এর মতো sticky ফোল্ডারে শুধু নিজের জিনিস */
+static int may_remove(const struct vnode *dir, const struct vnode *child)
+{
+    uint32_t id;
+    int r = may(dir, MAY_W | MAY_X);
+    if (r < 0 || !(dir->mode & 01000) || !asker(&id)) return r;
+    return id == 0 || id == child->uid || id == dir->uid ? 0 : -EPERM;
+}
+
+/* সবার লেখার sticky ফোল্ডারে (/tmp) অন্যের বসানো symlink ধরে যাওয়া নয় — root-ও না। নইলে যে কেউ root-এর
+ * প্রোগ্রামকে /tmp/x দিয়ে /etc-র ফাইলে লেখাতে পারত (Linux-এর protected_symlinks) */
+static int may_follow(const struct vnode *dir, const struct vnode *ln)
+{
+    uint32_t id;
+    if ((dir->mode & 01002) != 01002 || !asker(&id)) return 0;
+    return id == ln->uid || dir->uid == ln->uid ? 0 : -EACCES;
+}
+
+/* মালিক বা root: chmod, তারিখ, chattr। এগুলো শুধু syscall থেকে আসে; কার্নেলের থ্রেডে proc নেই = root */
+static int is_owner(const struct vnode *vn)
+{
+    const struct process *p = proc_current();
+    return !p || p->cred.euid == 0 || p->cred.euid == vn->uid || (vn->mount && vn->mount->everyone);
+}
+
 static int walk(struct vnode *start, struct mount *m, const char *path, struct vnode **out, struct mount **mnt_out,
                 int follow, int depth, struct kmutex **h)
 {
@@ -476,6 +534,10 @@ static int walk(struct vnode *start, struct mount *m, const char *path, struct v
         comp[len] = '\0';
         path += len;
 
+        if (cur->type == VNODE_DIR && (err = may(cur, MAY_X)) < 0) {   /* ধাপ ৪২ঢ: ফোল্ডারের ভেতরে যাওয়া */
+            vnode_unref(cur);
+            return err;
+        }
         if (!strcmp(comp, ".")) {
             continue;
         }
@@ -535,10 +597,10 @@ static int walk(struct vnode *start, struct mount *m, const char *path, struct v
             int64_t n;
             int r;
             size_t rest = strlen(path);
-            if (depth >= SYMLOOP_MAX) {
+            if (depth >= SYMLOOP_MAX || (r = may_follow(dir, cur)) < 0) {   /* ৪২ঢ */
                 vnode_unref(cur);
                 vnode_unref(dir);
-                return -ELOOP;
+                return depth >= SYMLOOP_MAX ? -ELOOP : r;
             }
             np = (char *)kmalloc(VFS_PATH_MAX);
             if (!np) {
@@ -736,6 +798,8 @@ static int do_vfs_mount(const char *path, const char *fs_name, const void *arg)
     else strncpy(m->source, fs->name, sizeof(m->source) - 1);
     m->bdev = arg && strcmp(m->source, fs->name) ? block_find(m->source) : NULL;   /* ধাপ ৪১ঠ */
     m->fs = fs;
+    m->everyone = (!strcmp(fs->name, "fat") || !strcmp(fs->name, "exfat")) && strcmp(path, "/boot") &&
+                  !(m->bdev && !strncmp(m->bdev->part_type, "EFI", 3));   /* ধাপ ৪২ঢ */
     mounting = m;                         /* এখন থেকে vfs_dev_hold(m->bdev) এই lock-এ আসে (jcommit) */
 
     err = fs->mount(arg, &root);
@@ -1187,13 +1251,14 @@ static uint32_t cur_umask(void)
     return p ? p->cred.umask : 022;
 }
 
-/* কে বদলাতে পারে সেটা এখনো দেখা হয় না (অনুমতি যাচাই পরের ধাপে) */
+/* ধাপ ৪২ঢ: মালিক বদলায় শুধু root; ফাইলের মালিক নিজের আরেকটা গ্রুপ বসাতে পারে */
 static int chown_vn(struct vnode *vn, uint32_t uid, uint32_t gid)
 {
     int i, r, t;
     if (vn->flags & VN_IMMUTABLE) return -EPERM;
     if (uid == VFS_KEEP_ID) uid = vn->uid;
     if (gid == VFS_KEEP_ID) gid = vn->gid;
+    if (!cred_is_root() && !(is_owner(vn) && uid == vn->uid && (gid == vn->gid || cred_in_group(gid)))) return -EPERM;
     for (i = 0; i < n_owner; i++) if (owner_tab[i].ops == vn->ops) break;
     if (i < n_owner) {
         t = vop_enter(vn);
@@ -1232,6 +1297,11 @@ static int do_vfs_open(const char *path, int flags, int mode, struct kmutex **h)
             vnode_unref(dir);
             return -EROFS;
         }
+        err = may(dir, MAY_W | MAY_X);           /* ধাপ ৪২ঢ */
+        if (err < 0) {
+            vnode_unref(dir);
+            return err;
+        }
         err = vop_create(dir, name, VNODE_FILE, &vn);
         vnode_unref(dir);
         if (err == -EEXIST && !(flags & O_EXCL) && tries < 3) continue;   /* ধাপ ৪১স: দুই খোঁজার মাঝে অন্য কেউ বানিয়েছে */
@@ -1257,6 +1327,13 @@ static int do_vfs_open(const char *path, int flags, int mode, struct kmutex **h)
     if (vn->type == VNODE_DIR && acc != O_RDONLY) {
         vnode_unref(vn);
         return -EISDIR;
+    }
+    if (!created) {                              /* ধাপ ৪২ঢ: নিজে এইমাত্র বানানো ফাইলে mode যা-ই হোক লেখা যায় (Linux) */
+        err = may(vn, (acc != O_WRONLY ? MAY_R : 0) | (acc != O_RDONLY ? MAY_W : 0));
+        if (err < 0) {
+            vnode_unref(vn);
+            return err;
+        }
     }
     /* ধাপ ১৯ছ: immutable ফাইলে লেখা বা খালি করা নয় (পড়া চলে) */
     if ((vn->flags & VN_IMMUTABLE) && (acc != O_RDONLY || (flags & O_TRUNC))) {
@@ -1752,7 +1829,8 @@ static int do_vfs_mkdir(const char *path, uint32_t mode, struct kmutex **h)
         vnode_unref(dir);
         return -EROFS;
     }
-    err = vop_create(dir, name, VNODE_DIR, &child);
+    err = may(dir, MAY_W | MAY_X);               /* ধাপ ৪২ঢ */
+    if (err == 0) err = vop_create(dir, name, VNODE_DIR, &child);
     vnode_unref(dir);
     if (err < 0) {
         return err;
@@ -1813,7 +1891,8 @@ static int remove_entry(const char *path, int want_dir, struct kmutex **h)
         vnode_unref(dir);
         return err < 0 ? err : -ENOENT;
     }
-    if (child->covered_by || (child->mount && child == child->mount->root)) {
+    if ((err = may_remove(dir, child)) < 0) {    /* ধাপ ৪২ঢ */
+    } else if (child->covered_by || (child->mount && child == child->mount->root)) {
         err = -EBUSY;
     } else if (child->flags & VN_IMMUTABLE) {
         err = -EPERM;                            /* ধাপ ১৯ছ: লক করা ফাইল মোছা যায় না */
@@ -1863,7 +1942,10 @@ static int do_vfs_rename(const char *oldpath, const char *newpath, struct kmutex
         struct vnode *old;
         if (nd->ops->lookup && vop_lookup(nd, nn, &old) == 0) {   /* ধাপ ১৯ছ */
             if (old->flags & VN_IMMUTABLE) over = -EPERM;
+            else over = may_remove(nd, old);     /* ধাপ ৪২ঢ */
             vnode_unref(old);
+        } else {
+            over = may(nd, MAY_W | MAY_X);
         }
         vnode_unref(nd);
         nd = NULL;
@@ -1878,7 +1960,9 @@ static int do_vfs_rename(const char *oldpath, const char *newpath, struct kmutex
     } else if (!od->ops->lookup || (err = vop_lookup(od, on, &child)) < 0) {
         err = err < 0 ? err : -ENOENT;
     } else {
-        if (child->covered_by || (child->mount && child == child->mount->root)) {
+        if ((err = may_remove(od, child)) < 0 || (nd && (err = may(nd, MAY_W | MAY_X)) < 0) ||   /* ধাপ ৪২ঢ */
+            (nd && nd != od && child->type == VNODE_DIR && (err = may(child, MAY_W)) < 0)) {      /* তার ".." বদলায় */
+        } else if (child->covered_by || (child->mount && child == child->mount->root)) {
             err = -EBUSY;
         } else if (child->flags & VN_IMMUTABLE) {
             err = -EPERM;                        /* ধাপ ১৯ছ */
@@ -1900,6 +1984,7 @@ static int do_vfs_rename(const char *oldpath, const char *newpath, struct kmutex
             struct vnode *old;
             if (vop_lookup(nd, nn, &old) == 0) {
                 if (old->flags & VN_IMMUTABLE) err = -EPERM;
+                else err = may_remove(nd, old);  /* ধাপ ৪২ঢ */
                 vnode_unref(old);
             }
         }
@@ -1954,7 +2039,7 @@ static int do_vfs_truncate(const char *path, uint64_t size, struct kmutex **h)
         err = vn->type == VNODE_DIR ? -EISDIR : -EINVAL;
     } else if (vn->flags & VN_IMMUTABLE) {
         err = -EPERM;                            /* ধাপ ১৯ছ */
-    } else {
+    } else if ((err = may(vn, MAY_W)) == 0) {    /* ধাপ ৪২ঢ */
         err = vn->ops->truncate ? vop_truncate(vn, size) : -EROFS;
     }
     vnode_unref(vn);
@@ -1973,13 +2058,39 @@ int vfs_open(const char *path, int flags)
 int vfs_open_mode(const char *path, int flags, uint32_t mode)
 { int r; struct kmutex *h = NULL; r = do_vfs_open(path, flags, (int)(mode & 07777), &h); mnt_done(&h); return r; }
 
+/* ধাপ ৪২ঢ: নিজের গ্রুপ না হলে setgid বিট বসানো যায় না (Linux) */
+static uint32_t chmod_mask(const struct vnode *vn, uint32_t mode)
+{
+    return cred_is_root() || cred_in_group(vn->gid) ? mode : mode & ~02000u;
+}
+
+/* ধাপ ৪২ঢ: mode-এর সবগুলো পারা যায় কিনা। real = access(): আসল uid */
+int vfs_access(const char *path, int mode, int real)
+{
+    struct thread *t = sched_current();
+    struct vnode *vn = NULL;
+    struct kmutex *h = NULL;
+    int r, was = t->fs_user;
+    t->fs_user = real ? 2 : 1;
+    r = resolve(path, &vn, NULL, &h);
+    if (r == 0) {
+        r = may(vn, (uint32_t)mode & 7);
+        /* root-ও এমন ফাইল "চালাতে" পারে না যার কোনো x বিট নেই (ধাপ ৪১চ-এর নিয়ম) */
+        if (r == 0 && (mode & MAY_X) && vn->type != VNODE_DIR && !(vn->mode & 0111)) r = -EACCES;
+        vnode_unref(vn);
+    }
+    mnt_done(&h);
+    t->fs_user = was;
+    return r;
+}
+
 int vfs_chmod(const char *path, uint32_t mode)
 {
     struct vnode *vn = NULL;
     struct kmutex *h = NULL;
     int r = resolve(path, &vn, NULL, &h);
     if (r == 0) {
-        r = chmod_vn(vn, mode);
+        r = is_owner(vn) ? chmod_vn(vn, chmod_mask(vn, mode)) : -EPERM;   /* ধাপ ৪২ঢ */
         vnode_unref(vn);
     }
     mnt_done(&h);
@@ -1992,7 +2103,7 @@ int vfs_fchmod(int fd, uint32_t mode)
     struct file *f = file_lock(fd, &l);
     int r;
     if (!f) return -EBADF;
-    r = chmod_vn(f->vn, mode);
+    r = is_owner(f->vn) ? chmod_vn(f->vn, chmod_mask(f->vn, mode)) : -EPERM;   /* ধাপ ৪২ঢ */
     file_unlock(f, l);
     return r;
 }
@@ -2344,7 +2455,7 @@ void vfs_settimes_ops(const struct vnode_ops *ops, vfs_settimes_t fn)
     spin_unlock_irqrestore(&nobkl_ops_lock, fl);
 }
 
-int vfs_utimes(const char *path, int fd, int64_t at, int64_t mt)
+int vfs_utimes(const char *path, int fd, int64_t at, int64_t mt, int touch)
 {
     struct vnode *vn = NULL;
     struct kmutex *h = NULL;
@@ -2360,6 +2471,7 @@ int vfs_utimes(const char *path, int fd, int64_t at, int64_t mt)
         vfs_settimes_t fn = NULL;
         for (i = 0; i < n_settimes; i++) if (settimes_tab[i].ops == vn->ops) fn = settimes_tab[i].fn;
         if (vn->flags & VN_IMMUTABLE) r = -EPERM;
+        else if (!is_owner(vn) && (!touch || !path || may(vn, MAY_W) < 0)) r = touch ? -EACCES : -EPERM;   /* ধাপ ৪২ঢ */
         else if (fn) r = fn(vn, at, mt);
         else {
             if (at != VFS_TIME_OMIT) vn->atime = (uint64_t)at;
@@ -2435,6 +2547,7 @@ int vfs_setflags(int fd, uint32_t flags)
     if (!f) return -EBADF;
     if (flags & ~VN_IMMUTABLE) r = -EOPNOTSUPP;
     else if (f->vn->type != VNODE_FILE && f->vn->type != VNODE_DIR) r = -ENOTTY;
+    else if (!is_owner(f->vn)) r = -EPERM;       /* ধাপ ৪২ঢ */
     else if (!f->vn->ops->setflags) r = -EOPNOTSUPP;
     else r = vop_setflags(f->vn, flags);
     file_unlock(f, l);
@@ -2479,6 +2592,11 @@ static int new_name(const char *path, struct vnode **dir, char *name, struct kmu
         vnode_unref(*dir);
         return -EEXIST;
     }
+    err = may(*dir, MAY_W | MAY_X);              /* ধাপ ৪২ঢ */
+    if (err < 0) {
+        vnode_unref(*dir);
+        return err;
+    }
     return 0;
 }
 
@@ -2516,6 +2634,8 @@ int vfs_link(const char *oldpath, const char *newpath)
     if (err == 0) {
         if (vn->type == VNODE_DIR) {
             err = -EPERM;
+        } else if (!is_owner(vn) && (vn->type != VNODE_FILE || (vn->mode & 06000) || may(vn, MAY_R | MAY_W) < 0)) {
+            err = -EPERM;                        /* ধাপ ৪২ঢ: অন্যের ফাইলের link নয় (Linux-এর protected_hardlinks) */
         } else {
             err = new_name(newpath, &dir, name, &h);
             if (err == 0) {

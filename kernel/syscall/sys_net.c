@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/syscall.h>
+#include <rozos/proc.h>                         /* ধাপ ৪২ঢ */
 #include <rozos/unix.h>
 #include <rozos/net.h>
 #include <rozos/vfs.h>
@@ -355,6 +356,7 @@ static int64_t sys_rozos_netconfig(struct interrupt_frame *f, uint64_t ip, uint6
                                    uint64_t dns, uint64_t a5, uint64_t a6)
 {
     (void)f; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     return net_configure((uint32_t)ip, (uint32_t)mask, (uint32_t)gw, (uint32_t)dns);
 }
 

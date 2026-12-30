@@ -163,6 +163,10 @@ struct process {
 };
 void     cred_init(struct cred *c);             /* root, umask 022 */
 uint32_t cred_pid_uid(int pid);                 /* ওই প্রসেসের uid; না থাকলে (বা কার্নেল) 0 */
+/* ধাপ ৪২ঢ: root (বা কার্নেল নিজে) কিনা; আর c-কে signal/nice/ptrace দেওয়া যায় কিনা (নিজের প্রসেস বা root) */
+int      cred_is_root(void);
+int      cred_may_touch(const struct process *c);
+int      cred_in_group(uint32_t gid);           /* চলতি প্রসেস এই গ্রুপে (egid বা বাড়তি) */
 void     cred_register(void);                   /* syscall 95, 102-108, 113-120 */
 int proc_prio_class(const struct process *p);   /* ধাপ ৩৭প: 0 উঁচু, 1 সাধারণ, 2 নিচু */
 /* ধাপ ৩৮ত: ptrace (ptrace.c) */
@@ -188,6 +192,7 @@ int proc_wait_kernel(int pid, int *status, uint64_t timeout_ms);
 
 int  proc_kill(int pid, int sig);
 /* ধাপ ১৪: গ্রুপের সবাইকে (ফেরত: কয়জন সত্যিই পেল — উপেক্ষা করা বাদে; কেউ না হলে -ESRCH) */
+int  proc_kill_group_user(int pgid, int sig);    /* ধাপ ৪২ঢ: kill(-pgid) syscall: শুধু যাদের দেওয়া যায় */
 int  proc_kill_group(int pgid, int sig);
 int  proc_group_would_take(int pgid, int sig);   /* ধাপ ৩৪ঙ-১: শুধু দেখা */
 /* zombie প্রসেসের struct মুক্ত করা (sched.c-র reaper ও wait ডাকে) */

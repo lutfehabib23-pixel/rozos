@@ -140,6 +140,7 @@ static int user_path(uint64_t upath, char *out)
     if (n < 0) {
         return (int)n;
     }
+    sched_current()->fs_user = 1;                /* ধাপ ৪২ঢ: এই syscall-এ ইউজারের অনুমতি দেখা হবে */
     return proc_abs_path(tmp, out, VFS_PATH_MAX);
 }
 
@@ -531,6 +532,32 @@ static int64_t sys_fchmod(struct interrupt_frame *f, uint64_t fd, uint64_t mode,
 }
 
 /* ধাপ ৪২ড: chown, lchown (symlink-এর নিজের), fchown */
+static int64_t do_access(uint64_t upath, uint64_t mode, int real)
+{
+    char path[VFS_PATH_MAX];
+    int err = user_path(upath, path);
+    if (mode > 7) return -EINVAL;
+    return err < 0 ? err : vfs_access(path, (int)mode, real);
+}
+
+/* ধাপ ৪২ঢ: access — আগে libc শুধু stat করে দেখত। Linux-এর মতো আসল uid ধরে; faccessat2-এ AT_EACCESS (0x200) দিলে euid */
+static int64_t sys_access(struct interrupt_frame *f, uint64_t upath, uint64_t mode, uint64_t a3,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    return do_access(upath, mode, 1);
+}
+
+static int64_t sys_faccessat2(struct interrupt_frame *f, uint64_t dirfd, uint64_t upath, uint64_t mode,
+                              uint64_t flags, uint64_t a5, uint64_t a6)
+{
+    char first = 0;
+    (void)f; (void)a5; (void)a6;
+    if (copy_from_user(&first, (const void *)(uintptr_t)upath, 1) < 0) return -EFAULT;
+    if (first != '/' && (int)dirfd != -100) return -EINVAL;   /* dirfd-এর সাপেক্ষে পথ libc জোড়ে */
+    return do_access(upath, mode, !(flags & 0x200));
+}
+
 static int64_t do_chown(uint64_t upath, uint64_t uid, uint64_t gid, int follow)
 {
     char path[VFS_PATH_MAX];
@@ -628,6 +655,7 @@ static int64_t sys_init_module(struct interrupt_frame *f, uint64_t uimg, uint64_
     void *img;
     int r;
     (void)f; (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     if (len == 0 || len > 16 * 1024 * 1024) return -EINVAL;
     if (uname && copy_string_from_user(name, (const char *)(uintptr_t)uname, sizeof(name)) < 0) return -EFAULT;
     img = kmalloc(len);
@@ -644,6 +672,7 @@ static int64_t sys_delete_module(struct interrupt_frame *f, uint64_t uname, uint
 {
     char name[32];
     (void)f; (void)flags; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     if (copy_string_from_user(name, (const char *)(uintptr_t)uname, sizeof(name)) < 0) return -EFAULT;
     return module_unload(name);
 }
@@ -673,6 +702,7 @@ static int64_t sys_mount(struct interrupt_frame *f, uint64_t usrc, uint64_t utgt
     struct block_device *bd;
     int err;
     (void)f; (void)flags; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     if (copy_string_from_user(src, (const char *)(uintptr_t)usrc, sizeof(src)) < 0) return -EFAULT;
     err = user_path(utgt, tgt);
     if (err < 0) return err;
@@ -709,6 +739,7 @@ static int64_t sys_umount2(struct interrupt_frame *f, uint64_t utgt, uint64_t fl
     char tgt[VFS_PATH_MAX];
     int err = user_path(utgt, tgt);
     (void)f; (void)flags; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     return err < 0 ? err : vfs_umount(tgt);
 }
 
@@ -885,6 +916,7 @@ static int64_t sys_diskctl(struct interrupt_frame *f, uint64_t op, uint64_t udev
         kfree(k);
         return (int64_t)n;
     }
+    if (!cred_is_root()) return -EPERM;                 /* ধাপ ৪২ঢ: তালিকা সবাই পায়, বদল শুধু root */
     if (copy_string_from_user(name, (const char *)(uintptr_t)udev, sizeof(name)) < 0) return -EFAULT;
     bd = block_find(!strncmp(name, "/dev/", 5) ? name + 5 : name);
     if (!bd) return -ENODEV;
@@ -935,6 +967,7 @@ static int64_t sys_diskwrite(struct interrupt_frame *f, uint64_t udev, uint64_t 
     size_t i, n = 0;
     int err = 0, old;
     (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     if (copy_string_from_user(name, (const char *)(uintptr_t)udev, sizeof(name)) < 0) return -EFAULT;
     bd = block_find(!strncmp(name, "/dev/", 5) ? name + 5 : name);
     if (!bd) return -ENODEV;
@@ -1519,6 +1552,8 @@ static int64_t chdir_path(const char *path)
     if (st.type != VNODE_DIR) {
         return -ENOTDIR;
     }
+    err = vfs_access(path, 1, 0);                /* ধাপ ৪২ঢ: ফোল্ডারে ঢোকা */
+    if (err < 0) return err;
     {
         /* ধাপ ৩৪ঙ-৪: আগে আলাদা জায়গায় বানিয়ে তারপর lock-এ বসানো */
         char cwd[sizeof(p->cwd)];
@@ -1562,7 +1597,7 @@ static int64_t sys_utimensat(struct interrupt_frame *f, uint64_t dirfd, uint64_t
 {
     char path[VFS_PATH_MAX], first = 0;
     int64_t t[2][2], now = (int64_t)clock_unix_time(), at = now, mt = now;
-    int err;
+    int err, touch;
     (void)f; (void)flags; (void)a5; (void)a6;
     if (utimes) {
         if (copy_from_user(t, (const void *)(uintptr_t)utimes, sizeof(t)) < 0) return -EFAULT;
@@ -1570,12 +1605,13 @@ static int64_t sys_utimensat(struct interrupt_frame *f, uint64_t dirfd, uint64_t
         mt = t[1][1] == UTIME_OMIT_X ? VFS_TIME_OMIT : t[1][1] == UTIME_NOW_X ? now : t[1][0];
         if ((at < 0 && at != VFS_TIME_OMIT) || (mt < 0 && mt != VFS_TIME_OMIT)) return -EINVAL;
     }
-    if (!upath) return vfs_utimes(NULL, (int)dirfd, at, mt);
+    touch = !utimes || (t[0][1] == UTIME_NOW_X && t[1][1] == UTIME_NOW_X);   /* ধাপ ৪২ঢ: "এখন" বসাতে লেখার অনুমতিই যথেষ্ট */
+    if (!upath) return vfs_utimes(NULL, (int)dirfd, at, mt, touch);
     if (copy_from_user(&first, (const void *)(uintptr_t)upath, 1) < 0) return -EFAULT;
     if (first != '/' && (int)dirfd != AT_FDCWD_X) return -EINVAL;   /* dirfd-এর সাপেক্ষে পথ এখনো নেই (statx-এর মতো) */
     err = user_path(upath, path);
     if (err < 0) return err;
-    return vfs_utimes(path, -1, at, mt);
+    return vfs_utimes(path, -1, at, mt, touch);
 }
 
 static int64_t sys_getcwd(struct interrupt_frame *f, uint64_t ubuf, uint64_t size, uint64_t a3,
@@ -1832,6 +1868,8 @@ void sys_fs_register(void)
     syscall_register(SYS_chdir, sys_chdir, "chdir");
     syscall_register(SYS_getcwd, sys_getcwd, "getcwd");
     syscall_register(SYS_mkdir, sys_mkdir, "mkdir");
+    syscall_register(SYS_access, sys_access, "access");     /* ধাপ ৪২ঢ */
+    syscall_register(SYS_faccessat2, sys_faccessat2, "faccessat2");
     syscall_register(SYS_chown, sys_chown, "chown");        /* ধাপ ৪২ড */
     syscall_register(SYS_fchown, sys_fchown, "fchown");
     syscall_register(SYS_lchown, sys_lchown, "lchown");

@@ -95,11 +95,13 @@ void syscall_dispatch(struct interrupt_frame *f)
     {
         struct thread *t = sched_current();
         if (t) t->sys_nr = nr;                   /* ধাপ ১৬খ-১: SA_RESTART-এ আবার চালাতে */
+        if (t) t->fs_user = 0;                   /* ধাপ ৪২ঢ: user_path() বসায় */
         if (t) t->ev_told = 0;                   /* ধাপ ৪১খ */
         if (t) t->bkl_sys = (uint16_t)(nr < SYSCALL_MAX ? nr + 1 : 0);   /* ধাপ ৩৭ফ: BKL-এর মাপ */
     }
     if (nr < SYSCALL_MAX && table[nr]) {
         f->rax = (uint64_t)table[nr](f, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+        if (sched_current()) sched_current()->fs_user = 0;   /* ধাপ ৪২ঢ: পরে এই থ্রেডে কার্নেলের নিজের ফাইলের কাজ (crash লগ) আটকায় না */
     } else {
         f->rax = (uint64_t)(int64_t)-ENOSYS;
     }

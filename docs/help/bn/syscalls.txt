@@ -31,6 +31,7 @@ socket(AF_UNIX) সাধারণ socket ডাক দিয়ে ([[pty]])
 104 getgid  105 setuid  106 setgid  107 geteuid  108 getegid
 113 setreuid  114 setregid  115 getgroups  116 setgroups
 117 setresuid  118 getresuid  119 setresgid  120 getresgid ([[id]])
+ধাপ 42n: 21 access  439 faccessat2; অনুমতি যাচাই ([[id]])
 [[rozlibc]] এগুলোকে সাধারণ C function-এ মোড়ে (write(), fork() ...)।
 একটা প্রোগ্রাম যে প্রতিটা pointer দেয়, ব্যবহারের আগে কার্নেল তা যাচাই করে।
-#en-sha 7ca894d4c743590f369ea7d13171acf31ccd684fcba6f36f735c471b40763ac7
+#en-sha 5f1cce267c5e8453c9d320d32d0929b4ca5d87cd771c5493047c33d4e765b56f

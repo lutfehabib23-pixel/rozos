@@ -820,6 +820,7 @@ static int64_t sys_tkill(struct interrupt_frame *f, uint64_t tid, uint64_t sig, 
     if ((int64_t)tid <= 0) return -EINVAL;
     t = sched_find_utid((int)tid);
     if (!t || !t->proc) return -ESRCH;
+    if (!cred_may_touch(t->proc)) return -EPERM;   /* ধাপ ৪২ঢ */
     return proc_send_signal_thread(t, (int)sig, me ? me->pid : 0, -6 /* SI_TKILL */);   /* ধাপ ৪০ঘ */
 }
 

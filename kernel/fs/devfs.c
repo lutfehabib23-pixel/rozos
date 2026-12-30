@@ -101,6 +101,22 @@ static const struct vnode_ops root_ops = {
     NULL, NULL, NULL, root_lookup, NULL, NULL, root_readdir, NULL, NULL, NULL /* rename (ধাপ ১৫ক) */, NULL /* setflags (ধাপ ১৯ছ) */, NULL /* setmode (ধাপ ৪০ঝ) */
 };
 
+/* ধাপ ৪২ঢ: কে কোন ডিভাইস খুলতে পারে। তালিকায় না থাকলে 0600 (শুধু root) — নতুন ড্রাইভার ভুলে গেলেও খোলা থাকে না।
+ * ডিস্ক, fb0, kbd, mouse, keyev, console, serial0, kmsg, WiFi, Bluetooth, firewall তাই শুধু root-এর। */
+static uint32_t dev_mode(const char *name)
+{
+    static const struct { const char *name; uint32_t mode; } open_to[] = {
+        { "null", 0666 }, { "zero", 0666 }, { "random", 0666 }, { "urandom", 0666 },
+        { "dsp", 0666 }, { "mixer", 0666 },                        /* শব্দ */
+        { "video0", 0666 }, { "mtp0", 0666 },                      /* webcam, ফোন */
+        { "js0", 0444 }, { "js1", 0444 }, { "js2", 0444 }, { "js3", 0444 },
+        { "edid", 0444 }, { "smbios", 0444 },                      /* hwinfo */
+    };
+    size_t i;
+    for (i = 0; i < sizeof(open_to) / sizeof(open_to[0]); i++) if (!strcmp(name, open_to[i].name)) return open_to[i].mode;
+    return 0600;
+}
+
 int devfs_register(const char *name, devfs_read_fn read, devfs_write_fn write, void *ctx)
 {
     struct devfs_device *d = NULL;
@@ -122,7 +138,7 @@ int devfs_register(const char *name, devfs_read_fn read, devfs_write_fn write, v
     d->write = write;
     d->ctx = ctx;
     d->vn.type = VNODE_CHARDEV;
-    d->vn.mode = 0666;
+    d->vn.mode = dev_mode(name);         /* ধাপ ৪২ঢ: আগে সব 0666 */
     d->vn.inode = 1000 + idx;
     d->vn.nlink = 1;
     d->vn.ops = &dev_ops;

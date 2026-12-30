@@ -1303,20 +1303,27 @@ int proc_group_would_take(int pgid, int sig)
     return n;
 }
 
-int proc_kill_group(int pgid, int sig)
+static int kill_group(int pgid, int sig, int check)
 {
-    int i, n = 0;
+    int i, n = 0, denied = 0;
     if (pgid <= 0) return -EINVAL;
     for (i = 0; i < PROC_MAX; i++) {
         struct process *p = procs[i];
         if (p && p->pgid == pgid && p->state != PROC_ZOMBIE) {
             int ignored = sig != SIGKILL && sig >= 1 && sig <= 64 && (p->sigignore & (1ULL << (sig - 1)));
+            if (check && !cred_may_touch(p)) {   /* ধাপ ৪২ঢ */
+                denied = 1;
+                continue;
+            }
             proc_kill(p->pid, sig);
             if (!ignored) n++;
         }
     }
-    return n ? n : -ESRCH;     /* কেউ পায়নি (সবাই উপেক্ষা করে বা কেউ নেই) */
+    return n ? n : denied ? -EPERM : -ESRCH;     /* কেউ পায়নি (সবাই উপেক্ষা করে বা কেউ নেই) */
 }
+
+int proc_kill_group(int pgid, int sig) { return kill_group(pgid, sig, 0); }         /* কার্নেল থেকে (Ctrl+C) */
+int proc_kill_group_user(int pgid, int sig) { return kill_group(pgid, sig, 1); }    /* ধাপ ৪২ঢ: kill() থেকে */
 
 /* ---------- ইউজার-মোডের এক্সেপশন ---------- */
 

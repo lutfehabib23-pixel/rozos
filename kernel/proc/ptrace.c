@@ -228,7 +228,7 @@ static int64_t sys_ptrace(struct interrupt_frame *f, uint64_t req, uint64_t pid,
     }
     c = proc_find((int)(int64_t)pid);
     if (!c || c == me || c->state == PROC_ZOMBIE) return -ESRCH;
-    if (c->ppid != me->pid) return -EPERM;       /* শুধু নিজের সন্তান */
+    if (c->ppid != me->pid || !cred_may_touch(c)) return -EPERM;       /* শুধু নিজের সন্তান; ৪২ঢ: আর নিজের ইউজারের */
 
     if (req == PTRACE_ATTACH) {
         if (c->traced) return -EPERM;

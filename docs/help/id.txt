@@ -19,6 +19,22 @@ in the same place as on Linux, so Linux shows the same owner. /tmp keeps
 it in memory. FAT, exFAT, NTFS and CDs have no owners: every file there
 shows root and chown gives an error.
 
+== Permissions (phase 42n) ==
+`ls -l` shows three groups of rwx: for the owner, for the group and for
+everybody else. The kernel checks them for every user except root.
+  `chmod 600 FILE`         only the owner reads and writes it
+  `chmod 755 FOLDER`       everybody looks inside, only the owner changes
+To make, rename or delete a file you need w on its FOLDER. In /tmp
+everybody can write, but only delete their own files. Only the owner (or
+root) uses chmod, only root changes the owner.
+USB drives with FAT or exFAT have no owners: everybody can write there.
+/boot is for root.
+In /dev the disks, screen, keyboard, mouse, WiFi, Bluetooth, firewall and
+kernel log are for root; sound, webcam, phone and gamepads for everybody.
+Only root mounts disks, loads modules, sets the clock or the network and
+stops programs of other users. Everybody can restart the computer.
+The setuid bit does nothing in rozOS: no file can make you root.
+
 == Today ==
-All programs still run as root, and rozOS does not check permissions yet:
-the owner is only information. See [[ls]], [[sbase]], [[posix]].
+All programs still run as root, so nothing is refused yet. The login comes
+in a later version. See [[ls]], [[sbase]], [[posix]].

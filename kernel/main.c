@@ -71,7 +71,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.42.12-phase42m"
+#define ROZOS_VERSION "0.42.13-phase42n"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -1072,6 +1072,7 @@ static void init_vfs(void)
     /* /dev, /tmp নিশ্চিত (initrd-এ না থাকলেও) */
     vfs_mkdir_p("/dev");
     vfs_mkdir_p("/tmp");
+    vfs_chmod("/tmp", 01777);                /* ধাপ ৪২ঢ: সবাই লেখে, কিন্তু মোছে শুধু নিজেরটা */
     err = vfs_mount("/dev", "devfs", NULL);
     if (err < 0) {
         ksnprintf(msg, sizeof(msg), "could not mount devfs on /dev: %s", kstrerror(err));

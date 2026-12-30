@@ -86,6 +86,8 @@ static int64_t sys_execve(struct interrupt_frame *f, uint64_t upath, uint64_t ua
     if (err < 0) {
         return err;
     }
+    /* ধাপ ৪২ঢ: চালানোর অনুমতি। root-এর জন্য আগের মতোই (elf.c শুধু দেখে ফাইলটা প্রোগ্রাম কিনা)। setuid বিট উপেক্ষা হয় */
+    if (!cred_is_root() && (err = vfs_access(path, 1, 0)) < 0) return err;
     return proc_execve(f, path, (char *const *)(uintptr_t)uargv, (char *const *)(uintptr_t)uenvp);
 }
 
@@ -118,6 +120,8 @@ static int64_t sys_setpriority(struct interrupt_frame *f, uint64_t which, uint64
     if (!p) return -ESRCH;
     if (n < -20) n = -20;
     if (n > 19) n = 19;
+    if (!cred_may_touch(p)) return -EPERM;       /* ধাপ ৪২ঢ */
+    if (n < p->nice && !cred_is_root()) return -EACCES;   /* অগ্রাধিকার বাড়ানো শুধু root */
     p->nice = n;
     p->nice_auto = 0;
     return 0;
@@ -174,14 +178,18 @@ static int64_t sys_kill(struct interrupt_frame *f, uint64_t pid, uint64_t sig, u
     }
     /* ধাপ ১৪: 0 = নিজের গ্রুপ, −N = গ্রুপ N */
     if ((int64_t)pid == 0) {
-        int r = proc_kill_group(proc_current()->pgid, (int)sig);
+        int r = proc_kill_group_user(proc_current()->pgid, (int)sig);
         return r < 0 ? r : 0;
     }
     if ((int64_t)pid < 0) {
         int r;
         if ((int64_t)pid == -1) return -EPERM;   /* "সবাই" — দেওয়া হয় না */
-        r = proc_kill_group((int)-(int64_t)pid, (int)sig);
+        r = proc_kill_group_user((int)-(int64_t)pid, (int)sig);
         return r < 0 ? r : 0;
+    }
+    {
+        struct process *t = proc_find((int)pid);   /* ধাপ ৪২ঢ: নিজের প্রোগ্রাম বা root */
+        if (t && !cred_may_touch(t)) return -EPERM;
     }
     return proc_kill((int)pid, (int)sig);
 }
@@ -261,7 +269,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.42.12-phase42m", "phase42m", "x86_64", "(none)"
+        "rozOS", "rozos", "0.42.13-phase42n", "phase42n", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -361,6 +369,7 @@ static int64_t sys_clock_settime(struct interrupt_frame *f, uint64_t clk, uint64
 {
     struct linux_timespec ts;
     (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     if (clk != CLOCK_REALTIME) return -EINVAL;
     if (copy_from_user(&ts, (const void *)(uintptr_t)uts, sizeof(ts)) < 0) return -EFAULT;
     if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000) return -EINVAL;
@@ -375,6 +384,7 @@ static int64_t sys_settimeofday(struct interrupt_frame *f, uint64_t utv, uint64_
     struct { int64_t tv_sec, tv_usec; } tv;
     struct { int32_t minuteswest, dsttime; } tz;
     (void)f; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     if (utv) {
         if (copy_from_user(&tv, (const void *)(uintptr_t)utv, sizeof(tv)) < 0) return -EFAULT;
         if (tv.tv_sec < 0 || tv.tv_usec < 0 || tv.tv_usec >= 1000000) return -EINVAL;
@@ -537,6 +547,7 @@ static int64_t sys_rozos_kmon(struct interrupt_frame *f, uint64_t a1, uint64_t a
                               uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)f; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;          /* ধাপ ৪২ঢ */
     if (kmon_busy) {
         return -EBUSY;
     }
@@ -597,6 +608,8 @@ static int64_t sys_kcmd(struct interrupt_frame *f, uint64_t ucmd, uint64_t ubuf,
     int n;
     (void)f; (void)a4; (void)a5; (void)a6;
     if (copy_string_from_user(cmd, (const char *)(uintptr_t)ucmd, sizeof(cmd)) < 0) return -EFAULT;
+    /* ধাপ ৪২ঢ: root ছাড়া শুধু দেখার কমান্ড, আর কোনো option ছাড়া; কার্নেলের লগ আর লম্বা মাপ নয় */
+    if (!cred_is_root() && (strchr(cmd, ' ') || strchr(cmd, '\t') || !strcmp(cmd, "bootlog") || !strcmp(cmd, "kbench"))) return -EPERM;
     if (len > 512 * 1024) len = 512 * 1024;
     if (!len) return 0;
     kb = (char *)kmalloc((size_t)len);

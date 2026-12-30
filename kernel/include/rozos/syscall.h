@@ -69,6 +69,8 @@
 #define SYS_rename          82   /* ধাপ ১৫ক */
 #define SYS_chmod           90   /* ধাপ ৪০ঝ */
 #define SYS_fchmod          91   /* ধাপ ৪০ঝ */
+#define SYS_access          21      /* ধাপ ৪২ঢ */
+#define SYS_faccessat2      439
 #define SYS_chown           92      /* ধাপ ৪২ড: ইউজারের পরিচয় আর ফাইলের মালিক */
 #define SYS_fchown          93
 #define SYS_lchown          94

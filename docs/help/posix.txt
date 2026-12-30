@@ -71,8 +71,8 @@ inside rozOS with few or no changes. Everything is in /usr/lib/libc.a;
   [[threads]])
   shared libraries (.so, dlopen)          - later
   several users                           - uids and chown work since
-                                            phase 42m ([[id]]); file
-                                            permissions are not checked yet
+                                            phase 42m ([[id]]); so do file
+                                            permissions; no login yet
   (symbolic and hard links work on ext2 disks since 0.41.8)
   POSIX regex works on bytes: '.' matches one byte of a UTF-8 letter.
 

@@ -60,6 +60,8 @@
       ([[seccomp]]), pointer-এর আকারের বার্তা।
   42m) fork আর exec-এ uid, gid আর গ্রুপ, setuid root ছাড়ে চিরতরে, tmpfs আর
       ext2-তে chown আর umask ([[id]])।
+  42n) ইউজার 1000 হয়ে অনুমতি: ফাইল, ফোল্ডার, /tmp, ডিভাইস, signal, shared
+      memory, access ([[id]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha 581987b97bd86c08737a6e683dd2400f51521709347c75ff8de3065ef0420839
+#en-sha fbe5c09f770268d4bdbe2ceadb78a92fdad1ae5bea21196abb107359628b4697

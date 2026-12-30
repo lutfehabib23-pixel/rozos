@@ -4692,7 +4692,8 @@ static void test_phase42n_ids(void)
         struct ucred u = { 0, 0, 0 };
         socklen_t n = sizeof(u);
         int p[2];
-        if (setgid(1001) < 0 || setuid(1000) < 0 || kill(getppid(), SIGUSR1) < 0) _exit(1);
+        /* ধাপ ৪২ঢ: root-কে signal দিতে euid 0 লাগে; si_uid আসল uid-ই বলে */
+        if (setgid(1001) < 0 || setreuid(1000, 0) < 0 || kill(getppid(), SIGUSR1) < 0 || setuid(1000) < 0) _exit(1);
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) < 0 || getsockopt(p[0], SOL_SOCKET, SO_PEERCRED, &u, &n) < 0) _exit(2);
         if (u.uid != 1000 || u.gid != 1001) _exit(3);
         n = sizeof(u);
@@ -4765,8 +4766,297 @@ static void test_phase42n(void)
 {
     test_phase42n_ids();
     chown_on("/tmp", "tmpfs");
-    chown_on("/home", "ext2");
+    mkdir("/home/.st42m", 0777);                 /* ধাপ ৪২ঢ: uid 1000 এখানে লিখবে */
+    chmod("/home/.st42m", 0777);
+    chown_on("/home/.st42m", "ext2");
+    rmdir("/home/.st42m");
     test_phase42n_tools();
+}
+
+/* ---------- ধাপ ৪২ঢ: অনুমতি যাচাই ----------
+ * root (পরীক্ষা নিজে) সাজায়, সন্তান uid 1000 হয়ে চেষ্টা করে। সন্তানের exit code = কোন ধাপে মেলেনি (0 = সব ঠিক) */
+static int fails(int r, int want)                /* r = কলের ফল (আগে errno = 0) */
+{
+    int ok = r == -1 && errno == want;
+    errno = 0;
+    return ok;
+}
+#define STEP(cond) do { n++; if (!(cond)) _exit(n); } while (0)
+
+static void be_user(unsigned u, unsigned g, int ngrp, const gid_t *grp)
+{
+    if (setgroups((size_t)ngrp, grp) < 0 || setgid(g) < 0 || setuid(u) < 0) _exit(99);
+    errno = 0;
+}
+static void put_file(const char *p, unsigned u, unsigned g, int mode)
+{
+    int fd = open(p, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    if (fd >= 0) { if (write(fd, "hello\n", 6) != 6) { } close(fd); }
+    chown(p, u, g);
+    chmod(p, (mode_t)mode);
+}
+static int result(pid_t c, char *msg, size_t size, const char *what)
+{
+    int st = -1, r;
+    if (c < 0 || waitpid(c, &st, 0) != c) st = -1;
+    r = WIFEXITED(st) ? WEXITSTATUS(st) : 200;
+    if (r) snprintf(msg, size, "%s (step %d)", what, r);
+    else snprintf(msg, size, "%s", what);
+    return r == 0;
+}
+static int open_as(const char *p, int fl)
+{
+    int fd = open(p, fl);
+    if (fd >= 0) close(fd);
+    return fd >= 0 ? 0 : -1;
+}
+
+static void perm_files(const char *base, const char *fs)
+{
+    char msg[160], what[120];
+    gid_t grp[1] = { 2000 };
+    int ok, n = 0;
+    pid_t c;
+    mkdir(base, 0755);
+    chmod(base, 0755);
+    if (chdir(base) < 0) { check(0, "permissions: test folder"); return; }
+    put_file("other", 0, 0, 0644);    put_file("secret", 0, 0, 0600);
+    put_file("mine", 1000, 1000, 0400); put_file("group", 0, 2000, 0640);
+    put_file("first", 1000, 2000, 0077);         /* মালিকের বিট নেই, বাকিদের আছে: মালিক তবু পারে না */
+    mkdir("dir", 0755); put_file("dir/f", 1000, 1000, 0644);
+    mkdir("closed", 0700); put_file("closed/f", 1000, 1000, 0666);
+    mkdir("open", 0777); chmod("open", 0777); put_file("open/f", 0, 0, 0600);
+    mkdir("sticky", 0777); chmod("sticky", 01777); put_file("sticky/root", 0, 0, 0666); put_file("sticky/me", 1000, 1000, 0644);
+    symlink("other", "ln");
+
+    snprintf(what, sizeof(what), "permissions (%s): reading and writing files", fs);
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 1, grp);
+        STEP(open_as("other", O_RDONLY) == 0);
+        STEP(fails(open_as("other", O_WRONLY), EACCES));
+        STEP(fails(open_as("other", O_RDWR), EACCES));
+        STEP(fails(open_as("other", O_WRONLY | O_TRUNC), EACCES));
+        STEP(fails(truncate("other", 0), EACCES));
+        STEP(fails(open_as("secret", O_RDONLY), EACCES));
+        STEP(open_as("mine", O_RDONLY) == 0 && fails(open_as("mine", O_WRONLY), EACCES));
+        STEP(open_as("group", O_RDONLY) == 0 && fails(open_as("group", O_WRONLY), EACCES));
+        STEP(fails(open_as("first", O_RDONLY), EACCES));
+        STEP(open_as("ln", O_RDONLY) == 0 && fails(open_as("ln", O_WRONLY), EACCES));
+        STEP(fails(open_as("closed/f", O_RDONLY), EACCES));
+        { struct stat s; STEP(fails(stat("closed/f", &s), EACCES) && stat("secret", &s) == 0 && s.st_size == 6); }
+        STEP(fails(chdir("closed"), EACCES) && fails(open_as("closed", O_RDONLY), EACCES) && chdir("dir/..") == 0);
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), what);
+    check(ok, msg);
+
+    snprintf(what, sizeof(what), "permissions (%s): making, deleting, renaming, links", fs);
+    n = 0;
+    if ((c = fork()) == 0) {
+        int fd;
+        be_user(1000, 1000, 1, grp);
+        STEP(fails(open("dir/new", O_CREAT | O_WRONLY, 0644), EACCES));
+        STEP(fails(mkdir("dir/d", 0755), EACCES) && fails(symlink("x", "dir/s"), EACCES));
+        STEP(fails(unlink("dir/f"), EACCES) && fails(rename("dir/f", "dir/g"), EACCES));
+        STEP(fails(rename("open/f", "dir/g"), EACCES) && fails(rename("dir/f", "open/g"), EACCES));
+        STEP((fd = open("open/ro", O_CREAT | O_RDWR, 0400)) >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0);
+        STEP(rename("open/f", "open/f2") == 0 && unlink("open/f2") == 0);     /* ফোল্ডারে লেখা যায়, ফাইল যারই হোক */
+        STEP(fails(unlink("sticky/root"), EPERM) && fails(rename("sticky/root", "sticky/x"), EPERM));
+        STEP(fails(rename("sticky/me", "sticky/root"), EPERM));
+        STEP(rename("sticky/me", "sticky/me2") == 0 && unlink("sticky/me2") == 0);
+        STEP(fails(rmdir("closed"), EACCES));
+        STEP(fails(link("secret", "open/l"), EPERM) && fails(link("other", "open/l"), EPERM));
+        STEP(link("mine", "open/l") == 0 && unlink("open/l") == 0);
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), what);
+    check(ok, msg);
+
+    snprintf(what, sizeof(what), "permissions (%s): chmod, chown, times, chattr are for the owner", fs);
+    n = 0;
+    if ((c = fork()) == 0) {
+        struct timespec old[2] = { { 1000000000, 0 }, { 1000000000, 0 } };
+        int fd, fl = 0x10;
+        be_user(1000, 1000, 1, grp);
+        STEP(fails(chmod("other", 0777), EPERM) && fails(chown("other", 1000, 1000), EPERM));
+        STEP(chmod("mine", 0600) == 0 && open_as("mine", O_WRONLY) == 0);
+        STEP(fails(chown("mine", 0, -1), EPERM) && fails(chown("mine", -1, 3000), EPERM) && chown("mine", 1000, 2000) == 0);
+        STEP(fails(utimensat(AT_FDCWD, "other", old, 0), EPERM) && fails(utimensat(AT_FDCWD, "other", NULL, 0), EACCES));
+        STEP(utimensat(AT_FDCWD, "mine", old, 0) == 0 && utimensat(AT_FDCWD, "sticky/root", NULL, 0) == 0);
+        STEP((fd = open("other", O_RDONLY)) >= 0 && fails(fchmod(fd, 0777), EPERM) && fails(fchown(fd, 1000, -1), EPERM));
+        STEP(fails(ioctl(fd, 0x40086602UL, &fl), EPERM) && fails(futimens(fd, old), EPERM));
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), what);
+    check(ok, msg);
+
+    if (chdir("/") < 0) ok = 0;
+    {
+        char *rm[] = { "/bin/rm", "-r", (char *)(uintptr_t)base, NULL };
+        char out[256];
+        int st;
+        run_capture(rm, out, sizeof(out), &st);
+        check(access(base, F_OK) < 0, "permissions: root still deletes everything");
+    }
+}
+
+static void perm_programs(void)
+{
+    char msg[160];
+    int ok, n = 0;
+    pid_t c;
+    char *cp[] = { "/bin/cp", "/bin/true", "/home/.st42p", NULL };
+    char out[256];
+    int st;
+    run_capture(cp, out, sizeof(out), &st);
+    chmod("/home/.st42p", 0700);
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 0, NULL);
+        STEP(fails(execl("/home/.st42p", "x", (char *)NULL), EACCES));
+        STEP(fails(access("/home/.st42p", X_OK), EACCES) && fails(access("/home/.st42p", R_OK), EACCES) && access("/home/.st42p", F_OK) == 0);
+        STEP(access("/bin/true", R_OK | X_OK) == 0 && fails(access("/bin/true", W_OK), EACCES) && fails(access("/etc", W_OK), EACCES));
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "permissions: execve and access follow the mode");
+    check(ok, msg);
+
+    chmod("/home/.st42p", 0711);                 /* চালানো যায়, পড়া যায় না; আর setuid বিট উপেক্ষা */
+    n = 0;
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 0, NULL);
+        STEP(fails(open_as("/home/.st42p", O_RDONLY), EACCES));
+        execl("/home/.st42p", "x", (char *)NULL);
+        _exit(2);
+    }
+    ok = result(c, msg, sizeof(msg), "permissions: a program can run without being readable");
+    check(ok, msg);
+    cp[1] = "/bin/id";
+    run_capture(cp, out, sizeof(out), &st);
+    chmod("/home/.st42p", 04755);
+    n = 0;
+    if ((c = fork()) == 0) {
+        int fd = open("/tmp/.st42p-out", O_CREAT | O_TRUNC | O_WRONLY, 0666);
+        be_user(1000, 1000, 0, NULL);
+        dup2(fd, 1);
+        execl("/home/.st42p", "id", "-u", (char *)NULL);
+        _exit(3);
+    }
+    ok = result(c, msg, sizeof(msg), "permissions: the setuid bit gives nobody root");
+    check(ok && file_has("/tmp/.st42p-out", "1000", "1000"), msg);
+    unlink("/tmp/.st42p-out");
+
+    n = 0;
+    if ((c = fork()) == 0) {                     /* euid 1000, আসল uid 0: access() আসলটা দেখে, AT_EACCESS কার্যকরটা */
+        chmod("/home/.st42p", 0700);
+        STEP(seteuid(1000) == 0 && access("/home/.st42p", R_OK) == 0);
+        errno = 0;
+        STEP(fails(faccessat(AT_FDCWD, "/home/.st42p", R_OK, AT_EACCESS), EACCES));
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "permissions: access uses the real uid, AT_EACCESS the effective one");
+    check(ok, msg);
+    unlink("/home/.st42p");
+}
+
+static void perm_system(void)
+{
+    static const char *const shut[] = { "/dev/fb0", "/dev/kbd", "/dev/keyev", "/dev/mouse", "/dev/console", "/dev/serial0",
+                                        "/dev/kmsg", "/dev/firewall", "/dev/wlan0", NULL };
+    char msg[160], kb[512];
+    struct timespec now;
+    struct stat s;
+    int ok, i, fd, n = 0, pfd[2];
+    pid_t c, root, victim;
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 0, NULL);
+        for (i = 0; shut[i]; i++) if (stat(shut[i], &s) == 0) STEP(fails(open_as(shut[i], O_RDONLY), EACCES));
+        n = 20;
+        STEP(open_as("/dev/null", O_RDWR) == 0 && open_as("/dev/urandom", O_RDONLY) == 0 && open_as("/dev/zero", O_RDONLY) == 0);
+        STEP(stat("/dev/dsp", &s) < 0 || (s.st_mode & 0777) == 0666);
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "permissions: screen, keyboard, disks and logs in /dev are root's; null, random, sound are not");
+    {
+        char dev[64], path[256], fs[32];
+        static char m[4096];
+        if (rozos_mounts(m, sizeof(m)) >= 0 && sscanf(m, "%63s %255s %31s", dev, path, fs) == 3) {
+            snprintf(kb, sizeof(kb), "%s%s", dev[0] == '/' ? "" : "/dev/", dev);
+            if (stat(kb, &s) == 0) ok = ok && (s.st_mode & 0777) == 0600;
+        }
+    }
+    check(ok, msg);
+
+    clock_gettime(CLOCK_REALTIME, &now);
+    n = 0;
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 0, NULL);
+        STEP(fails(mount("tmpfs", "/tmp", "tmpfs", 0, NULL), EPERM) && fails(umount("/tmp"), EPERM));
+        STEP(fails(clock_settime(CLOCK_REALTIME, &now), EPERM));
+        STEP(fails(rozos_delete_module("x"), EPERM));
+        STEP(fails(rozos_netconfig(0, 0, 0, 0), EPERM));
+        STEP(rozos_kcmd("lspci", kb, sizeof(kb)) >= 0 && rozos_kcmd("bootlog", kb, sizeof(kb)) < 0 && rozos_kcmd("kbench", kb, sizeof(kb)) < 0);
+        errno = 0;
+        STEP(fails(setpriority(PRIO_PROCESS, 0, -5), EACCES) && setpriority(PRIO_PROCESS, 0, 5) == 0);
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "permissions: mount, clock, modules and network settings are root's");
+    check(ok, msg);
+
+    root = getpid();                             /* অন্যের প্রোগ্রাম */
+    ok = pipe(pfd) == 0;
+    if ((victim = fork()) == 0) { be_user(1000, 1000, 0, NULL); if (write(pfd[1], "r", 1) != 1) { } for (;;) pause(); }
+    ok = ok && read(pfd[0], kb, 1) == 1;
+    n = 0;
+    if ((c = fork()) == 0) {
+        be_user(1001, 1001, 0, NULL);
+        STEP(fails(kill(root, 0), EPERM) && fails(kill(victim, SIGTERM), EPERM));
+        STEP(fails(setpriority(PRIO_PROCESS, victim, 10), EPERM));
+        STEP(fails(kill(1, SIGKILL), EPERM));
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "permissions: nobody stops another user's program") && ok;
+    n = 0;
+    if ((c = fork()) == 0) { be_user(1000, 1000, 0, NULL); STEP(kill(victim, SIGTERM) == 0); _exit(0); }
+    ok = child_ok(c) && ok;
+    if (!ok) kill(victim, SIGKILL);
+    waitpid(victim, &i, 0);
+    close(pfd[0]); close(pfd[1]);
+    check(ok, msg);
+
+    fd = shm_open("/st42n", O_CREAT | O_RDWR, 0600);
+    n = 0;
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 0, NULL);
+        STEP(fails(shm_open("/st42n", O_RDWR, 0600), EACCES) && fails(shm_unlink("/st42n"), EACCES));
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "permissions: shared memory belongs to its maker") && fd >= 0;
+    if (fd >= 0) close(fd);
+    shm_unlink("/st42n");
+    check(ok, msg);
+
+    put_file("/home/.st42n-t", 0, 0, 0644);      /* /tmp-এর ফাঁদ: অন্যের symlink ধরে root-ও যায় না */
+    ok = stat("/tmp", &s) == 0 && (s.st_mode & 07777) == 01777;
+    symlink("/home/.st42n-t", "/tmp/.st42n-trap");
+    lchown("/tmp/.st42n-trap", 1000, 1000);
+    errno = 0;
+    ok = ok && fails(open_as("/tmp/.st42n-trap", O_WRONLY), EACCES);
+    lchown("/tmp/.st42n-trap", 0, 0);
+    ok = ok && open_as("/tmp/.st42n-trap", O_WRONLY) == 0;
+    unlink("/tmp/.st42n-trap");
+    unlink("/home/.st42n-t");
+    check(ok, "permissions: /tmp is 1777, and even root does not follow another user's link there");
+}
+
+static void test_phase42n_perm(void)
+{
+    char cwd[256];
+    if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
+    perm_files("/tmp/.st42n", "tmpfs");
+    perm_files("/home/.st42n", "ext2");
+    perm_programs();
+    perm_system();
+    if (chdir(cwd) < 0) { }
 }
 
 static void test_phase40i_chmod(void)
@@ -6968,6 +7258,7 @@ static void test_phase38s(void)
     test_phase40h_misc();
     test_phase40i_chmod();                       /* ধাপ ৪০ঝ: chmod */
     test_phase42n();
+    test_phase42n_perm();
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();
