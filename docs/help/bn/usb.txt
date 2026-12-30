@@ -8,6 +8,7 @@ rozOS xHCI USB controller চালায় (USB 3, 2 আর 1.1 port):
   Android ফোন, ক্যামেরা         -> তাদের ফাইল, [[phone]] দিয়ে
   ফোনের USB tethering          -> ইন্টারনেট, usb0 নামে (ধাপ 41ss; help phone)
   CD/DVD ড্রাইভ                -> ডিস্কের ফাইল /mnt/cd-তে ([[eject]])
+  webcam                      -> ছবি দেখা আর তোলা, /dev/video0 ([[camera]])
 `lsusb` কী লাগানো আছে তার তালিকা দেয় (port, ID, গতি, ধরন, ডিস্ক, নাম)।
 
 == USB hub (USB hubs, ধাপ 34a) ==
@@ -138,4 +139,4 @@ Bluetooth dongle "bluetooth" হিসেবে দেখায় - [[bluetooth
   তাতে তখনো ফাইল খোলা থাকলে আগের মতোই আবার চালু না হওয়া পর্যন্ত নাম রাখে।
 - ধাপ 38o: যে নাম একটা ডিভাইস শেষে আবর্জনাসহ জানায় সেটা আবর্জনা হারায়
   ("USB Hub 2.0????" -> "USB Hub 2.0")।
-#en-sha dfb280bd070da5262e53f02b49fbaf0125d37c6745296a5c90fe14b23ad152f0
+#en-sha 1650a6364f76f472b5c653dade2c34d24734349223618107c5562b2e930bec15

@@ -1757,9 +1757,11 @@ static const char *usb_what(const struct usb *u, const char **source)
     if (!strcmp(u->kind, "wifi")) return "Wi-Fi adapter";
     if (!strcmp(u->kind, "network")) return "USB network (phone or adapter)";   /* ধাপ ৪১ষ */
     if (!strcmp(u->kind, "phone")) return has(u->name, "camera") || has(u->name, "dji") ? "Camera" : "Phone (files with MTP)";
+    if (!strcmp(u->kind, "camera")) return "Webcam";                    /* ধাপ ৪২ছ */
     snprintf(s, sizeof(s), "%s %s", u->name, u->dname);
     *source = "From the device's name";
     if (!strcmp(u->kind, "audio")) {
+        if (has(s, "webcam") || has(s, "camera")) return "Webcam with microphone";   /* ধাপ ৪২ছ */
         if (has(s, "headset")) return "Headset";
         if (has(s, "headphone") || has(s, "earphone")) return "Headphones";
         if (has(s, "speaker")) return "Speakers";

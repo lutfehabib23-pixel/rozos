@@ -30,6 +30,7 @@
   [[usb|lsusb]]    USB ডিভাইসের তালিকা
   [[phone]]    ফোন বা ক্যামেরার ফাইল (USB)
   [[eject]]    CD আর DVD ডিস্ক (USB ড্রাইভ)
+  [[camera]]   USB webcam: দেখা, ছবি তোলা
   [[modules|insmod]]   একটা কার্নেল module load করা (lsmod, rmmod)
 
 == নেটওয়ার্ক (Network, [[network]]) ==
@@ -65,4 +66,4 @@
 
 প্রতিটা প্রোগ্রাম সোর্স গাছের userland/ থেকে build করা একটা সাধারণ ELF ফাইল; আপনি
 [[c-programming|tcc]] দিয়ে নিজেরটা লিখতে পারেন।
-#en-sha f2403d5a19a3f948aa45df53f4d184d245c0037f64e57942518e0b69f35c7508
+#en-sha ecaf6812c01d03d70856966ae85aab06be2ffb63e694fc9c2997bd12d95a7a4a

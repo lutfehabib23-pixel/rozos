@@ -32,7 +32,8 @@
   ধাপ 40f (এখন প্রতিটা ভেতরের মেনু ঘরের একটা আছে): clock  font-file
   calculator  demo  run  download  net-tool  images  package  kernel
   monitor  c-file  game-new  paint  power  reboot  terminal  spinner
-  selftest  system-info  (আর this-pc  rozinstall  rozai  rozprint  rozrec)
+  selftest  system-info  (আর this-pc  rozinstall  rozai  rozprint  rozrec
+  camera)
 
 == rozOS নিজেই আঁকে (Drawn by rozOS itself, ধাপ 40f) ==
 `toolchain/mk-icons.py` না থাকা ছবিগুলো আঁকে - Classic (রঙের gradient, ছায়া)
@@ -51,4 +52,4 @@ rozOS-এর ভেতরে (পরের ISO হালনাগাদ পর�
 আপনার নিজের প্রোগ্রামে: `ui_draw_icon(s, x, y, 32, "myicon", 'p');` - ছবি থাকলে ছবি,
 নইলে আঁকা চিহ্ন ([[rozui]]); `ui_file_icon(name, isdir, exec, &kind)` একটা ফাইলের জন্য
 ধরনের নাম বাছে।
-#en-sha 098b5df58c28528a9897c884d52a57d870ddb8432eef2d966fac2cff642acdab
+#en-sha bada4c1fa6a19b84ebe4d99a243395ea43d7bdffc4aad36cec5872c2993850f4

@@ -1762,6 +1762,14 @@ static int64_t sys_ioctl(struct interrupt_frame *f, uint64_t fd, uint64_t req, u
             return hda_ioctl(0, req, arg, copy_from_user, copy_to_user);
         }
     }
+    if (((req >> 8) & 0xFF) == 'V') {            /* ধাপ ৪২ছ: ক্যামেরা (V4L2) — ছবির অপেক্ষা আর কপি BKL ছাড়া */
+        struct vnode *vn = vfs_fd_vnode((int)fd);
+        const char *nm = vn && vn->type == VNODE_CHARDEV ? devfs_vnode_name(vn) : NULL;
+        int cam = nm && !strcmp(nm, "video0"), gone = nm && !nm[0];
+        if (vn) vnode_unref(vn);
+        if (cam) return usb_video_ioctl(req, arg, (vfs_fd_flags((int)fd) & O_NONBLOCK) != 0, copy_from_user, copy_to_user);
+        if (gone) return -ENODEV;                /* খোলা অবস্থায় ক্যামেরা টেনে খোলা */
+    }
     sched_bkl_enter();
     r = sys_ioctl_l(f, fd, req, arg, a4, a5, a6);
     sched_bkl_exit();

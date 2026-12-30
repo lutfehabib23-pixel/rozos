@@ -18,7 +18,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "usbnet.h"                       /* ধাপ ৪১ষ */
+#include "uvc.h"                          /* ধাপ ৪২ছ */
 #include <rozos/net.h>
+#include <rozos/proc.h>                         /* ধাপ ৪২ছ */
 #include <rozos/usb.h>
 #include <rozos/pci.h>
 #include <rozos/driver.h>                        /* ধাপ ৪১ব */
@@ -134,7 +136,7 @@ struct usb_dev {
     uint8_t cls, sub, proto, iface;
     char product[48];
     int kind;                            /* 1 পেন ড্রাইভ, 2 কিবোর্ড, 3 মাউস, 4 অডিও (ধাপ ৩৩ড), 5 hub (ধাপ ৩৪ক),
-                                            6 Bluetooth, 7 WiFi, 8 গেমপ্যাড (ধাপ ৪০খ), 9 ফোন/ক্যামেরা (ধাপ ৪১ভ), 10 নেটওয়ার্ক (ধাপ ৪১ষ) */
+                                            6 Bluetooth, 7 WiFi, 8 গেমপ্যাড (ধাপ ৪০খ), 9 ফোন/ক্যামেরা (ধাপ ৪১ভ), 10 নেটওয়ার্ক (ধাপ ৪১ষ), 11 শুধু ক্যামেরা (ধাপ ৪২ছ) */
     /* mass storage */
     int bin, bout;                       /* dci */
     uint8_t bin_addr, bout_addr;
@@ -221,6 +223,8 @@ struct usb_dev {
     volatile int un_rxerr, un_txerr;
     uint32_t un_errs, un_bad;
     uint64_t un_errms;
+    int uv;                                   /* ধাপ ৪২ছ: ক্যামেরা আছে (kind যা-ই হোক) — uv_* */
+    int ctl_big;                              /* control()-এর সীমা সাময়িক ১৬ KiB (বড় configuration descriptor) */
 };
 
 struct xhci {
@@ -344,6 +348,8 @@ static void ring_doorbell(struct xhci *hc, int slot, int target)
 /* ---------- ঘটনা ---------- */
 static void au_event(struct usb_dev *d, struct au_stream *st, uint64_t trb, uint32_t cc, uint32_t residual);   /* ধাপ ৩৩ড */
 static void un_event(struct usb_dev *d, int dci, uint32_t cc, uint32_t residual);   /* ধাপ ৪১ষ */
+static void uv_event(struct usb_dev *d, uint64_t trb, uint32_t cc, uint32_t residual);   /* ধাপ ৪২ছ */
+static int uv_is(const struct usb_dev *d, int dci);
 static void handle_events(struct xhci *hc)
 {
     int any = 0;
@@ -360,7 +366,9 @@ static void handle_events(struct xhci *hc)
         } else if (type == TRB_EV_TRANSFER) {
             uint32_t slot = d3 >> 24, dci = (d3 >> 16) & 0x1F;
             struct usb_dev *d = slot < 256 ? hc->slot_dev[slot] : NULL;
-            if (d && d->kind == 4 && dci > 1 && ((int)dci == d->aus[0].dci || (int)dci == d->aus[1].dci)) {
+            if (d && d->uv && uv_is(d, (int)dci)) {      /* ধাপ ৪২ছ: মাইকসহ ক্যামেরার kind ৪, তাই আগে */
+                uv_event(d, (uint64_t)e->d0 | ((uint64_t)e->d1 << 32), e->d2 >> 24, e->d2 & 0xFFFFFF);
+            } else if (d && d->kind == 4 && dci > 1 && ((int)dci == d->aus[0].dci || (int)dci == d->aus[1].dci)) {
                 /* ধাপ ৩৩ড/৩৪ঘ: isochronous — মাইক বা স্পিকারের stream */
                 au_event(d, (int)dci == d->aus[0].dci ? &d->aus[0] : &d->aus[1],
                          (uint64_t)e->d0 | ((uint64_t)e->d1 << 32), e->d2 >> 24, e->d2 & 0xFFFFFF);
@@ -534,7 +542,7 @@ static int control(struct usb_dev *d, uint8_t rt, uint8_t req, uint16_t val, uin
     struct xhci *hc = d->hc;
     int in = (rt & 0x80) != 0, cc;
     uint32_t trt = len ? (in ? 3u : 2u) : 0u;
-    if (len > 2048) return -EINVAL;
+    if (len > (d->ctl_big ? 16384 : 2048)) return -EINVAL;
     if (len && !in && data) memcpy(d->ctl, data, len);
     d->ctl_busy++;                               /* ধাপ ৪১শ */
     d->ep0.done = 0;
@@ -3426,6 +3434,654 @@ static void dev_free_dma(struct usb_dev *d)
     d->bt_buf = d->wl_buf = d->aus[0].buf = d->aus[1].buf = NULL;
 }
 
+/* ================= ধাপ ৪২ছ: USB ক্যামেরা (UVC) → /dev/video0 =================
+ * descriptor আর ছবি জোড়া uvc.h-এ। এক যন্ত্রে ক্যামেরা আর মাইক দুটোই থাকে, তাই ক্যামেরা d->kind-এর পাশাপাশি চলে
+ * (d->uv): মাইক আগের মতোই kind 4; আর কোনো ড্রাইভার না থাকলে kind 11 "camera"।
+ * প্রোগ্রামের দিক V4L2 (Video4Linux2)-এর একটা অংশ: ধরন আর মাপ জানা/বাছা, USERPTR দিয়ে ছবি নেওয়া (DQBUF ছবিটা
+ * প্রোগ্রামের বাফারে কপি করে)। mmap আর read() নেই।
+ * STREAMON → PROBE/COMMIT, যথেষ্ট বড় alt, endpoint চালু; থামালে endpoint বাদ আর alt ০ (USB-র জায়গা ছাড়া)।
+ * ৩ s কেউ ছবি না নিলে নিজে থামে (প্রোগ্রাম মরলেও ক্যামেরার আলো জ্বলে থাকে না), আবার চাইলে আবার চলে।
+ * তালা: uv_mu (ioctl, বাফার দেওয়া-নেওয়া) → hc->lock (যন্ত্র); ঘটনার দিক শুধু uv_sl (কোন বাফার কার)। */
+#define UV_TRBS  (RING_TRBS - 1)
+#define UV_BULK  16384u
+#define UV_NBULK 16
+#define UV_QBUFS 8
+static struct {
+    struct usb_dev *volatile dev;                /* hc->lock ধরে বদলায় */
+    struct uvc_cfg cfg;
+    int mode;                                    /* বাছা মাপ আর গতি */
+    uint32_t ivl;
+    int dci, bulk, target, ioc, inflight, deq;
+    uint32_t ctr, bytes;                         /* bytes: এক TRB-এর মাপ */
+    uint8_t alt, addr;
+    uint64_t page[UV_TRBS];                      /* iso: প্রতি TRB-এর এক পাতা */
+    uint64_t bulk_phys;                          /* bulk: UV_NBULK × ১৬ KiB (সাজানো), bulk_mem ফেরত দিতে */
+    uint64_t bulk_mem;
+    uint16_t slen[UV_TRBS];
+    uint8_t qioc[UV_TRBS], qbad[UV_TRBS];
+    uint32_t pay_max, pay_got;                   /* bulk: এক payload-এর সীমা, কতটা এসেছে */
+    int pay_on;
+    struct uvc_asm a;
+    uint8_t *fb[3];                              /* ছবি: এক ভরছে, এক নতুনতম, এক পড়া হচ্ছে */
+    uint32_t fblen[3], fbcap;
+    int w, latest, rd;
+    uint64_t seq, taken;                         /* কত নম্বর ছবি এসেছে; শেষ নেওয়া */
+    uint64_t t_ns[3], fseq[3];
+    volatile int running, stall;
+    uint64_t last_ev, last_use, starts, missed, errs;
+    int on, owner;                               /* STREAMON হয়েছে; কোন প্রসেস */
+    struct { uint64_t ptr; uint32_t len, idx; } q[UV_QBUFS];
+    int nq, nreq;
+} uv;
+static struct uvc_cfg uv_tmp;                    /* enumerate আর attach-এর মাঝে */
+static struct kmutex uv_mu = KMUTEX_INIT("video0");
+static spinlock_t uv_sl = SPINLOCK_INIT;
+static volatile uint64_t uv_wq;
+
+static void uv_frame_done(struct uvc_asm *a)
+{
+    uint64_t f = spin_lock_irqsave(&uv_sl);
+    int i;
+    uv.fblen[uv.w] = a->len;
+    uv.t_ns[uv.w] = timer_uptime_ns();
+    uv.fseq[uv.w] = ++uv.seq;
+    uv.latest = uv.w;
+    for (i = 0; i < 3; i++) if (i != uv.latest && i != uv.rd) { uv.w = i; break; }
+    a->buf = uv.fb[uv.w];
+    spin_unlock_irqrestore(&uv_sl, f);
+    sched_wq_wake(&uv_wq);
+    sched_event();                               /* poll() */
+}
+
+static void uv_topup(struct usb_dev *d)
+{
+    struct usb_ep *ep = &d->ep[uv.dci];
+    int n = 0;
+    while (uv.inflight < uv.target && !uv.stall) {
+        if (uv.bulk) {
+            transfer(d, uv.dci, uv.bulk_phys + (uint64_t)((uv.deq + uv.inflight) % UV_NBULK) * UV_BULK, UV_BULK, 0);
+        } else {
+            uint32_t idx = ep->ring.enq, mps = (uint32_t)ep->mps, pk = (uv.bytes + mps - 1) / mps;
+            uint32_t tlb = r32(d->hc->base, 0) >> 16 >= 0x100 ? (pk - 1) << 16 : 0;   /* শেষ burst-এ কয় packet − ১ */
+            uv.slen[idx] = (uint16_t)uv.bytes;
+            uv.qbad[idx] = 0;
+            uv.qioc[idx] = (uint8_t)(++uv.ctr % (uint32_t)uv.ioc == 0);
+            ring_push(&ep->ring, (uint32_t)uv.page[idx], (uint32_t)(uv.page[idx] >> 32), uv.bytes,
+                      (TRB_ISOCH << 10) | (1u << 31) | (1u << 2) | tlb | (uv.qioc[idx] ? (1u << 5) : (1u << 9)));
+        }                                        /* SIA, ISP; IOC কয়েকটা পরপর, বাকিগুলোয় BEI (ঘটনা আসে, interrupt নয়) */
+        uv.inflight++;
+        n++;
+    }
+    if (n && !uv.bulk) ring_doorbell(d->hc, d->slot, uv.dci);
+}
+
+/* handle_events থেকে (hc->lock ধরা); অপেক্ষা নয় */
+static void uv_event(struct usb_dev *d, uint64_t trb, uint32_t cc, uint32_t residual)
+{
+    struct usb_ep *ep = &d->ep[uv.dci];
+    int idx, k, steps;
+    if (!uv.running) return;
+    uv.last_ev = timer_uptime_ms();
+    if (uv.bulk) {
+        const uint8_t *b = (const uint8_t *)pmm_phys_to_virt(uv.bulk_phys + (uint64_t)uv.deq * UV_BULK);
+        uint32_t len = residual <= UV_BULK ? UV_BULK - residual : 0;
+        if (cc != CC_SUCCESS && cc != CC_SHORT) { uv.stall = 1; uv.errs++; uv.a.bad = 1; return; }   /* uv_service সারায় */
+        if (uv.inflight) uv.inflight--;
+        uv.deq = (uv.deq + 1) % UV_NBULK;
+        if (!uv.pay_on) { uvc_begin(&uv.a, b, len); uv.pay_got = 0; uv.pay_on = 1; }
+        else uvc_more(&uv.a, b, len);
+        uv.pay_got += len;
+        if (len < UV_BULK || (uv.pay_max && uv.pay_got >= uv.pay_max)) { uvc_end(&uv.a); uv.pay_on = 0; }
+        uv_topup(d);
+        return;
+    }
+    if (!(trb >= ep->ring.phys && trb < ep->ring.phys + (uint64_t)UV_TRBS * 16)) {
+        if (cc == 14 || cc == 15) {              /* ring ফাঁকা হয়ে গেছে */
+            uv.inflight = 0;
+            uv.deq = (int)ep->ring.enq;
+            uv.errs++;
+            uv.a.bad = 1;
+            uv_topup(d);
+        }
+        return;
+    }
+    idx = (int)((trb - ep->ring.phys) / 16);
+    if (cc == CC_SHORT) uv.slen[idx] = (uint16_t)(residual < uv.slen[idx] ? uv.slen[idx] - residual : 0);
+    else if (cc != CC_SUCCESS) {
+        uv.slen[idx] = 0;
+        uv.qbad[idx] = 1;
+        if (cc == 23) uv.missed++; else uv.errs++;
+    }
+    if (!uv.qioc[idx] && cc != 23) return;       /* মাপ জানা হলো — IOC-এ একসাথে নেওয়া */
+    steps = (idx - uv.deq + UV_TRBS) % UV_TRBS + 1;
+    if (steps > uv.inflight) return;             /* আগেই নেওয়া (missed-এর পরের দেরিতে আসা ঘটনা) */
+    for (k = 0; k < steps; k++) {
+        int j = (uv.deq + k) % UV_TRBS;
+        if (uv.qbad[j]) uv.a.bad = 1;
+        uvc_begin(&uv.a, (const uint8_t *)pmm_phys_to_virt(uv.page[j]), uv.slen[j]);
+        uvc_end(&uv.a);
+    }
+    uv.inflight -= steps;
+    uv.deq = (idx + 1) % UV_TRBS;
+    uv_topup(d);
+}
+
+static void uv_free_dma(void)
+{
+    int i;
+    for (i = 0; i < UV_TRBS; i++) free_dma(&uv.page[i], 1);
+    if (uv.bulk_mem) free_dma(&uv.bulk_mem, UV_NBULK * UV_BULK / VMM_PAGE_SIZE + 3);
+    uv.bulk_phys = 0;
+}
+
+/* endpoint বাদ দেওয়া (Configure Endpoint, Drop) — পরের alt-এ packet-এর মাপ আলাদা */
+static void drop_endpoint(struct usb_dev *d, int dci)
+{
+    uint32_t *slot, i, top = 1;
+    if (!d->ep[dci].ring.phys) return;
+    for (i = 2; i < 32; i++) if ((int)i != dci && d->ep[i].ring.phys) top = i;
+    memset(d->in_ctx, 0, VMM_PAGE_SIZE);
+    in_ctx(d, 0)[0] = 1u << dci;
+    in_ctx(d, 0)[1] = 1u;
+    slot = in_ctx(d, 1);
+    memcpy(slot, d->out_ctx, d->hc->csz);
+    slot[0] = (slot[0] & ~(0x1Fu << 27)) | (top << 27);
+    slot[3] = 0;
+    if (command(d->hc, (uint32_t)d->in_phys, (uint32_t)(d->in_phys >> 32), 0,
+                (TRB_CONFIG_EP << 10) | ((uint32_t)d->slot << 24), NULL) == CC_SUCCESS)
+        pmm_free_pages(d->ep[dci].ring.phys, 1);
+    memset(&d->ep[dci], 0, sizeof(d->ep[dci]));  /* না পারলে ring হারায়, ভুল জায়গায় লেখা হয় না */
+}
+
+static void uv_stop(struct usb_dev *d)           /* hc->lock ধরা */
+{
+    if (!uv.running) return;
+    uv.running = 0;
+    if (d->gone) return;                         /* detach_dev বাকিটা করে */
+    stop_ep(d, uv.dci);
+    drop_endpoint(d, uv.dci);
+    uv.dci = 0;
+    if (uv.bulk) control(d, 0x02, 1, 0, uv.addr, 0, NULL);          /* bulk: থামার সংকেত CLEAR_FEATURE(HALT) */
+    else control(d, 0x01, 11, 0, uv.cfg.sif, 0, NULL);              /* alt ০ */
+    uv_free_dma();
+}
+
+static int uv_start(struct usb_dev *d)           /* hc->lock ধরা */
+{
+    const struct uvc_mode *m = &uv.cfg.mode[uv.mode];
+    const struct uvc_alt *a;
+    uint8_t p[48];
+    uint16_t n = uv.cfg.bcd >= 0x150 ? 48 : uv.cfg.bcd >= 0x110 ? 34 : 26, vs = uv.cfg.sif;
+    uint32_t need;
+    int i, r;
+    if (uv.running) return 0;
+    if (!uv.fb[0]) return -ENOMEM;
+    memset(p, 0, sizeof(p));
+    p[0] = 1;                                    /* bmHint: গতি ঠিক রাখো */
+    p[2] = m->fmt; p[3] = m->frame;
+    memcpy(p + 4, &uv.ivl, 4);
+    if (control(d, 0x21, 0x01, 0x0100, vs, n, p) < 0 ||            /* SET_CUR(PROBE) */
+        control(d, 0xA1, 0x81, 0x0100, vs, n, p) < 0) return d->gone ? -ENODEV : -EIO;   /* GET_CUR: কী দেবে */
+    if (p[2] != m->fmt || p[3] != m->frame) return -EINVAL;
+    if (control(d, 0x21, 0x01, 0x0200, vs, n, p) < 0) return -EIO; /* COMMIT */
+    need = uvc_g32(p + 22);
+    a = uvc_pick_alt(&uv.cfg, need);
+    uv.bulk = a->bulk;
+    uv.addr = a->addr; uv.alt = a->alt;
+    r = add_endpoint_ex(d, a->addr, a->bulk ? 2 : 1, a->mps_raw, a->ivl, a->burst, 0);
+    if (r < 0) {
+        i = (a->addr & 0xF) * 2 + 1;
+        free_dma(&d->ep[i].ring.phys, 1);
+        memset(&d->ep[i], 0, sizeof(d->ep[i]));
+        return r == -EIO ? -ENOSPC : r;          /* USB-তে এত জায়গা নেই (অন্য যন্ত্রও চলছে) */
+    }
+    uv.dci = r;
+    uv.bytes = a->bytes;
+    if (uv.bulk) {
+        uv.target = UV_NBULK;
+        uv.pay_max = need;
+        uv.bulk_mem = dma(d->hc, UV_NBULK * UV_BULK / VMM_PAGE_SIZE + 3);
+        uv.bulk_phys = (uv.bulk_mem + UV_BULK - 1) & ~(uint64_t)(UV_BULK - 1);
+        r = uv.bulk_mem ? 0 : -ENOMEM;
+    } else {
+        int b = a->ivl ? a->ivl : 1, us;
+        us = 125 << (d->speed >= 3 ? (b > 8 ? 7 : b - 1) : 3);
+        uv.target = 64000 / us;                  /* ~৬৪ ms সামনে, ring যত ধরে */
+        if (uv.target > UV_TRBS - 8) uv.target = UV_TRBS - 8;
+        if (uv.target < 8) uv.target = 8;
+        uv.ioc = us >= 1000 ? 1 : 1000 / us;
+        for (i = 0, r = 0; i < UV_TRBS && !r; i++) if (!(uv.page[i] = dma(d->hc, 1))) r = -ENOMEM;
+        if (!r && control(d, 0x01, 11, a->alt, vs, 0, NULL) < 0) r = -EIO;   /* SET_INTERFACE */
+    }
+    if (r < 0) {
+        drop_endpoint(d, uv.dci);
+        uv_free_dma();
+        return r;
+    }
+    uv.inflight = uv.stall = uv.pay_on = 0;
+    uv.deq = uv.bulk ? 0 : (int)d->ep[uv.dci].ring.enq;
+    uv.ctr = 0;
+    uv.w = 0; uv.latest = uv.rd = -1;
+    uv.a.buf = uv.fb[0];
+    uv.a.cap = uv.fbcap;
+    uv.a.len = 0; uv.a.bad = uv.a.eof = 0; uv.a.fid = -1;
+    uv.a.type = m->type;
+    uv.a.want = (uint32_t)m->w * m->h * 2;
+    uv.a.done = uv_frame_done;
+    uv.last_ev = uv.last_use = timer_uptime_ms();
+    uv.starts++;
+    uv.running = 1;
+    uv_topup(d);
+    return 0;
+}
+
+/* usbd (hc->lock ধরা): কেউ না নিলে থামা, আটকে গেলে আবার শুরু */
+static void uv_service_hc(struct xhci *hc)
+{
+    struct usb_dev *d = uv.dev;
+    uint64_t now = timer_uptime_ms();
+    if (!d || d->hc != hc || d->gone || !uv.running) return;
+    if (now > uv.last_use + 3000) uv_stop(d);
+    else if (uv.stall) {
+        clear_halt(d, uv.dci, uv.addr);
+        uv.inflight = uv.deq = uv.stall = uv.pay_on = 0;
+        uv_topup(d);
+    } else if (now > uv.last_ev + 1500) {        /* কোনো ঘটনা নেই: নতুন করে */
+        uv.errs++;
+        uv_stop(d);
+        uv_start(d);
+    }
+}
+
+static void uv_free_frames(void)                 /* uv_mu ধরা, running ০ */
+{
+    int i;
+    for (i = 0; i < 3; i++) { if (uv.fb[i]) kfree(uv.fb[i]); uv.fb[i] = NULL; }
+    uv.fbcap = 0;
+}
+
+/* usbd, lock-এর বাইরে: থেমে থাকলে ছবির বাফার ফেরত */
+static void uv_idle(void)
+{
+    if (uv.running || !uv.fb[0] || timer_uptime_ms() < uv.last_use + 5000 || !kmutex_trylock(&uv_mu)) return;
+    if (!uv.running) uv_free_frames();
+    kmutex_unlock(&uv_mu);
+}
+
+static uint32_t uv_size(const struct uvc_mode *m) { return (uint32_t)m->w * m->h * 2 + 65536; }   /* MJPEG-ও এর কমে */
+
+/* uv_mu ধরা */
+static int uv_run(void)
+{
+    struct usb_dev *d = uv.dev;
+    struct xhci *hc;
+    int i, r;
+    if (!d) return -ENODEV;
+    uv.last_use = timer_uptime_ms();
+    if (uv.running) return 0;
+    if (uv.fbcap != uv_size(&uv.cfg.mode[uv.mode])) {
+        uint32_t cap = uv_size(&uv.cfg.mode[uv.mode]);
+        uv_free_frames();
+        for (i = 0; i < 3; i++) if (!(uv.fb[i] = (uint8_t *)kmalloc(cap))) { uv_free_frames(); return -ENOMEM; }
+        uv.fbcap = cap;
+    }
+    hc = d->hc;
+    kmutex_lock(&hc->lock);
+    r = uv.dev == d && !d->gone ? uv_start(d) : -ENODEV;
+    kmutex_unlock(&hc->lock);
+    if (r < 0 && r != -ENODEV) kprintf("[usb] camera: could not start %ux%u (%d)%s\n", uv.cfg.mode[uv.mode].w, uv.cfg.mode[uv.mode].h, r,
+                       r == -ENOSPC ? " - not enough USB bandwidth, try a smaller picture" : "");
+    return r;
+}
+
+static void uv_halt(void)                        /* uv_mu ধরা */
+{
+    struct usb_dev *d = uv.dev;
+    struct xhci *hc = d ? d->hc : NULL;
+    if (hc) {
+        kmutex_lock(&hc->lock);
+        if (uv.dev == d && !d->gone) uv_stop(d);
+        kmutex_unlock(&hc->lock);
+    }
+    uv.on = 0; uv.nq = 0; uv.owner = 0;
+    if (!uv.running) uv_free_frames();
+}
+
+/* ---------- V4L2 (linux/videodev2.h-এর সাথে হুবহু মেলে) ---------- */
+#define V4_MJPG 0x47504A4Du
+#define V4_YUYV 0x56595559u
+struct v4_cap { uint8_t driver[16], card[32], bus[32]; uint32_t version, caps, devcaps, res[3]; };
+struct v4_fmtdesc { uint32_t index, type, flags; uint8_t desc[32]; uint32_t pixfmt, mbus, res[3]; };
+struct v4_fmt { uint32_t type, pad; uint32_t w, h, pixfmt, field, bpl, size, colorspace, priv, flags, enc, quant, xfer; uint8_t rest[152]; };
+struct v4_req { uint32_t count, type, memory, caps; uint8_t flags, res[3]; };
+struct v4_buf {
+    uint32_t index, type, used, flags, field, pad;
+    int64_t sec, usec;
+    uint32_t tc[4], sequence, memory;
+    uint64_t ptr;
+    uint32_t length, res2, res, pad2;
+};
+struct v4_parm { uint32_t type, cap, mode, num, den, ext, readbufs, res[4]; uint8_t rest[160]; };
+struct v4_input { uint32_t index; uint8_t name[32]; uint32_t type, audioset, tuner; uint64_t std; uint32_t status, caps, res[3], pad; };
+struct v4_fsize { uint32_t index, pixfmt, type, w, h, rest[4], res[2]; };
+struct v4_fival { uint32_t index, pixfmt, w, h, type, num, den, rest[4], res[2]; };
+typedef char v4_sizes_ok[sizeof(struct v4_cap) == 104 && sizeof(struct v4_fmtdesc) == 64 && sizeof(struct v4_fmt) == 208 &&
+                         sizeof(struct v4_req) == 20 && sizeof(struct v4_buf) == 88 && sizeof(struct v4_parm) == 204 &&
+                         sizeof(struct v4_input) == 80 && sizeof(struct v4_fsize) == 44 && sizeof(struct v4_fival) == 52 ? 1 : -1];
+
+static uint32_t uv_fourcc(int type) { return type == UVC_MJPG ? V4_MJPG : V4_YUYV; }
+
+/* চাওয়া ধরন আর মাপের সবচেয়ে কাছেরটা */
+static int uv_find(uint32_t pixfmt, uint32_t w, uint32_t h)
+{
+    int i, best = 0;
+    uint64_t bd = ~0ull;
+    for (i = 0; i < uv.cfg.nmodes; i++) {
+        const struct uvc_mode *m = &uv.cfg.mode[i];
+        uint64_t dw = m->w > w ? m->w - w : w - m->w, dh = m->h > h ? m->h - h : h - m->h;
+        uint64_t s = dw + dh + (uv_fourcc(m->type) == pixfmt ? 0 : 1u << 20);
+        if (s < bd) { bd = s; best = i; }
+    }
+    return best;
+}
+
+static uint32_t uv_find_ivl(const struct uvc_mode *m, uint64_t want)
+{
+    uint32_t best = m->def;
+    uint64_t bd = ~0ull;
+    int i;
+    for (i = 0; want && i < m->niv; i++) {
+        uint64_t df = m->iv[i] > want ? m->iv[i] - want : want - m->iv[i];
+        if (df < bd) { bd = df; best = m->iv[i]; }
+    }
+    return best;
+}
+
+static void uv_fill_fmt(struct v4_fmt *f, const struct uvc_mode *m)
+{
+    memset(f, 0, sizeof(*f));
+    f->type = 1;
+    f->w = m->w; f->h = m->h;
+    f->pixfmt = uv_fourcc(m->type);
+    f->field = 1;                                /* progressive */
+    f->bpl = m->type == UVC_YUY2 ? m->w * 2u : 0;
+    f->size = m->type == UVC_YUY2 ? (uint32_t)m->w * m->h * 2 : uv_size(m);
+    f->colorspace = 8;                           /* sRGB */
+}
+
+/* n-তম ভিন্ন ধরন (MJPG/YUYV); ০ = আর নেই */
+static int uv_nth_type(uint32_t n)
+{
+    int i, seen = 0;
+    for (i = 0; i < uv.cfg.nmodes; i++) {
+        int t = uv.cfg.mode[i].type;
+        if (seen & (1 << t)) continue;
+        seen |= 1 << t;
+        if (n-- == 0) return t;
+    }
+    return 0;
+}
+
+static int uv_ready(void) { return uv.latest >= 0 && uv.fseq[uv.latest] > uv.taken; }
+
+/* একটা নতুন ছবির অপেক্ষা আর কপি; uv_mu ধরা অবস্থায় আসে আর যায় (অপেক্ষায় ছাড়ে) */
+static int uv_take(struct v4_buf *b, int nonblock, int (*out)(void *, const void *, size_t))
+{
+    uint64_t end = timer_uptime_ms() + 5000, f;
+    int i, me = uv.owner, r;
+    for (;;) {
+        uint64_t seen = uv_wq;
+        if (!uv.on || uv.owner != me) return -EINVAL;
+        r = uv_run();
+        if (r < 0) return r;
+        if (uv_ready()) break;
+        if (nonblock) return -EAGAIN;
+        if (timer_uptime_ms() > end) return -EIO;   /* ক্যামেরা কিছু পাঠাচ্ছে না */
+        kmutex_unlock(&uv_mu);
+        sched_wq_wait(&uv_wq, seen, 100);
+        r = sched_should_abort();
+        kmutex_lock(&uv_mu);
+        if (r) return -EINTR;
+    }
+    if (!uv.nq) return -EINVAL;
+    f = spin_lock_irqsave(&uv_sl);
+    i = uv.rd = uv.latest;
+    spin_unlock_irqrestore(&uv_sl, f);
+    r = 0;
+    b->index = uv.q[0].idx;
+    b->ptr = uv.q[0].ptr;
+    b->length = uv.q[0].len;
+    b->used = uv.fblen[i];
+    b->flags = 0x2000;                           /* TIMESTAMP_MONOTONIC */
+    if (b->used > b->length) { b->used = b->length; b->flags |= 0x40; }   /* জায়গা কম: ERROR */
+    if (out((void *)(uintptr_t)b->ptr, uv.fb[i], b->used) < 0) r = -EFAULT;
+    b->field = 1;
+    b->sec = (int64_t)(uv.t_ns[i] / 1000000000u);
+    b->usec = (int64_t)(uv.t_ns[i] % 1000000000u / 1000);
+    b->sequence = (uint32_t)(uv.fseq[i] - 1);
+    b->memory = 2;
+    uv.taken = uv.fseq[i];
+    f = spin_lock_irqsave(&uv_sl);
+    uv.rd = -1;
+    spin_unlock_irqrestore(&uv_sl, f);
+    for (i = 1; i < uv.nq; i++) uv.q[i - 1] = uv.q[i];
+    uv.nq--;
+    return r;
+}
+
+static int64_t uv_ioctl_l(uint32_t req, void *k, int nonblock, int (*out)(void *, const void *, size_t))
+{
+    int me = proc_current() ? proc_current()->pid : 0, i, n;
+    if (!uv.dev) return -ENODEV;
+    if (uv.on && uv.owner != me && !uv.running) uv_halt();         /* আগের প্রোগ্রাম আর নেই (বা থেমে আছে) */
+    switch (req) {
+    case 0x80685600u: {                          /* QUERYCAP */
+        struct v4_cap *c = k;
+        ksnprintf((char *)c->driver, sizeof(c->driver), "uvcvideo");
+        ksnprintf((char *)c->card, sizeof(c->card), "%s", uv.dev->product[0] ? uv.dev->product : "USB camera");
+        ksnprintf((char *)c->bus, sizeof(c->bus), "usb-%d-%d", uv.dev->hc->index, uv.dev->port);
+        c->version = 0x060000;
+        c->devcaps = 0x04000001u;                /* STREAMING | VIDEO_CAPTURE */
+        c->caps = c->devcaps | 0x80000000u;
+        return 0;
+    }
+    case 0xC0405602u: {                          /* ENUM_FMT */
+        struct v4_fmtdesc *d = k;
+        int t = d->type == 1 ? uv_nth_type(d->index) : 0;
+        if (!t) return -EINVAL;
+        d->flags = t == UVC_MJPG;                /* COMPRESSED */
+        ksnprintf((char *)d->desc, sizeof(d->desc), "%s", t == UVC_MJPG ? "Motion-JPEG" : "YUYV 4:2:2");
+        d->pixfmt = uv_fourcc(t);
+        return 0;
+    }
+    case 0xC02C564Au: {                          /* ENUM_FRAMESIZES */
+        struct v4_fsize *s = k;
+        for (i = 0, n = (int)s->index; i < uv.cfg.nmodes; i++) {
+            if (uv_fourcc(uv.cfg.mode[i].type) != s->pixfmt || n-- != 0) continue;
+            s->type = 1; s->w = uv.cfg.mode[i].w; s->h = uv.cfg.mode[i].h;
+            return 0;
+        }
+        return -EINVAL;
+    }
+    case 0xC034564Bu: {                          /* ENUM_FRAMEINTERVALS */
+        struct v4_fival *s = k;
+        for (i = 0; i < uv.cfg.nmodes; i++) {
+            const struct uvc_mode *m = &uv.cfg.mode[i];
+            if (uv_fourcc(m->type) != s->pixfmt || m->w != s->w || m->h != s->h) continue;
+            if (s->index >= m->niv) return -EINVAL;
+            s->type = 1; s->num = m->iv[s->index]; s->den = 10000000;
+            return 0;
+        }
+        return -EINVAL;
+    }
+    case 0xC0D05604u:                            /* G_FMT */
+        if (((struct v4_fmt *)k)->type != 1) return -EINVAL;
+        uv_fill_fmt(k, &uv.cfg.mode[uv.mode]);
+        return 0;
+    case 0xC0D05640u:                            /* TRY_FMT */
+    case 0xC0D05605u: {                          /* S_FMT */
+        struct v4_fmt *f = k;
+        if (f->type != 1) return -EINVAL;
+        n = uv_find(f->pixfmt, f->w, f->h);
+        if (req == 0xC0D05605u) {
+            if (uv.on) return -EBUSY;
+            uv.mode = n;
+            uv.ivl = uv_find_ivl(&uv.cfg.mode[n], 0);
+        }
+        uv_fill_fmt(f, &uv.cfg.mode[n]);
+        return 0;
+    }
+    case 0xC0CC5615u:                            /* G_PARM */
+    case 0xC0CC5616u: {                          /* S_PARM: গতি */
+        struct v4_parm *p = k;
+        if (p->type != 1) return -EINVAL;
+        if (req == 0xC0CC5616u) {
+            if (uv.on) return -EBUSY;
+            uv.ivl = uv_find_ivl(&uv.cfg.mode[uv.mode], p->den ? (uint64_t)p->num * 10000000u / p->den : 0);
+        }
+        memset(p, 0, sizeof(*p));
+        p->type = 1; p->cap = 0x1000; p->num = uv.ivl; p->den = 10000000;
+        return 0;
+    }
+    case 0xC050561Au: {                          /* ENUMINPUT */
+        struct v4_input *in = k;
+        if (in->index) return -EINVAL;
+        memset(in, 0, sizeof(*in));
+        ksnprintf((char *)in->name, sizeof(in->name), "Camera 1");
+        in->type = 2;
+        return 0;
+    }
+    case 0x80045626u: *(uint32_t *)k = 0; return 0;                /* G_INPUT */
+    case 0xC0045627u: return *(uint32_t *)k ? -EINVAL : 0;         /* S_INPUT */
+    case 0xC0145608u: {                          /* REQBUFS: শুধু USERPTR */
+        struct v4_req *q = k;
+        if (q->type != 1 || q->memory != 2) return -EINVAL;
+        if (uv.on && uv.owner != me) return -EBUSY;
+        if (uv.on && uv.running && q->count) return -EBUSY;
+        if (!q->count) uv_halt();
+        if (q->count > UV_QBUFS) q->count = UV_QBUFS;
+        uv.nreq = (int)q->count;
+        uv.nq = 0;
+        q->caps = 2;                             /* SUPPORTS_USERPTR */
+        return 0;
+    }
+    case 0xC058560Fu: {                          /* QBUF */
+        struct v4_buf *b = k;
+        if (b->type != 1 || b->memory != 2 || (int)b->index >= uv.nreq || uv.nq >= UV_QBUFS || !b->length) return -EINVAL;
+        if (uv.on && uv.owner != me) return -EBUSY;
+        for (i = 0; i < uv.nq; i++) if (uv.q[i].idx == b->index) return -EINVAL;
+        uv.q[uv.nq].ptr = b->ptr; uv.q[uv.nq].len = b->length; uv.q[uv.nq].idx = b->index;
+        uv.nq++;
+        b->flags = 0x2002;                       /* QUEUED */
+        return 0;
+    }
+    case 0xC0585611u: {                          /* DQBUF */
+        struct v4_buf *b = k;
+        if (b->type != 1 || b->memory != 2 || !uv.on || uv.owner != me) return -EINVAL;
+        return uv_take(b, nonblock, out);
+    }
+    case 0x40045612u:                            /* STREAMON */
+        if (*(uint32_t *)k != 1) return -EINVAL;
+        if (uv.on) return uv.owner == me ? 0 : -EBUSY;
+        i = uv_run();
+        if (i < 0) return i;
+        uv.on = 1; uv.owner = me;
+        uv.taken = uv.seq;
+        return 0;
+    case 0x40045613u:                            /* STREAMOFF */
+        if (uv.on && uv.owner != me) return -EBUSY;
+        uv_halt();
+        return 0;
+    }
+    return -ENOTTY;
+}
+
+int usb_video_ioctl(uint64_t req, uint64_t arg, int nonblock,
+                    int (*in)(void *, const void *, size_t), int (*out)(void *, const void *, size_t))
+{
+    uint64_t k[26];                              /* সবচেয়ে বড় v4_fmt, ২০৮ বাইট */
+    uint32_t n = (uint32_t)(req >> 16) & 0x3FFF, dir = (uint32_t)(req >> 30) & 3;
+    int64_t r;
+    if (((req >> 8) & 0xFF) != 'V' || n > sizeof(k)) return -ENOTTY;
+    memset(k, 0, sizeof(k));
+    if ((dir & 1) && n && in(k, (const void *)(uintptr_t)arg, n) < 0) return -EFAULT;
+    kmutex_lock(&uv_mu);
+    r = uv_ioctl_l((uint32_t)req, k, nonblock, out);
+    kmutex_unlock(&uv_mu);
+    if (r >= 0 && (dir & 2) && out((void *)(uintptr_t)arg, k, n) < 0) return -EFAULT;
+    return (int)r;
+}
+
+static int uv_poll(void *ctx, int events)
+{
+    (void)ctx; (void)events;
+    if (!uv.dev) return VFS_POLLERR | VFS_POLLIN;
+    if (uv.on) uv.last_use = timer_uptime_ms();
+    return uv_ready() || (uv.on && !uv.running) ? VFS_POLLIN : 0;   /* নিজে থেমে থাকলে DQBUF-ই আবার চালায় */
+}
+
+static void uv_attach(struct usb_dev *d, const char *pl)
+{
+    int i, best = 0;
+    if (uv.dev) {
+        kprintf("[usb] port %s: camera %04x:%04x - only one is used (/dev/video0 is taken)\n", pl, d->vid, d->pid);
+        d->uv = 0;
+        return;
+    }
+    uv.cfg = uv_tmp;
+    uv.on = uv.nq = uv.nreq = uv.owner = 0;
+    uv.starts = uv.missed = uv.errs = uv.a.good = uv.a.dropped = 0;
+    uv.dci = 0;
+    for (i = 0; i < uv.cfg.nmodes; i++) {        /* শুরুর মাপ: ৬৪০x৪৮০-র কাছে, MJPEG আগে */
+        if (uv.cfg.mode[i].type == UVC_MJPG) { best = uv_find(V4_MJPG, 640, 480); break; }
+        best = uv_find(V4_YUYV, 640, 480);
+    }
+    uv.mode = best;
+    uv.ivl = uv.cfg.mode[best].def;
+    uv.dev = d;
+    devfs_register("video0", NULL, NULL, NULL);
+    devfs_set_poll("video0", uv_poll);
+    devfs_set_nobkl("video0");
+    kprintf("[usb] port %s: camera \"%s\" (%s, UVC %x.%02x, %d picture sizes) - /dev/video0\n", pl,
+            d->product[0] ? d->product : "?", speed_name(d->speed), uv.cfg.bcd >> 8, uv.cfg.bcd & 0xFF, uv.cfg.nmodes);
+}
+
+static void uv_detach(struct usb_dev *d)         /* hc->lock ধরা, d->gone */
+{
+    if (d != uv.dev) return;
+    uv.running = 0;
+    devfs_unregister("video0");
+    kprintf("[usb] camera \"%s\" removed\n", d->product[0] ? d->product : "?");
+    sched_wq_wake(&uv_wq);
+    sched_event();
+}
+
+static void uv_gone(struct usb_dev *d, int freed)   /* Disable Slot-এর পরে */
+{
+    if (d != uv.dev) return;
+    if (freed) uv_free_dma();
+    else { memset(uv.page, 0, sizeof(uv.page)); uv.bulk_mem = uv.bulk_phys = 0; }   /* controller এখনো ধরে থাকতে পারে */
+    uv.dci = 0;
+    uv.dev = NULL;
+}
+
+static void uv_row_attach(struct usb_dev *d, const char *pl) { (void)d; (void)pl; }   /* আসল কাজ uv_attach/uv_detach-এ */
+static void uv_row_detach(struct usb_dev *d) { (void)d; }
+
+static void uv_stat_dump(void)
+{
+    const struct uvc_mode *m = &uv.cfg.mode[uv.mode];
+    if (!uv.dev) return;
+    kprintf("video0: \"%s\", %ux%u %s, %s; pictures %llu, dropped %llu; started %llu times, missed %llu, errors %llu\n",
+            uv.dev->product, m->w, m->h, m->type == UVC_MJPG ? "MJPEG" : "YUY2", uv.running ? "running" : "stopped",
+            (unsigned long long)uv.a.good, (unsigned long long)uv.a.dropped, (unsigned long long)uv.starts,
+            (unsigned long long)uv.missed, (unsigned long long)uv.errs);
+    if (uv.running) kprintf("  %s, %u bytes, alt %u, waiting %d of %d\n", uv.bulk ? "bulk" : "isochronous", uv.bytes, uv.alt,
+                            uv.inflight, uv.target);
+}
+
+static int uv_is(const struct usb_dev *d, int dci) { return d == uv.dev && uv.dci && dci == uv.dci; }
+
 /* ================= ধাপ ৪১ব: USB ড্রাইভারের টেবিল =================
  * কোন যন্ত্র কোন ড্রাইভার পায় — সব এক জায়গায়, আর কে আগে সেটাও। match_pass ০ থেকে ৩ পর্যন্ত, প্রতি দফায়
  * configuration-এর interface-গুলো ক্রমে, প্রতি interface-এ টেবিলের ক্রমে; প্রথম মিলটাই থাকে:
@@ -3433,6 +4089,7 @@ static void dev_free_dma(struct usb_dev *d)
  *   ১  যেকোনো alt setting (UAS প্রায়ই alt ১-এ)
  *   ২  alt ০, vendor:product বা class
  *   ৩  আর কিছু না মিললে (ফোন; গেমপ্যাড — report descriptor দেখে attach-এ ঠিক হয়)
+ *  −১  তালিকায় খোঁজা হয় না: ক্যামেরা (ধাপ ৪২ছ), অন্য ড্রাইভারের পাশাপাশি চলে, একা হলে এই সারি
  * নতুন ড্রাইভার = একটা তালিকা, attach, detach, আর টেবিলে একটা সারি (আর endpoint, enumerate_dev-এ)। */
 #define USB_ANY_ID 0xFFFF
 #define USB_ANY    0xFF
@@ -3648,6 +4305,7 @@ static const struct usb_driver usb_drivers[] = {
     { 6, "bluetooth", 2, IDS(bt_ids),     NULL,       NULL,     bt_attach,  bt_detach },
     { 9, "phone",     3, IDS(mtp_ids),    mtp_accept, NULL,     mtp_attach, mtp_detach },   /* ধাপ ৪১ভ */
     { 8, "gamepad",   3, IDS(joy_ids),    NULL,       NULL,     joy_attach, joy_detach_dev },
+    { 11, "camera",  -1, NULL, 0,         NULL,       NULL,     uv_row_attach, uv_row_detach },   /* ধাপ ৪২ছ: অন্য কেউ না নিলে (enumerate_dev) */
 };
 #undef IDS
 #define USB_NDRIVERS ((int)(sizeof(usb_drivers) / sizeof(usb_drivers[0])))
@@ -3690,6 +4348,33 @@ static void usb_find_driver(struct usb_dev *d, const uint8_t *cfg, int total)
             }
         }
     }
+}
+
+/* ধাপ ৪২ছ: ২ KiB-এর বড় configuration descriptor — সাময়িক বড় বাফারে (ctl-এর দ্বিতীয় অর্ধেক HID-এর) */
+static int get_config(struct usb_dev *d, uint8_t *cfg, uint16_t total)
+{
+    uint8_t *old = d->ctl;
+    uint64_t oldp = d->ctl_phys, mem;
+    int r;
+    if (total <= 2048) return get_desc(d, 2, 0, 0, cfg, total);
+    mem = dma(d->hc, 7);                         /* ১৬ KiB, ১৬ KiB-এ সাজানো (৬৪ KiB না পেরোয়) */
+    if (!mem) return -ENOMEM;
+    d->ctl_phys = (mem + 16383) & ~(uint64_t)16383;
+    d->ctl = (uint8_t *)pmm_phys_to_virt(d->ctl_phys);
+    d->ctl_big = 1;
+    r = get_desc(d, 2, 0, 0, cfg, total);
+    d->ctl_big = 0;
+    d->ctl = old;
+    d->ctl_phys = oldp;
+    if (r != -ETIMEDOUT) pmm_free_pages(mem, 7); /* সময় শেষ হলে controller এখনো লিখতে পারে */
+    return r;
+}
+
+static const struct usb_driver *usb_driver_row(int kind)
+{
+    int k;
+    for (k = 0; k < USB_NDRIVERS; k++) if (usb_drivers[k].kind == kind) return &usb_drivers[k];
+    return NULL;
 }
 
 /* একটা ডিভাইস চেনা — root port-এ (parent NULL) বা hub-এর পোর্টে (ধাপ ৩৪ক); port = root port।
@@ -3786,10 +4471,10 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
     }
     if (get_desc(d, 2, 0, 0, cfg9, 9) < 0) goto fail;
     total = (uint16_t)(cfg9[2] | (cfg9[3] << 8));
-    if (total > 2048) total = 2048;
+    if (total > 16384) total = 16384;            /* ধাপ ৪২ছ: আগে ২০৪৮ — ক্যামেরার descriptor প্রায়ই ৩-৪ KiB */
     cfg = (uint8_t *)kmalloc(total);
     if (!cfg) goto fail;
-    if (get_desc(d, 2, 0, 0, cfg, total) < 0) { kfree(cfg); goto fail; }
+    if (get_config(d, cfg, total) < 0) { kfree(cfg); goto fail; }
     cfgval = cfg[5];
 
     /* কোন ড্রাইভারের */
@@ -3811,6 +4496,10 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
                 total = (uint16_t)t2;
                 cfgval = cfg[5];
             } else kfree(c2);
+        }
+        if (d->kind != 5 && uvc_parse(cfg, total, d->speed, &uv_tmp)) {   /* ধাপ ৪২ছ: ক্যামেরা (মাইকের পাশাপাশিও) */
+            d->uv = 1;
+            if (!d->kind) { d->kind = 11; d->drv = usb_driver_row(11); d->cls = 14; d->iface = uv_tmp.cif; }
         }
         if (!d->kind) {
             for (i = 0; i + 9 <= total && cfg[i] >= 2; i += cfg[i])   /* ধাপ ৪২চ: কেন চেনা গেল না বোঝার জন্য */
@@ -3898,6 +4587,10 @@ static int enumerate_dev(struct xhci *hc, int port, struct usb_dev *parent, int 
     kfree(cfg);
     *out = d;
     if (d->drv) d->drv->attach(d, pl);           /* ধাপ ৪১ব */
+    if (d->uv) {                                 /* ধাপ ৪২ছ */
+        uv_attach(d, pl);
+        if (d->uv && !d->drv) { d->kind = 11; d->drv = usb_driver_row(11); }   /* বোতামের HID অংশ গেমপ্যাড নয় */
+    }
     return 0;
 fail:
     kprintf("[usb] port %s: device did not set up (speed %s)\n", pl, speed_name(d->speed));
@@ -4068,11 +4761,13 @@ static void detach_dev(struct xhci *hc, struct usb_dev *d)
     /* ধাপ ৪১ব: hub-এর detach আগে তার পেছনের সব সরায় */
     d->gone = 1;
     if (d->drv) d->drv->detach(d);
+    if (d->uv) uv_detach(d);                     /* ধাপ ৪২ছ */
     cc = command(hc, 0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
     hc->slot_dev[d->slot] = NULL;
     hc->dcbaa[d->slot] = 0;
     /* usb_dev আর bdev থেকে যায় (block স্তর এখনো pointer রাখে) — ঘর আবার ব্যবহার হয় না
      * শুধু HID-এর জন্য */
+    if (d->uv) uv_gone(d, cc == CC_SUCCESS);     /* ধাপ ৪২ছ */
     if (cc == CC_SUCCESS) dev_free_dma(d);       /* ধাপ ৪১শ */
     else d->buf_phys = 0;                        /* controller এখনো ধরে থাকতে পারে: বাফার আর কাউকে নয় */
     if (d->kind == 1 && !d->registered) {        /* ধাপ ৪১ল: ভেতরে ডিস্ক নেই, কেউ ধরে নেই — ঘর আর বাফার ফেরত
@@ -4435,6 +5130,7 @@ void usb_stat_dump(int reset)
     if (!reset) au_stat_dump();                  /* ধাপ ৩৩ড */
     if (!reset) bt_stat_dump();                  /* ধাপ ৩৫ক */
     if (!reset) un_stat_dump();                  /* ধাপ ৪১ষ */
+    if (!reset) uv_stat_dump();                  /* ধাপ ৪২ছ */
     if (reset) kprintf("usbstat: counters cleared\n");
     else if (!any) kprintf("no USB storage\n");
 }
@@ -4464,6 +5160,7 @@ static int usbd(void *arg)
             }
             hid_service_hc(hc);                      /* ধাপ ২৫ক: একই কাজ, এক জায়গায় (handle_events সহ) */
             au_service_hc(hc);                       /* ধাপ ৩৩ড: USB অডিও চালু/থামা */
+            uv_service_hc(hc);                       /* ধাপ ৪২ছ */
             if (now - last_scan >= 300) {
                 hc_busy(hc, "checking the USB ports");   /* ৩৮ঠ: hangwatch */
                 enum_busy_hc = hc;                       /* ৩৮ঠ: চেনানোর অপেক্ষাতেও HID */
@@ -4475,6 +5172,7 @@ static int usbd(void *arg)
             kmutex_unlock(&hc->lock);
         }
         if (now - last_scan >= 300) last_scan = now;
+        uv_idle();                                   /* ধাপ ৪২ছ */
         if (au_need_dsp) {                           /* ধাপ ৩৩ড: HDA না থাকলেও রেকর্ড (devfs — lock-এর বাইরে) */
             au_need_dsp = 0;
             hda_dsp_for_usb_mic();
@@ -4532,7 +5230,7 @@ static int usbd(void *arg)
             /* কী চেপে ধরা থাকলে পুনরাবৃত্তি (৩৩ ms) usbd নিজে বানায় — তখন আগের মতো ৮ ms */
             for (i = 0; i < MAX_DEVS; i++)
                 if (devs[i].used && !devs[i].gone && devs[i].kind == 2 && devs[i].held) held = 1;
-            if (all_irq && msc_busy_hc && un_dev && un_dev->hc != msc_busy_hc) sched_sleep_ms(1);   /* ৪১ষ: অন্য controller-এর ফোনের নেট বসে না থাকে */
+            if (all_irq && msc_busy_hc && ((un_dev && un_dev->hc != msc_busy_hc) || uv.running)) sched_sleep_ms(1);   /* ৪১ষ: অন্য controller-এর ফোনের নেট বসে না থাকে; ৪২ছ: ক্যামেরাও */
             else if (all_irq && msc_busy_hc) sched_sleep_ms(8);   /* পেন ড্রাইভ চলছে: HID wait_ep-এর ভেতরে সেবা পায় */
             else if (all_irq) sched_wq_wait(&usb_wq, seen, held ? 8 : 100);
             else timer_sleep_ms(hid ? 8 : 20);

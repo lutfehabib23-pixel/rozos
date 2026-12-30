@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.5-phase42f** (December 2026), under active development.
+> **Current version: 0.42.7-phase42h** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
@@ -44,7 +44,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **Processes** | Linux-like syscall ABI, `fork`/`exec`/`wait`, signals with handlers and masks, process groups and sessions, priorities (`nice`, per-thread `PR_ROZ_THREAD_NICE`), Task Manager, per-core CPU and memory graphs, `ptrace` |
 | **Filesystems** | VFS with a lock per mount, ext2 (read/write, files over 4 GiB) with an ext3 **journal** (on by default on new disks; `journal add`, `growfs`), ISO 9660 CD/DVD (Rock Ridge, Joliet, read-only), FAT16/32, exFAT (read/write), NTFS (read-only), devfs, tmpfs, initrd; automatic mounting of internal and USB disks; a 16 MB write-back cache; damaged disks refused with a reason (fuzzed with AddressSanitizer) |
 | **IPC** | pipes, `poll`/`select`/`epoll`, `eventfd`, shared memory and `memfd`, PTYs, Unix sockets with `SCM_RIGHTS` and `SO_PEERCRED` |
-| **Drivers** | PCI, ACPI, PS/2, AHCI and NVMe, USB xHCI (pen drives, UAS disks, hubs, keyboards, mice, gamepads, internet from a phone with USB tethering), e1000/e1000e, RTL8168 and RTL8125 network, **Intel HD Audio** (several programs at once, microphone, headphone jack), **Bluetooth** (speakers and headphones with A2DP/AVRCP, keyboards and mice, files to phones, internet over PAN), **USB WiFi** RTL8188EU (WPA2, WPA3, WPA2-Enterprise), **Android phones and cameras** (MTP: `phone`), **USB CD/DVD drives** (reading, `eject`) |
+| **Drivers** | PCI, ACPI, PS/2, AHCI and NVMe, USB xHCI (pen drives, UAS disks, hubs, keyboards, mice, gamepads, internet from a phone with USB tethering), e1000/e1000e, RTL8168 and RTL8125 network, **Intel HD Audio** (several programs at once, microphone, headphone jack), **Bluetooth** (speakers and headphones with A2DP/AVRCP, keyboards and mice, files to phones, internet over PAN), **USB WiFi** RTL8188EU (WPA2, WPA3, WPA2-Enterprise), **Android phones and cameras** (MTP: `phone`), **USB CD/DVD drives** (reading, `eject`), **USB webcams** (UVC, `/dev/video0`: `camera`) |
 | **Network** | lwIP TCP/IP, DHCP, DNS, **IPv6** (SLAAC, DHCPv6), BSD sockets, TLS 1.3/1.2 (Mbed TLS), HTTP library with cookies and gzip, SNTP clock sync |
 | **Web** | **browser** package: the **Ladybird** engine (LibWeb, LibJS, Skia on the CPU) - modern sites with JavaScript, **tabs** each in its own locked process (seccomp sandbox; a crash leaves the others running), every site in its own process, **video and sound** (H.264, VP8/VP9, AV1; YouTube plays), WebGL 1 and 2, Web Workers, service workers and Cache API, HTTP/3, bookmarks, history and encrypted saved passwords; needs SSE4.2 and 1 GB RAM (`help browser`). The older **NetSurf** package is still there |
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS, HTML and Bengali mail, attachments |
@@ -213,7 +213,7 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 - **Users:** there are no user accounts yet; every program runs as `root` (see Roadmap).
 - **Filesystem:** disks made before 0.42 have no journal until you add one (`journal add /dev/sda2`); the boot-time check repairs an ext2 disk after a bad shutdown, but the last seconds of writes can be lost. An ext2 disk made before phase 41 is at most about 62 GiB; `growfs /dev/sda2` makes it fill its partition.
 - **CD/DVD:** discs are read-only (no burning yet); multi-session discs and real drives are little tested (QEMU and one USB DVD drive).
-- **FAT32:** under very heavy parallel writing a 4 KB cluster can rarely be left marked used but owned by no file (`fsck.fat` frees it); it is old and not yet fixed.
+- **FAT32:** before 0.42.7, writing to a file that was deleted or replaced while still open could lose the new file's data and leave clusters owned by no file; this is fixed, but clusters lost earlier on a pen drive stay until `fsck.fat -a` or Windows' "Error checking".
 - **USB tethering** has been tested in QEMU (RNDIS); CDC ECM phones and adapters are untested.
 - **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and file I/O on one disk shares that disk's lock (`help smp`, `kmon locks`).
 - **SMAP** only warns by default (boot word `smapstrict` for the strict mode).

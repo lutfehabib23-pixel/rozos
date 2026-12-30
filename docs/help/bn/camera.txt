@@ -1,0 +1,43 @@
+# camera - USB ক্যামেরা দেখা আর ছবি তোলা (ধাপ ৪২ছ)
+  `camera`                          জানালা (Start > Multimedia > Camera)
+  `camera -l`                       এই ক্যামেরা কোন কোন মাপের ছবি দেয়
+  `camera -o me.jpg`                একটা ছবি তোলা (`-s 1280x720`: এই মাপে)
+  `camera -t 5`                     ৫ সেকেন্ড ধরে সেকেন্ডে কয়টা ছবি আসে মাপা
+
+== জানালা ==
+  Take photo     Space বা Enter: /home/Pictures/Camera/photo-তারিখ.jpg-এ রাখে
+  640 x 480 ...  ছবির মাপ আর ধরন বাছা
+  Mirror         আয়নার মতো দেখায় (তোলা ছবি উল্টানো হয় না)
+  Open folder    ছবিগুলো [[filemanager|Files]]-এ
+ক্যামেরা পরে লাগালেও জানালা নিজে শুরু করে। Esc চাপলে বন্ধ।
+
+== কোন ক্যামেরা ==
+বেশিরভাগ USB webcam নিজের আলাদা driver ছাড়াই চলে: এগুলো USB Video Class
+(UVC) মানে। যে ফোন বা action camera-র USB মেনুতে "Webcam" আছে, সেগুলোও।
+rozOS MJPEG আর YUY2 ছবি নেয়। `lsusb`-এ ক্যামেরা দেখা যায়,
+`dmesg | grep camera` বলে কয়টা মাপ আছে। ক্যামেরার মাইক্রোফোন একই সাথে
+রেকর্ড করতে পারে ([[sound]])।
+MJPEG তারে কম জায়গা নেয়, তাই বড় মাপও পুরো গতিতে আসে; YUY2 চাপা নয়, তাই
+USB 2-এ বড় মাপ ধীরে আসে বা আসেই না।
+
+== ছবি না এলে ==
+  No camera found          আবার লাগান; সরাসরি PC-র পোর্টে দিয়ে দেখুন
+  Not enough USB bandwidth  ছোট মাপ বা MJPEG বাছুন, বা অন্য যন্ত্রের সাথে
+                            ভাগ করা hub থেকে সরিয়ে লাগান
+  The camera sends no picture  অন্য মাপ দেখুন; লেন্সে ঢাকনা আছে কি?
+  Another program is using it  একসময়ে একটাই প্রোগ্রাম ক্যামেরা পায়
+                            (প্রোগ্রাম হঠাৎ মরলে ৩ সেকেন্ডে ছাড়া পায়)
+
+== প্রোগ্রামের জন্য ==
+/dev/video0 V4L2-এর একটা অংশ বোঝে: `#include <linux/videodev2.h>`, open,
+VIDIOC_QUERYCAP, ENUM_FMT, ENUM_FRAMESIZES, ENUM_FRAMEINTERVALS, G/S/TRY_FMT,
+G/S_PARM, V4L2_MEMORY_USERPTR দিয়ে REQBUFS, QBUF, STREAMON, DQBUF, poll,
+STREAMOFF। mmap আর read() নেই। ৩ সেকেন্ড কেউ ছবি না নিলে ক্যামেরা বন্ধ হয়,
+পরের DQBUF-এ আবার চালু হয়।
+MJPEG ছবিতে প্রায়ই Huffman টেবিল থাকে না: খোলার আগে প্রমাণ টেবিলটা বসাতে হয়
+(userland/gfx/camera.c দেখুন)।
+
+== এখনো নেই ==
+ভিডিও রেকর্ড, [[browser]]-এ ক্যামেরা, উজ্জ্বলতা আর ফোকাসের সেটিং,
+H.264 ছবি, একসাথে একাধিক ক্যামেরা।
+#en-sha 2e3d7e069c6a29a2a95ad7c25adde79f04686cc59f86dccad0341e78f169330c

@@ -30,6 +30,7 @@
   [[usb|lsusb]]    list USB devices
   [[phone]]    files on a phone or camera (USB)
   [[eject]]    CD and DVD discs (USB drive)
+  [[camera]]   USB webcam: see it, take photos
   [[modules|insmod]]   load a kernel module (lsmod, rmmod)
 
 == Network ([[network]]) ==

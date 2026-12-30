@@ -8,6 +8,7 @@ rozOS drives the xHCI USB controller (USB 3, 2 and 1.1 ports):
   Android phones, cameras     -> their files, with [[phone]]
   phone's USB tethering       -> internet as usb0 (phase 41ss; help phone)
   CD/DVD drives               -> the disc's files on /mnt/cd ([[eject]])
+  webcams                     -> picture and photos, /dev/video0 ([[camera]])
 `lsusb` lists what is plugged in (port, ID, speed, type, disk, name).
 
 == USB hubs (phase 34a) ==

@@ -32,6 +32,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[usb]]             USB পেন ড্রাইভ, কীবোর্ড আর মাউস (lsusb)
   [[phone]]           Android ফোন বা ক্যামেরার সাথে ফাইল কপি (USB)
   [[eject]]           CD আর DVD: USB ড্রাইভের ডিস্ক পড়া, ড্রাইভ খোলা
+  [[camera]]          USB webcam: ছবি দেখা, ছবি তোলা
   [[joystick]]        USB গেমপ্যাড আর জয়স্টিক: jstest, /dev/js0..3 (0.40.3)
   [[bluetooth]]       Bluetooth: স্পিকার, ফোনের ফাইল, কীবোর্ড, মাউস - bt, Settings (35a-35e)
   [[print]]           ছোট Bluetooth থার্মাল প্রিন্টারে লেখা আর ছবি ছাপা (38v)
@@ -128,4 +129,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha d407785eb4655fa5440698bb0553c410f141dcd077404111bd5ab651de5a7428
+#en-sha 504a58000418f2af6201244d133341c72de427c1f27433621254667bb8040bb8

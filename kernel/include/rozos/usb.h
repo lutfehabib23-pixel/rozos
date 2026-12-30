@@ -46,4 +46,8 @@ void     uaudio_out_flush(void);
 void     uaudio_out_drain(void);
 void     uaudio_out_latency(uint32_t bytes, int rate, int channels);
 
+/* ধাপ ৪২ছ: /dev/video0 (USB ক্যামেরা, V4L2-এর অংশ) — in/out = copy_from_user/copy_to_user */
+int      usb_video_ioctl(uint64_t req, uint64_t arg, int nonblock, int (*in)(void *, const void *, size_t),
+                         int (*out)(void *, const void *, size_t));
+
 #endif

@@ -1,0 +1,42 @@
+# camera - see a USB camera and take photos (phase 42g)
+  `camera`                          the window (Start > Multimedia > Camera)
+  `camera -l`                       the sizes this camera can give
+  `camera -o me.jpg`                take one photo (`-s 1280x720`: this size)
+  `camera -t 5`                     measure pictures per second for 5 seconds
+
+== The window ==
+  Take photo     Space or Enter: saves /home/Pictures/Camera/photo-DATE.jpg
+  640 x 480 ...  choose the size and kind of picture
+  Mirror         shows you as in a mirror (the photo itself is not mirrored)
+  Open folder    the photos in [[filemanager|Files]]
+Plug the camera in later and the window starts by itself. Esc closes it.
+
+== Which cameras ==
+Most USB webcams work without their own driver: they follow the USB Video
+Class (UVC). Also phones and action cameras that have a "Webcam" choice in
+their USB menu. rozOS takes MJPEG and YUY2 pictures. `lsusb` lists the
+camera, `dmesg | grep camera` shows how many sizes it has. The camera's
+microphone records at the same time ([[sound]]).
+MJPEG is small on the cable and gives big sizes at full speed; YUY2 is not
+compressed, so big sizes come slowly or not at all over USB 2.
+
+== If there is no picture ==
+  No camera found          plug it in again; try a port of the PC itself
+  Not enough USB bandwidth  choose a smaller size or MJPEG, or move the
+                            camera away from a hub it shares with others
+  The camera sends no picture  try another size; is a cover on the lens?
+  Another program is using it  one program at a time can have the camera
+                            (after a crash it is free again in 3 s)
+
+== For programs ==
+/dev/video0 speaks a part of V4L2: `#include <linux/videodev2.h>`, open,
+VIDIOC_QUERYCAP, ENUM_FMT, ENUM_FRAMESIZES, ENUM_FRAMEINTERVALS, G/S/TRY_FMT,
+G/S_PARM, REQBUFS with V4L2_MEMORY_USERPTR, QBUF, STREAMON, DQBUF, poll,
+STREAMOFF. There is no mmap and no read(). If a program takes no picture for
+3 seconds the camera is switched off, and on again at the next DQBUF.
+MJPEG pictures often come without a Huffman table: put the standard one in
+before decoding (see userland/gfx/camera.c).
+
+== Not yet ==
+Recording video, the camera in the [[browser]], brightness and focus
+settings, H.264 pictures, more than one camera at a time.

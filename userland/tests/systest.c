@@ -14,6 +14,7 @@
  * ধাপ ১৬খ-২: থ্রেড — pthread_create/join, mutex, cond, errno প্রতি থ্রেডে, TSD, once,
  * semaphore, barrier, detached, FPU, exit/pthread_exit/execve-এর সাথে থ্রেড। */
 
+#include <linux/videodev2.h>
 #include <sys/joystick.h>                /* ধাপ ৪০খ */
 #include <spawn.h>                       /* ধাপ ৪০গ */
 #include <sys/sysinfo.h>
@@ -5655,6 +5656,32 @@ static int tlb_protect(void)
     return tlb_faulted && *w == seen;
 }
 
+/* ধাপ ৪২ছ: USB ক্যামেরা — যন্ত্র ছাড়া /dev/video0 নেই; থাকলে V4L2 ঠিক উত্তর দেয় আর ভুল মানে টলে না */
+static void test_camera(void)
+{
+    struct v4l2_capability c;
+    struct v4l2_format f;
+    struct v4l2_buffer b;
+    int fd;
+    check(access("/bin/camera", X_OK) == 0 && access("/usr/share/apps/camera.app", R_OK) == 0 && access("/usr/share/help/camera.txt", R_OK) == 0 &&
+          access("/usr/include/linux/videodev2.h", R_OK) == 0, "camera: program, menu entry, help and linux/videodev2.h are installed");
+    fd = open("/dev/video0", O_RDWR);
+    if (fd < 0) { check(errno == ENOENT || errno == ENODEV, "camera: without a camera there is no /dev/video0"); return; }
+    memset(&c, 0, sizeof(c));
+    check(ioctl(fd, VIDIOC_QUERYCAP, &c) == 0 && (c.capabilities & V4L2_CAP_VIDEO_CAPTURE), "camera: QUERYCAP says it captures video");
+    errno = 0;
+    check(ioctl(fd, VIDIOC_QUERYCAP, (void *)0xFFFFFFFF80000000ul) == -1 && errno == EFAULT, "camera: a kernel address is rejected (EFAULT)");
+    memset(&f, 0, sizeof(f));
+    f.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    f.fmt.pix.width = 1; f.fmt.pix.height = 99999; f.fmt.pix.pixelformat = 0x12345678;
+    check(ioctl(fd, VIDIOC_TRY_FMT, &f) == 0 && f.fmt.pix.width > 1 && f.fmt.pix.sizeimage > 0, "camera: TRY_FMT gives the nearest real size");
+    memset(&b, 0, sizeof(b));
+    b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; b.memory = V4L2_MEMORY_USERPTR;
+    errno = 0;
+    check(ioctl(fd, VIDIOC_DQBUF, &b) == -1 && errno == EINVAL, "camera: DQBUF before STREAMON gives EINVAL");
+    close(fd);
+}
+
 static void test_phase40r_memory(void)
 {
     static unsigned char a[400], b[400];
@@ -5697,6 +5724,7 @@ static void test_phase40r_memory(void)
 static void test_phase36a(void);
 static void test_journal(void);                         /* ধাপ ৪১ধ */
 static void test_growfs(void);                          /* ধাপ ৪১ফ */
+static void test_fat_open_gone(void);                   /* ধাপ ৪২জ */
 /* ধাপ ৪১ল: CD/DVD — ভুল ডিস্কে Eject নয়; ভেতরে ডিস্ক থাকলে তালিকা, পড়া আর লেখা-নিষেধ */
 static void test_disc(void)
 {
@@ -6506,6 +6534,7 @@ int main(int argc, char **argv)
     test_phase17b();
     test_phase37q();                                 /* ধাপ ৩৭থ: IPv6 */
     test_phase37u();                                 /* ধাপ ৩৭প: অগ্রাধিকার */
+    test_camera();                               /* ধাপ ৪২ছ */
     test_phase17c();
     test_phase25b();
     test_phase27a();
@@ -6516,6 +6545,7 @@ int main(int argc, char **argv)
     test_phase36a();                             /* ধাপ ৩৬ক */
     test_journal();                              /* ধাপ ৪১ধ */
     test_growfs();                               /* ধাপ ৪১ফ */
+    test_fat_open_gone();                        /* ধাপ ৪২জ */
     test_phone();                                /* ধাপ ৪১ভ */
     test_disc();                                 /* ধাপ ৪১ল */
     test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
@@ -7252,6 +7282,77 @@ static void test_growfs(void)
             errno = 0;
             check(rozos_diskctl(ROZOS_DISK_GROW, !strncmp(dev, "/dev/", 5) ? dev + 5 : dev, NULL, 0) == -1 && errno == ENXIO, "growfs: a disk that is not ext2 is refused");
             break;
+        }
+}
+
+/* ধাপ ৪২জ: FAT-এ (/boot) খোলা ফাইল মুছলে বা তার নামে অন্য ফাইল বসালে, পুরোনো fd-তে লেখা নতুন ফাইলের এন্ট্রি
+ * বদলাত — নতুন ফাইলের ডেটা হারাত। how: 0 = মোছা, 1 = rename দিয়ে বদলানো */
+/* ডিস্কের নিজের এন্ট্রিতে (name = ৮.৩ নাম) আকার; -1 = পাওয়া যায়নি। stat() কার্নেলের মনে রাখা ঠিক আকারটাই দেয়,
+ * ডিস্কেরটা ভুল হলেও — তাই সরাসরি পার্টিশন থেকে পড়া */
+static long fat_disk_size(const char *dev, const char *name)
+{
+    static unsigned char b[65536];
+    char path[80];
+    long size = -1;
+    ssize_t n, i;
+    int fd;
+    snprintf(path, sizeof(path), "%s%s", !strncmp(dev, "/dev/", 5) ? "" : "/dev/", dev);
+    fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    while (size < 0 && (n = read(fd, b, sizeof(b))) > 0)
+        for (i = 0; i + 32 <= n; i += 32)
+            if (!memcmp(b + i, name, 11) && b[i + 11] == 0x20) {
+                size = (long)(b[i + 28] | b[i + 29] << 8 | b[i + 30] << 16);
+                break;
+            }
+    close(fd);
+    return size;
+}
+static int fat_open_gone(const char *dev, int how)
+{
+    static const char *a = "/boot/fatgone1", *b = "/boot/fatgone2";
+    static char w[5000], r[5001];
+    const char *n = how ? a : b;
+    struct timespec ts[2] = { { 1000000000, 0 }, { 1000000000, 0 } };
+    struct stat st;
+    int fo, fn, i, bad = 0;
+    unlink(a);
+    unlink(b);
+    fo = open(a, O_CREAT | O_RDWR, 0644);
+    if (fo < 0) return -1;
+    memset(w, 'O', sizeof(w));
+    if (write(fo, w, sizeof(w)) != (ssize_t)sizeof(w)) bad |= 1;
+    if (!how && unlink(a) < 0) bad |= 2;
+    memset(w, 'N', sizeof(w));
+    fn = open(b, O_CREAT | O_RDWR, 0644);
+    if (fn < 0 || write(fn, w, sizeof(w)) != (ssize_t)sizeof(w)) bad |= 1;
+    if (fn >= 0) close(fn);
+    if (how && rename(b, a) < 0) bad |= 2;
+    if (write(fo, "x", 1) != 1 || pread(fo, r, 2, 4999) != 2 || r[0] != 'O' || r[1] != 'x') bad |= 4;   /* পুরোনোটা চলে */
+    if (futimens(fo, ts) < 0 || ftruncate(fo, 0) < 0) bad |= 4;
+    close(fo);
+    if (fat_disk_size(dev, how ? "FATGONE1   " : "FATGONE2   ") != 5000) bad |= 16;
+    if (stat(n, &st) < 0 || st.st_size != 5000 || st.st_mtime < 1100000000) bad |= 8;
+    fn = open(n, O_RDONLY);
+    if (fn < 0 || read(fn, r, sizeof(r)) != 5000) bad |= 8;
+    else for (i = 0; i < 5000; i++) if (r[i] != 'N') bad |= 8;
+    if (fn >= 0) close(fn);
+    unlink(a);
+    unlink(b);
+    return bad;
+}
+static void test_fat_open_gone(void)
+{
+    static char m[8192];
+    char dev[64], path[256], fs[32], *p;
+    if (rozos_mounts(m, sizeof(m)) < 0) return;
+    for (p = m; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+        if (sscanf(p, "%63s %255s %31s", dev, path, fs) == 3 && !strcmp(path, "/boot") && !strncmp(fs, "fat", 3)) {
+            int r = fat_open_gone(dev, 0);
+            if (r < 0) return;                       /* /boot শুধু-পড়া */
+            check(r == 0, "fat: writing to a deleted open file leaves the new file alone");
+            check(fat_open_gone(dev, 1) == 0, "fat: writing to a replaced open file leaves the new file alone");
+            return;
         }
 }
 

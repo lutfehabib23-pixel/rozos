@@ -34,7 +34,8 @@ symbol, so a pack does not need every name.
   phase 40f (every built-in menu entry has one now): clock  font-file
   calculator  demo  run  download  net-tool  images  package  kernel
   monitor  c-file  game-new  paint  power  reboot  terminal  spinner
-  selftest  system-info  (and this-pc  rozinstall  rozai  rozprint  rozrec)
+  selftest  system-info  (and this-pc  rozinstall  rozai  rozprint  rozrec
+  camera)
 
 == Drawn by rozOS itself (phase 40f) ==
 `toolchain/mk-icons.py` draws the missing pictures - Classic (colour
