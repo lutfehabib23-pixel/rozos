@@ -16,7 +16,7 @@
 #   ./toolchain/get-fonts.sh   ধাপ ২৩ক: Inter, JetBrains Mono, Noto, বাংলা ফন্ট ইত্যাদি
 #   ./toolchain/get-sbase.sh   ধাপ ১৯ছ: sbase সোর্স — grep, sed, sort, head, tail, find, xargs ...
 #   make userland   ইউজার প্রোগ্রাম (ধাপ ৬-৭): build/userland/bin/* (init, rozsh, edit, ls ...)
-#   make disk JOURNAL=1  নতুন ডিস্কের root-এ ext3-এর journal-ও (ধাপ ৪১ধ; চলতি ডিস্কে: rozOS-এ `journal add`)
+#   make disk JOURNAL=0  নতুন ডিস্কের root-এ journal ছাড়া, সাধারণ ext2 (ধাপ ৪১র: journal ডিফল্ট; চলতি ডিস্কে: rozOS-এ `journal add`)
 #   make disk-update ডিস্কের /bin, /usr/lib, /usr/include-এ শুধু নতুন বিল্ড বসায় (বাকি ডেটা অক্ষত)
 #   make self-iso    ধাপ ১১: rozOS-এর ভেতরে বানানো kernel (ডিস্ক থেকে) দিয়ে rozos-self.iso
 #   make run-self    সেই ISO দিয়ে boot (serial টার্মিনালে)

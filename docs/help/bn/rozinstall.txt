@@ -38,15 +38,15 @@ MiB খালি থাকলে একটা Upgrade "BIOS boot" partition য�
 == কী কোথায় যায় (What goes where, নতুন করে বসানো) ==
   sdX1 "rozOS boot"  FAT32  256 MiB   Limine (EFI/BOOT/BOOTX64.EFI), factory
                      কার্নেল, উদ্ধারের সিস্টেম, মেনু -> /boot
-  sdX2 "rozOS root"  ext2   100 GiB   rozOS নিজে -> /
+  sdX2 "rozOS root"  ext3   100 GiB   rozOS নিজে -> /
   sdX3 "rozOS data"  exFAT  বাকিটা   আপনার ফাইল; Windows-ও এটা পড়ে আর
                      লেখে (rozOS-এ /mnt-এর নিচে, [[disks]] দেখুন)
   sdX4 "BIOS boot"   -      1007 KiB  Limine-এর BIOS কোড, sector 34-2047
                      (data অংশ না থাকলে sdX3; file system নেই)
 ছোট ডিস্ক (~101 GiB-এর কম) data অংশ পায় না: root বাকিটা নেয়।
 `rozinstall --root-mib 20000` root ছোট করে (যেমন 20 GB)।
-`rozinstall --journal` দিলে root-এ [[journal]]-ও থাকে।
-গ্রাফিক্যাল installer-এ Journal-এর টিক আছে; root 256 GiB বা বড় হলে সেটা নিজে থেকেই দেওয়া থাকে।
+root-এ [[journal]] থাকে (ext3); `rozinstall --no-journal` দিলে সাধারণ ext2।
+গ্রাফিক্যাল installer-এ Journal-এর টিক নিজে থেকেই দেওয়া; সাধারণ ext2 চাইলে তুলে দিন।
 root তার partition-এর পুরোটা ব্যবহার করে। ধাপ ৪১-এর আগে partition যত বড়ই হোক, নতুন root প্রায় ৬২ GiB-এর বেশি
 হতো না, আর Upgrade সেটা বদলায় না (`df`, `kmon`-এ, মাপ দেখায়)। ফাইল রেখে, rozOS চলতে চলতেই,
 `growfs /dev/sdX2` সেটা বড় করে: [[growfs]]। Linux-এর live USB-তে `e2fsck -f /dev/sdX2`, তারপর `resize2fs /dev/sdX2`
@@ -138,4 +138,4 @@ rozupdate)।
 আসল PC-তে দাগ নড়ত না: জানালা installer-এর পরের লাইনের অপেক্ষা করত আর আঁকতে পারত না। ঠিক হয়েছে -
 এখন কপি চলার সময়
 আঁকে।
-#en-sha 1e5e96ae3568a85cc5ea242a3100198a887c617c8d66d72b8f11c7b3b8a10cbb
+#en-sha e74efc6ef66494c6466c0ef74cd68ada9a78c6098a92acd62952e48856f04c10

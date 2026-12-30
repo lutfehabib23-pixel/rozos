@@ -3,7 +3,8 @@
  *   rozinstall               প্রশ্ন করে করে (ডিস্ক বাছাই → নতুন ইনস্টল বা Upgrade → নিশ্চিত)
  *   rozinstall -l            ডিস্কের তালিকা
  *   rozinstall --root-mib N  root ভাগের মাপ MiB-এ (ডিফল্ট ১০০ GiB; ছোট ডিস্কে পরীক্ষার জন্য)
- *   rozinstall --journal     নতুন ইনস্টলে root ভাগে ext3-এর journal-ও (ধাপ ৪১ধ; পরে: `journal add`)
+ *   rozinstall --no-journal  নতুন ইনস্টলে root ভাগে journal ছাড়া, সাধারণ ext2 (ধাপ ৪১র: journal এখন ডিফল্ট; পরে:
+ *                            `journal add/remove`)। --journal (৪১ধ) আগের মতো চলে
  *   ধাপ ৩০খ — প্রশ্ন ছাড়া (জানালার installer `rozinstall-gui` এভাবে চালায়):
  *   rozinstall --disk sdb --fresh --confirm sdb [--root-mib N] [--machine]
  *   rozinstall --disk sdb --upgrade --confirm upgrade [--machine]
@@ -14,7 +15,7 @@
  *
  * নতুন ইনস্টল (ডিস্কের সব মুছে):
  *   GPT — ১ "rozOS boot" EFI System, FAT32, ২৫৬ MiB  (Limine UEFI, kernel, rescue initrd, মেনু)
- *         ২ "rozOS root" Linux data, ext2, ১০০ GiB    (rozOS নিজে)
+ *         ২ "rozOS root" Linux data, ext2 + journal (ext3), ১০০ GiB (rozOS নিজে)
  *         ৩ "rozOS data" Microsoft basic data, exFAT, বাকিটা (Windows-ও পড়ে-লেখে; ১ GiB-এর কম হলে নেই)
  *         শেষ "BIOS boot" sector 34–2047 (ধাপ ৩৬ছ; Limine-এর BIOS stage 2, ফাইলসিস্টেম নয়)
  *   GPT-র disk GUID নতুন (র‍্যান্ডম) — এটাই "disk id": কার্নেল যে ডিস্ক থেকে বুট হলো তারই
@@ -82,7 +83,8 @@ static struct rozos_diskinfo dk[MAXD];
 static int ndk;
 static unsigned long long root_bytes = ROOT_DEFAULT;
 static unsigned char *iobuf;                       /* BUFSZ, ফাঁকা লেখা আর কপির জন্য */
-static unsigned long want_journal;                 /* ধাপ ৪১ধ: --journal → ROZOS_MKEXT2_JOURNAL */
+static unsigned long want_journal = ROZOS_MKEXT2_JOURNAL;   /* ধাপ ৪১ধ; ৪১র: ডিফল্ট, --no-journal দিলে 0 */
+static int journal_asked;                          /* ধাপ ৪১র: --journal লেখা হয়েছে */
 static int machine;                                /* ধাপ ৩০খ: --machine */
 
 /* ---------- ছোট সাহায্য ---------- */
@@ -783,6 +785,15 @@ static int iso_fd = -1;
 static unsigned long long iso_tar_off, iso_tar_size, iso_elf_off, iso_elf_size;
 static char iso_version[48];
 
+/* ধাপ ৪১র: ISO-র rozOS 0.41.15-এর আগের (বা অজানা) হলে তার কার্নেল journal লেখে না, 0.41.13-এর আগেরটা বিদ্যুৎ যাওয়া
+ * journal-সহ ডিস্ক mount-ই করতে পারে না — তাই তখন ডিফল্ট journal নয় */
+static int iso_no_journal(const char *v)
+{
+    int a, b, c;
+    if (sscanf(v, "%d.%d.%d", &a, &b, &c) != 3) return 1;
+    return a * 1000000 + b * 1000 + c < 41015;
+}
+
 static unsigned long le32(const unsigned char *p)
 {
     return (unsigned long)p[0] | (unsigned long)p[1] << 8 | (unsigned long)p[2] << 16 | (unsigned long)p[3] << 24;
@@ -1463,6 +1474,10 @@ int main(int argc, char **argv)
             opt_confirm = argv[++i];
         } else if (!strcmp(argv[i], "--journal")) {        /* ধাপ ৪১ধ */
             want_journal = ROZOS_MKEXT2_JOURNAL;
+            journal_asked = 1;
+        } else if (!strcmp(argv[i], "--no-journal")) {     /* ধাপ ৪১র */
+            want_journal = 0;
+            journal_asked = 0;
         } else if (!strcmp(argv[i], "--fresh")) {
             opt_mode = 1;
         } else if (!strcmp(argv[i], "--upgrade")) {
@@ -1477,8 +1492,8 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--self")) {
             opt_self = 1;
         } else {
-            fprintf(stderr, "usage: rozinstall [-l] [--root-mib N] [--journal]\n"
-                            "       rozinstall --disk NAME --fresh --confirm NAME [--root-mib N] [--journal] [--machine]\n"
+            fprintf(stderr, "usage: rozinstall [-l] [--root-mib N] [--no-journal]\n"
+                            "       rozinstall --disk NAME --fresh --confirm NAME [--root-mib N] [--no-journal] [--machine]\n"
                             "       rozinstall --disk NAME --upgrade --confirm upgrade [--machine]\n"
                             "       rozinstall --iso FILE --self --confirm upgrade [--machine]   (update this rozOS)\n"
                             "       rozinstall --iso FILE --disk NAME ...   (the system from an ISO file)\n"
@@ -1493,6 +1508,7 @@ int main(int argc, char **argv)
         iso_open(opt_iso);
         if (opt_isoinfo) { printf("@iso %s %llu\n", iso_version, iso_tar_size / MIB); return 0; }
         if (opt_self) { self_update(opt_confirm); return 0; }
+        if (!journal_asked && iso_no_journal(iso_version)) want_journal = 0;   /* ধাপ ৪১র */
     } else if (opt_self || opt_isoinfo) {
         die("--self and --iso-info need --iso FILE%s", "");
     }
@@ -1585,7 +1601,7 @@ int main(int argc, char **argv)
         size_str(data_s * SECTOR, b3, sizeof(b3));
         printf("\nPlan for /dev/%s (%s, %s):\n", d->name, d->model[0] ? d->model : "disk", sz);
         printf("  %s1  rozOS boot  FAT32  %s   (Limine UEFI, kernel)\n", d->name, b1);
-        printf("  %s2  rozOS root  ext2   %s   (rozOS)\n", d->name, b2);
+        printf("  %s2  rozOS root  %s   %s   (rozOS%s)\n", d->name, want_journal ? "ext3" : "ext2", b2, want_journal ? ", with a journal" : "");
         if (data_s) printf("  %s3  rozOS data  exFAT  %s   (your files - Windows can use it too)\n", d->name, b3);
         printf("  %s%d  BIOS boot   -      1007 KiB (starts older BIOS computers)\n", d->name, np);
         printf("  disk id %s\n", gs);

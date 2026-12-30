@@ -14,7 +14,8 @@ set -euo pipefail
 
 OUT=$1 SIZE=$2 ESP=$3 STAGE=$4 ESPDIR=$5 OLD=${6:-}
 LIMINE=${LIMINE:-limine/limine}
-JOURNAL=${JOURNAL:-}   # ধাপ ৪১ধ: 1 = root-এ ext3-এর journal-ও (make disk JOURNAL=1)
+# ধাপ ৪১ধ: root-এ ext3-এর journal; ধাপ ৪১র: নতুন ডিস্কে ডিফল্ট (make disk JOURNAL=0 = ছাড়া)। পুরোনো root আনলে (OLD) শুধু চাইলে
+JOURNAL=${JOURNAL:-$([ -n "$OLD" ] && echo 0 || echo 1)}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 

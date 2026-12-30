@@ -22,12 +22,15 @@ factory কার্নেল নতুন হয়।
 যোগ করার মাঝে বিদ্যুৎ গেলে ডিস্ক ext2-ই থাকে: পরের চালুর যাচাই জায়গাটা ফেরত নেয়।
 
 == নতুন ডিস্ক (New disks) ==
-  `rozinstall --journal`       নতুন ইনস্টল, / -এ journal-সহ
-  `make disk JOURNAL=1`        PC-তে: journal-সহ নতুন rozos-disk.img
-এগুলো ছাড়া নতুন ডিস্ক আগের মতোই ext2।
+নতুন ইনস্টল, নতুন rozos-disk.img আর নতুন ISO পেন ড্রাইভের স্থায়ী জায়গায় journal নিজে থেকেই থাকে। পুরোনো ডিস্ক
+যেমন ছিল তেমনই। journal ছাড়া চাইলে:
+  `rozinstall --no-journal`    নতুন ইনস্টল, / -এ সাধারণ ext2
+  `make disk JOURNAL=0`        PC-তে: journal ছাড়া নতুন rozos-disk.img
+0.41.15-এর আগের rozOS-এর ISO থেকে ইনস্টলে journal থাকে না, কারণ ওই rozOS সেটা লেখে না (তবু চাইলে
+`rozinstall --journal`)।
 
 == সমস্যা হলে (If something goes wrong) ==
 বুট অপশন `nojournal` ([[boot-menu]]-র এন্ট্রি বদলে): অসমাপ্ত কাজ তখনো শেষ হয়, কিন্তু journal-এ নতুন কিছু লেখা হয় না;
 ডিস্ক ext2-র মতো চলে। "the disk has errors or was not checked" এলে restart করুন, যাতে ডিস্ক যাচাই হয়, তারপর
 আবার চেষ্টা করুন।
-#en-sha d62878217f14aca71ec308698bf9657f3e4401e9e48cf3bb14929a0b3a1c4362
+#en-sha f8daf5443e215ce505915c9332dc5b814ef81fd3f64c5d866e2a9a6506389307

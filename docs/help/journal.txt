@@ -28,9 +28,12 @@ If the power fails while a journal is being added, the disk is still
 ext2: the check at the next start gives the space back.
 
 == New disks ==
-  `rozinstall --journal`       new installation with a journal on /
-  `make disk JOURNAL=1`        on the PC: a new rozos-disk.img with one
-Without these a new disk is ext2, as before.
+A new installation, a new rozos-disk.img and the storage of a new ISO pen
+drive get a journal by themselves. Older disks stay as they are. Without:
+  `rozinstall --no-journal`    new installation with plain ext2 on /
+  `make disk JOURNAL=0`        on the PC: a new rozos-disk.img without one
+An installation from the ISO of a rozOS older than 0.41.15 gets none, as
+that rozOS does not write it (`rozinstall --journal` makes one anyway).
 
 == If something goes wrong ==
 Boot option `nojournal` (edit the [[boot-menu]] entry): unfinished work

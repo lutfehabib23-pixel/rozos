@@ -70,10 +70,19 @@ static const char *iso_lines[MAXISO];
 static int niso, iso_sel = -1, iso_top;
 static int mode_fresh = 1;            /* 1 নতুন, 0 Upgrade */
 static int root_gib = 100, root_max = 100;
-/* ধাপ ৪১প: নতুন ইনস্টলে root-এ ext3-এর journal (rozinstall --journal)। root JOURNAL_AUTO_GIB বা বড় হলে নিজে থেকে টিক —
- * বড় ডিস্কে বিদ্যুৎ গেলে পুরো যাচাই বেশি সময় আর RAM নেয়। ইউজার একবার নিজে বদলালে আর নিজে থেকে নয়। */
-#define JOURNAL_AUTO_GIB 256
-static int want_journal, journal_touched;
+/* ধাপ ৪১প: নতুন ইনস্টলে root-এ ext3-এর journal। ধাপ ৪১র: সব মাপের root-এ নিজে থেকে টিক (আগে শুধু 256 GiB বা বড় হলে);
+ * পুরোনো ISO বাছলে টিক ছাড়া। ইউজার একবার নিজে বদলালে তার বাছাই থাকে। */
+static int want_journal = 1, journal_touched;
+
+/* ধাপ ৪১র: ISO-র rozOS 0.41.15-এর আগের (বা অজানা) হলে তার কার্নেল journal লেখে না, 0.41.13-এর আগেরটা বিদ্যুৎ যাওয়া
+ * journal-সহ ডিস্ক mount-ই করতে পারে না — তাই তখন ডিফল্ট journal নয় */
+static int iso_no_journal(const char *v)
+{
+    int a, b, c;
+    if (sscanf(v, "%d.%d.%d", &a, &b, &c) != 3) return 1;
+    return a * 1000000 + b * 1000 + c < 41015;
+}
+
 static char confirm[32];
 static char status[160] = "";
 
@@ -316,7 +325,7 @@ static void start_install(void)
     argv[a++] = mode_fresh ? "--fresh" : "--upgrade";
     argv[a++] = "--confirm"; argv[a++] = confirm;
     if (mode_fresh) { argv[a++] = "--root-mib"; argv[a++] = rootmib; }
-    if (mode_fresh && want_journal) argv[a++] = "--journal";   /* ধাপ ৪১প */
+    if (mode_fresh) argv[a++] = want_journal ? "--journal" : "--no-journal";   /* ধাপ ৪১প, ৪১র */
     }
     argv[a++] = "--machine";
     argv[a] = NULL;
@@ -537,14 +546,14 @@ int main(int argc, char **argv)
                 size_str(datab, s3, sizeof(s3));
                 snprintf(buf, sizeof(buf), "%s1  rozOS boot   FAT32   256 MiB   Limine (UEFI + BIOS), kernel", d->name);
                 ui_label(s, m + 12, y + 56, buf, t->text);
-                if (!journal_touched) want_journal = root_gib >= JOURNAL_AUTO_GIB;   /* ধাপ ৪১প */
+                if (!journal_touched) want_journal = !(iso_path[0] && iso_no_journal(iso_ver));   /* ধাপ ৪১র */
                 snprintf(buf, sizeof(buf), "%s2  rozOS root   %s    %s   rozOS itself", d->name, want_journal ? "ext3 (journal)" : "ext2", s2);
                 ui_label(s, m + 12, y + 78, buf, t->text);
                 if (datab) snprintf(buf, sizeof(buf), "%s3  rozOS data   exFAT   %s   your files - Windows can use it too", d->name, s3);
                 else snprintf(buf, sizeof(buf), "(no data partition - the disk is small)");
                 ui_label(s, m + 12, y + 100, buf, datab ? t->text : t->text_dim);
                 ui_label(s, m + 12, y + 124, "100 GiB is a good size for rozOS; the rest is for your files.", t->text_dim);
-                if (ui_do_check(u, m + 12, y + 148, "Journal: after a power cut the disk is ready in moments (good for big disks)", &want_journal))
+                if (ui_do_check(u, m + 12, y + 148, "Journal: after a power cut the disk is ready in moments (recommended)", &want_journal))
                     journal_touched = 1;                 /* ধাপ ৪১প: নিজের বাছাই থাকে */
             }
             {   /* ধাপ ৩৬ড: সিস্টেম কোথা থেকে — এই rozOS (বা পেন ড্রাইভ) নাকি একটা ISO ফাইল */

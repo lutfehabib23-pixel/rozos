@@ -7,7 +7,8 @@ programs in /home.
 
 How it works:
   - The ISO takes the first part of the drive (about 80 MB). From 1 GiB
-    to the end rozOS keeps an ext2 file system named "rozOS-persist".
+    to the end rozOS keeps an ext2 file system named "rozOS-persist"
+    (new ones with a journal, so pulling the drive out does less harm).
     No partition is added, so Windows still sees the drive as before.
   - First boot from the drive: the screen says "creating persistent
     storage ... please wait" and shows two progress bars (phase 24c):
