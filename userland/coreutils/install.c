@@ -1,7 +1,7 @@
 /* rozOS — install: নিজের প্রোগ্রাম বসানো, PATH আর মেনুতে আনা (ধাপ ১২)
  *
  *   install [-h] [-t "Title"] [-c Category] [-a "about"] [-w] [-n] PROGRAM
- *       PROGRAM → /usr/local/bin/<নাম> (-h হলে ~/bin = /home/bin), আর মেনুর জন্য
+ *       PROGRAM → /usr/local/bin/<নাম> (-h হলে ~/bin), আর মেনুর জন্য
  *       /usr/share/apps/<নাম>.app (-n হলে মেনুতে নয়)। -w: শেষ হলে মেনু অপেক্ষা করবে
  *       (কমান্ড-লাইনের প্রোগ্রামের output পড়ার জন্য)।
  *   install -u NAME          সরানো (প্রোগ্রাম আর মেনুর এন্ট্রি)
@@ -15,9 +15,10 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define SYS_BIN  "/usr/local/bin"
-#define HOME_BIN "/home/bin"
+#define HOME_BIN roz_home("bin")                 /* ধাপ ৪২ত */
 #define APPS     "/usr/share/apps"
 
 static int copy_file(const char *src, const char *dst)
@@ -83,7 +84,7 @@ static int cmd_remove(const char *name)
     if (!name_ok(name)) { fprintf(stderr, "install: bad name '%s'\n", name); return 2; }
     snprintf(path, sizeof(path), SYS_BIN "/%s", name);
     if (unlink(path) == 0) { printf("removed %s\n", path); removed++; }
-    snprintf(path, sizeof(path), HOME_BIN "/%s", name);
+    snprintf(path, sizeof(path), "%s/%s", HOME_BIN, name);
     if (unlink(path) == 0) { printf("removed %s\n", path); removed++; }
     snprintf(path, sizeof(path), APPS "/%s.app", name);
     if (unlink(path) == 0) { printf("removed the menu entry %s\n", path); removed++; }
@@ -96,7 +97,7 @@ static void usage(void)
     fprintf(stderr, "usage: install [-h] [-t \"Title\"] [-c Category] [-a \"about\"] [-w] [-n] PROGRAM\n"
                     "       install -u NAME      remove\n"
                     "       install -l           list\n"
-                    "  -h  into ~/bin (/home/bin) instead of /usr/local/bin\n"
+                    "  -h  into your own ~/bin instead of /usr/local/bin\n"
                     "  -t  menu title (default: the name)   -c  menu category (default: My programs)\n"
                     "  -a  one line about it   -w  the menu waits for a key when it ends   -n  no menu entry\n"
                     "see: help install\n");
@@ -148,6 +149,10 @@ int main(int argc, char **argv)
         mkdir(APPS, 0755);
         snprintf(app, sizeof(app), APPS "/%s.app", name);
         f = fopen(app, "w");
+        if (!f && home && geteuid() != 0 && (errno == EACCES || errno == EPERM)) {   /* ধাপ ৪২ত: মেনু সবার, প্রোগ্রামটা নিজের */
+            printf("not added to the Start menu: that menu is for everybody, only an administrator can change it\n");
+            return 0;
+        }
         if (!f) {
             fprintf(stderr, "install: %s: %s\n", app, strerror(errno));
             return 1;

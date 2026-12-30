@@ -8,7 +8,7 @@
  * কোথা থেকে: /etc/rozupdate.conf-এর url= (না থাকলে GitHub release "os-update" — tools/publish-update.sh তোলে)।
  * latest.txt: version=, build=, sha256=, size=, url= (ISO), notes=। build = কার্নেলের বিল্ড নম্বর (uname -v-এর
  * "#25 ...") — এর চেয়ে বড় হলে তবেই নতুন (নিজে বানানো বা পুরনো ISO-তে "নামানো" নয়)।
- * নামানো পেছনে /home/.cache/rozupdate/-এ (থেমে গেলে যেখানে থেমেছিল সেখান থেকে — HTTP Range), শেষে sha256 মেলানো।
+ * নামানো পেছনে ~/.cache/rozupdate/-এ (থেমে গেলে যেখানে থেমেছিল সেখান থেকে — HTTP Range), শেষে sha256 মেলানো।
  * তারপর জিজ্ঞাসা "New update found for rozOS, install?" — Yes = rozinstall-gui --update ISO (ধাপ ৩৬ড-এর নিজেকে
  * আপডেট: নতুন সিস্টেম পাশে কপি, চালুর সময় বসে; /home আর সেটিং থাকে) → শেষে "Restart your PC"; রিস্টার্ট না করলে
  * পরের বার চালুর সময় বসে। Later = এই চালুতে আর জিজ্ঞেস নয়।
@@ -40,17 +40,18 @@
 #include <rozhttp.h>
 #include <rozsign.h>                        /* ধাপ ৩৯খ: latest.txt-এর Ed25519 স্বাক্ষর */
 #include <rozos.h>                          /* ধাপ ৪১ক: rozos_netinfo (নেট চালু হয়েছে কিনা) */
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define CONF       "/etc/rozupdate.conf"
 #define DEF_URL    "https://github.com/lutfehabib23-pixel/rozos-packages/releases/download/os-update/latest.txt"
-#define CACHE_DIR  "/home/.cache/rozupdate"
-#define ISO_FILE   CACHE_DIR "/rozos-update.iso"
-#define PART_FILE  CACHE_DIR "/rozos-update.iso.part"
+#define CACHE_DIR  ".cache/rozupdate"               /* ধাপ ৪২ত: নিজের home-এ */
+#define ISO_FILE   roz_home(CACHE_DIR "/rozos-update.iso")
+#define PART_FILE  roz_home(CACHE_DIR "/rozos-update.iso.part")
 #define STATUS_FILE "/tmp/.rozupdate-status"    /* ধাপ ৪১ক: rozwm-এর উপরের বার পড়ে */
 #define LOCK_FILE  "/tmp/rozupdate.lock"           /* পেছনের একটাই --daemon */
 #define WORK_LOCK  "/tmp/rozupdate-work.lock"      /* খোঁজা/নামানো চলছে (--daemon বা --now) */
 #define ASKED_FILE "/tmp/rozupdate-asked"          /* এই চালুতে Later বলা বিল্ড (রিস্টার্টে মোছে) */
-#define TOLD_FILE  CACHE_DIR "/told"                /* live পেন ড্রাইভে একবার জানানো বিল্ড */
+#define TOLD_FILE  roz_home(CACHE_DIR "/told")                /* live পেন ড্রাইভে একবার জানানো বিল্ড */
 #define PREV_INFO  "/.rozprevious/.ROZPREVIOUS"     /* ধাপ ৩৯ছ: আগের সংস্করণ রাখা আছে (init রাখে) */
 #define PREV_NOW   "/.rozprevious/.ROLLBACK-NOW"    /* ৩৯ছ: পরের চালুতে init ফেরাবে */
 #define FAILED_FILE "/var/lib/rozupdate/failed-build"   /* ৩৯ছ: চালু হয়নি বলে ফেরা হয়েছিল — আর দেখানো নয় */
@@ -235,8 +236,7 @@ static int download(const struct latest *L, char *err, size_t en)
     char sha[65], hdr[64];
     long long have;
     int tries;
-    mkdir("/home/.cache", 0755);
-    mkdir(CACHE_DIR, 0755);
+    roz_home_dir(CACHE_DIR);
     setpriority(PRIO_PROCESS, 0, 10);            /* ধাপ ৪০য: পেছনের কাজ — ডেস্কটপ আর চলা প্রোগ্রাম আগে CPU পায় */
     if (fsize(ISO_FILE) == L->size) status_set("verifying", 0);   /* ধাপ ৪১ক */
     if (fsize(ISO_FILE) == L->size && file_sha(ISO_FILE, sha) == 0 && !strcmp(sha, L->sha)) return 0;   /* আগেই আছে */
@@ -351,8 +351,7 @@ static int check_once(int interactive)
     if (!installed()) {                              /* live পেন ড্রাইভ — নিজেকে বদলাতে পারে না */
         status_set("available", 0);              /* ধাপ ৪১ক */
         if (interactive || read_num(TOLD_FILE) != L.build) {
-            mkdir("/home/.cache", 0755);
-            mkdir(CACHE_DIR, 0755);
+            roz_home_dir(CACHE_DIR);
             write_num(TOLD_FILE, L.build);
             snprintf(msg, sizeof(msg), "rozOS %s is available (this one: %s).\n\nThis rozOS runs from a pen drive written from the ISO,\n"
                      "so it cannot update itself - write the new ISO to the pen drive\n(your files stay in the persistent part):\n\n%.200s",

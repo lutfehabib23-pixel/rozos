@@ -32,6 +32,7 @@
 #include <rozos.h>
 #include <rozui.h>
 #include <rozgfx.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define WIN_W 720
 #define WIN_H 520
@@ -235,8 +236,8 @@ static void iso_scan(void)
     iso_sel = -1;
     iso_top = 0;
     if (data_dir[0]) iso_scan_dir(data_dir, 1);
-    iso_scan_dir("/home", 0);
-    iso_scan_dir("/home/Downloads", 0);
+    iso_scan_dir(roz_home(""), 0);
+    iso_scan_dir(roz_home("Downloads"), 0);
     iso_scan_dir("/mnt/usb", 1);
     for (i = 0; i < niso; i++)                         /* নতুনটা ওপরে */
         for (j = i + 1; j < niso; j++)
@@ -612,7 +613,7 @@ int main(int argc, char **argv)
             if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = iso_return; ui_redraw(u); }
             if (ui_do_button(u, m + 120, by, 110, 30, "Browse...")) {
                 char pth[512];
-                snprintf(pth, sizeof(pth), "%s/", data_dir[0] ? data_dir : "/home");
+                snprintf(pth, sizeof(pth), "%s/", data_dir[0] ? data_dir : roz_home(""));
                 if (ui_filedlg("Choose the rozOS ISO file", pth, sizeof(pth), 0) && pth[0]) {
                     char err[200];
                     if (iso_check(pth, err, sizeof(err)) == 0) {

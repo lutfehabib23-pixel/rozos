@@ -37,7 +37,7 @@ Bluetooth-এ "Visible to phones") আর ফোনে "rozOS" বাছুন -
   ফোনে:        `bt send PHONE FILE`   (বা Settings-এ "Send file")
                 ফোন জিজ্ঞেস করে "accept?" - সেখানে হ্যাঁ বলুন।
   ফোন থেকে:    Share > Bluetooth > rozOS। ফাইলটা নামে
-                /home/Downloads/Bluetooth-এ (একই নাম; আগে থেকে থাকলে
+                ~/Downloads/Bluetooth-এ (একই নাম; আগে থেকে থাকলে
                 "name (2)") আর প্যানেল কয়েক মিনিট "BT: name" দেখায় -
                 ফোল্ডার খুলতে ক্লিক করুন।
 শুধু জোড়া লাগানো ফোন rozOS-এ ফাইল পাঠাতে পারে। পাঠানো RFCOMM দিয়ে OBEX Object Push ব্যবহার করে - প্রায়
@@ -164,4 +164,4 @@ dy (int16 LE),
 চাকা; 'T' = key repeat-এর tick, 'R' = সব ছাড়া। rozbtd চললে বদলে তার সাথে কথা বলুন (Unix
 socket
 /tmp/.rozbtd, প্রতি লাইনে একটা কমান্ড; userland/net/btproto.h দেখুন)। [[usb]] দেখুন।
-#en-sha 397cfb308bdbb9809c31aa4d9fae28ba647b68db59b93de3edc3264f07f5fa3d
+#en-sha adb1caa5a15c481a4e37df3856744eea53cd134e6f61064df639e1d5d9f03381

@@ -77,7 +77,7 @@ USB ডিস্ক), Network (পরে)।
 ৯৬ পিক্সেল, Medium ৬৪, Small ১৬।
 ডেস্কটপ shortcut: একটা ফাইল বা ফোল্ডারে ডান-ক্লিক > Send to Desktop (shortcut) -
 ডেস্কটপ সেটা একটা ছোট তীরসহ দেখায়, double-click আসল ফাইল বা ফোল্ডার খোলে
-("target:"-সহ /home/Desktop/NAME.app); Remove from desktop শুধু shortcut মোছে।
+("target:"-সহ ~/Desktop/NAME.app); Remove from desktop শুধু shortcut মোছে।
 
 == ধাপ 38i: ট্যাব, Home, Gallery, Details (tabs, Home, Gallery, Details) ==
 ট্যাব: একটা Files জানালায় কয়েকটা জায়গা থাকে। + (ট্যাবের ডানে) = নতুন ট্যাব (Home খোলে);
@@ -206,4 +206,4 @@ Notepad সবসময় চলে। ডেস্কটপের আইকন
 - মাউস দিয়ে একটা বাক্স টেনে বাছা: একটা ফাঁকা জায়গায় চাপুন - বা তালিকার Date/Size/Type
   কলামে - আর টানুন। Ctrl আগে বাছাই করাগুলো রাখে।
 - Properties নিজের জানালা খোলে ([[properties]]); কয়েকটা বাছাই থাকলে মোট দেখায়।
-#en-sha d243e2a057935317f439f52da4171f68d49bb23922ca6df434f071f091dc7b7d
+#en-sha 43b49c2ba6d418994de9ac333c8f7a1d1f13067081927432d0b3e3e9071e62ea

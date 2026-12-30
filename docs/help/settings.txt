@@ -6,10 +6,11 @@ Pages (the list on the left):
   Wallpaper      click a picture of /usr/share/images to use it at once;
                  Browse... (any picture), None (plain colour); style
                  Stretch or Fill; the rozOS logo before the desktop on/off.
-                 Saved in /etc/rozos.conf - the desktop changes within a second.
+                 Saved in /etc/rozos.conf (or your own file, see "Every
+                 user's own look") - the desktop changes within a second.
   Desktop icons  add a Start-menu program to the desktop, or your own
                  (name + command, own window or terminal); Remove.
-                 They are .app files in /home/Desktop.
+                 They are .app files in ~/Desktop.
   System         rozOS version, date, running time, memory (RAM) used and
                  free, number of processes, the CPU's name and how many
                  cores are in use; "Performance..." opens the next page.
@@ -128,3 +129,12 @@ that may be reached from outside - the bin icon removes one, + adds one
 ("tcp 8080 lan" = only from the local network). The last blocked
 connections are listed at the bottom. Same as the `firewall` command;
 see [[firewall]]. `settings firewall` opens this page.
+
+== Every user's own look (phase 42p) ==
+The wallpaper and its style, the taskbar size, the theme and the fonts
+belong to each user. What root chooses is written in /etc/rozos.conf and
+is what everybody starts with. What another user ([[user]]) chooses is
+written in their own ~/.config/rozos.conf and changes only their desktop.
+Delete that file to get the system's look back. The clock's time zone and
+the start picture stay in /etc/rozos.conf, the same for everybody.
+~ is the user's own folder; for root on this computer it is /home.

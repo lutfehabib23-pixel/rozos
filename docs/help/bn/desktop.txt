@@ -20,7 +20,7 @@ rozOS ডেস্কটপে চালু হয় (QEMU জানালা �
                 তীর / Enter চলে ([[keys]])। modern ধাঁচে Start-এর পাশে একটা Search
                 বাক্স থাকে (ক্লিক করে টাইপ করুন)। ধাপ 36f: Search-এ ক্লিক করলে
                 taskbar-এর ওপরে Windows 11-ধাঁচের খোঁজার প্যানেল খোলে - প্রথমে
-                "Top apps"; টাইপ করতে করতে মেলা প্রোগ্রাম আর /home-এর নিচের
+                "Top apps"; টাইপ করতে করতে মেলা প্রোগ্রাম আর নিজের ফোল্ডারের (~)
                 ফাইল/ফোল্ডার দেখায় (Best match, Apps, Folders, Files), ডান দিক বাছাই
                 করাটা Open বোতামসহ দেখায়। Up/Down বা Tab বাছে, Enter খোলে, Esc (বা
                 বাইরে ক্লিক) বন্ধ করে।
@@ -49,7 +49,7 @@ rozOS ডেস্কটপে চালু হয় (QEMU জানালা �
 আইকন) করা যায়; ধাপ 36f থেকে স্বাভাবিক হলো Medium (৩২ পিক্সেলের আইকন)।
 ফাঁকা ডেস্কটপে ডান-ক্লিক:
   New >                ধাপ 33c: ডানে একটা মেনু খোলে -
-    Folder             /home/Desktop/New folder বানায়
+    Folder             ~/Desktop/New folder বানায়
     Text document      New text file.txt বানিয়ে Notepad-এ খোলে
     C / C++ source     hello-world-সহ New program.c / .cpp, Code-এ খোলে
     Web page (.html)   New page.html, Code-এ খোলে (double-click = NetSurf)
@@ -60,7 +60,7 @@ rozOS ডেস্কটপে চালু হয় (QEMU জানালা �
   Settings...          [[settings]] (মেমোরি, প্রসেস, ডিস্ক, নেটওয়ার্ক ...)
   Show hidden icons    লুকানোগুলোও দেখানো (ঝাপসা) - ধাপ 19g
   Refresh
-/home/Desktop-এর সবকিছু সাতটা স্থির আইকনের পরে আইকন হিসেবে দেখায়: .app ফাইল হলো
+~/Desktop-এর সবকিছু সাতটা স্থির আইকনের পরে আইকন হিসেবে দেখায়: .app ফাইল হলো
 প্রোগ্রামের shortcut (name:, run:, icon:, window: yes), ফোল্ডার খোলে Files-এ, ছবি
 Images-এ, অন্য ফাইল Code-এ।
 নিজের আইকনে ডান-ক্লিক: Open, Remove from desktop (shortcut) বা Show in Files। সাতটা
@@ -120,6 +120,9 @@ Boot মেনুর "rozOS factory (text mode, no desktop)" একবার ড
   splash_ms=0         শুরু থেকে অন্তত এতক্ষণ থাকে (0 = ফুটে ওঠা শেষ হলেই
                       ডেস্কটপ আসে)
 
+root ছাড়া অন্য ইউজারের wallpaper, wallpaper_style আর taskbar_size থাকে তার নিজের
+~/.config/rozos.conf-এ (ধাপ 42p, [[settings]])।
+
 == serial লাইন (The serial line) ==
 ডেস্কটপ চলার সময় কীবোর্ড তার; serial লাইন (`make run-serial`, বা QEMU জানালার
 পাশের টার্মিনাল) নিজের একটা শেল পায়। [[kmon]]-এর জন্য লেখার কনসোল লাগে - টার্মিনাল
@@ -141,4 +144,4 @@ Trash আইকন Files-এ Trash খোলে। ডেস্কটপের �
 তারপর ডান-ক্লিক মেনুর Open, Cut, Copy, Delete (সবার জন্য একটা প্রশ্ন) আর Properties
 সবগুলোর ওপর চলে; Delete, Ctrl+C আর Ctrl+X-ও; একটা টানলে সবগুলো যায়। ডান-ক্লিক >
 Properties দেখায় [[properties]]।
-#en-sha e485cc53d6867b608f31a0a0dc44a10f5adbafa3468405014b5ab8c54eddea9f
+#en-sha ac7dc6ddd69f8efab3134314fd9af8d2416170f7440ca0978aa5bae114664209

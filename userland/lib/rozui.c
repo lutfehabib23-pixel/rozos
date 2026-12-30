@@ -14,6 +14,7 @@
 #include "rozui.h"
 #include "rozbn.h"
 #include <rozos.h>                           /* ধাপ ৩৮ড: rozos_diskctl (ডিস্কের মডেল) */
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 /* ধাপ ১৪খ: ব্যবহারকারীর থিম — Ebony, Obsidian, Black, Dark Charcoal, Onyx, Jet Black,
  * White, Grey (আগের ধাপ ১৪ক-এর রং ছিল ওয়ালপেপার থেকে: #282C35 / #0D031B) */
@@ -116,23 +117,16 @@ const struct ui_theme *ui_theme_by_name(const char *name)
 
 static const struct ui_theme *cur_theme;
 
-/* প্রথমবার: ROZ_THEME, তারপর /etc/rozos.conf-এর theme=; না পেলে Classic (আগের মতো) */
+/* প্রথমবার: ROZ_THEME, তারপর নিজের বা /etc/rozos.conf-এর theme=; না পেলে Classic (আগের মতো) */
 static const struct ui_theme *theme_load(void)
 {
     const char *e = getenv("ROZ_THEME");
     const struct ui_theme *t = ui_theme_by_name(e);
     if (!t) {
-        FILE *f = fopen("/etc/rozos.conf", "r");
-        char line[200];
-        if (f) {
-            while (fgets(line, sizeof line, f)) {
-                char *v, *n;
-                if (strncmp(line, "theme=", 6)) continue;
-                v = line + 6;
-                if ((n = strpbrk(v, "\r\n \t"))) *n = 0;
-                t = ui_theme_by_name(v);
-            }
-            fclose(f);
+        char v[64] = "", *n;                     /* ধাপ ৪২ত: নিজেরটা আগে, না থাকলে সিস্টেমের */
+        if (roz_conf_get("theme", v, sizeof v)) {
+            if ((n = strpbrk(v, " \t"))) *n = 0;
+            t = ui_theme_by_name(v);
         }
     }
     return t ? t : &theme_classic;
@@ -2379,7 +2373,7 @@ int ui_drag_files(ui_ctx *u, const char *const *paths, int n)
     int i;
     (void)u;
     if (n <= 0) return -1;
-    if (!(f = fopen(GFX_DND_FILE, "w"))) return -1;
+    if (!(f = roz_private(GFX_DND_FILE))) return -1;
     for (i = 0; i < n; i++) fprintf(f, "%s\n", paths[i]);
     fclose(f);
     if (n == 1) {
@@ -2425,14 +2419,16 @@ void ui_drop_free(char **list, int n)
 
 int ui_clip_set(const char *text, int len)
 {
-    int fd = open(CLIPFILE, O_WRONLY | O_CREAT | O_TRUNC, 0644), done = 0;
-    if (fd < 0) return -1;
+    FILE *f = roz_private(CLIPFILE);             /* ধাপ ৪২ত: 0600, আগে সবাই পড়তে পারত */
+    int fd, done = 0;
+    if (!f) return -1;
+    fd = fileno(f);
     while (done < len) {
         ssize_t n = write(fd, text + done, (size_t)(len - done));
         if (n <= 0) break;
         done += (int)n;
     }
-    close(fd);
+    fclose(f);
     return done == len ? 0 : -1;
 }
 

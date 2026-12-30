@@ -20,7 +20,7 @@ taskbar tray-এর স্পিকার: ক্লিক = শব্দ বন
 
 == রেকর্ড করা (Recording, ধাপ 33g) ==
   Start > Multimedia > Sound recorder (rozrec): বড় লাল বোতাম রেকর্ড করে,
-  বর্গটা থামিয়ে /home/Recordings/Recording DATE TIME.wav রাখে; দাগগুলো জোর
+  বর্গটা থামিয়ে ~/Recordings/Recording DATE TIME.wav রাখে; দাগগুলো জোর
   দেখায়; শুনতে একটা রেকর্ডিংয়ে double-click (rozmusic, বা play); Rename,
   Delete, Open folder; "Microphone level" = 0-200 %।
   rec voice.wav          Ctrl+C পর্যন্ত রেকর্ড;  rec voice.wav 10  = ১০ সেকেন্ড
@@ -144,4 +144,4 @@ stream DMA দিয়ে একটা ৬৪ KiB ring বাফার বা�
 - rozplay (1.2), ffplay (ffmpeg 7.1.6-3) আর SDL প্রোগ্রাম (sdl3 3.4.8-1) ধাপ 33d থেকে
   শব্দ বাজায় - `rozpkg upgrade`। SDL একটা ছোট বাফার চায় (SNDCTL_DSP_SETFRAGMENT, অন্তত
   ৮৫ ms) যাতে শব্দ দ্রুত খেলার পিছু নেয়; SNDCTL_DSP_RESET পুরো বাফার ফেরত দেয়।
-#en-sha e0476b925ec92e7cdcbaf64e8c1d42a2d03d729819949e4187d459a102d2b160
+#en-sha b2b5501edfa36f374d7d52155c164cdb7a41cbd018c097af94fe0afa3879d17e

@@ -56,6 +56,7 @@
 #include <rozos.h>
 #include <rozlock.h>          /* ধাপ ১৯ছ */
 #include <rozauth.h>          /* ধাপ ৪২ণ */
+#include <rozhome.h>          /* ধাপ ৪২ত */
 #include <dirent.h>
 #include <ctype.h>
 #include "rozhttp.h"
@@ -7134,6 +7135,89 @@ static void test_phase25b(void)
     free(b);
 }
 
+/* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
+#define H42 "/tmp/st42p"
+static void test_phase42p(void)
+{
+    char msg[160], v[200], shot[480];
+    char *rmv[] = { "/bin/rm", "-r", H42, NULL };
+    struct stat st;
+    FILE *f;
+    pid_t c;
+    int ok, wst, n = 0;
+
+    check(!strcmp(roz_conf_file("wallpaper"), ROZ_CONF) && !strcmp(roz_conf_file("utc_offset"), ROZ_CONF) && roz_conf_open(1) == NULL,
+          "own home: root keeps its settings in /etc/rozos.conf");
+    ok = mkdir(H42, 0755) == 0 && mkdir(H42 "/me", 0700) == 0 && chown(H42 "/me", 1000, 1000) == 0;
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 0, NULL);
+        setenv("HOME", H42 "/me", 1);
+        STEP(!strcmp(roz_home(""), H42 "/me") && !strcmp(roz_home("Desktop"), H42 "/me/Desktop"));
+        STEP(!strcmp(roz_home_dir("a/b/c"), H42 "/me/a/b/c") && stat(H42 "/me/a/b/c", &st) == 0 && S_ISDIR(st.st_mode));
+        setenv("HOME", "", 1);
+        STEP(!strcmp(roz_home("x"), "/home/x"));
+        unsetenv("HOME");
+        STEP(!strcmp(roz_home(""), "/home"));
+        setenv("HOME", H42 "/me", 1);
+        {
+            gfx_surface *s = gfx_surface_new(8, 8);
+            STEP(s && gfx_save_screenshot(s, shot, sizeof(shot), NULL, 0) == 0);
+            STEP(!strncmp(shot, H42 "/me/Pictures/Screenshots/", strlen(H42 "/me/Pictures/Screenshots/")) && access(shot, R_OK) == 0);
+        }
+        {
+            char *in[] = { "/bin/install", "-h", "/bin/id", NULL };
+            pid_t k = fork();
+            if (k == 0) { freopen("/dev/null", "w", stdout); execv(in[0], in); _exit(127); }
+            STEP(waitpid(k, &wst, 0) == k && WIFEXITED(wst) && WEXITSTATUS(wst) == 0 && access(H42 "/me/bin/id", X_OK) == 0);
+        }
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "own home: folders, a screenshot and install -h go to the user's own folder") && ok;
+    check(ok, msg);
+
+    if ((c = fork()) == 0) {
+        char sys[200] = "(none)";
+        be_user(1000, 1000, 0, NULL);
+        setenv("HOME", H42 "/me", 1);
+        roz_conf_get("theme", sys, sizeof(sys));
+        strcpy(v, "(none)");
+        STEP(!strcmp(roz_conf_file("utc_offset"), ROZ_CONF) && !strcmp(roz_conf_file("theme"), H42 "/me/.config/rozos.conf"));
+        STEP(roz_conf_get("theme", v, sizeof(v)) >= 0 && !strcmp(v, sys));   /* নিজেরটা নেই: সিস্টেমের */
+        STEP((f = fopen(roz_conf_file("theme"), "w")) != NULL);
+        fputs("theme=st-own\nutc_offset=+01:23\n", f);
+        fclose(f);
+        STEP(roz_conf_get("theme", v, sizeof(v)) == 1 && !strcmp(v, "st-own"));
+        strcpy(v, "");
+        roz_conf_get("utc_offset", v, sizeof(v));                            /* সবার জন্য এক: নিজেরটা মানা হয় না */
+        STEP(strcmp(v, "+01:23"));
+        STEP(!file_has(ROZ_CONF, "st-own", "st-own") && fopen(ROZ_CONF, "a") == NULL);
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "own settings: a user's look goes over the system's, the clock stays common");
+    check(ok, msg);
+
+    {   /* পরীক্ষা চলে ডেস্কটপের পাশে: আসল clipboard ছোঁয়া হয় না, একই ফাংশন অন্য নামে */
+        ok = (f = roz_private(H42 "/clip")) != NULL && fputs("secret", f) >= 0 && fclose(f) == 0 && stat(H42 "/clip", &st) == 0 && (st.st_mode & 07777) == 0600;
+        chmod(H42, 01777);
+        if ((c = fork()) == 0) {
+            be_user(1000, 1000, 0, NULL);
+            STEP(fails(open_as(H42 "/clip", O_RDONLY), EACCES));
+            STEP(roz_private(H42 "/clip") == NULL);
+            STEP((f = fopen(H42 "/trap", "w")) != NULL && fclose(f) == 0 && chmod(H42 "/trap", 0666) == 0);
+            STEP(symlink(H42 "/me/x", H42 "/ln") == 0);
+            _exit(0);
+        }
+        ok = result(c, msg, sizeof(msg), "clipboard: what one user copies, another cannot read") && ok;
+        check(ok, msg);
+        /* অন্যের পাতা ফাঁদ: root-এর লেখা তার ফাইলে যায় না */
+        ok = (f = roz_private(H42 "/trap")) != NULL && fclose(f) == 0 && stat(H42 "/trap", &st) == 0 && st.st_uid == 0 && (st.st_mode & 07777) == 0600;
+        ok = ok && (f = roz_private(H42 "/ln")) != NULL && fclose(f) == 0 && access(H42 "/me/x", F_OK) < 0;
+        check(ok, "clipboard: a file or link left there by another user is not written to");
+    }
+    if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(127); }
+    waitpid(c, &wst, 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--smash-probe")) {   /* ধাপ ৩৯ট: test_phase39k_ssp — ইচ্ছাকৃত overflow */
@@ -7465,6 +7549,7 @@ static void test_phase38s(void)
     test_phase42n();
     test_phase42n_perm();
     test_phase42o();
+    test_phase42p();
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

@@ -37,6 +37,7 @@
 #include <rozui.h>
 #include <rozbn.h>
 #include <wchar.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define PAD       4
 #define MAXCOLS   240
@@ -737,7 +738,7 @@ static void copy_selection(void)
     a = sel_y0 * MAXCOLS + sel_x0;
     b = sel_y1 * MAXCOLS + sel_x1;
     if (a > b) { t = a; a = b; b = t; }
-    f = fopen(CLIPFILE, "w");
+    f = roz_private(CLIPFILE);
     if (!f) return;
     for (p = a; p <= b; p++) {
         int x = p % MAXCOLS, y = p / MAXCOLS;

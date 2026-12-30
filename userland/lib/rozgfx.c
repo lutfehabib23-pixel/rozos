@@ -16,6 +16,7 @@
 #include <rozos.h>
 #include "rozgfx.h"
 #include "rozwm_proto.h"
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 /* ================= পর্দা ================= */
 
@@ -1863,16 +1864,6 @@ void gfx_sleep_ms(int ms)
 #include <time.h>
 #include <sys/stat.h>
 
-static void mkdir_p(const char *path)
-{
-    char t[256];
-    size_t i;
-    snprintf(t, sizeof(t), "%s", path);
-    for (i = 1; t[i]; i++)
-        if (t[i] == '/') { t[i] = 0; mkdir(t, 0755); t[i] = '/'; }
-    mkdir(t, 0755);
-}
-
 /* /etc/rozos.conf-এর utc_offset=+06:00 → সেকেন্ড (ডেস্কটপের ঘড়ির মতো) */
 static long conf_utc_offset(void)
 {
@@ -1952,7 +1943,7 @@ static int copy_file(const char *from, const char *to)
 
 int gfx_save_screenshot(const gfx_surface *s, char *saved, size_t saved_size, char *usb, size_t usb_size)
 {
-    char name[64], path[256], dir[256];
+    char name[64], path[480], dir[256];
     time_t t = time(NULL) + conf_utc_offset();
     struct tm *tm = gmtime(&t);
     if (saved_size) saved[0] = 0;
@@ -1960,8 +1951,7 @@ int gfx_save_screenshot(const gfx_surface *s, char *saved, size_t saved_size, ch
     if (!s || !tm) return -1;
     snprintf(name, sizeof(name), "screenshot-%04d-%02d-%02d-%02d%02d%02d.png", tm->tm_year + 1900, tm->tm_mon + 1,
              tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
-    mkdir_p("/home/Pictures/Screenshots");
-    snprintf(path, sizeof(path), "/home/Pictures/Screenshots/%s", name);
+    snprintf(path, sizeof(path), "%s/%s", roz_home_dir("Pictures/Screenshots"), name);   /* ধাপ ৪২ত */
     if (gfx_save_png(s, path) != 0) return -1;
     if (saved_size) snprintf(saved, saved_size, "%s", path);
     if (gfx_usb_stick_dir(dir, sizeof(dir)) == 0) {

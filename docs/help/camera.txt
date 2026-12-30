@@ -5,7 +5,7 @@
   `camera -t 5`                     measure pictures per second for 5 seconds
 
 == The window ==
-  Take photo     Space or Enter: saves /home/Pictures/Camera/photo-DATE.jpg
+  Take photo     Space or Enter: saves ~/Pictures/Camera/photo-DATE.jpg
   640 x 480 ...  choose the size and kind of picture
   Mirror         shows you as in a mirror (the photo itself is not mirrored)
   Open folder    the photos in [[filemanager|Files]]

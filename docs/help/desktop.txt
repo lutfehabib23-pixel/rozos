@@ -23,7 +23,7 @@ rozOS starts in the desktop (use `make run` to see the QEMU window):
                 type). Phase 36f: clicking Search opens a Windows 11 style
                 search panel above the taskbar - "Top apps" first; as you
                 type, the matching programs and the files/folders under
-                /home appear (Best match, Apps, Folders, Files), the right
+                your folder (~) appear (Best match, Apps, Folders, Files), the right
                 side shows the chosen one with an Open button. Up/Down or
                 Tab pick, Enter opens, Esc (or a click outside) closes.
                 Phase 37d: with 3 or more letters, files found by meaning
@@ -52,7 +52,7 @@ Large (64-pixel icons) in Settings > Appearance; since phase 36f the
 default is Medium (32-pixel icons).
 Right-click the empty desktop:
   New >                phase 33c: a menu opens to the right -
-    Folder             makes /home/Desktop/New folder
+    Folder             makes ~/Desktop/New folder
     Text document      makes New text file.txt and opens it in Notepad
     C / C++ source     New program.c / .cpp with a hello-world, opens in Code
     Web page (.html)   New page.html, opens in Code (double-click = NetSurf)
@@ -63,7 +63,7 @@ Right-click the empty desktop:
   Settings...          [[settings]] (memory, processes, disks, network ...)
   Show hidden icons    also show what was hidden (dimmed) - phase 19g
   Refresh
-Everything in /home/Desktop shows as an icon after the seven fixed ones:
+Everything in ~/Desktop shows as an icon after the seven fixed ones:
 .app files are program shortcuts (name:, run:, icon:, window: yes),
 folders open in Files, pictures in Images, other files in Code.
 Right-click your own icon: Open, Remove from desktop (shortcuts) or Show
@@ -126,6 +126,9 @@ it once; for always: `mode=text` in /etc/rozos.conf ([[boot-menu]]).
   splash_fade_ms=2500 it fades in from a black screen over this time (0 = at once)
   splash_ms=0         it stays at least this long from the start (0 = the
                       desktop comes as soon as the fade ends)
+
+wallpaper, wallpaper_style and taskbar_size of another user than root are
+in their own ~/.config/rozos.conf (phase 42p, [[settings]]).
 
 == The serial line ==
 While the desktop runs, the keyboard belongs to it; the serial line

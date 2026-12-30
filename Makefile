@@ -216,7 +216,7 @@ CA_PEM       := $(BUILD)/ssl/certs.pem
 # (debug তথ্য ছাড়া কপি — libbearssl.a 4.5 MB থেকে অনেক ছোট হয়)
 DEV_LIBS     := $(BUILD)/devlib/librozhttp.a $(BUILD)/devlib/librozgfx.a $(BUILD)/devlib/librozui.a $(BUILD)/devlib/librozgame.a $(BUILD)/devlib/librozcref.a $(BUILD)/devlib/librozlock.a $(BUILD)/devlib/librozai.a $(BUILD)/devlib/librozmtp.a $(if $(HAVE_BEARSSL),$(BUILD)/devlib/libbearssl.a) \
                 $(if $(wildcard ports/lua/src/lua.h),$(BUILD)/devlib/liblua.a) $(if $(wildcard ports/zlib/src/zlib.h),$(BUILD)/devlib/libz.a)
-DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h userland/lib/rozai.h userland/lib/rozmtp.h userland/lib/rozlang.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
+DEV_HEADERS  := userland/lib/rozhttp.h userland/lib/rozgfx.h userland/lib/rozui.h userland/lib/rozbn.h userland/lib/rozthumb.h userland/lib/rozgame.h userland/lib/rozcref.h userland/lib/rozlock.h userland/lib/rozwm_proto.h userland/lib/rozglyph.h userland/lib/rozai.h userland/lib/rozmtp.h userland/lib/rozlang.h userland/lib/rozhome.h $(if $(HAVE_BEARSSL),$(wildcard $(BEARSSL_SRC)/inc/*.h))
 
 # ধাপ ১১: kernel-এর সোর্স rozOS-এর /usr/src/rozos-এ — ভেতরে `make` (pdpmake + tcc) দিয়ে বিল্ড।
 # সেখানকার Makefile হোস্টে toolchain/gen-kernel-mk.sh বানায় (ফাইলের তালিকা এখানের সাথে মেলে)।

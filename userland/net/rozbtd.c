@@ -34,6 +34,7 @@
 #endif
 #include "btproto.h"
 #include "sbcenc.h"                             /* ধাপ ৩৫গ: SBC এনকোডার */
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #ifdef HOSTTEST
 #define MEDIA_FILE "/tmp/bt-test/media"         /* ৩৭ত */
@@ -1351,10 +1352,10 @@ static void a2dp_pump(void)
 /* ---------- ধাপ ৩৫ঘ: ফোনের সাথে ফাইল — SDP server, RFCOMM, OBEX Object Push ----------
  * পাঠানো (`bt send PHONE FILE`): SDP-তে ফোনের Object Push (0x1105)-এর RFCOMM channel → L2CAP PSM 3 →
  * RFCOMM (SABM 0, PN credit flow, SABM DLCI, MSC) → OBEX CONNECT → PUT (Name, Length, Body…, End-of-Body) → DISCONNECT।
- * নেওয়া: আমাদের SDP-তে "OBEX Object Push" (RFCOMM channel 12) — জোড়া ফোন পাঠালে /home/Downloads/Bluetooth-এ,
+ * নেওয়া: আমাদের SDP-তে "OBEX Object Push" (RFCOMM channel 12) — জোড়া ফোন পাঠালে ~/Downloads/Bluetooth-এ,
  * প্যানেলে কয়েক মিনিট "BT: নাম" (ক্লিকে Files)। একসাথে একটা RFCOMM session। */
 #define OPP_CH    12
-#define RECV_DIR  "/home/Downloads/Bluetooth"
+#define RECV_DIR  "Downloads/Bluetooth"            /* ধাপ ৪২ত: নিজের home-এ */
 #define PANEL_BT  "/tmp/.rozpanel/bluetooth"
 
 /* ---- SDP server: আমাদের একটা রেকর্ড ---- */
@@ -1671,7 +1672,7 @@ static void panel_note(const char *text)
     mkdir("/tmp/.rozpanel", 0755);
     f = fopen(PANEL_BT ".tmp", "w");
     if (!f) return;
-    fprintf(f, "text=%s\nclick=files " RECV_DIR "\n", text);
+    fprintf(f, "text=%s\nclick=files %s\n", text, roz_home(RECV_DIR));
     fclose(f);
     rename(PANEL_BT ".tmp", PANEL_BT);
     R.notify_until = now_ms() + 180000;
@@ -1829,9 +1830,9 @@ static void ob_server_rx(const uint8_t *p, int n)
         } else if (h == 0xC3) R.size = (long)de_uint(p + i + 1, 4);
         else if (h == 0x48 || h == 0x49) {
             if (!R.f) {
-                mkdir("/home", 0755); mkdir("/home/Downloads", 0755); mkdir(RECV_DIR, 0755);
+                roz_home_dir(RECV_DIR);
                 if (!R.name[0]) strcpy(R.name, "received-file");
-                snprintf(R.tmp, sizeof R.tmp, RECV_DIR "/.part-%s", R.name);
+                snprintf(R.tmp, sizeof R.tmp, "%s/.part-%s", roz_home(RECV_DIR), R.name);
                 R.f = fopen(R.tmp, "wb");
                 R.done = 0;
                 if (!R.f) { ob_reply(0xD0, NULL, 0); logf_("cannot write %s: %s", R.tmp, strerror(errno)); return; }
@@ -1853,8 +1854,8 @@ static void ob_server_rx(const uint8_t *p, int n)
         snprintf(base, sizeof base, "%s", R.name);
         dot = strrchr(base, '.');
         if (dot && strlen(dot) < sizeof ext) { strcpy(ext, dot); *dot = 0; }
-        snprintf(dst, sizeof dst, RECV_DIR "/%s", R.name);
-        while (stat(dst, &st) == 0 && k < 1000) snprintf(dst, sizeof dst, RECV_DIR "/%s (%d)%s", base, k++, ext);
+        snprintf(dst, sizeof dst, "%s/%s", roz_home(RECV_DIR), R.name);
+        while (stat(dst, &st) == 0 && k < 1000) snprintf(dst, sizeof dst, "%s/%s (%d)%s", roz_home(RECV_DIR), base, k++, ext);
         rename(R.tmp, dst);
         R.tmp[0] = 0;
         logf_("received %s (%ld bytes)", dst, R.done);

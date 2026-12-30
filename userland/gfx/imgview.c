@@ -48,6 +48,7 @@
 #include <rozui.h>
 #include <rozglyph.h>                            /* ধাপ ৩৭ঙ */
 #include <rozthumb.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define MAX_FILES 16384                          /* ধাপ ৪১ত: ৫১২ ছিল — বড় ফোল্ডারের শেষের ছবি তালিকায় আসত না */
 #define CELL_W    150
@@ -242,7 +243,7 @@ static void ocr_poll(void)
 
 static void clip_write(int cut, const char *path)
 {
-    FILE *f = fopen(CLIP_FILE, "w");
+    FILE *f = roz_private(CLIP_FILE);
     int i, n = 0;
     if (!f) { snprintf(msg, sizeof(msg), "Cannot write the clipboard"); return; }
     fprintf(f, "%s\n", cut ? "cut" : "copy");

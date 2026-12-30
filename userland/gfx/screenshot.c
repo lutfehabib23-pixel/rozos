@@ -5,7 +5,7 @@
  *   screenshot -o FILE    নিজের দেওয়া নামে (USB-তে কপি হয় না)
  *
  * ডেস্কটপ আর টেক্সট কনসোল দুটোতেই চলে: /dev/fb0 পড়ে (mmap নয় — তাতে কনসোল আঁকা থামত)।
- * ফাইল: /home/Pictures/Screenshots/screenshot-YYYY-MM-DD-HHMMSS.png, আর দ্বিতীয় USB
+ * ফাইল: ~/Pictures/Screenshots/screenshot-YYYY-MM-DD-HHMMSS.png, আর দ্বিতীয় USB
  * পেনড্রাইভ (FAT/exFAT) লাগানো থাকলে তার rozOS-screenshots/-এ কপি (librozgfx-এর
  * gfx_save_screenshot)। ডেস্কটপে Print Screen / Alt+Print Screen চাপলেও একই কাজ (rozwm)।
  *
@@ -21,6 +21,7 @@
 #include <sys/ioctl.h>
 #include <sys/fb.h>
 #include <rozgfx.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 /* ধাপ ২৭ক-৩: rozwm-এর তোলা ছবি থেকে */
 static int from_raw(const char *raw, const char *res)
@@ -56,7 +57,7 @@ static int from_raw(const char *raw, const char *res)
 static void usage(void)
 {
     fprintf(stderr, "usage: screenshot [-d SECONDS] [-o FILE.png]\n"
-                    "  saves the whole screen as PNG in /home/Pictures/Screenshots\n"
+                    "  saves the whole screen as PNG in ~/Pictures/Screenshots\n"
                     "  (and on a second USB stick, if one is plugged in)\n");
 }
 
@@ -109,7 +110,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (gfx_save_screenshot(s, saved, sizeof(saved), usb, sizeof(usb)) != 0) {
-        fprintf(stderr, "screenshot: cannot save in /home/Pictures/Screenshots\n");
+        fprintf(stderr, "screenshot: cannot save in %s\n", roz_home("Pictures/Screenshots"));
         return 1;
     }
     printf("saved %s\n", saved);

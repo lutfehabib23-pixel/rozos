@@ -41,7 +41,7 @@ compile করে, তারপর একটা নতুন টার্মি�
 .cpp (.cc, .cxx) নামের ফাইল g++ দিয়ে compile হয় - File > New C++ file একটা শুরু করে। আগে
 বসান: `rozpkg install binutils gcc` ([[gcc]]); না থাকলে Output panel তা বলে। std::thread
 ব্যবহার করা প্রোগ্রাম নিজে থেকেই -pthread পায়। C++-এর শব্দ (class, template, nullptr ...)
-রঙিন। .c ফাইলে Build > "C files: TCC (fast)" বা "C files: GCC" compiler বাছে (/home/.rozcc-এ
+রঙিন। .c ফাইলে Build > "C files: TCC (fast)" বা "C files: GCC" compiler বাছে (~/.rozcc-এ
 রাখা, edit-ও এটা ব্যবহার করে)। GCC কয়েক সেকেন্ড নেয়; TCC প্রায় সাথে সাথে।
 
 == জানালা (Window) ==
@@ -68,7 +68,7 @@ Code-এ খোলে - F5 চালায়), Copy syntax।
 
 == ধাপ 38g: Code তার View মনে রাখে (Code remembers its View) ==
 Output panel (F8), C reference panel (F9), লাইন নম্বর, লেখার মাপ আর কোড ও reference-এর
-মাঝের দাগ কোথায়, তা /home/.rozcode-split-এ রাখা হয় - পরেরবার Code খুললে একই রকম দেখায়।
+মাঝের দাগ কোথায়, তা ~/.rozcode-split-এ রাখা হয় - পরেরবার Code খুললে একই রকম দেখায়।
 
 == ধাপ 38r: debugging (Visual Studio-র মতো) (debugging, like Visual Studio) ==
 C reference panel F9 থেকে F6-এ সরেছে - F9 এখন breakpoint-এর কী।
@@ -100,4 +100,4 @@ compile করার সময় Code এই flag-গুলো যোগ কর
 stack-এও থাকে - তার সোর্স দেখতে একটায় ক্লিক করুন। breakpoint বসানো হয় নিজের ফাইলে;
 লাইব্রেরির ভেতরে থামতে rozdbg ব্যবহার করুন: `break sq.c:5` ([[rozdbg]])।
 নিচে এটা [[rozdbg]] ব্যবহার করে। GCC দিয়ে বানানো কোড পায় -g -O0।
-#en-sha a32d1ac162591e57f7cdde6503d2b9deb5e3a98e22e0877c2a654356b83e0f89
+#en-sha d32b67e732fba272c36bffdedfa031129c69d55c0d1ce9e7a84c1b8b1c73b8d4

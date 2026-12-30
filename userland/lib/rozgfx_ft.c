@@ -27,6 +27,7 @@
 #ifdef ROZOS_HAVE_KBTS
 #include "rozgfx_shape.h"                     /* ধাপ ২৩খ: বাংলা shaping */
 #endif
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং (KBTS ছাড়াও conf_get-এ লাগে) */
 
 #define CACHE_SLOTS 512
 #define PROBE       8
@@ -479,22 +480,14 @@ void rozft_cell(struct rozft *f, gfx_surface *s, int x, int y, int cell_h, int i
 
 static void conf_get(const char *key, char *out, size_t size)
 {
-    FILE *fp = fopen("/etc/rozos.conf", "r");
-    char line[256];
-    size_t kl = strlen(key);
-    if (!fp) return;
-    while (fgets(line, sizeof(line), fp)) {
-        if (!strncmp(line, key, kl) && line[kl] == '=') {
-            char *v = line + kl + 1, *e = v + strlen(v);
-            while (e > v && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = '\0';
-            if (*v) {
-                strncpy(out, v, size - 1);
-                out[size - 1] = '\0';
-            }
-            break;
-        }
+    char v[256] = "", *e;                        /* ধাপ ৪২ত: নিজেরটা আগে, না থাকলে সিস্টেমের */
+    if (!roz_conf_get(key, v, sizeof(v))) return;
+    e = v + strlen(v);
+    while (e > v && e[-1] == ' ') *--e = '\0';
+    if (*v) {
+        strncpy(out, v, size - 1);
+        out[size - 1] = '\0';
     }
-    fclose(fp);
 }
 
 void rozft_system_font(int mono, char *path, size_t size, int *px)

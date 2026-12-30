@@ -64,6 +64,8 @@
       memory, access ([[id]])।
   42o) পরীক্ষার আলাদা rozauthd দিয়ে অ্যাকাউন্ট, পাসওয়ার্ড, runas আর login; আপনার
       নিজের অ্যাকাউন্ট ছোঁয়া হয় না ([[user]])।
+  42p) ইউজার 1000 হয়ে: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard
+      ([[settings]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha da6911e93c466d3d60ced07820891d3764008289d1cfe94c64af914be07f2c9a
+#en-sha 1ef20e32aafa7d1bc5711303cc5b0efe3ef223a18b9d18a7a319c496fef72563

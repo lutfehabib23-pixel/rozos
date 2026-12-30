@@ -1529,6 +1529,16 @@ static void make_prompt(char *buf, size_t size)
              last_status ? "\x1b[91m$\x1b[0m" : "$");
 }
 
+/* ধাপ ৪২ত: PATH না থাকলে — ~/bin নিজের home-এর */
+static void default_path(void)
+{
+    const char *h = getenv("HOME");
+    char p[LINE_MAX_LEN];
+    if (getenv("PATH")) return;
+    snprintf(p, sizeof(p), "/bin:/usr/bin:/usr/local/bin:%s/bin", h && *h ? h : "/home");
+    setenv("PATH", p, 1);
+}
+
 int main(int argc, char **argv)
 {
     char line[LINE_MAX_LEN], prompt[LINE_MAX_LEN + 64];
@@ -1538,7 +1548,7 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "-c")) {
         /* ধাপ ১১: rozsh -c "command; command" — system() আর make এভাবে চালায় */
         interactive = 0;
-        if (!getenv("PATH")) setenv("PATH", "/bin:/usr/bin:/usr/local/bin:/home/bin", 1);
+        default_path();
         run_line(argv[2]);
         return last_status;
     }
@@ -1558,7 +1568,7 @@ int main(int argc, char **argv)
     if (uname(&u) == 0 && u.nodename[0]) {
         strncpy(hostname, u.nodename, sizeof(hostname) - 1);
     }
-    if (!getenv("PATH")) setenv("PATH", "/bin:/usr/bin:/usr/local/bin:/home/bin", 1);
+    default_path();
     if (!getenv("HOME")) setenv("HOME", "/home", 1);
     if (interactive) {
         history_load();

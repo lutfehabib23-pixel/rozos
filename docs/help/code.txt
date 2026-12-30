@@ -45,7 +45,7 @@ starts one. Install it first: `rozpkg install binutils gcc` ([[gcc]]);
 without it the Output panel says so. Programs that use std::thread get
 -pthread by themselves. C++ words (class, template, nullptr ...) are
 coloured. For .c files, Build > "C files: TCC (fast)" or "C files: GCC"
-picks the compiler (saved in /home/.rozcc, edit uses it too). GCC takes
+picks the compiler (saved in ~/.rozcc, edit uses it too). GCC takes
 a few seconds; TCC is almost instant.
 
 == Window ==
@@ -75,7 +75,7 @@ Click in the code to type there again. x (top right) or F9 closes it.
 == Phase 38g: Code remembers its View ==
 The Output panel (F8), the C reference panel (F9), Line numbers, the text
 size and where the bar between code and reference is are kept in
-/home/.rozcode-split - the next time Code opens, it looks the same.
+~/.rozcode-split - the next time Code opens, it looks the same.
 
 == Phase 38r: debugging (like Visual Studio) ==
 The C reference panel moved from F9 to F6 - F9 is now the breakpoint key.

@@ -17,7 +17,8 @@ by FreeType with light hinting so small text stays sharp:
   terminal, Code, cref     JetBrains Mono 15 px (equal-width cells)
 Change them in Settings > Fonts ([[settings]]): pick a font, a size,
 see a sample, Apply. New windows use it; Start > Restart for all.
-They are lines in /etc/rozos.conf:
+They are lines in /etc/rozos.conf (another user than root has their own
+~/.config/rozos.conf, see [[settings]]):
   ui_font=/usr/share/fonts/Inter-Regular.ttf      ui_font_size=14
   mono_font=/usr/share/fonts/JetBrainsMono-Regular.ttf   mono_font_size=15
 Fonts in /usr/share/fonts (all free, SIL Open Font License; the

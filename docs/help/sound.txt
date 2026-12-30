@@ -18,7 +18,7 @@ The speaker in the taskbar tray: click = mute / unmute, mouse wheel on it
 
 == Recording (phase 33g) ==
   Start > Multimedia > Sound recorder (rozrec): the big red button records,
-  the square stops and saves /home/Recordings/Recording DATE TIME.wav; the
+  the square stops and saves ~/Recordings/Recording DATE TIME.wav; the
   bars show the level; double-click a recording to hear it (rozmusic, or
   play); Rename, Delete, Open folder; "Microphone level" = 0-200 %.
   rec voice.wav          record until Ctrl+C;  rec voice.wav 10  = 10 seconds

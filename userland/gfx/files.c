@@ -23,7 +23,7 @@
  * Paste, Rename, Delete, Sort ▾, View ▾, … = আগের মেনুর সব); বাঁয়ে Home, পিন করা ফোল্ডার (Desktop,
  * Downloads, Documents, Pictures, Music, Videos + নিজের পিন — $HOME/.rozfiles-pins), Trash, This PC (Root /,
  * Programs … আর ডিস্কগুলো), Network; View: Large / Medium / Small icons, Details; ডান-ক্লিকে "Pin to Quick
- * access" আর "Send to Desktop (shortcut)" (/home/Desktop/NAME.app, target: — rozwm খোলে)। */
+ * access" আর "Send to Desktop (shortcut)" (~/Desktop/NAME.app, target: — rozwm খোলে)। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +48,7 @@
 #include <utime.h>
 
 #include "files_phone.h"                        /* ধাপ ৪১ম: ফোন */
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define MAXENT   8192                            /* ধাপ ৪১ম: ফোনের Camera ফোল্ডারে হাজার হাজার ছবি (আগে 2048) */
 #define ROW_H    22
@@ -1013,19 +1014,19 @@ static void pin_toggle(const char *path)
     pins_save();
 }
 
-/* ধাপ ৩৮জ: ডেস্কটপে শর্টকাট — /home/Desktop/NAME.app (target: আসল পথ); rozwm আইকনে তীর দেখায়, খুললে আসলটা */
+/* ধাপ ৩৮জ: ডেস্কটপে শর্টকাট — ~/Desktop/NAME.app (target: আসল পথ); rozwm আইকনে তীর দেখায়, খুললে আসলটা */
 static void send_to_desktop(const char *path)
 {
     char out[700], name[256];
     const char *b = strrchr(path, '/');
     FILE *f;
     int n;
-    mkdir("/home/Desktop", 0755);
+    const char *dd = roz_home_dir("Desktop");    /* ধাপ ৪২ত */
     snprintf(name, sizeof(name), "%s", b && b[1] ? b + 1 : path);
     if (strlen(name) > 4 && !strcmp(name + strlen(name) - 4, ".app")) name[strlen(name) - 4] = '\0';
     for (n = 1; n < 100; n++) {
-        if (n == 1) snprintf(out, sizeof(out), "/home/Desktop/%s.app", name);
-        else snprintf(out, sizeof(out), "/home/Desktop/%s %d.app", name, n);
+        if (n == 1) snprintf(out, sizeof(out), "%s/%s.app", dd, name);
+        else snprintf(out, sizeof(out), "%s/%s %d.app", dd, name, n);
         if (access(out, F_OK) != 0) break;
     }
     if ((f = fopen(out, "w")) == NULL) {
@@ -2367,7 +2368,7 @@ static long clip_mtime = -1;
 
 static void clip_save(void)
 {
-    FILE *f = fopen(clip_file, "w");
+    FILE *f = roz_private(clip_file);
     int i;
     struct stat st;
     if (!f) return;

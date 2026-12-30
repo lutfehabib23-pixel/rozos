@@ -1,7 +1,7 @@
 /*
  * rozrec — শব্দ রেকর্ডার (ধাপ ৩৩ছ)
  *
- * মাইক (বা line in) থেকে /dev/dsp পড়ে WAV ফাইলে লেখে: /home/Recordings/Recording YYYY-MM-DD HH-MM-SS.wav
+ * মাইক (বা line in) থেকে /dev/dsp পড়ে WAV ফাইলে লেখে: ~/Recordings/Recording YYYY-MM-DD HH-MM-SS.wav
  * বড় লাল বোতাম = শুরু, চৌকো = থামা (তখনই সেভ)। চলার সময় মাত্রার দাগ (বাম/ডান), সময় আর মাপ।
  * মাইকের জোর (/dev/mixer MIC)। নিচে আগের রেকর্ডগুলোর তালিকা: ডাবল-ক্লিক = শোনা (rozmusic
  * থাকলে সেটা, নইলে play), Delete = মোছা, Rename। কী: Space/R = শুরু/থামা, Q/Esc = বন্ধ।
@@ -22,8 +22,9 @@
 #include <sys/soundcard.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
-#define DIRP "/home/Recordings"
+#define DIRP "Recordings"                        /* ধাপ ৪২ত: নিজের home-এ */
 #define MAXR 500
 
 static int rec_rate = 48000, rec_ch = 2;
@@ -54,7 +55,7 @@ static int cmp_desc(const void *a, const void *b) { return strcmp(*(char *const 
 
 static void load_list(void)
 {
-    DIR *d = opendir(DIRP);
+    DIR *d = opendir(roz_home(DIRP));
     struct dirent *e;
     int i;
     for (i = 0; i < nnames; i++) free(names[i]);
@@ -111,9 +112,7 @@ static void start_rec(void)
 {
     time_t t = time(NULL);
     struct tm *tm = localtime(&t);
-    mkdir("/home", 0755);
-    mkdir(DIRP, 0755);
-    snprintf(rec_path, sizeof rec_path, DIRP "/Recording %04d-%02d-%02d %02d-%02d-%02d.wav", tm->tm_year + 1900,
+    snprintf(rec_path, sizeof rec_path, "%s/Recording %04d-%02d-%02d %02d-%02d-%02d.wav", roz_home_dir(DIRP), tm->tm_year + 1900,
              tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
     rec_stop = 0; rec_err = 0; rec_bytes = 0;
     recording = 1;
@@ -220,20 +219,21 @@ int main(int argc, char **argv)
             gfx_text(s, NULL, W - 60, 146, line, T->text_dim);
         }
         /* আগের রেকর্ড */
-        gfx_text(s, NULL, 20, 176, "Recordings (" DIRP ")", T->text);
+        snprintf(line, sizeof line, "Recordings (%s)", roz_home(DIRP));
+        gfx_text(s, NULL, 20, 176, line, T->text);
         {
             int lh = H - 196 - 48, rr;
             rr = ui_do_list(u, 20, 196, W - 40, lh, (const char *const *)names, nnames, &sel, &top);
             if (rr == 2 && sel >= 0) {
                 char p[400];
-                snprintf(p, sizeof p, DIRP "/%s", names[sel]);
+                snprintf(p, sizeof p, "%s/%s", roz_home(DIRP), names[sel]);
                 play_file(p);
             }
         }
         {
             int by = H - 40, has = sel >= 0 && sel < nnames && !recording;
             char p[400];
-            if (has) snprintf(p, sizeof p, DIRP "/%s", names[sel]);
+            if (has) snprintf(p, sizeof p, "%s/%s", roz_home(DIRP), names[sel]);
             if (ui_do_button(u, 20, by, 80, 28, "Play") && has) play_file(p);
             if (ui_do_button(u, 108, by, 90, 28, "Rename") && has) {
                 char nn[200];
@@ -241,7 +241,7 @@ int main(int argc, char **argv)
                 if (ui_inputbox("Rename", "New name:", nn, sizeof nn) && nn[0] && !strchr(nn, '/')) {
                     char np[400];
                     size_t l = strlen(nn);
-                    snprintf(np, sizeof np, DIRP "/%s%s", nn, l > 4 && !strcmp(nn + l - 4, ".wav") ? "" : ".wav");
+                    snprintf(np, sizeof np, "%s/%s%s", roz_home(DIRP), nn, l > 4 && !strcmp(nn + l - 4, ".wav") ? "" : ".wav");
                     if (rename(p, np) == 0) load_list();
                 }
             }
@@ -261,9 +261,9 @@ int main(int argc, char **argv)
             }
             if (ui_do_button(u, W - 120, by, 100, 28, "Open folder")) {
                 pid_t pid;
-                mkdir(DIRP, 0755);
+                const char *dir = roz_home_dir(DIRP);
                 pid = fork();
-                if (pid == 0) { execl("/bin/files", "files", DIRP, (char *)NULL); _exit(127); }
+                if (pid == 0) { execl("/bin/files", "files", dir, (char *)NULL); _exit(127); }
             }
         }
         if ((k == 'q' || k == 'Q' || k == 27) && !recording) ui_quit(u);

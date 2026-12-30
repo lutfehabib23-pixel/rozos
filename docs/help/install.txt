@@ -3,7 +3,7 @@
   `install -t Calculator -c Tools -a "adds numbers" -w calc`
 Now `calc` works from any directory, and the [[menu]] shows it.
   `install calc`      copy to /usr/local/bin and add a menu entry
-  `install -h calc`   into ~/bin (/home/bin) instead
+  `install -h calc`   into your own ~/bin instead
   `install -n calc`   no menu entry
   `install -l`        what is installed
   `install -u calc`   remove it again (program and menu entry)
@@ -14,5 +14,5 @@ print something).
 == Where programs live ==
   /bin             rozOS's own programs
   /usr/local/bin   programs you install (for everybody)
-  /home/bin        your personal programs (~/bin)
-PATH is /bin:/usr/bin:/usr/local/bin:/home/bin. See [[files]], [[c-programming]].
+  ~/bin            your personal programs, in your own folder
+PATH is /bin:/usr/bin:/usr/local/bin:~/bin. See [[files]], [[c-programming]].

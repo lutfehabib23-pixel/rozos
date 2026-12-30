@@ -29,6 +29,7 @@
 #include "rozlock.h"
 #ifdef ROZOS_HAVE_BEARSSL
 #include <bearssl.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 #endif
 
 #define RL_MAGIC   "ROZLOCK1"
@@ -516,7 +517,7 @@ static int is_system_dir(const char *abs)
     for (c = abs; *c; c++) slashes += *c == '/';
     if (!strcmp(abs, "/") || slashes < 2) return 1;          /* "/", "/bin", "/home" ... */
     if (home && !strcmp(abs, home)) return 1;
-    if (!strcmp(abs, "/home/Desktop")) return 1;
+    if (!strcmp(abs, "/home/Desktop") || !strcmp(abs, roz_home("Desktop"))) return 1;   /* ধাপ ৪২ত */
     if (!strncmp(abs, "/dev/", 5) || !strncmp(abs, "/boot/", 6)) return 1;
     {   /* mount করা ডিস্ক নিজে বা ভেতরে mount আছে এমন ফোল্ডার নয় */
         static char buf[4096];

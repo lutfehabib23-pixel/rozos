@@ -2,6 +2,6 @@
 name: Sound recorder
 category: Multimedia
 run: rozrec
-about: record from the microphone into WAV files (/home/Recordings)
+about: record from the microphone into WAV files (Recordings)
 window: yes
 icon: rozrec

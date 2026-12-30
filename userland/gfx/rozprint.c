@@ -24,6 +24,7 @@
 #include <sys/wait.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define PRINT   "/bin/print"
 #define MAXPR   32
@@ -412,8 +413,8 @@ int main(int argc, char **argv)
         y += 20;
         if (ui_do_tool(u, rx, y, 92, 30, "image-file", 'i', "Choose")) {
             char p[512];
-            snprintf(p, sizeof p, "%s", picture[0] ? picture : "/home/Pictures");
-            if (access(p, F_OK) != 0) snprintf(p, sizeof p, "/home");
+            snprintf(p, sizeof p, "%s", picture[0] ? picture : roz_home("Pictures"));
+            if (access(p, F_OK) != 0) snprintf(p, sizeof p, "%s", roz_home(""));
             if (ui_filedlg("Choose a picture", p, sizeof p, 0)) {
                 snprintf(picture, sizeof picture, "%s", p);
                 rot = 0; pv_scroll = 0; changed(u->now);

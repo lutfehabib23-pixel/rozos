@@ -45,6 +45,7 @@
 #include <sys/soundcard.h>     /* ধাপ ৩৩খ: tray-এর শব্দ (/dev/mixer) */
 #include <math.h>              /* ধাপ ৩৩গ: ছায়ার দূরত্ব */
 #include <rozglyph.h>          /* ধাপ ৩৬ঙ: মসৃণ tray-আইকন আর Windows 11-ধাঁচের মেনু */
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define MAXWIN    32
 #define MAXCLI    32
@@ -262,10 +263,10 @@ static void focus_top_visible(void)
 }
 
 /* ---------- ধাপ ৩৮ঞ: প্রতিটা প্রোগ্রামের জানালার মাপ, জায়গা আর বড়-করা অবস্থা মনে রাখা ----------
- * /home/.rozwm-windows, প্রতি লাইনে "চাবি<TAB>x<TAB>y<TAB>w<TAB>h<TAB>max"। চাবি = প্রোগ্রামের নাম + চাওয়া মাপ
+ * ~/.rozwm-windows, প্রতি লাইনে "চাবি<TAB>x<TAB>y<TAB>w<TAB>h<TAB>max"। চাবি = প্রোগ্রামের নাম + চাওয়া মাপ
  * (একই প্রোগ্রামের ছোট সাহায্য-জানালা আলাদা থাকে); পুরনো প্যাকেজ নাম পাঠায় না → শিরোনামের শেষ অংশ।
  * মাপ-স্থির (dialog) আর পুরো-পর্দার জানালা বাদ। জানালা বন্ধ হলে লেখা, খোলার সময় পড়া। */
-#define GEO_FILE "/home/.rozwm-windows"
+#define GEO_FILE roz_home(".rozwm-windows")      /* ধাপ ৪২ত */
 #define GEO_MAX  120
 
 static void geo_key(char *out, size_t n, const struct client *c, const char *title, int rw, int rh)
@@ -316,11 +317,11 @@ static void geo_save(const struct window *w)
         }
         fclose(f);
     }
-    if ((f = fopen(GEO_FILE ".new", "w")) == NULL) return;
+    if ((f = fopen(roz_home(".rozwm-windows.new"), "w")) == NULL) return;
     fprintf(f, "%s\t%d %d %d %d %d\n", w->geokey, x, y, ww, hh, w->maximized);
     for (k = 0; k < n; k++) fputs(lines[k], f);
     fclose(f);
-    rename(GEO_FILE ".new", GEO_FILE);
+    rename(roz_home(".rozwm-windows.new"), GEO_FILE);
 }
 
 static void destroy_window(int idx)
@@ -1231,9 +1232,9 @@ static const struct dicon icons[] = {
 #define NICONS ((int)(sizeof(icons) / sizeof(icons[0])))
 static int icon_sel = -1;
 
-/* ধাপ ১৯চ: নিজের আইকন — /home/Desktop-এর ফাইল। .app = প্রোগ্রামের শর্টকাট (Start মেনুর মতো
+/* ধাপ ১৯চ: নিজের আইকন — ~/Desktop-এর ফাইল। .app = প্রোগ্রামের শর্টকাট (Start মেনুর মতো
  * name/run/icon/window), ফোল্ডার → Files, ছবি → imgview, অন্য ফাইল → Code। আগের ৭টার পরে বসে। */
-#define DESKTOP_DIR "/home/Desktop"
+#define DESKTOP_DIR roz_home("Desktop")          /* ধাপ ৪২ত: আগে সবার জন্য /home/Desktop */
 #define MAXUSER 48
 enum { UK_APP, UK_DIR, UK_IMAGE, UK_FILE, UK_LOCKED };   /* ধাপ ১৯ছ: UK_LOCKED = NAME.rozlock */
 struct uicon { char label[40], path[200], run[200], image[64]; int kind, window, hidden;
@@ -1288,7 +1289,7 @@ static void read_app_file(struct uicon *u)
     fclose(f);
 }
 
-/* /home/Desktop পড়া; বদলেছে কিনা ফেরত (তাহলে আইকন আবার আঁকা লাগে) */
+/* ~/Desktop পড়া; বদলেছে কিনা ফেরত (তাহলে আইকন আবার আঁকা লাগে) */
 static int load_user_icons(void)
 {
     DIR *d = opendir(DESKTOP_DIR);
@@ -1804,7 +1805,7 @@ static int ctx_do_multi(int id)
     n = marked_files(idx, MAXUSER);
     if (n == 0) return 1;
     if (id == CX_CUT || id == CX_COPY) {
-        FILE *f = fopen(CLIP_FILE, "w");
+        FILE *f = roz_private(CLIP_FILE);
         if (f) {
             fprintf(f, "%s\n", id == CX_CUT ? "cut" : "copy");
             for (i = 0; i < n; i++)
@@ -1824,8 +1825,7 @@ static void ctx_do(int id)
 {
     char path[240], cmd[480];
     int ic = ctx_icon;
-    mkdir("/home", 0755);
-    mkdir(DESKTOP_DIR, 0755);
+    roz_home_dir("Desktop");
     if (ctx_do_multi(id)) {                      /* ধাপ ৩৮ঘ */
         if (load_user_icons()) damage_icons();
         return;
@@ -1887,7 +1887,7 @@ static void ctx_do(int id)
     case CX_REMOVE:
         if (ic >= NICONS && uicons[ic - NICONS].kind == UK_APP) unlink(uicons[ic - NICONS].path);
         break;
-    case CX_SHOWFILES: spawn("files '" DESKTOP_DIR "'"); break;
+    case CX_SHOWFILES: snprintf(cmd, sizeof(cmd), "files '%s'", DESKTOP_DIR); spawn(cmd); break;
     case CX_OPENWITH:                            /* ধাপ ৩৮ঞ: কোন প্রোগ্রামে খুলবে — Files-এর জানালা */
         if (ic >= NICONS) { snprintf(cmd, sizeof(cmd), "files --openwith '%s'", uicons[ic - NICONS].path); spawn(cmd); }
         break;
@@ -1907,7 +1907,7 @@ static void ctx_do(int id)
     case CX_CUT:                                 /* ধাপ ২৮ক: ভাগ করা clipboard-এ লেখা */
     case CX_COPY:
         if (ic >= NICONS && uicons[ic - NICONS].kind != UK_APP) {
-            FILE *f = fopen(CLIP_FILE, "w");
+            FILE *f = roz_private(CLIP_FILE);
             if (f) {
                 fprintf(f, "%s\n%s\n", id == CX_CUT ? "cut" : "copy", uicons[ic - NICONS].path);
                 fclose(f);
@@ -1915,7 +1915,8 @@ static void ctx_do(int id)
         }
         break;
     case CX_PASTE:
-        spawn("files --paste '" DESKTOP_DIR "'");
+        snprintf(cmd, sizeof(cmd), "files --paste '%s'", DESKTOP_DIR);
+        spawn(cmd);
         break;
     case CX_PASTE_IN:
         if (ic >= NICONS && uicons[ic - NICONS].kind == UK_DIR) {
@@ -3727,7 +3728,7 @@ static void take_screenshot(int window_only)
         gfx_blit(sub, 0, 0, S, x, y, w, h);
         shot_seq++;
         snprintf(path, sizeof(path), "/tmp/.rozshot-%d-%d.raw", (int)getpid(), shot_seq);
-        f = fopen(path, "wb");
+        f = roz_private(path);                       /* ধাপ ৪২ত: পর্দার ছবি শুধু নিজের */
         if (f) {
             int row;
             hd[0] = 0x48535a52;                          /* "RZSH" */
@@ -4223,7 +4224,7 @@ static void fidx_build(void)                          /* ৩০ সেকেন�
     for (i = 0; i < fidx_n; i++) free(fidx[i]);
     fidx_n = 0;
     fq_dirs = 0;
-    fq[0] = strdup("/home");
+    fq[0] = strdup(roz_home(""));
     fq_depth[0] = 0;
     fq_n = fq[0] ? 1 : 0;
 }
@@ -4437,7 +4438,11 @@ static void draw_search(void)
             tw = gfx_text_width(NULL, nm);
             gfx_text(S, NULL, x + (cw - 6 - tw) / 2, y + 56, nm, mc.text);
         }
-        gfx_text(S, NULL, srch_x + 22, srch_y + srch_h - 36, "Type to search apps and files in /home", mc.dim);
+        {
+            char hint[460];
+            snprintf(hint, sizeof(hint), "Type to search apps and files in %s", roz_home(""));
+            gfx_text(S, NULL, srch_x + 22, srch_y + srch_h - 36, hint, mc.dim);
+        }
         return;
     }
     lw = srch_w * 52 / 100;
@@ -4704,7 +4709,7 @@ static void mouse_event(const gfx_event *ev)
             dnd_pend_icon = -1;
             click_reduce = -1;                       /* ধাপ ৩৮ঘ: টানা শুরু — দল থাকে */
             if (ic >= NICONS && ic < nicons_total() && uicons[ic - NICONS].kind != UK_APP) {
-                FILE *f = fopen(ROZWM_DND_FILE, "w");
+                FILE *f = roz_private(ROZWM_DND_FILE);
                 if (f) {
                     const char *b = strrchr(uicons[ic - NICONS].path, '/');
                     int idx[MAXUSER], n = icon_marked(ic) ? marked_files(idx, MAXUSER) : 0, k;
@@ -4975,7 +4980,7 @@ static void splash_wait(void)
 
 /* ধাপ ১৯চ: wallpaper_style= stretch (পর্দা জুড়ে টেনে, আগের মতো) বা fill (অনুপাত ঠিক রেখে ভরানো,
  * কিনারা কাটা); conf বদলালে (Settings) প্রতি সেকেন্ডের পরীক্ষায় আবার পড়া হয় */
-static time_t conf_mtime;
+static long conf_mtime;
 static long conf_size = -1;
 
 static void set_wallpaper(const char *path, int fill)
@@ -5001,10 +5006,15 @@ static void set_wallpaper(const char *path, int fill)
 static int conf_changed(void)
 {
     struct stat st;
-    if (stat("/etc/rozos.conf", &st) < 0) return 0;
-    if (st.st_mtime == conf_mtime && (long)st.st_size == conf_size) return 0;
-    conf_mtime = st.st_mtime;
-    conf_size = (long)st.st_size;
+    long mt = 0, sz = 0;
+    if (stat(ROZ_CONF, &st) == 0) { mt = (long)st.st_mtime; sz = (long)st.st_size; }
+    if (geteuid() != 0 && stat(roz_home(".config/rozos.conf"), &st) == 0) {   /* ধাপ ৪২ত: নিজেরটাও */
+        mt = mt * 31 + (long)st.st_mtime;
+        sz = sz * 31 + (long)st.st_size;
+    }
+    if (!mt || (mt == conf_mtime && sz == conf_size)) return 0;
+    conf_mtime = mt;
+    conf_size = sz;
     return 1;
 }
 
@@ -5030,10 +5040,15 @@ static void set_taskbar_size(const char *v)
 static void load_config(void)
 {
     FILE *f = fopen("/etc/rozos.conf", "r");
-    char line[256], wp[200] = "", tbs[16] = "medium";
-    int fill = 0;
+    char line[256], wp[200] = "", tbs[16] = "medium", sty[16] = "";
     conf_changed();
-    if (!f) { set_taskbar_size(tbs); set_wallpaper("", 0); return; }
+    /* ধাপ ৪২ত: চেহারার তিনটা নিজেরটা, না থাকলে সিস্টেমের; সময় সবার এক */
+    roz_conf_get("wallpaper", wp, sizeof(wp));
+    roz_conf_get("wallpaper_style", sty, sizeof(sty));
+    roz_conf_get("taskbar_size", tbs, sizeof(tbs));
+    set_taskbar_size(tbs);
+    set_wallpaper(wp, !strcmp(sty, "fill"));
+    if (!f) return;
     while (fgets(line, sizeof(line), f)) {
         char *v = strchr(line, '=');
         if (line[0] == '#' || !v) continue;
@@ -5044,17 +5059,9 @@ static void load_config(void)
             if (*v == '-') { sign = -1; v++; } else if (*v == '+') v++;
             sscanf(v, "%d:%d", &hh, &mm);
             utc_offset_min = sign * (hh * 60 + mm);
-        } else if (!strcmp(line, "wallpaper")) {
-            snprintf(wp, sizeof(wp), "%s", v);
-        } else if (!strcmp(line, "wallpaper_style")) {
-            fill = !strcmp(v, "fill");
-        } else if (!strcmp(line, "taskbar_size")) {           /* ধাপ ৩৬ঙ */
-            snprintf(tbs, sizeof(tbs), "%s", v);
         }
     }
     fclose(f);
-    set_taskbar_size(tbs);
-    set_wallpaper(wp, fill);
 }
 
 static void accept_client(void)
@@ -5127,10 +5134,9 @@ int main(int argc, char **argv)
     load_disabled();                             /* ধাপ ৩৬ট: আগে — বন্ধগুলো চালু নয় */
     load_apps();                                 /* ধাপ ৩৮ঙ: taskbar/title-এর .app icon — Start খোলার আগেও */
     {                                            /* ধাপ ৩৮জ: Files-এর বাঁ প্যানেলের ফোল্ডারগুলো (না থাকলে) */
-        static const char *const ud[] = { "/home", DESKTOP_DIR, "/home/Downloads", "/home/Documents",
-                                          "/home/Pictures", "/home/Music", "/home/Videos" };
+        static const char *const ud[] = { "Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos" };
         unsigned k;
-        for (k = 0; k < sizeof(ud) / sizeof(ud[0]); k++) mkdir(ud[k], 0755);
+        for (k = 0; k < sizeof(ud) / sizeof(ud[0]); k++) roz_home_dir(ud[k]);
     }
     autostart_scan();                            /* ধাপ ৩০ঘ: /usr/share/autostart */
     mx = W / 2;

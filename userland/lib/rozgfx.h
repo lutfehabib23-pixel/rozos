@@ -180,7 +180,7 @@ typedef struct gfx_pdf gfx_pdf;
 gfx_pdf *gfx_pdf_open(const char *path, const char *title);
 int gfx_pdf_add_page(gfx_pdf *p, const gfx_surface *s, double w_pt, double h_pt, int quality);
 int gfx_pdf_close(gfx_pdf *p);
-/* ধাপ ২৭ক: screenshot সেভ — /home/Pictures/Screenshots/screenshot-YYYY-MM-DD-HHMMSS.png
+/* ধাপ ২৭ক: screenshot সেভ — ~/Pictures/Screenshots/screenshot-YYYY-MM-DD-HHMMSS.png
  * (সময় /etc/rozos.conf-এর utc_offset), দ্বিতীয় USB পেনড্রাইভ (FAT/exFAT, বুটের নয়) থাকলে
  * তার rozOS-screenshots/-এও কপি, তারপর sync। saved/usb = পথ ("" = হয়নি); 0 = ঠিক আছে */
 int gfx_save_screenshot(const gfx_surface *s, char *saved, size_t saved_size, char *usb, size_t usb_size);

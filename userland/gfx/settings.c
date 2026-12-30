@@ -46,9 +46,9 @@
 #include <poll.h>
 #include "../net/btproto.h"
 #include "../net/wifiproto.h"                          /* ধাপ ৩৬ঘ */
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
-#define CONF        "/etc/rozos.conf"
-#define DESKTOP_DIR "/home/Desktop"
+#define DESKTOP_DIR roz_home("Desktop")          /* ধাপ ৪২ত */
 #define IMAGES_DIR  "/usr/share/images"
 #define APPS_DIR    "/usr/share/apps"
 #define NAV_W       150
@@ -67,28 +67,22 @@ static char status[200];
 
 static void conf_get(const char *key, char *out, size_t size, const char *def)
 {
-    FILE *f = fopen(CONF, "r");
-    char line[300];
-    size_t kl = strlen(key);
     snprintf(out, size, "%s", def);
-    if (!f) return;
-    while (fgets(line, sizeof(line), f)) {
-        if (!strncmp(line, key, kl) && line[kl] == '=') {
-            line[strcspn(line, "\r\n")] = '\0';
-            snprintf(out, size, "%s", line + kl + 1);
-        }
-    }
-    fclose(f);
+    roz_conf_get(key, out, size);                /* ধাপ ৪২ত: চেহারার সেটিং নিজেরটা, না থাকলে সিস্টেমের */
 }
 
 /* key=value বসানো/বদলানো; অন্য সব লাইন যেমন ছিল তেমন */
 static int conf_set(const char *key, const char *value)
 {
-    FILE *f = fopen(CONF, "r"), *o;
+    char file[400], tmp[410];                    /* ধাপ ৪২ত: কার ফাইলে তা rozhome.h বলে */
+    FILE *f, *o;
     char line[300];
     size_t kl = strlen(key);
     int done = 0;
-    o = fopen(CONF ".new", "w");
+    snprintf(file, sizeof(file), "%s", roz_conf_file(key));
+    snprintf(tmp, sizeof(tmp), "%s.new", file);
+    f = fopen(file, "r");
+    o = fopen(tmp, "w");
     if (!o) { if (f) fclose(f); return -1; }
     if (f) {
         while (fgets(line, sizeof(line), f)) {
@@ -103,8 +97,8 @@ static int conf_set(const char *key, const char *value)
     }
     if (!done) fprintf(o, "%s=%s\n", key, value);
     if (fclose(o) != 0) return -1;
-    unlink(CONF);
-    return rename(CONF ".new", CONF);
+    unlink(file);
+    return rename(tmp, file);
 }
 
 /* ================= Wallpaper ================= */
@@ -184,7 +178,7 @@ static void apply_wallpaper(const char *path)
         snprintf(cur_wall, sizeof(cur_wall), "%s", path);
         snprintf(status, sizeof(status), path[0] ? "Wallpaper: %s" : "Wallpaper: none (plain colour)", path);
     } else {
-        snprintf(status, sizeof(status), "Cannot write %s: %s", CONF, strerror(errno));
+        snprintf(status, sizeof(status), "Cannot write %s: %s", roz_conf_file("wallpaper"), strerror(errno));
     }
 }
 
@@ -215,7 +209,7 @@ static void page_wallpaper(ui_ctx *u, int x, int y, int w, int h)
     ui_separator(u->s, x, rows, w - 10);
     if (ui_do_button(u, x, rows + 10, 100, 26, "Browse...")) {
         char p[256];
-        snprintf(p, sizeof(p), "%s", cur_wall[0] ? cur_wall : "/home");
+        snprintf(p, sizeof(p), "%s", cur_wall[0] ? cur_wall : roz_home(""));
         if (ui_filedlg("Choose a picture", p, sizeof(p), 0)) apply_wallpaper(p);
     }
     if (ui_do_button(u, x + 110, rows + 10, 140, 26, "None (plain)")) apply_wallpaper("");
@@ -319,8 +313,7 @@ static void page_icons(ui_ctx *u, int x, int y, int w, int h)
     if (ui_do_button(u, x, y + 30 + lh, 150, 26, "Add to desktop") && app_sel >= 0) {
         char dst[256];
         const char *b = strrchr(apps[app_sel].file, '/');
-        mkdir("/home", 0755);
-        mkdir(DESKTOP_DIR, 0755);
+        roz_home_dir("Desktop");
         snprintf(dst, sizeof(dst), "%s/%s", DESKTOP_DIR, b ? b + 1 : apps[app_sel].file);
         if (copy_file(apps[app_sel].file, dst) == 0) snprintf(status, sizeof(status), "Added %s to the desktop", apps[app_sel].name);
         else snprintf(status, sizeof(status), "Cannot write %s", dst);
@@ -336,7 +329,7 @@ static void page_icons(ui_ctx *u, int x, int y, int w, int h)
         ui_separator(u->s, x, cy - 6, w - 10);
         ui_label(u->s, x, cy + 4, "Your own program:   name", T->text);
         ui_do_textbox(u, x + 200, cy, 200, cust_name, sizeof(cust_name));
-        ui_label(u->s, x, cy + 36, "command (e.g. snake, or /home/bin/hello)", T->text);
+        ui_label(u->s, x, cy + 36, "command (e.g. snake, or ~/bin/hello)", T->text);
         ui_do_textbox(u, x + 330, cy + 32, w - 350, cust_cmd, sizeof(cust_cmd));
         ui_do_check(u, x, cy + 66, "It opens its own window (otherwise it runs in a terminal)", &cust_window);
         if (ui_do_button(u, x, cy + 94, 150, 26, "Add own icon")) {
@@ -349,8 +342,7 @@ static void page_icons(ui_ctx *u, int x, int y, int w, int h)
                 for (i = 0; cust_name[i] && i < (int)sizeof(safe) - 1; i++)
                     safe[i] = (cust_name[i] == '/' || cust_name[i] == ' ') ? '-' : cust_name[i];
                 safe[i] = '\0';
-                mkdir("/home", 0755);
-                mkdir(DESKTOP_DIR, 0755);
+                roz_home_dir("Desktop");
                 snprintf(dst, sizeof(dst), "%s/%s.app", DESKTOP_DIR, safe);
                 f = fopen(dst, "w");
                 if (f) {
@@ -1262,8 +1254,8 @@ static void page_fonts(ui_ctx *u, int x, int y, int w, int h)
         if (mono_sel >= 0) ok &= conf_set("mono_font", mono_files[mono_sel]) == 0;
         snprintf(v, sizeof(v), "%d", mono_px);
         ok &= conf_set("mono_font_size", v) == 0;
-        snprintf(status, sizeof(status), ok ? "Saved. New windows use it; Start > Restart for the whole desktop."
-                                            : "Could not write " CONF ": %s", strerror(errno));
+        if (ok) snprintf(status, sizeof(status), "Saved. New windows use it; Start > Restart for the whole desktop.");
+        else snprintf(status, sizeof(status), "Could not write %s: %s", roz_conf_file("ui_font"), strerror(errno));
     }
     {
         /* ধাপ ২৩খ: বাংলা লেখার ফন্ট — বোতাম চাপলে পরেরটা, সাথে সাথে /etc/rozos.conf-এ */
@@ -1284,8 +1276,8 @@ static void page_fonts(ui_ctx *u, int x, int y, int w, int h)
             char path[200];
             bn = (bn + 1) % 4;
             snprintf(path, sizeof(path), FONT_DIR "/%s", bn_file[bn]);
-            snprintf(status, sizeof(status), conf_set("bengali_font", path) == 0
-                     ? "Bengali text now uses %s in new windows." : "Could not write " CONF, bn_name[bn]);
+            if (conf_set("bengali_font", path) == 0) snprintf(status, sizeof(status), "Bengali text now uses %s in new windows.", bn_name[bn]);
+            else snprintf(status, sizeof(status), "Could not write %s", roz_conf_file("bengali_font"));
         }
     }
     if (ui_do_button(u, x + 130, y + 6, 120, 28, "Defaults")) {
@@ -1604,7 +1596,7 @@ static void page_bluetooth(ui_ctx *u, int x, int y, int w, int h)
         if (strcmp(st, "found") && strcmp(bt_state[bt_sel], "audio")) {     /* ৩৫ঘ: ফোনে/কম্পিউটারে ফাইল */
             static char fp[300];
             if (ui_do_button(u, bx, yy, 100, 28, "Send file")) {
-                if (!fp[0]) snprintf(fp, sizeof(fp), "/home/");
+                if (!fp[0]) snprintf(fp, sizeof(fp), "%s/", roz_home(""));
                 if (ui_filedlg("Send a file over Bluetooth", fp, sizeof(fp), 0)) {
                     char sc[360];
                     snprintf(sc, sizeof(sc), "send %s %s", a, fp);
@@ -1942,7 +1934,7 @@ static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
             ui_theme_use(ui_theme_by_name(name));             /* Settings নিজে সাথে সাথে */
             snprintf(status, sizeof(status), "Theme: %s. New windows use it now; Start > Restart for the desktop.", name);
         } else {
-            snprintf(status, sizeof(status), "Could not write " CONF ": %s", strerror(errno));
+            snprintf(status, sizeof(status), "Could not write %s: %s", roz_conf_file("theme"), strerror(errno));
         }
     }
     {                                            /* ধাপ ৩৬ঙ: taskbar-এর মাপ — বাছলেই বদলায় (rozwm conf দেখে) */
@@ -1963,7 +1955,7 @@ static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
                 snprintf(status, sizeof(status), "Taskbar: %s", tlabels[tbs]);
                 shown = tbs;
             } else {
-                snprintf(status, sizeof(status), "Could not write " CONF ": %s", strerror(errno));
+                snprintf(status, sizeof(status), "Could not write %s: %s", roz_conf_file("theme"), strerror(errno));
                 tbs = shown;
             }
         }

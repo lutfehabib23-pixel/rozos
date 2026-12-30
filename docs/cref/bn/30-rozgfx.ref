@@ -253,8 +253,9 @@ save_png (ধাপ 19d) চাপা (compressed) PNG লেখে - আঁক�
 @entry gfx_save_screenshot
 @summary একটা ছবি স্ক্রিনশট ফাইল হিসেবে রাখা (আর USB stick-এ কপি), Print Screen যেমন করে।
 @desc
-save_screenshot s-কে লেখে /home/Pictures/Screenshots/screenshot-
-YYYY-MM-DD-HHMMSS.png হিসেবে (স্থানীয় সময়, /etc/rozos.conf-এর utc_offset থেকে)।
+save_screenshot s-কে লেখে ~/Pictures/Screenshots/screenshot-
+YYYY-MM-DD-HHMMSS.png হিসেবে (স্থানীয় সময়, /etc/rozos.conf-এর utc_offset থেকে;
+~ মানে $HOME, root-এর /home - ধাপ 42p)।
 দ্বিতীয় একটা USB stick (FAT বা exFAT, rozOS যেটা থেকে চালু হয়েছে সেটা নয়) mount করা
 থাকলে ফাইলটা তার rozOS-screenshots ফোল্ডারেও কপি করে sync চালায়। saved আর usb পথগুলো
 পায় (সেই কপি না হলে "")। usb_stick_dir এমন stick-এর mount পথ out-এ রাখে। (ধাপ 27a)

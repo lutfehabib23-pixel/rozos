@@ -1,7 +1,7 @@
 /*
  * camera — USB ক্যামেরা দেখা আর ছবি তোলা (ধাপ ৪২ছ)
  *
- * জানালা: `camera`। ছবি: Take photo (Space বা Enter) → /home/Pictures/Camera/photo-YYYY-MM-DD-HHMMSS.jpg।
+ * জানালা: `camera`। ছবি: Take photo (Space বা Enter) → ~/Pictures/Camera/photo-YYYY-MM-DD-HHMMSS.jpg।
  * Size: ক্যামেরার ধরন আর মাপ; Mirror: আয়নার মতো (শুধু দেখায়, ছবিতে নয়)।
  * শেল থেকে: camera -l (মাপের তালিকা), camera -o FILE.jpg [-s WxH] [-y] (একটা ছবি), camera -t SEC (গতি মাপা)।
  *
@@ -23,9 +23,10 @@
 #include <linux/videodev2.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define DEV  "/dev/video0"
-#define DIRP "/home/Pictures/Camera"
+#define DIRP "Pictures/Camera"                   /* ধাপ ৪২ত: নিজের home-এ */
 #define NBUF 2
 #define MAXM 64
 
@@ -231,12 +232,11 @@ static void photo_path(char *p, size_t n)
     time_t t = time(NULL);
     struct tm *tm = localtime(&t);
     int k;
-    mkdir("/home/Pictures", 0755);
-    mkdir(DIRP, 0755);
-    snprintf(p, n, DIRP "/photo-%04d-%02d-%02d-%02d%02d%02d.jpg", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+    const char *dir = roz_home_dir(DIRP);
+    snprintf(p, n, "%s/photo-%04d-%02d-%02d-%02d%02d%02d.jpg", dir, tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
              tm->tm_hour, tm->tm_min, tm->tm_sec);
     for (k = 2; access(p, F_OK) == 0 && k < 100; k++)
-        snprintf(p, n, DIRP "/photo-%04d-%02d-%02d-%02d%02d%02d-%d.jpg", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+        snprintf(p, n, "%s/photo-%04d-%02d-%02d-%02d%02d%02d-%d.jpg", dir, tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
                  tm->tm_hour, tm->tm_min, tm->tm_sec, k);
 }
 
@@ -453,10 +453,9 @@ int main(int argc, char **argv)
         ui_do_check(u, 334, by + 8, "Mirror", &mirror);
         if (ui_do_button(u, W - 122, by, 110, 32, "Open folder")) {
             pid_t p;
-            mkdir("/home/Pictures", 0755);
-            mkdir(DIRP, 0755);
+            const char *dir = roz_home_dir(DIRP);
             p = fork();
-            if (p == 0) { execl("/bin/files", "files", DIRP, (char *)NULL); _exit(127); }
+            if (p == 0) { execl("/bin/files", "files", dir, (char *)NULL); _exit(127); }
         }
         if (msg[0]) snprintf(line, sizeof(line), "%s", msg);
         else if (!e && !err && fps < 1) snprintf(line, sizeof(line), "%s", card);

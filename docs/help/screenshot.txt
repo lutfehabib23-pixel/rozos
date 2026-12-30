@@ -13,7 +13,7 @@ In the text console (no desktop) Print Screen works too - the kernel
 saves the picture and prints where it went.
 
 == Where the pictures go ==
-  /home/Pictures/Screenshots/screenshot-2026-11-29-013005.png
+  ~/Pictures/Screenshots/screenshot-2026-11-29-013005.png
 The time is your local time (utc_offset in /etc/rozos.conf, like the
 desktop clock). On the ISO pen drive this folder is kept (see
 [[persistence]]).

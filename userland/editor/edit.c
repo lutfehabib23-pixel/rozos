@@ -47,6 +47,7 @@
 #include <wchar.h>
 #include <rozcref.h>
 #include <rozos.h>                  /* ধাপ ৩৮প: rozos_tty_raw */
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define TAB_STOP   4
 #define MSG_MAX    160
@@ -1229,7 +1230,7 @@ static int extra_libs(const char *file, const char **libs, int max)
     return n;
 }
 
-/* ধাপ ১৭গ: কম্পাইলার — .cpp/.cc/.cxx = g++; .c = tcc, বা /home/.rozcc-তে "gcc" থাকলে gcc
+/* ধাপ ১৭গ: কম্পাইলার — .cpp/.cc/.cxx = g++; .c = tcc, বা ~/.rozcc-তে "gcc" থাকলে gcc
  * (Code-এর Build মেনুর একই বাছাই)। gcc/g++ না থাকলে NULL (C-তে tcc-তে ফেরে) */
 static int prog_exists(const char *name)
 {
@@ -1245,7 +1246,7 @@ static const char *pick_compiler(const char *ext)
     if (!strcmp(ext, ".cpp") || !strcmp(ext, ".cc") || !strcmp(ext, ".cxx")) return prog_exists("g++") ? "g++" : NULL;
     {
         char b[16] = "";
-        FILE *f = fopen("/home/.rozcc", "r");
+        FILE *f = fopen(roz_home(".rozcc"), "r");
         if (f) {
             if (!fgets(b, sizeof(b), f)) b[0] = '\0';
             fclose(f);

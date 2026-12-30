@@ -56,6 +56,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define UNDO_MAX  16
 #define MAXL      16                      /* ধাপ ৩৭ভ: স্তর (layer) */
@@ -128,7 +129,7 @@ static int topa[T_COUNT] = { 100, 100, 100, 100, 100, 100, 100, 100, 100 };   /*
 static int shape_outline = 1, shape_fillmode;      /* fill: 0 নেই, 1 = রং ২, 2 = রং ১ (আগের "ভরাট") */
 static int text_size = 24, text_bold, text_italic, text_under, text_strike, text_bg, text_font;
 static char status[200] = "left: colour 1   right: colour 2   Ctrl+Z undo";
-static char path[512] = "/home/drawing.png";
+static char path[512];                           /* main: ~/drawing.png */
 static int named;                         /* ধাপ ১৪খ: নাম বাছাই হয়েছে (বা কমান্ডে দেওয়া) */
 static int dirty;                         /* ধাপ ১৯ঘ: সংরক্ষণ না করা বদল */
 static int scroll_x, scroll_y;
@@ -1451,7 +1452,7 @@ static void invert_sel(void)
 #define CLIP_PATH "/tmp/.rozpaint-clip"
 static void clip_put(const gfx_surface *img)
 {
-    FILE *f = fopen(CLIP_PATH, "wb");
+    FILE *f = roz_private(CLIP_PATH);
     int y, wh[2];
     if (!f) return;
     wh[0] = img->w;
@@ -2483,7 +2484,7 @@ static void export_as(const char *ext)
     else { snprintf(m, sizeof(m), "Cannot write %s:\n%s", p, strerror(errno)); ui_msgbox("Paint", m, UI_MB_OK | UI_MB_ERROR); }
 }
 
-/* ৩৭ভ: Set as desktop background — /home/Pictures/paint-background.png আর /etc/rozos.conf-এর wallpaper= */
+/* ৩৭ভ: Set as desktop background — ~/Pictures/paint-background.png আর rozos.conf-এর wallpaper= (rozhome.h: কার ফাইলে) */
 static int conf_set(const char *file, const char *key, const char *value)
 {
     char tmp[300], line[400];
@@ -2508,13 +2509,13 @@ static int conf_set(const char *file, const char *key, const char *value)
 
 static void set_background(void)
 {
-    const char *p = "/home/Pictures/paint-background.png";
+    char p[400];
     char m[400];
-    mkdir("/home/Pictures", 0755);
+    snprintf(p, sizeof(p), "%s/paint-background.png", roz_home_dir("Pictures"));
     commit_text();
     commit_sel();
     shape_commit();
-    if (write_picture(p) != 0 || conf_set("/etc/rozos.conf", "wallpaper", p) != 0) {
+    if (write_picture(p) != 0 || conf_set(roz_conf_file("wallpaper"), "wallpaper", p) != 0) {
         snprintf(m, sizeof(m), "Cannot set the background:\n%s", strerror(errno));
         ui_msgbox("Paint", m, UI_MB_OK | UI_MB_ERROR);
         return;
@@ -2594,7 +2595,7 @@ static void new_picture(int w, int h)
     canvas_fixed = 0;                            /* নতুন ছবি জানালার মাপে — জানালার সাথে বাড়ে */
     free_stack(undo_st, &undo_n);
     free_stack(redo_st, &redo_n);
-    snprintf(path, sizeof(path), "/home/drawing.png");
+    snprintf(path, sizeof(path), "%s", roz_home("drawing.png"));
     named = 0;
     dirty = 0;
     snprintf(status, sizeof(status), "new picture %dx%d", n->w, n->h);
@@ -3553,6 +3554,7 @@ int main(int argc, char **argv)
     int sb_drag = 0, sb_off = 0;                       /* ৩৭ভ: স্ক্রলবার (১ খাড়া, ২ আড়া) */
     int poly_click_pending = 0;
 
+    snprintf(path, sizeof(path), "%s", roz_home("drawing.png"));
     if (argc > 1) { snprintf(path, sizeof(path), "%s", argv[1]); named = 1; }
     if (gfx_init_window("Paint", 1000, 720) < 0 && gfx_init_window("Paint", 0, 0) < 0) {
         perror("paint: /dev/fb0");

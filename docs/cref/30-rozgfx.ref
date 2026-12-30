@@ -567,8 +567,9 @@ int main(void)
 @syntax int gfx_usb_stick_dir(char *out, size_t size);
 @summary Save a picture as a screenshot file (and copy it to a USB stick), like Print Screen does.
 @desc
-save_screenshot writes s as /home/Pictures/Screenshots/screenshot-
-YYYY-MM-DD-HHMMSS.png (local time from utc_offset in /etc/rozos.conf).
+save_screenshot writes s as ~/Pictures/Screenshots/screenshot-
+YYYY-MM-DD-HHMMSS.png (local time from utc_offset in /etc/rozos.conf;
+~ is $HOME, /home for root - phase 42p).
 If a second USB stick (FAT or exFAT, not the one rozOS booted from) is
 mounted, it also copies the file to its rozOS-screenshots folder and runs
 sync. saved and usb receive the paths ("" when that copy was not made).

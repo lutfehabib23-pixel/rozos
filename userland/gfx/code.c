@@ -33,6 +33,7 @@
 #include <rozbn.h>
 #include <rozcref.h>                             /* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল */
 #include "crefpane.h"                            /* ধাপ ৩৮ঙ: crefview-এর পুরো UI (খোঁজা, তালিকা, আইকন) */
+#include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define TOOL_H   32
 #define STATUS_H 22
@@ -58,8 +59,8 @@ static int cw = 8, chh = 16, font_px = 16;
 static int show_numbers = 1, show_output;
 static int show_cref;                            /* ধাপ ৩৮ঘ: ডানের C সহায়িকা প্যানেল (F6; ৩৮দ-এর আগে F9) */
 /* ধাপ ৩৮ঙ: পুরো C reference জানালা ডানে পিন — এডিটর আর প্যানেল ভাগ (এডিটরের অংশ %, শুরুতে ৫০), মাঝের দাগ টেনে বদলানো,
- * মনে থাকে /home/.rozcode-split-এ */
-#define SPLIT_CONF "/home/.rozcode-split"
+ * মনে থাকে ~/.rozcode-split-এ */
+#define SPLIT_CONF roz_home(".rozcode-split")
 #define SPLIT_W 6
 static int cref_split = 50, split_drag, cref_ready;
 static char status_msg[160];
@@ -478,7 +479,7 @@ static void new_file(void)
     if (!confirm_discard()) return;
     clear_all();
     insert_line(0, "", 0);
-    if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/home");
+    if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), "%s", roz_home(""));
     snprintf(path, sizeof(path), "%s/untitled.c", strcmp(cwd, "/") ? cwd : "");
     untitled = 1;
     modified = 0;
@@ -505,8 +506,8 @@ static void new_game_file_t(int smp)
         ui_msgbox("Code", msg, UI_MB_OK | UI_MB_ERROR);
         return;
     }
-    if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/home");
-    if (!strcmp(cwd, "/usr/share/templates") || !strcmp(cwd, "/")) strcpy(cwd, "/home");
+    if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), "%s", roz_home(""));
+    if (!strcmp(cwd, "/usr/share/templates") || !strcmp(cwd, "/")) snprintf(cwd, sizeof(cwd), "%s", roz_home(""));
     snprintf(path, sizeof(path), "%s/untitled.c", cwd);
     untitled = 1;
     modified = 1;
@@ -524,8 +525,8 @@ static void new_cpp_file(void)
         clear_all();
         insert_line(0, "", 0);
     }
-    if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/home");
-    if (!strcmp(cwd, "/usr/share/templates") || !strcmp(cwd, "/")) strcpy(cwd, "/home");
+    if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), "%s", roz_home(""));
+    if (!strcmp(cwd, "/usr/share/templates") || !strcmp(cwd, "/")) snprintf(cwd, sizeof(cwd), "%s", roz_home(""));
     snprintf(path, sizeof(path), "%s/untitled.cpp", cwd);
     untitled = 1;
     modified = 1;
@@ -658,8 +659,8 @@ static void out_add(const char *s)
 }
 
 /* ---------- ধাপ ১৭গ: C++ (g++) আর C-র কম্পাইলার বাছাই ---------- */
-static int c_use_gcc;                    /* 1 = .c ফাইল GCC দিয়ে (/home/.rozcc-তে "gcc") */
-#define CC_CONF "/home/.rozcc"
+static int c_use_gcc;                    /* 1 = .c ফাইল GCC দিয়ে (~/.rozcc-তে "gcc") */
+#define CC_CONF roz_home(".rozcc")
 
 static void cc_load(void)
 {
@@ -2416,7 +2417,7 @@ int main(int argc, char **argv)
     } else {
         char cwd[256];
         insert_line(0, "", 0);
-        if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/home");
+        if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), "%s", roz_home(""));
         snprintf(path, sizeof(path), "%s/untitled.c", strcmp(cwd, "/") ? cwd : "");
         untitled = 1;
         snprintf(status_msg, sizeof(status_msg), "F10 or click the menu - Ctrl+S saves, F5 runs");

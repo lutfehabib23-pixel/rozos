@@ -17,7 +17,8 @@ PSF1/PSF2 font চলে)। বদলালে পর্দা মোছা হ
   টার্মিনাল, Code, cref   JetBrains Mono 15 px (সমান-চওড়া ঘর)
 Settings > Fonts-এ বদলান ([[settings]]): একটা font, একটা মাপ বাছুন, নমুনা দেখুন, Apply।
 নতুন জানালা এটা ব্যবহার করে; সবার জন্য Start > Restart।
-এগুলো /etc/rozos.conf-এর লাইন:
+এগুলো /etc/rozos.conf-এর লাইন (root ছাড়া অন্য ইউজারের নিজের ~/.config/rozos.conf,
+[[settings]] দেখুন):
   ui_font=/usr/share/fonts/Inter-Regular.ttf      ui_font_size=14
   mono_font=/usr/share/fonts/JetBrainsMono-Regular.ttf   mono_font_size=15
 /usr/share/fonts-এর font (সব বিনামূল্যে, SIL Open Font License; LICENSE-*.txt ফাইল
@@ -51,4 +52,4 @@ Settings > Fonts-এ "Bengali:" বোতাম।
 `kinstall --resolution auto` = Limine বাছে (QEMU-তে 1280x800)। firmware কোনো মাপ না
 পারলে Limine অন্য একটা বাছে।
 [[kinstall]], [[boot-menu]] দেখুন।
-#en-sha 8d2001d6865a8eba2602e8702f71ab661ea78899a86b4f081a3d493b208b1a23
+#en-sha e16485f4e8f802094d50e7f520a007341e4279e5bae3bb7b2add27f08fa1c47c

@@ -7,7 +7,7 @@
  *   bt connect NAME / bt disconnect NAME / bt remove NAME
  *   bt services NAME        যন্ত্র কী কী পারে (SDP)
  *   bt audio NAME / off     ধাপ ৩৫গ: সব শব্দ Bluetooth স্পিকারে (A2DP, SBC) / আবার এই কম্পিউটারে
- *   bt send NAME FILE       ধাপ ৩৫ঘ: ফোনে ফাইল (OBEX Object Push); আসা ফাইল /home/Downloads/Bluetooth-এ
+ *   bt send NAME FILE       ধাপ ৩৫ঘ: ফোনে ফাইল (OBEX Object Push); আসা ফাইল ~/Downloads/Bluetooth-এ
  *   bt pair KEYBOARD/MOUSE  ধাপ ৩৫ঙ: জোড়া বাঁধলেই কাজ করে (HID boot, /dev/btinput)
  *   bt pan PHONE / off      ধাপ ৩৭ধ: ফোনের ইন্টারনেট Bluetooth দিয়ে (PAN, BNEP → bnep0); bt pan = অবস্থা
  *   bt raw NAME RATE FILE   ধাপ ৩৮ফ: ফাইলের বাইট সরাসরি যন্ত্রের Serial Port-এ (SPP) — RATE বাইট/সেকেন্ড (প্রিন্টার, print)
@@ -56,7 +56,7 @@ int main(int argc, char **argv)
                "       bt audio NAME         play all sound on a Bluetooth speaker/headphones (A2DP)\n"
                "       bt audio off          sound back to this computer\n"
                "       bt send NAME FILE     send a file to a phone/computer (OBEX Object Push)\n"
-               "                             files you get land in /home/Downloads/Bluetooth\n"
+               "                             files you get land in ~/Downloads/Bluetooth\n"
                "       bt pan PHONE          use the phone's internet over Bluetooth (PAN, bnep0)\n"
                "                             (turn on Bluetooth tethering on the phone first)\n"
                "       bt pan / bt pan off   PAN status / stop\n"

@@ -5,7 +5,7 @@
   `camera -t 5`                     ৫ সেকেন্ড ধরে সেকেন্ডে কয়টা ছবি আসে মাপা
 
 == জানালা ==
-  Take photo     Space বা Enter: /home/Pictures/Camera/photo-তারিখ.jpg-এ রাখে
+  Take photo     Space বা Enter: ~/Pictures/Camera/photo-তারিখ.jpg-এ রাখে
   640 x 480 ...  ছবির মাপ আর ধরন বাছা
   Mirror         আয়নার মতো দেখায় (তোলা ছবি উল্টানো হয় না)
   Open folder    ছবিগুলো [[filemanager|Files]]-এ
@@ -40,4 +40,4 @@ MJPEG ছবিতে প্রায়ই Huffman টেবিল থাকে
 == এখনো নেই ==
 ভিডিও রেকর্ড, [[browser]]-এ ক্যামেরা, উজ্জ্বলতা আর ফোকাসের সেটিং,
 H.264 ছবি, একসাথে একাধিক ক্যামেরা।
-#en-sha 2e3d7e069c6a29a2a95ad7c25adde79f04686cc59f86dccad0341e78f169330c
+#en-sha 545c2c6ff6065507f2a6791dc052a822730775d9523066cf48d95c8e7620a0d5
