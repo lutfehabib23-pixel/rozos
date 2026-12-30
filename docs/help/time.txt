@@ -23,4 +23,6 @@ The PC clock itself is never changed, so Windows stays right.
   `rozntp`          set the time from the internet, say how wrong it was
   `rozntp -n`       only show      `rozntp SERVER`   your own server
   `date`            see [[date]]
+Every user may change the time (phase 42r, [[user]]); an own SERVER is for
+administrators.
 In /etc/rozos.conf: utc_offset=+06:00, rtc=local|utc, ntp=on|off.

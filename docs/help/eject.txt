@@ -6,6 +6,7 @@ seconds. The disc itself is /dev/cda while it is inside.
   `ls /mnt/cd`         the files on the disc
   `eject`              lets go of the disc and opens the drive
   `eject /mnt/cd2`     the same for another drive
+Every user may do this (phase 42r).
 In Files: right-click the disc, then Eject.
 If a file on the disc is open, eject says so; close it and try again.
 

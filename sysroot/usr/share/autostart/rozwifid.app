@@ -1,3 +1,3 @@
-# rozwm starts this when the desktop starts (/usr/share/autostart) - help wifi
+# init runs "service:" as root before the desktop (/usr/share/autostart) - help wifi
 name: WiFi service (saved networks connect by themselves)
-run: rozwifid
+service: rozwifid

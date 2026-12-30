@@ -1,6 +1,6 @@
 /* rozOS — rozbtd-এর সাথে কথা বলা (ধাপ ৩৫খ): bt, settings আর systest ব্যবহার করে
  *
- * Unix socket "/tmp/.rozbtd"। ক্লায়েন্ট এক লাইনে কমান্ড পাঠায় ("scan 10\n"), rozbtd লাইন ফেরত দেয়:
+ * Unix socket "/run/rozbtd"। ক্লায়েন্ট এক লাইনে কমান্ড পাঠায় ("scan 10\n"), rozbtd লাইন ফেরত দেয়:
  *   MSG লেখা                    মানুষের জন্য বার্তা
  *   DEV ঠিকানা ধরন rssi kind অবস্থা নাম   যন্ত্র (অবস্থা: connected / paired / found)
  *   ADAPTER ঠিকানা|নাম|ভার্সন|নির্মাতা   NOADAPTER   VISIBLE 0|1
@@ -14,8 +14,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
+/* ধাপ ৪২দ: /run/-এর নাম শুধু root নিতে পারে, তাই কেউ নকল সার্ভিস খুলে পাসওয়ার্ড বা ফাইল নিতে পারে না */
 #ifndef BTD_SOCK
-#define BTD_SOCK "/tmp/.rozbtd"
+#define BTD_SOCK "/run/rozbtd"
 #endif
 
 static inline int btd_connect(void)
@@ -33,7 +34,9 @@ static inline int btd_connect(void)
 /* rozbtd চালু করা (নিজের session-এ, টার্মিনাল ছাড়া) — অপেক্ষা করে না */
 static inline void btd_spawn(void)
 {
-    pid_t p = fork();
+    pid_t p;
+    if (geteuid() != 0) return;                 /* ধাপ ৪২দ: সার্ভিস root-এর; init চালায় */
+    p = fork();
     if (p == 0) {
         int n = open("/dev/null", O_RDWR);
         setsid();

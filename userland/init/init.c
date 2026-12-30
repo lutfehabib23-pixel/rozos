@@ -35,6 +35,9 @@
 #include <dirent.h>
 #include <sys/reboot.h>                      /* ধাপ ৩৯ছ: ফেরার পরে আগের kernel-এ রিস্টার্ট */
 #include <sys/utsname.h>
+#include <sys/socket.h>                      /* ধাপ ৪২দ */
+#include <sys/un.h>
+#include <rozwm_proto.h>
 
 #define SHELL "/bin/rozsh"
 
@@ -169,6 +172,157 @@ static void authd_ended(pid_t pid)
     start_authd();
 }
 
+/* ---------- ধাপ ৪২দ: পেছনের root সার্ভিস (WiFi, Bluetooth, আপডেট) ----------
+ * আগে ডেস্কটপ (rozwm) এগুলো চালাত, তাই ডেস্কটপের ইউজারের ক্ষমতায় চলত। এখন /usr/share/autostart/NAME.app-এর
+ * "service:" লাইনের কমান্ড init-এর একটা সন্তান (`init --services`) root হয়ে চালায়, ডেস্কটপের আগে থেকেই। ক্র্যাশ করলে
+ * আবার চালায় (একটু একটু বেশি থেমে); নিজে 0 দিয়ে শেষ হলে (bt stop) আর নয়।
+ * Settings > Startup apps-এ বন্ধ করাগুলো SVC_OFF-এ (প্রতি লাইনে একটা .app); বদলালে এক সেকেন্ডে থামে বা চালু হয়। */
+#define SVC_DIR "/usr/share/autostart"
+#define SVC_OFF "/etc/autostart-disabled"
+#define MAXSVC  16
+struct svc { char app[64], cmd[160]; pid_t pid; int off, done, fails; long t0, next; };
+static int copy_file(const char *from, const char *to);
+static struct svc sv[MAXSVC];
+static int nsv;
+
+static long mono_s(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long)t.tv_sec;
+}
+
+static void svc_scan(void)
+{
+    DIR *d = opendir(SVC_DIR);
+    struct dirent *e;
+    while (d && (e = readdir(d)) && nsv < MAXSVC) {
+        char p[330], line[256];
+        size_t l = strlen(e->d_name);
+        FILE *f;
+        if (l < 5 || l >= sizeof(sv[0].app) || strcmp(e->d_name + l - 4, ".app")) continue;
+        snprintf(p, sizeof(p), SVC_DIR "/%s", e->d_name);
+        if (!(f = fopen(p, "r"))) continue;
+        while (fgets(line, sizeof(line), f)) {
+            char *v = line + 8;
+            if (strncmp(line, "service:", 8)) continue;
+            v[strcspn(v, "\r\n")] = 0;
+            while (*v == ' ') v++;
+            if (!*v || strlen(v) >= sizeof(sv[0].cmd)) continue;
+            strcpy(sv[nsv].app, e->d_name);
+            strcpy(sv[nsv].cmd, v);
+            sv[nsv++].pid = -1;
+            break;
+        }
+        fclose(f);
+    }
+    if (d) closedir(d);
+}
+
+static void svc_read_off(void)
+{
+    char line[128];
+    FILE *f = fopen(SVC_OFF, "r");
+    int i;
+    for (i = 0; i < nsv; i++) sv[i].off = 0;
+    while (f && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n ")] = 0;
+        for (i = 0; i < nsv; i++) if (!strcmp(sv[i].app, line)) sv[i].off = 1;
+    }
+    if (f) fclose(f);
+}
+
+static void svc_start(struct svc *s)
+{
+    s->t0 = mono_s();
+    s->pid = fork();
+    if (s->pid == 0) {
+        char *av[12], *t, *save = NULL, path[100];
+        int n = 0, fd = open("/dev/null", O_RDWR);
+        setsid();
+        if (fd >= 0) { dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
+        for (t = strtok_r(s->cmd, " ", &save); t && n < 11; t = strtok_r(NULL, " ", &save)) av[n++] = t;
+        av[n] = NULL;
+        snprintf(path, sizeof(path), "%s%s", av[0][0] == '/' ? "" : "/bin/", av[0]);
+        execve(path, av, shell_envp);
+        _exit(127);
+    }
+}
+
+static int desktop_runs(void)
+{
+    struct sockaddr_un a;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0), ok;
+    if (fd < 0) return 0;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    strcpy(a.sun_path, ROZWM_SOCKET);
+    ok = connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0;
+    close(fd);
+    return ok;
+}
+
+static int services_main(int wait_desktop)
+{
+    struct stat st;
+    long mt = -1, sz = -1;
+    int i, status;
+    pid_t p;
+    svc_scan();
+    if (!nsv) return 0;                          /* rescue: কোনো সার্ভিস নেই */
+    if (stat(SVC_OFF, &st) < 0) copy_file("/home/.config/autostart-disabled", SVC_OFF);   /* প্রথমবার: আগের পছন্দ */
+    while (wait_desktop && !desktop_runs()) sleep(2);   /* বুট মেনুর Text mode (মেরামত): `desktop` দিলে তবেই, আগের মতো */
+    for (;;) {
+        long m = 0, z = 0, now = mono_s();
+        while ((p = waitpid(-1, &status, WNOHANG)) > 0)
+            for (i = 0; i < nsv; i++) if (sv[i].pid == p) {
+                static const int again[] = { 1, 2, 5, 10, 30 };
+                sv[i].pid = -1;
+                sv[i].done = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                if (now - sv[i].t0 > 60) sv[i].fails = 0;
+                sv[i].next = now + again[sv[i].fails];
+                if (sv[i].fails < 4) sv[i].fails++;
+            }
+        if (stat(SVC_OFF, &st) == 0) { m = (long)st.st_mtime; z = (long)st.st_size + 1; }
+        if (m != mt || z != sz) { mt = m; sz = z; svc_read_off(); }
+        for (i = 0; i < nsv; i++) {
+            if (sv[i].off) {
+                if (sv[i].pid > 0) kill(sv[i].pid, SIGTERM);
+                sv[i].done = sv[i].fails = 0;
+                sv[i].next = 0;
+            } else if (sv[i].pid <= 0 && !sv[i].done && now >= sv[i].next) svc_start(&sv[i]);
+        }
+        sleep(1);
+    }
+}
+
+static pid_t svcd = -1;
+static int svcd_wait;
+
+static void start_services(int wait_desktop)
+{
+    svcd_wait = wait_desktop;
+    svcd = fork();
+    if (svcd == 0) {
+        char *av[] = { "init", "--services", wait_desktop ? "wait" : NULL, NULL };
+        setsid();
+        execve("/bin/init", av, shell_envp);
+        _exit(0);
+    }
+}
+
+/* wait()-এ পাওয়া সন্তান: init-এর নিজের সার্ভিস হলে আবার চালানো */
+static void child_ended(pid_t pid, int status)
+{
+    authd_ended(pid);
+    if (pid > 0 && pid == svcd) {
+        svcd = -1;
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return;
+        sleep(1);
+        start_services(svcd_wait);
+    }
+}
+
 /* serial-এ shell (ডেস্কটপ চলার সময়) */
 static pid_t start_serial_shell(void)
 {
@@ -210,7 +364,7 @@ static int run_desktop(void)
     for (;;) {
         pid = wait(&status);
         if (pid == wm) break;
-        authd_ended(pid);                              /* ধাপ ৪২ণ */
+        child_ended(pid, status);                      /* ধাপ ৪২ণ, ৪২দ */
         if (pid == ser) ser = start_serial_shell();    /* serial shell শেষ হলে নতুন */
         if (pid < 0) break;
     }
@@ -816,6 +970,8 @@ int main(int argc, char **argv)
 {
     int fails = 0;
 
+    if (argc > 1 && !strcmp(argv[1], "--services") && getuid() == 0 && getppid() == 1)
+        return services_main(argc > 2);          /* ধাপ ৪২দ */
     if (getpid() != 1) {
         fprintf(stderr, "init: must run as pid 1 (started by the kernel)\n");
         return 1;
@@ -841,6 +997,7 @@ int main(int argc, char **argv)
     setup_firewall();                            /* ধাপ ৩৯ঠ: নেটের কাজ শুরুর আগে */
     setup_clock();                               /* ধাপ ২৮ক */
     start_authd();                               /* ধাপ ৪২ণ */
+    start_services(argc > 1 && !strcmp(argv[1], "text"));   /* ধাপ ৪২দ */
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {
         int r = run_desktop();
         if (r > 0) printf("\ninit: the desktop ended (code %d) - text console\n", r);
@@ -860,7 +1017,7 @@ int main(int argc, char **argv)
         t0 = (long)time(NULL);
         do {
             pid = wait(&status);                 /* অন্য সন্তান এলে শুধু সরানো */
-            authd_ended(pid);                    /* ধাপ ৪২ণ */
+            child_ended(pid, status);            /* ধাপ ৪২ণ, ৪২দ */
         } while (pid > 0 && pid != shell);
 
         if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {

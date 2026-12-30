@@ -4,7 +4,7 @@
  * Pairing — Just Works / সংখ্যা মেলানো, পুরোনো যন্ত্রে PIN), link key মনে রাখা (/etc/bluetooth/devices.conf),
  * সংযোগ (ACL + authentication + encryption), জোড়া যন্ত্রের নিজে থেকে ফেরা সংযোগ নেওয়া, L2CAP-এর ভিত
  * (signaling, চ্যানেল খোলা/কনফিগ/বন্ধ, ভাঙা ACL জোড়া) আর SDP ক্লায়েন্ট (যন্ত্রের সেবার তালিকা)।
- * ক্লায়েন্ট (bt, Settings) কথা বলে Unix socket /tmp/.rozbtd-এ — btproto.h দেখো।
+ * ক্লায়েন্ট (bt, Settings) কথা বলে Unix socket /run/rozbtd-এ — btproto.h দেখো।
  * সব HCI packet /var/log/bt.btsnoop-এ (শেষে যোগ; ৪ MiB হলে .1)। নিজের লগ /var/log/rozbtd.log।
  * ডঙ্গল না থাকলে ২ সেকেন্ড পরপর খোঁজে (পরে লাগালেও চলে)। পরের ধাপে: A2DP (AVDTP + SBC), RFCOMM, HID। */
 #include <stdio.h>
@@ -34,6 +34,8 @@
 #endif
 #include "btproto.h"
 #include "sbcenc.h"                             /* ধাপ ৩৫গ: SBC এনকোডার */
+#include <pwd.h>
+#include <rozwm_proto.h>                        /* ধাপ ৪২দ: ডেস্কটপে কে আছে */
 #include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #ifdef HOSTTEST
@@ -100,6 +102,8 @@ static void snoop_open(void)
         else if (st.st_size >= 16) fresh = 0;
     }
     snoop = fopen(LOGPATH, fresh ? "wb" : "ab");
+    chmod(LOGPATH, 0600);                        /* ধাপ ৪২দ: এতে Bluetooth কিবোর্ডে লেখা সব কী থাকে */
+    chmod(LOGPATH ".1", 0600);
     if (!snoop || !fresh) return;
     fwrite("btsnoop\0", 1, 8, snoop);
     put32(snoop, 1);
@@ -564,6 +568,8 @@ static struct op {
     long deadline;
     char pin[17];
     char path[300];                                 /* ধাপ ৩৫ঘ: পাঠানোর ফাইল */
+    uid_t uid;                                      /* ধাপ ৪২দ: কে পাঠাচ্ছে (তার অনুমতিতেই পড়া) */
+    gid_t gid;
     int raw, rate;                                  /* ধাপ ৩৮ফ: raw = Serial Port-এ বাইট (প্রিন্টার), rate বাইট/সেকেন্ড */
     uint16_t tid;
     uint8_t sdp[16384];
@@ -1358,6 +1364,62 @@ static void a2dp_pump(void)
 #define RECV_DIR  "Downloads/Bluetooth"            /* ধাপ ৪২ত: নিজের home-এ */
 #define PANEL_BT  "/tmp/.rozpanel/bluetooth"
 
+/* ---- ধাপ ৪২দ: rozbtd root, কিন্তু ইউজারের ফাইল ধরে সেই ইউজার হয়েই ----
+ * নইলে `bt send`-এ অন্যের (বা /etc/shadow-এর মতো) ফাইল পাঠানো যেত, আর Downloads-এ symlink রেখে root দিয়ে লেখানো যেত */
+static void as_user(uid_t u, gid_t g)
+{
+    if (geteuid() != 0 || !u) return;
+    if (setegid(g) < 0 || seteuid(u) < 0) { logf_("cannot act as user %u", (unsigned)u); exit(1); }
+}
+static void as_root(void)
+{
+    if (geteuid() == 0 || getuid() != 0) return;
+    if (seteuid(0) < 0 || setegid(0) < 0) exit(1);
+}
+static void peer_of(int fd, uid_t *u, gid_t *g)
+{
+    struct ucred c;
+    socklen_t l = sizeof c;
+    *u = getuid(); *g = getgid();
+#ifndef HOSTTEST
+    *u = 65534; *g = 65534;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &c, &l) == 0) { *u = c.uid; *g = c.gid; }
+#else
+    (void)fd; (void)c; (void)l;
+#endif
+}
+/* এখন ডেস্কটপে কে আছে (rozwm-এর socket-এর মালিক), তার RECV_DIR; কেউ না থাকলে root-এর (/home) */
+static void desk_user(uid_t *u, gid_t *g, char *dir, size_t n)
+{
+    *u = getuid(); *g = getgid();
+    snprintf(dir, n, "%s", roz_home(RECV_DIR));
+#ifndef HOSTTEST
+    {
+        struct sockaddr_un a;
+        struct passwd *pw;
+        uid_t w; gid_t wg;
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) return;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        strcpy(a.sun_path, ROZWM_SOCKET);
+        if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0) {
+            peer_of(fd, &w, &wg);
+            if (w && (pw = getpwuid(w))) { *u = w; *g = pw->pw_gid; snprintf(dir, n, "%s/%s", pw->pw_dir, RECV_DIR); }
+        }
+        close(fd);
+    }
+#endif
+}
+static void make_dirs(const char *dir)
+{
+    char p[320];
+    size_t i;
+    snprintf(p, sizeof p, "%s", dir);
+    for (i = 1; p[i]; i++) if (p[i] == '/') { p[i] = 0; mkdir(p, 0755); p[i] = '/'; }
+    mkdir(p, 0755);
+}
+
 /* ---- SDP server: আমাদের একটা রেকর্ড ---- */
 struct sattr { uint16_t id; uint8_t n; uint8_t v[28]; };
 static const struct sattr OPP_REC[] = {
@@ -1578,7 +1640,9 @@ static struct rfc {
     long size, done, lastpct, notify_until, msc_wait;
     long pn_at;                                     /* ধাপ ৩৮ফ: PN পাঠানোর সময় (উত্তর না এলে PN ছাড়াই) */
     int dbg;                                        /* ধাপ ৩৮ফ: লগে লেখা ফ্রেম */
-    char path[300], name[128], tmp[300];
+    char path[300], name[128], tmp[460], dir[300];   /* dir, uid, gid: ধাপ ৪২দ — কার ফোল্ডারে আসছে */
+    uid_t uid;
+    gid_t gid;
     uint8_t in[70000];
     uint8_t out[20000];
 } R;
@@ -1669,10 +1733,10 @@ static void rfc_write(const uint8_t *p, int n)
 static void panel_note(const char *text)
 {
     FILE *f;
-    mkdir("/tmp/.rozpanel", 0755);
+    if (mkdir("/tmp/.rozpanel", 0755) == 0) chmod("/tmp/.rozpanel", 01777);   /* ধাপ ৪২দ: ইউজারের প্রোগ্রামও এখানে লেখে */
     f = fopen(PANEL_BT ".tmp", "w");
     if (!f) return;
-    fprintf(f, "text=%s\nclick=files %s\n", text, roz_home(RECV_DIR));
+    fprintf(f, "text=%s\nclick=files %s\n", text, R.dir);
     fclose(f);
     rename(PANEL_BT ".tmp", PANEL_BT);
     R.notify_until = now_ms() + 180000;
@@ -1680,7 +1744,7 @@ static void panel_note(const char *text)
 
 static void rfc_reset(const char *why)
 {
-    if (R.f) { fclose(R.f); R.f = NULL; if (!R.client && R.tmp[0]) unlink(R.tmp); }
+    if (R.f) { fclose(R.f); R.f = NULL; if (!R.client && R.tmp[0]) { as_user(R.uid, R.gid); unlink(R.tmp); as_root(); } }
     if (R.c && R.ch) l2_close(R.c, R.ch);
     if (why && R.state) logf_("RFCOMM closed: %s", why);
     {
@@ -1830,16 +1894,19 @@ static void ob_server_rx(const uint8_t *p, int n)
         } else if (h == 0xC3) R.size = (long)de_uint(p + i + 1, 4);
         else if (h == 0x48 || h == 0x49) {
             if (!R.f) {
-                roz_home_dir(RECV_DIR);
+                desk_user(&R.uid, &R.gid, R.dir, sizeof R.dir);   /* ধাপ ৪২দ */
                 if (!R.name[0]) strcpy(R.name, "received-file");
-                snprintf(R.tmp, sizeof R.tmp, "%s/.part-%s", roz_home(RECV_DIR), R.name);
+                snprintf(R.tmp, sizeof R.tmp, "%s/.part-%s", R.dir, R.name);
+                as_user(R.uid, R.gid);
+                make_dirs(R.dir);
                 R.f = fopen(R.tmp, "wb");
+                as_root();
                 R.done = 0;
                 if (!R.f) { ob_reply(0xD0, NULL, 0); logf_("cannot write %s: %s", R.tmp, strerror(errno)); return; }
                 logf_("receiving %s (%ld bytes) from %s", R.name, R.size, R.d ? R.d->name : "?");
             }
             if (hl > 3 && fwrite(p + i + 3, 1, (size_t)(hl - 3), R.f) != (size_t)(hl - 3)) {
-                fclose(R.f); R.f = NULL; unlink(R.tmp); ob_reply(0xCD, NULL, 0); return;   /* জায়গা নেই */
+                fclose(R.f); R.f = NULL; as_user(R.uid, R.gid); unlink(R.tmp); as_root(); ob_reply(0xCD, NULL, 0); return;   /* জায়গা নেই */
             }
             R.done += hl - 3;
         }
@@ -1847,16 +1914,18 @@ static void ob_server_rx(const uint8_t *p, int n)
     }
     if (code == 0x02) { ob_reply(0x90, NULL, 0); return; }
     if (R.f) {                                                /* শেষ — আসল নামে */
-        char dst[400], base[128], ext[40] = "", *dot;
+        char dst[500], base[128], ext[40] = "", *dot;
         int k = 2;
         struct stat st;
         fclose(R.f); R.f = NULL;
         snprintf(base, sizeof base, "%s", R.name);
         dot = strrchr(base, '.');
         if (dot && strlen(dot) < sizeof ext) { strcpy(ext, dot); *dot = 0; }
-        snprintf(dst, sizeof dst, "%s/%s", roz_home(RECV_DIR), R.name);
-        while (stat(dst, &st) == 0 && k < 1000) snprintf(dst, sizeof dst, "%s/%s (%d)%s", roz_home(RECV_DIR), base, k++, ext);
+        as_user(R.uid, R.gid);
+        snprintf(dst, sizeof dst, "%s/%s", R.dir, R.name);
+        while (stat(dst, &st) == 0 && k < 1000) snprintf(dst, sizeof dst, "%s/%s (%d)%s", R.dir, base, k++, ext);
         rename(R.tmp, dst);
+        as_root();
         R.tmp[0] = 0;
         logf_("received %s (%ld bytes)", dst, R.done);
         {
@@ -2097,8 +2166,10 @@ static void send_start_rfcomm(struct conn *c, int chn)
     if (R.state) { op_end(0, "another file transfer is running"); return; }
     memset(&R, 0, sizeof R - sizeof R.in - sizeof R.out);
     R.inn = R.outn = 0;
+    as_user(O.uid, O.gid);
     R.f = fopen(O.path, "rb");
-    if (!R.f || stat(O.path, &st) < 0) { op_end(0, "cannot open %s", O.path); if (R.f) fclose(R.f); R.f = NULL; return; }
+    as_root();
+    if (!R.f || fstat(fileno(R.f), &st) < 0 || !S_ISREG(st.st_mode)) { op_end(0, "cannot open %s", O.path); if (R.f) fclose(R.f); R.f = NULL; return; }
     R.size = (long)st.st_size;
     snprintf(R.name, sizeof R.name, "%s", strrchr(O.path, '/') ? strrchr(O.path, '/') + 1 : O.path);
     R.c = c; R.d = O.d; R.client = 1; R.initiator = 1; R.dlci = chn * 2; R.mtu = 1000; R.state = 1;
@@ -3356,6 +3427,10 @@ static void cli_cmd(int fd, char *line)
     if (!argc) { say(fd, "ERR empty command"); return; }
     if (!strcmp(argv[0], "ping")) { say(fd, "OK rozbtd"); return; }
     if (!strcmp(argv[0], "stop")) {
+        uid_t pu;
+        gid_t pg;
+        peer_of(fd, &pu, &pg);
+        if (pu != getuid()) { say(fd, "ERR only an administrator can stop the Bluetooth service"); return; }   /* ধাপ ৪২দ */
         for (i = 0; i < MAXCONN; i++) if (C[i].used) { uint8_t q[3] = { (uint8_t)C[i].h, (uint8_t)(C[i].h >> 8), 0x13 }; hcmd(0x01, 0x0006, q, 3); }
         say(fd, "OK stopping");
         logf_("stop asked");
@@ -3434,23 +3509,32 @@ static void cli_cmd(int fd, char *line)
         struct bdev *d;
         char *path = orig + 4;
         struct stat st;
+        uid_t pu;
+        gid_t pg;
+        int k;
         if (argc < 3) { say(fd, "ERR usage: send NAME FILE"); return; }
         while (*path == ' ') path++;
         while (*path && *path != ' ') path++;                  /* NAME বাদ */
         while (*path == ' ') path++;
-        if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { say(fd, "ERR no such file: %s", path); return; }
+        peer_of(fd, &pu, &pg);                                 /* ধাপ ৪২দ */
+        as_user(pu, pg);
+        k = stat(path, &st) < 0 || !S_ISREG(st.st_mode) || (k = open(path, O_RDONLY)) < 0 || close(k) < 0;
+        as_root();
+        if (k) { say(fd, "ERR no such file: %s", path); return; }
         d = dev_lookup(argv[1], &ambig);
         if (!d) { say(fd, "ERR no device \"%s\" - run bt scan first, or give the address", argv[1]); return; }
         if (d->le) { say(fd, "ERR %s is a BLE device - it cannot take files", d->name); return; }
         if (R.state) { say(fd, "ERR another file transfer is running"); return; }
         link_start(fd, OP_SEND, d, NULL);
-        if (O.kind == OP_SEND) { snprintf(O.path, sizeof O.path, "%s", path); O.deadline = now_ms() + 60000; }
+        if (O.kind == OP_SEND) { snprintf(O.path, sizeof O.path, "%s", path); O.uid = pu; O.gid = pg; O.deadline = now_ms() + 60000; }
         return;
     }
     if (!strcmp(argv[0], "raw")) {                           /* ৩৮ফ: raw NAME RATE FILE — Serial Port-এ বাইট (প্রিন্টার) */
         struct bdev *d;
         char *path = orig + 3;
         struct stat st;
+        uid_t pu;
+        gid_t pg;
         int rate, k;
         if (argc < 4) { say(fd, "ERR usage: raw NAME BYTES_PER_SECOND FILE"); return; }
         for (k = 0; k < 2; k++) {                              /* NAME আর RATE বাদ */
@@ -3461,14 +3545,18 @@ static void cli_cmd(int fd, char *line)
         rate = atoi(argv[2]);
         if (rate < 500) rate = 500;
         if (rate > 200000) rate = 200000;
-        if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { say(fd, "ERR no such file: %s", path); return; }
+        peer_of(fd, &pu, &pg);                                 /* ধাপ ৪২দ */
+        as_user(pu, pg);
+        k = stat(path, &st) < 0 || !S_ISREG(st.st_mode) || (k = open(path, O_RDONLY)) < 0 || close(k) < 0;
+        as_root();
+        if (k) { say(fd, "ERR no such file: %s", path); return; }
         d = dev_lookup(argv[1], &ambig);
         if (!d) { say(fd, "ERR no device \"%s\" - run bt scan first, or give the address", argv[1]); return; }
         if (d->le) { say(fd, "ERR %s is a BLE device - it has no serial port", d->name); return; }
         if (R.state) { say(fd, "ERR another file transfer is running"); return; }
         raw_next = 1; raw_rate_next = rate;
         link_start(fd, OP_SEND, d, NULL);
-        if (O.kind == OP_SEND) { snprintf(O.path, sizeof O.path, "%s", path); O.deadline = now_ms() + 60000; }
+        if (O.kind == OP_SEND) { snprintf(O.path, sizeof O.path, "%s", path); O.uid = pu; O.gid = pg; O.deadline = now_ms() + 60000; }
         return;
     }
     if (!strcmp(argv[0], "scan")) {
@@ -3554,6 +3642,9 @@ int main(void)
 {
     struct sockaddr_un a;
     int i, fd = btd_connect();
+#ifndef HOSTTEST
+    if (geteuid() != 0) { if (fd >= 0) close(fd); fprintf(stderr, "rozbtd: only root starts this (init does it)\n"); return 1; }   /* ধাপ ৪২দ */
+#endif
     if (fd >= 0) { close(fd); fprintf(stderr, "rozbtd: already running\n"); return 0; }
     signal(SIGPIPE, SIG_IGN);
     mkdir("/var", 0755); mkdir("/var/log", 0755);

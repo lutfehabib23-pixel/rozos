@@ -75,7 +75,7 @@ int main(int argc, char **argv)
     if (fd < 0) {
         btd_spawn();
         for (tries = 0; tries < 40 && fd < 0; tries++) { poll(NULL, 0, 100); fd = btd_connect(); }
-        if (fd < 0) { fprintf(stderr, "bt: cannot start the Bluetooth service (/bin/rozbtd)\n"); return 1; }
+        if (fd < 0) { fprintf(stderr, geteuid() ? "bt: the Bluetooth service is not running (off in Settings > Startup apps?)\n" : "bt: cannot start the Bluetooth service (/bin/rozbtd)\n"); return 1; }
         poll(NULL, 0, 300);                                    /* অ্যাডাপ্টার চালু হওয়ার সময় */
     }
     snprintf(cmd, sizeof cmd, "%s", c);

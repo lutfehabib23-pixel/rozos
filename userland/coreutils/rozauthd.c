@@ -8,6 +8,9 @@
  *   /var/log/auth.log   কে কখন কী চাইল (0600)
  *
  * ফাইল বদলায় পাশে নতুন লিখে rename করে: মাঝে বিদ্যুৎ গেলে পুরোনোটা বা নতুনটা থাকে, আধা নয়।
+ * ধাপ ৪২দ: RA_TASK — ছোট বাঁধা তালিকার কাজ (আপডেট, স্বাক্ষরিত প্যাকেজ, ঘড়ি, CD Eject) যেকোনো অ্যাকাউন্ট পাসওয়ার্ড ছাড়া চাইতে
+ * পারে। কমান্ড আর তার পথ এখানেই লেখা; ইউজার শুধু যাচাই করা নাম বা সংখ্যা দেয়।
+ *
  * rozauthd --test DIR: সব ফাইল আর socket DIR-এর ভেতরে (systest) */
 
 #include <stdio.h>
@@ -26,6 +29,7 @@
 #include <sys/mman.h>
 #include <sys/file.h>
 #include <sys/random.h>
+#include <sys/time.h>
 #include <rozos.h>
 #include <rozlock.h>
 #include <rozauth.h>
@@ -710,7 +714,11 @@ static void job_child(const struct acct *u, int tty)
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, NULL);
     if (tty >= 0) tcsetpgrp(tty, getpid());
-    if (u ? 0 : fchdir(job_fd[3]) < 0) { if (chdir("/") < 0) { } }
+    if (rq.op == RA_TASK) {                      /* ধাপ ৪২দ: চাওয়া-জনের ফোল্ডার আর stdin নয় */
+        i = open("/dev/null", O_RDWR);
+        if (i >= 0) job_fd[0] = i;
+        if (chdir("/") < 0) { }
+    } else if (u ? 0 : fchdir(job_fd[3]) < 0) { if (chdir("/") < 0) { } }
     for (i = 0; i < 3; i++) if (dup2(job_fd[i], i) < 0) _exit(126);
     for (i = 3; i < 64; i++) close(i);
     umask(022);
@@ -736,6 +744,134 @@ static void job_child(const struct acct *u, int tty)
     execvp(job_argv[0], job_argv);
     fprintf(stderr, "runas: %s: %s\n", job_argv[0], errno == ENOENT ? "command not found" : strerror(errno));
     _exit(errno == ENOENT ? 127 : 126);
+}
+
+/* ---------- ধাপ ৪২দ: বাঁধা তালিকার কাজ ---------- */
+#define OS_ISO "/var/cache/rozupdate/rozos-update.iso"      /* rozupdate-এর সার্ভিস স্বাক্ষর আর sha256 মিলিয়ে তবে এই নামে রাখে */
+
+static void conf_val(const char *key, char *out, size_t n, const char *def)
+{
+    char *b = load("/etc/rozos.conf"), l[400];
+    const char *p = b;
+    size_t k = strlen(key);
+    snprintf(out, n, "%s", def);
+    while (b && (p = next_line(p, l, sizeof(l)))) if (!strncmp(l, key, k) && l[k] == '=') { l[strcspn(l, "\r")] = 0; snprintf(out, n, "%s", l + k + 1); }
+    free(b);
+}
+static int conf_put(const char *key, const char *val)
+{
+    char *b = load("/etc/rozos.conf"), *o;
+    const char *p, *q;
+    size_t k = strlen(key), n = 0;
+    int r, done = 0;
+    if (!b) return -EIO;
+    if (!(o = (char *)calloc(1, FILE_MAX + 256))) { free(b); return -ENOMEM; }
+    for (p = b; *p; p = q) {
+        const char *e = strchr(p, '\n');
+        size_t l = e ? (size_t)(e - p) + 1 : strlen(p);
+        q = p + l;
+        if (!strncmp(p, key, k) && p[k] == '=') {
+            if (!done) n += (size_t)sprintf(o + n, "%s=%s\n", key, val);
+            done = 1;
+            continue;
+        }
+        memcpy(o + n, p, l);
+        n += l;
+        if (!e) o[n++] = '\n';
+    }
+    if (!done) sprintf(o + n, "%s=%s\n", key, val);
+    r = store("/etc/rozos.conf", o, 0644);
+    free(b);
+    free(o);
+    return r;
+}
+static int offset_ok(const char *s, long *sec)          /* +06:00 */
+{
+    int i;
+    long h, m;
+    if (strlen(s) != 6 || (s[0] != '+' && s[0] != '-') || s[3] != ':') return 0;
+    for (i = 1; i < 6; i++) if (i != 3 && (s[i] < '0' || s[i] > '9')) return 0;
+    h = (s[1] - '0') * 10 + s[2] - '0';
+    m = (s[4] - '0') * 10 + s[5] - '0';
+    if (h > 14 || m > 59) return 0;
+    *sec = (h * 3600 + m * 60) * (s[0] == '-' ? -1 : 1);
+    return 1;
+}
+static int pkg_ok(const char *s)
+{
+    size_t l = strlen(s);
+    return l && l < 64 && s[0] != '-' && s[0] != '.' && strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") == l;
+}
+
+/* কাজটা চেনা আর তথ্য ঠিক কিনা। চালানোর কমান্ড cmd-এ (1), বা এখানেই করা হলো (0), বা < 0 ভুল; *lock = একসাথে একটাই */
+static int task_plan(int n, char **cmd, int max, int *lock)
+{
+    static char iso[] = OS_ISO;
+    const char *t = job_argv[0], *a = n > 1 ? job_argv[1] : "";
+    struct timespec ts;
+    struct stat st;
+    long off = 0;
+    int i, k = 0;
+#define C(x) cmd[k++] = (char *)(uintptr_t)(x)
+    *lock = 0;
+    if (!strcmp(t, "pkg-update") && n == 1) { C("/bin/rozpkg"); C("--signed"); C("update"); *lock = 1; }
+    else if (!strcmp(t, "pkg-upgrade") && n == 1) { C("/bin/rozpkg"); C("--signed"); C("upgrade"); *lock = 1; }
+    else if ((!strcmp(t, "pkg-install") || !strcmp(t, "pkg-reinstall")) && n > 1 && n < max - 4) {
+        C("/bin/rozpkg"); C("--signed"); C(t + 4);
+        for (i = 1; i < n; i++) { if (!pkg_ok(job_argv[i])) return RA_ETASK; C(job_argv[i]); }
+        *lock = 1;
+    }
+    else if (!strcmp(t, "os-check") && n == 1) { C("/bin/rozupdate"); C("--fetch"); }
+    else if (!strcmp(t, "os-install") && n == 1) {
+        if (stat(OS_ISO, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != 0) return -ENOENT;
+        C("/bin/rozinstall"); C("--iso"); C(iso); C("--self"); C("--confirm"); C("upgrade"); C("--machine");
+        *lock = 1;
+    }
+    else if (!strcmp(t, "eject") && n == 2) {
+        if (strlen(a) != 3 || strncmp(a, "cd", 2) || a[2] < 'a' || a[2] > 'z') return RA_ETASK;
+        C("/bin/eject"); C(a);
+    }
+    else if (!strcmp(t, "clock-now") && n == 1) { if (!base[0]) unlink("/tmp/.rozntp"); C("/bin/rozntp"); }
+    else if (!strcmp(t, "clock-offset") && n == 2) {
+        struct timezone tz;
+        if (!offset_ok(a, &off)) return RA_ETASK;
+        if ((i = conf_put("utc_offset", a)) < 0) return i;
+        tz.tz_minuteswest = (int)(-off / 60);
+        tz.tz_dsttime = 0;
+        if (!base[0]) settimeofday(NULL, &tz);
+    }
+    else if (!strcmp(t, "clock-ntp") && n == 2) {
+        if (strcmp(a, "on") && strcmp(a, "off")) return RA_ETASK;
+        return conf_put("ntp", a);
+    }
+    else if (!strcmp(t, "clock-rtc") && n == 2) {
+        char was[16], o[16];
+        if (strcmp(a, "local") && strcmp(a, "utc")) return RA_ETASK;
+        conf_val("rtc", was, sizeof(was), "utc");
+        conf_val("utc_offset", o, sizeof(o), "+00:00");
+        if ((i = conf_put("rtc", a)) < 0) return i;
+        if (!base[0] && strcmp(was, a) && offset_ok(o, &off) && clock_gettime(CLOCK_REALTIME, &ts) == 0) {   /* Settings-এর মতো: এখনই ঠিক */
+            ts.tv_sec += !strcmp(a, "local") ? -off : off;
+            if (clock_settime(CLOCK_REALTIME, &ts) < 0) return -errno;
+        }
+    }
+    else if (!strcmp(t, "clock-set") && n == 2) {
+        size_t l = strlen(a);
+        if (l < 9 || l > 10 || strspn(a, "0123456789") != l) return RA_ETASK;
+        ts.tv_sec = (time_t)strtoll(a, NULL, 10);
+        ts.tv_nsec = 0;
+        if (ts.tv_sec < 1577836800LL || ts.tv_sec > 4102444800LL) return RA_ETASK;     /* ২০২০ – ২১০০ */
+        if (!base[0] && clock_settime(CLOCK_REALTIME, &ts) < 0) return -errno;
+    }
+    else return RA_ETASK;
+#undef C
+    cmd[k] = NULL;
+    return k > 0;
+}
+static int task_allowed(void)                    /* root বা একটা সত্যিকার অ্যাকাউন্ট (সার্ভিসের uid নয়) */
+{
+    struct acct a;
+    return caller == 0 || (get_acct(caller_name, &a) && a.uid == caller && human(&a));
 }
 
 static int run_job(const struct acct *u)
@@ -838,7 +974,7 @@ static int get_request(void)
 
 static void serve(void)
 {
-    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login" };
+    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login", "task" };
     char what[500];
     struct acct u;
     int r = 0, n = get_request(), lk = -1, i;
@@ -849,13 +985,30 @@ static void serve(void)
         if (r < 0) reply(r, NULL, 0, 0);
         return;
     }
-    if (rq.op < RA_ADD || rq.op > RA_LOGIN) { reply(RA_EPROTO, NULL, 0, 0); return; }
-    if ((rq.op == RA_RUN || rq.op == RA_LOGIN) && (job_fd[3] < 3 || (rq.op == RA_RUN && !n))) { reply(RA_EPROTO, NULL, 0, 0); return; }
+    if (rq.op < RA_ADD || rq.op > RA_TASK) { reply(RA_EPROTO, NULL, 0, 0); return; }
+    if (rq.op >= RA_RUN && (job_fd[3] < 3 || (rq.op != RA_LOGIN && !n))) { reply(RA_EPROTO, NULL, 0, 0); return; }
     k = 0;
     what[0] = 0;
-    if (rq.op == RA_RUN) for (i = 0; i < n && k < sizeof(what) - 1; i++) k += (size_t)snprintf(what + k, sizeof(what) - k, "%s%s", i ? " " : "", job_argv[i]);
+    if (rq.op == RA_RUN || rq.op == RA_TASK) for (i = 0; i < n && k < sizeof(what) - 1; i++) k += (size_t)snprintf(what + k, sizeof(what) - k, "%s%s", i ? " " : "", job_argv[i]);
     else snprintf(what, sizeof(what), "%s%s", S[RA_USER], (rq.flags & RA_F_ADMIN) ? " (administrator)" : "");
 
+    if (rq.op == RA_TASK) {                      /* ধাপ ৪২দ */
+        static char *cmd[48];
+        int one = 0;
+        r = task_allowed() ? task_plan(n, cmd, 48, &one) : RA_EDENIED;
+        if (r > 0 && one) {                      /* দুটো বসানো একসাথে চললে ফাইল মিশে যেত; প্রসেস শেষে নিজে খোলে */
+            char f[300];
+            path_of(f, sizeof(f), "/var/lib/rozauth/install.lock");
+            lk = open(f, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            if (lk < 0) r = -errno;
+            else if (flock(lk, LOCK_EX | LOCK_NB) < 0) r = RA_ETASKBUSY;
+        }
+        log_line(names[rq.op], what, r < 0 ? ra_strerror(r) : r ? "started" : "ok");
+        if (r > 0) { job_argv = cmd; r = run_job(NULL); }
+        else if (r == 0) { reply(0, NULL, 0, 0); reply(0, NULL, 0, 0); }
+        if (r < 0) reply(r, NULL, 0, 0);
+        return;
+    }
     if (rq.op == RA_VERIFY) r = do_verify();
     else if (rq.op == RA_LOGIN) r = do_login(&u);
     else if (rq.op == RA_PASSWD) r = auth_passwd();

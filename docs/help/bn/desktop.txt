@@ -91,7 +91,8 @@ Ctrl = কপি, Shift = সরানো ([[filemanager]] দেখুন)।
 `rozpkg install weather`); প্রোগ্রাম খুলতে একটায় ক্লিক করুন। (প্রোগ্রামারদের জন্য:
 /tmp/.rozpanel/NAME ফাইলে লিখুন icon=/path/to/18x18.png, text=..., click=command
 লাইন; ফাইলটা এক ঘণ্টার কম পুরোনো থাকা পর্যন্ত দেখায়। /usr/share/autostart বা
-~/.config/autostart-এর .app ফাইলে run: হিসেবে লেখা প্রোগ্রাম ডেস্কটপের সাথে চালু হয়।)
+~/.config/autostart-এর .app ফাইলে run: হিসেবে লেখা প্রোগ্রাম ডেস্কটপের সাথে চালু হয়;
+/usr/share/autostart-এ service: লেখাটা [[init]] root হয়ে চালায়।)
 
 == জানালা (Windows) ==
 সরাতে শিরোনাম-ফিতা টানুন, মাপ বদলাতে ডান-নিচের কোণ টানুন, পুরো মাপের জন্য শিরোনামে
@@ -144,4 +145,4 @@ Trash আইকন Files-এ Trash খোলে। ডেস্কটপের �
 তারপর ডান-ক্লিক মেনুর Open, Cut, Copy, Delete (সবার জন্য একটা প্রশ্ন) আর Properties
 সবগুলোর ওপর চলে; Delete, Ctrl+C আর Ctrl+X-ও; একটা টানলে সবগুলো যায়। ডান-ক্লিক >
 Properties দেখায় [[properties]]।
-#en-sha ac7dc6ddd69f8efab3134314fd9af8d2416170f7440ca0978aa5bae114664209
+#en-sha 3f17605be71bce9133515784bf602de154d166158874425f9e26325bc657bd10

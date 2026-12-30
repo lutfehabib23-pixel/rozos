@@ -22,5 +22,6 @@ PC-র ঘড়ি নিজে কখনো বদলানো হয় ন�
   `rozntp`          ইন্টারনেট থেকে সময় বসানো, কতটা ভুল ছিল তা বলা
   `rozntp -n`       শুধু দেখানো      `rozntp SERVER`   নিজের server
   `date`            [[date]] দেখুন
+সব ইউজারই সময় বদলাতে পারে (ধাপ 42r, [[user]]); নিজের SERVER দেওয়া administrator-এর।
 /etc/rozos.conf-এ: utc_offset=+06:00, rtc=local|utc, ntp=on|off।
-#en-sha d529e28f517f0e92e8945db9735669007207441b4e410affa2b905db910aedfc
+#en-sha 2d4e9e87263d713a4c45ab8e60ab7e7b8fae9a34f3bfd5a69e5e83f9d7d51a0e

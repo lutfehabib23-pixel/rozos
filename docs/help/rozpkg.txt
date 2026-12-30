@@ -24,6 +24,11 @@ Then use it: `tcc prog.c -lcjson` (see [[cjson]]).
   `rozpkg -r DIR install X`   unpack into DIR instead of / (for tests;
                               the installed list stays in /var/lib/rozpkg)
 
+A Standard user ([[user]]) can use update, install, reinstall and upgrade
+without a password (phase 42r): the service rozauthd does it, and only
+from a package list signed by rozOS. remove, repo SOURCE and fix-modes are
+for administrators (`runas rozpkg remove NAME`).
+
 Installing is safe to interrupt (since 0.41.6): the new files are written
 next to the old ones (NAME.rozpkg-new) and replace the old version only
 when all of them are on the disk. A package may not overwrite a file of

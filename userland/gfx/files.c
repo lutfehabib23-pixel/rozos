@@ -48,6 +48,7 @@
 #include <utime.h>
 
 #include "files_phone.h"                        /* ধাপ ৪১ম: ফোন */
+#include <rozauth.h>                         /* ধাপ ৪২দ: Eject root সার্ভিসে */
 #include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define MAXENT   8192                            /* ধাপ ৪১ম: ফোনের Camera ফোল্ডারে হাজার হাজার ছবি (আগে 2048) */
@@ -2999,6 +3000,15 @@ static void transcribe_entry(int i)
 }
 
 /* ধাপ ৪১ল: CD/DVD umount করে দরজা খোলা; path = "/mnt/cd" ... (দরজা খুলতে এক-দুই সেকেন্ড লাগে) */
+static int do_eject(const char *dev)
+{
+    int r = (int)rozos_diskctl(ROZOS_DISK_EJECT, dev, NULL, 0);
+    if (r == 0 || errno != EPERM || geteuid() == 0) return r;
+    r = ra_task_quiet("eject", dev);             /* ধাপ ৪২দ */
+    if (r) errno = r == 3 ? EBUSY : EIO;
+    return r ? -1 : 0;
+}
+
 static void eject_disc(const char *path)
 {
     static char mb[4096];
@@ -3011,7 +3021,7 @@ static void eject_disc(const char *path)
         char d[32], mp[96];
         if (sscanf(line, "%31s %95s", d, mp) == 2 && !strcmp(mp, path)) snprintf(dev, sizeof(dev), "%s", d);
     }
-    if (dev[0] && rozos_diskctl(ROZOS_DISK_EJECT, dev, NULL, 0) == 0) {
+    if (dev[0] && do_eject(dev) == 0) {
         if (page == 3) read_dir(NULL);
         snprintf(status_msg, sizeof(status_msg), "The disc can be taken out");
     } else snprintf(status_msg, sizeof(status_msg), !dev[0] ? "The disc is not there any more" : errno == EBUSY ?

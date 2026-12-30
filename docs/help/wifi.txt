@@ -17,7 +17,8 @@ Plug in the dongle. `lsusb` shows it as "wifi" and the kernel makes
                           and the access point address (BSSID)
   `wifi status`           adapter and connection
   `wifi log`, `wifi stop` the log; stop the service
-The first `wifi` starts the service rozwifid; switching the chip on
+[[init]] starts the service rozwifid before the desktop (phase 42r), so a
+saved network is joined even before you see it; switching the chip on
 takes a few seconds. Only 2.4 GHz networks show up - this chip has no
 5 GHz radio.
 

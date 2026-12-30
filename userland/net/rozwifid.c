@@ -7,7 +7,7 @@
  * ৩৬গ: WPA2-Personal — PSK (PBKDF2), EAPOL 4-way handshake আর group key, CCMP (AES-CCM) নিজেই (wpa.h)।
  * ৩৬ঘ: সংরক্ষিত নেটওয়ার্ক (/etc/wifi/networks.conf, পাসওয়ার্ড এই মেশিনের চাবিতে গোপন), নিজে থেকে আবার যুক্ত
  *      হওয়া (সংকেত হারালে, ডোঙ্গল আবার লাগালে, বুটে), প্যানেলের জন্য অবস্থা /tmp/.rozwifi।
- * ক্লায়েন্ট (wifi, Settings) কথা বলে Unix socket /tmp/.rozwifid-এ — wifiproto.h দেখো। লগ /var/log/rozwifid.log।
+ * ক্লায়েন্ট (wifi, Settings) কথা বলে Unix socket /run/rozwifid-এ — wifiproto.h দেখো। লগ /var/log/rozwifid.log।
  * ডোঙ্গল না থাকলে ২ সেকেন্ড পরপর খোঁজে। চিপের কাজের বিবরণ rtw88e.h-এ (FreeBSD rtwn থেকে, ISC), RTL8188FU-র অংশ rtw88f.h-এ (OpenBSD urtwn থেকে, ISC)। */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1655,6 +1655,11 @@ static void cli_cmd(int fd, char *line)
     if (!*a) { say(fd, "ERR empty command"); return; }
     if (!strcmp(a, "ping")) { say(fd, "OK rozwifid"); return; }
     if (!strcmp(a, "stop")) {
+#ifndef HOSTTEST
+        struct ucred u;
+        socklen_t ul = sizeof u;
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &u, &ul) < 0 || u.uid) { say(fd, "ERR only an administrator can stop the WiFi service"); return; }   /* ধাপ ৪২দ */
+#endif
         say(fd, "OK stopping");
         logf_("stop asked");
         if (C.st != ST_IDLE) { if (C.joined) send_deauth(3); C.user_off = 1; link_down("the WiFi service stopped", 0); }
@@ -1783,6 +1788,9 @@ int main(void)
 {
     struct sockaddr_un sa;
     int i, lfd, fd = wifid_connect();
+#ifndef HOSTTEST
+    if (geteuid() != 0) { if (fd >= 0) close(fd); fprintf(stderr, "rozwifid: only root starts this (init does it)\n"); return 1; }   /* ধাপ ৪২দ */
+#endif
     if (fd >= 0) { close(fd); fprintf(stderr, "rozwifid: already running\n"); return 0; }
     signal(SIGPIPE, SIG_IGN);
     mkdir("/var", 0755); mkdir("/var/log", 0755);

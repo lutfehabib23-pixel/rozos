@@ -15,7 +15,7 @@ dongle লাগান। `lsusb` এটা "wifi" হিসেবে দেখ�
                           আর access point-এর ঠিকানা (BSSID)
   `wifi status`           adapter আর সংযোগ
   `wifi log`, `wifi stop` log; service থামানো
-প্রথম `wifi` service rozwifid চালু করে; চিপ চালু হতে কয়েক সেকেন্ড লাগে। শুধু 2.4 GHz নেটওয়ার্ক
+[[init]] ডেস্কটপের আগেই service rozwifid চালু করে (ধাপ 42r), তাই রাখা নেটওয়ার্কে আগেই যুক্ত হয়; চিপ চালু হতে কয়েক সেকেন্ড লাগে। শুধু 2.4 GHz নেটওয়ার্ক
 দেখায় - এই চিপের 5 GHz radio নেই।
 
 == যুক্ত হওয়া (Connecting) ==
@@ -150,4 +150,4 @@ driver-এর ওপর; RTL8188FU-র অংশ rtw88f.h, OpenBSD urtwn থে�
 'U'+MAC = link up,
 'D' = link down।
 একই নকশার জন্য [[bluetooth]] দেখুন।
-#en-sha 390c35e1935d10cbf93f615bba2fdaea487d9f6234fd57e1a6d4707c94b343c5
+#en-sha 27eb4e6b4d66490f0ac50bd5f13eec712b9cc30c23f46919ac53915dfdf854bf

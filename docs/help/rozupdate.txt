@@ -53,6 +53,13 @@ Next to "rozOS" on the top bar you can see what it is doing:
   - update check failed              (no network or server; tries again later)
 The dots count 1, 2, 3 and start again. Nothing to click.
 
+== Two parts (phase 42r) ==
+A service that [[init]] starts as root (`rozupdate --service`) looks,
+downloads and checks. The question "install?" comes from the desktop of
+the user (`rozupdate --daemon`). So a Standard user ([[user]]) can update
+rozOS too, without a password. `--on`, `--off` and `--rollback` are for
+administrators.
+
 == In a terminal ==
   `rozupdate --check`   this version, the newest version, on/off, server
   `rozupdate --now`     look now (window)
@@ -63,7 +70,7 @@ Settings > Startup apps can also switch off "rozOS updates".
 Every kernel has a build number (uname -v: "#25 gcc ..."). The server's
 latest.txt says the build number of the newest ISO; only a BIGGER number
 is an update - an older or the same ISO is never installed by itself.
-The ISO is downloaded to ~/.cache/rozupdate (a stopped download goes
+The ISO is downloaded to /var/cache/rozupdate (a stopped download goes
 on from where it stopped) and its sha256 must match latest.txt, so a
 broken download is never installed. It needs about 2 x the ISO size free
 on the rozOS disk (the download + the copy).

@@ -46,6 +46,7 @@
 #include <poll.h>
 #include "../net/btproto.h"
 #include "../net/wifiproto.h"                          /* ধাপ ৩৬ঘ */
+#include <rozauth.h>                         /* ধাপ ৪২দ: ইউজারের হয়ে ঘড়ির কাজ */
 #include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define DESKTOP_DIR roz_home("Desktop")          /* ধাপ ৪২ত */
@@ -1305,6 +1306,24 @@ static void fmt_off(long s, char *out, size_t n)
     snprintf(out, n, "%c%02ld:%02ld", s < 0 ? '-' : '+', a / 3600, a / 60 % 60);
 }
 
+/* ধাপ ৪২দ: ঘড়ির সেটিং পুরো পিসির। root নিজে লেখে; অন্য ইউজারের হয়ে rozauthd (পাসওয়ার্ড ছাড়া) */
+static int clock_conf(const char *key, const char *task, const char *val)
+{
+    int r;
+    if (geteuid() == 0) return conf_set(key, val);
+    if ((r = ra_task_quiet(task, val)) == 0) return 0;
+    snprintf(status, sizeof(status), "Could not change it: %s", r < 0 ? ra_strerror(r) : "failed");
+    return -1;
+}
+static int clock_put(const struct timespec *ts)
+{
+    char b[32];
+    if (geteuid() == 0) return clock_settime(CLOCK_REALTIME, ts);
+    snprintf(b, sizeof(b), "%lld", (long long)ts->tv_sec);
+    return ra_task_quiet("clock-set", b) == 0 ? 0 : -1;
+}
+
+static long ntp_old, ntp_oldt;                             /* "Update now" চাপার সময়ের পুরনো ফলের সময় */
 static int time_inited, ntp_on = 1, rtc_local, ntp_asked;
 static char manual[40];
 
@@ -1349,7 +1368,7 @@ static void page_time(ui_ctx *u, int x, int y, int w, int h)
         if (ui_do_button(u, x + 128, yy + 22, 34, 26, "+")) ns += 1800;
         if (ns != os && ns >= -12 * 3600 && ns <= 14 * 3600) {
             fmt_off(ns, off, sizeof(off));
-            if (conf_set("utc_offset", off) == 0) {
+            if (clock_conf("utc_offset", "clock-offset", off) == 0) {
                 struct timezone tz = { (int)(-ns / 60), 0 };   /* ধাপ ৪১জ: কার্নেলও (FAT/exFAT-এর সময়) */
                 settimeofday(NULL, &tz);
                 snprintf(status, sizeof(status), "Time zone UTC%s saved - the desktop clock follows within a minute", off);
@@ -1357,7 +1376,7 @@ static void page_time(ui_ctx *u, int x, int y, int w, int h)
         }
     }
     if (ui_do_button(u, x + 176, yy + 22, 160, 26, "Dhaka (UTC+06:00)")) {
-        if (conf_set("utc_offset", "+06:00") == 0) {
+        if (clock_conf("utc_offset", "clock-offset", "+06:00") == 0) {
             struct timezone tz = { -360, 0 };       /* ধাপ ৪১জ */
             settimeofday(NULL, &tz);
             snprintf(status, sizeof(status), "Time zone: Dhaka, UTC+06:00");
@@ -1373,12 +1392,12 @@ static void page_time(ui_ctx *u, int x, int y, int w, int h)
     if (old != rtc_local) {
         struct timespec ts;
         /* এখনই ঠিক করা: local হলে ঘড়ি থেকে offset বাদ, utc হলে যোগ */
-        if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+        if (geteuid() == 0 && clock_gettime(CLOCK_REALTIME, &ts) == 0) {   /* ধাপ ৪২দ: ইউজারের হলে clock-rtc এটাও করে */
             ts.tv_sec += rtc_local ? -os : os;
             clock_settime(CLOCK_REALTIME, &ts);
         }
-        conf_set("rtc", rtc_local ? "local" : "utc");
-        snprintf(status, sizeof(status), "Saved rtc=%s - the clock is corrected now and at every start",
+        if (clock_conf("rtc", "clock-rtc", rtc_local ? "local" : "utc") < 0) rtc_local = old;
+        else snprintf(status, sizeof(status), "Saved rtc=%s - the clock is corrected now and at every start",
                  rtc_local ? "local" : "utc");
     }
     yy += 96;
@@ -1386,16 +1405,24 @@ static void page_time(ui_ctx *u, int x, int y, int w, int h)
     /* ইন্টারনেট থেকে */
     ui_groupbox(u->s, x, yy, w - 10, 92, "Internet time");
     if (ui_do_check(u, x + 12, yy + 24, "Set the time from the internet at every start", &ntp_on))
-        conf_set("ntp", ntp_on ? "on" : "off");
+        if (clock_conf("ntp", "clock-ntp", ntp_on ? "on" : "off") < 0) ntp_on = !ntp_on;
     if (ui_do_button(u, x + 12, yy + 52, 120, 28, "Update now")) {
         const char *argv[2] = { "rozntp", NULL };
+        struct stat st;
         unlink("/tmp/.rozntp");
+        ntp_old = stat("/tmp/.rozntp", &st) == 0 ? (long)st.st_ino : -1;
+        ntp_oldt = ntp_old == -1 ? 0 : (long)st.st_mtime;   /* ধাপ ৪২দ: root-এর ফাইল ইউজার মুছতে পারে না */
         ui_launch(argv, NULL);
         ntp_asked = 1;
         snprintf(status, sizeof(status), "Asking a time server...");
     }
     line[0] = 0;
-    if ((f = fopen("/tmp/.rozntp", "r")) != NULL) {
+    if ((f = fopen("/tmp/.rozntp", "r")) != NULL && ntp_asked) {
+        struct stat st;
+        if (fstat(fileno(f), &st) == 0 && (long)st.st_ino == ntp_old && (long)st.st_mtime == ntp_oldt) { fclose(f); f = NULL; }
+        else ntp_old = -1;
+    }
+    if (f) {
         char srv[64];
         long long t = 0, d = 0;
         if (fscanf(f, "ok %63s %lld %lld", srv, &t, &d) == 3) {
@@ -1431,7 +1458,7 @@ static void page_time(ui_ctx *u, int x, int y, int w, int h)
             m.tm_mon -= 1;
             ts.tv_sec = timegm(&m) - os;
             ts.tv_nsec = 0;
-            if (clock_settime(CLOCK_REALTIME, &ts) == 0)
+            if (clock_put(&ts) == 0)
                 snprintf(status, sizeof(status), "Clock set (until the next start - the PC clock is not changed)");
             else snprintf(status, sizeof(status), "Could not set the clock");
         } else snprintf(status, sizeof(status), "Write it like 2026-11-29 23:45");
@@ -1464,7 +1491,7 @@ static int bt_send(const char *cmd)
     if (bt_fd < 0) bt_fd = btd_connect();
     if (bt_fd < 0) {
         if (bt_now() - bt_spawned > 4000) { btd_spawn(); bt_spawned = bt_now(); }
-        snprintf(status, sizeof(status), "Starting the Bluetooth service...");
+        snprintf(status, sizeof(status), geteuid() ? "The Bluetooth service is not running (an administrator can turn it on in Startup apps)" : "Starting the Bluetooth service...");
         return -1;
     }
     snprintf(b, sizeof(b), "%s\n", cmd);
@@ -1635,7 +1662,7 @@ static int wf_send_now(const char *cmd)
     if (wf_fd < 0) wf_fd = wifid_connect();
     if (wf_fd < 0) {
         if (bt_now() - wf_spawned > 4000) { wifid_spawn(); wf_spawned = bt_now(); }
-        snprintf(status, sizeof(status), "Starting the WiFi service...");
+        snprintf(status, sizeof(status), geteuid() ? "The WiFi service is not running (an administrator can turn it on in Startup apps)" : "Starting the WiFi service...");
         return -1;
     }
     snprintf(b, sizeof(b), "%s\n", cmd);
@@ -1983,8 +2010,11 @@ static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
 }
 
 /* ================= ধাপ ৩৬ট: Startup apps ================= */
+/* ধাপ ৪২দ: "service:" = init root হয়ে চালায়, সব ইউজারের জন্য একটাই; বন্ধের তালিকা SVC_OFF-এ (init প্রতি সেকেন্ডে দেখে),
+ * বদলানো Administrator-এর। "run:" = ডেস্কটপ চালায়, নিজের তালিকায় (~/.config/autostart-disabled) */
 #define MAXSTART 32
-struct startapp { char file[64], name[96], run[200], panel[64]; int on; };
+#define SVC_OFF "/etc/autostart-disabled"
+struct startapp { char file[64], name[96], run[200], panel[64], service[160]; int on; };
 static struct startapp sapps[MAXSTART];
 static int nsapps, sapps_read, start_top;
 
@@ -2023,6 +2053,7 @@ static void read_start_dir(const char *dir)
             while (*v == ' ') v++;
             if (!strncmp(line, "name:", 5)) snprintf(a->name, sizeof(a->name), "%s", v);
             else if (!strncmp(line, "run:", 4)) snprintf(a->run, sizeof(a->run), "%s", v);
+            else if (!strncmp(line, "service:", 8)) snprintf(a->service, sizeof(a->service), "%s", v);
             else if (!strncmp(line, "panel:", 6) && *v) snprintf(a->panel, sizeof(a->panel), "%s", v);
         }
         fclose(f);
@@ -2038,16 +2069,16 @@ static void read_startapps(void)
     char dir[300], path[300], line[128];
     const char *h = getenv("HOME");
     FILE *f;
-    int i;
+    int i, k;
     nsapps = 0;
     read_start_dir("/usr/share/autostart");
     snprintf(dir, sizeof(dir), "%s/.config/autostart", h && *h ? h : "/home");
     read_start_dir(dir);
     disabled_path(path, sizeof(path));
-    if ((f = fopen(path, "r"))) {
+    for (k = 0; k < 2; k++) if ((f = fopen(k ? SVC_OFF : path, "r"))) {
         while (fgets(line, sizeof(line), f)) {
             line[strcspn(line, "\r\n ")] = 0;
-            for (i = 0; i < nsapps; i++) if (!strcmp(sapps[i].file, line)) sapps[i].on = 0;
+            for (i = 0; i < nsapps; i++) if (!strcmp(sapps[i].file, line) && !sapps[i].service[0] == !k) sapps[i].on = 0;
         }
         fclose(f);
     }
@@ -2067,7 +2098,12 @@ static int write_disabled(void)
     if (!(f = fopen(tmp, "w"))) return -1;
     for (i = 0; i < nsapps; i++) if (!sapps[i].on) fprintf(f, "%s\n", sapps[i].file);
     if (fclose(f) != 0) return -1;
-    return rename(tmp, path);
+    if (rename(tmp, path) != 0) return -1;
+    if (geteuid() != 0) return 0;
+    if (!(f = fopen(SVC_OFF ".new", "w"))) return -1;   /* ধাপ ৪২দ */
+    for (i = 0; i < nsapps; i++) if (!sapps[i].on && sapps[i].service[0]) fprintf(f, "%s\n", sapps[i].file);
+    if (fclose(f) != 0) return -1;
+    return rename(SVC_OFF ".new", SVC_OFF);
 }
 
 /* বন্ধ করা: চলমান প্রসেস (run-এর প্রথম শব্দের নাম) থামানো আর ওপরের বারের ফাইল সরানো */
@@ -2078,7 +2114,7 @@ static int stop_startapp(const struct startapp *a)
     const char *b;
     long n;
     int killed = 0;
-    snprintf(prog, sizeof(prog), "%s", a->run);
+    snprintf(prog, sizeof(prog), "%s", a->service[0] ? a->service : a->run);
     prog[strcspn(prog, " \t")] = 0;
     b = strrchr(prog, '/');
     b = b ? b + 1 : prog;
@@ -2121,17 +2157,20 @@ static void page_startup(ui_ctx *u, int x, int y, int w, int h)
         char sub[260];
         if (i > start_top) gfx_fill_rect(u->s, x, ry - 4, w - 10, 1, T->face_hover);
         ui_do_check(u, x + 4, ry, a->name, &a->on);
-        snprintf(sub, sizeof(sub), "%s   (%s)", a->run, a->file);
+        snprintf(sub, sizeof(sub), "%s   (%s%s)", a->service[0] ? a->service : a->run, a->file, a->service[0] ? ", for all users" : "");
         ui_label(u->s, x + 30, ry + 20, sub, T->text_dim);
         if (a->on != was) {
-            if (write_disabled() != 0) {
+            if (a->service[0] && geteuid() != 0) {   /* ধাপ ৪২দ */
+                a->on = was;
+                snprintf(status, sizeof(status), "This one runs for all users - only an administrator can switch it");
+            } else if (write_disabled() != 0) {
                 a->on = was;
                 snprintf(status, sizeof(status), "Could not save the startup list: %s", strerror(errno));
             } else if (!a->on) {
                 int k = stop_startapp(a);
                 snprintf(status, sizeof(status), "%s is off%s", a->name, k ? " - stopped now" : "");
             } else {
-                snprintf(status, sizeof(status), "%s is on - the desktop starts it in a moment", a->name);
+                snprintf(status, sizeof(status), "%s is on - %s starts it in a moment", a->name, a->service[0] ? "rozOS" : "the desktop");
             }
         }
     }

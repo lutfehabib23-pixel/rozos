@@ -28,7 +28,9 @@
 #define RA_PW      127
 #define RA_ADMIN   "admin"                       /* আলাদা admin পাসওয়ার্ড; এই নামে অ্যাকাউন্ট হয় না */
 
-enum { RA_LIST = 1, RA_ADD, RA_DEL, RA_PASSWD, RA_TYPE, RA_VERIFY, RA_RUN, RA_LOGIN };
+enum { RA_LIST = 1, RA_ADD, RA_DEL, RA_PASSWD, RA_TYPE, RA_VERIFY, RA_RUN, RA_LOGIN, RA_TASK };
+/* RA_TASK (ধাপ ৪২দ): বাঁধা তালিকার কাজ, পাসওয়ার্ড ছাড়াই — rozauthd.c-র task_plan দেখো। argv = কাজের নাম আর তথ্য;
+ * কমান্ড নিজে নয়: কী চলবে তা সার্ভিস ঠিক করে */
 /* লেখার ঘর: কার পাসওয়ার্ডে অনুমতি, সেটা; কোন অ্যাকাউন্ট, তার নতুন/নিজের পাসওয়ার্ড; পুরো নাম;
  * প্রথম Standard অ্যাকাউন্টের সাথে admin পাসওয়ার্ড; TERM */
 enum { RA_AUTH, RA_AUTHPW, RA_USER, RA_USERPW, RA_FULL, RA_ADMINPW, RA_TERM, RA_NSTR };
@@ -45,7 +47,7 @@ enum {
     RA_EWRONG = -1000, RA_EDENIED = -1001, RA_ENOUSER = -1002, RA_EEXIST = -1003, RA_ENAME = -1004,
     RA_ENEEDADMIN = -1005, RA_ELASTADMIN = -1006, RA_EADMINPW = -1007, RA_EBUSY = -1008, RA_EHOME = -1009,
     RA_EFULL = -1010, RA_EFAKE = -1011, RA_ENOCRYPTO = -1012, RA_EBLANK = -1013, RA_EPROTO = -1014,
-    RA_ENOSERVICE = -1015, RA_EPW = -1016
+    RA_ENOSERVICE = -1015, RA_EPW = -1016, RA_ETASK = -1017, RA_ETASKBUSY = -1018
 };
 
 static inline const char *ra_strerror(int c)
@@ -68,6 +70,8 @@ static inline const char *ra_strerror(int c)
     case RA_EBLANK:     return "an account without a password can only sign in on the login screen";
     case RA_ENOSERVICE: return "the account service (rozauthd) is not running";
     case RA_EPW:        return "a password has at most 127 bytes and no line breaks; a full name at most 120 and no ':' or ','";
+    case RA_ETASK:      return "that is not a job a Standard user can ask for";
+    case RA_ETASKBUSY:  return "another installation is running - try again when it is done";
     case RA_EPROTO:     return "the account service gave a strange answer";
     }
     return c < 0 && c > -1000 ? strerror(-c) : "unknown error";
@@ -199,6 +203,27 @@ static inline int ra_run(const char *sock, int op, const char *const s[RA_NSTR],
     }
     close(fd);
     return r;
+}
+
+/* ধাপ ৪২দ: বাঁধা তালিকার একটা কাজ করানো আর শেষ পর্যন্ত অপেক্ষা; ফেরত 0 = চলেছে (*status = exit code) */
+static inline int ra_task(char *const argv[], const int io[3], int *status)
+{
+    const char *const none[RA_NSTR] = { 0 };
+    int st = 0, r = ra_run(NULL, RA_TASK, none, argv, io, &st);
+    if (status) *status = st;
+    return r;
+}
+/* একই, চুপচাপ (লেখা /dev/null-এ); ফেরত 0 = কাজ হয়েছে, > 0 = exit code, < 0 = ra_strerror */
+static inline int ra_task_quiet(const char *a, const char *b)
+{
+    char *av[3];
+    int io[3], st = 0, r;
+    av[0] = (char *)(uintptr_t)a; av[1] = (char *)(uintptr_t)b; av[2] = NULL;
+    io[0] = io[1] = io[2] = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (io[0] < 0) return -errno;
+    r = ra_task(av, io, &st);
+    close(io[0]);
+    return r < 0 ? r : st;
 }
 
 /* ---------- তালিকা: প্রতি লাইন "name \t A|S \t 0|1 (পাসওয়ার্ড আছে) \t পুরো নাম"; প্রথমটা "admin" (আলাদা পাসওয়ার্ড) ---------- */

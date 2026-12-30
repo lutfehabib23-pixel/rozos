@@ -1,4 +1,4 @@
-# rozwm starts this when the desktop starts (/usr/share/autostart) - help bluetooth
+# init runs "service:" as root before the desktop (/usr/share/autostart) - help bluetooth
 name: Bluetooth service (paired devices can connect by themselves)
-run: rozbtd
+service: rozbtd
 panel: bluetooth

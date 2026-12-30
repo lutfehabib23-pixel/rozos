@@ -36,6 +36,16 @@ An Administrator types their own password, a Standard user the admin
 password. A wrong password costs a second, later up to 30.
 Environment variables do not go along, only the folder and TERM.
 
+== What a Standard user can do without a password (phase 42r) ==
+  - update rozOS ([[rozupdate]])
+  - install and upgrade packages signed by rozOS, for everyone ([[rozpkg]])
+  - use WiFi and Bluetooth: join, pair, send and receive files
+  - change the time and the time zone ([[time]])
+  - open the CD/DVD drive ([[eject]])
+Removing packages, another package source, the firewall, disks and
+partitions, stopping services: only with the admin password (`runas`).
+The list is fixed inside rozauthd: a program can ask only for these jobs.
+
 == How it works ==
 rozauthd is the only service that reads passwords and gives root; [[init]]
 starts it. The kernel tells it who is asking. There is no setuid and no

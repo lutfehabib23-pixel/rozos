@@ -97,7 +97,8 @@ picture and the temperature, `rozpkg install weather`); click one to
 open its program. (For programmers: write a file /tmp/.rozpanel/NAME with
 lines icon=/path/to/18x18.png, text=..., click=command; it is shown while
 the file is younger than an hour. Programs listed as run: in .app files
-in /usr/share/autostart or ~/.config/autostart start with the desktop.)
+in /usr/share/autostart or ~/.config/autostart start with the
+desktop; service: in /usr/share/autostart is started by [[init]] as root.)
 
 == Windows ==
 Drag the title bar to move, drag the bottom-right corner to resize,

@@ -109,7 +109,10 @@ top bar (Weather, Mail, Bluetooth, rozDroplet ...). Each has a switch:
   Off  does not run at all - not in the background either - and its item
        leaves the top bar; switching off stops it now
 The clock and the date always stay. Saved in ~/.config/autostart-disabled
-(one .app name per line). `settings startup` opens this page.
+(one .app name per line). WiFi, Bluetooth and rozOS updates run once for
+all users ("for all users" in the list, phase 42r): their switch is kept
+in /etc/autostart-disabled and only an administrator can change it.
+`settings startup` opens this page.
 == Keyboard (phase 36l) ==
 Tab reaches the list of pages on the left (a frame shows it). There:
 Up / Down (Home / End) switch the page, Right or Enter jumps into the page,

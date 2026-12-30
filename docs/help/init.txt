@@ -6,4 +6,11 @@ the kernel hands the console to [[kmon]]. Other children that finish
 are collected by init's wait() loop. Before the desktop init also starts
 rozauthd, the service for accounts and passwords ([[user]]), and starts it
 again when it stops.
+Phase 42r: init also keeps the background services running as root. Each
+/usr/share/autostart/NAME.app with a line "service: COMMAND" is one (WiFi,
+Bluetooth, rozOS updates). They start before the desktop; one that crashes
+is started again after 1, 2, 5, 10, then 30 seconds; one that ends by
+itself (`bt stop`) stays off until the next start. /etc/autostart-disabled
+lists the ones switched off ([[settings]] > Startup apps). When you boot
+in text mode they wait until you type `desktop`.
 Boot with "rozOS (no init)" in the boot menu to skip it ([[boot]]).

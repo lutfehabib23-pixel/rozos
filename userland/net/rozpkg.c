@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include "rozhttp.h"
+#include <rozauth.h>            /* ধাপ ৪২দ: ইউজারের হয়ে root সার্ভিস বসায় */
 #include "rozsign.h"            /* ধাপ ৩৯খ: index.txt-এর Ed25519 স্বাক্ষর */
 
 /* ধাপ ১৭খ: tar পড়ার উৎস — zlib থাকলে gz* (.tar আর .tar.gz দুটোই), না থাকলে সাধারণ fd */
@@ -51,6 +52,7 @@ typedef int tarin_t;
 #define CONF_FILE   "/etc/rozpkg.conf"
 #define CACHE_DIR   "/var/cache/rozpkg"
 #define INDEX_FILE  CACHE_DIR "/index.txt"
+#define INDEX_SIG   INDEX_FILE ".sig"                /* ধাপ ৪২দ: স্বাক্ষর মিললে তবেই থাকে (--signed দেখে) */
 #define DB_DIR      "/var/lib/rozpkg/installed"
 #define SERIAL_FILE "/var/lib/rozpkg/index-serial"   /* ধাপ ৩৯খ: শেষ মেনে নেওয়া স্বাক্ষরিত index-এর #serial */
 #define DEFAULT_REPO "https://github.com/OWNER/rozos-packages/releases/latest/download"
@@ -306,6 +308,9 @@ static unsigned long long saved_serial(const char *key)
 /* ধাপ ৩৯খ: index.txt.sig নামিয়ে যাচাই। 1 = স্বাক্ষর মিলেছে, 0 = স্বাক্ষর নেই/মেলেনি কিন্তু অন্য রিপো (সতর্কবার্তা দিয়ে চলে),
  * -1 = বাতিল (rozOS-এর নিজের রিপো: স্বাক্ষর বাধ্যতামূলক — ব্যবহারকারীর নিয়ম (ক))।
  * *which = কোন চাবি (0 এখনকার, 1 অতিরিক্ত) */
+static char idx_sig[512];                        /* ধাপ ৪২দ: মেলা স্বাক্ষর, INDEX_SIG-এ রাখার জন্য */
+static int only_signed;                          /* --signed: রিপো যা-ই হোক, স্বাক্ষর ছাড়া কিছু নয় (Standard user-এর জন্য) */
+
 static int verify_index(const char *index_url, const struct membuf *m, int *which)
 {
     char url[1300];
@@ -321,8 +326,14 @@ static int verify_index(const char *index_url, const struct membuf *m, int *whic
     o.on_data_ctx = &s;
     got = repo_get(url, -1, &o, &r) >= 0 && r.status == 200 && s.p;
     res = got ? rozsign_check(m->p, m->len, s.p, s.len, which) : 1;
+    idx_sig[0] = 0;
+    if (res == 0 && s.len < sizeof(idx_sig)) { memcpy(idx_sig, s.p, s.len); idx_sig[s.len] = 0; }
     free(s.p);
     if (res == 0) return 1;
+    if (only_signed && !official) {              /* ধাপ ৪২দ */
+        fprintf(stderr, "rozpkg: this repo's package list is not signed by rozOS - only an administrator can use it\n");
+        return -1;
+    }
     if (official) {
         if (!got && r.status != 404)
             fprintf(stderr, "rozpkg: could not download the signature (index.txt.sig): %s\n", r.error[0] ? r.error : "no answer");
@@ -400,6 +411,7 @@ got:
     mkdirs(CACHE_DIR);
     /* ধাপ ৪১জ: আগে index.txt সরাসরি খালি করে লেখা হতো — মাঝপথে বিদ্যুৎ গেলে তালিকা ভাঙা। এখন .new-তে লিখে
      * fsync, তারপর rename (পুরোনোটা শেষ মুহূর্ত পর্যন্ত অক্ষত) */
+    unlink(INDEX_SIG);                           /* ধাপ ৪২দ */
     fd = open(INDEX_FILE ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0 || write(fd, m.p, m.len) != (ssize_t)m.len || fsync(fd) < 0 || close(fd) < 0 ||
         rename(INDEX_FILE ".new", INDEX_FILE) < 0) {
@@ -414,6 +426,8 @@ got:
         mkdirs("/var/lib/rozpkg");
         sf = fopen(SERIAL_FILE, "w");
         if (sf) { fprintf(sf, "%llu %s\n", ser, rozsign_official(repo) ? "official" : repo); fclose(sf); }
+        sf = fopen(INDEX_SIG, "w");              /* ধাপ ৪২দ */
+        if (sf) { fputs(idx_sig, sf); fclose(sf); }
     }
     for (line = strtok_r(m.p, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         struct pkg p;
@@ -423,6 +437,60 @@ got:
     printf("%d package%s available%s%s\n", count, count == 1 ? "" : "s", r.tls ? " (verified over TLS)" : "",
            sig > 0 ? (which ? " (signed by rozOS - spare key)" : " (signed by rozOS)") : "");
     return 0;
+}
+
+/* ধাপ ৪২দ: রাখা index এখনো স্বাক্ষরের সাথে মেলে? (Administrator স্বাক্ষরহীন রিপোর index নামিয়ে থাকলে মেলে না) */
+static int slurp(const char *path, char **b, size_t *n)
+{
+    struct stat st;
+    int fd = open(path, O_RDONLY);
+    ssize_t r;
+    *b = NULL; *n = 0;
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) < 0 || st.st_size > 8 * 1024 * 1024 || !(*b = (char *)malloc((size_t)st.st_size + 1))) { close(fd); return -1; }
+    while (*n < (size_t)st.st_size && (r = read(fd, *b + *n, (size_t)st.st_size - *n)) > 0) *n += (size_t)r;
+    close(fd);
+    return 0;
+}
+static int index_signed(void)
+{
+    char *a, *b;
+    size_t n, m;
+    int ok = slurp(INDEX_FILE, &a, &n) == 0;
+    if (slurp(INDEX_SIG, &b, &m) < 0) ok = 0;
+    if (ok) ok = rozsign_check(a, n, b, m, NULL) == 0;
+    free(a);
+    free(b);
+    return ok;
+}
+static int need_signed(void)
+{
+    if (!only_signed || index_signed()) return 0;
+    if (cmd_update() == 0 && index_signed()) return 0;
+    fprintf(stderr, "rozpkg: no package list signed by rozOS - not installing anything\n");
+    return -1;
+}
+
+/* ইউজারের হয়ে: update, install, reinstall, upgrade rozauthd করে (সবসময় --signed); বাকি বদল Administrator-এর */
+static int ask_service(const char *cmd, int argc, char **argv)
+{
+    char *av[44], t[24];
+    const int io[3] = { 0, 1, 2 };
+    int i, r, st = 0;
+    if (!strcmp(cmd, "remove") || !strcmp(cmd, "fix-modes") || (!strcmp(cmd, "repo") && argc > 0)) {
+        fprintf(stderr, "rozpkg: only an administrator can do that: runas rozpkg %s%s%s\n", cmd, argc ? " " : "", argc ? argv[0] : "");
+        return 1;
+    }
+    if (strcmp(cmd, "update") && strcmp(cmd, "install") && strcmp(cmd, "reinstall") && strcmp(cmd, "upgrade")) return -1;
+    if (!strcmp(cmd, "update") || !strcmp(cmd, "upgrade")) argc = 0;
+    else if (argc < 1 || argc > 40) { fprintf(stderr, "usage: rozpkg %s NAME... (up to 40)\n", cmd); return 2; }
+    snprintf(t, sizeof(t), "pkg-%s", cmd);
+    av[0] = t;
+    for (i = 0; i < argc; i++) av[i + 1] = argv[i];
+    av[argc + 1] = NULL;
+    r = ra_task(av, io, &st);
+    if (r < 0) fprintf(stderr, "rozpkg: %s\n", r == RA_ETASK ? "bad package name" : ra_strerror(r));
+    return r < 0 ? 1 : st;
 }
 
 /* ---------- ইনস্টল-ডাটাবেস ---------- */
@@ -821,7 +889,8 @@ static int fetch_pkg(const struct pkg *p, char *path, size_t size)
         in_tmp = 1;
     }
     printf("  downloading %s (%ld KiB)%s\n", p->file, (p->size + 1023) / 1024, in_tmp ? " into RAM" : "");
-    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    unlink(path);                                      /* ধাপ ৪২দ: /tmp-এ অন্যের আগে থেকে রাখা ফাইলে লেখা নয় (পরে বদলে দিতে পারত) */
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0) {
         fprintf(stderr, "rozpkg: %s: %s\n", path, strerror(errno));
         return -1;
@@ -1147,7 +1216,7 @@ static int cmd_install(int argc, char **argv, int force)
         fprintf(stderr, "usage: rozpkg install NAME...\n");
         return 2;
     }
-    if (load_index(0) < 0) return 1;
+    if (need_signed() < 0 || load_index(0) < 0) return 1;
     for (i = 0; i < argc; i++) bad |= install_one(argv[i], force) < 0;
     fix_modes(0);                                /* ধাপ ৪১ঠ: আগে বসানোগুলোর x বিটও */
     return bad;
@@ -1157,7 +1226,7 @@ static int cmd_upgrade(void)
 {
     int i, n = 0, bad = 0;
     char ver[64];
-    if (load_index(0) < 0) return 1;
+    if (need_signed() < 0 || load_index(0) < 0) return 1;
     for (i = 0; i < n_idx; i++) {
         if (installed_version(idx[i].name, ver, sizeof(ver)) && strcmp(ver, idx[i].version)) {
             bad |= install_one(idx[i].name, 0) < 0;
@@ -1202,10 +1271,12 @@ int main(int argc, char **argv)
         usage();
         return argc < 2 ? 2 : 0;
     }
+    if (argc > 2 && !strcmp(argv[1], "--signed")) { only_signed = 1; argv++; argc--; }   /* ধাপ ৪২দ */
     load_conf();
     cmd = argv[1];
     argc -= 2;
     argv += 2;
+    if (geteuid() != 0 && !strcmp(root, "/") && (i = ask_service(cmd, argc, argv)) >= 0) return i;   /* ধাপ ৪২দ */
     if (!strcmp(cmd, "update")) return cmd_update();
     if (!strcmp(cmd, "list")) return cmd_list(0);
     if (!strcmp(cmd, "installed")) return cmd_list(1);

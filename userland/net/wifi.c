@@ -67,7 +67,7 @@ int main(int argc, char **argv)
     if (fd < 0) {
         wifid_spawn();
         for (tries = 0; tries < 50 && fd < 0; tries++) { poll(NULL, 0, 100); fd = wifid_connect(); }
-        if (fd < 0) { fprintf(stderr, "wifi: cannot start the WiFi service (/bin/rozwifid)\n"); return 1; }
+        if (fd < 0) { fprintf(stderr, geteuid() ? "wifi: the WiFi service is not running (off in Settings > Startup apps?)\n" : "wifi: cannot start the WiFi service (/bin/rozwifid)\n"); return 1; }
     }
     if (!strcmp(c, "connect") || !strcmp(c, "forget")) {           /* ৩৬খ–ঘ: নাম আর পাসওয়ার্ড hex-এ */
         static char hs[70], hp[1300], cred[620];                   /* ৩৮র: hp ১৪০ → ১৩০০ (Enterprise) */

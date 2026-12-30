@@ -23,6 +23,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <rozauth.h>
 
 #define CONF "/etc/rozos.conf"
 #define NTP_UNIX_DIFF 2208988800ULL
@@ -175,6 +176,15 @@ int main(int argc, char **argv)
                    "  -n  only show, do not set    -b  at boot: keep trying for 90 s, quiet\n");
             return 0;
         } else own = argv[i];
+    }
+    if (geteuid() != 0 && !dry && !boot) {       /* ধাপ ৪২দ: ঘড়ি বদলায় root সার্ভিস, তার নিজের সার্ভার থেকে */
+        char *av[] = { "clock-now", NULL };
+        const int io[3] = { 0, 1, 2 };
+        int status = 0, r;
+        if (own) { fprintf(stderr, "rozntp: only an administrator can choose the time server (runas rozntp %s)\n", own); return 1; }
+        r = ra_task(av, io, &status);
+        if (r < 0) fprintf(stderr, "rozntp: %s\n", ra_strerror(r));
+        return r < 0 ? 1 : status;
     }
     for (;;) {
         if (own) { t = ask(own); used = own; }

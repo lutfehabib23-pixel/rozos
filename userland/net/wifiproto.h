@@ -1,6 +1,6 @@
 /* rozOS — rozwifid-এর সাথে কথা বলা (ধাপ ৩৬ক, ৩৬খ–ঘ): wifi, Settings আর rozwm
  *
- * Unix socket "/tmp/.rozwifid"। ক্লায়েন্ট এক লাইনে কমান্ড পাঠায় ("scan\n"), rozwifid লাইন ফেরত দেয়:
+ * Unix socket "/run/rozwifid"। ক্লায়েন্ট এক লাইনে কমান্ড পাঠায় ("scan\n"), rozwifid লাইন ফেরত দেয়:
  *   MSG লেখা                                  মানুষের জন্য বার্তা
  *   NET bssid চ্যানেল rssi নিরাপত্তা নাম      পাওয়া নেটওয়ার্ক (নিরাপত্তা: OPEN WEP WPA WPA2 WPA2/3 WPA3 WPA2-ENT)
  *   ADAPTER mac|চিপ|firmware  /  NOADAPTER
@@ -20,8 +20,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
+/* ধাপ ৪২দ: /run/-এর নাম শুধু root নিতে পারে, তাই কেউ নকল সার্ভিস খুলে WiFi পাসওয়ার্ড নিতে পারে না */
 #ifndef WIFID_SOCK
-#define WIFID_SOCK "/tmp/.rozwifid"
+#define WIFID_SOCK "/run/rozwifid"
 #endif
 
 #define WIFI_STATE_FILE "/tmp/.rozwifi"
@@ -49,7 +50,9 @@ static inline int wifid_connect(void)
 /* rozwifid চালু করা (নিজের session-এ, টার্মিনাল ছাড়া) — অপেক্ষা করে না */
 static inline void wifid_spawn(void)
 {
-    pid_t p = fork();
+    pid_t p;
+    if (geteuid() != 0) return;                 /* ধাপ ৪২দ: সার্ভিস root-এর; init চালায় */
+    p = fork();
     if (p == 0) {
         int n = open("/dev/null", O_RDWR);
         setsid();

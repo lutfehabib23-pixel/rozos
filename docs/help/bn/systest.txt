@@ -67,6 +67,8 @@
   42p) ইউজার 1000 হয়ে: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard
       ([[settings]])।
   42q) WebP ছবি: lossy, স্বচ্ছসহ lossless, চলমান, ভাঙা ফাইল ([[imgview]])।
+  42r) Standard user যা যা চাইতে পারে তার বাঁধা তালিকা, আর init-এর চালানো root সার্ভিস
+      ([[init]], [[user]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha e0d8354b3f3932f2f1ae6599a22ca57c40589a9e41f6b105caa105e9da07fbf5
+#en-sha 4d3599b148583c51e1fd7982247c07818ace907a6f2a600be09f746416e1f256

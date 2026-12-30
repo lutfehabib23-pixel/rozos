@@ -13,7 +13,7 @@ Connect button until a light blinks), then `bt scan` and `bt pair NAME`
   Mouse:    nothing to type.
 It works at once, together with the USB/PS2 keyboard and mouse. After a
 restart, press a key or move the mouse - it connects by itself (rozbtd
-must be running; it starts with the desktop). Classic Bluetooth devices
+must be running; it starts before the desktop). Classic Bluetooth devices
 work now; "BLE only" keyboards/mice (Bluetooth Low Energy) come later.
 The device works in the simple "boot" mode: all normal keys, Shift/Ctrl/
 Alt/Win, F-keys, three mouse buttons and the wheel; extra media keys
@@ -133,9 +133,12 @@ do not share it). A paired device that comes on by itself (a speaker)
 may connect to rozOS on its own.
 
 == The service ==
-`rozbtd` owns the adapter; `bt` and Settings talk to it. It starts with
-the desktop, or by itself the first time you run `bt`. It waits for the
-dongle, so you can plug it in later.
+`rozbtd` owns the adapter; `bt` and Settings talk to it. [[init]]
+starts it before the desktop (phase 42r) and again if it crashes. It waits
+for the dongle, so you can plug it in later. It works as root, but a file
+is sent only if YOU may read it, and a received file goes to the
+Downloads/Bluetooth of the user who is on the desktop. `bt stop` is for
+administrators.
 
 == The logs ==
 Every packet goes to /var/log/bt.btsnoop (added to the end; at 4 MiB the
@@ -158,5 +161,5 @@ frames at RATE (0 bytes = nothing waiting).
 /dev/btinput (phase 35e): rozbtd writes 'K' + 8-byte boot keyboard
 report, 'M' + buttons, dx, dy (int16 LE), wheel; 'T' = key repeat tick,
 'R' = release all. When rozbtd runs, talk
-to it instead (Unix socket /tmp/.rozbtd, one command per line; see
+to it instead (Unix socket /run/rozbtd, one command per line; see
 userland/net/btproto.h). See [[usb]].

@@ -2500,7 +2500,7 @@ static void autostart_scan(void)
 /* ---------- ধাপ ৪১ক: উপরের বারে আপডেটের অবস্থা ("rozOS"-এর ১০ px ডানে) ----------
  * rozupdate /tmp/.rozupdate-status লেখে: "অবস্থা pid মোট-বাইট .part-পথ"। চলমান অবস্থা (checking, progress,
  * verifying, downloading) ঘোরা ডটসহ (০.৪ s-এ একটা করে, তিনটার পরে আবার একটা); বাকিগুলো ২ s দেখিয়ে ১ s-এ বারের
- * রঙে মিলিয়ে যায়। rozupdate না থাকলে (মরে গেলে) চলমান লেখা সরে যায়। */
+ * রঙে মিলিয়ে যায়। rozupdate না থাকলে (মরে গেলে; root-এর হলে EPERM = আছে) চলমান লেখা সরে যায়। */
 static char upd_state[16];
 static long upd_since, upd_total;
 static int upd_pid;
@@ -2524,7 +2524,7 @@ static int upd_text(long t, char *out, size_t n, int *accent)
     out[0] = 0;
     if (!upd_state[0] || !strcmp(upd_state, "hide")) return 0;
     if (upd_running_state() || !strcmp(upd_state, "downloading")) {
-        if (upd_pid > 0 && kill(upd_pid, 0) != 0) return 0;   /* rozupdate নেই */
+        if (upd_pid > 0 && kill(upd_pid, 0) != 0 && errno == ESRCH) return 0;   /* rozupdate নেই */
     }
     if (!strcmp(upd_state, "checking")) snprintf(out, n, "- checking for rozOS update%s", d);
     else if (!strcmp(upd_state, "verifying")) snprintf(out, n, "- checking the download%s", d);

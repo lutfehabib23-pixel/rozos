@@ -5,6 +5,7 @@
 #include <string.h>
 #include <errno.h>
 #include <rozos.h>
+#include <rozauth.h>
 
 int main(int argc, char **argv)
 {
@@ -28,10 +29,19 @@ int main(int argc, char **argv)
             if (!strncmp(di[i].name, "cd", 2) && !di[i].offline) snprintf(dev, sizeof(dev), "%s", di[i].name);
         if (!dev[0]) { fprintf(stderr, "eject: there is no disc in a CD/DVD drive\n"); return 1; }
     }
-    if (rozos_diskctl(ROZOS_DISK_EJECT, dev, NULL, 0) < 0) {
+    n = rozos_diskctl(ROZOS_DISK_EJECT, dev, NULL, 0);
+    if (n < 0 && errno == EPERM && geteuid() != 0) {     /* ধাপ ৪২দ: ইউজারের হয়ে rozauthd */
+        char *av[] = { "eject", dev, NULL };
+        const int io[3] = { 0, 1, 2 };
+        int st = 0, r = ra_task(av, io, &st);
+        if (r < 0) fprintf(stderr, "eject: %s: %s\n", dev, r == RA_ETASK ? "not a CD/DVD drive" : ra_strerror(r));
+        return r < 0 ? 1 : st;
+    }
+    if (n < 0) {
+        int busy = errno == EBUSY;
         fprintf(stderr, "eject: %s: %s\n", dev, errno == EBUSY ? "a file on the disc is open - close it and try again" :
                 errno == EINVAL ? "not a CD/DVD drive" : errno == ENODEV ? "no such drive, or no disc in it" : strerror(errno));
-        return 1;
+        return busy ? 3 : 1;
     }
     printf("eject: %s is open\n", dev);
     return 0;

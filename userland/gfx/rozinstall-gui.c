@@ -32,6 +32,7 @@
 #include <rozos.h>
 #include <rozui.h>
 #include <rozgfx.h>
+#include <rozauth.h>                         /* ধাপ ৪২দ */
 #include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define WIN_W 720
@@ -339,6 +340,15 @@ static void start_install(void)
         dup2(p[1], 2);
         close(p[0]);
         close(p[1]);
+        if (geteuid() != 0) {                    /* ধাপ ৪২দ: নামানো আপডেট যেকোনো অ্যাকাউন্ট বসাতে পারে; ডিস্ক বদলানো Administrator-এর */
+            char *av[] = { "os-install", NULL };
+            const int io[3] = { 0, 1, 2 };
+            int st = 0, r;
+            if (!from_ota) { printf("@error Only an administrator can do this (runas rozinstall)\n"); fflush(stdout); _exit(1); }
+            r = ra_task(av, io, &st);
+            if (r < 0) { printf("@error %s\n", ra_strerror(r)); fflush(stdout); }
+            _exit(r < 0 ? 1 : st);
+        }
         execv("/bin/rozinstall", (char *const *)argv);
         printf("@error cannot start /bin/rozinstall\n");
         _exit(127);

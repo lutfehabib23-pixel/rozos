@@ -7203,6 +7203,105 @@ static void test_phase42q(void)
     unlink("/tmp/.st42q-a.webp"); unlink("/tmp/.st42q-b.webp"); unlink("/tmp/.st42q-c.webp");
 }
 
+/* ধাপ ৪২দ: পেছনের root সার্ভিস আর পাসওয়ার্ড ছাড়া চাওয়ার বাঁধা তালিকা */
+static int proc_of(const char *name, int ppid_want)      /* এই নামের প্রসেসের pid; ppid_want < 0 = যেকোনো */
+{
+    static char b[65536];
+    char *p, *q;
+    long n = rozos_proc_list(b, sizeof(b) - 1);
+    if (n <= 0) return 0;
+    b[n] = 0;
+    for (p = strtok_r(b, "\n", &q); p; p = strtok_r(NULL, "\n", &q)) {
+        int pid, ppid, th;
+        char st[16], nm[64];
+        unsigned long long ms, kib;
+        if (sscanf(p, "%d %d %15s %llu %d %llu %63s", &pid, &ppid, st, &ms, &th, &kib, nm) == 7 && !strcmp(nm, name) && (ppid_want < 0 || ppid == ppid_want)) return pid;
+    }
+    return 0;
+}
+static int task42(const char *a, const char *b)
+{
+    static char out[256];
+    char *av[] = { (char *)(uintptr_t)a, (char *)(uintptr_t)b, NULL };
+    return a42_run(RA_TASK, NULL, NULL, NULL, NULL, av, NULL, out, sizeof(out));
+}
+static void test_phase42r(void)
+{
+    char msg[160], b[64];
+    char *rmv[] = { "/bin/rm", "-r", A42, NULL };
+    struct stat st;
+    int ok, sup, fd, n = 0;
+    pid_t d, c;
+
+    mkdir(A42, 0755);
+    chmod(A42, 0755);
+    d = a42_start();
+    fd = open(A42 "/etc/rozos.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    ok = fd >= 0 && write(fd, "wallpaper=/a.jpg\nutc_offset=+00:00\nntp=on\n", 44) == 44;
+    if (fd >= 0) close(fd);
+    chmod(A42 "/etc", 0755);                     /* নিচে ইউজার হয়ে পড়ে দেখা */
+    ok = ok && a42(RA_ADD, 0, NULL, NULL, "bimal", "", "boss pw") == 0 && stat(A42 "/home/bimal", &st) == 0;
+    if (ok && (c = fork()) == 0) {               /* bimal (Standard) হয়ে */
+        be_user(st.st_uid, st.st_gid, 0, NULL);
+        STEP(task42("clock-offset", "+06:00") == 0);
+        STEP(file_has(A42 "/etc/rozos.conf", "utc_offset=+06:00\n", "wallpaper=/a.jpg\n"));
+        STEP(task42("clock-ntp", "off") == 0 && task42("clock-rtc", "local") == 0);
+        STEP(file_has(A42 "/etc/rozos.conf", "ntp=off\n", "rtc=local\n"));
+        STEP(task42("clock-set", "1800000000") == 0);
+        STEP(task42("clock-offset", "+6") == RA_ETASK && task42("clock-offset", "+06:00\nx=1") == RA_ETASK && task42("clock-ntp", "maybe") == RA_ETASK);
+        STEP(task42("clock-set", "5") == RA_ETASK && task42("eject", "sda") == RA_ETASK && task42("eject", "../sda") == RA_ETASK);
+        STEP(task42("pkg-install", "-r") == RA_ETASK && task42("pkg-install", "a;b") == RA_ETASK && task42("pkg-install", "../x") == RA_ETASK && task42("pkg-install", NULL) == RA_ETASK);
+        STEP(task42("pkg-remove", "tcc") == RA_ETASK && task42("sh", "-c") == RA_ETASK && task42("", NULL) == RA_ETASK && task42("os-install", "/tmp/x.iso") == RA_ETASK);
+        _exit(0);
+    }
+    ok = ok && result(c, msg, sizeof(msg), "jobs: a Standard user can set the clock without a password, and nothing outside the fixed list");
+    check(ok, msg);
+    if ((c = fork()) == 0) {                     /* অ্যাকাউন্ট নেই এমন uid (সার্ভিসের মতো) */
+        be_user(1999, 1999, 0, NULL);
+        _exit(task42("clock-ntp", "on") == RA_EDENIED && file_has(A42 "/etc/rozos.conf", "ntp=off\n", "ntp=off") ? 0 : 1);
+    }
+    check(child_ok(c), "jobs: a program without an account cannot ask");
+    check(file_has(A42 "/var/log/auth.log", "task", "bimal"), "jobs: every request is written to auth.log");
+    kill(d, SIGTERM);
+    waitpid(d, NULL, 0);
+
+    if ((c = fork()) == 0) {
+        char *w[] = { "rozwifid", NULL }, *bt[] = { "rozbtd", NULL }, *u[] = { "rozupdate", "--service", NULL }, *r[] = { "rozpkg", "remove", "no-such-package", NULL };
+        char **all[] = { w, bt, u, r };
+        int i, wst;
+        be_user(1000, 1000, 0, NULL);
+        fd = open("/dev/null", O_RDWR);
+        dup2(fd, 1); dup2(fd, 2);
+        for (i = 0; i < 4; i++) {
+            char p[40];
+            pid_t k = fork();
+            snprintf(p, sizeof(p), "/bin/%s", all[i][0]);
+            if (k == 0) { execv(p, all[i]); _exit(0); }
+            if (waitpid(k, &wst, 0) != k || !WIFEXITED(wst) || WEXITSTATUS(wst) != 1) _exit(10 + i);
+        }
+        _exit(0);
+    }
+    check(child_ok(c), "services: rozwifid, rozbtd, rozupdate --service and rozpkg remove refuse an ordinary user");
+    check(file_has("/usr/share/autostart/rozwifid.app", "service: rozwifid", "name:") && file_has("/usr/share/autostart/rozbtd.app", "service: rozbtd", "panel: bluetooth") &&
+          file_has("/usr/share/autostart/rozupdate.app", "service: rozupdate --service", "run: rozupdate --daemon") &&
+          !strcmp(BTD_SOCK, "/run/rozbtd"), "services: WiFi, Bluetooth and updates are started by init, not by the desktop");
+    if ((fd = btd_connect()) >= 0) {             /* চলছে (Text mode-এ বা বন্ধ করা থাকলে নয়): init > init --services > rozbtd, root হয়ে */
+        struct ucred u;
+        socklen_t l = sizeof(u);
+        int pid = proc_of("rozbtd", -1);
+        sup = 0;
+        ok = getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &u, &l) == 0 && u.uid == 0;
+        if (pid) for (c = 2; c < pid && !sup; c++) if (proc_of("rozbtd", (int)c) == pid) sup = (int)c;
+        ok = ok && sup && proc_of("init", 1) == sup;
+        close(fd);
+        check(ok, "services: rozbtd runs as root, under init's service keeper");
+    }
+    snprintf(b, sizeof(b), "%s", "/tmp/.rozpanel");
+    check(stat(b, &st) < 0 || (st.st_mode & 07777) == 01777, "services: other users' programs can still put items in the top bar");
+    if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(1); }
+    waitpid(c, NULL, 0);
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -7619,6 +7718,7 @@ static void test_phase38s(void)
     test_phase42o();
     test_phase42p();
     test_phase42q();                             /* ধাপ ৪২থ: WebP */
+    test_phase42r();
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();
