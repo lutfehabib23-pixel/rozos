@@ -1759,9 +1759,8 @@ static int remove_entry(const char *path, int want_dir, struct kmutex **h)
         err = -EISDIR;
     } else if (want_dir) {
         struct vfs_dirent de;
-        if (child->ops->readdir && vop_readdir(child, 0, &de) > 0) {
-            err = -ENOTEMPTY;
-        }
+        int n = child->ops->readdir ? vop_readdir(child, 0, &de) : 0;
+        if (n) err = n > 0 ? -ENOTEMPTY : n;     /* ধাপ ৪২ঞ: পড়া না গেলে "খালি" নয় — আগে ভরা ফোল্ডারও মুছত */
     }
     vnode_unref(child);
     if (err == 0) {

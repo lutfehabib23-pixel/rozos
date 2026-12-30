@@ -124,6 +124,7 @@ struct ext2_fs {
     uint32_t bm_group;
     int      bm_valid, bm_dirty, bm_depth;
     uint32_t hint_group, hint_bit;         /* এই group-এ এর আগের সব bit ভরা */
+    int      maperr;                       /* ধাপ ৪২ঞ: get_run ০ দিলে কেন: ০ = সত্যিই ফাঁকা, নইলে -EIO/-ENOMEM (জানা যায়নি) */
     int      werr;                         /* ধাপ ৪১জ: শেষ ব্যর্থ বরাদ্দের কারণ (-ENOSPC/-EIO/-ENOMEM; ০ = বরাদ্দ ব্যর্থ হয়নি) */
     struct ext2_vnode **vhash;             /* ধাপ ৪১ঝ: inode নম্বর → vnode (NULL = তালিকা ধরে খোঁজা) */
     uint32_t vcount;                       /* ধাপ ৪১ঝ: তালিকায় কয়টা */
@@ -553,6 +554,7 @@ static uint32_t get_run(struct ext2_vnode *ev, uint32_t lblock, int create, uint
     int dirty = 0;
 
     *cnt = 1;
+    fs->maperr = 0;                              /* ধাপ ৪২ঞ */
     if (no_block_map(ev)) return 0;              /* ধাপ ৪১ঙ */
     if (lblock < EXT2_NDIR_BLOCKS) {
         blk = ensure_slot(ev, &ev->inode.block[lblock], create, &dirty, create != 2);
@@ -580,10 +582,10 @@ static uint32_t get_run(struct ext2_vnode *ev, uint32_t lblock, int create, uint
     if (!blk) return 0;
 
     buf = (uint32_t *)kmalloc(fs->block_size);
-    if (!buf) return 0;
+    if (!buf) { fs->maperr = -ENOMEM; return 0; }
     for (i = 0; i < depth; i++) {
         int bdirty = 0;
-        if (read_block(fs, blk, buf) < 0) { blk = 0; break; }
+        if (read_block(fs, blk, buf) < 0) { fs->maperr = -EIO; blk = 0; break; }   /* ধাপ ৪২ঞ: আগে "ফাঁকা" ধরা হতো */
         ensure_slot(ev, &buf[path[i]], create, &bdirty, i + 1 < depth || create != 2);
         if (i + 1 == depth && buf[path[i]]) {
             while (*cnt < max && path[i] + *cnt < P) {
@@ -871,6 +873,8 @@ static int64_t ext2_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
         uint32_t pblk = get_run(ev, lblock, 0, need < maxnb ? need : maxnb, &nb);   /* ধাপ ৪১ঠ */
         if (n > len - done) n = len - done;
         if (pblk == 0) {
+            /* ধাপ ৪২ঞ: ব্লকের তালিকা পড়া যায়নি (ডিস্ক নষ্ট বা খুলে নেওয়া) — আগে এখানে শূন্য যেত, কপি চুপচাপ নষ্ট হতো */
+            if (fs->maperr) return done ? (int64_t)done : fs->maperr;
             memset(out + done, 0, n);                  /* sparse ফাইলের ফাঁকা অংশ */
         } else {
             n += (size_t)(nb - 1) * fs->block_size;
@@ -1013,12 +1017,14 @@ static int walk_dir(struct ext2_vnode *dir, dir_visit_t visit, void *ctx)
     struct ext2_fs *fs = dir->fs;
     uint32_t nblocks = (uint32_t)((dir->vn.size + fs->block_size - 1) / fs->block_size), b;
     uint8_t *buf = (uint8_t *)kmalloc(fs->block_size);
-    int r = 0;
+    int r = 0, err = 0;
 
     if (!buf) return -ENOMEM;
     for (b = 0; b < nblocks && r == 0; b++) {
         uint32_t pblk = get_block(dir, b, 0), pos = 0;
-        if (!pblk || read_block(fs, pblk, buf) < 0) continue;
+        /* ধাপ ৪২ঞ: না-পড়া ব্লক বাদ দিয়ে বাকিগুলো দেখা, কিন্তু না মিললে "নেই" নয়, ভুল (আগে ভরা ফোল্ডারও খালি মনে হতো) */
+        if (!pblk) { if (fs->maperr) err = fs->maperr; continue; }
+        if (read_block(fs, pblk, buf) < 0) { err = -EIO; continue; }
         while (pos + 8 <= fs->block_size) {
             struct ext2_dirent *e = (struct ext2_dirent *)(buf + pos);
             if (e->rec_len < 8 || pos + e->rec_len > fs->block_size) break;   /* নষ্ট এন্ট্রি */
@@ -1028,7 +1034,7 @@ static int walk_dir(struct ext2_vnode *dir, dir_visit_t visit, void *ctx)
         }
     }
     kfree(buf);
-    return r;
+    return r ? r : err;
 }
 
 struct find_ctx {
@@ -1053,12 +1059,15 @@ static int ext2_lookup(struct vnode *dir, const char *name, struct vnode **out)
 {
     struct find_ctx f;
     struct ext2_vnode *child;
+    int r;
 
     f.name = name;
     f.len = strlen(name);
     f.ino = 0;
     if (f.len > 255) return -ENAMETOOLONG;
-    if (walk_dir(EV(dir), find_visit, &f) <= 0 || !f.ino) return -ENOENT;
+    r = walk_dir(EV(dir), find_visit, &f);
+    if (r < 0) return r;                         /* ধাপ ৪২ঞ */
+    if (!r || !f.ino) return -ENOENT;
     child = get_vnode(EV(dir)->fs, f.ino, dir);
     if (!child) return -EIO;
     *out = &child->vn;
@@ -1116,12 +1125,13 @@ static int ext2_readdir_pos(struct vnode *dir, uint64_t *pos, struct vfs_dirent 
     struct ext2_fs *fs = ev->fs;
     uint32_t bs = fs->block_size, nblocks = (uint32_t)((dir->size + bs - 1) / bs), b;
     uint8_t *buf = (uint8_t *)kmalloc(bs);
-    int r = 0;
+    int r = 0, err = 0;
 
     if (!buf) return -ENOMEM;
     for (b = (uint32_t)(*pos / bs); b < nblocks && r == 0; b++) {
         uint32_t pblk = get_block(ev, b, 0), q = 0, from = (b == *pos / bs) ? (uint32_t)(*pos % bs) : 0;
-        if (!pblk || read_block(fs, pblk, buf) < 0) continue;
+        if (!pblk) { if (fs->maperr) err = fs->maperr; continue; }               /* ধাপ ৪২ঞ: walk_dir-এর মতো */
+        if (read_block(fs, pblk, buf) < 0) { err = -EIO; continue; }
         while (q + 8 <= bs) {
             struct ext2_dirent *e = (struct ext2_dirent *)(buf + q);
             if (e->rec_len < 8 || q + e->rec_len > bs) break;                  /* নষ্ট এন্ট্রি */
@@ -1142,6 +1152,7 @@ static int ext2_readdir_pos(struct vnode *dir, uint64_t *pos, struct vfs_dirent 
         }
     }
     kfree(buf);
+    if (r == 0 && err) return err;               /* ধাপ ৪২ঞ: বাকি সব নাম দেখানোর পরে; *pos থাকে, তাই আবার ডাকলেও ভুল */
     if (r == 0) *pos = (uint64_t)nblocks * bs;
     return r;
 }
@@ -1175,7 +1186,11 @@ static int add_entry(struct ext2_vnode *dir, const char *name, uint32_t ino, uin
     if (!buf) return -ENOMEM;
     for (b = 0; b < nblocks && !done; b++) {
         uint32_t pblk = get_block(dir, b, 0), pos = 0;
-        if (!pblk || read_block(fs, pblk, buf) < 0) continue;
+        if (!pblk && !fs->maperr) continue;
+        if (!pblk || read_block(fs, pblk, buf) < 0) {   /* ধাপ ৪২ঞ: ওখানে একই নাম আছে কিনা জানা নেই */
+            kfree(buf);
+            return -EIO;
+        }
         while (pos + 8 <= fs->block_size) {
             struct ext2_dirent *e = (struct ext2_dirent *)(buf + pos);
             uint16_t used = e->inode ? rec_len_for(e->name_len) : 0;
@@ -1315,7 +1330,8 @@ static int ext2_create(struct vnode *dirvn, const char *name, enum vnode_type ty
     if (type != VNODE_FILE && type != VNODE_DIR) return -EINVAL;
     if (len == 0 || len > 255 || strchr(name, '/')) return -EINVAL;
     f.name = name; f.len = len; f.ino = 0;
-    if (walk_dir(dir, find_visit, &f) > 0) return -EEXIST;
+    err = walk_dir(dir, find_visit, &f);
+    if (err) return err > 0 ? -EEXIST : err;     /* ধাপ ৪২ঞ: ফোল্ডার পড়া না গেলে একই নাম দুবার নয় */
 
     inum = alloc_inode(fs, is_dir, group_of_inode(fs, dir->ino));
     if (!inum) return fs->werr ? fs->werr : -ENOSPC;   /* ধাপ ৪১জ: ডিস্কের ভুল হলে -EIO */
@@ -1523,11 +1539,15 @@ static int ext2_rename(struct vnode *odvn, const char *oname, struct vnode *ndvn
     if (nd->fs != fs) return -EXDEV;
     if (nl == 0 || nl > 255 || strchr(nname, '/')) return -EINVAL;
     f.name = oname; f.len = strlen(oname); f.ino = 0;
-    if (walk_dir(od, find_visit, &f) <= 0 || !f.ino) return -ENOENT;
+    err = walk_dir(od, find_visit, &f);
+    if (err < 0) return err;                     /* ধাপ ৪২ঞ */
+    if (!err || !f.ino) return -ENOENT;
     if (read_inode(fs, f.ino, &ino) < 0) return -EIO;
     is_dir = (ino.mode & S_IFMT) == S_IFDIR;
     g.name = nname; g.len = nl; g.ino = 0;
-    if (walk_dir(nd, find_visit, &g) > 0 && g.ino) {
+    err = walk_dir(nd, find_visit, &g);
+    if (err < 0) return err;                     /* ধাপ ৪২ঞ */
+    if (err > 0 && g.ino) {
         struct ext2_inode t;
         struct vnode *cvn;
         struct ext2_vnode *child;

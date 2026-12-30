@@ -657,7 +657,8 @@ static int64_t fat_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
         c = next;
         idx++;
     }
-    return (int64_t)done;
+    /* ধাপ ৪২ঞ: ফাইলের মাপের আগেই chain থামল — FAT পড়া যায়নি (বা নষ্ট)। আগে ০ = "ফাইল শেষ" যেত, কপি ছোট হয়েও সফল দেখাত */
+    return done || !len ? (int64_t)done : -EIO;
 }
 
 /* ধাপ ৪১ঠ: off থেকে ডিস্কে পাশাপাশি কত বাইট (vfs.c-র wait_unlocked) */

@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.8-phase42i** (December 2026), under active development.
+> **Current version: 0.42.9-phase42j** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: there are no user accounts, and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
@@ -216,7 +216,7 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 - **FAT32:** before 0.42.7, writing to a file that was deleted or replaced while still open could lose the new file's data and leave clusters owned by no file; this is fixed, but clusters lost earlier on a pen drive stay until `fsck.fat -a` or Windows' "Error checking".
 - **USB tethering** has been tested in QEMU (RNDIS); CDC ECM phones and adapters are untested.
 - **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and writing on one disk shares that disk's lock; reading ext2 files runs in parallel (`help smp`, `kmon locks`).
-- **Unreadable block lists:** if the list of an ext2 file's blocks cannot be read (a pen drive pulled out while reading, a failing disk), some reads give zeros instead of an error, so a copy can come out wrong without a warning. It is old and not yet fixed.
+- **Partly unreadable folders:** since 0.42.9 an unreadable part of a disk gives `I/O error` instead of zeros or a missing file, but `ls` and Files still show the names they could read without saying that some are missing (copying or deleting such a folder in Files may skip files quietly).
 - **SMAP** only warns by default (boot word `smapstrict` for the strict mode).
 - The changes of 0.41.1 and 0.41.2 (smoother tabs, sound during `fork`/`exit`) are measured in QEMU; real PCs and Bluetooth sound are still to be tested.
 - There is no HDMI sound yet (analog jacks, USB and Bluetooth work).
