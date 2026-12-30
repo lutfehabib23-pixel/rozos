@@ -131,6 +131,7 @@ void vfs_readdir_pos_ops(const void *o, void *f) { (void)o; (void)f; }
 void vfs_settimes_ops(const void *o, void *f) { (void)o; (void)f; }
 void vfs_link_ops(const void *o, void *a, void *b) { (void)o; (void)a; (void)b; }
 void vfs_map_ops(const void *o, void *f) { (void)o; (void)f; }
+void vfs_share_ops(const void *o, void *f) { (void)o; (void)f; }                     /* ধাপ ৪২ঝ */
 
 /* ধাপ ৪১ঢ: fsck-এর "#নম্বর" নাম */
 int ksnprintf(char *b, size_t n, const char *f, ...) { va_list a; int r; va_start(a, f); r = vsnprintf(b, n, f, a); va_end(a); return r; }

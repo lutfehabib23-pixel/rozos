@@ -372,11 +372,17 @@ slow pen drive that was being written with many small files could stop a
 program that only wanted a file on "/". Now every mounted file system (/,
 /tmp, /boot, each pen drive) has its own lock, and nothing waits for a
 second one while it holds the first. Mounting a disk (also a long check of
-a damaged one) stops only that disk. Work on ONE disk still takes turns,
-so several programs reading the same disk are not faster than before.
+a damaged one) stops only that disk.
 Measured in QEMU (4 cores): the longest wait for a small file on "/" while
 a slow disk gets many small files went from 130 ms to 5 ms (FAT32) and
 from 43 ms to 2 ms (ext2). `kmon locks` adds all these locks up as "vfs".
+Reading files on ONE ext2 disk (phase 42i): the disk's lock is held only
+to look up where the blocks are; the copy from the disk cache runs without
+it, so programs on several cores read at the same time. Whoever writes a
+file waits only for the readers of that file. Four programs reading 4 KB
+blocks from the cache went from about 53,000 to 124,000 reads a second in
+QEMU. Writing, making and deleting files on one disk still take turns, and
+copying one big file is not faster. `onevfslock` turns this off too.
 
 == Later: the kernel on every core (34e) and own GDT per core (36y) ==
 Since phase 34e-2 a syscall runs on the core where it was made, under one

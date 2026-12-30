@@ -75,7 +75,11 @@ struct cache_entry {
     uint32_t lprev, lnext;           /* ধাপ ৩৬ণ: LRU তালিকা (valid) বা খালি-তালিকা (lnext); index + 1 */
     uint64_t phys;                   /* ধাপ ৩৬ণ: data-র physical ঠিকানা (পেজ ফেরত দিতে) */
     uint32_t dprev, dnext;           /* ধাপ ৪১ঝ: শুধু dirty এন্ট্রির তালিকা (index + 1) */
+    volatile uint32_t pin;           /* ধাপ ৪২ঝ: কয়জন block_lock ছাড়া এখান থেকে কপি করছে; PIN_DEAD = এর মধ্যে বাদ */
 };
+#define PIN_DEAD   0x80000000u
+#define PIN_RUN    64                /* ধাপ ৪২ঝ: এক দফায় lock ছাড়া সর্বোচ্চ কপি (256 KiB) */
+#define PIN_MIN    2048              /* এর ছোট পড়া lock ধরেই — আবার lock নেওয়াটা কপির চেয়ে দামি */
 
 static struct block_device *devices[BLOCK_MAX_DEVICES];
 static size_t dev_count;
@@ -390,6 +394,33 @@ static void set_dirty_flag(struct cache_entry *e, int on)
     }
 }
 
+/* ---------- ধাপ ৪২ঝ: lock ছাড়া কপি ----------
+ * আগে cache থেকে কপির পুরো সময় সবার একটাই block_lock ধরা থাকত — চার কোরে চারজন পড়লেও একজন করে। এখন lock ধরে শুধু
+ * এন্ট্রি খোঁজা আর pin; কপি lock ছাড়া। pin বাড়ে শুধু block_lock ধরে, কমে যেকোনো সময়। pin থাকা এন্ট্রি cache_victim আর
+ * cache_reclaim নেয় না; cache_drop করলে (ডিস্ক খুলে নেওয়া, block_write_direct) পেজটা শেষ unpin পর্যন্ত থাকে।
+ * কপির মাঝে কেউ একই chunk-এ লিখলে মেশানো ডেটা আসতে পারত — সেটা ঠেকায় ওপরের স্তর: ফাইলের লেখক পাঠকদের শেষ হওয়ার
+ * অপেক্ষা করে (vfs.c share_wait), আর ফাইলসিস্টেমের নিজের হিসাব mount-এর lock-এ। */
+static int pin_kill(struct cache_entry *e)       /* 1 = এখনো কেউ ধরে আছে */
+{
+    uint32_t v = e->pin, o;
+    while (v) {
+        o = atomic_cmpxchg32(&e->pin, v, v | PIN_DEAD);
+        if (o == v) return 1;
+        v = o;
+    }
+    return 0;
+}
+
+static void unpin(struct cache_entry *e)         /* block_lock ছাড়া */
+{
+    if (atomic_fetch_add32(&e->pin, (uint32_t)-1) != (PIN_DEAD | 1)) return;
+    kmutex_lock(&block_lock);                    /* বাদ দেওয়া এন্ট্রির শেষ পাঠক */
+    e->pin = 0;
+    e->lnext = free_page_list;
+    free_page_list = idx_of(e);
+    kmutex_unlock(&block_lock);
+}
+
 /* এন্ট্রি বাতিল (dirty হলে তার হিসাবও কমে — যে ডাকে সে নিশ্চিত যে ডেটা আর লাগবে না)
  * ধাপ ৩৬ণ: LRU থেকে সরে পেজসহ খালি-তালিকায় যায় */
 static void cache_drop(struct cache_entry *e)
@@ -400,6 +431,7 @@ static void cache_drop(struct cache_entry *e)
     hash_remove(e);
     lru_unlink(e);
     e->valid = 0;
+    if (e->pin && pin_kill(e)) return;           /* ধাপ ৪২ঝ: কেউ কপি করছে — পেজটা তার শেষে (unpin) খালি হবে */
     e->lnext = free_page_list;
     free_page_list = idx_of(e);
 }
@@ -509,7 +541,7 @@ static struct cache_entry *cache_victim(void)
             }
         }
         for (i = lru_head; i; i = cache[i - 1].lnext) {   /* সবচেয়ে পুরোনো পরিষ্কার */
-            if (!cache[i - 1].dirty && !cache[i - 1].wb) {
+            if (!cache[i - 1].dirty && !cache[i - 1].wb && !cache[i - 1].pin) {
                 cache_drop(&cache[i - 1]);
                 return pop_free_page();
             }
@@ -578,7 +610,7 @@ static void cache_reclaim(void)
     for (i = lru_head; i && freed < batch; i = next) {
         struct cache_entry *e = &cache[i - 1];
         next = e->lnext;
-        if (e->dirty || e->wb) continue;
+        if (e->dirty || e->wb || e->pin) continue;
         cache_drop(e);
         e = pop_free_page();
         pmm_free_page(e->phys);
@@ -846,6 +878,7 @@ void block_prefetch(struct block_device *dev, uint64_t offset, size_t len)
     kmutex_unlock_yield(&block_lock);
 }
 
+/* block_lock ধরে ডাকা। ফেরত 1 = হয়েছে, আর lock এর মধ্যেই ছাড়া (ধাপ ৪২ঝ); 0 বা <0 = lock এখনো ধরা */
 static int do_block_read_bytes(struct block_device *dev, uint64_t offset, void *buf, size_t len)
 {
     uint8_t *out = (uint8_t *)buf;
@@ -882,6 +915,33 @@ static int do_block_read_bytes(struct block_device *dev, uint64_t offset, void *
         }
         if (err < 0) {
             return err;
+        }
+        if (len >= PIN_MIN && block_lock.depth == 1 && sched_can_sleep()) {   /* ধাপ ৪২ঝ: এটা আর পরের যেগুলো cache-এ আছে */
+            struct cache_entry *p[PIN_RUN];
+            uint32_t k = 1, i;
+            size_t left = len - n;
+            p[0] = e;
+            while (left && k < PIN_RUN && (e = cache_lookup(dev, chunk + k)) != NULL) {
+                p[k++] = e;
+                left -= left < CHUNK_SIZE ? left : CHUNK_SIZE;
+                dev->cache_hits++;
+                if (chunk + k - 1 == dev->ra_next) dev->ra_next = chunk + k;
+            }
+            for (i = 0; i < k; i++) atomic_inc32(&p[i]->pin);
+            kmutex_unlock(&block_lock);
+            for (i = 0; i < k; i++) {
+                memcpy(out, p[i]->data + in, n);
+                unpin(p[i]);
+                out += n;
+                offset += n;
+                len -= n;
+                in = 0;
+                n = len < CHUNK_SIZE ? len : (size_t)CHUNK_SIZE;
+            }
+            if (!len) return 1;
+            kmutex_lock(&block_lock);
+            if (dev->offline) return -ENODEV;
+            continue;
         }
         memcpy(out, e->data + in, n);
         out += n;
@@ -1326,8 +1386,53 @@ int block_read_bytes(struct block_device *dev, uint64_t offset, void *buf, size_
     int r;
     kmutex_lock(&block_lock);
     r = do_block_read_bytes(dev, offset, buf, len);
+    if (r > 0) return 0;
     kmutex_unlock_yield(&block_lock);            /* ধাপ ২৫ক: অন্য প্রোগ্রামও ডিস্ক পায় */
     return r;
+}
+
+/* ধাপ ৪২ঝ: শুধু পুরোটাই cache-এ থাকলে পড়া (0); একটাও না থাকলে -EAGAIN — ডিস্কে যায় না, buf তখন আধা-ভরা হতে পারে */
+int block_read_cached(struct block_device *dev, uint64_t offset, void *buf, size_t len)
+{
+    uint8_t *out = (uint8_t *)buf;
+    int err = 0;
+    kmutex_lock(&block_lock);
+    if (to_disk(&dev, &offset, len, 0) < 0 || offset + len > dev->sector_count * dev->sector_size) err = -EINVAL;
+    while (!err && len) {
+        struct cache_entry *p[PIN_RUN];
+        uint64_t c = offset / CHUNK_SIZE;
+        size_t in = (size_t)(offset % CHUNK_SIZE), got = 0, n;
+        uint32_t k = 0, i;
+        if (dev->offline) { err = -ENODEV; break; }
+        while (got < len && k < PIN_RUN && (p[k] = cache_lookup(dev, c + k)) != NULL) {
+            got += CHUNK_SIZE - (k ? 0 : in);
+            k++;
+        }
+        if (got < len && k < PIN_RUN) { err = -EAGAIN; break; }
+        if (got > len) got = len;
+        dev->cache_hits += k;
+        if (dev->ra_next >= c && dev->ra_next < c + k) dev->ra_next = c + k;
+        if (got < PIN_MIN || block_lock.depth != 1) {
+            for (i = 0; i < k; i++, in = 0) {
+                n = CHUNK_SIZE - in < got ? (size_t)(CHUNK_SIZE - in) : got;
+                memcpy(out, p[i]->data + in, n);
+                out += n; offset += n; len -= n; got -= n;
+            }
+            continue;
+        }
+        for (i = 0; i < k; i++) atomic_inc32(&p[i]->pin);
+        kmutex_unlock(&block_lock);
+        for (i = 0; i < k; i++, in = 0) {
+            n = CHUNK_SIZE - in < got ? (size_t)(CHUNK_SIZE - in) : got;
+            memcpy(out, p[i]->data + in, n);
+            unpin(p[i]);
+            out += n; offset += n; len -= n; got -= n;
+        }
+        if (!len) return 0;
+        kmutex_lock(&block_lock);
+    }
+    kmutex_unlock_yield(&block_lock);
+    return err;
 }
 
 int block_write_bytes(struct block_device *dev, uint64_t offset, const void *buf, size_t len)

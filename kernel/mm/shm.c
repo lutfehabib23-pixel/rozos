@@ -459,6 +459,7 @@ int shm_add_seals(struct shm_obj *o, int seals)
 static int64_t raw_io(struct vnode *vn, uint64_t pos, void *rbuf, const void *wbuf, size_t len)
 {
     size_t done = 0;
+    if (!rbuf) vfs_share_wait(vn);               /* ধাপ ৪২ঝ: লেখার আগে পাঠকদের কপি শেষ */
     while (done < len) {
         int64_t n = rbuf ? vn->ops->read(vn, pos + done, (uint8_t *)rbuf + done, len - done)
                          : vn->ops->write(vn, pos + done, (const uint8_t *)wbuf + done, len - done);

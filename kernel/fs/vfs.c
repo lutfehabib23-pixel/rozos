@@ -27,6 +27,10 @@
  *   - mount-এর তালিকা বদলায় শুধু mnt_mutex ধরে (mount, umount); fd টেবিল আর file description-এর ref fd_lock-এ
  *     (spinlock; ডিস্কের অপেক্ষা নেই)।
  *   - ক্রম: BKL → mnt_mutex → mount-এর lock → fcache / journal-এর তালিকা / block_lock / net_lock।
+ *   - ধাপ ৪২ঝ: ফাইলের ডেটা পড়ায় mount-এর lock লাগে শুধু ব্লকের ঠিকানা খুঁজতে (shared_read); কপির সময় vnode-এর
+ *     `readers` গোনা থাকে। লেখা আর মাপ-বদল mount-এর lock ধরে readers শূন্য হওয়ার অপেক্ষা করে (vfs_share_wait) — lock ধরা
+ *     বলে নতুন পাঠক ঢোকে না। তাই readers গোনা অবস্থায় কখনো mount-এর lock চাওয়া যাবে না, ব্যবহারকারীর পাতা ছোঁয়াও নয়
+ *     (page fault সেই lock চাইতে পারে) — শুধু কার্নেলের বাফার আর block_lock।
  *   - boot option `onevfslock`: সব mount vfs_lock-ই ব্যবহার করে (আগের মতো) — তুলনা আর সমস্যা খোঁজার জন্য। */
 
 #include <stdint.h>
@@ -277,18 +281,61 @@ static void rw_told(const struct vnode *vn)
     if (vn->type == VNODE_FIFO || vn->type == VNODE_SOCKET || vn->type == VNODE_FILE || vn->type == VNODE_DIR) sched_event_told();
 }
 
+/* ---------- ধাপ ৪২ঝ: ফাইলের পাঠকরা একসাথে (নিয়ম ফাইলের শুরুতে) ---------- */
+
+static struct { const struct vnode_ops *ops; vfs_map_t fn; } share_ops[RDPOS_MAX];
+static volatile int n_share_ops;
+static volatile uint64_t share_wq;               /* কোনো ফাইলের শেষ পাঠক গেছে */
+static volatile uint32_t share_waiting;          /* কয়জন লেখক অপেক্ষায় */
+
+void vfs_share_ops(const struct vnode_ops *ops, vfs_map_t fn)
+{
+    uint64_t fl = spin_lock_irqsave(&nobkl_ops_lock);
+    int i;
+    for (i = 0; i < n_share_ops; i++) if (share_ops[i].ops == ops) break;
+    if (i == n_share_ops && n_share_ops < RDPOS_MAX) {
+        share_ops[i].ops = ops;
+        share_ops[i].fn = fn;
+        compiler_barrier();
+        n_share_ops++;
+    }
+    spin_unlock_irqrestore(&nobkl_ops_lock, fl);
+}
+
+/* mount-এর lock ধরে: চলতি পাঠকদের কপি শেষ হওয়া পর্যন্ত। কপি RAM থেকে, তাই আগে একটু ঘুরে দেখা, তারপর ঘুম */
+void vfs_share_wait(struct vnode *vn)
+{
+    int spins;
+    for (spins = 0; vn->readers && spins < 2000; spins++) cpu_pause();
+    if (!vn->readers) return;
+    atomic_inc32(&share_waiting);
+    for (;;) {
+        uint64_t seen = share_wq;
+        cpu_mfence();
+        if (!vn->readers) break;
+        if (sched_can_sleep()) sched_wq_wait(&share_wq, seen, 20);
+        else cpu_pause();
+    }
+    atomic_fetch_add32(&share_waiting, (uint32_t)-1);
+}
+
+static void share_done(struct vnode *vn)
+{
+    if (atomic_fetch_add32(&vn->readers, (uint32_t)-1) == 1 && share_waiting) sched_wq_wake(&share_wq);
+}
+
 static int64_t vop_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
 { int t = vop_enter(vn); int64_t r = vn->ops->read(vn, off, buf, len); VOP_END(t); rw_told(vn);
   if (r > 0 && vn->fmap) shm_file_read(vn, off, buf, (size_t)r);   /* ধাপ ৪০জ: ম্যাপে লেখা, ফাইলে এখনো যায়নি */
   return r; }
 /* ধাপ ৩৮প: সাধারণ ফাইলে লেখা/মাপ বদল — ভাগ করা পাতার ক্যাশ (fcache) থেকে সেই ফাইলের পুরোনো পাতা সরানো */
 static int64_t vop_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
-{ int t; int64_t r; if (vn->type == VNODE_FILE) fcache_invalidate(vn);
+{ int t; int64_t r; if (vn->type == VNODE_FILE) { fcache_invalidate(vn); vfs_share_wait(vn); }
   t = vop_enter(vn); r = vn->ops->write(vn, off, buf, len); VOP_END(t); rw_told(vn);
   if (r > 0 && vn->fmap) shm_file_written(vn, off, buf, (size_t)r);   /* ধাপ ৪০জ */
   return r; }
 static int vop_truncate(struct vnode *vn, uint64_t size)
-{ int t, r; if (vn->type == VNODE_FILE) fcache_invalidate(vn);
+{ int t, r; if (vn->type == VNODE_FILE) { fcache_invalidate(vn); vfs_share_wait(vn); }
   t = vop_enter(vn); r = vn->ops->truncate(vn, size); VOP_END(t);
   if (r >= 0 && vn->fmap) shm_file_truncated(vn, size);           /* ধাপ ৪০জ */
   return r; }
@@ -1347,6 +1394,58 @@ static void wait_unlocked(struct file *f, struct kmutex *l, int reading, uint64_
     kmutex_relock(l, depth);
 }
 
+/* ধাপ ৪২ঝ: সাধারণ ফাইল পড়া, কপির সময় mount-এর lock ছাড়া। l ধরে ডাকা; pos = &f->offset (read) বা NULL (pread, off থেকে)।
+ * ফেরত SHARE_NO = এভাবে হলো না, l এখনো ধরা, আগের পথে চলো (ফাঁকা অংশ, atime লেখার সময়, MAP_SHARED ম্যাপ, ফাইলের শেষ, ভুল);
+ * নইলে পড়ার ফল, l ছাড়া।
+ * f->offset lock ধরেই এগোয় — একই description-এ দুই থ্রেড পড়লে দুজন আলাদা অংশ পায়, আগের মতোই। */
+#define SHARE_NO   INT64_MIN
+#define SHARE_RUNS 8
+static int64_t shared_read(struct file *f, struct kmutex *l, uint64_t *pos, uint64_t off, void *buf, size_t len)
+{
+    struct { uint64_t at; size_t n; } run[SHARE_RUNS];
+    struct vnode *vn = f->vn;
+    struct block_device *bd = file_bdev(f);
+    vfs_map_t fn = NULL;
+    int i, k, tries, err;
+    if (one_lock || !bd || !len || l->depth != 1 || !sched_can_sleep()) return SHARE_NO;
+    for (i = 0; i < n_share_ops; i++) if (share_ops[i].ops == vn->ops) fn = share_ops[i].fn;
+    if (!fn) return SHARE_NO;
+    for (tries = 0; tries < 3; tries++) {
+        size_t want = len, d = 0;
+        if (pos) off = *pos;
+        if (vn->fmap || off >= vn->size) return SHARE_NO;
+        if (want > vn->size - off) want = (size_t)(vn->size - off);
+        for (k = 0; d < want; k++) {
+            int64_t n = k < SHARE_RUNS ? fn(vn, off + d, want - d, &run[k].at) : 0;
+            if (n <= 0) return SHARE_NO;
+            run[k].n = (size_t)n;
+            d += (size_t)n;
+        }
+        if (pos) *pos = off + want;
+        atomic_inc32(&vn->readers);
+        kmutex_unlock(l);
+        for (i = 0, d = 0, err = 0; i < k && !err; i++) {
+            err = block_read_cached(bd, run[i].at, (uint8_t *)buf + d, run[i].n);
+            d += run[i].n;
+        }
+        share_done(vn);
+        if (!err) {
+            rw_told(vn);
+            return (int64_t)want;
+        }
+        if (err == -EAGAIN) for (i = 0; i < k; i++) block_prefetch(bd, run[i].at, run[i].n);   /* কোনো lock বা গোনা ছাড়া */
+        kmutex_lock(l);
+        if (pos && *pos != off + want) {                 /* এর মধ্যে আরেকজন এগিয়েছে (বা seek) — আমাদের অংশ off-এই */
+            int64_t n = vop_read(vn, off, buf, want);
+            kmutex_unlock(l);
+            return n;
+        }
+        if (pos) *pos = off;
+        if (err != -EAGAIN) break;
+    }
+    return SHARE_NO;
+}
+
 /* ধাপ ৪১ঠ: লেখা এখন পেছনে হয়, তাই ডিস্কের ভুল পরের write()-এ (বা fsync-এ) একবার -EIO হয়ে আসে */
 static int write_lost(struct file *f)
 {
@@ -1419,6 +1518,10 @@ slow:
         file_put(f);
         return n;
     }
+    if (rbuf && (n = shared_read(f, l, &f->offset, 0, rbuf, len)) != SHARE_NO) {   /* ধাপ ৪২ঝ */
+        file_put(f);
+        return n;
+    }
     wait_unlocked(f, l, rbuf != NULL, f->offset, len);                         /* ধাপ ৪১ঠ */
     if (!rbuf && (f->flags & O_APPEND) && vn->type == VNODE_FILE) {
         f->offset = vn->size;
@@ -1458,6 +1561,10 @@ static int64_t do_pio_file(int fd, void *rbuf, const void *wbuf, size_t len, uin
         else if (write_lost(f))                 n = -EIO;     /* ধাপ ৪১ঠ */
     }
     if (n == 0) {
+        if (rbuf && (n = shared_read(f, l, NULL, off, rbuf, len)) != SHARE_NO) {   /* ধাপ ৪২ঝ */
+            file_put(f);
+            return n;
+        }
         wait_unlocked(f, l, rbuf != NULL, off, len);                           /* ধাপ ৪১ঠ */
         if (!rbuf && (f->flags & O_APPEND)) off = vn->size;
         n = rbuf ? vop_read(vn, off, rbuf, len) : vop_write(vn, off, wbuf, len);

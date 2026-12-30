@@ -111,6 +111,7 @@ struct vnode {
     /* ধাপ ৪০জ: epoll-এর EPOLLET — বাড়ে যখন নতুন ডেটা আসে (rseq) / নতুন জায়গা হয় (wseq), বা ব্যবহারকারী
      * EAGAIN/ছোট পড়া-লেখা পায়। শুধু "বদলেছে কিনা" দেখা হয় */
     volatile uint32_t rseq, wseq;
+    volatile uint32_t readers;   /* ধাপ ৪২ঝ: কয়জন mount-এর lock ছাড়া এর ডেটা কপি করছে (vfs.c) */
 };
 
 struct vfs_dirent {
@@ -175,6 +176,9 @@ struct mount {
  * পড়ার আগে lock ছেড়ে cache গরম করতে লাগে (vfs.c: wait_unlocked) */
 typedef int64_t (*vfs_map_t)(struct vnode *vn, uint64_t off, size_t len, uint64_t *dev_off);
 void vfs_map_ops(const struct vnode_ops *ops, vfs_map_t fn);
+/* ধাপ ৪২ঝ: এই ফাইলসিস্টেমের ফাইল একসাথে অনেকে পড়তে পারে। fn = vfs_map_t-এর মতো, তবে 0 ফেরত মানে সাধারণ পথে পড়ো */
+void vfs_share_ops(const struct vnode_ops *ops, vfs_map_t fn);
+void vfs_share_wait(struct vnode *vn);           /* mount-এর lock ধরে, ডেটা বদলানোর আগে */
 struct block_device *vfs_fd_bdev(int fd);        /* ধাপ ৪১ঠ: fd-র ফাইল কোন ডিস্কে (নেই = NULL) */
 
 /* ---------- সেটআপ ---------- */

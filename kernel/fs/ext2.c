@@ -836,6 +836,14 @@ static void destroy_inode(struct ext2_vnode *ev)
 
 /* ---------- ফাইল অপারেশন ---------- */
 
+/* ধাপ ৩৮ছ-এর relatime: এখন পড়লে atime লিখতে হবে? */
+static int atime_due(const struct ext2_vnode *ev, uint32_t now)
+{
+    uint32_t at = ev->inode.atime;
+    return !ev->fs->read_only && !(ev->inode.flags & EXT2_IMMUTABLE_FL) && now &&
+           (at <= ev->inode.mtime || at <= ev->inode.ctime || now - at >= 86400u || at > now);
+}
+
 static int64_t ext2_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
 {
     struct ext2_vnode *ev = EV(vn);
@@ -875,9 +883,9 @@ static int64_t ext2_read(struct vnode *vn, uint64_t off, void *buf, size_t len)
     }
     /* ধাপ ৩৮ছ: শেষ পড়ার সময় — Linux-এর relatime: পড়া আগের পরিবর্তনের চেয়ে পুরনো হলে বা ২৪ ঘণ্টা
      * পেরোলে তবেই inode লেখা (প্রতি পড়ায় নয়) */
-    if (done && !fs->read_only && !(ev->inode.flags & EXT2_IMMUTABLE_FL)) {
-        uint32_t now = now32(), at = ev->inode.atime;
-        if (now && (at <= ev->inode.mtime || at <= ev->inode.ctime || now - at >= 86400u || at > now)) {
+    if (done) {
+        uint32_t now = now32();
+        if (atime_due(ev, now)) {
             ev->inode.atime = now;
             vn->atime = now;
             write_inode(ev);
@@ -900,6 +908,12 @@ static int64_t ext2_map(struct vnode *vn, uint64_t off, size_t len, uint64_t *de
     *dev_off = (uint64_t)pblk * bs + in;
     n = (uint64_t)cnt * bs - in;
     return (int64_t)(n < len ? n : len);
+}
+
+/* ধাপ ৪২ঝ: vfs.c shared_read — atime লিখতে হলে সাধারণ পথ (তার পরের পড়াগুলো আর নয়) */
+static int64_t ext2_share_map(struct vnode *vn, uint64_t off, size_t len, uint64_t *dev_off)
+{
+    return atime_due(EV(vn), now32()) ? 0 : ext2_map(vn, off, len, dev_off);
 }
 
 static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, size_t len)
@@ -2991,6 +3005,7 @@ static int ext2_mount(const void *arg, struct vnode **root)
     vfs_readdir_pos_ops(&ext2_ops, ext2_readdir_pos);   /* ধাপ ৪১ছ */
     vfs_settimes_ops(&ext2_ops, jop_settimes);         /* ধাপ ৪১ছ */
     vfs_map_ops(&ext2_ops, ext2_map);                   /* ধাপ ৪১ঠ */
+    vfs_share_ops(&ext2_ops, ext2_share_map);           /* ধাপ ৪২ঝ */
     vfs_link_ops(&ext2_ops, jop_symlink, jop_link);   /* ধাপ ৪১ঞ */
     struct block_device *dev = block_find((const char *)arg);
     struct ext2_fs *fs;

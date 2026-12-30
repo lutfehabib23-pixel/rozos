@@ -5723,6 +5723,7 @@ static void test_phase40r_memory(void)
 /* ধাপ ৩৬ক: WiFi — প্রোগ্রাম আর RTL8188EU firmware আছে (ডোঙ্গল ছাড়া এর বেশি দেখা যায় না) */
 static void test_phase36a(void);
 static void test_journal(void);                         /* ধাপ ৪১ধ */
+static void test_share_read(void);                      /* ধাপ ৪২ঝ */
 static void test_growfs(void);                          /* ধাপ ৪১ফ */
 static void test_fat_open_gone(void);                   /* ধাপ ৪২জ */
 /* ধাপ ৪১ল: CD/DVD — ভুল ডিস্কে Eject নয়; ভেতরে ডিস্ক থাকলে তালিকা, পড়া আর লেখা-নিষেধ */
@@ -6549,6 +6550,7 @@ int main(int argc, char **argv)
     test_phone();                                /* ধাপ ৪১ভ */
     test_disc();                                 /* ধাপ ৪১ল */
     test_phase36b();                             /* ধাপ ৩৬খ–ঘ */
+    test_share_read();                           /* ধাপ ৪২ঝ */
     test_phase37a();                             /* ধাপ ৩৭ক */
     test_phase37b();                             /* ধাপ ৩৭খ */
     test_phase37d();                             /* ধাপ ৩৭ঘ */
@@ -7361,6 +7363,39 @@ static void test_phase36a(void)
     struct stat st;
     check(access("/bin/wifi", X_OK) == 0 && access("/bin/rozwifid", X_OK) == 0, "wifi: /bin/wifi and /bin/rozwifid are installed");
     check(stat("/lib/firmware/rtlwifi/rtl8188eufw.bin", &st) == 0 && st.st_size == 13904, "wifi: RTL8188EU firmware is in /lib/firmware/rtlwifi");
+}
+
+/* ধাপ ৪২ঝ: একই ফাইল দুজন পড়ছে, একজন বারবার পুরো ব্লক লিখছে আর মাঝে মাঝে ছোট করছে — পড়া ব্লকে আধা-পুরোনো আধা-নতুন ডেটা
+ * থাকা চলবে না (পাঠকরা এখন mount-এর lock ছাড়া কপি করে) */
+static int share_check(int fd, double end, int k)
+{
+    unsigned char b[4096];
+    int n, i, bad = 0;
+    while (f41_now() < end)
+        for (i = 0; i < 32; i++) {
+            n = (int)pread(fd, b, sizeof(b), (off_t)(k++ % 8) * 4096);
+            if (n < 0 || (n > 0 && (b[0] != b[n - 1] || b[0] != b[n / 2] || memcmp(b, b + 1, (size_t)n - 1)))) bad = 1;
+        }
+    return bad;
+}
+static void test_share_read(void)
+{
+    static unsigned char b[4096];
+    const char *f = "/home/.st-share";
+    int fd = open(f, O_CREAT | O_RDWR | O_TRUNC, 0644), i, st, bad = 0;
+    double end = f41_now() + 0.7;
+    pid_t c[2];
+    if (fd < 0) return;
+    for (i = 0; i < 2; i++) if ((c[i] = fork()) == 0) _exit(share_check(fd, end, i * 3));
+    for (i = 0; f41_now() < end; i++) {
+        memset(b, 1 + i % 200, sizeof(b));
+        if (pwrite(fd, b, sizeof(b), (off_t)(i % 8) * 4096) != (ssize_t)sizeof(b)) bad = 1;
+        if (i % 50 == 49 && ftruncate(fd, 8192) < 0) bad = 1;
+    }
+    for (i = 0; i < 2; i++) if (c[i] < 0 || waitpid(c[i], &st, 0) != c[i] || !WIFEXITED(st) || WEXITSTATUS(st)) bad = 1;
+    close(fd);
+    unlink(f);
+    check(!bad, "ext2: many readers of a file while it is written never see a half-written block");
 }
 
 /* ধাপ ৩৬খ–ঘ: কার্নেলের wlan0 (/dev/wlan0, netinfo-তে driver "wifi"), Settings-এর WiFi পাতার জন্য autostart */

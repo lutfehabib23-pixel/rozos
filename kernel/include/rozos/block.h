@@ -122,6 +122,8 @@ void block_throttle(struct block_device *dev, size_t len);
 /* ধাপ ৪১ঠ: ডিস্কের এই অংশ cache-এ আনা, পড়ার সময় block_lock ছাড়া। শুধু cache গরম করা — ভুল হলেও ক্ষতি নেই */
 int  block_range_cached(struct block_device *dev, uint64_t offset, size_t len);
 void block_prefetch(struct block_device *dev, uint64_t offset, size_t len);
+/* ধাপ ৪২ঝ: পুরোটা cache-এ থাকলে কপি (0), নইলে -EAGAIN; ডিস্কে যায় না */
+int block_read_cached(struct block_device *dev, uint64_t offset, void *buf, size_t len);
 uint32_t block_err_seq(void);                       /* ধাপ ৪১জ: না-লেখা ডেটা হারানোর গণনা */
 
 /* ধাপ ২৫খ: write-back cache-এর হিসাব (kmon usbstat) */
