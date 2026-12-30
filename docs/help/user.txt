@@ -1,0 +1,45 @@
+# user, login, runas - accounts and passwords (phase 42o)
+Two kinds of account, like in Windows:
+  Standard       own files and programs; big changes need the admin
+                 password. New accounts are Standard.
+  Administrator  can do everything, with their own password
+The computer still starts as root until the login screen comes in a later
+version, so nothing changes until you use these commands.
+
+== Accounts ==
+  `user`                       the list
+  `user add NAME`              a new Standard account
+  `user add NAME --admin`      an Administrator (needs a password)
+  `user add NAME --full "Full Name"`   the name to show
+  `user type NAME admin`       make an Administrator (or: standard)
+  `user del NAME`              delete it, keep the files in /home/NAME
+  `user del NAME --files`      delete it and its files (asks first)
+NAME has 1-20 of a-z, 0-9, _ and -, and starts with a letter.
+Everybody gets a folder /home/NAME that others cannot open. /home/Public is
+shared. If a deleted account's folder was kept, a new account with the
+same name gets it back.
+
+== Passwords ==
+  `user password`              your own
+  `user password NAME`         somebody else's (administrators)
+  `user password NAME --none`  no password (Standard only)
+  `user password admin`        the separate admin password
+A Standard account may have no password: whoever uses this PC can then
+open its files. If the first account is Standard, you choose an admin
+password too, because somebody must be able to change the system.
+
+== Sign in and full power ==
+  `login NAME`                 a shell as that user; exit goes back
+  `runas COMMAND`              one command as root
+  `runas -a NAME COMMAND`      with the password of that Administrator
+An Administrator types their own password, a Standard user the admin
+password. A wrong password costs a second, later up to 30.
+Environment variables do not go along, only the folder and TERM.
+
+== How it works ==
+rozauthd is the only service that reads passwords and gives root; [[init]]
+starts it. The kernel tells it who is asking. There is no setuid and no
+sudo in rozOS ([[id]]). /etc/shadow keeps only hashes (PBKDF2-SHA256) and
+stays when rozOS is updated. /var/log/auth.log says who asked for what.
+Both files are for root. Forgot a password? Root can set a new one.
+See [[id]], [[files]].

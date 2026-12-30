@@ -645,7 +645,7 @@ static int keep_path(const char *p)
 {
     static const char *const keep[] = {
         "/etc/rozos.conf", "/etc/rozpkg.conf", "/etc/hosts", "/etc/resolv.conf", "/etc/passwd",
-        "/etc/group", "/etc/console-font", NULL
+        "/etc/group", "/etc/shadow", "/etc/console-font", NULL
     };
     int i;
     if (!strncmp(p, "/home/", 6)) return 1;
@@ -924,6 +924,8 @@ static void clone_dir(const char *rel, const char *dest)
         snprintf(dst, sizeof(dst), "%s%s", dest, crel);
         if (S_ISDIR(st.st_mode)) {
             mkdir_p(dst, st.st_mode & 0777);
+            if (st.st_uid || st.st_gid) lchown(dst, st.st_uid, st.st_gid);   /* ধাপ ৪২ণ: /home/NAME তার মালিকেরই থাকে */
+            if (st.st_mode & 07022) chmod(dst, st.st_mode & 07777);          /* /home/Public 1777 থাকে (umask কাটে) */
             clone_dir(crel, dest);
         } else if (S_ISREG(st.st_mode)) {
             if (upgrade_mode && keep_path(crel) && access(dst, F_OK) == 0) { files_kept++; continue; }
@@ -932,6 +934,7 @@ static void clone_dir(const char *rel, const char *dest)
                 if (in < 0) continue;
                 copy_fd_to(in, dst, -1, st.st_mode);
                 close(in);
+                if (st.st_uid || st.st_gid) lchown(dst, st.st_uid, st.st_gid);   /* ধাপ ৪২ণ */
             }
         }
     }

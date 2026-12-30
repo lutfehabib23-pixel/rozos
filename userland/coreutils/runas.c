@@ -1,0 +1,35 @@
+/* rozOS — runas COMMAND [ARGUMENTS]: একটা কমান্ড পুরো ক্ষমতায় (root) চালানো (ধাপ ৪২ণ)
+ *   runas -a NAME COMMAND    NAME = কোন Administrator-এর পাসওয়ার্ড ("admin" = আলাদা admin পাসওয়ার্ড)
+ * ক্ষমতা দেয় rozauthd; এই প্রোগ্রাম শুধু পাসওয়ার্ড চায় আর শেষ পর্যন্ত অপেক্ষা করে। */
+
+#include <rozauth.h>
+
+int main(int argc, char **argv)
+{
+    const char *want = NULL, *s[RA_NSTR] = { 0 };
+    char auth[RA_NAME + 1], pw[RA_PW + 1];
+    int io[3] = { 0, 1, 2 }, i = 1, r, status = 0;
+    if (argc > 2 && !strcmp(argv[1], "-a")) { want = argv[2]; i = 3; }
+    if (i >= argc || argv[i][0] == '-') {
+        fprintf(stderr, "usage: runas [-a ADMINISTRATOR] COMMAND [ARGUMENTS]   (help user)\n");
+        return 1;
+    }
+    if (geteuid() == 0) {                        /* আগেই root */
+        execvp(argv[i], argv + i);
+        fprintf(stderr, "runas: %s: %s\n", argv[i], strerror(errno));
+        return errno == ENOENT ? 127 : 126;
+    }
+    r = ra_ask_admin(want, auth, pw);
+    if (r == 0) {
+        s[RA_AUTH] = auth;
+        s[RA_AUTHPW] = pw;
+        s[RA_TERM] = getenv("TERM");
+        r = ra_run(NULL, RA_RUN, s, argv + i, io, &status);
+    }
+    ra_wipe(pw, sizeof(pw));
+    if (r < 0) {
+        fprintf(stderr, "runas: %s\n", ra_strerror(r));
+        return 125;
+    }
+    return status;
+}

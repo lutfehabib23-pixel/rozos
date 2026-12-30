@@ -20,9 +20,12 @@ ROZLOCK_ESYSTEM (/, /bin, /home, একটা mount করা ডিস্ক ..
 @desc
 rozlock_is_lockfile প্রথম ৮ বাইট পড়ে ("ROZLOCK1")। rozlock_display_name
 "a/Photos.rozlock"-কে "Photos"-এ বদলায়। rozlock_protect FS_IMMUTABLE_FL বসায় বা তোলে
-(ext2 আর tmpfs; FAT বলে EOPNOTSUPP)।
+(ext2 আর tmpfs; FAT বলে EOPNOTSUPP)। rozlock_pbkdf2 (ধাপ 42o) তালার একই
+PBKDF2-HMAC-SHA256: পাসওয়ার্ড, ১৬ বাইটের salt আর iter বার থেকে ৩২ বাইটের চাবি
+(rozauthd এ দিয়ে অ্যাকাউন্টের পাসওয়ার্ডের হ্যাশ বানায়)।
 @returns
-is_lockfile / is_protected: 1 বা 0। protect: 0 বা -errno।
+is_lockfile / is_protected: 1 বা 0। protect: 0 বা -errno। pbkdf2: 0, বা BearSSL ছাড়া
+ROZLOCK_ENOCRYPTO।
 
 @entry rozhide_set
 @summary নাম না বদলে একটা ফাইল বা ফোল্ডার লুকানো (ফোল্ডারের .hidden তালিকা)।

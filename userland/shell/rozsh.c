@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pwd.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -1512,13 +1513,19 @@ static void make_prompt(char *buf, size_t size)
     char cwd[LINE_MAX_LEN];
     const char *home = getenv("HOME"), *shown = cwd;
     char tmp[LINE_MAX_LEN];
+    static char who[32];
     if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "?");
     if (home && *home && strcmp(home, "/") && !strncmp(cwd, home, strlen(home)) &&
         (cwd[strlen(home)] == '/' || cwd[strlen(home)] == '\0')) {
         snprintf(tmp, sizeof(tmp), "~%s", cwd + strlen(home));
         shown = tmp;
     }
-    snprintf(buf, size, "\x1b[92mroot@%s\x1b[0m:\x1b[94m%s\x1b[0m%s ", hostname, shown,
+    if (!who[0]) {                               /* ধাপ ৪২ণ: আগে সবসময় "root" */
+        struct passwd *pw = getpwuid(geteuid());
+        if (pw) snprintf(who, sizeof(who), "%s", pw->pw_name);
+        else snprintf(who, sizeof(who), "%u", (unsigned)geteuid());
+    }
+    snprintf(buf, size, "\x1b[92m%s@%s\x1b[0m:\x1b[94m%s\x1b[0m%s ", who, hostname, shown,
              last_status ? "\x1b[91m$\x1b[0m" : "$");
 }
 

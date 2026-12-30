@@ -25,6 +25,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[rozocr]]          read the text in pictures and scanned PDFs (OCR, 37e)
   [[faceswap]]        Face Swap: a face onto pictures or sprite frames (37f)
   [[sbase]]           grep, sed, sort, head, tail, find, xargs ... (sbase)
+  [[user]]            accounts and passwords: user, login, runas (42o)
   [[modules]]         kernel modules: insmod, lsmod, rmmod, write your own
   [[mount]]           disks: mount, umount, NVMe, /mnt
   [[journal]]         protect an ext2 disk from power cuts

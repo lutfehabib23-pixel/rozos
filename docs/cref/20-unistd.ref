@@ -567,12 +567,16 @@ int main(void)
 @syntax int chown(const char *path, uid_t owner, gid_t group);
 @syntax int fchown(int fd, uid_t owner, gid_t group);
 @syntax int lchown(const char *path, uid_t owner, gid_t group);
-@summary Change the owner of a file (nothing to do in rozOS).
+@summary Change the owner and group of a file.
 @desc
-With only one user every file belongs to root. These calls only check
-that the file (or descriptor) exists and then succeed.
+Since phase 42m ext2 and tmpfs keep the owner (32-bit ids, where Linux
+keeps them); -1 keeps that id. chown follows a symbolic link, lchown
+changes the link itself. Since phase 42n only root changes the owner; the
+owner may only pick another group of their own. A changed owner clears
+the setuid and setgid bits. FAT, exFAT, NTFS and CDs keep no owners:
+every file there is root's and another owner gives EPERM.
 @returns
-0, or -1 if the file does not exist.
+0, or -1 and errno (ENOENT, EPERM, EROFS).
 @see chmod getuid
 @example
 #include <stdio.h>

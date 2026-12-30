@@ -57,6 +57,8 @@ void rozlock_display_name(const char *path, char *out, size_t outlen);
 int rozlock_protect(const char *path, int on);
 int rozlock_is_protected(const char *path);         /* 1 = immutable */
 const char *rozlock_strerror(int err);
+/* ধাপ ৪২ণ: একই PBKDF2-HMAC-SHA256, অ্যাকাউন্টের পাসওয়ার্ডের জন্য (rozauthd): 0, বা ROZLOCK_ENOCRYPTO */
+int rozlock_pbkdf2(const char *pw, const uint8_t salt[16], uint32_t iter, uint8_t out[32]);
 
 /* ---------- লুকানো (.hidden) ---------- */
 struct rozhide {

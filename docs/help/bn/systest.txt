@@ -62,6 +62,8 @@
       ext2-তে chown আর umask ([[id]])।
   42n) ইউজার 1000 হয়ে অনুমতি: ফাইল, ফোল্ডার, /tmp, ডিভাইস, signal, shared
       memory, access ([[id]])।
+  42o) পরীক্ষার আলাদা rozauthd দিয়ে অ্যাকাউন্ট, পাসওয়ার্ড, runas আর login; আপনার
+      নিজের অ্যাকাউন্ট ছোঁয়া হয় না ([[user]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha fbe5c09f770268d4bdbe2ceadb78a92fdad1ae5bea21196abb107359628b4697
+#en-sha da6911e93c466d3d60ced07820891d3764008289d1cfe94c64af914be07f2c9a

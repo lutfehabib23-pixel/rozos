@@ -62,5 +62,7 @@
       good, chown and umask on tmpfs and ext2 ([[id]]).
   42n) permissions as user 1000: files, folders, /tmp, devices, signals,
       shared memory, access ([[id]]).
+  42o) accounts, passwords, runas and login with a test copy of rozauthd;
+      your own accounts are not touched ([[user]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

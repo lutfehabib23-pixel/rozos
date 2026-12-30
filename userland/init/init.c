@@ -137,6 +137,38 @@ static void setup_firewall(void)
     close(fd);
 }
 
+/* ধাপ ৪২ণ: rozauthd (অ্যাকাউন্ট আর পাসওয়ার্ডের root সার্ভিস) — ডেস্কটপ বা shell-এর আগে; থেমে গেলে আবার */
+static pid_t authd = -1;
+static long authd_t0;
+static int authd_fails;
+
+static void start_authd(void)
+{
+    static char *const argv[] = { "rozauthd", NULL };
+    if (access("/bin/rozauthd", X_OK) < 0) return;
+    authd_t0 = (long)time(NULL);
+    authd = fork();
+    if (authd == 0) {
+        setsid();
+        execve("/bin/rozauthd", argv, shell_envp);
+        _exit(127);
+    }
+}
+
+/* wait()-এ পাওয়া সন্তান rozauthd হলে আবার চালানো (পরপর ৫ বার সাথে সাথে থামলে আর নয়) */
+static void authd_ended(pid_t pid)
+{
+    if (pid <= 0 || pid != authd) return;
+    authd = -1;
+    if ((long)time(NULL) - authd_t0 > 10) authd_fails = 0;
+    if (++authd_fails > 5) {
+        fprintf(stderr, "init: rozauthd keeps stopping - no login or runas until the next start\n");
+        return;
+    }
+    if (authd_fails > 1) sleep(1);
+    start_authd();
+}
+
 /* serial-এ shell (ডেস্কটপ চলার সময়) */
 static pid_t start_serial_shell(void)
 {
@@ -178,6 +210,7 @@ static int run_desktop(void)
     for (;;) {
         pid = wait(&status);
         if (pid == wm) break;
+        authd_ended(pid);                              /* ধাপ ৪২ণ */
         if (pid == ser) ser = start_serial_shell();    /* serial shell শেষ হলে নতুন */
         if (pid < 0) break;
     }
@@ -236,7 +269,7 @@ static int upg_keep(const char *p)
 {
     static const char *const keep[] = {
         "/etc/rozos.conf", "/etc/rozpkg.conf", "/etc/hosts", "/etc/resolv.conf", "/etc/passwd",
-        "/etc/group", "/etc/console-font", NULL
+        "/etc/group", "/etc/shadow", "/etc/console-font", NULL
     };
     int i;
     if (!strncmp(p, "/home/", 6)) return 1;
@@ -807,6 +840,7 @@ int main(int argc, char **argv)
     apply_console_font();
     setup_firewall();                            /* ধাপ ৩৯ঠ: নেটের কাজ শুরুর আগে */
     setup_clock();                               /* ধাপ ২৮ক */
+    start_authd();                               /* ধাপ ৪২ণ */
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {
         int r = run_desktop();
         if (r > 0) printf("\ninit: the desktop ended (code %d) - text console\n", r);
@@ -826,6 +860,7 @@ int main(int argc, char **argv)
         t0 = (long)time(NULL);
         do {
             pid = wait(&status);                 /* অন্য সন্তান এলে শুধু সরানো */
+            authd_ended(pid);                    /* ধাপ ৪২ণ */
         } while (pid > 0 && pid != shell);
 
         if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {

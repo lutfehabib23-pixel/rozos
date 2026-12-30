@@ -55,6 +55,7 @@
 #include <sys/random.h>
 #include <rozos.h>
 #include <rozlock.h>          /* ধাপ ১৯ছ */
+#include <rozauth.h>          /* ধাপ ৪২ণ */
 #include <dirent.h>
 #include <ctype.h>
 #include "rozhttp.h"
@@ -5059,6 +5060,210 @@ static void test_phase42n_perm(void)
     if (chdir(cwd) < 0) { }
 }
 
+/* ---------- ধাপ ৪২ণ: অ্যাকাউন্ট আর rozauthd ----------
+ * নিজের একটা rozauthd (--test DIR) চালিয়ে: PC-র আসল /etc/passwd, /etc/shadow ছোঁয়া হয় না */
+#define A42 "/home/.st42o"
+#define A42S A42 "/sock"
+static int a42(int op, unsigned fl, const char *auth, const char *authpw, const char *user, const char *pw, const char *adminpw)
+{
+    const char *s[RA_NSTR] = { 0 };
+    s[RA_AUTH] = auth; s[RA_AUTHPW] = authpw; s[RA_USER] = user; s[RA_USERPW] = pw; s[RA_ADMINPW] = adminpw;
+    return ra_call(A42S, op, fl, s, NULL, 0);
+}
+static int a42_run(int op, const char *auth, const char *authpw, const char *user, const char *pw, char *const argv[], const char *input,
+                   char *out, size_t size)      /* exit code, বা < 0 ra ভুল; লেখা out-এ */
+{
+    const char *s[RA_NSTR] = { 0 };
+    int o[2], i[2], io[3], r, st = -1;
+    size_t n = 0;
+    ssize_t k;
+    s[RA_AUTH] = auth; s[RA_AUTHPW] = authpw; s[RA_USER] = user; s[RA_USERPW] = pw; s[RA_TERM] = "x;evil";
+    if (pipe(o) < 0 || pipe(i) < 0) return -EMFILE;
+    if (input && write(i[1], input, strlen(input)) < 0) { }
+    close(i[1]);
+    io[0] = i[0]; io[1] = io[2] = o[1];
+    r = ra_run(A42S, op, s, argv, io, &st);
+    close(o[1]); close(i[0]);
+    while (n + 1 < size && (k = read(o[0], out + n, size - 1 - n)) > 0) n += (size_t)k;
+    out[n] = 0;
+    close(o[0]);
+    return r < 0 ? r : st;
+}
+static pid_t a42_start(void)
+{
+    char *av[] = { "/bin/rozauthd", "--test", A42, NULL };
+    int i, fd;
+    pid_t c = fork();
+    if (c == 0) {
+        setenv("LD_PRELOAD", "/nope.so", 1);
+        execv(av[0], av);
+        _exit(127);
+    }
+    for (i = 0; i < 100; i++) {
+        if ((fd = ra_connect(A42S)) >= 0) { close(fd); break; }
+        usleep(50000);
+    }
+    return c;
+}
+
+static void test_phase42o(void)
+{
+    static char big[4096];
+    char msg[160];
+    struct stat st, s2;
+    char *id[] = { "id", "-u", NULL }, *envp[] = { "env", NULL }, *ex[] = { "sh", "-c", "pwd; exit 7", NULL }, *none[] = { "no-such-program", NULL };
+    char *rmv[] = { "/bin/rm", "-r", A42, NULL };
+    int n = 0, ok, r, wst;
+    pid_t d, c;
+    long long t0;
+    mkdir(A42, 0755);
+    chmod(A42, 0755);
+    d = a42_start();
+
+    ok = a42(RA_ADD, 0, NULL, NULL, "bimal", "", NULL) == RA_ENEEDADMIN && a42(RA_ADD, RA_F_ADMIN, NULL, NULL, "bimal", "", NULL) == RA_EADMINPW &&
+         a42(RA_ADD, 0, NULL, NULL, "Bad:Name", "x", "y") == RA_ENAME && a42(RA_ADD, 0, NULL, NULL, "root", "x", "y") == RA_ENAME &&
+         a42(RA_ADD, 0, NULL, NULL, "bimal", "a\nroot::0:0", "y") == RA_EPW;
+    check(ok, "accounts: bad names, an Administrator without a password and a first account without an admin password are refused");
+    ok = a42(RA_ADD, 0, NULL, NULL, "bimal", "", "boss pw") == 0 && a42(RA_ADD, RA_F_ADMIN, NULL, NULL, "asha", "আশা 123", NULL) == 0 &&
+         a42(RA_ADD, 0, NULL, NULL, "asha", "x", NULL) == RA_EEXIST;
+    check(ok, "accounts: adding a Standard user (no password), an admin password and an Administrator");
+    ok = stat(A42 "/home/bimal", &st) == 0 && (st.st_mode & 07777) == 0700 && st.st_uid >= 1000 && stat(A42 "/home/asha/Desktop", &s2) == 0 &&
+         s2.st_uid == st.st_uid + 1 && stat(A42 "/etc/shadow", &s2) == 0 && (s2.st_mode & 07777) == 0600 && !s2.st_uid &&
+         stat(A42 "/home/Public", &s2) == 0 && (s2.st_mode & 07777) == 01777 && !file_has(A42 "/etc/shadow", "boss", "boss") &&
+         file_has(A42 "/etc/shadow", "asha:$pbkdf2-sha256$", "root:$pbkdf2-sha256$");
+    check(ok, "accounts: own folder 0700, shared Public, /etc/shadow 0600 with hashes only");
+
+    ok = a42(RA_VERIFY, 0, NULL, NULL, "asha", "আশা 123", NULL) == 0 && a42(RA_VERIFY, 0, NULL, NULL, "bimal", "", NULL) == 0;
+    t0 = (long long)rozos_now_ms();
+    ok = ok && a42(RA_VERIFY, 0, NULL, NULL, "asha", "আশা 124", NULL) == RA_EWRONG && a42(RA_VERIFY, 0, NULL, NULL, "nobody1", "x", NULL) == RA_EWRONG;
+    check(ok && (long long)rozos_now_ms() - t0 >= 900, "passwords: right one passes, wrong one is refused after a delay");
+
+    if ((c = fork()) == 0) {                     /* bimal (Standard) হয়ে */
+        struct ra_req q;
+        int fd;
+        be_user(st.st_uid, st.st_gid, 0, NULL);
+        STEP(a42(RA_ADD, 0, NULL, NULL, "evil", "x", NULL) == RA_EDENIED);
+        STEP(a42(RA_TYPE, RA_F_ADMIN, "bimal", "", "bimal", NULL, NULL) == RA_EDENIED);
+        STEP(a42(RA_PASSWD, 0, "bimal", "", "asha", "x", NULL) == RA_EDENIED);
+        STEP(a42(RA_VERIFY, 0, NULL, NULL, "asha", "আশা 123", NULL) == RA_EDENIED);
+        STEP(a42_run(RA_RUN, "bimal", "", NULL, NULL, id, NULL, big, sizeof(big)) == RA_EDENIED);
+        STEP(a42_run(RA_RUN, "admin", "wrong", NULL, NULL, id, NULL, big, sizeof(big)) == RA_EWRONG);
+        STEP(a42_run(RA_RUN, "admin", "boss pw", NULL, NULL, id, NULL, big, sizeof(big)) == 0 && !strcmp(big, "0\n"));
+        STEP(a42_run(RA_RUN, "asha", "আশা 123", NULL, NULL, id, NULL, big, sizeof(big)) == 0 && !strcmp(big, "0\n"));
+        setenv("LD_PRELOAD", "/tmp/evil.so", 1);
+        setenv("PATH", "/tmp", 1);
+        STEP(a42_run(RA_RUN, "admin", "boss pw", NULL, NULL, envp, NULL, big, sizeof(big)) == 0);
+        STEP(!strstr(big, "LD_PRELOAD") && strstr(big, "PATH=/bin:") && strstr(big, "USER=root\n") && strstr(big, "TERM=rozos\n"));
+        errno = 0;
+        STEP(fails(open_as(A42 "/etc/shadow", O_RDONLY), EACCES) && fails(open_as(A42 "/var/log/auth.log", O_RDONLY), EACCES));
+        STEP(a42(RA_PASSWD, 0, "bimal", "", "bimal", "mine", NULL) == 0);
+        STEP(a42(RA_PASSWD, 0, "bimal", "", "bimal", "other", NULL) == RA_EWRONG);
+        STEP(a42(RA_PASSWD, 0, "bimal", "mine", "bimal", "", NULL) == 0);
+        STEP((fd = ra_connect(A42S)) >= 0);      /* আবোলতাবোল অনুরোধে সার্ভিস টিকে থাকে */
+        memset(&q, 0xff, sizeof(q));
+        STEP(write(fd, &q, sizeof(q)) == (ssize_t)sizeof(q) && read(fd, &q, sizeof(q)) <= 0);
+        close(fd);
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "runas: a Standard user needs the admin password, and gets a clean environment");
+    check(ok, msg);
+
+    ok = chdir("/usr") == 0;
+    r = a42_run(RA_RUN, NULL, NULL, NULL, NULL, ex, NULL, big, sizeof(big));
+    ok = ok && r == 7 && !strcmp(big, "/usr\n") && a42_run(RA_RUN, NULL, NULL, NULL, NULL, none, NULL, big, sizeof(big)) == 127;
+    if (chdir("/") < 0) ok = 0;
+    check(ok, "runas: keeps the folder, gives back the exit code");
+
+    r = a42_run(RA_LOGIN, NULL, NULL, "asha", "আশা 123", NULL, "id -un\necho $HOME $USER\npwd\ncat " A42 "/etc/shadow\nexit 5\n", big, sizeof(big));
+    ok = r == 5 && strstr(big, A42 "/home/asha asha\n") && !strstr(big, "pbkdf2");
+    r = a42_run(RA_LOGIN, NULL, NULL, "bimal", "", NULL, "exit 3\n", big, sizeof(big));
+    check(ok && r == 3, "login: the shell runs as that user, in their own folder");
+    if ((c = fork()) == 0) {                     /* অচেনা একজন: পাসওয়ার্ড ছাড়া অ্যাকাউন্টে ঢুকতে পারে না */
+        be_user(1999, 1999, 0, NULL);
+        _exit(a42_run(RA_LOGIN, NULL, NULL, "bimal", "", NULL, "exit 0\n", big, sizeof(big)) == RA_EBLANK ? 0 : 1);
+    }
+    check(child_ok(c), "login: an account without a password is not open to other users' programs");
+
+    {   /* নকল সার্ভিস: root নয় এমন কেউ /run/-এ নাম নিতে পারে না, অন্য নামে নিলেও client কথা বলে না */
+        int p[2];
+        char b;
+        ok = pipe(p) == 0;
+        if ((c = fork()) == 0) {
+            struct sockaddr_un a;
+            int s = socket(AF_UNIX, SOCK_STREAM, 0), s2n = socket(AF_UNIX, SOCK_STREAM, 0);
+            be_user(1000, 1000, 0, NULL);
+            memset(&a, 0, sizeof(a));
+            a.sun_family = AF_UNIX;
+            strcpy(a.sun_path, "/run/.st42o");
+            STEP(fails(bind(s, (struct sockaddr *)&a, sizeof(a)), EACCES));
+            strcpy(a.sun_path, "/tmp/.st42o-fake");
+            STEP(bind(s2n, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(s2n, 2) == 0 && write(p[1], "x", 1) == 1);
+            pause();
+            _exit(0);
+        }
+        close(p[1]);
+        ok = ok && read(p[0], &b, 1) == 1 && ra_connect("/tmp/.st42o-fake") == RA_EFAKE;
+        close(p[0]);
+        kill(c, SIGKILL);
+        waitpid(c, &wst, 0);
+        check(ok, "accounts: a fake service is refused, and only root takes a name in /run");
+    }
+
+    {   /* runas মারা গেলে তার কাজও থামে */
+        char *sl[] = { "sh", "-c", "echo $$; sleep 60", NULL };
+        const char *s[RA_NSTR] = { 0 };
+        int o[2], io[3], pid = 0, k, fds[4];
+        ok = pipe(o) == 0;
+        io[0] = open("/dev/null", O_RDWR); io[1] = io[2] = o[1];
+        memcpy(fds, io, sizeof(io));
+        fds[3] = open("/", O_RDONLY);
+        k = ra_send(A42S, RA_RUN, 0, s, sl, fds);
+        ok = ok && k >= 0 && ra_reply(k, NULL, 0, NULL) == 0 && read(o[0], big, 32) > 0;
+        pid = ok ? atoi(big) : 0;
+        close(k);
+        for (k = 0; k < 40 && pid && kill(pid, 0) == 0; k++) usleep(50000);
+        check(ok && pid > 1 && kill(pid, 0) < 0, "runas: its program ends when runas is gone");
+        close(o[0]); close(o[1]); close(io[0]); close(fds[3]);
+    }
+
+    {   /* pty: root ছাড়া কেউ অন্যের গ্রুপ সামনে আনতে পারে না */
+        int m, sl;
+        ok = openpty(&m, &sl, NULL, NULL, NULL) == 0;
+        if (ok && (c = fork()) == 0) {
+            pid_t rootpg = getpgrp();
+            be_user(1000, 1000, 0, NULL);
+            STEP(fails(tcsetpgrp(sl, rootpg), EPERM));
+            STEP(setpgid(0, 0) == 0 && tcsetpgrp(sl, getpgrp()) == 0);
+            _exit(0);
+        }
+        ok = ok && result(c, msg, sizeof(msg), "terminals: a user cannot aim Ctrl+C at somebody else's programs");
+        check(ok, msg);
+        close(m); close(sl);
+    }
+
+    ok = a42(RA_TYPE, 0, NULL, NULL, "asha", NULL, NULL) == 0 && a42(RA_TYPE, RA_F_ADMIN, NULL, NULL, "bimal", NULL, NULL) == RA_EADMINPW &&
+         a42(RA_PASSWD, 0, NULL, NULL, "admin", "", NULL) == RA_ELASTADMIN && a42(RA_TYPE, RA_F_ADMIN, NULL, NULL, "asha", NULL, NULL) == 0 &&
+         a42(RA_PASSWD, 0, NULL, NULL, "admin", "", NULL) == 0 && a42(RA_TYPE, 0, NULL, NULL, "asha", NULL, NULL) == RA_ELASTADMIN &&
+         a42(RA_DEL, 0, NULL, NULL, "asha", NULL, NULL) == RA_ELASTADMIN;
+    check(ok, "accounts: there is always an administrator or an admin password left");
+
+    symlink("/home", A42 "/home/bimal/out");     /* ফোল্ডারে বাইরের দিকে symlink: মোছায় বাইরে হাত পড়ে না */
+    symlink(A42 "/home/asha", A42 "/home/bimal/asha");
+    ok = a42(RA_DEL, RA_F_FILES, NULL, NULL, "bimal", NULL, NULL) == 0 && access(A42 "/home/bimal", F_OK) < 0 && access("/home", F_OK) == 0 &&
+         access(A42 "/home/asha/Desktop", F_OK) == 0 && !file_has(A42 "/etc/passwd", "bimal", "bimal") && !file_has(A42 "/etc/shadow", "bimal", "bimal");
+    ok = ok && a42(RA_ADD, 0, NULL, NULL, "chitra", "c", NULL) == 0 && stat(A42 "/home/chitra", &st) == 0 &&
+         a42(RA_DEL, 0, NULL, NULL, "chitra", NULL, NULL) == 0 && a42(RA_ADD, 0, NULL, NULL, "dola", "d", NULL) == 0 &&
+         stat(A42 "/home/dola", &s2) == 0 && s2.st_uid != st.st_uid;
+    ok = ok && a42(RA_ADD, 0, NULL, NULL, "chitra", "c", NULL) == 1000 && file_has(A42 "/etc/passwd", "chitra:x:", "/home/chitra:");
+    check(ok, "accounts: deleting with files stays inside the folder; a kept folder never goes to somebody else");
+
+    ok = file_has(A42 "/var/log/auth.log", "runas id -u: started", "wrong password") && !file_has(A42 "/var/log/auth.log", "boss pw", "boss pw");
+    check(ok, "accounts: auth.log has who asked for what, without passwords");
+    if (d > 0) { kill(d, SIGTERM); waitpid(d, &wst, 0); }
+    run_capture(rmv, big, sizeof(big), &wst);
+    check(access(A42, F_OK) < 0, "accounts: the test service stops and leaves nothing");
+}
+
 static void test_phase40i_chmod(void)
 {
     chmod_on("/tmp", "tmpfs");
@@ -7259,6 +7464,7 @@ static void test_phase38s(void)
     test_phase40i_chmod();                       /* ধাপ ৪০ঝ: chmod */
     test_phase42n();
     test_phase42n_perm();
+    test_phase42o();
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

@@ -50,20 +50,25 @@ int main(void)
 @end
 
 @entry rozlock_is_lockfile
-@also rozlock_display_name rozlock_protect rozlock_is_protected rozlock_strerror
+@also rozlock_display_name rozlock_protect rozlock_is_protected rozlock_strerror rozlock_pbkdf2
 @header rozlock.h
 @syntax int rozlock_is_lockfile(const char *path);
 @syntax void rozlock_display_name(const char *path, char *out, size_t outlen);
 @syntax int rozlock_protect(const char *path, int on);
 @syntax int rozlock_is_protected(const char *path);
 @syntax const char *rozlock_strerror(int err);
+@syntax int rozlock_pbkdf2(const char *pw, const uint8_t salt[16], uint32_t iter, uint8_t out[32]);
 @summary Helpers: is it a lock file, its folder name, the undeletable flag, error text.
 @desc
 rozlock_is_lockfile reads the first 8 bytes ("ROZLOCK1"). rozlock_display_name
 turns "a/Photos.rozlock" into "Photos". rozlock_protect sets or clears
-FS_IMMUTABLE_FL (ext2 and tmpfs; FAT says EOPNOTSUPP).
+FS_IMMUTABLE_FL (ext2 and tmpfs; FAT says EOPNOTSUPP). rozlock_pbkdf2
+(phase 42o) is the same PBKDF2-HMAC-SHA256 the locks use: 32 key bytes
+from a password, a 16-byte salt and iter rounds (rozauthd hashes account
+passwords with it).
 @returns
-is_lockfile / is_protected: 1 or 0. protect: 0 or -errno.
+is_lockfile / is_protected: 1 or 0. protect: 0 or -errno. pbkdf2: 0, or
+ROZLOCK_ENOCRYPTO without BearSSL.
 @see rozlock_lock FS_IOC_SETFLAGS
 @example
 #include <stdio.h>

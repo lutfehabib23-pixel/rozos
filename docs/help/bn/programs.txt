@@ -5,6 +5,7 @@
   [[rm]]       ফাইল বা গাছ মোছা           [[mkdir]]   ফোল্ডার বানানো
   [[rmdir]]    খালি ফোল্ডার মোছা          [[touch]]   খালি ফাইল বানানো
   [[id]]       আমি কে? chown, chgrp: ফাইলের মালিক বদলানো
+  [[user]]     অ্যাকাউন্ট আর পাসওয়ার্ড; login, runas (একটা কমান্ড root হয়ে)
   [[wc]]       লাইন, শব্দ, বাইট গোনা  ([[redirect|ls | wc -l]])
   [[rozlock]]  তালা/খোলা, লুকানো/দেখানো  chattr, lsattr  মোছা-যায়-না flag
   about        rozOS সম্পর্কে: সংস্করণ, build নম্বর, CPU, memory ([[desktop]])
@@ -67,4 +68,4 @@
 
 প্রতিটা প্রোগ্রাম সোর্স গাছের userland/ থেকে build করা একটা সাধারণ ELF ফাইল; আপনি
 [[c-programming|tcc]] দিয়ে নিজেরটা লিখতে পারেন।
-#en-sha 6867f30cf1cac0d8b6f2bc4a19d653cceb3d8150d041e6be7306dd50bb405d99
+#en-sha 13d6b67cf85d28dc12842732db5092e3e2f663682259b7edc6f370d92c5d2786

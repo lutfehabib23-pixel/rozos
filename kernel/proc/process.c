@@ -1325,6 +1325,17 @@ static int kill_group(int pgid, int sig, int check)
 int proc_kill_group(int pgid, int sig) { return kill_group(pgid, sig, 0); }         /* কার্নেল থেকে (Ctrl+C) */
 int proc_kill_group_user(int pgid, int sig) { return kill_group(pgid, sig, 1); }    /* ধাপ ৪২ঢ: kill() থেকে */
 
+/* ধাপ ৪২ণ: দলে এমন কেউ আছে যাকে এই প্রসেস signal দিতে পারে না? (টার্মিনালের সামনে আনার আগে) */
+int proc_group_foreign(int pgid)
+{
+    int i;
+    for (i = 0; i < PROC_MAX; i++) {
+        struct process *p = procs[i];
+        if (p && p->pgid == pgid && p->state != PROC_ZOMBIE && !cred_may_touch(p)) return 1;
+    }
+    return 0;
+}
+
 /* ---------- ইউজার-মোডের এক্সেপশন ---------- */
 
 /* ধাপ ৩৪ঙ-৬: কার্নেল-মোডে ইউজারের COW পেজে লেখার ফল্ট (যেমন AP-র ap_copy_user, বা copy_to_user ছাড়া সরাসরি

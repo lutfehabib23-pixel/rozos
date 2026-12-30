@@ -25,6 +25,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[rozocr]]          ছবি আর স্ক্যান করা PDF-এর লেখা পড়া (OCR, 37e)
   [[faceswap]]        Face Swap: ছবি বা sprite ফ্রেমে একটা মুখ বসানো (37f)
   [[sbase]]           grep, sed, sort, head, tail, find, xargs ... (sbase)
+  [[user]]            অ্যাকাউন্ট আর পাসওয়ার্ড: user, login, runas (42o)
   [[modules]]         কার্নেল module: insmod, lsmod, rmmod, নিজেরটা লেখা
   [[mount]]           ডিস্ক: mount, umount, NVMe, /mnt
   [[journal]]         বিদ্যুৎ গেলেও ext2 ডিস্ক ঠিক রাখা
@@ -129,4 +130,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 343f9ed965fe72d9ef8c6c788a804794ba50c052ffe20e1764a632fb108c60e1
+#en-sha 72fa12f2b359960d2197c5dca743cdcc6e9912bbd95ed5b4b28fbc4cf93b1354

@@ -271,6 +271,7 @@ int unix_bind(struct vnode *vn, const char *path)
     uint64_t fl;
     int i;
     if (!path[0] || strlen(path) >= UNIX_PATH_MAX) return -EINVAL;
+    if (!strncmp(path, "/run/", 5) && !cred_is_root()) return -EACCES;   /* ধাপ ৪২ণ: root সার্ভিসের নাম (rozauthd) */
     fl = spin_lock_irqsave(&unix_lock);
     /* ধাপ ৩৬ভ: আগে এই দেখা lock-এর আগে ছিল — একই socket-এ দুই থ্রেড একসাথে bind করলে দুজনেই পেরোত,
      * নাম-তালিকায় একই socket দুবার বসত আর path ওপর-লেখা হত (বন্ধ করলে একটা ঘর থেকে যেত)। */

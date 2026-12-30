@@ -72,7 +72,8 @@ math libc-তে)। [[rozlibc]] দেখুন।
   shared library (.so, dlopen)            - পরে
   কয়েকজন ব্যবহারকারী                       - uid আর chown চলে ধাপ 42m থেকে
                                             ([[id]]); ফাইলের অনুমতিও যাচাই
-                                            হয়; লগইন এখনো নেই
+                                            হয়; অ্যাকাউন্ট আছে ([[user]]),
+                                            লগইন স্ক্রিন এখনো নেই
   (symbolic আর hard link ext2 ডিস্কে 0.41.8 থেকে চলে)
   POSIX regex বাইটে চলে: '.' একটা UTF-8 অক্ষরের একটা বাইট মেলায়।
 
@@ -81,4 +82,4 @@ math libc-তে)। [[rozlibc]] দেখুন।
   /usr/src/lua আর /usr/src/zlib-এ, আবার build বা পড়ার জন্য।
   fork+pipe, socket বা poll লাগা প্রোগ্রামও চলে ([[pipes]],
   [[sockets]])।
-#en-sha 72c906cb6d7455ebcaeb3166497a4768375e32f45fcee08e8619284d549bc5c8
+#en-sha 4a2d2c7e280fc2d5d3309cb942e1d36d7c5a4447dc3993ddd58179ddc306fd14

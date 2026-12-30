@@ -1,0 +1,44 @@
+# user, login, runas - অ্যাকাউন্ট আর পাসওয়ার্ড (accounts and passwords, ধাপ 42o)
+Windows-এর মতো দুই ধরনের অ্যাকাউন্ট:
+  Standard       নিজের ফাইল আর প্রোগ্রাম; বড় বদলে admin পাসওয়ার্ড লাগে।
+                 নতুন অ্যাকাউন্ট Standard হয়।
+  Administrator  নিজের পাসওয়ার্ড দিয়ে সব পারে
+লগইন স্ক্রিন আসবে পরের সংস্করণে; ততদিন কম্পিউটার root হয়েই চালু হয়, তাই এই কমান্ড
+ব্যবহার না করলে কিছুই বদলায় না।
+
+== অ্যাকাউন্ট (Accounts) ==
+  `user`                       তালিকা
+  `user add NAME`              নতুন Standard অ্যাকাউন্ট
+  `user add NAME --admin`      Administrator (পাসওয়ার্ড লাগবে)
+  `user add NAME --full "Full Name"`   দেখানোর নাম (বাংলাও চলে)
+  `user type NAME admin`       Administrator করা (বা: standard)
+  `user del NAME`              মোছা, ফাইল /home/NAME-এ থাকে
+  `user del NAME --files`      ফাইলসহ মোছা (আগে জিজ্ঞেস করে)
+NAME ১ থেকে ২০ অক্ষর: a-z, 0-9, _ আর -, শুরুতে অক্ষর।
+প্রত্যেকের নিজের ফোল্ডার /home/NAME, অন্যরা খুলতে পারে না। /home/Public সবার।
+মোছা অ্যাকাউন্টের ফোল্ডার রেখে দিলে একই নামের নতুন অ্যাকাউন্ট সেটা ফিরে পায়।
+
+== পাসওয়ার্ড (Passwords) ==
+  `user password`              নিজেরটা
+  `user password NAME`         অন্যেরটা (Administrator)
+  `user password NAME --none`  পাসওয়ার্ড ছাড়া (শুধু Standard)
+  `user password admin`        আলাদা admin পাসওয়ার্ড
+Standard অ্যাকাউন্টে পাসওয়ার্ড না-ও থাকতে পারে: তখন এই পিসি যার হাতে সে ওই ফাইল খুলতে
+পারে। প্রথম অ্যাকাউন্ট Standard হলে একটা admin পাসওয়ার্ডও ঠিক করতে হয়, কারণ সিস্টেম
+বদলানোর কাউকে লাগবে।
+
+== ঢোকা আর পুরো ক্ষমতা (Sign in and full power) ==
+  `login NAME`                 ওই ইউজার হয়ে shell; exit দিলে ফেরা
+  `runas COMMAND`              একটা কমান্ড root হয়ে
+  `runas -a NAME COMMAND`      ওই Administrator-এর পাসওয়ার্ড দিয়ে
+Administrator নিজের পাসওয়ার্ড দেয়, Standard user admin পাসওয়ার্ড। ভুল পাসওয়ার্ডে এক
+সেকেন্ড দেরি, পরে বেড়ে ৩০ পর্যন্ত।
+পরিবেশের ভেরিয়েবল সাথে যায় না, শুধু চলতি ফোল্ডার আর TERM যায়।
+
+== কীভাবে চলে (How it works) ==
+শুধু rozauthd সার্ভিস পাসওয়ার্ড পড়ে আর root ক্ষমতা দেয়; [[init]] এটা চালায়। কে চাইছে তা
+কার্নেল বলে। rozOS-এ setuid বা sudo নেই ([[id]])। /etc/shadow-এ শুধু হ্যাশ
+(PBKDF2-SHA256) থাকে, আর rozOS আপডেট হলেও থেকে যায়। /var/log/auth.log-এ লেখা থাকে কে
+কী চেয়েছে। দুটো ফাইলই শুধু root-এর। পাসওয়ার্ড ভুলে গেলে root নতুন দিতে পারে।
+[[id]], [[files]] দেখুন।
+#en-sha 51cc3ec9e16ca1bc0f1439b554f2fdc8e514e7959e2f44ae1a171270fce500bd

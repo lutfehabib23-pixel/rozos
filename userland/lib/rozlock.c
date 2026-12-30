@@ -829,3 +829,15 @@ int rozlock_unlock(const char *f, const char *secret, rozlock_progress_fn cb, vo
 int rozlock_check(const char *f, const char *secret) { (void)f; (void)secret; return ROZLOCK_ENOCRYPTO; }
 
 #endif
+
+/* ---------- ধাপ ৪২ণ ---------- */
+int rozlock_pbkdf2(const char *pw, const uint8_t salt[16], uint32_t iter, uint8_t out[32])
+{
+#ifdef ROZOS_HAVE_BEARSSL
+    pbkdf2(pw, salt, iter, out);
+    return 0;
+#else
+    (void)pw; (void)salt; (void)iter; (void)out;
+    return ROZLOCK_ENOCRYPTO;
+#endif
+}

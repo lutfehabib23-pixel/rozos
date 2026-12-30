@@ -1,0 +1,264 @@
+/* rozOS — rozauth.h: rozauthd-এর সাথে কথা (ধাপ ৪২ণ)
+ *
+ * rozauthd = একমাত্র root সার্ভিস যে পাসওয়ার্ড দেখে, অ্যাকাউন্ট বদলায় আর পুরো ক্ষমতা দেয় (setuid/sudo নেই)।
+ * দুই দিকই SO_PEERCRED দেখে: সার্ভিস জানে কে চাইছে, আর এখানে দেখা হয় ওপাশে সত্যিই root কিনা — তা না হলে
+ * কেউ একই নামে নকল সার্ভিস খুলে পাসওয়ার্ড নিতে পারত।
+ *
+ * অনুরোধ: struct ra_req, তারপর len বাইট = '\0'-শেষ লেখা পরপর (RA_AUTH ... RA_NSTR, তারপর argv)।
+ * উত্তর:  struct ra_rep, তারপর len বাইট লেখা। RUN/LOGIN: প্রথমে 0 (চালু হলো), শেষ হলে আরেকটা (status)।
+ * সব static — user, runas, login, systest (পরে লগইন স্ক্রিন, লক, Settings) এটাই include করে। */
+#ifndef ROZAUTH_H
+#define ROZAUTH_H
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pwd.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+#define RA_SOCK    "/run/rozauthd"               /* কার্নেল: /run/ নামে শুধু root bind করে */
+#define RA_MAGIC   0x31415A52u                   /* "RZA1" */
+#define RA_MAX     32768                         /* একটা অনুরোধ বা উত্তরের লেখা */
+#define RA_NAME    20                            /* নামের অক্ষর (Windows-এর মতো) */
+#define RA_PW      127
+#define RA_ADMIN   "admin"                       /* আলাদা admin পাসওয়ার্ড; এই নামে অ্যাকাউন্ট হয় না */
+
+enum { RA_LIST = 1, RA_ADD, RA_DEL, RA_PASSWD, RA_TYPE, RA_VERIFY, RA_RUN, RA_LOGIN };
+/* লেখার ঘর: কার পাসওয়ার্ডে অনুমতি, সেটা; কোন অ্যাকাউন্ট, তার নতুন/নিজের পাসওয়ার্ড; পুরো নাম;
+ * প্রথম Standard অ্যাকাউন্টের সাথে admin পাসওয়ার্ড; TERM */
+enum { RA_AUTH, RA_AUTHPW, RA_USER, RA_USERPW, RA_FULL, RA_ADMINPW, RA_TERM, RA_NSTR };
+
+#define RA_F_ADMIN 1                             /* ADD, TYPE: Administrator (না থাকলে Standard) */
+#define RA_F_FILES 2                             /* DEL: ফাইলও */
+#define RA_F_FG    4                             /* RUN, LOGIN: টার্মিনালের সামনের কাজ */
+
+struct ra_req { uint32_t magic, op, flags, len; };
+struct ra_rep { uint32_t magic; int32_t code; uint32_t len; int32_t status; };
+
+/* code: 0 = ঠিক, < 0 = -errno, বা নিচের একটা */
+enum {
+    RA_EWRONG = -1000, RA_EDENIED = -1001, RA_ENOUSER = -1002, RA_EEXIST = -1003, RA_ENAME = -1004,
+    RA_ENEEDADMIN = -1005, RA_ELASTADMIN = -1006, RA_EADMINPW = -1007, RA_EBUSY = -1008, RA_EHOME = -1009,
+    RA_EFULL = -1010, RA_EFAKE = -1011, RA_ENOCRYPTO = -1012, RA_EBLANK = -1013, RA_EPROTO = -1014,
+    RA_ENOSERVICE = -1015, RA_EPW = -1016
+};
+
+static inline const char *ra_strerror(int c)
+{
+    switch (c) {
+    case 0:             return "ok";
+    case RA_EWRONG:     return "wrong password";
+    case RA_EDENIED:    return "only an administrator can do that";
+    case RA_ENOUSER:    return "no such account";
+    case RA_EEXIST:     return "that name is already used";
+    case RA_ENAME:      return "a name is 1-20 of a-z 0-9 _ - and starts with a letter (some names are reserved)";
+    case RA_ENEEDADMIN: return "without an Administrator account an admin password is needed";
+    case RA_ELASTADMIN: return "this is the last administrator - make another one or set an admin password first (user password admin)";
+    case RA_EADMINPW:   return "an Administrator needs a password";
+    case RA_EBUSY:      return "programs of that user are still running";
+    case RA_EHOME:      return "a folder with that name is already in /home";
+    case RA_EFULL:      return "too many accounts";
+    case RA_EFAKE:      return "the program answering is not the rozOS account service - not sending it a password";
+    case RA_ENOCRYPTO:  return "this rozOS was built without BearSSL, so there are no passwords";
+    case RA_EBLANK:     return "an account without a password can only sign in on the login screen";
+    case RA_ENOSERVICE: return "the account service (rozauthd) is not running";
+    case RA_EPW:        return "a password has at most 127 bytes and no line breaks; a full name at most 120 and no ':' or ','";
+    case RA_EPROTO:     return "the account service gave a strange answer";
+    }
+    return c < 0 && c > -1000 ? strerror(-c) : "unknown error";
+}
+
+static inline void ra_wipe(void *p, size_t n) { volatile char *c = (volatile char *)p; while (n--) *c++ = 0; }
+
+static inline int ra_full_read(int fd, void *buf, size_t n)
+{
+    char *p = (char *)buf;
+    while (n) {
+        ssize_t r = read(fd, p, n);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        p += r; n -= (size_t)r;
+    }
+    return 0;
+}
+static inline int ra_full_send(int fd, const void *buf, size_t n)
+{
+    const char *p = (const char *)buf;
+    while (n) {
+        ssize_t r = send(fd, p, n, MSG_NOSIGNAL);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        p += r; n -= (size_t)r;
+    }
+    return 0;
+}
+
+static inline int ra_connect(const char *sock)
+{
+    struct sockaddr_un a;
+    struct ucred u;
+    socklen_t l = sizeof(u);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -errno;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof(a.sun_path), "%s", sock ? sock : RA_SOCK);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) { close(fd); return RA_ENOSERVICE; }
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &u, &l) < 0 || u.uid != 0) { close(fd); return RA_EFAKE; }
+    return fd;
+}
+
+/* একটা উত্তর; লেখা out-এ (জায়গা কম হলে কাটা) */
+static inline int ra_reply(int fd, char *out, size_t size, int *status)
+{
+    struct ra_rep r;
+    char c;
+    size_t i;
+    if (ra_full_read(fd, &r, sizeof(r)) < 0 || r.magic != RA_MAGIC || r.len > RA_MAX) return RA_EPROTO;
+    for (i = 0; i < r.len; i++) {
+        if (ra_full_read(fd, &c, 1) < 0) return RA_EPROTO;
+        if (out && i + 1 < size) out[i] = c;
+    }
+    if (out && size) out[r.len < size ? r.len : size - 1] = 0;
+    if (status) *status = r.status;
+    return r.code;
+}
+
+/* অনুরোধ পাঠানো; fds = stdin, stdout, stderr, চলতি ফোল্ডার (RUN, LOGIN)। ফেরত খোলা socket বা ভুল */
+static inline int ra_send(const char *sock, int op, unsigned flags, const char *const s[RA_NSTR], char *const argv[], const int fds[4])
+{
+    struct ra_req q;
+    struct msghdr m;
+    struct iovec v;
+    union { struct cmsghdr h; char b[CMSG_SPACE(4 * sizeof(int))]; } c;
+    char *b = (char *)malloc(RA_MAX);
+    size_t n = 0, l;
+    int i, fd = -ENOMEM, r;
+    if (!b) return fd;
+    for (i = 0; i < RA_NSTR || (argv && argv[i - RA_NSTR]); i++) {
+        const char *t = i < RA_NSTR ? (s[i] ? s[i] : "") : argv[i - RA_NSTR];
+        l = strlen(t) + 1;
+        if (n + l > RA_MAX) { fd = -E2BIG; goto out; }
+        memcpy(b + n, t, l);
+        n += l;
+    }
+    if ((fd = ra_connect(sock)) < 0) goto out;
+    q.magic = RA_MAGIC; q.op = (uint32_t)op; q.flags = flags; q.len = (uint32_t)n;
+    memset(&m, 0, sizeof(m));
+    v.iov_base = &q; v.iov_len = sizeof(q);
+    m.msg_iov = &v; m.msg_iovlen = 1;
+    if (fds) {
+        memset(&c, 0, sizeof(c));
+        m.msg_control = &c; m.msg_controllen = sizeof(c.b);
+        c.h.cmsg_len = CMSG_LEN(4 * sizeof(int));
+        c.h.cmsg_level = SOL_SOCKET; c.h.cmsg_type = SCM_RIGHTS;
+        memcpy(CMSG_DATA(&c.h), fds, 4 * sizeof(int));
+    }
+    r = (int)sendmsg(fd, &m, MSG_NOSIGNAL);
+    if (r != (int)sizeof(q) || ra_full_send(fd, b, n) < 0) { close(fd); fd = RA_EPROTO; }
+out:
+    ra_wipe(b, RA_MAX);
+    free(b);
+    return fd;
+}
+
+static inline int ra_call(const char *sock, int op, unsigned flags, const char *const s[RA_NSTR], char *out, size_t size)
+{
+    int fd = ra_send(sock, op, flags, s, NULL, NULL), r;
+    if (fd < 0) return fd;
+    r = ra_reply(fd, out, size, NULL);
+    close(fd);
+    return r;
+}
+
+/* RUN বা LOGIN: চালানো আর শেষ পর্যন্ত অপেক্ষা। 0 = চলেছে, *status = exit code (signal হলে 128+n) */
+static inline int ra_run(const char *sock, int op, const char *const s[RA_NSTR], char *const argv[], const int io[3], int *status)
+{
+    int fds[4], fd, r, fg = -1, i;
+    unsigned fl = 0;
+    for (i = 0; i < 3; i++) {
+        fds[i] = io[i];
+        if (fg < 0 && isatty(io[i]) && tcgetpgrp(io[i]) == getpgrp()) { fg = io[i]; fl = RA_F_FG; }
+    }
+    fds[3] = open(".", O_RDONLY | O_CLOEXEC);
+    if (fds[3] < 0) fds[3] = open("/", O_RDONLY | O_CLOEXEC);
+    if (fds[3] < 0) return -errno;
+    fd = ra_send(sock, op, fl, s, argv, fds);
+    close(fds[3]);
+    if (fd < 0) return fd;
+    r = ra_reply(fd, NULL, 0, NULL);
+    if (r == 0) {
+        r = ra_reply(fd, NULL, 0, status);
+        if (fg >= 0) tcsetpgrp(fg, getpgrp());   /* টার্মিনাল আবার নিজের */
+    }
+    close(fd);
+    return r;
+}
+
+/* ---------- তালিকা: প্রতি লাইন "name \t A|S \t 0|1 (পাসওয়ার্ড আছে) \t পুরো নাম"; প্রথমটা "admin" (আলাদা পাসওয়ার্ড) ---------- */
+struct ra_acct { char name[RA_NAME + 1], full[124]; int admin, haspw; };
+
+static inline int ra_next(const char **p, struct ra_acct *a)
+{
+    const char *s = *p, *e = strchr(s, '\n'), *t;
+    size_t l;
+    if (!e) return 0;
+    memset(a, 0, sizeof(*a));
+    t = strchr(s, '\t');
+    if (!t || t > e || (l = (size_t)(t - s)) > RA_NAME || e - t < 5) return 0;
+    memcpy(a->name, s, l);
+    a->admin = t[1] == 'A';
+    a->haspw = t[3] == '1';
+    l = (size_t)(e - (t + 5));
+    if (l >= sizeof(a->full)) l = sizeof(a->full) - 1;
+    memcpy(a->full, t + 5, l);
+    *p = e + 1;
+    return 1;
+}
+static inline int ra_find(const char *list, const char *name, struct ra_acct *a)
+{
+    while (ra_next(&list, a)) if (!strcmp(a->name, name)) return 1;
+    return 0;
+}
+
+/* পাসওয়ার্ড পড়া (টার্মিনালে না দেখিয়ে; pipe থেকে হলে এক লাইন) */
+static inline void ra_getpass(const char *prompt, char out[RA_PW + 1])
+{
+    char *p = getpass(prompt);
+    snprintf(out, RA_PW + 1, "%s", p ? p : "");
+    if (p) ra_wipe(p, strlen(p));
+}
+
+/* root ছাড়া কেউ হলে: কার পাসওয়ার্ড লাগবে বেছে নিয়ে জিজ্ঞেস করা (Administrator = নিজের; Standard = admin পাসওয়ার্ড,
+ * না থাকলে প্রথম Administrator-এর; want = নাম বলে দেওয়া) */
+static inline int ra_ask_admin(const char *want, char auth[RA_NAME + 1], char pw[RA_PW + 1])
+{
+    static char list[RA_MAX];
+    const char *const none[RA_NSTR] = { 0 };
+    const char *p = list;
+    struct ra_acct a;
+    struct passwd *me;
+    char prompt[64];
+    int r;
+    auth[0] = pw[0] = 0;
+    if (geteuid() == 0) return 0;
+    if ((r = ra_call(NULL, RA_LIST, 0, none, list, sizeof(list))) < 0) return r;
+    me = getpwuid(geteuid());
+    if (want) snprintf(auth, RA_NAME + 1, "%s", want);
+    else if (me && ra_find(list, me->pw_name, &a) && a.admin) strcpy(auth, a.name);
+    else if (ra_find(list, RA_ADMIN, &a) && a.haspw) strcpy(auth, RA_ADMIN);
+    else while (ra_next(&p, &a)) if (a.admin && strcmp(a.name, RA_ADMIN)) { strcpy(auth, a.name); break; }
+    if (!auth[0]) return RA_EDENIED;
+    if (!strcmp(auth, RA_ADMIN)) snprintf(prompt, sizeof(prompt), "Admin password: ");
+    else snprintf(prompt, sizeof(prompt), "Password of %s: ", auth);
+    ra_getpass(prompt, pw);
+    return 0;
+}
+
+#endif

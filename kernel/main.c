@@ -71,7 +71,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.42.13-phase42n"
+#define ROZOS_VERSION "0.42.14-phase42o"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -707,7 +707,7 @@ static int persist_keep(const char *p)
 {
     static const char *const keep[] = {
         "/etc/rozos.conf", "/etc/rozpkg.conf", "/etc/hosts", "/etc/resolv.conf", "/etc/passwd",
-        "/etc/group", "/etc/console-font", NULL
+        "/etc/group", "/etc/shadow", "/etc/console-font", NULL
     };
     int i;
     if (!strncmp(p, "/home/", 6)) return 1;

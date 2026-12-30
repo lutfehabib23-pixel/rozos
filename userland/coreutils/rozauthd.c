@@ -1,0 +1,963 @@
+/* rozOS — rozauthd: অ্যাকাউন্ট, পাসওয়ার্ড আর পুরো ক্ষমতা দেওয়ার একমাত্র root সার্ভিস (ধাপ ৪২ণ)
+ *
+ * init চালায়। বাকিরা (user, runas, login) /run/rozauthd-এ অনুরোধ পাঠায় (rozauth.h)। কে চাইছে তা কার্নেল
+ * বলে (SO_PEERCRED), অনুরোধে লেখা কিছু থেকে নয়। প্রতি সংযোগ আলাদা প্রসেসে — একজনের আটকে থাকা বা ক্র্যাশ অন্যকে ছোঁয় না।
+ *
+ *   /etc/passwd   নাম, uid, home (সবাই পড়ে)        /etc/group   নিজের গ্রুপ, আর "admin" = Administrator-রা
+ *   /etc/shadow   পাসওয়ার্ডের হ্যাশ (0600):  $pbkdf2-sha256$বার$salt$hash;  খালি = পাসওয়ার্ড নেই;  root-এর লাইন = আলাদা admin পাসওয়ার্ড
+ *   /var/log/auth.log   কে কখন কী চাইল (0600)
+ *
+ * ফাইল বদলায় পাশে নতুন লিখে rename করে: মাঝে বিদ্যুৎ গেলে পুরোনোটা বা নতুনটা থাকে, আধা নয়।
+ * rozauthd --test DIR: সব ফাইল আর socket DIR-এর ভেতরে (systest) */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <time.h>
+#include <poll.h>
+#include <dirent.h>
+#include <grp.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <sys/mman.h>
+#include <sys/file.h>
+#include <sys/random.h>
+#include <rozos.h>
+#include <rozlock.h>
+#include <rozauth.h>
+
+#define ITER      200000                         /* PBKDF2; হ্যাশের সাথে লেখা, তাই পরে বাড়ানো যায় */
+#define UID_FIRST 1000
+#define UID_LAST  59999
+#define MAX_ACCT  20                             /* libc-র /etc/group লাইন ৫১২ বাইট */
+#define FILE_MAX  65536
+#define PER_UID   32                             /* এক ইউজারের একসাথে কয়টা সংযোগ (root বাদে) */
+#define MAX_CONN  128
+#define ADMIN_GID 27
+
+static char base[200];                           /* "" বা --test-এর ফোল্ডার */
+static struct ra_req rq;
+static const char *S[RA_NSTR];
+static char **job_argv;
+static int job_fd[4] = { -1, -1, -1, -1 }, conn = -1;
+static uid_t caller;
+static char caller_name[RA_NAME + 1];
+
+/* ভুল পাসওয়ার্ডের হিসাব: কে (uid) কার নামে; সব সন্তান মিলে একটাই (MAP_SHARED) */
+#define TRIES 64
+struct try_ent { uint32_t used, uid; char name[RA_NAME + 1]; int fails; int64_t next_ms; };
+static struct try_ent *tries;
+
+/* ---------- ছোট জিনিস ---------- */
+static void path_of(char *out, size_t n, const char *p) { snprintf(out, n, "%s%s", base, p); }
+
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static void sleep_ms(int64_t ms)
+{
+    if (ms > 0) usleep((unsigned)(ms * 1000));
+}
+
+/* প্রসেস-ভর lock (প্রসেস মরলে নিজে খোলে) */
+static int lock_file(const char *p)
+{
+    char f[300];
+    int fd;
+    path_of(f, sizeof(f), p);
+    fd = open(f, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd >= 0) while (flock(fd, LOCK_EX) < 0 && errno == EINTR) { }
+    return fd;
+}
+
+static void log_line(const char *what, const char *detail, const char *result)
+{
+    char f[300], old[310], line[600], t[32];
+    struct stat st;
+    time_t now = time(NULL);
+    int fd, n, i;
+    path_of(f, sizeof(f), "/var/log/auth.log");
+    if (stat(f, &st) == 0 && st.st_size > 256 * 1024) {      /* আগেরটা একটা রাখা */
+        snprintf(old, sizeof(old), "%s.old", f);
+        rename(f, old);
+    }
+    fd = open(f, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    strftime(t, sizeof(t), "%Y-%m-%d %H:%M:%S", localtime(&now));
+    n = snprintf(line, sizeof(line) - 1, "%s %s(%u) %s %.400s: %s", t, caller_name, (unsigned)caller, what, detail, result);
+    if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
+    for (i = 0; i < n; i++) if ((unsigned char)line[i] < 32 || line[i] == 127) line[i] = '?';   /* নকল লাইন ঢোকানো যায় না */
+    line[n++] = '\n';
+    if (write(fd, line, (size_t)n) < 0) { }
+    close(fd);
+}
+
+static int reply(int code, const char *text, size_t len, int status)
+{
+    struct ra_rep r;
+    r.magic = RA_MAGIC; r.code = code; r.len = (uint32_t)len; r.status = status;
+    if (ra_full_send(conn, &r, sizeof(r)) < 0) return -1;
+    return len ? ra_full_send(conn, text, len) : 0;
+}
+
+/* ---------- /etc-র ফাইল: ':' দিয়ে ভাগ করা লাইন, প্রথম ঘর নাম ---------- */
+static char *load(const char *p)
+{
+    char f[300], *b = (char *)calloc(1, FILE_MAX);
+    int fd;
+    size_t n = 0;
+    ssize_t r;
+    if (!b) return NULL;
+    path_of(f, sizeof(f), p);
+    fd = open(f, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) return b;           /* নেই = খালি */
+        free(b);
+        return NULL;
+    }
+    while ((r = read(fd, b + n, FILE_MAX - 1 - n)) > 0) n += (size_t)r;
+    close(fd);
+    if (r < 0 || n >= FILE_MAX - 1) { free(b); return NULL; }   /* পড়া গেল না বা বেশি বড়: আধা ফাইল লিখে ফেলা নয় */
+    return b;
+}
+
+static int store(const char *p, const char *b, mode_t mode)
+{
+    char f[300], t[310];
+    size_t l = strlen(b), k = 0;
+    int fd, e = 0;
+    path_of(f, sizeof(f), p);
+    snprintf(t, sizeof(t), "%s.new", f);
+    unlink(t);
+    fd = open(t, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return -errno;
+    while (k < l) {
+        ssize_t r = write(fd, b + k, l - k);
+        if (r <= 0) { e = errno ? errno : EIO; break; }
+        k += (size_t)r;
+    }
+    if (!e && (fchmod(fd, mode) < 0 || fsync(fd) < 0)) e = errno;
+    if (close(fd) < 0 && !e) e = errno;
+    if (!e && rename(t, f) < 0) e = errno;
+    if (e) unlink(t);
+    return -e;
+}
+
+/* p-র পরের লাইন out-এ; ফেরত পরের জায়গা বা NULL */
+static const char *next_line(const char *p, char *out, size_t n)
+{
+    const char *e;
+    size_t l;
+    if (!*p) return NULL;
+    e = strchr(p, '\n');
+    l = e ? (size_t)(e - p) : strlen(p);
+    snprintf(out, n, "%.*s", (int)(l < n ? l : n - 1), p);
+    return e ? e + 1 : p + l;
+}
+static int is_line(const char *line, const char *name)
+{
+    size_t l = strlen(name);
+    return !strncmp(line, name, l) && line[l] == ':';
+}
+static void col(const char *line, int k, char *out, size_t n)
+{
+    size_t l;
+    while (k-- > 0) {
+        line = strchr(line, ':');
+        if (!line) { if (n) out[0] = 0; return; }
+        line++;
+    }
+    l = strcspn(line, ":\r\n");
+    snprintf(out, n, "%.*s", (int)l, line);
+}
+static int find_line(const char *file, const char *name, char *out, size_t n)
+{
+    char *b = load(file);
+    const char *p = b;
+    int ok = 0;
+    if (!b) return 0;
+    while (!ok && (p = next_line(p, out, n))) ok = is_line(out, name);
+    ra_wipe(b, FILE_MAX);
+    free(b);
+    return ok;
+}
+
+/* name-এর লাইন বদলানো (line), মোছা (line = NULL) বা শেষে যোগ */
+static int set_line(const char *file, const char *name, const char *line, mode_t mode)
+{
+    char *b = load(file), *o;
+    const char *p, *q;
+    char l[1024];
+    size_t k = 0;
+    int r, done = 0;
+    if (!b) return -EIO;
+    if (!(o = (char *)calloc(1, FILE_MAX + 2048))) { free(b); return -ENOMEM; }
+    for (p = b; *p; p = q) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) + 1 : strlen(p);
+        q = p + n;
+        if (is_line(p, name)) {
+            if (line && !done) k += (size_t)sprintf(o + k, "%s\n", line);
+            done = 1;
+            continue;
+        }
+        memcpy(o + k, p, n);
+        k += n;
+        if (!e) o[k++] = '\n';
+    }
+    if (line && !done) {
+        snprintf(l, sizeof(l), "%s\n", line);
+        strcpy(o + k, l);
+    }
+    r = store(file, o, mode);
+    ra_wipe(b, FILE_MAX);
+    ra_wipe(o, FILE_MAX + 2048);
+    free(b);
+    free(o);
+    return r;
+}
+
+/* ---------- অ্যাকাউন্ট ---------- */
+struct acct { char name[RA_NAME + 1], full[124], home[160], shell[64]; uid_t uid; gid_t gid; };
+
+static int parse_acct(const char *line, struct acct *a)
+{
+    char n[64];
+    memset(a, 0, sizeof(*a));
+    col(line, 0, n, sizeof(n));
+    if (!n[0] || n[0] == '#' || strlen(n) > RA_NAME) return 0;
+    strcpy(a->name, n);
+    col(line, 2, n, sizeof(n)); a->uid = (uid_t)strtoul(n, NULL, 10);
+    if (!n[0]) return 0;
+    col(line, 3, n, sizeof(n)); a->gid = (gid_t)strtoul(n, NULL, 10);
+    col(line, 4, a->full, sizeof(a->full));
+    col(line, 5, a->home, sizeof(a->home));
+    col(line, 6, a->shell, sizeof(a->shell));
+    return 1;
+}
+/* মানুষের অ্যাকাউন্ট (root বা সার্ভিসের নয়) */
+static int human(const struct acct *a) { return a->uid >= UID_FIRST && a->uid <= UID_LAST; }
+
+static int get_acct(const char *name, struct acct *a)
+{
+    char l[1024];
+    return name[0] && find_line("/etc/passwd", name, l, sizeof(l)) && parse_acct(l, a) && human(a);
+}
+
+static int is_admin(const char *name)
+{
+    char l[1024], m[600], *t;
+    if (!find_line("/etc/group", RA_ADMIN, l, sizeof(l))) return 0;
+    col(l, 3, m, sizeof(m));
+    for (t = strtok(m, ","); t; t = strtok(NULL, ",")) if (!strcmp(t, name)) return 1;
+    return 0;
+}
+static int set_admin(const char *name, int on)
+{
+    char l[1024], m[600] = "", o[700], *t;
+    size_t k;
+    if (find_line("/etc/group", RA_ADMIN, l, sizeof(l))) col(l, 3, m, sizeof(m));
+    k = (size_t)snprintf(o, sizeof(o), "%s:x:%d:", RA_ADMIN, ADMIN_GID);
+    for (t = strtok(m, ","); t; t = strtok(NULL, ","))
+        if (strcmp(t, name)) k += (size_t)snprintf(o + k, sizeof(o) - k, "%s%s", o[k - 1] == ':' ? "" : ",", t);
+    if (on) snprintf(o + k, sizeof(o) - k, "%s%s", o[k - 1] == ':' ? "" : ",", name);
+    return set_line("/etc/group", RA_ADMIN, o, 0644);
+}
+
+/* হ্যাশ out-এ: 1 = পাসওয়ার্ড আছে, 0 = নেই (খালি), -1 = ঢোকা যাবে না (লাইন নেই, বা "!") */
+static int get_hash(const char *name, char *out, size_t n)
+{
+    char l[1024];
+    int r;
+    out[0] = 0;
+    if (!find_line("/etc/shadow", name, l, sizeof(l))) return -1;
+    col(l, 1, out, n);
+    r = !out[0] ? 0 : out[0] == '$' ? 1 : -1;
+    ra_wipe(l, sizeof(l));
+    return r;
+}
+static int has_pw(const char *name)
+{
+    char h[200];
+    int r = get_hash(name, h, sizeof(h));
+    ra_wipe(h, sizeof(h));
+    return r;
+}
+static int have_admin_pw(void) { return has_pw("root") == 1; }
+
+static int count(int admins)                     /* কয়টা অ্যাকাউন্ট, বা কয়জন Administrator */
+{
+    char *b = load("/etc/passwd"), l[1024];
+    const char *p = b;
+    struct acct a;
+    int n = 0;
+    if (!b) return MAX_ACCT;
+    while ((p = next_line(p, l, sizeof(l)))) if (parse_acct(l, &a) && human(&a) && (!admins || is_admin(a.name))) n++;
+    free(b);
+    return n;
+}
+
+/* ---------- পাসওয়ার্ড ---------- */
+static void hex(const uint8_t *b, int n, char *o) { int i; for (i = 0; i < n; i++) sprintf(o + 2 * i, "%02x", b[i]); }
+static int unhex(const char *s, uint8_t *b, int n)
+{
+    int i;
+    unsigned v;
+    for (i = 0; i < n; i++) {
+        char t[3];
+        if (!s[2 * i] || !s[2 * i + 1]) return -1;
+        t[0] = s[2 * i]; t[1] = s[2 * i + 1]; t[2] = 0;
+        if (sscanf(t, "%2x", &v) != 1) return -1;
+        b[i] = (uint8_t)v;
+    }
+    return s[2 * n] ? -1 : 0;
+}
+
+static int pw_ok(const char *p) { return strlen(p) <= RA_PW && !strpbrk(p, "\r\n"); }
+
+/* shadow-এ বসানো; pw খালি = পাসওয়ার্ড ছাড়া, NULL = ঢোকা যাবে না */
+static int set_pw(const char *name, const char *pw)
+{
+    uint8_t salt[16], key[32];
+    char sh[33], kh[65], line[300];
+    int r;
+    if (pw && !pw_ok(pw)) return RA_EPW;
+    if (!pw || !pw[0]) {
+        snprintf(line, sizeof(line), "%s:%s:%ld:0:99999:7:::", name, pw ? "" : "!", (long)(time(NULL) / 86400));
+        return set_line("/etc/shadow", name, line, 0600);
+    }
+    if (getrandom(salt, sizeof(salt), 0) != (ssize_t)sizeof(salt)) return -EIO;
+    if (rozlock_pbkdf2(pw, salt, ITER, key) < 0) return RA_ENOCRYPTO;
+    hex(salt, 16, sh);
+    hex(key, 32, kh);
+    snprintf(line, sizeof(line), "%s:$pbkdf2-sha256$%d$%s$%s:%ld:0:99999:7:::", name, ITER, sh, kh, (long)(time(NULL) / 86400));
+    r = set_line("/etc/shadow", name, line, 0600);
+    ra_wipe(key, sizeof(key));
+    ra_wipe(line, sizeof(line));
+    return r;
+}
+
+static int hash_match(const char *h, const char *pw)
+{
+    uint8_t salt[16], want[32], got[32];
+    char sh[40], kh[72];
+    unsigned iter = 0;
+    int i, d = 0;
+    if (sscanf(h, "$pbkdf2-sha256$%u$%39[0-9a-f]$%71[0-9a-f]", &iter, sh, kh) != 3 || !iter || iter > 20000000 ||
+        unhex(sh, salt, 16) < 0 || unhex(kh, want, 32) < 0) return 0;
+    if (rozlock_pbkdf2(pw, salt, iter, got) < 0) return 0;
+    for (i = 0; i < 32; i++) d |= got[i] ^ want[i];          /* সবসময় ৩২টাই দেখা */
+    ra_wipe(got, sizeof(got));
+    ra_wipe(want, sizeof(want));
+    return d == 0;
+}
+
+static int64_t delay_for(int fails)              /* 1 1 1 2 4 8 16 30 30 ... সেকেন্ড */
+{
+    if (fails <= 3) return 1000;
+    return fails >= 8 ? 30000 : 1000LL << (fails - 3);
+}
+
+/* এই চাওয়া-জনের জন্য নামটার ঘর; ভরা থাকলে সবচেয়ে পুরোনোটা */
+static struct try_ent *try_of(const char *name)
+{
+    int i, k = 0;
+    for (i = 0; i < TRIES; i++) if (tries[i].used && tries[i].uid == caller && !strcmp(tries[i].name, name)) return &tries[i];
+    for (i = 0; i < TRIES; i++) {
+        if (!tries[i].used) { k = i; break; }
+        if (tries[i].next_ms < tries[k].next_ms) k = i;
+    }
+    memset(&tries[k], 0, sizeof(tries[k]));
+    tries[k].used = 1;
+    tries[k].uid = caller;
+    strcpy(tries[k].name, name);
+    return &tries[k];
+}
+
+/* পাসওয়ার্ড যাচাই। shadow_name = shadow-এর লাইন। আগে "ভুল" ধরে নিয়ে পরের চেষ্টার সময় লেখা হয়, ঠিক হলে মোছা — তাই একসাথে
+ * অনেক সংযোগ খুলেও দ্রুত আন্দাজ করা যায় না। নাম না থাকলেও একই সময় লাগে, একই উত্তর */
+static int check_pw(const char *shadow_name, const char *pw)
+{
+    static const char dummy[] = "$pbkdf2-sha256$200000$00000000000000000000000000000000$"
+                                "0000000000000000000000000000000000000000000000000000000000000000";
+    char h[200];
+    const char *key;
+    struct try_ent *t;
+    int64_t wait, mine;
+    int k = get_hash(shadow_name, h, sizeof(h)), ok, lk;
+    if (k == 0) return pw[0] ? RA_EWRONG : 0;
+    key = k == 1 ? shadow_name : "?";
+    for (;;) {
+        lk = lock_file("/var/lib/rozauth/tries.lock");
+        if (lk < 0) return -EIO;
+        t = try_of(key);
+        wait = t->next_ms - now_ms();
+        if (wait <= 0) break;
+        close(lk);
+        sleep_ms(wait > 1000 ? 1000 : wait);
+    }
+    t->fails++;
+    t->next_ms = mine = now_ms() + delay_for(t->fails);
+    close(lk);
+    ok = hash_match(k == 1 ? h : dummy, pw) && k == 1;
+    ra_wipe(h, sizeof(h));
+    if (!ok) {
+        sleep_ms(mine - now_ms());
+        return RA_EWRONG;
+    }
+    if ((lk = lock_file("/var/lib/rozauth/tries.lock")) >= 0) {
+        t = try_of(key);
+        t->fails = 0;
+        t->next_ms = 0;
+        close(lk);
+    }
+    return 0;
+}
+
+/* পুরো ক্ষমতার অনুমতি: root এমনিতেই; বাকিরা একজন Administrator-এর (নিজে হলে নিজের) বা আলাদা admin পাসওয়ার্ড দিয়ে */
+static int authorize(void)
+{
+    const char *a = S[RA_AUTH];
+    if (caller == 0) return 0;
+    if (!strcmp(a, RA_ADMIN)) return have_admin_pw() ? check_pw("root", S[RA_AUTHPW]) : RA_EDENIED;
+    {
+        struct acct u;
+        if (!get_acct(a, &u) || !is_admin(a)) return RA_EDENIED;
+        if (has_pw(a) != 1) return RA_EDENIED;   /* পাসওয়ার্ড ছাড়া Administrator: হাতে লেখা shadow — ক্ষমতা নেই */
+    }
+    return check_pw(a, S[RA_AUTHPW]);
+}
+
+/* ---------- কাজ ---------- */
+static int do_list(void)
+{
+    char *b = load("/etc/passwd"), l[1024], *o;
+    const char *p = b;
+    struct acct a;
+    size_t k;
+    if (!b || !(o = (char *)malloc(RA_MAX))) return -ENOMEM;
+    k = (size_t)snprintf(o, RA_MAX, "%s\tA\t%d\t\n", RA_ADMIN, have_admin_pw());
+    while ((p = next_line(p, l, sizeof(l))))
+        if (parse_acct(l, &a) && human(&a) && k < RA_MAX - 300)
+            k += (size_t)snprintf(o + k, RA_MAX - k, "%s\t%c\t%d\t%s\n", a.name, is_admin(a.name) ? 'A' : 'S', has_pw(a.name) != 0, a.full);
+    reply(0, o, k, 0);
+    return 1;                                    /* উত্তর দেওয়া হয়েছে */
+}
+
+static int name_ok(const char *n)
+{
+    static const char *const no[] = { RA_ADMIN, "root", "public", "live", "guest", "daemon", "nobody", "system", "users", NULL };
+    size_t i, l = strlen(n);
+    if (!l || l > RA_NAME || n[0] < 'a' || n[0] > 'z') return 0;
+    for (i = 0; i < l; i++) if (!((n[i] >= 'a' && n[i] <= 'z') || (n[i] >= '0' && n[i] <= '9') || n[i] == '_' || n[i] == '-')) return 0;
+    for (i = 0; no[i]; i++) if (!strcmp(n, no[i])) return 0;
+    return 1;
+}
+static int full_ok(const char *f)
+{
+    if (strlen(f) > 120) return 0;
+    for (; *f; f++) if ((unsigned char)*f < 32 || *f == 127 || *f == ':' || *f == ',') return 0;
+    return 1;
+}
+
+static int uid_used(uid_t u)
+{
+    char *b = load("/etc/passwd"), l[1024];
+    const char *p = b;
+    struct acct a;
+    int r = 0;
+    if (!b) return 1;
+    while ((p = next_line(p, l, sizeof(l)))) if (parse_acct(l, &a) && (a.uid == u || a.gid == u)) r = 1;
+    free(b);
+    return r;
+}
+
+/* নতুন uid: সবচেয়ে বড়টার পরেরটা; মুছে ফেলা অ্যাকাউন্টের রেখে দেওয়া ফোল্ডারের uid-ও বাদ, নইলে নতুনজন সেগুলো পেয়ে যেত */
+static uid_t new_uid(void)
+{
+    char *b = load("/etc/passwd"), l[1024], h[300];
+    const char *p = b;
+    struct acct a;
+    struct dirent *e;
+    struct stat st;
+    uid_t top = UID_FIRST - 1;
+    DIR *d;
+    if (!b) return 0;
+    while ((p = next_line(p, l, sizeof(l)))) if (parse_acct(l, &a) && human(&a) && a.uid > top) top = a.uid;
+    free(b);
+    path_of(h, sizeof(h), "/home");
+    if ((d = opendir(h))) {
+        while ((e = readdir(d))) {
+            snprintf(l, sizeof(l), "%s/%s", h, e->d_name);
+            if (e->d_name[0] != '.' && lstat(l, &st) == 0 && st.st_uid <= UID_LAST && st.st_uid > top) top = st.st_uid;
+        }
+        closedir(d);
+    }
+    return top < UID_LAST ? top + 1 : 0;
+}
+
+static int make_home(const struct acct *a)
+{
+    static const char *const sub[] = { "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", NULL };
+    char p[300];
+    int i;
+    if (mkdir(a->home, 0700) < 0) return -errno;
+    for (i = 0; sub[i]; i++) {
+        snprintf(p, sizeof(p), "%s/%s", a->home, sub[i]);
+        if (mkdir(p, 0755) < 0 || lchown(p, a->uid, a->gid) < 0) return -errno;
+    }
+    if (chown(a->home, a->uid, a->gid) < 0) return -errno;   /* শেষে: এর আগে ভেতরটা শুধু root-এর */
+    return 0;
+}
+
+static void drop_lines(const char *name)
+{
+    set_line("/etc/passwd", name, NULL, 0644);
+    set_admin(name, 0);
+    set_line("/etc/group", name, NULL, 0644);
+    set_line("/etc/shadow", name, NULL, 0600);
+}
+
+static int do_add(void)
+{
+    const char *n = S[RA_USER];
+    int admin = (rq.flags & RA_F_ADMIN) != 0, r, made = 0;
+    struct acct a;
+    struct stat st;
+    char l[400], pub[300];
+    if (!name_ok(n)) return RA_ENAME;
+    if (!full_ok(S[RA_FULL]) || !pw_ok(S[RA_USERPW]) || !pw_ok(S[RA_ADMINPW])) return RA_EPW;
+    if (find_line("/etc/passwd", n, l, sizeof(l)) || find_line("/etc/group", n, l, sizeof(l))) return RA_EEXIST;
+    if (count(0) >= MAX_ACCT) return RA_EFULL;
+    if (admin && !S[RA_USERPW][0]) return RA_EADMINPW;
+    if (!admin && !count(1) && !have_admin_pw() && !S[RA_ADMINPW][0]) return RA_ENEEDADMIN;
+    memset(&a, 0, sizeof(a));
+    strcpy(a.name, n);
+    snprintf(a.home, sizeof(a.home), "%.120s/home/%s", base, n);
+    if (lstat(a.home, &st) == 0) {
+        /* মুছে ফেলা অ্যাকাউন্টের রাখা ফোল্ডার হলে সেটাই (একই uid); root-এর বা অন্যের হলে নয় */
+        if (!S_ISDIR(st.st_mode) || st.st_uid < UID_FIRST || st.st_uid > UID_LAST || uid_used(st.st_uid)) return RA_EHOME;
+        a.uid = st.st_uid;
+    } else {
+        a.uid = new_uid();
+        if (!a.uid) return RA_EFULL;
+        made = 1;
+    }
+    a.gid = a.uid;
+    if (S[RA_ADMINPW][0] && !have_admin_pw() && (r = set_pw("root", S[RA_ADMINPW])) < 0) return r;
+    path_of(pub, sizeof(pub), "/home/Public");
+    if (mkdir(pub, 0755) == 0) chmod(pub, 01777);             /* সবার; মোছা যায় শুধু নিজেরটা */
+    drop_lines(n);                                            /* আগের কোনো আধা-যোগের বাকি */
+    if (made && (r = make_home(&a)) < 0) goto undo;
+    if ((r = set_pw(n, S[RA_USERPW])) < 0) goto undo;
+    snprintf(l, sizeof(l), "%s:x:%u:", n, (unsigned)a.gid);
+    if ((r = set_line("/etc/group", n, l, 0644)) < 0) goto undo;
+    if (admin && (r = set_admin(n, 1)) < 0) goto undo;
+    snprintf(l, sizeof(l), "%s:x:%u:%u:%s:%s:/bin/rozsh", n, (unsigned)a.uid, (unsigned)a.gid, S[RA_FULL], a.home);
+    if ((r = set_line("/etc/passwd", n, l, 0644)) < 0) goto undo;    /* সবার শেষে: এই লাইনেই অ্যাকাউন্ট শুরু */
+    sync();
+    return made ? 0 : 1000;                                   /* 1000 = আগের ফোল্ডার ফিরে পেল */
+undo:
+    drop_lines(n);
+    if (made) {
+        static const char *const sub[] = { "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", NULL };
+        int i;
+        for (i = 0; sub[i]; i++) { snprintf(l, sizeof(l), "%s/%s", a.home, sub[i]); rmdir(l); }
+        rmdir(a.home);
+    }
+    return r;
+}
+
+/* ওই ইউজারের কোনো প্রোগ্রাম চলছে? uid বদলে kill(pid, 0) — যাকে পারা যায় সে তার */
+static int user_busy(const struct acct *a)
+{
+    int st = 0;
+    pid_t c = fork();
+    if (c == 0) {
+        static char b[65536];
+        long n = rozos_proc_list(b, sizeof(b) - 1);
+        char *p = b;
+        if (n < 0) _exit(1);
+        b[n] = 0;
+        if (setgroups(0, NULL) < 0 || setgid(a->gid) < 0 || setuid(a->uid) < 0) _exit(1);
+        while (*p) {
+            int pid = atoi(p);
+            if (pid > 1 && pid != getpid() && kill(pid, 0) == 0) _exit(1);
+            p = strchr(p, '\n');
+            if (!p) break;
+            p++;
+        }
+        _exit(0);
+    }
+    if (c < 0 || waitpid(c, &st, 0) != c) return 1;
+    return !WIFEXITED(st) || WEXITSTATUS(st);
+}
+
+static int rm_inside(const char *p)              /* p-র ভেতরের সব; symlink ধরে যায় না */
+{
+    DIR *d = opendir(p);
+    struct dirent *e;
+    struct stat st;
+    char f[1024];
+    int bad = 0;
+    if (!d) return 1;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (snprintf(f, sizeof(f), "%s/%s", p, e->d_name) >= (int)sizeof(f) || lstat(f, &st) < 0) { bad = 1; continue; }
+        if (S_ISDIR(st.st_mode)) { chmod(f, 0700); bad |= rm_inside(f); bad |= rmdir(f) < 0; }
+        else bad |= unlink(f) < 0;
+    }
+    closedir(d);
+    return bad;
+}
+
+static int do_del(void)
+{
+    struct acct a;
+    int st = 0;
+    pid_t c;
+    if (!get_acct(S[RA_USER], &a)) return RA_ENOUSER;
+    if (is_admin(a.name) && count(1) == 1 && !have_admin_pw()) return RA_ELASTADMIN;
+    if (user_busy(&a)) return RA_EBUSY;
+    drop_lines(a.name);
+    if (get_acct(S[RA_USER], &a)) return -EIO;
+    if (rq.flags & RA_F_FILES) {
+        /* ওই ইউজার হয়েই মোছা: তার ফোল্ডারে যা-ই থাকুক, বাইরের কিছুতে হাত পড়ে না */
+        c = fork();
+        if (c == 0) {
+            if (setgroups(0, NULL) < 0 || setgid(a.gid) < 0 || setuid(a.uid) < 0) _exit(1);
+            _exit(rm_inside(a.home));
+        }
+        if (c > 0) waitpid(c, &st, 0);
+        if (rmdir(a.home) < 0) return 1001;      /* অ্যাকাউন্ট নেই, কিছু ফাইল রয়ে গেছে */
+    }
+    sync();
+    return 0;
+}
+
+static int do_type(void)
+{
+    struct acct a;
+    int on = (rq.flags & RA_F_ADMIN) != 0;
+    if (!get_acct(S[RA_USER], &a)) return RA_ENOUSER;
+    if (is_admin(a.name) == on) return 0;
+    if (on && has_pw(a.name) != 1) return RA_EADMINPW;
+    if (!on && count(1) == 1 && !have_admin_pw()) return RA_ELASTADMIN;
+    return set_admin(a.name, on);
+}
+
+static int do_passwd(void)
+{
+    const char *n = S[RA_USER], *pw = S[RA_USERPW];
+    struct acct a;
+    if (!pw_ok(pw)) return RA_EPW;
+    if (!strcmp(n, RA_ADMIN)) {
+        if (!pw[0] && count(0) && !count(1)) return RA_ELASTADMIN;
+        return set_pw("root", pw[0] ? pw : NULL);
+    }
+    if (!get_acct(n, &a)) return RA_ENOUSER;
+    if (!pw[0] && is_admin(n)) return RA_EADMINPW;
+    return set_pw(n, pw);
+}
+/* নিজের পাসওয়ার্ড নিজে: পুরোনোটা দিয়ে (AUTH = নিজের নাম); বাকি সব Administrator-এর */
+static int auth_passwd(void)
+{
+    struct acct a;
+    if (caller && get_acct(S[RA_USER], &a) && a.uid == caller && !strcmp(S[RA_AUTH], a.name))
+        return has_pw(a.name) < 0 ? RA_EDENIED : check_pw(a.name, S[RA_AUTHPW]);
+    return authorize();
+}
+
+static int do_verify(void)                       /* লগইন আর লক স্ক্রিনের জন্য: root, বা নিজেরটা */
+{
+    struct acct a;
+    if (!get_acct(S[RA_USER], &a)) return caller ? RA_EDENIED : RA_EWRONG;
+    if (caller && a.uid != caller) return RA_EDENIED;
+    return has_pw(a.name) < 0 ? RA_EWRONG : check_pw(a.name, S[RA_USERPW]);
+}
+
+/* ---------- চালানো (RUN = root হয়ে, LOGIN = ওই ইউজার হয়ে) ---------- */
+static int chld_pipe[2];
+static void on_chld(int s)
+{
+    int e = errno;
+    (void)s;
+    if (write(chld_pipe[1], "x", 1) < 0) { }
+    errno = e;
+}
+
+static void set_sigs(void (*h)(int)) { signal(SIGPIPE, h); signal(SIGHUP, h); signal(SIGINT, h); signal(SIGTERM, SIG_DFL); }
+
+static void job_child(const struct acct *u, int tty)
+{
+    /* পরিবেশ নতুন করে লেখা, চাওয়া-জনেরটা নয়: LD_PRELOAD, LD_LIBRARY_PATH, PATH দিয়ে নিজের কোড root-এ ঢোকানো যেত */
+    char e_home[200], e_user[40], e_log[40], e_path[260], e_term[48], e_shell[80];
+    char *env[] = { e_path, e_home, e_user, e_log, e_shell, e_term, NULL };
+    char *sh[] = { "rozsh", "-l", NULL };
+    const char *t = S[RA_TERM], *home = u ? u->home : "/home", *shell = u ? u->shell : "/bin/rozsh";
+    sigset_t none;
+    size_t l = strspn(t, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
+    int i;
+    signal(SIGCHLD, SIG_DFL);
+    set_sigs(SIG_DFL);
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    if (tty >= 0) tcsetpgrp(tty, getpid());
+    if (u ? 0 : fchdir(job_fd[3]) < 0) { if (chdir("/") < 0) { } }
+    for (i = 0; i < 3; i++) if (dup2(job_fd[i], i) < 0) _exit(126);
+    for (i = 3; i < 64; i++) close(i);
+    umask(022);
+    if (access(shell, X_OK) < 0) shell = "/bin/rozsh";
+    snprintf(e_home, sizeof(e_home), "HOME=%s", home);
+    snprintf(e_user, sizeof(e_user), "USER=%s", u ? u->name : "root");
+    snprintf(e_log, sizeof(e_log), "LOGNAME=%s", u ? u->name : "root");
+    snprintf(e_path, sizeof(e_path), "PATH=/bin:/usr/bin:/usr/local/bin:%s/bin", home);
+    snprintf(e_shell, sizeof(e_shell), "SHELL=%s", shell);
+    snprintf(e_term, sizeof(e_term), "TERM=%s", l && l < 32 && !t[l] ? t : "rozos");
+    if (u) {
+        gid_t g[1];
+        g[0] = ADMIN_GID;
+        /* "admin" গ্রুপ শুধু চিহ্ন (Files, Settings দেখাতে); ক্ষমতা আসে rozauthd থেকে, গ্রুপ থেকে নয় */
+        if (setgroups(is_admin(u->name) ? 1 : 0, g) < 0 || setgid(u->gid) < 0 || setuid(u->uid) < 0 || getuid() != u->uid) _exit(126);
+        if (chdir(home) < 0 && chdir("/") < 0) { }
+        environ = env;
+        execv(shell, sh);
+        fprintf(stderr, "login: %s: %s\n", shell, strerror(errno));
+        _exit(127);
+    }
+    environ = env;                               /* execvp এই PATH-ই দেখে */
+    execvp(job_argv[0], job_argv);
+    fprintf(stderr, "runas: %s: %s\n", job_argv[0], errno == ENOENT ? "command not found" : strerror(errno));
+    _exit(errno == ENOENT ? 127 : 126);
+}
+
+static int run_job(const struct acct *u)
+{
+    int st = 0, tty = -1, i, code;
+    pid_t c;
+    if (pipe(chld_pipe) < 0) return -errno;
+    for (i = 0; i < 2; i++) { fcntl(chld_pipe[i], F_SETFD, FD_CLOEXEC); fcntl(chld_pipe[i], F_SETFL, O_NONBLOCK); }
+    if (rq.flags & RA_F_FG) for (i = 0; i < 3 && tty < 0; i++) if (isatty(job_fd[i])) tty = job_fd[i];
+    signal(SIGCHLD, on_chld);
+    c = fork();
+    if (c == 0) {
+        setsid();
+        job_child(u, tty);
+    }
+    if (c < 0) return -errno;
+    if (reply(0, NULL, 0, 0) < 0) { kill(c, SIGKILL); return 1; }
+    for (i = 0; i < 4; i++) { close(job_fd[i]); job_fd[i] = -1; }    /* pipe-এর অপর পক্ষ যেন EOF পায় */
+    for (;;) {
+        struct pollfd p[2];
+        char b[64];
+        if (waitpid(c, &st, WNOHANG) == c) break;
+        p[0].fd = chld_pipe[0]; p[0].events = POLLIN; p[0].revents = 0;
+        p[1].fd = conn; p[1].events = POLLIN; p[1].revents = 0;
+        if (poll(p, 2, -1) < 0) continue;
+        if (p[0].revents) while (read(chld_pipe[0], b, sizeof(b)) > 0) { }
+        if (p[1].revents && read(conn, b, sizeof(b)) <= 0) {     /* runas/login বন্ধ বা মারা গেছে: কাজটাকেও জানানো */
+            kill(-c, SIGHUP);
+            return 1;
+        }
+    }
+    code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    reply(0, NULL, 0, code);
+    return 1;
+}
+
+static int do_login(struct acct *u)
+{
+    int k;
+    if (!get_acct(S[RA_USER], u)) { check_pw("?", S[RA_USERPW]); return RA_EWRONG; }
+    k = has_pw(u->name);
+    /* Windows-এর মতো: পাসওয়ার্ড ছাড়া অ্যাকাউন্টে ঢোকা যায় শুধু লগইন স্ক্রিন (root) থেকে, অন্য ইউজারের প্রোগ্রাম থেকে নয় */
+    if (k == 0 && caller && caller != u->uid) return RA_EBLANK;
+    if (k < 0) { check_pw("?", S[RA_USERPW]); return RA_EWRONG; }
+    return check_pw(u->name, S[RA_USERPW]);
+}
+
+/* ---------- একটা সংযোগ ---------- */
+static int read_timed(void *buf, size_t n, int64_t until)
+{
+    char *p = (char *)buf;
+    while (n) {
+        struct pollfd f;
+        int64_t left = until - now_ms();
+        ssize_t r;
+        f.fd = conn; f.events = POLLIN; f.revents = 0;
+        if (left <= 0 || poll(&f, 1, (int)left) <= 0) return -1;
+        r = read(conn, p, n);
+        if (r <= 0) return -1;
+        p += r; n -= (size_t)r;
+    }
+    return 0;
+}
+
+static int get_request(void)
+{
+    static char b[RA_MAX + 1];
+    static char *av[RA_MAX / 2 + 2];
+    int64_t until = now_ms() + 10000;            /* চুপচাপ খোলা রেখে জায়গা আটকানো নয় */
+    struct msghdr m;
+    struct iovec v;
+    struct cmsghdr *h;
+    struct pollfd f;
+    union { struct cmsghdr h; char b[CMSG_SPACE(4 * sizeof(int))]; } c;
+    size_t k;
+    int i, n = 0;
+    ssize_t r;
+    memset(&m, 0, sizeof(m));
+    v.iov_base = &rq; v.iov_len = sizeof(rq);
+    m.msg_iov = &v; m.msg_iovlen = 1;
+    m.msg_control = &c; m.msg_controllen = sizeof(c.b);
+    f.fd = conn; f.events = POLLIN; f.revents = 0;
+    if (poll(&f, 1, 10000) <= 0) return -1;
+    r = recvmsg(conn, &m, MSG_CMSG_CLOEXEC);
+    if (r < 1) return -1;
+    h = CMSG_FIRSTHDR(&m);
+    if (h && h->cmsg_level == SOL_SOCKET && h->cmsg_type == SCM_RIGHTS && h->cmsg_len == CMSG_LEN(4 * sizeof(int)))
+        memcpy(job_fd, CMSG_DATA(h), sizeof(job_fd));
+    if ((size_t)r < sizeof(rq) && read_timed((char *)&rq + r, sizeof(rq) - (size_t)r, until) < 0) return -1;
+    if (rq.magic != RA_MAGIC || !rq.len || rq.len > RA_MAX || read_timed(b, rq.len, until) < 0 || b[rq.len - 1]) return -1;
+    for (k = 0, i = 0; k < rq.len; k += strlen(b + k) + 1, i++) {
+        if (i < RA_NSTR) S[i] = b + k;
+        else av[n++] = b + k;
+    }
+    av[n] = NULL;
+    job_argv = av;
+    if (strlen(S[RA_USER] ? S[RA_USER] : "") > RA_NAME || strlen(S[RA_AUTH] ? S[RA_AUTH] : "") > RA_NAME) return -1;
+    return i >= RA_NSTR ? n : -1;
+}
+
+static void serve(void)
+{
+    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login" };
+    char what[500];
+    struct acct u;
+    int r = 0, n = get_request(), lk = -1, i;
+    size_t k;
+    if (n < 0) return;
+    if (rq.op == RA_LIST) {
+        r = do_list();
+        if (r < 0) reply(r, NULL, 0, 0);
+        return;
+    }
+    if (rq.op < RA_ADD || rq.op > RA_LOGIN) { reply(RA_EPROTO, NULL, 0, 0); return; }
+    if ((rq.op == RA_RUN || rq.op == RA_LOGIN) && (job_fd[3] < 3 || (rq.op == RA_RUN && !n))) { reply(RA_EPROTO, NULL, 0, 0); return; }
+    k = 0;
+    what[0] = 0;
+    if (rq.op == RA_RUN) for (i = 0; i < n && k < sizeof(what) - 1; i++) k += (size_t)snprintf(what + k, sizeof(what) - k, "%s%s", i ? " " : "", job_argv[i]);
+    else snprintf(what, sizeof(what), "%s%s", S[RA_USER], (rq.flags & RA_F_ADMIN) ? " (administrator)" : "");
+
+    if (rq.op == RA_VERIFY) r = do_verify();
+    else if (rq.op == RA_LOGIN) r = do_login(&u);
+    else if (rq.op == RA_PASSWD) r = auth_passwd();
+    else r = authorize();
+    if (r < 0) {
+        log_line(names[rq.op], what, ra_strerror(r));
+        reply(r, NULL, 0, 0);
+        return;
+    }
+    if (rq.op == RA_RUN || rq.op == RA_LOGIN) {
+        log_line(names[rq.op], what, "started");
+        ra_wipe((void *)(uintptr_t)S[RA_AUTHPW], strlen(S[RA_AUTHPW]));
+        ra_wipe((void *)(uintptr_t)S[RA_USERPW], strlen(S[RA_USERPW]));
+        r = run_job(rq.op == RA_LOGIN ? &u : NULL);
+        if (r < 0) reply(r, NULL, 0, 0);
+        return;
+    }
+    if (rq.op != RA_VERIFY) {
+        lk = lock_file("/etc/.pwd.lock");        /* একসাথে দুজন ফাইল বদলালে একজনেরটা হারাত */
+        if (lk < 0) r = -EIO;
+        else r = rq.op == RA_ADD ? do_add() : rq.op == RA_DEL ? do_del() : rq.op == RA_TYPE ? do_type() : do_passwd();
+        if (lk >= 0) close(lk);
+    }
+    log_line(names[rq.op], what, r < 0 ? ra_strerror(r) : "ok");
+    reply(r, NULL, 0, 0);
+}
+
+static void who_is_caller(void)
+{
+    char *b = load("/etc/passwd"), l[1024];
+    const char *p = b;
+    struct acct a;
+    strcpy(caller_name, "?");
+    while (b && (p = next_line(p, l, sizeof(l)))) if (parse_acct(l, &a) && a.uid == caller) { strcpy(caller_name, a.name); break; }
+    free(b);
+}
+
+int main(int argc, char **argv)
+{
+    static struct { pid_t pid; uid_t uid; } kid[MAX_CONN];
+    struct sockaddr_un a;
+    char p[300];
+    int s, i, fd;
+    if (geteuid() != 0) {
+        fprintf(stderr, "rozauthd: only root starts this (init does it)\n");
+        return 1;
+    }
+    if (argc == 3 && !strcmp(argv[1], "--test") && argv[2][0] == '/' && strlen(argv[2]) < 80) strcpy(base, argv[2]);
+    else if (argc != 1) {
+        fprintf(stderr, "usage: rozauthd [--test DIR]\n");
+        return 1;
+    }
+    while ((fd = open("/dev/null", O_RDWR)) >= 0 && fd < 3) { }     /* 0-2 সবসময় খোলা: পাওয়া fd ৩ থেকে */
+    if (fd > 2) close(fd);
+    umask(022);
+    {
+        static const char *const dirs[] = { "/etc", "/home", "/var", "/var/log", "/var/lib", "/var/lib/rozauth", NULL };
+        for (i = 0; dirs[i]; i++) { path_of(p, sizeof(p), dirs[i]); mkdir(p, i == 5 ? 0700 : 0755); }
+    }
+    path_of(p, sizeof(p), "/etc/shadow");        /* হাতে বানানো বা পুরোনো কপিও শুধু root-এর */
+    if (chown(p, 0, 0) == 0) chmod(p, 0600);
+    tries = (struct try_ent *)mmap(NULL, sizeof(*tries) * TRIES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (tries == (struct try_ent *)MAP_FAILED) return 1;
+    s = socket(AF_UNIX, SOCK_STREAM, 0);
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    if (base[0]) snprintf(a.sun_path, sizeof(a.sun_path), "%s/sock", base);
+    else strcpy(a.sun_path, RA_SOCK);
+    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(s, 16) < 0) {
+        fprintf(stderr, "rozauthd: %s: %s\n", a.sun_path, strerror(errno));
+        return 2;
+    }
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+    set_sigs(SIG_IGN);
+    for (;;) {
+        struct pollfd f;
+        struct ucred u;
+        socklen_t l = sizeof(u);
+        int n = 0, mine = 0, slot = -1;
+        pid_t c;
+        f.fd = s; f.events = POLLIN; f.revents = 0;
+        i = poll(&f, 1, 1000);
+        while ((c = waitpid(-1, NULL, WNOHANG)) > 0) for (n = 0; n < MAX_CONN; n++) if (kid[n].pid == c) kid[n].pid = 0;
+        if (i <= 0) continue;
+        conn = accept(s, NULL, NULL);
+        if (conn < 0) continue;
+        fcntl(conn, F_SETFD, FD_CLOEXEC);
+        if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &u, &l) < 0) { close(conn); continue; }
+        for (i = n = 0; i < MAX_CONN; i++) {
+            if (!kid[i].pid) slot = i;
+            else { n++; mine += kid[i].uid == u.uid; }
+        }
+        if (slot < 0 || (u.uid && (mine >= PER_UID || n > MAX_CONN - 16))) { close(conn); continue; }   /* root-এর জন্য জায়গা থাকে */
+        c = fork();
+        if (c == 0) {
+            close(s);
+            caller = u.uid;
+            who_is_caller();
+            serve();
+            _exit(0);
+        }
+        if (c > 0) { kid[slot].pid = c; kid[slot].uid = u.uid; }
+        close(conn);
+    }
+}

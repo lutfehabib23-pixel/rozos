@@ -113,6 +113,9 @@ int ttyctl_ioctl(struct ttyctl *t, uint64_t req, uint64_t arg,
         int32_t pg;
         if (copy_in(&pg, (const void *)(uintptr_t)arg, sizeof(pg)) < 0) return -EFAULT;
         if (pg < 0) return -EINVAL;
+        /* ধাপ ৪২ণ: root ছাড়া কেউ শুধু নিজের গ্রুপ সামনে আনে; নইলে নিজের pty-তে root-এর গ্রুপ বসিয়ে Ctrl+C লিখে
+         * (বা pty বন্ধ করে) তাকে থামানো যেত — kill() যা দেয় না */
+        if (proc_group_foreign(pg)) return -EPERM;
         t->fg_pgid = pg;
         /* নতুন কাজ সামনে: Ctrl+C আবার চালু; ধাপ ৩৮প: লাইন ধরে পড়া আর echo-ও (আগের প্রোগ্রাম raw রেখে গেলেও) */
         tio_sane(t);
