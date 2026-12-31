@@ -11,5 +11,6 @@ rozauthd-ও চালায় (অ্যাকাউন্ট আর পাস
 `desktop` না লেখা পর্যন্ত এগুলো অপেক্ষা করে।
 ধাপ 42u: `user login on` দিলে init ডেস্কটপের জায়গায় লগইন পর্দা ([[rozlogin]]) চালায়, আর text mode ও
 serial-এ root shell-এর জায়গায় `login`। বুট শব্দ `rootmode` একবারের জন্য এটা বন্ধ করে।
+ধাপ 42v: [[rozsetup]]-এর পরে init সব সার্ভিসের আগে /home-এর পুরোনো ফাইল অ্যাকাউন্টে সরায় (/bin/rozmove)।
 এটা বাদ দিতে boot মেনুতে "rozOS (no init)" দিয়ে চালু করুন ([[boot]])।
-#en-sha e9652ed44763db9f3c5f8120d16fa593e89432627f7ca7f301c79bbe00214b6f
+#en-sha b5600eb65e56359f2918fbd894eca112eb5795cb8dc58715c9ebf116494c735a

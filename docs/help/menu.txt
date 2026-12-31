@@ -15,5 +15,7 @@ Every file in /usr/share/apps ending in .app is one entry:
   run: /usr/local/bin/calc          (any shell command line)
   about: a simple calculator
   wait: yes      wait for a key at the end (to read the output)
+  admin: yes     the Start menu asks for full access first when a signed-in
+                 user starts it ([[rozconsent]], 42v)
   confirm: yes   ask before starting (reboot ...)
 [[install]] writes these for your own programs.

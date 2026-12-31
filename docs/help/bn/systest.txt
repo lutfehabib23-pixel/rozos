@@ -73,6 +73,8 @@
       ([[rozconsent]])।
   42u) লগইন পর্দা: চালু আর বন্ধ শুধু administrator করতে পারে, অ্যাকাউন্ট ছাড়া কখনো চালু হয় না
       ([[rozlogin]])।
+  42v) পুরোনো ফাইল অ্যাকাউন্টে সরানো: প্রতিটা ধাপে থামিয়ে, একই নাম দুবার, লিঙ্ক, মালিক
+      ([[rozsetup]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha fa816c71d617e6850279e9dd26d1f91cc2eb5b2f80c1637bfb0d0a28fba4e143
+#en-sha 1a78f7f1846f26f58fcdcc3a8aac7150004b956f61e0837295176877106fed1e

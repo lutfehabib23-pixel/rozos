@@ -74,5 +74,7 @@
       admin password, a crash, too many No ([[rozconsent]]).
   42u) the login screen: turned on and off only by an administrator, never
       without an account ([[rozlogin]]).
+  42v) moving old files into an account: stopped after every step, the same
+      name twice, links, owners ([[rozsetup]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

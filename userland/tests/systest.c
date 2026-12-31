@@ -7527,8 +7527,11 @@ static void test_phase42u(void)
     ok = a42_run(RA_TASK, NULL, NULL, NULL, NULL, desk, NULL, msg, sizeof(msg)) == 0;
     if ((fd = open(A42 "/desk", O_WRONLY | O_CREAT | O_TRUNC, 0666)) >= 0) close(fd);
     ok = ok && a42_run(RA_TASK, NULL, NULL, NULL, NULL, desk, NULL, msg, sizeof(msg)) != 0;
+    ok = ok && a42(RA_AUTO, 0, NULL, NULL, "nobody-here", NULL, NULL) == RA_ENOUSER && a42(RA_AUTO, 0, NULL, NULL, "bimal", NULL, NULL) == 0 &&
+         file_has(A42 "/etc/rozos.conf", "autologin=bimal", "login=on");
     check(ok, "login screen: `desktop` in text mode asks init, but not when a desktop is running");
     ok = a42(RA_DEL, 0, NULL, NULL, "bimal", NULL, NULL) == 0 && file_has(A42 "/etc/rozos.conf", "login=on", "login=on") &&
+         !file_has(A42 "/etc/rozos.conf", "autologin=bimal", "autologin=bimal") &&
          a42(RA_DEL, 0, NULL, NULL, "asha", NULL, NULL) == 0 && file_has(A42 "/etc/rozos.conf", "login=off", "login=off");
     check(ok, "login screen: deleting the last account turns it off");
     kill(d, SIGTERM);
@@ -7549,6 +7552,103 @@ static void test_phase42u(void)
     }
     ok = waitpid(c, &st2, 0) == c && WIFEXITED(st2) && WEXITSTATUS(st2) == 2 && ok;
     check(ok, "login screen: only init can start it");
+    if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(1); }
+    waitpid(c, NULL, 0);
+}
+
+/* ---------- ধাপ ৪২ফ: পুরোনো ফাইল অ্যাকাউন্টে আনা (rozmove), নকল জায়গায়; প্রতিটা বদলের পরে "বিদ্যুৎ যায়" ---------- */
+#define M42 "/home/.st42v"
+static void m42_file(const char *p, const char *t)
+{
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { if (write(fd, t, strlen(t)) < 0) { } close(fd); }
+}
+static int m42_is(const char *p, const char *t, unsigned u)      /* লেখা আর মালিক দুটোই */
+{
+    char b[64];
+    struct stat st;
+    int fd = open(p, O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, b, sizeof(b) - 1) : -1;
+    if (fd >= 0) close(fd);
+    b[n > 0 ? n : 0] = 0;
+    return n >= 0 && !strcmp(b, t) && lstat(p, &st) == 0 && st.st_uid == u;
+}
+static int m42_link(const char *p, const char *t)
+{
+    char b[200];
+    ssize_t n = readlink(p, b, sizeof(b) - 1);
+    b[n > 0 ? n : 0] = 0;
+    return !strcmp(b, t);
+}
+static int m42_run(const char *stop)             /* কত বার চালাতে হলো; ব্যর্থ হলে 0 */
+{
+    int i, st, fd;
+    pid_t c;
+    for (i = 1; i < 300; i++) {
+        if ((c = fork()) == 0) {
+            fd = open("/dev/null", O_RDWR);
+            dup2(fd, 1);
+            execl("/bin/rozmove", "rozmove", "--test", M42, "bimal", "1000", stop, (char *)NULL);
+            _exit(127);
+        }
+        if (waitpid(c, &st, 0) != c || !WIFEXITED(st)) return 0;
+        if (WEXITSTATUS(st) == 0) return i;
+        if (WEXITSTATUS(st) != 9) return 0;
+    }
+    return 0;
+}
+static void test_phase42v(void)
+{
+#define MH M42 "/home/"
+#define MB MH "bimal/"
+    static const char *const dirs[] = { M42, M42 "/state", MH, MH "Desktop", MH "Desktop/sub", MH "Documents", MH "Public", MH "bin", MH "bimal", MB "Desktop", MB "Documents", MH "other", NULL };
+    char msg[160], *rmv[] = { "/bin/rm", "-r", M42, NULL }, *rs[] = { "rozsetup", NULL };
+    struct stat st;
+    pid_t c;
+    int i, n, ok;
+    for (i = 0; dirs[i]; i++) mkdir(dirs[i], 0755);
+    m42_file(MH "Desktop/a.txt", "old a");
+    m42_file(MH "Desktop/sub/b", "old b");
+    m42_file(MH ".rozshrc", "old rc");
+    m42_file(MH "my notes.txt", "old notes");
+    m42_file(MH "Documents/n.txt", "old n");
+    m42_file(MH "Documents/h1", "both");
+    m42_file(MB "Documents/n.txt", "new n");
+    m42_file(MB ".rozshrc", "new rc");
+    m42_file(MH "Public/p", "public");
+    m42_file(M42 "/system", "system");
+    ok = link(MH "Documents/h1", MH "Desktop/h2") == 0 && link(M42 "/system", MH "Documents/sys") == 0 &&
+         symlink("../../usr/lib", MH "Desktop/out") == 0 && symlink("../Documents", MH "Desktop/in") == 0 && symlink("../Public", MB "mine") == 0;
+    ok = ok && chown(MH "bimal", 1000, 1000) == 0 && chown(MB "Desktop", 1000, 1000) == 0 && chown(MB "Documents", 1000, 1000) == 0 &&
+         chown(MB "Documents/n.txt", 1000, 1000) == 0 && chown(MB ".rozshrc", 1000, 1000) == 0 && lchown(MB "mine", 1000, 1000) == 0 && chown(MH "other", 1001, 1001) == 0;
+    n = m42_run("1");
+    snprintf(msg, sizeof(msg), "moving /home: finishes when the power goes after every single step (%d starts)", n);
+    check(ok && n > 20, msg);
+    ok = m42_is(MB "Desktop/a.txt", "old a", 1000) && m42_is(MB "Desktop/sub/b", "old b", 1000) && m42_is(MB "my notes.txt", "old notes", 1000) && stat(MB "bin", &st) == 0 &&
+         m42_is(MB "Documents/n.txt", "new n", 1000) && m42_is(MB "Documents/n (old).txt", "old n", 1000) && m42_is(MB ".rozshrc", "new rc", 1000) && m42_is(MB ".rozshrc (old)", "old rc", 1000);
+    check(ok, "moving /home: nothing is lost or overwritten, a second file of the same name is kept as (old)");
+    ok = m42_link(MH "Desktop", "bimal/Desktop") && m42_link(MH ".rozshrc", "bimal/.rozshrc") && m42_link(MH "my notes.txt", "bimal/my notes.txt") && m42_is(MH "Desktop/a.txt", "old a", 1000) &&
+         m42_link(MB "Desktop/out", "/usr/lib") && m42_link(MB "Desktop/in", "../Documents") && m42_link(MB "mine", "../Public");
+    check(ok, "moving /home: the old paths still work (links), links inside still point to the same place");
+    ok = m42_is(MH "Public/p", "public", 0) && lstat(MH "Public", &st) == 0 && S_ISDIR(st.st_mode) && lstat(MH "other", &st) == 0 && st.st_uid == 1001 && S_ISDIR(st.st_mode) &&
+         m42_is(MB "Documents/h1", "both", 1000) && m42_is(M42 "/system", "system", 0);
+    check(ok, "moving /home: Public and other accounts stay, a file shared with the system does not change its owner");
+    m42_file(MH "Desktop/later", "later");       /* পরে root ডেস্কটপে বানানো */
+    m42_file(MH "top", "top");
+    symlink("../Public", MH "Desktop/pub");
+    n = m42_run("100000");
+    ok = n == 1 && m42_is(MB "Desktop/later", "later", 1000) && m42_is(MB "top", "top", 1000) && m42_link(MH "top", "bimal/top") && m42_link(MB "Desktop/pub", "../Public") &&
+         stat(M42 "/state/list", &st) < 0 && m42_is(M42 "/state/owner", "bimal\n", 0);
+    check(ok, "moving /home: files that root makes later are given back at the next start");
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 0, NULL);
+        i = open("/dev/null", O_RDWR);
+        dup2(i, 2);
+        execv("/bin/rozsetup", rs);
+        _exit(127);
+    }
+    ok = waitpid(c, &n, 0) == c && WIFEXITED(n) && WEXITSTATUS(n) == 1;
+    check(ok, "first setup: needs full access");
     if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(1); }
     waitpid(c, NULL, 0);
 }
@@ -7973,6 +8073,7 @@ static void test_phase38s(void)
     test_phase42r();
     test_phase42s();                             /* ধাপ ৪২ধ: অনুমতির জানালা */
     test_phase42u();                             /* ধাপ ৪২প: লগইন পর্দা */
+    test_phase42v();                             /* ধাপ ৪২ফ: পুরোনো ফাইল অ্যাকাউন্টে আনা */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

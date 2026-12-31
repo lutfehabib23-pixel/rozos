@@ -350,6 +350,33 @@ static int login_on(void)
     return !strcmp(v, "on");
 }
 
+/* ধাপ ৪২ফ: পুরোনো ফাইল একজনের ফোল্ডারে সরানো থাকলে, root ডেস্কটপ বা shell চলেছে মনে রাখা: পরের লগইনের আগে rozmove root-এর
+ * বানানো ফাইলের মালিকানা তাকে ফেরায় */
+#define MOVE_DIR "/var/lib/rozmove"
+static void root_used(void)
+{
+    int fd;
+    if (access(MOVE_DIR "/owner", F_OK) < 0) return;
+    fd = open(MOVE_DIR "/root-used", O_WRONLY | O_CREAT, 0600);
+    if (fd >= 0) close(fd);
+}
+
+/* চালুর শুরুতে, কোনো প্রোগ্রাম চলার আগে: rozsetup চেয়েছে (ask), মাঝপথে থেমেছিল (list), বা root-used */
+static void move_files(void)
+{
+    static char *const argv[] = { "rozmove", NULL };
+    pid_t pid, w;
+    int st;
+    if (access("/bin/rozmove", X_OK) < 0) return;
+    if (access(MOVE_DIR "/ask", F_OK) < 0 && access(MOVE_DIR "/list", F_OK) < 0 &&
+        (access(MOVE_DIR "/root-used", F_OK) < 0 || !login_on())) return;
+    if ((pid = fork()) == 0) {
+        execve("/bin/rozmove", argv, shell_envp);
+        _exit(127);
+    }
+    while (pid > 0 && (w = wait(&st)) != pid && (w > 0 || errno == EINTR)) { }
+}
+
 static void exec_login(void)
 {
     static char *const argv[] = { "login", NULL };
@@ -389,7 +416,10 @@ static int run_desktop(void)
 {
     struct stat st;
     pid_t wm, ser, pid;
-    int status = 0, lg = login_on();
+    static int started;
+    int status = 0, lg = login_on(), first = !started;
+    started = 1;
+    if (!lg) root_used();
     if (stat("/bin/rozwm", &st) < 0 || stat("/dev/fb0", &st) < 0) return -1;
     if (lg) printf("init: starting the login screen (rozlogin)\n");
     else printf("init: starting the desktop (rozwm) - Start > Text mode, or `textmode`, for the text console\n");
@@ -397,7 +427,8 @@ static int run_desktop(void)
     wm = fork();
     if (wm == 0) {
         static char *const argv[] = { "rozwm", "-t", "-k", NULL };
-        static char *const largv[] = { "rozlogin", NULL };
+        static char *const largb[] = { "rozlogin", "--boot", NULL }, *const largn[] = { "rozlogin", NULL };
+        char *const *largv = first ? largb : largn;                /* ধাপ ৪২ফ: নিজে নিজে ঢোকা শুধু চালুর সময় */
         chdir(lg ? "/" : "/home");
         if (lg) execve("/bin/rozlogin", largv, shell_envp);
         else execve("/bin/rozwm", argv, shell_envp);
@@ -426,7 +457,9 @@ static pid_t start_shell(void)
     /* ধাপ ১২: PATH-এ নিজের প্রোগ্রামের জায়গাও (/usr/local/bin, ~/bin = /home/bin) */
     static char *const envp[] = { "PATH=/bin:/usr/bin:/usr/local/bin:/home/bin", "HOME=/home", "TERM=rozos", "USER=root",
                                   "SHELL=/bin/rozsh", NULL };
-    pid_t pid = fork();
+    pid_t pid;
+    if (!login_on()) root_used();
+    pid = fork();
     if (pid == 0) {
         if (login_on()) {                        /* ধাপ ৪২প */
             printf("\nWelcome to rozOS. Sign in (`desktop` then goes back to the login screen):\n");
@@ -1019,7 +1052,7 @@ static void trial_boot(void)
 
 int main(int argc, char **argv)
 {
-    int fails = 0;
+    int fails = 0, i;
 
     if (argc > 1 && !strcmp(argv[1], "--services") && getuid() == 0 && getppid() == 1)
         return services_main(argc > 2);          /* ধাপ ৪২দ */
@@ -1047,16 +1080,16 @@ int main(int argc, char **argv)
     apply_console_font();
     setup_firewall();                            /* ধাপ ৩৯ঠ: নেটের কাজ শুরুর আগে */
     setup_clock();                               /* ধাপ ২৮ক */
+    for (i = 1; i < argc; i++) if (!strcmp(argv[i], "rootmode")) rootmode = 1;
+    move_files();                                /* ধাপ ৪২ফ: সবার আগে, কেউ ফাইল খোলার আগে */
     start_authd();                               /* ধাপ ৪২ণ */
     panel_dir();                                 /* ধাপ ৪২ধ-২: সার্ভিস আর প্যাকেজের আগে */
     start_services(argc > 1 && !strcmp(argv[1], "text"));   /* ধাপ ৪২দ */
     {   /* ধাপ ৪২প (SA_RESTART ছাড়া: নিচের wait() জাগতে হবে) */
         struct sigaction sa;
-        int i;
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = on_usr1;
         sigaction(SIGUSR1, &sa, NULL);
-        for (i = 1; i < argc; i++) if (!strcmp(argv[i], "rootmode")) rootmode = 1;
         if (rootmode) printf("init: root, no login (chosen in the boot menu)\n");
     }
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) want_desktop = 1;

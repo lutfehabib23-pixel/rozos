@@ -9,6 +9,8 @@ and [[tcc]]. This is the heart of [[self-hosting]].
 Change a file with [[edit]] (for example a message in kernel/main.c)
 and run `make` again: only what changed is compiled. If you change a
 header (.h), everything is compiled again.
+A signed-in user needs full access here: Start > Development > Build the
+rozOS kernel asks for it, in a shell use `runas make`.
 
 == Boot the new kernel ==
   `kinstall`    put it on the boot partition and make it the default

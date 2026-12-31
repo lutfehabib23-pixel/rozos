@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.20-phase42u** (December 2026), under active development.
+> **Current version: 0.42.21-phase42v** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: user accounts are new and there is no login screen yet (the desktop runs as root), and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
@@ -200,7 +200,7 @@ CHANGELOG.md   what changed, phase by phase
 
 What rozOS still needs most, in order of importance:
 
-1. **Users and login.** Done since 0.42.12-0.42.18: user and group ids, file owners and permission checks, accounts and passwords (`user`, `login`, `runas`, rozauthd), each user's own folder and look, root services kept by init that a Standard user may ask for a fixed list of jobs, the permission window (`rozconsent`, Run as administrator) on a screen of its own, and the login screen with sign out (`user login on`, off by default). Still to come: a first-start setup that makes the account and moves the old files, a lock screen, and the last packages that still assume `/home`.
+1. **Users and login.** Done since 0.42.12-0.42.21: user and group ids, file owners and permission checks, accounts and passwords (`user`, `login`, `runas`, rozauthd), each user's own folder and look, root services kept by init that a Standard user may ask for a fixed list of jobs, the permission window (`rozconsent`, Run as administrator) on a screen of its own, the login screen with sign out (`user login on`, off by default), and a first-start setup (`rozsetup`) that makes the account and moves the old files into it. Still to come: a lock screen, and the last packages that still assume `/home`.
 2. **SMAP in strict mode.** SMAP is on, but by default it only warns (`dmesg`) when the kernel touches user memory by mistake; the boot word `smapstrict` stops the kernel instead. Strict should become the default once real PCs show no warnings.
 3. **Writing on one disk in parallel.** Every mounted file system has its own lock (a slow pen drive no longer stops work on `/`), and since 0.42.8 programs on several cores read files on one ext2 disk at the same time. Writing, making and deleting files on one disk still take turns. Next: a lock per file for writing in ext2.
 4. **Writing CD/DVDs.** Discs can be read (`/mnt/cd`, `eject`); burning images and data discs (±R/RW) is still to come.

@@ -16,4 +16,6 @@ in text mode they wait until you type `desktop`.
 Phase 42u: with `user login on` init starts the login screen ([[rozlogin]])
 instead of the desktop, and `login` instead of a root shell in text mode and
 on the serial line. The boot word `rootmode` turns that off for one start.
+Phase 42v: after [[rozsetup]] init first moves the old files of /home into
+the account (/bin/rozmove), before any service.
 Boot with "rozOS (no init)" in the boot menu to skip it ([[boot]]).

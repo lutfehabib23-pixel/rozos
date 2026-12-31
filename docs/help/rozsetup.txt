@@ -1,0 +1,45 @@
+# rozsetup - set up my account (phase 42v)
+Makes your own account on this PC and moves the files you have now into it.
+On an installed rozOS the window opens by itself once. Later:
+  Start > System > Set up my account
+  `runas -g rozsetup`   the same from a shell (asks for permission)
+  `rozsetup --test`     (as root) only look; changes nothing
+"Not now" changes nothing, and the window does not open by itself again.
+
+== What you choose ==
+  - your name, a user name (a-z, 0-9, _ and -) and a password
+  - Standard (recommended) or Administrator ([[user]])
+  - for a first Standard account also an admin password: it is asked only
+    for big changes such as the firewall or disks
+  - whether your files move, and whether you sign in by itself
+An account that exists already can be chosen instead of a new one.
+"Set up and restart" turns the login screen on ([[rozlogin]]) and restarts.
+
+== Where the files go ==
+The next start moves everything in /home (Desktop, Documents, pictures,
+settings) into /home/NAME, before any program runs. The files are renamed,
+not copied, so it is quick and needs no extra space.
+  - /home/Public stays where it is, for everybody
+  - links stay at the old places: /home/Desktop still opens your Desktop
+  - the same name in both places: both are kept, the older file gets
+    "(old)" in its name. Nothing is deleted or overwritten.
+  - if the power goes, the next start goes on where it stopped
+Copy important files to a pen drive first, as before every big change.
+
+== Signing in by itself ==
+  `user autologin off`        the login screen asks at every start
+  `user autologin on NAME`    NAME signs in when the computer starts
+After Start > Sign out the login screen always asks.
+
+== Going back ==
+`user login off` brings back the desktop that runs as root. It sees the same
+files through the links. What root makes there belongs to root; the next
+start with the login screen on gives it back to the account.
+If you cannot sign in, see [[rozlogin]].
+
+== How it works ==
+The window asks rozauthd to make the account and writes the name to
+/var/lib/rozmove/ask. At the next start [[init]] runs /bin/rozmove as root
+before every service. It keeps a list of the work in /var/lib/rozmove/list
+until all is done. Only files of root move; other accounts are not touched.
+Source: userland/gfx/rozsetup.c, userland/coreutils/rozmove.c.

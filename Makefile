@@ -1249,6 +1249,8 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   echo "write sysroot/usr/share/autostart/fwask.app /usr/share/autostart/fwask.app"; \
 	   echo "rm /usr/share/autostart/fwaskd.app"; \
 	   echo "write sysroot/usr/share/autostart/fwaskd.app /usr/share/autostart/fwaskd.app"; \
+	   echo "rm /usr/share/autostart/rozsetup.app"; \
+	   echo "write sysroot/usr/share/autostart/rozsetup.app /usr/share/autostart/rozsetup.app"; \
 	   echo "mkdir /usr/share/rozai"; echo "rm /usr/share/rozai/models.txt"; \
 	   echo "write sysroot/usr/share/rozai/models.txt /usr/share/rozai/models.txt"; \
 	   echo "mkdir /lib"; echo "mkdir /lib/firmware"; echo "mkdir /lib/firmware/rtlwifi"; \

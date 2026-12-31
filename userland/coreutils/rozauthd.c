@@ -451,6 +451,7 @@ static int authorize(void)
 
 /* ---------- কাজ ---------- */
 static int conf_put(const char *key, const char *val);
+static void conf_val(const char *key, char *out, size_t n, const char *def);
 static int do_list(void)
 {
     char *b = load("/etc/passwd"), l[1024], *o;
@@ -643,6 +644,12 @@ static int do_del(void)
     if (user_busy(&a)) return RA_EBUSY;
     drop_lines(a.name);
     if (get_acct(S[RA_USER], &a)) return -EIO;
+    {   /* ধাপ ৪২ফ: তার নামে নিজে নিজে ঢোকা নয়; /home-এর symlink থাকলে রাখা বা বাদ rozmove ঠিক করে */
+        char v[64];
+        conf_val("autologin", v, sizeof(v), "");
+        if (!strcmp(v, S[RA_USER])) conf_put("autologin", "");
+        if (!base[0] && access("/var/lib/rozmove/owner", F_OK) == 0) close(open("/var/lib/rozmove/root-used", O_WRONLY | O_CREAT, 0600));
+    }
     if (!count(0)) conf_put("login", "off");     /* ধাপ ৪২প: কেউ নেই, তাই লগইন পর্দায় ঢোকার কেউ থাকত না */
     if (rq.flags & RA_F_FILES) {
         /* ওই ইউজার হয়েই মোছা: তার ফোল্ডারে যা-ই থাকুক, বাইরের কিছুতে হাত পড়ে না */
@@ -664,6 +671,14 @@ static int do_screen(void)
     int on = (rq.flags & RA_F_ADMIN) != 0;
     if (on && !count(0)) return RA_ENOACCT;
     return conf_put("login", on ? "on" : "off");
+}
+
+/* ধাপ ৪২ফ: autologin=NAME — কম্পিউটার চালু হলে (শুধু তখন, Sign out-এর পরে নয়) লগইন পর্দা ছাড়াই তার ডেস্কটপ */
+static int do_auto(void)
+{
+    struct acct a;
+    if (S[RA_USER][0] && !get_acct(S[RA_USER], &a)) return RA_ENOUSER;
+    return conf_put("autologin", S[RA_USER]);
 }
 
 static int do_type(void)
@@ -1200,7 +1215,7 @@ static int get_request(void)
 
 static void serve(void)
 {
-    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login", "task", "login-screen" };
+    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login", "task", "login-screen", "autologin" };
     char what[500];
     struct acct u;
     int r = 0, n = get_request(), lk = -1, i;
@@ -1211,7 +1226,7 @@ static void serve(void)
         if (r < 0) reply(r, NULL, 0, 0);
         return;
     }
-    if (rq.op < RA_ADD || rq.op > RA_SCREEN) { reply(RA_EPROTO, NULL, 0, 0); return; }
+    if (rq.op < RA_ADD || rq.op > RA_AUTO) { reply(RA_EPROTO, NULL, 0, 0); return; }
     if (rq.op >= RA_RUN && rq.op <= RA_TASK && (job_fd[3] < 3 || (rq.op != RA_LOGIN && !n))) { reply(RA_EPROTO, NULL, 0, 0); return; }
     k = 0;
     what[0] = 0;
@@ -1257,7 +1272,7 @@ static void serve(void)
     if (rq.op != RA_VERIFY) {
         lk = lock_file("/etc/.pwd.lock");        /* একসাথে দুজন ফাইল বদলালে একজনেরটা হারাত */
         if (lk < 0) r = -EIO;
-        else r = rq.op == RA_ADD ? do_add() : rq.op == RA_DEL ? do_del() : rq.op == RA_TYPE ? do_type() : rq.op == RA_SCREEN ? do_screen() : do_passwd();
+        else r = rq.op == RA_ADD ? do_add() : rq.op == RA_DEL ? do_del() : rq.op == RA_TYPE ? do_type() : rq.op == RA_SCREEN ? do_screen() : rq.op == RA_AUTO ? do_auto() : do_passwd();
         if (lk >= 0) close(lk);
     }
     log_line(names[rq.op], what, r < 0 ? ra_strerror(r) : "ok");

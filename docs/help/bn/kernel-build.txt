@@ -8,6 +8,8 @@
   `make clean`          শূন্য থেকে আবার শুরু
 [[edit]] দিয়ে একটা ফাইল বদলান (যেমন kernel/main.c-এর একটা বার্তা) আর আবার `make`
 চালান: শুধু যা বদলেছে তা compile হয়। একটা header (.h) বদলালে সব আবার compile হয়।
+লগইন করা ইউজারের এখানে পুরো ক্ষমতা লাগে: Start > Development > Build the rozOS kernel নিজে অনুমতি চায়,
+shell-এ `runas make`।
 
 == নতুন কার্নেল চালু করা (Boot the new kernel) ==
   `kinstall`    boot partition-এ রেখে স্বাভাবিক বানানো
@@ -25,4 +27,4 @@ rozOS"। যাচাই করতে `systest` চালান। নতুন
     (rozos/asm_compat.h), আর একদম শুরুতে SSE চালু করা হয়
 এ সবই `#ifdef __TINYC__`-এর নিচে; gcc build অপরিবর্তিত।
 [[kernel]], [[boot]] দেখুন।
-#en-sha 029840f14238b2c746943db62463db1806ae20e6ddd360899e49178e6bd52acb
+#en-sha f659e624ad4a67bfb98fa6b15ea704b9985c10f53dc5a6d7e1b1b67c9c9c6e00

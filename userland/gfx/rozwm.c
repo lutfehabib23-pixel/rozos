@@ -612,10 +612,24 @@ static void spawn_terminal(const char *cmd, int wait_key)
 struct app {
     char name[48], category[24], run[160], about[96];
     char icon[64];                    /* ধাপ ১৪খ: icon: নাম (/usr/share/icons/নাম.png) বা পুরো পথ */
-    int wait, window;
+    int wait, window, admin;          /* admin: yes (ধাপ ৪২ফ) = পুরো ক্ষমতা লাগে, সাধারণ ইউজার হলে অনুমতির জানালা দিয়ে */
 };
 static struct app apps[MAXAPPS];
 static int napps;
+
+static void app_start_admin(int i)               /* ধাপ ৪২ধ: Run as administrator */
+{
+    char cmd[600];
+    if (apps[i].window) snprintf(cmd, sizeof(cmd), "exec runas -g %s", apps[i].run);
+    else snprintf(cmd, sizeof(cmd), "exec runas -g rozterm -w -e '%s'", apps[i].run);
+    spawn(cmd);
+}
+static void app_start(int i)
+{
+    if (apps[i].admin && geteuid() != 0) app_start_admin(i);
+    else if (apps[i].window) spawn(apps[i].run);
+    else spawn_terminal(apps[i].run, apps[i].wait);
+}
 static char cats[MAXCATS][24];
 static int ncats;
 
@@ -651,6 +665,7 @@ static void load_apps(void)
             else if (!strcmp(line, "about")) strncpy(a->about, v, sizeof(a->about) - 1);
             else if (!strcmp(line, "wait")) a->wait = (v[0] == 'y');
             else if (!strcmp(line, "window")) a->window = (v[0] == 'y');
+            else if (!strcmp(line, "admin")) a->admin = (v[0] == 'y');
             else if (!strcmp(line, "icon")) strncpy(a->icon, v, sizeof(a->icon) - 1);
         }
         fclose(f);
@@ -1022,8 +1037,7 @@ static void menu_activate_modern(int hit)
     open_menu(0);
     if (hit < 0) return;
     if (hit < 1000) {
-        if (a >= 0 && apps[a].window) spawn(apps[a].run);
-        else if (a >= 0) spawn_terminal(apps[a].run, apps[a].wait);
+        if (a >= 0) app_start(a);
     } else {
         int f = hit - 1000;
         fixed_run(f);
@@ -1082,8 +1096,7 @@ static void menu_key(int k)
         if (mlist_n) {                           /* আগের মতো: খোঁজার প্রথম ফল (স্ক্রল যাই হোক) */
             int a = mlist[0];
             open_menu(0);
-            if (apps[a].window) spawn(apps[a].run);
-            else spawn_terminal(apps[a].run, apps[a].wait);
+            app_start(a);
         }
         return;
     } else if (k >= 32 && k < 127 && mq_len < (int)sizeof(mq) - 1) { mq[mq_len++] = (char)k; mq[mq_len] = 0; }
@@ -1112,10 +1125,7 @@ static void menu_key_classic(int k)
             int a = sub_app(sub_hover);
             if (k == GFX_KEY_RIGHT) { damage_menu(); return; }
             open_menu(0);
-            if (a >= 0) {
-                if (apps[a].window) spawn(apps[a].run);
-                else spawn_terminal(apps[a].run, apps[a].wait);
-            }
+            if (a >= 0) app_start(a);
             return;
         } else if (k == '\t' || k == GFX_KEY_UP || k == GFX_KEY_DOWN) {
             sub_hover = back ? (sub_hover + sub_n - 1) % sub_n : (sub_hover + 1) % sub_n;
@@ -1208,10 +1218,7 @@ static int menu_mouse(int type, int x, int y)
         if (type == GFX_EV_MOUSE_UP && srow >= 0) {
             int a = sub_app(srow);
             open_menu(0);
-            if (a >= 0) {
-                if (apps[a].window) spawn(apps[a].run);
-                else spawn_terminal(apps[a].run, apps[a].wait);
-            }
+            if (a >= 0) app_start(a);
         }
         return 1;
     }
@@ -1870,13 +1877,10 @@ static void ctx_do(int id)
     }
     switch (id) {
     case CX_APPOPEN:                             /* ধাপ ৪২ধ */
-        if (apps[ctx_app_i].window) spawn(apps[ctx_app_i].run);
-        else spawn_terminal(apps[ctx_app_i].run, apps[ctx_app_i].wait);
+        app_start(ctx_app_i);
         break;
     case CX_APPADMIN:
-        if (apps[ctx_app_i].window) snprintf(cmd, sizeof(cmd), "exec runas -g %s", apps[ctx_app_i].run);
-        else snprintf(cmd, sizeof(cmd), "exec runas -g rozterm -w -e '%s'", apps[ctx_app_i].run);
-        spawn(cmd);
+        app_start_admin(ctx_app_i);
         break;
     case CX_PROPS:                               /* ধাপ ৩৮ঘ: Properties-এর জানালা */
         if (ic >= NICONS) {
@@ -4416,8 +4420,7 @@ static void srch_activate(int i)
     r = sr[i];
     srch_show(0);
     if (r.kind == 0) {
-        if (apps[r.app].window) spawn(apps[r.app].run);
-        else spawn_terminal(apps[r.app].run, apps[r.app].wait);
+        app_start(r.app);
     } else if (r.kind == 3) open_by_type(r.path, r.isdir, !r.isdir && is_picture(r.path));   /* ৩৭ঘ */
     else open_by_type(r.path, r.kind == 2, r.kind == 1 && is_picture(r.path));
 }
@@ -4562,7 +4565,7 @@ static int srch_key(int k)
         if (!sq_len && sr_sel >= 1000) {                      /* Top apps থেকে */
             int a = sr_sel - 1000;
             srch_show(0);
-            if (a < napps) { if (apps[a].window) spawn(apps[a].run); else spawn_terminal(apps[a].run, apps[a].wait); }
+            if (a < napps) app_start(a);
         } else srch_activate(sr_sel);
         return 1;
     }

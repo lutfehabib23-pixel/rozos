@@ -30,7 +30,8 @@
 #define RA_ADMIN   "admin"                       /* আলাদা admin পাসওয়ার্ড; এই নামে অ্যাকাউন্ট হয় না */
 
 enum { RA_LIST = 1, RA_ADD, RA_DEL, RA_PASSWD, RA_TYPE, RA_VERIFY, RA_RUN, RA_LOGIN, RA_TASK,
-       RA_SCREEN };                              /* ধাপ ৪২প: লগইন পর্দা চালু (RA_F_ADMIN) বা বন্ধ — Administrator */
+       RA_SCREEN,
+       RA_AUTO };                                /* ধাপ ৪২প: লগইন পর্দা চালু (RA_F_ADMIN) বা বন্ধ; ধাপ ৪২ফ: চালুতে নিজে নিজে ঢোকে USER ("" = কেউ না) — দুটোই Administrator */
 /* RA_TASK (ধাপ ৪২দ): বাঁধা তালিকার কাজ, পাসওয়ার্ড ছাড়াই — rozauthd.c-র task_plan দেখো। argv = কাজের নাম আর তথ্য;
  * কমান্ড নিজে নয়: কী চলবে তা সার্ভিস ঠিক করে */
 /* লেখার ঘর: কার পাসওয়ার্ডে অনুমতি, সেটা; কোন অ্যাকাউন্ট, তার নতুন/নিজের পাসওয়ার্ড; পুরো নাম;

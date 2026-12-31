@@ -5,6 +5,7 @@
  *                   হলে তার সব প্রোগ্রাম বন্ধ করে, /tmp-তে তার ফেলে যাওয়া ফাইল মোছে, আবার লগইন পর্দা।
  *   --greet (সন্তান) পর্দা আঁকে, পাসওয়ার্ড rozauthd-কে দিয়ে মেলায় (RA_VERIFY), নামটা fd 3-এ লিখে শেষ। আঁকতে গিয়ে মরলেও
  *                   বাবা থাকে; পরপর ৩ বার মরলে টেক্সট মোডে, সেখানেও login নাম আর পাসওয়ার্ড চায়।
+ *   rozlogin --boot  init, কম্পিউটার চালুর পরে প্রথমবার: autologin=NAME থাকলে পর্দা ছাড়াই তার ডেস্কটপ (ধাপ ৪২ফ)
  *   rozlogin --test  দেখার জন্য (ডেস্কটপ বা টেক্সট মোড থেকে root): পাসওয়ার্ড মেলায়, কাউকে ঢোকায় না; Esc = বেরোনো
  *
  * exit code: 0 = টেক্সট মোড, 3 = মাঝে `user login off` হয়েছে, 4 = পর্দা আনা গেল না (init.c)।
@@ -449,14 +450,14 @@ int main(int argc, char **argv)
     char name[RA_NAME + 1];
     const char *note = "";
     struct termios tio;
-    int fails = 0, first = 1, r;
+    int fails = 0, first = 1, boot = argc == 2 && !strcmp(argv[1], "--boot"), r;
     if (geteuid() != 0) {
         fprintf(stderr, "rozlogin: started by init when the login screen is on (user login on)\n");
         return 1;
     }
     if (argc == 2 && !strcmp(argv[1], "--test")) return greet("This is only a test.", 1, 1) == 2 ? 0 : 1;
     if (argc == 4 && !strcmp(argv[1], "--greet")) return greet(argv[3], !strcmp(argv[2], "clock"), 0);
-    if (argc != 1 || getppid() != 1) {
+    if ((argc != 1 && !boot) || getppid() != 1) {
         fprintf(stderr, "usage: rozlogin --test   (help rozlogin)\n");
         return 2;
     }
@@ -471,7 +472,15 @@ int main(int argc, char **argv)
     for (;;) {
         long t0 = (long)time(NULL);
         if (!login_on()) { r = 3; break; }
-        if (ask_who(note, first, name)) {
+        name[0] = 0;
+        if (boot) {                              /* ধাপ ৪২ফ: শুধু কম্পিউটার চালুর পরে প্রথমবার; Sign out বা ক্র্যাশের পরে নয় */
+            struct passwd *p;
+            char v[64];
+            sys_conf("autologin", v, sizeof(v));
+            if (v[0] && strlen(v) <= RA_NAME && (p = getpwnam(v)) && p->pw_uid >= 1000) strcpy(name, v);
+            boot = 0;
+        }
+        if (!name[0] && ask_who(note, first, name)) {
             if ((long)time(NULL) - t0 > 30) fails = 0;
             if (++fails >= 3) { printf("rozlogin: the login screen does not start - text mode\n"); r = 4; break; }
             sleep(1);

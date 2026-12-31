@@ -15,6 +15,7 @@ Development-এ আছে "New C program": [[edit|editor]] /home-এ FILE001.c �
   run: /usr/local/bin/calc          (যেকোনো shell কমান্ড লাইন)
   about: a simple calculator
   wait: yes      শেষে একটা কী-র অপেক্ষা (আউটপুট পড়ার জন্য)
+  admin: yes     লগইন করা ইউজার চালালে Start মেনু আগে অনুমতি চায় ([[rozconsent]], 42v)
   confirm: yes   চালুর আগে জিজ্ঞেস (reboot ...)
 [[install]] আপনার নিজের প্রোগ্রামের জন্য এগুলো লেখে।
-#en-sha 226dec585a19321e00e1ca58803df22aa26e3cfdfd6c3514186a575111bd55e1
+#en-sha 267cb6c452e9195dec5289fcd37250197146c2f3f94e75b7a4e73b1b9bb4a3b4

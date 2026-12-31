@@ -1,17 +1,21 @@
 # rozlogin - the login screen (phase 42u)
-Off until you turn it on. First make an account ([[user]]), then:
+Off until you turn it on. The easy way is Start > System > Set up my account
+([[rozsetup]]), which also moves your files. By hand: make an account
+([[user]]), then:
   `user login on`       from the next start (administrators)
   `user login off`      back to a desktop that runs as root
   `rozlogin --test`     (as root) only look: checks a password, lets nobody
                         in; Esc twice leaves
-The files in /home stay where they are and are not changed: each account has
-its own empty folder /home/NAME.
+By hand the files in /home stay where they are: each account has its own
+empty folder /home/NAME.
 
 == Signing in ==
 The clock comes first; a key or a click opens the sign-in page. Choose the
 account at the bottom left (or with the up and down keys), type the
 password, Enter. An account without a password has only a Sign in button.
 Restart and Shut down are at the bottom right.
+With `user autologin on` that account signs in without this page, once each
+time the computer starts.
 The desktop then runs as that user: own files, own look, and no power over
 the system. Work that needs it asks in the permission window
 ([[rozconsent]]) or with `runas`.

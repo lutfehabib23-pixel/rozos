@@ -4,6 +4,7 @@
  *   user del NAME [--files]
  *   user password [NAME | admin] [--none]
  *   user type NAME admin|standard
+ *   user autologin on [NAME]|off   চালু হলে নিজে নিজে ঢোকা (ধাপ ৪২ফ)
  *   user login on|off          rozOS চালু হলে লগইন পর্দা (ধাপ ৪২প)
  * সব কাজ rozauthd করে; root না হলে Administrator-এর পাসওয়ার্ড চায় (নিজের পাসওয়ার্ড বদলাতে নিজেরটাই)। */
 
@@ -20,7 +21,8 @@ static int usage(void)
                     "       user del NAME [--files]\n"
                     "       user password [NAME | admin] [--none]\n"
                     "       user type NAME admin|standard\n"
-                    "       user login on|off                      (help user)\n");
+                    "       user login on|off\n"
+                    "       user autologin on [NAME] | off         (help user)\n");
     return 1;
 }
 static int done(int r)
@@ -46,6 +48,16 @@ static int new_pw(const char *what, char out[RA_PW + 1])
     return r ? -1 : 0;
 }
 
+static void conf_get(const char *key, char *out, size_t n)
+{
+    FILE *f = fopen("/etc/rozos.conf", "r");
+    char l[200];
+    size_t k = strlen(key);
+    out[0] = 0;
+    while (f && fgets(l, sizeof(l), f)) if (!strncmp(l, key, k) && l[k] == '=') { l[strcspn(l, "\r\n")] = 0; snprintf(out, n, "%s", l + k + 1); }
+    if (f) fclose(f);
+}
+
 static int login_on(void)
 {
     FILE *f = fopen("/etc/rozos.conf", "r");
@@ -68,6 +80,11 @@ static int show(void)
     }
     if (!n) printf("No accounts yet: everything runs as root. Make one with: user add NAME\n");
     if (n) printf("Login screen when rozOS starts: %s\n", login_on() ? "on" : "off (turn it on: user login on)");
+    if (n && login_on()) {
+        char au[64];
+        conf_get("autologin", au, sizeof(au));
+        if (au[0]) printf("Signs in by itself at the start: %s\n", au);
+    }
     if (adminpw_set) printf("A separate admin password is set (change it: user password admin).\n");
     return 0;
 }
@@ -167,6 +184,18 @@ int main(int argc, char **argv)
         if ((r = ra_ask_admin(NULL, auth, authpw)) < 0) return done(r);
         r = ra_call(NULL, RA_TYPE, admin ? RA_F_ADMIN : 0, s, NULL, 0);
         if (r >= 0) printf("%s is %s now (from the next sign-in).\n", argv[2], admin ? "an Administrator" : "a Standard user");
+        return done(r);
+    }
+    if (!strcmp(c, "autologin") && argc >= 3 && argc <= 4 && (!strcmp(argv[2], "on") || (!strcmp(argv[2], "off") && argc == 3))) {
+        struct passwd *me = getpwuid(getuid());
+        const char *who = argc == 4 ? argv[3] : me && me->pw_uid ? me->pw_name : NULL;
+        if (argv[2][1] == 'f') who = "";
+        if (!who) { fprintf(stderr, "user: whose account? user autologin on NAME\n"); return 2; }
+        if ((r = ra_ask_admin(NULL, auth, authpw)) < 0) return done(r);
+        s[RA_USER] = who;
+        r = ra_call(NULL, RA_AUTO, 0, s, NULL, 0);
+        if (r >= 0 && who[0]) printf("%s signs in by itself when the computer starts%s.\n", who, login_on() ? "" : " (once the login screen is on: user login on)");
+        else if (r >= 0) printf("Nobody signs in by itself: the login screen asks.\n");
         return done(r);
     }
     if (!strcmp(c, "login") && argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {

@@ -4,7 +4,7 @@ Two kinds of account, like in Windows:
                  password. New accounts are Standard.
   Administrator  can do everything, with their own password
 The desktop runs as root, as before, until you turn the login screen on
-with `user login on` ([[rozlogin]]).
+with `user login on` ([[rozlogin]]) or set up your account ([[rozsetup]]).
 
 == Accounts ==
   `user`                       the list
@@ -15,6 +15,7 @@ with `user login on` ([[rozlogin]]).
   `user del NAME`              delete it, keep the files in /home/NAME
   `user del NAME --files`      delete it and its files (asks first)
   `user login on` / `off`      the login screen at the start ([[rozlogin]])
+  `user autologin on NAME` / `off`   sign in by itself at the start (42v)
 NAME has 1-20 of a-z, 0-9, _ and -, and starts with a letter.
 Everybody gets a folder /home/NAME that others cannot open. /home/Public is
 shared. If a deleted account's folder was kept, a new account with the
