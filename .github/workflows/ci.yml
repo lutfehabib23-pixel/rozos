@@ -31,7 +31,7 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q build-essential xorriso e2fsprogs gdisk dosfstools mtools
+          sudo apt-get install -y -q build-essential xorriso e2fsprogs gdisk dosfstools mtools perl autoconf automake
 
       # get-*.sh-এর commit/SHA256 বদলালে নতুন করে আনা; scripts নিজেরাই মিলিয়ে দেখে, থাকলে কিছু করে না
       - name: Cache third-party sources

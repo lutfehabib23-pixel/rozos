@@ -7653,6 +7653,70 @@ static void test_phase42v(void)
     waitpid(c, NULL, 0);
 }
 
+/* ---------- ধাপ ৪২w: NASM — rozOS-এর ভেতরেই assembly (help nasm) ---------- */
+static int w42_write(const char *p, const char *t)
+{
+    FILE *f = fopen(p, "w");
+    if (!f) return 0;
+    fputs(t, f);
+    return fclose(f) == 0;
+}
+static size_t w42_read(const char *p, unsigned char *b, size_t n)
+{
+    FILE *f = fopen(p, "rb");
+    size_t k = f ? fread(b, 1, n, f) : 0;
+    if (f) fclose(f);
+    return k;
+}
+static int w42_out(const char *cmd, const char *want)            /* কমান্ডের আউটপুটে want আছে */
+{
+    char b[256];
+    int hit = 0;
+    FILE *f = popen(cmd, "r");
+    if (!f) return 0;
+    while (fgets(b, sizeof(b), f)) if (strstr(b, want)) hit = 1;
+    return pclose(f) == 0 && hit;
+}
+static void test_phase42w(void)
+{
+    static const unsigned char want[] = { 0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x0f, 0x05, 0xc3 };
+    unsigned char b[600];
+    size_t n;
+    int ok;
+    if (access("/bin/nasm", X_OK) < 0 || access("/bin/ndisasm", X_OK) < 0) {
+        check(0, "nasm: /bin/nasm and /bin/ndisasm are installed (./toolchain/get-nasm.sh)");
+        return;
+    }
+    ok = w42_write("/tmp/.st42w.asm", "bits 64\n%define BIG 0x1122334455667788\nmov rax, BIG\nsyscall\nret\n") &&
+         system("nasm -f bin /tmp/.st42w.asm -o /tmp/.st42w.bin") == 0;
+    n = ok ? w42_read("/tmp/.st42w.bin", b, sizeof(b)) : 0;
+    check(n == sizeof(want) && !memcmp(b, want, n), "nasm: 64-bit code with a macro, byte for byte (-f bin)");
+    ok = w42_out("ndisasm -b 64 /tmp/.st42w.bin", "syscall");
+    check(ok, "ndisasm: reads the machine code back (syscall)");
+    ok = w42_write("/tmp/.st42w-boot.asm", "bits 16\norg 0x7c00\njmp $\ntimes 510-($-$$) db 0\ndw 0xaa55\n") &&
+         system("nasm -f bin /tmp/.st42w-boot.asm -o /tmp/.st42w-boot.bin") == 0;
+    n = ok ? w42_read("/tmp/.st42w-boot.bin", b, sizeof(b)) : 0;
+    check(n == 512 && b[0] == 0xeb && b[1] == 0xfe && b[510] == 0x55 && b[511] == 0xaa, "nasm: a boot sector is 512 bytes and ends with 55 AA");
+    ok = w42_write("/tmp/.st42w-h.asm", "bits 64\ndefault rel\nsection .data\nm: db \"nasm ok\", 10\nsection .text\nglobal _start\n"
+                   "_start:\nmov eax, 1\nmov edi, 1\nlea rsi, [m]\nmov edx, 8\nsyscall\nmov eax, 231\nmov edi, 7\nsyscall\n") &&
+         system("nasm -f elf64 /tmp/.st42w-h.asm -o /tmp/.st42w-h.o") == 0 &&
+         (access("/bin/tcc", X_OK) < 0 || system("tcc -nostdlib /tmp/.st42w-h.o -o /tmp/.st42w-h") == 0);
+    if (ok && access("/bin/tcc", X_OK) == 0) {
+        FILE *f = popen("/tmp/.st42w-h", "r");
+        char line[64] = "";
+        int st;
+        if (f && !fgets(line, sizeof(line), f)) line[0] = 0;
+        st = f ? pclose(f) : -1;
+        ok = !strcmp(line, "nasm ok\n") && WIFEXITED(st) && WEXITSTATUS(st) == 7;
+    }
+    check(ok, "nasm: an ELF64 object, linked with tcc, runs (write, exit_group)");
+    ok = w42_write("/tmp/.st42w-bad.asm", "bits 64\nmov rax, [rbx+rcx*3]\n") &&
+         system("nasm -f bin /tmp/.st42w-bad.asm -o /tmp/.st42w-bad.bin 2>/dev/null") != 0;
+    check(ok, "nasm: a wrong line gives an error, not a file");
+    unlink("/tmp/.st42w.asm"); unlink("/tmp/.st42w.bin"); unlink("/tmp/.st42w-boot.asm"); unlink("/tmp/.st42w-boot.bin");
+    unlink("/tmp/.st42w-h.asm"); unlink("/tmp/.st42w-h.o"); unlink("/tmp/.st42w-h"); unlink("/tmp/.st42w-bad.asm"); unlink("/tmp/.st42w-bad.bin");
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -8074,6 +8138,7 @@ static void test_phase38s(void)
     test_phase42s();                             /* ধাপ ৪২ধ: অনুমতির জানালা */
     test_phase42u();                             /* ধাপ ৪২প: লগইন পর্দা */
     test_phase42v();                             /* ধাপ ৪২ফ: পুরোনো ফাইল অ্যাকাউন্টে আনা */
+    test_phase42w();                             /* ধাপ ৪২w: NASM */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

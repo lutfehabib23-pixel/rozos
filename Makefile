@@ -319,6 +319,42 @@ ifeq ($(HAVE_ZLIB),1)
   USER_BINS += $(USER_BUILD)/bin/gzip $(USER_BUILD)/bin/gunzip
   USER_STRIPPED += $(USER_BUILD)/stripped/gzip $(USER_BUILD)/stripped/gunzip
 endif
+# ---------- NASM 3.02 (ধাপ ৪২w): /bin/nasm আর /bin/ndisasm — rozOS-এর ভেতরেই OS বানানোর assembler ----------
+# সোর্স: ./toolchain/get-nasm.sh → ports/nasm/src (perl দিয়ে বানানো ফাইলসহ)। না থাকলে বাদ (সতর্কবার্তা সহ)।
+# config: ports/nasm/config/config.h (rozlibc-র জন্য)। zlib NASM-এর নিজের। বস্তুর তালিকা NASM-এর Makefile.in থেকে।
+NASM_SRC     := ports/nasm/src
+NASM_BUILD   := $(BUILD)/nasm
+HAVE_NASM    := $(if $(wildcard $(NASM_SRC)/x86/insnsa.c),1,)
+NASM_COM     := stdlib/snprintf stdlib/vsnprintf stdlib/strlcpy stdlib/strnlen \
+                nasmlib/ver nasmlib/alloc nasmlib/asprintf nasmlib/crc32b nasmlib/crc64 nasmlib/md5c \
+                nasmlib/string nasmlib/nctype nasmlib/file nasmlib/fileio nasmlib/mmap nasmlib/realpath \
+                nasmlib/path nasmlib/ilog2 nasmlib/numstr nasmlib/rlimit nasmlib/zerobuf nasmlib/bsi \
+                nasmlib/rbtree nasmlib/hashtbl nasmlib/raa nasmlib/saa nasmlib/strlist nasmlib/perfhash \
+                nasmlib/badenum nasmlib/readnum common/common common/errstubs \
+                x86/insnsa x86/insnsb x86/insnsn x86/regs x86/regvals x86/regflags x86/iflag \
+                zlib/adler32 zlib/crc32 zlib/infback zlib/inffast zlib/inflate zlib/inftrees zlib/zutil
+NASM_ASM     := asm/error asm/floats asm/directiv asm/pragma asm/assemble asm/labels asm/parser asm/preproc \
+                asm/quote asm/listing asm/eval asm/exprlib asm/exprdump asm/stdscan asm/getbool asm/strfunc \
+                asm/segalloc asm/rdstrnum asm/srcfile asm/directbl asm/pptok asm/tokhash asm/uncompress \
+                macros/macros asm/warnings \
+                output/outform output/outlib output/nulldbg output/nullout output/outbin output/outaout \
+                output/outcoff output/outelf output/outobj output/outas86 output/outdbg output/outieee \
+                output/outmacho output/codeview
+NASM_DIS     := disasm/disasm disasm/sync disasm/prefix disasm/diserror x86/insnsd x86/regdis
+nasm_o        = $(addprefix $(NASM_BUILD)/,$(addsuffix .o,$(1)))
+NASM_OBJS    := $(call nasm_o,$(NASM_COM) $(NASM_ASM) $(NASM_DIS))
+NASM_A       := $(NASM_BUILD)/libnasm.a        # NASM-এর মতোই তিন ভাগ: সবার (libnasm), nasm-এর (libasm), ndisasm-এর (libdis)
+NASM_ASM_A   := $(NASM_BUILD)/libasm.a
+NASM_DIS_A   := $(NASM_BUILD)/libdis.a
+NASM_EXAMPLES := $(wildcard ports/nasm/examples/*.asm)     # rozOS-এ /usr/share/doc/nasm (help nasm)
+NASM_CFLAGS  := $(USER_CFLAGS) -std=c17 -U__STRICT_ANSI__ -fwrapv -fno-common -DHAVE_CONFIG_H -Iports/nasm \
+                -I$(NASM_SRC) -I$(NASM_SRC)/include -I$(NASM_SRC)/x86 -I$(NASM_SRC)/asm -I$(NASM_SRC)/disasm \
+                -I$(NASM_SRC)/output -I$(NASM_SRC)/zlib -w
+ifeq ($(HAVE_NASM),1)
+  USER_PROGS += nasm ndisasm
+  USER_BINS += $(USER_BUILD)/bin/nasm $(USER_BUILD)/bin/ndisasm
+  USER_STRIPPED += $(USER_BUILD)/stripped/nasm $(USER_BUILD)/stripped/ndisasm
+endif
 # ---------- sbase (ধাপ ১৯ছ): suckless-এর Unix টুল — grep, sed, sort, head, tail, find ... ----------
 # সোর্স: ./toolchain/get-sbase.sh → ports/sbase/src। না থাকলে এগুলো বাদ (সতর্কবার্তা সহ)।
 # rozOS-এর নিজের যেগুলো আছে আর যেগুলোর rozOS-এ মানে নেই (chroot ...) — SBASE_SKIP।
@@ -862,6 +898,40 @@ $(USER_BUILD)/bin/lua: $(LUA_BUILD)/lua.o $(LUA_A) $(LIBC_A) $(LIBC_CRT0)
 	@echo "  LD      $@"
 	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(LUA_BUILD)/lua.o $(LUA_A) $(LIBC_A) -lgcc -o $@
 
+# ---------- NASM (ধাপ ৪২w) ----------
+$(NASM_BUILD)/%.o: $(NASM_SRC)/%.c ports/nasm/config/config.h $(NASM_SRC)/.rozos-commit config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (nasm)"
+	@$(CC) $(NASM_CFLAGS) -c $< -o $@
+
+$(NASM_A): $(call nasm_o,$(NASM_COM))
+$(NASM_ASM_A): $(call nasm_o,$(NASM_ASM))
+$(NASM_DIS_A): $(call nasm_o,$(NASM_DIS))
+$(NASM_A) $(NASM_ASM_A) $(NASM_DIS_A):
+	@echo "  AR      $@"
+	@rm -f $@
+	@$(USER_AR) rcs $@ $^
+
+$(USER_BUILD)/bin/nasm: $(NASM_BUILD)/nasm.o $(NASM_ASM_A) $(NASM_A) $(LIBC_A) $(LIBC_CRT0)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@"
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $< $(NASM_ASM_A) $(NASM_A) $(LIBC_A) -lgcc -o $@
+
+$(USER_BUILD)/bin/ndisasm: $(NASM_BUILD)/ndisasm.o $(NASM_DIS_A) $(NASM_A) $(LIBC_A) $(LIBC_CRT0)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@"
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $< $(NASM_DIS_A) $(NASM_A) $(LIBC_A) -lgcc -o $@
+
+$(NASM_BUILD)/nasm.o: $(NASM_SRC)/asm/nasm.c ports/nasm/config/config.h $(NASM_SRC)/.rozos-commit config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (nasm)"
+	@$(CC) $(NASM_CFLAGS) -c $< -o $@
+
+$(NASM_BUILD)/ndisasm.o: $(NASM_SRC)/disasm/ndisasm.c ports/nasm/config/config.h $(NASM_SRC)/.rozos-commit config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (nasm)"
+	@$(CC) $(NASM_CFLAGS) -c $< -o $@
+
 # ধাপ ১৭খ: rozpkg zlib দিয়ে (.tar.gz প্যাকেজ); zlib না থাকলে সাধারণ নিয়মেই (শুধু .tar)
 ifeq ($(HAVE_ZLIB),1)
 $(USER_BUILD)/obj/rozpkg.o: userland/net/rozpkg.c $(ZLIB_ZCONF) config.mk
@@ -968,9 +1038,10 @@ tcc-check:
 	@test -n "$(HAVE_SBASE)" || echo "  NOTE    sbase সোর্স নেই — grep, sed, sort, head, tail ... বাদ। আনতে: ./toolchain/get-sbase.sh"
 	@test -n "$(HAVE_LUA)" || echo "  NOTE    Lua সোর্স নেই — /bin/lua বাদ। আনতে: ./toolchain/get-lua.sh"
 	@test -n "$(HAVE_ZLIB)" || echo "  NOTE    zlib সোর্স নেই — libz ও gzip বাদ। আনতে: ./toolchain/get-zlib.sh"
+	@test -n "$(HAVE_NASM)" || echo "  NOTE    NASM সোর্স নেই — /bin/nasm, ndisasm বাদ। আনতে: ./toolchain/get-nasm.sh"
 
 # মধ্যবর্তী .o ফাইল make যেন মুছে না ফেলে (নইলে প্রতিবার আবার বিল্ড)
-.SECONDARY: $(FT_OBJS) $(WEBP_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
+.SECONDARY: $(FT_OBJS) $(WEBP_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(NASM_OBJS) $(NASM_BUILD)/nasm.o $(NASM_BUILD)/ndisasm.o $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
 
 # sysroot + /bin-এর প্রোগ্রাম + rozlibc (/usr/include, /usr/lib — ধাপ ৮-এর TCC-র জন্য)
 $(BUILD)/modules/%.ko: modules/%.c kernel/include/rozos/module.h kernel/include/rozos/driver.h kernel/include/rozos/pci.h
@@ -1001,6 +1072,7 @@ define stage_root
 	$(if $(FONT_EXTRA),@cp $(FONT_EXTRA) $(1)/usr/share/fonts/)
 	$(if $(HAVE_FREETYPE),@cp $(FT_SRC)/docs/FTL.TXT $(1)/usr/share/fonts/LICENSE-FreeType.txt)
 	$(if $(HAVE_WEBP),@mkdir -p $(1)/usr/share/licenses && cp $(WEBP_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-libwebp.txt && cp $(WEBP_SRC)/PATENTS $(1)/usr/share/licenses/PATENTS-libwebp.txt)
+	$(if $(HAVE_NASM),@mkdir -p $(1)/usr/share/licenses $(1)/usr/share/doc/nasm && cp $(NASM_SRC)/LICENSE $(1)/usr/share/licenses/LICENSE-nasm.txt && cp $(NASM_EXAMPLES) $(1)/usr/share/doc/nasm/)
 	@mkdir -p $(1)/usr/src/games $(1)/usr/share/games && cp $(GAME_SRC_FILES) $(1)/usr/src/games/
 	@mkdir -p $(1)/usr/share/cref && $(if $(CREF_FILES),cp $(CREF_FILES) $(1)/usr/share/cref/,true)
 	@mkdir -p $(1)/usr/share/cref/bn && $(if $(CREF_BN_FILES),cp $(CREF_BN_FILES) $(1)/usr/share/cref/bn/,true)
@@ -1081,7 +1153,7 @@ $(AI_SYS_DOC): docs/ai-system-intro.txt $(AI_SYS_HDR) $(AI_SYS_REF)
 	   for h in $(AI_SYS_HDR); do echo; echo "==== $$(basename $$h) ===="; cat $$h; done; \
 	   echo; echo "== The reference =="; cat $(AI_SYS_REF); } > $@
 
-$(INITRD): $(AI_DOC) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
+$(INITRD): $(AI_DOC) $(NASM_EXAMPLES) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
 	@echo "  TAR     $@"
 	$(call stage_root,$(ROOT_STAGE))
@@ -1199,7 +1271,7 @@ disk-check: $(DISK)
 # যে ফোল্ডার আগেই আছে তার mkdir বাদ (debugfs তখন একটা inode নামহীন রেখে যেত); শেষে e2fsck -fy — আগের বারের রয়ে যাওয়াগুলো ফেরত।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/usr/share/autostart/fwask.app sysroot/usr/share/autostart/fwaskd.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin sysroot/lib/firmware/rtlwifi/rtl8188fufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(NASM_EXAMPLES) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/usr/share/autostart/fwask.app sysroot/usr/share/autostart/fwaskd.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin sysroot/lib/firmware/rtlwifi/rtl8188fufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -1263,6 +1335,9 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $
 	   $(if $(HAVE_FREETYPE),echo "rm /usr/share/fonts/LICENSE-FreeType.txt"; echo "write $(FT_SRC)/docs/FTL.TXT /usr/share/fonts/LICENSE-FreeType.txt";) \
 	   $(if $(HAVE_WEBP),echo "mkdir /usr/share/licenses"; for f in LICENSE:COPYING PATENTS:PATENTS; do echo "rm /usr/share/licenses/$${f%%:*}-libwebp.txt"; \
 	     echo "write $(WEBP_SRC)/$${f#*:} /usr/share/licenses/$${f%%:*}-libwebp.txt"; done;) \
+	   $(if $(HAVE_NASM),echo "mkdir /usr/share/licenses"; echo "rm /usr/share/licenses/LICENSE-nasm.txt"; \
+	     echo "write $(NASM_SRC)/LICENSE /usr/share/licenses/LICENSE-nasm.txt"; echo "mkdir /usr/share/doc"; echo "mkdir /usr/share/doc/nasm"; \
+	     for f in $(NASM_EXAMPLES); do echo "rm /usr/share/doc/nasm/$$(basename $$f)"; echo "write $$f /usr/share/doc/nasm/$$(basename $$f)"; done;) \
 	   for f in $(IMAGE_FILES); do echo "rm /usr/share/images/$$(basename $$f)"; echo "write $$f /usr/share/images/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/icons"; \
 	   echo "mkdir /lib"; echo "mkdir /lib/modules"; echo "mkdir /usr/src/modules"; \

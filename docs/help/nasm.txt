@@ -1,0 +1,22 @@
+# nasm - the NASM assembler, for your own OS and programs (phase 42w)
+  `nasm -f bin boot.asm -o boot.bin`      raw bytes: a boot sector, a kernel image
+  `nasm -f elf64 prog.asm -o prog.o`      an object file for tcc (or ld)
+  `ndisasm -b 16 -o 0x7c00 boot.bin`      read machine code back (-b 16, 32, 64)
+  `nasm -v`                               the version; `nasm -h` all options
+NASM 3.02 (www.nasm.us, BSD-2-Clause licence: /usr/share/licenses/LICENSE-nasm.txt)
+is part of rozOS: nothing to install, no cross compiler to build. Intel syntax;
+also -f elf32, win64, coff, obj, macho64; -l prog.lst writes a listing.
+== Examples (in /usr/share/doc/nasm) ==
+  boot.asm    a BIOS boot sector: 512 bytes ending in 55 AA, writes a line
+  hello.asm   a program without the C library: `syscall` write and exit
+  main.asm    main() in assembly that calls printf
+Copy one to your folder first, then:
+  `nasm -f elf64 hello.asm -o hello.o; tcc -nostdlib hello.o -o hello; ./hello`
+  `nasm -f elf64 main.asm -o main.o; tcc main.o -o sum; ./sum`
+== System calls ==
+rozOS uses the Linux x86-64 numbers and the `syscall` instruction: rax = number,
+rdi, rsi, rdx, r10, r8, r9 = arguments, the answer in rax (write 1, exit_group 231).
+C functions follow the System V AMD64 convention: arguments in rdi, rsi, rdx,
+rcx, r8, r9; keep rbx, rbp, r12-r15; the stack 16-byte aligned at a call.
+GCC's `as` (AT&T syntax) and tcc's built-in assembler work too. See [[tcc]],
+[[kernel-build]], [[self-hosting]].

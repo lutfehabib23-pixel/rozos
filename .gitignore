@@ -24,4 +24,5 @@ ports/freetype/src/
 ports/libwebp/src/
 ports/kbts/src/
 ports/mbedtls/src/
+ports/nasm/src/
 tools/qemu-test.log

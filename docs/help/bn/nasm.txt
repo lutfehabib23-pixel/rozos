@@ -1,0 +1,23 @@
+# nasm - NASM assembler, নিজের OS আর প্রোগ্রামের জন্য (ধাপ 42w)
+  `nasm -f bin boot.asm -o boot.bin`      খাঁটি বাইট: boot sector, kernel-এর ছবি
+  `nasm -f elf64 prog.asm -o prog.o`      tcc (বা ld)-এর জন্য object ফাইল
+  `ndisasm -b 16 -o 0x7c00 boot.bin`      machine code আবার পড়া (-b 16, 32, 64)
+  `nasm -v`                               ভার্সন; `nasm -h` সব অপশন
+NASM 3.02 (www.nasm.us, BSD-2-Clause লাইসেন্স: /usr/share/licenses/LICENSE-nasm.txt)
+rozOS-এরই অংশ: কিছু ইন্সটল করতে হয় না, cross compiler বানাতে হয় না। Intel syntax;
+-f elf32, win64, coff, obj, macho64-ও আছে; -l prog.lst দিলে listing লেখে।
+== উদাহরণ (/usr/share/doc/nasm-এ) ==
+  boot.asm    BIOS boot sector: ৫১২ বাইট, শেষে 55 AA, একটা লাইন লেখে
+  hello.asm   C library ছাড়া প্রোগ্রাম: `syscall` দিয়ে write আর exit
+  main.asm    assembly-তে main(), যা printf ডাকে
+আগে একটা নিজের ফোল্ডারে কপি করুন, তারপর:
+  `nasm -f elf64 hello.asm -o hello.o; tcc -nostdlib hello.o -o hello; ./hello`
+  `nasm -f elf64 main.asm -o main.o; tcc main.o -o sum; ./sum`
+== System call ==
+rozOS Linux x86-64-এর নম্বর আর `syscall` নির্দেশ ব্যবহার করে: rax = নম্বর,
+rdi, rsi, rdx, r10, r8, r9 = তথ্য, উত্তর rax-এ (write 1, exit_group 231)।
+C ফাংশন System V AMD64 নিয়ম মানে: তথ্য rdi, rsi, rdx, rcx, r8, r9-এ;
+rbx, rbp, r12-r15 বদলানো যাবে না; call-এর সময় stack 16 বাইটে সাজানো।
+GCC-র `as` (AT&T syntax) আর tcc-র নিজের assembler-ও চলে। [[tcc]], [[kernel-build]],
+[[self-hosting]] দেখুন।
+#en-sha db1dd49d4204114ad5d656fa4e22023032c2089c3c775fe21a61c4048f6f01f7
