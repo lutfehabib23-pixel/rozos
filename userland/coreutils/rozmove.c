@@ -20,6 +20,8 @@
 #include <dirent.h>
 #include <pwd.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <rozos.h>
 
 #define PMAX 2048
 static char home[200], state[200], user[64];
@@ -71,6 +73,60 @@ static int sync_dir(const char *p)
     return r;
 }
 
+/* ---------- মোছা-রোধী (chattr +i): লক করা ফোল্ডার NAME.rozlock ---------- */
+/* কার্নেল এগুলোর নাম বা মালিক বদলাতে দেয় না। তাই একটু সময়ের জন্য খোলা, আর inode নম্বর state/locked-এ আগে লেখা (fsync):
+ * মাঝপথে বিদ্যুৎ গেলেও পরের চালু আবার মোছা-রোধী করে */
+static ino_t *lk;
+static size_t nlk;
+static int is_lk(ino_t ino) { size_t i; for (i = 0; i < nlk; i++) if (lk[i] == ino) return 1; return 0; }
+static int add_lk(ino_t ino)
+{
+    ino_t *n = (ino_t *)realloc(lk, (nlk + 1) * sizeof(*n));
+    if (!n) return -1;
+    (lk = n)[nlk++] = ino;
+    return 0;
+}
+static void load_lk(void)
+{
+    char p[PMAX];
+    unsigned long v;
+    FILE *f;
+    if (join(p, state, "locked") || !(f = fopen(p, "r"))) return;
+    while (fscanf(f, "%lu", &v) == 1) if (!is_lk((ino_t)v)) add_lk((ino_t)v);
+    fclose(f);
+}
+static int protect(const char *p, int on)        /* 1 = বদলেছে, 0 = আগেই তেমন, -1 = হয়নি */
+{
+    int fd = open(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK), fl = 0, r = -1;
+    if (fd < 0) return -1;
+    if (ioctl(fd, FS_IOC_GETFLAGS, &fl) == 0) {
+        if (!(fl & FS_IMMUTABLE_FL) == !on) r = 0;
+        else { fl ^= FS_IMMUTABLE_FL; r = ioctl(fd, FS_IOC_SETFLAGS, &fl) < 0 ? -1 : 1; }
+    }
+    close(fd);
+    if (r == 1) changed();
+    return r;
+}
+static int unprotect(const char *p)              /* 1 = মোছা-রোধী ছিল, এখন খোলা */
+{
+    struct stat st;
+    char l[PMAX];
+    int fd, fl = 0, r = 0;
+    FILE *f;
+    if (lstat(p, &st) < 0 || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) || (fd = open(p, O_RDONLY | O_NOFOLLOW)) < 0) return 0;
+    if (ioctl(fd, FS_IOC_GETFLAGS, &fl) < 0) fl = 0;
+    close(fd);
+    if (!(fl & FS_IMMUTABLE_FL)) return 0;
+    if (!is_lk(st.st_ino)) {
+        if (join(l, state, "locked") || !(f = fopen(l, "a"))) return 0;
+        r = fprintf(f, "%lu\n", (unsigned long)st.st_ino) < 0 || fflush(f) || fsync(fileno(f));
+        r |= fclose(f);
+        if (r || sync_dir(state) < 0 || add_lk(st.st_ino)) return 0;
+        changed();
+    }
+    return protect(p, 0) == 1;
+}
+
 /* ---------- একটা জিনিস সরানো ---------- */
 static int free_name(char *to)                   /* to আছে: "a.txt" → "a (old).txt", "a (old 2).txt" ... */
 {
@@ -114,7 +170,14 @@ static int move(const char *from, const char *to)        /* 0 = from আর ন�
             to = t;
         }
     } else if (errno != ENOENT) return -1;
-    if (rename(from, to) < 0) { left(from, strerror(errno)); return -1; }
+    if (rename(from, to) < 0) {
+        int e = errno, u = e == EPERM && unprotect(from);
+        if (!u || rename(from, to) < 0) {
+            left(from, strerror(e));
+            if (u) protect(from, 1);
+            return -1;
+        }
+    }
     nmoved++;
     changed();
     return 0;
@@ -177,7 +240,8 @@ static void fix_link(const char *p, int depth)
     changed();
 }
 
-static void own(const char *p, int depth, int pass, dev_t dev)
+static void own(const char *p, int depth, int pass, dev_t dev);
+static void own1(const char *p, int depth, int pass, dev_t dev)
 {
     struct stat st;
     char f[PMAX], **v;
@@ -193,9 +257,21 @@ static void own(const char *p, int depth, int pass, dev_t dev)
     if (pass == 1) return;
     if (first && st.st_uid == 0 && S_ISLNK(st.st_mode)) fix_link(p, depth);
     if (lstat(p, &st) < 0 || st.st_uid != 0) return;
-    if (lchown(p, uid, gid) < 0) { printf("rozmove: %s: %s\n", p, strerror(errno)); return; }
+    if (lchown(p, uid, gid) < 0 && !(errno == EPERM && unprotect(p) && lchown(p, uid, gid) == 0)) {
+        nleft++;
+        printf("rozmove: %s: %s\n", p, strerror(errno));
+        return;
+    }
     if (++nowned % 5000 == 0) { printf("rozmove: %ld files...\n", nowned); fflush(stdout); }
     changed();
+}
+
+static void own(const char *p, int depth, int pass, dev_t dev)
+{
+    struct stat st;
+    own1(p, depth, pass, dev);
+    if (pass == 2 && nlk && lstat(p, &st) == 0 && st.st_dev == dev && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) && is_lk(st.st_ino) && protect(p, 1) < 0)
+        printf("rozmove: %s: can be deleted now (chattr +i failed)\n", p);
 }
 
 /* ---------- তালিকা ---------- */
@@ -239,6 +315,7 @@ static int work(void)
     if (lstat(p, &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid) { printf("rozmove: %s is not the folder of %s\n", p, user); return 1; }
     if (lstat(list, &st) < 0 && make_list(list)) { printf("rozmove: cannot write %s: %s\n", list, strerror(errno)); return 1; }
     first = lstat(owner, &st) < 0;
+    load_lk();
     changed();
     if (!(f = fopen(list, "r"))) return 1;
     while ((c = fgetc(f)) != EOF) {
@@ -260,6 +337,7 @@ static int work(void)
         sync_dir(state);
         changed();
     }
+    join(p, state, "locked"); if (unlink(p) == 0) changed();
     join(p, state, "ask"); if (unlink(p) == 0) changed();
     join(p, state, "root-used"); if (unlink(p) == 0) changed();
     unlink(list);                                /* সবার শেষে: এটা থাকা মানে কাজ বাকি */

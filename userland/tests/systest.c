@@ -7597,6 +7597,16 @@ static int m42_run(const char *stop)             /* কত বার চাল�
     }
     return 0;
 }
+static int m42_immutable(const char *p, int on)  /* on < 0: শুধু দেখা; ফল = এখন মোছা-রোধী কিনা */
+{
+    int fd = open(p, O_RDONLY), fl = 0;
+    if (fd < 0) return -1;
+    if (ioctl(fd, FS_IOC_GETFLAGS, &fl) < 0) fl = -1;
+    else if (on >= 0) { fl = on ? fl | FS_IMMUTABLE_FL : fl & ~FS_IMMUTABLE_FL; if (ioctl(fd, FS_IOC_SETFLAGS, &fl) < 0) fl = -1; }
+    close(fd);
+    return fl < 0 ? -1 : (fl & FS_IMMUTABLE_FL) != 0;
+}
+
 static void test_phase42v(void)
 {
 #define MH M42 "/home/"
@@ -7621,6 +7631,13 @@ static void test_phase42v(void)
          symlink("../../usr/lib", MH "Desktop/out") == 0 && symlink("../Documents", MH "Desktop/in") == 0 && symlink("../Public", MB "mine") == 0;
     ok = ok && chown(MH "bimal", 1000, 1000) == 0 && chown(MB "Desktop", 1000, 1000) == 0 && chown(MB "Documents", 1000, 1000) == 0 &&
          chown(MB "Documents/n.txt", 1000, 1000) == 0 && chown(MB ".rozshrc", 1000, 1000) == 0 && lchown(MB "mine", 1000, 1000) == 0 && chown(MH "other", 1001, 1001) == 0;
+    /* ধাপ ৪২ফ২: লক করা ফোল্ডার (মোছা-রোধী ফাইল): সাধারণ, একই নামের পাশে "(old)", আর /home-এর একদম ওপরে */
+    m42_file(MH "Desktop/pic.rozlock", "lock1");
+    m42_file(MH "Documents/two.rozlock", "lock2");
+    m42_file(MB "Documents/two.rozlock", "mine2");
+    m42_file(MH "top.rozlock", "lock3");
+    ok = ok && chown(MB "Documents/two.rozlock", 1000, 1000) == 0 && m42_immutable(MH "Desktop/pic.rozlock", 1) == 1 && m42_immutable(MH "Documents/two.rozlock", 1) == 1 &&
+         m42_immutable(MH "top.rozlock", 1) == 1;
     n = m42_run("1");
     snprintf(msg, sizeof(msg), "moving /home: finishes when the power goes after every single step (%d starts)", n);
     check(ok && n > 20, msg);
@@ -7633,6 +7650,13 @@ static void test_phase42v(void)
     ok = m42_is(MH "Public/p", "public", 0) && lstat(MH "Public", &st) == 0 && S_ISDIR(st.st_mode) && lstat(MH "other", &st) == 0 && st.st_uid == 1001 && S_ISDIR(st.st_mode) &&
          m42_is(MB "Documents/h1", "both", 1000) && m42_is(M42 "/system", "system", 0);
     check(ok, "moving /home: Public and other accounts stay, a file shared with the system does not change its owner");
+    ok = m42_is(MB "Desktop/pic.rozlock", "lock1", 1000) && m42_is(MB "Documents/two (old).rozlock", "lock2", 1000) && m42_is(MB "Documents/two.rozlock", "mine2", 1000) &&
+         m42_is(MB "top.rozlock", "lock3", 1000) && m42_immutable(MB "Desktop/pic.rozlock", -1) == 1 && m42_immutable(MB "Documents/two (old).rozlock", -1) == 1 &&
+         m42_immutable(MB "top.rozlock", -1) == 1 && m42_immutable(MB "Documents/two.rozlock", -1) == 0 && stat(M42 "/state/locked", &st) < 0;
+    check(ok, "moving /home: locked folders move too and still cannot be deleted");
+    m42_immutable(MB "Desktop/pic.rozlock", 0);
+    m42_immutable(MB "Documents/two (old).rozlock", 0);
+    m42_immutable(MB "top.rozlock", 0);
     m42_file(MH "Desktop/later", "later");       /* পরে root ডেস্কটপে বানানো */
     m42_file(MH "top", "top");
     symlink("../Public", MH "Desktop/pub");

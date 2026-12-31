@@ -23,6 +23,7 @@ not copied, so it is quick and needs no extra space.
   - links stay at the old places: /home/Desktop still opens your Desktop
   - the same name in both places: both are kept, the older file gets
     "(old)" in its name. Nothing is deleted or overwritten.
+  - locked folders ([[rozlock]]) move too and stay locked
   - if the power goes, the next start goes on where it stopped
 Copy important files to a pen drive first, as before every big change.
 
