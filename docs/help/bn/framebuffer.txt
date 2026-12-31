@@ -11,8 +11,13 @@ fi-তে আছে width, height, pitch (প্রতি লাইনে বা
 `ioctl(fd, KDSETMODE, KD_TEXT)` বা KD_GRAPHICS। /dev/fb0-এ read/write/lseek
 কাঁচা বাইটেও চলে।
 
+ধাপ 42s, অনুমতির জানালার জন্য ([[rozconsent]]), শুধু root: ioctl FBIO_ROZ_SECURE 1 দিলে আসল পর্দা, কীবোর্ড আর
+মাউস শুধু যে ডাকল তার। বাকি সবার ম্যাপ মেমোরির একটা লুকানো কপিতে (পর্দার সমান বড়) সরে যায়, SECURE 0 দেওয়া বা
+তার শেষ হওয়া পর্যন্ত। read() তাকে লুকানো কপিটা দেয়। FBIO_ROZ_DRAWN: ডেস্কটপ আবার-আঁকার সংখ্যা জানতে চায়,
+বদলালে সব এঁকে সেটা জানায়। FBIO_ROZ_PENDING: 1 = ডেস্কটপ এখনো সব আঁকেনি।
+
 সহজ পথ হলো [[rozgfx]] (double buffer, আকার, font, ঘটনা)।
 kernel panic সবসময় লেখায় ফেরে। serial আউটপুটে প্রভাব পড়ে না -
 `make run-serial`-এ আপনি লেখা দেখেন, ছবি নয়: গ্রাফিক্সের জন্য `make run` ব্যবহার করুন।
 কার্নেল: kernel/drivers/console/fbdev.c।
-#en-sha a28a539ca14568ff985c6a231dcfab83c57f61e7c7e2ecf06b05d10475cb5042
+#en-sha 623e482d9ad2b701e9538de7119cecd4e3a283a102bd2cca7ad7d51a2b5bee10

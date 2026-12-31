@@ -111,7 +111,8 @@ top bar (Weather, Mail, Bluetooth, rozDroplet ...). Each has a switch:
 The clock and the date always stay. Saved in ~/.config/autostart-disabled
 (one .app name per line). WiFi, Bluetooth and rozOS updates run once for
 all users ("for all users" in the list, phase 42r): their switch is kept
-in /etc/autostart-disabled and only an administrator can change it.
+in /etc/autostart-disabled and only an administrator can change it (the
+permission window asks, [[rozconsent]]).
 `settings startup` opens this page.
 == Keyboard (phase 36l) ==
 Tab reaches the list of pages on the left (a frame shows it). There:

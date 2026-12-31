@@ -465,16 +465,22 @@ int main(void)
 @end
 
 @entry rozos_proc_list
+@also rozos_proc_exe
 @header rozos.h
 @syntax long rozos_proc_list(char *buf, unsigned long len);
+@syntax int  rozos_proc_exe(int pid, char *buf, unsigned long len);
 @summary The list of running processes (what Settings > Processes shows).
 @desc
 Writes one line per process: "pid ppid state cpu_ms threads mem_kib
 name". state is running, ready, sleeping, blocked, zombie ...; cpu_ms is
 the CPU time used; mem_kib the memory mapped in the program. Read the
 lines with sscanf. To end a process use kill(pid, SIGTERM). (phase 19f)
+rozos_proc_exe (phase 42s, root only) writes the full path of the file
+pid runs, as the kernel noted it at execve - not what the program says
+about itself; the permission window uses it ([[rozconsent]]).
 @returns
-Bytes written (the text ends with '\0'), or -1.
+Bytes written (the text ends with '\0'), or -1. proc_exe: the parent's
+pid, or -1 (errno EPERM, ESRCH, ERANGE).
 @see kill sysinfo rozos_mounts
 @check compile
 @example

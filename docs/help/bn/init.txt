@@ -5,9 +5,9 @@ init /home-এ [[rozsh]] চালু করে অপেক্ষা করে�
 শেষ হওয়া অন্য child-দের init-এর wait() loop সংগ্রহ করে। ডেস্কটপের আগে init
 rozauthd-ও চালায় (অ্যাকাউন্ট আর পাসওয়ার্ডের সার্ভিস, [[user]]); থেমে গেলে আবার চালায়।
 ধাপ 42r: পেছনের সার্ভিসগুলোও init root হয়ে চালায়। /usr/share/autostart/NAME.app-এ "service: COMMAND" লাইন
-থাকলে সেটা একটা সার্ভিস (WiFi, Bluetooth, rozOS আপডেট)। এগুলো ডেস্কটপের আগে চালু হয়; ক্র্যাশ করলে ১, ২, ৫, ১০,
+থাকলে সেটা একটা সার্ভিস (WiFi, Bluetooth, rozOS আপডেট, firewall-এর প্রশ্ন)। এগুলো ডেস্কটপের আগে চালু হয়; ক্র্যাশ করলে ১, ২, ৫, ১০,
 তারপর ৩০ সেকেন্ড পরে আবার চালায়; নিজে শেষ হলে (`bt stop`) পরের চালু পর্যন্ত বন্ধ থাকে।
 /etc/autostart-disabled-এ বন্ধ করাগুলোর তালিকা ([[settings]] > Startup apps)। Text mode-এ চালু করলে
 `desktop` না লেখা পর্যন্ত এগুলো অপেক্ষা করে।
 এটা বাদ দিতে boot মেনুতে "rozOS (no init)" দিয়ে চালু করুন ([[boot]])।
-#en-sha 27ab1368657424c2fb5b992f5bf29e060503a54045b612cf8927df66af4d3c4c
+#en-sha 47ffb6309c891b9d6c53ca4329099522d7fa15ec5492b10a7521e8971cae8dba

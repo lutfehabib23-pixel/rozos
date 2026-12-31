@@ -1,0 +1,47 @@
+# rozconsent - the permission window (phase 42s)
+Like the "Do you want to allow this?" window of Windows. When a program
+of a signed-in user wants to change the system, the desktop goes dark and
+a window in the middle says exactly what will run, which program asks and
+for which user.
+  Administrator   Yes or No
+  Standard user   the admin password, then Yes ([[user]])
+No is chosen first; Esc is No, and no answer in 60 seconds is No too.
+Yes allows only this one job, the program that asked gets nothing more.
+
+== When it comes ==
+  - firewall changes, and "Allow this program?" ([[firewall]])
+  - installing rozOS on a disk ([[rozinstall]])
+  - removing packages or using another package source ([[rozpkg]])
+  - going back to the previous rozOS ([[rozupdate]])
+  - switching WiFi, Bluetooth or rozOS updates on or off for everybody
+    ([[settings]] > Startup apps)
+  - right-click > Run as administrator, in Files and in the Start menu
+  - `runas -g COMMAND` in a terminal window
+What a Standard user may do without a password ([[user]]) has no window.
+As long as the desktop itself runs as root, nothing has to ask.
+
+== Run as administrator ==
+The whole program then runs as root until it is closed. If it is not a
+part of rozOS, the window says so in orange: say Yes only if you know
+where it comes from.
+
+== Try it ==
+  `rozconsent --test`            the window with Yes and No
+  `rozconsent --test password`   the one with a password (any word)
+Both change nothing. Type them in a terminal window on the desktop, as root.
+
+== Why other programs cannot cheat ==
+The window is drawn by rozconsent, a program that rozauthd starts as root,
+not by the program that asks. The name of the asking program comes from
+the kernel. While the window is open, all other programs draw into a
+hidden copy of the screen and get nothing from the keyboard and mouse: they
+cannot see the password, cover the window or press Yes themselves. They
+keep running, so music and downloads go on. If the window program stops
+for any reason, the kernel gives the screen and the keyboard back.
+Only one window is open at a time. After three No the same program cannot
+ask for five minutes. /var/log/auth.log has every question and answer.
+
+== For developers ==
+`rozconsent --say TEXT` is used by rozOS programs. `ra_dialog` in
+rozauth.h asks for one command. The kernel part is in [[framebuffer]].
+Source: userland/gfx/rozconsent.c, userland/coreutils/rozauthd.c.

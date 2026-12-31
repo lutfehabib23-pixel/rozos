@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <rozwm_proto.h>                         /* ROZWM_SOCKET */
 
 #define RA_SOCK    "/run/rozauthd"               /* কার্নেল: /run/ নামে শুধু root bind করে */
 #define RA_MAGIC   0x31415A52u                   /* "RZA1" */
@@ -38,6 +39,7 @@ enum { RA_AUTH, RA_AUTHPW, RA_USER, RA_USERPW, RA_FULL, RA_ADMINPW, RA_TERM, RA_
 #define RA_F_ADMIN 1                             /* ADD, TYPE: Administrator (না থাকলে Standard) */
 #define RA_F_FILES 2                             /* DEL: ফাইলও */
 #define RA_F_FG    4                             /* RUN, LOGIN: টার্মিনালের সামনের কাজ */
+#define RA_F_DIALOG 8                            /* RUN (ধাপ ৪২ধ): অনুরোধে পাসওয়ার্ড নেই — অনুমতির জানালা (rozconsent) জিজ্ঞেস করবে */
 
 struct ra_req { uint32_t magic, op, flags, len; };
 struct ra_rep { uint32_t magic; int32_t code; uint32_t len; int32_t status; };
@@ -47,7 +49,8 @@ enum {
     RA_EWRONG = -1000, RA_EDENIED = -1001, RA_ENOUSER = -1002, RA_EEXIST = -1003, RA_ENAME = -1004,
     RA_ENEEDADMIN = -1005, RA_ELASTADMIN = -1006, RA_EADMINPW = -1007, RA_EBUSY = -1008, RA_EHOME = -1009,
     RA_EFULL = -1010, RA_EFAKE = -1011, RA_ENOCRYPTO = -1012, RA_EBLANK = -1013, RA_EPROTO = -1014,
-    RA_ENOSERVICE = -1015, RA_EPW = -1016, RA_ETASK = -1017, RA_ETASKBUSY = -1018
+    RA_ENOSERVICE = -1015, RA_EPW = -1016, RA_ETASK = -1017, RA_ETASKBUSY = -1018,
+    RA_ENO = -1019, RA_ENODESK = -1020, RA_EMUTED = -1021, RA_EASKING = -1022
 };
 
 static inline const char *ra_strerror(int c)
@@ -72,6 +75,10 @@ static inline const char *ra_strerror(int c)
     case RA_EPW:        return "a password has at most 127 bytes and no line breaks; a full name at most 120 and no ':' or ','";
     case RA_ETASK:      return "that is not a job a Standard user can ask for";
     case RA_ETASKBUSY:  return "another installation is running - try again when it is done";
+    case RA_ENO:        return "the answer was No";
+    case RA_ENODESK:    return "the permission window needs your own desktop - in a terminal use: runas COMMAND";
+    case RA_EMUTED:     return "the answer was No several times - this program may ask again in a few minutes";
+    case RA_EASKING:    return "another permission window is open";
     case RA_EPROTO:     return "the account service gave a strange answer";
     }
     return c < 0 && c > -1000 ? strerror(-c) : "unknown error";
@@ -116,6 +123,23 @@ static inline int ra_connect(const char *sock)
     if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) { close(fd); return RA_ENOSERVICE; }
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &u, &l) < 0 || u.uid != 0) { close(fd); return RA_EFAKE; }
     return fd;
+}
+
+/* ধাপ ৪২ধ: ডেস্কটপে এখন কে (rozwm-এর socket-এর মালিক, কার্নেলের কথা); ডেস্কটপ না চললে -1 */
+static inline long ra_desk_uid(void)
+{
+    struct sockaddr_un a;
+    struct ucred u;
+    socklen_t l = sizeof(u);
+    long r = -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    strcpy(a.sun_path, ROZWM_SOCKET);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0 && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &u, &l) == 0) r = (long)u.uid;
+    close(fd);
+    return r;
 }
 
 /* একটা উত্তর; লেখা out-এ (জায়গা কম হলে কাটা) */
@@ -182,13 +206,12 @@ static inline int ra_call(const char *sock, int op, unsigned flags, const char *
 }
 
 /* RUN বা LOGIN: চালানো আর শেষ পর্যন্ত অপেক্ষা। 0 = চলেছে, *status = exit code (signal হলে 128+n) */
-static inline int ra_run(const char *sock, int op, const char *const s[RA_NSTR], char *const argv[], const int io[3], int *status)
+static inline int ra_run_fl(const char *sock, int op, unsigned fl, const char *const s[RA_NSTR], char *const argv[], const int io[3], int *status)
 {
     int fds[4], fd, r, fg = -1, i;
-    unsigned fl = 0;
     for (i = 0; i < 3; i++) {
         fds[i] = io[i];
-        if (fg < 0 && isatty(io[i]) && tcgetpgrp(io[i]) == getpgrp()) { fg = io[i]; fl = RA_F_FG; }
+        if (fg < 0 && isatty(io[i]) && tcgetpgrp(io[i]) == getpgrp()) { fg = io[i]; fl |= RA_F_FG; }
     }
     fds[3] = open(".", O_RDONLY | O_CLOEXEC);
     if (fds[3] < 0) fds[3] = open("/", O_RDONLY | O_CLOEXEC);
@@ -202,6 +225,21 @@ static inline int ra_run(const char *sock, int op, const char *const s[RA_NSTR],
         if (fg >= 0) tcsetpgrp(fg, getpgrp());   /* টার্মিনাল আবার নিজের */
     }
     close(fd);
+    return r;
+}
+
+static inline int ra_run(const char *sock, int op, const char *const s[RA_NSTR], char *const argv[], const int io[3], int *status)
+{
+    return ra_run_fl(sock, op, 0, s, argv, io, status);
+}
+/* ধাপ ৪২ধ: একটা কমান্ড পুরো ক্ষমতায়, অনুমতির জানালায় জিজ্ঞেস করে (root হলে জানালা ছাড়াই)। ফেরত 0 = চলেছে */
+static inline int ra_dialog(const char *sock, char *const argv[], const int io[3], int *status)
+{
+    const char *s[RA_NSTR] = { 0 };
+    int st = 0, r;
+    s[RA_TERM] = getenv("TERM");
+    r = ra_run_fl(sock, RA_RUN, RA_F_DIALOG, s, argv, io, &st);
+    if (status) *status = st;
     return r;
 }
 

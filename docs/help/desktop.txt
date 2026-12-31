@@ -15,6 +15,8 @@ rozOS starts in the desktop (use `make run` to see the QEMU window):
                 no cable / no link, grey with x = no network card
   Start menu    the programs of /usr/share/apps by category, then
                 Terminal, About rozOS, Text mode, Restart, Shut down.
+                Phase 42s: right-click a program > Run as administrator
+                (signed-in users only, [[rozconsent]]).
                 In the modern style the Start button shows the rozOS logo
                 (phase 41d): two slanted bars in a rounded square.
                 Phase 34f: the Windows key opens it, Windows+E opens

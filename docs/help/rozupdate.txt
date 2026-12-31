@@ -58,7 +58,8 @@ A service that [[init]] starts as root (`rozupdate --service`) looks,
 downloads and checks. The question "install?" comes from the desktop of
 the user (`rozupdate --daemon`). So a Standard user ([[user]]) can update
 rozOS too, without a password. `--on`, `--off` and `--rollback` are for
-administrators.
+administrators; on the desktop going back asks in the permission window
+([[rozconsent]]).
 
 == In a terminal ==
   `rozupdate --check`   this version, the newest version, on/off, server

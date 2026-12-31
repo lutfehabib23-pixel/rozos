@@ -2918,7 +2918,7 @@ enum {
     A_OCR,                                       /* ধাপ ৩৭ঙ: ছবি/PDF-এর লেখা কপি (rozocr) */
     A_FWD, A_PIN, A_SHORTCUT, A_VMED, A_VSMALL, A_ASC, A_DESC, A_MORE,  /* ধাপ ৩৮জ */
     A_NEWTAB, A_CLOSETAB, A_NEXTTAB, A_OPENTAB, A_FAV, A_RMRECENT, A_OPENLOC, A_DETAILS,  /* ধাপ ৩৮ঝ */
-    A_CLRRECENT, A_OPENWITH, A_CHOOSEAPP,                                                 /* ধাপ ৩৮ঞ */
+    A_CLRRECENT, A_OPENWITH, A_CHOOSEAPP, A_RUNADMIN,                                                 /* ধাপ ৩৮ঞ */
     A_EJECT                                      /* ধাপ ৪১ল: CD/DVD */
 };
 static const struct ui_menuitem file_items[] = {
@@ -3137,6 +3137,14 @@ static void action(int a)
     case A_NOTEPAD: if (sel >= 0 && !E[sel].isdir && !E[sel].locked) open_entry(sel, 2); break;   /* ধাপ ২৮ঘ */
     case A_RUN:
         if (sel >= 0 && !E[sel].isdir) { char p[700]; join(p, sizeof(p), cwd, E[sel].name); run_in_terminal(p); }
+        break;
+    case A_RUNADMIN:                             /* ধাপ ৪২ধ: অনুমতির জানালা, তারপর টার্মিনালে পুরো ক্ষমতায় */
+        if (sel >= 0 && !E[sel].isdir) {
+            char p[700];
+            const char *av[8] = { "runas", "-g", "rozterm", "-w", "-e", p, NULL };
+            join(p, sizeof(p), cwd, E[sel].name);
+            ui_launch(av, work_dir());
+        }
         break;
     case A_NEWDIR: do_new(1); break;
     case A_NEWFILE: do_new(0); break;
@@ -4547,6 +4555,9 @@ static void frame(void)
                 int n = 0, lk = E[sel].locked, dir = E[sel].isdir;
                 m[n].label = lk ? "Unlock..." : "Open"; m[n].shortcut = "Enter"; m[n++].id = A_OPEN;
                 if (page == 3 && is_disc(&E[sel])) { m[n].label = "Eject"; m[n].shortcut = NULL; m[n++].id = A_EJECT; }   /* ধাপ ৪১ল */
+                if (!dir && !lk && (E[sel].mode & 0111) && geteuid() != 0 && page != 3) {   /* ধাপ ৪২ধ */
+                    m[n].label = "Run as administrator"; m[n].shortcut = NULL; m[n++].id = A_RUNADMIN;
+                }
                 if (!dir && !lk) { m[n].label = "Open with..."; m[n].shortcut = NULL; m[n++].id = A_OPENWITH; }   /* ৩৮ঞ */
                 if (!dir && !lk) { m[n].label = "Open with Code"; m[n].shortcut = NULL; m[n++].id = A_CODE; }
                 if (!dir && !lk) { m[n].label = "Open with Notepad"; m[n].shortcut = NULL; m[n++].id = A_NOTEPAD; }

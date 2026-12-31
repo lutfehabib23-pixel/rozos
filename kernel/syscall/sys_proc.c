@@ -269,7 +269,7 @@ static int64_t sys_uname(struct interrupt_frame *f, uint64_t ubuf, uint64_t a2, 
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     static const char *const fields[6] = {
-        "rozOS", "rozos", "0.42.17-phase42r", "phase42r", "x86_64", "(none)"
+        "rozOS", "rozos", "0.42.18-phase42s", "phase42s", "x86_64", "(none)"
     };
     char buf[6 * 65];
     int i;
@@ -443,6 +443,22 @@ static int64_t sys_sysinfo(struct interrupt_frame *f, uint64_t uinfo, uint64_t a
 static void add_ticks(struct thread *t, void *arg)
 {
     *(uint64_t *)arg += t->cpu_ticks;
+}
+
+/* ধাপ ৪২ধ: অনুমতির জানালায় "কে চাইছে" — প্রোগ্রাম নিজে যা বলে তা নয়, execve-এর সময় কার্নেল যা লিখেছে */
+static int64_t sys_procexe(struct interrupt_frame *f, uint64_t pid, uint64_t ubuf, uint64_t len,
+                           uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    struct process *p;
+    size_t n;
+    (void)f; (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root()) return -EPERM;
+    p = proc_find((int)pid);
+    if (!p) return -ESRCH;
+    n = strlen(p->exe) + 1;
+    if (len < n) return -ERANGE;
+    if (copy_to_user((void *)(uintptr_t)ubuf, p->exe, n) < 0) return -EFAULT;
+    return p->ppid;
 }
 
 static int64_t sys_proclist(struct interrupt_frame *f, uint64_t ubuf, uint64_t len, uint64_t a3,
@@ -720,6 +736,7 @@ void sys_proc_register(void)
     syscall_register(SYS_getrandom, sys_getrandom, "getrandom");
     syscall_register(SYS_rozos_kmon, sys_rozos_kmon, "rozos_kmon");
     syscall_register(SYS_sysinfo, sys_sysinfo, "sysinfo");              /* ধাপ ১৯চ */
+    syscall_register(SYS_rozos_procexe, sys_procexe, "procexe");        /* ধাপ ৪২ধ */
     syscall_register(SYS_rozos_proclist, sys_proclist, "proclist");
     syscall_register(SYS_getpid, sys_getpid, "getpid");
     syscall_register(SYS_getpriority, sys_getpriority, "getpriority");   /* ধাপ ৩৭প */

@@ -70,6 +70,10 @@ question (Settings > Startup apps: "Firewall questions" turns it off).
 "Until the PC restarts" rules are marked (until restart) in
 `firewall app` and are not saved. Without the desktop (text mode, or
 fwask turned off) nobody is asked and nothing extra is blocked.
+When somebody is signed in (phase 42s) a service, `fwask --users`, shows the
+question in the permission window ([[rozconsent]]): a Standard user needs
+the admin password to allow a program. Everybody can look at the rules,
+changing them in Settings opens the same window.
 
 == When something is blocked ==
 dmesg shows at most one line a second, e.g.

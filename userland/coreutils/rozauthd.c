@@ -11,6 +11,9 @@
  * ধাপ ৪২দ: RA_TASK — ছোট বাঁধা তালিকার কাজ (আপডেট, স্বাক্ষরিত প্যাকেজ, ঘড়ি, CD Eject) যেকোনো অ্যাকাউন্ট পাসওয়ার্ড ছাড়া চাইতে
  * পারে। কমান্ড আর তার পথ এখানেই লেখা; ইউজার শুধু যাচাই করা নাম বা সংখ্যা দেয়।
  *
+ * ধাপ ৪২ধ: RA_RUN + RA_F_DIALOG — পাসওয়ার্ড অনুরোধে আসে না; root-এর জানালা /bin/rozconsent জিজ্ঞেস করে (কার্নেল ততক্ষণ বাকি সবার
+ * পর্দা, কীবোর্ড, মাউস আলাদা রাখে)। কে চাইছে তা কার্নেলের কাছ থেকে (SO_PEERCRED-এর pid, rozos_proc_exe)।
+ *
  * rozauthd --test DIR: সব ফাইল আর socket DIR-এর ভেতরে (systest) */
 
 #include <stdio.h>
@@ -33,6 +36,7 @@
 #include <rozos.h>
 #include <rozlock.h>
 #include <rozauth.h>
+#include <limits.h>
 
 #define ITER      200000                         /* PBKDF2; হ্যাশের সাথে লেখা, তাই পরে বাড়ানো যায় */
 #define UID_FIRST 1000
@@ -49,12 +53,18 @@ static const char *S[RA_NSTR];
 static char **job_argv;
 static int job_fd[4] = { -1, -1, -1, -1 }, conn = -1;
 static uid_t caller;
+static pid_t caller_pid;                         /* ধাপ ৪২ধ */
+static int std_caller;                           /* ধাপ ৪২ধ: জানালায় চাওয়া-জন Standard */
 static char caller_name[RA_NAME + 1];
 
 /* ভুল পাসওয়ার্ডের হিসাব: কে (uid) কার নামে; সব সন্তান মিলে একটাই (MAP_SHARED) */
 #define TRIES 64
 struct try_ent { uint32_t used, uid; char name[RA_NAME + 1]; int fails; int64_t next_ms; };
 static struct try_ent *tries;
+/* ধাপ ৪২ধ: কোন প্রোগ্রাম কতবার পরপর "No" পেল; exe "" = ওই ইউজারের সব মিলে। একসাথে একটাই জানালা (dialog.lock), তাই এতেও ওটাই lock */
+#define MUTES 64
+struct mute_ent { uint32_t used, uid; char exe[128]; int no; int64_t until, last; };
+static struct mute_ent *mutes;
 
 /* ---------- ছোট জিনিস ---------- */
 static void path_of(char *out, size_t n, const char *p) { snprintf(out, n, "%s%s", base, p); }
@@ -702,8 +712,8 @@ static void set_sigs(void (*h)(int)) { signal(SIGPIPE, h); signal(SIGHUP, h); si
 static void job_child(const struct acct *u, int tty)
 {
     /* পরিবেশ নতুন করে লেখা, চাওয়া-জনেরটা নয়: LD_PRELOAD, LD_LIBRARY_PATH, PATH দিয়ে নিজের কোড root-এ ঢোকানো যেত */
-    char e_home[200], e_user[40], e_log[40], e_path[260], e_term[48], e_shell[80];
-    char *env[] = { e_path, e_home, e_user, e_log, e_shell, e_term, NULL };
+    char e_home[200], e_user[40], e_log[40], e_path[260], e_term[48], e_shell[80], e_for[32];
+    char *env[] = { e_path, e_home, e_user, e_log, e_shell, e_term, NULL, NULL, NULL };
     char *sh[] = { "rozsh", "-l", NULL };
     const char *t = S[RA_TERM], *home = u ? u->home : "/home", *shell = u ? u->shell : "/bin/rozsh";
     sigset_t none;
@@ -739,6 +749,11 @@ static void job_child(const struct acct *u, int tty)
         execv(shell, sh);
         fprintf(stderr, "login: %s: %s\n", shell, strerror(errno));
         _exit(127);
+    }
+    if (caller && rq.op == RA_RUN && (rq.flags & RA_F_DIALOG)) {    /* ধাপ ৪২ধ */
+        snprintf(e_for, sizeof(e_for), "ROZ_RAISED_FOR=%u", (unsigned)caller);   /* rozhome.h: clipboard ইত্যাদি ডেস্কটপের ইউজারেরই থাকে */
+        env[6] = e_for;
+        if (std_caller) env[7] = (char *)(uintptr_t)"ROZ_STANDARD=1";            /* rozpkg: স্বাক্ষর ছাড়া প্যাকেজ নয় */
     }
     environ = env;                               /* execvp এই PATH-ই দেখে */
     execvp(job_argv[0], job_argv);
@@ -872,6 +887,202 @@ static int task_allowed(void)                    /* root বা একটা স
 {
     struct acct a;
     return caller == 0 || (get_acct(caller_name, &a) && a.uid == caller && human(&a));
+}
+
+/* ---------- ধাপ ৪২ধ: অনুমতির জানালা ---------- */
+#define ASK_MS  75000                            /* জানালা নিজে ৬০ সেকেন্ডে "No" ধরে; আটকে গেলে এটা */
+#define MUTE_MS 300000
+
+static const char *base_of(const char *p) { const char *b = strrchr(p, '/'); return b && b[1] ? b + 1 : p; }
+
+static long desk_uid(void)                       /* --test: "desk" ফাইল থাকলে ডেস্কটপ আছে ধরা */
+{
+    struct stat st;
+    char f[300];
+    if (!base[0]) return ra_desk_uid();
+    path_of(f, sizeof(f), "/desk");
+    return stat(f, &st) == 0 ? (long)caller : -1;
+}
+
+/* কে চাইছে: runas বা শেল শুধু বাহক, তাই তাদের মা (Files, rozwm, টার্মিনাল) */
+static void asker(char *out, size_t n)
+{
+    static const char *const via[] = { "runas", "sh", "rozsh", NULL };
+    char e[256];
+    int pid = caller_pid, i, k, pp;
+    snprintf(out, n, "?");
+    for (k = 0; k < 5 && pid > 1; k++, pid = pp) {
+        pp = rozos_proc_exe(pid, e, sizeof(e));
+        if (pp < 0 || !e[0]) return;
+        if (k && (!strcmp(base_of(e), "rozauthd") || !strcmp(base_of(e), "init") || !strcmp(base_of(e), "login"))) return;   /* শেলটাই সবার ওপরে */
+        snprintf(out, n, "%s", e);
+        for (i = 0; via[i] && strcmp(base_of(e), via[i]); i++) { }
+        if (!via[i]) return;
+    }
+}
+
+/* argv[0]-এর পুরো পথ, job_child যেটা চালাবে সেটাই (একই PATH; '/' থাকলে চাওয়া-জনের ফোল্ডার থেকে) */
+static int find_cmd(char *out, size_t n)
+{
+    static const char *const dirs[] = { "/bin", "/usr/bin", "/usr/local/bin", "/home/bin", NULL };
+    const char *c = job_argv[0];
+    char rp[PATH_MAX];
+    struct stat st;
+    int i;
+    if (strchr(c, '/')) {
+        if (c[0] != '/' && fchdir(job_fd[3]) < 0) return -1;
+        if (!realpath(c, rp) || stat(rp, &st) < 0 || !S_ISREG(st.st_mode) || strlen(rp) >= n) return -1;
+        strcpy(out, rp);
+        return 0;
+    }
+    for (i = 0; dirs[i]; i++) {
+        snprintf(out, n, "%s/%s", dirs[i], c);
+        if (stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0) return 0;
+    }
+    return -1;
+}
+
+static struct mute_ent *mute_of(const char *exe)
+{
+    int i, k = 0;
+    for (i = 0; i < MUTES; i++) if (mutes[i].used && mutes[i].uid == caller && !strncmp(mutes[i].exe, exe, 127)) return &mutes[i];
+    for (i = 0; i < MUTES; i++) {
+        if (!mutes[i].used) { k = i; break; }
+        if (mutes[i].last < mutes[k].last) k = i;
+    }
+    memset(&mutes[k], 0, sizeof(mutes[k]));
+    mutes[k].used = 1;
+    mutes[k].uid = caller;
+    snprintf(mutes[k].exe, sizeof(mutes[k].exe), "%s", exe);
+    return &mutes[k];
+}
+static void note_answer(const char *exe, int yes)
+{
+    struct mute_ent *m[2];
+    int i;
+    for (i = 0; i < 2; i++) {
+        m[i] = mute_of(i ? "" : exe);
+        if (now_ms() - m[i]->last > MUTE_MS) m[i]->no = 0;
+        m[i]->last = now_ms();
+        m[i]->no = yes ? 0 : m[i]->no + 1;
+        if (m[i]->no >= (i ? 8 : 3)) { m[i]->until = now_ms() + MUTE_MS; m[i]->no = 0; }
+    }
+}
+
+/* কার পাসওয়ার্ডে: নিজে Administrator হলে "" (শুধু Yes/No); নইলে admin পাসওয়ার্ড, না থাকলে প্রথম Administrator। নেই = -1 */
+static int pick_admin(char out[RA_NAME + 1])
+{
+    char *b, l[1024];
+    const char *p;
+    struct acct a;
+    int r = -1;
+    out[0] = 0;
+    if (is_admin(caller_name)) return has_pw(caller_name) == 1 ? 0 : -1;     /* authorize-এর মতো: পাসওয়ার্ড ছাড়া Administrator-এর ক্ষমতা নেই */
+    if (have_admin_pw()) { strcpy(out, RA_ADMIN); return 0; }
+    p = b = load("/etc/passwd");
+    while (b && r < 0 && (p = next_line(p, l, sizeof(l))))
+        if (parse_acct(l, &a) && human(&a) && is_admin(a.name) && has_pw(a.name) == 1) { strcpy(out, a.name); r = 0; }
+    free(b);
+    return r;
+}
+
+/* জানালা দেখিয়ে উত্তর: 0 = Yes। জানালা (root) পাঠায় "Y", "N", "T" (সময় শেষ), "E" (দেখানো গেল না) বা "P<পাসওয়ার্ড>"; পাসওয়ার্ডের জবাব "1" / "0" */
+static int ask_window(const char *what)
+{
+    char adm[RA_NAME + 1], who[256], cmd[PATH_MAX], prog[300], note[700], b[RA_PW + 8];
+    static char *av[RA_MAX / 2 + 16];
+    char *env[] = { (char *)(uintptr_t)"PATH=/bin:/usr/bin", (char *)(uintptr_t)"HOME=/home", (char *)(uintptr_t)"USER=root", NULL };
+    int to[2], from[2], lk, i, n = 0, r = RA_ENO, yes = 0, k = 0;
+    int64_t until;
+    struct mute_ent *m;
+    const char *res = "no";
+    pid_t c;
+    if (!task_allowed()) return RA_EDENIED;
+    if (desk_uid() != (long)caller) return RA_ENODESK;
+    if (pick_admin(adm) < 0) return RA_EDENIED;
+    std_caller = adm[0] != 0;
+    if (find_cmd(cmd, sizeof(cmd)) < 0) return -ENOENT;
+    asker(who, sizeof(who));
+    snprintf(note, sizeof(note), "%s asks: %s", who, what);
+    path_of(prog, sizeof(prog), "/var/lib/rozauth/dialog.lock");
+    lk = open(prog, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lk < 0) return -errno;
+    if (flock(lk, LOCK_EX | LOCK_NB) < 0) { close(lk); return RA_EASKING; }
+    m = mute_of("");
+    if (m->until <= now_ms()) m = mute_of(who);
+    if (m->until > now_ms()) { close(lk); log_line("dialog", note, "refused (too many No)"); return RA_EMUTED; }
+    if (pipe2(to, O_CLOEXEC) < 0) { close(lk); return -EMFILE; }
+    if (pipe2(from, O_CLOEXEC) < 0) { close(to[0]); close(to[1]); close(lk); return -EMFILE; }
+    if (base[0]) path_of(prog, sizeof(prog), "/rozconsent");
+    else strcpy(prog, "/bin/rozconsent");
+    av[n++] = (char *)(uintptr_t)"rozconsent";
+    av[n++] = (char *)(uintptr_t)"--ask";
+    av[n++] = adm[0] ? adm : (char *)(uintptr_t)"-";
+    av[n++] = caller_name;
+    av[n++] = who;
+    av[n++] = cmd;
+    for (i = 0; job_argv[i]; i++) av[n++] = job_argv[i];
+    av[n] = NULL;
+    c = fork();
+    if (c == 0) {
+        setsid();
+        set_sigs(SIG_DFL);
+        if (dup2(to[0], 0) < 0 || dup2(from[1], 1) < 0) _exit(126);
+        i = open("/dev/null", O_RDWR);
+        if (i >= 0) dup2(i, 2);
+        for (i = 3; i < 64; i++) close(i);
+        if (chdir("/") < 0) { }
+        environ = env;
+        execv(prog, av);
+        _exit(127);
+    }
+    close(to[0]);
+    close(from[1]);
+    until = now_ms() + ASK_MS;
+    while (c > 0) {
+        struct pollfd p[2];
+        int64_t left = until - now_ms();
+        char ch;
+        if (left <= 0) { res = "no answer"; break; }
+        p[0].fd = from[0]; p[0].events = POLLIN; p[0].revents = 0;
+        p[1].fd = conn; p[1].events = POLLIN; p[1].revents = 0;
+        if (poll(p, 2, (int)left) <= 0) continue;
+        if (p[1].revents) { res = "the program that asked is gone"; r = -EPIPE; break; }     /* চাওয়া-জন মারা গেছে বা নিয়ম ভেঙেছে */
+        if (!p[0].revents) continue;
+        if (read(from[0], &ch, 1) != 1) { res = "the window closed"; r = -EIO; break; }
+        if (ch != '\n') { if (k < (int)sizeof(b) - 1) b[k++] = ch; continue; }
+        b[k] = 0;
+        k = 0;
+        if (b[0] == 'P' && adm[0]) {
+            i = check_pw(!strcmp(adm, RA_ADMIN) ? "root" : adm, b + 1);
+            ra_wipe(b, sizeof(b));
+            if (i == 0) yes = 1;
+            else log_line("dialog", note, "wrong password");
+            if (write(to[1], i == 0 ? "1" : "0", 1) != 1) { yes = 0; r = -EIO; res = "the window closed"; break; }
+            if (yes) break;
+            until = now_ms() + ASK_MS;
+            continue;
+        }
+        if (b[0] == 'Y' && !adm[0]) yes = 1;
+        else if (b[0] == 'T') res = "no answer";
+        else if (b[0] == 'E') { r = -EIO; res = "the window could not open"; }
+        break;
+    }
+    ra_wipe(b, sizeof(b));
+    /* জানালা পুরো শেষ হওয়া পর্যন্ত: তার আগে কাজ শুরু হলে নতুন উইন্ডো লুকানো পর্দায় খুলত */
+    for (i = 0; c > 0 && i < 40 && waitpid(c, NULL, WNOHANG) == 0; i++) usleep(50000);
+    if (c > 0 && i == 40) { kill(c, SIGKILL); waitpid(c, NULL, 0); }
+    close(from[0]);
+    close(to[1]);
+    if (c < 0) r = -EAGAIN;
+    if (yes || r == RA_ENO) note_answer(who, yes);
+    close(lk);
+    log_line("dialog", note, yes ? "yes" : res);
+    if (!yes) return r;
+    if (strchr(job_argv[0], '/')) {              /* যেটা দেখানো হলো ঠিক সেটাই চলে (মাঝে symlink ঘোরালেও) */
+        if (!(job_argv[0] = strdup(cmd))) return -ENOMEM;
+    }
+    return 0;
 }
 
 static int run_job(const struct acct *u)
@@ -1012,6 +1223,7 @@ static void serve(void)
     if (rq.op == RA_VERIFY) r = do_verify();
     else if (rq.op == RA_LOGIN) r = do_login(&u);
     else if (rq.op == RA_PASSWD) r = auth_passwd();
+    else if (rq.op == RA_RUN && (rq.flags & RA_F_DIALOG) && caller) r = ask_window(what);   /* ধাপ ৪২ধ */
     else r = authorize();
     if (r < 0) {
         log_line(names[rq.op], what, ra_strerror(r));
@@ -1070,6 +1282,8 @@ int main(int argc, char **argv)
     }
     path_of(p, sizeof(p), "/etc/shadow");        /* হাতে বানানো বা পুরোনো কপিও শুধু root-এর */
     if (chown(p, 0, 0) == 0) chmod(p, 0600);
+    mutes = (struct mute_ent *)mmap(NULL, sizeof(*mutes) * MUTES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);   /* ৪২ধ */
+    if (mutes == (struct mute_ent *)MAP_FAILED) return 1;
     tries = (struct try_ent *)mmap(NULL, sizeof(*tries) * TRIES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (tries == (struct try_ent *)MAP_FAILED) return 1;
     s = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1106,6 +1320,7 @@ int main(int argc, char **argv)
         if (c == 0) {
             close(s);
             caller = u.uid;
+            caller_pid = u.pid;
             who_is_caller();
             serve();
             _exit(0);

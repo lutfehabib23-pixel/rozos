@@ -65,6 +65,7 @@ void __rozlibc_dirfd_set(int fd, const char *path);    /* ধাপ ১৯জ (�
 #define SYS_umount2         166
 #define SYS_rozos_mounts    507
 #define SYS_rozos_usblist   508
+#define SYS_rozos_procexe   514     /* ধাপ ৪২ধ */
 #define SYS_rozos_proclist  509     /* ধাপ ১৯চ */
 #define SYS_rozos_diskwrite 510     /* ধাপ ২৪গ */
 #define SYS_rozos_kcmd      511     /* ধাপ ২৭ক-২ */
@@ -225,6 +226,7 @@ long rozos_sysstat(struct rozos_sysstat *st)
 long rozos_usb_list(char *buf, unsigned long len) { return SC3(SYS_rozos_usblist, buf, len, 0); }
 
 /* ধাপ ১৯চ: প্রসেস-তালিকা, sysinfo, statfs/statvfs (Settings-এর System, Processes, Disks) */
+int  rozos_proc_exe(int pid, char *buf, unsigned long len) { return (int)SC3(SYS_rozos_procexe, pid, buf, len); }
 long rozos_proc_list(char *buf, unsigned long len) { return SC3(SYS_rozos_proclist, buf, len, 0); }
 int  sysinfo(struct sysinfo *info) { return (int)SC3(SYS_sysinfo, info, 0, 0); }
 int  statfs(const char *path, struct statfs *buf) { return (int)SC3(SYS_statfs, path, buf, 0); }

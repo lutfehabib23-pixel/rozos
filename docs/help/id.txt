@@ -30,7 +30,7 @@ root) uses chmod, only root changes the owner.
 USB drives with FAT or exFAT have no owners: everybody can write there.
 /boot is for root.
 In /dev the disks, screen, keyboard, mouse, WiFi, Bluetooth, firewall and
-kernel log are for root; sound, webcam, phone and gamepads for everybody.
+kernel log are for root (the firewall's rules can be read); sound, webcam, phone and gamepads for everybody.
 Only root mounts disks, loads modules, sets the clock or the network and
 stops programs of other users. Everybody can restart the computer.
 The setuid bit does nothing in rozOS: no file can make you root.

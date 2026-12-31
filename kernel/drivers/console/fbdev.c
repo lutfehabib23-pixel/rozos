@@ -8,7 +8,14 @@
  *
  * mmap করলেই গ্রাফিক্স মোড (কনসোল আর আঁকে না, যাতে প্রোগ্রামের ছবি নষ্ট না হয়)।
  * মালিক প্রসেস শেষ হলে (crash হলেও) কনসোল নিজে থেকেই ফিরে আসে (fbdev_proc_exit),
- * KD_TEXT দিলেও। কনসোলের অক্ষর-গ্রিড আর serial সবসময় চলে, তাই পরে কিছু হারায় না। */
+ * KD_TEXT দিলেও। কনসোলের অক্ষর-গ্রিড আর serial সবসময় চলে, তাই পরে কিছু হারায় না।
+ *
+ * ধাপ ৪২ধ — অনুমতির জানালার আলাদা পর্দা (FBIO_ROZ_SECURE, শুধু root): যতক্ষণ একটা প্রসেস (মালিক) এটা ধরে রাখে,
+ * বাকি সবার mmap করা পর্দা RAM-এর একটা লুকানো কপিতে (shadow) সরানো থাকে, read/write-ও সেখানে, আর কীবোর্ড/মাউসের
+ * কিছুই তারা পায় না (devfs.c, fbdev_input_blocked)। তাই কোনো প্রোগ্রাম পাসওয়ার্ড দেখতে, জানালার ওপর আঁকতে, ছবি তুলতে
+ * বা নিজে "Yes" চাপতে পারে না; তবে তারা চলতে থাকে, আটকে যায় না। মালিক ছাড়লে বা মরলে (crash, kill) সব নিজে ফেরে।
+ * আসল পর্দা পড়া হয় না (ভিডিও মেমোরি পড়া খুব ধীর): ডেস্কটপকে "পুরোটা আবার আঁকো" বলা হয় (DRAWN সংখ্যা), সে shadow-তে
+ * আঁকে, মালিক read() দিয়ে সেটাই পায় (পেছনের ছবি), আর শেষে shadow থেকে আসল পর্দায় কপি। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -20,13 +27,113 @@
 #include <rozos/errno.h>
 #include <rozos/string.h>
 #include <rozos/ttyctl.h>
+#include <rozos/pmm.h>
+#include <rozos/sched.h>
+#include <rozos/timer.h>
+#include <rozos/keyboard.h>
+#include <rozos/mouse.h>
 #include <arch/x86_64/cpu.h>
 
 static struct vnode *fb_vn;
 static int owner_pid;                 /* গ্রাফিক্স মোডের মালিক (0 = কেউ না) */
 
+/* ধাপ ৪২ধ; বদলায় শুধু BKL ধরে */
+static uint64_t shadow_phys;          /* লুকানো কপি (0 = জায়গা হয়নি, তাই SECURE চলে না); কখনো মুক্ত হয় না */
+static volatile int secure_pid;       /* মালিক (0 = বন্ধ) */
+static int secure_busy;               /* পাতা সরানো চলছে (মাঝে ঘুমাতে পারে) */
+static int text_pending;              /* মাঝে ডেস্কটপ শেষ হয়েছে: ছাড়ার পরে টেক্সট */
+static uint32_t draw_gen = 1, drawn_gen = 1;
+
+static int is_holder(void)
+{
+    struct process *p = proc_current();
+    return secure_pid && p && p->pid == secure_pid;
+}
+
+int fbdev_input_blocked(void)
+{
+    return secure_pid && !is_holder();
+}
+
+static uint64_t fb_pages_size(const struct fb_info_k *fi)
+{
+    return (fi->size + VMM_PAGE_SIZE - 1) & ~(VMM_PAGE_SIZE - 1);
+}
+
+/* মালিক ছাড়া সবার ম্যাপ from থেকে to-তে। fork মাঝপথে থাকলে সন্তান পুরোনো ঠিকানা পেতে পারে (মা-র mm_lock ধরা), তাই যতক্ষণ
+ * কিছু বদলায় ততক্ষণ আবার। mm_lock-এর অপেক্ষায় ঘুমালে প্রসেসটা মুছে যেতে পারে, তাই ধরা না গেলে নতুন করে দেখা */
+static int move_all(uint64_t from, uint64_t to, uint64_t size, int wc)
+{
+    uint64_t until = timer_uptime_ms() + 5000, n;
+    size_t i;
+    do {
+        n = 0;
+        for (i = 0; i < proc_count(); i++) {
+            struct process *p = proc_at(i);
+            if (!p || !p->fb_mapped || !p->space || p->pid == secure_pid) continue;
+            if (!kmutex_trylock(&p->mm_lock)) {
+                if (timer_uptime_ms() > until) return -ETIMEDOUT;
+                sched_relax();
+                n = 1;
+                i--;
+                continue;
+            }
+            n += vmm_move_shared(p->space, from, size, to, wc);
+            kmutex_unlock(&p->mm_lock);
+        }
+    } while (n && timer_uptime_ms() <= until);
+    return n ? -ETIMEDOUT : 0;
+}
+
+static void set_text(void);
+
+static void secure_leave(void)
+{
+    const struct fb_info_k *fi = fb_info();
+    int text = text_pending;
+    secure_busy = 1;
+    if (!text) memcpy((void *)(uintptr_t)fi->virt, pmm_phys_to_virt(shadow_phys), (size_t)fi->size);
+    move_all(shadow_phys, fi->phys, fb_pages_size(fi), 1);
+    draw_gen++;                       /* কপি আর সরানোর মাঝে যা আঁকা হলো তা-ও যেন আসে */
+    keyboard_secure(0);               /* জানালায় চাপা কী বাকিদের কাছে যায় না */
+    mouse_flush(1);
+    text_pending = 0;
+    secure_pid = 0;
+    secure_busy = 0;
+    if (text) set_text();
+    sched_event();
+}
+
+static int secure_enter(void)
+{
+    const struct fb_info_k *fi = fb_info();
+    struct process *p = proc_current();
+    int r;
+    if (!p || p->cred.euid != 0) return -EPERM;
+    if (is_holder()) return 0;
+    if (secure_pid || secure_busy) return -EBUSY;
+    if (!shadow_phys) return -ENOMEM;
+    if (!fb_graphics_mode()) return -EINVAL;          /* টেক্সট মোডে কনসোল নিজে আঁকে */
+    memset(pmm_phys_to_virt(shadow_phys), 0, (size_t)fi->size);
+    text_pending = 0;
+    secure_busy = 1;
+    secure_pid = p->pid;              /* আগে: এখন থেকে নতুন ম্যাপ shadow-তে */
+    keyboard_secure(1);
+    mouse_flush(0);
+    r = move_all(fi->phys, shadow_phys, fb_pages_size(fi), 0);
+    secure_busy = 0;
+    if (r < 0) { secure_leave(); return r; }
+    draw_gen++;
+    sched_event();
+    return 0;
+}
+
 static void set_text(void)
 {
+    if (secure_pid) {                 /* জানালা খোলা থাকতে ডেস্কটপ শেষ: পর্দা এখনো জানালার */
+        if (!is_holder()) { text_pending = 1; owner_pid = 0; }
+        return;
+    }
     if (fb_graphics_mode()) {
         fb_set_graphics(0);
         tty_refresh();
@@ -38,6 +145,8 @@ static void set_text(void)
 static void set_graphics(void)
 {
     struct process *p = proc_current();
+    if (is_holder()) return;          /* ধাপ ৪২ধ: মালিকানা ডেস্কটপেরই থাকে */
+    text_pending = 0;
     fb_set_graphics(1);
     owner_pid = p ? p->pid : 0;
     ttyctl_graphics(console_ttyctl(), 1);        /* ধাপ ৩৮প: গ্রাফিক্স প্রোগ্রাম কী সরাসরি পড়ে (raw) */
@@ -50,7 +159,7 @@ static int64_t fb0_read(void *ctx, uint64_t off, void *buf, size_t len)
     if (!fi) return -ENODEV;
     if (off >= fi->size) return 0;
     if (len > fi->size - off) len = (size_t)(fi->size - off);
-    memcpy(buf, (const void *)(uintptr_t)(fi->virt + off), len);
+    memcpy(buf, secure_pid ? (const char *)pmm_phys_to_virt(shadow_phys) + off : (const char *)(uintptr_t)(fi->virt + off), len);   /* ৪২ধ */
     return (int64_t)len;
 }
 
@@ -61,7 +170,7 @@ static int64_t fb0_write(void *ctx, uint64_t off, const void *buf, size_t len)
     if (!fi) return -ENODEV;
     if (off >= fi->size) return -ENOSPC;
     if (len > fi->size - off) len = (size_t)(fi->size - off);
-    memcpy((void *)(uintptr_t)(fi->virt + off), buf, len);
+    memcpy(fbdev_input_blocked() ? (char *)pmm_phys_to_virt(shadow_phys) + off : (char *)(uintptr_t)(fi->virt + off), buf, len);   /* ৪২ধ */
     return (int64_t)len;
 }
 
@@ -75,6 +184,9 @@ void fbdev_init(void)
     if (vfs_lookup("/dev/fb0", &vn) == 0) {
         fb_vn = vn;                    /* devfs-এর vnode কখনো মুক্ত হয় না */
     }
+    /* ধাপ ৪২ধ: এখনই, পরে RAM টুকরো হয়ে গেলে একটানা জায়গা মেলে না (1080p-তে ৮ MiB) */
+    if (!(fb_info()->phys & (VMM_PAGE_SIZE - 1)))
+        shadow_phys = pmm_alloc_contiguous(fb_pages_size(fb_info()) / VMM_PAGE_SIZE, 0);
 }
 
 int fbdev_is_vnode(struct vnode *vn)
@@ -85,12 +197,17 @@ int fbdev_is_vnode(struct vnode *vn)
 int fbdev_map(struct vmm_space *sp, uint64_t va, uint64_t off, uint64_t len, uint32_t flags)
 {
     const struct fb_info_k *fi = fb_info();
-    uint64_t i, size;
+    struct process *p = proc_current();
+    uint64_t i, size, base;
+    int hidden;
     if (!fi) return -ENODEV;
-    size = (fi->size + VMM_PAGE_SIZE - 1) & ~(VMM_PAGE_SIZE - 1);
+    size = fb_pages_size(fi);
     if (off >= size || len > size - off) return -ENXIO;
+    if (p) p->fb_mapped = 1;           /* ধাপ ৪২ধ: আগে এটা, তারপর কোথায় ম্যাপ তা দেখা (mm_lock ধরা, তাই move_all অপেক্ষা করে) */
+    hidden = fbdev_input_blocked();
+    base = hidden ? shadow_phys : fi->phys;
     for (i = 0; i < len; i += VMM_PAGE_SIZE) {
-        if (!vmm_map_page(sp, va + i, fi->phys + off + i, flags | VMM_SHARED | VMM_WC)) {
+        if (!vmm_map_page(sp, va + i, base + off + i, flags | VMM_SHARED | (hidden ? 0 : VMM_WC))) {
             uint64_t j;
             for (j = 0; j < i; j += VMM_PAGE_SIZE) vmm_unmap_page(sp, va + j);
             return -ENOMEM;
@@ -126,6 +243,17 @@ int fbdev_ioctl(struct vnode *vn, uint64_t req, uint64_t arg, int (*copy_out)(vo
         else return -EINVAL;
         return 0;
     }
+    if (req == FBIO_ROZ_SECURE) {      /* ধাপ ৪২ধ */
+        if (arg == 1) return secure_enter();
+        if (arg || !is_holder()) return -EINVAL;
+        secure_leave();
+        return 0;
+    }
+    if (req == FBIO_ROZ_DRAWN) {
+        if (arg && (uint32_t)arg <= draw_gen && !is_holder()) drawn_gen = (uint32_t)arg;
+        return (int)draw_gen;
+    }
+    if (req == FBIO_ROZ_PENDING) return drawn_gen != draw_gen;
     if (req == KDGETMODE) {
         int m = fb_graphics_mode() ? KD_GRAPHICS : KD_TEXT;
         return copy_out((void *)(uintptr_t)arg, &m, sizeof(m));
@@ -135,10 +263,12 @@ int fbdev_ioctl(struct vnode *vn, uint64_t req, uint64_t arg, int (*copy_out)(vo
 
 void fbdev_proc_exit(int pid)
 {
+    if (secure_pid && pid == secure_pid) secure_leave();      /* ধাপ ৪২ধ: জানালা ক্র্যাশ করলেও পর্দা আর কীবোর্ড ফেরে */
     if (owner_pid && pid == owner_pid) set_text();
 }
 
 void fbdev_force_text(void)
 {
+    secure_pid = 0;
     set_text();
 }

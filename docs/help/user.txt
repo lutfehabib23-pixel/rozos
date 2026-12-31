@@ -32,6 +32,7 @@ password too, because somebody must be able to change the system.
   `login NAME`                 a shell as that user; exit goes back
   `runas COMMAND`              one command as root
   `runas -a NAME COMMAND`      with the password of that Administrator
+  `runas -g COMMAND`           asks in the permission window ([[rozconsent]])
 An Administrator types their own password, a Standard user the admin
 password. A wrong password costs a second, later up to 30.
 Environment variables do not go along, only the folder and TERM.
@@ -43,7 +44,8 @@ Environment variables do not go along, only the folder and TERM.
   - change the time and the time zone ([[time]])
   - open the CD/DVD drive ([[eject]])
 Removing packages, another package source, the firewall, disks and
-partitions, stopping services: only with the admin password (`runas`).
+partitions, stopping services: only with the admin password (`runas`, or
+the permission window on the desktop, [[rozconsent]]).
 The list is fixed inside rozauthd: a program can ask only for these jobs.
 
 == How it works ==

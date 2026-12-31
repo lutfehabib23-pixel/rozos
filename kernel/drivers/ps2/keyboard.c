@@ -428,6 +428,25 @@ int keyboard_try_getraw(int *ev)
     return 1;
 }
 
+/* ধাপ ৪২ধ: অনুমতির জানালা শুরু (on) / শেষ। দুই সারি খালি; শেষে, শুরুতে চাপা ছিল আর মাঝে ছাড়া হয়েছে এমন কী-র
+ * "ছাড়া" ঘটনা দেওয়া হয়, নইলে গেম বা ডেস্কটপ ভাবত কী-টা এখনো চাপা */
+void keyboard_secure(int on)
+{
+    static uint32_t was_down[0x140 / 32];
+    uint64_t f = spin_lock_irqsave(&kbd_lock);
+    int i;
+    buf_tail = buf_head;
+    raw_tail = raw_head;
+    if (on) {
+        for (i = 0; i < 0x140 / 32; i++) was_down[i] = raw_down[i];
+    } else {
+        raw_last_active = timer_uptime_ms();
+        for (i = 1; i < 0x140; i++)
+            if ((was_down[i / 32] & ~raw_down[i / 32]) & (1u << (i % 32))) push_raw(i, 1);
+    }
+    spin_unlock_irqrestore(&kbd_lock, f);
+}
+
 int keyboard_has_raw(void)
 {
     raw_seen_reader = 1;

@@ -43,6 +43,7 @@
 #include <sys/ptrace.h>
 #include <sys/user.h>
 #include <sys/mman.h>
+#include <sys/fb.h>           /* ধাপ ৪২ধ */
 #include <sys/utsname.h>
 #include <time.h>
 #include <signal.h>
@@ -4963,7 +4964,7 @@ static void perm_programs(void)
 static void perm_system(void)
 {
     static const char *const shut[] = { "/dev/fb0", "/dev/kbd", "/dev/keyev", "/dev/mouse", "/dev/console", "/dev/serial0",
-                                        "/dev/kmsg", "/dev/firewall", "/dev/wlan0", NULL };
+                                        "/dev/kmsg", "/dev/firewall-ask", "/dev/wlan0", NULL };
     char msg[160], kb[512];
     struct timespec now;
     struct stat s;
@@ -4975,6 +4976,7 @@ static void perm_system(void)
         n = 20;
         STEP(open_as("/dev/null", O_RDWR) == 0 && open_as("/dev/urandom", O_RDONLY) == 0 && open_as("/dev/zero", O_RDONLY) == 0);
         STEP(stat("/dev/dsp", &s) < 0 || (s.st_mode & 0777) == 0666);
+        STEP(open_as("/dev/firewall", O_RDONLY) == 0 && fails(open_as("/dev/firewall", O_WRONLY), EACCES));      /* ৪২ধ: নিয়ম দেখা যায়, বদলানো নয় */
         _exit(0);
     }
     ok = result(c, msg, sizeof(msg), "permissions: screen, keyboard, disks and logs in /dev are root's; null, random, sound are not");
@@ -7302,6 +7304,176 @@ static void test_phase42r(void)
     waitpid(c, NULL, 0);
 }
 
+/* ---------- ধাপ ৪২ধ: অনুমতির জানালা ----------
+ * নকল জানালা: rozauthd --test A42/rozconsent চালায় (= এই systest); A42/desk-এর প্রথম অক্ষর বলে কী উত্তর দিতে হবে */
+static int fake_consent(int argc, char **argv)
+{
+    char how = 0, ok = 0;
+    int fd = open(A42 "/desk", O_RDONLY), i;
+    if (fd < 0 || read(fd, &how, 1) != 1) return 1;
+    close(fd);
+    if ((fd = open(A42 "/asked", O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
+        for (i = 1; i < argc; i++) dprintf(fd, "[%s]", argv[i]);
+        close(fd);
+    }
+    if (how == 'y') printf("Y\n");
+    else if (how == 'n') printf("N\n");
+    else if (how == 'w') { sleep(2); printf("N\n"); }
+    else if (how == 'p') {                       /* আগে ভুল, তারপর ঠিক */
+        printf("Pwrong\n");
+        fflush(stdout);
+        if (read(0, &ok, 1) != 1 || ok != '0') return 2;
+        printf("Pboss pw\n");
+        fflush(stdout);
+        if (read(0, &ok, 1) != 1 || ok != '1') return 3;
+    }
+    fflush(stdout);
+    return 0;                                    /* 'x': কিছু না বলে বন্ধ */
+}
+
+static int ask42(char how, char *const argv[], char *out, size_t size)
+{
+    const char *s[RA_NSTR] = { 0 };
+    int o[2], io[3], r, st = -1, fd = open(A42 "/desk", O_WRONLY | O_TRUNC);
+    size_t n = 0;
+    ssize_t k;
+    if (fd < 0 || write(fd, &how, 1) != 1 || pipe(o) < 0) return -EIO;
+    close(fd);
+    io[0] = open("/dev/null", O_RDWR); io[1] = io[2] = o[1];
+    r = ra_run_fl(A42S, RA_RUN, RA_F_DIALOG, s, argv, io, &st);
+    close(o[1]); close(io[0]);
+    while (n + 1 < size && (k = read(o[0], out + n, size - 1 - n)) > 0) n += (size_t)k;
+    out[n] = 0;
+    close(o[0]);
+    return r < 0 ? r : st;
+}
+
+static void test_phase42s_screen(void)           /* কার্নেল: জানালার পর্দা বাকিদের থেকে আলাদা */
+{
+    struct rozos_fb_info fi;
+    volatile uint32_t *m, *h;
+    uint32_t old[2];
+    char msg[160], ch;
+    int fd = open("/dev/fb0", O_RDWR), mode = KD_TEXT, a[2], b[2], ok, n = 0;
+    pid_t c;
+    if (fd < 0 || ioctl(fd, FBIO_ROZ_GETINFO, &fi) < 0) { printf("  skip  permission window: no framebuffer\n"); if (fd >= 0) close(fd); return; }
+    ioctl(fd, KDGETMODE, &mode);
+    if (mode == KD_TEXT) check(ioctl(fd, FBIO_ROZ_SECURE, 1) < 0 && errno == EINVAL, "permission window: not on the text screen");
+    if (mode == KD_TEXT) ioctl(fd, KDSETMODE, KD_GRAPHICS);
+    m = (volatile uint32_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED || pipe(a) < 0 || pipe(b) < 0) { check(0, "permission window: framebuffer map"); close(fd); return; }
+    old[0] = m[0]; old[1] = m[1];
+    if ((c = fork()) == 0) {
+        be_user(1000, 1000, 0, NULL);
+        STEP(ioctl(fd, FBIO_ROZ_SECURE, 1) < 0 && errno == EPERM);
+        STEP(rozos_proc_exe(getppid(), msg, sizeof(msg)) < 0);
+        _exit(0);
+    }
+    ok = child_ok(c) && rozos_proc_exe(getpid(), msg, sizeof(msg)) == getppid() && strstr(msg, "systest");
+    check(ok, "permission window: only root can take the screen and ask the kernel which program a process is");
+    m[0] = 0x112233; m[1] = 0x112233;
+    if ((c = fork()) == 0) {                     /* জানালা: ধরে, দেখে, না ছেড়েই মরে */
+        STEP(ioctl(fd, FBIO_ROZ_SECURE, 1) == 0);
+        h = (volatile uint32_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        STEP(h != MAP_FAILED);
+        h[0] = 0x778899;
+        STEP(write(a[1], "r", 1) == 1 && read(b[0], &ch, 1) == 1);
+        STEP(h[0] == 0x778899);                  /* বাকিরা এঁকেছে, আসল পর্দা একই */
+        STEP(pread(fd, msg, 4, 0) == 4 && *(uint32_t *)(void *)msg == 0x445566);     /* তাদের আঁকা লুকানো কপিতে */
+        kill(getpid(), SIGKILL);
+        _exit(99);
+    }
+    close(a[1]);
+    ok = read(a[0], &ch, 1) == 1;
+    if (ok) {
+        ok = m[0] != 0x778899;                   /* জানালার ছবি দেখা যায় না */
+        m[0] = 0x445566;
+        ok = ok && m[0] == 0x445566 && ioctl(fd, FBIO_ROZ_SECURE, 1) < 0 && errno == EBUSY && ioctl(fd, FBIO_ROZ_SECURE, 0) < 0;
+    }
+    if (write(b[1], "g", 1) != 1) ok = 0;
+    if (waitpid(c, &n, 0) != c || !WIFSIGNALED(n)) ok = 0;
+    if (!WIFSIGNALED(n)) printf("  (the window child stopped at step %d)\n", WEXITSTATUS(n));
+    check(ok, "permission window: other programs neither see nor change it, they draw into a hidden copy");
+    m[1] = 0xABCDEF;
+    ok = pread(fd, msg, 8, 0) == 8 && ((uint32_t *)(void *)msg)[1] == 0xABCDEF && ioctl(fd, FBIO_ROZ_SECURE, 1) == 0 && ioctl(fd, FBIO_ROZ_SECURE, 0) == 0;
+    check(ok, "permission window: when it is killed the screen comes back by itself, and it can open again");
+    m[0] = old[0]; m[1] = old[1];
+    munmap((void *)(uintptr_t)m, 4096);
+    if (mode == KD_TEXT) ioctl(fd, KDSETMODE, KD_TEXT);
+    close(a[0]); close(b[0]); close(b[1]); close(fd);
+}
+
+static void test_phase42s(void)
+{
+    char msg[160], out[1024];
+    char *rmv[] = { "/bin/rm", "-r", A42, NULL }, *id[] = { "id", "-u", NULL }, *envp[] = { "env", NULL }, *none[] = { "no-such-program", NULL };
+    struct stat st, s2;
+    int ok, fd, n = 0;
+    pid_t d, c, k;
+
+    test_phase42s_screen();
+    mkdir(A42, 0755);
+    chmod(A42, 0755);
+    d = a42_start();
+    ok = symlink("/bin/systest", A42 "/rozconsent") == 0 && a42(RA_ADD, 0, NULL, NULL, "bimal", "", "boss pw") == 0 &&
+         a42(RA_ADD, RA_F_ADMIN, NULL, NULL, "asha", "pw", NULL) == 0 && stat(A42 "/home/bimal", &st) == 0 && stat(A42 "/home/asha", &s2) == 0;
+    if (ok && (c = fork()) == 0) {               /* ডেস্কটপ নেই */
+        const char *s[RA_NSTR] = { 0 };
+        int io[3] = { 0, 1, 2 }, w;
+        be_user(st.st_uid, st.st_gid, 0, NULL);
+        _exit(ra_run_fl(A42S, RA_RUN, RA_F_DIALOG, s, id, io, &w) == RA_ENODESK ? 0 : 1);
+    }
+    check(ok && child_ok(c), "asking: without a desktop of one's own there is no window and no power");
+    fd = open(A42 "/desk", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) close(fd);
+    chmod(A42 "/desk", 0666);
+    if ((c = fork()) == 0) {                     /* bimal (Standard) */
+        be_user(st.st_uid, st.st_gid, 0, NULL);
+        STEP(ask42('p', id, out, sizeof(out)) == 0 && !strcmp(out, "0\n"));
+        STEP(file_has(A42 "/asked", "[--ask][admin][bimal][/bin/systest][/bin/id][id][-u]", "[bimal]"));
+        STEP(ask42('p', envp, out, sizeof(out)) == 0 && strstr(out, "ROZ_STANDARD=1") && strstr(out, "ROZ_RAISED_FOR=") && !strstr(out, "LD_"));
+        STEP(ask42('p', none, out, sizeof(out)) == -ENOENT);
+        STEP(ask42('y', id, out, sizeof(out)) == RA_ENO && !out[0]);     /* শুধু Yes যথেষ্ট নয় */
+        STEP(ask42('x', id, out, sizeof(out)) == -EIO && !out[0]);       /* জানালা ক্র্যাশ */
+        STEP(ask42('n', id, out, sizeof(out)) == RA_ENO && ask42('n', id, out, sizeof(out)) == RA_ENO);
+        STEP(ask42('p', id, out, sizeof(out)) == RA_EMUTED && !out[0]);  /* তিনবার No-র পরে জানালাই আসে না */
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "asking: a Standard user needs the admin password; No, a crash or Yes alone gives nothing; three No = quiet");
+    check(ok, msg);
+    n = 0;
+    if ((c = fork()) == 0) {                     /* asha (Administrator) */
+        be_user(s2.st_uid, s2.st_gid, 0, NULL);
+        STEP(ask42('y', id, out, sizeof(out)) == 0 && !strcmp(out, "0\n"));
+        STEP(file_has(A42 "/asked", "[--ask][-][asha][/bin/systest]", "[id]"));
+        STEP(ask42('y', envp, out, sizeof(out)) == 0 && !strstr(out, "ROZ_STANDARD"));
+        STEP(ask42('n', id, out, sizeof(out)) == RA_ENO && !out[0]);
+        if ((k = fork()) == 0) _exit(ask42('w', id, out, sizeof(out)) == RA_ENO ? 0 : 1);
+        usleep(1000000);
+        STEP(ask42('w', id, out, sizeof(out)) == RA_EASKING);            /* একসাথে একটাই জানালা */
+        STEP(child_ok(k));
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "asking: an Administrator answers Yes or No, one window at a time");
+    check(ok, msg);
+    check(file_has(A42 "/var/log/auth.log", "dialog", "wrong password") && file_has(A42 "/var/log/auth.log", "refused (too many No)", "/bin/systest asks: id"),
+          "asking: every question and answer is in auth.log");
+    kill(d, SIGTERM);
+    waitpid(d, NULL, 0);
+    if ((c = fork()) == 0) {                     /* জানালার প্রোগ্রাম নিজে কোনো ইউজার চালাতে পারে না */
+        char *w[] = { "rozconsent", "--test", NULL };
+        be_user(1000, 1000, 0, NULL);
+        fd = open("/dev/null", O_RDWR);
+        dup2(fd, 1); dup2(fd, 2);
+        execv("/bin/rozconsent", w);
+        _exit(0);
+    }
+    check(waitpid(c, &n, 0) == c && WIFEXITED(n) && WEXITSTATUS(n) && WEXITSTATUS(n) != 127 &&
+          file_has("/usr/share/autostart/fwaskd.app", "service: fwask --users", "name:"), "asking: the window belongs to root, firewall questions run as a service");
+    if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(1); }
+    waitpid(c, NULL, 0);
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -7387,6 +7559,7 @@ static void test_phase42p(void)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[0], "rozconsent")) return fake_consent(argc, argv);     /* ধাপ ৪২ধ: test_phase42s */
     if (argc > 1 && !strcmp(argv[1], "--smash-probe")) {   /* ধাপ ৩৯ট: test_phase39k_ssp — ইচ্ছাকৃত overflow */
         extern uintptr_t __stack_chk_guard;
         if (argc > 2) { printf("%lx\n", (unsigned long)__stack_chk_guard); return 0; }
@@ -7719,6 +7892,7 @@ static void test_phase38s(void)
     test_phase42p();
     test_phase42q();                             /* ধাপ ৪২থ: WebP */
     test_phase42r();
+    test_phase42s();                             /* ধাপ ৪২ধ: অনুমতির জানালা */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

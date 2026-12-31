@@ -65,6 +65,9 @@ apps: "Firewall questions" এটা বন্ধ করে)।
   `firewall ask in on|off`  /  `firewall ask out on|off`
 "PC আবার চালু না হওয়া পর্যন্ত" নিয়ম `firewall app`-এ (until restart) চিহ্ন পায় আর রাখা হয় না।
 ডেস্কটপ ছাড়া (text mode, বা fwask বন্ধ) কাউকে জিজ্ঞেস করা হয় না আর বাড়তি কিছু আটকানো হয় না।
+কেউ সাইন-ইন করা থাকলে (ধাপ 42s) `fwask --users` নামের সার্ভিস প্রশ্নটা অনুমতির জানালায় দেখায় ([[rozconsent]]):
+কোনো প্রোগ্রামকে অনুমতি দিতে Standard user-এর admin পাসওয়ার্ড লাগে। নিয়মগুলো সবাই দেখতে পারে, Settings-এ বদলাতে
+গেলে একই জানালা আসে।
 
 == কিছু আটকানো হলে (When something is blocked) ==
 dmesg সেকেন্ডে সর্বোচ্চ এক লাইন দেখায়, যেমন
@@ -83,4 +86,4 @@ connect আর প্রতিটা UDP/ping পাঠানোর আগে ro
 প্রশ্নগুলোর তালিকা দেয় ("ID out|in PATH PROTO ADDR PORT") আর "answer ID
 allow|deny" নেয়; userland/gfx/fwask.c এটা পড়ে।
 [[network]], [[sockets]], [[kmon]]-ও দেখুন।
-#en-sha 4c582f357a291fa96adcbb19e1a926fc757a707c7729a18c22f41408a5d3b14d
+#en-sha 83813036856e828039c713da6c8ede6a37059ddcf8e501b72bb1a41247d38e60

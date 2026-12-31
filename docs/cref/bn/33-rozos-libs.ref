@@ -226,8 +226,12 @@ mount করা partition-গুলো unmount হয়ে আবার mount �
 running, ready, sleeping, blocked, zombie ...; cpu_ms ব্যবহৃত CPU সময়; mem_kib
 প্রোগ্রামে বসানো মেমোরি। লাইনগুলো sscanf দিয়ে পড়ুন। একটা প্রসেস শেষ করতে
 kill(pid, SIGTERM) ব্যবহার করুন। (ধাপ 19f)
+rozos_proc_exe (ধাপ 42s, শুধু root) pid যে ফাইল চালাচ্ছে তার পুরো পথ লেখে, execve-এর সময়
+কার্নেল যা লিখে রেখেছে - প্রোগ্রাম নিজের সম্পর্কে যা বলে তা নয়; অনুমতির জানালা এটা ব্যবহার
+করে ([[rozconsent]])।
 @returns
-কয় বাইট লেখা হলো (লেখা '\0' দিয়ে শেষ), বা -1।
+কয় বাইট লেখা হলো (লেখা '\0' দিয়ে শেষ), বা -1। proc_exe: মা-র pid, বা -1 (errno EPERM,
+ESRCH, ERANGE)।
 
 @entry rozos_diskctl
 @summary installer-এর জন্য ডিস্ক (0.31): সব ডিস্ক আর partition-এর তালিকা, partition table আবার পড়া, ext2 বানানো।

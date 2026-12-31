@@ -88,6 +88,14 @@ static inline int roz_conf_get(const char *key, char *out, size_t size)
     return found;
 }
 
+/* ধাপ ৪২ধ: ইউজারের ডেস্কটপে "Run as administrator"-এ চলা প্রোগ্রাম: ভাগ করা ফাইলটা ওই ইউজারেরই থাকে, নইলে পরে সে আর কপি করতে পারত না */
+static inline int roz_for_user(int fd)
+{
+    const char *u = getenv("ROZ_RAISED_FOR");
+    long id = u ? atol(u) : 0;
+    return geteuid() == 0 && id > 0 ? fchown(fd, (uid_t)id, (gid_t)-1) : 0;
+}
+
 static inline FILE *roz_private(const char *path)
 {
     struct stat st;
@@ -98,7 +106,7 @@ static inline FILE *roz_private(const char *path)
     fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return NULL;
     if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || ((st.st_mode & 077) && fchmod(fd, 0600) < 0) ||
-        ftruncate(fd, 0) < 0 || !(f = fdopen(fd, "wb"))) { close(fd); return NULL; }
+        roz_for_user(fd) < 0 || ftruncate(fd, 0) < 0 || !(f = fdopen(fd, "wb"))) { close(fd); return NULL; }
     return f;
 }
 

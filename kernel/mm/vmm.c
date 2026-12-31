@@ -1050,6 +1050,39 @@ void vmm_cow_init(int enable)
     cow_on = 1;
 }
 
+static void flush_space(struct vmm_space *sp);
+
+uint64_t vmm_move_shared(struct vmm_space *sp, uint64_t from, uint64_t size, uint64_t to, int wc)
+{
+    uint64_t *pml4 = table_virt(sp->pml4_phys), n = 0;
+    unsigned a, b, c, d;
+    for (a = 0; a < 256; a++) {
+        uint64_t *pdpt;
+        if (!(pml4[a] & PTE_PRESENT)) continue;
+        pdpt = table_virt(pml4[a] & PTE_ADDR_MASK);
+        for (b = 0; b < PT_ENTRIES; b++) {
+            uint64_t *pd;
+            if (!(pdpt[b] & PTE_PRESENT) || (pdpt[b] & PTE_HUGE)) continue;
+            pd = table_virt(pdpt[b] & PTE_ADDR_MASK);
+            for (c = 0; c < PT_ENTRIES; c++) {
+                uint64_t *pt;
+                if (!(pd[c] & PTE_PRESENT) || (pd[c] & PTE_HUGE)) continue;
+                pt = table_virt(pd[c] & PTE_ADDR_MASK);
+                for (d = 0; d < PT_ENTRIES; d++) {
+                    uint64_t e = pt[d], ph = e & PTE_ADDR_MASK;
+                    if (!(e & PTE_PRESENT) || !(e & PTE_SHARED) || ph < from || ph - from >= size) continue;
+                    e &= ~(PTE_ADDR_MASK | PTE_PCD | PTE_PWT | PTE_PAT_4K);
+                    if (wc) e |= PTE_PWT | PTE_PAT_4K;
+                    pt[d] = e | (to + (ph - from));
+                    n++;
+                }
+            }
+        }
+    }
+    if (n) flush_space(sp);
+    return n;
+}
+
 int vmm_cow_enabled(void) { return cow_on; }
 
 void vmm_cow_stats(uint64_t out[5])

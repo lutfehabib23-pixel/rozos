@@ -26,6 +26,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[faceswap]]        Face Swap: a face onto pictures or sprite frames (37f)
   [[sbase]]           grep, sed, sort, head, tail, find, xargs ... (sbase)
   [[user]]            accounts and passwords: user, login, runas (42o)
+  [[rozconsent]]      the permission window, Run as administrator (42s)
   [[modules]]         kernel modules: insmod, lsmod, rmmod, write your own
   [[mount]]           disks: mount, umount, NVMe, /mnt
   [[journal]]         protect an ext2 disk from power cuts

@@ -454,6 +454,11 @@ static void poll_child(void)
 int main(int argc, char **argv)
 {
     ui_ctx ui, *u = &ui;
+    if (geteuid() != 0 && !(argc > 2 && !strcmp(argv[1], "--update"))) {     /* ধাপ ৪২ধ: ডিস্ক বদলানো Administrator-এর — অনুমতির জানালা */
+        execl("/bin/runas", "runas", "-g", "/bin/rozinstall-gui", (char *)NULL);
+        perror("runas");
+        return 1;
+    }
     if (gfx_init_window("Install rozOS", WIN_W, WIN_H) < 0) {
         fprintf(stderr, "rozinstall-gui: needs the desktop - in a terminal use: rozinstall\n");
         return 1;

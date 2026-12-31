@@ -800,6 +800,7 @@ int64_t proc_fork(struct interrupt_frame *frame)
     }
     child->pgid = parent->pgid;              /* ধাপ ১৪ */
     memcpy(child->exe, parent->exe, sizeof(child->exe));   /* ধাপ ৪০প: একই প্রোগ্রাম */
+    child->fb_mapped = parent->fb_mapped;    /* ধাপ ৪২ধ */
     child->nice = parent->nice;              /* ধাপ ৩৭প: অগ্রাধিকার সন্তানও পায় */
     child->nice_auto = parent->nice_auto;
     child->sid = parent->sid;

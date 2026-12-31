@@ -11,6 +11,14 @@ shell's text is kept). When the program ends - or crashes - the console
 comes back by itself. By hand: `ioctl(fd, KDSETMODE, KD_TEXT)` or
 KD_GRAPHICS. read/write/lseek on /dev/fb0 work on the raw bytes too.
 
+Phase 42s, for the permission window ([[rozconsent]]), root only:
+ioctl FBIO_ROZ_SECURE 1 gives the caller the real screen, the keyboard and
+the mouse alone. The maps of all others move to a hidden copy in memory (as
+big as the screen) until SECURE 0 or until the caller ends. read() gives
+the caller the hidden copy. FBIO_ROZ_DRAWN: the desktop asks for the redraw
+number, draws everything when it changed and reports it. FBIO_ROZ_PENDING:
+1 = the desktop has not drawn everything yet.
+
 The easy way is [[rozgfx]] (double buffer, shapes, fonts, events).
 A kernel panic always switches back to text. Serial output is not
 affected - with `make run-serial` you see the text, not the picture:

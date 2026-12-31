@@ -101,7 +101,7 @@ Bluetooth, rozDroplet ...)। প্রতিটার একটা সুইচ
        চলে যায়; বন্ধ করলে এখনই থামে
 ঘড়ি আর তারিখ সবসময় থাকে। ~/.config/autostart-disabled-এ রাখা হয় (প্রতি লাইনে একটা
 .app নাম)। WiFi, Bluetooth আর rozOS updates সব ইউজারের জন্য একবারই চলে (তালিকায় "for all users",
-ধাপ 42r): এদের সুইচ /etc/autostart-disabled-এ থাকে, শুধু administrator বদলাতে পারে। `settings startup` এই পাতা খোলে।
+ধাপ 42r): এদের সুইচ /etc/autostart-disabled-এ থাকে, শুধু administrator বদলাতে পারে (অনুমতির জানালা জিজ্ঞেস করে, [[rozconsent]])। `settings startup` এই পাতা খোলে।
 == কীবোর্ড (Keyboard, ধাপ 36l) ==
 Tab বাঁয়ের পাতার তালিকায় পৌঁছায় (একটা ফ্রেম দেখায়)। সেখানে: Up / Down (Home / End)
 পাতা বদলায়, Right বা Enter পাতার ভেতরে লাফায়, Tab / Shift+Tab আগের মতোই পরের / আগের
@@ -126,4 +126,4 @@ Files-এ একটা বদলান: ডান-ক্লিক > Open with...
 তার নিজের ~/.config/rozos.conf-এ লেখা হয়, শুধু তার ডেস্কটপ বদলায়। ওই ফাইল মুছলে সিস্টেমের
 চেহারা ফিরে আসে। ঘড়ির সময়-অঞ্চল আর চালুর ছবি /etc/rozos.conf-এই থাকে, সবার জন্য এক।
 ~ মানে ইউজারের নিজের ফোল্ডার; এই কম্পিউটারে root-এর জন্য সেটা /home।
-#en-sha fbea1e97fa7969cf19ae2bd5628cb5204f3680e6633cd5089608721ecabf68ce
+#en-sha 938df4753fe26e9bbfff8eae36903274fcfbdcc311a14e5bdde5de2bb3a4df93

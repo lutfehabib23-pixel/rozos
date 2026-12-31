@@ -50,6 +50,9 @@ Also: the Files icon on the desktop, or Start > System.
   Files with no known type ask you the first time.
   Your choices are in ~/.rozopen ("ext program" lines); rozOS defaults
   are in /etc/rozopen.conf. See them in Settings > Default apps.
+- Run as administrator (phase 42s): right-click a program. It runs with full
+  power after the permission window says Yes ([[rozconsent]]). Not shown
+  while the desktop itself runs as root.
 - Details view: drag the line between two column names to make a column
   wider or narrower; double-click it to fit. Widths are remembered.
 - Home: select several Recent files or Favorites (Ctrl/Shift click, or

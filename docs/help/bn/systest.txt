@@ -69,6 +69,8 @@
   42q) WebP ছবি: lossy, স্বচ্ছসহ lossless, চলমান, ভাঙা ফাইল ([[imgview]])।
   42r) Standard user যা যা চাইতে পারে তার বাঁধা তালিকা, আর init-এর চালানো root সার্ভিস
       ([[init]], [[user]])।
+  42s) অনুমতির জানালা: কার্নেলে তার আলাদা পর্দা, Yes, No, admin পাসওয়ার্ড, ক্র্যাশ, বারবার No
+      ([[rozconsent]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha 4d3599b148583c51e1fd7982247c07818ace907a6f2a600be09f746416e1f256
+#en-sha 4226cbf75cc1a434c2d504cbf6cf18b52fd3f4105c79f79d27abcd5ed340745c

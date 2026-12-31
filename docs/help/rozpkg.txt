@@ -27,7 +27,9 @@ Then use it: `tcc prog.c -lcjson` (see [[cjson]]).
 A Standard user ([[user]]) can use update, install, reinstall and upgrade
 without a password (phase 42r): the service rozauthd does it, and only
 from a package list signed by rozOS. remove, repo SOURCE and fix-modes are
-for administrators (`runas rozpkg remove NAME`).
+for administrators (`runas rozpkg remove NAME`). On the desktop rozpkg opens
+the permission window for them by itself ([[rozconsent]]). A package that
+is not signed stays closed for a Standard user, also with the password.
 
 Installing is safe to interrupt (since 0.41.6): the new files are written
 next to the old ones (NAME.rozpkg-new) and replace the old version only

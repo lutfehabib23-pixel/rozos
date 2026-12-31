@@ -2,6 +2,8 @@
  *
  *   fwask            ডেস্কটপের সাথে চালু (/usr/share/autostart/fwask.app): /dev/firewall-ask সেকেন্ডে ~৩ বার পড়ে,
  *                    নতুন জিজ্ঞাসা এলে প্রতিটার জন্য আলাদা জানালা (fwask --ask ...) খোলে
+ *   fwask --users    root সার্ভিস (init চালায়, fwaskd.app; ধাপ ৪২ধ): ডেস্কটপে root ছাড়া কেউ থাকলে একই জিজ্ঞাসা, তবে অনুমতির
+ *                    জানালায় (নিয়ম বদলানো Administrator-এর কাজ)। Yes = নিয়ম লেখা, No = এবার না, আর জিজ্ঞেসও নয় (আবার চালু পর্যন্ত)
  *   fwask --ask ID out|in PATH tcp|udp|ping ADDR PORT    একটা জানালা (সাধারণত নিজে চালাতে হয় না)
  *
  * বাইরে যাওয়া (firewall ask out on): Allow - always / Allow until the PC restarts / Block - always;
@@ -19,6 +21,9 @@
 #include <sys/wait.h>
 #include <rozui.h>
 #include <rozglyph.h>
+#include <grp.h>
+#include <pwd.h>
+#include <rozauth.h>
 
 #define ASKDEV "/dev/firewall-ask"
 #define FWDEV  "/dev/firewall"
@@ -35,6 +40,9 @@ static int daemon_loop(const char *self)
     for (;;) {
         int fd = open(ASKDEV, O_RDONLY), n, k = 0;
         char *p, *e;
+        static int turn, other;
+        if (turn++ % 7 == 0) { long d = ra_desk_uid(); other = d >= 0 && d != (long)geteuid(); }
+        if (other) { if (fd >= 0) close(fd); usleep(300000); continue; }     /* ধাপ ৪২ধ: ডেস্কটপ এখন অন্য কারো — তার জানালা তার পথে */
         if (fd < 0) return 0;                /* এই কার্নেলে জিজ্ঞাসা নেই */
         while ((n = (int)read(fd, b + k, sizeof(b) - 1 - (size_t)k)) > 0) k += n;
         close(fd);
@@ -179,9 +187,74 @@ static int ask_window(char **a)
     return 0;
 }
 
+/* ---------- ধাপ ৪২ধ: ইউজারের ডেস্কটপে ---------- */
+static int local_addr(const char *a)
+{
+    unsigned x, y;
+    if (!strncmp(a, "fe80", 4) || !strncmp(a, "fd", 2) || !strncmp(a, "fc", 2)) return 1;
+    if (sscanf(a, "%u.%u.", &x, &y) != 2) return 0;
+    return x == 10 || (x == 192 && y == 168) || (x == 172 && y >= 16 && y < 32) || (x == 169 && y == 254);
+}
+
+/* ওই ইউজারের হয়ে runas -g: Administrator হলে Yes/No, Standard হলে admin পাসওয়ার্ড। 1 = নিয়ম লেখা হয়েছে */
+static int ask_as(uid_t uid, const char *path, const char *dir, const char *how)
+{
+    struct passwd *pw = getpwuid(uid);
+    int st = 0, nul;
+    pid_t c;
+    if (!pw) return 0;
+    c = fork();
+    if (c == 0) {
+        nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+        if (setgroups(0, NULL) < 0 || setgid(pw->pw_gid) < 0 || setuid(uid) < 0) _exit(127);
+        nul = ra_dialog(NULL, (char *[]){ (char *)(uintptr_t)"/bin/firewall", (char *)(uintptr_t)"app", (char *)(uintptr_t)path,
+                                          (char *)(uintptr_t)dir, (char *)(uintptr_t)how, NULL }, (const int[]){ 0, 1, 2 }, &st);
+        _exit(nul == 0 && st == 0 ? 0 : 1);
+    }
+    if (c < 0) return 0;
+    while (waitpid(c, &st, 0) < 0) if (errno != EINTR) return 0;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+static int users_loop(void)
+{
+    static char b[8192], no[64][204];
+    int nno = 0, i;
+    for (;; usleep(300000)) {
+        static int tick;
+        static long uid = -1;
+        int fd, n, k = 0;
+        char *e;
+        if (tick++ % 7 == 0) uid = ra_desk_uid();    /* ~২ সেকেন্ডে একবার */
+        if (uid <= 0) continue;                      /* root-এর ডেস্কটপে সাধারণ fwask আছে */
+        fd = open(ASKDEV, O_RDONLY);
+        if (fd < 0) return 0;
+        while ((n = (int)read(fd, b + k, sizeof(b) - 1 - (size_t)k)) > 0) k += n;
+        close(fd);
+        b[k] = 0;
+        if ((e = strchr(b, '\n'))) {                /* একবারে একটা; বাকিগুলো পরের বার (সারি নতুন করে পড়া) */
+            char ids[16], dir[8], path[200], proto[8], addr[64], port[8], key[204], line[64];
+            int ok = 0, seen = 0;
+            *e = 0;
+            if (sscanf(b, "%15s %7s %199s %7s %63s %7s", ids, dir, path, proto, addr, port) != 6) continue;
+            snprintf(key, sizeof(key), "%.1s %s", dir, path);
+            for (i = 0; i < 64; i++) seen |= !strcmp(no[i], key);
+            if (!seen) {
+                ok = ask_as((uid_t)uid, path, dir, strcmp(dir, "in") ? "allow" : local_addr(addr) ? "lan" : "allow");
+                if (!ok) snprintf(no[nno++ % 64], sizeof(no[0]), "%s", key);
+                tick = 0;
+            }
+            snprintf(line, sizeof(line), "answer %s %s\n", ids, ok ? "allow" : "deny");
+            dev_line(ASKDEV, line);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 8 && !strcmp(argv[1], "--ask")) return ask_window(argv + 2);
+    if (argc == 2 && !strcmp(argv[1], "--users")) return users_loop();   /* ধাপ ৪২ধ */
     if (argc > 1) {
         fprintf(stderr, "usage: fwask   (started with the desktop - help firewall)\n");
         return 2;

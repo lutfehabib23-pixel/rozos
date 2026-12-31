@@ -99,6 +99,9 @@ void vmm_switch(struct vmm_space *sp);
  * (দুটোই NULL হতে পারে) */
 int vmm_query(struct vmm_space *sp, uint64_t virt, uint64_t *phys, uint32_t *flags);
 /* ধাপ ৬ (fork): src-এর সব ইউজার পেজ নতুন ফ্রেমে কপি করে dst-এ; ব্যর্থ হলে 0 */
+/* ধাপ ৪২ধ: ভাগ করা যেসব পাতা [from, from+size)-এ, সেগুলো to-তে (একই offset); wc = write-combining। ফেরত কয়টা বদলাল।
+ * ডাকার সময় ওই প্রসেসের mm_lock ধরা থাকবে */
+uint64_t vmm_move_shared(struct vmm_space *sp, uint64_t from, uint64_t size, uint64_t to, int wc);
 int vmm_clone_shared(struct vmm_space *dst, struct vmm_space *src);   /* ধাপ ৪১গ: আগে এটা (BKL ধরে): শুধু ভাগ করা পাতা */
 int vmm_clone_user(struct vmm_space *dst, struct vmm_space *src);     /* তারপর এটা বা _cow (BKL লাগে না, mm_lock লাগে): বাকি সব */
 /* ধাপ ৩৪ঙ-৬: COW fork — নিজস্ব পেজ কপি নয়, দুজনেই একই ফ্রেম শুধু-পড়া (গণনা বাড়ে); ভাগ করা পেজ

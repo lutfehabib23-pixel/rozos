@@ -19,6 +19,13 @@ extern "C" {
 #include <stdint.h>
 
 #define FBIO_ROZ_GETINFO 0x46F0
+/* ধাপ ৪২ধ: অনুমতির জানালার আলাদা পর্দা (শুধু root; rozconsent) — বিস্তারিত fbdev.c-তে
+ *   SECURE 1 / 0   বাকি সব প্রোগ্রাম লুকানো কপিতে আঁকে, কীবোর্ড/মাউসের কিছু পায় না / আগের মতো
+ *   DRAWN 0        "পুরোটা আবার আঁকো" সংখ্যা; বদলালে ডেস্কটপ পুরোটা এঁকে DRAWN সংখ্যা দিয়ে জানায়
+ *   PENDING 0      1 = লুকানো কপিতে ডেস্কটপ এখনো পুরো আঁকেনি */
+#define FBIO_ROZ_SECURE  0x46F1
+#define FBIO_ROZ_DRAWN   0x46F2
+#define FBIO_ROZ_PENDING 0x46F3
 #define KDSETMODE        0x4B3A
 #define KDGETMODE        0x4B3B
 #define KD_TEXT          0

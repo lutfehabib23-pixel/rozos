@@ -42,6 +42,7 @@
 #include <rozos.h>            /* ধাপ ২১: rozos_netinfo (tray) */
 #include <rozbn.h>            /* ধাপ ২৩গ: বা/EN */
 #include <sys/ioctl.h>
+#include <sys/fb.h>           /* ধাপ ৪২ধ */
 #include <sys/soundcard.h>     /* ধাপ ৩৩খ: tray-এর শব্দ (/dev/mixer) */
 #include <math.h>              /* ধাপ ৩৩গ: ছায়ার দূরত্ব */
 #include <rozglyph.h>          /* ধাপ ৩৬ঙ: মসৃণ tray-আইকন আর Windows 11-ধাঁচের মেনু */
@@ -97,6 +98,7 @@ static int desk_focus;              /* ডেস্কটপে শেষ ক্
 static int next_id = 1;
 static int listen_fd = -1;
 static int mx, my, mbuttons;
+static int sec_fd = -1;                     /* ধাপ ৪২ধ: /dev/fb0 — কখন পুরোটা আবার আঁকতে হবে (FBIO_ROZ_DRAWN) */
 static int mouse_mods;                    /* ধাপ ২৭ক-৩: শেষ মাউস-ঘটনার Shift/Ctrl/Alt (GFX_MOD) */
 static int running = 1;
 static int utc_offset_min;
@@ -1132,6 +1134,22 @@ static void menu_wheel(int dir)
     damage_menu();
 }
 
+/* ধাপ ৪২ধ: Start মেনুতে (x, y)-এ কোন প্রোগ্রাম; না থাকলে -1 */
+static int start_app_at(int x, int y)
+{
+    int i, cx, cy;
+    if (modern()) {
+        for (i = 0; i < mgrid_rows * MCOLS && mcell_app(i) >= 0; i++) {
+            mcell_rect(i, &cx, &cy);
+            if (x >= cx && x < cx + MCELL_W - 4 && y >= cy && y < cy + MCELL_H - 4) return mcell_app(i);
+        }
+        return -1;
+    }
+    if (sub_cat < 0 || x < sub_x || x >= sub_x + SUB_W || y < sub_y + 4 || y >= sub_y + sub_h) return -1;
+    i = (y - sub_y - 4) / ITEM_H;
+    return i < sub_n ? sub_app(i) : -1;
+}
+
 static int menu_mouse_modern(int type, int x, int y)
 {
     int hit = -1, i, n = mgrid_rows * MCOLS;
@@ -1585,7 +1603,11 @@ enum { CX_NEWTEXT = 1, CX_NEWFOLDER, CX_ADDICON, CX_WALLPAPER, CX_SETTINGS, CX_R
        CX_CUT, CX_COPY, CX_PASTE, CX_PASTE_IN, CX_RENAME,             /* ধাপ ২৮ক */
        CX_NEWMENU, CX_NEWC, CX_NEWCPP, CX_NEWRWD, CX_NEWHTML,        /* ধাপ ৩৩গ: New ▸ */
        CX_PROPS, CX_SELALL,                                           /* ধাপ ৩৮ঘ */
-       CX_OPENWITH };                                                 /* ধাপ ৩৮ঞ */
+       CX_OPENWITH,
+       CX_APPOPEN, CX_APPADMIN };                                     /* ধাপ ৪২ধ: Start মেনুর ডান-ক্লিক */
+#define CTX_START (-2)                          /* ctx_show: Start মেনুর প্রোগ্রাম (ctx_app_i) */
+static int ctx_app_i;
+                                               /* ধাপ ৩৮ঞ */
 struct ctxitem { const char *label; int id; };
 static const struct ctxitem ctx_desktop[] = {
     { "New", CX_NEWMENU }, { "-", 0 },                         /* ধাপ ৩৩গ: পাশে খোলে (ctx_new) */
@@ -1593,6 +1615,7 @@ static const struct ctxitem ctx_desktop[] = {
     { "-", 0 }, { "Show hidden icons", CX_SHOWHIDDEN }, { "Refresh", CX_REFRESH }, { "About rozOS", CX_ABOUT },
     { "Select all", CX_SELALL }                                     /* ধাপ ৩৮ঘ */
 };
+static const struct ctxitem ctx_startapp[] = { { "Open", CX_APPOPEN }, { "Run as administrator", CX_APPADMIN } };
 static const struct ctxitem ctx_builtin[] = { { "Open", CX_OPEN } };
 static const struct ctxitem ctx_app[] = { { "Open", CX_OPEN }, { "Remove from desktop", CX_REMOVE } };
 /* ধাপ ২৮ক: নিজের ফাইল/ফোল্ডারে Cut, Copy, Paste (ফোল্ডারের ভেতরে), Rename... */
@@ -1659,7 +1682,8 @@ static void ctx_show(int x, int y, int icon)
 {
     ctx_close();
     ctx_icon = icon;
-    if (icon < 0) {
+    if (icon == CTX_START) { ctx_items = ctx_startapp; ctx_n = 2; }
+    else if (icon < 0) {
         int i, k = 0;
         struct stat cst;
         int have_clip = stat(CLIP_FILE, &cst) == 0;
@@ -1831,6 +1855,15 @@ static void ctx_do(int id)
         return;
     }
     switch (id) {
+    case CX_APPOPEN:                             /* ধাপ ৪২ধ */
+        if (apps[ctx_app_i].window) spawn(apps[ctx_app_i].run);
+        else spawn_terminal(apps[ctx_app_i].run, apps[ctx_app_i].wait);
+        break;
+    case CX_APPADMIN:
+        if (apps[ctx_app_i].window) snprintf(cmd, sizeof(cmd), "exec runas -g %s", apps[ctx_app_i].run);
+        else snprintf(cmd, sizeof(cmd), "exec runas -g rozterm -w -e '%s'", apps[ctx_app_i].run);
+        spawn(cmd);
+        break;
     case CX_PROPS:                               /* ধাপ ৩৮ঘ: Properties-এর জানালা */
         if (ic >= NICONS) {
             snprintf(cmd, sizeof(cmd), "propdlg '%s'", uicons[ic - NICONS].path);
@@ -4781,6 +4814,17 @@ static void mouse_event(const gfx_event *ev)
         return;
     }
     if (srch_mouse(ev->type, mx, my)) return;    /* ধাপ ৩৬চ */
+    if (menu_open && ev->button == GFX_BUTTON_RIGHT && geteuid() != 0) {       /* ধাপ ৪২ধ: প্রোগ্রামে ডান-ক্লিক */
+        int a = start_app_at(mx, my);
+        if (a >= 0 && ev->type == GFX_EV_MOUSE_DOWN) return;
+        if (a >= 0 && ev->type == GFX_EV_MOUSE_UP) {
+            open_menu(0);
+            ctx_app_i = a;
+            ctx_show(mx, my, CTX_START);
+            ctx_skip_up = 0;                     /* বোতাম ছাড়ার পরে খুলেছে */
+            return;
+        }
+    }
     if (menu_mouse(ev->type, mx, my)) return;
     if (ctx_mouse(ev->type, mx, my)) return;     /* ধাপ ১৯চ */
 
@@ -5129,6 +5173,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "rozwm: %s: %s (is rozwm already running?)\n", ROZWM_SOCKET, strerror(errno));
         return 1;
     }
+    sec_fd = open("/dev/fb0", O_RDONLY | O_CLOEXEC);      /* ধাপ ৪২ধ */
     splash_wait();
     load_applets();                              /* ধাপ ৩০ঘ: প্যানেলের তথ্য */
     load_disabled();                             /* ধাপ ৩৬ট: আগে — বন্ধগুলো চালু নয় */
@@ -5181,6 +5226,16 @@ int main(int argc, char **argv)
             if (!(p[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             if (cli_index[k] == -2) accept_client();
             else if (cli_index[k] >= 0 && clients[cli_index[k]].used) read_client(&clients[cli_index[k]]);
+        }
+        {   /* ধাপ ৪২ধ: অনুমতির জানালা খুলল বা বন্ধ হলো — কার্নেল পর্দা বদলেছে, তাই পুরোটা একবার */
+            static int gen;
+            int g = ioctl(sec_fd, FBIO_ROZ_DRAWN, gen);
+            if (g > 0 && g != gen) {
+                gen = g;
+                damage_all();
+                render();
+                ioctl(sec_fd, FBIO_ROZ_DRAWN, gen);
+            }
         }
         while (gfx_poll_event(&ev, 0)) {
             /* ধাপ ৩৪চ: নিরাপদে বন্ধের প্রশ্ন খোলা — Enter = তবুও বন্ধ, Esc = বাতিল */

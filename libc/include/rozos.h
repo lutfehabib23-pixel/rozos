@@ -75,6 +75,8 @@ int  rozos_diskwrite(const char *dev, int on);
 long rozos_kcmd(const char *cmd, char *buf, unsigned long len);
 /* ধাপ ১৯চ: চলমান প্রসেস — প্রতি সারি "pid ppid state cpu_ms threads mem_kib name\n" (লেখা বাইট) */
 long rozos_proc_list(char *buf, unsigned long len);
+/* ধাপ ৪২ধ (শুধু root): pid কোন ফাইল চালাচ্ছে (execve-এর পথ); ফেরত তার মা-র pid বা -1 */
+int  rozos_proc_exe(int pid, char *buf, unsigned long len);
 
 /* ধাপ ২০গ: সিস্টেমের সংখ্যা এক ডাকে (Settings > Performance, syscall 512)।
  * সময়/বাইটগুলো বুট থেকে মোট — দুবার পড়ে পার্থক্য নিলে প্রতি সেকেন্ডের হার।

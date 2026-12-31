@@ -630,7 +630,10 @@ static int do_rollback(int yes)
     snprintf(msg, sizeof(msg), "Go back to the previous rozOS (%s)?\n\nThe update is undone the next time rozOS starts.\n"
              "Your files, settings and packages stay.", ver);
     if (geteuid() != 0) {                        /* ধাপ ৪২দ: সিস্টেমের ফাইল — Administrator-এর */
-        if (gui) ui_msgbox_window("rozOS update", "Only an administrator can go back to the previous rozOS.", UI_MB_OK | UI_MB_INFO);
+        if (gui) {                               /* ধাপ ৪২ধ: অনুমতির জানালা; হ্যাঁ হলে root হয়ে এটাই আবার */
+            execl("/bin/runas", "runas", "-g", "/bin/rozupdate", "--rollback", "--yes", (char *)NULL);
+            ui_msgbox_window("rozOS update", "Only an administrator can go back to the previous rozOS.", UI_MB_OK | UI_MB_INFO);
+        }
         else fprintf(stderr, "rozupdate: only an administrator can do that: runas rozupdate --rollback\n");
         return 1;
     }

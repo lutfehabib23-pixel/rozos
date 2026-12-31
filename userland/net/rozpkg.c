@@ -471,6 +471,30 @@ static int need_signed(void)
     return -1;
 }
 
+static int is_administrator(void)                /* শুধু পথ বাছতে; আসল যাচাই rozauthd-এ */
+{
+    gid_t g[32];
+    int n = getgroups(32, g);
+    while (n > 0) if (g[--n] == 27) return 1;
+    return 0;
+}
+
+/* ধাপ ৪২ধ: ডেস্কটপে থাকলে অনুমতির জানালায় জিজ্ঞেস করে পুরো ক্ষমতায় নিজেকেই চালানো; জানালা না হলে -1 (আগের কথাটাই ছাপা হয়) */
+static int by_window(const char *cmd, int argc, char **argv)
+{
+    char *av[48];
+    const int io[3] = { 0, 1, 2 };
+    int i, r, st = 0;
+    if (argc > 40 || ra_desk_uid() != (long)geteuid()) return -1;
+    av[0] = (char *)(uintptr_t)"/bin/rozpkg";
+    av[1] = (char *)(uintptr_t)cmd;
+    for (i = 0; i < argc; i++) av[i + 2] = argv[i];
+    av[argc + 2] = NULL;
+    r = ra_dialog(NULL, av, io, &st);
+    if (r == RA_ENO || r == RA_EMUTED || r == RA_EASKING) { fprintf(stderr, "rozpkg: %s\n", ra_strerror(r)); return 1; }
+    return r < 0 ? -1 : st;
+}
+
 /* ইউজারের হয়ে: update, install, reinstall, upgrade rozauthd করে (সবসময় --signed); বাকি বদল Administrator-এর */
 static int ask_service(const char *cmd, int argc, char **argv)
 {
@@ -478,12 +502,15 @@ static int ask_service(const char *cmd, int argc, char **argv)
     const int io[3] = { 0, 1, 2 };
     int i, r, st = 0;
     if (!strcmp(cmd, "remove") || !strcmp(cmd, "fix-modes") || (!strcmp(cmd, "repo") && argc > 0)) {
+        if ((r = by_window(cmd, argc, argv)) >= 0) return r;             /* ধাপ ৪২ধ */
         fprintf(stderr, "rozpkg: only an administrator can do that: runas rozpkg %s%s%s\n", cmd, argc ? " " : "", argc ? argv[0] : "");
         return 1;
     }
     if (strcmp(cmd, "update") && strcmp(cmd, "install") && strcmp(cmd, "reinstall") && strcmp(cmd, "upgrade")) return -1;
     if (!strcmp(cmd, "update") || !strcmp(cmd, "upgrade")) argc = 0;
     else if (argc < 1 || argc > 40) { fprintf(stderr, "usage: rozpkg %s NAME... (up to 40)\n", cmd); return 2; }
+    /* ধাপ ৪২ধ: রিপো rozOS-এর নয় (স্বাক্ষর নেই): Administrator জানালায় হ্যাঁ বলে বসাতে পারে; Standard পারে না (rozauthd ROZ_STANDARD দেয়) */
+    if (!rozsign_official(repo) && is_administrator() && (r = by_window(cmd, argc, argv)) >= 0) return r;
     snprintf(t, sizeof(t), "pkg-%s", cmd);
     av[0] = t;
     for (i = 0; i < argc; i++) av[i + 1] = argv[i];
@@ -1272,6 +1299,7 @@ int main(int argc, char **argv)
         return argc < 2 ? 2 : 0;
     }
     if (argc > 2 && !strcmp(argv[1], "--signed")) { only_signed = 1; argv++; argc--; }   /* ধাপ ৪২দ */
+    if (getenv("ROZ_STANDARD")) only_signed = 1;                /* ধাপ ৪২ধ: Standard user, admin পাসওয়ার্ড দিয়েও স্বাক্ষর ছাড়া নয় */
     load_conf();
     cmd = argv[1];
     argc -= 2;

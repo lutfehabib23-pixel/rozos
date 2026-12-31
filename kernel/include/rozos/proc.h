@@ -160,6 +160,7 @@ struct process {
     /* ---- ধাপ ৪০প: ফায়ারওয়াল — চলা প্রোগ্রামের পুরো পথ (execve-র পথ; fork-এ সন্তান পায়; কার্নেলের প্রসেসে "") ---- */
     char exe[PROC_EXE_MAX];
     struct cred cred;               /* ধাপ ৪২ড */
+    int fb_mapped;                  /* ধাপ ৪২ধ: /dev/fb0 কখনো mmap করেছে (fork-এ সন্তানও) */
 };
 void     cred_init(struct cred *c);             /* root, umask 022 */
 uint32_t cred_pid_uid(int pid);                 /* ওই প্রসেসের uid; না থাকলে (বা কার্নেল) 0 */

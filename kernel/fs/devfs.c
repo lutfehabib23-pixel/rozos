@@ -16,6 +16,7 @@
 #include <rozos/keyboard.h>
 #include <rozos/timer.h>
 #include <rozos/mouse.h>
+#include <rozos/fbdev.h>                /* ধাপ ৪২ধ: fbdev_input_blocked */
 #include <rozos/ttyctl.h>
 #include <arch/x86_64/cpu.h>
 #include <rozos/spinlock.h>
@@ -111,6 +112,7 @@ static uint32_t dev_mode(const char *name)
         { "video0", 0666 }, { "mtp0", 0666 },                      /* webcam, ফোন */
         { "js0", 0444 }, { "js1", 0444 }, { "js2", 0444 }, { "js3", 0444 },
         { "edid", 0444 }, { "smbios", 0444 },                      /* hwinfo */
+        { "firewall", 0644 },                                      /* ধাপ ৪২ধ: Settings নিয়মগুলো দেখায়; বদলায় শুধু root */
     };
     size_t i;
     for (i = 0; i < sizeof(open_to) / sizeof(open_to[0]); i++) if (!strcmp(name, open_to[i].name)) return open_to[i].mode;
@@ -317,7 +319,7 @@ int devfs_serial_getc(char *c)
 static int try_any_key(int *key)
 {
     char c;
-    if (keyboard_try_getkey(key)) {
+    if (!fbdev_input_blocked() && keyboard_try_getkey(key)) {   /* ৪২ধ */
         return 1;
     }
     if (serial_next(&c)) {
@@ -429,7 +431,7 @@ static void process_mouse(void)
 {
     struct mouse_event e;
     uint64_t w = fb_is_ready() ? fb_width() : 0, h = fb_is_ready() ? fb_height() : 0;
-    while (mouse_poll_event(0, &e)) {
+    while (!fbdev_input_blocked() && mouse_poll_event(0, &e)) {
         uint32_t col, row;
         int mode = tty_mouse_mode();
         uint8_t changed = (uint8_t)(e.buttons ^ mouse_last_buttons);
@@ -581,13 +583,13 @@ static int console_poll(void *ctx, int events)
 static int kbd_poll(void *ctx, int events)
 {
     (void)ctx; (void)events;
-    return keyboard_has_key() ? VFS_POLLIN : 0;
+    return !fbdev_input_blocked() && keyboard_has_key() ? VFS_POLLIN : 0;
 }
 
 static int mouse_dev_poll(void *ctx, int events)
 {
     (void)ctx; (void)events;
-    return mouse_event_pending(1) ? VFS_POLLIN : 0;
+    return !fbdev_input_blocked() && mouse_event_pending(1) ? VFS_POLLIN : 0;
 }
 
 static int serial_dev_poll(void *ctx, int events)
@@ -723,7 +725,7 @@ static int64_t mouse_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
         return -EINVAL;
     }
     while (n == 0) {
-        while (n < max && mouse_poll_event(1, &out[n])) {
+        while (n < max && !fbdev_input_blocked() && mouse_poll_event(1, &out[n])) {
             n++;
         }
         if (n == 0) {
@@ -748,7 +750,7 @@ static int64_t kbd_read(void *ctx, uint64_t off, void *buf, size_t len)
     }
     while (n == 0) {
         cpu_cli();
-        while (n < max && keyboard_try_getkey(&key)) {
+        while (n < max && !fbdev_input_blocked() && keyboard_try_getkey(&key)) {
             /* ধাপ ১৪: বিশেষ কী-র সাথে modifier: বিট 16-18 = Shift/Ctrl/Alt (KEYMOD_*) */
             /* ধাপ ২৩গ: স্পেসের সাথেও (Ctrl+Space = বাংলা/ইংরেজি টাইপ বদল) */
             /* ধাপ ২৬ক: Ctrl-এর কন্ট্রোল কোডেও (Ctrl+I ≠ Tab, Ctrl+J ≠ Enter, Ctrl+H ≠ Backspace),
@@ -784,7 +786,7 @@ static int64_t keyev_read(void *ctx, uint64_t off, void *buf, size_t len)
     }
     while (n == 0) {
         cpu_cli();
-        while (n < max && keyboard_try_getraw(&ev)) {
+        while (n < max && !fbdev_input_blocked() && keyboard_try_getraw(&ev)) {
             out[n++] = ev;
         }
         cpu_sti();
@@ -801,7 +803,7 @@ static int64_t keyev_read(void *ctx, uint64_t off, void *buf, size_t len)
 static int keyev_poll(void *ctx, int events)
 {
     (void)ctx; (void)events;
-    return keyboard_has_raw() ? VFS_POLLIN : 0;
+    return !fbdev_input_blocked() && keyboard_has_raw() ? VFS_POLLIN : 0;
 }
 
 int devfs_init(void)

@@ -901,8 +901,8 @@ static void fw_refresh(int now)
 
 static void fw_run(const char *a1, const char *a2, const char *a3, const char *a4)
 {
-    const char *argv[6] = { "firewall", a1, a2, a3, a4, NULL };
-    ui_launch(argv, NULL);
+    const char *argv[8] = { "runas", "-g", "firewall", a1, a2, a3, a4, NULL };
+    ui_launch(geteuid() ? argv : argv + 2, NULL);    /* ধাপ ৪২ধ: root না হলে অনুমতির জানালা হয়ে */
 }
 
 /* আইকন (বোতাম নয়): ঢাল = তালা আইকনে চালু/বন্ধ; প্রতি অনুমতির পাশে মোছার আইকন; + দিয়ে নতুন পোর্ট */
@@ -2017,6 +2017,7 @@ static void page_appearance(ui_ctx *u, int x, int y, int w, int h)
 struct startapp { char file[64], name[96], run[200], panel[64], service[160]; int on; };
 static struct startapp sapps[MAXSTART];
 static int nsapps, sapps_read, start_top;
+static long svc_until;                           /* ধাপ ৪২ধ: ততক্ষণ সেকেন্ডে একবার তালিকা আবার পড়া */
 
 static void disabled_path(char *out, size_t n)
 {
@@ -2106,6 +2107,30 @@ static int write_disabled(void)
     return rename(SVC_OFF ".new", SVC_OFF);
 }
 
+/* ধাপ ৪২ধ: "settings --service FILE on|off" (root) — ইউজারের Settings অনুমতির জানালা হয়ে এটা চালায় */
+static int stop_startapp(const struct startapp *a);
+static int service_main(const char *file, int on)
+{
+    char line[128];
+    FILE *f, *o;
+    int i, k = -1;
+    read_startapps();
+    for (i = 0; i < nsapps; i++) if (!strcmp(sapps[i].file, file) && sapps[i].service[0]) k = i;
+    if (geteuid() != 0 || k < 0) { fprintf(stderr, "settings: %s\n", k < 0 ? "no such service" : "only an administrator can do that"); return 1; }
+    if (!(o = fopen(SVC_OFF ".new", "w"))) { perror(SVC_OFF); return 1; }
+    if ((f = fopen(SVC_OFF, "r"))) {             /* বাকিগুলো যেমন আছে */
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n ")] = 0;
+            if (line[0] && strcmp(line, file)) fprintf(o, "%s\n", line);
+        }
+        fclose(f);
+    }
+    if (!on) fprintf(o, "%s\n", file);
+    if (fclose(o) != 0 || rename(SVC_OFF ".new", SVC_OFF) != 0) { perror(SVC_OFF); return 1; }
+    if (!on) stop_startapp(&sapps[k]);
+    return 0;
+}
+
 /* বন্ধ করা: চলমান প্রসেস (run-এর প্রথম শব্দের নাম) থামানো আর ওপরের বারের ফাইল সরানো */
 static int stop_startapp(const struct startapp *a)
 {
@@ -2141,7 +2166,9 @@ static void page_startup(ui_ctx *u, int x, int y, int w, int h)
 {
     const struct ui_theme *T = ui_theme_get();
     int i, ly = y + 74, rowh = 46, vis;
+    static long svc_last;
     if (!sapps_read) read_startapps();
+    if (svc_until > u->now && u->now - svc_last > 900) { svc_last = u->now; read_startapps(); }     /* ধাপ ৪২ধ */
     ui_label(u->s, x, y + 4, "Programs that start with the desktop (and their items in the top bar)", T->text);
     ui_label(u->s, x, y + 26, "Off = it does not run at all, not even in the background, and its item leaves the top bar.", T->text_dim);
     ui_label(u->s, x, y + 46, "The clock and the date always stay.", T->text_dim);
@@ -2161,8 +2188,11 @@ static void page_startup(ui_ctx *u, int x, int y, int w, int h)
         ui_label(u->s, x + 30, ry + 20, sub, T->text_dim);
         if (a->on != was) {
             if (a->service[0] && geteuid() != 0) {   /* ধাপ ৪২দ */
-                a->on = was;
-                snprintf(status, sizeof(status), "This one runs for all users - only an administrator can switch it");
+                const char *av[7] = { "runas", "-g", "settings", "--service", a->file, a->on ? "on" : "off", NULL };
+                a->on = was;                     /* ধাপ ৪২ধ: অনুমতির জানালা; তালিকা ফাইল থেকে আবার পড়া হয় */
+                ui_launch(av, NULL);
+                svc_until = u->now + 90000;
+                snprintf(status, sizeof(status), "This one runs for all users - an administrator has to allow it");
             } else if (write_disabled() != 0) {
                 a->on = was;
                 snprintf(status, sizeof(status), "Could not save the startup list: %s", strerror(errno));
@@ -2274,6 +2304,7 @@ int main(int argc, char **argv)
 {
     ui_ctx ui;
     int i;
+    if (argc == 4 && !strcmp(argv[1], "--service")) return service_main(argv[2], !strcmp(argv[3], "on"));   /* ধাপ ৪২ধ */
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
                                                    "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup", "defaultapps", "firewall" };
@@ -2299,7 +2330,7 @@ int main(int argc, char **argv)
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
         ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||
-                     section == S_PERF || section == S_FW ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
+                     section == S_PERF || section == S_FW || (section == S_START && svc_until > ui.now) ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
         switch (section) {
         case S_WALL: page_wallpaper(&ui, px, py, pw, ph); break;
         case S_ICONS: page_icons(&ui, px, py, pw, ph); break;

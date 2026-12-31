@@ -26,7 +26,8 @@ rozpkg [[tls|https]] দিয়ে তৈরি library আর প্রোগ
 
 Standard user ([[user]]) পাসওয়ার্ড ছাড়াই update, install, reinstall আর upgrade করতে পারে (ধাপ 42r): কাজটা
 rozauthd সার্ভিস করে, আর শুধু rozOS-এর সই করা প্যাকেজ-তালিকা থেকে। remove, repo SOURCE আর fix-modes
-administrator-এর (`runas rozpkg remove NAME`)।
+administrator-এর (`runas rozpkg remove NAME`)। ডেস্কটপে rozpkg নিজেই এগুলোর জন্য অনুমতির জানালা খোলে
+([[rozconsent]])। সই ছাড়া প্যাকেজ Standard user-এর জন্য বন্ধই থাকে, পাসওয়ার্ড দিলেও।
 
 বসানোর মাঝপথে থামলেও ক্ষতি নেই (0.41.6 থেকে): নতুন ফাইলগুলো পুরোনোর পাশে
 (NAME.rozpkg-new) লেখা হয়, সবগুলো ডিস্কে পৌঁছালে তবেই পুরোনো সংস্করণের জায়গা
@@ -118,4 +119,4 @@ build আর publish করুন।
                              হালনাগাদ হলে এক মিনিট পরে আবার চেষ্টা করুন -
                              নইলে বিশ্বাস করবেন না
   "older than the one you already have"   কেউ একটা পুরোনো তালিকা পাঠিয়েছে
-#en-sha 6c1e8690026019bcc6a89a9b72456874019b6009ead37940a8104ae5443f6950
+#en-sha 1add15588f48111605a19b9308d49d0258a08500c80d28252004fcf2b6850b60

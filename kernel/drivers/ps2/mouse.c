@@ -136,6 +136,25 @@ int mouse_poll_event(int queue, struct mouse_event *out)
     return got;
 }
 
+/* ধাপ ৪২ধ: সারি খালি; tell = এখনকার বোতাম আর জায়গা দিয়ে একটা ঘটনা (মাঝে ছাড়া বোতাম যেন "চাপা" না থাকে) */
+void mouse_flush(int tell)
+{
+    uint64_t f = spin_lock_irqsave(&mouse_lock);
+    int q;
+    for (q = 0; q < 2; q++) {
+        struct mouse_event *e = &evq[q][0];
+        evq_head[q] = evq_tail[q] = 0;
+        if (!tell) continue;
+        e->x = pos_x; e->y = pos_y;
+        e->dx = e->dy = 0;
+        e->buttons = buttons;
+        e->wheel = 0; e->hwheel = 0;
+        e->mods = (uint8_t)(keyboard_modifiers() & 7);
+        evq_head[q] = 1;
+    }
+    spin_unlock_irqrestore(&mouse_lock, f);
+}
+
 int mouse_has_wheel(void) { return has_wheel; }
 
 /* ধাপ ১৩: poll()-এর জন্য — queue-তে ঘটনা আছে কিনা (না সরিয়ে) */

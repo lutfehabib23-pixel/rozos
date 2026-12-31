@@ -70,5 +70,7 @@
       file ([[imgview]]).
   42r) the fixed list of jobs a Standard user may ask for, and the services
       that init runs as root ([[init]], [[user]]).
+  42s) the permission window: its own screen in the kernel, Yes, No, the
+      admin password, a crash, too many No ([[rozconsent]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].
