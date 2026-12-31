@@ -146,6 +146,9 @@ static void set_graphics(void)
 {
     struct process *p = proc_current();
     if (is_holder()) return;          /* ধাপ ৪২ধ: মালিকানা ডেস্কটপেরই থাকে */
+    /* ধাপ ৪২ধ-২: মালিক (ডেস্কটপ) চলছে (শেষ হলে fbdev_proc_exit এটা 0 করে) — আরেকজন ম্যাপ করলে মালিক বদলায় না; বদলালে
+     * তার শেষে ডেস্কটপের ওপর টেক্সট কনসোল আসত */
+    if (owner_pid && p && p->pid != owner_pid && fb_graphics_mode()) return;
     text_pending = 0;
     fb_set_graphics(1);
     owner_pid = p ? p->pid : 0;

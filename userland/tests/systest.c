@@ -7299,7 +7299,7 @@ static void test_phase42r(void)
         check(ok, "services: rozbtd runs as root, under init's service keeper");
     }
     snprintf(b, sizeof(b), "%s", "/tmp/.rozpanel");
-    check(stat(b, &st) < 0 || (st.st_mode & 07777) == 01777, "services: other users' programs can still put items in the top bar");
+    check(stat(b, &st) == 0 && (st.st_mode & 07777) == 01777 && !st.st_uid, "services: other users' programs can still put items in the top bar");
     if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(1); }
     waitpid(c, NULL, 0);
 }
@@ -7346,6 +7346,30 @@ static int ask42(char how, char *const argv[], char *out, size_t size)
     out[n] = 0;
     close(o[0]);
     return r < 0 ? r : st;
+}
+
+/* ধাপ ৪২ধ-২: পর্দার মালিক চলতে থাকলে আরেক প্রোগ্রাম ম্যাপ করে শেষ হলেও পর্দা টেক্সটে যায় না (PC-তে systest ডেস্কটপ ভেঙেছিল) */
+static void test_phase42s_owner(void)
+{
+    int fd = open("/dev/fb0", O_RDWR), before = KD_TEXT, now = KD_TEXT, a[2], b[2], ok;
+    pid_t c, d;
+    char ch;
+    if (fd < 0) return;
+    ioctl(fd, KDGETMODE, &before);
+    if (pipe(a) < 0 || pipe(b) < 0) { check(0, "screen owner: pipe"); close(fd); return; }
+    if ((c = fork()) == 0) {                     /* ডেস্কটপ না চললে এ-ই মালিক */
+        if (mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED || write(a[1], "r", 1) != 1) _exit(1);
+        close(b[1]);
+        _exit(read(b[0], &ch, 1) == 1 ? 0 : 1);
+    }
+    close(a[1]);
+    ok = read(a[0], &ch, 1) == 1;
+    if ((d = fork()) == 0) _exit(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED);
+    ok = child_ok(d) && ok && ioctl(fd, KDGETMODE, &now) == 0 && now == KD_GRAPHICS;
+    if (write(b[1], "g", 1) != 1) ok = 0;
+    ok = child_ok(c) && ok && ioctl(fd, KDGETMODE, &now) == 0 && now == before;
+    check(ok, "screen owner: another program that maps the screen and ends does not close the desktop");
+    close(a[0]); close(b[0]); close(b[1]); close(fd);
 }
 
 static void test_phase42s_screen(void)           /* কার্নেল: জানালার পর্দা বাকিদের থেকে আলাদা */
@@ -7411,6 +7435,7 @@ static void test_phase42s(void)
     int ok, fd, n = 0;
     pid_t d, c, k;
 
+    test_phase42s_owner();
     test_phase42s_screen();
     mkdir(A42, 0755);
     chmod(A42, 0755);

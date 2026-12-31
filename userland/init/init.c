@@ -299,6 +299,17 @@ static int services_main(int wait_desktop)
 static pid_t svcd = -1;
 static int svcd_wait;
 
+/* ধাপ ৪২ধ-২: ওপরের ফিতার ফোল্ডার — আগে যে প্রোগ্রাম প্রথমে বানাত সে-ই অনুমতি ঠিক করত (rozDroplet, Mail: 0755 = শুধু root)।
+ * এখন সবার আগে init বানায়: সবাই লেখে, মোছে শুধু নিজেরটা */
+static void panel_dir(void)
+{
+    struct stat st;
+    mkdir("/tmp/.rozpanel", 0755);
+    if (lstat("/tmp/.rozpanel", &st) < 0 || !S_ISDIR(st.st_mode)) return;
+    if (st.st_uid && chown("/tmp/.rozpanel", 0, 0) < 0) return;
+    chmod("/tmp/.rozpanel", 01777);
+}
+
 static void start_services(int wait_desktop)
 {
     svcd_wait = wait_desktop;
@@ -997,6 +1008,7 @@ int main(int argc, char **argv)
     setup_firewall();                            /* ধাপ ৩৯ঠ: নেটের কাজ শুরুর আগে */
     setup_clock();                               /* ধাপ ২৮ক */
     start_authd();                               /* ধাপ ৪২ণ */
+    panel_dir();                                 /* ধাপ ৪২ধ-২: সার্ভিস আর প্যাকেজের আগে */
     start_services(argc > 1 && !strcmp(argv[1], "text"));   /* ধাপ ৪২দ */
     if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {
         int r = run_desktop();
