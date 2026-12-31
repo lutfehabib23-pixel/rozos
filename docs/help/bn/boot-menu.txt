@@ -15,6 +15,8 @@
 তারপর rozOS চালু হয়। [[rozupdate]] দেখুন ("Going back to the previous version")।
 "rozOS factory (text mode, no desktop)" ডেস্কটপ ছাড়া চালু করে (কার্নেলের কমান্ড লাইনের শব্দ
 `text`), [[desktop]] দেখুন।
+"rozOS factory (root, no login)" (ধাপ 42u) একবার লগইন পর্দা বাদ দেয়: সব root হয়ে চলে (শব্দ
+`rootmode`)। ঢুকতে না পারলে কাজে লাগে। এই পিসির সামনে যে বসে সে-ই এটা বাছতে পারে, [[rozlogin]] দেখুন।
 কার্নেলের কমান্ড লাইনের অন্য শব্দ (মেনুতে একটা ঘরে e চাপুন, `cmdline:` লাইনে যোগ করুন, চালু
 করতে F10): `diskwrite` আসল কম্পিউটারে rozOS-কে প্রতিটা ডিস্কে লিখতে দেয় ([[disks]], ধাপ 15b)।
 CPU-র সুরক্ষা (0.39.7+): CPU-তে থাকলে SMEP (কার্নেল কখনো প্রোগ্রামের মেমোরি থেকে কোড চালায়
@@ -65,4 +67,4 @@ rozOS-এর সোর্সে একটা তৈরি আছে: boot-wallpa
 CD image হলো একটা উদ্ধারের কপি:
   `make run-iso`   বদলে rozos.iso থেকে চালু (একই factory কার্নেল)
 Limine ext2 পড়তে পারে না, এজন্যই কার্নেলগুলো FAT boot partition-এ - [[partitions]] দেখুন।
-#en-sha 33c6930afb00a68004218e43984b0e881035f05323009c335f21e6aa0ed3c88d
+#en-sha 35e7e1fcc6d8023ad08c60ee2f938797723d355665274cca4386f1a63e3ed8cc

@@ -29,7 +29,8 @@
 #define RA_PW      127
 #define RA_ADMIN   "admin"                       /* আলাদা admin পাসওয়ার্ড; এই নামে অ্যাকাউন্ট হয় না */
 
-enum { RA_LIST = 1, RA_ADD, RA_DEL, RA_PASSWD, RA_TYPE, RA_VERIFY, RA_RUN, RA_LOGIN, RA_TASK };
+enum { RA_LIST = 1, RA_ADD, RA_DEL, RA_PASSWD, RA_TYPE, RA_VERIFY, RA_RUN, RA_LOGIN, RA_TASK,
+       RA_SCREEN };                              /* ধাপ ৪২প: লগইন পর্দা চালু (RA_F_ADMIN) বা বন্ধ — Administrator */
 /* RA_TASK (ধাপ ৪২দ): বাঁধা তালিকার কাজ, পাসওয়ার্ড ছাড়াই — rozauthd.c-র task_plan দেখো। argv = কাজের নাম আর তথ্য;
  * কমান্ড নিজে নয়: কী চলবে তা সার্ভিস ঠিক করে */
 /* লেখার ঘর: কার পাসওয়ার্ডে অনুমতি, সেটা; কোন অ্যাকাউন্ট, তার নতুন/নিজের পাসওয়ার্ড; পুরো নাম;
@@ -50,7 +51,8 @@ enum {
     RA_ENEEDADMIN = -1005, RA_ELASTADMIN = -1006, RA_EADMINPW = -1007, RA_EBUSY = -1008, RA_EHOME = -1009,
     RA_EFULL = -1010, RA_EFAKE = -1011, RA_ENOCRYPTO = -1012, RA_EBLANK = -1013, RA_EPROTO = -1014,
     RA_ENOSERVICE = -1015, RA_EPW = -1016, RA_ETASK = -1017, RA_ETASKBUSY = -1018,
-    RA_ENO = -1019, RA_ENODESK = -1020, RA_EMUTED = -1021, RA_EASKING = -1022
+    RA_ENO = -1019, RA_ENODESK = -1020, RA_EMUTED = -1021, RA_EASKING = -1022,
+    RA_ENOACCT = -1023, RA_EDESKUP = -1024
 };
 
 static inline const char *ra_strerror(int c)
@@ -79,6 +81,8 @@ static inline const char *ra_strerror(int c)
     case RA_ENODESK:    return "the permission window needs your own desktop - in a terminal use: runas COMMAND";
     case RA_EMUTED:     return "the answer was No several times - this program may ask again in a few minutes";
     case RA_EASKING:    return "another permission window is open";
+    case RA_ENOACCT:    return "make an account first: user add NAME";
+    case RA_EDESKUP:    return "the desktop is already running";
     case RA_EPROTO:     return "the account service gave a strange answer";
     }
     return c < 0 && c > -1000 ? strerror(-c) : "unknown error";

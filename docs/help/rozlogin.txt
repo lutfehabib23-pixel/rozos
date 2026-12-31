@@ -1,0 +1,44 @@
+# rozlogin - the login screen (phase 42u)
+Off until you turn it on. First make an account ([[user]]), then:
+  `user login on`       from the next start (administrators)
+  `user login off`      back to a desktop that runs as root
+  `rozlogin --test`     (as root) only look: checks a password, lets nobody
+                        in; Esc twice leaves
+The files in /home stay where they are and are not changed: each account has
+its own empty folder /home/NAME.
+
+== Signing in ==
+The clock comes first; a key or a click opens the sign-in page. Choose the
+account at the bottom left (or with the up and down keys), type the
+password, Enter. An account without a password has only a Sign in button.
+Restart and Shut down are at the bottom right.
+The desktop then runs as that user: own files, own look, and no power over
+the system. Work that needs it asks in the permission window
+([[rozconsent]]) or with `runas`.
+"Permission denied" in a program usually means that it tried to write
+outside your own folder.
+
+== Signing out ==
+Start > Sign out closes all programs of that user (a program can ask to save
+first), stops what is left, also a session of the same user on the
+serial line, deletes that user's files in /tmp, and shows the login screen.
+If the desktop crashes, the login screen comes back too.
+Start > Text mode asks for a name and a password in the text console;
+`desktop` there opens the login screen again.
+
+== When you cannot sign in ==
+Choose "rozOS factory (root, no login)" in the boot menu ([[boot-menu]]):
+everything runs as root once. Then `user password NAME` or `user login off`.
+If the login screen itself fails three times, the text console asks for
+the name and password.
+Anybody who sits at this PC can choose that line too. The login screen keeps
+people apart in daily use; it does not protect a stolen PC (the disk is
+not encrypted).
+
+== How it works ==
+[[init]] starts /bin/rozlogin as root when /etc/rozos.conf has login=on. A
+child draws the page and asks rozauthd about the password. Then the screen,
+keyboard and mouse devices are given to the user, and rozwm runs with the
+rights of that user. The page shows only pictures of the system, never one
+from a user's folder. After wrong passwords the answer takes longer.
+Source: userland/gfx/rozlogin.c, userland/init/init.c.

@@ -40,6 +40,7 @@
 #include <rozwm_proto.h>
 
 #define SHELL "/bin/rozsh"
+#define ROZLOGIN_OFF 3                           /* rozlogin-এর exit code: লগইন পর্দা বন্ধ করা হয়েছে */
 
 static char *const shell_envp[] = { "PATH=/bin:/usr/bin:/usr/local/bin:/home/bin", "HOME=/home", "TERM=rozos",
                                     "USER=root", "SHELL=/bin/rozsh", NULL };
@@ -334,6 +335,27 @@ static void child_ended(pid_t pid, int status)
     }
 }
 
+/* ---------- ধাপ ৪২প: লগইন ----------
+ * /etc/rozos.conf-এ login=on (`user login on`) হলে ডেস্কটপের জায়গায় rozlogin (লগইন পর্দা, তারপর ওই ইউজারের ডেস্কটপ), আর টেক্সট
+ * কনসোল ও serial-এ খোলা root shell-এর বদলে login। বুট শব্দ rootmode = এসব বাদ, আগের মতো root। */
+static int rootmode;
+static volatile sig_atomic_t want_desktop;       /* টেক্সট মোডে কেউ `desktop` দিয়েছে (rozauthd SIGUSR1 পাঠায়) */
+static void on_usr1(int s) { (void)s; want_desktop = 1; }
+
+static int login_on(void)
+{
+    char v[16];
+    if (rootmode || access("/bin/rozlogin", X_OK) < 0 || access("/bin/login", X_OK) < 0) return 0;
+    conf_value("login", v, sizeof(v), "off");
+    return !strcmp(v, "on");
+}
+
+static void exec_login(void)
+{
+    static char *const argv[] = { "login", NULL };
+    execve("/bin/login", argv, shell_envp);
+}
+
 /* serial-এ shell (ডেস্কটপ চলার সময়) */
 static pid_t start_serial_shell(void)
 {
@@ -348,6 +370,13 @@ static pid_t start_serial_shell(void)
         dup2(fd, 2);
         if (fd > 2) close(fd);
         chdir("/home");
+        if (login_on()) {
+            sleep(1);                            /* বারবার ভুল নামে ঘুরতে থাকলে একটু বিরতি */
+            printf("\ninit: the desktop is on the screen; this is the serial line - sign in\n");
+            fflush(stdout);
+            exec_login();
+            _exit(127);
+        }
         printf("\ninit: the desktop is on the screen (make run); this is a shell on the serial line\n");
         execve(SHELL, argv, shell_envp);
         _exit(127);
@@ -360,15 +389,18 @@ static int run_desktop(void)
 {
     struct stat st;
     pid_t wm, ser, pid;
-    int status = 0;
+    int status = 0, lg = login_on();
     if (stat("/bin/rozwm", &st) < 0 || stat("/dev/fb0", &st) < 0) return -1;
-    printf("init: starting the desktop (rozwm) - Start > Text mode, or `textmode`, for the text console\n");
+    if (lg) printf("init: starting the login screen (rozlogin)\n");
+    else printf("init: starting the desktop (rozwm) - Start > Text mode, or `textmode`, for the text console\n");
     ser = start_serial_shell();
     wm = fork();
     if (wm == 0) {
         static char *const argv[] = { "rozwm", "-t", "-k", NULL };
-        chdir("/home");
-        execve("/bin/rozwm", argv, shell_envp);
+        static char *const largv[] = { "rozlogin", NULL };
+        chdir(lg ? "/" : "/home");
+        if (lg) execve("/bin/rozlogin", largv, shell_envp);
+        else execve("/bin/rozwm", argv, shell_envp);
         _exit(127);
     }
     if (wm < 0) return -1;
@@ -377,8 +409,9 @@ static int run_desktop(void)
         if (pid == wm) break;
         child_ended(pid, status);                      /* ধাপ ৪২ণ, ৪২দ */
         if (pid == ser) ser = start_serial_shell();    /* serial shell শেষ হলে নতুন */
-        if (pid < 0) break;
+        if (pid < 0 && errno != EINTR) break;
     }
+    want_desktop = 0;
     if (ser > 0) {                                     /* টেক্সট মোডে serial কনসোলের shell-এ যায় */
         kill(-ser, SIGHUP);
         kill(ser, SIGKILL);
@@ -395,6 +428,13 @@ static pid_t start_shell(void)
                                   "SHELL=/bin/rozsh", NULL };
     pid_t pid = fork();
     if (pid == 0) {
+        if (login_on()) {                        /* ধাপ ৪২প */
+            printf("\nWelcome to rozOS. Sign in (`desktop` then goes back to the login screen):\n");
+            fflush(stdout);
+            chdir("/");
+            exec_login();
+            _exit(127);
+        }
         chdir("/home");
         execve(SHELL, argv, envp);
         fprintf(stderr, "init: cannot run %s: %s\n", SHELL, strerror(errno));
@@ -1010,16 +1050,30 @@ int main(int argc, char **argv)
     start_authd();                               /* ধাপ ৪২ণ */
     panel_dir();                                 /* ধাপ ৪২ধ-২: সার্ভিস আর প্যাকেজের আগে */
     start_services(argc > 1 && !strcmp(argv[1], "text"));   /* ধাপ ৪২দ */
-    if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) {
-        int r = run_desktop();
-        if (r > 0) printf("\ninit: the desktop ended (code %d) - text console\n", r);
+    {   /* ধাপ ৪২প (SA_RESTART ছাড়া: নিচের wait() জাগতে হবে) */
+        struct sigaction sa;
+        int i;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_usr1;
+        sigaction(SIGUSR1, &sa, NULL);
+        for (i = 1; i < argc; i++) if (!strcmp(argv[i], "rootmode")) rootmode = 1;
+        if (rootmode) printf("init: root, no login (chosen in the boot menu)\n");
     }
-    printf("init: starting " SHELL "\n");
-
+    if (!(argc > 1 && !strcmp(argv[1], "text")) && conf_wants_desktop()) want_desktop = 1;
+    else printf("init: starting %s\n", login_on() ? "/bin/login" : SHELL);
     for (;;) {
-        int status;
-        pid_t shell = start_shell(), pid;
+        int status = 0;
+        pid_t shell, pid;
         long t0;
+        while (want_desktop) {                   /* বুটে, আর টেক্সট মোড থেকে `desktop` দিলে */
+            int r;
+            want_desktop = 0;
+            r = run_desktop();
+            if (r == ROZLOGIN_OFF) { want_desktop = 1; continue; }     /* মাঝে `user login off`: এবার root ডেস্কটপ */
+            if (r > 0) printf("\ninit: the desktop ended (code %d) - text console\n", r);
+            printf("init: starting %s\n", login_on() ? "/bin/login" : SHELL);
+        }
+        shell = start_shell();
 
         if (shell < 0) {
             fprintf(stderr, "init: fork failed: %s\n", strerror(errno));
@@ -1030,8 +1084,10 @@ int main(int argc, char **argv)
         do {
             pid = wait(&status);                 /* অন্য সন্তান এলে শুধু সরানো */
             child_ended(pid, status);            /* ধাপ ৪২ণ, ৪২দ */
-        } while (pid > 0 && pid != shell);
+            if (want_desktop && pid != shell) kill(shell, SIGKILL);    /* ৪২প: login মরলে rozauthd তার shell-কে SIGHUP দেয় */
+        } while ((pid > 0 && pid != shell) || (pid < 0 && errno == EINTR));
 
+        if (want_desktop) continue;              /* ধাপ ৪২প: shell নিজে শেষ হয়নি, ডেস্কটপে ফেরা */
         if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
             fails++;
         } else {

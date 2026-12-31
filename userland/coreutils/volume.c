@@ -9,12 +9,20 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/soundcard.h>
 
 int main(int argc, char **argv)
 {
     int m = open("/dev/mixer", O_RDWR), v = 0;
-    static const char *saved = "/etc/rozos-volume";
+    const char *saved = "/etc/rozos-volume", *h = getenv("HOME");
+    char own[300];
+    if (geteuid() != 0 && h && h[0]) {           /* ধাপ ৪২প: ইউজার /etc-তে লিখতে পারে না, নিজেরটা নিজের ফোল্ডারে */
+        snprintf(own, sizeof(own), "%s/.config", h);
+        mkdir(own, 0755);
+        snprintf(own, sizeof(own), "%s/.config/volume", h);
+        saved = own;
+    }
     if (m < 0) { fprintf(stderr, "volume: no sound card driver (help sound)\n"); return 1; }
     if (ioctl(m, SOUND_MIXER_READ_VOLUME, &v) < 0) { perror("volume"); return 1; }
     if (argc >= 2) {

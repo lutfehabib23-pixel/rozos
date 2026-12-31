@@ -13,4 +13,7 @@ is started again after 1, 2, 5, 10, then 30 seconds; one that ends by
 itself (`bt stop`) stays off until the next start. /etc/autostart-disabled
 lists the ones switched off ([[settings]] > Startup apps). When you boot
 in text mode they wait until you type `desktop`.
+Phase 42u: with `user login on` init starts the login screen ([[rozlogin]])
+instead of the desktop, and `login` instead of a root shell in text mode and
+on the serial line. The boot word `rootmode` turns that off for one start.
 Boot with "rozOS (no init)" in the boot menu to skip it ([[boot]]).

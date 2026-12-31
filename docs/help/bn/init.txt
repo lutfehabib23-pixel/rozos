@@ -9,5 +9,7 @@ rozauthd-ও চালায় (অ্যাকাউন্ট আর পাস
 তারপর ৩০ সেকেন্ড পরে আবার চালায়; নিজে শেষ হলে (`bt stop`) পরের চালু পর্যন্ত বন্ধ থাকে।
 /etc/autostart-disabled-এ বন্ধ করাগুলোর তালিকা ([[settings]] > Startup apps)। Text mode-এ চালু করলে
 `desktop` না লেখা পর্যন্ত এগুলো অপেক্ষা করে।
+ধাপ 42u: `user login on` দিলে init ডেস্কটপের জায়গায় লগইন পর্দা ([[rozlogin]]) চালায়, আর text mode ও
+serial-এ root shell-এর জায়গায় `login`। বুট শব্দ `rootmode` একবারের জন্য এটা বন্ধ করে।
 এটা বাদ দিতে boot মেনুতে "rozOS (no init)" দিয়ে চালু করুন ([[boot]])।
-#en-sha 47ffb6309c891b9d6c53ca4329099522d7fa15ec5492b10a7521e8971cae8dba
+#en-sha e9652ed44763db9f3c5f8120d16fa593e89432627f7ca7f301c79bbe00214b6f

@@ -80,6 +80,7 @@ entry() {  # title path extra
     done
     entry "rozOS factory (build $(field "$NEW_TAG" 2), gcc) - default" /rozos-factory.elf ""
     entry "rozOS factory (text mode, no desktop)" /rozos-factory.elf " text"
+    entry "rozOS factory (root, no login)" /rozos-factory.elf " rootmode"
     entry "rozOS factory (no init: kernel monitor)" /rozos-factory.elf " noinit"
 } > "$TMP/limine.conf"
 

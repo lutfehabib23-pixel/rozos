@@ -1,4 +1,6 @@
 # textmode - ডেস্কটপ ছেড়ে যাওয়া (leave the desktop)
 [[desktop]] দেখুন: `textmode` (লেখার console), `textmode -r` (আবার চালু),
 `textmode -p` (বন্ধ)। ডেস্কটপে ফেরা: `desktop`।
-#en-sha 902612f24266496010ec7fd9106cce8cf576ca6312cfe3564befc6f1ab713507
+লগইন পর্দা চালু থাকলে text mode নাম আর পাসওয়ার্ড চায়, আর `desktop` দিলে সেই session শেষ
+হয়ে লগইন পর্দা আসে ([[rozlogin]])।
+#en-sha 180cdd344bf2b84f8c7fed0c21b8714dc376eb815860f4bde691b082f10ff0d1

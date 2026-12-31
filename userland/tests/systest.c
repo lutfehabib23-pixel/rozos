@@ -7499,6 +7499,60 @@ static void test_phase42s(void)
     waitpid(c, NULL, 0);
 }
 
+/* ---------- ধাপ ৪২প: লগইন পর্দা চালু-বন্ধ (নকল জায়গায়; নিজের অ্যাকাউন্ট আর /etc-তে হাত পড়ে না) ---------- */
+static void test_phase42u(void)
+{
+    char msg[160], *rmv[] = { "/bin/rm", "-r", A42, NULL }, *desk[] = { "desktop", NULL }, *lg[] = { "rozlogin", NULL };
+    struct stat st;
+    int ok, fd, n = 0, st2 = 0;
+    pid_t d, c;
+    mkdir(A42, 0755);
+    chmod(A42, 0755);
+    d = a42_start();
+    ok = a42(RA_SCREEN, RA_F_ADMIN, NULL, NULL, NULL, NULL, NULL) == RA_ENOACCT && !file_has(A42 "/etc/rozos.conf", "login=on", "login=on");
+    check(ok, "login screen: it cannot be turned on without an account");
+    ok = a42(RA_ADD, 0, NULL, NULL, "bimal", "", "boss pw") == 0 && a42(RA_ADD, RA_F_ADMIN, NULL, NULL, "asha", "pw", NULL) == 0 &&
+         stat(A42 "/home/bimal", &st) == 0;
+    if ((c = fork()) == 0) {
+        be_user(st.st_uid, st.st_gid, 0, NULL);
+        STEP(a42(RA_SCREEN, RA_F_ADMIN, NULL, NULL, NULL, NULL, NULL) == RA_EDENIED);
+        STEP(a42(RA_SCREEN, RA_F_ADMIN, "bimal", "", NULL, NULL, NULL) == RA_EDENIED);
+        STEP(a42(RA_SCREEN, RA_F_ADMIN, "admin", "boss pw", NULL, NULL, NULL) == 0);
+        STEP(a42(RA_SCREEN, 0, NULL, NULL, NULL, NULL, NULL) == RA_EDENIED);     /* বন্ধ করাও Administrator-এর */
+        _exit(0);
+    }
+    n = 0;
+    ok = result(c, msg, sizeof(msg), "login screen: on and off only with the admin password") && ok;
+    check(ok && file_has(A42 "/etc/rozos.conf", "login=on", "login=on"), msg);
+    ok = a42_run(RA_TASK, NULL, NULL, NULL, NULL, desk, NULL, msg, sizeof(msg)) == 0;
+    if ((fd = open(A42 "/desk", O_WRONLY | O_CREAT | O_TRUNC, 0666)) >= 0) close(fd);
+    ok = ok && a42_run(RA_TASK, NULL, NULL, NULL, NULL, desk, NULL, msg, sizeof(msg)) != 0;
+    check(ok, "login screen: `desktop` in text mode asks init, but not when a desktop is running");
+    ok = a42(RA_DEL, 0, NULL, NULL, "bimal", NULL, NULL) == 0 && file_has(A42 "/etc/rozos.conf", "login=on", "login=on") &&
+         a42(RA_DEL, 0, NULL, NULL, "asha", NULL, NULL) == 0 && file_has(A42 "/etc/rozos.conf", "login=off", "login=off");
+    check(ok, "login screen: deleting the last account turns it off");
+    kill(d, SIGTERM);
+    waitpid(d, NULL, 0);
+    if ((c = fork()) == 0) {                     /* init ছাড়া কেউ চালাতে পারে না: root-ও না, ইউজারও না */
+        be_user(1000, 1000, 0, NULL);
+        fd = open("/dev/null", O_RDWR);
+        dup2(fd, 1); dup2(fd, 2);
+        execv("/bin/rozlogin", lg);
+        _exit(127);
+    }
+    ok = waitpid(c, &n, 0) == c && WIFEXITED(n) && WEXITSTATUS(n) == 1;
+    if ((c = fork()) == 0) {
+        fd = open("/dev/null", O_RDWR);
+        dup2(fd, 1); dup2(fd, 2);
+        execv("/bin/rozlogin", lg);
+        _exit(127);
+    }
+    ok = waitpid(c, &st2, 0) == c && WIFEXITED(st2) && WEXITSTATUS(st2) == 2 && ok;
+    check(ok, "login screen: only init can start it");
+    if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(1); }
+    waitpid(c, NULL, 0);
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -7918,6 +7972,7 @@ static void test_phase38s(void)
     test_phase42q();                             /* ধাপ ৪২থ: WebP */
     test_phase42r();
     test_phase42s();                             /* ধাপ ৪২ধ: অনুমতির জানালা */
+    test_phase42u();                             /* ধাপ ৪২প: লগইন পর্দা */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

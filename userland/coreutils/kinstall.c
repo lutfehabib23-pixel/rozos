@@ -235,6 +235,7 @@ static int write_menu(void)
     entry(f, title, "/rozos-factory.elf", "");
     snprintf(title, sizeof(title), "rozOS factory (text mode, no desktop)");   /* ধাপ ১৪ */
     entry(f, title, "/rozos-factory.elf", " text");
+    entry(f, "rozOS factory (root, no login)", "/rozos-factory.elf", " rootmode");   /* ধাপ ৪২প: লগইন পর্দায় আটকে গেলে */
     snprintf(title, sizeof(title), "rozOS factory (no init: kernel monitor)");
     entry(f, title, "/rozos-factory.elf", " noinit");
     if (access(BOOT "/rozos-previous.elf", F_OK) == 0) {   /* ধাপ ৩৯ছ: আপডেটের আগের সংস্করণ (rozinstall রাখে) */

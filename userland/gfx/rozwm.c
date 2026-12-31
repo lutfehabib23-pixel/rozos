@@ -103,7 +103,7 @@ static int mouse_mods;                    /* ধাপ ২৭ক-৩: শেষ 
 static int running = 1;
 static int utc_offset_min;
 static gfx_surface *wallpaper;
-static char exit_action;            /* 't' text, 'r' restart, 'p' poweroff */
+static char exit_action;            /* 't' text, 's' sign out (ধাপ ৪২প), 'r' restart, 'p' poweroff */
 /* ধাপ ৩৪চ: কিবোর্ড — Windows কী (একা চেপে ছাড়লে Start, Win+E = Files), Shift (Shift+Tab) */
 static int super_down, super_used, shift_down;
 static int ptt_on;                         /* whisper ধাপ ঙ: Win+V চেপে রাখা (Rozy-র push-to-talk) */
@@ -686,8 +686,28 @@ static void load_apps(void)
 #define MENU_W   200
 #define SUB_W    260
 #define ITEM_H   24
-enum { FIXED_TERM = 0, FIXED_ABOUT, FIXED_TEXT, FIXED_RESTART, FIXED_OFF, NFIXED };   /* ধাপ ২১: About */
-static const char *const fixed_names[NFIXED] = { "Terminal", "About rozOS", "Text mode", "Restart", "Shut down" };
+enum { FIXED_TERM = 0, FIXED_ABOUT, FIXED_TEXT, FIXED_SIGNOUT, FIXED_RESTART, FIXED_OFF, NFIXED };   /* ধাপ ২১: About; ধাপ ৪২প: Sign out */
+static const char *const fixed_names[NFIXED] = { "Terminal", "About rozOS", "Text mode", "Sign out", "Restart", "Shut down" };
+/* ধাপ ৪২প: মেনুতে যেগুলো দেখায়, পরপর। Sign out শুধু লগইন পর্দা দিয়ে ঢুকলে (rozlogin ROZ_SESSION দেয়); বাকিদের আগের পাঁচটাই */
+static int fixv[NFIXED] = { FIXED_TERM, FIXED_ABOUT, FIXED_TEXT, FIXED_RESTART, FIXED_OFF }, nfix = NFIXED - 1;
+static void begin_exit(char action);
+
+static void fixed_setup(void)
+{
+    int i;
+    if (!getenv("ROZ_SESSION")) return;
+    for (i = 0; i < NFIXED; i++) fixv[i] = i;
+    nfix = NFIXED;
+}
+
+/* নিচের বোতাম: মেনুর k-তমটা */
+static void fixed_run(int k)
+{
+    int f = k >= 0 && k < nfix ? fixv[k] : -1;
+    if (f == FIXED_TERM) spawn_terminal(NULL, 0);
+    else if (f == FIXED_ABOUT) spawn("about");
+    else if (f >= 0) begin_exit(f == FIXED_TEXT ? 't' : f == FIXED_SIGNOUT ? 's' : f == FIXED_RESTART ? 'r' : 'p');   /* ৩৪চ: নিরাপদে */
+}
 static int menu_open, menu_hover = -1, sub_cat = -1, sub_hover = -1;
 static int menu_x, menu_y, menu_h, sub_x, sub_y, sub_h, sub_n;
 /* ধাপ ৩২ঘ: Modern Start — মাঝখানে বড় প্যানেল: সব অ্যাপ ঘরে ঘরে (আইকন + নাম), নিচে Terminal/About/
@@ -727,7 +747,7 @@ static int in_start(int px, int py);
 static int modern(void);
 
 /* প্রধান মেনুর সারি: 0..ncats-1 বিভাগ, তারপর বিভাজক, তারপর NFIXED */
-static int menu_rows(void) { return ncats + NFIXED; }
+static int menu_rows(void) { return ncats + nfix; }
 
 static void menu_geometry(void)
 {
@@ -860,7 +880,7 @@ static void mcell_rect(int i, int *x, int *y)
 
 static void mfixed_rect(int f, int *x, int *y, int *w, int *h)
 {
-    int bw = (menu_w - 32) / NFIXED;
+    int bw = (menu_w - 32) / nfix;
     *x = menu_x + 16 + f * bw;
     *y = menu_y + menu_h - MBAR_H + 8;
     *w = bw - 6;
@@ -934,25 +954,25 @@ static void draw_menu_modern(void)
     gfx_hline(S, menu_x + 1, menu_y + menu_h - MBAR_H, menu_w - 2, T->line);
     /* ধাপ ৩৭ঠ: লেখার বোতামের বদলে আইকন (জায়গা আর কাজ একই); নামটা আইকনের পাশে ছোট করে,
      * আর ওপর দিয়ে গেলে বারের ওপরে পুরো নাম */
-    for (i = 0; i < NFIXED; i++) {
-        static const int glyph[NFIXED] = { UG_TERMINAL, UG_INFO, UG_FILE_TEXT, UG_REFRESH, UG_POWER };
-        int x, y, w, h, tw = gfx_text_width(NULL, fixed_names[i]), hov = menu_hover == 1000 + i;
-        uint32_t ic = hov && i == FIXED_OFF ? GFX_WHITE : T->text;
+    for (i = 0; i < nfix; i++) {
+        static const int glyph[NFIXED] = { UG_TERMINAL, UG_INFO, UG_FILE_TEXT, UG_ARROW_RIGHT, UG_REFRESH, UG_POWER };
+        int f = fixv[i], x, y, w, h, tw = gfx_text_width(NULL, fixed_names[f]), hov = menu_hover == 1000 + i;
+        uint32_t ic = hov && f == FIXED_OFF ? GFX_WHITE : T->text;
         mfixed_rect(i, &x, &y, &w, &h);
-        if (hov) gfx_fill_round_rect(S, x, y, w, h, 4, i == FIXED_OFF ? T->close_hover : T->face_hover);
+        if (hov) gfx_fill_round_rect(S, x, y, w, h, 4, f == FIXED_OFF ? T->close_hover : T->face_hover);
         if (tw + 26 <= w) {                                  /* জায়গা আছে: আইকন + নাম */
             int gx = x + (w - (tw + 26)) / 2;
-            ug_glyph(S, glyph[i], gx, y + (h - 20) / 2, 20, ic);
-            gfx_text(S, NULL, gx + 26, y + (h - 16) / 2, fixed_names[i], ic);
+            ug_glyph(S, glyph[f], gx, y + (h - 20) / 2, 20, ic);
+            gfx_text(S, NULL, gx + 26, y + (h - 16) / 2, fixed_names[f], ic);
         } else {                                             /* সরু: শুধু আইকন, নাম ওপরে */
-            ug_glyph(S, glyph[i], x + (w - 20) / 2, y + (h - 20) / 2, 20, ic);
+            ug_glyph(S, glyph[f], x + (w - 20) / 2, y + (h - 20) / 2, 20, ic);
             if (hov) {
                 int bx = x + w / 2 - (tw + 16) / 2;
                 if (bx < menu_x + 4) bx = menu_x + 4;
                 if (bx + tw + 16 > menu_x + menu_w - 4) bx = menu_x + menu_w - 4 - (tw + 16);
                 gfx_fill_round_rect(S, bx, y - 30, tw + 16, 24, 6, T->window_bg);
                 gfx_round_rect(S, bx, y - 30, tw + 16, 24, 6, T->light);
-                gfx_text(S, NULL, bx + 8, y - 26, fixed_names[i], T->text);
+                gfx_text(S, NULL, bx + 8, y - 26, fixed_names[f], T->text);
             }
         }
     }
@@ -973,8 +993,8 @@ static void draw_menu(void)
     }
     ui_separator(S, menu_x + 6, y + 4, MENU_W - 12);
     y += 10;
-    for (i = 0; i < NFIXED; i++, y += ITEM_H) {
-        ui_menu_item(S, menu_x + 4, y, MENU_W - 8, ITEM_H, fixed_names[i], ncats + i == menu_hover);
+    for (i = 0; i < nfix; i++, y += ITEM_H) {
+        ui_menu_item(S, menu_x + 4, y, MENU_W - 8, ITEM_H, fixed_names[fixv[i]], ncats + i == menu_hover);
     }
     if (sub_cat >= 0 && sub_n > 0) {
         ui_panel(S, sub_x, sub_y, SUB_W, sub_h, T->face, 1);
@@ -1006,9 +1026,7 @@ static void menu_activate_modern(int hit)
         else if (a >= 0) spawn_terminal(apps[a].run, apps[a].wait);
     } else {
         int f = hit - 1000;
-        if (f == FIXED_TERM) spawn_terminal(NULL, 0);
-        else if (f == FIXED_ABOUT) spawn("about");
-        else begin_exit(f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p');
+        fixed_run(f);
     }
 }
 
@@ -1029,21 +1047,21 @@ static void menu_nav_modern(int k)
         if (abs > 0) menu_hover_abs(abs - 1);
         else if (f > 0) menu_hover = 1000 + f - 1;
         else if (f == 0 && mlist_n) menu_hover_abs(mlist_n - 1);
-        else if (abs == 0 || (abs < 0 && f < 0)) menu_hover = 1000 + NFIXED - 1;
+        else if (abs == 0 || (abs < 0 && f < 0)) menu_hover = 1000 + nfix - 1;
     } else if (k == GFX_KEY_RIGHT || k == '\t') {
         if (abs >= 0 && abs + 1 < mlist_n) menu_hover_abs(abs + 1);
         else if (abs >= 0 || (f < 0 && !mlist_n)) menu_hover = 1000;
-        else if (f >= 0 && f + 1 < NFIXED) menu_hover = 1000 + f + 1;
+        else if (f >= 0 && f + 1 < nfix) menu_hover = 1000 + f + 1;
         else if (mlist_n) menu_hover_abs(0);
         else menu_hover = 1000;
     } else if (k == GFX_KEY_DOWN) {
         if (abs < 0 && f < 0) { if (mlist_n) menu_hover_abs(0); else menu_hover = 1000; }
         else if (abs >= 0 && abs + MCOLS < mlist_n) menu_hover_abs(abs + MCOLS);
-        else if (abs >= 0) menu_hover = 1000 + (abs % MCOLS) * NFIXED / MCOLS;
+        else if (abs >= 0) menu_hover = 1000 + (abs % MCOLS) * nfix / MCOLS;
     } else if (k == GFX_KEY_UP) {
         if (abs >= MCOLS) menu_hover_abs(abs - MCOLS);
         else if (f >= 0 && mlist_n) {
-            int last = (mlist_n - 1) / MCOLS * MCOLS, col = f * MCOLS / NFIXED;
+            int last = (mlist_n - 1) / MCOLS * MCOLS, col = f * MCOLS / nfix;
             menu_hover_abs(last + col < mlist_n ? last + col : mlist_n - 1);
         }
     }
@@ -1115,9 +1133,7 @@ static void menu_key_classic(int k)
     } else if ((k == '\n' || k == '\r') && menu_hover >= ncats) {
         int f = menu_hover - ncats;
         open_menu(0);
-        if (f == FIXED_TERM) spawn_terminal(NULL, 0);
-        else if (f == FIXED_ABOUT) spawn("about");
-        else begin_exit(f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p');
+        fixed_run(f);
         return;
     }
     damage_menu();
@@ -1160,7 +1176,7 @@ static int menu_mouse_modern(int type, int x, int y)
             mcell_rect(i, &cx, &cy);
             if (x >= cx && x < cx + MCELL_W - 4 && y >= cy && y < cy + MCELL_H - 4) hit = i;
         }
-        for (i = 0; i < NFIXED && hit < 0; i++) {
+        for (i = 0; i < nfix && hit < 0; i++) {
             int fx, fy, fw, fh;
             mfixed_rect(i, &fx, &fy, &fw, &fh);
             if (x >= fx && x < fx + fw && y >= fy && y < fy + fh) hit = 1000 + i;
@@ -1204,7 +1220,7 @@ static int menu_mouse(int type, int x, int y)
         if (yy >= 0 && yy < ncats * ITEM_H) row = yy / ITEM_H;
         else if (yy >= ncats * ITEM_H + 10) {
             int f = (yy - ncats * ITEM_H - 10) / ITEM_H;
-            if (f < NFIXED) row = ncats + f;
+            if (f < nfix) row = ncats + f;
         }
         if (row != menu_hover) {
             damage_menu();
@@ -1221,9 +1237,7 @@ static int menu_mouse(int type, int x, int y)
         if (type == GFX_EV_MOUSE_UP && row >= ncats) {
             int f = row - ncats;
             open_menu(0);
-            if (f == FIXED_TERM) spawn_terminal(NULL, 0);
-            else if (f == FIXED_ABOUT) spawn("about");
-            else begin_exit(f == FIXED_TEXT ? 't' : f == FIXED_RESTART ? 'r' : 'p');   /* ৩৪চ: নিরাপদে */
+            fixed_run(f);
         }
         return 1;
     }
@@ -3954,6 +3968,7 @@ static void begin_exit(char action)
     exit_prompt = 0;
     for (i = 0; i < MAXWIN; i++) if (wins[i].used) request_close(i);
     set_osd(action == 'p' ? "Shutting down - closing programs..." : action == 'r' ? "Restarting - closing programs..."
+                          : action == 's' ? "Signing out - closing programs..."
                           : "Closing programs...");
 }
 
@@ -3989,6 +4004,7 @@ static void draw_exit_prompt(void)
     for (b = 0; b < 2; b++) {
         int bx, by, bw, bh, hov, tw;
         const char *t = b ? "Cancel" : exit_pending == 'p' ? "Shut down anyway" : exit_pending == 'r' ? "Restart anyway"
+                      : exit_pending == 's' ? "Sign out anyway"
                                                                                     : "Close anyway";
         exit_btn_rect(b, &bx, &by, &bw, &bh);
         hov = mx >= bx && mx < bx + bw && my >= by && my < by + bh;
@@ -5144,6 +5160,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i0], "-k")) gfx_input_keyboard_only(1);   /* init: serial আলাদা */
     }
     setenv("ROZWM_SERVER", "1", 1);
+    fixed_setup();                               /* ধাপ ৪২প */
     if (gfx_init_fullscreen() < 0) {
         perror("rozwm: /dev/fb0");
         return 1;
@@ -5401,5 +5418,6 @@ int main(int argc, char **argv)
     gfx_quit();
     if (exit_action == 'r') execl("/bin/reboot", "reboot", (char *)NULL);
     if (exit_action == 'p') execl("/bin/poweroff", "poweroff", (char *)NULL);
+    if (exit_action == 's') return ROZWM_SIGNOUT;    /* ধাপ ৪২প: rozlogin আবার লগইন পর্দা দেখায় */
     return 0;
 }

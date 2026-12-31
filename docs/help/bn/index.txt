@@ -26,6 +26,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[faceswap]]        Face Swap: ছবি বা sprite ফ্রেমে একটা মুখ বসানো (37f)
   [[sbase]]           grep, sed, sort, head, tail, find, xargs ... (sbase)
   [[user]]            অ্যাকাউন্ট আর পাসওয়ার্ড: user, login, runas (42o)
+  [[rozlogin]]        লগইন পর্দা, Sign out: user login on (42u)
   [[rozconsent]]      অনুমতির জানালা, Run as administrator (42s)
   [[modules]]         কার্নেল module: insmod, lsmod, rmmod, নিজেরটা লেখা
   [[mount]]           ডিস্ক: mount, umount, NVMe, /mnt
@@ -131,4 +132,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 30d83382a6a0ebb1f764c3c60f5351b393884a601aee963f6e075cf0252ed6b1
+#en-sha c3be25e8779efed37e7c62e2694c714d9a73bd5777af2de319467b9a76bc98e1

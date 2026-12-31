@@ -17,6 +17,9 @@ older init puts the previous system files back, then rozOS starts. See
 [[rozupdate]] ("Going back to the previous version").
 "rozOS factory (text mode, no desktop)" boots without the desktop
 (kernel command line word `text`), see [[desktop]].
+"rozOS factory (root, no login)" (phase 42u) skips the login screen once:
+everything runs as root (word `rootmode`). For when you cannot sign in. Anybody
+at this PC can choose it, see [[rozlogin]].
 Other words for the kernel command line (in the menu press e on an entry,
 add to the `cmdline:` line, F10 to boot): `diskwrite` lets rozOS write to
 every disk on a real computer ([[disks]], phase 15b).

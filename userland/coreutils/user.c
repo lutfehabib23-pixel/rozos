@@ -4,6 +4,7 @@
  *   user del NAME [--files]
  *   user password [NAME | admin] [--none]
  *   user type NAME admin|standard
+ *   user login on|off          rozOS চালু হলে লগইন পর্দা (ধাপ ৪২প)
  * সব কাজ rozauthd করে; root না হলে Administrator-এর পাসওয়ার্ড চায় (নিজের পাসওয়ার্ড বদলাতে নিজেরটাই)। */
 
 #include <rozauth.h>
@@ -18,7 +19,8 @@ static int usage(void)
                     "       user add NAME [--admin] [--full \"FULL NAME\"] [--no-password]\n"
                     "       user del NAME [--files]\n"
                     "       user password [NAME | admin] [--none]\n"
-                    "       user type NAME admin|standard          (help user)\n");
+                    "       user type NAME admin|standard\n"
+                    "       user login on|off                      (help user)\n");
     return 1;
 }
 static int done(int r)
@@ -44,6 +46,16 @@ static int new_pw(const char *what, char out[RA_PW + 1])
     return r ? -1 : 0;
 }
 
+static int login_on(void)
+{
+    FILE *f = fopen("/etc/rozos.conf", "r");
+    char l[200];
+    int on = 0;
+    while (f && fgets(l, sizeof(l), f)) if (!strncmp(l, "login=", 6)) on = !strncmp(l + 6, "on", 2);
+    if (f) fclose(f);
+    return on;
+}
+
 static int show(void)
 {
     const char *p = list;
@@ -55,6 +67,7 @@ static int show(void)
         printf("%-20s  %-13s  %-8s  %s\n", a.name, a.admin ? "Administrator" : "Standard", a.haspw ? "yes" : "none", a.full);
     }
     if (!n) printf("No accounts yet: everything runs as root. Make one with: user add NAME\n");
+    if (n) printf("Login screen when rozOS starts: %s\n", login_on() ? "on" : "off (turn it on: user login on)");
     if (adminpw_set) printf("A separate admin password is set (change it: user password admin).\n");
     return 0;
 }
@@ -154,6 +167,16 @@ int main(int argc, char **argv)
         if ((r = ra_ask_admin(NULL, auth, authpw)) < 0) return done(r);
         r = ra_call(NULL, RA_TYPE, admin ? RA_F_ADMIN : 0, s, NULL, 0);
         if (r >= 0) printf("%s is %s now (from the next sign-in).\n", argv[2], admin ? "an Administrator" : "a Standard user");
+        return done(r);
+    }
+    if (!strcmp(c, "login") && argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
+        int on = argv[2][1] == 'n';
+        s[RA_USER] = NULL;
+        if ((r = ra_ask_admin(NULL, auth, authpw)) < 0) return done(r);
+        r = ra_call(NULL, RA_SCREEN, on ? RA_F_ADMIN : 0, s, NULL, 0);
+        if (r >= 0 && on) printf("rozOS shows the login screen from the next start. Text mode asks for a name too.\n"
+                                 "If you cannot sign in: choose \"root, no login\" in the boot menu, then: user login off\n");
+        else if (r >= 0) printf("No login screen from the next start: the desktop runs as root, as before.\n");
         return done(r);
     }
     return usage();

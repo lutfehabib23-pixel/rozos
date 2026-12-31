@@ -36,6 +36,7 @@
 #include <stdint.h>
 
 #define ROZWM_SOCKET "/tmp/.rozwm"
+#define ROZWM_SIGNOUT 10            /* ধাপ ৪২প: rozwm-এর exit code — Start > Sign out */
 #define ROZWM_DND_FILE "/tmp/.rozdnd"  /* ধাপ ৩৩ঞ: টেনে আনা জিনিসের পথ, প্রতি লাইনে একটা */
 
 enum {

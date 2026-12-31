@@ -71,7 +71,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.42.19-phase42t"
+#define ROZOS_VERSION "0.42.20-phase42u"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -433,7 +433,10 @@ static void start_init(void)
     static const char *const argv_desktop[] = { "/bin/init", NULL };
     static const char *const argv_text[] = { "/bin/init", "text", NULL };
     static const char *const argv_rollback[] = { "/bin/init", "rollback", NULL };   /* ধাপ ৩৯ছ */
-    const char *const *argv = cmdline_has("text") ? argv_text : argv_desktop;
+    static const char *const argv_root[] = { "/bin/init", "rootmode", NULL };       /* ধাপ ৪২প: বুট মেনুর "root, no login" */
+    static const char *const argv_text_root[] = { "/bin/init", "text", "rootmode", NULL };
+    int nolog = cmdline_has("rootmode");
+    const char *const *argv = cmdline_has("text") ? (nolog ? argv_text_root : argv_text) : nolog ? argv_root : argv_desktop;
     const char *path = "/bin/init";
     struct vfs_stat st;
     char msg[96];

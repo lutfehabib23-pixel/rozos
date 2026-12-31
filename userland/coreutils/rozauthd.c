@@ -450,6 +450,7 @@ static int authorize(void)
 }
 
 /* ---------- কাজ ---------- */
+static int conf_put(const char *key, const char *val);
 static int do_list(void)
 {
     char *b = load("/etc/passwd"), l[1024], *o;
@@ -642,6 +643,7 @@ static int do_del(void)
     if (user_busy(&a)) return RA_EBUSY;
     drop_lines(a.name);
     if (get_acct(S[RA_USER], &a)) return -EIO;
+    if (!count(0)) conf_put("login", "off");     /* ধাপ ৪২প: কেউ নেই, তাই লগইন পর্দায় ঢোকার কেউ থাকত না */
     if (rq.flags & RA_F_FILES) {
         /* ওই ইউজার হয়েই মোছা: তার ফোল্ডারে যা-ই থাকুক, বাইরের কিছুতে হাত পড়ে না */
         c = fork();
@@ -654,6 +656,14 @@ static int do_del(void)
     }
     sync();
     return 0;
+}
+
+/* ধাপ ৪২প: লগইন পর্দা — /etc/rozos.conf-এর login=on|off; init আর rozlogin পড়ে */
+static int do_screen(void)
+{
+    int on = (rq.flags & RA_F_ADMIN) != 0;
+    if (on && !count(0)) return RA_ENOACCT;
+    return conf_put("login", on ? "on" : "off");
 }
 
 static int do_type(void)
@@ -761,6 +771,7 @@ static void job_child(const struct acct *u, int tty)
     _exit(errno == ENOENT ? 127 : 126);
 }
 
+static long desk_uid(void);
 /* ---------- ধাপ ৪২দ: বাঁধা তালিকার কাজ ---------- */
 #define OS_ISO "/var/cache/rozupdate/rozos-update.iso"      /* rozupdate-এর সার্ভিস স্বাক্ষর আর sha256 মিলিয়ে তবে এই নামে রাখে */
 
@@ -847,6 +858,10 @@ static int task_plan(int n, char **cmd, int max, int *lock)
         C("/bin/eject"); C(a);
     }
     else if (!strcmp(t, "clock-now") && n == 1) { if (!base[0]) unlink("/tmp/.rozntp"); C("/bin/rozntp"); }
+    else if (!strcmp(t, "desktop") && n == 1) {  /* ধাপ ৪২প: টেক্সট মোড থেকে `desktop` — init লগইন পর্দা খোলে */
+        if (desk_uid() >= 0) return RA_EDESKUP;
+        if (!base[0] && kill(1, SIGUSR1) < 0) return -errno;
+    }
     else if (!strcmp(t, "clock-offset") && n == 2) {
         struct timezone tz;
         if (!offset_ok(a, &off)) return RA_ETASK;
@@ -1185,7 +1200,7 @@ static int get_request(void)
 
 static void serve(void)
 {
-    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login", "task" };
+    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login", "task", "login-screen" };
     char what[500];
     struct acct u;
     int r = 0, n = get_request(), lk = -1, i;
@@ -1196,11 +1211,12 @@ static void serve(void)
         if (r < 0) reply(r, NULL, 0, 0);
         return;
     }
-    if (rq.op < RA_ADD || rq.op > RA_TASK) { reply(RA_EPROTO, NULL, 0, 0); return; }
-    if (rq.op >= RA_RUN && (job_fd[3] < 3 || (rq.op != RA_LOGIN && !n))) { reply(RA_EPROTO, NULL, 0, 0); return; }
+    if (rq.op < RA_ADD || rq.op > RA_SCREEN) { reply(RA_EPROTO, NULL, 0, 0); return; }
+    if (rq.op >= RA_RUN && rq.op <= RA_TASK && (job_fd[3] < 3 || (rq.op != RA_LOGIN && !n))) { reply(RA_EPROTO, NULL, 0, 0); return; }
     k = 0;
     what[0] = 0;
     if (rq.op == RA_RUN || rq.op == RA_TASK) for (i = 0; i < n && k < sizeof(what) - 1; i++) k += (size_t)snprintf(what + k, sizeof(what) - k, "%s%s", i ? " " : "", job_argv[i]);
+    else if (rq.op == RA_SCREEN) strcpy(what, rq.flags & RA_F_ADMIN ? "on" : "off");
     else snprintf(what, sizeof(what), "%s%s", S[RA_USER], (rq.flags & RA_F_ADMIN) ? " (administrator)" : "");
 
     if (rq.op == RA_TASK) {                      /* ধাপ ৪২দ */
@@ -1241,7 +1257,7 @@ static void serve(void)
     if (rq.op != RA_VERIFY) {
         lk = lock_file("/etc/.pwd.lock");        /* একসাথে দুজন ফাইল বদলালে একজনেরটা হারাত */
         if (lk < 0) r = -EIO;
-        else r = rq.op == RA_ADD ? do_add() : rq.op == RA_DEL ? do_del() : rq.op == RA_TYPE ? do_type() : do_passwd();
+        else r = rq.op == RA_ADD ? do_add() : rq.op == RA_DEL ? do_del() : rq.op == RA_TYPE ? do_type() : rq.op == RA_SCREEN ? do_screen() : do_passwd();
         if (lk >= 0) close(lk);
     }
     log_line(names[rq.op], what, r < 0 ? ra_strerror(r) : "ok");
