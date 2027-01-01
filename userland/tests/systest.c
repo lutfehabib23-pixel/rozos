@@ -8195,6 +8195,11 @@ static void test_phase42p(void)
     check(ok, msg);
 
     {   /* পরীক্ষা চলে ডেস্কটপের পাশে: আসল clipboard ছোঁয়া হয় না, একই ফাংশন অন্য নামে */
+        /* ধাপ ৪২an: `runas systest`-এ rozauthd ROZ_RAISED_FOR দেয়, তখন roz_private ফাইলটা ঠিক নিয়মেই ডাকা ইউজারকে দেয়
+         * (৪২ae) — তাই এখানে root-এর নিয়ম দেখতে সেটা সরিয়ে রাখা, শেষে ফেরত */
+        char raised[32] = "";
+        if (getenv("ROZ_RAISED_FOR")) snprintf(raised, sizeof(raised), "%s", getenv("ROZ_RAISED_FOR"));
+        unsetenv("ROZ_RAISED_FOR");
         ok = (f = roz_private(H42 "/clip")) != NULL && fputs("secret", f) >= 0 && fclose(f) == 0 && stat(H42 "/clip", &st) == 0 && (st.st_mode & 07777) == 0600;
         chmod(H42, 01777);
         if ((c = fork()) == 0) {
@@ -8211,6 +8216,7 @@ static void test_phase42p(void)
         ok = (f = roz_private(H42 "/trap")) != NULL && fclose(f) == 0 && stat(H42 "/trap", &st) == 0 && st.st_uid == 0 && (st.st_mode & 07777) == 0600;
         ok = ok && (f = roz_private(H42 "/ln")) != NULL && fclose(f) == 0 && access(H42 "/me/x", F_OK) < 0;
         check(ok, "clipboard: a file or link left there by another user is not written to");
+        if (raised[0]) setenv("ROZ_RAISED_FOR", raised, 1);      /* ধাপ ৪২an */
     }
     if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(127); }
     waitpid(c, &wst, 0);
