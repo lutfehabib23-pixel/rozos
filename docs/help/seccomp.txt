@@ -1,7 +1,9 @@
 # Sandbox: giving up system calls (phase 40q)
-Every program in rozOS runs as root. If a bad web page or file takes over
-a program, it can do anything. A sandbox limits that: the program first
-opens what it needs, then gives up the rest, then reads untrusted data.
+A program can do everything its user can ([[user]]): read and change all of
+that user's files, and as root the whole system. If a bad web page or file
+takes over a program, it has those rights too. A sandbox limits that: the
+program first opens what it needs, then gives up the rest, then reads
+untrusted data.
 
   `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);`
   `seccomp(SECCOMP_SET_MODE_FILTER, 0, &prog);`   from now on

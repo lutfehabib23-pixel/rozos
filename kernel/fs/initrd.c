@@ -219,7 +219,11 @@ int initrd_load(const char *dest, struct initrd_stats *st)
                         st->errors++;
                     }
                     if (fd >= 0) {
+                        uint32_t mode = (uint32_t)parse_octal(h->mode, sizeof(h->mode)) & 0777;
                         vfs_close(fd);
+                        /* ধাপ ৪২ak: আর্কাইভের অনুমতি (প্রোগ্রামের x বিট)। আগে সব 0644 হতো: root চালাতে পারত, কিন্তু access(X_OK)
+                         * "না" বলত (init তাই ISO-তে rozauthd চালাত না), আর root ছাড়া কেউ কিছুই চালাতে পারত না */
+                        if (mode && mode != 0644) vfs_chmod(path, mode);
                     }
                 }
             } else {

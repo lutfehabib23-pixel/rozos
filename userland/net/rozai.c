@@ -8,7 +8,8 @@
  *   rozai rm NAME               নামানো মডেল মোছা
  *   rozai info | stop | embed "TEXT"
  *
- * ইঞ্জিন (rozaid, llama.cpp) আলাদা প্যাকেজে: rozpkg install llama। মডেল /var/lib/rozai/models-এ।
+ * ইঞ্জিন (rozaid, llama.cpp) আলাদা প্যাকেজে: rozpkg install llama। মডেল root নামালে সবার জন্য
+ * /var/lib/rozai/models-এ, অন্য ইউজার নামালে তার ~/.local/share/rozai/models-এ (ধাপ ৪২al)।
  * Hugging Face-এর যে মডেলে লগইন লাগে: ~/.config/rozai.conf-এ hf_token=hf_... (বা ROZAI_HF_TOKEN)। */
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,8 +21,9 @@
 #include <sys/stat.h>
 #include "rozai.h"
 #include "rozhttp.h"
+#include "rozhome.h"
 
-#define MODELS_DIR "/var/lib/rozai/models"
+#define APP        "rozai"                       /* ধাপ ৪২al: মডেল নিজের ফোল্ডারে বা সবার ফোল্ডারে (rozhome.h) */
 #define CATALOG    "/usr/share/rozai/models.txt"
 
 struct entry { char id[64], file[256], size[16], url[1024], desc[256]; };
@@ -99,35 +101,60 @@ static int conf_set(const char *key, const char *val)
 
 static int downloaded(const char *file)
 {
-    char p[600];
-    struct stat st;
-    snprintf(p, sizeof(p), MODELS_DIR "/%s", file);
-    return stat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+    char p[700];
+    return roz_models_find(APP, file, p, sizeof(p)) != NULL;
+}
+
+/* ধাপ ৪২al: নিজের ফোল্ডারেরটা হলে পুরো পথ (ইঞ্জিন নাম দিয়ে শুধু সবার ফোল্ডারে খোঁজে), নইলে "" */
+static const char *own_path(const char *file, char *p, size_t n)
+{
+    const char *d = roz_models_dir(APP, 0);
+    if (!d || !roz_models_find(APP, file, p, n) || strncmp(p, d, strlen(d))) p[0] = 0;
+    return p;
+}
+
+/* চ্যাটের কোনো মডেল নামানো আছে কিনা */
+static int any_chat_model(void)
+{
+    struct dirent *de;
+    int i, found = 0;
+    for (i = 0; i < 2; i++) {
+        DIR *d = roz_models_dir(APP, i) ? opendir(roz_models_dir(APP, i)) : NULL;
+        while (d && (de = readdir(d))) {
+            size_t l = strlen(de->d_name);
+            if (l > 5 && !strcmp(de->d_name + l - 5, ".gguf") && !rozai_is_embed_model(de->d_name)) found = 1;
+        }
+        if (d) closedir(d);
+    }
+    return found;
 }
 
 static int cmd_models(void)
 {
     struct entry e[32];
-    int n = catalog(e, 32), i;
+    int n = catalog(e, 32), i, k;
     char cur[256];
     DIR *d;
     struct dirent *de;
     conf_get("model", cur, sizeof(cur));
+    if (cur[0] == '/' && strrchr(cur, '/')[1]) memmove(cur, strrchr(cur, '/') + 1, strlen(strrchr(cur, '/') + 1) + 1);   /* ৪২al */
     printf("models (rozai pull NAME, rozai use NAME):\n");
     for (i = 0; i < n; i++) {
         int dl = downloaded(e[i].file), use = cur[0] && (!strcmp(cur, e[i].id) || !strcmp(cur, e[i].file));
         printf(" %c %-14s %-6s %s %s\n", use ? '*' : ' ', e[i].id, e[i].size, dl ? "[downloaded]" : "            ", e[i].desc);
         if (rozai_is_embed_model(e[i].file) && dl) printf("                  (search model: used by rozsearch, not for chat)\n");   /* ৩৭ঘ */
     }
-    d = opendir(MODELS_DIR);                     /* তালিকার বাইরের নামানো ফাইল */
-    while (d && (de = readdir(d))) {
-        size_t l = strlen(de->d_name);
-        int known = 0;
-        if (l < 6 || strcmp(de->d_name + l - 5, ".gguf")) continue;
-        for (i = 0; i < n; i++) if (!strcmp(e[i].file, de->d_name)) known = 1;
-        if (!known) printf(" %c %s [downloaded]\n", cur[0] && !strcmp(cur, de->d_name) ? '*' : ' ', de->d_name);
+    for (k = 0; k < 2; k++) {                    /* তালিকার বাইরের নামানো ফাইল: নিজের, তারপর সবার */
+        d = roz_models_dir(APP, k) ? opendir(roz_models_dir(APP, k)) : NULL;
+        while (d && (de = readdir(d))) {
+            size_t l = strlen(de->d_name);
+            int known = 0;
+            if (l < 6 || strcmp(de->d_name + l - 5, ".gguf")) continue;
+            for (i = 0; i < n; i++) if (!strcmp(e[i].file, de->d_name)) known = 1;
+            if (!known) printf(" %c %s [downloaded]\n", cur[0] && !strcmp(cur, de->d_name) ? '*' : ' ', de->d_name);
+        }
+        if (d) closedir(d);
     }
-    if (d) closedir(d);
     if (!cur[0]) printf("(* = in use; none chosen: the first downloaded one in this list is used)\n");
     return 0;
 }
@@ -135,7 +162,7 @@ static int cmd_models(void)
 static int cmd_pull(const char *what)
 {
     struct entry e[32];
-    int n = catalog(e, 32), i, fd;
+    int n = catalog(e, 32), i, fd, first;
     char url[1100], file[300], path[700], part[720], tok[256], hdr[320];
     const char *base;
     struct rozhttp_opts o;
@@ -167,10 +194,8 @@ static int cmd_pull(const char *what)
         }
     }
     if (downloaded(file)) { printf("%s is already downloaded\n", file); return 0; }
-    mkdir("/var/lib", 0755);
-    mkdir("/var/lib/rozai", 0755);
-    mkdir(MODELS_DIR, 0755);
-    snprintf(path, sizeof(path), MODELS_DIR "/%s", file);
+    first = !any_chat_model();
+    snprintf(path, sizeof(path), "%s/%s", roz_models_put(APP), file);
     snprintf(part, sizeof(part), "%s.part", path);
     fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) { fprintf(stderr, "rozai: cannot write %s: %s\n", part, strerror(errno)); return 1; }
@@ -204,6 +229,12 @@ static int cmd_pull(const char *what)
     }
     if (rename(part, path) < 0) { fprintf(stderr, "rozai: cannot rename %s\n", part); return 1; }
     printf("\nsaved %s (%ld MB)\n", path, r.bytes / (1024 * 1024));
+    if (own_path(file, path, sizeof(path))[0]) {     /* ধাপ ৪২al: ইঞ্জিন নিজে থেকে শুধু সবার ফোল্ডার দেখে, তাই পথটা rozai.conf-এ */
+        char c[256];
+        conf_get("model", c, sizeof(c));
+        if (rozai_is_embed_model(file)) { conf_set("embed", path); if (rozai_running()) rozai_stop(); }
+        else if (first && !c[0]) { conf_set("model", path); if (rozai_running()) rozai_stop(); }
+    }
     if (rozai_is_embed_model(file))              /* ধাপ ৩৭ঘ: খোঁজার মডেল — চ্যাটে নয় */
         printf("this is the search model - search by meaning can use it now: rozsearch index, rozsearch \"QUERY\"\n");
     else
@@ -215,7 +246,7 @@ static int cmd_use(const char *what)
 {
     struct entry e[32];
     int n = catalog(e, 32), i, known = what[0] == '/' ? access(what, R_OK) == 0 : 0;
-    char f[300];
+    char f[300], own[300], path[700];
     for (i = 0; i < n && !known; i++) if (!strcmp(what, e[i].id)) known = downloaded(e[i].file) ? 1 : -1;
     if (!known) {
         snprintf(f, sizeof(f), "%s", what);
@@ -228,6 +259,12 @@ static int cmd_use(const char *what)
         int emb = rozai_is_embed_model(what);
         for (i = 0; i < n; i++) if (!strcmp(what, e[i].id) && rozai_is_embed_model(e[i].file)) emb = 1;
         if (emb) { fprintf(stderr, "rozai: %s is the search model (rozsearch uses it by itself), not a chat model\n", what); return 1; }
+    }
+    if (what[0] != '/') {                        /* ধাপ ৪২al: নিজের ফোল্ডারের মডেল: ইঞ্জিনকে আর conf-এ পুরো পথ */
+        snprintf(own, sizeof(own), "%s", what);
+        for (i = 0; i < n; i++) if (!strcmp(what, e[i].id)) snprintf(own, sizeof(own), "%s", e[i].file);
+        if (!downloaded(own)) snprintf(own, sizeof(own), "%s.gguf", what);
+        if (own_path(own, path, sizeof(path))[0]) what = path;
     }
     {   /* ধাপ ৩৭ঢ: ইঞ্জিন চলছে — আগে লোড; ব্যর্থ হলে (ইঞ্জিন আগেরটা ফিরিয়ে আনে) conf বদলায় না আর ফল 1।
          * আগে conf আগে লেখা হতো আর ব্যর্থতাতেও 0 — জানালা ভাবত বদলেছে, অথচ ইঞ্জিনে পুরোনো মডেল */
@@ -243,10 +280,19 @@ static int cmd_rm(const char *what)
 {
     struct entry e[32];
     int n = catalog(e, 32), i;
-    char p[700];
-    snprintf(p, sizeof(p), MODELS_DIR "/%s", what);
-    for (i = 0; i < n; i++) if (!strcmp(what, e[i].id)) snprintf(p, sizeof(p), MODELS_DIR "/%s", e[i].file);
-    if (unlink(p) < 0) { fprintf(stderr, "rozai: cannot delete %s: %s\n", p, strerror(errno)); return 1; }
+    char p[700], c[700];
+    roz_models_find(APP, what, p, sizeof(p));
+    for (i = 0; i < n; i++) if (!strcmp(what, e[i].id)) roz_models_find(APP, e[i].file, p, sizeof(p));
+    if (unlink(p) < 0) {
+        int er = errno;
+        fprintf(stderr, "rozai: cannot delete %s: %s\n", p, strerror(er));
+        if (geteuid() && (er == EACCES || er == EPERM)) fprintf(stderr, "rozai: this model is for everybody on this PC - runas rozai rm %s\n", what);
+        return 1;
+    }
+    conf_get("model", c, sizeof(c));             /* ধাপ ৪২al: conf-এ মোছা ফাইলের পথ না থাকে */
+    if (!strcmp(c, p)) conf_set("model", "");
+    conf_get("embed", c, sizeof(c));
+    if (!strcmp(c, p)) conf_set("embed", "");
     printf("deleted %s\n", p);
     rozai_stop();                                /* ইঞ্জিন সেটা ধরে থাকতে পারে */
     return 0;

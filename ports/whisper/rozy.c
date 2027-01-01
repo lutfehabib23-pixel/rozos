@@ -1529,8 +1529,8 @@ static int menu_main(void)
             if (access(p, F_OK) != 0 && (f = fopen(p, "w"))) {
                 fprintf(f, "# Rozy: your own voice commands (help rozy). One per line:  words = command\n"
                            "# The words may be English or Bangla; the command runs like in a terminal.\n"
-                           "# open my project = code /home/projects\n"
-                           "# \xe0\xa6\x97\xe0\xa6\xbe\xe0\xa6\xa8 \xe0\xa6\x9a\xe0\xa6\xbe\xe0\xa6\xb2\xe0\xa6\xbe\xe0\xa6\x93 = rozmusic /home/Music\n");
+                           "# open my project = code ~/projects\n"
+                           "# \xe0\xa6\x97\xe0\xa6\xbe\xe0\xa6\xa8 \xe0\xa6\x9a\xe0\xa6\xbe\xe0\xa6\xb2\xe0\xa6\xbe\xe0\xa6\x93 = rozmusic ~/Music\n");
                 fclose(f);
             }
             snprintf(line, sizeof(line), "exec notepad '%s'", p);

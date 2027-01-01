@@ -51,7 +51,9 @@ Any other GGUF model works too:
   rozai pull https://huggingface.co/OWNER/REPO/resolve/main/FILE.gguf
   rozai pull hf:OWNER/REPO/FILE.gguf
   rozai use /home/me/my-model.gguf
-Models live in /var/lib/rozai/models. Some Hugging Face models need a
+A model you download is yours: ~/.local/share/rozai/models. One that root
+downloads (`runas rozai pull NAME`) is for everybody on this PC, in
+/var/lib/rozai/models; only root deletes it. Both are found (phase 42ak). Some Hugging Face models need a
 login: accept the license on huggingface.co, make a token (Settings >
 Access Tokens) and put  hf_token=hf_...  in ~/.config/rozai.conf.
 Gemma 3 and EmbeddingGemma are under Google's Gemma Terms of Use

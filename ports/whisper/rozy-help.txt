@@ -43,8 +43,8 @@ In one breath works too: "Hello Roz, open the calculator".
 == Your own commands ==
 "My commands..." in Rozy's window opens ~/.config/voice-commands:
   words = command
-  open my project = code /home/projects
-  গান চালাও = rozmusic /home/Music
+  open my project = code ~/projects
+  গান চালাও = rozmusic ~/Music
 The command runs like in a terminal. Rozy never runs your spoken words as a
 command by itself - only the lines in this file and the list above.
 

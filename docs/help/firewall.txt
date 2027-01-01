@@ -49,8 +49,9 @@ connects or sends; dmesg shows e.g.
   [fw] blocked /usr/bin/NAME going out: tcp 8.8.8.8:443
 Loopback, its own addresses and DNS (port 53) always work. The rule
 belongs to the program file: a program it starts is checked by its own
-path. Everything runs as root, so a program could change the rules
-itself - this keeps honest programs in check, it is not a sandbox.
+path. Only root changes the rules, so a program of a signed-in user cannot
+do it without the permission window. A program that runs as root (a desktop
+without the login screen) could - this is not a sandbox ([[seccomp]]).
 Settings > Firewall > Programs: the lock icon blocks or lets a program
 out, the bin icon removes its rules, + adds one.
 

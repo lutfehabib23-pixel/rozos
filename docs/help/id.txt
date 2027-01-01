@@ -36,6 +36,9 @@ stops programs of other users. Everybody can restart the computer.
 The setuid bit does nothing in rozOS: no file can make you root.
 
 == Today ==
-The desktop still runs as root, so nothing is refused there yet. Accounts,
-passwords, `login` and `runas` are in [[user]]; the login screen comes in a
-later version. See [[ls]], [[sbase]], [[posix]].
+Once somebody signs in ([[rozlogin]]), the desktop and everything started in
+it runs as that user, and these rules hold for it; big changes ask in the
+permission window ([[rozconsent]]). Without the login screen (a disk from
+before 0.42.21 that was not set up, or the boot entry "root, no login") the
+desktop runs as root and nothing is refused. Accounts, passwords, `login`
+and `runas` are in [[user]]. See [[ls]], [[sbase]], [[posix]].

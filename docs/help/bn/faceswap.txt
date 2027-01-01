@@ -13,7 +13,8 @@ model শুধু অবাণিজ্যিক ব্যবহারের �
   rozfaceswap pull                model একবার (প্রায় 1 GB, আগে license মেনে
                                   নিতে বলে)
   Start > Graphics > Face Swap    জানালা
-model: /var/lib/rozfaceswap/models (rozfaceswap status)। এগুলো FaceFusion
+model: আপনার নিজের ফোল্ডার ~/.local/share/rozfaceswap/models, বা root নামালে (`runas rozfaceswap pull`) সবার জন্য
+/var/lib/rozfaceswap/models; rozfaceswap 1.1-2 (ধাপ 42ak) দুটোই খুঁজে পায় (rozfaceswap status)। এগুলো FaceFusion
 project-এর
 GitHub release থেকে আসে আর যাচাই হয় (sha256)।
 
@@ -62,4 +63,4 @@ engine দিয়ে (C, CPU-তে থাকলে AVX2, সব core)। আ�
 লাগে (ধারালো করায় আবার প্রায় ততটা); QEMU-তে অনেক বেশি লাগে। প্রোগ্রাম:
 rozfaceswap --threads 4 ... core সীমিত করে।
 আরও দেখুন [[imgview]], [[rozsprite]], [[rozai]]।
-#en-sha 7bdf233881ab59d6404a413285a72a0bf7c3eb9181467471bd896549e9988ab2
+#en-sha 19ec93c075496c0d7c2882cde4ab660006fa772d7dc70b30318e7a775772b1a7

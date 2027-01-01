@@ -13,7 +13,7 @@ take the video's size; older versions keep the first size)
   Home           from the start
   F, double-click   the whole window for the picture (Esc = back)
   O              open another video (or a .srt: subtitles for this video)
-  S              subtitles on / off (also the "CC" button)
+  S              subtitles on / off (also the subtitles icon)
   [ / ]          subtitles 0.1 s earlier / later
   Esc, Q         quit
 Drag the bar at the bottom to jump anywhere.

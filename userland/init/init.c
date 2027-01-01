@@ -377,6 +377,27 @@ static void move_files(void)
     while (pid > 0 && (w = wait(&st)) != pid && (w > 0 || errno == EINTR)) { }
 }
 
+/* ধাপ ৪২ak: ISO থেকে RAM-এ বা নতুন পেন ড্রাইভে চললে (কার্নেল /etc/rozos-live-এ "new" লেখে) ডেস্কটপ root নয়: পাসওয়ার্ড ছাড়া "live"
+ * নিজে নিজে ঢোকে। টেক্সট মোড আর rootmode আগের মতো root; rescue-তে rozauthd নেই। */
+#define LIVE_MARK "/etc/rozos-live"
+static void live_user(int text)
+{
+    static char *const argv[] = { "rozauthd", "--live", NULL };
+    char b[8] = "";
+    pid_t pid, w;
+    int fd, st;
+    if (rootmode || text || !conf_wants_desktop() || access("/bin/rozauthd", X_OK) < 0 || access("/bin/rozlogin", X_OK) < 0) return;
+    if ((fd = open(LIVE_MARK, O_RDONLY)) < 0) return;
+    st = (int)read(fd, b, sizeof(b) - 1);
+    close(fd);
+    if (st < 3 || strncmp(b, "new", 3)) return;
+    if ((pid = fork()) == 0) {
+        execve("/bin/rozauthd", argv, shell_envp);
+        _exit(127);
+    }
+    while (pid > 0 && (w = wait(&st)) != pid && (w > 0 || errno == EINTR)) { }
+}
+
 /* ধাপ ৪২ac: সিস্টেমের সাথে আসা GCC আর binutils — rozinstall/disk-update ফাইলগুলো /var/cache/rozpkg-এ রাখে, প্রথম চালুতে
  * এখানে বসে (ইন্টারনেট ছাড়া)। বসানো থাকলে rozpkg সাথে সাথে চুপচাপ শেষ করে; লাইভ ISO-তে ফাইল নেই, তাই কিছুই হয় না। */
 static void bundled_packages(void)
@@ -394,8 +415,10 @@ static void bundled_packages(void)
 
 static void exec_login(void)
 {
-    static char *const argv[] = { "login", NULL };
-    execve("/bin/login", argv, shell_envp);
+    static char *const argv[] = { "login", NULL }, *const live[] = { "login", "live", NULL };
+    char v[32];
+    conf_value("autologin", v, sizeof(v), "");   /* ধাপ ৪২ak: live ISO-তে নাম টাইপ করতে হয় না */
+    execve("/bin/login", !strcmp(v, "live") && access(LIVE_MARK, F_OK) == 0 ? live : argv, shell_envp);
 }
 
 /* serial-এ shell (ডেস্কটপ চলার সময়) */
@@ -1096,6 +1119,7 @@ int main(int argc, char **argv)
     setup_firewall();                            /* ধাপ ৩৯ঠ: নেটের কাজ শুরুর আগে */
     setup_clock();                               /* ধাপ ২৮ক */
     for (i = 1; i < argc; i++) if (!strcmp(argv[i], "rootmode")) rootmode = 1;
+    live_user(argc > 1 && !strcmp(argv[1], "text"));    /* ধাপ ৪২ak: move_files-এর আগে (তারই জন্য /home গোছায়) */
     move_files();                                /* ধাপ ৪২ফ: সবার আগে, কেউ ফাইল খোলার আগে */
     bundled_packages();                          /* ধাপ ৪২ac: GCC আর binutils, প্রথম চালুতে একবার */
     start_authd();                               /* ধাপ ৪২ণ */

@@ -71,7 +71,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.42.35-phase42aj"
+#define ROZOS_VERSION "0.42.36-phase42ak"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -562,6 +562,17 @@ static void protect_foreign_disks(void)
 #define PERSIST_MIN      (512ull * 1024 * 1024)           /* অন্তত ৫১২ MiB জায়গা লাগবে */
 #define PERSIST_LABEL    "rozOS-persist"
 #define PERSIST_MARK     "/etc/.rozos-persist"
+/* ধাপ ৪২ak: "new" = এই "/" এইমাত্র ISO থেকে বানানো (RAM-এ বা নতুন পেন ড্রাইভে), ইনস্টল করা নয়: init তখন পাসওয়ার্ড ছাড়া "live" ইউজার
+ * বানায়। আগে ব্যবহার করা পেন ড্রাইভে চিহ্নটা নেই, তাই সেখানে কিছু বদলায় না */
+#define LIVE_MARK        "/etc/rozos-live"
+#define LIVE_MIN         (24ull * 1024 * 1024)            /* এর ছোট initrd = ডিস্কের rescue: root থাকে */
+static void live_mark(void)
+{
+    int fd = vfs_open(LIVE_MARK, O_WRONLY | O_CREAT | O_TRUNC);
+    if (fd < 0) return;
+    vfs_write(fd, "new\n", 4);
+    vfs_close(fd);
+}
 
 static struct block_device persist_part;
 static struct block_device *persist_dev;
@@ -768,6 +779,7 @@ static void persist_fill(void)
             print_warn(msg);
         }
     }
+    if (!have[0] && err >= 0) live_mark();           /* ধাপ ৪২ak: প্রথমবার */
     fd = vfs_open(PERSIST_MARK, O_WRONLY | O_CREAT | O_TRUNC);
     if (fd >= 0) {
         vfs_write(fd, want, strlen(want));
@@ -907,6 +919,9 @@ static int mount_disk_root(void)
     char msg[128];
     size_t i;
     int pass;
+    /* ধাপ ৪২ak: বুট মেনুর "live" শুধু RAM থেকে: rozOS বসানো ডিস্ক লাগানো থাকলেও সেটা "/" নয় (নইলে সেই ডিস্কে
+     * Upgrade বা নতুন করে বসানো যেত না) */
+    if (cmdline_has("nopersist")) return 0;
     /* ধাপ ২৪খ: বুটের পেন ড্রাইভের স্থায়ী জায়গা সবার আগে */
     if (persist_dev && vfs_mount("/", "ext2", persist_dev->name) == 0) {
         struct vfs_statfs sf;
@@ -1051,8 +1066,9 @@ static void init_vfs(void)
         if (err < 0) {
             kpanic("could not mount tmpfs on /: %s", kstrerror(err));
         }
-        print_ok("VFS: no ext2 disk - tmpfs mounted on /");
+        print_ok(cmdline_has("nopersist") ? "VFS: live - tmpfs mounted on / (nothing is saved)" : "VFS: no ext2 disk - tmpfs mounted on /");
         err = initrd_load("/", &st);
+        if (err >= 0 && st.archive_size >= LIVE_MIN) live_mark();      /* ধাপ ৪২ak */
         disk_root = -1;
     }
 

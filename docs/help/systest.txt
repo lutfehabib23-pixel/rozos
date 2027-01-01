@@ -85,5 +85,9 @@
       the gcc output has the x bit and another user can run it.
   42aj) osdev new makes a kernel folder and never overwrites one; with
       gcc, make iso builds the kernel and a bootable ISO ([[osdev]]).
+  42ak) the first account made by the installer (rozauthd --setup); the
+      user `live` of the ISO: no password, only with the mark the kernel
+      writes, and no account can be called live ([[user]]); downloaded AI
+      models: a user's own folder, then everybody's ([[rozai]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

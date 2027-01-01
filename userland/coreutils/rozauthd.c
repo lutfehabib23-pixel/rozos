@@ -14,7 +14,15 @@
  * ধাপ ৪২ধ: RA_RUN + RA_F_DIALOG — পাসওয়ার্ড অনুরোধে আসে না; root-এর জানালা /bin/rozconsent জিজ্ঞেস করে (কার্নেল ততক্ষণ বাকি সবার
  * পর্দা, কীবোর্ড, মাউস আলাদা রাখে)। কে চাইছে তা কার্নেলের কাছ থেকে (SO_PEERCRED-এর pid, rozos_proc_exe)।
  *
- * rozauthd --test DIR: সব ফাইল আর socket DIR-এর ভেতরে (systest) */
+ * rozauthd --test DIR: সব ফাইল আর socket DIR-এর ভেতরে (systest)
+ *
+ * ধাপ ৪২ai: rozauthd --setup DIR — সার্ভিস নয়, একবারের কাজ: rozinstall-এর বসানো নতুন সিস্টেমে (DIR = তার "/") প্রথম অ্যাকাউন্ট,
+ * লগইন পর্দা আর নিজে নিজে ঢোকা। --setup - : কিছু না লিখে শুধু যাচাই (ডিস্ক মোছার আগে)। তথ্য stdin-এ ৬ লাইনে, কমান্ডে নয়
+ * (কমান্ড ps-এ সবাই দেখে): user name, পুরো নাম, পাসওয়ার্ড, admin পাসওয়ার্ড, standard|administrator, auto|ask। ভুল হলে কারণ stdout-এ।
+ *
+ * ধাপ ৪২ak: rozauthd --live [DIR] — init চালায়, ISO থেকে চলা বা নতুন পেন ড্রাইভে (কার্নেল /etc/rozos-live-এ "new" লেখে): "live",
+ * পাসওয়ার্ড ছাড়া Administrator, নিজে নিজে ঢোকে। পাসওয়ার্ড ছাড়া Administrator-এর ক্ষমতা শুধু এরই, শুধু এই চিহ্ন থাকলে; আর তা-ও
+ * ডেস্কটপ চললে শুধু অনুমতির জানালায় Yes দিয়ে (কোনো প্রোগ্রাম চুপচাপ নিতে পারে না)। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +56,9 @@
 #define ADMIN_GID 27
 
 static char base[200];                           /* "" বা --test-এর ফোল্ডার */
+static long desk_uid(void);
+static int live_add;                             /* ধাপ ৪২ak: do_add: সংরক্ষিত নাম "live", পাসওয়ার্ড ছাড়া Administrator */
+static int setup;                                /* ধাপ ৪২ai: --setup; passwd-এ home-এর পথ নতুন সিস্টেমের চোখে */
 static struct ra_req rq;
 static const char *S[RA_NSTR];
 static char **job_argv;
@@ -304,6 +315,14 @@ static int has_pw(const char *name)
     ra_wipe(h, sizeof(h));
     return r;
 }
+#define LIVE "live"
+#define LIVE_MARK "/etc/rozos-live"              /* kernel/main.c, runas.c-এও */
+static int is_live(const char *name)             /* ধাপ ৪২ak: ISO-র পাসওয়ার্ড ছাড়া Administrator */
+{
+    char p[300];
+    path_of(p, sizeof(p), LIVE_MARK);
+    return !strcmp(name, LIVE) && access(p, F_OK) == 0 && is_admin(name) && has_pw(name) == 0;
+}
 static int have_admin_pw(void) { return has_pw("root") == 1; }
 
 static int count(int admins)                     /* কয়টা অ্যাকাউন্ট, বা কয়জন Administrator */
@@ -444,6 +463,7 @@ static int authorize(void)
     {
         struct acct u;
         if (!get_acct(a, &u) || !is_admin(a)) return RA_EDENIED;
+        if (is_live(a) && !strcmp(caller_name, LIVE)) return desk_uid() < 0 ? 0 : RA_EDENIED;     /* ৪২ak: ডেস্কটপ থাকলে শুধু জানালায় */
         if (has_pw(a) != 1) return RA_EDENIED;   /* পাসওয়ার্ড ছাড়া Administrator: হাতে লেখা shadow — ক্ষমতা নেই */
     }
     return check_pw(a, S[RA_AUTHPW]);
@@ -556,11 +576,11 @@ static int do_add(void)
     struct acct a;
     struct stat st;
     char l[400], pub[300];
-    if (!name_ok(n)) return RA_ENAME;
+    if (!live_add && !name_ok(n)) return RA_ENAME;
     if (!full_ok(S[RA_FULL]) || !pw_ok(S[RA_USERPW]) || !pw_ok(S[RA_ADMINPW])) return RA_EPW;
     if (find_line("/etc/passwd", n, l, sizeof(l)) || find_line("/etc/group", n, l, sizeof(l))) return RA_EEXIST;
     if (count(0) >= MAX_ACCT) return RA_EFULL;
-    if (admin && !S[RA_USERPW][0]) return RA_EADMINPW;
+    if (admin && !S[RA_USERPW][0] && !live_add) return RA_EADMINPW;
     if (!admin && !count(1) && !have_admin_pw() && !S[RA_ADMINPW][0]) return RA_ENEEDADMIN;
     memset(&a, 0, sizeof(a));
     strcpy(a.name, n);
@@ -584,7 +604,7 @@ static int do_add(void)
     snprintf(l, sizeof(l), "%s:x:%u:", n, (unsigned)a.gid);
     if ((r = set_line("/etc/group", n, l, 0644)) < 0) goto undo;
     if (admin && (r = set_admin(n, 1)) < 0) goto undo;
-    snprintf(l, sizeof(l), "%s:x:%u:%u:%s:%s:/bin/rozsh", n, (unsigned)a.uid, (unsigned)a.gid, S[RA_FULL], a.home);
+    snprintf(l, sizeof(l), "%s:x:%u:%u:%s:%s:/bin/rozsh", n, (unsigned)a.uid, (unsigned)a.gid, S[RA_FULL], a.home + (setup ? strlen(base) : 0));
     if ((r = set_line("/etc/passwd", n, l, 0644)) < 0) goto undo;    /* সবার শেষে: এই লাইনেই অ্যাকাউন্ট শুরু */
     sync();
     return made ? 0 : 1000;                                   /* 1000 = আগের ফোল্ডার ফিরে পেল */
@@ -840,7 +860,6 @@ static void job_child(const struct acct *u, int tty)
     _exit(errno == ENOENT ? 127 : 126);
 }
 
-static long desk_uid(void);
 /* ---------- ধাপ ৪২দ: বাঁধা তালিকার কাজ ---------- */
 #define OS_ISO "/var/cache/rozupdate/rozos-update.iso"      /* rozupdate-এর সার্ভিস স্বাক্ষর আর sha256 মিলিয়ে তবে এই নামে রাখে */
 
@@ -1065,7 +1084,7 @@ static int pick_admin(char out[RA_NAME + 1])
     struct acct a;
     int r = -1;
     out[0] = 0;
-    if (is_admin(caller_name)) return has_pw(caller_name) == 1 ? 0 : -1;     /* authorize-এর মতো: পাসওয়ার্ড ছাড়া Administrator-এর ক্ষমতা নেই */
+    if (is_admin(caller_name)) return has_pw(caller_name) == 1 || is_live(caller_name) ? 0 : -1;     /* authorize-এর মতো: পাসওয়ার্ড ছাড়া Administrator-এর ক্ষমতা নেই */
     if (have_admin_pw()) { strcpy(out, RA_ADMIN); return 0; }
     p = b = load("/etc/passwd");
     while (b && r < 0 && (p = next_line(p, l, sizeof(l))))
@@ -1349,30 +1368,136 @@ static void who_is_caller(void)
     free(b);
 }
 
+static void make_dirs(void)
+{
+    static const char *const dirs[] = { "/etc", "/home", "/var", "/var/log", "/var/lib", "/var/lib/rozauth", NULL };
+    char p[300];
+    int i;
+    for (i = 0; dirs[i]; i++) { path_of(p, sizeof(p), dirs[i]); mkdir(p, i == 5 ? 0700 : 0755); }
+    path_of(p, sizeof(p), "/etc/shadow");        /* হাতে বানানো বা পুরোনো কপিও শুধু root-এর */
+    if (chown(p, 0, 0) == 0) chmod(p, 0600);
+}
+
+/* ---------- ধাপ ৪২ai: ইনস্টলের সময় প্রথম অ্যাকাউন্ট ---------- */
+#define MOVE_DIR "/var/lib/rozmove"              /* rozsetup, rozmove আর init-এ একই */
+
+static int setup_check(int admin)                /* do_add-এর নিয়মই, কিন্তু কোনো ডিস্ক ছাড়া: নতুন সিস্টেমে কেউ নেই */
+{
+    const char *p;
+    char *b, l[1024], g[16];
+    int bad = 0;
+    if (!name_ok(S[RA_USER])) return RA_ENAME;
+    if (!full_ok(S[RA_FULL]) || !pw_ok(S[RA_USERPW]) || !pw_ok(S[RA_ADMINPW])) return RA_EPW;
+    if (admin && !S[RA_USERPW][0]) return RA_EADMINPW;
+    if (!admin && !S[RA_ADMINPW][0]) return RA_ENEEDADMIN;
+    if (!(p = b = load("/etc/group"))) return 0;              /* সিস্টেমের গ্রুপের নাম নয়; এখানকার ইউজারদের নাম চলে */
+    while (!bad && (p = next_line(p, l, sizeof(l)))) if (is_line(l, S[RA_USER])) { col(l, 2, g, sizeof(g)); bad = atoi(g) < UID_FIRST; }
+    free(b);
+    return bad ? RA_ENAME : 0;
+}
+
+static int setup_work(int autol)
+{
+    static const char *const sub[] = { "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", NULL };
+    char p[300], ask[300], t[RA_NAME + 2];
+    int i, r;
+    make_dirs();
+    r = do_add();
+    if (r == RA_EEXIST && live_add) r = 0;       /* আগের চালু এখানে মাঝপথে থেমেছিল */
+    if (r < 0) return r;
+    if (S[RA_ADMINPW][0] && (r = set_pw("root", S[RA_ADMINPW])) < 0) return r;      /* কপিতে আগের একটা থাকলেও এখন লেখাটাই */
+    /* প্রথম চালুতে rozmove /home-এর বাকিটা তার ফোল্ডারে নেয় আর পুরোনো পথে (/home/Desktop ...) লিঙ্ক রাখে, rozsetup-এর মতোই */
+    for (i = 0; sub[i]; i++) { snprintf(p, sizeof(p), "%s/home/%s", base, sub[i]); mkdir(p, 0755); }
+    path_of(p, sizeof(p), MOVE_DIR);
+    mkdir(p, 0755);
+    snprintf(t, sizeof(t), "%s\n", S[RA_USER]);
+    if ((r = store(MOVE_DIR "/ask", t, 0600)) < 0) return r;
+    path_of(ask, sizeof(ask), MOVE_DIR "/ask");
+    rq.flags = RA_F_ADMIN;                       /* do_screen: চালু */
+    if (!autol) S[RA_USER] = "";
+    if ((r = do_auto()) < 0 || (r = do_screen()) < 0) { unlink(ask); return r; }
+    store(MOVE_DIR "/asked", "1\n", 0600);       /* প্রথম-সেটআপ জানালা আর লাগবে না */
+    sync();
+    return 0;
+}
+
+static int setup_main(const char *dir)
+{
+    static char b[1024];
+    static const int slot[] = { RA_USER, RA_FULL, RA_USERPW, RA_ADMINPW };
+    const char *f[6];
+    char *p = b;
+    size_t n = 0;
+    ssize_t k;
+    int i, r, admin, check = !strcmp(dir, "-");
+    umask(022);
+    while (n + 1 < sizeof(b) && (k = read(0, b + n, sizeof(b) - 1 - n)) > 0) n += (size_t)k;
+    for (i = 0; i < RA_NSTR; i++) S[i] = "";
+    for (i = 0; i < 6; i++) {
+        char *e = strchr(p, '\n');
+        if (!e) { printf("the account was not given completely\n"); return 1; }
+        *e = 0;
+        f[i] = p;
+        p = e + 1;
+    }
+    for (i = 0; i < 4; i++) S[slot[i]] = f[i];
+    admin = !strcmp(f[4], "administrator");
+    if (admin) S[RA_ADMINPW] = "";
+    rq.flags = admin ? RA_F_ADMIN : 0;
+    strcpy(caller_name, "rozinstall");
+    r = (!admin && strcmp(f[4], "standard")) || (strcmp(f[5], "auto") && strcmp(f[5], "ask")) ? RA_EPROTO : setup_check(admin);
+    if (r == 0 && !check) {
+        setup = 1;
+        strcpy(base, dir);
+        r = setup_work(!strcmp(f[5], "auto"));
+        log_line("setup", f[0], r < 0 ? ra_strerror(r) : "ok");
+    }
+    if (r < 0) printf("%s\n", ra_strerror(r));
+    ra_wipe(b, sizeof(b));
+    return r < 0;
+}
+
+static int live_main(void)                       /* ধাপ ৪২ak */
+{
+    int i, r;
+    umask(022);
+    for (i = 0; i < RA_NSTR; i++) S[i] = "";
+    S[RA_USER] = LIVE;
+    S[RA_FULL] = "rozOS live";
+    rq.flags = RA_F_ADMIN;
+    setup = live_add = 1;
+    strcpy(caller_name, "init");
+    r = setup_work(1);
+    if (r >= 0) r = store(LIVE_MARK, "ready\n", 0644);
+    log_line("live", LIVE, r < 0 ? ra_strerror(r) : "ok");
+    if (r < 0) printf("rozauthd: the live account: %s\n", ra_strerror(r));
+    return r < 0;
+}
+
 int main(int argc, char **argv)
 {
     static struct { pid_t pid; uid_t uid; } kid[MAX_CONN];
     struct sockaddr_un a;
-    char p[300];
     int s, i, fd;
     if (geteuid() != 0) {
         fprintf(stderr, "rozauthd: only root starts this (init does it)\n");
         return 1;
     }
+    if (argc == 3 && !strcmp(argv[1], "--setup") && (!strcmp(argv[2], "-") || (argv[2][0] == '/' && argv[2][1] && strlen(argv[2]) < 80)))
+        return setup_main(argv[2]);              /* ধাপ ৪২ai */
+    if ((argc == 2 || (argc == 3 && argv[2][0] == '/' && strlen(argv[2]) < 80)) && !strcmp(argv[1], "--live")) {      /* ধাপ ৪২ak */
+        if (argc == 3) strcpy(base, argv[2]);
+        return live_main();
+    }
     if (argc == 3 && !strcmp(argv[1], "--test") && argv[2][0] == '/' && strlen(argv[2]) < 80) strcpy(base, argv[2]);
     else if (argc != 1) {
-        fprintf(stderr, "usage: rozauthd [--test DIR]\n");
+        fprintf(stderr, "usage: rozauthd [--test DIR | --setup DIR | --live [DIR]]\n");
         return 1;
     }
     while ((fd = open("/dev/null", O_RDWR)) >= 0 && fd < 3) { }     /* 0-2 সবসময় খোলা: পাওয়া fd ৩ থেকে */
     if (fd > 2) close(fd);
     umask(022);
-    {
-        static const char *const dirs[] = { "/etc", "/home", "/var", "/var/log", "/var/lib", "/var/lib/rozauth", NULL };
-        for (i = 0; dirs[i]; i++) { path_of(p, sizeof(p), dirs[i]); mkdir(p, i == 5 ? 0700 : 0755); }
-    }
-    path_of(p, sizeof(p), "/etc/shadow");        /* হাতে বানানো বা পুরোনো কপিও শুধু root-এর */
-    if (chown(p, 0, 0) == 0) chmod(p, 0600);
+    make_dirs();
     mutes = (struct mute_ent *)mmap(NULL, sizeof(*mutes) * MUTES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);   /* ৪২ধ */
     if (mutes == (struct mute_ent *)MAP_FAILED) return 1;
     tries = (struct try_ent *)mmap(NULL, sizeof(*tries) * TRIES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);

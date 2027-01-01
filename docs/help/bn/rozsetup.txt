@@ -1,6 +1,7 @@
 # rozsetup - নিজের অ্যাকাউন্ট বানানো (set up my account, ধাপ 42v)
 এই পিসিতে আপনার নিজের অ্যাকাউন্ট বানায়, আর এখনকার ফাইলগুলো তাতে সরায়।
-ডিস্কে ইনস্টল করা rozOS-এ জানালাটা একবার নিজে খোলে। পরে:
+ডিস্কে ইনস্টল করা rozOS-এ জানালাটা একবার নিজে খোলে, যদি ইনস্টলের সময়েই অ্যাকাউন্ট বানানো না হয়ে থাকে
+([[rozinstall]], ধাপ 42ak)। পরে:
   Start > System > Set up my account
   `runas -g rozsetup`   shell থেকে একই কাজ (অনুমতি চায়)
   `rozsetup --test`     (root) শুধু দেখা; কিছু বদলায় না
@@ -39,4 +40,4 @@ Start > Sign out দিলে লগইন পর্দা সব সময় �
 সার্ভিসের আগে /bin/rozmove-কে root হয়ে চালায়। কাজ শেষ না হওয়া পর্যন্ত তালিকা /var/lib/rozmove/list-এ
 থাকে। শুধু root-এর ফাইল সরে; অন্য অ্যাকাউন্টে হাত পড়ে না।
 সোর্স: userland/gfx/rozsetup.c, userland/coreutils/rozmove.c।
-#en-sha 7f214ceb0844ae0cf1a74d7605d161a9e7df6f54fa1f916c35d6d9757eea0d1d
+#en-sha 6cf355ca2e379cc776897f9b11b4882850b8675b209798896803209cb9c70f3f

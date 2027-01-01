@@ -1,6 +1,7 @@
 # rozsetup - set up my account (phase 42v)
 Makes your own account on this PC and moves the files you have now into it.
-On an installed rozOS the window opens by itself once. Later:
+On an installed rozOS the window opens by itself once, unless the account
+was made while installing ([[rozinstall]], phase 42ak). Later:
   Start > System > Set up my account
   `runas -g rozsetup`   the same from a shell (asks for permission)
   `rozsetup --test`     (as root) only look; changes nothing

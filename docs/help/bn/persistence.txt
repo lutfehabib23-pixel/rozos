@@ -24,6 +24,11 @@ balenaEtcher) আর কম্পিউটার সেখান
     /home আর /etc/rozos.conf, rozpkg.conf, hosts, resolv.conf, passwd,
     group, console-font যেমন রেখেছিলেন তেমন থাকে।
 
+আপনি কে (ধাপ 42ak): নতুন জায়গা `live` ইউজার দিয়ে শুরু হয়, পাসওয়ার্ড ছাড়া Administrator, নিজে নিজে ঢোকে
+([[user]])। আপনার ফাইল /home/live-এ। ড্রাইভটা অন্যের হাতে যেতে পারলে Settings > Accounts-এ নিজের অ্যাকাউন্ট
+বানান। আগের জায়গায় যা আছে তা-ই থাকে: root হয়ে চলা ডেস্কটপ root-ই থাকে। বদলাতে চাইলে হাতে করুন
+(`user add`, `user login on`, [[rozsetup]] দেখুন), বা শূন্য থেকে শুরু করুন (নিচে)।
+
 ধাপ 24d ধীর pen drive-এ এটা দ্রুত করেছে: file system-এর সব হিসাবরক্ষণ শুরুতে এক জায়গায় (প্রতি
 128 MB-এ ছড়ানো নয়)।
 ধাপ 24b/24c-র বানানো storage চলতে থাকে; `persistreset` এটা নতুন বিন্যাসে বানায়। (24d ছোট লেখা
@@ -36,7 +41,8 @@ rozOS প্রতিবার একটা
 timeout-এর অপেক্ষা করত।
 অন্তত 1.5 GiB-এর ড্রাইভ লাগে। boot মেনুর "rozOS (live: do not use or save the
 persistent storage)" (boot option
-`nopersist`) একবার শুধু memory থেকে চলে।
+`nopersist`) একবার শুধু memory থেকে চলে: কিছুই রাখা হয় না, আর কম্পিউটারের কোনো ডিস্ক ব্যবহার হয় না, তাতে rozOS
+থাকলেও না (ধাপ 42ak)।
 rozOS কার্নেল bootloader থেকে MBR signature দিয়ে ড্রাইভটা খুঁজে পায়, নইলে খোলা যায় এমন ড্রাইভে
 ISO-র নাম "ROZOS"
 দিয়ে।
@@ -45,4 +51,4 @@ ISO-র নাম "ROZOS"
 যোগ করুন, তারপর F10): জায়গাটা নতুন আর খালি বানানো হয় আর সিস্টেম ফাইল আবার কপি হয়।
 এটা কখনো নিজে মোছা হয় না।
 আরও: [[real-hardware]], [[mount]], [[boot]]।
-#en-sha 54dc4a0726b90fca81cae43022291f01671f332914974261874218939700ffd7
+#en-sha 44855bee3eb43d7681f9f63a32c7a824a56df1d55803ebf88048a51d301dfa0a

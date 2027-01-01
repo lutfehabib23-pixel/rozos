@@ -15,7 +15,9 @@
  * Browse... দিয়ে অন্যখানেও) → যাচাই (rozinstall --iso-info) → rozinstall --iso FILE --self; শেষে
  * Restart now — নতুন সংস্করণ বসে চালুর সময়। (৩) অন্য ডিস্কে বসাতেও সিস্টেম ISO ফাইল থেকে নেওয়া যায়।
  * ধাপ ৩৮চ: `rozinstall-gui --update ISO` — rozupdate নামানো ISO নিয়ে সরাসরি "Update this rozOS" নিশ্চিতকরণে
- * আসে (ডিস্ক/ISO বাছাই নেই); শেষে "Restart your PC" (এখন না করলে পরের চালুতে নতুনটা বসে)। */
+ * আসে (ডিস্ক/ISO বাছাই নেই); শেষে "Restart your PC" (এখন না করলে পরের চালুতে নতুনটা বসে)।
+ * ধাপ ৪২ai: নতুন ইনস্টলে নিশ্চিত করার আগে আরেকটা পাতা (step 5) — নতুন ডিস্কের প্রথম অ্যাকাউন্ট, rozsetup-এর একই ঘর আর নিয়ম।
+ * যাচাই হয় ডিস্ক মোছার আগে (rozauthd --setup -); বানায় rozinstall --account, তথ্য যায় তার stdin-এ। "later" = আগের মতো। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +35,7 @@
 #include <rozui.h>
 #include <rozgfx.h>
 #include <rozauth.h>                         /* ধাপ ৪২দ */
+#include <rozsetup.h>                        /* ধাপ ৪২ai */
 #include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
 #define WIN_W 720
@@ -86,6 +89,12 @@ static int iso_no_journal(const char *v)
 }
 
 static char confirm[32];
+/* ধাপ ৪২ai */
+static int acct_mode;                  /* 0 পাতা নেই (Upgrade, পুরোনো ISO), 1 ঘরগুলো, 2 কপির সাথে আসা অ্যাকাউন্ট */
+static int acct_later, acct_admin, acct_auto = 1, acct_focus;
+static char a_full[121], a_name[RA_NAME + 1], a_sug[RA_NAME + 1], a_pw[RA_PW + 1], a_pw2[RA_PW + 1], a_ad[RA_PW + 1], a_ad2[RA_PW + 1];
+static char acct_who[200], acct_done[200];
+static char account[RS_MAX];           /* যাচাই করা ৬ লাইন; "" = পরে */
 static char status[160] = "";
 
 /* চলমান rozinstall */
@@ -307,10 +316,104 @@ static void log_add(const char *t)
     for (i = 0; i < nlog; i++) log_lines[i] = log_buf[i];
 }
 
+/* ---------- ধাপ ৪২ai: প্রথম অ্যাকাউন্ট ---------- */
+static void acct_plan(void)
+{
+    acct_mode = 0;
+    if (!mode_fresh || iso_self) return;
+    if (iso_path[0]) { acct_mode = rs_version_ok(iso_ver); return; }
+    acct_mode = !rs_from_boot_image() && rs_accounts(acct_who, sizeof(acct_who)) ? 2 : 1;
+}
+
+static void acct_wipe(void)
+{
+    ra_wipe(a_pw, sizeof(a_pw)); ra_wipe(a_pw2, sizeof(a_pw2)); ra_wipe(a_ad, sizeof(a_ad)); ra_wipe(a_ad2, sizeof(a_ad2));
+    ra_wipe(account, sizeof(account));
+}
+
+static void acct_suggest(const char *full, char *o)    /* "Taimur Rahman" → "taimur" (rozsetup-এর মতো) */
+{
+    int n = 0;
+    for (; *full && n < RA_NAME; full++) {
+        char c = *full >= 'A' && *full <= 'Z' ? (char)(*full + 32) : *full;
+        if (c == ' ' && n) break;
+        if ((c >= 'a' && c <= 'z') || (n && c >= '0' && c <= '9')) o[n++] = c;
+    }
+    o[n] = 0;
+}
+
+static int acct_check(void)                            /* 1 = এগোনো যায়; নইলে কারণ status-এ */
+{
+    account[0] = 0;
+    status[0] = 0;
+    if (acct_mode != 1 || acct_later) return 1;
+    if (!a_name[0]) snprintf(status, sizeof(status), "Type a user name.");
+    else if (strcmp(a_pw, a_pw2)) snprintf(status, sizeof(status), "The two passwords are not the same.");
+    else if (!acct_admin && !a_ad[0]) snprintf(status, sizeof(status), "Choose an admin password: somebody must be able to change the system.");
+    else if (!acct_admin && strcmp(a_ad, a_ad2)) snprintf(status, sizeof(status), "The two admin passwords are not the same.");
+    else {
+        snprintf(account, sizeof(account), "%s\n%s\n%s\n%s\n%s\n%s\n", a_name, a_full, a_pw, acct_admin ? "" : a_ad,
+                 acct_admin ? "administrator" : "standard", acct_auto ? "auto" : "ask");
+        if (rs_run("-", account, status, sizeof(status)) == 0) { status[0] = 0; return 1; }
+        ra_wipe(account, sizeof(account));
+    }
+    return 0;
+}
+
+static void acct_page(ui_ctx *u, int m, int y, int W)
+{
+    gfx_surface *s = u->s;
+    const struct ui_theme *t = ui_theme_get();
+    int x = m + 166, was = acct_later;
+    if (acct_mode == 2) {
+        char buf[260];
+        ui_label(s, m, y, "The new disk gets a copy of this rozOS, with the accounts that are here now:", t->text);
+        snprintf(buf, sizeof(buf), "%s", acct_who);
+        ui_label(s, m + 12, y + 26, buf, t->accent);
+        ui_label(s, m, y + 52, "You sign in there with the same names and passwords. Nothing more to fill in.", t->text);
+        return;
+    }
+    ui_do_radio(u, m, y, "Make my account now", &acct_later, 0);
+    ui_do_radio(u, m + 300, y, "Later, when the new disk starts", &acct_later, 1);
+    if (was != acct_later) { acct_focus = !acct_later; status[0] = 0; ui_redraw(u); }
+    y += 32;
+    if (acct_later) {
+        ui_label(s, m, y, "The first time the new disk starts, a window asks for your account.", t->text_dim);
+        return;
+    }
+    ui_label(s, m, y + 4, "Your name", t->text);
+    if (acct_focus) { ui_focus_next(u); acct_focus = 0; }
+    if (ui_do_textbox(u, x, y, 240, a_full, (int)sizeof(a_full)) == 1 && !strcmp(a_name, a_sug)) { acct_suggest(a_full, a_sug); strcpy(a_name, a_sug); }
+    y += 32;
+    ui_label(s, m, y + 4, "User name", t->text);
+    ui_do_textbox(u, x, y, 240, a_name, (int)sizeof(a_name));
+    ui_label(s, x + 252, y + 4, "a-z 0-9 _ -", t->text_dim);
+    y += 32;
+    ui_label(s, m, y + 4, "Password", t->text);
+    ui_do_password(u, x, y, 240, a_pw, (int)sizeof(a_pw));
+    y += 32;
+    ui_label(s, m, y + 4, "Password again", t->text);
+    ui_do_password(u, x, y, 240, a_pw2, (int)sizeof(a_pw2));
+    y += 38;
+    ui_do_radio(u, m, y, "Standard (recommended): updates and signed programs, no system changes", &acct_admin, 0);
+    ui_do_radio(u, m, y + 26, "Administrator: may do everything after saying Yes", &acct_admin, 1);
+    y += 58;
+    if (!acct_admin) {
+        ui_label(s, m, y, "Admin password, asked only for big changes (firewall, disks). Not the same as yours:", t->text_dim);
+        ui_do_password(u, x, y + 22, 170, a_ad, (int)sizeof(a_ad));
+        ui_label(s, x + 180, y + 26, "again", t->text);
+        ui_do_password(u, x + 226, y + 22, 170, a_ad2, (int)sizeof(a_ad2));
+        y += 60;
+    }
+    ui_do_check(u, m, y, "Sign in by itself when the computer starts", &acct_auto);
+    if (!acct_admin && !a_pw[0]) ui_label(s, m, y + 26, "Without a password whoever uses this PC can open your files.", t->text_dim);
+    (void)W;
+}
+
 static void start_install(void)
 {
     struct rozos_diskinfo *d = cur_disk();
-    int p[2];
+    int p[2], q[2] = { -1, -1 };
     char rootmib[32];
     const char *argv[16];
     int a = 0;
@@ -328,13 +431,19 @@ static void start_install(void)
     argv[a++] = "--confirm"; argv[a++] = confirm;
     if (mode_fresh) { argv[a++] = "--root-mib"; argv[a++] = rootmib; }
     if (mode_fresh) argv[a++] = want_journal ? "--journal" : "--no-journal";   /* ধাপ ৪১প, ৪১র */
+    if (mode_fresh && account[0]) {                       /* ধাপ ৪২ai: পাইপে আগেই লেখা (১ KiB, আটকায় না) */
+        if (pipe(q) < 0) { failed = 1; snprintf(err_text, sizeof(err_text), "pipe: %s", strerror(errno)); close(p[0]); close(p[1]); return; }
+        if (write(q[1], account, strlen(account)) < 0) { }
+        argv[a++] = "--account";
+    }
     }
     argv[a++] = "--machine";
     argv[a] = NULL;
     child = fork();
     if (child < 0) { failed = 1; snprintf(err_text, sizeof(err_text), "fork: %s", strerror(errno)); return; }
     if (child == 0) {
-        int nul = open("/dev/null", O_RDONLY);
+        int nul = q[0] >= 0 ? q[0] : open("/dev/null", O_RDONLY);
+        if (q[1] >= 0) close(q[1]);              /* নইলে rozinstall stdin-এর শেষ পেত না */
         if (nul >= 0) { dup2(nul, 0); close(nul); }
         dup2(p[1], 1);
         dup2(p[1], 2);
@@ -354,6 +463,9 @@ static void start_install(void)
         _exit(127);
     }
     close(p[1]);
+    if (q[0] >= 0) { close(q[0]); close(q[1]); }
+    acct_wipe();
+    acct_done[0] = 0;
     child_fd = p[0];
     fcntl(child_fd, F_SETFL, fcntl(child_fd, F_GETFL) | O_NONBLOCK);
     nlog = 0;
@@ -382,6 +494,8 @@ static void handle_line(char *l)
         snprintf(info_text, sizeof(info_text), "%s", l + 6);
     } else if (!strncmp(l, "@bios ", 6)) {
         bios_state = !strcmp(l + 6, "ok");
+    } else if (!strncmp(l, "@account ", 9)) {             /* ধাপ ৪২ai: "ok NAME" বা "no কারণ" */
+        snprintf(acct_done, sizeof(acct_done), "%s", l + 9);
     } else if (!strcmp(l, "@done")) {
         done_ok = 1;
         all_pct = 100;
@@ -495,6 +609,7 @@ int main(int argc, char **argv)
         gfx_text(s, NULL, m + 44, 14, "Install rozOS", t->text);
         gfx_text(s, NULL, m + 44, 32, step == 0 ? "Step 1 of 4: choose a disk" :
                                       step == 1 ? "Step 2 of 4: what to do" :
+                                      step == 5 ? "Step 2 of 4: your account on the new disk" :
                                       step == 2 ? "Step 3 of 4: confirm" :
                                       step == 3 ? (iso_self ? "Updating this rozOS (step 1 of 2)" : "Step 4 of 4: installing") :
                                       step == 10 ? "Choose the rozOS ISO file" :
@@ -589,7 +704,18 @@ int main(int argc, char **argv)
                 }
             }
             if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = 0; ui_redraw(u); }
-            if (ui_do_button(u, W - m - 110, by, 110, 30, "Next >")) { step = 2; confirm[0] = '\0'; ui_redraw(u); }
+            if (ui_do_button(u, W - m - 110, by, 110, 30, "Next >")) {
+                acct_plan();
+                if (!acct_mode) ra_wipe(account, sizeof(account));
+                acct_focus = acct_mode == 1 && !acct_later;
+                step = acct_mode ? 5 : 2;
+                confirm[0] = status[0] = '\0';
+                ui_redraw(u);
+            }
+        } else if (step == 5 && d) {                 /* ধাপ ৪২ai */
+            acct_page(u, m, 66, W);
+            if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = 1; status[0] = '\0'; ui_redraw(u); }
+            if (ui_do_button(u, W - m - 110, by, 110, 30, "Next >")) { if (acct_check()) { step = 2; confirm[0] = '\0'; } else acct_focus = !a_name[0]; ui_redraw(u); }
         } else if (step == 2 && d) {
             const char *want = mode_fresh ? d->name : "upgrade";
             int y = 74;
@@ -604,9 +730,15 @@ int main(int argc, char **argv)
                 ui_label(s, m, y + 22, "/home, your settings and installed packages stay.", t->text);
                 snprintf(buf, sizeof(buf), "Type upgrade to continue:");
             }
+            if (mode_fresh && acct_mode == 1) {           /* ধাপ ৪২ai */
+                char w[200];
+                if (account[0]) snprintf(w, sizeof(w), "Your account there: %s (%s).", a_name, acct_admin ? "Administrator" : "Standard");
+                else snprintf(w, sizeof(w), "Your account: when the new disk starts.");
+                ui_label(s, m, y + 42, w, t->text_dim);
+            }
             ui_label(s, m, y + 64, buf, t->text);
             ui_do_textbox(u, m, y + 86, 240, confirm, sizeof(confirm));
-            if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = 1; ui_redraw(u); }
+            if (ui_do_button(u, m, by, 110, 30, "< Back")) { step = acct_mode ? 5 : 1; ui_redraw(u); }
             if (ui_do_button(u, W - m - 130, by, 130, 30, mode_fresh ? "Erase + install" : "Upgrade")) {
                 if (strcmp(confirm, want)) snprintf(status, sizeof(status), "Type %s exactly (it is a safety check).", want);
                 else {
@@ -711,7 +843,10 @@ int main(int argc, char **argv)
                          "Restart, press the boot-menu key (F12 on most boards) and choose this disk" :
                          "Restart, press the boot-menu key (F12 on most boards) and choose this disk (UEFI).", t->text);
                 if (bios_state == 1) ui_label(s, m, y + 62, "(its UEFI entry - or on an older BIOS computer, the disk itself).", t->text_dim);
-                ui_label(s, m, y + 42, "help rozinstall - what is where, upgrading, problems.", t->text_dim);
+                if (!strncmp(acct_done, "ok ", 3)) snprintf(buf, sizeof(buf), "Your account %s is ready there.", acct_done + 3);      /* ৪২ai */
+                else if (!strncmp(acct_done, "no ", 3)) snprintf(buf, sizeof(buf), "Your account could not be made (%.110s). The new disk asks for it.", acct_done + 3);
+                else snprintf(buf, sizeof(buf), "help rozinstall - what is where, upgrading, problems.");
+                ui_label(s, m, y + 42, buf, acct_done[0] == 'n' ? GFX_YELLOW : t->text_dim);
             } else {
                 ui_label(s, m, y, "The installation did not finish:", GFX_RED);
                 ui_label(s, m, y + 22, err_text, t->text);
@@ -747,6 +882,7 @@ int main(int argc, char **argv)
             ui_redraw(u);
         }
     }
+    acct_wipe();
     gfx_quit();
     return 0;
 }

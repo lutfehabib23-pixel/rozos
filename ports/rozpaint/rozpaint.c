@@ -23,6 +23,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <rozui.h>
+#include <rozhome.h>                            /* ধাপ ৪২al: জানালা নিজের ফোল্ডারে খোলে, /home-এ নয় */
 
 #define APP_NAME   "rozPaint"
 #define WIN_W      960
@@ -1036,10 +1037,11 @@ static void import_list(gfx_surface **ims, int n, int fix, int replace, int dela
 
 static void import_image(void)
 {
-    char path[512] = "/home/";
+    char path[512];
     gfx_surface **ims;
     int n, dl;
     if (g_nf >= MAXF) { ui_msgbox("Import", "Too many frames (max 64).", UI_MB_OK | UI_MB_WARN); return; }
+    snprintf(path, sizeof path, "%s/", roz_home(""));
     if (!ui_filedlg("Import image", path, sizeof path, 0)) return;
     n = load_any(path, &ims, &dl);
     if (n < 1) {
@@ -1054,10 +1056,11 @@ static void import_image(void)
 /* নম্বর-দেওয়া সারি: প্রথম ফাইল বাছাই (যেমন walk-001.png) → walk-002.png, -003 ... যতক্ষণ আছে */
 static void import_sequence(void)
 {
-    char path[512] = "/home/", pre[512], name[600];
+    char path[512], pre[512], name[600];
     const char *dot, *d0;
     gfx_surface *ims[MAXF];
     int n = 0, num, width, i;
+    snprintf(path, sizeof path, "%s/", roz_home(""));
     if (!ui_filedlg("Import image sequence (choose the first file)", path, sizeof path, 0)) return;
     dot = strrchr(path, '.');
     if (!dot) dot = path + strlen(path);
@@ -1274,14 +1277,15 @@ static void do_action(ui_ctx *u, int act)
         g_proj_path[0] = 0;
         break;
     case 2:
-        strcpy(path, g_proj_path[0] ? g_proj_path : "/home/");
+        if (g_proj_path[0]) snprintf(path, sizeof path, "%s", g_proj_path);
+        else snprintf(path, sizeof path, "%s/", roz_home(""));
         if (!ui_filedlg("Open project", path, sizeof path, 0)) break;
         i = project_load(path);
         if (i == 0) snprintf(g_proj_path, sizeof g_proj_path, "%s", path);
         else err_msg("Open project", i == -2 ? "Not a valid rozPaint project file." : "Could not open the file.");
         break;
     case 3:
-        strcpy(path, g_proj_path[0] ? g_proj_path : "/home/project.roza");
+        snprintf(path, sizeof path, "%s", g_proj_path[0] ? g_proj_path : roz_home("project.roza"));
         if (!ui_filedlg("Save project", path, sizeof path, 1)) break;
         if (project_save(path) == 0) snprintf(g_proj_path, sizeof g_proj_path, "%s", path);
         else err_msg("Save project", "Could not write the file.");
@@ -1289,7 +1293,7 @@ static void do_action(ui_ctx *u, int act)
     case 4: import_image(); break;
     case 5:
         if (!export_options("Export animated GIF", 1)) break;
-        strcpy(path, "/home/animation.gif");
+        snprintf(path, sizeof path, "%s", roz_home("animation.gif"));
         if (!ui_filedlg("Export animated GIF", path, sizeof path, 1)) break;
         if (export_gif(path) == 0) {
             char m[200];
@@ -1301,7 +1305,7 @@ static void do_action(ui_ctx *u, int act)
     case 40: import_sequence(); break;
     case 41:
         if (!export_options("Export animated PNG", 0)) break;
-        strcpy(path, "/home/animation.png");
+        snprintf(path, sizeof path, "%s", roz_home("animation.png"));
         if (!ui_filedlg("Export animated PNG (full opacity)", path, sizeof path, 1)) break;
         if (export_apng(path) == 0) {
             char m[200];
@@ -1311,7 +1315,7 @@ static void do_action(ui_ctx *u, int act)
         } else err_msg("Export animated PNG", "Could not write the file.");
         break;
     case 6:
-        strcpy(path, "/home/image.png");
+        snprintf(path, sizeof path, "%s", roz_home("image.png"));
         if (!ui_filedlg("Export frame as PNG", path, sizeof path, 1)) break;
         if (save_png_alpha(g_cur, path) == 0)
             ui_msgbox("Export PNG", "Saved (with transparency).", UI_MB_OK | UI_MB_INFO);
@@ -1320,7 +1324,7 @@ static void do_action(ui_ctx *u, int act)
     case 7: {
         char base[512], name[560];
         int fail = 0;
-        strcpy(path, "/home/frame.png");
+        snprintf(path, sizeof path, "%s", roz_home("frame.png"));
         if (!ui_filedlg("Export all frames as PNG", path, sizeof path, 1)) break;
         snprintf(base, sizeof base, "%s", path);
         if (ext_is(base, ".png")) base[strlen(base) - 4] = 0;

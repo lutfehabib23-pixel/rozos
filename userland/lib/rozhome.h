@@ -46,6 +46,48 @@ static inline const char *roz_home_dir(const char *rel)
     return full;
 }
 
+/* নোট (0.42.36-phase42ak): এখানে আর প্যাচের কোডে "ধাপ ৪২ai/৪২ak/৪২al" = আমাদের ধাপ 42ak (প্যাচ 40a/40b/40c); আমাদের আসল 42ai = gcc-র x bit */
+/* ধাপ ৪২al: নামানো বড় ফাইল (AI মডেল)। root নামালে সবার জন্য /var/lib/APP/models-এ; অন্য ইউজার সেখানে লিখতে পারে না, তার
+ * নিজের ~/.local/share/APP/models-এ। পড়ার সময় দুটোই দেখা হয়, নিজেরটা আগে।
+ *   roz_models_dir(app, 0)      নিজের ফোল্ডার (root-এর নেই: NULL); 1 = সবার
+ *   roz_models_find(...)        ফাইলটা যেখানে আছে তার পথ out-এ; নেই = NULL (out-এ তখন যেখানে নামানো হবে)
+ *   roz_models_put(app)         নামানোর ফোল্ডার (না থাকলে বানায়) */
+static inline const char *roz_models_dir(const char *app, int all)
+{
+    static char d[2][400];
+    if (!all && geteuid() == 0) return NULL;
+    if (all) snprintf(d[1], sizeof(d[1]), "/var/lib/%s/models", app);
+    else snprintf(d[0], sizeof(d[0]), "%s/.local/share/%s/models", roz_home(""), app);
+    return d[!!all];
+}
+static inline const char *roz_models_find(const char *app, const char *file, char *out, size_t n)
+{
+    struct stat st;
+    int i;
+    for (i = 0; i < 2; i++) {
+        const char *d = roz_models_dir(app, i);
+        if (!d) continue;
+        snprintf(out, n, "%s/%s", d, file);
+        if (stat(out, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) return out;
+    }
+    snprintf(out, n, "%s/%s", roz_models_dir(app, geteuid() == 0), file);
+    return NULL;
+}
+static inline const char *roz_models_put(const char *app)
+{
+    char p[400];
+    if (geteuid()) {
+        snprintf(p, sizeof(p), ".local/share/%s/models", app);
+        roz_home_dir(p);
+        return roz_models_dir(app, 0);
+    }
+    mkdir("/var/lib", 0755);
+    snprintf(p, sizeof(p), "/var/lib/%s", app);
+    mkdir(p, 0755);
+    mkdir(roz_models_dir(app, 1), 0755);
+    return roz_models_dir(app, 1);
+}
+
 static inline int roz_conf_look(const char *key)
 {
     static const char *const look[] = { "wallpaper", "wallpaper_style", "taskbar_size", "theme", "ui_font", "ui_font_size",

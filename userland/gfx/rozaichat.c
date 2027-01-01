@@ -24,9 +24,10 @@
 #include <rozui.h>
 #include <rozglyph.h>
 #include <rozai.h>
+#include <rozhome.h>
 
 #define CATALOG    "/usr/share/rozai/models.txt"
-#define MODELS_DIR "/var/lib/rozai/models"
+#define APP        "rozai"                       /* ধাপ ৪২al: মডেলের ফোল্ডার, rozhome.h */
 #define MAXMSG     400
 #define MAXCHAT    200
 #define INPUT_MAX  8192
@@ -159,10 +160,8 @@ static void load_catalog(void)
 
 static int downloaded(const char *file)
 {
-    char p[600];
-    struct stat st;
-    snprintf(p, sizeof(p), MODELS_DIR "/%s", file);
-    return stat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+    char p[700];
+    return roz_models_find(APP, file, p, sizeof(p)) != NULL;
 }
 
 /* ---------- ধাপ ৩৭ঢ: খোলার সময় মডেল লোড নয় — বসানো চ্যাট-মডেলের তালিকা, বাছলে তবেই লোড ---------- */
@@ -186,6 +185,12 @@ static void conf_model(char *out, size_t size)   /* ~/.config/rozai.conf-এর 
         }
     }
     fclose(f);
+    if (out[0] == '/') {                         /* ধাপ ৪২al: নিজের ফোল্ডারের মডেল পুরো পথে লেখা: তালিকার নাম, নইলে ফাইলের নাম */
+        const char *b = strrchr(out, '/') + 1;
+        int k;
+        for (k = 0; k < ncat; k++) if (!strcmp(cat[k].file, b)) { snprintf(out, size, "%s", cat[k].id); return; }
+        memmove(out, b, strlen(b) + 1);
+    }
 }
 
 static int same_model(const char *a, const char *b)   /* "x" আর "x.gguf" একই */
@@ -217,7 +222,7 @@ static void add_choice(const char *id, const char *label, const char *last)
 static void build_choices(void)
 {
     char last[256], l[320];
-    int k, known;
+    int k, known, d;
     DIR *dir;
     struct dirent *e;
     nchoice = 0;
@@ -228,14 +233,17 @@ static void build_choices(void)
         snprintf(l, sizeof(l), "%s  -  %s", cat[k].id, cat[k].desc);
         add_choice(cat[k].id, l, last);
     }
-    dir = opendir(MODELS_DIR);                    /* তালিকার বাইরের নিজের .gguf */
+    for (d = 0; d < 2; d++) {                     /* তালিকার বাইরের নিজের .gguf: নিজের ফোল্ডার, তারপর সবার */
+    dir = roz_models_dir(APP, d) ? opendir(roz_models_dir(APP, d)) : NULL;
     while (dir && (e = readdir(dir))) {
         size_t n = strlen(e->d_name);
         if (n < 6 || strcmp(e->d_name + n - 5, ".gguf") || rozai_is_embed_model(e->d_name)) continue;
         for (known = 0, k = 0; k < ncat; k++) if (!strcmp(cat[k].file, e->d_name)) known = 1;
+        for (k = 0; k < nchoice; k++) if (!strcmp(choice_id[k], e->d_name)) known = 1;     /* দুই জায়গাতেই আছে */
         if (!known && downloaded(e->d_name)) add_choice(e->d_name, e->d_name, last);
     }
     if (dir) closedir(dir);
+    }
 }
 
 /* বাছাইয়ের অবস্থা: ইঞ্জিন চালু না করে — বসানো না থাকলে / মডেল না থাকলে আগের মতো সেই বার্তা */
@@ -887,7 +895,7 @@ static void model_menu(int x, int y)
 {
     struct ui_menuitem it[40];
     char labels[40][160];
-    int n = 0, k, id, nextra = 0;
+    int n = 0, k, id, nextra = 0, d;
     DIR *dir;
     struct dirent *e;
     load_catalog();
@@ -912,12 +920,14 @@ static void model_menu(int x, int y)
         it[n].id = pull_pid > 0 && !downloaded(cat[k].file) ? -(k + 1) : k + 1;
         n++;
     }
-    dir = opendir(MODELS_DIR);
+    for (d = 0; d < 2; d++) {                     /* ধাপ ৪২al: নিজের ফোল্ডার, তারপর সবার */
+    dir = roz_models_dir(APP, d) ? opendir(roz_models_dir(APP, d)) : NULL;
     while (dir && nextra < 8 && (e = readdir(dir))) {
         size_t l = strlen(e->d_name);
         int known = 0;
         if (l < 6 || strcmp(e->d_name + l - 5, ".gguf")) continue;
         for (k = 0; k < ncat; k++) if (!strcmp(cat[k].file, e->d_name)) known = 1;
+        for (k = 0; k < nextra; k++) if (!strcmp(extra_files[k], e->d_name)) known = 1;
         if (known || rozai_is_embed_model(e->d_name)) continue;   /* ৩৭ঘ */
         snprintf(extra_files[nextra], sizeof(extra_files[nextra]), "%s", e->d_name);
         snprintf(labels[n], sizeof(labels[n]), "Use %s", e->d_name);
@@ -926,6 +936,7 @@ static void model_menu(int x, int y)
         nextra++;
     }
     if (dir) closedir(dir);
+    }
     it[n].label = "-"; it[n].shortcut = NULL; it[n].id = 0; n++;
     it[n].label = "Stop the engine (free RAM)"; it[n].shortcut = NULL; it[n].id = 1000; n++;
     it[n].label = "Help"; it[n].shortcut = "F1"; it[n].id = 1001; n++;
@@ -1096,7 +1107,7 @@ int main(int argc, char **argv)
                 char p[600], b[120];
                 long have;
                 int pct = 0, bx = u.w - 300, bw = 200;
-                snprintf(p, sizeof(p), MODELS_DIR "/%s.part", pull_file);
+                snprintf(p, sizeof(p), "%s/%s.part", roz_models_dir(APP, geteuid() == 0), pull_file);
                 have = file_size(p);
                 if (have > 0 && pull_total > 0) pct = (int)(have / (pull_total / 100 + 1));
                 if (pct > 100) pct = 100;

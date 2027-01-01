@@ -148,9 +148,7 @@ static int cmd_pull(int accept, int no_enhancer)
         fflush(stdout);
         if (!fgets(ans, sizeof(ans), stdin) || (ans[0] != 'y' && ans[0] != 'Y')) { printf("nothing downloaded\n"); return 1; }
     }
-    mkdir("/var/lib", 0755);
-    mkdir("/var/lib/rozfaceswap", 0755);
-    mkdir(fs_dir(), 0755);
+    fs_make_dir();
     for (k = 0; k < nmod; k++) {
         char url[400], path[700], part[720], hex[65];
         struct rozhttp_opts o;

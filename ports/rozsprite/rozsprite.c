@@ -44,6 +44,7 @@
 #include <zlib.h>
 #include "rozgfx.h"
 #include "rozui.h"
+#include "rozhome.h"                            /* ধাপ ৪২al: নিজের ফোল্ডার */
 
 #define VERSION "1.1.0"   /* ধাপ ৩৭ট: ছবির ফোল্ডার, --auto, --cell 128,256 */
 #define WS 512                 /* কাজের মাপ (RVM-এর ইনপুট) */
@@ -1435,7 +1436,8 @@ static int gui(const char *video)
 
         /* ---- বাঁ দিক: ভিডিও ---- */
         if (ui_do_button(u, x0, y, 120, 26, "Open...") && !G.busy) {
-            char p[512] = "/home";
+            char p[512];
+            snprintf(p, sizeof(p), "%s", roz_home(""));
             if (ui_filedlg("Open a video, or one picture of a folder of frames", p, sizeof(p), 0)) open_video(p);
         }
         ui_label(s, x0 + 130, y + 6, G.video[0] ? G.video : "(no video or pictures)", T->text);
@@ -1518,7 +1520,7 @@ static int gui(const char *video)
         ui_do_textbox(u, x0 + 80, y, 300, G.out, sizeof(G.out));
         if (ui_do_button(u, x0 + 386, y, 70, 24, "Browse")) {
             char p[512];
-            snprintf(p, sizeof(p), "%s", G.out[0] ? G.out : "/home/character.sprite");
+            snprintf(p, sizeof(p), "%s", G.out[0] ? G.out : roz_home("character.sprite"));
             if (ui_filedlg("Character file (.sprite)", p, sizeof(p), 1)) snprintf(G.out, sizeof(G.out), "%s", p);
         }
         y += 36;

@@ -572,7 +572,7 @@ static const char *TOOLS_JSON =
     "rozsh notes: no `VAR=value cmd` (use export), no backquotes or $( ), commands must not wait for input (no edit, no " \
     "menus). Build C with `tcc file.c -o file` (add -lrozui -lrozgfx -lrozhttp -lbearssl -lm for rozOS GUI/network " \
     "libraries) or gcc/g++ if installed.\n" \
-    "Paths: HOME is /home, so ~/x means /home/x (write ~/test/a.c or /home/test/a.c, not test/a.c). A path that " \
+    "Paths: ~ is the user's own folder (HOME, its real path is given below); write ~/test/a.c, not test/a.c. A path that " \
     "starts with neither / nor ~ is inside the work folder ~/rozClaude/work. Commands also start in that folder.\n" \
     "If a message starts with [Note from rozClaude ...], it is from the program, not the user - take it into account.\n" \
     "Prefer list_dir, search, read_file and edit_file over shell commands for files. " \
@@ -594,7 +594,12 @@ static const char *TOOLS_JSON =
 
 static void system_prompt(struct sbuf *b)
 {
+    const char *home = getenv("HOME");           /* ধাপ ৪২al: আগে "HOME is /home" বাঁধা ছিল; সাইন-ইন করা ইউজারের HOME /home/NAME */
     sb_adds(b, SYSTEM_BASE RULES_ALWAYS);
+    sb_adds(b, "HOME is ");
+    sb_adds(b, home && *home ? home : "/home");
+    sb_adds(b, geteuid() ? ". Put the user's files there: other folders in /home belong to other users, and system folders need the "
+                           "administrator (the user runs such a command with runas).\n" : ".\n");
     if (g_level == LV_SAFE)
         sb_adds(b, "PERMISSION LEVEL: Safe. You may read and look anywhere (except the rules above). You may change files "
                    "ONLY inside the work folder ~/rozClaude/work: write_file/edit_file there, build there (commands run in "

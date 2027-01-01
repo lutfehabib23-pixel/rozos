@@ -5,7 +5,7 @@ Needs: rozpkg install whisper whisper-model-turbo   (turbo: best for Bangla;
 whisper-model-small is smaller). Videos and m4a/opus need: rozpkg install ffmpeg
 
 == Use ==
-1. Left: your recordings (/home/Recordings, newest first) - click one. Or
+1. Left: your recordings (~/Recordings, newest first) - click one. Or
    "Choose a file..." for any sound or video file, or drag a file from
    Files into the window (it starts at once).
 2. Language: Auto, Bangla or English. Model: Best = the biggest installed

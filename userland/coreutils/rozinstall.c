@@ -9,6 +9,8 @@
  *   rozinstall --disk sdb --fresh --confirm sdb [--root-mib N] [--machine]
  *   rozinstall --disk sdb --upgrade --confirm upgrade [--machine]
  *     --confirm-এ নতুন ইনস্টলে ডিস্কের নামই, Upgrade-এ "upgrade" — না মিললে কিছুই হয় না।
+ *     --account (ধাপ ৪২ai, শুধু --fresh): নতুন সিস্টেমের প্রথম অ্যাকাউন্ট, stdin-এ ৬ লাইনে (rozauthd --setup দেখো); ডিস্ক
+ *     মোছার আগেই যাচাই হয়। না দিলে প্রথম চালুতে আগের মতো rozsetup জিজ্ঞেস করে। বসানো ব্যর্থ হলেও ইনস্টল ঠিক থাকে।
  *     --machine: অগ্রগতি যন্ত্রের পড়ার মতো সারিতেও ("@stage …", "@pct N", "@done", "@error …")।
  *     ধাপ ৩৬ছ: আরও "@all N" (পুরো কাজের %, কখনো পেছায় না) আর "@info …" (MiB/ফাইল/বাকি লেখা)।
  *   ধাপ ৩০খ: টার্মিনালে টাইপ করা উত্তর পর্দায় দেখায় (rozOS-এর কনসোল নিজে দেখায় না), Backspace চলে।
@@ -61,6 +63,8 @@
 #include <sys/wait.h>
 #include <sys/statfs.h>
 #include <rozos.h>
+#include <rozauth.h>
+#include <rozsetup.h>
 #include "rozinstall-upcase.h"
 
 #define VERSION      "1.2"
@@ -893,13 +897,32 @@ static void iso_open(const char *file)
 }
 
 /* চলমান "/" → dest (ডিস্ক থেকে বুট হলে); /dev /tmp /mnt /boot আর অন্য mount বাদ */
+/* ধাপ ৪২ak: শুধু এই চলমান সিস্টেমের ফাইল, কপি হয় না। crash.dump মোছা আর বদলানো বন্ধ (immutable): অন্য rozOS ডিস্কে কপি দিয়ে Upgrade
+ * সেখানে এসে মাঝপথে থামত; প্রতিটা সিস্টেম নিজেরটা বানায় */
+static int skip_file(const char *rel)
+{
+    return !strcmp(rel, "/etc/.rozos-persist") || !strcmp(rel, "/etc/rozos-live") || !strcmp(rel, "/var/log/crash.dump");
+}
+/* ধাপ ৪২al: কপি দিয়ে অন্য rozOS ডিস্ক Upgrade: সেই ডিস্কের মানুষদের জিনিস সেখানেই থাকে, এই পিসির ফাইল, WiFi পাসওয়ার্ড,
+ * জোড়া লাগানো Bluetooth বা হিসাব সেখানে যায় না। ISO থেকে Upgrade-এও এগুলো আসে না (ISO-তে নেই)। নতুন করে বসালে আগের মতোই সব যায় */
+static int skip_own(const char *rel)
+{
+    static const char *const own[] = {
+        "/home", "/var/log", "/var/lib/rozfaces", "/var/lib/rozmove", "/var/lib/rozauth", "/var/lib/rozupdate",
+        "/etc/wifi", "/etc/bluetooth", "/etc/printers.conf", "/etc/print.conf", "/etc/firewall.conf",
+        "/etc/rozupdate.conf", "/etc/rozos-volume", "/etc/autostart-disabled", NULL
+    };
+    int i;
+    if (!upgrade_mode) return 0;
+    for (i = 0; own[i]; i++) if (!strcmp(rel, own[i])) return 1;
+    return 0;
+}
 static int skip_top(const char *rel)
 {
     static const char *const skip[] = { "/dev", "/tmp", "/mnt", "/boot", "/proc", "/sys", NULL };
     int i;
     for (i = 0; skip[i]; i++) if (!strcmp(rel, skip[i])) return 1;
-    if (!strcmp(rel, "/etc/.rozos-persist")) return 1;
-    return 0;
+    return skip_file(rel) || skip_own(rel);
 }
 
 static void clone_dir(const char *rel, const char *dest)
@@ -917,7 +940,7 @@ static void clone_dir(const char *rel, const char *dest)
         snprintf(crel, sizeof(crel), "%s/%s", rel, e->d_name);
         if (skip_top(crel)) {
             snprintf(dst, sizeof(dst), "%s%s", dest, crel);
-            if (strcmp(crel, "/etc/.rozos-persist")) mkdir_p(dst, 0755);   /* খালি ফোল্ডার থাকুক */
+            if (!skip_file(crel) && !skip_own(crel)) mkdir_p(dst, 0755);   /* খালি ফোল্ডার থাকুক */
             continue;
         }
         if (stat(crel, &st) < 0) continue;
@@ -993,6 +1016,64 @@ static void write_text(const char *path, const char *text)
     if (!f) die("cannot write %s", path);
     fputs(text, f);
     fclose(f);
+}
+
+/* ---------- ধাপ ৪২ai: প্রথম অ্যাকাউন্ট ---------- */
+static char account[RS_MAX];                           /* ৬ লাইন; "" = প্রথম চালুতে (rozsetup) */
+
+static int yes(const char *q, int def)
+{
+    char a[16];
+    ask(q, a, sizeof(a));
+    return a[0] ? a[0] == 'y' || a[0] == 'Y' : def;
+}
+
+static void ask_account(void)                          /* টার্মিনালে; ভুল হলে আবার */
+{
+    char name[32], full[128], pw[RA_PW + 1], pw2[RA_PW + 1], ad[RA_PW + 1], err[200];
+    int admin, autol;
+    printf("\nYour account on the new disk. With your own account a bad program or a mistake cannot break rozOS.\n");
+    if (!yes("Make it now? (Enter = yes, n = later, when the new disk starts): ", 1)) return;
+    for (;;) {
+        ask("  User name (a-z 0-9 _ -): ", name, sizeof(name));
+        ask("  Your name (shown on the login screen, Enter = none): ", full, sizeof(full));
+        admin = yes("  Administrator? (Enter = no, Standard: updates and signed programs, no system changes; y = yes): ", 0);
+        for (;;) {
+            ra_getpass(admin ? "  Password: " : "  Password (Enter = none): ", pw);
+            ra_getpass("  Password again: ", pw2);
+            if (!strcmp(pw, pw2)) break;
+            printf("  The two passwords are not the same.\n");
+        }
+        ad[0] = 0;
+        while (!admin) {
+            printf("  Admin password: asked only for big changes (firewall, disks). Not the same as yours.\n");
+            ra_getpass("  Admin password: ", ad);
+            ra_getpass("  Admin password again: ", pw2);
+            if (!strcmp(ad, pw2)) break;
+            printf("  The two passwords are not the same.\n");
+        }
+        autol = yes("  Sign in by itself when the computer starts? (Enter = yes, n = no): ", 1);
+        snprintf(account, sizeof(account), "%s\n%s\n%s\n%s\n%s\n%s\n", name, full, pw, ad, admin ? "administrator" : "standard", autol ? "auto" : "ask");
+        ra_wipe(pw, sizeof(pw)); ra_wipe(pw2, sizeof(pw2)); ra_wipe(ad, sizeof(ad));
+        if (rs_run("-", account, err, sizeof(err)) == 0) return;
+        ra_wipe(account, sizeof(account));
+        printf("\n  %s\n", err);
+        if (!yes("  Try again? (Enter = yes, n = later): ", 1)) return;
+    }
+}
+
+static void make_account(void)
+{
+    char err[200], name[32];
+    if (!account[0]) return;
+    snprintf(name, sizeof(name), "%.*s", (int)strcspn(account, "\n"), account);
+    stage("Making your account...");
+    if (access(MNT_ROOT "/bin/rozlogin", X_OK) != 0) snprintf(err, sizeof(err), "this rozOS version has no login screen");
+    else if (rs_run(MNT_ROOT, account, err, sizeof(err)) == 0) err[0] = 0;
+    ra_wipe(account, sizeof(account));
+    if (err[0]) printf("  the account %s could not be made: %s\n  rozOS itself is fine: it asks for your account when the new disk starts.\n", name, err);
+    else printf("  account %s is ready\n", name);
+    if (machine) printf("@account %s%s\n", err[0] ? "no " : "ok ", err[0] ? err : name);
 }
 
 /* ---------- কাজ ---------- */
@@ -1532,7 +1613,7 @@ int main(int argc, char **argv)
     const char *opt_disk = NULL, *opt_confirm = NULL;
     int opt_mode = 0;                                  /* 1 = --fresh, 2 = --upgrade */
     const char *opt_iso = NULL;                        /* ধাপ ৩৬ড */
-    int opt_self = 0, opt_isoinfo = 0;
+    int opt_self = 0, opt_isoinfo = 0, opt_account = 0;
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-l")) {
@@ -1564,11 +1645,13 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--iso-info") && i + 1 < argc) {
             opt_iso = argv[++i];
             opt_isoinfo = 1;
+        } else if (!strcmp(argv[i], "--account")) {        /* ধাপ ৪২ai */
+            opt_account = 1;
         } else if (!strcmp(argv[i], "--self")) {
             opt_self = 1;
         } else {
             fprintf(stderr, "usage: rozinstall [-l] [--root-mib N] [--no-journal]\n"
-                            "       rozinstall --disk NAME --fresh --confirm NAME [--root-mib N] [--no-journal] [--machine]\n"
+                            "       rozinstall --disk NAME --fresh --confirm NAME [--root-mib N] [--no-journal] [--account] [--machine]\n"
                             "       rozinstall --disk NAME --upgrade --confirm upgrade [--machine]\n"
                             "       rozinstall --iso FILE --self --confirm upgrade [--machine]   (update this rozOS)\n"
                             "       rozinstall --iso FILE --disk NAME ...   (the system from an ISO file)\n"
@@ -1579,6 +1662,14 @@ int main(int argc, char **argv)
     }
     iobuf = malloc(BUFSZ);
     if (!iobuf) die("out of memory%s", "");
+    if (opt_account) {                                 /* ধাপ ৪২ai */
+        char err[200];
+        size_t n = 0;
+        ssize_t r;
+        if (!opt_disk || opt_mode != 1) die("--account needs --disk NAME --fresh%s", "");
+        while (n + 1 < sizeof(account) && (r = read(0, account + n, sizeof(account) - 1 - n)) > 0) n += (size_t)r;
+        if (rs_run("-", account, err, sizeof(err)) < 0) die("the account: %s - nothing changed", err);
+    }
     if (opt_iso) {                                     /* ধাপ ৩৬ড */
         iso_open(opt_iso);
         if (opt_isoinfo) { printf("@iso %s %llu\n", iso_version, iso_tar_size / MIB); return 0; }
@@ -1680,6 +1771,15 @@ int main(int argc, char **argv)
         if (data_s) printf("  %s3  rozOS data  exFAT  %s   (your files - Windows can use it too)\n", d->name, b3);
         printf("  %s%d  BIOS boot   -      1007 KiB (starts older BIOS computers)\n", d->name, np);
         printf("  disk id %s\n", gs);
+        if (iso_fd < 0 && !from_initrd) {              /* ধাপ ৪২ai: চলমান সিস্টেমের কপি তার অ্যাকাউন্টসহ যায় */
+            char who[200];
+            if (rs_accounts(who, sizeof(who))) {
+                if (opt_account) die("the copy of this rozOS brings its accounts along (%s): leave out --account - nothing changed", who);
+                printf("  accounts that come along: %s\n", who);
+            } else if (!opt_disk && isatty(0)) ask_account();
+        } else if (iso_fd >= 0 && !rs_version_ok(iso_version)) {
+            if (opt_account) die("rozOS %s has no login screen: leave out --account - nothing changed", iso_version);
+        } else if (!opt_disk && isatty(0)) ask_account();
         printf("\n  EVERYTHING on /dev/%s will be ERASED.\n", d->name);
         if (opt_confirm) snprintf(ans, sizeof(ans), "%s", opt_confirm);
         else ask("  Type the disk name to continue (or anything else to cancel): ", ans, sizeof(ans));
@@ -1736,6 +1836,7 @@ int main(int argc, char **argv)
     mount_or_die(bootp, MNT_BOOT, "fat");
     phase(fresh ? 15 : 2, fresh ? 70 : 83);
     install_system(from_initrd, initrd_size);
+    if (fresh) make_account();                         /* ধাপ ৪২ai */
     phase(85, 3);
     install_boot(fresh);
     phase(88, 2);

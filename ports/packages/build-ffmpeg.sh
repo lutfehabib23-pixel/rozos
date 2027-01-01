@@ -125,7 +125,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh ffmpeg "$VERSION-$PKGREL" "$ROOT" \
     "FFmpeg $VERSION - ffmpeg, ffprobe, ffplay and the libav* C libraries: almost every video/audio format, SSE2/AVX2 assembly (LGPL); ffplay plays sound through /dev/dsp"
 
 # ---------- প্যাকেজ "rozplay" (ভিডিও প্লেয়ার) ----------
-RPVER=1.5.1                  # whisper ধাপ ঘ: .srt subtitle; ধাপ ৩৩চ: মেনুর লেখা (শব্দসহ); ধাপ ৩৩জ: --follow (rozTube), --title; ধাপ ৩৩ঠ: --audio; ধাপ ৩৬ঠ: নতুন librozui; ধাপ ৩৭ত: Bluetooth স্পিকারের বোতাম
+RPVER=1.5.3                  # ধাপ ৪২al: নিজের Videos ফোল্ডার, নিজের থিম; 1.5.2 (৩৭দ): বোতামের বদলে আইকন;                # whisper ধাপ ঘ: .srt subtitle; ধাপ ৩৩চ: মেনুর লেখা (শব্দসহ); ধাপ ৩৩জ: --follow (rozTube), --title; ধাপ ৩৩ঠ: --audio; ধাপ ৩৬ঠ: নতুন librozui; ধাপ ৩৭ত: Bluetooth স্পিকারের বোতাম
 RP="$TOP/$WORK/rozplay-root"
 rm -rf "$RP" && mkdir -p "$RP/usr/bin" "$RP/usr/src/rozplay" "$RP/usr/share/apps" "$RP/usr/share/help" "$RP/usr/share/icons"
 echo "  CC      rozplay"
@@ -146,7 +146,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh rozplay "$RPVER" "$RP" \
     "rozplay $RPVER - video player: MP4, MKV, WebM, AVI, MOV (H.264, HEVC, VP9, AV1 ...) with FFmpeg $VERSION, with sound"
 
 # ---------- প্যাকেজ "rozmusic" (গান বাজানো, ধাপ ৩৩চ) ----------
-RMVER=1.0.5            # ধাপ ৪৩খ: ~২ s জমা (কম্পিউটার আটকালেও থামে না); ধাপ ৪৩ক: গান আগে থেকে RAM-এ (ডিস্ক ব্যস্ত থাকলেও থামে না); ধাপ ৩৬চ: seek-index সীমা (RAM বাড়ার বাগ); ধাপ ৩৬ঠ: নতুন librozui; ধাপ ৩৭ত: Bluetooth স্পিকারের বোতাম
+RMVER=1.0.6            # ধাপ ৪২al: Add নিজের ফোল্ডারে;          # ধাপ ৪৩খ: ~২ s জমা (কম্পিউটার আটকালেও থামে না); ধাপ ৪৩ক: গান আগে থেকে RAM-এ (ডিস্ক ব্যস্ত থাকলেও থামে না); ধাপ ৩৬চ: seek-index সীমা (RAM বাড়ার বাগ); ধাপ ৩৬ঠ: নতুন librozui; ধাপ ৩৭ত: Bluetooth স্পিকারের বোতাম
 RM="$TOP/$WORK/rozmusic-root"
 rm -rf "$RM" && mkdir -p "$RM/usr/bin" "$RM/usr/src/rozmusic" "$RM/usr/share/apps" "$RM/usr/share/help" "$RM/usr/share/icons"
 echo "  CC      rozmusic"

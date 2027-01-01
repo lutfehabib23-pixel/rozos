@@ -6,9 +6,9 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.35-phase42aj** (December 2026), under active development.
+> **Current version: 0.42.36-phase42ak** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
-> It is not ready for everyday use yet: user accounts are new and there is no login screen yet (the desktop runs as root), and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
+> It is not ready for everyday use yet: user accounts and the login screen are new, and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
 | Files | Code | Browser |
 |---|---|---|
@@ -38,7 +38,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 
 | Area | What exists today |
 |---|---|
-| **Boot & install** | Limine, BIOS + UEFI, ISO and GPT disk image, a boot menu with several kernels; **Install rozOS** onto a whole disk (GPT, FAT32 boot, ext2 root, exFAT data that Windows can read) with **Upgrade** that keeps `/home`, settings and packages; a live USB stick keeps your files (persistence); **automatic updates** checked with sha256 and an Ed25519 signature, shown on the top bar, and **automatic rollback** to the previous version |
+| **Boot & install** | Limine, BIOS + UEFI, ISO and GPT disk image, a boot menu with several kernels; **Install rozOS** onto a whole disk (GPT, FAT32 boot, ext2 root, exFAT data that Windows can read) with **Upgrade** that keeps `/home`, settings and packages; the installer makes your account; a live USB stick keeps your files (persistence) and signs in the user `live`; **automatic updates** checked with sha256 and an Ed25519 signature, shown on the top bar, and **automatic rollback** to the previous version |
 | **Kernel** | x86_64 long mode, I/O APIC/LAPIC, PMM + VMM (4-level paging), a kernel heap with size classes, **demand paging**, a shared page cache for program and library code, copy-on-write `fork`, preemptive multitasking with threads (`clone`, `futex`, TLS), AVX/AVX2 state per thread, **SMP** (programs and kernel work on all cores; more than 60 system calls without the big kernel lock), up to 256 processes, MSI/MSI-X, loadable modules, a hang watchdog, `kmon` kernel monitor |
 | **Security** | **SMEP/SMAP**, **ASLR** (programs, libraries and static-pie `/bin`), **stack protector** (kernel, libc, `/bin`, packages), **seccomp** with classic BPF (same ABI as Linux), **signed packages and updates** (Ed25519), a **firewall** (incoming blocked by default, per-program rules, "Allow this program?" windows), encrypted folder locks (ChaCha20-Poly1305), other disks read-only until you allow writing |
 | **Processes** | Linux-like syscall ABI, `fork`/`exec`/`wait`, signals with handlers and masks, process groups and sessions, priorities (`nice`, per-thread `PR_ROZ_THREAD_NICE`), Task Manager, per-core CPU and memory graphs, `ptrace` |
@@ -203,7 +203,7 @@ CHANGELOG.md   what changed, phase by phase
 
 What rozOS still needs most, in order of importance:
 
-1. **Users and login.** Done since 0.42.12-0.42.21: user and group ids, file owners and permission checks, accounts and passwords (`user`, `login`, `runas`, rozauthd), each user's own folder and look, root services kept by init that a Standard user may ask for a fixed list of jobs, the permission window (`rozconsent`, Run as administrator) on a screen of its own, the login screen with sign out (`user login on`, off by default), and a first-start setup (`rozsetup`) that makes the account and moves the old files into it. The screen locks with Win+L, Start > Lock or by itself (Settings > Accounts). Settings > Accounts changes your picture, shown name and password; Manage accounts (`rozaccounts`) adds, deletes and changes the others. Still to come: accounts in the installer and the live ISO, and the last packages that still assume `/home`.
+1. **Users and login.** Done since 0.42.12-0.42.36: user and group ids, file owners and permission checks, accounts and passwords (`user`, `login`, `runas`, rozauthd), each user's own folder and look, root services kept by init that a Standard user may ask for a fixed list of jobs, the permission window (`rozconsent`, Run as administrator) on a screen of its own, the login screen with sign out (`user login on`, off by default), and a first-start setup (`rozsetup`) that makes the account and moves the old files into it. The screen locks with Win+L, Start > Lock or by itself (Settings > Accounts). Settings > Accounts changes your picture, shown name and password; Manage accounts (`rozaccounts`) adds, deletes and changes the others. The installer asks for the first account, and the live ISO signs in a user of its own, `live`. Still to come: the last packages that still assume `/home`.
 2. **SMAP in strict mode.** SMAP is on, but by default it only warns (`dmesg`) when the kernel touches user memory by mistake; the boot word `smapstrict` stops the kernel instead. Strict should become the default once real PCs show no warnings.
 3. **Writing on one disk in parallel.** Every mounted file system has its own lock (a slow pen drive no longer stops work on `/`), and since 0.42.8 programs on several cores read files on one ext2 disk at the same time. Writing, making and deleting files on one disk still take turns. Next: a lock per file for writing in ext2.
 4. **Writing CD/DVDs.** Discs can be read (`/mnt/cd`, `eject`) and ISO images made inside rozOS (`xorriso`, since 0.42.24); burning them and data discs (±R/RW) to a disc is still to come.
@@ -215,7 +215,7 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 
 ## Known issues
 
-- **Users:** accounts, passwords and permissions work (`help user`), but there is no login screen yet, so the desktop still runs as `root` (see Roadmap).
+- **Users:** accounts, passwords, permissions and the login screen work (`help user`). A disk from before 0.42.21 keeps its desktop as `root` until you run Start > System > Set up my account (see Roadmap).
 - **Filesystem:** disks made before 0.42 have no journal until you add one (`journal add /dev/sda2`); the boot-time check repairs an ext2 disk after a bad shutdown, but the last seconds of writes can be lost. An ext2 disk made before phase 41 is at most about 62 GiB; `growfs /dev/sda2` makes it fill its partition.
 - **CD/DVD:** discs are read-only (no burning yet); multi-session discs and real drives are little tested (QEMU and one USB DVD drive).
 - **FAT32:** before 0.42.7, writing to a file that was deleted or replaced while still open could lose the new file's data and leave clusters owned by no file; this is fixed, but clusters lost earlier on a pen drive stay until `fsck.fat -a` or Windows' "Error checking".

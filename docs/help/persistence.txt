@@ -24,6 +24,13 @@ How it works:
     /home and /etc/rozos.conf, rozpkg.conf, hosts, resolv.conf, passwd,
     group, console-font stay as you left them.
 
+Who you are (phase 42ak): a new storage starts with the user `live`, an
+Administrator without a password who signs in by itself ([[user]]). Your
+files are in /home/live. Make your own account in Settings > Accounts when
+others can get at the drive. A storage from before keeps what it has: a
+desktop that runs as root stays so. To change it use [[rozsetup]]'s way by
+hand (`user add`, `user login on`), or start from scratch (below).
+
 Phase 24d made it faster on slow pen drives: all bookkeeping of the
 file system is in one place at the start (not spread every 128 MB).
 A storage made by phase 24b/24c keeps working; `persistreset` makes it
@@ -36,7 +43,8 @@ did not mark big transfers that wrap around its ring buffer, so real
 USB controllers cut them and rozOS waited for a timeout each time.
 Needs a drive of at least 1.5 GiB. The boot menu entry "rozOS (live: do
 not use or save the persistent storage)" (boot option `nopersist`) runs
-only from memory once.
+only from memory once: nothing is saved, and no disk in the computer is
+used, not even one with rozOS on it (phase 42ak).
 The rozOS kernel finds the drive by its MBR signature from the
 bootloader, or else by the ISO name "ROZOS" on a removable drive.
 To start from scratch: boot once with the option `persistreset` (edit

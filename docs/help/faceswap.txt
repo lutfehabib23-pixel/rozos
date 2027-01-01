@@ -14,7 +14,9 @@ you sell needs other models.
   rozfaceswap pull                the models once (about 1 GB, it asks
                                   you to accept the license first)
   Start > Graphics > Face Swap    the window
-Models: /var/lib/rozfaceswap/models (rozfaceswap status). They come from
+Models: your own folder ~/.local/share/rozfaceswap/models, or for everybody
+/var/lib/rozfaceswap/models when root downloads them (`runas rozfaceswap pull`);
+rozfaceswap 1.1-2 (phase 42ak) finds both (rozfaceswap status). They come from
 the FaceFusion project's GitHub releases and are checked (sha256).
 
 == The window ==

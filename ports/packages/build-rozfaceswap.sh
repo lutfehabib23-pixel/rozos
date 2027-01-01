@@ -12,7 +12,7 @@
 set -euo pipefail
 
 VERSION=1.1                  # ৩৭ছ: কয়েকটা মুখ (ক্লিক করে মেলানো, --map)
-PKGREL=1
+PKGREL=2                     # ধাপ ৪২al: মডেল নিজের ফোল্ডারেও (root না হলে), নিজের থিম
 CC=${CC:-${CROSS-x86_64-elf-}gcc}
 STRIP=${STRIP:-strip}
 WORK=build/packages/rozfaceswap

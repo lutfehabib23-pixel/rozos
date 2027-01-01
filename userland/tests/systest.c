@@ -57,6 +57,7 @@
 #include <rozos.h>
 #include <rozlock.h>          /* ধাপ ১৯ছ */
 #include <rozauth.h>          /* ধাপ ৪২ণ */
+#include <rozsetup.h>         /* ধাপ ৪২ai */
 #include <rozhome.h>          /* ধাপ ৪২ত */
 #include <dirent.h>
 #include <ctype.h>
@@ -64,6 +65,7 @@
 #include "rozui.h"
 #include "rozgame.h"
 #include "rozcref.h"
+#include "rozhome.h"                         /* ধাপ ৪২al */
 #include "rozlang.h"                         /* ধাপ ৪০ড */
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -7612,6 +7614,128 @@ static void test_phase42u(void)
     waitpid(c, NULL, 0);
 }
 
+/* ---------- ধাপ ৪২ai: ইনস্টলের সময় প্রথম অ্যাকাউন্ট (rozauthd --setup), নকল "নতুন ডিস্ক"-এ ---------- */
+#define N42 "/home/.st42ai"
+static int n42_has(const char *f, const char *want)            /* N42/f-এ want আছে কিনা */
+{
+    char p[200], b[2048];
+    int fd;
+    ssize_t k;
+    snprintf(p, sizeof(p), "%s%s", N42, f);
+    if ((fd = open(p, O_RDONLY)) < 0) return 0;
+    k = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    b[k > 0 ? k : 0] = 0;
+    return strstr(b, want) != NULL;
+}
+static void n42_put(const char *p, const char *t) { FILE *f = fopen(p, "w"); if (f) { fputs(t, f); fclose(f); } }
+static void test_phase42ai(void)
+{
+    char e[200], *rmv[] = { "/bin/rm", "-r", N42, NULL };
+    struct stat st;
+    int ok, i;
+    pid_t c;
+    ok = rs_run("-", "karim\nKarim Ali\n\nboss\nstandard\nauto\n", e, sizeof(e)) == 0 &&
+         rs_run("-", "karim\n\nkpw\n\nadministrator\nask\n", e, sizeof(e)) == 0 &&
+         rs_run("-", "karim\n\nkpw\n\nstandard\nauto\n", e, sizeof(e)) < 0 && !strcmp(e, ra_strerror(RA_ENEEDADMIN)) &&
+         rs_run("-", "karim\n\n\n\nadministrator\nauto\n", e, sizeof(e)) < 0 && !strcmp(e, ra_strerror(RA_EADMINPW)) &&
+         rs_run("-", "root\n\nkpw\nboss\nstandard\nauto\n", e, sizeof(e)) < 0 && !strcmp(e, ra_strerror(RA_ENAME)) &&
+         rs_run("-", "karim\n\nkpw\nboss\n", e, sizeof(e)) < 0 && !rs_version_ok("0.42.20-phase42u") && rs_version_ok("0.42.21-phase42v") && !rs_version_ok("unknown");
+    check(ok, "installer account: what is wrong is said before the disk is erased");
+    for (i = 0; i < 2; i++) {                    /* 0 = Standard + auto, 1 = Administrator + ask */
+        mkdir(N42, 0755);
+        mkdir(N42 "/etc", 0755);
+        mkdir(N42 "/home", 0755);
+        n42_put(N42 "/etc/passwd", "root:x:0:0:root:/home:/bin/rozsh\n");
+        n42_put(N42 "/etc/group", "root:x:0:root\n");
+        n42_put(N42 "/etc/rozos.conf", "theme=dark\nlogin=off\n");
+        ok = rs_run(N42, i ? "asha\n\napw\n\nadministrator\nask\n" : "karim\nKarim Ali\n\nboss\nstandard\nauto\n", e, sizeof(e)) == 0;
+        if (!i) ok = ok && n42_has("/etc/passwd", "karim:x:1000:1000:Karim Ali:/home/karim:") && n42_has("/etc/rozos.conf", "autologin=karim\n") &&
+                     n42_has("/etc/shadow", "root:$pbkdf2") && !n42_has("/etc/group", "admin:x:27:karim") && n42_has("/var/lib/rozmove/ask", "karim\n") &&
+                     stat(N42 "/home/karim", &st) == 0 && st.st_uid == 1000 && (st.st_mode & 0777) == 0700;
+        else ok = ok && n42_has("/etc/passwd", "asha:x:1000:1000::/home/asha:") && !n42_has("/etc/rozos.conf", "autologin=asha") &&
+                     n42_has("/etc/group", "admin:x:27:asha") && n42_has("/etc/shadow", "asha:$pbkdf2") && !n42_has("/etc/shadow", "root:$pbkdf2");
+        ok = ok && n42_has("/etc/rozos.conf", "login=on\n") && n42_has("/etc/rozos.conf", "theme=dark\n") && n42_has("/var/lib/rozmove/asked", "1") &&
+             stat(N42 "/etc/shadow", &st) == 0 && st.st_uid == 0 && (st.st_mode & 0777) == 0600 && stat(N42 "/home/Desktop", &st) == 0;
+        check(ok, i ? "installer account: Administrator on a new disk, the login screen asks" : "installer account: Standard on a new disk with its own admin password, signs in by itself");
+        if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(127); }
+        waitpid(c, NULL, 0);
+    }
+}
+
+/* ---------- ধাপ ৪২ak: ISO-র "live" ইউজার (rozauthd --live), একই নকল জায়গায় ---------- */
+static int n42_live(void)                        /* init যেমন চালায়; exit code */
+{
+    char *a[] = { "/bin/rozauthd", "--live", N42, NULL };
+    int s = -1;
+    pid_t c = fork();
+    if (c == 0) { execv(a[0], a); _exit(127); }
+    return waitpid(c, &s, 0) == c && WIFEXITED(s) ? WEXITSTATUS(s) : -1;
+}
+static void test_phase42ak(void)
+{
+    char e[200], *rmv[] = { "/bin/rm", "-r", N42, NULL };
+    struct stat st;
+    int ok, i;
+    pid_t c;
+    mkdir(N42, 0755);
+    mkdir(N42 "/etc", 0755);
+    mkdir(N42 "/home", 0755);
+    n42_put(N42 "/etc/passwd", "root:x:0:0:root:/home:/bin/rozsh\n");
+    n42_put(N42 "/etc/group", "root:x:0:root\n");
+    n42_put(N42 "/etc/rozos.conf", "theme=dark\n");
+    n42_put(N42 "/etc/rozos-live", "new\n");
+    for (ok = 1, i = 0; i < 2; i++)              /* দ্বিতীয়বার: প্রথমটা মাঝপথে থামলে init আবার চালায় */
+        ok = ok && n42_live() == 0 && n42_has("/etc/rozos-live", "ready\n") && n42_has("/etc/passwd", "live:x:1000:1000:rozOS live:/home/live:") &&
+             n42_has("/etc/group", "admin:x:27:live") && !n42_has("/etc/shadow", "$pbkdf2") && n42_has("/etc/rozos.conf", "autologin=live\n") &&
+             n42_has("/etc/rozos.conf", "login=on\n") && n42_has("/etc/rozos.conf", "theme=dark\n") && n42_has("/var/lib/rozmove/ask", "live\n") &&
+             stat(N42 "/home/live", &st) == 0 && st.st_uid == 1000 && (st.st_mode & 0777) == 0700;
+    check(ok, "live ISO: the user live, an Administrator without a password who signs in by itself");
+    ok = rs_run("-", "live\n\nkpw\n\nadministrator\nauto\n", e, sizeof(e)) < 0 && !strcmp(e, ra_strerror(RA_ENAME));
+    check(ok, "live ISO: no other account can be called live");
+    if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(127); }
+    waitpid(c, NULL, 0);
+}
+
+/* ---------- ধাপ ৪২al: নামানো AI মডেল নিজের ফোল্ডারে (rozhome.h, rozai) ---------- */
+static void test_phase42al(void)
+{
+#define L42 "/tmp/.st42al"
+    char *rmv[] = { "/bin/rm", "-r", L42, NULL };
+    int s = -1;
+    pid_t c;
+    mkdir(L42, 0755);
+    if (chown(L42, 4242, 4242) < 0) { }
+    if ((c = fork()) == 0) {                     /* সাধারণ ইউজার 4242, নিজের home */
+        char *use[] = { "/bin/rozai", "use", "st42", NULL }, *del[] = { "/bin/rozai", "rm", "st42.gguf", NULL };
+        char p[700], b[600], want[700];
+        int i, fd, n, st;
+        if (setgid(4242) < 0 || setuid(4242) < 0 || setenv("HOME", L42, 1) < 0) _exit(1);
+        if (roz_models_find("rozai", "st42.gguf", p, sizeof(p)) || strncmp(p, L42 "/.local/", sizeof(L42 "/.local/") - 1)) _exit(2);   /* নেই: নামবে নিজের ফোল্ডারে */
+        if (strcmp(roz_models_put("rozai"), L42 "/.local/share/rozai/models") || (fd = open(p, O_WRONLY | O_CREAT, 0644)) < 0) _exit(3);
+        if (write(fd, "x", 1) != 1) _exit(4);
+        close(fd);
+        if (!roz_models_find("rozai", "st42.gguf", p, sizeof(p))) _exit(5);
+        snprintf(want, sizeof(want), "model=%s\n", p);
+        for (i = 0; i < 2; i++) {                /* use: conf-এ পুরো পথ; rm: ফাইল আর পথ দুটোই যায় */
+            if (fork() == 0) { fd = open("/dev/null", O_WRONLY); dup2(fd, 1); execv("/bin/rozai", i ? del : use); _exit(127); }
+            if (wait(&st) < 0 || !WIFEXITED(st) || WEXITSTATUS(st)) _exit(10 + i);
+            if ((fd = open(L42 "/.config/rozai.conf", O_RDONLY)) < 0) _exit(12 + i);
+            n = (int)read(fd, b, sizeof(b) - 1);
+            close(fd);
+            b[n > 0 ? n : 0] = 0;
+            if (strcmp(b, i ? "model=\n" : want)) _exit(14 + i);
+        }
+        _exit(access(p, F_OK) == 0 ? 16 : 0);
+    }
+    waitpid(c, &s, 0);
+    check(WIFEXITED(s) && WEXITSTATUS(s) == 0 && !roz_models_dir("rozai", 0) && !strcmp(roz_models_dir("rozai", 1), "/var/lib/rozai/models"),
+          "AI models: a user's download goes to their own folder and is used from there");
+    if (WIFEXITED(s) && WEXITSTATUS(s)) printf("  (step %d)\n", WEXITSTATUS(s));
+    if ((c = fork()) == 0) { execv(rmv[0], rmv); _exit(127); }
+    waitpid(c, NULL, 0);
+}
+
 /* ---------- ধাপ ৪২ফ: পুরোনো ফাইল অ্যাকাউন্টে আনা (rozmove), নকল জায়গায়; প্রতিটা বদলের পরে "বিদ্যুৎ যায়" ---------- */
 #define M42 "/home/.st42v"
 static void m42_file(const char *p, const char *t)
@@ -8403,6 +8527,10 @@ static void test_phase38s(void)
     test_phase42w();                             /* ধাপ ৪২w: NASM */
     test_phase42y();                             /* ধাপ ৪২y: xorriso */
     test_phase42aa();                            /* ধাপ ৪২aa: অ্যাকাউন্টের ছবি */
+    /* নোট (0.42.36-phase42ak): এখানে আর প্যাচের কোডে "ধাপ ৪২ai/৪২ak/৪২al" = আমাদের ধাপ 42ak (প্যাচ 40a/40b/40c); আমাদের আসল 42ai = gcc-র x bit */
+    test_phase42ai();                            /* ধাপ ৪২ai: ইনস্টলের সময় প্রথম অ্যাকাউন্ট */
+    test_phase42ak();                            /* ধাপ ৪২ak: ISO-র live ইউজার */
+    test_phase42al();                            /* ধাপ ৪২al: মডেল নিজের ফোল্ডারে */
     test_phase42ac();                            /* ধাপ ৪২ac: GCC আর binutils */
     test_phase42aj();                            /* ধাপ ৪২aj: osdev new, make iso */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */

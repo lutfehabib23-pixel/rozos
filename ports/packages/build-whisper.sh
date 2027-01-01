@@ -20,7 +20,7 @@
 set -euo pipefail
 
 VERSION=1.9.6
-PKGREL=11                    # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
+PKGREL=12                    # ধাপ ৪২al: rozVoice-এর রেকর্ডিং নিজের ~/Recordings-এ, নিজের থিম;                  # 1.9.6-2: বাংলা prompt, দেবনাগরী → বাংলা, -l bn হলে .txt; 1.9.6-3: turbo মডেল, বার্তা আর লেখা না মেশা
                              # 1.9.6-4 (ধাপ খ): rozvoice জানালা (Start > Multimedia > rozVoice)
                              # 1.9.6-5 (ধাপ গ): মুখে বলে লেখা — whisper-listen, rozVoice-এর "Speak"
                              # 1.9.6-11: Rozy-র নিরাপত্তা (নিষিদ্ধ শব্দ, টার্মিনাল প্রোগ্রাম নয়, rozy-rules) আর শেখানো (--teach)

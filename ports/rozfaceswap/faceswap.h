@@ -19,6 +19,7 @@ struct fs_face { float box[4]; float kps[10]; float score; };
 /* মডেলের ফোল্ডার (ডিফল্ট /var/lib/rozfaceswap/models); দরকার হলে প্রথম ব্যবহারে লোড */
 void fs_set_dir(const char *dir);
 const char *fs_dir(void);
+const char *fs_make_dir(void);
 int  fs_have(const char *file);                               /* ফাইলটা নামানো আছে কিনা */
 const char *fs_error(void);
 

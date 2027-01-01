@@ -10,20 +10,35 @@
 #include <unistd.h>
 #include "faceswap.h"
 #include "onnx.h"
+#include "rozhome.h"
 
-static char dir[512] = "/var/lib/rozfaceswap/models";
+static char dir[512];                                         /* fs_set_dir-এর; "" = নিজের, তারপর সবার (ধাপ ৪২al) */
 static char errbuf[300];
 static ox_model *m_det, *m_rec, *m_swap, *m_enh;
 static float *emap;                                           /* inswapper-এর শেষ initializer [512][512] */
 
 void fs_set_dir(const char *d) { snprintf(dir, sizeof(dir), "%s", d); }
-const char *fs_dir(void) { return dir; }
+const char *fs_dir(void)                                      /* যেখানে নামানো হবে */
+{
+    return dir[0] ? dir : roz_models_dir("rozfaceswap", geteuid() == 0);
+}
+const char *fs_make_dir(void)
+{
+    if (!dir[0]) return roz_models_put("rozfaceswap");
+    mkdir(dir, 0755);
+    return dir;
+}
+static void fs_path(const char *file, char *p, size_t n)
+{
+    if (dir[0]) snprintf(p, n, "%s/%s", dir, file);
+    else roz_models_find("rozfaceswap", file, p, n);
+}
 const char *fs_error(void) { return errbuf; }
 
 int fs_have(const char *file)
 {
     char p[700];
-    snprintf(p, sizeof(p), "%s/%s", dir, file);
+    fs_path(file, p, sizeof(p));
     return access(p, R_OK) == 0;
 }
 
@@ -31,7 +46,7 @@ static ox_model *need(ox_model **mm, const char *file)
 {
     char p[700];
     if (*mm) return *mm;
-    snprintf(p, sizeof(p), "%s/%s", dir, file);
+    fs_path(file, p, sizeof(p));
     if (access(p, R_OK) != 0) {
         snprintf(errbuf, sizeof(errbuf), "the model %s is not downloaded - run: rozfaceswap pull", file);
         return NULL;

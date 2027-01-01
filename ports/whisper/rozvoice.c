@@ -31,8 +31,9 @@
 #include <sys/soundcard.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozhome.h>
 
-#define RECDIR   "/home/Recordings"
+#define RECDIR   roz_home("Recordings")          /* ধাপ ৪২al: Sound recorder-এর মতোই নিজের ফোল্ডারে; আগে /home/Recordings */
 #define MODELDIR "/usr/share/whisper/models"
 #define MAXF     300
 #define RESULT_MAX (256 * 1024)
@@ -66,7 +67,7 @@ static void load_files(void)
         char p[700];
         struct stat st;
         if (e->d_name[0] == '.' || !is_media(e->d_name)) continue;
-        snprintf(p, sizeof(p), RECDIR "/%s", e->d_name);
+        snprintf(p, sizeof(p), "%s/%s", RECDIR, e->d_name);
         if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) continue;
         fnames[nf] = strdup(e->d_name);
         fmtime[nf] = (long)st.st_mtime;
@@ -646,8 +647,9 @@ static void choose(const char *path)
 {
     int i;
     snprintf(cur_path, sizeof(cur_path), "%s", path);
-    if (!strncmp(path, RECDIR "/", sizeof(RECDIR)))      /* তালিকায় থাকলে সেটা দাগানো */
-        for (i = 0; i < nf; i++) if (!strcmp(path + sizeof(RECDIR), fnames[i])) { fsel = i; break; }
+    size_t rl = strlen(RECDIR);
+    if (!strncmp(path, RECDIR, rl) && path[rl] == '/')   /* তালিকায় থাকলে সেটা দাগানো */
+        for (i = 0; i < nf; i++) if (!strcmp(path + rl + 1, fnames[i])) { fsel = i; break; }
     finished = 0;
     status_msg[0] = 0;
     percent = 0;
@@ -759,7 +761,7 @@ int main(int argc, char **argv)
             for (i = 0; i < nf; i++) items[i] = fnames[i];
             r = ui_do_list(u, gx + 10, y + 36, LW - 20, H - y - 16 - 36 - 96, items, nf, &fsel, &ftop);
             if (r && fsel >= 0 && fsel < nf && !running) {
-                snprintf(line, sizeof(line), RECDIR "/%s", fnames[fsel]);
+                snprintf(line, sizeof(line), "%s/%s", RECDIR, fnames[fsel]);
                 choose(line);
                 if (r == 2 && any_model) autostart = 1;
             }
@@ -767,7 +769,7 @@ int main(int argc, char **argv)
         if (!nf) gfx_text(s, NULL, gx + 20, y + 46, "No recordings yet", T->text_dim);
         if (ui_do_button(u, gx + 10, H - 16 - 84, LW - 20, 30, "Choose a file...") && !running) {
             char p[600];
-            snprintf(p, sizeof(p), "%s", cur_path[0] ? cur_path : "/home");
+            snprintf(p, sizeof(p), "%s", cur_path[0] ? cur_path : roz_home(""));
             if (ui_filedlg("Choose a sound or video file", p, sizeof(p), 0)) choose(p);
         }
         if (ui_do_button(u, gx + 10, H - 16 - 46, (LW - 30) / 2, 30, "Refresh")) { load_files(); scan_models(); }
@@ -868,7 +870,7 @@ int main(int argc, char **argv)
                     if (ui_do_button(u, bx, by, 110, 28, "Save as...") && has) {
                         char p[700];
                         const char *d;
-                        snprintf(p, sizeof(p), "%s", cur_path[0] ? cur_path : "/home/text.wav");
+                        snprintf(p, sizeof(p), "%s", cur_path[0] ? cur_path : roz_home("text.wav"));
                         d = strrchr(p, '.');
                         if (d && !strchr(d, '/')) p[d - p] = 0;
                         strncat(p, ".txt", sizeof(p) - strlen(p) - 1);

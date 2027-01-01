@@ -1,5 +1,6 @@
 # rozlogin - the login screen and the lock screen (phase 42u, 42z)
-Off until you turn it on. The easy way is Start > System > Set up my account
+A new installation turns it on ([[rozinstall]]); on a disk from before it is
+off until you turn it on. The easy way is Start > System > Set up my account
 ([[rozsetup]]), which also moves your files. By hand: make an account
 ([[user]]), then:
   `user login on`       from the next start (administrators)

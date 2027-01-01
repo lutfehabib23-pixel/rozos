@@ -1,5 +1,5 @@
 # rozlogin - লগইন পর্দা ও লক পর্দা (the login screen and the lock screen, ধাপ 42u, 42z)
-নিজে চালু না করা পর্যন্ত বন্ধ থাকে। সহজ পথ: Start > System > Set up my account ([[rozsetup]]), সেটা ফাইলও
+নতুন ইনস্টলে নিজে চালু হয় ([[rozinstall]]); আগের ডিস্কে চালু না করা পর্যন্ত বন্ধ থাকে। সহজ পথ: Start > System > Set up my account ([[rozsetup]]), সেটা ফাইলও
 সরায়। হাতে করলে আগে একটা অ্যাকাউন্ট বানান ([[user]]), তারপর:
   `user login on`       পরের চালু থেকে (administrator)
   `user login off`      আগের মতো root হয়ে চলা ডেস্কটপে ফেরা
@@ -48,4 +48,4 @@ rozauthd-কে পাসওয়ার্ড জিজ্ঞেস করে�
 root parent কার্নেলে পর্দাটা ধরে রাখে (FBIO_ROZ_SECURE), পাতাকে শুধু ধার দেয়। ভুল পাসওয়ার্ডের পরে উত্তর
 আসতে দেরি হয়।
 সোর্স: userland/gfx/rozlogin.c, userland/init/init.c।
-#en-sha 4c7cdf1e5ad624f76038ec0bc882b13e798d2ac4f7b24806773156a22ef5573f
+#en-sha abb951a568a308db87b08426fc98fbe0f0862d8cd93a8dd7ff574dbd276a8305

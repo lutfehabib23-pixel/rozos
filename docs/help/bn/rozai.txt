@@ -48,7 +48,8 @@ model নামাতে বলে; engine বসানো হলে নিজ�
   rozai pull https://huggingface.co/OWNER/REPO/resolve/main/FILE.gguf
   rozai pull hf:OWNER/REPO/FILE.gguf
   rozai use /home/me/my-model.gguf
-model থাকে /var/lib/rozai/models-এ। কিছু Hugging Face model-এ login লাগে:
+আপনার নামানো model আপনার নিজের: ~/.local/share/rozai/models। root নামালে (`runas rozai pull NAME`) সেটা
+এই PC-র সবার, /var/lib/rozai/models-এ; মুছতেও root লাগে। দুটোই খুঁজে পায় (ধাপ 42ak)। কিছু Hugging Face model-এ login লাগে:
 huggingface.co-তে license মেনে নিন, একটা token বানান (Settings > Access Tokens) আর
 ~/.config/rozai.conf-এ  hf_token=hf_...  রাখুন।
 Gemma 3 আর EmbeddingGemma Google-এর Gemma Terms of Use-এর অধীনে
@@ -99,4 +100,4 @@ Ctrl+O বা microphone-এর পাশের কাগজের আইকন:
 শুধু ফাইলের নাম দেখায়। model-এর memory-র (context) শুধু অর্ধেক পরিমাণ পাঠানো হয়; লম্বা
 ফাইল কাটা হয় ("reads only the first N KB")। binary ফাইল (ছবি, PDF) প্রত্যাখ্যাত। পরে খোলা
 পুরোনো কথায় আর ফাইলটা থাকে না - আবার সংযুক্ত করুন।
-#en-sha 7e2a803b438dd0b149f23a935576f6312a3dff056d019873f099e607e5c726b6
+#en-sha f8c15c4a2ae68eacbeac32efa5892a858032663f69343cb6129845d1961dae3d

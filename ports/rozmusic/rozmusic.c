@@ -27,6 +27,7 @@
 #include <sys/soundcard.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozhome.h>                            /* ধাপ ৪২al: নিজের ফোল্ডার */
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libswresample/swresample.h>
@@ -659,7 +660,7 @@ int main(int argc, char **argv)
             bx += 80;
             if (ui_do_button(u, bx, yy, 64, 30, "Add") || k == 'o' || k == 'O') {
                 char path[1024];
-                snprintf(path, sizeof path, "%s", cur >= 0 ? tracks[cur] : "/home/");
+                snprintf(path, sizeof path, "%s%s", cur >= 0 ? tracks[cur] : roz_home(""), cur >= 0 ? "" : "/");
                 u->key = 0;
                 if (ui_filedlg("Add a song", path, sizeof path, 0)) {
                     int was = ntracks;

@@ -31,6 +31,8 @@
 #include <pthread.h>
 #include <rozgfx.h>
 #include <rozui.h>
+#include <rozhome.h>                            /* ধাপ ৪২al: নিজের ফোল্ডার */
+#include <rozglyph.h>                           /* ধাপ ৩৭দ: বোতামের বদলে আইকন */
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
@@ -884,6 +886,38 @@ static const char *media_poll(void)
     return cmd;
 }
 
+/* ধাপ ৪২al: আইকনের বোতাম। ৩৭দ-র ui_do_icon, UG_PAUSE আর UG_SUBTITLES GitHub-এর librozui-তে নেই, তাই এখানেই (কাজ আর জায়গা একই)।
+ * tip = মাউস রাখলে ওপরে লেখা; on = চালু (accent রঙ) */
+#define RP_PAUSE (-10)
+#define RP_SUBS  (-11)
+static int icon_btn(ui_ctx *u, int x, int y, int sz, int glyph, const char *tip, int on)
+{
+    const struct ui_theme *t = ui_theme_get();
+    int hov = ui_hover(u, x, y, sz, sz), gx = x + (sz - 20) / 2, gy = y + (sz - 20) / 2;
+    uint32_t c = on ? t->accent : t->text;
+    if (on) ug_fill_rrect(u->s, x, y, sz, sz, 8, ug_mix(t->face, t->accent, 25));
+    else if (hov) ug_fill_rrect(u->s, x, y, sz, sz, 8, ug_mix(t->face, t->text, 12));
+    if (glyph == RP_PAUSE) {
+        ug_fill_rrect(u->s, gx + 4, gy + 3, 4, 14, 1, c);
+        ug_fill_rrect(u->s, gx + 12, gy + 3, 4, 14, 1, c);
+    } else if (glyph == RP_SUBS) {
+        ug_stroke_rrect(u->s, gx, gy + 3, 20, 15, 3, c);
+        gfx_fill_rect(u->s, gx + 4, gy + 10, 5, 2, c);
+        gfx_fill_rect(u->s, gx + 11, gy + 10, 5, 2, c);
+        gfx_fill_rect(u->s, gx + 4, gy + 13, 9, 2, c);
+    } else {
+        ug_glyph(u->s, glyph, gx, gy, 20, c);
+    }
+    if (hov && tip) {
+        int w = gfx_text_width(NULL, tip) + 16, tx = x + sz / 2 - w / 2;
+        if (tx + w > u->w - 4) tx = u->w - 4 - w;
+        if (tx < 4) tx = 4;
+        ug_fill_rrect(u->s, tx, y - 36, w, 24, 6, ug_mix(t->window_bg, t->text, 85));
+        gfx_text(u->s, NULL, tx + 8, y - 32, tip, t->window_bg);
+    }
+    return ui_clicked(u, x, y, sz, sz);
+}
+
 int main(int argc, char **argv)
 {
     ui_ctx U, *u = &U;
@@ -1070,7 +1104,7 @@ int main(int argc, char **argv)
         } else {
             gfx_fill_rect(s, 0, 0, W, vh, GFX_BLACK);
             gfx_text(s, NULL, 20, vh / 2 - 20, vst >= 0 ? "Loading..." :
-                     (err_msg[0] ? err_msg : "rozplay - open a video (O, or the Open button)"), GFX_RGB(200, 200, 200));
+                     (err_msg[0] ? err_msg : "rozplay - open a video (O, or the folder icon)"), GFX_RGB(200, 200, 200));
             if (vst < 0 && !err_msg[0])
                 gfx_text(s, NULL, 20, vh / 2 + 4, "MP4, MKV, WebM, AVI, MOV ... with sound", GFX_RGB(140, 140, 140));
         }
@@ -1080,18 +1114,20 @@ int main(int argc, char **argv)
             int by = H - BAR_H, x = 8, sw;
             char a[32], b[32], tl[80];
             ui_panel(s, 0, by, W, BAR_H, T->face, 1);
-            if (ui_do_button(u, x, by + 8, 70, 28, playing ? "Pause" : "Play") && vst >= 0) {
+            /* ধাপ ৩৭দ: লেখার বোতাম → আইকন (কাজ আগের মতো)। আগে ui_do_button(u, x, by + 8, 70, 28, "Pause"/"Play"),
+             * "CC"/"cc" (42), "Open" (W - 78, 70) */
+            if (icon_btn(u, x, by + 6, 32, playing ? RP_PAUSE : UG_PLAY, playing ? "Pause (Space)" : "Play (Space)", 0) && vst >= 0) {
                 if (ended) { request_seek(0); ended = 0; playing = 1; }
                 else if (playing) { playing = 0; audio_pause(1); }
                 else { playing = 1; base_pts = shown_pts; play_start = now; audio_pause(0); if (snd_on) { request_seek(shown_pts); cur_serial = -1; } }
             }
-            x += 78;
+            x += 40;                                    /* ৩৭দ: আগে 78 */
             fmt_time(a, sizeof a, shown_pts);
             fmt_time(b, sizeof b, duration);
             snprintf(tl, sizeof tl, "%s / %s", a, b);
             gfx_text(s, NULL, x, by + 14, tl, T->text);
             x += 120;
-            sw = W - x - 8 - 70 - 8 - (has_audio ? 70 : 0) - (n_subs ? 48 : 0);
+            sw = W - x - 8 - 32 - 8 - (has_audio ? 70 : 0) - (n_subs ? 40 : 0);   /* ৩৭দ: আগে … - 70 - 8 - … - (n_subs ? 48 : 0) */
             if (sw > 60 && duration > 0) {
                 if (!dragging) slider = (int)(shown_pts * 10);
                 if (ui_do_slider(u, x, by + 12, sw, &slider, 0, (int)(duration * 10))) {
@@ -1105,18 +1141,18 @@ int main(int argc, char **argv)
                     request_seek(slider / 10.0); ended = 0; cur_serial = -1;
                 }
             }
-            if (has_audio) gfx_text(s, NULL, W - 78 - 70, by + 14, snd_on ? "sound" : "no sound", T->text_dim);
+            if (has_audio) gfx_text(s, NULL, W - 40 - 70, by + 14, snd_on ? "sound" : "no sound", T->text_dim);
             if (n_subs) {                                               /* ১.৫: subtitle দেখানো/লুকানো */
-                int cx = W - 78 - (has_audio ? 70 : 0) - 48;
-                if (ui_do_button(u, cx, by + 8, 42, 28, subs_on ? "CC" : "cc")) {
+                int cx = W - 40 - (has_audio ? 70 : 0) - 40;            /* ৩৭দ: আগে W - 78 - … - 48 */
+                if (icon_btn(u, cx, by + 6, 32, RP_SUBS, subs_on ? "Subtitles on (S)" : "Subtitles off (S)", subs_on)) {
                     subs_on = !subs_on;
                     snprintf(sub_msg, sizeof sub_msg, "Subtitles %s", subs_on ? "on" : "off");
                     sub_msg_until = now + 1500;
                 }
             }
-            if (ui_do_button(u, W - 78, by + 8, 70, 28, "Open") || k == 'o' || k == 'O') {
+            if (icon_btn(u, W - 40, by + 6, 32, UG_FOLDER_OPEN, "Open a video (O)", 0) || k == 'o' || k == 'O') {
                 char path[1024];
-                snprintf(path, sizeof path, "%s", cur_path[0] ? cur_path : "/home/Videos/");
+                snprintf(path, sizeof path, "%s", cur_path[0] ? cur_path : roz_home("Videos/"));
                 u->key = 0;
                 int fok = ui_filedlg("Open a video", path, sizeof path, 0);
                 if (fok && is_srt(path) && vst >= 0) {

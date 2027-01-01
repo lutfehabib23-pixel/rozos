@@ -28,7 +28,7 @@ otherwise small. `whisper --models` lists them; -m picks one.
 
 .wav .mp3 .flac .ogg are read directly. Anything else (mp4, mkv, webm, m4a,
 recordings ...) is read with ffmpeg: rozpkg install ffmpeg.
-Recordings from the Sound recorder are in /home/Recordings.
+Recordings from the Sound recorder are in ~/Recordings.
 
 == Bangla (version 1.9.6-2) ==
 The small models often write Bangla speech in Hindi (Devanagari) letters.
@@ -42,7 +42,7 @@ With -l bn, whisper now:
   keep them as they came: --keep-script).
 - always writes FILE.txt, because the terminal cannot show Bangla: open it
   in Code or rozWord.
-  whisper -l bn /home/Recordings/talk.wav      -> /home/Recordings/talk.txt
+  whisper -l bn ~/Recordings/talk.wav      -> ~/Recordings/talk.txt
   whisper -l bn --srt movie.mp4                -> movie.srt and movie.txt
 
 == Settings ==
