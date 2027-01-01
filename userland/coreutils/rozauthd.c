@@ -533,8 +533,16 @@ static int make_home(const struct acct *a)
     return 0;
 }
 
+static void drop_face(const char *name)         /* ধাপ ৪২aa */
+{
+    char f[300];
+    snprintf(f, sizeof(f), "%s" RA_FACES "/%s", base, name);
+    unlink(f);
+}
+
 static void drop_lines(const char *name)
 {
+    drop_face(name);                             /* একই নামে পরে নতুন কেউ এলে আগেরজনের ছবি নয় */
     set_line("/etc/passwd", name, NULL, 0644);
     set_admin(name, 0);
     set_line("/etc/group", name, NULL, 0644);
@@ -705,6 +713,51 @@ static int do_passwd(void)
     if (!pw[0] && is_admin(n)) return RA_EADMINPW;
     return set_pw(n, pw);
 }
+
+/* ---------- ধাপ ৪২aa: দেখানোর নাম আর ছবি ---------- */
+static int auth_self(void)                       /* নিজেরটা এমনিতেই; বাকিদেরটা Administrator */
+{
+    struct acct a;
+    if (caller && get_acct(S[RA_USER], &a) && a.uid == caller) return 0;
+    return authorize();
+}
+
+static int do_shown(void)
+{
+    struct acct a;
+    char l[600];
+    if (!full_ok(S[RA_FULL])) return RA_EPW;
+    if (!get_acct(S[RA_USER], &a)) return RA_ENOUSER;
+    snprintf(l, sizeof(l), "%s:x:%u:%u:%s:%s:%s", a.name, (unsigned)a.uid, (unsigned)a.gid, S[RA_FULL], a.home, a.shell);
+    return set_line("/etc/passwd", a.name, l, 0644);
+}
+
+static int do_face(void)
+{
+    static unsigned char b[sizeof(RA_FACE_MAGIC) - 1 + RA_FACE_RGB];
+    const size_t h = sizeof(RA_FACE_MAGIC) - 1;
+    struct acct a;
+    char f[300], t[310];
+    int fd, e = 0;
+    if (!get_acct(S[RA_USER], &a)) return RA_ENOUSER;
+    if (!S[RA_FULL][0]) { drop_face(a.name); return 0; }
+    memcpy(b, RA_FACE_MAGIC, h);
+    if (ra_face_unpack(S[RA_FULL], b + h) < 0) return RA_EFACE;
+    path_of(f, sizeof(f), RA_FACES);
+    mkdir(f, 0755);
+    snprintf(f, sizeof(f), "%s" RA_FACES "/%s", base, a.name);
+    snprintf(t, sizeof(t), "%s.new", f);         /* নামে '.' হয় না, তাই অন্য কারও ছবির নাম নয় */
+    unlink(t);
+    fd = open(t, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) return -errno;
+    errno = 0;
+    if (write(fd, b, sizeof(b)) != (ssize_t)sizeof(b) || fsync(fd) < 0) e = errno ? errno : ENOSPC;
+    if (close(fd) < 0 && !e) e = errno;
+    if (!e && rename(t, f) < 0) e = errno;
+    if (e) unlink(t);
+    return -e;
+}
+
 /* নিজের পাসওয়ার্ড নিজে: পুরোনোটা দিয়ে (AUTH = নিজের নাম); বাকি সব Administrator-এর */
 static int auth_passwd(void)
 {
@@ -1215,7 +1268,7 @@ static int get_request(void)
 
 static void serve(void)
 {
-    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login", "task", "login-screen", "autologin" };
+    static const char *const names[] = { "?", "list", "add", "del", "password", "type", "verify", "runas", "login", "task", "login-screen", "autologin", "shown-name", "picture" };
     char what[500];
     struct acct u;
     int r = 0, n = get_request(), lk = -1, i;
@@ -1226,7 +1279,7 @@ static void serve(void)
         if (r < 0) reply(r, NULL, 0, 0);
         return;
     }
-    if (rq.op < RA_ADD || rq.op > RA_AUTO) { reply(RA_EPROTO, NULL, 0, 0); return; }
+    if (rq.op < RA_ADD || rq.op > RA_FACE) { reply(RA_EPROTO, NULL, 0, 0); return; }
     if (rq.op >= RA_RUN && rq.op <= RA_TASK && (job_fd[3] < 3 || (rq.op != RA_LOGIN && !n))) { reply(RA_EPROTO, NULL, 0, 0); return; }
     k = 0;
     what[0] = 0;
@@ -1254,6 +1307,7 @@ static void serve(void)
     if (rq.op == RA_VERIFY) r = do_verify();
     else if (rq.op == RA_LOGIN) r = do_login(&u);
     else if (rq.op == RA_PASSWD) r = auth_passwd();
+    else if (rq.op == RA_SHOWN || rq.op == RA_FACE) r = auth_self();      /* ধাপ ৪২aa */
     else if (rq.op == RA_RUN && (rq.flags & RA_F_DIALOG) && caller) r = ask_window(what);   /* ধাপ ৪২ধ */
     else r = authorize();
     if (r < 0) {
@@ -1272,7 +1326,8 @@ static void serve(void)
     if (rq.op != RA_VERIFY) {
         lk = lock_file("/etc/.pwd.lock");        /* একসাথে দুজন ফাইল বদলালে একজনেরটা হারাত */
         if (lk < 0) r = -EIO;
-        else r = rq.op == RA_ADD ? do_add() : rq.op == RA_DEL ? do_del() : rq.op == RA_TYPE ? do_type() : rq.op == RA_SCREEN ? do_screen() : rq.op == RA_AUTO ? do_auto() : do_passwd();
+        else r = rq.op == RA_ADD ? do_add() : rq.op == RA_DEL ? do_del() : rq.op == RA_TYPE ? do_type() : rq.op == RA_SCREEN ? do_screen() : rq.op == RA_AUTO ? do_auto() :
+                 rq.op == RA_SHOWN ? do_shown() : rq.op == RA_FACE ? do_face() : do_passwd();
         if (lk >= 0) close(lk);
     }
     log_line(names[rq.op], what, r < 0 ? ra_strerror(r) : "ok");

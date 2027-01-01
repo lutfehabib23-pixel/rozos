@@ -13,6 +13,7 @@
  *
  * exit code: 0 = টেক্সট মোড, 3 = মাঝে `user login off` হয়েছে, 4 = পর্দা আনা গেল না (init.c)।
  * পেছনের ছবি শুধু সিস্টেমের (/etc/rozos.conf, /usr/share-এর): ইউজারের ছবি root হয়ে খোলা হয় না।
+ * ইউজারের নিজের ছবি (ধাপ ৪২aa) আসে rozauthd-এর রাখা কাঁচা পিক্সেল থেকে (rozface.h), তার ছবির ফাইল থেকে নয়।
  * static: লাইব্রেরি নষ্ট হলেও চলে। help rozlogin */
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,7 @@
 #include <rozui.h>
 #include <rozglyph.h>
 #include <rozauth.h>
+#include <rozface.h>
 #include <rozwm_proto.h>
 
 #define LAST_FILE "/var/cache/rozlogin-last"     /* শেষ কে ঢুকেছিল: পরের বার সে-ই আগে বাছা */
@@ -118,16 +120,18 @@ static void pointer(gfx_surface *s, int x, int y)
 
 static const char *shown(const struct ra_acct *a) { return a->full[0] ? a->full : a->name; }
 
+/* ধাপ ৪২aa: নিজের ছবি (rozface.h: বাঁধা মাপের কাঁচা পিক্সেল, ছবির ফাইল নয়), না থাকলে আগের মতো রঙিন গোলে প্রথম অক্ষর */
 static void face(gfx_surface *s, int cx, int cy, int r, const struct ra_acct *a, gfx_font *f)
 {
-    static const uint32_t col[] = { GFX_RGB(0, 120, 212), GFX_RGB(16, 124, 100), GFX_RGB(136, 82, 190), GFX_RGB(196, 88, 40), GFX_RGB(180, 50, 90), GFX_RGB(70, 98, 140) };
-    unsigned h = 0;
-    char t[2] = { a->name[0], 0 };
-    const char *p;
-    for (p = a->name; *p; p++) h = h * 31 + (unsigned char)*p;
-    if (t[0] >= 'a' && t[0] <= 'z') t[0] = (char)(t[0] - 32);
-    ug_fill_circle(s, (float)cx, (float)cy, (float)r, col[h % (sizeof(col) / sizeof(col[0]))]);
-    gfx_text(s, f, cx - gfx_text_width(f, t) / 2, cy - (f == NULL ? 8 : r / 2 + r / 8), t, GFX_WHITE);
+    static struct { char name[RA_NAME + 1]; gfx_surface *pic; } c[USERS_MAX];
+    int i;
+    for (i = 0; i < USERS_MAX - 1 && c[i].name[0] && strcmp(c[i].name, a->name); i++) { }
+    if (strcmp(c[i].name, a->name)) {
+        if (c[i].pic) gfx_surface_free(c[i].pic);
+        strcpy(c[i].name, a->name);
+        c[i].pic = roz_face_load(a->name);
+    }
+    roz_face_draw(s, cx, cy, r, a->name, c[i].pic, f);
 }
 
 static int load_accounts(void)

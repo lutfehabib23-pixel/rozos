@@ -1,0 +1,39 @@
+# rozaccounts - the accounts of this PC (phase 42aa)
+Two places, like in Windows:
+  Settings > Accounts          yourself, without special permission
+  Settings > Accounts > Manage accounts..., or Start > System >
+  Manage accounts, or `runas -g rozaccounts`     everybody; asks in the
+                               permission window ([[rozconsent]])
+
+== Yourself ==
+  Choose picture...   any picture file rozOS can open. The square in its
+                      middle is used. It shows on the login and lock screen,
+                      and here. Remove picture: the coloured letter again.
+  Name to show        the name people see (also in Bangla). The user name,
+                      which is the name of your folder, stays.
+  Change password...  needs the password you have now. Empty = no password
+                      (Standard accounts only).
+  Sign in by itself   when the computer starts. It is for the whole PC, so
+                      the permission window asks.
+  Lock                see [[rozlogin]]
+
+== Manage accounts ==
+Choose somebody on the left. Then:
+  - name to show, Standard or Administrator, sign in by itself
+  - set or remove the password, remove the picture
+  - delete: keep the files (a new account with the same name gets them
+    back) or delete the files too (asks twice, cannot be undone). Somebody
+    who is signed in cannot be deleted.
+"Add account..." makes a new one. Below, for the whole PC: the login
+screen on or off, and the separate admin password.
+One administrator or an admin password always stays.
+The same from a shell: [[user]].
+
+== How it works ==
+Your own program (Settings) opens the picture file and makes 128 x 128 plain
+pixels of it. The account service rozauthd stores them in
+/var/lib/rozfaces/NAME. Programs that run as root never open a picture file
+of a user, so a broken or evil file cannot hurt them. A stored picture of a
+wrong size counts as no picture. Pictures stay when rozOS is updated.
+Source: userland/gfx/rozaccounts.c, userland/lib/rozface.h,
+userland/coreutils/rozauthd.c.

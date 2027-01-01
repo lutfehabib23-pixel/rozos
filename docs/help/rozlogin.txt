@@ -58,7 +58,8 @@ not encrypted).
 [[init]] starts /bin/rozlogin as root when /etc/rozos.conf has login=on. A
 child draws the page and asks rozauthd about the password. Then the screen,
 keyboard and mouse devices are given to the user, and rozwm runs with the
-rights of that user. The page shows only pictures of the system, never one
-from a user's folder. For the lock the root parent holds the screen in the
+rights of that user. The page opens only pictures of the system, never a
+file from a user's folder; account pictures are stored as plain pixels
+([[rozaccounts]]). For the lock the root parent holds the screen in the
 kernel (FBIO_ROZ_SECURE) and only lends it to the page. After wrong passwords the answer takes longer.
 Source: userland/gfx/rozlogin.c, userland/init/init.c.

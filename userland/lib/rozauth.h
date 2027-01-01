@@ -24,19 +24,50 @@
 
 #define RA_SOCK    "/run/rozauthd"               /* কার্নেল: /run/ নামে শুধু root bind করে */
 #define RA_MAGIC   0x31415A52u                   /* "RZA1" */
-#define RA_MAX     32768                         /* একটা অনুরোধ বা উত্তরের লেখা */
+#define RA_MAX     98304                         /* একটা অনুরোধ বা উত্তরের লেখা */
 #define RA_NAME    20                            /* নামের অক্ষর (Windows-এর মতো) */
 #define RA_PW      127
 #define RA_ADMIN   "admin"                       /* আলাদা admin পাসওয়ার্ড; এই নামে অ্যাকাউন্ট হয় না */
 
 enum { RA_LIST = 1, RA_ADD, RA_DEL, RA_PASSWD, RA_TYPE, RA_VERIFY, RA_RUN, RA_LOGIN, RA_TASK,
        RA_SCREEN,
-       RA_AUTO };                                /* ধাপ ৪২প: লগইন পর্দা চালু (RA_F_ADMIN) বা বন্ধ; ধাপ ৪২ফ: চালুতে নিজে নিজে ঢোকে USER ("" = কেউ না) — দুটোই Administrator */
+       RA_AUTO,
+       RA_SHOWN, RA_FACE };                                /* ধাপ ৪২প: লগইন পর্দা চালু (RA_F_ADMIN) বা বন্ধ; ধাপ ৪২ফ: চালুতে নিজে নিজে ঢোকে USER ("" = কেউ না) — দুটোই Administrator */
 /* RA_TASK (ধাপ ৪২দ): বাঁধা তালিকার কাজ, পাসওয়ার্ড ছাড়াই — rozauthd.c-র task_plan দেখো। argv = কাজের নাম আর তথ্য;
  * কমান্ড নিজে নয়: কী চলবে তা সার্ভিস ঠিক করে */
 /* লেখার ঘর: কার পাসওয়ার্ডে অনুমতি, সেটা; কোন অ্যাকাউন্ট, তার নতুন/নিজের পাসওয়ার্ড; পুরো নাম;
  * প্রথম Standard অ্যাকাউন্টের সাথে admin পাসওয়ার্ড; TERM */
 enum { RA_AUTH, RA_AUTHPW, RA_USER, RA_USERPW, RA_FULL, RA_ADMINPW, RA_TERM, RA_NSTR };
+
+/* ধাপ ৪২aa: RA_SHOWN = দেখানোর নাম (RA_FULL), RA_FACE = ছবি (RA_FULL = ra_face_pack-এর লেখা, "" = মোছা); নিজেরটা পাসওয়ার্ড ছাড়া, অন্যেরটা
+ * Administrator। ছবি সবসময় একই মাপের কাঁচা RGB: ইউজারের প্রোগ্রাম নিজে তার ছবির ফাইল খুলে এই রূপে আনে, root কখনো ছবির ফাইল খোলে না।
+ * জমা থাকে RA_FACES/NAME-এ: "RZFACE1\n" + RA_FACE_RGB বাইট; মাপ না মিললে নেই ধরা */
+#define RA_FACES    "/var/lib/rozfaces"
+#define RA_FACE_N   128
+#define RA_FACE_RGB (RA_FACE_N * RA_FACE_N * 3)
+#define RA_FACE_TXT (RA_FACE_RGB / 3 * 4)
+#define RA_FACE_MAGIC "RZFACE1\n"
+
+static inline void ra_face_pack(const unsigned char *rgb, char *t)      /* ৩ বাইট = ৪ অক্ষর ('0' + ৬ বিট); t: RA_FACE_TXT + 1 */
+{
+    int i;
+    for (i = 0; i < RA_FACE_RGB; i += 3, t += 4) {
+        unsigned v = (unsigned)rgb[i] << 16 | (unsigned)rgb[i + 1] << 8 | rgb[i + 2];
+        t[0] = (char)('0' + (v >> 18)); t[1] = (char)('0' + (v >> 12 & 63)); t[2] = (char)('0' + (v >> 6 & 63)); t[3] = (char)('0' + (v & 63));
+    }
+    *t = 0;
+}
+static inline int ra_face_unpack(const char *t, unsigned char *rgb)     /* 0 = ঠিক */
+{
+    int i, k;
+    if (strlen(t) != RA_FACE_TXT) return -1;
+    for (i = 0; i < RA_FACE_RGB; i += 3, t += 4) {
+        unsigned v = 0;
+        for (k = 0; k < 4; k++) { if (t[k] < '0' || t[k] > '0' + 63) return -1; v = v << 6 | (unsigned)(t[k] - '0'); }
+        rgb[i] = (unsigned char)(v >> 16); rgb[i + 1] = (unsigned char)(v >> 8); rgb[i + 2] = (unsigned char)v;
+    }
+    return 0;
+}
 
 #define RA_F_ADMIN 1                             /* ADD, TYPE: Administrator (না থাকলে Standard) */
 #define RA_F_FILES 2                             /* DEL: ফাইলও */
@@ -53,7 +84,7 @@ enum {
     RA_EFULL = -1010, RA_EFAKE = -1011, RA_ENOCRYPTO = -1012, RA_EBLANK = -1013, RA_EPROTO = -1014,
     RA_ENOSERVICE = -1015, RA_EPW = -1016, RA_ETASK = -1017, RA_ETASKBUSY = -1018,
     RA_ENO = -1019, RA_ENODESK = -1020, RA_EMUTED = -1021, RA_EASKING = -1022,
-    RA_ENOACCT = -1023, RA_EDESKUP = -1024
+    RA_ENOACCT = -1023, RA_EDESKUP = -1024, RA_EFACE = -1025
 };
 
 static inline const char *ra_strerror(int c)
@@ -84,6 +115,7 @@ static inline const char *ra_strerror(int c)
     case RA_EASKING:    return "another permission window is open";
     case RA_ENOACCT:    return "make an account first: user add NAME";
     case RA_EDESKUP:    return "the desktop is already running";
+    case RA_EFACE:      return "that is not a picture in the form the account service takes";
     case RA_EPROTO:     return "the account service gave a strange answer";
     }
     return c < 0 && c > -1000 ? strerror(-c) : "unknown error";

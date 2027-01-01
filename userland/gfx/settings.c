@@ -46,6 +46,7 @@
 #include <poll.h>
 #include "../net/btproto.h"
 #include "../net/wifiproto.h"                          /* ধাপ ৩৬ঘ */
+#include <rozface.h>                         /* ধাপ ৪২aa */
 #include <rozauth.h>                         /* ধাপ ৪২দ: ইউজারের হয়ে ঘড়ির কাজ */
 #include <rozhome.h>                         /* ধাপ ৪২ত: নিজের home আর সেটিং */
 
@@ -2299,45 +2300,181 @@ static void page_defapps(ui_ctx *u, int x, int y, int w, int h)
 }
 
 /* ================= ধাপ ৪২y: Accounts — এখন শুধু পর্দা লক ================= */
+/* ধাপ ৪২aa: নিজের অ্যাকাউন্ট — ছবি, দেখানোর নাম, পাসওয়ার্ড, নিজে নিজে ঢোকা; বাকিদেরটা rozaccounts (root, অনুমতির জানালা হয়ে) */
+static struct ra_acct ac_me;
+static gfx_surface *ac_pic;
+static char ac_full[121], ac_old[RA_PW + 1], ac_new[RA_PW + 1], ac_new2[RA_PW + 1];
+static int ac_ok, ac_pwview, ac_auto;
+static long ac_next;
+
+static void ac_load(const char *name)            /* সেকেন্ডে একবার: Manage accounts বা `user` মাঝে বদলাতে পারে */
+{
+    static char list[RA_MAX];
+    const char *const none[RA_NSTR] = { 0 };
+    struct ra_acct was = ac_me;
+    char v[64] = "";
+    ac_ok = ra_call(NULL, RA_LIST, 0, none, list, sizeof(list)) == 0 && ra_find(list, name, &ac_me);
+    if (ac_ok && (!was.name[0] || strcmp(was.full, ac_me.full))) snprintf(ac_full, sizeof(ac_full), "%s", ac_me.full);
+    if (ac_pic) gfx_surface_free(ac_pic);
+    ac_pic = roz_face_load(name);
+    roz_conf_get("autologin", v, sizeof(v));
+    ac_auto = !strcmp(v, name);
+}
+
+static void ac_forget(void)
+{
+    ra_wipe(ac_old, sizeof(ac_old)); ra_wipe(ac_new, sizeof(ac_new)); ra_wipe(ac_new2, sizeof(ac_new2));
+}
+
+static void ac_manage(void)
+{
+    const char *av[] = { "runas", "-g", "rozaccounts", NULL };
+    ui_launch(geteuid() ? av : av + 2, NULL);
+}
+
+static void page_password(ui_ctx *u, int x, int y)
+{
+    const struct ui_theme *T = ui_theme_get();
+    const char *a[RA_NSTR] = { 0 };
+    static int focus = 1;
+    int go = 0, r;
+    ui_label(u->s, x, y + 4, ac_me.haspw ? "Change your password" : "Choose a password", T->text);
+    y += 36;
+    if (focus) { ui_focus_next(u); focus = 0; }
+    if (ac_me.haspw) {
+        ui_label(u->s, x, y + 4, "Password now", T->text);
+        if (ui_do_password(u, x + 150, y, 240, ac_old, (int)sizeof(ac_old)) == 2) go = 1;
+        y += 34;
+    }
+    ui_label(u->s, x, y + 4, "New password", T->text);
+    if (ui_do_password(u, x + 150, y, 240, ac_new, (int)sizeof(ac_new)) == 2) go = 1;
+    y += 34;
+    ui_label(u->s, x, y + 4, "The same again", T->text);
+    if (ui_do_password(u, x + 150, y, 240, ac_new2, (int)sizeof(ac_new2)) == 2) go = 1;
+    y += 34;
+    ui_label(u->s, x, y + 4, ac_me.admin ? "An Administrator needs a password." : "Empty = no password: whoever uses this PC can then open your files.", T->text_dim);
+    y += 34;
+    if (ui_do_button(u, x + 150, y, 110, 28, "Change")) go = 1;
+    if (ui_do_button(u, x + 270, y, 110, 28, "Cancel") || u->key == GFX_KEY_ESC) {
+        u->key = 0;
+        go = ac_pwview = 0;
+        focus = 1;
+        ac_forget();
+        ui_redraw(u);
+        return;
+    }
+    if (!go) return;
+    ui_redraw(u);
+    focus = 1;
+    if (strcmp(ac_new, ac_new2)) { snprintf(status, sizeof(status), "The two new passwords are not the same"); return; }
+    if (!ac_new[0] && ac_me.admin) { snprintf(status, sizeof(status), "An Administrator needs a password"); return; }
+    if (!ac_new[0] && ui_msgbox("No password", "Without a password whoever uses this PC can open your files,\nand the lock screen keeps nobody out.\n\nGo on?", UI_MB_YESNO | UI_MB_WARN) != UI_YES) return;
+    a[RA_AUTH] = a[RA_USER] = ac_me.name;
+    a[RA_AUTHPW] = ac_old;
+    a[RA_USERPW] = ac_new;
+    r = ra_call(NULL, RA_PASSWD, 0, a, NULL, 0);
+    if (r < 0) {
+        snprintf(status, sizeof(status), "%s", r == RA_EWRONG ? "The password now is wrong, nothing changed" : ra_strerror(r));
+        ra_wipe(ac_old, sizeof(ac_old));
+        return;
+    }
+    snprintf(status, sizeof(status), ac_new[0] ? "Your password is changed" : "Your account has no password now");
+    ac_forget();
+    ac_pwview = 0;
+    ac_next = 0;
+}
+
 static void page_accounts(ui_ctx *u, int x, int y, int w, int h)
 {
     static const int mins[] = { 0, 5, 10, 15, 30 };
     const struct ui_theme *T = ui_theme_get();
     static int sel = -1;
+    static gfx_font *big;
     struct passwd *p = geteuid() ? getpwuid(geteuid()) : NULL;
-    char v[16] = "0", l[160];
-    int i, was;
-    (void)w; (void)h;
+    const char *a[RA_NSTR] = { 0 };
+    char v[16] = "0", l[200];
+    int i, was, r;
+    (void)h;
     if (!p) {
         ui_label(u->s, x, y + 4, "You did not sign in: this desktop runs as root.", T->text);
         ui_label(u->s, x, y + 26, "Start > System > Set up my account makes your own account (help rozsetup).", T->text_dim);
+        if (ui_do_button(u, x, y + 60, 160, 28, "Manage accounts...")) ac_manage();
         return;
     }
     if (sel < 0) {
         roz_conf_get("lock_after", v, sizeof(v));
         for (sel = i = 0; i < 5; i++) if (mins[i] == atoi(v)) sel = i;
     }
-    snprintf(l, sizeof(l), "Signed in: %s", p->pw_name);
-    ui_label(u->s, x, y + 4, l, T->text);
-    ui_label(u->s, x, y + 44, "Lock the screen", T->text);
-    ui_label(u->s, x, y + 64, "Your programs keep running. Unlock with your password. Also: Win+L, Start > Lock.", T->text_dim);
-    if (ui_do_button(u, x, y + 90, 110, 28, "Lock now")) {
+    if (!big) big = gfx_font_system(0, 40);
+    if (u->now >= ac_next) { ac_load(p->pw_name); ac_next = u->now + 1000; }
+    if (!ac_ok) { ui_label(u->s, x, y + 4, ra_strerror(RA_ENOSERVICE), T->text); return; }
+    if (ac_pwview) { page_password(u, x, y); return; }
+
+    /* ---------- নিজের ---------- */
+    roz_face_draw(u->s, x + 40, y + 44, 40, ac_me.name, ac_pic, big);
+    ui_label(u->s, x + 98, y + 8, ac_me.full[0] ? ac_me.full : ac_me.name, T->text);
+    snprintf(l, sizeof(l), "%s, %s, %s", ac_me.name, ac_me.admin ? "Administrator" : "Standard", ac_me.haspw ? "has a password" : "no password");
+    ui_label(u->s, x + 98, y + 28, l, T->text_dim);
+    if (ui_do_button(u, x + 98, y + 54, 140, 28, "Choose picture...")) {
+        static char file[300];
+        if (!file[0]) snprintf(file, sizeof(file), "%s/", roz_home("Pictures"));
+        if (ui_filedlg("Choose your picture", file, sizeof(file), 0)) {
+            r = roz_face_set_file(ac_me.name, file);
+            snprintf(status, sizeof(status), "%s", r == 0 ? "Your picture is changed" : r == 1 ? "That file is not a picture rozOS can open" : ra_strerror(r));
+        }
+        ac_next = 0;
+        ui_redraw(u);
+    }
+    if (ac_pic && ui_do_button(u, x + 248, y + 54, 130, 28, "Remove picture")) {
+        r = roz_face_set_file(ac_me.name, NULL);
+        snprintf(status, sizeof(status), "%s", r == 0 ? "Your picture is removed" : ra_strerror(r));
+        ac_next = 0;
+        ui_redraw(u);
+    }
+    ui_label(u->s, x, y + 108, "Name to show", T->text);
+    r = ui_do_textbox(u, x + 110, y + 104, 268, ac_full, (int)sizeof(ac_full));
+    if ((ui_do_button(u, x + 388, y + 102, 80, 28, "Save") || r == 2) && strcmp(ac_full, ac_me.full)) {
+        a[RA_USER] = ac_me.name;
+        a[RA_FULL] = ac_full;
+        r = ra_call(NULL, RA_SHOWN, 0, a, NULL, 0);
+        snprintf(status, sizeof(status), "%s", r == 0 ? "Your name is changed" : ra_strerror(r));
+        ac_next = 0;
+        ui_redraw(u);
+    }
+    if (ui_do_button(u, x, y + 142, 160, 28, ac_me.haspw ? "Change password..." : "Choose a password...")) { ac_pwview = 1; status[0] = 0; ui_redraw(u); }
+    i = ac_auto;
+    if (ui_do_check(u, x + 180, y + 147, "Sign in by itself when the computer starts", &i)) {
+        const char *on[] = { "runas", "-g", "user", "autologin", "on", ac_me.name, NULL }, *off[] = { "runas", "-g", "user", "autologin", "off", NULL };
+        ui_launch(i ? on : off, NULL);           /* কম্পিউটারের সবার জন্য খাটে, তাই অনুমতির জানালা; ঘরটা কাজ হলে বদলায় */
+    }
+
+    /* ---------- লক (ধাপ ৪২y) ---------- */
+    ui_separator(u->s, x, y + 186, w - 10);
+    ui_label(u->s, x, y + 200, "Lock the screen", T->text);
+    ui_label(u->s, x, y + 220, "Your programs keep running. Unlock with your password. Also: Win+L, Start > Lock.", T->text_dim);
+    if (ui_do_button(u, x, y + 244, 110, 28, "Lock now")) {
         const char *av[] = { "textmode", "-l", NULL };
         ui_launch(av, NULL);
     }
-    ui_label(u->s, x, y + 140, "Lock by itself when nobody touches the keyboard or the mouse:", T->text);
+    ui_label(u->s, x, y + 288, "Lock by itself when nobody touches the keyboard or the mouse:", T->text);
     was = sel;
     for (i = 0; i < 5; i++) {
-        if (mins[i]) snprintf(l, sizeof(l), "After %d minutes", mins[i]);
+        if (mins[i]) snprintf(l, sizeof(l), "%d minutes", mins[i]);
         else snprintf(l, sizeof(l), "Never");
-        ui_do_radio(u, x + 4, y + 166 + i * 26, l, &sel, i);
+        ui_do_radio(u, x + 4 + i * 112, y + 312, l, &sel, i);
     }
-    ui_label(u->s, x, y + 304, "Not while a program fills the whole screen (a video, a game).", T->text_dim);
+    ui_label(u->s, x, y + 340, "Not while a program fills the whole screen (a video, a game).", T->text_dim);
     if (sel != was) {
         snprintf(v, sizeof(v), "%d", mins[sel]);
         if (conf_set("lock_after", v) == 0) snprintf(status, sizeof(status), mins[sel] ? "The screen locks after %d minutes" : "The screen does not lock by itself", mins[sel]);
         else { snprintf(status, sizeof(status), "Cannot write %s: %s", roz_conf_file("lock_after"), strerror(errno)); sel = was; }
     }
+
+    /* ---------- বাকিদের ---------- */
+    ui_separator(u->s, x, y + 372, w - 10);
+    ui_label(u->s, x, y + 386, "Other people on this PC", T->text);
+    ui_label(u->s, x, y + 406, "Add or delete accounts, types, passwords, the login screen. Asks for permission.", T->text_dim);
+    if (ui_do_button(u, x, y + 430, 160, 28, "Manage accounts...")) ac_manage();
 }
 
 /* ================= main ================= */
@@ -2373,7 +2510,8 @@ int main(int argc, char **argv)
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
         ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||
-                     section == S_PERF || section == S_FW || (section == S_START && svc_until > ui.now) ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
+                     section == S_PERF || section == S_FW || section == S_ACCT || (section == S_START && svc_until > ui.now) ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
+        if (section != S_ACCT && ac_pwview) { ac_pwview = 0; ac_forget(); }      /* ধাপ ৪২aa: আধা-লেখা পাসওয়ার্ড রেখে যাওয়া নয় */
         switch (section) {
         case S_WALL: page_wallpaper(&ui, px, py, pw, ph); break;
         case S_ICONS: page_icons(&ui, px, py, pw, ph); break;

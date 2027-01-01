@@ -28,6 +28,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[user]]            অ্যাকাউন্ট আর পাসওয়ার্ড: user, login, runas (42o)
   [[rozlogin]]        লগইন পর্দা, লক (Win+L), Sign out (42u, 42z)
   [[rozsetup]]        নিজের অ্যাকাউন্ট: প্রথম সেটআপ, পুরোনো ফাইল সরানো (42v)
+  [[rozaccounts]]     অ্যাকাউন্ট: ছবি, নাম, পাসওয়ার্ড, যোগ, মোছা (42aa)
   [[rozconsent]]      অনুমতির জানালা, Run as administrator (42s)
   [[modules]]         কার্নেল module: insmod, lsmod, rmmod, নিজেরটা লেখা
   [[mount]]           ডিস্ক: mount, umount, NVMe, /mnt
@@ -135,4 +136,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 3304bc9f3d1079ee13c4e070be13efad90bac17c30300d5e9be8bb5b1039442d
+#en-sha d4766c0fd57452abf13ece826342ac31a04c19e9abdfb318c0ba8db2193dcbba

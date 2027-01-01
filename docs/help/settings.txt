@@ -127,7 +127,9 @@ Open with... > "Always use this app". Scroll with the wheel or the bar.
 `settings defaultapps` opens this page.
 
 == Accounts (phase 42z) ==
-Shows who is signed in. "Lock now" locks the screen (also Win+L), and the
+Phase 42aa: your picture, the name to show, your password, sign in by
+itself, and "Manage accounts..." for everybody else: [[rozaccounts]].
+"Lock now" locks the screen (also Win+L), and the
 list chooses when it locks by itself: Never, 5, 10, 15 or 30 minutes. Each
 user has an own choice (lock_after= in ~/.config/rozos.conf). A desktop
 that runs as root has nothing to lock ([[rozlogin]]).

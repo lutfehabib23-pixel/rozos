@@ -4,6 +4,7 @@
  *   user del NAME [--files]
  *   user password [NAME | admin] [--none]
  *   user type NAME admin|standard
+ *   user name NAME "SHOWN NAME"    দেখানোর নাম (ধাপ ৪২aa; "" = শুধু NAME)
  *   user autologin on [NAME]|off   চালু হলে নিজে নিজে ঢোকা (ধাপ ৪২ফ)
  *   user login on|off          rozOS চালু হলে লগইন পর্দা (ধাপ ৪২প)
  * সব কাজ rozauthd করে; root না হলে Administrator-এর পাসওয়ার্ড চায় (নিজের পাসওয়ার্ড বদলাতে নিজেরটাই)। */
@@ -21,6 +22,7 @@ static int usage(void)
                     "       user del NAME [--files]\n"
                     "       user password [NAME | admin] [--none]\n"
                     "       user type NAME admin|standard\n"
+                    "       user name NAME \"NAME TO SHOW\"\n"
                     "       user login on|off\n"
                     "       user autologin on [NAME] | off         (help user)\n");
     return 1;
@@ -184,6 +186,14 @@ int main(int argc, char **argv)
         if ((r = ra_ask_admin(NULL, auth, authpw)) < 0) return done(r);
         r = ra_call(NULL, RA_TYPE, admin ? RA_F_ADMIN : 0, s, NULL, 0);
         if (r >= 0) printf("%s is %s now (from the next sign-in).\n", argv[2], admin ? "an Administrator" : "a Standard user");
+        return done(r);
+    }
+    if (!strcmp(c, "name") && argc == 4) {       /* ধাপ ৪২aa: নিজেরটা পাসওয়ার্ড ছাড়া */
+        struct passwd *me = getpwuid(getuid());
+        if (!(me && !strcmp(me->pw_name, argv[2])) && (r = ra_ask_admin(NULL, auth, authpw)) < 0) return done(r);
+        s[RA_FULL] = argv[3];
+        r = ra_call(NULL, RA_SHOWN, 0, s, NULL, 0);
+        if (r >= 0) printf("%s is shown as \"%s\" now.\n", argv[2], argv[3][0] ? argv[3] : argv[2]);
         return done(r);
     }
     if (!strcmp(c, "autologin") && argc >= 3 && argc <= 4 && (!strcmp(argv[2], "on") || (!strcmp(argv[2], "off") && argc == 3))) {

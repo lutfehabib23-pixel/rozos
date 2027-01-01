@@ -7828,6 +7828,63 @@ static void test_phase42y(void)
     system("rm -rf /tmp/.st42y");
 }
 
+/* ---------- ধাপ ৪২aa: অ্যাকাউন্টের ছবি আর দেখানোর নাম ---------- */
+static int face42(int op, const char *auth, const char *authpw, const char *user, const char *text)
+{
+    const char *s[RA_NSTR] = { 0 };
+    s[RA_AUTH] = auth; s[RA_AUTHPW] = authpw; s[RA_USER] = user; s[RA_FULL] = text;
+    return ra_call(A42S, op, 0, s, NULL, 0);
+}
+static void test_phase42aa(void)
+{
+    static unsigned char rgb[RA_FACE_RGB], back[RA_FACE_RGB + 64];
+    static char txt[RA_FACE_TXT + 8];
+    static const char pa[] = A42 RA_FACES "/asha", pb[] = A42 RA_FACES "/bimal";
+    const int h = (int)sizeof(RA_FACE_MAGIC) - 1;
+    char *rmv[] = { "/bin/rm", "-r", A42, NULL }, msg[160], out[200];
+    struct stat st;
+    int i, ok, fd, wst, n = 0;
+    pid_t d, c;
+    for (i = 0; i < RA_FACE_RGB; i++) rgb[i] = (unsigned char)(i * 7 + i / 251);
+    ra_face_pack(rgb, txt);
+    ok = strlen(txt) == RA_FACE_TXT && ra_face_unpack(txt, back) == 0 && !memcmp(rgb, back, sizeof(rgb));
+    mkdir(A42, 0755);
+    chmod(A42, 0755);
+    d = a42_start();
+    ok = ok && a42(RA_ADD, 0, NULL, NULL, "bimal", "b", "boss pw") == 0 && a42(RA_ADD, 0, NULL, NULL, "asha", "a", NULL) == 0 &&
+         stat(A42 "/home/bimal", &st) == 0;
+    if ((c = fork()) == 0) {                     /* bimal হয়ে */
+        be_user(st.st_uid, st.st_gid, 0, NULL);
+        STEP(face42(RA_FACE, NULL, NULL, "bimal", txt) == 0);
+        STEP(face42(RA_SHOWN, NULL, NULL, "bimal", "বিমল Das") == 0);
+        STEP(face42(RA_FACE, NULL, NULL, "asha", txt) == RA_EDENIED && face42(RA_SHOWN, NULL, NULL, "asha", "x") == RA_EDENIED);
+        STEP(face42(RA_FACE, "admin", "wrong", "asha", txt) == RA_EWRONG);
+        STEP(face42(RA_SHOWN, NULL, NULL, "bimal", "x:0:0") == RA_EPW && face42(RA_SHOWN, NULL, NULL, "bimal", "x\nroot::0:0:") == RA_EPW);
+        STEP(face42(RA_FACE, NULL, NULL, "bimal", "GIF89a") == RA_EFACE);
+        txt[5] = '~';                            /* মাপ ঠিক, একটা অচেনা অক্ষর */
+        STEP(face42(RA_FACE, NULL, NULL, "bimal", txt) == RA_EFACE);
+        STEP(face42(RA_FACE, NULL, NULL, "../etc/passwd", txt) == RA_EDENIED);
+        errno = 0;
+        STEP(fails(open_as(pb, O_WRONLY), EACCES));
+        _exit(0);
+    }
+    ok = result(c, msg, sizeof(msg), "pictures: a user sets the own picture and shown name, not somebody else's; junk is refused") && ok;
+    check(ok, msg);
+    fd = open(pb, O_RDONLY);
+    ok = fd >= 0 && fstat(fd, &st) == 0 && !st.st_uid && (st.st_mode & 07777) == 0644 && read(fd, back, sizeof(back)) == h + RA_FACE_RGB &&
+         !memcmp(back, RA_FACE_MAGIC, (size_t)h) && !memcmp(back + h, rgb, sizeof(rgb)) && access(pa, F_OK) < 0 &&
+         file_has(A42 "/etc/passwd", "bimal:x:", ":বিমল Das:" A42 "/home/bimal:/bin/rozsh");
+    if (fd >= 0) close(fd);
+    ok = ok && a42(RA_VERIFY, 0, NULL, NULL, "bimal", "b", NULL) == 0;       /* বাকি ঘরগুলো ঠিক আছে */
+    check(ok, "pictures: stored as plain pixels owned by root, and the password still works after the new name");
+    ra_face_pack(rgb, txt);
+    ok = face42(RA_FACE, NULL, NULL, "asha", txt) == 0 && access(pa, F_OK) == 0 && face42(RA_FACE, NULL, NULL, "asha", "") == 0 && access(pa, F_OK) < 0 &&
+         a42(RA_DEL, 0, NULL, NULL, "bimal", NULL, NULL) == 0 && access(pb, F_OK) < 0;
+    check(ok, "pictures: removing one, and deleting the account removes its picture");
+    if (d > 0) { kill(d, SIGTERM); waitpid(d, &wst, 0); }
+    run_capture(rmv, out, sizeof(out), &wst);
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -8251,6 +8308,7 @@ static void test_phase38s(void)
     test_phase42v();                             /* ধাপ ৪২ফ: পুরোনো ফাইল অ্যাকাউন্টে আনা */
     test_phase42w();                             /* ধাপ ৪২w: NASM */
     test_phase42y();                             /* ধাপ ৪২y: xorriso */
+    test_phase42aa();                            /* ধাপ ৪২aa: অ্যাকাউন্টের ছবি */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

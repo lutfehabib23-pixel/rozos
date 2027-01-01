@@ -11,11 +11,13 @@ with `user login on` ([[rozlogin]]) or set up your account ([[rozsetup]]).
   `user add NAME`              a new Standard account
   `user add NAME --admin`      an Administrator (needs a password)
   `user add NAME --full "Full Name"`   the name to show
+  `user name NAME "Full Name"`         change that name (your own: no password)
   `user type NAME admin`       make an Administrator (or: standard)
   `user del NAME`              delete it, keep the files in /home/NAME
   `user del NAME --files`      delete it and its files (asks first)
   `user login on` / `off`      the login screen at the start ([[rozlogin]])
   `user autologin on NAME` / `off`   sign in by itself at the start (42v)
+In a window: Settings > Accounts ([[rozaccounts]]).
 NAME has 1-20 of a-z, 0-9, _ and -, and starts with a letter.
 Everybody gets a folder /home/NAME that others cannot open. /home/Public is
 shared. If a deleted account's folder was kept, a new account with the

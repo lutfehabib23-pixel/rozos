@@ -78,5 +78,7 @@
       name twice, links, owners ([[rozsetup]]).
   42z) the screen lock: it stays when the lock page is killed, and only the
       one who locked can unlock ([[rozlogin]]).
+  42aa) account pictures and shown names: only the own one, junk refused,
+      gone with the account ([[rozaccounts]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].
