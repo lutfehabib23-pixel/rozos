@@ -126,6 +126,13 @@ choices come first ("your choice", Reset puts the rozOS default back);
 Open with... > "Always use this app". Scroll with the wheel or the bar.
 `settings defaultapps` opens this page.
 
+== Accounts (phase 42z) ==
+Shows who is signed in. "Lock now" locks the screen (also Win+L), and the
+list chooses when it locks by itself: Never, 5, 10, 15 or 30 minutes. Each
+user has an own choice (lock_after= in ~/.config/rozos.conf). A desktop
+that runs as root has nothing to lock ([[rozlogin]]).
+`settings accounts` opens this page.
+
 == Firewall (0.40.1) ==
 The lock icon turns the firewall on or off (turning it off asks first).
 Below: whether rozOS answers ping, how much was blocked, and the ports

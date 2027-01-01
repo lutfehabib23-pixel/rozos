@@ -15,7 +15,11 @@
  * কিছুই তারা পায় না (devfs.c, fbdev_input_blocked)। তাই কোনো প্রোগ্রাম পাসওয়ার্ড দেখতে, জানালার ওপর আঁকতে, ছবি তুলতে
  * বা নিজে "Yes" চাপতে পারে না; তবে তারা চলতে থাকে, আটকে যায় না। মালিক ছাড়লে বা মরলে (crash, kill) সব নিজে ফেরে।
  * আসল পর্দা পড়া হয় না (ভিডিও মেমোরি পড়া খুব ধীর): ডেস্কটপকে "পুরোটা আবার আঁকো" বলা হয় (DRAWN সংখ্যা), সে shadow-তে
- * আঁকে, মালিক read() দিয়ে সেটাই পায় (পেছনের ছবি), আর শেষে shadow থেকে আসল পর্দায় কপি। */
+ * আঁকে, মালিক read() দিয়ে সেটাই পায় (পেছনের ছবি), আর শেষে shadow থেকে আসল পর্দায় কপি।
+ *
+ * ধাপ ৪২y — পর্দা লক (SECURE 2 আর 3; rozlogin): অনুমতির জানালা মরলে পর্দা খুলে যায়, লক পর্দা মরলে খোলা চলবে না। তাই লকের মালিক
+ * হলো বাবা (rozlogin, SECURE 2), সে কিছু আঁকে না; তার সন্তান (লক পর্দা) SECURE 3 দিয়ে পর্দা আর কীবোর্ড ধার নেয়। সন্তান যেভাবেই শেষ
+ * হোক সব বাবার কাছে ফেরে, ডেস্কটপের কাছে নয়; খোলে শুধু বাবা (SECURE 0)। */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -40,6 +44,7 @@ static int owner_pid;                 /* গ্রাফিক্স মোড�
 /* ধাপ ৪২ধ; বদলায় শুধু BKL ধরে */
 static uint64_t shadow_phys;          /* লুকানো কপি (0 = জায়গা হয়নি, তাই SECURE চলে না); কখনো মুক্ত হয় না */
 static volatile int secure_pid;       /* মালিক (0 = বন্ধ) */
+static int secure_home;               /* ধাপ ৪২y: লকের মালিক (rozlogin); 0 = লক নয়, সাধারণ জানালা */
 static int secure_busy;               /* পাতা সরানো চলছে (মাঝে ঘুমাতে পারে) */
 static int text_pending;              /* মাঝে ডেস্কটপ শেষ হয়েছে: ছাড়ার পরে টেক্সট */
 static uint32_t draw_gen = 1, drawn_gen = 1;
@@ -99,6 +104,7 @@ static void secure_leave(void)
     mouse_flush(1);
     text_pending = 0;
     secure_pid = 0;
+    secure_home = 0;
     secure_busy = 0;
     if (text) set_text();
     sched_event();
@@ -125,6 +131,19 @@ static int secure_enter(void)
     if (r < 0) { secure_leave(); return r; }
     draw_gen++;
     sched_event();
+    return 0;
+}
+
+/* ধাপ ৪২y: লক পর্দা (বাবার সন্তান) ধার নেয়। বাবা পর্দা ম্যাপ করে না, আর বাকি সবাই আগেই shadow-তে, তাই পাতা সরাতে হয় না */
+static int secure_borrow(void)
+{
+    struct process *p = proc_current();
+    if (!p || p->cred.euid != 0) return -EPERM;
+    if (!secure_home || p->ppid != secure_home) return -EINVAL;
+    if (secure_busy || secure_pid != secure_home) return -EBUSY;
+    secure_pid = p->pid;
+    keyboard_secure(1);               /* আগে চাপা কী লক পর্দায় যায় না */
+    mouse_flush(0);
     return 0;
 }
 
@@ -248,6 +267,13 @@ int fbdev_ioctl(struct vnode *vn, uint64_t req, uint64_t arg, int (*copy_out)(vo
     }
     if (req == FBIO_ROZ_SECURE) {      /* ধাপ ৪২ধ */
         if (arg == 1) return secure_enter();
+        if (arg == 2) {                /* ধাপ ৪২y */
+            int r = is_holder() ? -EINVAL : secure_enter();
+            if (r == 0) secure_home = secure_pid;
+            return r;
+        }
+        if (arg == 3) return secure_borrow();
+        if (secure_home && secure_pid != secure_home) return -EPERM;     /* লক খোলে শুধু বাবা */
         if (arg || !is_holder()) return -EINVAL;
         secure_leave();
         return 0;
@@ -266,12 +292,15 @@ int fbdev_ioctl(struct vnode *vn, uint64_t req, uint64_t arg, int (*copy_out)(vo
 
 void fbdev_proc_exit(int pid)
 {
-    if (secure_pid && pid == secure_pid) secure_leave();      /* ধাপ ৪২ধ: জানালা ক্র্যাশ করলেও পর্দা আর কীবোর্ড ফেরে */
+    if (secure_home && pid == secure_home && secure_pid != pid) secure_home = 0;        /* বাবা নেই: লক পর্দা যতক্ষণ আছে লকই থাকে */
+    else if (secure_home && pid == secure_pid && pid != secure_home) secure_pid = secure_home;     /* ধাপ ৪২y: লক পর্দা শেষ — লক থাকে */
+    else if (secure_pid && pid == secure_pid) secure_leave();      /* ধাপ ৪২ধ: জানালা ক্র্যাশ করলেও পর্দা আর কীবোর্ড ফেরে */
     if (owner_pid && pid == owner_pid) set_text();
 }
 
 void fbdev_force_text(void)
 {
     secure_pid = 0;
+    secure_home = 0;
     set_text();
 }

@@ -26,7 +26,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[faceswap]]        Face Swap: a face onto pictures or sprite frames (37f)
   [[sbase]]           grep, sed, sort, head, tail, find, xargs ... (sbase)
   [[user]]            accounts and passwords: user, login, runas (42o)
-  [[rozlogin]]        the login screen, Sign out: user login on (42u)
+  [[rozlogin]]        the login screen, lock (Win+L), Sign out (42u, 42z)
   [[rozsetup]]        set up my account: first start, move old files (42v)
   [[rozconsent]]      the permission window, Run as administrator (42s)
   [[modules]]         kernel modules: insmod, lsmod, rmmod, write your own

@@ -49,7 +49,7 @@ static inline const char *roz_home_dir(const char *rel)
 static inline int roz_conf_look(const char *key)
 {
     static const char *const look[] = { "wallpaper", "wallpaper_style", "taskbar_size", "theme", "ui_font", "ui_font_size",
-                                        "mono_font", "mono_font_size", "bengali_font", NULL };
+                                        "mono_font", "mono_font_size", "bengali_font", "lock_after", NULL };
     int i;
     for (i = 0; look[i]; i++) if (!strcmp(look[i], key)) return 1;
     return 0;

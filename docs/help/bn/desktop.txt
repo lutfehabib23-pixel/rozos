@@ -14,7 +14,8 @@ rozOS ডেস্কটপে চালু হয় (QEMU জানালা �
                 নেটওয়ার্ক কার্ড নেই
   Start মেনু    /usr/share/apps-এর প্রোগ্রাম, ধরন অনুযায়ী, তারপর
                 Terminal, About rozOS, Text mode, Restart, Shut down।
-                লগইন পর্দা চালু থাকলে Sign out-ও ([[rozlogin]])।
+                লগইন পর্দা চালু থাকলে Lock আর Sign out-ও ([[rozlogin]])।
+                ধাপ 42z: Windows+L পর্দা লক করে।
                 ধাপ 42s: প্রোগ্রামে ডান-ক্লিক > Run as administrator (শুধু সাইন-ইন
                 করা ইউজারের জন্য, [[rozconsent]])।
                 modern ধাঁচে Start বোতামে rozOS-এর লোগো (ধাপ 41d): গোল-কোণা
@@ -148,4 +149,4 @@ Trash আইকন Files-এ Trash খোলে। ডেস্কটপের �
 তারপর ডান-ক্লিক মেনুর Open, Cut, Copy, Delete (সবার জন্য একটা প্রশ্ন) আর Properties
 সবগুলোর ওপর চলে; Delete, Ctrl+C আর Ctrl+X-ও; একটা টানলে সবগুলো যায়। ডান-ক্লিক >
 Properties দেখায় [[properties]]।
-#en-sha 969500db9523948521b5b5d0533995239e272cb2ced9d59c78986015e4e643e9
+#en-sha b08a7841f1314ab636c1f48c35d7be0d0d1fa124fb77ca3c0d0db3ca6598aaae

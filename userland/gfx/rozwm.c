@@ -112,6 +112,7 @@ static char exit_pending;
 static long exit_t0;
 static int exit_prompt;
 static void begin_exit(char action);
+static void lock_now(int idle);                  /* ধাপ ৪২y */
 static void exit_answer(int go);
 static void draw_exit_prompt(void);
 static int exit_mouse(int type);
@@ -506,6 +507,7 @@ static void handle_msg(struct client *c, const struct wm_msg *m)
         if (i >= 0) destroy_window(i);
         break;
     case WM_QUIT:
+        if (m->a == 'l') { lock_now(0); break; }     /* ধাপ ৪২y */
         begin_exit((char)m->a);                  /* ধাপ ৩৪চ: আগে খোলা জানালাগুলো নিরাপদে বন্ধ */
         break;
     case WM_KEEP_OPEN:                               /* ধাপ ১৪খ: অ্যাপ "Save?" জিজ্ঞেস করছে */
@@ -701,10 +703,10 @@ static void load_apps(void)
 #define MENU_W   200
 #define SUB_W    260
 #define ITEM_H   24
-enum { FIXED_TERM = 0, FIXED_ABOUT, FIXED_TEXT, FIXED_SIGNOUT, FIXED_RESTART, FIXED_OFF, NFIXED };   /* ধাপ ২১: About; ধাপ ৪২প: Sign out */
-static const char *const fixed_names[NFIXED] = { "Terminal", "About rozOS", "Text mode", "Sign out", "Restart", "Shut down" };
-/* ধাপ ৪২প: মেনুতে যেগুলো দেখায়, পরপর। Sign out শুধু লগইন পর্দা দিয়ে ঢুকলে (rozlogin ROZ_SESSION দেয়); বাকিদের আগের পাঁচটাই */
-static int fixv[NFIXED] = { FIXED_TERM, FIXED_ABOUT, FIXED_TEXT, FIXED_RESTART, FIXED_OFF }, nfix = NFIXED - 1;
+enum { FIXED_TERM = 0, FIXED_ABOUT, FIXED_TEXT, FIXED_LOCK, FIXED_SIGNOUT, FIXED_RESTART, FIXED_OFF, NFIXED };   /* ধাপ ২১: About; ধাপ ৪২প: Sign out */
+static const char *const fixed_names[NFIXED] = { "Terminal", "About rozOS", "Text mode", "Lock", "Sign out", "Restart", "Shut down" };
+/* ধাপ ৪২প: মেনুতে যেগুলো দেখায়, পরপর। Lock (৪২y) আর Sign out শুধু লগইন পর্দা দিয়ে ঢুকলে (rozlogin ROZ_SESSION দেয়); বাকিদের আগের পাঁচটাই */
+static int fixv[NFIXED] = { FIXED_TERM, FIXED_ABOUT, FIXED_TEXT, FIXED_RESTART, FIXED_OFF }, nfix = NFIXED - 2;
 static void begin_exit(char action);
 
 static void fixed_setup(void)
@@ -721,6 +723,7 @@ static void fixed_run(int k)
     int f = k >= 0 && k < nfix ? fixv[k] : -1;
     if (f == FIXED_TERM) spawn_terminal(NULL, 0);
     else if (f == FIXED_ABOUT) spawn("about");
+    else if (f == FIXED_LOCK) lock_now(0);
     else if (f >= 0) begin_exit(f == FIXED_TEXT ? 't' : f == FIXED_SIGNOUT ? 's' : f == FIXED_RESTART ? 'r' : 'p');   /* ৩৪চ: নিরাপদে */
 }
 static int menu_open, menu_hover = -1, sub_cat = -1, sub_hover = -1;
@@ -970,12 +973,12 @@ static void draw_menu_modern(void)
     /* ধাপ ৩৭ঠ: লেখার বোতামের বদলে আইকন (জায়গা আর কাজ একই); নামটা আইকনের পাশে ছোট করে,
      * আর ওপর দিয়ে গেলে বারের ওপরে পুরো নাম */
     for (i = 0; i < nfix; i++) {
-        static const int glyph[NFIXED] = { UG_TERMINAL, UG_INFO, UG_FILE_TEXT, UG_ARROW_RIGHT, UG_REFRESH, UG_POWER };
+        static const int glyph[NFIXED] = { UG_TERMINAL, UG_INFO, UG_FILE_TEXT, UG_LOCK, UG_ARROW_RIGHT, UG_REFRESH, UG_POWER };
         int f = fixv[i], x, y, w, h, tw = gfx_text_width(NULL, fixed_names[f]), hov = menu_hover == 1000 + i;
         uint32_t ic = hov && f == FIXED_OFF ? GFX_WHITE : T->text;
         mfixed_rect(i, &x, &y, &w, &h);
         if (hov) gfx_fill_round_rect(S, x, y, w, h, 4, f == FIXED_OFF ? T->close_hover : T->face_hover);
-        if (tw + 26 <= w) {                                  /* জায়গা আছে: আইকন + নাম */
+        if (tw + 26 <= w && nfix < NFIXED) {                 /* জায়গা আছে: আইকন + নাম (৪২y: সাতটা হলে সবগুলোই শুধু আইকন) */
             int gx = x + (w - (tw + 26)) / 2;
             ug_glyph(S, glyph[f], gx, y + (h - 20) / 2, 20, ic);
             gfx_text(S, NULL, gx + 26, y + (h - 16) / 2, fixed_names[f], ic);
@@ -3352,6 +3355,51 @@ static void set_osd(const char *t)
     if (osd[0]) { osd_rect(&x, &y, &w, &h); damage(x, y, w, h); }
 }
 
+/* ---------- ধাপ ৪২y: পর্দা লক ----------
+ * লক করে rozlogin (root, আমাদের বাবা): fd ROZ_LOCKFD-তে 'L' পাঠালেই সে কার্নেলকে দিয়ে পর্দা-কীবোর্ড-মাউস সরিয়ে লক পর্দা আনে। পারলে কিছু
+ * বলে না (আমরা চলতেই থাকি, লুকানো কপিতে আঁকি), না পারলে 'E'। lock_after মিনিট (নিজের rozos.conf) কিছু না ছুঁলে নিজে থেকে। */
+static int lock_fd = -1, lock_min, lock_idle;
+static long last_input;
+
+static void lock_setup(void)
+{
+    const char *e = getenv("ROZ_LOCKFD");
+    last_input = now_ms();
+    if (!e) return;
+    lock_fd = atoi(e);
+    unsetenv("ROZ_LOCKFD");
+    if (lock_fd < 3 || fcntl(lock_fd, F_SETFD, FD_CLOEXEC) < 0) lock_fd = -1;
+    else fcntl(lock_fd, F_SETFL, O_NONBLOCK);
+}
+
+static void lock_now(int idle)
+{
+    if (exit_pending) return;
+    if (lock_fd < 0) {
+        if (!idle) set_osd("Nothing to lock: you did not sign in (Start > System > Set up my account)");
+        return;
+    }
+    if (menu_open) open_menu(0);
+    if (srch_open) srch_show(0);
+    if (ctx_open) ctx_close();
+    super_down = shift_down = 0;
+    lock_idle = idle;
+    last_input = now_ms();
+    if (write(lock_fd, "L", 1) != 1 && !idle) set_osd("The screen could not be locked");
+}
+
+static void lock_tick(void)                      /* সেকেন্ডে একবার */
+{
+    char ch;
+    if (lock_fd < 0) return;
+    while (read(lock_fd, &ch, 1) == 1) if (ch == 'E') {
+        if (!lock_idle) set_osd("The screen could not be locked");
+        else if (lock_min > 0) last_input = now_ms() - (lock_min * 60 - 30) * 1000L;      /* যেমন অনুমতির জানালা খোলা: ৩০ সেকেন্ড পরে আবার */
+    }
+    /* পুরো-পর্দার জানালা (ভিডিও, খেলা) থাকলে নিজে থেকে নয় */
+    if (lock_min > 0 && fs_window() < 0 && now_ms() - last_input > lock_min * 60000L) lock_now(1);
+}
+
 /* ধাপ ৩৮ঠ: USB ড্রাইভ লাগানো/খোলা — mount তালিকা সেকেন্ডে একবার দেখে ছোট বার্তা (Files নিজে হালনাগাদ হয়)।
  * প্রথমবার শুধু মনে রাখা (বুটে আগে থেকে লাগানো ড্রাইভের বার্তা নয়) */
 static void usb_mount_watch(void)
@@ -5103,13 +5151,16 @@ static void set_taskbar_size(const char *v)
 static void load_config(void)
 {
     FILE *f = fopen("/etc/rozos.conf", "r");
-    char line[256], wp[200] = "", tbs[16] = "medium", sty[16] = "";
+    char line[256], wp[200] = "", tbs[16] = "medium", sty[16] = "", lk[16] = "";
     conf_changed();
     /* ধাপ ৪২ত: চেহারার তিনটা নিজেরটা, না থাকলে সিস্টেমের; সময় সবার এক */
     roz_conf_get("wallpaper", wp, sizeof(wp));
     roz_conf_get("wallpaper_style", sty, sizeof(sty));
     roz_conf_get("taskbar_size", tbs, sizeof(tbs));
     set_taskbar_size(tbs);
+    roz_conf_get("lock_after", lk, sizeof(lk));  /* ধাপ ৪২y: মিনিট; 0 = নিজে থেকে নয় */
+    lock_min = atoi(lk);
+    if (lock_min < 0 || lock_min > 1440) lock_min = 0;
     set_wallpaper(wp, !strcmp(sty, "fill"));
     if (!f) return;
     while (fgets(line, sizeof(line), f)) {
@@ -5164,6 +5215,7 @@ int main(int argc, char **argv)
     }
     setenv("ROZWM_SERVER", "1", 1);
     fixed_setup();                               /* ধাপ ৪২প */
+    lock_setup();                                /* ধাপ ৪২y */
     if (gfx_init_fullscreen() < 0) {
         perror("rozwm: /dev/fb0");
         return 1;
@@ -5258,6 +5310,7 @@ int main(int argc, char **argv)
             }
         }
         while (gfx_poll_event(&ev, 0)) {
+            last_input = now_ms();                       /* ধাপ ৪২y */
             /* ধাপ ৩৪চ: নিরাপদে বন্ধের প্রশ্ন খোলা — Enter = তবুও বন্ধ, Esc = বাতিল */
             if (exit_prompt && ev.type == GFX_EV_KEY) {
                 if (ev.key == '\n' || ev.key == '\r') exit_answer(1);
@@ -5270,7 +5323,7 @@ int main(int argc, char **argv)
                 if (ev.key == 'e' || ev.key == 'E' || ev.key == 5) {
                     if (menu_open) open_menu(0);
                     spawn("files");
-                }
+                } else if (ev.key == 'l' || ev.key == 'L' || ev.key == 12) lock_now(0);     /* ধাপ ৪২y: Win+L */
                 continue;
             }
             /* ধাপ ৩৬ঝ: পুরো-পর্দার জানালা (screen saver) সব কী পায়; Ctrl+Alt+Del = সেটা বন্ধ করা */
@@ -5401,6 +5454,7 @@ int main(int argc, char **argv)
         }
         if (t - last_clock > 1000) {
             last_clock = t;
+            lock_tick();                         /* ধাপ ৪২y */
             damage(W - 220, 0, 220, PANEL_H);
             /* ধাপ ১৯চ: Settings-এ বদল (ওয়ালপেপার) আর /home/Desktop-এ নতুন/মোছা আইকন */
             if (conf_changed()) { load_config(); damage(0, 0, W, H); }

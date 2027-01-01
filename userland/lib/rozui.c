@@ -941,6 +941,18 @@ int ui_do_button(ui_ctx *u, int x, int y, int w, int h, const char *label)
     return c;
 }
 
+/* ধাপ ৪২y: গোল আইকন-বোতাম (d = ব্যাস, glyph = enum ug_glyph)। fill 0 = ছুঁলে তবেই গোল পটভূমি। Tab, Enter আর Space চলে */
+int ui_do_round_icon(ui_ctx *u, int x, int y, int d, int glyph, int fill)
+{
+    int id = ++u->id, st, c = button_logic(u, id, x, y, d, d, &st), g = d * 9 / 20;
+    const struct ui_theme *t = &dark3d;
+    float r = (float)d / 2;
+    if (st != UI_NORMAL || fill) ug_fill_circle(u->s, (float)x + r, (float)y + r, r, st == UI_DOWN ? t->accent : st == UI_HOVER ? t->face_hover : t->face);
+    if (u->focus == id) ug_stroke_rrect(u->s, x - 2, y - 2, d + 4, d + 4, d / 2 + 2, t->accent);
+    ug_glyph(u->s, glyph, x + (d - g) / 2, y + (d - g) / 2, g, GFX_WHITE);
+    return c;
+}
+
 int ui_do_tool(ui_ctx *u, int x, int y, int w, int h, const char *image, char kind, const char *label)
 {
     int id = ++u->id, st, c = button_logic(u, id, x, y, w, h, &st), off = st == UI_DOWN;
@@ -1010,6 +1022,7 @@ static int take_focus(ui_ctx *u, int id, int over)
     return 0;
 }
 
+static int tb_pill, tb_rpad;             /* ধাপ ৪২y: গোল (pill) ঘর: উচ্চতা (0 = সাধারণ), ডানে ফাঁকা */
 static int pw_mask;                      /* ধাপ ১৯ছ: ui_do_password চলার সময় 1 */
 static rozbn_comp tb_comp;               /* ধাপ ২৩গ: বাংলা টাইপের চলতি শব্দ */
 static int tb_comp_id;
@@ -1046,8 +1059,8 @@ static int tw_hit(const char *str, int from, int len, int px)
 
 int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size)
 {
-    int id = ++u->id, h = UI_TEXTBOX_H, over = ui_hover(u, x, y, w, h), len = (int)strlen(buf);
-    int ret = 0, cur;
+    int id = ++u->id, h = tb_pill ? tb_pill : UI_TEXTBOX_H, pad = tb_pill ? tb_pill / 2 : 5, over = ui_hover(u, x, y, w - tb_rpad, h), len = (int)strlen(buf);
+    int ret = 0, cur, room = tb_pill ? w - tb_rpad - pad - 4 : w - 12;
     const struct ui_theme *t = &dark3d;
     char stars[256];
     const char *disp = buf;                      /* ধাপ ২৩ক: যা দেখানো হয় (password হলে *) */
@@ -1061,9 +1074,9 @@ int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size)
         u->tb_cur = len;
         u->tb_off = 0;
         if (over && u->pressed)                  /* ক্লিকের জায়গায় কার্সর */
-            u->tb_cur = tw_hit(disp, 0, len, u->mx - x - 5);
+            u->tb_cur = tw_hit(disp, 0, len, u->mx - x - pad);
     } else if (u->focus == id && over && u->pressed) {
-        u->tb_cur = tw_hit(disp, u->tb_off, len, u->mx - x - 5);
+        u->tb_cur = tw_hit(disp, u->tb_off, len, u->mx - x - pad);
         u->focus_claimed = 1;
     }
     if (u->focus == id) {
@@ -1139,18 +1152,24 @@ int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size)
         u->tb_cur = cur;
         if (u->tb_off > len) u->tb_off = len;
         if (cur < u->tb_off) u->tb_off = cur;
-        while (u->tb_off < cur && tw_n(disp + u->tb_off, cur - u->tb_off) > w - 12) {
+        while (u->tb_off < cur && tw_n(disp + u->tb_off, cur - u->tb_off) > room) {
             u->tb_off++;
             while (u->tb_off < cur && U8CONT(disp[u->tb_off])) u->tb_off++;
         }
         u->auto_tick = 1;                        /* কার্সর ঝলকানো — ৫০০ ms পরপর ফ্রেম */
     }
-    ui_sunken(u->s, x, y, w, h, t->field);
-    gfx_set_clip(u->s, x + 3, y + 2, w - 6, h - 4);
+    if (tb_pill) {
+        ug_fill_rrect(u->s, x, y, w, h, h / 2, t->field);
+        ug_stroke_rrect(u->s, x, y, w, h, h / 2, u->focus == id ? t->accent : t->line);
+        gfx_set_clip(u->s, x + pad - 2, y + 2, room + 4, h - 4);
+    } else {
+        ui_sunken(u->s, x, y, w, h, t->field);
+        gfx_set_clip(u->s, x + 3, y + 2, w - 6, h - 4);
+    }
     /* ধাপ ১৯ছ: password হলে লেখার বদলে * (disp) */
-    gfx_text(u->s, NULL, x + 5, y + (h - FH) / 2, disp + (u->focus == id ? u->tb_off : 0), t->field_text);
+    gfx_text(u->s, NULL, x + pad, y + (h - FH) / 2, disp + (u->focus == id ? u->tb_off : 0), t->field_text);
     if (u->focus == id && u->blink)
-        gfx_fill_rect(u->s, x + 5 + tw_n(disp + u->tb_off, u->tb_cur - u->tb_off), y + 4, 2, h - 8, dark3d.field_text);
+        gfx_fill_rect(u->s, x + pad + tw_n(disp + u->tb_off, u->tb_cur - u->tb_off), y + (tb_pill ? (h - 20) / 2 : 4), 2, tb_pill ? 20 : h - 8, dark3d.field_text);
     gfx_reset_clip(u->s);
     return ret;
 }
@@ -1162,6 +1181,17 @@ int ui_do_password(ui_ctx *u, int x, int y, int w, char *buf, int size)
     pw_mask = 1;
     r = ui_do_textbox(u, x, y, w, buf, size);
     pw_mask = 0;
+    return r;
+}
+
+/* ধাপ ৪২y: দুই মাথা গোল পাসওয়ার্ডের ঘর (লগইন আর লক পর্দা); ডানে rpad পিক্সেল বোতামের জন্য */
+int ui_do_password_pill(ui_ctx *u, int x, int y, int w, int h, int rpad, char *buf, int size)
+{
+    int r;
+    tb_pill = h;
+    tb_rpad = rpad;
+    r = ui_do_password(u, x, y, w, buf, size);
+    tb_pill = tb_rpad = 0;
     return r;
 }
 

@@ -32,6 +32,7 @@
                      বাছা (Code, rozword), শিরোনাম-ফিতা = বড় করা / আগের মাপ
   `Windows` কী         একা চেপে ছাড়লে = Start মেনু খোলা / বন্ধ
   `Windows+E`          Files খোলা
+  `Windows+L`          পর্দা লক করা (ধাপ 42z, [[rozlogin]])
   `Tab` `Shift+Tab`    জানালায়: পরের / আগের বোতাম, ঘর বা তালিকা
                      (একটা বলয় focus-ওয়ালাটা দেখায়); `Enter` বা `Space`
                      focus-ওয়ালা বোতাম চাপে। Code আর Notepad Tab লেখার
@@ -64,4 +65,4 @@
 
 == এখনো নেই (Not yet) ==
 [[kmon]]-এর shortcut হিসেবে Ctrl+K পরিকল্পনায় আছে।
-#en-sha 9c2f9e6710732daf211cd57d595cae638182ea7ddeacb82508b698cd8742dddb
+#en-sha d9716440c69ac53d57705654d82d166e363432cd70d902d89050007f2808f147

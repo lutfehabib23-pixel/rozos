@@ -57,10 +57,10 @@
 #define MAXAPP      96
 #define MAXROW      256         /* ধাপ ৩৬ভ: ১২৮ → ২৫৬ (কার্নেলের PROC_MAX ২৫৬) */
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_DEFAPPS, S_FW, S_COUNT };   /* ৩৯ঠ Firewall (শেষে — আগের নম্বর অপরিবর্তিত) */   /* ৩৮ঞ Default apps */   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_DEFAPPS, S_FW, S_ACCT, S_COUNT };   /* ৪২y Accounts */   /* ৩৯ঠ Firewall (শেষে — আগের নম্বর অপরিবর্তিত) */   /* ৩৮ঞ Default apps */   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
                                                "Network", "WiFi", "Bluetooth", "Fonts", "Date & Time", "Appearance",
-                                               "Startup apps", "Default apps", "Firewall" };
+                                               "Startup apps", "Default apps", "Firewall", "Accounts" };
 static int section, nav_top;
 static char status[200];
 
@@ -2298,6 +2298,48 @@ static void page_defapps(ui_ctx *u, int x, int y, int w, int h)
     }
 }
 
+/* ================= ধাপ ৪২y: Accounts — এখন শুধু পর্দা লক ================= */
+static void page_accounts(ui_ctx *u, int x, int y, int w, int h)
+{
+    static const int mins[] = { 0, 5, 10, 15, 30 };
+    const struct ui_theme *T = ui_theme_get();
+    static int sel = -1;
+    struct passwd *p = geteuid() ? getpwuid(geteuid()) : NULL;
+    char v[16] = "0", l[160];
+    int i, was;
+    (void)w; (void)h;
+    if (!p) {
+        ui_label(u->s, x, y + 4, "You did not sign in: this desktop runs as root.", T->text);
+        ui_label(u->s, x, y + 26, "Start > System > Set up my account makes your own account (help rozsetup).", T->text_dim);
+        return;
+    }
+    if (sel < 0) {
+        roz_conf_get("lock_after", v, sizeof(v));
+        for (sel = i = 0; i < 5; i++) if (mins[i] == atoi(v)) sel = i;
+    }
+    snprintf(l, sizeof(l), "Signed in: %s", p->pw_name);
+    ui_label(u->s, x, y + 4, l, T->text);
+    ui_label(u->s, x, y + 44, "Lock the screen", T->text);
+    ui_label(u->s, x, y + 64, "Your programs keep running. Unlock with your password. Also: Win+L, Start > Lock.", T->text_dim);
+    if (ui_do_button(u, x, y + 90, 110, 28, "Lock now")) {
+        const char *av[] = { "textmode", "-l", NULL };
+        ui_launch(av, NULL);
+    }
+    ui_label(u->s, x, y + 140, "Lock by itself when nobody touches the keyboard or the mouse:", T->text);
+    was = sel;
+    for (i = 0; i < 5; i++) {
+        if (mins[i]) snprintf(l, sizeof(l), "After %d minutes", mins[i]);
+        else snprintf(l, sizeof(l), "Never");
+        ui_do_radio(u, x + 4, y + 166 + i * 26, l, &sel, i);
+    }
+    ui_label(u->s, x, y + 304, "Not while a program fills the whole screen (a video, a game).", T->text_dim);
+    if (sel != was) {
+        snprintf(v, sizeof(v), "%d", mins[sel]);
+        if (conf_set("lock_after", v) == 0) snprintf(status, sizeof(status), mins[sel] ? "The screen locks after %d minutes" : "The screen does not lock by itself", mins[sel]);
+        else { snprintf(status, sizeof(status), "Cannot write %s: %s", roz_conf_file("lock_after"), strerror(errno)); sel = was; }
+    }
+}
+
 /* ================= main ================= */
 
 int main(int argc, char **argv)
@@ -2307,7 +2349,7 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1], "--service")) return service_main(argv[2], !strcmp(argv[3], "on"));   /* ধাপ ৪২ধ */
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
-                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup", "defaultapps", "firewall" };
+                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup", "defaultapps", "firewall", "accounts" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -2326,7 +2368,8 @@ int main(int argc, char **argv)
         ui_panel(ui.s, 0, 0, NAV_W, H - 26, T->face, 1);
         /* ধাপ ৩৬ঠ: আগের মতোই দেখতে, এখন Tab-এ ফোকাস পায় আর ↑ ↓ দিয়ে পাতা বদলায় (→/Enter = পাতার ভেতরে) */
         /* ধাপ ৩৯ঠ: ১৫টা পাতা — ধাপ ৩৪ → ৩৩ যাতে শেষটা নিচের status-এর ওপরে থাকে। আগে: step 34 */
-        ui_do_nav(&ui, 6, 10, NAV_W - 12, 33, 30, sections, S_COUNT, &section);
+        /* ধাপ ৪২y: ১৬টা পাতা — ৩৩ → ৩১ */
+        ui_do_nav(&ui, 6, 10, NAV_W - 12, 31, 29, sections, S_COUNT, &section);
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
         ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||
@@ -2347,6 +2390,7 @@ int main(int argc, char **argv)
         case S_START: page_startup(&ui, px, py, pw, ph); break;
         case S_DEFAPPS: page_defapps(&ui, px, py, pw, ph); break;   /* ধাপ ৩৮ঞ */
         case S_FW: page_firewall(&ui, px, py, pw, ph); break;       /* ধাপ ৩৯ঠ */
+        case S_ACCT: page_accounts(&ui, px, py, pw, ph); break;     /* ধাপ ৪২y */
         }
         ui_statusbar(ui.s, 0, H - 26, W, 26, status);
         /* লেখার ঘর কী নিলে ui.key = 0 হয়ে যায় — তাই শেষে দেখা */

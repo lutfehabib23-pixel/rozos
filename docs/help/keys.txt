@@ -32,6 +32,7 @@
                      word (Code, rozword), title bar = maximize / restore
   `Windows` key        press and release alone = open / close the Start menu
   `Windows+E`          open Files
+  `Windows+L`          lock the screen (phase 42z, [[rozlogin]])
   `Tab` `Shift+Tab`    in a window: next / previous button, box or list
                      (a ring shows the one with focus); `Enter` or `Space`
                      presses the focused button. Code and Notepad keep Tab

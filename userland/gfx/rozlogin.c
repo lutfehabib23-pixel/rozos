@@ -8,6 +8,9 @@
  *   rozlogin --boot  init, কম্পিউটার চালুর পরে প্রথমবার: autologin=NAME থাকলে পর্দা ছাড়াই তার ডেস্কটপ (ধাপ ৪২ফ)
  *   rozlogin --test  দেখার জন্য (ডেস্কটপ বা টেক্সট মোড থেকে root): পাসওয়ার্ড মেলায়, কাউকে ঢোকায় না; Esc = বেরোনো
  *
+ * লক (ধাপ ৪২y): rozwm fd 3-এ 'L' দিলে বাবা FBIO_ROZ_SECURE 2 (fbdev.c) দিয়ে পর্দা আর কীবোর্ড ডেস্কটপের কাছ থেকে সরায়, তারপর
+ * `--greet lock NAME`: একই পর্দা, শুধু ওই একজনের। সেটা মরলে আবার আনে; ঠিক পাসওয়ার্ড না হওয়া পর্যন্ত কিছু খোলে না।
+ *
  * exit code: 0 = টেক্সট মোড, 3 = মাঝে `user login off` হয়েছে, 4 = পর্দা আনা গেল না (init.c)।
  * পেছনের ছবি শুধু সিস্টেমের (/etc/rozos.conf, /usr/share-এর): ইউজারের ছবি root হয়ে খোলা হয় না।
  * static: লাইব্রেরি নষ্ট হলেও চলে। help rozlogin */
@@ -25,6 +28,10 @@
 #include <termios.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/fb.h>
+#include <poll.h>
 #include <rozos.h>
 #include <rozui.h>
 #include <rozglyph.h>
@@ -33,6 +40,8 @@
 
 #define LAST_FILE "/var/cache/rozlogin-last"     /* শেষ কে ঢুকেছিল: পরের বার সে-ই আগে বাছা */
 #define USERS_MAX 32                             /* rozauthd ২০টার বেশি বানায় না */
+#define PILL_H 40                                /* ধাপ ৪২y: পাসওয়ার্ডের গোল ঘর */
+#define ICON_D 44                                /* Restart আর Shut down-এর গোল আইকন */
 #define IDLE_S 120                               /* এতক্ষণ কিছু না করলে আবার ঘড়ির পর্দা */
 
 static void sys_conf(const char *key, char *out, size_t n)
@@ -134,8 +143,15 @@ static int load_accounts(void)
     return nwho ? 0 : RA_ENOACCT;
 }
 
+static int only(const char *name)
+{
+    int i;
+    for (i = 0; i < nwho; i++) if (!strcmp(who[i].name, name)) { who[0] = who[i]; nwho = 1; return 0; }
+    return -1;
+}
+
 /* 0 = কেউ ঢুকেছে (নাম fd 3-এ), 1 = পর্দা হলো না, 2 = --test শেষ */
-static int greet(const char *note, int clock_first, int testing)
+static int greet(const char *note, int clock_first, int testing, const char *lock)
 {
     char pw[RA_PW + 1] = "", msg[160], last[RA_NAME + 2] = "", l[80], utc[16];
     int r, i, sel = 0, clock = clock_first, off = 0, ask = 0, focus = 1, bad = 0;
@@ -144,6 +160,11 @@ static int greet(const char *note, int clock_first, int testing)
     ui_ctx u;
     if ((r = load_accounts()) < 0) { fprintf(stderr, "rozlogin: %s\n", ra_strerror(r)); return 1; }
     if ((f = fopen(LAST_FILE, "r"))) { if (fgets(last, sizeof(last), f)) last[strcspn(last, "\r\n")] = 0; fclose(f); }
+    if (lock) {                                  /* ধাপ ৪২y: শুধু যার পর্দা */
+        int fb = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+        if (only(lock) < 0) { fprintf(stderr, "rozlogin: no account %s\n", lock); return 1; }
+        if (fb < 0 || ioctl(fb, FBIO_ROZ_SECURE, 3) < 0) { perror("rozlogin: lock"); return 1; }
+    }
     for (i = 0; i < nwho; i++) if (!strcmp(who[i].name, last)) sel = i;
     sys_conf("utc_offset", utc, sizeof(utc));
     if (utc[0]) {
@@ -179,7 +200,7 @@ static int greet(const char *note, int clock_first, int testing)
             centre(u.s, f_date, cx, y + 104, l, GFX_RGB(220, 225, 235));
             strftime(l, sizeof(l), "%A, %d %B %Y", t);
             centre(u.s, f_date, cx, y + 142, l, GFX_WHITE);
-            centre(u.s, NULL, cx, u.h - 60, "Press a key or click to sign in", GFX_RGB(210, 215, 225));
+            centre(u.s, NULL, cx, u.h - 60, lock ? "Locked - press a key or click to unlock" : "Press a key or click to sign in", GFX_RGB(210, 215, 225));
             if ((u.key || u.pressed) && gfx_ticks_ms() - start > 500) {      /* বুটের সময় জমে থাকা কী নয় */
                 clock = 0;
                 focus = 1;
@@ -201,15 +222,16 @@ static int greet(const char *note, int clock_first, int testing)
         if (y < 40) y = 40;
         face(u.s, cx, y + 62, 62, &who[sel], f_face);
         centre(u.s, f_name, cx, y + 142, shown(&who[sel]), GFX_WHITE);
-        if (who[sel].admin) centre(u.s, NULL, cx, y + 176, "Administrator", GFX_RGB(190, 198, 212));
+        if (lock) centre(u.s, NULL, cx, y + 176, "Locked", GFX_RGB(190, 198, 212));
+        else if (who[sel].admin) centre(u.s, NULL, cx, y + 176, "Administrator", GFX_RGB(190, 198, 212));
         y += 206;
         if (who[sel].haspw) {
-            if (focus) ui_focus_next(&u);
-            if (ui_do_password(&u, cx - 140, y, 240, pw, (int)sizeof(pw)) == 2) go = 1;
-            if (ui_do_button(&u, cx + 106, y, 34, UI_TEXTBOX_H, "")) go = 1;
-            ug_glyph(u.s, UG_ARROW_RIGHT, cx + 114, y + (UI_TEXTBOX_H - 18) / 2, 18, ui_theme_get()->text);
+            if (focus || (!u.focus && !ask)) ui_focus_next(&u);      /* ৪২y: খালি জায়গায় ক্লিকের পরেও লেখা যায় */
+            /* ধাপ ৪২y: দুই মাথা গোল ঘর, তীরটা তার ভেতরে */
+            if (ui_do_password_pill(&u, cx - 140, y, 280, PILL_H, PILL_H, pw, (int)sizeof(pw)) == 2) go = 1;
+            if (ui_do_round_icon(&u, cx + 140 - PILL_H + 4, y + 4, PILL_H - 8, UG_ARROW_RIGHT, 1)) go = 1;
         } else {
-            if (ui_do_button(&u, cx - 60, y, 120, 32, "Sign in")) go = 1;
+            if (ui_do_button(&u, cx - 60, y, 120, 32, lock ? "Unlock" : "Sign in")) go = 1;
             else if (u.key == '\n' || u.key == '\r') go = 1;
         }
         focus = 0;
@@ -217,7 +239,7 @@ static int greet(const char *note, int clock_first, int testing)
             const char *s[RA_NSTR] = { 0 };
             if (who[sel].haspw && !pw[0]) { snprintf(msg, sizeof(msg), "Type the password."); r = 1; }
             else {
-                centre(u.s, NULL, cx, y + 44, who[sel].haspw ? "Checking..." : "Signing in...", GFX_WHITE);
+                centre(u.s, NULL, cx, y + 44, who[sel].haspw ? "Checking..." : lock ? "Unlocking..." : "Signing in...", GFX_WHITE);
                 gfx_present();
                 s[RA_USER] = who[sel].name;
                 s[RA_USERPW] = pw;
@@ -227,6 +249,7 @@ static int greet(const char *note, int clock_first, int testing)
                     char nm[RA_NAME + 1];
                     strcpy(nm, who[sel].name);
                     r = load_accounts();
+                    if (r == 0 && lock && only(lock) < 0) r = RA_ENOUSER;
                     for (i = 0; r == 0 && i < nwho && strcmp(who[i].name, nm); i++) { }
                     if (r == 0) { sel = i < nwho ? i : 0; r = i < nwho && !who[sel].haspw ? 0 : 1; }
                     if (r == 1) snprintf(msg, sizeof(msg), "This account has changed. Try again.");
@@ -275,13 +298,23 @@ static int greet(const char *note, int clock_first, int testing)
         }
         /* নিচে ডানে Restart, Shut down: ভুল ক্লিকে নয়, একবার জিজ্ঞেস করে */
         if (ask) {
-            const char *q = ask == 'r' ? "Restart this PC?" : "Shut down this PC?";
+            const char *q = lock ? (ask == 'r' ? "Restart? Open programs close without saving." : "Shut down? Open programs close without saving.") :
+                            ask == 'r' ? "Restart this PC?" : "Shut down this PC?";
             gfx_text(u.s, NULL, u.w - 250 - gfx_text_width(NULL, q), u.h - 45, q, GFX_WHITE);
             if (ui_do_button(&u, u.w - 236, u.h - 52, 104, 32, "Yes")) power = ask;
             if (ui_do_button(&u, u.w - 124, u.h - 52, 104, 32, "No")) { ask = 0; focus = 1; ui_redraw(&u); }
         } else {
-            if (ui_do_button(&u, u.w - 236, u.h - 52, 104, 32, "Restart")) ask = 'r';
-            if (ui_do_button(&u, u.w - 124, u.h - 52, 104, 32, "Shut down")) ask = 'p';
+            /* ধাপ ৪২y: লেখার বোতামের বদলে আইকন; মাউস নিলে ওপরে নাম */
+            int by = u.h - 64, r1 = u.w - 120, r2 = u.w - 64, h1 = ui_hover(&u, r1, by, ICON_D, ICON_D), h2 = ui_hover(&u, r2, by, ICON_D, ICON_D);
+            if (ui_do_round_icon(&u, r1, by, ICON_D, UG_REFRESH, 0)) ask = 'r';
+            if (ui_do_round_icon(&u, r2, by, ICON_D, UG_POWER, 0)) ask = 'p';
+            if (h1 || h2) {
+                const char *q = h1 ? "Restart" : "Shut down";
+                int tw = gfx_text_width(NULL, q), tx = (h1 ? r1 : r2) + ICON_D / 2 - tw / 2;
+                if (tx + tw > u.w - 20) tx = u.w - 20 - tw;
+                ug_fill_rrect(u.s, tx - 10, by - 34, tw + 20, 26, 6, GFX_RGB(40, 46, 58));
+                gfx_text(u.s, NULL, tx, by - 29, q, GFX_WHITE);
+            }
             if (ask) ui_redraw(&u);
         }
         if (power && !testing) {
@@ -380,16 +413,84 @@ static void give_devices(uid_t uid)
     for (i = 0; d[i]; i++) if (chown(d[i], uid, 0) < 0 && errno != ENOENT) fprintf(stderr, "rozlogin: %s: %s\n", d[i], strerror(errno));
 }
 
+/* ধাপ ৪২y: পর্দা লক। যতক্ষণ না ওই ইউজারের ঠিক পাসওয়ার্ড, ততক্ষণ পর্দা কার্নেলে আমাদের নামে ধরা (SECURE 2), তাই লক পর্দা মরলেও ডেস্কটপ
+ * খোলে না। ফেরত 1 = এর মাঝে ডেস্কটপ শেষ (*st), 0 = খোলা হয়েছে, -1 = লক করা গেল না */
+static int lock_screen(const char *name, pid_t wm, int *st)
+{
+    int fb = open("/dev/fb0", O_RDWR | O_CLOEXEC), s, r = -1, fast = 0;
+    pid_t c, w;
+    if (fb < 0 || ioctl(fb, FBIO_ROZ_SECURE, 2) < 0) { if (fb >= 0) close(fb); return -1; }
+    while (r < 0) {
+        long t0 = (long)time(NULL);
+        int fd[2];
+        char got[RA_NAME + 1] = "";
+        if (pipe(fd) < 0) { sleep(1); continue; }
+        if ((c = fork()) == 0) {
+            close(fd[0]);
+            if (fd[1] != 3) { dup2(fd[1], 3); close(fd[1]); }
+            execl("/bin/rozlogin", "rozlogin", "--greet", "lock", name, (char *)NULL);
+            _exit(127);
+        }
+        close(fd[1]);
+        while (c > 0) {
+            w = waitpid(-1, &s, 0);
+            if (w < 0 && errno != EINTR) break;
+            if (w == wm) {                       /* ডেস্কটপ শেষ বা ক্র্যাশ: লক পর্দা বন্ধ, লগইন পর্দা আসবে */
+                *st = s;
+                kill(c, SIGKILL);
+                while (waitpid(c, &s, 0) < 0 && errno == EINTR) { }
+                r = 1;
+                break;
+            }
+            if (w == c) {
+                ssize_t n = read(fd[0], got, RA_NAME);
+                got[n > 0 ? n : 0] = 0;
+                if (WIFEXITED(s) && WEXITSTATUS(s) == 0 && !strcmp(got, name)) r = 0;
+                break;
+            }
+        }
+        close(fd[0]);
+        if (r < 0) {                             /* লক পর্দা মরেছে: আবার; পরপর মরলে ধীরে, কিন্তু কখনো খোলা নয় */
+            printf("rozlogin: the lock screen stopped - starting it again\n");
+            fast = (long)time(NULL) - t0 > 30 ? 0 : fast + 1;
+            sleep(fast > 5 ? 5 : 1);
+        }
+    }
+    ioctl(fb, FBIO_ROZ_SECURE, 0);
+    close(fb);
+    return r;
+}
+
+/* ডেস্কটপ শেষ হওয়া পর্যন্ত; মাঝে rozwm লক চাইলে লক */
+static void watch(const char *name, pid_t wm, int fd, int *st)
+{
+    char b[16];
+    for (;;) {
+        struct pollfd p = { fd, POLLIN, 0 };
+        pid_t w = waitpid(wm, st, WNOHANG);
+        if (w == wm || (w < 0 && errno != EINTR)) return;
+        if (fd < 0) { usleep(300000); continue; }
+        if (poll(&p, 1, 1000) <= 0) continue;
+        if (p.revents & POLLIN) {
+            int r;
+            if (read(fd, b, sizeof(b)) <= 0) { fd = -1; continue; }
+            if ((r = lock_screen(name, wm, st)) == 1) return;
+            if (r == 0) while (poll(&p, 1, 0) > 0 && (p.revents & POLLIN) && read(fd, b, sizeof(b)) > 0) { }       /* লক থাকতে জমা চাওয়া */
+            if (r < 0 && write(fd, "E", 1) < 0) { }
+        } else fd = -1;                          /* rozwm বন্ধ করেছে */
+    }
+}
+
 /* ফেরত rozwm-এর exit code, signal হলে 128+n, শুরুই না হলে -1 */
 static int session(const char *name)
 {
     static char e_home[200], e_user[40], e_log[40], e_path[260], e_shell[80];
-    static char *env[] = { e_path, e_home, e_user, e_log, e_shell, (char *)(uintptr_t)"TERM=rozos", (char *)(uintptr_t)"ROZ_SESSION=1", NULL };
+    static char *env[] = { e_path, e_home, e_user, e_log, e_shell, (char *)(uintptr_t)"TERM=rozos", (char *)(uintptr_t)"ROZ_SESSION=1", NULL, NULL };
     struct passwd *p = getpwnam(name);
     struct group *g = getgrnam(RA_ADMIN);
     uid_t uid;
     gid_t gid, ag = g ? g->gr_gid : 0;
-    int st = 0, i, admin = 0;
+    int st = 0, i, admin = 0, lk[2] = { -1, -1 };
     pid_t c;
     FILE *f;
     if (!p || p->pw_uid < 1000) return -1;
@@ -403,18 +504,23 @@ static int session(const char *name)
     if ((f = fopen(LAST_FILE, "w"))) { fprintf(f, "%s\n", name); fclose(f); }
     free_names(uid);
     give_devices(uid);
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, lk) < 0) lk[0] = lk[1] = -1;      /* ধাপ ৪২y: লক চাওয়ার পথ; না হলে শুধু লক নেই */
+    env[7] = lk[1] >= 0 ? (char *)(uintptr_t)"ROZ_LOCKFD=3" : NULL;
     c = fork();
     if (c == 0) {
         static char *const av[] = { "rozwm", "-k", NULL };
         signal(SIGINT, SIG_DFL);
-        for (i = 3; i < 64; i++) close(i);
+        if (lk[1] >= 0 && lk[1] != 3) dup2(lk[1], 3);
+        for (i = lk[1] >= 0 ? 4 : 3; i < 64; i++) close(i);
         umask(022);
         if (setgroups(admin && ag ? 1 : 0, &ag) < 0 || setgid(gid) < 0 || setuid(uid) < 0 || getuid() != uid) _exit(126);
         if (chdir(e_home + 5) < 0 && chdir("/") < 0) { }
         execve("/bin/rozwm", av, env);
         _exit(127);
     }
-    if (c > 0) while (waitpid(c, &st, 0) < 0 && errno == EINTR) { }
+    if (lk[1] >= 0) close(lk[1]);
+    if (c > 0) watch(name, c, lk[0], &st);
+    if (lk[0] >= 0) close(lk[0]);
     give_devices(0);
     as_user(uid, gid, 'k');
     as_user(uid, gid, 't');
@@ -455,8 +561,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "rozlogin: started by init when the login screen is on (user login on)\n");
         return 1;
     }
-    if (argc == 2 && !strcmp(argv[1], "--test")) return greet("This is only a test.", 1, 1) == 2 ? 0 : 1;
-    if (argc == 4 && !strcmp(argv[1], "--greet")) return greet(argv[3], !strcmp(argv[2], "clock"), 0);
+    if (argc == 2 && !strcmp(argv[1], "--test")) return greet("This is only a test.", 1, 1, NULL) == 2 ? 0 : 1;
+    if (argc == 4 && !strcmp(argv[1], "--greet")) {
+        int lock = !strcmp(argv[2], "lock");
+        return greet(lock ? "" : argv[3], lock || !strcmp(argv[2], "clock"), 0, lock ? argv[3] : NULL);
+    }
     if ((argc != 1 && !boot) || getppid() != 1) {
         fprintf(stderr, "usage: rozlogin --test   (help rozlogin)\n");
         return 2;

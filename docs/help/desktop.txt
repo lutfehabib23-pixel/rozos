@@ -15,7 +15,8 @@ rozOS starts in the desktop (use `make run` to see the QEMU window):
                 no cable / no link, grey with x = no network card
   Start menu    the programs of /usr/share/apps by category, then
                 Terminal, About rozOS, Text mode, Restart, Shut down.
-                With the login screen on also Sign out ([[rozlogin]]).
+                With the login screen on also Lock and Sign out
+                ([[rozlogin]]). Phase 42z: Windows+L locks the screen.
                 Phase 42s: right-click a program > Run as administrator
                 (signed-in users only, [[rozconsent]]).
                 In the modern style the Start button shows the rozOS logo

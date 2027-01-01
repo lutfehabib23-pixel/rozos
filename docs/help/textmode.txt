@@ -1,5 +1,5 @@
 # textmode - leave the desktop
 See [[desktop]]: `textmode` (text console), `textmode -r` (restart),
-`textmode -p` (switch off). Back to the desktop: `desktop`.
+`textmode -p` (switch off), `textmode -l` (lock the screen). Back to the desktop: `desktop`.
 With the login screen on, text mode asks for a name and a password, and
 `desktop` ends that session and opens the login screen ([[rozlogin]]).

@@ -99,13 +99,14 @@ int main(void)
 @end
 
 @entry ui_do_button
-@also ui_do_tool ui_hover ui_clicked ui_hwheel
+@also ui_do_tool ui_hover ui_clicked ui_hwheel ui_do_round_icon
 @header rozui.h
 @syntax int ui_do_button(ui_ctx *u, int x, int y, int w, int h, const char *label);
 @syntax int ui_do_tool(ui_ctx *u, int x, int y, int w, int h, const char *image, char kind, const char *label);
 @syntax int ui_hover(ui_ctx *u, int x, int y, int w, int h);
 @syntax int ui_clicked(ui_ctx *u, int x, int y, int w, int h);
 @syntax int ui_hwheel(void);
+@syntax int ui_do_round_icon(ui_ctx *u, int x, int y, int d, int glyph, int fill);
 @summary A push button (returns 1 when clicked), a toolbar button, mouse tests.
 @desc
 ui_do_tool shows an icon (picture /usr/share/icons/<image>.png, or the
@@ -113,6 +114,9 @@ drawn sign kind - see ui_icon) and optional label. ui_hover: the mouse is
 over the rectangle; ui_clicked: it was left-clicked there in this frame -
 use them for your own clickable areas. ui_hwheel (phase 40q): the side
 wheel in this frame, -1 left, +1 right (up and down is u->wheel).
+ui_do_round_icon (phase 42z): a round button of diameter d with a drawn sign
+(glyph from rozglyph.h, e.g. UG_POWER); fill = 0 shows the circle only under
+the mouse. Tab, Enter and Space work as on a button.
 @returns
 1 when clicked (hover: 1 while over), else 0.
 @see ui_run ui_icon
@@ -457,17 +461,20 @@ int main(void)
 @end
 
 @entry ui_passwordbox
-@also ui_do_password password secret
+@also ui_do_password ui_do_password_pill password secret
 @header rozui.h
 @syntax int ui_passwordbox(const char *title, const char *prompt, char *buf, int size, int confirm);
 @syntax int ui_do_password(ui_ctx *u, int x, int y, int w, char *buf, int size);
+@syntax int ui_do_password_pill(ui_ctx *u, int x, int y, int w, int h, int rpad, char *buf, int size);
 @summary Ask for a secret (shown as *); confirm = 1 asks twice.
 @desc
 ui_passwordbox is a dialog like ui_inputbox, but the letters show as * and
 Ctrl+C does not copy them. With confirm = 1 there are two boxes that must
 match ("The two are not the same." otherwise). buf starts empty and is
 cleared on Cancel. ui_do_password is the same box as a widget for your own
-window (returns like ui_do_textbox). Clear the buffer with memset when done.
+window (returns like ui_do_textbox). ui_do_password_pill (phase 42z) is the
+same with round ends, height h, and rpad pixels kept free on the right for a
+button (the login and lock screens). Clear the buffer with memset when done.
 @returns
 passwordbox: 1 = OK (secret in buf), 0 = Cancel.
 @see ui_msgbox rozlock_lock

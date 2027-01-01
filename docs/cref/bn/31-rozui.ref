@@ -64,6 +64,8 @@ ui_do_tool একটা আইকন (ছবি /usr/share/icons/<image>.png, �
 দেখুন) আর ঐচ্ছিক লেখা দেখায়। ui_hover: মাউস আয়তক্ষেত্রের ওপরে; ui_clicked: এই ফ্রেমে
 সেখানে বাঁ-ক্লিক হয়েছে - নিজের ক্লিক করার জায়গার জন্য এগুলো ব্যবহার করুন।
 ui_hwheel (ধাপ 40q): এই ফ্রেমে পাশের চাকা, -1 বাঁয়ে, +1 ডানে (ওপর-নিচ u->wheel)।
+ui_do_round_icon (ধাপ 42z): d ব্যাসের গোল বোতাম, ভেতরে আঁকা চিহ্ন (rozglyph.h-এর glyph, যেমন
+UG_POWER); fill = 0 দিলে গোল পটভূমি শুধু মাউস ওপরে থাকলে। Tab, Enter আর Space বোতামের মতোই চলে।
 @returns
 ক্লিক হলে 1 (hover: ওপরে থাকা পর্যন্ত 1), নইলে 0।
 
@@ -157,7 +159,9 @@ UI_OK, UI_YES, UI_NO বা UI_CANCEL ([X] বা Esc = No/Cancel)।
 ui_passwordbox ui_inputbox-এর মতো একটা dialog, কিন্তু অক্ষরগুলো * হিসেবে দেখায় আর
 Ctrl+C কপি করে না। confirm = 1 দিলে দুটো বাক্স থাকে যাদের মিলতে হবে (নইলে "The two
 are not the same.")। buf খালি দিয়ে শুরু হয় আর Cancel-এ মুছে যায়। ui_do_password হলো
-নিজের জানালার জন্য widget হিসেবে একই বাক্স (ui_do_textbox-এর মতো ফেরত দেয়)। কাজ শেষে
+নিজের জানালার জন্য widget হিসেবে একই বাক্স (ui_do_textbox-এর মতো ফেরত দেয়)।
+ui_do_password_pill (ধাপ 42z) একই, কিন্তু দুই মাথা গোল, উচ্চতা h, আর ডানে rpad পিক্সেল একটা
+বোতামের জন্য ফাঁকা (লগইন আর লক পর্দা)। কাজ শেষে
 memset দিয়ে বাফার মুছে দিন।
 @returns
 passwordbox: 1 = OK (গোপন কথা buf-এ), 0 = Cancel।

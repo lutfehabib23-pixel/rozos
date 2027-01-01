@@ -182,6 +182,8 @@ int ui_do_radio(ui_ctx *u, int x, int y, const char *label, int *value, int mine
 int ui_do_textbox(ui_ctx *u, int x, int y, int w, char *buf, int size);
 /* ধাপ ১৯ছ: secret-এর ঘর — লেখা দেখায় * , Ctrl+C কাজ করে না; ফেরত ui_do_textbox-এর মতো */
 int ui_do_password(ui_ctx *u, int x, int y, int w, char *buf, int size);
+int ui_do_password_pill(ui_ctx *u, int x, int y, int w, int h, int rpad, char *buf, int size);   /* ধাপ ৪২y: গোল ঘর */
+int ui_do_round_icon(ui_ctx *u, int x, int y, int d, int glyph, int fill);   /* ধাপ ৪২y: গোল আইকন-বোতাম (rozglyph.h) */
 void ui_focus_next(ui_ctx *u);           /* পরের লেখার ঘর/তালিকায় ফোকাস */
 /* ধাপ ৩৪চ: Tab দিয়ে উইজেট থেকে উইজেটে যাওয়া (চালু থাকে); 0 = বন্ধ, অ্যাপ নিজে Tab নেয় */
 void ui_tab_navigation(ui_ctx *u, int on);

@@ -41,7 +41,7 @@
 
 enum {
     WM_HELLO = 1, WM_CREATE, WM_DAMAGE, WM_TITLE, WM_DESTROY,
-    WM_QUIT,                       /* a = 't' টেক্সট মোড, 'r' restart, 'p' poweroff (textmode প্রোগ্রাম) */
+    WM_QUIT,                       /* a = 't' টেক্সট মোড, 'r' restart, 'p' poweroff, 'l' পর্দা লক (textmode প্রোগ্রাম) */
     WM_KEEP_OPEN,                  /* ধাপ ১৪খ: WM_CLOSE-এর পর জোর করে বন্ধ করা বাতিল */
     WM_SETSIZE,                    /* ধাপ ৩২ক: a=w b=h — অ্যাপের চাওয়া মাপ (উত্তর WM_RESIZE) */
     WM_DRAG_START,                 /* ধাপ ৩৩ঞ: text = নাম; তালিকা ROZWM_DND_FILE-এ */

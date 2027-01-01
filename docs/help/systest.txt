@@ -76,5 +76,7 @@
       without an account ([[rozlogin]]).
   42v) moving old files into an account: stopped after every step, the same
       name twice, links, owners ([[rozsetup]]).
+  42z) the screen lock: it stays when the lock page is killed, and only the
+      one who locked can unlock ([[rozlogin]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

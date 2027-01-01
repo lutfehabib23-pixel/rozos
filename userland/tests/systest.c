@@ -7372,6 +7372,51 @@ static void test_phase42s_owner(void)
     close(a[0]); close(b[0]); close(b[1]); close(fd);
 }
 
+/* ধাপ ৪২y: পর্দা লক — বাবা ধরে (SECURE 2), সন্তান ধার নেয় (3); সন্তান মরলে লক থাকে, খোলে শুধু বাবা */
+static void lock_test(int fd, volatile uint32_t *m)
+{
+    char msg[8], ch;
+    int a[2], b[2], n = 0, ok;
+    pid_t l, g;
+    if (pipe(a) < 0 || pipe(b) < 0) { check(0, "screen lock: pipe"); return; }
+    ok = ioctl(fd, FBIO_ROZ_SECURE, 3) < 0 && errno == EINVAL;       /* লক নেই, ধার নেওয়ার কিছু নেই */
+    if ((l = fork()) == 0) {
+        close(a[0]); close(b[1]);
+        STEP(ioctl(fd, FBIO_ROZ_SECURE, 2) == 0);
+        if ((g = fork()) == 0) {
+            volatile uint32_t *h;
+            STEP(ioctl(fd, FBIO_ROZ_SECURE, 3) == 0);
+            h = (volatile uint32_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            STEP(h != MAP_FAILED);
+            h[0] = 0x778899;
+            STEP(ioctl(fd, FBIO_ROZ_SECURE, 0) < 0 && errno == EPERM);      /* লক পর্দা নিজে খুলতে পারে না */
+            kill(getpid(), SIGKILL);
+            _exit(99);
+        }
+        STEP(waitpid(g, &n, 0) == g && WIFSIGNALED(n));
+        STEP(write(a[1], "1", 1) == 1 && read(b[0], &ch, 1) == 1);          /* লক পর্দা মরেছে: বাইরে থেকে দেখা */
+        if ((g = fork()) == 0) _exit(ioctl(fd, FBIO_ROZ_SECURE, 3) == 0 ? 0 : 1);
+        STEP(waitpid(g, &n, 0) == g && n == 0);                             /* আবার আনা যায় */
+        STEP(ioctl(fd, FBIO_ROZ_SECURE, 0) == 0);
+        STEP(write(a[1], "2", 1) == 1 && read(b[0], &ch, 1) == 1);
+        STEP(ioctl(fd, FBIO_ROZ_SECURE, 2) == 0);
+        _exit(0);                                                           /* মালিক নিজে শেষ: পর্দা আটকে থাকে না */
+    }
+    close(a[1]); close(b[0]);
+    ok = read(a[0], &ch, 1) == 1 && ok;
+    m[0] = 0x445566;
+    ok = ok && ioctl(fd, FBIO_ROZ_SECURE, 1) < 0 && errno == EBUSY && ioctl(fd, FBIO_ROZ_SECURE, 2) < 0 && ioctl(fd, FBIO_ROZ_SECURE, 3) < 0 &&
+         ioctl(fd, FBIO_ROZ_SECURE, 0) < 0 && pread(fd, msg, 4, 0) == 4 && *(uint32_t *)(void *)msg == 0x445566;
+    if (write(b[1], "g", 1) != 1) ok = 0;
+    check(ok, "screen lock: when the lock page is killed the screen stays locked");
+    ok = read(a[0], &ch, 1) == 1 && ch == '2' && ioctl(fd, FBIO_ROZ_SECURE, 1) == 0 && ioctl(fd, FBIO_ROZ_SECURE, 0) == 0;
+    if (write(b[1], "g", 1) != 1) ok = 0;
+    if (waitpid(l, &n, 0) != l || !WIFEXITED(n) || WEXITSTATUS(n)) { ok = 0; printf("  (the lock child stopped at step %d)\n", WEXITSTATUS(n)); }
+    ok = ok && ioctl(fd, FBIO_ROZ_SECURE, 1) == 0 && ioctl(fd, FBIO_ROZ_SECURE, 0) == 0;
+    check(ok, "screen lock: only the one who locked it can unlock it, and nothing stays stuck afterwards");
+    close(a[0]); close(b[1]);
+}
+
 static void test_phase42s_screen(void)           /* কার্নেল: জানালার পর্দা বাকিদের থেকে আলাদা */
 {
     struct rozos_fb_info fi;
@@ -7421,6 +7466,7 @@ static void test_phase42s_screen(void)           /* কার্নেল: জ�
     m[1] = 0xABCDEF;
     ok = pread(fd, msg, 8, 0) == 8 && ((uint32_t *)(void *)msg)[1] == 0xABCDEF && ioctl(fd, FBIO_ROZ_SECURE, 1) == 0 && ioctl(fd, FBIO_ROZ_SECURE, 0) == 0;
     check(ok, "permission window: when it is killed the screen comes back by itself, and it can open again");
+    lock_test(fd, m);                            /* ধাপ ৪২y */
     m[0] = old[0]; m[1] = old[1];
     munmap((void *)(uintptr_t)m, 4096);
     if (mode == KD_TEXT) ioctl(fd, KDSETMODE, KD_TEXT);
