@@ -1,0 +1,29 @@
+# xorriso - make, read and change ISO images (CD/DVD images) (phase 42y)
+  `xorriso -as mkisofs -R -J -V NAME -o my.iso folder`   an ISO of a folder
+  `xorriso -indev my.iso -ls /`                          what is inside
+  `xorriso -osirrox on -indev my.iso -extract / out`     copy it all out
+  `xorriso -indev a.iso -outdev b.iso -map file /file -commit`   add a file
+  `xorriso -indev my.iso -report_el_torito plain`        its boot entries
+GNU xorriso 1.5.6.pl02 (with libisofs, libburn, libisoburn) is part of rozOS:
+Rock Ridge (long names, owners) and Joliet, El Torito boot (BIOS and UEFI)
+and hybrid images that also boot from a pen drive. It only works on image
+files here: writing to CD/DVD discs is not there yet. `xorriso -help`, and
+`xorriso -as mkisofs -help` for the mkisofs options.
+== A bootable ISO of your own OS ==
+The Limine files are in /usr/share/limine. With your kernel at
+myos/boot/kernel.elf and myos/boot/limine/limine.conf:
+  `cd /usr/share/limine`
+  `cp limine-bios.sys limine-bios-cd.bin limine-uefi-cd.bin ~/myos/boot/limine/`
+  `mkdir -p ~/myos/EFI/BOOT; cp BOOTX64.EFI BOOTIA32.EFI ~/myos/EFI/BOOT/; cd`
+  `xorriso -as mkisofs -R -J -b boot/limine/limine-bios-cd.bin -no-emul-boot`
+  `  -boot-load-size 4 -boot-info-table --efi-boot boot/limine/limine-uefi-cd.bin`
+  `  -efi-boot-part --efi-boot-image --protective-msdos-label myos -o myos.iso`
+  `limine bios-install myos.iso`
+(one command; the lines are cut here). A NASM boot sector ([[nasm]]) in
+the folder cd also boots from a CD:
+  `xorriso -as mkisofs -b boot.bin -no-emul-boot -boot-load-size 4 -o b.iso cd`
+== Licence and source ==
+GPL-3.0-or-later (/usr/share/licenses/LICENSE-xorriso.txt). The unchanged
+source: https://ftp.gnu.org/gnu/xorriso/xorriso-1.5.6.pl02.tar.gz (sha256
+786f9f5df9865cc5b0c1fecee3d2c0f5e04cab8c9a859bd1c9c7ccd4964fdae1); rozOS only
+adds a config.h (ports/xorriso in the rozOS source). See [[eject]], [[nasm]].

@@ -25,4 +25,5 @@ ports/libwebp/src/
 ports/kbts/src/
 ports/mbedtls/src/
 ports/nasm/src/
+ports/xorriso/src/
 tools/qemu-test.log

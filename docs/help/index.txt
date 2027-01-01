@@ -51,6 +51,7 @@ Type [[help|how to use this viewer]] if you are new here.
   [[edit]]            the text editor
   [[tcc]]             the C compiler - build programs inside rozOS
   [[nasm]]            the NASM assembler: boot sectors, kernels (42w)
+  [[xorriso]]         make and read ISO images, bootable CDs (42y)
   [[lua]]             Lua 5.4 scripts; [[zlib]]: gzip, gunzip, libz
   [[make]]            build from a Makefile (pdpmake)
   [[kmon]]            the kernel monitor (debugging)

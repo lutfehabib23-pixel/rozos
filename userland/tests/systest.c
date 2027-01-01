@@ -7741,6 +7741,47 @@ static void test_phase42w(void)
     unlink("/tmp/.st42w-h.asm"); unlink("/tmp/.st42w-h.o"); unlink("/tmp/.st42w-h"); unlink("/tmp/.st42w-bad.asm"); unlink("/tmp/.st42w-bad.bin");
 }
 
+/* ---------- ধাপ ৪২y: xorriso — rozOS-এর ভেতরেই ISO বানানো আর পড়া (help xorriso) ---------- */
+static void test_phase42y(void)
+{
+    unsigned char b[2048];
+    char line[64] = "";
+    FILE *f;
+    int ok, fd;
+    if (access("/bin/xorriso", X_OK) < 0) {
+        check(0, "xorriso: /bin/xorriso is installed (./toolchain/get-xorriso.sh)");
+        return;
+    }
+    system("rm -rf /tmp/.st42y");
+    ok = mkdir("/tmp/.st42y", 0755) == 0 && mkdir("/tmp/.st42y/in", 0755) == 0 && mkdir("/tmp/.st42y/in/sub", 0755) == 0 &&
+         w42_write("/tmp/.st42y/in/a.txt", "rozOS iso\n") && w42_write("/tmp/.st42y/in/sub/Long name.txt", "deep file\n") &&
+         system("xorriso -as mkisofs -R -J -V ST42Y -o /tmp/.st42y/t.iso /tmp/.st42y/in >/dev/null 2>&1") == 0;
+    fd = ok ? open("/tmp/.st42y/t.iso", O_RDONLY) : -1;
+    ok = fd >= 0 && lseek(fd, 16 * 2048, SEEK_SET) == 16 * 2048 && read(fd, b, sizeof(b)) == (ssize_t)sizeof(b) &&
+         b[0] == 1 && !memcmp(b + 1, "CD001", 5) && !memcmp(b + 40, "ST42Y ", 6);
+    if (fd >= 0) close(fd);
+    check(ok, "xorriso: -as mkisofs makes an ISO 9660 image with its volume name");
+    ok = system("xorriso -osirrox on -indev /tmp/.st42y/t.iso -extract / /tmp/.st42y/out >/dev/null 2>&1") == 0 &&
+         (f = fopen("/tmp/.st42y/out/sub/Long name.txt", "r")) != NULL;
+    if (ok) { if (!fgets(line, sizeof(line), f)) line[0] = 0; fclose(f); }
+    ok = ok && !strcmp(line, "deep file\n") && w42_out("cat /tmp/.st42y/out/a.txt", "rozOS iso");
+    check(ok, "xorriso: reads the image back (Rock Ridge names, folders, file contents)");
+    ok = mkdir("/tmp/.st42y/cd", 0755) == 0 &&
+         w42_write("/tmp/.st42y/b.asm", "bits 16\norg 0x7c00\njmp $\ntimes 510-($-$$) db 0\ndw 0xaa55\n") &&
+         (access("/bin/nasm", X_OK) < 0 ? w42_write("/tmp/.st42y/cd/boot.bin", "boot") :
+          system("nasm -f bin /tmp/.st42y/b.asm -o /tmp/.st42y/cd/boot.bin") == 0) &&
+         system("xorriso -as mkisofs -R -b boot.bin -no-emul-boot -boot-load-size 4 -o /tmp/.st42y/boot.iso /tmp/.st42y/cd >/dev/null 2>&1") == 0;
+    fd = ok ? open("/tmp/.st42y/boot.iso", O_RDONLY) : -1;
+    ok = fd >= 0 && lseek(fd, 17 * 2048, SEEK_SET) == 17 * 2048 && read(fd, b, sizeof(b)) == (ssize_t)sizeof(b) &&
+         b[0] == 0 && !memcmp(b + 1, "CD001", 5) && !memcmp(b + 7, "EL TORITO SPECIFICATION", 23);
+    if (fd >= 0) close(fd);
+    ok = ok && w42_out("xorriso -indev /tmp/.st42y/boot.iso -report_el_torito plain 2>/dev/null", "/boot.bin");
+    check(ok, "xorriso: a bootable CD image (El Torito, no emulation) with a boot sector");
+    ok = system("xorriso -as mkisofs -o /tmp/.st42y/m.iso /tmp/.st42y/missing >/dev/null 2>&1") != 0;  /* Linux-এর মতোই: exit 5 */
+    check(ok, "xorriso: a missing folder is an error");
+    system("rm -rf /tmp/.st42y");
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -8163,6 +8204,7 @@ static void test_phase38s(void)
     test_phase42u();                             /* ধাপ ৪২প: লগইন পর্দা */
     test_phase42v();                             /* ধাপ ৪২ফ: পুরোনো ফাইল অ্যাকাউন্টে আনা */
     test_phase42w();                             /* ধাপ ৪২w: NASM */
+    test_phase42y();                             /* ধাপ ৪২y: xorriso */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

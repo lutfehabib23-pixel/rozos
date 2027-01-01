@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.23-phase42x** (December 2026), under active development.
+> **Current version: 0.42.24-phase42y** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: user accounts are new and there is no login screen yet (the desktop runs as root), and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
@@ -50,7 +50,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS, HTML and Bengali mail, attachments |
 | **Multimedia** | **FFmpeg** and **rozplay** video player, **rozmusic**, **rozTube**, **SDL 3** with the SDL2 API, OpenGL 1.x (TinyGL) and OpenGL 3.3 with GLSL (Mesa softpipe), gamepads |
 | **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthreads, wchar/UTF-8, locale, iconv, regex, time zones, full libm, `posix_spawn`, `epoll`, `memfd`, file `MAP_SHARED`, 1024 descriptors per process, shared libraries with `/lib/ld-rozos.so` and `dlopen` |
-| **Toolchain in the OS** | TinyCC, `make`, the **NASM 3.02** assembler (`nasm`, `ndisasm`), **GCC 15.3 / G++ and binutils 2.46** (packages), Lua 5.4, zlib; **rozdbg** debugger and debugging in Code (breakpoints, step, locals, call stack) |
+| **Toolchain in the OS** | TinyCC, `make`, the **NASM 3.02** assembler (`nasm`, `ndisasm`), **GNU xorriso 1.5.6** (bootable ISO images with Limine, BIOS and UEFI), **GCC 15.3 / G++ and binutils 2.46** (packages), Lua 5.4, zlib; **rozdbg** debugger and debugging in Code (breakpoints, step, locals, call stack) |
 | **SDK for Windows and Linux** | `x86_64-rozos-gcc` that runs on Windows 10/11 or Linux, with a sysroot of the rozOS libraries; `rozos-build game.c` makes a Windows `.exe` and a rozOS program from the same source; VS Code projects (`help sdk`) |
 | **Packages** | `rozpkg` (`install`, `remove`, `upgrade` ...) over HTTPS from a GitHub release, with **signed** lists: browser, GCC, SQLite, rozword, rozpdf, rozsheets, rozpaint, rozmail, ffmpeg, rozplay, rozmusic, roztube, netsurf, sdl3, mesa, whisper, llama, rozocr, gemini, rozclaude and more |
 | **Local AI** | **llama** package: language models on your own PC (Gemma 3/4), the **rozAI** window, *librozai* for C programs, **search by meaning** in Files, **OCR** (rozocr), **Face Swap**, speech to text and the **Rozy** voice assistant (whisper) |
@@ -58,7 +58,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **Desktop apps** | **Code** (C/C++ editor with compile, run and debug), **Files** (like Windows 11: tabs, Home, Gallery, This PC, Details pane), **Notepad**, **Paint**, **Images**, **Settings**, **Hardware Information**, **Print**, calculator, calendar; Office packages: rozword (`.docx`), rozpdf, rozsheets (`.xlsx`) |
 | **Graphics & UI** | *librozgfx* (FreeType text, Bengali shaping, PNG/JPEG/GIF/WebP incl. animated, pointer shapes), *librozui* widgets, *rozglyph* (Windows 11-style drawing), *librozgame* with multi-core `game_parallel_for` and six games |
 | **Bengali (বাংলা)** | Avro phonetic typing everywhere (Ctrl+Space), joined letters in windows, the terminal and `edit`; help pages and the C reference in Bangla |
-| **Docs** | **159** built-in help pages and a Turbo C-style **C reference** of **508** pages (every example compiled by `make cref-check`), both in English and Bangla (`make help-check` keeps them in step); one file for AI helpers in `/usr/share/doc/rozos` |
+| **Docs** | **160** built-in help pages and a Turbo C-style **C reference** of **508** pages (every example compiled by `make cref-check`), both in English and Bangla (`make help-check` keeps them in step); one file for AI helpers in `/usr/share/doc/rozos` |
 | **Shell & logs** | `rozsh` (pipes, redirection, jobs), about 60 own programs and 70 tools from sbase; `dmesg`, `/var/log/kernel.log`, `rozlog` |
 
 Each area's full list of features, with the phase that added it, is in [CHANGELOG.md](CHANGELOG.md).
@@ -92,6 +92,7 @@ cd rozOS
 ./toolchain/get-kbts.sh        # kb_text_shape (Bengali joined letters)
 ./toolchain/get-libwebp.sh     # libwebp  (.webp pictures, also animated)
 ./toolchain/get-nasm.sh        # NASM 3.02 (nasm, ndisasm; needs perl, autoconf, automake)
+./toolchain/get-xorriso.sh     # GNU xorriso 1.5.6 (ISO images inside rozOS)
 ./toolchain/get-fonts.sh       # desktop fonts (OFL)
 make check-tools               # every line should say "ok"
 ```
@@ -204,7 +205,7 @@ What rozOS still needs most, in order of importance:
 1. **Users and login.** Done since 0.42.12-0.42.21: user and group ids, file owners and permission checks, accounts and passwords (`user`, `login`, `runas`, rozauthd), each user's own folder and look, root services kept by init that a Standard user may ask for a fixed list of jobs, the permission window (`rozconsent`, Run as administrator) on a screen of its own, the login screen with sign out (`user login on`, off by default), and a first-start setup (`rozsetup`) that makes the account and moves the old files into it. Still to come: a lock screen, and the last packages that still assume `/home`.
 2. **SMAP in strict mode.** SMAP is on, but by default it only warns (`dmesg`) when the kernel touches user memory by mistake; the boot word `smapstrict` stops the kernel instead. Strict should become the default once real PCs show no warnings.
 3. **Writing on one disk in parallel.** Every mounted file system has its own lock (a slow pen drive no longer stops work on `/`), and since 0.42.8 programs on several cores read files on one ext2 disk at the same time. Writing, making and deleting files on one disk still take turns. Next: a lock per file for writing in ext2.
-4. **Writing CD/DVDs.** Discs can be read (`/mnt/cd`, `eject`); burning images and data discs (±R/RW) is still to come.
+4. **Writing CD/DVDs.** Discs can be read (`/mnt/cd`, `eject`) and ISO images made inside rozOS (`xorriso`, since 0.42.24); burning them and data discs (±R/RW) to a disc is still to come.
 5. **Journal on older disks.** New disks get the ext3 journal by default, but disks made before 0.42 stay plain ext2 until you run `journal add`; the installer's Upgrade could offer it.
 
 Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chips, a weighted scheduler.
@@ -273,7 +274,7 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 ## Third-party components
 | Component | Use | License |
 |---|---|---|
-| [Limine](https://github.com/Limine-Bootloader/Limine) | bootloader | BSD-2-Clause |
+| [Limine](https://github.com/Limine-Bootloader/Limine) | bootloader; its CD files in `/usr/share/limine` for your own bootable ISO | BSD-2-Clause |
 | [lwIP](https://savannah.nongnu.org/projects/lwip/) | TCP/IP stack (`kernel/net/lwip`) | BSD-3-Clause |
 | Realtek WiFi code from FreeBSD `rtwn` and OpenBSD `urtwn` | USB WiFi (`userland/net/rtw88e*.h`, `rtw88f.h`) | ISC |
 | Realtek WiFi firmware | `/lib/firmware/rtlwifi` | Realtek (free to redistribute in binary form) |
@@ -283,6 +284,7 @@ rozOS is released under the [MIT License](LICENSE). Third-party components keep 
 | [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6 | TLS 1.3/1.2 (fetched) | Apache-2.0 |
 | [Lua](https://www.lua.org) | scripting, `luagame` (fetched) | MIT |
 | [NASM](https://www.nasm.us) 3.02 | the `nasm` assembler and `ndisasm` (fetched) | BSD-2-Clause |
+| [GNU xorriso](https://www.gnu.org/software/xorriso/) 1.5.6 (libisofs, libburn, libisoburn) | `xorriso`: ISO images inside rozOS (fetched; source: ftp.gnu.org/gnu/xorriso) | GPL-3.0-or-later |
 | [zlib](https://zlib.net) | gzip, PNG, .docx, packages (fetched) | zlib |
 | [sbase](https://core.suckless.org/sbase/) | Unix tools (fetched) | MIT |
 | [GCC](https://gcc.gnu.org) / [binutils](https://www.gnu.org/software/binutils/) | C/C++ compilers inside rozOS (packages) | GPL-3.0 (runtime exceptions) |

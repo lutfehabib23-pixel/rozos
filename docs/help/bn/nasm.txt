@@ -19,5 +19,5 @@ rdi, rsi, rdx, r10, r8, r9 = তথ্য, উত্তর rax-এ (write 1, exi
 C ফাংশন System V AMD64 নিয়ম মানে: তথ্য rdi, rsi, rdx, rcx, r8, r9-এ;
 rbx, rbp, r12-r15 বদলানো যাবে না; call-এর সময় stack 16 বাইটে সাজানো।
 GCC-র `as` (AT&T syntax) আর tcc-র নিজের assembler-ও চলে। [[tcc]], [[kernel-build]],
-[[self-hosting]] দেখুন।
-#en-sha db1dd49d4204114ad5d656fa4e22023032c2089c3c775fe21a61c4048f6f01f7
+[[self-hosting]] দেখুন; বুটযোগ্য CD: [[xorriso]]।
+#en-sha ac789cbb91680e27dedaab69a2e84028f8431200ba8984806eabd96e703be429

@@ -19,4 +19,4 @@ rdi, rsi, rdx, r10, r8, r9 = arguments, the answer in rax (write 1, exit_group 2
 C functions follow the System V AMD64 convention: arguments in rdi, rsi, rdx,
 rcx, r8, r9; keep rbx, rbp, r12-r15; the stack 16-byte aligned at a call.
 GCC's `as` (AT&T syntax) and tcc's built-in assembler work too. See [[tcc]],
-[[kernel-build]], [[self-hosting]].
+[[kernel-build]], [[self-hosting]]; a bootable CD: [[xorriso]].

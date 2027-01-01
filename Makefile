@@ -355,6 +355,46 @@ ifeq ($(HAVE_NASM),1)
   USER_BINS += $(USER_BUILD)/bin/nasm $(USER_BUILD)/bin/ndisasm
   USER_STRIPPED += $(USER_BUILD)/stripped/nasm $(USER_BUILD)/stripped/ndisasm
 endif
+# ---------- GNU xorriso 1.5.6 (ধাপ ৪২y): /bin/xorriso — rozOS-এর ভেতরেই ISO বানানো, পড়া, বদলানো ----------
+# সোর্স: ./toolchain/get-xorriso.sh → ports/xorriso/src (ftp.gnu.org-এর tarball, sha256 মেলানো)। না থাকলে বাদ (সতর্কবার্তা সহ)।
+# GPL-3.0-or-later: আলাদা প্রোগ্রাম, লাইসেন্স /usr/share/licenses/LICENSE-xorriso.txt, সোর্সের ঠিকানা help xorriso-তে।
+# config: ports/xorriso/config.h → src/config.h (সোর্স "../config.h" চায়)। __linux__ বাদ: libburn-এর sg-dummy, তাই CD/DVD-তে
+# লেখা নেই, শুধু ছবি। rozlibc-তে wait3 নেই: xorriso শুধু পুরোনো মৃত সন্তান সরাতে ডাকে, তাই waitpid(-1, ...)।
+# ফাইলের তালিকা xorriso-র Makefile.am-এর xorriso_xorriso_SOURCES থেকে।
+XORRISO_SRC  := ports/xorriso/src
+XORRISO_BUILD := $(BUILD)/xorriso
+HAVE_XORRISO := $(if $(wildcard $(XORRISO_SRC)/xorriso/xorriso_main.c),1,)
+XORRISO_NAMES := xorriso/xorriso_main xorriso/sfile xorriso/aux_objects xorriso/findjob xorriso/check_media  \
+                 xorriso/misc_funct xorriso/text_io xorriso/match xorriso/emulators xorriso/disk_ops  \
+                 xorriso/cmp_update xorriso/parse_exec xorriso/opts_a_c xorriso/opts_d_h xorriso/opts_i_o  \
+                 xorriso/opts_p_z xorriso/base_obj xorriso/lib_mgt xorriso/sort_cmp xorriso/drive_mgt  \
+                 xorriso/iso_img xorriso/iso_tree xorriso/iso_manip xorriso/write_run xorriso/read_run  \
+                 xorriso/filters libisoburn/isoburn libisoburn/isofs_wrap libisoburn/burn_wrap  \
+                 libisoburn/data_source libisofs/builder libisofs/node libisofs/tree libisofs/image  \
+                 libisofs/iso1999 libisofs/fsource libisofs/fs_local libisofs/fs_image libisofs/messages  \
+                 libisofs/libiso_msgs libisofs/stream libisofs/util libisofs/util_rbtree libisofs/util_htable  \
+                 libisofs/filesrc libisofs/ecma119 libisofs/ecma119_tree libisofs/buffer libisofs/rockridge  \
+                 libisofs/rockridge_read libisofs/joliet libisofs/hfsplus libisofs/hfsplus_decompose  \
+                 libisofs/hfsplus_classes libisofs/hfsplus_case libisofs/eltorito libisofs/data_source  \
+                 libisofs/find libisofs/filter libisofs/filters/external libisofs/filters/zisofs  \
+                 libisofs/filters/gzip libisofs/system_area libisofs/make_isohybrid_mbr libisofs/aaip_0_2  \
+                 libisofs/md5 libjte/libjte libjte/jte libjte/checksum libjte/endian libjte/md5 libjte/rsync  \
+                 libjte/sha1 libjte/sha256 libjte/sha512 libburn/async libburn/cdtext libburn/cleanup  \
+                 libburn/debug libburn/drive libburn/ecma130ab libburn/file libburn/init  \
+                 libburn/libdax_audioxtr libburn/libdax_msgs libburn/mmc libburn/null libburn/options  \
+                 libburn/read libburn/sbc libburn/sector libburn/sg libburn/source libburn/spc  \
+                 libburn/structure libburn/toc libburn/util libburn/write
+XORRISO_OBJS := $(addprefix $(XORRISO_BUILD)/,$(addsuffix .o,$(XORRISO_NAMES)))
+# rozOS-এর ভেতরে নিজের বুটযোগ্য ISO-র জন্য Limine-এর CD ফাইল → /usr/share/limine (xorriso -as mkisofs -b ...; limine bios-install)
+LIMINE_SHARE := $(addprefix $(LIMINE_DIR)/,limine-bios-cd.bin limine-uefi-cd.bin limine-bios.sys BOOTX64.EFI BOOTIA32.EFI LICENSE)
+XORRISO_CFLAGS := $(USER_CFLAGS) -std=gnu11 -DHAVE_CONFIG_H -I$(XORRISO_SRC) -I$(XORRISO_SRC)/libburn -I$(XORRISO_SRC)/libisofs \
+                -I$(XORRISO_SRC)/libisoburn -I$(XORRISO_SRC)/xorriso -U__linux__ -U__linux -Ulinux -U__gnu_linux__ \
+                '-Dwait3(s,o,r)=waitpid(-1,s,o)' -w
+ifeq ($(HAVE_XORRISO),1)
+  USER_PROGS += xorriso
+  USER_BINS += $(USER_BUILD)/bin/xorriso
+  USER_STRIPPED += $(USER_BUILD)/stripped/xorriso
+endif
 # ---------- sbase (ধাপ ১৯ছ): suckless-এর Unix টুল — grep, sed, sort, head, tail, find ... ----------
 # সোর্স: ./toolchain/get-sbase.sh → ports/sbase/src। না থাকলে এগুলো বাদ (সতর্কবার্তা সহ)।
 # rozOS-এর নিজের যেগুলো আছে আর যেগুলোর rozOS-এ মানে নেই (chroot ...) — SBASE_SKIP।
@@ -898,6 +938,20 @@ $(USER_BUILD)/bin/lua: $(LUA_BUILD)/lua.o $(LUA_A) $(LIBC_A) $(LIBC_CRT0)
 	@echo "  LD      $@"
 	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(LUA_BUILD)/lua.o $(LUA_A) $(LIBC_A) -lgcc -o $@
 
+# ---------- xorriso (ধাপ ৪২y) ----------
+$(XORRISO_SRC)/config.h: ports/xorriso/config.h $(XORRISO_SRC)/.rozos-sha256
+	@cp $< $@
+
+$(XORRISO_BUILD)/%.o: $(XORRISO_SRC)/%.c $(XORRISO_SRC)/config.h config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (xorriso)"
+	@$(CC) $(XORRISO_CFLAGS) -c $< -o $@
+
+$(USER_BUILD)/bin/xorriso: $(XORRISO_OBJS) $(LIBC_A) $(LIBC_CRT0)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@"
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(XORRISO_OBJS) $(LIBC_A) -lgcc -o $@
+
 # ---------- NASM (ধাপ ৪২w) ----------
 $(NASM_BUILD)/%.o: $(NASM_SRC)/%.c ports/nasm/config/config.h $(NASM_SRC)/.rozos-commit config.mk
 	@mkdir -p $(dir $@)
@@ -1039,9 +1093,10 @@ tcc-check:
 	@test -n "$(HAVE_LUA)" || echo "  NOTE    Lua সোর্স নেই — /bin/lua বাদ। আনতে: ./toolchain/get-lua.sh"
 	@test -n "$(HAVE_ZLIB)" || echo "  NOTE    zlib সোর্স নেই — libz ও gzip বাদ। আনতে: ./toolchain/get-zlib.sh"
 	@test -n "$(HAVE_NASM)" || echo "  NOTE    NASM সোর্স নেই — /bin/nasm, ndisasm বাদ। আনতে: ./toolchain/get-nasm.sh"
+	@test -n "$(HAVE_XORRISO)" || echo "  NOTE    xorriso সোর্স নেই — /bin/xorriso বাদ। আনতে: ./toolchain/get-xorriso.sh"
 
 # মধ্যবর্তী .o ফাইল make যেন মুছে না ফেলে (নইলে প্রতিবার আবার বিল্ড)
-.SECONDARY: $(FT_OBJS) $(WEBP_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(NASM_OBJS) $(NASM_BUILD)/nasm.o $(NASM_BUILD)/ndisasm.o $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
+.SECONDARY: $(FT_OBJS) $(WEBP_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(NASM_OBJS) $(NASM_BUILD)/nasm.o $(NASM_BUILD)/ndisasm.o $(XORRISO_OBJS) $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
 
 # sysroot + /bin-এর প্রোগ্রাম + rozlibc (/usr/include, /usr/lib — ধাপ ৮-এর TCC-র জন্য)
 $(BUILD)/modules/%.ko: modules/%.c kernel/include/rozos/module.h kernel/include/rozos/driver.h kernel/include/rozos/pci.h
@@ -1073,6 +1128,8 @@ define stage_root
 	$(if $(HAVE_FREETYPE),@cp $(FT_SRC)/docs/FTL.TXT $(1)/usr/share/fonts/LICENSE-FreeType.txt)
 	$(if $(HAVE_WEBP),@mkdir -p $(1)/usr/share/licenses && cp $(WEBP_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-libwebp.txt && cp $(WEBP_SRC)/PATENTS $(1)/usr/share/licenses/PATENTS-libwebp.txt)
 	$(if $(HAVE_NASM),@mkdir -p $(1)/usr/share/licenses $(1)/usr/share/doc/nasm && cp $(NASM_SRC)/LICENSE $(1)/usr/share/licenses/LICENSE-nasm.txt && cp $(NASM_EXAMPLES) $(1)/usr/share/doc/nasm/)
+	$(if $(HAVE_XORRISO),@mkdir -p $(1)/usr/share/licenses && cp $(XORRISO_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-xorriso.txt)
+	@mkdir -p $(1)/usr/share/limine && cp $(LIMINE_SHARE) $(1)/usr/share/limine/
 	@mkdir -p $(1)/usr/src/games $(1)/usr/share/games && cp $(GAME_SRC_FILES) $(1)/usr/src/games/
 	@mkdir -p $(1)/usr/share/cref && $(if $(CREF_FILES),cp $(CREF_FILES) $(1)/usr/share/cref/,true)
 	@mkdir -p $(1)/usr/share/cref/bn && $(if $(CREF_BN_FILES),cp $(CREF_BN_FILES) $(1)/usr/share/cref/bn/,true)
@@ -1153,7 +1210,7 @@ $(AI_SYS_DOC): docs/ai-system-intro.txt $(AI_SYS_HDR) $(AI_SYS_REF)
 	   for h in $(AI_SYS_HDR); do echo; echo "==== $$(basename $$h) ===="; cat $$h; done; \
 	   echo; echo "== The reference =="; cat $(AI_SYS_REF); } > $@
 
-$(INITRD): $(AI_DOC) $(NASM_EXAMPLES) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
+$(INITRD): $(AI_DOC) $(NASM_EXAMPLES) $(LIMINE_SHARE) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
 	@echo "  TAR     $@"
 	$(call stage_root,$(ROOT_STAGE))
@@ -1271,7 +1328,7 @@ disk-check: $(DISK)
 # যে ফোল্ডার আগেই আছে তার mkdir বাদ (debugfs তখন একটা inode নামহীন রেখে যেত); শেষে e2fsck -fy — আগের বারের রয়ে যাওয়াগুলো ফেরত।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(NASM_EXAMPLES) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/usr/share/autostart/fwask.app sysroot/usr/share/autostart/fwaskd.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin sysroot/lib/firmware/rtlwifi/rtl8188fufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(NASM_EXAMPLES) $(LIMINE_SHARE) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/usr/share/autostart/fwask.app sysroot/usr/share/autostart/fwaskd.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin sysroot/lib/firmware/rtlwifi/rtl8188fufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -1338,6 +1395,10 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(NASM_EXAMPLES) $(if $(HAVE_ZLIB),$(ZLIB_ZC
 	   $(if $(HAVE_NASM),echo "mkdir /usr/share/licenses"; echo "rm /usr/share/licenses/LICENSE-nasm.txt"; \
 	     echo "write $(NASM_SRC)/LICENSE /usr/share/licenses/LICENSE-nasm.txt"; echo "mkdir /usr/share/doc"; echo "mkdir /usr/share/doc/nasm"; \
 	     for f in $(NASM_EXAMPLES); do echo "rm /usr/share/doc/nasm/$$(basename $$f)"; echo "write $$f /usr/share/doc/nasm/$$(basename $$f)"; done;) \
+	   $(if $(HAVE_XORRISO),echo "mkdir /usr/share/licenses"; echo "rm /usr/share/licenses/LICENSE-xorriso.txt"; \
+	     echo "write $(XORRISO_SRC)/COPYING /usr/share/licenses/LICENSE-xorriso.txt";) \
+	   echo "mkdir /usr/share/limine"; for f in $(LIMINE_SHARE); do echo "rm /usr/share/limine/$$(basename $$f)"; \
+	     echo "write $$f /usr/share/limine/$$(basename $$f)"; done; \
 	   for f in $(IMAGE_FILES); do echo "rm /usr/share/images/$$(basename $$f)"; echo "write $$f /usr/share/images/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/icons"; \
 	   echo "mkdir /lib"; echo "mkdir /lib/modules"; echo "mkdir /usr/src/modules"; \

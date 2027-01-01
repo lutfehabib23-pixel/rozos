@@ -1,0 +1,29 @@
+# xorriso - ISO ছবি (CD/DVD-র ছবি) বানানো, পড়া আর বদলানো (ধাপ 42y)
+  `xorriso -as mkisofs -R -J -V NAME -o my.iso folder`   একটা ফোল্ডারের ISO
+  `xorriso -indev my.iso -ls /`                          ভেতরে কী আছে
+  `xorriso -osirrox on -indev my.iso -extract / out`     সবকিছু বাইরে কপি
+  `xorriso -indev a.iso -outdev b.iso -map file /file -commit`   একটা ফাইল যোগ
+  `xorriso -indev my.iso -report_el_torito plain`        বুটের এন্ট্রিগুলো
+GNU xorriso 1.5.6.pl02 (libisofs, libburn, libisoburn সহ) rozOS-এরই অংশ:
+Rock Ridge (লম্বা নাম, মালিক) আর Joliet, El Torito বুট (BIOS আর UEFI), আর hybrid ছবি যা
+পেন ড্রাইভ থেকেও বুট হয়। এখানে শুধু ছবির ফাইল নিয়ে কাজ করে: CD/DVD ডিস্কে লেখা এখনো নেই।
+`xorriso -help`, আর mkisofs-এর অপশন `xorriso -as mkisofs -help`।
+== নিজের OS-এর বুটযোগ্য ISO ==
+Limine-এর ফাইল /usr/share/limine-এ। আপনার kernel myos/boot/kernel.elf-এ আর
+myos/boot/limine/limine.conf থাকলে:
+  `cd /usr/share/limine`
+  `cp limine-bios.sys limine-bios-cd.bin limine-uefi-cd.bin ~/myos/boot/limine/`
+  `mkdir -p ~/myos/EFI/BOOT; cp BOOTX64.EFI BOOTIA32.EFI ~/myos/EFI/BOOT/; cd`
+  `xorriso -as mkisofs -R -J -b boot/limine/limine-bios-cd.bin -no-emul-boot`
+  `  -boot-load-size 4 -boot-info-table --efi-boot boot/limine/limine-uefi-cd.bin`
+  `  -efi-boot-part --efi-boot-image --protective-msdos-label myos -o myos.iso`
+  `limine bios-install myos.iso`
+(একটাই কমান্ড; এখানে লাইন ভাঙা)। cd ফোল্ডারে NASM-এর boot sector ([[nasm]]) থাকলে
+সেটাও CD থেকে বুট হয়:
+  `xorriso -as mkisofs -b boot.bin -no-emul-boot -boot-load-size 4 -o b.iso cd`
+== লাইসেন্স আর সোর্স ==
+GPL-3.0-or-later (/usr/share/licenses/LICENSE-xorriso.txt)। অপরিবর্তিত সোর্স:
+https://ftp.gnu.org/gnu/xorriso/xorriso-1.5.6.pl02.tar.gz (sha256
+786f9f5df9865cc5b0c1fecee3d2c0f5e04cab8c9a859bd1c9c7ccd4964fdae1); rozOS শুধু একটা config.h
+যোগ করে (rozOS-এর সোর্সে ports/xorriso)। [[eject]], [[nasm]] দেখুন।
+#en-sha 8e362236d98c0989181db1c06f59de799a6e1bcf69e8faaddea4c24c43c5a450
