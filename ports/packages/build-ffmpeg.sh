@@ -146,7 +146,7 @@ MKPKG_GZ=1 ports/packages/mkpkg.sh rozplay "$RPVER" "$RP" \
     "rozplay $RPVER - video player: MP4, MKV, WebM, AVI, MOV (H.264, HEVC, VP9, AV1 ...) with FFmpeg $VERSION, with sound"
 
 # ---------- প্যাকেজ "rozmusic" (গান বাজানো, ধাপ ৩৩চ) ----------
-RMVER=1.0.6            # ধাপ ৪২al: Add নিজের ফোল্ডারে;          # ধাপ ৪৩খ: ~২ s জমা (কম্পিউটার আটকালেও থামে না); ধাপ ৪৩ক: গান আগে থেকে RAM-এ (ডিস্ক ব্যস্ত থাকলেও থামে না); ধাপ ৩৬চ: seek-index সীমা (RAM বাড়ার বাগ); ধাপ ৩৬ঠ: নতুন librozui; ধাপ ৩৭ত: Bluetooth স্পিকারের বোতাম
+RMVER=1.0.7            # ধাপ ৪২ao: বোতামের বদলে আইকন; 1.0.6 ধাপ ৪২al: Add নিজের ফোল্ডারে;          # ধাপ ৪৩খ: ~২ s জমা (কম্পিউটার আটকালেও থামে না); ধাপ ৪৩ক: গান আগে থেকে RAM-এ (ডিস্ক ব্যস্ত থাকলেও থামে না); ধাপ ৩৬চ: seek-index সীমা (RAM বাড়ার বাগ); ধাপ ৩৬ঠ: নতুন librozui; ধাপ ৩৭ত: Bluetooth স্পিকারের বোতাম
 RM="$TOP/$WORK/rozmusic-root"
 rm -rf "$RM" && mkdir -p "$RM/usr/bin" "$RM/usr/src/rozmusic" "$RM/usr/share/apps" "$RM/usr/share/help" "$RM/usr/share/icons"
 echo "  CC      rozmusic"

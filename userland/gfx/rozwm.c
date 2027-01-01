@@ -2044,7 +2044,7 @@ static int ctx_mouse(int type, int x, int y)
 /* ---------- আঁকা ---------- */
 
 /* ধাপ ২৭ক-২: শিরোনামের আইকন — নিচে সংজ্ঞা */
-static void win_icon(const char *t, const char **img, char *kind);
+static void win_icon(struct client *cl, const char *t, const char **img, char *kind);
 
 /* ধাপ ৩২ঘ: Modern — নরম ছায়া (শুধু ধারের সরু রেখাগুলো, ভেতরটা জানালা ঢাকবে), গোল কোণ, সমতল ফিতা */
 /* ধাপ ৩৩গ: গোল কোণের আয়তক্ষেত্র থেকে দূরত্ব ধরে প্রতিটা পিক্সেলের ছায়া — কোণে দুই দিকের রেখা
@@ -2198,7 +2198,7 @@ static void draw_window_modern(int idx)
     {
         const char *img;
         char kind;
-        win_icon(w->title, &img, &kind);
+        win_icon(w->cl, w->title, &img, &kind);
         if (!w->ctitle) ui_draw_icon(S, w->x + 6, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, 16, img, kind);
     }
     if (!w->ctitle) {                            /* ধাপ ৩৮ঞ: অ্যাপ-আঁকা ফিতায় rozwm-এর লেখা/বোতাম নয় */
@@ -2238,7 +2238,7 @@ static void draw_window(int idx)
     if (!w->ctitle) {                            /* ধাপ ২৭ক-২: প্রোগ্রামের নিজের আইকন (taskbar-এর মতো) */
         const char *img;
         char kind;
-        win_icon(w->title, &img, &kind);
+        win_icon(w->cl, w->title, &img, &kind);
         ui_draw_icon(S, w->x + 4, w->y - TITLE_H + (TITLE_H - 2 - 16) / 2, 16, img, kind);
     }
     if (!w->ctitle) {
@@ -2751,10 +2751,41 @@ static int win_pin(int i)
     return -1;
 }
 
-/* উইন্ডোর আইকন শিরোনাম দেখে (চেনা না গেলে সাধারণ প্রোগ্রাম-চিহ্ন) */
-static void win_icon(const char *t, const char **img, char *kind)
+/* ধাপ ৪২ao: জানালার প্রোগ্রামের নাম (WM_HELLO-র text; পুরোনো প্যাকেজে ফাঁকা — তখন একবার pid থেকে পড়ে রাখা) */
+static const char *win_prog(struct client *cl)
 {
-    int a;
+    const char *b;
+    if (!cl) return "";
+    if (!cl->prog[0] && cl->pid > 0) {
+        char exe[256];
+        if (rozos_proc_exe(cl->pid, exe, sizeof(exe)) >= 0) snprintf(cl->prog, sizeof(cl->prog), "%.31s", exe);
+        if (!cl->prog[0]) snprintf(cl->prog, sizeof(cl->prog), "?");           /* আর খোঁজা নয় */
+    }
+    b = strrchr(cl->prog, '/');
+    return b ? b + 1 : cl->prog;
+}
+
+/* ধাপ ৪২ao: .app-এর run: প্রথম শব্দ (আগে "exec " থাকলে তার পরেরটা), শুধু নাম; exact = শুধু এই শব্দ, আর কিছু নেই */
+static int app_runs(const struct app *a, const char *prog, int exact)
+{
+    const char *r = a->run, *e, *b;
+    size_t n;
+    while (*r == ' ') r++;
+    if (!strncmp(r, "exec ", 5)) r += 5;
+    for (e = r; *e && *e != ' '; e++) { }
+    if (exact && *e) return 0;
+    for (b = e; b > r && b[-1] != '/'; b--) { }
+    n = (size_t)(e - b);
+    return n && n == strlen(prog) && !strncmp(b, prog, n);
+}
+
+/* উইন্ডোর আইকন শিরোনাম দেখে (চেনা না গেলে সাধারণ প্রোগ্রাম-চিহ্ন)
+ * ধাপ ৪২ao: বাঁধা তালিকার পরে আগে প্রোগ্রামের নাম দিয়ে .app-এর run: মেলানো (rozmusic, rozplay, browser-এর শিরোনামে
+ * .app-এর name: থাকে না), তারপর আগের মতো শিরোনামে name: */
+static void win_icon(struct client *cl, const char *t, const char **img, char *kind)
+{
+    int a, pass;
+    const char *prog;
     static const struct { const char *m, *img; char k; } map[] = {
         { "Paint", "paint", 'g' }, { "Calculator", "calculator", 'g' }, { "Images", "images", 'g' },
         { "Help", "help", 'e' }, { "Settings", "settings", 's' }, { "Terminal", "terminal", 't' },
@@ -2766,6 +2797,15 @@ static void win_icon(const char *t, const char **img, char *kind)
     size_t i;
     for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
         if (title_is(t, map[i].m) || strstr(t, map[i].m)) { *img = map[i].img; *kind = map[i].k; return; }
+    prog = win_prog(cl);
+    if (prog[0] && strcmp(prog, "?") && strcmp(prog, "rozterm"))      /* rozterm: টার্মিনালের app-গুলো একই প্রোগ্রাম */
+        for (pass = 1; pass >= 0; pass--)        /* আগে run: হুবহু এই প্রোগ্রাম, তারপর প্রোগ্রাম + কিছু */
+            for (a = 0; a < napps; a++)
+                if (apps[a].icon[0] && apps[a].window && app_runs(&apps[a], prog, pass)) {
+                    *img = apps[a].icon;
+                    *kind = 'g';
+                    return;
+                }
     for (a = 0; a < napps; a++)                  /* ধাপ ২৭ক-২: Start মেনুর .app-এর icon: (rozword, rozpdf, গেম ...) */
         if (apps[a].icon[0] && apps[a].name[0] && strstr(t, apps[a].name)) {
             *img = apps[a].icon;
@@ -3176,7 +3216,7 @@ static void draw_taskbar_modern(void)
         hov = mx >= x && mx < x + w && my >= y && my < y + h;
         active = i == focus && !wins[i].minimized;
         tb_cell(x, y, w, h, active, hov);
-        win_icon(wins[i].title, &img, &kind);
+        win_icon(wins[i].cl, wins[i].title, &img, &kind);
         ui_draw_icon_fit(S, x + (w - TB_FIT) / 2, y + (h - TB_FIT) / 2, TB_FIT, img, kind);   /* ৩৮ন */
         gfx_fill_rect(S, x + w / 2 - (active ? 7 : 3), y + h - 2, active ? 14 : 6, 2, active ? T->accent : T->text_dim);
     }
@@ -3222,7 +3262,7 @@ static void draw_taskbar(void)
         if (!taskbar_button_rect(k++, n, &x, &y, &w, &h)) break;
         hov = mx >= x && mx < x + w && my >= y && my < y + h;
         ui_button(S, x, y, w, h, NULL, (i == focus && !wins[i].minimized) ? UI_DOWN : hov ? UI_HOVER : UI_NORMAL);
-        win_icon(wins[i].title, &img, &kind);
+        win_icon(wins[i].cl, wins[i].title, &img, &kind);
         ui_draw_icon_fit(S, x + (w - TB_FIT) / 2, y + (h - TB_FIT) / 2, TB_FIT, img, kind);   /* ৩৮ন */
         if (wins[i].minimized) gfx_fill_rect(S, x + 10, y + h - 3, w - 20, 2, T->text_dim);
     }

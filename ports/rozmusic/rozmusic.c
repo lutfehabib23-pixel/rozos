@@ -28,6 +28,7 @@
 #include <rozgfx.h>
 #include <rozui.h>
 #include <rozhome.h>                            /* ধাপ ৪২al: নিজের ফোল্ডার */
+#include <rozglyph.h>                           /* ধাপ ৪২ao: বোতামের বদলে আইকন */
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libswresample/swresample.h>
@@ -523,6 +524,48 @@ static const char *media_poll(void)
     return cmd;
 }
 
+/* ধাপ ৪২ao: আইকনের বোতাম (rozplay 1.5.3-এর icon_btn-এর মতো; librozui-তে ui_do_icon এখনো নেই)। tip = মাউস রাখলে ওপরে লেখা;
+ * on = চালু (accent রঙ) */
+#define RM_PAUSE   (-10)
+#define RM_PREV    (-11)
+#define RM_NEXT    (-12)
+#define RM_SHUFFLE (-13)
+static int icon_btn(ui_ctx *u, int x, int y, int sz, int glyph, const char *tip, int on)
+{
+    const struct ui_theme *t = ui_theme_get();
+    int hov = ui_hover(u, x, y, sz, sz), gx = x + (sz - 20) / 2, gy = y + (sz - 20) / 2;
+    uint32_t c = on ? t->accent : t->text;
+    if (on) ug_fill_rrect(u->s, x, y, sz, sz, 8, ug_mix(t->face, t->accent, 25));
+    else if (hov) ug_fill_rrect(u->s, x, y, sz, sz, 8, ug_mix(t->face, t->text, 12));
+    if (glyph == RM_PAUSE) {
+        ug_fill_rrect(u->s, gx + 4, gy + 3, 4, 14, 1, c);
+        ug_fill_rrect(u->s, gx + 12, gy + 3, 4, 14, 1, c);
+    } else if (glyph == RM_PREV) {                             /* |◀ */
+        gfx_fill_rect(u->s, gx + 3, gy + 4, 3, 12, c);
+        gfx_fill_triangle(u->s, gx + 17, gy + 4, gx + 17, gy + 16, gx + 7, gy + 10, c);
+    } else if (glyph == RM_NEXT) {                             /* ▶| */
+        gfx_fill_triangle(u->s, gx + 3, gy + 4, gx + 3, gy + 16, gx + 13, gy + 10, c);
+        gfx_fill_rect(u->s, gx + 14, gy + 4, 3, 12, c);
+    } else if (glyph == RM_SHUFFLE) {                          /* দুটো কাটাকুটি তীর */
+        gfx_line(u->s, gx + 2, gy + 5, gx + 17, gy + 15, c);
+        gfx_line(u->s, gx + 2, gy + 6, gx + 17, gy + 16, c);
+        gfx_line(u->s, gx + 2, gy + 15, gx + 17, gy + 5, c);
+        gfx_line(u->s, gx + 2, gy + 16, gx + 17, gy + 6, c);
+        gfx_fill_triangle(u->s, gx + 19, gy + 5, gx + 14, gy + 3, gx + 15, gy + 8, c);
+        gfx_fill_triangle(u->s, gx + 19, gy + 15, gx + 14, gy + 17, gx + 15, gy + 12, c);
+    } else {
+        ug_glyph(u->s, glyph, gx, gy, 20, c);
+    }
+    if (hov && tip) {
+        int w = gfx_text_width(NULL, tip) + 16, tx = x + sz / 2 - w / 2;
+        if (tx + w > u->w - 4) tx = u->w - 4 - w;
+        if (tx < 4) tx = 4;
+        ug_fill_rrect(u->s, tx, y - 30, w, 24, 6, ug_mix(t->window_bg, t->text, 85));
+        gfx_text(u->s, NULL, tx + 8, y - 26, tip, t->window_bg);
+    }
+    return ui_clicked(u, x, y, sz, sz);
+}
+
 int main(int argc, char **argv)
 {
     ui_ctx U, *u = &U;
@@ -615,7 +658,7 @@ int main(int argc, char **argv)
             gfx_text(s, NULL, tx, ay + 108, line, T->text_dim);
         } else {
             gfx_text(s, NULL, tx, ay + 6, "No music yet", T->text);
-            gfx_text(s, NULL, tx, ay + 34, "Press Add (or O) to choose songs,", T->text_dim);
+            gfx_text(s, NULL, tx, ay + 34, "Press + (or O) to choose songs,", T->text_dim);   /* ৪২ao: আগে "Add" */
             gfx_text(s, NULL, tx, ay + 56, "or double-click a song in Files.", T->text_dim);
         }
         if (!have_dsp) gfx_text(s, NULL, tx, ay + 132, "No sound card - nothing can be heard (help sound)", GFX_RGB(200, 60, 50));
@@ -633,32 +676,33 @@ int main(int argc, char **argv)
             if (dragging && !(u->buttons & GFX_BUTTON_LEFT)) { dragging = 0; seek_to(slider / 10.0); }
         }
 
-        /* বোতাম */
+        /* বোতাম — ধাপ ৪২ao: লেখার বদলে আইকন, কাজ আর কী আগের মতো। আগে ui_do_button: "|<" 44, "Play"/"Pause" 80,
+         * ">|" 44, "Repeat"/"Repeat*" 74, "Shuffle"/"Shuffle*" 74, "Add" 64 (ফাঁক 50, 86, 56, 80, 80, 80) */
         {
             int bx = ax, yy = ay + art + 16;
-            if (ui_do_button(u, bx, yy, 44, 30, "|<") || k == 'p' || k == 'P') {
+            if (icon_btn(u, bx, yy - 2, 34, RM_PREV, "Previous (P)", 0) || k == 'p' || k == 'P') {
                 if (p_pos > 3) seek_to(0); else { int pv = next_index(-1); if (pv >= 0) load_track(pv); }
                 u->key = 0;
             }
-            bx += 50;
-            if (ui_do_button(u, bx, yy, 80, 30, p_playing ? "Pause" : "Play") || k == ' ') {
+            bx += 40;
+            if (icon_btn(u, bx, yy - 2, 34, p_playing ? RM_PAUSE : UG_PLAY, p_playing ? "Pause (Space)" : "Play (Space)", 0) || k == ' ') {
                 if (cur < 0 && ntracks) load_track(list_sel >= 0 ? list_sel : 0);
                 else if (cur >= 0 && !p_playing && p_ended) load_track(cur);
                 else if (cur >= 0) set_pause(!p_paused);
                 u->key = 0;
             }
-            bx += 86;
-            if (ui_do_button(u, bx, yy, 44, 30, ">|") || k == 'n' || k == 'N') {
+            bx += 40;
+            if (icon_btn(u, bx, yy - 2, 34, RM_NEXT, "Next (N)", 0) || k == 'n' || k == 'N') {
                 int nx = next_index(1);
                 if (nx >= 0) load_track(nx);
                 u->key = 0;
             }
-            bx += 56;
-            if (ui_do_button(u, bx, yy, 74, 30, repeat_on ? "Repeat*" : "Repeat") || k == 'r' || k == 'R') { repeat_on = !repeat_on; u->key = 0; }
-            bx += 80;
-            if (ui_do_button(u, bx, yy, 74, 30, shuffle_on ? "Shuffle*" : "Shuffle") || k == 's' || k == 'S') { shuffle_on = !shuffle_on; u->key = 0; }
-            bx += 80;
-            if (ui_do_button(u, bx, yy, 64, 30, "Add") || k == 'o' || k == 'O') {
+            bx += 52;
+            if (icon_btn(u, bx, yy - 2, 34, UG_REFRESH, repeat_on ? "Repeat is on (R)" : "Repeat is off (R)", repeat_on) || k == 'r' || k == 'R') { repeat_on = !repeat_on; u->key = 0; }
+            bx += 40;
+            if (icon_btn(u, bx, yy - 2, 34, RM_SHUFFLE, shuffle_on ? "Shuffle is on (S)" : "Shuffle is off (S)", shuffle_on) || k == 's' || k == 'S') { shuffle_on = !shuffle_on; u->key = 0; }
+            bx += 52;
+            if (icon_btn(u, bx, yy - 2, 34, UG_ADD, "Add songs (O)", 0) || k == 'o' || k == 'O') {
                 char path[1024];
                 snprintf(path, sizeof path, "%s%s", cur >= 0 ? tracks[cur] : roz_home(""), cur >= 0 ? "" : "/");
                 u->key = 0;
