@@ -1,5 +1,5 @@
 # rozOS — প্যাকেজ যা সিস্টেমের সাথে আসে (ধাপ ৪২ac; help rozpkg) — index.txt-এর মতো: name version sha256 size filename description
 # ফাইলগুলো ./toolchain/get-bundled.sh আনে (ports/packages/bundled/); ISO-র boot/bundle আর disk-update-এর /var/cache/rozpkg-এ যায়,
 # প্রথম চালুতে init `rozpkg bundled --offline` দিয়ে বসায়। লাইনগুলো rozos-packages-এর index.txt থেকে হুবহু।
-binutils 2.46 a5a5755f47c3c093faf6c69622a560021f7a83ade2a22a669281b500472630bd 18186240 binutils-2.46.tar GNU binutils (as, ld, ar, objdump ...) for rozOS
-gcc 15.3.0 2690794d4058c4e5cf45b7287af7ff7a65d45b17628536b695cee43a0290de0c 40330306 gcc-15.3.0.tar.gz GCC 15.3 - C and C++ compiler (gcc, g++; needs binutils)
+binutils 2.46-r1 eafaaf7a63cb45d15dced45ba8b5e02a6c1d614d3562bf68b0c52c55b7591452 18503680 binutils-2.46-r1.tar GNU binutils (as, ld, ar, objdump ...) for rozOS
+gcc 15.3.0-r1 b7570f537b58e9a099aa71637a854fb4a8fc5eefac162f27cdb5ba469e6309d3 40423392 gcc-15.3.0-r1.tar.gz GCC 15.3.0 - C and C++ compiler (gcc, g++; needs binutils)

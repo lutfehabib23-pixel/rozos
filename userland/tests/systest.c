@@ -7927,6 +7927,22 @@ static void test_phase42ac(void)
     ok = w42_write("/tmp/.st42ac/h.c", "#include <stdio.h>\nint main(void){printf(\"gcc %d\\n\", 6 * 7);return 0;}\n") &&
          system("gcc -O2 /tmp/.st42ac/h.c -o /tmp/.st42ac/hc") == 0 && w42_out("/tmp/.st42ac/hc", "gcc 42");
     check(ok, "gcc: a C program builds and runs");
+    {   /* ধাপ ৪২ai: binutils 2.46-r1-এর ld chmod করে — আউটপুটে x bit, অন্য user-ও চালাতে পারে (আগে "permission denied") */
+        struct stat xs;
+        pid_t c = -1;
+        int wst = 0;
+        ok = ok && stat("/tmp/.st42ac/hc", &xs) == 0 && (xs.st_mode & 0111) == 0111;
+        if (ok && (c = fork()) == 0) {
+            char *av[] = { "/tmp/.st42ac/hc", NULL };
+            int nul = open("/dev/null", O_WRONLY);
+            if (nul >= 0) { dup2(nul, 1); close(nul); }
+            be_user(60000, 60001, 0, NULL);
+            execv(av[0], av);
+            _exit(126);
+        }
+        ok = ok && c > 0 && waitpid(c, &wst, 0) == c && WIFEXITED(wst) && WEXITSTATUS(wst) == 0;
+        check(ok, "gcc: the program gets the x bit and another user can run it");
+    }
     ok = w42_write("/tmp/.st42ac/h.cpp", "#include <iostream>\n#include <vector>\nint main(){std::vector<int> v{1,2,3};std::cout<<\"g++ \"<<v.size()<<std::endl;}\n") &&
          system("g++ -O2 /tmp/.st42ac/h.cpp -o /tmp/.st42ac/hx") == 0 && w42_out("/tmp/.st42ac/hx", "g++ 3");
     check(ok, "g++: a C++ program (iostream, vector) builds and runs");
