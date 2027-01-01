@@ -54,6 +54,7 @@ typedef int tarin_t;
 #define INDEX_FILE  CACHE_DIR "/index.txt"
 #define INDEX_SIG   INDEX_FILE ".sig"                /* ধাপ ৪২দ: স্বাক্ষর মিললে তবেই থাকে (--signed দেখে) */
 #define DB_DIR      "/var/lib/rozpkg/installed"
+#define BUNDLED_FILE "/usr/share/rozos/bundled.txt"  /* ধাপ ৪২ac: সিস্টেমের সাথে আসা প্যাকেজ (GCC, binutils) — help rozpkg */
 #define SERIAL_FILE "/var/lib/rozpkg/index-serial"   /* ধাপ ৩৯খ: শেষ মেনে নেওয়া স্বাক্ষরিত index-এর #serial */
 #define DEFAULT_REPO "https://github.com/OWNER/rozos-packages/releases/latest/download"
 
@@ -1265,6 +1266,54 @@ static int cmd_upgrade(void)
     return bad;
 }
 
+/* ধাপ ৪২ac: সিস্টেমের সাথে আসা প্যাকেজ (BUNDLED_FILE, index-এর মতো লাইন — ISO-র boot/bundle/bundled.txt-এর কপি)।
+ * ফাইলগুলো rozinstall (ISO থেকে বসানো বা OTA আপডেট) আর disk-update আগেই CACHE_DIR-এ রাখে; তাই এখানে ইন্টারনেট লাগে না।
+ * লাইনটা সিস্টেমের ছবির অংশ (ISO-র initrd), তাই আলাদা স্বাক্ষর লাগে না; ফাইল মেলে তার sha256 দিয়ে।
+ *   --offline   init, প্রতি চালুতে: শুধু cache-এ sha256 মেলা ফাইল; যা বসানো আছে তাতে হাত নেই, কিছু না থাকলে চুপ
+ *   (কিছু না)   হাতে: cache-এ না থাকলে repo থেকে নামায়
+ * ফেরত 0 = সব বসানো, 1 = কোনোটা হয়নি, 3 = --offline-এ কোনোটার ফাইল নেই (পরে আবার) */
+static int cmd_bundled(int offline)
+{
+    FILE *f = fopen(BUNDLED_FILE, "r");
+    char line[1024], ver[64], path[320], hex[65];
+    int i, bad = 0, missing = 0, said = 0;
+    long have;
+    if (!f) {
+        if (!offline) printf("rozpkg: this rozOS has no bundled packages (" BUNDLED_FILE ")\n");
+        return 0;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        struct pkg p;
+        if (!parse_index_line(line, &p)) continue;
+        if (n_idx % 8 == 0) {
+            struct pkg *n = (struct pkg *)realloc(idx, (size_t)(n_idx + 8) * sizeof(*idx));
+            if (!n) { fclose(f); return 1; }
+            idx = n;
+        }
+        idx[n_idx++] = p;
+    }
+    fclose(f);
+    for (i = 0; i < n_idx; i++) {
+        struct pkg *p = &idx[i];
+        if (installed_version(p->name, ver, sizeof(ver)) && !strcmp(ver, p->version)) {
+            if (!offline) printf("%s %s is installed\n", p->name, ver);
+            continue;
+        }
+        snprintf(path, sizeof(path), CACHE_DIR "/%s", p->file);
+        if (offline && (file_sha256(path, hex, &have) != 0 || strcmp(hex, p->sha256))) {
+            missing = 1;                             /* লাইভ ISO বা ফাইল ছাড়া বানানো সিস্টেম: চুপচাপ */
+            continue;
+        }
+        if (offline && !said++) {
+            printf("rozpkg: installing the compilers that came with rozOS (once, about a minute)...\n");
+            fflush(stdout);
+        }
+        bad |= install_one(p->name, 0) < 0;
+    }
+    if (said) fix_modes(0);
+    return bad ? 1 : missing ? 3 : 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -1281,6 +1330,8 @@ static void usage(void)
             "  repo [URL|OWNER/REPO[@TAG]|/FOLDER]   show or set the package source\n"
             "  fix-modes           give installed programs back their x bit (programs\n"
             "                      installed by older rozOS versions had none)\n"
+            "  bundled [--offline] install the packages that come with rozOS (GCC,\n"
+            "                      binutils) from the copies on this disk\n"
             "see: help rozpkg\n");
 }
 
@@ -1304,6 +1355,11 @@ int main(int argc, char **argv)
     cmd = argv[1];
     argc -= 2;
     argv += 2;
+    if (!strcmp(cmd, "bundled") && argc <= 1) {   /* ধাপ ৪২ac */
+        if (geteuid() != 0) { fprintf(stderr, "rozpkg: bundled needs full access: runas rozpkg bundled\n"); return 2; }
+        if (argc == 1 && strcmp(argv[0], "--offline")) { usage(); return 2; }
+        return cmd_bundled(argc == 1);
+    }
     if (geteuid() != 0 && !strcmp(root, "/") && (i = ask_service(cmd, argc, argv)) >= 0) return i;   /* ধাপ ৪২দ */
     if (!strcmp(cmd, "update")) return cmd_update();
     if (!strcmp(cmd, "list")) return cmd_list(0);

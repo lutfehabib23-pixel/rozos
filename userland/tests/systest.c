@@ -7887,6 +7887,48 @@ static void test_phase42aa(void)
     run_capture(rmv, out, sizeof(out), &wst);
 }
 
+/* ---------- ধাপ ৪২ac: সিস্টেমের সাথে আসা GCC আর binutils (ইন্সটল করা ডিস্কে; লাইভ ISO-তে নেই) ---------- */
+static void test_phase42ac(void)
+{
+    static char buf[4096];
+    char line[512], name[64], ver[32], got[64], path[160];
+    FILE *f = fopen("/usr/share/rozos/bundled.txt", "r");
+    int n = 0, ok = 1, st;
+    char *none[] = { "/bin/rozpkg", "bundled", "--offline", NULL };
+    if (!f) { check(0, "bundled packages: /usr/share/rozos/bundled.txt is there"); return; }
+    if (rozos_mounts(buf, sizeof(buf)) <= 0 || !strstr(buf, " / ext2")) {
+        fclose(f);
+        printf("  (live system: GCC and binutils come with an installed rozOS - not checked here)\n");
+        return;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        FILE *v;
+        if (line[0] == '#' || sscanf(line, "%63s %31s", name, ver) != 2) continue;
+        n++;
+        snprintf(path, sizeof(path), "/var/lib/rozpkg/installed/%s.ver", name);
+        got[0] = 0;
+        if ((v = fopen(path, "r"))) { if (!fgets(got, sizeof(got), v)) got[0] = 0; fclose(v); }
+        got[strcspn(got, "\n")] = 0;
+        if (strcmp(got, ver)) { ok = 0; printf("  (%s %s is not installed: '%s')\n", name, ver, got); }
+    }
+    fclose(f);
+    ok = ok && run_capture(none, buf, sizeof(buf), &st) >= 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 && !buf[0];
+    check(ok && n > 0, "bundled packages: every one is installed at its version, and the start-up step then does nothing");
+    if (access("/usr/bin/gcc", X_OK) < 0) return;            /* বাকিগুলো GCC-র; অন্য কিছু বাঁধা থাকলে বাদ */
+    system("rm -rf /tmp/.st42ac; mkdir -p /tmp/.st42ac");
+    ok = w42_write("/tmp/.st42ac/h.c", "#include <stdio.h>\nint main(void){printf(\"gcc %d\\n\", 6 * 7);return 0;}\n") &&
+         system("gcc -O2 /tmp/.st42ac/h.c -o /tmp/.st42ac/hc") == 0 && w42_out("/tmp/.st42ac/hc", "gcc 42");
+    check(ok, "gcc: a C program builds and runs");
+    ok = w42_write("/tmp/.st42ac/h.cpp", "#include <iostream>\n#include <vector>\nint main(){std::vector<int> v{1,2,3};std::cout<<\"g++ \"<<v.size()<<std::endl;}\n") &&
+         system("g++ -O2 /tmp/.st42ac/h.cpp -o /tmp/.st42ac/hx") == 0 && w42_out("/tmp/.st42ac/hx", "g++ 3");
+    check(ok, "g++: a C++ program (iostream, vector) builds and runs");
+    ok = w42_write("/tmp/.st42ac/k.c", "void kmain(void){volatile unsigned short *v=(unsigned short *)0xb8000; v[0]=0x0f41; for(;;) __asm__(\"hlt\");}\n") &&
+         system("gcc -ffreestanding -nostdlib -mno-red-zone -mcmodel=kernel -fno-pic -c /tmp/.st42ac/k.c -o /tmp/.st42ac/k.o") == 0 &&
+         w42_out("objdump -d /tmp/.st42ac/k.o", "hlt");
+    check(ok, "gcc: a freestanding kernel object (-mcmodel=kernel -mno-red-zone), read back with objdump");
+    system("rm -rf /tmp/.st42ac");
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -8311,6 +8353,7 @@ static void test_phase38s(void)
     test_phase42w();                             /* ধাপ ৪২w: NASM */
     test_phase42y();                             /* ধাপ ৪২y: xorriso */
     test_phase42aa();                            /* ধাপ ৪২aa: অ্যাকাউন্টের ছবি */
+    test_phase42ac();                            /* ধাপ ৪২ac: GCC আর binutils */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

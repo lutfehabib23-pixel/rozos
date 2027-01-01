@@ -57,8 +57,8 @@ SYSROOT_FILES := $(shell find $(SYSROOT) -type f -o -type d 2>/dev/null)
 DISK       := rozos-disk.img
 DISK_SIZE  ?= 64M          # ধাপ ৫-১১ক-এর পুরোনো ডিস্ক (partition ছাড়া) — শুধু তথ্য
 # ধাপ ১১খ: GPT ডিস্ক — sda1 FAT32 boot (ESP_MIB), sda2 ext2 root (বাকিটা)
-# ধাপ ১২ক: 512 MiB (আগের ছোট ডিস্ক disk-update-এ ডেটা অক্ষত রেখে বড় হয় — toolchain/disk-grow.sh)
-DISK_MIB   ?= 512
+# ধাপ ১২ক: 512 MiB; ধাপ ৪২ac: 1024 MiB — GCC আর binutils বসে (আগের ছোট ডিস্ক disk-update-এ ডেটা অক্ষত রেখে বড় হয় — toolchain/disk-grow.sh)
+DISK_MIB   ?= 1024
 ESP_MIB    ?= 64
 ESP_STAGE  := $(BUILD)/esp-stage
 DISK_STAGE := $(BUILD)/disk-root
@@ -395,6 +395,16 @@ ifeq ($(HAVE_XORRISO),1)
   USER_BINS += $(USER_BUILD)/bin/xorriso
   USER_STRIPPED += $(USER_BUILD)/stripped/xorriso
 endif
+# ---------- ধাপ ৪২ac: সিস্টেমের সাথে আসা প্যাকেজ (GCC 15.3, binutils 2.46) — help rozpkg ----------
+# তালিকা ports/packages/bundled.txt (সবসময় /usr/share/rozos/bundled.txt-এ); ফাইল ./toolchain/get-bundled.sh → ports/packages/bundled/।
+# ফাইল থাকলে: ISO-র boot/bundle (Limine module নয়: লাইভ বুটের RAM বাড়ে না; rozinstall আর OTA সেখান থেকে নেয়) আর
+# disk-update-এ /var/cache/rozpkg। ইন্সটল করা rozOS প্রথম চালুতে বসায় (init: rozpkg bundled --offline)।
+# ISO-তে boot/bundle/PKG1.DAT, PKG2.DAT ... (bundled.txt-এর লাইনের ক্রমে): ISO9660-এর সাধারণ নামে "gcc-15.3.0.tar.gz" বদলে যায়
+# আর ফোল্ডারের নাম ৮ অক্ষরের বেশি হয় না; rozinstall Rock Ridge পড়ে না।
+BUNDLED_TXT  := ports/packages/bundled.txt
+BUNDLED_DIR  := ports/packages/bundled
+BUNDLED_FILES := $(addprefix $(BUNDLED_DIR)/,$(shell sed -n 's/^[a-z0-9][^ ]* [^ ]* [0-9a-f]\{64\} [0-9]* \([^ ]*\).*/\1/p' $(BUNDLED_TXT) 2>/dev/null))
+HAVE_BUNDLED := $(if $(BUNDLED_FILES),$(if $(filter-out $(wildcard $(BUNDLED_FILES)),$(BUNDLED_FILES)),,1),)
 # ---------- sbase (ধাপ ১৯ছ): suckless-এর Unix টুল — grep, sed, sort, head, tail, find ... ----------
 # সোর্স: ./toolchain/get-sbase.sh → ports/sbase/src। না থাকলে এগুলো বাদ (সতর্কবার্তা সহ)।
 # rozOS-এর নিজের যেগুলো আছে আর যেগুলোর rozOS-এ মানে নেই (chroot ...) — SBASE_SKIP।
@@ -1094,6 +1104,7 @@ tcc-check:
 	@test -n "$(HAVE_ZLIB)" || echo "  NOTE    zlib সোর্স নেই — libz ও gzip বাদ। আনতে: ./toolchain/get-zlib.sh"
 	@test -n "$(HAVE_NASM)" || echo "  NOTE    NASM সোর্স নেই — /bin/nasm, ndisasm বাদ। আনতে: ./toolchain/get-nasm.sh"
 	@test -n "$(HAVE_XORRISO)" || echo "  NOTE    xorriso সোর্স নেই — /bin/xorriso বাদ। আনতে: ./toolchain/get-xorriso.sh"
+	@test -n "$(HAVE_BUNDLED)" || echo "  NOTE    GCC/binutils-এর প্যাকেজ নেই — ISO আর ডিস্কে বাদ। আনতে: ./toolchain/get-bundled.sh"
 
 # মধ্যবর্তী .o ফাইল make যেন মুছে না ফেলে (নইলে প্রতিবার আবার বিল্ড)
 .SECONDARY: $(FT_OBJS) $(WEBP_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(NASM_OBJS) $(NASM_BUILD)/nasm.o $(NASM_BUILD)/ndisasm.o $(XORRISO_OBJS) $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
@@ -1130,6 +1141,7 @@ define stage_root
 	$(if $(HAVE_NASM),@mkdir -p $(1)/usr/share/licenses $(1)/usr/share/doc/nasm && cp $(NASM_SRC)/LICENSE $(1)/usr/share/licenses/LICENSE-nasm.txt && cp $(NASM_EXAMPLES) $(1)/usr/share/doc/nasm/)
 	$(if $(HAVE_XORRISO),@mkdir -p $(1)/usr/share/licenses && cp $(XORRISO_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-xorriso.txt)
 	@mkdir -p $(1)/usr/share/limine && cp $(LIMINE_SHARE) $(1)/usr/share/limine/
+	@mkdir -p $(1)/usr/share/rozos && cp $(BUNDLED_TXT) $(1)/usr/share/rozos/bundled.txt
 	@mkdir -p $(1)/usr/src/games $(1)/usr/share/games && cp $(GAME_SRC_FILES) $(1)/usr/src/games/
 	@mkdir -p $(1)/usr/share/cref && $(if $(CREF_FILES),cp $(CREF_FILES) $(1)/usr/share/cref/,true)
 	@mkdir -p $(1)/usr/share/cref/bn && $(if $(CREF_BN_FILES),cp $(CREF_BN_FILES) $(1)/usr/share/cref/bn/,true)
@@ -1210,7 +1222,7 @@ $(AI_SYS_DOC): docs/ai-system-intro.txt $(AI_SYS_HDR) $(AI_SYS_REF)
 	   for h in $(AI_SYS_HDR); do echo; echo "==== $$(basename $$h) ===="; cat $$h; done; \
 	   echo; echo "== The reference =="; cat $(AI_SYS_REF); } > $@
 
-$(INITRD): $(AI_DOC) $(NASM_EXAMPLES) $(LIMINE_SHARE) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
+$(INITRD): $(AI_DOC) $(NASM_EXAMPLES) $(LIMINE_SHARE) $(BUNDLED_TXT) $(KERNEL) $(RESCUE_INITRD) limine-disk.conf $(SYSROOT_FILES) $(USER_STRIPPED) $(LIBC_A) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(MOD_KOS)
 	@mkdir -p $(dir $@)
 	@echo "  TAR     $@"
 	$(call stage_root,$(ROOT_STAGE))
@@ -1328,7 +1340,7 @@ disk-check: $(DISK)
 # যে ফোল্ডার আগেই আছে তার mkdir বাদ (debugfs তখন একটা inode নামহীন রেখে যেত); শেষে e2fsck -fy — আগের বারের রয়ে যাওয়াগুলো ফেরত।
 disk-update: $(DISK_BIN_STAMP)
 
-$(DISK_BIN_STAMP): $(USER_STRIPPED) $(NASM_EXAMPLES) $(LIMINE_SHARE) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/usr/share/autostart/fwask.app sysroot/usr/share/autostart/fwaskd.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin sysroot/lib/firmware/rtlwifi/rtl8188fufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
+$(DISK_BIN_STAMP): $(USER_STRIPPED) $(NASM_EXAMPLES) $(LIMINE_SHARE) $(BUNDLED_TXT) $(if $(HAVE_BUNDLED),$(BUNDLED_FILES)) $(if $(HAVE_ZLIB),$(ZLIB_ZCONF)) $(LIBC_A) $(LIBC_CRT0) $(LIBC_CRTS) $(SO_STRIPPED) $(LD_STRIPPED) $(DYNTEST_FILES) $(TCC_EXTRA) $(HELP_FILES) $(HELP_BN_FILES) $(APP_FILES) $(TEMPLATE_FILES) $(FONT_FILES) $(IMAGE_FILES) $(ICON_FILES) $(MODERN_ICON_FILES) $(GFX_SRC_FILES) $(HWINFO_FILES) $(GAME_SRC_FILES) $(GAME_DATA_FILES) $(CREF_FILES) $(CREF_BN_FILES) $(AI_DOC) sysroot/usr/share/autostart/rozbtd.app sysroot/usr/share/autostart/rozwifid.app sysroot/usr/share/autostart/rozupdate.app sysroot/usr/share/autostart/fwask.app sysroot/usr/share/autostart/fwaskd.app sysroot/etc/rozopen.conf sysroot/usr/share/rozai/models.txt sysroot/lib/firmware/rtlwifi/rtl8188eufw.bin sysroot/lib/firmware/rtlwifi/rtl8188fufw.bin $(MOD_KOS) $(CA_PEM) $(DEV_LIBS) $(DEV_HEADERS) $(KSRC_MK) $(KSRC_FILES) $(KERNEL) $(RESCUE_INITRD) | $(DISK)
 	@command -v debugfs >/dev/null || { echo "debugfs নেই — sudo apt install e2fsprogs"; exit 1; }
 	@if [ "$$(./toolchain/disk-offsets.sh $(DISK))" = old ]; then $(MAKE) --no-print-directory disk-migrate; fi
 	@./toolchain/disk-grow.sh $(DISK) $(DISK_MIB)
@@ -1399,6 +1411,9 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(NASM_EXAMPLES) $(LIMINE_SHARE) $(if $(HAVE
 	     echo "write $(XORRISO_SRC)/COPYING /usr/share/licenses/LICENSE-xorriso.txt";) \
 	   echo "mkdir /usr/share/limine"; for f in $(LIMINE_SHARE); do echo "rm /usr/share/limine/$$(basename $$f)"; \
 	     echo "write $$f /usr/share/limine/$$(basename $$f)"; done; \
+	   echo "mkdir /usr/share/rozos"; echo "rm /usr/share/rozos/bundled.txt"; echo "write $(BUNDLED_TXT) /usr/share/rozos/bundled.txt"; \
+	   $(if $(HAVE_BUNDLED),echo "mkdir /var"; echo "mkdir /var/cache"; echo "mkdir /var/cache/rozpkg"; \
+	     for f in $(BUNDLED_FILES); do echo "rm /var/cache/rozpkg/$$(basename $$f)"; echo "write $$f /var/cache/rozpkg/$$(basename $$f)"; done;) \
 	   for f in $(IMAGE_FILES); do echo "rm /usr/share/images/$$(basename $$f)"; echo "write $$f /usr/share/images/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/icons"; \
 	   echo "mkdir /lib"; echo "mkdir /lib/modules"; echo "mkdir /usr/src/modules"; \
@@ -1505,6 +1520,8 @@ define make_iso
 	@cp limine.conf $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/limine-bios-cd.bin \
 	    $(LIMINE_DIR)/limine-uefi-cd.bin $(3)/boot/limine/
 	@cp $(LIMINE_DIR)/BOOTX64.EFI $(LIMINE_DIR)/BOOTIA32.EFI $(3)/EFI/BOOT/
+	$(if $(HAVE_BUNDLED),@mkdir -p $(3)/boot/bundle && cp $(BUNDLED_TXT) $(3)/boot/bundle/bundled.txt && \
+	    i=0; for f in $(BUNDLED_FILES); do i=$$((i+1)); cp $$f $(3)/boot/bundle/PKG$$i.DAT; done)
 	@xorriso -as mkisofs -V ROZOS -R -r -J \
 	    -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
 	    -hfsplus -apm-block-size 2048 \
@@ -1514,7 +1531,7 @@ define make_iso
 	@echo "  DONE    $(2)"
 endef
 
-$(ISO): $(KERNEL) $(INITRD) limine.conf $(LIMINE_DIR)/limine $(LIMINE_FILES)
+$(ISO): $(KERNEL) $(INITRD) limine.conf $(LIMINE_DIR)/limine $(LIMINE_FILES) $(if $(HAVE_BUNDLED),$(BUNDLED_FILES))
 	$(call make_iso,$(KERNEL),$@,$(ISO_ROOT))
 
 # ধাপ ১৯ঝ: আসল কম্পিউটারে পরীক্ষা — Rufus ছাড়াই। পেন ড্রাইভ একবার FAT32 করে build/usb-এর সব

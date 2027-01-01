@@ -76,6 +76,10 @@ in /usr/share/rozinstall/obsolete.list). The screen says
 From the ISO: an exact copy of the ISO's system. From a rozOS that runs
 from a disk: a copy of this running rozOS (without /dev /tmp /mnt /boot) -
 including /home and installed packages.
+Phase 42ac: from an ISO (the file, or the pen drive or CD the live rozOS
+started from) the compilers that come with rozOS (GCC, binutils) are copied
+to /var/cache/rozpkg too, also by an update (--self); the first start
+installs them ([[rozpkg]], "Packages that come with rozOS").
 
 == After installing ==
   [[kinstall]] works (build the kernel inside rozOS, keep 3, factory

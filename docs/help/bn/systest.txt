@@ -79,6 +79,8 @@
       ([[rozlogin]])।
   42aa) অ্যাকাউন্টের ছবি আর দেখানোর নাম: শুধু নিজেরটা, আবর্জনা নেয় না, অ্যাকাউন্টের সাথে মোছে
       ([[rozaccounts]])।
+  42ac) rozOS-এর সাথে আসা GCC আর binutils: ঠিক সংস্করণে বসানো, একটা C আর একটা C++ প্রোগ্রাম, freestanding
+      kernel-এর object ([[gcc]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha 8f12c37c9351f2385fcf807e494c8bffe9ec5586ff4ffc9786607277a518f638
+#en-sha 0f042d47968d632bbfc11eeccaa87094f0cdfa4f7693c853c9800b92c8f11134

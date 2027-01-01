@@ -377,6 +377,21 @@ static void move_files(void)
     while (pid > 0 && (w = wait(&st)) != pid && (w > 0 || errno == EINTR)) { }
 }
 
+/* ধাপ ৪২ac: সিস্টেমের সাথে আসা GCC আর binutils — rozinstall/disk-update ফাইলগুলো /var/cache/rozpkg-এ রাখে, প্রথম চালুতে
+ * এখানে বসে (ইন্টারনেট ছাড়া)। বসানো থাকলে rozpkg সাথে সাথে চুপচাপ শেষ করে; লাইভ ISO-তে ফাইল নেই, তাই কিছুই হয় না। */
+static void bundled_packages(void)
+{
+    static char *const argv[] = { "rozpkg", "bundled", "--offline", NULL };
+    pid_t pid, w;
+    int st;
+    if (access("/bin/rozpkg", X_OK) < 0 || access("/usr/share/rozos/bundled.txt", R_OK) < 0) return;
+    if ((pid = fork()) == 0) {
+        execve("/bin/rozpkg", argv, shell_envp);
+        _exit(127);
+    }
+    while (pid > 0 && (w = wait(&st)) != pid && (w > 0 || errno == EINTR)) { }
+}
+
 static void exec_login(void)
 {
     static char *const argv[] = { "login", NULL };
@@ -1082,6 +1097,7 @@ int main(int argc, char **argv)
     setup_clock();                               /* ধাপ ২৮ক */
     for (i = 1; i < argc; i++) if (!strcmp(argv[i], "rootmode")) rootmode = 1;
     move_files();                                /* ধাপ ৪২ফ: সবার আগে, কেউ ফাইল খোলার আগে */
+    bundled_packages();                          /* ধাপ ৪২ac: GCC আর binutils, প্রথম চালুতে একবার */
     start_authd();                               /* ধাপ ৪২ণ */
     panel_dir();                                 /* ধাপ ৪২ধ-২: সার্ভিস আর প্যাকেজের আগে */
     start_services(argc > 1 && !strcmp(argv[1], "text"));   /* ধাপ ৪২দ */

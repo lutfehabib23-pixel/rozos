@@ -3,6 +3,8 @@ rozOS-এর নিজের ভেতরে চলা GCC 15.3 (C আর C++) (
 প্যাকেজ (40 MB নামানো, 111 MB বসানো) আর assemble আর link করতে [[binutils]]
 লাগে:
   `rozpkg install binutils gcc`
+ধাপ 42ac: ইন্সটল করা rozOS-এ দুটোই আগে থেকে থাকে - ISO সাথে আনে, আর প্রথম চালুতে ইন্টারনেট ছাড়াই
+ডিস্ক থেকে বসে (হাতে: `runas rozpkg bundled`)। লাইভ ISO-তে tcc, [[nasm]] আর [[xorriso]] আছে, GCC নেই।
 
 == ব্যবহার (Use) ==
   `gcc hello.c -o hello`            C
@@ -44,4 +46,4 @@ file), আর Build > "C files: GCC" .c ফাইলেও gcc ব্যবহ�
 
 প্যাকেজের ফাইল: `rozpkg info gcc`। এটা build করা: [[toolchain]]।
 [[c-programming]], [[self-hosting]] দেখুন।
-#en-sha eb8f0c592aaf138bd296eabb823c87324609078c5de3e64ed7f3ce1b5c0b5110
+#en-sha caa278e92c93d1946a7a1f5a268129fcc16cf62e4286e85128b4664e41b0b712

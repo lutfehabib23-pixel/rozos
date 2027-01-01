@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.27-phase42ab** (December 2026), under active development.
+> **Current version: 0.42.28-phase42ac** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: user accounts are new and there is no login screen yet (the desktop runs as root), and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
@@ -50,7 +50,7 @@ The full history, phase by phase, is in [CHANGELOG.md](CHANGELOG.md).
 | **E-mail** | **rozmail** package: IMAP/SMTP over TLS, HTML and Bengali mail, attachments |
 | **Multimedia** | **FFmpeg** and **rozplay** video player, **rozmusic**, **rozTube**, **SDL 3** with the SDL2 API, OpenGL 1.x (TinyGL) and OpenGL 3.3 with GLSL (Mesa softpipe), gamepads |
 | **libc** | own C library, *rozlibc*: most of POSIX 2008 + C99, pthreads, wchar/UTF-8, locale, iconv, regex, time zones, full libm, `posix_spawn`, `epoll`, `memfd`, file `MAP_SHARED`, 1024 descriptors per process, shared libraries with `/lib/ld-rozos.so` and `dlopen` |
-| **Toolchain in the OS** | TinyCC, `make`, the **NASM 3.02** assembler (`nasm`, `ndisasm`), **GNU xorriso 1.5.6** (bootable ISO images with Limine, BIOS and UEFI), **GCC 15.3 / G++ and binutils 2.46** (packages), Lua 5.4, zlib; **rozdbg** debugger and debugging in Code (breakpoints, step, locals, call stack) |
+| **Toolchain in the OS** | TinyCC, `make`, the **NASM 3.02** assembler (`nasm`, `ndisasm`), **GNU xorriso 1.5.6** (bootable ISO images with Limine, BIOS and UEFI), **GCC 15.3 / G++ and binutils 2.46** (come with an installed rozOS: the ISO carries them, the first start installs them without the internet), Lua 5.4, zlib; **rozdbg** debugger and debugging in Code (breakpoints, step, locals, call stack) |
 | **SDK for Windows and Linux** | `x86_64-rozos-gcc` that runs on Windows 10/11 or Linux, with a sysroot of the rozOS libraries; `rozos-build game.c` makes a Windows `.exe` and a rozOS program from the same source; VS Code projects (`help sdk`) |
 | **Packages** | `rozpkg` (`install`, `remove`, `upgrade` ...) over HTTPS from a GitHub release, with **signed** lists: browser, GCC, SQLite, rozword, rozpdf, rozsheets, rozpaint, rozmail, ffmpeg, rozplay, rozmusic, roztube, netsurf, sdl3, mesa, whisper, llama, rozocr, gemini, rozclaude and more |
 | **Local AI** | **llama** package: language models on your own PC (Gemma 3/4), the **rozAI** window, *librozai* for C programs, **search by meaning** in Files, **OCR** (rozocr), **Face Swap**, speech to text and the **Rozy** voice assistant (whisper) |
@@ -93,6 +93,7 @@ cd rozOS
 ./toolchain/get-libwebp.sh     # libwebp  (.webp pictures, also animated)
 ./toolchain/get-nasm.sh        # NASM 3.02 (nasm, ndisasm; needs perl, autoconf, automake)
 ./toolchain/get-xorriso.sh     # GNU xorriso 1.5.6 (ISO images inside rozOS)
+./toolchain/get-bundled.sh     # GCC and binutils packages for the ISO (from ~/pkg-upload or the package release)
 ./toolchain/get-fonts.sh       # desktop fonts (OFL)
 make check-tools               # every line should say "ok"
 ```

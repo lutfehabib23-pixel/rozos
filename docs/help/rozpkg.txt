@@ -114,6 +114,18 @@ then make the spare the main key: `sh tools/rozos-keygen.sh promote`,
   /var/lib/rozpkg/installed/NAME.ver  its version
 A cached .tar with the right sha256 is reused (no download).
 
+== Packages that come with rozOS (phase 42ac) ==
+/usr/share/rozos/bundled.txt lists them (now binutils and gcc), in the
+form of index.txt. The ISO carries the files in boot/bundle; rozinstall,
+a fresh install or an update from an ISO (OTA too), puts them into
+/var/cache/rozpkg, and at the start init runs `rozpkg bundled --offline`:
+it installs what is not there yet, checked by sha256, without the internet,
+and does nothing once all is installed. By hand, as root:
+  `rozpkg bundled`      the same; a file not on the disk is downloaded
+They are ordinary packages afterwards: `rozpkg upgrade` updates them,
+`rozpkg remove` removes them (the next start does not bring them back
+unless the file is still in /var/cache/rozpkg).
+
 == Problems ==
   "no repo configured yet"   run `rozpkg repo ...` first
   "HTTP 404"                 wrong OWNER/REPO, or no release yet

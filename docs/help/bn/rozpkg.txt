@@ -109,6 +109,15 @@ build আর publish করুন।
   /var/lib/rozpkg/installed/NAME.ver  তার সংস্করণ
 ঠিক sha256-সহ cache-এ থাকা .tar আবার ব্যবহার হয় (নামানো নেই)।
 
+== rozOS-এর সাথে আসা প্যাকেজ (Packages that come with rozOS, ধাপ 42ac) ==
+তালিকা /usr/share/rozos/bundled.txt-এ (এখন binutils আর gcc), index.txt-এর ধরনে। ISO ফাইলগুলো boot/bundle-এ
+আনে; rozinstall - নতুন ইন্সটল বা ISO থেকে আপডেট (OTA-ও) - সেগুলো /var/cache/rozpkg-এ রাখে, আর চালুর সময়
+init `rozpkg bundled --offline` চালায়: যা এখনো বসেনি তা sha256 মিলিয়ে, ইন্টারনেট ছাড়াই বসায়, আর সব বসানো হয়ে
+গেলে কিছু করে না। হাতে, root হয়ে:
+  `rozpkg bundled`      একই কাজ; ডিস্কে ফাইল না থাকলে নামায়
+পরে এগুলো সাধারণ প্যাকেজ: `rozpkg upgrade` হালনাগাদ করে, `rozpkg remove` মোছে (ফাইলটা /var/cache/rozpkg-এ
+থেকে গেলে তবেই পরের চালুতে আবার আসে)।
+
 == সমস্যা (Problems) ==
   "no repo configured yet"   আগে `rozpkg repo ...` চালান
   "HTTP 404"                 ভুল OWNER/REPO, বা এখনো release নেই
@@ -119,4 +128,4 @@ build আর publish করুন।
                              হালনাগাদ হলে এক মিনিট পরে আবার চেষ্টা করুন -
                              নইলে বিশ্বাস করবেন না
   "older than the one you already have"   কেউ একটা পুরোনো তালিকা পাঠিয়েছে
-#en-sha 1add15588f48111605a19b9308d49d0258a08500c80d28252004fcf2b6850b60
+#en-sha 2e0f0813f1cc443c60518b389be6bebad21a124da5dc620766559dabccbdfa59

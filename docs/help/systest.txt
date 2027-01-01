@@ -80,5 +80,7 @@
       one who locked can unlock ([[rozlogin]]).
   42aa) account pictures and shown names: only the own one, junk refused,
       gone with the account ([[rozaccounts]]).
+  42ac) GCC and binutils that come with rozOS: installed at their version,
+      a C and a C++ program, a freestanding kernel object ([[gcc]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

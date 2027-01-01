@@ -80,6 +80,8 @@ console-font) থাকে, আর [[rozpkg]]-এর প্যাকেজ স�
 ISO থেকে: ISO-র সিস্টেমের হুবহু কপি। ডিস্ক থেকে চলা একটা rozOS থেকে: এই চলমান rozOS-এর কপি (/dev
 /tmp /mnt /boot
 ছাড়া) - /home আর বসানো প্যাকেজসহ।
+ধাপ 42ac: ISO থেকে (ফাইল, বা লাইভ rozOS যে পেন ড্রাইভ বা CD থেকে চালু) rozOS-এর সাথে আসা কম্পাইলার (GCC,
+binutils) /var/cache/rozpkg-এও কপি হয়, আপডেটেও (--self); প্রথম চালুতে বসে ([[rozpkg]])।
 
 == বসানোর পরে (After installing) ==
   [[kinstall]] চলে (rozOS-এর ভেতরে কার্নেল build, ৩টা রাখা, factory
@@ -138,4 +140,4 @@ rozupdate)।
 আসল PC-তে দাগ নড়ত না: জানালা installer-এর পরের লাইনের অপেক্ষা করত আর আঁকতে পারত না। ঠিক হয়েছে -
 এখন কপি চলার সময়
 আঁকে।
-#en-sha 2cbc3c21e83b8f80e276f80a1144eabfc8a90d55ce4f18b11bf217c199ba9dfd
+#en-sha d6d6633d77f272c05e4cd376bab9fe19b6b200f4aefe9d962e568cbdea1d98fb

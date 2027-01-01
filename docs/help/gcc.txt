@@ -3,6 +3,10 @@ GCC 15.3 (C and C++) running in rozOS itself (phase 17b). It is a
 [[rozpkg]] package (40 MB download, 111 MB installed) and needs
 [[binutils]] for assembling and linking:
   `rozpkg install binutils gcc`
+Phase 42ac: an installed rozOS has both already - the ISO carries them, and
+the first start installs them from the disk, without the internet
+(`runas rozpkg bundled` does it by hand). The live ISO has tcc, [[nasm]]
+and [[xorriso]], not GCC.
 
 == Use ==
   `gcc hello.c -o hello`            C

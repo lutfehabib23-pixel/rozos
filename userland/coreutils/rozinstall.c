@@ -1023,6 +1023,72 @@ static void mount_or_die(const char *dev, const char *path, const char *fs)
     }
 }
 
+/* ---------- ধাপ ৪২ac: সিস্টেমের সাথে আসা প্যাকেজ (GCC, binutils) ----------
+ * ISO-র boot/bundle-এ: bundled.txt (index-এর মতো লাইন) আর ক্রমে PKG1.DAT, PKG2.DAT ... (ISO9660-এর সাধারণ নামে আসল নাম টেকে না)।
+ * এখানে শুধু নতুন সিস্টেমের /var/cache/rozpkg-এ কপি; বসায় প্রথম চালুতে init (`rozpkg bundled --offline`), sha256 মিলিয়ে।
+ * কিছু না পেলে বা জায়গা না থাকলে শুধু একটা লাইন: সিস্টেম তবুও ঠিক থাকে, পরে `runas rozpkg bundled` নামিয়ে বসায়। */
+static char bundle_skip[16];                           /* যে ডিস্কে বসানো হচ্ছে: সেটা মিডিয়া হিসেবে খোঁজা নয় */
+
+static void copy_bundle(int fd, const char *root)
+{
+    char list[8192], *line, *save = NULL, dir[320], to[400], part[410], name[24];
+    unsigned long long off, size, done;
+    int n = 0, got = 0, out;
+    ssize_t r;
+    if (iso_find(fd, "boot/bundle/bundled.txt", &off, &size) < 0) return;
+    if (size >= sizeof(list) || pread(fd, list, (size_t)size, (off_t)off) != (ssize_t)size) return;
+    list[size] = 0;
+    snprintf(dir, sizeof(dir), "%s/var/cache/rozpkg", root);
+    mkdir_p(dir, 0755);
+    stage("Copying the compilers that come with rozOS (GCC, binutils)...");
+    for (line = strtok_r(list, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char pname[64], ver[32], sha[72], file[128];
+        unsigned long long want;
+        while (*line == ' ' || *line == '\t') line++;
+        if (!*line || *line == '#') continue;
+        n++;
+        if (sscanf(line, "%63s %31s %71s %llu %127s", pname, ver, sha, &want, file) != 5 || strchr(file, '/')) continue;
+        snprintf(name, sizeof(name), "boot/bundle/PKG%d.DAT", n);
+        if (iso_find(fd, name + 0, &off, &size) < 0 || size != want) continue;
+        snprintf(to, sizeof(to), "%s/%s", dir, file);
+        {
+            struct stat st;
+            if (stat(to, &st) == 0 && (unsigned long long)st.st_size == size) { got++; continue; }   /* আগের বার কপি হয়ে আছে */
+        }
+        snprintf(part, sizeof(part), "%s.part", to);
+        out = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (out < 0) continue;
+        for (done = 0; done < size; done += (unsigned long long)r) {
+            size_t want_n = size - done > BUFSZ ? BUFSZ : (size_t)(size - done);
+            r = pread(fd, iobuf, want_n, (off_t)(off + done));
+            if (r <= 0 || write(out, iobuf, (size_t)r) != r) break;
+        }
+        if (done == size && fsync(out) == 0 && close(out) == 0 && rename(part, to) == 0) { got++; printf("  %s %s\n", pname, ver); }
+        else { close(out); unlink(part); printf("  %s %s: could not copy (%s) - later: runas rozpkg bundled\n", pname, ver, strerror(errno)); }
+    }
+    if (n && !got) printf("  (none copied - later: runas rozpkg bundled)\n");
+}
+
+/* লাইভ বুট (ISO ফাইল নয়): যে CD বা পেন ড্রাইভ থেকে চালু, সেটা খোঁজা — তার boot/initrd.tar-এর মাপ চলমান initrd-এর সমান */
+static int find_boot_medium(unsigned long long initrd_size)
+{
+    static const char *const cds[] = { "cda", "cdb", "cdc", "cdd" };
+    unsigned long long off, size;
+    char dev[40];
+    int i, fd;
+    for (i = 0; i < ndk + 4; i++) {
+        const char *nm = i < ndk ? dk[i].name : cds[i - ndk];
+        if (i < ndk && (dk[i].part_number || dk[i].offline)) continue;
+        if (!strcmp(nm, bundle_skip)) continue;
+        snprintf(dev, sizeof(dev), "/dev/%s", nm);
+        if ((fd = open(dev, O_RDONLY)) < 0) continue;
+        if (iso_find(fd, "boot/initrd.tar", &off, &size) == 0 && size == initrd_size &&
+            iso_find(fd, "boot/bundle/bundled.txt", &off, &size) == 0) return fd;
+        close(fd);
+    }
+    return -1;
+}
+
 static void install_system(int from_initrd, unsigned long long initrd_size)
 {
     struct utsname u;
@@ -1053,6 +1119,11 @@ static void install_system(int from_initrd, unsigned long long initrd_size)
         copy_done = copy_total;
         progress("copying");
         printf("\n");
+    }
+    if (iso_fd >= 0) copy_bundle(iso_fd, MNT_ROOT);   /* ধাপ ৪২ac */
+    else if (from_initrd) {
+        int m = find_boot_medium(initrd_size);
+        if (m >= 0) { copy_bundle(m, MNT_ROOT); close(m); }
     }
     if (files_kept) printf("  kept %ld of your own files (/home and settings)\n", files_kept);
     mkdir_p(MNT_ROOT "/tmp", 01777);
@@ -1380,6 +1451,7 @@ static void self_update(const char *opt_confirm)
     files_done = files_kept = 0;
     if (lseek(iso_fd, (off_t)iso_tar_off, SEEK_SET) < 0) die("cannot read the ISO: %s", strerror(errno));
     extract_tar_fd(iso_fd, STAGE_DIR, iso_tar_size);
+    copy_bundle(iso_fd, "");                           /* ধাপ ৪২ac: /var আপডেটে থাকে; পরের চালুতে init বসায় */
     phase(82, 4);
     /* ধাপ ৩৯ছ: এখনকার kernel আর rescue initrd "previous" হিসেবে রাখা — বুট মেনুতে "rozOS previous version" */
     if (keep_prev && access("/boot/rozos-factory.elf", F_OK) == 0) {
@@ -1659,6 +1731,7 @@ int main(int argc, char **argv)
         upgrade_mode = 1;
     }
 
+    snprintf(bundle_skip, sizeof(bundle_skip), "%s", d->name);      /* ধাপ ৪২ac */
     mount_or_die(rootp, MNT_ROOT, "ext2");
     mount_or_die(bootp, MNT_BOOT, "fat");
     phase(fresh ? 15 : 2, fresh ? 70 : 83);
