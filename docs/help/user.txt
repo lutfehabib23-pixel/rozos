@@ -37,6 +37,8 @@ password too, because somebody must be able to change the system.
   `runas COMMAND`              one command as root
   `runas -a NAME COMMAND`      with the password of that Administrator
   `runas -g COMMAND`           asks in the permission window ([[rozconsent]])
+Phase 42ae: what runas starts for a signed-in user leaves the clipboard
+(/tmp/.clipboard) yours, so copy and paste keep working afterwards.
 An Administrator types their own password, a Standard user the admin
 password. A wrong password costs a second, later up to 30.
 Environment variables do not go along, only the folder and TERM.

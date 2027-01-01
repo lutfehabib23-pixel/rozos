@@ -36,6 +36,8 @@ Standard অ্যাকাউন্টে পাসওয়ার্ড না
   `runas COMMAND`              একটা কমান্ড root হয়ে
   `runas -a NAME COMMAND`      ওই Administrator-এর পাসওয়ার্ড দিয়ে
   `runas -g COMMAND`           অনুমতির জানালায় জিজ্ঞেস করে ([[rozconsent]])
+ধাপ 42ae: সাইন ইন করা ইউজারের জন্য runas যা চালায়, তারপরেও clipboard (/tmp/.clipboard) আপনারই থাকে, তাই কপি-পেস্ট
+চলতে থাকে।
 Administrator নিজের পাসওয়ার্ড দেয়, Standard user admin পাসওয়ার্ড। ভুল পাসওয়ার্ডে এক
 সেকেন্ড দেরি, পরে বেড়ে ৩০ পর্যন্ত।
 পরিবেশের ভেরিয়েবল সাথে যায় না, শুধু চলতি ফোল্ডার আর TERM যায়।
@@ -56,4 +58,4 @@ Administrator নিজের পাসওয়ার্ড দেয়, Stand
 (PBKDF2-SHA256) থাকে, আর rozOS আপডেট হলেও থেকে যায়। /var/log/auth.log-এ লেখা থাকে কে
 কী চেয়েছে। দুটো ফাইলই শুধু root-এর। পাসওয়ার্ড ভুলে গেলে root নতুন দিতে পারে।
 [[id]], [[files]] দেখুন।
-#en-sha 9b2a9890a5dd4dcd83e534ba32402ad8377a19f013488c40be8f0223c7edc560
+#en-sha f3f870fa1ddc00d0e6730690c73ff4d09c53a70288edc60bbf59b439473103c0

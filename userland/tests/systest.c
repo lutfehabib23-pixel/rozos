@@ -637,10 +637,17 @@ static void test_phase14b(void)
     check(access("/bin/code", X_OK) == 0 && access("/bin/files", X_OK) == 0, "Code editor and Files are installed");
     check(ui_shortcut_key("Ctrl+S") == 19 && ui_shortcut_key("F5") == GFX_KEY_F5 && ui_shortcut_key("Del") == GFX_KEY_DELETE,
           "rozui: menu shortcuts (Ctrl+S, F5, Del)");
-    c = NULL;
-    if (ui_clip_set("rozui-clip", 10) == 0) c = ui_clip_get(&n);
-    check(c && n == 10 && !memcmp(c, "rozui-clip", 10), "rozui: clipboard round trip (/tmp/.clipboard)");
-    free(c);
+    {   /* ধাপ ৪২ae: আসল clipboard — আগের লেখা ফিরিয়ে দেওয়া; `runas systest` হলে ROZ_RAISED_FOR ফাইলটা ইউজারেরই রাখে */
+        int on = 0;
+        char *old = ui_clip_get(&on);
+        c = NULL;
+        if (ui_clip_set("rozui-clip", 10) == 0) c = ui_clip_get(&n);
+        check(c && n == 10 && !memcmp(c, "rozui-clip", 10), "rozui: clipboard round trip (/tmp/.clipboard)");
+        free(c);
+        if (old) ui_clip_set(old, on);
+        else unlink("/tmp/.clipboard");
+        free(old);
+    }
     check(access("/usr/share/icons/README.txt", R_OK) == 0 && ui_icon_image("no-such-icon", 32) == NULL,
           "icons folder exists; a missing icon falls back to the drawn symbol");
     f = fopen("/tmp/st-ui.c", "w");
@@ -4758,10 +4765,11 @@ static void test_phase42n_tools(void)
     char out[1024];
     int st = -1, ok;
     char *id[] = { "/bin/id", NULL };
-    char *sh[] = { "/bin/sh", "-c", "cd /home; echo x > .st42n; chown 1000:1001 .st42n; ls -l .st42n; chgrp root .st42n; ls -l .st42n; rm .st42n", NULL };
+    /* ধাপ ৪২ae: 1000/1001 নয় — সাইন ইন করা PC-তে সেটা আসল অ্যাকাউন্ট, তখন ls নামটা দেখায় */
+    char *sh[] = { "/bin/sh", "-c", "cd /home; echo x > .st42n; chown 60000:60001 .st42n; ls -l .st42n; chgrp root .st42n; ls -l .st42n; rm .st42n", NULL };
     ok = run_capture(id, out, sizeof(out), &st) >= 0 && !strncmp(out, "uid=0(root) gid=0(root) groups=0(root)", 38);
     check(ok, "id: uid=0(root) gid=0(root) groups=0(root)");
-    ok = run_capture(sh, out, sizeof(out), &st) >= 0 && strstr(out, " 1000     1001 ") && strstr(out, " 1000     root ");
+    ok = run_capture(sh, out, sizeof(out), &st) >= 0 && strstr(out, " 60000 ") && strstr(out, " 60001 ") && strstr(out, " root ");
     check(ok, "chown USER:GROUP and chgrp work, ls -l shows owner and group");
 }
 

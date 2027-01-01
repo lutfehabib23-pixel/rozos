@@ -649,7 +649,7 @@ static int do_del(void)
     pid_t c;
     if (!get_acct(S[RA_USER], &a)) return RA_ENOUSER;
     if (is_admin(a.name) && count(1) == 1 && !have_admin_pw()) return RA_ELASTADMIN;
-    if (user_busy(&a)) return RA_EBUSY;
+    if (!base[0] && user_busy(&a)) return RA_EBUSY;   /* ধাপ ৪২ae: --test-এর নকল অ্যাকাউন্টের uid আসল কারও হতে পারে (systest) */
     drop_lines(a.name);
     if (get_acct(S[RA_USER], &a)) return -EIO;
     {   /* ধাপ ৪২ফ: তার নামে নিজে নিজে ঢোকা নয়; /home-এর symlink থাকলে রাখা বা বাদ rozmove ঠিক করে */
@@ -828,10 +828,11 @@ static void job_child(const struct acct *u, int tty)
         fprintf(stderr, "login: %s: %s\n", shell, strerror(errno));
         _exit(127);
     }
-    if (caller && rq.op == RA_RUN && (rq.flags & RA_F_DIALOG)) {    /* ধাপ ৪২ধ */
+    if (caller && rq.op == RA_RUN) {            /* ধাপ ৪২ধ; ধাপ ৪২ae: টার্মিনালের `runas`-এও — নইলে root হয়ে চলা প্রোগ্রাম (যেমন systest)
+                                                 * /tmp/.clipboard-এর মালিক root করে দিত, আর ইউজার রিবুট পর্যন্ত কপি-পেস্ট করতে পারত না */
         snprintf(e_for, sizeof(e_for), "ROZ_RAISED_FOR=%u", (unsigned)caller);   /* rozhome.h: clipboard ইত্যাদি ডেস্কটপের ইউজারেরই থাকে */
         env[6] = e_for;
-        if (std_caller) env[7] = (char *)(uintptr_t)"ROZ_STANDARD=1";            /* rozpkg: স্বাক্ষর ছাড়া প্যাকেজ নয় */
+        if (std_caller && (rq.flags & RA_F_DIALOG)) env[7] = (char *)(uintptr_t)"ROZ_STANDARD=1";   /* rozpkg: স্বাক্ষর ছাড়া প্যাকেজ নয় */
     }
     environ = env;                               /* execvp এই PATH-ই দেখে */
     execvp(job_argv[0], job_argv);

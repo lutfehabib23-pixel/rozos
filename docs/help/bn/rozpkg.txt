@@ -39,6 +39,10 @@ administrator-এর (`runas rozpkg remove NAME`)। ডেস্কটপে ro
 0.41.10 থেকে `rozpkg install`, `reinstall` আর `upgrade` নিজেই এটা ঠিক করে, আর
 `rozpkg fix-modes` সাথে সাথে করে। শুধু বসানো প্যাকেজের bin ফোল্ডারের আসল প্রোগ্রাম
 (ELF বা "#!") ছোঁয়া হয়।
+ধাপ 42ae: অ্যাকাউন্ট আসার আগে বসানো প্যাকেজের ফাইল আর ফোল্ডার শুধু root-এর হতে পারে (তখন সাইন ইন করা
+ইউজারকে GCC বলত "cc1: permission denied")। fix-modes এখন মালিকের r আর x বিট সব ইউজারকেও দেয় (0700 হয়
+0755, 0600 হয় 0644; w কখনো নয়), শুধু বসানো প্যাকেজের root-এর ফাইল আর তাদের ফোল্ডারে; 0.42.30-এর প্রথম চালু
+একবার নিজেই করে।
 
 == repo (The repo) ==
 repo হলো index.txt আর .tar ফাইলসহ যেকোনো https (বা http) ফোল্ডার। SOURCE হতে পারে:
@@ -128,4 +132,4 @@ init `rozpkg bundled --offline` চালায়: যা এখনো বস�
                              হালনাগাদ হলে এক মিনিট পরে আবার চেষ্টা করুন -
                              নইলে বিশ্বাস করবেন না
   "older than the one you already have"   কেউ একটা পুরোনো তালিকা পাঠিয়েছে
-#en-sha 2e0f0813f1cc443c60518b389be6bebad21a124da5dc620766559dabccbdfa59
+#en-sha 0390b9105c80eae46c8e0e4b736f90d63a9c48e67c92caa430f5ce7f32c2c3d6

@@ -1202,12 +1202,25 @@ static int looks_runnable(const char *path)
     return ok;
 }
 
+/* ধাপ ৪২ae: ইউজার আসার আগে (ধাপ ৪২ড-র আগে) বসানো প্যাকেজের ফাইল বা ফোল্ডার শুধু root-এর হতে পারে (পুরোনো কার্নেল mode মানত না),
+ * তখন সাধারণ ইউজারের gcc "cc1: permission denied"। মালিকের r আর x বাকিদেরও দেওয়া — umask 022-এ বসালে যা হতো (0700 → 0755,
+ * 0600 → 0644)। শুধু root-এর সাধারণ ফাইল আর ফোল্ডার; w কখনো নয়। ফেরত 1 = বদলেছে */
+static int open_for_all(const char *p)
+{
+    struct stat st;
+    mode_t m, want;
+    if (lstat(p, &st) != 0 || st.st_uid != 0 || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) return 0;
+    m = st.st_mode & 07777;
+    want = m | (((m >> 6) & 5) * 011);
+    return want != m && chmod(p, want) == 0;
+}
+
 static int fix_modes(int verbose)
 {
     char line[1100], p[1200], list[1200];
     DIR *d = opendir(DB_DIR);
     struct dirent *de;
-    int n = 0;
+    int n = 0, opened = 0;
     while (d && (de = readdir(d)) != NULL) {
         size_t l = strlen(de->d_name);
         FILE *f;
@@ -1219,6 +1232,17 @@ static int fix_modes(int verbose)
             struct stat st;
             while (*s == '/') s++;
             l = strlen(s);
+            if (l) {                                 /* ধাপ ৪২ae: নিজে আর তার ওপরের ফোল্ডারগুলো */
+                char *e;
+                join_root(p, sizeof(p), s);
+                e = p + strlen(p);
+                while (e > p + 1 && e[-1] == '/') *--e = 0;
+                for (;;) {
+                    opened += open_for_all(p);
+                    if (!(e = strrchr(p, '/')) || e == p || (strcmp(root, "/") && (size_t)(e - p) <= strlen(root))) break;
+                    *e = 0;
+                }
+            }
             if (!l || s[l - 1] == '/' || !prog_dir_path(s)) continue;
             join_root(p, sizeof(p), s);
             if (stat(p, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0111) || !looks_runnable(p)) continue;
@@ -1233,6 +1257,7 @@ static int fix_modes(int verbose)
     }
     if (d) closedir(d);
     if (n) printf("rozpkg: %d installed program(s) can be run again (they had been installed without the x bit)\n", n);
+    if (opened) printf("rozpkg: %d installed file(s) and folder(s) can be read by every user now (they were root's only)\n", opened);
     else if (verbose) printf("rozpkg: all installed programs already have the x bit\n");
     return n;
 }
@@ -1311,6 +1336,11 @@ static int cmd_bundled(int offline)
         bad |= install_one(p->name, 0) < 0;
     }
     if (said) fix_modes(0);
+    else if (offline && access(DB_DIR "/../modes-42ae", F_OK) != 0) {    /* ধাপ ৪২ae: আগে বসানো প্যাকেজ একবার সবার জন্য খোলা */
+        int fd;
+        fix_modes(0);
+        if ((fd = open(DB_DIR "/../modes-42ae", O_WRONLY | O_CREAT, 0644)) >= 0) close(fd);
+    }
     return bad ? 1 : missing ? 3 : 0;
 }
 

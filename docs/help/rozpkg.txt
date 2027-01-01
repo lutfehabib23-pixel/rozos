@@ -43,6 +43,12 @@ to ignore the file mode), so Files and `which` think they are missing
 `rozpkg install`, `reinstall` and `upgrade` fix this by themselves, and
 `rozpkg fix-modes` does it at once. Only real programs (ELF or "#!") in
 the bin folders of installed packages are touched.
+Phase 42ae: files and folders of packages installed before there were
+accounts can be root's only (GCC then said "cc1: permission denied" to a
+signed-in user). fix-modes also gives every user the read and x bits the
+owner has (0700 becomes 0755, 0600 becomes 0644; never w), only for root's
+files of installed packages and their folders; the first start of 0.42.30
+does it once by itself.
 
 == The repo ==
 A repo is any https (or http) folder with an index.txt and the .tar
