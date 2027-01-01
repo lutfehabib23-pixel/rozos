@@ -31,6 +31,9 @@ The boot partition (FAT32, /dev/sda1) is mounted on /boot:
   /boot/limine.conf                 the menu, written by kinstall
   /boot/initrd.tar                  rescue files (all kernels share it)
 Older kernels than the last 3 are removed automatically.
+Phase 42am: /boot/osdev/list and /boot/osdev/NAME.elf are kernels of your
+own OS ([[osdev]] boot); every menu kinstall writes ends with an entry
+"My OS: NAME (osdev)" for each, never the default. `kinstall -l` names them.
 
 == If a new kernel does not boot ==
 1. Restart (in QEMU: Ctrl+A then X, then `make run-serial` again).

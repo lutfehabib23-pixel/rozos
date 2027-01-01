@@ -8103,6 +8103,36 @@ static void test_phase42aj(void)
     system("rm -rf /tmp/.st42aj");
 }
 
+/* ---------- ধাপ ৪২am: osdev boot — যা ফেরানোর কথা তা ফেরায়, আর তখন বুট মেনু একটুও বদলায় না ---------- */
+static void test_phase42am(void)
+{
+    static char before[16384], after[16384];
+    FILE *f;
+    size_t nb = 0, na = 0;
+    pid_t c;
+    int ok, s = -1;
+    if (!(f = fopen("/boot/limine.conf", "r"))) { printf("  (no /boot/limine.conf - osdev boot not checked)\n"); return; }
+    nb = fread(before, 1, sizeof(before), f);
+    fclose(f);
+    system("rm -rf /tmp/.st42am; mkdir -p /tmp/.st42am");
+    w42_write("/tmp/.st42am/notakernel.elf", "just text, not an ELF kernel\n");
+    ok = system("osdev boot /tmp/.st42am/notakernel.elf >/dev/null 2>&1") != 0 &&
+         system("osdev boot /tmp/.st42am/a.b.c >/dev/null 2>&1") != 0 &&
+         system("osdev boot -r 'a/b' >/dev/null 2>&1") != 0 && system("osdev boot -l >/dev/null") == 0;
+    if ((c = fork()) == 0) {                      /* সাধারণ ইউজার: ফাইল ঠিক হলেও administrator নয় */
+        int nul = open("/dev/null", O_WRONLY);
+        char *av[] = { "/bin/osdev", "boot", "/boot/rozos-factory.elf", NULL };
+        if (nul >= 0) { dup2(nul, 1); dup2(nul, 2); close(nul); }
+        be_user(60000, 60001, 0, NULL);
+        execv(av[0], av);
+        _exit(127);
+    }
+    ok = ok && c > 0 && waitpid(c, &s, 0) == c && WIFEXITED(s) && WEXITSTATUS(s) != 0;
+    if ((f = fopen("/boot/limine.conf", "r"))) { na = fread(after, 1, sizeof(after), f); fclose(f); }
+    check(ok && na == nb && !memcmp(before, after, nb), "osdev boot: refuses a non-kernel, a bad name and a non-administrator, and the menu stays");
+    system("rm -rf /tmp/.st42am");
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -8533,6 +8563,7 @@ static void test_phase38s(void)
     test_phase42al();                            /* ধাপ ৪২al: মডেল নিজের ফোল্ডারে */
     test_phase42ac();                            /* ধাপ ৪২ac: GCC আর binutils */
     test_phase42aj();                            /* ধাপ ৪২aj: osdev new, make iso */
+    test_phase42am();                            /* ধাপ ৪২am: osdev boot */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

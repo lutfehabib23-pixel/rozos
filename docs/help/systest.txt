@@ -89,5 +89,7 @@
       user `live` of the ISO: no password, only with the mark the kernel
       writes, and no account can be called live ([[user]]); downloaded AI
       models: a user's own folder, then everybody's ([[rozai]]).
+  42am) osdev boot refuses what is not a Limine kernel, a bad name and a
+      user who is not the administrator, and changes nothing then ([[osdev]]).
 The exit code is the number of failures (0 = all good).
 Source: userland/tests/systest.c. See [[processes]], [[syscalls]].

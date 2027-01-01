@@ -25,6 +25,8 @@ The ISO has its own menu. "rozOS" keeps your files on the pen drive
 and leaves every disk alone. Both sign in the user `live` ([[user]]), a pen
 drive used before phase 42ak stays root. "rozOS (root, no login)" and the
 text mode entry run as root.
+"My OS: NAME (osdev)" (phase 42am) at the end: a kernel of your own OS,
+put there with `runas osdev boot` ([[osdev]]); it is never the default.
 Other words for the kernel command line (in the menu press e on an entry,
 add to the `cmdline:` line, F10 to boot): `diskwrite` lets rozOS write to
 every disk on a real computer ([[disks]], phase 15b).

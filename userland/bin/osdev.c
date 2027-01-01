@@ -3,8 +3,12 @@
  *   osdev new NAME     এখনকার ফোল্ডারে NAME/ — ন্যূনতম kernel (পর্দায় লেখা + serial লগ), linker script,
  *                      Limine-এর config আর header, ফন্ট, Makefile (make, make iso)
  *
+ *   osdev boot [FILE]  ধাপ ৪২am (root: runas): FILE (ডিফল্ট এই ফোল্ডারের নাম.elf) → /boot/osdev/NAME.elf, নাম
+ *                      /boot/osdev/list-এ, তারপর kinstall -m — মেনুর শেষে "My OS: NAME (osdev)", কখনো ডিফল্ট নয়
+ *   osdev boot -l      তালিকা;   osdev boot -r NAME   সরানো
+ *
  * টেমপ্লেটগুলো এই ফাইলেই (নিচে), "@NAME@" নামে বদলায়। limine.h, ফন্ট আর তার লাইসেন্স rozOS থেকে কপি।
- * ফোল্ডার আগে থেকে থাকলে কিছুই লেখে না। পরে: osdev boot (নিজের kernel বুট মেনুতে)। */
+ * ফোল্ডার আগে থেকে থাকলে কিছুই লেখে না। boot শুধু /boot/osdev-এ লেখে, rozOS-এর নিজের কোনো ফাইলে হাত দেয় না। */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,11 +16,17 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #define LIMINE_H  "/usr/src/rozos/kernel/boot/limine.h"
 #define FONT_PSF  "/usr/share/fonts/rozos-mono-16.psf"
 #define FONT_LIC  "/usr/share/fonts/LICENSE-fonts.txt"
 #define GCC_BIN   "/usr/bin/gcc"
+#define BOOT_CONF "/boot/limine.conf"          /* ধাপ ৪২am: boot partition লাগানো থাকলে আছে */
+#define OS_DIR    "/boot/osdev"
+#define OS_LIST   OS_DIR "/list"
+#define OS_MAX    16                           /* kinstall-এর OSDEV_MAX */
+#define OS_MAXSZ  (64L * 1024 * 1024)
 
 static const char T_KERNEL[] =
     "/* @NAME@ — একটা ছোট kernel, rozOS-এর `osdev new` বানিয়েছে (help osdev)\n"
@@ -268,6 +278,9 @@ static void usage(void)
     fprintf(stderr,
             "usage: osdev new NAME     start your own OS: a small kernel in ./NAME\n"
             "                          (screen text + serial log, Limine, make, make iso)\n"
+            "       osdev boot [FILE]  put your kernel (default ./FOLDER.elf) in rozOS's boot menu\n"
+            "                          (as administrator: runas osdev boot)\n"
+            "       osdev boot -l      list;   osdev boot -r NAME   take it out again\n"
             "see: help osdev\n");
 }
 
@@ -344,14 +357,159 @@ static int cmd_new(const char *name)
         return 1;
     printf("osdev: made %s/ - kernel.c linker.ld limine.conf limine.h font.psf Makefile README.md\n", name);
     printf("next:\n  cd %s\n  make iso        (%s.iso boots with BIOS and UEFI: pen drive or QEMU)\n", name, name);
+    printf("  runas osdev boot   (or put it in rozOS's own boot menu - no pen drive needed)\n");   /* ধাপ ৪২am */
     if (stat(GCC_BIN, &st) < 0)
         printf("note: gcc is not here (live ISO?). An installed rozOS has gcc and binutils - help gcc\n");
+    return 0;
+}
+
+/* ---------- ধাপ ৪২am: osdev boot ---------- */
+static int read_list(char names[OS_MAX][40])
+{
+    FILE *f = fopen(OS_LIST, "r");
+    char line[64];
+    int n = 0;
+    if (!f) return 0;
+    while (n < OS_MAX && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n ")] = 0;
+        if (name_ok(line)) snprintf(names[n++], 40, "%s", line);
+    }
+    fclose(f);
+    return n;
+}
+
+static int write_list(char names[OS_MAX][40], int n)
+{
+    FILE *f = fopen(OS_LIST, "w");
+    int i;
+    if (!f) { fprintf(stderr, "osdev: %s: %s\n", OS_LIST, strerror(errno)); return -1; }
+    for (i = 0; i < n; i++) fprintf(f, "%s\n", names[i]);
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+static int menu(void)                            /* kinstall -m: মেনু নতুন করে, আমাদের এন্ট্রিসহ */
+{
+    char *av[] = { "/bin/kinstall", "-m", NULL };
+    int st = -1;
+    pid_t c = fork();
+    if (c == 0) { execv(av[0], av); _exit(127); }
+    if (c < 0 || waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st)) {
+        fprintf(stderr, "osdev: kinstall -m did not work - the boot menu is unchanged\n");
+        return -1;
+    }
+    sync();
+    return 0;
+}
+
+static int boot_ready(void)
+{
+    struct stat st;
+    if (geteuid() != 0) {
+        fprintf(stderr, "osdev: the boot menu belongs to the administrator - run: runas osdev boot ...\n");
+        return -1;
+    }
+    if (stat(BOOT_CONF, &st) < 0) {
+        fprintf(stderr, "osdev: no boot partition on /boot (live ISO?) - an installed rozOS has one; or: make iso\n");
+        return -1;
+    }
+    mkdir(OS_DIR, 0755);
+    return 0;
+}
+
+static int boot_list(void)
+{
+    char names[OS_MAX][40];
+    int i, n = read_list(names);
+    if (!n) { printf("no own kernels in the boot menu (osdev boot in your project folder)\n"); return 0; }
+    for (i = 0; i < n; i++) printf("  My OS: %s   %s/%s.elf\n", names[i], OS_DIR, names[i]);
+    return 0;
+}
+
+static int boot_remove(const char *name)
+{
+    char names[OS_MAX][40], path[128];
+    int i, j, n;
+    if (!name_ok(name)) { fprintf(stderr, "osdev: bad name %s\n", name); return 2; }
+    if (boot_ready() < 0) return 1;
+    n = read_list(names);
+    for (i = j = 0; i < n; i++) if (strcmp(names[i], name)) memmove(names[j++], names[i], 40);
+    if (j == n) { fprintf(stderr, "osdev: %s is not in the boot menu (osdev boot -l)\n", name); return 1; }
+    if (write_list(names, j) < 0) return 1;
+    snprintf(path, sizeof(path), "%s/%s.elf", OS_DIR, name);
+    unlink(path);
+    if (menu() < 0) return 1;
+    printf("osdev: %s is out of the boot menu\n", name);
+    return 0;
+}
+
+static int boot_add(const char *file)
+{
+    char def[300], cwd[256], name[64], path[128], names[OS_MAX][40], buf[8192];
+    unsigned char h[64];
+    const char *b, *dot;
+    struct stat st;
+    int in, out, i, n, ok = 1;
+    ssize_t k;
+    if (!file) {                                 /* এই ফোল্ডারের নাম = প্রজেক্টের নাম (osdev new) */
+        if (!getcwd(cwd, sizeof(cwd))) { perror("osdev"); return 1; }
+        b = strrchr(cwd, '/');
+        snprintf(def, sizeof(def), "%s.elf", b ? b + 1 : cwd);
+        file = def;
+    }
+    b = strrchr(file, '/');
+    b = b ? b + 1 : file;
+    dot = strrchr(b, '.');
+    if (!dot || strcmp(dot, ".elf") || dot == b || (size_t)(dot - b) >= sizeof(name)) {
+        fprintf(stderr, "osdev: %s - give the kernel file, NAME.elf (make builds it)\n", file);
+        return 2;
+    }
+    snprintf(name, sizeof(name), "%.*s", (int)(dot - b), b);
+    if (!name_ok(name)) { fprintf(stderr, "osdev: the name may have letters, digits, - and _ (up to 32)\n"); return 2; }
+    if ((in = open(file, O_RDONLY)) < 0) {
+        fprintf(stderr, "osdev: %s: %s%s\n", file, strerror(errno), errno == ENOENT ? " (run make first)" : "");
+        return 1;
+    }
+    /* ELF64, x86-64, executable, entry higher half-এ (Limine-এর kernel) */
+    if (fstat(in, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < 64 || st.st_size > OS_MAXSZ ||
+        read(in, h, sizeof(h)) != (ssize_t)sizeof(h) || memcmp(h, "\177ELF", 4) || h[4] != 2 || h[16] != 2 || h[18] != 62 ||
+        *(unsigned long long *)(h + 24) < 0xffffffff80000000ull) {
+        fprintf(stderr, "osdev: %s is not a Limine kernel (x86-64 ELF at 0xffffffff80000000, below 64 MB)\n", file);
+        close(in);
+        return 1;
+    }
+    if (boot_ready() < 0) { close(in); return 1; }
+    n = read_list(names);
+    for (i = 0; i < n && strcmp(names[i], name); i++) { }
+    if (i == n && n >= OS_MAX) { fprintf(stderr, "osdev: already %d kernels - osdev boot -r one first\n", OS_MAX); close(in); return 1; }
+    snprintf(path, sizeof(path), "%s/%s.elf", OS_DIR, name);
+    if ((out = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) {
+        fprintf(stderr, "osdev: %s: %s\n", path, strerror(errno));
+        close(in);
+        return 1;
+    }
+    lseek(in, 0, SEEK_SET);
+    while ((k = read(in, buf, sizeof(buf))) > 0) if (write(out, buf, (size_t)k) != k) { ok = 0; break; }
+    if (k < 0) ok = 0;
+    close(in);
+    if (close(out) != 0) ok = 0;
+    if (!ok) { fprintf(stderr, "osdev: could not write %s\n", path); unlink(path); return 1; }
+    if (i == n) { snprintf(names[n++], 40, "%s", name); if (write_list(names, n) < 0) return 1; }
+    if (menu() < 0) return 1;
+    printf("osdev: \"My OS: %s (osdev)\" is at the end of the boot menu (%s)\n"
+           "  reboot and choose it with the arrow keys; rozOS stays the default, so the next start is rozOS again\n"
+           "  take it out: runas osdev boot -r %s\n", name, path, name);
     return 0;
 }
 
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "new")) return cmd_new(argv[2]);
+    if (argc >= 2 && !strcmp(argv[1], "boot")) {   /* ধাপ ৪২am */
+        if (argc == 2) return boot_add(NULL);
+        if (argc == 3 && !strcmp(argv[2], "-l")) return boot_list();
+        if (argc == 4 && !strcmp(argv[2], "-r")) return boot_remove(argv[3]);
+        if (argc == 3 && argv[2][0] != '-') return boot_add(argv[2]);
+    }
     usage();
     return argc == 1 || (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) ? 0 : 2;
 }

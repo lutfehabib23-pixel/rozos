@@ -22,6 +22,20 @@ to a pen drive, or try it in QEMU on a PC:
 The screen shows the text, the serial port shows the log. Change kernel.c
 and run `make iso` again.
 
+== In rozOS's own boot menu (phase 42am) ==
+No pen drive needed: in the project folder, after `make`,
+  `runas osdev boot`
+copies myos.elf to /boot/osdev/myos.elf and adds "My OS: myos (osdev)" at
+the end of the boot menu ([[boot-menu]]). Restart and choose it with the
+arrow keys. rozOS stays the default, so the next start is rozOS again.
+After a change: `make`, then `runas osdev boot` again (it replaces it).
+  `osdev boot FILE.elf`      another kernel file (the name comes from it)
+  `osdev boot -l`            the list
+  `runas osdev boot -r myos` take it out of the menu
+It writes only in /boot/osdev, at most 16 kernels, each an x86-64 ELF for
+Limine (at 0xffffffff80000000) below 64 MB. The entry has no rozOS words
+and no initrd. [[kinstall]] keeps it whenever it writes the menu.
+
 == Notes ==
 - gcc comes with an installed rozOS. On the live ISO osdev still makes
   the folder, but make needs gcc (help [[gcc]]).

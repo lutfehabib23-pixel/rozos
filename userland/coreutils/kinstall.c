@@ -17,7 +17,9 @@
  *   /boot/kernels/list         ইনস্টল করা build, নতুনটা আগে (প্রতি লাইনে একটা)
  *   /boot/kernels/default      ডিফল্ট build ("factory" হতে পারে)
  * শেষ KEEP টা kernel রাখা হয়; ডিফল্টটা কখনো মোছা হয় না।
- * kernel-এর পরিচয়: ফাইলের ভেতরের "ROZOS-BUILD:<id>:<compiler>:<where>:<date>" (buildinfo.h)। */
+ * kernel-এর পরিচয়: ফাইলের ভেতরের "ROZOS-BUILD:<id>:<compiler>:<where>:<date>" (buildinfo.h)।
+ * ধাপ ৪২am: নিজের OS ([[osdev]] boot) — /boot/osdev/list-এর প্রতিটা NAME-এর জন্য মেনুর শেষে "My OS: NAME (osdev)"
+ * (/boot/osdev/NAME.elf, Limine protocol, কোনো initrd নয়)। কখনো ডিফল্ট নয়; যে-ই মেনু লিখুক (init, kinstall) থেকে যায়। */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +38,9 @@
 #define DEFAULT_SRC "/usr/src/rozos/build/rozos.elf"
 #define KEEP       3
 #define MAX_IDS    32
+#define OSDEV_DIR  BOOT "/osdev"           /* ধাপ ৪২am: osdev boot রাখে */
+#define OSDEV_LIST OSDEV_DIR "/list"
+#define OSDEV_MAX  16
 
 struct tag {
     char id[32], compiler[16], where[32], date[40];
@@ -178,6 +183,36 @@ static int has_id(const char *id)
     return 0;
 }
 
+/* ---------- ধাপ ৪২am: নিজের OS-এর kernel (osdev boot) ---------- */
+
+static int osdev_name_ok(const char *n)          /* osdev.c-র মতোই: a-z A-Z 0-9 - _, ৩২ পর্যন্ত */
+{
+    size_t i, len = strlen(n);
+    if (len < 1 || len > 32 || n[0] == '-' || n[0] == '.') return 0;
+    for (i = 0; i < len; i++)
+        if (!((n[i] >= 'a' && n[i] <= 'z') || (n[i] >= 'A' && n[i] <= 'Z') || (n[i] >= '0' && n[i] <= '9') ||
+              n[i] == '-' || n[i] == '_'))
+            return 0;
+    return 1;
+}
+
+/* তালিকার নাম যাদের ফাইল আছে; সংখ্যা */
+static int osdev_names(char names[OSDEV_MAX][40])
+{
+    FILE *f = fopen(OSDEV_LIST, "r");
+    char line[64], path[128];
+    int n = 0;
+    if (!f) return 0;
+    while (n < OSDEV_MAX && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n ")] = '\0';
+        if (!osdev_name_ok(line)) continue;
+        snprintf(path, sizeof(path), OSDEV_DIR "/%s.elf", line);
+        if (access(path, F_OK) == 0) snprintf(names[n++], 40, "%s", line);
+    }
+    fclose(f);
+    return n;
+}
+
 /* ---------- limine.conf ---------- */
 
 static char resolution[32];               /* ধাপ ১৩: "" = auto */
@@ -252,6 +287,16 @@ static int write_menu(void)
         fprintf(f, "    cmdline: console=fb,serial rollback\n");
         fprintf(f, "    module_path: boot():%s\n", access(BOOT "/initrd-previous.tar", F_OK) == 0 ? "/initrd-previous.tar" : "/initrd.tar");
         fprintf(f, "    module_cmdline: initrd\n\n");
+    }
+    {   /* ধাপ ৪২am: নিজের OS — rozOS-এর কোনো শব্দ বা initrd নয়, শুধু kernel */
+        char names[OSDEV_MAX][40];
+        int k, m = osdev_names(names);
+        for (k = 0; k < m; k++) {
+            fprintf(f, "/My OS: %s (osdev)\n", names[k]);
+            fprintf(f, "    protocol: limine\n");
+            if (resolution[0]) fprintf(f, "    resolution: %s\n", resolution);
+            fprintf(f, "    path: boot():/osdev/%s.elf\n\n", names[k]);
+        }
     }
     fclose(f);
     unlink(CONF_FILE);
@@ -363,6 +408,15 @@ static int cmd_list(void)
             printf("%s %-10s %-6s %-12s %-22s %8ld%s\n", !strcmp(id, def_id) ? "*" : " ",
                    shown, t.compiler, t.where, t.date, size / 1024,
                    i < nids ? "" : "  (never removed)");
+        }
+    }
+    {   /* ধাপ ৪২am */
+        char names[OSDEV_MAX][40];
+        int k, m = osdev_names(names);
+        if (m) {
+            printf("  your own OS (osdev boot, at the end of the menu):");
+            for (k = 0; k < m; k++) printf(" %s", names[k]);
+            printf("\n");
         }
     }
     load_resolution();

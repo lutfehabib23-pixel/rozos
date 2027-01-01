@@ -21,6 +21,19 @@ myos.elf আর myos.iso বানায়। ISO BIOS আর UEFI দুটো
   `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
 পর্দায় লেখা আসে, serial-এ লগ। kernel.c বদলে আবার `make iso` দিন।
 
+== rozOS-এর নিজের বুট মেনুতে (In rozOS's own boot menu, ধাপ 42am) ==
+পেন ড্রাইভ লাগে না: প্রজেক্টের ফোল্ডারে, `make`-এর পরে
+  `runas osdev boot`
+myos.elf-কে /boot/osdev/myos.elf-এ কপি করে আর বুট মেনুর ([[boot-menu]]) শেষে "My OS: myos
+(osdev)" যোগ করে। রিস্টার্ট করে তীর চিহ্নের কী দিয়ে সেটা বাছুন। ডিফল্ট rozOS-ই থাকে, তাই পরের
+চালু আবার rozOS। বদলের পরে: `make`, তারপর আবার `runas osdev boot` (আগেরটা বদলে দেয়)।
+  `osdev boot FILE.elf`      অন্য kernel ফাইল (নাম তা থেকেই)
+  `osdev boot -l`            তালিকা
+  `runas osdev boot -r myos` মেনু থেকে সরানো
+শুধু /boot/osdev-এ লেখে, সবচেয়ে বেশি ১৬টা kernel, প্রতিটা Limine-এর x86-64 ELF
+(0xffffffff80000000-এ) আর ৬৪ MB-এর কম। এন্ট্রিতে rozOS-এর কোনো শব্দ বা initrd নেই। [[kinstall]]
+যখনই মেনু লেখে, এটা রেখে দেয়।
+
 == নোট (Notes) ==
 - gcc আসে ইন্সটল করা rozOS-এর সাথে। লাইভ ISO-তে osdev ফোল্ডার ঠিকই বানায়, কিন্তু
   make-এর জন্য gcc লাগে (help [[gcc]])।
@@ -33,4 +46,4 @@ myos.elf আর myos.iso বানায়। ISO BIOS আর UEFI দুটো
   paging, timer, কিবোর্ড। শেখার জন্য rozOS-এর নিজের kernel /usr/src/rozos-এ
   ([[kernel]], [[kernel-build]])।
 [[make]], [[boot-menu]] দেখুন।
-#en-sha 92be1d12021e3317dbe942b5bcba3dc4c24cca2c8e053ef4fbaf00a5f843ba8e
+#en-sha 40290d351b50c55786a1a63ee2b505e6aa032868b0905c27dd78deab6757d7a7

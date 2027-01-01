@@ -87,6 +87,8 @@
   42ak) ইনস্টলারের বানানো প্রথম অ্যাকাউন্ট (rozauthd --setup); ISO-র `live` ইউজার: পাসওয়ার্ড নেই, শুধু
       কার্নেলের লেখা চিহ্ন থাকলে, আর কোনো অ্যাকাউন্টের নাম live হতে পারে না ([[user]]); নামানো AI model:
       ইউজারের নিজের ফোল্ডার, তারপর সবারটা ([[rozai]])।
+  42am) osdev boot যা Limine-এর kernel নয়, ভুল নাম আর administrator নয় এমন ইউজারকে ফেরায়, আর তখন
+      কিছুই বদলায় না ([[osdev]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha 33f2466abfddb1d964be8cf5091b515a8b1d353118737537384190bdd99d510b
+#en-sha 2c795dae276fa062141112d645038a733a79cd8a3e2db0f5c58c9c3724dc39c9

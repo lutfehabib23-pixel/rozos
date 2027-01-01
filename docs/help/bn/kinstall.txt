@@ -30,10 +30,13 @@ boot partition (FAT32, /dev/sda1) /boot-এ mount করা:
   /boot/limine.conf                 মেনু, kinstall-এর লেখা
   /boot/initrd.tar                  উদ্ধারের ফাইল (সব কার্নেল ভাগ করে)
 শেষ ৩টার চেয়ে পুরোনো কার্নেল নিজে থেকে সরানো হয়।
+ধাপ 42am: /boot/osdev/list আর /boot/osdev/NAME.elf হলো আপনার নিজের OS-এর কার্নেল ([[osdev]]
+boot); kinstall যে মেনুই লেখে তার শেষে প্রতিটার জন্য "My OS: NAME (osdev)" থাকে, কখনো ডিফল্ট
+নয়। `kinstall -l` এদের নাম দেখায়।
 
 == নতুন কার্নেল চালু না হলে (If a new kernel does not boot) ==
 1. আবার চালু করুন (QEMU-তে: Ctrl+A তারপর X, তারপর আবার `make run-serial`)।
 2. মেনুতে (৩ সেকেন্ড) তীর কী ব্যবহার করুন: একটা পুরোনো build বা "rozOS factory" বেছে Enter চাপুন।
 3. rozOS-এ: `kinstall -d <that build>` যাতে সেটা স্বাভাবিক থাকে।
 [[boot-menu]], [[partitions]] দেখুন।
-#en-sha 292b5f5980e27a24344537b424a44af2fc9e4a35db8cfbd69f01b87e9c80aeed
+#en-sha 683ca0550f7189b44da8c6cf73a1d53b1d155e315a2142b0df9a6968299592b6
