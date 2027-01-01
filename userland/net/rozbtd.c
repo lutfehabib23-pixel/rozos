@@ -25,6 +25,7 @@
 #ifndef HOSTTEST
 #include <sys/ioctl.h>                          /* ৩৭ত: AVRCP-র ভলিউম (mixer) */
 #include <sys/soundcard.h>
+#include <sys/prctl.h>                          /* ধাপ ৪৩খ: শব্দ আগে পালা পায় */
 #endif
 #ifdef HOSTTEST                                 /* হোস্টে নকল controller দিয়ে পরীক্ষা (rozOS-এ নয়) */
 #define BTD_SOCK "/tmp/bt-test/sock"
@@ -3647,6 +3648,9 @@ int main(void)
 #endif
     if (fd >= 0) { close(fd); fprintf(stderr, "rozbtd: already running\n"); return 0; }
     signal(SIGPIPE, SIG_IGN);
+#ifndef HOSTTEST
+    (void)prctl(0x524F5A01, -5L, 0L, 0L, 0L);    /* ধাপ ৪৩খ: PR_ROZ_THREAD_NICE — Bluetooth-এর শব্দ এখান দিয়ে যায়; বড় প্রোগ্রাম খোলার সময়ও আগে পালা */
+#endif
     mkdir("/var", 0755); mkdir("/var/log", 0755);
     dlog = fopen(DLOG, "a");
     lfd = socket(AF_UNIX, SOCK_STREAM, 0);

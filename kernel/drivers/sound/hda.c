@@ -679,6 +679,8 @@ static volatile int rep_pending;
 #define MAX_PS       8
 #define PS_PAGES     16
 #define PS_SIZE      (PS_PAGES * 4096u)          /* ২-এর ঘাত — ফ্রেম (২/৪ বাইট) কখনো ভাঙে না */
+#define PS_BIG_PAGES 128                         /* ধাপ ৪৩খ: ৫১২ KiB — যে প্রোগ্রাম SETFRAGMENT-এ ৩৪০ ms-এর বেশি চায় (গান) */
+#define PS_DEEP_MS   1000                        /* ৪৩খ: জমার সীমা এর বেশি = গান: যন্ত্রেও বেশি আগে থেকে */
 #define PS_ORPHAN    (-2)                        /* প্রোগ্রাম শেষ, জমা শব্দ বাজছে */
 #define PS_DEF_MS    341                         /* আগের মতো: ৬৪ KiB @ 48 kHz স্টেরিও */
 #define MIX_CHUNK    256                         /* ফ্রেম (স্ট্যাকে ২ KiB) */
@@ -689,7 +691,9 @@ struct pstream {
     char name[16];
     int opid;                      /* dmesg-এর জন্য (pid পরে ০/PS_ORPHAN হতে পারে) */
     int rate, ch;                  /* প্রোগ্রামের ফরম্যাট */
-    uint8_t *buf;                  /* PS_SIZE (একবার নেওয়া, পরে আবার ব্যবহার) */
+    uint8_t *buf;                  /* size বাইট (একবার নেওয়া, পরে আবার ব্যবহার) */
+    uint64_t phys;                 /* ৪৩খ: buf-এর ঠিকানা (বদলালে ফেরত দিতে) */
+    uint32_t size;                 /* ৪৩খ: PS_SIZE বা PS_BIG_PAGES পাতা (২-এর ঘাত); ০ = এখনো নেই */
     volatile uint64_t wr, rd;      /* বাইট (প্রোগ্রামের ফরম্যাটে): লেখা মোট, মেশানো মোট */
     uint32_t frac;                 /* prev-এর পরে কতটা (Q16) */
     int32_t prev[2];
@@ -859,7 +863,8 @@ static uint64_t ps_limit(const struct pstream *s)   /* কত বাইট জ�
 {
     unsigned fb = ps_fb(s);
     uint64_t b = (uint64_t)s->rate * fb * (s->lat_ms ? s->lat_ms : PS_DEF_MS) / 1000;
-    if (b > PS_SIZE - 1024) b = PS_SIZE - 1024;
+    uint32_t sz = s->size ? s->size : PS_SIZE;       /* ৪৩খ */
+    if (b > sz - 1024) b = sz - 1024;
     return b / fb * fb;
 }
 
@@ -933,6 +938,49 @@ static int ps_active_locked(void)                /* কোনো stream-এ শ�
     return 0;
 }
 
+/* ধাপ ৪৩খ: যারা বাজছে সবাই লম্বা জমা চেয়েছে (গান) — তখন যন্ত্রেও বেশি আগে থেকে; অন্য কেউ (ব্রাউজার, খেলা) বাজলে
+ * আগের মতো কম দেরি */
+static int ps_deep_locked(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MAX_PS; i++) {
+        if (!ps[i].pid || !ps[i].buf || ps[i].wr - ps[i].rd < ps_fb(&ps[i])) continue;
+        if (ps[i].lat_ms < PS_DEEP_MS) return 0;
+        n++;
+    }
+    return n > 0;
+}
+
+/* ধাপ ৪৩খ: কোনো প্রোগ্রাম সবে শুরু করেছে বা একটু পিছিয়ে — ms-এর চেয়ে কম শব্দ হাতে */
+static int ps_short_locked(unsigned ms)
+{
+    int i;
+    for (i = 0; i < MAX_PS; i++) {
+        uint64_t have = ps[i].wr - ps[i].rd;
+        if (!ps[i].pid || ps[i].pid == PS_ORPHAN || !ps[i].buf || have < ps_fb(&ps[i])) continue;
+        if (timer_uptime_ms() - ps[i].last_write > 120) continue;   /* আর লিখছে না: গানের শেষটুকু — অপেক্ষা নয় */
+        if (have < (uint64_t)ps[i].rate * ms / 1000 * ps_fb(&ps[i])) return 1;
+    }
+    return 0;
+}
+
+/* ধাপ ৪৩খ: বড় buffer (dsp_mu ধরে)। শুধু জমা শব্দ না থাকলে বদল — অবস্থান মাপে ভাগ হয়, তাই মাঝপথে নয়। RAM না পেলে
+ * আগেরটাই থাকে (সীমাও আগের) */
+static void ps_grow(struct pstream *s)
+{
+    uint64_t f, ph, old = 0;
+    if (s->size >= PS_BIG_PAGES * 4096u || s->wr != s->rd) return;
+    ph = alloc_dma(PS_BIG_PAGES);
+    if (!ph) return;
+    f = spin_lock_irqsave(&lk);
+    if (s->buf) old = s->phys;
+    s->phys = ph;
+    s->buf = (uint8_t *)pmm_phys_to_virt(ph);
+    s->size = PS_BIG_PAGES * 4096u;
+    spin_unlock_irqrestore(&lk, f);
+    if (old) pmm_free_pages(old, PS_PAGES);
+}
+
 static int ps_others_active(const struct pstream *me)
 {
     uint64_t f = spin_lock_irqsave(&lk);
@@ -946,7 +994,7 @@ static int ps_others_active(const struct pstream *me)
 static void ps_load(const struct pstream *s, int32_t v[2])
 {
     int16_t a[2];
-    uint32_t off = (uint32_t)(s->rd & (PS_SIZE - 1));
+    uint32_t off = (uint32_t)(s->rd & (s->size - 1));
     if (s->ch == 1) { memcpy(a, s->buf + off, 2); a[1] = a[0]; }
     else memcpy(a, s->buf + off, 4);
     v[0] = a[0];
@@ -1148,7 +1196,7 @@ static int sndmix_main(void *arg)
     (void)arg;
     for (;;) {
         uint64_t f;
-        int act;
+        int act, deep;
         if (info.present && n_outp && timer_uptime_ms() - jack_last >= 500) {   /* ধাপ ৩৯ঙ: জ্যাক */
             jack_last = timer_uptime_ms();
             kmutex_lock(&dsp_mu);
@@ -1172,13 +1220,23 @@ static int sndmix_main(void *arg)
         }
         f = spin_lock_irqsave(&lk);
         act = ps_active_locked();
+        deep = act && ps_deep_locked();              /* ৪৩খ */
+        /* ৪৩খ: এক টুকরোর (১০ ms) কম শব্দ, অথচ যন্ত্রে এখনো যথেষ্ট আছে — একটু অপেক্ষা; আগে বাকিটা চুপ দিয়ে ভরে
+         * গানের শুরুতে আর seek-এর পরে ছোট ছোট ফাঁক পড়ত */
+        if (act && ps_short_locked(12) && uaudio_out_queued_ms() > 40) {
+            spin_unlock_irqrestore(&lk, f);
+            sched_sleep_ms(4);
+            continue;
+        }
         if (act) {
             mix_chunk(ub, USB_CHUNK / 2, 48000, 0);  /* ভলিউম uaudio/bta নিজে (Bluetooth-এ স্পিকারের নিজের ভলিউম) */
             mix_chunk(ub + USB_CHUNK, USB_CHUNK / 2, 48000, 0);
         }
         spin_unlock_irqrestore(&lk, f);
         if (!act) { sched_sleep_ms(10); continue; }
-        uaudio_out_latency(48000u * 4u * 100u / 1000u, 48000, 2);   /* যন্ত্রে ~১০০ ms — নতুন শব্দ দ্রুত শোনা যায় */
+        /* যন্ত্রে ~১০০ ms — নতুন শব্দ দ্রুত শোনা যায়; ৪৩খ: শুধু গান বাজলে ~২৫০ ms — কিছু আটকালেও গান চলে */
+        uaudio_out_deep(deep);
+        uaudio_out_latency(48000u * 4u * (deep ? 250u : 100u) / 1000u, 48000, 2);
         if (uaudio_write(ub, sizeof(ub), 48000, 2, vol_l, vol_r) < 0) sched_sleep_ms(10);
     }
     return 0;
@@ -1218,9 +1276,13 @@ static int64_t dsp_write_l(void *ctx, uint64_t o, const void *buf, size_t len)
     s = ps_get(1);
     if (!s) return -EBUSY;                           /* ৮টা প্রোগ্রাম একসাথে বাজাচ্ছে */
     if (!s->buf) {
-        uint64_t ph = alloc_dma(PS_PAGES);
+        uint64_t ph = alloc_dma(PS_PAGES), f0;
         if (!ph) return -ENOMEM;
+        f0 = spin_lock_irqsave(&lk);                 /* ৪৩খ: size আর buf একসাথে */
+        s->size = PS_SIZE;
+        s->phys = ph;
         s->buf = (uint8_t *)pmm_phys_to_virt(ph);
+        spin_unlock_irqrestore(&lk, f0);
     }
     mix_thread_ensure();
     fb = ps_fb(s);
@@ -1241,8 +1303,8 @@ static int64_t dsp_write_l(void *ctx, uint64_t o, const void *buf, size_t len)
             continue;
         }
         {
-            uint32_t off = (uint32_t)(s->wr & (PS_SIZE - 1));
-            uint64_t n = PS_SIZE - off;
+            uint32_t off = (uint32_t)(s->wr & (s->size - 1));
+            uint64_t n = s->size - off;
             if (n > sp) n = sp;
             if (n > len - done) n = len - done;
             memcpy(s->buf + off, src + done, n);     /* মেশানো [rd, wr) পড়ে — এখানে তার বাইরে */
@@ -1717,7 +1779,11 @@ static int hda_ioctl_l(int mixer, uint64_t req, uint64_t arg,
         bps = (uint32_t)s->rate * ps_fb(s);
         minb = bps * 85 / 1000;
         if (want < minb) want = minb;
-        if (want > PS_SIZE - 1024) want = PS_SIZE - 1024;
+        if (want > PS_SIZE - 1024) ps_grow(s);       /* ৪৩খ: গান — বড় buffer (না পেলে আগের সীমা) */
+        {
+            uint32_t sz = s->size ? s->size : PS_SIZE;
+            if (want > sz - 1024) want = sz - 1024;
+        }
         s->lat_ms = (uint32_t)((uint64_t)want * 1000 / bps);
         if (s->lat_ms < 85) s->lat_ms = 85;
         /* ধাপ ৩৪ঘ: USB স্পিকারের দেরি — ৩৯ঘ থেকে sndmix নিজে (~১০০ ms) */

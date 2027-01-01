@@ -89,6 +89,8 @@ struct ring {
     volatile struct trb *t;
     uint64_t phys;
     uint32_t enq, cycle;
+    uint32_t trbs;                                /* ধাপ ৪৩খ: কয় ঘর (সাধারণত RING_TRBS; HS স্পিকারে AU_BIG_TRBS) */
+    uint64_t mem, pages;                          /* আসল জায়গা (বড় ring সাজাতে একটু বেশি নেওয়া) — ফেরত দিতে */
 };
 
 struct usb_ep {
@@ -103,7 +105,12 @@ struct usb_ep {
 struct xhci;
 
 /* ধাপ ৩৪ঘ: USB অডিওর একটা stream (মাইক = IN, স্পিকার = OUT) — হেডসেটে দুটোই একসাথে */
-#define AU_SLOTS (RING_TRBS - 1)                 /* ring-এর প্রতি ঘরে নিজের বাফার (শেষটা Link) */
+/* ring-এর প্রতি ঘরে নিজের বাফার (শেষটা Link): s->slots = ring.trbs − ১।
+ * ধাপ ৪৩খ: 480 Mb/s-এর স্পিকারে এক ঘর মাত্র 125 µs, তাই ২৫৫ ঘরে ~৩০ ms-এর বেশি আগে থেকে দেওয়া যেত না (সীমা ২০০ =
+ * ২৫ ms) — তখন ring বড় */
+#define AU_BIG_TRBS  1024
+#define AU_AHEAD_MS  64                          /* সাধারণ: কতটা শব্দ যন্ত্রের ring-এ আগে থেকে */
+#define AU_DEEP_MS   200                         /* শুধু গান বাজলে (uaudio_out_deep) — কিছু আটকালেও শব্দ চলে */
 struct au_stream {
     int as_if, alt, in, link, clock;              /* AudioStreaming interface, alt, দিক; UAC2: terminal, clock */
     uint8_t ep_addr;
@@ -115,11 +122,12 @@ struct au_stream {
     uint64_t buf_phys;
     uint64_t buf_pages;                           /* ধাপ ৪১শ: খুললে ফেরত দিতে */
     volatile int running, want;
-    int target, inflight, deq, ioc_every;
+    int target, deep, inflight, deq, ioc_every;   /* ৪৩খ: deep = গান বাজার সময়ের target */
+    int slots;                                    /* ৪৩খ */
     uint32_t ioc_ctr, acc;                        /* acc: OUT-এ ফ্রেম গোনার ভগ্নাংশ */
     uint64_t qframes;                             /* OUT: যন্ত্রে পাঠানো অথচ এখনো বাজেনি এমন ফ্রেম */
-    uint16_t slen[AU_SLOTS];                      /* প্রতি ঘরের বাইট (IN: ছোট packet-এ আসল মাপ) */
-    uint8_t qioc[AU_SLOTS];                       /* এই ঘরে IOC আছে */
+    uint16_t *slen;                               /* প্রতি ঘরের বাইট (IN: ছোট packet-এ আসল মাপ); ৪৩খ: buf-এর শেষে */
+    uint8_t *qioc;                                /* এই ঘরে IOC আছে; ৪৩খ: buf-এর শেষে */
     uint64_t frames, pkts, nshort, missed, err, starts, last_ev;
 };
 
@@ -304,8 +312,26 @@ static void idle_wait(struct xhci *hc, uint64_t seen)
 
 static int ring_init(struct xhci *hc, struct ring *r)
 {
-    r->phys = dma(hc, 1);
+    r->phys = r->mem = dma(hc, 1);
     if (!r->phys) return -ENOMEM;
+    r->pages = 1;
+    r->trbs = RING_TRBS;
+    r->t = (volatile struct trb *)pmm_phys_to_virt(r->phys);
+    r->enq = 0;
+    r->cycle = 1;
+    return 0;
+}
+
+/* ধাপ ৪৩খ: AU_BIG_TRBS ঘরের ring (১৬ KiB)। xHCI-র নিয়ম: ring-এর এক টুকরো ৬৪ KiB-এর সীমা পেরোয় না — ১৬ KiB-এ সাজানো
+ * থাকলে কখনো পেরোয় না, তাই ৭ পাতা নিয়ে তার ভেতরে সাজানো। RAM না পেলে <0 */
+static int ring_init_big(struct xhci *hc, struct ring *r)
+{
+    uint64_t bytes = AU_BIG_TRBS * 16u, pages = bytes / VMM_PAGE_SIZE * 2 - 1, m = dma(hc, pages);
+    if (!m) return -ENOMEM;
+    r->mem = m;
+    r->pages = pages;
+    r->phys = (m + bytes - 1) & ~(bytes - 1);
+    r->trbs = AU_BIG_TRBS;
     r->t = (volatile struct trb *)pmm_phys_to_virt(r->phys);
     r->enq = 0;
     r->cycle = 1;
@@ -323,7 +349,7 @@ static uint64_t ring_push(struct ring *r, uint32_t d0, uint32_t d1, uint32_t d2,
     __asm__ __volatile__("" : : : "memory");
     t->d3 = (d3 & ~1u) | r->cycle;              /* cycle বিট শেষে — তখনই TRB "তৈরি" */
     r->enq++;
-    if (r->enq == RING_TRBS - 1) {               /* শেষ ঘর: Link TRB → শুরুতে, cycle উল্টো */
+    if (r->enq == r->trbs - 1) {                 /* শেষ ঘর: Link TRB → শুরুতে, cycle উল্টো */
         volatile struct trb *l = &r->t[r->enq];
         uint32_t type = (d3 >> 10) & 0x3F;
         /* ধাপ ২৪ঙ: TD (একাধিক TRB-এর কাজ) Link পেরিয়ে চললে Link-এও Chain (বিট ৪) — xHCI
@@ -641,6 +667,7 @@ static void clear_halt(struct usb_dev *d, int dci, uint8_t addr)
  * Stream Array, ৪ ঘর — শুধু stream ১ ব্যবহার, একবারে একটা কমান্ড) */
 static int add_endpoint_ex(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t mps, uint8_t interval,
                            int ss_burst, int streams);
+static int big_ring_next;                        /* ধাপ ৪৩খ: au_setup_stream — পরের endpoint-এ বড় ring (hc->lock ধরা) */
 static int add_endpoint(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16_t mps, uint8_t interval)
 {
     return add_endpoint_ex(d, addr, attr, mps, interval, 0, 0);
@@ -654,7 +681,8 @@ static int add_endpoint_ex(struct usb_dev *d, uint8_t addr, uint8_t attr, uint16
     uint32_t esit = 0;
     uint32_t *icc, *slot, *ep;
     if (dci < 2 || dci > 31) return -EINVAL;
-    if (ring_init(d->hc, &d->ep[dci].ring) < 0) return -ENOMEM;
+    if (!(big_ring_next && ring_init_big(d->hc, &d->ep[dci].ring) == 0) &&
+        ring_init(d->hc, &d->ep[dci].ring) < 0) return -ENOMEM;
     d->ep[dci].dci = dci;
     d->ep[dci].mps = mps & 0x7FF;
     {                                            /* ধাপ ৩৪ঘ: HS isochronous/interrupt-এ প্রতি টুকরোয় বাড়তি packet (১১-১২ বিট) */
@@ -2388,6 +2416,7 @@ static int bta_rate = 44100, bta_delay_ms = 150, bta_have_prev, bta_src_rate, bt
 static volatile int bta_absvol;                  /* ধাপ ৩৮ম: স্পিকার নিজে ভলিউম বদলায় (AVRCP absolute volume) — এখানে পুরো জোরে */
 static uint32_t bta_limit = BTA_RING_FRAMES / 2, bta_pos;
 static int32_t bta_prev[2];
+static volatile int bta_gl = 32768, bta_gr = 32768;   /* ধাপ ৪৩খ: ভলিউম rozbtd নেওয়ার সময় — জমা বেশি হলেও বদল দ্রুত শোনা যায় */
 static uint64_t bta_underrun_reads, bta_frames_total;
 static uint64_t bti_keys, bti_moves;              /* ধাপ ৩৫ঙ: /dev/btinput */
 
@@ -2412,8 +2441,8 @@ static int64_t bta_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
     if (!n) { bta_underrun_reads++; return 0; }
     for (i = 0; i < n; i++) {
         uint32_t r = (uint32_t)((bta_rd + i) % BTA_RING_FRAMES);
-        o[i * 2] = bta_ring[r * 2];
-        o[i * 2 + 1] = bta_ring[r * 2 + 1];
+        o[i * 2] = (int16_t)((int32_t)bta_ring[r * 2] * bta_gl >> 15);
+        o[i * 2 + 1] = (int16_t)((int32_t)bta_ring[r * 2 + 1] * bta_gr >> 15);
     }
     bta_rd = bta_rd + n;
     bta_frames_total += n;
@@ -2496,6 +2525,8 @@ static int64_t bta_write(const void *buf, size_t len, int rate, int channels, in
     uint32_t step, maxout;
     int gl = vol_l * vol_l * 32768 / 10000, gr = vol_r * vol_r * 32768 / 10000;
     if (bta_absvol) { gl = 32768; gr = 32768; }      /* ধাপ ৩৮ম: স্পিকারই কমায় (AVRCP absolute volume) — দুবার কমানো নয় */
+    bta_gl = gl;                                     /* ৪৩খ: লাগানো হয় bta_dev_read-এ */
+    bta_gr = gr;
     uint64_t moved_at = timer_uptime_ms(), last_rd = bta_rd;
     if (rate < 4000) rate = 48000;
     len -= len % fb;
@@ -2516,8 +2547,8 @@ static int64_t bta_write(const void *buf, size_t len, int rate, int channels, in
             continue;
         }
         memcpy(in, src + done, fb);
-        l = (int32_t)in[0] * gl >> 15;
-        r = (channels == 1 ? (int32_t)in[0] : (int32_t)in[1]) * gr >> 15;
+        l = in[0];
+        r = channels == 1 ? in[0] : in[1];
         done += fb;
         if (!bta_have_prev) { bta_prev[0] = l; bta_prev[1] = r; bta_have_prev = 1; bta_pos = 0; continue; }
         while (bta_pos < 65536) {
@@ -2627,6 +2658,9 @@ static int ao_route_usb = 1;                     /* 1 = USB স্পিকা�
 static int ao_have_prev, ao_src_rate, ao_src_ch;
 static int32_t ao_prev[2];
 static uint32_t ao_pos;                          /* rate বদলের অবস্থান (১৬.১৬) */
+/* ধাপ ৪৩খ: ভলিউম TRB ভরার সময় (জমা বেশি হলেও বদল দ্রুত শোনা যায়); ao_deep = শুধু গান বাজছে, ring-এ বেশি আগে থেকে;
+ * ao_hush = RESET হয়েছে: ring-এ দেওয়া অথচ না-বাজা শব্দও চুপ (pause সাথে সাথে) */
+static volatile int ao_gl = 32768, ao_gr = 32768, ao_deep, ao_hush;
 
 static int au_sample(const uint8_t *p, int sub)  /* স্যাম্পলের ওপরের ১৬ বিট (LE, ২/৩/৪ বাইট) */
 {
@@ -2667,8 +2701,8 @@ static void au_queue_one(struct usb_dev *d, struct au_stream *s)
                 d->au_tone_ph++;
             } else if (feed && ao_rd < ao_wr) {  /* ৩৪ঘ: /dev/dsp-এর শব্দ */
                 uint32_t k = (uint32_t)(ao_rd % AO_RING_FRAMES);
-                l = ao_ring[k * 2];
-                r = ao_ring[k * 2 + 1];
+                l = (int32_t)ao_ring[k * 2] * ao_gl >> 15;
+                r = (int32_t)ao_ring[k * 2 + 1] * ao_gr >> 15;
                 ao_rd = ao_rd + 1;
                 got++;
             }
@@ -2689,7 +2723,14 @@ static void au_queue_one(struct usb_dev *d, struct au_stream *s)
 static void au_topup(struct usb_dev *d, struct au_stream *s)
 {
     int n = 0;
+    if (ao_hush && !s->in && d == au_spk) {      /* ৪৩খ: RESET — ring-এর বাকি শব্দ চুপ (সব ঘরে ০, ঘরগুলো যেমন আছে) */
+        ao_hush = 0;
+        memset(s->buf, 0, (size_t)s->slots * s->stride);
+    }
     while (s->inflight < s->target) { au_queue_one(d, s); n++; }
+    /* ৪৩খ: গান — target-এর পরেও, কিন্তু শুধু আসল শব্দ থাকলে (নইলে ঘরগুলো চুপ দিয়ে ভরে শুরুতে ফাঁক পড়ত) */
+    while (!s->in && ao_deep && d == au_spk && ao_route_usb && s->inflight < s->deep &&
+           ao_wr - ao_rd > (uint64_t)s->rate / 50) { au_queue_one(d, s); n++; }
     if (n) ring_doorbell(d->hc, d->slot, s->dci);
 }
 
@@ -2718,7 +2759,7 @@ static void au_event(struct usb_dev *d, struct au_stream *s, uint64_t trb, uint3
     int idx, k, steps;
     if (!s->running) return;                     /* থামানোর পরের "Stopped" ঘটনা */
     s->last_ev = timer_uptime_ms();
-    if (!(trb >= ep->ring.phys && trb < ep->ring.phys + (uint64_t)AU_SLOTS * 16)) {
+    if (!(trb >= ep->ring.phys && trb < ep->ring.phys + (uint64_t)s->slots * 16)) {
         if (cc == 14 || cc == 15) {              /* ring ফাঁকা (underrun/overrun) — সব শেষ হয়ে গেছে */
             s->inflight = 0;
             s->qframes = 0;
@@ -2738,10 +2779,10 @@ static void au_event(struct usb_dev *d, struct au_stream *s, uint64_t trb, uint3
         else s->err++;
     }
     if (!s->qioc[idx] && (cc == CC_SHORT || cc == CC_SUCCESS)) return;   /* শুধু মাপ জানা — IOC-এ নেওয়া হবে */
-    steps = (idx - s->deq + AU_SLOTS) % AU_SLOTS + 1;   /* এই ঘর পর্যন্ত সব শেষ */
+    steps = (idx - s->deq + s->slots) % s->slots + 1;   /* এই ঘর পর্যন্ত সব শেষ */
     if (steps > s->inflight) steps = s->inflight;
     for (k = 0; k < steps; k++) {
-        int j = (s->deq + k) % AU_SLOTS;
+        int j = (s->deq + k) % s->slots;
         s->pkts++;
         if (s->in) {
             au_take_in(d, s, j);
@@ -2753,7 +2794,7 @@ static void au_event(struct usb_dev *d, struct au_stream *s, uint64_t trb, uint3
     }
     s->inflight -= steps;
     if (s->inflight < 0) s->inflight = 0;
-    s->deq = (idx + 1) % AU_SLOTS;
+    s->deq = (idx + 1) % s->slots;
     au_topup(d, s);
 }
 
@@ -3051,25 +3092,36 @@ static int au_parse(struct usb_dev *d, const uint8_t *cfg, int total)
 /* একটা stream-এর endpoint আর বাফার */
 static int au_setup_stream(struct usb_dev *d, struct au_stream *s)
 {
-    int dci = add_endpoint(d, s->ep_addr, 1, s->mps_raw, (uint8_t)s->ivl_b);
     uint32_t pages, us;
-    int b = s->ivl_b ? s->ivl_b : 1;
+    uint64_t bytes;
+    int dci, b = s->ivl_b ? s->ivl_b : 1;
+    big_ring_next = !s->in && d->speed >= 3 && b <= 3;     /* ৪৩খ: এক ঘর ১ ms-এর কম */
+    dci = add_endpoint(d, s->ep_addr, 1, s->mps_raw, (uint8_t)s->ivl_b);
+    big_ring_next = 0;
     if (dci < 0) return dci;
+    s->slots = (int)d->ep[dci].ring.trbs - 1;
     s->dci = dci;
     s->ivl = d->speed >= 3 ? b - 1 : b - 1 + 3;           /* 125 µs-এর ঘাত (add_endpoint-এর মতো) */
     if (s->ivl > 15) s->ivl = 15;
     s->mps = (s->mps_raw & 0x7FF) * (d->speed == 3 ? ((s->mps_raw >> 11) & 3) + 1 : 1);
     s->stride = 64;
     while (s->stride < (uint32_t)s->mps) s->stride <<= 1;
-    pages = (AU_SLOTS * s->stride + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
+    bytes = (uint64_t)s->slots * s->stride;
+    pages = (uint32_t)((bytes + (uint64_t)s->slots * 3 + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE);   /* ৪৩খ: শেষে slen, qioc */
     s->buf_phys = dma(d->hc, pages);
     s->buf_pages = pages;                                  /* ধাপ ৪১শ */
     if (!s->buf_phys) return -ENOMEM;
     s->buf = (uint8_t *)pmm_phys_to_virt(s->buf_phys);
+    s->slen = (uint16_t *)(void *)(s->buf + bytes);        /* stride ৬৪-এর গুণ — সাজানো */
+    s->qioc = (uint8_t *)(s->slen + s->slots);
     us = 125u << s->ivl;                                   /* একটা TRB কত µs */
-    s->target = (int)(64000 / us);                         /* ~৬৪ ms সামনে */
+    s->target = (int)(AU_AHEAD_MS * 1000 / us);            /* ~৬৪ ms সামনে */
+    s->deep = (int)(AU_DEEP_MS * 1000 / us);               /* ৪৩খ: গান — ~২০০ ms (125 µs-এর ঘরে ~১২০) */
     if (s->target < 8) s->target = 8;
-    if (s->target > 200) s->target = 200;
+    if (s->deep < 8) s->deep = 8;
+    b = s->slots - s->slots / 16;                          /* ৪৩খ: আগে সবসময় ২০০ */
+    if (s->target > b) s->target = b;
+    if (s->deep > b) s->deep = b;
     s->ioc_every = us >= 1000 ? 1 : (int)(1000 / us);      /* ~১ ms-এ একটা ঘটনা */
     return 0;
 }
@@ -3267,6 +3319,7 @@ uint64_t uaudio_out_played(int rate, int channels)  /* GETOPTR */
 void uaudio_out_flush(void)                      /* RESET: জমা শব্দ বাদ, দেরির সীমা আগের মতো */
 {
     ao_rd = ao_wr;
+    ao_hush = 1;                                 /* ৪৩খ: যন্ত্রের ring-এ দেওয়া অংশও (পরের ঘটনায়, ~১ ms) */
     ao_have_prev = 0;
     ao_limit = AO_RING_FRAMES - 256;
     if (bta_on) { bta_rd = bta_wr; bta_have_prev = 0; bta_limit = BTA_RING_FRAMES / 2; }   /* ধাপ ৩৫গ */
@@ -3285,12 +3338,23 @@ void uaudio_out_latency(uint32_t bytes, int rate, int channels)   /* SETFRAGMENT
     ao_limit = (uint32_t)fr;
 }
 
+/* ধাপ ৪৩খ: যন্ত্রে এখন কত ms শব্দ জমা (Bluetooth-এ স্পিকারের নিজের দেরি বাদে) */
+uint32_t uaudio_out_queued_ms(void)
+{
+    uint64_t rd;
+    if (bta_on) { rd = bta_rd; return (uint32_t)((bta_wr - rd) * 1000 / (uint64_t)bta_rate); }
+    rd = ao_rd;
+    return au_spk ? (uint32_t)((ao_wr - rd + au_spk->aus[1].qframes) * 1000 / (uint64_t)ao_dev_rate()) : 0;
+}
+
+void uaudio_out_deep(int on) { ao_deep = on; }   /* ধাপ ৪৩খ: sndmix — এখন শুধু গান (লম্বা জমা চাওয়া প্রোগ্রাম) বাজছে */
+
 void uaudio_out_drain(void)                      /* SYNC: জমা সব বাজা পর্যন্ত (৩ s সীমা) */
 {
     uint64_t end = timer_uptime_ms() + 3000;
     if (bta_on) { bta_drain(); return; }             /* ধাপ ৩৫গ */
     while (au_spk && ao_rd < ao_wr && timer_uptime_ms() < end && !sched_should_abort()) sched_sleep_ms(5);
-    if (au_spk && au_spk->aus[1].qframes) sched_sleep_ms(70);   /* যন্ত্রের ~৬৪ ms */
+    if (au_spk && au_spk->aus[1].qframes) sched_sleep_ms(ao_deep ? AU_DEEP_MS + 6 : 70);   /* যন্ত্রের ~৬৪ ms (৪৩খ: গানে বেশি) */
 }
 
 /* /dev/dsp write: চাওয়া rate/channels থেকে ডিভাইসের rate-এ (রৈখিক interpolation), volume hda-র মতো */
@@ -3307,6 +3371,8 @@ int64_t uaudio_write(const void *buf, size_t len, int rate, int channels, int vo
     if (bta_live()) return bta_write(buf, len, rate, channels, vol_l, vol_r);   /* ধাপ ৩৫গ */
     if (!d) return -ENODEV;
     s = &d->aus[1];
+    ao_gl = gl;                                  /* ৪৩খ: লাগানো হয় au_queue_one-এ */
+    ao_gr = gr;
     if (rate < 4000) rate = 48000;
     len -= len % fb;
     if (rate != ao_src_rate || channels != ao_src_ch) {
@@ -3337,8 +3403,8 @@ int64_t uaudio_write(const void *buf, size_t len, int rate, int channels, int vo
             continue;
         }
         memcpy(in, src + done, fb);
-        l = (int32_t)in[0] * gl >> 15;
-        r = (channels == 1 ? (int32_t)in[0] : (int32_t)in[1]) * gr >> 15;
+        l = in[0];
+        r = channels == 1 ? in[0] : in[1];
         done += fb;
         if (!ao_have_prev) {
             ao_prev[0] = l;
@@ -3392,6 +3458,9 @@ static void au_stat_dump(void)
                     (unsigned long long)s->frames, (unsigned long long)s->missed, (unsigned long long)s->err,
                     k ? "underruns" : "overruns",
                     (unsigned long long)(k ? (d == au_spk ? ao_underruns : 0) : (d == au_mic ? au_overruns : 0)));
+            kprintf("    one packet %u us, sound kept ahead: %u ms, for music %u ms, now %u ms\n", 125u << s->ivl,   /* ৪৩খ */
+                    (unsigned)s->target * (125u << s->ivl) / 1000, (unsigned)s->deep * (125u << s->ivl) / 1000,
+                    (unsigned)s->inflight * (125u << s->ivl) / 1000);
         }
     }
     if (au_spk) kprintf("  playback goes to: %s (kmon: uaudio route usb|hda)\n", ao_route_usb ? "USB" : "HD Audio");
@@ -3459,12 +3528,18 @@ static void free_dma(uint64_t *phys, uint64_t pages)
     *phys = 0;
 }
 
+static void free_ring(struct ring *r)            /* ধাপ ৪৩খ: বড় ring-এর আসল জায়গা আলাদা */
+{
+    free_dma(&r->mem, r->pages);
+    r->phys = 0;
+}
+
 static void dev_free_dma(struct usb_dev *d)
 {
     int i;
-    free_dma(&d->ep0.ring.phys, 1);
+    free_ring(&d->ep0.ring);
     for (i = 0; i < 32; i++) {
-        free_dma(&d->ep[i].ring.phys, 1);
+        free_ring(&d->ep[i].ring);
         free_dma(&d->ep[i].sca_phys, 1);
     }
     free_dma(&d->out_phys, 1);

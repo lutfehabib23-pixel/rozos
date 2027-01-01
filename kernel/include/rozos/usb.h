@@ -44,6 +44,8 @@ uint64_t uaudio_out_delay(int rate, int channels);
 uint64_t uaudio_out_played(int rate, int channels);
 void     uaudio_out_flush(void);
 void     uaudio_out_drain(void);
+uint32_t uaudio_out_queued_ms(void);                  /* ধাপ ৪৩খ: যন্ত্রে জমা শব্দ */
+void     uaudio_out_deep(int on);                 /* ধাপ ৪৩খ: শুধু গান বাজছে — যন্ত্রে বেশি আগে থেকে */
 void     uaudio_out_latency(uint32_t bytes, int rate, int channels);
 
 /* ধাপ ৪২ছ: /dev/video0 (USB ক্যামেরা, V4L2-এর অংশ) — in/out = copy_from_user/copy_to_user */

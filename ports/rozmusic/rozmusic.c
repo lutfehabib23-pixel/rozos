@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/soundcard.h>
@@ -214,6 +215,20 @@ static AVIOContext *song_open(const char *path)
 #define PR_ROZ_THREAD_NICE 0x524F5A01            /* ধাপ ৪১খ */
 #endif
 
+/* ধাপ ৪৩খ: জমা শব্দ বাদ, আর পরের লেখায় ~২ s জমা (আগে ~৩৪০ ms) — কম্পিউটার একটু আটকালেও গান চলে। RESET সীমাটা আগের মতো
+ * করে দেয়, তাই প্রতিবার আবার চাওয়া। pause, seek, পরের গান এটা দিয়েই যায়, তাই সাথে সাথে। পুরোনো কার্নেল যতটা পারে দেয় */
+static void dsp_deep(void)
+{
+    int frag = (94 << 16) | 12;
+    if (dsp >= 0) ioctl(dsp, SNDCTL_DSP_SETFRAGMENT, &frag);
+}
+
+static void dsp_restart(void)
+{
+    if (dsp >= 0) ioctl(dsp, SNDCTL_DSP_RESET, 0);
+    dsp_deep();
+}
+
 static void *player(void *arg)
 {
     AVFormatContext *ic = NULL;
@@ -223,7 +238,7 @@ static void *player(void *arg)
     AVPacket *pkt = av_packet_alloc();
     AVFrame *fr = av_frame_alloc();
     uint8_t *out = NULL;
-    int out_cap = 0, ast = -1;
+    int out_cap = 0, ast = -1, heard_all = 0;
     double next_pts = 0;
     (void)arg;
     (void)prctl(PR_ROZ_THREAD_NICE, -5L, 0L, 0L, 0L);   /* ধাপ ৪৩ক: শব্দ আগে পালা পায়; পুরোনো কার্নেলে কিছু হয় না */
@@ -237,7 +252,9 @@ static void *player(void *arg)
             p_load_req = 0;
             snprintf(path, sizeof path, "%s", p_path);
             pthread_mutex_unlock(&mtx);
-            if (dsp >= 0) ioctl(dsp, SNDCTL_DSP_RESET, 0);
+            if (heard_all) dsp_deep();               /* আগেরটা শেষ পর্যন্ত বেজেছে — বাদ দেওয়ার কিছু নেই, পরেরটা দ্রুত শুরু */
+            else dsp_restart();
+            heard_all = 0;
             swr_free(&swr);
             if (dec) avcodec_free_context(&dec);
             if (ic) avformat_close_input(&ic);
@@ -307,7 +324,7 @@ static void *player(void *arg)
             if (ic && dec) {
                 avformat_seek_file(ic, -1, INT64_MIN, (int64_t)(t * AV_TIME_BASE), INT64_MAX, 0);
                 avcodec_flush_buffers(dec);
-                if (dsp >= 0) ioctl(dsp, SNDCTL_DSP_RESET, 0);
+                dsp_restart();
                 next_pts = t;
                 p_pos = t;
             }
@@ -317,7 +334,25 @@ static void *player(void *arg)
         /* একটা প্যাকেট */
         r = av_read_frame(ic, pkt);
         if (r < 0) {                                 /* শেষ — জমা শব্দ বাজা পর্যন্ত */
-            if (dsp >= 0) ioctl(dsp, SNDCTL_DSP_SYNC, 0);
+            /* ধাপ ৪৩খ: আগে SYNC; জমা এখন ~২ s, তাই অপেক্ষার মাঝেও pause, seek আর অন্য গান সাথে সাথে। তখন গান বন্ধ নয়:
+             * pause-এর পরে একই জায়গা থেকে আবার চলে */
+            int left = 0;
+            double over = 0;                         /* শেষ শব্দটা কখন শোনা যাবে (এখন থেকে জমা যতটা) */
+            struct timespec ts;
+            if (dsp >= 0 && ioctl(dsp, SNDCTL_DSP_GETODELAY, &left) == 0 && left > 0) {
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                over = ts.tv_sec + ts.tv_nsec / 1e9 + (double)left / (dsp_rate * 4.0);
+            }
+            while (over > 0 && !p_quit && !p_load_req && !p_seek_req && !p_paused) {
+                double rest;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                rest = over - (ts.tv_sec + ts.tv_nsec / 1e9);
+                if (rest <= 0) break;
+                if (!p_paused) p_pos = next_pts - rest;
+                usleep(rest < 0.01 ? (unsigned)(rest * 1e6) + 1 : 10000);
+            }
+            if (p_quit || p_load_req || p_seek_req || p_paused) continue;
+            heard_all = 1;
             avformat_close_input(&ic);
             p_ended = 1;
             continue;
@@ -356,7 +391,10 @@ static void *player(void *arg)
                 usleep((unsigned)((double)fr->nb_samples * 1000000.0 / fr->sample_rate));
             next_pts = pts + (double)fr->nb_samples / fr->sample_rate;
             if (dsp < 0 || ioctl(dsp, SNDCTL_DSP_GETODELAY, &delay) < 0) delay = 0;
-            p_pos = next_pts - (double)delay / (dsp_rate * 4.0);
+            /* ৪৩খ: pause হলে p_pos যেমন ছিল থাকে (জমা শব্দ বাদ গেছে, তাই এখনকার হিসাব ~২ s এগিয়ে), আর এই ফ্রেমের যেটুকু
+             * RESET-এর পরে লেখা হলো সেটাও বাদ — থামার পরে একটু শব্দ শোনা যেত */
+            if (p_paused) dsp_restart();
+            else p_pos = next_pts - (double)delay / (dsp_rate * 4.0);
             av_frame_unref(fr);
             if (p_seek_req || p_load_req || p_paused) break;
         }
