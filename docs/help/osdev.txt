@@ -1,0 +1,36 @@
+# osdev - start your own operating system (phase 42aj)
+rozOS has everything to write an OS: [[gcc]] and [[binutils]] make x86_64
+kernels (no cross compiler to build), [[nasm]] for assembly, [[xorriso]]
+and Limine for a bootable ISO.
+  `osdev new myos`
+makes the folder myos with a small kernel that works:
+  kernel.c      kmain(): asks Limine for the screen, writes "Hello from
+                myos!" with a font, logs to the serial port (COM1)
+  linker.ld     the kernel at 0xffffffff80000000 (higher half)
+  limine.conf   the boot menu; limine.h: the Limine protocol
+  font.psf      the rozOS 8x16 console font (LICENSE-fonts.txt)
+  Makefile      make, make iso, make clean
+  README.md     the same in short, and what to do next
+The folder must not exist yet; osdev never overwrites anything.
+
+== Build and boot ==
+  `cd myos`
+  `make iso`
+makes myos.elf and myos.iso. The ISO boots with BIOS and UEFI: write it
+to a pen drive, or try it in QEMU on a PC:
+  `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
+The screen shows the text, the serial port shows the log. Change kernel.c
+and run `make iso` again.
+
+== Notes ==
+- gcc comes with an installed rozOS. On the live ISO osdev still makes
+  the folder, but make needs gcc (help [[gcc]]).
+- The compiler flags are the usual ones for a kernel: -ffreestanding
+  -mno-red-zone -mcmodel=kernel, no SSE. The font is put into the kernel
+  with `ld -r -b binary` (the symbol _binary_font_psf_start).
+- On Linux the same folder builds with a cross compiler:
+  `make CC=x86_64-elf-gcc LD=x86_64-elf-ld LIMINE=/path/to/limine`
+- Next steps for your kernel: GDT and IDT, the memory map (Limine's
+  memmap request), paging, the timer, the keyboard. rozOS's own kernel is
+  in /usr/src/rozos to learn from ([[kernel]], [[kernel-build]]).
+See [[make]], [[boot-menu]].

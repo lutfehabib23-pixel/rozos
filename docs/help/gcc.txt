@@ -48,4 +48,5 @@ Ctrl+R does the same. C++ pages in the reference: `cref cpp-hello`,
 [[cref]].
 
 Package files: `rozpkg info gcc`. Building it: [[toolchain]].
+Your own kernel with gcc: [[osdev]] (42aj).
 See [[c-programming]], [[self-hosting]].

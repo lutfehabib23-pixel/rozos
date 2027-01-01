@@ -7953,6 +7953,32 @@ static void test_phase42ac(void)
     system("rm -rf /tmp/.st42ac");
 }
 
+/* ---------- ধাপ ৪২aj: osdev new — নিজের kernel-এর ফোল্ডার, make iso ---------- */
+static void test_phase42aj(void)
+{
+    struct stat st;
+    unsigned char h[20];
+    FILE *f;
+    int ok;
+    system("rm -rf /tmp/.st42aj; mkdir -p /tmp/.st42aj");
+    ok = system("cd /tmp/.st42aj && osdev new t42 >/dev/null") == 0 &&
+         stat("/tmp/.st42aj/t42/kernel.c", &st) == 0 && stat("/tmp/.st42aj/t42/limine.h", &st) == 0 &&
+         stat("/tmp/.st42aj/t42/font.psf", &st) == 0 && st.st_size > 1000 && w42_out("cat /tmp/.st42aj/t42/limine.conf", "/t42") &&
+         system("cd /tmp/.st42aj && osdev new t42 >/dev/null 2>&1") != 0 && system("osdev new 'a/b' >/dev/null 2>&1") != 0;
+    check(ok, "osdev new: makes the kernel folder, and never overwrites an existing one");
+    if (stat("/usr/bin/gcc", &st) < 0) {
+        printf("  (no gcc here - make iso of the new kernel not checked)\n");
+        system("rm -rf /tmp/.st42aj");
+        return;
+    }
+    ok = system("cd /tmp/.st42aj/t42 && make iso >/tmp/.st42aj/make.log 2>&1") == 0 &&
+         (f = fopen("/tmp/.st42aj/t42/t42.elf", "rb")) != NULL;
+    if (ok) { ok = fread(h, 1, sizeof(h), f) == sizeof(h) && !memcmp(h, "\177ELF", 4) && h[4] == 2 && h[18] == 0x3e; fclose(f); }
+    ok = ok && stat("/tmp/.st42aj/t42/t42.iso", &st) == 0 && st.st_size > 1000000;
+    check(ok, "osdev: make iso builds the new kernel (x86_64 ELF) and a bootable ISO");
+    system("rm -rf /tmp/.st42aj");
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -8378,6 +8404,7 @@ static void test_phase38s(void)
     test_phase42y();                             /* ধাপ ৪২y: xorriso */
     test_phase42aa();                            /* ধাপ ৪২aa: অ্যাকাউন্টের ছবি */
     test_phase42ac();                            /* ধাপ ৪২ac: GCC আর binutils */
+    test_phase42aj();                            /* ধাপ ৪২aj: osdev new, make iso */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

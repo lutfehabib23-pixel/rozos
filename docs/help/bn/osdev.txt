@@ -1,0 +1,36 @@
+# osdev - নিজের অপারেটিং সিস্টেম শুরু করা (ধাপ 42aj)
+OS লেখার সবকিছু rozOS-এ আছে: [[gcc]] আর [[binutils]] x86_64 kernel বানায় (cross
+compiler বানাতে হয় না), assembly-র জন্য [[nasm]], বুটযোগ্য ISO-র জন্য [[xorriso]]
+আর Limine।
+  `osdev new myos`
+myos ফোল্ডার বানায়, ভেতরে চলার মতো একটা ছোট kernel:
+  kernel.c      kmain(): Limine-এর কাছে পর্দা চায়, ফন্ট দিয়ে "Hello from myos!"
+                লেখে, serial port-এ (COM1) লগ পাঠায়
+  linker.ld     kernel 0xffffffff80000000-এ (higher half)
+  limine.conf   বুট মেনু; limine.h: Limine protocol
+  font.psf      rozOS-এর ৮x১৬ কনসোল ফন্ট (LICENSE-fonts.txt)
+  Makefile      make, make iso, make clean
+  README.md     সংক্ষেপে একই কথা, আর এরপর কী করবেন
+ফোল্ডারটা আগে থেকে থাকলে চলবে না; osdev কখনো কিছু ওভাররাইট করে না।
+
+== বানানো আর বুট (Build and boot) ==
+  `cd myos`
+  `make iso`
+myos.elf আর myos.iso বানায়। ISO BIOS আর UEFI দুটোতেই বুট হয়: পেন ড্রাইভে লিখুন,
+বা PC-র QEMU-তে চালান:
+  `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
+পর্দায় লেখা আসে, serial-এ লগ। kernel.c বদলে আবার `make iso` দিন।
+
+== নোট (Notes) ==
+- gcc আসে ইন্সটল করা rozOS-এর সাথে। লাইভ ISO-তে osdev ফোল্ডার ঠিকই বানায়, কিন্তু
+  make-এর জন্য gcc লাগে (help [[gcc]])।
+- compiler-এর flag kernel-এর জন্য চেনা: -ffreestanding -mno-red-zone
+  -mcmodel=kernel, SSE নয়। ফন্ট kernel-এ ঢোকে `ld -r -b binary` দিয়ে (symbol
+  _binary_font_psf_start)।
+- Linux-এ একই ফোল্ডার cross compiler দিয়ে বানানো যায়:
+  `make CC=x86_64-elf-gcc LD=x86_64-elf-ld LIMINE=/path/to/limine`
+- আপনার kernel-এর পরের ধাপ: GDT আর IDT, মেমোরির ম্যাপ (Limine-এর memmap request),
+  paging, timer, কিবোর্ড। শেখার জন্য rozOS-এর নিজের kernel /usr/src/rozos-এ
+  ([[kernel]], [[kernel-build]])।
+[[make]], [[boot-menu]] দেখুন।
+#en-sha 92be1d12021e3317dbe942b5bcba3dc4c24cca2c8e053ef4fbaf00a5f843ba8e

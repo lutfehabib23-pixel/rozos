@@ -53,6 +53,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[tcc]]             C compiler - rozOS-এর ভেতরেই প্রোগ্রাম বানানো
   [[nasm]]            NASM assembler: boot sector, kernel (42w)
   [[xorriso]]         ISO ছবি বানানো আর পড়া, বুটযোগ্য CD (42y)
+  [[osdev]]           নিজের OS শুরু: osdev new NAME, make iso (42aj)
   [[lua]]             Lua 5.4 script; [[zlib]]: gzip, gunzip, libz
   [[make]]            Makefile থেকে বানানো (pdpmake)
   [[kmon]]            কার্নেল মনিটর (debugging)
@@ -136,4 +137,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha d4766c0fd57452abf13ece826342ac31a04c19e9abdfb318c0ba8db2193dcbba
+#en-sha d5b969377ce77dddbf13c701e8c919e9d38beea8b36ff8e83c38b59b51753af5

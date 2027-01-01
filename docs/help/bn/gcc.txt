@@ -45,5 +45,6 @@ file), আর Build > "C files: GCC" .c ফাইলেও gcc ব্যবহ�
 একই করে। reference-এ C++ পাতা: `cref cpp-hello`, [[cref]]।
 
 প্যাকেজের ফাইল: `rozpkg info gcc`। এটা build করা: [[toolchain]]।
+gcc দিয়ে নিজের kernel: [[osdev]] (42aj)।
 [[c-programming]], [[self-hosting]] দেখুন।
-#en-sha caa278e92c93d1946a7a1f5a268129fcc16cf62e4286e85128b4664e41b0b712
+#en-sha be66f96d651b0d700665bfce4d5d6af76ec5a71f19cf471a0064b27ef60fb6ae

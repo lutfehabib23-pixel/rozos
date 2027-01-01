@@ -82,6 +82,8 @@
   42ac) rozOS-এর সাথে আসা GCC আর binutils: ঠিক সংস্করণে বসানো, একটা C আর একটা C++ প্রোগ্রাম, freestanding
       kernel-এর object ([[gcc]]); 42ai: gcc-র বানানো ফাইলে x bit আছে আর অন্য user-ও
       চালাতে পারে।
+  42aj) osdev new kernel-এর ফোল্ডার বানায়, আগেরটা কখনো ওভাররাইট করে না; gcc থাকলে
+      make iso kernel আর বুটযোগ্য ISO বানায় ([[osdev]])।
 exit code হলো ব্যর্থতার সংখ্যা (0 = সব ঠিক)।
 সোর্স: userland/tests/systest.c। [[processes]], [[syscalls]] দেখুন।
-#en-sha 444c8b413bdb1dd9a4b7f766b8cb70c8cc2b5607527c3c18d44fd2cc3696db2f
+#en-sha 56fc09199e545c769ce14707b71b56c113ad455ac03f5c39e782e795887e6410
