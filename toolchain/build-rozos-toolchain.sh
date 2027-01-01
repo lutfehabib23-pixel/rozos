@@ -15,6 +15,7 @@
 #
 # পরিবেশ চলক: PREFIX (ডিফল্ট ~/opt/rozos-cross), SYSROOT (~/opt/rozos-sysroot),
 #             SRC_DIR (~/src/rozos-toolchain), JOBS (nproc), GCC_VERSION, BINUTILS_VERSION
+#             PKG_REV (ধাপ ৪২ag; যেমন -r1 → প্যাকেজ binutils 2.46-r1, gcc 15.3.0-r1; একই সোর্স নতুন করে বানালে)
 set -euo pipefail
 
 GCC_VERSION="${GCC_VERSION:-15.3.0}"
@@ -82,6 +83,22 @@ sysroot() {
     cp "$lb"/*.a "$lb"/crt0.o "$lb"/crti.o "$lb"/crtn.o "$SYSROOT/usr/lib/"
 }
 
+# ধাপ ৪২ag: libc বদলালে আগের build ফোল্ডারে make নতুন করে লিঙ্ক করে না (libc.a তার নির্ভরতায় নেই)।
+# তাই ৪০ঝ-এর আগের ফাঁকা chmod() binutils-এর ld-এ থেকে গিয়েছিল — gcc-র বানানো ফাইলে x bit বসত না।
+# sysroot-এর লাইব্রেরির sha আগের build-এর সাথে না মিললে শুধু নাম ধরে দেওয়া প্রোগ্রামগুলো মুছি, make আবার লিঙ্ক করে।
+# build ফোল্ডারের ভেতর থেকে ডাকা; পথগুলো স্থির নাম, কোনো glob নয়
+relink_if_libc_changed() {
+    local stamp=.rozos-libc.sha now old="" f
+    now=$(cat "$SYSROOT/usr/lib/"*.a "$SYSROOT/usr/lib/crt0.o" "$SYSROOT/usr/lib/crti.o" \
+              "$SYSROOT/usr/lib/crtn.o" | sha256sum | cut -d' ' -f1)
+    [ -f "$stamp" ] && old=$(cat "$stamp")
+    if [ -f Makefile ] && [ "$old" != "$now" ]; then
+        log "libc বদলেছে — প্রোগ্রামগুলো নতুন libc দিয়ে আবার লিঙ্ক হবে"
+        for f in "$@"; do rm -f -- "$f"; done
+    fi
+    echo "$now" > "$stamp"
+}
+
 cross() {
     get_sources
     sysroot
@@ -116,6 +133,9 @@ native() {
     local stage="$SRC_DIR/stage-binutils" pkg="$SRC_DIR/pkg-binutils"
     log "rozOS-এর জন্য binutils (--host=$TARGET)"
     mkdir -p "$SRC_DIR/bld-binutils-native"; cd "$SRC_DIR/bld-binutils-native"
+    relink_if_libc_changed gas/as-new ld/ld-new binutils/ar binutils/nm-new binutils/objdump \
+        binutils/objcopy binutils/readelf binutils/strip-new binutils/size binutils/strings \
+        binutils/ranlib binutils/addr2line binutils/cxxfilt binutils/elfedit
     [ -f Makefile ] || "$BINUTILS_SRC/configure" --host=$TARGET --target=$TARGET --prefix=/usr \
         --with-sysroot=/ --with-build-sysroot="$SYSROOT" --disable-nls --disable-werror \
         --disable-gdb --disable-gdbserver --disable-sim --disable-gprofng --disable-gold \
@@ -132,7 +152,7 @@ native() {
     cp "$BINUTILS_SRC/COPYING3" "$pkg/usr/share/doc/binutils/" 2>/dev/null || true
     cp "$ROZOS/ports/packages/binutils-README.txt" "$pkg/usr/share/doc/binutils/README.txt"
     cd "$ROZOS"
-    ports/packages/mkpkg.sh binutils "${BINUTILS_VERSION%.0}" "$pkg" \
+    ports/packages/mkpkg.sh binutils "${BINUTILS_VERSION%.0}${PKG_REV:-}" "$pkg" \
         "GNU binutils (as, ld, ar, objdump ...) for rozOS"
 }
 
@@ -180,6 +200,7 @@ native_gcc() {
     local stage="$SRC_DIR/stage-gcc" pkg="$SRC_DIR/pkg-gcc" V=$GCC_VERSION T=$TARGET C="$PREFIX"
     log "rozOS-এর জন্য GCC (--host=$TARGET)"
     mkdir -p "$SRC_DIR/bld-gcc-native"; cd "$SRC_DIR/bld-gcc-native"
+    relink_if_libc_changed gcc/xgcc gcc/xg++ gcc/cpp gcc/cc1 gcc/cc1plus gcc/collect2 gcc/lto-wrapper
     [ -f Makefile ] || "$GCC_SRC/configure" --build="$("$GCC_SRC/config.guess")" --host=$T --target=$T \
         --prefix=/usr --with-build-sysroot="$SYSROOT" --with-native-system-header-dir=/usr/include \
         --with-gmp="$HOSTLIBS" --with-mpfr="$HOSTLIBS" --with-mpc="$HOSTLIBS" \
@@ -208,7 +229,7 @@ native_gcc() {
     cp "$GCC_SRC/COPYING3" "$GCC_SRC/COPYING.RUNTIME" "$pkg/usr/share/doc/gcc/"
     cp "$ROZOS/ports/packages/gcc-README.txt" "$pkg/usr/share/doc/gcc/README.txt"
     cd "$ROZOS"
-    MKPKG_GZ=1 ports/packages/mkpkg.sh gcc "$V" "$pkg" \
+    MKPKG_GZ=1 ports/packages/mkpkg.sh gcc "$V${PKG_REV:-}" "$pkg" \
         "GCC $V - C and C++ compiler (gcc, g++; needs binutils)"
 }
 

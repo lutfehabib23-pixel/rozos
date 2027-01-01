@@ -31,6 +31,10 @@ rozOS-এর ভেতরে চলা binutils build করে আর [[binutil
   `./toolchain/build-rozos-toolchain.sh native-gcc`
 rozOS-এর জন্য GMP, MPFR আর MPC build করে, তারপর GCC নিজেই (প্রায় এক ঘণ্টা) আর
 [[gcc]] প্যাকেজ বানায় (gcc-15.3.0.tar.gz)।
+ধাপ 42ag: সামনে `PKG_REV=-r1` দিলে প্যাকেজ নতুন version পায় (binutils 2.46-r1,
+gcc 15.3.0-r1), তাই [[rozpkg]] upgrade পুরোনোটা বদলায়। শেষ build-এর পরে rozlibc
+বদলালে প্রোগ্রামগুলো নিজে থেকে আবার link হয় (আগে কাজ-না-করা chmod()-সহ পুরোনো
+ld থেকে যেত, আর gcc-র বানানো প্রোগ্রামে x bit থাকত না)।
 
 == নোট (Notes) ==
 - ধাপ 17a থেকে rozlibc-র header C++-এর জন্য তৈরি (extern "C"), তাই C++ কোড
@@ -40,4 +44,4 @@ rozOS-এর জন্য GMP, MPFR আর MPC build করে, তারপর 
   (toolchain/build-cross.sh: make CROSS=x86_64-elf- kernel) বা TCC দিয়ে;
   [[kernel-build]] দেখুন।
 [[c-programming]], [[packages]] দেখুন।
-#en-sha c30ad939147c07f3909168d81b21408deb21f741ed37a7afba866bd17161c474
+#en-sha f0da4a8a077f78280dacce99d13c925c1a7c1ecc490d290b0e024649accff9b4

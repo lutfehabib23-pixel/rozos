@@ -31,6 +31,11 @@ builds binutils that run IN rozOS and makes the [[binutils]] package
   `./toolchain/build-rozos-toolchain.sh native-gcc`
 builds GMP, MPFR and MPC for rozOS and then GCC itself (about an hour)
 and makes the [[gcc]] package (gcc-15.3.0.tar.gz).
+Phase 42ag: `PKG_REV=-r1` in front gives the packages a new version
+(binutils 2.46-r1, gcc 15.3.0-r1), so [[rozpkg]] upgrade replaces the old
+ones. When rozlibc changed since the last build, the programs are linked
+again by themselves (before, an old ld without a working chmod() stayed
+and gcc made programs without the x bit).
 
 == Notes ==
 - The rozlibc headers are C++-ready (extern "C") since phase 17a, so
