@@ -1529,6 +1529,31 @@ static void wait_unlocked(struct file *f, struct kmutex *l, int reading, uint64_
     kmutex_relock(l, depth);
 }
 
+/* ধাপ ৪৩ক: wait_unlocked-এর মতোই, কিন্তু fcache-এর জন্য (খোলা file নেই, শুধু vnode): ফাইলের [off, off+len) অংশ block cache-এ আনা,
+ * ডিস্কের অপেক্ষার সময় l (vfs_vn_hold-এর) ছাড়া। l ধরে ডাকা, গভীরতা ১, vn-এর ref ডাকা জায়গার; ফেরার সময় l আবার ধরা।
+ * মাঝে ফাইল বদলাতে পারে, তাই ডাকা জায়গা তারপর নিজের শর্তগুলো আবার দেখে। */
+void vfs_vn_prefetch(const struct vnode *vn, uint64_t off, uint64_t len, struct kmutex *l)
+{
+    struct block_device *bd = vn->type == VNODE_FILE && vn->mount ? vn->mount->bdev : NULL;
+    vfs_map_t fn = NULL;
+    int i;
+    if (!bd || l->depth != 1 || !sched_can_sleep()) return;
+    for (i = 0; i < n_map_ops; i++) if (map_ops[i].ops == vn->ops) fn = map_ops[i].fn;
+    while (fn && len && off < vn->size) {
+        uint64_t doff = 0;
+        int64_t n = fn((struct vnode *)vn, off, (size_t)len, &doff);
+        if (n <= 0) return;                      /* ফাঁকা অংশ বা ভুল: আসল পড়া সামলাবে */
+        if ((uint64_t)n > len) n = (int64_t)len;
+        if (!block_range_cached(bd, doff, (size_t)n)) {
+            unsigned depth = kmutex_release_all(l);
+            block_prefetch(bd, doff, (size_t)n);
+            kmutex_relock(l, depth);
+        }
+        off += (uint64_t)n;
+        len -= (uint64_t)n;
+    }
+}
+
 /* ধাপ ৪২ঝ: সাধারণ ফাইল পড়া, কপির সময় mount-এর lock ছাড়া। l ধরে ডাকা; pos = &f->offset (read) বা NULL (pread, off থেকে)।
  * ফেরত SHARE_NO = এভাবে হলো না, l এখনো ধরা, আগের পথে চলো (ফাঁকা অংশ, atime লেখার সময়, MAP_SHARED ম্যাপ, ফাইলের শেষ, ভুল);
  * নইলে পড়ার ফল, l ছাড়া।

@@ -19,7 +19,10 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <errno.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/soundcard.h>
 #include <rozgfx.h>
 #include <rozui.h>
@@ -109,9 +112,112 @@ static void meta_get(AVDictionary *d, const char *key, char *out, size_t n)
     if (e && e->value && !out[0]) snprintf(out, n, "%s", e->value);
 }
 
+/* ---------- ধাপ ৪৩ক: গানটা আগে থেকে RAM-এ ----------
+ * /dev/dsp-তে মাত্র ~৩৪০ ms শব্দ জমা থাকে। আগে যে থ্রেড বাজায় সে-ই ডিস্ক থেকে পড়ত, তাই বড় প্রোগ্রাম (ব্রাউজার) খোলার
+ * সময় ডিস্ক ব্যস্ত থাকলে গান আটকে যেত। এখন আলাদা একটা থ্রেড পুরো ফাইলটা RAM-এ আনে, আর FFmpeg সেখান থেকে পড়ে। যে অংশ এখনো
+ * আসেনি (শুরুতে, বা দূরে seek) সেটা সোজা ফাইল থেকে — তাই শুরু হতে দেরি নেই। SONG_MAX-এর বড় ফাইলে, বা RAM না
+ * পেলে, শুধু সামনের SONG_MAX বা কিছুই নয়: বাকিটা আগের মতো ফাইল থেকে। */
+#define SONG_MAX   (256L * 1024 * 1024)
+#define SONG_STEP  (256 * 1024)
+#define SONG_IO    (32 * 1024)
+static struct song {
+    int fd;
+    int64_t size, pos;
+    uint8_t *ram;
+    int64_t keep;                    /* RAM-এ যতটা আসবে */
+    volatile int64_t have;           /* এসেছে; শুধু বাড়ে, লেখার পরে */
+    volatile int stop;
+    pthread_t th;
+    int running;
+} song = { .fd = -1 };
+
+static void *song_loader(void *arg)
+{
+    int64_t at = 0;
+    (void)arg;
+    while (!song.stop && at < song.keep) {
+        int64_t want = song.keep - at < SONG_STEP ? song.keep - at : SONG_STEP;
+        ssize_t n = pread(song.fd, song.ram + at, (size_t)want, (off_t)at);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;                       /* পড়া গেল না: বাকিটা song_read নিজে চেষ্টা করে */
+        at += n;
+        __atomic_store_n(&song.have, at, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+
+static int song_read(void *arg, uint8_t *buf, int len)
+{
+    int64_t have = __atomic_load_n(&song.have, __ATOMIC_ACQUIRE);
+    ssize_t n;
+    (void)arg;
+    if (song.pos < have) {
+        if (len > have - song.pos) len = (int)(have - song.pos);
+        memcpy(buf, song.ram + song.pos, (size_t)len);
+        song.pos += len;
+        return len;
+    }
+    do n = pread(song.fd, buf, (size_t)len, (off_t)song.pos); while (n < 0 && errno == EINTR);
+    if (n < 0) return AVERROR(errno);
+    if (n == 0) return AVERROR_EOF;
+    song.pos += n;
+    return (int)n;
+}
+
+static int64_t song_seek(void *arg, int64_t off, int whence)
+{
+    (void)arg;
+    whence &= ~AVSEEK_FORCE;
+    if (whence == AVSEEK_SIZE) return song.size;
+    if (whence == SEEK_CUR) off += song.pos;
+    else if (whence == SEEK_END) off += song.size;
+    else if (whence != SEEK_SET) return AVERROR(EINVAL);
+    if (off < 0) return AVERROR(EINVAL);
+    return song.pos = off;
+}
+
+static void song_close(AVIOContext **io)
+{
+    if (song.running) {
+        song.stop = 1;
+        pthread_join(song.th, NULL);
+    }
+    if (*io) {
+        av_freep(&(*io)->buffer);
+        avio_context_free(io);
+    }
+    free(song.ram);
+    if (song.fd >= 0) close(song.fd);
+    memset(&song, 0, sizeof song);
+    song.fd = -1;
+}
+
+/* NULL = এভাবে হলো না (সাধারণ ফাইল নয়, বা RAM নেই): FFmpeg নিজে খুলবে, আগের মতো */
+static AVIOContext *song_open(const char *path)
+{
+    AVIOContext *io = NULL;
+    struct stat st;
+    uint8_t *buf;
+    song.fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (song.fd < 0 || fstat(song.fd, &st) < 0 || !S_ISREG(st.st_mode)) { song_close(&io); return NULL; }
+    song.size = st.st_size;
+    song.keep = song.size < SONG_MAX ? song.size : SONG_MAX;
+    buf = av_malloc(SONG_IO);
+    io = buf ? avio_alloc_context(buf, SONG_IO, 0, NULL, song_read, NULL, song_seek) : NULL;
+    if (!io) { av_free(buf); song_close(&io); return NULL; }
+    song.ram = song.keep > 0 ? malloc((size_t)song.keep) : NULL;
+    if (song.ram) song.running = pthread_create(&song.th, NULL, song_loader, NULL) == 0;
+    return io;
+}
+
+#ifndef PR_ROZ_THREAD_NICE
+#define PR_ROZ_THREAD_NICE 0x524F5A01            /* ধাপ ৪১খ */
+#endif
+
 static void *player(void *arg)
 {
     AVFormatContext *ic = NULL;
+    AVIOContext *io = NULL;
     AVCodecContext *dec = NULL;
     SwrContext *swr = NULL;
     AVPacket *pkt = av_packet_alloc();
@@ -120,6 +226,7 @@ static void *player(void *arg)
     int out_cap = 0, ast = -1;
     double next_pts = 0;
     (void)arg;
+    (void)prctl(PR_ROZ_THREAD_NICE, -5L, 0L, 0L, 0L);   /* ধাপ ৪৩ক: শব্দ আগে পালা পায়; পুরোনো কার্নেলে কিছু হয় না */
     for (;;) {
         int r;
         pthread_mutex_lock(&mtx);
@@ -134,6 +241,7 @@ static void *player(void *arg)
             swr_free(&swr);
             if (dec) avcodec_free_context(&dec);
             if (ic) avformat_close_input(&ic);
+            song_close(&io);
             ast = -1;
             p_err[0] = 0;
             p_pos = 0; p_dur = 0; p_ended = 0;
@@ -142,6 +250,8 @@ static void *player(void *arg)
              * জায়গা থাকে, seek আগের মতোই চলে (MP3-র TOC/bitrate দিয়ে) */
             ic = avformat_alloc_context();
             if (ic) ic->max_index_size = 64 * 1024;
+            io = song_open(path);
+            if (ic && io) ic->pb = io;              /* ৪৩ক; avformat_close_input এটা ছাড়ে না, song_close ছাড়ে */
             if (avformat_open_input(&ic, path, NULL, NULL) == 0 && avformat_find_stream_info(ic, NULL) >= 0) {
                 const AVCodec *c = NULL;
                 unsigned i;
@@ -254,6 +364,7 @@ static void *player(void *arg)
     swr_free(&swr);
     if (dec) avcodec_free_context(&dec);
     if (ic) avformat_close_input(&ic);
+    song_close(&io);
     av_free(out);
     av_frame_free(&fr);
     av_packet_free(&pkt);

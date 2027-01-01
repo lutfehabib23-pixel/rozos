@@ -293,6 +293,7 @@ void eventfd_set_nonblock(struct vnode *vn, int on);
  * vfs_hold_drop দিয়ে ছাড়া। dev কোথাও mount না থাকলে vfs_lock। একটা ধরে আরেকটা নেওয়া নিষেধ (নিয়ম vfs.c-র শুরুতে) */
 struct kmutex;
 struct kmutex *vfs_vn_hold(const struct vnode *vn);
+void vfs_vn_prefetch(const struct vnode *vn, uint64_t off, uint64_t len, struct kmutex *l);   /* ধাপ ৪৩ক: ডিস্কের অপেক্ষা l ছেড়ে */
 struct kmutex *vfs_dev_hold(const struct block_device *dev);
 void vfs_hold_drop(struct kmutex *l);
 /* ধাপ ১৯ছ: VN_IMMUTABLE পড়া/বসানো (ফাইলসিস্টেম সমর্থন না করলে -EOPNOTSUPP) */

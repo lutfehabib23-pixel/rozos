@@ -16,6 +16,9 @@
  *   - lock (ধাপ ৪১স): পাতা পড়া আর বসানো ফাইলের mount-এর lock ধরে (vfs_vn_hold); তালিকা, by_id আর মোছা fc_lock-এ — সেটা ধরে
  *     ডিস্কের অপেক্ষা নেই, তাই ধীর পেনড্রাইভের প্রোগ্রাম খোলা অন্যদের থামায় না। পড়ার সময় e->lazy-তে একটা ref, যাতে sweep না
  *     মোছে। ক্রম: mount-এর lock → fc_lock। vnode-এর ref fc_lock ধরে ছাড়া হয় না (sweep অন্য mount-এর ফাইলও পেতে পারে)
+ *   - ধাপ ৪৩ক: না-আসা পাতার জন্য ডিস্কের অপেক্ষা mount-এর lock ছাড়া (vfs_vn_prefetch), তারপর lock ধরে শুধু RAM থেকে কপি।
+ *     আগে বড় প্রোগ্রাম (browser) খোলার সময় একই ডিস্কের সব ফাইলের পড়া 1 MiB করে আটকে থাকত (গান থেমে যেত)। একই ঘর
+ *     দুজন একসাথে চাইলে যেন ডিস্ক থেকে দুবার না আসে: fill_locks। ক্রম: fill_locks → mount-এর lock → fc_lock
  * COW বন্ধ থাকলে (`nocow`) কিছুই ভাগ হয় না — আগের মতো পড়ে নেওয়া। */
 
 #include <stdint.h>
@@ -54,6 +57,8 @@ static struct fc_entry *entries, *detached;
 static struct fc_entry *by_id[FC_IDS];          /* 0 ব্যবহার হয় না (চিহ্নে 0 = শূন্য পেজ) */
 static struct kmutex fc_lock = KMUTEX_INIT("fcache");
 static volatile uint64_t st_maps, st_loaded, held_pages;
+#define FILL_LOCKS 16
+static struct kmutex fill_locks[FILL_LOCKS] = { [0 ... FILL_LOCKS - 1] = KMUTEX_INIT("fcache-fill") };
 
 static int entry_unused(const struct fc_entry *e)
 {
@@ -203,13 +208,16 @@ uint64_t fcache_page(unsigned id, uint64_t idx)
 int fcache_fill(unsigned id, uint64_t idx)
 {
     struct fc_entry *e = by_id[id];              /* ডাকা জায়গার ref (e->lazy) আছে — মোছা যাবে না */
-    struct kmutex *l = vfs_vn_hold(e->vn);
+    struct kmutex *fl = &fill_locks[(id * 7 + idx / FC_AHEAD) % FILL_LOCKS], *l;
     int err = -EIO;
+    kmutex_lock(fl);
+    l = vfs_vn_hold(e->vn);
     if (idx < e->npages) {
         uint64_t first = idx & ~(FC_AHEAD - 1), n = e->npages - first < FC_AHEAD ? e->npages - first : FC_AHEAD;
         uint8_t *buf;
         err = 0;
         if (!e->pages[idx]) {
+            if (!e->detached) vfs_vn_prefetch(e->vn, first * VMM_PAGE_SIZE, n * VMM_PAGE_SIZE, l);   /* ধাপ ৪৩ক; মাঝে e->detached হতে পারে — load_pages দেখে */
             buf = (uint8_t *)kmalloc(FC_CHUNK * VMM_PAGE_SIZE);
             err = load_pages(e, first, n, buf);
             kfree(buf);
@@ -225,6 +233,7 @@ int fcache_fill(unsigned id, uint64_t idx)
     }
     (void)atomic_fetch_add64(&e->lazy, (uint64_t)-1);   /* এর পরে e ছোঁয়া নয় */
     vfs_hold_drop(l);
+    kmutex_unlock(fl);
     return err;
 }
 
