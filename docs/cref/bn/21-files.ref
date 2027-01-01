@@ -219,6 +219,34 @@ int main(void)
 }
 @end
 
+@entry madvise
+@summary একটা mapping কীভাবে ব্যবহার হবে তা সিস্টেমকে জানানো (ধাপ ৪২ah)।
+@desc
+advice: MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED বা
+MADV_DONTNEED (POSIX_MADV_* নামগুলো একই সংখ্যা)। এটা শুধু পরামর্শ: rozOS দেখে
+addr একটা ৪ KiB পাতার শুরু কিনা আর advice জানা কিনা, কিছু বদলায় না। Linux-এর মতো
+MADV_DONTNEED মেমোরি শূন্য করে না। GCC-র C++ modules mmap দিয়ে পড়া ফাইলে
+madvise(MADV_RANDOM) ডাকে।
+@returns
+madvise: 0, বা -1 আর errno EINVAL। posix_madvise: 0 বা ভুলের নম্বর (errno বসায়
+না)।
+@example
+#include <stdio.h>
+#include <sys/mman.h>
+
+int main(void)
+{
+    char *p = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) { perror("mmap"); return 1; }
+    p[0] = 'A';
+    if (madvise(p, 8192, MADV_RANDOM) < 0) perror("madvise");
+    printf("%c, posix_madvise gives %d\n", p[0], posix_madvise(p, 8192, MADV_SEQUENTIAL));
+    printf("bad advice gives %d\n", posix_madvise(p, 8192, 99));   /* EINVAL */
+    munmap(p, 8192);
+    return 0;
+}
+@end
+
 @entry memfd_create
 @summary এমন একটা ফাইল যা শুধু মেমোরিতে থাকে, ডিস্কে কোনো নাম নেই।
 @desc

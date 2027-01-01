@@ -22,6 +22,8 @@ header আছে /usr/include-এ, library /usr/lib/libc.a-তে।
                হিসেবে একটা গণক ([[pipes]]); memfd_create(), msync() ([[shm]])
   `spawn.h`    (0.40.4) posix_spawn(), posix_spawnp() ([[processes]])
   `sys/mman.h` (ধাপ 13) shm_open(), shm_unlink(), MAP_SHARED ([[shm]])
+               ধাপ 42ah: madvise(), posix_madvise() (MADV_*) মেনে নেয়, কিছু
+               বদলায় না (শুধু পরামর্শ; GCC-র C++ modules এটা ব্যবহার করে)
   `sys/fb.h`   /dev/fb0: FBIO_ROZ_GETINFO, KDSETMODE ([[framebuffer]])
   `rozgfx.h`   গ্রাফিক্স library, -lrozgfx দিয়ে link করুন ([[rozgfx]])
   ধাপ 14:      `termios.h` (tcgetattr, ISIG), `pty.h` openpty(),
@@ -48,4 +50,4 @@ write()-এর মতো একটা ডাক কীভাবে কার্�
 একদিন musl rozlibc-র জায়গা নিতে পারে: rozOS ইচ্ছা করে Linux-এর system call নম্বর
 ব্যবহার করে, তাই musl-এর syscall স্তর প্রায় যেমন আছে তেমনই চলবে।
 ধাপ 16b-1 আসল signal handler যোগ করেছে ([[signals]]), 16b-2 থ্রেড ([[threads]])।
-#en-sha 12f5f6923d6d0c5590004b13df469a6341a359612dc10bec5c0cb98391521da6
+#en-sha 25e1c48abeca50c58f1d052f22e5c404099092621e01d0e98fdc5534bc4cf136

@@ -22,6 +22,8 @@ Headers are in /usr/include, the library in /usr/lib/libc.a.
                a descriptor ([[pipes]]); memfd_create(), msync() ([[shm]])
   `spawn.h`    (0.40.4) posix_spawn(), posix_spawnp() ([[processes]])
   `sys/mman.h` (phase 13) shm_open(), shm_unlink(), MAP_SHARED ([[shm]])
+               phase 42ah: madvise(), posix_madvise() (MADV_*) are accepted
+               and do nothing (only advice; GCC's C++ modules use it)
   `sys/fb.h`   /dev/fb0: FBIO_ROZ_GETINFO, KDSETMODE ([[framebuffer]])
   `rozgfx.h`   the graphics library, link with -lrozgfx ([[rozgfx]])
   phase 14:    `termios.h` (tcgetattr, ISIG), `pty.h` openpty(),

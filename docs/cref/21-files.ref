@@ -457,6 +457,40 @@ int main(void)
 }
 @end
 
+@entry madvise
+@also posix_madvise MADV_NORMAL MADV_RANDOM MADV_SEQUENTIAL MADV_WILLNEED MADV_DONTNEED POSIX_MADV_RANDOM
+@header sys/mman.h
+@syntax int madvise(void *addr, size_t len, int advice);
+@syntax int posix_madvise(void *addr, size_t len, int advice);
+@summary Tell the system how a mapping will be used (phase 42ah).
+@desc
+advice: MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED or
+MADV_DONTNEED (the POSIX_MADV_* names are the same numbers). It is only
+advice: rozOS checks that addr starts a 4 KiB page and that advice is
+known, and changes nothing. Unlike Linux, MADV_DONTNEED does not clear
+the memory. GCC's C++ modules call madvise(MADV_RANDOM) on files read
+with mmap.
+@returns
+madvise: 0, or -1 with errno EINVAL. posix_madvise: 0 or the error
+number (it does not set errno).
+@see mmap msync
+@example
+#include <stdio.h>
+#include <sys/mman.h>
+
+int main(void)
+{
+    char *p = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) { perror("mmap"); return 1; }
+    p[0] = 'A';
+    if (madvise(p, 8192, MADV_RANDOM) < 0) perror("madvise");
+    printf("%c, posix_madvise gives %d\n", p[0], posix_madvise(p, 8192, MADV_SEQUENTIAL));
+    printf("bad advice gives %d\n", posix_madvise(p, 8192, 99));   /* EINVAL */
+    munmap(p, 8192);
+    return 0;
+}
+@end
+
 @entry memfd_create
 @also MFD_CLOEXEC MFD_ALLOW_SEALING F_ADD_SEALS F_GET_SEALS F_SEAL_SEAL F_SEAL_SHRINK F_SEAL_GROW F_SEAL_WRITE F_SEAL_FUTURE_WRITE
 @header sys/mman.h fcntl.h

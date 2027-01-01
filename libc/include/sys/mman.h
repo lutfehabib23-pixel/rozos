@@ -30,6 +30,22 @@ int   mprotect(void *addr, size_t len, int prot);
 #define MS_SYNC       4
 int   msync(void *addr, size_t len, int flags);
 
+/* ধাপ ৪২ah: madvise — শুধু পরামর্শ, rozOS মেনে নেয় কিন্তু কিছু বদলায় না (জানা পরামর্শ আর পাতার সীমার ঠিকানায় 0,
+ * নইলে EINVAL)। মান Linux-এর মতো। Linux-এর MADV_DONTNEED নামহীন মেমোরি শূন্য করে — এখানে করে না।
+ * GCC-র C++ modules (module.cc) mmap দিয়ে ফাইল পড়লে MADV_RANDOM দেয় */
+#define MADV_NORMAL     0
+#define MADV_RANDOM     1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED   3
+#define MADV_DONTNEED   4
+#define POSIX_MADV_NORMAL     MADV_NORMAL
+#define POSIX_MADV_RANDOM     MADV_RANDOM
+#define POSIX_MADV_SEQUENTIAL MADV_SEQUENTIAL
+#define POSIX_MADV_WILLNEED   MADV_WILLNEED
+#define POSIX_MADV_DONTNEED   MADV_DONTNEED
+int   madvise(void *addr, size_t len, int advice);
+int   posix_madvise(void *addr, size_t len, int advice);   /* errno নয়, ভুলের নম্বর ফেরত দেয় (POSIX) */
+
 /* ধাপ ৪০জ: নামহীন মেমোরি-ফাইল; fd SCM_RIGHTS দিয়ে অন্য প্রসেসে পাঠিয়ে দুজনে MAP_SHARED করা যায়।
  * সিল: <fcntl.h>-এর F_ADD_SEALS (MFD_ALLOW_SEALING দিলে) */
 #define MFD_CLOEXEC       0x0001U
