@@ -12,7 +12,7 @@ int main(int argc, char **argv)
     int force = argc > 1 && !strcmp(argv[1], "-f");
     printf("rebooting...\n");
     fflush(stdout);
-    if (!force) stopall(0);                      /* ধাপ ৩৪চ */
+    if (!force) stopall(0, "reboot");                      /* ধাপ ৩৪চ */
     reboot(RB_AUTOBOOT);
     perror("reboot");
     return 1;

@@ -7250,6 +7250,8 @@ static void test_phase42r(void)
         STEP(task42("clock-ntp", "off") == 0 && task42("clock-rtc", "local") == 0);
         STEP(file_has(A42 "/etc/rozos.conf", "ntp=off\n", "rtc=local\n"));
         STEP(task42("clock-set", "1800000000") == 0);
+        STEP(task42("reboot", NULL) == 0 && task42("poweroff", NULL) == 0 && task42("halt", NULL) == 0);       /* ৪২ab; --test: চলে না */
+        STEP(task42("reboot", "-f") == RA_ETASK && task42("poweroff", "/bin/sh") == RA_ETASK);
         STEP(task42("clock-offset", "+6") == RA_ETASK && task42("clock-offset", "+06:00\nx=1") == RA_ETASK && task42("clock-ntp", "maybe") == RA_ETASK);
         STEP(task42("clock-set", "5") == RA_ETASK && task42("eject", "sda") == RA_ETASK && task42("eject", "../sda") == RA_ETASK);
         STEP(task42("pkg-install", "-r") == RA_ETASK && task42("pkg-install", "a;b") == RA_ETASK && task42("pkg-install", "../x") == RA_ETASK && task42("pkg-install", NULL) == RA_ETASK);

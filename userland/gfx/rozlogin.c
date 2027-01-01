@@ -67,13 +67,66 @@ static gfx_surface *bg_clear, *bg_dim;           /* ঘড়ির পর্দ
 static struct ra_acct who[USERS_MAX];
 static int nwho;
 
+/* ধাপ ৪২ab: ৮ বিটে নামানোর আগে ০-২৫৫ মাপের হালকা দানা (interleaved gradient noise), নইলে গাঢ় রঙের ঢাল ধাপ ধাপ রেখা হয়ে দেখায় */
+static unsigned grain(int x, int y) { return (unsigned)((((unsigned)x * 4397u + (unsigned)y * 382u) & 0xFFFF) * 3391u >> 6 & 0xFFFF) >> 8; }
+
 static void shade(gfx_surface *s, int pct)
 {
     int x, y;
     for (y = 0; y < s->h; y++) for (x = 0; x < s->w; x++) {
         uint32_t *c = &s->px[y * s->stride + x];
-        *c = GFX_RGB((int)(*c >> 16 & 255) * pct / 100, (int)(*c >> 8 & 255) * pct / 100, (int)(*c & 255) * pct / 100);
+        unsigned n = grain(x, y), k = (unsigned)pct * 256 / 100;
+        *c = GFX_RGB(((*c >> 16 & 255) * k + n) >> 8, ((*c >> 8 & 255) * k + n) >> 8, ((*c & 255) * k + n) >> 8);
     }
+}
+
+/* এক সারি বা কলামে চলন্ত গড় (দুপাশে r ঘর); ধারে শেষ রংটাই */
+static void box(uint16_t *p, int n, int step, int r, uint16_t *t)
+{
+    unsigned sum = 0;
+    int i;
+    for (i = 0; i < n; i++) t[i] = p[i * step];
+    for (i = -r; i <= r; i++) sum += t[i < 0 ? 0 : i < n ? i : n - 1];
+    for (i = 0; i < n; i++) {
+        int a = i - r, b = i + r + 1;
+        p[i * step] = (uint16_t)((sum + (unsigned)r) / (unsigned)(2 * r + 1));
+        sum += t[b < n ? b : n - 1];
+        sum -= t[a < 0 ? 0 : a];
+    }
+}
+
+/* ধাপ ৪২ab: সত্যিকারের ঝাপসা: ৮ ভাগের এক মাপে তিনবার গড় (প্রায় Gaussian), হিসাব ১৬ বিটে, তারপর বড় করা। আগে ৪০ ভাগ ছোট করে সরাসরি বড় করা
+ * হতো, তাতে চৌকো দাগ দেখা যেত। ছবির লেখা নামের সাথে মেশে না, আগের মতোই। ফেরত -1 = মেমোরি নেই */
+static int soften(gfx_surface *d, const gfx_surface *src, int pct)
+{
+    int w = d->w / 8 + 2, h = d->h / 8 + 2, i, k, x, y, c, m = w > h ? w : h;
+    unsigned mul = (unsigned)pct * 256 / 100;
+    gfx_surface *q = gfx_surface_new(w, h);
+    uint16_t *v = (uint16_t *)malloc(sizeof(uint16_t) * 3 * (size_t)w * (size_t)h), *t = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)m);
+    if (!q || !v || !t) { if (q) gfx_surface_free(q); free(v); free(t); return -1; }
+    gfx_blit_scaled_smooth(q, 0, 0, w, h, src);
+    for (i = 0; i < w * h; i++) for (c = 0; c < 3; c++) v[i * 3 + c] = (uint16_t)((q->px[i / w * q->stride + i % w] >> (16 - 8 * c) & 255) << 8);
+    for (k = 0; k < 3; k++) for (c = 0; c < 3; c++) {
+        for (y = 0; y < h; y++) box(v + y * w * 3 + c, w, 3, 3, t);
+        for (x = 0; x < w; x++) box(v + x * 3 + c, h, w * 3, 3, t);
+    }
+    for (y = 0; y < d->h; y++) {
+        unsigned fy = (unsigned)y * (unsigned)(h - 1) * 256u / (unsigned)d->h, gy = fy & 255;
+        const uint16_t *r0 = v + (fy >> 8) * (unsigned)w * 3, *r1 = r0 + w * 3;
+        for (x = 0; x < d->w; x++) {
+            unsigned fx = (unsigned)x * (unsigned)(w - 1) * 256u / (unsigned)d->w, gx = fx & 255, n = grain(x, y), o[3];
+            const uint16_t *a = r0 + (fx >> 8) * 3, *b = r1 + (fx >> 8) * 3;
+            for (c = 0; c < 3; c++) {
+                unsigned up = (a[c] * (256 - gx) + a[c + 3] * gx) >> 8, lo = (b[c] * (256 - gx) + b[c + 3] * gx) >> 8;
+                o[c] = ((((up * (256 - gy) + lo * gy) >> 8) * mul >> 8) + n) >> 8;
+            }
+            d->px[y * d->stride + x] = GFX_RGB(o[0], o[1], o[2]);
+        }
+    }
+    gfx_surface_free(q);
+    free(v);
+    free(t);
+    return 0;
 }
 
 static void make_bg(int w, int h)
@@ -94,13 +147,8 @@ static void make_bg(int w, int h)
         gfx_blit_scaled_smooth(bg_clear, (w - dw) / 2, (h - dh) / 2, dw, dh, img);
     } else for (y = 0; y < h; y++) gfx_hline(bg_clear, 0, y, w, GFX_RGB(14 + 14 * y / h, 40 + 30 * y / h, 78 + 60 * y / h));
     if (img) gfx_surface_free(img);
-    if ((img = gfx_surface_new(w / 40 + 1, h / 40 + 1))) {           /* ঝাপসা: খুব ছোট করে আবার বড়, তাই ছবির লেখা নামের সাথে মেশে না */
-        gfx_blit_scaled_smooth(img, 0, 0, img->w, img->h, bg_clear);
-        gfx_blit_scaled_smooth(bg_dim, 0, 0, w, h, img);
-        gfx_surface_free(img);
-    }
+    if (soften(bg_dim, bg_clear, 60) < 0) { gfx_blit(bg_dim, 0, 0, bg_clear, 0, 0, w, h); shade(bg_dim, 35); }
     shade(bg_clear, 75);                         /* সাদা লেখা পড়া যায় */
-    shade(bg_dim, 60);
 }
 
 static void centre(gfx_surface *s, gfx_font *f, int cx, int y, const char *t, uint32_t c)

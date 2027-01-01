@@ -925,6 +925,10 @@ static int task_plan(int n, char **cmd, int max, int *lock)
         if (strlen(a) != 3 || strncmp(a, "cd", 2) || a[2] < 'a' || a[2] > 'z') return RA_ETASK;
         C("/bin/eject"); C(a);
     }
+    else if ((!strcmp(t, "reboot") || !strcmp(t, "poweroff") || !strcmp(t, "halt")) && n == 1) {
+        /* ধাপ ৪২ab: বন্ধ বা আবার চালু root হয়ে (stopall.h দেখো); --test-এ শুধু "হ্যাঁ" */
+        if (!base[0]) { C(t[0] == 'r' ? "/bin/reboot" : "/bin/poweroff"); if (t[0] == 'h') C("-h"); }
+    }
     else if (!strcmp(t, "clock-now") && n == 1) { if (!base[0]) unlink("/tmp/.rozntp"); C("/bin/rozntp"); }
     else if (!strcmp(t, "desktop") && n == 1) {  /* ধাপ ৪২প: টেক্সট মোড থেকে `desktop` — init লগইন পর্দা খোলে */
         if (desk_uid() >= 0) return RA_EDESKUP;

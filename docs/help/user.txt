@@ -47,6 +47,7 @@ Environment variables do not go along, only the folder and TERM.
   - use WiFi and Bluetooth: join, pair, send and receive files
   - change the time and the time zone ([[time]])
   - open the CD/DVD drive ([[eject]])
+  - restart and switch off ([[reboot]])
 Removing packages, another package source, the firewall, disks and
 partitions, stopping services: only with the admin password (`runas`, or
 the permission window on the desktop, [[rozconsent]]).

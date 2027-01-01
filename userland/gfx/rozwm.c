@@ -5473,6 +5473,7 @@ int main(int argc, char **argv)
     shutdown_clients();
     close(listen_fd);
     gfx_quit();
+    if (exit_action == 'r' || exit_action == 'p') setenv("ROZ_DESK_DOWN", "1", 1);       /* ধাপ ৪২ab: stopall.h */
     if (exit_action == 'r') execl("/bin/reboot", "reboot", (char *)NULL);
     if (exit_action == 'p') execl("/bin/poweroff", "poweroff", (char *)NULL);
     if (exit_action == 's') return ROZWM_SIGNOUT;    /* ধাপ ৪২প: rozlogin আবার লগইন পর্দা দেখায় */

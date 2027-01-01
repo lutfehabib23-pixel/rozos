@@ -4,4 +4,5 @@
   `poweroff -f`   at once, without stopping the running programs first
 Phase 34f: programs first get SIGTERM, 3 seconds to exit, then the disk
 is synced and the rest are killed.
+Phase 42ab: a signed-in user needs no password for it, see [[reboot]].
 Same program family as `reboot` - see [[reboot]].

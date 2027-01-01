@@ -16,7 +16,7 @@ int main(int argc, char **argv)
     }
     printf("%s...\n", halt ? "halting" : "powering off");
     fflush(stdout);
-    if (!force) stopall(0);                      /* ধাপ ৩৪চ */
+    if (!force) stopall(0, halt ? "halt" : "poweroff");                      /* ধাপ ৩৪চ */
     reboot(halt ? RB_HALT_SYSTEM : RB_POWER_OFF);
     perror("poweroff");
     return 1;
