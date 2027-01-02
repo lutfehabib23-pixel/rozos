@@ -18,7 +18,7 @@ prerequisites has a newer modification time.
 
 == How commands run ==
 Every command line is run with `/bin/sh -c "..."` (sh is [[rozsh]]).
-rozsh has no pipes (|) yet, and no if/for; keep recipes simple.
-`make -t` (touch) does not work yet: rozOS cannot set file times.
+Pipes (|), && and ||, and `for` loops work; `if` and `while` do not yet.
+`make -t` (touch) works since rozOS can set file times (phase 41g).
 
 The big example is the kernel itself: [[kernel-build]].

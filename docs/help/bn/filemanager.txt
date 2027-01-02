@@ -53,6 +53,8 @@
 - কপি / সরানো / মোছা Windows 11-এর মতো একটা জানালা দেখায়: "N% complete", গতির
   গ্রাফ, Name, Time remaining, Items remaining, থামানো (||) আর বাতিল (x), ছোট করতে
   "Fewer details"।
+- যে ফোল্ডার পুরোটা পড়া যায় না (নষ্ট ডিস্ক), তার নিচের লাইনে লেখা থাকে "Some names are missing"। সেটা
+  কপি করলে ভুল জানিয়ে থামে, সরাতে গেলে আসলটা মোছে না, আর লক করা যায় না (ধাপ 42ap)।
 - Desktop, Documents, Downloads, Music, Pictures (আর Gallery), Videos আর This PC-এর
   নিজস্ব আইকন আছে।
 
@@ -208,4 +210,4 @@ Notepad সবসময় চলে। ডেস্কটপের আইকন
 - মাউস দিয়ে একটা বাক্স টেনে বাছা: একটা ফাঁকা জায়গায় চাপুন - বা তালিকার Date/Size/Type
   কলামে - আর টানুন। Ctrl আগে বাছাই করাগুলো রাখে।
 - Properties নিজের জানালা খোলে ([[properties]]); কয়েকটা বাছাই থাকলে মোট দেখায়।
-#en-sha c42f1762da64bfe2be85c71d91715c365f8cf2b5e708df19c0ef3e03d7a04438
+#en-sha af393160de42a3cf2ee89376e5a031db922584e248802e859b69f37e40de883e

@@ -27,9 +27,11 @@ SCM_RIGHTS control message-সহ sendmsg() একটা AF_UNIX socket দি�
 আর shutdown() এই socket-গুলোতেও চলে।
 
 == যা চলে (Supported) ==
-TCP (client আর server), UDP, raw ICMP; শুধু IPv4। socket হলো file descriptor,
+TCP (client আর server), UDP, raw ICMP; IPv4 আর IPv6 দুটোতেই (AF_INET6,
+struct sockaddr_in6 - ধাপ 37q)। socket হলো file descriptor,
 তাই read(), write() আর close()-ও চলে।
 SO_RCVTIMEO / SO_SNDTIMEO সময়ের সীমা বসায়, MSG_DONTWAIT আর MSG_PEEK চলে।
-এখনো নয়: select/poll, IPv6, TLS। পুরো সোর্স: /bin build হয় userland/net/ থেকে
+poll(), select() আর epoll একসাথে অনেক socket-এর জন্য অপেক্ষা করে। TLS socket-এর
+অংশ নয়: [[rozhttp]] (https) ব্যবহার করুন - [[tls]] দেখুন। পুরো সোর্স: /bin build হয় userland/net/ থেকে
 (ping.c, http-get.c ...)। [[network]]-এ ফিরুন।
-#en-sha 92d11b03128518efeed643a65a06d6f7b0ec58bbc9fbe17ae79dd1894c117b83
+#en-sha da4e291c0b63c6aeef9b78a20cf95919873c9e09284b039ea456879fa7acb349

@@ -17,7 +17,7 @@ inside rozOS with few or no changes. Everything is in /usr/lib/libc.a;
                           {m,n}, \1, REG_ICASE, REG_NEWLINE, \< \> \b \w
   `getopt.h`              getopt_long, getopt_long_only (--name=value,
                           abbreviations, options after file names)
-  `pwd.h` `grp.h`         getpwnam/getpwuid from /etc/passwd (root)
+  `pwd.h` `grp.h`         getpwnam/getpwuid/getpwent from /etc/passwd
   `syslog.h`              syslog() appends to /var/log/messages
   `sys/select.h`          select(), pselect(), fd_set (new syscall)
   `sys/uio.h`             readv, writev, preadv, pwritev
@@ -25,8 +25,9 @@ inside rozOS with few or no changes. Everything is in /usr/lib/libc.a;
   `err.h`                 err, errx, warn, warnx
   `search.h`              tsearch/tfind/tdelete/twalk (AVL), hsearch,
                           lsearch
-  `dlfcn.h`               dlopen always fails with a clear dlerror():
-                          rozOS has no shared libraries yet
+  `dlfcn.h`               dlopen/dlsym work in programs linked with
+                          -dynamic ([[ld-rozos]]); in a static program
+                          dlopen fails and dlerror() says why
   `sys/resource.h` `sys/times.h` `sys/file.h` `sys/param.h` `utime.h`
   `endian.h` `byteswap.h` `features.h` `sys/cdefs.h` `paths.h`
   `alloca.h` `libintl.h` (gettext returns the text unchanged)
@@ -69,11 +70,9 @@ inside rozOS with few or no changes. Everything is in /usr/lib/libc.a;
 == Not yet ==
   (signal handlers arrived in 16b-1, threads in 16b-2 - see [[signals]],
   [[threads]])
-  shared libraries (.so, dlopen)          - later
-  several users                           - uids and chown work since
-                                            phase 42m ([[id]]); so do file
-                                            permissions and accounts
-                                            ([[user]]); no login screen yet
+  (shared libraries (.so, dlopen) work since phase 38s - see [[ld-rozos]])
+  (several users work since phase 42m: owners and permissions ([[id]]),
+  accounts ([[user]]) and the login screen ([[rozlogin]]))
   (symbolic and hard links work on ext2 disks since 0.41.8)
   POSIX regex works on bytes: '.' matches one byte of a UTF-8 letter.
 

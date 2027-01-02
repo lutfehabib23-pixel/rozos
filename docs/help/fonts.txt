@@ -45,7 +45,8 @@ Bengali font: bengali_font=/usr/share/fonts/NotoSansBengali.ttf in
 /etc/rozos.conf, or the "Bengali:" button in Settings > Fonts.
 Works in every window text: file names in Files, titles, menus,
 dialogs, fontview and (phase 23c) Code. Typing: Ctrl+Space, Avro
-phonetic - see [[bangla]]. Not yet: the terminal.
+phonetic - see [[bangla]]. Since phase 40e the terminal window too
+([[rozterm]]); the text console without a desktop does not.
 
 == Resolution ==
 The screen size is chosen by Limine at boot, so it changes with a

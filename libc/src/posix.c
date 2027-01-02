@@ -119,7 +119,7 @@ int glob(const char *pattern, int flags, int (*errfunc)(const char *path, int er
         if (errfunc && errfunc(dir, errno)) return GLOB_ABORTED;
         if (flags & GLOB_ERR) return GLOB_ABORTED;
     } else {
-        while ((e = readdir(d))) {
+        while ((errno = 0, e = readdir(d))) {
             if (fnmatch(base, e->d_name, FNM_PERIOD | (flags & GLOB_NOESCAPE ? FNM_NOESCAPE : 0))) continue;
             if (slash) snprintf(full, sizeof(full), "%s%s%s", dir, strcmp(dir, "/") ? "/" : "", e->d_name);
             else snprintf(full, sizeof(full), "%s", e->d_name);
@@ -129,7 +129,11 @@ int glob(const char *pattern, int flags, int (*errfunc)(const char *path, int er
             }
             if (glob_add(g, full) < 0) { closedir(d); return GLOB_NOSPACE; }
         }
-        closedir(d);
+        if (errno) {                     /* ধাপ ৪২ap: POSIX — পড়ার ভুল opendir-এর ভুলের মতোই */
+            int err = errno;
+            closedir(d);
+            if ((errfunc && errfunc(dir, err)) || (flags & GLOB_ERR)) return GLOB_ABORTED;
+        } else closedir(d);
     }
     if (g->gl_pathc == 0) {
         if (flags & GLOB_NOCHECK) return glob_add(g, pattern) < 0 ? GLOB_NOSPACE : 0;

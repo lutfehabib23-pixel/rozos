@@ -149,6 +149,7 @@ static int anchor = -1;
 static char **clipv;
 static int nclip;
 static char status_msg[200];
+static int dir_err;                              /* ধাপ ৪২ap: ফোল্ডারটা (পুরো) পড়া যায়নি — errno; অবস্থা-লাইনে থাকে */
 static ui_ctx U;
 static pid_t child_pid;                         /* ধাপ ১৯ছ: চলমান lockdlg */
 static char child_keep[256];                    /* শেষ হলে কোন নাম বাছাই থাকবে */
@@ -618,6 +619,7 @@ static void read_dir(const char *keep)
 {
     DIR *d;
     ds_reset();                                  /* ৩৮ঘ: আগের গোনা বাদ (তালিকা নতুন) */
+    dir_err = 0;                                 /* ধাপ ৪২ap */
     if (page == 4) { read_phone(keep); return; }   /* ধাপ ৪১ম */
     if (page) {                                  /* ধাপ ৩৮ঝ */
         int i, sc = sort_col, sd = sort_desc;
@@ -636,17 +638,18 @@ static void read_dir(const char *keep)
         return;
     }
     d = opendir(cwd);
+    if (!d) dir_err = errno;
     struct dirent *de;
     struct rozhide hid;
     int i;
     free_ents();
     sel = -1;
     if (!d) {
-        snprintf(status_msg, sizeof(status_msg), "Cannot open %s: %s", cwd, strerror(errno));
+        snprintf(status_msg, sizeof(status_msg), "Cannot open %s: %s", cwd, strerror(dir_err));
         return;
     }
     rozhide_load(&hid, cwd);
-    while ((de = readdir(d)) && ne < MAXENT) {
+    while ((errno = 0, de = readdir(d)) && ne < MAXENT) {
         char p[700];
         struct stat st;
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") || !de->d_name[0]) continue;
@@ -677,6 +680,7 @@ static void read_dir(const char *keep)
         classify(&E[ne]);
         ne++;
     }
+    if (!de) dir_err = errno;                    /* ধাপ ৪২ap: 0 = সত্যিই শেষ */
     closedir(d);
     rozhide_free(&hid);
     qsort(E, (size_t)ne, sizeof(E[0]), ent_cmp);
@@ -1823,6 +1827,8 @@ static int copy_file(const char *src, const char *dst)
     return n < 0 ? -1 : 0;
 }
 
+static int pc_fail(const char *name, const char *why);
+
 static int copy_tree(const char *src, const char *dst)
 {
     struct stat st;
@@ -1830,7 +1836,7 @@ static int copy_tree(const char *src, const char *dst)
     if (S_ISDIR(st.st_mode)) {
         DIR *d;
         struct dirent *de;
-        int rc = 0;
+        int rc = 0, e = 0;
         if (!strncmp(dst, src, strlen(src)) && (dst[strlen(src)] == '/' || !dst[strlen(src)])) {
             errno = EINVAL;                      /* নিজের ভেতরে নিজেকে কপি নয় */
             return -1;
@@ -1839,19 +1845,25 @@ static int copy_tree(const char *src, const char *dst)
         if (job.active) job.items_done++;        /* ধাপ ২৭ক-৩ */
         d = opendir(src);
         if (!d) return -1;
-        while ((de = readdir(d))) {
+        for (;;) {
             char a[700], b[700];
-            if (job.cancel) { rc = -1; errno = ECANCELED; break; }
+            errno = 0;
+            if (!(de = readdir(d))) {            /* ধাপ ৪২ap: পড়ার ভুল মানে তালিকা অর্ধেক — কপি সফল নয়, Move উৎস মোছে না */
+                if (errno) {
+                    const char *n = strrchr(src, '/');
+                    rc = pc_fail(n ? n + 1 : src, "some names in this folder cannot be read (I/O error).\nThe copy is not complete.");
+                    e = errno;
+                }
+                break;
+            }
+            if (job.cancel) { rc = -1; e = ECANCELED; break; }
             if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
             join(a, sizeof(a), src, de->d_name);
             join(b, sizeof(b), dst, de->d_name);
-            if (copy_tree(a, b) < 0) { rc = -1; if (job.cancel || errno == EIO || errno == ENOSPC) break; }
+            if (copy_tree(a, b) < 0) { rc = -1; e = errno; if (job.cancel || e == EIO || e == ENOSPC) break; }
         }
-        {
-            int e = errno;
-            closedir(d);
-            errno = e;
-        }
+        closedir(d);
+        if (rc) errno = e;
         return rc;
     }
     return copy_file(src, dst);
@@ -4713,7 +4725,8 @@ static void frame(void)
     if (ne == 0) gfx_text(s, NULL, lx + 30, ly + 10,
                           page == 1 ? (home_tab ? "No favorites yet - right-click a file or folder > Add to Favorites"
                                                 : "No recent files yet - files you open show up here")
-                          : page == 2 ? "No pictures in Pictures, Desktop or Downloads" : page == 4 ? ph_status() : "(empty folder)", t->text_dim);
+                          : page == 2 ? "No pictures in Pictures, Desktop or Downloads" : page == 4 ? ph_status()
+                          : dir_err ? "This folder could not be read" : "(empty folder)", t->text_dim);
     if (fb_on && (abs(fb_x1 - fb_x0) > 3 || abs(fb_y1 - fb_y0) > 3)) {   /* ধাপ ৩৮ঘ: টেনে বাছাইয়ের বাক্স */
         int bx = fb_x0 < fb_x1 ? fb_x0 : fb_x1, by = fb_y0 < fb_y1 ? fb_y0 : fb_y1;
         gfx_fill_rect_alpha(s, bx, by, abs(fb_x1 - fb_x0), abs(fb_y1 - fb_y0), (t->select & 0x00FFFFFF) | 0x50000000u);
@@ -4743,6 +4756,11 @@ static void frame(void)
             snprintf(st, sizeof(st), "%d items  |  %s  -  %s  %s  -  modified %s", ne, E[sel].disp ? E[sel].disp : E[sel].name,
                      E[sel].type, E[sel].isdir ? "" : sz, dt);
         } else snprintf(st, sizeof(st), "%d items", ne);
+        if (dir_err && !status_msg[0]) {         /* ধাপ ৪২ap: আগে অর্ধেক তালিকা চুপচাপ দেখাত */
+            char t2[300];
+            snprintf(t2, sizeof(t2), "%s (%s)  |  %s", ne ? "Some names are missing" : "Cannot read this folder", strerror(dir_err), st);
+            snprintf(st, sizeof(st), "%s", t2);
+        }
         ui_statusbar(s, 0, H - STATUS_H, W, STATUS_H, st);
         /* ধাপ ৩৮জ: ডানে Details / Large icons (Windows 11-এর মতো) */
         gfx_fill_rect(s, W - 74, H - STATUS_H + 1, 72, STATUS_H - 2, t->face);

@@ -18,8 +18,8 @@
 
 == কমান্ড কীভাবে চলে (How commands run) ==
 প্রতিটা কমান্ড লাইন চলে `/bin/sh -c "..."` দিয়ে (sh হলো [[rozsh]])।
-rozsh-এ এখনো pipe (|) নেই, if/for-ও নেই; recipe সহজ রাখুন।
-`make -t` (touch) এখনো চলে না: rozOS ফাইলের সময় বসাতে পারে না।
+pipe (|), && আর ||, আর `for` লুপ চলে; `if` আর `while` এখনো নয়।
+`make -t` (touch) চলে, কারণ rozOS এখন ফাইলের সময় বসাতে পারে (ধাপ 41g)।
 
 বড় উদাহরণ হলো কার্নেল নিজেই: [[kernel-build]]।
-#en-sha 327645cec8e3d9fc56615a2e04e7dd6fd03107ef49261401cdc449f2b4c5b79b
+#en-sha 730bcc80464bd0ca0923526f85eeb3a6c04ebba97b26d0487cf936b7171c3069

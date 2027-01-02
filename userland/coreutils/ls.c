@@ -1,7 +1,8 @@
 /* rozOS — ls [-l] [-a] [-1] [path...]: ডিরেক্টরির তালিকা (ডিরেক্টরি নীল, প্রোগ্রাম সবুজ)
  * ধাপ ১৩: -1 = প্রতি লাইনে একটা নাম; আউটপুট টার্মিনাল না হলে (pipe/ফাইল) নিজে থেকেই তাই,
  * শুধু নাম (রং বা '/' ছাড়া) — যেমন ls /bin | wc -l
- * ধাপ ১৯ছ: ফোল্ডারের .hidden তালিকার নামও লুকানো থাকে (-a দিলে দেখায়) */
+ * ধাপ ১৯ছ: ফোল্ডারের .hidden তালিকার নামও লুকানো থাকে (-a দিলে দেখায়)
+ * ধাপ ৪২ap: ফোল্ডারের একটা অংশ পড়া না গেলে যা পড়া গেছে দেখায়, আর ভুলটা বলে (exit 1) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,7 +87,7 @@ static int list(const char *path, int header)
     struct dirent *e;
     char **names = NULL;
     struct rozhide hid = { NULL, NULL, 0 };   /* ধাপ ১৯ছ */
-    int n = 0, cap = 0, i;
+    int n = 0, cap = 0, i, err;
 
     if (stat(path, &st) < 0) {
         fprintf(stderr, "ls: %s: %s\n", path, strerror(errno));
@@ -107,7 +108,7 @@ static int list(const char *path, int header)
         return 1;
     }
     if (!opt_all) rozhide_load(&hid, path);
-    while ((e = readdir(d))) {
+    while ((errno = 0, e = readdir(d))) {
         if (!opt_all && e->d_name[0] == '.') continue;
         if (!opt_all && rozhide_has(&hid, e->d_name)) continue;
         if (n == cap) {
@@ -116,6 +117,7 @@ static int list(const char *path, int header)
         }
         names[n++] = strdup(e->d_name);
     }
+    err = errno;                          /* ধাপ ৪২ap: 0 = সত্যিই শেষ */
     closedir(d);
     rozhide_free(&hid);
     qsort(names, (size_t)n, sizeof(char *), cmp_name);
@@ -126,6 +128,11 @@ static int list(const char *path, int header)
     }
     if (!opt_long && !opt_one && n) printf("\n");
     free(names);
+    if (err) {
+        fflush(stdout);
+        fprintf(stderr, "ls: %s: %s - some names are missing\n", path, strerror(err));
+        return 1;
+    }
     return 0;
 }
 

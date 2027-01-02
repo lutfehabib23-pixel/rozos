@@ -30,7 +30,7 @@ the whole screen - the same program works both ways.
   rozos-mono-16, or gfx_font_load("x.psf")); gfx_text_bg with background
   `gfx_ttf *t = gfx_ttf_load("/usr/share/fonts/DejaVuSans.ttf");`
   `gfx_ttf_text(s, t, 32, x, y, "Smooth", GFX_WHITE)`  any size (pixels)
-  UTF-8 is read; Bengali needs shaping, which is not there yet.
+  UTF-8 is read; Bengali is drawn with joined letters (phase 23b, [[fonts]]).
 
 == Input ==
   `gfx_event ev;  while (gfx_wait_event(&ev, -1)) { ... }`

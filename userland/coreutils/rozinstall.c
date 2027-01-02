@@ -925,6 +925,13 @@ static int skip_top(const char *rel)
     return skip_file(rel) || skip_own(rel);
 }
 
+/* ধাপ ৪২ap: readdir/opendir-এর ভুল — অর্ধেক পড়া ফোল্ডার নিয়ে চুপচাপ এগোলে অসম্পূর্ণ rozOS বসত।
+ * tree_size-ও দেখে, তাই সাধারণত কপি শুরুর আগেই ধরা পড়ে */
+static void check_read(const char *src)
+{
+    if (errno == EIO) die("cannot read all of %s (I/O error) - the running disk is damaged, see help fsck", src);
+}
+
 static void clone_dir(const char *rel, const char *dest)
 {
     char src[1024], dst[1200];
@@ -932,8 +939,8 @@ static void clone_dir(const char *rel, const char *dest)
     struct dirent *e;
     snprintf(src, sizeof(src), "%s", rel[0] ? rel : "/");
     d = opendir(src);
-    if (!d) return;
-    while ((e = readdir(d))) {
+    if (!d) { check_read(src); return; }
+    while ((errno = 0, e = readdir(d))) {
         char crel[1024];
         struct stat st;
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -961,6 +968,7 @@ static void clone_dir(const char *rel, const char *dest)
             }
         }
     }
+    check_read(src);
     closedir(d);
 }
 
@@ -972,8 +980,8 @@ static unsigned long long tree_size(const char *rel)
     unsigned long long total = 0;
     snprintf(src, sizeof(src), "%s", rel[0] ? rel : "/");
     d = opendir(src);
-    if (!d) return 0;
-    while ((e = readdir(d))) {
+    if (!d) { check_read(src); return 0; }
+    while ((errno = 0, e = readdir(d))) {
         struct stat st;
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         snprintf(crel, sizeof(crel), "%s/%s", rel, e->d_name);
@@ -981,6 +989,7 @@ static unsigned long long tree_size(const char *rel)
         if (S_ISDIR(st.st_mode)) total += tree_size(crel);
         else if (S_ISREG(st.st_mode)) total += (unsigned long long)st.st_size;
     }
+    check_read(src);
     closedir(d);
     return total;
 }

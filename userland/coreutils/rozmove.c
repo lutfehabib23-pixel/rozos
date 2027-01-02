@@ -40,7 +40,9 @@ static int join(char *o, const char *a, const char *b)
     return -1;
 }
 
-/* নামগুলো একসাথে পড়া (চলতে চলতে বদলালে readdir গুলিয়ে যায়); NULL-এ শেষ */
+static void names_free(char **v) { size_t i; for (i = 0; v && v[i]; i++) free(v[i]); free(v); }
+
+/* নামগুলো একসাথে পড়া (চলতে চলতে বদলালে readdir গুলিয়ে যায়); NULL-এ শেষ। পুরোটা পড়া না গেলে NULL, errno-তে কারণ (ধাপ ৪২ap) */
 static char **names(const char *dir)
 {
     DIR *d = opendir(dir);
@@ -49,7 +51,15 @@ static char **names(const char *dir)
     size_t n = 0, cap = 0;
     if (!d) return NULL;
     for (;;) {
+        errno = 0;
         e = readdir(d);
+        if (!e && errno) {
+            int err = errno;
+            closedir(d);
+            if (v) { v[n] = NULL; names_free(v); }
+            errno = err;
+            return NULL;
+        }
         if (e && (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))) continue;
         if (n == cap) {
             cap = cap ? cap * 2 : 64;
@@ -62,7 +72,6 @@ static char **names(const char *dir)
     closedir(d);
     return v;
 }
-static void names_free(char **v) { size_t i; for (i = 0; v && v[i]; i++) free(v[i]); free(v); }
 
 static int sync_dir(const char *p)
 {
@@ -249,6 +258,7 @@ static void own1(const char *p, int depth, int pass, dev_t dev)
     if (lstat(p, &st) < 0 || st.st_dev != dev) return;
     if (S_ISDIR(st.st_mode)) {
         if ((v = names(p))) for (i = 0; v[i]; i++) if (!join(f, p, v[i])) own(f, depth + 1, pass, dev);
+        if (!v && pass == 2) { nleft++; printf("rozmove: %s: %s\n", p, strerror(errno)); }
         names_free(v);
     } else if (st.st_nlink > 1) {
         if (pass == 1) { see(st.st_ino, 1); return; }
@@ -281,6 +291,7 @@ static int make_list(const char *list)
     struct stat st;
     FILE *f;
     int i, r;
+    if (!v) printf("rozmove: cannot read %s: %s - nothing moved (help fsck)\n", home, strerror(errno));   /* ধাপ ৪২ap: পরের চালুতে আবার চেষ্টা */
     if (!v || join(tmp, state, "list.new") || !(f = fopen(tmp, "w"))) return -1;
     for (i = 0; v[i]; i++) {
         if (!strcmp(v[i], user) || !strcmp(v[i], "Public") || !strcmp(v[i], ".keep") || !strcmp(v[i], "lost+found")) continue;

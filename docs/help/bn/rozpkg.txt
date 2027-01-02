@@ -84,7 +84,8 @@ rozpkg-এ মিলে যাওয়া public চাবি ভেতরে �
   অন্য যেকোনো repo, বা একটা ফোল্ডার (/mnt/usb/...): তবুও চলে, একটা
     সতর্কবার্তা "not signed"-সহ - শুধু বিশ্বস্ত repo ব্যবহার করুন।
 তালিকায় একটা "#serial" সংখ্যাও আছে। আপনার কাছে থাকা তালিকার চেয়ে পুরোনো স্বাক্ষরিত তালিকা প্রত্যাখ্যাত, তাই কেউ
-পুরোনো, ভাঙা প্যাকেজসহ পুরোনো তালিকা পাঠাতে পারে না। সব ঠিক থাকলে `rozpkg update` বলে "(signed by
+পুরোনো, ভাঙা প্যাকেজসহ পুরোনো তালিকা পাঠাতে পারে না। প্রতিটা repo-র নিজের সংখ্যা থাকে, তাই অন্য repo-তে গিয়ে ফিরে এলেও তা
+ভোলে না (ধাপ 42ap)। সব ঠিক থাকলে `rozpkg update` বলে "(signed by
 rozOS)"।
 rozOS-এ দুটো public চাবি বসানো: এখন ব্যবহৃতটা, আর একটা বাড়তি, যদি ডেভেলপার প্রথমটা হারায় বা বদলাতে
 চায়।
@@ -108,7 +109,7 @@ build আর publish করুন।
 == ফাইল (Files) ==
   /etc/rozpkg.conf                    repo URL
   /var/cache/rozpkg/                  index.txt + নামানো .tar ফাইল
-  /var/lib/rozpkg/index-serial        শেষ স্বাক্ষরিত তালিকার #serial
+  /var/lib/rozpkg/index-serial        শেষ স্বাক্ষরিত তালিকার #serial, প্রতি repo-র এক লাইন
   /var/lib/rozpkg/installed/NAME.list একটা প্যাকেজের বসানো ফাইল
   /var/lib/rozpkg/installed/NAME.ver  তার সংস্করণ
 ঠিক sha256-সহ cache-এ থাকা .tar আবার ব্যবহার হয় (নামানো নেই)।
@@ -132,4 +133,4 @@ init `rozpkg bundled --offline` চালায়: যা এখনো বস�
                              হালনাগাদ হলে এক মিনিট পরে আবার চেষ্টা করুন -
                              নইলে বিশ্বাস করবেন না
   "older than the one you already have"   কেউ একটা পুরোনো তালিকা পাঠিয়েছে
-#en-sha 0390b9105c80eae46c8e0e4b736f90d63a9c48e67c92caa430f5ce7f32c2c3d6
+#en-sha f5d99d3d2d96c0cb3892e63b2f78040f7ee0b4d5f214b21ff40beecfd09042ab

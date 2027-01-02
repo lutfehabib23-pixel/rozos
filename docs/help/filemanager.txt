@@ -62,6 +62,9 @@ Also: the Files icon on the desktop, or Start > System.
 - Copy / move / delete show a Windows-11-like window: "N% complete",
   speed graph, Name, Time remaining, Items remaining, pause (||) and
   cancel (x), "Fewer details" to make it small.
+- A folder that cannot be read completely (a damaged disk) says "Some names
+  are missing" in the bottom line. Copying it stops with an error, moving
+  it does not delete the original, and it cannot be locked (phase 42ap).
 - Desktop, Documents, Downloads, Music, Pictures (and Gallery), Videos
   and This PC have their own icons.
 

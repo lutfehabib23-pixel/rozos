@@ -30,7 +30,7 @@
   rozos-mono-16, বা gfx_font_load("x.psf")); পটভূমিসহ gfx_text_bg
   `gfx_ttf *t = gfx_ttf_load("/usr/share/fonts/DejaVuSans.ttf");`
   `gfx_ttf_text(s, t, 32, x, y, "Smooth", GFX_WHITE)`  যেকোনো মাপ (pixel)
-  UTF-8 পড়া হয়; বাংলায় shaping লাগে, যা এখনো নেই।
+  UTF-8 পড়া হয়; বাংলা যুক্তাক্ষরসহ আঁকা হয় (ধাপ 23b, [[fonts]])।
 
 == ইনপুট (Input) ==
   `gfx_event ev;  while (gfx_wait_event(&ev, -1)) { ... }`
@@ -47,4 +47,4 @@ GFX_EV_KEY আগের মতোই আসতে থাকে। সহজ প�
 
 /usr/src/gfx-এ পুরো সোর্সসহ উদাহরণ: [[gfxdemo]], [[paint]], [[imgview]],
 [[gcalc]]। আরও: [[graphics]], [[framebuffer]], [[fonts]]।
-#en-sha 41cdfe57aaebae9366cffa70b0351613a4e1362039375a79836a50b374dcdea3
+#en-sha 6e0a9b6206e88fda541f055d922985e6b7bacf087d9f51979d89846fbf6c8104

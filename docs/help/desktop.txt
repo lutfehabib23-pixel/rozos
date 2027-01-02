@@ -9,7 +9,7 @@ rozOS starts in the desktop (use `make run` to see the QEMU window):
                 for every other window (click = front, again = minimise).
                 Rest the mouse on an icon to see its name. Right side:
                 network (bright = connected; click = Settings > Network)
-                and sound (no sound driver yet) - phase 21. Phase 24a: the
+                and sound (click = volume, [[sound]]) - phase 21. Phase 24a: the
                 network sign is a LAN port - white = connected (has an IP),
                 yellow = cable in but no address yet (DHCP), red with x =
                 no cable / no link, grey with x = no network card

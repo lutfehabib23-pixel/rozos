@@ -212,8 +212,8 @@ boot মেনুতে যোগ করুন - [[boot-menu]] দেখুন�
 - <rozos/sched.h> (20b): sched_this_cpu(), sched_migrate_cpu0() (একটা AP থ্রেড
   CPU 0-তে সরে - syscall আর interrupt-এর প্রবেশে আপনার হয়ে করা),
   sched_space_on_ap(sp), sched_kick_aps(), sched_cpu_current(i)। এখনকার থ্রেড প্রতি
-  core-এ (%gs:32 -> struct cpu_local)। কার্নেলের কোড শুধু CPU 0-তে চলতে থাকে, তাই
-  driver-দের এখনো তালা লাগে না। কার্নেলের ভেতরে থামা একটা থ্রেড (resume_any = 0) শুধু CPU 0-তে আবার
+  core-এ (%gs:32 -> struct cpu_local)। ধাপ 34e-2 থেকে কার্নেলের কোড সব core-এ চলে,
+  তাই driver-এর নিজের তালা বা big kernel lock লাগে (নিচে দেখুন)। কার্নেলের ভেতরে থামা একটা থ্রেড (resume_any = 0) শুধু CPU 0-তে আবার
   চলে; user mode-এ ফেরার পথে থামা একটা (resume_any = 1) যেকোনো core-এ আবার চলতে পারে।
 - <rozos/spinlock.h>: atomic_fetch_add32/64, atomic_xchg32, atomic_cmpxchg32,
   আর একটা ন্যায্য ticket spinlock:
@@ -225,7 +225,7 @@ boot মেনুতে যোগ করুন - [[boot-menu]] দেখুন�
   _irqsave দিয়ে নিতে হবে।
 - core জাগানো হয় Limine-এর MP request দিয়ে (INIT/SIPI কোড নেই):
   kernel/arch/x86_64/smp.c, smp_entry.S। IPI vector 0xF0 (resched), 0xF1 (TLB), 0xF2
-  (stop)। ডিভাইসের interrupt সব CPU 0-তে যায়।
+  (stop)। ডিভাইসের interrupt ধাপ 34e-5 থেকে সব core-এ ভাগ হয় (`irqcpu0` = সব CPU 0-তে)।
 - সবকিছু OS-এর ভেতরের TCC দিয়েও build হয় ([[kernel-build]])।
 == সব core-এ কার্নেল - ভিত্তি (Kernel on all cores - groundwork, ধাপ 34e-1, 0.34.1) ==
 এ পর্যন্ত কার্নেলের নিজের কাজ শুধু CPU 0-তে চলে, তাই একা থাকতে "interrupt বন্ধ" যথেষ্ট ছিল।
@@ -364,4 +364,4 @@ CPU 0-তে সরা নিয়ে ওপরের লেখা ধাপ 20
 টেবিল কার্নেলের heap-এ অন্য ডেটার পাশে থাকত)। একটা প্রোগ্রামে ফেরা ব্যর্থ হলে GDT যাচাই core-এর
 নিজের টেবিল দেখে, আর প্রথম ব্যর্থতা প্রতিটা core-এর টেবিল ছাপে - kmon `gdtdump` যেকোনো সময়
 সেগুলো দেখায় ([[kmon]], [[qemu]])।
-#en-sha 6e5a766fda7408e4e674c564c376a2ef20ff3a6f9851fd5f65258919fced7420
+#en-sha f04ccffc9af026a6a7392683448296acf38bea01f0df0459a67db6a97b7fc57d

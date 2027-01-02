@@ -27,8 +27,10 @@ Phase 40q: getsockopt(fd, SOL_SOCKET, SO_PEERCRED, ...) tells which
 process is on the other side, and shutdown() works on these sockets too.
 
 == Supported ==
-TCP (client and server), UDP, raw ICMP; IPv4 only. Sockets are file
+TCP (client and server), UDP, raw ICMP, over IPv4 and IPv6
+(AF_INET6, struct sockaddr_in6 - phase 37q). Sockets are file
 descriptors, so read(), write() and close() work too.
 SO_RCVTIMEO / SO_SNDTIMEO set time limits, MSG_DONTWAIT and MSG_PEEK
-work. Not yet: select/poll, IPv6, TLS. Full source: /bin is built from
+work. poll(), select() and epoll wait for many sockets at once. TLS is
+not part of the sockets: use [[rozhttp]] (https) - see [[tls]]. Full source: /bin is built from
 userland/net/ (ping.c, http-get.c ...). Back to [[network]].

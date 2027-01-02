@@ -8,4 +8,7 @@
 Directories are blue and end in "/", programs green, devices yellow.
 Examples: `ls`, `ls -l /bin`, `ls -a ~`, `ls /usr/include /usr/lib`
 Colours are only used when the output is the console.
+If a part of a folder cannot be read (a damaged disk), ls shows the names
+it could read, then says "some names are missing" and ends with 1
+(phase 42ap).
 Back to [[programs]].

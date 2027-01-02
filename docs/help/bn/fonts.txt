@@ -44,7 +44,8 @@ font ব্যবহার করে।
 থেকে আসে: /etc/rozos.conf-এ bengali_font=/usr/share/fonts/NotoSansBengali.ttf, বা
 Settings > Fonts-এ "Bengali:" বোতাম।
 প্রতিটা জানালার লেখায় চলে: Files-এ ফাইলের নাম, শিরোনাম, মেনু, dialog, fontview আর (ধাপ
-23c) Code। টাইপ: Ctrl+Space, অভ্র phonetic - [[bangla]] দেখুন। এখনো নয়: টার্মিনাল।
+23c) Code। টাইপ: Ctrl+Space, অভ্র phonetic - [[bangla]] দেখুন। ধাপ 40e থেকে
+টার্মিনাল জানালাতেও ([[rozterm]]); ডেস্কটপ ছাড়া text console-এ নয়।
 
 == resolution (Resolution) ==
 পর্দার মাপ Limine চালুর সময় বাছে, তাই আবার চালু করলে বদলায়:
@@ -52,4 +53,4 @@ Settings > Fonts-এ "Bengali:" বোতাম।
 `kinstall --resolution auto` = Limine বাছে (QEMU-তে 1280x800)। firmware কোনো মাপ না
 পারলে Limine অন্য একটা বাছে।
 [[kinstall]], [[boot-menu]] দেখুন।
-#en-sha e16485f4e8f802094d50e7f520a007341e4279e5bae3bb7b2add27f08fa1c47c
+#en-sha ddd47f68e01ee7e715c64173da7070215681145367c7bbe1590408831c19cee8

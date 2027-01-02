@@ -401,7 +401,7 @@ static int count_tree(const char *p, uint64_t *bytes, int depth)
     int r = 0;
     if (depth > 64) return -ELOOP;
     if (!(d = opendir(p))) return -errno;
-    while (r == 0 && (e = readdir(d))) {
+    while (r == 0 && (errno = 0, e = readdir(d))) {
         char c[RL_PATH];
         struct stat st;
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -410,6 +410,7 @@ static int count_tree(const char *p, uint64_t *bytes, int depth)
         if (S_ISDIR(st.st_mode)) r = count_tree(c, bytes, depth + 1);
         else *bytes += (uint64_t)st.st_size + 64;
     }
+    if (r == 0 && errno) r = -errno;             /* ধাপ ৪২ap: অর্ধেক পড়া ফোল্ডার লক নয় — আসলটা পরে মোছা হয় */
     closedir(d);
     return r;
 }
@@ -421,7 +422,7 @@ static int pack_tree(struct rl *s, const char *abs, const char *rel, int depth)
     int r = 0;
     if (depth > 64) return -ELOOP;
     if (!(d = opendir(abs))) return -errno;
-    while (r == 0 && (e = readdir(d))) {
+    while (r == 0 && (errno = 0, e = readdir(d))) {
         char a[RL_PATH], rp[RL_PATH];
         uint8_t m[21];
         struct stat st;

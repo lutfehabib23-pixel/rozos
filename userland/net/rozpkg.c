@@ -55,7 +55,7 @@ typedef int tarin_t;
 #define INDEX_SIG   INDEX_FILE ".sig"                /* ধাপ ৪২দ: স্বাক্ষর মিললে তবেই থাকে (--signed দেখে) */
 #define DB_DIR      "/var/lib/rozpkg/installed"
 #define BUNDLED_FILE "/usr/share/rozos/bundled.txt"  /* ধাপ ৪২ac: সিস্টেমের সাথে আসা প্যাকেজ (GCC, binutils) — help rozpkg */
-#define SERIAL_FILE "/var/lib/rozpkg/index-serial"   /* ধাপ ৩৯খ: শেষ মেনে নেওয়া স্বাক্ষরিত index-এর #serial */
+#define SERIAL_FILE "/var/lib/rozpkg/index-serial"   /* ধাপ ৩৯খ: শেষ মেনে নেওয়া স্বাক্ষরিত index-এর #serial; ধাপ ৪২ap: প্রতি রিপোর এক লাইন */
 #define DEFAULT_REPO "https://github.com/OWNER/rozos-packages/releases/latest/download"
 
 struct pkg {
@@ -301,8 +301,32 @@ static unsigned long long saved_serial(const char *key)
     unsigned long long n = 0;
     FILE *f = fopen(SERIAL_FILE, "r");
     if (!f) return 0;
-    if (fgets(l, sizeof(l), f) && sscanf(l, "%llu %1099s", &n, k) == 2 && !strcmp(k, key)) { fclose(f); return n; }
+    while (fgets(l, sizeof(l), f))               /* ধাপ ৪২ap: আগে শুধু প্রথম লাইন; পুরোনো এক লাইনের ফাইলও একই গড়ন */
+        if (sscanf(l, "%llu %1099s", &n, k) == 2 && !strcmp(k, key)) { fclose(f); return n; }
     fclose(f);
+    return 0;
+}
+
+/* ধাপ ৪২ap: এই রিপোর লাইন নতুন, বাকি রিপোর লাইন যেমন ছিল (আগে মুছে যেত: অন্য রিপো ঘুরে এলে পুরোনো তালিকা ঢুকতে পারত)।
+ * নতুনটা সবার আগে — পুরোনো rozpkg শুধু প্রথম লাইন পড়ে। .new + fsync + rename: মাঝপথে বিদ্যুৎ গেলেও আগেরগুলো থাকে */
+static int save_serial(const char *key, unsigned long long ser)
+{
+    char l[1200], k[1100];
+    unsigned long long n;
+    FILE *in, *f;
+    int bad;
+    mkdirs("/var/lib/rozpkg");
+    if (!(f = fopen(SERIAL_FILE ".new", "w"))) return -1;
+    fprintf(f, "%llu %s\n", ser, key);
+    if ((in = fopen(SERIAL_FILE, "r")) != NULL) {
+        while (fgets(l, sizeof(l), in))
+            if (sscanf(l, "%llu %1099s", &n, k) == 2 && strcmp(k, key)) fprintf(f, "%llu %s\n", n, k);
+        bad = ferror(in);
+        fclose(in);
+    } else bad = errno != ENOENT;
+    bad |= fflush(f) != 0 || ferror(f) || fsync(fileno(f)) < 0;
+    bad |= fclose(f) != 0;
+    if (bad || rename(SERIAL_FILE ".new", SERIAL_FILE) < 0) { unlink(SERIAL_FILE ".new"); return -1; }
     return 0;
 }
 
@@ -362,8 +386,9 @@ static int cmd_update(void)
     struct membuf m = { NULL, 0, 0 };
     int fd, count = 0, sig, which = 0;
     unsigned long long ser = 0;
-    char *line, *save = NULL;
+    char *line, *save = NULL, key[1024];
 
+    snprintf(key, sizeof(key), "%s", rozsign_official(repo) ? "official" : repo);   /* ধাপ ৪২ap: নিচে "latest" বদলে অন্য URL হওয়ার আগে */
     if (strstr(repo, "github.com/OWNER/")) {
         fprintf(stderr, "rozpkg: no repo configured yet - set yours first, e.g.\n"
                         "    rozpkg repo YOUR-GITHUB-NAME/rozos-packages\n"
@@ -400,7 +425,6 @@ got:
     sig = verify_index(url, &m, &which);
     if (sig < 0) { free(m.p); return 1; }
     if (sig > 0) {
-        const char *key = rozsign_official(repo) ? "official" : repo;
         ser = index_serial(m.p);
         if (ser < saved_serial(key)) {
             fprintf(stderr, "rozpkg: this package list is older than the one you already have - refusing it\n"
@@ -424,9 +448,7 @@ got:
     }
     if (sig > 0) {   /* ধাপ ৩৯খ */
         FILE *sf;
-        mkdirs("/var/lib/rozpkg");
-        sf = fopen(SERIAL_FILE, "w");
-        if (sf) { fprintf(sf, "%llu %s\n", ser, rozsign_official(repo) ? "official" : repo); fclose(sf); }
+        if (save_serial(key, ser) < 0) fprintf(stderr, "rozpkg: cannot write %s: %s\n", SERIAL_FILE, strerror(errno));
         sf = fopen(INDEX_SIG, "w");              /* ধাপ ৪২দ */
         if (sf) { fputs(idx_sig, sf); fclose(sf); }
     }

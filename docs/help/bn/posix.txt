@@ -17,7 +17,7 @@ math libc-তে)। [[rozlibc]] দেখুন।
                           {m,n}, \1, REG_ICASE, REG_NEWLINE, \< \> \b \w
   `getopt.h`              getopt_long, getopt_long_only (--name=value,
                           সংক্ষেপ, ফাইলের নামের পরে option)
-  `pwd.h` `grp.h`         /etc/passwd থেকে getpwnam/getpwuid (root)
+  `pwd.h` `grp.h`         /etc/passwd থেকে getpwnam/getpwuid/getpwent
   `syslog.h`              syslog() /var/log/messages-এ যোগ করে
   `sys/select.h`          select(), pselect(), fd_set (নতুন syscall)
   `sys/uio.h`             readv, writev, preadv, pwritev
@@ -25,8 +25,9 @@ math libc-তে)। [[rozlibc]] দেখুন।
   `err.h`                 err, errx, warn, warnx
   `search.h`              tsearch/tfind/tdelete/twalk (AVL), hsearch,
                           lsearch
-  `dlfcn.h`               dlopen সবসময় একটা পরিষ্কার dlerror() দিয়ে ব্যর্থ:
-                          rozOS-এ এখনো shared library নেই
+  `dlfcn.h`               -dynamic দিয়ে link করা প্রোগ্রামে dlopen/dlsym
+                          চলে ([[ld-rozos]]); static প্রোগ্রামে dlopen
+                          ব্যর্থ হয়, কারণ বলে dlerror()
   `sys/resource.h` `sys/times.h` `sys/file.h` `sys/param.h` `utime.h`
   `endian.h` `byteswap.h` `features.h` `sys/cdefs.h` `paths.h`
   `alloca.h` `libintl.h` (gettext লেখা না বদলে ফেরত দেয়)
@@ -69,11 +70,9 @@ math libc-তে)। [[rozlibc]] দেখুন।
 == এখনো নয় (Not yet) ==
   (signal handler এসেছে 16b-1-এ, থ্রেড 16b-2-এ - [[signals]],
   [[threads]] দেখুন)
-  shared library (.so, dlopen)            - পরে
-  কয়েকজন ব্যবহারকারী                       - uid আর chown চলে ধাপ 42m থেকে
-                                            ([[id]]); ফাইলের অনুমতিও যাচাই
-                                            হয়; অ্যাকাউন্ট আছে ([[user]]),
-                                            লগইন স্ক্রিন এখনো নেই
+  (shared library (.so, dlopen) ধাপ 38s থেকে চলে - [[ld-rozos]] দেখুন)
+  (কয়েকজন ব্যবহারকারী ধাপ 42m থেকে চলে: মালিক আর অনুমতি ([[id]]), অ্যাকাউন্ট
+  ([[user]]) আর লগইন স্ক্রিন ([[rozlogin]]))
   (symbolic আর hard link ext2 ডিস্কে 0.41.8 থেকে চলে)
   POSIX regex বাইটে চলে: '.' একটা UTF-8 অক্ষরের একটা বাইট মেলায়।
 
@@ -82,4 +81,4 @@ math libc-তে)। [[rozlibc]] দেখুন।
   /usr/src/lua আর /usr/src/zlib-এ, আবার build বা পড়ার জন্য।
   fork+pipe, socket বা poll লাগা প্রোগ্রামও চলে ([[pipes]],
   [[sockets]])।
-#en-sha 4a2d2c7e280fc2d5d3309cb942e1d36d7c5a4447dc3993ddd58179ddc306fd14
+#en-sha ceb2fdb851b9293abfc84d567a98128fe076906b127fd363bf42b2136b58f7ba

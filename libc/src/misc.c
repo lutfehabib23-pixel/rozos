@@ -159,7 +159,7 @@ int scandir(const char *path, struct dirent ***namelist,
     struct dirent *e, **list = NULL, **nl;
     size_t n = 0, cap = 0;
     if (!d) return -1;
-    while ((e = readdir(d)) != NULL) {
+    while ((errno = 0, e = readdir(d)) != NULL) {
         struct dirent *c;
         if (filter && !filter(e)) continue;
         if (n == cap) {
@@ -172,6 +172,14 @@ int scandir(const char *path, struct dirent ***namelist,
         if (!c) goto nomem;
         memcpy(c, e, sizeof(*c));
         list[n++] = c;
+    }
+    if (errno) {                         /* ধাপ ৪২ap: অর্ধেক পড়া ফোল্ডার = ভুল, ছোট তালিকা নয় */
+        int err = errno;
+        while (n > 0) free(list[--n]);
+        free(list);
+        closedir(d);
+        errno = err;
+        return -1;
     }
     closedir(d);
     if (compar && n > 1)
