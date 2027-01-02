@@ -8309,6 +8309,9 @@ static void test_phase42aw(void)
          system("qemu-img create -f qcow2 /tmp/.st42aw/d.qcow2 64M >/dev/null 2>&1") == 0 &&
          w42_out("qemu-img info /tmp/.st42aw/d.qcow2", "64 MiB");
     check(ok, "qemu: qemu-system-x86_64 boots a boot sector made with nasm (SeaBIOS, TCG) and qemu-img makes a disk");
+    /* ধাপ ৪২az: জানালা (SDL) — প্যাকেজ 11.2.0-r1 থেকে; পুরোনো 11.2.0-তে নেই, তখন দেখা হয় না */
+    if (w42_out("cat /var/lib/rozpkg/installed/qemu.ver", "-r"))
+        check(w42_out("qemu-system-x86_64 -display help 2>&1", "sdl"), "qemu: the window (SDL) is built in (42az)");
     system("rm -rf /tmp/.st42aw");
 }
 

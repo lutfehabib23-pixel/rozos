@@ -140,8 +140,8 @@ QEMU 11.2 rozOS-এর ভেতরেই চলে: নিজের OS পর�
 ধাপ 42ax: ইন্সটল করা rozOS-এ এটা আগে থেকেই থাকে, GCC-র মতো - ISO এটা সাথে নিয়ে আসে
 আর প্রথম চালুতে ডিস্ক থেকেই ইন্সটল হয়।
 এই প্রথম ধাপে: শুধু x86_64 guest, CPU সফটওয়্যারে (TCG - rozOS-এ KVM নেই, তাই guest আসল
-PC-র চেয়ে অনেক ধীরে চলে), এখনো জানালা নেই, নেটওয়ার্ক নেই। guest-এর serial port-ই
-আপনার terminal।
+PC-র চেয়ে অনেক ধীরে চলে), এখনো নেটওয়ার্ক নেই। -nographic দিলে guest-এর serial port-ই
+আপনার terminal। ধাপ 42az (প্যাকেজ 11.2.0-r1): -nographic ছাড়া QEMU ডেস্কটপে একটা জানালা খোলে।
 
 == rozOS-এর ভেতরে QEMU: ব্যবহার (Use) ==
   `qemu-system-x86_64 -nographic -cdrom myos.iso`
@@ -150,6 +150,18 @@ PC-র চেয়ে অনেক ধীরে চলে), এখনো জা
 Ctrl+A তারপর X বন্ধ করে, Ctrl+A তারপর C QEMU monitor-এ নেয় (info registers, quit)।
 -nographic শুধু serial port দেখায়: `osdev new`-এর kernel সেখানে লগ লেখে (COM1), তাই তার
 "Hello" লাইন terminal-এ আসে। -no-reboot দিলে guest reset করলে আবার চালু না হয়ে থামে।
+
+== rozOS-এর ভেতরে QEMU: জানালা (The window, ধাপ 42az) ==
+  `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
+-nographic ছাড়া QEMU guest-এর পর্দাসহ একটা জানালা খোলে: BIOS, boot menu, আপনার kernel যা
+আঁকে। guest পর্দার মাপ বদলালে জানালাও বদলায়। জানালায় চাপা কী guest-এর কাছে যায়।
+-serial stdio দিলে serial port ("Hello" লাইন) terminal-এই থাকে, -monitor stdio দিলে QEMU
+monitor সেখানে আসে (info version, quit)।
+  Alt+F4 বা [X]   QEMU বন্ধ
+  Ctrl+Alt+G      মাউস guest-কে দেওয়া / ফিরিয়ে নেওয়া
+rozOS-এ একটা প্রোগ্রামের একটাই জানালা, তাই QEMU-র বাড়তি জানালা (Ctrl+Alt+2 থেকে: monitor,
+serial console) খোলে না - -monitor stdio আর -serial stdio ব্যবহার করুন। ডেস্কটপ ছাড়া
+জানালা পুরো পর্দা নেয় (সব SDL প্রোগ্রামের মতো)। ছবি আঁকে প্রসেসর (guest-এর জন্য 3D নেই)।
 
 == rozOS-এর ভেতরে QEMU: ডিস্ক-ছবি (Disk images) ==
   `qemu-img create -f qcow2 disk.qcow2 1G`   বাড়তে থাকা ছবি
@@ -162,15 +174,16 @@ Ctrl+A তারপর X বন্ধ করে, Ctrl+A তারপর C QEMU m
 -L ছাড়াই সাধারণ অপশন চলে। UEFI এই ধাপে এখনো নেই।
 
 == rozOS-এর ভেতরে QEMU: এখনো নেই (Not yet) ==
-জানালা (SDL), নেটওয়ার্ক (slirp), rozdbg থেকে gdb (-s) আর `osdev run` পরের ধাপগুলোতে আসবে।
+নেটওয়ার্ক (slirp), rozdbg থেকে gdb (-s), UEFI firmware আর `osdev run` পরের ধাপগুলোতে আসবে।
 
 == rozOS-এর ভেতরে QEMU: নিজে বানানো (Build it yourself) ==
 PC-তে, rozOS-এর সোর্সে, ./toolchain/build-qemu-deps.sh-এর পরে:
   `./toolchain/build-qemu.sh`
 এটা QEMU-র tarball sha256 দিয়ে মেলায়, ports/qemu/rozos.patch বসায় (configure host OS
-"rozos" চেনে) আর dist/packages/qemu-11.2.0.tar.gz বানায়।
+"rozos" চেনে) আর dist/packages/qemu-11.2.0-r1.tar.gz বানায়। ধাপ 42az: জানালার জন্য
+dist/packages-এ sdl3 প্যাকেজ লাগে (CROSS= ./ports/packages/build-sdl3.sh)।
 
 == rozOS-এর ভেতরে QEMU: লাইসেন্স আর সোর্স (License and source) ==
 GPL-2.0-only (কিছু অংশ অন্য মুক্ত লাইসেন্সে; /usr/share/doc/qemu)। সোর্স:
 download.qemu.org/qemu-11.2.0.tar.xz। [[osdev]], [[glib]] দেখুন।
-#en-sha 1ddc6ceca1b39ce583192131e30a97aa35ca58c9de5a31a201f5af4fece5bd55
+#en-sha 6a349d8fc881d513216231015e19a1abf8784a5b8a5304ee65836dfcef8c14c3

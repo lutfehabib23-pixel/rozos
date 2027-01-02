@@ -134,8 +134,9 @@ a [[rozpkg]] package:
 Phase 42ax: an installed rozOS has it already, like GCC - the ISO
 carries it and the first start installs it from the disk.
 This first step: x86_64 guests only, the CPU in software (TCG - rozOS has
-no KVM, so a guest runs much slower than the real PC), no window yet and
-no network yet. The guest's serial port is your terminal.
+no KVM, so a guest runs much slower than the real PC) and no network yet.
+With -nographic the guest's serial port is your terminal. Phase 42az
+(package 11.2.0-r1): without -nographic QEMU opens a window on the desktop.
 
 == QEMU inside rozOS: Use ==
   `qemu-system-x86_64 -nographic -cdrom myos.iso`
@@ -145,6 +146,21 @@ Ctrl+A then X quits, Ctrl+A then C goes to the QEMU monitor (info
 registers, quit). -nographic shows only the serial port: an `osdev new`
 kernel logs there (COM1), so its "Hello" line appears in the terminal.
 -no-reboot stops instead of restarting when the guest resets.
+
+== QEMU inside rozOS: The window (phase 42az) ==
+  `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
+Without -nographic QEMU opens a window with the guest's screen: the BIOS,
+the boot menu, what your kernel draws. The window follows the guest's
+screen size. Keys typed in the window go to the guest.
+-serial stdio keeps the serial port (the "Hello" line) in the terminal,
+-monitor stdio gives the QEMU monitor there (info version, quit).
+  Alt+F4 or [X]   quit QEMU
+  Ctrl+Alt+G      give the mouse to the guest / take it back
+A rozOS program has one window, so QEMU's extra windows (Ctrl+Alt+2 and
+up: monitor, serial console) do not open - use -monitor stdio and
+-serial stdio. Without the desktop the window takes the whole screen
+(as with every SDL program). The picture is drawn by the processor (no 3D
+for the guest).
 
 == QEMU inside rozOS: Disk images ==
   `qemu-img create -f qcow2 disk.qcow2 1G`   a growing image
@@ -158,7 +174,7 @@ network card ROMs, so the usual options work without -L. UEFI is not in
 this step yet.
 
 == QEMU inside rozOS: Not yet ==
-A window (SDL), the network (slirp), gdb (-s) from rozdbg and
+The network (slirp), gdb (-s) from rozdbg, UEFI firmware and
 `osdev run` come in the next steps.
 
 == QEMU inside rozOS: Build it yourself ==
@@ -166,7 +182,8 @@ On the PC, in the rozOS source tree, after ./toolchain/build-qemu-deps.sh:
   `./toolchain/build-qemu.sh`
 It checks the QEMU tarball by sha256, puts in ports/qemu/rozos.patch
 (configure learns the host OS "rozos") and makes
-dist/packages/qemu-11.2.0.tar.gz.
+dist/packages/qemu-11.2.0-r1.tar.gz. Phase 42az: the window needs the sdl3
+package in dist/packages (CROSS= ./ports/packages/build-sdl3.sh).
 
 == QEMU inside rozOS: License and source ==
 GPL-2.0-only (parts under other free licenses; /usr/share/doc/qemu).
