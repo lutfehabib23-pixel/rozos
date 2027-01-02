@@ -13,6 +13,8 @@ that only show something: locks, ps, sound, usbstat, cpus, bootlog ...
   `ps`              processes and kernel threads, CPU time, states
   `kill <pid> [s]`  end a process (default signal 9)
   `run p args`      start a program and wait; `spawn p args` in background
+  `kaslr`           (42av) where this boot put the kernel and its map of the
+                   memory; only root can ask ([[boot-menu]])
   `smap`            SMEP/SMAP (0.39.7+): on or off, and every place in the
                    kernel that touched user memory outside the copy routine
                    (should be none - tell the developer the RIP if one shows)

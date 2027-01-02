@@ -1,7 +1,7 @@
 /* rozOS — কার্নেল মডিউল লোডার (ধাপ ১৫ক), rozos/module.h দেখুন
  *
  * ELF64 relocatable (ET_REL, x86-64): SHF_ALLOC অংশগুলো (.text .data .rodata .bss ...)
- * এক জায়গায় বসানো (MOD_BASE থেকে, পেজে, লেখা+চালানো যায়), প্রতীক মেলানো (মডিউলের নিজের,
+ * এক জায়গায় বসানো (mod_area_init, পেজে, লেখা+চালানো যায়), প্রতীক মেলানো (মডিউলের নিজের,
  * নইলে কার্নেলের রপ্তানি-তালিকা), তারপর relocation: R_X86_64_64/PC32/PLT32/32/32S/PC64,
  * আর GOTPCREL(X) — তার জন্য ছোট একটা GOT। শেষে rozmod_init()। */
 
@@ -12,12 +12,16 @@
 #include <rozos/heap.h>
 #include <rozos/pmm.h>
 #include <rozos/vmm.h>
+#include <rozos/bootinfo.h>                      /* ধাপ ৪২ar: kernel_slide */
 #include <rozos/string.h>
 #include <rozos/printf.h>
 #include <rozos/errno.h>
 
-#define MOD_BASE   0xFFFFFFFFC0000000ULL
-#define MOD_LIMIT  0xFFFFFFFFE0000000ULL     /* ৫১২ MiB — যথেষ্ট */
+#define MOD_SPACE  0x20000000ULL             /* ৫১২ MiB — যথেষ্ট */
+/* ধাপ ৪২ar: KASLR কার্নেলকে শেষ ২ GiB-এর যেকোনো জায়গায় বসায়, তাই মডিউল সবসময় অন্য অর্ধেকে। দুটোই শেষ
+ * ২ GiB-এ, তাই 32/PC32 relocation পৌঁছায়। ৬৪ MiB = কার্নেলের মাপের বেশি (মাঝের সীমা পেরোলেও গায়ে লাগে না)। */
+#define MOD_HIGH   0xFFFFFFFFC0000000ULL     /* কার্নেল নিচের GiB-এ (KASLR ছাড়াও) — আগের জায়গাই */
+#define MOD_LOW    0xFFFFFFFF80000000ULL
 #define MOD_MAX    32
 
 struct e_hdr {
@@ -62,7 +66,14 @@ struct kmodule {
 };
 
 static struct kmodule mods[MOD_MAX];
-static uint64_t mod_next = MOD_BASE;
+static uint64_t mod_next, mod_limit;             /* ০ = এখনো ঠিক হয়নি */
+
+static void mod_area_init(void)
+{
+    if (mod_next) return;
+    mod_next = kernel_slide() + 0x4000000ULL < MOD_HIGH - MOD_LOW ? MOD_HIGH : MOD_LOW;
+    mod_limit = mod_next + MOD_SPACE;
+}
 
 uint64_t ksym_lookup(const char *name)
 {
@@ -175,7 +186,8 @@ int module_load(const void *image, size_t len, const char *name, char *err, size
     total += ngot * 8;
     pages = (total + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
     if (pages == 0) pages = 1;
-    if (mod_next + pages * VMM_PAGE_SIZE > MOD_LIMIT) { fail(err, errlen, "module area full", NULL); rc = -ENOMEM; goto out; }
+    mod_area_init();
+    if (mod_next + pages * VMM_PAGE_SIZE > mod_limit) { fail(err, errlen, "module area full", NULL); rc = -ENOMEM; goto out; }
 
     /* ৩) পেজ বসানো (লেখা + চালানো যায়) আর অংশ কপি */
     va = mod_next;

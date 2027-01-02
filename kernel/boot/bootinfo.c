@@ -109,3 +109,18 @@ const struct bootinfo *bootinfo(void)
 {
     return &info;
 }
+
+/* ধাপ ৪২ar: KASLR */
+uint64_t kernel_slide(void)
+{
+    return info.kernel_virt ? info.kernel_virt - KERNEL_LINK_BASE : 0;
+}
+
+uint64_t kernel_link_addr(uint64_t a)
+{
+#ifndef __TINYC__
+    extern char __kernel_start[], __kernel_end[];
+    if (a - (uint64_t)(uintptr_t)__kernel_start < (uint64_t)(__kernel_end - __kernel_start)) return a - kernel_slide();
+#endif
+    return a;                                    /* TCC কার্নেল সবসময় লিংকের ঠিকানাতেই */
+}

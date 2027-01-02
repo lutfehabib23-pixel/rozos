@@ -52,6 +52,7 @@
 #include <rozos/fcache.h>                /* ধাপ ৩৮প: ভাগ করা ফাইলের পাতা */
 #include <rozos/hda.h>                   /* ধাপ ৩৯ঘ: sound */
 #include <rozos/cpusec.h>                /* ধাপ ৩৯জ: smap */
+#include <rozos/bootinfo.h>              /* ধাপ ৪২ar: kaslr */
 #include <rozos/firewall.h>              /* ধাপ ৩৯ঠ: fw */
 #include <rozos/joystick.h>              /* ধাপ ৪০খ: joy, joytest */
 
@@ -945,6 +946,7 @@ static void cmd_help(void)
             "  uaudio route usb|hda  where /dev/dsp plays when a USB speaker is plugged in\n"
             "  sound           sound: where it plays, and every program playing (mixing)\n"
             "  smap            SMEP/SMAP: on or off, places that touched user memory\n"
+            "  kaslr           where this boot put the kernel (random address) and its memory map\n"
             "  fw              firewall: rules, blocked/passed counts, recent blocks\n"
             "  joy             gamepads (/dev/js0..3); joytest on|off = a test one on js0\n"
             "  screenshot      save the screen as PNG (/home/Pictures/Screenshots, + USB stick)\n"
@@ -1133,6 +1135,11 @@ static void run_command(int argc, char **argv)
         hda_dump();
     } else if (!strcmp(cmd, "smap")) {          /* ধাপ ৩৯জ */
         cpusec_dump();
+    } else if (!strcmp(cmd, "kaslr")) {         /* ধাপ ৪২ar: kmon_capture-এর তালিকায় ইচ্ছে করে নেই (শুধু root) */
+        kprintf("KASLR: %s. Kernel at 0x%016llx, moved by 0x%llx from the address in rozos.elf\n",
+                kernel_slide() ? "on" : "off", (unsigned long long)bootinfo()->kernel_virt, (unsigned long long)kernel_slide());
+        kprintf("Memory map (HHDM) at 0x%016llx, %s\n", (unsigned long long)bootinfo()->hhdm_offset,
+                bootinfo()->hhdm_offset != HHDM_FIXED_BASE ? "random" : "fixed");
     } else if (!strcmp(cmd, "joy")) {           /* ধাপ ৪০খ */
         joy_dump();
     } else if (!strcmp(cmd, "joytest")) {       /* ধাপ ৪০খ: js0-এ নকল গেমপ্যাড */

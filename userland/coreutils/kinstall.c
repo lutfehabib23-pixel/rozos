@@ -232,6 +232,8 @@ static void entry(FILE *f, const char *title, const char *path, const char *extr
     fprintf(f, "/%s\n", title);
     fprintf(f, "    protocol: limine\n");
     if (resolution[0]) fprintf(f, "    resolution: %s\n", resolution);
+    /* ধাপ ৪২ar: kernel আর তার RAM-এর ম্যাপ প্রতি বুটে এলোমেলো জায়গায়; "smapwarn" = safe এন্ট্রি, স্থির ঠিকানায় */
+    if (!strstr(extra, "smapwarn")) fprintf(f, "    kaslr: yes\n    randomize_hhdm_base: yes\n");
     fprintf(f, "    path: boot():%s\n", path);
     fprintf(f, "    cmdline: console=fb,serial%s\n", extra);
     fprintf(f, "    module_path: boot():/initrd.tar\n");
@@ -273,6 +275,7 @@ static int write_menu(void)
     entry(f, "rozOS factory (root, no login)", "/rozos-factory.elf", " rootmode");   /* ধাপ ৪২প: লগইন পর্দায় আটকে গেলে */
     snprintf(title, sizeof(title), "rozOS factory (no init: kernel monitor)");
     entry(f, title, "/rozos-factory.elf", " noinit");
+    entry(f, "rozOS factory (safe: fixed kernel address, SMAP only warns)", "/rozos-factory.elf", " smapwarn");   /* ৪২ar */
     if (access(BOOT "/rozos-previous.elf", F_OK) == 0) {   /* ধাপ ৩৯ছ: আপডেটের আগের সংস্করণ (rozinstall রাখে) */
         char ver[64] = "?";
         FILE *pv = fopen(KDIR "/previous", "r");

@@ -10,7 +10,7 @@
  *   void rozmod_exit(void) { kprintf("bye\n"); }               // ঐচ্ছিক
  *
  * মডিউল শুধু কার্নেলের "রপ্তানি করা" ফাংশন/চলক ব্যবহার করতে পারে (kernel/lib/ksyms.c-র
- * তালিকা; `lsmod -k` দেখায়)। জায়গা: 0xffffffffc0000000 থেকে, কার্নেলের ২ GiB-এর ভেতরে —
+ * তালিকা; `lsmod -k` দেখায়)। জায়গা: শেষ ২ GiB-এর যে অর্ধেকে কার্নেল নেই (KASLR, ধাপ ৪২ar) —
  * তাই -mcmodel=kernel (gcc) বা tcc-র সাধারণ কোডই চলে। */
 #ifndef ROZOS_MODULE_H
 #define ROZOS_MODULE_H

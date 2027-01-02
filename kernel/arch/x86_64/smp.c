@@ -420,7 +420,7 @@ void smp_dump(int what)
         extern uint64_t sched_irq_on_entries(uint64_t *first_ip);
         uint64_t ip, n = sched_irq_on_entries(&ip);
         if (n) kprintf("  scheduler entered with interrupts on: %llu times (first from 0x%llx) - fixed up\n",
-                       (unsigned long long)n, (unsigned long long)ip);
+                       (unsigned long long)n, (unsigned long long)kernel_link_addr(ip));
     }
     {                                            /* ধাপ ৩৪ঙ-৫: ইন্টারাপ্ট কোন কোরে */
         extern void pci_msi_dump(void);

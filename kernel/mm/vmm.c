@@ -527,8 +527,9 @@ static int map_kernel_section(char *start, char *end, uint32_t flags)
 {
     const struct bootinfo *bi = bootinfo();
     uint64_t v = (uint64_t)(uintptr_t)start & ~(VMM_PAGE_SIZE - 1);
-    uint64_t e = ((uint64_t)(uintptr_t)end + VMM_PAGE_SIZE - 1) & ~(VMM_PAGE_SIZE - 1);
-    for (; v < e; v += VMM_PAGE_SIZE) {
+    /* ধাপ ৪২ar: পেজ গোনা, ঠিকানার তুলনা নয় — KASLR একদম শেষ পেজে বসালে শেষ সীমা ০-তে ঘুরে যায় */
+    uint64_t n = ((uint64_t)(uintptr_t)end - v + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
+    for (; n > 0; n--, v += VMM_PAGE_SIZE) {
         if (!vmm_map_page(&kernel_space, v, v - bi->kernel_virt + bi->kernel_phys, flags)) {
             return 0;
         }

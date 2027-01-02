@@ -2732,6 +2732,31 @@ static void test_phase39h_smap(void)
           "cpu protection: SMEP/SMAP in the kernel (cpusec.c; stac/clac around the user copy)");
     check(file_has("/usr/share/help/boot-menu.txt", "smapstrict", "nosmap"),
           "cpu protection: `help boot-menu` explains nosmep / nosmap / smapstrict");
+    {   /* ধাপ ৪২ar: strict ডিফল্ট আর KASLR — এই বুটের অবস্থা dmesg-এ, কিন্তু এলোমেলো ঠিকানাটা নয় */
+        static char b[262145];
+        int fd = open("/dev/kmsg", O_RDONLY), n = 0, r;
+        char *s, *k;
+        while (fd >= 0 && n < (int)sizeof(b) - 1 && (r = (int)read(fd, b + n, sizeof(b) - 1 - (size_t)n)) > 0) n += r;
+        if (fd >= 0) close(fd);
+        b[n] = '\0';
+        s = strstr(b, "CPU protection: SMEP");
+        k = strstr(b, "Kernel address randomisation (KASLR) ");
+        if (!s || !k) printf("  (the boot messages are no longer in dmesg - smap/kaslr not checked)\n");
+        else {
+            char line[160];
+            snprintf(line, sizeof(line), "%.*s", (int)strcspn(s, "\n"), s);
+            check(strstr(line, "SMAP on (only warns)") == NULL || strstr(b, "smapwarn") != NULL,
+                  "smap: strict unless the boot word smapwarn is there (42ar)");
+            check(strstr(b, "SMAP: kernel touched user memory") == NULL, "smap: the kernel touched no user memory outside its copy routine since boot");
+            snprintf(line, sizeof(line), "%.*s", (int)strcspn(k, "\n"), k);
+            printf("  (%s)\n", line);
+            check(strstr(line, "(KASLR) on") == NULL || strstr(b, "Kernel virt    : random") != NULL,
+                  "kaslr: the random kernel address is not written to the log (42ar)");
+        }
+    }
+    check(bin_has("/bin/kinstall", "randomize_hhdm_base: yes") && bin_has("/bin/kinstall", "(safe: fixed kernel address") &&
+          file_has("/usr/share/help/boot-menu.txt", "smapwarn", "KASLR"),
+          "kaslr: kinstall writes kaslr: yes and the safe entry; `help boot-menu` explains it (42ar)");
 }
 
 /* ধাপ ৩৯ঝ: ASLR — একই প্রোগ্রাম দুবার: স্ট্যাক, brk আর mmap-এর ঠিকানা আলাদা; kernel stack protector-এর উৎস */

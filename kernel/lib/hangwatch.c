@@ -16,6 +16,7 @@
 #include <rozos/timer.h>
 #include <rozos/console.h>
 #include <rozos/printf.h>
+#include <rozos/bootinfo.h>
 #include <rozos/string.h>
 #include <rozos/usb.h>
 
@@ -80,10 +81,10 @@ static void hook(uint64_t ticks)
         uint64_t secs = (now - last_change_ms) / 1000;
         if (t && !(timer_irq_cs & 3) && t->state == THREAD_RUNNING && strcmp(t->name, "idle") != 0) {
             ksnprintf(line1, sizeof(line1), "rozOS hangwatch: kernel stuck %u s in thread '%s' at rip 0x%llx",
-                      (unsigned)secs, tname(t), (unsigned long long)timer_irq_rip);
+                      (unsigned)secs, tname(t), (unsigned long long)kernel_link_addr(timer_irq_rip));
         } else {
             ksnprintf(line1, sizeof(line1), "rozOS hangwatch: nothing ran for %u s (all waiting) - now '%s' rip 0x%llx",
-                      (unsigned)secs, tname(t), (unsigned long long)timer_irq_rip);
+                      (unsigned)secs, tname(t), (unsigned long long)kernel_link_addr(timer_irq_rip));
         }
         event_secs = secs;
     } else {

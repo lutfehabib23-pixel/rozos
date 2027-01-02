@@ -13,6 +13,7 @@ sound, usbstat, cpus, bootlog ...
   `ps`              process আর কার্নেল থ্রেড, CPU সময়, অবস্থা
   `kill <pid> [s]`  একটা process শেষ করা (স্বাভাবিক signal 9)
   `run p args`      একটা প্রোগ্রাম চালু করে অপেক্ষা; পেছনে `spawn p args`
+  `kaslr`           (42av) এবার কার্নেল আর তার মেমোরির ম্যাপ কোথায় বসেছে; শুধু root ([[boot-menu]])
   `smap`            SMEP/SMAP (0.39.7+): চালু বা বন্ধ, আর কার্নেলের প্রতিটা জায়গা
                    যে কপির routine-এর বাইরে user memory ছুঁয়েছে
                    (একটাও থাকা উচিত নয় - দেখা দিলে ডেভেলপারকে RIP জানান)
@@ -60,4 +61,4 @@ gdtdump (ধাপ 36y) প্রতিটা core-এর GDT আর TSS-এর 
 (rsp0) আর "ok", বা boot থেকে আলাদা হওয়া ঘরগুলো ([[smp]])।
 ধাপ 14: kmon সরাসরি লেখার console-এর সাথে কথা বলে - [[desktop]]-এ আগে serial লাইন বা
 Start > Text mode ব্যবহার করুন।
-#en-sha b7b0e083b840e91c0219e4e6eac625edb2e820b1be2c7a0872be3ea09f596b41
+#en-sha e4cc43c0be1dc13e11009f7658b75add241ea13a7e6673ffa69385e54bdb0fcb

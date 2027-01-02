@@ -8,6 +8,7 @@
 #include <rozos/smp.h>
 #include <rozos/crashlog.h>
 #include <rozos/klog.h>
+#include <rozos/bootinfo.h>
 
 void kpanic(const char *fmt, ...)
 {
@@ -31,9 +32,13 @@ void kpanic(const char *fmt, ...)
     va_end(ap);
     /* স্ক্রিনের VGA ফন্টে শুধু ASCII আছে, তাই কার্নেলের বার্তা ইংরেজিতে */
     kprintf("\n");
+    if (kernel_slide())                  /* ধাপ ৪২ar: KASLR — ওপরের ঠিকানা থেকে ফাংশন বের করতে (addr2line -e rozos.elf) */
+        kprintf("KASLR: the kernel was moved by 0x%llx - subtract it from kernel addresses above\n",
+                (unsigned long long)kernel_slide());
     crashlog_panic_save();               /* ধাপ ৩৭প: লগের শেষ অংশ সরাসরি ডিস্কে (পারলে) */
     /* ধাপ ৩৯ছ: আপডেটের পরে এমন হলে বুট মেনু থেকে আগের সংস্করণ (init চলেনি — নিজে ফেরা যায় না) */
     kprintf("\nIf this started after a rozOS update: restart and choose \"rozOS previous version\" in the boot menu.\n");
+    kprintf("If it happens at every start: try the \"(safe: fixed kernel address ...)\" entry there.\n");   /* ধাপ ৪২ar */
     kprintf("System halted.\n");
     cpu_halt_forever();
 }

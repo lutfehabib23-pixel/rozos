@@ -62,4 +62,12 @@ struct bootinfo {
 int bootinfo_save(void);
 const struct bootinfo *bootinfo(void);
 
+/* ধাপ ৪২ar: KASLR — কার্নেল লিংকের ঠিকানা থেকে কতটা সরে বসেছে (0 = সরেনি) */
+#define KERNEL_LINK_BASE 0xffffffff80000000ULL
+#define HHDM_FIXED_BASE  0xffff800000000000ULL     /* এলোমেলো না হলে Limine-এর HHDM (4-level) */
+uint64_t kernel_slide(void);
+/* কার্নেলের কোডের ঠিকানা → rozos.elf-এর ঠিকানা (addr2line-এ সোজা লাগে, আর লগে আসল জায়গা ফাঁস হয় না);
+ * কার্নেলের বাইরের ঠিকানা (ইউজার, মডিউল) যেমন আছে তেমনই */
+uint64_t kernel_link_addr(uint64_t a);
+
 #endif

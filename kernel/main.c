@@ -71,7 +71,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.42.45-phase42au"
+#define ROZOS_VERSION "0.42.46-phase42av"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -135,10 +135,13 @@ static void print_boot_info(int revision)
     kprintf("  Paging mode    : %s\n",
             !bi->paging_mode_known ? "?" :
             (bi->paging_mode == LIMINE_PAGING_MODE_X86_64_4LVL ? "4-level (PML4)" : "5-level"));
-    kprintf("  HHDM offset    : 0x%016llx\n", (unsigned long long)bi->hhdm_offset);
+    /* ধাপ ৪২ar: এলোমেলো জায়গাটা লগে নয় (/var/log/kernel.log সবাই পড়তে পারে) — root দেখে `kmon` > kaslr-এ */
+    if (bi->hhdm_offset == HHDM_FIXED_BASE) kprintf("  HHDM offset    : 0x%016llx\n", (unsigned long long)bi->hhdm_offset);
+    else kprintf("  HHDM offset    : random (kmon kaslr)\n");
     if (bi->kernel_virt) {
         kprintf("  Kernel phys    : 0x%016llx\n", (unsigned long long)bi->kernel_phys);
-        kprintf("  Kernel virt    : 0x%016llx\n", (unsigned long long)bi->kernel_virt);
+        if (kernel_slide()) kprintf("  Kernel virt    : random (kmon kaslr)\n");
+        else kprintf("  Kernel virt    : 0x%016llx\n", (unsigned long long)bi->kernel_virt);
     }
     kprintf("  Kernel size    : %llu KiB\n",
             (unsigned long long)(KERNEL_IMAGE_END - KERNEL_IMAGE_START) / 1024);
@@ -393,12 +396,16 @@ static void init_processes(void)
     print_ok("Syscalls: syscall/sysret (fast) and int 0x80, Linux x86-64 numbers");
     {   /* ধাপ ৩৯জ: SMEP/SMAP — AP জাগার আগে (প্রতিটা AP smp_ap_main-এ একই) */
         char sec[96];
-        cpusec_setup(!cmdline_has("nosmep"), !cmdline_has("nosmap"), cmdline_has("smapstrict"), sec, sizeof(sec));
+        cpusec_setup(!cmdline_has("nosmep"), !cmdline_has("nosmap"), cmdline_has("smapstrict") || !cmdline_has("smapwarn"), sec, sizeof(sec));
         print_ok(sec);
         /* ধাপ ৩৯ঝ: ইউজার ASLR আর kernel stack protector */
         proc_set_aslr(!cmdline_has("noaslr"));
         ksnprintf(sec, sizeof(sec), "Address randomisation (ASLR) for programs %s; kernel stack protector %s",
                   proc_aslr() ? "on" : "off (noaslr)", stackprot_on() ? "on" : "off (tcc build)");
+        print_ok(sec);
+        /* ধাপ ৪২ar: kernel নিজে আর তার RAM-এর ম্যাপ (HHDM) এলোমেলো জায়গায় কিনা (জায়গাটা নয়: kmon kaslr) */
+        ksnprintf(sec, sizeof(sec), "Kernel address randomisation (KASLR) %s, memory map %s",
+                  kernel_slide() ? "on" : "off", bootinfo()->hhdm_offset != HHDM_FIXED_BASE ? "random" : "fixed");
         print_ok(sec);
     }
 }

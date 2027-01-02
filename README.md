@@ -6,7 +6,7 @@
 
 rozOS boots with Limine (BIOS and UEFI) into its own kernel and a graphical desktop. It has its own C library, window manager and apps, C and C++ compilers, `make`, a TCP/IP stack with HTTPS, a package manager with signed packages, and a port of the **Ladybird** web engine that runs modern sites, YouTube included. You can write, compile and even rebuild the rozOS kernel **from inside rozOS itself**.
 
-> **Current version: 0.42.45-phase42au** (December 2026), under active development.
+> **Current version: 0.42.46-phase42av** (December 2026), under active development.
 > It runs in QEMU (with KVM) and on a real PC (AMD Ryzen 7 5700X, 16 threads, Gigabyte B550M, NVIDIA RTX 5050, Realtek RTL8168 network) - live from a USB pen drive with persistent storage, or installed on its own disk with the built-in installer.
 > It is not ready for everyday use yet: user accounts and the login screen are new, and the ext2 journal is new - on by default only on disks made since 0.42 (see [Roadmap](#roadmap)).
 
@@ -206,12 +206,12 @@ CHANGELOG.md   what changed, phase by phase
 What rozOS still needs most, in order of importance:
 
 1. **Users and login.** Done since 0.42.12-0.42.36: user and group ids, file owners and permission checks, accounts and passwords (`user`, `login`, `runas`, rozauthd), each user's own folder and look, root services kept by init that a Standard user may ask for a fixed list of jobs, the permission window (`rozconsent`, Run as administrator) on a screen of its own, the login screen with sign out (`user login on`, off by default), and a first-start setup (`rozsetup`) that makes the account and moves the old files into it. The screen locks with Win+L, Start > Lock or by itself (Settings > Accounts). Settings > Accounts changes your picture, shown name and password; Manage accounts (`rozaccounts`) adds, deletes and changes the others. The installer asks for the first account, and the live ISO signs in a user of its own, `live`. The packages that assumed `/home` were rebuilt for 0.42.36 (`rozpkg upgrade`).
-2. **SMAP in strict mode.** SMAP is on, but by default it only warns (`dmesg`) when the kernel touches user memory by mistake; the boot word `smapstrict` stops the kernel instead. Strict should become the default once real PCs show no warnings.
+2. **SMAP in strict mode and KASLR.** Done in phase 42av (patch 44): a kernel that touches user memory by mistake now stops (boot word `smapwarn`: only warn, as before), and every boot puts the gcc-built kernel and its memory map at a random address. The "safe" entry of the boot menu turns both back.
 3. **Writing on one disk in parallel.** Every mounted file system has its own lock (a slow pen drive no longer stops work on `/`), and since 0.42.8 programs on several cores read files on one ext2 disk at the same time. Writing, making and deleting files on one disk still take turns. Next: a lock per file for writing in ext2.
 4. **Writing CD/DVDs.** Discs can be read (`/mnt/cd`, `eject`) and ISO images made inside rozOS (`xorriso`, since 0.42.24); burning them and data discs (±R/RW) to a disc is still to come.
 5. **Journal on older disks.** New disks get the ext3 journal by default, but disks made before 0.42 stay plain ext2 until you run `journal add`; the installer's Upgrade could offer it.
 
-Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chips, a weighted scheduler.
+Later: HDMI sound, more WiFi chips, a weighted scheduler.
 
 ---
 
@@ -225,7 +225,7 @@ Later: KASLR (a random address for the kernel itself), HDMI sound, more WiFi chi
 - **Untested on real hardware:** the Intel I210, I350, I225, I226 and I217-I219 network drivers (only the 82576 has run, in QEMU) and the RTL8188FU WiFi chip.
 - **Locks:** many system calls run without the big kernel lock (more than 60, and the page work of `fork` and `exit`), but the rest still take it, and writing on one disk shares that disk's lock; reading ext2 files runs in parallel (`help smp`, `kmon locks`).
 - **Partly unreadable folders:** since 0.42.9 an unreadable part of a disk gives `I/O error` instead of zeros or a missing file, and since 0.42.40 `ls` and Files say when some names of a folder are missing; copying, moving or locking such a folder stops with an error and keeps the original.
-- **SMAP** only warns by default (boot word `smapstrict` for the strict mode).
+- **KASLR:** a kernel built with TCC inside rozOS stays at its fixed address (only its memory map is random).
 - The changes of 0.41.1 and 0.41.2 (smoother tabs, sound during `fork`/`exit`) are measured in QEMU; real PCs and Bluetooth sound are still to be tested.
 - There is no HDMI sound yet (analog jacks, USB and Bluetooth work).
 - Process priority has three classes (high/normal/low, from `nice`, and per thread since 0.41.1); it is not a full weighted scheduler.

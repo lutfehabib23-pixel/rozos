@@ -57,6 +57,7 @@ fi
 entry() {  # title path extra
     printf '/%s\n    protocol: limine\n' "$1"
     [ -n "$RES" ] && printf '    resolution: %s\n' "$RES"
+    [ "${4:-}" = safe ] || printf '    kaslr: yes\n    randomize_hhdm_base: yes\n'   # ধাপ ৪২ar
     printf '    path: boot():%s\n    cmdline: console=fb,serial%s\n' "$2" "$3"
     printf '    module_path: boot():/initrd.tar\n    module_cmdline: initrd\n\n'
 }
@@ -82,6 +83,7 @@ entry() {  # title path extra
     entry "rozOS factory (text mode, no desktop)" /rozos-factory.elf " text"
     entry "rozOS factory (root, no login)" /rozos-factory.elf " rootmode"
     entry "rozOS factory (no init: kernel monitor)" /rozos-factory.elf " noinit"
+    entry "rozOS factory (safe: fixed kernel address, SMAP only warns)" /rozos-factory.elf " smapwarn" safe
 } > "$TMP/limine.conf"
 
 echo factory > "$TMP/default"

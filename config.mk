@@ -30,8 +30,20 @@ OPT ?= -O2
 # x86_64 কার্নেলের জন্য বাধ্যতামূলক:
 #  -mno-red-zone    : ইন্টারাপ্ট স্ট্যাকের red zone নষ্ট করে, তাই বন্ধ
 #  -mno-sse/mmx/... : কার্নেল FPU/SIMD রেজিস্টার সেভ করে না (PROTOCOL.md: ABI without FP/SIMD)
-#  -mcmodel=kernel  : কার্নেল ঠিকানা 0xffffffff80000000-এর উপরে (শেষ 2 GiB)
-KERNEL_ARCH_FLAGS := -m64 -march=x86-64 -mno-red-zone -mcmodel=kernel \
+#  -mcmodel=kernel  : কার্নেল ঠিকানা 0xffffffff80000000-এর উপরে (শেষ 2 GiB) — KASLR=0-তে আর মডিউলে (.ko)
+# ধাপ ৪২ar (KASLR): কার্নেল -fpie দিয়ে (সব ঠিকানা rip থেকে), লিংক -pie — Limine প্রতি বুটে শেষ 2 GiB-র এলোমেলো
+# জায়গায় বসায় (মেনুর `kaslr: yes`; help boot-menu)। gcc -mcmodel=kernel আর -fpie একসাথে মানে না।
+# `make KASLR=0` = আগের মতো সবসময় 0xffffffff80000000-এ (আগে make clean)। TCC কার্নেল স্থির ঠিকানারই।
+KASLR ?= 1
+KERNEL_FIXED_FLAGS := -fno-pie -fno-pic -mcmodel=kernel
+ifeq ($(KASLR),1)
+  KERNEL_ADDR_FLAGS := -fpie
+  KERNEL_PIE_LDFLAGS := -Wl,-pie -Wl,--no-dynamic-linker -Wl,-z,text
+else
+  KERNEL_ADDR_FLAGS := $(KERNEL_FIXED_FLAGS)
+  KERNEL_PIE_LDFLAGS :=
+endif
+KERNEL_ARCH_FLAGS := -m64 -march=x86-64 -mno-red-zone \
                      -mno-80387 -mno-mmx -mno-sse -mno-sse2 -mgeneral-regs-only
 
 # ধাপ ৩৯ট: প্রোগ্রাম আর libc-ও (Makefile-এর USER_CFLAGS) — global guard (libc/src/ssp.c; TLS-এর %fs:0x28 নয়,
@@ -42,7 +54,7 @@ USER_SSP_FLAGS := -fstack-protector-strong -mstack-protector-guard=global
 # লোকালের ফাংশনে canary; guard global (__stack_chk_guard, kernel/lib/stackprot.c) — FS ইউজারের, তাই %fs:0x28 নয়
 KERNEL_COMMON_FLAGS := $(OPT) -g -pipe -Wall -Wextra \
                        -ffreestanding -fstack-protector-strong -mstack-protector-guard=global -fno-stack-check \
-                       -fno-pie -fno-pic -fno-lto -fno-omit-frame-pointer \
+                       $(KERNEL_ADDR_FLAGS) -fno-lto -fno-omit-frame-pointer \
                        -fno-asynchronous-unwind-tables -fno-unwind-tables \
                        -ffunction-sections -fdata-sections \
                        $(KERNEL_ARCH_FLAGS) \
@@ -69,7 +81,7 @@ endif
 # লিংক: -mno-red-zone দিলে GCC নিজে থেকেই no-red-zone/libgcc.a বেছে নেয়
 KERNEL_LDFLAGS := -nostdlib -static -no-pie $(KERNEL_ARCH_FLAGS) \
                   -Wl,-T,kernel/linker.ld -Wl,--build-id=none \
-                  -Wl,-z,max-page-size=0x1000 -Wl,--gc-sections
+                  -Wl,-z,max-page-size=0x1000 -Wl,--gc-sections $(KERNEL_PIE_LDFLAGS)
 KERNEL_LIBS    := -lgcc
 
 # ---------- QEMU ----------

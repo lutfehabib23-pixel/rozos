@@ -15,6 +15,7 @@ PHDRS
     text            PT_LOAD FLAGS(5);   /* R X */
     rodata          PT_LOAD FLAGS(4);   /* R   */
     data            PT_LOAD FLAGS(6);   /* R W */
+    dynamic         PT_DYNAMIC FLAGS(4); /* ধাপ ৪২ar: relocation-এর তালিকা (KASLR; KASLR=0-তে খালি) */
 }
 
 SECTIONS
@@ -50,8 +51,17 @@ SECTIONS
         KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
         KEEP(*(.init_array .ctors))
         __init_array_end = .;
-        __rodata_end = .;
     } :rodata
+
+    /* ধাপ ৪২ar: KASLR — Limine এগুলো পড়ে/ঠিক করে কার্নেল শুরুর আগেই, তাই পরে শুধু-পড়া।
+     * .data.rel.ro = const জিনিস যার ভেতরে ঠিকানা আছে (আগে .rodata-তে ছিল) */
+    .data.rel.ro : { *(.data.rel.ro .data.rel.ro.*) } :rodata
+    .got         : { *(.got .got.plt) } :rodata
+    .dynsym      : { *(.dynsym) } :rodata
+    .dynstr      : { *(.dynstr) } :rodata
+    .hash        : { *(.hash .gnu.hash) } :rodata
+    .rela.dyn    : { *(.rela .rela.*) } :rodata
+    .dynamic     : { *(.dynamic) __rodata_end = .; } :rodata :dynamic
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 

@@ -14,6 +14,7 @@
 #include "cpu.h"
 #include <rozos/timer.h>    /* ধাপ ১৯ঞ: timer_ticks */
 #include <rozos/cpusec.h>   /* ধাপ ৩৯জ: SMAP */
+#include <rozos/bootinfo.h> /* ধাপ ৪২ar: kernel_link_addr */
 
 #define IDT_TYPE_INTERRUPT_GATE 0x0E   /* ঢোকার সময় IF মুছে দেয় */
 #define IDT_PRESENT             0x80
@@ -145,7 +146,7 @@ static void unhandled_exception(struct interrupt_frame *f)
 static void breakpoint_handler(struct interrupt_frame *f)
 {
     tty_set_color(TTY_COLOR_YELLOW, TTY_COLOR_BLACK);
-    kprintf("[int3] breakpoint at RIP=0x%016llx - continuing\n", (unsigned long long)f->rip);
+    kprintf("[int3] breakpoint at RIP=0x%016llx - continuing\n", (unsigned long long)kernel_link_addr(f->rip));
     tty_set_color(TTY_COLOR_LIGHT_GREY, TTY_COLOR_BLACK);
 }
 

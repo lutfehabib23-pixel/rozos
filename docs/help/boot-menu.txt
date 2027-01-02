@@ -4,6 +4,7 @@ For 3 seconds after power-on, Limine shows a list of kernels:
   rozOS build 42.2 (tcc, ...)
   rozOS factory (build 42, gcc)            from the PC, always there
   rozOS factory (no init: kernel monitor)  starts [[kmon]] directly
+  rozOS factory (safe: fixed kernel ...)   if rozOS stops at boot, see below
 Arrow keys choose, Enter boots; without a key the default starts.
 
 If a new kernel crashes at once, QEMU restarts again and again. Quit
@@ -33,10 +34,23 @@ every disk on a real computer ([[disks]], phase 15b).
 CPU protection (0.39.7+): SMEP (the kernel never runs code from a
 program's memory) and SMAP (the kernel reads and writes a program's memory
 only through its copy routine) are on when the CPU has them. If the kernel
-touches a program's memory anywhere else, dmesg says "SMAP: kernel touched
-user memory at RIP ..." once and it goes on (`kmon` > `smap` lists them).
-Words: `nosmep`, `nosmap` turn them off; `smapstrict` stops (panic) instead
-of going on.
+touches a program's memory anywhere else, it stops (panic; default since
+phase 42av, as the word `smapstrict` did before) and the message is "SMAP:
+kernel touched user memory at RIP ...". The word `smapwarn` only says it once
+in dmesg and goes on, as before (`kmon` > `smap` lists the places).
+`nosmep`, `nosmap` turn them off.
+KASLR (phase 42av, gcc-built kernel): every boot puts the kernel itself and
+its map of the memory at a different random address, so an attack cannot know
+where the kernel's code is. The lines `kaslr: yes` and
+`randomize_hhdm_base: yes` in the menu do it. Dmesg says on or off but not
+the address (everybody may read kernel.log); root sees it with `kmon` >
+`kaslr`. Addresses in warnings are those of rozos.elf (for addr2line); a
+panic shows the real ones and how far the kernel was moved. A kernel built
+with tcc inside rozOS stays at 0xffffffff80000000, only its map of the memory
+moves. Build host: `make clean`, `make KASLR=0` builds the old way.
+"rozOS factory (safe: fixed kernel address, SMAP only warns)" boots without
+KASLR and with `smapwarn`: choose it if rozOS stops with a panic while it
+starts or for `make gdb`, then send `dmesg`.
 Address randomisation (ASLR, 0.39.8+): every time a program starts, its
 stack, heap (brk), mmap area, /lib/ld-rozos.so and (for PIE programs) the
 program itself are put at a different random place - an attack cannot

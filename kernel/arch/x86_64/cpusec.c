@@ -6,14 +6,16 @@
  * syscall-এ ঢোকার সময় FMASK (syscall.c) AC মোছে; interrupt/int 0x80-এ isr_common নিজে clac করে।
  *
  * এর বাইরে কোথাও kernel সরাসরি ইউজারের মেমরি ছুঁলে (পুরোনো কোনো ড্রাইভারের ioctl ইত্যাদি) —
- * ডিফল্টে ("warn"): dmesg-এ একবার "SMAP: kernel touched user memory at RIP ..." আর AC দিয়ে আবার চালানো
- * (ভাঙে না; আসল পিসিতে সব জায়গা খুঁজে পাওয়ার জন্য)। cmdline `smapstrict` = সুযোগ নেই (panic)।
+ * ডিফল্টে (strict, ধাপ ৪২ar থেকে) panic — ভুলটা আক্রমণের পথ হওয়ার আগেই থামা। cmdline `smapwarn` = আগের ডিফল্ট:
+ * dmesg-এ একবার "SMAP: kernel touched user memory at RIP ..." আর AC দিয়ে আবার চালানো (ভাঙে না; জায়গা খুঁজতে)।
+ * `smapstrict` এখনো চলে (smapwarn-এর চেয়ে জোরালো)। RIP = rozos.elf-এর ঠিকানা (KASLR-এর সরণ বাদ)।
  * cmdline `nosmep` / `nosmap` = বন্ধ। CPU-তে না থাকলে (QEMU qemu64) চুপচাপ বন্ধ — আগের মতো। */
 #include <stdint.h>
 #include <stddef.h>
 #include <rozos/printf.h>
 #include <rozos/vmm.h>
 #include <rozos/cpusec.h>
+#include <rozos/bootinfo.h>
 #include "cpu.h"
 #include "idt.h"
 
@@ -64,7 +66,7 @@ void cpusec_setup(int want_smep, int want_smap, int strict, char *msg, size_t n)
     cpusec_cpu_init();
     ksnprintf(msg, n, "CPU protection: SMEP %s, SMAP %s",
               smep_on ? "on" : have_smep ? "off (nosmep)" : "not in this CPU",
-              smap_on ? (strict ? "on (strict)" : "on") : have_smap ? "off (nosmap)" : "not in this CPU");
+              smap_on ? (strict ? "on (strict)" : "on (only warns)") : have_smap ? "off (nosmap)" : "not in this CPU");
 }
 
 int cpusec_smep(void) { return smep_on; }
@@ -85,8 +87,8 @@ int cpusec_smap_fault(struct interrupt_frame *f)
     if (i == nsites && nsites < MAX_SITES) {     /* প্রতিটা জায়গা একবারই জানানো */
         sites[nsites++] = f->rip;
         kprintf("[WARN] SMAP: kernel touched user memory at RIP 0x%llx (address 0x%llx)%s\n",
-                (unsigned long long)f->rip, (unsigned long long)addr,
-                smap_strict ? " - stopping (smapstrict)" : " - allowed this time (kmon smap)");
+                (unsigned long long)kernel_link_addr(f->rip), (unsigned long long)addr,
+                smap_strict ? " - stopping (boot word smapwarn: only warn)" : " - allowed this time (kmon smap)");
     }
     if (smap_strict) return 0;                    /* panic-এর পথে */
     f->rflags |= RFLAGS_AC;                       /* এই একবার খোলা — iretq-এ AC সহ আবার চালানো */
@@ -99,8 +101,8 @@ void cpusec_dump(void)
     uint64_t i;
     kprintf("SMEP: %s, SMAP: %s, kernel touched user memory outside the copy routine: %llu time(s)\n",
             smep_on ? "on" : have_smep ? "off" : "not in this CPU",
-            smap_on ? (smap_strict ? "on (strict)" : "on") : have_smap ? "off" : "not in this CPU",
+            smap_on ? (smap_strict ? "on (strict)" : "on (only warns)") : have_smap ? "off" : "not in this CPU",
             (unsigned long long)nfaults);
     for (i = 0; i < nsites && i < MAX_SITES; i++)
-        kprintf("  RIP 0x%llx\n", (unsigned long long)sites[i]);
+        kprintf("  RIP 0x%llx\n", (unsigned long long)kernel_link_addr(sites[i]));
 }

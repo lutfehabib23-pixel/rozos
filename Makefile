@@ -583,6 +583,10 @@ $(KERNEL): $(OBJS) kernel/linker.ld
 	@$(CC) $(KERNEL_CFLAGS) -c $(BUILDINFO_C) -o $(BUILDINFO_O)
 	@echo "  LD      $@"
 	@$(CC) $(KERNEL_LDFLAGS) $(OBJS) $(BUILDINFO_O) $(KERNEL_LIBS) -o $@
+ifeq ($(KASLR),1)
+	@# ধাপ ৪২ar: base শূন্য নয় বলে ld ELF type EXEC লেখে; Limine শুধু ET_DYN (3) সরায়। base শূন্য করলে gdb/objdump-এর ঠিকানা বদলাত
+	@printf '\003' | dd of=$@ bs=1 seek=16 conv=notrunc status=none
+endif
 
 -include $(DEPS)
 
@@ -1232,7 +1236,7 @@ tcc-check:
 $(BUILD)/modules/%.ko: modules/%.c kernel/include/rozos/module.h kernel/include/rozos/driver.h kernel/include/rozos/pci.h
 	@mkdir -p $(dir $@)
 	@echo "  MOD     $@"
-	@$(CC) $(filter-out -ffunction-sections -fdata-sections -MMD -MP -g,$(KERNEL_CFLAGS)) -c $< -o $@
+	@$(CC) $(filter-out -ffunction-sections -fdata-sections -MMD -MP -g $(KERNEL_ADDR_FLAGS),$(KERNEL_CFLAGS)) $(KERNEL_FIXED_FLAGS) -c $< -o $@
 
 define stage_root
 	@rm -rf $(1) && mkdir -p $(1)
@@ -1732,7 +1736,7 @@ run-uefi-iso: $(ISO) $(BUILD)/ovmf_vars.fd $(DISK_BIN_STAMP) | $(DISK)
 	    -cdrom $(ISO) -boot d $(QEMU_SERIAL)
 
 debug: $(ISO) $(DISK_BIN_STAMP) | $(DISK)
-	@echo "QEMU থেমে আছে — অন্য টার্মিনালে 'make gdb' চালান"
+	@echo "QEMU থেমে আছে — অন্য টার্মিনালে 'make gdb' চালান, আর বুট মেনুতে '(safe: ...)' বাছুন (KASLR ছাড়া, ঠিকানা মেলে)"
 	$(QEMU) $(QEMU_BASE_FLAGS) $(QEMU_DEBUG_FLAGS) $(QEMU_NET) $(QEMU_DISK) -cdrom $(ISO) -boot d $(QEMU_SERIAL) -s -S -d int,cpu_reset -D $(BUILD)/qemu.log
 
 gdb: $(KERNEL)
