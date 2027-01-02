@@ -115,7 +115,7 @@ build আর publish করুন।
 ঠিক sha256-সহ cache-এ থাকা .tar আবার ব্যবহার হয় (নামানো নেই)।
 
 == rozOS-এর সাথে আসা প্যাকেজ (Packages that come with rozOS, ধাপ 42ac) ==
-তালিকা /usr/share/rozos/bundled.txt-এ (binutils, gcc; ৪২au থেকে glib, pixman), index.txt-এর ধরনে। ISO ফাইলগুলো boot/bundle-এ
+তালিকা /usr/share/rozos/bundled.txt-এ (binutils, gcc; ৪২au থেকে glib, pixman; ৪২ax থেকে qemu), index.txt-এর ধরনে। ISO ফাইলগুলো boot/bundle-এ
 আনে; rozinstall - নতুন ইন্সটল বা ISO থেকে আপডেট (OTA-ও) - সেগুলো /var/cache/rozpkg-এ রাখে, আর চালুর সময়
 init `rozpkg bundled --offline` চালায়: যা এখনো বসেনি তা sha256 মিলিয়ে, ইন্টারনেট ছাড়াই বসায়, আর সব বসানো হয়ে
 গেলে কিছু করে না। হাতে, root হয়ে:
@@ -133,4 +133,4 @@ init `rozpkg bundled --offline` চালায়: যা এখনো বস�
                              হালনাগাদ হলে এক মিনিট পরে আবার চেষ্টা করুন -
                              নইলে বিশ্বাস করবেন না
   "older than the one you already have"   কেউ একটা পুরোনো তালিকা পাঠিয়েছে
-#en-sha 231d2e422b7f093c60cb902346a67c2f50d10d1b65ccc0a2c9402abfcc0fb6a2
+#en-sha 8a8ec107b86c2ab264198308d2828cd748611f63ba1a3660c4178094fb0a1228

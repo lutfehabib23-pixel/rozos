@@ -2,6 +2,8 @@
 QEMU 11.2 rozOS-এর ভেতরেই চলে: নিজের OS পরীক্ষা ([[osdev]]), একটা ISO বা ডিস্ক-ছবি
 চালু করা, দ্বিতীয় কম্পিউটার বা restart ছাড়াই। এটা একটা [[rozpkg]] প্যাকেজ:
   `rozpkg install qemu`
+ধাপ 42ax: ইন্সটল করা rozOS-এ এটা আগে থেকেই থাকে, GCC-র মতো - ISO এটা সাথে নিয়ে আসে
+আর প্রথম চালুতে ডিস্ক থেকেই ইন্সটল হয়।
 এই প্রথম ধাপে: শুধু x86_64 guest, CPU সফটওয়্যারে (TCG - rozOS-এ KVM নেই, তাই guest আসল
 PC-র চেয়ে অনেক ধীরে চলে), এখনো জানালা নেই, নেটওয়ার্ক নেই। guest-এর serial port-ই
 আপনার terminal।
@@ -36,4 +38,4 @@ PC-তে, rozOS-এর সোর্সে, ./toolchain/build-qemu-deps.sh-এ�
 == লাইসেন্স আর সোর্স (License and source) ==
 GPL-2.0-only (কিছু অংশ অন্য মুক্ত লাইসেন্সে; /usr/share/doc/qemu)। সোর্স:
 download.qemu.org/qemu-11.2.0.tar.xz। [[osdev]], [[glib]] দেখুন।
-#en-sha 6727fb4c5e3e9041d745f74dd557864e76e00c65ab6728007079432a0787c4a8
+#en-sha ca4568b394ec8532913d9ac716eed32360b7d1c38a11b4f0f74e53d9f6deb987

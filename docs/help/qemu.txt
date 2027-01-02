@@ -3,6 +3,8 @@ QEMU 11.2 runs in rozOS itself: test your own OS ([[osdev]]), boot an ISO
 or a disk image, without a second computer and without restarting. It is
 a [[rozpkg]] package:
   `rozpkg install qemu`
+Phase 42ax: an installed rozOS has it already, like GCC - the ISO
+carries it and the first start installs it from the disk.
 This first step: x86_64 guests only, the CPU in software (TCG - rozOS has
 no KVM, so a guest runs much slower than the real PC), no window yet and
 no network yet. The guest's serial port is your terminal.
