@@ -8179,6 +8179,49 @@ static void test_phase42as(void)
     check(ok, "libintl functions, malloc.h, sys/poll.h and the multicast names are there");
 }
 
+/* ---------- ধাপ ৪২at: glib আর pixman প্যাকেজ — rozOS-এর gcc দিয়ে বানানো প্রোগ্রাম চলে (QEMU-র লাইব্রেরি) ---------- */
+static void test_phase42at(void)
+{
+    static const char prog[] =
+        "#include <glib.h>\n#include <glib-object.h>\n#include <gio/gio.h>\n#include <pixman.h>\n#include <stdio.h>\n#include <string.h>\n"
+        "static GMainLoop *loop; static int ticks, notes;\n"
+        "static gboolean tick(gpointer p) { (void)p; if (++ticks == 3) { g_main_loop_quit(loop); return FALSE; } return TRUE; }\n"
+        "static gpointer add(gpointer p) { g_atomic_int_inc((gint *)p); return NULL; }\n"
+        "static void on_note(GObject *o, GParamSpec *s, gpointer d) { (void)o; (void)s; (void)d; notes++; }\n"
+        "int main(void) {\n"
+        "  GMatchInfo *mi = NULL; GRegex *re = g_regex_new(\"(\\\\d+)-(\\\\w+)\", 0, 0, NULL); gint n = 0, i; GThread *t[3];\n"
+        "  GObject *o; uint32_t px[16]; pixman_image_t *img; pixman_color_t red = { 0xffff, 0, 0, 0xffff };\n"
+        "  pixman_rectangle16_t r = { 1, 1, 2, 2 }; char *data = NULL; gsize len = 0;\n"
+        "  if (!re || !g_regex_match(re, \"x 42-roz\", 0, &mi) || g_strcmp0(g_match_info_fetch(mi, 2), \"roz\")) return 2;\n"
+        "  for (i = 0; i < 3; i++) t[i] = g_thread_new(\"w\", add, &n);\n"
+        "  for (i = 0; i < 3; i++) g_thread_join(t[i]);\n"
+        "  loop = g_main_loop_new(NULL, FALSE); g_timeout_add(10, tick, NULL); g_main_loop_run(loop);\n"
+        "  o = g_object_new(G_TYPE_BINDING_GROUP, NULL); g_signal_connect(o, \"notify\", G_CALLBACK(on_note), NULL); g_object_notify(o, \"source\");\n"
+        "  if (!g_file_get_contents(\"/etc/passwd\", &data, &len, NULL) || !len) return 3;\n"
+        "  img = pixman_image_create_bits(PIXMAN_a8r8g8b8, 4, 4, px, 16);\n"
+        "  memset(px, 0, sizeof px); pixman_image_fill_rectangles(PIXMAN_OP_SRC, img, &red, 1, &r);\n"
+        "  printf(\"glib-ok %d %d %d %08x %08x %s\\n\", n, ticks, notes, px[5], px[0], pixman_version_string());\n"
+        "  return 0; }\n";
+    struct stat st;
+    int ok;
+    if (stat("/usr/lib/libglib-2.0.a", &st) < 0 || stat("/usr/lib/libpixman-1.a", &st) < 0) {
+        printf("  (glib/pixman packages not installed - help glib; not checked)\n");
+        return;
+    }
+    if (stat("/usr/bin/gcc", &st) < 0) {
+        printf("  (no gcc here - glib program not checked)\n");
+        return;
+    }
+    system("rm -rf /tmp/.st42at; mkdir -p /tmp/.st42at");
+    ok = w42_write("/tmp/.st42at/t.c", prog) &&
+         system("cd /tmp/.st42at && gcc -O2 t.c -o t -I/usr/include/glib-2.0 -I/usr/lib/glib-2.0/include "
+                "-I/usr/include/pixman-1 -lgio-2.0 -lgobject-2.0 -lgmodule-2.0 -lglib-2.0 -lpcre2-8 -lffi -lz "
+                "-lpixman-1 -pthread >/tmp/.st42at/cc.log 2>&1") == 0 &&
+         w42_out("/tmp/.st42at/t", "glib-ok 3 3 1 ffff0000 00000000 0.46.");
+    check(ok, "glib and pixman: rozOS's gcc builds a program (regex, threads, main loop, GObject, GIO, pixman) and it runs");
+    system("rm -rf /tmp/.st42at");
+}
+
 /* ---------- ধাপ ৪২aq: FAT-এর সরঞ্জাম (dosfstools, mtools) — ছবিতে সব চলে, mount করা ডিস্কে লেখে না ---------- */
 static void test_phase42aq(void)
 {
@@ -8663,6 +8706,7 @@ static void test_phase38s(void)
     test_phase42am();                            /* ধাপ ৪২am: osdev boot */
     test_phase42aq();                            /* ধাপ ৪২aq: FAT-এর সরঞ্জাম (dosfstools, mtools) */
     test_phase42as();                            /* ধাপ ৪২as: glib-এর জন্য rozlibc আর কার্নেল */
+    test_phase42at();                            /* ধাপ ৪২at: glib আর pixman প্যাকেজ (gcc দিয়ে) */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

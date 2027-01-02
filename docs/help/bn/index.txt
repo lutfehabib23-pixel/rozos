@@ -111,6 +111,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sqlite]]          এক ফাইলে একটা SQL database (sqlite3, -lsqlite3)
   [[binutils]]        rozOS-এর ভেতরে GNU as, ld, ar, objdump ...
   [[gcc]]             rozOS-এর ভেতরে GCC আর G++ (C/C++)
+  [[glib]]            gcc-র প্রোগ্রামের জন্য GLib, GObject, GIO আর pixman (42at)
   [[sdk]]             Windows বা Linux-এ rozOS প্রোগ্রাম বানানো (compiler kit)
   [[rozword]]         Word-এর মতো লেখার প্রোগ্রাম (rozpkg install rozword)
   [[rozpdf]]          PDF পড়ার প্রোগ্রাম, বাংলাও (rozpkg install rozpdf)
@@ -138,4 +139,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 9d67d51781d6f31fb7e5bd2305cc9ca2fbebbfab94e4f6287f58a05fceef22e7
+#en-sha 84cbe5b40802a650e2420d0cf93a46243a22e3d89141aff9100ec8b613ef2b13

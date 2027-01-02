@@ -1,0 +1,51 @@
+# glib - নিজের প্রোগ্রামের জন্য GLib আর pixman (ধাপ 42at)
+rozOS-এর [[gcc]]-এর জন্য static library হিসেবে GLib 2.90 (PCRE2 10.48 আর libffi 3.5.2
+সহ) আর pixman 0.46। rozOS-এ QEMU আনার প্রথম অংশ এগুলো, আর নিজেরাও কাজের: তালিকা,
+hash table, string, regular expression, thread, main loop আর timer (GLib), object আর
+signal (GObject), ফাইল, socket আর D-Bus (GIO), pixel মেলানো (pixman)। দুটো [[rozpkg]]
+প্যাকেজ:
+  `rozpkg install glib pixman`
+ইন্সটল করা rozOS এগুলো GCC-র মতো প্রথম চালুতে ডিস্ক থেকে পায়, যখন এরা bundled
+তালিকায় থাকে ([[rozpkg]])।
+
+== প্রোগ্রাম বানানো (Build a program) ==
+rozOS-এ এখনো pkg-config নেই, তাই flag নিজে লিখুন:
+  `gcc t.c -o t -I/usr/include/glib-2.0 -I/usr/lib/glib-2.0/include -lglib-2.0 -lpcre2-8 -pthread`
+GObject আর GIO-র জন্য -lglib-2.0-এর আগে যোগ করুন:
+  `-lgio-2.0 -lgobject-2.0 -lgmodule-2.0` আর তার পরে `-lffi -lz`
+pixman: `-I/usr/include/pixman-1 -lpixman-1`।
+একটা ছোট উদাহরণ:
+  #include <glib.h>
+  int main(void) {
+      GHashTable *h = g_hash_table_new(g_str_hash, g_str_equal);
+      g_hash_table_insert(h, "rozOS", "0.42");
+      g_print("%s\n", (char *)g_hash_table_lookup(h, "rozOS"));
+      return 0; }
+
+== প্রোগ্রাম (Programs) ==
+  `gio info /etc/passwd`         একটা ফাইল নিয়ে GIO যা জানে
+  `gsettings list-schemas`       সেটিং (এখনো কোনো schema ইন্সটল নেই)
+  `glib-compile-resources`       ফাইলগুলো প্রোগ্রামের ভেতরে জোড়া
+  `pcre2grep -n 'x+y' file`      PCRE2 regular expression দিয়ে grep
+এখানে নেই: glib-mkenums, glib-genmarshal, gdbus-codegen (এগুলো Python)।
+
+== rozOS-এর সীমা (rozOS limits) ==
+- অনুবাদ নেই: বার্তা ইংরেজিতে ([[rozlibc]] gettext)।
+- GFileMonitor বারবার দেখে: কার্নেল এখনো ফাইলের বদল জানায় না।
+- g_unix_fd_query_path() বলে "not supported" (/proc/self/fd নেই)।
+- শুধু static library; বড় প্রোগ্রাম লিংক হতে কয়েক সেকেন্ড লাগে।
+
+== প্যাকেজ নিজে বানানো (Build the packages yourself) ==
+PC-তে, rozOS-এর সোর্সে, `make CROSS=` আর ক্রস টুলচেইনের
+(`./toolchain/build-rozos-toolchain.sh cross`) পরে:
+  `./toolchain/build-qemu-deps.sh`
+এটা সোর্স আনে (sha256 মিলিয়ে), ports/glib/rozos.patch বসায়, meson দিয়ে বানায়
+(দরকার হলে meson >= 1.4 নিজেই আনে) আর dist/packages/glib-2.90.3.tar.gz আর
+pixman-0.46.4.tar.gz বানায়।
+
+== লাইসেন্স আর সোর্স (Licenses and sources) ==
+GLib LGPL-2.1-or-later, PCRE2 BSD-3-Clause, libffi MIT, pixman MIT (/usr/share/doc/glib
+আর /usr/share/doc/pixman-এ)। সোর্স: download.gnome.org/sources/glib/2.90,
+github.com/PCRE2Project/pcre2, github.com/libffi/libffi, cairographics.org/releases।
+[[gcc]], [[rozlibc]] দেখুন।
+#en-sha f0058879c8862a9a3e8f07687330d25eebe8664d0cc5b14b91404bb645ff20f5

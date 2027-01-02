@@ -1,0 +1,17 @@
+# rozOS — glib-এর ছোট প্যাচ (ধাপ ৪২at; toolchain/build-qemu-deps.sh বসায়: patch -p1)
+# g_unix_fd_query_path(): rozOS-এ /proc/self/fd আর F_GETPATH নেই — অজানা প্ল্যাটফর্মে glib #error দেয়, তাই rozOS-এ
+# G_FILE_ERROR_NOSYS ফেরত (HURD-এর মতো)। glib-এর বাকি সোর্স অপরিবর্তিত।
+--- a/glib/glib-unix.c
++++ b/glib/glib-unix.c
+@@ -1006,6 +1006,11 @@
+   g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_NOSYS,
+                "g_unix_fd_query_path() not supported on HURD");
+   return NULL;
++#elif defined (__rozos__)
++  /* rozOS: no /proc/self/fd and no F_GETPATH (yet) */
++  g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_NOSYS,
++               "g_unix_fd_query_path() not supported on rozOS");
++  return NULL;
+ #else
+   #error "g_unix_fd_query_path() not supported on this platform"
+ #endif

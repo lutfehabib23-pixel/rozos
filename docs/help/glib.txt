@@ -1,0 +1,52 @@
+# glib - GLib and pixman for your own programs (phase 42at)
+GLib 2.90 (with PCRE2 10.48 and libffi 3.5.2) and pixman 0.46 as static
+libraries for [[gcc]] in rozOS. They are the first part of bringing QEMU
+to rozOS, and useful on their own: lists, hash tables, strings, regular
+expressions, threads, the main loop and timers (GLib), objects and
+signals (GObject), files, sockets and D-Bus (GIO), pixel compositing
+(pixman). Two [[rozpkg]] packages:
+  `rozpkg install glib pixman`
+An installed rozOS gets them like GCC, from the disk at the first start
+once they are in the bundled list ([[rozpkg]]).
+
+== Build a program ==
+rozOS has no pkg-config yet, so write the flags:
+  `gcc t.c -o t -I/usr/include/glib-2.0 -I/usr/lib/glib-2.0/include -lglib-2.0 -lpcre2-8 -pthread`
+With GObject and GIO add, before -lglib-2.0:
+  `-lgio-2.0 -lgobject-2.0 -lgmodule-2.0` and after it `-lffi -lz`
+pixman: `-I/usr/include/pixman-1 -lpixman-1`.
+A small example:
+  #include <glib.h>
+  int main(void) {
+      GHashTable *h = g_hash_table_new(g_str_hash, g_str_equal);
+      g_hash_table_insert(h, "rozOS", "0.42");
+      g_print("%s\n", (char *)g_hash_table_lookup(h, "rozOS"));
+      return 0; }
+
+== Programs ==
+  `gio info /etc/passwd`         what GIO knows about a file
+  `gsettings list-schemas`       settings (none are installed yet)
+  `glib-compile-resources`       bundle files into a program
+  `pcre2grep -n 'x+y' file`      grep with PCRE2 regular expressions
+Not here: glib-mkenums, glib-genmarshal, gdbus-codegen (they are Python).
+
+== rozOS limits ==
+- No translations: messages are in English ([[rozlibc]] gettext).
+- GFileMonitor polls: the kernel does not report file changes yet.
+- g_unix_fd_query_path() says "not supported" (no /proc/self/fd).
+- Static libraries only; big programs link for a few seconds.
+
+== Build the packages yourself ==
+On the PC, in the rozOS source tree, after `make CROSS=` and the cross
+toolchain (`./toolchain/build-rozos-toolchain.sh cross`):
+  `./toolchain/build-qemu-deps.sh`
+It fetches the sources (sha256 checked), puts in ports/glib/rozos.patch,
+builds with meson (it gets meson >= 1.4 by itself if needed) and makes
+dist/packages/glib-2.90.3.tar.gz and pixman-0.46.4.tar.gz.
+
+== Licenses and sources ==
+GLib LGPL-2.1-or-later, PCRE2 BSD-3-Clause, libffi MIT, pixman MIT (in
+/usr/share/doc/glib and /usr/share/doc/pixman). Sources:
+download.gnome.org/sources/glib/2.90, github.com/PCRE2Project/pcre2,
+github.com/libffi/libffi, cairographics.org/releases.
+See [[gcc]], [[rozlibc]].
