@@ -961,3 +961,34 @@ int main(void)
     return 0;
 }
 @end
+
+@entry daemon
+@also chroot
+@header unistd.h
+@syntax int daemon(int nochdir, int noclose);
+@syntax int chroot(const char *path);
+@summary Go on in the background as a new session; change the root folder (not in rozOS) (phase 42aw).
+@desc
+daemon forks: the parent ends at once (_exit(0)), the child becomes the
+leader of a new session (setsid), goes to "/" unless nochdir, and points
+standard input, output and error to /dev/null unless noclose. It forks
+only once, like glibc. chroot is there for programs that call it (QEMU's
+-chroot): rozOS has no way to change the root folder of a process, so it
+always fails with ENOSYS.
+@returns
+daemon: 0 in the child (the parent never returns), -1 with errno.
+chroot: always -1, errno ENOSYS.
+@see fork setsid
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <errno.h>
+#include <string.h>
+
+int main(void)
+{
+    if (chroot("/tmp") < 0) printf("chroot: %s\n", strerror(errno));
+    /* daemon(0, 0) would continue in the background, with no output */
+    return 0;
+}
+@end

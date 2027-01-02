@@ -55,6 +55,8 @@ pid_t   getpgid(pid_t pid);
 pid_t   getpgrp(void);
 pid_t   setsid(void);
 pid_t   getsid(pid_t pid);
+int     daemon(int nochdir, int noclose);   /* ধাপ ৪২aw: পেছনে চলে যাওয়া (fork, setsid; / আর /dev/null) */
+int     chroot(const char *path);           /* ধাপ ৪২aw: rozOS-এ নেই — সবসময় -1, errno ENOSYS */
 pid_t   tcgetpgrp(int fd);
 int     tcsetpgrp(int fd, pid_t pgrp);
 uid_t   getuid(void);

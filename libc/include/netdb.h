@@ -38,6 +38,7 @@ struct addrinfo {
 #define EAI_NONAME  -2
 #define EAI_SERVICE -8
 #define EAI_SYSTEM  -11
+#define EAI_BADFLAGS -1                /* ধাপ ৪২aw: hints-এর ai_flags অজানা (glibc-র মান) */
 
 #define HOST_NOT_FOUND 1
 #define TRY_AGAIN      2

@@ -447,3 +447,27 @@ int main(void)
     return 0;
 }
 @end
+
+@entry daemon
+@summary নতুন session হয়ে পেছনে চলতে থাকা; root ফোল্ডার বদলানো (rozOS-এ নেই) (ধাপ ৪২aw)।
+@desc
+daemon fork করে: মা সাথে সাথে শেষ হয় (_exit(0)), সন্তান নতুন session-এর প্রধান হয়
+(setsid), nochdir না দিলে "/"-এ যায়, আর noclose না দিলে standard input, output আর error
+/dev/null-এ দেয়। glibc-র মতো একবারই fork করে। chroot আছে যে প্রোগ্রাম এটা ডাকে তাদের
+জন্য (QEMU-র -chroot): rozOS-এ একটা process-এর root ফোল্ডার বদলানোর উপায় নেই, তাই এটা
+সবসময় ENOSYS দিয়ে ব্যর্থ হয়।
+@returns
+daemon: সন্তানে 0 (মা কখনো ফেরে না), -1 আর errno। chroot: সবসময় -1, errno ENOSYS।
+@example
+#include <stdio.h>
+#include <unistd.h>
+#include <errno.h>
+#include <string.h>
+
+int main(void)
+{
+    if (chroot("/tmp") < 0) printf("chroot: %s\n", strerror(errno));
+    /* daemon(0, 0) would continue in the background, with no output */
+    return 0;
+}
+@end

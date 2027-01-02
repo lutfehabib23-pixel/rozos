@@ -182,3 +182,25 @@ int main(void)
     return 0;
 }
 @end
+
+@entry ptsname
+@summary pseudo-terminal-এর অন্য মুখের নাম - rozOS-এরগুলোর নাম নেই (ধাপ ৪২aw)।
+@desc
+Linux-এ pty master-এর জন্য এটা "/dev/pts/N" দেয়। rozOS-এর pseudo-terminal (openpty)
+হলো নামছাড়া একজোড়া descriptor, /dev-এ নেই, তাই ptsname NULL আর ptsname_r ENOTTY
+ফেরত দেয়। বদলে openpty-র দেওয়া slave descriptor ব্যবহার করুন।
+@returns
+ptsname: সবসময় NULL (errno ENOTTY)। ptsname_r: ENOTTY।
+@example
+#include <stdio.h>
+#include <stdlib.h>
+#include <pty.h>
+
+int main(void)
+{
+    int m, s;
+    if (openpty(&m, &s, NULL, NULL, NULL) < 0) { printf("no pty here\n"); return 0; }
+    printf("slave fd %d, name %s\n", s, ptsname(m) ? ptsname(m) : "(none)");
+    return 0;
+}
+@end

@@ -327,3 +327,31 @@ int main(void)
     return 0;
 }
 @end
+
+@entry ptsname
+@also ptsname_r
+@header stdlib.h
+@syntax char *ptsname(int fd);
+@syntax int ptsname_r(int fd, char *buf, size_t len);
+@summary The name of the other end of a pseudo-terminal - rozOS's have none (phase 42aw).
+@desc
+On Linux this gives "/dev/pts/N" for a pty master. A rozOS pseudo-terminal
+(openpty) is a pair of descriptors without a name in /dev, so ptsname
+returns NULL and ptsname_r ENOTTY. Use the slave descriptor that openpty
+gives instead.
+@returns
+ptsname: always NULL (errno ENOTTY). ptsname_r: ENOTTY.
+@see openpty
+@example
+#include <stdio.h>
+#include <stdlib.h>
+#include <pty.h>
+
+int main(void)
+{
+    int m, s;
+    if (openpty(&m, &s, NULL, NULL, NULL) < 0) { printf("no pty here\n"); return 0; }
+    printf("slave fd %d, name %s\n", s, ptsname(m) ? ptsname(m) : "(none)");
+    return 0;
+}
+@end

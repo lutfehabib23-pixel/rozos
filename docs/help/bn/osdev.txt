@@ -21,6 +21,8 @@ myos.elf আর myos.iso বানায়। ISO BIOS আর UEFI দুটো
 বা PC-র QEMU-তে চালান:
   `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
 পর্দায় লেখা আসে, serial-এ লগ। kernel.c বদলে আবার `make iso` দিন।
+rozOS-এর ভেতরেই (ধাপ 42aw, [[qemu]]): `qemu-system-x86_64 -nographic -cdrom myos.iso`
+serial-এর লগ terminal-এ দেখায় (Ctrl+A তারপর X বন্ধ করে)।
 
 == ডিস্ক-ছবি (A disk image, ধাপ 42aq) ==
   `make img`
@@ -58,4 +60,4 @@ myos.elf-কে /boot/osdev/myos.elf-এ কপি করে আর বুট �
   paging, timer, কিবোর্ড। শেখার জন্য rozOS-এর নিজের kernel /usr/src/rozos-এ
   ([[kernel]], [[kernel-build]])।
 [[make]], [[boot-menu]], [[fat-tools]] দেখুন।
-#en-sha fe302985cee91fbd900b1c40f88005789a3823197e27b8098e38b5a60b137946
+#en-sha 6054903df5e363860748a285986163c78e68d7de9b592d3d5b3e2564b27aba99

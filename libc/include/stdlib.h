@@ -89,6 +89,8 @@ int    mkostemp(char *tmpl, int flags);
 int    mkstemps(char *tmpl, int suffixlen);
 char  *mkdtemp(char *tmpl);
 char  *mktemp(char *tmpl);
+char  *ptsname(int fd);                     /* ধাপ ৪২aw: rozOS-এর pty-র নাম নেই — NULL, errno ENOTTY (pty.h) */
+int    ptsname_r(int fd, char *buf, size_t len);   /* ENOTTY ফেরত */
 int    clearenv(void);
 char  *secure_getenv(const char *name);
 void   quick_exit(int code) __attribute__((noreturn));

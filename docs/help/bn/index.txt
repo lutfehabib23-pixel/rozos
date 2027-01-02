@@ -54,6 +54,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[nasm]]            NASM assembler: boot sector, kernel (42w)
   [[xorriso]]         ISO ছবি বানানো আর পড়া, বুটযোগ্য CD (42y)
   [[osdev]]           নিজের OS শুরু: osdev new NAME, make iso (42aj)
+  [[qemu]]            rozOS-এর ভেতরে একটা PC: QEMU, নিজের ISO চালানো (42aw)
   [[fat-tools]]       FAT ডিস্ক আর ছবি: mkfs.fat, fsck.fat, mtools (42aq)
   [[lua]]             Lua 5.4 script; [[zlib]]: gzip, gunzip, libz
   [[make]]            Makefile থেকে বানানো (pdpmake)
@@ -139,4 +140,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 84cbe5b40802a650e2420d0cf93a46243a22e3d89141aff9100ec8b613ef2b13
+#en-sha 61c30d07d355042692071fcdee404e282bb7f4e15ca7d278eb04637b02eb8121

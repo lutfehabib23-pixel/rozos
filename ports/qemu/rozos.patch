@@ -1,0 +1,14 @@
+# rozOS — QEMU-র ছোট প্যাচ (ধাপ ৪২aw; toolchain/build-qemu.sh বসায়: patch -p1)
+# configure: __rozos__ (x86_64-rozos-gcc) চিনে host_os=rozos — না চিনলে "Unrecognized host OS" বলে থামে। meson শুধু
+# "UNSUPPORTED HOST OS" সতর্ক করে, বাকিটা সাধারণ POSIX হিসেবে বানায়। QEMU-র বাকি সোর্স অপরিবর্তিত।
+--- a/configure
++++ b/configure
+@@ -358,6 +358,8 @@
+   cross_compile="yes"
+ elif check_define __GNU__; then
+   host_os=gnu
++elif check_define __rozos__; then
++  host_os=rozos
+ else
+   # This is a fatal error, but don't report it yet, because we
+   # might be going to just print the --help text, or it might

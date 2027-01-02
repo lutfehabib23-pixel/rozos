@@ -8247,6 +8247,35 @@ static void test_phase42at(void)
     system("rm -rf /tmp/.st42at");
 }
 
+/* ---------- ধাপ ৪২aw: QEMU rozOS-এর ভেতরে (TCG, -nographic) — নিজে বানানো boot sector চালিয়ে serial-এর লেখা ---------- */
+static void test_phase42aw(void)
+{
+    static const char bs[] =
+        "bits 16\norg 0x7c00\n cli\n xor ax, ax\n mov ds, ax\n mov si, msg\n"
+        "l: lodsb\n test al, al\n jz done\n mov ah, al\n mov dx, 0x3fd\n"
+        "w: in al, dx\n test al, 0x20\n jz w\n mov al, ah\n mov dx, 0x3f8\n out dx, al\n jmp l\n"
+        "done: mov dx, 0x604\n mov ax, 0x2000\n out dx, ax\n hlt\n jmp done\n"
+        "msg: db \"guest-42aw-ok\", 13, 10, 0\ntimes 510-($-$$) db 0\ndw 0xaa55\n";
+    struct stat st;
+    int ok;
+    errno = 0;
+    check(chroot("/") < 0 && errno == ENOSYS && ptsname(0) == NULL && errno == ENOTTY && EAI_BADFLAGS == -1 &&
+          sizeof(u_char) == 1 && sizeof(u_short) == 2, "rozlibc for QEMU: chroot and ptsname say not here, u_char, EAI_BADFLAGS (42aw)");
+    if (stat("/usr/bin/qemu-system-x86_64", &st) < 0) {
+        printf("  (qemu package not installed - help qemu; not checked)\n");
+        return;
+    }
+    system("rm -rf /tmp/.st42aw; mkdir -p /tmp/.st42aw");
+    ok = w42_write("/tmp/.st42aw/bs.asm", bs) && system("nasm -f bin /tmp/.st42aw/bs.asm -o /tmp/.st42aw/boot.img") == 0 &&
+         w42_out("qemu-system-x86_64 -nographic -no-reboot -m 32 -nic none -drive file=/tmp/.st42aw/boot.img,format=raw "
+                 "</dev/null 2>&1",
+                 "guest-42aw-ok") &&
+         system("qemu-img create -f qcow2 /tmp/.st42aw/d.qcow2 64M >/dev/null 2>&1") == 0 &&
+         w42_out("qemu-img info /tmp/.st42aw/d.qcow2", "64 MiB");
+    check(ok, "qemu: qemu-system-x86_64 boots a boot sector made with nasm (SeaBIOS, TCG) and qemu-img makes a disk");
+    system("rm -rf /tmp/.st42aw");
+}
+
 /* ---------- ধাপ ৪২aq: FAT-এর সরঞ্জাম (dosfstools, mtools) — ছবিতে সব চলে, mount করা ডিস্কে লেখে না ---------- */
 static void test_phase42aq(void)
 {
@@ -8732,6 +8761,7 @@ static void test_phase38s(void)
     test_phase42aq();                            /* ধাপ ৪২aq: FAT-এর সরঞ্জাম (dosfstools, mtools) */
     test_phase42as();                            /* ধাপ ৪২as: glib-এর জন্য rozlibc আর কার্নেল */
     test_phase42at();                            /* ধাপ ৪২at: glib আর pixman প্যাকেজ (gcc দিয়ে) */
+    test_phase42aw();                            /* ধাপ ৪২aw: QEMU (Q2) */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

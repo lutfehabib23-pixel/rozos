@@ -22,6 +22,8 @@ to a pen drive, or try it in QEMU on a PC:
   `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
 The screen shows the text, the serial port shows the log. Change kernel.c
 and run `make iso` again.
+In rozOS itself (phase 42aw, [[qemu]]): `qemu-system-x86_64 -nographic -cdrom myos.iso`
+shows the serial log in the terminal (Ctrl+A then X quits).
 
 == A disk image (phase 42aq) ==
   `make img`
