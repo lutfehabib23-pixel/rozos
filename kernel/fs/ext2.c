@@ -1135,17 +1135,22 @@ static int ext2_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
 
 /* ধাপ ৪১ছ: অবস্থান = ফোল্ডারের ভেতরের বাইট। মোছা এন্ট্রি আগেরটার rec_len-এ ঢুকে যায় (তার বাইট থেকে যায়), তাই প্রতিবার
  * ব্লকের শুরু থেকে আসল সীমানা ধরে হাঁটা, আর *pos বা তার পরের প্রথম জীবিত এন্ট্রি নেওয়া */
+/* ধাপ ৪২aq: না-পড়া ব্লক পেরিয়ে পরের ব্লকে নাম পেলে ভুলটা হারিয়ে যেত (শেষ ব্লক নষ্ট হলেই শুধু জানা যেত)। এখন অবস্থানে
+ * এই চিহ্ন থাকে: বাকি সব নাম দেখানোর পরে -EIO। rewind (lseek 0) চিহ্নও মোছে */
+#define RDPOS_ERR (1ULL << 62)
+
 static int ext2_readdir_pos(struct vnode *dir, uint64_t *pos, struct vfs_dirent *out)
 {
     struct ext2_vnode *ev = EV(dir);
     struct ext2_fs *fs = ev->fs;
     uint32_t bs = fs->block_size, nblocks = (uint32_t)((dir->size + bs - 1) / bs), b;
     uint8_t *buf = (uint8_t *)kmalloc(bs);
-    int r = 0, err = 0;
+    uint64_t at = *pos & ~RDPOS_ERR;
+    int r = 0, err = (*pos & RDPOS_ERR) ? -EIO : 0;
 
     if (!buf) return -ENOMEM;
-    for (b = (uint32_t)(*pos / bs); b < nblocks && r == 0; b++) {
-        uint32_t pblk = get_block(ev, b, 0), q = 0, from = (b == *pos / bs) ? (uint32_t)(*pos % bs) : 0;
+    for (b = (uint32_t)(at / bs); b < nblocks && r == 0; b++) {
+        uint32_t pblk = get_block(ev, b, 0), q = 0, from = (b == at / bs) ? (uint32_t)(at % bs) : 0;
         if (!pblk) { if (fs->maperr) err = fs->maperr; continue; }               /* ধাপ ৪২ঞ: walk_dir-এর মতো */
         if (read_block(fs, pblk, buf) < 0) { err = -EIO; continue; }
         while (q + 8 <= bs) {
@@ -1159,7 +1164,7 @@ static int ext2_readdir_pos(struct vnode *dir, uint64_t *pos, struct vfs_dirent 
                 rc.out = out;
                 rc.fs = fs;
                 if (readdir_visit(e, &rc) == 1) {                             /* "." আর ".." বাদ দেয় */
-                    *pos = (uint64_t)b * bs + q + e->rec_len;
+                    *pos = ((uint64_t)b * bs + q + e->rec_len) | (err ? RDPOS_ERR : 0);
                     r = 1;
                     break;
                 }

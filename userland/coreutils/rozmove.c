@@ -291,7 +291,7 @@ static int make_list(const char *list)
     struct stat st;
     FILE *f;
     int i, r;
-    if (!v) printf("rozmove: cannot read %s: %s - nothing moved (help fsck)\n", home, strerror(errno));   /* ধাপ ৪২ap: পরের চালুতে আবার চেষ্টা */
+    if (!v) printf("rozmove: cannot read %s: %s - nothing moved (help logs)\n", home, strerror(errno));   /* ধাপ ৪২ap: পরের চালুতে আবার চেষ্টা */
     if (!v || join(tmp, state, "list.new") || !(f = fopen(tmp, "w"))) return -1;
     for (i = 0; v[i]; i++) {
         if (!strcmp(v[i], user) || !strcmp(v[i], "Public") || !strcmp(v[i], ".keep") || !strcmp(v[i], "lost+found")) continue;

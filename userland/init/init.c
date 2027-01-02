@@ -539,6 +539,7 @@ static void apply_console_font(void)
 #define UPG_DIR   "/.rozupgrade"
 #define UPG_READY UPG_DIR "/.ROZUPGRADE-READY"
 static long upg_moved, upg_kept, upg_bad;
+static long upg_rderr;                            /* ধাপ ৪২aq: পড়া যায়নি এমন ফোল্ডার/নাম (তালিকা অর্ধেক) */
 
 /* rozinstall-এর keep_path / কার্নেলের persist_keep-এর একই তালিকা */
 static int upg_keep(const char *p)
@@ -563,6 +564,7 @@ static int upg_keep(const char *p)
 #define PREV_ROLLING PREV_DIR "/.ROLLING"         /* ৩৯ঞ: ফেরা চলছে — মাঝে থামলে পরের চালুতে শেষ করা */
 #define PREV_OLD     "/.rozprevious-old"          /* ৩৯ঞ: মোছার আগে এক rename-এ এখানে; বুটে থাকলে মোছা */
 #define UPG_NOPREV   UPG_DIR "/.NO-PREVIOUS"      /* rozinstall: জায়গা কম — আগেরটা রাখা নয় */
+#define UPG_STARTED  UPG_DIR "/.STARTED"          /* ৪২aq: আগেরটা না রেখে বসানো শুরু হয়ে গেছে (আর থামা যায় না) */
 #define RB_DIR       "/var/lib/rozupdate"
 #define RB_FAILED    RB_DIR "/failed-build"       /* rozupdate এই build আর দেখায় না */
 #define RB_MSG       RB_DIR "/rolled-back"        /* ডেস্কটপে একবার জানানো (rozupdate --daemon) */
@@ -649,6 +651,41 @@ static void prev_save(const char *to)
     if (rename(to, dst) == 0) prev_saved++;
 }
 
+/* ধাপ ৪২aq: base<rel>-এর সব ফোল্ডার পুরো পড়া যায়? 0 = হ্যাঁ, নইলে errno (প্রথমটা জানিয়ে)। upg/restore শুরুর আগে:
+ * readdir মাঝপথে থামলে আগে অর্ধেক ফাইল বসত (বা ফিরত), আর বাকিটা মোছা হতো */
+static int upg_skip(const char *n)                    /* staging-এর ওপরের স্তরে যা বসে না */
+{
+    static const char *const no[] = { ".ROZUPGRADE-READY", ".NO-PREVIOUS", ".STARTED", "dev", "tmp", "mnt", "boot", "proc", NULL };
+    int i;
+    for (i = 0; no[i]; i++) if (!strcmp(n, no[i])) return 1;
+    return 0;
+}
+
+static int tree_err(const char *base, const char *rel)
+{
+    char p[1100];
+    struct dirent *e;
+    struct stat st;
+    int err = 0;
+    DIR *d;
+    snprintf(p, sizeof(p), "%s%s", base, rel);
+    if (!(d = opendir(p))) err = errno;
+    while (d && !err) {
+        char r[1024];
+        errno = 0;
+        if (!(e = readdir(d))) { err = errno; snprintf(p, sizeof(p), "all of %s%s", base, rel); break; }
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!rel[0] && (upg_skip(e->d_name) || (e->d_name[0] == '.' && !strcmp(base, PREV_DIR)))) continue;
+        snprintf(r, sizeof(r), "%s/%s", rel, e->d_name);
+        snprintf(p, sizeof(p), "%s%s", base, r);
+        if (lstat(p, &st) != 0) { err = errno; break; }
+        if (S_ISDIR(st.st_mode) && (err = tree_err(base, r))) { closedir(d); return err; }   /* ভেতরে জানানো হয়েছে */
+    }
+    if (d) closedir(d);
+    if (err) printf("init: cannot read %s: %s\n", p, strerror(err));
+    return err;
+}
+
 /* rel = "" বা "/usr/bin" — staging-এর এই ফোল্ডারের সব কিছু "/"-এ */
 static void upg_dir(const char *rel)
 {
@@ -657,21 +694,20 @@ static void upg_dir(const char *rel)
     DIR *d;
     struct dirent *e;
     snprintf(src, sizeof(src), UPG_DIR "%s", rel);
-    if (!(d = opendir(src))) return;
-    while ((e = readdir(d))) {                   /* আগে নামগুলো — সরাতে সরাতে readdir নয় */
+    if (!(d = opendir(src))) { upg_rderr++; return; }
+    while ((errno = 0, e = readdir(d))) {        /* আগে নামগুলো — সরাতে সরাতে readdir নয় */
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (!rel[0] && (!strcmp(e->d_name, ".ROZUPGRADE-READY") || !strcmp(e->d_name, "dev") ||
-                        !strcmp(e->d_name, "tmp") || !strcmp(e->d_name, "mnt") || !strcmp(e->d_name, "boot") ||
-                        !strcmp(e->d_name, "proc"))) continue;
+        if (!rel[0] && upg_skip(e->d_name)) continue;
         if (n == cap) {
             char **nn = realloc(names, sizeof(char *) * (size_t)(cap ? cap * 2 : 64));
-            if (!nn) break;
+            if (!nn) { errno = ENOMEM; break; }
             names = nn;
             cap = cap ? cap * 2 : 64;
         }
         if (!(names[n] = strdup(e->d_name))) break;
         n++;
     }
+    if (errno) { printf("init: cannot read all of %s: %s\n", src, strerror(errno)); upg_rderr++; }   /* ধাপ ৪২aq */
     closedir(d);
     for (i = 0; i < n; i++) {
         char r[1024], from[1100], to[1100];
@@ -680,7 +716,7 @@ static void upg_dir(const char *rel)
         snprintf(from, sizeof(from), UPG_DIR "%s", r);
         snprintf(to, sizeof(to), "%s", r);
         free(names[i]);
-        if (lstat(from, &st) != 0) continue;
+        if (lstat(from, &st) != 0) { upg_rderr++; continue; }
         if (S_ISDIR(st.st_mode)) {
             if (lstat(to, &dt) != 0) mkdir(to, st.st_mode & 07777 ? st.st_mode & 07777 : 0755);
             upg_dir(r);
@@ -738,15 +774,18 @@ struct strlist { char **v; int n, cap; };
 
 static int sl_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
+static int sl_err;                               /* ধাপ ৪২aq: কোনো তালিকা পুরো পড়া যায়নি — তাহলে কিছু মোছা নয় */
+
 static void sl_add(struct strlist *l, const char *s)
 {
     if (l->n == l->cap) {
         char **nv = realloc(l->v, sizeof(char *) * (size_t)(l->cap ? l->cap * 2 : 1024));
-        if (!nv) return;
+        if (!nv) { sl_err = 1; return; }
         l->v = nv;
         l->cap = l->cap ? l->cap * 2 : 1024;
     }
     if ((l->v[l->n] = strdup(s))) l->n++;
+    else sl_err = 1;
 }
 
 /* ফাইলের প্রতি লাইন "/পথ" আকারে ("./x" বা "x" হলে "/x"); '#' আর ফাঁকা লাইন বাদ */
@@ -754,7 +793,7 @@ static void sl_load(struct strlist *l, const char *path)
 {
     char line[1100], p[1100];
     FILE *f = fopen(path, "r");
-    if (!f) return;
+    if (!f) { if (errno != ENOENT) sl_err = 1; return; }
     while (fgets(line, sizeof(line), f)) {
         char *s = line;
         line[strcspn(line, "\r\n")] = 0;
@@ -764,6 +803,7 @@ static void sl_load(struct strlist *l, const char *path)
         else snprintf(p, sizeof(p), "/%s", s);
         sl_add(l, p);
     }
+    if (ferror(f)) sl_err = 1;
     fclose(f);
 }
 
@@ -802,18 +842,25 @@ static void obsolete_cleanup(void)
     use_old = now.n >= 100;                          /* নতুন তালিকা না থাকলে/ভাঙা হলে পুরোনোটা মেলানো নয় */
     if (now.n) qsort(now.v, (size_t)now.n, sizeof(char *), sl_cmp);
     if ((d = opendir("/var/lib/rozpkg/installed"))) {
-        while ((e = readdir(d))) {
+        while ((errno = 0, e = readdir(d))) {
             size_t L = strlen(e->d_name);
             char lp[600];
             if (L < 6 || strcmp(e->d_name + L - 5, ".list")) continue;
             snprintf(lp, sizeof(lp), "/var/lib/rozpkg/installed/%s", e->d_name);
             sl_load(&pkg, lp);
         }
+        if (errno) sl_err = 1;
         closedir(d);
         if (pkg.n) qsort(pkg.v, (size_t)pkg.n, sizeof(char *), sl_cmp);
-    }
+    } else if (errno != ENOENT) sl_err = 1;
     if (use_old) sl_load(&gone, FL_OLD);
     sl_load(&gone, FL_OBS);
+    if (sl_err) {                                    /* ধাপ ৪২aq: অর্ধেক তালিকায় দরকারি ফাইলও "বাদ পড়া" মনে হতো */
+        printf("init: a list of system files cannot be read - no old files removed (next start tries again)\n");
+        fflush(stdout);
+        sl_free(&now); sl_free(&pkg); sl_free(&gone);
+        return;
+    }
     for (i = 0; i < gone.n; i++) {
         const char *p = gone.v[i];
         struct stat st;
@@ -852,9 +899,47 @@ static int same_update(const char *what)
     return !strcmp(b, what);
 }
 
+static void rollback_now(const char *why, int restart, int text);
+static int kernel_back(void);
+static int rb_disk_err;                          /* ধাপ ৪২aq: ফেরার কারণ ডিস্ক, build নয় — rozupdate এই build আবার দেখাবে */
+
+/* ধাপ ৪২aq: staging পড়া যায় না, কিছু বসানোর আগেই — আপডেট বাদ, আগের kernel আবার (rozinstall নতুনটা /boot-এ রেখেছিল) */
+static void refuse_update(int err)
+{
+    struct utsname u;
+    char rel[100] = "";
+    FILE *f;
+    int k = 1;
+    printf("init: the update cannot be read (%s) - NOTHING was installed, rozOS stays as it was\n"
+           "init: check the disk (help logs), then update again\n", strerror(err));
+    fflush(stdout);
+    if ((f = fopen("/boot/kernels/previous", "r"))) {
+        if (fgets(rel, sizeof(rel), f)) rel[strcspn(rel, "\n")] = 0;
+        fclose(f);
+    }
+    if (access("/boot/rozos-previous.elf", F_OK) == 0) k = kernel_back();   /* READY মোছার আগে: মাঝে থামলে আবার এখানেই */
+    else if (access(UPG_NOPREV, F_OK) == 0) printf("init: the new kernel stays (the previous one was not kept: no room)\n");
+    mkdir("/var/lib", 0755);
+    mkdir(RB_DIR, 0755);
+    if ((f = fopen(RB_MSG, "w"))) {
+        fprintf(f, "%s\nthe update could not be read from the disk - nothing was installed\n", rel[0] ? rel : uname(&u) == 0 ? u.release : "?");
+        fclose(f);
+    }
+    unlink(UPG_READY);
+    sync();
+    rm_tree(UPG_DIR);                                /* জায়গা খালি; যা পড়া যায় না তা থাকে */
+    sync();
+    if (k == 0) {
+        printf("init: restarting with the previous kernel\n");
+        fflush(stdout);
+        sleep(2);
+        reboot(RB_AUTOBOOT);
+    }
+}
+
 static void apply_upgrade(char **argv)
 {
-    int resumed = 0;                                 /* ৩৯ঞ */
+    int resumed = 0, err;                            /* ৩৯ঞ */
     char what[200] = "";
     FILE *f;
     if (access(UPG_READY, F_OK) != 0) return;        /* চিহ্ন নেই = আপডেট নেই বা অর্ধেক কপি (বসানো নয়) */
@@ -864,9 +949,19 @@ static void apply_upgrade(char **argv)
     }
     printf("\ninit: installing the update%s%s - do not switch off\n", what[0] ? ": " : "", what);
     fflush(stdout);
+    if ((err = tree_err(UPG_DIR, "")) != 0) {        /* ধাপ ৪২aq: আগে পুরোটা পড়া যায় কিনা */
+        if (access(PREV_INFO, F_OK) == 0 && same_update(what)) {   /* আগের চালুতে অর্ধেক বসেছে */
+            rb_disk_err = 1;
+            rollback_now("the rest of the update could not be read from the disk", 1, 0);
+            return;
+        }
+        if (access(UPG_STARTED, F_OK) != 0) { refuse_update(err); return; }
+        printf("init: a part was installed before and no previous version is kept - installing what can be read\n");
+    }
     if (access(UPG_NOPREV, F_OK) == 0) {             /* ধাপ ৩৯ছ: জায়গা কম — আগেরটা রাখা নয় (পুরোনো রাখাটাও আর মেলে না) */
         prev_drop();                                 /* ৩৯ঞ: চিহ্ন (UPG_NOPREV) শেষে মোছে — মাঝে থামলেও আবার একই */
         printf("init: not enough room to keep the previous version - this update cannot be undone\n");
+        if ((f = fopen(UPG_STARTED, "w"))) { fclose(f); sync(); }   /* ৪২aq */
     } else if (access(PREV_INFO, F_OK) == 0 && same_update(what)) {
         /* ৩৯ঞ: আগের চালুতে বসানোর মাঝে থেমেছিল — যা রাখা হয়েছে তা রেখে বাকিটা (আগে সব মুছে নতুন করত:
          * ততক্ষণে বদলানো পুরোনো ফাইল হারাত, আর পুরো ফেরা যেত না) */
@@ -899,6 +994,13 @@ static void apply_upgrade(char **argv)
         copy_file(FL_OLD, d);
     }
     upg_dir("");
+    if (upg_rderr && prev_on) {                      /* ধাপ ৪২aq: মাঝে পড়ার ভুল — আধা-নতুন সিস্টেম নয়, আগেরটায় ফেরা */
+        if (prev_added) fclose(prev_added);
+        prev_added = NULL;
+        rb_disk_err = 1;
+        rollback_now("the update could not be read completely from the disk", 1, 0);
+        return;
+    }
     if (prev_on) {                                   /* ৩৯ছ: শেষ — এবার "trial" (init-এর trial_boot গোনে) */
         FILE *tf;
         if (prev_added) fclose(prev_added);
@@ -908,6 +1010,7 @@ static void apply_upgrade(char **argv)
         printf("\rinit: the previous version is kept (%ld files, %ld new) - it can be undone\n", prev_saved, prev_new);
     }
     unlink(UPG_NOPREV);                              /* ৩৯ঞ: এখানে (আগে শুরুতেই মুছত) */
+    unlink(UPG_STARTED);                             /* ৪২aq */
     unlink(UPG_READY);
     if (prev_on) { sync(); unlink(PREV_APPLYING); }  /* ৩৯ঞ: READY-র পরে — মাঝে থামলেও "নতুন আপডেট" ভেবে ব্যাকআপ মোছা নয় */
     {
@@ -919,9 +1022,12 @@ static void apply_upgrade(char **argv)
             upg_rm(p);
         }
     }
+    if (upg_rderr)                                   /* ৪২aq: আগেরটা রাখা নেই, তাই ফেরা যায় না */
+        printf("init: THE UPDATE IS NOT COMPLETE - a part of it cannot be read from the disk\n"
+               "init: check the disk (help logs), then install the update again\n");
     if (!upg_bad) rmdir(UPG_DIR);                    /* না-সরানো ফাইল থাকলে ফোল্ডারও থাকে */
     sync();
-    printf("\rinit: update installed: %ld files new, %ld of your settings kept%s\n", upg_moved, upg_kept,
+    printf("\rinit: update %s: %ld files new, %ld of your settings kept%s\n", upg_rderr ? "installed in part" : "installed", upg_moved, upg_kept,
            upg_bad ? " - some files could not be replaced" : "");
     if (upg_bad) printf("init: %ld files could not be replaced (they stay in " UPG_DIR ")\n", upg_bad);
     fflush(stdout);
@@ -931,6 +1037,7 @@ static void apply_upgrade(char **argv)
 
 /* ================= ধাপ ৩৯ছ: আগের সংস্করণে ফেরা ================= */
 static long restored, restore_bad;
+static long restore_rderr;                       /* ধাপ ৪২aq */
 
 /* /.rozprevious<rel>-এর সব কিছু "/"-এ ফেরানো (upg_dir-এর মতো) */
 static void restore_dir(const char *rel)
@@ -940,19 +1047,20 @@ static void restore_dir(const char *rel)
     DIR *d;
     struct dirent *e;
     snprintf(src, sizeof(src), PREV_DIR "%s", rel);
-    if (!(d = opendir(src))) return;
-    while ((e = readdir(d))) {
+    if (!(d = opendir(src))) { restore_rderr++; return; }
+    while ((errno = 0, e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if (!rel[0] && e->d_name[0] == '.') continue;          /* .ROZPREVIOUS, .added, .TRIAL ... */
         if (n == cap) {
             char **nn = realloc(names, sizeof(char *) * (size_t)(cap ? cap * 2 : 64));
-            if (!nn) break;
+            if (!nn) { errno = ENOMEM; break; }
             names = nn;
             cap = cap ? cap * 2 : 64;
         }
         if (!(names[n] = strdup(e->d_name))) break;
         n++;
     }
+    if (errno) { printf("init: cannot read all of %s: %s\n", src, strerror(errno)); restore_rderr++; }   /* ধাপ ৪২aq */
     closedir(d);
     for (i = 0; i < n; i++) {
         char r[1100], from[1200];
@@ -960,7 +1068,7 @@ static void restore_dir(const char *rel)
         snprintf(r, sizeof(r), "%s/%s", rel, names[i]);
         snprintf(from, sizeof(from), PREV_DIR "%s", r);
         free(names[i]);
-        if (lstat(from, &st) != 0) continue;
+        if (lstat(from, &st) != 0) { restore_rderr++; continue; }
         if (S_ISDIR(st.st_mode)) {
             if (lstat(r, &dt) != 0) mkdir(r, 0755);
             restore_dir(r);
@@ -997,28 +1105,10 @@ static long boot_build(const char *path)
     return id;
 }
 
-static void rollback_now(const char *why, int restart, int text)
+/* /boot-এ আগের kernel আর rescue initrd আবার ডিফল্ট; 0 = হয়েছে (ধাপ ৪২aq: rollback_now থেকে আলাদা করা) */
+static int kernel_back(void)
 {
-    char oldrel[100] = "?", line[1100];
-    FILE *f;
-    long failed = boot_build("/boot/rozos-factory.elf");
-    if ((f = fopen(PREV_INFO, "r"))) {
-        if (fgets(oldrel, sizeof(oldrel), f)) oldrel[strcspn(oldrel, "\n")] = 0;
-        fclose(f);
-    }
-    printf("\ninit: going back to the previous rozOS (%s): %s - do not switch off\n", oldrel, why);
-    fflush(stdout);
-    if ((f = fopen(PREV_ROLLING, "w"))) { fprintf(f, "%s\n", why); fclose(f); sync(); }   /* ৩৯ঞ: মাঝে থামলে পরের চালুতে শেষ */
-    if ((f = fopen(PREV_ADDED, "r"))) {               /* ১. আপডেটে নতুন আসা ফাইল মোছা */
-        while (fgets(line, sizeof(line), f)) {
-            line[strcspn(line, "\n")] = 0;
-            if (line[0] == '/' && !obs_protected(line)) unlink(line);
-        }
-        fclose(f);
-    }
-    restore_dir("");                                 /* ২. পুরোনো ফাইল জায়গায় */
-    unlink(FL_OLD);
-    if (access("/boot/rozos-previous.elf", F_OK) == 0) {   /* ৩. আগের kernel আবার ডিফল্ট (factory) */
+    if (access("/boot/rozos-previous.elf", F_OK) == 0) {
         if (copy_file("/boot/rozos-previous.elf", "/boot/rozos-factory.elf") == 0 &&
             (access("/boot/initrd-previous.tar", F_OK) != 0 || copy_file("/boot/initrd-previous.tar", "/boot/initrd.tar") == 0)) {
             pid_t pid;
@@ -1034,18 +1124,58 @@ static void rollback_now(const char *why, int restart, int text)
                 _exit(127);
             }
             if (pid > 0) waitpid(pid, NULL, 0);
+            return 0;
         } else {
             printf("init: could not put the previous kernel back - choose it in the boot menu\n");
         }
     }
+    return -1;
+}
+
+static void rollback_now(const char *why, int restart, int text)
+{
+    char oldrel[100] = "?", line[1100];
+    FILE *f;
+    int half = 0;
+    long failed = rb_disk_err ? 0 : boot_build("/boot/rozos-factory.elf");
+    if ((f = fopen(PREV_INFO, "r"))) {
+        if (fgets(oldrel, sizeof(oldrel), f)) oldrel[strcspn(oldrel, "\n")] = 0;
+        fclose(f);
+    }
+    restore_bad = restore_rderr = 0;
+    printf("\ninit: going back to the previous rozOS (%s): %s - do not switch off\n", oldrel, why);
+    fflush(stdout);
+    if ((f = fopen(PREV_ROLLING, "w"))) { fprintf(f, "%s\n", why); fclose(f); sync(); }   /* ৩৯ঞ: মাঝে থামলে পরের চালুতে শেষ */
+    if (access(PREV_APPLYING, F_OK) == 0 && access(UPG_READY, F_OK) == 0) {   /* ধাপ ৪২aq: staging-এর একাংশ আগেই সরানো — */
+        unlink(UPG_READY);                            /* ফেরার পরে বাকি অর্ধেক আবার "আপডেট" হয়ে বসত */
+        sync();
+        half = 1;
+    }
+    if ((f = fopen(PREV_ADDED, "r"))) {               /* ১. আপডেটে নতুন আসা ফাইল মোছা */
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\n")] = 0;
+            if (line[0] == '/' && !obs_protected(line)) unlink(line);
+        }
+        fclose(f);
+    }
+    restore_dir("");                                 /* ২. পুরোনো ফাইল জায়গায় */
+    unlink(FL_OLD);
+    kernel_back();                                   /* ৩. আগের kernel আবার ডিফল্ট (factory) */
     mkdir("/var/lib", 0755);
     mkdir(RB_DIR, 0755);
     if (failed > 0 && (f = fopen(RB_FAILED, "w"))) { fprintf(f, "%ld\n", failed); fclose(f); }   /* ৪. আর দেখানো নয় */
     if ((f = fopen(RB_MSG, "w"))) { fprintf(f, "%s\n%s\n", oldrel, why); fclose(f); }
+    if (restore_rderr || restore_bad) {              /* ধাপ ৪২aq: যা ফেরানো গেল না তা মোছা নয়; চিহ্নগুলো যায়, নইলে প্রতি চালুতে আবার */
+        sync();
+        unlink(PREV_INFO); unlink(PREV_ADDED); unlink(PREV_TRIAL); unlink(PREV_NOW); unlink(PREV_APPLYING);
+        unlink(PREV_ROLLING);
+        printf("\rinit: NOT COMPLETE - what could not be put back stays in " PREV_DIR " (help logs)\n");
+    } else
     prev_drop();                                     /* ৩৯ঞ: এক rename-এ সরিয়ে মোছা (ROLLING, ROLLBACK-NOW সহ) */
+    if (half) rm_tree(UPG_DIR);
     sync();
     printf("\rinit: rozOS went back to %s (%ld files)%s\n", oldrel, restored,
-           restore_bad ? " - some files could not be put back" : "");
+           restore_bad || restore_rderr ? " - some files could not be put back" : "");
     fflush(stdout);
     if (restart) {                                   /* নতুন kernel চলছে — আগের kernel দিয়ে আবার চালু */
         printf("init: restarting with the previous kernel\n");
@@ -1103,7 +1233,11 @@ int main(int argc, char **argv)
         int rolling = access(PREV_ROLLING, F_OK) == 0;   /* ৩৯ঞ: আগের চালুতে ফেরার মাঝে থেমেছিল */
         rm_tree(PREV_OLD);                           /* ৩৯ঞ: আগের মোছা মাঝপথে থেমেছিল */
         if (menu || rolling || access(PREV_NOW, F_OK) == 0) {
-            if (access(PREV_INFO, F_OK) == 0)        /* ৩৯ঞ: চিহ্ন শেষে prev_drop-এ মোছে (আগে শুরুতেই) */
+            if (access(PREV_INFO, F_OK) == 0 && !rolling && tree_err(PREV_DIR, "") != 0) {   /* ধাপ ৪২aq: নিজে চাওয়া ফেরা: পুরোটা না পারলে শুরুই নয় */
+                unlink(PREV_NOW);
+                sync();
+                printf("init: the previous version cannot be read completely - NOT going back, rozOS stays as it is (help logs)\n");
+            } else if (access(PREV_INFO, F_OK) == 0) /* ৩৯ঞ: চিহ্ন শেষে prev_drop-এ মোছে (আগে শুরুতেই) */
                 rollback_now(rolling ? "finishing going back after the power went off" :
                              menu ? "chosen in the boot menu" : "asked for (rozupdate --rollback)", !menu, 0);
             else {

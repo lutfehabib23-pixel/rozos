@@ -34,6 +34,12 @@ packages are never touched. If the power goes off while an update is put
 in place, or while rozOS goes back, the next start finishes it and the
 previous version stays complete (0.39.9; before, an update stopped half
 way lost the old copies of the files it had already replaced).
+Damaged disk (phase 42ar): rozOS first looks if every folder of the update
+can be read. If not, nothing is installed and the previous kernel comes
+back. If reading fails in the middle, rozOS goes back to the previous
+version by itself. Going back by hand starts only when the whole previous
+version can be read; what an automatic return cannot put back stays in
+/.rozprevious. Check the disk with [[logs]], then update again.
 The first update after 0.39.6 is installed by
 the older version, so the "keep the previous version" part starts with the
 update after that.

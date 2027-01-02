@@ -929,7 +929,7 @@ static int skip_top(const char *rel)
  * tree_size-ও দেখে, তাই সাধারণত কপি শুরুর আগেই ধরা পড়ে */
 static void check_read(const char *src)
 {
-    if (errno == EIO) die("cannot read all of %s (I/O error) - the running disk is damaged, see help fsck", src);
+    if (errno == EIO) die("cannot read all of %s (I/O error) - the running disk is damaged, see help logs", src);
 }
 
 static void clone_dir(const char *rel, const char *dest)
