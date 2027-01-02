@@ -117,11 +117,43 @@ static void use_backend(enum tty_backend b, uint32_t cols, uint32_t rows)
 /* ধাপ ১৩: setfont-এর পর — নতুন কলাম/সারি, পর্দা মুছে নতুন করে */
 void tty_font_changed(void)
 {
+    if (backend != TTY_BACKEND_FB && fb_is_ready() && fb_relayout()) {     /* ধাপ ৪২aw: বুটে ফ্রেমবাফার ছিল না, ড্রাইভার পরে দিল */
+        use_backend(TTY_BACKEND_FB, fb_cols(), fb_rows());
+        return;
+    }
     if (backend == TTY_BACKEND_FB && fb_relayout()) {
         alt_active = 0;                       /* পুরোনো মাপের সংরক্ষিত পর্দা আর চলে না */
         fb_clear(cur_bg);
         use_backend(TTY_BACKEND_FB, fb_cols(), fb_rows());
     }
+}
+
+/* ধাপ ৪২aw: পর্দার মাপ বদলেছে (display.c)। একই কলাম/সারি হলে শুধু আঁকা; নইলে কার্সরের লাইনসহ নিচের যতটা আঁটে থাকে */
+void tty_resized(void)
+{
+    uint32_t oc = n_cols, or = n_rows, nc = fb_cols(), nr = fb_rows(), r, c, from, cc = cur_col, cr = cur_row;
+    if (backend != TTY_BACKEND_FB) {
+        if (nc && nr) use_backend(TTY_BACKEND_FB, nc, nr);
+        return;
+    }
+    if (nc > TTY_MAX_COLS) nc = TTY_MAX_COLS;
+    if (nr > TTY_MAX_ROWS) nr = TTY_MAX_ROWS;
+    if (!nc || !nr) return;
+    if (nc != oc || nr != or) {
+        memcpy(alt_saved, grid, sizeof(grid));   /* ধার: সংরক্ষিত পর্দা পুরোনো মাপের, আর চলে না */
+        alt_active = 0;
+        ptr_visible = 0;
+        n_cols = nc;
+        n_rows = nr;
+        clear_grid();
+        from = cr >= nr ? cr - nr + 1 : 0;
+        for (r = 0; r < nr && r + from < or; r++)
+            for (c = 0; c < nc && c < oc; c++) grid[r * nc + c] = alt_saved[(r + from) * oc + c];
+        cur_row = cr - from;
+        cur_col = cc < nc ? cc : nc - 1;
+        saved_col = saved_row = 0;
+    }
+    tty_refresh();
 }
 
 /* ধাপ ১৩: গ্রাফিক্স প্রোগ্রাম শেষ হলে টেক্সট কনসোল ফেরত */

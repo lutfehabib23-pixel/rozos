@@ -35,6 +35,8 @@
 #include <time.h>
 #include <sys/time.h>                                  /* ধাপ ৪১জ */
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <sys/fb.h>             /* ধাপ ৪২aw */
 #include <sys/utsname.h>
 #include <sys/sysinfo.h>
 #include <sys/statvfs.h>
@@ -58,10 +60,10 @@
 #define MAXAPP      96
 #define MAXROW      256         /* ধাপ ৩৬ভ: ১২৮ → ২৫৬ (কার্নেলের PROC_MAX ২৫৬) */
 
-enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_DEFAPPS, S_FW, S_ACCT, S_COUNT };   /* ৪২y Accounts */   /* ৩৯ঠ Firewall (শেষে — আগের নম্বর অপরিবর্তিত) */   /* ৩৮ঞ Default apps */   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
+enum { S_WALL, S_ICONS, S_SYSTEM, S_PERF, S_PROC, S_DISKS, S_NET, S_WIFI, S_BT, S_FONTS, S_TIME, S_APPEAR, S_START, S_DEFAPPS, S_FW, S_ACCT, S_DISP, S_COUNT };   /* ৪২aw Display */   /* ৪২y Accounts */   /* ৩৯ঠ Firewall (শেষে — আগের নম্বর অপরিবর্তিত) */   /* ৩৮ঞ Default apps */   /* ৩৬ট Startup apps */   /* ৩৬ঘ WiFi */   /* ৩৫খ Bluetooth */   /* ২৩ক Fonts, ২৮ক Date & Time, ২০গ Performance, ৩২গ Appearance */
 static const char *const sections[S_COUNT] = { "Wallpaper", "Desktop icons", "System", "Performance", "Processes", "Disks",
                                                "Network", "WiFi", "Bluetooth", "Fonts", "Date & Time", "Appearance",
-                                               "Startup apps", "Default apps", "Firewall", "Accounts" };
+                                               "Startup apps", "Default apps", "Firewall", "Accounts", "Display" };
 static int section, nav_top;
 static char status[200];
 
@@ -2477,6 +2479,69 @@ static void page_accounts(ui_ctx *u, int x, int y, int w, int h)
     if (ui_do_button(u, x, y + 430, 160, 28, "Manage accounts...")) ac_manage();
 }
 
+/* ================= Display (ধাপ ৪২aw) ================= */
+
+/* পর্দার মাপ। মোড এখানেই বদলায় (rozwm নতুন মাপ নিজে দেখে), আর resolution= লেখা হয়, তাই পরের সাইন-ইনেও একই */
+static void page_display(ui_ctx *u, int x, int y, int w, int h)
+{
+    const struct ui_theme *T = ui_theme_get();
+    struct rozos_fb_info fi;
+    struct rozos_fb_modes m;
+    char l[200], v[32];
+    int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC), i, cur = -1, sel, rows;
+    FILE *f;
+    memset(&m, 0, sizeof(m));
+    if (fd < 0 || ioctl(fd, FBIO_ROZ_GETINFO, &fi) < 0 || ioctl(fd, FBIO_ROZ_MODES, &m) < 0) {
+        ui_label(u->s, x, y + 4, "The screen does not answer.", T->text);
+        if (fd >= 0) close(fd);
+        return;
+    }
+    snprintf(l, sizeof(l), "Now: %u x %u, %s", fi.width, fi.height, m.driver);
+    ui_label(u->s, x, y + 4, l, T->text);
+    if (!(fi.reserved[2] & ROZ_FB_CAN_SETMODE)) {
+        ui_label(u->s, x, y + 30, "The computer's firmware chose this size at start, and rozOS cannot change it", T->text_dim);
+        ui_label(u->s, x, y + 48, "while running: there is no driver for this graphics card yet.", T->text_dim);
+    } else {
+        ui_label(u->s, x, y + 30, "Resolution:", T->text);
+        for (i = 0; i < (int)m.count; i++) if (m.mode[i].width == fi.width && m.mode[i].height == fi.height) cur = i;
+        sel = cur;
+        rows = (h - 190) / 26;
+        if (rows < 4) rows = 4;
+        for (i = 0; i < (int)m.count; i++) {
+            snprintf(l, sizeof(l), "%u x %u", m.mode[i].width, m.mode[i].height);
+            ui_do_radio(u, x + 4 + (i / rows) * 150, y + 54 + (i % rows) * 26, l, &sel, i);
+        }
+        if (sel != cur && sel >= 0) {
+            snprintf(v, sizeof(v), "%ux%u", m.mode[sel].width, m.mode[sel].height);
+            if (ioctl(fd, FBIO_ROZ_SETMODE, ROZ_FB_SIZE(m.mode[sel].width, m.mode[sel].height)) < 0)
+                snprintf(status, sizeof(status), "The screen did not take %s: %s", v, strerror(errno));
+            else if (conf_set("resolution", v) == 0) snprintf(status, sizeof(status), "Resolution: %u x %u", m.mode[sel].width, m.mode[sel].height);
+            else snprintf(status, sizeof(status), "Cannot write %s: %s", roz_conf_file("resolution"), strerror(errno));
+        }
+    }
+    close(fd);
+    f = fopen("/dev/gpuinfo", "r");
+    if (f) {
+        int ly = y + h - 120;
+        ui_separator(u->s, x, ly - 10, w - 10);
+        ui_label(u->s, x, ly, "NVIDIA graphics card:", T->text);
+        ly += 20;
+        while (fgets(l, sizeof(l), f) && ly < y + h - 10) {
+            char *e = strchr(l, '='), t[240];
+            const char *name;
+            if (!e) continue;
+            *e++ = 0;
+            e[strcspn(e, "\n")] = 0;
+            name = !strcmp(l, "chip") ? "Chip" : !strcmp(l, "vram_mb") ? "Video memory" : !strcmp(l, "pcie") ? "PCI Express" : !strcmp(l, "driver") ? "Driver" : NULL;
+            if (!name) continue;
+            snprintf(t, sizeof(t), "%s: %s%s", name, e, !strcmp(l, "vram_mb") ? " MiB" : "");
+            ui_label(u->s, x, ly, t, T->text_dim);
+            ly += 20;
+        }
+        fclose(f);
+    }
+}
+
 /* ================= main ================= */
 
 int main(int argc, char **argv)
@@ -2486,7 +2551,7 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1], "--service")) return service_main(argv[2], !strcmp(argv[3], "on"));   /* ধাপ ৪২ধ */
     if (argc > 1) {
         static const char *const keys[S_COUNT] = { "wallpaper", "icons", "system", "performance", "processes", "disks",
-                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup", "defaultapps", "firewall", "accounts" };
+                                                   "network", "wifi", "bluetooth", "fonts", "time", "appearance", "startup", "defaultapps", "firewall", "accounts", "display" };
         for (i = 0; i < S_COUNT; i++) if (!strcmp(argv[1], keys[i])) section = i;
     }
     if (gfx_init_window("Settings", 780, 540) < 0) {
@@ -2505,12 +2570,12 @@ int main(int argc, char **argv)
         ui_panel(ui.s, 0, 0, NAV_W, H - 26, T->face, 1);
         /* ধাপ ৩৬ঠ: আগের মতোই দেখতে, এখন Tab-এ ফোকাস পায় আর ↑ ↓ দিয়ে পাতা বদলায় (→/Enter = পাতার ভেতরে) */
         /* ধাপ ৩৯ঠ: ১৫টা পাতা — ধাপ ৩৪ → ৩৩ যাতে শেষটা নিচের status-এর ওপরে থাকে। আগে: step 34 */
-        /* ধাপ ৪২y: ১৬টা পাতা — ৩৩ → ৩১ */
-        ui_do_nav(&ui, 6, 10, NAV_W - 12, 31, 29, sections, S_COUNT, &section);
+        /* ধাপ ৪২y: ১৬টা পাতা — ৩৩ → ৩১; ধাপ ৪২aw: ১৭টা — ২৯ */
+        ui_do_nav(&ui, 6, 10, NAV_W - 12, 29, 27, sections, S_COUNT, &section);
         (void)nav_top;
         /* প্রসেস/সিস্টেম পাতায় প্রতি সেকেন্ডে নতুন ছবি */
         ui.tick_ms = section == S_PROC || section == S_SYSTEM || section == S_NET || section == S_TIME ||
-                     section == S_PERF || section == S_FW || section == S_ACCT || (section == S_START && svc_until > ui.now) ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
+                     section == S_PERF || section == S_FW || section == S_ACCT || section == S_DISP || (section == S_START && svc_until > ui.now) ? 1000 : section == S_BT || section == S_WIFI ? 250 : 0;
         if (section != S_ACCT && ac_pwview) { ac_pwview = 0; ac_forget(); }      /* ধাপ ৪২aa: আধা-লেখা পাসওয়ার্ড রেখে যাওয়া নয় */
         switch (section) {
         case S_WALL: page_wallpaper(&ui, px, py, pw, ph); break;
@@ -2529,6 +2594,7 @@ int main(int argc, char **argv)
         case S_DEFAPPS: page_defapps(&ui, px, py, pw, ph); break;   /* ধাপ ৩৮ঞ */
         case S_FW: page_firewall(&ui, px, py, pw, ph); break;       /* ধাপ ৩৯ঠ */
         case S_ACCT: page_accounts(&ui, px, py, pw, ph); break;     /* ধাপ ৪২y */
+        case S_DISP: page_display(&ui, px, py, pw, ph); break;      /* ধাপ ৪২aw */
         }
         ui_statusbar(ui.s, 0, H - 26, W, 26, status);
         /* লেখার ঘর কী নিলে ui.key = 0 হয়ে যায় — তাই শেষে দেখা */

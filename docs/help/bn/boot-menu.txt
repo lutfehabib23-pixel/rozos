@@ -62,6 +62,8 @@ Demand paging: প্রোগ্রামের পেজ ডিস্ক থ�
 ব্যবহারের সময় - বড় প্রোগ্রাম তাড়াতাড়ি খোলে, মেমোরিও কম লাগে। `nolazy` এটা বন্ধ করে
 (আগের মতো সব একবারে); `kmon` > `pmm` সংখ্যাগুলো দেখায়। মেমোরি ফুরিয়ে গেলে যে প্রোগ্রাম
 আগে চাওয়া মেমোরি নতুন করে ছুঁতে যায় সেটা থামানো হয় (dmesg-এ "out of memory")।
+গ্রাফিক্স (ধাপ 42ay): `nogpu` শব্দে গ্রাফিক্স ড্রাইভার বাদ (virtio-gpu, আর NVIDIA কার্ড দেখা):
+boot framebuffer-ই থাকে - [[display]] দেখুন।
 পর্দার resolution (ধাপ 13): `kinstall --resolution 1024x768` প্রতিটা ঘরে একটা
 "resolution:"
 লাইন যোগ করে (`auto` সরায়) - [[fonts]] দেখুন।
@@ -83,4 +85,4 @@ rozOS-এর সোর্সে একটা তৈরি আছে: boot-wallpa
 CD image হলো একটা উদ্ধারের কপি:
   `make run-iso`   বদলে rozos.iso থেকে চালু (একই factory কার্নেল)
 Limine ext2 পড়তে পারে না, এজন্যই কার্নেলগুলো FAT boot partition-এ - [[partitions]] দেখুন।
-#en-sha 24f9acfc72304aff2a0b0264fb0330c3d8c84c005db072e5f3c31ebda6b091be
+#en-sha 8f637df967f41ecc1de4eb5c871cfba3a31c64a806908416f55c9311f2a2baa0

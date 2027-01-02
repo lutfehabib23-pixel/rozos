@@ -9,6 +9,7 @@
 #include <rozos/crashlog.h>
 #include <rozos/klog.h>
 #include <rozos/bootinfo.h>
+#include <rozos/display.h>
 
 void kpanic(const char *fmt, ...)
 {
@@ -16,6 +17,7 @@ void kpanic(const char *fmt, ...)
 
     cpu_cli();
     smp_stop_others();                   /* ধাপ ২০ক: অন্য কোরগুলোও থামানো */
+    display_panic();                     /* ধাপ ৪২aw */
     klog_mute(NULL);                     /* ধাপ ৩৭প: kmon থেকে হলেও প্যানিকের বার্তা লগে (ক্র্যাশ-লগে যায়) */
     if (tty_quiet()) {                   /* ধাপ ২৪ক: শান্ত বুটেও প্যানিক পুরো দেখানো */
         tty_set_quiet(0);
@@ -40,5 +42,6 @@ void kpanic(const char *fmt, ...)
     kprintf("\nIf this started after a rozOS update: restart and choose \"rozOS previous version\" in the boot menu.\n");
     kprintf("If it happens at every start: try the \"(safe: fixed kernel address ...)\" entry there.\n");   /* ধাপ ৪২ar */
     kprintf("System halted.\n");
+    display_sync();                      /* ধাপ ৪২aw: পেছনের থ্রেড আর চলবে না, তাই শেষ লেখাগুলো এখানেই পর্দায় */
     cpu_halt_forever();
 }

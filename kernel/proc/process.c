@@ -813,6 +813,7 @@ int64_t proc_fork(struct interrupt_frame *frame)
     child->pgid = parent->pgid;              /* ধাপ ১৪ */
     memcpy(child->exe, parent->exe, sizeof(child->exe));   /* ধাপ ৪০প: একই প্রোগ্রাম */
     child->fb_mapped = parent->fb_mapped;    /* ধাপ ৪২ধ */
+    child->fb_flushes = parent->fb_flushes;  /* ধাপ ৪২aw */
     child->nice = parent->nice;              /* ধাপ ৩৭প: অগ্রাধিকার সন্তানও পায় */
     child->nice_auto = parent->nice_auto;
     child->sid = parent->sid;
@@ -1053,6 +1054,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     vfs_close_on_exec();                         /* ধাপ ৪০গ: FD_CLOEXEC চিহ্নিত fd বন্ধ (পুরোনো প্রোগ্রাম আর নেই) */
     fcache_sweep();                              /* ধাপ ৩৮প */
     shm_file_sweep();                            /* ধাপ ৪০জ: ফাইলের MAP_SHARED ম্যাপে লেখা ফাইলে */
+    p->fb_flushes = 1;                           /* ধাপ ৪২aw: নতুন প্রোগ্রাম পর্দা ম্যাপ করেনি (করলে fbdev_map 0 করে) */
     p->brk_start = p->brk_end = img.brk_start;
     p->mmap_next = img.mmap_base;                /* ধাপ ৩৯ঝ: ASLR (আগে USER_MMAP_BASE) */
     p->stack_top = img.stack_top;

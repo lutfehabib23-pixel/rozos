@@ -47,6 +47,7 @@
 #include <rozos/ahci.h>
 #include <rozos/nvme.h>
 #include <rozos/virtio.h>
+#include <rozos/display.h>
 #include <rozos/hda.h>
 #include <rozos/usb.h>
 #include <rozos/fat.h>
@@ -71,7 +72,7 @@
 #include <rozos/cpusec.h>           /* ধাপ ৩৯জ: SMEP/SMAP */
 #include <rozos/stackprot.h>        /* ধাপ ৩৯ঝ: stack protector */
 
-#define ROZOS_VERSION "0.42.48-phase42ax"
+#define ROZOS_VERSION "0.42.49-phase42ay"
 
 #ifdef __TINYC__
 /* ধাপ ১১: TCC-র লিংকারে linker.ld নেই — শুরু = Limine-এর দেওয়া virtual base,
@@ -812,6 +813,7 @@ static void init_storage(void)
     n = pci_init();
     ksnprintf(msg, sizeof(msg), "PCI: %d device(s)", n);
     print_ok(msg);
+    display_init();                                  /* ধাপ ৪২aw: virtio-gpu; NVIDIA চেনা; `nogpu` = বাদ */
 
     n = ahci_init();
     ahci_get_info(&ai);

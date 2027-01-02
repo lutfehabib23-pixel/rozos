@@ -16,8 +16,16 @@ fi-তে আছে width, height, pitch (প্রতি লাইনে বা
 তার শেষ হওয়া পর্যন্ত। read() তাকে লুকানো কপিটা দেয়। FBIO_ROZ_DRAWN: ডেস্কটপ আবার-আঁকার সংখ্যা জানতে চায়,
 বদলালে সব এঁকে সেটা জানায়। FBIO_ROZ_PENDING: 1 = ডেস্কটপ এখনো সব আঁকেনি।
 
+ধাপ 42ay: গ্রাফিক্স ড্রাইভার থাকলে ([[display]]) ছবি থাকে সাধারণ মেমোরিতে, আর বদলানো অংশ পর্দায় পাঠাতে হয়। যে
+প্রোগ্রাম শুধু আঁকে সেটাও চলে (কার্নেল সেকেন্ডে প্রায় ৩০ বার সব পাঠায়), তবে জানানো দ্রুত:
+`ioctl(fd, FBIO_ROZ_FLUSH, ROZ_FB_RECT(x, y, w, h))` (0 = সব)। [[rozgfx]] এটা নিজে করে। আরও: FBIO_ROZ_MODES
+(struct rozos_fb_modes: মাপগুলো), FBIO_ROZ_SETMODE, সাথে ROZ_FB_SIZE(w, h) - তারপর আবার GETINFO আর mmap - আর
+FBIO_ROZ_FLIP 0 বা 1, যা দুটো বাফারের একটা দেখায়। fi.reserved[0] = বাফার কয়টা, [1] = দ্বিতীয়টা কত বাইট দূরে
+(ওই offset দিয়ে mmap), [2] = ROZ_FB_CAN_SETMODE আর ROZ_FB_NEEDS_FLUSH, [3] = কোন বাফার পর্দায়। ড্রাইভার না
+থাকলে FLUSH কিছু করে না, SETMODE EOPNOTSUPP দেয়।
+
 সহজ পথ হলো [[rozgfx]] (double buffer, আকার, font, ঘটনা)।
 kernel panic সবসময় লেখায় ফেরে। serial আউটপুটে প্রভাব পড়ে না -
 `make run-serial`-এ আপনি লেখা দেখেন, ছবি নয়: গ্রাফিক্সের জন্য `make run` ব্যবহার করুন।
 কার্নেল: kernel/drivers/console/fbdev.c।
-#en-sha 623e482d9ad2b701e9538de7119cecd4e3a283a102bd2cca7ad7d51a2b5bee10
+#en-sha f875f72ed5097ae4f85e89d874568f15c21ffcbeeb4517ae1e6d4c2baa72fb16

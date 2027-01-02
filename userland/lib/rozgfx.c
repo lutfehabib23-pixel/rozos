@@ -223,6 +223,32 @@ int gfx_init_fullscreen(void)
     return 0;
 }
 
+int gfx_screen_changed(void)
+{
+    struct rozos_fb_info n;
+    uint8_t *m;
+    uint32_t *px;
+    if (wm_fd >= 0 || !back || fb_fd < 0 || ioctl(fb_fd, FBIO_ROZ_GETINFO, &n) < 0) return 0;
+    if (n.width == fbi.width && n.height == fbi.height && n.pitch == fbi.pitch) return 0;
+    px = (uint32_t *)calloc((size_t)n.width * n.height, 4);
+    m = (uint8_t *)mmap(NULL, (size_t)n.size, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
+    if (!px || m == (uint8_t *)MAP_FAILED) {
+        free(px);
+        if (m != (uint8_t *)MAP_FAILED) munmap(m, (size_t)n.size);
+        return -1;
+    }
+    munmap(fb_mem, (size_t)fbi.size);
+    fb_mem = m;
+    fbi = n;
+    free(back->px);
+    back->px = px;
+    back->w = back->stride = (int)n.width;
+    back->h = (int)n.height;
+    gfx_reset_clip(back);
+    ioctl(fb_fd, FBIO_ROZ_FLUSH, ROZ_FB_RECT(0, 0, 1, 1));    /* নতুন ম্যাপ: এ প্রোগ্রাম আঁকার পরে জানায় */
+    return 1;
+}
+
 void gfx_quit(void)
 {
     if (wm_fd >= 0) {
@@ -301,6 +327,7 @@ void gfx_present_rect(int x, int y, int w, int h)
             for (i = 0; i < w; i++) dst[i] = to_fb(src[i]);
         }
     }
+    if (fbi.reserved[2] & ROZ_FB_NEEDS_FLUSH) ioctl(fb_fd, FBIO_ROZ_FLUSH, ROZ_FB_RECT(x, y, w, h));    /* ধাপ ৪২aw */
 }
 
 void gfx_present(void)

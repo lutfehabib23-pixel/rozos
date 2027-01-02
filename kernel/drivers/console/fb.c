@@ -13,6 +13,7 @@
 #include <rozos/boot.h>
 #include <rozos/string.h>
 #include <rozos/hwdata.h>
+#include <rozos/display.h>
 
 /* VGA-র স্ট্যান্ডার্ড 16 রঙ, 0xRRGGBB */
 static const uint32_t fb_palette_rgb[16] = {
@@ -46,11 +47,38 @@ static uint32_t pack_channel(uint32_t value8, uint8_t size, uint8_t shift)
     return value8 << shift;
 }
 
+static void make_palette(void)
+{
+    const struct fb_info_k *v = &fb_info_v;
+    int i;
+    for (i = 0; i < 16; i++) {
+        uint32_t rgb = fb_palette_rgb[i];
+        fb_palette[i] = pack_channel((rgb >> 16) & 0xFF, v->red_size,   v->red_shift)
+                      | pack_channel((rgb >> 8)  & 0xFF, v->green_size, v->green_shift)
+                      | pack_channel(rgb & 0xFF,         v->blue_size,  v->blue_shift);
+    }
+}
+
+/* ধাপ ৪২aw: display ড্রাইভার পর্দা নিল বা মোড বদলাল। বুটলোডারের ফন্ট না থাকলে (বুটের ফ্রেমবাফার ছিল না) কলাম/সারি 0:
+ * ডেস্কটপ চলে, অক্ষর আসে setfont-এর পরে */
+void fb_attach(const struct fb_info_k *fi)
+{
+    cols = rows = 0;                             /* মাঝখানে কেউ আঁকলে বাদ */
+    fb_info_v = *fi;
+    fb_addr  = (volatile uint8_t *)(uintptr_t)fi->virt;
+    fb_w     = fi->width;
+    fb_h     = fi->height;
+    fb_pitch = fi->pitch;
+    fb_depth = fi->bpp;
+    make_palette();
+    fb_relayout();
+    fb_ready = 1;
+}
+
 int fb_init(void)
 {
     struct limine_framebuffer_response *r = limine_framebuffer_req.response;
     struct limine_framebuffer *f;
-    int i;
 
     fb_ready = 0;
     fnt = font_get();
@@ -84,13 +112,9 @@ int fb_init(void)
     fb_info_v.green_size = f->green_mask_size; fb_info_v.green_shift = f->green_mask_shift;
     fb_info_v.blue_size = f->blue_mask_size;   fb_info_v.blue_shift = f->blue_mask_shift;
     fb_info_v.size = f->pitch * f->height;
+    fb_info_v.map_bytes = fb_info_v.size;
 
-    for (i = 0; i < 16; i++) {
-        uint32_t rgb = fb_palette_rgb[i];
-        fb_palette[i] = pack_channel((rgb >> 16) & 0xFF, f->red_mask_size,   f->red_mask_shift)
-                      | pack_channel((rgb >> 8)  & 0xFF, f->green_mask_size, f->green_mask_shift)
-                      | pack_channel(rgb & 0xFF,         f->blue_mask_size,  f->blue_mask_shift);
-    }
+    make_palette();
 
     if (!fb_relayout()) {
         return 0;
@@ -155,6 +179,7 @@ static void fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t c
             line[col] = color;
         }
     }
+    display_damage((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h);
 }
 
 /* ধাপ ২৭ক-৪: hangwatch — ডেস্কটপ (গ্রাফিক্স মোড) চললেও পর্দার ওপরে এক লাইন লেখা।
@@ -204,6 +229,7 @@ void fb_put_cell(uint32_t col, uint32_t row, char ch, uint8_t fg, uint8_t bg)
             }
         }
     }
+    display_damage((uint32_t)px, (uint32_t)py, cell_w, cell_h);
 }
 
 void fb_draw_cursor(uint32_t col, uint32_t row, uint8_t color)

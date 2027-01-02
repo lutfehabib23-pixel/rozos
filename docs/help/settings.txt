@@ -135,6 +135,10 @@ user has an own choice (lock_after= in ~/.config/rozos.conf). A desktop
 that runs as root has nothing to lock ([[rozlogin]]).
 `settings accounts` opens this page.
 
+== Display (phase 42ay) ==
+The size of the screen, when there is a graphics driver (virtual machines
+with virtio-gpu), and what rozOS read from an NVIDIA card. See [[display]].
+
 == Firewall (0.40.1) ==
 The lock icon turns the firewall on or off (turning it off asks first).
 Below: whether rozOS answers ping, how much was blocked, and the ports

@@ -412,6 +412,7 @@ struct raw {
     long smbios_len;
     unsigned char edid[1024]; /* /dev/edid */
     int edid_len;
+    char gpuinfo[1024];       /* /dev/gpuinfo (42aw): the NVIDIA card, read by the kernel */
     char *usbports;           /* rozos_kcmd("usbports") */
 };
 
@@ -519,6 +520,12 @@ static void gather(struct raw *r)
         r->smbios = (unsigned char *)malloc((size_t)cap);
         while (r->smbios && r->smbios_len < cap && (n = read(fd, r->smbios + r->smbios_len, (size_t)(cap - r->smbios_len))) > 0)
             r->smbios_len += n;
+        close(fd);
+    }
+    fd = open("/dev/gpuinfo", O_RDONLY);
+    if (fd >= 0) {
+        long n = read(fd, r->gpuinfo, sizeof(r->gpuinfo) - 1);
+        r->gpuinfo[n > 0 ? n : 0] = '\0';
         close(fd);
     }
     fd = open("/dev/edid", O_RDONLY);
@@ -1547,12 +1554,25 @@ static int gpu_kind(const struct bus *b, const struct pci *g)
     }
 }
 
-static void scan_gpu(struct model *m, const struct bus *b)
+/* One "key=value" line of /dev/gpuinfo; 0 = not there */
+static int gpuinfo_get(const struct raw *r, const char *key, char *out, size_t n)
+{
+    const char *p = r->gpuinfo;
+    size_t k = strlen(key);
+    while (*p) {
+        size_t len = strcspn(p, "\n");
+        if (len > k && !strncmp(p, key, k) && p[k] == '=') { snprintf(out, n, "%.*s", (int)(len - k - 1), p + k + 1); return 1; }
+        p += len + (p[len] == '\n');
+    }
+    return 0;
+}
+
+static void scan_gpu(struct model *m, const struct raw *r, const struct bus *b)
 {
     int i;
     for (i = 0; i < b->npci; i++) {
         const struct pci *p = &b->pci[i];
-        char model[160] = "", chip[96] = "", v[96], t[300];
+        char model[160] = "", chip[96] = "", v[96], t[300], where[40] = "", gi[96], vram[48] = "";
         const char *lb, *rb;
         struct device *d;
         int kind;
@@ -1577,7 +1597,14 @@ static void scan_gpu(struct model *m, const struct bus *b)
         if (kind == G_UNKNOWN) add_unknown(d, "Kind", "Its place on the PCI bus does not tell");
         else add_val(d, "Kind", kind == G_INTEGRATED ? "Integrated" : kind == G_DEDICATED ? "Dedicated" : "Virtual",
                      kind == G_VIRTUAL ? "Its maker ID belongs to virtual machine software" : "From its place on the PCI bus");
-        add_na(d, "Video memory (VRAM)", "Only the graphics driver can measure it, and rozOS does not report it. It is never guessed from the model");
+        /* 42aw: the kernel reads the size from an NVIDIA card (the first one) */
+        snprintf(t, sizeof(t), "%02x:%02x.%x ", p->bus, p->slot, p->func);
+        if (p->ven == 0x10DE && gpuinfo_get(r, "pci", where, sizeof(where)) && !strncmp(where, t, strlen(t))) {
+            if (gpuinfo_get(r, "vram_mb", gi, sizeof(gi)) && atoi(gi) > 0) snprintf(vram, sizeof(vram), "%.1f GB", atoi(gi) / 1024.0);
+            if (gpuinfo_get(r, "pcie", gi, sizeof(gi))) add_val(d, "PCI Express link", gi, "From the card's PCI Express registers; the card slows the link down when it is idle");
+        }
+        if (vram[0]) add_val(d, "Video memory (VRAM)", vram, "Read from the card by the rozOS kernel (/dev/gpuinfo)");
+        else add_na(d, "Video memory (VRAM)", "Only the graphics driver can measure it, and rozOS does not report it. It is never guessed from the model");
         /* Who made the card (or the computer, for built-in graphics): the PCI subsystem (1.1) */
         if (p->sv) {
             const char *lab = kind == G_INTEGRATED ? "Computer or board maker" : "Card brand";
@@ -1588,8 +1615,9 @@ static void scan_gpu(struct model *m, const struct bus *b)
             add_val(d, "Subsystem ID", t, SRC_ID);
         } else add_unknown(d, kind == G_INTEGRATED ? "Computer or board maker" : "Card brand", "The card does not give a subsystem ID");
         add_pci_ids(d, p);
-        snprintf(d->sub, sizeof(d->sub), "%s, video memory not available",
-                 kind == G_INTEGRATED ? "Integrated" : kind == G_DEDICATED ? "Dedicated" : kind == G_VIRTUAL ? "Virtual" : "Kind unknown");
+        snprintf(d->sub, sizeof(d->sub), "%s, %s%s",
+                 kind == G_INTEGRATED ? "Integrated" : kind == G_DEDICATED ? "Dedicated" : kind == G_VIRTUAL ? "Virtual" : "Kind unknown",
+                 vram[0] ? vram : "video memory not available", vram[0] ? " video memory" : "");
     }
 }
 
@@ -2289,7 +2317,7 @@ static struct model *build_model(const struct raw *r, const struct ids *pci, con
     scan_cpu(m, r);
     scan_board(m, r, b);
     scan_ram(m, r);
-    scan_gpu(m, b);
+    scan_gpu(m, r, b);
     scan_storage(m, r, b);
     scan_display(m, r);
     scan_peripherals(m, r, b);

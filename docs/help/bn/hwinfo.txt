@@ -25,7 +25,8 @@ storage, display, পেরিফেরাল, port, নেটওয়ার্
   Unknown        হার্ডওয়্যার, firmware বা একটা নামের তালিকা কাজে লাগার মতো
                  উত্তর দেয়নি (Details বলে কোনটা, যেমন firmware-এর রেখে যাওয়া
                  "To be filled by O.E.M."-এর মতো একটা ফাঁকা জায়গা)।
-কিছুই অনুমান করা হয় না। এখনো "Not available": video memory (VRAM), ব্যবহৃত mode-এর
+কিছুই অনুমান করা হয় না। এখনো "Not available": NVIDIA ছাড়া অন্য কার্ডের
+video memory (VRAM) (NVIDIA-রটা ধাপ 42ay থেকে পড়া হয়, [[display]]), ব্যবহৃত mode-এর
 refresh rate (মনিটরের পছন্দের mode দেখানো হয়), অন্য মনিটর, Bluetooth ডিভাইসের নির্মাতা,
 কোন USB সকেট কোনটা।
 
@@ -60,4 +61,4 @@ refresh rate (মনিটরের পছন্দের mode দেখান�
 কপি আগে ব্যবহার হয়।
 
 আরও দেখুন: help files (This PC), help usb, help properties
-#en-sha facde304a0d57c7de1a76a3c081018083833559b83f79f59c89a6fbda5b21383
+#en-sha 386836119681d55778c0c36b9656681a770a916b3d85b8226b8117a6c76764ba

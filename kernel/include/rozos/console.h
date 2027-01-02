@@ -77,7 +77,11 @@ struct fb_info_k {
     uint32_t width, height, pitch;
     uint16_t bpp;
     uint8_t  red_size, red_shift, green_size, green_shift, blue_size, blue_shift;
+    uint8_t  ram;                         /* ধাপ ৪২aw: সাধারণ RAM (display ড্রাইভারের জায়গা), write-combining নয় */
+    uint64_t map_bytes;                   /* ধাপ ৪২aw: mmap-এর সীমা; মোড বদলালেও একই (ড্রাইভার না থাকলে = size) */
 };
+void fb_attach(const struct fb_info_k *fi);   /* ধাপ ৪২aw: এখন থেকে এই জায়গায় আঁকা (display.c) */
+void tty_resized(void);                       /* ধাপ ৪২aw: পর্দার মাপ বদলেছে; লেখা যতটা আঁটে থাকে */
 const struct fb_info_k *fb_info(void);   /* ফ্রেমবাফার না থাকলে NULL */
 void     fb_set_graphics(int on);
 int      fb_graphics_mode(void);

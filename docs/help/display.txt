@@ -1,0 +1,29 @@
+# display - the size of the screen, and your graphics card (phase 42ay)
+  `display`             the driver, the size in use, the sizes you can choose
+  `display 1280x720`    change the size now (until the next sign-in)
+On the desktop: Settings > Display - choose a size; it is remembered
+(`resolution=` in ~/.config/rozos.conf, root: /etc/rozos.conf).
+Windows that are open stay open and are moved so that you can reach them.
+A window cannot grow beyond the screen size it was opened on; close and
+open the program to use the whole of a bigger screen.
+
+== When can the size change? ==
+Only with a graphics driver. Today that is virtio-gpu, the screen of virtual
+machines (`make run VIRTIO=1`, [[qemu]]). On a real PC the firmware sets the
+size at start ("boot framebuffer") and rozOS draws into it; choose the size
+at start with `kinstall --resolution 1920x1080` ([[boot-menu]]).
+
+== NVIDIA cards ==
+At start the kernel looks at the first NVIDIA card. It only reads: nothing
+is written to the card. `display`, Settings > Display, [[hwinfo]] and
+/dev/gpuinfo show what it found:
+  chip      the chip, for example GB207 (RTX 5050), and its revision
+  vram_mb   the video memory in MiB
+  pcie      the PCI Express speed now, and the best one
+  fsp       RTX 50 cards: did the card's security processor start
+This is not a driver yet: the picture still comes from the boot framebuffer
+and programs draw with the processor.
+
+The word `nogpu` at the boot menu leaves all of this out: no virtio-gpu, and
+no look at the NVIDIA card ([[boot-menu]]).
+For programs: [[framebuffer]]. Kernel: kernel/drivers/display.

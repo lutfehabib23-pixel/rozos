@@ -5,7 +5,8 @@
  * এখানে virtio 1.0 "modern" PCI (vendor capability দিয়ে রেজিস্টার খোঁজা), split virtqueue।
  *   virtio.c     — PCI, feature, virtqueue
  *   virtio_net.c — নেটওয়ার্ক কার্ড (ethN)
- *   virtio_blk.c — ডিস্ক (/dev/vda ...) */
+ *   virtio_blk.c — ডিস্ক (/dev/vda ...)
+ *   display/virtio_gpu.c — পর্দা (ধাপ ৪২aw, rozos/display.h) */
 #ifndef ROZOS_VIRTIO_H
 #define ROZOS_VIRTIO_H
 

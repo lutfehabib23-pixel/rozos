@@ -94,6 +94,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
                       C-তে নিজের খেলা বানান, বা Lua-তে [[luagame]] দিয়ে
   [[fonts]]           মসৃণ ডেস্কটপ ফন্ট, কনসোলের ফন্ট, পর্দার resolution
   [[bangla]]          বাংলা লেখা: Ctrl+Space, অভ্র phonetic
+  [[display]]         পর্দার মাপ, আপনার গ্রাফিক্স কার্ড
   [[framebuffer]]     /dev/fb0      [[shm]] shared memory   [[pipes]] pipe(), poll()
 
 == নেটওয়ার্ক (Network) ==
@@ -140,4 +141,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha 61c30d07d355042692071fcdee404e282bb7f4e15ca7d278eb04637b02eb8121
+#en-sha 0acdad01779b054d916fb5a7a1cf4727336d77f38d262b95c1958018cdfd50e2

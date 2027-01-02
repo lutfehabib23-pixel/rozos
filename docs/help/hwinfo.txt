@@ -26,7 +26,8 @@ It only reads. It changes no setting, disk or driver.
   Unknown        the hardware, the firmware or a name list gave no usable
                  answer (Details says which, for example a placeholder such
                  as "To be filled by O.E.M." that the firmware left).
-Nothing is guessed. Still "Not available": video memory (VRAM), the refresh
+Nothing is guessed. Still "Not available": video memory (VRAM) of cards that
+are not NVIDIA (phase 42ay reads it from NVIDIA cards, [[display]]), the refresh
 rate of the mode in use (the monitor's preferred mode is shown), other
 monitors, makers of Bluetooth devices, which USB socket is which.
 

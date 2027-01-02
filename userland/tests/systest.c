@@ -6504,7 +6504,7 @@ static void test_phase40n_help_bn(void)
         "reboot", "poweroff", "usb", "joystick", "network", "firewall", "ifconfig", "ping",
         "nslookup", "http-get", "tls", "wifi", "bluetooth", "sound", "print", "rozprint",
         "rozpkg", "rozupdate", "packages", "persistence", "real-hardware", "qemu",
-        "rozinstall", "screenshot", "logs", "version", NULL };
+        "rozinstall", "screenshot", "logs", "version", "display", NULL };
     static char buf[16384];
     char path[96];
     int i, n = 0, ok;
@@ -7459,6 +7459,41 @@ static void lock_test(int fd, volatile uint32_t *m)
     close(a[0]); close(b[1]);
 }
 
+/* ধাপ ৪২aw: display স্তর — ড্রাইভার থাকলে (virtio-gpu) মোড বদল, flip; না থাকলে পরিষ্কার "নেই" */
+static void test_phase42aw_display(void)
+{
+    struct rozos_fb_info a, b;
+    struct rozos_fb_modes m;
+    unsigned i, other = 99, listed = 0;
+    int fd = open("/dev/fb0", O_RDWR), ok;
+    if (fd < 0 || ioctl(fd, FBIO_ROZ_GETINFO, &a) < 0) { printf("  skip  display: no framebuffer\n"); if (fd >= 0) close(fd); return; }
+    ok = ioctl(fd, FBIO_ROZ_MODES, &m) == 0 && m.count >= 1 && m.count <= ROZ_FB_MAX_MODES && m.driver[0];
+    for (i = 0; ok && i < m.count; i++) {
+        if (m.mode[i].width == a.width && m.mode[i].height == a.height) listed = 1;
+        else if (other == 99) other = i;
+    }
+    check(ok && listed, "display: the size in use is in the list");
+    check(ioctl(fd, FBIO_ROZ_FLUSH, ROZ_FB_RECT(0, 0, 16, 16)) == 0 && ioctl(fd, FBIO_ROZ_FLUSH, ROZ_FB_RECT(65535, 65535, 65535, 65535)) == 0 &&
+          ioctl(fd, FBIO_ROZ_FLUSH, 0) == 0, "display: flush takes any rectangle");
+    check(ioctl(fd, FBIO_ROZ_FLIP, 2) < 0 && errno == EINVAL && ioctl(fd, FBIO_ROZ_MODES, (void *)8) < 0 && errno == EFAULT, "display: bad arguments are refused");
+    if (!(a.reserved[2] & ROZ_FB_CAN_SETMODE)) {
+        check(ioctl(fd, FBIO_ROZ_SETMODE, ROZ_FB_SIZE(a.width, a.height)) < 0 && errno == EOPNOTSUPP && a.reserved[0] == 1 &&
+              ioctl(fd, FBIO_ROZ_FLIP, 0) == 0 && ioctl(fd, FBIO_ROZ_FLIP, 1) < 0, "display: the boot framebuffer has one size and one buffer");
+        close(fd);
+        return;
+    }
+    check(ioctl(fd, FBIO_ROZ_SETMODE, ROZ_FB_SIZE(801, 601)) < 0 && errno == EINVAL, "display: a size that is not in the list is refused");
+    ok = other != 99 && ioctl(fd, FBIO_ROZ_SETMODE, ROZ_FB_SIZE(m.mode[other].width, m.mode[other].height)) == 0 &&
+         ioctl(fd, FBIO_ROZ_GETINFO, &b) == 0 && b.width == m.mode[other].width && b.height == m.mode[other].height && b.size == (uint64_t)b.pitch * b.height;
+    if (ok && b.reserved[0] > 1) {
+        ok = b.reserved[1] >= b.size && ioctl(fd, FBIO_ROZ_FLIP, 1) == 0 && ioctl(fd, FBIO_ROZ_GETINFO, &b) == 0 && b.reserved[3] == 1 &&
+             ioctl(fd, FBIO_ROZ_FLIP, 0) == 0 && ioctl(fd, FBIO_ROZ_GETINFO, &b) == 0 && b.reserved[3] == 0;
+    }
+    ok = ioctl(fd, FBIO_ROZ_SETMODE, ROZ_FB_SIZE(a.width, a.height)) == 0 && ok;      /* যা-ই হোক আগের মাপে ফেরা */
+    check(ok && ioctl(fd, FBIO_ROZ_GETINFO, &b) == 0 && b.width == a.width && b.height == a.height, "display: change the size, flip between two buffers, and back");
+    close(fd);
+}
+
 static void test_phase42s_screen(void)           /* কার্নেল: জানালার পর্দা বাকিদের থেকে আলাদা */
 {
     struct rozos_fb_info fi;
@@ -7525,6 +7560,7 @@ static void test_phase42s(void)
 
     test_phase42s_owner();
     test_phase42s_screen();
+    test_phase42aw_display();
     mkdir(A42, 0755);
     chmod(A42, 0755);
     d = a42_start();

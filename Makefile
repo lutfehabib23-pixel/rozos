@@ -69,6 +69,8 @@ VIRTIO     ?= 0
 ifeq ($(VIRTIO),1)
 QEMU_DISK  = -drive file=$(DISK),format=raw,if=virtio,media=disk
 QEMU_NET   ?= -nic user,model=virtio-net-pci
+# ধাপ ৪২aw: পর্দাও (virtio-vga: বুটের সময় সাধারণ VGA, তারপর virtio-gpu; Settings > Display-এ মাপ বদলানো যায়)
+QEMU_DISK += -vga none -device virtio-vga
 endif
 # ধাপ ১৫ক: make run NVME=1 — ৬৪ MiB-এর একটা NVMe SSD (nvme-disk.img, FAT32; প্রথমবার বানানো হয়)
 NVME       ?= 0

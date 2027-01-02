@@ -112,6 +112,7 @@ static uint32_t dev_mode(const char *name)
         { "video0", 0666 }, { "mtp0", 0666 },                      /* webcam, ফোন */
         { "js0", 0444 }, { "js1", 0444 }, { "js2", 0444 }, { "js3", 0444 },
         { "edid", 0444 }, { "smbios", 0444 },                      /* hwinfo */
+        { "gpuinfo", 0444 },                                       /* ধাপ ৪২aw: NVIDIA কার্ডের চেনা তথ্য */
         { "firewall", 0644 },                                      /* ধাপ ৪২ধ: Settings নিয়মগুলো দেখায়; বদলায় শুধু root */
     };
     size_t i;

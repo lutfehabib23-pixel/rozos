@@ -1,4 +1,132 @@
-# qemu - a PC inside rozOS: QEMU (phase 42aw)
+# Running rozOS in QEMU (on the build PC)
+QEMU also runs inside rozOS itself (phase 42aw): see "QEMU inside rozOS" at the end.
+All of these run in the WSL terminal, in the rozOS source folder:
+
+  `make run-serial`   boot in this terminal only (no window) - phase 14:
+                      the desktop runs unseen, you get a shell on the
+                      serial line ([[desktop]])
+  `make run`          boot with a QEMU window and this terminal
+  `make run-uefi`     the same, with UEFI firmware instead of BIOS
+  `make run-iso`      boot from the CD image instead of the disk (rescue)
+  `make disk-update`  copy only new programs, libc, TCC, help pages,
+                      /etc/ssl/certs.pem and the factory kernel to the disk
+  `make disk-grow`    make the disk bigger, files kept (see below)
+  `make disk-migrate` old disk (before phase 11b) -> partitions, files kept
+  `make disk-check`   check the disk image (ext2 and FAT, QEMU stopped)
+  `make disk-reset`   rebuild the disk image from sysroot/ (ERASES it!)
+
+No need to build again and again: the run targets build and update the
+disk only when a source file changed, so normally `make run-serial` is
+all you need. `make clean` + `make` only after unpacking a new phase.
+`disk-reset` is only a command on the PC - never in the [[menu]].
+
+== Automatic test (phase 37u) ==
+  `python3 tools/qemu-test.py`          boot the disk image in QEMU (a
+                                         throw-away copy), run systest
+  `python3 tools/qemu-test.py --bench`  also run `rozbench -q`
+Options: --kvm, --smp N, --mem 2G, --cmd "a command" (more than once),
+--timeout S. Exit code 1 if a systest check fails; log in
+tools/qemu-test.log. See [[rozbench]].
+
+== Speed: KVM ==
+Without KVM, QEMU imitates every CPU instruction in software - building
+the kernel inside rozOS ([[kernel-build]]) is then slow. With KVM the
+real CPU runs rozOS and it is many times faster.
+KVM is ON by default when /dev/kvm can be used (KVM=auto). From phase
+13 it was off: building the kernel inside rozOS under KVM hit a #GP in
+interrupt return (error 0x18). The cause was AMD's sysret, which does
+not set the RPL of SS; phase 19k fixed it (STAR MSR). Five in-OS kernel
+builds in a row under KVM on a Ryzen (4 cores) passed, so it is on again.
+If "[kernel] iretq to user failed" ever comes, the kernel still keeps
+running (only that program ends) - please report those lines.
+kmon's `gdtcheck` shows the GDT repair working.
+  `make run-serial`            KVM when /dev/kvm can be used, else TCG
+  `make run-serial KVM=1`      always KVM
+  `make run-serial KVM=0`      no KVM (TCG; `make debug` never uses KVM)
+The first lines say "KVM (fast)" or "TCG emulation".
+
+== USB (phase 15b) ==
+  `make run USB=1`    adds USB: a pen drive (usb-disk.img), keyboard, mouse
+  `make run USB=1 USB_DEV=/dev/sdd`   your real pen drive ([[usb]])
+
+== Extra NVMe disk (phase 15a) ==
+  `make run NVME=1`   adds a 64 MiB NVMe SSD (nvme-disk.img, FAT32, made
+                      the first time); in rozOS: `mount /dev/nvmea /mnt/nvme`
+
+== Virtual machine disk, network and screen - virtio (phase 42k) ==
+  `make run VIRTIO=1` the disk is /dev/vda and the network card "virtio-net"
+A virtual machine normally imitates a real SATA disk and a real Intel card,
+and stops the guest at every register the driver touches. virtio is made for
+virtual machines: both sides share lists in memory, so there are far fewer
+stops. Works in QEMU/KVM and in other programs built on it (Proxmox,
+virt-manager): choose "VirtIO" (disk: "VirtIO Block") there. rozOS also
+starts from such a disk. Up to 8 disks, 8 commands at once on each.
+The screen (phase 42ay) is "virtio-gpu": its size can change while rozOS
+runs (Settings > Display, [[display]]). Use `-device virtio-vga`, which also
+shows the boot menu; with `-device virtio-gpu-pci` the picture starts with
+the desktop. virt-manager: Video > Virtio. 2D only, no 3D from the host.
+Not yet: "VirtIO SCSI" disks, and very old virtual machines that only know
+virtio 0.9.
+By hand:
+  qemu-system-x86_64 -M q35 -m 1G -enable-kvm \
+    -drive file=rozos-disk.img,format=raw,if=virtio \
+    -nic user,model=virtio-net-pci -vga none -device virtio-vga
+
+On WSL2, once:  `sudo usermod -aG kvm $USER`  then in Windows
+PowerShell `wsl --shutdown` and open WSL again. Check: `ls -l /dev/kvm`.
+rozOS uses one CPU core for now (more cores come later).
+
+== Memory (RAM) ==
+Default 1 GiB. More for one run: `make run-serial QEMU_MEM=2G`.
+CPU cores (phase 20): `make run SMP=4` (default 4 from 20b; SMP=1 = one core) - see [[smp]].
+The boot log shows "Usable RAM". Always: set QEMU_MEM in config.mk.
+
+== Disk size ==
+The disk image (rozos-disk.img) is 512 MiB: 64 MiB FAT32 boot partition
++ the rest ext2 root. A smaller disk from an older phase grows by itself
+at the next disk-update; your files are kept. Bigger: 
+  `make disk-grow DISK_MIB=1024`
+(only growing; to keep it, set DISK_MIB in the Makefile). In rozOS,
+`kmon` then `disks` shows the sizes. See [[disks]], [[partitions]].
+
+== Leaving QEMU ==
+Press `Ctrl+A`, release, then `X`. Ctrl+C goes to rozOS instead (the
+shell uses it to cancel a line). In rozOS, `reboot` restarts inside
+QEMU (the boot menu appears again) and `poweroff` closes QEMU.
+`make debug` stops instead of restarting, for finding crashes.
+
+== Screen size ==
+The framebuffer is 1280x800 pixels = 142x50 characters by default (see
+[[fonts]] for other fonts and `kinstall --resolution`), but your
+terminal may be smaller.
+[[edit]], [[help]] and the [[menu]] find the size by themselves; if the
+picture is wrong, run `stty detect` (or set it: `stty 30 120`). See [[stty]].
+
+== Network ==
+QEMU gives rozOS a private network: rozOS is 10.0.2.15, your PC is
+10.0.2.2, and connections to the internet go out through the PC. Try
+`python3 -m http.server 8000` on the PC and in rozOS
+`http-get http://10.0.2.2:8000/`. See [[network]].
+ping to the internet needs one setting on WSL/Linux (TCP does not):
+  `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`
+and, to keep it, the same line in /etc/sysctl.d/99-ping.conf - see [[ping]].
+https uses the PC's CA list, copied at build time (see [[tls]]).
+
+== Boot menu ==
+Limine shows the installed kernels for 3 seconds, then the factory
+kernel and "factory (no init: kernel monitor)", which skips the shell
+and starts [[kmon]]. See [[boot-menu]], [[kinstall]].
+
+== KVM and phase 36y ==
+Phase 36y gave every core its own GDT and TSS page and made the first
+"iretq to user failed" print "on CPU N" and all cores' tables (the blind
+retry is gone: if the frame and GDT look right the one program ends,
+the kernel goes on). With `make run KVM=1` (4 cores, -cpu host) the tables
+stay "ok" (kmon `gdtdump`). Still to confirm: several kernel builds
+under KVM (`cd /usr/src/rozos && make clean && make`). If the message
+comes, send everything below it.
+
+== QEMU inside rozOS (phase 42aw) ==
 QEMU 11.2 runs in rozOS itself: test your own OS ([[osdev]]), boot an ISO
 or a disk image, without a second computer and without restarting. It is
 a [[rozpkg]] package:
@@ -9,7 +137,7 @@ This first step: x86_64 guests only, the CPU in software (TCG - rozOS has
 no KVM, so a guest runs much slower than the real PC), no window yet and
 no network yet. The guest's serial port is your terminal.
 
-== Use ==
+== QEMU inside rozOS: Use ==
   `qemu-system-x86_64 -nographic -cdrom myos.iso`
   `qemu-system-x86_64 -nographic -drive file=disk.img,format=raw`
   `qemu-system-x86_64 -nographic -m 64 -nic none -drive file=boot.bin,format=raw`
@@ -18,28 +146,28 @@ registers, quit). -nographic shows only the serial port: an `osdev new`
 kernel logs there (COM1), so its "Hello" line appears in the terminal.
 -no-reboot stops instead of restarting when the guest resets.
 
-== Disk images ==
+== QEMU inside rozOS: Disk images ==
   `qemu-img create -f qcow2 disk.qcow2 1G`   a growing image
   `qemu-img info disk.qcow2`                 size, format
   `qemu-img convert -O raw a.qcow2 a.img`    to a plain image
 FAT images for your OS: [[fat-tools]] (make img in an osdev project).
 
-== Firmware ==
+== QEMU inside rozOS: Firmware ==
 /usr/share/qemu has SeaBIOS (bios-256k.bin), the VGA BIOSes and the
 network card ROMs, so the usual options work without -L. UEFI is not in
 this step yet.
 
-== Not yet ==
+== QEMU inside rozOS: Not yet ==
 A window (SDL), the network (slirp), gdb (-s) from rozdbg and
 `osdev run` come in the next steps.
 
-== Build it yourself ==
+== QEMU inside rozOS: Build it yourself ==
 On the PC, in the rozOS source tree, after ./toolchain/build-qemu-deps.sh:
   `./toolchain/build-qemu.sh`
 It checks the QEMU tarball by sha256, puts in ports/qemu/rozos.patch
 (configure learns the host OS "rozos") and makes
 dist/packages/qemu-11.2.0.tar.gz.
 
-== License and source ==
+== QEMU inside rozOS: License and source ==
 GPL-2.0-only (parts under other free licenses; /usr/share/doc/qemu).
 Source: download.qemu.org/qemu-11.2.0.tar.xz. See [[osdev]], [[glib]].

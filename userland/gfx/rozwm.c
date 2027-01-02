@@ -76,6 +76,7 @@ struct window {
     int sx, sy, sw, sh;             /* বড় করার আগের মাপ */
     uint32_t *px;
     size_t size;
+    int bw, bh;                     /* ধাপ ৪২aw: বাফারের মাপ (জানালা খোলার সময়ের পর্দা); পর্দা পরে বড় হলেও জানালা এর চেয়ে বড় নয় */
     char shm[48];
     int fixed;
     long close_at;                  /* [X]-এর পর কখন জোর করে বন্ধ */
@@ -366,6 +367,8 @@ static void clamp_window(struct window *w)
     int top = work_top() + TH(w) + BORDER, bottom = work_bottom();
     if (w->w > W - 2 * BORDER) w->w = W - 2 * BORDER;
     if (w->h > bottom - top - BORDER) w->h = bottom - top - BORDER;
+    if (w->bw && w->w > w->bw) w->w = w->bw;     /* ধাপ ৪২aw */
+    if (w->bh && w->h > w->bh) w->h = w->bh;
     if (w->w < MIN_W) w->w = MIN_W;
     if (w->h < MIN_H) w->h = MIN_H;
     if (w->x < BORDER - w->w + 60) w->x = BORDER - w->w + 60;      /* অন্তত একটু দেখা যাক */
@@ -430,6 +433,8 @@ static void create_window(struct client *c, const struct wm_msg *m)
     }
     snprintf(w->shm, sizeof(w->shm), "/rozwm-%d-%d", c->pid, w->id);
     w->size = (size_t)W * (size_t)H * 4;
+    w->bw = W;
+    w->bh = H;
     shm_unlink(w->shm);
     fd = shm_open(w->shm, O_CREAT | O_RDWR, 0600);
     if (fd < 0 || ftruncate(fd, (off_t)w->size) < 0) {
@@ -2159,7 +2164,7 @@ static int draw_window_anim(int idx)
     dw = ow * num / 1000; dh = oh * num / 1000;
     dx = ox + (ow - dw) / 2; dy = oy + (oh - dh) / 2;
     gfx_fill_round_rect(S, dx, dy, dw, dh, 8, T->title_a1);
-    src.w = w->w; src.h = w->h; src.stride = W; src.px = w->px;
+    src.w = w->w; src.h = w->h; src.stride = w->bw; src.px = w->px;
     src.clip_x = src.clip_y = 0; src.clip_w = w->w; src.clip_h = w->h; src.owns_pixels = 0;
     gfx_blit_scaled(S, dx + (w->x - ox) * num / 1000, dy + (w->y - oy) * num / 1000,
                     w->w * num / 1000, w->h * num / 1000, &src);
@@ -2216,7 +2221,7 @@ static void draw_window_modern(int idx)
         ui_icon(S, bx + (bw - 16) / 2, by + (bh - 16) / 2, b == 0 ? 'x' : b == 1 ? (w->maximized ? 'r' : 'o') : '_',
                 hover && b == 0 ? GFX_WHITE : (active ? T->text : T->text_dim));
     }
-    src.w = w->w; src.h = w->h; src.stride = W; src.px = w->px;
+    src.w = w->w; src.h = w->h; src.stride = w->bw; src.px = w->px;
     src.clip_x = src.clip_y = 0; src.clip_w = w->w; src.clip_h = w->h; src.owns_pixels = 0;
     gfx_blit(S, w->x, w->y, &src, 0, 0, w->w, w->h);
     if (r) gfx_round_rect(S, ox, oy, ow, oh, r, active ? T->light : T->line);
@@ -2262,7 +2267,7 @@ static void draw_window(int idx)
     }
     /* ভেতরের অংশ: বসানো ধার, তারপর অ্যাপের পিক্সেল */
     ui_bevel(S, w->x - 2, w->y - 2, w->w + 4, w->h + 4, 0);
-    src.w = w->w; src.h = w->h; src.stride = W; src.px = w->px;
+    src.w = w->w; src.h = w->h; src.stride = w->bw; src.px = w->px;
     src.clip_x = src.clip_y = 0; src.clip_w = w->w; src.clip_h = w->h; src.owns_pixels = 0;
     gfx_blit(S, w->x, w->y, &src, 0, 0, w->w, w->h);
     /* মাপ বদলানোর কোণ */
@@ -3778,9 +3783,11 @@ static void render_rect(int x, int y, int w, int h)
     gfx_set_clip(S, x, y, w, h);
     if (fsw >= 0) {                              /* ধাপ ৩৬ঝ: পুরো-পর্দার জানালা — শুধু সেটাই (কার্সরও নয়) */
         gfx_surface src;
-        src.w = W; src.h = H; src.stride = W; src.px = wins[fsw].px;
-        src.clip_x = src.clip_y = 0; src.clip_w = W; src.clip_h = H; src.owns_pixels = 0;
-        gfx_blit(S, 0, 0, &src, 0, 0, W, H);
+        src.w = wins[fsw].bw < W ? wins[fsw].bw : W; src.h = wins[fsw].bh < H ? wins[fsw].bh : H;      /* ৪২aw */
+        src.stride = wins[fsw].bw; src.px = wins[fsw].px;
+        if (src.w < W || src.h < H) gfx_fill_rect(S, x, y, w, h, 0x000000);
+        src.clip_x = src.clip_y = 0; src.clip_w = src.w; src.clip_h = src.h; src.owns_pixels = 0;
+        gfx_blit(S, 0, 0, &src, 0, 0, src.w, src.h);
         gfx_reset_clip(S);
         gfx_present_rect(x, y, w, h);
         return;
@@ -4137,6 +4144,12 @@ static void exit_check(void)
     }
 }
 
+static void fit_buffer(struct window *w)          /* ধাপ ৪২aw: বড় পর্দায় পুরোনো জানালা যতটা পারে ততটাই */
+{
+    if (w->w > w->bw) w->w = w->bw;
+    if (w->h > w->bh) w->h = w->bh;
+}
+
 static void toggle_max(int idx)
 {
     struct window *w = &wins[idx];
@@ -4151,6 +4164,7 @@ static void toggle_max(int idx)
         w->y = work_top() + TH(w) + BORDER;
         w->w = W - 2 * BORDER;
         w->h = work_bottom() - w->y - BORDER;
+        fit_buffer(w);
         w->maximized = 1;
     }
     damage_window(w);
@@ -5182,10 +5196,69 @@ static void set_taskbar_size(const char *v)
         if (!w->used || !w->maximized) continue;
         damage_window(w);
         w->h = work_bottom() - w->y - BORDER;
+        fit_buffer(w);
         damage_window(w);
         send_msg(w->cl, WM_RESIZE, (uint32_t)w->id, w->w, w->h, 0, 0, 0, NULL);
     }
     damage(0, 0, W, H);
+}
+
+/* ধাপ ৪২aw: পর্দার মোড বদলেছে (Settings > Display, display কমান্ড) — নতুন মাপে সব আবার সাজানো। ওয়ালপেপার ডাকা
+ * ফাংশন আবার বানায়। 1 = বদলেছে */
+static int screen_changed(void)
+{
+    int i;
+    if (gfx_screen_changed() != 1) return 0;
+    S = gfx_screen();
+    W = gfx_width();
+    H = gfx_height();
+    if (menu_open) open_menu(0);
+    if (ctx_open) ctx_close();
+    drag = DRAG_NONE;
+    drag_win = -1;
+    if (mx >= W) mx = W - 1;
+    if (my >= H) my = H - 1;
+    for (i = 0; i < MAXWIN; i++) {
+        struct window *w = &wins[i];
+        int ow = w->w, oh = w->h;
+        if (!w->used) continue;
+        if (w->fullscreen) { request_close(i); continue; }        /* screen saver, ভিডিও: পুরোনো মাপের */
+        if (w->maximized) {
+            w->x = BORDER;
+            w->y = work_top() + TH(w) + BORDER;
+            w->w = W - 2 * BORDER;
+            w->h = work_bottom() - w->y - BORDER;
+            fit_buffer(w);
+        } else {                                 /* ছোট পর্দায়ও পুরো জানালা দেখা যাক (বন্ধের বোতাম ডানে) */
+            clamp_window(w);
+            if (w->x + w->w > W - BORDER) w->x = W - BORDER - w->w;
+            if (w->x < BORDER) w->x = BORDER;
+            if (w->y + w->h > work_bottom() - BORDER) w->y = work_bottom() - BORDER - w->h;
+            clamp_window(w);
+        }
+        if (w->w != ow || w->h != oh) send_msg(w->cl, WM_RESIZE, (uint32_t)w->id, w->w, w->h, w->maximized, 0, 0, NULL);
+    }
+    damage_icons();
+    dmg_full = 1;
+    return 1;
+}
+
+static void want_resolution(void)
+{
+    static char last[32];
+    struct rozos_fb_info fi;
+    char v[32] = "";
+    int w = 0, h = 0, fd;
+    roz_conf_get("resolution", v, sizeof(v));
+    if (!strcmp(v, last)) return;                /* শুধু সেটিং বদলালে: display কমান্ডে বসানো মাপ অন্য সেটিং-এ হারায় না */
+    snprintf(last, sizeof(last), "%s", v);
+    if (sscanf(v, "%dx%d", &w, &h) != 2 || w < 640 || h < 400 || w > 16384 || h > 16384) return;
+    fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return;
+    if (ioctl(fd, FBIO_ROZ_GETINFO, &fi) == 0 && (fi.reserved[2] & ROZ_FB_CAN_SETMODE) && ((int)fi.width != w || (int)fi.height != h) &&
+        ioctl(fd, FBIO_ROZ_SETMODE, ROZ_FB_SIZE(w, h)) == 0)
+        screen_changed();
+    close(fd);
 }
 
 static void load_config(void)
@@ -5193,6 +5266,7 @@ static void load_config(void)
     FILE *f = fopen("/etc/rozos.conf", "r");
     char line[256], wp[200] = "", tbs[16] = "medium", sty[16] = "", lk[16] = "";
     conf_changed();
+    want_resolution();                           /* ধাপ ৪২aw: ওয়ালপেপারের আগে */
     /* ধাপ ৪২ত: চেহারার তিনটা নিজেরটা, না থাকলে সিস্টেমের; সময় সবার এক */
     roz_conf_get("wallpaper", wp, sizeof(wp));
     roz_conf_get("wallpaper_style", sty, sizeof(sty));
@@ -5272,6 +5346,7 @@ int main(int argc, char **argv)
     }
     signal(SIGINT, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
+    want_resolution();                           /* ধাপ ৪২aw: লোগোর আগেই, মাঝখানে পর্দা না বদলায় */
     show_splash();
     load_config();
     load_user_icons();                           /* ধাপ ১৯চ: /home/Desktop */
@@ -5344,6 +5419,7 @@ int main(int argc, char **argv)
             int g = ioctl(sec_fd, FBIO_ROZ_DRAWN, gen);
             if (g > 0 && g != gen) {
                 gen = g;
+                if (screen_changed()) load_config();      /* ধাপ ৪২aw */
                 damage_all();
                 render();
                 ioctl(sec_fd, FBIO_ROZ_DRAWN, gen);

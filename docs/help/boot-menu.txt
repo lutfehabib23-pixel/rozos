@@ -78,6 +78,8 @@ for is taken, when they are first used - big programs start sooner and use
 less memory. `nolazy` turns this off (everything at once, as before); `kmon` >
 `pmm` shows the numbers. When memory runs out, a program that touches memory
 it was promised is killed ("out of memory" in dmesg).
+Graphics (phase 42ay): `nogpu` leaves the graphics drivers out (virtio-gpu, and
+the look at an NVIDIA card): the boot framebuffer stays - see [[display]].
 Screen resolution (phase 13): `kinstall --resolution 1024x768` adds a
 "resolution:" line to every entry (`auto` removes it) - see [[fonts]].
 

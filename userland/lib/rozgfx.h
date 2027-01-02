@@ -71,6 +71,9 @@ int  gfx_init(void);               /* 0 = ঠিক আছে, -1 = /dev/fb0 ন
 /* ধাপ ১৪: শিরোনাম আর মাপসহ উইন্ডো (ডেস্কটপ না থাকলে পুরো পর্দা; w/h 0 = নিজে বাছো) */
 int  gfx_init_window(const char *title, int w, int h);
 int  gfx_init_fullscreen(void);    /* সবসময় সরাসরি /dev/fb0 (rozwm নিজে এটা ব্যবহার করে) */
+/* ধাপ ৪২aw: পর্দার মোড বদলেছে কিনা দেখে (পুরো পর্দার প্রোগ্রাম); বদলালে নতুন করে ম্যাপ করে, gfx_screen()-এর একই
+ * surface নতুন মাপ পায় (ফাঁকা)। 1 = বদলেছে, 0 = আগের মতো, -1 = ভুল (আগেরটাই থাকে) */
+int  gfx_screen_changed(void);
 int  gfx_windowed(void);           /* 1 = rozwm-এর উইন্ডোতে আছি */
 void gfx_set_title(const char *title);
 /* ধাপ ৩২ক: জানালার মাপ বদলাতে বলা (rozwm পর্দায় আঁটিয়ে GFX_EV_RESIZE পাঠায়); 0 = গেছে, −1 = জানালা নয় */
