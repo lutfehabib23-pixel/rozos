@@ -9,8 +9,9 @@ makes the folder myos with a small kernel that works:
   linker.ld     the kernel at 0xffffffff80000000 (higher half)
   limine.conf   the boot menu; limine.h: the Limine protocol
   font.psf      the rozOS 8x16 console font (LICENSE-fonts.txt)
-  Makefile      make, make iso, make clean
+  Makefile      make, make iso, make img, make clean
   README.md     the same in short, and what to do next
+  mtools.conf   drive p: for make img (phase 42aq)
 The folder must not exist yet; osdev never overwrites anything.
 
 == Build and boot ==
@@ -21,6 +22,18 @@ to a pen drive, or try it in QEMU on a PC:
   `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
 The screen shows the text, the serial port shows the log. Change kernel.c
 and run `make iso` again.
+
+== A disk image (phase 42aq) ==
+  `make img`
+makes myos.img: 64 MiB with an MBR and one FAT32 partition from 1 MiB,
+Limine for BIOS and UEFI - like a real disk, no ISO. It is made with dd,
+mpartition, mformat, mmd and mcopy, and `limine bios-install` at the end.
+Write it to a pen drive or try it in QEMU:
+  `qemu-system-x86_64 -drive file=myos.img,format=raw -serial stdio`
+Look inside without mounting ([[fat-tools]]):
+  `MTOOLSRC=mtools.conf mdir p:/boot`
+The size is IMG_BLOCKS in the Makefile (x 64 KiB). Folders made before
+phase 42aq have no make img: make a new one and copy kernel.c over.
 
 == In rozOS's own boot menu (phase 42am) ==
 No pen drive needed: in the project folder, after `make`,
@@ -47,4 +60,4 @@ and no initrd. [[kinstall]] keeps it whenever it writes the menu.
 - Next steps for your kernel: GDT and IDT, the memory map (Limine's
   memmap request), paging, the timer, the keyboard. rozOS's own kernel is
   in /usr/src/rozos to learn from ([[kernel]], [[kernel-build]]).
-See [[make]], [[boot-menu]].
+See [[make]], [[boot-menu]], [[fat-tools]].

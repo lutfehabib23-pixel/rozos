@@ -1,0 +1,66 @@
+# fat-tools - FAT ডিস্ক আর ছবি: mkfs.fat, fsck.fat, mtools (ধাপ 42aq)
+পেন ড্রাইভ, SD কার্ড, UEFI-র বুট partition আর ছোট OS-এর ছবি FAT (FAT12/16/32) ব্যবহার
+করে। rozOS-এ এর জন্য দুই সেট সরঞ্জাম:
+  dosfstools 4.2    mkfs.fat (FAT বানানো), fsck.fat (পরীক্ষা ও সারানো),
+                    fatlabel (নাম)
+  GNU mtools 4.0.50 mcopy, mdir, mmd, mdel, mtype, mformat, mpartition ...:
+                    mount না করেই FAT ছবি বা ডিস্কের ভেতরে কাজ
+দুটোই ছবি-ফাইলে (my.img) আর ডিস্কে (/dev/sdb, /dev/sdb1 - [[disks]] দেখুন) চলে।
+ডিস্কে লিখতে administrator লাগে: `runas`।
+
+== FAT বানানো ==
+  `mkfs.fat -F 32 -n MYUSB /dev/sdb1`   পেন ড্রাইভের একটা partition, FAT32
+  `mkfs.fat -C my.img 65536`            নতুন 64 MiB ছবি-ফাইল (FAT16)
+  `mkfs.fat -F 32 -C my.img 65536`      একই, FAT32
+  `fatlabel /dev/sdb1`                  নাম দেখা
+  `fatlabel /dev/sdb1 NEWNAME`          নাম বদলানো
+mkfs.fat partition কোথা থেকে শুরু সেটা FAT-এ লেখে ("hidden sectors"), তাই এটা দিয়ে
+বানানো বুটের partition বুট হয়। partition ছাড়া পুরো ডিস্কে -I যোগ করুন।
+
+== পরীক্ষা আর সারানো ==
+  `fsck.fat -n /dev/sdb1`     শুধু দেখা, কিছু বদলায় না
+  `fsck.fat -a /dev/sdb1`     যা পারে সারায়, জিজ্ঞেস না করে
+  `fsck.fat -v my.img`        বিস্তারিত সহ
+আগে umount করুন ([[mount]]): পেন ড্রাইভ থাকে /mnt/usb-এ, তাই `umount /mnt/usb`।
+
+== mount ছাড়াই ভেতরে: mtools ==
+-i দিয়ে ছবি বা ডিস্কের নাম, :: হলো তার মূল ফোল্ডার:
+  `mdir -i my.img ::/`                  তালিকা
+  `mcopy -i my.img hello.txt ::/`       ভেতরে কপি (-s: পুরো ফোল্ডার)
+  `mcopy -i my.img ::/hello.txt .`      বাইরে কপি
+  `mmd -i my.img ::/boot`               নতুন ফোল্ডার
+  `mtype -i my.img ::/hello.txt`        ফাইল দেখা
+  `mdel -i my.img ::/hello.txt`         মোছা (ফোল্ডার: mdeltree, mrd)
+  `mren -i my.img ::/a.txt ::/b.txt`    নাম বদল; mmove সরায়
+  `mlabel -i my.img ::NAME`             নাম; minfo: বিস্তারিত
+  `mformat -i my.img -F ::`             থাকা ছবিতে নতুন FAT32
+লম্বা নাম আর বাংলা নাম চলে। partition-ওয়ালা ছবিতে @@ আর শুরুর জায়গা যোগ করুন, যেমন
+`mdir -i my.img@@1M ::/`। আরও নাম: mattrib, mcat, mdu, mshowfat, mpartition; প্রতিটা
+`mtools -c NAME` হিসেবেও চলে।
+-i-এর বদলে drive-এর অক্ষর: mtools.conf নামে একটা ফাইলে এই লাইন
+drive p: file="my.img" partition=1, তারপর
+  `MTOOLSRC=mtools.conf mdir p:/`
+
+== নিরাপত্তা ==
+যেখানে লিখলে কিছু নষ্ট হবে, rozOS এই সরঞ্জামগুলোকে সেখানে কখনো লিখতে দেয় না:
+- mount করা ডিস্ক, বা তার কোনো partition: "umount it first"
+  (পেন ড্রাইভ নিজে থেকেই /mnt/usb-এ mount হয়)
+- rozOS নিজে যে ডিস্ক থেকে চলছে: কখনো না
+দেখা (fsck.fat -n, নাম ছাড়া fatlabel, mdir, mtype, বাইরে mcopy) সবসময় চলে। ছবি-ফাইলে
+সবসময় চলে। NVMe-র নিয়ম বহাল: rozOS যে ডিস্ক থেকে চলে সেটা কখনো format করে না।
+
+== নিজের OS ==
+`osdev new`-এর প্রকল্পে `make img` আছে: 64 MiB ডিস্ক-ছবি, MBR, একটা FAT32 partition,
+BIOS আর UEFI-র জন্য Limine - dd, mpartition, mformat, mmd আর mcopy দিয়ে বানানো
+([[osdev]])।
+
+== লাইসেন্স আর সোর্স ==
+dosfstools: GPL-3.0-or-later (/usr/share/licenses/LICENSE-dosfstools.txt),
+https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz
+(sha256 64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527)।
+mtools: GPL-3.0-or-later (/usr/share/licenses/LICENSE-mtools.txt),
+https://ftp.gnu.org/gnu/mtools/mtools-4.0.50.tar.gz
+(sha256 7f078accae7551c6b3a316ccd8296357329f7bbbc09583dcd1a2bbaeb081a7a4)।
+অপরিবর্তিত; rozOS শুধু config.h আর নিরাপত্তার অংশ যোগ করে (rozOS-এর সোর্সে
+ports/dosfstools, ports/mtools, ports/fatsafe)। [[disks]], [[mount]] দেখুন।
+#en-sha 881377fc2bb805722125af996cbbd06981100f74dae80be68f6fa0957d31ccf7

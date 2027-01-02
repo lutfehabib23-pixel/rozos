@@ -26,5 +26,7 @@ ports/kbts/src/
 ports/mbedtls/src/
 ports/nasm/src/
 ports/xorriso/src/
+ports/dosfstools/src/
+ports/mtools/src/
 ports/packages/bundled/
 tools/qemu-test.log

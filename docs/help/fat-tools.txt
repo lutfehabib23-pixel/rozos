@@ -1,0 +1,67 @@
+# fat-tools - FAT disks and images: mkfs.fat, fsck.fat, mtools (phase 42aq)
+FAT (FAT12/16/32) is what pen drives, SD cards, UEFI boot partitions and
+small OS images use. rozOS has two sets of tools for it:
+  dosfstools 4.2    mkfs.fat (make a FAT), fsck.fat (check and repair),
+                    fatlabel (the name)
+  GNU mtools 4.0.50 mcopy, mdir, mmd, mdel, mtype, mformat, mpartition ...:
+                    work inside a FAT image or disk without mounting it
+Both work on image files (my.img) and on disks (/dev/sdb, /dev/sdb1 -
+see [[disks]]). Writing to a disk needs the administrator: `runas`.
+
+== Make a FAT ==
+  `mkfs.fat -F 32 -n MYUSB /dev/sdb1`   a pen drive partition, FAT32
+  `mkfs.fat -C my.img 65536`            a new 64 MiB image file (FAT16)
+  `mkfs.fat -F 32 -C my.img 65536`      the same as FAT32
+  `fatlabel /dev/sdb1`                  show the name
+  `fatlabel /dev/sdb1 NEWNAME`          change it
+mkfs.fat writes the partition's start into the FAT ("hidden sectors"),
+so a boot partition made with it boots. For a whole disk without
+partitions add -I.
+
+== Check and repair ==
+  `fsck.fat -n /dev/sdb1`     only look, change nothing
+  `fsck.fat -a /dev/sdb1`     repair what it can, without asking
+  `fsck.fat -v my.img`        with details
+Umount it first ([[mount]]): a pen drive is on /mnt/usb, so `umount /mnt/usb`.
+
+== Inside without mounting: mtools ==
+-i names the image or the disk, :: is its root folder:
+  `mdir -i my.img ::/`                  the list
+  `mcopy -i my.img hello.txt ::/`       copy in (-s: a whole folder)
+  `mcopy -i my.img ::/hello.txt .`      copy out
+  `mmd -i my.img ::/boot`               a new folder
+  `mtype -i my.img ::/hello.txt`        show a file
+  `mdel -i my.img ::/hello.txt`         delete (folders: mdeltree, mrd)
+  `mren -i my.img ::/a.txt ::/b.txt`    rename; mmove moves
+  `mlabel -i my.img ::NAME`             the name; minfo: the details
+  `mformat -i my.img -F ::`             a new FAT32 in an existing image
+Long names and Bangla names work. An image with partitions: add @@ and
+the start, e.g. `mdir -i my.img@@1M ::/`. Other names: mattrib, mcat,
+mdu, mshowfat, mpartition; each also as `mtools -c NAME`.
+A drive letter instead of -i: a file mtools.conf with the line
+drive p: file="my.img" partition=1, then
+  `MTOOLSRC=mtools.conf mdir p:/`
+
+== Safety ==
+rozOS never lets these tools write where it would break something:
+- a disk that is mounted, or any of its partitions: "umount it first"
+  (a pen drive is mounted on /mnt/usb by itself)
+- the disk rozOS itself runs from: never
+Looking (fsck.fat -n, fatlabel without a name, mdir, mtype, mcopy out)
+always works. Image files are always fine. The NVMe rule stays: rozOS
+never formats the disk it runs from.
+
+== Your own OS ==
+`osdev new` projects have `make img`: a 64 MiB disk image with an MBR,
+one FAT32 partition, Limine for BIOS and UEFI - made with dd, mpartition,
+mformat, mmd and mcopy ([[osdev]]).
+
+== License and source ==
+dosfstools: GPL-3.0-or-later (/usr/share/licenses/LICENSE-dosfstools.txt),
+https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz
+(sha256 64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527).
+mtools: GPL-3.0-or-later (/usr/share/licenses/LICENSE-mtools.txt),
+https://ftp.gnu.org/gnu/mtools/mtools-4.0.50.tar.gz
+(sha256 7f078accae7551c6b3a316ccd8296357329f7bbbc09583dcd1a2bbaeb081a7a4).
+Unchanged; rozOS adds config.h and the safety part (ports/dosfstools,
+ports/mtools, ports/fatsafe in rozOS's source). See [[disks]], [[mount]].

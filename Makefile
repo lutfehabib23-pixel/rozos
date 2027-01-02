@@ -395,6 +395,54 @@ ifeq ($(HAVE_XORRISO),1)
   USER_BINS += $(USER_BUILD)/bin/xorriso
   USER_STRIPPED += $(USER_BUILD)/stripped/xorriso
 endif
+# ---------- dosfstools 4.2 (ধাপ ৪২aq): /bin/mkfs.fat, fsck.fat, fatlabel — FAT ডিস্ক/ছবি বানানো, পরীক্ষা, নাম ----------
+# সোর্স: ./toolchain/get-dosfstools.sh → ports/dosfstools/src (GitHub release, sha256 মেলানো)। না থাকলে বাদ (সতর্কবার্তা সহ)।
+# GPL-3.0-or-later: লাইসেন্স /usr/share/licenses/LICENSE-dosfstools.txt। config: ports/dosfstools/config.h (-include),
+# version.h। নিরাপত্তা ports/dosfstools/rozos-dev.c (নিয়ম ports/fatsafe, mtools-এর সাথে একই): mount করা বা rozOS-এর
+# নিজের ডিস্কে লেখা না — সোর্সে হাত না দিয়ে,
+# device_info.c-র is_device_mounted আর io.c-র fs_open নাম বদলে (-D) rozOS-এর নিজেরটা বসে। help fat-tools।
+# ফাইলের তালিকা dosfstools-এর src/Makefile.am থেকে।
+DOSFS_SRC    := ports/dosfstools/src
+DOSFS_BUILD  := $(BUILD)/dosfstools
+HAVE_DOSFS   := $(if $(wildcard $(DOSFS_SRC)/src/mkfs.fat.c),1,)
+DOSFS_LABEL  := boot common fat io charconv
+DOSFS_MKFS   := $(addprefix $(DOSFS_BUILD)/,$(addsuffix .o,mkfs.fat common charconv device_info blkdev/blkdev blkdev/linux_version rozos-dev fatsafe))
+DOSFS_FSCK   := $(addprefix $(DOSFS_BUILD)/,$(addsuffix .o,fsck.fat check file lfn $(DOSFS_LABEL) rozos-dev fatsafe))
+DOSFS_FLABEL := $(addprefix $(DOSFS_BUILD)/,$(addsuffix .o,fatlabel $(DOSFS_LABEL) rozos-dev fatsafe))
+DOSFS_OBJS   := $(sort $(DOSFS_MKFS) $(DOSFS_FSCK) $(DOSFS_FLABEL))
+DOSFS_CFLAGS := $(USER_CFLAGS) -std=gnu11 -w -include ports/dosfstools/config.h -Iports/dosfstools -I$(DOSFS_SRC)/src \
+                -I$(DOSFS_SRC)/src/blkdev
+ifeq ($(HAVE_DOSFS),1)
+  USER_PROGS += mkfs.fat fsck.fat fatlabel
+  USER_BINS += $(addprefix $(USER_BUILD)/bin/,mkfs.fat fsck.fat fatlabel)
+  USER_STRIPPED += $(addprefix $(USER_BUILD)/stripped/,mkfs.fat fsck.fat fatlabel)
+endif
+# ---------- GNU mtools 4.0.50 (ধাপ ৪২aq): /bin/mtools আর mcopy, mdir, mmd, mformat, mpartition ... ----------
+# সোর্স: ./toolchain/get-mtools.sh → ports/mtools/src (ftp.gnu.org-এর tarball, sha256 মেলানো)। না থাকলে বাদ (সতর্কবার্তা সহ)।
+# GPL-3.0-or-later: লাইসেন্স /usr/share/licenses/LICENSE-mtools.txt। config: ports/mtools/config.h (rozlibc-র বিরুদ্ধে
+# configure, HAVE_ICONV_H বাদ)। নিরাপত্তা আর ডিস্কের মাপ ports/mtools/rozos-mtools.c: plain_io.c-র open, fstat-এর বদলে (-D),
+# নিয়ম ports/fatsafe।
+# কমান্ডের নামগুলো (MTOOLS_LINKS) ছোট প্রোগ্রাম ports/mtools/mlink.c: নাম রেখে /bin/mtools চালায় (initrd-এ symlink নেই)।
+# ফাইলের তালিকা mtools-এর Makefile.in-এর OBJS_MTOOLS থেকে (floppyd আর XDF বাদ)। help fat-tools।
+MTOOLS_SRC   := ports/mtools/src
+MTOOLS_BUILD := $(BUILD)/mtools
+HAVE_MTOOLS  := $(if $(wildcard $(MTOOLS_SRC)/mcopy.c),1,)
+MTOOLS_NAMES := buffer charsetConv codepages config copyfile device devices dirCache directory direntry dos2unix \
+                expand fat fat_free file file_name force_io hash init lba llong lockdev match mainloop mattrib \
+                mbadblocks mcat mcd mcopy mdel mdir mdoctorfat mdu mformat minfo misc missFuncs mk_direntry mlabel \
+                mmd mmount mmove mpartition mshortname mshowfat mzip mtools offset old_dos open_image patchlevel \
+                partition plain_io precmd privileges remap scsi_io scsi signal stream streamcache swap unix2dos \
+                unixdir tty vfat strtonum
+MTOOLS_OBJS  := $(addprefix $(MTOOLS_BUILD)/,$(addsuffix .o,$(MTOOLS_NAMES) rozos-mtools fatsafe))
+# rozOS-এ যে নামগুলো থাকে (mbadblocks, mcd, mmount, mzip, mdoctorfat, floppy-র জিনিস বাদ; `mtools -c NAME` দিয়ে সবই চলে)
+MTOOLS_LINKS := mattrib mcat mcopy mdel mdeltree mdir mdu mformat minfo mlabel mmd mmove mpartition mrd mren mshowfat mtype
+MTOOLS_CFLAGS := $(USER_CFLAGS) -std=gnu11 -w -DHAVE_CONFIG_H '-DSYSCONFDIR="/etc"' -DCPU_x86_64 -DVENDOR_unknown -DOS_rozos \
+                 -Iports/mtools -I$(MTOOLS_SRC)
+ifeq ($(HAVE_MTOOLS),1)
+  USER_PROGS += mtools $(MTOOLS_LINKS)
+  USER_BINS += $(addprefix $(USER_BUILD)/bin/,mtools $(MTOOLS_LINKS))
+  USER_STRIPPED += $(addprefix $(USER_BUILD)/stripped/,mtools $(MTOOLS_LINKS))
+endif
 # ---------- ধাপ ৪২ac: সিস্টেমের সাথে আসা প্যাকেজ (GCC 15.3, binutils 2.46) — help rozpkg ----------
 # তালিকা ports/packages/bundled.txt (সবসময় /usr/share/rozos/bundled.txt-এ); ফাইল ./toolchain/get-bundled.sh → ports/packages/bundled/।
 # ফাইল থাকলে: ISO-র boot/bundle (Limine module নয়: লাইভ বুটের RAM বাড়ে না; rozinstall আর OTA সেখান থেকে নেয়) আর
@@ -875,7 +923,7 @@ PIE_EXCLUDE  ?=
 $(shell mkdir -p $(USER_BUILD)/obj && (echo '$(PIE) $(PIE_EXCLUDE)' | cmp -s - $(USER_BUILD)/obj/pie.flag || echo '$(PIE) $(PIE_EXCLUDE)' > $(USER_BUILD)/obj/pie.flag))
 ifeq ($(PIE),1)
 ifneq ($(PIE_LINK),1)
-PIE_PROGS    := $(filter-out $(DYN_PROGS) $(PIE_EXCLUDE),$(USER_PROGS))
+PIE_PROGS    := $(filter-out $(DYN_PROGS) $(MTOOLS_LINKS) $(PIE_EXCLUDE),$(USER_PROGS))
 PIE_SRC      := $(addprefix $(PIC_BUILD)/userland/stripped/,$(PIE_PROGS))
 # প্রতিবার sub-make (নিজেই শুধু বদলানোগুলো বানায়); stripped কপি বদলায় শুধু আসলেই আলাদা হলে
 .PHONY: pie-progs
@@ -961,6 +1009,75 @@ $(USER_BUILD)/bin/xorriso: $(XORRISO_OBJS) $(LIBC_A) $(LIBC_CRT0)
 	@mkdir -p $(dir $@)
 	@echo "  LD      $@"
 	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(XORRISO_OBJS) $(LIBC_A) -lgcc -o $@
+
+# ---------- dosfstools (ধাপ ৪২aq) ----------
+$(DOSFS_BUILD)/device_info.o: DOSFS_EXTRA := -Dis_device_mounted=dosfs_orig_is_device_mounted -Dget_device_info=dosfs_orig_get_device_info
+$(DOSFS_BUILD)/io.o: DOSFS_EXTRA := -Dfs_open=dosfs_orig_fs_open -Dread=rozos_dosfs_read -Dwrite=rozos_dosfs_write
+$(DOSFS_BUILD)/mkfs.fat.o: DOSFS_EXTRA := -Dread=rozos_dosfs_read -Dwrite=rozos_dosfs_write
+$(DOSFS_BUILD)/rozos-dev.o: ports/dosfstools/rozos-dev.c ports/fatsafe/fatsafe.h $(DOSFS_SRC)/.rozos-sha256 config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (dosfstools)"
+	@$(CC) $(USER_CFLAGS) -I$(DOSFS_SRC)/src -c $< -o $@
+
+$(DOSFS_BUILD)/fatsafe.o: ports/fatsafe/fatsafe.c ports/fatsafe/fatsafe.h config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (dosfstools)"
+	@$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(DOSFS_BUILD)/%.o: $(DOSFS_SRC)/src/%.c ports/dosfstools/config.h ports/dosfstools/version.h $(DOSFS_SRC)/.rozos-sha256 config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (dosfstools)"
+	@$(CC) $(DOSFS_CFLAGS) $(DOSFS_EXTRA) -c $< -o $@
+
+$(USER_BUILD)/bin/mkfs.fat: $(DOSFS_MKFS) $(LIBC_A) $(LIBC_CRT0)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@"
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(DOSFS_MKFS) $(LIBC_A) -lgcc -o $@
+
+$(USER_BUILD)/bin/fsck.fat: $(DOSFS_FSCK) $(LIBC_A) $(LIBC_CRT0)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@"
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(DOSFS_FSCK) $(LIBC_A) -lgcc -o $@
+
+$(USER_BUILD)/bin/fatlabel: $(DOSFS_FLABEL) $(LIBC_A) $(LIBC_CRT0)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@"
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(DOSFS_FLABEL) $(LIBC_A) -lgcc -o $@
+
+# ---------- mtools (ধাপ ৪২aq) ----------
+$(MTOOLS_BUILD)/plain_io.o: MTOOLS_EXTRA := -Dopen=rozos_mtools_open -Dfstat=rozos_mtools_fstat
+$(MTOOLS_BUILD)/rozos-mtools.o: ports/mtools/rozos-mtools.c ports/fatsafe/fatsafe.h config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (mtools)"
+	@$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(MTOOLS_BUILD)/fatsafe.o: ports/fatsafe/fatsafe.c ports/fatsafe/fatsafe.h config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (mtools)"
+	@$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(MTOOLS_BUILD)/mlink.o: ports/mtools/mlink.c config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (mtools)"
+	@$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(MTOOLS_BUILD)/%.o: $(MTOOLS_SRC)/%.c ports/mtools/config.h $(MTOOLS_SRC)/.rozos-sha256 config.mk
+	@mkdir -p $(dir $@)
+	@echo "  CC      $< (mtools)"
+	@$(CC) $(MTOOLS_CFLAGS) $(MTOOLS_EXTRA) -c $< -o $@
+
+$(USER_BUILD)/bin/mtools: $(MTOOLS_OBJS) $(LIBC_A) $(LIBC_CRT0)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@"
+	@$(CC) $(USER_LDFLAGS) $(LIBC_CRT0) $(MTOOLS_OBJS) $(LIBC_A) -lgcc -o $@
+
+# নামগুলো dynamic (libc.so): static হলে প্রতিটা ~160 KB, লাইভ ISO-র RAM-এ ১৭ গুণ; dynamic-এ কয়েক KB। তাই PIE-র তালিকায় নেই।
+$(addprefix $(USER_BUILD)/bin/,$(MTOOLS_LINKS)): $(MTOOLS_BUILD)/mlink.o $(SO_LIBS) $(LIBC_CRT0)
+	@mkdir -p $(dir $@)
+	@echo "  LD      $@ (dynamic)"
+	@$(CC) -nostdlib -no-pie -Wl,-z,max-page-size=0x1000 -Wl,--dynamic-linker=/lib/ld-rozos.so \
+	  -Wl,--hash-style=both -Wl,--build-id=none -Wl,-z,noexecstack \
+	  $(LIBC_CRT0) $(MTOOLS_BUILD)/mlink.o -L$(SO_BUILD) -lc -lgcc -o $@
 
 # ---------- NASM (ধাপ ৪২w) ----------
 $(NASM_BUILD)/%.o: $(NASM_SRC)/%.c ports/nasm/config/config.h $(NASM_SRC)/.rozos-commit config.mk
@@ -1104,10 +1221,12 @@ tcc-check:
 	@test -n "$(HAVE_ZLIB)" || echo "  NOTE    zlib সোর্স নেই — libz ও gzip বাদ। আনতে: ./toolchain/get-zlib.sh"
 	@test -n "$(HAVE_NASM)" || echo "  NOTE    NASM সোর্স নেই — /bin/nasm, ndisasm বাদ। আনতে: ./toolchain/get-nasm.sh"
 	@test -n "$(HAVE_XORRISO)" || echo "  NOTE    xorriso সোর্স নেই — /bin/xorriso বাদ। আনতে: ./toolchain/get-xorriso.sh"
+	@test -n "$(HAVE_DOSFS)" || echo "  NOTE    dosfstools সোর্স নেই — /bin/mkfs.fat, fsck.fat, fatlabel বাদ। আনতে: ./toolchain/get-dosfstools.sh"
+	@test -n "$(HAVE_MTOOLS)" || echo "  NOTE    mtools সোর্স নেই — /bin/mtools, mcopy, mdir ... বাদ। আনতে: ./toolchain/get-mtools.sh"
 	@test -n "$(HAVE_BUNDLED)" || echo "  NOTE    GCC/binutils-এর প্যাকেজ নেই — ISO আর ডিস্কে বাদ। আনতে: ./toolchain/get-bundled.sh"
 
 # মধ্যবর্তী .o ফাইল make যেন মুছে না ফেলে (নইলে প্রতিবার আবার বিল্ড)
-.SECONDARY: $(FT_OBJS) $(WEBP_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(NASM_OBJS) $(NASM_BUILD)/nasm.o $(NASM_BUILD)/ndisasm.o $(XORRISO_OBJS) $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
+.SECONDARY: $(FT_OBJS) $(WEBP_OBJS) $(LUA_OBJS) $(LUA_BUILD)/lua.o $(NASM_OBJS) $(NASM_BUILD)/nasm.o $(NASM_BUILD)/ndisasm.o $(XORRISO_OBJS) $(DOSFS_OBJS) $(MTOOLS_OBJS) $(MTOOLS_BUILD)/mlink.o $(ZLIB_OBJS) $(ZLIB_BUILD)/minigzip.o $(PDPMAKE_OBJS) $(BEARSSL_OBJS) $(ROZHTTP_OBJS) $(ROZGFX_OBJS) $(ROZUI_OBJS) $(ROZGAME_OBJS) $(ROZCREF_OBJS) $(ROZLOCK_OBJS) $(SBASE_LIB_OBJS) $(patsubst %,$(SBASE_BUILD)/%.o,$(SBASE_TOOLS)) $(LIBC_OBJS) $(LIBC_CRT0) $(LIBC_CRTS) $(TCC_LIB1_OBJS) $(TCC_RUNMAIN) $(TCC_BUILD)/tcc.o $(patsubst %,$(USER_BUILD)/obj/%.o,$(USER_PROGS)) $(USER_BINS)
 
 # sysroot + /bin-এর প্রোগ্রাম + rozlibc (/usr/include, /usr/lib — ধাপ ৮-এর TCC-র জন্য)
 $(BUILD)/modules/%.ko: modules/%.c kernel/include/rozos/module.h kernel/include/rozos/driver.h kernel/include/rozos/pci.h
@@ -1140,6 +1259,8 @@ define stage_root
 	$(if $(HAVE_WEBP),@mkdir -p $(1)/usr/share/licenses && cp $(WEBP_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-libwebp.txt && cp $(WEBP_SRC)/PATENTS $(1)/usr/share/licenses/PATENTS-libwebp.txt)
 	$(if $(HAVE_NASM),@mkdir -p $(1)/usr/share/licenses $(1)/usr/share/doc/nasm && cp $(NASM_SRC)/LICENSE $(1)/usr/share/licenses/LICENSE-nasm.txt && cp $(NASM_EXAMPLES) $(1)/usr/share/doc/nasm/)
 	$(if $(HAVE_XORRISO),@mkdir -p $(1)/usr/share/licenses && cp $(XORRISO_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-xorriso.txt)
+	$(if $(HAVE_DOSFS),@mkdir -p $(1)/usr/share/licenses && cp $(DOSFS_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-dosfstools.txt)
+	$(if $(HAVE_MTOOLS),@mkdir -p $(1)/usr/share/licenses && cp $(MTOOLS_SRC)/COPYING $(1)/usr/share/licenses/LICENSE-mtools.txt)
 	@mkdir -p $(1)/usr/share/limine && cp $(LIMINE_SHARE) $(1)/usr/share/limine/
 	@mkdir -p $(1)/usr/share/rozos && cp $(BUNDLED_TXT) $(1)/usr/share/rozos/bundled.txt
 	@mkdir -p $(1)/usr/src/games $(1)/usr/share/games && cp $(GAME_SRC_FILES) $(1)/usr/src/games/
@@ -1409,6 +1530,10 @@ $(DISK_BIN_STAMP): $(USER_STRIPPED) $(NASM_EXAMPLES) $(LIMINE_SHARE) $(BUNDLED_T
 	     for f in $(NASM_EXAMPLES); do echo "rm /usr/share/doc/nasm/$$(basename $$f)"; echo "write $$f /usr/share/doc/nasm/$$(basename $$f)"; done;) \
 	   $(if $(HAVE_XORRISO),echo "mkdir /usr/share/licenses"; echo "rm /usr/share/licenses/LICENSE-xorriso.txt"; \
 	     echo "write $(XORRISO_SRC)/COPYING /usr/share/licenses/LICENSE-xorriso.txt";) \
+	   $(if $(HAVE_DOSFS),echo "mkdir /usr/share/licenses"; echo "rm /usr/share/licenses/LICENSE-dosfstools.txt"; \
+	     echo "write $(DOSFS_SRC)/COPYING /usr/share/licenses/LICENSE-dosfstools.txt";) \
+	   $(if $(HAVE_MTOOLS),echo "mkdir /usr/share/licenses"; echo "rm /usr/share/licenses/LICENSE-mtools.txt"; \
+	     echo "write $(MTOOLS_SRC)/COPYING /usr/share/licenses/LICENSE-mtools.txt";) \
 	   echo "mkdir /usr/share/limine"; for f in $(LIMINE_SHARE); do echo "rm /usr/share/limine/$$(basename $$f)"; \
 	     echo "write $$f /usr/share/limine/$$(basename $$f)"; done; \
 	   echo "mkdir /usr/share/rozos"; echo "rm /usr/share/rozos/bundled.txt"; echo "write $(BUNDLED_TXT) /usr/share/rozos/bundled.txt"; \

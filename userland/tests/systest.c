@@ -8133,6 +8133,51 @@ static void test_phase42am(void)
     system("rm -rf /tmp/.st42am");
 }
 
+/* ---------- ধাপ ৪২aq: FAT-এর সরঞ্জাম (dosfstools, mtools) — ছবিতে সব চলে, mount করা ডিস্কে লেখে না ---------- */
+static void test_phase42aq(void)
+{
+    static char m[8192];
+    char dev[64] = "", cmd[320];
+    unsigned char b[64];
+    char *line;
+    size_t n;
+    int ok;
+    if (access("/bin/mkfs.fat", X_OK) < 0 || access("/bin/mtools", X_OK) < 0 || access("/bin/mcopy", X_OK) < 0) {
+        check(0, "fat-tools: mkfs.fat and mtools are installed (./toolchain/get-dosfstools.sh, get-mtools.sh)");
+        return;
+    }
+    system("rm -rf /tmp/.st42aq; mkdir -p /tmp/.st42aq");
+    ok = w42_write("/tmp/.st42aq/in.txt", "fat tools 42aq\n") &&
+         system("cd /tmp/.st42aq && mkfs.fat -F 32 -n ST42AQ -C f.img 40960 >/dev/null 2>&1") == 0 &&
+         w42_out("fatlabel /tmp/.st42aq/f.img", "ST42AQ") && system("fatlabel /tmp/.st42aq/f.img NEWNAME >/dev/null 2>&1") == 0 &&
+         w42_out("fatlabel /tmp/.st42aq/f.img", "NEWNAME") &&
+         system("cd /tmp/.st42aq && mmd -i f.img ::/d && mcopy -i f.img in.txt ::/d/বাংলা.txt && mcopy -i f.img ::/d/বাংলা.txt out.txt") == 0 &&
+         w42_out("mdir -i /tmp/.st42aq/f.img -b ::/d", "বাংলা.txt") && (n = w42_read("/tmp/.st42aq/out.txt", b, sizeof(b))) == 15 &&
+         !memcmp(b, "fat tools 42aq\n", 15) && w42_out("fsck.fat -n /tmp/.st42aq/f.img 2>&1", "clusters");
+    check(ok, "fat-tools: mkfs.fat, fatlabel, mmd and mcopy (a Bangla name) in an image, and fsck.fat finds it clean");
+    /* mount করা FAT (/boot): পড়া চলে, লেখার জন্য খোলা চলে না। ভাঙলেও ক্ষতি নেই: মুছতে চাওয়া ফাইলটা নেই, fsck ভালো FAT সারায় না */
+    if (rozos_mounts(m, sizeof(m)) > 0)
+        for (line = m; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+            char d[64] = "", path[64] = "", fs[16] = "";
+            if (sscanf(line, "%63s %63s %15s", d, path, fs) == 3 && !strcmp(path, "/boot") && !strcmp(fs, "fat")) {
+                snprintf(dev, sizeof(dev), "%s%s", d[0] == '/' ? "" : "/dev/", d);
+                break;
+            }
+        }
+    if (!dev[0]) {
+        printf("  (no FAT mounted on /boot - the safety of fat-tools not checked)\n");
+    } else {
+        snprintf(cmd, sizeof(cmd), "mdel -i %s ::/.st42aq-none >/tmp/.st42aq/o1 2>&1 || grep -c 'umount it first' /tmp/.st42aq/o1", dev);
+        ok = w42_out(cmd, "1");
+        snprintf(cmd, sizeof(cmd), "fsck.fat -a %s >/tmp/.st42aq/o2 2>&1 || grep -c 'umount it first' /tmp/.st42aq/o2", dev);
+        ok = ok && w42_out(cmd, "1");
+        snprintf(cmd, sizeof(cmd), "mdir -i %s -b ::/ 2>&1", dev);
+        ok = ok && w42_out(cmd, "limine");
+        check(ok, "fat-tools: on the mounted /boot FAT mtools and fsck.fat only read, never write");
+    }
+    system("rm -rf /tmp/.st42aq");
+}
+
 /* ---------- ধাপ ৪২ত: নিজের ফোল্ডার, নিজের চেহারার সেটিং, নিজের clipboard ---------- */
 #define H42 "/tmp/st42p"
 static void test_phase42p(void)
@@ -8570,6 +8615,7 @@ static void test_phase38s(void)
     test_phase42ac();                            /* ধাপ ৪২ac: GCC আর binutils */
     test_phase42aj();                            /* ধাপ ৪২aj: osdev new, make iso */
     test_phase42am();                            /* ধাপ ৪২am: osdev boot */
+    test_phase42aq();                            /* ধাপ ৪২aq: FAT-এর সরঞ্জাম (dosfstools, mtools) */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

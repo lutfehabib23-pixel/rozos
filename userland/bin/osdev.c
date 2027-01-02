@@ -1,7 +1,8 @@
 /* rozOS — osdev: নিজের OS বানানোর শুরু (ধাপ ৪২aj; help osdev)
  *
  *   osdev new NAME     এখনকার ফোল্ডারে NAME/ — ন্যূনতম kernel (পর্দায় লেখা + serial লগ), linker script,
- *                      Limine-এর config আর header, ফন্ট, Makefile (make, make iso)
+ *                      Limine-এর config আর header, ফন্ট, Makefile (make, make iso, make img — ধাপ ৪২aq: FAT ডিস্ক-ছবি,
+ *                      mtools দিয়ে; তার জন্য mtools.conf)
  *
  *   osdev boot [FILE]  ধাপ ৪২am (root: runas): FILE (ডিফল্ট এই ফোল্ডারের নাম.elf) → /boot/osdev/NAME.elf, নাম
  *                      /boot/osdev/list-এ, তারপর kinstall -m — মেনুর শেষে "My OS: NAME (osdev)", কখনো ডিফল্ট নয়
@@ -191,10 +192,18 @@ static const char T_LIMINE_CONF[] =
     "    protocol: limine\n"
     "    path: boot():/boot/kernel.elf\n";
 
+/* ধাপ ৪২aq: mtools-এর "drive p:" = @NAME@.img-এর প্রথম partition (Makefile-এর make img এটা দিয়ে লেখে) */
+static const char T_MTOOLS_CONF[] =
+    "# mtools: drive p: = @NAME@.img-এর প্রথম partition (make img; help fat-tools)\n"
+    "# ব্যবহার: MTOOLSRC=mtools.conf mdir p:\n"
+    "drive p: file=\"@NAME@.img\" partition=1\n"
+    "mtools_skip_check=1\n";
+
 static const char T_MAKEFILE[] =
     "# @NAME@ — rozOS `osdev new`-এর বানানো kernel (help osdev)\n"
     "#   make        @NAME@.elf (kernel)\n"
     "#   make iso    @NAME@.iso (BIOS + UEFI, Limine) — পেন ড্রাইভ বা QEMU-তে বুট\n"
+    "#   make img    @NAME@.img (ডিস্ক-ছবি: MBR + FAT32, BIOS + UEFI) — mtools দিয়ে, mount ছাড়াই\n"
     "#   make clean\n"
     "# Linux-এ: make CC=x86_64-elf-gcc LD=x86_64-elf-ld LIMINE=/path/to/limine\n"
     "# (নিয়মের কমান্ড এক লাইনে: rozOS-এর make লাইনের শেষের \\ শেলকে যেমন আছে তেমন দেয়)\n"
@@ -211,8 +220,12 @@ static const char T_MAKEFILE[] =
     "# BIOS (limine-bios-cd.bin) আর UEFI (limine-uefi-cd.bin) — একই ISO দুটোতেই বুট করে\n"
     "ISOFLAGS = -R -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \\\n"
     "\t--efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image --protective-msdos-label\n"
+    "# make img: ছবির মাপ = IMG_BLOCKS × 64 KiB (1024 = 64 MiB; rozOS-এ এক read সর্বোচ্চ 64 KiB, তাই dd-র bs এটাই)\n"
+    "# আর mtools-এর drive p: (mtools.conf — ছবির প্রথম partition)\n"
+    "IMG_BLOCKS = 1024\n"
+    "MT = MTOOLSRC=mtools.conf\n"
     "\n"
-    ".PHONY: all iso clean\n"
+    ".PHONY: all iso img clean\n"
     "\n"
     "all: $(NAME).elf\n"
     "\n"
@@ -237,8 +250,23 @@ static const char T_MAKEFILE[] =
     "\txorriso -as mkisofs $(ISOFLAGS) iso_root -o $(NAME).iso\n"
     "\t$(LIMINE_TOOL) bios-install $(NAME).iso\n"
     "\n"
+    "# ডিস্ক-ছবি: MBR, 1 MiB থেকে একটা FAT32 partition (mpartition, mformat), ফাইল mcopy দিয়ে, তারপর Limine-এর BIOS বুট কোড\n"
+    "img: $(NAME).img\n"
+    "\n"
+    "$(NAME).img: $(NAME).elf limine.conf mtools.conf\n"
+    "\trm -f $(NAME).img\n"
+    "\tdd if=/dev/zero of=$(NAME).img bs=65536 count=$(IMG_BLOCKS)\n"
+    "\t$(MT) mpartition -I p:\n"
+    "\t$(MT) mpartition -c -b 2048 -a -T 0x0c p:\n"
+    "\t$(MT) mformat -F -H 2048 -v $(NAME) p:\n"
+    "\t$(MT) mmd p:/boot p:/boot/limine p:/EFI p:/EFI/BOOT\n"
+    "\t$(MT) mcopy $(NAME).elf p:/boot/kernel.elf\n"
+    "\t$(MT) mcopy limine.conf $(LIMINE)/limine-bios.sys p:/boot/limine/\n"
+    "\t$(MT) mcopy $(LIMINE)/BOOTX64.EFI $(LIMINE)/BOOTIA32.EFI p:/EFI/BOOT/\n"
+    "\t$(LIMINE_TOOL) bios-install $(NAME).img\n"
+    "\n"
     "clean:\n"
-    "\trm -rf kernel.o font.o $(NAME).elf $(NAME).iso iso_root\n";
+    "\trm -rf kernel.o font.o $(NAME).elf $(NAME).iso $(NAME).img iso_root\n";
 
 static const char T_README[] =
     "# @NAME@\n"
@@ -249,11 +277,17 @@ static const char T_README[] =
     "## বানানো আর চালানো / Build and run\n"
     "    make          # @NAME@.elf\n"
     "    make iso      # @NAME@.iso — BIOS আর UEFI দুটোতেই বুট হয়\n"
+    "    make img      # @NAME@.img — ডিস্ক-ছবি (MBR + FAT32), BIOS আর UEFI\n"
     "    make clean\n"
     "\n"
     "`@NAME@.iso` পেন ড্রাইভে লিখে বা QEMU-তে চালান:\n"
     "\n"
     "    qemu-system-x86_64 -cdrom @NAME@.iso -serial stdio\n"
+    "    qemu-system-x86_64 -drive file=@NAME@.img,format=raw -serial stdio\n"
+    "\n"
+    "ছবির ভেতরে দেখা বা ফাইল রাখা, mount ছাড়াই (help fat-tools) / Look inside the image:\n"
+    "\n"
+    "    MTOOLSRC=mtools.conf mdir p:/boot\n"
     "\n"
     "পর্দায় \"Hello from @NAME@!\" আসে, serial-এ (COM1) লগ। / The screen says\n"
     "\"Hello from @NAME@!\" and the serial port (COM1) gets a log.\n"
@@ -263,7 +297,8 @@ static const char T_README[] =
     "- `linker.ld` — kernel 0xffffffff80000000-এ (higher half)।\n"
     "- `limine.conf` — বুট মেনু। `limine.h` — Limine protocol-এর header।\n"
     "- `font.psf` — rozOS-এর ৮×১৬ কনসোল ফন্ট (DejaVu থেকে; `LICENSE-fonts.txt`)।\n"
-    "- `Makefile` — gcc, ld, xorriso, limine।\n"
+    "- `Makefile` — gcc, ld, xorriso, limine; `make img`-এ mtools (mpartition, mformat, mmd, mcopy)।\n"
+    "- `mtools.conf` — mtools-এর `p:` = @NAME@.img-এর প্রথম partition।\n"
     "\n"
     "## পরের ধাপ / Next steps\n"
     "GDT আর IDT (exception দেখা), physical memory map (Limine-এর memmap request),\n"
@@ -277,7 +312,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: osdev new NAME     start your own OS: a small kernel in ./NAME\n"
-            "                          (screen text + serial log, Limine, make, make iso)\n"
+            "                          (screen text + serial log, Limine, make, make iso, make img)\n"
             "       osdev boot [FILE]  put your kernel (default ./FOLDER.elf) in rozOS's boot menu\n"
             "                          (as administrator: runas osdev boot)\n"
             "       osdev boot -l      list;   osdev boot -r NAME   take it out again\n"
@@ -352,11 +387,13 @@ static int cmd_new(const char *name)
     }
     if (write_tpl(name, "kernel.c", T_KERNEL, name, 0644) || write_tpl(name, "linker.ld", T_LINKER, name, 0644) ||
         write_tpl(name, "limine.conf", T_LIMINE_CONF, name, 0644) || write_tpl(name, "Makefile", T_MAKEFILE, name, 0644) ||
-        write_tpl(name, "README.md", T_README, name, 0644) || copy_file(LIMINE_H, name, "limine.h") ||
+        write_tpl(name, "README.md", T_README, name, 0644) || write_tpl(name, "mtools.conf", T_MTOOLS_CONF, name, 0644) ||
+        copy_file(LIMINE_H, name, "limine.h") ||
         copy_file(FONT_PSF, name, "font.psf") || copy_file(FONT_LIC, name, "LICENSE-fonts.txt"))
         return 1;
-    printf("osdev: made %s/ - kernel.c linker.ld limine.conf limine.h font.psf Makefile README.md\n", name);
+    printf("osdev: made %s/ - kernel.c linker.ld limine.conf limine.h font.psf Makefile README.md mtools.conf\n", name);
     printf("next:\n  cd %s\n  make iso        (%s.iso boots with BIOS and UEFI: pen drive or QEMU)\n", name, name);
+    printf("  make img        (%s.img - a disk image, FAT32: BIOS and UEFI)\n", name);   /* ধাপ ৪২aq */
     printf("  runas osdev boot   (or put it in rozOS's own boot menu - no pen drive needed)\n");   /* ধাপ ৪২am */
     if (stat(GCC_BIN, &st) < 0)
         printf("note: gcc is not here (live ISO?). An installed rozOS has gcc and binutils - help gcc\n");

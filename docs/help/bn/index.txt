@@ -54,6 +54,7 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[nasm]]            NASM assembler: boot sector, kernel (42w)
   [[xorriso]]         ISO ছবি বানানো আর পড়া, বুটযোগ্য CD (42y)
   [[osdev]]           নিজের OS শুরু: osdev new NAME, make iso (42aj)
+  [[fat-tools]]       FAT ডিস্ক আর ছবি: mkfs.fat, fsck.fat, mtools (42aq)
   [[lua]]             Lua 5.4 script; [[zlib]]: gzip, gunzip, libz
   [[make]]            Makefile থেকে বানানো (pdpmake)
   [[kmon]]            কার্নেল মনিটর (debugging)
@@ -137,4 +138,4 @@ Tab চাপলে পরের লিংকে যায়, Enter খোল�
   [[sound]]           শব্দ: HD Audio driver, play, volume, /dev/dsp (ধাপ 33b)
   [[smp]]             সব CPU কোর: smptest, kmon cpus, SMP=4, smpidle/nosmp (ধাপ 20)
   [[boot]]            চালু হওয়া থেকে শেলের prompt পর্যন্ত কী ঘটে
-#en-sha d5b969377ce77dddbf13c701e8c919e9d38beea8b36ff8e83c38b59b51753af5
+#en-sha 9d67d51781d6f31fb7e5bd2305cc9ca2fbebbfab94e4f6287f58a05fceef22e7

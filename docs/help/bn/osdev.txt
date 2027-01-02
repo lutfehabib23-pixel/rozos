@@ -9,8 +9,9 @@ myos ফোল্ডার বানায়, ভেতরে চলার ম�
   linker.ld     kernel 0xffffffff80000000-এ (higher half)
   limine.conf   বুট মেনু; limine.h: Limine protocol
   font.psf      rozOS-এর ৮x১৬ কনসোল ফন্ট (LICENSE-fonts.txt)
-  Makefile      make, make iso, make clean
+  Makefile      make, make iso, make img, make clean
   README.md     সংক্ষেপে একই কথা, আর এরপর কী করবেন
+  mtools.conf   make img-এর drive p: (ধাপ 42aq)
 ফোল্ডারটা আগে থেকে থাকলে চলবে না; osdev কখনো কিছু ওভাররাইট করে না।
 
 == বানানো আর বুট (Build and boot) ==
@@ -20,6 +21,17 @@ myos.elf আর myos.iso বানায়। ISO BIOS আর UEFI দুটো
 বা PC-র QEMU-তে চালান:
   `qemu-system-x86_64 -cdrom myos.iso -serial stdio`
 পর্দায় লেখা আসে, serial-এ লগ। kernel.c বদলে আবার `make iso` দিন।
+
+== ডিস্ক-ছবি (A disk image, ধাপ 42aq) ==
+  `make img`
+myos.img বানায়: 64 MiB, MBR আর 1 MiB থেকে একটা FAT32 partition, BIOS আর UEFI-র জন্য
+Limine - আসল ডিস্কের মতো, ISO নয়। dd, mpartition, mformat, mmd আর mcopy দিয়ে বানানো,
+শেষে `limine bios-install`। পেন ড্রাইভে লিখুন বা QEMU-তে চালান:
+  `qemu-system-x86_64 -drive file=myos.img,format=raw -serial stdio`
+mount ছাড়াই ভেতরে দেখা ([[fat-tools]]):
+  `MTOOLSRC=mtools.conf mdir p:/boot`
+মাপ Makefile-এর IMG_BLOCKS (x 64 KiB)। ধাপ 42aq-এর আগে বানানো ফোল্ডারে make img নেই:
+নতুন একটা বানিয়ে kernel.c কপি করুন।
 
 == rozOS-এর নিজের বুট মেনুতে (In rozOS's own boot menu, ধাপ 42am) ==
 পেন ড্রাইভ লাগে না: প্রজেক্টের ফোল্ডারে, `make`-এর পরে
@@ -45,5 +57,5 @@ myos.elf-কে /boot/osdev/myos.elf-এ কপি করে আর বুট �
 - আপনার kernel-এর পরের ধাপ: GDT আর IDT, মেমোরির ম্যাপ (Limine-এর memmap request),
   paging, timer, কিবোর্ড। শেখার জন্য rozOS-এর নিজের kernel /usr/src/rozos-এ
   ([[kernel]], [[kernel-build]])।
-[[make]], [[boot-menu]] দেখুন।
-#en-sha 40290d351b50c55786a1a63ee2b505e6aa032868b0905c27dd78deab6757d7a7
+[[make]], [[boot-menu]], [[fat-tools]] দেখুন।
+#en-sha fe302985cee91fbd900b1c40f88005789a3823197e27b8098e38b5a60b137946
