@@ -5,8 +5,8 @@ hash table, string, regular expression, thread, main loop আর timer (GLib), o
 signal (GObject), ফাইল, socket আর D-Bus (GIO), pixel মেলানো (pixman)। দুটো [[rozpkg]]
 প্যাকেজ:
   `rozpkg install glib pixman`
-ইন্সটল করা rozOS এগুলো GCC-র মতো প্রথম চালুতে ডিস্ক থেকে পায়, যখন এরা bundled
-তালিকায় থাকে ([[rozpkg]])।
+ধাপ 42au: ইন্সটল করা rozOS-এ এগুলো আগে থেকেই থাকে, GCC-র মতো - ISO এদের সাথে
+নেয় আর প্রথম চালুতে ডিস্ক থেকে বসায় ([[rozpkg]])।
 
 == প্রোগ্রাম বানানো (Build a program) ==
 rozOS-এ এখনো pkg-config নেই, তাই flag নিজে লিখুন:
@@ -48,4 +48,4 @@ GLib LGPL-2.1-or-later, PCRE2 BSD-3-Clause, libffi MIT, pixman MIT (/usr/share/d
 আর /usr/share/doc/pixman-এ)। সোর্স: download.gnome.org/sources/glib/2.90,
 github.com/PCRE2Project/pcre2, github.com/libffi/libffi, cairographics.org/releases।
 [[gcc]], [[rozlibc]] দেখুন।
-#en-sha f0058879c8862a9a3e8f07687330d25eebe8664d0cc5b14b91404bb645ff20f5
+#en-sha f4cddbf134d44a9a76a424a736b6fbbff75e48ca18617848bd10bed5791b7d12

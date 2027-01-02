@@ -122,7 +122,7 @@ then make the spare the main key: `sh tools/rozos-keygen.sh promote`,
 A cached .tar with the right sha256 is reused (no download).
 
 == Packages that come with rozOS (phase 42ac) ==
-/usr/share/rozos/bundled.txt lists them (now binutils and gcc), in the
+/usr/share/rozos/bundled.txt lists them (binutils, gcc; since 42au glib, pixman), in the
 form of index.txt. The ISO carries the files in boot/bundle; rozinstall,
 a fresh install or an update from an ISO (OTA too), puts them into
 /var/cache/rozpkg, and at the start init runs `rozpkg bundled --offline`:

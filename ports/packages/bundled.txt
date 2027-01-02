@@ -3,3 +3,5 @@
 # প্রথম চালুতে init `rozpkg bundled --offline` দিয়ে বসায়। লাইনগুলো rozos-packages-এর index.txt থেকে হুবহু।
 binutils 2.46-r1 eafaaf7a63cb45d15dced45ba8b5e02a6c1d614d3562bf68b0c52c55b7591452 18503680 binutils-2.46-r1.tar GNU binutils (as, ld, ar, objdump ...) for rozOS
 gcc 15.3.0-r1 b7570f537b58e9a099aa71637a854fb4a8fc5eefac162f27cdb5ba469e6309d3 40423392 gcc-15.3.0-r1.tar.gz GCC 15.3.0 - C and C++ compiler (gcc, g++; needs binutils)
+glib 2.90.3 53189525ab91630898a1e3bbedc5439a2b832d7389eb419a3cfa5e27ec0990e3 15294185 glib-2.90.3.tar.gz GLib 2.90.3 - C utility, object and I/O libraries (with pcre2, libffi; help glib)
+pixman 0.46.4 b905d31323616457dab0eb257723f8114f53e5e2d4b5d85bb63fc6ccfe0fc849 524946 pixman-0.46.4.tar.gz pixman 0.46.4 - pixel compositing library (help glib)

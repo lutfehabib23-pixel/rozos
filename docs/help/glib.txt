@@ -6,8 +6,8 @@ expressions, threads, the main loop and timers (GLib), objects and
 signals (GObject), files, sockets and D-Bus (GIO), pixel compositing
 (pixman). Two [[rozpkg]] packages:
   `rozpkg install glib pixman`
-An installed rozOS gets them like GCC, from the disk at the first start
-once they are in the bundled list ([[rozpkg]]).
+Phase 42au: an installed rozOS has them already, like GCC - the ISO
+carries them and the first start installs them from the disk ([[rozpkg]]).
 
 == Build a program ==
 rozOS has no pkg-config yet, so write the flags:
