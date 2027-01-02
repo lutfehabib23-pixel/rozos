@@ -28,6 +28,25 @@ struct sockaddr_in {
 #define IPPROTO_UDP  17
 
 #define IP_TOS       1   /* ধাপ ৩২ক: মান Linux-এর (কার্নেল উপেক্ষা করতে পারে) */
+/* ধাপ ৪২as: TTL আর multicast (Linux-এর মান; glib-এর GSocket)। rozOS-এর কার্নেল এগুলো না চিনলে setsockopt ভুল ফেরায় */
+#define IP_TTL             2
+#define IP_MULTICAST_IF    32
+#define IP_MULTICAST_TTL   33
+#define IP_MULTICAST_LOOP  34
+#define IP_ADD_MEMBERSHIP  35
+#define IP_DROP_MEMBERSHIP 36
+#define IP_ADD_SOURCE_MEMBERSHIP  39
+#define IP_DROP_SOURCE_MEMBERSHIP 40
+struct ip_mreq {
+    struct in_addr imr_multiaddr;    /* গ্রুপ */
+    struct in_addr imr_interface;    /* কোন interface (INADDR_ANY = যেকোনো) */
+};
+struct ip_mreq_source {
+    struct in_addr imr_multiaddr;
+    struct in_addr imr_interface;
+    struct in_addr imr_sourceaddr;
+};
+#define IN_MULTICAST(a) ((((in_addr_t)(a)) & 0xf0000000) == 0xe0000000)   /* a host order-এ */
 
 #define INADDR_ANY       ((in_addr_t)0x00000000)
 #define INADDR_BROADCAST ((in_addr_t)0xffffffff)
@@ -65,6 +84,17 @@ extern const struct in6_addr in6addr_loopback;
 #define IPV6_UNICAST_HOPS   16
 #define IPV6_MULTICAST_HOPS 18
 #define IPV6_V6ONLY         26
+#define IPV6_MULTICAST_IF   17   /* ধাপ ৪২as: multicast আর traffic class (Linux-এর মান; glib-এর GSocket) */
+#define IPV6_MULTICAST_LOOP 19
+#define IPV6_JOIN_GROUP     20
+#define IPV6_LEAVE_GROUP    21
+#define IPV6_ADD_MEMBERSHIP  IPV6_JOIN_GROUP
+#define IPV6_DROP_MEMBERSHIP IPV6_LEAVE_GROUP
+#define IPV6_TCLASS         67
+struct ipv6_mreq {
+    struct in6_addr ipv6mr_multiaddr;
+    unsigned int    ipv6mr_interface;
+};
 #define IN6_IS_ADDR_UNSPECIFIED(a) (((const uint32_t *)(const void *)(a))[0] == 0 && \
     ((const uint32_t *)(const void *)(a))[1] == 0 && ((const uint32_t *)(const void *)(a))[2] == 0 && \
     ((const uint32_t *)(const void *)(a))[3] == 0)
@@ -82,6 +112,13 @@ extern const struct in6_addr in6addr_loopback;
     ((const uint8_t *)(const void *)(a))[8] == 0 && ((const uint8_t *)(const void *)(a))[9] == 0 && \
     ((const uint8_t *)(const void *)(a))[10] == 0xff && ((const uint8_t *)(const void *)(a))[11] == 0xff)
 #define IN6_ARE_ADDR_EQUAL(a, b) (__builtin_memcmp((a), (b), 16) == 0)
+/* ধাপ ৪২as: multicast ঠিকানার পরিসর (ff0X:: — X = 1 node, 2 link, 5 site, 8 org, e global) */
+#define IN6_IS_ADDR_MC_SCOPE_(a, s) (IN6_IS_ADDR_MULTICAST(a) && (((const uint8_t *)(const void *)(a))[1] & 0xf) == (s))
+#define IN6_IS_ADDR_MC_NODELOCAL(a) IN6_IS_ADDR_MC_SCOPE_(a, 0x1)
+#define IN6_IS_ADDR_MC_LINKLOCAL(a) IN6_IS_ADDR_MC_SCOPE_(a, 0x2)
+#define IN6_IS_ADDR_MC_SITELOCAL(a) IN6_IS_ADDR_MC_SCOPE_(a, 0x5)
+#define IN6_IS_ADDR_MC_ORGLOCAL(a)  IN6_IS_ADDR_MC_SCOPE_(a, 0x8)
+#define IN6_IS_ADDR_MC_GLOBAL(a)    IN6_IS_ADDR_MC_SCOPE_(a, 0xe)
 
 #define INET_ADDRSTRLEN 16
 

@@ -677,3 +677,44 @@ int main(void)
     return 0;
 }
 @end
+
+@entry res_query
+@also res_search res_init res_ninit res_nquery res_nsearch res_nclose dn_expand dn_skipname dn_comp HEADER GETSHORT GETLONG C_IN T_MX T_SRV T_TXT NO_DATA NO_RECOVERY
+@header resolv.h arpa/nameser.h
+@syntax int res_query(const char *name, int klass, int type, unsigned char *answer, int anslen);
+@syntax int dn_expand(const unsigned char *msg, const unsigned char *eom, const unsigned char *src, char *dst, int dstsiz);
+@syntax int dn_skipname(const unsigned char *src, const unsigned char *eom);
+@syntax int dn_comp(const char *src, unsigned char *dst, int dstsiz, unsigned char **dnptrs, unsigned char **lastdnptr);
+@summary Ask DNS directly for any kind of record (MX, SRV, TXT ...) and read names in the answer (phase 42as).
+@desc
+res_query sends one question (klass C_IN, type T_MX, T_SRV, T_TXT ...) to
+the servers in /etc/resolv.conf, like getaddrinfo, and copies the raw
+answer (up to 512 bytes, UDP) into answer. Read it with arpa/nameser.h:
+HEADER (the counts are in network order: ntohs), GETSHORT/GETLONG move a
+pointer over big-endian numbers, dn_skipname steps over a name and
+dn_expand writes a name as text ("mail.example.com"). dn_comp writes a
+name in DNS form, without compression. res_search is the same as
+res_query (no search domains); res_init does nothing; the res_n* forms
+take a struct __res_state. glib's GResolver uses these for SRV and MX.
+@returns
+res_query: the answer length (it may be more than anslen: call again with
+a bigger buffer), or -1 with h_errno HOST_NOT_FOUND, NO_DATA, TRY_AGAIN or
+NO_RECOVERY. dn_expand, dn_skipname: bytes of the name in the message, or
+-1. dn_comp: bytes written, or -1.
+@see getaddrinfo gethostbyname
+@example
+#include <stdio.h>
+#include <resolv.h>
+
+int main(void)
+{
+    unsigned char msg[64];
+    char name[NS_MAXDNAME];
+    int n = dn_comp("mail.example.com", msg, sizeof msg, NULL, NULL);
+    printf("DNS form: %d bytes, first label %d letters\n", n, msg[0]);
+    printf("skip %d bytes\n", dn_skipname(msg, msg + n));
+    if (dn_expand(msg, msg + n, msg, name, sizeof name) > 0)
+        printf("back: %s\n", name);
+    return 0;
+}
+@end

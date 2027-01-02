@@ -41,6 +41,9 @@ struct addrinfo {
 
 #define HOST_NOT_FOUND 1
 #define TRY_AGAIN      2
+#define NO_RECOVERY    3               /* ধাপ ৪২as: res_query (resolv.h) */
+#define NO_DATA        4               /* নাম আছে, চাওয়া ধরনের রেকর্ড নেই */
+#define NO_ADDRESS     NO_DATA
 extern int h_errno;
 
 struct hostent *gethostbyname(const char *name);

@@ -1770,7 +1770,7 @@ CREF_COVER ?= stdio.h stdlib.h string.h strings.h ctype.h math.h time.h \
   termios.h pty.h regex.h wchar.h wctype.h locale.h langinfo.h iconv.h getopt.h fnmatch.h glob.h libgen.h \
   pwd.h grp.h syslog.h search.h utime.h dlfcn.h err.h fenv.h inttypes.h \
   rozgfx.h rozui.h rozbn.h rozgame.h rozhttp.h rozos.h rozcref.h sys/statvfs.h sys/statfs.h sys/sysinfo.h \
-  rozlock.h sys/sysmacros.h memory.h rozglyph.h rozthumb.h
+  rozlock.h sys/sysmacros.h memory.h rozglyph.h rozthumb.h mntent.h resolv.h libintl.h
 # ধাপ ১৯গ: rozOS-এর লাইব্রেরি (rozgfx, rozui, rozgame, rozhttp, rozcref) আর Lua/zlib-এর পাতাও;
 # উদাহরণে যে হেডার আছে সেই অনুযায়ী লাইব্রেরি যোগ হয় (--autolib)
 # ধাপ ১৯ছ: SQLite প্যাকেজ (./ports/packages/build-sqlite.sh) বানানো থাকলে তার পাতার উদাহরণও চলে

@@ -392,15 +392,16 @@ static int skip_name(const unsigned char *m, int len, int pos)
     return -1;
 }
 
-/* ধাপ ৩৭থ: qtype 1 (A, ৪ বাইট) বা 28 (AAAA, ১৬ বাইট); resolv.conf-এর প্রতিটা সার্ভার পালা করে
- * (মোট চেষ্টা = max(৩, সার্ভারের সংখ্যা); একটা সার্ভার হলে আগের মতোই ৩ বার)।
- * আগে: dns_query(name, uint32_t *ip) — শুধু A, শুধু nameserver()-এর IPv4 সার্ভার */
-static int dns_query_t(const char *name, int qtype, unsigned char *out)
+/* ধাপ ৩৭থ: resolv.conf-এর প্রতিটা সার্ভার পালা করে (মোট চেষ্টা = max(৩, সার্ভারের সংখ্যা); একটা সার্ভার হলে আগের মতোই
+ * ৩ বার)। ধাপ ৪২as: প্রশ্ন পাঠানো আর উত্তর যাচাই এখানে আলাদা — dns_query_t (A/AAAA) আর res_query (resolv.c, যেকোনো
+ * ধরন) দুজনেই ডাকে। qclass 1 = IN। ফেরত 0 = r-এ উত্তর (*rlen বাইট; rcode 0 বা 3 = NXDOMAIN — ডাকা জন দেখে),
+ * নইলে EAI_NONAME (নাম লেখা যায় না), EAI_FAIL (সার্ভার ভুল বলল) বা EAI_AGAIN (উত্তর নেই) */
+int __roz_dns_exchange(const char *name, int qclass, int qtype, unsigned char *r, int rcap, int *rlen)
 {
-    unsigned char q[512], r[512];
+    unsigned char q[512];
     struct ns_addr nsl[3];
     struct timeval tv;
-    int fd = -1, qlen, n, tries, nns, ntries, alen = qtype == 28 ? 16 : 4, fail = EAI_AGAIN;
+    int fd = -1, qlen, n, tries, nns, ntries, fail = EAI_AGAIN;
     uint16_t id;
 
     /* ধাপ ৪১জ: ID আন্দাজ করা না যায় — getrandom (আগে সময় ^ pid; বাইরের কেউ ভুল উত্তর ঢোকাতে পারত) */
@@ -414,8 +415,8 @@ static int dns_query_t(const char *name, int qtype, unsigned char *out)
     n = encode_name(name, q + 12, (int)sizeof(q) - 16);
     if (n < 0) return EAI_NONAME;
     qlen = 12 + n;
-    q[qlen++] = 0; q[qlen++] = (unsigned char)qtype;   /* type A (1) বা AAAA (28) */
-    q[qlen++] = 0; q[qlen++] = 1;                 /* class IN */
+    q[qlen++] = (unsigned char)(qtype >> 8); q[qlen++] = (unsigned char)qtype;    /* type: A (1), AAAA (28) ... */
+    q[qlen++] = (unsigned char)(qclass >> 8); q[qlen++] = (unsigned char)qclass;  /* class IN (1) */
 
     nns = nameservers(nsl, 3);
     ntries = nns > 3 ? nns : 3;
@@ -423,7 +424,6 @@ static int dns_query_t(const char *name, int qtype, unsigned char *out)
     tv.tv_usec = 0;
 
     for (tries = 0; tries < ntries; tries++) {
-        int pos, an, i;
         const struct ns_addr *srv = &nsl[tries % nns];
         struct sockaddr_in ns4;
         struct sockaddr_in6 ns6;
@@ -451,7 +451,7 @@ static int dns_query_t(const char *name, int qtype, unsigned char *out)
             for (k = 0; k < 8 && !got; k++) {
                 struct sockaddr_storage from;
                 socklen_t fl = sizeof(from);
-                n = (int)recvfrom(fd, r, sizeof(r), 0, (struct sockaddr *)&from, &fl);
+                n = (int)recvfrom(fd, r, (size_t)rcap, 0, (struct sockaddr *)&from, &fl);
                 if (n < 0) break;                 /* সময় শেষ */
                 if (n < qlen || r[0] != q[0] || r[1] != q[1] || !(r[2] & 0x80)) continue;
                 if (r[4] != 0 || r[5] != 1 || strncasecmp((const char *)r + 12, (const char *)q + 12, (size_t)(qlen - 12)))
@@ -469,31 +469,42 @@ static int dns_query_t(const char *name, int qtype, unsigned char *out)
             }
             if (!got) continue;                   /* সময় শেষ বা শুধু ভুল উত্তর — আবার / পরের সার্ভার */
         }
-        if ((r[3] & 0x0F) == 3) { close(fd); return EAI_NONAME; }   /* NXDOMAIN */
-        if ((r[3] & 0x0F) != 0) { fail = EAI_FAIL; continue; }      /* ধাপ ৪১জ: SERVFAIL ইত্যাদি — পরের সার্ভার */
-        an = (r[6] << 8) | r[7];
-        pos = skip_name(r, n, 12);
-        if (pos < 0) break;
-        pos += 4;
-        for (i = 0; i < an && pos > 0 && pos + 10 <= n; i++) {
-            int type, rdlen;
-            pos = skip_name(r, n, pos);
-            if (pos < 0 || pos + 10 > n) break;
-            type = (r[pos] << 8) | r[pos + 1];
-            rdlen = (r[pos + 8] << 8) | r[pos + 9];
-            pos += 10;
-            if (type == qtype && rdlen == alen && pos + alen <= n) {   /* A/AAAA রেকর্ড (CNAME পার হয়ে) */
-                memcpy(out, r + pos, (size_t)alen);
-                close(fd);
-                return 0;
-            }
-            pos += rdlen;
-        }
+        if ((r[3] & 0x0F) != 0 && (r[3] & 0x0F) != 3) { fail = EAI_FAIL; continue; }   /* ধাপ ৪১জ: SERVFAIL ইত্যাদি — পরের সার্ভার */
         close(fd);
-        return EAI_NONAME;
+        *rlen = n;
+        return 0;
     }
     if (fd >= 0) close(fd);
     return fail;
+}
+
+/* ধাপ ৩৭থ: qtype 1 (A, ৪ বাইট) বা 28 (AAAA, ১৬ বাইট)।
+ * আগে: dns_query(name, uint32_t *ip) — শুধু A, শুধু nameserver()-এর IPv4 সার্ভার */
+static int dns_query_t(const char *name, int qtype, unsigned char *out)
+{
+    unsigned char r[512];
+    int n, pos, an, i, alen = qtype == 28 ? 16 : 4;
+    int e = __roz_dns_exchange(name, 1, qtype, r, (int)sizeof(r), &n);
+    if (e) return e;
+    if ((r[3] & 0x0F) == 3) return EAI_NONAME;   /* NXDOMAIN */
+    an = (r[6] << 8) | r[7];
+    pos = skip_name(r, n, 12);
+    if (pos < 0) return EAI_AGAIN;               /* আগের মতো: ভাঙা উত্তর = আর চেষ্টা নয় */
+    pos += 4;
+    for (i = 0; i < an && pos > 0 && pos + 10 <= n; i++) {
+        int type, rdlen;
+        pos = skip_name(r, n, pos);
+        if (pos < 0 || pos + 10 > n) break;
+        type = (r[pos] << 8) | r[pos + 1];
+        rdlen = (r[pos + 8] << 8) | r[pos + 9];
+        pos += 10;
+        if (type == qtype && rdlen == alen && pos + alen <= n) {   /* A/AAAA রেকর্ড (CNAME পার হয়ে) */
+            memcpy(out, r + pos, (size_t)alen);
+            return 0;
+        }
+        pos += rdlen;
+    }
+    return EAI_NONAME;
 }
 
 static int dns_query(const char *name, uint32_t *ip)

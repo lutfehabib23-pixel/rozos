@@ -157,3 +157,28 @@ basename("/usr/src/main.c") হলো "main.c", তার dirname হলো "/us
 আবার ডাকার আগে ফল কপি করে নিন।
 @returns
 অংশটার পয়েন্টার (path-এর ভেতরে বা একটা স্থির বাফারে)।
+
+@entry gettext
+@summary বার্তার অনুবাদ (GNU gettext): rozOS-এ লেখাটাই ফেরত আসে।
+@desc
+rozOS-এ অনুবাদের ক্যাটালগ (.mo ফাইল) নেই, তাই gettext msgid-ই ফেরত দেয়, আর ngettext
+n 1 হলে msgid, নইলে plural। gettext ব্যবহার করা প্রোগ্রাম (সাধারণ _("...") macro) ঠিকই
+চলে, ইংরেজিতে। নামগুলো macro যা সরাসরি এটাই করে, আর ধাপ ৪২as থেকে আসল ফাংশনও, তাই
+configure আর meson ngettext খুঁজে পায় আর প্রোগ্রাম এদের ঠিকানা নিতে পারে।
+textdomain(NULL) এখনকার domain দেয়।
+@returns
+দেখানোর লেখা (msgid NULL না হলে কখনো NULL নয়)।
+@example
+#include <stdio.h>
+#include <libintl.h>
+
+int main(void)
+{
+    int n;
+    textdomain("hello");
+    for (n = 1; n <= 2; n++)
+        printf(ngettext("%d file\n", "%d files\n", n), n);
+    printf("%s, domain %s\n", gettext("Hello"), textdomain(NULL));
+    return 0;
+}
+@end

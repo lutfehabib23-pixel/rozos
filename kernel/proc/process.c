@@ -43,6 +43,11 @@
 #define AT_BASE   7                 /* ধাপ ৩৮ধ: interpreter-এর লোড-ঠিকানা */
 #define AT_FLAGS  8
 #define AT_ENTRY  9
+#define AT_UID    11                /* ধাপ ৪২as: আসল আর কার্যকর পরিচয় */
+#define AT_EUID   12
+#define AT_GID    13
+#define AT_EGID   14
+#define AT_SECURE 23                /* ধাপ ৪২as: 1 = "বিশেষ অধিকারে চলা" (glib, ld.so: বিপজ্জনক env উপেক্ষা) */
 #define AT_RANDOM 25                /* ধাপ ৩৮ধ: ১৬টা এলোমেলো বাইটের ঠিকানা */
 #define AT_EXECFN 31                /* ধাপ ৩৮ধ: execve-তে দেওয়া পথ ($ORIGIN-এর জন্য) */
 
@@ -527,7 +532,7 @@ static int pack_from_user(struct arg_pack *ap, char *const *uv, int env)
  *   [উঁচু] স্ট্রিংগুলো … auxv, NULL, envp…, NULL, argv…, argc ← rsp (16-byte aligned) */
 static int setup_stack_l(struct vmm_space *sp, const struct arg_pack *ap,
                          const struct elf_image *img, const char *path, uint64_t *rsp_out,
-                         uint64_t *argv_va, uint64_t *envp_va)
+                         uint64_t *argv_va, uint64_t *envp_va, const struct cred *cr)
 {
     uint64_t va, str_top = img->stack_top, sp_va, random_va, execfn_va;   /* ধাপ ৩৯ঝ: ASLR-এর মাথা */
     uint8_t rnd[16];
@@ -581,8 +586,8 @@ static int setup_stack_l(struct vmm_space *sp, const struct arg_pack *ap,
         return err;
     }
 
-    /* argc + argv + NULL + envp + NULL + auxv (৬ জোড়া; ধাপ ৩৮ধ: ১০ জোড়া) */
-    nwords = 1 + (size_t)ap->argc + 1 + (size_t)ap->envc + 1 + 20;
+    /* argc + argv + NULL + envp + NULL + auxv (৬ জোড়া; ধাপ ৩৮ধ: ১০ জোড়া; ধাপ ৪২as: ১৫ জোড়া) */
+    nwords = 1 + (size_t)ap->argc + 1 + (size_t)ap->envc + 1 + 30;
     sp_va = ((str_top & ~15ULL) - nwords * 8) & ~15ULL;
     words = (uint64_t *)kmalloc(nwords * 8);
     if (!words) {
@@ -603,6 +608,13 @@ static int setup_stack_l(struct vmm_space *sp, const struct arg_pack *ap,
     words[k++] = AT_FLAGS;  words[k++] = 0;
     words[k++] = AT_RANDOM; words[k++] = random_va;
     words[k++] = AT_EXECFN; words[k++] = execfn_va;
+    /* ধাপ ৪২as: পরিচয় আর AT_SECURE (glib-এর g_check_setuid না পেলে প্রোগ্রাম থামায়)। rozOS-এ setuid বিটের exec নেই,
+     * তাই AT_SECURE = 1 শুধু যদি প্রসেস আগেই আসল আর কার্যকর পরিচয় আলাদা নিয়ে exec করে */
+    words[k++] = AT_UID;    words[k++] = cr ? cr->uid : 0;
+    words[k++] = AT_EUID;   words[k++] = cr ? cr->euid : 0;
+    words[k++] = AT_GID;    words[k++] = cr ? cr->gid : 0;
+    words[k++] = AT_EGID;   words[k++] = cr ? cr->egid : 0;
+    words[k++] = AT_SECURE; words[k++] = cr && (cr->uid != cr->euid || cr->gid != cr->egid);
     words[k++] = AT_NULL;   words[k++] = 0;
     err = space_write(sp, sp_va, words, nwords * 8);
     kfree(words);
@@ -615,12 +627,12 @@ static int setup_stack_l(struct vmm_space *sp, const struct arg_pack *ap,
 
 /* ধাপ ৪১ছ: argv/envp-র ঠিকানার তালিকা kmalloc-এ (আগে স্ট্যাকে [PROC_ARG_MAX]) — যেকোনো ফেরার পথে মুক্ত */
 static int setup_stack(struct vmm_space *sp, const struct arg_pack *ap,
-                       const struct elf_image *img, const char *path, uint64_t *rsp_out)
+                       const struct elf_image *img, const char *path, uint64_t *rsp_out, const struct cred *cr)
 {
     uint64_t *va = (uint64_t *)kmalloc(((size_t)ap->argc + (size_t)ap->envc + 1) * sizeof(uint64_t));
     int r;
     if (!va) return -ENOMEM;
-    r = setup_stack_l(sp, ap, img, path, rsp_out, va, va + ap->argc);
+    r = setup_stack_l(sp, ap, img, path, rsp_out, va, va + ap->argc, cr);
     kfree(va);
     return r;
 }
@@ -638,7 +650,7 @@ static void user_frame(struct interrupt_frame *f, uint64_t rip, uint64_t rsp)
 
 /* নতুন ঠিকানা-স্থানে ELF আর স্ট্যাক — সফল হলে *space_out ও entry/rsp */
 static int build_image(const char *path, const struct arg_pack *ap, struct vmm_space **space_out,
-                       struct elf_image *img, uint64_t *rsp)
+                       struct elf_image *img, uint64_t *rsp, const struct cred *cr)
 {
     struct vmm_space *sp = vmm_create_space();
     int err;
@@ -660,7 +672,7 @@ static int build_image(const char *path, const struct arg_pack *ap, struct vmm_s
         }
     }
     if (err == 0) {
-        err = setup_stack(sp, ap, img, path, rsp);
+        err = setup_stack(sp, ap, img, path, rsp, cr);
     }
     if (err < 0) {
         vmm_destroy_space(sp, 1);
@@ -718,7 +730,7 @@ int proc_spawn(const char *path, const char *const *argv, int autoreap)
         p->autoreap = autoreap;
         strncpy(p->exe, path, PROC_EXE_MAX - 1);   /* ধাপ ৪০প */
         p->fdt = vfs_fdtable_create();
-        err = p->fdt ? build_image(path, &ap, &p->space, &img, &rsp) : -ENOMEM;
+        err = p->fdt ? build_image(path, &ap, &p->space, &img, &rsp, &p->cred) : -ENOMEM;
     }
     if (err == 0) {
         /* stdin/out/err নতুন প্রসেসের নিজের টেবিলে খুলতে হবে: VFS চলমান থ্রেডের
@@ -1010,7 +1022,7 @@ int64_t proc_execve(struct interrupt_frame *frame, const char *path,
     err = pack_from_user(&ap, uargv, 0);
     if (err == 0) err = pack_from_user(&ap, uenvp, 1);
     if (err == 0 && ap.argc == 0) err = pack_add(&ap, path, 0);
-    if (err == 0) err = build_image(path, &ap, &sp, &img, &rsp);
+    if (err == 0) err = build_image(path, &ap, &sp, &img, &rsp, &p->cred);
     kfree(ap.buf);
     if (err < 0) {
         return err;                              /* পুরোনো প্রোগ্রাম অক্ষত থাকে (৪১জ: বাকি থ্রেডও) */

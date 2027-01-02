@@ -294,3 +294,36 @@ int main(void)
     return 0;
 }
 @end
+
+@entry gettext
+@also ngettext dgettext dcgettext dngettext dcngettext textdomain bindtextdomain bind_textdomain_codeset
+@header libintl.h
+@syntax char *gettext(const char *msgid);
+@syntax char *ngettext(const char *msgid, const char *plural, unsigned long n);
+@syntax char *textdomain(const char *domain);
+@syntax char *bindtextdomain(const char *domain, const char *dir);
+@summary Message translation (GNU gettext): on rozOS the text itself comes back.
+@desc
+rozOS has no translation catalogs (.mo files), so gettext returns msgid,
+and ngettext returns msgid when n is 1 and plural otherwise. Programs that
+use gettext (the usual _("...") macro) still work, in English. The names
+are macros that do this directly, and since phase 42as also real
+functions, so configure and meson find ngettext and a program can take
+their address. textdomain(NULL) gives the current domain.
+@returns
+The text to show (never NULL for a non-NULL msgid).
+@see setlocale
+@example
+#include <stdio.h>
+#include <libintl.h>
+
+int main(void)
+{
+    int n;
+    textdomain("hello");
+    for (n = 1; n <= 2; n++)
+        printf(ngettext("%d file\n", "%d files\n", n), n);
+    printf("%s, domain %s\n", gettext("Hello"), textdomain(NULL));
+    return 0;
+}
+@end

@@ -39,6 +39,13 @@ header আছে /usr/include-এ, library /usr/lib/libc.a-তে।
   ধাপ 16a:     POSIX আর C99-এর অনেক বেশি - তালিকা [[posix]]-এ
                (হুবহু printf, wchar/UTF-8, locale, iconv, regex,
                getopt_long, সময়ের অঞ্চল, পুরো libm, select, readv ...)
+  ধাপ 42as:    glib আর অন্য আনা library-র জন্য: `mntent.h` (getmntent:
+               /etc/mtab-এ কার্নেল থেকে mount করা ডিস্ক), `resolv.h`
+               `arpa/nameser.h` (MX, SRV, TXT রেকর্ডের জন্য res_query;
+               dn_expand), gettext/ngettext আসল ফাংশন হিসেবে (অনুবাদ নেই:
+               লেখাটাই), `malloc.h`, `sys/poll.h`, `netinet/in.h`-এ multicast-এর
+               নাম (ip_mreq, IP_ADD_MEMBERSHIP ...), FIONREAD, AT_NO_AUTOMOUNT;
+               কার্নেল getauxval-কে AT_SECURE আর AT_UID ... দেয়
 
 == ভেতরে (Inside) ==
 malloc brk দিয়ে heap বাড়ায় আর >= 256 KiB block-এর জন্য mmap ব্যবহার করে।
@@ -50,4 +57,4 @@ write()-এর মতো একটা ডাক কীভাবে কার্�
 একদিন musl rozlibc-র জায়গা নিতে পারে: rozOS ইচ্ছা করে Linux-এর system call নম্বর
 ব্যবহার করে, তাই musl-এর syscall স্তর প্রায় যেমন আছে তেমনই চলবে।
 ধাপ 16b-1 আসল signal handler যোগ করেছে ([[signals]]), 16b-2 থ্রেড ([[threads]])।
-#en-sha 25e1c48abeca50c58f1d052f22e5c404099092621e01d0e98fdc5534bc4cf136
+#en-sha 4dc4fdbcd9aee5c2a213bc37f6537d6a829541fd6af1cb35e685b2b0d9f82027

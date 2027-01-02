@@ -39,6 +39,14 @@ Headers are in /usr/include, the library in /usr/lib/libc.a.
   phase 16a:   much more of POSIX and C99 - see [[posix]] for the list
                (exact printf, wchar/UTF-8, locale, iconv, regex,
                getopt_long, time zones, full libm, select, readv ...)
+  phase 42as:  for glib and other ported libraries: `mntent.h`
+               (getmntent: the mounted disks from the kernel for
+               /etc/mtab), `resolv.h` `arpa/nameser.h` (res_query for MX,
+               SRV, TXT records; dn_expand), gettext/ngettext as real
+               functions (no translations: the text itself), `malloc.h`,
+               `sys/poll.h`, multicast names in `netinet/in.h` (ip_mreq,
+               IP_ADD_MEMBERSHIP ...), FIONREAD, AT_NO_AUTOMOUNT; the
+               kernel gives AT_SECURE and AT_UID ... to getauxval
 
 == Inside ==
 malloc grows the heap with brk and uses mmap for blocks >= 256 KiB.

@@ -339,3 +339,40 @@ FAT EOPNOTSUPP দেয়। তালা দেওয়া ফোল্ড�
 immutable রাখা হয়। শেল থেকে: chattr +i FILE, chattr -i FILE, lsattr FILE।
 @returns
 0, বা -1 আর errno (ডিভাইসে ENOTTY, FAT-এ EOPNOTSUPP)।
+
+@entry getmntent
+@summary mount-এর তালিকা পড়া: এখন কোন ডিস্ক mount করা, বা fstab-এর মতো একটা ফাইল (ধাপ ৪২as)।
+@desc
+setmntent(MOUNTED, "r") এখনকার mount দেয়: rozOS-এ "/etc/mtab", "/proc/mounts" আর
+"/proc/self/mounts" ফাইল নয়, তাই তালিকা আসে কার্নেল থেকে (mount কমান্ডের মতোই) -
+ডিস্ক /dev/sda2 নামে, বাকিরা (tmpfs, devfs) নিজের নামে, অপশন "rw"। অন্য যেকোনো পথ
+সাধারণ ফাইল হিসেবে খোলে, লাইন "ডিভাইস ফোল্ডার ধরন অপশন freq pass" ('#' লাইন বাদ,
+\040 = ফাঁকা)। getmntent একবারে একটা লাইন দেয় স্থির struct-এ (থ্রেডে getmntent_r);
+hasmntopt "ro"-র মতো অপশন খোঁজে; endmntent বন্ধ করে। addmntent ফাইলে একটা লাইন লেখে।
+@returns
+setmntent: একটা FILE, বা NULL। getmntent: পরের এন্ট্রি, বা শেষে NULL। endmntent:
+সবসময় 1। hasmntopt: অপশনটা কোথায় শুরু, বা NULL।
+@example
+#include <stdio.h>
+#include <mntent.h>
+#include <unistd.h>
+
+int main(void)
+{
+    char path[64];
+    struct mntent *m;
+    FILE *f;
+    snprintf(path, sizeof path, "/tmp/cref-mnt-%d", (int)getpid());
+    f = fopen(path, "w");
+    if (!f) return 1;
+    fputs("# my list\n/dev/sdb1 /mnt/usb fat ro,noexec 0 0\ntmpfs /my\\040tmp tmpfs rw 0 0\n", f);
+    fclose(f);
+    f = setmntent(path, "r");
+    while (f && (m = getmntent(f)))
+        printf("%s on '%s' (%s)%s\n", m->mnt_fsname, m->mnt_dir, m->mnt_type,
+               hasmntopt(m, "ro") ? " read-only" : "");
+    if (f) endmntent(f);
+    unlink(path);
+    return 0;
+}
+@end

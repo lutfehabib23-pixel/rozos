@@ -71,6 +71,11 @@
 #include <sys/stat.h>
 #include <sys/select.h>
 #include <sys/uio.h>
+#include <sys/poll.h>                         /* ধাপ ৪২as: glib-এর জন্য rozlibc-এর ঘাটতি */
+#include <malloc.h>
+#include <mntent.h>
+#include <resolv.h>
+#include <libintl.h>
 #include <wchar.h>
 #include <wctype.h>
 #include <regex.h>
@@ -8133,6 +8138,47 @@ static void test_phase42am(void)
     system("rm -rf /tmp/.st42am");
 }
 
+/* ---------- ধাপ ৪২as: glib-এর জন্য rozlibc আর কার্নেল (mntent, resolv, libintl, auxv, multicast-এর নাম) ---------- */
+static void test_phase42as(void)
+{
+    unsigned char msg[64];
+    char name[NS_MAXDNAME];
+    struct mntent *m;
+    struct ip_mreq mr;
+    struct ipv6_mreq m6;
+    FILE *f;
+    int n, root = 0, ok;
+    void *p;
+
+    errno = 0;
+    ok = getauxval(AT_SECURE) == 0 && errno == 0 && getauxval(AT_UID) == getuid() && getauxval(AT_EUID) == geteuid() &&
+         getauxval(AT_GID) == getgid() && getauxval(AT_EGID) == getegid();
+    check(ok, "auxv: AT_SECURE, AT_UID, AT_EUID, AT_GID, AT_EGID are there (glib stopped without AT_SECURE)");
+    f = setmntent(MOUNTED, "r");
+    while (f && (m = getmntent(f)))
+        if (!strcmp(m->mnt_dir, "/") && m->mnt_type[0] && hasmntopt(m, "rw")) root = 1;
+    if (f) endmntent(f);
+    check(root && setmntent(MOUNTED, "w") == NULL, "mntent: setmntent(MOUNTED) lists / from the kernel (read only)");
+    n = dn_comp("mail.example.com", msg, (int)sizeof(msg), NULL, NULL);
+    ok = n == 18 && dn_skipname(msg, msg + n) == 18 && dn_expand(msg, msg + n, msg, name, (int)sizeof(name)) == 18 &&
+         !strcmp(name, "mail.example.com");
+    msg[n] = 0xc0; msg[n + 1] = (unsigned char)n;                     /* pointer নিজের দিকে: ঘুরপাক */
+    ok = ok && dn_expand(msg, msg + n + 2, msg + n, name, (int)sizeof(name)) < 0;
+    check(ok && res_query("bad..name", C_IN, T_MX, msg, (int)sizeof(msg)) < 0,
+          "resolv: dn_comp, dn_skipname, dn_expand (a loop is refused), res_query of a bad name fails");
+    textdomain("st42as");
+    ok = !strcmp((ngettext)("one", "many", 2), "many") && !strcmp((gettext)("x"), "x") && !strcmp(textdomain(NULL), "st42as");
+    textdomain("messages");
+    p = memalign(64, 100);
+    ok = ok && p && ((uintptr_t)p & 63) == 0;
+    free(p);
+    memset(&mr, 0, sizeof(mr));
+    memset(&m6, 0, sizeof(m6));
+    ok = ok && sizeof(mr) == 8 && sizeof(m6) == 20 && IN_MULTICAST(0xe0000001u) && !IN_MULTICAST(0x7f000001u) &&
+         POLLIN == 1 && AT_NO_AUTOMOUNT == 0x800 && FIONREAD == 0x541B && NO_DATA == 4;
+    check(ok, "libintl functions, malloc.h, sys/poll.h and the multicast names are there");
+}
+
 /* ---------- ধাপ ৪২aq: FAT-এর সরঞ্জাম (dosfstools, mtools) — ছবিতে সব চলে, mount করা ডিস্কে লেখে না ---------- */
 static void test_phase42aq(void)
 {
@@ -8616,6 +8662,7 @@ static void test_phase38s(void)
     test_phase42aj();                            /* ধাপ ৪২aj: osdev new, make iso */
     test_phase42am();                            /* ধাপ ৪২am: osdev boot */
     test_phase42aq();                            /* ধাপ ৪২aq: FAT-এর সরঞ্জাম (dosfstools, mtools) */
+    test_phase42as();                            /* ধাপ ৪২as: glib-এর জন্য rozlibc আর কার্নেল */
     test_phase40j_cref_bn();                     /* ধাপ ৪০ঞ */
     test_phase40j_fionbio();
     test_phase40j_fopen_threads();

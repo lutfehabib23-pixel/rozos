@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #define TCGETS     0x5401
+#define FIONREAD   0x541B      /* ধাপ ৪২as: int * — পড়ার মতো কত বাইট আছে; rozOS এখনো জানায় না (ENOTTY) */
 #define FIONBIO    0x5421      /* ধাপ ৪০ঞ: int *on — O_NONBLOCK চালু/বন্ধ (যেকোনো fd; libcurl ইত্যাদি) */
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414

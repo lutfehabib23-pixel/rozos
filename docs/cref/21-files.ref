@@ -708,3 +708,51 @@ int main(void)
     return 0;
 }
 @end
+
+@entry getmntent
+@also setmntent endmntent getmntent_r addmntent hasmntopt mntent mnt_fsname mnt_dir mnt_type mnt_opts MOUNTED
+@header mntent.h
+@syntax FILE *setmntent(const char *path, const char *mode);
+@syntax struct mntent *getmntent(FILE *f);
+@syntax struct mntent *getmntent_r(FILE *f, struct mntent *m, char *buf, int buflen);
+@syntax int endmntent(FILE *f);
+@syntax char *hasmntopt(const struct mntent *m, const char *opt);
+@syntax int addmntent(FILE *f, const struct mntent *m);
+@summary Read a list of mounts: the mounted disks now, or an fstab-style file (phase 42as).
+@desc
+setmntent(MOUNTED, "r") gives what is mounted now: "/etc/mtab",
+"/proc/mounts" and "/proc/self/mounts" are not files on rozOS, so the list
+comes from the kernel (the same as the mount command) - disks as
+/dev/sda2, the others (tmpfs, devfs) by name, options "rw". Any other path
+is opened as a normal file with lines "device folder type options freq
+pass" ('#' lines skipped, \040 = a space). getmntent returns one line at a
+time in a static struct (getmntent_r in threads); hasmntopt finds an
+option such as "ro"; endmntent closes. addmntent writes a line to a file.
+@returns
+setmntent: a FILE, or NULL. getmntent: the next entry, or NULL at the end.
+endmntent: always 1. hasmntopt: where the option starts, or NULL.
+@see mount statvfs
+@example
+#include <stdio.h>
+#include <mntent.h>
+#include <unistd.h>
+
+int main(void)
+{
+    char path[64];
+    struct mntent *m;
+    FILE *f;
+    snprintf(path, sizeof path, "/tmp/cref-mnt-%d", (int)getpid());
+    f = fopen(path, "w");
+    if (!f) return 1;
+    fputs("# my list\n/dev/sdb1 /mnt/usb fat ro,noexec 0 0\ntmpfs /my\\040tmp tmpfs rw 0 0\n", f);
+    fclose(f);
+    f = setmntent(path, "r");
+    while (f && (m = getmntent(f)))
+        printf("%s on '%s' (%s)%s\n", m->mnt_fsname, m->mnt_dir, m->mnt_type,
+               hasmntopt(m, "ro") ? " read-only" : "");
+    if (f) endmntent(f);
+    unlink(path);
+    return 0;
+}
+@end

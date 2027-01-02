@@ -68,6 +68,7 @@ int creat(const char *path, mode_t mode);
 #define AT_REMOVEDIR        0x200
 #define AT_EACCESS          0x200
 #define AT_SYMLINK_FOLLOW   0x400
+#define AT_NO_AUTOMOUNT     0x800    /* ধাপ ৪২as: Linux-এর মান; rozOS-এ automount নেই, তাই কিছু বদলায় না */
 
 #ifdef __cplusplus
 }

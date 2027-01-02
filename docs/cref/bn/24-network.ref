@@ -464,3 +464,35 @@ byte order-এ: ntohs আর htons ব্যবহার করুন। না�
 থ্রেডে পরের ডাক ফলটা মুছে লেখে।
 @returns
 struct servent-এর একটা পয়েন্টার, বা নাম বা port অজানা হলে NULL।
+
+@entry res_query
+@summary DNS-কে সরাসরি যেকোনো ধরনের রেকর্ড (MX, SRV, TXT ...) জিজ্ঞেস করা আর উত্তরের নাম পড়া (ধাপ ৪২as)।
+@desc
+res_query একটা প্রশ্ন (klass C_IN, type T_MX, T_SRV, T_TXT ...) /etc/resolv.conf-এর
+সার্ভারে পাঠায়, getaddrinfo-র মতো, আর উত্তরের বাইট যেমন আছে (৫১২ বাইট পর্যন্ত, UDP)
+answer-এ কপি করে। arpa/nameser.h দিয়ে পড়ুন: HEADER (গোনাগুলো network ক্রমে: ntohs),
+GETSHORT/GETLONG big-endian সংখ্যা পড়ে পয়েন্টার এগোয়, dn_skipname একটা নাম পার হয়
+আর dn_expand নামকে লেখা বানায় ("mail.example.com")। dn_comp নামকে DNS-এর আকারে লেখে,
+চাপা (compression) ছাড়া। res_search আর res_query একই (search domain নেই); res_init কিছু
+করে না; res_n* ধরনগুলো একটা struct __res_state নেয়। glib-এর GResolver SRV আর MX-এর
+জন্য এগুলো ব্যবহার করে।
+@returns
+res_query: উত্তরের মাপ (anslen-এর বেশি হতে পারে: বড় বাফারে আবার ডাকুন), বা -1 আর
+h_errno HOST_NOT_FOUND, NO_DATA, TRY_AGAIN বা NO_RECOVERY। dn_expand, dn_skipname:
+বার্তায় নামটা কত বাইট, বা -1। dn_comp: লেখা বাইট, বা -1।
+@example
+#include <stdio.h>
+#include <resolv.h>
+
+int main(void)
+{
+    unsigned char msg[64];
+    char name[NS_MAXDNAME];
+    int n = dn_comp("mail.example.com", msg, sizeof msg, NULL, NULL);
+    printf("DNS form: %d bytes, first label %d letters\n", n, msg[0]);
+    printf("skip %d bytes\n", dn_skipname(msg, msg + n));
+    if (dn_expand(msg, msg + n, msg, name, sizeof name) > 0)
+        printf("back: %s\n", name);
+    return 0;
+}
+@end
